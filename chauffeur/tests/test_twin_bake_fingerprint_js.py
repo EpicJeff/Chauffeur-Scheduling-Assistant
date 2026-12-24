@@ -81,11 +81,11 @@ for(const edit of [p=>p.site.furniture[0].rotation=90,p=>p.site.furniture[0].ass
   occluderHash(placedCopies(plan),{x:0,y:0,z:0},6),'nearby model changes invalidate the occluder hash');
 }
 console.log('Passed: finish scope exclusion and geometry-invalidation directions');
-async function scene(tier, source=plan) {
+async function scene(tier, source=plan, sceneKit=kit) {
  // Only the viewer bakes (ruling B15): build the scene the way the viewer does. The editor
  // path always loads the full model (car-models LOD rule) and never bakes.
- const house=buildTwin(source,kit,tier,{viewing:true});await house.ready;
- const yard=await buildYard(source,kit,tier,{viewing:true});house.root.add(yard.group);
+ const house=buildTwin(source,sceneKit,tier,{viewing:true});await house.ready;
+ const yard=await buildYard(source,sceneKit,tier,{viewing:true});house.root.add(yard.group);
  house.root.updateMatrixWorld(true);return house.root;
 }
 const low=await scene('low'), before=requests.length;
@@ -241,6 +241,37 @@ for(const [key,entries] of lowUV) {const other=highUV.get(key);if(!other)continu
   assert.equal(room,oroom,`ground point ${key} maps to the same room on both tiers`);
   assert.ok(Math.abs(u-ou)<1e-6&&Math.abs(v-ov)<1e-6,`ground point ${key} maps to the same lightmap texel on both tiers`);});}
 assert.ok(shared>10,`shared ground points compared: ${shared}`);
+
+// The unattended viewer builds the same atlas on a two-level property with
+// model placements indoors and out and legacy, spot, area and line fixtures.
+const multi = structuredClone(plan), upper = multi.buildings[0];
+upper.levels.push({...upper.levels[0],id:'L2',elevation:8});
+upper.walls.push({...upper.walls[0],id:'upper-wall',level:'L2'});
+upper.rooms.push({...upper.rooms[0],id:'upper-room',level:'L2'});
+upper.items.push({id:'upper-table',asset,at:[6,6],level:'L2',scale:1});
+const chair = 'import-'+'c'.repeat(32);
+rememberImport({id:chair,model:'model.gltf',files:{'model.gltf':true,'mesh.bin':true},triangles:1,size:[2,2,2]});
+multi.site.furniture.push({...multi.site.furniture[0],id:'chair',asset:chair,at:[8,6]});
+const {bakeLights} = await import(file('static/twin/bake/runtime.js'));
+const emitter = {ref:'absolute',at:[6,6,14]};
+const lights = [lamp,{...lamp,device:'upstairs',level:'L2',room:'upper-room',at:emitter.at},
+ ...bakeLights({light_fixtures:{
+  'light.spot':[{...emitter,id:'fixture:s',shape:'spot',cone_deg:60,aim:[6,6,9]}],
+  'light.area':[{...emitter,id:'fixture:a',shape:'area',size_ft:[2,2],facing:'down'}],
+  'light.line':[{...emitter,id:'fixture:l',shape:'line',path:[[4,6,14],[9,6,14]],width_in:.5,facing:'down'}],
+  'light.sum':[{...emitter,id:'fixture:p1',shape:'point'},{...emitter,id:'fixture:p2',shape:'point',at:[8,6,14]}],
+ }},null,multi)];
+assert.equal(lights.length,6);
+const regular = await scene('max',multi);
+assert.ok(requests.some(path=>path.includes(chair+'/model.gltf')),'fixture loads the second imported asset');
+const unattended = await scene('max',multi,{...kit,bakeOnly:true});
+const regularAtlas = buildAtlas(regular,multi,options), pcAtlas = buildAtlas(unattended,multi,options);
+assert.deepEqual(packAtlas(pcAtlas,covered(unattended)),packAtlas(regularAtlas,covered(regular)),
+  'two levels, imported models and mixed lights preserve atlas identity and bytes');
+const ordinary = bakeLayout(regularAtlas,options,lights), pc = bakeLayout(pcAtlas,options,lights);
+assert.deepEqual(pc.entries,ordinary.entries);
+assert.deepEqual(pc.ownership,ordinary.ownership);
+console.log('Passed: unattended and ordinary atlases, UVs, lamp keys and slots match on two floors');
 """
 
 

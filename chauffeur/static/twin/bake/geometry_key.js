@@ -73,8 +73,10 @@ export function fingerprint() {
         }
         return;
       }
-      const bytes=typeof value==='string' ? encoder.encode(value) : new Uint8Array(value.buffer,value.byteOffset,value.byteLength);
-      for (let i=0;i<bytes.length;i++) {
+      const bytes=typeof value==='string' ? encoder.encode(value)
+        : value instanceof Uint8Array ? value : new Uint8Array(value.buffer,value.byteOffset,value.byteLength);
+      const length=bytes.length;
+      for (let i=0;i<length;i++) {
         const x=bytes[i];
         a=Math.imul(a^x,0x01000193); b=Math.imul(b^x,0x01000195);
         c=Math.imul(c^x,0x01000197); d=Math.imul(d^x,0x01000199);

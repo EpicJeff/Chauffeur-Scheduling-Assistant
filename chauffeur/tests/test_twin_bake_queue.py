@@ -338,7 +338,10 @@ def test_incomplete_save_reopens_cancel_and_releases_replacement():
     bakes = queue.twin_bakes
     body = {'pages': 1, 'lights': {}, 'round': job['round'], 'complete': False, 'bakeJob': job_id}
     bakes.lease(KEY, 'pc', 'acquire')
+    queue.save_manifest(KEY, {**body, 'complete': True}, 'pc')
+    assert queue.get(job_id)['manifest_saved']
     queue.save_manifest(KEY, body, 'pc')
+    assert 'manifest_saved' not in queue.get(job_id)
     bakes.lease(KEY, 'pc', 'release')
     queue.cancel(job_id)
     assert queue.progress(job_id, 'pc', 1, 4, 'bake') == {'cancel': True}
@@ -347,6 +350,42 @@ def test_incomplete_save_reopens_cancel_and_releases_replacement():
     result = queue.finish(job_id, 'pc', False)
     assert result['state'] == 'cancelled' and result['partial_manifest_saved']
     assert queue.claim('other')['id'] == replacement['id']
+
+
+def test_complete_manifest_stands_if_queue_write_fails():
+    seed()
+    job = add()
+    queue.claim('pc')
+    queue.begin_commit(job['id'], 'pc')
+    bakes = queue.twin_bakes
+    body = {'pages': 1, 'lights': {}, 'round': job['round'], 'complete': True, 'bakeJob': job['id']}
+    bakes.lease(KEY, 'pc', 'acquire')
+    with patch.object(queue, '_save', side_effect=OSError('disk error')), patch.object(queue._LOG, 'exception') as log:
+        assert queue.save_manifest(KEY, body, 'pc') == body
+        log.assert_called_once()
+        raises(OSError, queue.save_manifest, KEY, {**body, 'complete': False}, 'pc')
+    bakes.lease(KEY, 'pc', 'release')
+
+
+def test_swept_save_reports_its_history_on_cancel():
+    for complete in (False, True):
+        seed()
+        with patch.object(queue, '_now', return_value=100):
+            job = queue.enqueue(ts.current_id(), KEY, False, None, force=True)
+            queue.claim('pc')
+            queue.begin_commit(job['id'], 'pc')
+            if complete:
+                bakes = queue.twin_bakes
+                bakes.lease(KEY, 'pc', 'acquire')
+                queue.save_manifest(KEY, {'pages': 1, 'lights': {}, 'round': job['round'],
+                                          'complete': True, 'bakeJob': job['id']}, 'pc')
+                bakes.lease(KEY, 'pc', 'release')
+        with patch.object(queue, '_now', return_value=220):
+            assert queue.status()['active']['state'] == 'queued'
+            result = queue.cancel(job['id'])
+            assert result['state'] == 'cancelled'
+            assert result['interrupted_save']
+            assert result.get('manifest_saved', False) is complete
 
 
 def test_complete_save_survives_overwrite_before_finish_or_stale():

@@ -30,6 +30,19 @@ assert.equal(objects.suggestKind([.9,2.1,.1]),'door');
 assert.equal(objects.suggestKind([1.4,1,.1]),'window');
 assert.equal(objects.suggestKind([1,1,1]),'furniture');
 const fitted = objects.fitOpening(normal,4,7,.25);
+{
+  const source = () => new THREE.Mesh(new THREE.BoxGeometry(2, 3, .2));
+  const reference = objects.fitOpening(source(), 4, 7, .25);
+  const lod = new THREE.LOD();
+  const full = source();
+  lod.addLevel(full, 0);
+  lod.addLevel(new THREE.Mesh(new THREE.BoxGeometry(8, 12, 1).translate(3, 4, 2)), 50);
+  const fittedLOD = objects.fitOpening(lod, 4, 7, .25);
+  const box = mesh => new THREE.Box3().setFromObject(mesh);
+  fittedLOD.updateMatrixWorld(true);
+  reference.updateMatrixWorld(true);
+  assert.deepEqual(box(full), box(reference), 'the far LOD does not move or scale the opening');
+}
 const fitBox = new THREE.Box3().setFromObject(fitted), dimensions = fitBox.getSize(new THREE.Vector3());
 near(dimensions.x,4);near(dimensions.y,7);near(dimensions.z,.2*((4/2+7/2)/2));near(fitBox.min.y,0);
 // A leaf hinged at a thin jamb contaminates that strip; with two open sashes

@@ -56,7 +56,8 @@ def chrome_args(chrome, config, profile, hostname, code):
     query = urlencode({'runner_code': code, 'runner': hostname})
     return [str(chrome), '--headless=new', '--use-angle=d3d11', '--enable-gpu-rasterization',
             '--ignore-gpu-blocklist', '--disable-background-timer-throttling',
-            '--disable-renderer-backgrounding', '--no-first-run', '--user-data-dir=' + str(profile),
+            '--disable-renderer-backgrounding', '--no-first-run', '--disk-cache-size=805306368',
+            '--user-data-dir=' + str(profile),
             urljoin(config['url'], 'house/twin/bake-runner') + '?' + query]
 
 

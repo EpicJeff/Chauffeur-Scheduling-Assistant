@@ -25,10 +25,10 @@ PARTS = [dict(key='Wood', name='Wood', triangles=1, has_uv=True, opaque=True)]
 ANCHORS = [dict(id='bulb', kind='light', name='Bulb', at=[0, .5, 0], dir=[0, -2, 0])]
 
 
-def glb():
+def glb(count=3):
     raw = json.dumps({'asset': {'version': '2.0'}, 'nodes': [{'mesh': 0}],
         'meshes': [{'primitives': [{'attributes': {'POSITION': 0}}]}],
-        'accessors': [{'count': 3}]}).encode()
+        'accessors': [{'count': count}]}).encode()
     raw += b' ' * (-len(raw) % 4)
     return b'glTF' + struct.pack('<IIII', 2, len(raw) + 20, len(raw), 0x4E4F534A) + raw
 
@@ -412,7 +412,7 @@ class RecordTests(unittest.TestCase):
     def test_file_cache_and_validation_errors(self):
         r = self.client.get(f'/api/house/twin/imports/{self.asset}/scene.glb', headers=self.parent)
         self.assertEqual(r.status_code, 200, r.text)
-        self.assertEqual(r.headers.get('cache-control'), 'no-cache')
+        self.assertEqual(r.headers.get('cache-control'), 'private, no-cache')
         for changes in ({'fix': {'turn': 45}}, {'lod_percent': [100, 20, 30]}, {'revision': True},
                         {'materials': {'Wood': {'material': self.material, 'texture': 'real', 'tiles': 2}}},
                         {'materials': {'Wood': {'material': {}}}},
@@ -420,6 +420,34 @@ class RecordTests(unittest.TestCase):
                         {'name': 'No'}, {'parts': [{'key': 'Wood'}]}):
             self.change(changes, status=400)
         self.assertEqual(self.client.get(API + '/unknown', headers=self.parent).status_code, 404)
+
+    def test_unchanged_import_and_kit_return_no_body_after_authentication(self):
+        paths = [f'/api/house/twin/imports/{self.asset}/scene.glb',
+                 '/api/house/twin/kit/modern_farmhouse']
+        for path in paths:
+            with self.subTest(path=path):
+                first = self.client.get(path, headers=self.parent)
+                self.assertEqual(first.status_code, 200, first.text)
+                headers = {'If-None-Match': first.headers['etag']}
+                fresh = self.client.get(path, headers={**self.parent, **headers})
+                self.assertEqual(fresh.status_code, 304)
+                self.assertEqual(fresh.content, b'')
+                self.assertEqual(fresh.headers['cache-control'], 'private, no-cache')
+                self.assertIn('cookie', fresh.headers['vary'].lower())
+                with patch.object(auth, 'arrived_via_tunnel', return_value=True):
+                    denied = self.client.get(path, headers=headers)
+                self.assertEqual(denied.status_code, 401)
+                self.assertIn('no-store', denied.headers['cache-control'])
+        partial = self.client.get(paths[0], headers={**self.parent, 'Range': 'bytes=0-3'})
+        self.assertEqual(partial.status_code, 206)
+        self.assertEqual(partial.content, b'glTF')
+        lod = paths[0].replace('scene.glb', 'lod1.glb')
+        twin_imports.attach_lod(self.asset, 'lod1.glb', glb(), 25)
+        initial = self.client.get(lod, headers=self.parent)
+        twin_imports.attach_lod(self.asset, 'lod1.glb', glb(6), 25)
+        changed = self.client.get(lod, headers={**self.parent, 'If-None-Match': initial.headers['etag']})
+        self.assertEqual(changed.status_code, 200)
+        self.assertNotEqual(changed.headers['etag'], initial.headers['etag'])
 
     def test_legacy_regen_starts_at_one(self):
         path = twin_imports.root() / self.asset / twin_imports.META

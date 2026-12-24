@@ -252,17 +252,53 @@ await test('imported_lod_clone_keeps_one_level_for_bed_merge',async()=>{
   assert.equal(new THREE.Box3().setFromObject(clone).getSize(new THREE.Vector3()).x,size);clone.traverse(o=>assert.equal(o.userData.modelLod,undefined));
  }
 });
-await test('mix_watcher_read_change_failure_and_stop',async()=>{
- const {watchPlantMixes}=await import(file('static/twin/plant_mix_watch.js'));let revision=1,fail=false,refresh=0,events=0;
- const changed=()=>events++;document.addEventListener('chf-plant-mixes-changed',changed);
- const view={refreshPlants:async()=>refresh++};const watch=watchPlantMixes(view,{stream:false,api:async path=>{
-  assert.equal(path,'api/house/twin/plant-mixes');if(fail)throw new TypeError('offline');
-  if(revision===1)return new Response(JSON.stringify(input.routeCatalogue));
-  assert.ok(input.routeCatalogue.mixes['mix-test'],'real route returns mixes keyed by id');
-  return new Response(JSON.stringify({...input.routeCatalogue,revision,mixes:{'mix-test':{...input.routeCatalogue.mixes['mix-test'],revision}}}));
- }});
- try{await watch.ready;assert.equal(view.plantMixes['mix-test'].revision,1);revision++;await watch.check();assert.equal(refresh,1);assert.equal(events,2);fail=true;await watch.check();assert.deepEqual(mixes.plantMixMap(),{});assert.equal(refresh,2);}
- finally{watch.stop();document.removeEventListener('chf-plant-mixes-changed',changed);}
+for (const [key, path, event, module, exportName, registry] of [
+ ['mixes','plant-mixes','chf-plant-mixes-changed','plant_mix_watch','watchPlantMixes',mixes.plantMixMap],
+ ['species','plants','chf-plant-species-changed','plant_watch','watchPlantSpecies',species.plantSpeciesMap],
+]) await test(`${key}_watcher_read_change_failure_and_stop`,async()=>{
+ const watchCatalogue=(await import(file(`static/twin/${module}.js`)))[exportName];
+ const viewKey=key==='mixes'?'plantMixes':'plantSpecies';
+ const record=key==='mixes'?input.routeCatalogue.mixes['mix-test']:{id:'species',base:'Bush 1',revision:1};
+ const changed=()=>events++;
+ let revision=1, refresh=0, events=0, reads=0, failRefresh=false;
+ const good=(entries={[record.id]:{...record,revision}})=>new Response(JSON.stringify({revision,[key]:entries}));
+ let reply=()=>good();
+ const read=async url=>{assert.equal(url,`api/house/twin/${path}`);reads++;return reply();};
+ const view={async refreshPlants(){refresh++;if(failRefresh)throw new Error('refresh failed');}};
+ const previous=registry();
+ const watch=watchCatalogue(view,{stream:false,api:read});
+ const nativeTimeout=AbortSignal.timeout;
+ document.addEventListener(event,changed);
+ try {
+  await watch.ready;
+  for(const fail of [()=>new Response('',{status:503}),()=>new Response('',{status:429}),
+    ()=>new Promise(()=>{}),()=>{throw new TypeError('offline');},
+    ()=>new Response('bad json'),()=>new Response(JSON.stringify({revision:99,[key]:[]})),
+    ()=>new Response(JSON.stringify({revision:99,[key]:{[record.id]:null}})),
+    ()=>new Response(JSON.stringify({[key]:{}}))]) {
+   reply=fail;
+   AbortSignal.timeout=ms=>{assert.equal(ms,15000);return nativeTimeout(5);};
+   const keepAlive=setTimeout(()=>{},25);
+   try { await watch.check(); } finally { clearTimeout(keepAlive); }
+   assert.equal(view[viewKey][record.id].revision,1);
+   assert.equal(registry()[record.id].revision,1);
+   assert.equal(refresh,0);
+   assert.equal(events,1);
+  }
+  reply=()=>good();await watch.check();assert.equal(refresh,0);
+  revision++;await watch.check();assert.equal(refresh,1);assert.equal(events,2);
+  revision++;failRefresh=true;await watch.check();
+  assert.equal(registry()[record.id].revision,revision);assert.equal(refresh,2);assert.equal(events,2);
+  failRefresh=false;await watch.check();assert.equal(refresh,3);assert.equal(events,3);
+  revision++;reply=()=>good({});await watch.check();assert.deepEqual(registry(),{});assert.equal(refresh,4);
+  revision++;reply=()=>good();await watch.check();assert.equal(refresh,5);
+  reply=()=>new Response(null,{status:403});await watch.check();
+  if(key==='mixes'){assert.deepEqual(registry(),{});assert.equal(refresh,6);}
+  const stoppedAt=reads;await watch.check();assert.equal(reads,stoppedAt);
+ } finally {
+  watch.stop();AbortSignal.timeout=nativeTimeout;document.removeEventListener(event,changed);
+  if(key==='mixes')mixes.setPlantMixes(previous);else species.setPlantSpecies(previous);
+ }
 });
 await test('imported_rows_load_once_fit_on_bed_and_batch_per_bed',async()=>{
  const {rememberImport}=await import(file('static/twin/twin_library.js'));

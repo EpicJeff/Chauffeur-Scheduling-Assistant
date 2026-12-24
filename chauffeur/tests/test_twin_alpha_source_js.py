@@ -6,6 +6,53 @@ from twin_editor_dom import PRELUDE, run_node
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PRELUDE + r"""
 const {imageCanCarryAlpha, blobImageCanCarryAlpha, opaqueGltfMaterials, opaqueSourcePartKeys, forgetAlphaSources} = await import(file('static/twin/alpha_source.js'));
+await test('PC bake glTF reads only base maps that may carry alpha', async () => {
+  const THREE = await import('three');
+  globalThis.self ??= globalThis;
+  globalThis.ProgressEvent ??= class extends Event {
+    constructor(type, init) { super(type); Object.assign(this, init); }
+  };
+  const {modelLoader} = await import(file('static/twin/import_loaders.js'));
+  const before = THREE.TextureLoader.prototype.load;
+  const reads = [];
+  THREE.TextureLoader.prototype.load = function(url, done) {
+    reads.push(url);
+    const texture = new THREE.Texture({width:1,height:1});
+    queueMicrotask(() => done(texture));
+    return texture;
+  };
+  const bytes = Buffer.from(new Float32Array([0,0,0, 1,0,0, 0,1,0]).buffer);
+  const json = {
+    asset:{version:'2.0'}, scene:0, scenes:[{nodes:[0]}], nodes:[{mesh:0}],
+    buffers:[{uri:'data:application/octet-stream;base64,'+bytes.toString('base64'),byteLength:bytes.length}],
+    bufferViews:[{buffer:0,byteLength:bytes.length}],
+    accessors:[{bufferView:0,componentType:5126,count:3,type:'VEC3',min:[0,0,0],max:[1,1,0]}],
+    meshes:[{primitives:[0,1].map(material=>({attributes:{POSITION:0},material}))}],
+    images:['paint.png','normal.png','cutout.png'].map(uri=>({uri})),
+    textures:[0,1,2].map(source=>({source})),
+    materials:[
+      {name:'Paint',pbrMetallicRoughness:{baseColorTexture:{index:0},baseColorFactor:[.5,.6,.7,1]},
+        normalTexture:{index:1}},
+      {name:'Cutout',alphaMode:'MASK',alphaCutoff:.42,pbrMetallicRoughness:{baseColorTexture:{index:2}}},
+    ],
+  };
+  const summarize = ({scene}) => {
+    const meshes = [];
+    scene.traverse(o=>{if(o.isMesh)meshes.push([o.material.name,o.material.color.toArray(),
+      o.material.alphaTest,o.material.transparent,o.material.opacity,[...o.geometry.attributes.position.array]])});
+    return meshes;
+  };
+  try {
+    const load = bakeOnly => modelLoader('chair.gltf',new THREE.LoadingManager(),{}, {bakeOnly})
+      .parseAsync(JSON.stringify(json),'https://example.invalid/');
+    const ordinary = await load(false);
+    assert.deepEqual(reads.splice(0).sort(), ['cutout.png','normal.png','paint.png'].map(name=>'https://example.invalid/'+name));
+    const unattended = await load(true);
+    assert.deepEqual(reads, ['https://example.invalid/cutout.png']);
+    assert.deepEqual(summarize(ordinary),summarize(unattended));
+    assert.ok(unattended.scene.children[0].children.find(o=>o.material.name==='Cutout').material.map);
+  } finally { THREE.TextureLoader.prototype.load = before; }
+});
 function png(type, trns = false) {
   const chunk = (name, data) => { const b = Buffer.alloc(12 + data.length); b.writeUInt32BE(data.length); b.write(name, 4); data.copy(b, 8); return b; };
   const header = Buffer.alloc(13); header.writeUInt32BE(1); header.writeUInt32BE(1, 4); header[8] = 8; header[9] = type;

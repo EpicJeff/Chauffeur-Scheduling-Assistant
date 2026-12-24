@@ -45,7 +45,8 @@ class LauncherTests(unittest.TestCase):
         self.assertNotIn('a%2Bb%2Fc', ' '.join(args))
         self.assertEqual(args, ['chrome.exe', '--headless=new', '--use-angle=d3d11',
             '--enable-gpu-rasterization', '--ignore-gpu-blocklist', '--disable-background-timer-throttling',
-            '--disable-renderer-backgrounding', '--no-first-run', '--user-data-dir=' + str(profile),
+            '--disable-renderer-backgrounding', '--no-first-run', '--disk-cache-size=805306368',
+            '--user-data-dir=' + str(profile),
             'https://host/prefix/house/twin/bake-runner?runner_code=once-code&runner=desktop'])
 
     def test_redacts_token(self):

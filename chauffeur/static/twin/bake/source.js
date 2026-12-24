@@ -7,6 +7,7 @@ import { filterAlphaSource } from './alpha_source.js';
 // Yard terrain keeps its viewer tier; only pool receiving batches are canonical.
 export const BAKE_SOURCE_TIER = 'high';
 const providers = new WeakMap(), sources = new WeakMap(), madeRoots = new WeakSet();
+const clonedGeometry = new WeakSet(), beforeAtlas = new WeakMap();
 // Meshes can move intact between provider roots during building reuse.
 const authoredByMesh = new WeakMap();
 // A drawn provider root and the neutral root it made are the same place. Receiver
@@ -39,11 +40,33 @@ export function defaultBuildingFinishes(plan,kit) {
     const {materials,...geometry}=b;return sameDefaults(materials)&&!hasSlots(geometry);
   });
 }
-// Another provider inside the clone (the yard under the house's 'site' group) is
-// left out: it brings its own neutral copy, and a second copy of its drawn meshes
-// would chart the same surfaces twice.
+function cloneAuthoredGeometry(geometry) {
+  const original = beforeAtlas.get(geometry) || geometry;
+  clonedGeometry.add(original);
+  return original.clone();
+}
+
+export function replaceBakeGeometry(mesh, geometry) {
+  const old = mesh.geometry;
+  const original = beforeAtlas.get(old) || old;
+  if (clonedGeometry.has(original)) {
+    // Share byte-identical arrays with the drawn mesh. Only buffers changed by
+    // atlas preparation need a separate CPU allocation for a future remount.
+    for (const [name, attribute] of Object.entries(geometry.attributes)) {
+      const authored = original.attributes[name]?.array, drawn = attribute.array;
+      if (authored?.constructor === drawn.constructor && authored.length === drawn.length &&
+          drawn.every((value, i) => Object.is(value, authored[i]))) attribute.array = authored;
+    }
+    beforeAtlas.set(geometry, original);
+    geometry.addEventListener('dispose', () => beforeAtlas.delete(geometry));
+  }
+  mesh.geometry = geometry;
+  old.dispose();
+}
+
+// The yard brings its own neutral copy, so omit providers nested in the house.
 function cloneWithoutProviders(node) {
-  const copy=node.clone(false);if(copy.geometry)copy.geometry=copy.geometry.clone();
+  const copy=node.clone(false);if(copy.geometry)copy.geometry=cloneAuthoredGeometry(copy.geometry);
   for(const child of node.children)if(!providers.has(child))copy.add(cloneWithoutProviders(child));
   return copy;
 }
@@ -110,7 +133,7 @@ function makeBakeSource(root) {
     // Optional receiver meshes added by a caller after generation are part of
     // the bake too (for example a separately generated structural extension).
     for(const child of node.children) if(provider.extras && !provider.children.has(child) && !providers.has(child)) {
-      const copy=child.clone(true);copy.traverse(o=>{if(o.geometry)o.geometry=o.geometry.clone();});
+      const copy=child.clone(true);copy.traverse(o=>{if(o.geometry)o.geometry=cloneAuthoredGeometry(o.geometry);});
       copy.matrixAutoUpdate=false;copy.matrix.copy(child.matrixWorld);source.add(copy);
     }
   }

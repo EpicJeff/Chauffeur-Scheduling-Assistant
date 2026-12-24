@@ -19,6 +19,16 @@ DRIVER = DRIVER.replace("globalThis.window = {chfBase:'../'};", "globalThis.wind
 DRIVER += B.DRIVER[B.DRIVER.index('// --- the fake GPU'):B.DRIVER.index('// --- the house, the lights')]
 DRIVER += B.DRIVER[B.DRIVER.index('const building ='):B.DRIVER.index('async function setup')]
 DRIVER += r"""
+let layoutCalls = 0, uncachedLayout = false;
+registerHooks({load(url, ctx, next) {
+  const loaded = next(url, ctx);
+  if (!url.endsWith('/bake/baker.js')) return loaded;
+  return {...loaded, source:String(loaded.source)
+    .replace('  let prior, ownershipReset = false;', '  globalThis.countBakeLayout(); let prior, ownershipReset = false;')
+    .replace('export function reuseBakeLayout() {', 'export function reuseBakeLayout() { if (globalThis.useUncachedLayout()) return bakeLayout;')};
+}});
+globalThis.countBakeLayout = () => layoutCalls++;
+globalThis.useUncachedLayout = () => uncachedLayout;
 const B = await import(file('static/twin/bake/baker.js'));
 const { mountBake, lightsOf, objectLightsOf, bakeLights } = await import(file('static/twin/bake/runtime.js'));
 const { waitForBake } = await import(file('static/twin/bake_runner.js'));
@@ -60,7 +70,7 @@ const until = async (fn, what, timeout = 40000) => {
 };
 const liveLayout = list => ({ markers: list.map(l => ({ ...l, device_id: l.device, placed: true, kind: 'light' })) });
 async function context(tier = 'high', sharedServer = null, placed = null, extra = {}) {
-  const out = gen.buildTwin(extra.plan || job.plan, job.kit, tier); await out.ready;
+  const out = extra.remount?.out || gen.buildTwin(extra.plan || job.plan, job.kit, tier); await out.ready;
   if (extra.materialRole) {
     const {applyMaterialParams}=await import(file('static/twin/twin_library.js'));
     for (const material of out.materials.values()) if (material.name===extra.materialRole)
@@ -79,12 +89,12 @@ async function context(tier = 'high', sharedServer = null, placed = null, extra 
       plan.buildings.at(-1).rooms.push({id:'far-lamp',level:'L1',polygon:[[0,0],[10,0],[10,10],[0,10]]});
     }
   }
-  const renderer = fakeRenderer(); renderer.domElement = new Node('canvas');
+  const renderer = extra.remount?.renderer || fakeRenderer(); if (!extra.remount) renderer.domElement = new Node('canvas');
   if (extra.maxArrayLayers !== undefined) renderer.getContext = () => ({MAX_ARRAY_TEXTURE_LAYERS: 0x88ff,
     getParameter: name => {assert.equal(name, 0x88ff); return extra.maxArrayLayers;}});
-  const scene = new THREE.Scene(); scene.add(out.root); scene.updateMatrixWorld(true);
-  const controls = new THREE.EventDispatcher(); controls.target = new THREE.Vector3();
-  const view = Object.assign(extra.view || {}, { plan, ready: true, scene, tier, renderer3: renderer, controls, render() {},
+  const scene = extra.remount?.view.scene || new THREE.Scene(); if (!out.root.parent) scene.add(out.root); scene.updateMatrixWorld(true);
+  const controls = extra.remount?.view.controls || new THREE.EventDispatcher(); controls.target ||= new THREE.Vector3();
+  const view = Object.assign(extra.remount?.view || extra.view || {}, { plan, ready: true, scene, tier, renderer3: renderer, controls, render() {},
     ...(extra.compileBehind ? { compileBehind: () => extra.compileBehind(out.root) } : {}) });
   const server = sharedServer || fakeServer(), lights = placed || [k1, k2, h1, c1];
   const defaultApi = (path, init) => path === 'api/house/live' ? Promise.resolve(new Response(JSON.stringify({...liveLayout(lights), ...extra.fixtureLayout}), { status: 200 }))
@@ -109,6 +119,91 @@ async function check(name, fn) {
 # Shared setup for focused mounted-runtime checks in neighbouring scripts.
 RUNTIME_SETUP = DRIVER
 DRIVER += r"""
+await check('unattended_startup_layout_reuse_keeps_published_bytes', async () => {
+  async function run(bypass, plan, lights, fixtureLayout = null) {
+    uncachedLayout = bypass;
+    layoutCalls = 0;
+    const start = performance.now(), desk = await context('max',null,lights,{plan,fixtureLayout,poll:0,
+      runtime:{unattended:true,display:false,jobId:'same-job'}});
+    try {
+      await until(()=>desk.controller.state().settled || desk.controller.state().error, 'mounted unattended bake');
+      assert.equal(desk.controller.state().error,null);
+      const n = layoutCalls;
+      console.log(`    ${bypass ? 'baseline' : 'reuse'}: ${n} layout calls in ${Math.round(performance.now()-start)} ms`);
+      const uv = covered(desk.out.root).map(mesh =>
+        new Uint8Array(mesh.geometry.attributes.uv3?.array.buffer || 0).slice());
+      return {n, key:desk.controller.state().key, uv, manifest:desk.server.manifests,
+        pages:desk.server.pages, grids:desk.server.grids};
+    } finally { desk.controller.stop(); uncachedLayout = false; }
+  }
+  const source = (await import(file('static/twin/bake/reach.js'))).lightSource(job.plan,k1).source;
+  const at = [source.x/gen.FT,-source.z/gen.FT,source.y/gen.FT];
+  const point = (name,x=0) => ({id:'fixture:'+name,shape:'point',ref:'absolute',at:[at[0]+x,at[1],at[2]]});
+  const mixed = {light_fixtures:{
+    'light.spot':[{...point('s'),shape:'spot',aim:[at[0]+2,at[1],0],cone_deg:60,softness:.3}],
+    'light.area':[{...point('a'),shape:'area',size_ft:[2,2],facing:'down'}],
+    'light.line':[{id:'fixture:l',shape:'line',ref:'absolute',path:[at,[at[0]+9,at[1],at[2]]],facing:'down',width_in:.5}],
+    'light.sum':[point('one',-1),point('two',1)],
+  }};
+  const demoBuilding = job.demo.buildings[0], demoRoom=demoBuilding.rooms[0];
+  const demoLight = {...k1,building:demoBuilding.id,room:demoRoom.id,level:demoRoom.level,
+    at:[...demoRoom.polygon[0].map((p,i)=>(p+demoRoom.polygon[2][i])/2),6]};
+  for (const [plan,lights,fixtures] of [[job.plan,[k1,k2,h1,c1]],[job.demo,[demoLight]],[job.plan,[k1],mixed]]) {
+    const {n:baseline,...before}=await run(true,plan,lights,fixtures);
+    const {n:reused,...after}=await run(false,plan,lights,fixtures);
+    assert.deepEqual(after,before);
+    assert.ok(reused < baseline, `${reused} layout calls should be fewer than ${baseline}`);
+  }
+});
+await check('unattended_layout_reuse_checks_all_inputs_and_isolates_scales', async () => {
+  const atlas = buildAtlas(await house(),job.plan,job.layout), calculate = B.reuseBakeLayout();
+  const area = {...c1,kind:3};
+  const lights = [k1,k2,h1,area], first = calculate(atlas,job.layout,lights);
+  const count = layoutCalls;
+  const id = Object.keys(first.entries)[0];
+  first.entries[id].scale = 300;
+  first.entries[id].pages.length = 0;
+  first.lights[0].scale = 300;
+  first.ownership.lights[id] = 'bad data';
+  const hit = calculate(atlas,job.layout,structuredClone(lights));
+  assert.equal(layoutCalls,count);
+  assert.notEqual(hit.entries[id].scale,300);
+  assert.ok(hit.entries[id].pages.length);
+  assert.notEqual(hit.lights[0].scale,300);
+  assert.notEqual(hit.ownership.lights[id],'bad data');
+  const prior = hit.ownership;
+  for (const args of [
+    [lights.map((l,i)=>i ? l : {...l,at:[l.at[0]+0.1,...l.at.slice(1)]})],
+    [[...lights,{...k1,device:'new-lamp'}]],
+    [lights,prior],
+    [lights,prior,{[area.device]:{scale:.6}}],
+    [lights,prior,{}, {sample:{id:'sample',revision:2}}],
+    [lights,prior,{}, {}, {sample:{revision:2,params:{tint:'#abcabc'}}}],
+  ]) {
+    const before=layoutCalls, latest=calculate(atlas,job.layout,...args);
+    assert.equal(layoutCalls,before+1);
+    const reference=B.bakeLayout(atlas,job.layout,...args);
+    assert.deepEqual(latest.entries,reference.entries);
+    assert.deepEqual(latest.ownership,reference.ownership);
+  }
+});
+await check('unattended_mount_starts_independent_catalog_and_layout_reads_together', async () => {
+  const hold = Promise.withResolvers(), started = [];
+  const desk = await context('max',null,[k1],{poll:0,runtime:{unattended:true},api:async(path,init,next)=>{
+    if (path==='api/house/live' || path==='api/house/models') {
+      started.push(path);
+      await hold.promise;
+    }
+    return next(path,init);
+  }});
+  try {
+    await until(()=>started.length>0, 'startup reads begin');
+    assert.deepEqual(started.sort(),['api/house/live','api/house/models']);
+    hold.resolve();
+    await until(()=>desk.controller.state().settled || desk.controller.state().error, 'bake settles');
+    assert.equal(desk.controller.state().error,null);
+  } finally { hold.resolve(); desk.controller.stop(); }
+});
 await check('state_checking_waits_for_permission_and_manifest', async () => {
   let releasePermission,releaseManifest;
   const permission=new Promise(resolve=>{releasePermission=resolve;}),manifest=new Promise(resolve=>{releaseManifest=resolve;});
@@ -131,6 +226,128 @@ await check('state_checking_waits_for_permission_and_manifest', async () => {
     assert.equal(denied.controller.state().checking,false,'denial settles startup without a manifest read');
   } finally {denied.controller.stop();}
 });
+await check('stopped_controller_is_not_checking', async () => {
+  const desk = await context('high', null, [k1], {poll: 0, api: () => new Promise(() => {})});
+  assert.equal(desk.controller.state().checking, true);
+  desk.controller.stop();
+  const state = desk.controller.state();
+  assert.equal(state.stopped, true);
+  assert.equal(state.checking, false);
+  assert.ok(!state.blocked?.startsWith('Checking'));
+  for (const options of [{mode:'manual',deny:true}, {disabledReason:'Lighting disabled'}]) {
+    const desk=await context('high',null,[k1],{...options,poll:0});
+    const reason=options.disabledReason || 'Only a parent can bake lighting';
+    try {
+      await until(()=>desk.controller.state().blocked===reason,'blocked before stop');
+      desk.controller.stop();
+      assert.equal(desk.controller.state().blocked,reason);
+    } finally { desk.controller.stop(); }
+  }
+});
+
+for (const variant of ['new_root','same_root_defaults','same_root_chosen_finish'])
+await check(variant==='new_root' ? 'unattended_rebuild_restores_raw_lamps_and_keeps_published_bytes' : `unattended_remount_${variant}`, async () => {
+  const lights = [k1, k2, h1];
+  const plan = structuredClone(job.plan);
+  if (variant==='same_root_chosen_finish') plan.buildings[0].rooms[0].floor_material={id:'ceramic',color:'#54767e'};
+  const {defaultBuildingFinishes}=await import(file('static/twin/bake/source.js'));
+  if (variant!=='new_root') assert.equal(defaultBuildingFinishes(plan,job.kit),variant==='same_root_defaults');
+  async function run(rebuild) {
+    const server = fakeServer({leaseRequired:true}), raw = new Map();
+    const saved = [], restored = [];
+    let key, waiting;
+    const twoSaved = new Promise(resolve => waiting = resolve);
+    const options = {
+      poll: 0, view: {round:1}, plan,
+      runtime: {unattended:true, jobId:'rebuild', forceRound:'rebuild', beginCommit:async()=>true},
+      async api(path, init, next) {
+        if (!path.includes('/raw/')) return next(path, init);
+        if (init?.method === 'POST') {
+          saved.push(path); raw.set(path, await bytesOf(init.body));
+          return new Response('{}');
+        }
+        if (!raw.has(path)) return new Response(null,{status:404});
+        restored.push(path);
+        return new Response(raw.get(path));
+      }
+    };
+    let first, second;
+    try {
+      first = await context('high', server, lights, {...options, runtime:{...options.runtime,
+        async onLight(state){
+          if (rebuild && state.baked.length === 2) {
+            waiting();
+            await new Promise(resolve => first.release = resolve);
+          }
+        }}});
+      key = await first.controller.key();
+      if (rebuild) {
+        await twoSaved;
+        assert.equal(raw.size, 2);
+        first.controller.stop();
+        first.release();
+        second = await context('high', server, lights, {...options, remount:variant==='new_root'?null:first,
+          runtime:{...options.runtime,expectedKey:key}});
+        if (variant!=='new_root') {
+          assert.equal(second.view,first.view);
+          assert.equal(second.out.root,first.out.root);
+        }
+      }
+      const desk = second || first;
+      await waitForBake(desk.controller, {expectedKey:key, signal:new AbortController().signal, report:async()=>{},
+        readManifest:async()=>server.manifests.get(key)});
+      assert.equal(new Set(saved).size, lights.length);
+      assert.equal(saved.length, lights.length, 'the restored lamps did not render and save raw again');
+      if (rebuild) assert.deepEqual(restored, saved.slice(0, 2));
+      assert.equal(desk.controller.state().key,key);
+      return {key,manifest:JSON.stringify(server.manifests.get(key)), pages:server.pages,
+        renders:first.renderer.log.renders + (variant==='new_root' ? second?.renderer.log.renders || 0 : 0)};
+    } finally { first?.release?.(); first?.controller.stop(); second?.controller.stop(); }
+  }
+  assert.deepEqual(await run(true), await run(false));
+});
+
+await check('unattended_rebuild_during_page_upload_finishes_manifest', async () => {
+  const server = fakeServer({leaseRequired:true}), raw = new Map();
+  let started, release, committing = false;
+  const uploading = new Promise(resolve => started = resolve);
+  const gate = new Promise(resolve => release = resolve);
+  const desk = await context('high', server, [k1, k2, h1], {poll:0, view:{round:1},
+    runtime:{unattended:true, jobId:'saving-rebuild', async beginCommit(){committing=true;return true;}},
+    async api(path, init, next) {
+      if (path.includes('/raw/')) {
+        if (init?.method === 'POST') { raw.set(path, await bytesOf(init.body)); return new Response('{}'); }
+        return raw.has(path) ? new Response(raw.get(path)) : new Response(null,{status:404});
+      }
+      if (init?.method === 'POST' && path.endsWith('.png')) {
+        assert.equal(committing,true);
+        const response = await next(path, init);
+        started();
+        await gate;
+        return response;
+      }
+      return next(path,init);
+    }
+  });
+  try {
+    const key = await desk.controller.key();
+    await uploading;
+    const saving = desk.controller.stop();
+    desk.view.bakePlan = structuredClone(desk.view.plan);
+    assert.ok(saving instanceof Promise, 'the runner can wait for the stopped controller to finish saving');
+    assert.equal(server.manifests.get(key),undefined);
+    release();
+    await saving;
+    const manifest = server.manifests.get(key);
+    assert.equal(manifest.complete,true);
+    for (const [index, receipt] of Object.entries(manifest.pageIntegrity)) {
+      const response = await server.api(`api/house/bakes/${key}/${index}.png`);
+      assert.equal(response.headers.get('X-Bake-Digest'),receipt.digest);
+      assert.equal((await response.arrayBuffer()).byteLength,receipt.size);
+    }
+  } finally { release(); desk.controller.stop(); }
+});
+
 await check('runner_expected_key_refuses_before_any_bake_write', async () => {
   const desk=await context('max',null,null,{poll:0,runtime:{expectedKey:'wrong-key'}});
   try {
@@ -2082,7 +2299,10 @@ console.log(`${passed}/${ran} passed`); process.exit(passed === ran ? 0 : 1);
 
 
 def run():
+    from tools.demo_seed import demo_plan
+
     job = {'root': pathlib.Path(B.ROOT).as_posix(), 'plan': B.household_pool_house(),
+           'demo': demo_plan(),
            'kit': {**B.tl.kit('modern_farmhouse'), 'manifest': {}},
            'layout': {**B.LAYOUT, 'sky': {'density': 1, 'page': 256, 'gutter': 2}},
            'pool': B.POOL, 'kitchen': B.KITCHEN, 'hall': B.HALL, 'changing': B.CHANGING}

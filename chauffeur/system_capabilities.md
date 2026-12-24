@@ -1,6 +1,18 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1214 (2026-12-23).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1215 (2026-12-24).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1215 (2026-12-24, Python and node tests plus timed starts of the owner's house on the dev PC, NOT device-verified): a waiting PC bake page never bakes with an old release, and a PC bake starts with fewer downloads.**
+
+- **Version check before a job.** The runner page and `POST /api/house/bake-queue/claim` share one fingerprint (`_bake_runner_version` in `main.py`) of the versioned twin modules, vendor files and the page template. A page whose version differs is given no job: the job stays queued with its force and publish flags, and the page shows "Updating to the new version" and reloads. After three reloads in a row without a match it waits 60 s between tries.
+- **Pages opened by an older release** send no version. When a job is queued they are offered a stand-in job, `runner-update`, whose routes answer 409, which makes those releases reload. It is never stored or shown in the queue.
+- **Fewer downloads.** The bake page skips display-only textures (`import_loaders.js`) and the far model level where the next one loads. Full-detail models and lamp models keep what the bake reads. Model, library and kit files can be revalidated with 304 instead of downloaded again.
+- **A slow connection no longer freezes a PC bake.** The bake page waits for the plant and plant mix lists before it builds the house (three tries of 30 s, then a plain error). If the house view rebuilds during a bake, the page starts the lighting again under the same job, takes back the lamps already saved, and gives up with a plain error after five restarts. A save the queue has already allowed finishes first. After a job is stopped, the page waits at most 30 s for a save that never answers. A failed later read of the plant or plant mix list keeps the last good list, here and in the viewer, so the beds and the lighting key stay as they were.
+- **Opening and yard fireplace models are fitted by their full-detail level only,** so a far level of another size cannot change the fit.
+- **Less repeated work.** One mounted bake reuses its lamp layout when none of its inputs changed (`reuseBakeLayout` in `bake/baker.js`). Baked output is meant to be unchanged.
+- **The wait is described:** "Loading the house on the PC (N files requested)", then "Preparing lighting on the PC".
+- **Chrome's cache for the bake page is 768 MB.** Existing installs need `install.ps1` run again for this; everything else works without it.
+- **Measured** on the dev PC over a local link, 29 lamps, models included: press to first lamp 102 s before, 88 s after; model downloads 320 MB before, 187 MB after.
 
 **v2.499.1214 (2026-12-23, Python and node tests, a real-GPU upload comparison and timed bakes of the owner's house on the dev PC, NOT device-verified): baking lighting on the PC takes about a third of the time, and a stopped ordinary bake keeps its finished lamps.** Design `docs/design/2026-12-23-twin-bake-fixes.md`, piece 2.
 

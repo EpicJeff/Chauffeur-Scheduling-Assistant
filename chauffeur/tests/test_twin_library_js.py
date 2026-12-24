@@ -69,6 +69,21 @@ const cube = () => new THREE.Group().add(new THREE.Mesh(new THREE.BoxGeometry(1,
 let passed = 0;
 const ok = label => {clean(); ++passed; console.log('  ok ' + label);};
 
+{
+  const entry = {household:true,revision:1,params:{alpha_mode:'cutout',tint:'#123456',tile_ft:[2,3]},
+    maps:{base_color:'materials/test/maps/test.jpg',opacity:'materials/test/maps/alpha.png',normal:'materials/test/maps/normal.png'}};
+  const kit = {materials:{floor:{id:'test'}},manifest:{test:entry}};
+  const material = lib.kitMaterial('floor', {...kit,bakeOnly:true}, 'max');
+  const loaded = takeRequests();
+  assert.deepEqual(loaded.map(r=>r.url), ['/api/house/twin/materials/test/maps/alpha.png']);
+  loaded.forEach(r=>{r.texture.image={width:1,height:1};r.success(r.texture);});
+  await material.userData.ready;
+  assert.ok(material.alphaMap);assert.equal(material.alphaTest,.5);
+  assert.equal(material.color.getHexString(),'123456');assert.deepEqual(material.userData.tileFt,[2,3]);
+  material.dispose();
+  ok('PC bake household finish keeps cutout, tint and tile size');
+}
+
 const normalKit = materialKit('normal');
 const normal = lib.kitMaterial('floor', normalKit, 'high'), normalRequests = takeRequests();
 normalRequests.forEach(r => r.success(r.texture)); await normal.userData.ready;
@@ -451,6 +466,37 @@ for (const tier of ['low','high']) {
  assert.equal(failures,1,'failure callback survives recursive '+tier+' LOD calls');
 }
 ok('LOD failure notifications propagate through both recursive tier paths');
+
+for (const middle of ['available','missing','broken']) {
+  const id='import-pc-bake-'+middle;
+  const files={'model.glb':true,'lod2.glb':true,...(middle==='missing' ? {} : {'lod1.glb':true})};
+  lib.rememberImport({id,model:'model.glb',files,lods:Object.keys(files).slice(1).map(name=>({name}))});
+  const paths=[];
+  GLTFLoader.prototype.loadAsync=async url=>{
+    const name=url.split('/').at(-1);paths.push(name);
+    if(name==='lod1.glb' && middle==='broken')throw Error('Unavailable LOD');
+    const scene=cube();scene.children[0].geometry.translate(name==='lod1.glb' ? 1 : name==='lod2.glb' ? 2 : 0,0,0);
+    return {scene};
+  };
+  const full=await lib.loadModel(id,{},undefined,{tier:'max'});
+  assert.ok(paths.includes('lod2.glb'));
+  paths.length=0;
+  const baked=await lib.loadModel(id,{bakeOnly:true},undefined,{tier:'max'});
+  assert.equal(paths.includes('lod2.glb'),middle!=='available');
+  for(const i of [0,1]){
+    const meshes = object=>{const rows=[];object.traverse(o=>{if(o.isMesh)rows.push([...o.geometry.attributes.position.array]);});return rows;};
+    assert.deepEqual(meshes(baked.levels[i].object),meshes(full.levels[i].object));
+  }
+  if (middle==='available') {
+    paths.length=0;
+    const lamp=await lib.loadModel(id,{bakeOnly:true,bakeFullLods:new Set([id])},undefined,{tier:'max'});
+    assert.equal(lamp.levels.length,3,'legacy object-lamp bounds can use every loaded level');
+    assert.deepEqual(paths,['lod2.glb'],'already-loaded full and mid detail are reused');
+    lib.disposeObject(lamp);
+  }
+  lib.disposeObject(full);lib.disposeObject(baked);lib.forgetImport(id);
+}
+ok('PC bake preserves full and shadow detail and skips the far LOD when mid detail loads');
 
 for (const metadataOnly of [false,true]) {
  const asset=metadataOnly?'metadata_red_chair':'swap_red_chair',nextAsset='swap_blue_chair';

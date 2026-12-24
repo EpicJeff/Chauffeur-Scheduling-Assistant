@@ -170,6 +170,8 @@ await regression('witnessed outcomes last until a press or a different round',as
      [{state:'failed',baked:1,error:'Unreadable page.',manifest_saved:true},'Bake failed: Unreadable page.'],
      [{state:'cancelled',baked:2,force:true},'Bake cancelled. The house keeps its earlier lighting.'],
      [{state:'cancelled',baked:2,force:true,partial_manifest_saved:true},'Bake cancelled. Lamps finished before the cancel may already be on the house.'],
+     [{state:'cancelled',baked:2,force:true,interrupted_save:true},'Bake cancelled.'],
+     [{state:'cancelled',baked:2,force:true,manifest_saved:true},'Bake cancelled.'],
      [{state:'failed',baked:1,error:'The PC stopped while saving the lighting. Bake again.'},
       'Bake failed: The PC stopped while saving the lighting. Bake again. 1 finished lamp is kept for the next bake, but not on the house yet.'],
      [{state:'failed',baked:1,force:true,error:'The PC stopped while saving the lighting. Bake again.'},

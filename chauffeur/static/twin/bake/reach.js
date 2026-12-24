@@ -73,6 +73,14 @@ export function invalidateMaterialReach(layout, ids = null) {
 }
 const materialInput = mesh => [mesh.material.color?.toArray(), mesh.material.userData.materialId || mesh.material.userData.bakeMaterialId || null,
   mesh.material.userData.materialRevision ?? null];
+export function reachMaterials(layout) {
+  const indices = new Map();
+  const charts = layout.charts.map(chart => materialParts(chart).map(({mesh}) => {
+    if (!indices.has(mesh)) indices.set(mesh, indices.size);
+    return indices.get(mesh);
+  }));
+  return [[...indices.keys()].map(materialInput), charts];
+}
 const footprints=new WeakMap();
 function surfaceInput(chart) {
   if(!boundMaterials(chart))return JSON.stringify([materialInput(chart.mesh),chart.density,

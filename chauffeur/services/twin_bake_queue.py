@@ -17,6 +17,7 @@ _LOCK = threading.RLock()
 _UNFINISHED = {'queued', 'running'}
 _RUNNER = {'name': None, 'last_seen': None}
 _LOG = logging.getLogger(__name__)
+_RUNNER_UPDATE_ID = 'runner-update'
 
 
 def _now():
@@ -67,6 +68,11 @@ def check_runner(runner):
     return runner
 
 
+def _check_runner_update(job_id):
+    if job_id == _RUNNER_UPDATE_ID:
+        raise PermissionError('The PC bake runner needs to reload.')
+
+
 def _seen(runner, now):
     _RUNNER.update(name=runner, last_seen=now)
 
@@ -86,6 +92,8 @@ def _stale(state, now):
                     job['state'] = 'cancelled'
             else:
                 job['state'] = 'queued'
+                if job.get('committing') or job.get('manifest_saved'):
+                    job['interrupted_save'] = True
             job.pop('committing', None)
             job.update(claimed_by=None, heartbeat=None, updated=now)
             changed = True
@@ -145,16 +153,19 @@ def enqueue(round_id, key, publish, asked_by, force=False):
         return _public(job)
 
 
-def claim(runner):
+def claim(runner, *, version_matches=True, legacy=False):
     check_runner(runner)
     with twin_store._LOCK, _LOCK:
         state, now = _load(), _now()
         _seen(runner, now)
         changed = _stale(state, now)
         job = None
-        if not any(j['state'] == 'running' for j in state['jobs']):
+        if (version_matches or legacy) and not any(j['state'] == 'running' for j in state['jobs']):
             queued = [j for j in state['jobs'] if j['state'] == 'queued']
-            if queued:
+            if queued and legacy:
+                # An older page reloads when the offered job answers 409.
+                job = {'id': _RUNNER_UPDATE_ID, 'round': 0, 'key': '', 'force': False}
+            elif queued:
                 job = min(queued, key=lambda j: j['created'])
                 job.pop('committing', None)
                 job.pop('manifest_saved', None)
@@ -181,6 +192,7 @@ def _record_baked(job, baked, baked_ids):
 
 
 def progress(job_id, runner, done, total, phase, baked=None, baked_ids=None):
+    _check_runner_update(job_id)
     if (type(done) is not int or type(total) is not int or not 0 <= done <= total
             or not isinstance(phase, str) or len(phase) > 300):
         raise ValueError('Invalid bake progress.')
@@ -197,6 +209,7 @@ def progress(job_id, runner, done, total, phase, baked=None, baked_ids=None):
 
 def begin_commit(job_id, runner):
     """Order the first page upload with Cancel and replacement."""
+    _check_runner_update(job_id)
     with _LOCK:
         state, now = _load(), _now()
         job = _claimed(state, job_id, runner)
@@ -244,7 +257,13 @@ def save_manifest(key, body, owner):
         else:
             job['partial_manifest_saved'] = True
             job.pop('committing', None)
-        _save(state)
+            job.pop('manifest_saved', None)
+        try:
+            _save(state)
+        except OSError:
+            if saved.get('complete') is not True:
+                raise
+            _LOG.exception('Could not update bake queue after storing complete manifest for job %s', job_id)
         return saved
 
 
@@ -270,6 +289,7 @@ def _saved_job_result(job, manifest):
 
 
 def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=None):
+    _check_runner_update(job_id)
     if type(ok) is not bool or (error is not None and not isinstance(error, str)):
         raise ValueError('Invalid bake result.')
     with twin_store.LIFECYCLE, twin_store._LOCK, _LOCK:
@@ -327,6 +347,7 @@ def cancel(job_id):
 
 
 def get(job_id):
+    _check_runner_update(job_id)
     with _LOCK:
         return deepcopy(_job(_load(), job_id))
 
