@@ -1,4 +1,6 @@
 import copy
+from hashlib import sha256
+from threading import Lock
 from services import win_loopback as _win_loopback  # Windows dev loopback guard; no-op elsewhere
 _win_loopback.install()
 import logging
@@ -1707,6 +1709,31 @@ def _twin_modules() -> list:
 templates.env.globals['twin_modules'] = _twin_modules
 
 
+_BAKE_RUNNER_TEMPLATE = 'house_twin_bake_runner.html'
+_BAKE_RUNNER_VENDOR = {
+    'three': 'static/vendor/three-r187/three.module.js',
+    'gltf_exporter': 'static/vendor/three-r187/addons/exporters/GLTFExporter.js',
+    'ez_tree': 'static/vendor/ez-tree/ez-tree.es.js',
+    'lucide': 'static/vendor/lucide/icons.js',
+    'meshopt': 'static/vendor/meshoptimizer-1.3.0/meshopt_simplifier.js',
+}
+_BAKE_RUNNER_VERSION = None
+_BAKE_RUNNER_VERSION_LOCK = Lock()
+
+
+def _bake_runner_version() -> str:
+    global _BAKE_RUNNER_VERSION
+    with _BAKE_RUNNER_VERSION_LOCK:
+        if _BAKE_RUNNER_VERSION is None:
+            # The module list includes the solar conduit and LOD workers.
+            paths = [f'static/twin/{name}.js' for name in _twin_modules()]
+            paths.extend(_BAKE_RUNNER_VENDOR.values())
+            paths.append(f'templates/{_BAKE_RUNNER_TEMPLATE}')
+            versioned_paths = '\n'.join(_versioned(path) for path in paths)
+            _BAKE_RUNNER_VERSION = sha256(versioned_paths.encode('utf-8')).hexdigest()[:16]
+        return _BAKE_RUNNER_VERSION
+
+
 def _shelf_order(request: Request) -> list:
     """Which buttons the panel shelf shows, in order, resolved SERVER-SIDE.
 
@@ -2232,9 +2259,11 @@ def house_twin_bake_runner_page(request: Request):
         launch_hash = runner_launch.resolve(code, consume=True) if who.get('runner') else None
         if not launch_hash:
             raise HTTPException(status_code=401, detail='Runner token refused.')
-    response = templates.TemplateResponse(request=request, name='house_twin_bake_runner.html',
+    response = templates.TemplateResponse(request=request, name=_BAKE_RUNNER_TEMPLATE,
                                       context={'twin_manifest': twin_materials.page_manifest(),
-                                               'twin_object_schema': twin_objects.SCHEMA})
+                                               'twin_object_schema': twin_objects.SCHEMA,
+                                               'runner_version': _bake_runner_version(),
+                                               'runner_vendor': _BAKE_RUNNER_VENDOR})
     if code is None:
         who = auth.identify(request.headers, request.query_params, method='GET', path_template='/house/twin/bake-runner')
     if who.get('runner') and (code is not None or request.headers.get('x-runner-token')):
@@ -7873,9 +7902,9 @@ def house_twin_draft_reset():
     return {'round': _house_editor_call(twin_store.reset_draft)}
 
 
-def _house_queue_call(operation, *args):
+def _house_queue_call(operation, *args, **kwargs):
     try:
-        return operation(*args)
+        return operation(*args, **kwargs)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PermissionError as exc:
@@ -7932,7 +7961,11 @@ def house_bake_queue_launch_code(request: Request):
 def house_bake_queue_claim(request: Request, body: dict = Body(...)):
     from services import twin_bake_queue
     _house_queue_actor(request, runner=True)
-    return {'job': _house_queue_call(twin_bake_queue.claim, body.get('runner'))}
+    legacy = 'version' not in body
+    reload = not legacy and body['version'] != _bake_runner_version()
+    job = _house_queue_call(twin_bake_queue.claim, body.get('runner'),
+                            version_matches=not reload and not legacy, legacy=legacy)
+    return {'job': None, 'reload': True} if reload else {'job': job}
 
 
 @app.get('/api/house/bake-queue/jobs/{job_id}/house')

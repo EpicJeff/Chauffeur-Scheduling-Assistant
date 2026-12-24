@@ -2,8 +2,11 @@
 import hashlib
 import hmac
 import logging
+import os
 from pathlib import Path
+import re
 import subprocess
+import tempfile
 import threading
 import traceback
 from unittest.mock import patch
@@ -20,6 +23,91 @@ def mint(c):
     response = c.client.post(TOKEN, headers=c.mum)
     assert response.status_code == 200, response.text
     return response.json()['runner_token']
+
+
+def current_runner(name):
+    import main
+    return {'runner': name, 'version': main._bake_runner_version()}
+
+
+def test_runner_page_version_is_lazy_and_tracks_module_stats():
+    import main
+    with tempfile.TemporaryDirectory() as tmp, patch.object(main, 'BASE_DIR', tmp):
+        static = Path(tmp) / 'static'
+        module = static / 'twin' / 'sample.js'
+        module.parent.mkdir(parents=True)
+        module.write_text('sample', encoding='utf-8')
+        os.utime(module, (1000, 1000))
+        with patch.object(main, 'STATIC_DIR', static):
+            with patch.object(main, '_BAKE_RUNNER_VERSION', None):
+                first = main._bake_runner_version()
+                os.utime(module, (2000, 2000))
+                assert main._bake_runner_version() == first
+            with patch.object(main, '_BAKE_RUNNER_VERSION', None):
+                assert main._bake_runner_version() != first
+
+
+def test_claim_version_gates_queue_and_legacy_runner():
+    import main
+    from services import twin_bake_queue as queue
+
+    seed()
+    with Ctx() as c, patch.dict(queue._RUNNER, name=None, last_seen=None):
+        c.extra['service_local_grace'] = False
+        headers = {'X-Runner-Token': mint(c)}
+        bad = {'X-Runner-Token': 'bad-token'}
+        page = c.client.get('/house/twin/bake-runner', headers=c.mum)
+        assert page.status_code == 200, page.text
+        rendered = re.search(r'window\.chfRunnerVersion = "([a-f0-9]+)";', page.text)
+        assert rendered, 'The runner page is missing its version'
+        version = rendered.group(1)
+        assert version == main._bake_runner_version()
+        legacy = {'runner': 'pc-legacy'}
+        matching = {'runner': 'pc-current', 'version': version}
+        outdated = {'runner': 'pc-outdated', 'version': 'outdated'}
+
+        def claim(body, actor=headers, status=200):
+            response = c.client.post(QUEUE + '/claim', headers=actor, json=body)
+            assert response.status_code == status, response.text
+            return response.json()
+
+        assert 'job' not in claim(legacy, bad, 401)
+        assert queue.status()['runner']['last_seen'] is None
+        assert claim(legacy) == {'job': None}
+        job = queue.enqueue(ts.current_id(), KEY, True, None, force=True)
+        for body in (legacy, matching, outdated):
+            claim(body, bad, 401)
+        assert queue.get(job['id']) == job
+        with patch.object(queue, '_now', return_value=900):
+            assert claim(outdated) == {'job': None, 'reload': True}
+            assert queue.get(job['id']) == job
+            assert queue.status()['runner'] == {'name': 'pc-outdated', 'last_seen': 900, 'connected': True}
+            assert claim({**legacy, 'version': None}) == {'job': None, 'reload': True}
+            assert claim(legacy) == {'job': {'id': 'runner-update', 'round': 0, 'key': '', 'force': False}}
+            assert queue.get(job['id']) == job
+            state = c.client.get(QUEUE, headers=c.mum).json()
+            assert state['active']['id'] == job['id'] and state['recent'] == []
+            assert state['runner'] == {'name': 'pc-legacy', 'last_seen': 900, 'connected': True}
+
+        stand_in = QUEUE + '/jobs/runner-update'
+        for method, suffix in [('GET', 'house'), ('POST', 'progress'),
+                               ('POST', 'begin-commit'), ('POST', 'finish')]:
+            kwargs = {'json': legacy} if method == 'POST' else {}
+            path = f'{stand_in}/{suffix}'
+            assert c.client.request(method, path, headers=headers, **kwargs).status_code == 409
+            assert c.client.request(method, path, headers=bad, **kwargs).status_code == 401
+
+        with patch.object(queue, '_now', return_value=1000):
+            real = claim(matching)['job']
+            assert (real['id'], real['state'], real['force'], real['publish']) == (job['id'], 'running', True, True)
+            successor = queue.enqueue(ts.current_id(), 'b' * len(KEY), False, None)
+            assert claim(legacy) == {'job': None}
+            assert queue.get(successor['id']) == successor
+        with patch.object(queue, '_now', return_value=1121):
+            assert claim(outdated) == {'job': None, 'reload': True}
+            assert queue.get(job['id'])['state'] == 'cancelled'
+            assert queue.get(successor['id']) == successor
+            assert claim(matching)['job']['id'] == successor['id']
 
 
 def test_token_lifecycle():
@@ -126,7 +214,7 @@ def test_cancel_and_manifest_put_are_ordered():
                 'round': ts.current_id(), 'key': KEY, 'publish': True}).json()
             path = QUEUE + '/jobs/' + job['id']
             runner = {'runner': 'cancel-test'}
-            assert c.client.post(QUEUE + '/claim', headers=headers, json=runner).status_code == 200
+            assert c.client.post(QUEUE + '/claim', headers=headers, json=current_runner('cancel-test')).status_code == 200
             url = '/api/house/bakes/' + KEY
             old = {'pages': 1, 'lights': {}, 'round': job['round'], 'complete': True}
             assert c.client.put(url, headers=headers, json=old).status_code == 200
@@ -185,7 +273,7 @@ def test_http_queue_and_bake_uploads():
         assert all(k in house for k in ('plan', 'round', 'lighting', 'kit_id', 'site', 'stage', 'revision', 'job'))
         for runner in ('', 'has space', 'x' * 65, None, 10):
             assert c.client.post(QUEUE + '/claim', headers=headers, json={'runner': runner}).status_code == 400
-        result = c.client.post(QUEUE + '/claim', headers=headers, json={'runner': 'pc-test'})
+        result = c.client.post(QUEUE + '/claim', headers=headers, json=current_runner('pc-test'))
         assert result.status_code == 200 and result.json()['job']['id'] == job['id'], result.text
         assert result.json()['job']['force'] is True
         assert c.client.post(base + '/progress', headers=headers,
@@ -208,7 +296,7 @@ def test_http_queue_and_bake_uploads():
         assert again.json()['baked'] == 2 and 'baked_ids' not in again.json()
         from services import twin_bake_queue
         with patch.object(twin_bake_queue, '_now', return_value=twin_bake_queue._now() + 121):
-            resumed = c.client.post(QUEUE + '/claim', headers=headers, json={'runner': 'pc-test'})
+            resumed = c.client.post(QUEUE + '/claim', headers=headers, json=current_runner('pc-test'))
             assert resumed.json()['job']['id'] == job['id']
         lease = c.client.post('/api/house/bakes/' + KEY + '/lease', headers=headers, json={'owner': 'pc-test'})
         assert lease.status_code == 200, lease.text
@@ -242,8 +330,8 @@ def test_finish_route_keeps_valid_mismatch_and_drops_bad_shape():
         with Ctx() as c:
             job = twin_bake_queue.enqueue(ts.current_id(), KEY, False, None)
             headers = {'X-Runner-Token': mint(c)}
-            claimed = c.client.post(QUEUE + '/claim', headers=headers, json={'runner': 'pc-test'})
-            assert claimed.status_code == 200
+            claimed = c.client.post(QUEUE + '/claim', headers=headers, json=current_runner('pc-test'))
+            assert claimed.status_code == 200 and claimed.json()['job']['id'] == job['id']
             response = c.client.post(QUEUE + '/jobs/' + job['id'] + '/finish', headers=headers,
                                      json={'runner': 'pc-test', 'ok': False,
                                            'error': 'key-mismatch: runner', 'mismatch': mismatch})

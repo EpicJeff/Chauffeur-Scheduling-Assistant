@@ -1,5 +1,7 @@
 import { loadingBakeStatus } from './bake/progress.js';
 
+const UPDATE_RELOADS = 'chf.bake-runner.update-reloads';
+
 // This module has no eager viewer imports: launch codes are stripped before any
 // assets load, and the controller can run under Node with a fake bake adapter.
 export function credentials(location, history) {
@@ -137,7 +139,7 @@ export async function waitForBake(controller, { expectedKey, signal, report, rea
   }
 }
 
-export function createRunner({ api, runner, mount, bake, status, reload, now = Date.now, renderer = () => '',
+export function createRunner({ api, runner, version, updateStorage, mount, bake, status, reload, now = Date.now, renderer = () => '',
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), lastError = '', rememberError = () => {} }) {
   let refused = false, active = null, hardwareRenderer = null;
   lastError = errorText(lastError);
@@ -153,7 +155,17 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
         status(`No GPU: ${gpu === null ? 'WebGL2 unavailable' : gpu}`); await sleep(60000); return;
       }
       if (gpu) hardwareRenderer = gpu;
-      ({ job } = await json(api, 'api/house/bake-queue/claim', { runner }));
+      const claim = await json(api, 'api/house/bake-queue/claim', { runner, version });
+      if (claim.reload === true) {
+        const attempts = Number(updateStorage?.getItem(UPDATE_RELOADS)) || 0;
+        status('Updating to the new version');
+        await sleep(attempts >= 3 ? 60000 : 1000);
+        updateStorage?.setItem(UPDATE_RELOADS, String(attempts + 1));
+        await reload();
+        return 'reload';
+      }
+      updateStorage?.removeItem(UPDATE_RELOADS);
+      ({ job } = claim);
       if (!job) { status('idle' + (gpu ? `; ${gpu}` : '') + (lastError ? `; last error: ${lastError}` : '')); await sleep(10000); return; }
       active = new AbortController();
       const controller = active, { signal } = controller;
@@ -324,10 +336,15 @@ export async function bootRunner() {
   const [{ mountTwin }, { mountBake }, { base }] = await Promise.all([
     import('./twin_view.js'), import('./bake/runtime.js'), import('./twin_library.js')]);
   const api = (path, init) => globalThis.fetch(base() + path, init);
+  const errorKey = 'chf.bake-runner.error';
+  // v2.499.1213 remembers the stand-in's 409 as a bake error before reloading.
+  if (sessionStorage.getItem(errorKey) === 'HTTP 409: api/house/bake-queue/jobs/runner-update/house')
+    sessionStorage.removeItem(errorKey);
   let root;
-  runner = createRunner({ api, runner: name, status: text => { output.textContent = text; },
-    lastError: sessionStorage.getItem('chf.bake-runner.error') || '',
-    rememberError: text => sessionStorage.setItem('chf.bake-runner.error', text),
+  runner = createRunner({ api, runner: name, version: window.chfRunnerVersion, updateStorage: sessionStorage,
+    status: text => { output.textContent = text; },
+    lastError: sessionStorage.getItem(errorKey) || '',
+    rememberError: text => sessionStorage.setItem(errorKey, text),
     renderer: () => gpuRenderer(),
     reload: () => probeThenReload({ fetch: nativeFetch, status: text => { output.textContent = text; } }),
     mount: async (house, snapshot, reportFiles) => {
