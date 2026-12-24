@@ -8,6 +8,7 @@ import { porchFireplace } from './porch_fireplaces.js';
 import { cloneMaterial } from './material_clone.js';
 import { copyMaterialParams } from './twin_library.js';
 import { reflectionMaterial } from './reflection_probes.js';
+import { TIERS } from './twin_tiers.js';
 
 const EPS=1e-6, I=1/12, gap=I/8;
 const lost=r=>['ghost','proposal'].includes(r.state);
@@ -33,8 +34,8 @@ function clip(poly,axis,value,sign){
   return out;
 }
 
-// `detail` is the tier the shapes are drawn at, `tier` the one their materials are made for.
-export function buildKitchenRuns(ctx,{building,runs,level,group,tier,detail=tier,seed,bakePrefix='kitchen-run',corners=runCorners(building,{butts:true})}){
+// `detail` selects the shapes. `tier` selects their materials.
+export function buildKitchenRuns(ctx,{building,runs,level,group,tier,detail=TIERS[tier]?.runDetail,seed,bakePrefix='kitchen-run',corners=runCorners(building,{butts:true})}){
   const {THREE,boxGeometry,mergeParts,mesh,tagPart,material,materialSlot,materialKit,materials,
     mat,kindMat,kindRef,surfaceRef,use,batch,bakeMatrix,dark,glass,red,whiteAppliance,buildApplianceModel}=ctx;
   let container=null;
@@ -44,7 +45,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,detail=tier
     const owner=building.runs.find(r=>r.id===c.owner),parsed=kitchenRun(owner),elements=parsed.elements;
     if(parsed.extension?.end===c.owner_end)return false;
     return canOwnCorner(elements[c.owner_end==='start'?0:elements.length-1]);
-  }),buttPairs=corners.filter(c=>c.butt),high=detail==='high'||detail==='max',reveal=high?gap:0;
+  }),buttPairs=corners.filter(c=>c.butt),high=detail==='high',reveal=high?gap:0;
   for(const run of runs){
     if(lost(run)||runError(building,run))continue;
     if(!container){

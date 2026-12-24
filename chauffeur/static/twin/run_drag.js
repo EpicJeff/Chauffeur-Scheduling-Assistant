@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { buildKitchenRuns } from './kitchen_run_geometry.js';
+import { TIERS } from './twin_tiers.js';
 import { floorPiece, runFrame, islandFrame, runSpan, runTop, runFit, runUpperCuts, runCorners, lineSpan, hostSpan, lost, runOverlapNeighbours, satOverlapFt, wallRunFootprint, applianceHandleRight } from './kitchen_runs.js';
 import { porchFireplace } from './porch_fireplaces.js';
 import { createPieceVisibility } from './twin_visibility.js';
@@ -9,6 +10,7 @@ import { offsetSurfaceUvs, offsetSurfaceUvParts } from './twin_library.js';
 // Geometry and materials belong to different lifetimes: a gesture owns only
 // its new buffers, and borrows the exact settled slot materials.
 export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxGeometry,tier}){
+  const detail=TIERS[tier]?.runDetail;
   const island=floorPiece(run),f=island?islandFrame(building,run):runFrame(building,run);
   if(!f?.room||!parent)return null;
   // The public level registry points to a domain wrapper; its local child
@@ -158,7 +160,7 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
       const other=b.runs.find(o=>o.id===id);if(!floorPiece(other))return [];
       const g=settledFrames.get(id)||islandFrame(b,other);return [[id,satOverlapFt(footprint(),g.footprint)*12>=.05]];
     });
-    const handles=(tier==='high'||tier==='max')&&frame?frame.elements.filter(e=>(e.type==='beverage_fridge'||e.type==='wine_column'&&r.elements[e.index].variant!=='double')&&!r.elements[e.index].model)
+    const handles=detail==='high'&&frame?frame.elements.filter(e=>(e.type==='beverage_fridge'||e.type==='wine_column'&&r.elements[e.index].variant!=='double')&&!r.elements[e.index].model)
       .map(e=>applianceHandleRight(r,frame,e.lo_ft,e.hi_ft)):[];
     return JSON.stringify({islands,handles,cuts:floorPiece(r)?[]:runUpperCuts(b,r).map(c=>({...c,lo_ft:round(c.lo_ft-s.lo_ft),hi_ft:round(c.hi_ft-s.lo_ft)})),
       corners:corners.filter(c=>c.owner===r.id||c.other===r.id).map(c=>({...c,relative_ft:round(c.corner.reduce((n,v,i)=>n+(v-frame.face[i])*frame.along[i],0))})),
@@ -202,7 +204,7 @@ export function createRunDrag({building,run,parent,parts,partsFor=()=>parts,boxG
       }
       content.position.set(0,0,0);group.position.set(0,0,0);group.rotation.set(0,0,0);
       try{
-        buildKitchenRuns(ctx,{building:b,runs,level,group:content,tier,seed:`${building.id}:${level.id}:kitchen-run`,corners});
+        buildKitchenRuns(ctx,{building:b,runs,level,group:content,tier,detail,seed:`${building.id}:${level.id}:kitchen-run`,corners});
         offsetSurfaceUvParts(uvParts,settledBounds);
         for(const r of runs)copyModels(b,r);
       }finally{uvParts.length=0;}

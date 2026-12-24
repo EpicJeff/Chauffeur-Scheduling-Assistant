@@ -1,5 +1,6 @@
 import { buildFireplaceBody, fireplaceEnds, fireplaceRoles } from './fireplace_body.js';
 import { buildKitchenRuns } from './kitchen_run_geometry.js';
+import { TIERS } from './twin_tiers.js';
 import { floorPiece, runError, runFrame, islandFrame } from './kitchen_runs.js';
 import { twinDanger } from './palette.js';
 import { porchFireplaceObstacles } from './porch_fireplace_obstacles.js';
@@ -1141,8 +1142,8 @@ export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSourc
   if (!opts.bakeSource) captureBakeMaterials(root);
   if (!opts.bakeSource) {
     const owned=bakeOwned=[...root.children,...[...next.buildings.values()].map(entry=>entry.model.root),...Object.values(groups.levels)];
-    // Only High/Max draw the canonical receiving detail. Cheaper tiers rebuild
-    // the neutral house so one atlas serves the editor, runner and every viewer.
+    // Keep the neutral source and clone eligibility independent of display
+    // detail so one atlas serves the editor, runner and every viewer.
     makeBakeSource = () => (tier === 'high' || tier === 'max') && !opts.editableLevel && defaultBuildingFinishes(plan,kit) ? cloneBakeGeometry(root,owned)
       : buildTwin(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, BAKE_SOURCE_TIER,
         {viewing: !!opts.viewing, bakeSource: true, gutters: placement, weatherSampleSource: root}).root;
@@ -6848,14 +6849,14 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             return placement;
           },
         };
-        const spec={building:b,runs,level,group:runGroup,tier,detail:hostFaces?BAKE_SOURCE_TIER:tier,
+        const spec={building:b,runs,level,group:runGroup,tier,detail:hostFaces?BAKE_SOURCE_TIER:TIERS[tier]?.runDetail,
           seed:`${b.id}:${level.id}:kitchen-run`,bakePrefix:'kitchen-run'};
         const kitchen=buildKitchenRuns(context,spec);
         kitchenBatches.push(kitchen);
         if(kitchen.group&&!hostFaces&&(tier==='low'||tier==='medium')){
           // The neutral house already has High geometry. Rebuild only the
-          // authored runs for alpha coverage, including parts omitted by this
-          // view and slots whose finish changes the shape of the run.
+          // authored runs for alpha coverage, including slots whose finish
+          // changes the shape of the run.
           registerCanonicalRunAlpha(kitchen.group,collect=>{
             const temporary=new THREE.Group(),parent=new THREE.Group();
             temporary.scale.setScalar(FT);

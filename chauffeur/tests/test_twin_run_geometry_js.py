@@ -786,7 +786,7 @@ await regression('Bath demo costs pinned separately from existing scenes',async(
   const textures=new Set(rows.flatMap(x=>Object.values(x.material).filter(v=>v?.isTexture)));
   const programs=new Set(rows.map(x=>JSON.stringify([x.material.type,x.material.defines||{},x.material.customProgramCacheKey()])));
   console.log('BATH_DEMO_COST '+JSON.stringify({...stats,programs:programs.size,textures:textures.size}));
-  assert.equal(stats.draws,6);assert.equal(stats.triangles,tier==='high'?1628:740);assert.equal(programs.size,tier==='low'?2:3);assert.equal(textures.size,0);
+  assert.equal(stats.draws,6);assert.equal(stats.triangles,tier==='low'?740:1628);assert.equal(programs.size,tier==='low'?2:3);assert.equal(textures.size,0);
  }
 });
 await regression('Task 34 tall toppers share neighbouring split and keep appliances below it',async()=>{
