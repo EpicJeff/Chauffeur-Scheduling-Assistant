@@ -164,7 +164,7 @@ export function staleLightStatus(ids, names, reasons, grid = false) {
 }
 
 export function mountBake(view, root, { host, mode = 'manual', parent = false, display = true, disabledReason = '', blocked = () => '', controls = view.controls, layout: requestedLayout, poll: pollMs = 10000,
-  expectedKey = null, allowEmpty = false, onLight = null, background = null, forceRound = null,
+  expectedKey = null, allowEmpty = false, onLight = null, background = null, forceRound = null, unattended = false,
   api: request = (path, init) => fetch(base() + path, init) } = {}) {
   let retained = view.bake?.snapshot?.();
   // A fetch that rejects is the network being away, which the poll rides out in silence.
@@ -451,7 +451,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     }
     if (!valid()) throw new Error('The bake round changed.');
     if (view.yardError) throw view.yardError;
-    if (!document.hidden && globalThis.requestIdleCallback) {
+    if (!unattended && !document.hidden && globalThis.requestIdleCallback) {
       await new Promise(resolve => requestIdleCallback(resolve, { timeout: 100 }));
     } else await yieldTask();
     if (!valid()) throw new Error('The bake round changed.');
@@ -1083,7 +1083,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         // A repaired missing chunk can leave the manifest byte-for-byte equal.
         // Recheck existence after this person's step rather than keeping 404s.
         if (inspectOnly) manifestText = null;
-        await loadPages();
+        if (!unattended) await loadPages();
       }
       // A competing publication can change the lights while settle takes the lease.
       const current = () => valid() && mine === generation && input === lightsKey;
@@ -1093,13 +1093,14 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       const settled = !(await baker.staleLights()).length;
       if (!current()) return;
       if (!settled) {
-        if (inspectOnly) await loadPages();
+        if (inspectOnly || unattended) await loadPages();
         if (!current()) return;
         if (!automatic && !pendingForce) requested = false;
         return false;
       }
       forceIntent = null; retryAttempts = 0;
-      if (inspectOnly) { materialDirty = false; await loadPages(); }
+      if (inspectOnly) materialDirty = false;
+      if (inspectOnly || unattended) await loadPages();
       if (!current()) return;
       settledGeneration = mine;
       // A re-bake asked for while this run was finishing still has to start.

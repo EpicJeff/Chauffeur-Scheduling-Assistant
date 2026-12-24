@@ -116,11 +116,16 @@ def test_stale_jobs_and_connected_window():
     with patch.object(queue, '_now', return_value=131):
         assert not queue.status()['runner']['connected']
         assert queue.status()['active']['state'] == 'running'
-    with patch.object(queue, '_now', return_value=221):
+    with patch.object(queue, '_now', return_value=219):
+        assert queue.status()['active']['claimed_by'] == 'pc'
+    with patch.object(queue, '_now', return_value=220):
         current = queue.status()['active']
         assert current['state'] == 'queued' and current['claimed_by'] is None
         assert current['progress']['done'] == 2
         assert queue.claim('new')['id'] == job['id']
+        raises(PermissionError, queue.progress, job['id'], 'pc', 3, 4, 'lights')
+        raises(PermissionError, queue.finish, job['id'], 'pc', True)
+        assert queue.status()['active']['claimed_by'] == 'new'
         queue.cancel(job['id'])
     with patch.object(queue, '_now', return_value=342):
         assert queue.claim('new') is None

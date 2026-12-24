@@ -311,6 +311,35 @@ await check('settled_waits_for_round_stamp_and_resets_on_new_run_and_cancel', as
     assert.equal(desk.controller.state().settled,false,'cancel clears settlement');
   } finally { releaseStamp(); desk.controller.stop(); }
 });
+await check('unattended_bake_skips_idle_and_intermediate_display_reads', async () => {
+  const previous = globalThis.requestIdleCallback;
+  async function run(unattended) {
+    let idles = 0, displayReads = 0, readsAtLight = [];
+    globalThis.requestIdleCallback = callback => { idles++; setImmediate(callback); };
+    const desk = await context('high', null, [k1, h1], {poll:0, runtime:{unattended,
+      onLight:() => { readsAtLight.push(displayReads); }}, api(path, init, next) {
+        if (!init?.method && path.endsWith('.png') && init?.headers && init.headers['If-None-Match'] !== '*') displayReads++;
+        return next(path, init);
+      }});
+    try {
+      await until(() => desk.controller.state().settled, 'run finishes and settles');
+      const {complete, settled, stale, baked, error, staleGrids, done, total, grid} = desk.controller.state();
+      assert.equal(complete, true);
+      assert.deepEqual(stale, []);
+      assert.deepEqual(staleGrids, []);
+      assert.equal(error, null);
+      assert.equal(baked.length, 2);
+      assert.equal(idles > 0, !unattended);
+      assert.equal(readsAtLight[0], 0);
+      assert.equal(readsAtLight[1] > 0, !unattended);
+      assert.ok(displayReads > readsAtLight[1], 'final display state is loaded');
+      return {state:{complete, settled, stale, baked, error, staleGrids, done, total, points:grid.points, bytes:grid.bytes},
+        manifests:desk.server.manifests, pages:desk.server.pages, grids:desk.server.grids};
+    } finally { desk.controller.stop(); }
+  }
+  try { assert.deepEqual(await run(true), await run(false)); }
+  finally { globalThis.requestIdleCallback = previous; }
+});
 await check('forced_mount_runs_once_and_resumes_the_same_job', async () => {
   const forceRound = 'forced-job-123';
   let first, resumed, complete;
@@ -1495,6 +1524,44 @@ await check('unsettled_forced_run_retains_intent_for_the_next_attempt', async ()
     assert.equal(desk.controller.state().settled,true);
     assert.ok(Object.values(server.manifests.get(key).lights).every(light=>light.forceRound===force));
   } finally {desk.controller.stop();}
+});
+for (const force of [false, true]) await check(force ? 'unsettled_closing_load_preserves_queued_now'
+  : 'unsettled_closing_load_preserves_cancel_then_bake', async () => {
+  const server = fakeServer({leaseRequired:true}), lights = [k1];
+  const seeded = await context('high',server,lights,{mode:'manual',display:false,poll:0});
+  try { await seeded.controller.start(); } finally { seeded.controller.stop(); }
+  const key = seeded.controller.state().key, saved = server.manifests.get(key);
+  const manifestPath = `api/house/bakes/${key}`;
+  saved.complete = false;
+  let competingWrite = false, closing = false, insideLoad = false, releaseLoad;
+  const gate = new Promise(resolve => { releaseLoad = resolve; });
+  const desk = await context('high',server,lights,{mode:'manual',display:false,poll:0,
+    async api(path,init,next) {
+      if (path === `${manifestPath}/lease`) {
+        const {action} = JSON.parse(init.body);
+        if (!competingWrite && action === 'acquire') {
+          competingWrite = true;
+          delete saved.lights.k1;
+        } else if (competingWrite && action === 'release' && !closing) closing = true;
+      }
+      if (closing && path === manifestPath && !init?.method) { insideLoad = true; await gate; }
+      return next(path,init);
+    }});
+  const first = [], result = [];
+  try {
+    const initial = desk.controller.start(value => first.push(value));
+    await until(() => insideLoad, 'unsettled run waits inside its closing loadPages');
+    assert.equal(desk.controller.state().baking, true);
+    if (!force) desk.controller.cancel();
+    await desk.controller[force ? 'now' : 'start'](value => result.push(value));
+    releaseLoad();
+    await initial;
+    await until(() => result.length === 1, 'the queued press reports');
+    assert.deepEqual(first, force ? [] : [{state:'cancelled'}]);
+    assert.deepEqual(result, [{state:'done',baked:1}]);
+    assert.equal(desk.controller.state().settled, true);
+    assert.equal(server.manifests.get(key).complete, true);
+  } finally { releaseLoad(); desk.controller.stop(); }
 });
 await check('local_press_counts_its_own_lamps_across_retry', async () => retryClock(async advance => {
   const server = fakeServer({leaseRequired:true}); let failed = false;

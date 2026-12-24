@@ -140,8 +140,8 @@ function addTarget(renderer, from, to, camera) {
     blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor }));
   quad.frustumCulled = false;
   const scene = new THREE.Scene(); scene.add(quad);
-  renderer.setRenderTarget(to); renderer.render(scene, camera);
-  quad.geometry.dispose(); quad.material.dispose();
+  try { renderer.setRenderTarget(to); renderer.render(scene, camera); }
+  finally { quad.geometry.dispose(); quad.material.dispose(); }
 }
 
 export function occluders(view, source, range, includeModels = true, ownCopyId = null) {
@@ -160,19 +160,62 @@ export function occluders(view, source, range, includeModels = true, ownCopyId =
   return scene;
 }
 
-export async function renderPage(view, renderer, charts, size, light, layout, atlas,
-  { deferBounce = false, deferSumEncoding = false, checkpoint = async () => {}, onSample = null } = {}) {
+export async function createLampShadows(view, light, checkpoint = async () => {}) {
   // The editor's model-bearing physical build loads imports asynchronously.
   // Do not publish a fresh page made before those blockers exist.
   await view.bake?.modelReady?.();
   await checkpoint();
   const { source, range: reach } = lightSource(view.plan, light), far = Math.max(reach * 2, 30);
-  const target = new THREE.WebGLRenderTarget(size, size, { depthBuffer: false, type: THREE.HalfFloatType });
   const fixtureModels = light.emitters?.some(e => e.model_fixture_id != null);
-  const scene = proxies(charts, size, atlas), blockers = occluders(view, source, reach, !onSample && !fixtureModels);
-  const models = new THREE.Scene();
-  if (onSample && !fixtureModels) for (const mesh of modelOccluderMeshes(view.bake?.modelRoot?.(), view.plan, source, reach)) models.add(mesh);
-  const emitterModels = new Map();
+  const blockers = occluders(view, source, reach, false), models = new THREE.Scene();
+  const modelSets = new Map();
+  const depth = new THREE.ShaderMaterial({ side: THREE.DoubleSide, vertexShader: worldVertex,
+    uniforms: { source: { value: source.clone() }, farPlane: { value: far } },
+    fragmentShader: `uniform vec3 source; uniform float farPlane; varying vec3 wp;
+void main(){gl_FragColor = vec4(vec3(length(wp-source)/farPlane),1.0);}` });
+  const shadow = new THREE.WebGLCubeRenderTarget(512, { type: THREE.HalfFloatType,
+    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+  const cube = new THREE.CubeCamera(.02, far, shadow);
+  cube.coordinateSystem = THREE.WebGLCoordinateSystem; cube.updateCoordinateSystem();
+  blockers.overrideMaterial = models.overrideMaterial = depth;
+  return {source, reach, far, fixtureModels, blockers, models, depth, shadow, cube,
+    modelMeshes(index = null) {
+      if (!modelSets.has(index)) {
+        // Containment and its owning-shade exception belong to one emitter.
+        const emitter = index === null ? null : light.emitters[index];
+        const bounds = emitter ? lightSource(view.plan, {emitters: [emitter]}) : {source, range: reach};
+        const owner = emitter?.model_fixture_id;
+        modelSets.set(index, modelOccluderMeshes(view.bake?.modelRoot?.(), view.plan, bounds.source, bounds.range,
+          owner == null ? null : `fixture:${owner}`));
+      }
+      return modelSets.get(index);
+    },
+    dispose() {
+      // Casters borrow geometry and materials from the source or its range cache.
+      blockers.clear(); models.clear(); modelSets.clear(); depth.dispose(); shadow.dispose();
+    }
+  };
+}
+
+export async function renderPage(view, renderer, charts, size, light, layout, atlas,
+  { deferBounce = false, deferSumEncoding = false, checkpoint = async () => {}, onSample = null, shadows = null } = {}) {
+  const ownShadows = !shadows;
+  if (ownShadows) shadows = await createLampShadows(view, light, checkpoint);
+  else await checkpoint();
+  try {
+    return await renderLampPage(view, renderer, charts, size, light, atlas, shadows,
+      {deferBounce, deferSumEncoding, checkpoint, onSample});
+  } finally { if (ownShadows) shadows.dispose(); }
+}
+
+async function renderLampPage(view, renderer, charts, size, light, atlas,
+  {source, reach, far, fixtureModels, blockers, models, depth, shadow, cube, modelMeshes},
+  {deferBounce, deferSumEncoding, checkpoint, onSample}) {
+  const target = new THREE.WebGLRenderTarget(size, size, { depthBuffer: false, type: THREE.HalfFloatType });
+  const scene = proxies(charts, size, atlas);
+  // The grid samples structural depth before placed models are drawn. All
+  // subsequent pages draw both in the same pass, in the original mesh order.
+  const destination = onSample ? models : blockers;
   let currentEmitter = null, activeModels = [];
   const saved = { target: renderer.getRenderTarget(), color: renderer.getClearColor(new THREE.Color()),
     alpha: renderer.getClearAlpha(), tone: renderer.toneMapping, auto: renderer.autoClear, xr: renderer.xr.enabled };
@@ -190,21 +233,15 @@ export async function renderPage(view, renderer, charts, size, light, layout, at
     renderer.toneMapping = THREE.NoToneMapping; renderer.xr.enabled = false;
   };
   const camera = new THREE.Camera();
-  let shadow, material, depth, covers = null, clear = null, front = null;
+  let material, covers = null, clear = null, front = null;
   try {
+    if (!fixtureModels) {
+      activeModels = modelMeshes();
+      if (activeModels.length) destination.add(...activeModels);
+    }
     renderer.toneMapping = THREE.NoToneMapping; renderer.xr.enabled = false;
     renderer.setClearColor(0, 0); renderer.setRenderTarget(target); renderer.clear();
     const samples = bakeSamples(view.plan, light);
-    shadow = new THREE.WebGLCubeRenderTarget(512, { type: THREE.HalfFloatType,
-      minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
-    const cube = new THREE.CubeCamera(.02, far, shadow);
-    cube.coordinateSystem = THREE.WebGLCoordinateSystem; cube.updateCoordinateSystem();
-    depth = new THREE.ShaderMaterial({ side: THREE.DoubleSide, vertexShader: worldVertex,
-      uniforms: { source: { value: source.clone() }, farPlane: { value: far } },
-      fragmentShader: `uniform vec3 source; uniform float farPlane; varying vec3 wp;
-void main(){gl_FragColor = vec4(vec3(length(wp-source)/farPlane),1.0);}` });
-    blockers.overrideMaterial = depth;
-    models.overrideMaterial = depth;
     material = new THREE.ShaderMaterial({ vertexShader: atlasVertex, fragmentShader: light.emitters ? fixtureFragment : pointFragment,
       depthTest: false, depthWrite: false, transparent: true, blending: THREE.AdditiveBlending,
       uniforms: { depthCube: { value: shadow.texture }, source: { value: source.clone() }, reach: { value: reach },
@@ -224,18 +261,8 @@ void main(){gl_FragColor = vec4(vec3(length(wp-source)/farPlane),1.0);}` });
     for (const sample of samples) {
       await nextFrame();
       if (fixtureModels && currentEmitter !== sample.emitter) {
-        // An entity can drive several fixtures/light points. Containment and
-        // its owning-shade exception belong to this emitter, not their centre.
-        const emitter = light.emitters[sample.emitter];
-        if (!emitterModels.has(sample.emitter)) {
-          const {source: emitterSource, range: emitterRange} = lightSource(view.plan, {emitters: [emitter]});
-          emitterModels.set(sample.emitter,
-            modelOccluderMeshes(view.bake?.modelRoot?.(), view.plan, emitterSource, emitterRange,
-              emitter.model_fixture_id == null ? null : `fixture:${emitter.model_fixture_id}`));
-        }
-        const destination = onSample ? models : blockers;
         for (const mesh of activeModels) destination.remove(mesh);
-        activeModels = emitterModels.get(sample.emitter);
+        activeModels = modelMeshes(sample.emitter);
         if (activeModels.length) destination.add(...activeModels);
         currentEmitter = sample.emitter;
       }
@@ -286,10 +313,13 @@ void main(){gl_FragColor = vec4(vec3(length(wp-source)/farPlane),1.0);}` });
     if (!deferBounce) dilateCharts(bytes, charts, size);
     return bytes;
   } finally {
-    restore();
-    for (const o of scene.children) o.geometry.dispose();
-    for (const o of covers?.children || []) o.geometry.dispose();
-    material?.dispose(); depth?.dispose(); clear?.dispose(); front?.dispose(); target.dispose(); shadow?.dispose();
+    try { restore(); }
+    finally {
+      for (const mesh of activeModels) destination.remove(mesh);
+      for (const o of scene.children) o.geometry.dispose();
+      for (const o of covers?.children || []) o.geometry.dispose();
+      material?.dispose(); clear?.dispose(); front?.dispose(); target.dispose();
+    }
   }
 }
 

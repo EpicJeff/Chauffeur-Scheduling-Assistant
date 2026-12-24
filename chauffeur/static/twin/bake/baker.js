@@ -1,5 +1,5 @@
 import { assignChannels, CHANNEL_FALLBACK, CHART_STATS, fingerprint, atlasMesh } from './atlas.js';
-import { renderPage, roomFills, dilateCharts, encodeSumPages, filterCharts } from './bake_pass.js';
+import { createLampShadows, renderPage, roomFills, dilateCharts, encodeSumPages, filterCharts } from './bake_pass.js';
 import { withBakeLease, bakeHTTPError } from './bake_lock.js';
 import { reachLights, lightSource } from './reach.js';
 import { placedCopies, copyInputs, modelRecords } from './model_occluders.js';
@@ -343,7 +343,7 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     const entry = packed.entries[id];
     runGridLayout ||= gridLayout(plan);
     const existingGrid = !activeForce && gridReceipts.get(entry.grid) === runGridLayout.hash;
-    let gridUpload = null, accumulator = null, data = null, indices = null;
+    let gridUpload = null, accumulator = null, data = null, indices = null, shadows = null;
     let lightGrid = {points: 0, bytes: 0, ms: 0, maskMs: 0, foldedOrDropped: 0};
     try {
       if (entry.grid && !existingGrid) {
@@ -379,7 +379,9 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
           accumulator.sample(texture, sample.source, far, sample.emitter ?? 0, sample.visibilityWeight ?? sample.weight);
           lightGrid.ms += performance.now() - start;
         } : null;
-        const pixels = await renderPage(bakeView, renderer, mine, size, light, layout, atlas, {deferBounce:true, deferSumEncoding:true, checkpoint, onSample});
+        shadows ||= await createLampShadows(bakeView, light, checkpoint);
+        const pixels = await renderPage(bakeView, renderer, mine, size, light, layout, atlas,
+          {deferBounce:true, deferSumEncoding:true, checkpoint, onSample, shadows});
         await checkpoint();
         if (!valid()) return null;
         if (!gridOnly) rendered.push({page, charts:mine, ...(light.kind === 3 ? pixels : {bytes:pixels})});
@@ -397,7 +399,7 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
       } else if (existingGrid) entry.gridLayout = runGridLayout.hash;
       if (lightGrid.points) grid = {...lightGrid};
       onGrid({...grid});
-    } finally { accumulator?.dispose(); }
+    } finally { shadows?.dispose(); accumulator?.dispose(); }
     if (light.kind === 3 && !gridOnly) {
       const scale = await encodeSumPages(rendered, size);
       if (!valid()) return null;

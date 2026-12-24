@@ -45,10 +45,23 @@ export function progressReporter(send, now = Date.now) {
 }
 
 async function json(api, path, body) {
-  const response = await api(path, { signal: AbortSignal.timeout(15000), ...(body === undefined ? {} :
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
-  if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}: ${path}`), { status: response.status });
-  return response.json();
+  const signal = AbortSignal.timeout(15000);
+  try {
+    const response = await api(path, { signal, ...(body === undefined ? {} :
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
+    if (!response.ok) throw Object.assign(new Error(`The app returned HTTP ${response.status}.`), { status: response.status });
+    return await response.json();
+  } catch (error) {
+    if (!error.status && signal.aborted) throw new Error('The app did not answer in time.');
+    if (error.name === 'TypeError') throw new Error('Could not reach the app.');
+    if (error.name === 'SyntaxError') throw new Error('The app returned an unreadable response.');
+    throw error;
+  }
+}
+
+function errorText(error) {
+  const message = String(error.message || error);
+  return error.name === 'TimeoutError' || /signal timed out/i.test(message) ? 'The app did not answer in time.' : message;
 }
 
 // Navigation failures must be retried from this live document, not a Chrome error page.
@@ -73,10 +86,17 @@ export function gpuRenderer(document = globalThis.document) {
   } finally { gl.getExtension('WEBGL_lose_context')?.loseContext(); }
 }
 
-export async function waitForHouse(view, sleep = ms => new Promise(resolve => setTimeout(resolve, ms))) {
-  await view.neighbourhood?.ready;
-  while (!view.ready || view.yardSettling) await sleep(50);
-  if (view.yardError) throw view.yardError;
+export async function waitForHouse(view, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), signal) {
+  if (signal?.aborted) return;
+  const neighbourhood = view.neighbourhood?.ready;
+  if (neighbourhood && signal) {
+    const {promise, resolve} = Promise.withResolvers();
+    signal.addEventListener('abort', resolve, {once:true});
+    try { await Promise.race([neighbourhood, promise]); }
+    finally { signal.removeEventListener('abort', resolve); }
+  } else await neighbourhood;
+  while (!signal?.aborted && (!view.ready || view.yardSettling)) await sleep(50);
+  if (!signal?.aborted && view.yardError) throw view.yardError;
 }
 
 function bakeProgress({done, total, baked}) {
@@ -116,11 +136,12 @@ export async function waitForBake(controller, { expectedKey, signal, report, rea
 export function createRunner({ api, runner, mount, bake, status, reload, now = Date.now, renderer = () => '',
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), lastError = '', rememberError = () => {} }) {
   let refused = false, active = null, hardwareRenderer = null;
-  const saveError = error => { lastError = String(error.message || error).slice(0, 300); rememberError(lastError); return lastError; };
+  lastError = errorText(lastError);
+  const saveError = error => { lastError = errorText(error).slice(0, 300); rememberError(lastError); return lastError; };
   function refuse() { refused = true; active?.abort(); status('Runner token refused'); }
   const assertAuth = () => { if (refused) throw Object.assign(new Error('Runner token refused'), { status: 401 }); };
   async function step() {
-    let mounted = null, timer = null, fault = null, job = null;
+    let mounted = null, timer = null, fault = null, job = null, lostJob = false;
     refused = false;
     try {
       const gpu = hardwareRenderer ?? renderer();
@@ -133,27 +154,38 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
       active = new AbortController();
       const path = `api/house/bake-queue/jobs/${encodeURIComponent(job.id)}`;
       let current = { done: 0, total: 0, phase: 'loading' };
-      let failures = 0, lastHeartbeat = now();
+      let lastHeartbeat = now();
       const progress = progressReporter(async state => {
         assertAuth();
+        if (fault) throw fault;
         status(`Job ${job.id}, round ${job.round}: ${state.done}/${state.total} ${state.phase}`);
         try {
           const answer = await json(api, path + '/progress', { runner, ...state });
-          lastHeartbeat = now(); failures = 0;
+          lastHeartbeat = now();
           if (answer.cancel) active.abort();
         } catch (error) {
-          if (error.status === 401 || ++failures >= 3 || now() - lastHeartbeat >= 60000) throw error;
+          if (error.status === 401) { refuse(); throw error; }
+          if (error.status === 409) {
+            lostJob = true;
+            fault = error;
+          } else if (now() - lastHeartbeat >= 300000) {
+            fault = new Error('The app did not answer for 5 minutes.');
+          }
+          if (fault) { active.abort(); throw fault; }
         }
       }, now);
       const report = (state, finished = false) => { current = state; return progress(state, finished); };
       let error = null, ok = false, mismatch = null, bakedIds;
       try {
-        const house = await json(api, path + '/house');
+        const house = await json(api, path + '/house').catch(error => {
+          if (error.status === 409) lostJob = true;
+          throw error;
+        });
         await report(current);
         // Heartbeats cover kit/model/atlas loading too, not just the GPU loop.
         timer = setInterval(() => {
           // A stalled main thread is not a failed heartbeat: try sending first.
-          progress(current).catch(error => { fault = error; active?.abort(); });
+          progress(current).catch(() => {}); // Terminal replies already abort in progress().
         }, 2000);
         if (!active.signal.aborted) {
           const snapshot = snapshotAPI(api, house);
@@ -170,7 +202,7 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
           }
         }
       } catch (failure) {
-        if (failure.status === 401) throw failure;
+        if (failure.status === 401 || lostJob) throw failure;
         error = saveError(failure);
         if (failure.message?.startsWith('key-mismatch: ') && Array.isArray(failure.parts))
           mismatch = {key: failure.key, parts: failure.parts};
@@ -178,7 +210,7 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
       clearInterval(timer); timer = null;
       try { await progress(current); } // Drain any in-flight heartbeat before finishing.
       catch (failure) {
-        if (failure.status === 401) throw failure;
+        if (failure.status === 401 || lostJob) throw failure;
         ok = false; error = saveError(failure); mismatch = null;
       }
       assertAuth();
@@ -193,7 +225,7 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
         catch (failure) {
           if (failure.status === 401) throw failure;
           if (failure.status === 409) break; // The job no longer belongs to this runner.
-          status(String(failure.message || failure));
+          status(errorText(failure));
           const remaining = 300000 - Math.max(waited, now() - finishStarted);
           if (remaining <= 0) { saveError(failure); break; }
           const delay = Math.min(waited ? 30000 : 10000, remaining);
@@ -209,7 +241,7 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
       clearInterval(timer); timer = null; mounted?.dispose(); mounted = null;
       if (error.status === 401 || refused) { refuse(); await sleep(60000); }
       else {
-        status(saveError(error));
+        status(lostJob ? 'This bake job is no longer assigned to this PC.' : saveError(error));
         if (job) { await reload(); return 'reload'; }
         await sleep(10000);
       }
@@ -271,9 +303,10 @@ export async function bootRunner() {
       return { view, dispose: () => view.dispose() };
     },
     bake: async (view, snapshot, report, signal, { expectedKey, forceRound, setBakedIds }) => {
-      await waitForHouse(view);
+      await waitForHouse(view, undefined, signal);
       if (signal.aborted) return;
-      const controller = mountBake(view, root, { mode: 'auto', api: snapshot, poll: 0, allowEmpty: true, expectedKey, forceRound,
+      view.holdDrawing();
+      const controller = mountBake(view, root, { mode: 'auto', api: snapshot, poll: 0, unattended: true, allowEmpty: true, expectedKey, forceRound,
         onLight: state => report(bakeProgress(state), true) });
       const cancel = () => controller.cancel();
       signal.addEventListener('abort', cancel);
