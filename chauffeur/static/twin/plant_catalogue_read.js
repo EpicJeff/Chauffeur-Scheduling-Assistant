@@ -1,3 +1,10 @@
+export function validPlantCatalogue(catalogue, key) {
+  const entries = catalogue?.[key];
+  return Number.isSafeInteger(catalogue?.revision) && catalogue.revision >= 0 &&
+    entries && typeof entries === 'object' && !Array.isArray(entries) &&
+    Object.entries(entries).every(([id, record]) => record?.id === id && Number.isSafeInteger(record.revision));
+}
+
 export async function readPlantCatalogue(api, path, halt, timeout, label) {
   let signal, deadline, relay, abort;
   if (AbortSignal.any && AbortSignal.timeout) {

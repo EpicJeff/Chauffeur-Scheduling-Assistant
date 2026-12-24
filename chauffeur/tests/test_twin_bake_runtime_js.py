@@ -70,7 +70,7 @@ const until = async (fn, what, timeout = 40000) => {
 };
 const liveLayout = list => ({ markers: list.map(l => ({ ...l, device_id: l.device, placed: true, kind: 'light' })) });
 async function context(tier = 'high', sharedServer = null, placed = null, extra = {}) {
-  const out = gen.buildTwin(extra.plan || job.plan, job.kit, tier); await out.ready;
+  const out = extra.remount?.out || gen.buildTwin(extra.plan || job.plan, job.kit, tier); await out.ready;
   if (extra.materialRole) {
     const {applyMaterialParams}=await import(file('static/twin/twin_library.js'));
     for (const material of out.materials.values()) if (material.name===extra.materialRole)
@@ -89,12 +89,12 @@ async function context(tier = 'high', sharedServer = null, placed = null, extra 
       plan.buildings.at(-1).rooms.push({id:'far-lamp',level:'L1',polygon:[[0,0],[10,0],[10,10],[0,10]]});
     }
   }
-  const renderer = fakeRenderer(); renderer.domElement = new Node('canvas');
+  const renderer = extra.remount?.renderer || fakeRenderer(); renderer.domElement ||= new Node('canvas');
   if (extra.maxArrayLayers !== undefined) renderer.getContext = () => ({MAX_ARRAY_TEXTURE_LAYERS: 0x88ff,
     getParameter: name => {assert.equal(name, 0x88ff); return extra.maxArrayLayers;}});
-  const scene = new THREE.Scene(); scene.add(out.root); scene.updateMatrixWorld(true);
-  const controls = new THREE.EventDispatcher(); controls.target = new THREE.Vector3();
-  const view = Object.assign(extra.view || {}, { plan, ready: true, scene, tier, renderer3: renderer, controls, render() {},
+  const scene = extra.remount?.view.scene || new THREE.Scene(); if (!out.root.parent) scene.add(out.root); scene.updateMatrixWorld(true);
+  const controls = extra.remount?.view.controls || new THREE.EventDispatcher(); controls.target ||= new THREE.Vector3();
+  const view = Object.assign(extra.remount?.view || extra.view || {}, { plan, ready: true, scene, tier, renderer3: renderer, controls, render() {},
     ...(extra.compileBehind ? { compileBehind: () => extra.compileBehind(out.root) } : {}) });
   const server = sharedServer || fakeServer(), lights = placed || [k1, k2, h1, c1];
   const defaultApi = (path, init) => path === 'api/house/live' ? Promise.resolve(new Response(JSON.stringify({...liveLayout(lights), ...extra.fixtureLayout}), { status: 200 }))
@@ -234,17 +234,31 @@ await check('stopped_controller_is_not_checking', async () => {
   assert.equal(state.stopped, true);
   assert.equal(state.checking, false);
   assert.ok(!state.blocked?.startsWith('Checking'));
+  for (const options of [{mode:'manual',deny:true}, {disabledReason:'Lighting disabled'}]) {
+    const desk=await context('high',null,[k1],{...options,poll:0});
+    const reason=options.disabledReason || 'Only a parent can bake lighting';
+    try {
+      await until(()=>desk.controller.state().blocked===reason,'blocked before stop');
+      desk.controller.stop();
+      assert.equal(desk.controller.state().blocked,reason);
+    } finally { desk.controller.stop(); }
+  }
 });
 
-await check('unattended_rebuild_restores_raw_lamps_and_keeps_published_bytes', async () => {
+for (const variant of ['new_root','same_root_defaults','same_root_chosen_finish'])
+await check(variant==='new_root' ? 'unattended_rebuild_restores_raw_lamps_and_keeps_published_bytes' : `unattended_remount_${variant}`, async () => {
   const lights = [k1, k2, h1];
+  const plan = structuredClone(job.plan);
+  if (variant==='same_root_chosen_finish') plan.buildings[0].rooms[0].floor_material={id:'ceramic',color:'#54767e'};
+  const {defaultBuildingFinishes}=await import(file('static/twin/bake/source.js'));
+  if (variant!=='new_root') assert.equal(defaultBuildingFinishes(plan,job.kit),variant==='same_root_defaults');
   async function run(rebuild) {
     const server = fakeServer({leaseRequired:true}), raw = new Map();
     const saved = [], restored = [];
     let key, waiting;
     const twoSaved = new Promise(resolve => waiting = resolve);
     const options = {
-      poll: 0, view: {round:1},
+      poll: 0, view: {round:1}, plan,
       runtime: {unattended:true, jobId:'rebuild', forceRound:'rebuild', beginCommit:async()=>true},
       async api(path, init, next) {
         if (!path.includes('/raw/')) return next(path, init);
@@ -272,7 +286,12 @@ await check('unattended_rebuild_restores_raw_lamps_and_keeps_published_bytes', a
         assert.equal(raw.size, 2);
         first.controller.stop();
         first.release();
-        second = await context('high', server, lights, {...options, runtime:{...options.runtime,expectedKey:key}});
+        second = await context('high', server, lights, {...options, remount:variant==='new_root'?null:first,
+          runtime:{...options.runtime,expectedKey:key}});
+        if (variant!=='new_root') {
+          assert.equal(second.view,first.view);
+          assert.equal(second.out.root,first.out.root);
+        }
       }
       const desk = second || first;
       await waitForBake(desk.controller, {expectedKey:key, signal:new AbortController().signal, report:async()=>{},
@@ -280,8 +299,9 @@ await check('unattended_rebuild_restores_raw_lamps_and_keeps_published_bytes', a
       assert.equal(new Set(saved).size, lights.length);
       assert.equal(saved.length, lights.length, 'the restored lamps did not render and save raw again');
       if (rebuild) assert.deepEqual(restored, saved.slice(0, 2));
-      return {manifest:server.manifests.get(key), pages:server.pages,
-        renders:first.renderer.log.renders + (second?.renderer.log.renders || 0)};
+      assert.equal(desk.controller.state().key,key);
+      return {key,manifest:JSON.stringify(server.manifests.get(key)), pages:server.pages,
+        renders:first.renderer.log.renders + (variant==='new_root' ? second?.renderer.log.renders || 0 : 0)};
     } finally { first?.release?.(); first?.controller.stop(); second?.controller.stop(); }
   }
   assert.deepEqual(await run(true), await run(false));

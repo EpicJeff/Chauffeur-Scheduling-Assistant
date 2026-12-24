@@ -396,21 +396,39 @@ export async function bootRunner() {
           done = Math.max(done, state.done);
           return report({...state, done: Math.min(state.total, done), baked: baked.size, baked_ids: [...baked]}, finished);
         };
-        const controller = mountBake(view, root, { mode: 'auto', api: snapshot, poll: 0, unattended: true, allowEmpty: true,
+        // A save granted by the queue can outlive a rebuild or a job abort.
+        // The abort deadline also fences off further requests by this writer.
+        const transport = new AbortController();
+        const api = async (path, init) => {
+          transport.signal.throwIfAborted();
+          const requestSignal = init?.signal ? AbortSignal.any([init.signal, transport.signal]) : transport.signal;
+          return snapshot(path, { ...init, signal: requestSignal });
+        };
+        const controller = mountBake(view, root, { mode: 'auto', api, poll: 0, unattended: true, allowEmpty: true,
           expectedKey, jobId, forceRound, beginCommit,
           onLight: state => !state.stopped && reportProgress(bakeProgress(state), true) });
-        const cancel = () => controller.cancel();
-        signal.addEventListener('abort', cancel);
+        let deadline, expire;
+        const expired = new Promise(resolve => { expire = resolve; });
+        const cancel = () => {
+          deadline = setTimeout(() => { expire(); transport.abort(); }, 30000);
+          controller.cancel();
+        };
+        signal.addEventListener('abort', cancel, { once: true });
+        if (signal.aborted) cancel();
         try {
           await waitForBake(controller, { expectedKey, signal, replaced, rebuilding: () => houseSettling(view),
             report: reportProgress, readManifest: () => json(snapshot, `api/house/bakes/${expectedKey}`) });
         } finally {
-          signal.removeEventListener('abort', cancel);
-          for (const id of controller.state().baked) baked.add(id);
-          setBakedIds([...baked]);
-          await controller.stop();
+          try {
+            for (const id of controller.state().baked) baked.add(id);
+            setBakedIds([...baked]);
+            await Promise.race([controller.stop(), expired]);
+          } finally {
+            signal.removeEventListener('abort', cancel);
+            clearTimeout(deadline);
+          }
         }
-        if (!replaced()) return;
+        if (signal.aborted || !replaced()) return;
       }
     }
   });

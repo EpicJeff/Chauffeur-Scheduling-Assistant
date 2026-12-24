@@ -418,8 +418,10 @@ await test('image loader authenticates protected image before assigning blob',as
  try{await new Promise((resolve,reject)=>new ImageLoader().load('https://host/prefix/api/house/twin/materials/a/x.png',resolve,undefined,reject));assert.ok(fetched.includes('/api/house/'));assert.ok(loaded.startsWith('blob:'));}finally{undo();}
 });
 for(const scenario of ['normal','force','mismatch','incomplete','cancel','preparing rebuild','baking rebuild','saving rebuild',
- 'two rebuilds','restart limit','restart cancel','stopped','plant cancel']) await test(`production boot waits for house and manifest; ${scenario}`,async()=>{
+ 'two rebuilds','restart limit','restart cancel','stopped','plant cancel',
+ 'hung upload after abort','slow upload after abort']) await test(`production boot waits for house and manifest; ${scenario}`,async()=>{
  const restarting=scenario.includes('rebuild')||['restart limit','restart cancel'].includes(scenario);
+ const abortingSave=scenario.endsWith('upload after abort');
  const force=scenario==='force'||restarting;
  globalThis.bootMismatch=scenario==='mismatch'?{key:'runner-key',parts:[{id:'plan',label:'Authored plan',key:'abc'}]}:null;
  job.force=force;
@@ -443,13 +445,20 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel','prepar
      if(!globalThis.bootCancelJob)setTimeout(async()=>{
        const scenario=globalThis.bootScenario;
        if(scenario==='stopped'){view.bake.stop();return;}
+       if(scenario.endsWith('upload after abort')){
+         checking=false;baking=true;
+         saving=options.api('api/house/bakes/exact-key/0.png',{method:'POST'});
+         globalThis.cancelHeartbeat();
+         return;
+       }
        if(scenario==='restart limit'||root.id===0&&scenario.includes('rebuild')||scenario==='restart cancel'){
          if(scenario==='baking rebuild'||scenario==='two rebuilds'){
            checking=false;baking=true;baked=['one'];await options.onLight({done:1,total:2,baked});
          }
          if(scenario==='saving rebuild'){
            globalThis.bootSaving=true;
-           saving=new Promise(resolve=>setImmediate(()=>{globalThis.bootSaving=false;resolve();}));
+           saving=options.api('api/house/bakes/exact-key/0.png',{method:'POST'})
+             .then(()=>{globalThis.bootSaving=false;});
          }
          view.yardSettling=true;
          globalThis.replaceRoot(root.id+1);
@@ -487,6 +496,7 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel','prepar
  globalThis.location={href:base+'house/twin/bake-runner?runner_code=once&runner=pc-test',reload(){reloads++;}};
  globalThis.history={replaceState(a,b,u){location.href=u;}};const items=new Map();globalThis.sessionStorage={getItem:k=>items.get(k),setItem:(k,v)=>items.set(k,v),removeItem:k=>items.delete(k)};
  if(scenario==='normal')items.set('chf.bake-runner.error','HTTP 409: api/house/bake-queue/jobs/runner-update/house');
+ let uploadResolved=false,uploadSignal,releaseUpload,gracePeriods=[];
  globalThis.fetch=async(u,i)=>{
   assert.equal(i.credentials,'same-origin');if(i.headers)headers.push(i.headers.get('X-Runner-Token'));const p=String(u);urls.push(p);
   if(p.endsWith('/claim')){claimBody=JSON.parse(i.body);return response({job});}if(p.endsWith('/house'))return response(house);
@@ -494,24 +504,56 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel','prepar
   if(p.endsWith('/progress'))progress.push(JSON.parse(i.body));
   if(p.endsWith('/kit/kit'))return response({manifest:{}});
   if(p.endsWith('/progress')&&(scenario==='cancel'&&globalThis.bakeMounts||cancelRequested))return response({cancel:true});
+  if(p.endsWith('/0.png')){
+   uploadSignal=i.signal;
+   return new Promise(resolve=>{
+    releaseUpload=()=>{uploadResolved=true;resolve(response({}));};
+    if(scenario==='saving rebuild')nativeTimeout(()=>{clock+=10000;releaseUpload();},10);
+   });
+  }
   if(p.endsWith('/bakes/exact-key')){
    assert.equal(globalThis.bootSettled,true,'read the manifest only after the run settles');
    manifestReads.push(clock);return response({complete:scenario!=='incomplete'});
   }
   return response({});
  };
- const nativeNow=Date.now,nativeTimeout=globalThis.setTimeout,nativeInterval=globalThis.setInterval,nativeClear=globalThis.clearInterval;
+ const nativeNow=Date.now,nativeTimeout=globalThis.setTimeout,nativeInterval=globalThis.setInterval,
+  nativeClear=globalThis.clearInterval,nativeClearTimeout=globalThis.clearTimeout;
  let cancelRequested=false;
  globalThis.setInterval=fn=>{globalThis.cancelHeartbeat=()=>{cancelRequested=true;clock+=2001;fn();};return 1;};globalThis.clearInterval=()=>{};
  if(scenario==='cancel'){globalThis.setInterval=nativeInterval;globalThis.clearInterval=nativeClear;}
- Date.now=()=>clock;globalThis.setTimeout=(fn,ms)=>{clock+=ms;queueMicrotask(fn);return 0;};
+ Date.now=()=>clock;globalThis.setTimeout=(fn,ms)=>{
+  if(ms===30000){
+   if(!abortingSave)return nativeTimeout(fn,ms);
+   gracePeriods.push(ms);
+   if(scenario==='slow upload after abort')nativeTimeout(()=>{clock+=10000;releaseUpload();},10);
+   return nativeTimeout(()=>{clock+=ms;fn();},30);
+  }
+  clock+=ms;queueMicrotask(fn);return 0;
+ };
+ let watchdog;
  try{
   const boot=bootRunner();
   while(!globalThis.neighbourReady)await new Promise(r=>setImmediate(r));
   assert.equal(globalThis.bakeMounts,0);assert.equal(globalThis.bootDrawingHeld,false);globalThis.neighbourReady();
   if(scenario==='plant cancel')globalThis.cancelHeartbeat();
-  await boot;
- }finally{Date.now=nativeNow;globalThis.setTimeout=nativeTimeout;globalThis.setInterval=nativeInterval;globalThis.clearInterval=nativeClear;}
+  if(abortingSave)await Promise.race([boot,new Promise((_,reject)=>{
+   watchdog=nativeTimeout(()=>reject(new Error('runner is still waiting for the upload')),1000);
+  })]);
+  else await boot;
+ }finally{nativeClearTimeout(watchdog);Date.now=nativeNow;globalThis.setTimeout=nativeTimeout;globalThis.setInterval=nativeInterval;globalThis.clearInterval=nativeClear;}
+ if(abortingSave){
+  assert.deepEqual(gracePeriods,[30000]);assert.equal(globalThis.bakeMounts,1);
+  assert.equal(uploadResolved,scenario==='slow upload after abort');
+  assert.equal(uploadSignal.aborted,scenario==='hung upload after abort');
+  if(uploadSignal.aborted){
+   const requests=urls.length;
+   await assert.rejects(globalThis.bootOptions.api('api/house/bakes/exact-key',{method:'PUT'}),{name:'AbortError'});
+   assert.equal(urls.length,requests);
+  }
+  assert.equal(finished.ok,false);assert.equal(reloads,1);
+  return;
+ }
  if(scenario==='plant cancel'){assert.equal(finished.ok,false);assert.equal(finished.error,undefined);assert.equal(globalThis.bakeMounts,0);return;}
  assert.equal(reloads,1);assert.equal(globalThis.bootDisposals,1);assert.equal(mounts[0].tier,'max');
  assert.deepEqual(claimBody,{runner:'pc-test',version:'rendered-version'});
@@ -522,6 +564,9 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel','prepar
  assert.equal(globalThis.bootOptions.mode,'auto');assert.equal(globalThis.bootOptions.expectedKey,job.key);
  assert.equal(mounts[0].liveUpdates,false);
  if(restarting||scenario==='stopped'){
+  if(scenario==='saving rebuild'){
+   assert.equal(uploadResolved,true);assert.equal(uploadSignal.aborted,false);assert.deepEqual(gracePeriods,[]);
+  }
   const ids=globalThis.bootControllers.map(c=>c.root.id);
   assert.deepEqual(ids,scenario==='restart limit'?[0,1,2,3,4,5]:scenario==='two rebuilds'?[0,2]:
    ['restart cancel','stopped'].includes(scenario)?[0]:[0,1]);
@@ -574,6 +619,7 @@ await test('real catalogue watchers skip streams on runner and retain defaults',
 });
 await test('required plant reads retry, reject after three tries and cancel during the wait',async()=>{
  const nativeTimeout=AbortSignal.timeout,nativeTimer=globalThis.setTimeout;
+ const keepAlive=nativeTimer(()=>{},10000);
  const deadlines=[],delays=[];
  AbortSignal.timeout=ms=>{deadlines.push(ms);return nativeTimeout(20);};
  globalThis.setTimeout=(fn,ms,...args)=>{
@@ -604,6 +650,13 @@ await test('required plant reads retry, reject after three tries and cancel duri
      assert.equal(calls,variant==='success'||variant==='failure'?3:1);
      assert.deepEqual(deadlines,Array(calls).fill(30000));
      assert.equal(delays.length,calls===3?2:variant==='cancel delay'?1:0);
+     if(variant==='success'){
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('chf-server-update'));
+      document.dispatchEvent(new Event(`chf-plant-${key}`));
+      await watcher.check();
+      assert.equal(calls,3,'required catalogue stays fixed after its first successful read');
+     }
     }finally{watcher.stop();}
    }
    deadlines.length=0;let calls=0;
@@ -612,7 +665,7 @@ await test('required plant reads retry, reject after three tries and cancel duri
    try{await ordinary.ready;assert.equal(calls,1);assert.deepEqual(deadlines,[3000]);}
    finally{ordinary.stop();}
   }
- }finally{AbortSignal.timeout=nativeTimeout;globalThis.setTimeout=nativeTimer;}
+ }finally{clearTimeout(keepAlive);AbortSignal.timeout=nativeTimeout;globalThis.setTimeout=nativeTimer;}
 });
 console.log(`${passed}/${ran} passed`);process.exitCode=passed===ran?0:1;
 '''

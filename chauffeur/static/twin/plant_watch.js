@@ -1,17 +1,20 @@
 import { base } from './twin_library.js';
 import { setPlantSpecies } from './plant_species.js';
 import { shareServerStream } from './server_stream.js';
-import { readPlantCatalogue, readRequiredPlants } from './plant_catalogue_read.js';
+import { readPlantCatalogue, readRequiredPlants, validPlantCatalogue } from './plant_catalogue_read.js';
 
 export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + path, init), stream = true, required } = {}) {
   const halt = new AbortController();
   view.plantSpecies = {}; setPlantSpecies({});
   let initial = true, revision = null, busy = null, rerun = false, timer = null, warned = false;
-  const stopStream = stream ? shareServerStream() : () => {};
+  let needsRefresh = false;
+  const stopStream = stream && !required ? shareServerStream() : () => {};
   function stop() {
+    if (halt.signal.aborted) return;
     halt.abort(required?.reason); clearInterval(timer); stopStream();
   }
   const read = timeout => readPlantCatalogue(api, 'api/house/twin/plants', halt.signal, timeout, 'Plant species');
+  const valid = catalogue => validPlantCatalogue(catalogue, 'species');
   function check() {
     if (halt.signal.aborted) return initial && required ? Promise.reject(halt.signal.reason) : Promise.resolve();
     if (busy) { rerun = true; return busy; }
@@ -19,7 +22,7 @@ export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + p
       let response, catalogue;
       try {
         ({ response, catalogue } = initial && required
-          ? await readRequiredPlants(read, halt.signal, catalogue => catalogue?.species && typeof catalogue.species === 'object' && !Array.isArray(catalogue.species))
+          ? await readRequiredPlants(read, halt.signal, valid)
           : await read(initial ? 3000 : 15000));
       } catch (error) {
         if (initial && required) throw error;
@@ -33,15 +36,20 @@ export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + p
       if (halt.signal.aborted) return;
       if (response.status === 401 || response.status === 403) { stop(); return; }
       if (!response.ok) { console.error('Plant species read failed: HTTP', response.status); return; }
-      if (catalogue.revision === revision) return;
-      view.plantSpecies = catalogue.species || {};
-      setPlantSpecies(view.plantSpecies);
-      if (!initial) {
+      if (!valid(catalogue) || !needsRefresh && catalogue.revision === revision) return;
+      if (catalogue.revision !== revision) {
+        view.plantSpecies = catalogue.species;
+        setPlantSpecies(view.plantSpecies);
+        revision = catalogue.revision;
+        needsRefresh = !initial;
+      }
+      if (needsRefresh) {
         await view.refreshPlants();
         if (halt.signal.aborted) return;
+        needsRefresh = false;
       }
-      revision = catalogue.revision;
       document.dispatchEvent(new CustomEvent('chf-plant-species-changed'));
+      if (required) stop();
     })().catch(error => {
       if (initial && required) { stop(); throw error; }
       if (!halt.signal.aborted) console.error('Plant species refresh failed:', error);
@@ -53,11 +61,13 @@ export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + p
     });
     return busy;
   }
-  window.addEventListener('focus', check, { signal: halt.signal });
-  document.addEventListener('chf-server-update', check, { signal: halt.signal });
-  // Picker reads remain parent-only; they signal a fresh viewer-safe read.
-  document.addEventListener('chf-plant-species', check, { signal: halt.signal });
-  timer = setInterval(check, 60000);
+  if (!required) {
+    window.addEventListener('focus', check, { signal: halt.signal });
+    document.addEventListener('chf-server-update', check, { signal: halt.signal });
+    // Picker reads remain parent-only; they signal a fresh viewer-safe read.
+    document.addEventListener('chf-plant-species', check, { signal: halt.signal });
+    timer = setInterval(check, 60000);
+  }
   if (required?.aborted) stop();
   else required?.addEventListener('abort', stop, { signal: halt.signal, once: true });
   const ready = check();
