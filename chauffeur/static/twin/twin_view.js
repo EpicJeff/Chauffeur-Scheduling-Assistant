@@ -291,7 +291,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   syncStage(plan);
   scene.add(sky.object);
   let twin = null, disposed = false, revision = 0, bakeSignature = null;
-  let plantsPending = bakes && !requiredPlants, plantDeadline, bakeWaiting = false, plantYardBake = false;
+  let plantsPending = bakes && !requiredPlants, plantDeadline, bakeWaiting = false;
   let drawingHeld = false;
   const drawPlantCards = () => !drawingHeld;
   let roomFireplacePreviewPlan = null, roomFireplacePreviewWork = null;
@@ -1447,12 +1447,13 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     get site() { return site; },
     get materialManifest() { return manifest(kit); },
+    get kitMaterials() { return kit.materials; },
     async refreshPlants() {
       while (rebuildWork) await rebuildWork;
       if (disposed || !twin || yardGroup?.userData.yardKey === yardKey(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan) })) return;
       deferYard(plan, revision);
-      plantYardBake = bakes;
-      startBake();
+      if (editor) bakeWaiting = bakes;
+      else if (!view.bake) startBake();
     },
     async refreshMaterials(ids) {
       while (rebuildWork) await rebuildWork;
@@ -3380,7 +3381,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       deferYard(nextPlan, version);
       startBake();
       return { path: structuralPatches.size || !same(beforePlan.site, nextPlan.site) ? 'patch' : 'deform', siteOnly: !structuralPatches.size, selection, buildings: [...new Set(changed.map(c => c.buildingId))] };
-      } finally { if (version === revision) view.houseSettling = false; }
+      } finally {
+        if (version === revision) {
+          view.houseSettling = false;
+          if (bakeWaiting && !plantsPending && !view.yardSettling) startBake();
+        }
+      }
     },
     verifyParity() {
       if (openingJobs.size || exposureJobs.size) return Promise.all([...openingJobs, ...exposureJobs]).then(() => view.verifyParity());
@@ -3622,7 +3628,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       startBake();
       el.dispatchEvent(new CustomEvent('twinrebuilt', { detail: view }));
       return {adopted: !disposed && version === revision && plan === nextPlan};
-      } finally { if (version === revision) view.ready = !disposed && !!twin; }
+      } finally {
+        if (version === revision) {
+          view.ready = !disposed && !!twin;
+          if (view.ready && bakeWaiting && !plantsPending && !view.yardSettling) startBake();
+        }
+      }
       })();
       rebuildWork = work;
       return work.finally(() => { if (rebuildWork === work) rebuildWork = null; });
@@ -3723,6 +3734,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           if (current()) { deferred = true; setTimeout(run, 50); }
           return;
         }
+        // Restore the current bake's materials before viewing clones them or
+        // the yard releases them. Keep lighting on the old yard while building.
+        if (!editor && view.bake) {
+          view.bake.stop();
+          bakeWaiting = true;
+        }
         const selected = viewing?.snapshot().pinned;
         const releaseViewing = viewing?.dispose({ deferMaterials: true }); viewing = null;
         // Reused yard parts still carry the old Focus presentation. Restore
@@ -3738,15 +3755,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           const released = previous.userData.releasePlants?.(keep);
           disposeObject(previous, { keepMaterials: keep, skipMaterials: released });
         }
-        if (!await expose(group)) { releaseViewing?.(); return; }
-        if (timing) {
-          timing.yard_reused_parts = group.userData.yardReusedParts || [];
-          timing.yard_rebuilt_parts = group.userData.yardRebuiltParts || [];
-        }
-        const grassOnly = !!previous && group.userData.yardRebuiltParts?.length === 1 && group.userData.yardRebuiltParts[0] === 'grass'
-          && previous.userData.yardEdgeKey === group.userData.yardEdgeKey;
-        if (!grassOnly) reflections.rebuild(plan, twin.root);
-        else reflections.invalidateExclusions?.();
+        // Finish adopting the viewing materials before sliced exposure yields
+        // to a newer yard task that may keep this group.
         if (!editor) {
           viewing = createViewing(view, twin, b => buildingGround(plan, b), key => {
             state.view = key; sun.shadow.needsUpdate = true; applyLights();
@@ -3755,6 +3765,15 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           viewing.select(selected || 'ext');
         }
         releaseViewing?.();
+        if (!await expose(group)) return;
+        if (timing) {
+          timing.yard_reused_parts = group.userData.yardReusedParts || [];
+          timing.yard_rebuilt_parts = group.userData.yardRebuiltParts || [];
+        }
+        const grassOnly = !!previous && group.userData.yardRebuiltParts?.length === 1 && group.userData.yardRebuiltParts[0] === 'grass'
+          && previous.userData.yardEdgeKey === group.userData.yardEdgeKey;
+        if (!grassOnly) reflections.rebuild(plan, twin.root);
+        else reflections.invalidateExclusions?.();
         pieceVisibility?.apply(scene);
         invalidateSelectionBounds();
         if (!grassOnly) { sun.shadow.needsUpdate = true; reflections.request(); }
@@ -3765,7 +3784,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       } finally {
         if (!deferred && current()) {
           view.yardSettling = false;
-          if (plantYardBake && bakeWaiting) startBake();
+          if (bakeWaiting) startBake();
         }
       }
     };
@@ -3906,8 +3925,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     if (state.time !== 'now') resetPreviewIdle();
   }
   function startBake() {
-    if (plantsPending || plantYardBake && view.yardSettling) { bakeWaiting = true; return; }
-    bakeWaiting = plantYardBake = false;
+    if (plantsPending || !editor && view.yardSettling) { bakeWaiting = true; return; }
+    bakeWaiting = false;
     view.bake?.stop();
     if (!bakes || state.unlit && !editor) return;
     view.bakePlan = plan;

@@ -3,6 +3,7 @@ import { loadingBakeStatus } from './bake/progress.js';
 const UPDATE_RELOADS = 'chf.bake-runner.update-reloads';
 const HOUSE_ASSET = /^api\/house\/twin\/(imports|library|kit|materials)\/.+/;
 const HOUSE_BAKE = /^api\/house\/(atlases\/.+|bakes(?:\/.*)?)$/;
+const START_DEADLINE = Symbol('start house download deadline');
 
 // Keep native body readers and clone semantics, including streaming and the
 // normal tee when a caller explicitly clones. Forward the fetch-only metadata.
@@ -84,19 +85,27 @@ export function limitHouseDownloads(request, appURL, { idleMs = 60000 } = {}) {
     const url = new URL(input.url || input, app);
     const method = init?.method ?? input.method ?? 'GET';
     const path = url.pathname.slice(app.pathname.length);
+    const startDeadline = init?.[START_DEADLINE];
+    const initForRequest = () => {
+      if (!startDeadline) return init;
+      const {[START_DEADLINE]: _, ...options} = init;
+      return {...options, signal: startDeadline()};
+    };
     if (method.toUpperCase() !== 'GET' || url.origin !== app.origin || !url.pathname.startsWith(app.pathname) ||
-        !(HOUSE_ASSET.test(path) || HOUSE_BAKE.test(path))) return request(input, init);
-    const signal = init?.signal === undefined ? input.signal : init.signal;
+        !(HOUSE_ASSET.test(path) || HOUSE_BAKE.test(path))) return request(input, initForRequest());
+    const queuedSignal = init?.signal === undefined ? input.signal : init.signal;
     return new Promise((resolve, reject) => {
       const abort = () => {
         queue.splice(queue.indexOf(start), 1);
-        reject(signal.reason);
+        reject(queuedSignal.reason);
       };
       const start = async () => {
-        signal?.removeEventListener('abort', abort);
+        queuedSignal?.removeEventListener('abort', abort);
         const release = () => { active--; pump(); };
         try {
-          const response = await request(input, init);
+          const options = initForRequest();
+          const signal = options?.signal === undefined ? queuedSignal : options.signal;
+          const response = await request(input, options);
           if (response.ok && response.body) {
             resolve(trackDownload(response, signal, idleMs, release));
             return;
@@ -105,9 +114,9 @@ export function limitHouseDownloads(request, appURL, { idleMs = 60000 } = {}) {
         } catch (error) { reject(error); }
         release();
       };
-      if (signal?.aborted) { reject(signal.reason); return; }
+      if (queuedSignal?.aborted) { reject(queuedSignal.reason); return; }
       queue.push(start);
-      signal?.addEventListener('abort', abort, { once: true });
+      queuedSignal?.addEventListener('abort', abort, { once: true });
       pump();
     });
   };
@@ -160,15 +169,22 @@ export function progressReporter(send, now = Date.now) {
   };
 }
 
-async function json(api, path, body) {
-  const signal = AbortSignal.timeout(15000);
+// The kit and stored manifest GETs go through the house download queue.
+export function houseJSON(api, path) {
+  return json(api, path, undefined, true);
+}
+
+async function json(api, path, body, queued = false) {
+  let signal;
+  const start = () => signal = AbortSignal.timeout(15000);
   try {
-    const response = await api(path, { signal, ...(body === undefined ? {} :
+    const deadline = queued ? {[START_DEADLINE]: start} : {signal: start()};
+    const response = await api(path, { ...deadline, ...(body === undefined ? {} :
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
     if (!response.ok) throw Object.assign(new Error(`The app returned HTTP ${response.status}.`), { status: response.status });
     return await response.json();
   } catch (error) {
-    if (!error.status && (signal.aborted || error.name === 'TimeoutError'))
+    if (!error.status && (signal?.aborted || error.name === 'TimeoutError'))
       throw Object.assign(new Error('The app did not answer in time.'), { retryable: true });
     if (error.name === 'TypeError')
       throw Object.assign(new Error('Could not reach the app.'), { retryable: true });
@@ -476,7 +492,7 @@ export async function bootRunner() {
         if (!requests.has(url.href)) { requests.add(url.href); reportFiles(requests.size); }
       };
       try {
-        const kit = await json(snapshot, 'api/house/twin/kit/' + encodeURIComponent(house.kit_id));
+        const kit = await houseJSON(snapshot, 'api/house/twin/kit/' + encodeURIComponent(house.kit_id));
         const plan = house.plan, site = plan.site || {};
         const pieces = [...(plan.buildings || []).flatMap(building => building.items || []),
           ...(site.furniture || []), ...(site.planting || [])];
@@ -530,7 +546,7 @@ export async function bootRunner() {
         if (signal.aborted) cancel();
         try {
           await waitForBake(controller, { expectedKey, signal, replaced, rebuilding: () => houseSettling(view),
-            report: reportProgress, readManifest: () => json(snapshot, `api/house/bakes/${expectedKey}`) });
+            report: reportProgress, readManifest: () => houseJSON(snapshot, `api/house/bakes/${expectedKey}`) });
         } finally {
           try {
             for (const id of controller.state().baked) baked.add(id);

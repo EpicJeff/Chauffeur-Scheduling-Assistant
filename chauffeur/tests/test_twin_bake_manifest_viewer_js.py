@@ -8,6 +8,7 @@ from twin_editor_dom import run_node
 
 
 DRIVER = runtime.RUNTIME_SETUP + r"""
+globalThis.shadowRanges=new Map();
 registerHooks({resolve(spec,ctx,next) {
   if(spec==='@dgreenheck/ez-tree') return {url:file('static/vendor/ez-tree/ez-tree.es.js'),shortCircuit:true};
   return next(spec,ctx);
@@ -27,10 +28,19 @@ const list = [
   {device:'kitchen',building:'b',level:'L1',room:'r',at:[4,6,7]},
   {device:'bath',building:'b',level:'L1',room:'r',at:[6,4,7]}
 ];
-let records=[], absoluteLamp=false;
+const catalogue = {'fixture-paint': {revision:1, params:{tint:'#345678'}}};
+let records=[], absoluteLamp=false, modelFailures=0, liveAvailable=true;
 const opts = {plan, poll:0, async api(path,init,next) {
-  return path==='api/house/models' ? Response.json({models:records}) : next(path,init);
+  if (path==='api/house/models') {
+    if (modelFailures) {modelFailures--;return new Response(null,{status:503});}
+    return Response.json({models:records});
+  }
+  if (path==='api/house/live' && !liveAvailable) return Response.json({available:false});
+  return next(path,init);
 }, async prepareRoot(root, tier) {
+  root.traverse(mesh=>{
+    if (mesh.material?.name==='interior_wall') mesh.material.userData.materialId='fixture-paint';
+  });
   const cachedCard=new THREE.MeshStandardMaterial({alphaTest:.5});
   cachedCard.userData.cardSeed=1000;
   const materials=new Map([['plant_card:Bush 1',cachedCard]]);
@@ -44,7 +54,7 @@ const opts = {plan, poll:0, async api(path,init,next) {
     root.add(lamp);
   }
 }};
-const receipt = {lighting:'1122334455667788',round:2};
+const receipt = {lighting:'1122334455667788',round:2,kitMaterials:job.kit.materials,materialManifest:catalogue};
 const desk = await context('high', null, list, {...opts, view:{...receipt}});
 let saved, key, server;
 try {
@@ -67,7 +77,7 @@ async function read({tier='high', manifest=saved, placed=list, view={}, mode='re
   try {
     await until(()=>display ? finished : !c.controller.state().checking,'viewer finishes applying manifest');
     assert.equal(reachCalls>before,reach,'measured reach calls');
-    assert.deepEqual(c.controller.fresh().sort(),ids);
+    if (ids) assert.deepEqual(c.controller.fresh().sort(),ids);
     return await run?.(c);
   } finally { c.controller.stop(); }
 }
@@ -98,7 +108,6 @@ await check('global_proof_falls_back_exactly',async()=>{
   await read({manifest:{...saved,complete:false},reach:true});
   await read({manifest:{...saved,complete:false,forceRound:'pending'},reach:true});
   await read({manifest:{...saved,forceRound:'pending'},reach:true});
-  await read({view:{materialManifest:{paint:{revision:1,params:{tint:'#234567'}}}},reach:true});
   await read({manifest:{...saved,ownership:{...saved.ownership,charts:-1}},reach:true,ids:[]});
   await read({placed:[...list,{...list[0],device:'added',at:[500,500,7],absolute:true,range:1}],reach:true});
   await read({placed:list.slice(1),reach:true,ids:['bath']});
@@ -126,7 +135,7 @@ await check('published_receipt_replaces_an_incomplete_one_in_an_open_view',async
     assert.deepEqual(c.controller.fresh().sort(),all);
   }});
 });
-await check('open_view_with_changed_lamps_models_or_materials_rechecks_exact_keys',async()=>{
+await check('open_view_with_changed_lamps_or_models_rechecks_exact_keys',async()=>{
   await read({run:async c=>{
     const before=reachCalls;
     c.view.live.layout=()=>liveLayout([{...list[0],at:[5,6,7]},list[1]]);
@@ -143,21 +152,113 @@ await check('open_view_with_changed_lamps_models_or_materials_rechecks_exact_key
       assert.deepEqual(c.controller.fresh(),[]);
     } finally {records=[];}
   }});
-  await read({run:async c=>{
+});
+await check('unused_materials_preserve_low_and_used_material_changes_can_recover',async()=>{
+  const unused={...catalogue,extra:{revision:1,params:{tint:'#234567'}}};
+  assert.ok(saved.receiverMaterials?.materials['fixture-paint']);
+  assert.equal(saved.receiverMaterials.materials['omitted-siding'],'missing');
+  await read({tier:'low',view:{materialManifest:unused}});
+  await read({tier:'low',view:{materialManifest:{...catalogue,'omitted-siding':{revision:1}}},reach:true,ids:[]});
+  await read({tier:'low',view:{materialManifest:unused},
+    manifest:{...saved,receiverMaterials:{...saved.receiverMaterials,mirrors:'changed'}},reach:true,ids:[]});
+  await read({tier:'low',run:async c=>{
     const before=reachCalls;
-    c.view.materialManifest={paint:{revision:2,params:{tint:'#234567'}}};
-    assert.equal(c.controller.materialsChanged(['paint']),true);
+    c.view.materialManifest=unused;
+    assert.equal(c.controller.materialsChanged(['extra']),false);
+    await c.controller.refresh();
+    assert.equal(reachCalls,before);
+    assert.deepEqual(c.controller.fresh().sort(),all);
+    c.view.materialManifest={...unused,'fixture-paint':{revision:1,params:{tint:'#abcdef'}}};
+    await c.controller.refresh();
     assert.ok(reachCalls>before);
+    assert.deepEqual(c.controller.fresh(),[]);
+    c.view.materialManifest=catalogue;
     await c.controller.refresh();
-    assert.deepEqual(c.controller.fresh().sort(),all,'exact keys keep channels for unused materials');
-  }});
-  await read({run:async c=>{
-    const before=reachCalls;
-    c.view.materialManifest={paint:{revision:2,params:{tint:'#234567'}}};
-    await c.controller.refresh();
-    assert.ok(reachCalls>before,'a catalogue update alone also withdraws the receipt proof');
     assert.deepEqual(c.controller.fresh().sort(),all);
   }});
+});
+await check('legacy_receipt_keeps_lighting_without_a_rewrite',async()=>{
+  const legacy=structuredClone(saved);
+  delete legacy.receiverMaterials; delete legacy.lampRules;
+  const before=server.calls.length;
+  await read({manifest:legacy,tier:'low'});
+  await read({manifest:legacy,tier:'low',view:{materialManifest:{...catalogue,extra:{}}},reach:true,ids:[],run:async c=>{
+    c.view.materialManifest=catalogue;
+    await c.controller.refresh();
+    assert.deepEqual(c.controller.fresh().sort(),all);
+  }});
+  await read({manifest:legacy,mode:'auto',reach:true,run:c=>until(()=>c.controller.state().settled,'legacy writer settles')});
+  const writes=server.calls.slice(before).filter(c=>c.method!=='GET' && !c.path.endsWith('/lease'));
+  assert.deepEqual(writes,[],'the existing receipt and page bytes require no writes');
+  assert.deepEqual(server.manifests.get(key),legacy);
+});
+await check('kit_colours_and_lamp_rule_version_gate_the_quick_path',async()=>{
+  assert.match(saved.lampRules,/^[0-9a-f]+$/);
+  await read({tier:'low',view:{kitMaterials:{interior_wall:{color:'#fefefe'}}},reach:true,ids:[]});
+  const futureVersion=registerHooks({load(url,ctx,next) {
+    const loaded=next(url,ctx);
+    if(url.endsWith('/bake/baker.js?future')) return {...loaded,source:String(loaded.source).replace(
+      "'../twin_light_math.js'","'../twin_light_math.js?future'")};
+    if(url.endsWith('/twin_light_math.js?future')) return {...loaded,source:String(loaded.source).replace(
+      /BAKE_LIGHT_MATH_VERSION = (\d+)/,(_,n)=>'BAKE_LIGHT_MATH_VERSION = '+(Number(n)+1))};
+    return loaded;
+  }});
+  try {
+    const future=await import(file('static/twin/bake/baker.js')+'?future');
+    const view={...receipt,plan};
+    const legacy={...saved}; delete legacy.lampRules;
+    for(const manifest of [saved,legacy]) {
+      assert.equal(B.viewerBakeInputsMatch(manifest,view),true);
+      assert.equal(future.viewerBakeInputsMatch(manifest,view),false);
+    }
+  } finally {futureVersion.deregister();}
+});
+await check('transient_start_faults_retry_on_low_then_stop_doing_layout_work',async()=>{
+  for (const fault of ['models','live']) {
+    const before=layoutCalls;
+    modelFailures=fault==='models'?1:0;
+    liveAvailable=fault!=='live';
+    const c=await context('low',server,list,{...opts,poll:25,mode:'readonly',view:{...receipt}});
+    try {
+      await until(()=>layoutCalls>before,'startup fell back to the exact layout');
+      liveAvailable=true;
+      await until(()=>c.controller.fresh().length===all.length,'poll recovers on Low');
+      const counts=[layoutCalls,reachCalls,receiptLayoutCalls];
+      await c.controller.refresh();
+      await c.controller.refresh();
+      assert.deepEqual([layoutCalls,reachCalls,receiptLayoutCalls],counts);
+    } finally {c.controller.stop();liveAvailable=true;modelFailures=0;}
+  }
+});
+await check('realtime_lamps_are_settled_only_while_their_stamps_match',async()=>{
+  const {cheapSignatures}=await import(file('static/twin/bake/freshness.js'));
+  const {realtimeReason}=B;
+  const {decodeSlots,encodeSlots}=await import(file('static/twin/bake/slots.js'));
+  const slots={};
+  for (const [chart,row] of decodeSlots(saved.ownership,saved.ownership.charts)) {
+    const slot=row.get('bath');
+    if (slot!==undefined) (slots.bath??={assignments:[]}).assignments.push({chart,bank:Math.floor(slot/2),channel:slot%2});
+  }
+  const ownership=encodeSlots(slots,saved.ownership.charts);
+  const placed=[...list,{...list[0],device:'aaa',at:[-500,-500,7]}];
+  const lights={bath:saved.lights.bath};
+  const cheap=cheapSignatures(bakeLights(liveLayout(placed)),ownership,lights);
+  lights.bath={...lights.bath,cheap:cheap.bath};
+  for (const tier of ['low','high']) for (const matches of [true,false]) {
+    const realtime={kitchen:{cheap:matches?cheap.kitchen:'wrong',reason:'fallback'},
+      aaa:{cheap:matches?cheap.aaa:'wrong',reason:'no reach'}};
+    await read({tier,manifest:{...saved,ownership,lights,realtime},placed,ids:['bath'],run:c=>{
+      const packed=c.controller.packing();
+      assert.deepEqual(packed.fallback,['aaa','kitchen']);
+      assert.equal(realtimeReason(packed,'aaa'),'no reach');
+      assert.equal(realtimeReason(packed,'kitchen'),'fallback');
+      assert.deepEqual(c.controller.state().stale.sort(),matches?[]:['aaa','kitchen']);
+    }});
+    if (matches) {
+      await read({tier,manifest:{...saved,realtime},placed,reach:true,ids:null});
+      await read({tier,manifest:{...saved,ownership,lights,realtime:{aaa:realtime.aaa}},placed,reach:true,ids:null});
+    }
+  }
 });
 await check('runner_and_editor_keep_exact_bake_layouts',async()=>{
   await read({mode:'auto',unattended:true,reach:true,run:c=>until(()=>c.controller.state().settled,'runner settles')});
@@ -168,20 +269,31 @@ await check('runner_and_editor_keep_exact_bake_layouts',async()=>{
     assert.ok(c.controller.state().settled);
   }});
 });
-await check('absolute_lamp_reach_is_in_metres_in_both_layouts',async()=>{
+await check('viewer_uses_the_range_rendered_into_stored_pages',async()=>{
   absoluteLamp=true;
-  const writer=await context('high',null,list,{...opts,view:{...receipt}});
+  const point=(id,x)=>({id:'fixture:'+id,shape:'point',ref:'absolute',at:[x,5,7]});
+  const fixtureLayout={light_fixtures:{'light.one':[point('one',4)],'light.sum':[point('a',5),point('b',6)]}};
+  const yard={device:'yard',yard:true,room:'test-yard',at:[4,2,4]};
+  plan.site.yard_rooms=[{id:'test-yard',polygon:[[0,0],[8,0],[8,5],[0,5]]}];
+  const placed=[...list,yard], oldLayout=opts.fixtureLayout;
+  opts.fixtureLayout=fixtureLayout;
+  shadowRanges.clear();
+  const writer=await context('high',null,placed,{...opts,view:{...receipt}});
   const previous={server,key,saved};
   try {
     await until(()=>writer.controller.state().settled,'object lamp writer');
     key=writer.controller.state().key;server=writer.server;saved=server.manifests.get(key);
-    const ids=[...all,'object:test-lamp'];
-    for(const reach of [false,true]) await read({reach,ids,view:reach?{lighting:null}:{},run:c=>{
+    const order=[...list.map(l=>l.device),'yard','object:test-lamp','light.one','light.sum'];
+    const ids=[...order].sort();
+    assert.deepEqual([...shadowRanges.keys()].sort(),ids);
+    for(const tier of ['low','medium','high','max']) for(const reach of [false,true]) await read({tier,reach,placed,
+      view:reach?{lighting:null}:{},ids:reach && (tier==='low'||tier==='medium')?null:ids,run:c=>{
       const table=uniforms(c).lmTints.value.image;
-      assert.equal(table.data[(table.width+2)*4+3],Math.fround(18*gen.FT));
+      for(const [index,id] of order.entries())
+        assert.equal(table.data[(table.width+index)*4+3],Math.fround(shadowRanges.get(id)),id);
     }});
   } finally {
-    writer.controller.stop();absoluteLamp=false;
+    writer.controller.stop();absoluteLamp=false;opts.fixtureLayout=oldLayout;delete plan.site.yard_rooms;
     ({server,key,saved}=previous);
   }
 });
@@ -196,6 +308,7 @@ def main():
         {"id": "bath", "kind": "bath", "host": {"wall": "w0", "side": "left"}, "at": 7,
          "elements": [{"type": "vanity", "width_in": 36}]}
     )
+    plan["buildings"][0]["materials"] = {"siding": {"id": "omitted-siding"}}
     plan["site"]["beds"][0]["plants"] = {"mix": "mix", "seed": 1}
     plan["site"]["planting"] = []
     plan["site"]["furniture"] = [{"id": "chair", "kind": "chair", "at": [2, 1]}]

@@ -9,16 +9,15 @@ import { contains, FT } from '../twin_generator.js';
 import { groundAt, buildingGround } from '../twin_ground.js';
 import { loadAtlas, lightmapUniforms, applyChartIndices, chartLightmapUniforms, patchLightmaps, setLightTintColor, tintSum, pickTranscode,
   setLightSource, setChartFill, setRoomFill, clearFills, roomRegions, patchWindowGlow, needsFixtureShader, bankLayerBases } from './lightmap_material.js';
-import { lightSource } from './reach.js';
+import { bakedLightSource, invalidateMaterialReach } from './reach.js';
 import { placedLamp } from './lamp_placement.js';
 import { resolveEmitters, emitterSignature, lightMarkers } from '../live/emitters.js';
 import { kindOf, exactRects } from './fixture_terms.js';
-import { createBaker, bakeLayout, manifestBakeLayout, reuseBakeLayout, realtimeReason } from './baker.js';
+import { createBaker, bakeLayout, manifestBakeLayout, reuseBakeLayout, realtimeReason, viewerBakeInputsMatch } from './baker.js';
 import { mayBake, bakeHTTPError } from './bake_lock.js';
 import { workerCodec } from './worker_codec.js';
 import { covered } from './atlas_transport.js';
 import { sameSlots } from './slots.js';
-import { invalidateMaterialReach } from './reach.js';
 import { releaseBakeSource, bakeReceiverRoots, bakeModelRoot, prepareBakeModels } from './source.js';
 import { matchesEntry, pageDamage, cheapSignatures, realtimeCurrent, lightFreshness, lightOccluders } from './freshness.js';
 import { keyInputs, sameKeyInputs } from './key_inputs.js';
@@ -620,7 +619,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     const exact = exactRects(lights, view.tier);
     lights.forEach((input, index) => {
       const l = packed.lights[index], s = packed.slots[l.device]; if (!s) return;
-      const { source, range } = lightSource(view.plan, input);
+      const { source, range } = bakedLightSource(view.plan, input);
       // Only the baker's published scale can decode a sum channel.
       const slotLight = l.kind === 3 ? {...l, scale: manifest?.lights[l.device]?.scale ?? 1} : l;
       if (uniforms.lmChartMode) setLightSource(uniforms, 0, index, source, range, l.kind || 0, slotLight, exact.has(l.device));
@@ -628,10 +627,11 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     });
   }
   function layoutFromReceipt(list, manifest, receipt) {
-    if (!displayOnly || !receipt) return null;
-    layoutReceipt = {text: receipt.text, lighting: view.lighting};
-    return lightsConfirmed && recordsConfirmed
-      ? manifestBakeLayout(atlas, layout, list, manifest, receipt.key, view, records) : null;
+    if (!displayOnly || !manifest || !lightsConfirmed || !recordsConfirmed) return null;
+    const saved = manifestBakeLayout(atlas, layout, list, manifest, receipt.key, view, records);
+    layoutReceipt = {text: receipt.text, lighting: view.lighting,
+      inputsMatch: !!saved || viewerBakeInputsMatch(manifest, view)};
+    return saved;
   }
   // The light list's layout: banks, layers, tints and the blank arrays it draws from.
   function prepare(list, history = packed?.ownership, manifest = null, next = null) {
@@ -791,6 +791,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     const text = await readManifest(key); if (!valid() || text === undefined) return;
     manifestRead = true;
     if (text === null) {
+      layoutReceipt = null;
       noManifest(atlas.key);
       if (manifestText === null && !present.size && !fresh.size) { showProgress(); return; }
       for (const id of fresh) light(id, [0, 0, 0], 0);
@@ -805,11 +806,12 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     let m = JSON.parse(text);
     // A reopened panel or another desk's publication adopts the persisted
     // channels. Never reset survivors to a fresh assignment on reload/poll.
-    const receiptChanged = displayOnly && (layoutReceipt?.text !== text || layoutReceipt.lighting !== view.lighting);
-    const inputsChanged = packed.fromManifest && !receiptChanged && !sameKeyInputs(m.keyInputs, keyInputs(view));
-    if (inputsChanged) invalidateMaterialReach(atlas.room);
-    const saved = receiptChanged ? layoutFromReceipt(lights, m, {key, text}) : null;
-    if(saved || packed.fromManifest && (receiptChanged || inputsChanged) ||
+    const retryReceipt = displayOnly && lightsConfirmed && recordsConfirmed &&
+      (layoutReceipt?.text !== text || layoutReceipt.lighting !== view.lighting ||
+        layoutReceipt.inputsMatch !== viewerBakeInputsMatch(m, view));
+    const saved = retryReceipt ? layoutFromReceipt(lights, m, {key, text}) : null;
+    if (packed.fromManifest && retryReceipt && !saved) invalidateMaterialReach(atlas.room);
+    if(saved || packed.fromManifest && retryReceipt ||
       !packed.fromManifest && text!==manifestText && (packed.ownershipReset || m.ownership && !sameSlots(m.ownership,packed.ownership) ||
       packed.lights.some(l=>l.kind===3 && l.scale!==m.lights[l.device]?.scale))) {
       // Held bytes were encoded with the previous scale. Do not mark them
@@ -821,7 +823,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       if(!sameSlots(next.ownership,packed.ownership)) prepare(lights,m.ownership,m,next);
       else {
         packed=next;
-        if (receiptChanged || inputsChanged) manifestText = null;
+        if (retryReceipt) manifestText = null;
       }
     }
     if (!pages) return; // A new ownership layout may exceed the GPU's layer limit.
@@ -891,7 +893,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     const previous = [...fresh]; fresh.clear();
     // The receipt path already checked cheap stamps and only assigned keys to
     // proved channels. The exact path checks actual keys independently of stamps.
-    const cheap = packed.fromManifest ? {} : cheapSignatures(lights, m.ownership, m.lights);
+    const cheap = packed.cheap || cheapSignatures(lights, m.ownership, m.lights);
     for (const l of lights) {
       const e = packed.entries[l.device], stored = m.lights[l.device];
       if (e?.key && (l.kind !== 3 || e.scale > 0) && matchesEntry(e, stored) && e.pages.every(p => present.has(p))) fresh.add(l.device);
@@ -949,7 +951,9 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       });
     }
     // Zero lamps is meaningful only when the live layout is authoritative.
-    lightsConfirmed = !!liveLayout && liveLayout.available !== false;
+    const confirmed = !!liveLayout && liveLayout.available !== false;
+    if (confirmed && !lightsConfirmed) layoutReceipt = null;
+    lightsConfirmed = confirmed;
     lightsReason = lightsConfirmed ? '' : 'Home Assistant is not connected; lamps unknown';
     return liveLayout;
   }
@@ -972,7 +976,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   async function relight() {
     if (mode === 'manual' && paused()) return;
     const liveLayout = view.live?.layout?.();
-    const layoutNow = liveLayout ? confirmLights(liveLayout) : mode === 'manual' ? await readLightLayout() : null;
+    let layoutNow = liveLayout ? confirmLights(liveLayout) : null;
+    if (!layoutNow && (mode === 'manual' || displayOnly && !lightsConfirmed)) layoutNow = await readLightLayout();
     if (mode === 'manual') await idle();
     if (!lightsConfirmed) { showProgress(); return; }
     if (!layoutNow || !(atlas || pending || inspectOnly)) return;
@@ -985,7 +990,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (inspectOnly) { lights = next; lightsKey = JSON.stringify(next); return; }
     const text=await readManifest(atlas.key);if(!valid())return;
     const manifest=typeof text==='string'?JSON.parse(text):null;
-    if (displayOnly) layoutReceipt = {text, lighting: view.lighting};
+    layoutReceipt = null;
     prepare(next,manifest?.ownership || packed?.ownership,manifest);
     await loadPages();
     showProgress();
@@ -1195,7 +1200,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       return JSON.stringify(placedCopies(round, snapshot).map(c => [c.at, c.rot, inputs(c)]));
     };
     const changed = snapshot !== null && projection(snapshot) !== projection(records);
-    if (snapshot !== null) { records = snapshot; recordsConfirmed = true; }
+    if (snapshot !== null) {
+      if (changed || !recordsConfirmed) layoutReceipt = null;
+      records = snapshot; recordsConfirmed = true;
+    }
     if (changed && atlas && !inspectOnly) {
       settledGeneration = null;
       packed = bakeLayout(atlas, layout, lights, packed?.ownership, packed?.entries, records, view.materialManifest);
@@ -1295,7 +1303,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       if (!valid() || !atlas || layerOverflow) return false;
       if(ids)controller.refreshMaterials(ids);
       if (!invalidateMaterialReach(atlas.room, ids) &&
-          !(packed.fromManifest && !sameKeyInputs(pageManifest?.keyInputs, keyInputs(view)))) return false;
+          !(packed.fromManifest && !viewerBakeInputsMatch(pageManifest, view))) return false;
       failLocalPress(error);
       ++generation;
       baker?.cancel();
@@ -1317,6 +1325,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       models?.update(fresh).catch(reportError);
       for(const p of present)preservePages.add(p);
       manifestText = null;
+      layoutReceipt = null;
       Promise.resolve(view.live?.refresh?.()).catch(reportError);
       view.render();
       showProgress();
@@ -1332,7 +1341,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       updates: { banks: pages.banks.map(t => [...t.layerUpdates]) },
       textures: { banks: [...pages.banks] } } : null,
     // Which charts each light was given and where (test hook, as held()).
-    packing: () => packed && atlas ? { entries: packed.entries, fallback: packed.fallback || [],
+    packing: () => packed && atlas ? { entries: packed.entries, fallback: packed.fallback || [], realtime: packed.realtime,
       offsets: [...packed.offsets],
       slots: Object.fromEntries(Object.entries(packed.slots).map(([id, s]) => [id, (s.assignments || []).map(a => [a.chart, a.bank, a.channel])])),
       charts: atlas.room.charts.map(c => ({ id: c.id, room: c.room, page: c.page, rect: c.rect, heightfield: !!c.heightfield, outdoor: !!c.outdoor })),

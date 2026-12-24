@@ -17,7 +17,15 @@ THREE.TextureLoader.prototype.load = function(url, done) {
 let cardBakes=0;const bakeTrees=[];
 const render=Renderer.prototype.render;
 Renderer.prototype.render=function(scene,...args){const tree=scene.children.find(o=>o.branchesMesh);if(tree){cardBakes++;bakeTrees.push(tree);}return render.call(this,scene,...args);};
+const yardHooks=registerHooks({load(url,ctx,next){
+ const loaded=next(url,ctx);
+ if(!url.endsWith('/twin_yard.js')) return loaded;
+ const source=typeof loaded.source==='string'?loaded.source:new TextDecoder().decode(loaded.source);
+ return {...loaded,source:source.replace('  // No lights are read from the bake',
+  '  if (options.previous && globalThis.beforeYardBuild) await globalThis.beforeYardBuild();\n  // No lights are read from the bake')};
+}});
 const yard = await import(file('static/twin/twin_yard.js'));
+yardHooks.deregister();
 const species = await import(file('static/twin/plant_species.js'));
 const {plantSeason} = await import(file('static/twin/sky/seasons.js'));
 const {authoredGeometry} = await import(file('static/twin/bake/geometry_key.js'));
@@ -176,6 +184,66 @@ await test('mounted_editor_and_viewer_wait_then_refresh_selectively',async()=>{
   }finally{v?.dispose();}
  }
  globalThis.fetch=saved;
+});
+await test('an_open_lit_view_restores_its_receivers_before_rebuilding_a_plant_mix',async()=>{
+ const {mountTwin}=await import(file('static/twin/twin_view.js'));
+ const saved=globalThis.fetch, p=structuredClone(input.plan), counts=[], remaining=[];
+ p.site={...p.site,beds:[{id:'bed',polygon:[[14,0],[18,0],[18,4],[14,4]],plants:{mix:'mix',seed:1}}]};
+ let revision=1,v,stopped;
+ const mount=(view,root)=>{
+  const changes=[];
+  root.traverse(mesh=>{
+   const old=mesh.material;
+   if (!mesh.isMesh || !mesh.userData.buildingId || !old?.isMeshStandardMaterial ||
+       old.userData.viewingOpaque===false || old.userData.stoppedBake) return;
+   const lit=old.clone();
+   view.prepareViewingMaterial?.(old,lit);
+   lit.userData.stoppedBake=counts.length+1;
+   mesh.material=lit;
+   changes.push({mesh,old,lit});
+  });
+  counts.push(changes.length);
+  view.bake={stop(){
+   if (stopped===changes) return;
+   stopped=changes;
+   for(const {mesh,old,lit} of changes) if(mesh.material===lit) mesh.material=old;
+   remaining.push(changes.filter(({mesh,lit})=>mesh.material===lit || mesh.material.userData.stoppedBake===lit.userData.stoppedBake).length);
+  }};
+ };
+ globalThis.fetch=async url=>String(url).endsWith('api/house/twin/plants')?Response.json({revision:1,species:{}})
+   :String(url).endsWith('api/house/twin/plant-mixes')?Response.json({revision,mixes:{mix:{id:'mix',name:'Mix',revision,fill:.6,rows:[
+     {id:'bush',plant:{preset:'Bush 1'},height_ft:[2,3],width_ft:[2,3],depth_ft:[2,3],weight:1,clump:[1,1]}
+   ]}}}):new Response(null,{status:404});
+ try {
+  v=await mountTwin(new Element(),{plan:p,kit:{materials:{}},tier:'high',bake:{mount},liveUpdates:false});
+  assert.equal(counts.length,1);assert.ok(counts[0]>0);
+  revision++;
+  await v.plantMixWatcher.check();
+  for(let i=0;i<20 && counts.length<2;i++) await settle();
+  assert.deepEqual(counts,[counts[0],counts[0]]);
+  assert.deepEqual(remaining,[0]);
+
+  globalThis.beforeYardBuild=()=>{throw new Error('fixture yard failure');};
+  revision++;
+  await v.plantMixWatcher.check();
+  await settle();
+  assert.equal(v.yardError?.message,'fixture yard failure');
+  assert.equal(counts.length,2,'a failed build leaves the current bake attached');
+
+  let release;
+  globalThis.beforeYardBuild=()=>{delete globalThis.beforeYardBuild;return new Promise(resolve=>{release=resolve;});};
+  revision++;
+  await v.plantMixWatcher.check();
+  await settle();
+  assert.equal(typeof release,'function');
+  revision++;
+  await v.plantMixWatcher.check();
+  for(let i=0;i<20 && counts.length<3;i++) await settle();
+  release();
+  await settle();
+  assert.deepEqual(counts,Array(3).fill(counts[0]),'only the winning rebuild remounts lighting');
+  assert.deepEqual(remaining,[0,0]);
+ } finally {delete globalThis.beforeYardBuild;v?.dispose();globalThis.fetch=saved;}
 });
 await test('mounted_stalled_initial_read_has_deadline_then_recovers',async()=>{
  const {mountTwin}=await import(file('static/twin/twin_view.js'));

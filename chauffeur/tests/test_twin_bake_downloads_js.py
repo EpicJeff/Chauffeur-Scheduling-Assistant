@@ -8,7 +8,7 @@ import {registerHooks} from 'node:module';
 import {Readable} from 'node:stream';
 import {setImmediate as tick} from 'node:timers/promises';
 registerHooks({load(u,c,n){return u.endsWith('.js')?{...n(u,{...c,format:'module'}),format:'module'}:n(u,c);}});
-const {limitHouseDownloads, installImageAuth} = await import('./static/twin/bake_runner.js');
+const {limitHouseDownloads, installImageAuth, houseJSON} = await import('./static/twin/bake_runner.js');
 const app = 'http://house/prefix/';
 const model = id => app + 'api/house/twin/imports/object/' + id;
 
@@ -126,6 +126,35 @@ const end = byob.read(new Uint8Array(8));
 streams.get('byob').close();
 assert.equal((await end).done, true);
 console.log('PASS FIFO, bypasses, image bridge, response methods and release paths');
+
+// Four active body reads hold every slot longer than the (accelerated) JSON deadline.
+const slow=await Promise.all([0,1,2,3].map(i=>fetch(model('slow'+i))));
+const slowBodies=slow.map(r=>r.text());
+const nativeTimeout=AbortSignal.timeout;
+try {
+  const deadlines=[];
+  AbortSignal.timeout=ms=>{ deadlines.push(ms);return nativeTimeout(30); };
+  const pending=houseJSON(fetch,app+'api/house/bakes/result');
+  pending.catch(()=>{});
+  await new Promise(resolve=>setTimeout(resolve,75));
+  assert.deepEqual(deadlines,[],'the deadline has not started in the queue');
+  assert.equal(calls.includes('result'),false);
+  streams.get('slow0').close();
+  await tick();
+  assert.deepEqual(deadlines,[15000]);
+  streams.get('result').enqueue(encode('{"complete":true}'));
+  streams.get('result').close();
+  assert.deepEqual(await pending,{complete:true});
+  const timedOut=houseJSON(fetch,app+'api/house/bakes/stalled');
+  const keepAlive=setTimeout(()=>{},100);
+  try { await assert.rejects(timedOut,{message:'The app did not answer in time.',retryable:true}); }
+  finally { clearTimeout(keepAlive); }
+} finally {
+  AbortSignal.timeout=nativeTimeout;
+  for(let i=1;i<4;i++) streams.get('slow'+i).close();
+  await Promise.all(slowBodies.slice(1));
+}
+console.log('PASS JSON deadline starts when a download slot opens');
 
 async function measure(limited) {
   let received = 0, finished = 0, running = 0, peak = 0;
