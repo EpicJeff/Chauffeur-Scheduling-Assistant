@@ -1827,7 +1827,9 @@ await check('rect_cap_changes_shading_only',async()=>{
       mesh.material.onBeforeCompile(shader,c.renderer);
       const data=[...shader.uniforms.lmTints.value.image.data],key=c.controller.state().key;
       captures.push({inputs:bakeLights(fixtureLayout,null,job.plan),packing:structuredClone(c.controller.packing()),
-        manifest:JSON.stringify(server.manifests.get(key)),pages:[...server.pages].map(([key,bytes])=>[key,hash(bytes)]),channels,data});
+        manifest:JSON.stringify(server.manifests.get(key)),pages:[...server.pages].map(([key,bytes])=>[key,hash(bytes)]).sort(),
+        // Pages encode side by side, so they can finish in either order.
+        channels:channels.map(c=>c.join()).sort(),data});
       c.controller.stop();c=null;
     }
     const [low,high]=captures;

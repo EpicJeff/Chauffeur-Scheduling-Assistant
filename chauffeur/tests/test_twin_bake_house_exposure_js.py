@@ -13,10 +13,7 @@ registerHooks({load(url, ctx, next) {
   const loaded = next(url, ctx);
   if (!url.endsWith('/sky/sky_cover.js')) return loaded;
   return {...loaded,source:String(loaded.source)
-    .replace('  Object.assign(record,{key,staticKey,', `
-      const staticOpen=cover.staticOpen;
-      cover.staticOpen=(...args)=>{globalThis.rainQueries++;return staticOpen(...args);};
-      Object.assign(record,{key,staticKey,`)
+    .replace('const staticOpen=(x,y,z,roofFace)=>open(', 'const staticOpen=(x,y,z,roofFace)=>(globalThis.rainQueries++,0)||open(')
     .replace('  const coverState=coverStates.get(cover);', `
       if (globalThis.coldNeutralExposure && typeof sampleSource !== 'undefined') sampleSource=null;
       const coverState=coverStates.get(cover);`)
