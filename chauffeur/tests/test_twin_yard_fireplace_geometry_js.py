@@ -69,7 +69,8 @@ for(const band_in of [0,4]){
   buffers:[{uri:'data:application/octet-stream;base64,'+buf.toString('base64'),byteLength:buf.byteLength}],bufferViews:[{buffer:0,byteLength:buf.byteLength}],
   accessors:[{bufferView:0,componentType:5126,count:geo.attributes.position.count,type:'VEC3',min:[-.5,0,-.2],max:[.5,.8,.2]}]});
  let release;const gate=new Promise(r=>release=r);
- globalThis.fetch=async url=>{const text=typeof url==='string'?url:url?.url||String(url);if(text.includes('yard-insert')){await gate;return new Response(gltf,{headers:{'content-type':'model/gltf+json'}});}if(text.startsWith('data:'))return savedFetch(url);throw new Error('Unexpected model test fetch '+text);};
+ const far=JSON.parse(gltf);far.nodes[0].scale=[3,2,4];
+ globalThis.fetch=async url=>{const text=typeof url==='string'?url:url?.url||String(url);if(text.includes('yard-insert')){await gate;return new Response(text.includes('lod2.glb')?JSON.stringify(far):gltf,{headers:{'content-type':'model/gltf+json'}});}if(text.startsWith('data:'))return savedFetch(url);throw new Error('Unexpected model test fetch '+text);};
  window.chfBase='http://localhost/';globalThis.setTimeout=(fn,ms,...args)=>nativeTimeout(fn,ms===15000?15:ms,...args);
  try{
   const fp={id:'yard_fire:0',at:[20,30],rotation:37,model:'yard-insert',fire:{on:true},hearth:{}};
@@ -86,6 +87,20 @@ for(const band_in of [0,4]){
   fp.at[0]+=10;const moved=allEffectFixtures(plan,{kit,modelFrames:frames});assert.ok(Math.abs(moved[0].path[0][0]-effects[0].path[0][0]-10)<1e-4,'stale model frame cannot hold a moved fire in the old place');
   const source=new THREE.Group();await buildYardFireplaces(source,plan,kit,'high',{modelsOnly:true});
   assert.ok(source.children.length);assert.ok(source.children.every(o=>o.userData.bakePart==='yard-fireplace-model'));
+  const id='import-yard-insert';
+  rememberImport({...kit.manifest['yard-insert'], id, model:'yard-insert.gltf', kind:'furniture',
+    files:{'yard-insert.gltf':{},'lod1.glb':{},'lod2.glb':{}},
+    lods:[{name:'lod1.glb'},{name:'lod2.glb'}]});
+  const fit = async bakeOnly => {
+    const group = new THREE.Group();
+    await buildYardFireplaces(group,{...plan,site:{fireplaces:[{...fp,model:id}]}},{...kit,bakeOnly},'high',{viewing:true});
+    const model=group.children.find(o=>o.userData.bakePart==='yard-fireplace-model');
+    assert.ok(model, 'the fixture loaded the real LOD model');
+    const lod=model.children[0].children[0];
+    assert.equal(lod.levels.length,bakeOnly?2:3);
+    return model.scale.toArray();
+  };
+  assert.deepEqual(await fit(false),await fit(true),'skipping the oversized far level does not change the fitted scale');
   console.log('PASS yard Library insert late installation, fire anchors and separate model bake source');
  }finally{release();globalThis.fetch=savedFetch;globalThis.setTimeout=nativeTimeout;window.chfBase=savedBase;geo.dispose();}
 }

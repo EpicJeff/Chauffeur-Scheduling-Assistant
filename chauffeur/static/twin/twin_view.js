@@ -144,7 +144,7 @@ function openingPatchHasGhost(before, after, walls, gableSections = null, gableI
     || (b.anchors || []).some(a => walls.has(a.host?.wall) && a.state === 'ghost'));
 }
 
-export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, bake = true, site = {}, stage = null, liveUpdates = true } = {}) {
+export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, bake = true, site = {}, stage = null, liveUpdates = true, requiredPlants } = {}) {
   kit = kit || {};
   kit.manifest ||= manifest(kit);
   // Owner decision 2026-11-21 supersedes B15: the editor bakes on request;
@@ -4085,9 +4085,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   if (editor) view.editorCamera = mountEditorCamera(view, el);
   resize();
   try {
-    view.plantWatcher = watchPlantSpecies(view, { stream: liveUpdates });
-    view.plantMixWatcher = watchPlantMixes(view, { stream: liveUpdates });
+    view.plantWatcher = watchPlantSpecies(view, { stream: liveUpdates, required: requiredPlants });
+    view.plantMixWatcher = watchPlantMixes(view, { stream: liveUpdates, required: requiredPlants });
     await Promise.all([view.plantWatcher.ready, view.plantMixWatcher.ready]);
+    requiredPlants?.throwIfAborted();
     if (disposed) return view;
     await view.rebuild(plan);
     // Independent of the house root: full rebuilds and bake copies cannot
@@ -4098,7 +4099,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       neighbourhoodReady=!!(handle?.group.parent||handle?.capturing);
       syncStage(plan);
       // Existing part keys replace only terrain on a ready/gone transition.
-      if(twin && yardGroup?.userData.yardKey!==yardKey(plan,kit,tier,{viewing:!editor,stage:stageForPlan(plan)}))deferYard(plan,revision);
+      if(twin && yardGroup?.userData.yardKey!==yardKey(plan,kit,tier,{viewing:!editor,stage:stageForPlan(plan)})){
+        deferYard(plan,revision);
+        if (requiredPlants) startBake();
+      }
       handle?.setWireframe(['wireframe','clay'].includes(state.viewMode));
       reflections.invalidateExclusions?.();
       el.dispatchEvent(new CustomEvent('twinneighbourhoodchange',{detail:handle?.data??null,bubbles:true}));

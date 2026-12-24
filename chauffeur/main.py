@@ -1725,12 +1725,15 @@ def _bake_runner_version() -> str:
     global _BAKE_RUNNER_VERSION
     with _BAKE_RUNNER_VERSION_LOCK:
         if _BAKE_RUNNER_VERSION is None:
+            from services import twin_objects
+
             # The module list includes the solar conduit and LOD workers.
             paths = [f'static/twin/{name}.js' for name in _twin_modules()]
             paths.extend(_BAKE_RUNNER_VENDOR.values())
             paths.append(f'templates/{_BAKE_RUNNER_TEMPLATE}')
             versioned_paths = '\n'.join(_versioned(path) for path in paths)
-            _BAKE_RUNNER_VERSION = sha256(versioned_paths.encode('utf-8')).hexdigest()[:16]
+            schema = json.dumps(twin_objects.SCHEMA, sort_keys=True)
+            _BAKE_RUNNER_VERSION = sha256(f'{versioned_paths}\n{schema}'.encode('utf-8')).hexdigest()[:16]
         return _BAKE_RUNNER_VERSION
 
 

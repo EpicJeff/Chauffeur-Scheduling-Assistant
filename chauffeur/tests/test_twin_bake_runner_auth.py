@@ -47,6 +47,19 @@ def test_runner_page_version_is_lazy_and_tracks_module_stats():
                 assert main._bake_runner_version() != first
 
 
+def test_runner_page_version_tracks_sorted_object_schema():
+    import main
+    from services import twin_objects
+
+    def version_for(schema):
+        with patch.object(twin_objects, 'SCHEMA', schema), patch.object(main, '_BAKE_RUNNER_VERSION', None):
+            return main._bake_runner_version()
+
+    first = version_for({'z': {'b': 2, 'a': 1}, 'a': True})
+    assert first == version_for({'a': True, 'z': {'a': 1, 'b': 2}})
+    assert first != version_for({'a': True, 'z': {'a': 1, 'b': 3}})
+
+
 def test_claim_version_gates_queue_and_legacy_runner():
     import main
     from services import twin_bake_queue as queue

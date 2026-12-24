@@ -417,29 +417,57 @@ await test('image loader authenticates protected image before assigning blob',as
  const undo=installImageAuth({ImageLoader},async u=>{fetched=u;return new Response(new Blob(['pixels']));},'https://host/prefix/');
  try{await new Promise((resolve,reject)=>new ImageLoader().load('https://host/prefix/api/house/twin/materials/a/x.png',resolve,undefined,reject));assert.ok(fetched.includes('/api/house/'));assert.ok(loaded.startsWith('blob:'));}finally{undo();}
 });
-for(const scenario of ['normal','force','mismatch','incomplete','cancel']) await test(`production boot waits for house and manifest; ${scenario}`,async()=>{
- const force=scenario==='force';
+for(const scenario of ['normal','force','mismatch','incomplete','cancel','preparing rebuild','baking rebuild','saving rebuild',
+ 'two rebuilds','restart limit','restart cancel','stopped','plant cancel']) await test(`production boot waits for house and manifest; ${scenario}`,async()=>{
+ const restarting=scenario.includes('rebuild')||['restart limit','restart cancel'].includes(scenario);
+ const force=scenario==='force'||restarting;
  globalThis.bootMismatch=scenario==='mismatch'?{key:'runner-key',parts:[{id:'plan',label:'Authored plan',key:'abc'}]}:null;
  job.force=force;
  let mounts=[],headers=[],urls=[],reloads=0,clock=0,manifestReads=[],finished,claimBody;
  const base='https://host/ingress/';
  registerHooks({load(u,c,n){
   const sources={
-   '/twin_view.js':`export async function mountTwin(host,options){globalThis.bootMounts.push(options);const view={ready:true,plan:options.plan,neighbourhood:{ready:new Promise(r=>globalThis.neighbourReady=r)},holdDrawing(){globalThis.bootDrawingHeld=true;}};options.bake.mount(view,{});return Object.assign(view,{dispose(){globalThis.bootHeldAtDispose=globalThis.bootDrawingHeld;globalThis.bootDrawingHeld=false;globalThis.bootDisposals++;}});}`,
+   '/twin_view.js':`export async function mountTwin(host,options){globalThis.bootMounts.push(options);const view={ready:true,plan:options.plan,neighbourhood:{ready:new Promise(r=>globalThis.neighbourReady=r)},holdDrawing(){globalThis.bootDrawingHeld=true;}};
+     globalThis.replaceRoot=id=>{view.bake?.stop();options.bake.mount(view,{id});};
+     globalThis.replaceRoot(0);
+     if(globalThis.bootScenario==='plant cancel'){
+       await new Promise((resolve,reject)=>options.requiredPlants.addEventListener('abort',()=>reject(options.requiredPlants.reason),{once:true}));
+     }
+     return Object.assign(view,{dispose(){globalThis.bootHeldAtDispose=globalThis.bootDrawingHeld;globalThis.bootDrawingHeld=false;globalThis.bootDisposals++;}});}`,
    '/bake/runtime.js':`export function mountBake(view,root,options){
+     if(view.yardSettling)throw new Error('mounted before the rebuilt yard settled');
+     if(root.id&&globalThis.bootSaving)throw new Error('mounted before the old save finished');
      globalThis.bootHeldAtBake=globalThis.bootDrawingHeld;globalThis.bootOptions=options;globalThis.bakeMounts++;
-     let checking=true,settled=false,baked=[];
-     if(!globalThis.bootCancelJob)setTimeout(()=>{
+     globalThis.bootControllers.push({root,options});
+     let checking=true,settled=false,baked=[],stopped=false,baking=false,saving;
+     if(!globalThis.bootCancelJob)setTimeout(async()=>{
+       const scenario=globalThis.bootScenario;
+       if(scenario==='stopped'){view.bake.stop();return;}
+       if(scenario==='restart limit'||root.id===0&&scenario.includes('rebuild')||scenario==='restart cancel'){
+         if(scenario==='baking rebuild'||scenario==='two rebuilds'){
+           checking=false;baking=true;baked=['one'];await options.onLight({done:1,total:2,baked});
+         }
+         if(scenario==='saving rebuild'){
+           globalThis.bootSaving=true;
+           saving=new Promise(resolve=>setImmediate(()=>{globalThis.bootSaving=false;resolve();}));
+         }
+         view.yardSettling=true;
+         globalThis.replaceRoot(root.id+1);
+         if(scenario==='two rebuilds')setTimeout(()=>globalThis.replaceRoot(2),50);
+         if(scenario==='restart cancel')globalThis.cancelHeartbeat();
+         else setTimeout(()=>{view.yardSettling=false;},80);
+         return;
+       }
        checking=false;settled=true;globalThis.bootSettled=true;
        baked=options.forceRound?['one','two','one']:globalThis.bootIncomplete?['one','one']:[];
        if (baked.length) options.onLight({done:new Set(baked).size,total:2,baked});
      },300);
-     return {
-       state:()=>({key:'exact-key',done:0,total:0,baked,stale:[],blocked:'',baking:false,checking,settled,
+     return view.bake = {
+       state:()=>({key:'exact-key',done:0,total:0,baked,stale:[],blocked:'',baking,checking,settled,stopped,
          ...(globalThis.bootMismatch?{error:'key-mismatch: runner-key',mismatch:globalThis.bootMismatch}:{})}),
        now(){globalThis.forceRuns++;throw Error('A job must not call now');},
        start(){globalThis.bootRetries++;},
-       cancel(){baked=['one'];globalThis.bootCancels++;},stop(){}
+       cancel(){baked=['one'];globalThis.bootCancels++;},stop(){stopped=true;checking=false;return saving;}
      };
    }`,
    '/bake/lightmap_material.js':`throw Error('runner must not import loadAtlas pre-check');`,
@@ -451,6 +479,7 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel']) await
   return n(u,c);
  },resolve(s,c,n){if(s==='three')return {url:'runner-test:three',shortCircuit:true};return n(s,c);}});
  const progress=[],status={};globalThis.bootMounts=mounts;globalThis.bootDisposals=0;globalThis.bakeMounts=0;
+ globalThis.bootScenario=scenario;globalThis.bootControllers=[];globalThis.bootSaving=false;
  globalThis.forceRuns=0;globalThis.bootRetries=0;globalThis.bootCancels=0;globalThis.neighbourReady=null;
  globalThis.bootDrawingHeld=false;
  globalThis.bootCancelJob=scenario==='cancel';globalThis.bootSettled=false;globalThis.bootIncomplete=scenario==='incomplete';
@@ -464,20 +493,26 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel']) await
   if(p.endsWith('/finish'))finished=JSON.parse(i.body);
   if(p.endsWith('/progress'))progress.push(JSON.parse(i.body));
   if(p.endsWith('/kit/kit'))return response({manifest:{}});
-  if(p.endsWith('/progress')&&scenario==='cancel'&&globalThis.bakeMounts)return response({cancel:true});
+  if(p.endsWith('/progress')&&(scenario==='cancel'&&globalThis.bakeMounts||cancelRequested))return response({cancel:true});
   if(p.endsWith('/bakes/exact-key')){
    assert.equal(globalThis.bootSettled,true,'read the manifest only after the run settles');
    manifestReads.push(clock);return response({complete:scenario!=='incomplete'});
   }
   return response({});
  };
- const nativeNow=Date.now,nativeTimeout=globalThis.setTimeout;
+ const nativeNow=Date.now,nativeTimeout=globalThis.setTimeout,nativeInterval=globalThis.setInterval,nativeClear=globalThis.clearInterval;
+ let cancelRequested=false;
+ globalThis.setInterval=fn=>{globalThis.cancelHeartbeat=()=>{cancelRequested=true;clock+=2001;fn();};return 1;};globalThis.clearInterval=()=>{};
+ if(scenario==='cancel'){globalThis.setInterval=nativeInterval;globalThis.clearInterval=nativeClear;}
  Date.now=()=>clock;globalThis.setTimeout=(fn,ms)=>{clock+=ms;queueMicrotask(fn);return 0;};
  try{
   const boot=bootRunner();
   while(!globalThis.neighbourReady)await new Promise(r=>setImmediate(r));
-  assert.equal(globalThis.bakeMounts,0);assert.equal(globalThis.bootDrawingHeld,false);globalThis.neighbourReady();await boot;
- }finally{Date.now=nativeNow;globalThis.setTimeout=nativeTimeout;}
+  assert.equal(globalThis.bakeMounts,0);assert.equal(globalThis.bootDrawingHeld,false);globalThis.neighbourReady();
+  if(scenario==='plant cancel')globalThis.cancelHeartbeat();
+  await boot;
+ }finally{Date.now=nativeNow;globalThis.setTimeout=nativeTimeout;globalThis.setInterval=nativeInterval;globalThis.clearInterval=nativeClear;}
+ if(scenario==='plant cancel'){assert.equal(finished.ok,false);assert.equal(finished.error,undefined);assert.equal(globalThis.bakeMounts,0);return;}
  assert.equal(reloads,1);assert.equal(globalThis.bootDisposals,1);assert.equal(mounts[0].tier,'max');
  assert.deepEqual(claimBody,{runner:'pc-test',version:'rendered-version'});
  if(scenario==='normal')assert.equal(items.has('chf.bake-runner.error'),false);
@@ -486,6 +521,25 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel']) await
  for(const name of ['plan','round','site','stage'])assert.deepEqual(mounts[0][name],house[name]);
  assert.equal(globalThis.bootOptions.mode,'auto');assert.equal(globalThis.bootOptions.expectedKey,job.key);
  assert.equal(mounts[0].liveUpdates,false);
+ if(restarting||scenario==='stopped'){
+  const ids=globalThis.bootControllers.map(c=>c.root.id);
+  assert.deepEqual(ids,scenario==='restart limit'?[0,1,2,3,4,5]:scenario==='two rebuilds'?[0,2]:
+   ['restart cancel','stopped'].includes(scenario)?[0]:[0,1]);
+  for(const {options} of globalThis.bootControllers){
+   const first=globalThis.bootControllers[0].options;
+   for(const k of ['jobId','forceRound','expectedKey','beginCommit'])assert.equal(options[k],first[k]);
+   assert.equal(options.jobId,job.id);assert.equal(options.forceRound,force?job.id:null);
+  }
+  const failure={'restart limit':'The house kept changing during the bake. Try again.','stopped':'The PC bake stopped before it finished.'}[scenario];
+  assert.equal(finished.error,failure);
+  assert.equal(finished.ok,!failure&&scenario!=='restart cancel');
+  for(const p of progress){
+   assert.ok(p.done<=p.total);
+   if(p.baked_ids)assert.equal(p.baked,new Set(p.baked_ids).size);
+  }
+  if(finished.ok){assert.deepEqual(finished.baked_ids,['one','two']);assert.equal(finished.baked,2);}
+  return;
+ }
  assert.equal(mounts[0].kit.bakeOnly,true);
  assert.deepEqual(await (await globalThis.bootOptions.api('api/house/live?draft=1')).json(),house.live);
  assert.ok(headers.every(h=>h===null));assert.ok(!location.href.includes('runner_code'));assert.equal(items.has('chf.bake-runner.token'),false);
@@ -517,6 +571,48 @@ await test('real catalogue watchers skip streams on runner and retain defaults',
   try{await material.check();await Promise.all([plants.ready,mixes.ready]);assert.equal(streams,stream===false?0:1);assert.deepEqual(view.plantMixes,{});}
   finally{material.stop();plants.stop();mixes.stop();}
  }
+});
+await test('required plant reads retry, reject after three tries and cancel during the wait',async()=>{
+ const nativeTimeout=AbortSignal.timeout,nativeTimer=globalThis.setTimeout;
+ const deadlines=[],delays=[];
+ AbortSignal.timeout=ms=>{deadlines.push(ms);return nativeTimeout(20);};
+ globalThis.setTimeout=(fn,ms,...args)=>{
+  if(ms===2000){delays.push(ms);return nativeTimer(fn,10,...args);}
+  return nativeTimer(fn,ms,...args);
+ };
+ globalThis.window=new EventTarget();globalThis.document=new EventTarget();
+ const {watchPlantSpecies}=await import(pathToFileURL(process.cwd()+'/static/twin/plant_watch.js'));
+ const {watchPlantMixes}=await import(pathToFileURL(process.cwd()+'/static/twin/plant_mix_watch.js'));
+ try{
+  for(const [watch,key] of [[watchPlantSpecies,'species'],[watchPlantMixes,'mixes']]){
+   for(const variant of ['success','failure','cancel','cancel delay','401','403']){
+    let calls=0;deadlines.length=delays.length=0;const controller=new AbortController();
+    const data={[key]:{},revision:1},view={refreshPlants:()=>assert.fail('must finish before building')};
+    const watcher=watch(view,{stream:false,required:controller.signal,api:async()=>{
+     calls++;
+     if(variant==='success'&&calls===3)return response(data);
+     if(variant==='401'||variant==='403')return response({},Number(variant));
+     if(variant==='cancel delay'){nativeTimer(()=>controller.abort(),2);return response({},503);}
+     if(variant==='cancel')nativeTimer(()=>controller.abort(),2);
+     if(calls===1)return new Promise(()=>{});
+     return response({},503);
+    }});
+    try{
+     if(variant==='failure')await assert.rejects(watcher.ready,{message:'Could not load the plants for this house. Try the bake again.'});
+     else if(variant.startsWith('cancel'))await assert.rejects(watcher.ready,{name:'AbortError'});
+     else await watcher.ready;
+     assert.equal(calls,variant==='success'||variant==='failure'?3:1);
+     assert.deepEqual(deadlines,Array(calls).fill(30000));
+     assert.equal(delays.length,calls===3?2:variant==='cancel delay'?1:0);
+    }finally{watcher.stop();}
+   }
+   deadlines.length=0;let calls=0;
+   const ordinary=watch({refreshPlants:()=>assert.fail('must finish before building')},
+    {stream:false,api:()=>{calls++;return new Promise(()=>{});}});
+   try{await ordinary.ready;assert.equal(calls,1);assert.deepEqual(deadlines,[3000]);}
+   finally{ordinary.stop();}
+  }
+ }finally{AbortSignal.timeout=nativeTimeout;globalThis.setTimeout=nativeTimer;}
 });
 console.log(`${passed}/${ran} passed`);process.exitCode=passed===ran?0:1;
 '''

@@ -1,60 +1,33 @@
 import { base } from './twin_library.js';
 import { setPlantMixes, plantMixMap } from './plant_mixes.js';
 import { shareServerStream } from './server_stream.js';
+import { readPlantCatalogue, readRequiredPlants } from './plant_catalogue_read.js';
 
-export function watchPlantMixes(view, { api = (path, init) => fetch(base() + path, init), stream = true } = {}) {
+export function watchPlantMixes(view, { api = (path, init) => fetch(base() + path, init), stream = true, required } = {}) {
   const halt = new AbortController();
   view.plantMixes = {}; setPlantMixes({});
   let initial = true, revision = null, busy = null, rerun = false, timer = null, warned = false;
   const stopStream = stream ? shareServerStream() : () => {};
   function stop() {
-    halt.abort(); clearInterval(timer); stopStream();
+    halt.abort(required?.reason); clearInterval(timer); stopStream();
   }
-  async function read(first) {
-    let signal = halt.signal, deadline = null, relay = null, abort = null;
-    const timeout = first ? 3000 : 15000;
-    if (AbortSignal.any && AbortSignal.timeout) {
-      signal = AbortSignal.any([halt.signal, AbortSignal.timeout(timeout)]);
-    } else {
-      const limit = new AbortController();
-      relay = () => limit.abort(halt.signal.reason);
-      halt.signal.addEventListener('abort', relay, { once: true });
-      deadline = setTimeout(() => limit.abort(new DOMException('Plant mixes read timed out', 'TimeoutError')), timeout);
-      signal = limit.signal;
-    }
-    try {
-      // Race the whole read, including the body, even for transports that do
-      // not settle their promise on abort. Every read has a finite deadline.
-      return await Promise.race([
-        (async () => {
-          const response = await api('api/house/twin/plant-mixes', { signal });
-          return { response, catalogue: response.ok ? await response.json() : null };
-        })(),
-        new Promise((_, reject) => {
-          abort = () => reject(signal.reason);
-          if (signal.aborted) abort();
-          else signal.addEventListener('abort', abort, { once: true });
-        }),
-      ]);
-    } finally {
-      clearTimeout(deadline);
-      if (relay) halt.signal.removeEventListener('abort', relay);
-      if (abort) signal.removeEventListener('abort', abort);
-    }
-  }
+  const read = timeout => readPlantCatalogue(api, 'api/house/twin/plant-mixes', halt.signal, timeout, 'Plant mixes');
   async function clear() {
     const had = Object.keys(plantMixMap()).length;
     view.plantMixes = {}; setPlantMixes({}); revision = null;
     if (had && !initial) { await view.refreshPlants(); document.dispatchEvent(new CustomEvent('chf-plant-mixes-changed')); }
   }
   function check() {
-    if (halt.signal.aborted) return Promise.resolve();
+    if (halt.signal.aborted) return initial && required ? Promise.reject(halt.signal.reason) : Promise.resolve();
     if (busy) { rerun = true; return busy; }
     busy = (async () => {
       let response, catalogue;
       try {
-        ({ response, catalogue } = await read(initial));
+        ({ response, catalogue } = initial && required
+          ? await readRequiredPlants(read, halt.signal, catalogue => catalogue?.mixes && typeof catalogue.mixes === 'object' && !Array.isArray(catalogue.mixes))
+          : await read(initial ? 3000 : 15000));
       } catch (error) {
+        if (initial && required) throw error;
         if (initial && !warned && !halt.signal.aborted && error?.name === 'TimeoutError') {
           warned = true; console.warn('Plant mixes initial read timed out; bed plants are hidden until a retry succeeds.');
         }
@@ -77,6 +50,7 @@ export function watchPlantMixes(view, { api = (path, init) => fetch(base() + pat
       revision = catalogue.revision;
       document.dispatchEvent(new CustomEvent('chf-plant-mixes-changed'));
     })().catch(async error => {
+      if (initial && required) { stop(); throw error; }
       if (!halt.signal.aborted) console.error('Plant mixes refresh failed:', error);
       if (!halt.signal.aborted) await clear().catch(() => {});
     }).finally(() => {
@@ -92,6 +66,8 @@ export function watchPlantMixes(view, { api = (path, init) => fetch(base() + pat
   // Picker reads remain parent-only; they signal a fresh viewer-safe read.
   document.addEventListener('chf-plant-mixes', check, { signal: halt.signal });
   timer = setInterval(check, 60000);
+  if (required?.aborted) stop();
+  else required?.addEventListener('abort', stop, { signal: halt.signal, once: true });
   const ready = check();
   return { check, stop, ready };
 }

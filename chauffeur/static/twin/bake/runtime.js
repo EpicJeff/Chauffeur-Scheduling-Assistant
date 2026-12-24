@@ -191,6 +191,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   const owner = [...globalThis.crypto.getRandomValues(new Uint32Array(4))].map(x => x.toString(16)).join('');
   let parentProbed = false;
   let stopped = false, allowed = false, permissionChecked = false, atlas = null, pending = null, layout = requestedLayout || options(8);
+  let saveOnStop = null;
   let preparedAtlas = null;
   let keyAtlas = null;
   let mismatch = null;
@@ -1236,13 +1237,13 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     },
     // Publish uses the same persisted completeness and freshness as the bake control.
     // Denied permission settles startup without needing a manifest read.
-    state: () => ({ checking: !permissionChecked || allowed && !manifestRead || automatic && !initialized,
+    state: () => ({ stopped, checking: !stopped && (!permissionChecked || allowed && !manifestRead || automatic && !initialized),
       settled: !running && valid() && settledGeneration === generation,
       complete: valid() && (!unattended || !running && settledGeneration === generation)
         && (inspectOnly ? editorManifest : pageManifest)?.complete === true
         && !editedRound && !materialDirty && !lightsReason && manifestText !== null
         && (!inspectOnly || (atlas?.key || pending?.key || keyAtlas?.key) === editorKey),
-      blocked: blockReason || disabledReason || (!['high', 'max'].includes(view.tier) ? 'Baking needs High or Max quality'
+      blocked: stopped ? '' : blockReason || disabledReason || (!['high', 'max'].includes(view.tier) ? 'Baking needs High or Max quality'
         : !permissionChecked ? 'Checking baked lighting...' : !allowed ? 'Only a parent can bake lighting' : lightsReason),
       staleGrids: [...staleGrids], key: atlas?.key || pending?.key || editorKey, baking: running, paused: authPaused || manualWait || running && paused(), retryAt, retryAttempts,
       ...progress, grid: {...(progress.grid || {points: 0, bytes: 0, ms: 0, maskMs: 0})}, baked: [...baked], stale: [...stale], error: errorReason || (!unattended ? pageReason() : null),
@@ -1332,7 +1333,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       catch (error) { reportError(error, 'bake'); }
     },
     stop() {
-      if (stopped) return;
+      if (stopped) return saveOnStop;
+      saveOnStop = baker?.saving() ?? null;
       failLocalPress(errorReason || 'The view was rebuilt. Press Bake lighting again.');
       stopped = true; stopQueue?.(); stopFinished?.(); clearRetry(); baker?.cancel(); halt.abort(); clearTimeout(timer); codec?.stop(); strip?.remove();
       document.removeEventListener?.('visibilitychange', onVisibility);
@@ -1351,6 +1353,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       releaseBakeSource(root);
       for (const t of textures) t.dispose();
       if (uniforms) for (const name of ['lmTints', 'lmRegions']) uniforms[name]?.value.dispose();
+      return saveOnStop;
     },
   };
   view.bake = controller;

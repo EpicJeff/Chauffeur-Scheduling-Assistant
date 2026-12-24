@@ -226,6 +226,108 @@ await check('state_checking_waits_for_permission_and_manifest', async () => {
     assert.equal(denied.controller.state().checking,false,'denial settles startup without a manifest read');
   } finally {denied.controller.stop();}
 });
+await check('stopped_controller_is_not_checking', async () => {
+  const desk = await context('high', null, [k1], {poll: 0, api: () => new Promise(() => {})});
+  assert.equal(desk.controller.state().checking, true);
+  desk.controller.stop();
+  const state = desk.controller.state();
+  assert.equal(state.stopped, true);
+  assert.equal(state.checking, false);
+  assert.ok(!state.blocked?.startsWith('Checking'));
+});
+
+await check('unattended_rebuild_restores_raw_lamps_and_keeps_published_bytes', async () => {
+  const lights = [k1, k2, h1];
+  async function run(rebuild) {
+    const server = fakeServer({leaseRequired:true}), raw = new Map();
+    const saved = [], restored = [];
+    let key, waiting;
+    const twoSaved = new Promise(resolve => waiting = resolve);
+    const options = {
+      poll: 0, view: {round:1},
+      runtime: {unattended:true, jobId:'rebuild', forceRound:'rebuild', beginCommit:async()=>true},
+      async api(path, init, next) {
+        if (!path.includes('/raw/')) return next(path, init);
+        if (init?.method === 'POST') {
+          saved.push(path); raw.set(path, await bytesOf(init.body));
+          return new Response('{}');
+        }
+        if (!raw.has(path)) return new Response(null,{status:404});
+        restored.push(path);
+        return new Response(raw.get(path));
+      }
+    };
+    let first, second;
+    try {
+      first = await context('high', server, lights, {...options, runtime:{...options.runtime,
+        async onLight(state){
+          if (rebuild && state.baked.length === 2) {
+            waiting();
+            await new Promise(resolve => first.release = resolve);
+          }
+        }}});
+      key = await first.controller.key();
+      if (rebuild) {
+        await twoSaved;
+        assert.equal(raw.size, 2);
+        first.controller.stop();
+        first.release();
+        second = await context('high', server, lights, {...options, runtime:{...options.runtime,expectedKey:key}});
+      }
+      const desk = second || first;
+      await waitForBake(desk.controller, {expectedKey:key, signal:new AbortController().signal, report:async()=>{},
+        readManifest:async()=>server.manifests.get(key)});
+      assert.equal(new Set(saved).size, lights.length);
+      assert.equal(saved.length, lights.length, 'the restored lamps did not render and save raw again');
+      if (rebuild) assert.deepEqual(restored, saved.slice(0, 2));
+      return {manifest:server.manifests.get(key), pages:server.pages,
+        renders:first.renderer.log.renders + (second?.renderer.log.renders || 0)};
+    } finally { first?.release?.(); first?.controller.stop(); second?.controller.stop(); }
+  }
+  assert.deepEqual(await run(true), await run(false));
+});
+
+await check('unattended_rebuild_during_page_upload_finishes_manifest', async () => {
+  const server = fakeServer({leaseRequired:true}), raw = new Map();
+  let started, release, committing = false;
+  const uploading = new Promise(resolve => started = resolve);
+  const gate = new Promise(resolve => release = resolve);
+  const desk = await context('high', server, [k1, k2, h1], {poll:0, view:{round:1},
+    runtime:{unattended:true, jobId:'saving-rebuild', async beginCommit(){committing=true;return true;}},
+    async api(path, init, next) {
+      if (path.includes('/raw/')) {
+        if (init?.method === 'POST') { raw.set(path, await bytesOf(init.body)); return new Response('{}'); }
+        return raw.has(path) ? new Response(raw.get(path)) : new Response(null,{status:404});
+      }
+      if (init?.method === 'POST' && path.endsWith('.png')) {
+        assert.equal(committing,true);
+        const response = await next(path, init);
+        started();
+        await gate;
+        return response;
+      }
+      return next(path,init);
+    }
+  });
+  try {
+    const key = await desk.controller.key();
+    await uploading;
+    const saving = desk.controller.stop();
+    desk.view.bakePlan = structuredClone(desk.view.plan);
+    assert.ok(saving instanceof Promise, 'the runner can wait for the stopped controller to finish saving');
+    assert.equal(server.manifests.get(key),undefined);
+    release();
+    await saving;
+    const manifest = server.manifests.get(key);
+    assert.equal(manifest.complete,true);
+    for (const [index, receipt] of Object.entries(manifest.pageIntegrity)) {
+      const response = await server.api(`api/house/bakes/${key}/${index}.png`);
+      assert.equal(response.headers.get('X-Bake-Digest'),receipt.digest);
+      assert.equal((await response.arrayBuffer()).byteLength,receipt.size);
+    }
+  } finally { release(); desk.controller.stop(); }
+});
+
 await check('runner_expected_key_refuses_before_any_bake_write', async () => {
   const desk=await context('max',null,null,{poll:0,runtime:{expectedKey:'wrong-key'}});
   try {

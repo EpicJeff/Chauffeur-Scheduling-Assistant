@@ -261,7 +261,22 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
   const requestedForce = forceRound || (force ? [...globalThis.crypto.getRandomValues(new Uint32Array(4))].map(x => x.toString(16)).join('') : null);
   let activeForce = requestedForce;
   let forcePending = !!activeForce;
-  const valid = () => !cancelled && (view.bakePlan || view.plan) === plan;
+  let committing = null, saving = false;
+  const valid = () => saving || !cancelled && (view.bakePlan || view.plan) === plan;
+  async function publishWithCommit(uploads, write) {
+    if (!valid()) return false;
+    if (!uploads.size || !beginCommit) return write();
+    // Encoding is finished. Once the queue grants the save, these bytes and
+    // their manifest can be written even if the view has already rebuilt.
+    committing = (async () => {
+      if (!await beginCommit()) return false;
+      saving = true;
+      try { return await write(); }
+      finally { saving = false; }
+    })();
+    try { return await committing; }
+    finally { committing = null; }
+  }
   const readManifest = async () => {
     const response = await api(path);
     if (response.status === 404) return null;
@@ -671,30 +686,29 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
       if (!patches.has(page) && !uploads.has(page) && await legacyUpload(page, legacy, latest)) uploads.set(page, legacy.bytes);
     // Prepare every replacement before changing any stored page. Only encoded
     // bytes survive composition, and these independent writes share one lease.
-    if (uploads.size && beginCommit) {
-      await checkpoint();
-      if (!valid() || !await beginCommit()) return false;
-    }
-    if (unattended) await composePages([...uploads.keys()], page => upload(page, uploads.get(page)));
-    else for (const [page, bytes] of uploads) await upload(page, bytes);
-    if (!valid()) return false;
-    await saveGrid?.();
-    if (!valid()) return false;
-    const published = signed(next);
-    const r = await api(path, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(published)});
-    if (!r.ok) throw new Error('Could not save the bake manifest.');
-    manifest = storedManifest = published;
-    assignmentHistory = packed.ownership; packed.ownershipReset = false; legacyPages.clear();
-    for (const page of uploaded) {
-      pendingPages.delete(pendingKey(page)); presentPages.add(page); damagedPages.delete(page);
-    }
-    for (const [id, {entry}] of lamps) {
-      if (entry.gridLayout && entry.gridRule === GRID_MASK_RULE) {
-        gridReceipts.set(entry.grid, entry.gridLayout); presentGridKeys.add(entry.grid);
+    if (uploads.size && beginCommit) await checkpoint();
+    return publishWithCommit(uploads, async () => {
+      if (unattended) await composePages([...uploads.keys()], page => upload(page, uploads.get(page)));
+      else for (const [page, bytes] of uploads) await upload(page, bytes);
+      if (!valid()) return false;
+      await saveGrid?.();
+      if (!valid()) return false;
+      const published = signed(next);
+      const r = await api(path, {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(published)});
+      if (!r.ok) throw new Error('Could not save the bake manifest.');
+      manifest = storedManifest = published;
+      assignmentHistory = packed.ownership; packed.ownershipReset = false; legacyPages.clear();
+      for (const page of uploaded) {
+        pendingPages.delete(pendingKey(page)); presentPages.add(page); damagedPages.delete(page);
       }
-      unavailable.delete(id);
-    }
-    return true;
+      for (const [id, {entry}] of lamps) {
+        if (entry.gridLayout && entry.gridRule === GRID_MASK_RULE) {
+          gridReceipts.set(entry.grid, entry.gridLayout); presentGridKeys.add(entry.grid);
+        }
+        unavailable.delete(id);
+      }
+      return true;
+    });
   }
   async function bakeNext() {
     await ready;
@@ -738,24 +752,23 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
       const uploads = new Map();
       for (const [page, legacy] of legacyPages)
         if (await legacyUpload(page, legacy, latest)) uploads.set(page, legacy.bytes);
-      if (uploads.size && beginCommit) {
+      if (uploads.size && beginCommit) await check();
+      return publishWithCommit(uploads, async () => {
+        for (const [page, bytes] of uploads) {
+          const r = await api(`${path}/${page}.png`, { method: 'POST', headers: { 'Content-Type': 'image/ktx2' }, body: bytes });
+          if (!r.ok) throw new Error('Could not save the lightmap.');
+          const saved = await r.json();
+          next.pageIntegrity[page] = {size: bytes.length, digest: saved.digest || saved.etag,
+            ...(saved.version ? {version: saved.version} : {})};
+        }
         await check();
-        if (!valid() || !await beginCommit()) return false;
-      }
-      for (const [page, bytes] of uploads) {
-        const r = await api(`${path}/${page}.png`, { method: 'POST', headers: { 'Content-Type': 'image/ktx2' }, body: bytes });
-        if (!r.ok) throw new Error('Could not save the lightmap.');
-        const saved = await r.json();
-        next.pageIntegrity[page] = {size: bytes.length, digest: saved.digest || saved.etag,
-          ...(saved.version ? {version: saved.version} : {})};
-      }
-      await check();
-      const r = await api(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(next) });
-      if (!r.ok) throw new Error('Could not save the bake manifest.');
-      manifest = next;
-      legacyPages.clear();
-      return true;
+        const r = await api(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(next) });
+        if (!r.ok) throw new Error('Could not save the bake manifest.');
+        manifest = next;
+        legacyPages.clear();
+        return true;
+      });
     });
   }
   async function settle() {
@@ -803,7 +816,7 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
       return result;
     } finally { gridCache.clear(); gridReceipts.clear(); runChunks.clear(); runGrids.clear(); runGridLayout = null; }
   }
-  return { staleLights, bakeNext, settle, forcePending: () => forcePending, cancel() { cancelled = true; held.clear(); gridCache.clear(); gridReceipts.clear(); runChunks.clear(); runGrids.clear(); runGridLayout = null; }, progress: () => ({
+  return { staleLights, bakeNext, settle, saving: () => committing, forcePending: () => forcePending, cancel() { cancelled = true; held.clear(); gridCache.clear(); gridReceipts.clear(); runChunks.clear(); runGrids.clear(); runGridLayout = null; }, progress: () => ({
     done: packed && manifest ? lights.length - lights.filter(l => needsWork(l.device)).length : 0,
     total: enabled ? lights.length : 0,
     grid: {...grid},

@@ -101,9 +101,11 @@ export async function waitForHouse(view, sleep = ms => new Promise(resolve => se
     try { await Promise.race([neighbourhood, promise]); }
     finally { signal.removeEventListener('abort', resolve); }
   } else await neighbourhood;
-  while (!signal?.aborted && (!view.ready || view.yardSettling)) await sleep(50);
+  while (!signal?.aborted && houseSettling(view)) await sleep(50);
   if (!signal?.aborted && view.yardError) throw view.yardError;
 }
+
+const houseSettling = view => !view.ready || view.houseSettling || view.yardSettling;
 
 function bakeProgress({done, total, baked, phase = total ? 'bake' : 'preparing'}) {
   const bakedIds = [...new Set(baked)];
@@ -111,23 +113,29 @@ function bakeProgress({done, total, baked, phase = total ? 'bake' : 'preparing'}
 }
 
 export async function waitForBake(controller, { expectedKey, signal, report, readManifest, now = Date.now,
+  replaced = () => false, rebuilding = () => false,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   let lastManifest = -Infinity, retried = false;
-  while (!signal.aborted) {
+  while (!signal.aborted && !replaced()) {
+    if (rebuilding()) { await sleep(100); continue; }
     const state = controller.state();
+    if (state.stopped) throw new Error('The PC bake stopped before it finished.');
     if (state.error) throw Object.assign(new Error(state.error), state.mismatch || {});
     if (state.blocked && !state.blocked.startsWith('Checking')) throw new Error(state.blocked);
     await report(bakeProgress(state));
-    if (signal.aborted) return;
-    if (!state.checking && !state.baking && !state.paused && state.retryAt == null) {
-      if (state.settled && state.key === expectedKey) {
+    if (signal.aborted || replaced()) return;
+    const afterReport = controller.state();
+    if (rebuilding() || afterReport.stopped || afterReport.error) continue;
+    if (!afterReport.checking && !afterReport.baking && !afterReport.paused && afterReport.retryAt == null) {
+      if (afterReport.settled && afterReport.key === expectedKey) {
         if (now() - lastManifest < 1000) { await sleep(100); continue; }
         lastManifest = now();
         let manifest;
         try { manifest = await readManifest(); }
-        catch (error) { if (error.status !== 404) throw error; }
-        if (signal.aborted) return;
+        catch (error) { if (!replaced() && !signal.aborted && error.status !== 404) throw error; }
+        if (signal.aborted || replaced()) return;
         const current = controller.state();
+        if (current.stopped || rebuilding()) continue;
         if (!current.settled || current.key !== expectedKey) { await sleep(100); continue; }
         if (manifest?.complete === true) return;
       }
@@ -230,7 +238,7 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
             if (signal.aborted) return;
             current = {done: 0, total: 0, phase: `loading:${count}`};
             progress(current).catch(() => {});
-          });
+          }, signal);
           assertAuth(); if (fault) throw fault;
           if (!active.signal.aborted) {
             current = { ...current, phase: 'preparing' };
@@ -245,7 +253,7 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
         }
       } catch (failure) {
         if (failure.status === 401 || lostJob) throw failure;
-        error = saveError(failure);
+        if (!signal.aborted || failure !== signal.reason) error = saveError(failure);
         if (failure.message?.startsWith('key-mismatch: ') && Array.isArray(failure.parts))
           mismatch = {key: failure.key, parts: failure.parts};
       }
@@ -340,14 +348,14 @@ export async function bootRunner() {
   // v2.499.1213 remembers the stand-in's 409 as a bake error before reloading.
   if (sessionStorage.getItem(errorKey) === 'HTTP 409: api/house/bake-queue/jobs/runner-update/house')
     sessionStorage.removeItem(errorKey);
-  let root;
+  let root, rootVersion = 0;
   runner = createRunner({ api, runner: name, version: window.chfRunnerVersion, updateStorage: sessionStorage,
     status: text => { output.textContent = text; },
     lastError: sessionStorage.getItem(errorKey) || '',
     rememberError: text => sessionStorage.setItem(errorKey, text),
     renderer: () => gpuRenderer(),
     reload: () => probeThenReload({ fetch: nativeFetch, status: text => { output.textContent = text; } }),
-    mount: async (house, snapshot, reportFiles) => {
+    mount: async (house, snapshot, reportFiles, signal) => {
       const requests = new Set();
       houseFiles = url => {
         const path = url.pathname.slice(app.pathname.length);
@@ -362,26 +370,47 @@ export async function bootRunner() {
         const bakeFullLods = new Set(pieces.filter(piece => piece.object_kind === 'lamp')
           .map(piece => (piece.asset || kit.furniture?.[piece.kind] || '').replace(/^polyhaven:/, '')));
         const view = await mountTwin(host, { plan, kit: {...kit, bakeOnly: true, bakeFullLods}, round: house.round, site: house.site, stage: house.stage, tier: 'max',
-          liveUpdates: false, bake: { mount: (v, r) => { root = r; } } });
+          liveUpdates: false, requiredPlants: signal, bake: { mount: (v, r) => { root = r; rootVersion++; } } });
         view.lighting = house.lighting;
         return { view, dispose: () => view.dispose() };
       } finally { houseFiles = null; }
     },
     bake: async (view, snapshot, report, signal, { expectedKey, jobId, forceRound, beginCommit, setBakedIds }) => {
-      await waitForHouse(view, undefined, signal);
-      if (signal.aborted) return;
-      view.holdDrawing();
-      const controller = mountBake(view, root, { mode: 'auto', api: snapshot, poll: 0, unattended: true, allowEmpty: true, expectedKey, jobId, forceRound, beginCommit,
-        onLight: state => report(bakeProgress(state), true) });
-      const cancel = () => controller.cancel();
-      signal.addEventListener('abort', cancel);
-      try {
-        await waitForBake(controller, { expectedKey, signal, report,
-          readManifest: () => json(snapshot, `api/house/bakes/${expectedKey}`) });
-      } finally {
-        signal.removeEventListener('abort', cancel);
-        setBakedIds([...new Set(controller.state().baked)]);
-        controller.stop();
+      const baked = new Set();
+      let done = 0;
+      for (let restarts = 0; !signal.aborted; restarts++) {
+        if (restarts > 5) throw new Error('The house kept changing during the bake. Try again.');
+        let version;
+        do {
+          version = rootVersion;
+          await waitForHouse(view, undefined, signal);
+          // Batch closely spaced rebuilds before starting another controller.
+          if (restarts && !signal.aborted) await new Promise(resolve => setTimeout(resolve, 100));
+        } while (!signal.aborted && (version !== rootVersion || houseSettling(view)));
+        if (signal.aborted) return;
+        if (!restarts) view.holdDrawing();
+        const replaced = () => version !== rootVersion;
+        const reportProgress = (state, finished = false) => {
+          if (replaced() || signal.aborted) return;
+          for (const id of state.baked_ids) baked.add(id);
+          done = Math.max(done, state.done);
+          return report({...state, done: Math.min(state.total, done), baked: baked.size, baked_ids: [...baked]}, finished);
+        };
+        const controller = mountBake(view, root, { mode: 'auto', api: snapshot, poll: 0, unattended: true, allowEmpty: true,
+          expectedKey, jobId, forceRound, beginCommit,
+          onLight: state => !state.stopped && reportProgress(bakeProgress(state), true) });
+        const cancel = () => controller.cancel();
+        signal.addEventListener('abort', cancel);
+        try {
+          await waitForBake(controller, { expectedKey, signal, replaced, rebuilding: () => houseSettling(view),
+            report: reportProgress, readManifest: () => json(snapshot, `api/house/bakes/${expectedKey}`) });
+        } finally {
+          signal.removeEventListener('abort', cancel);
+          for (const id of controller.state().baked) baked.add(id);
+          setBakedIds([...baked]);
+          await controller.stop();
+        }
+        if (!replaced()) return;
       }
     }
   });
