@@ -21,6 +21,7 @@ DRIVER += B.DRIVER[B.DRIVER.index('const building ='):B.DRIVER.index('async func
 DRIVER += r"""
 const B = await import(file('static/twin/bake/baker.js'));
 const { mountBake, lightsOf, objectLightsOf, bakeLights } = await import(file('static/twin/bake/runtime.js'));
+const { waitForBake } = await import(file('static/twin/bake_runner.js'));
 const {applyObject,lampRecord}=await import(file('static/twin/objects.js'));
 const {LampRecords,bindLampRecords,lampRecordsOf}=await import(file('static/twin/lamp_records.js'));
 // What a builder does with a lamp it has placed: its record goes to the registry of the group it stands in.
@@ -31,6 +32,7 @@ const placeLamp=(group,model,piece,id)=>{
 const { copyPoint } = await import(file('static/twin/model_anchors.js'));
 const { ATLAS_TIMEOUT_MS } = await import(file('static/twin/bake/lightmap_material.js'));
 let observeEncode = null;
+let encodeFinished = null;
 class CodecWorker {
   postMessage(job) {
     if(job.kind==='encode')observeEncode?.(job.job);
@@ -38,6 +40,7 @@ class CodecWorker {
       try {
         const result = job.kind === 'encode' ? B.encodePage(E, job.job) : job.kind === 'decode' ?
           B.decodePage(T, job.bytes) : M.transcodePage(T, job.bytes, job.format);
+        if (job.kind === 'encode') encodeFinished?.();
         this.onmessage?.({ data: { id: job.id, result } });
       } catch (error) { this.onmessage?.({ data: { id: job.id, error: error.message } }); }
     });
@@ -167,6 +170,124 @@ await check('unattended_mount_reports_saved_lamps_before_publication', async () 
     assert.ok(phases.every(p => !p.complete && !p.settled && !p.manifest && !p.pages));
   } finally { desk.controller.stop(); }
 });
+for (const failure of ['cancel', 'upload', 'manifest', 'none', 'readback']) {
+  await check('unattended_saving_' + failure, async () => {
+    const server = fakeServer({leaseRequired: true}), raw = new Map();
+    const original = [k1, k2, h1, c1];
+    const moved = [{...k1, at: k1.at.map((v, i) => i === 0 ? v + .5 : v)}, k2, h1, c1];
+    const base = 'api/house/bakes/';
+    const page = (path, init) => init?.method === 'POST' && /\/\d+\.png$/.test(path);
+    const complete = path => new RegExp('^' + base + '[0-9a-f]+$').test(path);
+    const startJob = async (lights, id, key, intercept) => {
+      const abort = new AbortController();
+      let rawWrites = 0;
+      const desk = await context('high', server, lights, {poll: 0, view: {round: 1},
+        runtime: {unattended: true, expectedKey: key, jobId: id},
+        api: async (path, init, next) => {
+          if (path.includes('/raw/')) {
+            if (init?.method === 'POST') {
+              rawWrites++;
+              raw.set(path, await bytesOf(init.body));
+              return Response.json({});
+            }
+            return raw.has(path) ? new Response(raw.get(path)) : new Response(null, {status: 404});
+          }
+          const response = intercept ? await intercept(path, init, next, abort) : await next(path, init);
+          if (init?.method === 'PUT' && response.ok && JSON.parse(init.body).complete) raw.clear();
+          return response;
+        }});
+      abort.signal.addEventListener('abort', () => desk.controller.cancel());
+      function wait(expectedKey) {
+        const deadline = Date.now() + 40000;
+        return waitForBake(desk.controller, {expectedKey, signal: abort.signal, report: async () => {},
+          readManifest: async () => server.manifests.get(expectedKey),
+          sleep: async ms => {
+            assert.ok(Date.now() < deadline, 'PC job did not settle');
+            await sleep(ms);
+          }});
+      }
+      return {...desk, wait, rawWrites: () => rawWrites};
+    };
+    let desk;
+    try {
+      desk = await startJob(original, 'initial');
+      const key = await desk.controller.key();
+      await desk.wait(key);
+      const before = server.manifests.get(key);
+      assert.equal(before.complete, true);
+      desk.controller.stop();
+
+      let uploads = 0, encodes = 0, firstUpload, changedPage;
+      encodeFinished = () => { encodes++; };
+      // Make a newly rendered patch byte-different on the fake GPU.
+      FILL.value += .22;
+      desk = await startJob(moved, 'changed', key, async (path, init, next, abort) => {
+        if (page(path, init)) {
+          const index = ++uploads;
+          if (index === 1) firstUpload = encodes;
+          if (failure === 'upload' && index === 2) return new Response('', {status: 500});
+          const response = await next(path, init);
+          if (failure === 'cancel' && index === 1) abort.abort();
+          if (index === 1) changedPage = path.slice(base.length, -4);
+          return response;
+        }
+        if (complete(path) && init?.method === 'PUT') {
+          if (failure === 'manifest') return new Response('', {status: 500});
+          const response = await next(path, init);
+          if (failure === 'readback' && response.ok) server.pages.set(changedPage, new Uint8Array([0]));
+          return response;
+        }
+        return next(path, init);
+      });
+      if (failure === 'upload' || failure === 'manifest' || failure === 'readback') {
+        const error = {upload: /could not save the lightmap/i, manifest: /could not save the bake manifest/i,
+          readback: /damaged stored page/i}[failure];
+        await assert.rejects(desk.wait(key), error);
+      } else await desk.wait(key);
+      await until(() => !desk.controller.state().baking, 'interrupted bake releases the lease');
+      desk.controller.stop();
+      encodeFinished = null;
+
+      if (failure === 'none') {
+        assert.ok(uploads >= 2 && encodes >= 2, 'multiple pages composed and uploaded');
+        assert.equal(firstUpload, encodes, 'every encode finishes before the first upload');
+        assert.equal(server.manifests.get(key).bakeJob, 'changed', 'complete write identifies its PC job');
+        return;
+      }
+      if (failure === 'readback') return;
+      assert.ok(uploads > 0, 'interruption hit Saving after a page write');
+      assert.deepEqual(server.manifests.get(key), before, 'interruption left the old complete manifest');
+      const damaged = new Set();
+      for (const [storedPage, receipt] of Object.entries(before.pageIntegrity)) {
+        const response = await server.api(base + key + '/' + storedPage + '.png');
+        if (response.headers.get('X-Bake-Digest') !== receipt.digest) damaged.add(Number(storedPage));
+      }
+      assert.ok(damaged.size, 'an overwritten page disagrees with the old receipt');
+      assert.equal(raw.size, 1, 'only the changed lamp has a raw record');
+      FILL.value = .08;
+      desk = await startJob(moved, 'repair', key);
+      await desk.wait(key);
+      assert.equal(desk.controller.state().complete, true);
+      assert.deepEqual(desk.controller.fresh().sort(), original.map(l => l.device).sort());
+      const after = server.manifests.get(key);
+      assert.notEqual(after.lights.k1.key, before.lights.k1.key);
+      const neighbours = original.slice(1).filter(l => before.lights[l.device].pages.some(p => damaged.has(p)));
+      if (failure === 'manifest') assert.ok(neighbours.length, 'fixture shares a damaged page with an untouched lamp');
+      for (const light of original.slice(1)) assert.deepEqual(after.lights[light.device], before.lights[light.device]);
+      assert.deepEqual(desk.controller.state().baked.sort(), ['k1', ...neighbours.map(l => l.device)].sort());
+      assert.equal(desk.rawWrites(), neighbours.length, 'only lamps without records were rendered');
+      if (!neighbours.length) assert.equal(desk.renderer.log.renders, 0, 'the moved lamp came from its raw record');
+      for (const [p, receipt] of Object.entries(after.pageIntegrity)) {
+        const response = await server.api(base + key + '/' + p + '.png');
+        assert.equal(response.headers.get('X-Bake-Digest'), receipt.digest);
+      }
+    } finally {
+      encodeFinished = null;
+      FILL.value = .08;
+      desk?.controller.stop();
+    }
+  });
+}
 await check('manual_key_prepares_once_without_baking_and_start_uses_that_key', async () => {
   // Keep this atlas cold even when an earlier test populated the shared cache.
   const plan=structuredClone(job.plan);plan.buildings[0].walls[0].from[0]+=.1234567;

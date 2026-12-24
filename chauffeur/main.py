@@ -9125,9 +9125,9 @@ def house_bake_manifest_get(key: str):
 
 @app.put('/api/house/bakes/{key}')
 def house_bake_manifest_put(key: str, request: Request, body: dict = Body(...)):
-    from services import twin_bakes
+    from services import twin_bake_queue, twin_bakes
     try:
-        return twin_bakes.save_manifest(key, body, request.headers.get('X-Bake-Owner'))
+        return twin_bake_queue.save_manifest(key, body, request.headers.get('X-Bake-Owner'))
     except twin_bakes.BakeLeaseConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:

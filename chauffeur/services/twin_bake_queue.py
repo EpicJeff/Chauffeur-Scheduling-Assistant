@@ -196,6 +196,46 @@ def _mismatch(value):
     return deepcopy(value)
 
 
+def save_manifest(key, body, owner):
+    if 'bakeJob' not in body:
+        return twin_bakes.save_manifest(key, body, owner)
+    job_id = body['bakeJob']
+    if not isinstance(job_id, str) or not re.fullmatch(r'[0-9a-f]{16}', job_id):
+        raise ValueError('Invalid bake job ID.')
+    # Order the manifest write with Cancel. Once saved, the manifest records
+    # the job that wrote it even if the runner missed the server's response.
+    with twin_store._LOCK, _LOCK:
+        try:
+            job = _job(_load(), job_id)
+        except LookupError as exc:
+            raise twin_bakes.BakeLeaseConflict('The PC bake job has ended.') from exc
+        if (job['state'] != 'running' or job['cancel_requested']
+                or job['key'] != key or job['round'] != body.get('round')):
+            raise twin_bakes.BakeLeaseConflict('The PC bake job has ended or changed.')
+        return twin_bakes.save_manifest(key, body, owner)
+
+
+def _ready_manifest(job):
+    try:
+        manifest = twin_bakes.read_manifest(job['key'])
+    except (OSError, ValueError):
+        return None
+    lighting = twin_store.round_lighting(job['round'])
+    if (isinstance(manifest, dict) and manifest.get('complete') is True
+            and type(manifest.get('round')) is int and lighting is not None
+            and lighting == twin_store.round_lighting(manifest['round'])):
+        return manifest
+    return None
+
+
+def _saved_job_result(job, manifest):
+    if not manifest or manifest['round'] != job['round'] or manifest.get('bakeJob') != job['id']:
+        return False
+    lights = manifest.get('lights')
+    return not job['force'] or (isinstance(lights, dict) and all(
+        isinstance(entry, dict) and entry.get('forceRound') == job['id'] for entry in lights.values()))
+
+
 def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=None):
     if type(ok) is not bool or (error is not None and not isinstance(error, str)):
         raise ValueError('Invalid bake result.')
@@ -205,35 +245,33 @@ def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=
         _record_baked(job, baked, baked_ids)
         _seen(runner, now)
         job.update(updated=now, heartbeat=now)
-        if job['cancel_requested']:
-            job['state'] = 'cancelled'
+        cancelled = job['cancel_requested']
+        manifest = _ready_manifest(job) if ok or cancelled else None
+        if cancelled:
+            if _saved_job_result(job, manifest):
+                job.update(state='done', error=None)
+            else:
+                job['state'] = 'cancelled'
         elif not ok:
             job.update(state='failed', error=error[:300] if error is not None else None)
             diagnostic = _mismatch(mismatch)
             if diagnostic is not None:
                 job['mismatch'] = diagnostic
+        elif not manifest:
+            job.update(state='failed', error='manifest-incomplete')
         else:
-            try:
-                manifest = twin_bakes.read_manifest(job['key'])
-            except (OSError, ValueError):
-                manifest = None
-            lighting = twin_store.round_lighting(job['round'])
-            ready = (isinstance(manifest, dict) and manifest.get('complete') is True
-                     and type(manifest.get('round')) is int and lighting is not None
-                     and lighting == twin_store.round_lighting(manifest['round']))
-            if not ready:
-                job.update(state='failed', error='manifest-incomplete')
-            else:
-                job['state'] = 'done'
-                if job['publish']:
-                    if twin_store.current_id() != job['round']:
-                        job['publish_result'] = 'skipped-draft-changed'
-                    else:
-                        try:
-                            twin_publish.publish(job['round'], job['key'])
-                            job['publish_result'] = 'published'
-                        except twin_publish.PublishError:
-                            job['publish_result'] = 'skipped-not-ready'
+            job['state'] = 'done'
+            if job['publish']:
+                if twin_store.current_id() != job['round']:
+                    job['publish_result'] = 'skipped-draft-changed'
+                else:
+                    try:
+                        twin_publish.publish(job['round'], job['key'])
+                        job['publish_result'] = 'published'
+                    except twin_publish.PublishError:
+                        job['publish_result'] = 'skipped-not-ready'
+        if job['state'] == 'done':
+            twin_bakes.discard_raw_if_complete(job['key'])
         _save(state)
         return deepcopy(job)
 

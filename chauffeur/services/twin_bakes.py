@@ -357,6 +357,21 @@ def _check_manifest(body):
                 raise ValueError('Invalid lightmap page integrity.')
 
 
+def _discard_raw(directory):
+    try:
+        shutil.rmtree(directory / 'raw')
+    except OSError:
+        pass
+
+
+def discard_raw_if_complete(key):
+    """Clean up after a no-op bake, without touching another desk's work."""
+    with _LOCK:
+        held = _LEASES.get(key)
+        if (not held or held[1] <= _now()) and published_manifest_ok(key):
+            _discard_raw(_directory(key))
+
+
 def save_manifest(key, body, owner):
     path = _directory(key) / 'manifest.json'
     _check_manifest(body)
@@ -370,10 +385,7 @@ def save_manifest(key, body, owner):
             _write_lease(key, owner)
             _write(path, data)
             if body.get('complete') is True:
-                try:
-                    shutil.rmtree(path.parent / 'raw')
-                except OSError:
-                    pass
+                _discard_raw(path.parent)
             _prune_older_locked(key, published)
     return body
 

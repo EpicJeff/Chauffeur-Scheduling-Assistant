@@ -44,10 +44,10 @@ export function jobMessage(job, own) {
     || (job.state === 'cancelled' ? 'Cancelled on the PC' : 'PC bake failed');
 }
 
-function resultText({state, baked, error}) {
+function resultText({state, baked, error, force}) {
   const kept = baked === 1 ? '1 finished lamp is' : `${baked} finished lamps are`;
-  const resume = baked > 0 ? `. ${kept} kept for the next bake, but not on the house yet.` : '';
-  if (state === 'cancelled') return 'Bake cancelled' + resume;
+  const resume = !force && baked > 0 ? `. ${kept} kept for the next bake, but not on the house yet.` : '';
+  if (state === 'cancelled') return force ? 'Bake cancelled. The house keeps its earlier lighting.' : 'Bake cancelled' + resume;
   if (state === 'failed') return 'Bake failed: ' + (resume ? String(error).replace(/\.$/, '') : error) + resume;
   if (baked == null) return 'Lighting bake finished';
   if (baked === 0) return 'Lighting was already up to date';

@@ -166,13 +166,15 @@ await regression('witnessed outcomes last until a press or a different round',as
      [{state:'cancelled'},'Bake cancelled'],
      [{state:'cancelled',baked:2},'Bake cancelled. 2 finished lamps are kept for the next bake, but not on the house yet.'],
      [{state:'failed',baked:1,error:'No answer.'},'Bake failed: No answer. 1 finished lamp is kept for the next bake, but not on the house yet.'],
+     [{state:'cancelled',baked:2,force:true},'Bake cancelled. The house keeps its earlier lighting.'],
+     [{state:'failed',baked:1,force:true,error:'No answer.'},'Bake failed: No answer.'],
      [{state:'failed',error:'GPU gone',publish:true},'Bake failed: GPU gone'],
      [{state:'cancelled',error:'replaced'},null],
    ];
    for (const [i,[fields,message]] of cases.entries()) {
      q.begin(2);assert.equal(q.result(),null);
-     active={id:String(i),round:2,state:'running'};
-     await q.enqueue(2,'key',false);
+     active={id:String(i),round:2,state:'running',force:fields.force ?? false};
+     await q.enqueue(2,'key',false,active.force);
      recent=[{...active,...fields}];active=null;
      document.dispatchEvent(new Event('visibilitychange'));await flush();
      assert.deepEqual(q.result(),message?{state:fields.state,text:message,round:2}:null);

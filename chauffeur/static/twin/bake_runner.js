@@ -194,7 +194,7 @@ export function createRunner({ api, runner, mount, bake, status, reload, now = D
           if (!active.signal.aborted) {
             current = { ...current, phase: 'bake' };
             await bake(mounted.view, snapshot, report, active.signal, {
-              expectedKey: job.key, forceRound: job.force === true ? job.id : null,
+              expectedKey: job.key, jobId: job.id, forceRound: job.force === true ? job.id : null,
               setBakedIds: ids => { bakedIds = ids; }
             });
             assertAuth(); if (fault) throw fault;
@@ -302,11 +302,11 @@ export async function bootRunner() {
       view.lighting = house.lighting;
       return { view, dispose: () => view.dispose() };
     },
-    bake: async (view, snapshot, report, signal, { expectedKey, forceRound, setBakedIds }) => {
+    bake: async (view, snapshot, report, signal, { expectedKey, jobId, forceRound, setBakedIds }) => {
       await waitForHouse(view, undefined, signal);
       if (signal.aborted) return;
       view.holdDrawing();
-      const controller = mountBake(view, root, { mode: 'auto', api: snapshot, poll: 0, unattended: true, allowEmpty: true, expectedKey, forceRound,
+      const controller = mountBake(view, root, { mode: 'auto', api: snapshot, poll: 0, unattended: true, allowEmpty: true, expectedKey, jobId, forceRound,
         onLight: state => report(bakeProgress(state), true) });
       const cancel = () => controller.cancel();
       signal.addEventListener('abort', cancel);

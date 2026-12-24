@@ -115,6 +115,33 @@ def test_runner_scope_including_audit_and_page_query():
         assert c.client.get('/static/twin/bake/bake_clock.js').status_code == 200
 
 
+def test_cancel_and_manifest_put_are_ordered():
+    from services import twin_bakes
+    for cancel_first in (True, False):
+        seed()
+        with Ctx() as c, patch.dict(twin_bakes._LEASES, clear=True):
+            headers = {'X-Runner-Token': mint(c), 'X-Bake-Owner': 'cancel-test'}
+            job = c.client.post(QUEUE, headers=c.mum, json={
+                'round': ts.current_id(), 'key': KEY, 'publish': True}).json()
+            path = QUEUE + '/jobs/' + job['id']
+            runner = {'runner': 'cancel-test'}
+            assert c.client.post(QUEUE + '/claim', headers=headers, json=runner).status_code == 200
+            url = '/api/house/bakes/' + KEY
+            old = {'pages': 1, 'lights': {}, 'round': job['round'], 'complete': True}
+            assert c.client.put(url, headers=headers, json=old).status_code == 200
+            if cancel_first:
+                assert c.client.post(path + '/cancel', headers=c.mum).status_code == 200
+            manifest = {**old, 'bakeJob': job['id']}
+            response = c.client.put(url, headers=headers, json=manifest)
+            assert response.status_code == (409 if cancel_first else 200), response.text
+            if not cancel_first:
+                assert c.client.post(path + '/cancel', headers=c.mum).status_code == 200
+            assert c.client.get(url, headers=headers).json() == (old if cancel_first else manifest)
+            result = c.client.post(path + '/finish', headers=headers, json={**runner, 'ok': False}).json()
+            assert result['state'] == ('cancelled' if cancel_first else 'done'), result
+            assert result['publish_result'] is None
+
+
 def test_http_queue_and_bake_uploads():
     seed()
     with Ctx() as c, patch('services.twin_site.start_bearing_job'):

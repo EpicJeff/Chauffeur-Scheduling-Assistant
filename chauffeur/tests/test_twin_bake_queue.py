@@ -270,6 +270,62 @@ def test_finish_publish_results():
             assert ts.published_bake_key() == KEY
 
 
+def test_finish_cancel_matches_only_the_complete_job_result():
+    bakes = queue.twin_bakes
+    cases = ('no-write', 'old', 'wrong-round', 'incomplete', 'this-job')
+
+    def rename(model):
+        model['buildings'][0]['rooms'][0]['name'] = 'Same lighting'
+        return model
+
+    for force in (False, True):
+        for saved in cases + (('partial-force',) if force else ()):
+            seed()
+            job = queue.enqueue(ts.current_id(), KEY, True, None, force)
+            job_id, round_id = job['id'], job['round']
+            queue.claim('pc')
+            legacy_manifest(KEY, round_id)
+            if saved != 'no-write':
+                manifest_round = ts.update_model(rename) if saved == 'wrong-round' else round_id
+                assert ts.round_lighting(manifest_round) == ts.round_lighting(round_id)
+                body = {**bakes.read_manifest(KEY),
+                        'bakeJob': job_id if saved != 'old' else 'b' * 16,
+                        'round': manifest_round, 'complete': saved != 'incomplete',
+                        'lights': {'lamp': {'key': KEY, 'page': 0, 'channel': 0}}}
+                if force:
+                    body['lights']['lamp']['forceRound'] = 'other-job' if saved == 'partial-force' else job_id
+                bakes.lease(KEY, 'pc', 'acquire')
+                bakes.save_manifest(KEY, body, 'pc')
+                bakes.lease(KEY, 'pc', 'release')
+            queue.cancel(job_id)
+            with patch.object(twin_publish, 'publish') as publish:
+                result = queue.finish(job_id, 'pc', False, baked_ids=['lamp'])
+            expected = 'done' if saved == 'this-job' else 'cancelled'
+            assert result['state'] == expected, (force, saved, result)
+            assert result['publish_result'] is None
+            publish.assert_not_called()
+            assert queue.status()['recent'][0]['force'] is force
+
+
+def test_finish_without_manifest_write_cleans_raw_best_effort():
+    bakes = queue.twin_bakes
+    for delete_fails in (False, True):
+        seed()
+        job = add()
+        queue.claim('pc')
+        directory = legacy_manifest(KEY, job['round'])
+        raw = directory / 'raw'
+        raw.mkdir()
+        (raw / 'lamp.bin').write_bytes(b'record')
+        if delete_fails:
+            with patch.object(bakes.shutil, 'rmtree', side_effect=PermissionError) as delete:
+                assert queue.finish(job['id'], 'pc', True)['state'] == 'done'
+            delete.assert_called_once_with(raw)
+        else:
+            assert queue.finish(job['id'], 'pc', True)['state'] == 'done'
+            assert not raw.exists()
+
+
 def test_persistence_and_history():
     seed()
     job = add()

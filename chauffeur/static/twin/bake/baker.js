@@ -146,7 +146,7 @@ async function exists(api, url) {
 
 export function createBaker(view, { renderer, atlas, layout, lights, api: request, codec, force = false, forceRound = null,
   round = view.round ?? null, lighting = view.lighting ?? null, owner = null, damaged = [], inspectLegacy = false,
-  onGrid = () => {}, damagedGrids = [], records = null, unattended = false, onPhase = () => {} }) {
+  onGrid = () => {}, damagedGrids = [], records = null, unattended = false, jobId = null, onPhase = () => {} }) {
   const plan = view.bakePlan || view.plan, enabled = ['high', 'max'].includes(view.tier);
   const inputLights = lights; // reachLights adds derived, metre-valued ranges.
   const inputs = enabled ? keyInputs(view) : null;
@@ -210,6 +210,8 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
   };
   const signed = m => {
     m = {...m, lights: Object.fromEntries(Object.entries(m.lights).filter(([id]) => !realtimeReason(packed, id)))};
+    delete m.bakeJob;
+    if (jobId) m.bakeJob = jobId;
     const cheap = signatures(m);
     return { ...m, lighting, keyInputs: inputs, realtime: realtime(m), lights: Object.fromEntries(Object.entries(m.lights).map(([id, e]) =>
       [id, matchesEntry(packed.entries[id], e) ? { ...e, cheap: cheap[id] } : e])) };
@@ -374,6 +376,7 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
       // Persist intent under the lease BEFORE GPU work, including the first light.
       const start = { ...(latest || manifest), lights: { ...manifest.lights },
         ...(packed.ownershipReset ? { ownership: packed.ownership } : {}), forceRound: activeForce, complete: false };
+      delete start.bakeJob;
       const r = await api(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(start) });
       if (!r.ok) throw new Error('Could not save the bake manifest.');
       manifest = start;
@@ -623,10 +626,7 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
         mergeCharts(channels, charts, pixels, size, member ? 1 : 4);
       }
       if (!valid()) return;
-      const bytes = await codec.encode({width: size, height: size, channels});
-      // The editor checks all page reads before its first upload.
-      if (unattended) await upload(page, bytes);
-      else uploads.set(page, bytes);
+      uploads.set(page, await codec.encode({width: size, height: size, channels}));
     });
     if (!valid()) return false;
     for (const [page, bytes] of moves) if (!patches.has(page)) uploads.set(page, bytes);
@@ -640,7 +640,10 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     }
     for (const [page, legacy] of legacyPages)
       if (!patches.has(page) && !uploads.has(page) && await legacyUpload(page, legacy, latest)) uploads.set(page, legacy.bytes);
-    for (const [page, bytes] of uploads) await upload(page, bytes);
+    // Prepare every replacement before changing any stored page. Only encoded
+    // bytes survive composition, and these independent writes share one lease.
+    if (unattended) await composePages([...uploads.keys()], page => upload(page, uploads.get(page)));
+    else for (const [page, bytes] of uploads) await upload(page, bytes);
     if (!valid()) return false;
     await saveGrid?.();
     if (!valid()) return false;
@@ -699,9 +702,10 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
       }
       const next = signed({ ...latest, round, complete: true }); delete next.forceRound;
       next.pageIntegrity = { ...latest.pageIntegrity };
-      for (const [page, legacy] of legacyPages) {
-        if (!(await legacyUpload(page, legacy, latest))) continue;
-        const {bytes} = legacy;
+      const uploads = new Map();
+      for (const [page, legacy] of legacyPages)
+        if (await legacyUpload(page, legacy, latest)) uploads.set(page, legacy.bytes);
+      for (const [page, bytes] of uploads) {
         const r = await api(`${path}/${page}.png`, { method: 'POST', headers: { 'Content-Type': 'image/ktx2' }, body: bytes });
         if (!r.ok) throw new Error('Could not save the lightmap.');
         const saved = await r.json();
