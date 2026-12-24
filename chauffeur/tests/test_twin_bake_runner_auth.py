@@ -95,6 +95,8 @@ def test_runner_scope_including_audit_and_page_query():
             ('GET', '/api/house/bakes/{key}'),
             ('GET', '/api/house/bakes/{key}/{page}.png'),
             ('GET', '/api/house/bakes/{key}/grid/{name}.bin'),
+            ('GET', '/api/house/bakes/{key}/raw/{name}.bin'),
+            ('POST', '/api/house/bakes/{key}/raw/{name}.bin'),
             ('POST', '/api/house/bakes/{key}/lease'),
             ('POST', '/api/house/bakes/{key}/{page}.png'),
             ('POST', '/api/house/bakes/{key}/grid/{name}.bin'),
@@ -177,6 +179,9 @@ def test_http_queue_and_bake_uploads():
         from test_twin_bakes import png
         page = c.client.post('/api/house/bakes/' + KEY + '/0.png', headers=headers, content=png())
         assert page.status_code == 200, page.text
+        raw = '/api/house/bakes/' + KEY + '/raw/' + 'a' * 32 + '.bin'
+        assert c.client.post(raw, headers=headers, content=b'RLS1lamp').status_code == 200
+        assert c.client.get(raw, headers=headers).content == b'RLS1lamp'
         manifest = c.client.put('/api/house/bakes/' + KEY, headers=headers,
                                 json={'pages': 1, 'lights': {}, 'round': job['round'], 'complete': True})
         assert manifest.status_code == 200, manifest.text

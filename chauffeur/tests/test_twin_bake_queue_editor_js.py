@@ -164,6 +164,8 @@ await regression('witnessed outcomes last until a press or a different round',as
      [{state:'done',baked:0},'Lighting was already up to date'],
      [{state:'done'},'Lighting bake finished'],
      [{state:'cancelled'},'Bake cancelled'],
+     [{state:'cancelled',baked:2},'Bake cancelled. 2 finished lamps are kept for the next bake, but not on the house yet.'],
+     [{state:'failed',baked:1,error:'No answer.'},'Bake failed: No answer. 1 finished lamp is kept for the next bake, but not on the house yet.'],
      [{state:'failed',error:'GPU gone',publish:true},'Bake failed: GPU gone'],
      [{state:'cancelled',error:'replaced'},null],
    ];
@@ -256,6 +258,7 @@ const button=label=>host.querySelectorAll('button').find(b=>b.textContent===labe
 button('Publish').click();await flush();assert.deepEqual(enqueues,[[2,'atlas-key',true]]);assert.equal(starts,1);
 assert.match(host.textContent,/Queued on the PC/);
 job={...job,state:'running',progress:{done:2,total:3}};listener({active:job,recent:[]});assert.match(host.textContent,/baking 2 of 3/);
+job={...job,progress:{done:3,total:3,phase:'Saving'}};listener({active:job,recent:[]});assert.match(host.textContent,/saving 3 of 3/);
 button('Cancel').click();await flush();assert.deepEqual(cancels,['publish']);
 job={...job,state:'done',publish_result:'published'};listener({active:null,recent:[job]});finishedListener(job);await flush();assert.equal(refreshes,1);
 listener({active:null,recent:[job]});await flush();assert.equal(refreshes,1,'terminal updates handled once');

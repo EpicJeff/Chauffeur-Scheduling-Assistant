@@ -247,19 +247,27 @@ await test('a cancelled claim leaves a pending neighbourhood or yard immediately
 });
 function bakePoll({states,complete=true,cancelAt=null}){
  let clock=0,index=0,starts=0,reads=0;
+ const reports=[];
  const abort=new AbortController();
  const controller={
   state:()=>({key:job.key,done:0,total:0,baked:[],...states[index]}),
   start(){starts++;},
  };
  const run=()=>waitForBake(controller,{expectedKey:job.key,signal:abort.signal,
-  report:async()=>{},readManifest:async()=>{reads++;return {complete};},
+  report:async state=>reports.push(state),readManifest:async()=>{reads++;return {complete};},
   now:()=>clock,sleep:async ms=>{
    clock+=ms;if(++index===cancelAt)abort.abort();
    assert.ok(index<states.length||abort.signal.aborted,'poll ran past the supplied states');
   }});
- return {run,get starts(){return starts;},get reads(){return reads;}};
+ return {run,reports,get starts(){return starts;},get reads(){return reads;}};
 }
+await test('Saving reports held lamp IDs and still waits for the manifest',async()=>{
+ const saving={baking:true,done:2,total:2,baked:['a','a','b'],phase:'Saving'};
+ const h=bakePoll({states:[saving,{settled:true}]});
+ await h.run();
+ assert.deepEqual(h.reports[0],{done:2,total:2,phase:'Saving',baked:2,baked_ids:['a','b']});
+ assert.equal(h.starts,0);assert.equal(h.reads,1);
+});
 await test('startup and active bake wait for settlement, including a house with no lamps',async()=>{
  const h=bakePoll({states:[{checking:true},{baking:true},{settled:true}]});
  await h.run();

@@ -518,6 +518,8 @@ RULES = [
     ('GET', '/api/house/bakes/{key}/{page}.png', WALL_OR_SERVICE, None),
     ('POST', '/api/house/bakes/{key}/grid/{name}.bin', PARENTS, None),
     ('GET', '/api/house/bakes/{key}/grid/{name}.bin', WALL_OR_SERVICE, None),
+    ('POST', '/api/house/bakes/{key}/raw/{name}.bin', PARENTS, None),
+    ('GET', '/api/house/bakes/{key}/raw/{name}.bin', PARENTS, None),
     ('GET', '/api/house/bakes/{key}', WALL_OR_SERVICE, None),
     ('PUT', '/api/house/bakes/{key}', PARENTS, None),
     # Ruling B17: one desk bakes a key at a time; a child's view asks and gets 403 (M4).
@@ -782,9 +784,11 @@ RUNNER_ROUTES = frozenset({
     ('GET', '/api/house/bakes/{key}'),
     ('GET', '/api/house/bakes/{key}/{page}.png'),
     ('GET', '/api/house/bakes/{key}/grid/{name}.bin'),
+    ('GET', '/api/house/bakes/{key}/raw/{name}.bin'),
     ('POST', '/api/house/bakes/{key}/lease'),
     ('POST', '/api/house/bakes/{key}/{page}.png'),
     ('POST', '/api/house/bakes/{key}/grid/{name}.bin'),
+    ('POST', '/api/house/bakes/{key}/raw/{name}.bin'),
     ('PUT', '/api/house/bakes/{key}'),
 })
 

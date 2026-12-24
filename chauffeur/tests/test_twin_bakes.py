@@ -269,6 +269,59 @@ def test_routes_have_their_tiers():
         check((method, template) in served, f'the app serves {method} {template}')
 
 
+def test_raw_lamp_records():
+    from pathlib import Path
+    from services import access_readers, twin_bakes
+
+    key, name = key_of(0x451), 'a' * 32
+    url = f'{manifest_url(key)}/raw/{name}.bin'
+    template = f'{MANIFEST_TEMPLATE}/raw/{{name}}.bin'
+    for method in ('GET', 'POST'):
+        assert auth.resolve(method, template) == auth.PARENTS
+        assert access_readers.resolve_route(method, template)[1:3] == ('NONE', ())
+    with Ctx() as c:
+        headers = {**c.mum, 'X-Bake-Owner': 'test-desk'}
+        assert c.client.get(url, headers=c.mum).status_code == 404
+        assert c.client.get(url.replace(name, 'invalid'), headers=c.mum).status_code == 400
+        assert c.client.post(url.replace(name, 'invalid'), content=b'RLS1', headers=headers).status_code == 400
+        assert c.client.post(url, content=b'bad!', headers=headers).status_code == 400
+        assert c.client.post(url, content=b'RLS1' + bytes(CAP), headers=headers).status_code == 413
+        assert c.client.post(url, content=b'RLS1first', headers=headers).status_code == 200
+        assert c.client.post(url, content=b'RLS1other', headers={**headers, 'X-Bake-Owner': 'other'}).status_code == 409
+        assert c.client.post(url, content=b'RLS1second', headers=headers).status_code == 200
+        assert c.client.get(url, headers=c.mum).content == b'RLS1second'
+        assert c.client.get(url, headers=c.panel).status_code == 403
+        assert c.client.get(url, headers=c.kid).status_code == 403
+        assert c.client.get(url).status_code == 401
+        raw = Path(bakes_dir()) / key / 'raw'
+        assert (raw / f'{name}.bin').read_bytes() == b'RLS1second'
+        assert c.put_manifest(key, {**manifest(), 'complete': False}).status_code == 200
+        with patch.object(twin_bakes.shutil, 'rmtree', side_effect=OSError('busy')):
+            assert c.put_manifest(key, {**manifest(), 'complete': True}).status_code == 200
+        assert c.put_manifest(key, {**manifest(), 'complete': True}).status_code == 200
+        assert not raw.exists()
+
+
+def test_raw_write_keeps_an_active_key_during_pruning():
+    from pathlib import Path
+    from services import twin_bakes
+
+    key = key_of(0x452)
+    with Ctx() as c:
+        url = f'{manifest_url(key)}/raw/{"b" * 32}.bin'
+        headers = {**c.mum, 'X-Bake-Owner': 'test-desk'}
+        assert c.client.post(url, content=b'RLS1first', headers=headers).status_code == 200
+        folder = Path(bakes_dir()) / key
+        raw = folder / 'raw'
+        old = twin_bakes._now() - 3600
+        os.utime(folder, (old, old))
+        os.utime(raw, (old, old))
+        assert twin_bakes._touched(folder) > old
+        for n in (0x453, 0x454):
+            assert c.put_manifest(key_of(n), manifest()).status_code == 200
+        assert c.client.get(url, headers=c.mum).content == b'RLS1first'
+
+
 def test_grid_routes_have_their_tiers():
     import main
     from services import access_readers
@@ -1042,6 +1095,8 @@ def test_grid_wildcard_if_none_match_uses_stat_without_opening_or_locking():
 
 TESTS = (
     test_lease_reports_continuity,
+    test_raw_lamp_records,
+    test_raw_write_keeps_an_active_key_during_pruning,
     test_grid_routes_have_their_tiers,
     test_grid_roundtrip,
     test_grid_wildcard_if_none_match_uses_stat_without_opening_or_locking,

@@ -45,8 +45,10 @@ export function jobMessage(job, own) {
 }
 
 function resultText({state, baked, error}) {
-  if (state === 'cancelled') return 'Bake cancelled';
-  if (state === 'failed') return 'Bake failed: ' + error;
+  const kept = baked === 1 ? '1 finished lamp is' : `${baked} finished lamps are`;
+  const resume = baked > 0 ? `. ${kept} kept for the next bake, but not on the house yet.` : '';
+  if (state === 'cancelled') return 'Bake cancelled' + resume;
+  if (state === 'failed') return 'Bake failed: ' + (resume ? String(error).replace(/\.$/, '') : error) + resume;
   if (baked == null) return 'Lighting bake finished';
   if (baked === 0) return 'Lighting was already up to date';
   return baked === 1 ? 'Baked 1 lamp' : `Baked ${baked} lamps`;

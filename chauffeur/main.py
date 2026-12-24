@@ -9025,6 +9025,19 @@ async def house_bake_page_post(key: str, page: str, request: Request):
 @app.post('/api/house/bakes/{key}/grid/{name}.bin')
 async def house_bake_grid_post(key: str, name: str, request: Request):
     from services import twin_bakes
+    return await _house_bake_binary_post(key, name, request, twin_bakes.save_grid, twin_bakes.MAX_GRID_BYTES,
+                                         'Bake grid exceeds 8 MiB.')
+
+
+@app.post('/api/house/bakes/{key}/raw/{name}.bin')
+async def house_bake_raw_post(key: str, name: str, request: Request):
+    from services import twin_bakes
+    return await _house_bake_binary_post(key, name, request, twin_bakes.save_raw, twin_bakes.MAX_RAW_BYTES,
+                                         'Raw lamp exceeds 16 MiB.')
+
+
+async def _house_bake_binary_post(key, name, request, save, limit, too_large):
+    from services import twin_bakes
     try:
         twin_bakes.check_key(key)
         twin_bakes.check_grid_name(name)
@@ -9032,11 +9045,11 @@ async def house_bake_grid_post(key: str, name: str, request: Request):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     data = bytearray()
     async for chunk in request.stream():
-        if len(data) + len(chunk) > twin_bakes.MAX_GRID_BYTES:
-            raise HTTPException(status_code=413, detail='Bake grid exceeds 8 MiB.')
+        if len(data) + len(chunk) > limit:
+            raise HTTPException(status_code=413, detail=too_large)
         data.extend(chunk)
     try:
-        return await asyncio.to_thread(twin_bakes.save_grid, key, name, bytes(data), request.headers.get('X-Bake-Owner'))
+        return await asyncio.to_thread(save, key, name, bytes(data), request.headers.get('X-Bake-Owner'))
     except twin_bakes.BakeLeaseConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
@@ -9085,6 +9098,18 @@ def house_bake_grid_get(key: str, name: str, request: Request):
     if data is None:
         return Response(status_code=304, headers=headers)
     return Response(content=data, media_type='application/octet-stream', headers=headers)
+
+
+@app.get('/api/house/bakes/{key}/raw/{name}.bin')
+def house_bake_raw_get(key: str, name: str):
+    from services import twin_bakes
+    try:
+        data = twin_bakes.read_raw(key, name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail='No such raw lamp.') from exc
+    return Response(content=data, media_type='application/octet-stream', headers={'Cache-Control': 'no-store'})
 
 
 @app.get('/api/house/bakes/{key}')

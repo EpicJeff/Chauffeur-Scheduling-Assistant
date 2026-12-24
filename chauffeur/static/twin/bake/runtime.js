@@ -429,7 +429,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         status.textContent = job.cancel_requested ? 'Cancelling on the PC'
           : job.state === 'queued' ? background.connected() ? 'Queued on the PC' : 'PC runner offline'
           : !job.progress?.total ? 'Starting on the PC'
-          : `Baking on the PC: ${job.progress?.done || 0} of ${job.progress?.total || 0}`;
+          : `${job.progress.phase === 'Saving' ? 'Saving lighting on the PC' : 'Baking on the PC'}: ${job.progress.done || 0} of ${job.progress.total || 0}`;
         meter.hidden = job.state !== 'running' || !job.progress?.total;
         meter.max = job.progress?.total || 1; meter.value = job.progress?.done || 0;
         resumeButton.hidden = true;
@@ -1061,7 +1061,13 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       }
       if (!inspectOnly) packed = bakeLayout(atlas, layout, lights, packed?.ownership, packed?.entries, records, view.materialManifest);
       baker = createBaker(view, { renderer: view.renderer3, atlas, layout, lights, api, codec, forceRound: forceIntent, owner, damaged, inspectLegacy: inspectOnly, records,
-        damagedGrids,
+        damagedGrids, unattended,
+        async onPhase(phase) {
+          if (!unattended) return;
+          progress = {...bakeProgress(), phase};
+          showProgress();
+          if (phase === 'Saving') await onLight?.(controller.state());
+        },
         onGrid(grid) {
           if (grid.points) progress = {...progress, grid};
           else progress = {...progress, grid:{...progress.grid, foldedOrDropped:grid.foldedOrDropped || 0}};
@@ -1108,10 +1114,11 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       if (!authPaused) { clearRetry(); manualWait = false; clearFailure(); }
       return settled;
     } catch (error) {
-      if (baker && !baker.forcePending()) forceIntent = null;
+      if (!unattended && baker && !baker.forcePending()) forceIntent = null;
       if (baker) progress = bakeProgress();
       if (valid() && mine === generation && input === lightsKey) reportError(error, 'bake');
     } finally {
+      codec?.stopEncoders();
       running = false; runningGeneration = null; showProgress();
       if (valid() && (pendingForce || pendingRun)) { const f = pendingForce; pendingForce = pendingRun = false; run(f); }
     }
@@ -1202,7 +1209,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     // Denied permission settles startup without needing a manifest read.
     state: () => ({ checking: !permissionChecked || allowed && !manifestRead || automatic && !initialized,
       settled: !running && valid() && settledGeneration === generation,
-      complete: valid() && (inspectOnly ? editorManifest : pageManifest)?.complete === true
+      complete: valid() && (!unattended || !running && settledGeneration === generation)
+        && (inspectOnly ? editorManifest : pageManifest)?.complete === true
         && !editedRound && !materialDirty && !lightsReason && manifestText !== null
         && (!inspectOnly || (atlas?.key || pending?.key || keyAtlas?.key) === editorKey),
       blocked: blockReason || disabledReason || (!['high', 'max'].includes(view.tier) ? 'Baking needs High or Max quality'

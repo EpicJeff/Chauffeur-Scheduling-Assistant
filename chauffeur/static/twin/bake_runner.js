@@ -99,9 +99,9 @@ export async function waitForHouse(view, sleep = ms => new Promise(resolve => se
   if (!signal?.aborted && view.yardError) throw view.yardError;
 }
 
-function bakeProgress({done, total, baked}) {
+function bakeProgress({done, total, baked, phase = 'bake'}) {
   const bakedIds = [...new Set(baked)];
-  return {done, total, phase: 'bake', baked: bakedIds.length, baked_ids: bakedIds};
+  return {done, total, phase, baked: bakedIds.length, baked_ids: bakedIds};
 }
 
 export async function waitForBake(controller, { expectedKey, signal, report, readManifest, now = Date.now,

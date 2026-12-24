@@ -139,6 +139,34 @@ await check('runner_expected_key_refuses_before_any_bake_write', async () => {
     assert.equal(desk.renderer.log.renders,0);
   } finally {desk.controller.stop();}
 });
+await check('unattended_mount_reports_saved_lamps_before_publication', async () => {
+  const server = fakeServer(), raw = new Map(), phases = [];
+  const desk = await context('high', server, [k1, h1], {poll: 0,
+    api: async (path, init, next) => {
+      if (!path.includes('/raw/')) return next(path, init);
+      if (init?.method === 'POST') {
+        raw.set(path, await bytesOf(init.body));
+        return new Response('{}');
+      }
+      return raw.has(path) ? new Response(raw.get(path)) : new Response(null, {status: 404});
+    },
+    runtime: {unattended: true, onLight(state) {
+      phases.push({phase: state.phase, baked: state.baked, done: state.done, settled: state.settled,
+        complete: state.complete, manifest: server.manifests.size, pages: server.pages.size});
+    }}
+  });
+  try {
+    await until(() => desk.controller.state().settled || desk.controller.state().error, 'runner settles the batch');
+    assert.equal(desk.controller.state().error, null);
+    assert.equal(desk.controller.state().complete, true);
+    assert.equal(raw.size, 2);
+    assert.equal(server.writes().filter(call => call.method === 'PUT').length, 1);
+    assert.deepEqual(phases.map(p => p.done), [1, 2, 2]);
+    assert.deepEqual(phases.at(-1).baked, [k1.device, h1.device]);
+    assert.equal(phases.at(-1).phase, 'Saving');
+    assert.ok(phases.every(p => !p.complete && !p.settled && !p.manifest && !p.pages));
+  } finally { desk.controller.stop(); }
+});
 await check('manual_key_prepares_once_without_baking_and_start_uses_that_key', async () => {
   // Keep this atlas cold even when an earlier test populated the shared cache.
   const plan=structuredClone(job.plan);plan.buildings[0].walls[0].from[0]+=.1234567;

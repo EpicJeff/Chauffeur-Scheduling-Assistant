@@ -15,6 +15,7 @@ import zlib
 from services import twin_store
 
 MAX_PAGE_BYTES = 16 * 1024 * 1024
+MAX_RAW_BYTES = 16 * 1024 * 1024
 MAX_GRID_BYTES = 8 * 1024 * 1024
 MAX_GRID_EXPANDED_BYTES = 64 * 1024 * 1024
 MAX_ATLAS_BYTES = 64 * 1024 * 1024
@@ -26,6 +27,7 @@ KEEP_RECENT_SECONDS = 600           # a key written this recently is a bake in p
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
 KTX2_SIGNATURE = b'\xabKTX 20\xbb\r\n\x1a\n'
 GRID_SIGNATURE = b'MVG1'
+RAW_SIGNATURE = b'RLS1'
 _KEY = re.compile(r'[0-9a-f]{16,64}')
 _GRID_NAME = re.compile(r'[0-9a-f]{16,64}')
 _LOCK = threading.RLock()
@@ -193,6 +195,24 @@ def grid_response(key, name, matches=()):
         return None if hit else data, etag, len(data)
 
 
+def save_raw(key, name, data, owner):
+    path = _directory(key) / 'raw' / f'{check_grid_name(name)}.bin'
+    if len(data) > MAX_RAW_BYTES:
+        raise ValueError('Raw lamp exceeds 16 MiB.')
+    if not data.startswith(RAW_SIGNATURE):
+        raise ValueError('Invalid raw lamp signature.')
+    with _LOCK:
+        _write_lease(key, owner)
+        _write(path, data)
+    return {'saved': True}
+
+
+def read_raw(key, name):
+    path = _directory(key) / 'raw' / f'{check_grid_name(name)}.bin'
+    with _LOCK:
+        return path.read_bytes()
+
+
 def _page_stat(path):
     stat = path.stat()
     stamp = [str(stat.st_size), str(stat.st_mtime_ns), str(stat.st_ctime_ns)]
@@ -349,6 +369,11 @@ def save_manifest(key, body, owner):
         with _LOCK:
             _write_lease(key, owner)
             _write(path, data)
+            if body.get('complete') is True:
+                try:
+                    shutil.rmtree(path.parent / 'raw')
+                except OSError:
+                    pass
             _prune_older_locked(key, published)
     return body
 
@@ -358,6 +383,10 @@ def _touched(path):
     times = [path.stat().st_mtime]
     if manifest.exists():
         times.append(manifest.stat().st_mtime)
+    raw = path / 'raw'
+    if raw.is_dir():
+        times.append(raw.stat().st_mtime)
+        times.extend(file.stat().st_mtime for file in raw.glob('*.bin'))
     return max(times)
 
 
