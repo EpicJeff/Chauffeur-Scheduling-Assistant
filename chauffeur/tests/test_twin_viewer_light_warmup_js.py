@@ -124,11 +124,70 @@ for(const reason of ['missing manifest','failure','layer overflow','controller s
   let adopted=false;await t.bake.install(async()=>{},()=>{adopted=true;});assert.equal(adopted,true);
   t.warm.stop();t.bake.stop();
 }
-for(const reason of ['timeout','throw']) {
-  const t=setup();t.warm.intent(true);assert.deepEqual(t.loading,[]);
+{
+  const t=setup(true,false,null,true);t.warm.intent(true);t.bake.fallback();
+  t.jobs.at(-1).link();await flush();
+  await t.bake.install(async()=>true,()=>{});
+  t.bake.restoreOriginals();await flush();
+  assert.equal(t.shown,'point','a completed full fallback warm-up keeps the lamps on');
+  assert.deepEqual(t.paints,['point']);
+  t.warm.stop();t.bake.stop();
+}
+for(const [reason,queued] of [['timeout',false],['throw',false],['throw',true]]) {
+  const t=setup(false,false,null,queued);t.warm.intent(true);assert.deepEqual(t.loading,[]);
   if(reason==='timeout'){await t.advance(119999);assert.equal(t.shown,'hidden');await t.advance(1);}
   else {t.jobs[0].fail(new Error('compile failed'));await flush();}
   assert.equal(t.shown,'point');assert.equal(t.warnings.length,1);t.warm.stop();
+}
+{
+  const t=setup(true,false,null,true);t.warm.intent(true);
+  const onlyUncovered=t.jobs[0];
+  const adoption=t.bake.install(async()=>true,()=>{});
+  onlyUncovered.fail(new Error('uncovered material failed'));
+  await adoption;
+  assert.equal(t.bake.pending(),false,'a source error does not reject linked bake clones');
+  assert.equal(t.shown,'point');assert.equal(t.warnings.length,1);
+  t.warm.stop();t.bake.stop();
+}
+{
+  const t=setup(true,false,null,true);t.warm.intent(true);
+  const adoption=t.bake.install(async()=>{throw new Error('clone failed');},()=>assert.fail('adopted failed clones'));
+  t.jobs[0].link();
+  await assert.rejects(adoption,/Baked lamp shaders/);
+  t.bake.fallback();
+  t.jobs.at(-1).fail(new Error('original material failed'));
+  await flush();
+  assert.equal(t.shown,'point');assert.equal(t.warnings.length,1);
+  t.warm.stop();t.bake.stop();
+}
+{
+  const t=setup(false,false,null,true);t.warm.intent(true);
+  t.jobs[0].link();await flush();
+  t.jobs.find(job=>job.set==='spot').link();await flush();
+  t.jobs.find(job=>job.set==='hidden').link();await flush();
+  const count=t.jobs.length;
+  t.caster('spot');assert.equal(t.shown,'spot');
+  t.caster('point');assert.equal(t.shown,'point');
+  assert.equal(t.jobs.length,count,'orbiting reuses both finished sets');
+  t.bake.materialsChanged();await flush();
+  t.caster('spot');
+  assert.equal(t.shown,'point','the old spot warm-up is stale after a material edit');
+  assert.equal(t.jobs.at(-1).set,'spot');
+  t.jobs.at(-1).link();await flush();assert.equal(t.shown,'spot');
+  t.warm.stop();t.bake.stop();
+}
+{
+  const t=setup(true,false,null,true,true);t.warm.intent(true);
+  t.jobs[0].link();await flush();
+  const links=[];
+  const adoption=t.bake.install((set,{signal})=>new Promise(resolve=>{
+    links.push({set,resolve});signal.addEventListener('abort',()=>resolve(false),{once:true});
+  }),()=>assert.equal(t.shown,'spot','adopt under the latest prepared lamp set'));
+  t.caster('spot');t.jobs.find(job=>job.set==='spot').link();await flush();
+  assert.equal(t.shown,'spot');
+  assert.deepEqual(links.map(job=>job.set),['point','spot']);
+  links.at(-1).resolve(true);await adoption;
+  t.warm.stop();t.bake.stop();
 }
 for(const pagesFinish of [true,false]) {
   const t=setup(true); t.warm.intent(true);

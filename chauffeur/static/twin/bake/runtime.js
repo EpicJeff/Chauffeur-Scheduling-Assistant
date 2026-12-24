@@ -570,11 +570,14 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     for (const { mesh, material } of shown) mesh.material = material;
   }
   function unpatch() {
+    const drawn = viewerLighting && clones.some(({mesh, material}) => mesh.material === material);
+    if (drawn) viewerLighting.restoreOriginals?.();
     ++patchRound;
     patchAbort?.abort(); patchAbort = null;
     settleStagedPages?.(false); settleStagedPages = null;
     for (const { mesh, original, material } of clones) { if (mesh.material === material) mesh.material = original; material.dispose(); }
     clones.length = 0; patched = patchInstalling = false;
+    return drawn;
   }
   function patchWindows() {
     // Charts by room, and each chart mesh's inverse matrix once (M2).
@@ -1478,7 +1481,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       window.removeEventListener?.('blur', onBlur);
       models?.stop();
       controls.removeEventListener('start', moved); controls.removeEventListener('change', moved); controls.removeEventListener('end', moved);
-      unpatch();
+      if (unpatch() && replacing) view.live?.syncLighting?.();
       releaseBakeSource(root);
       for (const t of textures) t.dispose();
       if (uniforms) for (const name of ['lmTints', 'lmRegions']) uniforms[name]?.value.dispose();

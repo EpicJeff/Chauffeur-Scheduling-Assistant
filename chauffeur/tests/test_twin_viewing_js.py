@@ -123,21 +123,27 @@ await test('sampled peel finds front buildings and trees, excludes behind and be
     {id:'behind',box:box(-20,-2)},{id:'beside',box:box(10,20)}];
   assert.deepEqual([...M.peelSet([40,0,10],[[0,0,1],[0,2,1]],obstacles)],['front','tree']);
 });
-await test('actual tree domain fades and restores its original materials on controller disposal',()=>{
+await test('tree fades continue through later warm-ups and disposal restores the materials',async()=>{
   const p=plan(),model=buildTwin(p,{materials:{}},'low',{viewing:true}),scene=new THREE.Scene();scene.add(model.root);
   const tree=new THREE.Group(),source=new THREE.MeshStandardMaterial({alphaTest:.45,side:THREE.DoubleSide});
   tree.userData.viewingTree=true;tree.add(new THREE.Mesh(new THREE.BoxGeometry(3,35,3).translate(43,17.5,-10),source));model.groups.site.add(tree);
   const view={plan:p,scene,roomLights:[],camera:new THREE.PerspectiveCamera(),controls:{target:new THREE.Vector3(15*.3048,.3048,-10*.3048)},renderer3:{shadowMap:{}}};
+  let firstPictureReady=false, linked;
+  view.firstPictureReady=()=>firstPictureReady;
+  view.warmViewerObjects=()=>new Promise(resolve=>{linked=resolve;});
   view.camera.position.set(60*.3048,15*.3048,-10*.3048);
   const controller=M.createViewing(view,model,()=>0,()=>{});
   view.camera.position.set(15*.3048,80*.3048,-10*.3048);controller.update(900);
   view.camera.position.set(60*.3048,15*.3048,-10*.3048);controller.select('main:L1');
+  const warming=controller.warm();
+  controller.update(950);assert.equal(tree.children[0].material.opacity,1,'the first warm-up freezes the presentation');
+  firstPictureReady=true;
   controller.update(1000);assert.ok(tree.children[0].material.opacity>0&&tree.children[0].material.opacity<1);
   assert.equal(tree.visible,true);controller.update(1300);
   assert.equal(tree.children[0].material.opacity,0);assert.equal(tree.visible,false);assert.equal(tree.children[0].material.forceSinglePass,true);
   view.camera.position.set(15*.3048,25*.3048,-10*.3048);controller.update(1400);
   assert.equal(tree.visible,true);assert.ok(tree.children[0].material.opacity>0&&tree.children[0].material.opacity<1);
-  controller.update(1700);
+  controller.update(1700);linked(true);await warming;
   assert.equal(tree.children[0].material.opacity,1);assert.equal(tree.visible,true);controller.dispose();assert.equal(tree.children[0].material,source);
 });
 await test('cut height is just under the ceiling, bounded for short levels',async()=>{

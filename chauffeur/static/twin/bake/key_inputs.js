@@ -3,6 +3,7 @@ import { porchSides } from '../porch_sides.js';
 import { authoredMaterialIds, fingerprint } from './geometry_key.js';
 import { hasMultipleLineRuns } from '../live/fixture_geometry.js';
 import { porchFireplace, porchFireplaceFrame } from '../porch_fireplaces.js';
+import { fireplaceRoles } from '../fireplace_body.js';
 import { porchFireplaceObstacles, hasCutFireplaceEnds } from '../porch_fireplace_obstacles.js';
 import { dormerParentsMap } from '../twin_roof.js';
 import { flatCeilingOn } from '../ceiling_slots.js';
@@ -201,6 +202,16 @@ export function receiverKitRoles(view, atlas, copies, records) {
   const site = plan?.site;
   for (const item of [site?.pool, ...(site?.hardscape || []), ...(site?.beds || []), ...(site?.edges || [])])
     if (typeof item?.material === 'string') ids.add(item.material);
+  // A missing fireplace role ahead of the current finish can take over on a
+  // kit edit. Yard selectors above already record their preferred role.
+  const built = piece => !['ghost', 'proposal'].includes(piece.state);
+  if (site?.fireplaces?.some(built)) fireplaceRoles({materials:kit}, role => ids.add(role));
+  for (const building of plan?.buildings || []) {
+    const porches = [...allPorches(building), ...(building.porches_detail || [])];
+    if (building.fireplaces?.some(built) || porches.some(porch => built(porch) && porch.fireplaces?.some(built))) {
+      fireplaceRoles({materials:{...kit, ...plan.materials, ...building.materials}}, role => ids.add(role));
+    }
+  }
   for (const copy of copies) {
     const model = records[copy.asset];
     for (const part of model?.parts || []) {

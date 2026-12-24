@@ -193,7 +193,7 @@ export function createViewing(view, model, ground, changed, {explicit = false} =
   });
   function set(c, alpha, height = 1e6) { c.to = alpha; c.plane.constant = height * .3048; }
   function update(now) {
-    if (warmPending) return;
+    if (warmPending && !view.firstPictureReady?.()) return;
     const camera = vector(view.camera.position), target = vector(view.controls.target);
     const nextSignature = [...camera, ...target, pinned].join(',');
     if (signature !== nextSignature) {

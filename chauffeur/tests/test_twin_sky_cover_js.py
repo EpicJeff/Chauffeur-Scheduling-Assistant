@@ -85,9 +85,27 @@ await test('indoor_box_proof_matches_every_vertex_query',()=>{
    assert.deepEqual(boxes(A),boxes(B),'mesh '+i+' owner bounds');
    if(B.base.some(v=>v>0))open++;});
   proven+=calls;
+  assert.equal(fast.boxIndoor(new THREE.Box3()),null,'empty bounds cannot certify a mesh');
+  assert.equal(fast.boxIndoor(new THREE.Box3(new THREE.Vector3(NaN,0,0),new THREE.Vector3(1,1,1))),null,
+    'nonfinite bounds cannot certify a mesh');
   assert.equal(prove.call({staticOpen(){}},new THREE.Box3(new THREE.Vector3(1,1,-2),new THREE.Vector3(1.1,1.1,-1.9))),null,'a custom sampler keeps its own answers');
  }
  assert.ok(proven>60,'many boxes are proven indoors: '+proven);assert.ok(tall>5,'some above the lowest roof: '+tall);assert.ok(open>60,'and many see the sky: '+open);
+});
+await test('indoor_box_declines_at_a_low_awning_and_slab_edges',()=>{
+ const outline=[[0,0],[12,0],[12,12],[0,12]], b={id:'b',position:[0,0],rooms:[],walls:[],
+  levels:[{id:'ground',elevation:0,ceiling:9,outline},{id:'upper',elevation:9,ceiling:8,outline}]};
+ const panel=(x0,z0,x1,z1,left,right)=>[x0,z0,left,x1,z0,right,x1,z1,right,x0,z0,left,x1,z1,right,x0,z1,left];
+ const cover=createSkyCover({buildings:[b]},new Map([['b',{
+  coverPositions:panel(-2,2,3,8,4,5),slabPositions:panel(-2,2,0,8,9,9)}]]));
+ const point=(x,y,z)=>new THREE.Vector3(x*FT,y*FT,-z*FT);
+ const box=(x0,y0,z0,x1,y1,z1)=>new THREE.Box3().setFromPoints([point(x0,y0,z0),point(x1,y1,z1)]);
+ const under=box(1,1,3,2,3,7), through=box(1,3,3,2,10,7), edge=box(-.2,2,3,.2,3,4);
+ assert.notEqual(cover.boxIndoor(under),null);
+ assert.equal(cover.boxIndoor(through),null,'a range crossing the awning and floor must sample');
+ assert.equal(cover.boxIndoor(edge),null,'the upper slab meets the edge of the indoor footprint');
+ assert.equal(cover.staticOpen(...point(1,2,4).toArray()),0);
+ assert.equal(cover.staticOpen(...point(1,7,4).toArray()),1);
 });
 await test('owner_regrouped_cover_keeps_cold_yard_clip_bytes',()=>{
  for(const receiver of ['terrain','hardscape','porch','deck']){

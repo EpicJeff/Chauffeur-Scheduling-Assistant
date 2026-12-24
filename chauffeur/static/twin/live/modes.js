@@ -409,13 +409,13 @@ export function mountModes(view, live) {
     garageMounted = !stale;
     bindFixtureMaterials();
     update();
-    poolWarmup?.invalidate();
+    if (!view.warmViewerObjects) poolWarmup?.invalidate();
   }
   const host = view.renderer3?.domElement?.parentElement;
   function onYardRebuilt() {
     bindFixtureMaterials();
     update();
-    poolWarmup?.invalidate();
+    if (!view.warmViewerObjects) poolWarmup?.invalidate();
   }
   host?.addEventListener?.('twinrebuilt', onTwinRebuilt);
   host?.addEventListener?.('twinyardrebuilt', onYardRebuilt);
@@ -614,6 +614,8 @@ export function mountModes(view, live) {
       show(set) { rig.useSet(set); view.shaderLookChanged?.(); },
       alternate:rig.warmSets, withSet:rig.withSet,
       afterFrames:view.afterDrawnFrames, queued:!!view.warmViewerObjects,
+      programLook:() => rig.withSet('hidden', view.programLook || (() => null)),
+      initialHiddenReady:view.initialHiddenReady, hold:view.holdShaderPicture || undefined,
       covered(object) {
         if (!atlasMesh(object)) return false;
         for (let parent = object; parent; parent = parent.parent) if (parent === view.houseRoot) return true;

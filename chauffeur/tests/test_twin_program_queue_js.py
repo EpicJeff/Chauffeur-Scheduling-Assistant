@@ -191,6 +191,85 @@ function fakeGL() {
   }});
   return {gl,state,canvas};
 }
+for (const variant of ['medium', 'low', 'look change', 'low look change', 'house', 'yard']) {
+  const {gl,state,canvas} = fakeGL();
+  const renderer = new WebGLRenderer({canvas,context:gl});
+  const scene = new Scene(), camera = new PerspectiveCamera(45,1,.1,100);
+  camera.position.z = 4;
+  const light = new PointLight(0xffffff,1,20);
+  light.visible = false;
+  scene.add(light);
+  const original = new MeshStandardMaterial(), geometry = new BoxGeometry(), oldHouse = new THREE.Group();
+  const wall = new Mesh(geometry,original);
+  oldHouse.add(wall);scene.add(oldHouse);
+  let shown = 'hidden', clock = 0, held = 0, initialHidden = true;
+  const tasks = [], queue = createProgramQueue({schedule:fn=>tasks.push(fn), now:()=>clock++});
+  function compile(set, {signal,priority,include,materials} = {}) {
+    const visible = light.visible;
+    light.visible = set !== 'hidden';
+    try {
+      return queue.submit(renderer.createProgramWarmup(scene,camera,scene,{destination:null,include,materials,
+        prepare(mesh,material) {assert.ok(!material.userData.disposed,`${variant}: visited a disposed material`);}}),{signal,priority});
+    } finally { light.visible = visible; }
+  }
+  async function drain() {
+    for (let n=0; n<120; n++) {
+      tasks.shift()?.();
+      for(let tick=0;tick<12;tick++) await Promise.resolve();
+    }
+    assert.equal(tasks.length,0,variant+' queue finished');
+  }
+  function draw() {
+    if (held) return;
+    const {created,firstUse} = state;
+    renderer.render(scene,camera);
+    assert.equal(state.created,created,variant+' draw creates no programs');
+    assert.equal(state.firstUse,firstUse,variant+' draw initializes no programs');
+  }
+  compile('hidden');await drain();draw();
+  const bake = createBakeExpectation(true,{status(){},lampsWhileLoading:variant.startsWith('low')});
+  const pool = createPoolWarmup({bake,queued:true,caster:()=> 'point',current:()=>shown,covered:mesh=>mesh===wall,
+    show(set){shown=set;light.visible=set!=='hidden';},compile,initialHiddenReady:()=>initialHidden,
+    hold(work){held++;work.finally(()=>held--);},alternate:()=>[]});
+  pool.intent(true);
+  async function install() {
+    const clone = wall.material.clone();
+    clone.customProgramCacheKey = ()=>'baked';
+    const materials = new Map([[wall,clone]]);
+    const adopted = bake.install((set,options)=>compile(set,{...options,include:mesh=>materials.has(mesh),materials}),
+      ()=>{wall.material=clone;});
+    await drain();await adopted;
+    assert.equal(wall.material,clone);draw();
+    return clone;
+  }
+  const first = await install();
+  if (variant.endsWith('look change')) {
+    initialHidden = false;scene.fog = new THREE.Fog(0xffffff,1,10);pool.invalidate();
+    await drain();draw();
+  }
+  const replacingScene = variant==='house' || variant==='yard';
+  if (replacingScene) {
+    // Make a real traversal retain the old subtree's child iterator across tasks.
+    for(let n=0;n<24;n++) oldHouse.add(new Mesh(geometry,original));
+    pool.invalidate();
+    for(let n=0;n<4;n++) tasks.shift()();
+  }
+  const replacement = replacingScene ? bake.replaceScene() : null;
+  bake.restoreOriginals();wall.material=original;first.dispose();
+  if (replacingScene) {
+    replacement.holdPicture();
+    const next = new MeshStandardMaterial({alphaTest:.31});
+    scene.remove(oldHouse);scene.add(wall);wall.material=next;
+    original.dispose();original.userData.disposed=true;
+    initialHidden=false;replacement.resume(true);
+  }
+  assert.equal(shown,variant==='low'?'point':'hidden',variant);
+  if (variant.endsWith('look change')) assert.ok(held,'keep the last picture for a new hidden look');
+  draw();
+  await drain();assert.equal(shown,'point');draw();
+  await install();
+  pool.stop();bake.stop();queue.stop();
+}
 for (const Light of [PointLight, SpotLight]) {
   const {gl,state,canvas} = fakeGL();
   const renderer = new WebGLRenderer({canvas,context:gl});

@@ -1,4 +1,4 @@
-import { buildFireplaceBody, fireplaceEnds } from './fireplace_body.js';
+import { buildFireplaceBody, fireplaceEnds, fireplaceRoles } from './fireplace_body.js';
 import { buildKitchenRuns } from './kitchen_run_geometry.js';
 import { floorPiece, runError, runFrame, islandFrame } from './kitchen_runs.js';
 import { twinDanger } from './palette.js';
@@ -832,8 +832,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
       finishes.push(['porch-stair', part, resolved('patio_concrete', stair.materials[part])]);
     if (stair.rail?.materials?.rail) finishes.push(['porch-stair', 'rail', resolved('black_metal', stair.rail.materials.rail)]);
   }
-  const fpSurroundRole = materialKit.materials?.base ? 'base' : materialKit.materials?.porch_brick ? 'porch_brick' : 'siding';
-  const fpMantelRole = materialKit.materials?.retaining_timber ? 'retaining_timber' : materialKit.materials?.door ? 'door' : materialKit.materials?.fence ? 'fence' : 'trim';
+  const {stone:fpSurroundRole, mantel:fpMantelRole} = fireplaceRoles(materialKit);
   for (const rawFp of b.fireplaces || []) {
     const fp = roomFireplace(rawFp);
     for (const [slot, role] of [['surround',fpSurroundRole],['upper','interior_wall'],['outside','siding'],['mantel',fpMantelRole],['hearth',fpSurroundRole]])
@@ -6712,8 +6711,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
         if (fireplaceFrames.length) {
           const porchPiece = activePiece, fpSeed = `${b.id}:${porchPiece.pieceId}`;
-          const fpSurroundRole = materialKit.materials?.base ? 'base' : materialKit.materials?.porch_brick ? 'porch_brick' : 'siding';
-          const fpMantelRole = materialKit.materials?.retaining_timber ? 'retaining_timber' : materialKit.materials?.door ? 'door' : materialKit.materials?.fence ? 'fence' : 'trim';
+          const {stone:fpSurroundRole, mantel:fpMantelRole} = fireplaceRoles(materialKit);
           const fireboxMat = plain('firebox', '#161618', { roughness: 0.95 });
           const bAngle = (b.rotation || 0) * Math.PI / 180, bCos = Math.cos(bAngle), bSin = Math.sin(bAngle);
           const toWorldPlan = p => [position[0] + bCos * p[0] - bSin * p[1], position[1] + bSin * p[0] + bCos * p[1]];
@@ -6786,8 +6784,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       // Exterior flush chases still stop below the actual roof, outside the flat room.
       const chaseHeightAt = frame.placement === 'flush' ? sampler(roofUndersideFor(level, true, true, true)) : null;
       const fpSeed = `${b.id}:${fp.id}`;
-      const fpSurroundRole = materialKit.materials?.base ? 'base' : materialKit.materials?.porch_brick ? 'porch_brick' : 'siding';
-      const fpMantelRole = materialKit.materials?.retaining_timber ? 'retaining_timber' : materialKit.materials?.door ? 'door' : materialKit.materials?.fence ? 'fence' : 'trim';
+      const {stone:fpSurroundRole, mantel:fpMantelRole} = fireplaceRoles(materialKit);
       const fireboxMat = plain('firebox', '#161618', { roughness:0.95 });
       const wallTop = level.elevation + (frame.wall.height ?? level.ceiling);
       const chaseGutters = [];

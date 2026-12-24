@@ -195,6 +195,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   }) : null;
   if (programQueue) renderer3.stableShadowProgramLights = true;
   let firstPictureReady = !programQueue;
+  let firstHiddenLook = null;
   let shaderLook = new AbortController();
   let drawnFrames = 0;
   const frameWaits = new Set();
@@ -237,7 +238,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     scene.traverseVisible(o => {
       if (o.isLight) lights.push(o.type + (o.castShadow ? 'S' : '') + (o.map ? 'M' : ''));
     });
-    return [lights.sort().join(), renderer3.toneMapping, renderer3.shadowMap.enabled, scene.fog?.type,
+    return [lights.sort().join(), renderer3.toneMapping, renderer3.shadowMap.enabled, scene.fog?.isFogExp2, !!scene.fog,
       scene.environment?.uuid, scene.background?.isTexture ? scene.background.mapping : 'colour',
       state.unlit, state.viewMode].join('|');
   }
@@ -277,11 +278,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       renderer3.setRenderTarget(...saved);
     }
   };
-  if (compileFor) renderer3.compileAsync = (target, eye, targetScene = null) => {
-    const ready = compileBehind(target, eye, targetScene);
+  function holdShaderPicture(ready) {
     if (!compiling++) holdSince = performance.now();
     return ready.finally(() => { if (!--compiling && !disposed) render(); });
-  };
+  }
+  if (compileFor) renderer3.compileAsync = (target, eye, targetScene = null) =>
+    holdShaderPicture(compileBehind(target, eye, targetScene));
   const controls = new OrbitControls(camera, renderer3.domElement);
   controls.maxPolarAngle = Math.PI * 0.49;
   controls.enableDamping = false;
@@ -1425,6 +1427,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const view = {
     bakedLighting: !editor && bakes ? createBakeExpectation(bakedLightExpected, {
       lampsWhileLoading: tier === 'low',
+      restoreHidden() {
+        if (programQueue && firstPictureReady && !initialHiddenReady())
+          holdShaderPicture(Promise.resolve().then(() => viewing?.warm()));
+      },
       status(waiting) {
         loadingStatus(waiting);
         if (!waiting) view.bake?.showStatus?.();
@@ -1599,6 +1605,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         for (const [object, original] of faded) syncStyled(original, fadeCopies.get(object), matchIds);
         focusStyle.syncMaterials((s, t) => syncStyled(s, t, matchIds));
         for (const [object, original] of selectedMaterials) syncStyled(original, object.material, matchIds);
+        if (programQueue) {
+          firstHiddenLook = null;
+          shaderLookChanged();
+          view.bakedLighting?.materialsChanged();
+        }
         if (id) view.bake?.refreshMaterials([id]);
         render();
       };
@@ -1663,6 +1674,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       : compileFor ? compileBehind(scene, camera, null, options && { ...options, allLinks:true }) : null,
     warmViewerObjects: programQueue ? warmViewerObjects : null,
     shaderLookChanged: programQueue ? shaderLookChanged : null,
+    programLook: programQueue ? programLook : null,
+    firstPictureReady: () => firstPictureReady,
+    initialHiddenReady,
+    holdShaderPicture: programQueue ? holdShaderPicture : null,
     afterDrawnFrames: programQueue ? (count, fn) => {
       const wait = {at:drawnFrames + count, fn};
       frameWaits.add(wait);
@@ -3588,6 +3603,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       pendingYardExposure = null;
       resolvedStructureScopes.clear();
       view.yardSettling = false; view.yardError = null;
+      const lampWarmups = view.bakedLighting?.replaceScene();
+      let changedScene = false;
       try {
       const detail = timing?.detail;
       const stopBake = editSpan(detail, 'bake_stop');
@@ -3636,6 +3653,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // Keep the old fade programs referenced until the next geometry has
       // adopted them. Ordinary terrain edits must not delete/recreate shaders.
       const stopDispose = editSpan(detail, 'dispose');
+      lampWarmups?.holdPicture();
+      firstHiddenLook = null;
       const releaseViewing = viewing?.dispose({ deferMaterials: true }); viewing = null;
       next.adoptBuildings();
       sheet?.object?.removeFromParent();
@@ -3643,6 +3662,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         yardGroup.removeFromParent(); next.groups.site.add(yardGroup); next.yardGroup = yardGroup;
       }
       if (twin) { scene.remove(twin.root); release(twin, keepAfter); }
+      changedScene = true;
       stopDispose();
       yardGroup = next.yardGroup;
       twin = next; plan = acceptedPlan = nextPlan; scene.add(twin.root); wakeHeldModels();
@@ -3718,6 +3738,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         if (view.orthoName()) view.setOrtho(view.orthoName());
         else if (!(preserveCamera && (framed || cameraMoved))) view.setCamera(state.camera);
       }
+      lampWarmups?.resume(true);
       updateTime();
       if (points.length) framed = true;
       if (levelsToRestore) view.showLevels(levelsToRestore, { faint: faintToRestore });
@@ -3726,7 +3747,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       applyActiveMode(twin.root);
       warmViewMode(state.viewMode);
       paintSelection();
-      try { await viewing?.warm(); }
+      const firstViewing = !firstPictureReady && viewing;
+      const firstLook = firstViewing && programLook();
+      try {
+        if (await viewing?.warm() && firstViewing && firstViewing === viewing && firstLook === programLook())
+          firstHiddenLook = {viewing, look:firstLook};
+      }
       finally { releaseViewing?.(); }
       if (disposed || version !== revision || plan !== nextPlan) return {adopted: false};
       firstPictureReady = true;
@@ -3738,6 +3764,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       el.dispatchEvent(new CustomEvent('twinrebuilt', { detail: view }));
       return {adopted: !disposed && version === revision && plan === nextPlan};
       } finally {
+        lampWarmups?.resume(changedScene);
         if (version === revision) {
           view.ready = !disposed && !!twin;
           if (view.ready && bakeWaiting && !plantsPending && !view.yardSettling) startBake();
@@ -3847,35 +3874,40 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }
         // Restore the current bake's materials before viewing clones them or
         // the yard releases them. Keep lighting on the old yard while building.
-        if (!editor && view.bake) {
-          view.bake.stop({replacing:true});
-          bakeWaiting = true;
-        }
-        const selected = viewing?.snapshot().pinned;
-        const releaseViewing = viewing?.dispose({ deferMaterials: true }); viewing = null;
-        // Reused yard parts still carry the old Focus presentation. Restore
-        // before adoption/disposal, then style the accepted group below.
-        restoreSelection();
-        group.userData.adoptParts?.({exposure: false});
-        twin.groups.site.add(group); twin.yardGroup = group; yardGroup = group;
-        applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan);
-        syncStage(plan);
-        freezeViewerMatrices(twin, {editor});
-        if (previous) {
-          const keep = retained(); previous.removeFromParent();
-          const released = previous.userData.releasePlants?.(keep);
-          disposeObject(previous, { keepMaterials: keep, skipMaterials: released });
-        }
-        // Finish adopting the viewing materials before sliced exposure yields
-        // to a newer yard task that may keep this group.
-        if (!editor) {
-          viewing = createViewing(view, twin, b => buildingGround(plan, b), key => {
-            state.view = key; sun.shadow.needsUpdate = true; applyLights();
-            el.dispatchEvent(new CustomEvent('twinviewchange', { detail: key }));
-          }, { explicit: true });
-          viewing.select(selected || 'ext');
-        }
-        releaseViewing?.();
+        const lampWarmups = view.bakedLighting?.replaceScene();
+        try {
+          if (!editor && view.bake) {
+            view.bake.stop({replacing:true});
+            bakeWaiting = true;
+          }
+          lampWarmups?.holdPicture();
+          firstHiddenLook = null;
+          const selected = viewing?.snapshot().pinned;
+          const releaseViewing = viewing?.dispose({ deferMaterials: true }); viewing = null;
+          // Reused yard parts still carry the old Focus presentation. Restore
+          // before adoption/disposal, then style the accepted group below.
+          restoreSelection();
+          group.userData.adoptParts?.({exposure: false});
+          twin.groups.site.add(group); twin.yardGroup = group; yardGroup = group;
+          applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan);
+          syncStage(plan);
+          freezeViewerMatrices(twin, {editor});
+          if (previous) {
+            const keep = retained(); previous.removeFromParent();
+            const released = previous.userData.releasePlants?.(keep);
+            disposeObject(previous, { keepMaterials: keep, skipMaterials: released });
+          }
+          // Finish adopting the viewing materials before sliced exposure yields
+          // to a newer yard task that may keep this group.
+          if (!editor) {
+            viewing = createViewing(view, twin, b => buildingGround(plan, b), key => {
+              state.view = key; sun.shadow.needsUpdate = true; applyLights();
+              el.dispatchEvent(new CustomEvent('twinviewchange', { detail: key }));
+            }, { explicit: true });
+            viewing.select(selected || 'ext');
+          }
+          releaseViewing?.();
+        } finally { lampWarmups?.resume(true); }
         if (!await expose(group)) return;
         if (timing) {
           timing.yard_reused_parts = group.userData.yardReusedParts || [];
@@ -4038,6 +4070,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     }
     render();
     el.dispatchEvent(new CustomEvent('twintimechange', { detail: state.time }));
+  }
+  function initialHiddenReady() {
+    return firstHiddenLook?.viewing === viewing && firstHiddenLook?.look === programLook();
   }
   function resetPreviewIdle() {
     clearTimeout(previewIdle);
