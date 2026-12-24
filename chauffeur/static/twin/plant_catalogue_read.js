@@ -26,6 +26,34 @@ export function plantCatalogueValidator(key, label) {
   };
 }
 
+// Before a catalogue answers, the ordinary poll is too slow for the house's
+// first lighting setup. Focus and server events can still request a read sooner.
+export function plantReadSchedule(check, signal, required) {
+  const delays = [1000, 2000, 4000, 8000, 15000];
+  let resolveFirst, answered = false, attempt = 0, retry, poll;
+  const first = new Promise(resolve => { resolveFirst = resolve; });
+  function settle() {
+    if (answered) return;
+    answered = true;
+    clearTimeout(retry);
+    resolveFirst();
+    if (!required && !signal.aborted) poll = setInterval(check, 60000);
+  }
+  signal.addEventListener('abort', () => {
+    clearInterval(poll);
+    settle();
+  }, {once: true});
+  return {
+    first,
+    settle,
+    reading: () => clearTimeout(retry),
+    retry() {
+      if (!required && !answered && !signal.aborted)
+        retry = setTimeout(check, delays[Math.min(attempt++, delays.length - 1)]);
+    }
+  };
+}
+
 export async function readPlantCatalogue(api, path, halt, timeout, label) {
   let signal, deadline, relay, abort;
   if (AbortSignal.any && AbortSignal.timeout) {

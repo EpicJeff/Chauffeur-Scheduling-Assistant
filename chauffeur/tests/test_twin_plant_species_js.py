@@ -141,8 +141,8 @@ await test('watch_initial_failure_recovery_events_poll_and_refusal',async()=>{
  const view={refreshPlants:async()=>refreshes++};let watch;
  try {
   watch=watchPlantSpecies(view,{api:async path=>{reads++;assert.equal(path,'api/house/twin/plants');if(fail)throw new TypeError('offline');return new Response(JSON.stringify({revision,species:registry(revision)}),{status});}});
-  await watch.ready;assert.deepEqual(species.plantSpeciesMap(),{});assert.equal(period,60000);
-  fail=false;await watch.check();assert.equal(refreshes,1,'a successful retry rebuilds the initial fallback');
+  await watch.ready;assert.deepEqual(species.plantSpeciesMap(),{});assert.equal(period,undefined);
+  fail=false;await watch.check();assert.equal(refreshes,1,'a successful retry rebuilds the initial fallback');assert.equal(period,60000);
   revision++;window.dispatchEvent(new Event('focus'));await settle();assert.equal(view.plantSpecies.A.revision,revision);
   revision++;document.dispatchEvent(new CustomEvent('chf-server-update'));await settle();assert.equal(view.plantSpecies.A.revision,revision);
   revision++;document.dispatchEvent(new CustomEvent('chf-plant-species'));await settle();assert.equal(view.plantSpecies.A.revision,revision);
@@ -209,6 +209,8 @@ await test('later_stalled_read_deadline_unwedges_watcher_and_initial_warn_once',
  const nativeTimeout=AbortSignal.timeout,nativeAny=AbortSignal.any,nativeTimer=globalThis.setTimeout,nativeWarn=console.warn;
  const deadlines=[],warnings=[];let reads=0,refreshes=0,revision=1;
  // Accelerate the actual deadline signal while asserting its production duration.
+ // Node does not keep its event loop alive for AbortSignal.timeout by itself.
+ const keepAlive=nativeTimer(()=>{},1000);
  AbortSignal.timeout=ms=>{deadlines.push(ms);return nativeTimeout(30);};
  console.warn=(...args)=>warnings.push(args.join(' '));
  const view={refreshPlants:async()=>refreshes++};let watch;
@@ -228,7 +230,7 @@ await test('later_stalled_read_deadline_unwedges_watcher_and_initial_warn_once',
   watch=watchPlantSpecies(view,{api:async()=>++fallbackReads===2?new Promise(()=>{}):new Response(JSON.stringify({revision:fallbackReads,species:registry()}))});
   await watch.ready;await watch.check();await watch.check();assert.equal(fallbackReads,3);
   assert.deepEqual(fallbackDeadlines,[3000,15000,15000],'fallback reads keep the same finite deadlines');
- }finally{watch?.stop();AbortSignal.timeout=nativeTimeout;AbortSignal.any=nativeAny;globalThis.setTimeout=nativeTimer;console.warn=nativeWarn;}
+ }finally{clearTimeout(keepAlive);watch?.stop();AbortSignal.timeout=nativeTimeout;AbortSignal.any=nativeAny;globalThis.setTimeout=nativeTimer;console.warn=nativeWarn;}
 });
 await test('species_thumbnail_uses_options_and_revision',async()=>{
  const previews=[];

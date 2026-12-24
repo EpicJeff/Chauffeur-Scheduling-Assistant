@@ -13,7 +13,7 @@ import { lightSource } from './reach.js';
 import { placedLamp } from './lamp_placement.js';
 import { resolveEmitters, emitterSignature, lightMarkers } from '../live/emitters.js';
 import { kindOf, exactRects } from './fixture_terms.js';
-import { createBaker, bakeLayout, reuseBakeLayout, realtimeReason } from './baker.js';
+import { createBaker, bakeLayout, manifestBakeLayout, reuseBakeLayout, realtimeReason } from './baker.js';
 import { mayBake, bakeHTTPError } from './bake_lock.js';
 import { workerCodec } from './worker_codec.js';
 import { covered } from './atlas_transport.js';
@@ -187,6 +187,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   const canBake = mode !== 'readonly' && !disabledReason && ['high', 'max'].includes(view.tier) && interactive;
   const automatic = mode === 'auto'; // PC runner and GPU harness; the editor remains manual.
   const inspectOnly = mode === 'manual' && !display;
+  const displayOnly = mode === 'readonly' && !unattended && display;
   let requested = automatic;
   const owner = [...globalThis.crypto.getRandomValues(new Uint32Array(4))].map(x => x.toString(16)).join('');
   let parentProbed = false;
@@ -200,6 +201,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       .catch(error => { preparedAtlas = null; throw error; }));
   let lights = [], lightsKey = '', packed = null, uniforms = null, pages = null;
   const layoutFor = unattended ? reuseBakeLayout() : bakeLayout;
+  let layoutReceipt = null;
   let lightsConfirmed = false, lightsReason = '';
   let models = null;
   let records = {}, recordsConfirmed = false;
@@ -618,15 +620,21 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     const exact = exactRects(lights, view.tier);
     lights.forEach((input, index) => {
       const l = packed.lights[index], s = packed.slots[l.device]; if (!s) return;
-      const { source, range } = lightSource(view.plan, l);
+      const { source, range } = lightSource(view.plan, input);
       // Only the baker's published scale can decode a sum channel.
       const slotLight = l.kind === 3 ? {...l, scale: manifest?.lights[l.device]?.scale ?? 1} : l;
       if (uniforms.lmChartMode) setLightSource(uniforms, 0, index, source, range, l.kind || 0, slotLight, exact.has(l.device));
       else for (const room of s.receivers || [s.room]) setLightSource(uniforms, room, s.bank * 2 + s.channel, source, range, l.kind || 0, slotLight, exact.has(l.device));
     });
   }
+  function layoutFromReceipt(list, manifest, receipt) {
+    if (!displayOnly || !receipt) return null;
+    layoutReceipt = {text: receipt.text, lighting: view.lighting};
+    return lightsConfirmed && recordsConfirmed
+      ? manifestBakeLayout(atlas, layout, list, manifest, receipt.key, view, records) : null;
+  }
   // The light list's layout: banks, layers, tints and the blank arrays it draws from.
-  function prepare(list, history = packed?.ownership, manifest = null) {
+  function prepare(list, history = packed?.ownership, manifest = null, next = null) {
     models?.update([]).catch(reportError);
     unpatch();
     for (const t of textures) t.dispose();
@@ -635,7 +643,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     pages = uniforms = null;
     etags.clear(); present.clear(); pageErrors.clear(); manifestText = null; fresh.clear();
     lights = list; lightsKey = JSON.stringify(list);
-    packed = layoutFor(atlas, layout, lights, history, manifest?.lights, records, view.materialManifest);
+    packed = next || layoutFor(atlas, layout, lights, history, manifest?.lights, records, view.materialManifest);
     if (packed.banks.some(b => b.chartPacking)) applyChartIndices(atlas);
     // A bank page no placed light writes to (bank zero reserves unlit rooms,
     // Ruling B12) is never fetched or held on the GPU. All lit pages share one
@@ -779,7 +787,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   async function loadPages(verify = false) {
     if (inspectOnly) return loadEditorPages();
     if (!valid() || !pages) return;
-    const text = await readManifest(atlas.key); if (!valid() || text === undefined) return;
+    const key = atlas.key;
+    const text = await readManifest(key); if (!valid() || text === undefined) return;
     manifestRead = true;
     if (text === null) {
       noManifest(atlas.key);
@@ -796,15 +805,24 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     let m = JSON.parse(text);
     // A reopened panel or another desk's publication adopts the persisted
     // channels. Never reset survivors to a fresh assignment on reload/poll.
-    if(text!==manifestText && (packed.ownershipReset || m.ownership && !sameSlots(m.ownership,packed.ownership) ||
+    const receiptChanged = displayOnly && (layoutReceipt?.text !== text || layoutReceipt.lighting !== view.lighting);
+    const inputsChanged = packed.fromManifest && !receiptChanged && !sameKeyInputs(m.keyInputs, keyInputs(view));
+    if (inputsChanged) invalidateMaterialReach(atlas.room);
+    const saved = receiptChanged ? layoutFromReceipt(lights, m, {key, text}) : null;
+    if(saved || packed.fromManifest && (receiptChanged || inputsChanged) ||
+      !packed.fromManifest && text!==manifestText && (packed.ownershipReset || m.ownership && !sameSlots(m.ownership,packed.ownership) ||
       packed.lights.some(l=>l.kind===3 && l.scale!==m.lights[l.device]?.scale))) {
       // Held bytes were encoded with the previous scale. Do not mark them
       // fresh under a new scale if its replacement page is offline or damaged.
       for (const l of packed.lights) if (l.kind === 3 && l.scale !== m.lights[l.device]?.scale)
         for (const p of packed.entries[l.device]?.pages || []) { present.delete(p); etags.delete(p); }
-      const next=layoutFor(atlas,layout,lights,m.ownership || packed.ownership,m.lights,records,view.materialManifest);
-      if(!sameSlots(next.ownership,packed.ownership)) prepare(lights,m.ownership,m);
-      else packed=next;
+      const history = m.ownership || packed.ownership;
+      const next = saved || layoutFor(atlas,layout,lights,history,m.lights,records,view.materialManifest);
+      if(!sameSlots(next.ownership,packed.ownership)) prepare(lights,m.ownership,m,next);
+      else {
+        packed=next;
+        if (receiptChanged || inputsChanged) manifestText = null;
+      }
     }
     if (!pages) return; // A new ownership layout may exceed the GPU's layer limit.
     if(packed.ownershipReset)m={...m,lights:{}};
@@ -871,13 +889,12 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (!valid()) return;
     if (!changed) { models?.update(fresh).catch(reportError); return; }
     const previous = [...fresh]; fresh.clear();
-    // The viewer is exact: entries at its own atlas key already carry every key
-    // input. Cheap key-input stamps are evidence for the editor chip only; a
-    // stamp-only difference must never drop valid baked channels here.
-    const cheap = cheapSignatures(lights, m.ownership, m.lights);
+    // The receipt path already checked cheap stamps and only assigned keys to
+    // proved channels. The exact path checks actual keys independently of stamps.
+    const cheap = packed.fromManifest ? {} : cheapSignatures(lights, m.ownership, m.lights);
     for (const l of lights) {
       const e = packed.entries[l.device], stored = m.lights[l.device];
-      if (e && (l.kind !== 3 || e.scale > 0) && matchesEntry(e, stored) && e.pages.every(p => present.has(p))) fresh.add(l.device);
+      if (e?.key && (l.kind !== 3 || e.scale > 0) && matchesEntry(e, stored) && e.pages.every(p => present.has(p))) fresh.add(l.device);
     }
     resumePending = !!m.forceRound;
     stale = lights.filter(l => !(!packed.entries[l.device] && realtimeCurrent(m, l.device, cheap[l.device], realtimeReason(packed, l.device))) &&
@@ -968,6 +985,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (inspectOnly) { lights = next; lightsKey = JSON.stringify(next); return; }
     const text=await readManifest(atlas.key);if(!valid())return;
     const manifest=typeof text==='string'?JSON.parse(text):null;
+    if (displayOnly) layoutReceipt = {text, lighting: view.lighting};
     prepare(next,manifest?.ownership || packed?.ownership,manifest);
     await loadPages();
     showProgress();
@@ -1153,13 +1171,13 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       if (valid() && (pendingForce || pendingRun)) { const f = pendingForce; pendingForce = pendingRun = false; run(f); }
     }
   }
-  async function begin(text) {
+  async function begin(text, key) {
     initialized = false;
     // A retry after a later mount step failed resumes the already applied atlas.
     if (pending) { atlas = pending.apply(); pending = null; }
     codec?.stop(); codec = workerCodec();
     const manifest=typeof text==='string'?JSON.parse(text):null;
-    prepare(lights,manifest?.ownership,manifest);
+    prepare(lights,manifest?.ownership,manifest,layoutFromReceipt(lights,manifest,{text,key}));
     await loadPages(); if (!valid()) return;
     showProgress();
     initialized = true;
@@ -1187,8 +1205,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (inspectOnly) { await idle(); await relight(); if (!running) await loadPages(); clearFailure('refresh'); return; }
     if (pending) {
       // A wall that opened before any bake applies the atlas when one lands (I1, M1).
-      const text = await readManifest(pending.key);
-      if (typeof text === 'string' && valid() && pending) { await begin(text); clearFailure('refresh'); }
+      const key = pending.key, text = await readManifest(key);
+      if (typeof text === 'string' && valid() && pending) { await begin(text, key); clearFailure('refresh'); }
       return;
     }
     if (!atlas) { clearFailure('refresh'); return; }
@@ -1276,7 +1294,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       }
       if (!valid() || !atlas || layerOverflow) return false;
       if(ids)controller.refreshMaterials(ids);
-      if (!invalidateMaterialReach(atlas.room, ids)) return false;
+      if (!invalidateMaterialReach(atlas.room, ids) &&
+          !(packed.fromManifest && !sameKeyInputs(pageManifest?.keyInputs, keyInputs(view)))) return false;
       failLocalPress(error);
       ++generation;
       baker?.cancel();
@@ -1405,14 +1424,16 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       // exists or this desk will make one (M1).
       if (!atlas && !pending) pending = await loadAtlas(root, round, layout, { signal: halt.signal, apply: false });
       if (!valid()) return;
-      let text = await readManifest(pending?.key || atlas.key);
+      let key = pending?.key || atlas.key;
+      let text = await readManifest(key);
       const manifest = typeof text === 'string' ? JSON.parse(text) : null;
       if (manifest?.densities && (manifest.densities.room !== layout.room.density)) {
         layout = { room: { ...layout.room, density: manifest.densities.room } };
         if (mode === 'manual') await idle();
         pending = await loadAtlas(root, round, layout, { signal: halt.signal, apply: false });
         if (!valid()) return;
-        text = await readManifest(pending.key);
+        key = pending.key;
+        text = await readManifest(key);
       }
       if (text === null) noManifest(pending?.key || atlas.key);
       else missingManifest = false;
@@ -1424,7 +1445,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       permissionChecked = true;
       if (!valid()) return;
       failure = ''; errorReason = null; mismatch = null;
-      if (typeof text === 'string' || allowed) { manifestRead = true; await begin(text); }
+      if (typeof text === 'string' || allowed) { manifestRead = true; await begin(text, key); }
       else manifestRead = true;
       if (!valid()) return;
       if (mode === 'readonly' && host && interactive && !parent && !parentProbed) {

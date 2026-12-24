@@ -144,7 +144,7 @@ function openingPatchHasGhost(before, after, walls, gableSections = null, gableI
     || (b.anchors || []).some(a => walls.has(a.host?.wall) && a.state === 'ghost'));
 }
 
-export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, bake = true, site = {}, stage = null, liveUpdates = true, requiredPlants } = {}) {
+export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, lighting = null, bake = true, site = {}, stage = null, liveUpdates = true, requiredPlants } = {}) {
   kit = kit || {};
   kit.manifest ||= manifest(kit);
   // Owner decision 2026-11-21 supersedes B15: the editor bakes on request;
@@ -291,6 +291,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   syncStage(plan);
   scene.add(sky.object);
   let twin = null, disposed = false, revision = 0, bakeSignature = null;
+  let plantsPending = bakes && !requiredPlants, plantDeadline, bakeWaiting = false, plantYardBake = false;
   let drawingHeld = false;
   const drawPlantCards = () => !drawingHeld;
   let roomFireplacePreviewPlan = null, roomFireplacePreviewWork = null;
@@ -1347,7 +1348,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     resumeRendering() { renderingPaused = false; fpsFrames = 0; fpsSince = performance.now(); },
     onFrameTiming(fn) { frameTiming.add(fn); return () => frameTiming.delete(fn); },
     ready: false, scene, post, clouds, cloudShadow, weatherSurface, roofWater, precipitation, eaves, seasonTouches, emitterGain: post ? EMITTER_GAIN : 1, renderer: rendererName(renderer3.getContext()), renderer3, camera, controls, state, tier,
-    groups: null, roomLights: [], plan, round, frameSteps: new Set(),
+    groups: null, roomLights: [], plan, round, lighting, frameSteps: new Set(),
     get site() { return site; },
     weather:neutralWeather(), season:seasonState(clockNow(),resolveSite(site,clockNow()).lat,{}, {neutral:editor}), seasons,
     refreshWeather:()=>weatherPoll?.refresh(),
@@ -1450,6 +1451,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       while (rebuildWork) await rebuildWork;
       if (disposed || !twin || yardGroup?.userData.yardKey === yardKey(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan) })) return;
       deferYard(plan, revision);
+      plantYardBake = bakes;
       startBake();
     },
     async refreshMaterials(ids) {
@@ -3635,6 +3637,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       view.meter?.stop();
       view.gridDebug?.stop();
       view.materialWatcher?.stop();
+      clearTimeout(plantDeadline);
       view.plantWatcher?.stop();
       view.plantMixWatcher?.stop();
       view.planWatcher?.stop();
@@ -3759,7 +3762,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         el.dispatchEvent(new CustomEvent('twinyardrebuilt', { detail: view }));
       // A failed yard still owes exposure; readiness waits until a later retry succeeds.
       } catch (error) { if (current()) view.yardError = error; el.dispatchEvent(new CustomEvent('twinerror', { detail: error })); }
-      } finally { if (!deferred && current()) view.yardSettling = false; }
+      } finally {
+        if (!deferred && current()) {
+          view.yardSettling = false;
+          if (plantYardBake && bakeWaiting) startBake();
+        }
+      }
     };
     setTimeout(run, 0);
   }
@@ -3898,6 +3906,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     if (state.time !== 'now') resetPreviewIdle();
   }
   function startBake() {
+    if (plantsPending || plantYardBake && view.yardSettling) { bakeWaiting = true; return; }
+    bakeWaiting = plantYardBake = false;
     view.bake?.stop();
     if (!bakes || state.unlit && !editor) return;
     view.bakePlan = plan;
@@ -4087,6 +4097,18 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   try {
     view.plantWatcher = watchPlantSpecies(view, { stream: liveUpdates, required: requiredPlants });
     view.plantMixWatcher = watchPlantMixes(view, { stream: liveUpdates, required: requiredPlants });
+    if (plantsPending) {
+      // Draw after the short initial reads. Lighting can wait for the first
+      // answers and, if they changed the yard, for its replacement to attach.
+      const release = () => {
+        if (disposed || !plantsPending) return;
+        plantsPending = false;
+        clearTimeout(plantDeadline);
+        if (bakeWaiting) startBake();
+      };
+      plantDeadline = setTimeout(release, 30000);
+      Promise.all([view.plantWatcher.first, view.plantMixWatcher.first]).then(release);
+    }
     await Promise.all([view.plantWatcher.ready, view.plantMixWatcher.ready]);
     requiredPlants?.throwIfAborted();
     if (disposed) return view;
@@ -4269,7 +4291,8 @@ async function boot() {
     const kitResponse = await fetch(base() + 'api/house/twin/kit/' + encodeURIComponent(snapshot.kit_id));
     if (!kitResponse.ok) throw new Error('Could not load the house style.');
     const kit = await kitResponse.json();
-    const view = await mountTwin(host, { plan: snapshot.plan, kit, round: snapshot.round ?? null, site: snapshot.site, stage:snapshot.stage });
+    const view = await mountTwin(host, { plan: snapshot.plan, kit, round: snapshot.round ?? null, lighting: snapshot.lighting ?? null,
+      site: snapshot.site, stage:snapshot.stage });
     view.planWatcher = watchTwinPlan(view, { revision: snapshot.revision ?? { round: snapshot.round ?? null, kit_id: snapshot.kit_id } });
     document.getElementById('twin-tier').textContent = view.tier[0].toUpperCase() + view.tier.slice(1);
     const sync = () => {

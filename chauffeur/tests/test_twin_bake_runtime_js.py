@@ -16,6 +16,18 @@ import test_twin_lightmap_material_js as M
 
 DRIVER = M.DRIVER[:M.DRIVER.index('const checks = [];')]
 DRIVER = DRIVER.replace("globalThis.window = {chfBase:'../'};", "globalThis.window = Object.assign(new EventTarget(), {chfBase:'../'});")
+DRIVER = DRIVER.replace("const THREE = await import('three');", r"""
+let reachCalls = 0;
+globalThis.countReach = () => reachCalls++;
+registerHooks({load(url, ctx, next) {
+  const loaded = next(url, ctx);
+  if (!url.endsWith('/bake/reach.js')) return loaded;
+  return {...loaded, source:String(loaded.source).replace(
+    'export function reachLights(layout, lights, outer = true) {',
+    'export function reachLights(layout, lights, outer = true) { globalThis.countReach();')};
+}});
+const THREE = await import('three');
+""")
 DRIVER += B.DRIVER[B.DRIVER.index('// --- the fake GPU'):B.DRIVER.index('// --- the house, the lights')]
 DRIVER += B.DRIVER[B.DRIVER.index('const building ='):B.DRIVER.index('async function setup')]
 DRIVER += r"""
@@ -71,6 +83,7 @@ const until = async (fn, what, timeout = 40000) => {
 const liveLayout = list => ({ markers: list.map(l => ({ ...l, device_id: l.device, placed: true, kind: 'light' })) });
 async function context(tier = 'high', sharedServer = null, placed = null, extra = {}) {
   const out = extra.remount?.out || gen.buildTwin(extra.plan || job.plan, job.kit, tier); await out.ready;
+  await extra.prepareRoot?.(out.root, tier);
   if (extra.materialRole) {
     const {applyMaterialParams}=await import(file('static/twin/twin_library.js'));
     for (const material of out.materials.values()) if (material.name===extra.materialRole)

@@ -1,23 +1,26 @@
 import { base } from './twin_library.js';
 import { setPlantSpecies } from './plant_species.js';
 import { shareServerStream } from './server_stream.js';
-import { plantCatalogueValidator, readPlantCatalogue, readRequiredPlants } from './plant_catalogue_read.js';
+import { plantCatalogueValidator, plantReadSchedule, readPlantCatalogue, readRequiredPlants } from './plant_catalogue_read.js';
 
 export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + path, init), stream = true, required } = {}) {
   const halt = new AbortController();
   view.plantSpecies = {}; setPlantSpecies({});
-  let initial = true, revision = null, busy = null, rerun = false, timer = null, warned = false;
+  let initial = true, revision = null, busy = null, rerun = false, warned = false;
   let needsRefresh = false;
   const stopStream = stream && !required ? shareServerStream() : () => {};
   function stop() {
     if (halt.signal.aborted) return;
-    halt.abort(required?.reason); clearInterval(timer); stopStream();
+    halt.abort(required?.reason); stopStream();
   }
   const read = timeout => readPlantCatalogue(api, 'api/house/twin/plants', halt.signal, timeout, 'Plant species');
   const valid = plantCatalogueValidator('species', 'Plant species');
+  const reads = plantReadSchedule(check, halt.signal, required);
   function check() {
     if (halt.signal.aborted) return initial && required ? Promise.reject(halt.signal.reason) : Promise.resolve();
     if (busy) { rerun = true; return busy; }
+    reads.reading();
+    let answered = false;
     busy = (async () => {
       let response, catalogue;
       try {
@@ -36,7 +39,9 @@ export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + p
       if (halt.signal.aborted) return;
       if (response.status === 401 || response.status === 403) { stop(); return; }
       if (!response.ok) { console.error('Plant species read failed: HTTP', response.status); return; }
-      if (!valid(catalogue, response.status) || !needsRefresh && catalogue.revision === revision) return;
+      if (!valid(catalogue, response.status)) return;
+      answered = true;
+      if (!needsRefresh && catalogue.revision === revision) return;
       if (catalogue.revision !== revision) {
         view.plantSpecies = catalogue.species;
         setPlantSpecies(view.plantSpecies);
@@ -56,8 +61,10 @@ export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + p
     }).finally(() => {
       initial = false;
       busy = null;
+      if (answered) reads.settle();
       // A queued read must never extend the initial build's deadline.
       if (rerun && !halt.signal.aborted) { rerun = false; check(); }
+      else reads.retry();
     });
     return busy;
   }
@@ -66,10 +73,9 @@ export function watchPlantSpecies(view, { api = (path, init) => fetch(base() + p
     document.addEventListener('chf-server-update', check, { signal: halt.signal });
     // Picker reads remain parent-only; they signal a fresh viewer-safe read.
     document.addEventListener('chf-plant-species', check, { signal: halt.signal });
-    timer = setInterval(check, 60000);
   }
   if (required?.aborted) stop();
   else required?.addEventListener('abort', stop, { signal: halt.signal, once: true });
   const ready = check();
-  return { check, stop, ready };
+  return { check, stop, ready, first: reads.first };
 }

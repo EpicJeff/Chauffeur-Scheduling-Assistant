@@ -1,4 +1,4 @@
-import { assignChannels, CHANNEL_FALLBACK, CHART_STATS, fingerprint, atlasMesh } from './atlas.js';
+import { assignChannels, packAssignedBanks, CHANNEL_FALLBACK, CHART_STATS, fingerprint, atlasMesh } from './atlas.js';
 import { createLampShadows, renderPage, roomFills, dilateCharts, encodeSumPages, filterCharts } from './bake_pass.js';
 import { withBakeLease, bakeHTTPError } from './bake_lock.js';
 import { reachLights, reachMaterials, lightSource } from './reach.js';
@@ -90,6 +90,65 @@ export function bakeLayout(atlas, layout, lights, history, published = {}, recor
     ...(l.kind === 3 ? {scale: Number.isFinite(published[l.device]?.scale) && published[l.device].scale > 0
       ? published[l.device].scale : undefined} : {})}));
   const slots = assignChannels(atlas.room.rooms, lights, prior), banks = atlas.room.packBanks(lights, slots);
+  const packed = packLightLayout(layout, lights, slots, banks, (light, slot) => ({
+    grid: gridKey(atlas, light, slot, banks[slot.bank]),
+    gridRule: GRID_MASK_RULE,
+    occluders: light.occluders,
+    key: lightKey(atlas, light, slot, banks[slot.bank])
+  }));
+  return {...packed, ...(ownershipReset ? {ownershipReset:true} : {}), fallback: slots[CHANNEL_FALLBACK],
+    ownership:encodeSlots(slots,atlas.room.charts.length),
+    ranking:slots[CHART_STATS] || {worstDroppedFraction:0,worstChart:null,droppedCharts:0} };
+}
+
+// A complete receipt can supply the physical chart assignments for display.
+// The manifest URL supplies the atlas key for receipts with no embedded key.
+export function manifestBakeLayout(atlas, layout, lights, manifest, manifestKey, view, records) {
+  if (!manifest || manifestKey !== atlas.key || (manifest.key ?? manifestKey) !== atlas.key ||
+      manifest.complete !== true || manifest.forceRound || !view.lighting || manifest.lighting !== view.lighting ||
+      !manifest.ownership || !sameKeyInputs(manifest.keyInputs, keyInputs(view))) return null;
+  const { charts, plan } = atlas.room;
+  let decoded;
+  try { decoded = decodeSlots(manifest.ownership, charts.length); }
+  catch (error) {
+    if (error.message !== 'Invalid lightmap ownership history.') throw error;
+    return null;
+  }
+  const slots = Object.fromEntries(lights.map(l => [l.device, {assignments: []}]));
+  if (Object.keys(slots).length !== lights.length ||
+      Object.keys(manifest.ownership.lights).length !== lights.length) return null;
+  for (const [chart, row] of decoded) for (const [id, slot] of row) {
+    if (!Object.hasOwn(slots, id)) return null;
+    slots[id].assignments.push({chart, bank: Math.floor(slot / 2), channel: slot % 2});
+  }
+  for (const slot of Object.values(slots)) {
+    if (!slot.assignments.length) return null;
+    slot.assignments.sort((a, b) => a.chart - b.chart);
+    const {bank, channel} = slot.assignments[0];
+    slot.bank = bank;
+    slot.channel = channel;
+    slot.receivingCharts = slot.assignments.map(a => a.chart);
+  }
+  const cheap = cheapSignatures(lights, manifest.ownership, manifest.lights);
+  const copies = placedCopies(plan, records), inputs = copyInputs(records, view.materialManifest);
+  lights = lights.map(light => {
+    const stored = manifest.lights[light.device];
+    return {...light, occluders: lightOccluders(plan, light, copies, inputs).current,
+      ...(light.kind === 3 ? {scale: Number.isFinite(stored?.scale) && stored.scale > 0 ? stored.scale : undefined} : {})};
+  });
+  const banks = packAssignedBanks(atlas.room, layout.room, slots, lights.length > 0);
+  const packed = packLightLayout(layout, lights, slots, banks, (light, slot, address) => {
+    const stored = manifest.lights[light.device];
+    const proved = typeof stored?.key === 'string' && stored.cheap === cheap[light.device] &&
+      stored.occluders === light.occluders && stored.page === address.page &&
+      stored.location === address.location && stored.channel === address.channel &&
+      JSON.stringify(stored.pages) === JSON.stringify(address.pages);
+    return proved ? {key: stored.key, grid: stored.grid, gridRule: stored.gridRule, occluders: light.occluders} : {};
+  });
+  return {...packed, fromManifest: true, fallback: [], ownership: manifest.ownership, ranking: null};
+}
+
+function packLightLayout(layout, lights, slots, banks, entryFields) {
   let offset = 0;
   // Geometry reserves a fixed address stride, even when its trailing pages are
   // unlit. A lamp reaching a new page must not shift another bank's stored bytes.
@@ -114,19 +173,12 @@ export function bakeLayout(atlas, layout, lights, history, published = {}, recor
     else for (const c of banks[s.bank].charts) if ((s.receivers || [s.room]).includes(c.room)) visit(c,s.bank);
     const pages=[...usedPages].sort((a,b)=>a-b);
     if (!pages.length) continue;
-    entries[light.device] = { page: pages[0], pages, channel: s.channel,
+    const entry = { page: pages[0], pages, channel: s.channel,
       ...(light.kind === 3 ? {scale: light.scale} : {}),
-      location: location.key(),
-      grid: gridKey(atlas, light, s, banks[s.bank]),
-      gridRule: GRID_MASK_RULE,
-      occluders: light.occluders,
-      key: lightKey(atlas, light, s, banks[s.bank]) };
+      location: location.key() };
+    entries[light.device] = {...entry, ...entryFields(light, s, entry)};
   }
-  return { lights, slots, banks, offsets, entries, pages: offset,
-    ...(ownershipReset ? {ownershipReset:true} : {}), fallback: slots[CHANNEL_FALLBACK],
-    ownership:encodeSlots(slots,atlas.room.charts.length),
-    ranking:slots[CHART_STATS] || {worstDroppedFraction:0,worstChart:null,droppedCharts:0},
-    densities: { room: layout.room.density } };
+  return { lights, slots, banks, offsets, entries, pages: offset, densities: { room: layout.room.density } };
 }
 
 export function reuseBakeLayout() {
