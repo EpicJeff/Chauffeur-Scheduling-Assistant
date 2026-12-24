@@ -1502,6 +1502,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       let key = pending?.key || atlas.key;
       let text = await readManifest(key);
       const manifest = typeof text === 'string' ? JSON.parse(text) : null;
+      if (manifest) viewerLighting?.found();
       if (manifest?.densities && (manifest.densities.room !== layout.room.density)) {
         layout = { room: { ...layout.room, density: manifest.densities.room } };
         if (mode === 'manual') await idle();

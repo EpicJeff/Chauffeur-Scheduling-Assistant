@@ -30,6 +30,8 @@ export function createBakeExpectation(expected, {status, setTimer = clock.setTim
   return {
     pending: () => pending,
     fallback,
+    // A stored bake is loading: give it a full wait of its own.
+    found() { if (pending) { clearTimer(timer); timer = setTimer(fallback, BAKE_LIMIT); } },
     mount(next) {
       pool = next;
       if (pending && timer === null) timer = setTimer(fallback, BAKE_LIMIT);

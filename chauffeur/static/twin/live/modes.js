@@ -352,6 +352,9 @@ export function mountModes(view, live) {
     if (!realLighting || typeof view.renderer3?.compileAsync !== 'function' || !view.camera) return;
     const pending = [];
     if (!compile) { const models = view.bake?.models?.warm?.(); if (models) pending.push(models); }
+    // A mode can ask while it mounts. The queue made at the end of the mount
+    // covers it; the holding path below would link every light set at once.
+    if (!compile && behind && !poolWarmup) return Promise.all(pending);
     if (!compile && poolWarmup) {
       const lights = poolWarmup.invalidate();
       if (lights) pending.push(lights);
