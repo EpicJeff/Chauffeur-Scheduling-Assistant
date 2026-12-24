@@ -91,7 +91,7 @@ import { mountGridDebug } from './bake/grid_debug.js';
 import { createPost, EMITTER_GAIN } from './post.js';
 import { createReflectionProbes } from './reflection_probes.js';
 import { programReady, programsReady, submittedPrograms, waitForLinks } from './program_links.js';
-import { createProgramQueue, PROGRAM_BATCH_SIZE, ProgramPriority } from './program_queue.js';
+import { batchFor, createProgramQueue, ProgramPriority } from './program_queue.js';
 import { prepareEnergyCopy } from './live/energy.js';
 import { bakeLoadingStatus, createBakeExpectation } from './live/viewer_lighting.js';
 import { createPieceVisibility } from './twin_visibility.js';
@@ -191,7 +191,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const programQueue = !editor && !kit.bakeOnly && renderer3.createProgramWarmup ? createProgramQueue({
     rendererBusy: () => renderer3.info.programs?.some(program => !programReady(program)),
     // Nothing is on screen to keep smooth before the first picture.
-    batchSize: () => firstPictureReady ? PROGRAM_BATCH_SIZE : Infinity,
+    batchSize: priority => firstPictureReady ? batchFor(priority) : Infinity,
   }) : null;
   if (programQueue) renderer3.stableShadowProgramLights = true;
   let firstPictureReady = !programQueue;

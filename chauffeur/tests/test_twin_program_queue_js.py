@@ -8,7 +8,7 @@ from test_twin_baker_js import node
 
 DRIVER = r"""
 import assert from 'node:assert/strict';
-const {createProgramQueue, PROGRAM_BATCH_SIZE, ProgramPriority} = await import(process.argv[2]);
+const {createProgramQueue, PROGRAM_BATCH_SIZE, ALTERNATE_BATCH_SIZE, ProgramPriority} = await import(process.argv[2]);
 const tasks = [];
 const queue = createProgramQueue({schedule: fn => tasks.push(fn)});
 const driver = [], order = [];
@@ -45,12 +45,12 @@ while (tasks.length) {
   tasks.shift()();
 }
 await Promise.all([stale, models, bake, next]);
-assert.equal(PROGRAM_BATCH_SIZE, 4);
+assert.ok(ALTERNATE_BATCH_SIZE < PROGRAM_BATCH_SIZE);
 assert.equal(biggestBatch, PROGRAM_BATCH_SIZE);
 assert.equal(longestWait, 0);
 assert.ok(driver.every(program => program.used));
 assert.deepEqual([...new Set(order)], ['stale', 'next picture', 'bake', 'models']);
-assert.equal(order.filter(label => label === 'stale').length, PROGRAM_BATCH_SIZE);
+assert.equal(order.filter(label => label === 'stale').length, ALTERNATE_BATCH_SIZE, 'work nobody waits for stays in small batches');
 assert.equal(queue.linking(), false);
 
 // A house is a long walk of cheap steps: only the time slice ends a task.

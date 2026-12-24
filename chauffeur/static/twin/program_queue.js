@@ -1,7 +1,11 @@
 import {programReady} from './program_links.js';
 
-export const PROGRAM_BATCH_SIZE = 4;
+// The driver links a larger batch faster, but a frame that needs an answer
+// meanwhile waits for all of it. Work somebody waits for takes the larger one.
+export const PROGRAM_BATCH_SIZE = 12;
+export const ALTERNATE_BATCH_SIZE = 4;
 export const ProgramPriority = Object.freeze({picture: 0, bake: 1, model: 2, alternate: 3});
+export const batchFor = priority => priority === ProgramPriority.alternate ? ALTERNATE_BATCH_SIZE : PROGRAM_BATCH_SIZE;
 const CPU_SLICE_MS = 4;
 const FRAME_INTERVAL_MS = 16;
 
@@ -9,7 +13,7 @@ const FRAME_INTERVAL_MS = 16;
 // before querying uniforms, since even a linked program can wait on the driver.
 export function createProgramQueue({schedule = (fn, ms) => setTimeout(fn, ms),
   now = () => performance.now(), rendererBusy = () => false,
-  batchSize = () => PROGRAM_BATCH_SIZE} = {}) {
+  batchSize = batchFor} = {}) {
   const jobs = [], batch = new Map(), initialized = new WeakSet();
   // A batch fills over as many tasks as it needs, then waits as a whole.
   let scheduled = false, stopped = false, full = false;
@@ -31,8 +35,7 @@ export function createProgramQueue({schedule = (fn, ms) => setTimeout(fn, ms),
   function step() {
     scheduled = false;
     if (stopped) return;
-    const limit = batchSize();
-    if (batch.size >= limit || !jobs.length) full = true;
+    if (!jobs.length) full = true;
     if (batch.size && full || !batch.size && jobs.length) {
       if ([...batch.keys()].some(program => !programReady(program)) || rendererBusy()) {
         scheduleWork(10);
@@ -71,7 +74,7 @@ export function createProgramQueue({schedule = (fn, ms) => setTimeout(fn, ms),
         }
         else if (program && !initialized.has(program)) batch.set(program, job);
       } catch (error) { finish(job, error); }
-      if (batch.size >= limit) { full = true; break; }
+      if (batch.size >= batchSize(priorityOf(job))) { full = true; break; }
       if (now() >= deadline) break;
     }
     if (jobs.length || batch.size) scheduleWork(full || gated ? 10 : 0);
