@@ -427,6 +427,45 @@ for(const fail of [false,true])await test('one classification walk per twin fram
   startEnvironmentFrame(scene);post.render();assert.equal(walks,2);assert.equal(hidden.visible,true);
  } finally {post.dispose();}
 });
+await test('material facts are shared within the frame and updated on the next frame',async()=>{
+ const {startEnvironmentFrame}=await import(file('static/twin/sky/stage_haze.js'));
+ const renderer=new Renderer(),scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera();
+ renderer.setSize(640,400);
+ const geometry=new THREE.BoxGeometry(), shared=new THREE.MeshStandardMaterial();
+ const siblings=Array.from({length:25},()=>new THREE.Mesh(geometry,shared));
+ const clipped=new THREE.Mesh(geometry,new THREE.MeshStandardMaterial());
+ const flag=new THREE.Mesh(geometry,new THREE.MeshStandardMaterial());
+ const pane=new THREE.Mesh(geometry,new THREE.MeshStandardMaterial({transparent:true,name:'glass'}));
+ const objects=[...siblings,clipped,flag,pane];scene.add(...objects);
+ let reads=0,alpha=0;
+ Object.defineProperty(shared,'alphaTest',{get(){reads++;return alpha;},set(v){alpha=v;}});
+ const post=createPost(renderer,scene,camera,{clouds:{active:true,render(){},composite(){}}});
+ let phases=[];
+ renderer.inspect=({scene:s,normal})=>{
+  if(s!==scene)return;
+  phases.push(normal
+    ? ['ao',...objects.map(o=>[o.visible,o.material.isMeshNormalMaterial===true])]
+    : ['draw',...objects.map(o=>o.layers.mask!==0)]);
+ };
+ try{
+  startEnvironmentFrame(scene);post.render();assert.equal(reads,1);
+  assert.deepEqual(phases[0],['draw',...siblings.map(()=>true),true,true,false]);
+  assert.deepEqual(phases[1],['ao',...objects.map(()=>[true,false])]);
+  assert.deepEqual(phases[2],['draw',...siblings.map(()=>false),false,false,true]);
+  shared.transparent=true;
+  clipped.material.clippingPlanes=[new THREE.Plane(new THREE.Vector3(0,1,0),2)];
+  flag.userData.noOcclusion=true;phases=[];
+  startEnvironmentFrame(scene);post.render();assert.equal(reads,1,'transparent objects short-circuit material alpha');
+  assert.deepEqual(phases[0],['draw',...siblings.map(()=>false),true,true,false]);
+  assert.deepEqual(phases[1],['ao',...siblings.map(()=>[false,false]),[true,true],[false,false],[true,false]]);
+  assert.deepEqual(phases[2],['draw',...siblings.map(()=>true),false,false,true]);
+  shared.transparent=false; shared.alphaTest=.5;
+  flag.userData.noOcclusion=false;clipped.material.clippingPlanes=null;phases=[];
+  startEnvironmentFrame(scene);post.render();assert.equal(reads,2);
+  assert.deepEqual(phases[0],['draw',...siblings.map(()=>true),true,true,false]);
+  assert.deepEqual(phases[1],['ao',...siblings.map(()=>[false,false]),[true,false],[true,false],[true,false]]);
+ }finally{post.dispose();}
+});
 await test('shared snapshot and old fresh walks produce identical post hidden/material/layer state with all installers',async()=>{
  const {startEnvironmentFrame,installStageHaze}=await import(file('static/twin/sky/stage_haze.js'));
  const {installCloudShadow}=await import(file('static/twin/sky/cloud_shadow.js'));

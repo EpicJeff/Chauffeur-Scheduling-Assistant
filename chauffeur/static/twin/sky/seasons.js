@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { bindEnvironmentMaterial, frameObjects } from './stage_haze.js';
+import { bindEnvironmentMaterial, environmentSnapshot, environmentMaterials } from './stage_haze.js';
 
 const finite = v => typeof v === 'number' && Number.isFinite(v);
 const clamp = v => finite(v) ? Math.max(0, Math.min(1, v)) : 0;
@@ -174,37 +174,58 @@ export function installSeasons(scene) {
   const uniforms={seasonFoliage:{value:new THREE.Vector3(1,0,0)},seasonDormancy:{value:0}};
   const foliage={seasonFoliage:uniforms.seasonFoliage},lawn={seasonDormancy:uniforms.seasonDormancy};
   const lawnSurface=lawnPatch(false),lawnBlades=lawnPatch(true);
-  function prepare(root) {
-    for(const object of frameObjects(root ?? scene,{fresh:root !== undefined})){
-      for(const material of [].concat(object.material||[])){
-        if(material.userData.seasonFoliage){
-          const bare=material.userData.seasonFoliage==='bare';
-          const patch=bare?bareFoliagePatch:foliagePatch,key=bare?'season-foliage-bare-2':'season-foliage-2';
-          bindEnvironmentMaterial(material,key,foliage,patch);
-          // Three builds shadow programs from independent materials. Install
-          // their leaf test once too, rather than leaving a summer shadow.
-          if(object.castShadow&&!object.customDepthMaterial){
-            const options={map:material.map,alphaMap:material.alphaMap,alphaTest:material.alphaTest,side:material.side};
-            const depth=new THREE.MeshDepthMaterial({...options,depthPacking:THREE.RGBADepthPacking});
-            const distance=new THREE.MeshDistanceMaterial(options);
-            for(const shadow of [depth,distance])shadow.defines={...shadow.defines,...material.defines};
-            object.customDepthMaterial=depth;object.customDistanceMaterial=distance;
-            // Plant materials can outlive many seed/appearance rebuilds in
-            // the yard cache. Retiring geometry must release its shadow pair
-            // immediately, without waiting for that shared material to retire.
-            const geometry=object.geometry;
-            const release=()=>{
-              material.removeEventListener('dispose',release);geometry.removeEventListener('dispose',release);geometry.removeEventListener('retire',release);
-              depth.dispose();distance.dispose();
-            };
-            material.addEventListener('dispose',release);geometry.addEventListener('dispose',release);
-            geometry.addEventListener('retire',release);
-          }
-          for(const shadow of [object.customDepthMaterial,object.customDistanceMaterial])
-            if(shadow)bindEnvironmentMaterial(shadow,key,foliage,patch);
-        }
-        if(material.userData.seasonLawn)bindEnvironmentMaterial(material,'season-lawn-1',lawn,material.userData.grassUniforms?lawnBlades:lawnSurface);
+  function prepareShadow(object, material, key, patch, bound) {
+    // Three builds shadow programs from independent materials. Install
+    // their leaf test once too, so they follow the current season.
+    if(object.castShadow&&!object.customDepthMaterial){
+      const options={map:material.map,alphaMap:material.alphaMap,alphaTest:material.alphaTest,side:material.side};
+      const depth=new THREE.MeshDepthMaterial({...options,depthPacking:THREE.RGBADepthPacking});
+      const distance=new THREE.MeshDistanceMaterial(options);
+      for (const shadow of [depth, distance]) shadow.defines = {...shadow.defines, ...material.defines};
+      object.customDepthMaterial = depth;
+      object.customDistanceMaterial = distance;
+      // Shared foliage can outlive the geometry that owns this shadow pair.
+      const geometry = object.geometry;
+      const release = () => {
+        material.removeEventListener('dispose', release);
+        geometry.removeEventListener('dispose', release);
+        geometry.removeEventListener('retire', release);
+        depth.dispose();
+        distance.dispose();
+      };
+      material.addEventListener('dispose', release);
+      geometry.addEventListener('dispose', release);
+      geometry.addEventListener('retire', release);
+    }
+    for (const shadow of [object.customDepthMaterial, object.customDistanceMaterial]) {
+      if (!shadow) continue;
+      if (bound) {
+        const bit = patch === bareFoliagePatch ? 1 : 2;
+        const keys = bound.get(shadow) || 0;
+        if (keys & bit) continue;
+        bound.set(shadow, keys | bit);
       }
+      bindEnvironmentMaterial(shadow, key, foliage, patch);
+    }
+  }
+  function prepare(root) {
+    const snapshot = environmentSnapshot(scene, root);
+    for (const [material, object] of environmentMaterials(scene, root)) {
+      if (material.userData.seasonFoliage) {
+        const bare = material.userData.seasonFoliage === 'bare';
+        const patch = bare ? bareFoliagePatch : foliagePatch;
+        const key = bare ? 'season-foliage-bare-2' : 'season-foliage-2';
+        bindEnvironmentMaterial(material, key, foliage, patch);
+        if (!snapshot) prepareShadow(object, material, key, patch);
+      }
+      if (material.userData.seasonLawn) bindEnvironmentMaterial(material,'season-lawn-1',lawn,material.userData.grassUniforms?lawnBlades:lawnSurface);
+    }
+    if (!snapshot?.foliage.length) return;
+    const bound = new Map();
+    for (const [material, object] of snapshot.foliage) {
+      const bare = material.userData.seasonFoliage === 'bare';
+      prepareShadow(object, material, bare ? 'season-foliage-bare-2' : 'season-foliage-2',
+        bare ? bareFoliagePatch : foliagePatch, bound);
     }
   }
   return {uniforms,prepare,update(state){

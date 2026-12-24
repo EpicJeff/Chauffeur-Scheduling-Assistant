@@ -31,8 +31,15 @@ await test('one world-matrix pass per frame; the passes reuse it',async()=>{
  try {
   const scene=view.scene,renderer=view.renderer3;let updates=0;
   const update=scene.updateMatrixWorld.bind(scene);scene.updateMatrixWorld=force=>{updates++;return update(force);};
-  const flags=[],draw=renderer.render;renderer.render=function(s,c){if(s===scene)flags.push(s.matrixWorldAutoUpdate);return draw.call(this,s,c);};
   const mesh=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial());scene.add(mesh);mesh.position.set(3,4,5);
+  const flags=[],draw=renderer.render;
+  renderer.render=function(s,c){
+   if(s===scene){
+    flags.push(s.matrixWorldAutoUpdate);
+    assert.deepEqual(new THREE.Vector3().setFromMatrixPosition(mesh.matrixWorld).toArray(),[3,4,5]);
+   }
+   return draw.call(this,s,c);
+  };
   view.render();
   assert.ok(flags.length>=1,'the frame rendered the scene');
   assert.ok(flags.every(f=>f===false),'no pass recomputes matrices: '+JSON.stringify(flags));
@@ -102,6 +109,62 @@ await test('all five installers match the old explicit traverse, including array
   assert.ok(inside.material.customProgramCacheKey().includes('|stage-haze-1'));assert.ok(!outside.material.customProgramCacheKey().includes('|stage-haze-1'));
   shared.installers.forEach(i=>i.prepare(shared.scene));assert.ok(outside.material.customProgramCacheKey().includes('|stage-haze-1'),'explicit scene root also bypasses cache');
  }finally{for(const f of [old,shared])f.installers.reverse().forEach(i=>i.dispose());}
+});
+
+await test('shared weather materials retain their live fixture scalar',()=>{
+ function prepare(counted){
+  const scene=new THREE.Scene(),weather=installWeatherSurface(scene);
+  const material=new THREE.MeshStandardMaterial();material.userData.fixtureWeatherOpen={value:1};
+  const mesh=new THREE.Mesh(new THREE.BoxGeometry(),material),clone=mesh.clone();
+  const first=new THREE.Group(),second=new THREE.Group();
+  first.userData={fixtureModel:'first',fixtureWeatherOpen:{value:.25}};
+  second.userData={fixtureModel:'second',fixtureWeatherOpen:{value:.75}};
+  scene.add(first,second);first.add(mesh);second.add(clone);
+  if (counted) {startEnvironmentFrame(scene);weather.prepare();}
+  else weather.prepare(scene);
+  const shader={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};
+  material.onBeforeCompile(shader);
+  assert.equal(shader.uniforms.weatherCopyOpen,second.userData.fixtureWeatherOpen);
+  return [material.customProgramCacheKey(),shader.vertexShader,shader.fragmentShader];
+ }
+ assert.deepEqual(prepare(true),prepare(false));
+});
+await test('2,000 meshes bind like 50 and material changes are visible on the next frame',()=>{
+ function fixture(count){
+  const scene=new THREE.Scene(),geometry=new THREE.BoxGeometry(),reads=new Map();
+  const materials=Array.from({length:50},()=>{
+   const material=new THREE.MeshStandardMaterial();
+   material.userData={seasonFoliage:true,plantWind:'leaves'};
+   let hook=material.onBeforeCompile;reads.set(material,0);
+   Object.defineProperty(material,'onBeforeCompile',{get(){reads.set(material,reads.get(material)+1);return hook;},set(value){hook=value;}});
+   return material;
+  });
+  const meshes=Array.from({length:count},(_,i)=>new THREE.Mesh(geometry,materials[i%50]));scene.add(...meshes);
+  const haze=installStageHaze(scene),cloud=installCloudShadow(scene,{uniforms:createCloudUniforms()});
+  const weather=installWeatherSurface(scene),wind=installPlantWind(scene),seasons=installSeasons(scene);
+  let visits=0;const traverse=scene.traverse.bind(scene);scene.traverse=fn=>traverse(o=>{visits++;fn(o);});
+  const frame=()=>{
+   startEnvironmentFrame(scene);wind.update(1,{windMps:5},180);seasons.update({presence:.5});
+   scene.onBeforeRender({getRenderTarget:()=>null,toneMappingExposure:1});
+  };
+  return {scene,geometry,reads,materials,meshes,frame,visits:()=>visits};
+ }
+ const small=fixture(50),large=fixture(2000);
+ small.frame();large.frame();
+ assert.equal(large.visits(),2001);
+ assert.deepEqual([...large.reads.values()],[...small.reads.values()]);
+ const make=()=>{const m=new THREE.MeshStandardMaterial();m.userData={seasonFoliage:true,plantWind:'leaves'};return m;};
+ const added=make(),swapped=make(),replaced=large.materials[0];
+ large.scene.add(new THREE.Mesh(large.geometry,added));large.meshes[1].material=swapped;
+ replaced.onBeforeCompile=shader=>{shader.uniforms.replacement={value:1};};
+ large.frame();
+ for(const material of [added,swapped,replaced]){
+  const key=material.customProgramCacheKey();
+  for(const patch of ['stage-haze','cloud-shadow','weather-surface','plant-wind','season-foliage'])assert.ok(key.includes(patch),patch);
+  const shader={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};
+  material.onBeforeCompile(shader);
+  assert.equal(shader.uniforms.replacement?.value,material===replaced?1:undefined);
+ }
 });
 const {assertStaticMatrices}=await import(file('static/twin/static_matrices.js'));
 await test('viewer freezes adopted house/yard; editor stays automatic; parent transforms propagate; stale locals are caught',async()=>{

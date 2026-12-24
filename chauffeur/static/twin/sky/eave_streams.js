@@ -1244,8 +1244,10 @@ export function createEaveStreams(scene,{tier='high',colour=null}={}) {
   const uniforms={eaveTime:{value:0},eaveFlow:{value:0},eaveWet:{value:0},eaveFog:{value:0},eaveDensity:{value:0},
     eaveViewportHeight:{value:720},
     eaveColour:colour||{value:new THREE.Vector3(.6,.7,.8)},
-    eaveLamps:{value:Array.from({length:4},()=>new THREE.Vector4())},
-    eaveLampColours:{value:Array.from({length:4},()=>new THREE.Color())}};
+    eaveLamps:{value:new Float32Array(4*4)},
+    eaveLampColours:{value:new Float32Array(4*3).fill(1)}};
+  const lampColour = new THREE.Color();
+  for (let i = 3; i < uniforms.eaveLamps.value.length; i += 4) uniforms.eaveLamps.value[i] = 1;
   const materials=[0,1].map(kind=>new THREE.ShaderMaterial({name:'EaveWater',vertexShader,fragmentShader,
     uniforms:{...uniforms,eaveMist:{value:kind}},transparent:true,depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true}));
   let data={eaves:[],instances:[],pours:[]},streams=null,mist=null,disposed=false,maximum=0,poursCount=0,selectedStreams=0;
@@ -1299,11 +1301,12 @@ export function createEaveStreams(scene,{tier='high',colour=null}={}) {
       let count=0;
       for(const lamp of (typeof lamps==='function'?lamps():lamps)||[]){
         if(!(lamp.intensity>0)||!lamp.at||!lamp.rgb)continue;
-        const p=uniforms.eaveLamps.value[count];p.set(lamp.at[0]*FT,lamp.at[2]*FT,-lamp.at[1]*FT,clamp(lamp.intensity)*2);
-        uniforms.eaveLampColours.value[count].setRGB(lamp.rgb[0]/255,lamp.rgb[1]/255,lamp.rgb[2]/255,THREE.SRGBColorSpace);
+        uniforms.eaveLamps.value.set([lamp.at[0]*FT,lamp.at[2]*FT,-lamp.at[1]*FT,clamp(lamp.intensity)*2], count*4);
+        lampColour.setRGB(lamp.rgb[0]/255,lamp.rgb[1]/255,lamp.rgb[2]/255,THREE.SRGBColorSpace)
+          .toArray(uniforms.eaveLampColours.value, count*3);
         if(++count===4)break;
       }
-      for(;count<4;count++)uniforms.eaveLamps.value[count].w=0;
+      for(;count<4;count++)uniforms.eaveLamps.value[count*4+3]=0;
     },
     dispose(){if(disposed)return;disposed=true;clear();for(const m of materials)m.dispose();group.removeFromParent();},
   };

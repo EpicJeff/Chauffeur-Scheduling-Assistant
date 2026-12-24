@@ -444,7 +444,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     if(id){if(add && had)selected.delete(id);else if(!had || add)selected.add(id);}
     status='';paint();barKey='';bar();view.render?.();
   }
-  function draw(mode) {
+  function draw(mode, rect) {
     const stale=live.stale();
     if(wasStale && !stale)for(const [id,info]of areas)if(info.retryAt)areas.delete(id);
     wasStale=stale;
@@ -455,7 +455,10 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     if(on!==enabled){enabled=on;for(const o of objects)o.visible=on;if(labels)labels.hidden=!on;bar();}
     tickJobs();
     if(!enabled || !labels)return;
-    view.camera.updateMatrixWorld(true);const rect=canvas.getBoundingClientRect();
+    if (!rect) {
+      rect = canvas.getBoundingClientRect();
+      view.camera.updateMatrixWorld(true);
+    }
     for(const {label,at}of labelRows){projected.copy(at).project(view.camera);label.hidden=projected.z < -1 || projected.z > 1;
       label.style.left=`${rect.left+(projected.x+1)*rect.width/2}px`;label.style.top=`${rect.top+(1-projected.y)*rect.height/2}px`;}
   }

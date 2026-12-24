@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { modelDirection } from './look.js';
-import { bindEnvironmentMaterial, frameObjects } from './stage_haze.js';
+import { bindEnvironmentMaterial, environmentMaterials } from './stage_haze.js';
 
 // Model x/z direction and a bounded 0..1 strength. No wind means a small grass
 // breeze only; editor neutral suppresses even that. All consumers use m/s.
@@ -38,11 +38,9 @@ transformed.xz+=vec2(dot(plantX,plantWorldWind)/max(dot(plantX,plantX),1e-6),
   const leafPatch=patch(true),branchPatch=patch(false);
   function prepare(root) {
     if(tier==='low')return;
-    for(const object of frameObjects(root ?? scene,{fresh:root !== undefined})){
-      for(const material of [].concat(object.material || [])){
-        if(!material.userData.plantWind)continue;
-        bindEnvironmentMaterial(material,'plant-wind-'+material.userData.plantWind+'-2',uniforms,material.userData.plantWind==='leaves'?leafPatch:branchPatch);
-      }
+    for (const [material] of environmentMaterials(scene, root)) {
+      const wind = material.userData.plantWind;
+      if (wind) bindEnvironmentMaterial(material, 'plant-wind-'+wind+'-2', uniforms, wind==='leaves'?leafPatch:branchPatch);
     }
   }
   return {prepare,uniforms,update(seconds,weather,bearing){

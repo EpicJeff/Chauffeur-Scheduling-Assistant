@@ -2,14 +2,19 @@
 import subprocess
 import sys
 import json
-import shutil
-import uuid
 from pathlib import Path
 
 from test_twin_untouched_house_js import COMMON
+from twin_editor_dom import run_node
 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = COMMON + r"""
+registerHooks({load(url,context,next){
+ if(url.endsWith('three.module.js?flatten-test'))return {format:'module',shortCircuit:true,
+  source:readFileSync(new URL(url),'utf8')+'\nexport {flatten};'};
+ return next(url,context);
+}});
+const {flatten}=await import(file('static/vendor/three-r187/three.module.js')+'?flatten-test');
 const Y=await import(file('static/twin/twin_yard.js'));
 const W=await import(file('static/twin/effects/water_ripples.js'));
 const S=await import(file('static/twin/effects/water_surface.js'));
@@ -55,7 +60,9 @@ function motionAt(shader,p){
  while(depth){const c=shader.fragmentShader[end++];if(c==='{')depth++;if(c==='}')depth--;}
  const body=shader.fragmentShader.slice(open+1,end-1).replace(/\b(bool|int|vec2)\b/g,'let');
  const entries=Object.entries(shader.uniforms).filter(([key])=>key.startsWith('water'));
- return new Function(...entries.map(([key])=>key),'p',body)(...entries.map(([,u])=>u.value),new THREE.Vector2(...p));
+ const decoded=entries.map(([key,u])=>key.startsWith('waterRegionPolygon')
+  ? Array.from({length:u.value.length/2},(_,i)=>new THREE.Vector2().fromArray(u.value,i*2)) : u.value);
+ return new Function(...entries.map(([key])=>key),'p',body)(...decoded,new THREE.Vector2(...p));
 }
 await test('zero_chop_matches_shipped_uniforms_on_every_tier',async()=>{
  const old=await headYard();
@@ -66,7 +73,15 @@ await test('zero_chop_matches_shipped_uniforms_on_every_tier',async()=>{
    for(const name of ['surfaces','submerged']){
     assert.equal(after[name].length,before[name].length);
     after[name].forEach((row,i)=>{
-     for(const [key,u] of Object.entries(before[name][i].uniforms))assert.deepEqual(row.uniforms[key].value,u.value,key);
+     for(const [key,u] of Object.entries(before[name][i].uniforms)){
+      const value=row.uniforms[key].value;
+      if(key==='rippleLines'||key.startsWith('waterRegionPolygon')){
+       const lanes=key==='rippleLines'?4:2;
+       assert.ok(value instanceof Float32Array);
+       assert.equal(flatten(value,u.value.length,lanes),value);
+       assert.deepEqual(value,flatten(u.value,u.value.length,lanes),key);
+      }else assert.deepEqual(value,u.value,key);
+     }
      assert.deepEqual(row.uniforms.waterMotion.value.toArray(),[0,0,0]);
      const shader=compile(row.material);assert.equal(shader.uniforms.waterMotion,row.uniforms.waterMotion);
     });
@@ -157,7 +172,10 @@ await test('pool_and_inset_spas_have_independent_chop_without_splitting_shared_f
    assert.deepEqual(ids,['flush','pool']);
    ids.forEach((id,i)=>{
     assert.equal(shared.uniforms['waterRegionMotion'+i],rowFor(water,id).uniforms.waterMotion);
-    assert.deepEqual(shared.uniforms['waterRegionPolygon'+i].value.map(v=>v.toArray()),rowFor(water,id).body.polygon);
+    const vectors=rowFor(water,id).body.polygon.map(p=>new THREE.Vector2(...p));
+    const packed=shared.uniforms['waterRegionPolygon'+i].value;
+    assert.equal(flatten(packed,vectors.length,2),packed);
+    assert.deepEqual(packed,flatten(vectors,vectors.length,2));
    });
    const shader=compile(shared.material);
    assert.equal(motionAt(shader,[28,20]),rowFor(water,'flush').uniforms.waterMotion.value);
@@ -344,9 +362,9 @@ await test('simulation_preserves_renderer_state_clamps_passes_and_disposes',()=>
   getScissor:v=>v.copy(state.scissor),setScissor:v=>state.scissor=v.clone(),getScissorTest:()=>state.scissorTest,setScissorTest:v=>state.scissorTest=v,
   getClearColor:c=>c.copy(state.color),getClearAlpha:()=>state.alpha,setClearColor:(c,a)=>{state.color=new THREE.Color(c);state.alpha=a;},clear(){},
   render(scene){passes++;this.info.render.calls++;assert.equal(scene.children.length,1);assert.ok(scene.children[0].material.isShaderMaterial);
-   assert.deepEqual(scene.children[0].material.uniforms.rippleLines.value[0].toArray(),[5,7,5,7]);}};
+   assert.deepEqual([...scene.children[0].material.uniforms.rippleLines.value.slice(0,4)],[5,7,5,7]);}};
  const original=JSON.stringify(state),stats={...renderer.info.render},sim=SIM.createWaterSimulation({polygon:square(0,0,30),height:0});
- const u={rippleStrength:{value:[1,0,0,0,0,0,0,0]},rippleLines:{value:[new THREE.Vector4(5,7,5,7),...Array.from({length:7},()=>new THREE.Vector4())]}};
+ const u={rippleStrength:{value:[1,0,0,0,0,0,0,0]},rippleLines:{value:Float32Array.from([5,7,5,7,...Array(28).fill(0)])}};
  sim.update(renderer,1,u);assert.equal(passes,1);assert.equal(sim.uniforms.waterFieldActive.value,1);
  const first=sim.uniforms.waterField.value;sim.update(renderer,30,u);assert.equal(passes,3);assert.equal(sim.uniforms.waterField.value,first,'two steps ping-pong back');
  assert.equal(JSON.stringify(state),original);assert.deepEqual(renderer.info.render,stats);assert.equal(renderer.autoClear,true);assert.equal(renderer.xr.enabled,true);assert.equal(renderer.info.autoReset,true);
@@ -397,23 +415,9 @@ def run():
                 ['static/twin/twin_yard.js', 'static/twin/objects.js', 'static/twin/lit_extents.js', 'static/twin/pool_features.js',
                  'static/twin/effects/water_surface.js', 'static/twin/effects/underwater.js',
                  'static/twin/effects/water_ripples.js']}
-    node = shutil.which('node')
-    assert node, 'Node is required'
-    scratch = ROOT / '.tmp-effects'
-    scratch.mkdir(exist_ok=True)
-    tag = 'water-surface-' + uuid.uuid4().hex
-    script, payload = scratch / (tag + '.mjs'), scratch / (tag + '.json')
-    try:
-        script.write_text(DRIVER, encoding='utf-8')
-        payload.write_text(json.dumps({'root': ROOT.as_posix(), 'editable': True,
-                                      'baseline': baseline}), encoding='utf-8')
-        result = subprocess.run([node, str(script), str(payload)], capture_output=True,
-                                text=True, encoding='utf-8', timeout=180)
-        print(result.stdout + result.stderr)
-        return result.returncode
-    finally:
-        script.unlink(missing_ok=True)
-        payload.unlink(missing_ok=True)
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'editable': True, 'baseline': baseline}, timeout=180)
+    print(output)
+    return code
 
 
 if __name__ == '__main__':
