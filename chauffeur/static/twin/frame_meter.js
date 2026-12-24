@@ -3,7 +3,16 @@
 const SCALES = [1, .75, .5];
 const SOFTWARE = /swiftshader|llvmpipe|softpipe|software/i;
 
-export function mountFrameMeter(el, { renderer3, gpu, tier, pixelRatio, stats }) {
+function lightingLine({state, step, done, total, key, lamps, stale, reason, starts}) {
+  let text = state;
+  if (state === 'loading') text = `loading, ${step === 'pages' ? `pages (${done} of ${total})` : step}`;
+  if (state === 'missing') text = `no bake for this house (key ${key})`;
+  if (state === 'baked') text = `baked, ${lamps} of ${total} lamps${stale ? `, ${stale} out of date` : ''}`;
+  if (state === 'failed') text = `failed: ${reason}`;
+  return `lighting: ${text}${starts > 1 ? `, started ${starts} times` : ''}`;
+}
+
+export function mountFrameMeter(el, { renderer3, gpu, tier, pixelRatio, stats, lighting }) {
   const box = document.createElement('div'), text = document.createElement('div'), button = document.createElement('button');
   box.className = 'twin-frame-meter';
   box.style.cssText = 'position:fixed;left:8px;top:8px;z-index:9999;font:12px/1.4 ui-monospace,Consolas,monospace;' +
@@ -29,6 +38,7 @@ export function mountFrameMeter(el, { renderer3, gpu, tier, pixelRatio, stats })
       `${canvas.width} x ${canvas.height} px   tier ${tier}`,
       gpu || 'GPU unknown',
       ...(SOFTWARE.test(gpu || '') ? ['SOFTWARE RENDERING: the graphics chip is not in use'] : []),
+      ...(lighting ? [lightingLine(lighting())] : []),
     ].join('\n');
   };
   return {

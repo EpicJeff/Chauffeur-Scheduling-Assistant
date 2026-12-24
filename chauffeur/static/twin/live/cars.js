@@ -74,7 +74,8 @@ export function mountCars({view, live = () => view.live, modelLoader = loadModel
       // A cold load fills the shared record cache before its decode completes.
       // Keep that load; a later revision, model or tier still supersedes it.
       if(row.load && keepsLoad(row.load,id,asset))promote(row.load,asset);
-      else {row.model?.removeFromParent();row.model=null;row.modelKey=key;row.pending=false;row.load=null;}
+      else {row.modelWarmup?.abort();row.model?.removeFromParent();row.model=null;row.modelReady=false;
+        row.modelKey=key;row.pending=false;row.load=null;}
     }else if(!row.load)return; // A failed key retries only after its identity changes.
     if(!key || row.model || row.pending)return;
     row.pending=true;
@@ -115,7 +116,15 @@ export function mountCars({view, live = () => view.live, modelLoader = loadModel
       row.height=new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3()).y;
       row.model.traverse(o=>{o.userData.carModel=row.car.id;});
       // Warm all levels once; a distance switch reuses these programs.
-      view.renderer3.compileAsync?.(view.scene,view.camera).catch(()=>{});dirty=true;
+      row.modelReady=!view.warmViewerObjects;
+      if(view.warmViewerObjects){
+        row.model.visible=false;
+        row.modelWarmup=new AbortController();
+        view.warmViewerObjects(row.model,{signal:AbortSignal.any([events.signal,row.modelWarmup.signal])}).then(ready=>{
+          if(ready && row.load===load && rows.get(row.car.id)===row){row.modelReady=true;dirty=true;view.render?.();}
+        }).catch(()=>{});
+      }else view.renderer3.compileAsync?.(view.scene,view.camera).catch(()=>{});
+      dirty=true;
     };
     load.ready.then(attach);
   }
@@ -161,16 +170,22 @@ export function mountCars({view, live = () => view.live, modelLoader = loadModel
         const button=document.createElement('button');button.type='button';button.dataset.carIcon=car.id;
         Object.assign(button.style,{position:'fixed',width:'44px',height:'44px',padding:'0',border:'0',background:'transparent',pointerEvents:'auto',transform:'translate(-50%, -50%)'});
         const label=document.createElement('span');label.dataset.carLabel=car.id;labels.append(button,label);
-        row={sprite,button,label};rows.set(car.id,row);
+        row={sprite,button,label,spriteReady:!view.warmViewerObjects};rows.set(car.id,row);
         added=true;
+        if(view.warmViewerObjects){
+          row.spriteWarmup=new AbortController();
+          view.warmViewerObjects(sprite,{signal:AbortSignal.any([events.signal,row.spriteWarmup.signal])}).then(ready=>{
+            if(ready && rows.get(car.id)===row){row.spriteReady=true;dirty=true;view.render?.();}
+          }).catch(()=>{});
+        }
         button.addEventListener('click',event=>{event.stopPropagation();card(row);},{signal:events.signal});
       }
       row.car=car;
       const spot=anchors.spots.find(s=>s.car===car.id);
       row.spot=spot;
       if(spot)modelFor(row,spot);
-      row.sprite.visible=!!spot && carHome(car,states) && !current?.stale();
-      if(row.model){row.model.visible=row.sprite.visible;if(spot){row.model.position.copy(worldPoint(spot.at));
+      row.sprite.visible=row.spriteReady && !!spot && carHome(car,states) && !current?.stale();
+      if(row.model){row.model.visible=row.modelReady && row.sprite.visible;if(spot){row.model.position.copy(worldPoint(spot.at));
         row.model.rotation.y=carTurn(row.model,spot);}}
       row.button.hidden=row.label.hidden=!row.sprite.visible;
       if(!row.sprite.visible)continue;
@@ -184,14 +199,17 @@ export function mountCars({view, live = () => view.live, modelLoader = loadModel
         row.fuel!==null && car.fuel_warn_pct!=null && row.fuel<car.fuel_warn_pct;
       const ring=row.charging?'#9957d2':low?twinAttention:'';
       row.sprite.material.map=texture(car.color,ring);
-      row.sprite.position.copy(worldPoint(spot.at));row.sprite.position.y+=row.model?(row.height || 1.5)+.45:4*.3048;
+      row.sprite.position.copy(worldPoint(spot.at));row.sprite.position.y+=row.modelReady?(row.height || 1.5)+.45:4*.3048;
       row.button.setAttribute('aria-label',car.name);
       const levels=[...(row.kind==='fuel'?[]:[`🔋 ${row.battery===null?'—':row.battery+'%'}`]),
         ...(row.kind==='electric'?[]:[`⛽ ${row.fuel===null?'—':row.fuel+'%'}`])];
       row.label.textContent=`${car.name} · ${levels.join(' · ')}${row.charging && row.power!==null?` · ⚡ ${Number((row.power/1000).toFixed(2))} kW`:''}`;
     }
-    for(const [id,row] of rows)if(!present.has(id)){row.model?.removeFromParent();row.sprite.removeFromParent();row.sprite.material.dispose();row.button.remove();row.label.remove();rows.delete(id);}
-    if(added && typeof view.renderer3.compileAsync==='function'){
+    for(const [id,row] of rows)if(!present.has(id)){
+      row.spriteWarmup?.abort();row.modelWarmup?.abort();row.model?.removeFromParent();row.sprite.removeFromParent();
+      row.sprite.material.dispose();row.button.remove();row.label.remove();rows.delete(id);
+    }
+    if(added && !view.warmViewerObjects && typeof view.renderer3.compileAsync==='function'){
       const shown=[...rows.values()].map(r=>[r.sprite,r.sprite.visible]);
       try{shown.forEach(([sprite])=>{sprite.visible=true;});view.renderer3.compileAsync(view.scene,view.camera).catch(()=>{});}
       catch { /* Reuse the renderer's normal first draw if warm-up fails. */ }
@@ -210,7 +228,7 @@ export function mountCars({view, live = () => view.live, modelLoader = loadModel
       if(!row.sprite.visible)continue;
       const depth=-row.sprite.position.clone().applyMatrix4(camera.matrixWorldInverse).z;
       const size=camera.isOrthographicCamera?(camera.top-camera.bottom)/camera.zoom/Math.max(1,rect.height):2*Math.max(.1,depth)*Math.tan(camera.fov*Math.PI/360)/camera.zoom/Math.max(1,rect.height);
-      row.sprite.scale.setScalar(size*(row.model?34:44));
+      row.sprite.scale.setScalar(size*(row.modelReady?34:44));
       const p=row.sprite.position.clone().project(camera),x=rect.left+(p.x+1)*rect.width/2,y=rect.top+(1-p.y)*rect.height/2;
       row.button.hidden=row.label.hidden=p.z < -1 || p.z > 1;
       row.button.style.left=`${x}px`;row.button.style.top=`${y}px`;

@@ -6,6 +6,7 @@ import { fixturePoint, MAX_LINE_PIECES } from '../live/fixture_geometry.js';
 import { rectPieces } from './fixture_terms.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { materialParts } from './bindings.js';
+import {inheritEnvironmentBindings} from '../sky/stage_haze.js';
 import { keyInputs } from './key_inputs.js';
 
 const floatTexture = (width, height) => {
@@ -279,9 +280,10 @@ export function patchLightmaps(materials, pages, uniforms) {
   // skips its page fetch and its lights (the per-bank early-out).
   // The texture list holds one physical array; metadata counts the logical banks.
   const banks = pages.bankBase || pages.banks;
+  const s = lightSwizzle(pages.banks[0]?.format);
+  const layerKey = pages.bankLayers?.map(n => +!!n).join('') || '';
   const bankCode = banks.map((_, b) => {
     if (pages.bankLayers?.[b] === 0) return '';
-    const s = lightSwizzle(pages.banks[0].format);
     const address = chartMode ? `lmAddress(${b}, int(vLmRoom + 0.5))` : `ivec2(${b}, lmRow)`;
     const owner = k => chartMode ? [`mod(region${b}.w, 4096.0)`, `floor(region${b}.w / 4096.0)`][k] : null;
     const term = k => chartMode
@@ -311,6 +313,7 @@ uniform sampler2D lmLtc1; uniform sampler2D lmLtc2;
 ${shadeGLSL(fixtures)}
 ${chartMode ? chartLookupGLSL(banks.length) : ''}`;
   const slots = uniforms.lmTints.value.image.width, rooms = rowsOf(uniforms.lmTints.value);
+  const suffix = `|lm-9-merged-shadowmask-direct|${fixtures ? 'fixtures|' : ''}${chartMode ? 'charts-2|' : ''}${slots}|${banks.length}|${s}|${layerKey}`;
   if (!uniforms.lmRegions) uniforms.lmRegions = { value: roomRegions(banks.length, rooms) };
   for (const material of new Set(materials)) {
     const before = material.userData.lmBefore || material.onBeforeCompile;
@@ -351,7 +354,8 @@ ${bankCode}
   RE_IndirectDiffuse(lmFill, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
 }`);
     };
-    material.customProgramCacheKey = () => `${key}|lm-9-merged-shadowmask-direct|${fixtures ? 'fixtures|' : ''}${chartMode ? 'charts-2|' : ''}${slots}|${banks.length}|${lightSwizzle(pages.banks[0]?.format)}|${pages.bankLayers?.map(n => +!!n).join('') || ''}`;
+    material.customProgramCacheKey = () => key + suffix;
+    inheritEnvironmentBindings(material, before);
     material.needsUpdate = true;
   }
 }
@@ -365,9 +369,9 @@ export function patchWindowGlow(material, pages, uniforms) {
   const before = material.userData.reflection ? material.onBeforeCompile : null;
   const key = before ? material.customProgramCacheKey() + '|' : '';
   const chartMode = !!uniforms.lmChartMode, banks = pages.bankBase || pages.banks, fixtures = !!uniforms.lmTints.value.userData.fixtureRows;
+  const s = lightSwizzle(pages.banks[0]?.format), layerKey = pages.bankLayers?.map(n => +!!n).join('') || '';
   const sum = banks.map((_, b) => {
     if (pages.bankLayers?.[b] === 0) return '';
-    const s = lightSwizzle(pages.banks[0].format);
     const address = chartMode ? `lmAddress(${b}, int(vGlowRoom + 0.5))` : `ivec2(${b}, glowRow)`;
     const owner = k => [`mod(region${b}.w, 4096.0)`, `floor(region${b}.w / 4096.0)`][k];
     const term = k => {
@@ -409,7 +413,9 @@ if (vGlowRoom > -0.5) {
   totalEmissiveRadiance += glow * 0.5;
 }`);
   };
-  material.customProgramCacheKey = () => `${key}twin-window-glow-8-merged-shadowmask-${fixtures ? 'fixtures-' : ''}${chartMode ? 'charts-' : ''}${banks.length}|${lightSwizzle(pages.banks[0]?.format)}|${pages.bankLayers?.map(n => +!!n).join('') || ''}`;
+  const cacheKey = `${key}twin-window-glow-8-merged-shadowmask-${fixtures ? 'fixtures-' : ''}${chartMode ? 'charts-' : ''}${banks.length}|${s}|${layerKey}`;
+  material.customProgramCacheKey = () => cacheKey;
+  inheritEnvironmentBindings(material, before);
   material.needsUpdate = true;
 }
 
@@ -479,7 +485,7 @@ function atlasWait(promise, signal) {
 }
 // apply: false answers {key, apply()} and leaves the meshes alone until apply() (M1).
 export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker, indexedDB = globalThis.indexedDB,
-  fetch = globalThis.fetch, signal, apply = true } = {}) {
+  fetch = globalThis.fetch, signal, apply = true, checkLocal = true, download, downloadRetry = {} } = {}) {
   const check = () => { if (signal?.aborted) throw new Error('Atlas cancelled.'); };
   check();
   const job = atlasJob(root, plan, layout);
@@ -498,10 +504,16 @@ export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker
   const wait = promise => atlasWait(promise, signal);
   const url = () => base() + 'api/house/atlases/' + job.cacheKey;
   // Publish local hits too: the baking desk may already have a pre-server-cache atlas.
-  const publish = data => {
+  const publish = (data, checkServer = false) => {
     if (coarseTerrain) return;
     (async () => {
       check();
+      if (checkServer) {
+        const head = await fetch(url(), {method:'HEAD', signal, chfQuietAuth:true});
+        // Without a positive miss, the local copy is sufficient. Older add-ons
+        // answer 405, and a failed optional check must not block the viewer.
+        if (head.status !== 404) return;
+      }
       const body = await encodeAtlas(data, { signal }); check();
       const response = await fetch(url(), { method: 'PUT', body, signal, chfQuietAuth: true,
         headers: { 'Content-Type': 'application/octet-stream' } });
@@ -513,8 +525,8 @@ export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker
     // Placements no longer invalidate this cache. Reach and per-lamp occluder
     // keys must read today's plan, rather than the plan saved with its geometry.
     const current = { ...data, room: { ...data.room, plan } };
-    return apply ? applyAtlas(current, root, layout) :
-      { key: data.key, parts: data.parts, apply: () => { check(); return applyAtlas(current, root, layout); } };
+    const bind = () => { check(); return {...applyAtlas(current, root, layout), plantRevisions: job.plantRevisions}; };
+    return apply ? bind() : { key: data.key, parts: data.parts, apply: bind };
   };
   const save = async data => {
     check(); await wait(cached(db, localKey(data.key), data).catch(() => null));
@@ -529,17 +541,29 @@ export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker
     const hit = stored?.uvKey === job.uvKey && stored.geometries?.length === job.meshes.length
       && stored.room && typeof stored.key === 'string' ? {...stored, parts: cachedAtlasParts(stored, job)} : null;
     check();
-    if (hit) { await wait(remember(db, localKey(hit.key), localInput).catch(() => null)); check(); publish(hit); return answer(hit); }
+    const retryingDownload = downloadRetry.stalledKey === job.cacheKey;
+    downloadRetry.stalledKey = null;
+    if (hit) { await wait(remember(db, localKey(hit.key), localInput).catch(() => null)); check(); publish(hit, checkLocal); return answer(hit); }
     try {
-      const response = await wait(fetch(url(), { signal })); check();
+      const fetchAtlas = readSignal => fetch(url(), {signal:readSignal});
+      const {response, buffer} = download ? await download(fetchAtlas) : {response:await wait(fetchAtlas(signal))};
+      check();
       if (response.ok) {
-        const data = await wait(decodeAtlas(await wait(response.arrayBuffer()), { signal })); check();
+        const data = await wait(decodeAtlas(buffer ?? await wait(response.arrayBuffer()), { signal })); check();
         if (data.uvKey === job.uvKey && data.geometries?.length === job.meshes.length && data.room && typeof data.key === 'string') {
           data.parts = cachedAtlasParts(data, job);
           await save(data); return answer(data);
         }
       } else if (response.status !== 404 && response.status !== 403) throw new Error(`Atlas download: HTTP ${response.status}`);
-    } catch (error) { check(); reportAtlasServer(error, signal); }
+    } catch (error) {
+      check();
+      // Give a stalled transfer one more poll before falling back to the worker.
+      if (download && error?.name === 'TimeoutError' && !retryingDownload) {
+        downloadRetry.stalledKey = job.cacheKey;
+        throw error;
+      }
+      reportAtlasServer(error, signal);
+    }
     check();
     const data = await new Promise((resolve, reject) => {
       const w = new Worker(versioned('./atlas_worker.js'), { type: 'module' });

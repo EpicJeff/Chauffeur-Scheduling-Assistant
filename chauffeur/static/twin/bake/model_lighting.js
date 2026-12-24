@@ -468,7 +468,7 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
   observeLive();
   return {
     update, setTint, flushFrame, rebuild,
-    warm: () => programs?.warm(),
+    warm: options => programs?.warm(options),
     get textures() { return textures; },
     get layout() { return layout; },
     get chunks() { return chunks; },

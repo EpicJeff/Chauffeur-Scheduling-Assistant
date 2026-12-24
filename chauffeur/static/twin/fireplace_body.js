@@ -11,10 +11,17 @@ export function fireplaceEnds(halfW, overhang, obstacles = []) {
 }
 
 // Shared stone and mantel fallback roles for fireplace finishes and cards.
-export function fireplaceRoles(kit) {
+export function fireplaceRoles(kit, onMissing = () => {}) {
   const m = kit.materials || {};
-  return {stone: m.base ? 'base' : m.porch_brick ? 'porch_brick' : 'siding',
-    mantel: m.retaining_timber ? 'retaining_timber' : m.door ? 'door' : m.fence ? 'fence' : 'trim'};
+  function pick(preferred, fallback) {
+    for (const role of preferred) {
+      if (m[role]) return role;
+      onMissing(role);
+    }
+    return fallback;
+  }
+  return {stone:pick(['base', 'porch_brick'], 'siding'),
+    mantel:pick(['retaining_timber', 'door', 'fence'], 'trim')};
 }
 
 // cells.roofEdges partitions the top into roof/ceiling planes. faces supplies

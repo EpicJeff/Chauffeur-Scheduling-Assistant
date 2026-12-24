@@ -2,6 +2,7 @@ import { fingerprint } from './geometry_key.js';
 import { lightSource } from './reach.js';
 import { occluderHash } from './model_occluders.js';
 import { GRID_MASK_RULE } from './grid_layout.js';
+import { BAKE_LIGHT_MATH_VERSION } from '../twin_light_math.js';
 
 // reachLights marks its metre-valued range so absolute lamps convert from feet only once.
 export function lightOccluders(plan, light, copies, inputs) {
@@ -55,7 +56,8 @@ export function pageDamage(manifest, page, digest, size) {
 // exact match. The recorded ownership and whole light set cover additions/removals.
 export function cheapSignatures(lights, ownership, entries = {}) {
   const hash = fingerprint();
-  hash.add(JSON.stringify(['editor-lights-1', lights.map(l => l.device).sort(), ownership || null]));
+  hash.add(JSON.stringify(['editor-lights-1', lights.map(l => l.device).sort(), ownership || null,
+    ...(BAKE_LIGHT_MATH_VERSION === 1 ? [] : [BAKE_LIGHT_MATH_VERSION])]));
   const slots = hash.key();
   return Object.fromEntries(lights.map(l => {
     const h = fingerprint(), e = entries[l.device];

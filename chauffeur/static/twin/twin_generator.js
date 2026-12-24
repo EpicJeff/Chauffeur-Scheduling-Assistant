@@ -1,4 +1,4 @@
-import { buildFireplaceBody, fireplaceEnds } from './fireplace_body.js';
+import { buildFireplaceBody, fireplaceEnds, fireplaceRoles } from './fireplace_body.js';
 import { buildKitchenRuns } from './kitchen_run_geometry.js';
 import { floorPiece, runError, runFrame, islandFrame } from './kitchen_runs.js';
 import { twinDanger } from './palette.js';
@@ -33,6 +33,7 @@ import { supportMaterialSurface } from './support_material.js';
 import { undersideMaterialSurface } from './underside_material.js';
 import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
 import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
+import { registerCanonicalRunAlpha } from './bake/alpha_source.js';
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint, freeObjectPoint } from './twin_hosts.js';
 import { pieceFrame, pieceVector } from './piece_frames.js';
@@ -832,8 +833,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
       finishes.push(['porch-stair', part, resolved('patio_concrete', stair.materials[part])]);
     if (stair.rail?.materials?.rail) finishes.push(['porch-stair', 'rail', resolved('black_metal', stair.rail.materials.rail)]);
   }
-  const fpSurroundRole = materialKit.materials?.base ? 'base' : materialKit.materials?.porch_brick ? 'porch_brick' : 'siding';
-  const fpMantelRole = materialKit.materials?.retaining_timber ? 'retaining_timber' : materialKit.materials?.door ? 'door' : materialKit.materials?.fence ? 'fence' : 'trim';
+  const {stone:fpSurroundRole, mantel:fpMantelRole} = fireplaceRoles(materialKit);
   for (const rawFp of b.fireplaces || []) {
     const fp = roomFireplace(rawFp);
     for (const [slot, role] of [['surround',fpSurroundRole],['upper','interior_wall'],['outside','siding'],['mantel',fpMantelRole],['hearth',fpSurroundRole]])
@@ -977,7 +977,7 @@ class BuildingRegistry extends Map {
 }
 const registries = ['pieces', 'pieceBounds', 'pickObjects', 'roofSurfaces'];
 
-export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
+export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSource = null, ...opts } = {}) {
   opts.glowPartsByHost = hostedGlowPartsByHost(plan);
   const root = new THREE.Group(); root.scale.setScalar(FT);
   const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), cleaners: new THREE.Group(), levels: {} };
@@ -1070,7 +1070,7 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
   }
   let adopted = false;
   next.skyCover = createSkyCover(plan, next.roofSurfaces);
-  writeWeatherOpen(root, next.skyCover, 1, previous?.root);
+  writeWeatherOpen(root, next.skyCover, 1, previous?.root, {sampleSource: weatherSampleSource});
   // Call after ready and the view's revision check, like yard.adoptParts.
   next.adoptBuildings = () => {
     if (adopted) return;
@@ -1145,7 +1145,7 @@ export function buildTwin(plan, kit, tier, { previous = null, ...opts } = {}) {
     // the neutral house so one atlas serves the editor, runner and every viewer.
     makeBakeSource = () => (tier === 'high' || tier === 'max') && !opts.editableLevel && defaultBuildingFinishes(plan,kit) ? cloneBakeGeometry(root,owned)
       : buildTwin(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, BAKE_SOURCE_TIER,
-        {viewing: !!opts.viewing, bakeSource: true, gutters: placement}).root;
+        {viewing: !!opts.viewing, bakeSource: true, gutters: placement, weatherSampleSource: root}).root;
     registerBakeSource(root, makeBakeSource, {children:owned});
   }
   return next;
@@ -6712,8 +6712,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
         if (fireplaceFrames.length) {
           const porchPiece = activePiece, fpSeed = `${b.id}:${porchPiece.pieceId}`;
-          const fpSurroundRole = materialKit.materials?.base ? 'base' : materialKit.materials?.porch_brick ? 'porch_brick' : 'siding';
-          const fpMantelRole = materialKit.materials?.retaining_timber ? 'retaining_timber' : materialKit.materials?.door ? 'door' : materialKit.materials?.fence ? 'fence' : 'trim';
+          const {stone:fpSurroundRole, mantel:fpMantelRole} = fireplaceRoles(materialKit);
           const fireboxMat = plain('firebox', '#161618', { roughness: 0.95 });
           const bAngle = (b.rotation || 0) * Math.PI / 180, bCos = Math.cos(bAngle), bSin = Math.sin(bAngle);
           const toWorldPlan = p => [position[0] + bCos * p[0] - bSin * p[1], position[1] + bSin * p[0] + bCos * p[1]];
@@ -6786,8 +6785,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       // Exterior flush chases still stop below the actual roof, outside the flat room.
       const chaseHeightAt = frame.placement === 'flush' ? sampler(roofUndersideFor(level, true, true, true)) : null;
       const fpSeed = `${b.id}:${fp.id}`;
-      const fpSurroundRole = materialKit.materials?.base ? 'base' : materialKit.materials?.porch_brick ? 'porch_brick' : 'siding';
-      const fpMantelRole = materialKit.materials?.retaining_timber ? 'retaining_timber' : materialKit.materials?.door ? 'door' : materialKit.materials?.fence ? 'fence' : 'trim';
+      const {stone:fpSurroundRole, mantel:fpMantelRole} = fireplaceRoles(materialKit);
       const fireboxMat = plain('firebox', '#161618', { roughness:0.95 });
       const wallTop = level.elevation + (frame.wall.height ?? level.ceiling);
       const chaseGutters = [];
@@ -6835,7 +6833,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const runGroup=local[level.id];if(!runGroup)continue;
         runGroup.userData.runDragMaterials={red:plain('error',twinDanger),dark:plain('firebox','#161618',{roughness:.95}),glass,hood:kindMat('cabinet',{level:level.id})};
         runGroup.userData.runDragModelPlacement=(id,slot)=>runModelRecordPlacement(cachedModelRecord(id,kit),slot);
-        kitchenBatches.push(buildKitchenRuns({THREE,boxGeometry,bakeMatrix,mergeParts,mesh,tagPart,material,
+        const context={THREE,boxGeometry,bakeMatrix,mergeParts,mesh,tagPart,material,
           materialSlot,materialKit,materials,mat,kindMat,kindRef,surfaceRef,batch,
           use:(piece,kind,id,parent)=>{use(piece,kind,id);activePiece.parentPieceId=parent;},
           dark:plain('firebox','#161618',{roughness:.95}),glass,
@@ -6849,7 +6847,47 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               bakePrefix,fireboxMat:mat('stainless',level),boxFit:matrix,boxFitFrontMin:frontMin,boxFitTopMin:topMin,boxFitRestOn:restOn,modelPart:'run',modelId:`:element:${index}`,routeModelGeometry:routeGeometry,partFinish});
             return placement;
           },
-        },{building:b,runs,level,group:runGroup,tier,detail:hostFaces?BAKE_SOURCE_TIER:tier,seed:`${b.id}:${level.id}:kitchen-run`,bakePrefix:'kitchen-run'}));
+        };
+        const spec={building:b,runs,level,group:runGroup,tier,detail:hostFaces?BAKE_SOURCE_TIER:tier,
+          seed:`${b.id}:${level.id}:kitchen-run`,bakePrefix:'kitchen-run'};
+        const kitchen=buildKitchenRuns(context,spec);
+        kitchenBatches.push(kitchen);
+        if(kitchen.group&&!hostFaces&&(tier==='low'||tier==='medium')){
+          // The neutral house already has High geometry. Rebuild only the
+          // authored runs for alpha coverage, including parts omitted by this
+          // view and slots whose finish changes the shape of the run.
+          registerCanonicalRunAlpha(kitchen.group,collect=>{
+            const temporary=new THREE.Group(),parent=new THREE.Group();
+            temporary.scale.setScalar(FT);
+            parent.position.copy(runGroup.position);parent.rotation.copy(runGroup.rotation);
+            temporary.add(parent);
+            const savedMaterials=new Map(materials),keepMaterials=new Set(savedMaterials.values());
+            let owner;
+            try{
+              const coverage=buildKitchenRuns({...context,
+                use:(piece,kind,pieceId,parentPieceId)=>{owner={kind,pieceId,parentPieceId,buildingId:b.id,ghost:piece.state==='ghost'};},
+                mesh:(group,geometry,finish,unused,seed,ref,bakePart)=>{
+                  const part=new THREE.Mesh(geometry,finish);
+                  Object.assign(part.userData,owner,{bakePart});group.add(part);return part;
+                },
+                tagPart:(part,name)=>{part.userData.part=name;return part;},
+                buildApplianceModel:args=>context.buildApplianceModel({...args,measureOnly:true}),
+              },{...spec,group:parent,detail:BAKE_SOURCE_TIER});
+              coverage.merge();
+              temporary.scale.setScalar(1);
+              parent.matrixAutoUpdate=false;parent.matrix.copy(kitchen.group.matrixWorld);
+              temporary.updateMatrixWorld(true);
+              coverage.group?.traverse(collect);
+            }finally{
+              const disposed=new Set();
+              disposeObject(temporary,{keepMaterials,skipMaterials:disposed});
+              for(const finish of new Set(materials.values()))
+                if(!keepMaterials.has(finish)&&!disposed.has(finish))finish.dispose();
+              materials.clear();
+              for(const [key,finish] of savedMaterials)materials.set(key,finish);
+            }
+          });
+        }
       }
     }
     for (const [index, s] of (b.stairs || []).entries()) {

@@ -54,7 +54,7 @@ function pickArea(rows, target, cap) {
   return ids.map(id => replacements.get(byId.get(id).owner)?.shift() ?? id);
 }
 
-export function createRealLights(view, { tier = view.tier || 'low', fixtures = true } = {}) {
+export function createRealLights(view, { tier = view.tier || 'low', fixtures = true, deferCaster = false } = {}) {
   // A fixture-free house keeps the original point-only profile, including its shadows.
   const quotas = fixtures ? (TIERS[tier] || TIERS.low).realLights
     : {point: {low: 4, medium: 8, high: 16, max: 16}[tier] || 4, spot: 0, area: 0, shadows: ['high', 'max'].includes(tier) ? 2 : 0};
@@ -80,12 +80,19 @@ export function createRealLights(view, { tier = view.tier || 'low', fixtures = t
   })]));
   const pool = Object.values(pools).flat();
   const assignments = new Map();
-  let shown = false, overflow = false;
+  let shown = false, overflow = false, caster = 'point', chosen = 'point';
+  const warmSets = quotas.shadows && pools.spot.length ? ['point', 'spot'] : ['point'];
   function shadows(type) {
+    caster = type;
     for (const [kind, lights] of Object.entries(pools)) lights.forEach((light, index) => {
       const cast = kind === type && index < quotas.shadows;
       if (light.castShadow !== cast) { light.castShadow = cast; if (cast) light.shadow.needsUpdate = true; }
     });
+  }
+  function show(on) { shown = !!on; for (const light of pool) light.visible = shown; }
+  function useSet(set) {
+    if (set !== 'hidden') shadows(set);
+    show(set !== 'hidden');
   }
   return {
     update(candidates, target, fresh = view.bake?.fresh() || []) {
@@ -107,7 +114,8 @@ export function createRealLights(view, { tier = view.tier || 'low', fixtures = t
           intensity: !e || e.legacy ? row.intensity : e.shape === 'point' || e.shape === 'spot' ? e.cd : e.luminance}));
       }
       const nearest = pickReal([...expanded.point, ...expanded.spot], target, 1)[0];
-      shadows(expanded.spot.some(row => row.device === nearest) ? 'spot' : 'point');
+      chosen = warmSets.includes('spot') && expanded.spot.some(row => row.device === nearest) ? 'spot' : 'point';
+      if (!deferCaster) shadows(chosen);
       const selected = new Set(); overflow = false;
       for (const [type, lights] of Object.entries(pools)) {
         const rows = expanded[type], byId = new Map(rows.map(row => [row.device, row]));
@@ -133,7 +141,7 @@ export function createRealLights(view, { tier = view.tier || 'low', fixtures = t
             light.height = row.piece?.height ?? e.size_ft[1] * FT;
             light.quaternion.copy(row.piece?.rotation || fixtureRotation(e));
           }
-          if (light.castShadow && (moved || light.shadow.camera.far !== row.distance)) {
+          if ((light.castShadow || deferCaster && type !== 'area' && index < quotas.shadows) && (moved || light.shadow.camera.far !== row.distance)) {
             light.shadow.camera.far = row.distance;
             light.shadow.camera.updateProjectionMatrix();
             light.shadow.needsUpdate = true;
@@ -148,13 +156,20 @@ export function createRealLights(view, { tier = view.tier || 'low', fixtures = t
     },
     overflow: () => overflow,
     warm(compile) {
-      const type = pools.spot.some(light => light.castShadow) ? 'spot' : 'point';
+      const type = caster;
       try {
-        shadows('point'); compile();
-        if (quotas.shadows && pools.spot.length) { shadows('spot'); compile(); }
+        for (const set of warmSets) { shadows(set); compile(); }
       } finally { shadows(type); }
     },
-    show(on) { shown = !!on; for (const light of pool) light.visible = shown; },
+    withSet(set, compile) {
+      const previous = caster, visible = shown;
+      try { useSet(set); return compile(); }
+      finally { shadows(previous); show(visible); }
+    },
+    caster: () => chosen,
+    set: () => shown ? caster : 'hidden',
+    warmSets: () => warmSets,
+    useSet, show,
     shown: () => shown,
     stop() {
       for (const light of pool) { light.removeFromParent(); light.target?.removeFromParent(); light.shadow?.dispose(); }

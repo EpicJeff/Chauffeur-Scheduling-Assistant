@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { flatCeilingOn, roomCeilingZ } from './ceiling_slots.js';
 import { waterBodies } from './effects/water_ripples.js';
 import { buildingFootprint, buildingBase, groundAt, inPolygon } from './twin_ground.js';
+import { ownsProgram, programReady, programsReady, submittedPrograms, waitForLinks } from './program_links.js';
 
 const FT = .3048;
 const MIRROR_SIZE_HIGH = 128;
@@ -186,7 +187,9 @@ const area = poly => Math.abs(poly.reduce((sum, p, i) => {
 const centreOf = poly => [0, 1].map(k => (Math.min(...poly.map(p => p[k])) + Math.max(...poly.map(p => p[k]))) / 2);
 const visible = object => { for (let p = object; p; p = p.parent) if (!p.visible) return false; return true; };
 
-export function createReflectionProbes({scene, renderer, tier, extras = () => [], sky = () => null, uncut = () => null, compile = null, now = () => performance.now(), warn = error => console.warn('House reflection capture failed:', error)}) {
+export function createReflectionProbes({scene, renderer, tier, extras = () => [], sky = () => null, uncut = () => null, compile = null, queueCompile = null, sceneLinking = null, now = () => performance.now(), warn = error => console.warn('House reflection capture failed:', error)}) {
+  let captureWait = null, mirrorWait = null;
+  const waitsForLinks = since => since !== null && now() - since < 120000;
   let probes = [], bindings = new Set(), queue = [], requested = false, quietAt = 0, unlit = false, disposed = false, lightsKey = null, lightsAt = -Infinity;
   let buildingFootprints = [];
   let mirrorStillHz = 10, lampPending = false, lampAt = 0, lampRoundAt = -Infinity;
@@ -240,11 +243,14 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
     }
     // A mirror that cannot be drawn is not retried every frame; the cube
     // stands in until the scene is next rebuilt.
+    if (!on) mirrorWait = null;
     if (on) try {
       renderer.getDrawingBufferSize(size);
       const resized = planar.target && (planar.target.width !== Math.max(1,Math.floor(size.x/2)) || planar.target.height !== Math.max(1,Math.floor(size.y/2)));
       if (planar.dirty || !planar.active || resized || !planar.pose.equals(camera.matrixWorld) || !planar.projection.equals(camera.projectionMatrix) ||
           mirrorStillHz === 0 || now()-planar.drawnAt >= 1000/mirrorStillHz) {
+        mirrorWait = sceneLinking?.() ? mirrorWait ?? now() : null;
+        if (waitsForLinks(mirrorWait)) return;
         drawMirror(camera, water.centre.y);
         planar.pose.copy(camera.matrixWorld); planar.projection.copy(camera.projectionMatrix); planar.matrix.copy(scratch);
         planar.drawnAt = now(); planar.dirty = false;
@@ -322,9 +328,8 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
     }
   }
   function mirrorReady(binding, p) {
-    if (!compile) return true; // CPU-only callers have no GPU program to warm.
+    if (!compile && !queueCompile) return true; // CPU-only callers have no GPU program to warm.
     let warm = binding.warm;
-    const programReady = program => { try { return program.isReady() !== false; } catch { return true; } };
     // Authored originals remain registered behind viewing clones; only the meshes' current materials draw.
     const drawMaterials = new Set([...binding.objects].flatMap(o => [].concat(o.material)).filter(m => binding.materials.has(m)));
     // The displayed cube already draws the probe-state key; only a new bind needs a gate.
@@ -332,10 +337,26 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
     const sameState = () => warm?.probe === p && warm.lightPrograms === lightPrograms && warm.materials.size === binding.materials.size &&
       [...binding.materials].every(m => warm.materials.get(m) === m.version);
     const current = () => sameState() && warm.captures === p.captures;
-    if (sameState() && warm.ready && [...drawMaterials].every(m => warm.programs.some(entry => entry.m === m)) &&
-      warm.programs.every(({m,key,program}) => renderer.properties?.get(m)?.programs?.get(key) === program && programReady(program))) return true;
+    if (sameState() && warm.ready && [...drawMaterials].every(m => warm.programs.some(entry => entry.material === m)) &&
+      warm.programs.every(entry => ownsProgram(renderer, entry) && programReady(entry.program))) return true;
     if (current()) return !warm.failed && warm.ready;
-    warm = {probe:p, captures:p.captures, lightPrograms, materials:new Map(), programs:[], ready:false}; binding.warm = warm;
+    warm?.abort?.abort();
+    warm = {probe:p, captures:p.captures, lightPrograms, materials:new Map(), programs:[], ready:false,
+      abort:new AbortController()}; binding.warm = warm;
+    if (queueCompile) {
+      for (const m of binding.materials) warm.materials.set(m,m.version);
+      const environmentMaps = new Map([...drawMaterials].map(m => [m,p.target.texture]));
+      queueCompile([...binding.objects], {environmentMaps, signal:warm.abort.signal}).then(ready => {
+        if (!ready || disposed || binding.warm !== warm || !current()) return;
+        warm.programs = submittedPrograms(renderer, drawMaterials);
+        warm.ready = true;
+        if (p.fresh) apply(binding);
+      }).catch(error => {
+        warm.failed = true;
+        if (!disposed && binding.warm === warm) warn(error);
+      });
+      return false;
+    }
     const saved = [...binding.materials].map(m => [m,m.envMap]);
     let work, programs = [];
     try {
@@ -344,24 +365,13 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
       // A new bind after material/topology changes or rebuilds re-warms; displayed cubes stay active.
       for (const [m] of saved) if (m.envMap !== p.target.texture) { m.envMap = p.target.texture; m.needsUpdate = true; }
       work = compile([...binding.objects]);
-      programs = [...drawMaterials].flatMap(m => [...(renderer.properties?.get(m)?.programs || [])]
-        .map(([key,program]) => ({m,key,program})));
+      programs = submittedPrograms(renderer, drawMaterials);
       warm.programs = programs;
     } catch (error) { work = Promise.reject(error); }
     finally {
       for (const [m,map] of saved) { if (m.envMap !== map) { m.envMap = map; m.needsUpdate = true; } warm.materials.set(m,m.version); }
     }
-    const ready = () => programs.every(({m,key,program}) => {
-      // A replaced program counts as ready here because a rebuild re-warms its replacement.
-      if (renderer.properties?.get(m)?.programs?.get(key) !== program) return true;
-      return programReady(program);
-    });
-    // r187's promise polls currentProgram, which a sky draw can overwrite.
-    // Retain and poll every submitted program as well, without blocking a frame.
-    const linked = new Promise(resolve => {
-      const check = () => { if (disposed || warm.failed || binding.warm !== warm || ready()) resolve(); else setTimeout(check,10); };
-      check();
-    });
+    const linked = waitForLinks(() => programsReady(renderer, programs), () => disposed || warm.failed || binding.warm !== warm);
     Promise.all([work,linked]).then(() => {
       if (disposed || binding.warm !== warm || !current()) return;
       warm.ready = true; if (p.fresh) apply(binding);
@@ -437,6 +447,7 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
   function rebuild(plan, root) {
     if (!enabled || disposed) return;
     root.updateMatrixWorld(true);
+    for (const binding of bindings) binding.warm?.abort?.abort();
     bindings = new Set();
     const waterVisible = new Set(), mirrorVisible = new Set(), yardBox = new THREE.Box3(), groundBoxes = [];
     root.traverse(o => {
@@ -750,9 +761,14 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
         // Every round includes the current sky, so explicit/lamp rounds also
         // satisfy pending drift and start its interval. Drift never restarts quiet.
       }
-      const p=queue.shift(); if (p) capture(p);
+      if (queue.length) {
+        captureWait = sceneLinking?.() ? captureWait ?? now() : null;
+        if (waitsForLinks(captureWait)) return;
+        capture(queue.shift());
+        if (!queue.length) captureWait = null;
+      }
     },
     info() { return {tier, ...(planar ? {planar:{active:planar.active, passes:planar.passes, size:planar.target ? [planar.target.width, planar.target.height] : null}} : {}), probes:probes.map(p=>({id:p.id,kind:p.kind,captures:p.captures,fresh:p.fresh,lastCaptureCpuMs:p.lastCaptureCpuMs,centre:p.centre.toArray(),box:{min:p.box.min.toArray(),max:p.box.max.toArray()}})), pending:requested || lampPending || skyPending || queue.length>0 || [...bindings].some(b=>b.warm && !b.warm.ready && !b.warm.failed)}; },
-    dispose() { disposed=true; queue=[]; requested=false; lampPending=false; skyPending=false; const old=probes; probes=[]; for (const b of bindings) { b.probe=null; apply(b); } for (const p of old) p.target.dispose(); planar?.target?.dispose(); bindings.clear(); },
+    dispose() { disposed=true; queue=[]; requested=false; lampPending=false; skyPending=false; const old=probes; probes=[]; for (const b of bindings) { b.warm?.abort?.abort(); b.probe=null; apply(b); } for (const p of old) p.target.dispose(); planar?.target?.dispose(); bindings.clear(); },
   };
 }

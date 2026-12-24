@@ -3,6 +3,7 @@
 // contract from model_bricks.js. Adds exactly two samplers on patched model materials
 // and zero on non-model materials; one program regardless of emitter count (1..8).
 import { MODEL_LIGHT_LAYOUT } from './model_bricks.js';
+import {inheritEnvironmentBindings} from '../sky/stage_haze.js';
 
 export const MODEL_LIGHT_CACHE_SUFFIX = '|mv-1|copy-index-1';
 
@@ -187,6 +188,7 @@ export function patchModelLighting(material, shared) {
     shader.fragmentShader = FRAGMENT_DECL + '\n' + shader.fragmentShader.replace('#include <lights_fragment_end>', FRAGMENT_BODY);
   };
   material.customProgramCacheKey = () => cacheKey;
+  inheritEnvironmentBindings(material, before);
   material.needsUpdate = true;
   return material;
 }

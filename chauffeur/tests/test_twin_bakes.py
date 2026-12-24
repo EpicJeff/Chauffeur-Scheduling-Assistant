@@ -242,7 +242,8 @@ def test_viewer_proof_fields_round_trip_and_reject_invalid_values():
     key = key_of(0xabc)
     body = manifest()
     proof = {'materials': {'finish': 'a' * 16, 'unlisted': 'missing'}, 'mirrors': 'b' * 16}
-    body.update(receiverMaterials=proof, lampRules='c' * 16)
+    roles = {'rules': 'd' * 16, 'roles': {'roof': 'e' * 16, 'siding': 'missing'}}
+    body.update(receiverMaterials=proof, lampRules='c' * 16, lampKitRoles=roles)
     with Ctx() as c:
         response = c.put_manifest(key, body)
         check(response.status_code == 200, response.text)
@@ -252,6 +253,9 @@ def test_viewer_proof_fields_round_trip_and_reject_invalid_values():
                     {**proof, 'materials': {str(i): 'missing' for i in range(4097)}}):
             check(c.put_manifest(key, {**body, 'receiverMaterials': bad}).status_code == 400, 'invalid receiver proof')
         check(c.put_manifest(key, {**body, 'lampRules': []}).status_code == 400, 'invalid lamp rules')
+        for bad in (None, [], {}, {**roles, 'rules': 1}, {**roles, 'roles': {'roof': ''}},
+                    {**roles, 'roles': {'x' * 257: 'missing'}}):
+            check(c.put_manifest(key, {**body, 'lampKitRoles': bad}).status_code == 400, 'invalid kit role proof')
 
 
 def test_force_round_tokens_round_trip_and_reject_invalid_values():

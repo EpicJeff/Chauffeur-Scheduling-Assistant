@@ -90,6 +90,10 @@ import { mountFrameMeter } from './frame_meter.js';
 import { mountGridDebug } from './bake/grid_debug.js';
 import { createPost, EMITTER_GAIN } from './post.js';
 import { createReflectionProbes } from './reflection_probes.js';
+import { programReady, programsReady, submittedPrograms, waitForLinks } from './program_links.js';
+import { batchFor, createProgramQueue, ProgramPriority } from './program_queue.js';
+import { prepareEnergyCopy } from './live/energy.js';
+import { bakeLoadingStatus, createBakeExpectation } from './live/viewer_lighting.js';
 import { createPieceVisibility } from './twin_visibility.js';
 import { freezeViewerMatrices } from './static_matrices.js';
 import { buildEffects, effectsKey } from './effects/index.js';
@@ -144,7 +148,7 @@ function openingPatchHasGhost(before, after, walls, gableSections = null, gableI
     || (b.anchors || []).some(a => walls.has(a.host?.wall) && a.state === 'ghost'));
 }
 
-export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, lighting = null, bake = true, site = {}, stage = null, liveUpdates = true, requiredPlants } = {}) {
+export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, lighting = null, bake = true, bakedLightExpected = false, site = {}, stage = null, liveUpdates = true, requiredPlants } = {}) {
   kit = kit || {};
   kit.manifest ||= manifest(kit);
   // Owner decision 2026-11-21 supersedes B15: the editor bakes on request;
@@ -184,9 +188,68 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   // keeps the last picture (HOLD_MS at most): a frame drawn with a program
   // still compiling waits for the GPU on the main thread.
   const compileFor = renderer3.compileAsync?.bind(renderer3), HOLD_MS = 15000;
+  const programQueue = !editor && !kit.bakeOnly && renderer3.createProgramWarmup ? createProgramQueue({
+    rendererBusy: () => renderer3.info.programs?.some(program => !programReady(program)),
+    // Nothing is on screen to keep smooth before the first picture.
+    batchSize: priority => firstPictureReady ? batchFor(priority) : Infinity,
+  }) : null;
+  if (programQueue) renderer3.stableShadowProgramLights = true;
+  let firstPictureReady = !programQueue;
+  let firstHiddenLook = null;
+  let shaderLook = new AbortController();
+  let drawnFrames = 0;
+  const frameWaits = new Set();
+  const linearTarget = {};
+  function queuePrograms(root, options = {}) {
+    const {renderTarget, targetScene = scene, include, materials, environmentMaps, signal, priority, eligible,
+      passes = false} = options;
+    const destination = renderTarget !== undefined ? renderTarget
+      : (!state.unlit && state.viewMode !== 'wireframe' && post?.target) || null;
+    const work = renderer3.createProgramWarmup(root, camera, targetScene || root, {
+      destination, linearTarget, include, materials, environmentMaps, shadows: passes,
+      castsShadow: viewing?.castsShadow,
+      background: passes && root === scene && !materials ? new Set([scene.background, sky.cube]) : null,
+      normal: passes && destination === post?.target ? post?.normalWarmup : null,
+      prepare(object, material) {
+        const previous = object.material;
+        const single = {traverse: visit => visit(object)};
+        try {
+          if (materials?.has(object)) prepareEnergyCopy(previous, material);
+          object.material = material;
+          stageHaze.prepare(single); cloudShadow.prepare(single); plantWind.prepare(single);
+          seasons.prepare(single); weatherSurface.prepare(single);
+        } finally { object.material = previous; }
+      },
+    });
+    return programQueue.submit(work, {signal, priority, eligible});
+  }
+  async function warmViewerObjects(root, options = {}) {
+    while (!disposed && !options.signal?.aborted) {
+      const look = shaderLook.signal;
+      const signal = options.signal ? AbortSignal.any([look, options.signal]) : look;
+      const ready = await queuePrograms(root, {...options, passes:true, signal});
+      if (!look.aborted) return ready;
+    }
+    return false;
+  }
+  // What a time or weather look can change in every material's program key.
+  function programLook() {
+    const lights = [];
+    scene.traverseVisible(o => {
+      if (o.isLight) lights.push(o.type + (o.castShadow ? 'S' : '') + (o.map ? 'M' : ''));
+    });
+    return [lights.sort().join(), renderer3.toneMapping, renderer3.shadowMap.enabled, scene.fog?.isFogExp2, !!scene.fog,
+      scene.environment?.uuid, scene.background?.isTexture ? scene.background.mapping : 'colour',
+      state.unlit, state.viewMode].join('|');
+  }
+  function shaderLookChanged() {
+    shaderLook.abort(); shaderLook = new AbortController();
+  }
   let compiling = 0, holdSince = 0;
-  const compileBehind = (target, eye, targetScene = null, { renderTarget } = {}) => {
+  let linking = 0;
+  const compileBehind = (target, eye, targetScene = null, { renderTarget, include, allLinks = false, signal } = {}) => {
     const saved = [renderer3.getRenderTarget(), renderer3.getActiveCubeFace(), renderer3.getActiveMipmapLevel()];
+    const omitted = [];
     try {
       stageHaze.prepare(target);
       cloudShadow.prepare(target);
@@ -197,14 +260,30 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         : (!state.unlit && state.viewMode !== 'wireframe' && post?.target) || null;
       // Never undefined: three reads the target's fields when it is not null.
       renderer3.setRenderTarget(destination);
+      if (allLinks && renderer3.compile) {
+        // r187 compiles hidden meshes too. Leave the scene's real lights,
+        // fog and environment in place, and omit only the receiver materials.
+        if (include) target.traverse(object => {
+          if (object.material && !include(object)) { omitted.push([object, object.material]); object.material = null; }
+        });
+        const materials = renderer3.compile(target, eye, targetScene);
+        const programs = submittedPrograms(renderer3, materials);
+        linking++;
+        return waitForLinks(() => programsReady(renderer3, programs), () => disposed || signal?.aborted)
+          .finally(() => { linking--; });
+      }
       return compileFor(target, eye, targetScene);
-    } finally { renderer3.setRenderTarget(...saved); }
+    } finally {
+      for (const [object, material] of omitted) object.material = material;
+      renderer3.setRenderTarget(...saved);
+    }
   };
-  if (compileFor) renderer3.compileAsync = (target, eye, targetScene = null) => {
-    const ready = compileBehind(target, eye, targetScene);
+  function holdShaderPicture(ready) {
     if (!compiling++) holdSince = performance.now();
     return ready.finally(() => { if (!--compiling && !disposed) render(); });
-  };
+  }
+  if (compileFor) renderer3.compileAsync = (target, eye, targetScene = null) =>
+    holdShaderPicture(compileBehind(target, eye, targetScene));
   const controls = new OrbitControls(camera, renderer3.domElement);
   controls.maxPolarAngle = Math.PI * 0.49;
   controls.enableDamping = false;
@@ -291,7 +370,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   syncStage(plan);
   scene.add(sky.object);
   let twin = null, disposed = false, revision = 0, bakeSignature = null;
-  let plantsPending = bakes && !requiredPlants, plantDeadline, bakeWaiting = false;
+  let plantsPending = bakes && !requiredPlants, plantDeadline, bakeWaiting = false, bakeStarts = 0;
   let drawingHeld = false;
   const drawPlantCards = () => !drawingHeld;
   let roomFireplacePreviewPlan = null, roomFireplacePreviewWork = null;
@@ -484,6 +563,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let probeRun = null, fps = 0, fpsFrames = 0, fpsSince = performance.now();
   let visibleLevels = null, sheet = null, sheetSpec = null, sheetRevision = 0;
   const reflections = createReflectionProbes({scene, renderer:renderer3, tier,
+    sceneLinking: !editor && bakes ? () => compiling > 0 || linking > 0 || programQueue?.linking() ||
+      renderer3.info.programs?.some(program => !programReady(program)) : null,
+    queueCompile:programQueue ? (objects, options) => queuePrograms(objects, options) : null,
     compile:compileFor ? objects => {
       const target = new THREE.Group(), keys = new Set();
       for (const object of objects) for (const material of [].concat(object.material)) {
@@ -1057,7 +1139,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   }
   let plantCostFrame = 0;
   function render() {
-    if (drawingHeld) return;
+    if (drawingHeld || !firstPictureReady) return;
     if (!disposed && twin && selectionStyle?.room && selectionPiecesRevision !== twin.pieces.revision) { paintSelection(); return; }
     if (disposed) return;
     if (compiling && performance.now() - holdSince < HOLD_MS) return;
@@ -1304,6 +1386,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       scene.matrixWorldAutoUpdate = matrixAuto;
     }
     lastStats = { drawCalls: picture.calls, triangles: picture.triangles, tier, fps };
+    drawnFrames++;
+    for (const wait of frameWaits) if (drawnFrames >= wait.at) {
+      frameWaits.delete(wait);
+      queueMicrotask(wait.fn);
+    }
     if (editFrames.size) {
       let meshes = 0;
       twin?.root.traverse(object => { if (object.isMesh) ++meshes; });
@@ -1336,7 +1423,33 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const observer = new ResizeObserver(resize); observer.observe(el);
   let renderingPaused = false;
   const frameTiming = new Set(), timingState = { busy: false, visible: true };
+  const loadingStatus = bakeLoadingStatus(document.getElementById('twin-controls'));
+  const retiredViewing = new Set();
+  function retireViewing() {
+    const release = viewing?.dispose({deferMaterials:true});
+    viewing = null;
+    if (!release) return;
+    retiredViewing.add(release);
+    return () => { if (retiredViewing.delete(release)) release(); };
+  }
+  async function warmViewing() {
+    const current = viewing, look = programLook();
+    if (await current?.warm() && current === viewing && look === programLook()) firstHiddenLook = {viewing, look};
+  }
+  const lightingHandover = !editor && !kit.bakeOnly ? createBakeExpectation(bakes && bakedLightExpected, {
+    lampsWhileLoading: tier === 'low',
+    hold: programQueue ? holdShaderPicture : undefined,
+    restoreHidden() {
+      if (programQueue && firstPictureReady && !initialHiddenReady()) return warmViewing();
+    },
+    status(waiting) {
+      loadingStatus(waiting);
+      if (!waiting) view.bake?.showStatus?.();
+    },
+  }) : null;
   const view = {
+    bakedLighting: bakes ? lightingHandover : null,
+    get houseRoot() { return twin?.root; },
     // The unattended bake owns the renderer until this view is disposed.
     holdDrawing() {
       drawingHeld = true;
@@ -1387,6 +1500,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     grassDensityBudget() { return yardGroup?.userData.grass?.limited ? { limited: true, tier } : null; },
     hasGrassBlades() { const grass = yardGroup?.userData.grass; return grass ? grass.draws > 0 : undefined; },
     get stage() { return stageForPlan(plan); },
+    get bakeStage() { return stageForPlan(view.bakePlan || plan, null, false); },
     get neighbourhood() { return neighbourhood; },
     get neighbourhoodEnabled() { return neighbourhoodSwitch?.enabled || false; },
     get neighbourhoodBusy() { return neighbourhoodSwitch?.busy || false; },
@@ -1505,6 +1619,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         for (const [object, original] of faded) syncStyled(original, fadeCopies.get(object), matchIds);
         focusStyle.syncMaterials((s, t) => syncStyled(s, t, matchIds));
         for (const [object, original] of selectedMaterials) syncStyled(original, object.material, matchIds);
+        if (programQueue) {
+          firstHiddenLook = null;
+          shaderLookChanged();
+          view.bakedLighting?.materialsChanged();
+        }
         if (id) view.bake?.refreshMaterials([id]);
         render();
       };
@@ -1564,13 +1683,30 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     isPieceHidden: candidate => pieceVisibility?.hidden(candidate) || false,
     // A warm-up for a change not yet on screen: the picture keeps drawing.
-    compileBehind: () => compileFor ? compileBehind(scene, camera) : null,
+    compileBehind: options => programQueue
+      ? queuePrograms(scene, {...options, passes:true})
+      : compileFor ? compileBehind(scene, camera, null, options && { ...options, allLinks:true }) : null,
+    warmViewerObjects: programQueue ? warmViewerObjects : null,
+    shaderLookChanged: programQueue ? shaderLookChanged : null,
+    programLook: programQueue ? programLook : null,
+    firstPictureReady: () => firstPictureReady,
+    initialHiddenReady,
+    afterDrawnFrames: programQueue ? (count, fn) => {
+      const wait = {at:drawnFrames + count, fn};
+      frameWaits.add(wait);
+      return () => frameWaits.delete(wait);
+    } : null,
     // Detached model stand-ins never enter a frame. Warm them for this scene's
     // lights/post target (or an explicit renderTarget/targetScene such as null for
     // screen-space gizmos) without the live-scene render hold in compileAsync.
-    compileModelMaterials: (target, options) => compileFor
-      ? compileBehind(target, camera, options?.targetScene !== undefined ? options.targetScene : scene, options)
-      : null,
+    compileModelMaterials(target, options) {
+      if (!programQueue) return compileFor
+        ? compileBehind(target, camera, options?.targetScene !== undefined ? options.targetScene : scene, options)
+        : null;
+      const earliest = drawnFrames + (options?.alternate ? 2 : 0);
+      return queuePrograms(target, {priority:ProgramPriority.model, ...options,
+        eligible: options?.alternate ? () => drawnFrames >= earliest : undefined});
+    },
     prepareViewingMaterial(source, material) { if (material) viewing?.adopt(source, material); else viewing?.refresh(source); },
     prepareModelMaterial(source, material) { viewing?.adopt(source, material, {parameters:false}); },
     modelMaterial(mesh) {
@@ -3480,10 +3616,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       pendingYardExposure = null;
       resolvedStructureScopes.clear();
       view.yardSettling = false; view.yardError = null;
+      const lampWarmups = lightingHandover?.replaceScene();
+      let changedScene = false, releaseViewing;
       try {
       const detail = timing?.detail;
       const stopBake = editSpan(detail, 'bake_stop');
-      view.bake?.stop();
+      view.bake?.stop({replacing:true});
       stopBake();
       pieceVisibility?.restore({ keepHiddenPads: true });
       let next;
@@ -3528,7 +3666,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // Keep the old fade programs referenced until the next geometry has
       // adopted them. Ordinary terrain edits must not delete/recreate shaders.
       const stopDispose = editSpan(detail, 'dispose');
-      const releaseViewing = viewing?.dispose({ deferMaterials: true }); viewing = null;
+      lampWarmups?.holdPicture();
+      firstHiddenLook = null;
+      releaseViewing = retireViewing();
+      changedScene = true;
       next.adoptBuildings();
       sheet?.object?.removeFromParent();
       if (!next.yardGroup && yardGroup) {
@@ -3618,9 +3759,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       applyActiveMode(twin.root);
       warmViewMode(state.viewMode);
       paintSelection();
-      try { await viewing?.warm(); }
-      finally { releaseViewing?.(); }
+      if (lampWarmups) await lampWarmups.resume(true, warmViewing);
+      else await viewing?.warm();
+      releaseViewing?.();
       if (disposed || version !== revision || plan !== nextPlan) return {adopted: false};
+      firstPictureReady = true;
       view.ready = true;
       pieceVisibility?.apply(scene);
       reflections.request();
@@ -3629,6 +3772,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       el.dispatchEvent(new CustomEvent('twinrebuilt', { detail: view }));
       return {adopted: !disposed && version === revision && plan === nextPlan};
       } finally {
+        try { if (lampWarmups) await lampWarmups.resume(changedScene); }
+        finally { releaseViewing?.(); }
         if (version === revision) {
           view.ready = !disposed && !!twin;
           if (view.ready && bakeWaiting && !plantsPending && !view.yardSettling) startBake();
@@ -3644,6 +3789,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       reflections.dispose();
       if (disposed) return;
       disposed = true; ++revision; view.ready = false;
+      shaderLook.abort(); programQueue?.stop(); frameWaits.clear();
       el.removeEventListener('twinyardrebuilt', redrawAfterYard);
       view.meter?.stop();
       view.gridDebug?.stop();
@@ -3660,8 +3806,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       weatherPoll?.stop(); weatherPreview.stop(); plantWind.dispose();
       seasonPreview.stop(); seasons.dispose();
       for (const name of ['pointerdown', 'pointermove', 'keydown', 'input']) document.removeEventListener(name, previewActivity);
-      view.bake?.stop();
       view.live?.stop();
+      lightingHandover?.stop();
+      view.bake?.stop();
       view.idle?.stop(); view.glance?.stop(); view.glanceSettings?.stop();
       view.energySettings?.stop(); view.stageSettings?.stop(); view.weatherSettings?.stop(); view.timeScrub?.stop(); view.nightBrightnessControl?.stop();
       view.sound?.stop();
@@ -3678,6 +3825,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       selectionBoxWarm.geometry.dispose(); selectionBoxWarm.material.dispose();
       restoreFloors();
       viewing?.dispose(); viewing = null;
+      for (const release of retiredViewing) release();
+      retiredViewing.clear();
       if (twin) { scene.remove(twin.root); release(twin); }
       installHeldModels();
       unlit.dispose();
@@ -3736,35 +3885,46 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }
         // Restore the current bake's materials before viewing clones them or
         // the yard releases them. Keep lighting on the old yard while building.
-        if (!editor && view.bake) {
-          view.bake.stop();
-          bakeWaiting = true;
+        const lampWarmups = lightingHandover?.replaceScene();
+        let releaseViewing, changedScene = false;
+        try {
+          if (!editor && view.bake) {
+            view.bake.stop({replacing:true});
+            bakeWaiting = true;
+          }
+          lampWarmups?.holdPicture();
+          firstHiddenLook = null;
+          const selected = viewing?.snapshot().pinned;
+          releaseViewing = retireViewing();
+          changedScene = true;
+          // Reused yard parts still carry the old Focus presentation. Restore
+          // before adoption/disposal, then style the accepted group below.
+          restoreSelection();
+          group.userData.adoptParts?.({exposure: false});
+          twin.groups.site.add(group); twin.yardGroup = group; yardGroup = group;
+          applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan);
+          syncStage(plan);
+          freezeViewerMatrices(twin, {editor});
+          if (previous) {
+            const keep = retained(); previous.removeFromParent();
+            const released = previous.userData.releasePlants?.(keep);
+            disposeObject(previous, { keepMaterials: keep, skipMaterials: released });
+          }
+          // Finish adopting the viewing materials before sliced exposure yields
+          // to a newer yard task that may keep this group.
+          if (!editor) {
+            viewing = createViewing(view, twin, b => buildingGround(plan, b), key => {
+              state.view = key; sun.shadow.needsUpdate = true; applyLights();
+              el.dispatchEvent(new CustomEvent('twinviewchange', { detail: key }));
+            }, { explicit: true });
+            viewing.select(selected || 'ext');
+          }
+          if (lampWarmups) await lampWarmups.resume(true, warmViewing);
+        } finally {
+          try { if (lampWarmups) await lampWarmups.resume(changedScene); }
+          finally { releaseViewing?.(); }
         }
-        const selected = viewing?.snapshot().pinned;
-        const releaseViewing = viewing?.dispose({ deferMaterials: true }); viewing = null;
-        // Reused yard parts still carry the old Focus presentation. Restore
-        // before adoption/disposal, then style the accepted group below.
-        restoreSelection();
-        group.userData.adoptParts?.({exposure: false});
-        twin.groups.site.add(group); twin.yardGroup = group; yardGroup = group;
-        applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan);
-        syncStage(plan);
-        freezeViewerMatrices(twin, {editor});
-        if (previous) {
-          const keep = retained(); previous.removeFromParent();
-          const released = previous.userData.releasePlants?.(keep);
-          disposeObject(previous, { keepMaterials: keep, skipMaterials: released });
-        }
-        // Finish adopting the viewing materials before sliced exposure yields
-        // to a newer yard task that may keep this group.
-        if (!editor) {
-          viewing = createViewing(view, twin, b => buildingGround(plan, b), key => {
-            state.view = key; sun.shadow.needsUpdate = true; applyLights();
-            el.dispatchEvent(new CustomEvent('twinviewchange', { detail: key }));
-          }, { explicit: true });
-          viewing.select(selected || 'ext');
-        }
-        releaseViewing?.();
+        if (!current()) return;
         if (!await expose(group)) return;
         if (timing) {
           timing.yard_reused_parts = group.userData.yardReusedParts || [];
@@ -3913,8 +4073,23 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   }
   function updateTime(moved = false, forceSky = false) {
     if (disposed) return;
-    applyTimeLook(moved, forceSky); applyLights(); view.onTimeLook?.(); viewing?.warm(); render();
+    const before = programQueue && programLook();
+    applyTimeLook(moved, forceSky); applyLights();
+    // The clock runs every minute. Shaders already queued stay valid unless
+    // the look changes what their programs are keyed on.
+    if (!programQueue || before !== programLook()) {
+      if (programQueue) {
+        shaderLookChanged();
+        view.bakedLighting?.timeChanged();
+      }
+      view.onTimeLook?.();
+      if (!lightingHandover?.replacing() && (!view.bakedLighting || !view.onTimeLook)) viewing?.warm();
+    }
+    render();
     el.dispatchEvent(new CustomEvent('twintimechange', { detail: state.time }));
+  }
+  function initialHiddenReady(look = programLook()) {
+    return firstHiddenLook?.viewing === viewing && firstHiddenLook?.look === look;
   }
   function resetPreviewIdle() {
     clearTimeout(previewIdle);
@@ -3924,11 +4099,21 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   function previewActivity() {
     if (state.time !== 'now') resetPreviewIdle();
   }
+  function lightingStatus() {
+    let status;
+    if (state.unlit) status = {state:'off (Unlit)'};
+    else if (!bakes) status = {state:'off'};
+    else if (plantsPending) status = {state:'waiting for plants'};
+    else if (bakeWaiting && view.yardSettling) status = {state:'waiting for the yard'};
+    else status = view.bake?.status?.() || {state:'loading', step:'layout'};
+    return {...status, starts:bakeStarts};
+  }
   function startBake() {
     if (plantsPending || !editor && view.yardSettling) { bakeWaiting = true; return; }
     bakeWaiting = false;
-    view.bake?.stop();
-    if (!bakes || state.unlit && !editor) return;
+    const replacing = bakes && (editor || !state.unlit);
+    view.bake?.stop({replacing});
+    if (!replacing) { view.bakedLighting?.fallback(); return; }
     view.bakePlan = plan;
     bakeSignature = planText(plan);
     if (editor) {
@@ -3966,7 +4151,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         return copy;
       };
       registerBakeSource(twin.root, () => buildTwin(withoutSurfaceMaterials(bakePlan), { ...kit, manifest: {} }, BAKE_SOURCE_TIER,
-        { viewing: true, bakeSource: true }).root, { extras: false,
+        { viewing: true, bakeSource: true, weatherSampleSource: twin.root }).root, { extras: false,
           // Authored viewer-shaped materials classify alpha and supply physical
           // reach inputs. Drawn editor fades, focus and selection never enter.
           alphaRoots: () => {
@@ -3990,7 +4175,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             if (yardGroup) {
               // The drawn editor yard has full-detail imports. Build only its
               // placed models as a viewer so their mid LODs are available too.
-              modelYardJob ||= buildYard(bakePlan, kit, tier, { viewing: true, modelSource: true, modelTier: 'medium', skyCover: build.skyCover }).then(yard => {
+              modelYardJob ||= buildYard(bakePlan, kit, tier, { viewing: true, modelSource: true, modelTier: 'medium', stage: view.bakeStage, skyCover: build.skyCover }).then(yard => {
                 if (physical !== build) { disposeObject(yard.group); return; }
                 const modelYard = yard.group;
                 applyYardLook(modelYard, bakePlan); applyWaterLook(modelYard, bakePlan);
@@ -4021,6 +4206,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     (bake?.mount || mountBake)(view, twin.root, { ...(typeof bake === 'object' ? bake : {}),
       host: editor ? bake.host : host, mode: editor ? 'manual' : 'readonly', display: !editor,
       disabledReason: editor && state.unlit ? 'Switch from Unlit to bake lighting' : '', parent: host?.dataset.bakeParent === 'true' });
+    if (lightingHandover) bakeStarts++;
   }
   function applyLights() {
     neighbourhood?.setNightGlow(state.unlit?0:(timeLook?.windowGlow??0)*view.emitterGain);
@@ -4142,7 +4328,6 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // Existing part keys replace only terrain on a ready/gone transition.
       if(twin && yardGroup?.userData.yardKey!==yardKey(plan,kit,tier,{viewing:!editor,stage:stageForPlan(plan)})){
         deferYard(plan,revision);
-        if (requiredPlants) startBake();
       }
       handle?.setWireframe(['wireframe','clay'].includes(state.viewMode));
       reflections.invalidateExclusions?.();
@@ -4151,7 +4336,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if(!view.looping)render();
     }
     const materialCaches = new WeakMap();
-    neighbourhoodSwitch = createNeighbourhoodSwitch({
+    if (!kit.bakeOnly) neighbourhoodSwitch = createNeighbourhoodSwitch({
       mount() {
         const neighbourMaterials=new Map();
         const neighbourRole=r=>{
@@ -4194,7 +4379,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         else if(!neighbourhoodReady && handle.data)syncStage(plan);
       },
     });
-    void neighbourhoodSwitch.ready.catch(error=>console.error('Neighbourhood could not mount',error));
+    void neighbourhoodSwitch?.ready.catch(error=>console.error('Neighbourhood could not mount',error));
     if(editor)view.neighbourhoodControl=mountNeighbourhoodControl(view,{editor:true});
     // Keep the outline program referenced, so the first room selection and
     // reselecting after Clear never request a shader on the interaction frame.
@@ -4281,7 +4466,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       }
     });
     if (new URLSearchParams(location.search).get('perf') === '1')
-      view.meter = mountFrameMeter(el, { renderer3, gpu: view.renderer, tier, pixelRatio: settings.pixelRatio, stats: () => lastStats });
+      view.meter = mountFrameMeter(el, { renderer3, gpu: view.renderer, tier, pixelRatio: settings.pixelRatio,
+        stats: () => lastStats, lighting:lightingHandover ? lightingStatus : null });
     if (new URLSearchParams(location.search).get('grid') === '1')
       view.gridDebug = mountGridDebug(view, view.bake?.models);
     view.ready = true;
@@ -4311,7 +4497,7 @@ async function boot() {
     if (!kitResponse.ok) throw new Error('Could not load the house style.');
     const kit = await kitResponse.json();
     const view = await mountTwin(host, { plan: snapshot.plan, kit, round: snapshot.round ?? null, lighting: snapshot.lighting ?? null,
-      site: snapshot.site, stage:snapshot.stage });
+      bakedLightExpected: !snapshot.draft && !!snapshot.bake_key, site: snapshot.site, stage:snapshot.stage });
     view.planWatcher = watchTwinPlan(view, { revision: snapshot.revision ?? { round: snapshot.round ?? null, kit_id: snapshot.kit_id } });
     document.getElementById('twin-tier').textContent = view.tier[0].toUpperCase() + view.tier.slice(1);
     const sync = () => {

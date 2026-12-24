@@ -221,14 +221,6 @@ export function gpuRenderer(document = globalThis.document) {
 }
 
 export async function waitForHouse(view, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), signal) {
-  if (signal?.aborted) return;
-  const neighbourhood = view.neighbourhood?.ready;
-  if (neighbourhood && signal) {
-    const {promise, resolve} = Promise.withResolvers();
-    signal.addEventListener('abort', resolve, {once:true});
-    try { await Promise.race([neighbourhood, promise]); }
-    finally { signal.removeEventListener('abort', resolve); }
-  } else await neighbourhood;
   while (!signal?.aborted && houseSettling(view)) await sleep(50);
   if (!signal?.aborted && view.yardError) throw view.yardError;
 }

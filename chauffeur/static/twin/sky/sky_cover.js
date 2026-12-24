@@ -567,6 +567,40 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
       }
     }
   }
+  // The building's lowLimit when interior() must answer covered at every point
+  // of this world box, otherwise null: no outline or porch edge comes near it
+  // and every roof above it is higher. Furniture, appliances and the pieces of
+  // a batch can then skip a query per vertex.
+  function boxIndoor(box) {
+    if(this?.staticOpen!==staticOpen)return null; // A custom sampler cannot use this proof.
+    const {min,max}=box,guard=1e-4;
+    if(![min.x,min.y,min.z,max.x,max.y,max.z].every(Number.isFinite)||box.isEmpty())return null;
+    const x0=min.x-guard,x1=max.x+guard,z0=min.z-guard,z1=max.z+guard;
+    const touches=poly=>{
+      for(let i=0,j=poly.length-1;i<poly.length;j=i++){
+        let lo=0,hi=1,apart=false;
+        for(const [a,d,from,to] of [[poly[j][0],poly[i][0]-poly[j][0],x0,x1],[poly[j][1],poly[i][1]-poly[j][1],z0,z1]]){
+          if(Math.abs(d)<1e-12){if(a<from||a>to)apart=true;continue;}
+          const s=(from-a)/d,t=(to-a)/d;lo=Math.max(lo,Math.min(s,t));hi=Math.min(hi,Math.max(s,t));
+        }
+        if(!apart&&lo<=hi)return true;
+      }
+      return false;
+    };
+    const near=buildings.filter(b=>x1>=b.x0&&x0<=b.x1&&z1>=b.z0&&z0<=b.z1);
+    if(near.length!==1)return null; // Another building may answer first.
+    const [b]=near,x=(min.x+max.x)/2,z=(min.z+max.z)/2;
+    if(max.y+guard>=b.top-EPS||touches(b.worldFootprint)||!inPolygon(b.worldFootprint,x,z)
+      ||b.worldPorches.some(poly=>touches(poly)||inPolygon(poly,x,z)))return null;
+    if(max.y+guard>=b.lowLimit)for(let t=0;t<triangleEnd;t+=16){
+      if(!triangles[t+10]||triangles[t+11]>x1||triangles[t+12]<x0||triangles[t+13]>z1||triangles[t+14]<z0)continue;
+      // height() may extrapolate past an edge by the slack its ceiling allows.
+      const low=Math.min(triangles[t+1],triangles[t+4],triangles[t+7]),high=Math.max(triangles[t+1],triangles[t+4],triangles[t+7]);
+      if(max.y+guard>=low-heightSlack(low,high)-EPS)return null;
+    }
+    return b.lowLimit;
+  }
+  const staticOpen=(x,y,z,roofFace)=>open(x,y,z,roofFace,false);
   function open(x,y,z,roofFace=false,withSlabs=true) {
     record.lowInterior=false;
     if(!Number.isFinite(x)||!Number.isFinite(y)||!Number.isFinite(z))return 0;
@@ -903,7 +937,7 @@ export function createSkyCover(plan={},roofs=new Map(),previous=null) {
     return {distance:covered?-best:best,top:covered?top-EPS:(best<.9&&Number.isFinite(bestTop)?bestTop-EPS:HEIGHT_NONE)};
   }
   const staticKey=JSON.stringify(staticParts),key=staticKey+'|'+JSON.stringify(dynamicParts);
-  const cover={key,staticKey,bounds,open,slabOpen,staticOpen:(x,y,z,roofFace)=>open(x,y,z,roofFace,false),interior,interiorSpans,roofHeight,coverTop,heightField,coverSignedDistance,clipEdges:buildCoverEdges,edgeSteps:buildCoverEdgeSteps,blocked:(x,y,z)=>open(x,y,z)===0};
+  const cover={key,staticKey,bounds,open,slabOpen,staticOpen,interior,interiorSpans,boxIndoor,roofHeight,coverTop,heightField,coverSignedDistance,clipEdges:buildCoverEdges,edgeSteps:buildCoverEdgeSteps,blocked:(x,y,z)=>open(x,y,z)===0};
   // minimumRoof is only a lower-bound shortcut: below it every roof ray is
   // above the receiver. Changing it cannot change interior's final answer.
   // bounds encloses triangle cover, interior tops and ramps. Exceptional
@@ -1228,9 +1262,9 @@ export function retainWeatherRanges(object, replaced) {
 
 // Run only at generation, adoption, late import or editor deformation. Each
 // instance has its own exposure; regular batches retain one float per vertex.
-export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,{exclude=null,matrixWorld=null}={}) {
-  supersedeWeatherWriters({root,exclude});
-  for (const _ of weatherOpenSteps(root,cover,worldScale,previousRoot,{exclude,matrixWorld})) { /* synchronous cold build */ }
+export function writeWeatherOpen(root,cover,worldScale=1,previousRoot=null,options={}) {
+  supersedeWeatherWriters({root,exclude:options.exclude});
+  for (const _ of weatherOpenSteps(root,cover,worldScale,previousRoot,options)) { /* synchronous cold build */ }
 }
 
 // One iterator owns all scratch/cache state, including the neutral bake copy.
@@ -1297,7 +1331,7 @@ function* prepareChangedEdges(previous, cover) {
   if(cover.edgeSteps)yield* cover.edgeSteps();
 }
 
-export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exclude=null,matrixWorld=null}={}) {
+export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exclude=null,matrixWorld=null,sampleSource=null}={}) {
   const coverState=coverStates.get(cover);
   if(coverState&&!coverState.ref)coverState.ref=new WeakRef(cover);
   root.updateWorldMatrix(true,true);
@@ -1311,6 +1345,40 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
     for(let node=o;node;node=node.parent)if(node.userData.buildingId)return node.userData.buildingId;
     return o.userData.snapRanges?.[0]?.buildingId;
   };
+  const sampleMatches=new Map();
+  const matchingCovers=new Map();
+  const sameExposureCover=prior=>{
+    if(!matchingCovers.has(prior)){
+      // The ordinary cover key uses array identities. A separately generated
+      // house instead needs the same ordered roof and slab coordinates.
+      const same=prior===coverState||prior?.indoorKey===coverState?.indoorKey&&
+        prior?.sources?.length===coverState?.sources?.length&&prior?.sources?.every(([kind,positions,origin,c,s,base],i)=>{
+          const [other,array,at,cos,sin,height]=coverState.sources[i];
+          return kind===other&&Object.is(origin[0],at[0])&&Object.is(origin[1],at[1])&&
+            Object.is(c,cos)&&Object.is(s,sin)&&Object.is(base,height)&&positions.length===array.length&&
+            positions.every((v,j)=>Object.is(v,array[j]));
+        })&&JSON.stringify(prior.fixedParts)===JSON.stringify(coverState.fixedParts);
+      matchingCovers.set(prior,same);
+    }
+    return matchingCovers.get(prior);
+  };
+  const faceKinds=(o,g)=>JSON.stringify([o.userData.kind,(o.userData.snapRanges||g.userData.snapRanges||[]).map(r=>[r.start,r.count,r.kind])]);
+  const sampleBatch=(o,count,kinds)=>JSON.stringify([buildingOf(o),count,kinds]);
+  // A neutral house can batch the same faces under different finishes. Match
+  // sample inputs after its own clipping, without using any drawn topology.
+  if(sampleSource)sampleSource.traverse(o=>{
+    const s=written.get(o),g=o.geometry;
+    if(!s||s.invalid||s.worldScale!==worldScale||o.isInstancedMesh||!sameExposureCover(s.cover)||
+      s.geometry!==g||s.position!==g.attributes.position||s.positionVersion!==s.position.version||
+      s.normal!==g.attributes.normal||s.normalVersion!==s.normal?.version||s.attribute!==g.attributes.weatherOpen||
+      s.attribute.array.constructor!==Float32Array||s.kinds!==faceKinds(o,g))return;
+    const key=sampleBatch(o,s.base.length,s.kinds);
+    if(!sampleMatches.has(key))sampleMatches.set(key,[]);
+    sampleMatches.get(key).push(s);
+  });
+  const sameSampleBuffer=(a,b)=>a===b||!!a&&!!b&&a.itemSize===b.itemSize&&a.normalized===b.normalized&&
+    !a.isInterleavedBufferAttribute&&!b.isInterleavedBufferAttribute&&a.array.constructor===b.array.constructor&&
+    a.array.length===b.array.length&&a.array.every((value,i)=>Object.is(value,b.array[i]));
   const sampleGroup=o=>{
     if(!sampleGroups.has(o))sampleGroups.set(o,JSON.stringify([buildingOf(o),o.userData.kind,
       [].concat(o.material||[]).map(m=>[m.name,m.userData.materialKey])]));
@@ -1440,8 +1508,7 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
     if(savedBase&&!isOurClipped&&!boundByAtlas)unclipped.delete(o);
     const baseGeo=isOurClipped||boundByAtlas?savedBase.base:g;
     const stamp=baseGeo.attributes.position.version+':'+g.attributes.position.version+':'+transform;
-    const faceKinds=()=>JSON.stringify([o.userData.kind,(o.userData.snapRanges||g.userData.snapRanges||[]).map(r=>[r.start,r.count,r.kind])]);
-    const kinds=faceKinds();
+    const kinds=faceKinds(o,g);
     const hasRoof=o.userData.kind==='roof'||(o.userData.snapRanges||g.userData.snapRanges||EMPTY).some(r=>r.kind==='roof');
     const sameFaces=matched||o.isInstancedMesh||!!previous&&previous.kinds===kinds&&(!hasRoof||previous.normal===g.attributes.normal&&previous.normalVersion===g.attributes.normal?.version);
     const sameCount=previous?.base.length===(instanceExposure?o.instanceMatrix.count:o.isInstancedMesh?o.count:g.attributes.position.count);
@@ -1540,6 +1607,22 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
       attribute=new (o.isInstancedMesh?THREE.InstancedBufferAttribute:THREE.BufferAttribute)(new Float32Array(count),1);
       g.setAttribute('weatherOpen',attribute);
     }
+    if(sampleMatches.size&&!previous&&!o.isInstancedMesh&&attribute.array.constructor===Float32Array){
+      const sampledKinds=faceKinds(o,g);
+      const sampleMatch=sampleMatches.get(sampleBatch(o,count,sampledKinds))?.find(s=>
+        s.world.elements.every((v,i)=>Object.is(v,world.elements[i]))&&sameSampleBuffer(s.position,g.attributes.position)&&
+        sameSampleBuffer(s.normal,g.attributes.normal));
+      if (sampleMatch) {
+        attribute.array.set(sampleMatch.attribute.array);
+        attribute.needsUpdate=true;
+        written.set(o,{...sampleMatch,geometry:g,attribute,stamp:finalStamp,transform,cover:stateOf(cover),
+          coverKey:cover.key,staticKey:cover.staticKey,
+          base:sampleMatch.base.slice(),faces:sampleMatch.faces.slice(),
+          position:g.attributes.position,positionVersion:g.attributes.position.version,
+          normal:g.attributes.normal,normalVersion:g.attributes.normal?.version});
+        return;
+      }
+    }
     normal.getNormalMatrix(world);
     const ranges=[...(o.userData.snapRanges||g.userData.snapRanges||[])].sort((a,b)=>a.start-b.start);
     let rangeIndex=0;
@@ -1603,7 +1686,24 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
         && (box.min.y>=cb.top || box.max.x<cb.x0-EDGE || box.min.x>cb.x1+EDGE
           || box.max.z<cb.z0-EDGE || box.min.z>cb.z1+EDGE);
     }
-    if(fullyOpen){
+    // New meshes only: one box answers for a whole mesh, or for one owner's
+    // range of a batch, that stands clear of the walls and roofs around it.
+    const provable=!fullyOpen&&!reuse&&!previousRoot&&!o.isInstancedMesh&&!!afterIndoor&&!!cover.boxIndoor;
+    const indoorLimit=(kind,start,end)=>{
+      if(!provable||kind==='roof'||end-start<24)return null;
+      const box=new THREE.Box3();
+      for(let i=start;i<end;i++)box.expandByPoint(p.fromBufferAttribute(g.attributes.position,i));
+      return cover.boxIndoor(box.applyMatrix4(effective));
+    };
+    const meshLimit=ranges.length?null:indoorLimit(o.userData.kind,0,count);
+    let provenRange=null,rangeLimit=null;
+    if(meshLimit!==null){
+      base.fill(0);
+      for(let i=0;i<count;i++){
+        position(i);faces[i]=p.y<meshLimit?2:0;
+        if(attribute.array[i]!==0){attribute.array[i]=0;updated=true;}
+      }
+    }else if(fullyOpen){
       base.fill(1);faces.fill(0);
       for(let i=0;i<count;i++)if(attribute.array[i]!==1){attribute.array[i]=1;updated=true;}
     }else for(let i=0;i<count;i++) {
@@ -1683,7 +1783,11 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
         // remaining roof-side sample avoids building a large, fruitless map.
         const stored=!reuse&&previousRoot&&kind!=='roof'&&!insideChanged(p.x,p.y,p.z,changed)?oldSamples(o,range).get(sampleKey(p.x,p.y,p.z,0)):null;
         if(stored){base[i]=stored[0];faces[i]=stored[1];if(attribute.getX(i)!==stored[2]){attribute.setX(i,stored[2]);updated=true;}continue;}
-        base[i]=cover.staticOpen(p.x,p.y,p.z,roofFace);faces[i]=afterIndoor?.lowInterior?2:0;
+        if(provable&&range&&i===range.start){
+          provenRange=range;rangeLimit=indoorLimit(range.kind||o.userData.kind,i,Math.min(count,i+range.count));position(i);
+        }
+        if(range&&provenRange===range&&rangeLimit!==null){base[i]=0;faces[i]=p.y<rangeLimit?2:0;}
+        else{base[i]=cover.staticOpen(p.x,p.y,p.z,roofFace);faces[i]=afterIndoor?.lowInterior?2:0;}
       }
       let value=base[i];
       if(value&&!faces[i])value*=cover.slabOpen(p.x,p.y,p.z);
@@ -1695,7 +1799,7 @@ export function* weatherOpenSteps(root,cover,worldScale=1,previousRoot=null,{exc
       if(entry)entry.indoor=faces.subarray(r.start,Math.min(count,r.start+r.count)).every(face=>face===2);
     }
     written.set(o,{geometry:g,attribute,stamp:finalStamp,cover:stateOf(cover),coverKey:cover.key,staticKey:cover.staticKey,transform,base,faces,positionVersion:g.attributes.position.version,world:world.clone(),worldScale,bounds,rangeBounds,
-      position:g.attributes.position,normal:g.attributes.normal,normalVersion:g.attributes.normal?.version,kinds:faceKinds()});
+      position:g.attributes.position,normal:g.attributes.normal,normalVersion:g.attributes.normal?.version,kinds:faceKinds(o,g)});
   }
   for(const o of visit(root)) {
     if(o.userData?.bakeCoverSteps)yield* o.userData.bakeCoverSteps(cover,worldScale,worldOf(o));

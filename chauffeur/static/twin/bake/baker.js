@@ -5,7 +5,8 @@ import { reachLights, reachMaterials, bakedLightSource } from './reach.js';
 import { placedCopies, copyInputs, modelRecords } from './model_occluders.js';
 import { encodeSlots, decodeSlots, sameSlots } from './slots.js';
 import { matchesEntry, cheapSignatures, lightFreshness, lightOccluders, pageDamage } from './freshness.js';
-import { keyInputs, sameKeyInputs, receiverMaterialInputs, viewerKeyInputsMatch } from './key_inputs.js';
+import { keyInputs, sameKeyInputs, receiverMaterialInputs, receiverKitRoles, viewerKeyInputsMatch } from './key_inputs.js';
+import { samePlantRevisions } from './geometry_key.js';
 import { BAKE_LIGHT_MATH_VERSION } from '../twin_light_math.js';
 import { gridLayout, gridPoints, pointsInRange, maskGridIndices, GRID_INVALID, GRID_MASK_RULE } from './grid_layout.js';
 import { createGridAccumulator } from './grid_pass.js';
@@ -72,8 +73,34 @@ function lampRuleStamp(view) {
 }
 
 function lampRulesMatch(manifest, view) {
+  if (manifest.lampKitRoles !== undefined) {
+    const proof = manifest.lampKitRoles;
+    const roleStamp = kitRoleStamps(view);
+    return proof?.rules === lampSlotStamp && proof.roles && typeof proof.roles === 'object' &&
+      !Array.isArray(proof.roles) && Object.entries(proof.roles).every(([role, stamp]) => roleStamp(role) === stamp);
+  }
   return manifest.lampRules === undefined
     ? JSON.stringify(lampRules) === LEGACY_LAMP_RULES : manifest.lampRules === lampRuleStamp(view);
+}
+
+const stamp = value => { const hash = fingerprint(); hash.add(JSON.stringify(value)); return hash.key(); };
+const lampSlotStamp = stamp(lampRules);
+function kitRoleStamps(view) {
+  const roles = view.kitMaterials || {};
+  const entries = new Map(), aliases = new Map();
+  for (const role of Object.keys(roles).sort()) {
+    const ref = roles[role];
+    const input = ref == null ? null : Object.keys(ref).sort().map(key => [key, ref[key]]);
+    entries.set(role, input);
+    // An unused role can become relevant by gaining an alias for an authored
+    // asset. Include the current reverse lookup in that asset's receipt stamp.
+    for (const id of new Set([ref?.id, ref?.asset])) if (id && id !== role) {
+      if (!aliases.has(id)) aliases.set(id, []);
+      aliases.get(id).push([role, input]);
+    }
+  }
+  return role => entries.has(role) || aliases.has(role)
+    ? stamp([entries.get(role), aliases.get(role)]) : 'missing';
 }
 
 export function viewerBakeInputsMatch(manifest, view) {
@@ -259,6 +286,7 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
   const plan = view.bakePlan || view.plan, enabled = ['high', 'max'].includes(view.tier);
   const inputLights = lights; // reachLights adds derived, metre-valued ranges.
   const inputs = enabled ? keyInputs(view) : null;
+  const yardProof = view.bakeStage ? {canonicalYard:true} : {};
   let viewerProof;
   const bakeView = Object.create(view); bakeView.plan = plan;
   let packed, assignmentHistory;
@@ -323,12 +351,14 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     delete m.bakeJob;
     if (jobId) m.bakeJob = jobId;
     const cheap = signatures(m);
-    return { ...m, ...viewerProof, lighting, keyInputs: inputs, realtime: realtime(m), lights: Object.fromEntries(Object.entries(m.lights).map(([id, e]) =>
+    return { ...m, ...viewerProof, ...yardProof, lighting, keyInputs: inputs, plantRevisions: atlas.plantRevisions || {}, realtime: realtime(m), lights: Object.fromEntries(Object.entries(m.lights).map(([id, e]) =>
       [id, matchesEntry(packed.entries[id], e) ? { ...e, cheap: cheap[id] } : e])) };
   };
   const unsigned = m => {
     const cheap = signatures(m);
-    return m.lighting !== lighting || !sameKeyInputs(m.keyInputs, inputs) || !lampRulesMatch(m, view) ||
+    return m.lighting !== lighting || !sameKeyInputs(m.keyInputs, inputs) || m.lampRules !== viewerProof.lampRules ||
+      (yardProof.canonicalYard && m.canonicalYard !== true) || !samePlantRevisions(m.plantRevisions, atlas.plantRevisions || {}) ||
+      JSON.stringify(m.lampKitRoles) !== JSON.stringify(viewerProof.lampKitRoles) ||
       JSON.stringify(m.realtime || {}) !== JSON.stringify(realtime(m)) ||
       lights.some(l => packed.entries[l.device] && m.lights[l.device]?.cheap !== cheap[l.device]);
   };
@@ -416,7 +446,10 @@ export function createBaker(view, { renderer, atlas, layout, lights, api: reques
     packed=layoutFor(atlas,layout,lights,assignmentHistory,m?.lights,records,view.materialManifest);
     lights=packed.lights;
     // Capture the viewer proof from the same prepared round as the exact keys.
-    viewerProof = {receiverMaterials: receiverMaterialInputs(view, atlas.room), lampRules: lampRuleStamp(view)};
+    const roles = receiverKitRoles(view, atlas, copies, records);
+    const roleStamp = kitRoleStamps(view);
+    viewerProof = {receiverMaterials: receiverMaterialInputs(view, atlas.room), lampRules: lampRuleStamp(view),
+      lampKitRoles: {rules: lampSlotStamp, roles: Object.fromEntries(roles.map(role => [role, roleStamp(role)]))}};
     if (m?.forceRound === activeForce) forcePending = false;
     if (!forcePending) activeForce = m?.forceRound || null;
     manifest = m && !packed.ownershipReset ? m : { pages: packed.pages, lights: {} };
