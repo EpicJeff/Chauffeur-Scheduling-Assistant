@@ -1424,6 +1424,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const loadingStatus = bakeLoadingStatus(document.getElementById('twin-controls'));
   const view = {
     bakedLighting: !editor && bakes ? createBakeExpectation(bakedLightExpected, {
+      lampsWhileLoading: tier === 'low',
       status(waiting) {
         loadingStatus(waiting);
         if (!waiting) view.bake?.showStatus?.();

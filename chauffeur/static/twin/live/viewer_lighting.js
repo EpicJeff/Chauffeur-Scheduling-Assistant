@@ -28,7 +28,7 @@ export function bakeLoadingStatus(host) {
   };
 }
 
-export function createBakeExpectation(expected, {status, setTimer = clock.setTimer, clearTimer = clock.clearTimer}) {
+export function createBakeExpectation(expected, {status, lampsWhileLoading = false, setTimer = clock.setTimer, clearTimer = clock.clearTimer}) {
   let pending = expected, timer = null, pool = null, complete = false;
   let ownership = new AbortController(), stopped = false;
   function setPool(next) {
@@ -49,6 +49,9 @@ export function createBakeExpectation(expected, {status, setTimer = clock.setTim
   function fallback() { if (settle()) pool?.invalidate(); }
   return {
     pending: () => pending,
+    // Low prepares its few real-time lamps quickly, so they light the rooms
+    // until the bake replaces them. Other tiers wait for the bake.
+    holdsLamps: () => pending && !lampsWhileLoading,
     fallback,
     // A stored bake is loading: each sign of progress gives it a full wait.
     found: waitAgain,
@@ -120,7 +123,7 @@ export function createPoolWarmup({bake, compile, covered, caster, current, show,
     const job = {ready:false, cancel:new AbortController()};
     const signal = job.cancel.signal;
     jobs.set(set, job);
-    const pending = bake.pending();
+    const pending = bake.holdsLamps();
     job.done = wait(active => compile(set, {signal:active,
       priority:() => requested === set ? ProgramPriority.picture : priority,
       include:object => !pending || !covered(object)}), signal)
@@ -135,10 +138,10 @@ export function createPoolWarmup({bake, compile, covered, caster, current, show,
       requested = next;
       resetWarmups(next);
     }
-    if (installing && bake.pending() && next !== 'hidden') return;
+    if (installing && bake.holdsLamps() && next !== 'hidden') return;
     if (next !== current()) {
-      if (next === 'hidden' && bake.pending()) { show(next); return; }
-      if (!warm(next).ready || bake.pending() && next !== 'hidden') return;
+      if (next === 'hidden' && bake.holdsLamps()) { show(next); return; }
+      if (!warm(next).ready || bake.holdsLamps() && next !== 'hidden') return;
       show(next);
       resetFrames();
     }

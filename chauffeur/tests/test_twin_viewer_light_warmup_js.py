@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 const {bakeLoadingStatus, createBakeExpectation, createPoolWarmup} = await import(process.argv[2]);
 const flush = async () => { for (let n=0; n<12; n++) await Promise.resolve(); };
 
-function setup(expected = false, panel = false, schedule = null, queued = false) {
+function setup(expected = false, panel = false, schedule = null, queued = false, lampsWhileLoading = false) {
   let time=0, shown='hidden', desired='point', paints=[], loading=[], warnings=[];
   const timers=new Map(), jobs=[];
   const clock={now:()=>time, setTimer(fn,ms){const id={};timers.set(id,[time+ms,fn]);return id;},
@@ -26,7 +26,7 @@ function setup(expected = false, panel = false, schedule = null, queued = false)
       assert.equal(strip.id,'twin-bake-status');assert.equal(strip.role,'status');
       assert.equal(strip.textContent,'Loading baked lighting');assert.ok(Object.hasOwn(strip.dataset,'loading'));
     } else assert.equal(host.children.length,0);
-  }, ...clock});
+  }, lampsWhileLoading, ...clock});
   const wall={covered:true}, prop={covered:false};
   const compile=(set, {include,signal,priority})=>{
     const materials=[wall,prop].filter(include);
@@ -56,6 +56,24 @@ function setup(expected = false, panel = false, schedule = null, queued = false)
   assert.equal(t.bake.pending(),true,'only shaders are left');
   for(const job of t.jobs)job.link();link(true);await flush();await done;
   assert.equal(committed,1);assert.equal(t.bake.pending(),false);
+}
+// Low lights its rooms with real-time lamps until the bake replaces them.
+{
+  const t=setup(true,true,null,true,true);t.warm.intent(true);
+  const first=t.jobs.find(job=>job.set==='point');
+  assert.deepEqual(first.materials,[t.wall,t.prop],'covered walls take part');
+  assert.equal(t.shown,'hidden','not before the shaders are linked');
+  first.link();await flush();t.frame();
+  assert.equal(t.shown,'point');assert.equal(t.bake.pending(),true);
+  assert.deepEqual(t.loading,[[true,true]],'the loading message stays');
+  assert.deepEqual(t.jobs.map(job=>job.set),['point'],'other light sets do not delay the bake');
+  let link, committed=0;
+  const done=t.bake.install(set=>{assert.equal(set,'point');return new Promise(resolve=>{link=resolve;});},
+    ()=>{committed++;assert.equal(t.shown,'point');});
+  await flush();assert.equal(t.shown,'point','the lamps stay on while the bake is prepared');
+  link();await done;
+  assert.equal(committed,1);assert.equal(t.shown,'point');assert.deepEqual(t.loading,[[true,true],[true,false]]);
+  t.warm.stop();t.bake.stop();
 }
 // An abandoned install counts its wait again.
 {
