@@ -77,6 +77,26 @@ const tests={
   assert.equal(atlasFor(changed).key,atlasFor(plan).key);
   assert.equal(atlasJob(built.root,changed,options).cacheKey,atlasJob(built.root,plan,options).cacheKey);
  },
+ test_look_settings_leave_atlas_and_lamp_keys_unchanged() {
+  const before=structuredClone(plan),b=before.buildings[0],s=before.site;
+  b.fireplaces=[{id:'room-fire', model:'fire'}];
+  b.porches=[{id:'porch',doors:[{id:'porch-door',model:'door-a'}],fireplaces:[{id:'porch-fire',model:'fire'}]}];
+  s.fireplaces=[{id:'yard-fire',at:[5,5],model:'fire'}];
+  const after=structuredClone(before),ab=after.buildings[0],as=after.site;
+  for(const host of [...ab.items,...ab.openings,...ab.fireplaces,...ab.porches[0].doors,
+                     ...ab.porches[0].fireplaces,...as.fireplaces,...as.furniture,...as.planting]) {
+   Object.assign(host,{texture_density:48,keep_materials:true});
+  }
+  const atlas=atlasFor(before),next=atlasFor(after);
+  assert.equal(next.key,atlas.key);
+  assert.equal(atlasJob(built.root,after,options).cacheKey,atlasJob(built.root,before,options).cacheKey);
+  const inputs=hash(before),nextInputs=hash(after);
+  assert.notEqual(inputs,'');
+  assert.equal(nextInputs,inputs);
+  const lamp={device:'lamp',at:[0,0,0],reach:'receivers',occluders:inputs},slot={bank:0,channel:0};
+  assert.equal(lightKey(next,{...lamp,occluders:nextInputs},slot),lightKey(atlas,lamp,slot));
+  assert.equal(gridKey(next,lamp,slot),gridKey(atlas,lamp,slot));
+ },
  test_moving_an_item_keeps_atlas_key() {
   const baseline=atlasFor(plan).key,worker=atlasJob(built.root,plan,options).cacheKey;
   for(const edit of [p=>p.buildings[0].items[0].rotation=90,

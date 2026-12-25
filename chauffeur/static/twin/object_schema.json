@@ -1,6 +1,8 @@
 {
   "shutter_styles": {"louvred":"Louvred", "panel":"Raised panel", "flat_panel":"Flat panel", "board_batten":"Board and batten", "bahama":"Bahama"},
   "common": {
+    "texture_density": {"type":"number", "nullable":true, "positive":true, "default":null, "shelf":false},
+    "keep_materials": {"type":"boolean", "nullable":true, "default":null, "shelf":false},
     "model_materials": {"type":"object", "default":{}},
     "name": {"type":"text", "default":"", "max":100},
     "rotation": {"type":"angle", "default":0},
@@ -54,6 +56,8 @@
     "unit_types": {"type":"unit_types", "kind":"window", "label":"Unit types", "nullable":true, "default":null, "shelf":false},
     "transom": {"type":"transom", "kind":"window", "label":"Transom", "nullable":true, "default":null, "shelf":false},
     "entity": {"type":"ha_entity", "kind":"garage", "label":"Open/closed from", "domains":["cover","binary_sensor"], "default":null},
+    "texture_density": {"type":"number", "nullable":true, "positive":true, "default":null, "shelf":false},
+    "keep_materials": {"type":"boolean", "nullable":true, "default":null, "shelf":false},
     "model_materials": {"type":"object", "default":{}},
     "door_style": {"type":"choice","kind":"door","label":"Door style","choices":["six_panel","two_panel","three_panel","four_panel","five_panel","flush","full_lite","half_lite","fifteen_lite","louvered"],"labels":{"six_panel":"Six panel","two_panel":"Two panel","three_panel":"Three panel","four_panel":"Four panel","five_panel":"Five panel shaker","flush":"Flush","full_lite":"Full glass","half_lite":"Half glass","fifteen_lite":"Fifteen lite","louvered":"Louvered"},"default":"six_panel"},
     "window_type": {"type":"choice", "kind":"window", "label":"Window type", "choices":["double_hung","single_hung","casement","slider","awning","fixed","picture"], "labels":{"double_hung":"Double hung","single_hung":"Single hung","casement":"Casement","slider":"Slider","awning":"Awning","fixed":"Fixed","picture":"Picture"}, "default":"double_hung"},

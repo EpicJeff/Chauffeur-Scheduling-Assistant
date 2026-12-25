@@ -3,7 +3,7 @@ import { buildingFootprint, inPolygon } from './twin_ground.js';
 import { allPorches } from './gutter_presence.js';
 import { pathSurfacePolygons } from './path_shapes.js';
 import { plantSpeciesMap } from './plant_species.js';
-import { plantSeason } from './sky/seasons.js';
+import { plantSeason } from './plant_season.js';
 
 // The same building-local footprint and porch outlines used to place furniture.
 export function bedPlantObstacles(plan) {

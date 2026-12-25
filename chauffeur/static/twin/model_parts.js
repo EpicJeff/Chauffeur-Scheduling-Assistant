@@ -29,6 +29,22 @@ export function validateLodReduce(value) {
     return lodReduce({ lod_reduce: [row] }, 0);
   });
 }
+export const LOOK_DEFAULTS = Object.freeze({ texture_density: null, keep_materials: false });
+
+export function validateTextureDensity(value) {
+  if (value !== null && (!Number.isFinite(value) || value <= 0)) {
+    throw new RangeError('Choose Auto or a finite texture density above zero.');
+  }
+  return value;
+}
+
+export function validateKeepMaterials(value, { perCopy = false } = {}) {
+  if (typeof value !== 'boolean' && !(perCopy && value === null)) {
+    throw new TypeError('Choose whether to keep the model materials.');
+  }
+  return value;
+}
+
 export const FEET_PER_METRE = 3.28084;
 const TURNS = [0, 90, 180, 270];
 

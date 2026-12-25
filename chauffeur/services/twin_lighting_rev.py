@@ -25,6 +25,7 @@ _DISPLAY = frozenset(('name', 'label', 'notes'))
 # identity explicitly excludes those mirrored choices. Neither generator nor
 # reach reads src. A rename also marks its record person-owned via twin_edit.
 _NEUTRAL = _DISPLAY | {'src'}
+_LOOK_SETTINGS = frozenset(('texture_density', 'keep_materials'))
 _CHILDREN = _PIECES | _SINGLE
 _CONTEXTS = {
     'model': {'buildings': 'building', 'site': 'site'},
@@ -42,6 +43,16 @@ def _canonical(value, context='unknown'):
         return value
     neutral = _NEUTRAL if context in ('piece', 'building') else ('id',) if context == 'column' else ('camera_views',) if context == 'model' else ()
     children = _CONTEXTS.get(context, {})
+    if context in ('building', 'piece', 'site'):
+        children = {**children, 'doors': 'look_host', 'fireplaces': 'look_host'}
+    if context == 'model':
+        children = {**children, 'light_fixtures': 'fixture_groups'}
+    if context == 'site':
+        children['compose_overrides'] = 'compose_overrides'
+    elif context == 'compose_overrides':
+        children = {'properties': 'compose_properties'}
+    if context in ('piece', 'look_host'):
+        neutral = set(neutral) | _LOOK_SETTINGS
     result = {}
     for key, item in sorted(value.items()):
         # camera_views is consumed by camera preview/facing UI only. Fixture
@@ -49,7 +60,12 @@ def _canonical(value, context='unknown'):
         if key in neutral or context == 'site' and key == 'mow_zones':
             continue
         if type(item) in (dict, list):
-            item = _canonical(item, children.get(key, 'unknown'))
+            if context == 'compose_properties' and item and type(item) is dict and item.keys() <= _LOOK_SETTINGS:
+                continue
+            child_context = 'look_host' if context in ('compose_properties', 'fixture_groups') else children.get(key, 'unknown')
+            item = _canonical(item, child_context)
+            if context == 'compose_overrides' and key == 'properties' and not item and value[key]:
+                continue
         elif type(item) is float and item.is_integer():
             item = int(item)
         result[key] = item

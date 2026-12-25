@@ -1,3 +1,4 @@
+import { LOOK_DEFAULTS } from './model_parts.js';
 import { wallFaceFrame } from './wall_face.js';
 // Wall-hosted room fireplaces; mirrors services/twin_room_fireplaces.py.
 // Pure building-local feet, shared by the editor, geometry and fire fixtures.
@@ -10,7 +11,7 @@ export const DOES_NOT_FIT = 'The fireplace does not fit on this wall.';
 export const OPENING = 'The fireplace overlaps a door or window.';
 export const OTHER_FIREPLACE = 'The fireplace overlaps another fireplace.';
 export const OPS = ['add_fireplace', 'update_fireplace', 'delete_fireplace'];
-export const FIELDS = ['host','at','placement','width_ft','depth_ft','surround_ft','band_in','firebox','mantel','hearth','model','fire','materials'];
+export const FIELDS = ['host','at','placement','width_ft','depth_ft','surround_ft','band_in','firebox','mantel','hearth','model','fire','materials',...Object.keys(LOOK_DEFAULTS)];
 const EPS = 1e-6;
 const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const lost = v => ['ghost','proposal'].includes(v?.state);

@@ -4,6 +4,8 @@ Design: `2026-12-23-twin-baked-tier.md`, section "Models piece" (approved 2026-1
 
 **What the owner can do once it lands:** open the house on Low with fewer draws for the same models, choose texture resolution per model and per placed copy, and keep original materials where they matter.
 
+**Goal (owner):** look like High, or as close as possible, and run like Low, about 30 fps on the panel.
+
 ## Why
 
 On Low, a copy of the owner's house with reduced models is 396 draws and 584k triangles (v2.499.1219, PC). By material name, roughly 190 of those draws are model parts. One mesh per model should remove about 130 to 150. That is an estimate from the names; task 29 measures it.
@@ -26,17 +28,18 @@ Parts that are see-through or cut out, glow, belong to a lamp or a hosted light,
 - The reducers already carry each part's UVs onto the light mesh, and parts are never joined there. So the texture is made by drawing each part's colour into the new layout. The result matches what the Library's Compare already shows.
 - **A plain-coloured part needs one small swatch**, shared by equal colours. A chart too small to hold a few texels also becomes a swatch of its average colour.
 - Textured parts are unwrapped into flat charts: connected faces within 45 degrees of the chart's direction. Faces that would overlap in a chart start another.
-- Two maps: colour (sRGB), and roughness with metalness at half size, left out when one value fits all. No bump map. This is one of the differences the design accepts; task 29 checks it by eye.
+- Two maps: colour (sRGB), and roughness with metalness at half size, left out when one value fits all. Library materials give the maps High uses, so a look is closer to High than Low is today.
+- **Normal map: an option per model and per placed copy, off by default** (owner, 2026-12-24). Same size as colour, redrawn into the new layout. Task 29 compares High with looks without and with it, and the panel proof times it alone; if it is cheap enough, propose it on by default.
 - Empty space is filled from the nearest colours so that smaller mip levels do not pick up background.
 - It is drawn on the CPU in a worker. That makes it testable in Node and keeps it off the graphics card while the editor is in use.
 
 ### Resolution
 
-Texels per foot of the model as placed. **Auto** is 32 a foot, up to 1024 a side. Any number can be chosen instead. There is no hard limit; the size and memory are shown. If a device cannot hold the texture, the maker halves it and says so. When copies that look the same ask for different values, the highest wins.
+Texels per foot of the model as placed. **Auto** is 32 a foot, up to 1024 a side. Any number can be chosen instead. There is no hard limit; the size and memory are shown. If a device cannot hold the texture, the maker halves it and says so. When copies that look the same ask for different values, the highest wins. How large the copy is placed counts too, in steps, so resizing a copy a little does not remake its look.
 
 ## Data
 
-- Model record and placed copy (objects, openings, yard furniture): `texture_density` (`null` = Auto on a model, "as the model" on a copy; otherwise a number above 0) and `keep_materials` (true, false; on a copy also `null` = as the model). Neither may change an atlas, lamp or occluder key.
+- Model record and placed copy (objects, openings, yard furniture): `texture_density` (`null` = Auto on a model, "as the model" on a copy; otherwise a number above 0) `keep_materials` and `normal_maps` (true, false; on a copy also `null` = as the model). None of them may change an atlas, lamp or occluder key.
 - `DATA_DIR/twin/looks/<key>.glb`, and `looks.json`: `{version, looks: {<key>: {asset, bytes, width, height, triangles, draws, density}}}`.
 - Routes: `GET /api/house/looks` and `GET /api/house/looks/{key}.glb` (WALL_OR_SERVICE), `PUT /api/house/looks/{key}.glb` and `PUT /api/house/looks` (PARENTS). Saving the list drops files that are in neither the new list nor the one before it.
 

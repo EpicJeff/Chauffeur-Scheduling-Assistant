@@ -1,3 +1,4 @@
+import { LOOK_DEFAULTS } from './model_parts.js';
 // Freestanding yard fireplaces. Canonical record mirrors twin_yard_fireplaces.py.
 import { PORCH_FIREPLACE as P, porchFireplace, recordError as porchRecordError } from './porch_fireplaces.js';
 import { groundAt, inPolygon, buildingFootprint } from './twin_ground.js';
@@ -8,7 +9,7 @@ import { loadModel, modelMaterialKit, applyPartMaterials, disposeObject } from '
 import { modelFitSource, normaliseModel } from './objects.js';
 import * as THREE from 'three';
 
-export const FIELDS=['at','rotation','width_ft','depth_ft','height_ft','chimney','band_in','firebox','mantel','hearth','model','fire','materials'];
+export const FIELDS=['at','rotation','width_ft','depth_ft','height_ft','chimney','band_in','firebox','mantel','hearth','model','fire','materials',...Object.keys(LOOK_DEFAULTS)];
 const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const SETTINGS='Choose valid outdoor fireplace settings.';
 export function recordError(value){

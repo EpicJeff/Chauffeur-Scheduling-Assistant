@@ -10,6 +10,8 @@ import math
 from pathlib import Path
 import re
 
+from services import twin_model_parts
+
 SCHEMA = json.loads((Path(__file__).resolve().parents[1] / 'static/twin/object_schema.json').read_text(encoding='utf-8'))
 BUILTIN_MODELS = {'builtin-mower': 'mower', 'builtin-mower-dock': 'mower_dock'}
 BUILTIN_MODELS.update({'builtin-robot-vacuum': 'robot_vacuum', 'builtin-robot-mop': 'robot_mop',
@@ -51,8 +53,30 @@ def validate_model_materials_shape(value):
             raise ValueError(f'Part {key} needs a material string and may set texture (real or model) and tiles.')
 
 
+LOOK_FIELDS = tuple(twin_model_parts.LOOK_DEFAULTS)
+
+
+def validate_copy_look_fields(piece):
+    if 'texture_density' in piece:
+        twin_model_parts.validate_texture_density(piece['texture_density'])
+    if 'keep_materials' in piece:
+        twin_model_parts.validate_keep_materials(piece['keep_materials'], per_copy=True)
+
+
 def validate_plan_model_materials(plan):
     """Refuse malformed overrides before a whole-plan save or normalization."""
+    # Include porch detail, fireplace and composed planting records.
+    def visit(value):
+        if isinstance(value, list):
+            for child in value:
+                visit(child)
+        if isinstance(value, dict):
+            validate_copy_look_fields(value)
+            for key, child in value.items():
+                if key not in ('materials', 'model_materials'):
+                    visit(child)
+
+    visit(plan)
     owners = []
     buildings = plan.get('buildings', [])
     for building in buildings if isinstance(buildings, list) else []:
@@ -72,6 +96,10 @@ def validate_plan_model_materials(plan):
 
 
 def validate(field, value, spec):
+    if field == 'texture_density':
+        return twin_model_parts.validate_texture_density(value)
+    if field == 'keep_materials':
+        return twin_model_parts.validate_keep_materials(value, per_copy=True)
     number = lambda v: type(v) in (int, float) and math.isfinite(v)
     if value is None and spec.get('nullable'):
         return None
