@@ -94,7 +94,7 @@ OPT_IN_SHOTS += ('twin-sky-orbit', 'twin-first-person')
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
 OPT_IN_SHOTS += RICH_PART_SHOTS
-OPT_IN_SHOTS += ('library-models-online', 'library-models-compare')
+OPT_IN_SHOTS += ('library-models-online', 'library-models-compare', 'library-merged-model', 'twin-copy-on-low')
 FIRE_SHOTS = ('twin-fire-default', 'twin-fire-pit-close', 'twin-fire-gas-close',
               'twin-fire-fireplace-close', 'twin-fire-effect-close', 'twin-fire-smoke-close')
 OPT_IN_SHOTS += FIRE_SHOTS
@@ -108,7 +108,7 @@ ALPHA_STONE_STILLS = ('twin-alpha-stone', 'twin-alpha-stone-focus', 'twin-alpha-
 OPT_IN_SHOTS += ('twin-alpha-stone',)
 REFERENCE_SLOPE_SHOTS = ('twin-reference-slope', 'twin-reference-slope-overview')
 OPT_IN_SHOTS += ('twin-grade-marks-close',) + REFERENCE_SLOPE_SHOTS
-OPT_IN_SHOTS += ('twin-publish-draft',)
+OPT_IN_SHOTS += ('twin-publish-draft', 'twin-low-model-status')
 OPT_IN_SHOTS += ('twin-editor-pc-bake',)
 OPT_IN_SHOTS += ('config-bake-runner',)
 OPT_IN_SHOTS += ('twin-bake-runner',)
@@ -313,6 +313,8 @@ SURFACE_LABELS.update({name: 'Placed speaker playing and idle' for name in
 SURFACE_LABELS.update(dict(zip(SKY_ORBIT_STILLS, ('house orbit at its default height', 'house orbit at eye height', 'look-up tilt at a high sun'))))
 SURFACE_LABELS['library-models-online'] = 'online model library'
 SURFACE_LABELS['library-models-compare'] = 'model detail comparison'
+SURFACE_LABELS['library-merged-model'] = 'Original and Merged model comparison with Low settings'
+SURFACE_LABELS['twin-copy-on-low'] = 'open On Low settings on a placed model'
 SURFACE_LABELS.update(dict(zip(FIRE_SHOTS, ('all fires at night, default overview',
     'wood fire pit at night', 'round and linear gas tables at night',
     'porch fireplace at night', 'fire effect trough at night', 'wood smoke above the flame tips at night'))))
@@ -340,6 +342,7 @@ SURFACE_LABELS.update(dict(zip(ALPHA_STONE_STILLS, (
     'Grill islands: RGBA stone keeps the cutout path, RGB stone loads opaque',
     'Grill island end faces: hidden doors behind the cutout stone'))))
 SURFACE_LABELS['twin-publish-draft'] = 'draft publish, preview and back to published controls'
+SURFACE_LABELS['twin-low-model-status'] = 'Low model preparation notice and model details'
 SURFACE_LABELS['twin-editor-pc-bake'] = 'editor PC bake progress with Publish and Cancel'
 SURFACE_LABELS['config-bake-runner'] = 'bake runner token controls with an invented set-token status'
 SURFACE_LABELS['twin-bake-runner'] = 'dedicated PC bake runner idle status with an invented credential'
@@ -776,6 +779,16 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && seen('.editor-publish')
       && document.querySelector('.editor-publish').textContent.includes('Draft not live');
   }
+  if (shot === 'twin-copy-on-low') {
+    ready = path.endsWith('/house/editor') && twin;
+    if (final) ready = ready && seen('#piece-card [data-copy-on-low][open] [data-look-field="texture_density"]')
+      && window.__editor.selected()?.pieceId === 'demo-low-bench';
+  }
+  if (shot === 'twin-low-model-status') {
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    if (final) ready = ready && seen('.editor-low-models details[open]')
+      && document.querySelector('.editor-low-models summary').textContent.includes('normal look on Low');
+  }
   if (shot === 'twin-editor' || shot === 'twin-awning-editor' || shot === 'twin-awning-box-editor' || shot === 'twin-posts') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
     if (final) ready = ready && seen('#piece-card')
@@ -1132,6 +1145,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && seen('[data-plant][aria-pressed="true"]')
       && document.querySelector('[data-plant-name]')?.value === 'Demo Weeping Maple'
       && Number(document.querySelector('[data-plant-cost]')?.dataset.triangles) > 0;
+  }
+  if (shot === 'library-merged-model') {
+    ready = path.endsWith('/house/library') && seen('[data-model-level="merged"]');
+    if (final) ready = ready && seen('.library-compare-labels') && seen('[data-merged-model]')
+      && document.querySelector('.library-compare-labels span:last-child')?.textContent.startsWith('Merged')
+      && document.querySelector('[data-look-cost]')?.textContent.includes('instead of');
   }
   if (shot === 'library-models-compare') {
     ready = path.endsWith('/house/library') && seen('[data-action="compare"]');
@@ -1539,7 +1558,7 @@ def capture(out, shots, timeout=82, clip=False):
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
         isolated = ('twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-grade-marks-close', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-dormer-interior', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras', 'twin-speaker')
-        isolated += REFERENCE_SLOPE_SHOTS + ('twin-publish-draft', 'twin-editor-pc-bake')
+        isolated += REFERENCE_SLOPE_SHOTS + ('twin-publish-draft', 'twin-editor-pc-bake', 'twin-low-model-status')
         isolated += ('config-bake-runner',)
         isolated += PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS
         isolated += ('twin-bake-runner',)
@@ -3214,6 +3233,10 @@ def _capture_pages(served, data, token, out, shots):
         editor_shots.extend(name for name in WALL_FIT_SHOTS if name in shots)
         if 'twin-editor-pc-bake' in shots:
             editor_shots.append('twin-editor-pc-bake')
+        if 'twin-low-model-status' in shots:
+            editor_shots.append('twin-low-model-status')
+        if 'twin-copy-on-low' in shots:
+            editor_shots.append('twin-copy-on-low')
         if 'twin-shutters' in shots:
             editor_shots.append('twin-shutters')
         if 'twin-window-types' in shots:
@@ -3226,6 +3249,8 @@ def _capture_pages(served, data, token, out, shots):
             browser = desktop.context.browser
             first_editor_shot = editor_shots[0] if editor_shots else 'twin-downspout-hand'
             editor_viewport = dict(width=1280, height=800) if editor_shots == ['twin-gizmo'] else dict(width=1600, height=900)
+            if editor_shots == ['twin-low-model-status']:
+                editor_viewport = dict(width=390, height=844)
             with browser.new_context(viewport=editor_viewport,
                     device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
                     service_workers='block') as editor_context:
@@ -3233,6 +3258,9 @@ def _capture_pages(served, data, token, out, shots):
                 setup_page(editor)
                 if 'twin-editor-pc-bake' in editor_shots:
                     editor.route('**/api/house/bake-queue', lambda route: route.fulfill(json=data['editor_pc_bake']))
+                if 'twin-low-model-status' in editor_shots:
+                    editor.route('**/api/house/looks/*.glb', lambda route: route.fulfill(status=503)
+                                 if route.request.method == 'PUT' else route.continue_())
                 noon = now.replace(hour=12, tzinfo=timezone.utc).isoformat()
                 with _shot_stage(first_editor_shot, 'editor', timeout=TWIN_READY_TIMEOUT):
                     H.open_editor(editor, served, timeout=TWIN_READY_TIMEOUT)  # cold start on an empty profile
@@ -3311,6 +3339,13 @@ def _capture_pages(served, data, token, out, shots):
                             }""")
                         elif shot == 'twin-publish-draft':
                             editor.wait_for_function("() => document.querySelector('.editor-publish')?.textContent.includes('Draft not live')", timeout=READY_TIMEOUT)
+                        elif shot == 'twin-copy-on-low':
+                            editor.evaluate("() => window.__twinEditor.selectionStore.set([{pieceId:'demo-low-bench',kind:'furniture'}])")
+                            low = editor.locator('#piece-card [data-copy-on-low]')
+                            low.locator('summary').click(timeout=TWIN_READY_TIMEOUT)
+                            low.locator('[data-look-field="texture_density"]').scroll_into_view_if_needed()
+                        elif shot == 'twin-low-model-status':
+                            editor.locator('.editor-low-models summary').click(timeout=TWIN_READY_TIMEOUT)
                         elif shot == 'twin-slow-frame-guard':
                             editor.evaluate("""async sample => {
                               const {mountSlowFrameGuard} = await import('/static/twin/editor/slow_frame_guard.js');
@@ -4221,7 +4256,7 @@ def _capture_pages(served, data, token, out, shots):
                             data.setdefault('plant_species_stats', {})[still] = page.evaluate('() => window.__twin.stats()')
                             page.screenshot(path=str(out / (still + '.png')), full_page=False, animations='disabled')
             print('plant species stats', data['plant_species_stats'])
-        for library_shot in ('library-models', 'library-anchor-rotation', 'library-default-mount', 'library-models-online', 'library-models-compare'):
+        for library_shot in ('library-models', 'library-anchor-rotation', 'library-default-mount', 'library-models-online', 'library-models-compare', 'library-merged-model'):
             if library_shot not in shots:
                 continue
             from tools.demo_seed import seed_library_model, seed_library_anchor_rotation, seed_library_default_mount, seed_library_compare
@@ -4260,6 +4295,10 @@ def _capture_pages(served, data, token, out, shots):
                         page.locator('[data-model-level="1"]').click(timeout=MODEL_READY_TIMEOUT)
                         page.locator('[data-action="compare"]').click(timeout=MODEL_READY_TIMEOUT)
                         page.locator('[data-model-levels]').scroll_into_view_if_needed()
+                    elif library_shot == 'library-merged-model':
+                        page.locator('[data-model-level="merged"]').click(timeout=MODEL_READY_TIMEOUT)
+                        page.locator('[data-action="compare"]').click(timeout=MODEL_READY_TIMEOUT)
+                        page.locator('[data-look-cost]').scroll_into_view_if_needed()
                     elif library_shot == 'library-default-mount':
                         page.locator('[data-default-mount]').scroll_into_view_if_needed()
                     else:
@@ -5193,6 +5232,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-publish-draft' in shots:
             from tools.demo_seed import seed_publish_draft
             seed_publish_draft()
+        if 'twin-low-model-status' in shots or 'twin-copy-on-low' in shots:
+            from tools.demo_seed import seed_low_model_status
+            seed_low_model_status(copy_settings='twin-copy-on-low' in shots)
         if 'twin-editor-pc-bake' in shots:
             from tools.demo_seed import seed_editor_pc_bake
             data['editor_pc_bake'] = seed_editor_pc_bake()

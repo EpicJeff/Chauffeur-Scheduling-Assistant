@@ -59,8 +59,10 @@ export function watchTwinPlan(view, {
     const roundChanged = !known || next.round !== known.round;
     const bakeChanged = !known || next.bake !== known.bake;
     const kitChanged = !known || next.kit_id !== known.kit_id;
+    const looksChanged = !!known && next.looks !== known.looks;
     if (!roundChanged && !bakeChanged && !kitChanged && next.site === known.site && next.stage === known.stage) {
       if(neighbourhoodChanged)view.reloadNeighbourhood?.();
+      if (looksChanged || view.lookReadIncomplete) await view.refreshLooks?.({refresh:looksChanged,retry:!looksChanged});
       known=next;return;
     }
     const snapshot = await read(withDraft('api/house/twin'));
@@ -80,6 +82,7 @@ export function watchTwinPlan(view, {
         if (rebuild) await view.rebuild(snapshot.plan || { buildings: [], site: {} }, { yardLater: true });
         else if (bakeChanged) await view.bake?.refresh?.();
       }
+      if (looksChanged || view.lookReadIncomplete) await view.refreshLooks?.({refresh:looksChanged,retry:!looksChanged});
     } catch (error) {
       Object.assign(view, previous);
       if (!error?.network && error?.name !== 'AbortError' && !halt.signal.aborted) known = next;

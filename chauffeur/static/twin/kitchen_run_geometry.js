@@ -1,7 +1,7 @@
 // Wall-local feet: x is distance along the wall, y is height, z is roomward.
 // Ownership stays on the source parts; the generator's static batch preserves
 // their ranges and exact pick geometry while merging all runs on this level.
-import { kitchenRun, elementFootprintIn, islandBackSpan, panelInsets, runFrame, islandFrame, runSpan, runTop, runDepth, runError, runFit, runUpperCuts, runCorners, elementSpec, canOwnCorner, applianceHandleRight, hoodCanopySides, lineSpan, hostSpan, stackedBottom, SIZES, HOOK_RAIL_BAND_IN, MICROWAVE_MESSAGES, STACKED_TALL_TYPES } from './kitchen_runs.js';
+import { kitchenRun, elementFootprintIn, islandBackSpan, panelInsets, runFrame, islandFrame, runSpan, runTop, runDepth, runError, runFit, runUpperCuts, runCorners, runModelIndex, elementSpec, canOwnCorner, applianceHandleRight, hoodCanopySides, lineSpan, hostSpan, stackedBottom, SIZES, HOOK_RAIL_BAND_IN, MICROWAVE_MESSAGES, STACKED_TALL_TYPES } from './kitchen_runs.js';
 import { buildBuiltInParts, stackedSplit } from './built_in_parts.js';
 import { buildBathParts, buildFreestandingTub } from './bath_parts.js';
 import { porchFireplace } from './porch_fireplaces.js';
@@ -183,7 +183,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,detail=TIER
     cuts.push(...[...new Set(bad.flatMap(r=>r.slice(2)).filter(Number.isFinite))].map(v=>[1,v]));
     const bucket=slot=>{if(!buckets.has(slot))buckets.set(slot,[]);return buckets.get(slot);};
     const route=(g,slot,emit=null)=>{
-      // Only runModelFitMessages sets modelSlotsOnly to collect the real model slots.
+      // Slot collection needs the real dimensions but no render meshes.
       if(ctx.modelSlotsOnly){g.dispose();return;}
       if(localTransform)bakeMatrix(g,localTransform);
       const put=(part,key)=>{bakeMatrix(part,frame);if(emit)emit(part,key);else bucket(key).push(part);};
@@ -433,7 +433,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,detail=TIER
         }
       }
       const x=(a+b)/2;
-      if(e.faucet_model)fitted(e.faucet_model,`${index}:faucet`,x-4*I,x+4*I,ct,
+      if(e.faucet_model)fitted(e.faucet_model,runModelIndex(index,'faucet'),x-4*I,x+4*I,ct,
         !island&&e.upper.type!=='none'?Math.min(ct+16*I,ub):ct+16*I,.5*I,10*I);
       else{
         runFaucet(box,'appliance',x,ct,I);
@@ -950,12 +950,12 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,detail=TIER
         const savedTop=top;top=besideStack?ht-3*I:ht;crown(a,b,d);top=savedTop;continue;
       }else if(type==='microwave'){
         const mt=bottom+(e.upper.height_in??17)*I,md=15.5*I;
-        const opening=e.upper.model?modelOpening(e.upper.model,`${s.element}:upper`,a,b,bottom,top-.75*I,md):null;
+        const opening=e.upper.model?modelOpening(e.upper.model,runModelIndex(s.element,'upper'),a,b,bottom,top-.75*I,md):null;
         if(opening){
           openingCarcass(a,b,bottom,top,ud,opening);openingStiles(a,b,opening,ud);
           openingAbove(a,b,opening.top,top,ud);crown(a,b,ud);continue;
         }
-        if(e.upper.model)fitted(e.upper.model,`${s.element}:upper`,a,b,bottom,mt,0,md);
+        if(e.upper.model)fitted(e.upper.model,runModelIndex(s.element,'upper'),a,b,bottom,mt,0,md);
         else{
           box('appliance',a,b,bottom,mt,0,md);
           box('dark',a+gap,a+(b-a)*.7,bottom+gap,mt-gap,md,md+.05*I);
@@ -984,7 +984,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,detail=TIER
         if(left.clear&&Math.abs(a-original.lo_ft)<EPS)a-=3*I;
         if(right.clear&&Math.abs(b-original.hi_ft)<EPS)b+=3*I;
         const mid=(a+b)/2,w=b-a,low=66*I,canopyTop=78*I,bandTop=80*I,neck=w*.6;
-        if(e.upper.model){fitted(e.upper.model,`${s.element}:upper`,a,b,low,ceilingTop,.375*I,21*I);continue;}
+        if(e.upper.model){fitted(e.upper.model,runModelIndex(s.element,'upper'),a,b,low,ceilingTop,.375*I,21*I);continue;}
         const taper=(y0,y1,w0,w1,d0,d1)=>{
           if(y1<=y0+EPS||w<=EPS)return;
           const g=boxGeometry(w0,y1-y0,d0),pos=g.attributes.position;
@@ -1007,7 +1007,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,detail=TIER
       }else if(type==='hood'){
         const offset=(p.backsplash==='full'||e.backsplash==='full') ? .375*I : 0;
         const low=bottom+6*I,high=Math.min(low+12*I,top);
-        if(e.upper.model){fitted(e.upper.model,`${s.element}:upper`,a,b,low,top,offset,21*I+offset);continue;}
+        if(e.upper.model){fitted(e.upper.model,runModelIndex(s.element,'upper'),a,b,low,top,offset,21*I+offset);continue;}
         const g=boxGeometry(b-a,high-low,ud),pos=g.attributes.position;
         for(let i=0;i<pos.count;i++)if(pos.getY(i)>0){pos.setX(i,pos.getX(i)*.5);pos.setZ(i,pos.getZ(i)*.6);}
         g.computeVertexNormals();g.translate((a+b)/2,(low+high)/2,ud/2+offset);route(g,'appliance');

@@ -13,6 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 STUBS = r"""
 import {createCards} from 'CARDS_URL';
 export const mountTwin=async()=>globalThis.editorView;
+export const mountSlowFrameGuard=()=>{};
+export const mountViewMode=()=>{};
+export const mountLightPreview=()=>null;
+export const mountGameView=()=>{};
 export const runDirector=async()=>{};
 export const createPanel=()=>({message(){},readOnly(){},events(){},reset(){},dispose(){}});
 export function createSceneTools(options){
@@ -44,6 +48,10 @@ export const createPlace=()=>({sync(){},isOpen:()=>false});
 export const createBuildGhosts=()=>({clear(){},sync(){},settle(){},count:()=>0});
 export const createStatusChip=()=>({update(){}});
 export const createBakeQueue=()=>({connected:()=>false,setRound(){},dispose(){}});
+export const createLookQueue=options=>(globalThis.lookQueueOptions=options,{
+ request(reason){(globalThis.lookRequests ||= []).push(reason);},dispose(){globalThis.lookQueueDisposed=true;}
+});
+export const rememberBedPlantNote=()=>{};
 export const startEditorBake=()=>{};
 export const createSteps=()=>({render(){},open(){},close(){},activate(){}});
 export const createChecks=()=>({sync(){},dismiss(){}});
@@ -84,7 +92,8 @@ try {
  let seq=0,rounds=[{id:0}],saved=new Map([[0,structuredClone(plan)]]),holdResponse=null,holdRender=null;
  const writes=[],reverts=[];let sheetReads=0,stateReads=0,failSheets=false,sessionStarts=0,settles=0;
  const response=(status,body)=>({ok:status<400,status,text:async()=>JSON.stringify(body)});
- const state=()=>({plan:structuredClone(plan),model:structuredClone(plan),rounds:structuredClone(rounds),cost:{},build:null});
+ let publishedRound=0;
+ const state=()=>({plan:structuredClone(plan),model:structuredClone(plan),rounds:structuredClone(rounds),cost:{},build:null,published:{round:publishedRound}});
  const record=()=>{const id=++seq;saved.set(id,structuredClone(plan));rounds.push({id});return id;};
  const piece=id=>plan.buildings[0].solar_zones.concat(plan.buildings[0].openings).find(p=>p.id===id);
  globalThis.fetch=window.fetch=async(url,init={})=>{
@@ -95,6 +104,7 @@ try {
   if(path==='editor/start-over'&&!config.case){plan={buildings:[],site:{}};rounds=[];record();return response(200,state());}
   if(path==='editor/sheets'){sheetReads++;if(failSheets)throw Error('Sheets temporarily unavailable');return response(200,{sources:[],page_roles:[],place:{buildings:[{id:'b'}]}});}
   if(path==='twin/kit/modern_farmhouse')return response(200,{});
+  if(path==='twin/revision')return {...response(200),json:async()=>({round:publishedRound,looks:'new manifest'})};
   if(path==='editor/state'){stateReads++;return response(200,state());}
   if(path==='editor/session'){sessionStarts++;return response(200,{cleaned:250,saved:{name:'Before cleanup 2026-11-16'}});}
   if(path==='twin/revert'){
@@ -135,13 +145,24 @@ try {
  assert.ok(config.stubs.includes('CARDS_URL'),'stub module patch exists');
  const stubs='data:text/javascript,'+encodeURIComponent(config.stubs.replace('CARDS_URL',file('static/twin/editor/cards.js')));
  registerHooks({resolve(spec,ctx,next){
-  if(ctx.parentURL===file('static/twin/editor/editor.js')&&!['./api.js','./history.js','./lighting.js','./edit_queue.js','./local_ops.js','./icons.js','./dock.js','./dialog.js','./context_menu.js','./house_materials.js','./visibility.js','./device_placement.js'].includes(spec))return {url:stubs,shortCircuit:true};
+  if(ctx.parentURL===file('static/twin/editor/editor.js')&&!['./api.js','./history.js','./lighting.js','./edit_queue.js','./local_ops.js','./icons.js','./dock.js','./dialog.js','./context_menu.js','./house_materials.js','./visibility.js','./device_placement.js','../bed_plants.js','../scene_parity.js','./scene_search_target.js'].includes(spec))return {url:stubs,shortCircuit:true};
   return next(spec,ctx);
  }});
  const {boot}=await import(file('static/twin/editor/editor.js'));await boot();assert.ok(window.__editor.ready, alerts.join('\n'));
  assert.equal(sessionStarts,1);
  assert.deepEqual(alerts,['Older history was cleared. A copy of the house was saved as Before cleanup 2026-11-16.']);alerts.length=0;
  ok('editor starts one session and reports its saved cleanup copy');
+ assert.ok(lookRequests.includes('opened'));
+ const requestsAtOpen=lookRequests.length, readsAtOpen=stateReads;
+ document.dispatchEvent(new Event('chf-twin-update'));await wait(5);
+ assert.equal(lookRequests.length,requestsAtOpen,'a look manifest event does not requeue');
+ assert.equal(stateReads,readsAtOpen,'a look manifest event does not reload the draft');
+ publishedRound=1;document.dispatchEvent(new Event('chf-twin-update'));
+ await until(()=>lookRequests.length===requestsAtOpen+1);
+ assert.equal(lookRequests.at(-1),'published');
+ document.dispatchEvent(new Event('chf-server-update'));
+ assert.equal(lookRequests.at(-1),'chf-server-update');
+ ok('look requests follow published and Library changes while look list events leave the draft alone');
  assert.equal(libraryOptions.history,houseOptions.history,'Library shares the editor history owner');
  await libraryOptions.refreshModels();assert.equal(editorView.rebuildOptions,undefined);
  ok('model-record refresh uses ordinary rebuild even without a new house round');
@@ -340,8 +361,12 @@ try {
  await press(document.getElementById('menu-start-over'));await until(()=>historyTestClipboard.contents()===null);
  assert.equal(materials.hidden,true);assert.equal(materials.children.length,0);
  ok('Fix round 1: Start over clears the real session clipboard');
+ document.hidden=true;document.dispatchEvent(new Event('visibilitychange'));
+ document.hidden=false;document.dispatchEvent(new Event('visibilitychange'));
+ assert.equal(lookRequests.at(-1),'visible');
  assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);
  window.dispatchEvent(new Event('pagehide'));
+ assert.equal(lookQueueDisposed,true);
  console.log(`${passed}/${passed} mutation history checks passed`);process.exit(0);
 }catch(error){console.error(error);process.exit(1);}
 """

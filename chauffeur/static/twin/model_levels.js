@@ -17,11 +17,13 @@ export function stampParts(root) {
     for (const range of ranges) {
       const m = slots[range.materialIndex]; if (!m) continue;
       if (!stats.has(m)) {
-        materials.push(m); stats.set(m, { name: m.name || 'unnamed', triangles: 0, has_uv: true,
+        materials.push(m); stats.set(m, { name: m.name || 'unnamed', triangles: 0, has_uv: true, has_normal_map: !!m.normalMap,
           opaque: (!m.transparent || !!m.userData.viewingOpaque) && !(m.alphaTest > 0) && !['fixture', 'glass'].includes(m.name) });
       }
       const s = stats.get(m); s.triangles += Math.max(0, Math.min(range.start + range.count, geo.drawRange.start + geo.drawRange.count, count) - Math.max(range.start, geo.drawRange.start)) / 3;
       s.has_uv &&= !!geo.attributes.uv;
+      if (mesh.isSkinnedMesh) s.skinned = true;
+      if (Object.keys(geo.morphAttributes).length) s.morph = true;
     }
   });
   const keys = partKeys(materials.map(m => m.name));

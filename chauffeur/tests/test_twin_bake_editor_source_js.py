@@ -75,6 +75,20 @@ try {
   editor.rebuildLevel(input.pool,'L1',structuredClone(authored),{walls:[building.walls[0].id]});
   editor.syncBake();assert.equal(editor.bake,controller,'cancel restores without a restart');
  });
+ await test('Low-only copy settings keep the editor scene and bake',async()=>{
+  const {planRenderKey}=await import(file('static/twin/scene_parity.js'));
+  const before=editor.plan,after=structuredClone(before);
+  const opening=after.buildings.flatMap(b=>b.openings||[])[0];
+  assert.ok(opening);
+  Object.assign(opening,{texture_density:128,keep_materials:true,normal_maps:true});
+  assert.equal(planRenderKey(after),planRenderKey(before),'editor skips settling');
+  roots();
+  const oldRoot=er,controller=editor.bake,source=bakeSource(er);
+  assert.equal(editor.acceptPlan(after),true);
+  assert.equal(editor.plan,after,'editor accepts the copy settings');
+  editor.syncBake();
+  roots();assert.equal(er,oldRoot);assert.equal(editor.bake,controller);assert.equal(bakeSource(er),source);
+ });
  await test('an_accepted_plan_with_only_a_new_author_keeps_the_controller_and_its_built_source',()=>{
   roots();const controller=editor.bake,source=bakeSource(er),authored=editor.plan;
   const signed=structuredClone(authored);signed.buildings[0].src={person:true};signed.buildings[0].walls[0].src={person:true};

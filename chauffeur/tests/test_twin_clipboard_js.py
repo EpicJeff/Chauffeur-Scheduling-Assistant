@@ -37,14 +37,14 @@ function packet(r,name,extra={}){cases.push({name,model:structuredClone(r.raw),b
 await test('household_tree_rigid_set_all_properties_and_three_modes',async()=>{
  const r=rig(),trees=r.plan.site.planting.slice(0,3).map(p=>ref('planting',p.id));
  const original=r.plan.site.planting.slice(0,3).map(p=>p.at);
- Object.assign(r.plan.site.planting[0],{tint:'#123456',rotation:31,scale:1.4,scale_axes:[1,2,3],elevation:2});
+ Object.assign(r.plan.site.planting[0],{tint:'#123456',rotation:31,scale:1.4,scale_axes:[1,2,3],elevation:2,normal_maps:true});
  for(const p of r.plan.site.planting.slice(0,3))p.at=[p.at[0]+5,p.at[1]]; // pending visible preview; confirmed model is older
  r.selection.set(trees);assert.equal(r.c.copy(trees).ok,true);const frozen=r.c.contents();
  assert.equal((await r.c.paste()).ok,true,r.status());assert.equal(r.posts.length,1);
  const ops=r.posts[0].ops;assert.equal(ops.length,3);assert.equal(new Set(ops.map(o=>o.id)).size,3);
  assert.ok(ops.every(op=>op.require_inside===true),'clipboard opts its yard creates into server containment');
  for(let i=1;i<3;i++)for(let axis=0;axis<2;axis++)assert.ok(Math.abs((ops[i].at[axis]-ops[0].at[axis])-(original[i][axis]-original[0][axis]))<1e-7);
- for(const k of ['height','seed','tint','rotation','scale','scale_axes','elevation'])assert.deepEqual(ops[0][k],r.plan.site.planting[0][k]);
+ for(const k of ['height','seed','tint','rotation','scale','scale_axes','elevation','normal_maps'])assert.deepEqual(ops[0][k],r.plan.site.planting[0][k]);
  assert.equal(ops[0].at[0],r.plan.site.planting[0].at[0]+.5,'copy uses the visible queued position');
  assert.notDeepEqual(ops[0].at,plant.at);assert.equal(r.selection.members().length,3);assert.deepEqual(r.c.contents(),frozen);
  assert.equal((await r.c.paste({mode:1,target:{kind:'ground'},point:[40,40]})).ok,true,r.status());
@@ -132,7 +132,8 @@ await test('copy_paste_material_single_slot_and_same_kind_slots_in_mixed_set',as
  const wall={kind:'wall',pieceId:pb.walls[0].id,buildingId:bid,slot:'left'};assert.equal(r.c.copyMaterial(wall).ok,true,'structure look copies');
 });
 await test('duplicate_one_batch_and_keyboard_text_dialog_guards',async()=>{
- const r=rig();r.selection.set([tree]);assert.equal((await r.c.duplicate()).ok,true);assert.equal(r.posts.length,1);
+ const r=rig();r.plan.site.planting[0].normal_maps=false;r.selection.set([tree]);
+ assert.equal((await r.c.duplicate()).ok,true);assert.equal(r.posts.length,1);assert.equal(r.posts[0].ops[0].normal_maps,false);
  for(const tag of ['input','textarea','select']) {const node=document.createElement(tag);for(const key of ['c','x','v','d']){let prevented=false;const count=r.posts.length;assert.equal(clipboardKey({key,ctrlKey:true,target:node,preventDefault(){prevented=true;}},r.c),false);assert.equal(prevented,key==='d');assert.equal(r.posts.length,count);}}
  const node=document.createElement('div');node.isContentEditable=true;assert.equal(clipboardKey({key:'v',metaKey:true,target:node},r.c),false);
  let prevented=false;const event={key:'d',ctrlKey:true,target:document.body,preventDefault(){prevented=true;}};

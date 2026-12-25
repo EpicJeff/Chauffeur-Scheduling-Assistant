@@ -1,3 +1,4 @@
+import { LOOK_DEFAULTS } from './model_parts.js';
 // Where every object lamp stands: one record per lamp id, in a registry owned by the built scene part that draws
 // it (a building model, or the yard group). A lamp's materials carry only its identity and look, so a selection
 // tint, a faded copy or a cached material can never hold an old position.
@@ -52,9 +53,10 @@ export function lampRecordAt(object, id) {
 // carries the old seat along, so such a lamp may only move through generation.
 export const pieceLamp = item => item?.object_kind === 'lamp' && !!item.host?.piece;
 const PLACEMENT = ['host', 'offset', 'position', 'elevation', 'level', 'rotation', 'pitch', 'roll', 'scale', 'scale_axes', 'mirror_x', 'mirror_y'];
-// Alike to the last digit, leaving out who made a change.
+// Alike to the last digit, leaving out provenance and Low-only appearance.
+const ignored = key => key === 'src' || Object.hasOwn(LOOK_DEFAULTS, key);
 export const equal = (a, b) => a === b || !!a && !!b && typeof a === 'object' && typeof b === 'object'
-  && Object.keys(a).every(key => key === 'src' || equal(a[key], b[key])) && Object.keys(b).every(key => key === 'src' || key in a);
+  && Object.keys(a).every(key => ignored(key) || equal(a[key], b[key])) && Object.keys(b).every(key => ignored(key) || key in a);
 
 const withoutSource = value => Array.isArray(value) ? value.map(withoutSource) : value && typeof value === 'object'
   ? Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'src').map(([key, v]) => [key, withoutSource(v)])) : value;

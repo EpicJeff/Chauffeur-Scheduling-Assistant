@@ -5,6 +5,8 @@ placed copies use. Validators raise ValueError with a person-readable message.
 """
 from __future__ import annotations
 
+import sys
+
 DEFAULT_LOD_PERCENT = (100, 25, 5)
 DEFAULT_LOD_REDUCE = {'method': 'careful', 'drift': 1, 'doubled': False}
 TURNS = (0, 90, 180, 270)
@@ -38,6 +40,31 @@ def resolve_part(part, model_materials=None, copy_materials=None):
 
 def _positive(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+
+
+LOOK_DEFAULTS = {'texture_density': None, 'keep_materials': False, 'normal_maps': None}
+
+
+def validate_texture_density(value):
+    if value is None:
+        return None
+    if type(value) not in (int, float) or not 0 < value <= sys.float_info.max:
+        raise ValueError('Choose Auto or a finite texture density above zero.')
+    return value
+
+
+def validate_keep_materials(value, *, per_copy=False):
+    if per_copy and value is None:
+        return None
+    if type(value) is not bool:
+        raise ValueError('Choose whether to keep the model materials.')
+    return value
+
+
+def validate_normal_maps(value, *, per_copy=False):
+    if type(value) is not bool and value is not None:
+        raise ValueError('Choose whether to bake model normal maps.')
+    return value
 
 
 def validate_lod_percent(value):

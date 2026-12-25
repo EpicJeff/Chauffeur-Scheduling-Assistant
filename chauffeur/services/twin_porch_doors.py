@@ -10,7 +10,9 @@ from services.twin_porch_stairs import stair_side, _fail, room_side, side_handle
 from services.twin_porch_stairs import first_centre_on_edge, centred_placement
 
 OPS = ('add_porch_door', 'update_porch_door', 'delete_porch_door')
-FIELDS = ('at', 'width_ft', 'height_in', 'hinge', 'swing', 'model', 'materials')
+from services import twin_objects
+
+FIELDS = ('at', 'width_ft', 'height_in', 'hinge', 'swing', 'model', 'materials', *twin_objects.LOOK_FIELDS)
 WIDTH_FT = (2, 6, 3)
 HEIGHT_IN = (72, 96, 80)
 HINGES = ('left', 'right')
@@ -103,6 +105,10 @@ def record_error(value):
                 return words
             if value[field] == allowed[0]:
                 value.pop(field)
+    try:
+        twin_objects.validate_copy_look_fields(value)
+    except ValueError as exc:
+        return str(exc)
     if 'model' in value:
         if value['model'] is None:
             value.pop('model')

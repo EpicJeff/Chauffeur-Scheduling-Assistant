@@ -8,6 +8,22 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 DRIVER = POSTS_DRIVER.split('// ---------------------------------------------------------------------------\n// 1.')[0] + r"""
 const roomPlan=()=>structuredClone(input.roomPlan);
+await test('room fireplace saves Low settings on its normal operation',async()=>{
+ const {drawRoomFireplaceShelf}=await import(file('static/twin/editor/room_fireplace_shelf.js'));
+ const {rememberImport}=await import(file('static/twin/twin_library.js'));
+ const asset='import-test-firebox';
+ rememberImport({id:asset,model:'fire.glb',parts_version:1,parts:[{key:'box'},{key:'back'}]});
+ const p=roomPlan(),b=p.buildings[0],piece={id:'fire:0',host:{wall:'middle',side:'left'},at:8,model:asset};
+ const host=document.createElement('div'),ops=[],slots=[];
+ const options={getPlan:()=>p,getKit:()=>baseKit,canEdit:()=>true,queue:fn=>fn(),op:op=>ops.push(op),
+   report:error=>{throw error;},ownSlot:slot=>slots.push(slot)};
+ try{
+  b.fireplaces=[piece]; drawRoomFireplaceShelf(host,{kind:'room_fireplace',building:b,piece},options);
+  const control=host.querySelector('[data-copy-on-low] [data-look-field="keep_materials"]');
+  assert.ok(control); control.value='true'; await fire(control,'change'); await flush();
+  assert.deepEqual(ops.at(-1),{op:'update_fireplace',building:b.id,fireplace:piece.id,keep_materials:true});
+ }finally{slots.forEach(slot=>slot.dispose());}
+});
 await test('external kitchen delete falls back to its room and restores on undo',async()=>{
  const p=roomPlan(),b=p.buildings[0];b.runs=[{id:'run:0',host:{wall:'middle',side:'left'},at:8,elements:[{type:'base'}]}];
  const h=await mountRealEditor(p);try{

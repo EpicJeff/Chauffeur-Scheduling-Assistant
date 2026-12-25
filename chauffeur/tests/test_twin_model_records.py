@@ -309,6 +309,43 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(row['materials'], self.override())
         self.assertEqual(row['lod_percent'], [60, 25, 5])
 
+    def test_look_settings_history_and_sparse_storage(self):
+        for asset in (self.asset, BUILTIN):
+            original = self.get(asset)
+            self.assertIsNone(original['texture_density'])
+            self.assertIs(original['keep_materials'], False)
+            self.assertIsNone(original['normal_maps'])
+            changed = self.change({'texture_density': 48.5, 'keep_materials': True, 'normal_maps': True}, asset=asset)
+            self.assertEqual(changed['texture_density'], 48.5)
+            self.assertIs(changed['keep_materials'], True)
+            self.assertIs(changed['normal_maps'], True)
+            from services.twin_model_records import _path
+            changed = self.change({'normal_maps': False}, asset=asset)
+            self.assertIs(changed['normal_maps'], False)
+            self.assertIs(self.get(asset)['normal_maps'], False)
+            self.assertIs(json.loads(_path(asset).read_text(encoding='utf-8'))['normal_maps'], False)
+            changed = self.change({'normal_maps': None}, asset=asset)
+            self.assertIsNone(changed['normal_maps'])
+            self.assertNotIn('normal_maps', json.loads(_path(asset).read_text(encoding='utf-8')))
+            for action, expected in [('undo', False), ('redo', None), ('undo', False)]:
+                response = self.client.post(f'{API}/{asset}/{action}', headers=self.parent,
+                                            json={'revision': changed['revision']})
+                self.assertEqual(response.status_code, 200, response.text)
+                changed = response.json()
+                self.assertIs(changed['normal_maps'], expected)
+            for action, density, keep, normal in [('undo', 48.5, True, True), ('redo', 48.5, True, False), ('reset', None, False, None)]:
+                response = self.client.post(f'{API}/{asset}/{action}', headers=self.parent,
+                                            json={'revision': changed['revision']})
+                self.assertEqual(response.status_code, 200, response.text)
+                changed = response.json()
+                self.assertEqual(changed['texture_density'], density)
+                self.assertIs(changed['keep_materials'], keep)
+                self.assertIs(changed['normal_maps'], normal)
+            stored = json.loads(_path(asset).read_text(encoding='utf-8'))
+            self.assertNotIn('texture_density', stored)
+            self.assertNotIn('keep_materials', stored)
+            self.assertNotIn('normal_maps', stored)
+
     def test_builtin_record_persists(self):
         row = self.change({'fix': {'turn': 90}}, asset=BUILTIN)
         path = Path(twin_store.DATA_DIR) / 'library_models' / (BUILTIN + '.json')
@@ -324,19 +361,24 @@ class RecordTests(unittest.TestCase):
         b = model['buildings'][0]
         b['items'].append({'id': 'model-copy', 'asset': self.asset,
                           'host': {'floor': b['rooms'][0]['id'], 'u': .5, 'v': .5}})
-        props = {'model_materials': {'Wood': {'material': 'original'}}}
+        props = {'model_materials': {'Wood': {'material': 'original'}},
+                 'texture_density': 18.5, 'keep_materials': False, 'normal_maps': True}
         op = {'op': 'set_object', 'building': b['id'], 'id': 'model-copy', 'properties': props}
         changed = twin_model_ops.apply(model, op)[0]
-        self.assertEqual(changed['buildings'][0]['items'][-1]['model_materials'], props['model_materials'])
+        for key, value in props.items():
+            self.assertEqual(changed['buildings'][0]['items'][-1][key], value)
         for collection in ('furniture', 'planting'):
             model['site'][collection] = [{'id': 'copy', 'asset': self.asset, 'at': [1, 2]}]
             changed = twin_model_ops.apply(model, {'op': 'set_object', 'list': collection, 'index': 0, 'properties': props})[0]
-            self.assertEqual(changed['site'][collection][0]['model_materials'], props['model_materials'])
+            for key, value in props.items():
+                self.assertEqual(changed['site'][collection][0][key], value)
         with self.assertRaisesRegex(ValueError, 'Unknown part'):
             twin_objects.update({'asset': self.asset}, {'model_materials': {'Nope': {'material': 'original'}}})
         twin_imports.rename(self.asset, 'Door', 'door')
         opening = {'kind': 'door', 'model': self.asset}
         twin_objects.update(opening, props, opening=True)
+        for key, value in props.items():
+            self.assertEqual(opening[key], value)
         with self.assertRaisesRegex(ValueError, 'Unknown part'):
             twin_objects.update(opening, {'model_materials': {'Nope': {'material': 'original'}}}, opening=True)
 

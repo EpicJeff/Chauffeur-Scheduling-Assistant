@@ -102,6 +102,9 @@ export function elementDepthIn(p,e){
 const EPS=1e-6, object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 export const floorPiece=r=>['island','bath_floor'].includes(r?.kind);
 export const lost=r=>['ghost','proposal'].includes(r.state);
+export const runModelIndex=(index,kind,subIndex)=>subIndex==null?`${index}:${kind}`:`${index}:${kind}:${subIndex}`;
+export const bathUpperBelowBacksplash=(run,element)=>['mirror','medicine'].includes(element.upper.type)
+  && run.uppers.bottom_in<run.counter_in+4;
 export const CHOOSE_WALL='Choose a wall for the kitchen run.';
 export const NO_ROOM='Put the kitchen run on a wall inside a room.';
 export const NO_ISLAND_ROOM='Put the island on a room floor.';
@@ -994,7 +997,7 @@ export function runFit(building,run,corners=null,{buttsIncluded=false,plan=null}
     }
     if(bath&&e.upper.type==='mirror'&&e.upper.lights&&Math.max(lo,f.line.start)+3/12>Math.min(hi,f.line.end)-3/12)
       issues.push({element:i,kind:'lights',message:'The mirror lights cannot be placed; move the mirror inside the wall.'});
-    if(bath&&['mirror','medicine'].includes(e.upper.type)&&p.uppers.bottom_in<p.counter_in+4)
+    if(bath&&bathUpperBelowBacksplash(p,e))
       issues.push({element:i,kind:'uppers',message:'The mirror starts below the backsplash. Raise the uppers bottom.'});
     if(bath&&e.upper.lights?.style==='pendants'&&ceilingIn!==null){
       const target=Math.max(70,p.uppers.bottom_in+(e.upper.height_in??30)-4);

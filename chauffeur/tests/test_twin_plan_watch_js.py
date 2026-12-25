@@ -39,6 +39,18 @@ revision.round=5;window.dispatchEvent(new Event('focus'));await flush();assert.e
 revision.site='b';revision.stage='b';n=rebuilds.length;await w.check();assert.equal(rebuilds.length,n);assert.ok(sites.length);assert.ok(stages.length);
 view.setKit=()=>{};revision.kit_id='new-kit';await w.check();assert.equal(reads.filter(p=>p.includes('/kit/')).length,1);await w.check();assert.equal(reads.filter(p=>p.includes('/kit/')).length,1);
 n=rebuilds.length;revision.bake='new-bake';await w.check();assert.equal(rebuilds.length,n,'key-only publish keeps geometry');assert.equal(bakeRefreshes,1,'key-only publish refreshes baked lighting');
+const lookRefreshes=[];
+view.refreshLooks=async options=>{lookRefreshes.push(options.refresh);};
+revision.looks='new-looks';before=reads.length;await w.check();
+assert.deepEqual(lookRefreshes,[true]);assert.equal(reads.length,before+1,'looks-only updates skip the snapshot and kit');
+view.lookReadIncomplete=true;
+await w.check();
+assert.deepEqual(lookRefreshes,[true,false],'an incomplete read retries with the same revision');
+view.lookReadIncomplete=false;
+await w.check();
+assert.equal(lookRefreshes.length,2);
+
+assert.equal(rebuilds.length,n);assert.equal(bakeRefreshes,1);
 w.stop();location.search='?draft=1';reads=[];
 w=watchTwinPlan(view,{api:async path=>{reads.push(path);return Response.json(path.includes('/revision')?revision:{...revision,plan:{buildings:[]}});},revision:{...revision,round:-1}});
 await flush();assert.ok(reads.includes('api/house/twin/revision?draft=1'));assert.ok(reads.includes('api/house/twin?draft=1'));w.stop();location.search='';
@@ -159,6 +171,74 @@ const planWatcher=watchTwinPlan(mounted,{revision:{...changedRevision,round:100}
 await planWatcher.check();await flush();planWatcher.stop();
 assert.equal(mounted.round,101);assert.equal(bakeStarts.at(-1).round,101,'rebuild starts bake on the new round');assert.equal(bakeStarts.at(-1).lighting,'saved-lighting');
 mounted.dispose();
+{
+ const {rememberImport}=await import(file('static/twin/twin_library.js'));
+ const {planLooks}=await import(file('static/twin/model_looks.js'));
+ const modelId='import-watcher-look', asset={id:modelId,model:'model.glb',files:{'model.glb':{}},parts_version:1,
+   parts:[{key:'body',opaque:true},{key:'base',opaque:true}],materials:{body:{material:'felt'}}};
+ rememberImport(asset);
+ const firstPlan=structuredClone(input.plan), building=firstPlan.buildings[0];
+ building.items=[{id:'look-chair',asset:modelId,at:[3,3],level:building.levels[0].id}];
+ const kit={materials:{},manifest:{felt:{household:true,revision:1,params:{tint:'#123456'}}}};
+ const key=planLooks(firstPlan,{kit,records:new Map([[modelId,asset]])}).byCopy.get(`${building.id}:look-chair`);
+ assert.match(key,/^[a-f0-9]{32}$/);
+ const lookHost=new Element();document.body.append(lookHost);
+ let lookBuilds=0, glbs=0, releaseList, listStatus=200, recordStatus=200;
+ lookHost.addEventListener('twinrebuilt',()=>lookBuilds++);
+ const fetchBefore=globalThis.fetch, timer=setTimeout, warnings=console.warn;
+ const windowLocation=window.location;
+ window.location={href:'http://localhost/'};
+ const list={version:1,looks:{[key]:{asset:modelId}}};
+ globalThis.fetch=(url,options)=>{
+   if(String(url).endsWith('/house/looks')) {
+     if(!releaseList)return new Promise(resolve=>{releaseList=()=>resolve(new Response('',{status:502}));});
+     return Promise.resolve(listStatus === 200 ? Response.json(list) : new Response('',{status:listStatus}));
+   }
+   if(String(url).endsWith(`/models/${modelId}`))return Promise.resolve(recordStatus === 200
+     ? Response.json(asset) : new Response('',{status:recordStatus}));
+   if(String(url).endsWith(`/looks/${key}.glb`))glbs++;
+   return fetchBefore(url,options);
+ };
+ globalThis.setTimeout=(fn,ms,...args)=>timer(fn,ms===3000?1:ms,...args);
+ console.warn=(...args)=>{if(!String(args[0]).includes(modelId))warnings(...args);};
+ let looking;
+ try {
+   looking=await mountTwin(lookHost,{plan:firstPlan,kit,tier:'low',bake:false,liveUpdates:false});
+   globalThis.setTimeout=timer;
+   assert.equal(lookBuilds,1);assert.equal(glbs,0,'first picture gets past a slow look list');
+   looking.camera.position.x+=2;
+   const pose=looking.saveView();
+   const arrival=new Promise(resolve=>lookHost.addEventListener('twinrebuilt',resolve,{once:true}));
+   releaseList();await flush();
+   assert.equal(looking.lookReadIncomplete,true);
+   assert.equal(lookBuilds,1);
+   const sameRevision={round:1,kit_id:'kit',looks:'good'};
+   const lookWatcher=watchTwinPlan(looking,{revision:sameRevision,api:async()=>Response.json(sameRevision)});
+   try { await lookWatcher.check();await arrival; }
+   finally { lookWatcher.stop(); }
+   assert.equal(looking.lookReadIncomplete,false);
+   assert.equal(lookBuilds,2);assert.equal(glbs,1,'retrying the first list triggers one look request');
+   assert.deepEqual(looking.camera.position.toArray(),pose.position.toArray());
+   listStatus=502;
+   await looking.refreshLooks({refresh:true});
+   assert.equal(lookBuilds,2,'failed list retains the mounted scene');
+   assert.equal(looking.lookReadIncomplete,true);
+   listStatus=200;recordStatus=502;
+   await looking.refreshLooks({refresh:true});
+   assert.equal(lookBuilds,2,'failed record read retains the last known record');
+   assert.equal(looking.lookReadIncomplete,true);
+   recordStatus=200;
+   await looking.refreshLooks({refresh:true});
+   assert.equal(lookBuilds,2,'same resolved map keeps the mounted scene');
+   assert.equal(looking.lookReadIncomplete,false);
+   kit.manifest.felt={...kit.manifest.felt,revision:2,params:{tint:'#bb6633'}};
+   await looking.refreshMaterials(['felt']);
+   assert.equal(lookBuilds,3,'a live Library edit invalidates the stored look');
+   assert.equal(glbs,1,'the stale look is not requested again');
+ } finally {
+   looking?.dispose();lookHost.remove();globalThis.setTimeout=timer;globalThis.fetch=fetchBefore;console.warn=warnings;window.location=windowLocation;
+ }
+}
 // A published plan uses the real house and deferred-yard swap with a manually
 // linked driver and a point-light pool. The renderer records submissions, not
 // just the work that survives long enough to link.
@@ -166,7 +246,7 @@ const {createPoolWarmup}=await import(file('static/twin/live/viewer_lighting.js'
 const {PointLight}=await import('three');
 const rendererProto=globalThis.Renderer.prototype;
 const oldLoop=rendererProto.setAnimationLoop, oldNow=performance.now;
-let fakeNow=performance.now(), driver=null;
+let fakeNow=Math.ceil(performance.now()), driver=null; // whole ms: the hold test needs 14999 + 1 to be exact
 Object.defineProperty(performance,'now',{configurable:true,value:()=>fakeNow});
 rendererProto.setAnimationLoop=function(fn){this.loop=fn;};
 rendererProto.createProgramWarmup=function(root, eye, scene, options) {

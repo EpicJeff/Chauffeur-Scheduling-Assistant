@@ -10,6 +10,7 @@ import * as THREE from '../vendor/three-r187/three.module.js';
 import { pieceFrame, pieceVector } from './piece_frames.js';
 import { fixScale, fixTurnRadians } from './model_parts.js';
 import { FT } from './twin_light_math.js';
+import { fixtureScale, objectScale } from './model_sizing.js';
 import { fixtureRotation } from './live/fixture_geometry.js';
 
 export const DEFAULT_MOUNT = Object.freeze({ id: 'mount', kind: 'mount', name: 'Mount', at: [0, 0, 0], dir: [0, -1, 0] });
@@ -172,13 +173,12 @@ export function fixtureModelFrame(fixture, frame) {
 
 export function fixtureModelTransform(fixture, frame) {
   frame = fixtureModelFrame(fixture, frame);
-  const scale = (fixture.scale_axes || [1, 1, 1]).map(v => v * (fixture.scale ?? 1));
+  const scale = fixtureScale(fixture);
   return { ...mountTransform({ at: fixture.at, normal: fixture.mount_normal || [0, 0, 1], rotationDeg: fixture.rotation_deg || 0, scale }, frame), scale };
 }
 
 export function itemScale(item) {
-  const axes = item?.scale_axes || [1, 1, 1], scale = item?.scale ?? 1;
-  return [axes[0] * scale * (item?.mirror_x ? -1 : 1), axes[1] * scale, axes[2] * scale * (item?.mirror_y ? -1 : 1)];
+  return objectScale(item || {});
 }
 
 // Outward host surface normal in building-local plan coordinates for wall or ceiling hosts.

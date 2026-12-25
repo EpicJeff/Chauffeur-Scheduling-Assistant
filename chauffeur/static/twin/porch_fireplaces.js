@@ -1,3 +1,4 @@
+import { LOOK_DEFAULTS, validateTextureDensity, validateKeepMaterials, validateNormalMaps } from './model_parts.js';
 // Porch fireplaces: a full-height wall with a firebox on an open porch side,
 // inset into the porch or bumped out past its edge. Contract shared by the
 // generator, the editor and services/twin_porch_fireplaces.py
@@ -44,12 +45,17 @@ export function fireplaceRef(porch, index) {
   return porch.fireplaces[index].id || `pfire:${porch.id}:${index}`;
 }
 
-const FIREPLACE_FIELDS=['at','placement','width_ft','depth_ft','surround_ft','band_in','firebox','mantel','hearth','model','fire','materials'];
+const FIREPLACE_FIELDS=['at','placement','width_ft','depth_ft','surround_ft','band_in','firebox','mantel','hearth','model','fire','materials',...Object.keys(LOOK_DEFAULTS)];
 const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 
 /** Canonicalize a valid porch record; shared by room and outdoor fireplaces. */
 export function recordError(value) {
   if(!object(value)||Object.keys(value).some(k=>![...FIREPLACE_FIELDS,'id'].includes(k)))return 'Choose valid fireplace settings.';
+  try {
+    if ('texture_density' in value) validateTextureDensity(value.texture_density);
+    if ('keep_materials' in value) validateKeepMaterials(value.keep_materials, {perCopy:true});
+    if ('normal_maps' in value) validateNormalMaps(value.normal_maps, {perCopy:true});
+  } catch (error) { return error.message; }
   if(!Array.isArray(value.at)||value.at.length!==2||!value.at.every(Number.isFinite))return 'Choose a finite fireplace position.';
   if('id' in value&&(typeof value.id!=='string'||!value.id.startsWith('pfire:')||[...value.id].length>120))return 'Choose a fireplace id starting with pfire: and at most 120 characters.';
   if('placement' in value&&!PORCH_FIREPLACE.placements.includes(value.placement))return 'Choose inset or bump-out for the fireplace.';

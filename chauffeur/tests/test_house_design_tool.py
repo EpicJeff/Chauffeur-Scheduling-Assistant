@@ -173,6 +173,25 @@ def scenario_tool_documents_connected_operation_arguments():
     check('skirt defaults to lattice material' in description, 'agent knows the skirt default')
 
 
+def scenario_tool_reads_and_saves_model_low_defaults():
+    _seed()
+    _people()
+    actor = storage.get_member('p1')
+    asset = 'mid_century_lounge_chair'
+    read = {'action': 'read_model_low', 'model_id': asset}
+    original = agent_tools_v2.execute_tool('house_design', read, actor=actor)
+    check(original['status'] == 'ok', original)
+    model = original['model']
+    edit = dict(action='set_model_low', model_id=asset, model_revision=model['revision'],
+                model_low={'texture_density': 97.5, 'keep_materials': True, 'normal_maps': True})
+    saved = agent_tools_v2.execute_tool('house_design', edit, actor=actor)
+    check(saved['status'] == 'ok' and saved['changed'], saved)
+    readback = agent_tools_v2.execute_tool('house_design', read, actor=actor)
+    check(all(readback['model'][key] == value for key, value in edit['model_low'].items()), readback)
+    refused = agent_tools_v2.execute_tool('house_design', edit, actor=actor)
+    check(refused['status'] == 'error' and refused['revision'] == saved['model']['revision'], refused)
+
+
 def scenario_tool_edits_through_the_same_operations():
     _seed()
     _people()
@@ -491,6 +510,7 @@ if __name__ == '__main__':
                scenario_tool_is_registered_and_never_runs_from_a_mission,
                scenario_tool_documents_gutter_controls,
                scenario_tool_documents_window_types_and_grilles,
+               scenario_tool_reads_and_saves_model_low_defaults,
                scenario_tool_documents_porch_flat_ceiling,
                scenario_tool_adds_and_updates_model_light_fixture,
                scenario_tool_documents_connected_operation_arguments,

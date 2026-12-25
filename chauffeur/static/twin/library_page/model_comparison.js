@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { LOD_NEAR_RADII, LOD_FAR_RADII } from '../model_lods.js';
 
 const STACK_WIDTH = 480;
-const USE_RADII = [LOD_NEAR_RADII / 2, LOD_NEAR_RADII, LOD_FAR_RADII];
+const USE_RADII = [LOD_NEAR_RADII / 2, LOD_NEAR_RADII, LOD_FAR_RADII, LOD_FAR_RADII];
 
 export function comparePanes(width, height) {
   if (width < STACK_WIDTH) {
@@ -20,6 +20,7 @@ export function compareCaption(level, radius) {
     `High and Medium use this nearer than ${near} ft.`,
     `High uses this from ${near} to ${far} ft; Medium from ${near} ft on.`,
     `High uses this beyond ${far} ft; Low uses it at every distance.`,
+    'Low uses this at every distance.',
   ][level];
 }
 

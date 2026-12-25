@@ -165,6 +165,10 @@ READERS = [
     # §4.5 voice
     ((R, 'POST', '/api/v2/converse'), '4.5-voice', ('thread', 'mission', 'program'), 'record_view(HOUSE)'),
     # §4.6 shared screens
+    ((R, 'GET', '/api/house/looks'), 'NONE', (), 'derived model looks; auth WALL_OR_SERVICE'),
+    ((R, 'GET', '/api/house/looks/{key}.glb'), 'NONE', (), 'derived model looks; auth WALL_OR_SERVICE'),
+    ((R, 'PUT', '/api/house/looks'), 'NONE', (), 'derived model looks; auth PARENTS'),
+    ((R, 'PUT', '/api/house/looks/{key}.glb'), 'NONE', (), 'derived model looks; auth PARENTS'),
     ((R, 'POST', '/api/house/bakes/{key}/grid/{name}.bin'), 'NONE', (), 'binary visibility grid; auth PARENTS and bake lease'),
     ((R, 'GET', '/api/house/bakes/{key}/grid/{name}.bin'), 'NONE', (), 'binary visibility grid; auth WALL_OR_SERVICE'),
     ((R, 'POST', '/api/house/bakes/{key}/raw/{name}.bin'), 'NONE', (), 'binary lamp checkpoint; auth PARENTS and bake lease'),

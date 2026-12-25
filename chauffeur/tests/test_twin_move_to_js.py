@@ -27,7 +27,7 @@ function fixture() {
     {id:'upper-room',level:'upper',polygon:polygon(0,0,10,10),floor_offset_ft:1}],
    walls:[],roofs:[],items:[{id:'chair',asset:'chair',host:{floor:'upper-room',u:.2,v:.4},rotation:10,elevation:2.5,
     tint:'#123456',scale:1.2,scale_axes:[1,2,3],casts_shadow:false,object_kind:'lamp',light_entity:'light.chair',
-    emissive:2,mirror_x:true,mirror_y:false,visible_in:['editor'],src:{person:true},state:'settled',device:'old',device_id:'old'}]},
+    emissive:2,mirror_x:true,mirror_y:false,normal_maps:false,visible_in:['editor'],src:{person:true},state:'settled',device:'old',device_id:'old'}]},
   {id:'pool-house',name:'Pool house',position:[30,20],rotation:-25,base:12,
    levels:[{id:'ground',name:'Ground floor',elevation:0,ceiling:8}],
    rooms:[{id:'pool-room',level:'ground',polygon:polygon(-50,-50,50,50),floor_offset_ft:-1}],walls:[],roofs:[],items:[]}
@@ -35,7 +35,7 @@ function fixture() {
 }
 function unchanged(plan, fn) {const before=structuredClone(plan), out=fn();assert.deepEqual(plan,before,'pure module must not mutate plan');return out;}
 function carried(source, op) {
- for(const field of ['asset','elevation','tint','scale','scale_axes','casts_shadow','object_kind','light_entity','emissive','mirror_x','mirror_y','visible_in'])
+ for(const field of ['asset','elevation','tint','scale','scale_axes','casts_shadow','object_kind','light_entity','emissive','mirror_x','mirror_y','normal_maps','visible_in'])
   assert.deepEqual(op[field],source[field],field);
  for(const field of ['src','state','device','device_id'])assert.equal(field in op,false,field+' is stripped');
  assert.equal(op.id,source.id);

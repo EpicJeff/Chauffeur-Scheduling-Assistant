@@ -3,7 +3,7 @@ import { buildingFootprint, inPolygon } from './twin_ground.js';
 import { allPorches } from './gutter_presence.js';
 import { pathSurfacePolygons } from './path_shapes.js';
 import { plantSpeciesMap } from './plant_species.js';
-import { plantSeason } from './sky/seasons.js';
+import { plantSeason } from './plant_season.js';
 
 // The same building-local footprint and porch outlines used to place furniture.
 export function bedPlantObstacles(plan) {
@@ -52,8 +52,8 @@ export function bedPlantLook(ref, species = plantSpeciesMap()) {
     speciesLook: record ? `${record.id}@${record.revision}` : null,
   } : null;
 }
-export function bedPlantRecords(plan, mixMap) {
-  const obstacles = bedPlantObstacles(plan), species = plantSpeciesMap();
+export function bedPlantRecords(plan, mixMap, species = plantSpeciesMap()) {
+  const obstacles = bedPlantObstacles(plan);
   const beds = (plan.site?.beds || []).filter(b => b.plants?.mix && mixMap?.[b.plants.mix]);
   const key = JSON.stringify([beds, beds.map(b => mixMap[b.plants.mix]), obstacles, species]);
   if (key === memoKey) return memoRecords;
