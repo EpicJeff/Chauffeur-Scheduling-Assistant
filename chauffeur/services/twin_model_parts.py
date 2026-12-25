@@ -6,6 +6,7 @@ placed copies use. Validators raise ValueError with a person-readable message.
 from __future__ import annotations
 
 DEFAULT_LOD_PERCENT = (100, 25, 5)
+DEFAULT_LOD_REDUCE = {'method': 'careful', 'drift': 1, 'doubled': False}
 TURNS = (0, 90, 180, 270)
 MAX_FIX_M = 30
 MAX_TILES = 100
@@ -47,6 +48,27 @@ def validate_lod_percent(value):
     if not (100 >= full >= mid >= far >= 1):
         raise ValueError('Detail levels must run from 1 to 100, with full at least mid and mid at least far.')
     return [full, mid, far]
+
+
+def lod_reduce(record, level):
+    rows = record.get('lod_reduce') or []
+    row = rows[level] if level < len(rows) else None
+    return {**DEFAULT_LOD_REDUCE, **(row or {})}
+
+
+def validate_lod_reduce_row(row):
+    if (not isinstance(row, dict) or set(row) != set(DEFAULT_LOD_REDUCE)
+            or row['method'] not in ('careful', 'merge', 'crude')
+            or type(row['drift']) not in (int, float) or not 0.1 <= row['drift'] <= 10
+            or type(row['doubled']) is not bool):
+        raise ValueError('Choose Careful, Merge or Crude, a drift from 0.1 to 10 percent, and a doubled faces setting.')
+    return {key: row[key] for key in DEFAULT_LOD_REDUCE}
+
+
+def validate_lod_reduce(value):
+    if not isinstance(value, list) or len(value) != 3:
+        raise ValueError('Reducers need three rows: full, mid and far.')
+    return [validate_lod_reduce_row(row) for row in value]
 
 
 def validate_fix(value):

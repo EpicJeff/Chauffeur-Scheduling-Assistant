@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { bindEnvironmentMaterial, oncePerFrame, frameObjects } from './stage_haze.js';
+import { bindEnvironmentMaterial, oncePerFrame, environmentSnapshot, environmentMaterials } from './stage_haze.js';
 import { createRoofWater } from './roof_water.js';
 
 let installed=false;
@@ -604,34 +604,59 @@ export function installWeatherSurface(scene) {
   const materialUniforms=new WeakMap(),vertexExposure={value:-1};
   const patches={solid:patchLit('solid'),lawn:patchLit('lawn'),grass:patchLit('lawn',true),grassField:patchLit('lawn','field'),roof:patchLit('roof'),water:patchLit('water'),submerged:patchLit('submerged')};
   let disposed=false;
+  function modeFor(material, object, effect) {
+    const data = material.userData;
+    if (effect) return 'effect';
+    if (data.underwater) return 'submerged';
+    if (data.waterSurface || data.litWater) return 'water';
+    // Shallow roofs can pass the puddle face test. Their role excludes them.
+    if (material.name === 'roof' || data.materialRole === 'roof') return 'roof';
+    // Neighbourhood terrain borrows lawn dormancy but keeps solid weather.
+    if (object.userData.neighbourhood) return 'solid';
+    return data.seasonLawn || data.materialRole === 'lawn' || material.name === 'lawn' ? 'lawn' : 'solid';
+  }
+  function exposureFor(material, object) {
+    const exposure = material.userData.fixtureWeatherOpen;
+    // Presentation variants can clone userData. Find the live fixture scalar
+    // under its root. Detached warm-ups use the scalar they were given.
+    if (exposure) for (let node = object; node; node = node.parent) {
+      if (node.userData.fixtureModel && node.userData.fixtureWeatherOpen) {
+        return material.userData.fixtureWeatherOpen = node.userData.fixtureWeatherOpen;
+      }
+    }
+    return exposure || vertexExposure;
+  }
+  function bind(material, mode, exposure, effect) {
+    let binding = materialUniforms.get(material);
+    if (!binding || binding.weatherCopyOpen !== exposure || ('weatherRoof' in binding) !== (mode === 'roof')) {
+      binding = {...(mode === 'roof' ? roofUniforms : uniforms), weatherCopyOpen:exposure};
+      materialUniforms.set(material, binding);
+    }
+    const data = material.userData;
+    bindEnvironmentMaterial(material, 'weather-surface-'+mode+'-1', binding,
+      effect ? patchEffect : data.grassField ? patches.grassField : data.grassUniforms ? patches.grass : patches[mode]);
+  }
   function prepare(root) {
-    for(const object of frameObjects(root ?? scene,{fresh:root !== undefined})){for(const material of [].concat(object.material||[])) {
-      const lit=material.isMeshStandardMaterial||material.isMeshLambertMaterial||material.isMeshPhongMaterial||material.isMeshToonMaterial;
-      const effect=material.isShaderMaterial&&material.uniforms?.light;
-      if(!lit&&!effect)continue;
-      if(!material.defaultAttributeValues?.weatherOpen)material.defaultAttributeValues={...material.defaultAttributeValues,weatherOpen:[1]};
-      // A shallow roof can pass the .9 face test (4:12 => .949). Its existing
-      // receiving role excludes puddles explicitly, including library finishes.
-      const mode=effect?'effect':material.userData.underwater?'submerged':material.userData.waterSurface||material.userData.litWater?'water'
-        :material.name==='roof'||material.userData.materialRole==='roof'?'roof'
-        // Neighbourhood terrain borrows lawn dormancy only; keep its solid weather path.
-        :object.userData.neighbourhood?'solid'
-        :material.userData.seasonLawn||material.userData.materialRole==='lawn'||material.name==='lawn'?'lawn':'solid';
-      // Copy materials bind their scalar with the same shader/key as vertex
-      // receivers. A negative value preserves every existing per-vertex path.
-      let exposure=material.userData.fixtureWeatherOpen||vertexExposure;
-      // Presentation variants may clone userData. Rejoin the copy's live
-      // scalar when they draw beneath its root; detached warm-ups use source data.
-      if(exposure!==vertexExposure)for(let node=object;node;node=node.parent)if(node.userData.fixtureModel&&node.userData.fixtureWeatherOpen){
-        exposure=material.userData.fixtureWeatherOpen=node.userData.fixtureWeatherOpen;break;
+    const contexts = environmentSnapshot(scene, root)?.weatherOwners;
+    for (const [material, object] of environmentMaterials(scene, root)) {
+      const lit = material.isMeshStandardMaterial || material.isMeshLambertMaterial ||
+        material.isMeshPhongMaterial || material.isMeshToonMaterial;
+      const effect = material.isShaderMaterial && material.uniforms?.light;
+      if (!lit && !effect) continue;
+      if (!material.defaultAttributeValues?.weatherOpen) {
+        material.defaultAttributeValues = {...material.defaultAttributeValues, weatherOpen:[1]};
       }
-      let binding=materialUniforms.get(material);
-      if(!binding||binding.weatherCopyOpen!==exposure||('weatherRoof' in binding)!==(mode==='roof')){
-        binding={...(mode==='roof'?roofUniforms:uniforms),weatherCopyOpen:exposure};
-        materialUniforms.set(material,binding);
+      const owners = contexts?.get(material);
+      if (!owners) {
+        bind(material, modeFor(material, object, effect), exposureFor(material, object), effect);
+        continue;
       }
-      bindEnvironmentMaterial(material,'weather-surface-'+mode+'-1',binding,effect?patchEffect:material.userData.grassField?patches.grassField:material.userData.grassUniforms?patches.grass:patches[mode]);
-    }}
+      // Preserve first encounter order for distinct shader variants and the
+      // final scalar for each, as the old repeated binds did.
+      const modes = new Map();
+      for (const owner of owners) modes.set(modeFor(material, owner, effect), exposureFor(material, owner));
+      for (const [mode, exposure] of modes) bind(material, mode, exposure, effect);
+    }
   }
   const previous=scene.onBeforeRender;
   const walk=oncePerFrame(scene,()=>prepare());

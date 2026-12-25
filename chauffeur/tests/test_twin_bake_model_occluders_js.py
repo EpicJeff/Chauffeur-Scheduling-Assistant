@@ -405,6 +405,13 @@ const tests={
   const r=record();r.lods[0].revision=2;checkChange({[asset]:r},placedCopies(plan));
   const p=record();p.lod_percent[1]=40;checkChange({[asset]:p},placedCopies(plan));
  },
+ mid_reducer_stales(){
+  const careful={method:'careful',drift:1,doubled:false}, merge={...careful,method:'merge'};
+  const r=record();r.lod_reduce=[merge,careful,merge];
+  assert.deepEqual(keys({[asset]:r}),input.golden,'Full and Far reducers leave lamp keys alone');
+  r.lod_reduce=[careful,merge,careful];
+  checkChange({[asset]:r},placedCopies(plan));
+ },
  glass_override_stales(){
   main.items[0].model_materials={Wood:{material:'glass'}};
   try{checkChange({[asset]:record()},placedCopies(plan).filter(c=>c.id==='item:'+main.id+':bake-model'));}

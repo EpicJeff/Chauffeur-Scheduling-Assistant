@@ -241,6 +241,13 @@ waterFoam = min(.65, sourceFoam * .5);
 diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.92,.97,.98), waterFoam);
 `;
 
+export function createRippleLineArray() {
+  const lines = new Float32Array(8 * 4);
+  // Match Three's default vec4, including the fourth lane of inactive lines.
+  for (let i = 3; i < lines.length; i += 4) lines[i] = 1;
+  return lines;
+}
+
 export function surfaceMaterial(source, body = null, {tier = 'medium', simulation = null} = {}) {
   const material = source.clone(), before = source.onBeforeCompile, key = source.customProgramCacheKey();
   const sourced = !!body?.sources?.length;
@@ -256,7 +263,7 @@ export function surfaceMaterial(source, body = null, {tier = 'medium', simulatio
     },
   };
   if (sourced) Object.assign(uniforms, {
-    rippleTime: {value: 0}, rippleLines: {value: Array.from({length:8}, () => new THREE.Vector4())},
+    rippleTime: {value: 0}, rippleLines: {value: createRippleLineArray()},
     rippleStrength: {value: Array(8).fill(0)},
   });
   if (sourced) {

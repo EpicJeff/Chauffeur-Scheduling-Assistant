@@ -34,7 +34,9 @@ globalThis.Worker=class {
 };
 const source=new THREE.Group(),geometry=new THREE.SphereGeometry(2,112,112),material=new THREE.MeshStandardMaterial();
 const mesh=new THREE.Mesh(geometry,material);source.add(mesh);
-const {stampParts}=await import(file('static/twin/model_levels.js'));
+const {stampParts, pendingLevels, buildLevels}=await import(file('static/twin/model_levels.js'));
+const {DEFAULT_LOD_REDUCE, lodReduce}=await import(file('static/twin/model_parts.js'));
+const {modelAssetKey, modelRecord, rememberImport}=await import(file('static/twin/twin_library.js'));
 const id='import-'+ '8'.repeat(32),entry={id,kind:'car',model:'original.glb',files:{'original.glb':true},lods:[],revision:0,lod_percent:[100,25,5],parts:stampParts(source)};
 let upload=null,buffer=null,calls=[];
 globalThis.fetch=async (input,opts={})=>{
@@ -47,6 +49,7 @@ globalThis.fetch=async (input,opts={})=>{
  if(url.endsWith('/imports/uploads')){
   upload=JSON.parse(opts.body);assert.equal(upload.asset_id,id);assert.ok(['lod1.glb','lod2.glb'].includes(upload.lod));
   assert.equal(upload.percent,entry.lod_percent[Number(upload.lod[3])]);
+  assert.deepEqual(upload.reduce,DEFAULT_LOD_REDUCE);assert.equal(upload.reduce_result,undefined);
   assert.deepEqual(upload.files,[{name:upload.lod,size:upload.size}]);buffer=new Uint8Array();return reply({upload_id:'derived',chunk_bytes:4194304});
  }
  if(url.endsWith('/derived/0')){buffer=new Uint8Array(await opts.body.arrayBuffer());assert.equal(buffer.byteLength,upload.size);return reply({received:buffer.byteLength,index:1});}
@@ -68,6 +71,45 @@ assert.equal(calls.length,7);assert.ok(rows.every(r=>r.picture.startsWith('data:
 assert.deepEqual(progress,['Making lighter versions… 1 of 2','Making lighter versions… 2 of 2']);
 assert.equal(workerStarts,2);assert.equal(workerStops,2,'both versions release their worker');
 console.log('ok actual LOD generation, GLTFExporter binary export, two chunk uploads on same import, decoded counts and compact bytes');
+
+{
+ const defaultRow = DEFAULT_LOD_REDUCE, reducer = { method:'crude', drift:2, doubled:true };
+ const untouched = { ...entry, id:'import-'+'6'.repeat(32), revision:3 };
+ rememberImport(untouched);
+ const expected = '{"kind":"car","model":"original.glb","files":{"original.glb":true,"lod1.glb":true,"lod2.glb":true},"revision":3,"lod_percent":[100,25,5],"lods":[{"name":"lod1.glb","percent":25,"revision":1},{"name":"lod2.glb","percent":5,"revision":1}],"fix":null,"parts_version":1,"materials":{}}';
+ assert.equal(JSON.stringify(modelAssetKey(untouched.id,{})),expected);
+ assert.deepEqual(pendingLevels(untouched),[]);
+ const normal = await modelRecord(untouched.id);
+ assert.deepEqual(normal.lod_reduce,[defaultRow,defaultRow,defaultRow]);
+ assert.deepEqual(pendingLevels(normal),[]);
+ assert.equal(JSON.stringify(modelAssetKey(untouched.id,{})),expected);
+ const custom = { ...normal, lod_reduce:[defaultRow,reducer,defaultRow] };
+ rememberImport(custom);
+ assert.deepEqual(pendingLevels(custom).map(level=>level.name),['lod1.glb']);
+ assert.deepEqual(modelAssetKey(custom.id,{}).lod_reduce,custom.lod_reduce);
+ const rebuilt = await buildLevels(custom,source,{upload:async(files,progress,signal,derived)=>{
+   assert.equal(files.length,1);assert.equal(files[0].name,'lod1.glb');
+   assert.deepEqual(derived.reduce,reducer);
+   const decoded = await new GLTFLoader().parseAsync(await files[0].arrayBuffer(),'');
+   const bounds = new THREE.Box3().setFromObject(source);
+   let stats, anchor, foundPart;
+   decoded.scene.traverse(node=>{
+     if (node.userData.reduceResult) stats=node.userData.reduceResult;
+     if (node.userData.modelLevelAnchor) anchor=node.userData.modelLevelAnchor;
+     if (node.isMesh) foundPart=node.material.userData.partKey;
+   });
+   assert.equal(foundPart,material.userData.partKey);
+   assert.deepEqual(stats,derived.reduce_result);
+   assert.deepEqual(anchor,{ original:['original.glb',100,0],min:bounds.min.toArray(),max:bounds.max.toArray() });
+   const updated = { ...custom.lods[0], reduce:derived.reduce, reduce_result:stats, revision:2 };
+   return { ...custom, lods:[updated,custom.lods[1]], revision:4 };
+ }});
+ assert.deepEqual(pendingLevels(rebuilt),[]);
+ const cached = await modelRecord(custom.id);
+ assert.deepEqual(lodReduce(cached,1),reducer);
+ assert.deepEqual(cached.lods[0].reduce_result,rebuilt.lods[0].reduce_result);
+ console.log('ok untouched asset key and pending levels, reducer upload extras and original model anchor');
+}
 globalThis.fetch=async()=>{throw new Error('upload offline');};
 assert.deepEqual(await generateVersions({...entry,lods:[]},source,new AbortController().signal),[]);
 abort.abort();assert.deepEqual(await generateVersions(entry,source,abort.signal),[]);

@@ -16,6 +16,7 @@ os.environ.pop('HA_BASE_URL', None)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from services import auth, storage, twin_imports, twin_library, twin_materials, twin_objects, twin_store
 from services import twin_model_ops, twin_model_bridge, twin_plan
+from services.twin_model_parts import DEFAULT_LOD_REDUCE
 from fastapi.testclient import TestClient
 import main
 
@@ -85,12 +86,14 @@ class RecordTests(unittest.TestCase):
         record = self.change({'materials': value})
         self.assertEqual(record['materials']['Wood']['material'], 'mirror')
 
-    def upload_start(self, level, percent):
+    def upload_start(self, level, percent, *, status=200, **settings):
         raw = glb()
         r = self.client.post('/api/house/editor/imports/uploads', headers=self.parent, json={
             'name': 'Test chair', 'asset_id': self.asset, 'lod': level, 'percent': percent,
-            'size': len(raw), 'files': [{'name': level, 'size': len(raw)}]})
-        self.assertEqual(r.status_code, 200, r.text)
+            'size': len(raw), 'files': [{'name': level, 'size': len(raw)}], **settings})
+        self.assertEqual(r.status_code, status, r.text)
+        if status != 200:
+            return r.json()
         url = '/api/house/editor/imports/uploads/' + r.json()['upload_id']
         self.assertEqual(self.client.put(url + '/0', headers=self.parent, content=raw).status_code, 200)
         return url
@@ -209,6 +212,66 @@ class RecordTests(unittest.TestCase):
         self.assertIn('record', r.json())
         self.assertFalse(any(l['name'] == 'lod1.glb' for l in self.get()['lods']))
         self.assertFalse((twin_imports.root() / self.asset / 'lod1.glb').exists())
+
+    def test_reducer_settings_history_and_upload_identity(self):
+        default = DEFAULT_LOD_REDUCE
+        rows = [default, dict(default, method='merge', drift=1.25, doubled=True), default]
+        path = twin_imports.root() / self.asset
+        raw = (path / twin_imports.META).read_bytes()
+        self.assertEqual(self.get()['lod_reduce'], [default] * 3)
+        self.assertEqual((path / twin_imports.META).read_bytes(), raw, 'reading adds defaults without persisting them')
+        self.change({'lod_reduce': rows[:2]}, status=400)
+        self.change({'lod_reduce': rows}, asset=BUILTIN, status=400)
+
+        def finish(url, status=200):
+            response = self.client.post(url + '/finish', headers=self.parent)
+            self.assertEqual(response.status_code, status, response.text)
+            return response.json()
+
+        finish(self.upload_start('lod1.glb', 25))
+        before = finish(self.upload_start('lod2.glb', 5, reduce=default))
+        self.assertNotIn('reduce', before['lods'][1])
+        self.assertNotIn('reduce_result', before['lods'][1])
+        old_upload = self.upload_start('lod1.glb', 25)
+        changed = self.change({'lod_reduce': rows})
+        self.assertEqual(changed['lod_reduce'], rows)
+        self.assertEqual(changed['lods'], before['lods'][1:])
+        self.assertFalse((path / 'lod1.glb').exists())
+        self.assertTrue((path / 'lod2.glb').exists())
+        self.assertEqual(finish(old_upload, 409)['record'], changed)
+        self.upload_start('lod1.glb', 25, reduce={'method': 'crude'}, status=400)
+        self.upload_start('lod1.glb', 25, reduce=rows[1], reduce_result={'error': '1'}, status=400)
+        result = {'triangles': 1, 'error': .005, 'reached': False, 'goal': 0}
+        self.upload_start('lod1.glb', 25, reduce=rows[1], reduce_result=dict(result, reached=1), status=400)
+        self.upload_start('lod1.glb', 25, reduce=rows[1], reduce_result=dict(result, error='Infinity'), status=400)
+        uploaded = finish(self.upload_start('lod1.glb', 25, reduce=rows[1], reduce_result=result))
+        self.assertEqual(uploaded['lods'][0]['reduce'], rows[1])
+        self.assertEqual(self.get()['lods'][0]['reduce_result'], result)
+        self.assertEqual(uploaded['lods'][0]['revision'], 2)
+        for action, expected in [('undo', [default] * 3), ('redo', rows), ('reset', [default] * 3)]:
+            response = self.client.post(f'{API}/{self.asset}/{action}', headers=self.parent,
+                                        json={'revision': self.get()['revision']})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()['lod_reduce'], expected)
+            self.assertEqual(response.json()['lods'], before['lods'][1:])
+
+        # Existing history from before reducers has no lod_reduce field.
+        history = path / '.model-history.json'
+        history.write_text(json.dumps({'undo': [{'lod_percent': [100, 25, 5]}], 'redo': []}), encoding='utf-8')
+        response = self.client.post(f'{API}/{self.asset}/undo', headers=self.parent,
+                                    json={'revision': self.get()['revision']})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['lod_reduce'], [default] * 3)
+
+    def test_full_reducer_at_100_percent(self):
+        default = DEFAULT_LOD_REDUCE
+        full = dict(default, method='crude')
+        self.change({'lod_reduce': [full, default, default]})
+        url = self.upload_start('lod0.glb', 100, reduce=full)
+        response = self.client.post(url + '/finish', headers=self.parent)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['lods'][0]['reduce'], full)
+        self.assertNotIn('lod0.glb', self.change({'lod_reduce': [default] * 3})['files'])
 
     def test_full_below_100_lod0(self):
         self.change({'lod_percent': [60, 25, 5]})

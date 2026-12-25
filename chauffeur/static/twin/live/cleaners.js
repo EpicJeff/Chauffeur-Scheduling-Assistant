@@ -439,14 +439,25 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     }
     paintBar();paintCard();
   }
-  function draw(mode) {
+  function draw(mode, rect) {
     if(now()>=midnight){day=dayKey(now());midnight=midnightAfter(now());for(const row of rows.values()){row.path=[];row.liveFixes=[];row.pathAt=null;rebuildPath(row);row.pathLoaded=false;void load(row);void loadPath(row);}}
     if(mode!==lastMode || nodesDirty || lastPlan!==view.plan || lastStates!==states())update(mode);
     if(!rows.size)return;
     if(!labels){labels=element('div');labels.className='twin-car-labels twin-mower-labels';document.body.append(labels);}
-    view.camera.updateMatrixWorld(true);
-    const projectChanged=projectionDirty || !cameraMatrix.equals(view.camera.matrixWorld) || !projectionMatrix.equals(view.camera.projectionMatrix);
-    if(projectChanged){bounds=canvas.getBoundingClientRect();cameraMatrix.copy(view.camera.matrixWorld);projectionMatrix.copy(view.camera.projectionMatrix);projectionDirty=false;}
+    if (!rect) {
+      rect = canvas.getBoundingClientRect();
+      view.camera.updateMatrixWorld(true);
+    }
+    const resized = !bounds || bounds.left !== rect.left || bounds.top !== rect.top ||
+      bounds.width !== rect.width || bounds.height !== rect.height;
+    const projectChanged = projectionDirty || resized || !cameraMatrix.equals(view.camera.matrixWorld) ||
+      !projectionMatrix.equals(view.camera.projectionMatrix);
+    if (projectChanged) {
+      bounds = rect;
+      cameraMatrix.copy(view.camera.matrixWorld);
+      projectionMatrix.copy(view.camera.projectionMatrix);
+      projectionDirty = false;
+    }
     for(const row of rows.values()){
       const id=row.object.id;
       // A level rebuild can detach a node without replacing the whole plan.

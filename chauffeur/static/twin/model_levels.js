@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { generateLevel, frame, LOD_TEXTURE_SIZES } from './model_lods.js';
-import { partKeys, DEFAULT_LOD_PERCENT } from './model_parts.js';
+import { partKeys, DEFAULT_LOD_PERCENT, DEFAULT_LOD_REDUCE, lodReduce, needsFullLevel, sameLodReduce } from './model_parts.js';
 import { base, rememberImport, disposeObject } from './twin_library.js';
 
 const check = signal => { if (signal?.aborted) throw Object.assign(new Error('Making lighter versions cancelled.'), { cancelled: true }); };
@@ -89,9 +89,10 @@ export function thumbnail(model) {
 
 export function pendingLevels(record, regenerate = !record.parts_version) {
   return (record.lod_percent || DEFAULT_LOD_PERCENT).map((percent, level) => ({ percent, level, name: `lod${level}.glb` })).filter(({ percent, level, name }) => {
-    if (!level && percent === 100) return false;
+    if (!level && !needsFullLevel(record)) return false;
     const old = record.lods?.find(l => l.name === name);
-    return regenerate || !old || !(old.revision >= 1) || (old.percent ?? DEFAULT_LOD_PERCENT[level]) !== percent;
+    return regenerate || !old || !(old.revision >= 1) || (old.percent ?? DEFAULT_LOD_PERCENT[level]) !== percent
+      || !sameLodReduce(lodReduce(record, level), old.reduce ?? DEFAULT_LOD_REDUCE);
   });
 }
 
@@ -121,6 +122,7 @@ export async function buildLevels(record, source, { signal, progress = () => {},
   // Snapshot the work list: uploads return a new record and must never enqueue a
   // second upload of the same level during a legacy regeneration.
   const pending = pendingLevels(record, regenerate);
+  const reducers = pending.map(({ level }) => lodReduce(record, level));
   // Every level, including generated Full, uses the immutable authored origin
   // and size. Editing Full cannot invalidate the mid/far alignment metadata.
   const sourceBounds = new THREE.Box3().setFromObject(source);
@@ -128,14 +130,17 @@ export async function buildLevels(record, source, { signal, progress = () => {},
     let model;
     try {
       check(signal); progress(`Making lighter versions… ${index + 1} of ${pending.length}`); await frame(signal);
-      model = await generateLevel(source, percent, signal, level ? LOD_TEXTURE_SIZES[level - 1] : Infinity); await frame(signal);
+      const reduce = reducers[index];
+      model = await generateLevel(source, percent, signal, level ? LOD_TEXTURE_SIZES[level - 1] : Infinity, reduce); await frame(signal);
       model.userData.modelLevelAnchor = { original:[record.model,100,0],
         min:sourceBounds.min.toArray(), max:sourceBounds.max.toArray() };
       // GLTFExporter writes material.userData as extras. Do not strip it.
       const buffer = await new GLTFExporter().parseAsync(model, { binary: true, onlyVisible: true });
       check(signal);
       if (buffer.byteLength > 50 * 1024 * 1024) throw new Error('Each lighter version may be at most 50 MB.');
-      record = await upload([new File([buffer], name)], () => {}, signal, { asset_id: record.id, lod: name, percent });
+      const derived = { asset_id: record.id, lod: name, percent, reduce };
+      if (!sameLodReduce(reduce)) derived.reduce_result = model.userData.reduceResult;
+      record = await upload([new File([buffer], name)], () => {}, signal, derived);
       check(signal); rememberImport(record); await levelReady(model, level, record);
     } finally { if (model) disposeObject(model); }
   }

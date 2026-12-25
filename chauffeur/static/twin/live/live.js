@@ -447,7 +447,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   function draw() {
     if (stopped) return;
     const camera = view.camera, rect = canvas.getBoundingClientRect(); camera.updateMatrixWorld(true);
-    if (!changed(camera, rect)) { modes?.draw(); return; }
+    if (!changed(camera, rect)) { modes?.draw(rect); return; }
     const signature = [...camera.matrixWorld.elements, ...camera.projectionMatrix.elements].join('|');
     if (signature !== cameraSignature) { closeFan(); cameraSignature = signature; }
     const visibleCards = new Set();
@@ -613,7 +613,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
     }
     cards?.display(visibleCards);
     // Cleaning labels use this frame's final room-card placement.
-    modes?.draw();
+    modes?.draw(rect);
     root.updateMatrixWorld(true);
     ring?.draw();
   }

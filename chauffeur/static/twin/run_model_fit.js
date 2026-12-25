@@ -76,7 +76,7 @@ export function runModelFitMessages(building,run,kit) {
     if(slot.restOn&&overhang>.05)messages.push(`${label} model is ${depth.toFixed(1)} in deep; its front sits ${overhang.toFixed(1)} in past the counter.`);
     if(slot.restOn?.cabinetMin!=null&&fit.bottom<slot.restOn.cabinetMin-1e-6)messages.push('This rangetop model is deeper than the cabinet below it.');
     return fit;
-  }},{building,runs:[run],level,group:new THREE.Group(),tier:'low'});
+  }},{building,runs:[run],level,group:new THREE.Group(),tier:'low',detail:'low'});
   if(fitMessages.size>=32)fitMessages.delete(fitMessages.keys().next().value);
   fitMessages.set(key,messages);
   return messages.slice();

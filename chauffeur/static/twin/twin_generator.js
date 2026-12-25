@@ -1,5 +1,6 @@
 import { buildFireplaceBody, fireplaceEnds, fireplaceRoles } from './fireplace_body.js';
 import { buildKitchenRuns } from './kitchen_run_geometry.js';
+import { TIERS } from './twin_tiers.js';
 import { floorPiece, runError, runFrame, islandFrame } from './kitchen_runs.js';
 import { twinDanger } from './palette.js';
 import { porchFireplaceObstacles } from './porch_fireplace_obstacles.js';
@@ -11,6 +12,7 @@ import { padHeightRange, padMaxBlend } from './pad_surface.js';
 import { gradeMarkBounds } from './grade_marks.js';
 import { span as editSpan } from './edit_timing.js';
 import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
+import { transformPlantCardCrown } from './plant_card_geometry.js';
 import { resolvePart } from './model_parts.js';
 import { reflectionMaterial } from './reflection_probes.js';
 import { applyObject, applyObjectMaterials, bakeMatrix, fitOpening, normaliseModel, objectShown, objectMaterialKey, lampRecord, draftedLamp, placementFrame, expandKeepMaterials } from './objects.js';
@@ -178,7 +180,7 @@ export function mergeStatic(group, { perPiece = false } = {}) {
       if (!count) { empty.push(o); g.dispose(); return; }
       if (g.attributes.position.itemSize !== 3 || count % 3) { g.dispose(); return; }
       // Every mesh on fire logs / fire log ends / fire embers materials must carry emberData.
-      for (const key of Object.keys(g.attributes)) if (!['position', 'normal', 'uv', 'reflectionBodyCentre', 'seasonLeaf', 'plantBranch', 'weatherOpen', 'emberData'].includes(key)) g.deleteAttribute(key);
+      for (const key of Object.keys(g.attributes)) if (!['position', 'normal', 'uv', 'reflectionBodyCentre', 'seasonLeaf', 'plantBranch', 'plantCardNormal', 'plantCardCrown', 'weatherOpen', 'emberData'].includes(key)) g.deleteAttribute(key);
       if (!g.attributes.weatherOpen) g.setAttribute('weatherOpen', new THREE.Float32BufferAttribute(new Float32Array(count).fill(1), 1));
       if (g.attributes.normal?.count !== count || g.attributes.normal.itemSize !== 3) {
         g.deleteAttribute('normal'); g.computeVertexNormals();
@@ -201,7 +203,10 @@ export function mergeStatic(group, { perPiece = false } = {}) {
       }
       g.morphTargetsRelative = false;
       g.clearGroups();
-      bakeMatrix(g, new THREE.Matrix4().multiplyMatrices(inverse, o.matrixWorld));
+      const matrix = new THREE.Matrix4().multiplyMatrices(inverse, o.matrixWorld);
+      bakeMatrix(g, matrix);
+      g.attributes.plantCardNormal?.applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(matrix));
+      if (g.attributes.plantCardCrown) transformPlantCardCrown(g.attributes.plantCardCrown, matrix);
       // Models can use stand-ins/LODs: never fold their render-only geometry
       // into the same receiver as a house surface with a shared material.
       const owner = ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace','run'].includes(o.userData.kind) ? o.userData.parentPieceId : o.userData.pieceId;
@@ -1141,8 +1146,8 @@ export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSourc
   if (!opts.bakeSource) captureBakeMaterials(root);
   if (!opts.bakeSource) {
     const owned=bakeOwned=[...root.children,...[...next.buildings.values()].map(entry=>entry.model.root),...Object.values(groups.levels)];
-    // Only High/Max draw the canonical receiving detail. Cheaper tiers rebuild
-    // the neutral house so one atlas serves the editor, runner and every viewer.
+    // Keep the neutral source and clone eligibility independent of display
+    // detail so one atlas serves the editor, runner and every viewer.
     makeBakeSource = () => (tier === 'high' || tier === 'max') && !opts.editableLevel && defaultBuildingFinishes(plan,kit) ? cloneBakeGeometry(root,owned)
       : buildTwin(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, BAKE_SOURCE_TIER,
         {viewing: !!opts.viewing, bakeSource: true, gutters: placement, weatherSampleSource: root}).root;
@@ -6848,14 +6853,14 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             return placement;
           },
         };
-        const spec={building:b,runs,level,group:runGroup,tier,detail:hostFaces?BAKE_SOURCE_TIER:tier,
+        const spec={building:b,runs,level,group:runGroup,tier,detail:hostFaces?BAKE_SOURCE_TIER:TIERS[tier]?.runDetail,
           seed:`${b.id}:${level.id}:kitchen-run`,bakePrefix:'kitchen-run'};
         const kitchen=buildKitchenRuns(context,spec);
         kitchenBatches.push(kitchen);
         if(kitchen.group&&!hostFaces&&(tier==='low'||tier==='medium')){
           // The neutral house already has High geometry. Rebuild only the
-          // authored runs for alpha coverage, including parts omitted by this
-          // view and slots whose finish changes the shape of the run.
+          // authored runs for alpha coverage, including slots whose finish
+          // changes the shape of the run.
           registerCanonicalRunAlpha(kitchen.group,collect=>{
             const temporary=new THREE.Group(),parent=new THREE.Group();
             temporary.scale.setScalar(FT);

@@ -70,12 +70,12 @@ for(const tier of ['high','low']){
  const p=structuredClone(config.appliancesDemo),o=buildTwin(p,config.kit,tier);await o.ready;
  const stats=kitchenStats(o.root,{tier});console.log('APPLIANCES_DEMO_COST '+JSON.stringify({...stats,newShaderPrograms:0,newTextureUnits:0}));
   // Task 33: beverage, wine and fridge panels add 72 triangles at either tier.
-  assert.deepEqual(stats,{draws:8,triangles:tier==='high'?2966:1466,tier});
+  assert.deepEqual(stats,{draws:8,triangles:2966,tier});
 }
 for(const tier of ['high','low'])for(const name of ['bathDemo','wetBathDemo']){
  const o=buildTwin(config[name],config.kit,tier);await o.ready;
  const stats=kitchenStats(o.root,{tier}),wet=name==='wetBathDemo';
- assert.deepEqual(stats,{draws:wet?8:6,triangles:wet?(tier==='high'?4794:1504):(tier==='high'?1628:740),tier});
+ assert.deepEqual(stats,{draws:wet?8:6,triangles:wet?4794:1628,tier});
  console.log('BATH_COST_PIN '+JSON.stringify({name,...stats}));
 }
 // The tub shares island transform/fallback machinery and settled slot programs.

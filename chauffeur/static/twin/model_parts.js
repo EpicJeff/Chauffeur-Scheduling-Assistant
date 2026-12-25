@@ -4,6 +4,29 @@
 // validation half; keep the two in step.
 
 export const DEFAULT_LOD_PERCENT = Object.freeze([100, 25, 5]);
+export const DEFAULT_LOD_REDUCE = Object.freeze({ method: 'careful', drift: 1, doubled: false });
+const REDUCE_KEYS = Object.keys(DEFAULT_LOD_REDUCE);
+
+export function lodReduce(record, level) {
+  const row = record?.lod_reduce?.[level];
+  return { ...DEFAULT_LOD_REDUCE, ...row };
+}
+
+export const sameLodReduce = (a, b = DEFAULT_LOD_REDUCE) => REDUCE_KEYS.every(key => a[key] === b[key]);
+export const needsFullLevel = record => (record?.lod_percent?.[0] ?? 100) < 100 || !sameLodReduce(lodReduce(record, 0));
+
+export function validateLodReduce(value) {
+  if (!Array.isArray(value) || value.length !== 3) throw new Error('Reducers need three rows: full, mid and far.');
+  return Array.from(value, row => {
+    if (!row || typeof row !== 'object' || Array.isArray(row) || Object.keys(row).length !== REDUCE_KEYS.length
+        || !['careful', 'merge', 'crude'].includes(row.method)
+        || !Number.isFinite(row.drift) || row.drift < .1 || row.drift > 10 || typeof row.doubled !== 'boolean'
+        || !REDUCE_KEYS.every(key => Object.hasOwn(row, key))) {
+      throw new Error('Choose Careful, Merge or Crude, a drift from 0.1 to 10 percent, and a doubled faces setting.');
+    }
+    return lodReduce({ lod_reduce: [row] }, 0);
+  });
+}
 export const FEET_PER_METRE = 3.28084;
 const TURNS = [0, 90, 180, 270];
 
@@ -89,6 +112,8 @@ export function occluderInputs(record, copyMaterials = {}, materialsById = {}) {
   const percent = record.lod_percent?.[1] ?? DEFAULT_LOD_PERCENT[1];
   const revision = (record.lods || []).find(l => l.name === 'lod1.glb')?.revision ?? null;
   if (percent !== DEFAULT_LOD_PERCENT[1] || revision > 1) out.mid = [percent, revision];
+  const reduce = lodReduce(record, 1);
+  if (!sameLodReduce(reduce)) out.mid_reduce = reduce;
   const parts = record.parts || [];
   const glow = new Set(record.glow || []);
   let differs = false;

@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DRIVER = r"""
 const {buildTwin,buildOpeningPatch}=await import(file('static/twin/twin_generator.js'));
 const {buildKitchenRuns}=await import(file('static/twin/kitchen_run_geometry.js'));
+const {TIERS}=await import(file('static/twin/twin_tiers.js'));
 const {runCorners,runFit,runFrame,islandFrame,runTop,runDepth,BUILT_IN_TYPES,BUILT_IN_UPPERS,ELEMENT_TYPES,HOOK_RAIL_BAND_IN}=await import(file('static/twin/kitchen_runs.js'));
 const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
 const {bakeSource}=await import(file('static/twin/bake/source.js'));
@@ -23,6 +24,10 @@ function plan(elements=[{type:'base',width_in:36}],extra={}) {
   roof:{sections:[]}}]};
 }
 async function build(p,tier='high',opts={}){const o=buildTwin(p,config.kit,tier,opts);await o.ready;return o;}
+async function buildCheap(p){
+ const saved=TIERS.low.runDetail;TIERS.low.runDetail='low';
+ try{return await build(p,'low');}finally{TIERS.low.runDetail=saved;}
+}
 const source=(o,id='run:0')=>(o.pickObjects.get('b:'+id)?.userData.partObjects||[]).map(r=>r.object);
 const slot=(o,s,id)=>source(o,id).filter(x=>x.userData.bakePart==='kitchen-run-'+s);
 const verts=rows=>rows.flatMap(o=>{const p=o.geometry.attributes.position;let lod=false;for(let a=o.parent;a;a=a.parent)lod ||= !!a.isLOD;
@@ -228,7 +233,7 @@ await regression('Task57 demo bench and fixture costs keep the existing draws',a
  const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
  for(const tier of ['high','low']){
   const after=kitchenStats((await build(config.showerOptionsDemo,tier)).root,{tier});
-  const before={draws:10,triangles:tier==='high'?4670:1944};
+  const before={draws:10,triangles:4670};
   assert.equal(after.draws,before.draws);
   const plain=structuredClone(config.showerOptionsDemo);for(const r of plain.buildings[0].runs||[])for(const e of r.elements||[]){delete e.bench;delete e.fixtures;}
   const withoutParts=kitchenStats((await build(plain,tier)).root,{tier});assert.equal(after.draws,withoutParts.draws,'new parts add no draws');
@@ -255,7 +260,7 @@ await regression('Task50 tile height and door alone add no draws',async()=>{
   const shared=structuredClone(p);shared.buildings[0].runs[0].materials={tile:{color:'#334455'},hardware:{color:'#112233'}};
   const before=kitchenStats((await build(shared,tier)).root,{tier});shared.buildings[0].runs[0].elements[0].frame='framed';shared.buildings[0].runs[0].materials.pan={color:'#334455'};shared.buildings[0].runs[0].materials.frame={color:'#112233'};
   assert.equal(kitchenStats((await build(shared,tier)).root,{tier}).draws,before.draws+2,'pan and frame retain independent draws even when their finishes match tile and hardware');
-  for(const filler of ['left','back']){const q=plan([{type:'freestanding_tub',filler}],{kind:'bath_floor',host:{floor:'room'},at:[15,12]}),stats=kitchenStats((await build(q,tier)).root,{tier});assert.equal(stats.draws,2);assert.equal(stats.triangles,tier==='high'?780:152);}
+  for(const filler of ['left','back']){const q=plan([{type:'freestanding_tub',filler}],{kind:'bath_floor',host:{floor:'room'},at:[15,12]}),stats=kitchenStats((await build(q,tier)).root,{tier});assert.equal(stats.draws,2);assert.equal(stats.triangles,780);}
  }
 });
 await regression('Task47 turned pantry, upper filler, hutch and conditional bake markers',async()=>{
@@ -267,36 +272,33 @@ await regression('Task47 turned pantry, upper filler, hutch and conditional bake
    const o=await build(p,tier),f=runFrame(p.buildings[0],p.buildings[0].runs[0]),s=f.elements[index],sign=(index===0?1:-1)*(side==='left'?1:-1),edge=sign>0?s.hi_ft:s.lo_ft;
    const ts=localTriangles(o,p,'doors'),end=ts.filter(t=>t.n[0]*sign>.99&&Math.abs(t.c[0]-edge)<1e-4);
    assert.ok(end.some(t=>t.c[1]<4.5),'end door');assert.equal(end.some(t=>t.c[1]>8),stacked,'turned topper');
-    const carcass=localTriangles(o,p,'box').filter(t=>t.n[0]*sign>.99&&t.c[0]>s.lo_ft-1e-4&&t.c[0]<s.hi_ft+1e-4);
-    assert.ok(carcass.length,'outward gable exists behind door');
-    assert.ok(!carcass.some(t=>t.v.every(v=>Math.abs(v[0]-edge)<1e-4)),'no box face on outward door plane');
-    const gablePlane=Math.max(...carcass.map(t=>t.c[0]*sign));near(gablePlane,edge*sign-.75/12);
-    if(tier==='high'){
-    const fields=ts.filter(t=>t.n[0]*sign>.99&&Math.abs(t.c[0]*sign-(edge*sign-.25/12))<1e-4);
-    assert.ok(fields.some(t=>t.c[1]<7.5),'shaker field on main door');
-    assert.equal(fields.some(t=>t.c[1]>8),stacked,'shaker field on turned topper');
-    assert.ok(fields.every(t=>t.c[0]*sign>gablePlane),'shaker fields outside gable');
-    }
+   const carcass=localTriangles(o,p,'box').filter(t=>t.n[0]*sign>.99&&t.c[0]>s.lo_ft-1e-4&&t.c[0]<s.hi_ft+1e-4);
+   assert.ok(carcass.length,'outward gable exists behind door');
+   assert.ok(!carcass.some(t=>t.v.every(v=>Math.abs(v[0]-edge)<1e-4)),'no box face on outward door plane');
+   const gablePlane=Math.max(...carcass.map(t=>t.c[0]*sign));near(gablePlane,edge*sign-.75/12);
+   const fields=ts.filter(t=>t.n[0]*sign>.99&&Math.abs(t.c[0]*sign-(edge*sign-.25/12))<1e-4);
+   assert.ok(fields.some(t=>t.c[1]<7.5),'shaker field on main door');
+   assert.equal(fields.some(t=>t.c[1]>8),stacked,'shaker field on turned topper');
+   assert.ok(fields.every(t=>t.c[0]*sign>gablePlane),'shaker fields outside gable');
    assert.ok(ts.some(t=>t.n[2]>.99&&t.c[0]>s.lo_ft&&t.c[0]<s.hi_ft&&Math.abs(t.c[2]-2)<1e-4),'finished room panel');
    const handles=localTriangles(o,p,'hardware').filter(t=>t.c[0]*sign>edge*sign);
-   assert.equal(handles.length>0,tier==='high');if(tier==='high'){
-     assert.ok(handles.every(t=>Math.abs(t.c[2]-1)<.25),'paired pulls meet in middle of turned face');
-     for(const upper of stacked?[false,true]:[false]){
-      const pulls=handles.filter(t=>(t.c[1]>=7.5)===upper);
-      assert.equal(pulls.length,20,'two bar pulls per tier (back faces sit on the door plane)');
-      assert.ok(pulls.some(t=>t.c[2]<1)&&pulls.some(t=>t.c[2]>1),'pulls straddle centre seam');
-     }
-    const main=handles.filter(t=>t.c[1]<7.5).flatMap(t=>t.v),centre=(Math.min(...main.map(v=>v[1]))+Math.max(...main.map(v=>v[1])))/2;
-    assert.ok(centre>=36/12&&centre<=48/12,'main pantry pull at reachable height');
-    const frontPlan=structuredClone(p),frontElement=frontPlan.buildings[0].runs[0].elements[index];delete frontElement.faces;frontElement.upper={type:'none'};
-    const front=await build(frontPlan,tier),frontHandles=localTriangles(front,frontPlan,'hardware').filter(t=>t.c[0]>s.lo_ft&&t.c[0]<s.hi_ft&&t.v.every(v=>v[1]<3.75)).flatMap(t=>t.v);
-    near(centre,(Math.min(...frontHandles.map(v=>v[1]))+Math.max(...frontHandles.map(v=>v[1])))/2);
-    }
+   assert.ok(handles.length);
+   assert.ok(handles.every(t=>Math.abs(t.c[2]-1)<.25),'paired pulls meet in middle of turned face');
+   for(const upper of stacked?[false,true]:[false]){
+    const pulls=handles.filter(t=>(t.c[1]>=7.5)===upper);
+    assert.equal(pulls.length,20,'two bar pulls per tier (back faces sit on the door plane)');
+    assert.ok(pulls.some(t=>t.c[2]<1)&&pulls.some(t=>t.c[2]>1),'pulls straddle centre seam');
+   }
+   const main=handles.filter(t=>t.c[1]<7.5).flatMap(t=>t.v),centre=(Math.min(...main.map(v=>v[1]))+Math.max(...main.map(v=>v[1])))/2;
+   assert.ok(centre>=36/12&&centre<=48/12,'main pantry pull at reachable height');
+   const frontPlan=structuredClone(p),frontElement=frontPlan.buildings[0].runs[0].elements[index];delete frontElement.faces;frontElement.upper={type:'none'};
+   const front=await build(frontPlan,tier),frontHandles=localTriangles(front,frontPlan,'hardware').filter(t=>t.c[0]>s.lo_ft&&t.c[0]<s.hi_ft&&t.v.every(v=>v[1]<3.75)).flatMap(t=>t.v);
+   near(centre,(Math.min(...frontHandles.map(v=>v[1]))+Math.max(...frontHandles.map(v=>v[1])))/2);
   }
   const p=plan([{type:'filler',width_in:3,variant:'fluted'}],{style:{crown:true}}),o=await build(p,tier);
   const ts=localTriangles(o,p,'doors').filter(t=>t.c[1]>4.5),vs=ts.flatMap(t=>t.v);
   near(Math.min(...vs.map(v=>v[1])),4.5);near(Math.max(...vs.map(v=>v[1])),7.5);
-  near(Math.min(...vs.map(v=>v[2])),0);near(Math.max(...vs.map(v=>v[2])),tier==='high'?1+.25/12:1);
+  near(Math.min(...vs.map(v=>v[2])),0);near(Math.max(...vs.map(v=>v[2])),1+.25/12);
   assert.ok(ts.some(t=>Math.abs(t.n[0])>.99&&t.v.some(v=>v[2]<.01)),'open side returns');
   const stacked=plan([{type:'base',upper:{type:'stacked'}},{type:'filler',width_in:3}]),so=await build(stacked,tier),sf=runFrame(stacked.buildings[0],stacked.buildings[0].runs[0]).elements[1];
   near(Math.max(...localTriangles(so,stacked,'doors').filter(t=>t.c[0]>sf.lo_ft&&t.c[0]<sf.hi_ft).flatMap(t=>t.v.map(v=>v[1]))),9);
@@ -344,7 +346,7 @@ await regression('turned pantry body and topper split at the front-facing door t
    const n=depth<=21?1:2,ts=localTriangles(o,p,'doors').filter(t=>t.n[0]>.99&&Math.abs(t.c[0]-20)<1e-4&&t.v.some(v=>v[2]<(depth-.75)/12-1e-4));
    assert.equal(countFronts(o),2*n,'body and topper door count');
    for(const upper of [false,true])assert.equal(ts.filter(t=>(t.c[1]>=7.5)===upper).length,n*2,'each tier splits independently');
-   assert.equal(slot(o,'hardware').length>0,tier==='high','Low preserves flat fronts without pulls');
+   assert.ok(slot(o,'hardware').length,'turned pantry has pulls');
   }
  }finally{SIZES.base_depth_in=saved;}
 });
@@ -353,7 +355,7 @@ await regression('turned pantry demo cost stays in existing material slots',asyn
  for(const tier of ['high','low']){
   const o=await build(config.endPantryDemo,tier),stats=kitchenStats(o.root,{tier});
   console.log('END_PANTRY_COST '+JSON.stringify(stats));
-  assert.deepEqual(stats,{triangles:tier==='high'?2832:1032,draws:tier==='high'?6:5,tier});
+  assert.deepEqual(stats,{triangles:2832,draws:6,tier});
  }
 });
 await regression('outside-corner pantry fits flush and colours only a real overrun red',async()=>{
@@ -674,7 +676,7 @@ await regression('Wet demo costs and conditional slot draws',async()=>{
   const textures=new Set(rows.flatMap(x=>Object.values(x.material).filter(v=>v?.isTexture)));
   const draws=part=>rows.filter(x=>x.userData.bakePart==='kitchen-run-'+part||x.geometry.userData.snapRanges?.some(r=>r.bakePart==='kitchen-run-'+part)).length;
   console.log('BATH_WET_DEMO_COST '+JSON.stringify({...stats,programs:programs.size,textures:textures.size,tileDraws:draws('tile'),glassDraws:draws('glass')}));
-  assert.equal(programs.size,tier==='high'?3:2);assert.equal(stats.draws,8);assert.equal(stats.triangles,tier==='high'?4794:1504);assert.equal(textures.size,0);assert.equal(draws('tile'),1);assert.equal(draws('glass'),1);
+  assert.equal(programs.size,tier==='high'?3:2);assert.equal(stats.draws,8);assert.equal(stats.triangles,4794);assert.equal(textures.size,0);assert.equal(draws('tile'),1);assert.equal(draws('glass'),1);
  }
 });
 await regression('Bath Library fit boxes replace basin faucet and mirror',async()=>{
@@ -721,8 +723,8 @@ await regression('Bath narrow basins clear side panels and preserve cut ratio',a
   const s=runFrame(p.buildings[0],p.buildings[0].runs[0]).elements[0],v=localTriangles(o,p,'fixture').flatMap(t=>t.v);
   const lo=Math.min(...v.map(v=>v[0])),hi=Math.max(...v.map(v=>v[0]));
   assert.ok(lo>s.lo_ft+.75/12&&hi<s.hi_ft-.75/12,'bowl clears both side panels');
-  near(hi-lo,(type==='vanity'?(tier==='high'?16:15):16)/12);
-  if(type==='vanity'&&tier==='high'){
+  near(hi-lo,16/12);
+  if(type==='vanity'){
    const x=(s.lo_ft+s.hi_ft)/2,cz=11.5/12;
    const walls=localTriangles(o,p,'counter').filter(t=>Math.abs(t.winding[1])<.9&&Math.hypot((t.c[0]-x)/(7.5/12),(t.c[2]-cz)/(7.5*13/17/12))<1.05);
    assert.ok(walls.length);const cut=walls.flatMap(t=>t.v);
@@ -786,7 +788,7 @@ await regression('Bath demo costs pinned separately from existing scenes',async(
   const textures=new Set(rows.flatMap(x=>Object.values(x.material).filter(v=>v?.isTexture)));
   const programs=new Set(rows.map(x=>JSON.stringify([x.material.type,x.material.defines||{},x.material.customProgramCacheKey()])));
   console.log('BATH_DEMO_COST '+JSON.stringify({...stats,programs:programs.size,textures:textures.size}));
-  assert.equal(stats.draws,6);assert.equal(stats.triangles,tier==='high'?1628:740);assert.equal(programs.size,tier==='low'?2:3);assert.equal(textures.size,0);
+  assert.equal(stats.draws,6);assert.equal(stats.triangles,1628);assert.equal(programs.size,tier==='low'?2:3);assert.equal(textures.size,0);
  }
 });
 await regression('Task 34 tall toppers share neighbouring split and keep appliances below it',async()=>{
@@ -798,8 +800,8 @@ await regression('Task 34 tall toppers share neighbouring split and keep applian
   const o=await build(p,tier),s=runFrame(p.buildings[0],p.buildings[0].runs[0]).elements[0],split=height/12-Math.min(1.5,(height-54)/36);
   const topper=localTriangles(o,p,'doors').filter(t=>t.c[0]>s.lo_ft+1e-4&&t.c[0]<s.hi_ft-1e-4&&t.n[2]>.9&&t.v.every(v=>v[1]>=split-1e-4));
   assert.ok(topper.length,`${type} ${height} ${tier} topper exists`);
-  near(Math.min(...topper.flatMap(t=>t.v.map(v=>v[1]))),split+(tier==='high'?1/192:0));
-  near(Math.max(...topper.flatMap(t=>t.v.map(v=>v[1]))),height/12-(tier==='high'?1/192:0));
+  near(Math.min(...topper.flatMap(t=>t.v.map(v=>v[1]))),split+1/192);
+  near(Math.max(...topper.flatMap(t=>t.v.map(v=>v[1]))),height/12-1/192);
   near(Math.max(...topper.flatMap(t=>t.v.map(v=>v[2]))),2);
   for(const name of ['appliance','glass'])assert.ok(localTriangles(o,p,name).filter(t=>t.c[0]>s.lo_ft&&t.c[0]<s.hi_ft).every(t=>t.v.every(v=>v[1]<=split+1e-4)),`${type} appliance stays below split`);
   const crown=localTriangles(o,p,'box').filter(t=>t.c[0]>s.lo_ft&&t.c[0]<s.hi_ft&&t.c[1]>height/12-.25&&t.c[2]>=2-1e-4);
@@ -823,7 +825,6 @@ await regression('Task 34 glass tiers at High and Low including built-ins and ta
   assert.ok(v.length,`${type} ${glass} ${tier} has glass`);
   const split=type==='fridge'?8:7.5;
   assert.ok(glass==='both'?v.some(v=>v[1]<split):glass==='lower'?v.every(v=>v[1]<=split+1e-4):v.every(v=>v[1]>=split-1e-4),'glass only on requested tiers');
-  if(tier==='low'){assert.equal(slot(o,'hardware').length,0,'no Low pulls');assert.equal(tris(slot(o,'glass')),glass==='both'?48:24,'flat Low glass panels');}
  }
 });
 await regression('Task 34 short laundry crowns need drawn support',async()=>{
@@ -848,7 +849,7 @@ await regression('Task 34 one fridge panel shares a flush crown with the bridge'
   const p=plan([{type:'fridge',panels}],{style:{crown:true}}),o=await build(p,tier),s=runFrame(p.buildings[0],p.buildings[0].runs[0]).elements[0];
   const crown=localTriangles(o,p,'box').filter(t=>t.c[1]>7.5);
   assert.ok(crown.length,'one crown across panel and bridge');
-  near(Math.max(...crown.flatMap(t=>t.v.map(v=>v[2]))),(24+(tier==='high'?.5:0))/12);
+  near(Math.max(...crown.flatMap(t=>t.v.map(v=>v[2]))),(24.5)/12);
   near(Math.min(...crown.flatMap(t=>t.v.map(v=>v[0]))),s.lo_ft);near(Math.max(...crown.flatMap(t=>t.v.map(v=>v[0]))),s.hi_ft);
  }
 });
@@ -941,7 +942,7 @@ await regression('Task 34 Library appliances fit wholly below the tall split',as
 await regression('Task 34 stacked tall demo cost pin',async()=>{
  const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
  assert.ok(config.stackedTallDemo,'dedicated stacked tall demo');
- for(const tier of ['high','low']){const o=await build(config.stackedTallDemo,tier);const stats=kitchenStats(o.root,{tier});console.log('STACKED_TALL_COST '+tier+' '+JSON.stringify(stats));assert.equal(stats.draws,6);assert.equal(stats.triangles,tier==='high'?4356:1668);}
+ for(const tier of ['high','low']){const o=await build(config.stackedTallDemo,tier);const stats=kitchenStats(o.root,{tier});console.log('STACKED_TALL_COST '+tier+' '+JSON.stringify(stats));assert.equal(stats.draws,6);assert.equal(stats.triangles,4356);}
 });
 await regression('Task 34 glass reuses the glass slot with one draw only when newly needed',async()=>{
  const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
@@ -1034,15 +1035,14 @@ await regression('Task 33 stacked laundry bridge closes the bay and supports the
   const crown=box.filter(t=>t.c[1]>105/12),support=[...box.filter(t=>t.v.some(v=>v[1]<105/12-1e-4)&&t.v.every(v=>v[1]>=81/12-1e-4)),...read('doors').filter(t=>t.v.some(v=>Math.abs(v[1])<1e-5))];
   assert.ok(crown.length,'laundry crown spans the element');
   const xs=support.flatMap(t=>t.v.map(v=>v[0]));assert.ok(crown.every(t=>t.v.every(v=>v[0]>=Math.min(...xs)-1e-4&&v[0]<=Math.max(...xs)+1e-4)),'crown never extends past outer carcass/panels');
-  if(tier==='low'){assert.equal(slot(o,'hardware').length,0,'Low bridge has no pulls');assert.ok(fronts.every(t=>t.v.every(v=>Math.abs(v[2]-30/12)<1e-4)),'Low bridge has flat fronts');}
-  if(panels==='both'&&!face_frame)console.log('STACKED_LAUNDRY_COST '+JSON.stringify(kitchenStats(o.root,{tier})));
+   if(panels==='both'&&!face_frame)console.log('STACKED_LAUNDRY_COST '+JSON.stringify(kitchenStats(o.root,{tier})));
  }
 });
 await regression('Task 33 fridge panels carry one crown at either tier',async()=>{
  for(const tier of ['high','low']){
   const p=plan([{type:'fridge'}],{style:{crown:true}}),o=await build(p,tier);
   const plain=structuredClone(p);plain.buildings[0].runs[0].style.crown=false;const noCrown=await build(plain,tier);
-  assert.equal(tris(slot(o,'box'))-tris(slot(noCrown,'box')),tier==='high'?24:12,'one crown, no duplicate on the fridge upper');
+  assert.equal(tris(slot(o,'box'))-tris(slot(noCrown,'box')),24,'one crown, no duplicate on the fridge upper');
  }
 });
 await regression('Task 33 alcove bridge and pulled-forward panels',async()=>{
@@ -1064,7 +1064,7 @@ await regression('Task 25 separate appliances demo cost at High and Low',async()
   assert.ok(rows.every(m=>Array.from(m.geometry.attributes.position.array).every(Number.isFinite)),'all new demo positions are finite');
   console.log('APPLIANCES_DEMO_COST '+JSON.stringify({...stats,newShaderPrograms:0,newTextureUnits:textures.size}));
   // Task 33: beverage, wine and fridge each add two panels (+72 triangles at both tiers).
-  assert.deepEqual(stats,{draws:8,triangles:tier==='high'?2966:1466,tier});
+  assert.deepEqual(stats,{draws:8,triangles:2966,tier});
  }
 });
 await regression('Task 33 panel bake marker invalidates settled appliances once',async()=>{
@@ -1098,7 +1098,7 @@ await regression('Task63 rangetop doors and default drawers share both run build
   const o=await build(p,tier),count=k=>source(o).reduce((n,m)=>n+(m.geometry.userData[k]||0),0);
   assert.equal(count('kitchenDoors'),variant==='doors'?2:0);assert.equal(count('kitchenDrawers'),variant==='doors'?0:2);
   const v=(island?islandLocalTriangles(o,p,'doors').filter(t=>t.c[2]<.1&&t.c[0]>.1&&t.c[0]<2.9):localTriangles(o,p,'doors')).flatMap(t=>t.v);
-  near(Math.max(...v.map(v=>v[1])),30/12-(tier==='high'?1/192:0));
+  near(Math.max(...v.map(v=>v[1])),30/12-1/192);
  }
  for(const [marker,e] of [['+cooktop-rest-2',{type:'cooktop',model:'test'}],['+cooktop-rest-2',{type:'rangetop',model:'test'}],['+rangetop-doors-1',{type:'rangetop',variant:'doors'}]])for(const island of [false,true]){
   const p=plan([structuredClone(e)],island?{kind:'island',host:{floor:'room'},at:[12,12]}:{}),stamp=()=>keyInputs({plan:p}).generator.includes(marker);
@@ -1118,7 +1118,7 @@ await regression('Task 25 appliance geometry and front-only pull-forward at High
     assert.equal(slot(o,'counter').length,0,'rangetop cuts counter');
     assert.equal(source(o).reduce((n,m)=>n+(m.geometry.userData.kitchenDrawers||0),0),2);
     near(Math.max(...read('appliance').flatMap(t=>t.v.map(v=>v[2]))),25.5/12);
-    assert.equal(read('dark').filter(t=>t.c[1]<3).length,tier==='high'?6*12:0,'six knobs on 36 in unit');
+    assert.equal(read('dark').filter(t=>t.c[1]<3).length,6*12,'six knobs on 36 in unit');
    }else if(type==='beverage_fridge'||type==='wine_column')assert.ok(slot(o,'glass').length,'glass door');
    else {assert.ok(read('doors').some(t=>t.c[1]<1),'bins');assert.ok(slot(o,'counter').length,'counter over bay');}
   }
@@ -1129,7 +1129,7 @@ await regression('Task 25 appliance geometry and front-only pull-forward at High
   near(Math.max(...localTriangles(o,p,'doors').filter(t=>t.c[1]>4).flatMap(t=>t.v.map(v=>v[2]))),1,'uppers stay put');
   const plain=await build(plan([{type:'filler',variant:'plain',upper:{type:'none'}}]),tier);
   const fluted=await build(plan([{type:'filler',variant:'fluted',upper:{type:'none'}}]),tier);
-  assert.equal(tris(slot(fluted,'doors'))-tris(slot(plain,'doors')),tier==='high'?3*12:0,'3 flutes or Low plain');
+  assert.equal(tris(slot(fluted,'doors'))-tris(slot(plain,'doors')),3*12,'three flutes');
   const ap=plan([{type:'fridge',alcove:true}]),ao=await build(ap,tier);
   assert.ok(localTriangles(ao,ap,'doors').some(t=>t.c[1]>70/12&&t.c[2]>23/12),'alcove bridge at 24 in depth');
  }
@@ -1194,7 +1194,7 @@ await regression('Task 27 apron stiles close both front slots on walls and islan
    assert.ok(back.length,'box stile behind each face');near(Math.min(...back.flatMap(t=>t.v.map(v=>v[2]))),0);near(Math.max(...back.flatMap(t=>t.v.map(v=>v[2]))),23.25/12);
   }
   const lower=rows('doors').filter(t=>t.v.every(v=>v[1]<=bot+1e-4&&v[2]>=23.25/12-1e-4));
-  near(Math.min(...lower.flatMap(t=>t.v.map(v=>v[1]))),5/12+(tier==='high'?1/192:0));
+  near(Math.min(...lower.flatMap(t=>t.v.map(v=>v[1]))),5/12+1/192);
  }
 });
 await regression('Task 27 sink styles and faucets at both tiers',async()=>{
@@ -1248,7 +1248,7 @@ await regression('Task 27 cooktop-only microwave adds one appliance draw and no 
  for(const tier of ['high','low']){
   const base=plan([{type:'cooktop',width_in:30,upper:{type:'cabinet'}}],{style:{hardware:'none'}}),p=plan([{type:'cooktop',width_in:30,upper:{type:'microwave'}}],{style:{hardware:'none'}});
   const old=await build(base,tier),o=await build(p,tier),before=kitchenStats(old.root,{tier}),after=kitchenStats(o.root,{tier});
-  assert.deepEqual(after,{draws:5,triangles:tier==='high'?432:192,tier});
+  assert.deepEqual(after,{draws:5,triangles:432,tier});
   assert.equal(after.draws,before.draws+1,'cooktop microwave adds appliance draw');
   const mats=meshes(o).map(m=>m.material);assert.ok(mats.every(m=>m.isMeshStandardMaterial));assert.equal(mats.flatMap(m=>Object.values(m).filter(v=>v?.isTexture)).length,0);
   console.log('COOKTOP_MICROWAVE_COST '+JSON.stringify({tier,...after,deltaDraws:after.draws-before.draws,newShaderPrograms:0,newTextureUnits:0}));
@@ -1260,7 +1260,7 @@ await regression('Task 27 separate demo apron and microwave is valid and cost pi
  assert.ok(config.fixtureDemo.buildings[0].runs.some(r=>r.elements.some(e=>e.upper?.type==='microwave')));
  for(const tier of ['high','low']){
   const o=await build(config.fixtureDemo,tier),stats=kitchenStats(o.root,{tier});
-  assert.deepEqual(stats,{triangles:tier==='high'?3850:1858,draws:8,tier});
+  assert.deepEqual(stats,{triangles:3850,draws:8,tier});
   console.log('FIXTURE_DEMO_COST '+JSON.stringify(stats));
  }
 });
@@ -1373,13 +1373,13 @@ await regression('Task 25 flutes racks open bins and alcove door counts obey dim
  for(const tier of ['high','low']){
   for(const width_in of [1,3,6]){
    const p=plan([{type:'filler',width_in,variant:'fluted',upper:{type:'none'}}]),o=await build(p,tier);
-   const n=Math.max(2,Math.floor((width_in-.25)/.75));assert.equal(tris(slot(o,'doors')),12*(1+(tier==='high'?n:0)));
+   const n=Math.max(2,Math.floor((width_in-.25)/.75));assert.equal(tris(slot(o,'doors')),12*(1+n));
   }
   const wine=plan([{type:'wine_column',width_in:36,variant:'double'}]),w=await build(wine,tier);
-  const rack=localTriangles(w,wine,'box').filter(t=>t.c[1]<7);assert.equal(rack.length,tier==='high'?13*12:0);
-  if(tier==='high')assert.ok(rack.some(t=>t.c[2]>23/12),'racks visible between interior and glass');
+  const rack=localTriangles(w,wine,'box').filter(t=>t.c[1]<7);assert.equal(rack.length,13*12);
+  assert.ok(rack.some(t=>t.c[2]>23/12),'racks visible between interior and glass');
   const bay=plan([{type:'appliance_bay',upper:{type:'none'}}]),o=await build(bay,tier);
-  const bins=localTriangles(o,bay,'doors').filter(t=>t.c[1]<2);assert.equal(bins.length,tier==='high'?2*5*12:2*12,'open boxes at High, solids at Low');
+  const bins=localTriangles(o,bay,'doors').filter(t=>t.c[1]<2);assert.equal(bins.length,2*5*12,'open boxes on both tiers');
   const b=volumeBounds(slot(o,'doors'));assert.ok(b[1][1]>28/12,'6 in drawer above bins');
   for(const width_in of [24,36]){
    const p=plan([{type:'fridge',width_in,alcove:true}]),o=await build(p,tier);
@@ -1601,7 +1601,6 @@ await regression('kitchen details upper parts at High and Low and conditional ho
   assert.ok(source(o).length,type);
   assert.equal(slot(o,'red').length,0,type+' fits');
   assert.equal(slot(o,'hood').length,['chimney_hood','floating_shelf'].includes(type)?1:0,type);
-  if(tier==='low')assert.equal(slot(o,'hardware').length,0,type+' no Low hardware');
   if(type==='stacked'){
    near(volumeBounds(slot(o,'box'))[1][1],9);assert.equal(countFronts(o),7,'3 lower + 4 upper tier doors');
    const fronts=localTriangles(o,p,'doors');
@@ -1788,32 +1787,22 @@ await regression('wall-run slot fingerprints include Task 33 panels and preserve
  const expected={
   // Task 25 moves basin triangles from appliance to sink; their union is pinned below.
   kitchen_high:{"appliance":"6893c29219486571","backsplash":"e151e790d9afcf64","box":"816e8f80eae9423c","counter":"b28fe84e6e18cf3e","dark":"42f9dfb5a67edfe7","doors":"8c68d2692ac12e41","hardware":"279dea7d6e6f340c","red":"e40d172459961e8e","sink":"fb3d52df353be670"},
-  kitchen_low_non_fridge:{"backsplash":"e151e790d9afcf64","box":"816e8f80eae9423c","counter":"b28fe84e6e18cf3e","dark":"42f9dfb5a67edfe7","doors":"7dbaa3e6b274207e","red":"4fcc884453acec0c","sink":"fb3d52df353be670"},
   lazy_susan_high:{backsplash:'af840e672bfa209f',box:'6e8df07a50b4283d',counter:'de91faeed2899317',doors:'67e783049e1acfd0',hardware:'c1fe689434257ee8'},
   built_in_high:{"appliance":"fee6f6145fdb44e4","back":"1485f12375e2e06b","box":"39478c8b7023256f","dark":"2d576e4a0235d3f8","doors":"0bd37deb214661fe","hardware":"3ec2857eb6259078","seat":"1176d5943ced577a","top":"91c14238c018fdf6"},
-  built_in_low:{"appliance":"8c22e264dd4de6ec","back":"1485f12375e2e06b","box":"d4068bea7fc0dff4","dark":"76c82393b90a9c91","doors":"5a28b6230cc2f51f","seat":"1176d5943ced577a","top":"91c14238c018fdf6"},
   single_high:{backsplash:'328d12bcc5c12cd3',box:'5750455d21628243',counter:'2f8ec0748458b3f1',doors:'2bc5eb5c64258fd6',hardware:'742213860abd8a20'},
-  single_low:{backsplash:'328d12bcc5c12cd3',box:'5750455d21628243',counter:'2f8ec0748458b3f1',doors:'e07b966a0c267a57'},
  };
  const forwardCorner=cornerPlan('blind');forwardCorner.buildings[0].runs[0].elements[0].forward_in=3;
  const stackedLaundry=builtInPlan([{type:'laundry',variant:'stacked',width_in:30}],{style:{crown:true}});
  // New fixtures pin the pulled-forward corner and the closed laundry bridge.
  const fixes={
   "stacked_fridge_high":{"appliance":"aadee1770de7c001","box":"af6460f3ff118fef","doors":"da8df62f18e8ed1b","hardware":"af0985f007ca637e"},
-  "stacked_fridge_low":{"appliance":"aadee1770de7c001","box":"af6460f3ff118fef","doors":"9015deddb19a215d"},
   "glass_stacked_high":{"backsplash": "b9640339e2f6700e", "box": "3ec3271e7cb6682c", "counter": "7c71bbb3f8f4445b", "doors": "9db4342165df0e2d", "glass": "4ffa894fac9e14ff", "hardware": "3b4e6c151a7e773b"},
-  "glass_stacked_low":{"backsplash": "b9640339e2f6700e", "box": "3ec3271e7cb6682c", "counter": "7c71bbb3f8f4445b", "doors": "cc308cf57c1b65d9", "glass": "48b01dcde8d0a580"},
   "forward_fridge_high":{"appliance":"1335de727f5d33e3","box":"9fe50441f85bd27d","doors":"291f50dbce1e15f4","hardware":"e76dc6747f868a91"},
-  "forward_fridge_low":{"appliance":"1335de727f5d33e3","box":"1a17c9b1e3bcd681","doors":"e85da869c18b7489"},
 
   "one_panel_fridge_high":{"appliance":"6c6d6e37064fe6ce","box":"c551029d0c956fe9","doors":"3ba1938f90a5e106","hardware":"ef434a4a87257001"},
-  "one_panel_fridge_low":{"appliance":"6c6d6e37064fe6ce","box":"0a5c61bd8baec502","doors":"899308a134f3a9df"},
   "short_laundry_high":{"appliance":"441df812811a4330","dark":"58e00a181b4d56ce","hardware":"c07f960d166521cd"},
-  "short_laundry_low":{"appliance":"8cf60d8ea4e891a1","dark":"f23f9f4cae0d18ea"},
   forward_corner_high:{'backsplash':'af840e672bfa209f','box':'2b70809c55b120cb','counter':'2bf964bb6c7cd238','doors':'999258de7a835e77','hardware':'d454bc638a9527cc'},
-  forward_corner_low:{'backsplash':'af840e672bfa209f','box':'2b70809c55b120cb','counter':'2bf964bb6c7cd238','doors':'bb17ab679c7aa9c8'},
   stacked_laundry_high:{"appliance":"df35d79dac9efeef","back":"df57645c6ec2eb2f","box":"04b29c145fbc4d45","dark":"d24611151b8b0497","doors":"c2e2a43cc3398529","hardware":"717c2b06596c2771"},
-  stacked_laundry_low:{"appliance":"42e35f24b1165b78","back":"df57645c6ec2eb2f","box":"ef8023251d0d66b2","dark":"e0e60490c0b377cf","doors":"79ad83084849ddcd"},
  };
  const actualFixes={};
  const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
@@ -1823,18 +1812,18 @@ await regression('wall-run slot fingerprints include Task 33 panels and preserve
   if(['forward_corner','stacked_laundry','one_panel_fridge','short_laundry','stacked_fridge','glass_stacked','forward_fridge'].includes(name))actualFixes[name+'_'+tier]=hashes;
  }
  for(const tier of ['high','low'])console.log('PANEL_OPENING_UNION '+tier+' '+(await slotHashes(kitchen(),tier,true)).appliance);
- for(const [name,pin] of Object.entries(fixes))assert.deepEqual(actualFixes[name],pin,name);
+ for(const [name,pin] of Object.entries(fixes)){
+  assert.deepEqual(actualFixes[name],pin,name);
+  assert.deepEqual(actualFixes[name.replace(/_high$/,'_low')],pin,name+' on Low');
+ }
  for(const tier of ['high','low'])assert.equal((await slotHashes(kitchen(),tier,true)).appliance,'5d958cd8d26df379','Task 59 full-width appliances plus sink fingerprint');
  assert.deepEqual(await slotHashes(kitchen(),'high'),expected.kitchen_high,'kitchen_high');
-  // Separate pin captured from the task-20 head after the intended bare-fridge split fix.
- const kitchenLowAppliance='6893c29219486571';
-  const kLow=await slotHashes(kitchen(),'low');assert.equal(kLow.appliance,kitchenLowAppliance,'Low kitchen appliances');delete kLow.appliance;
- assert.deepEqual(kLow,expected.kitchen_low_non_fridge,'kitchen_low non-appliance');
+ assert.deepEqual(await slotHashes(kitchen(),'low'),expected.kitchen_high,'kitchen_low');
  assert.deepEqual(await slotHashes(cornerPlan('lazy_susan'),'high'),expected.lazy_susan_high,'lazy_susan_high');
  assert.deepEqual(await slotHashes(biFixture(),'high'),expected.built_in_high,'built_in_high');
- assert.deepEqual(await slotHashes(biFixture(),'low'),expected.built_in_low,'built_in_low');
+ assert.deepEqual(await slotHashes(biFixture(),'low'),expected.built_in_high,'built_in_low');
  assert.deepEqual(await slotHashes(plan(),'high'),expected.single_high,'single_high');
- assert.deepEqual(await slotHashes(plan(),'low'),expected.single_low,'single_low');
+ assert.deepEqual(await slotHashes(plan(),'low'),expected.single_high,'single_low');
 });
 await regression('kitchen details demo-style cost and materials at High and Low',async()=>{
  const demo=()=>{
@@ -1848,7 +1837,7 @@ await regression('kitchen details demo-style cost and materials at High and Low'
   const p=demo(),o=await build(p,tier),rows=meshes(o).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run');
   const {kitchenStats}=await import(file('static/twin/kitchen_cost.js'));
   const stats=kitchenStats(o.root,{tier});
-  assert.deepEqual(stats,{triangles:tier==='high'?3338:1478,draws:7,tier},'kitchen details cost pin (Task 33 panels +48)');
+  assert.deepEqual(stats,{triangles:3338,draws:7,tier},'kitchen details cost pin (Task 33 panels +48)');
   const old=structuredClone(p);for(const r of old.buildings[0].runs){delete r.backsplash;for(const e of r.elements)delete e.upper;}
   const base=await build(old,tier),baseRows=meshes(base).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run');
   assert.equal(stats.draws,baseRows.length+1,'hood slot adds exactly one level draw');
@@ -2072,7 +2061,7 @@ for(const [type,spec] of Object.entries(ELEMENT_TYPES))for(const variant of spec
  assert.equal(o.pickObjects.get('b:run:0').userData.parentPieceId,'room');
 }
 for(const door of ['slab','shaker','raised','glass'])for(const hardware of ['bar','knob','cup','none']){
- const p=plan(undefined,{style:{door,hardware,crown:true}}),hi=await build(p),lo=await build(p,'low');
+ const p=plan(undefined,{style:{door,hardware,crown:true}}),hi=await build(p),lo=await buildCheap(p);
  assert.equal(slot(hi,'hardware').length>0,hardware!=='none');assert.equal(slot(lo,'hardware').length,0);
  assert.ok(tris(slot(hi,'doors'))>=tris(slot(lo,'doors')));
  if(door!=='slab')assert.ok(tris(slot(hi,'doors'))>tris(slot(lo,'doors')));
@@ -2181,7 +2170,7 @@ for(const tier of ['high','low']){
  const doorCount=['run:0','run:1'].reduce((n,id)=>n+source(o,id).reduce((s,x)=>s+(x.geometry.userData.kitchenDoors||0),0),0);
  assert.equal(doorCount,21,'full fridge opening adds a bridge door to the former 20-door fixture');
  const added=tris(meshes(o))-tris(meshes(base));assert.ok(added<4000,'kitchen triangle budget');
- assert.equal(added,tier==='high'?3192:1368,'kitchen triangle pin (Task 59 includes overflow warning geometry)');
+ assert.equal(added,3192,'kitchen triangle pin (Task 59 includes overflow warning geometry)');
  // Run materials reuse scene Standard materials; no maps, defines or shader hooks are introduced by this builder.
  const textures=new Set(rows.flatMap(x=>Object.values(x.material).filter(v=>v?.isTexture)));
  assert.equal(textures.size,0);assert.ok(rows.every(x=>x.material.isMeshStandardMaterial));
@@ -2363,7 +2352,7 @@ await regression('Ordinary loads retain their initial sky cover and flattened li
     if(type==='rangetop'){
      const low=Math.max(12,Math.min(30,bottom));
      near(Math.max(...read('box').filter(v=>!island||v[2]<.1).map(v=>v[1])),low/12);
-     near(Math.max(...read('doors').filter(v=>!island||v[2]<.1).map(v=>v[1])),low/12-(tier==='high'?1/192:0));
+     near(Math.max(...read('doors').filter(v=>!island||v[2]<.1).map(v=>v[1])),low/12-1/192);
     }
     const messages=runModelFitMessages(b,b.runs[0],config.kit);
     assert.ok(!messages.some(m=>m.includes('tall')),'deck models never shrink for height');
@@ -2434,7 +2423,7 @@ await regression('Ordinary loads retain their initial sky cover and flattened li
    for(const type of ['range','rangetop'])for(const upper of ['none','hood','microwave']){
     const p=plan([{type,model:'invented',upper:{type:upper}}],{uppers:{bottom_in:42,height_in:30}}),b=p.buildings[0],calls=[];
     buildKitchenRuns({THREE,modelSlotsOnly:true,boxGeometry:(...v)=>new THREE.BoxGeometry(...v),bakeMatrix:(g,m)=>g.applyMatrix4(m),use(){},buildApplianceModel:s=>calls.push(s)},
-      {building:b,runs:b.runs,level:b.levels[0],group:new THREE.Group(),tier:'low'});
+      {building:b,runs:b.runs,level:b.levels[0],group:new THREE.Group(),tier:'low',detail:'low'});
     const call=calls[0];assert.ok(call);if(type==='range')near(call.matrix.elements[13]+call.height,upper==='none'?48/12:42/12);
     else{near(call.restOn.plane,3);near(call.restOn.top,38/12);}
    }
@@ -3096,9 +3085,9 @@ await regression('built-in butt-corner overrun draws red on overlapping arm only
  const ok=await build(p);
  assert.equal(slot(ok,'red','run:1').length,0,'clear butt corner has no red');
 });
-await regression('built-in Low tier flattens fronts, removes pulls and hooks, keeps rail board and drops front reveals',async()=>{
+await regression('built-in cheap detail flattens fronts, removes pulls and hooks, keeps rail board and drops front reveals',async()=>{
  const p=builtInPlan([{type:'cabinet',width_in:30,upper:{type:'cabinet'}},{type:'hook_rail',width_in:36}],{style:{door:'shaker',hardware:'bar'}});
- const hi=await build(p,'high'),lo=await build(p,'low');
+ const hi=await build(p,'high'),lo=await buildCheap(p);
  assert.ok(slot(hi,'hardware').length>0,'High has pulls and hooks');
  assert.equal(slot(lo,'hardware').length,0,'Low removes pulls and hooks');
  assert.ok(tris(slot(hi,'doors'))>tris(slot(lo,'doors')),'Low simplifies shaker doors to flat fronts');
@@ -3107,12 +3096,12 @@ await regression('built-in Low tier flattens fronts, removes pulls and hooks, ke
  assert.ok(loHookBoxes.length>0,'hook rail board stays at Low');
  // Low fronts drop the 1/8 in reveal so door edges meet toe/top/stiles cleanly (kitchens and built-ins alike).
  const kPlan=plan([{type:'base',width_in:36,upper:{type:'none'}}],{style:{door:'slab'}});
- const kHi=await build(kPlan,'high'),kLo=await build(kPlan,'low');
+ const kHi=await build(kPlan,'high'),kLo=await buildCheap(kPlan);
  const kHiBounds=volumeBounds(slot(kHi,'doors')),kLoBounds=volumeBounds(slot(kLo,'doors'));
  near(kHiBounds[0][0],17+1/192);near(kHiBounds[0][1],20-1/192);
  near(kLoBounds[0][0],17);near(kLoBounds[0][1],20);
  const biSlab=builtInPlan([{type:'cabinet',width_in:36,upper:{type:'none'}}],{style:{door:'slab',face_frame:false}});
- const biHi=await build(biSlab,'high'),biLo=await build(biSlab,'low');
+ const biHi=await build(biSlab,'high'),biLo=await buildCheap(biSlab);
  const biHiBounds=volumeBounds(slot(biHi,'doors')),biLoBounds=volumeBounds(slot(biLo,'doors'));
  near(biHiBounds[0][0],17+1/192);near(biHiBounds[0][1],20-1/192);
  near(biLoBounds[0][0],17);near(biLoBounds[0][1],20);
@@ -3494,17 +3483,17 @@ await regression('red overruns on room/overlap islands and extensions; walkway i
  assert.ok(slot(oExt,'red').length>0,'extension wall_end draws red');
  assert.ok(verts(slot(oExt,'red')).every(v=>v[0]<=fExt.line.start+1e-4),'only past wall end is red');
 });
-await regression('island Low tier matches kitchen reductions (no hardware, flat fronts, no reveals)',async()=>{
+await regression('island cheap detail matches kitchen reductions (no hardware, flat fronts, no reveals)',async()=>{
  const p=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],
   elements:[{type:'sink',width_in:36},{type:'base',width_in:36}],style:{door:'shaker',hardware:'bar'}}]);
- const hi=await build(p,'high'),lo=await build(p,'low');
+ const hi=await build(p,'high'),lo=await buildCheap(p);
  assert.ok(slot(hi,'hardware').length>0,'High island has pulls and faucet');
  assert.equal(slot(lo,'hardware').length,0,'Low island omits hardware');
  assert.ok(tris(slot(hi,'doors'))>tris(slot(lo,'doors')),'Low island flattens shaker fronts');
  // Slab door reveals drop at Low.
  const pSlab=islandRoom([{id:'run:0',kind:'island',host:{floor:'room'},at:[10,8],ends:{left:'none',right:'none'},
   elements:[{type:'base',width_in:36}],style:{door:'slab'}}]);
- const sHi=await build(pSlab,'high'),sLo=await build(pSlab,'low');
+ const sHi=await build(pSlab,'high'),sLo=await buildCheap(pSlab);
  const frontHi=islandLocalTriangles(sHi,pSlab,'doors').filter(t=>t.n[2]<-.9&&t.c[2]<1);
  const frontLo=islandLocalTriangles(sLo,pSlab,'doors').filter(t=>t.n[2]<-.9&&t.c[2]<1);
  near(Math.min(...frontHi.flatMap(t=>t.v.map(v=>v[0]))),1/192);
@@ -3562,7 +3551,7 @@ await regression('flat-ceiling bearing stays flat and Low bare fridge keeps door
  assert.equal(slot(ov,'red').length,0,'120 in fixed top fits the flat ceiling');
  // Low bare fridge keeps its vertical French-door split line (gap = 1/8 in = 1/96 ft).
  const fp=plan([{type:'fridge',variant:'bare',width_in:36,upper:{type:'none'}}]);
- const fHi=await build(fp,'high'),fLo=await build(fp,'low');
+ const fHi=await build(fp,'high'),fLo=await buildCheap(fp);
  const splitGap=o=>{
   const doors=localTriangles(o,fp,'appliance').filter(t=>t.n[2]>.9&&t.c[1]>22/12+1e-3&&t.c[2]>29.5/12);
   const leftMax=Math.max(...doors.filter(t=>t.c[0]<18.5).flatMap(t=>t.v.map(v=>v[0])));
@@ -3601,7 +3590,7 @@ await regression('Task47 storage-end fingerprints; unrelated island fixture pins
    mergeParts:gs=>{const flat=gs.map(g=>g.index?g.toNonIndexed():g),merged=mergeGeometries(flat);for(const g of new Set([...gs,...flat]))g.dispose();return merged;},
    mesh:(parent,g,m,_x,_seed,_ref,part)=>{parts[part]=g;return new THREE.Mesh(g,m);},tagPart:o=>o,
    mat:()=>finish,kindMat:()=>finish,kindRef:()=>null,surfaceRef:()=>null,use(){},batch(){},dark:finish,glass:finish,red:()=>finish};
-  buildKitchenRuns(ctx,{building:b,runs:b.runs,level:b.levels[0],group:new THREE.Group(),tier,seed:'pin'});
+  buildKitchenRuns(ctx,{building:b,runs:b.runs,level:b.levels[0],group:new THREE.Group(),tier,detail:tier,seed:'pin'});
   const hashes=Object.fromEntries(Object.entries(parts).map(([slot,g])=>[slot,createHash('sha256').update(JSON.stringify(Array.from(g.attributes.position.array).map(x=>Math.round(x*1e4)))).digest('hex').slice(0,16)]));
   assert.deepEqual(hashes,pins[name+'_'+tier],name+' '+tier);
   if(name.endsWith('_end'))console.log('ISLAND_END_COST '+JSON.stringify({name,tier,draws:Object.keys(parts).length,triangles:Object.values(parts).reduce((n,g)=>n+(g.index?.count??g.attributes.position.count)/3,0)}));
@@ -3620,7 +3609,7 @@ await regression('Task 31 back depth, equal even doors, custom drawers shelves a
   for(let j=0;j<doors;j++){
    const v=faces.filter(t=>t.c[0]>j*width&&t.c[0]<(j+1)*width).flatMap(t=>t.v);
    assert.ok(v.length,'every equal door exists, including behind dishwasher');
-   near(Math.max(...v.map(v=>v[0]))-Math.min(...v.map(v=>v[0])),width-(tier==='high'?1/96:0));
+   near(Math.max(...v.map(v=>v[0]))-Math.min(...v.map(v=>v[0])),width-1/96);
   }
   const custom=structuredClone(p),r=custom.buildings[0].runs[0];
   r.elements=[{type:'base',width_in:36},{type:'dishwasher',width_in:24}];
@@ -3650,8 +3639,8 @@ await regression('Storage ends meet rear doors or seating edge and squeeze even 
    const outer=side===0?0:bw/12,inner=side===0?d/12:(bw-d)/12;
    const face=doors.filter(t=>t.n[0]*(side===0?-1:1)>.99&&Math.abs(t.c[0]-outer)<1e-4&&t.c[2]>2+1e-4);
    assert.ok(face.length,'storage front on end plane');
-   const v=face.flatMap(t=>t.v);near(Math.min(...v.map(v=>v[2])),2+(tier==='high'&&kind==='cabinet'?1/192:0));
-   near(Math.max(...v.map(v=>v[2])),(overhang?f.counter.hi[1]:f.box.hi[1])-(tier==='high'&&kind==='cabinet'?1/192:0));
+   const v=face.flatMap(t=>t.v);near(Math.min(...v.map(v=>v[2])),2+(kind==='cabinet'?1/192:0));
+   near(Math.max(...v.map(v=>v[2])),(overhang?f.counter.hi[1]:f.box.hi[1])-(kind==='cabinet'?1/192:0));
    const endBoxes=boxes.filter(t=>t.v.every(v=>v[2]>=2-1e-4&&v[0]>=Math.min(outer,inner)-1e-4&&v[0]<=Math.max(outer,inner)+1e-4));
    assert.ok(endBoxes.length,'storage carcass present, no fallback panel');
    near(Math.min(...endBoxes.flatMap(t=>t.v.map(v=>v[0]))),Math.min(outer,inner)+(side===0?.75/12:0));
@@ -3659,7 +3648,7 @@ await regression('Storage ends meet rear doors or seating edge and squeeze even 
    assert.ok(!doors.some(t=>Math.abs(t.n[0])>.99&&Math.abs(t.c[0]-inner)<1e-4&&t.c[2]>2+.1&&t.c[2]<hi-.1),'rear row has no finished gable at storage joint');
   }
   const rear=doors.filter(t=>t.n[2]>.99&&Math.abs(t.c[2]-hi)<1e-4&&t.c[0]>start/12+1e-4&&t.c[0]<end/12-1e-4&&t.c[1]>.5);
-  const bays=custom?2:Math.ceil(span/36),perBay=span/bays>(custom?21:24)?2:1,total=bays*perBay,w=span/12/total,inset=tier==='high'?1/192:0;
+  const bays=custom?2:Math.ceil(span/36),perBay=span/bays>(custom?21:24)?2:1,total=bays*perBay,w=span/12/total,inset=1/192;
   assert.equal(rear.length,total*2,'recomputed rear doors fill only the squeezed span');
   for(let j=0;j<total;j++){
    const a=start/12+j*w,v=rear.filter(t=>t.c[0]>a&&t.c[0]<a+w).flatMap(t=>t.v);assert.ok(v.length);
@@ -3775,7 +3764,7 @@ await regression('Task 31 storage ends use even supported bays and finished cabi
    assert.equal(fronts.length,n*doorsPerBay*2,'each equal end bay has one door up to 21 in, otherwise a pair');
    for(let j=0;j<n*doorsPerBay;j++){
     const a=lo+j*length/(n*doorsPerBay),b=a+length/(n*doorsPerBay),v=fronts.filter(t=>t.c[2]>a&&t.c[2]<b).flatMap(t=>t.v);
-    assert.ok(v.length);near(Math.max(...v.map(v=>v[2]))-Math.min(...v.map(v=>v[2])),length/(n*doorsPerBay)-(tier==='high'?1/96:0));
+    assert.ok(v.length);near(Math.max(...v.map(v=>v[2]))-Math.min(...v.map(v=>v[2])),length/(n*doorsPerBay)-1/96);
    }
    for(const z of [lo,hi]){
     assert.ok(end('doors').some(t=>Math.abs(t.n[2])>.9&&Math.abs(t.c[2]-z)<1e-4&&t.c[1]>.5),'outer gables have the doors finish');
@@ -3887,7 +3876,7 @@ await regression('Task 31 second demo island cost pin',async()=>{
    assert.equal(p.buildings[0].runs.length,config.kitchenDemo.buildings[0].runs.length+1,'real demo seed adds the second island');
   const o=await build(p,tier),stats=kitchenStats(o.root,{tier});
   console.log('ISLAND_BACK_ENDS_COST '+JSON.stringify({tier,before,after:stats,deltaTriangles:stats.triangles-before.triangles}));
-   assert.equal(stats.triangles-before.triangles,tier==='high'?1020:420,'rear row fits between two storage ends inside the island length');
+   assert.equal(stats.triangles-before.triangles,1020,'rear row fits between two storage ends inside the island length');
   assert.equal(stats.draws,before.draws,'0 new draws');
   const materials=o=>[...new Set(meshes(o).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run').map(x=>{const {uuid,metadata,...m}=x.material.toJSON();return JSON.stringify(m);} ))].sort();
   assert.deepEqual(materials(o),materials(base),'0 new programs');
@@ -3911,7 +3900,7 @@ await regression('Task 31 second demo island cost pin',async()=>{
   const sBase=kitchenStats(oBase.root,{tier}),sIsl=kitchenStats(oIsl.root,{tier}),sExt=kitchenStats(oExt.root,{tier});
   assert.equal(sIsl.draws,sBase.draws,tier+' island adds 0 draws when kitchen exists');
   assert.equal(sExt.draws,sBase.draws,tier+' island + extension adds 0 draws when kitchen exists');
-  assert.equal(sIsl.triangles-sBase.triangles,tier==='high'?756:384,tier+' island triangle delta (Task 33 dishwasher panels +24)');
+  assert.equal(sIsl.triangles-sBase.triangles,756,tier+' island triangle delta (Task 33 dishwasher panels +24)');
   assert.equal(sExt.triangles-sIsl.triangles,58,tier+' extension triangle delta');
   const rowsExt=meshes(oExt).filter(x=>x.userData.snapRanges?.some(r=>r.kind==='run')||x.userData.kind==='run');
    // Material UUIDs differ between builds; compare the complete stable material definitions.

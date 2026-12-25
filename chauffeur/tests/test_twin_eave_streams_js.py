@@ -82,6 +82,15 @@ await test('two instanced draws share one small sampler-free program; Low submit
   const lamps=Array.from({length:4},()=>({at:[0,0,10],rgb:[255,180,120],intensity:1}));
   for(let i=0;i<10000;i++)e.update({flow:1,wet:1},i/60,{camera,target,light:[.3,.4,.5],lamps});
   const ms=(performance.now()-begin)/10000;assert.equal(reads,0);assert.deepEqual(Object.values(e.streams.geometry.attributes).map(a=>a.version),versions);
+  const positions=new Float32Array(16),colours=new Float32Array(12);
+  for(const [i,lamp] of lamps.entries()){
+   new THREE.Vector4(lamp.at[0]*.3048,lamp.at[2]*.3048,-lamp.at[1]*.3048,2).toArray(positions,i*4);
+   new THREE.Color().setRGB(...lamp.rgb.map(v=>v/255),THREE.SRGBColorSpace).toArray(colours,i*3);
+  }
+  assert.deepEqual(e.uniforms.eaveLamps.value,positions);
+  assert.deepEqual(e.uniforms.eaveLampColours.value,colours);
+  e.update({flow:1,wet:1},200,{camera,target,lamps:lamps.slice(0,1)});
+  assert.deepEqual([3,7,11,15].map(i=>e.uniforms.eaveLamps.value[i]),[2,0,0,0]);
   assert.ok(ms<.2,`${ms} ms/frame`);
   console.log('TIER_COST',JSON.stringify({tier,streamCapacity:count,mistMax:Math.ceil(count*.5),
     maxTriangles:count*24+Math.ceil(count*.5)*2,streamsAtCamera:e.streams.geometry.instanceCount,mistAtCamera:e.mist.geometry.instanceCount,

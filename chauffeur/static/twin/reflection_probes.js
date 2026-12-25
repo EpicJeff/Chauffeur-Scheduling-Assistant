@@ -63,7 +63,7 @@ export function reflectionMaterial(material, kind, owner) {
     probeMax: {value: new THREE.Vector3()}, probeActive: {value: 0},
   }};
   if (kind === 'water') Object.assign(binding.uniforms, {
-    waterProbeCentre:{value:Array.from({length:4},()=>new THREE.Vector3())},
+    waterProbeCentre:{value:new Float32Array(4*3)},
     waterProbeFresh:{value:[0,0,0,0]}, waterProbeCount:{value:0},
     ...Object.fromEntries([0,1,2,3].map(i=>['waterProbe'+i,{value:null}])),
     waterPlanar:{value:null}, waterPlanarMatrix:{value:new THREE.Matrix4()},
@@ -404,7 +404,7 @@ export function createReflectionProbes({scene, renderer, tier, extras = () => []
     if (binding.kind==='water') {
       binding.uniforms.waterProbeCount.value = unlit ? 0 : waters.length;
       waters.forEach((p,i)=>{
-        binding.uniforms.waterProbeCentre.value[i].copy(p.centre);
+        p.centre.toArray(binding.uniforms.waterProbeCentre.value, i*3);
         binding.uniforms.waterProbeFresh.value[i] = p.fresh ? 1 : 0;
         binding.uniforms['waterProbe'+i].value = p.target.texture;
       });

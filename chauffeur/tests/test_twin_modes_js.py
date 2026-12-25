@@ -475,6 +475,43 @@ check('offline fire-only live layer shares the same controls, storage and mode r
  }finally{t.cleanup();window.localStorage=previous;}
 });
 
+
+check('many labels read one canvas rect and only write changed values',async()=>{
+ const sensor={device_id:'temp',name:'Temperature',kind:'sensor',entity_id:'sensor.temperature',state:'68',
+  attributes:{device_class:'temperature',unit_of_measurement:'?F'}};
+ const t=await rig({devices:[devices[1],sensor]});
+ try{
+  t.live.stop();
+  const room=t.view.plan.buildings[0].rooms[0];
+  for(let i=1;i<12;i++) {
+   t.view.plan.buildings[0].rooms.push({...room,id:'room'+i});
+   t.layout.rooms.push({...t.layout.rooms[0],room:'room'+i});
+  }
+  t.live=await liveModule.mountLive(t.view,{api:t.api});t.live.setMode('climate');await t.live.refresh();
+  const labels=[...document.querySelectorAll('.twin-climate-labels span')], canvas=t.view.renderer3.domElement;
+  assert.ok(labels.length>=12);assert.ok(labels.filter(label=>label.textContent).length>=12);
+  let reads=0,writes=0;
+  const rect=canvas.getBoundingClientRect.bind(canvas);
+  canvas.getBoundingClientRect=()=>{reads++;return rect();};
+  for(const label of labels){
+   label.style=new Proxy(label.style,{set(obj,key,value){writes++;return Reflect.set(obj,key,value);}});
+   for(const key of ['hidden','textContent']){
+    const desc=Object.getOwnPropertyDescriptor(label,key);
+    const proto=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(label),key);
+    let value=label[key];
+    Object.defineProperty(label,key,{get(){return desc||!proto?.get?value:proto.get.call(this);},
+      set(next){writes++;if(desc||!proto?.set)value=next;else proto.set.call(this,next);}});
+   }
+  }
+  const label=labels.find(label=>label.textContent),before=parseFloat(label.style.left);
+  t.live.draw();assert.equal(reads,1);assert.equal(writes,0);
+  const old=rect();canvas._rect={left:old.left+27,top:old.top+16,width:old.width*1.25,height:old.height*1.25};
+  t.live.draw();assert.equal(reads,2);assert.ok(writes>0);
+  const expected=old.left+27+(before-old.left)*1.25;
+  assert.ok(Math.abs(parseFloat(label.style.left)-expected)<1e-6);
+  writes=0;t.live.draw();assert.equal(reads,3);assert.equal(writes,0);
+ }finally{t.cleanup();}
+});
 check('cleaning label uses visible room card when centroid is clipped',async()=>{
  const t=await rig({devices:[devices[1]]});const oldFetch=globalThis.fetch;
  try{

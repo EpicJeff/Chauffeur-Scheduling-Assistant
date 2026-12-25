@@ -11,6 +11,12 @@ const {mountTwin}=await import(file('static/twin/twin_view.js'));
 const {createUnlit}=await import(file('static/twin/unlit.js'));
 const {patchWindowGlow}=await import(file('static/twin/bake/lightmap_material.js'));
 const {createViewing}=await import(file('static/twin/viewing.js'));
+registerHooks({load(url,context,next){
+ if(url.endsWith('three.module.js?flatten-test'))return {format:'module',shortCircuit:true,
+  source:readFileSync(new URL(url),'utf8')+'\nexport {flatten};'};
+ return next(url,context);
+}});
+const {flatten}=await import(file('static/vendor/three-r187/three.module.js')+'?flatten-test');
 const compile=m=>{const s={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};m.onBeforeCompile(s,{});return s;};
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
 class CaptureRenderer extends Renderer {
@@ -26,7 +32,7 @@ class CaptureRenderer extends Renderer {
  getScissor(v){return v.copy(this.scissor);} setScissor(v){this.scissor.copy(v);}
  getScissorTest(){return this.scissorTest;} setScissorTest(v){this.scissorTest=v;}
  getDrawingBufferSize(v){return v.set(1920,1081);}
- render(s,c){s.updateMatrixWorld(true);
+ render(s,c){if(s.matrixWorldAutoUpdate)s.updateMatrixWorld();
   if(s.name==='twin-atmosphere'||s.isMesh)return; // Sky generation/filtering is not a house probe capture.
   if(this.target?.isWebGLRenderTarget&&!this.target.isWebGLCubeRenderTarget){this.mirrors.push(this.target);this.inspectMirror?.(s,c);this.info.render.calls++;this.info.render.triangles+=100;if(this.failMirror)throw Error('mirror failure');return;}
   if(!this.target?.isWebGLCubeRenderTarget)return;this.inspect?.(s,c);this.faces.push([this.target,this.face]);this.info.render.calls++;this.info.render.triangles+=100;
@@ -247,9 +253,16 @@ await test('water_shares_calm_draw_and_selects_own_basin_by_vertex_centre',async
  const centres=new Set(water.flatMap(o=>{const a=o.geometry.attributes.reflectionBodyCentre;assert.ok(a);return Array.from({length:a.count},(_,i)=>[a.getX(i),a.getY(i),a.getZ(i)].join(','));}));
  assert.equal(centres.size,2,'pool and spa carry independent centres through static merge');c.round();
  const u=water[0].material.userData.reflection.uniforms;assert.equal(u.waterProbeCount.value,2);
+ const packed=u.waterProbeCentre.value;
+ assert.ok(packed instanceof Float32Array);
+ assert.equal(flatten(packed,4,3),packed,'Three uploads the packed array directly');
+ const probeCentres=Array.from({length:4},(_,i)=>i<2?new THREE.Vector3().fromArray(packed,i*3):new THREE.Vector3());
+ const expectedFromProbes=c.manager.info().probes.filter(p=>p.kind==='water').map(p=>p.centre.map(Math.fround));
  for(const centre of centres){const body=new THREE.Vector3(...centre.split(',').map(Number));let selected=0;
-  u.waterProbeCentre.value.slice(0,2).forEach((p,i)=>{if(p.distanceToSquared(body)<u.waterProbeCentre.value[selected].distanceToSquared(body))selected=i;});
-  near(u.waterProbeCentre.value[selected].distanceTo(body),0);assert.equal(u.waterProbeFresh.value[selected],1);}
+  probeCentres.slice(0,2).forEach((p,i)=>{if(p.distanceToSquared(body)<probeCentres[selected].distanceToSquared(body))selected=i;});
+  near(probeCentres[selected].distanceTo(body),0);assert.equal(u.waterProbeFresh.value[selected],1);
+  assert.ok(expectedFromProbes.some(p=>p.every((v,i)=>v===packed[selected*3+i])));}
+ assert.deepEqual(packed,flatten(probeCentres,4,3),'identical float lanes to the old Three vectors');
  c.manager.dispose();
 });
 for(const failure of [false,true])await test('capture_restores_hidden_objects_and_renderer_even_on_throw_'+failure,async()=>{
@@ -419,8 +432,12 @@ for(const failure of [false,true])await test('high_water_mirror_is_the_scene_see
  // A household's imported model can carry a null name (seen on device 2026-11-18:
  // the name test threw and the mirror gave up for good).
  const nameless=new THREE.LOD();nameless.name=null;nameless.add(new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial()));c.scene.add(nameless);
+ const moving=new THREE.Object3D();c.scene.add(moving);moving.position.set(3,4,5);
+ c.scene.updateMatrixWorld();c.scene.matrixWorldAutoUpdate=false;
  const saved=state(c.renderer);let virtual=null;c.renderer.failMirror=failure;
  c.renderer.inspectMirror=(s,v)=>{virtual=v;
+  assert.equal(s.matrixWorldAutoUpdate,false,'nested mirror reuses the frame matrices');
+  assert.deepEqual(new THREE.Vector3().setFromMatrixPosition(moving.matrixWorld).toArray(),[3,4,5]);
   assert.ok(hidden.every(o=>!o.visible));assert.ok(!sheet.visible);
   for(const o of meshes(c.out))if(o.material.userData.reflection)
    assert.equal(o.visible,o.material.userData.reflection.kind==='ground','mirrors hidden, ground visible in planar mirror');
@@ -432,6 +449,9 @@ for(const failure of [false,true])await test('high_water_mirror_is_the_scene_see
   assert.equal(t.texture.colorSpace,THREE.LinearSRGBColorSpace);assert.equal(t.texture.generateMipmaps,false);
  };
  c.manager.mirror(camera);
+ assert.equal(c.scene.matrixWorldAutoUpdate,false);
+ c.scene.matrixWorldAutoUpdate=true;
+ c.renderer.inspectMirror=null;
  assert.equal(c.renderer.mirrors.length,1);assert.deepEqual(state(c.renderer),saved);assert.ok(hidden.every(o=>o.visible));assert.ok(sheet.visible);
  assert.equal(lamp.shadow.autoUpdate,true);assert.equal(lamp.shadow.needsUpdate,true,'no light loses its pending shadow');
  for(const o of meshes(c.out))if(o.material.userData.reflection)assert.equal(o.visible,true);

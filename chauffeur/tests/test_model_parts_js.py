@@ -1,7 +1,5 @@
 """Models mode contract: part keys, override resolution, fix maths, part UVs, occluder inputs."""
-from pathlib import Path
 import sys
-import tempfile
 
 from twin_live_node_rig import run
 
@@ -14,6 +12,22 @@ const near = (a, b, eps = 1e-5) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${
 assert.deepEqual(m.partKeys(['Wood', null, 'Wood', '', 'Metal', 'Wood']),
   ['Wood', 'unnamed', 'Wood~2', 'unnamed~2', 'Metal', 'Wood~3']);
 console.log('ok keys_for_duplicates_and_unnamed');
+
+const defaults = m.DEFAULT_LOD_REDUCE;
+assert.deepEqual(defaults,{ method:'careful', drift:1, doubled:false });
+assert.deepEqual(m.lodReduce({},0),defaults);
+assert.deepEqual(m.lodReduce({lod_reduce:[null,{method:'merge'}]},1),{...defaults,method:'merge'});
+assert.deepEqual(m.lodReduce({lod_reduce:[null]},1),defaults);
+const reducers = [defaults,{method:'merge',drift:.1,doubled:false},{method:'crude',drift:10,doubled:true}];
+assert.deepEqual(m.validateLodReduce(reducers),reducers);
+for (const bad of [null, [defaults], [defaults,{},defaults], Array(3), [...reducers,defaults],
+  ...[{method:'fast'},{drift:.09},{drift:10.01},{drift:false},{drift:NaN},{drift:Infinity},
+    {drift:'1'},{doubled:1},{extra:true}].map(change=>[defaults,{...defaults,...change},defaults])]) {
+  assert.throws(()=>m.validateLodReduce(bad));
+}
+assert.equal(m.occluderInputs({lod_reduce:[reducers[1],defaults,reducers[2]]}),'');
+assert.deepEqual(JSON.parse(m.occluderInputs({lod_reduce:reducers})),{mid_reduce:reducers[1]});
+console.log('ok reducer defaults, mirrored validation and Mid-only occluder input');
 
 // resolution_order
 const wood = { key: 'Wood', has_uv: true };
@@ -113,5 +127,4 @@ console.log('ok occluder_inputs_change_only_on_three');
 
 
 if __name__ == '__main__':
-    tempfile.tempdir = str(Path(__file__).resolve().parents[2])
     sys.exit(run(DRIVER, {}, prefix='.model_parts_', timeout=60))

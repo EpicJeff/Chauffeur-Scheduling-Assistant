@@ -31,6 +31,22 @@ class ModelParts(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 mp.validate_lod_percent(bad)
 
+    def test_lod_reduce(self):
+        default = mp.DEFAULT_LOD_REDUCE
+        self.assertEqual(mp.lod_reduce({}, 1), default)
+        self.assertIsNot(mp.lod_reduce({}, 1), default)
+        self.assertEqual(mp.lod_reduce({'lod_reduce': [None, {'method': 'merge'}]}, 1),
+                         dict(default, method='merge'))
+        rows = [default, dict(default, method='merge', drift=.1), dict(default, method='crude', drift=10, doubled=True)]
+        self.assertEqual(mp.validate_lod_reduce(rows), rows)
+        for bad in (None, [default], [default, {}, default], [default] * 4, *(
+                [default, dict(default, **change), default] for change in (
+                    {'method': 'fast'}, {'drift': .09}, {'drift': 10.01}, {'drift': True},
+                    {'drift': float('nan')}, {'drift': float('inf')}, {'drift': '1'},
+                    {'doubled': 1}, {'extra': True}))):
+            with self.assertRaises(ValueError, msg=bad):
+                mp.validate_lod_reduce(bad)
+
     def test_fix(self):
         self.assertEqual(mp.validate_fix({'height_m': 0.8, 'turn': 90}), {'turn': 90, 'height_m': 0.8})
         for bad in ({'height_m': 1, 'width_m': 1}, {'turn': 45}, {'height_m': 0}, {'height_m': 31}, {'depth_m': 1}):

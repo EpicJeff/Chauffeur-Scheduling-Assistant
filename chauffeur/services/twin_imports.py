@@ -16,7 +16,7 @@ import uuid
 import zipfile
 import xml.etree.ElementTree as ET
 
-from services import storage, twin_store, twin_objects
+from services import storage, twin_store, twin_objects, twin_model_parts
 
 DEFAULT_LIMIT_MB = 50
 MAX_TRIANGLES = 1000000
@@ -67,6 +67,15 @@ def _upload(upload_id):
     return folder, json.loads((folder / 'meta.json').read_text(encoding='utf-8'))
 
 
+def _validate_reduce_result(result):
+    if (not isinstance(result, dict) or set(result) != {'triangles', 'goal', 'error', 'reached'}
+            or type(result['reached']) is not bool
+            or any(type(result[key]) not in (int, float) or not 0 <= result[key] < math.inf
+                   for key in ('triangles', 'goal', 'error'))):
+        raise ValueError('Send finite triangle, goal and error numbers and a reached flag.')
+    return result
+
+
 def start_upload(body):
     name, size, files = body.get('name'), body.get('size'), body.get('files')
     material_id = body.get('material_id')
@@ -92,6 +101,11 @@ def start_upload(body):
         percent = body.get('percent', {'lod1.glb': 25, 'lod2.glb': 5}.get(body['lod']))
         if percent is None:
             raise ValueError('Send the generated full level percentage.')
+        reduce_fields = {}
+        if 'reduce' in body:
+            reduce_fields['reduce'] = twin_model_parts.validate_lod_reduce_row(body['reduce'])
+        if 'reduce_result' in body:
+            reduce_fields['reduce_result'] = _validate_reduce_result(body['reduce_result'])
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > 100:
         raise ValueError('Give the model a name of at most 100 characters.')
     if not isinstance(files, list) or not 1 <= len(files) <= MAX_FILES:
@@ -121,7 +135,7 @@ def start_upload(body):
         (folder / 'body').write_bytes(b'')
         (folder / 'meta.json').write_text(json.dumps({'name': name.strip(), 'size': size,
             'files': declared, 'received': 0, 'index': 0, 'expires': time.time() + UPLOAD_TTL,
-            **({'asset_id': body['asset_id'], 'lod': body['lod'], 'percent': percent} if derived else {}),
+            **({'asset_id': body['asset_id'], 'lod': body['lod'], 'percent': percent, **reduce_fields} if derived else {}),
             **({'material_id': material_id, 'slot': body['slot'], 'actor': body.get('material_actor')}
                if material_id is not None else {})}), encoding='utf-8')
     return {'upload_id': upload_id, 'chunk_bytes': CHUNK_BYTES}
@@ -168,7 +182,8 @@ def finish_upload(upload_id):
                 return twin_materials.set_image(meta['material_id'], meta['slot'],
                                                 next(iter(files.values())), meta.get('actor'))
             if meta.get('asset_id'):
-                return attach_lod(meta['asset_id'], meta['lod'], files[meta['lod']], meta.get('percent'))
+                return attach_lod(meta['asset_id'], meta['lod'], files[meta['lod']], meta.get('percent'),
+                                  meta.get('reduce'), meta.get('reduce_result'))
             return create(files, meta['name'], 'other')
         finally:
             shutil.rmtree(folder)
@@ -206,12 +221,12 @@ def get(asset_id):
         return None
 
 
-def attach_lod(asset_id, name, data, percent=None):
+def attach_lod(asset_id, name, data, percent=None, reduce=None, reduce_result=None):
     with twin_store.LIFECYCLE, twin_store._LOCK:
-        return _attach_lod(asset_id, name, data, percent)
+        return _attach_lod(asset_id, name, data, percent, reduce, reduce_result)
 
 
-def _attach_lod(asset_id, name, data, percent):
+def _attach_lod(asset_id, name, data, percent, reduce, reduce_result):
     from services import twin_model_records
     if name not in twin_model_records.LEVELS or len(data) > LOD_MAX_BYTES:
         raise ValueError('Each lighter GLB version may be at most 50 MB.')
@@ -224,8 +239,14 @@ def _attach_lod(asset_id, name, data, percent):
         percent = {'lod1.glb': 25, 'lod2.glb': 5}.get(name)
     if type(percent) is not int or not 1 <= percent <= 100:
         raise ValueError('Send a whole detail percentage from 1 to 100.')
-    if percent != record['lod_percent'][index] or index == 0 and percent == 100:
+    if percent != record['lod_percent'][index] or index == 0 and not twin_model_records.needs_full_level(record):
         raise twin_model_records.Conflict(record, 'These detail percentages changed. Rebuild the current level.')
+    default = twin_model_parts.DEFAULT_LOD_REDUCE
+    reduce = default if reduce is None else twin_model_parts.validate_lod_reduce_row(reduce)
+    if reduce != record['lod_reduce'][index]:
+        raise twin_model_records.Conflict(record, 'These reducer settings changed. Rebuild the current level.')
+    if reduce_result is not None:
+        _validate_reduce_result(reduce_result)
     if name == entry['model'] or name in entry['files'] and not any(l['name'] == name for l in entry.get('lods', [])):
         raise ValueError('The original already uses this filename. Keep the original model untouched.')
     try:
@@ -241,7 +262,10 @@ def _attach_lod(asset_id, name, data, percent):
     counters[name] = revision
     entry['lods'] = sorted([l for l in entry.get('lods', []) if l['name'] != name] +
                            [{'name': name, 'triangles': triangles, 'bytes': len(data),
-                             'percent': percent, 'revision': revision}], key=lambda l: l['name'])
+                             'percent': percent, 'revision': revision,
+                             **({'reduce': reduce} if reduce != default else {}),
+                             **({'reduce_result': reduce_result} if reduce != default and reduce_result is not None else {})}],
+                           key=lambda l: l['name'])
     entry['revision'] = record['revision'] + 1
     entry['files'][name] = True
     temp = target / '.asset.tmp'

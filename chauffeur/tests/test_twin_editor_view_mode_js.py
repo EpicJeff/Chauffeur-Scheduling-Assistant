@@ -484,6 +484,60 @@ await test('game_view_with_every_mode_hides_overlays_and_keeps_mode',()=>{
   } finally {overlay.removeFromParent();overlay.geometry.dispose();overlay.material.dispose();view.setGameView(false);view.setViewMode('lit');}
 });
 const {createUnlit}=await import(file('static/twin/unlit.js'));
+for (const mode of ['unlit','clay']) await test(mode+'_plant_cards_sample_only_the_leafy_atlas_half',async()=>{
+  const {installPlantWind}=await import(file('static/twin/sky/wind.js'));
+  const root=new THREE.Scene(),geometry=new THREE.PlaneGeometry(),map=new THREE.Texture();
+  const unlit=createUnlit(),modes=createModeMaterials(),wind=installPlantWind(root);
+  const materials=[],cards=[];
+  for(const atlas of [undefined,0,1,2]){
+    const source=new THREE.MeshStandardMaterial({map,alphaTest:.45});
+    if(atlas!==undefined)source.userData.seasonCardAtlas=atlas;
+    materials.push(source,source.clone());
+  }
+  const hook={key:()=> 'existing-hook',hook:shader=>{shader.uniforms.existing={value:1};}};
+  const styled=materials[4].clone();
+  Object.assign(styled,{transparent:true,opacity:.3,depthWrite:false});
+  Object.assign(styled.userData,{styledFade:true,plantWind:'leaves'});
+  const hooked=mode==='clay'?['clayHook']:['unlitHook','waterUnlit'];
+  for(const name of hooked){
+    const source=styled.clone();
+    Object.defineProperty(source.userData,name,{value:hook});
+    materials.push(source);
+  }
+  try{
+    for(const source of materials){
+      const card=new THREE.InstancedMesh(geometry,source,1);
+      cards.push(card);root.add(card);
+    }
+    if(mode==='unlit')unlit.apply(root);else modes.apply(root,mode);
+    wind.prepare();
+    const keys=cards.map(({material},index)=>{
+      const shader={...THREE.ShaderLib[mode==='clay'?'standard':'matcap'],uniforms:{}};
+      material.onBeforeCompile(shader,{});
+      const atlas=materials[index].userData.seasonCardAtlas>0;
+      assert.equal(/#include <uv_vertex>\s*#ifdef USE_MAP\s*vMapUv\.x \*= 0\.5;\s*#endif/.test(shader.vertexShader),atlas,
+        'atlas '+materials[index].userData.seasonCardAtlas+' uses leafy UVs');
+      assert.equal(material.map,map);assert.equal(material.alphaTest,.45);
+      if(mode==='clay'){
+        assert.ok(shader.fragmentShader.includes('diffuseColor.a *= texture2D( map, vMapUv ).a;'));
+        assert.ok(!shader.fragmentShader.includes('#include <map_fragment>'));
+      }
+      if(index>=8){
+        assert.equal(shader.uniforms.existing.value,1);
+        assert.equal(shader.uniforms.plantWind,wind.uniforms.plantWind);
+        assert.ok(shader.vertexShader.includes('plantFrame=modelMatrix*instanceMatrix;'));
+        assert.equal(material.opacity,.3);assert.equal(material.depthWrite,false);
+      }
+      return material.customProgramCacheKey();
+    });
+    assert.equal(new Set(keys.slice(0,4)).size,1);
+    assert.equal(new Set(keys.slice(4,8)).size,1);
+    assert.notEqual(keys[0],keys[4]);
+    assert.deepEqual(map.repeat.toArray(),[1,1]);assert.deepEqual(map.offset.toArray(),[0,0]);
+  }finally{
+    wind.dispose();unlit.dispose();modes.dispose();materials.forEach(m=>m.dispose());geometry.dispose();map.dispose();
+  }
+});
 await test('unlit_skips_protected_layers_and_keeps_ordinary_conversion',()=>{
   const geom=new THREE.BoxGeometry();
   const makeStd=color=>new THREE.MeshStandardMaterial({color});

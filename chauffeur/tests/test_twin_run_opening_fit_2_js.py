@@ -239,7 +239,7 @@ for(const tier of ['high','low']){
  assert.deepEqual([...seen].sort(),['beverage','dishwasher','fridge']);
  const cost=kitchenStats(o.root,{tier});console.log('APPLIANCE_MODELS_DEMO_COST '+JSON.stringify(cost));
  if(!config.baseline){
-  const base=applianceDemoBase[tier],closure=Object.values(applianceClosureCost[tier]).reduce((a,b)=>a+b,0);
+  const base=applianceDemoBase.high,closure=Object.values(applianceClosureCost.high).reduce((a,b)=>a+b,0);
   assert.deepEqual(cost,{triangles:base.triangles+closure,draws:base.draws,tier});
   assert.notEqual(o.buildings.get('synth-house').model,before,'cold records rebuild fitted cabinet');
   const parts=(o.pickObjects.get('synth-house:'+r.id)?.userData.partObjects||[]).map(r=>r.object);

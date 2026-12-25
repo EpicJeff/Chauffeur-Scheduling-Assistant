@@ -495,7 +495,12 @@ export function mountModes(view, live) {
       view.bake.light(id,tint.rgb,tint.intensity*factor(tint.lamp),{frame:true});
     view.bake?.flushFrame?.();
   }
-  function draw() {
+  function draw(rect) {
+    const hideLabels = !enabled.has('climate') && !enabled.has('cleaning');
+    if (!rect) {
+      rect = view.renderer3.domElement.getBoundingClientRect();
+      view.camera.updateMatrixWorld(true);
+    }
     if (lamps.some(lamp => lamp.emitter?.fire_effect)) {
       const rows = fireEffectEmitters(view.plan, live.peek(), live.stale(), view.effects?.fixtures);
       const key = rows.map(e => `${e.fixture_id}:${e.brightness}`).join('|');
@@ -512,31 +517,37 @@ export function mountModes(view, live) {
     for (const flame of flames) flame.material.uniforms.time.value = seconds;
     for (const mesh of smoke) mesh.material.uniforms.time.value = seconds;
     for (const material of emberMaterials) material.userData.fireEmbers.time.value = seconds;
-    climateLabels.hidden = !enabled.has('climate') && !enabled.has('cleaning');
-    for (const effect of effects.values()) effect.draw?.(enabled);
+    if (climateLabels.hidden !== hideLabels) climateLabels.hidden = hideLabels;
+    for (const effect of effects.values()) effect.draw?.(enabled, rect);
     const target = view.controls?.target;
     const key = [revision, effects.get('cleaning')?.revision, target?.x, target?.y, target?.z,
       ...floors.map(floor => floor.parent.visible),
       ...lamps.map(lamp => view.groups.levels[`${lamp.marker.building}:${lamp.marker.level}`]?.visible !== false)].join('|');
-    // Labels follow the camera, including the idle orbit; their floors are reused.
+    // The parent live draw can share its canvas measurement and camera update.
+    // Standalone mode updates still sample the current layout at entry.
+    const allModes = isAllModes(enabled, ids);
     for (const floor of floors) {
       floor.cleaning = enabled.has('cleaning') ? effects.get('cleaning')?.room(floor.room) : null;
       const climateLabel = enabled.has('climate') && floor.climate?.label;
       const cleaningLabel = floor.cleaning?.label;
-      const label = isAllModes(enabled, ids) ? climateLabel || cleaningLabel : cleaningLabel || climateLabel;
-      const show = floor.parent.visible && !!label;
-      floor.label.hidden = !show;
-      if (show) {
-        floor.group.updateMatrixWorld(true); view.camera.updateMatrixWorld(true);
-        const p = floor.group.localToWorld(floor.point.clone()).project(view.camera);
-        const rect = view.renderer3.domElement.getBoundingClientRect();
-        floor.label.textContent = label;
-        const card = label === cleaningLabel && live.roomCardPlacement?.(floor.cardKey);
-        floor.label.hidden = !card && (p.z < -1 || p.z > 1);
-        floor.label.style.left = `${card ? card.x : rect.left + (p.x + 1) * rect.width / 2}px`;
-        floor.label.style.top = `${card ? card.bottom + 8 : rect.top + (1 - p.y) * rect.height / 2}px`;
-        floor.label.style.transform = card ? 'translate(-50%, 0)' : 'translate(-50%, -50%)';
+      const label = allModes ? climateLabel || cleaningLabel : cleaningLabel || climateLabel;
+      const node = floor.label;
+      if (!floor.parent.visible || !label) {
+        if (!node.hidden) node.hidden = true;
+        continue;
       }
+      const p = floor.group.localToWorld(floor.point.clone()).project(view.camera);
+      const card = label === cleaningLabel && live.roomCardPlacement?.(floor.cardKey);
+      const hidden = !card && (p.z < -1 || p.z > 1);
+      const left = `${card ? card.x : rect.left + (p.x + 1) * rect.width / 2}px`;
+      const top = `${card ? card.bottom + 8 : rect.top + (1 - p.y) * rect.height / 2}px`;
+      const transform = card ? 'translate(-50%, 0)' : 'translate(-50%, -50%)';
+      if (node.hidden !== hidden) node.hidden = hidden;
+      if (node.textContent !== label) node.textContent = label;
+      // CSSOM can round coordinates on read, so compare with the strings we wrote.
+      if (floor.labelLeft !== left) node.style.left = floor.labelLeft = left;
+      if (floor.labelTop !== top) node.style.top = floor.labelTop = top;
+      if (floor.labelTransform !== transform) node.style.transform = floor.labelTransform = transform;
     }
     // Breathing only changes shown wash materials; lamp selection and bake stay cached.
     if (!lowTier && breathing.length) {
