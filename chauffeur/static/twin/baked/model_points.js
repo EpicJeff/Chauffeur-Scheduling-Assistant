@@ -638,7 +638,7 @@ function matches(part, saved, world) {
     return true;
 }
 
-async function litGeometry(part, saved, first, clock) {
+async function litGeometry(part, saved, first, clock, attributeNames) {
     const {node: {geometry: source}, start, whole, mirrored, corners} = part;
     const split = !!saved.parents.length;
     const geometry = new THREE.BufferGeometry();
@@ -655,7 +655,9 @@ async function litGeometry(part, saved, first, clock) {
         geometry.setDrawRange(source.drawRange.start, source.drawRange.count);
         for (const group of source.groups) geometry.addGroup(group.start, group.count, group.materialIndex);
     } else {
-        for (const [name, attribute] of Object.entries(source.attributes)) {
+        for (const name of attributeNames ?? Object.keys(source.attributes)) {
+            const attribute = source.attributes[name];
+            if (!attribute) continue;
             const stride = attribute.itemSize;
             const values = new Float32Array(numbers.length * stride);
             const vertex = native ? i => start + i : part.vertex;
@@ -701,7 +703,7 @@ async function litGeometry(part, saved, first, clock) {
 // Call pieceVisibility.restore() before binding against the original buffers,
 // then call pieceVisibility.apply(). Split and ranged parts own their positions,
 // so the caller drawing those parts must apply their visibility itself.
-export async function applyPoints(root, plan, file, models, {pause} = {}) {
+export async function applyPoints(root, plan, file, models, {pause, attributes} = {}) {
     const clock = budget(pause);
     const {copies} = await walkModelParts(root, plan, {clock});
     const world = new THREE.Vector3(), lit = [], unlit = [];
@@ -734,7 +736,9 @@ export async function applyPoints(root, plan, file, models, {pause} = {}) {
         const bound = [];
         for (const [part, row] of pairs) {
             const {node, start, count, matrix, material} = part;
-            bound.push({node, start, count, matrix, material, geometry: await litGeometry(part, row, model.first, clock)});
+            const names = attributes?.(node, node.material);
+            const geometry = await litGeometry(part, row, model.first, clock, names);
+            bound.push({node, start, count, matrix, material, geometry});
         }
         lit.push({id, parts: bound});
         if (clock.due()) await clock.yield();

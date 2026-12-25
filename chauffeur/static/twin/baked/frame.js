@@ -10,12 +10,14 @@ const countOf = geometry => geometry.index?.count ?? geometry.attributes.positio
 const vertexAt = (geometry, corner) => geometry.index?.getX(corner) ?? corner;
 const neutralPlane = 1e6 * .3048;
 const pickLayer = 31;
-const batchSize = 4096;
-const isShown = (mesh, mask = mesh.layers.mask) => {
-    if (!(mask & 1) || mesh.material?.visible === false) return false;
+const batchSize = 1024;
+const minUnchartedArea = 1e-6;
+const isVisible = mesh => {
+    if (mesh.material?.visible === false) return false;
     for (let node = mesh; node; node = node.parent) if (!node.visible) return false;
     return true;
 };
+const isShown = mesh => !!(mesh.layers.mask & 1) && isVisible(mesh);
 
 function fallback(mesh, doors, detail) {
     const material = mesh.material, data = mesh.userData, flags = material?.userData || {};
@@ -48,7 +50,19 @@ function fallback(mesh, doors, detail) {
     return null;
 }
 
-function* spans(mesh, kind, parts, pages) {
+function triangleArea(mesh) {
+    const {geometry, matrixWorld} = mesh, {position} = geometry.attributes;
+    const linear = new THREE.Matrix3().setFromMatrix4(matrixWorld);
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+    return start => {
+        a.fromBufferAttribute(position, vertexAt(geometry, start));
+        b.fromBufferAttribute(position, vertexAt(geometry, start + 1)).sub(a).applyMatrix3(linear);
+        c.fromBufferAttribute(position, vertexAt(geometry, start + 2)).sub(a).applyMatrix3(linear);
+        return b.cross(c).length() / 2;
+    };
+}
+
+function* spans(mesh, kind, parts, pages, area) {
     const geometry = mesh.geometry;
     const first = geometry.drawRange.start, last = Math.min(countOf(geometry), first + geometry.drawRange.count);
     const owners = mesh.userData.snapRanges || geometry.userData.snapRanges || [];
@@ -59,6 +73,8 @@ function* spans(mesh, kind, parts, pages) {
         return Number.isInteger(a) && a >= 0 && a < pages && a === page.getX(vertexAt(geometry, i + 1))
             && a === page.getX(vertexAt(geometry, i + 2));
     };
+    const classify = i => kind === 'surface' && valid(i) ? 'surface'
+        : kind === 'surface' && area(i) < minUnchartedArea ? 'omitted' : 'low';
     let ownerIndex = 0, partIndex = 0;
     for (let start = first; start + 2 < last;) {
         while (owners[ownerIndex]?.start + owners[ownerIndex]?.count <= start) ownerIndex++;
@@ -70,85 +86,122 @@ function* spans(mesh, kind, parts, pages) {
             const drawGeometry = part.geometry;
             const at = drawGeometry.drawRange.start;
             const count = Math.min(countOf(drawGeometry) - at, drawGeometry.drawRange.count);
-            yield {owner, geometry: drawGeometry, start: at, count, kind: 'model'};
+            yield {owner, geometry: drawGeometry, start: at, count, kind: 'model', sourceStart: start,
+                sourceEnd: start + part.count};
             start += part.count;
             continue;
         }
         if (part) end = Math.min(end, part.start);
-        const charted = kind === 'surface' && valid(start);
+        const rowKind = classify(start);
         let stop = start + 3;
         // Even a single enormous receiver must periodically yield during classification.
         while (stop + 2 < end && stop - start < batchSize * 3 &&
-            (kind !== 'surface' || valid(stop) === charted)) stop += 3;
-        yield {owner, geometry, start, count: stop - start, kind: charted ? 'surface' : 'low'};
+            classify(stop) === rowKind) stop += 3;
+        yield {owner, geometry, start, count: stop - start, kind: rowKind, sourceStart: start, sourceEnd: stop};
         start = stop;
     }
 }
 
-function attributes(row, material) {
-    if (row.kind === 'low') return Object.keys(row.geometry.attributes).filter(name => name !== 'bakedPoint');
+function attributes(geometry, kind, material) {
+    if (kind === 'low') return Object.keys(geometry.attributes).filter(name => name !== 'bakedPoint');
     const names = ['position'];
-    if (row.kind === 'surface') names.push('uv3', 'lmLightPage');
+    if (kind === 'surface') names.push('uv3', 'lmLightPage');
     else names.push('bakedPoint');
-    if (material.vertexColors) names.push('color');
     for (const map of [material.map, material.alphaMap]) {
         if (map) names.push(map.channel ? `uv${map.channel}` : 'uv');
     }
     if (frameBindings(material).some(([name]) => name.startsWith('weather-surface'))) names.push('normal', 'weatherOpen');
-    return [...new Set(names)].filter(name => row.geometry.attributes[name]);
+    return [...new Set(names)].filter(name => geometry.attributes[name]);
 }
 
-async function makeBatch(rows, names, parent, material, clock, depth = false) {
+async function packAttribute(name, array, clock) {
+    // UNORM/SNORM and unnormalized bytes are only used where they round-trip
+    // the data. Sloped normals and fractional cover can affect snow and rain.
+    const signed = name === 'normal';
+    const bytes = new (signed ? Int8Array : Uint8Array)(array.length);
+    for (let start = 0; start < array.length; start += batchSize) {
+        const stop = Math.min(array.length, start + batchSize);
+        for (let i = start; i < stop; i++) {
+            const value = array[i], byte = signed ? Math.round(value * 127) : value;
+            if (signed ? byte < -127 || byte > 127 || Math.fround(byte / 127) !== value
+                : !Number.isInteger(value) || value < 0 || value > 255) return array;
+            bytes[i] = byte;
+        }
+        if (clock.due()) await clock.yield();
+    }
+    return bytes;
+}
+
+async function makeBatch(rows, layout, parent, material, clock, depth = false) {
     const geometry = new THREE.BufferGeometry(), mesh = new THREE.Mesh(geometry, material);
     const local = new THREE.Matrix4(), normalMatrix = new THREE.Matrix3(), vector = new THREE.Vector3();
     const inverse = parent.matrixWorld.clone().invert();
     const bounds = new THREE.Box3();
     let vertices = 0, corners = 0;
-    for (const row of rows) {
-        const source = row.geometry;
-        row.native = !!source.index && row.start === 0 && row.count === source.index.count;
-        vertices += row.native ? source.attributes.position.count : row.count;
-        corners += row.count;
+    for (const {geometry, start, count, selected} of rows) {
+        vertices += !selected && geometry.index && start === 0 && count === geometry.index.count
+            ? geometry.attributes.position.count : count;
+        corners += count;
+        if (clock.due()) await clock.yield();
     }
-    const rowsForDraw = [], sizes = names.map(name => rows[0].geometry.attributes[name].itemSize);
-    const buffers = names.map((name, i) => new (name === 'bakedPoint' ? Int32Array : Float32Array)(vertices * sizes[i]));
+    const rowsForDraw = [], buffers = [];
+    for (const [name, size] of layout) {
+        const ArrayType = name === 'bakedPoint' ? Int32Array : Float32Array;
+        buffers.push(new ArrayType(vertices * size));
+        if (clock.due()) await clock.yield();
+    }
     const saved = new (vertices <= 65535 ? Uint16Array : Uint32Array)(corners);
     let vertexOffset = 0, indexOffset = 0;
-    for (const row of rows) {
-        const source = row.geometry, count = row.native ? source.attributes.position.count : row.count;
+    for (const segment of rows) {
+        const row = segment.row || segment;
+        const {geometry: source, start, count: cornerCount, selected} = segment;
+        const native = !selected && source.index && start === 0 && cornerCount === source.index.count;
+        const count = native ? source.attributes.position.count : cornerCount;
         local.multiplyMatrices(inverse, row.record.node.matrixWorld);
         normalMatrix.getNormalMatrix(local);
         const mirrored = local.determinant() < 0;
-        for (let k = 0; k < names.length; k++) {
-            const name = names[k], size = sizes[k], attribute = source.attributes[name], array = buffers[k];
+        for (let k = 0; k < layout.length; k++) {
+            const [name, size] = layout[k], attribute = source.attributes[name], array = buffers[k];
+            const bakedColor = row.kind !== 'low' && name === 'color';
             for (let i = 0; i < count; i++) {
-                const vertex = row.native ? i : vertexAt(source, row.start + i);
+                const corner = selected ? selected[Math.floor(i / 3)] + i % 3 : start + i;
+                const vertex = native ? i : vertexAt(source, corner);
                 const at = (vertexOffset + i) * size;
                 if (name === 'position' || name === 'normal') {
                     vector.fromBufferAttribute(attribute, vertex);
                     if (name === 'position') bounds.expandByPoint(vector.applyMatrix4(local));
                     else vector.applyNormalMatrix(normalMatrix);
                     vector.toArray(array, at);
-                } else for (let j = 0; j < size; j++) array[at + j] = attribute.getComponent(vertex, j);
+                } else if (bakedColor) {
+                    const rgb = row.record.color;
+                    const useColors = row.record.source.vertexColors && attribute;
+                    array[at] = rgb.r * (useColors ? attribute.getX(vertex) : 1);
+                    array[at + 1] = rgb.g * (useColors ? attribute.getY(vertex) : 1);
+                    array[at + 2] = rgb.b * (useColors ? attribute.getZ(vertex) : 1);
+                    if (size === 4) array[at + 3] = attribute.getW(vertex);
+                } else if (name === 'bakedGlow') array.set(row.record.glow, at);
+                else for (let j = 0; j < size; j++) array[at + j] = attribute.getComponent(vertex, j);
                 if ((i + 1) % batchSize === 0 && clock.due()) await clock.yield();
             }
             if (clock.due()) await clock.yield();
         }
-        for (let i = 0; i < row.count; i++) {
+        for (let i = 0; i < cornerCount; i++) {
             const offset = frontCorner(i, mirrored);
-            saved[indexOffset + i] = vertexOffset + (row.native ? source.index.getX(offset) : offset);
+            saved[indexOffset + i] = vertexOffset + (native ? source.index.getX(offset) : offset);
             if ((i + 1) % batchSize === 0 && clock.due()) await clock.yield();
         }
-        rowsForDraw.push({row, start: indexOffset, end: indexOffset + row.count, shown: true});
-        indexOffset += row.count;
+        rowsForDraw.push({row, start: indexOffset, end: indexOffset + cornerCount, shown: true});
+        indexOffset += cornerCount;
         vertexOffset += count;
         if (clock.due()) await clock.yield();
     }
-    names.forEach((name, i) => {
-        const attribute = new THREE.BufferAttribute(buffers[i], sizes[i]);
+    for (const [i, [name, size]] of layout.entries()) {
+        const packed = !depth && rows[0].kind !== 'low' && ['normal', 'lmLightPage', 'weatherOpen'].includes(name)
+            ? await packAttribute(name, buffers[i], clock) : buffers[i];
+        const attribute = new THREE.BufferAttribute(packed, size, packed instanceof Int8Array);
         if (name === 'bakedPoint') attribute.gpuType = THREE.IntType;
         geometry.setAttribute(name, attribute);
-    });
+    }
     const working = new saved.constructor(corners);
     for (let offset = 0; offset < corners; offset += batchSize) {
         working.set(saved.subarray(offset, offset + batchSize), offset);
@@ -159,22 +212,45 @@ async function makeBatch(rows, names, parent, material, clock, depth = false) {
     geometry.boundingBox = bounds;
     geometry.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere());
     mesh.name = depth ? 'Baked depth' : 'Baked colour';
-    mesh.layers.mask = rows[0].record.mask;
-    mesh.renderOrder = rows[0].record.node.renderOrder;
-    // Existing pick proxies and their original owner meshes continue to own hits.
-    mesh.raycast = () => {};
-    mesh.userData.snapRanges = rowsForDraw.map(({row, start, end}) => ({...row.owner, start, count: end - start}));
+    const {record: first} = rows[0].row || rows[0];
+    mesh.layers.mask = first.mask;
+    mesh.renderOrder = first.node.renderOrder;
+    const batch = {mesh, rows: rowsForDraw, index, saved, parent, dirty: true};
+    const sources = new Set(), ranges = [];
+    for (const {row, start, end} of rowsForDraw) {
+        const range = {...row.owner, start, count: end - start};
+        Object.defineProperty(range, 'frameRow', {value: row});
+        ranges.push(range);
+        row.record.batches.add(batch);
+        if (!depth && !sources.has(row.record)) {
+            sources.add(row.record);
+            row.record.colorBatches.push(batch);
+        }
+        if (clock.due()) await clock.yield();
+    }
+    mesh.userData.snapRanges = ranges;
     if (!depth) mesh.userData.setRangeVisibility = (range, visible) => {
         const row = range.frameRow;
         if (row.pieceVisible === visible) return;
         row.pieceVisible = visible;
         for (const batch of row.record.batches) batch.dirty = true;
     };
-    mesh.userData.snapRanges.forEach((range, i) => {
-        Object.defineProperty(range, 'frameRow', {value: rowsForDraw[i].row});
-    });
-    const batch = {mesh, rows: rowsForDraw, index, saved, parent, dirty: true};
-    for (const row of rows) row.record.batches.add(batch);
+    mesh.raycast = depth ? () => {} : (raycaster, hits) => {
+        if (!isVisible(mesh)) return;
+        for (const record of sources) {
+            const {node, colorBatches, rayRows} = record;
+            if (!record.draw || node.layers.test(raycaster.layers) || !isVisible(node)) continue;
+            // All batches for this source share its parent and layers. Only
+            // the first visible batch dispatches, even for the arrow mesh list.
+            if (colorBatches.find(candidate => isVisible(candidate.mesh)) !== batch) continue;
+            const sourceHits = [];
+            node.raycast(raycaster, sourceHits);
+            for (const hit of sourceHits) {
+                const corner = hit.faceIndex * 3;
+                if (rayRows.some(row => row.pieceVisible && corner >= row.sourceStart && corner < row.sourceEnd)) hits.push(hit);
+            }
+        }
+    };
     return batch;
 }
 
@@ -220,7 +296,7 @@ const add = (out, row) => { out.draws += row.draws; out.triangles += row.triangl
 const tally = () => ({draws: 0, triangles: 0});
 
 export function createBakedFrame({renderer, scene, plan, manifest, sum, points, detail = null,
-    pieceVisibility = null, camera = new THREE.PerspectiveCamera(), depthFirst: useDepth = true}) {
+    pieceVisibility = null, camera = new THREE.PerspectiveCamera(), depthFirst: useDepth = true, depthArea = .05}) {
     let state = null, pending = null, revision = 0, disposed = false;
 
     function beforeRender() {
@@ -230,7 +306,8 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             const material = node.material;
             // The room selection owner can temporarily install its own material
             // groups for a tint or ghost. Let that original mesh draw the groups.
-            const original = material !== source || source.map !== record.map || source.alphaMap !== record.alphaMap
+            const original = material !== source || node.geometry !== record.geometry
+                || source.map !== record.map || source.alphaMap !== record.alphaMap
                 || !source.color.equals(record.color);
             const draw = node.visible && !original && source.visible;
             const settled = source.opacity === 1 && source.depthWrite && !source.userData.styledFade
@@ -255,7 +332,6 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 // All merged rows use the same live fade channel and authored alpha.
                 clipped.opacity = record.source.opacity;
                 clipped.depthWrite = record.source.depthWrite;
-                opaque.depthWrite = !useDepth || !record.eligible;
             }
             updateBatch(batch, useDepth);
         }
@@ -263,9 +339,11 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
     }
 
     async function prepare({pause} = {}) {
+        pause ??= () => new Promise(resolve => setTimeout(resolve, 0));
         const stamp = revision, clock = budget(pause), doors = openingDoors(plan);
         const color = [], depth = [], records = [], nodes = [], low = {}, missing = [];
         const before = tally(), materials = new Set(), shapes = new Map(), groups = new Map();
+        let omittedUnchartedTriangles = 0;
         const ids = new WeakMap();
         const id = value => {
             if (!value || typeof value !== 'object') return value;
@@ -280,93 +358,173 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         };
         pieceVisibility?.restore({keepHiddenPads: true});
         try {
+            if (clock.due()) await clock.yield();
             // applyPoints reads the original ranges and keeps changes off the source geometry.
-            const bound = await applyPoints(scene, plan, points, manifest.models || [], {pause});
+            const bound = await applyPoints(scene, plan, points, manifest.models || [], {
+                pause,
+                attributes: (node, material) => {
+                    const names = attributes(node.geometry, 'model', material);
+                    if (material.vertexColors) names.push('color');
+                    return names;
+                },
+            });
             const byNode = new Map();
             for (const copy of bound.lit) for (const part of copy.parts) {
                 if (!byNode.has(part.node)) byNode.set(part.node, []);
                 byNode.get(part.node).push(part);
+                if (clock.due()) await clock.yield();
             }
-            for (const {id, reason} of bound.unlit) missing.push({id, reason});
+            bound.lit.length = 0;
+            for (const {id, reason} of bound.unlit) {
+                missing.push({id, reason});
+                if (clock.due()) await clock.yield();
+            }
             const stack = [scene];
             scene.updateWorldMatrix(true, false);
             while (stack.length) {
                 if (clock.due()) await clock.yield();
                 const node = stack.pop();
                 if (node !== scene) node.updateWorldMatrix(false, false);
-                for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]);
+                for (let i = node.children.length - 1; i >= 0; i--) {
+                    stack.push(node.children[i]);
+                    if (i % batchSize === 0 && clock.due()) await clock.yield();
+                }
                 if (!node.material || node.layers.isEnabled(pickLayer) || node.layers.isEnabled(SOURCE_LAYER)) continue;
                 nodes.push(node);
                 if (isShown(node)) add(before, drawCounts(node));
                 const reason = fallback(node, doors, detail);
                 const parts = byNode.get(node) || [];
-                const chart = !node.geometry?.userData.bakeExcluded || node.geometry.userData.bakeHeightfield;
-                if (reason || !parts.length && !(chart && node.geometry?.attributes.uv3 && node.geometry.attributes.lmLightPage)) {
+                byNode.delete(node);
+                const geometry = node.geometry;
+                const chart = geometry?.attributes.uv3 && geometry.attributes.lmLightPage
+                    && (!geometry.userData.bakeExcluded || geometry.userData.bakeHeightfield);
+                if (reason || !parts.length && !chart) {
                     countLow(reason || (node.geometry?.userData.bakeExcluded ? 'no baked model points' : 'no baked chart'));
                     continue;
                 }
                 const source = node.material;
                 const cutout = source.alphaTest > 0 || source.alphaHash || source.alphaToCoverage || source.userData.alphaMode === 'cutout';
                 const eligible = !cutout && !source.polygonOffset && source.depthTest;
-                const record = {node, source, mask: node.layers.mask, eligible, cutout, batches: new Set(),
-                    map: source.map, alphaMap: source.alphaMap, color: source.color.clone()};
+                const area = chart ? triangleArea(node) : null;
+                const record = {node, source, geometry: node.geometry, mask: node.layers.mask, cutout,
+                    batches: new Set(), colorBatches: [], rayRows: [], map: source.map, alphaMap: source.alphaMap,
+                    color: source.color.clone(), glow: bakeAuthoredGlow(source)};
                 parts.sort((a, b) => a.start - b.start);
-                const rows = [];
-                for (const span of spans(node, chart ? 'surface' : 'model', parts, manifest.pages)) {
-                    rows.push({...span, record, pieceVisible: true});
+                const rows = record.rayRows;
+                let transformed = false, hasLow = false;
+                for (const span of spans(node, chart ? 'surface' : 'model', parts, manifest.pages, area)) {
+                    transformed ||= span.kind !== 'low';
+                    hasLow ||= span.kind === 'low';
+                    if (span.kind === 'omitted') omittedUnchartedTriangles += span.count / 3;
+                    else {
+                        const previous = rows.at(-1);
+                        if (span.kind !== 'model' && previous?.kind === span.kind && previous.owner === span.owner
+                            && previous.sourceEnd === span.sourceStart) {
+                            previous.count += span.count;
+                            previous.sourceEnd = span.sourceEnd;
+                        } else rows.push({...span, record, pieceVisible: true});
+                    }
                     if (clock.due()) await clock.yield();
                 }
-                if (!rows.some(row => row.kind !== 'low')) { countLow('no baked chart'); continue; }
-                if (rows.some(row => row.kind === 'low')) countLow(parts.length ? 'unlit model ranges' : 'uncharted surface triangles');
+                if (!transformed) { countLow('no baked chart'); continue; }
+                if (hasLow) countLow(parts.length ? 'unlit model ranges' : 'uncharted surface triangles');
                 records.push(record);
                 for (const row of rows) {
-                    const names = attributes(row, source);
+                    const layout = attributes(row.geometry, row.kind, source).map(name => [name, row.geometry.attributes[name].itemSize]);
+                    if (row.kind !== 'low') {
+                        const alpha = source.vertexColors && row.geometry.attributes.color?.itemSize === 4;
+                        layout.push(['color', alpha ? 4 : 3]);
+                    }
                     // Clipping planes and their authored opacity identify independently fading channels.
                     // Sources with a live material-param owner stay separate.
-                    const live = source.userData.fixtureWeatherOpen || source.userData.releaseMaterialParams;
+                    const live = source.userData.fixtureWeatherOpen || source.userData.releaseMaterialParams
+                        || source.userData.styledFade;
                     const key = JSON.stringify([node.parent.id, record.mask, node.renderOrder, row.kind,
-                        row.kind === 'low' || live ? source.id : null, source.color.toArray(), bakeAuthoredGlow(source),
-                        names.map(name => [name, row.geometry.attributes[name].itemSize]), source.side, id(source.map),
-                        id(source.alphaMap), source.alphaTest, source.alphaHash, source.alphaToCoverage, source.opacity,
+                        row.kind === 'low' || live ? source.id : null, layout, source.side, id(source.map),
+                        id(source.alphaMap), cutout, source.alphaTest, source.alphaHash, source.alphaToCoverage, source.opacity,
                         source.depthWrite, source.depthTest, source.transparent, source.fog, source.toneMapped,
                         source.polygonOffset, source.polygonOffsetUnits, source.polygonOffsetFactor, source.forceSinglePass,
-                        source.premultipliedAlpha, source.dithering, source.clipIntersection, source.vertexColors,
+                        source.premultipliedAlpha, source.dithering, source.clipIntersection,
                         source.flatShading, source.wireframe, source.clippingPlanes?.map(id), frameBindings(source).map(([name, {uniforms}]) =>
                             [name, Object.values(uniforms).map(id)])]);
-                    if (!shapes.has(key)) shapes.set(key, {rows: [], names, parent: node.parent});
-                    shapes.get(key).rows.push(row);
-                    if (row.kind !== 'low' && eligible) {
+                    if (!shapes.has(key)) shapes.set(key, {rows: [], layout, parent: node.parent, vertexGlow: false});
+                    const shape = shapes.get(key);
+                    shape.rows.push(row);
+                    shape.vertexGlow ||= row.kind !== 'low' && record.glow.some(value => value !== 0);
+                    if (row.kind === 'surface' && eligible) {
                         const groupKey = JSON.stringify([node.parent.id, record.mask, source.side,
                             source.clippingPlanes?.map(id), source.opacity, source.depthWrite]);
-                        if (!groups.has(groupKey)) groups.set(groupKey, {rows: [], parent: node.parent, side: source.side});
-                        groups.get(groupKey).rows.push(row);
+                        let group = groups.get(groupKey);
+                        if (depthArea <= 0) {
+                            if (!group) groups.set(groupKey, group = {rows: [], parent: node.parent, side: source.side});
+                            group.rows.push(row);
+                        } else for (let start = row.start; start < row.start + row.count; start += batchSize * 3) {
+                            const end = Math.min(row.start + row.count, start + batchSize * 3);
+                            const selected = [];
+                            for (let corner = start; corner < end; corner += 3) {
+                                if (area(corner) >= depthArea) selected.push(corner);
+                            }
+                            if (selected.length) {
+                                if (!group) groups.set(groupKey, group = {rows: [], parent: node.parent, side: source.side});
+                                const count = selected.length * 3;
+                                group.rows.push({row, geometry: row.geometry, start, count,
+                                    selected: count === end - start ? null : selected});
+                            }
+                            if (clock.due()) await clock.yield();
+                        }
                     }
                     if (clock.due()) await clock.yield();
                 }
             }
 
+            // Basic Baked shaders never read the scene's lights or environment.
+            // Use its fog without walking the whole house for each compile.
             const warm = new THREE.Scene();
-            for (const {rows, names, parent} of shapes.values()) {
+            warm.fog = scene.fog;
+            async function warmMesh(geometry, material, mask) {
+                if (!renderer.compileAsync && !renderer.compile) return;
+                await clock.yield();
+                if (stamp !== revision) return;
+                const standin = new THREE.Mesh(geometry, material);
+                standin.layers.mask = mask;
+                warm.add(standin);
+                try {
+                    if (renderer.compileAsync) await renderer.compileAsync(warm, camera);
+                    else renderer.compile(warm, camera);
+                } finally {
+                    warm.remove(standin);
+                }
+            }
+            for (const {rows, layout, parent, vertexGlow} of shapes.values()) {
                 const {kind, record: {source, cutout}} = rows[0];
                 let material = source, variants;
                 if (kind !== 'low') {
-                    const options = {sum, detail, manifest, kind};
+                    const options = {sum, detail, manifest, kind, vertexGlow};
+                    if (vertexGlow) layout.push(['bakedGlow', 3]);
                     const opaque = bakedMaterial(source, options), clipped = bakedMaterial(source, options);
                     opaque.transparent = false; opaque.opacity = 1; opaque.clippingPlanes = null;
+                    opaque.depthWrite = cutout ? source.depthWrite : true;
                     clipped.transparent = true;
                     clipped.forceSinglePass ||= cutout;
                     material = opaque; variants = {opaque, clipped};
                     materials.add(opaque); materials.add(clipped);
                 }
-                const batch = await makeBatch(rows, names, parent, material, clock);
+                const batch = await makeBatch(rows, layout, parent, material, clock);
+                // Point subdivision can allocate temporary copies of large
+                // buffers. The draw and ray paths only need the recorded span.
+                if (kind === 'model') for (const row of rows) {
+                    row.geometry = null;
+                    if (clock.due()) await clock.yield();
+                }
                 batch.variants = variants;
                 color.push(batch);
-                if (variants) for (const m of [variants.opaque, variants.clipped]) {
-                    const standin = new THREE.Mesh(batch.mesh.geometry, m);
-                    standin.layers.mask = batch.mesh.layers.mask; warm.add(standin);
+                if (variants) {
+                    for (const m of [variants.opaque, variants.clipped])
+                        await warmMesh(batch.mesh.geometry, m, batch.mesh.layers.mask);
                 }
+                if (stamp !== revision) { disposeBuilt(); return; }
             }
-            const depthMaterials = new Map(), depthParents = new Map();
+            const depthMaterials = new Map(), depthParents = new Map(), warmedDepth = new Set();
             for (const {rows, parent, side} of groups.values()) {
                 if (!depthMaterials.has(side)) {
                     const material = new THREE.MeshBasicMaterial({side, colorWrite: false, fog: false,
@@ -374,7 +532,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                     material.userData.bakedFrame = 'depth';
                     depthMaterials.set(side, material); materials.add(material);
                 }
-                const batch = await makeBatch(rows, ['position'], parent, depthMaterials.get(side), clock, true);
+                const batch = await makeBatch(rows, [['position', 3]], parent, depthMaterials.get(side), clock, true);
                 depth.push(batch);
                 if (!depthParents.has(parent)) {
                     const group = new THREE.Group();
@@ -382,14 +540,16 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                     depthParents.set(parent, group);
                 }
                 depthParents.get(parent).add(batch.mesh);
-                warm.add(new THREE.Mesh(batch.mesh.geometry, batch.mesh.material));
+                if (!warmedDepth.has(side)) {
+                    warmedDepth.add(side);
+                    await warmMesh(batch.mesh.geometry, batch.mesh.material, batch.mesh.layers.mask);
+                }
+                if (stamp !== revision) { disposeBuilt(); return; }
             }
-            if (renderer.compileAsync) await renderer.compileAsync(warm, camera, scene);
-            else renderer.compile?.(warm, camera, scene);
             if (stamp !== revision) { disposeBuilt(); return; }
             for (const batch of color) batch.parent.add(batch.mesh);
             for (const [parent, group] of depthParents) parent.add(group);
-            state = {before, color, depth, depthParents, records, nodes, low, missing, materials};
+            state = {before, color, depth, depthParents, records, nodes, low, missing, materials, omittedUnchartedTriangles};
         } catch (error) {
             disposeBuilt();
             throw error;
@@ -452,7 +612,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 }
             }
             return {before, color, depth, textureUnits, programs: programs.size, addedVertexBytes,
-                low, unlitModels: [...state?.missing || []]};
+                omittedUnchartedTriangles: state?.omittedUnchartedTriangles ?? 0, low, unlitModels: [...state?.missing || []]};
         },
         dispose() { restore(); disposed = true; },
     };

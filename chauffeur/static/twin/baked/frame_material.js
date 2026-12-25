@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import {bakeAuthoredGlow} from '../bake/source.js';
 import {environmentBindings} from '../sky/stage_haze.js';
 import {patchBakedWeather} from '../sky/weather_surface.js';
 
@@ -58,7 +57,7 @@ vec2 bakedGradient(vec2 d, vec2 other, float size) {
 }
 `;
 
-export function bakedMaterial(source, {sum, detail = null, manifest, kind}) {
+export function bakedMaterial(source, {sum, detail = null, manifest, kind, vertexGlow}) {
     if (kind !== 'surface' && kind !== 'model') throw new Error(`Unknown baked material kind ${kind}`);
     const surface = kind === 'surface';
     const hasDetail = surface && !!detail;
@@ -66,9 +65,9 @@ export function bakedMaterial(source, {sum, detail = null, manifest, kind}) {
     const textureUnits = 1 + Number(hasDetail) + Number(!!source.map) + Number(!!source.alphaMap);
     if (textureUnits > 3) throw new Error('Baked colour exceeds three texture units');
     const material = new THREE.MeshBasicMaterial({
-        color: source.color, map: source.map, alphaMap: source.alphaMap,
+        color: 0xffffff, map: source.map, alphaMap: source.alphaMap,
         alphaTest: source.alphaTest, alphaHash: source.alphaHash,
-        vertexColors: source.vertexColors, side: source.side, fog: source.fog,
+        vertexColors: true, side: source.side, fog: source.fog,
         transparent: source.transparent, opacity: source.opacity, depthWrite: source.depthWrite,
         depthTest: source.depthTest, depthFunc: THREE.LessEqualDepth,
         clippingPlanes: source.clippingPlanes, clipIntersection: source.clipIntersection,
@@ -81,12 +80,11 @@ export function bakedMaterial(source, {sum, detail = null, manifest, kind}) {
     material.name = `Baked ${source.name || kind}`;
     material.defaultAttributeValues = {...source.defaultAttributeValues, weatherOpen: [1]};
     material.userData = {bakedFrame: kind, textureUnits, viewingOpaque: source.userData.viewingOpaque};
-    const key = `baked-frame-1:${kind}:${hasDetail}:${bindings.map(([name]) => name).join(',')}`;
+    const key = `baked-frame-2:${kind}:${hasDetail}:${vertexGlow}:${bindings.map(([name]) => name).join(',')}`;
     material.customProgramCacheKey = () => key;
     const bakedSum = {value: sum.texture};
     const bakedDetail = {value: detail};
     const bakedSize = {value: new THREE.Vector2(manifest.page, manifest.pages)};
-    const bakedGlow = {value: new THREE.Vector3().fromArray(bakeAuthoredGlow(source))};
     material.onBeforeCompile = shader => {
         for (const [name, {uniforms, patch}] of bindings) {
             Object.assign(shader.uniforms, uniforms);
@@ -94,18 +92,21 @@ export function bakedMaterial(source, {sum, detail = null, manifest, kind}) {
             else patch?.(shader);
         }
         shader.uniforms.bakedSum = bakedSum;
-        shader.uniforms.bakedGlow = bakedGlow;
         if (hasDetail) shader.uniforms.bakedDetail = bakedDetail;
         if (!surface) shader.uniforms.bakedSize = bakedSize;
-        shader.vertexShader = (surface ? surfaceVertex : modelVertex) + shader.vertexShader
+        const glowVarying = vertexGlow ? 'varying vec3 vBakedGlow;\n' : '';
+        const glow = vertexGlow ? ' + vBakedGlow' : '';
+        shader.vertexShader = glowVarying + (vertexGlow ? 'attribute vec3 bakedGlow;\n' : '') +
+            (surface ? surfaceVertex : modelVertex) + shader.vertexShader
             .replace('#include <begin_vertex>', `#include <begin_vertex>
+                ${vertexGlow ? 'vBakedGlow = bakedGlow;' : ''}
                 ${surface ? 'vBakedUv = uv3; vBakedPage = lmLightPage;' : modelRead}`);
-        shader.fragmentShader = 'uniform vec3 bakedGlow;\n' +
+        shader.fragmentShader = glowVarying +
             (surface ? surfaceFragment : 'varying vec3 vBakedLight;\n') +
             (hasDetail ? 'uniform highp sampler2DArray bakedDetail;\n' : '') + shader.fragmentShader
                 .replace('vec3 outgoingLight = reflectedLight.indirectDiffuse;', surface
-                    ? `${surfaceRead(hasDetail)}\nvec3 outgoingLight = diffuseColor.rgb * bakedLight + bakedGlow;`
-                    : 'vec3 outgoingLight = diffuseColor.rgb * vBakedLight + bakedGlow;');
+                    ? `${surfaceRead(hasDetail)}\nvec3 outgoingLight = diffuseColor.rgb * bakedLight${glow};`
+                    : `vec3 outgoingLight = diffuseColor.rgb * vBakedLight${glow};`);
     };
     return material;
 }

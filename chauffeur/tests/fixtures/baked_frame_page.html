@@ -67,6 +67,19 @@ try {
     cutMap.repeat.x = -.5; cutMap.offset.x = .75;
     cutMap.needsUpdate = true;
     plane(scene, cutGeometry, solid(plantColor, {map: cutMap, alphaTest: .5}), 2.55, 0, .55);
+    const mergedWalls = new THREE.Group();
+    scene.add(mergedWalls);
+    const wallSamples = [
+        {id: 'largeWall', x: -.8, y: 1.25, size: .65, rgb: [.37, .22, .61], glow: [.03, .01, 0]},
+        {id: 'smallDarkWall', x: .55, y: 1.25, size: .26, rgb: [.0013, .0028, .0049], glow: [.00025, .0001, .0007]},
+    ];
+    for (const {id, x, y, size, rgb, glow} of wallSamples) {
+        const geometry = new THREE.PlaneGeometry(size, size);
+        geometry.setAttribute('uv3', geometry.attributes.uv.clone());
+        geometry.setAttribute('lmLightPage', new THREE.Uint8BufferAttribute([0, 0, 0, 0], 1));
+        const wall = plane(mergedWalls, geometry, solid(rgb, {emissive: new THREE.Color(...glow)}), x, y, .5);
+        wall.userData.pieceId = id;
+    }
     const shared = new THREE.PlaneGeometry(.72, .88);
     shared.userData.bakeExcluded = true;
     const model = solid(modelColor);
@@ -103,7 +116,37 @@ try {
     haze.set({enabled: false});
     weather.prepare(scene); haze.prepare(scene);
     const frame = createBakedFrame({renderer, scene, plan, manifest, points, sum: {texture}, detail, camera});
-    await frame.apply();
+    let sliceStart = performance.now(), longestBlock = 0;
+    const recordBlock = () => { longestBlock = Math.max(longestBlock, performance.now() - sliceStart); };
+    const compileAsync = renderer.compileAsync.bind(renderer);
+    renderer.compileAsync = async (...args) => {
+        const compilation = compileAsync(...args);
+        recordBlock();
+        await compilation;
+        sliceStart = performance.now();
+    };
+    try {
+        await frame.apply({pause: () => {
+            recordBlock();
+            return new Promise(resolve => requestAnimationFrame(() => {
+                sliceStart = performance.now();
+                resolve();
+            }));
+        }});
+        recordBlock();
+        check.longestApplyBlockMs = longestBlock;
+    } finally {
+        renderer.compileAsync = compileAsync;
+    }
+    const mergedDraws = mergedWalls.children.filter(mesh => mesh.material?.userData.bakedFrame === 'surface');
+    const depthOwners = mergedWalls.children.flatMap(group => group.children).filter(mesh =>
+        mesh.material?.userData.bakedFrame === 'depth').flatMap(mesh => mesh.userData.snapRanges.map(range => range.pieceId));
+    check.mergedWallDraws = mergedDraws.length;
+    check.mergedWallDepthOwners = depthOwners;
+    if (mergedDraws.length !== 1 || mergedDraws[0].userData.snapRanges.length !== 2 ||
+        depthOwners.length !== 1 || depthOwners[0] !== 'largeWall') {
+        throw new Error('Expected one colour draw for both walls and depth for the large wall');
+    }
 
     const read = () => {
         renderer.render(scene, camera);
@@ -128,6 +171,7 @@ try {
         ['secondModel', pixel(.55, 0), exposureColor(modelColor, modelLight)],
         ['cutOut', pixel(2.98, 0), exposureColor(plantColor, surfaceLight, .8)],
         ['cutOutHole', pixel(2.12, 0), [0, 0, 0]],
+        ...wallSamples.map(({id, x, y, rgb, glow}) => [id, pixel(x, y), exposureColor(rgb, surfaceLight, .8, glow)]),
     ].map(([key, actual, expected]) => [key, {actual, expected, error: maxError(actual, expected)}]));
 
     const additive = new Map(), target = new THREE.WebGLRenderTarget(width, height);
@@ -171,6 +215,7 @@ try {
     check.shaderErrors = errors;
     if (errors.length || check.glErrors.length) throw new Error('WebGL reported an error');
     if (Object.values(check.pixels).some(({error}) => error > 2)) throw new Error('A centre pixel differs from the CPU reference');
+    if (wallSamples.some(({id}) => check.pixels[id].error !== 0)) throw new Error('A merged wall pixel differs from the CPU reference');
     if (check.imageDifference > 1) throw new Error('Depth first changed the picture');
     if (Math.abs(check.meanShadedLayers.on - 1) > .02 || check.meanShadedLayers.off <= check.meanShadedLayers.on) {
         throw new Error('Depth first did not reduce the shaded layer count to one');

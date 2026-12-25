@@ -92,12 +92,14 @@ scene.traverse(node => {
         visible: node.visible, children: [...node.children]});
     for (const list of node.userData.pieceObjectLists || []) owners.set(list, [...list]);
 });
+let programs = 0, weatherPrograms = 0, clippedPrograms = 0, warmCalls = 0;
 const renderer = {localClippingEnabled: true, compileAsync: async root => {
-    let programs = 0;
-    let weatherPrograms = 0, clippedPrograms = 0;
+    warmCalls++;
+    let materials = 0;
     root.traverse(node => {
         const material = node.material;
         if (!material?.userData.bakedFrame) return;
+        materials++;
         programs++;
         if (material.clippingPlanes?.length && material.transparent) clippedPrograms++;
         const shader = {...THREE.ShaderLib.basic, uniforms: {}};
@@ -109,8 +111,7 @@ const renderer = {localClippingEnabled: true, compileAsync: async root => {
             assert.ok(shader.vertexShader.includes('weatherCopyOpen>=0.0'));
         }
     });
-    assert.ok(programs > 1, 'warm-up covers the draw variants');
-    assert.ok(weatherPrograms > 0 && clippedPrograms > 0);
+    assert.ok(materials <= 2, 'warm-up submits at most two materials at once');
 }};
 const frame = createBakedFrame({renderer, scene, plan: input.plan, manifest, points, sum,
     pieceVisibility: visibility, camera: new THREE.PerspectiveCamera()});
@@ -119,6 +120,7 @@ await frame.apply({pause: async () => {pauses++; await new Promise(resolve => se
 assert.ok(pauses > 0, 'preparation calls the supplied pause helper');
 const stats = frame.stats();
 console.log('Demo frame', JSON.stringify(stats));
+assert.ok(warmCalls > 1 && programs > 1 && weatherPrograms > 0 && clippedPrograms > 0);
 assert.ok(stats.before.draws > 0 && stats.color.draws > 0 && stats.depth.draws > 0);
 assert.ok(stats.programs >= 3 && stats.textureUnits <= 3);
 assert.ok(stats.low['no baked chart'] > 0);
@@ -152,17 +154,13 @@ const modelDraw = pointDraws[0];
 const firstRange = modelDraw.userData.snapRanges.find(range => range.pieceId === 'frame-one');
 const indexCount = range => new Set(modelDraw.geometry.index.array.slice(range.start, range.start + range.count)).size;
 assert.equal(indexCount(firstRange), 1);
-const modelDepth = generated.find(node => node.material.userData.bakedFrame === 'depth'
-    && node.userData.snapRanges.some(range => range.pieceId === 'frame-one'));
-const depthRange = modelDepth.userData.snapRanges.find(range => range.pieceId === 'frame-one');
-const depthIndexCount = () => new Set(modelDepth.geometry.index.array.slice(depthRange.start, depthRange.start + depthRange.count)).size;
-assert.deepEqual(Object.keys(modelDepth.geometry.attributes), ['position']);
-assert.equal(depthIndexCount(), 1);
+assert.ok(generated.filter(node => node.material.userData.bakedFrame === 'depth').every(node =>
+    Object.keys(node.geometry.attributes).join() === 'position'
+    && !node.userData.snapRanges.some(range => range.pieceId === 'frame-one')));
 visibility.set([], []);
 visibility.apply(scene);
 frame.beforeRender();
 assert.ok(indexCount(firstRange) > 1);
-assert.ok(depthIndexCount() > 1);
 
 // Keep the original owner and raycast geometry available while Baked draws the copies.
 const ray = new THREE.Raycaster(new THREE.Vector3(copies[1].getWorldPosition(new THREE.Vector3()).x, 0, 1), new THREE.Vector3(0, 0, -1));
@@ -218,6 +216,97 @@ for (const [node, old] of originals) {
 }
 for (const [list, old] of owners) assert.deepEqual(list, old);
 frame.dispose();
+
+const smallScene = new THREE.Scene(), wallGroup = new THREE.Group();
+smallScene.add(wallGroup);
+wallGroup.scale.setScalar(.5);
+function wall(size, color, glow, x, id, page = 0, materialOptions = {}) {
+    const geometry = new THREE.PlaneGeometry(size, size).toNonIndexed();
+    geometry.setAttribute('uv3', geometry.attributes.uv.clone());
+    geometry.setAttribute('lmLightPage', new THREE.Float32BufferAttribute(new Array(6).fill(page), 1));
+    geometry.setAttribute('weatherOpen', new THREE.Float32BufferAttribute(new Array(6).fill(1), 1));
+    const material = new THREE.MeshStandardMaterial({color: new THREE.Color(...color),
+        emissive: new THREE.Color(...glow), ...materialOptions});
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.x = x;
+    mesh.userData.snapRanges = [{start: 0, count: 6, pieceId: id}];
+    wallGroup.add(mesh);
+    return mesh;
+}
+const large = wall(1, [.25, .5, .75], [0, 0, 0], -3, 'large');
+const small = wall(.5, [.001, .002, .003], [.02, 0, 0], -1, 'small');
+const low = wall(1, [.2, .3, .4], [0, 0, 0], 3, 'low', -1);
+const tiny = wall(.001, [.2, .3, .4], [0, 0, 0], 5, 'tiny', -1);
+const lowPositions = low.geometry.attributes.position;
+const mixed = wall(1, [.1, .2, .3], [0, 0, 0], 1, 'mixed', 0, {vertexColors: true});
+mixed.geometry.setAttribute('color', new THREE.Float32BufferAttribute(new Array(24).fill(.5), 4));
+mixed.geometry.attributes.weatherOpen.array.fill(.25);
+mixed.geometry.attributes.lmLightPage.array.fill(-1, 3);
+const masks = createPieceVisibility();
+const smallWeather = installWeatherSurface(smallScene);
+smallWeather.prepare(smallScene);
+const cast = (x, y = .06) => new THREE.Raycaster(new THREE.Vector3(x * .5, y, 1),
+    new THREE.Vector3(0, 0, -1)).intersectObjects(smallScene.children, true);
+smallScene.updateMatrixWorld(true);
+const expected = [-3, -1, .8, 1.2, 3].map(x => cast(x));
+assert.notEqual(expected[2][0].faceIndex, expected[3][0].faceIndex);
+const smallFrame = createBakedFrame({renderer, scene: smallScene, plan: {buildings: []},
+    manifest: {page: 1024, pages: 1}, sum, pieceVisibility: masks});
+await smallFrame.apply();
+const smallStats = smallFrame.stats();
+assert.equal(smallStats.depth.triangles, 3, 'two large triangles and one charted triangle of the mixed wall');
+assert.equal(smallStats.omittedUnchartedTriangles, 2);
+assert.equal(tiny.layers.mask, 0);
+assert.equal(low.geometry.attributes.position, lowPositions);
+assert.equal(low.layers.mask, 1, 'a wholly uncharted large mesh stays on Low');
+assert.equal(smallStats.color.draws, 4, 'the plain walls merge and the mixed wall keeps its Low part');
+const batches = wallGroup.children.filter(node => node.material?.userData.bakedFrame === 'surface');
+const plain = batches.find(node => node.userData.snapRanges.some(range => range.pieceId === 'small'));
+const vertexColor = batches.find(node => node !== plain);
+assert.ok(plain.userData.snapRanges.some(range => range.pieceId === 'large'));
+assert.equal(plain.geometry.attributes.color.array.constructor, Float32Array);
+assert.ok(plain.geometry.attributes.color.array.includes(Math.fround(.001)));
+assert.ok(plain.geometry.attributes.bakedGlow.array.includes(Math.fround(.02)));
+assert.equal(vertexColor.geometry.attributes.bakedGlow, undefined);
+assert.equal(vertexColor.geometry.attributes.color.getX(0), Math.fround(.05));
+assert.equal(vertexColor.geometry.attributes.color.getW(0), .5);
+assert.equal(plain.material.depthWrite, true);
+assert.equal(plain.material.depthFunc, THREE.LessEqualDepth);
+assert.equal(plain.geometry.attributes.lmLightPage.array.constructor, Uint8Array);
+assert.equal(plain.geometry.attributes.normal.array.constructor, Int8Array);
+assert.equal(plain.geometry.attributes.weatherOpen.array.constructor, Uint8Array);
+assert.equal(vertexColor.geometry.attributes.weatherOpen.array.constructor, Float32Array);
+const hitsAt = x => cast(x).map(({object, distance, faceIndex}) => [object, distance, faceIndex]);
+smallScene.updateMatrixWorld(true);
+for (const [i, x] of [-3, -1, .8, 1.2, 3].entries()) {
+    assert.ok(expected[i].length);
+    assert.deepEqual(hitsAt(x), expected[i].map(({object, distance, faceIndex}) => [object, distance, faceIndex]));
+}
+const originalRaycast = mixed.raycast;
+let mixedCalls = 0;
+mixed.raycast = function(...args) { mixedCalls++; originalRaycast.apply(this, args); };
+cast(.8);
+assert.equal(mixedCalls, 1, 'one call even with charted and Low batches');
+masks.set(['large', 'mixed'], []);
+masks.apply(smallScene);
+smallFrame.beforeRender();
+assert.equal(cast(-3).length, 0);
+assert.equal(cast(.8).length, 0);
+assert.equal(hitsAt(-1)[0][0], small);
+assert.equal(smallFrame.stats().depth.draws, 0);
+masks.set([], []);
+masks.apply(smallScene);
+large.material = large.material.clone();
+smallFrame.beforeRender();
+assert.equal(hitsAt(-3).length, expected[0].length, 'Low presentation gets exactly its native hits');
+smallFrame.restore();
+const allDepth = createBakedFrame({renderer, scene: smallScene, plan: {buildings: []},
+    manifest: {page: 1024, pages: 1}, sum, depthArea: 0, depthFirst: false});
+await allDepth.apply();
+assert.equal(allDepth.stats().depth.triangles, 0);
+allDepth.setDepthFirst(true);
+assert.equal(allDepth.stats().depth.triangles, 5);
+allDepth.dispose();
 """
 
 

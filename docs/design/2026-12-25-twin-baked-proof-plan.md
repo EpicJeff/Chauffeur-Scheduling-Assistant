@@ -61,7 +61,8 @@ Models are not in the light layout, and their merged textures share small swatch
 - **Points buried inside another object** read black and would smear. The baker marks points that mostly see the backs of faces, and the packer gives them the average of their unburied neighbours.
 - **An object is lit as a whole or not at all.** If any part of a model fails the check, the whole model keeps Low's lighting, so one object never looks half and half.
 - Bake noise: 256 samples and an average over the corners that share a point.
-- Doors, robots and anything that moves use today's light grid.
+- **Everything solid that stands still gets points** if it has no chart: models in cabinet runs, window frames, fireplaces, conduit. (Changed 2026-12-25: on the house copy these were 309k triangles left on Low's lighting beside baked walls.) Doors get points in their closed pose and keep that light when open.
+- Robots and anything else that moves use today's light grid.
 
 ## 4. Adding the layers up
 
@@ -87,9 +88,9 @@ Models are not in the light layout, and their merged textures share small swatch
 ## 6. Frame
 
 - **Plain:** colour texture x (live light x detail) + glow, tone mapped in the same shader. Three texture units.
-- **Depth first.** (Added 2026-12-25 after measuring Low on the house copy.) Rooms shade 4.2 to 5.9 layers a pixel, the overview 1.6; the budget is 2. Sorting draws by distance only reaches 3.9 to 4.5, because surfaces are merged across a whole floor. Writing depth first brings it to 1. So settled solid surfaces are drawn twice: depth only, merged into a few position-only meshes for each part that can hide on its own, then colour. The cost is their triangles a second time, about 7 ms for 250k on the panel by the synthetic test, against about 4 ms for each layer saved. The panel decides whether it stays on for the overview.
+- **Depth first.** (Added 2026-12-25 after measuring Low on the house copy.) Rooms shade 4.2 to 5.9 layers a pixel, the overview 1.6; the budget is 2. Sorting draws by distance only reaches 3.9 to 4.5, because surfaces are merged across a whole floor. Writing depth first brings it to 1. So large settled surface triangles, 0.05 square metres and up, are drawn twice: depth only, merged into a few position-only meshes, then colour. Models and small triangles are not in the depth pass. Measured on the house copy: overview 1.05 layers and 309 draws (Low: 1.41 and 361), rooms 1.3 to 1.5 layers (Low: 4.1 to 5.8), for 66k extra triangles and no visible change. A limit of 0.2 square metres gave 2.1 to 3.3 layers in rooms. The cost by the synthetic test is about 7 ms for 250k triangles on the panel, against about 4 ms for each layer saved. The panel decides whether it stays on for the overview.
 - **Settled solids are opaque.** Today the viewer marks every solid surface see-through and clipped, so floors can fade. Baked does that only while a fade is running.
-- **Draws:** Low takes 342 in the overview with looks on: 58 are truly solid or cut-out, 284 marked see-through, most of them solid. Grouped by floor and texture, solids need far fewer.
+- **Draws:** Low takes 342 in the overview with looks on: 58 are truly solid or cut-out, 284 marked see-through, most of them solid. Grouped by floor and texture, solids need fewer. Plain colour and glow travel with the corners, so they do not split draws.
 - **Rich:** adds surface detail and one captured reflection, for floors, counters, glass and water.
 - Static surfaces are merged by material within a building level, so floors and cutaways still hide on their own. Budget: 150 draws, 250k triangles, 33 ms.
 - Rooms, focus, cutaways, picking, live devices and controls work as on Low. Anything without baked light draws with Low's lighting.
