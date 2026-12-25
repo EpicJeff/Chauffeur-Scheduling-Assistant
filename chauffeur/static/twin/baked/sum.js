@@ -1,15 +1,18 @@
 import {TILE, tilePlace} from './format.js';
 import {mix, multiplierChanged, tileLayers} from './light_mix.js';
 import {BATCH_TILES, createSumGpu, lightSumLimits} from './sum_gpu.js';
+import {stagingHeight, STAGE_TILES_ACROSS as WIDE, STAGE_WIDTH} from './tile_worker.js';
 
 export {lightSumSupported} from './sum_gpu.js';
 
-const WIDE = Math.sqrt(BATCH_TILES);
+const ZERO = [0, 0, 0];
+const EXACT_DELAY = 1000;
+const delta = (before = ZERO, after = ZERO) => after.map((value, channel) => value - before[channel]);
 const channels = rgb => Array.from(rgb, value => Number.isFinite(value) ? Math.max(0, value) : 0);
 
-export function createLightSum({renderer, manifest, store, direct = null, tilesPerStep = 256, onChange}) {
-    if (!Number.isSafeInteger(tilesPerStep) || tilesPerStep < 1 || tilesPerStep > BATCH_TILES) {
-        throw new Error(`tilesPerStep must be between 1 and ${BATCH_TILES}.`);
+export function createLightSum({renderer, manifest, store, direct = null, tilesPerStep = 256, clock = () => performance.now(), onChange}) {
+    if (!Number.isSafeInteger(tilesPerStep) || tilesPerStep < WIDE || tilesPerStep > BATCH_TILES || tilesPerStep % WIDE !== 0) {
+        throw new Error(`tilesPerStep must be a multiple of ${WIDE} between ${WIDE} and ${BATCH_TILES}.`);
     }
     const limits = lightSumLimits(renderer, manifest);
     if (!limits.ok) throw new Error(limits.reason);
@@ -19,55 +22,93 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
     const layers = manifest.layers.filter(layer => layer.kind !== 'detail');
     const layerById = new Map(layers.map(layer => [layer.id, layer]));
     const live = {lamps: new Map(), sky: null, sun: null};
-    const multipliers = new Map();
-    const dirty = new Set();
-    const invalidated = new Set();
-    const failed = new Set();
-    const built = new Uint8Array(index.length);
-    const counts = {tilesRebuilt: 0, steps: 0, batches: 0, restarts: 0};
-    let remaining = index.length;
+    let multipliers = new Map();
+    const quick = new Set(), exact = new Set(), corrections = new Set();
+    const forced = new Set(), failed = new Set();
+    // undefined means unbuilt, null means a partial result needs an exact rebuild.
+    const snapshots = new Array(index.length);
+    const counts = {tilesRebuilt: 0, steps: 0, batches: 0, restarts: 0,
+        quickTiles: 0, quickBatches: 0, exactTiles: 0, exactBatches: 0};
+    let remaining = index.length, drops = 0, lastChange = -Infinity;
     let batch = null, updated = false, disposed = false, lost = false, compilation = null;
 
     function notify() { if (!disposed) onChange?.(); }
-    function queueAll() { for (let tile = 0; tile < index.length; tile++) dirty.add(tile); }
+    function pending() { return Boolean(updated || batch || quick.size || exact.size || corrections.size); }
+    function queueAll() { for (let tile = 0; tile < index.length; tile++) exact.add(tile); }
     queueAll();
 
-    function applyChanges() {
-        if (updated) {
-            updated = false;
-            const next = mix(live, manifest);
-            for (const {id, tiles} of layers) {
-                if (!multiplierChanged(multipliers.get(id), next.get(id))) continue;
-                if (next.has(id)) multipliers.set(id, next.get(id));
-                else multipliers.delete(id);
-                for (const tile of tiles) invalidated.add(tile);
-            }
-        }
-        if (!invalidated.size) return;
-        let overlaps = false;
-        for (const tile of Uint32Array.from(invalidated).sort()) {
-            dirty.add(tile);
-            if (batch?.tileSet.has(tile)) overlaps = true;
-        }
-        invalidated.clear();
-        if (!overlaps) return;
-        if (batch.restarts === 2) {
-            for (const tile of batch.tiles) dirty.add(tile);
+    function queue(tile) {
+        quick.delete(tile);
+        exact.delete(tile);
+        const before = snapshots[tile];
+        if (!before || forced.has(tile)) {
+            exact.add(tile);
             return;
         }
-        batch.controller.abort();
-        counts.restarts++;
-        batch = prepareBatch(batch.tiles, batch.restarts + 1);
+        let changes = 0, lit = 0;
+        for (const {id} of index[tile]) {
+            const previous = before.get(id) ?? ZERO, next = multipliers.get(id) ?? ZERO;
+            if (next !== ZERO) lit++;
+            if (previous !== next && (previous[0] !== next[0] || previous[1] !== next[1]
+                || previous[2] !== next[2])) changes++;
+        }
+        if (changes === 0) return;
+        // A tile losing its last light takes the zero-contribution exact path.
+        // That clears it to black instead of leaving rounding residue from subtraction.
+        (changes < lit ? quick : exact).add(tile);
     }
 
-    function prepareBatch(tiles, restarts = 0) {
-        const grouped = new Map();
+    function applyChanges() {
+        if (!updated) return;
+        updated = false;
+        const next = new Map(multipliers), desired = mix(live, manifest);
+        const invalidated = new Set();
+        let wantChanged = false, changed = false;
+        for (const {id, tiles} of layers) {
+            if (!multiplierChanged(multipliers.get(id), desired.get(id))) continue;
+            wantChanged ||= multipliers.has(id) !== desired.has(id);
+            changed = true;
+            if (desired.has(id)) next.set(id, desired.get(id));
+            else next.delete(id);
+            for (const tile of tiles) invalidated.add(tile);
+        }
+        if (!changed) return;
+        multipliers = next;
+        lastChange = clock();
+        if (wantChanged) store.want(multipliers.keys());
+        for (const tile of invalidated) queue(tile);
+    }
+
+    function interruptExact() {
+        if (!batch || batch.quick || !quick.size || drops >= 2) return;
+        // Both passes share the accumulator, so even unrelated exact work yields
+        // when it would otherwise make a visible lamp change wait.
+        batch.controller.abort();
+        for (const tile of batch.forced) forced.add(tile);
+        for (const tile of batch.tiles) queue(tile);
+        batch = null;
+        counts.restarts++;
+        drops++;
+    }
+
+    function prepareBatch(source, isQuick) {
+        const selected = [];
+        for (const tile of source) {
+            selected.push(tile);
+            if (selected.length === BATCH_TILES) break;
+        }
+        const tiles = Uint32Array.from(selected).sort();
+        const grouped = new Map(), requestedExact = [];
         const slots = Array.from(tiles, (tile, slot) => {
-            dirty.delete(tile);
+            quick.delete(tile);
+            exact.delete(tile);
+            if (forced.delete(tile)) requestedExact.push(tile);
             for (const {id} of index[tile]) {
-                if (!multipliers.has(id)) continue;
+                const next = multipliers.get(id);
+                const gain = isQuick ? delta(snapshots[tile].get(id), next) : next;
+                if (!gain?.some(value => value !== 0)) continue;
                 if (!grouped.has(id)) grouped.set(id, []);
-                grouped.get(id).push(slot);
+                grouped.get(id).push({slot, multiplier: gain, layer: id});
             }
             return {tile, ...tilePlace(tile, shape), slotX: slot % WIDE * TILE, slotY: Math.floor(slot / WIDE) * TILE};
         });
@@ -76,16 +117,18 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         // even when every tile in a batch is lit by every layer.
         const fills = [];
         let requests = [], contributions = [];
-        for (const [layer, litSlots] of grouped) {
-            const multiplier = multipliers.get(layer);
+        // A fixed layer order also makes exact results independent of batch composition.
+        for (const {id: layer} of layers) {
+            const contributionsForLayer = grouped.get(layer);
+            if (!contributionsForLayer) continue;
             let request;
-            for (const slot of litSlots) {
+            for (const contribution of contributionsForLayer) {
                 if (!request) {
                     request = {layer, tiles: []};
                     requests.push(request);
                 }
-                request.tiles.push(tiles[slot]);
-                contributions.push({slot, multiplier});
+                request.tiles.push(tiles[contribution.slot]);
+                contributions.push(contribution);
                 if (contributions.length === BATCH_TILES) {
                     fills.push({requests, contributions});
                     requests = [];
@@ -95,8 +138,8 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             }
         }
         if (contributions.length) fills.push({requests, contributions});
-        return {tiles, tileSet: new Set(tiles), slots, fills, restarts, controller: new AbortController(),
-            cleared: false, nextFill: 0, transfer: null};
+        return {tiles, slots, fills, quick: isQuick, forced: requestedExact, snapshot: multipliers,
+            failedTiles: new Set(), controller: new AbortController(), started: false, nextFill: 0, transfer: null};
     }
 
     function requestFill(work) {
@@ -104,25 +147,33 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         const signal = work.controller.signal;
         const transfer = {contributions, pixels: null, offset: 0};
         work.transfer = transfer;
+        function received(pixels, failures) {
+            if (signal.aborted) return;
+            const missing = new Set(failures);
+            for (const id of missing) failed.add(id);
+            for (const {slot, layer} of contributions) {
+                if (missing.has(layer)) work.failedTiles.add(work.tiles[slot]);
+            }
+            transfer.pixels = pixels;
+            notify();
+        }
         store.tiles(requests, {signal}).then(
-            result => {
-                if (signal.aborted) return;
-                transfer.pixels = result.pixels;
-                for (const id of result.failed) failed.add(id);
-                notify();
-            },
-            () => {
-                if (signal.aborted) return;
-                for (const {layer} of requests) failed.add(layer);
-                transfer.pixels = new Uint8Array(contributions.length * TILE * TILE * 4);
-                notify();
-            },
+            result => received(result.pixels, result.failed),
+            () => received(new Uint8Array(stagingHeight(contributions.length) * STAGE_WIDTH * 4),
+                requests.map(({layer}) => layer)),
         );
+    }
+
+    function start(work) {
+        if (work.started) return;
+        if (work.quick) gpu.seed(work.slots);
+        else gpu.clear();
+        work.started = true;
     }
 
     function step({still}) {
         if (disposed) return false;
-        if (lost || !still) return Boolean(lost || !compilation?.ready || updated || batch || dirty.size || invalidated.size);
+        if (lost || !still) return Boolean(lost || !compilation?.ready || pending());
         if (!compilation) {
             const compiling = {ready: false, error: null};
             compilation = compiling;
@@ -135,14 +186,12 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         if (compilation.error) throw compilation.error;
         if (!compilation.ready) return true;
         applyChanges();
+        interruptExact();
         if (!batch) {
-            if (!dirty.size) return false;
-            const tiles = [];
-            for (const tile of dirty) {
-                tiles.push(tile);
-                if (tiles.length === BATCH_TILES) break;
-            }
-            batch = prepareBatch(Uint32Array.from(tiles).sort());
+            const eligibleExact = exact.size ? exact : clock() - lastChange >= EXACT_DELAY ? corrections : null;
+            if (quick.size && (drops < 2 || !eligibleExact?.size)) batch = prepareBatch(quick, true);
+            else if (eligibleExact?.size) batch = prepareBatch(eligibleExact, false);
+            else return pending();
         }
 
         const work = batch;
@@ -155,11 +204,10 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             if (!pixels) return true;
             const count = Math.min(tilesPerStep, contributions.length - offset);
             gpu.preserve(() => {
-                if (!work.cleared) gpu.clear();
+                start(work);
                 gpu.add(pixels, contributions, work.slots, offset, count);
             });
             counts.steps++;
-            work.cleared = true;
             work.transfer.offset += count;
             if (work.transfer.offset === contributions.length) {
                 work.transfer = null;
@@ -170,19 +218,31 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         }
 
         gpu.preserve(() => {
-            if (!work.cleared) gpu.clear();
-            gpu.finish(work.slots, direct);
+            start(work);
+            // Quick work started with the previous direct light already in the tile.
+            gpu.finish(work.slots, work.quick ? null : direct);
         });
         for (const tile of work.tiles) {
-            if (!built[tile]) remaining--;
-            built[tile] = 1;
+            if (snapshots[tile] === undefined) remaining--;
+            snapshots[tile] = work.failedTiles.has(tile) ? null : work.snapshot;
+            if (work.quick) corrections.add(tile);
+            else corrections.delete(tile);
+            if (work.snapshot !== multipliers || forced.has(tile)) queue(tile);
         }
         counts.steps++;
         counts.batches++;
         counts.tilesRebuilt += work.tiles.length;
+        if (work.quick) {
+            counts.quickBatches++;
+            counts.quickTiles += work.tiles.length;
+        } else {
+            counts.exactBatches++;
+            counts.exactTiles += work.tiles.length;
+            drops = 0;
+        }
         batch = null;
         notify();
-        return Boolean(dirty.size || invalidated.size || updated);
+        return pending();
     }
 
     function contextLost(event) {
@@ -192,8 +252,12 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         batch?.controller.abort();
         batch = null;
         remaining = index.length;
-        built.fill(0);
-        dirty.clear();
+        drops = 0;
+        snapshots.fill(undefined);
+        quick.clear();
+        exact.clear();
+        corrections.clear();
+        forced.clear();
         queueAll();
     }
 
@@ -216,23 +280,27 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             updated = true;
             notify();
         },
-        touchDirect(tiles) {
-            if (tiles === undefined) {
-                for (let tile = 0; tile < index.length; tile++) invalidated.add(tile);
-            } else {
-                for (const tile of tiles) {
-                    if (Number.isSafeInteger(tile) && tile >= 0 && tile < index.length) invalidated.add(tile);
-                }
+        touchDirect(tiles = index.keys()) {
+            for (const tile of tiles) {
+                if (!Number.isSafeInteger(tile) || tile < 0 || tile >= index.length) continue;
+                forced.add(tile);
+                queue(tile);
             }
             notify();
         },
         step,
         get ready() { return remaining === 0 && !disposed; },
+        get settled() { return remaining === 0 && !disposed && !lost && !pending(); },
         get problems() { return [...failed]; },
         retry() {
             if (disposed) return;
             store.retry();
-            for (const id of failed) for (const tile of layerById.get(id)?.tiles ?? []) invalidated.add(tile);
+            for (const id of failed) {
+                for (const tile of layerById.get(id)?.tiles ?? []) {
+                    forced.add(tile);
+                    queue(tile);
+                }
+            }
             failed.clear();
             notify();
         },
@@ -242,8 +310,11 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             disposed = true;
             batch?.controller.abort();
             batch = null;
-            dirty.clear();
-            invalidated.clear();
+            quick.clear();
+            exact.clear();
+            corrections.clear();
+            forced.clear();
+            snapshots.fill(undefined);
             renderer.domElement.removeEventListener('webglcontextlost', contextLost);
             renderer.domElement.removeEventListener('webglcontextrestored', contextRestored);
             store.dispose();

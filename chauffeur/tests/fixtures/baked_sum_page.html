@@ -47,7 +47,7 @@ try {
     if (!supported.ok) throw new Error(supported.reason);
     for (let i = 0; i < 9; i++) {
         const id = `layer-${i}`, kind = i < 4 ? 'lamp' : i === 4 ? 'sky' : 'sun';
-        const tiles = [0, 16 + i, 256 + i, 512 + i];
+        const tiles = [0, 16 + i, 64 + i, 256 + i, 512 + i];
         const {image, pixels} = await png(tiles, i);
         const layer = {id, kind, tiles, scale: 0.25 + i / 10, columns: 1, bytes: image.size};
         if (kind === 'lamp') { layer.lamp = id; lamps.set(id, [i / 5, 0.6, 0.2]); }
@@ -57,7 +57,7 @@ try {
         sources.set(id, pixels);
     }
     const store = createTileStore({key: manifest.key, layers: manifest.layers, url: id => urls.get(id)});
-    const sum = createLightSum({renderer, manifest, store, tilesPerStep: 4});
+    const sum = createLightSum({renderer, manifest, store, tilesPerStep: 32});
     for (const [id, rgb] of lamps) sum.setLamp(id, rgb);
     sum.setSky(sky);
     sum.setSun(sun.direction, sun.rgb);

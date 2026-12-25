@@ -1,6 +1,5 @@
 import {versioned} from '../versioned.js';
-
-const DEFAULT_CACHE = 192 * 1024 * 1024;
+import {DEFAULT_CACHE} from './tile_worker.js';
 
 export function createTileStore({
     key, layers, cacheBytes = DEFAULT_CACHE,
@@ -63,6 +62,7 @@ export function createTileStore({
                 catch (error) { finish(error); }
             });
         },
+        want(ids) { if (!failure) worker.postMessage({type: 'want', ids: [...ids]}); },
         retry() { if (!failure) worker.postMessage({type: 'retry'}); },
         stats() { return {...latest}; },
         dispose() { end(new Error('The baked tile store was disposed.')); },

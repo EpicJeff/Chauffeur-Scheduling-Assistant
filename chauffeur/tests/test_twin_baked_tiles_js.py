@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {createTileWorker} from './static/twin/baked/tile_worker.js';
 import {createTileStore} from './static/twin/baked/tile_store.js';
 
-const rgbTile = 64 * 64 * 3, rgbaTile = 64 * 64 * 4;
+const rgbTile = 64 * 64 * 3, rowBytes = 2048 * 4;
 const layers = ['a', 'b', 'network', 'server', 'missing', 'damaged', 'later'].map(id => ({id, tiles: [5, 11]}));
 const fetches = new Map(), delays = [];
 const fetchedUrls = new Map();
@@ -60,12 +60,17 @@ assert.equal(fetchedUrls.get('a'), 'https://example.invalid/ingress/panel/api/ho
 release();
 const {pixels, failed} = await a;
 assert.deepEqual(failed, []);
-assert.equal(pixels.length, rgbaTile * 3);
-assert.deepEqual([pixels[0], pixels[rgbaTile], pixels[2 * rgbaTile], pixels[3]], [42, 97, 42, 255]);
+assert.equal(pixels.length, rowBytes * 64);
+assert.deepEqual([pixels[0], pixels[256], pixels[512], pixels[3]], [42, 97, 42, 255]);
+assert.equal(pixels[rowBytes + 512], 42);
+assert.equal(pixels[rowBytes + 768], 0);
+const wrap = await page.tiles([{layer: 'a', tiles: [...Array(32).fill(5), 11]}]);
+assert.equal(wrap.pixels.length, 128 * rowBytes);
+assert.equal(wrap.pixels[64 * rowBytes], 42);
 assert.equal((await shared).pixels[0], 97);
 assert.equal(page.stats().decodedBytes, 2 * rgbTile);
 const pair = await page.tiles([{layer: 'a', tiles: [5]}, {layer: 'b', tiles: [11]}]);
-assert.equal(pair.pixels[rgbaTile], 42);
+assert.equal(pair.pixels[256], 42);
 assert.equal(fetchedUrls.get('b'), 'blob:https://example.invalid/fixture');
 assert.equal(page.stats().decodedBytes, 2 * rgbTile);
 await page.tiles([{layer: 'a', tiles: [5]}]);
@@ -96,6 +101,26 @@ page.dispose();
 await assert.rejects(pending, /disposed/i);
 assert.ok(signalled.aborted);
 await assert.rejects(page.tiles([]), /disposed/i);
+
+async function circle(wanted) {
+    const sizes = Array.from({length: 14}, (_, i) => ({id: `layer${i}`, tiles: [0], size: i < 4 ? 50 : 10}));
+    const worker = createTileWorker({cacheBytes: 256 * 1024,
+        fetchLayer: async () => ({ok: true, arrayBuffer: async () => new ArrayBuffer(0)}),
+        decode: async (_, layer) => new Uint8Array(layer.size * 1024)});
+    const send = message => new Promise(resolve => worker.handle(message, resolve));
+    await worker.handle({type: 'init', layers: sizes});
+    if (wanted) await worker.handle({type: 'want', ids: sizes.map(({id}) => id)});
+    let result;
+    for (let round = 0; round < 5; round++) {
+        for (const {id} of sizes) result = await send({type: 'tiles', requests: [{layer: id, tiles: [0]}]});
+    }
+    worker.dispose();
+    return result.stats.decodes;
+}
+const lruDecodes = await circle(false), wantedDecodes = await circle(true);
+assert.equal(lruDecodes, 70);
+assert.ok(wantedDecodes < lruDecodes);
+console.log(`Five cache rounds: ${lruDecodes} LRU decodes, ${wantedDecodes} wanted-first decodes`);
 """
 
 if __name__ == '__main__':

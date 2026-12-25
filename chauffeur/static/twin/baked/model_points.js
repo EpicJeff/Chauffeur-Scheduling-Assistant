@@ -10,13 +10,24 @@ const vertexAt = (geometry, offset) => geometry.index?.getX(offset) ?? offset;
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const rounded = value => Math.round(value * 1e4) || 0;
 
-function components(attribute, vertices, extra = 0) {
-    const values = new Float32Array((vertices.length + extra) * attribute.itemSize);
-    vertices.forEach((vertex, i) => {
-        for (let k = 0; k < attribute.itemSize; k++) {
-            values[i * attribute.itemSize + k] = attribute.getComponent(vertex, k);
+function packedArray(attribute) {
+    if (!attribute || attribute.normalized || attribute.isInterleavedBufferAttribute
+        || attribute.isFloat16BufferAttribute) return null;
+    return attribute.array;
+}
+
+function components(attribute, vertices = null, extra = 0) {
+    const count = vertices ? vertices.length : attribute.count;
+    const stride = attribute.itemSize;
+    const values = new Float32Array((count + extra) * stride);
+    const packed = packedArray(attribute);
+    if (!vertices && packed) values.set(packed);
+    else for (let i = 0; i < count; i++) {
+        const vertex = vertices ? vertices[i] : i;
+        for (let k = 0; k < stride; k++) {
+            values[i * stride + k] = packed ? packed[vertex * stride + k] : attribute.getComponent(vertex, k);
         }
-    });
+    }
     return values;
 }
 
@@ -42,13 +53,16 @@ export function splitLongEdges(geometry, scale, maxFeet = 1) {
         throw new Error('Model edge splitting needs finite world scale and a positive edge limit.');
     }
     const {position} = geometry.attributes;
-    const vertices = Array.from({length: position.count}, (_, i) => i);
-    const positions = components(position, vertices);
+    const packed = packedArray(position);
+    const positions = packed instanceof Float32Array ? packed : components(position);
     const distance = triangleEdges(positions, transform, maxFeet);
     const total = countOf(geometry);
+    const indicesIn = geometry.index?.array;
     let needsSplit = false;
     for (let i = 0; i + 2 < total && !needsSplit; i += 3) {
-        const a = vertexAt(geometry, i), b = vertexAt(geometry, i + 1), c = vertexAt(geometry, i + 2);
+        const a = indicesIn ? indicesIn[i] : i;
+        const b = indicesIn ? indicesIn[i + 1] : i + 1;
+        const c = indicesIn ? indicesIn[i + 2] : i + 2;
         needsSplit = Math.max(distance(a, b), distance(b, c), distance(c, a)) > 1;
     }
     if (!needsSplit) return geometry;
@@ -105,9 +119,9 @@ export function splitLongEdges(geometry, scale, maxFeet = 1) {
     split.setIndex(indices);
     for (const [name, attribute] of Object.entries(geometry.attributes)) {
         const stride = attribute.itemSize;
-        const data = name === 'position' ? new Float32Array(coords) : components(attribute, vertices, parents.length);
+        const data = name === 'position' ? new Float32Array(coords) : components(attribute, null, parents.length);
         if (name !== 'position') parents.forEach(([a, b], j) => {
-            const dest = (vertices.length + j) * stride;
+            const dest = (position.count + j) * stride;
             for (let k = 0; k < stride; k++) data[dest + k] = (data[a * stride + k] + data[b * stride + k]) / 2;
         });
         split.setAttribute(name, new THREE.BufferAttribute(data, stride));
@@ -121,46 +135,112 @@ export function splitLongEdges(geometry, scale, maxFeet = 1) {
 }
 
 const MERGE_DISTANCE = .0005;
+const MERGE_DISTANCE_SQ = MERGE_DISTANCE ** 2;
+const CELL_SIZE = MERGE_DISTANCE * 4;
+// Look across a face at equality too, allowing for round-off in cell coordinates.
+const FACE = .25 + 1e-12;
 const NORMAL_DOT = Math.cos(15 * Math.PI / 180);
-const cellKey = (x, y, z) => `${x}:${y}:${z}`;
+
+function axesScale(matrix) {
+    const e = matrix.elements;
+    const sx = Math.hypot(e[0], e[1], e[2]);
+    const sy = Math.hypot(e[4], e[5], e[6]);
+    const sz = Math.hypot(e[8], e[9], e[10]);
+    const tolerance = 64 * Number.EPSILON;
+    if (!(sx > 0 && sy > 0 && sz > 0)
+        || Math.abs(e[0] * e[4] + e[1] * e[5] + e[2] * e[6]) > tolerance * sx * sy
+        || Math.abs(e[0] * e[8] + e[1] * e[9] + e[2] * e[10]) > tolerance * sx * sz
+        || Math.abs(e[4] * e[8] + e[5] * e[9] + e[6] * e[10]) > tolerance * sy * sz) return null;
+    // Rotations and reflections preserve distances and angles. The actual world
+    // matrix still transforms the exported corners and enters the copy hash.
+    return [sx, sy, sz].map(value => Math.round(value * 1e5) / 1e5 || value);
+}
 
 export function pointsOf(geometry, matrix = null) {
+    return mergePoints(geometry, matrix && axesScale(matrix), matrix);
+}
+
+function mergePoints(geometry, scale, matrix) {
     const {position: pos, normal: nor} = geometry.attributes;
-    const linear = matrix && new THREE.Matrix3().setFromMatrix4(matrix);
-    const normalMatrix = matrix && new THREE.Matrix3().getNormalMatrix(matrix);
+    const posArray = pos.itemSize === 3 ? packedArray(pos) : null;
+    const norArray = nor?.itemSize === 3 ? packedArray(nor) : null;
+    const linear = matrix && !scale ? new THREE.Matrix3().setFromMatrix4(matrix).elements : null;
+    const normalMatrix = linear ? new THREE.Matrix3().getNormalMatrix(matrix).elements : null;
     const index = new Uint32Array(pos.count);
-    const position = [], normal = [], cells = new Map();
-    const p = new THREE.Vector3(), n = new THREE.Vector3();
-    for (let i = 0; i < pos.count; i++) {
-        p.fromBufferAttribute(pos, i);
-        if (linear) p.applyMatrix3(linear);
-        if (nor) n.fromBufferAttribute(nor, i);
-        if (normalMatrix) n.applyMatrix3(normalMatrix);
-        n.normalize();
-        const x = Math.floor(p.x / MERGE_DISTANCE), y = Math.floor(p.y / MERGE_DISTANCE), z = Math.floor(p.z / MERGE_DISTANCE);
-        let first = Infinity;
-        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-            const candidates = cells.get(cellKey(x + dx, y + dy, z + dz));
-            if (!candidates) continue;
-            for (const number of candidates) {
-                const j = 3 * number;
-                if (number >= first || (p.x - position[j]) ** 2 + (p.y - position[j + 1]) ** 2
-                    + (p.z - position[j + 2]) ** 2 > MERGE_DISTANCE ** 2) continue;
-                if (n.x * normal[j] + n.y * normal[j + 1] + n.z * normal[j + 2] >= NORMAL_DOT
-                    || n.x === normal[j] && n.y === normal[j + 1] && n.z === normal[j + 2]) first = number;
+    const position = new Float64Array(pos.count * 3);
+    const normal = new Float64Array(pos.count * 3);
+    const next = new Uint32Array(pos.count + 1);
+    const capacity = 2 ** Math.ceil(Math.log2(Math.max(2, pos.count * 2)));
+    const mask = capacity - 1;
+    const heads = new Uint32Array(capacity);
+    const cellX = new Float64Array(capacity), cellY = new Float64Array(capacity), cellZ = new Float64Array(capacity);
+    let count = 0;
+
+    function bucket(x, y, z) {
+        const hash = Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791);
+        let slot = (hash ^ (hash >>> 16)) & mask;
+        while (heads[slot] && (cellX[slot] !== x || cellY[slot] !== y || cellZ[slot] !== z)) {
+            slot = (slot + 1) & mask;
+        }
+        return slot;
+    }
+
+    for (let i = 0, at = 0; i < pos.count; i++, at += 3) {
+        let px = posArray ? posArray[at] : pos.getX(i);
+        let py = posArray ? posArray[at + 1] : pos.getY(i);
+        let pz = posArray ? posArray[at + 2] : pos.getZ(i);
+        let nx = norArray ? norArray[at] : nor ? nor.getX(i) : 0;
+        let ny = norArray ? norArray[at + 1] : nor ? nor.getY(i) : 0;
+        let nz = norArray ? norArray[at + 2] : nor ? nor.getZ(i) : 0;
+        if (scale) {
+            px *= scale[0]; py *= scale[1]; pz *= scale[2];
+            nx /= scale[0]; ny /= scale[1]; nz /= scale[2];
+        } else if (linear) {
+            const x = px, y = py, z = pz, a = nx, b = ny, c = nz;
+            px = linear[0] * x + linear[3] * y + linear[6] * z;
+            py = linear[1] * x + linear[4] * y + linear[7] * z;
+            pz = linear[2] * x + linear[5] * y + linear[8] * z;
+            nx = normalMatrix[0] * a + normalMatrix[3] * b + normalMatrix[6] * c;
+            ny = normalMatrix[1] * a + normalMatrix[4] * b + normalMatrix[7] * c;
+            nz = normalMatrix[2] * a + normalMatrix[5] * b + normalMatrix[8] * c;
+        }
+        const length = Math.sqrt(nx * nx + ny * ny + nz * nz);
+        if (length !== 1) {
+            const inverse = 1 / (length || 1);
+            nx *= inverse; ny *= inverse; nz *= inverse;
+        }
+        const gx = px / CELL_SIZE, gy = py / CELL_SIZE, gz = pz / CELL_SIZE;
+        const x = Math.floor(gx), y = Math.floor(gy), z = Math.floor(gz);
+        const fracX = gx - x, fracY = gy - y, fracZ = gz - z;
+        const loX = fracX <= FACE ? -1 : 0, hiX = fracX >= 1 - FACE ? 1 : 0;
+        const loY = fracY <= FACE ? -1 : 0, hiY = fracY >= 1 - FACE ? 1 : 0;
+        const loZ = fracZ <= FACE ? -1 : 0, hiZ = fracZ >= 1 - FACE ? 1 : 0;
+        const home = bucket(x, y, z);
+        let first = count + 1;
+        for (let dx = loX; dx <= hiX; dx++) for (let dy = loY; dy <= hiY; dy++) for (let dz = loZ; dz <= hiZ; dz++) {
+            const cell = dx || dy || dz ? bucket(x + dx, y + dy, z + dz) : home;
+            for (let point = heads[cell]; point; point = next[point]) {
+                if (point >= first) continue;
+                const j = 3 * (point - 1);
+                const ax = px - position[j], ay = py - position[j + 1], az = pz - position[j + 2];
+                if (ax * ax + ay * ay + az * az > MERGE_DISTANCE_SQ) continue;
+                const bx = normal[j], by = normal[j + 1], bz = normal[j + 2];
+                if (nx * bx + ny * by + nz * bz >= NORMAL_DOT || nx === bx && ny === by && nz === bz) first = point;
             }
         }
-        if (first === Infinity) {
-            first = position.length / 3;
-            position.push(p.x, p.y, p.z);
-            normal.push(n.x, n.y, n.z);
-            const key = cellKey(x, y, z);
-            if (!cells.has(key)) cells.set(key, []);
-            cells.get(key).push(first);
+        if (first > count) {
+            const j = 3 * count;
+            first = ++count;
+            position[j] = px; position[j + 1] = py; position[j + 2] = pz;
+            normal[j] = nx; normal[j + 1] = ny; normal[j + 2] = nz;
+            cellX[home] = x; cellY[home] = y; cellZ[home] = z;
+            next[first] = heads[home];
+            heads[home] = first;
         }
-        index[i] = first;
+        index[i] = first - 1;
     }
-    return {count: position.length / 3, index, position: new Float32Array(position), normal: new Float32Array(normal)};
+    return {count, index, position: new Float32Array(position.subarray(0, count * 3)),
+        normal: new Float32Array(normal.subarray(0, count * 3))};
 }
 
 export function movingReason({userData: d, isSkinnedMesh}, doors) {
@@ -192,12 +272,29 @@ export function materialSkip(material) {
     return opaque(material) ? null : 'non-shadowing material';
 }
 
-const ranges = new WeakMap();
+const geometryCache = new WeakMap();
+function geometryState(geometry) {
+    const attributes = Object.entries(geometry.attributes);
+    if (geometry.index) attributes.push(['index', geometry.index]);
+    const versions = attributes.map(([, attribute]) => attribute.data?.version ?? attribute.version);
+    const groups = JSON.stringify(geometry.groups);
+    const {start, count} = geometry.drawRange;
+    const prior = geometryCache.get(geometry);
+    // As with renderer uploads, in-place attribute edits signal needsUpdate.
+    if (prior && prior.start === start && prior.count === count && prior.groups === groups
+        && prior.attributes.length === attributes.length && attributes.every(([name, attribute], i) =>
+            name === prior.attributes[i][0] && attribute === prior.attributes[i][1] && versions[i] === prior.versions[i])) {
+        return prior;
+    }
+    const state = {attributes, versions, start, count, groups, ranges: new Map(), metrics: new Map(), splits: new Set()};
+    geometryCache.set(geometry, state);
+    return state;
+}
+
 function geometryRange(geometry, start, end) {
     if (start === 0 && end === countOf(geometry) && !geometry.groups.length
         && geometry.drawRange.start === 0 && geometry.drawRange.count >= end) return geometry;
-    if (!ranges.has(geometry)) ranges.set(geometry, new Map());
-    const cache = ranges.get(geometry), key = `${start}:${end}`;
+    const cache = geometryState(geometry).ranges, key = `${start}:${end}`;
     if (cache.has(key)) return cache.get(key);
     const vertices = [], indices = [], used = new Map();
     for (let offset = start; offset < end; offset++) {
@@ -217,47 +314,61 @@ function geometryRange(geometry, start, end) {
     return slice;
 }
 
-const subdivisions = new WeakMap();
-function splitForWorld(geometry, matrix) {
-    if (!subdivisions.has(geometry)) subdivisions.set(geometry, {byMetric: new Map(), results: new Set()});
-    const {byMetric, results} = subdivisions.get(geometry);
+function geometryHash(geometry) {
+    const state = geometryState(geometry);
+    if (state.hash) return state.hash;
+    const hash = fingerprint();
+    for (const name of ['position', 'normal', 'index']) {
+        const attribute = name === 'index' ? geometry.index : geometry.attributes[name];
+        if (!attribute) continue;
+        const packed = packedArray(attribute);
+        hash.add(JSON.stringify([name, attribute.count, attribute.itemSize, packed?.constructor.name]));
+        if (packed) hash.add(packed);
+        else {
+            const width = attribute.itemSize;
+            const values = new Float64Array(attribute.count * width);
+            for (let i = 0; i < attribute.count; i++) for (let k = 0; k < width; k++) {
+                values[i * width + k] = width === 3
+                    ? (k === 0 ? attribute.getX(i) : k === 1 ? attribute.getY(i) : attribute.getZ(i))
+                    : attribute.getComponent(i, k);
+            }
+            hash.add(values);
+        }
+    }
+    hash.add(JSON.stringify([state.start, state.count]));
+    return state.hash = hash.key();
+}
+
+function prepareGeometry(geometry, matrix) {
+    const {metrics, splits} = geometryState(geometry);
+    const scale = axesScale(matrix);
     const e = matrix.elements;
-    const axes = [0, 4, 8].map(i => new THREE.Vector3(e[i], e[i + 1], e[i + 2]));
-    const metric = axes.flatMap((a, i) => axes.slice(i).map(b => a.dot(b))).join();
-    if (byMetric.has(metric)) return byMetric.get(metric);
-    let result = splitLongEdges(geometry, matrix);
-    for (const prior of results) {
+    const key = scale?.join() ?? [e[0], e[1], e[2], e[4], e[5], e[6], e[8], e[9], e[10]].join();
+    if (metrics.has(key)) return metrics.get(key);
+    let split = splitLongEdges(geometry, scale ?? matrix);
+    for (const prior of splits) {
         // Identical indexed output also implies the same ordered midpoints.
-        const a = prior.index.array, b = result.index?.array;
-        if (b && prior !== geometry && result !== geometry && a.length === b.length
-            && a.every((vertex, i) => vertex === b[i])) {
-            result = prior;
+        const a = prior.index.array, b = split.index?.array;
+        if (b && split !== geometry && a.length === b.length && a.every((vertex, i) => vertex === b[i])) {
+            split = prior;
             break;
         }
     }
-    if (result !== geometry) results.add(result);
-    byMetric.set(metric, result);
+    if (split !== geometry) splits.add(split);
+    const result = {geometry: split, points: mergePoints(split, scale, matrix), geometryHash: geometryHash(split)};
+    metrics.set(key, result);
     return result;
 }
 
-function copyHash(meshes) {
+function meshHash(geometryHash, matrix) {
     const hash = fingerprint();
-    for (const {geometry, matrix} of meshes) {
-        hash.add(new Float64Array(matrix.elements.map(rounded)));
-        for (const name of ['position', 'normal']) {
-            const a = geometry.attributes[name];
-            const values = new Float64Array(a ? 3 * a.count : 0);
-            for (let i = 0; i < values.length; i++) values[i] = rounded(a.getComponent(Math.floor(i / 3), i % 3));
-            hash.add(JSON.stringify([name, values.length]));
-            hash.add(values);
-        }
-        hash.add(JSON.stringify([!!geometry.index, countOf(geometry)]));
-        if (geometry.index) hash.add(new Uint32Array(geometry.index.array));
-    }
+    hash.add(geometryHash);
+    hash.add(new Float64Array(matrix.elements.map(rounded)));
     return hash.key();
 }
 
-export function modelCopies(root, plan) {
+export async function modelCopies(root, plan, {pause} = {}) {
+    let sliceStart = pause ? performance.now() : 0;
     root.updateWorldMatrix(true, true);
     const doors = openingDoors(plan);
     const placed = new Set(placedCopies(plan).map(copy => copy.id));
@@ -265,7 +376,8 @@ export function modelCopies(root, plan) {
         if (opening.model) placed.add(copyId({kind: 'opening', buildingId: b.id, pieceId: opening.id}));
     }
     const copies = new Map(), skipped = {}, drawnNodes = new Set();
-    function visit(node, owner = null, path = [], moving = null, fixture = null) {
+    function* visit(node, owner = null, path = [], moving = null, fixture = null) {
+        yield;
         const d = node.userData;
         const own = copyId(d) || (d.fixtureModel != null ? `fixture:${d.fixtureModel}` : null);
         if (own && own !== owner) path = [];
@@ -276,7 +388,7 @@ export function modelCopies(root, plan) {
             // Low uses Far when supplied and otherwise uses Full.
             const far = node.levels.find(({object}) => object.userData.modelMaterialKey?.[1] === 'lod2.glb');
             const level = far || node.levels[0];
-            if (level) visit(level.object, owner, path, moving, fixture);
+            if (level) yield* visit(level.object, owner, path, moving, fixture);
             return;
         }
         const geometry = node.geometry;
@@ -301,17 +413,27 @@ export function modelCopies(root, plan) {
                 if (start % 3 || end % 3) throw new Error('Baked model ranges must align with whole triangles.');
                 const source = geometryRange(geometry, start, end);
                 const matrix = node.matrixWorld.clone();
-                const split = splitForWorld(source, matrix);
+                const prepared = prepareGeometry(source, matrix);
                 if (!copies.has(id)) copies.set(id, []);
                 const modelPath = [...path, range.partKey || d.partKey || material.name];
-                copies.get(id).push({path: modelPath, geometry: split, matrix, material,
-                    source: node, addedTriangles: (countOf(split) - countOf(source)) / 3});
+                copies.get(id).push({path: modelPath, geometry: prepared.geometry, points: prepared.points,
+                    orderKey: meshHash(prepared.geometryHash, matrix), matrix, material, source: node,
+                    addedTriangles: (countOf(prepared.geometry) - countOf(source)) / 3});
+                yield;
             }
         }
-        node.children.forEach((child, i) => visit(child, owner, owner ? [...path, i] : [], moving, fixture));
+        for (const child of node.children) {
+            yield* visit(child, owner, owner ? [...path, child.name] : [], moving, fixture);
+        }
     }
-    visit(root);
-    const ordered = [...copies].sort(([a], [b]) => compare(a, b)).map(([id, meshes]) => {
+    for (const _ of visit(root)) {
+        if (pause && performance.now() - sliceStart >= 8) {
+            await pause();
+            sliceStart = performance.now();
+        }
+    }
+    const ordered = [];
+    for (const [id, meshes] of [...copies].sort(([a], [b]) => compare(a, b))) {
         meshes.sort((a, b) => {
             for (let i = 0; i < Math.min(a.path.length, b.path.length); i++) {
                 const left = a.path[i], right = b.path[i];
@@ -319,17 +441,22 @@ export function modelCopies(root, plan) {
                 if (order) return order;
             }
             return a.path.length - b.path.length
-                || compare(a.orderKey ??= copyHash([a]), b.orderKey ??= copyHash([b]));
+                || compare(a.orderKey, b.orderKey);
         });
         let count = 0, addedTriangles = 0;
+        const hash = fingerprint();
         for (const mesh of meshes) {
-            mesh.points = pointsOf(mesh.geometry, mesh.matrix);
+            hash.add(mesh.orderKey);
             mesh.first = count;
             count += mesh.points.count;
             addedTriangles += mesh.addedTriangles;
         }
-        return {id, meshes, hash: copyHash(meshes), count, addedTriangles};
-    });
+        ordered.push({id, meshes, hash: hash.key(), count, addedTriangles});
+        if (pause && performance.now() - sliceStart >= 8) {
+            await pause();
+            sliceStart = performance.now();
+        }
+    }
     return Object.assign(ordered, {skipped, drawnNodes});
 }
 

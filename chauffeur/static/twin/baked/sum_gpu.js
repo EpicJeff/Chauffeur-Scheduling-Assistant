@@ -2,13 +2,12 @@ import {
     Box2, BufferAttribute, Camera, Color, CustomBlending, DynamicDrawUsage, GLSL3, HalfFloatType,
     InstancedBufferGeometry, InstancedInterleavedBuffer, InterleavedBufferAttribute, LinearFilter,
     LinearMipmapLinearFilter, Mesh, NearestFilter, NoBlending, OneFactor, RawShaderMaterial,
-    RGBFormat, Scene, UnsignedInt101111Type, Vector2, Vector4, WebGLRenderTarget,
+    RGBFormat, Scene, Sphere, UnsignedInt101111Type, Vector2, Vector3, Vector4, WebGLRenderTarget,
 } from '../../vendor/three-r187/three.module.js';
 import {WebGLArrayRenderTarget} from '../../vendor/three-r187/three.core.js';
 import {TILE} from './format.js';
+import {stagingHeight, STAGE_TILES_ACROSS as ACROSS, STAGE_WIDTH as SIDE} from './tile_worker.js';
 
-const SIDE = 2048;
-const ACROSS = SIDE / TILE;
 export const BATCH_TILES = ACROSS ** 2;
 
 const vertex = `
@@ -39,7 +38,12 @@ const vertex = `
 const fragment = `
     precision highp float;
     precision highp int;
-    uniform highp sampler2D inputTexture;
+    #ifdef SEED_LIGHT
+        uniform highp sampler2DArray inputTexture;
+        uniform int inputLayer;
+    #else
+        uniform highp sampler2D inputTexture;
+    #endif
     uniform bool dither;
     flat in ivec2 source;
     flat in ivec2 origin;
@@ -48,17 +52,22 @@ const fragment = `
     #endif
     out vec4 color;
 
-    vec3 orderedDither(vec3 light, ivec2 pixel) {
-        // Interleave two Bayer digits. Keep exact black black.
-        ivec2 lo = pixel & 1;
-        ivec2 hi = (pixel >> 1) & 1;
-        int first = ((lo.x ^ lo.y) << 1) | lo.y;
-        int second = ((hi.x ^ hi.y) << 1) | hi.y;
-        float bias = (float(4 * first + second) + 0.5) / 16.0 - 0.5;
-        vec3 exponent = floor(log2(max(light, vec3(exp2(-14.0)))));
+    vec3 quantize(vec3 light, ivec2 pixel) {
+        vec3 maximum = vec3(65024.0, 65024.0, 64512.0);
+        light = clamp(light, vec3(0.0), maximum);
+        float threshold = 0.5;
+        if (dither) {
+            // Interleave two Bayer digits for thresholds strictly between zero and one.
+            ivec2 lo = pixel & 1;
+            ivec2 hi = (pixel >> 1) & 1;
+            int first = ((lo.x ^ lo.y) << 1) | lo.y;
+            int second = ((hi.x ^ hi.y) << 1) | hi.y;
+            threshold = (float(4 * first + second) + 0.5) / 16.0;
+        }
+        // Read the exponent directly so values just below powers of two stay in their bin.
+        vec3 exponent = vec3(floatBitsToUint(max(light, vec3(exp2(-14.0)))) >> 23u) - 127.0;
         vec3 quantum = exp2(exponent - vec3(6.0, 6.0, 5.0));
-        return clamp(light + bias * quantum * step(vec3(exp2(-20.0)), light),
-                     vec3(0.0), vec3(65024.0, 65024.0, 64512.0));
+        return min(floor(light / quantum + threshold) * quantum, maximum);
     }
 
     void main() {
@@ -67,6 +76,8 @@ const fragment = `
         #ifdef ADD_LIGHT
             vec3 sampleValue = texelFetch(inputTexture, source + at, 0).rgb;
             color = vec4(sampleValue * sampleValue * gain, 0.0);
+        #elif defined(SEED_LIGHT)
+            color = vec4(texelFetch(inputTexture, ivec3(source + at, inputLayer), 0).rgb, 0.0);
         #else
             #ifdef SMALL_MIP
                 at = source + at * 2;
@@ -77,7 +88,7 @@ const fragment = `
             #else
                 vec3 light = texelFetch(inputTexture, source + at, 0).rgb;
             #endif
-            color = vec4(dither ? orderedDither(light, pixel) : light, 1.0);
+            color = vec4(quantize(light, pixel), 1.0);
         #endif
     }
 `;
@@ -188,6 +199,7 @@ function instances(corner, stride) {
     const data = new InstancedInterleavedBuffer(new Float32Array(stride * BATCH_TILES), stride)
         .setUsage(DynamicDrawUsage);
     const geometry = new InstancedBufferGeometry();
+    geometry.boundingSphere = new Sphere(new Vector3(0.5, 0.5, 0), 1);
     geometry.setAttribute('position', corner);
     geometry.setAttribute('sourceSlot', new InterleavedBufferAttribute(data, 2, 0));
     geometry.setAttribute('destination', new InterleavedBufferAttribute(data, 2, 2));
@@ -209,7 +221,7 @@ function pass(name, geometry, inputTexture, targetSize, tileSize, defines = {}) 
     const material = new RawShaderMaterial({
         name, defines, vertexShader: vertex, fragmentShader: fragment, glslVersion: GLSL3,
         uniforms: {inputTexture: {value: inputTexture}, targetSize: {value: targetSize},
-            tileSize: {value: tileSize}, dither: {value: false}},
+            tileSize: {value: tileSize}, dither: {value: false}, inputLayer: {value: 0}},
         depthTest: false, depthWrite: false, toneMapped: false,
         blending: additive ? CustomBlending : NoBlending, blendSrc: OneFactor, blendDst: OneFactor,
     });
@@ -231,13 +243,14 @@ export function createSumGpu(renderer, manifest) {
     });
     // The upload descriptor is CPU-only. copyTextureToTexture calls texSubImage2D
     // with the worker's view and restores Three's pixel-store state.
-    const upload = {isDataTexture: true, image: {data: null, width: TILE, height: TILE}};
-    const region = new Box2(new Vector2(), new Vector2(TILE, TILE));
+    const upload = {isDataTexture: true, image: {data: null, width: SIDE, height: TILE}};
+    const region = new Box2(new Vector2(), new Vector2(SIDE, TILE));
     const destination = new Vector2();
     const camera = new Camera();
     const corner = new BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1]), 2);
     const add = instances(corner, 7), finish = instances(corner, 4);
     const addPass = pass('baked-add', add.geometry, stage.texture, SIDE, TILE, {ADD_LIGHT: 1});
+    const seedPass = pass('baked-seed', finish.geometry, output.texture, SIDE, TILE, {SEED_LIGHT: 1});
     const copyPass = pass('baked-copy', finish.geometry, target.texture, page, TILE);
     const mipPass = pass('baked-mip', finish.geometry, target.texture, page / 2, TILE / 2, {SMALL_MIP: 1});
     const preserve = preserveRenderer(renderer);
@@ -262,11 +275,12 @@ export function createSumGpu(renderer, manifest) {
                     throw new Error('The floating point light accumulator is incomplete.');
                 }
                 const adding = renderer.compileAsync(addPass.scene, camera);
+                const seeding = renderer.compileAsync(seedPass.scene, camera);
                 renderer.setRenderTarget(output, 0, 0);
                 const copying = renderer.compileAsync(copyPass.scene, camera);
                 renderer.setRenderTarget(output, 0, 1);
                 const reducing = renderer.compileAsync(mipPass.scene, camera);
-                return Promise.all([adding, copying, reducing]);
+                return Promise.all([adding, seeding, copying, reducing]);
             });
         },
         preserve,
@@ -276,19 +290,40 @@ export function createSumGpu(renderer, manifest) {
             renderer.state.buffers.color.setMask(true);
             renderer.clear(true, false, false);
         },
+        seed(slots) {
+            renderer.setRenderTarget(target);
+            const data = finish.data.array;
+            for (let start = 0; start < slots.length;) {
+                const layer = slots[start].page;
+                let end = start;
+                while (end < slots.length && slots[end].page === layer) {
+                    const {x, y, slotX, slotY} = slots[end];
+                    const at = (end++ - start) * 4;
+                    data[at] = x;
+                    data[at + 1] = y;
+                    data[at + 2] = slotX;
+                    data[at + 3] = slotY;
+                }
+                finish.update(end - start);
+                seedPass.material.uniforms.inputLayer.value = layer;
+                renderer.render(seedPass.scene, camera);
+                start = end;
+            }
+        },
         add(pixels, contributions, slots, offset, count) {
             upload.image.data = pixels;
-            upload.image.height = contributions.length * TILE;
+            upload.image.height = stagingHeight(contributions.length);
+            region.min.y = offset / ACROSS * TILE;
+            region.max.y = region.min.y + stagingHeight(count);
+            destination.set(0, region.min.y);
+            renderer.copyTextureToTexture(upload, stage.texture, region, destination);
+            upload.image.data = null;
             const data = add.data.array;
             for (let i = 0; i < count; i++) {
                 const index = offset + i;
                 const {slot, multiplier} = contributions[index];
                 const {slotX, slotY} = slots[slot];
                 const x = (index % ACROSS) * TILE, y = Math.floor(index / ACROSS) * TILE;
-                region.min.y = index * TILE;
-                region.max.y = region.min.y + TILE;
-                destination.set(x, y);
-                renderer.copyTextureToTexture(upload, stage.texture, region, destination);
                 const at = i * 7;
                 data[at] = x;
                 data[at + 1] = y;
@@ -298,7 +333,6 @@ export function createSumGpu(renderer, manifest) {
                 data[at + 5] = multiplier[1];
                 data[at + 6] = multiplier[2];
             }
-            upload.image.data = null;
             add.update(count);
             renderer.setRenderTarget(target);
             renderer.render(addPass.scene, camera);
@@ -332,7 +366,7 @@ export function createSumGpu(renderer, manifest) {
             }
         },
         dispose() {
-            for (const {material} of [addPass, copyPass, mipPass]) material.dispose();
+            for (const {material} of [addPass, seedPass, copyPass, mipPass]) material.dispose();
             add.geometry.dispose();
             finish.geometry.dispose();
             stage.dispose();

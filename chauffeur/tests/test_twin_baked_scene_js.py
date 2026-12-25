@@ -32,7 +32,7 @@ const lamps = [{device: 'lamp', absolute: true, at: [0, 0, 5], on: false, color:
         range: 10, output_lm: 250, output_fraction: 1}]}];
 let pauses = 0;
 async function bake(readTexture = () => [.2, .4, .6]) {
-    const copies = modelCopies(root, plan);
+    const copies = await modelCopies(root, plan);
     const points = placePoints(copies, {page: 1024, pages: atlas.room.pages});
     const result = await exportScene({root, atlas, copies, points, lamps, plan, textureAverage: readTexture,
         pause: async () => { pauses++; }});

@@ -81,7 +81,7 @@ for (const [i, [asset, bytes]] of Object.entries(input.furniture).entries()) {
     scene.traverse(node => { if (node.geometry) node.geometry.userData.bakeExcluded = true; });
     demo.root.add(scene);
 }
-const copies = modelCopies(demo.root, furnished);
+const copies = await modelCopies(demo.root, furnished);
 assert.equal(copies.length, 4);
 const points = placePoints(copies, {page: 1024, pages: report.pages});
 console.log('Demo models', JSON.stringify({points: points.total,

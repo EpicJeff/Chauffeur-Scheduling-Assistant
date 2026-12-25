@@ -1,7 +1,11 @@
 import {TILE} from './format.js';
 
 const PIXELS_PER_TILE = TILE * TILE;
-const DEFAULT_CACHE = 192 * 1024 * 1024;
+export const DEFAULT_CACHE = 256 * 1024 * 1024;
+export const STAGE_WIDTH = 2048;
+export const STAGE_TILES_ACROSS = STAGE_WIDTH / TILE;
+
+export function stagingHeight(count) { return Math.ceil(count / STAGE_TILES_ACROSS) * TILE; }
 
 function waitForRetry(ms, signal) {
     return new Promise((resolve, reject) => {
@@ -38,6 +42,7 @@ export function createTileWorker({
     const controller = new AbortController();
     const signal = controller.signal;
     const cache = new Map();
+    let wanted = new Set();
     const failures = new Set();
     const cancelled = new Map();
     const stats = defaultTileStats();
@@ -46,12 +51,22 @@ export function createTileWorker({
 
     function evict() {
         if (stats.decodedBytes <= limit) return;
+        const candidates = [];
         for (const [id, entry] of cache) {
             if (entry.pins || !entry.rgb) continue;
-            cache.delete(id);
-            stats.decodedBytes -= entry.rgb.byteLength;
-            if (stats.decodedBytes <= limit) break;
+            if (wanted.has(id)) candidates.push(id);
+            else {
+                drop(id);
+                if (stats.decodedBytes <= limit) return;
+            }
         }
+        // Keep the oldest wanted layers: a circular read will need those first.
+        while (stats.decodedBytes > limit && candidates.length) drop(candidates.pop());
+    }
+
+    function drop(id) {
+        stats.decodedBytes -= cache.get(id).rgb.byteLength;
+        cache.delete(id);
     }
 
     async function fetchBytes(layer) {
@@ -130,28 +145,33 @@ export function createTileWorker({
             ]);
             if (requestSignal.aborted || signal.aborted) return null;
             const count = requests.reduce((total, request) => total + request.tiles.length, 0);
-            const pixels = new Uint8Array(count * PIXELS_PER_TILE * 4);
+            const pixels = new Uint8Array(stagingHeight(count) * STAGE_WIDTH * 4);
             const failed = new Set();
-            let offset = 0;
+            let slot = 0;
             for (const {layer, tiles} of requests) {
                 const rgb = await entries.get(layer)?.promise;
                 if (!rgb) {
                     failed.add(layer);
-                    offset += tiles.length * PIXELS_PER_TILE * 4;
+                    slot += tiles.length;
                     continue;
                 }
                 for (const tile of tiles) {
                     const index = findTile(layers.get(layer).tiles, tile);
                     let from = index * PIXELS_PER_TILE * 3;
-                    const end = offset + PIXELS_PER_TILE * 4;
-                    while (offset < end) {
-                        if (index >= 0) {
-                            pixels[offset] = rgb[from++];
-                            pixels[offset + 1] = rgb[from++];
-                            pixels[offset + 2] = rgb[from++];
+                    const x = slot % STAGE_TILES_ACROSS * TILE;
+                    const y = Math.floor(slot / STAGE_TILES_ACROSS) * TILE;
+                    slot++;
+                    for (let row = 0; row < TILE; row++) {
+                        let offset = ((y + row) * STAGE_WIDTH + x) * 4;
+                        const end = offset + TILE * 4;
+                        for (; offset < end; offset += 4) {
+                            if (index >= 0) {
+                                pixels[offset] = rgb[from++];
+                                pixels[offset + 1] = rgb[from++];
+                                pixels[offset + 2] = rgb[from++];
+                            }
+                            pixels[offset + 3] = 255;
                         }
-                        pixels[offset + 3] = 255;
-                        offset += 4;
                     }
                 }
             }
@@ -173,6 +193,9 @@ export function createTileWorker({
                 : import(message.decoderURL ?? './png_tiles.js');
             // An initialization error becomes a failed layer when it is requested.
             decoder.catch(() => {});
+        } else if (type === 'want') {
+            wanted = new Set(message.ids);
+            evict();
         } else if (type === 'retry') {
             failureEpoch++;
             failures.clear();
