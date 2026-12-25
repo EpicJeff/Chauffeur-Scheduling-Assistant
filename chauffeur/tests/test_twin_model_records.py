@@ -263,6 +263,20 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()['lod_reduce'], [default] * 3)
 
+    def test_careful_ignores_doubled_without_dropping_level(self):
+        from services.twin_model_parts import DEFAULT_LOD_REDUCE as default
+        careful = dict(default, doubled=True)
+        url = self.upload_start('lod1.glb', 25, reduce=careful)
+        response = self.client.post(url + '/finish', headers=self.parent)
+        self.assertEqual(response.status_code, 200, response.text)
+        before = response.json()
+        after = self.change({'lod_reduce': [careful] * 3})
+        self.assertEqual(after['lod_reduce'], [default] * 3)
+        self.assertEqual(after['lods'], before['lods'])
+        path = twin_imports.root() / self.asset
+        self.assertTrue((path / 'lod1.glb').is_file())
+        self.assertNotIn('lod_reduce', json.loads((path / twin_imports.META).read_bytes()))
+
     def test_full_reducer_at_100_percent(self):
         default = DEFAULT_LOD_REDUCE
         full = dict(default, method='crude')

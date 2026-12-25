@@ -37,6 +37,11 @@ class ModelParts(unittest.TestCase):
         self.assertIsNot(mp.lod_reduce({}, 1), default)
         self.assertEqual(mp.lod_reduce({'lod_reduce': [None, {'method': 'merge'}]}, 1),
                          dict(default, method='merge'))
+        careful = dict(default, doubled=True)
+        merge = dict(careful, method='merge')
+        crude = dict(careful, method='crude')
+        self.assertEqual(mp.lod_reduce({'lod_reduce': [careful]}, 0), default)
+        self.assertEqual(mp.validate_lod_reduce([careful, merge, crude]), [default, merge, crude])
         rows = [default, dict(default, method='merge', drift=.1), dict(default, method='crude', drift=10, doubled=True)]
         self.assertEqual(mp.validate_lod_reduce(rows), rows)
         for bad in (None, [default], [default, {}, default], [default] * 4, *(

@@ -111,7 +111,7 @@ async function weldPart(chunks, tolerance, doubled, yieldWork) {
       }
       weldError = Math.max(weldError, Math.hypot(...point.map((x, k) => x - positions[id*3+k])));
       const normal = attributes.normal?.array.subarray(offset, offset+3);
-      const source = { id, index, attributes, normal, seen: false };
+      const source = { id, index, attributes, normal, seen: 0 };
       welded.set(index, source);
       return source;
     };
@@ -126,9 +126,15 @@ async function weldPart(chunks, tolerance, doubled, yieldWork) {
         for (const source of corners) {
           if (!source.normal || !Math.hypot(...source.normal)) {
             sources[source.id].push({ ...source, normal });
-          } else if (!source.seen) {
-            source.seen = true;
-            sources[source.id].push(source);
+          } else {
+            const [x, y, z] = source.normal;
+            const reversed = x*normal[0] + y*normal[1] + z*normal[2] < 0;
+            const use = reversed ? 2 : 1;
+            if (source.seen & use) continue;
+            source.seen |= use;
+            // One authored vertex can face both ways. Match each use by its
+            // original winding, then write the same authored attributes.
+            sources[source.id].push(reversed ? { ...source, reversed, vertex: source } : source);
           }
         }
         const key = faceKey(a, b, c);
@@ -210,17 +216,38 @@ async function restoreAttributes(part, lists, yieldWork) {
     for (let i = start; i < Math.min(start + CHUNK, list.length); i += 3) {
       const normal = faceNormal(positions, list[i]*3, list[i+1]*3, list[i+2]*3);
       if (!normal) continue;
+      const corners = [];
       for (let corner = i; corner < i + 3; ++corner) {
         const id = list[corner], candidates = sources[id];
-        let best = candidates[0], dot = -Infinity;
+        let fallback = candidates[0], ordinary, reversed;
+        let dot = -Infinity, ordinaryDot = -Infinity, reversedDot = -Infinity;
         for (const source of candidates) {
           const [x, y, z] = source.normal;
           const similarity = x*normal[0] + y*normal[1] + z*normal[2];
-          if (similarity > dot) { dot = similarity; best = source; }
+          if (similarity > dot) { dot = similarity; fallback = source; }
+          if (source.reversed) {
+            if (-similarity > reversedDot) { reversedDot = -similarity; reversed = source; }
+          } else if (similarity > ordinaryDot) {
+            ordinaryDot = similarity; ordinary = source;
+          }
         }
-        const chosenNormal = dot >= .5 ? best.normal : normal;
+        corners.push({ id, fallback, dot, ordinary, ordinaryDot, reversed, reversedDot });
+      }
+      // A shared vertex can belong to either patch. Choose from the evidence
+      // for the whole face, and keep the original fallback for mixed faces.
+      const useOrdinary = corners.every(corner => corner.ordinaryDot >= .5);
+      const useReversed = !useOrdinary && corners.every(corner => corner.reversedDot >= .5);
+      const onlyReversed = !useOrdinary && !useReversed &&
+        corners.every(({ id }) => sources[id].every(source => source.reversed));
+      const fallbackNormal = onlyReversed ? normal.map(value => -value) : normal;
+      for (const { id, fallback, dot, ordinary, reversed, reversedDot } of corners) {
+        const matchesReversed = useReversed || (onlyReversed && reversedDot >= .5);
+        let best = useOrdinary ? ordinary : matchesReversed ? reversed : fallback;
+        const matched = useOrdinary || matchesReversed || (!onlyReversed && dot >= .5);
+        const chosenNormal = matched ? best.normal : fallbackNormal;
+        best = best.vertex || best;
         if (!vertices.has(best)) vertices.set(best, new Map());
-        const variants = vertices.get(best), key = dot >= .5 ? '' : normal.join(',');
+        const variants = vertices.get(best), key = matched ? '' : chosenNormal.join(',');
         if (!variants.has(key)) {
           variants.set(key, values.position.length / 3);
           values.position.push(positions[id*3], positions[id*3+1], positions[id*3+2]);

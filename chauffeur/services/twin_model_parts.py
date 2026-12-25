@@ -53,7 +53,10 @@ def validate_lod_percent(value):
 def lod_reduce(record, level):
     rows = record.get('lod_reduce') or []
     row = rows[level] if level < len(rows) else None
-    return {**DEFAULT_LOD_REDUCE, **(row or {})}
+    normalized = {**DEFAULT_LOD_REDUCE, **(row or {})}
+    if normalized['method'] == 'careful':
+        normalized['doubled'] = False
+    return normalized
 
 
 def validate_lod_reduce_row(row):
@@ -62,7 +65,7 @@ def validate_lod_reduce_row(row):
             or type(row['drift']) not in (int, float) or not 0.1 <= row['drift'] <= 10
             or type(row['doubled']) is not bool):
         raise ValueError('Choose Careful, Merge or Crude, a drift from 0.1 to 10 percent, and a doubled faces setting.')
-    return {key: row[key] for key in DEFAULT_LOD_REDUCE}
+    return lod_reduce({'lod_reduce': [row]}, 0)
 
 
 def validate_lod_reduce(value):

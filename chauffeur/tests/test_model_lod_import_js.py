@@ -82,6 +82,10 @@ console.log('ok actual LOD generation, GLTFExporter binary export, two chunk upl
  const normal = await modelRecord(untouched.id);
  assert.deepEqual(normal.lod_reduce,[defaultRow,defaultRow,defaultRow]);
  assert.deepEqual(pendingLevels(normal),[]);
+ const legacyCareful = {...defaultRow, doubled:true};
+ const legacy = {...normal, lods:normal.lods.map(lod => ({...lod, reduce:legacyCareful}))};
+ assert.deepEqual(pendingLevels(legacy),[],'Careful upload metadata with doubled faces matches default');
+
  assert.equal(JSON.stringify(modelAssetKey(untouched.id,{})),expected);
  const custom = { ...normal, lod_reduce:[defaultRow,reducer,defaultRow] };
  rememberImport(custom);

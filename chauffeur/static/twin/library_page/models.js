@@ -1,16 +1,18 @@
 import * as THREE from 'three';
 import {
   libUrl, materialUrl, rememberImport, forgetImport, loadModel,
-  applyPartMaterials, modelMaterialKit, kitMaterial, disposeObject,
+  applyPartMaterials, modelMaterialKit, kitMaterial, disposeObject, originalModelPlacement,
 } from '../twin_library.js';
 import { uploadFiles, buildLevels, pendingLevels, thumbnail as modelThumbnail } from '../model_levels.js';
 import { findPieces, exportPiece, safePieceFilename } from '../model_pieces.js';
-import { DEFAULT_LOD_PERCENT, resolvePart } from '../model_parts.js';
+import { DEFAULT_LOD_PERCENT, lodReduce, sameLodReduce, needsFullLevel, resolvePart } from '../model_parts.js';
 import { modelPoint, modelDir, validateAnchors, fitsFirebox, copyBackMount } from '../model_anchors.js';
 import { modelBudget, suggestKind } from '../objects.js';
 import { createThumbnailRenderer } from '../model_thumbnails.js';
 import { createSlotRow, slotDragTarget, sendSlotDrag } from '../editor/slot_row.js';
 import { createPreview } from './preview.js';
+import { LEVEL_NAMES, mountDetailLevels } from './detail_levels.js';
+import { compareCaption } from './model_comparison.js';
 import { pickPieces } from './piece_grid.js';
 import { DIRECTIONS, newAnchorId, withAnchor, movedAnchor } from './anchors.js';
 import { mountAnchorsSection, snapMountNormal } from './anchors_section.js';
@@ -24,8 +26,36 @@ const KINDS = [
 ];
 const MODEL_FILES = /\.(glb|gltf|dae|zip|kmz)$/i;
 const METRES_PER_INCH = 0.0254;
-const LEVEL_NAMES = ['Full', 'Mid', 'Far'];
+
 const LOD_FILES = ['lod0.glb', 'lod1.glb', 'lod2.glb'];
+
+function orderedJson(value) {
+  return JSON.stringify(value, (_, item) => item && Object.getPrototypeOf(item) === Object.prototype
+    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
+}
+
+function onlyLodsUploaded(before, after) {
+  if (!after || after.revision <= before.revision || orderedJson(before.lods) === orderedJson(after.lods)) return false;
+  const withoutLevels = ({ lods, revision, files, ...record }) => ({
+    ...Object.fromEntries(Object.entries(record).filter(([key]) => !key.startsWith('_'))),
+    files: Object.fromEntries(Object.entries(files || {}).filter(([name]) =>
+      name === record.model || !lods?.some(lod => lod.name === name))),
+  });
+  return orderedJson(withoutLevels(before)) === orderedJson(withoutLevels(after));
+}
+
+function levelFile(record, level) {
+  return (level > 0 || needsFullLevel(record)) ? LOD_FILES[level] : null;
+}
+
+function sizeFixChanged(before, after) {
+  return before.fix?.height_m !== after.fix?.height_m || before.fix?.width_m !== after.fix?.width_m;
+}
+
+function sameLevelSettings(a, b) {
+  return LEVEL_NAMES.every((_, i) => (a.lod_percent?.[i] ?? DEFAULT_LOD_PERCENT[i]) === (b.lod_percent?.[i] ?? DEFAULT_LOD_PERCENT[i])
+    && sameLodReduce(lodReduce(a, i), lodReduce(b, i)));
+}
 
 function formatBytes(bytes) {
   if (!(bytes >= 0)) return '';
@@ -100,16 +130,18 @@ export function mountModels(root, {
   const abort = new AbortController(), { signal } = abort;
   let stopped = false, importing = false, rows = [], materialRows = [...(initialMaterials || [])];
   let materialsLoaded = (initialMaterials || []).length > 0;
-  let current = null, currentLevel = 0, currentObject = null, currentObjectRecord = null, currentObjectLease = null, displayedFrame = null, loadedTriangles = null;
-  let selectTurn = 0, previewTurn = 0, previewPending = false, materialGen = 0, cacheGen = 0;
+  let current = null, currentLevel = 0, currentObject = null, currentObjectRecord = null, currentObjectLease = null, displayedFrame = null, displayedLevel = null, loadedTriangles = null;
+  let selectTurn = 0, selectionPending = false, previewTurn = 0, previewPending = false, materialGen = 0, cacheGen = 0;
+  let selectionRequest = 0;
+  let displayedLod = null, deferredThumbnail = null;
   let gridAbort = null, paletteAbort = null, propAbort = null;
   let selectedMaterial = null, dragState = null;
   let placingAnchorKind = null, selectedAnchorId = null, placePointer = null, lastPlacePointerUp = 0;
   let anchorsSection = null;
   let writeChain = Promise.resolve(), thumbQueue = Promise.resolve();
-  let propsSignature = null, propSyncFns = [];
+  let propsSignature = null, propSyncFns = [], syncDetailLevels = null;
   const slotRows = [], slotSubscribers = new Set();
-  const buildState = new Map(); // id -> { token, controller, source }
+  const buildState = new Map(); // id -> { record, controller, source }
   const buildQueue = [];
   let buildRunning = false;
   const pieceCounts = new Map(); // id -> number
@@ -119,6 +151,7 @@ export function mountModels(root, {
   const gridImages = new Map(); // id -> img element
   const thumbInFlight = new Map(); // key -> Promise<string|null>
   const ownedGeometries = new WeakMap(); // Object3D -> Set<BufferGeometry>
+  const detailDrafts = new WeakSet();
 
   const createCache = () => ({ id: ++cacheGen, map: new Map(), users: 0, retired: false });
   let activeCache = createCache();
@@ -130,6 +163,10 @@ export function mountModels(root, {
   const sendEditor = (path, method, body) => api('editor/' + path, method, body);
   const latestRecord = id => rows.find(r => r.id === id) || (current?.id === id ? current : null);
   const isSelected = (id, turn) => !stopped && current?.id === id && selectTurn === turn;
+  const activeBuild = id => {
+    const job = buildState.get(id);
+    return !!job && !job.controller.signal.aborted;
+  };
 
   function drainCache(cache) {
     if (!cache) return;
@@ -359,22 +396,46 @@ export function mountModels(root, {
   wireframeButton.setAttribute('aria-pressed', 'false');
   levelBar.append(wireframeButton);
 
+  let compare = null;
+  const compareButton = button('Compare', 'compare', toggleCompare, signal);
+  compareButton.hidden = true;
+  compareButton.setAttribute('aria-pressed', 'false');
+  levelBar.append(compareButton);
+  const distances = node('div', null, 'editor-actions');
+  distances.setAttribute('role', 'group'); distances.setAttribute('aria-label', 'Compare distance');
+  const distanceButtons = ['Close', 'In use'].map((label, i) => {
+    const control = button(label, i ? 'compare-in-use' : 'compare-close', () => {
+      if (!compare?.object) return;
+      compare.distance = i ? 'use' : 'close';
+      paintLevelBar();
+    }, signal);
+    distances.append(control);
+    return control;
+  });
+  distances.hidden = true;
+  const compareRule = node('p', '', 'place-muted');
+  compareRule.hidden = true;
   const levelStats = node('p', '', 'place-muted library-level-meta'); levelStats.dataset.levelStats = '';
   const canvas = node('canvas'); canvas.setAttribute('aria-label', 'Orbit model preview with 6 ft scale figure');
+  const canvasWrap = node('div', null, 'library-compare-canvas');
+  const labels = node('div', null, 'library-compare-labels');
+  labels.hidden = true;
+  const originalLabel = node('span'), levelLabel = node('span');
+  labels.append(originalLabel, levelLabel);
+  canvasWrap.append(canvas, labels);
   const progressOut = node('output', '', 'place-muted'); progressOut.dataset.modelProgress = ''; progressOut.setAttribute('aria-live', 'polite');
   const lighting = node('div', null, 'editor-actions');
   lighting.setAttribute('role', 'group'); lighting.setAttribute('aria-label', 'Preview lighting');
+  const previewHint = node('p', '', 'place-muted');
   centre.append(
-    levelBar, levelStats, canvas,
-    node('p', '6 ft scale figure · Drag to orbit · Scroll or pinch to zoom · Drop a material onto a part', 'place-muted'),
-    lighting, progressOut,
+    levelBar, levelStats, distances, compareRule, canvasWrap, previewHint, lighting, progressOut,
   );
   const preview = createPreviewFn(canvas, { onPartDrop: (partKey, materialId) => applyPartMaterial(partKey, materialId) });
   let anchorDraft=null, modelsActive=true;
   const anchorRecord=()=>anchorDraft&&current?.id===anchorDraft.modelId
     ? {...current,anchors:movedAnchor(current.anchors,anchorDraft.id,anchorDraft.change)} : current;
-  const anchorGizmo=preview.gizmoView ? mountAnchorGizmo({view:preview.gizmoView,layer:centre,signal,report,isActive:()=>modelsActive,
-    getAnchor:()=>!placingAnchorKind&&loadedCurrentObject()&&current?.anchors?.find(a=>a.id===selectedAnchorId),
+  const anchorGizmo=preview.gizmoView ? mountAnchorGizmo({view:preview.gizmoView,layer:centre,signal,report,isActive:()=>modelsActive && !compare,
+    getAnchor:()=>!compare&&!placingAnchorKind&&loadedCurrentObject()&&current?.anchors?.find(a=>a.id===selectedAnchorId),
     getFrame:()=>currentDisplayedFrame(),
     onPreview:(id,change)=>{anchorDraft={modelId:current?.id,id,change};anchorsSection?.sync();syncAnchorMarkers();},
     onCommit:async(id,change,targetId)=>{
@@ -463,7 +524,7 @@ export function mountModels(root, {
   function syncAnchorMarkers() {
     const model = loadedCurrentObject();
     const frame = currentDisplayedFrame();
-    if (!current || !model || !frame) {
+    if (compare || !current || !model || !frame) {
       preview.setAnchors?.([], { frame: null, dimmed: false, selectedId: null });
       anchorGizmo?.sync();
       return;
@@ -480,6 +541,10 @@ export function mountModels(root, {
 
   function setPlacingAnchor(kind) {
     const next = ['light','mount','fire'].includes(kind) || (typeof kind==='string' && kind.startsWith('glow:')) ? kind : null;
+    if (next && compare) {
+      status.textContent = 'Turn off Compare to place an anchor.';
+      return;
+    }
     if (next && !currentDisplayedFrame()) {
       status.textContent = 'Wait for the model to load';
       if (placingAnchorKind !== null) {
@@ -597,24 +662,148 @@ export function mountModels(root, {
     drawGrid();
   }
 
+  function closeCompare({ leavingModel = false } = {}) {
+    if (!compare) return;
+    const old = compare;
+    compare = null;
+    preview.setComparison(null);
+    if (old.object) {
+      releaseModelObject(old.object, old.record, old.lease.kit);
+      old.lease.release();
+    }
+    anchorGizmo?.setEnabled(true);
+    if (!stopped) {
+      if (!leavingModel && !previewMatchesLevel()) return showPreview().then(queueDeferredThumbnail);
+      syncAnchorMarkers();
+      paintLevelBar();
+    }
+  }
+
+  async function toggleCompare() {
+    if (compare) {
+      return closeCompare();
+    }
+    if (!current || current.builtin || stopped || !modelsActive || selectionPending || !loadedCurrentObject()) return;
+    const state = { record: current, distance: 'close' };
+    const selTurn = selectTurn, lease = acquireKit();
+    let object;
+    compare = state;
+    setPlacingAnchor(null);
+    anchorDraft = null;
+    anchorGizmo?.setEnabled(false);
+    syncAnchorMarkers();
+    paintLevelBar();
+    try {
+      const disposeLate = late => releaseModelObject(late, state.record, lease.kit);
+      object = await loadModelFn(state.record.id, lease.kit, disposeLate, { editor: true, source: true });
+      if (compare !== state || !isSelected(state.record.id, selTurn)) return;
+      if (!object) throw new Error('The original model could not be loaded for Compare.');
+      const placement = originalModelPlacement(object);
+      object = placement.model;
+      state.place = placement.place;
+      trackGeometries(object);
+      state.object = object;
+      state.lease = lease;
+      state.triangles = countTriangles(object);
+      refreshCompareOriginal();
+      paintLevelBar();
+    } catch (error) {
+      if (compare === state) {
+        closeCompare();
+        report(error);
+      }
+    } finally {
+      if (object && !state.lease) releaseModelObject(object, state.record, lease.kit);
+      if (state.lease !== lease) lease.release();
+    }
+  }
+
+  function refreshCompareOriginal() {
+    if (!compare?.object || compare.record.id !== current?.id) return;
+    const fixKey = JSON.stringify(current.fix ?? null);
+    if (fixKey !== compare.fixKey) {
+      compare.place(current.fix);
+      compare.fixKey = fixKey;
+      compare.transformChanged = true;
+    }
+    const oldLease = compare.lease;
+    const lease = oldLease.cache.retired ? acquireKit() : oldLease;
+    try {
+      applyPartMaterials(compare.object, current, {}, lease.kit);
+      trackGeometries(compare.object);
+      compare.record = current;
+      compare.lease = lease;
+    } finally {
+      if (lease !== oldLease) (compare.lease === lease ? oldLease : lease).release();
+    }
+  }
+
+  function paintCompare() {
+    compareButton.hidden = !current || current.builtin;
+    compareButton.disabled = selectionPending || (!compare && !loadedCurrentObject());
+    compareButton.setAttribute('aria-pressed', String(!!compare));
+    compareButton.textContent = compare && !compare.object ? 'Loading original…' : 'Compare';
+    distances.hidden = labels.hidden = !compare?.object;
+    compareRule.hidden = !compare?.object || compare.distance !== 'use';
+    previewHint.textContent = '6 ft scale figure · Drag to orbit'
+      + (compareRule.hidden ? ' · Scroll or pinch to zoom' : '') + ' · Drop a material onto a part';
+    if (!compare?.object) return;
+    distanceButtons.forEach((control, i) => control.setAttribute('aria-pressed', String(compare.distance === (i ? 'use' : 'close'))));
+    originalLabel.textContent = `Original · ${formatTriangles(compare.triangles)}`;
+    const info = levelInfo(current, currentLevel);
+    const showRight = previewMatchesLevel();
+    const count = info.building ? 'Making this level…'
+      : info.missing ? 'This level could not be made.'
+      : showRight ? formatTriangles(loadedTriangles)
+      : 'Loading this level…';
+    levelLabel.textContent = `${LEVEL_NAMES[currentLevel]} · ${count}`;
+    preview.setComparison(compare.object, {
+      level: currentLevel, distance: compare.distance, transformChanged: compare.transformChanged, showRight,
+      refit: compare.refit,
+      onLayout(stacked, radius) {
+        labels.classList.toggle('stacked', stacked);
+        compareRule.textContent = compareCaption(currentLevel, radius);
+      },
+    });
+    compare.transformChanged = false;
+    compare.refit = false;
+  }
+
+  function originalTriangles(record) {
+    return record.triangles ?? (record.parts?.length
+      ? record.parts.reduce((sum, part) => sum + (part.triangles || 0), 0)
+      : currentLevel === 0 && !needsFullLevel(record) ? loadedTriangles : null);
+  }
+
   function levelInfo(record, level) {
     if (!record) return { triangles: null, bytes: null, percent: DEFAULT_LOD_PERCENT[level], available: false };
     const percent = record.lod_percent?.[level] ?? DEFAULT_LOD_PERCENT[level];
-    if (level === 0) {
-      const lod0 = percent < 100 ? record.lods?.find(l => l.name === 'lod0.glb') : null;
-      if (lod0) return { triangles: lod0.triangles, bytes: lod0.bytes, percent: lod0.percent ?? percent, available: true, file: 'lod0.glb' };
-      const tris = record.triangles ?? (record.parts?.length ? record.parts.reduce((s, p) => s + (p.triangles || 0), 0) : loadedTriangles);
-      const bytes = record.bytes ?? originalBytes.get(record.id) ?? null;
-      return { triangles: tris, bytes, percent, available: true, file: null };
-    }
-    const lodName = LOD_FILES[level];
-    const lod = record.lods?.find(l => l.name === lodName);
-    if (lod) return { triangles: lod.triangles, bytes: lod.bytes, percent: lod.percent ?? percent, available: true, file: lodName };
-    return { triangles: null, bytes: null, percent, available: false, file: lodName };
+    const file = levelFile(record, level);
+    const lod = file && record.lods?.find(l => l.name === file);
+    const building = activeBuild(record.id) && !record.builtin
+      && pendingLevels(record).some(item => item.level === level);
+    if (lod) return { triangles: lod.triangles, bytes: lod.bytes, percent, goal: lod.reduce_result?.goal, available: true, file, building };
+    if (!level) return { triangles: file ? null : originalTriangles(record), bytes: record.bytes ?? originalBytes.get(record.id),
+      percent, available: true, missing: !!file, building };
+    return { triangles: null, bytes: null, percent, available: false, missing: true, building };
+  }
+
+  function previewLod(record, level) {
+    const lod = record.lods?.find(item => item.name === levelFile(record, level));
+    return lod ? `${lod.name}:${lod.revision || 0}` : null;
+  }
+
+  function previewMatchesLevel() {
+    if (!current || displayedLevel !== currentLevel || !loadedCurrentObject()) return false;
+    const lod = previewLod(current, currentLevel);
+    return (!compare || !levelFile(current, currentLevel) || lod !== null) && displayedLod === lod
+      && orderedJson(displayedFrame.fix) === orderedJson(current.fix ?? null);
   }
 
   function paintLevelBar() {
+    paintCompare();
     if (!current) { levelStats.textContent = ''; return; }
+    syncDetailLevels?.();
     for (let i = 0; i < 3; i++) {
       const btn = levelButtons[i];
       if (current.builtin && i > 0) { btn.hidden = true; continue; }
@@ -629,9 +818,9 @@ export function mountModels(root, {
     }
     const active = levelInfo(current, currentLevel);
     const parts = [`${LEVEL_NAMES[currentLevel]} (${active.percent}%)`];
-    if (active.triangles != null) parts.push(`${Math.round(active.triangles).toLocaleString()} triangles`);
-    if (active.bytes != null) parts.push(formatBytes(active.bytes));
-    if (currentLevel > 0 && !active.available) parts.push('Building…');
+    if (!active.building && active.triangles != null) parts.push(`${Math.round(active.triangles).toLocaleString()} triangles`);
+    if (!active.building && active.bytes != null) parts.push(formatBytes(active.bytes));
+    if (active.building) parts.push('Building…');
     levelStats.textContent = parts.join(' · ');
   }
 
@@ -648,6 +837,8 @@ export function mountModels(root, {
 
   async function showPreview({ refit = false, reapplyOnly = false, skipAutoThumb = false } = {}) {
     if (!current || stopped) return;
+    refreshCompareOriginal();
+    if (compare?.object && refit) compare.refit = true;
     if (reapplyOnly && currentObject) {
       const lease = acquireKit();
       try {
@@ -668,15 +859,24 @@ export function mountModels(root, {
     const selTurn = selectTurn;
     const record = current;
     const loadedFrame = snapshotFrame(record);
-    if (currentLevel > 0 && !record.lods?.some(l => l.name === LOD_FILES[currentLevel])) {
-      currentLevel = 0;
+    const { missing } = levelInfo(record, currentLevel);
+    if (compare && missing) {
+      previewPending = false;
+      paintLevelBar();
+      return;
     }
-    const requestedLod = currentLevel ? LOD_FILES[currentLevel] : null;
+    if (currentLevel > 0 && missing) {
+      currentLevel = 0;
+      paintLevelBar();
+    }
+    const level = currentLevel;
+    const requestedLod = level ? LOD_FILES[level] : null;
     rememberImport(record);
     const lease = acquireKit();
     let pendingObject = null;
     let leaseTransferred = false;
     previewPending = true;
+    if (compare) paintLevelBar();
     try {
       const loaded = await loadModelFn(record.id, lease.kit, undefined, { editor: true, lodName: requestedLod });
       if (!loaded) {
@@ -696,9 +896,11 @@ export function mountModels(root, {
       currentObjectRecord = record;
       currentObjectLease = lease;
       displayedFrame = loadedFrame;
+      displayedLevel = level;
+      displayedLod = previewLod(record, level);
       pendingObject = null;
       leaseTransferred = true;
-      preview.setModel(loaded, { refit });
+      preview.setModel(loaded, { refit: refit && !compare?.object });
       releaseModelObject(oldObject, oldRecord, oldLease?.kit || lease.kit);
       oldLease?.release();
       anchorsSection?.sync();
@@ -707,7 +909,7 @@ export function mountModels(root, {
       // If this model has no cached/saved thumbnail for its current visuals, populate its card from the live preview.
       const expectedKey = visualKey(record, materialGen);
       const cachedThumb = localThumbs.get(record.id);
-      if (!skipAutoThumb && !record.thumbnail && (!cachedThumb || cachedThumb.key !== expectedKey)) {
+      if (!skipAutoThumb && !deferredThumbnail && !record.thumbnail && (!cachedThumb || cachedThumb.key !== expectedKey)) {
         const url = preview.captureThumbnail();
         if (url && typeof canvas.toDataURL === 'function') {
           localThumbs.set(record.id, { url, key: expectedKey });
@@ -719,7 +921,10 @@ export function mountModels(root, {
       if (!stopped && turn === previewTurn && !lease.cache.retired && isSelected(record.id, selTurn)) report(error);
     } finally {
       if (pendingObject) releaseModelObject(pendingObject, record, lease.kit);
-      if (turn === previewTurn) previewPending = false;
+      if (turn === previewTurn) {
+        previewPending = false;
+        if (leaseTransferred) queueDeferredThumbnail();
+      }
       if (!leaseTransferred) lease.release();
     }
   }
@@ -740,7 +945,7 @@ export function mountModels(root, {
   }
 
   async function refreshThumbnail(record, targetTurn) {
-    if (!record || stopped || !isSelected(record.id, targetTurn)) return;
+    if (!record || !isSelected(record.id, targetTurn) || !previewMatchesLevel() || previewPending) return;
     const dataUrl = preview.captureThumbnail();
     if (!dataUrl || !dataUrl.startsWith('data:image/png;base64,')) return;
     localThumbs.set(record.id, { url: dataUrl, key: visualKey(record, materialGen) });
@@ -762,6 +967,51 @@ export function mountModels(root, {
     } catch { /* Thumbnail save is best-effort; model changes remain saved. */ }
   }
 
+  function queueDeferredThumbnail() {
+    const pending = deferredThumbnail;
+    if (!pending || activeBuild(pending.id)) return;
+    // Build callbacks run outside the write queue. Serialize the eventual
+    // thumbnail save with model edits, and recheck after waiting in line.
+    queueWrite(async () => {
+      if (deferredThumbnail !== pending || activeBuild(pending.id)
+          || !isSelected(pending.id, pending.turn) || !previewMatchesLevel() || previewPending) return;
+      deferredThumbnail = null;
+      await refreshThumbnail(current, pending.turn);
+    });
+  }
+
+  async function updateThumbnail(record, turn) {
+    if (!previewMatchesLevel() || previewPending) {
+      deferredThumbnail = { id: record.id, turn };
+      return;
+    }
+    deferredThumbnail = null;
+    await refreshThumbnail(record, turn);
+  }
+
+  function resumeBuild(id) {
+    const record = latestRecord(id);
+    if (record && !record.builtin && pendingLevels(record).length
+        && (!activeBuild(id) || !sameLevelSettings(buildState.get(id).record, record))) startBuildLevels(record);
+  }
+
+  async function writeModel(before, turn, send) {
+    try {
+      return await send(before.revision || 0);
+    } catch (error) {
+      if (error.status !== 409 || !onlyLodsUploaded(before, error.record) || stopped) throw error;
+      const fresh = error.record;
+      rememberImport(fresh);
+      updateRow(fresh);
+      if (isSelected(fresh.id, turn)) current = fresh;
+      try { return await send(fresh.revision); }
+      catch (retryError) {
+        if (retryError.status !== 409 && isSelected(fresh.id, turn)) await showPreview();
+        throw retryError;
+      }
+    }
+  }
+
   async function handleConflict(targetId, targetTurn, error) {
     window.showGlobalAlert(error.message || 'This model changed in another tab. Reload its current record.');
     let fresh = error.record;
@@ -772,9 +1022,10 @@ export function mountModels(root, {
     rememberImport(fresh);
     updateRow(fresh);
     if (isSelected(targetId, targetTurn)) {
+      const refit = !!compare && sizeFixChanged(current, fresh);
       current = fresh;
       syncOrRenderProperties();
-      await showPreview({ refit: false });
+      await showPreview({ refit });
       if (isSelected(targetId, targetTurn)) status.textContent = 'Reloaded latest model record';
     }
   }
@@ -788,6 +1039,7 @@ export function mountModels(root, {
       if (!latest) return null;
       const changes = typeof makeChanges === 'function' ? makeChanges(latest) : makeChanges;
       if (!changes || !Object.keys(changes).length) return null;
+      if (rebuildLevels) cancelBuild(targetId);
       if (isSelected(targetId, targetTurn)) status.textContent = 'Saving…';
       try {
         if (changes.anchors) {
@@ -798,16 +1050,17 @@ export function mountModels(root, {
           });
           validateAnchors(changes.anchors,latest.parts || []);
         }
-        const updated = await api('models/' + encodeURIComponent(targetId), 'PATCH', { revision: latest.revision || 0, ...changes });
+        const updated = await writeModel(latest, targetTurn, revision =>
+          api('models/' + encodeURIComponent(targetId), 'PATCH', { revision, ...changes }));
         if (stopped) return null;
         rememberImport(updated);
         updateRow(updated);
         if (isSelected(targetId, targetTurn)) {
           current = updated;
           syncOrRenderProperties();
-          if (changes.lod_percent) {
+          if (changes.lod_percent || changes.lod_reduce) {
             ++previewTurn;
-            if (currentLevel > 0 && !updated.lods?.some(l => l.name === LOD_FILES[currentLevel])) currentLevel = 0;
+            if (!compare && currentLevel > 0 && !updated.lods?.some(l => l.name === LOD_FILES[currentLevel])) currentLevel = 0;
             await showPreview({ refit: false });
           } else if (changes.fix) {
             await showPreview({ refit: refitPreview, skipAutoThumb: rerenderThumb });
@@ -816,7 +1069,7 @@ export function mountModels(root, {
           } else {
             paintLevelBar();
           }
-          if (rerenderThumb && isSelected(targetId, targetTurn)) await refreshThumbnail(updated, targetTurn);
+          if (rerenderThumb && isSelected(targetId, targetTurn)) await updateThumbnail(updated, targetTurn);
           if (isSelected(targetId, targetTurn)) status.textContent = 'Saved';
         }
         if (rebuildLevels && !updated.builtin && pendingLevels(updated).length) {
@@ -826,13 +1079,14 @@ export function mountModels(root, {
       } catch (error) {
         if (error.status === 409) {
           await handleConflict(targetId, targetTurn, error);
-          return null;
+        } else {
+          report(error);
+          if (isSelected(targetId, targetTurn)) {
+            syncOrRenderProperties();
+            status.textContent = 'Save failed';
+          }
         }
-        report(error);
-        if (isSelected(targetId, targetTurn)) {
-          syncOrRenderProperties();
-          status.textContent = 'Save failed';
-        }
+        if (rebuildLevels) resumeBuild(targetId);
         return null;
       }
     });
@@ -847,25 +1101,30 @@ export function mountModels(root, {
       if (!before) return;
       if (isSelected(targetId, targetTurn)) status.textContent = 'Saving…';
       try {
-        const updated = await api(`models/${encodeURIComponent(targetId)}/${op}`, 'POST', { revision: before.revision || 0 });
+        cancelBuild(targetId);
+        const updated = await writeModel(before, targetTurn, revision =>
+          api(`models/${encodeURIComponent(targetId)}/${op}`, 'POST', { revision }));
         if (stopped) return;
         rememberImport(updated);
         updateRow(updated);
         if (isSelected(targetId, targetTurn)) {
           current = updated;
-          if (currentLevel > 0 && !updated.lods?.some(l => l.name === LOD_FILES[currentLevel])) currentLevel = 0;
+          if (!compare && currentLevel > 0 && !updated.lods?.some(l => l.name === LOD_FILES[currentLevel])) currentLevel = 0;
           syncOrRenderProperties();
           const visualsChanged = JSON.stringify(before.fix) !== JSON.stringify(updated.fix)
             || JSON.stringify(before.materials) !== JSON.stringify(updated.materials);
-          await showPreview({ refit: false, skipAutoThumb: visualsChanged });
-          if (visualsChanged && isSelected(targetId, targetTurn)) await refreshThumbnail(updated, targetTurn);
+          await showPreview({ refit: !!compare && sizeFixChanged(before, updated), skipAutoThumb: visualsChanged });
+          if (visualsChanged && isSelected(targetId, targetTurn)) await updateThumbnail(updated, targetTurn);
           if (isSelected(targetId, targetTurn)) status.textContent = 'Saved';
         }
         if (!updated.builtin && pendingLevels(updated).length) startBuildLevels(updated);
       } catch (error) {
-        if (error.status === 409) { await handleConflict(targetId, targetTurn, error); return; }
-        report(error);
-        if (isSelected(targetId, targetTurn)) status.textContent = 'Action failed';
+        if (error.status === 409) await handleConflict(targetId, targetTurn, error);
+        else {
+          report(error);
+          if (isSelected(targetId, targetTurn)) status.textContent = 'Action failed';
+        }
+        resumeBuild(targetId);
       }
     });
   }
@@ -925,6 +1184,7 @@ export function mountModels(root, {
     const existing = buildState.get(id);
     if (!existing) return;
     existing.controller.abort();
+    if (current?.id === id) progressOut.textContent = '';
     const qIdx = buildQueue.indexOf(existing);
     if (qIdx !== -1) {
       buildQueue.splice(qIdx, 1);
@@ -933,14 +1193,22 @@ export function mountModels(root, {
     }
   }
 
+  function acceptBuildRecord(record) {
+    const latest = latestRecord(record.id);
+    if ((latest?.revision || 0) > (record.revision || 0)) return latest;
+    rememberImport(record);
+    updateRow(record);
+    return record;
+  }
+
   async function drainBuilds() {
     if (buildRunning) return;
     buildRunning = true;
     try {
       while (buildQueue.length && !stopped) {
         const job = buildQueue.shift();
-        const { record, token, controller } = job;
-        const isCurrent = () => !stopped && buildState.get(record.id)?.token === token;
+        const { record, controller } = job;
+        const isCurrent = () => !stopped && !controller.signal.aborted && buildState.get(record.id) === job;
         if (controller.signal.aborted || !isCurrent()) {
           if (job.source) { disposeObject(job.source); job.source = null; }
           continue;
@@ -959,21 +1227,25 @@ export function mountModels(root, {
             progress: text => {
               if (isCurrent() && current?.id === record.id) progressOut.textContent = text;
             },
-            patch: async changes => {
+            patch: changes => queueWrite(async () => {
+              if (!isCurrent()) throw Object.assign(new Error('Build cancelled.'), { cancelled: true });
               const latest = latestRecord(record.id) || record;
               const res = await api('models/' + encodeURIComponent(record.id), 'PATCH', { revision: latest.revision || 0, ...changes });
+              if (!isCurrent()) return res;
               rememberImport(res);
               updateRow(res);
-              if (isCurrent() && current?.id === record.id) { current = res; syncOrRenderProperties(); }
+              if (current?.id === record.id) { current = res; syncOrRenderProperties(); }
               return res;
+            }),
+            upload: (files, prog, sig, derived) => {
+              if (!isCurrent()) throw Object.assign(new Error('Build cancelled.'), { cancelled: true });
+              return uploadFilesFn(files, prog, sig, sendEditor, derived);
             },
-            upload: (files, prog, sig, derived) => uploadFilesFn(files, prog, sig, sendEditor, derived),
             levelReady: async (_model, level, updated) => {
               if (!isCurrent()) return;
-              rememberImport(updated);
-              updateRow(updated);
+              const latest = acceptBuildRecord(updated);
               if (current?.id === record.id) {
-                current = updated;
+                current = latest;
                 paintLevelBar();
                 if (level === currentLevel) await showPreview({ refit: false });
               }
@@ -981,10 +1253,9 @@ export function mountModels(root, {
           });
           if (!isCurrent()) continue;
           if (result) {
-            rememberImport(result);
-            updateRow(result);
+            const latest = acceptBuildRecord(result);
             if (current?.id === record.id) {
-              current = result;
+              current = latest;
               syncOrRenderProperties();
               await showPreview({ refit: false });
             }
@@ -994,7 +1265,7 @@ export function mountModels(root, {
           if (!isCurrent() || error?.cancelled) continue;
           if (error?.status === 409) {
             const latest = latestRecord(record.id);
-            if (latest && JSON.stringify(latest.lod_percent) !== JSON.stringify(record.lod_percent)) continue;
+            if (latest && !sameLevelSettings(latest, record)) continue;
             await handleConflict(record.id, selectTurn, error);
             continue;
           }
@@ -1004,7 +1275,13 @@ export function mountModels(root, {
           signal.removeEventListener('abort', onAbort);
           if (source) disposeObject(source);
           lease.release();
-          if (buildState.get(record.id)?.token === token) buildState.delete(record.id);
+          if (buildState.get(record.id) === job) {
+            buildState.delete(record.id);
+            if (current?.id === record.id) {
+              paintLevelBar();
+              queueDeferredThumbnail();
+            }
+          }
         }
       }
     } finally {
@@ -1026,11 +1303,11 @@ export function mountModels(root, {
         if (prev.source) { disposeObject(prev.source); prev.source = null; }
       }
     }
-    const token = (prev?.token || 0) + 1;
     const controller = new AbortController();
-    const state = { record, token, controller, source: preloadedSource };
+    const state = { record, controller, source: preloadedSource };
     buildState.set(record.id, state);
     buildQueue.push(state);
+    if (current?.id === record.id) paintLevelBar();
     drainBuilds();
   }
 
@@ -1325,6 +1602,7 @@ export function mountModels(root, {
       pieceCounts.delete(record.id);
       rows = rows.filter(r => r.id !== record.id);
       if (isSelected(record.id, turn)) {
+        closeCompare({ leavingModel: true });
         ++previewTurn;
         previewPending = false;
         placingAnchorKind = null; selectedAnchorId = null; placePointer = null;
@@ -1338,7 +1616,7 @@ export function mountModels(root, {
         propsHost.replaceChildren(); actionsBar.replaceChildren();
         drawGrid();
         status.textContent = 'Model deleted';
-        if (rows.length) await select(rows[0].id);
+        if (rows.length && !selectionPending) await select(rows[0].id, null, { fallbackOnFailure: false });
       } else {
         drawGrid();
       }
@@ -1360,7 +1638,28 @@ export function mountModels(root, {
       for (const fn of propSyncFns) fn();
       return;
     }
+    const sameModel = propsSignature && JSON.parse(propsSignature)[0] === current?.id;
+    const focused = document.activeElement;
+    const field = sameModel && propsHost.contains(focused)
+      ? ['lod-percent', 'lod-method', 'lod-drift', 'lod-doubled'].find(name => focused.hasAttribute(`data-${name}`))
+      : null;
+    const fieldValue = field && focused.getAttribute(`data-${field}`);
+    const scrollTop = right.scrollTop;
     renderProperties();
+    if (sameModel) right.scrollTop = scrollTop;
+    if (field) {
+      const replacement = propsHost.querySelector(`[data-${field}="${fieldValue}"]`);
+      if (replacement) {
+        if (detailDrafts.has(focused) && replacement.value !== focused.value) {
+          replacement.value = focused.value;
+          detailDrafts.add(replacement);
+          replacement.addEventListener('blur', () => {
+            if (detailDrafts.has(replacement)) replacement.dispatchEvent(new Event('change'));
+          }, { once: true, signal: propAbort.signal });
+        }
+        replacement.focus({ preventScroll: true });
+      }
+    }
   }
 
   function renderProperties() {
@@ -1368,6 +1667,7 @@ export function mountModels(root, {
     anchorsSection?.dispose(); anchorsSection = null;
     propAbort?.abort(); propAbort = new AbortController();
     propSyncFns = [];
+    syncDetailLevels = null;
     propsSignature = propertiesShapeKey(current);
     const ps = propAbort.signal;
     actionsBar.replaceChildren();
@@ -1542,41 +1842,18 @@ export function mountModels(root, {
     fixSection.append(node('p', 'Quarter turns', 'place-muted'), turnRow);
     propsHost.append(fixSection);
 
-    // Detail levels section (hidden for built-ins).
     if (!record.builtin) {
-      const lodSection = node('section', null, 'library-map'); lodSection.dataset.modelLevels = '';
-      lodSection.append(node('h3', 'Detail levels'), node('p', 'Percentages of the original triangles (1–100, Full ≥ Mid ≥ Far).', 'place-muted'));
-      const lodGrid = node('div', null, 'library-lod-grid');
-      const lodInputs = LEVEL_NAMES.map((label, i) => {
-        const wrap = node('label', `${label} (%)`);
-        const input = node('input');
-        input.type = 'number'; input.min = '1'; input.max = '100'; input.step = '1';
-        input.dataset.lodPercent = String(i);
-        input.setAttribute('aria-label', `${label} detail percentage`);
-        wrap.append(input); lodGrid.append(wrap);
-        return input;
+      const { section, sync } = mountDetailLevels({
+        record: () => current, info: levelInfo, original: originalTriangles,
+        save: changes => patchModel(changes, { rebuildLevels: true }), report, signal: ps,
       });
-      const syncLods = () => {
-        const percents = current.lod_percent || DEFAULT_LOD_PERCENT;
-        lodInputs.forEach((el, i) => {
-          if (document.activeElement !== el) el.value = String(percents[i] ?? DEFAULT_LOD_PERCENT[i]);
-        });
-      };
-      syncLods();
-      propSyncFns.push(syncLods);
-      const commitPercents = () => {
-        const next = lodInputs.map(el => Number(el.value));
-        if (next.some(v => !Number.isInteger(v) || v < 1 || v > 100) || !(next[0] >= next[1] && next[1] >= next[2])) {
-          report(new Error('Detail levels must be whole percentages from 1 to 100, with Full ≥ Mid ≥ Far.'));
-          syncLods();
-          return;
-        }
-        cancelBuild(current.id);
-        patchModel(latest => (JSON.stringify(next) === JSON.stringify(latest.lod_percent) ? null : { lod_percent: next }), { rebuildLevels: true });
-      };
-      lodInputs.forEach(input => input.addEventListener('change', commitPercents, { signal: ps }));
-      lodSection.append(lodGrid);
-      propsHost.append(lodSection);
+      syncDetailLevels = sync;
+      propSyncFns.push(sync);
+      for (const input of section.querySelectorAll('[data-lod-percent], [data-lod-drift]')) {
+        input.addEventListener('input', () => detailDrafts.add(input), { signal: ps });
+        input.addEventListener('change', () => detailDrafts.delete(input), { signal: ps });
+      }
+      propsHost.append(section);
     }
 
     // Parts section: one createSlotRow per part, plus Real size / Model's own + Tiles.
@@ -1789,17 +2066,42 @@ export function mountModels(root, {
     drawGrid();
   }
 
-  async function select(id, entry = null, { skipAutoBuild = false } = {}) {
-    const turn = ++selectTurn;
+  async function select(id, entry = null, { skipAutoBuild = false, fallbackOnFailure = true } = {}) {
+    // Keep edits and thumbnails attached to the displayed model until the
+    // request succeeds and a different selection can take over.
+    const request = ++selectionRequest;
+    selectionPending = true;
+    closeCompare({ leavingModel: true });
+    paintCompare();
     placingAnchorKind = null;
     placePointer = null;
     canvas.classList.remove('library-canvas-placing');
-    const record = entry || await api('models/' + encodeURIComponent(id));
-    if (stopped || turn !== selectTurn) return;
+    let record;
+    try { record = entry || await api('models/' + encodeURIComponent(id)); }
+    finally {
+      if (request === selectionRequest) {
+        selectionPending = false;
+        if (!record && !stopped) {
+          if (current) {
+            current = latestRecord(current.id);
+            syncOrRenderProperties();
+            if (!previewMatchesLevel()) await showPreview({ refit: !loadedCurrentObject() });
+            else paintLevelBar();
+            queueDeferredThumbnail();
+          } else if (rows.length && fallbackOnFailure) {
+            await select(rows[0].id, null, { fallbackOnFailure: false }).catch(report);
+          } else paintCompare();
+        }
+      }
+    }
+    if (stopped || request !== selectionRequest) return;
+    const turn = ++selectTurn;
+    deferredThumbnail = null;
     rememberImport(record);
     current = record;
     currentLevel = 0;
     loadedTriangles = null;
+    displayedLevel = null;
     placingAnchorKind = null;
     selectedAnchorId = null;
     placePointer = null;
@@ -1813,7 +2115,7 @@ export function mountModels(root, {
     if (stopped || turn !== selectTurn) return;
     probePieceCount(record, turn);
     if (!skipAutoBuild && (!record.parts_version || (!record.builtin && pendingLevels(record).length))) {
-      if (!buildState.has(record.id)) startBuildLevels(record);
+      if (!activeBuild(record.id)) startBuildLevels(record);
     }
   }
 
@@ -1832,7 +2134,7 @@ export function mountModels(root, {
     if (pick) await select(pick);
     else status.textContent = 'Import a model to begin.';
   })().catch(error => {
-    if (!stopped) status.textContent = 'Models could not open. Reload to try again.';
+    if (!stopped && !current) status.textContent = 'Models could not open. Reload to try again.';
     report(error);
   });
 
@@ -1861,10 +2163,11 @@ export function mountModels(root, {
       // Dispose the retired cache right away when idle; otherwise its last active user drains it on release.
       if (oldCache.users <= 0) drainCache(oldCache);
     },
-    setActive(on) { modelsActive=!!on; preview.setActive(on); },
+    setActive(on) { modelsActive=!!on; if (!on) closeCompare(); preview.setActive(on); },
     stop() {
       if (stopped) return;
       stopped = true;
+      closeCompare();
       ++previewTurn;
       ++materialGen;
       previewPending = false;

@@ -3004,6 +3004,19 @@ def seed_library_model():
     return entry['id']
 
 
+def seed_library_compare():
+    """Seed the invented bench with a custom Mid reducer for the Compare shot."""
+    from services import twin_model_records
+    from services.twin_model_parts import DEFAULT_LOD_REDUCE
+    asset = seed_library_model()
+    record = twin_model_records.get(asset)
+    twin_model_records.update(asset, {
+        'lod_reduce': [DEFAULT_LOD_REDUCE, dict(DEFAULT_LOD_REDUCE, method='merge', drift=2, doubled=True),
+                       DEFAULT_LOD_REDUCE],
+    }, record['revision'])
+    return asset
+
+
 def seed_library_anchor_rotation():
     """Invented model and selected light point for the rotation/gizmo capture."""
     asset = seed_library_model()
