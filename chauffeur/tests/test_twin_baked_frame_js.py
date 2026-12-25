@@ -53,7 +53,10 @@ const copies = ['frame-one', 'frame-two'].map((pieceId, i) => {
     yard.add(mesh);
     return mesh;
 });
-yard.add(new THREE.Mesh(new THREE.PlaneGeometry(.1, .1), sourceMaterial));
+const unnamedParent = new THREE.Group();
+unnamedParent.name = 'Invented cabinet insert';
+unnamedParent.add(new THREE.Mesh(new THREE.PlaneGeometry(.1, .1), sourceMaterial));
+yard.add(unnamedParent);
 const stayLow = (name, data, flags = {}, material = new THREE.MeshStandardMaterial()) => {
     material.name = name;
     Object.assign(material.userData, flags);
@@ -132,11 +135,19 @@ await preparing;
 assert.ok(pauses > 0, 'preparation calls the supplied pause helper');
 const stats = frame.stats();
 console.log('Demo frame', JSON.stringify(stats));
+let lowTriangles = stats.color.triangles;
+scene.traverse(node => {
+    if (!node.layers.isEnabled(0) || !['model', 'surface'].includes(node.material?.userData.bakedFrame)) return;
+    for (let parent = node; parent; parent = parent.parent) if (!parent.visible) return;
+    const passes = node.material.transparent && node.material.side === THREE.DoubleSide && !node.material.forceSinglePass ? 2 : 1;
+    lowTriangles -= passes * node.geometry.index.count / 3;
+});
+console.log('Demo totals', JSON.stringify({parts: modelParts.reduce((n, copy) => n + copy.meshes.length, 0),
+    points: manifest.total, draws: stats.color.draws + stats.depth.draws, lowTriangles}));
 assert.ok(warmCalls > 1 && programs > 1 && weatherPrograms > 0 && clippedPrograms > 0);
 assert.equal(warmCalls, stats.programs);
 assert.ok(stats.before.draws > 0 && stats.color.draws > 0 && stats.depth.draws > 0);
 assert.ok(stats.programs >= 3 && stats.textureUnits <= 3);
-assert.equal(stats.low['unowned solid: Mesh'], 1);
 assert.ok(stats.low.glass > 0);
 assert.equal(stats.low['unlit model ranges'], 1);
 assert.deepEqual(stats.unlitModels.map(row => row.id), ['furniture:frame-missing-copy']);
@@ -320,6 +331,104 @@ assert.equal(allDepth.stats().depth.triangles, 0);
 allDepth.setDepthFirst(true);
 assert.equal(allDepth.stats().depth.triangles, 5);
 allDepth.dispose();
+
+const fixtureScene = new THREE.Scene();
+function faceMesh(faces, charted) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(faces.flatMap(([x, height]) =>
+        [x, 0, 0, x + .05, 0, 0, x, height, 0]), 3));
+    geometry.computeVertexNormals();
+    if (charted) {
+        geometry.setAttribute('uv3', new THREE.Float32BufferAttribute(faces.flatMap(() => [0, 0, 1, 0, 0, 1]), 2));
+        geometry.setAttribute('lmLightPage', new THREE.Float32BufferAttribute(faces.flatMap(([, , page]) =>
+            [page, page, page]), 1));
+    }
+    const mesh = new THREE.Mesh(geometry, sourceMaterial);
+    fixtureScene.add(mesh);
+    return mesh;
+}
+const slivers = faceMesh([[0, .05], [.1, .00001], [.2, .05], [.3, .00001],
+    [.4, .00001], [.5, .05], [.6, .00001], [.7, .05]], false);
+slivers.geometry.setIndex(Array.from({length: 24}, (_, i) => i));
+slivers.userData.snapRanges = ['sliver-a', 'sliver-b'].map((pieceId, i) =>
+    ({kind: 'furniture', pieceId, start: i * 12, count: 12}));
+const charted = faceMesh([[1, .05, 0], [1.1, .00001, -1], [1.2, .05, 0], [1.3, .05, -1],
+    [1.4, .00001, -1], [1.5, .05, 0], [1.6, .05, -1]], true);
+charted.userData = {kind: 'furniture', pieceId: 'charted'};
+const fixturePlan = {site: {furniture: ['sliver-a', 'sliver-b', 'charted'].map(id => ({id, kind: 'chair'}))}};
+const fixtureCopies = await modelCopies(fixtureScene, fixturePlan);
+const fixtureManifest = {page: 64, pages: 1, ...placePoints(fixtureCopies, {page: 64})};
+const fixtureRaw = packPoints(fixtureCopies, fixtureManifest);
+const fixturePoints = await readPoints(await compressPoints(fixtureRaw), fixtureRaw.length);
+const fixture = createBakedFrame({renderer, scene: fixtureScene, plan: fixturePlan, manifest: fixtureManifest,
+    points: fixturePoints, sum, depthFirst: false});
+await fixture.apply();
+const fixtureStats = fixture.stats();
+console.log('Sliver fixture', JSON.stringify({parts: fixtureCopies.map(copy => copy.meshes.length),
+    points: fixtureManifest.total, draws: fixtureStats.color.draws,
+    lowTriangles: fixtureScene.children.filter(node => node.name === 'Baked colour' && !node.material.userData.bakedFrame)
+        .reduce((count, node) => count + node.geometry.index.count / 3, 0)}));
+assert.deepEqual(fixtureCopies.map(copy => copy.meshes.length), [1, 1, 1]);
+assert.deepEqual(fixtureStats.low, {});
+assert.equal(fixtureStats.color.triangles, 13);
+assert.equal(fixtureStats.omittedUnchartedTriangles, 2);
+assert.equal(fixtureStats.color.draws, 2);
+assert.equal(stats.low['unowned solid: Invented cabinet insert'], 1);
+const fixtureHits = (x, y) => new THREE.Raycaster(new THREE.Vector3(x, y, 1), new THREE.Vector3(0, 0, -1))
+    .intersectObjects(fixtureScene.children, true).map(hit => hit.faceIndex);
+assert.deepEqual(fixtureHits(1.321, .01), [3]);
+assert.deepEqual(fixtureHits(1.421, .000001), [], 'a model row must not pick the slivers in its gaps');
+assert.deepEqual(fixtureHits(1.521, .01), [5], 'the chart in the gap remains pickable exactly once');
+assert.deepEqual(fixtureHits(1.621, .01), [6]);
+const litDraw = fixtureScene.children.find(node => node.material?.userData.bakedFrame === 'model');
+for (const {id, meshes: [part]} of fixtureCopies) {
+    const model = fixtureManifest.models.find(model => model.id === id);
+    const range = litDraw.userData.snapRanges.find(range => range.pieceId === id.split(':')[1]);
+    const actual = litDraw.geometry.index.array.slice(range.start, range.start + range.count)
+        .map(i => litDraw.geometry.attributes.bakedPoint.getX(i));
+    const expected = Array.from({length: part.geometry.index?.count ?? part.geometry.attributes.position.count},
+        (_, i) => model.first + part.points.index[part.geometry.index?.getX(i) ?? i]);
+    assert.deepEqual([...actual], expected);
+}
+fixture.dispose();
+
+const missingChartPoints = new Map(fixturePoints);
+missingChartPoints.delete('furniture:charted');
+const partial = createBakedFrame({renderer, scene: fixtureScene, plan: fixturePlan, manifest: fixtureManifest,
+    points: missingChartPoints, sum, depthFirst: false});
+await partial.apply();
+assert.equal(partial.stats().low['uncharted surface triangles'], 1);
+assert.equal(partial.stats().color.triangles, 13);
+const lowDraw = fixtureScene.children.find(node => node.name === 'Baked colour' && !node.material.userData.bakedFrame);
+assert.equal(lowDraw.geometry.index.count / 3, 2);
+partial.dispose();
+
+const originalScheduler = globalThis.scheduler;
+const originalPerformance = globalThis.performance;
+let defaultPauses = 0;
+try {
+    let now = 0;
+    globalThis.performance = {now: () => (now += 3)};
+    globalThis.scheduler = {yield: async () => {
+        defaultPauses++;
+        await new Promise(resolve => setImmediate(resolve));
+        fixtureCancelled.restore();
+    }};
+    const fixtureCancelled = createBakedFrame({renderer, scene: fixtureScene, plan: fixturePlan,
+        manifest: fixtureManifest, points: fixturePoints, sum});
+    await fixtureCancelled.apply();
+    assert.equal(defaultPauses, 1, 'apply stops at the first default pause after restore');
+    assert.equal(fixtureCancelled.stats().color.draws, 0);
+    assert.equal(fixtureScene.children.length, 2);
+    assert.equal(slivers.layers.mask, 1);
+    globalThis.scheduler.yield = () => new Promise(resolve => setImmediate(resolve));
+    await fixtureCancelled.apply();
+    assert.equal(fixtureCancelled.stats().color.triangles, 13);
+    fixtureCancelled.dispose();
+} finally {
+    globalThis.scheduler = originalScheduler;
+    globalThis.performance = originalPerformance;
+}
 """
 
 

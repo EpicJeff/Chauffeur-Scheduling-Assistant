@@ -304,7 +304,7 @@ export function frameFallback(mesh, detail, {pointWalk = false} = {}) {
     if (data.visibilityGeometry || data.setRangeVisibility && !data.fixtureModelBatch) return 'custom range visibility';
     const {base} = environmentBindings(material);
     const key = material.customProgramCacheKey();
-    for (const hook of ['underwater-6', 'fire-embers-v2', 'solarWave']) {
+    for (const hook of ['underwater-6', 'fire-embers-v2', 'solarWave', 'granite-neutral-light-1']) {
         if (key.includes(hook)) return 'material shader hook: ' + hook;
     }
     if (base !== THREE.Material.prototype.onBeforeCompile && !key.includes('|lm-') && !key.includes(MODEL_LIGHT_CACHE_SUFFIX)) {
@@ -329,12 +329,17 @@ export function triangleArea(geometry, matrixWorld) {
 
 export const minUnchartedArea = 1e-6;
 
-export function chartedFace(geometry, offset, pages = Infinity) {
+export function hasChartAttributes(geometry) {
+    return geometry?.attributes.uv3 && geometry.attributes.lmLightPage
+        && (!geometry.userData.bakeExcluded || geometry.userData.bakeHeightfield);
+}
+
+// Call after hasChartAttributes has established that the page attribute is usable.
+export function chartPage(geometry, offset) {
     const page = geometry.attributes.lmLightPage;
-    if (!page || !geometry.attributes.uv3 || geometry.userData.bakeExcluded && !geometry.userData.bakeHeightfield) return false;
     const a = page.getX(vertexAt(geometry, offset));
-    return Number.isInteger(a) && a >= 0 && a < pages && a === page.getX(vertexAt(geometry, offset + 1))
-        && a === page.getX(vertexAt(geometry, offset + 2));
+    return Number.isInteger(a) && a >= 0 && a === page.getX(vertexAt(geometry, offset + 1))
+        && a === page.getX(vertexAt(geometry, offset + 2)) ? a : -1;
 }
 
 function pieceId(data) {
@@ -349,6 +354,14 @@ function pointOwner(node) {
     if (data.solarConduitMetal != null) return `solar_conduit:${data.solarConduitMetal}`;
     if (node.geometry?.userData.bakeHeightfield && data.terrain) return 'terrain:lawn';
     return pieceId(data);
+}
+
+function unownedLabel(node, material) {
+    for (let ancestor = node; ancestor; ancestor = ancestor.parent) {
+        const label = ancestor.name || pointOwner(ancestor);
+        if (label) return 'unowned solid: ' + label;
+    }
+    return 'unowned solid: ' + (material.name || node.type);
 }
 
 const geometryCache = new WeakMap();
@@ -381,9 +394,11 @@ function indexAttribute(indices, corners) {
 }
 
 function geometryRange(part) {
-    const {node: {geometry}, start, count, mirrored, indices} = part;
+    const {node: {geometry}, start, count, ranges, mirrored, indices} = part;
     if (part.whole && !mirrored && !geometry.index && !geometry.groups.length) return geometry;
-    const cache = geometryState(geometry).ranges, key = `${start}:${count}:${mirrored}`;
+    const cache = geometryState(geometry).ranges;
+    const key = ranges ? `${mirrored}:${ranges.map(({start, end}) => `${start}:${end}`).join(',')}`
+        : `${start}:${count}:${mirrored}`;
     if (cache.has(key)) return cache.get(key);
     const slice = new THREE.BufferGeometry();
     if (indices) slice.setIndex(indexAttribute(indices, part.corners));
@@ -411,7 +426,7 @@ function copyComponents(attribute, vertex, values, from, to) {
 export function budget(pause) {
     let start = performance.now();
     return {
-        due: () => !!pause && performance.now() - start >= 4,
+        due: () => !!pause && performance.now() - start >= 6,
         async yield() {
             await pause();
             start = performance.now();
@@ -422,28 +437,33 @@ export function budget(pause) {
 const BATCH = 4096;
 
 async function numberCorners(part, clock) {
-    const {node: {geometry}, start, count, mirrored} = part;
-    if (!geometry.index) {
+    const {node: {geometry}, start, count, ranges, mirrored} = part;
+    if (!geometry.index && !ranges) {
         part.corners = count;
         part.vertex = i => start + frontCorner(i, mirrored);
         return;
     }
     const countPosition = geometry.attributes.position.count;
-    const sourceToPart = new Uint32Array(countPosition);
-    const vertices = new Uint32Array(Math.min(count, countPosition)), indices = new Uint32Array(count);
-    const index = geometry.index.array;
-    let corners = 0;
-    for (let offset = 0; offset < count; offset += BATCH) {
-        const stop = Math.min(count, offset + BATCH);
-        for (let i = offset; i < stop; i++) {
-            const source = index[start + frontCorner(i, mirrored)];
-            if (!sourceToPart[source]) {
-                vertices[corners] = source;
-                sourceToPart[source] = ++corners;
+    const index = geometry.index?.array;
+    const sourceToPart = index && new Uint32Array(countPosition);
+    const vertices = new Uint32Array(Math.min(count, countPosition));
+    const indices = index && new Uint32Array(count);
+    let corners = 0, cursor = 0;
+    for (const range of ranges || [{start, end: start + count}]) {
+        for (let i = range.start; i < range.end; i++, cursor++) {
+            const offset = frontCorner(i, mirrored);
+            if (index) {
+                const source = index[offset];
+                if (!sourceToPart[source]) {
+                    vertices[corners] = source;
+                    sourceToPart[source] = ++corners;
+                }
+                indices[cursor] = sourceToPart[source] - 1;
+            } else {
+                vertices[corners++] = offset;
             }
-            indices[i] = sourceToPart[source] - 1;
+            if ((cursor + 1) % BATCH === 0 && clock.due()) await clock.yield();
         }
-        if (clock.due()) await clock.yield();
     }
     Object.assign(part, {vertices: vertices.subarray(0, corners), indices, corners, vertex: i => vertices[i]});
 }
@@ -562,8 +582,7 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause)} 
             const fallback = moving || frameFallback(node, null, {pointWalk: true});
             const reason = materialSkip(material, node) || fallback;
             const mirrored = node.matrixWorld.determinant() < 0;
-            const area = triangleArea(geometry, node.matrixWorld);
-            const eligible = offset => !chartedFace(geometry, offset) && area(offset) >= minUnchartedArea;
+            const area = hasChartAttributes(geometry) ? triangleArea(geometry, node.matrixWorld) : null;
             let rangeIndex = 0;
             for (let start = first; start + 2 < last;) {
                 while (entries[rangeIndex]?.start + entries[rangeIndex]?.count <= start) rangeIndex++;
@@ -584,23 +603,32 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause)} 
                 } else {
                     // Geometry is in the garage door's bind pose. Only its bones move,
                     // so these checks and the exported triangles use the closed leaf.
-                    let uncharted = start;
-                    for (let offset = start; offset <= end; offset += 3) {
-                        if (offset === end || !eligible(offset)) {
-                            if (uncharted < offset) {
-                                if (!id) {
-                                    const label = `unowned solid: ${node.name || material.name || node.type}`;
-                                    if (!unowned.has(node)) skip(label);
-                                    unowned.set(node, label);
-                                    break;
-                                }
-                                yield {id, node, start: uncharted, count: offset - uncharted, whole: uncharted === 0 && offset === total,
-                                    matrix: node.matrixWorld.clone(), material, mirrored, moving: node.isSkinnedMesh, cut,
-                                    path: [...path, (inside && range.partKey) || d.partKey || material.name]};
+                    const ranges = [];
+                    let count = 0;
+                    if (!area) {
+                        ranges.push({start, end});
+                        count = end - start;
+                    } else {
+                        for (let offset = start; offset < end; offset += 3) {
+                            if (chartPage(geometry, offset) < 0 && area(offset) >= minUnchartedArea) {
+                                const previous = ranges.at(-1);
+                                if (previous?.end === offset) previous.end += 3;
+                                else ranges.push({start: offset, end: offset + 3});
+                                count += 3;
+                                if (!id) break;
                             }
-                            uncharted = offset + 3;
+                            if (offset % (3 * 1024) === 0) yield;
                         }
-                        if (offset % (3 * 1024) === 0) yield;
+                    }
+                    if (count && id) {
+                        const first = ranges[0].start;
+                        yield {id, node, start: first, count, ranges: ranges.length > 1 ? ranges : null,
+                            whole: first === 0 && count === total, matrix: node.matrixWorld.clone(), material, mirrored,
+                            moving: node.isSkinnedMesh, cut, path: [...path, (inside && range.partKey) || d.partKey || material.name]};
+                    } else if (count && !unowned.has(node)) {
+                        const label = unownedLabel(node, material);
+                        skip(label);
+                        unowned.set(node, label);
                     }
                 }
                 start = end;
@@ -710,7 +738,7 @@ function checkCorners(part) {
             if (v > max[axis]) { max[axis] = v; high[axis] = i; }
         }
     }
-    const chosen = new Set([...low, ...high]);
+    const chosen = new Set([0, ...low, ...high]);
     const size = Math.min(16, part.corners);
     const spread = size - chosen.size;
     for (let i = 1; i <= spread; i++) chosen.add(Math.floor(i * (part.corners - 1) / (spread + 1)));
@@ -729,19 +757,128 @@ export function pointMapRows(copies, {models}) {
     }));
 }
 
-function matches(part, saved, world) {
-    if (part.corners !== saved.corners || part.count / 3 !== saved.sourceTriangles) return false;
-    const pos = part.node.geometry.attributes.position;
-    for (const [i, x, y, z] of saved.check) {
-        world.fromBufferAttribute(pos, part.vertex(i)).applyMatrix4(part.matrix);
-        const distance = (world.x - x) ** 2 + (world.y - y) ** 2 + (world.z - z) ** 2;
-        if (!(distance <= .001 ** 2)) return false;
+const matchDistance = .001;
+const shapeKey = (corners, triangles) => `${corners}:${triangles}`;
+const cell = value => Math.floor(value / (2 * matchDistance));
+const cellKey = (x, y, z) => `${x}:${y}:${z}`;
+const nearbyCells = value => new Set([cell(value - matchDistance), cell(value), cell(value + matchDistance)]);
+
+async function indexRows(rows, clock) {
+    const shapes = new Map();
+    for (const [i, row] of rows.entries()) {
+        const shape = shapeKey(row.corners, row.sourceTriangles);
+        if (!shapes.has(shape)) shapes.set(shape, {cells: new Map(), unanchored: []});
+        const {cells, unanchored} = shapes.get(shape);
+        const anchor = row.check.find(([corner]) => corner === 0);
+        if (anchor) {
+            const [, x, y, z] = anchor;
+            const key = cellKey(cell(x), cell(y), cell(z));
+            if (!cells.has(key)) cells.set(key, []);
+            cells.get(key).push(i);
+        } else {
+            unanchored.push(i);
+        }
+        if ((i + 1) % 256 === 0 && clock.due()) await clock.yield();
     }
-    return true;
+    return shapes;
+}
+
+function matchScore(saved, positionAt) {
+    let farthest = 0;
+    for (const [i, x, y, z] of saved.check) {
+        const [px, py, pz] = positionAt(i);
+        const distance = (px - x) ** 2 + (py - y) ** 2 + (pz - z) ** 2;
+        if (!(distance <= matchDistance ** 2)) return Infinity;
+        farthest = Math.max(farthest, distance);
+    }
+    return farthest;
+}
+
+const byScore = (a, b) => a.score - b.score || a.row - b.row;
+
+async function candidates(part, rows, shapes, clock, {skip, all = false} = {}) {
+    const shape = shapes.get(shapeKey(part.corners, part.count / 3));
+    if (!shape) return all ? [] : null;
+    const pos = part.node.geometry.attributes.position;
+    const world = new THREE.Vector3(), sampled = new Map();
+    const positionAt = i => {
+        if (!sampled.has(i)) sampled.set(i, world.fromBufferAttribute(pos, part.vertex(i)).applyMatrix4(part.matrix).toArray());
+        return sampled.get(i);
+    };
+    const [x, y, z] = positionAt(0);
+    const lists = [shape.unanchored];
+    const nearY = nearbyCells(y), nearZ = nearbyCells(z);
+    for (const a of nearbyCells(x)) {
+        for (const b of nearY) {
+            for (const c of nearZ) {
+                const bucket = shape.cells.get(cellKey(a, b, c));
+                if (bucket) lists.push(bucket);
+            }
+        }
+    }
+    const found = [];
+    let best = null, scanned = 0;
+    for (const list of lists) for (const row of list) {
+        if (++scanned % 128 === 0 && clock.due()) await clock.yield();
+        if (skip?.(row)) continue;
+        const score = matchScore(rows[row], positionAt);
+        if (score === Infinity) continue;
+        const candidate = {row, score};
+        if (all) found.push(candidate);
+        else {
+            if (!best || byScore(candidate, best) < 0) best = candidate;
+            // Lists are in row order. A later exact match in this list cannot win.
+            if (score === 0) break;
+        }
+    }
+    return all ? found.sort(byScore) : best;
+}
+
+async function pairRows(parts, rows, shapes, clock) {
+    const rowToPart = new Int32Array(rows.length).fill(-1);
+    const partToRow = new Int32Array(parts.length).fill(-1);
+    const assign = (part, row) => {
+        rowToPart[row] = part;
+        partToRow[part] = row;
+    };
+    for (const [part, drawn] of parts.entries()) {
+        const closest = await candidates(drawn, rows, shapes, clock, {skip: row => rowToPart[row] !== -1});
+        if (closest) {
+            assign(part, closest.row);
+        } else {
+            // Find an alternating path to a free row before declaring a
+            // mismatch. Each visited row has one predecessor and one mate.
+            const from = new Map(), queue = [part];
+            let free = -1;
+            for (let i = 0; i < queue.length && free === -1; i++) {
+                const current = queue[i];
+                const options = await candidates(parts[current], rows, shapes, clock, {all: true, skip: row => from.has(row)});
+                for (const {row} of options) {
+                    from.set(row, current);
+                    const occupied = rowToPart[row];
+                    if (occupied === -1) {
+                        free = row;
+                        break;
+                    }
+                    queue.push(occupied);
+                    if (clock.due()) await clock.yield();
+                }
+            }
+            if (free === -1) return null;
+            while (free !== -1) {
+                const current = from.get(free), prior = partToRow[current];
+                assign(current, free);
+                free = prior;
+                if (clock.due()) await clock.yield();
+            }
+        }
+        if (clock.due()) await clock.yield();
+    }
+    return partToRow;
 }
 
 async function litGeometry(part, saved, first, clock, attributeNames) {
-    const {node: {geometry: source}, start, whole, mirrored, corners} = part;
+    const {node: {geometry: source}, whole, mirrored, corners} = part;
     const split = !!saved.parents.length;
     const geometry = new THREE.BufferGeometry();
     geometry.name = source.name;
@@ -762,7 +899,7 @@ async function litGeometry(part, saved, first, clock, attributeNames) {
             if (!attribute) continue;
             const stride = attribute.itemSize;
             const values = new Float32Array(numbers.length * stride);
-            const vertex = native ? i => start + i : part.vertex;
+            const vertex = native ? i => part.vertex(frontCorner(i, mirrored)) : part.vertex;
             for (let offset = 0; offset < corners; offset += BATCH) {
                 copyComponents(attribute, vertex, values, offset, Math.min(corners, offset + BATCH));
                 if (clock.due()) await clock.yield();
@@ -790,7 +927,7 @@ async function litGeometry(part, saved, first, clock, attributeNames) {
             geometry.setIndex(new THREE.BufferAttribute(index, 1));
         }
     }
-    const dest = native ? (whole ? part.vertex : i => part.vertex(i) - start) : i => i;
+    const dest = native ? (whole ? part.vertex : i => frontCorner(i, mirrored)) : i => i;
     for (let offset = 0; offset < saved.points.length; offset += BATCH) {
         const stop = Math.min(saved.points.length, offset + BATCH);
         for (let i = offset; i < stop; i++) numbers[dest(i)] = first + saved.points[i];
@@ -808,7 +945,7 @@ async function litGeometry(part, saved, first, clock, attributeNames) {
 export async function applyPoints(root, plan, file, models, {pause, attributes} = {}) {
     const clock = budget(pause);
     const {copies, alternates, unowned} = await walkModelParts(root, plan, {clock});
-    const world = new THREE.Vector3(), lit = [], unlit = [];
+    const lit = [], unlit = [];
     const byId = new Map(models.map(model => [model.id, model]));
     const ids = new Set([...byId.keys(), ...copies.keys()]);
     for (const id of ids) {
@@ -819,38 +956,25 @@ export async function applyPoints(root, plan, file, models, {pause, attributes} 
                 : 'Model missing from the scene'});
             continue;
         }
-        const used = new Set(), pairs = [];
-        for (const part of parts) {
-            let i = 0;
-            for (; i < saved.parts.length; i++) {
-                if (!used.has(i) && matches(part, saved.parts[i], world)) break;
-                if (clock.due()) await clock.yield();
-            }
-            if (i === saved.parts.length) break;
-            used.add(i);
-            pairs.push([part, saved.parts[i]]);
-            if (clock.due()) await clock.yield();
-        }
-        if (pairs.length !== parts.length) {
+        const shapes = await indexRows(saved.parts, clock);
+        const pairing = await pairRows(parts, saved.parts, shapes, clock);
+        if (!pairing) {
             unlit.push({id, reason: 'A drawn part differs from the baked model'});
             continue;
         }
         // A cutaway may show a second copy of an opening. Its exact matching
         // ranges reuse the physical opening's numbers without adding blockers.
+        const pairs = parts.map((part, i) => [part, saved.parts[pairing[i]]]);
         for (const part of alternates.get(id) || []) {
-            let row;
-            for (const candidate of saved.parts) {
-                if (matches(part, candidate, world)) { row = candidate; break; }
-                if (clock.due()) await clock.yield();
-            }
-            if (row) pairs.push([part, row]);
+            const match = await candidates(part, saved.parts, shapes, clock);
+            if (match) pairs.push([part, saved.parts[match.row]]);
         }
         const bound = [];
         for (const [part, row] of pairs) {
-            const {node, start, count, matrix, material, moving} = part;
+            const {node, start, count, ranges, matrix, material, moving} = part;
             const names = attributes?.(node, node.material);
             const geometry = await litGeometry(part, row, model.first, clock, names);
-            bound.push({node, start, count, matrix, material, moving, geometry});
+            bound.push({node, start, count, ranges, matrix, material, moving, geometry});
         }
         lit.push({id, parts: bound});
         if (clock.due()) await clock.yield();

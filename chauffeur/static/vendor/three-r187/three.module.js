@@ -17185,7 +17185,8 @@ class WebGLRenderer {
 
 		// Compile
 
-		// Chauffeur viewer only. Stock compile/compileAsync still serve the editor
+		// Chauffeur patch (VENDORED.md): incremental viewer program warm-up.
+		// Stock compile/compileAsync still serve the editor
 		// and bake runner. Capture lights once, while the requested rig is active.
 		this.createProgramWarmup = function ( root, camera, scene, options ) {
 
@@ -17241,6 +17242,7 @@ class WebGLRenderer {
 					const parameters = programCache.getParameters( material, lights.lights.state,
 						lights.shadowsArray, passScene, object, lights.lightProbeGridArray, destination, shadowsEnabled );
 					const key = programCache.getProgramCacheKey( parameters );
+					// Chauffeur patch (VENDORED.md): deduplicate by exact renderer program key.
 					if ( options.programKeys?.has( key ) ) return;
 					let keys = visited.get( material );
 					if ( ! keys ) { keys = new Set(); visited.set( material, keys ); }
@@ -17311,6 +17313,7 @@ class WebGLRenderer {
 
 		};
 
+		// End Chauffeur program warm-up patch.
 		function prepareMaterial( material, scene, camera, object ) {
 
 			if ( _nodesHandler !== null && material.isNodeMaterial ) _nodesHandler.setObject( object, material );

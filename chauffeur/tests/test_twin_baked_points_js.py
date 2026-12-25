@@ -89,6 +89,46 @@ const decode = async (copies, points) => {
 };
 
 {
+    const id = 'furniture:close-parts', plan = {site: {furniture: [{id: 'close-parts', kind: 'chair'}]}};
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, .05, 0, 0, 0, .05, 0], 3));
+    const make = offsets => {
+        const owner = new THREE.Group();
+        owner.userData = {kind: 'furniture', pieceId: 'close-parts'};
+        for (const x of offsets) {
+            const mesh = new THREE.Mesh(geometry, sharedMaterial);
+            mesh.position.x = x;
+            owner.add(mesh);
+        }
+        return owner;
+    };
+    async function pair(saved, drawn, expected) {
+        const copies = await modelCopies(make(saved), plan);
+        const points = placePoints(copies, {page: 64});
+        const file = await decode(copies, points);
+        const rows = file.get(id).parts;
+        // Control the order independently of the exporter's geometry hash.
+        rows.sort((a, b) => saved.indexOf(a.check.find(([i]) => i === 0)[1])
+            - saved.indexOf(b.check.find(([i]) => i === 0)[1]));
+        const bound = await applyPoints(make(drawn), plan, file, points.models);
+        if (expected) {
+            assert.deepEqual(bound.unlit, []);
+            assert.deepEqual(bound.lit[0].parts.map(part => part.geometry.attributes.bakedPoint.getX(0)),
+                expected.map(x => rows.find(row => row.check.find(([i]) => i === 0)[1] === x).points[0]));
+        } else {
+            assert.deepEqual(bound.lit, []);
+            assert.deepEqual(bound.unlit, [{id, reason: 'A drawn part differs from the baked model'}]);
+        }
+    }
+    await pair([0, .0015], [.00065, 0], [.0015, 0]);
+    await pair([.0015, 0], [0, .00065], [0, .0015]);
+    await pair([0, .0015, .003], [.00065, .00215, 0], [.0015, .003, 0]);
+    await pair([0, .0015], [.0014, .0001], [.0015, 0]);
+    await pair([0, .0015], [.0008, .0007], [.0015, 0]);
+    await pair([0, .0015, .003], [.00065, .00215, .005], null);
+}
+
+{
 // All four vertices still occur in the same order after adding a third face.
 const indexed = new THREE.Mesh(new THREE.PlaneGeometry(.08, .08), new THREE.MeshStandardMaterial());
 indexed.geometry.userData.bakeExcluded = true;
@@ -176,6 +216,23 @@ for (const split of [false, true]) {
     compareCopies(await modelCopies(earlyRoot, yardPlan), await modelCopies(lateRoot, yardPlan));
     await transfer(earlyRoot, lateRoot, yardPlan, split);
     await transfer(lateRoot, earlyRoot, yardPlan, split);
+}
+for (const indexed of [false, true]) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, .6, 1.2].flatMap(x =>
+        [x, 0, 0, x + .4, 0, 0, x, .05, 0]), 3));
+    geometry.setAttribute('uv3', new THREE.Float32BufferAttribute(new Float32Array(18), 2));
+    geometry.setAttribute('lmLightPage', new THREE.Float32BufferAttribute([-1, -1, -1, 0, 0, 0, -1, -1, -1], 1));
+    if (indexed) geometry.setIndex([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    geometry.computeVertexNormals();
+    const mesh = new THREE.Mesh(geometry, sharedMaterial);
+    mesh.userData = {kind: 'furniture', pieceId: 'charted-mirror'};
+    mesh.scale.x = -1;
+    const plan = {site: {furniture: [{id: 'charted-mirror', kind: 'chair'}]}};
+    const parts = (await walkModelParts(mesh, plan)).copies.get('furniture:charted-mirror');
+    assert.equal(parts.length, 1);
+    assert.equal(parts[0].count, 6);
+    await transfer(mesh, mesh, plan, true);
 }
 const nested = new THREE.Group(), indexedPlan = {site: {furniture: []}};
 nested.scale.x = -1;

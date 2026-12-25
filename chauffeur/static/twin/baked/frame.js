@@ -2,8 +2,11 @@ import * as THREE from 'three';
 import {SOURCE_LAYER} from '../fixture_models.js';
 import {bakeAuthoredGlow} from '../bake/source.js';
 import {programReady} from '../program_links.js';
+import {taskYielder} from '../task_yielder.js';
 import {bakedMaterial, frameBindings} from './frame_material.js';
-import {applyPoints, budget, chartedFace, frameFallback, frontCorner, minUnchartedArea, triangleArea} from './model_points.js';
+import {
+    applyPoints, budget, chartPage, frameFallback, frontCorner, hasChartAttributes, minUnchartedArea, triangleArea,
+} from './model_points.js';
 
 const countOf = geometry => geometry.index?.count ?? geometry.attributes.position.count;
 const vertexAt = (geometry, corner) => geometry.index?.getX(corner) ?? corner;
@@ -17,29 +20,41 @@ const isVisible = mesh => {
 };
 const isShown = mesh => !!(mesh.layers.mask & 1) && isVisible(mesh);
 
-function* spans(mesh, kind, parts, pages, area) {
+function* spans(mesh, parts, pages, area) {
     const geometry = mesh.geometry;
     const first = geometry.drawRange.start, last = Math.min(countOf(geometry), first + geometry.drawRange.count);
     const owners = mesh.userData.snapRanges || geometry.userData.snapRanges || [];
-    const classify = i => kind === 'surface' && chartedFace(geometry, i, pages) ? 'surface'
-        : kind === 'surface' && area(i) < minUnchartedArea ? 'omitted' : 'low';
-    let ownerIndex = 0, partIndex = 0;
+    const classify = i => {
+        if (!area) return 'low';
+        const page = chartPage(geometry, i);
+        if (page >= 0) return page < pages ? 'surface' : 'low';
+        return area(i) < minUnchartedArea ? 'omitted' : 'low';
+    };
+    let ownerIndex = 0, partIndex = 0, rangeIndex = 0;
     for (let start = first; start + 2 < last;) {
         while (owners[ownerIndex]?.start + owners[ownerIndex]?.count <= start) ownerIndex++;
-        while (parts[partIndex]?.start + parts[partIndex]?.count <= start) partIndex++;
         const range = owners[ownerIndex], part = parts[partIndex];
         const owner = range?.start <= start ? range : mesh.userData;
         let end = Math.min(last, range ? range.start > start ? range.start : range.start + range.count : last);
-        if (part?.start === start) {
-            const drawGeometry = part.geometry;
-            const at = drawGeometry.drawRange.start;
-            const count = Math.min(countOf(drawGeometry) - at, drawGeometry.drawRange.count);
-            yield {owner, geometry: drawGeometry, start: at, count, kind: 'model', moving: part.moving, sourceStart: start,
-                sourceEnd: start + part.count};
-            start += part.count;
+        const coverage = part?.ranges?.[rangeIndex];
+        const coveredStart = coverage?.start ?? part?.start;
+        if (coveredStart === start) {
+            // Submit all the part's faces once, then classify only the gaps.
+            if (rangeIndex === 0) {
+                const drawGeometry = part.geometry;
+                const at = drawGeometry.drawRange.start;
+                const count = Math.min(countOf(drawGeometry) - at, drawGeometry.drawRange.count);
+                yield {owner, geometry: drawGeometry, start: at, count, kind: 'model', moving: part.moving,
+                    sourceStart: start, sourceEnd: part.ranges?.at(-1).end ?? start + part.count, sourceRanges: part.ranges};
+            }
+            start = coverage?.end ?? start + part.count;
+            if (++rangeIndex >= (part.ranges?.length ?? 1)) {
+                partIndex++;
+                rangeIndex = 0;
+            }
             continue;
         }
-        if (part) end = Math.min(end, part.start);
+        if (part) end = Math.min(end, coveredStart);
         const rowKind = classify(start);
         let stop = start + 3;
         // Even a single enormous receiver must periodically yield during classification.
@@ -48,6 +63,20 @@ function* spans(mesh, kind, parts, pages, area) {
         yield {owner, geometry, start, count: stop - start, kind: rowKind, sourceStart: start, sourceEnd: stop};
         start = stop;
     }
+}
+
+function coversCorner(row, corner) {
+    if (!row.pieceVisible || corner < row.sourceStart || corner >= row.sourceEnd) return false;
+    if (!row.sourceRanges) return true;
+    let low = 0, high = row.sourceRanges.length;
+    while (low < high) {
+        const mid = (low + high) >>> 1;
+        const {start, end} = row.sourceRanges[mid];
+        if (corner < start) high = mid;
+        else if (corner >= end) low = mid + 1;
+        else return true;
+    }
+    return false;
 }
 
 function attributes(geometry, kind, material) {
@@ -202,7 +231,7 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false) {
             node.raycast(raycaster, sourceHits);
             for (const hit of sourceHits) {
                 const corner = hit.faceIndex * 3;
-                if (rayRows.some(row => row.pieceVisible && corner >= row.sourceStart && corner < row.sourceEnd)) hits.push(hit);
+                if (rayRows.some(row => coversCorner(row, corner))) hits.push(hit);
             }
         }
     };
@@ -363,7 +392,13 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
     }
 
     async function prepare({pause} = {}) {
-        pause ??= () => new Promise(resolve => setTimeout(resolve, 0));
+        const yielder = pause == null ? taskYielder() : null;
+        const wait = pause ?? yielder.yield;
+        const cancelled = {};
+        pause = async () => {
+            await wait();
+            if (stamp !== revision) throw cancelled;
+        };
         const stamp = revision, clock = budget(pause);
         const color = [], depth = [], records = [], nodes = [], low = {}, missing = [];
         const before = tally(), materials = new Set(), shapes = new Map(), groups = new Map();
@@ -380,8 +415,8 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             for (const batch of [...color, ...depth]) batch.mesh.geometry.dispose();
             for (const material of materials) material.dispose();
         };
-        pieceVisibility?.restore({keepHiddenPads: true});
         try {
+            pieceVisibility?.restore({keepHiddenPads: true});
             if (clock.due()) await clock.yield();
             // applyPoints reads the original ranges and keeps changes off the source geometry.
             const bound = await applyPoints(scene, plan, points, manifest.models || [], {
@@ -421,8 +456,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 const parts = byNode.get(node) || [];
                 byNode.delete(node);
                 const geometry = node.geometry;
-                const chart = geometry?.attributes.uv3 && geometry.attributes.lmLightPage
-                    && (!geometry.userData.bakeExcluded || geometry.userData.bakeHeightfield);
+                const chart = hasChartAttributes(geometry);
                 if (reason || !parts.length && !chart) {
                     countLow(reason || bound.unowned.get(node)
                         || (node.geometry?.userData.bakeExcluded ? 'no baked model points' : 'no baked chart'));
@@ -439,7 +473,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 parts.sort((a, b) => a.start - b.start);
                 const rows = record.rayRows;
                 let transformed = false, hasLow = false;
-                for (const span of spans(node, chart ? 'surface' : 'model', parts, manifest.pages, area)) {
+                for (const span of spans(node, parts, manifest.pages, area)) {
                     transformed ||= span.kind !== 'low';
                     hasLow ||= span.kind === 'low';
                     if (span.kind === 'omitted') omittedUnchartedTriangles += span.count / 3;
@@ -521,14 +555,14 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                     materials.add(opaque); materials.add(clipped);
                 }
                 const batch = await makeBatch(rows, layout, parent, material, clock);
+                batch.variants = variants;
+                color.push(batch);
                 // Point subdivision can allocate temporary copies of large
                 // buffers. The draw and ray paths only need the recorded span.
                 if (kind === 'model') for (const row of rows) {
                     row.geometry = null;
                     if (clock.due()) await clock.yield();
                 }
-                batch.variants = variants;
-                color.push(batch);
                 if (stamp !== revision) { disposeBuilt(); return; }
             }
             const depthMaterials = new Map(), depthParents = new Map();
@@ -556,8 +590,9 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             state = {before, color, depth, depthParents, records, nodes, low, missing, materials, programs, omittedUnchartedTriangles};
         } catch (error) {
             disposeBuilt();
-            throw error;
+            if (error !== cancelled) throw error;
         } finally {
+            yielder?.dispose();
             pieceVisibility?.apply(scene);
         }
         beforeRender();
