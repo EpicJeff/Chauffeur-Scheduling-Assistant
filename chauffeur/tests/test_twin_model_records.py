@@ -314,20 +314,33 @@ class RecordTests(unittest.TestCase):
             original = self.get(asset)
             self.assertIsNone(original['texture_density'])
             self.assertIs(original['keep_materials'], False)
-            self.assertIs(original['normal_maps'], False)
+            self.assertIsNone(original['normal_maps'])
             changed = self.change({'texture_density': 48.5, 'keep_materials': True, 'normal_maps': True}, asset=asset)
             self.assertEqual(changed['texture_density'], 48.5)
             self.assertIs(changed['keep_materials'], True)
             self.assertIs(changed['normal_maps'], True)
-            for action, expected in [('undo', None), ('redo', 48.5), ('reset', None)]:
+            from services.twin_model_records import _path
+            changed = self.change({'normal_maps': False}, asset=asset)
+            self.assertIs(changed['normal_maps'], False)
+            self.assertIs(self.get(asset)['normal_maps'], False)
+            self.assertIs(json.loads(_path(asset).read_text(encoding='utf-8'))['normal_maps'], False)
+            changed = self.change({'normal_maps': None}, asset=asset)
+            self.assertIsNone(changed['normal_maps'])
+            self.assertNotIn('normal_maps', json.loads(_path(asset).read_text(encoding='utf-8')))
+            for action, expected in [('undo', False), ('redo', None), ('undo', False)]:
                 response = self.client.post(f'{API}/{asset}/{action}', headers=self.parent,
                                             json={'revision': changed['revision']})
                 self.assertEqual(response.status_code, 200, response.text)
                 changed = response.json()
-                self.assertEqual(changed['texture_density'], expected)
-                self.assertIs(changed['keep_materials'], expected is not None)
-                self.assertIs(changed['normal_maps'], expected is not None)
-            from services.twin_model_records import _path
+                self.assertIs(changed['normal_maps'], expected)
+            for action, density, keep, normal in [('undo', 48.5, True, True), ('redo', 48.5, True, False), ('reset', None, False, None)]:
+                response = self.client.post(f'{API}/{asset}/{action}', headers=self.parent,
+                                            json={'revision': changed['revision']})
+                self.assertEqual(response.status_code, 200, response.text)
+                changed = response.json()
+                self.assertEqual(changed['texture_density'], density)
+                self.assertIs(changed['keep_materials'], keep)
+                self.assertIs(changed['normal_maps'], normal)
             stored = json.loads(_path(asset).read_text(encoding='utf-8'))
             self.assertNotIn('texture_density', stored)
             self.assertNotIn('keep_materials', stored)

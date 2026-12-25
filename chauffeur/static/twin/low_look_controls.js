@@ -31,18 +31,22 @@ export function lowLookControls({host, copy = false, save, report, signal}) {
   const {input: density} = control('Texture resolution', 'texture_density');
   const {wrap: customRow, input: custom} = control('texels per foot', 'custom_density', 'input', {type:'number', step:'any'});
   const bools = copy ? ['select', {}] : ['input', {type:'checkbox'}];
-  const {input: keep} = control(copy ? 'Original materials' : 'Keep original materials', 'keep_materials', ...bools);
-  if (!copy) host.append(node('p', 'Low draws every part separately. Costs more draws.', 'place-muted'));
-  const {input: bump} = control('Bump detail', 'normal_maps', ...bools);
-  if (!copy) host.append(node('p', 'Keeps creases and grain that react to light. Adds one more texture.', 'place-muted'));
+  const {wrap: keepRow, input: keep} = control(copy ? 'Original materials' : 'Keep original materials', 'keep_materials', ...bools);
+  if (!copy) {
+    keepRow.classList.add('merged-checkbox');
+    host.append(node('p', 'Low draws every part separately. Costs more draws.', 'place-muted'));
+  }
+  const {input: bump} = control('Bump detail', 'normal_maps');
+  if (!copy) host.append(node('p', 'Auto keeps bump detail that came with the model file and leaves it off for Library materials.', 'place-muted'));
   const note = node('p', '', 'place-muted');
   host.append(note);
 
   let state, customOpen = false, pending = 0;
   function paint() {
-    const {piece = {}, model = {}, hasBump, editable = true} = state;
+    const {piece = {}, model = {}, hasBump, autoBump, editable = true} = state;
     const keepOriginal = (piece.keep_materials ?? model.keep_materials) === true;
-    const wantsBump = (piece.normal_maps ?? model.normal_maps) === true;
+    const savedBump = piece.normal_maps != null;
+    const bumpAvailable = hasBump && !keepOriginal;
     const value = piece.texture_density == null ? '' : String(piece.texture_density);
     options(density, [['', copy ? `As the model (${model.texture_density ?? 'Auto'})` : 'Auto'],
       ...PRESETS.map(value => [value, value]), ['custom', 'Custom']]);
@@ -52,17 +56,18 @@ export function lowLookControls({host, copy = false, save, report, signal}) {
     if (!customOpen && document.activeElement !== custom) custom.value = odd ? value : '';
     if (copy) {
       options(keep, [['', `As the model (${model.keep_materials ? 'yes' : 'no'})`], ['true', 'Keep'], ['false', 'Merge']]);
-      options(bump, [['', `As the model (${model.normal_maps ? 'on' : 'off'})`], ['true', 'On'], ['false', 'Off']]);
       keep.value = piece.keep_materials == null ? '' : String(piece.keep_materials);
-      bump.value = piece.normal_maps == null ? '' : String(piece.normal_maps);
-      bump.children[1].disabled = !hasBump;
     } else {
       keep.checked = keepOriginal;
-      bump.checked = wantsBump;
     }
+    const inherited = model.normal_maps == null ? `Auto: ${autoBump ? 'on' : 'off'}` : model.normal_maps ? 'on' : 'off';
+    options(bump, [['', copy ? `As the model (${inherited})` : 'Auto'], ['true', 'On'], ['false', 'Off']]);
+    bump.value = savedBump ? String(piece.normal_maps) : '';
+    bump.children[1].disabled = !bumpAvailable && piece.normal_maps !== true;
+    bump.children[2].disabled = keepOriginal && piece.normal_maps !== false;
     keep.disabled = !editable || !!pending;
     density.disabled = custom.disabled = keep.disabled || keepOriginal;
-    bump.disabled = keep.disabled || keepOriginal || (!hasBump && !wantsBump);
+    bump.disabled = keep.disabled || (!bumpAvailable && !savedBump);
     note.textContent = keepOriginal ? KEEP_ORIGINAL : hasBump ? '' : NO_BUMP;
     note.hidden = !note.textContent;
   }
@@ -86,8 +91,8 @@ export function lowLookControls({host, copy = false, save, report, signal}) {
     if (Number.isFinite(value) && value > 0) return write('texture_density', value);
     report(new Error('Texture resolution must be a positive number of texels per foot.'));
   });
-  for (const [field, input] of [['keep_materials', keep], ['normal_maps', bump]]) {
-    listen(input, () => write(field, copy ? input.value ? input.value === 'true' : null : input.checked));
-  }
+  const choice = input => input.value === '' ? null : input.value === 'true';
+  listen(keep, () => write('keep_materials', copy ? choice(keep) : keep.checked));
+  listen(bump, () => write('normal_maps', choice(bump)));
   return next => { state = next; paint(); };
 }

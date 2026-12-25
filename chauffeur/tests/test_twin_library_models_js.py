@@ -435,7 +435,7 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
     }),
   ]).map(m => [m.id, clone(m)]));
   const history = new Map();
-  const lowDefaults = {texture_density:null,keep_materials:false,normal_maps:false};
+  const lowDefaults = {texture_density:null,keep_materials:false,normal_maps:null};
   const snap = r => ({lod_percent:clone(r.lod_percent),lod_reduce:clone(r.lod_reduce),fix:clone(r.fix),
     materials:clone(r.materials),glow:clone(r.glow || []),anchors:clone(r.anchors || []),
     ...Object.fromEntries(Object.entries(lowDefaults).map(([key,value])=>[key,r[key] ?? value]))});

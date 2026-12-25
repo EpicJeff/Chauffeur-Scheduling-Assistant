@@ -4,6 +4,10 @@ DRIVER = r"""
 const {copyLook, copyScale, modelCopies, lookKey, planLooks} = await import(file('static/twin/model_looks.js'));
 const {authoredGeometry} = await import(file('static/twin/bake/geometry_key.js'));
 const {keyInputs} = await import(file('static/twin/bake/key_inputs.js'));
+const {LOOK_DEFAULTS, validateNormalMaps} = await import(file('static/twin/model_parts.js'));
+assert.equal(LOOK_DEFAULTS.normal_maps,null);
+assert.equal(validateNormalMaps(null),null);
+assert.throws(() => validateNormalMaps('false'),TypeError);
 const {occluderInputs} = await import(file('static/twin/model_parts.js'));
 const asset = 'import-test';
 const model = {model:asset};
@@ -125,6 +129,24 @@ assert.equal(get({...enabled,piece:{...enabled.piece,normal_maps:false}},{...nor
 
 const mapped = {oak:{kind:'material',household:true,revision:12,params:{normal_scale:.5,normal_convention:'dx'},
   maps:{base_color:'a.png',normal:'n.png',orm:'packed.png'}}};
+const auto = get(enabled,normalRecord,mapped).look;
+const on = get(requested,normalRecord,mapped).look;
+assert.equal(auto.normals,true);
+assert.equal(auto.parts.steel.normal,true);
+assert.equal(auto.parts.wood.normal,false);
+assert.equal(on.parts.wood.normal,true);
+assert.notEqual(lookKey(auto),lookKey(on));
+assert.equal(lookKey(auto),lookKey(get(enabled,{...normalRecord,normal_maps:null},mapped).look));
+assert.equal(lookKey(get(requested,normalRecord).look),lookKey(get(enabled,normalRecord).look));
+const off = get(enabled,{...normalRecord,normal_maps:false},mapped).look;
+const copyOff = get({...enabled,piece:{...enabled.piece,normal_maps:false}},normalRecord,mapped).look;
+assert.equal(off.normals,false);
+assert.equal(lookKey(off),lookKey(copyOff));
+assert.notEqual(lookKey(off),lookKey(auto));
+assert.equal(get(enabled,noNormals,mapped).look.normals,false);
+const oldStamp = {...noNormals,parts:noNormals.parts.map(p => p.key === 'steel'
+  ? {...p,has_normal_map:undefined,triangles:12} : p)};
+assert.equal(get(enabled,oldStamp,mapped).look.parts.steel.normal,true);
 const changedNormals = {oak:{...mapped.oak,revision:13,params:{normal_scale:.25,normal_convention:'gl'},
   maps:{...mapped.oak.maps,normal:'next.png'}}};
 assert.equal(lookKey(get(enabled,noNormals,mapped).look),lookKey(get(enabled,noNormals,changedNormals).look));
@@ -144,7 +166,7 @@ const grouped = planLooks(twoSizes,{records:{[asset]:{...record,keep_materials:f
 assert.equal(grouped.byCopy.get('b:item'),grouped.byCopy.get('b:other'));
 assert.equal(grouped.looks.get(grouped.byCopy.get('b:item')).scale,2);
 assert.equal(grouped.looks.get(grouped.byCopy.get('b:item')).density,30);
-twoSizes.buildings[0].items[0].normal_maps = true;
+twoSizes.buildings[0].items[0].normal_maps = false;
 const split = planLooks(twoSizes,{records:{[asset]:{...normalRecord,keep_materials:false}},materials,kit});
 assert.notEqual(split.byCopy.get('b:item'),split.byCopy.get('b:other'));
 

@@ -152,6 +152,7 @@ assert.equal(reads,0);
 low.open=true;low.dispatchEvent(new Event('toggle'));await until(()=>reads===1 && low.textContent.includes('Merged: 1 draw instead of 3'));
 assert.match(low.textContent,/Uses 64, asked for by another copy/);
 document.dispatchEvent(new Event('twin-looks-changed'));await until(()=>reads===2);
+assert.equal(low.querySelector('[data-look-field="normal_maps"]').children[0].textContent,'As the model (Auto: on)');
 const editLow=async (field,value,expected)=>{
  const control=card.querySelector(`[data-look-field="${field}"]`);
  control.value=value;control.dispatchEvent(new Event('change'));

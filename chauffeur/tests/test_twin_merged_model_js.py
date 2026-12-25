@@ -7,7 +7,7 @@ DRIVER = PRELUDE + r"""
 const THREE = await import('three');
 const {mountModels} = await import(file('static/twin/library_page/models.js'));
 const {mergedCost} = await import(file('static/twin/library_page/merged_model.js'));
-const {LOOK_REASONS} = await import(file('static/twin/low_look_controls.js'));
+const {LOOK_REASONS, lowLookControls} = await import(file('static/twin/low_look_controls.js'));
 const host = document.createElement('main'); document.body.append(host);
 const id = 'import-merged-test', other = 'other-model';
 const records = new Map([[id, {id,name:'Bench',kind:'furniture',model:'model.glb',size:[1,1,1],
@@ -74,6 +74,25 @@ try {
   assert.deepEqual(alerts,[]);
   for (const [reason,words] of Object.entries(LOOK_REASONS)) assert.equal(mergedCost({reason}),words);
   assert.match(cost(),/Press Merged/);
+  assert.deepEqual(Array.from(field('normal_maps').children, option=>[option.value,option.textContent]),
+    [['','Auto'],['true','On'],['false','Off']]);
+  const preview = {info:{draws:1,originalDraws:2,width:4,height:4,textureBytes:400},bytes:new ArrayBuffer(400)};
+  assert.match(mergedCost({preview}),/under 0.1 MB of texture memory.*under 0.1 MB file/);
+  preview.info.textureBytes = 1294567;
+  assert.match(mergedCost({preview}),/about 1.2 MB of texture memory/);
+  const copyControls = document.createElement('div');
+  const paintCopy = lowLookControls({host:copyControls,copy:true});
+  const copyBump = copyControls.querySelector('[data-look-field="normal_maps"]');
+  for (const [value, autoBump, expected] of [[null,true,'Auto: on'],[null,false,'Auto: off'],
+    [true,false,'on'],[false,false,'off']]) {
+    paintCopy({model:{normal_maps:value},hasBump:true,autoBump});
+    assert.equal(copyBump.children[0].textContent,`As the model (${expected})`);
+  }
+  paintCopy({hasBump:false});
+  assert.equal(copyBump.disabled,true);
+  assert.match(copyControls.textContent,/No part of this model has bump detail/);
+  paintCopy({piece:{normal_maps:false},hasBump:false});
+  assert.equal(copyBump.disabled,false);
   await change(field('texture_density'),{value:'64'}); await until(()=>get().texture_density===64);
   await change(field('texture_density'),{value:'custom'});
   assert.equal(field('custom_density').parentElement.hidden,false);
@@ -84,7 +103,7 @@ try {
   assert.ok(field('texture_density').disabled && field('normal_maps').disabled);
   assert.equal(cost(),LOOK_REASONS.keep_materials);
   await change(field('keep_materials'),{checked:false}); await until(()=>get().keep_materials===false);
-  await change(field('normal_maps'),{checked:true}); await until(()=>get().normal_maps===true);
+  await change(field('normal_maps'),{value:'true'}); await until(()=>get().normal_maps===true);
   hold=true;
   await fire(action('level-merged'),'click'); await until(()=>jobs.length===1);
   assert.match(host.querySelector('[data-model-progress]').textContent,/Making the merged model/);
@@ -121,13 +140,15 @@ try {
   await until(()=>jobs.length===6 && displayed.model===jobs[5].root);
   assert.equal(jobs[5].look.revision,2,'external Far upload remakes the Merged preview');
   hold=true;
-  await change(field('normal_maps'),{checked:false});
+  await change(field('normal_maps'),{value:'false'});
   await until(()=>jobs.length===7);
   await page.select(other);
   assert.ok(jobs[6].signal.aborted,'selecting another model aborts the make');
   jobs[6].release();await until(()=>jobs[6].freed.length===3);
-  assert.equal(field('normal_maps').disabled,false,'saved true can be turned off after bump detail disappears');
-  await change(field('normal_maps'),{checked:false}); await until(()=>!records.get(other).normal_maps);
+  assert.equal(field('normal_maps').disabled,false,'saved On can be cleared after bump detail disappears');
+  await change(field('normal_maps'),{value:'false'}); await until(()=>records.get(other).normal_maps===false);
+  assert.equal(field('normal_maps').disabled,false,'saved Off can also be cleared');
+  await change(field('normal_maps'),{value:''}); await until(()=>records.get(other).normal_maps===null);
   assert.equal(field('normal_maps').disabled,true);
   assert.match(host.querySelector('[data-merged-model]').textContent,/No part of this model has bump detail/);
   assert.ok(calls.every(call=>!call.method || call.method==='PATCH' && call.path.startsWith('models/')));

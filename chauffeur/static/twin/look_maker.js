@@ -188,27 +188,29 @@ async function mergeInput(mesh, source, range, material, maps, pause) {
 }
 
 async function collect(look,sources,signal,pause) {
-  const loaded = new Map(), temporary = new Set(), images = new Map(), parts = [];
+  const loaded = new Map(), ready = new Set(), temporary = new Set(), images = new Map(), parts = [];
   try {
     for (const source of sources.values()) for (const range of source.draw) {
-      if (source.keep.includes(range) || loaded.has(range.material)) continue;
+      if (source.keep.includes(range)) continue;
       await pause();
       const entry = look.parts?.[range.key];
+      const normal = entry?.normal ?? !!look.normals;
       const material = entry?.material && entry.picture && !Object.hasOwn(BUILTIN_LOOKS,entry.material)
-        ? lookKitMaterial(entry.material,entry.picture,range.material,!!look.normals) : range.material;
-      loaded.set(range.material,material);
+        ? lookKitMaterial(entry.material,entry.picture,range.material,normal) : range.material;
+      loaded.set(range,{material,normal});
+      if (material.userData.ready) ready.add(material.userData.ready);
       if (material !== range.material) temporary.add(material);
     }
-    await untilAbort(() => Promise.all([...loaded.values()].map(m => m.userData.ready)),signal);
+    await untilAbort(() => Promise.all(ready),signal);
     for (const [mesh,source] of sources) for (const range of source.draw) {
       if (source.keep.includes(range)) continue;
       await pause();
-      const material = loaded.get(range.material);
+      const {material,normal} = loaded.get(range);
       if (material.userData.assetFailed || material.userData.lookMaps?.some(name => !material[name])) {
         throw new Error(`A texture did not load for model part ${range.key || material.name || '(unnamed)'}.`);
       }
       const maps = [];
-      for (const name of MAPS) maps.push(name !== 'normalMap' || look.normals
+      for (const name of MAPS) maps.push(name !== 'normalMap' || normal
         ? await describeMap(material[name],images,pause) : null);
       await pause();
       if (maps[3] && material.normalMapType !== THREE.TangentSpaceNormalMap) {

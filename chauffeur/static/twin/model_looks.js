@@ -207,7 +207,7 @@ export function copyLook(copy, record, materials, plan = {}, kit = {}) {
     ? {...kit.manifest, ...(materials instanceof Map ? Object.fromEntries(materials) : materials)}
     : kit.manifest || {};
   const refs = kit.materials || {};
-  const wantNormals = piece.normal_maps ?? record.normal_maps ?? false;
+  const wantNormals = piece.normal_maps ?? record.normal_maps ?? null;
   let hasBump = false, normals = false;
   const parts = Object.fromEntries(record.parts.map(part => {
     const resolved = resolvePart(part, record.materials, copy.host?.kind === 'fixture' ? undefined : piece.model_materials);
@@ -223,10 +223,10 @@ export function copyLook(copy, record, materials, plan = {}, kit = {}) {
       ? entry?.maps?.normal || Object.keys(entry?.files || {}).some(file => normalFile.test(file))
       : part.has_normal_map ?? Number.isInteger(part.triangles)));
     hasBump ||= bump;
-    const hasNormal = wantNormals && bump;
+    const hasNormal = (wantNormals ?? !material) && bump;
     normals ||= hasNormal;
     const picture = slot?.builtIn ? BUILTIN_LOOKS[material] : slot ? kitPicture(entry || {}, hasNormal) : null;
-    return [part.key, {material, picture, ...(slot?.ref && {role:slot.role, ref:slot.ref}),
+    return [part.key, {material, picture, normal:hasNormal, ...(slot?.ref && {role:slot.role, ref:slot.ref}),
       texture:material ? resolved.texture : 'real', tiles:material ? resolved.tiles : 1}];
   }));
   if (record.parts.length - apart.length < 2) return skip('no_draw_saving');

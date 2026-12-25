@@ -126,6 +126,8 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 #piece-card label, #pause-card label { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 8px 0; }
 #piece-card [data-copy-on-low] label[hidden] { display: none; }
 #piece-card input:not([type="checkbox"]), #piece-card select { width: 145px; min-width: 0; }
+#piece-card [data-copy-on-low] label:has(select) { flex-direction: column; align-items: stretch; gap: 4px; }
+#piece-card [data-copy-on-low] select { box-sizing: border-box; width: 100%; }
 #piece-card input[type="checkbox"] { width: 44px; }
 #piece-card > button:not([aria-label]), :is(#review-card, #check-card) > button:not([aria-label]) { width: 100%; margin-top: 8px; }
 #piece-card details summary { min-height: 44px; cursor: pointer; padding-top: 10px; }

@@ -29,7 +29,7 @@ Parts that are see-through or cut out, glow, belong to a lamp or a hosted light,
 - **A plain-coloured part needs one small swatch**, shared by equal colours. A chart too small to hold a few texels also becomes a swatch of its average colour.
 - Textured parts are unwrapped into flat charts: connected faces within 45 degrees of the chart's direction. Faces that would overlap in a chart start another.
 - Two maps: colour (sRGB), and roughness with metalness at half size, left out when one value fits all. Library materials give the maps High uses, so a look is closer to High than Low is today.
-- **Normal map: an option per model and per placed copy, off by default** (owner, 2026-12-24). Same size as colour, redrawn into the new layout. Task 29 compares High with looks without and with it, and the panel proof times it alone; if it is cheap enough, propose it on by default.
+- **Normal map: Auto by default**, with On and Off per model and per placed copy. Auto keeps bump detail from the model file's own materials and leaves Library and built-in materials flat. On includes any available normal maps on merged parts. The normal map uses the same size as colour and is redrawn into the new layout.
 - Empty space is filled from the nearest colours so that smaller mip levels do not pick up background.
 - It is drawn on the CPU in a worker. That makes it testable in Node and keeps it off the graphics card while the editor is in use.
 
@@ -39,7 +39,7 @@ Texels per foot of the model as placed. **Auto** is 32 a foot, up to 1024 a side
 
 ## Data
 
-- Model record and placed copy (objects, openings, yard furniture): `texture_density` (`null` = Auto on a model, "as the model" on a copy; otherwise a number above 0) `keep_materials` and `normal_maps` (true, false; on a copy also `null` = as the model). None of them may change an atlas, lamp or occluder key.
+- Model record and placed copy (objects, openings, yard furniture): `texture_density` (positive number, or `null` for Auto on a model and "as the model" on a copy), `keep_materials` (true or false, or `null` on a copy to inherit), and `normal_maps` (true for On, false for Off, `null` for Auto on a model and "as the model" on a copy). None of them may change an atlas, lamp or occluder key.
 - `DATA_DIR/twin/looks/<key>.glb`, and `looks.json`: `{version, looks: {<key>: {asset, bytes, width, height, triangles, draws, density}}}`.
 - Routes: `GET /api/house/looks` and `GET /api/house/looks/{key}.glb` (WALL_OR_SERVICE), `PUT /api/house/looks/{key}.glb` and `PUT /api/house/looks` (PARENTS). Saving the list drops files that are in neither the new list nor the one before it.
 

@@ -29,7 +29,7 @@ export function validateLodReduce(value) {
     return lodReduce({ lod_reduce: [row] }, 0);
   });
 }
-export const LOOK_DEFAULTS = Object.freeze({ texture_density: null, keep_materials: false, normal_maps: false });
+export const LOOK_DEFAULTS = Object.freeze({ texture_density: null, keep_materials: false, normal_maps: null });
 
 export function validateTextureDensity(value) {
   if (value !== null && (!Number.isFinite(value) || value <= 0)) {
@@ -45,8 +45,8 @@ export function validateKeepMaterials(value, { perCopy = false } = {}) {
   return value;
 }
 
-export function validateNormalMaps(value, { perCopy = false } = {}) {
-  if (typeof value !== 'boolean' && !(perCopy && value === null)) {
+export function validateNormalMaps(value) {
+  if (typeof value !== 'boolean' && value !== null) {
     throw new TypeError('Choose whether to bake model normal maps.');
   }
   return value;

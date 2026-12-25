@@ -24,7 +24,11 @@ class ModelParts(unittest.TestCase):
         for bad in (True, False, 0, -1, float('nan'), float('inf'), float('-inf'), '12'):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 mp.validate_texture_density(bad)
-        for bad in (0, 1, 'true', None):
+        self.assertIsNone(mp.LOOK_DEFAULTS['normal_maps'])
+        self.assertIsNone(mp.validate_normal_maps(None))
+        with self.assertRaises(ValueError):
+            mp.validate_keep_materials(None)
+        for bad in (0, 1, 'true'):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 mp.validate_keep_materials(bad)
             with self.subTest(bad=bad), self.assertRaises(ValueError):

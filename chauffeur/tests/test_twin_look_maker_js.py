@@ -392,6 +392,45 @@ try {
   assert.ok(baked.info.normalBytes>0);
   assert.equal(kits.filter(url => url.includes('ao.png')).length,0);
   assert.equal(fixture.material.roughnessMap,null);
+  const mixed = new THREE.Group();
+  const shared = new THREE.MeshStandardMaterial({normalMap:solid(193,70,224)});
+  for (const [key,x,material] of [['own',-2,shared],['kit',0,shared],['flat',2,shared]]) {
+    const mesh = surface(material);
+    mesh.userData.partKey = key;
+    mesh.position.x = x;
+    mixed.add(mesh);
+  }
+  const mixedRecord = {model:'model.glb',parts_version:1,
+    parts:[{key:'own',has_normal_map:true},{key:'kit',has_uv:true},{key:'flat',has_normal_map:false}],
+    materials:{kit:{material:'test',texture:'model'}}};
+  const mixedSet = {...set,maps:{base_color:'materials/mixed/color.png',normal:'materials/mixed/normal.png'}};
+  const {look:mixedLook} = copyLook({asset:'import-test',piece:{}},mixedRecord,{test:mixedSet});
+  assert.equal(mixedLook.parts.own.normal,true);
+  assert.equal(mixedLook.parts.kit.normal,false);
+  const previousLoads = kits.length;
+  const {root:mixedRoot,info:mixedInfo} = await make(mixed,mixedLook);
+  assert.ok(mixedInfo.normalBytes > 0);
+  assert.ok(kits.slice(previousLoads).some(url => url.includes('color')));
+  assert.ok(!kits.slice(previousLoads).some(url => url.includes('normal')));
+  mixedRoot.updateMatrixWorld(true);
+  const normalAt = x => {
+    const {object,uv} = hit(mixedRoot,new THREE.Vector3(x+.1,.1,0),new THREE.Vector3(0,0,1));
+    return read(object.material.normalMap,uv);
+  };
+  assert.ok(normalAt(-2).slice(0,2).some(channel => Math.abs(channel-128)>15));
+  for (const x of [0,2]) assert.deepEqual(normalAt(x).map(Math.round),[128,128,255]);
+
+  const legacy = new THREE.Group();
+  for (const [key,x] of [['a',-2],['b',2]]) {
+    const mesh = surface(new THREE.MeshStandardMaterial());
+    mesh.userData.partKey = key;
+    mesh.position.x = x;
+    legacy.add(mesh);
+  }
+  const {look:legacyLook} = copyLook({asset:'import-test',piece:{}},
+    {model:'model.glb',parts_version:1,parts:[{key:'a',triangles:2},{key:'b',triangles:2}]});
+  assert.equal(legacyLook.normals,true);
+  assert.equal((await make(legacy,legacyLook)).info.normalBytes,0);
   const broken = {...set,maps:{...set.maps,roughness:'materials/test/missing.png'}};
   await assert.rejects(make(scene,{...look,normals:true,parts:{kit:{material:'test',picture:broken}}}),/texture did not load/);
 } finally { THREE.TextureLoader.prototype.load = loadImage; }
