@@ -341,7 +341,7 @@ function copyComponents(attribute, vertex, values, from, to) {
     }
 }
 
-function budget(pause) {
+export function budget(pause) {
     let start = performance.now();
     return {
         due: () => !!pause && performance.now() - start >= 6,

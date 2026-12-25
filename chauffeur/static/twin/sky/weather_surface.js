@@ -575,6 +575,20 @@ function patchLit(mode,instanceExposure=false) {
   };
 }
 
+// The Baked pass uses the same wet/snow colour calculation. Its normal exists
+// to classify exposure, while the baked light already contains the shading.
+export function patchBakedWeather(shader, patch) {
+  patch(shader);
+  shader.vertexShader = 'varying vec3 vViewPosition;\n' + shader.vertexShader
+    .replace('#include <common>', '#include <common>\n#include <normal_pars_vertex>')
+    .replace('#include <begin_vertex>', '#include <defaultnormal_vertex>\n#include <normal_vertex>\n#include <begin_vertex>')
+    .replace('#include <batching_vertex>', '#include <batching_vertex>\n#include <beginnormal_vertex>')
+    .replace('#include <project_vertex>', '#include <project_vertex>\nvViewPosition = -mvPosition.xyz;');
+  shader.fragmentShader = 'varying vec3 vViewPosition;\n' + shader.fragmentShader
+    .replace('#include <common>', '#include <common>\n' + WEATHER_GLSL)
+    .replace('#include <specularmap_fragment>', '#include <normal_fragment_begin>\n' + APPLY);
+}
+
 // Sky-lit custom water effects have no three lighting chunks. They keep their
 // authored colour, coverage and lamp glow. Rain bends only their exposed normal;
 // vapour has no solid receiving face, so it only carries the shared binding.

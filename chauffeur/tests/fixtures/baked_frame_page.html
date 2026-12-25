@@ -1,0 +1,188 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Baked frame check</title>
+<output id="status">Preparing the invented room</output>
+<script type="importmap">
+{"imports":{"three":"../../static/vendor/three-r187/three.module.js","three/addons/":"../../static/vendor/three-r187/addons/"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import {createBakedFrame} from '../../static/twin/baked/frame.js';
+import {bakedAtlas} from '../../static/twin/baked/layout.js';
+import {modelCopies, placePoints} from '../../static/twin/baked/model_points.js';
+import {packPoints, compressPoints} from '../../static/twin/baked/point_map.js';
+import {readPoints} from '../../static/twin/baked/point_reader.js';
+import {installWeatherSurface} from '../../static/twin/sky/weather_surface.js';
+import {installStageHaze} from '../../static/twin/sky/stage_haze.js';
+
+const check = window.frameCheck = {done: false, error: null};
+const status = document.querySelector('#status');
+const width = 256, height = 128, exposure = .8;
+const exposureColor = (rgb, light, detail = 1, glow = [0, 0, 0]) => rgb.map((v, i) => {
+    const linear = Math.min(1, (v * light[i] / 255 * detail + glow[i]) * exposure);
+    return Math.round(255 * (linear <= .0031308 ? linear * 12.92 : 1.055 * linear ** (1 / 2.4) - .055));
+});
+const maxError = (a, b) => a.reduce((error, v, i) => Math.max(error, Math.abs(v - b[i])), 0);
+
+try {
+    const renderer = new THREE.WebGLRenderer({antialias: false, preserveDrawingBuffer: true});
+    renderer.setSize(width, height);
+    renderer.toneMapping = THREE.LinearToneMapping;
+    renderer.toneMappingExposure = exposure;
+    renderer.localClippingEnabled = true;
+    document.body.append(renderer.domElement);
+    const gl = renderer.getContext(), errors = [];
+    renderer.debug.onShaderError = (context, program, vertex, fragment) => errors.push([
+        context.getProgramInfoLog(program), context.getShaderInfoLog(vertex), context.getShaderInfoLog(fragment),
+    ].filter(Boolean).join('\n'));
+    const scene = new THREE.Scene(), walls = new THREE.Group();
+    scene.add(walls);
+    const camera = new THREE.OrthographicCamera(-4, 4, 2, -2, .1, 30);
+    camera.position.z = 10;
+    const plan = {buildings: [], site: {furniture: []}};
+    const solid = (rgb, extra = {}) => new THREE.MeshStandardMaterial({color: new THREE.Color(...rgb), ...extra});
+    const plane = (parent, geometry, material, x, y, z, order = 0) => {
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.position.set(x, y, z); mesh.renderOrder = order; parent.add(mesh);
+        return mesh;
+    };
+    const wallColor = [.64, .38, .19], modelColor = [.22, .66, .36], plantColor = [.36, .73, .13];
+    const glow = [.02, .01, .05];
+    const wallClip = new THREE.Plane(new THREE.Vector3(0, -1, 0), 1e6);
+    for (let i = 0; i < 4; i++) {
+        const material = solid(i === 3 ? wallColor : [.1, .2 + i / 10, .5], {
+            transparent: true, clippingPlanes: [wallClip], emissive: new THREE.Color(...glow),
+        });
+        material.userData.viewingOpaque = true;
+        const wall = plane(walls, new THREE.PlaneGeometry(2.35, 3.25), material, -2.65, 0, i / 8, i);
+        wall.userData.merged = true;
+    }
+    const atlas = bakedAtlas(scene, plan);
+    if (!atlas.room.pages) throw new Error('The room produced no charts');
+
+    const cutGeometry = new THREE.PlaneGeometry(1.4, 2.8);
+    cutGeometry.setAttribute('uv3', cutGeometry.attributes.uv.clone());
+    cutGeometry.setAttribute('lmLightPage', new THREE.Float32BufferAttribute([0, 0, 0, 0], 1));
+    const cutMap = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255, 255, 255, 255, 0]), 2, 1);
+    cutMap.repeat.x = -.5; cutMap.offset.x = .75;
+    cutMap.needsUpdate = true;
+    plane(scene, cutGeometry, solid(plantColor, {map: cutMap, alphaTest: .5}), 2.55, 0, .55);
+    const shared = new THREE.PlaneGeometry(.72, .88);
+    shared.userData.bakeExcluded = true;
+    const model = solid(modelColor);
+    for (const [i, x] of [-.8, .55].entries()) {
+        const pieceId = `model-${i}`;
+        const copy = plane(scene, shared, model, x, 0, .5);
+        copy.userData = {kind: 'furniture', pieceId};
+        plan.site.furniture.push({kind: 'chair', id: pieceId, at: [x, 0]});
+    }
+    const glass = plane(scene, new THREE.PlaneGeometry(.8, .8),
+        new THREE.MeshBasicMaterial({color: 0x8caad5, opacity: .35, transparent: true, depthWrite: false}), -2.15, 1.05, .8);
+    glass.material.name = 'glass';
+
+    const copies = await modelCopies(scene, plan);
+    const manifest = {page: 1024, pages: atlas.room.pages, ...placePoints(copies, {page: 1024})};
+    const raw = packPoints(copies, manifest);
+    const points = await readPoints(await compressPoints(raw), raw.length);
+    const surfaceLight = [150, 115, 78], modelLight = [92, 180, 235];
+    const pixelsPerPage = manifest.page ** 2, layers = manifest.pages + manifest.vertexPages;
+    const texels = new Uint8Array(pixelsPerPage * layers * 4);
+    for (let i = 0; i < texels.length; i += 4) {
+        const light = i / 4 < pixelsPerPage * manifest.pages ? surfaceLight : modelLight;
+        texels[i] = light[0]; texels[i + 1] = light[1]; texels[i + 2] = light[2]; texels[i + 3] = 255;
+    }
+    const texture = new THREE.DataArrayTexture(texels, manifest.page, manifest.page, layers);
+    texture.minFilter = texture.magFilter = THREE.LinearFilter;
+    texture.needsUpdate = true;
+    const detailSize = manifest.page * 2;
+    const detail = new THREE.DataArrayTexture(new Uint8Array(detailSize ** 2 * manifest.pages).fill(204), detailSize, detailSize, manifest.pages);
+    detail.format = THREE.RedFormat;
+    detail.minFilter = detail.magFilter = THREE.LinearFilter;
+    detail.needsUpdate = true;
+    const weather = installWeatherSurface(scene), haze = installStageHaze(scene);
+    haze.set({enabled: false});
+    weather.prepare(scene); haze.prepare(scene);
+    const frame = createBakedFrame({renderer, scene, plan, manifest, points, sum: {texture}, detail, camera});
+    await frame.apply();
+
+    const read = () => {
+        renderer.render(scene, camera);
+        const rgba = new Uint8Array(width * height * 4);
+        gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+        return rgba;
+    };
+    frame.setDepthFirst(true);
+    const first = read();
+    check.depthOn = frame.stats();
+    frame.setDepthFirst(false);
+    const ordinary = read();
+    check.depthOff = frame.stats();
+    check.imageDifference = maxError(first, ordinary);
+    const pixel = (x, y) => {
+        const start = 4 * (Math.floor((x + 4) / 8 * width) + width * Math.floor((y + 2) / 4 * height));
+        return Array.from(first.subarray(start, start + 3));
+    };
+    check.pixels = Object.fromEntries([
+        ['surface', pixel(-2.65, 0), exposureColor(wallColor, surfaceLight, .8, glow)],
+        ['model', pixel(-.8, 0), exposureColor(modelColor, modelLight)],
+        ['secondModel', pixel(.55, 0), exposureColor(modelColor, modelLight)],
+        ['cutOut', pixel(2.98, 0), exposureColor(plantColor, surfaceLight, .8)],
+        ['cutOutHole', pixel(2.12, 0), [0, 0, 0]],
+    ].map(([key, actual, expected]) => [key, {actual, expected, error: maxError(actual, expected)}]));
+
+    const additive = new Map(), target = new THREE.WebGLRenderTarget(width, height);
+    frame.beforeRender();
+    scene.traverse(mesh => {
+        const base = mesh.material;
+        if (!base?.userData.bakedFrame || base.userData.bakedFrame === 'depth') return;
+        const material = base.clone();
+        material.blending = THREE.CustomBlending;
+        material.blendSrc = material.blendDst = THREE.OneFactor;
+        material.toneMapped = false;
+        material.onBeforeCompile = (shader, r) => {
+            base.onBeforeCompile(shader, r);
+            shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>',
+                'gl_FragColor = vec4(8.0 / 255.0, 0.0, 0.0, 1.0);');
+        };
+        material.customProgramCacheKey = () => `${base.customProgramCacheKey()}:fixture-additive`;
+        additive.set(mesh, {material, base});
+    });
+    const count = enabled => {
+        frame.setDepthFirst(enabled);
+        for (const [mesh, {material}] of additive) {
+            material.depthWrite = mesh.material.depthWrite;
+            mesh.material = material;
+        }
+        glass.visible = false;
+        renderer.setRenderTarget(target);
+        renderer.render(scene, camera);
+        const rgba = new Uint8Array(width * height * 4);
+        renderer.readRenderTargetPixels(target, 0, 0, width, height, rgba);
+        renderer.setRenderTarget(null);
+        glass.visible = true;
+        let layers = 0, covered = 0;
+        for (let i = 0; i < rgba.length; i += 4) if (rgba[i]) { layers += rgba[i] / 8; covered++; }
+        for (const [mesh, {base}] of additive) mesh.material = base;
+        return covered ? layers / covered : 0;
+    };
+    check.meanShadedLayers = {on: count(true), off: count(false)};
+    check.glErrors = [];
+    for (let glError = gl.getError(); glError !== gl.NO_ERROR; glError = gl.getError()) check.glErrors.push(glError);
+    check.shaderErrors = errors;
+    if (errors.length || check.glErrors.length) throw new Error('WebGL reported an error');
+    if (Object.values(check.pixels).some(({error}) => error > 2)) throw new Error('A centre pixel differs from the CPU reference');
+    if (check.imageDifference > 1) throw new Error('Depth first changed the picture');
+    if (Math.abs(check.meanShadedLayers.on - 1) > .02 || check.meanShadedLayers.off <= check.meanShadedLayers.on) {
+        throw new Error('Depth first did not reduce the shaded layer count to one');
+    }
+    for (const {material} of additive.values()) material.dispose();
+    target.dispose();
+    frame.dispose();
+    texture.dispose(); detail.dispose();
+} catch (error) {
+    check.error = error.stack || error.message;
+} finally {
+    check.done = true;
+    status.value = JSON.stringify(check);
+}
+</script>
