@@ -8,7 +8,7 @@ import { yardFireplace, yardFireplaceFrame, yardFireplaceModelKey } from '../yar
 import { groundAt, buildingBase } from '../twin_ground.js';
 import { FT } from '../twin_light_math.js';
 import { copyBackMount, mountTransform, buildingTransformToWorld, modelFirePoints, worldToLot } from '../model_anchors.js';
-import { fixScale, fixTurnRadians } from '../model_parts.js';
+import { fixedModelSize, fireboxAxes, fireboxHeight, fireboxScale } from '../model_sizing.js';
 import { cachedModelRecord } from '../twin_library.js';
 
 export function fireplaceOpeningBase(floor, parsed) {
@@ -25,22 +25,13 @@ export function fireplaceModelPlacement(building, base, floor, frame, parsed, mo
   copySizeMeters = null,
 } = {}) {
   const fbBot = fireplaceOpeningBase(floor, parsed);
-  const surroundTop = floor + parsed.surround_ft;
   const fbW = frame.firebox.width_ft;
-  const fbH = fbHeightFt != null ? fbHeightFt : Math.max(0, Math.min(surroundTop, fbBot + frame.firebox.height_ft) - fbBot);
+  const fbH = fbHeightFt ?? fireboxHeight(parsed, frame.firebox);
   const fbD = frame.firebox.depth_ft;
   if (!(fbW > 1e-4 && fbH > 1e-4 && fbD > 1e-4)) return null;
 
-  let size = copySizeMeters;
-  if (!size) {
-    const raw = modelFrame?.size;
-    if (!Array.isArray(raw) || raw.length < 3 || !(raw[0] > 0 && raw[1] > 0)) return null;
-    const s = fixScale(modelFrame?.fix, raw);
-    const turn = Math.round(fixTurnRadians(modelFrame?.fix) * 180 / Math.PI) % 360;
-    const swap = turn === 90 || turn === 270;
-    size = [raw[swap ? 2 : 0] * s, raw[1] * s, raw[swap ? 0 : 2] * s];
-  }
-  if (!(size[0] > 0 && size[1] > 0)) return null;
+  const size = copySizeMeters || fixedModelSize(modelFrame);
+  if (!(size?.[0] > 0 && size?.[1] > 0)) return null;
 
   const backAt = [
     frame.face[0] + frame.out[0] * fbD,
@@ -49,30 +40,7 @@ export function fireplaceModelPlacement(building, base, floor, frame, parsed, mo
   ];
   const normal = [frame.inward[0], frame.inward[1], 0];
   const mount = { at: backAt, normal, fallbackMount: copyBackMount(modelFrame) };
-  const orientation = mountTransform(mount, modelFrame || {}).quaternion;
-  const openingAxes = [
-    new THREE.Vector3(frame.axis[0], 0, -frame.axis[1]).normalize(),
-    new THREE.Vector3(0, 1, 0),
-    new THREE.Vector3(frame.inward[0], 0, -frame.inward[1]).normalize(),
-  ];
-  // Fit in copy axes, after the mount has oriented them into the opening.
-  // Assign the strongest alignments first without reusing either axis.
-  const alignments = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)]
-    .flatMap((axis, copy) => {
-      axis.applyQuaternion(orientation);
-      return openingAxes.map((opening, index) => ({ copy, opening: index, dot: Math.abs(axis.dot(opening)) }));
-    }).sort((a, b) => b.dot - a.dot);
-  const copyForOpening = [], usedCopies = new Set();
-  for (const { copy, opening } of alignments) {
-    if (copyForOpening[opening] != null || usedCopies.has(copy)) continue;
-    copyForOpening[opening] = copy;
-    usedCopies.add(copy);
-  }
-  const [width, height, depth] = copyForOpening;
-  const feetScale = [];
-  feetScale[width] = fbW / size[width];
-  feetScale[height] = fbH / size[height];
-  feetScale[depth] = Math.min(feetScale[width], feetScale[height], fbD / Math.max(1e-5, size[depth]));
+  const feetScale = fireboxScale(fbW, fbH, fbD, size, fireboxAxes(frame, modelFrame));
   const unitlessScale = feetScale.map(s => s * FT);
   const { position, quaternion } = mountTransform(
     { ...mount, scale: unitlessScale },

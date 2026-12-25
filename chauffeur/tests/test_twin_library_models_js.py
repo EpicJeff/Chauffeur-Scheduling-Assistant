@@ -435,6 +435,10 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
     }),
   ]).map(m => [m.id, clone(m)]));
   const history = new Map();
+  const lowDefaults = {texture_density:null,keep_materials:false,normal_maps:null};
+  const snap = r => ({lod_percent:clone(r.lod_percent),lod_reduce:clone(r.lod_reduce),fix:clone(r.fix),
+    materials:clone(r.materials),glow:clone(r.glow || []),anchors:clone(r.anchors || []),
+    ...Object.fromEntries(Object.entries(lowDefaults).map(([key,value])=>[key,r[key] ?? value]))});
   for (const id of models.keys()) history.set(id, { undo: [], redo: [] });
   window.twinManifest = {
     ...Object.fromEntries([...materials.values()].map(m => [
@@ -504,7 +508,6 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
         throw Object.assign(new Error('This model changed in another tab.'), { status: 409, record: clone(rec) });
       }
       const h = history.get(id) || { undo: [], redo: [] };
-      const snap = r => ({ lod_percent: clone(r.lod_percent), lod_reduce: clone(r.lod_reduce), fix: clone(r.fix), materials: clone(r.materials), glow: clone(r.glow || []), anchors: clone(r.anchors || []) });
       if (op === 'undo') {
         const prev = h.undo.pop();
         if (!prev) throw Object.assign(new Error('No model undo is available.'), { status: 400 });
@@ -517,7 +520,7 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
         Object.assign(rec, next);
       } else if (op === 'reset') {
         h.undo.push(snap(rec)); h.redo = [];
-        rec.lod_percent = [100, 25, 5]; delete rec.lod_reduce; rec.fix = { turn: 0 }; rec.materials = {}; rec.glow = []; rec.anchors = [];
+        rec.lod_percent = [100, 25, 5]; delete rec.lod_reduce; rec.fix = { turn: 0 }; rec.materials = {}; rec.glow = []; rec.anchors = []; Object.assign(rec, lowDefaults);
       }
       rec.revision += 1;
       return clone(rec);
@@ -536,7 +539,7 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
           throw Object.assign(new Error('This model changed in another tab. Reload its current record.'), { status: 409, record: publicModel(rec) });
         }
         const h = history.get(id) || { undo: [], redo: [] };
-        h.undo.push({ lod_percent: clone(rec.lod_percent), lod_reduce: clone(rec.lod_reduce), fix: clone(rec.fix), materials: clone(rec.materials), glow: clone(rec.glow || []), anchors: clone(rec.anchors || []) });
+        h.undo.push(snap(rec));
         h.redo = [];
         if ('parts' in body) rec.parts = clone(body.parts);
         if ('parts_version' in body) rec.parts_version = body.parts_version;
@@ -560,6 +563,7 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
         if ('materials' in body) rec.materials = clone(body.materials);
         if ('glow' in body) rec.glow = clone(body.glow);
         if ('anchors' in body) rec.anchors = clone(body.anchors);
+        for (const key of ['texture_density','keep_materials','normal_maps']) if (key in body) rec[key] = body[key];
         rec.revision += 1;
         return publicModel(rec);
       }
@@ -2971,6 +2975,19 @@ for (const distance of ['close','in-use']) await test(`real size refits Compare 
     assert.ok(camera.position.distanceTo(controls.target)>10);
   } finally { c.cleanup(page); }
 });
+await test('built-in models expose undoable Low defaults', async () => {
+  const c = createHarness({initialSearch:'?model=' + BUILTIN_ID});
+  const page = mountLibraryPage(c.host,{api:c.api});
+  try {
+    await page.ready;
+    const density = c.host.querySelector('[data-look-field="texture_density"]');
+    await edit(density,'change',{value:'64'});
+    await waitFor(()=>c.models.get(BUILTIN_ID).texture_density===64,'built-in density');
+    await click(c.host.querySelector('[data-action="undo"]'));
+    await waitFor(()=>c.models.get(BUILTIN_ID).texture_density==null && density.value==='','undone to Auto');
+  } finally { c.cleanup(page); }
+});
+
 finish();
 """
 

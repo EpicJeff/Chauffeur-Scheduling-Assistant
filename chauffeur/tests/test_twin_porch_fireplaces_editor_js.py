@@ -141,7 +141,9 @@ await test('fireplace pointer preview, cancel, typed slide and width commit',asy
 });
 await test('model slot reads fire anchors from the catalogue and linked switch state is read-only',async()=>{
  const {drawPorchFireplaceShelf}=await import(file('static/twin/editor/porch_fireplace_shelf.js'));
- const p=makePatioPlan(),b=p.buildings[0],fp={id:'pfire:patio:0',at:[8,0],fire:{switch:'switch.demo'}};b.porches[0].fireplaces=[fp];
+ const {rememberImport}=await import(file('static/twin/twin_library.js'));
+ rememberImport({id:'demo-existing-fire',model:'fire.glb',parts_version:1,parts:[{key:'box'},{key:'back'}]});
+ const p=makePatioPlan(),b=p.buildings[0],fp={id:'pfire:patio:0',at:[8,0],model:'demo-existing-fire',fire:{switch:'switch.demo'}};b.porches[0].fireplaces=[fp];
  const previous=globalThis.fetch,slots=[],operations=[],host=document.createElement('div');
  globalThis.fetch=async url=>{
   const data=String(url).endsWith('/models')?{models:[{id:'catalogue-fire',kind:'model',anchors:[{kind:'effect',effect:'fire',at:[0,0,0]}]}]}:String(url).includes('card/states')?{reachable:true,states:{'switch.demo':{state:'on'}}}:[];
@@ -151,6 +153,9 @@ await test('model slot reads fire anchors from the catalogue and linked switch s
   drawPorchFireplaceShelf(host,{kind:'porch_fireplace',building:b,porchId:'patio',piece:fp,room:b.rooms[0]},
    {getPlan:()=>p,getKit:()=>({}),canEdit:()=>true,queue:fn=>fn(),op:op=>operations.push(op),report:e=>{throw e;},ownSlot:s=>slots.push(s)});
   await flush();assert.equal(host.querySelector('[data-fire-state]').textContent,'Switch state: on');assert.ok(!host.querySelector('[aria-label="Fire on"]'));
+  const density=host.querySelector('[data-copy-on-low] [data-look-field="texture_density"]');
+  assert.ok(density); density.value='64'; await fire(density,'change');await flush();
+  assert.deepEqual(operations.at(-1),{op:'update_porch_fireplace',building:b.id,porch:'patio',fireplace:fp.id,texture_density:64});
   fire(host.querySelector('[data-library-slot="Model"]'),'chf-library-slot-drag',{detail:{phase:'drop',entry:{id:'catalogue-fire',kind:'furniture'}}});await flush();
   assert.equal(operations.at(-1).op,'update_porch_fireplace');assert.equal(operations.at(-1).model,'catalogue-fire');
  }finally{slots.forEach(s=>s.dispose?.());globalThis.fetch=previous;}

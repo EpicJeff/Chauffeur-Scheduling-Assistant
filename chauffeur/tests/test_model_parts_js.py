@@ -6,6 +6,14 @@ from twin_live_node_rig import run
 
 DRIVER = r'''
 const m = await import(file('static/twin/model_parts.js'));
+for (const invalid of [false, true, NaN, Infinity, -Infinity, 0, -1, '12']) {
+  assert.throws(() => m.validateTextureDensity(invalid));
+}
+assert.equal(m.validateTextureDensity(null),null);
+assert.equal(m.validateTextureDensity(12.5),12.5);
+assert.equal(m.validateKeepMaterials(false),false);
+assert.equal(m.validateKeepMaterials(null,{perCopy:true}),null);
+assert.throws(() => m.validateKeepMaterials(null));
 const near = (a, b, eps = 1e-5) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b}`);
 
 // keys_for_duplicates_and_unnamed

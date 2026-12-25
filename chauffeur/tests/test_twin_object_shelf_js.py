@@ -132,6 +132,41 @@ await press(document.getElementById('rail-undo'));await until(()=>item().pitch==
 assert.ok(clearButton(card),'undo restores tilt and recovery');
 await press(document.getElementById('rail-redo'));await until(()=>item().pitch===0&&item().roll===0);await wait(10);
 assert.equal(clearButton(card),undefined);assert.deepEqual(alerts,[]);
+const {planLooks}=await import(file('static/twin/model_looks.js'));
+const lowModel={id:'import-chair',revision:2,model:'model.glb',size:[1,1,1],parts_version:1,texture_density:16,
+  parts:['seat','base'].map(key=>({key,name:key,has_normal_map:true}))};
+rememberImport(lowModel);
+plan.buildings[0].items.push({...item(),id:'other-chair',texture_density:64});
+cards.draw();
+const low=card.querySelector('[data-copy-on-low]');
+assert.ok(low);assert.equal(!!low.open,false);
+const revert=globalThis.fetch;
+let reads=0;
+globalThis.fetch=async (url,options)=>{
+ if (!String(url).endsWith('/api/house/looks')) return revert(url,options);
+ reads++;
+ const key=planLooks(plan,{records:{'import-chair':lowModel}}).byCopy.get('b:imported-chair');
+ return Response.json({version:1,looks:{[key]:{draws:1,original_draws:3,width:512,height:256}}});
+};
+assert.equal(reads,0);
+low.open=true;low.dispatchEvent(new Event('toggle'));await until(()=>reads===1 && low.textContent.includes('Merged: 1 draw instead of 3'));
+assert.match(low.textContent,/Uses 64, asked for by another copy/);
+document.dispatchEvent(new Event('twin-looks-changed'));await until(()=>reads===2);
+assert.equal(low.querySelector('[data-look-field="normal_maps"]').children[0].textContent,'As the model (Auto: on)');
+const editLow=async (field,value,expected)=>{
+ const control=card.querySelector(`[data-look-field="${field}"]`);
+ control.value=value;control.dispatchEvent(new Event('change'));
+ await until(()=>item()[field]===expected);
+ assert.deepEqual(operations.at(-1),{op:'set_object',building:'b',id:'imported-chair',properties:{[field]:expected}});
+};
+await editLow('texture_density','32',32);
+await editLow('keep_materials','true',true);
+await until(()=>card.querySelector('[data-look-field="texture_density"]')?.disabled===false);
+await editLow('texture_density','',null);
+await editLow('keep_materials','',null);
+await editLow('normal_maps','true',true);
+await editLow('normal_maps','',null);
+globalThis.fetch=revert;
 plan.buildings[0].anchors=[{id:'linked-anchor',kind:'switch',device:'sensor.motion',host:{floor:'room',u:.5,v:.5},pitch:20,roll:-12}];
 cards.draw({pieceId:'linked-anchor',buildingId:'b'});
 assert.ok(clearButton(card),'linked anchor Properties exposes zero-only recovery');

@@ -13,6 +13,27 @@ LIB = {'oak', 'walnut'}
 
 
 class ModelParts(unittest.TestCase):
+    def test_look_settings(self):
+        self.assertIsNone(mp.validate_texture_density(None))
+        self.assertEqual(mp.validate_texture_density(12.5), 12.5)
+        self.assertIs(mp.validate_keep_materials(False), False)
+        self.assertIsNone(mp.validate_keep_materials(None, per_copy=True))
+        self.assertIs(mp.validate_normal_maps(False), False)
+        self.assertIs(mp.validate_normal_maps(True, per_copy=True), True)
+        self.assertIsNone(mp.validate_normal_maps(None, per_copy=True))
+        for bad in (True, False, 0, -1, float('nan'), float('inf'), float('-inf'), '12'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                mp.validate_texture_density(bad)
+        self.assertIsNone(mp.LOOK_DEFAULTS['normal_maps'])
+        self.assertIsNone(mp.validate_normal_maps(None))
+        with self.assertRaises(ValueError):
+            mp.validate_keep_materials(None)
+        for bad in (0, 1, 'true'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                mp.validate_keep_materials(bad)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                mp.validate_normal_maps(bad)
+
     def test_part_keys(self):
         self.assertEqual(mp.part_keys(['Wood', None, 'Wood', '', 'Metal', 'Wood']),
                          ['Wood', 'unnamed', 'Wood~2', 'unnamed~2', 'Metal', 'Wood~3'])

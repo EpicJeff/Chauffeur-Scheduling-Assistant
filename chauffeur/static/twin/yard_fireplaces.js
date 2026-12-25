@@ -1,3 +1,5 @@
+import { LOOK_DEFAULTS } from './model_parts.js';
+import { yardFireboxDimensions } from './model_sizing.js';
 // Freestanding yard fireplaces. Canonical record mirrors twin_yard_fireplaces.py.
 import { PORCH_FIREPLACE as P, porchFireplace, recordError as porchRecordError } from './porch_fireplaces.js';
 import { groundAt, inPolygon, buildingFootprint } from './twin_ground.js';
@@ -8,7 +10,7 @@ import { loadModel, modelMaterialKit, applyPartMaterials, disposeObject } from '
 import { modelFitSource, normaliseModel } from './objects.js';
 import * as THREE from 'three';
 
-export const FIELDS=['at','rotation','width_ft','depth_ft','height_ft','chimney','band_in','firebox','mantel','hearth','model','fire','materials'];
+export const FIELDS=['at','rotation','width_ft','depth_ft','height_ft','chimney','band_in','firebox','mantel','hearth','model','fire','materials',...Object.keys(LOOK_DEFAULTS)];
 const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const SETTINGS='Choose valid outdoor fireplace settings.';
 export function recordError(value){
@@ -37,8 +39,8 @@ export function recordError(value){
 export function nextId(site){const ids=new Set((site.fireplaces||[]).map(f=>f.id));let n=0;while(ids.has(`yard_fire:${n}`))n++;return `yard_fire:${n}`;}
 export function yardFireplace(fp){
   const clamp=(value,lo,hi,fallback)=>Number.isFinite(value)?Math.max(lo,Math.min(hi,value)):fallback;
-  const height=clamp(fp?.height_ft,4,12,7);
-  return {...porchFireplace(fp),placement:'freestanding',depth_ft:clamp(fp?.depth_ft,2,6,3),height_ft:height,surround_ft:height,chimney:{height_ft:clamp(fp?.chimney?.height_ft,0,12,5)}};
+  const parsed=porchFireplace(fp),{height,depth}=yardFireboxDimensions(fp || {},parsed,P);
+  return {...parsed,placement:'freestanding',depth_ft:depth,height_ft:height,surround_ft:height,chimney:{height_ft:clamp(fp?.chimney?.height_ft,0,12,5)}};
 }
 export function yardFireplaceOutline(fp,hearth=true){
   const p=yardFireplace(fp),h=hearth&&p.hearth;
@@ -52,7 +54,7 @@ export function yardFireplaceFrame(fp,ground=()=>0){
   const p=yardFireplace(fp),a=(fp.rotation||0)*Math.PI/180,inward=[-Math.sin(a),Math.cos(a)],axis=[Math.cos(a),Math.sin(a)];
   const heights=yardFireplaceOutline(fp,false).map(pt=>ground(...pt));
   return {face:fp.at.map((v,i)=>v+inward[i]*p.depth_ft/2),inward,out:inward.map(v=>-v),axis,length:p.width_ft,depth_ft:p.depth_ft,
-    floor:Math.max(...heights),bottom:Math.min(...heights),firebox:{width_ft:Math.min(p.firebox.width_in/12,p.width_ft-2*P.fireboxMarginFt),height_ft:Math.min(p.firebox.height_in/12,p.height_ft-P.fireboxMarginFt),depth_ft:Math.min(P.fireboxDepthFt,p.depth_ft-P.backFt)}};
+    floor:Math.max(...heights),bottom:Math.min(...heights),firebox:yardFireboxDimensions(fp,p,P).firebox};
 }
 export function yardFireplaceModelKey(fp,frame){
   const p=yardFireplace(fp);return JSON.stringify([fp.at,fp.rotation||0,p.width_ft,p.depth_ft,p.height_ft,p.firebox,p.hearth,p.model,frame.floor]);
@@ -73,7 +75,7 @@ export function fitIssues(plan,fp){
 }
 
 /** Yard-owned context: same body, finishes, bake and pick pipeline as other yard parts. */
-export async function buildYardFireplaces(group,plan,kit,tier,{materials=new Map(),ground=(x,y)=>groundAt(plan,x,y),mat=null,surfaceMesh=null,modelsOnly=false,modelTier=tier,viewing=false,liveRoot=group,signal=undefined,notify=()=>{},onFireplaceModelLoaded=()=>{}}={}){
+export async function buildYardFireplaces(group,plan,kit,tier,{materials=new Map(),ground=(x,y)=>groundAt(plan,x,y),mat=null,surfaceMesh=null,modelsOnly=false,modelTier=tier,viewing=false,looks=null,liveRoot=group,signal=undefined,notify=()=>{},onFireplaceModelLoaded=()=>{}}={}){
   const ctx=createYardFireplaceContext({group,plan,kit,tier,materials,mat,surfaceMesh});
   for(const fp of plan.site?.fireplaces||[]){
     if(['ghost','proposal'].includes(fp.state))continue;
@@ -105,6 +107,7 @@ export async function buildYardFireplaces(group,plan,kit,tier,{materials=new Map
       if(!modelsOnly)onFireplaceModelLoaded(fp.id,{frame:record,transform:placed.world,placementKey:yardFireplaceModelKey(fp,frame)});
       if(late)notify();
     };
-    install(await loadModel(parsed.model,modelKit,source=>install(source,true),{tier:modelTier,editor:!viewing,source:modelsOnly,signal}));
+    install(await loadModel(parsed.model,modelKit,source=>install(source,true),{tier:modelTier,editor:!viewing,source:modelsOnly,signal,
+      look:looks?.keyFor(`site:${fp.id}`)}));
   }
 }

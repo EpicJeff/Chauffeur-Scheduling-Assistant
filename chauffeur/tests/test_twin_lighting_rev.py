@@ -13,6 +13,19 @@ FIXTURE = Path(__file__).parent / 'fixtures/twin_model/household-2026-11-09.json
 
 
 def test_content():
+    look_hosts = {'buildings': [{'openings': [{}], 'items': [{}], 'fireplaces': [{}],
+                   'porches_detail': [{'doors': [{}], 'fireplaces': [{}]}]}],
+                  'site': {'fireplaces': [{}], 'planting': [{}], 'furniture': [{}],
+                           'compose_overrides': {'removed': [], 'moved': {}}}}
+    before = fingerprint(look_hosts)
+    b, s = look_hosts['buildings'][0], look_hosts['site']
+    for host in [b['openings'][0], b['items'][0], b['fireplaces'][0],
+                 b['porches_detail'][0]['doors'][0], b['porches_detail'][0]['fireplaces'][0],
+                 s['fireplaces'][0], s['planting'][0], s['furniture'][0]]:
+        host.update(texture_density=22, keep_materials=True, normal_maps=True)
+        assert fingerprint(look_hosts) == before
+    s['compose_overrides']['properties'] = {'plant-1': {'texture_density': 40, 'keep_materials': False, 'normal_maps': True}}
+    assert fingerprint(look_hosts) == before
     null_site = {'site': None}
     assert len(fingerprint(null_site)) == 32
     assert fingerprint(null_site) != fingerprint({'site': {}}), 'null site stays in canonical content'

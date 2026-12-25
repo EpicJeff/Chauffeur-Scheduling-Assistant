@@ -12,6 +12,9 @@ import { createThumbnailRenderer } from '../model_thumbnails.js';
 import { createSlotRow, slotDragTarget, sendSlotDrag } from '../editor/slot_row.js';
 import { createPreview } from './preview.js';
 import { LEVEL_NAMES, mountDetailLevels } from './detail_levels.js';
+import { prepareLook } from '../prepare_look.js';
+import { drawCount, LOOK_REASONS } from '../low_look_controls.js';
+import { mergedModelPlan, mountMergedModel } from './merged_model.js';
 import { compareCaption } from './model_comparison.js';
 import { pickPieces } from './piece_grid.js';
 import { DIRECTIONS, newAnchorId, withAnchor, movedAnchor } from './anchors.js';
@@ -27,6 +30,8 @@ const KINDS = [
 const MODEL_FILES = /\.(glb|gltf|dae|zip|kmz)$/i;
 const METRES_PER_INCH = 0.0254;
 
+const MERGED = 3;
+const CHANGE_PART = 'Choose Full, Mid or Far to change a part.';
 const LOD_FILES = ['lod0.glb', 'lod1.glb', 'lod2.glb'];
 
 function orderedJson(value) {
@@ -126,6 +131,7 @@ export function mountModels(root, {
   loadModel: loadModelFn = loadModel,
   createPreview: createPreviewFn = createPreview,
   pickPieces: pickPiecesFn = pickPieces,
+  makeLook,
 } = {}) {
   const abort = new AbortController(), { signal } = abort;
   let stopped = false, importing = false, rows = [], materialRows = [...(initialMaterials || [])];
@@ -133,6 +139,7 @@ export function mountModels(root, {
   let current = null, currentLevel = 0, currentObject = null, currentObjectRecord = null, currentObjectLease = null, displayedFrame = null, displayedLevel = null, loadedTriangles = null;
   let selectTurn = 0, selectionPending = false, previewTurn = 0, previewPending = false, materialGen = 0, cacheGen = 0;
   let selectionRequest = 0;
+  let mergedResult = null, mergedWork = null, mergedTimer, lastLevel = 0, syncMergedModel, cachedMergePlan;
   let displayedLod = null, deferredThumbnail = null;
   let gridAbort = null, paletteAbort = null, propAbort = null;
   let selectedMaterial = null, dragState = null;
@@ -388,6 +395,9 @@ export function mountModels(root, {
     levelBar.append(btn);
     return btn;
   });
+  const mergedButton = button('Merged', 'level-merged', () => setLevel(MERGED), signal);
+  mergedButton.dataset.modelLevel = 'merged';
+  levelBar.append(mergedButton);
   const wireframeButton = button('Wireframe', 'wireframe', () => {
     const next = !preview.isWireframe();
     preview.setWireframe(next);
@@ -430,11 +440,14 @@ export function mountModels(root, {
   centre.append(
     levelBar, levelStats, distances, compareRule, canvasWrap, previewHint, lighting, progressOut,
   );
-  const preview = createPreviewFn(canvas, { onPartDrop: (partKey, materialId) => applyPartMaterial(partKey, materialId) });
+  const preview = createPreviewFn(canvas, { onPartDrop: (partKey, materialId) => currentLevel === MERGED
+    ? report(new Error(CHANGE_PART)) : applyPartMaterial(partKey, materialId),
+    onPartBlocked: () => report(new Error(CHANGE_PART)),
+    canPickPart: () => currentLevel !== MERGED });
   let anchorDraft=null, modelsActive=true;
   const anchorRecord=()=>anchorDraft&&current?.id===anchorDraft.modelId
     ? {...current,anchors:movedAnchor(current.anchors,anchorDraft.id,anchorDraft.change)} : current;
-  const anchorGizmo=preview.gizmoView ? mountAnchorGizmo({view:preview.gizmoView,layer:centre,signal,report,isActive:()=>modelsActive && !compare,
+  const anchorGizmo=preview.gizmoView ? mountAnchorGizmo({view:preview.gizmoView,layer:centre,signal,report,isActive:()=>modelsActive && !compare && currentLevel !== MERGED,
     getAnchor:()=>!compare&&!placingAnchorKind&&loadedCurrentObject()&&current?.anchors?.find(a=>a.id===selectedAnchorId),
     getFrame:()=>currentDisplayedFrame(),
     onPreview:(id,change)=>{anchorDraft={modelId:current?.id,id,change};anchorsSection?.sync();syncAnchorMarkers();},
@@ -487,7 +500,7 @@ export function mountModels(root, {
       sendSlotDrag(row, 'over', dragState.entry);
       return;
     }
-    const key = preview.partAt(event.clientX, event.clientY);
+    const key = currentLevel === MERGED ? null : preview.partAt(event.clientX, event.clientY);
     preview.highlightPart(key);
   }, { signal });
   document.addEventListener('pointerup', event => {
@@ -500,6 +513,10 @@ export function mountModels(root, {
     if (!state.moved) return;
     state.suppressClick = true;
     if (prevRow) { sendSlotDrag(prevRow, 'drop', state.entry); return; }
+    if (currentLevel === MERGED) {
+      if (canvas.contains(event.target)) report(new Error(CHANGE_PART));
+      return;
+    }
     const key = preview.partAt(event.clientX, event.clientY);
     preview.highlightPart(null);
     if (key) applyPartMaterial(key, state.entry.id);
@@ -520,11 +537,13 @@ export function mountModels(root, {
       : null
   );
   const loadedCurrentObject = () => (currentDisplayedFrame() ? currentObject : null);
+  // Merged can be ready while the ordinary level was never shown.
+  const comparable = () => !!loadedCurrentObject() || (currentLevel === MERGED && !!mergedResult);
 
   function syncAnchorMarkers() {
     const model = loadedCurrentObject();
     const frame = currentDisplayedFrame();
-    if (compare || !current || !model || !frame) {
+    if (currentLevel === MERGED || compare || !current || !model || !frame) {
       preview.setAnchors?.([], { frame: null, dimmed: false, selectedId: null });
       anchorGizmo?.sync();
       return;
@@ -541,6 +560,10 @@ export function mountModels(root, {
 
   function setPlacingAnchor(kind) {
     const next = ['light','mount','fire'].includes(kind) || (typeof kind==='string' && kind.startsWith('glow:')) ? kind : null;
+    if (currentLevel === MERGED && next?.startsWith('glow:')) {
+      report(new Error(CHANGE_PART));
+      return;
+    }
     if (next && compare) {
       status.textContent = 'Turn off Compare to place an anchor.';
       return;
@@ -683,7 +706,7 @@ export function mountModels(root, {
     if (compare) {
       return closeCompare();
     }
-    if (!current || current.builtin || stopped || !modelsActive || selectionPending || !loadedCurrentObject()) return;
+    if (!current || (current.builtin && currentLevel !== MERGED) || stopped || !modelsActive || selectionPending || !comparable()) return;
     const state = { record: current, distance: 'close' };
     const selTurn = selectTurn, lease = acquireKit();
     let object;
@@ -739,24 +762,28 @@ export function mountModels(root, {
   }
 
   function paintCompare() {
-    compareButton.hidden = !current || current.builtin;
-    compareButton.disabled = selectionPending || (!compare && !loadedCurrentObject());
+    compareButton.hidden = !current || (current.builtin && currentLevel !== MERGED && !compare);
+    compareButton.disabled = selectionPending || (!compare && !comparable());
     compareButton.setAttribute('aria-pressed', String(!!compare));
     compareButton.textContent = compare && !compare.object ? 'Loading original…' : 'Compare';
     distances.hidden = labels.hidden = !compare?.object;
     compareRule.hidden = !compare?.object || compare.distance !== 'use';
     previewHint.textContent = '6 ft scale figure · Drag to orbit'
-      + (compareRule.hidden ? ' · Scroll or pinch to zoom' : '') + ' · Drop a material onto a part';
+      + (compareRule.hidden ? ' · Scroll or pinch to zoom' : '') + (currentLevel === MERGED ? ' · ' + CHANGE_PART : ' · Drop a material onto a part');
     if (!compare?.object) return;
     distanceButtons.forEach((control, i) => control.setAttribute('aria-pressed', String(compare.distance === (i ? 'use' : 'close'))));
     originalLabel.textContent = `Original · ${formatTriangles(compare.triangles)}`;
-    const info = levelInfo(current, currentLevel);
+    const info = currentLevel === MERGED ? {} : levelInfo(current, currentLevel);
     const showRight = previewMatchesLevel();
     const count = info.building ? 'Making this level…'
       : info.missing ? 'This level could not be made.'
       : showRight ? formatTriangles(loadedTriangles)
       : 'Loading this level…';
-    levelLabel.textContent = `${LEVEL_NAMES[currentLevel]} · ${count}`;
+    const merged = currentLevel === MERGED;
+    const mergedLabel = mergedResult && showRight
+      ? `Merged · ${mergedResult.info.triangles.toLocaleString()} triangles · ${drawCount(mergedResult.info.draws)}`
+      : 'Making the merged model…';
+    levelLabel.textContent = merged ? mergedLabel : `${LEVEL_NAMES[currentLevel]} · ${count}`;
     preview.setComparison(compare.object, {
       level: currentLevel, distance: compare.distance, transformChanged: compare.transformChanged, showRight,
       refit: compare.refit,
@@ -794,6 +821,7 @@ export function mountModels(root, {
   }
 
   function previewMatchesLevel() {
+    if (currentLevel === MERGED) return !!mergedResult && mergedResult.key === mergedPlan().key;
     if (!current || displayedLevel !== currentLevel || !loadedCurrentObject()) return false;
     const lod = previewLod(current, currentLevel);
     return (!compare || !levelFile(current, currentLevel) || lod !== null) && displayedLod === lod
@@ -801,9 +829,12 @@ export function mountModels(root, {
   }
 
   function paintLevelBar() {
+    if (current) syncMergedPreview();
     paintCompare();
     if (!current) { levelStats.textContent = ''; return; }
     syncDetailLevels?.();
+    syncMergedModel?.();
+    mergedButton.setAttribute('aria-pressed', String(currentLevel === MERGED));
     for (let i = 0; i < 3; i++) {
       const btn = levelButtons[i];
       if (current.builtin && i > 0) { btn.hidden = true; continue; }
@@ -815,6 +846,12 @@ export function mountModels(root, {
       btn.textContent = bits.join(' · ');
       btn.disabled = i > 0 && !info.available;
       btn.setAttribute('aria-pressed', String(currentLevel === i));
+    }
+    if (currentLevel === MERGED) {
+      levelStats.textContent = mergedResult
+        ? `Merged · ${mergedResult.info.triangles.toLocaleString()} triangles · ${drawCount(mergedResult.info.draws)}`
+        : '';
+      return;
     }
     const active = levelInfo(current, currentLevel);
     const parts = [`${LEVEL_NAMES[currentLevel]} (${active.percent}%)`];
@@ -839,6 +876,7 @@ export function mountModels(root, {
     if (!current || stopped) return;
     refreshCompareOriginal();
     if (compare?.object && refit) compare.refit = true;
+    if (currentLevel === MERGED) { paintLevelBar(); return; }
     if (reapplyOnly && currentObject) {
       const lease = acquireKit();
       try {
@@ -929,10 +967,90 @@ export function mountModels(root, {
     }
   }
 
+  function mergedPlan() {
+    if (cachedMergePlan?.record !== current || cachedMergePlan?.materialGen !== materialGen)
+      cachedMergePlan = {record:current, materialGen, plan:mergedModelPlan(current, buildKitForCache(activeCache.map))};
+    return cachedMergePlan.plan;
+  }
+
+  function cancelMerged(dropResult) {
+    if (mergedWork) {
+      clearTimeout(mergedTimer);
+      mergedWork.controller.abort();
+      mergedWork = null;
+      if (progressOut.textContent === 'Making the merged model…') progressOut.textContent = '';
+    }
+    if (dropResult && mergedResult) {
+      if (currentLevel === MERGED) preview.setModel(currentObject);
+      disposeObject(mergedResult.root);
+      mergedResult = null;
+    }
+  }
+
+  function syncMergedPreview(delay = 600) {
+    const planned = mergedPlan();
+    if (mergedResult && mergedResult.key !== planned.key) cancelMerged(true);
+    if (currentLevel !== MERGED || stopped || !modelsActive || selectionPending) return;
+    if (mergedResult) {
+      if (!mergedResult.displayed) {
+        preview.setModel(mergedResult.root, { refit: !loadedCurrentObject() });
+        mergedResult.displayed = true;
+      }
+      return;
+    }
+    if (mergedWork?.key === planned.key) return;
+    cancelMerged(false);
+    const work = {key:planned.key, controller:new AbortController()};
+    mergedWork = work;
+    const record = current;
+    const run = async () => {
+      const {signal} = work.controller;
+      progressOut.textContent = 'Making the merged model…';
+      try {
+        if (!planned.look) throw new Error(LOOK_REASONS[planned.reason]);
+        const result = await prepareLook(planned.look, {record, signal,
+          kit:buildKitForCache(activeCache.map), load:loadModelFn, make:makeLook,
+          maxTextureSize:preview.maxTextureSize});
+        if (signal.aborted) { disposeObject(result.root); return; }
+        mergedResult = {...result, key:work.key};
+      } catch (error) {
+        if (signal.aborted) return;
+        const message = error.message || 'The merged model could not be made.';
+        report(new Error(message));
+        mergedWork = null;
+        const fallback = current.lods?.some(lod => lod.name === LOD_FILES[lastLevel]) ? lastLevel : 0;
+        await setLevel(fallback);
+        if (current?.id === record.id && currentLevel === fallback) progressOut.textContent = message;
+        return;
+      }
+      mergedWork = null;
+      progressOut.textContent = '';
+      paintLevelBar();
+    };
+    // Always start after the level button has finished painting.
+    mergedTimer = setTimeout(run, delay);
+  }
+
   async function setLevel(level) {
     if (!current || level === currentLevel) return;
+    if (level === MERGED) {
+      lastLevel = currentLevel;
+      currentLevel = MERGED;
+      ++previewTurn;
+      previewPending = false;
+      setPlacingAnchor(null);
+      syncAnchorMarkers();
+      syncMergedPreview(0);
+      paintLevelBar();
+      return;
+    }
     if (current.builtin && level > 0) return;
     if (level > 0 && !current.lods?.some(l => l.name === LOD_FILES[level])) return;
+    if (currentLevel === MERGED) {
+      cancelMerged(false);
+      if (mergedResult) mergedResult.displayed = false;
+      preview.setModel(currentObject);
+    }
     currentLevel = level;
     paintLevelBar();
     await showPreview({ refit: false });
@@ -945,7 +1063,7 @@ export function mountModels(root, {
   }
 
   async function refreshThumbnail(record, targetTurn) {
-    if (!record || !isSelected(record.id, targetTurn) || !previewMatchesLevel() || previewPending) return;
+    if (currentLevel === MERGED || !record || !isSelected(record.id, targetTurn) || !previewMatchesLevel() || previewPending) return;
     const dataUrl = preview.captureThumbnail();
     if (!dataUrl || !dataUrl.startsWith('data:image/png;base64,')) return;
     localThumbs.set(record.id, { url: dataUrl, key: visualKey(record, materialGen) });
@@ -969,7 +1087,7 @@ export function mountModels(root, {
 
   function queueDeferredThumbnail() {
     const pending = deferredThumbnail;
-    if (!pending || activeBuild(pending.id)) return;
+    if (currentLevel === MERGED || !pending || activeBuild(pending.id)) return;
     // Build callbacks run outside the write queue. Serialize the eventual
     // thumbnail save with model edits, and recheck after waiting in line.
     queueWrite(async () => {
@@ -981,7 +1099,7 @@ export function mountModels(root, {
   }
 
   async function updateThumbnail(record, turn) {
-    if (!previewMatchesLevel() || previewPending) {
+    if (currentLevel === MERGED || !previewMatchesLevel() || previewPending) {
       deferredThumbnail = { id: record.id, turn };
       return;
     }
@@ -1060,7 +1178,7 @@ export function mountModels(root, {
           syncOrRenderProperties();
           if (changes.lod_percent || changes.lod_reduce) {
             ++previewTurn;
-            if (!compare && currentLevel > 0 && !updated.lods?.some(l => l.name === LOD_FILES[currentLevel])) currentLevel = 0;
+            if (!compare && currentLevel > 0 && currentLevel !== MERGED && !updated.lods?.some(l => l.name === LOD_FILES[currentLevel])) currentLevel = 0;
             await showPreview({ refit: false });
           } else if (changes.fix) {
             await showPreview({ refit: refitPreview, skipAutoThumb: rerenderThumb });
@@ -1109,7 +1227,7 @@ export function mountModels(root, {
         updateRow(updated);
         if (isSelected(targetId, targetTurn)) {
           current = updated;
-          if (!compare && currentLevel > 0 && !updated.lods?.some(l => l.name === LOD_FILES[currentLevel])) currentLevel = 0;
+          if (!compare && currentLevel > 0 && currentLevel !== MERGED && !updated.lods?.some(l => l.name === LOD_FILES[currentLevel])) currentLevel = 0;
           syncOrRenderProperties();
           const visualsChanged = JSON.stringify(before.fix) !== JSON.stringify(updated.fix)
             || JSON.stringify(before.materials) !== JSON.stringify(updated.materials);
@@ -1184,7 +1302,7 @@ export function mountModels(root, {
     const existing = buildState.get(id);
     if (!existing) return;
     existing.controller.abort();
-    if (current?.id === id) progressOut.textContent = '';
+    if (current?.id === id && !mergedWork) progressOut.textContent = '';
     const qIdx = buildQueue.indexOf(existing);
     if (qIdx !== -1) {
       buildQueue.splice(qIdx, 1);
@@ -1219,13 +1337,13 @@ export function mountModels(root, {
         job.source = null;
         const lease = acquireKit();
         try {
-          if (current?.id === record.id) progressOut.textContent = 'Preparing lighter versions…';
+          if (current?.id === record.id && !mergedWork) progressOut.textContent = 'Preparing lighter versions…';
           source ||= await loadModelFn(record.id, lease.kit, undefined, { editor: true, source: true });
           if (!source || !isCurrent()) continue;
           const result = await buildLevelsFn(record, source, {
             signal: controller.signal,
             progress: text => {
-              if (isCurrent() && current?.id === record.id) progressOut.textContent = text;
+              if (isCurrent() && current?.id === record.id && !mergedWork) progressOut.textContent = text;
             },
             patch: changes => queueWrite(async () => {
               if (!isCurrent()) throw Object.assign(new Error('Build cancelled.'), { cancelled: true });
@@ -1260,7 +1378,7 @@ export function mountModels(root, {
               await showPreview({ refit: false });
             }
           }
-          if (current?.id === record.id) progressOut.textContent = '';
+          if (current?.id === record.id && !mergedWork) progressOut.textContent = '';
         } catch (error) {
           if (!isCurrent() || error?.cancelled) continue;
           if (error?.status === 409) {
@@ -1269,7 +1387,7 @@ export function mountModels(root, {
             await handleConflict(record.id, selectTurn, error);
             continue;
           }
-          if (current?.id === record.id) progressOut.textContent = error.message || 'Lighter versions could not be made.';
+          if (current?.id === record.id && !mergedWork) progressOut.textContent = error.message || 'Lighter versions could not be made.';
           if (!error?.lodSkipped) report(error);
         } finally {
           signal.removeEventListener('abort', onAbort);
@@ -1603,6 +1721,7 @@ export function mountModels(root, {
       rows = rows.filter(r => r.id !== record.id);
       if (isSelected(record.id, turn)) {
         closeCompare({ leavingModel: true });
+        cancelMerged(true);
         ++previewTurn;
         previewPending = false;
         placingAnchorKind = null; selectedAnchorId = null; placePointer = null;
@@ -1668,6 +1787,7 @@ export function mountModels(root, {
     propAbort?.abort(); propAbort = new AbortController();
     propSyncFns = [];
     syncDetailLevels = null;
+    syncMergedModel = null;
     propsSignature = propertiesShapeKey(current);
     const ps = propAbort.signal;
     actionsBar.replaceChildren();
@@ -1855,6 +1975,14 @@ export function mountModels(root, {
       }
       propsHost.append(section);
     }
+
+    const merged = mountMergedModel({
+      record: () => current, plan: mergedPlan, result: key => mergedResult?.key === key ? mergedResult : null,
+      save: changes => patchModel(changes), report, signal: ps,
+    });
+    syncMergedModel = merged.sync;
+    propSyncFns.push(merged.sync);
+    propsHost.append(merged.section);
 
     // Parts section: one createSlotRow per part, plus Real size / Model's own + Tiles.
     const partsSection = node('section', null, 'library-map'); partsSection.dataset.modelParts = '';
@@ -2071,6 +2199,7 @@ export function mountModels(root, {
     // request succeeds and a different selection can take over.
     const request = ++selectionRequest;
     selectionPending = true;
+    cancelMerged(true);
     closeCompare({ leavingModel: true });
     paintCompare();
     placingAnchorKind = null;
@@ -2138,6 +2267,25 @@ export function mountModels(root, {
     report(error);
   });
 
+  window.addEventListener('pagehide', () => cancelMerged(true), {signal});
+  const refreshSelectedRecord = () => {
+    if (!current || !modelsActive || document.hidden || selectionPending) return;
+    const id = current.id, turn = selectTurn;
+    queueWrite(async () => {
+      if (!isSelected(id, turn) || selectionPending) return;
+      const fresh = await api('models/' + encodeURIComponent(id));
+      if (!isSelected(id, turn) || fresh.revision <= current.revision) return;
+      const refit = sizeFixChanged(current, fresh);
+      rememberImport(fresh);
+      updateRow(fresh);
+      current = fresh;
+      syncOrRenderProperties();
+      await showPreview({refit});
+    }).catch(() => {});
+  };
+  document.addEventListener('chf-twin-update', refreshSelectedRecord, {signal});
+  document.addEventListener('visibilitychange', refreshSelectedRecord, {signal});
+
   return {
     ready,
     select,
@@ -2163,11 +2311,17 @@ export function mountModels(root, {
       // Dispose the retired cache right away when idle; otherwise its last active user drains it on release.
       if (oldCache.users <= 0) drainCache(oldCache);
     },
-    setActive(on) { modelsActive=!!on; if (!on) closeCompare(); preview.setActive(on); },
+    setActive(on) {
+      modelsActive = !!on;
+      if (!on) { cancelMerged(true); closeCompare(); }
+      else if (currentLevel === MERGED) paintLevelBar();
+      preview.setActive(on);
+    },
     stop() {
       if (stopped) return;
       stopped = true;
       closeCompare();
+      cancelMerged(true);
       ++previewTurn;
       ++materialGen;
       previewPending = false;

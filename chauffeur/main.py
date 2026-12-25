@@ -1563,6 +1563,10 @@ async def add_no_cache_headers(request: Request, call_next):
             and response.headers.get('Cache-Control') in ('private, no-cache',
                                                           'private, max-age=31536000, immutable')):
         return response
+    if (re.fullmatch(r'/api/house/looks/[0-9a-f]{32}\.glb', request.url.path)
+            and response.status_code == 200
+            and response.headers.get('Cache-Control') == 'private, max-age=31536000, immutable'):
+        return response
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
@@ -7846,7 +7850,7 @@ def _house_fixture_response(payload):
 def _house_twin_revision(settings, round_id, *, draft=False):
     import hashlib
     import json
-    from services import twin_store, twin_site, twin_stage, twin_neighbourhood, storage
+    from services import twin_store, twin_site, twin_stage, twin_neighbourhood, twin_looks, storage
     def fingerprint(value):
         return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()[:20]
     row = twin_store._state(settings)
@@ -7855,6 +7859,7 @@ def _house_twin_revision(settings, round_id, *, draft=False):
             'kit_id': 'modern_farmhouse',
             'site': fingerprint([row['generation'], row.get('place'), site]),
             'neighbourhood': twin_neighbourhood.revision(),
+            'looks': fingerprint(twin_looks.stored_keys()),
             'stage': fingerprint([storage.get_app_state(key) for key in
                                  (twin_stage.KEY, twin_stage.MIRROR_KEY, twin_stage.PROBE_CLOUD_KEY)])}
 
@@ -9044,6 +9049,48 @@ async def house_atlas_put(key: str, request: Request):
         data.extend(chunk)
     etag = await asyncio.to_thread(twin_bakes.save_atlas, key, bytes(data))
     return {'etag': etag}
+
+
+@app.get('/api/house/looks')
+def house_looks():
+    from services import twin_looks
+    return twin_looks.manifest()
+
+
+@app.get('/api/house/looks/{key}.glb')
+def house_look(key: str):
+    from services import twin_looks
+    try:
+        data = twin_looks.read_glb(key)
+    except (ValueError, FileNotFoundError):
+        raise HTTPException(404, 'That model look does not exist.')
+    return Response(data, media_type='model/gltf-binary',
+                    headers={'Cache-Control': 'private, max-age=31536000, immutable'})
+
+
+@app.put('/api/house/looks/{key}.glb')
+async def house_put_look(key: str, request: Request):
+    from services import twin_looks
+    try:
+        twin_looks.check_key(key)
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > twin_looks.MAX_BYTES:
+                raise HTTPException(413, 'A look can be at most 50 MB.')
+            data.extend(chunk)
+        await asyncio.to_thread(twin_looks.save_glb, key, data)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {'bytes': len(data)}
+
+
+@app.put('/api/house/looks')
+def house_put_looks(body: dict):
+    from services import twin_looks
+    try:
+        return twin_looks.save_manifest(body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 @app.get('/api/house/bakes')

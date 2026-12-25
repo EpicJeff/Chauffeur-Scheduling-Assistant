@@ -1,3 +1,4 @@
+import { drawCopyOnLow } from './copy_on_low.js';
 import { schema, propertyFields, objectOperation, hasHostedTilt, objectReferenceChoices, objectPinHint } from '../objects.js';
 import { libUrl, modelRecord } from '../twin_library.js';
 import { request } from './api.js';
@@ -143,10 +144,14 @@ export function drawObjectShelf(host, record, { canEdit, queue, op, report, getR
   if (kind !== 'opening') {
     if (robot) section.append(placement);
     drawModelParts(section, record, { canEdit, queue, op, report, getRecord, getKit, library, ownSlot });
+    drawCopyOnLow(section, record, {canEdit, report, ownSlot, getPlan, getKit,
+      getPiece:() => getRecord()?.piece, save});
     section.append(advanced); return;
   }
   if (piece.kind === 'garage') drawGarageLink(section, record, { canEdit, queue, op, report, devices, getRecord, ownSlot });
   drawOpeningModelSlot(section, record, { canEdit, queue, op, report, getRecord, getKit, library, ownSlot });
+  drawCopyOnLow(section, record, {canEdit, report, ownSlot, getPlan, getKit,
+    getPiece:() => getRecord()?.piece, save});
 }
 
 // Use the same Model slot row and library hand path as opening/fixture models.
@@ -272,6 +277,8 @@ function drawModelParts(host, record, { canEdit, queue, op, report, getRecord = 
   const catalogueChanged = () => { if (!disposed) rows.forEach(row => row.refresh()); };
   document.addEventListener('chf-material-catalogue', catalogueChanged);
   section.setAttribute('aria-label', 'Parts');
+  section.hidden = true;
+  host.append(section);
   ownSlot({ refresh() {
     materials = getRecord()?.piece.model_materials || {};
     readModel().then(showParts).catch(readFailed);
@@ -283,8 +290,9 @@ function drawModelParts(host, record, { canEdit, queue, op, report, getRecord = 
     if (nextSignature === signature) { rows.forEach(row => row.refresh()); return; }
     signature = nextSignature;
     rows.forEach(row => row.dispose()); rows.length = 0; section.replaceChildren();
-    if (!model.parts?.length) { section.remove(); return; }
-    const heading = document.createElement('h3'); heading.textContent = 'Parts'; section.append(heading); host.append(section);
+    section.hidden = !model.parts?.length;
+    if (section.hidden) return;
+    const heading = document.createElement('h3'); heading.textContent = 'Parts'; section.append(heading);
     const save = (key, value) => queue(async () => {
       if (!canEdit()) return;
       const current = getRecord(); if (!current) return;

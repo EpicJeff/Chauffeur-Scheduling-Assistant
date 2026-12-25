@@ -9,8 +9,10 @@ import re
 from services.twin_porch_stairs import stair_side, porch_stair_frame, _fail, room_side, side_handle_edges, open_spans
 
 OPS = ('add_porch_fireplace', 'update_porch_fireplace', 'delete_porch_fireplace')
+from services import twin_objects
+
 FIELDS = ('at', 'placement', 'width_ft', 'depth_ft', 'surround_ft', 'band_in', 'firebox', 'mantel', 'hearth',
-          'model', 'fire', 'materials')
+          'model', 'fire', 'materials', *twin_objects.LOOK_FIELDS)
 PLACEMENTS = ('inset', 'bump_out')
 WIDTH_FT = (3, 12, 6)
 DEPTH_FT = (1, 4, 2)
@@ -232,6 +234,10 @@ def record_error(value):
                 return err
     if mantel_style == 'full':
         value['mantel']['style'] = 'full'
+    try:
+        twin_objects.validate_copy_look_fields(value)
+    except ValueError as exc:
+        return str(exc)
     if 'model' in value:
         if value['model'] is None:
             value.pop('model')

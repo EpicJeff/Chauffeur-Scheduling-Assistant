@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { modelLoader, colladaTexturesReady, dropEdgeLines } from './import_loaders.js';
-import { normaliseModel, modelBudget, mergeByMaterial, singlePassMaterial, heavyStandIn, reapplyObjectMaterials, expandKeepMaterials } from './objects.js';
+import { normaliseModel, modelBudget, mergeByMaterial, singlePassMaterial, heavyStandIn, reapplyObjectMaterials, expandKeepMaterials, sourceMaterialOf } from './objects.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { tierModel } from './model_lods.js';
 import { BUILTIN_LOOKS, builtinMaterial } from './surface_kinds.js';
+import { hasModelMaterial, modelMaterialSlot, resolveMaterialSlot, slotLibraryAsset } from './material_slot.js';
 import { stampParts } from './model_levels.js';
 import { opaqueGltfMaterials, opaqueSourcePartKeys, rememberOpaqueSourcePartKeys, forgetAlphaSources, makeOpaque } from './alpha_source.js';
 import { DEFAULT_LOD_PERCENT, DEFAULT_LOD_REDUCE, lodReduce, needsFullLevel, sameLodReduce, resolvePart, fixScale, fixTurnRadians, boxUvFeet, modelUv } from './model_parts.js';
@@ -122,22 +123,30 @@ function loadTexture(url) {
 // The callers told how a request ends, for tests: a request that never ends keeps whatever they hold.
 export const modelWaiters = (asset = '') => [...modelCache].reduce((n, [key, entry]) => n + (key.includes(asset) ? entry.waiting.size : 0), 0);
 // The request belongs to the cache and outlives its callers, so it is made here, out of sight of what the first one holds.
-function assetRequest(cache, key, load) {
+function assetRequest(cache, key, load, keepDeadline = false) {
   const entry = { waiting: new Set() }; cache.set(key, entry);
   // Issue the request before starting its readiness budget. Completion stays
   // alive after that budget, for this scene and subsequent builds.
   try { entry.complete = Promise.resolve(load()); }
-  catch { entry.complete = Promise.resolve(null); }
-  entry.complete = entry.complete.catch(() => null).then(value => {
+  catch (error) { entry.complete = Promise.reject(error); }
+  entry.complete = entry.complete.catch(error => {
+    entry.error = error;
+    entry.status = error?.response?.status ?? error?.status;
+    return null;
+  }).then(value => {
     entry.done = true; entry.value = value;
     if (!value && cache.get(key) === entry) cache.delete(key);
     return value;
   });
   entry.complete.then(value => { for (const tell of entry.waiting) tell(value); entry.waiting.clear(); });
-  entry.ready = new Promise(resolve => {
+  entry.deadline = new Promise(resolve => {
     const timer = setTimeout(() => resolve(null), ASSET_TIMEOUT_MS);
-    entry.complete.then(value => { clearTimeout(timer); resolve(value); });
+    entry.complete.then(value => {
+      if (!value && keepDeadline) return;
+      clearTimeout(timer); resolve(value);
+    });
   });
+  entry.ready = Promise.race([entry.complete, entry.deadline]);
   return entry;
 }
 // A caller whose `signal` aborts is let go with all it holds.
@@ -422,7 +431,7 @@ function householdTexture(path, tier, onLate, onFailure) {
 
 // Also used by the Library preview. Returns immediately; ready is bounded by
 // the same optional-asset budget as built-ins and late maps still attach.
-export function applyMaterialParams(material, entry, ref, role, tier) {
+export function applyMaterialParams(material, entry, ref, role, tier, lookNormals) {
   // A preview may apply another revision to the same material while maps load.
   material.userData.releaseMaterialParams?.();
   material.userData.assetFailed = false;
@@ -490,14 +499,18 @@ export function applyMaterialParams(material, entry, ref, role, tier) {
   const slots = [['base_color', ['map']]];
   if (mode !== 'opaque' && ref.pattern !== 'lattice') slots.push(['opacity', ['alphaMap']]);
   if (tier !== 'low') {
-    slots.push(['normal', ['normalMap']]);
-    if (maps.orm) slots.push(['orm', ['roughnessMap', 'metalnessMap', 'aoMap']]);
-    else slots.push(['roughness', ['roughnessMap']], ['metalness', ['metalnessMap']], ['ao', ['aoMap']]);
+    if (lookNormals !== false) slots.push(['normal', ['normalMap']]);
+    if (maps.orm) slots.push(['orm', lookNormals === undefined ? ['roughnessMap', 'metalnessMap', 'aoMap'] : ['roughnessMap', 'metalnessMap']]);
+    else {
+      slots.push(['roughness', ['roughnessMap']], ['metalness', ['metalnessMap']]);
+      if (lookNormals === undefined) slots.push(['ao', ['aoMap']]);
+    }
   }
   // Ingested base-colour JPEGs have their alpha stored in the separate opacity
   // texture. Retain older alpha-bearing base maps as well as explicit opacity.
   const used = ([slot]) => maps[slot] && (!material.userData.bakeOnly || slot === 'opacity'
     || slot === 'base_color' && mode !== 'opaque' && !/\.jpe?g$/i.test(maps[slot]));
+  if (lookNormals !== undefined) material.userData.lookMaps = slots.filter(used).flatMap(([,properties]) => properties);
   material.userData.ready = Promise.all(slots.filter(used).map(([slot, properties]) => {
     const url = materialUrl(maps[slot]); urls.add(url);
     if (!householdUrls.has(id)) householdUrls.set(id, new Set());
@@ -514,20 +527,23 @@ export function applyMaterialParams(material, entry, ref, role, tier) {
   return material;
 }
 
-export function kitMaterial(role, kit, tier) {
+const lookKitRefs = new WeakMap();
+
+export function kitMaterial(role, kit, tier, lookNormals) {
   const ref = kit.materials?.[role] || {};
   const id = ref.id || ref.asset;
   const asset = manifest(kit)[id];
   if (asset?.household) {
     const material = new THREE.MeshStandardMaterial({ side: THREE.FrontSide });
     if (kit.bakeOnly) material.userData.bakeOnly = true;
-    return applyMaterialParams(material, asset, ref, role, tier);
+    return applyMaterialParams(material, asset, ref, role, tier, lookNormals);
   }
   const material = new THREE.MeshStandardMaterial({
     name: role, color: ref.color || '#c3c6c2', roughness: ref.roughness ?? (role === 'stainless' ? 0.3 : role === 'roof' ? 0.45 : 0.85),
     metalness: ref.metalness ?? (role === 'stainless' ? 0.8 : role === 'roof' ? 0.45 : 0),
     side: THREE.FrontSide,
   });
+  lookKitRefs.set(material, {role, ref:{ ...ref }});
   material.userData.alphaMode = alphaModeOf(asset, ref);
   material.userData.bakeMaterialId = id || role;
   // Authored tiles retain their real dimensions; legacy kit maps keep 4 ft
@@ -563,9 +579,10 @@ export function kitMaterial(role, kit, tier) {
     if (!disposed) material.dispatchEvent({ type: 'texturesattached' });
   };
   for (const [property, pattern] of [['map', /_diff_/], ['normalMap', /_nor_gl_/], ['roughnessMap', /_rough_/]]) {
-    if (tier === 'low' && property !== 'map') continue;
+    if (tier === 'low' && property !== 'map' || lookNormals === false && property === 'normalMap') continue;
     const name = Object.keys(asset.files || {}).find(n => pattern.test(n));
     if (!name) continue;
+    if (lookNormals !== undefined) (material.userData.lookMaps ||= []).push(property);
     pending.push(new Promise(resolve => {
       completions.add(resolve);
       const url = libUrl(id, name, asset.recipe_revision);
@@ -600,11 +617,7 @@ export function kitMaterial(role, kit, tier) {
 // Geometry details must use the same asset as the rendered slot. Built-in looks
 // and household materials do not use the library's geometric siding recipes.
 export function materialSlotAsset(value, defaultRole, kit) {
-  const refs = kit.materials || {};
-  if (!value) return refs[defaultRole]?.asset;
-  const id = value.id || defaultRole;
-  if (Object.hasOwn(BUILTIN_LOOKS, id) || manifest(kit)[id]?.household) return undefined;
-  return refs[id] ? refs[id].asset : id;
+  return slotLibraryAsset(value, defaultRole, kit.materials || {}, manifest(kit));
 }
 
 // Feature slots share the scene's role cache, including across rebuilds and yard.
@@ -622,29 +635,23 @@ export function materialSlot(value, defaultRole, kit, tier, cache, roleMaterial)
     }
     return cache.get(key);
   }
-  const refs = kit.materials || {}, named = refs[value.id];
-  const known = manifest(kit), id = known[value.id]?.household ? value.id : named?.id || named?.asset;
-  if (known[id]?.household) {
+  const refs = kit.materials || {}, known = manifest(kit);
+  const { role, ref, named, household, reuseRole } = resolveMaterialSlot(value, defaultRole, refs, known);
+  if (household) {
     const roleRef = refs[defaultRole];
-    if (!value.color && (roleRef?.id || roleRef?.asset) === id) {
+    if (!value.color && (roleRef?.id || roleRef?.asset) === ref.id) {
       const role = roleMaterial(defaultRole);
       if (role?.name === defaultRole && role.userData.materialKey === materialKey(roleRef, defaultRole, tier, known)) return role;
     }
-    const ref = { ...(named || {}), id, color: value.color || named?.color };
     const key = materialKey(ref, defaultRole, tier, known);
     if (!cache.has(key)) cache.set(key, kitMaterial(defaultRole,
       { ...kit, materials: { ...refs, [defaultRole]: ref } }, tier));
     return cache.get(key);
   }
-  const asset = materialSlotAsset(value, defaultRole, kit);
-  const role = named ? value.id : Object.keys(refs).find(key => refs[key].asset === asset);
-  const ref = named || (role && refs[role]) || { asset,
-    color: known[value.id]?.params?.tint || '#b8b0a4' };
   const key = JSON.stringify(['material-slot', value.id, value.color || null, named || null]);
   if (!cache.has(key)) {
-    const material = (!value.color || value.color === ref.color) && role ? roleMaterial(role)
-      : kitMaterial(role || 'material', { ...kit, materials: { ...refs,
-        [role || 'material']: { ...ref, asset: ref.asset || value.id, color: value.color || ref.color, tint: true } } }, tier);
+    const material = reuseRole ? roleMaterial(role)
+      : kitMaterial(role, { ...kit, materials: { ...refs, [role]:ref } }, tier);
     cache.set(key, material);
   }
   return cache.get(key);
@@ -686,7 +693,7 @@ export function modelMaterialInputs(id, copyMaterials, kit) {
   return Object.entries({ ...record?.materials, ...copyMaterials }).map(([key, ref]) => [key, ref, known[ref.material]]);
 }
 let importRead = null;
-function normaliseModelRecord(entry) {
+export function normaliseModelRecord(entry) {
   return { ...entry, revision: entry.revision || 0, parts: entry.parts || [],
     lod_percent: entry.lod_percent || DEFAULT_LOD_PERCENT,
     lod_reduce: DEFAULT_LOD_PERCENT.map((_, level) => lodReduce(entry, level)),
@@ -713,7 +720,7 @@ export async function modelRecord(assetId, { refresh = false } = {}) {
   if (refresh) modelReads.delete(assetId);
   if (!modelReads.has(assetId)) {
     const pending = fetch(base() + 'api/house/models/' + encodeURIComponent(assetId), { signal: AbortSignal.timeout(ASSET_TIMEOUT_MS) }).then(async response => {
-      if (!response.ok) throw new Error(`Could not read model (HTTP ${response.status}).`);
+      if (!response.ok) throw Object.assign(new Error(`Could not read model (HTTP ${response.status}).`), {status:response.status});
       const record = await response.json();
       if (record.id !== assetId) throw new Error('Could not read the model record.');
       const current = modelRecords.get(assetId);
@@ -756,7 +763,8 @@ function fixedStandIn(size, fix, kind) {
   return root;
 }
 
-export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure, signal, sourceDecision = null } = {}) {
+export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure, signal, sourceDecision = null, look = null, lookSource = null } = {}) {
+  if (lookSource) signal?.throwIfAborted();
   if (cleanerKind(assetId)) {
     const model = builtInCleaner(cleanerKind(assetId));
     Object.assign(model.userData, {modelRecord:cleanerRecord(assetId), modelTier:tier});
@@ -787,19 +795,71 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     return model;
   };
   const isImport = assetId.startsWith('import-');
-  if (isImport && !imported.has(assetId)) {
+  if (isImport && !lookSource && !imported.has(assetId)) {
     try { await importedModels(); }
     catch { onFailure?.(); return null; }
   }
   let record;
-  try { record = await modelRecord(assetId); }
+  try { record = lookSource?.record || await modelRecord(assetId); }
   catch { record = isImport ? imported.get(assetId) : manifest(kit)[assetId]; }
   const asset = record;
+  if (look && tier === 'low' && !editor && !source && !lodName && !kit?.bakeOnly) {
+    const url = base() + `api/house/looks/${encodeURIComponent(look)}.glb`;
+    const key = `${url}:${encodeURIComponent(assetId)}/`;
+    const read = () => readModelLook(url, assetId, isImport);
+    const entry = modelCache.get(key) || assetRequest(modelCache, key, read, true);
+    const copyLook = stored => {
+      if (signal?.aborted) return null;
+      const copy = shared ? stored.clone(true) : copyModel(stored);
+      copy.userData.modelTier = tier;
+      copy.userData.modelMaterialKey = [...stored.userData.modelLook.materialKey, look];
+      applyPartMaterials(copy, record || {}, {}, kit);
+      return renderOnly(copy);
+    };
+    const warn = () => {
+      if (signal?.aborted || entry.warned) return;
+      entry.warned = true;
+      console.warn(`Model ${assetId}: could not load look ${look}; using the Low model.`);
+    };
+    if (onLate) {
+      if (entry.done && entry.value) return copyLook(entry.value);
+      let overdue = false;
+      const deliver = model => { if (model && !signal?.aborted) onLate(model); };
+      const loaded = new Promise(resolve => {
+        if (entry.done || signal?.aborted) { resolve(entry.value); return; }
+        const abort = () => { entry.waiting.delete(settle); resolve(null); };
+        const settle = value => { signal?.removeEventListener('abort',abort); resolve(value); };
+        entry.waiting.add(settle);
+        signal?.addEventListener('abort',abort,{once:true});
+      });
+      const finished = loaded.then(async stored => {
+        if (signal?.aborted) return null;
+        if (stored) return copyLook(stored);
+        warn();
+        return loadModel(assetId, kit, deliver, {tier,kind,shared,signal,
+          onFailure: (...args) => { if (!signal?.aborted) onFailure?.(...args); }});
+      }).then(model => {
+        if (!overdue) return signal?.aborted ? null : model;
+        deliver(model);
+        return null;
+      });
+      // A failed look and its ordinary fallback share this readiness budget.
+      const ready = entry.deadline.then(value => {
+        if (value) return finished;
+        overdue = true;
+        return null;
+      });
+      return Promise.race([finished,ready]);
+    }
+    const stored = await optionalAsset(modelCache,key,read,copyLook,undefined,undefined,signal);
+    if (stored || signal?.aborted) return stored;
+    warn();
+  }
   const full = needsFullLevel(asset) ? asset?.lods?.find(l => l.name === 'lod0.glb') : undefined;
   const fullTriangles = full?.triangles ?? asset?.triangles;
   if (!source && isImport && !editor && !lodName && asset?.lods?.length && (tier !== 'low' || asset.lods.some(l => l.name === 'lod2.glb'))) {
     const names = new Set(asset.lods.map(l => l.name));
-    if (tier === 'low' && names.has('lod2.glb')) return loadModel(assetId, kit, onLate, { tier, kind, shared, lodName: 'lod2.glb', onFailure, signal });
+    if (tier === 'low' && names.has('lod2.glb')) return loadModel(assetId, kit, onLate, { tier, kind, shared, lodName: 'lod2.glb', onFailure, signal, lookSource });
     const levels = [null, null, null]; let initial = true, delivered = false, delivery = null;
     const late = i => model => {
       levels[i] = model;
@@ -852,11 +912,18 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
   const level = isModelLevel(name, asset);
   const sourceKeys = isImport && level && /\.(gltf|glb)$/i.test(asset.model || '')
     ? sourceDecision || sourceOpaqueKeys(asset).catch(() => new Set()) : null;
-  const load = modelRead({ assetId, asset, name, lodName, revision, directory, manager, modelUrl, isImport, source, level, sourceKeys, secondary, fullIdentity, bakeOnly,
+  if (lookSource) signal?.throwIfAborted();
+  const load = modelRead({ assetId, asset, name, lodName, revision, directory, manager, modelUrl, isImport, source, level, sourceKeys, secondary, fullIdentity, bakeOnly, lookSource,
     kit: { manifest: manifest(kit), materials: kit?.materials } });
-  return optionalAsset(source ? new Map() : modelCache, cacheKey, load, async model => {
+  const cached = modelCache.get(cacheKey);
+  const needsLookSource = lookSource && (!cached || cached.value?.userData.modelTextureFailed);
+  const cache = source ? new Map() : needsLookSource ? lookSource.cache : modelCache;
+  const entry = lookSource && (cache.get(cacheKey) || assetRequest(cache,cacheKey,load));
+  const result = optionalAsset(cache, cacheKey, load, async model => {
+    if (lookSource?.signal.aborted) return null;
     if (sourceKeys) {
       const keys = await sourceKeys;
+      if (lookSource?.signal.aborted) return null;
       if (keys.size) {
         makeOpaqueParts(model, keys);
         const stamped = new Map(stampParts(model).map(part => [part.key, part]));
@@ -872,14 +939,82 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     const copy = source ? model : shared ? model.clone(true) : copyModel(model);
     copy.userData.modelTier = tier;
     copy.userData.modelMaterialKey = [assetId, name, revision];
-    if (!source) applyPartMaterials(copy, { ...asset, parts: asset?.parts?.length ? asset.parts : model.userData.modelParts }, {}, kit);
+    if (!source && !lookSource?.geometryOnly) applyPartMaterials(copy, { ...asset, parts: asset?.parts?.length ? asset.parts : model.userData.modelParts }, lookSource?.materials || {}, kit);
     return renderOnly(copy);
   }, onLate, onFailure, signal);
+  return entry ? result.then(model => {
+    if (!model && entry.error) {
+      if (entry.status) throw Object.assign(new Error('The Low model could not be read.'),{status:entry.status});
+      throw entry.error;
+    }
+    return model;
+  }) : result;
+}
+
+// A look may borrow an already cached source. New sources belong to the look
+// alone, including any legacy full-level load used to align the Low file.
+export function releaseLookSource(cache) {
+  for (const entry of cache.values()) entry.complete.then(model => { if (model) disposeObject(model); });
+  cache.clear();
+}
+
+async function readModelLook(url, assetId, isImport) {
+  const address = window.chfAuthUrl ? window.chfAuthUrl(url) : url;
+  const fetchBytes = async () => {
+    const response = await fetch(address);
+    if (response.status >= 500) throw Object.assign(new Error('Could not read the model look.'), {status:response.status});
+    return response.ok ? await response.arrayBuffer() : null;
+  };
+  let bytes;
+  try { bytes = await fetchBytes(); }
+  catch {
+    await new Promise(resolve => setTimeout(resolve,2000));
+    bytes = await fetchBytes();
+  }
+  if (!bytes) return null;
+  if (bytes.byteLength < 12) return null;
+  const header = new DataView(bytes);
+  if (header.getUint32(0, true) !== 0x46546c67 || header.getUint32(8, true) !== bytes.byteLength) return null;
+  const manager = new THREE.LoadingManager();
+  let textureFailed = false;
+  manager.onError = () => { textureFailed = true; };
+  manager.setURLModifier(raw => {
+    if (/^(data:|blob:)/.test(raw)) return raw;
+    throw new Error('Model looks must contain their own resources.');
+  });
+  const {scene} = await modelLoader('look.glb', manager, {}).parseAsync(bytes, '');
+  const meta = scene.userData.modelLook || scene.children.find(o => o.userData.modelLook)?.userData.modelLook;
+  const vector = value => Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
+  if (textureFailed || meta?.version !== 1 || meta.asset !== assetId || !vector(meta.size)
+    || meta.offset != null && !vector(meta.offset) || !Array.isArray(meta.parts) || !Array.isArray(meta.materialKey)) {
+    disposeObject(scene); return null;
+  }
+  Object.assign(scene.userData, {modelLook:meta, modelSize:meta.size, modelOffset:meta.offset, modelParts:meta.parts});
+  scene.updateMatrixWorld(true);
+  let merged = false;
+  scene.traverse(mesh => {
+    if (!mesh.isMesh || Array.isArray(mesh.material)) return;
+    const key = mesh.userData.partKey || mesh.material.userData.partKey;
+    const material = mesh.material;
+    mesh.material = singlePassMaterial(material);
+    if (mesh.material !== material) material.dispose();
+    mesh.material.userData.partKey = mesh.userData.partKey = key;
+    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.geometry.userData.bakeExcluded = true;
+    if (key === '@look') merged = true;
+    else partOriginals.set(mesh.geometry, {geometry:mesh.geometry, material:mesh.material,
+      uv:mesh.geometry.attributes.uv, matrix:isImport ? null : mesh.matrixWorld.clone()});
+  });
+  if (!merged) { disposeObject(scene); return null; }
+  scene.traverse(o => { if (o.isSkinnedMesh && o.skeleton) cachedSkeletons.set(o.skeleton, scene); });
+  return scene;
 }
 
 // The read a cached request runs. It may never end, so it holds the file's facts and none of the caller's kit or callbacks.
-function modelRead({ assetId, asset, name, lodName, revision, directory, manager, modelUrl, isImport, source, level, sourceKeys, secondary, fullIdentity, bakeOnly, kit }) {
+function modelRead({ assetId, asset, name, lodName, revision, directory, manager, modelUrl, isImport, source, level, sourceKeys, secondary, fullIdentity, bakeOnly, kit, lookSource }) {
   return async () => {
+    let textureFailed = false;
+    manager.onError = () => { textureFailed = true; };
     const loader = modelLoader(name, manager, asset.files || {}, {bakeOnly});
     let result;
     try {
@@ -956,10 +1091,17 @@ function modelRead({ assetId, asset, name, lodName, revision, directory, manager
         const centre = box.getCenter(new THREE.Vector3()); centre.y = box.min.y;
         centre.multiplyScalar(fixScale(asset.fix, fullSize)).applyAxisAngle(new THREE.Vector3(0,1,0), fixTurnRadians(asset.fix));
         fullOffset = centre.toArray();
-      } else if (secondary) {
+      } else if (secondary && !lookSource?.signal.aborted) {
         // Early stamped files lack anchor extras. Resolve their full level once;
         // ordinary generated files take the metadata-only path above.
-        const origin = await loadModel(assetId, kit, undefined, { editor:true, shared:true });
+        let origin;
+        try {
+          origin = await loadModel(assetId, kit, undefined, { editor:true, shared:true,
+            lookSource:lookSource && {...lookSource,geometryOnly:true} });
+        } catch (error) {
+          disposeObject(result.scene);
+          throw error;
+        }
         fullOffset = origin?.userData.modelOffset;
         fullSize = origin?.userData.modelSize;
       }
@@ -983,6 +1125,7 @@ function modelRead({ assetId, asset, name, lodName, revision, directory, manager
     } else if (!source && asset?.fix) model = normaliseModel(model);
     model.userData.modelParts = parts;
     model.userData.modelSize = fullSize || authoredSize;
+    if (textureFailed) model.userData.modelTextureFailed = true;
     if (!source) modelSizes.set(assetId, [...model.userData.modelSize]);
     model.updateMatrixWorld(true);
     model.traverse(o => {
@@ -1031,11 +1174,13 @@ export function applyPartMaterials(root, record = root?.userData.modelRecord || 
     const id = `${record.id || 'model'}:${key}`;
     if (!partWarnings.has(id)) { partWarnings.add(id); console.warn(`Model ${record.id || ''}: original material kept for part ${key}; override target is unavailable.`); }
   };
-  for (const key of new Set([...Object.keys(record.materials || {}), ...Object.keys(copyMaterials)])) if (!byKey.has(key)) warn(key);
+  if (!root.userData.modelLook) {
+    for (const key of new Set([...Object.keys(record.materials || {}), ...Object.keys(copyMaterials)])) if (!byKey.has(key)) warn(key);
+  }
   root.traverse(mesh => {
     if (!mesh.isMesh || Array.isArray(mesh.material)) return;
     const key = mesh.userData.partKey || mesh.material.userData.partKey;
-    if (!key) return;
+    if (!key || key === '@look' && root.userData.modelLook) return;
     mesh.userData.partKey = key;
     let original = partOriginals.get(mesh.geometry);
     if (!original) { original = { geometry:mesh.geometry, material: mesh.material, uv: mesh.geometry.attributes.uv }; partOriginals.set(mesh.geometry, original); }
@@ -1044,7 +1189,7 @@ export function applyPartMaterials(root, record = root?.userData.modelRecord || 
     const part = byKey.get(key);
     let resolved = part && resolvePart(part, record.materials || {}, copyMaterials);
     if (!part) { if (record.materials?.[key] || copyMaterials[key]) warn(key); resolved = null; }
-    if (resolved?.material && ((!Object.hasOwn(BUILTIN_LOOKS, resolved.material) && !known[resolved.material]) || known[resolved.material]?.archived)) { warn(key); resolved = null; }
+    if (resolved?.material && !hasModelMaterial(resolved.material, kit.materials || {}, known)) { warn(key); resolved = null; }
     // No override leaves today's tint/lamp material and attributes untouched.
     if (!resolved?.material) {
       if (sharedPartMaterials.has(mesh.material) || mesh.material.userData?.borrowedMaps || resolved?.source === 'copy') mesh.material = original.material;
@@ -1090,6 +1235,23 @@ export function applyPartMaterials(root, record = root?.userData.modelRecord || 
     geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   });
   reapplyObjectMaterials(root, record);
+}
+
+export function authoredLookPart(mesh) {
+  return partOriginals.get(mesh.geometry) || mesh;
+}
+
+export function lookKitSource(material) {
+  for (let source; (source = sourceMaterialOf(material));) material = source;
+  return lookKitRefs.get(material) || {role:material.userData.materialRole, ref:material.userData.materialRef};
+}
+
+export function lookKitMaterial(id, entry, material, normals) {
+  const source = lookKitSource(material);
+  const role = source.role || material.name || 'material';
+  const ref = source.ref || {id};
+  const kit = {manifest:{[ref.id || ref.asset || id]:entry}, materials:{[role]:ref}};
+  return kitMaterial(role,kit,'high',normals);
 }
 
 function realPartUv(original) {
@@ -1156,13 +1318,17 @@ export function modelMaterialKit(kit, tier, cache, roleMaterial) {
         : m.userData.materialKey === materialKey({id}, m.name, tier, manifest(kit));
     });
     if (existing) return existing;
-    const role = Object.keys(kit.materials || {}).find(r => (kit.materials[r].id || kit.materials[r].asset) === id && !kit.materials[r].color) || 'material';
-    const clean = { ...kit, materials:{...kit.materials, [role]:{id}} };
-    return materialSlot({ id }, role, clean, tier, cache, r => {
-      const candidate = roleMaterial(r), key = materialKey({id}, r, tier, manifest(kit));
+    const known = manifest(kit), { refs, defaultRole, role, reuseRole } = modelMaterialSlot(id, kit.materials || {}, known);
+    const clean = { ...kit, materials:refs };
+    const resolveRole = r => {
+      const ref = refs[r] || {};
+      const candidate = roleMaterial(r), key = materialKey(ref, r, tier, known);
       if (candidate?.userData.materialKey === key) return candidate;
       if (!cache.has(key)) cache.set(key, kitMaterial(r, clean, tier)); return cache.get(key);
-    });
+    };
+    // Shared slot keys for asset aliases do not include the building's ref.
+    // Use the receiving role's material cache directly for those overrides.
+    return reuseRole ? resolveRole(role) : materialSlot({ id }, defaultRole, clean, tier, cache, resolveRole);
   } };
 }
 
@@ -1205,13 +1371,21 @@ export function cacheModelMaterials(root, key, cache) {
   textures.forEach(t => t.dispose()); return root;
 }
 
-export function disposeObject(root, { keepMaterials = new Set(), keepGeometries = new Set(), skipMaterials = null } = {}) {
+export function disposeObject(root, { keepMaterials = new Set(), keepGeometries = new Set(), skipMaterials = null, ownedPartSources = false } = {}) {
   const keep = expandKeepMaterials(keepMaterials);
   const geometries = new Set(), materials = new Set(), textures = new Set(), keepTextures = new Set(), skeletons = new Set();
   const keepMaps = material => {
     for (const value of Object.values(material)) if (value?.isTexture) keepTextures.add(value);
   };
   keep.forEach(keepMaps);
+  const collectMaterial = m => {
+    if (keep.has(m) || standalonePartMaterials.has(m)) { keepMaps(m); return; }
+    if (skipMaterials?.has(m)) return;
+    materials.add(m);
+    if (m.userData?.borrowedMaps) return;
+    // Environment maps belong to the view, never to the surface.
+    for (const [key, value] of Object.entries(m)) if (value?.isTexture && key !== 'envMap') textures.add(value);
+  };
   const collect = o => {
     // Shared model placements own their subtree's resource lifetime.
     if (o.userData.disposeResources) { o.userData.disposeResources({keepMaterials: keep}); return; }
@@ -1220,13 +1394,13 @@ export function disposeObject(root, { keepMaterials = new Set(), keepGeometries 
     if (o.isInstancedMesh) o.dispose();
     if (o.isSkinnedMesh && o.skeleton && (!cachedSkeletons.has(o.skeleton) || cachedSkeletons.get(o.skeleton) === root)) skeletons.add(o.skeleton);
     if (o.geometry && !o.geometry.userData.bedVariant && !keepGeometries.has(o.geometry)) geometries.add(o.geometry);
-    for (const m of o.material ? [].concat(o.material) : []) {
-      if (keep.has(m) || standalonePartMaterials.has(m)) { keepMaps(m); continue; }
-      if (skipMaterials?.has(m)) continue;
-      materials.add(m);
-      if (m.userData?.borrowedMaps) continue;
-      // An environment map belongs to the view (the sky, a reflection probe), never to the surface.
-      for (const [key, value] of Object.entries(m)) if (value?.isTexture && key !== 'envMap') textures.add(value);
+    for (const m of o.material ? [].concat(o.material) : []) collectMaterial(m);
+    if (ownedPartSources && o.geometry) {
+      const original = partOriginals.get(o.geometry);
+      if (original) {
+        geometries.add(original.geometry);
+        collectMaterial(original.material);
+      }
     }
     for (const child of o.children) collect(child);
   };
