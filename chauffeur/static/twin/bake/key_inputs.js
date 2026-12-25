@@ -191,7 +191,7 @@ export function receiverKitRoles(view, atlas, copies, records) {
     for (const {mesh} of chart.proxies || []) meshes.add(mesh);
     for (const {mesh} of materialParts(chart)) meshes.add(mesh);
   }
-  for (const root of new Set([atlas.sourceRoot || view.scene, view.bake?.modelRoot?.()]))
+  for (const root of new Set([atlas.sourceRoot || view.scene, view.bake?.receiverModelRoot?.()]))
     root?.traverse(mesh => { if (mesh.isMesh) meshes.add(mesh); });
   for (const mesh of meshes) for (const material of [].concat(mesh.material || [])) {
     if (!material) continue;

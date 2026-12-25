@@ -48,7 +48,7 @@ export function cancelStatus(job) {
   return job.committing ? 'Finishing the save on the PC' : 'Cancelling on the PC';
 }
 
-function resultText({state, baked, error, force, cancel_requested, manifest_saved, partial_manifest_saved, interrupted_save}) {
+function resultText({state, baked, error, message, force, cancel_requested, manifest_saved, partial_manifest_saved, interrupted_save}) {
   const kept = baked === 1 ? '1 finished lamp is' : `${baked} finished lamps are`;
   const resume = !force && !manifest_saved && !partial_manifest_saved && baked > 0
     ? `. ${kept} kept for the next bake, but not on the house yet.` : '';
@@ -58,10 +58,11 @@ function resultText({state, baked, error, force, cancel_requested, manifest_save
     return force ? 'Bake cancelled. The house keeps its earlier lighting.' : 'Bake cancelled' + resume;
   }
   if (state === 'failed') return 'Bake failed: ' + (resume ? String(error).replace(/\.$/, '') : error) + resume;
-  if (cancel_requested) return 'Saving had already started, so this bake was finished.';
-  if (baked == null) return 'Lighting bake finished';
-  if (baked === 0) return 'Lighting was already up to date';
-  return baked === 1 ? 'Baked 1 lamp' : `Baked ${baked} lamps`;
+  const result = cancel_requested ? 'Saving had already started, so this bake was finished.'
+    : baked == null ? 'Lighting bake finished'
+    : baked === 0 ? 'Lighting was already up to date'
+    : baked === 1 ? 'Baked 1 lamp' : `Baked ${baked} lamps`;
+  return message && baked !== 0 ? result.replace(/\.$/, '') + '. ' + message : result;
 }
 
 export function beginBake(queue, round) {

@@ -59,6 +59,10 @@ assert.equal(resolveLooks(plan,kit,incomplete).keyFor('house:one'),key);
   assert.deepEqual(requests,[id]);
   assert.equal(retried.incomplete,false);
   assert.equal(retried.records.get(other),first.records.get(other));
+  requests = [];
+  const rebuilt = await read({[key]:{asset:id}},{previous:first});
+  assert.deepEqual(requests,[id],'a regular rebuild also refreshes previously failed records');
+  assert.equal(rebuilt.incomplete,false);
 }
 {
   const timeout = AbortSignal.timeout, caller = new AbortController();
@@ -83,6 +87,24 @@ assert.equal(resolveLooks(plan,kit,incomplete).keyFor('house:one'),key);
     assert.equal(received.aborted,true);
     assert.equal(await aborted,null);
   } finally { AbortSignal.timeout = timeout; }
+}
+{
+  const {any,timeout} = AbortSignal, timer = setTimeout;
+  AbortSignal.any = AbortSignal.timeout = undefined;
+  globalThis.setTimeout = (fn,ms,...args) => timer(fn,ms===15000?10:ms,...args);
+  try {
+    const caller = new AbortController();
+    const stalled = (_,{signal}) => new Promise((_,reject) => {
+      signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+    });
+    assert.equal(await readLookStore(plan,kit,{api:stalled}),null,'fallback deadline aborts the list');
+    const pending = readLookStore(plan,kit,{api:stalled,signal:caller.signal});
+    caller.abort();
+    assert.equal(await pending,null,'fallback forwards cancellation');
+    globalThis.fetch = fetchRecord;
+    const fresh = await read({[key]:{asset:id}},{refresh:true});
+    assert.equal(fresh.incomplete,false,'model record requests also work without native timeout');
+  } finally { AbortSignal.any = any; AbortSignal.timeout = timeout; globalThis.setTimeout = timer; }
 }
 globalThis.fetch = async () => new Response('',{status:404});
 const absent = await read({[key]:{asset:id}},{refresh:true,previous:store});

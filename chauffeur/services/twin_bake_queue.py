@@ -288,9 +288,10 @@ def _saved_job_result(job, manifest):
         isinstance(entry, dict) and entry.get('forceRound') == job['id'] for entry in lights.values()))
 
 
-def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=None):
+def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=None, message=None):
     _check_runner_update(job_id)
-    if type(ok) is not bool or (error is not None and not isinstance(error, str)):
+    if (type(ok) is not bool or (error is not None and not isinstance(error, str))
+            or (message is not None and not isinstance(message, str))):
         raise ValueError('Invalid bake result.')
     with twin_store.LIFECYCLE, twin_store._LOCK, _LOCK:
         state, now = _load(), _now()
@@ -329,6 +330,8 @@ def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=
                     except twin_publish.PublishError:
                         job['publish_result'] = 'skipped-not-ready'
         if job['state'] == 'done':
+            if message and job.get('baked') != 0:
+                job['message'] = message[:300]
             twin_bakes.discard_raw_if_complete(job['key'])
         _save(state)
         return deepcopy(job)

@@ -229,8 +229,10 @@ def test_finish_persists_optional_baked_count():
         if state == 'done':
             legacy_manifest(KEY, job['round'])
         options = {} if count is None else {'baked': count}
-        result = queue.finish(job_id, 'pc', state == 'done', **options)
+        result = queue.finish(job_id, 'pc', state == 'done', message='Omitted shadows', **options)
         assert result['state'] == state
+        if count == 0:
+            assert 'message' not in result
         stored = queue.get(job_id)
         if count is None:
             assert 'baked' not in stored
@@ -263,8 +265,10 @@ def test_finish_publish_results():
                 raise twin_publish.PublishError(409, 'not ready')
             return original(*args)
         with patch.object(twin_publish, 'publish', side_effect=publish) as call:
-            result = queue.finish(job['id'], 'pc', True)
+            message = 'Baked without the shadows of: Test cabinet'
+            result = queue.finish(job['id'], 'pc', True, baked=1, message=message + 'x' * 400)
         assert result['state'] == 'done' and result['publish_result'] == expected, result
+        assert result['message'] == queue.status()['recent'][0]['message'] == (message + 'x' * 400)[:300]
         assert call.call_count == (expected != 'skipped-draft-changed')
         if expected == 'published':
             assert ts.published_bake_key() == KEY
@@ -298,10 +302,12 @@ def test_finish_cancel_matches_only_the_complete_job_result():
                 bakes.save_manifest(KEY, body, 'pc')
                 bakes.lease(KEY, 'pc', 'release')
             queue.cancel(job_id)
+            message = 'Baked without the shadows of: Test cabinet'
             with patch.object(twin_publish, 'publish') as publish:
-                result = queue.finish(job_id, 'pc', False, baked_ids=['lamp'])
+                result = queue.finish(job_id, 'pc', False, baked_ids=['lamp'], message=message)
             expected = 'done' if saved == 'this-job' else 'cancelled'
             assert result['state'] == expected, (force, saved, result)
+            assert result.get('message') == (message if expected == 'done' else None)
             assert result['publish_result'] is None
             publish.assert_not_called()
             assert queue.status()['recent'][0]['force'] is force

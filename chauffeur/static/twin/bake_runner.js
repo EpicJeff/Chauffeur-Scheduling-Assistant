@@ -3,6 +3,7 @@ import { loadingBakeStatus } from './bake/progress.js';
 const UPDATE_RELOADS = 'chf.bake-runner.update-reloads';
 const HOUSE_ASSET = /^api\/house\/twin\/(imports|library|kit|materials)\/.+/;
 const HOUSE_BAKE = /^api\/house\/(atlases\/.+|bakes(?:\/.*)?)$/;
+const MODEL_ASSET = /^api\/house\/(?:models\/([^/]+)$|twin\/(?:imports|library)\/([^/]+)\/)/;
 const START_DEADLINE = Symbol('start house download deadline');
 
 // Keep native body readers and clone semantics, including streaming and the
@@ -17,7 +18,7 @@ function withFetchMetadata(body, response) {
   return body;
 }
 
-function trackDownload(response, signal, idleMs, release) {
+function trackDownload(response, signal, idleMs, release, onBytes) {
   const reader = response.body.getReader();
   let idle, finished = false, output;
   const finish = () => {
@@ -55,7 +56,10 @@ function trackDownload(response, signal, idleMs, release) {
           controller.byobRequest?.respond(0);
           finish();
         }
-        else { controller.enqueue(value); armIdle(); }
+        else {
+          if (value.byteLength) onBytes?.();
+          controller.enqueue(value); armIdle();
+        }
       } catch (error) { fail(error); }
     },
     cancel,
@@ -71,7 +75,7 @@ function trackDownload(response, signal, idleMs, release) {
 
 // Only the bake page uses this queue. Leave two of the browser's six HTTP/1.1
 // connections available for reports, leases and other short requests.
-export function limitHouseDownloads(request, appURL, { idleMs = 60000 } = {}) {
+export function limitHouseDownloads(request, appURL, { idleMs = 60000, onBytes } = {}) {
   const app = new URL(appURL), queue = [];
   let active = 0;
   function pump() {
@@ -92,7 +96,7 @@ export function limitHouseDownloads(request, appURL, { idleMs = 60000 } = {}) {
       return {...options, signal: startDeadline()};
     };
     if (method.toUpperCase() !== 'GET' || url.origin !== app.origin || !url.pathname.startsWith(app.pathname) ||
-        !(HOUSE_ASSET.test(path) || HOUSE_BAKE.test(path))) return request(input, initForRequest());
+        !(HOUSE_ASSET.test(path) || HOUSE_BAKE.test(path) || MODEL_ASSET.test(path))) return request(input, initForRequest());
     const queuedSignal = init?.signal === undefined ? input.signal : init.signal;
     return new Promise((resolve, reject) => {
       const abort = () => {
@@ -107,7 +111,7 @@ export function limitHouseDownloads(request, appURL, { idleMs = 60000 } = {}) {
           const signal = options?.signal === undefined ? queuedSignal : options.signal;
           const response = await request(input, options);
           if (response.ok && response.body) {
-            resolve(trackDownload(response, signal, idleMs, release));
+            resolve(trackDownload(response, signal, idleMs, release, onBytes));
             return;
           }
           resolve(response);
@@ -119,6 +123,120 @@ export function limitHouseDownloads(request, appURL, { idleMs = 60000 } = {}) {
       queuedSignal?.addEventListener('abort', abort, { once: true });
       pump();
     });
+  };
+}
+
+function bakeModelDownloads(parent) {
+  const controller = new AbortController(), {signal} = controller;
+  const pending = new Set(), transfers = new Set(), names = new Map(), omitted = new Set();
+  let timer, failure;
+  const abort = () => { clearTimeout(timer); controller.abort(parent.reason); };
+  if (parent.aborted) abort();
+  else parent.addEventListener('abort', abort, {once:true});
+  const fail = message => {
+    clearTimeout(timer);
+    failure = new Error(message);
+    controller.abort(failure);
+  };
+  const name = id => names.get(id) || id;
+  const onBytes = () => {
+    clearTimeout(timer);
+    if (transfers.size && !signal.aborted) timer = setTimeout(() => {
+      fail(`No download progress for 3 minutes while loading ${name(transfers.values().next().value.id)}.`);
+    }, 180000);
+  };
+  const run = async (id, label, load, disposeModel) => {
+    if (omitted.has(id) || signal.aborted) return null;
+    if (label) names.set(id, label);
+    const entry = {id};
+    pending.add(entry);
+    let cancel;
+    try {
+      const stopped = new Promise(resolve => {
+        cancel = () => resolve(null);
+        signal.addEventListener('abort', cancel, {once:true});
+      });
+      const loaded = load().then(model => {
+        if (model && (signal.aborted || omitted.has(id))) {
+          disposeModel(model);
+          return null;
+        }
+        return model;
+      });
+      const model = await Promise.race([loaded, stopped]);
+      if (signal.aborted) return null;
+      if (model && !omitted.has(id)) return model;
+    } catch {
+      if (signal.aborted) return null;
+      // A completed download that cannot be decoded is unusable.
+    } finally {
+      signal.removeEventListener('abort', cancel);
+      pending.delete(entry);
+    }
+    omitted.add(id);
+    return null;
+  };
+  const download = async (path, method, read) => {
+    const match = MODEL_ASSET.exec(path);
+    const id = match && decodeURIComponent(match[1] || match[2]);
+    if (method !== 'GET' || !id) return read();
+    signal.throwIfAborted();
+    if (![...pending].some(entry => entry.id === id)) return read();
+    const transfer = {id};
+    transfers.add(transfer);
+    if (transfers.size === 1) onBytes();
+    try {
+      for (let attempt = 0; ; attempt++) {
+        signal.throwIfAborted();
+        try {
+          const response = await read(signal);
+          if (response.status === 404) return response;
+          if (response.status >= 500 && response.status < 600) {
+            response.body?.cancel().catch(() => {});
+            throw new Error(`HTTP ${response.status}`);
+          }
+          if (!response.ok) {
+            fail(`Could not download ${name(id)} (HTTP ${response.status}).`);
+            throw failure;
+          }
+          if (!response.body) return response;
+          // Buffer one attempt so a broken body can be retried before a loader
+          // receives a partial file. The queue still tracks bytes as they arrive.
+          return withFetchMetadata(new Response(await response.blob(), {
+            status: response.status, statusText: response.statusText, headers: response.headers,
+          }), response);
+        } catch (error) {
+          signal.throwIfAborted();
+          if (attempt) {
+            fail(`Could not download ${name(id)} after two attempts.`);
+            throw failure;
+          }
+          await new Promise(resolve => {
+            const done = () => {
+              clearTimeout(delay);
+              signal.removeEventListener('abort', done);
+              resolve();
+            };
+            const delay = setTimeout(done, 2000);
+            signal.addEventListener('abort', done, {once:true});
+          });
+        }
+      }
+    } finally {
+      transfers.delete(transfer);
+      if (!transfers.size) clearTimeout(timer);
+    }
+  };
+  return {signal, onBytes, run, download,
+    label: (id, label) => { if (label) names.set(id, label); },
+    check: () => { if (failure) throw failure; },
+    message: () => {
+      if (!omitted.size) return null;
+      const labels = [...omitted].sort().slice(0, 5).map(name);
+      const more = omitted.size - labels.length;
+      return 'Baked without the shadows of: ' + labels.join(', ') + (more ? ` and ${more} more` : '');
+    },
+    dispose() { abort(); parent.removeEventListener('abort', abort); }
   };
 }
 
@@ -268,7 +386,8 @@ export async function waitForBake(controller, { expectedKey, signal, report, rea
 }
 
 export function createRunner({ api, runner, version, updateStorage, mount, bake, status, reload, now = Date.now, renderer = () => '',
-  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), lastError = '', rememberError = () => {} }) {
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), lastError = '', rememberError = () => {},
+  lastMessage = '', rememberMessage = () => {} }) {
   let refused = false, active = null, hardwareRenderer = null;
   lastError = errorText(lastError);
   const saveError = error => { lastError = errorText(error).slice(0, 300); rememberError(lastError); return lastError; };
@@ -294,7 +413,8 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
       }
       updateStorage?.removeItem(UPDATE_RELOADS);
       ({ job } = claim);
-      if (!job) { status('idle' + (gpu ? `; ${gpu}` : '') + (lastError ? `; last error: ${lastError}` : '')); await sleep(10000); return; }
+      if (!job) { status('idle' + (gpu ? `; ${gpu}` : '') + (lastError ? `; last error: ${lastError}` : '') + (lastMessage ? `; ${lastMessage}` : '')); await sleep(10000); return; }
+      lastMessage = ''; rememberMessage(lastMessage);
       active = new AbortController();
       const controller = active, { signal } = controller;
       const path = `api/house/bake-queue/jobs/${encodeURIComponent(job.id)}`;
@@ -385,11 +505,17 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
       }
       assertAuth();
       if (fault) { ok = false; error = saveError(fault); mismatch = null; }
+      const message = mounted?.message?.();
       let waited = 0, finishStarted = now();
       for (;;) {
         try {
-          await json(api, path + '/finish', { runner, ok, baked: bakedIds?.length, baked_ids: bakedIds,
-            ...(error ? {error} : {}), ...(mismatch ? {mismatch} : {}) });
+          const result = await json(api, path + '/finish', { runner, ok, baked: bakedIds?.length, baked_ids: bakedIds,
+            ...(error ? {error} : {}), ...(mismatch ? {mismatch} : {}), ...(message ? {message} : {}) });
+          if (result.state === 'done' && result.baked !== 0 && result.message) {
+            lastMessage = result.message;
+            rememberMessage(lastMessage);
+            status(lastMessage);
+          }
           break;
         }
         catch (failure) {
@@ -450,15 +576,20 @@ export async function bootRunner() {
   const { runner: name } = credentials(location, history);
   let runner;
   const nativeFetch = globalThis.fetch.bind(globalThis), app = new URL(window.chfBase, location.href);
+  let houseFiles, models;
   const request = limitHouseDownloads(
-    runnerFetch({ base: window.chfBase, href: location.href, fetch: nativeFetch, on401: () => runner?.refuse() }), app);
+    runnerFetch({ base: window.chfBase, href: location.href, fetch: nativeFetch, on401: () => runner?.refuse() }),
+    app, {onBytes: () => models?.onBytes()});
   // All viewer dependencies (including model loaders and atlas cache) inherit
   // the session cookie. API paths use base(); resolved fetch URLs stay resolved.
-  let houseFiles;
   globalThis.fetch = (input, init) => {
     const url = new URL(typeof input === 'string' ? input : input.url || input, location.href);
-    if (url.origin === app.origin && url.pathname.startsWith(app.pathname)) houseFiles?.(url);
-    return request(typeof input === 'string' ? url.href : input, init);
+    const address = typeof input === 'string' ? url.href : input;
+    if (url.origin !== app.origin || !url.pathname.startsWith(app.pathname)) return request(address, init);
+    houseFiles?.(url);
+    const path = url.pathname.slice(app.pathname.length);
+    const read = signal => request(address, signal ? {...init, signal} : init);
+    return models ? models.download(path, (init?.method ?? input.method ?? 'GET').toUpperCase(), read) : read();
   };
   const THREE = await import('three');
   installImageAuth(THREE, globalThis.fetch, app.href);
@@ -466,6 +597,7 @@ export async function bootRunner() {
     import('./twin_view.js'), import('./bake/runtime.js'), import('./twin_library.js')]);
   const api = (path, init) => globalThis.fetch(base() + path, init);
   const errorKey = 'chf.bake-runner.error';
+  const messageKey = 'chf.bake-runner.message';
   // v2.499.1213 remembers the stand-in's 409 as a bake error before reloading.
   if (sessionStorage.getItem(errorKey) === 'HTTP 409: api/house/bake-queue/jobs/runner-update/house')
     sessionStorage.removeItem(errorKey);
@@ -474,10 +606,13 @@ export async function bootRunner() {
     status: text => { output.textContent = text; },
     lastError: sessionStorage.getItem(errorKey) || '',
     rememberError: text => sessionStorage.setItem(errorKey, text),
+    lastMessage: sessionStorage.getItem(messageKey) || '',
+    rememberMessage: text => sessionStorage.setItem(messageKey, text),
     renderer: () => gpuRenderer(),
     reload: () => probeThenReload({ fetch: nativeFetch, status: text => { output.textContent = text; } }),
     mount: async (house, snapshot, reportFiles, signal) => {
       const requests = new Set();
+      const downloads = models = bakeModelDownloads(signal);
       houseFiles = url => {
         const path = url.pathname.slice(app.pathname.length);
         if (!HOUSE_ASSET.test(path) || path.endsWith('/manifest')) return;
@@ -490,21 +625,31 @@ export async function bootRunner() {
           ...(site.furniture || []), ...(site.planting || [])];
         const bakeFullLods = new Set(pieces.filter(piece => piece.object_kind === 'lamp')
           .map(piece => (piece.asset || kit.furniture?.[piece.kind] || '').replace(/^polyhaven:/, '')));
-        const view = await mountTwin(host, { plan, kit: {...kit, bakeOnly: true, bakeFullLods}, round: house.round, site: house.site, stage: house.stage, tier: 'max',
+        const view = await mountTwin(host, { plan, kit: {...kit, bakeOnly: true, bakeFullLods, bakeSignal: downloads.signal, bakeModels: downloads}, round: house.round, site: house.site, stage: house.stage, tier: 'max',
           liveUpdates: false, requiredPlants: signal, bake: { mount: (v, r) => { root = r; rootVersion++; } } });
         view.lighting = house.lighting;
-        return { view, dispose: () => view.dispose() };
+        return {view, message: downloads.message, dispose() {
+          downloads.dispose(); models = null; view.dispose();
+        }};
+      } catch (error) {
+        downloads.dispose(); models = null;
+        downloads.check();
+        throw error;
       } finally { houseFiles = null; }
     },
     bake: async (view, snapshot, report, signal, { expectedKey, jobId, forceRound, beginCommit, setBakedIds }) => {
       const baked = new Set();
+      const ready = async () => {
+        await waitForHouse(view, undefined, signal);
+        models?.check();
+      };
       let done = 0;
       for (let restarts = 0; !signal.aborted; restarts++) {
         if (restarts > 5) throw new Error('The house kept changing during the bake. Try again.');
         let version;
         do {
           version = rootVersion;
-          await waitForHouse(view, undefined, signal);
+          await ready();
           // Batch closely spaced rebuilds before starting another controller.
           if (restarts && !signal.aborted) await new Promise(resolve => setTimeout(resolve, 100));
         } while (!signal.aborted && (version !== rootVersion || houseSettling(view)));
@@ -527,6 +672,7 @@ export async function bootRunner() {
         };
         const controller = mountBake(view, root, { mode: 'auto', api, poll: 0, unattended: true, allowEmpty: true,
           expectedKey, jobId, forceRound, beginCommit,
+          modelSource: {root: () => view.scene, ready},
           onLight: state => !state.stopped && reportProgress(bakeProgress(state), true) });
         let deadline, expire;
         const expired = new Promise(resolve => { expire = resolve; });

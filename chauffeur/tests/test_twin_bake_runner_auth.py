@@ -164,6 +164,10 @@ def test_runner_scope_including_audit_and_page_query():
         for method in ('get', 'delete'):
             assert getattr(c.client, method)(TOKEN, headers=headers).status_code == 403
         assert auth.check_request('GET', '/unclassified', {'x-runner-token': token}, {})['status'] == 403
+        for method in ('get', 'put'):
+            for path in ('/api/house/looks', '/api/house/looks/' + 'a' * 64 + '.glb'):
+                result = getattr(c.client, method)(path, headers=headers)
+                assert result.status_code == 403, (method, path, result.text)
         expected = {
             ('GET', '/house/twin/bake-runner'),
             ('GET', '/api/house/bake-queue'),
