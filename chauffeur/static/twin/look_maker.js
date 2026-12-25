@@ -33,7 +33,7 @@ function untilAbort(operation,signal,timeout = TIMEOUT) {
     };
     const abort = () => finish(reject,cancellation());
     const timer = timeout == null ? null
-      : setTimeout(() => finish(reject,new Error('Making the model look timed out.')),timeout);
+      : setTimeout(() => finish(reject,Object.assign(new Error('Making the model look timed out.'), {retryable:true})),timeout);
     signal?.addEventListener('abort',abort,{once:true});
     Promise.resolve().then(() => { check(signal); return operation(); }).then(
       result => finish(resolve,result), error => finish(reject,error));
@@ -44,7 +44,7 @@ let workerTail = Promise.resolve();
 function runInWorker(input,signal) {
   const job = workerTail.then(async () => {
     check(signal);
-    if (!globalThis.Worker) return bakeLook(input);
+    if (!globalThis.Worker) return bakeLook(input,{releaseSources:true});
     const worker = new Worker(new URL('./look_worker.js',import.meta.url),{type:'module',name:'model-look'});
     try {
       return await untilAbort(() => new Promise((resolve,reject) => {
@@ -76,7 +76,39 @@ async function attribute(attr,stride,pause) {
   return values;
 }
 
-async function texturePixels(texture,pause) {
+export function readUnpremultipliedPixels(image,width,height) {
+  let gl, texture, framebuffer;
+  try {
+    gl = new OffscreenCanvas(1,1).getContext('webgl2',{premultipliedAlpha:false});
+    if (!gl || Math.max(width,height) > gl.getParameter(gl.MAX_TEXTURE_SIZE)) return null;
+    texture = gl.createTexture();
+    framebuffer = gl.createFramebuffer();
+    if (!texture || !framebuffer) return null;
+    gl.bindTexture(gl.TEXTURE_2D,texture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,image);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,texture,0);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return null;
+    // With unpack flipping off, the top source row is GL row zero.
+    // readPixels starts at that same row, so the result matches the 2D canvas.
+    const pixels = new Uint8Array(width*height*4);
+    gl.readPixels(0,0,width,height,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+    return gl.getError() === gl.NO_ERROR ? pixels : null;
+  } catch {
+    return null;
+  } finally {
+    if (gl) {
+      if (framebuffer) gl.deleteFramebuffer(framebuffer);
+      if (texture) gl.deleteTexture(texture);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+  }
+}
+
+export async function texturePixels(texture,pause) {
   const image = texture.image, width = image?.naturalWidth || image?.videoWidth || image?.width;
   const height = image?.naturalHeight || image?.videoHeight || image?.height;
   if (!(width > 0 && height > 0)) throw new Error(`Texture ${texture.name || '(unnamed)'} did not load.`);
@@ -97,7 +129,9 @@ async function texturePixels(texture,pause) {
   try {
     const canvas = new OffscreenCanvas(width,height), context = canvas.getContext('2d',{willReadFrequently:true});
     context.drawImage(image,0,0);
-    return {width,height,pixels:new Uint8Array(context.getImageData(0,0,width,height).data)};
+    const pixels = new Uint8Array(context.getImageData(0,0,width,height).data);
+    const translucent = pixels.some((value,index) => (index & 3) === 3 && value < 255);
+    return {width,height,pixels:translucent ? readUnpremultipliedPixels(image,width,height) || pixels : pixels};
   } catch (error) {
     throw new Error(`Could not read texture ${texture.name || '(unnamed)'} for the model look.`,{cause:error});
   }
@@ -170,6 +204,12 @@ async function mergeInput(mesh, source, range, material, maps, pause) {
   // through a source group, so winding must flip in that range's own triples.
   geometry.setIndex(new THREE.BufferAttribute(takeIndices(geometry,range.start,range.length),1));
   try {
+    for (const [name,size] of [['position',3],['normal',3],['tangent',4]]) {
+      const original = geometry.attributes[name];
+      if (original && (original.isInterleavedBufferAttribute || original.normalized || !(original.array instanceof Float32Array))) {
+        geometry.setAttribute(name,new THREE.BufferAttribute(await attribute(original,size,pause),size));
+      }
+    }
     if (!geometry.attributes.normal) geometry.computeVertexNormals();
     bakeMatrix(geometry,source.matrix);
     const uvs = {};
@@ -179,8 +219,8 @@ async function mergeInput(mesh, source, range, material, maps, pause) {
       if (!uv) throw new Error(`Part ${range.key || '(unnamed)'} is missing texture coordinates for channel ${map.channel}.`);
       uvs[map.channel] = await attribute(uv,2,pause);
     }
-    return {position:await attribute(geometry.attributes.position,3,pause),normal:await attribute(geometry.attributes.normal,3,pause),
-      tangent:await attribute(geometry.attributes.tangent,4,pause),colors:material.vertexColors ? await attribute(geometry.attributes.color,3,pause) : null,
+    return {position:geometry.attributes.position.array,normal:geometry.attributes.normal.array,
+      tangent:geometry.attributes.tangent?.array,colors:material.vertexColors ? await attribute(geometry.attributes.color,3,pause) : null,
       index:geometry.index.array,uvs,maps,color:material.color?.toArray() || [1,1,1],
       roughness:material.roughness ?? 1,metalness:material.metalness ?? 0,
       normalScale:material.normalScale?.toArray() || [1,1],flat:!!material.flatShading,side:range.material.side};
@@ -207,7 +247,7 @@ async function collect(look,sources,signal,pause) {
       await pause();
       const {material,normal} = loaded.get(range);
       if (material.userData.assetFailed || material.userData.lookMaps?.some(name => !material[name])) {
-        throw new Error(`A texture did not load for model part ${range.key || material.name || '(unnamed)'}.`);
+        throw Object.assign(new Error(`A texture did not load for model part ${range.key || material.name || '(unnamed)'}.`), {retryable:true});
       }
       const maps = [];
       for (const name of MAPS) maps.push(name !== 'normalMap' || normal
@@ -351,7 +391,8 @@ function textureBytes(texture) {
 export async function makeLook(model, look, {signal,maxTextureSize = 4096,encode = encodeImage,runWorker = runInWorker} = {}) {
   check(signal);
   if (!model || model.userData.heavyStandIn) throw new Error('Load the Low model before making its look.');
-  if (model.userData.modelTextureFailed) throw new Error('A texture in the original model did not load.');
+  if (model.userData.modelTextureFailed)
+    throw Object.assign(new Error('A texture in the original model did not load.'), {retryable:true});
   const owned = new Set(), pause = slices(signal);
   try {
     await pause(true);

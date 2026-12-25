@@ -9089,8 +9089,6 @@ def house_put_looks(body: dict):
     from services import twin_looks
     try:
         return twin_looks.save_manifest(body)
-    except twin_looks.MissingLooks as exc:
-        raise HTTPException(409, str(exc))
     except ValueError as exc:
         raise HTTPException(400, str(exc))
 

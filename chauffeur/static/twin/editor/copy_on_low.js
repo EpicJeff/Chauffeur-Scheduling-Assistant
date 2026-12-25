@@ -37,7 +37,7 @@ export function drawCopyOnLow(host, record, {getPlan, getKit, getPiece = () => r
     const autoBump = model?.normal_maps == null && copyLook({
       ...copy,piece:{...piece,normal_maps:null,keep_materials:false},
     }, model, undefined, plan, effectiveKit).look?.normals;
-    update({piece,model:model || {},hasBump,autoBump,editable:canEdit() && !!model});
+    update({piece,model:model || {},hasBump,autoBump,reason:result.reason,editable:canEdit() && !!model});
     if (!details.open) return;
     if (result.reason) { status.textContent = LOOK_REASONS[result.reason]; return; }
     const planned = planLooks(plan,{kit,records:{[asset]:model}});

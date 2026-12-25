@@ -15,8 +15,13 @@ assert.match(key,/^[a-f0-9]{32}$/);
 let reads = 0;
 globalThis.fetch = async () => { reads++; return Response.json(record); };
 const read = (looks,options={}) => readLookStore(plan,kit,{api:async()=>Response.json({version:1,looks}),...options});
-assert.equal(resolveLooks(plan,kit,await read({})),null);
-assert.equal(resolveLooks(plan,kit,await readLookStore(plan,kit,{api:async()=>new Response('',{status:404})})),null);
+assert.equal((await read({})).incomplete,false);
+for (const api of [
+  async()=>{throw new TypeError('offline');},
+  async()=>new Response('',{status:502}),
+  async()=>Response.json({version:1,looks:[]}),
+  async()=>Response.json({version:1,looks:{bad:{asset:id}}}),
+]) assert.equal(await readLookStore(plan,kit,{api}),null);
 assert.equal(reads,0);
 rememberImport(record);
 const store = await read({[key]:{asset:id}});
@@ -29,6 +34,16 @@ assert.equal(resolveLooks(plan,kit,store),resolved,'repeat reuses the resolved s
 assert.equal(resolveLooks(plan,kit,await read({['0'.repeat(32)]:{asset:id}})),null);
 assert.equal(resolveLooks(plan,kit,await read({[key]:{asset:id}},{refresh:true})).keyFor('house:two'),key);
 assert.equal(reads,1);
+const fetchRecord = globalThis.fetch;
+globalThis.fetch = async () => new Response('',{status:502});
+const incomplete = await read({[key]:{asset:id}},{refresh:true,previous:store});
+assert.equal(incomplete.incomplete,true);
+assert.equal(resolveLooks(plan,kit,incomplete).keyFor('house:one'),key);
+globalThis.fetch = async () => new Response('',{status:404});
+const absent = await read({[key]:{asset:id}},{refresh:true,previous:store});
+assert.equal(absent.incomplete,false);
+assert.equal(absent.records.has(id),false);
+globalThis.fetch = fetchRecord;
 const changedKey=()=>planLooks(plan,{kit,records:store.records}).byCopy.get('house:one');
 const addChangedKey=()=>{
   const newKey=changedKey();

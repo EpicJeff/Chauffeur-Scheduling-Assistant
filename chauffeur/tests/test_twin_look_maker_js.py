@@ -41,6 +41,69 @@ for (const [i,color] of ['#b13422','#b13422','#395ba5'].entries()) {
 }
 model.userData.modelSize = [5,1,1];
 const look = {asset:'import-test',density:8,scale:1,parts:{},apart:[],normals:false};
+{
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.Int16BufferAttribute([-32767,0,0,32767,0,0,-32767,32767,0],3,true));
+  geometry.setAttribute('normal',new THREE.Int16BufferAttribute([0,0,32767,0,0,32767,0,0,32767],3,true));
+  geometry.setAttribute('tangent',new THREE.Int16BufferAttribute([32767,0,0,32767,32767,0,0,32767,32767,0,0,32767],4,true));
+  const scene = new THREE.Group(), mesh = new THREE.Mesh(geometry,new THREE.MeshStandardMaterial());
+  scene.add(mesh); mesh.position.x=4;
+  for (const mirror of [false,true]) {
+    mesh.scale.x=mirror?-7:7;
+    await make(scene,look,{runWorker:input=>{
+      const part=input.parts[0];
+      assert.deepEqual([...part.position].filter((_,i)=>i%3===0),mirror?[11,-3,11]:[-3,11,-3]);
+      assert.deepEqual([...part.index],mirror?[2,1,0]:[0,1,2]);
+      assert.equal(part.normal[2],1);
+      assert.equal(part.tangent[0],mirror?-1:1);
+      return bakeLook(input);
+    }});
+  }
+}
+{
+  const {texturePixels}=await import(file('static/twin/look_maker.js'));
+  let rgba=[0,0,0,0], color=[255,0,63,0], calls=[], limit=4, contextAvailable=true;
+  const gl = {
+    NO_ERROR:0, getError:()=>0, MAX_TEXTURE_SIZE:1, TEXTURE_2D:2, UNPACK_FLIP_Y_WEBGL:3, UNPACK_PREMULTIPLY_ALPHA_WEBGL:4,
+    UNPACK_COLORSPACE_CONVERSION_WEBGL:5, NONE:0, RGBA8:6, RGBA:7, UNSIGNED_BYTE:8,
+    FRAMEBUFFER:9, COLOR_ATTACHMENT0:10, FRAMEBUFFER_COMPLETE:11,
+    getParameter:()=>limit, createTexture:()=>({}), createFramebuffer:()=>({}), bindTexture(){},
+    pixelStorei:(key,value)=>calls.push([key,value]), texImage2D(){},
+    bindFramebuffer(){}, framebufferTexture2D(){}, checkFramebufferStatus:()=>11,
+    readPixels:(x,y,w,h,format,type,bytes)=>bytes.set(color),
+    deleteFramebuffer(){}, deleteTexture(){},
+    getExtension:()=>({loseContext:()=>calls.push('released')}),
+  };
+  globalThis.OffscreenCanvas=class {
+    getContext(kind) {
+      if (kind==='webgl2') return contextAvailable ? gl : null;
+      return {drawImage(){},getImageData:()=>({data:rgba})};
+    }
+  };
+  const read=async()=>[...(await texturePixels({image:{width:1,height:1}},async()=>{})).pixels];
+  assert.deepEqual(await read(),color);
+  assert.deepEqual(calls,[[3,false],[4,false],[5,0],'released']);
+  rgba=[1,2,3,255];calls=[];
+  assert.deepEqual(await read(),rgba);assert.deepEqual(calls,[]);
+  rgba=[0,0,0,0];limit=0;
+  assert.deepEqual(await read(),rgba);assert.deepEqual(calls,['released']);
+  contextAvailable=false;
+  assert.deepEqual(await read(),rgba);
+  delete globalThis.OffscreenCanvas;
+}
+{
+  const scene = model.clone();
+  const tex = new THREE.DataTexture(new Uint8Array([127,43,96,255]),1,1);
+  for (const mesh of scene.children) mesh.material=new THREE.MeshStandardMaterial({map:tex});
+  await make(scene,look,{runWorker:input=>{
+    assert.ok(input.parts.every(part=>part.maps[0]===input.parts[0].maps[0]));
+    const expected=bakeLook(input);
+    const released=bakeLook(input,{releaseSources:true});
+    assert.deepEqual(released,expected);
+    assert.ok(input.parts.every(part=>part.maps.every(map=>map===null)));
+    return released;
+  }});
+}
 const plain = await make(model,look);
 assert.equal(plain.info.draws,1);
 assert.equal(plain.info.triangles,36);
@@ -569,12 +632,61 @@ try {
   globalThis.fetch=(input,init)=>String(input).includes(slowLook)?new Promise(resolve=>{deliver=resolve;}):fetchLook(input,init);
   globalThis.setTimeout=(fn,ms,...args)=>timer(fn,ms===15000?1:ms,...args);
   try {
-    const fallback=await loadModel('import-chair',modelKit,()=>assert.fail('late look replaced its fallback'),
+    let arrived;
+    const late = new Promise(resolve => { arrived=resolve; });
+    const start = await loadModel('import-chair',modelKit,arrived,
       {tier:'low',look:slowLook,onFailure:()=>failed++});
-    assert.equal(drawStats(fallback).draws,6);
+    assert.equal(start,null);
     deliver(new Response(stored.get(good)));
+    const result = await late;
+    assert.equal(drawStats(result).draws,2);
+    assert.equal(result.userData.modelMaterialKey.at(-1),slowLook);
+    const failedLate='d'.repeat(32);
+    let failLook, gotFallback;
+    const lateFallback = new Promise(resolve=>{gotFallback=resolve;});
+    globalThis.fetch=(input,init)=>String(input).includes(failedLate)
+      ? new Promise(resolve=>{failLook=resolve;}) : fetchLook(input,init);
+    assert.equal(await loadModel('import-chair',modelKit,gotFallback,
+      {tier:'low',look:failedLate,onFailure:()=>failed++}),null);
+    failLook(new Response(null,{status:404}));
+    assert.equal(drawStats(await lateFallback).draws,6);
+    const coldLook='1'.repeat(32), coldId='cold-look-fallback';
+    records.set(coldId,{...records.get('import-chair'),id:coldId});
+    let ordinaryRequests=0, ordinaryArrives, showCold;
+    const cold = new Promise(resolve=>{showCold=resolve;});
+    globalThis.fetch=(input,init)=>{
+      const path=new URL(typeof input==='string'?input:input.url).pathname;
+      if(path.endsWith(`/looks/${coldLook}.glb`)) return Promise.resolve(new Response(null,{status:404}));
+      if(path.endsWith(`/${coldId}/model.glb`)){
+        ordinaryRequests++;
+        return new Promise(resolve=>{ordinaryArrives=resolve;});
+      }
+      return fetchLook(input,init);
+    };
+    assert.equal(await loadModel(coldId,modelKit,showCold,{tier:'low',look:coldLook,onFailure:()=>failed++}),null);
+    assert.equal(ordinaryRequests,1);
+    ordinaryArrives(new Response(downloads.get('import-chair')));
+    assert.equal(drawStats(await cold).draws,6);
+    assert.equal(ordinaryRequests,1);
+
+    const abortedLook='2'.repeat(32), cancelled=new AbortController();
+    let deliverAborted;
+    globalThis.fetch=(input,init)=>String(input).includes(abortedLook)
+      ? new Promise(resolve=>{deliverAborted=resolve;}) : fetchLook(input,init);
+    assert.equal(await loadModel('import-chair',modelKit,()=>assert.fail('aborted look was displayed'),
+      {tier:'low',look:abortedLook,signal:cancelled.signal,onFailure:()=>failed++}),null);
+    cancelled.abort();
+    deliverAborted(new Response(stored.get(good)));
+    const unstable='e'.repeat(32);
+    let attempts=0;
+    globalThis.setTimeout=(fn,ms,...args)=>timer(fn,ms===2000?1:ms,...args);
+    globalThis.fetch=(input,init)=>String(input).includes(unstable)
+      ? (++attempts===1 ? Promise.resolve(new Response(null,{status:502}))
+        : Promise.resolve(new Response(stored.get(good)))) : fetchLook(input,init);
+    assert.equal(drawStats(await loadModel('import-chair',modelKit,undefined,{tier:'low',look:unstable})).draws,2);
+    assert.equal(attempts,2);
   } finally {globalThis.fetch=fetchLook;globalThis.setTimeout=timer;}
-  assert.equal(failed,0); assert.equal(warnings.length,3);
+  assert.equal(failed,0); assert.equal(warnings.length,4);
   const count=requested.length;
   for (const options of [{tier:'high'},{tier:'low',editor:true},{tier:'low',source:true}])
     await loadModel('import-chair',modelKit,undefined,{...options,look:good});

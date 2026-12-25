@@ -1,10 +1,12 @@
 """Derived Low model files and their current and previous manifests."""
 import json
 import logging
+import os
 from pathlib import Path
 import re
 import struct
 import threading
+import time
 
 from services import twin_store
 from services.twin_model_parts import validate_texture_density
@@ -15,10 +17,6 @@ MAX_BYTES = 50 * 1024 * 1024
 _KEY = re.compile(r'[0-9a-f]{32}')
 _LOCK = threading.RLock()
 _LOGGER = logging.getLogger(__name__)
-
-
-class MissingLooks(ValueError):
-    pass
 
 
 def root():
@@ -37,23 +35,42 @@ def _path(key):
 
 def _state():
     try:
-        return json.loads((root() / 'looks.json').read_text(encoding='utf-8'))
+        state = json.loads((root() / 'looks.json').read_text(encoding='utf-8'))
+        if (not isinstance(state, dict) or set(state) - {'previous'} != {'version', 'looks'}
+                or type(state['version']) is not int or state['version'] != VERSION):
+            raise ValueError('Expected a version 1 look list.')
+        _validate_rows(state['looks'])
+        _validate_rows(state.get('previous', {}))
+        return state
     except FileNotFoundError:
         return {'version': VERSION, 'looks': {}}
+    except (OSError, ValueError) as exc:
+        _LOGGER.warning('Unable to read the model look list: %s', exc)
+        return None
+
+
+def _usable_rows(rows):
+    usable = {}
+    for key, row in rows.items():
+        try:
+            with _path(key).open('rb', buffering=0) as file:
+                header = file.read(12)
+                size = os.fstat(file.fileno()).st_size
+        except OSError:
+            continue
+        if len(header) == 12 and header.startswith(b'glTF') and struct.unpack_from('<I', header, 8)[0] == size:
+            usable[key] = row
+    return usable
 
 
 def manifest():
     with _LOCK:
         state = _state()
-        return {'version': state['version'], 'looks': state['looks']}
+        return {'version': VERSION, 'looks': _usable_rows(state['looks']) if state else {}}
 
 
 def stored_keys():
-    try:
-        with _LOCK:
-            return sorted(_state()['looks'])
-    except (OSError, ValueError, KeyError, TypeError):
-        return []
+    return sorted(manifest()['looks'])
 
 
 def read_glb(key):
@@ -73,12 +90,10 @@ def save_glb(key, data):
         _write(path, data)
 
 
-def _validate_manifest(body):
-    if (not isinstance(body, dict) or set(body) != {'version', 'looks'}
-            or type(body['version']) is not int or body['version'] != VERSION
-            or not isinstance(body['looks'], dict)):
+def _validate_rows(rows):
+    if not isinstance(rows, dict):
         raise ValueError('Upload a version 1 model look list.')
-    for key, row in body['looks'].items():
+    for key, row in rows.items():
         check_key(key)
         if (not isinstance(row, dict) or set(row) - {'original_draws'} != {
                 'asset', 'bytes', 'width', 'height', 'triangles', 'draws', 'density'}
@@ -93,21 +108,43 @@ def _validate_manifest(body):
 
 
 def save_manifest(body):
-    _validate_manifest(body)
+    if (not isinstance(body, dict) or set(body) != {'version', 'add', 'remove'}
+            or type(body['version']) is not int or body['version'] != VERSION
+            or not isinstance(body['remove'], list)):
+        raise ValueError('Upload version 1 model look additions and removals.')
+    additions, removals = body['add'], body['remove']
+    _validate_rows(additions)
+    for key in removals:
+        check_key(key)
+    removed = set(removals)
+    if additions.keys() & removed:
+        raise ValueError('A model look cannot be added and removed in the same save.')
+
     with _LOCK:
-        missing = sum(not _path(key).is_file() for key in body['looks'])
-        if missing:
-            raise MissingLooks(f'Model look files missing: {missing}.')
         state = _state()
-        changed = body['looks'].keys() != state['looks'].keys()
-        previous = state['looks'] if changed else state.get('previous', {})
-        _write(root() / 'looks.json', json.dumps({**body, 'previous': previous}, allow_nan=False).encode())
-        for path in root().glob('*.glb'):
-            if _KEY.fullmatch(path.stem) and path.stem not in body['looks'] and path.stem not in previous:
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError:
-                    _LOGGER.warning('Unable to remove obsolete model look %s', path.name, exc_info=True)
-    if changed:
+        old = state['looks'] if state else {}
+        looks = {key: row for key, row in old.items() if key not in removed}
+        looks.update(additions)
+        usable = _usable_rows(looks)
+        missing = sorted(additions.keys() - usable.keys())
+        for key in missing:
+            del looks[key]
+        changed = looks.keys() != old.keys()
+        previous = old if changed else (state or {}).get('previous', {})
+        _write(root() / 'looks.json', json.dumps({
+            'version': VERSION, 'looks': looks, 'previous': previous,
+        }, allow_nan=False).encode())
+        if state is not None:
+            cutoff = time.time() - 3600
+            for path in root().glob('*.glb'):
+                if _KEY.fullmatch(path.stem) and path.stem not in looks and path.stem not in previous:
+                    try:
+                        if path.stat().st_mtime < cutoff:
+                            path.unlink(missing_ok=True)
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        _LOGGER.warning('Unable to remove obsolete model look %s', path.name, exc_info=True)
+    if changed or additions:
         twin_store.notify_change()
-    return body
+    return {'version': VERSION, 'looks': usable, 'missing': missing}

@@ -128,8 +128,9 @@ function assetRequest(cache, key, load) {
   // Issue the request before starting its readiness budget. Completion stays
   // alive after that budget, for this scene and subsequent builds.
   try { entry.complete = Promise.resolve(load()); }
-  catch { entry.complete = Promise.resolve(null); }
+  catch (error) { entry.complete = Promise.reject(error); }
   entry.complete = entry.complete.catch(error => {
+    entry.error = error;
     entry.status = error?.response?.status ?? error?.status;
     return null;
   }).then(value => {
@@ -715,7 +716,7 @@ export async function modelRecord(assetId, { refresh = false } = {}) {
   if (refresh) modelReads.delete(assetId);
   if (!modelReads.has(assetId)) {
     const pending = fetch(base() + 'api/house/models/' + encodeURIComponent(assetId), { signal: AbortSignal.timeout(ASSET_TIMEOUT_MS) }).then(async response => {
-      if (!response.ok) throw new Error(`Could not read model (HTTP ${response.status}).`);
+      if (!response.ok) throw Object.assign(new Error(`Could not read model (HTTP ${response.status}).`), {status:response.status});
       const record = await response.json();
       if (record.id !== assetId) throw new Error('Could not read the model record.');
       const current = modelRecords.get(assetId);
@@ -803,20 +804,49 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     const key = `${url}:${encodeURIComponent(assetId)}/`;
     const read = () => readModelLook(url, assetId, isImport);
     const entry = modelCache.get(key) || assetRequest(modelCache, key, read);
-    try {
-      const stored = await optionalAsset(modelCache, key, read, model => model, undefined, undefined, signal);
-      if (stored) {
-        const copy = shared ? stored.clone(true) : copyModel(stored);
-        copy.userData.modelTier = tier;
-        copy.userData.modelMaterialKey = [...stored.userData.modelLook.materialKey, look];
-        applyPartMaterials(copy, record || {}, {}, kit);
-        return renderOnly(copy);
-      }
-    } catch { /* The ordinary Low load below owns late results and asset failures. */ }
-    if (!signal?.aborted && !entry.warned) {
+    const copyLook = stored => {
+      if (signal?.aborted) return null;
+      const copy = shared ? stored.clone(true) : copyModel(stored);
+      copy.userData.modelTier = tier;
+      copy.userData.modelMaterialKey = [...stored.userData.modelLook.materialKey, look];
+      applyPartMaterials(copy, record || {}, {}, kit);
+      return renderOnly(copy);
+    };
+    const warn = () => {
+      if (signal?.aborted || entry.warned) return;
       entry.warned = true;
       console.warn(`Model ${assetId}: could not load look ${look}; using the Low model.`);
+    };
+    if (onLate) {
+      let overdue = false, timer;
+      const deliver = model => { if (model && !signal?.aborted) onLate(model); };
+      const loaded = new Promise(resolve => {
+        if (entry.done || signal?.aborted) { resolve(entry.value); return; }
+        const abort = () => { entry.waiting.delete(settle); resolve(null); };
+        const settle = value => { signal?.removeEventListener('abort',abort); resolve(value); };
+        entry.waiting.add(settle);
+        signal?.addEventListener('abort',abort,{once:true});
+      });
+      const finished = loaded.then(async stored => {
+        if (signal?.aborted) return null;
+        if (stored) return copyLook(stored);
+        warn();
+        return loadModel(assetId, kit, deliver, {tier,kind,shared,signal,
+          onFailure: (...args) => { if (!signal?.aborted) onFailure?.(...args); }});
+      }).then(model => {
+        if (!overdue) return signal?.aborted ? null : model;
+        deliver(model);
+        return null;
+      });
+      // A failed look and its ordinary fallback share this readiness budget.
+      const ready = new Promise(resolve => {
+        timer = setTimeout(() => { overdue = true; resolve(null); },ASSET_TIMEOUT_MS);
+      });
+      return Promise.race([finished,ready]).finally(() => clearTimeout(timer));
     }
+    const stored = await optionalAsset(modelCache,key,read,copyLook,undefined,undefined,signal);
+    if (stored || signal?.aborted) return stored;
+    warn();
   }
   const full = needsFullLevel(asset) ? asset?.lods?.find(l => l.name === 'lod0.glb') : undefined;
   const fullTriangles = full?.triangles ?? asset?.triangles;
@@ -878,7 +908,9 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
   if (lookSource) signal?.throwIfAborted();
   const load = modelRead({ assetId, asset, name, lodName, revision, directory, manager, modelUrl, isImport, source, level, sourceKeys, secondary, fullIdentity, bakeOnly, lookSource,
     kit: { manifest: manifest(kit), materials: kit?.materials } });
-  const cache = source ? new Map() : lookSource && !modelCache.has(cacheKey) ? lookSource.cache : modelCache;
+  const cached = modelCache.get(cacheKey);
+  const needsLookSource = lookSource && (!cached || cached.value?.userData.modelTextureFailed);
+  const cache = source ? new Map() : needsLookSource ? lookSource.cache : modelCache;
   const entry = lookSource && (cache.get(cacheKey) || assetRequest(cache,cacheKey,load));
   const result = optionalAsset(cache, cacheKey, load, async model => {
     if (lookSource?.signal.aborted) return null;
@@ -904,8 +936,10 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     return renderOnly(copy);
   }, onLate, onFailure, signal);
   return entry ? result.then(model => {
-    if (!model && (entry.status === 401 || entry.status === 403))
-      throw Object.assign(new Error('The Low model could not be read.'),{status:entry.status});
+    if (!model && entry.error) {
+      if (entry.status) throw Object.assign(new Error('The Low model could not be read.'),{status:entry.status});
+      throw entry.error;
+    }
     return model;
   }) : result;
 }
@@ -918,10 +952,22 @@ export function releaseLookSource(cache) {
 }
 
 async function readModelLook(url, assetId, isImport) {
-  const response = await fetch(window.chfAuthUrl ? window.chfAuthUrl(url) : url, {signal:AbortSignal.timeout(ASSET_TIMEOUT_MS)});
-  if (!response.ok) return null;
-  const bytes = await response.arrayBuffer();
-  if (bytes.byteLength < 12 || new DataView(bytes).getUint32(0, true) !== 0x46546c67) return null;
+  const address = window.chfAuthUrl ? window.chfAuthUrl(url) : url;
+  const fetchBytes = async () => {
+    const response = await fetch(address);
+    if (response.status >= 500) throw Object.assign(new Error('Could not read the model look.'), {status:response.status});
+    return response.ok ? await response.arrayBuffer() : null;
+  };
+  let bytes;
+  try { bytes = await fetchBytes(); }
+  catch {
+    await new Promise(resolve => setTimeout(resolve,2000));
+    bytes = await fetchBytes();
+  }
+  if (!bytes) return null;
+  if (bytes.byteLength < 12) return null;
+  const header = new DataView(bytes);
+  if (header.getUint32(0, true) !== 0x46546c67 || header.getUint32(8, true) !== bytes.byteLength) return null;
   const manager = new THREE.LoadingManager();
   let textureFailed = false;
   manager.onError = () => { textureFailed = true; };

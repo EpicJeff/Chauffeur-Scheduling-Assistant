@@ -537,6 +537,8 @@ export function mountModels(root, {
       : null
   );
   const loadedCurrentObject = () => (currentDisplayedFrame() ? currentObject : null);
+  // Merged can be ready while the ordinary level was never shown.
+  const comparable = () => !!loadedCurrentObject() || (currentLevel === MERGED && !!mergedResult);
 
   function syncAnchorMarkers() {
     const model = loadedCurrentObject();
@@ -704,7 +706,7 @@ export function mountModels(root, {
     if (compare) {
       return closeCompare();
     }
-    if (!current || (current.builtin && currentLevel !== MERGED) || stopped || !modelsActive || selectionPending || !loadedCurrentObject()) return;
+    if (!current || (current.builtin && currentLevel !== MERGED) || stopped || !modelsActive || selectionPending || !comparable()) return;
     const state = { record: current, distance: 'close' };
     const selTurn = selectTurn, lease = acquireKit();
     let object;
@@ -761,7 +763,7 @@ export function mountModels(root, {
 
   function paintCompare() {
     compareButton.hidden = !current || (current.builtin && currentLevel !== MERGED && !compare);
-    compareButton.disabled = selectionPending || (!compare && !loadedCurrentObject());
+    compareButton.disabled = selectionPending || (!compare && !comparable());
     compareButton.setAttribute('aria-pressed', String(!!compare));
     compareButton.textContent = compare && !compare.object ? 'Loading original…' : 'Compare';
     distances.hidden = labels.hidden = !compare?.object;
@@ -991,7 +993,7 @@ export function mountModels(root, {
     if (currentLevel !== MERGED || stopped || !modelsActive || selectionPending) return;
     if (mergedResult) {
       if (!mergedResult.displayed) {
-        preview.setModel(mergedResult.root);
+        preview.setModel(mergedResult.root, { refit: !loadedCurrentObject() });
         mergedResult.displayed = true;
       }
       return;

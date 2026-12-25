@@ -84,8 +84,8 @@ export async function boot() {
   const lookQueue = createLookQueue({
     view: () => hooks.ready && !previewing && !resuming && !active(currentBuild) && !session.signedOut ? view : null,
     busy: () => gestureActive() || checkPointers.size || queue.pending() || answersPending || optimistic ||
-      !view?.ready || view.houseSettling || view.yardSettling || view.hasPendingPreview?.({release:true}) ||
-      view.bake?.state?.().baking || bakeQueue.active?.()?.state === 'running',
+      !view?.ready || view.houseSettling || view.yardSettling || view.hasPendingPreview?.({release:true}),
+    baking: () => view?.bake?.state?.().baking || bakeQueue.active?.()?.state === 'running',
     onChange: state => statusChip.updateLooks?.(state),
   });
   let publishedRound;

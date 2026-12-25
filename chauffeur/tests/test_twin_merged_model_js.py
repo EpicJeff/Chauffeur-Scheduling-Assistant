@@ -16,6 +16,7 @@ const records = new Map([[id, {id,name:'Bench',kind:'furniture',model:'model.glb
   lods:[{name:'lod1.glb',percent:55},{name:'lod2.glb',percent:20}]}]]);
 records.set(other,{...records.get(id),id:other,builtin:true,normal_maps:true,
   parts:records.get(id).parts.map(part=>({...part,has_normal_map:false}))});
+const slow='import-slow-test'; records.set(slow,{...records.get(id),id:slow});
 const calls=[], requests=[], alerts=[], jobs=[];
 window.showGlobalAlert=message=>alerts.push(message);
 window.twinManifest={}; window.twinKit={materials:{},manifest:{}};
@@ -34,7 +35,7 @@ function mesh() {
   return {root,freed};
 }
 const displayed = {model:null, comparison:null,wireframe:false,light:'studio'};
-let fail=false, hold=false, previewOptions;
+let fail=false, hold=false, previewOptions, releaseSlow;
 const page=mountModels(host,{initialModelId:id,
   async api(path, method, body) {
     calls.push({path,method,body});
@@ -46,6 +47,7 @@ const page=mountModels(host,{initialModelId:id,
   },
   async loadModel(asset,kit,late,options) {
     if (options.lookSource) assert.equal(options.tier,'low');
+    if (asset===slow && !options.lookSource && !options.source) await new Promise(resolve=>{releaseSlow=resolve;});
     return mesh().root;
   },
   async makeLook(model,look,{signal}) {
@@ -78,6 +80,10 @@ try {
     [['','Auto'],['true','On'],['false','Off']]);
   const preview = {info:{draws:1,originalDraws:2,width:4,height:4,textureBytes:400},bytes:new ArrayBuffer(400)};
   assert.match(mergedCost({preview}),/under 0.1 MB of texture memory.*under 0.1 MB file/);
+  assert.equal(mergedCost({preview:{...preview,bytes:{byteLength:51*1024*1024}}}),
+    'This merged model is 51 MB. The limit is 50 MB. Lower its texture resolution.');
+  assert.ok(field('texture_density').parentElement.classList.contains('merged-select'));
+  assert.ok(field('normal_maps').parentElement.classList.contains('merged-select'));
   preview.info.textureBytes = 1294567;
   assert.match(mergedCost({preview}),/about 1.2 MB of texture memory/);
   const copyControls = document.createElement('div');
@@ -88,6 +94,14 @@ try {
     paintCopy({model:{normal_maps:value},hasBump:true,autoBump});
     assert.equal(copyBump.children[0].textContent,`As the model (${expected})`);
   }
+  paintCopy({reason:'no_parts_stamp'});
+  assert.match(copyControls.textContent,/parts have not been recorded/);
+  assert.doesNotMatch(copyControls.textContent,/No part of this model/);
+  paintCopy({model:{keep_materials:true},piece:{texture_density:42}});
+  const copyDensity=copyControls.querySelector('[data-look-field="texture_density"]');
+  assert.equal(copyDensity.disabled,false);
+  assert.deepEqual([...copyDensity.children].filter(option=>!option.disabled).map(option=>option.value),['','custom']);
+  assert.equal(copyControls.querySelector('[data-look-field="custom_density"]').disabled,true);
   paintCopy({hasBump:false});
   assert.equal(copyBump.disabled,true);
   assert.match(copyControls.textContent,/No part of this model has bump detail/);
@@ -98,8 +112,9 @@ try {
   assert.equal(field('custom_density').parentElement.hidden,false);
   await change(field('custom_density'),{value:'5096.25'}); await until(()=>get().texture_density===5096.25);
   assert.equal(field('texture_density').value,'custom'); assert.equal(field('custom_density').value,'5096.25');
-  await change(field('texture_density'),{value:''}); await until(()=>get().texture_density===null);
   await change(field('keep_materials'),{checked:true}); await until(()=>get().keep_materials===true);
+  assert.equal(field('texture_density').disabled,false);
+  await change(field('texture_density'),{value:''}); await until(()=>get().texture_density===null);
   assert.ok(field('texture_density').disabled && field('normal_maps').disabled);
   assert.equal(cost(),LOOK_REASONS.keep_materials);
   await change(field('keep_materials'),{checked:false}); await until(()=>get().keep_materials===false);
@@ -112,12 +127,12 @@ try {
   hold=false;
   await fire(action('level-merged'),'click'); await until(()=>cost().includes('Halved'));
   assert.equal(jobs[1].look.scale,1); assert.equal(jobs[1].look.density,'auto'); assert.equal(jobs[1].look.normals,true);
-  assert.match(cost(),/1 draw instead of 1.*1024 × 512.*about 1 MB/);
+  assert.match(cost(),/1 draw instead of 1.*1024 \u00d7 512.*about 1 MB/);
   assert.match(host.querySelector('[data-merged-model]').textContent,/Bump detail adds about/);
   await fire(action('compare'),'click'); await until(()=>displayed.comparison?.showRight);
   await fire(action('compare-in-use'),'click');
   assert.equal(displayed.comparison.level,3);
-  assert.match(host.querySelector('.library-compare-canvas').textContent,/Original .*Merged · 2,410 triangles · 1 draw/);
+  assert.match(host.querySelector('.library-compare-canvas').textContent,/Original .*Merged \u00b7 2,410 triangles \u00b7 1 draw/);
   assert.match(host.textContent,/Low uses this at every distance/);
   await fire(action('wireframe'),'click'); assert.ok(displayed.wireframe);
   await fire(action('sun'),'click'); assert.equal(displayed.light,'sun');
@@ -151,6 +166,15 @@ try {
   await change(field('normal_maps'),{value:''}); await until(()=>records.get(other).normal_maps===null);
   assert.equal(field('normal_maps').disabled,true);
   assert.match(host.querySelector('[data-merged-model]').textContent,/No part of this model has bump detail/);
+  hold=false;
+  // Merged pressed while the ordinary model is still loading, which that press cancels.
+  const picked=page.select(slow); await until(()=>releaseSlow);
+  await fire(action('level-merged'),'click'); await until(()=>displayed.model===jobs.at(-1).root && jobs.at(-1).look.asset===slow);
+  assert.equal(action('compare').disabled,false,'Compare needs only the merged model');
+  displayed.comparison=null;
+  await fire(action('compare'),'click'); await until(()=>displayed.comparison?.showRight);
+  releaseSlow(); await picked;
+  assert.equal(displayed.model,jobs.at(-1).root);
   assert.ok(calls.every(call=>!call.method || call.method==='PATCH' && call.path.startsWith('models/')));
   assert.ok(requests.every(call=>!call.method || call.method==='GET'));
 } finally { page.stop(); }

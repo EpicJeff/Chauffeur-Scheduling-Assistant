@@ -1,3 +1,4 @@
+import { HALVED_LOOK } from '../prepare_look.js';
 import { beginBake, cancelStatus, jobMessage } from './bake_queue.js';
 import { loadingBakeStatus } from '../bake/progress.js';
 
@@ -25,17 +26,22 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
   publishGroup.append(live, publish, preview, back, cancel, note); host.append(publishGroup);
   const looks = document.createElement('div'), counts = document.createElement('span');
   const announcement = document.createElement('span'), details = document.createElement('details');
+  const fit = document.createElement('span');
   const summary = document.createElement('summary'), reasons = document.createElement('ul');
   looks.className = 'editor-low-models'; looks.hidden = true;
   counts.setAttribute('role','status'); counts.setAttribute('aria-live','off');
   announcement.className = 'editor-low-announcement'; announcement.setAttribute('role','status');
-  details.append(summary,reasons); looks.append(counts,details); host.append(looks,announcement);
+  details.append(summary,reasons); looks.append(counts,details,fit); host.append(looks,announcement);
   let looking = false, lookMessage = '';
-  function updateLooks({running,done,total,failed}) {
+  function updateLooks({running,done,total,failed,halved = []}) {
     const count = failed.length;
     const message = count ? `${count} ${count === 1 ? 'model keeps its' : 'models keep their'} normal look on Low` : '';
-    looks.hidden = !running && !count;
+    looks.hidden = !running && !count && !halved.length;
     counts.hidden = !running; details.hidden = running || !count;
+    const warnings = failed.filter(entry => entry.oversized).map(({name,reason}) => `${name}. ${reason}`);
+    const notices = [...halved.map(name => `${name}. ${HALVED_LOOK}`),...warnings];
+    fit.hidden = !notices.length;
+    fit.textContent = notices.join(' ');
     if (running) {
       counts.textContent = `Preparing models for Low: ${done} of ${total}`;
       if (!looking) announcement.textContent = 'Preparing models for Low';

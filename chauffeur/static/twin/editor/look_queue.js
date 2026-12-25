@@ -1,11 +1,13 @@
-import { interrupted, prepareLook } from '../prepare_look.js';
+import { interrupted, lookSizeWarning, prepareLook } from '../prepare_look.js';
 import { LOOK_VERSION, modelCopies, planLooks } from '../model_looks.js';
 import { base, disposeObject, loadModel, normaliseModelRecord } from '../twin_library.js';
 
 const LIST = 'api/house/looks';
-const DEBOUNCE = 5000, QUIET = 3000;
-const idle = () => ({running:false,done:0,total:0,current:null,failed:[]});
+const DEBOUNCE = 5000, QUIET = 3000, RETRY = 30000;
+const idle = () => ({running:false,done:0,total:0,current:null,failed:[],halved:[]});
 const signedOut = error => error?.status === 401 || error?.status === 403;
+const transient = error => error?.retryable || error?.status >= 500
+  || error?.name === 'TimeoutError' || error instanceof TypeError;
 const sameKeys = (a,b) => a.size === b.size && [...a.keys()].every(key => b.has(key));
 
 const read = async (api,path,signal,{missing = false} = {}) => {
@@ -44,13 +46,13 @@ async function readPlan(api,signal,view) {
 }
 
 export function createLookQueue({
-  view, busy, api = (path,init) => fetch(base() + path,init), load = loadModel,
+  view, busy, baking = busy, api = (path,init) => fetch(base() + path,init), load = loadModel,
   make, onChange = () => {},
 }) {
   const life = new AbortController(), {signal} = life;
-  const failures = new Map(), pointers = new Set();
+  const failures = new Map(), pointers = new Set(), halved = new Map();
   let value = idle(), lastInput = -Infinity, timer, due = 0, requested = 0;
-  let running = false, pendingPlan, currentRun;
+  let running = false, pendingPlan, currentRun, runSignal, retryAt = 0;
   const update = next => { value = next; onChange(next); };
   const listen = (target,type,fn) => target.addEventListener(type,fn,{signal,capture:true,passive:true});
   const input = event => {
@@ -62,51 +64,54 @@ export function createLookQueue({
     listen(document,type,input);
   listen(window,'blur',() => pointers.clear());
   listen(window,'pagehide',dispose);
-  const available = () => !document.hidden && !!view();
-  const delay = ms => new Promise(resolve => {
+  const available = () => !document.hidden && !!view() && !baking();
+  const delay = (ms, signal) => new Promise(resolve => {
     if (signal.aborted) return resolve();
     const finish = () => { clearTimeout(timeout); signal.removeEventListener('abort',finish); resolve(); };
     const timeout = setTimeout(finish,ms);
     signal.addEventListener('abort',finish,{once:true});
   });
   async function waitForQuiet(version) {
-    while (!signal.aborted && version === requested) {
+    while (!runSignal.aborted && version === requested) {
       const quiet = performance.now() - lastInput;
       if (available() && !busy() && !pointers.size && quiet >= QUIET) return;
-      await delay(200);
+      await delay(200,runSignal);
     }
   }
 
-  async function put(path,body,keepalive = false) {
-    const deadline = AbortSignal.timeout(120000);
-    const writing = keepalive ? deadline : AbortSignal.any([signal,deadline]);
+  async function put(path,body,keepalive = false,owner = signal) {
+    const deadline = AbortSignal.timeout(path === LIST ? 15000 : 120000);
+    const writing = keepalive ? deadline : AbortSignal.any([owner,deadline]);
     writing.throwIfAborted();
     const response = await interrupted(api(path,{method:'PUT',keepalive,
       ...(!keepalive && {signal:writing}),
       headers:{'Content-Type':path === LIST ? 'application/json' : 'model/gltf-binary'},body}),writing);
     if (!response.ok) throw Object.assign(new Error(`Could not save the model look (HTTP ${response.status}).`),{status:response.status});
+    if (path === LIST) return interrupted(response.json(),writing);
   }
 
-  function saveRows(run, partial) {
-    const rows = {...run.old,...run.added};
-    const looks = partial ? rows : Object.fromEntries(Object.entries(rows).filter(([key]) => run.plan.looks.has(key)));
-    if (run.saved || sameKeys(new Map(Object.entries(looks)),new Map(Object.entries(run.old)))) return Promise.resolve(looks);
-    return put(LIST,JSON.stringify({version:LOOK_VERSION,looks}),partial).then(() => {
-      run.saved = true;
-      document.dispatchEvent(new Event('twin-looks-changed'));
-      return looks;
-    });
+  async function saveRows(run, partial, {keepalive = false, owner = signal} = {}) {
+    const add = run.added;
+    const remove = partial ? [] : [...run.initialKeys].filter(key => !run.plan.looks.has(key) && Object.hasOwn(run.old,key));
+    if (run.saved || (!remove.length && !Object.keys(add).length)) return {looks:run.old, missing:[]};
+    const result = await put(LIST,JSON.stringify({version:LOOK_VERSION,add,remove}),keepalive,owner);
+    if (!result?.looks || !Array.isArray(result.missing)) throw new Error('The model look list could not be saved.');
+    run.saved = true;
+    document.dispatchEvent(new Event('twin-looks-changed'));
+    return result;
   }
 
   async function prepare(key, look, plan) {
     const {copy,kit} = plan.sources.get(key), record = plan.records.get(look.asset);
-    const result = await prepareLook(look,{record,kit,signal,load,make,
+    const result = await prepareLook(look,{record,kit,signal:runSignal,load,make,
       maxTextureSize:view()?.renderer3?.capabilities?.maxTextureSize,
       partMaterials:copy.host.kind === 'fixture' ? {} : copy.piece.model_materials});
     try {
-      await put(`${LIST}/${key}.glb`,result.bytes);
-      const {width,height,triangles,draws} = result.info;
-      return {asset:look.asset,bytes:result.bytes.byteLength,width,height,triangles,draws,original_draws:result.info.originalDraws,density:look.density};
+      const warning = lookSizeWarning(result.bytes.byteLength);
+      if (warning) throw Object.assign(new Error(warning), {oversized:true});
+      await put(`${LIST}/${key}.glb`,result.bytes,false,runSignal);
+      const {width,height,triangles,draws,originalDraws,halved} = result.info;
+      return {row:{asset:look.asset,bytes:result.bytes.byteLength,width,height,triangles,draws,original_draws:originalDraws,density:look.density},halved};
     } finally { disposeObject(result.root); }
   }
 
@@ -114,87 +119,145 @@ export function createLookQueue({
     if (!pendingPlan || pendingPlan.version !== requested) {
       const version = requested;
       // Keep a rejection observed until the current make reaches its boundary.
-      const task = readPlan(api,signal,view()).then(plan => ({plan}),error => ({error}));
+      const task = readPlan(api,runSignal,view()).then(plan => ({plan}),error => ({error}));
       pendingPlan = {version,task};
     }
     return pendingPlan.task;
   }
 
   async function latest() {
-    while (!signal.aborted) {
+    while (!runSignal.aborted) {
       const version = requested, remaining = due - performance.now();
-      if (!available()) { await delay(200); continue; }
-      if (remaining > 0) { await delay(Math.min(remaining,200)); continue; }
+      if (!available()) { await delay(200,runSignal); continue; }
+      if (remaining > 0) { await delay(Math.min(remaining,200),runSignal); continue; }
       const {plan,error} = await startPlanning();
       if (version !== requested) continue;
       if (error) throw error;
       return {plan,version};
     }
-    signal.throwIfAborted();
+    runSignal.throwIfAborted();
+  }
+
+  function noteMissing(run, missing, failed) {
+    for (const key of missing) {
+      const look = run.plan.looks.get(key);
+      if (!look) continue;
+      halved.delete(key);
+      failed.push({asset:look.asset,name:run.plan.records.get(look.asset)?.name || look.asset,
+        reason:'The uploaded model look file is missing or damaged.'});
+    }
   }
 
   async function run() {
-    const manifest = await read(api,LIST,signal);
+    const manifest = await read(api,LIST,runSignal);
     if (manifest.version !== LOOK_VERSION || !manifest.looks) throw new Error('The model look list could not be read.');
+    const initialKeys = new Set(Object.keys(manifest.looks));
     let old = manifest.looks, {plan,version} = await latest();
-    while (!signal.aborted) {
-      const run = currentRun = {old,plan,added:{},saved:false};
+    while (!runSignal.aborted) {
+      const run = currentRun = {old,plan,initialKeys,added:{},saved:false};
       const missing = [...plan.looks].filter(([key]) => !Object.hasOwn(old,key));
       const failed = missing.flatMap(([key]) => failures.has(key) ? [failures.get(key)] : []);
       const todo = missing.filter(([key]) => !failures.has(key));
       let done = 0, next = null;
+      const names = () => [...new Set([...plan.looks.keys()].flatMap(key => halved.has(key) ? [halved.get(key)] : []))];
+      const progress = current => update({running:true,done,total:todo.length,current,failed:[...failed],halved:names()});
       for (const [key,look] of todo) {
-        while (!signal.aborted) {
+        while (!runSignal.aborted) {
           await waitForQuiet(version);
           if (requested === version) break;
           const fresh = await latest();
           version = fresh.version;
           if (!sameKeys(plan.looks,fresh.plan.looks)) { next = fresh.plan; break; }
         }
-        if (next || signal.aborted) break;
+        runSignal.throwIfAborted();
+        if (next) break;
         const name = plan.records.get(look.asset)?.name || look.asset;
-        update({running:true,done,total:todo.length,current:name,failed:[...failed]});
-        try { run.added[key] = await prepare(key,look,plan); }
-        catch (error) {
-          if (signal.aborted || signedOut(error)) throw error;
+        progress(name);
+        try {
+          const made = await prepare(key,look,plan);
+          run.added[key] = made.row;
+          if (made.halved) halved.set(key,name);
+          else halved.delete(key);
+        } catch (error) {
+          if (runSignal.aborted || signedOut(error)) throw error;
           const failure = {asset:look.asset,name,reason:error.message || 'The model look could not be made.'};
-          failures.set(key,failure); failed.push(failure);
+          if (error.oversized) failure.oversized = true;
+          if (!transient(error)) failures.set(key,failure);
+          failed.push(failure);
         }
         done++;
-        if (!signal.aborted) update({running:true,done,total:todo.length,current:null,failed:[...failed]});
+        progress(null);
       }
-      if (signal.aborted) return;
+      runSignal.throwIfAborted();
       if (!next && version !== requested) {
         const fresh = await latest();
         version = fresh.version;
         if (!sameKeys(plan.looks,fresh.plan.looks)) next = fresh.plan;
       }
-      old = await interrupted(saveRows(run,!!next),signal);
+      const result = await saveRows(run,!!next,{owner:runSignal});
+      old = result.looks;
+      noteMissing(run,result.missing,failed);
       currentRun = null;
-      if (value.running || failed.length !== value.failed.length || failed.some((entry,i) => entry !== value.failed[i]))
-        update({...idle(),failed});
+      const notices = names();
+      if (value.running || failed.length !== value.failed.length || failed.some((entry,i) => entry !== value.failed[i])
+        || notices.length !== value.halved.length || notices.some((name,i) => name !== value.halved[i]))
+        update({...idle(),failed,halved:notices});
       if (!next) {
-        // A request can arrive while the manifest PUT is in flight.
         if (version === requested) return;
         ({plan,version} = await latest());
       } else plan = next;
     }
   }
 
+  function schedule() {
+    clearTimeout(timer);
+    if (!signal.aborted) timer = setTimeout(launch,Math.max(0,(retryAt || due)-performance.now()));
+  }
+
   async function launch() {
-    if (signal.aborted || running) return;
+    if (signal.aborted) return;
+    if (running) {
+      if (currentRun && available() && !runSignal.aborted) startPlanning();
+      return;
+    }
     if (!available()) { timer = setTimeout(launch,200); return; }
     running = true;
+    let paused = false;
     const work = async lock => {
-      if (!lock || signal.aborted) return;
+      if (signal.aborted) return;
+      if (!lock) { retryAt = performance.now() + RETRY; return; }
+      retryAt = 0;
+      const controller = new AbortController();
+      runSignal = AbortSignal.any([signal,controller.signal]);
+      let unavailableSince = null, monitor;
+      const check = () => {
+        const now = performance.now();
+        if (unavailableSince !== null && now - unavailableSince >= RETRY) {
+          paused = true;
+          controller.abort();
+          return;
+        }
+        unavailableSince = available() ? null : unavailableSince ?? now;
+        monitor = setTimeout(check,200);
+      };
+      const visibility = () => { clearTimeout(monitor); check(); };
+      document.addEventListener('visibilitychange',visibility,{signal:runSignal});
+      runSignal.addEventListener('abort',() => clearTimeout(monitor),{once:true});
+      check();
       try { await run(); }
       catch (error) {
         if (!signal.aborted && !signedOut(error)) {
-          if (currentRun && !currentRun.saved) await saveRows(currentRun,true).catch(() => {});
-          console.warn('Could not prepare Low model looks:',error);
-        }
-        if (!signal.aborted && value.running) update(idle());
-      } finally { currentRun = null; }
+          const saved = currentRun && await interrupted(saveRows(currentRun,true),signal).catch(() => null);
+          const failed = [...value.failed];
+          if (saved) noteMissing(currentRun,saved.missing,failed);
+          if (value.running) update({...value,running:false,current:null,failed});
+          if (!paused) console.warn('Could not prepare Low model looks:',error);
+        } else if (!signal.aborted && value.running) update(idle());
+      } finally {
+        clearTimeout(monitor);
+        controller.abort();
+        currentRun = null;
+      }
     };
     try {
       const locks = globalThis.navigator?.locks;
@@ -205,6 +268,7 @@ export function createLookQueue({
     } finally {
       running = false;
       pendingPlan = null;
+      if (paused || retryAt) schedule();
     }
   }
 
@@ -212,18 +276,14 @@ export function createLookQueue({
     if (signal.aborted) return;
     requested++;
     due = performance.now() + DEBOUNCE;
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      if (running && available()) startPlanning();
-      else launch();
-    },DEBOUNCE);
+    schedule();
   }
   function dispose() {
     if (signal.aborted) return;
     clearTimeout(timer);
     life.abort();
-    if (currentRun) saveRows(currentRun,true).catch(() => {});
-    if (value.running || value.failed.length) update(idle());
+    if (currentRun) saveRows(currentRun,true,{keepalive:true}).catch(() => {});
+    if (value.running || value.failed.length || value.halved.length) update(idle());
   }
   return {request,state:() => value,dispose};
 }

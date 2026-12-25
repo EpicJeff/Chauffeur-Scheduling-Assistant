@@ -1,7 +1,11 @@
+import logging
+import os
 import struct
+import time
+from unittest import TestCase
 
 from test_twin_bakes import Ctx
-from services import twin_store
+from services import twin_looks, twin_store
 
 
 def test_store():
@@ -9,36 +13,57 @@ def test_store():
     keys = [f'{i:032x}' for i in range(3)]
     glb = struct.pack('<4sII', b'glTF', 2, 12)
 
-    def manifest(key):
-        return {'version': 1, 'looks': {key: {'asset': 'import-table', 'bytes': len(glb),
-                'width': 16, 'height': 16, 'triangles': 8, 'draws': 1, 'density': 'auto'}}}
+    glb_path = lambda key: twin_looks.root() / f'{key}.glb'
+    row = {'asset': 'import-table', 'bytes': len(glb), 'width': 16, 'height': 16,
+           'triangles': 8, 'draws': 1, 'density': 'auto'}
 
     with Ctx() as c:
-        assert c.client.get(base, headers=c.panel).json() == {'version': 1, 'looks': {}}
+        read = lambda: c.client.get(base, headers=c.panel).json()
         url = lambda key: f'{base}/{key}.glb'
+        save = lambda add, remove=[]: c.client.put(base, headers=c.mum,
+            json={'version': 1, 'add': add, 'remove': remove})
+        assert read() == {'version': 1, 'looks': {}}
         assert c.client.get(url(keys[0]), headers=c.panel).status_code == 404
         for headers in (c.panel, c.kid):
-            assert c.client.put(base, json=manifest(keys[0]), headers=headers).status_code == 403
+            assert c.client.put(base, json={'version': 1, 'add': {}, 'remove': []}, headers=headers).status_code == 403
             assert c.client.put(url(keys[0]), content=glb, headers=headers).status_code == 403
         for key, data in [('bad', glb), (keys[0], b'bad!' + glb[4:]), (keys[0], glb + b'x')]:
             assert c.client.put(url(key), content=data, headers=c.mum).status_code == 400
-        missing = c.client.put(base, json=manifest(keys[0]), headers=c.mum)
-        assert missing.status_code == 409 and '1' in missing.json()['detail']
         for key in keys:
-            expected = manifest(key)
-            if key == keys[-1]:
-                expected['looks'][key]['original_draws'] = 3
             assert c.client.put(url(key), content=glb, headers=c.mum).status_code == 200
-            assert c.client.put(base, json=expected, headers=c.mum).status_code == 200
-            for headers in (c.mum, c.panel, c.kid):
-                assert c.client.get(base, headers=headers).json() == expected
-                response = c.client.get(url(key), headers=headers)
-                assert response.content == glb and 'immutable' in response.headers['cache-control']
-        assert c.client.get(url(keys[0]), headers=c.panel).status_code == 404
-        assert c.client.get(url(keys[1]), headers=c.panel).content == glb
+        missing = 'f' * 32
+        assert save({keys[0]: row, missing: row}).json() == {
+            'version': 1, 'looks': {keys[0]: row}, 'missing': [missing]}
+        assert save({keys[1]: row}).json()['looks'] == {keys[0]: row, keys[1]: row}
+        assert save({keys[1]: row}, [keys[1]]).status_code == 400
+        assert save({}, [keys[0]]).json()['looks'] == {keys[1]: row}
+        assert save({keys[1]: {**row, 'original_draws': 3}}).status_code == 200
+        assert glb_path(keys[0]).exists(), 'metadata edit keeps the previous list'
+        assert glb_path(keys[2]).exists(), 'another desk may still be listing its upload'
+        old = time.time() - 3601
+        os.utime(glb_path(keys[0]), (old, old))
+        os.utime(glb_path(keys[2]), (old, old))
+        response = c.client.get(url(keys[1]), headers=c.panel)
+        assert response.content == glb and 'immutable' in response.headers['cache-control']
+        glb_path(keys[1]).write_bytes(glb + b'x')
+        assert read()['looks'] == {} and twin_looks.stored_keys() == []
+        glb_path(keys[1]).unlink()
+        assert read()['looks'] == {}
+        glb_path(keys[1]).write_bytes(glb)
+        assert twin_looks.stored_keys() == [keys[1]]
+        for damaged in ('{', '{"version":1,"looks":[]}', '{"version":1,"looks":{"bad":{}}}'):
+            (twin_looks.root() / 'looks.json').write_text(damaged, encoding='utf-8')
+            with TestCase().assertLogs(twin_looks.__name__, logging.WARNING) as logged:
+                assert read()['looks'] == {}
+            assert len(logged.records) == 1
+            assert save({keys[1]: row}).json()['looks'] == {keys[1]: row}
+            assert glb_path(keys[0]).exists() and glb_path(keys[2]).exists()
+        assert save({}, [keys[1]]).json()['looks'] == {}
+        assert glb_path(keys[1]).exists()
+        assert not glb_path(keys[0]).exists() and not glb_path(keys[2]).exists()
 
 
-def test_revision_notifies_only_for_changed_keys():
+def test_revision_tracks_usable_files_and_updates_notify():
     with Ctx() as c:
         revision = '/api/house/twin/revision'
         def read():
@@ -52,21 +77,26 @@ def test_revision_notifies_only_for_changed_keys():
             glb = struct.pack('<4sII', b'glTF', 2, 12)
             assert c.client.put(f'/api/house/looks/{key}.glb', content=glb, headers=c.mum).status_code == 200
             assert read() == before and events == []
-            body = {'version': 1, 'looks': {key: {'asset': 'import-table', 'bytes': 12,
+            body = {'version': 1, 'remove': [], 'add': {key: {'asset': 'import-table', 'bytes': 12,
                     'width': 16, 'height': 16, 'triangles': 8, 'draws': 1, 'density': 'auto'}}}
             assert c.client.put('/api/house/looks', json=body, headers=c.mum).status_code == 200
             after = read()
             assert after['looks'] != before['looks']
             assert {**after, 'looks': before['looks']} == before
             assert events == ['twin']
-            body['looks'][key]['width'] = 32
+            body['add'][key]['width'] = 32
             assert c.client.put('/api/house/looks', json=body, headers=c.mum).status_code == 200
-            assert read() == after and events == ['twin']
+            assert read() == after and events == ['twin', 'twin']
+            file = twin_looks.root() / f'{key}.glb'
+            file.unlink()
+            assert read() == before
+            file.write_bytes(glb)
+            assert read() == after
         finally:
             remove()
 
 
 if __name__ == '__main__':
     test_store()
-    test_revision_notifies_only_for_changed_keys()
+    test_revision_tracks_usable_files_and_updates_notify()
     print('Looks store passed.')

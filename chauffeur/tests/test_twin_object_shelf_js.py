@@ -161,10 +161,11 @@ const editLow=async (field,value,expected)=>{
 };
 await editLow('texture_density','32',32);
 await editLow('keep_materials','true',true);
+await until(()=>card.querySelector('[data-look-field="texture_density"]')?.disabled===false);
+await editLow('texture_density','',null);
 await editLow('keep_materials','',null);
 await editLow('normal_maps','true',true);
 await editLow('normal_maps','',null);
-await editLow('texture_density','',null);
 globalThis.fetch=revert;
 plan.buildings[0].anchors=[{id:'linked-anchor',kind:'switch',device:'sensor.motion',host:{floor:'room',u:.5,v:.5},pitch:20,roll:-12}];
 cards.draw({pieceId:'linked-anchor',buildingId:'b'});

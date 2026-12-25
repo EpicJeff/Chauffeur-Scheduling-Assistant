@@ -1,3 +1,4 @@
+import { HALVED_LOOK, lookSizeWarning } from '../prepare_look.js';
 import { copyLook, lookKey } from '../model_looks.js';
 import { drawCount, LOOK_REASONS, lowLookControls, textureSize } from '../low_look_controls.js';
 import { LOOK_DEFAULTS } from '../model_parts.js';
@@ -21,9 +22,11 @@ export function mergedCost({reason, preview}) {
   if (reason) return LOOK_REASONS[reason];
   if (!preview) return 'Press Merged above the model to see its cost.';
   const {info, bytes} = preview;
+  const warning = lookSizeWarning(bytes.byteLength);
+  if (warning) return warning;
   return `${drawCount(info.draws)} instead of ${info.originalDraws.toLocaleString()} · ${textureSize(info)}`
     + ` · ${mb(info.textureBytes, 'about ')} of texture memory · ${mb(bytes.byteLength)} file`
-    + (info.halved ? '. Halved to fit this device.' : '');
+    + (info.halved ? `. ${HALVED_LOOK}` : '');
 }
 
 export function mountMergedModel({record, plan, result, save, report, signal}) {
@@ -42,7 +45,7 @@ export function mountMergedModel({record, plan, result, save, report, signal}) {
   section.append(cost, bump);
   const sync = () => {
     const planned = plan(), preview = result(planned.key);
-    update({piece:record(), hasBump:planned.hasBump});
+    update({piece:record(), hasBump:planned.hasBump, reason:planned.reason});
     cost.textContent = mergedCost({reason:planned.reason, preview});
     bump.hidden = !planned.hasBump || !preview;
     bump.textContent = bump.hidden ? '' : `Bump detail adds ${mb(preview.info.width * preview.info.height * 4 * 4 / 3, 'about ')} of texture memory.`;

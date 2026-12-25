@@ -433,17 +433,23 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let rebuildWork = null, parityWork = null;
   const usesLooks = !editor && tier === 'low' && !kit.bakeOnly;
   let lookStore = null, lookPlan = null, lookRead = null;
+  let lookReadIncomplete = false;
   const lookKit = () => ({...kit, plantMixes:plantMixMap(), plantSpecies:plantSpeciesMap()});
   function requestLooks(nextPlan, refresh = false) {
     if (!usesLooks || !nextPlan || disposed) return Promise.resolve();
     lookRead?.abort();
     const request = new AbortController();
     lookRead = request; lookPlan = nextPlan;
-    const ready = readLookStore(nextPlan, lookKit(), {signal:request.signal,refresh}).then(async store => {
+    const ready = readLookStore(nextPlan, lookKit(), {signal:request.signal,refresh,previous:lookStore}).then(async store => {
       if (request.signal.aborted) return;
+      lookReadIncomplete = !store || store.incomplete;
+      if (!store) return;
       lookStore = store;
       if (twin) await updateDisplayedLooks();
-    }).catch(error => console.warn('Model look refresh failed:', error));
+    }).catch(error => {
+      if (!request.signal.aborted) lookReadIncomplete = true;
+      console.warn('Model look refresh failed:', error);
+    });
     // The file list and record reads can finish after the first picture.
     let deadline;
     return Promise.race([ready, new Promise(resolve => { deadline = setTimeout(resolve, 3000); })])
@@ -1590,6 +1596,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     get site() { return site; },
     get materialManifest() { return manifest(kit); },
     get kitMaterials() { return kit.materials; },
+    get lookReadIncomplete() { return lookReadIncomplete; },
     refreshLooks({refresh = false} = {}) { return requestLooks(plan, refresh); },
     async refreshPlants() {
       while (rebuildWork) await rebuildWork;

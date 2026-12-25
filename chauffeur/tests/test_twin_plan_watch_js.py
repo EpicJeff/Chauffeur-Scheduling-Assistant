@@ -43,6 +43,13 @@ let lookRefreshes=0;
 view.refreshLooks=async options=>{assert.equal(options.refresh,true);lookRefreshes++;};
 revision.looks='new-looks';before=reads.length;await w.check();
 assert.equal(lookRefreshes,1);assert.equal(reads.length,before+1,'looks-only updates skip the snapshot and kit');
+view.lookReadIncomplete=true;
+await w.check();
+assert.equal(lookRefreshes,2,'an incomplete read retries with the same revision');
+view.lookReadIncomplete=false;
+await w.check();
+assert.equal(lookRefreshes,2);
+
 assert.equal(rebuilds.length,n);assert.equal(bakeRefreshes,1);
 w.stop();location.search='?draft=1';reads=[];
 w=watchTwinPlan(view,{api:async path=>{reads.push(path);return Response.json(path.includes('/revision')?revision:{...revision,plan:{buildings:[]}});},revision:{...revision,round:-1}});
@@ -176,7 +183,7 @@ mounted.dispose();
  const key=planLooks(firstPlan,{kit,records:new Map([[modelId,asset]])}).byCopy.get(`${building.id}:look-chair`);
  assert.match(key,/^[a-f0-9]{32}$/);
  const lookHost=new Element();document.body.append(lookHost);
- let lookBuilds=0, glbs=0, releaseList;
+ let lookBuilds=0, glbs=0, releaseList, listStatus=200, recordStatus=200;
  lookHost.addEventListener('twinrebuilt',()=>lookBuilds++);
  const fetchBefore=globalThis.fetch, timer=setTimeout, warnings=console.warn;
  const windowLocation=window.location;
@@ -184,10 +191,11 @@ mounted.dispose();
  const list={version:1,looks:{[key]:{asset:modelId}}};
  globalThis.fetch=(url,options)=>{
    if(String(url).endsWith('/house/looks')) {
-     if(!releaseList)return new Promise(resolve=>{releaseList=()=>resolve(Response.json(list));});
-     return Promise.resolve(Response.json(list));
+     if(!releaseList)return new Promise(resolve=>{releaseList=()=>resolve(new Response('',{status:502}));});
+     return Promise.resolve(listStatus === 200 ? Response.json(list) : new Response('',{status:listStatus}));
    }
-   if(String(url).endsWith(`/models/${modelId}`))return Promise.resolve(Response.json(asset));
+   if(String(url).endsWith(`/models/${modelId}`))return Promise.resolve(recordStatus === 200
+     ? Response.json(asset) : new Response('',{status:recordStatus}));
    if(String(url).endsWith(`/looks/${key}.glb`))glbs++;
    return fetchBefore(url,options);
  };
@@ -201,11 +209,28 @@ mounted.dispose();
    looking.camera.position.x+=2;
    const pose=looking.saveView();
    const arrival=new Promise(resolve=>lookHost.addEventListener('twinrebuilt',resolve,{once:true}));
-   releaseList();await arrival;
-   assert.equal(lookBuilds,2);assert.equal(glbs,1,'late list triggers one look request');
+   releaseList();await flush();
+   assert.equal(looking.lookReadIncomplete,true);
+   assert.equal(lookBuilds,1);
+   const sameRevision={round:1,kit_id:'kit',looks:'good'};
+   const lookWatcher=watchTwinPlan(looking,{revision:sameRevision,api:async()=>Response.json(sameRevision)});
+   try { await lookWatcher.check();await arrival; }
+   finally { lookWatcher.stop(); }
+   assert.equal(looking.lookReadIncomplete,false);
+   assert.equal(lookBuilds,2);assert.equal(glbs,1,'retrying the first list triggers one look request');
    assert.deepEqual(looking.camera.position.toArray(),pose.position.toArray());
+   listStatus=502;
+   await looking.refreshLooks({refresh:true});
+   assert.equal(lookBuilds,2,'failed list retains the mounted scene');
+   assert.equal(looking.lookReadIncomplete,true);
+   listStatus=200;recordStatus=502;
+   await looking.refreshLooks({refresh:true});
+   assert.equal(lookBuilds,2,'failed record read retains the last known record');
+   assert.equal(looking.lookReadIncomplete,true);
+   recordStatus=200;
    await looking.refreshLooks({refresh:true});
    assert.equal(lookBuilds,2,'same resolved map keeps the mounted scene');
+   assert.equal(looking.lookReadIncomplete,false);
    kit.manifest.felt={...kit.manifest.felt,revision:2,params:{tint:'#bb6633'}};
    await looking.refreshMaterials(['felt']);
    assert.equal(lookBuilds,3,'a live Library edit invalidates the stored look');

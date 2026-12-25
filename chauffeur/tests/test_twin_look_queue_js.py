@@ -53,14 +53,20 @@ function shaped() {
     item.addEventListener('dispose',()=>disposed.push(name));
   root.add(mesh);return {root,disposed};
 }
-function rig({snapshot=plan,stored={},load,make,save}={}) {
+function rig({snapshot=plan,stored={},load,make,save,rejectKey,large=false,halved=false}={}) {
   const reads=[],uploads=[],saves=[],changes=[],loads=[],models=[],results=[];
   let busy=false,mounted=true;
   const api=async(path,init={})=>{
     if (init.method==='PUT') {
       if (path==='api/house/looks') {
-        stored=JSON.parse(init.body).looks;saves.push({stored,keepalive:init.keepalive});
+        const {add,remove}=JSON.parse(init.body);
+        const missing = Object.keys(add).filter(key => rejectKey?.(key));
+        stored={...stored};
+        for (const key of remove) delete stored[key];
+        for (const [key,row] of Object.entries(add)) if (!missing.includes(key)) stored[key]=row;
+        saves.push({stored,keepalive:init.keepalive,add,remove});
         await save?.(init);
+        return Response.json({version:1,looks:stored,missing});
       } else uploads.push(path.split('/').at(-1).replace('.glb',''));
       return Response.json({});
     }
@@ -84,7 +90,7 @@ function rig({snapshot=plan,stored={},load,make,save}={}) {
     make:async(model,look,{signal})=>{
       const shape=shaped();results.push(shape);
       await make?.(look,signal);
-      return {root:shape.root,bytes:new ArrayBuffer(12),info:{width:1,height:1,draws:1,triangles:2}};
+      return {root:shape.root,bytes:{byteLength:large ? 51*1024*1024 : 12},info:{width:1,height:1,draws:1,triangles:2,halved}};
     },
   });
   return {q,api,reads,loads,uploads,saves,changes,models,results,
@@ -124,7 +130,7 @@ function rig({snapshot=plan,stored={},load,make,save}={}) {
   const stale=rig({snapshot:published,stored:{...stored,[oldKey]:oldRow}});
   stale.q.request();await advance(5000);
   assert.deepEqual(stale.loads,[]);
-  assert.deepEqual(stale.saves,[{stored,keepalive:false}]);
+  assert.deepEqual(stale.saves,[{stored,keepalive:false,add:{},remove:[oldKey]}]);
   stale.q.dispose();
 }
 {
@@ -170,10 +176,11 @@ function rig({snapshot=plan,stored={},load,make,save}={}) {
   first.resolve();await advance(0);
   assert.deepEqual(r.loads.map(job=>job.asset),[chair,lamp]);
   assert.equal(r.saves.length,2);
-  assert.equal(r.saves[0].keepalive,true);
+  assert.deepEqual(r.saves[0].remove,[]);
   assert.ok(Object.hasOwn(r.saves[0].stored,oldKey));
   assert.ok(Object.hasOwn(r.saves[0].stored,r.uploads[0]));
-  assert.deepEqual(Object.keys(r.saves[1].stored),[r.uploads[1]]);
+  assert.deepEqual(Object.keys(r.saves[1].stored).sort(),r.uploads.slice().sort());
+  assert.deepEqual(r.saves[1].remove,[oldKey]);
   r.q.dispose();
 }
 {
@@ -195,12 +202,75 @@ function rig({snapshot=plan,stored={},load,make,save}={}) {
 }
 {
   const r=rig();
+  let attempts=0;
   Object.defineProperty(globalThis,'navigator',{configurable:true,value:{locks:{request(name,opts,work){
-    assert.equal(name,'chf-low-model-looks');assert.equal(opts.ifAvailable,true);return work(null);
+    assert.equal(name,'chf-low-model-looks');assert.equal(opts.ifAvailable,true);return work(++attempts===2 ? {} : null);
   }}}});
-  r.q.request();await advance(5000);assert.deepEqual(r.reads,[]);r.q.dispose();
+  r.q.request();await advance(5000);assert.deepEqual(r.reads,[]);
+  r.q.request();await advance(29999);assert.equal(attempts,1);
+  await advance(1);assert.equal(attempts,2);assert.equal(r.uploads.length,2);
+  r.q.dispose();await advance(60000);assert.equal(attempts,2);
   delete globalThis.navigator;
 }
+{
+  const r=rig();
+  let held=0;
+  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{locks:{async request(name,opts,work){
+    held++;try { await work({}); } finally { held--; }
+  }}}});
+  document.dispatchEvent(Object.assign(new Event('pointerdown'),{pointerId:1}));
+  r.q.request();await advance(36500);
+  assert.equal(held,1);assert.deepEqual(r.uploads,[]);
+  document.dispatchEvent(Object.assign(new Event('pointerup'),{pointerId:1}));
+  await advance(3200);assert.equal(r.uploads.length,2);assert.equal(held,0);
+  r.q.dispose();delete globalThis.navigator;
+}
+for (const block of ['busy','hidden','unmounted']) {
+  const second=gate(), r=rig({make:look=>look.asset===bench ? second.promise : null});
+  let held=0;
+  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{locks:{async request(name,opts,work) {
+    held++;try { await work({}); } finally { held--; }
+  }}}});
+  const unavailable=on=>{
+    if (block==='busy') r.setBusy(on);
+    if (block==='unmounted') r.setMounted(!on);
+    if (block==='hidden') document.hidden=on;
+  };
+  r.q.request();await advance(5000);assert.equal(held,1);assert.equal(r.uploads.length,1);
+  unavailable(true);
+  await advance(30600);assert.equal(held,0);assert.equal(r.saves.length,1);
+  assert.deepEqual(r.saves[0].remove,[]);
+  assert.equal(r.loads[1].opts.signal.aborted,true);
+  second.resolve();unavailable(false);
+  await advance(600);assert.equal(r.uploads.length,2);assert.equal(held,0);
+  r.q.dispose();delete globalThis.navigator;
+}
+{
+  const r=rig({halved:true});
+  r.q.request();await advance(5000);
+  assert.deepEqual(r.q.state().halved,['chair','bench']);
+  r.q.dispose();
+  const oversized=rig({large:true});
+  oversized.q.request();await advance(5000);
+  assert.deepEqual(oversized.uploads,[]);
+  assert.equal(oversized.q.state().failed[0].reason,
+    'This merged model is 51 MB. The limit is 50 MB. Lower its texture resolution.');
+  oversized.q.dispose();
+}
+{
+  let rejects=true, offline=true;
+  const r=rig({rejectKey:()=>rejects, make:look=>{
+    if (look.asset===chair && offline) throw new TypeError('offline');
+  }});
+  r.q.request();await advance(5000);
+  assert.deepEqual(r.q.state().failed.map(row=>row.name),['chair','bench']);
+  assert.match(r.q.state().failed[1].reason,/file.*missing/i);
+  offline=false;rejects=false;
+  r.q.request();await advance(5000);
+  assert.equal(r.uploads.length,3);assert.deepEqual(r.q.state().failed,[]);
+  r.q.dispose();
+}
+
 {
   const r=rig(),late=gate();
   const q=createLookQueue({view:()=>({}),busy:()=>false,api:r.api,load:()=>late.promise,

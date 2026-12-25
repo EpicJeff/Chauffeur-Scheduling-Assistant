@@ -28,7 +28,7 @@ export function lowLookControls({host, copy = false, save, report, signal}) {
     host.append(wrap);
     return {wrap, input};
   }
-  const {input: density} = control('Texture resolution', 'texture_density');
+  const {wrap:densityRow, input:density} = control('Texture resolution', 'texture_density');
   const {wrap: customRow, input: custom} = control('texels per foot', 'custom_density', 'input', {type:'number', step:'any'});
   const bools = copy ? ['select', {}] : ['input', {type:'checkbox'}];
   const {wrap: keepRow, input: keep} = control(copy ? 'Original materials' : 'Keep original materials', 'keep_materials', ...bools);
@@ -36,14 +36,18 @@ export function lowLookControls({host, copy = false, save, report, signal}) {
     keepRow.classList.add('merged-checkbox');
     host.append(node('p', 'Low draws every part separately. Costs more draws.', 'place-muted'));
   }
-  const {input: bump} = control('Bump detail', 'normal_maps');
-  if (!copy) host.append(node('p', 'Auto keeps bump detail that came with the model file and leaves it off for Library materials.', 'place-muted'));
+  const {wrap:bumpRow, input:bump} = control('Bump detail', 'normal_maps');
+  if (!copy) {
+    densityRow.classList.add('merged-select');
+    bumpRow.classList.add('merged-select');
+    host.append(node('p', 'Auto keeps bump detail that came with the model file and leaves it off for Library materials.', 'place-muted'));
+  }
   const note = node('p', '', 'place-muted');
   host.append(note);
 
   let state, customOpen = false, pending = 0;
   function paint() {
-    const {piece = {}, model = {}, hasBump, autoBump, editable = true} = state;
+    const {piece = {}, model = {}, hasBump, autoBump, reason, editable = true} = state;
     const keepOriginal = (piece.keep_materials ?? model.keep_materials) === true;
     const savedBump = piece.normal_maps != null;
     const bumpAvailable = hasBump && !keepOriginal;
@@ -51,7 +55,9 @@ export function lowLookControls({host, copy = false, save, report, signal}) {
     options(density, [['', copy ? `As the model (${model.texture_density ?? 'Auto'})` : 'Auto'],
       ...PRESETS.map(value => [value, value]), ['custom', 'Custom']]);
     const odd = value !== '' && !PRESETS.includes(value);
-    density.value = odd || customOpen ? 'custom' : value;
+    const savedDensity = odd ? 'custom' : value;
+    density.value = customOpen && !keepOriginal ? 'custom' : savedDensity;
+    for (const option of density.children) option.disabled = keepOriginal && !!option.value && option.value !== savedDensity;
     customRow.hidden = density.value !== 'custom';
     if (!customOpen && document.activeElement !== custom) custom.value = odd ? value : '';
     if (copy) {
@@ -66,9 +72,10 @@ export function lowLookControls({host, copy = false, save, report, signal}) {
     bump.children[1].disabled = !bumpAvailable && piece.normal_maps !== true;
     bump.children[2].disabled = keepOriginal && piece.normal_maps !== false;
     keep.disabled = !editable || !!pending;
-    density.disabled = custom.disabled = keep.disabled || keepOriginal;
+    density.disabled = keep.disabled || (keepOriginal && !savedDensity);
+    custom.disabled = keep.disabled || keepOriginal;
     bump.disabled = keep.disabled || (!bumpAvailable && !savedBump);
-    note.textContent = keepOriginal ? KEEP_ORIGINAL : hasBump ? '' : NO_BUMP;
+    note.textContent = LOOK_REASONS[reason] || (keepOriginal ? KEEP_ORIGINAL : hasBump === false ? NO_BUMP : '');
     note.hidden = !note.textContent;
   }
   async function write(field, value) {

@@ -128,8 +128,34 @@ function pack(rectangles, width, height) {
   return true;
 }
 
+function sourceLifetime(charts, releaseSources = false) {
+  const uses = new Map(), partUses = new Map();
+  const mapsOf = part => new Set(part.maps.filter(Boolean));
+  for (const {part} of charts) {
+    partUses.set(part,(partUses.get(part) || 0)+1);
+    for (const map of mapsOf(part)) uses.set(map,(uses.get(map) || 0)+1);
+  }
+  return ({part}) => {
+    for (const map of mapsOf(part)) {
+      const left = uses.get(map)-1;
+      if (left) uses.set(map,left);
+      else {
+        uses.delete(map);
+        pyramids.delete(map);
+      }
+    }
+    const left = partUses.get(part)-1;
+    if (left) partUses.set(part,left);
+    else {
+      partUses.delete(part);
+      if (releaseSources) part.maps.fill(null);
+    }
+  };
+}
+
 function layout(charts, density, limit, floor) {
   const swatches = new Map(), rectangles = [];
+  const release = sourceLifetime(charts);
   function swatch(value) {
     const key = value.join(',');
     if (!swatches.has(key)) {
@@ -146,6 +172,7 @@ function layout(charts, density, limit, floor) {
       chart.rect = {width:Math.ceil(spanX)+2*BORDER+1,height:Math.ceil(spanY)+2*BORDER+1,chart};
       rectangles.push(chart.rect);
     }
+    release(chart);
   }
   const area = rectangles.reduce((sum,r) => sum+r.width*r.height,0);
   if (area > limit**2) return null;
@@ -323,7 +350,10 @@ function nearest(a,b,c,x,y) {
   return {distance,weight};
 }
 
-function fillImage({width,height,rectangles}, density, normals) {
+function fillImage({width,height,rectangles}, density, normals, charts, releaseSources) {
+  const release = sourceLifetime(charts,releaseSources);
+  // Layout already sampled these charts to make their shared swatches.
+  for (const chart of charts) if (chart.rect.value) release(chart);
   const channels = normals ? 8 : 5;
   const data = new Float32Array(width*height*channels), mask = new Uint8Array(width*height);
   const distances = new Float32Array(width*height).fill(Infinity);
@@ -352,6 +382,7 @@ function fillImage({width,height,rectangles}, density, normals) {
         }
       }
     }
+    release(chart);
   }
   // Pull a weighted pyramid of covered texels, then push colours into holes.
   const levels = [{width,height,data,mask}];
@@ -417,10 +448,11 @@ function mergedGeometry(charts,width,height,normals) {
     normal:Float32Array.from(group.normal),uv:Float32Array.from(group.uv),index:Uint32Array.from(group.index)}));
 }
 
-export function bakeLook({parts, density, maxSide, auto, autoSide = 1024}) {
+export function bakeLook({parts, density, maxSide, auto, autoSide = 1024}, {releaseSources = false} = {}) {
   const charts = [];
   for (const part of parts) {
     const faces = facesOf(part), plain = plainSwatch(part);
+    if (!faces.length && releaseSources) part.maps.fill(null);
     if (plain) charts.push({part,faces,plain,box:[0,0,0,0]});
     else for (const chart of unwrap(faces,part)) charts.push(chart);
   }
@@ -438,14 +470,14 @@ export function bakeLook({parts, density, maxSide, auto, autoSide = 1024}) {
     reached = next;
   }
   if (!packed) throw new Error('The look cannot fit its swatches within the texture limit.');
-  return { ...fillImage(packed,reached,normals), geometry:mergedGeometry(charts,packed.width,packed.height,normals),
+  return { ...fillImage(packed,reached,normals,charts,releaseSources), geometry:mergedGeometry(charts,packed.width,packed.height,normals),
     density:reached, halved:reached<density && (!auto || maxSide<autoSide) };
 }
 
 if (typeof WorkerGlobalScope !== 'undefined' && globalThis instanceof WorkerGlobalScope) {
   globalThis.onmessage = ({data}) => {
     try {
-      const result = bakeLook(data);
+      const result = bakeLook(data,{releaseSources:true});
       const arrays = result.geometry.flatMap(group => [group.position,group.normal,group.uv,group.index]);
       for (const image of [result.color,result.normal,result.roughMetal]) if (image) arrays.push(image.pixels);
       globalThis.postMessage({result},arrays.map(array => array.buffer));

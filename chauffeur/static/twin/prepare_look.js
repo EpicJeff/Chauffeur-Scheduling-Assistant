@@ -1,5 +1,15 @@
 import { disposeObject, loadModel, modelMaterialKit, releaseLookSource } from './twin_library.js';
 
+const MB = 1024 * 1024;
+const LOOK_LIMIT_MB = 50;
+export const HALVED_LOOK = 'Halved to fit this device.';
+
+export function lookSizeWarning(bytes) {
+  if (bytes <= LOOK_LIMIT_MB * MB) return '';
+  const size = Math.ceil(bytes / MB);
+  return `This merged model is ${size} MB. The limit is ${LOOK_LIMIT_MB} MB. Lower its texture resolution.`;
+}
+
 // An injected loader or encoder may finish even after cancellation. Release
 // its result on arrival without holding the lock or the queue open.
 export function interrupted(work, signal, release = () => {}) {
@@ -26,7 +36,9 @@ export async function prepareLook(look, {kit, record, signal, partMaterials, max
     model = await interrupted(load(look.asset,dressedKit,undefined,{tier:'low',signal,
       lookSource:{record,cache,signal,materials:partMaterials}}),
     signal,releaseModel);
-    if (!model || model.userData.heavyStandIn) throw new Error('The Low model did not arrive in time.');
+    if (!model || model.userData.heavyStandIn) {
+      throw Object.assign(new Error('The Low model did not arrive in time.'), {retryable:!model});
+    }
     const {lookMeshRanges,makeLook} = await interrupted(import('./look_maker.js'),signal);
     const modelMaterials = new Set(materials.values());
     let originalDraws = 0;
@@ -38,7 +50,7 @@ export async function prepareLook(look, {kit, record, signal, partMaterials, max
     });
     await interrupted(Promise.all([...modelMaterials].map(material => material.userData.ready)),signal);
     if ([...modelMaterials].some(material => material.userData.assetFailed))
-      throw new Error('A model texture did not load.');
+      throw Object.assign(new Error('A model texture did not load.'), {retryable:true});
     result = await interrupted((make || makeLook)(model,look,{signal,maxTextureSize}),signal,releaseResult);
     signal.throwIfAborted();
     result.info.originalDraws = originalDraws;
