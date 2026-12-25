@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { shouldSkipModeObject, sameMaterialSlots } from './view_mode_materials.js';
+import { patchLeafyCardAtlas, shouldSkipModeObject, sameMaterialSlots } from './view_mode_materials.js';
 
 const appearance = ['name', 'map', 'alphaMap', 'alphaTest', 'transparent', 'opacity', 'side', 'depthTest', 'depthWrite',
   'colorWrite', 'vertexColors', 'flatShading', 'polygonOffset', 'polygonOffsetFactor', 'polygonOffsetUnits',
@@ -39,7 +39,14 @@ export function createUnlit() {
       // Custom water optics and grass geometry survive the studio view. Their
       // variants omit standard-light/roughness chunks a matcap does not have.
       const hook = source.userData.unlitHook || source.userData.waterUnlit;
-      if (hook) {
+      if (source.userData.seasonCardAtlas > 0) {
+        material.onBeforeCompile = (shader, renderer) => {
+          hook?.hook(shader, renderer);
+          patchLeafyCardAtlas(shader);
+        };
+        material.customProgramCacheKey = () => hook ? `${hook.key()}|unlit-leafy-atlas-1` : 'mode-unlit-leafy-atlas-1';
+        if (source.userData.plantWind) material.userData.plantWind = source.userData.plantWind;
+      } else if (hook) {
         material.onBeforeCompile = hook.hook;
         material.customProgramCacheKey = hook.key;
       }

@@ -6,7 +6,7 @@ import { tierModel } from './model_lods.js';
 import { BUILTIN_LOOKS, builtinMaterial } from './surface_kinds.js';
 import { stampParts } from './model_levels.js';
 import { opaqueGltfMaterials, opaqueSourcePartKeys, rememberOpaqueSourcePartKeys, forgetAlphaSources, makeOpaque } from './alpha_source.js';
-import { DEFAULT_LOD_PERCENT, resolvePart, fixScale, fixTurnRadians, boxUvFeet, modelUv } from './model_parts.js';
+import { DEFAULT_LOD_PERCENT, DEFAULT_LOD_REDUCE, lodReduce, needsFullLevel, sameLodReduce, resolvePart, fixScale, fixTurnRadians, boxUvFeet, modelUv } from './model_parts.js';
 import { builtInCleaner, cleanerKind, cleanerRecord } from './live/cleaner_models.js';
 import { builtInModel, mowerKind, mowerRecord } from './live/mower_models.js';
 
@@ -97,6 +97,7 @@ const modelCache = new Map(), skyCache = new Map(), textureCache = new Map();
 const partOriginals = new WeakMap(), sharedPartMaterials = new WeakSet(), partMaterialCaches = new WeakMap();
 // Scene slots are shared too, but retain the scene's normal disposal lifetime.
 const standalonePartMaterials = new WeakSet();
+const doubleSidedPartMaterials = new WeakMap();
 // Cached models share their Skeleton across cloned instances; only disposing the
 // cached root itself (e.g. forgetImport) may release its bone texture.
 const cachedSkeletons = new WeakMap();
@@ -669,10 +670,13 @@ export const modelAssetKey = (id, kit) => {
   const record = modelRecords.get(id) || asset;
   if (!record) return undefined;
   const model = asset?.model || Object.keys(asset?.files || {}).find(n => /\.(gltf|glb|dae|kmz)$/i.test(n)) || record.model;
+  const reducers = DEFAULT_LOD_PERCENT.map((_, level) => lodReduce(record, level));
   return { ...(id.startsWith('import-') ? { kind: record.kind } : {}), model, files: asset?.files || record.files,
     size: asset?.size || record.size, triangles: asset?.triangles ?? record.triangles,
     revision: record.revision || 0, lod_percent: record.lod_percent || DEFAULT_LOD_PERCENT,
-    lods: (record.lods || []).map(l => ({ name:l.name, percent:l.percent ?? DEFAULT_LOD_PERCENT[Number(l.name[3])], revision:l.revision || 0 })),
+    lods: (record.lods || []).map(l => ({ name:l.name, percent:l.percent ?? DEFAULT_LOD_PERCENT[Number(l.name[3])], revision:l.revision || 0,
+      ...(!sameLodReduce(l.reduce ?? DEFAULT_LOD_REDUCE) ? { reduce:l.reduce } : {}) })),
+    ...(reducers.some(row => !sameLodReduce(row)) ? { lod_reduce:reducers } : {}),
     fix: record.fix || null, parts_version: record.parts_version || 0, materials: record.materials || {} };
 };
 // Rendering retention follows material revisions too; these are appearance
@@ -682,15 +686,20 @@ export function modelMaterialInputs(id, copyMaterials, kit) {
   return Object.entries({ ...record?.materials, ...copyMaterials }).map(([key, ref]) => [key, ref, known[ref.material]]);
 }
 let importRead = null;
+function normaliseModelRecord(entry) {
+  return { ...entry, revision: entry.revision || 0, parts: entry.parts || [],
+    lod_percent: entry.lod_percent || DEFAULT_LOD_PERCENT,
+    lod_reduce: DEFAULT_LOD_PERCENT.map((_, level) => lodReduce(entry, level)),
+    lods: (entry.lods || []).map(l => ({ ...l, percent: l.percent ?? DEFAULT_LOD_PERCENT[Number(l.name[3])], revision: l.revision || 0 })) };
+}
+
 export function rememberImport(entry) {
   failedModelReads.delete(entry.id);
   if ((modelRecords.get(entry.id)?.revision || 0) > (entry.revision || 0)) return;
   imported.set(entry.id, entry);
   // The import catalog/upload response already contains the .asset.json record.
   // Reuse that snapshot, including legacy revision 0, rather than fetch it twice.
-  modelRecords.set(entry.id, { ...entry, revision: entry.revision || 0,
-    lod_percent: entry.lod_percent || DEFAULT_LOD_PERCENT, parts: entry.parts || [],
-    lods: (entry.lods || []).map(l => ({ ...l, percent: l.percent ?? DEFAULT_LOD_PERCENT[Number(l.name[3])], revision: l.revision || 0 })) });
+  modelRecords.set(entry.id, normaliseModelRecord(entry));
 }
 // Call with refresh after an out-of-band edit. PATCH/upload replies can instead
 // be passed to rememberImport, avoiding another GET before the next PATCH.
@@ -709,7 +718,7 @@ export async function modelRecord(assetId, { refresh = false } = {}) {
       if (record.id !== assetId) throw new Error('Could not read the model record.');
       const current = modelRecords.get(assetId);
       if (!current || (record.revision || 0) >= (current.revision || 0)) {
-        modelRecords.set(assetId, record); if (assetId.startsWith('import-')) imported.set(assetId, record);
+        modelRecords.set(assetId, normaliseModelRecord(record)); if (assetId.startsWith('import-')) imported.set(assetId, record);
       }
       return modelRecords.get(assetId);
     }).catch(error => {
@@ -786,7 +795,7 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
   try { record = await modelRecord(assetId); }
   catch { record = isImport ? imported.get(assetId) : manifest(kit)[assetId]; }
   const asset = record;
-  const full = asset?.lods?.find(l => l.name === 'lod0.glb' && (asset.lod_percent?.[0] ?? 100) < 100);
+  const full = needsFullLevel(asset) ? asset?.lods?.find(l => l.name === 'lod0.glb') : undefined;
   const fullTriangles = full?.triangles ?? asset?.triangles;
   if (!source && isImport && !editor && !lodName && asset?.lods?.length && (tier !== 'low' || asset.lods.some(l => l.name === 'lod2.glb'))) {
     const names = new Set(asset.lods.map(l => l.name));
@@ -990,6 +999,30 @@ function modelRead({ assetId, asset, name, lodName, revision, directory, manager
   };
 }
 
+function doubleSidedPartMaterial(source) {
+  if (doubleSidedPartMaterials.has(source)) return doubleSidedPartMaterials.get(source);
+  const material = source.clone();
+  material.userData.borrowedMaps = true;
+  Object.defineProperty(material.userData, 'sourceMaterial', { value:source });
+  const sync = () => {
+    copyMaterialParams(source, material);
+    material.side = THREE.DoubleSide;
+    material.dispatchEvent({ type:'materialparamschange' });
+  };
+  sync();
+  source.addEventListener('materialparamschange', sync);
+  const release = () => {
+    source.removeEventListener('materialparamschange', sync);
+    source.removeEventListener('dispose', release);
+    doubleSidedPartMaterials.delete(source);
+    material.dispose();
+  };
+  source.addEventListener('dispose', release);
+  doubleSidedPartMaterials.set(source, material);
+  standalonePartMaterials.add(material);
+  return material;
+}
+
 export function applyPartMaterials(root, record = root?.userData.modelRecord || {}, copyMaterials = {}, kit = {}) {
   if (!root || root.userData.heavyStandIn) return;
   const known = manifest(kit), parts = record.parts?.length ? record.parts : root.userData.modelParts || [];
@@ -1032,6 +1065,7 @@ export function applyPartMaterials(root, record = root?.userData.modelRecord || 
       material = modelMaterialKit(kit, tier, cache, roleMaterial).modelMaterial(resolved.material);
       standalonePartMaterials.add(material);
     }
+    if (original.material.userData.lodDoubled) material = doubleSidedPartMaterial(material);
     sharedPartMaterials.add(material); mesh.material = material;
     const useModelUv = original.uv && part.has_uv && resolved.texture === 'model';
     const mode = useModelUv ? JSON.stringify([resolved.tiles, material.userData.tileFt || [4, 4]]) : 'real';

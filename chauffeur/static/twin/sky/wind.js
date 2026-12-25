@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { modelDirection } from './look.js';
-import { bindEnvironmentMaterial, frameObjects } from './stage_haze.js';
+import { bindEnvironmentMaterial, environmentMaterials } from './stage_haze.js';
+import { PLANT_ALPHA_GLSL } from './plant_alpha.js';
 
 // Model x/z direction and a bounded 0..1 strength. No wind means a small grass
 // breeze only; editor neutral suppresses even that. All consumers use m/s.
@@ -34,15 +35,28 @@ plantFrame=modelMatrix*instanceMatrix;
 vec2 plantX=plantFrame[0].xz,plantZ=plantFrame[2].xz;
 transformed.xz+=vec2(dot(plantX,plantWorldWind)/max(dot(plantX,plantX),1e-6),
  dot(plantZ,plantWorldWind)/max(dot(plantZ,plantZ),1e-6))*plantHeight*length(plantFrame[1].xyz)*${leaf?'.008':'.0015'}*plantWeight*plantWave;`);
+    if (leaf && shader.fragmentShader?.includes('#include <map_fragment>')) {
+      shader.fragmentShader = PLANT_ALPHA_GLSL + shader.fragmentShader
+        .replace('#include <map_fragment>', `#include <map_fragment>
+#if defined(USE_MAP) && defined(USE_ALPHATEST)
+  float plantLeafLod = plantMipLod(vMapUv, vec2(textureSize(map, 0)));
+  // EZ-Tree uploads premultiplied maps. Undo the black dilution at minification
+  // using the original map alpha, with the base level retaining its old colour.
+  diffuseColor.rgb *= mix(1.0, opacity / max(diffuseColor.a, 0.0001), min(plantLeafLod, 1.0));
+#endif`)
+        .replace('#include <alphatest_fragment>', `
+#if defined(USE_MAP) && defined(USE_ALPHATEST)
+  diffuseColor.a = min(opacity, plantMipAlpha(diffuseColor.a, plantLeafLod));
+#endif
+#include <alphatest_fragment>`);
+    }
   };
   const leafPatch=patch(true),branchPatch=patch(false);
   function prepare(root) {
     if(tier==='low')return;
-    for(const object of frameObjects(root ?? scene,{fresh:root !== undefined})){
-      for(const material of [].concat(object.material || [])){
-        if(!material.userData.plantWind)continue;
-        bindEnvironmentMaterial(material,'plant-wind-'+material.userData.plantWind+'-2',uniforms,material.userData.plantWind==='leaves'?leafPatch:branchPatch);
-      }
+    for (const [material] of environmentMaterials(scene, root)) {
+      const wind = material.userData.plantWind;
+      if (wind) bindEnvironmentMaterial(material, 'plant-wind-'+wind+'-2', uniforms, wind==='leaves'?leafPatch:branchPatch);
     }
   }
   return {prepare,uniforms,update(seconds,weather,bearing){

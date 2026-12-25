@@ -137,9 +137,9 @@ await test('ripples_follow_eased_strength_and_flow_without_rebuilding_geometry',
 await test('low_water_holds_time_and_line_source_tracks_the_visual_landing_flow',async()=>{
  const p=plan(f('waterfall',{shape:'line',at:undefined,path:[[5,5,4],[12,5,4]],facing:'out'}));
  const fx=buildEffects(p,{tier:'low'}),yard=await Y.buildYard(p,kit(),'low'),r=yard.group.userData.ripples;
- fx.update({},false,1);r.update(fx.fixtures,1);const u=r.rows[0].uniforms,lines=u.rippleLines.value.map(v=>v.toArray());
- close(u.rippleStrength.value[0],1);close(u.rippleLines.value[0].y,5-(.08+1.5*.6)*(1-Math.exp(-6)));
- r.update(fx.fixtures,22);assert.equal(u.rippleTime.value,0);assert.deepEqual(u.rippleLines.value.map(v=>v.toArray()),lines);
+ fx.update({},false,1);r.update(fx.fixtures,1);const u=r.rows[0].uniforms,lines=u.rippleLines.value.slice();
+ close(u.rippleStrength.value[0],1);close(u.rippleLines.value[1],5-(.08+1.5*.6)*(1-Math.exp(-6)));
+ r.update(fx.fixtures,22);assert.equal(u.rippleTime.value,0);assert.deepEqual(u.rippleLines.value,lines);
 });
 await test('ripples_preserve_library_slot_maps_hooks_and_bake_viewing_clones',async()=>{
  const p=plan(f('fountain'));p.site.pool.materials={water:{id:'choice'}};

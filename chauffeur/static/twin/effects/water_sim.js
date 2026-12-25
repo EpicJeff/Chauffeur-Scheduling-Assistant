@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {createRippleLineArray} from './water_surface.js';
 
 const FIXED_STEP = 1 / 60;
 const MAX_STEPS = 2;
@@ -162,7 +163,7 @@ export function createWaterSimulation(body) {
       blending: THREE.NoBlending, uniforms: {waterState: {value: null}, waterMask: {value: mask},
         waterTexel: uniforms.waterFieldTexel, waterCell: {value: cell}, waterBounds: uniforms.waterFieldBounds,
         waterTime: {value: 0}, waveSpeed: {value: Math.min(4, .62 * Math.min(cell.x, cell.y) / FIXED_STEP)},
-        rippleLines: {value: Array.from({length: 8}, () => new THREE.Vector4())}, rippleStrength: {value: Array(8).fill(0)}}});
+        rippleLines: {value: createRippleLineArray()}, rippleStrength: {value: Array(8).fill(0)}}});
     scene = new THREE.Scene(); camera = new THREE.Camera();
     quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material); quad.frustumCulled = false; scene.add(quad);
     clear(renderer);

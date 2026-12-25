@@ -132,20 +132,25 @@ function guardSample(material, name, ceiling) {
   material.needsUpdate = true;
 }
 
-function excluded(object, materials = object.material) {
+const AO_EXCLUDED = 1, TRANSPARENT = 2, CLIPPED = 4;
+const AO_SKIP_LAYERS = (1 << 31) | (1 << GIZMO_LAYER);
+
+function objectExcluded(object) {
   const d = object.userData;
   return d.noOcclusion || d.ghost || d.preview || d.aimHandle || d.fixtureId ||
     object.isSprite || object.isLine || object.isLine2 || object.isPoints || object.isHelper ||
-    object.layers.isEnabled(31) || object.layers.isEnabled(GIZMO_LAYER) ||
-    [].concat(materials || []).some(m => m.userData.noOcclusion || seeThrough(m) ||
-      m.alphaTest > 0 || m.alphaHash || m.depthTest === false || m.isShaderMaterial);
+    (object.layers.mask & AO_SKIP_LAYERS);
 }
-// The level fades draw every solid surface through a transparent copy, so
-// that flag alone would drop the whole house. A copy of a solid surface
-// counts as solid until its fade stops it writing depth. Glass counts as
-// solid too: hidden, the room behind a pane would shade the pane itself and
-// every window would go dark.
-const seeThrough = m => m.transparent && m.name !== 'glass' && !(m.userData.viewingOpaque && m.depthWrite);
+
+function materialFacts(material) {
+  // A solid level fade still writes depth. Glass is transparent for the cloud
+  // composite but stays in AO so the wall behind it does not shade the glass.
+  const transparent = material.transparent && !(material.userData.viewingOpaque && material.depthWrite);
+  const excluded = material.userData.noOcclusion || (transparent && material.name !== 'glass') ||
+    material.alphaTest > 0 || material.alphaHash || material.depthTest === false || material.isShaderMaterial;
+  return (excluded ? AO_EXCLUDED : 0) | (transparent ? TRANSPARENT : 0) |
+    (material.clippingPlanes?.length ? CLIPPED : 0);
+}
 
 // A Color background is a clear, so the plain canvas path never tone maps it.
 // Undo ACES for that clear only; OutputPass then returns the original colour.
@@ -261,22 +266,37 @@ export function createPost(renderer, scene, camera, { samples = 0, clouds = null
   let captureDepth = false, disableClouds = false;
   const cloudsReady=()=>!disableClouds&&!beauty.camera.isOrthographicCamera&&clouds?.active&&depthReady;
   let deferred = false;
-  const isCelestial = o => o.name?.startsWith('sky-');
-  const transparent = o => !isCelestial(o) && [].concat(o.material || []).some(m=>m.transparent && !(m.userData.viewingOpaque && m.depthWrite));
   let objectFrame, objects;
   function frameObjects() {
     const frame = environmentFrame(scene);
     if (objects && frame !== undefined && objectFrame === frame) return objects;
     objectFrame = frame;
     objects = {opaque:[], transparent:[], excluded:[], clipped:[]};
-    // Classify once before any pass changes masks, visibility or materials.
-    // traverse (not traverseVisible) preserves children of hidden parents.
+    // Read live facts before any pass changes masks, visibility or materials.
+    // Only material facts are shared. Editor object flags are read individually.
+    const materials = new Map();
+    function facts(material) {
+      let flags = materials.get(material);
+      if (flags === undefined) {
+        flags = materialFacts(material);
+        materials.set(material, flags);
+      }
+      return flags;
+    }
     for (const o of environmentObjects(scene)) {
-      if (o.layers.isEnabled(GIZMO_LAYER)) continue;
-      if (o.material) objects[transparent(o) ? 'transparent' : 'opaque'].push(o);
+      if (o.layers.mask & (1 << GIZMO_LAYER)) continue;
+      const material = o.material;
+      let flags = 0;
+      if (Array.isArray(material)) {
+        for (const entry of material) if (entry) flags |= facts(entry);
+      } else if (material) flags = facts(material);
+      if (material) {
+        const transparent = (flags & TRANSPARENT) && !o.name?.startsWith('sky-');
+        objects[transparent ? 'transparent' : 'opaque'].push(o);
+      }
       if (!o.visible) continue;
-      if (excluded(o)) { objects.excluded.push(o); continue; }
-      if (o.isMesh && [].concat(o.material).some(m=>m?.clippingPlanes?.length)) objects.clipped.push(o);
+      if ((flags & AO_EXCLUDED) || objectExcluded(o)) objects.excluded.push(o);
+      else if (o.isMesh && (flags & CLIPPED)) objects.clipped.push(o);
     }
     return objects;
   }
@@ -409,7 +429,7 @@ export function createPost(renderer, scene, camera, { samples = 0, clouds = null
     normalWarmup: {
       target: occlusion.normalRenderTarget,
       material(object, material) {
-        if (excluded(object, material)) return null;
+        if (objectExcluded(object) || (materialFacts(material) & AO_EXCLUDED)) return null;
         return material.clippingPlanes?.length ? clippedNormal(material) : occlusion.normalMaterial;
       },
     },

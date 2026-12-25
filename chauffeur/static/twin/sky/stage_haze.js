@@ -53,10 +53,36 @@ export function bindEnvironmentMaterial(material, name, uniforms, patch = null) 
 // v2.499.954 gate did and saved nothing on the owner's house). A scene whose
 // frames nobody counts walks every pass, as before.
 const environmentFrames = new WeakMap();
-const environmentObjects = new WeakMap();
+const environmentSnapshots = new WeakMap();
+
+function collectMaterial(snapshot, object, material) {
+  const first = snapshot.materials.get(material);
+  if (!first) snapshot.materials.set(material, object);
+  else if (snapshot.weatherOwners.has(material) || material.userData.fixtureWeatherOpen ||
+           !!first.userData.neighbourhood !== !!object.userData.neighbourhood) {
+    // Weather usually depends on the material alone. Preserve traversal order
+    // for shared materials whose fixture exposure or terrain mode can differ.
+    let owners = snapshot.weatherOwners.get(material);
+    if (!owners) snapshot.weatherOwners.set(material, owners = [first]);
+    owners.push(object);
+  }
+  if (material.userData.seasonFoliage &&
+      (object.castShadow || object.customDepthMaterial || object.customDistanceMaterial)) {
+    snapshot.foliage.push([material, object]);
+  }
+}
+
 export function startEnvironmentFrame(scene) {
+  const snapshot = {objects: [], materials: new Map(), weatherOwners: new Map(), foliage: []};
+  scene.traverse(object => {
+    snapshot.objects.push(object);
+    const material = object.material;
+    if (Array.isArray(material)) {
+      for (const entry of material) if (entry) collectMaterial(snapshot, object, entry);
+    } else if (material) collectMaterial(snapshot, object, material);
+  });
   environmentFrames.set(scene, (environmentFrames.get(scene) || 0) + 1);
-  environmentObjects.set(scene, frameObjects(scene, {fresh:true}));
+  environmentSnapshots.set(scene, snapshot);
 }
 export function environmentFrame(scene) { return environmentFrames.get(scene); }
 // Read-only pre-order list, including invisible objects, like Object3D.traverse.
@@ -64,11 +90,31 @@ export function environmentFrame(scene) { return environmentFrames.get(scene); }
 // fresh:true, even for that scene (compile warm-ups must see newly added work).
 // Uncounted scenes and subtree roots always walk just the root they were given.
 export function frameObjects(root, {fresh=false} = {}) {
-  if (!fresh && environmentObjects.has(root)) return environmentObjects.get(root);
+  if (!fresh && environmentSnapshots.has(root)) return environmentSnapshots.get(root).objects;
   const objects = [];
   root.traverse(object => objects.push(object));
   return objects;
 }
+export function environmentSnapshot(scene, root) {
+  return root === undefined ? environmentSnapshots.get(scene) : undefined;
+}
+
+// Explicit roots and uncounted scenes retain the original object order and
+// repeated material occurrences. Counted scenes share the unique materials.
+export function* environmentMaterials(scene, root) {
+  const snapshot = environmentSnapshot(scene, root);
+  if (snapshot) {
+    yield* snapshot.materials;
+    return;
+  }
+  for (const object of frameObjects(root ?? scene, {fresh: root !== undefined})) {
+    const material = object.material;
+    if (Array.isArray(material)) {
+      for (const entry of material) if (entry) yield [entry, object];
+    } else if (material) yield [material, object];
+  }
+}
+
 export function oncePerFrame(scene, prepare) {
   let walked = 0;
   return () => {
@@ -196,12 +242,10 @@ export function installStageHaze(scene, sky) {
   }
   refresh();
   function prepare(root) {
-    for (const object of frameObjects(root ?? scene, {fresh:root !== undefined})) {
-      for (const material of [].concat(object.material || [])) {
-        // Effect ShaderMaterials stay inside the lot and deliberately omit fog.
-        if (!material.fog || material.isShaderMaterial) continue;
-        bindEnvironmentMaterial(material,'stage-haze-1',uniforms);
-      }
+    for (const [material] of environmentMaterials(scene, root)) {
+      // Effect ShaderMaterials stay inside the lot and deliberately omit fog.
+      if (!material.fog || material.isShaderMaterial) continue;
+      bindEnvironmentMaterial(material,'stage-haze-1',uniforms);
     }
   }
   const previous = scene.onBeforeRender, walk = oncePerFrame(scene, () => prepare());

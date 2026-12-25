@@ -204,10 +204,10 @@ await test('new_wet_effects_register_moving_sources_but_vapour_never_does',async
   assert.ok(r,type);assert.equal(r.rows.length,1);const row=r.rows[0],source=row.body.sources[0];let previous;
   for(const value of [0,1]){
    fx.update({'sensor.size':{state:value},'switch.water':{state:'on'}},false,10+value);r.update(fx.fixtures,10+value);
-   const line=row.uniforms.rippleLines.value[0];assert.equal(row.uniforms.rippleTime.value,0);assert.ok(row.uniforms.rippleStrength.value[0]>0);
+   const line=[...row.uniforms.rippleLines.value.slice(0,4)];assert.equal(row.uniforms.rippleTime.value,0);assert.ok(row.uniforms.rippleStrength.value[0]>0);
    // A spa jet's ripples start at its boil, two thirds of the way out.
-   if(source.aim){const landing=(type==='spa_jet'?W.spaBoil:W.waterReach)(source.aim,fx.fixtures[0].size);close(line.x,landing[0]);close(line.y,landing[1]);}
-   if(previous)assert.notDeepEqual(line.toArray(),previous);previous=line.toArray();
+   if(source.aim){const landing=(type==='spa_jet'?W.spaBoil:W.waterReach)(source.aim,fx.fixtures[0].size);close(line[0],landing[0]);close(line[1],landing[1]);}
+   if(previous)assert.notDeepEqual(line,previous);previous=line;
   }
  }
  const dry=plan(f('steam'),f('mist'));assert.equal(W.rippleSources(dry).length,0);
@@ -225,9 +225,9 @@ await test('sheer_leaves_dry_water_untouched_and_clips_partial_landing_to_water'
  assert.equal(W.rippleSources(p).length,0);assert.equal((await Y.buildYard(p,kit(),'low')).group.userData.ripples,undefined);
  const partial=f('sheer',{path:[[-5,1,4],[5,1,4]],facing:'in',size_min:3,size_max:3});
  const fx=buildEffects(plan(partial),{editor:true}),body=W.rippleSources(plan(partial))[0];
- const uniforms={rippleTime:{value:0},rippleLines:{value:Array.from({length:8},()=>new THREE.Vector4())},rippleStrength:{value:Array(8).fill(0)}};
- W.updateRipples([{body,uniforms}],fx.fixtures,1,'low');const line=uniforms.rippleLines.value[0];
- close(line.x,0);close(line.y,4);close(line.z,5);close(line.w,4);assert.ok(uniforms.rippleStrength.value[0]>0);
+ const uniforms={rippleTime:{value:0},rippleLines:{value:new Float32Array(32)},rippleStrength:{value:Array(8).fill(0)}};
+ W.updateRipples([{body,uniforms}],fx.fixtures,1,'low');const line=uniforms.rippleLines.value;
+ close(line[0],0);close(line[1],4);close(line[2],5);close(line[3],4);assert.ok(uniforms.rippleStrength.value[0]>0);
 });
 await test('all_new_types_cast_no_light',()=>{
  const p=plan(...kinds.map(type=>f(type)));

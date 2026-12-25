@@ -1255,14 +1255,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // frame. Compute once here; the passes reuse it.
     scene.updateMatrixWorld();
     const matrixAuto = scene.matrixWorldAutoUpdate;
-    scene.matrixWorldAutoUpdate = false;
     const background = scene.background, skyVisible = sky.object.visible;
     const shadowEnabled = renderer3.shadowMap.enabled, cameraLayers = camera.layers.mask;
     const grassMesh = yardGroup?.userData.grass?.mesh || null, grassVisible = grassMesh?.visible;
     const hiddenDistantGround = [];
-    neighbourhood?.setWireframe(isWireframe || isClay);
     let picture;
     try {
+      scene.matrixWorldAutoUpdate = false;
+      neighbourhood?.setWireframe(isWireframe || isClay);
       // Cube skyboxes and eye-centred celestial meshes assume perspective.
       // Use the cached, tone-mapped horizon radiance for the view direction
       // (sampled once per lighting/time change in applyTimeLook), with no
@@ -1378,12 +1378,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }
       }
     } finally {
+      scene.matrixWorldAutoUpdate = matrixAuto;
       if (grassMesh) grassMesh.visible = grassVisible;
       for (const child of hiddenDistantGround) child.visible = true;
       camera.layers.mask = cameraLayers;
       renderer3.shadowMap.enabled = shadowEnabled;
       scene.background = background; sky.object.visible = skyVisible;
-      scene.matrixWorldAutoUpdate = matrixAuto;
     }
     lastStats = { drawCalls: picture.calls, triangles: picture.triangles, tier, fps };
     drawnFrames++;

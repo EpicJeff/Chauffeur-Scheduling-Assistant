@@ -169,18 +169,24 @@ export function updateChop(rows, fixtures, seconds, tier) {
 export function updateRipples(rows, fixtures, seconds, tier) {
   for (const {body, uniforms} of rows) {
     uniforms.rippleTime.value = tier === 'low' ? 0 : seconds;
+    const lines = uniforms.rippleLines.value;
     body.sources.forEach((source,i) => {
       const f = source.fixture, pose = fixtures.find(r => r.fixture.id === f.id) || {...effectTarget(f), opacity: 0};
       uniforms.rippleStrength.value[i] = amplitude(pose);
       if(source.aim) {
-        const p=(f.type==='spa_jet'?spaBoil:waterReach)(source.aim,pose.size);uniforms.rippleLines.value[i].set(p[0],p[1],p[0],p[1]);return;
+        const [x, y] = (f.type==='spa_jet' ? spaBoil : waterReach)(source.aim, pose.size);
+        lines.set([x,y,x,y], i*4);
+        return;
       }
       const flow = source.normal ? f.type==='sheer' ? pose.size : (.08 + pose.size * .6) * (1 - Math.exp(-6)) : 0;
       const offset = source.normal?.map(v => v * flow) || [0,0];
-      uniforms.rippleLines.value[i].set(source.a[0]+offset[0], source.a[1]+offset[1], source.b[0]+offset[0], source.b[1]+offset[1]);
+      const a = [source.a[0]+offset[0], source.a[1]+offset[1]];
+      const b = [source.b[0]+offset[0], source.b[1]+offset[1]];
+      lines.set([...a,...b], i*4);
       if(f.type==='sheer') {
-        const line=waterLine(body,source.a.map((v,k)=>v+offset[k]),source.b.map((v,k)=>v+offset[k]));
-        if(line)uniforms.rippleLines.value[i].set(...line[0],...line[1]);else uniforms.rippleStrength.value[i]=0;
+        const line = waterLine(body, a, b);
+        if (line) lines.set([...line[0],...line[1]], i*4);
+        else uniforms.rippleStrength.value[i] = 0;
       }
     });
   }

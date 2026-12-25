@@ -18,7 +18,7 @@ export function underwaterMaterial(source, body, {tier = 'medium', simulation = 
   let regionUniforms = '', regionTests = '';
   regions.forEach((region, i) => {
     uniforms['waterRegionMotion' + i] = region.motion;
-    uniforms['waterRegionPolygon' + i] = {value:region.polygon.map(p => new THREE.Vector2(...p))};
+    uniforms['waterRegionPolygon' + i] = {value:Float32Array.from(region.polygon.flatMap(([x=0,y=0]) => [x,y]))};
     const count = region.polygon.length;
     regionUniforms += `uniform vec3 waterRegionMotion${i}; uniform vec2 waterRegionPolygon${i}[${count}];\n`;
     regionTests += `{

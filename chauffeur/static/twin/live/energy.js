@@ -387,8 +387,10 @@ export function mountEnergy({view, live, warm, overlays = view.scene}) {
       }
       applyShown();
     },
-    draw(mode) {
-      labels.hidden = !modeShows(mode, 'energy');
+    draw(mode, rect) {
+      const shownMode = modeShows(mode, 'energy');
+      if (shownMode && ribbons.length && !rect) rect = view.renderer3.domElement.getBoundingClientRect();
+      if (labels.hidden === shownMode) labels.hidden = !shownMode;
       // Hide what is tied only to hidden geometry: conduits with their roof, a ribbon
       // when both of its ends are hidden.
       applyShown();
@@ -402,10 +404,10 @@ export function mountEnergy({view, live, warm, overlays = view.scene}) {
           wave.waveHead.value = head; wave.waveWidth.value = sweep.width; wave.waveDir.value.set(...sweep.dir);
         }
       }
-      const rect = view.renderer3.domElement.getBoundingClientRect();
       const shown = [], entries = [];
       for (const row of ribbons) {
-        row.label.hidden = !!row.link || !row.mesh.visible || !modeShows(mode, 'energy');
+        const hidden = !!row.link || !row.mesh.visible || !shownMode;
+        if (row.label.hidden !== hidden) row.label.hidden = hidden;
         if (!row.label.hidden) {
           const point = row.point.clone().project(view.camera);
           if (!row.label.hidden) {

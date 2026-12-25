@@ -44,6 +44,30 @@ const group=rows=>RT.bakeLights(fixtureLayout(rows),null,plan)[0];
 const panel=()=>fixture('panel','area',{size_ft:[4,4],facing:'down'});
 const V=(x,y,z)=>new THREE.Vector3(x,y,z);
 const close=(a,b,e=1e-7)=>assert.ok(Math.abs(a-b)<=e,`${a} != ${b}`);
+check('emitters follow in-place layout, plan, look and state edits',()=>{
+  const layout=fixtureLayout([fixture('lamp','point')]);
+  const authored={buildings:[],site:{fire_pit:[{id:'pit',at:[8,5],radius:2,fuel:'gas',entity:'switch.fire'}]}};
+  const lamp=layout.light_fixtures['light.test'][0],pit=authored.site.fire_pit[0];
+  const states={'light.test':{state:'on',attributes:{brightness:255}}};
+  const looks={'light.test':{colour:[42,84,126]}};
+  const compare=()=>{
+    const rows=resolveEmitters(layout,states,authored,{looks});
+    assert.deepEqual(rows,resolveEmitters(structuredClone(layout),structuredClone(states),structuredClone(authored),
+      {looks:structuredClone(looks)}));
+    const baked=RT.bakeLights(layout,null,authored);
+    assert.deepEqual(baked,RT.bakeLights(structuredClone(layout),null,structuredClone(authored)));
+    return {light:rows.find(e=>e.entity_id==='light.test'), fire:rows.find(e=>e.entity_id==='switch.fire'), baked};
+  };
+  const initial=compare();
+  lamp.at[0]+=2;pit.at[0]+=3;looks['light.test'].colour[0]=84;
+  states['light.test'].attributes.brightness=128;
+  const next=compare();
+  assert.equal(next.light.at[0],initial.light.at[0]+2);
+  assert.equal(next.fire.at[0],initial.fire.at[0]+3);
+  assert.notDeepEqual(next.baked,initial.baked);
+  assert.deepEqual(next.light.rgb,[84,84,126]);
+  assert.ok(next.light.brightness<initial.light.brightness);
+});
 check('line_samples_cover_every_short_run',()=>{
   const path=[[0,0,4]];
   for(let i=0;i<10;i++){const p=path.at(-1);path.push([p[0]+(i%2===0?1:0),p[1]+(i%2?1:0),4]);}
