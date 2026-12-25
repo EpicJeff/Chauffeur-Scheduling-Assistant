@@ -84,6 +84,30 @@ const details = model => model.children.map(({geometry,material}) => [material.u
     assert.deepEqual(corners(opposite), doubled ? [-1,-1,-1] : [-1,-1,-1,-1,-1,-1]);
     geometry.dispose();
   }
+  for (const reversedFirst of [false,true]) {
+    const points = [], indices = [], normals = [];
+    for (const reversed of [reversedFirst,!reversedFirst]) {
+      const patch = new THREE.PlaneGeometry(1,1,8,8).translate(reversed ? .5 : -.5,0,0);
+      const offset = points.length/3;
+      points.push(...patch.attributes.position.array);
+      normals.push(...patch.attributes.normal.array.map(n=>reversed ? -n : n));
+      indices.push(...patch.index.array.map(i=>i+offset));
+      patch.dispose();
+    }
+    for (const method of ['merge','crude']) for (const ratio of [1,.25]) {
+      const mesh = await reduce(points,indices,normals,method,false,ratio);
+      assert.ok(ratio===1 ? mesh.indices.length===indices.length : mesh.indices.length<indices.length);
+      const z = corners(mesh);
+      for (let i=0; i<mesh.indices.length; i+=3) {
+        const xs = Array.from(mesh.indices.subarray(i,i+3), id=>mesh.attributes.position.array[id*3]);
+        if (Math.max(...xs)<=0 || ratio===1) {
+          const expected = Math.max(...xs)<=0 ? 1 : -1;
+          assert.deepEqual(z.slice(i,i+3),[expected,expected,expected],
+            `${method} ratio ${ratio}, reversed first ${reversedFirst}, face at ${xs}`);
+        }
+      }
+    }
+  }
   // Force the precise winding change Crude can produce during a collapse.
   const geometry = new THREE.PlaneGeometry(1,1,16,16);
   const flip = {getScale:MeshoptSimplifier.getScale, simplifySloppy:input=>[Uint32Array.of(input[0],input[2],input[1]),0]};

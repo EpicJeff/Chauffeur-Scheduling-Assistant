@@ -14,7 +14,7 @@ export function levelResult({ triangles, percent, goal, building }, original, re
   const advice = {
     careful: 'try Merge first or Crude',
     merge: 'try Crude, or allow more drift',
-    crude: reducer.drift < 10 ? 'allow more drift' : 'this is as light as it gets',
+    crude: reducer.drift < 10 ? 'try Merge first or allow more drift' : 'try Merge first',
   };
   return `${result} · over goal, ${advice[reducer.method]}`;
 }

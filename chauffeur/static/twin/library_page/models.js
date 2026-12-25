@@ -37,7 +37,8 @@ function orderedJson(value) {
 function onlyLodsUploaded(before, after) {
   if (!after || after.revision <= before.revision || orderedJson(before.lods) === orderedJson(after.lods)) return false;
   const withoutLevels = ({ lods, revision, files, ...record }) => ({
-    ...record, files: Object.fromEntries(Object.entries(files || {}).filter(([name]) =>
+    ...Object.fromEntries(Object.entries(record).filter(([key]) => !key.startsWith('_'))),
+    files: Object.fromEntries(Object.entries(files || {}).filter(([name]) =>
       name === record.model || !lods?.some(lod => lod.name === name))),
   });
   return orderedJson(withoutLevels(before)) === orderedJson(withoutLevels(after));
@@ -131,6 +132,7 @@ export function mountModels(root, {
   let materialsLoaded = (initialMaterials || []).length > 0;
   let current = null, currentLevel = 0, currentObject = null, currentObjectRecord = null, currentObjectLease = null, displayedFrame = null, displayedLevel = null, loadedTriangles = null;
   let selectTurn = 0, selectionPending = false, previewTurn = 0, previewPending = false, materialGen = 0, cacheGen = 0;
+  let selectionRequest = 0;
   let displayedLod = null, deferredThumbnail = null;
   let gridAbort = null, paletteAbort = null, propAbort = null;
   let selectedMaterial = null, dragState = null;
@@ -149,6 +151,7 @@ export function mountModels(root, {
   const gridImages = new Map(); // id -> img element
   const thumbInFlight = new Map(); // key -> Promise<string|null>
   const ownedGeometries = new WeakMap(); // Object3D -> Set<BufferGeometry>
+  const detailDrafts = new WeakSet();
 
   const createCache = () => ({ id: ++cacheGen, map: new Map(), users: 0, retired: false });
   let activeCache = createCache();
@@ -1647,12 +1650,11 @@ export function mountModels(root, {
     if (field) {
       const replacement = propsHost.querySelector(`[data-${field}="${fieldValue}"]`);
       if (replacement) {
-        if ((field === 'lod-percent' || field === 'lod-drift') && replacement.value !== focused.value) {
+        if (detailDrafts.has(focused) && replacement.value !== focused.value) {
           replacement.value = focused.value;
-          let unsaved = true;
-          replacement.addEventListener('change', () => { unsaved = false; }, { signal: propAbort.signal });
+          detailDrafts.add(replacement);
           replacement.addEventListener('blur', () => {
-            if (unsaved) replacement.dispatchEvent(new Event('change'));
+            if (detailDrafts.has(replacement)) replacement.dispatchEvent(new Event('change'));
           }, { once: true, signal: propAbort.signal });
         }
         replacement.focus({ preventScroll: true });
@@ -1847,6 +1849,10 @@ export function mountModels(root, {
       });
       syncDetailLevels = sync;
       propSyncFns.push(sync);
+      for (const input of section.querySelectorAll('[data-lod-percent], [data-lod-drift]')) {
+        input.addEventListener('input', () => detailDrafts.add(input), { signal: ps });
+        input.addEventListener('change', () => detailDrafts.delete(input), { signal: ps });
+      }
       propsHost.append(section);
     }
 
@@ -2061,10 +2067,10 @@ export function mountModels(root, {
   }
 
   async function select(id, entry = null, { skipAutoBuild = false } = {}) {
-    const turn = ++selectTurn;
+    // Keep edits and thumbnails attached to the displayed model until the
+    // request succeeds and a different selection can take over.
+    const request = ++selectionRequest;
     selectionPending = true;
-    deferredThumbnail = null;
-    const wasComparing = !!compare;
     closeCompare({ leavingModel: true });
     paintCompare();
     placingAnchorKind = null;
@@ -2073,15 +2079,23 @@ export function mountModels(root, {
     let record;
     try { record = entry || await api('models/' + encodeURIComponent(id)); }
     finally {
-      if (turn === selectTurn) {
+      if (request === selectionRequest) {
         selectionPending = false;
         if (!record && !stopped) {
-          if (wasComparing && !previewMatchesLevel()) await showPreview();
-          else paintCompare();
+          if (current) {
+            current = latestRecord(current.id);
+            syncOrRenderProperties();
+            status.textContent = 'Saved';
+            if (!previewMatchesLevel()) await showPreview({ refit: !loadedCurrentObject() });
+            else paintLevelBar();
+            queueDeferredThumbnail();
+          } else paintCompare();
         }
       }
     }
-    if (stopped || turn !== selectTurn) return;
+    if (stopped || request !== selectionRequest) return;
+    const turn = ++selectTurn;
+    deferredThumbnail = null;
     rememberImport(record);
     current = record;
     currentLevel = 0;

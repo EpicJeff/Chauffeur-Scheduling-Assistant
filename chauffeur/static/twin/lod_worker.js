@@ -216,18 +216,34 @@ async function restoreAttributes(part, lists, yieldWork) {
     for (let i = start; i < Math.min(start + CHUNK, list.length); i += 3) {
       const normal = faceNormal(positions, list[i]*3, list[i+1]*3, list[i+2]*3);
       if (!normal) continue;
+      const corners = [];
       for (let corner = i; corner < i + 3; ++corner) {
         const id = list[corner], candidates = sources[id];
-        let best = candidates[0], dot = -Infinity;
+        let fallback = candidates[0], ordinary, reversed;
+        let dot = -Infinity, ordinaryDot = -Infinity, reversedDot = -Infinity;
         for (const source of candidates) {
           const [x, y, z] = source.normal;
-          const similarity = (source.reversed ? -1 : 1) * (x*normal[0] + y*normal[1] + z*normal[2]);
-          if (similarity > dot) { dot = similarity; best = source; }
+          const similarity = x*normal[0] + y*normal[1] + z*normal[2];
+          if (similarity > dot) { dot = similarity; fallback = source; }
+          if (source.reversed) {
+            if (-similarity > reversedDot) { reversedDot = -similarity; reversed = source; }
+          } else if (similarity > ordinaryDot) {
+            ordinaryDot = similarity; ordinary = source;
+          }
         }
-        const chosenNormal = dot >= .5 ? best.normal : normal;
+        corners.push({ id, fallback, dot, ordinary, ordinaryDot, reversed, reversedDot });
+      }
+      // A shared vertex can belong to either patch. Choose from the evidence
+      // for the whole face, and keep the original fallback for mixed faces.
+      const useOrdinary = corners.every(corner => corner.ordinaryDot >= .5);
+      const useReversed = !useOrdinary && corners.every(corner => corner.reversedDot >= .5);
+      for (const { id, fallback, dot, ordinary, reversed } of corners) {
+        let best = useOrdinary ? ordinary : useReversed ? reversed : fallback;
+        const matched = useOrdinary || useReversed || dot >= .5;
+        const chosenNormal = matched ? best.normal : normal;
         best = best.vertex || best;
         if (!vertices.has(best)) vertices.set(best, new Map());
-        const variants = vertices.get(best), key = dot >= .5 ? '' : normal.join(',');
+        const variants = vertices.get(best), key = matched ? '' : normal.join(',');
         if (!variants.has(key)) {
           variants.set(key, values.position.length / 3);
           values.position.push(positions[id*3], positions[id*3+1], positions[id*3+2]);

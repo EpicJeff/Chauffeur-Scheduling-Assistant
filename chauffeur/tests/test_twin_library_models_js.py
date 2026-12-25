@@ -388,6 +388,7 @@ await test('level_source_ranges_bytes_and_parallel_start', async () => {
 });
 
 const clone = x => structuredClone(x);
+const publicModel = ({ _lod_revisions, ...record }) => clone(record);
 const pause = ms => new Promise(r => setTimeout(r, ms));
 const edit = (input, type, fields) => { Object.assign(input, fields); return fire(input, type); };
 
@@ -493,7 +494,7 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
       return clone(mat);
     }
     if (path === 'models' && method === 'GET') {
-      return { models: [...models.values()].map(clone) };
+      return { models: [...models.values()].map(publicModel) };
     }
     const modelAction = path.match(/^models\/([^/]+)\/(undo|redo|reset)$/);
     if (modelAction && method === 'POST') {
@@ -525,14 +526,14 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
     if (modelPath) {
       const id = decodeURIComponent(modelPath[1]), rec = models.get(id);
       if (!rec) throw Object.assign(new Error('No such model.'), { status: 404 });
-      if (method === 'GET') return clone(rec);
+      if (method === 'GET') return publicModel(rec);
       if (method === 'PATCH') {
         if (hooks.patch) {
           const custom = await hooks.patch(id, body, rec);
           if (custom !== undefined) return custom;
         }
         if (body.revision !== rec.revision) {
-          throw Object.assign(new Error('This model changed in another tab. Reload its current record.'), { status: 409, record: clone(rec) });
+          throw Object.assign(new Error('This model changed in another tab. Reload its current record.'), { status: 409, record: publicModel(rec) });
         }
         const h = history.get(id) || { undo: [], redo: [] };
         h.undo.push({ lod_percent: clone(rec.lod_percent), lod_reduce: clone(rec.lod_reduce), fix: clone(rec.fix), materials: clone(rec.materials), glow: clone(rec.glow || []), anchors: clone(rec.anchors || []) });
@@ -560,7 +561,7 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
         if ('glow' in body) rec.glow = clone(body.glow);
         if ('anchors' in body) rec.anchors = clone(body.anchors);
         rec.revision += 1;
-        return clone(rec);
+        return publicModel(rec);
       }
     }
     if (path === 'editor/imports/uploads' && method === 'POST') {
@@ -585,14 +586,15 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
         const idx = ['lod0.glb', 'lod1.glb', 'lod2.glb'].indexOf(up.meta.lod);
         const {lodReduce, sameLodReduce} = await import(file('static/twin/model_parts.js'));
         if (rec.lod_percent[idx] !== up.meta.percent || !sameLodReduce(lodReduce(rec,idx),up.meta.reduce)) {
-          throw Object.assign(new Error('These detail percentages changed. Rebuild the current level.'), { status: 409, record: clone(rec) });
+          throw Object.assign(new Error('These detail percentages changed. Rebuild the current level.'), { status: 409, record: publicModel(rec) });
         }
         const prevRev = rec.lods.find(l => l.name === up.meta.lod)?.revision || 0;
         rec.lods = rec.lods.filter(l => l.name !== up.meta.lod);
         rec.lods.push({ name: up.meta.lod, triangles: Math.max(12, Math.round(1056 * up.meta.percent / 100)), bytes: up.meta.size || 2048, percent: up.meta.percent, reduce: up.meta.reduce, reduce_result: up.meta.reduce_result, revision: prevRev + 1 });
         rec.files[up.meta.lod] = true;
+        (rec._lod_revisions ||= {})[up.meta.lod] = prevRev + 1;
         rec.revision += 1;
-        return clone(rec);
+        return publicModel(rec);
       }
       const id = IMPORTED_ID + (models.has(IMPORTED_ID) ? '-' + (++uploadSeq) : '');
       if (up.chunks.length) {
@@ -2462,8 +2464,8 @@ await test('level_results_and_generated_full', async () => {
   const result=(method,drift,extra={})=>levelResult({triangles:120,percent:20,...extra},500,{method,drift});
   assert.match(result('careful',1),/goal 100.*try Merge first or Crude/);
   assert.match(result('merge',1),/try Crude, or allow more drift/);
-  assert.match(result('crude',1),/allow more drift/);
-  assert.match(result('crude',10),/this is as light as it gets/);
+  assert.match(result('crude',1),/over goal, try Merge first or allow more drift$/);
+  assert.match(result('crude',10),/over goal, try Merge first$/);
   assert.doesNotMatch(result('crude',10,{triangles:110}),/over goal/);
   assert.doesNotMatch(result('crude',10,{percent:100,goal:1}),/over goal/);
   assert.match(result('careful',1,{goal:95}),/goal 95/);
@@ -2619,11 +2621,11 @@ const waitFor = async (check, message) => {
   assert.ok(check(),message);
 };
 
-for (const scenario of ['redo','undo','late upload','500']) await test(`resume cancelled build after ${scenario}`, async () => {
+for (const scenario of ['redo','undo','late upload','other tab','500']) await test(`resume cancelled build after ${scenario}`, async () => {
   const {mountModels}=await import(file('static/twin/library_page/models.js'));
   const jobs=[];
   let release, request, editRequests=0;
-  const c=createHarness({models:[makeModel(MODEL_ID,{lods:[],files:{'original.glb':true}})],hooks:{
+  const c=createHarness({models:[makeModel(MODEL_ID,{lods:[],files:{'original.glb':true},_lod_revisions:{'lod1.glb':1}})],hooks:{
     api(path,method,body,{models}) {
       if (scenario==='undo' && path.endsWith('/undo')) {
         const record=models.get(MODEL_ID);
@@ -2635,9 +2637,11 @@ for (const scenario of ['redo','undo','late upload','500']) await test(`resume c
       if (!body.lod_reduce) return;
       editRequests++;
       if (scenario==='500') throw Object.assign(new Error('Could not save'),{status:500});
-      if (scenario==='late upload' && editRequests===1) {
-        record.lods.push({name:'lod1.glb',percent:25,triangles:264,revision:1});
+      if (['late upload','other tab'].includes(scenario) && editRequests===1) {
+        record._lod_revisions['lod1.glb']=2;
+        record.lods.push({name:'lod1.glb',percent:25,triangles:264,revision:2});
         record.files['lod1.glb']=true; record.revision++;
+        if (scenario==='other tab') record.name='External edit';
       }
     },
   }});
@@ -2648,6 +2652,10 @@ for (const scenario of ['redo','undo','late upload','500']) await test(`resume c
   }});
   try {
     await page.ready; await waitFor(()=>release,'first build');
+    if (['late upload','other tab'].includes(scenario)) {
+      await click(compareControl(c.host,'turn-90'));
+      await waitFor(()=>c.models.get(MODEL_ID).thumbnail,'thumbnail saved through the import route');
+    }
     const method=c.host.querySelector('[data-lod-method="1"]');
     request=scenario==='undo'||scenario==='redo'
       ? click(compareControl(c.host,scenario)) : edit(method,'change',{value:'crude'});
@@ -2659,6 +2667,10 @@ for (const scenario of ['redo','undo','late upload','500']) await test(`resume c
       assert.equal(editRequests,2);
       assert.equal(jobs[1].record.lod_reduce[1].method,'crude');
       assert.deepEqual(c.alerts,[]);
+    } else if (scenario==='other tab') {
+      assert.equal(editRequests,1);
+      assert.equal(jobs[1].record.name,'External edit');
+      assert.match(c.alerts.at(-1),/changed in another tab/);
     } else {
       assert.match(c.alerts.at(-1),scenario==='undo'?/External conflict/:scenario==='redo'?/No model redo/:/Could not save/);
       if (scenario==='undo') assert.equal(jobs[1].record.name,'External edit');
@@ -2685,6 +2697,48 @@ await test('Compare cannot open while the next model record is pending',async()=
     assert.equal(button.getAttribute('aria-pressed'),'false');
     assert.equal(button.textContent,'Compare');
   } finally { c.cleanup(page); }
+});
+
+for (const pending of ['preview','turn edit']) await test(`failed selection during ${pending} restores the first model`,async()=>{
+  const {mountModels}=await import(file('static/twin/library_page/models.js'));
+  let releasePreview, releaseEdit;
+  const c=createHarness({models:[makeModel(MODEL_ID),makeModel(MODEL_B_ID,{name:'Second'})],hooks:{
+    api(path,method) {
+      if (method==='GET' && path===`models/${MODEL_B_ID}`) throw new Error('Second model unavailable');
+    },
+    async patch(id,body) {
+      if (body.fix) await new Promise(resolve=>{releaseEdit=resolve;});
+    },
+  }});
+  const page=mountModels(c.host,{api:c.api,initialModelId:MODEL_ID,async loadModel(id,kit,late,options) {
+    if (pending==='preview' && id===MODEL_ID && options.lodName===null && !releasePreview) {
+      await new Promise(resolve=>{releasePreview=resolve;});
+    }
+    return lib.loadModel(id,kit,late,options);
+  }});
+  try {
+    if (pending==='preview') {
+      await waitFor(()=>releasePreview,'initial preview request');
+    } else {
+      await page.ready;
+      await click(compareControl(c.host,'turn-90'));
+      await waitFor(()=>releaseEdit,'turn write in flight');
+    }
+    await assert.rejects(page.select(MODEL_B_ID),/Second model unavailable/);
+    if (pending==='preview') assert.ok(page.preview.currentModel,'recovery loads the preview before the stale request returns');
+    releasePreview?.();
+    releaseEdit?.();
+    await page.ready;
+    if (pending==='turn edit') {
+      await waitFor(()=>c.calls.some(call=>call.body?.thumbnail),'thumbnail after failed selection');
+      assert.equal(c.host.querySelector('[data-turn="90"]').getAttribute('aria-pressed'),'true');
+      await pause(30);
+      assert.equal(c.calls.filter(call=>call.body?.thumbnail).length,1);
+    }
+    assert.ok(page.preview.currentModel);
+    assert.equal(compareControl(c.host).disabled,false);
+    assert.match(c.host.textContent,/Saved/);
+  } finally { releasePreview?.(); releaseEdit?.(); await page.ready; c.cleanup(page); }
 });
 
 await test('select replaces an aborted build still unwinding',async()=>{
@@ -2801,25 +2855,29 @@ for (const fails of [false,true]) await test(`Compare handles a ${fails?'failed'
   } finally { release?.(); c.cleanup(page); }
 });
 
-await test('restored detail draft saves on blur once after a card rebuild',async()=>{
+for (const typed of [true,false]) await test(`rebuilding a focused detail field, typed=${typed}`,async()=>{
   const {mountModels}=await import(file('static/twin/library_page/models.js'));
   const c=createHarness({models:[makeModel(MODEL_ID,{lods:[]})]});
   let patchParts;
   const page=mountModels(c.host,{api:c.api,initialModelId:MODEL_ID,async buildLevels(record,source,job){
     if (!patchParts) await new Promise(resolve=>{patchParts=()=>resolve();});
-    if (record.parts.length===4) return job.patch({parts:record.parts.slice(0,3)});
+    if (record.parts.length===4) return job.patch({
+      parts:record.parts.slice(0,3), lod_reduce:[null,{method:'careful',drift:2,doubled:false},null],
+    });
     return record;
   }});
   try {
     await page.ready; await waitFor(()=>patchParts,'parts update ready');
     const drift=()=>c.host.querySelector('[data-lod-drift="1"]');
-    const original=drift(); original.focus(); original.value='1.8';
+    const original=drift(); original.focus();
+    if (typed) await edit(original,'input',{value:'1.8'});
     patchParts(); await waitFor(()=>drift()!==original,'card rebuilt');
-    const replacement=drift(); assert.equal(replacement.value,'1.8');
+    const replacement=drift(); assert.equal(replacement.value,typed?'1.8':'2');
     replacement.blur(); await fire(replacement,'blur');
-    await waitFor(()=>c.models.get(MODEL_ID).lod_reduce?.[1]?.drift===1.8,'restored draft saved on blur');
+    if (typed) await waitFor(()=>c.models.get(MODEL_ID).lod_reduce?.[1]?.drift===1.8,'restored draft saved on blur');
     await fire(replacement,'blur');
-    assert.equal(c.calls.filter(call=>call.body?.lod_reduce).length,1);
+    assert.equal(c.calls.filter(call=>call.body?.lod_reduce && !call.body.parts).length,typed?1:0);
+    assert.equal(c.models.get(MODEL_ID).lod_reduce[1].drift,typed?1.8:2);
   } finally { patchParts?.(); c.cleanup(page); }
 });
 

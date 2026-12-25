@@ -1,6 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1218 (2026-12-24).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1219 (2026-12-24).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1219 (2026-12-24, node and Python tests, browser pictures, and triangle counts on a copy of the owner's house on the dev PC, NOT device-verified): the Library page controls how each detail level of a model is made, and compares it with the original.**
+
+- **Detail levels** (`static/twin/library_page/detail_levels.js`): Full, Mid and Far each have Detail (%), Drift (%, how far the shape may move), Method and Remove doubled faces. Each level shows its triangle count, its goal, and advice when it ends more than 10% above the goal.
+- **Methods.** Careful keeps the shape and often cannot get heavy models light. Merge first joins pieces of the same material, then reduces. Crude gets most models lightest and can damage detail close up; on some smooth, thin shapes it stops early and Merge first goes lower. Every model stays on Careful until a person changes it.
+- **Compare** (`model_comparison.js`): the original upload beside the chosen level in one canvas, one camera. Close is the normal preview. In use shows the pixel size the level has when the house view switches to it, with zoom and pan locked. On a narrow screen the halves stack. With Compare off nothing extra is loaded or drawn.
+- **Merge and Crude keep the original's shading** (`lod_worker.js`), also where a model's normals point against its faces, so colours do not jump when the level changes.
+- **Interrupted level builds restart.** After a refused or failed save the missing levels are made again. An edit refused only because a level finished uploading is retried once without an alert; an edit from another tab is never overwritten.
+- **Measured** on the dev PC, Low, a copy of the owner's house: 1,195,000 triangles with every model on Careful, 584,000 with 16 imported models reduced (Mid by Merge first at 1% drift, Far by Crude or Merge first at 3%), 396 draws both times. Landing this version changes no existing model.
+- **Known limits:** Remove doubled faces can show the wrong side where two materials share a surface. Reduced fine wood grain smears, and thin ropes and rods can break up at Far. Merge first can break layered glass, as on one wall oven at Mid.
 
 **v2.499.1218 (2026-12-24, node tests plus browser pictures of a demo house and timed frames on a copy of the owner's house on the dev PC, NOT device-verified): distant trees look like trees, bare branches in winter, real cabinet fronts on every tier, and less script time per frame.**
 
@@ -11,7 +21,7 @@
 - **Low keeps its plants when a room is focused.** Plants up to 6 ft share one batch that never hides; taller ones hide per 40 ft cell.
 - **Cabinets, baths and built-ins draw their full shapes on every tier** (`runDetail` in `twin_tiers.js`): door styles, gaps, handles, faucets, hooks. Same bake keys on all four tiers. On Low, built-ins cost one more draw.
 - **Less repeated work per frame, same picture.** One scene walk per frame feeds the weather, wind, haze, season and cloud bindings; world matrices update once per frame; room labels write only when they change.
-- **Model levels can store reducer settings** (method and limits per level, `lod_reduce`), with two new methods, Merge and Crude. Off by default: every model keeps the careful method, and the Library page has no controls for it yet.
+- **Model levels can store reducer settings** (method and limits per level, `lod_reduce`), with two new methods, Merge and Crude. Off by default: every model keeps the careful method. The Library page has had controls for it since v2.499.1219.
 - **Measured** on the dev PC with baked lighting, one run each, before this version and after. Medium: 16 fps still and 15 orbiting, now 24 and 19, with 23 more draws (492) and 18% more triangles (2.2 million). High: 14 fps still and 13 orbiting, now 20 and 18, with 22 more draws (494) and 28% more triangles (1.7 million). The limit is script time per draw, not the graphics card.
 - **Known limits:** seen from straight above on Low, flat plants are edge-on and thin. A bed of only short shrubs can still fade when a low view crosses it.
 
@@ -2255,8 +2265,8 @@ Models mode Task 5. The Library page (`house/library`) now has a `Materials | Mo
 
 - **Layout** (`static/twin/library_page/models.js`, `mountModels`), in three columns:
   - Left: the model grid, with search, All / Built-in / Mine and a kind filter, Import model, and a model-file drop. Below the grid sits a searchable Materials palette, for dragging onto parts and for Use selected.
-  - Centre: the preview, with Full / Mid / Far (each showing its triangle count and bytes) and a Wireframe toggle.
-  - Right: Undo, Redo, Reset and Delete; Name and Kind; Size (feet and inches, height or width) and quarter turns; Detail levels (three percentages); Parts.
+  - Centre: the preview, with Full / Mid / Far (each showing its triangle count and bytes), a Wireframe toggle and Compare.
+  - Right: Undo, Redo, Reset and Delete; Name and Kind; Size (feet and inches, height or width) and quarter turns; Detail levels (detail, drift, method and doubled faces per level); Parts.
 - **Import** uses the editor's path (`uploadFiles`, then `rememberImport`, then `buildLevels`). An older import with no `parts_version` regenerates once on selection and shows its progress.
 - **Parts:** each part has a `createSlotRow` row with Real size / Model's own (disabled with no uv), Tiles (shown only with Model's own), Use selected and Clear. A material dropped on a part in the preview applies to it. Dragging over a part shows a tinted outline (`preview.js` `partAt`, `highlightPart`).
 - **Writes:**
@@ -2264,7 +2274,7 @@ Models mode Task 5. The Library page (`house/library`) now has a `Materials | Mo
   - Writes queue, and each one builds its change from the latest acknowledged record, so two quick part edits both stick.
   - A reply that arrives after the selection changed updates its grid row only.
   - Tab switches carry a generation, so only the latest requested tab mounts.
-- **Detail levels:** a percentage edit cancels the stale build, so only the latest percentage's upload attaches. The preview drops back to a valid level at once.
+- **Detail levels:** an edit to a level's settings cancels the stale build, so only a level made with the latest settings attaches. The preview drops back to a valid level at once; while Compare is open it says the level is being made instead.
 - **Thumbnails:** after a parts or fix change, an import's thumbnail is re-rendered and sent through `PATCH /api/house/editor/imports/{id}`. Built-ins are rendered locally and never saved.
 - **Overrides that miss:** a household material absent from the active catalogue (archived) counts as unavailable in the Models kit, so its part renders the original and the console warns once. The server manifest is unchanged.
 - **Ownership:**
