@@ -1,0 +1,273 @@
+"""Storage for packed baked light layers and their published manifests."""
+import json
+import logging
+import math
+import re
+import shutil
+import struct
+import sys
+import threading
+import time
+from pathlib import Path
+
+from services import twin_store
+from services.twin_bakes import PNG_SIGNATURE, _write
+
+VERSION = 1
+TILE = 64
+MAX_UPLOAD_BYTES = 64 * 1024 * 1024
+_MAX_COLUMNS = 32
+_MAX_SAFE_INTEGER = 2**53 - 1
+_UPLOAD_GRACE = 24 * 60 * 60
+_KEY = re.compile(r'[0-9a-f]{32}')
+_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
+_FIELDS = {'version', 'key', 'layout', 'page', 'pages', 'vertexPages', 'layers'}
+_LAYER_FIELDS = {'id', 'kind', 'scale', 'tiles', 'columns', 'bytes'}
+_KIND_FIELDS = {'lamp': {'lamp'}, 'sun': {'direction'}, 'sky': set(), 'detail': set()}
+_COLOR_CHUNKS = {b'gAMA', b'sRGB', b'iCCP', b'cHRM'}
+_LOCK = threading.RLock()
+_LOGGER = logging.getLogger(__name__)
+_WARNED = {}
+
+
+class LayerConflict(Exception):
+    """The published key already has this layer file."""
+
+
+def check_key(key):
+    if not isinstance(key, str) or not _KEY.fullmatch(key):
+        raise ValueError('A baked light key must contain 32 lowercase hexadecimal characters.')
+
+
+def check_layer(layer_id):
+    if not isinstance(layer_id, str) or not _ID.fullmatch(layer_id):
+        raise ValueError('Each baked light layer needs a valid lowercase identifier.')
+
+
+def _root():
+    return Path(twin_store.DATA_DIR) / 'baked'
+
+
+def _finite(value):
+    return type(value) in (int, float) and -sys.float_info.max <= value <= sys.float_info.max
+
+
+def _whole(value, minimum=0):
+    return _finite(value) and minimum <= value <= _MAX_SAFE_INTEGER and int(value) == value
+
+
+def validate_baked(body):
+    if (not isinstance(body, dict) or body.keys() != _FIELDS
+            or not _whole(body['version'], 1) or body['version'] != VERSION):
+        raise ValueError('Upload a version 1 baked light manifest with the required fields.')
+    check_key(body['key'])
+    layout = body['layout']
+    if not isinstance(layout, str) or not 1 <= len(layout) <= 200:
+        raise ValueError('The baked light layout must contain 1 to 200 characters.')
+    page, pages, vertex_pages = (body[field] for field in ('page', 'pages', 'vertexPages'))
+    if not _whole(page, TILE) or page % TILE:
+        raise ValueError('Page dimensions must be positive multiples of 64.')
+    if not _whole(pages, 1) or not _whole(vertex_pages) or not isinstance(body['layers'], list):
+        raise ValueError('The manifest must list its page counts and layers.')
+
+    ids = set()
+    singletons = set()
+    across = int(page) // TILE
+    for layer in body['layers']:
+        kind = layer.get('kind') if isinstance(layer, dict) else None
+        if (not isinstance(kind, str) or kind not in _KIND_FIELDS
+                or layer.keys() != _LAYER_FIELDS | _KIND_FIELDS[kind]):
+            raise ValueError('Each baked light layer needs a valid kind and the required fields.')
+        layer_id = layer['id']
+        check_layer(layer_id)
+        if layer_id in ids:
+            raise ValueError('Each baked light layer needs a unique lowercase identifier.')
+        ids.add(layer_id)
+        if kind in ('sky', 'detail'):
+            if kind in singletons:
+                raise ValueError('A bake can have one sky layer and one detail layer.')
+            singletons.add(kind)
+        if kind == 'lamp' and (not isinstance(layer['lamp'], str) or not layer['lamp']):
+            raise ValueError('A lamp layer needs a device identifier.')
+        if kind == 'sun':
+            direction = layer['direction']
+            if (not isinstance(direction, list) or len(direction) != 3
+                    or not all(map(_finite, direction)) or not 0.999 <= math.hypot(*direction) <= 1.001):
+                raise ValueError('A sun layer needs a unit direction with three finite numbers.')
+        scale, tiles, columns, size = (layer[field] for field in ('scale', 'tiles', 'columns', 'bytes'))
+        if (not _finite(scale) or scale < 0 or not isinstance(tiles, list)
+                or not _whole(columns) or columns > _MAX_COLUMNS or not _whole(size)
+                or (not (scale and columns and size) if tiles else size != 0)):
+            raise ValueError('The layer scale, tiles, columns and byte count must describe its packed picture.')
+        tile_count = across**2 * (4 * int(pages) if kind == 'detail' else int(pages) + int(vertex_pages))
+        previous = -1
+        for tile in tiles:
+            if not _whole(tile) or tile <= previous or tile >= tile_count:
+                raise ValueError('Layer tiles must be in range and strictly ascending.')
+            previous = tile
+    return body
+
+
+def _png_dimensions(header):
+    if (len(header) < 33 or not header.startswith(PNG_SIGNATURE)
+            or header[8:16] != b'\x00\x00\x00\x0dIHDR'):
+        raise ValueError('Upload a PNG light layer with a valid header.')
+    width, height, depth, color, compression, filtering, interlace = struct.unpack_from('>IIBBBBB', header, 16)
+    if not (0 < width < 2**31 and 0 < height < 2**31) or (depth, color, compression, filtering, interlace) != (8, 2, 0, 0, 0):
+        raise ValueError('A light layer must be an 8-bit RGB PNG without interlace.')
+    return width, height
+
+
+def _check_png(data):
+    _png_dimensions(data)
+    offset = 33
+    has_image = False
+    while offset + 12 <= len(data):
+        size, kind = struct.unpack_from('>I4s', data, offset)
+        offset += 12 + size
+        if offset > len(data) or kind == b'IHDR':
+            break
+        if kind in _COLOR_CHUNKS:
+            raise ValueError('A light layer PNG cannot contain colour management chunks.')
+        if kind == b'IDAT':
+            has_image = True
+        if kind == b'IEND':
+            if has_image and size == 0 and offset == len(data):
+                return
+            break
+    raise ValueError('Upload a complete PNG light layer.')
+
+
+def _manifest(directory):
+    path = directory / 'baked.json'
+    identity = None
+    try:
+        stat = path.stat()
+        identity = (stat.st_mtime_ns, stat.st_size)
+        body = validate_baked(json.loads(path.read_text(encoding='utf-8')))
+        if body['key'] != directory.name:
+            raise ValueError('The manifest key must match its upload key.')
+    except FileNotFoundError:
+        _WARNED.pop(path, None)
+        return None
+    except (OSError, ValueError, RecursionError) as exc:
+        if path not in _WARNED or _WARNED[path] != identity:
+            _WARNED[path] = identity
+            _LOGGER.warning('Unable to read baked light manifest %s: %s', directory.name, exc)
+        return None
+    _WARNED.pop(path, None)
+    return body
+
+
+def _files_match(directory, body):
+    for layer in body['layers']:
+        path = directory / (layer['id'] + '.png')
+        try:
+            if not layer['tiles']:
+                if path.exists():
+                    return False
+                continue
+            columns = int(layer['columns'])
+            rows = (len(layer['tiles']) + columns - 1) // columns
+            if path.stat().st_size != layer['bytes']:
+                return False
+            with path.open('rb') as file:
+                if _png_dimensions(file.read(33)) != (columns * TILE, rows * TILE):
+                    return False
+        except (OSError, ValueError):
+            return False
+    return True
+
+
+def _complete(directory):
+    body = _manifest(directory)
+    return body if body is not None and _files_match(directory, body) else None
+
+
+def _directories():
+    return [path for path in _root().glob('*') if _KEY.fullmatch(path.name) and path.is_dir()]
+
+
+def _newest(directories, exclude=None):
+    candidates = []
+    for directory in directories:
+        if directory.name != exclude:
+            try:
+                candidates.append(((directory / 'baked.json').stat().st_mtime_ns, directory))
+            except FileNotFoundError:
+                continue
+    for _, directory in sorted(candidates, reverse=True):
+        body = _complete(directory)
+        if body is not None:
+            return body
+    return None
+
+
+def manifest(key):
+    check_key(key)
+    with _LOCK:
+        return _complete(_root() / key)
+
+
+def current():
+    with _LOCK:
+        return _newest(_directories())
+
+
+def read_layer(key, layer_id):
+    check_key(key)
+    check_layer(layer_id)
+    with _LOCK:
+        directory = _root() / key
+        body = _manifest(directory)
+        if body is not None:
+            for layer in body['layers']:
+                if layer['id'] == layer_id and layer['tiles']:
+                    data = (directory / f'{layer_id}.png').read_bytes()
+                    if len(data) == layer['bytes']:
+                        return data
+                    break
+        raise FileNotFoundError(layer_id)
+
+
+def save_layer(key, layer_id, data):
+    check_key(key)
+    check_layer(layer_id)
+    with _LOCK:
+        directory = _root() / key
+        path = directory / f'{layer_id}.png'
+        if (directory / 'baked.json').exists():
+            body = _manifest(directory)
+            if path.exists() or (body and any(layer['id'] == layer_id for layer in body['layers'])):
+                raise LayerConflict('A published baked light layer cannot be replaced.')
+        _check_png(data)
+        _write(path, data)
+
+
+def save_manifest(key, body):
+    check_key(key)
+    validate_baked(body)
+    if body['key'] != key:
+        raise ValueError('The manifest key must match its upload key.')
+    with _LOCK:
+        directory = _root() / key
+        if not _files_match(directory, body):
+            raise ValueError('Each packed light layer must match the file size and dimensions in the manifest.')
+        directories = _directories()
+        previous = _newest(directories, exclude=key)
+        _write(directory / 'baked.json', json.dumps(body, allow_nan=False).encode())
+        keep = {key, previous['key'] if previous else None}
+        cutoff = time.time() - _UPLOAD_GRACE
+        for other in directories:
+            if other.name in keep:
+                continue
+            try:
+                if _complete(other) is None and other.stat().st_mtime >= cutoff:
+                    continue
+                shutil.rmtree(other)
+                _WARNED.pop(other / 'baked.json', None)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                _LOGGER.warning('Unable to remove old baked light files for %s.', other.name, exc_info=True)
+    return body

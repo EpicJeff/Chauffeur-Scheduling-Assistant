@@ -1,0 +1,52 @@
+{
+  "base": {
+    "version": 1,
+    "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "layout": "test-layout",
+    "page": 64,
+    "pages": 2,
+    "vertexPages": 1,
+    "layers": [
+      {"id": "lamp-a", "kind": "lamp", "lamp": "light.test", "scale": 2, "tiles": [0, 2], "columns": 2, "bytes": 200},
+      {"id": "sky", "kind": "sky", "scale": 0, "tiles": [], "columns": 0, "bytes": 0},
+      {"id": "sun-a", "kind": "sun", "direction": [0, 0.6, 0.8], "scale": 1, "tiles": [1], "columns": 32, "bytes": 100},
+      {"id": "detail", "kind": "detail", "scale": 1, "tiles": [0, 7], "columns": 1, "bytes": 100}
+    ]
+  },
+  "good": [
+    {"pages": 501, "vertexPages": 0},
+    {"version": 1.0, "page": 64.0},
+    {"layers": []}
+  ],
+  "bad": [
+    {"version": true},
+    {"key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+    {"key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"},
+    {"layout": ""},
+    {"page": 96},
+    {"pages": false},
+    {"vertexPages": -1},
+    {"extra": null},
+    {"layer": 0, "set": {"lamp": ""}},
+    {"layer": 0, "set": {"id": "lamp-a\n"}},
+    {"layer": 0, "set": {"direction": [1, 0, 0]}},
+    {"layer": 0, "set": {"tiles": [0, 0]}},
+    {"layer": 0, "set": {"tiles": [2, 0]}},
+    {"layer": 0, "set": {"tiles": [3]}},
+    {"layer": 0, "set": {"columns": 33}},
+    {"layer": 0, "set": {"columns": 0}},
+    {"layer": 0, "set": {"bytes": 0}},
+    {"layer": 0, "set": {"scale": -1}},
+    {"layer": 0, "set": {"scale": 0}},
+    {"layer": 1, "set": {"bytes": 1}},
+    {"layer": 1, "set": {"id": "lamp-a"}},
+    {"layer": 1, "set": {"extra": 1}},
+    {"layer": 2, "set": {"direction": [0, 0, 0.99]}},
+    {"layer": 2, "set": {"direction": [true, 0, 0]}},
+    {"layer": 2, "set": {"direction": [1, 0]}},
+    {"layer": 2, "set": {"lamp": "light.test"}},
+    {"layer": 3, "set": {"tiles": [8]}},
+    {"layer": 3, "set": {"kind": "sky"}},
+    {"layer": 1, "set": {"kind": "detail"}}
+  ]
+}
