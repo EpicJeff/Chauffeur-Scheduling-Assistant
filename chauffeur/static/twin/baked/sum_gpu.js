@@ -45,6 +45,7 @@ const fragment = `
         uniform highp sampler2D inputTexture;
     #endif
     uniform bool dither;
+    uniform float ditherPhase;
     flat in ivec2 source;
     flat in ivec2 origin;
     #ifdef ADD_LIGHT
@@ -63,10 +64,11 @@ const fragment = `
             int first = ((lo.x ^ lo.y) << 1) | lo.y;
             int second = ((hi.x ^ hi.y) << 1) | hi.y;
             threshold = (float(4 * first + second) + 0.5) / 16.0;
+            threshold = clamp(fract(threshold + ditherPhase), 0.0000152587890625, 0.9999847412109375);
         }
         // Read the exponent directly so values just below powers of two stay in their bin.
-        vec3 exponent = vec3(floatBitsToUint(max(light, vec3(exp2(-14.0)))) >> 23u) - 127.0;
-        vec3 quantum = exp2(exponent - vec3(6.0, 6.0, 5.0));
+        uvec3 bits = floatBitsToUint(max(light, vec3(0.00006103515625)));
+        vec3 quantum = uintBitsToFloat(bits & 0xff800000u) * vec3(0.015625, 0.015625, 0.03125);
         return min(floor(light / quantum + threshold) * quantum, maximum);
     }
 
@@ -184,7 +186,7 @@ function preserveRenderer(renderer) {
 export function lightSumSupported(renderer, manifest = {page: 1024, pages: 1}) {
     const limits = lightSumLimits(renderer, manifest);
     if (!limits.ok) return limits;
-    const target = makeArray(manifest);
+    const target = makeArray({page: manifest.page, pages: 2});
     try {
         const ok = preserveRenderer(renderer)(() => checkArray(renderer, target));
         return {ok, reason: ok ? null : 'The packed float light array is incomplete as a draw target.'};
@@ -221,7 +223,7 @@ function pass(name, geometry, inputTexture, targetSize, tileSize, defines = {}) 
     const material = new RawShaderMaterial({
         name, defines, vertexShader: vertex, fragmentShader: fragment, glslVersion: GLSL3,
         uniforms: {inputTexture: {value: inputTexture}, targetSize: {value: targetSize},
-            tileSize: {value: tileSize}, dither: {value: false}, inputLayer: {value: 0}},
+            tileSize: {value: tileSize}, dither: {value: false}, ditherPhase: {value: 0}, inputLayer: {value: 0}},
         depthTest: false, depthWrite: false, toneMapped: false,
         blending: additive ? CustomBlending : NoBlending, blendSrc: OneFactor, blendDst: OneFactor,
     });
@@ -267,10 +269,11 @@ export function createSumGpu(renderer, manifest) {
         },
         compile() {
             return preserve(() => {
+                const gl = renderer.getContext();
+                if (gl.isContextLost()) throw new Error('The baked light graphics context was lost.');
                 if (!checkArray(renderer, output)) throw new Error('The packed float light array is incomplete.');
                 renderer.initRenderTarget(stage);
                 renderer.setRenderTarget(target);
-                const gl = renderer.getContext();
                 if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
                     throw new Error('The floating point light accumulator is incomplete.');
                 }
@@ -337,7 +340,7 @@ export function createSumGpu(renderer, manifest) {
             renderer.setRenderTarget(target);
             renderer.render(addPass.scene, camera);
         },
-        finish(slots, direct) {
+        finish(slots, direct, quickPhase = null) {
             renderer.setRenderTarget(target);
             direct?.({renderer, target, slots});
             renderer.autoClear = false;
@@ -358,7 +361,8 @@ export function createSumGpu(renderer, manifest) {
                     finish.update(end - start);
                     output.viewport.set(0, 0, page >> level, page >> level);
                     const {scene, material} = level === 0 ? copyPass : mipPass;
-                    material.uniforms.dither.value = layer < pages;
+                    material.uniforms.dither.value = layer < pages || quickPhase !== null;
+                    material.uniforms.ditherPhase.value = quickPhase ?? 0;
                     renderer.setRenderTarget(output, layer, level);
                     renderer.render(scene, camera);
                 }

@@ -107,6 +107,37 @@ def test_store():
         assert twin_baked.current() == body(key, b'', tiles=(), columns=0)
 
 
+
+def test_manifest_cache():
+    key, second, third, *_ = KEYS
+    data = png()
+    with tempfile.TemporaryDirectory() as folder, patch.object(twin_store, 'DATA_DIR', folder):
+        twin_baked.save_layer(key, 'sky', data)
+        twin_baked.save_manifest(key, body(key, data))
+        with patch.object(twin_baked, 'validate_baked', wraps=twin_baked.validate_baked) as validate:
+            assert twin_baked.read_layer(key, 'sky') == data
+            twin_baked.manifest(key)['layers'][0]['tiles'].clear()
+            twin_baked.current()['layers'].clear()
+            assert twin_baked.read_layer(key, 'sky') == data
+            assert twin_baked.manifest(key) == body(key, data)
+            assert validate.call_count <= 1
+
+            path = Path(folder) / 'baked' / key / 'baked.json'
+            original = path.stat()
+            path.write_text(json.dumps(body(key, data), indent=4), encoding='utf-8')
+            os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+            assert twin_baked.read_layer(key, 'sky') == data
+            assert validate.call_count <= 2
+            assert validate.call_count >= 1
+
+        for item in (second, third):
+            twin_baked.save_layer(item, 'sky', data)
+            twin_baked.save_manifest(item, body(item, data))
+        assert not path.exists()
+        assert path not in twin_baked._MANIFEST_CACHE
+        assert twin_baked._manifest(path.parent) is None
+
+
 def test_routes():
     key, second, *_ = KEYS
     data = png()
@@ -145,5 +176,6 @@ def test_routes():
 if __name__ == '__main__':
     test_examples()
     test_store()
+    test_manifest_cache()
     test_routes()
     print('Baked layer storage and routes passed.')

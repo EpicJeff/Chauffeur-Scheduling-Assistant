@@ -9,13 +9,13 @@ export function createTileStore({
     WorkerClass = globalThis.Worker,
 }) {
     const pageOrigin = new URL(pageURL).origin;
-    const sources = layers.filter(layer => layer.kind !== 'detail').map(({id, tiles, columns}) => {
+    const sources = layers.filter(layer => layer.kind !== 'detail').map(({id, tiles, columns}) => ({id, tiles, columns}));
+    function addressFor(id) {
         const address = new URL(url(id), pageURL);
         const authUrl = globalThis.window?.chfAuthUrl;
-        const authenticated = authUrl && address.origin === pageOrigin && /^https?:$/.test(address.protocol)
+        return authUrl && address.origin === pageOrigin && /^https?:$/.test(address.protocol)
             ? authUrl(address.href) : address.href;
-        return {id, tiles, columns, url: authenticated};
-    });
+    }
     const worker = new WorkerClass(versioned('./tile_worker.js', import.meta.url), {type: 'module', name: 'baked-tiles'});
     let nextId = 0, failure = null;
     let latest = {decodedBytes: 0, fetches: 0, decodes: 0, decodeMilliseconds: 0};
@@ -58,7 +58,13 @@ export function createTileStore({
                 }
                 pending.set(id, {finish});
                 signal?.addEventListener('abort', abort, {once: true});
-                try { worker.postMessage({type: 'tiles', id, requests}); }
+                try {
+                    const addresses = new Map();
+                    for (const {layer} of requests) {
+                        if (!addresses.has(layer)) addresses.set(layer, addressFor(layer));
+                    }
+                    worker.postMessage({type: 'tiles', id, requests, addresses});
+                }
                 catch (error) { finish(error); }
             });
         },

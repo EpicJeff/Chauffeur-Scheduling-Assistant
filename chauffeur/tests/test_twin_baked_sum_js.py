@@ -4,19 +4,24 @@ import subprocess
 SCRIPT = r"""
 import assert from 'node:assert/strict';
 import {Color, Vector4} from './static/vendor/three-r187/three.module.js';
-import {createLightSum, lightSumSupported} from './static/twin/baked/sum.js';
+import {createLightSum, lightSumSupported, QUICK_PASS_LIMIT} from './static/twin/baked/sum.js';
 import {tilePlace, unpackLayer} from './static/twin/baked/format.js';
 
-function packed(value, channel, dither) {
+function packedStep(value, channel) {
+    return 2 ** (Math.floor(Math.log2(Math.max(value, 2 ** -14))) - (channel === 2 ? 5 : 6));
+}
+
+function packed(value, channel, dither, sample = 0, phase = 0) {
     const top = channel === 2 ? 64512 : 65024;
     const light = Math.max(0, Math.min(top, value));
-    const exponent = Math.floor(Math.log2(Math.max(light, 2 ** -14)));
-    const step = 2 ** (exponent - (channel === 2 ? 5 : 6));
-    // Every sampled tile origin has Bayer threshold 1/32.
-    return Math.min(top, Math.floor(light / step + (dither ? 1 / 32 : 0.5)) * step);
+    const step = packedStep(light, channel);
+    const shifted = ((sample + 0.5) / 16 + phase) % 1;
+    const threshold = dither ? Math.max(1 / 65536, Math.min(1 - 1 / 65536, shifted)) : 0.5;
+    return Math.min(top, Math.floor(light / step + threshold) * step);
 }
 
 class CpuRenderer {
+    drawnArrayDepths = [];
     domElement = new EventTarget();
     autoClear = true;
     info = {autoReset: true};
@@ -43,6 +48,8 @@ class CpuRenderer {
     staging = new Map();
     accumulation = new Map();
     output = new Map();
+    samples = 1;
+    round = value => value;
     gl = {
         MAX_ARRAY_TEXTURE_LAYERS: 1, MAX_TEXTURE_SIZE: 2, SCISSOR_BOX: 3, SCISSOR_TEST: 4,
         FRAMEBUFFER: 5, FRAMEBUFFER_COMPLETE: 6,
@@ -59,6 +66,7 @@ class CpuRenderer {
     getActiveCubeFace() { return this.layer; }
     getActiveMipmapLevel() { return this.level; }
     setRenderTarget(target, layer = 0, level = 0) {
+        if (target?.isWebGLArrayRenderTarget) this.drawnArrayDepths.push(target.depth);
         Object.assign(this, {target, layer, level});
         this.currentViewport.copy(target?.viewport ?? this.viewport);
         this.currentScissor.copy(target?.scissor ?? this.scissor);
@@ -98,17 +106,23 @@ class CpuRenderer {
         for (let i = 0; i < geometry.instanceCount; i++) {
             const source = `${attr.sourceSlot.getX(i)},${attr.sourceSlot.getY(i)}`;
             const dest = `${attr.destination.getX(i)},${attr.destination.getY(i)}`;
-            if (material.name === 'baked-add') {
-                const prior = this.accumulation.get(dest) ?? [0, 0, 0];
-                const light = [attr.multiplier.getX(i), attr.multiplier.getY(i), attr.multiplier.getZ(i)];
-                this.accumulation.set(dest, this.staging.get(source).map((byte, c) => prior[c] + (byte / 255) ** 2 * light[c]));
-            } else if (material.name === 'baked-seed') {
-                const page = material.uniforms.inputLayer.value;
-                this.accumulation.set(dest, this.output.get(`${page}:0:${source}`));
-            } else {
-                const value = this.accumulation.get(source) ?? [0, 0, 0];
-                this.output.set(`${this.layer}:${this.level}:${dest}`, value.map((v, c) =>
-                    packed(v, c, material.uniforms.dither.value)));
+            const phase = material.uniforms.ditherPhase?.value ?? 0;
+            for (let sample = 0; sample < this.samples; sample++) {
+                const suffix = sample ? `/${sample}` : '';
+                const key = dest + suffix;
+                if (material.name === 'baked-add') {
+                    const prior = this.accumulation.get(key) ?? [0, 0, 0];
+                    const light = [attr.multiplier.getX(i), attr.multiplier.getY(i), attr.multiplier.getZ(i)];
+                    this.accumulation.set(key, this.staging.get(source).map((byte, c) =>
+                        this.round(prior[c] + (byte / 255) ** 2 * light[c])));
+                } else if (material.name === 'baked-seed') {
+                    const page = material.uniforms.inputLayer.value;
+                    this.accumulation.set(key, this.output.get(`${page}:0:${source}${suffix}`));
+                } else {
+                    const value = this.accumulation.get(source + suffix) ?? [0, 0, 0];
+                    this.output.set(`${this.layer}:${this.level}:${key}`, value.map((v, c) =>
+                        packed(v, c, material.uniforms.dither.value, sample, phase)));
+                }
             }
         }
     }
@@ -128,6 +142,7 @@ const original = () => [renderer.target, renderer.layer, renderer.level, rendere
     renderer.alpha, renderer.info.autoReset];
 const state = original();
 assert.equal(lightSumSupported(renderer, manifest).ok, true);
+assert.deepEqual(renderer.drawnArrayDepths, [2, 2]);
 renderer.float = false;
 assert.equal(lightSumSupported(renderer, manifest).ok, false);
 renderer.float = true;
@@ -362,6 +377,250 @@ assert.equal(big.step({still: true}), false);
 assert.equal(big.stats().tilesRebuilt, 1280);
 assert.equal(big.ready, true);
 big.dispose();
+
+async function measureDrift() {
+    const results = {};
+    const cases = {
+        flicker: [0.2, i => i % 2 ? 0.95 : 1.05],
+        random: [0.2, () => {
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+            return 0.75 + 0.35 * seed / 2 ** 32;
+        }],
+        slider: [0.5, i => Math.abs((i % 20) / 10 - 1)],
+        fade: [0.5, i => 1 - i / 300],
+    };
+    let seed = 314159;
+    for (const [name, [share, gainAt]] of Object.entries(cases)) {
+        const renderer = new CpuRenderer();
+        renderer.samples = 16;
+        renderer.round = Math.f16round;
+        const total = 1.6;
+        const sky = total * (1 - share), lamp = total * share;
+        const manifest = {page: 64, pages: 1, vertexPages: 1, layers: [
+            layer('sky', 'sky', [0, 1], sky, 255), layer('lamp', 'lamp', [0, 1], lamp, 255),
+        ]};
+        const store = {
+            want() {}, dispose() {}, stats() {},
+            async tiles() { return {pixels: new Uint8Array(64 * 2048 * 4).fill(255), failed: []}; },
+        };
+        let now = 0;
+        const sum = createLightSum({renderer, manifest, store, clock: () => now});
+        sum.setSky([1, 1, 1]);
+        const stats = Array.from({length: 2}, () => [0, 0, 0, 0]);
+        let quickBatches = 0, exactBatches = 0, lastPassWasQuick = false;
+        for (let i = 0; i <= 300; i++) {
+            now = i * 200;
+            const gain = i ? gainAt(i) : 1;
+            sum.setLamp('lamp', [gain, gain, gain]);
+            // Let every draw finish while the clock stays at this slider update.
+            for (let step = 0; step < 16; step++) {
+                if (!sum.step({still: true})) break;
+                await Promise.resolve();
+            }
+            const statsNow = sum.stats();
+            if (statsNow.quickBatches !== quickBatches || statsNow.exactBatches !== exactBatches) {
+                lastPassWasQuick = statsNow.quickBatches !== quickBatches;
+                quickBatches = statsNow.quickBatches;
+                exactBatches = statsNow.exactBatches;
+            }
+            const expected = sky + lamp * gain;
+            for (const [page, result] of stats.entries()) {
+                for (let channel = 0; channel < 3; channel++) {
+                    let total = 0;
+                    for (let sample = 0; sample < 16; sample++) {
+                        const key = `${page}:0:0,0${sample ? `/${sample}` : ''}`;
+                        const actual = renderer.output.get(key)[channel];
+                        result[0] = Math.max(result[0], Math.abs(actual - expected) / packedStep(expected, channel));
+                        total += actual;
+                    }
+                    const mean = Math.abs(total / 16 - expected) / expected * 100;
+                    result[1] = Math.max(result[1], mean);
+                    const phase = lastPassWasQuick ? 2 : 3;
+                    result[phase] = Math.max(result[phase], mean);
+                }
+            }
+        }
+        results[name] = stats;
+        sum.dispose();
+    }
+    console.log('Drift [worst texel in steps, worst tile mean error %, quick mean %, exact mean %] by surface and vertex:', JSON.stringify(results));
+    for (const [surface, vertex] of Object.values(results)) {
+        assert.ok(surface[0] <= 6 && vertex[0] <= 6, 'both page types stay within six packed steps');
+        assert.ok(surface[1] <= 1, `surface tile mean error ${surface[1]}%`);
+        // Nearest B10F alone can exceed 1% across a uniform vertex tile.
+        assert.ok(vertex[1] <= 1.3, `vertex tile mean error ${vertex[1]}%`);
+    }
+}
+
+await measureDrift();
+
+const brokenRenderer = new CpuRenderer();
+brokenRenderer.complete = false;
+const broken = createLightSum({renderer: brokenRenderer, manifest: {...manifest, layers: []}, store});
+broken.step({still: true});
+for (const still of [true, false]) assert.throws(() => broken.step({still}), /incomplete/);
+brokenRenderer.domElement.dispatchEvent(new Event('webglcontextlost', {cancelable: true}));
+assert.throws(() => broken.step({still: true}), /incomplete/);
+brokenRenderer.complete = true;
+brokenRenderer.domElement.dispatchEvent(new Event('webglcontextrestored'));
+for (let i = 0; i < 16 && !broken.ready; i++) {
+    broken.step({still: true});
+    await Promise.resolve();
+}
+assert.ok(broken.ready);
+broken.dispose();
+
+const lostAtStart = new CpuRenderer();
+const losing = createLightSum({renderer: lostAtStart, manifest: {...manifest, layers: []}, store});
+lostAtStart.gl.isContextLost = () => true;
+losing.step({still: true});
+assert.throws(() => losing.step({still: true}), /context was lost/);
+lostAtStart.domElement.dispatchEvent(new Event('webglcontextlost', {cancelable: true}));
+assert.throws(() => losing.step({still: true}), /context was lost/);
+lostAtStart.gl.isContextLost = () => false;
+lostAtStart.domElement.dispatchEvent(new Event('webglcontextrestored'));
+for (let i = 0; i < 16 && !losing.ready; i++) {
+    losing.step({still: true});
+    await Promise.resolve();
+}
+assert.ok(losing.ready);
+losing.dispose();
+
+function twoRooms({missing = [], hold = false} = {}) {
+    const renderer = new CpuRenderer();
+    const layers = [
+        layer('sky', 'sky', [0, 1], 1, 255),
+        layer('west', 'lamp', [0], 1, 255),
+        layer('east', 'lamp', [1], 1, 255),
+        layer('fill', 'lamp', [0, 1], 1, 255),
+    ];
+    let time = 0;
+    const failures = new Set(missing);
+    const calls = [], pending = [];
+    const store = {
+        want() {}, dispose() {}, stats() {},
+        retry() { failures.clear(); },
+        tiles(requests) {
+            calls.push(requests.map(({layer}) => layer));
+            const pixels = new Uint8Array(64 * 2048 * 4);
+            const failed = [];
+            let slot = 0;
+            for (const {layer, tiles} of requests) {
+                if (failures.has(layer)) failed.push(layer);
+                for (const _ of tiles) {
+                    if (!failures.has(layer)) pixels.fill(255, slot * 256, slot * 256 + 3);
+                    slot++;
+                }
+            }
+            const result = {pixels, failed};
+            if (hold) return new Promise(resolve => pending.push(() => resolve(result)));
+            return Promise.resolve(result);
+        },
+    };
+    const sum = createLightSum({renderer, manifest: {page: 64, pages: 2, layers}, store, clock: () => time});
+    const lamp = (id, gain) => sum.setLamp(id, [gain, gain, gain]);
+    sum.setSky([0.75, 0.75, 0.75]);
+    lamp('east', 0.25);
+    lamp('west', 0.25);
+    lamp('fill', 0.5);
+    const step = async (release = true) => {
+        sum.step({still: true});
+        if (release) pending.splice(0).forEach(send => send());
+        await Promise.resolve();
+    };
+    return {
+        sum, calls, failures, step, lamp,
+        async draw(at = time) {
+            time = at;
+            for (let i = 0; i < 24; i++) await step();
+        },
+        read: page => renderer.output.get(`${page}:0:0,0`),
+    };
+}
+
+const rooms = twoRooms();
+await rooms.draw();
+rooms.lamp('west', 0.3);
+await rooms.draw();
+const westQuick = rooms.read(0);
+for (let i = 1; i <= QUICK_PASS_LIMIT; i++) {
+    const before = rooms.sum.stats();
+    rooms.lamp('east', i % 2 ? 0.45 : 0.25);
+    await rooms.draw(i * 200);
+    assert.equal(rooms.sum.stats().quickTiles, before.quickTiles + 1);
+    assert.equal(rooms.sum.stats().exactTiles, before.exactTiles);
+    assert.equal(rooms.read(0), westQuick);
+}
+rooms.lamp('east', 0.65);
+const capped = rooms.sum.stats();
+await rooms.step(); // Begin the cap-forced exact batch before the quiet period.
+rooms.lamp('west', 0.35);
+await rooms.draw(800);
+assert.equal(rooms.sum.stats().restarts, capped.restarts + 1);
+assert.equal(rooms.sum.stats().quickTiles, capped.quickTiles + 1);
+assert.equal(rooms.sum.stats().exactTiles, capped.exactTiles + 1);
+rooms.sum.dispose();
+
+const quiet = twoRooms();
+await quiet.draw();
+quiet.lamp('west', 0.35);
+await quiet.draw();
+const beforeQuiet = quiet.read(0);
+for (let i = 1; i <= 5; i++) {
+    quiet.lamp('east', i % 2 ? 0.45 : 0.25);
+    await quiet.draw(i * 200);
+    if (i < 5) assert.equal(quiet.read(0), beforeQuiet);
+}
+assert.notEqual(quiet.read(0), beforeQuiet);
+assert.deepEqual(quiet.read(0), [0, 1, 2].map(channel => packed(1.6, channel, true)));
+quiet.sum.dispose();
+
+const missingSky = twoRooms({missing: ['sky']});
+await missingSky.draw();
+assert.deepEqual(missingSky.sum.problems, ['sky']);
+missingSky.calls.length = 0;
+missingSky.lamp('west', 0.4);
+await missingSky.draw();
+assert.deepEqual(missingSky.calls, [['west']]);
+assert.ok(Math.abs(missingSky.read(0)[0] - 0.9) < 0.02);
+missingSky.sum.retry();
+await missingSky.draw();
+const scratch = twoRooms();
+scratch.lamp('west', 0.4);
+await scratch.draw();
+assert.deepEqual(missingSky.read(0), scratch.read(0));
+assert.deepEqual(missingSky.read(1), scratch.read(1));
+assert.deepEqual(missingSky.sum.problems, []);
+
+const stale = twoRooms({hold: true});
+await stale.draw();
+stale.failures.add('west');
+stale.lamp('west', 0.4);
+await stale.step(false);
+stale.sum.retry();
+await stale.step(); // The pre-retry response failed.
+assert.deepEqual(stale.sum.problems, []);
+await stale.draw();
+assert.deepEqual(stale.read(0), scratch.read(0));
+assert.deepEqual(stale.sum.problems, []);
+
+const quickFailure = twoRooms();
+await quickFailure.draw();
+quickFailure.failures.add('west');
+quickFailure.lamp('west', 0.4);
+await quickFailure.draw();
+quickFailure.lamp('fill', 0.7);
+await quickFailure.draw();
+assert.deepEqual(quickFailure.calls.at(-1), ['fill']);
+assert.ok(Math.abs(quickFailure.read(0)[0] - 1.7) < 0.04);
+quickFailure.sum.retry();
+scratch.lamp('fill', 0.7);
+scratch.sum.touchDirect();
+await scratch.draw();
+await quickFailure.draw();
+assert.deepEqual(quickFailure.read(0), scratch.read(0));
+for (const {sum} of [missingSky, stale, quickFailure, scratch]) sum.dispose();
+
 """
 
 if __name__ == '__main__':

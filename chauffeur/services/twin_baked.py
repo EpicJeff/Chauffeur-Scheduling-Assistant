@@ -8,6 +8,8 @@ import struct
 import sys
 import threading
 import time
+from collections import OrderedDict
+from copy import deepcopy
 from pathlib import Path
 
 from services import twin_store
@@ -29,6 +31,8 @@ _COLOR_CHUNKS = {b'gAMA', b'sRGB', b'iCCP', b'cHRM'}
 _LOCK = threading.RLock()
 _LOGGER = logging.getLogger(__name__)
 _WARNED = {}
+_MANIFEST_CACHE_SIZE = 8
+_MANIFEST_CACHE = OrderedDict()
 
 
 class LayerConflict(Exception):
@@ -168,18 +172,29 @@ def _manifest(directory):
     try:
         stat = path.stat()
         identity = (stat.st_mtime_ns, stat.st_size)
+        cached = _MANIFEST_CACHE.get(path)
+        if cached is not None and cached[0] == identity:
+            _MANIFEST_CACHE.move_to_end(path)
+            return cached[1]
         body = validate_baked(json.loads(path.read_text(encoding='utf-8')))
         if body['key'] != directory.name:
             raise ValueError('The manifest key must match its upload key.')
     except FileNotFoundError:
+        _MANIFEST_CACHE.pop(path, None)
         _WARNED.pop(path, None)
         return None
     except (OSError, ValueError, RecursionError) as exc:
+        _MANIFEST_CACHE.pop(path, None)
         if path not in _WARNED or _WARNED[path] != identity:
             _WARNED[path] = identity
             _LOGGER.warning('Unable to read baked light manifest %s: %s', directory.name, exc)
         return None
     _WARNED.pop(path, None)
+    # Only private readers use the cached object, under the store lock.
+    _MANIFEST_CACHE[path] = (identity, body)
+    _MANIFEST_CACHE.move_to_end(path)
+    if len(_MANIFEST_CACHE) > _MANIFEST_CACHE_SIZE:
+        _MANIFEST_CACHE.popitem(last=False)
     return body
 
 
@@ -230,12 +245,12 @@ def _newest(directories, exclude=None):
 def manifest(key):
     check_key(key)
     with _LOCK:
-        return _complete(_root() / key)
+        return deepcopy(_complete(_root() / key))
 
 
 def current():
     with _LOCK:
-        return _newest(_directories())
+        return deepcopy(_newest(_directories()))
 
 
 def read_layer(key, layer_id):
@@ -279,7 +294,9 @@ def save_manifest(key, body):
             raise ValueError('Each packed light layer must match the file size and dimensions in the manifest.')
         directories = _directories()
         previous = _newest(directories, exclude=key)
-        _write(directory / 'baked.json', json.dumps(body, allow_nan=False).encode())
+        path = directory / 'baked.json'
+        _write(path, json.dumps(body, allow_nan=False).encode())
+        _MANIFEST_CACHE.pop(path, None)
         keep = {key, previous['key'] if previous else None}
         cutoff = time.time() - _UPLOAD_GRACE
         for other in directories:
@@ -289,9 +306,11 @@ def save_manifest(key, body):
                 if _complete(other) is None and other.stat().st_mtime >= cutoff:
                     continue
                 shutil.rmtree(other)
-                _WARNED.pop(other / 'baked.json', None)
             except FileNotFoundError:
                 pass
             except OSError:
                 _LOGGER.warning('Unable to remove old baked light files for %s.', other.name, exc_info=True)
+                continue
+            _MANIFEST_CACHE.pop(other / 'baked.json', None)
+            _WARNED.pop(other / 'baked.json', None)
     return body

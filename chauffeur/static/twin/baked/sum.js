@@ -7,6 +7,8 @@ export {lightSumSupported} from './sum_gpu.js';
 
 const ZERO = [0, 0, 0];
 const EXACT_DELAY = 1000;
+export const QUICK_PASS_LIMIT = 3;
+const PHASE_STEP = 0.6180339887498949;
 const delta = (before = ZERO, after = ZERO) => after.map((value, channel) => value - before[channel]);
 const channels = rgb => Array.from(rgb, value => Number.isFinite(value) ? Math.max(0, value) : 0);
 
@@ -23,13 +25,18 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
     const layerById = new Map(layers.map(layer => [layer.id, layer]));
     const live = {lamps: new Map(), sky: null, sun: null};
     let multipliers = new Map();
-    const quick = new Set(), exact = new Set(), corrections = new Set();
+    const quick = new Set(), exact = new Set();
+    // Moving changed tiles to the end keeps the earliest deadline at the front.
+    const corrections = new Map();
+    const tileRevisions = new Float64Array(index.length);
+    const quickPasses = new Uint8Array(index.length);
     const forced = new Set(), failed = new Set();
-    // undefined means unbuilt, null means a partial result needs an exact rebuild.
+    // Undefined means unbuilt. A snapshot records the layers actually rendered.
     const snapshots = new Array(index.length);
     const counts = {tilesRebuilt: 0, steps: 0, batches: 0, restarts: 0,
         quickTiles: 0, quickBatches: 0, exactTiles: 0, exactBatches: 0};
-    let remaining = index.length, drops = 0, lastChange = -Infinity;
+    let remaining = index.length, drops = 0, revision = 0, failureEpoch = 0;
+    let quickOverExact = false;
     let batch = null, updated = false, disposed = false, lost = false, compilation = null;
 
     function notify() { if (!disposed) onChange?.(); }
@@ -47,7 +54,8 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         }
         let changes = 0, lit = 0;
         for (const {id} of index[tile]) {
-            const previous = before.get(id) ?? ZERO, next = multipliers.get(id) ?? ZERO;
+            const previous = before.get(id) ?? ZERO;
+            const next = failed.has(id) ? previous : multipliers.get(id) ?? ZERO;
             if (next !== ZERO) lit++;
             if (previous !== next && (previous[0] !== next[0] || previous[1] !== next[1]
                 || previous[2] !== next[2])) changes++;
@@ -55,7 +63,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         if (changes === 0) return;
         // A tile losing its last light takes the zero-contribution exact path.
         // That clears it to black instead of leaving rounding residue from subtraction.
-        (changes < lit ? quick : exact).add(tile);
+        (changes < lit && quickPasses[tile] < QUICK_PASS_LIMIT ? quick : exact).add(tile);
     }
 
     function applyChanges() {
@@ -74,9 +82,27 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         }
         if (!changed) return;
         multipliers = next;
-        lastChange = clock();
+        revision++;
+        const due = clock() + EXACT_DELAY;
         if (wantChanged) store.want(multipliers.keys());
-        for (const tile of invalidated) queue(tile);
+        for (const tile of invalidated) {
+            tileRevisions[tile] = revision;
+            queue(tile);
+            corrections.delete(tile);
+            corrections.set(tile, due);
+        }
+    }
+
+    function queueCorrections() {
+        const now = clock();
+        for (const [tile, due] of corrections) {
+            if (due > now) break;
+            corrections.delete(tile);
+            if (quickPasses[tile] || quick.has(tile)) {
+                forced.add(tile);
+                queue(tile);
+            }
+        }
     }
 
     function interruptExact() {
@@ -99,11 +125,13 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         }
         const tiles = Uint32Array.from(selected).sort();
         const grouped = new Map(), requestedExact = [];
+        const skipped = new Set(failed);
         const slots = Array.from(tiles, (tile, slot) => {
             quick.delete(tile);
             exact.delete(tile);
             if (forced.delete(tile)) requestedExact.push(tile);
             for (const {id} of index[tile]) {
+                if (skipped.has(id)) continue;
                 const next = multipliers.get(id);
                 const gain = isQuick ? delta(snapshots[tile].get(id), next) : next;
                 if (!gain?.some(value => value !== 0)) continue;
@@ -138,21 +166,38 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             }
         }
         if (contributions.length) fills.push({requests, contributions});
-        return {tiles, slots, fills, quick: isQuick, forced: requestedExact, snapshot: multipliers,
-            failedTiles: new Set(), controller: new AbortController(), started: false, nextFill: 0, transfer: null};
+        let snapshot = multipliers;
+        if (!isQuick && skipped.size) {
+            snapshot = new Map(snapshot);
+            for (const id of skipped) snapshot.delete(id);
+        }
+        return {tiles, slots, fills, quick: isQuick, forced: requestedExact, snapshot, revision,
+            skipped, missingByTile: new Map(), controller: new AbortController(),
+            started: false, nextFill: 0, transfer: null};
     }
 
     function requestFill(work) {
         const {requests, contributions} = work.fills[work.nextFill];
         const signal = work.controller.signal;
+        const epoch = failureEpoch;
         const transfer = {contributions, pixels: null, offset: 0};
         work.transfer = transfer;
         function received(pixels, failures) {
             if (signal.aborted) return;
             const missing = new Set(failures);
-            for (const id of missing) failed.add(id);
+            const currentAttempt = epoch === failureEpoch;
+            if (currentAttempt) {
+                for (const id of missing) failed.add(id);
+            }
             for (const {slot, layer} of contributions) {
-                if (missing.has(layer)) work.failedTiles.add(work.tiles[slot]);
+                if (!missing.has(layer)) continue;
+                const tile = work.tiles[slot];
+                if (!work.missingByTile.has(tile)) work.missingByTile.set(tile, new Set());
+                work.missingByTile.get(tile).add(layer);
+                if (!currentAttempt && !forced.has(tile)) {
+                    forced.add(tile);
+                    queue(tile);
+                }
             }
             transfer.pixels = pixels;
             notify();
@@ -171,27 +216,58 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         work.started = true;
     }
 
+    function renderedSnapshot(work, tile) {
+        const missing = work.missingByTile.get(tile);
+        if (!missing && (!work.quick || !work.skipped.size)) return work.snapshot;
+        let snapshot = work.snapshot;
+        for (const {id} of index[tile]) {
+            if (!work.skipped.has(id) && !missing?.has(id)) continue;
+            const actual = work.quick ? snapshots[tile].get(id) : undefined;
+            if (snapshot.get(id) === actual) continue;
+            if (snapshot === work.snapshot) snapshot = new Map(snapshot);
+            if (actual === undefined) snapshot.delete(id);
+            else snapshot.set(id, actual);
+        }
+        return snapshot;
+    }
+
     function step({still}) {
         if (disposed) return false;
+        if (compilation?.error) throw compilation.error;
         if (lost || !still) return Boolean(lost || !compilation?.ready || pending());
         if (!compilation) {
             const compiling = {ready: false, error: null};
             compilation = compiling;
-            gpu.compile().then(() => { compiling.ready = true; notify(); }, error => {
+            const compileFailed = error => {
+                if (compilation !== compiling) return;
                 compiling.error = error;
                 notify();
-            });
+            };
+            try {
+                gpu.compile().then(() => {
+                    if (compilation !== compiling) return;
+                    compiling.ready = true;
+                    notify();
+                }, compileFailed);
+            } catch (error) {
+                compileFailed(error);
+            }
             return true;
         }
-        if (compilation.error) throw compilation.error;
         if (!compilation.ready) return true;
         applyChanges();
         interruptExact();
         if (!batch) {
-            const eligibleExact = exact.size ? exact : clock() - lastChange >= EXACT_DELAY ? corrections : null;
-            if (quick.size && (drops < 2 || !eligibleExact?.size)) batch = prepareBatch(quick, true);
-            else if (eligibleExact?.size) batch = prepareBatch(eligibleExact, false);
-            else return pending();
+            queueCorrections();
+            // Let quick work respond first, then let queued exact work start even
+            // if another slider change arrives before the quick batch finishes.
+            if (quick.size && (!exact.size || (!quickOverExact && drops < 2))) {
+                quickOverExact = Boolean(exact.size);
+                batch = prepareBatch(quick, true);
+            } else if (exact.size) {
+                quickOverExact = false;
+                batch = prepareBatch(exact, false);
+            } else return pending();
         }
 
         const work = batch;
@@ -220,14 +296,17 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         gpu.preserve(() => {
             start(work);
             // Quick work started with the previous direct light already in the tile.
-            gpu.finish(work.slots, work.quick ? null : direct);
+            const phase = work.quick ? ((counts.quickBatches + 1) * PHASE_STEP) % 1 : null;
+            gpu.finish(work.slots, work.quick ? null : direct, phase);
         });
         for (const tile of work.tiles) {
             if (snapshots[tile] === undefined) remaining--;
-            snapshots[tile] = work.failedTiles.has(tile) ? null : work.snapshot;
-            if (work.quick) corrections.add(tile);
-            else corrections.delete(tile);
-            if (work.snapshot !== multipliers || forced.has(tile)) queue(tile);
+            snapshots[tile] = renderedSnapshot(work, tile);
+            if (work.quick) quickPasses[tile]++;
+            else quickPasses[tile] = 0;
+            const changed = tileRevisions[tile] > work.revision;
+            if (!work.quick && !changed) corrections.delete(tile);
+            if (changed || forced.has(tile)) queue(tile);
         }
         counts.steps++;
         counts.batches++;
@@ -248,11 +327,12 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
     function contextLost(event) {
         event.preventDefault();
         lost = true;
-        compilation = null;
         batch?.controller.abort();
         batch = null;
         remaining = index.length;
         drops = 0;
+        quickOverExact = false;
+        quickPasses.fill(0);
         snapshots.fill(undefined);
         quick.clear();
         exact.clear();
@@ -262,6 +342,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
     }
 
     function contextRestored() {
+        compilation = null;
         lost = false;
         notify();
     }
@@ -273,6 +354,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         texture: gpu.texture,
         setLamp(device, rgb) { live.lamps.set(device, channels(rgb)); updated = true; notify(); },
         setSky(rgb) { live.sky = channels(rgb); updated = true; notify(); },
+        // This updates baked bounce light. Use touchDirect() to redraw direct sun.
         setSun(direction, rgb) {
             const at = Array.isArray(direction) || ArrayBuffer.isView(direction)
                 ? Array.from(direction) : direction ? [direction.x, direction.y, direction.z] : null;
@@ -294,6 +376,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         get problems() { return [...failed]; },
         retry() {
             if (disposed) return;
+            failureEpoch++;
             store.retry();
             for (const id of failed) {
                 for (const tile of layerById.get(id)?.tiles ?? []) {

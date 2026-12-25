@@ -1,6 +1,8 @@
 import {TILE} from './format.js';
 
 const PIXELS_PER_TILE = TILE * TILE;
+const MAX_LAYER_LOADS = 4;
+const FETCH_IDLE_MS = 15000;
 export const DEFAULT_CACHE = 256 * 1024 * 1024;
 export const STAGE_WIDTH = 2048;
 export const STAGE_TILES_ACROSS = STAGE_WIDTH / TILE;
@@ -38,6 +40,8 @@ export function createTileWorker({
     cacheBytes = DEFAULT_CACHE,
     fetchLayer = (_id, signal, url) => fetch(url, {signal, credentials: 'same-origin'}),
     decode, wait = waitForRetry,
+    // Browser timers throw when called as methods of this object, so wrap them.
+    timeoutTimers = {set: (callback, ms) => setTimeout(callback, ms), clear: id => clearTimeout(id)},
 } = {}) {
     const controller = new AbortController();
     const signal = controller.signal;
@@ -46,7 +50,9 @@ export function createTileWorker({
     const failures = new Set();
     const cancelled = new Map();
     const stats = defaultTileStats();
-    let layers, decoder, failureEpoch = 0;
+    const queuedLoads = [];
+    let activeLoads = 0;
+    let layers, decoder;
     let limit = cacheBytes;
 
     function evict() {
@@ -69,14 +75,76 @@ export function createTileWorker({
         cache.delete(id);
     }
 
-    async function fetchBytes(layer) {
+    async function fetchAttempt(layer, url) {
+        signal.throwIfAborted();
+        const attempt = new AbortController();
+        const current = attempt.signal;
+        let timer, reader;
+        function resetTimer() {
+            timeoutTimers.clear(timer);
+            timer = timeoutTimers.set(() => attempt.abort(new DOMException('Light layer fetch timed out.', 'TimeoutError')),
+                FETCH_IDLE_MS);
+        }
+        function disposeAttempt() { attempt.abort(signal.reason); }
+        const aborted = new Promise((_, reject) => {
+            current.addEventListener('abort', () => {
+                timeoutTimers.clear(timer);
+                reader?.cancel().catch(() => {});
+                reject(current.reason);
+            }, {once: true});
+        });
+        async function read() {
+            const response = await fetchLayer(layer.id, current, url);
+            if (!response.ok) {
+                response.body?.cancel().catch(() => {});
+                return {status: response.status};
+            }
+            current.throwIfAborted();
+            if (!response.body) return {bytes: await response.arrayBuffer()};
+            reader = response.body.getReader();
+            const chunks = [];
+            let size = 0;
+            try {
+                while (true) {
+                    const {done, value} = await reader.read();
+                    current.throwIfAborted();
+                    if (done) break;
+                    if (value.byteLength) {
+                        chunks.push(value);
+                        size += value.byteLength;
+                        resetTimer();
+                    }
+                }
+            } finally {
+                reader.releaseLock();
+                reader = null;
+            }
+            const bytes = new Uint8Array(size);
+            let offset = 0;
+            for (const chunk of chunks) {
+                bytes.set(chunk, offset);
+                offset += chunk.byteLength;
+            }
+            return {bytes: bytes.buffer};
+        }
+        signal.addEventListener('abort', disposeAttempt, {once: true});
+        try {
+            resetTimer();
+            return await Promise.race([aborted, read()]);
+        } finally {
+            timeoutTimers.clear(timer);
+            signal.removeEventListener('abort', disposeAttempt);
+        }
+    }
+
+    async function fetchBytes(layer, url) {
         for (let attempt = 0; attempt < 2; attempt++) {
             try {
                 signal.throwIfAborted();
                 stats.fetches++;
-                const response = await fetchLayer(layer.id, signal, layer.url);
-                if (response.ok) return await response.arrayBuffer();
-                if (response.status < 500) return null;
+                const {status, bytes} = await fetchAttempt(layer, url);
+                if (bytes !== undefined) return bytes;
+                if (status < 500) return null;
             } catch {
                 signal.throwIfAborted();
             }
@@ -85,9 +153,25 @@ export function createTileWorker({
         return null;
     }
 
-    async function load(layer, entry, epoch) {
+    function startLoads() {
+        while (!signal.aborted && activeLoads < MAX_LAYER_LOADS && queuedLoads.length) {
+            const {layer, url, entry, resolve} = queuedLoads.shift();
+            if (cache.get(layer.id) !== entry) {
+                resolve(null);
+                continue;
+            }
+            activeLoads++;
+            load(layer, url, entry).then(rgb => {
+                activeLoads--;
+                resolve(rgb);
+                startLoads();
+            });
+        }
+    }
+
+    async function load(layer, url, entry) {
         try {
-            const bytes = await fetchBytes(layer);
+            const bytes = await fetchBytes(layer, url);
             if (bytes === null) return null;
             const {decodeTiles} = await decoder;
             signal.throwIfAborted();
@@ -97,8 +181,13 @@ export function createTileWorker({
                 const rgb = await decodeTiles(bytes, layer);
                 signal.throwIfAborted();
                 entry.rgb = rgb;
-                stats.decodedBytes += rgb.byteLength;
-                evict();
+                if (cache.get(layer.id) === entry) {
+                    if (rgb.byteLength > limit) cache.delete(layer.id);
+                    else {
+                        stats.decodedBytes += rgb.byteLength;
+                        evict();
+                    }
+                }
                 return rgb;
             } finally {
                 stats.decodeMilliseconds += performance.now() - start;
@@ -106,14 +195,14 @@ export function createTileWorker({
         } catch {
             return null;
         } finally {
-            if (!entry.rgb) {
+            if (!entry.rgb && cache.get(layer.id) === entry) {
                 cache.delete(layer.id);
-                if (!signal.aborted && epoch === failureEpoch) failures.add(layer.id);
+                if (!signal.aborted) failures.add(layer.id);
             }
         }
     }
 
-    function acquire(id) {
+    function acquire(id, url) {
         const layer = layers.get(id);
         if (!layer || failures.has(id)) return null;
         let entry = cache.get(id);
@@ -121,19 +210,22 @@ export function createTileWorker({
             entry.pins++;
             cache.delete(id);
         } else {
-            entry = {pins: 1, rgb: null, promise: null};
-            entry.promise = layer.tiles.length ? load(layer, entry, failureEpoch) : Promise.resolve(new Uint8Array(0));
+            const rgb = layer.tiles.length ? null : new Uint8Array(0);
+            entry = {pins: 1, rgb, promise: null};
+            entry.promise = rgb ? Promise.resolve(rgb)
+                : new Promise(resolve => queuedLoads.push({layer, url: url ?? layer.url, entry, resolve}));
         }
         cache.set(id, entry);
+        startLoads();
         return entry;
     }
 
-    async function getTiles(requests, requestSignal) {
+    async function getTiles(requests, addresses, requestSignal) {
         const entries = new Map();
         let stop;
         try {
             for (const {layer} of requests) {
-                if (!entries.has(layer)) entries.set(layer, acquire(layer));
+                if (!entries.has(layer)) entries.set(layer, acquire(layer, addresses?.get(layer)));
             }
             const cancelled = new Promise(resolve => {
                 stop = resolve;
@@ -197,15 +289,16 @@ export function createTileWorker({
             wanted = new Set(message.ids);
             evict();
         } else if (type === 'retry') {
-            failureEpoch++;
             failures.clear();
+            // A new request must not inherit a failure from an earlier attempt.
+            for (const [id, entry] of cache) if (!entry.rgb) cache.delete(id);
         } else if (type === 'cancel') {
             cancelled.get(id)?.abort();
         } else if (type === 'tiles') {
             const cancel = new AbortController();
             cancelled.set(id, cancel);
             try {
-                const result = await getTiles(message.requests, cancel.signal);
+                const result = await getTiles(message.requests, message.addresses, cancel.signal);
                 if (result) send({id, ...result, stats: {...stats}}, [result.pixels.buffer]);
             } catch (error) {
                 if (!cancel.signal.aborted && !signal.aborted) send({id, error: error.message, stats: {...stats}});
@@ -219,6 +312,7 @@ export function createTileWorker({
         handle,
         dispose() {
             controller.abort();
+            for (const {resolve} of queuedLoads.splice(0)) resolve(null);
             for (const cancel of cancelled.values()) cancel.abort();
             cache.clear();
             failures.clear();
