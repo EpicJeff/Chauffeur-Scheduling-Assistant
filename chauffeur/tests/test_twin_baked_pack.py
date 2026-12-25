@@ -568,6 +568,67 @@ def test_nearly_uniform_raw_color():
     np.testing.assert_allclose(clean, 1, rtol=0, atol=.005)
 
 
+def test_surface_chroma_drift():
+    height, width = 72, 96
+    x = np.arange(width, dtype=np.float32)
+    tint = np.array([1., -(.2126 + .0722) / .7152, 1.], np.float32)
+    white = np.ones((1, height, width, 3), np.float32)
+    edge = white.copy()
+    edge[:, :, width // 2:] += .3 * tint
+    mask = np.ones(white.shape[:-1], bool)
+
+    def chroma(rgb):
+        return rgb / (rgb @ LUMA)[..., None]
+
+    drift_ratios, clean_errors, edge_errors = [], [], []
+    for seed, period in enumerate(np.linspace(20, 40, 8, dtype=np.float32)):
+        drift = .04 * np.sin(2 * np.pi * x / period)
+        shifted = white + drift[None, None, :, None] * tint
+        np.testing.assert_allclose(shifted @ LUMA, white @ LUMA, atol=1e-7)
+        rng = np.random.default_rng(seed)
+        # Independent sample noise projected to zero luma. Both signs are
+        # equally likely, so the raw reference has no systematic tint.
+        noise = rng.choice(np.array([-.42, .42], np.float32), white.shape)
+        noise -= (noise @ LUMA)[..., None]
+        raw = white + noise
+        corrected_white = white.copy()
+        corrected_drift = shifted.copy()
+        corrected_edge = edge.copy()
+        correct_surface(corrected_white, raw, mask)
+        correct_surface(corrected_drift, raw, mask)
+        correct_surface(corrected_edge, edge + noise, mask)
+        np.testing.assert_allclose(corrected_drift @ LUMA, corrected_white @ LUMA, atol=5e-7)
+
+        drift_ratios.append(np.linalg.norm(chroma(corrected_drift) - white) /
+                            np.linalg.norm(chroma(shifted) - white))
+        clean_errors.append(np.sqrt(np.mean((chroma(corrected_white) - white)**2)))
+        away_from_edge = (x < width // 2 - 3) | (x >= width // 2 + 3)
+        edge_errors.append(np.sqrt(np.mean((chroma(corrected_edge) - edge)[:, :, away_from_edge]**2)))
+
+    print(f'White chroma drift remaining: {max(drift_ratios):.1%}; '
+          f'clean white error: {max(clean_errors):.2%}; edge error: {max(edge_errors):.2%}')
+    assert max(drift_ratios) <= .5, drift_ratios
+    assert max(clean_errors) <= .01, clean_errors
+    assert max(edge_errors) <= .02, edge_errors
+
+
+def test_surface_chroma_isolation():
+    raw = np.ones((1, 24, 48, 3), np.float32)
+    mask = np.ones(raw.shape[:-1], bool)
+    mask[0, 5:19, 5:19] = False
+    charts = [dict(page=0, rect=[0, 0, 24, 24]), dict(page=0, rect=[24, 0, 24, 24])]
+    clean = raw.copy()
+    clean[:, :, :24] *= [.86, 1., 1.14]
+    clean[0, 4, 12] = 0
+
+    reference = clean.copy()
+    correct_surface(reference, raw, mask, charts=charts)
+    raw[~mask] = [0., 0., 1 / LUMA[2]]
+    raw[:, :, 24:] = [2., 1., .1]
+    correct_surface(clean, raw, mask, charts=charts)
+    np.testing.assert_allclose(clean[:, :, :24], reference[:, :, :24], atol=5e-7, rtol=0)
+
+
 def test_uniform_chart_loss():
     clean = np.full((1, 40, 100, 3), .9, np.float32)
     mask = np.ones(clean.shape[:-1], bool)
@@ -840,6 +901,8 @@ if __name__ == '__main__':
     test_surface_rare_samples()
     test_surface_refill_color()
     test_nearly_uniform_raw_color()
+    test_surface_chroma_drift()
+    test_surface_chroma_isolation()
     test_boundary_noise_and_steps()
     test_boundary_brightness()
     test_receiver_copy_hairline()

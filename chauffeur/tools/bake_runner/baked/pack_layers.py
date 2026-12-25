@@ -631,56 +631,67 @@ def surface_gain(raw_levels, clean_levels, mask, radius, small_weight, raw_sum, 
     return gain
 
 
-def apply_color(clean, source, clean_levels, raw_levels, lit, fixed, gain, raw_sum):
-    # Compare chroma at the same luma, so brightness errors and common RGB
-    # sampling noise do not look like a colour shift.
-    ratio = np.divide(raw_levels, clean_levels, out=np.zeros_like(raw_levels), where=lit)
-    chroma = (source.sum(axis=(0, 1), dtype=np.float64) / raw_sum).astype(source.dtype)
-    neutral = raw_levels[..., None] * chroma
-    raw_deviation = source - neutral
-    denoised_deviation = ratio[..., None] * clean
-    denoised_deviation -= neutral
-    denoised_deviation[~lit] = 0
-    raw_scatter = np.einsum('ijc,ijc->', raw_deviation, raw_deviation)
-    denoised_scatter = np.einsum('ijc,ijc->', denoised_deviation, denoised_deviation)
-    # A shared chart chroma can remove spatial tint from OIDN. Require the
-    # raw spatial scatter to be small compared with the denoised departure,
-    # since a real colour detail may only cover a few texels.
-    weight = max(0., denoised_scatter - 9 * raw_scatter) / max(denoised_scatter, 1e-12 * raw_sum**2)
-    if weight == 1:
-        clean[:] = np.where(lit, fixed, 0)[..., None] * chroma
-        return
-
-    residual = np.subtract(raw_deviation, denoised_deviation, out=raw_deviation)
-    residual[~lit] = 0
-    delta = residual.sum(axis=(0, 1), dtype=np.float64)
-    count = max(1, np.count_nonzero(lit))
-    square = np.einsum('ijc,ijc->c', residual, residual, dtype=np.float64)
-    error = np.sqrt(np.maximum(0, square - delta**2 / count))
-    change = supported_delta(delta, error)
-    if change.any():
-        raw_energy = np.sum(raw_levels, where=lit, dtype=np.float64)
-        # The confidence ramp acts per channel. Project its result back
-        # to zero luma before clipping any negative channels.
-        change -= change @ LUMA
-        clean += clean_levels[..., None] * (change / raw_energy)
-        np.maximum(clean, 0, out=clean)
-        gain = np.divide(fixed, clean @ LUMA, out=np.zeros_like(fixed), where=lit)
-    clean *= np.where(lit, gain, 0)[..., None]
-    if weight:
-        clean += weight * (np.where(lit, fixed, 0)[..., None] * chroma - clean)
+def chroma_window(moments):
+    """Sum a 5 x 5 window without carrying rounding error across the chart."""
+    for axis in (0, 1):
+        rows = np.swapaxes(moments, 0, axis)
+        totals = rows.copy()
+        for offset in (1, 2):
+            totals[offset:] += rows[:-offset]
+            totals[:-offset] += rows[offset:]
+        moments = np.swapaxes(totals, 0, axis)
+    return moments
 
 
-def correct_color(clean, source, clean_levels, raw_levels, mask, fixed, gain, raw_sum):
+def correct_color(clean, source, clean_levels, raw_levels, mask, fixed, gain):
+    """Correct chroma in place at the luma set by the surface gain."""
     lit = mask & (clean_levels > 0)
     if lit.any():
-        apply_color(clean, source, clean_levels, raw_levels, lit, fixed, gain, raw_sum)
+        # Centre the raw first and second moments on the chart chroma to
+        # avoid cancellation on nearly uniform charts.
+        raw_levels = np.where(mask, raw_levels, 0)
+        raw_rgb = np.where(mask[..., None], source, 0)
+        raw_energy = raw_levels.sum(dtype=np.float64)
+        center = (raw_rgb.sum(axis=(0, 1), dtype=np.float64) / max(raw_energy, 1e-30)).astype(source.dtype)
+        raw_delta = raw_rgb - raw_levels[..., None] * center
+        square = np.einsum('ijc,ijc->ij', raw_delta, raw_delta)
+        square = np.divide(square, raw_levels, out=square, where=raw_levels > 0)
+        moments = np.dstack((raw_delta, square, raw_levels, raw_levels**2))
+        local = chroma_window(moments)
+        energy = local[..., 4]
+        supported = lit & (energy > 0)
+        local = local[supported]
+        local_energy = local[:, 4]
+        raw_offset = local[:, :3] / local_energy[:, None]
+        offset_square = np.einsum('ij,ij->i', raw_offset, raw_offset)
+        scatter = np.maximum(0, local[:, 3] / local_energy - offset_square)
+        # The weighted mean has fewer effective samples when a few bright
+        # paths carry most of the light in the window.
+        samples = np.divide(local_energy**2, local[:, 5], out=np.ones_like(local_energy), where=local[:, 5] > 0)
+        raw_error = scatter / np.maximum(samples - 1, 1)
+
+        # Pool the 5 x 5 estimates when their differences are explained by
+        # sampling noise. Keep detail where the data resolves spatial chroma.
+        spatial_scatter = np.sum(offset_square * local_energy, dtype=np.float64)
+        spatial_noise = np.sum(raw_error * local_energy, dtype=np.float64)
+        detail = max(0., spatial_scatter - 1.25 * spatial_noise) / max(spatial_scatter, 1e-30)
+        raw_chroma = center + detail * raw_offset
+        chart_error = spatial_noise / max(np.sum(local_energy, dtype=np.float64), 1e-30)
+        raw_error = detail**2 * raw_error + (1 - detail)**2 * chart_error * 25 / max(25, len(local_energy))
+
+        delta = raw_chroma - clean[supported] / clean_levels[supported, None]
+        disagreement = np.einsum('ij,ij->i', delta, delta)
+        # Allow for fluctuations in the noise estimate from just 25 texels.
+        denoised_error = np.maximum(0, disagreement - 8 * raw_error)
+        weight = denoised_error / np.maximum(denoised_error + raw_error, 1e-12)
+        clean *= np.where(lit, gain, 0)[..., None]
+        clean[supported] += (fixed[supported] * weight)[:, None] * delta
     else:
         clean.fill(0)
 
     missing = mask & ~lit & (raw_levels > 0)
     if missing.any():
-        rgb = box_sum(source, 2)[missing]
+        rgb = box_sum(np.where(mask[..., None], source, 0), 2)[missing]
         density = box_sum(mask, 2)[missing]
         fixed[missing] = (rgb @ LUMA) / density
         clean[missing] = rgb / density[:, None]
@@ -744,7 +755,7 @@ def correct_surface(denoised, raw, covered, factor=1, *, charts=None):
             low_energy += clean_levels[low].sum(dtype=np.float64)
             low_max = max(low_max, np.max(clean_levels, where=low, initial=0))
         high_energy += np.sum(clean_levels, where=mask & (gain >= 2), dtype=np.float64)
-        correct_color(clean, source, clean_levels, raw_levels, mask, fixed, limited_gain, raw_sum)
+        correct_color(clean, source, clean_levels, raw_levels, mask, fixed, limited_gain)
         fixed_sum = fixed.sum(dtype=np.float64)
         corrected_total += fixed_sum
         chart_totals.append((abs(fixed_sum - raw_sum), raw_sum))
