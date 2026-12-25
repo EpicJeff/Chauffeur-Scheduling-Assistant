@@ -1,5 +1,10 @@
 """Run the neutral scene exporter with an invented room and placed assets."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_twin_baked_layout_js import run
+from services.twin_library import kit
 
 SCRIPT = r"""
 const {readPoints} = await baked('point_reader');
@@ -123,8 +128,8 @@ assert.deepEqual(unread.scene.materials[0].rgb, [1, 1, 1]);
 assert.notEqual(unread.scene.inputs, moved.scene.inputs);
 plan.site.furniture.push({id: 'missing', kind: 'table', at: [0, 0]},
     {id: 'absent-mower', kind: 'mower', object_kind: 'mower', at: [0, 0]});
-plan.site.furniture.push({id: 'ghost-chair', kind: 'chair', state: 'ghost', at: [0, 0]});
 plan.buildings.push({id: 'house', walls: [{id: 'ghost-wall', state: 'ghost'}],
+    items: [{id: 'ghost-chair', kind: 'chair', state: 'ghost', at: [0, 0]}],
     openings: [{id: 'window', wall: 'ghost-wall', model: 'window'}]});
 const placeholder = new THREE.Mesh(rug, new THREE.MeshStandardMaterial());
 placeholder.userData = {kind: 'furniture', pieceId: 'missing', pendingImport: true};
@@ -252,8 +257,30 @@ const lampExport = await exportScene({root: lampsBuilt.group, atlas: bakedAtlas(
     copies: lampCopies, points: lampPoints, lamps: [], plan: fixturePlan});
 assert.deepEqual(lampExport.scene.groups.slice(2).map(group => group.count), [48, 0]);
 
+// The real yard builder draws a proposed piece like a settled one, so it is lit, not a blocker.
+registerHooks({resolve(spec, ctx, next) {
+    return spec === '@dgreenheck/ez-tree' ? {url: file('static/vendor/ez-tree/ez-tree.es.js'), shortCircuit: true} : next(spec, ctx);
+}});
+const element = () => ({style: {}, addEventListener() {}, removeEventListener() {}, getContext: () => null});
+globalThis.document ||= {createElementNS: element, createElement: element};
+const {buildYard} = await import(file('static/twin/twin_yard.js'));
+const yardGroups = [];
+for (const state of ['settled', 'ghost']) {
+    const yardPlan = {buildings: [], site: {furniture: [
+        {id: 'chair', object_kind: 'furniture', asset: 'builtin-mower', at: [3, 4], state}]}};
+    const built = await buildYard(yardPlan, input.kit, 'low', {viewing: true});
+    const yard = built.isObject3D ? built : built.root || built.group;
+    await built.ready;
+    const yardCopies = await modelCopies(yard, yardPlan);
+    assert.deepEqual(yardCopies.map(copy => copy.id), ['furniture:chair'], state);
+    const out = await exportScene({root: yard, atlas: bakedAtlas(yard, yardPlan), copies: yardCopies,
+        points: placePoints(yardCopies, {page: 1024}), lamps: [], plan: yardPlan});
+    yardGroups.push(out.scene.groups.map(group => [group.name, group.count]));
+}
+assert.deepEqual(yardGroups[1], yardGroups[0]);
+
 console.log('Neutral scene groups, model points, sorted lamps and texture fallback passed.');
 """
 
 if __name__ == '__main__':
-    run(SCRIPT)
+    run(SCRIPT, {'kit': {**kit('modern_farmhouse'), 'manifest': {}}})

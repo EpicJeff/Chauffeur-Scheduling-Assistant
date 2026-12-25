@@ -127,7 +127,7 @@ export function validateBaked(manifest) {
     if (models.length ? !hasFields(points, ['bytes', 'raw']) || !whole(points.bytes, 1) || points.bytes > 64 * 1024 ** 2
             || !whole(points.raw, POINT_HEADER) || points.raw > MAX_RAW_BYTES
         : points !== null) {
-        throw new Error('Baked model points must list the compressed file size when models are present.');
+        throw new Error('Baked model points must list valid compressed and unpacked file sizes.');
     }
     const modelIds = new Set();
     const capacity = BigInt(vertexPages) * BigInt(page) ** 2n;

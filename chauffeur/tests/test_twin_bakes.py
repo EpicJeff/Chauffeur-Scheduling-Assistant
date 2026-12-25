@@ -1007,7 +1007,8 @@ def test_bake_modules_are_versioned():
                       (page, f'{name}.js is in the import map with ?v='))
             check("three-r187/three.module.js', location.href).href]" in r.text,
                   (page, 'the relative three import maps onto the same versioned three'))
-        for name in ('bake/atlas', 'bake/atlas_transport', 'bake/codec', 'bake/reach', 'bake/geometry_key', 'bake/slots', 'twin_light_math'):
+        for name in ('bake/atlas', 'bake/atlas_transport', 'bake/codec', 'bake/reach', 'bake/geometry_key', 'bake/slots', 'twin_light_math',
+                     'baked/tile_worker', 'baked/point_worker', 'baked/point_reader', 'baked/format'):
             r = c.client.get(f'/static/twin/{name}.js')
             check(r.status_code == 200, (name, r.status_code))
             check('no-cache' in r.headers.get('cache-control', ''), (name, 'bake modules are revalidated', r.headers.get('cache-control')))

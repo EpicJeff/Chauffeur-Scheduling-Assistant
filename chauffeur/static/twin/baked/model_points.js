@@ -454,9 +454,8 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause)} 
         }
     }
     for (const kind of ['furniture', 'planting']) for (const piece of plan.site?.[kind] || []) {
-        const id = `${kind}:${piece.id}`;
-        if (piece.state === 'ghost') proposed.add(id);
-        if (kind === 'furniture' && mobile(piece)) robots.add(id);
+        // The yard draws proposed pieces like settled ones, so they stay expected.
+        if (kind === 'furniture' && mobile(piece)) robots.add(`${kind}:${piece.id}`);
     }
     for (const id of proposed) placed.delete(id);
     const copies = new Map(), skipped = {}, drawnNodes = new Set(), seen = new Set();
