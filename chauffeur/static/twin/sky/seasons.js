@@ -171,6 +171,42 @@ if (seasonCardAtlas > 0.0) {
     .replace('float leafLuminance=', 'if (!seasonCardBare) {\nfloat leafLuminance=')
     .replace('vec3(1.12,1.18,.85),seasonFoliage.z);', 'vec3(1.12,1.18,.85),seasonFoliage.z);\n}');
 };
+const cardSurfacePatch = shader => {
+  cardFoliagePatch(shader);
+  shader.vertexShader = 'attribute vec3 plantCardNormal; varying vec3 vPlantCardNormal;\n' + shader.vertexShader;
+  shader.vertexShader = shader.vertexShader.replace('#include <defaultnormal_vertex>', `
+{
+  vec3 objectNormal = plantCardNormal;
+  #include <defaultnormal_vertex>
+  vPlantCardNormal = normalize(transformedNormal);
+}
+#include <defaultnormal_vertex>`);
+  shader.fragmentShader = 'uniform vec2 seasonCardSurface; varying vec3 vPlantCardNormal;\n' + shader.fragmentShader;
+  shader.fragmentShader = shader.fragmentShader
+    .replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
+normal = normalize(vPlantCardNormal);
+nonPerturbedNormal = normal;`)
+    .replace('if (!seasonCardBare) {', 'if (seasonCardSurface.x > 0.0 && !seasonCardBare) {')
+    .replace('if(seasonCardAtlas<2.0 &&', 'if(seasonCardSurface.x > 0.0 && seasonCardAtlas<2.0 &&')
+    .replace('#include <color_fragment>', `
+// Resolved render targets average covered colour with transparent black.
+float plantCardCoverage = clamp(diffuseColor.a / max(opacity, 0.0001), 0.0, 1.0);
+if (seasonCardSurface.y > 0.0) diffuseColor.rgb /= max(plantCardCoverage, 0.0001);
+#include <color_fragment>`)
+    .replace('#include <alphatest_fragment>', `
+#if defined(USE_MAP) && defined(USE_ALPHATEST)
+  // Mip alpha is the fraction of the footprint covered by leaves.
+  // Screen-space thresholds preserve that coverage in expectation.
+  vec2 cardTexel = vMapUv * vec2(256.0, 512.0);
+  vec2 cardDx = dFdx(cardTexel), cardDy = dFdy(cardTexel);
+  float cardMinify = clamp(0.5 * log2(max(max(dot(cardDx, cardDx), dot(cardDy, cardDy)), 1.0)), 0.0, 1.0);
+  float cardNoise = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
+  if (plantCardCoverage <= mix(alphaTest, cardNoise, cardMinify)) discard;
+  diffuseColor.a = mix(diffuseColor.a, opacity, cardMinify);
+#else
+  #include <alphatest_fragment>
+#endif`);
+};
 // Distant canopy cards keep twig mass rather than dropping whole crowns.
 // seasonLeaf.x marks stable evergreens; y retains the existing autumn hue.
 const bareFoliagePatch=shader=>{
@@ -205,6 +241,9 @@ export function installSeasons(scene) {
   const foliage={seasonFoliage:uniforms.seasonFoliage},lawn={seasonDormancy:uniforms.seasonDormancy};
   const cards = [0, 1, 2].map(value =>
     ['season-foliage-card-1', {...foliage, seasonCardAtlas:{value}}, cardFoliagePatch]);
+  const cardSurfaces = [0, 1, 2].map(value => [0, 1, 2, 3].map(options =>
+    ['plant-card-surface-1', {...foliage, seasonCardAtlas:{value},
+      seasonCardSurface:{value:new THREE.Vector2(options & 1, options >> 1)}}, cardSurfacePatch]));
   const leaves = ['season-foliage-2', foliage, foliagePatch];
   const bareCards = ['season-foliage-bare-2', foliage, bareFoliagePatch];
   const lawnSurface=lawnPatch(false),lawnBlades=lawnPatch(true);
@@ -248,9 +287,14 @@ export function installSeasons(scene) {
   function prepare(root) {
     const snapshot = environmentSnapshot(scene, root);
     for (const [material, object] of environmentMaterials(scene, root)) {
+      const cardAtlas = material.userData.seasonCardAtlas;
+      if (cardAtlas !== undefined || material.userData.seasonFoliage === 'card') {
+        const options = Number(material.userData.seasonFoliage === 'card') + 2 * Number(!!material.map?.isRenderTargetTexture);
+        bindEnvironmentMaterial(material, ...(cardSurfaces[cardAtlas] || cardSurfaces[0])[options]);
+      }
       if (material.userData.seasonFoliage) {
         const bindings = foliageBindings(material);
-        bindEnvironmentMaterial(material, ...bindings);
+        if (material.userData.seasonFoliage !== 'card') bindEnvironmentMaterial(material, ...bindings);
         if (!snapshot) prepareShadow(object, material, bindings);
       }
       if (material.userData.seasonLawn) bindEnvironmentMaterial(material,'season-lawn-1',lawn,material.userData.grassUniforms?lawnBlades:lawnSurface);

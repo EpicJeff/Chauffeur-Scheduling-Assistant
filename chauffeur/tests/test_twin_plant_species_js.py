@@ -14,9 +14,9 @@ const {createHash}=await import('node:crypto');
 THREE.TextureLoader.prototype.load = function(url, done) {
  const texture = new THREE.Texture({width:16,height:16}); queueMicrotask(()=>done?.(texture)); return texture;
 };
-let cardBakes=0;const bakeTrees=[], bakedScenes=new WeakSet();
+let cardBakes=0;const bakeTrees=[], bakedTrees=new WeakSet();
 const render=Renderer.prototype.render;
-Renderer.prototype.render=function(scene,...args){const tree=scene.children.find(o=>o.branchesMesh);if(tree&&!bakedScenes.has(scene)){bakedScenes.add(scene);cardBakes++;bakeTrees.push(tree);}return render.call(this,scene,...args);};
+Renderer.prototype.render=function(scene,...args){const tree=scene.children.find(o=>o.branchesMesh);if(tree&&!bakedTrees.has(tree)){bakedTrees.add(tree);cardBakes++;bakeTrees.push(tree);}return render.call(this,scene,...args);};
 const yardHooks=registerHooks({load(url,ctx,next){
  const loaded=next(url,ctx);
  if(!url.endsWith('/twin_yard.js')) return loaded;

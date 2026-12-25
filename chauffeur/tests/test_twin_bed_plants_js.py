@@ -126,7 +126,7 @@ await test('variants_reused_across_beds_and_rebuilds_transforms_pick_and_seasons
    for(const m of meshes(high)){assert.equal(m.userData.pieceId,bed.userData.bedPlantsFor);assert.ok(m.userData.bedPlantKey);}
    const records=bedPlantRecords(p,mixes.plantMixMap()).find(r=>r.bed.id===bed.userData.bedPlantsFor);
    const {plantCardDistance}=await import(file('static/twin/plant_card_lod.js'));
-   assert.equal(bed.levels[1].distance,plantCardDistance(Math.max(...records.plants.map(p=>p.size[2]))*FT,.08,38));
+   assert.equal(bed.levels[1].distance,Math.max(120*FT,plantCardDistance(Math.max(...records.plants.map(p=>p.size[2]))*FT,.08,38)));
    for(const plant of records.plants){
     const holder=high.children.find(o=>o.userData.bedPlantKey===plant.key);assert.ok(holder);
     const box=new THREE.Box3().setFromObject(holder),size=box.getSize(new THREE.Vector3());
@@ -887,7 +887,7 @@ await test('seasonal_card_views_share_framing_and_drive_the_same_uv_in_every_pas
      }
     }
     assert.match(shader.fragmentShader,/diffuseColor.a < 0.20/);
-    if(kind==='standard')assert.match(shader.fragmentShader,/if \(!seasonCardBare\) \{[\s\S]*leafAutumn[\s\S]*seasonFoliage.z[^\n]*\n\}/);
+    if(kind==='standard')assert.match(shader.fragmentShader,/if \(seasonCardSurface.x > 0.0 && !seasonCardBare\) \{[\s\S]*leafAutumn[\s\S]*seasonFoliage.z[^\n]*\n\}/);
    }
   }
   const textures=[...new Set(cardMeshes.map(m=>m.material.map))];
@@ -937,7 +937,15 @@ await test('live_renderer_retains_warmed_materials_restores_state_and_disposes_o
  const twoLookMix={id:'mix-two',revision:1,fill:0,inset_ft:0,rows:[row('a',{preset:'Bush 1'}),row('b',{preset:'Bush 2'})]};
  mixes.setPlantMixes([twoLookMix]);
  try{
-  const r=makeLiveRenderer({isWebGL2:true,maxSamples:8});
+  const bakeScenes=new Set();
+  const r=makeLiveRenderer({isWebGL2:true,maxSamples:8,onRender(scene){
+   bakeScenes.add(scene);
+   const lights=scene.children.filter(o=>o.isLight);
+   assert.equal(lights.length,1);
+   assert.ok(lights[0].isAmbientLight);
+   assert.deepEqual(lights[0].color.toArray().map(channel=>channel*lights[0].intensity/Math.PI),[1,1,1]);
+   assert.match(THREE.ShaderChunk.lights_physical_pars_fragment,/irradiance \* BRDF_Lambert/);
+  }});
   const callerTarget=new THREE.WebGLRenderTarget(64,64);
   const callerPlanes=[new THREE.Plane(new THREE.Vector3(1,0,0),2)];
   r.clippingPlanes=callerPlanes;
@@ -960,6 +968,7 @@ await test('live_renderer_retains_warmed_materials_restores_state_and_disposes_o
    await new Promise(res=>setTimeout(res,20));
   }
   assert.equal(r.stats.renderCalls,2,'rendered both sequential looks on live renderer');
+  assert.equal(bakeScenes.size,1,'both looks reuse the same colour bake scene');
   assert.equal(r.stats.compileCalls,1,'second look with identical shader signature skips compileAsync');
   assert.equal(r.stats.renderBuilds,0,'second look triggers zero synchronous program builds during render');
   assert.ok(r.activePrograms.size>0,'retained plain bake materials stay alive across looks');

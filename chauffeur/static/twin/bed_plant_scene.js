@@ -4,6 +4,7 @@ import { mergeStatic } from './twin_generator.js';
 import { groundAt } from './twin_ground.js';
 import { BED_SLAB_TOP_FT } from './yard_surface_constants.js';
 import { addPlantCardLevels } from './plant_card_lod.js';
+import { plantCardPlane } from './plant_card_geometry.js';
 import { seasonHash } from './sky/seasons.js';
 import { centroid } from './levels.js';
 import { plantGeneration, branchInstance } from './plant_generations.js';
@@ -167,7 +168,7 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
       const card = cardByKey.get(plant.look.key), [w, , h] = plant.size;
       if (!card) { clearPartialCards(); return; }
       for (const angle of [0, Math.PI / 2]) {
-        const geometry = new THREE.PlaneGeometry(w, h).translate(0, h / 2, 0).rotateY(angle + plant.rotation * Math.PI / 180);
+        const geometry = plantCardPlane(w, h, angle + plant.rotation * Math.PI / 180);
         const attr = [];
         for (let i = 0; i < geometry.attributes.position.count; i++) attr.push(seasonHash(plant.key + ':card:' + angle), seasonHash('hue:' + bed.id + ':' + plant.key));
         geometry.setAttribute('seasonLeaf', new THREE.Float32BufferAttribute(attr, 2));

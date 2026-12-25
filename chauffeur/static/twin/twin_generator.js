@@ -179,7 +179,7 @@ export function mergeStatic(group, { perPiece = false } = {}) {
       if (!count) { empty.push(o); g.dispose(); return; }
       if (g.attributes.position.itemSize !== 3 || count % 3) { g.dispose(); return; }
       // Every mesh on fire logs / fire log ends / fire embers materials must carry emberData.
-      for (const key of Object.keys(g.attributes)) if (!['position', 'normal', 'uv', 'reflectionBodyCentre', 'seasonLeaf', 'plantBranch', 'weatherOpen', 'emberData'].includes(key)) g.deleteAttribute(key);
+      for (const key of Object.keys(g.attributes)) if (!['position', 'normal', 'uv', 'reflectionBodyCentre', 'seasonLeaf', 'plantBranch', 'plantCardNormal', 'weatherOpen', 'emberData'].includes(key)) g.deleteAttribute(key);
       if (!g.attributes.weatherOpen) g.setAttribute('weatherOpen', new THREE.Float32BufferAttribute(new Float32Array(count).fill(1), 1));
       if (g.attributes.normal?.count !== count || g.attributes.normal.itemSize !== 3) {
         g.deleteAttribute('normal'); g.computeVertexNormals();
@@ -202,7 +202,9 @@ export function mergeStatic(group, { perPiece = false } = {}) {
       }
       g.morphTargetsRelative = false;
       g.clearGroups();
-      bakeMatrix(g, new THREE.Matrix4().multiplyMatrices(inverse, o.matrixWorld));
+      const matrix = new THREE.Matrix4().multiplyMatrices(inverse, o.matrixWorld);
+      bakeMatrix(g, matrix);
+      g.attributes.plantCardNormal?.applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(matrix));
       // Models can use stand-ins/LODs: never fold their render-only geometry
       // into the same receiver as a house surface with a shared material.
       const owner = ['porch_post','porch_stair','porch_door','porch_fireplace','room_fireplace','run'].includes(o.userData.kind) ? o.userData.parentPieceId : o.userData.pieceId;

@@ -184,7 +184,7 @@ await test('real oak, shrub, pine, evergreen kind, branches and imported materia
  assert.equal(seasons.uniforms.seasonFoliage.value.x,0);assert.ok(!THREE.ShaderChunk.lights_pars_begin.includes('season'));
  dispose(group);seasons.dispose();wind.dispose();snow.dispose();
 });
-await test('low cards retain one per-card threshold and hue after batching; no wind; evergreen unchanged',async()=>{
+await test('low cards retain thresholds and hues after batching; evergreen skips seasonal tint',async()=>{
  const plan={buildings:[],site:{planting:[{id:'a',preset:'Oak Small',height:10,at:[0,0],seed:7},{id:'b',preset:'Pine Small',height:10,at:[20,0],seed:8}]}};
  const {group}=await buildYard(plan,{materials:{}},'low',{viewing:true}),scene=new THREE.Scene();scene.add(group);
  const seasons=S.installSeasons(scene),wind=installPlantWind(scene,{tier:'low'});seasons.prepare();wind.prepare();
@@ -195,7 +195,7 @@ await test('low cards retain one per-card threshold and hue after batching; no w
   const shader=compile(mesh.material);assert.ok(!shader.uniforms.plantWind);
   for(const [i,owner] of mesh.userData.plantInstances.entries()){
    const plant=group.children.find(o=>o.userData.pieceId===owner.pieceId);
-   assert.equal(!!shader.uniforms.seasonFoliage,owner.seasonKind==='deciduous');
+   assert.equal(shader.uniforms.seasonCardSurface.value.x,Number(owner.seasonKind==='deciduous'));
    assert.ok(Math.abs(instance.getX(i)-owner.seasonHue)<1e-6);
    assert.ok(Math.abs(instance.getY(i)-S.seasonHash(owner.pieceId+':card:0'))<1e-6);
    assert.ok(Math.abs(instance.getZ(i)-S.seasonHash(owner.pieceId+':card:'+Math.PI/2))<1e-6);
@@ -312,13 +312,13 @@ await test('built real household r187 census: seasons stay on vegetation; keys a
   const totals=new Map();let changed=0;
   for(const row of rows){
    const m=row.material,source=programSource(renderer,cache,scene,row.object,lights),before=uniformBudget(row.base[2]),after=uniformBudget(source[2]);
-   const category=m.userData.seasonFoliage?(m.name.startsWith('plant card')?'card':'leaves'):m.userData.seasonLawn?(m.userData.grassUniforms?'blades':m.name==='edge grass'?'edge grass':'lawn'):m.userData.plantWind==='branches'?'branches':'other';
-   const atlas=m.userData.seasonFoliage==='card';
-   const expected=atlas?2:m.userData.seasonFoliage||m.userData.seasonLawn?1:0;
+   const card=m.userData.seasonCardAtlas!==undefined || m.userData.seasonFoliage==='card';
+   const category=card?'card':m.userData.seasonFoliage?'leaves':m.userData.seasonLawn?(m.userData.grassUniforms?'blades':m.name==='edge grass'?'edge grass':'lawn'):m.userData.plantWind==='branches'?'branches':'other';
+   const expected=card?3:m.userData.seasonFoliage||m.userData.seasonLawn?1:0;
    assert.equal(after.vectors-before.vectors,expected,category+' '+m.name);assert.deepEqual(after.samplers,before.samplers);
    assert.ok(after.vectors<224,category+' '+after.vectors);assert.ok(after.samplers.length<=16);
    const uniforms=Object.keys(source.shader.uniforms).filter(n=>n.startsWith('season'));
-   assert.deepEqual(uniforms,atlas?['seasonFoliage','seasonCardAtlas']:m.userData.seasonFoliage?['seasonFoliage']:m.userData.seasonLawn?['seasonDormancy']:[]);
+   assert.deepEqual(uniforms,card?['seasonFoliage','seasonCardAtlas','seasonCardSurface']:m.userData.seasonFoliage?['seasonFoliage']:m.userData.seasonLawn?['seasonDormancy']:[]);
    if(!expected){assert.equal(source[2],row.base[2]);assert.equal(source[1],row.base[1]);}else changed++;
    const t=totals.get(category)||{count:0,min:Infinity,max:0,samplers:0};t.count++;t.min=Math.min(t.min,after.vectors);t.max=Math.max(t.max,after.vectors);t.samplers=Math.max(t.samplers,after.samplers.length);totals.set(category,t);
    row.source=source;row.version=m.version;row.customKey=m.customProgramCacheKey();

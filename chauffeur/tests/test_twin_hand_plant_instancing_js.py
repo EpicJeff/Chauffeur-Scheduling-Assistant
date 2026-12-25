@@ -34,10 +34,9 @@ if(!input.baseline){
  assert.ok(high.count.draws<=36,'one cell, 18 generations with two meshes each');
  assert.ok(high.all.every(o=>o.isInstancedMesh),'viewer trees use instancing');
  const cells=high.root.children.filter(o=>o.userData.handPlantCell);assert.equal(cells.length,1);
- const {plantCardDistance}=await import(file('static/twin/plant_card_lod.js'));
- const lod=cells[0];assert.ok(lod.isLOD);assert.equal(lod.levels[1].distance,plantCardDistance(4*.3048,.08,38));
+ const lod=cells[0];assert.ok(lod.isLOD);assert.equal(lod.levels[1].distance,120*.3048);
  const camera=new THREE.PerspectiveCamera(38);high.root.scale.setScalar(.3048);high.root.updateMatrixWorld(true);
- await lod.userData.ensureBedPlantCards();camera.position.copy(lod.getWorldPosition(new THREE.Vector3())).add(new THREE.Vector3(0,0,90*.3048));camera.updateMatrixWorld();lod.update(camera);
+ await lod.userData.ensureBedPlantCards();camera.position.copy(lod.getWorldPosition(new THREE.Vector3())).add(new THREE.Vector3(0,0,150*.3048));camera.updateMatrixWorld();lod.update(camera);
  assert.equal(lod.levels[1].object.visible,true);camera.position.copy(lod.getWorldPosition(new THREE.Vector3()));camera.updateMatrixWorld();lod.update(camera);assert.equal(lod.levels[0].object.visible,true);
  for(const mesh of meshes(lod.levels[0].object))for(let i=0;i<mesh.count;i++){
   const owner=mesh.userData.plantInstances[i],p=high.p.site.planting[owner.yardPlantIndex];

@@ -5,11 +5,12 @@ import { applyObject, objectMaterialKey } from './objects.js';
 import { cacheModelMaterials } from './twin_library.js';
 import { seasonHash } from './sky/seasons.js';
 import { addPlantCardLevels, handPlantHeight, handPlantLodGroups } from './plant_card_lod.js';
+import { plantCardPlane } from './plant_card_geometry.js';
 import { branchInstance } from './plant_generations.js';
 
 export function handCardGeometry(aspect) {
   const planes = [0, Math.PI / 2].map((angle, i) => {
-    const g = new THREE.PlaneGeometry(aspect, 1).translate(0, .5, 0).rotateY(angle);
+    const g = plantCardPlane(aspect, 1, angle);
     g.setAttribute('seasonLeaf', new THREE.Float32BufferAttribute(Array.from({length:4}, () => [i, 0]).flat(), 2));
     return g;
   });
@@ -69,13 +70,16 @@ export function handPlantHit(hit) {
   })} : hit;
 }
 
-// Low batches across cells; full geometry swaps by a 40 ft cell centre.
+const LOW_NONBLOCKING_HEIGHT = 6;
+
+// Low shrubs share a yard-wide draw. Tall plants on every tier can fade by cell.
 export async function instanceHandPlants(group, entries, {tier, cardFor, mats, getMaterials = () => mats, cardsReady, useVariant, canPrebake = () => true}) {
   if (!entries.length) return;
   const low = tier === 'low';
   const cells = new Map();
   for (const entry of entries) {
-    const key = low ? 'all' : entry.at.map(v => Math.floor(v / 40)).join(',');
+    const short = low && handPlantHeight(entry.p) <= LOW_NONBLOCKING_HEIGHT;
+    const key = short ? 'all' : entry.at.map(v => Math.floor(v / 40)).join(',');
     if (!cells.has(key)) cells.set(key, []);
     cells.get(key).push(entry);
   }
@@ -83,7 +87,7 @@ export async function instanceHandPlants(group, entries, {tier, cardFor, mats, g
     (low ? [plants] : handPlantLodGroups(plants)).map(batch => [key, batch]));
   for (const [key, plants] of batches) {
     const high = new THREE.Group(), cards = new THREE.Group(), cell = low ? cards : new THREE.LOD();
-    Object.assign(cell.userData, {handPlantCell:key, viewingTree:true});
+    Object.assign(cell.userData, {handPlantCell:key, viewingTree:key !== 'all'});
     Object.defineProperty(cell.userData,'handPlantEntries',{value:plants});
     for(const entry of plants)if(entry.carrier.parent===group)
       Object.defineProperty(entry.carrier.userData,'plantRenderCell',{value:cell,writable:true,configurable:true});

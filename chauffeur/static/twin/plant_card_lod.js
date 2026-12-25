@@ -2,6 +2,8 @@ import { TIERS } from './twin_tiers.js';
 
 const FT = .3048;
 const DEFAULT_FOV = 38;
+const MIN_DISTANCE = 120 * FT;
+const MIN_FRAME_HEIGHT = 2 * MIN_DISTANCE * Math.tan(DEFAULT_FOV * Math.PI / 360);
 const HYSTERESIS = .1;
 export const plantCardDistance = (height, share, fov) => height / (2 * share * Math.tan(fov * Math.PI / 360));
 export const handPlantHeight = p => Math.abs(p.height * (p.scale ?? 1) * (p.scale_axes?.[1] ?? 1));
@@ -9,19 +11,21 @@ export const handPlantHeight = p => Math.abs(p.height * (p.scale ?? 1) * (p.scal
 export function addPlantCardLevels(lod, meshes, cards, heights, tier) {
   const height = Math.max(0, ...heights) * FT;
   const share = TIERS[tier].plantCardScreenHeight;
+  const distanceFor = fov => Math.max(MIN_DISTANCE, plantCardDistance(height, share, fov));
+  const frameHeight = Math.max(MIN_FRAME_HEIGHT, height / share);
   lod.addLevel(meshes, 0);
-  lod.addLevel(cards, plantCardDistance(height, share, DEFAULT_FOV), HYSTERESIS);
+  lod.addLevel(cards, distanceFor(DEFAULT_FOV), HYSTERESIS);
   cards.visible = false;
   const update = lod.update;
   lod.update = function(camera) {
     if (camera.isOrthographicCamera) {
-      const coverage = height * camera.zoom / (camera.top - camera.bottom);
-      const limit = cards.visible ? share / (1 - HYSTERESIS) : share;
-      this.levels[1].distance = coverage <= limit ? 0 : Number.MAX_VALUE;
+      const visibleHeight = (camera.top - camera.bottom) / camera.zoom;
+      const limit = cards.visible ? frameHeight * (1 - HYSTERESIS) : frameHeight;
+      this.levels[1].distance = visibleHeight >= limit ? 0 : Number.MAX_VALUE;
     } else {
       // Three divides world distance by camera.zoom, which already accounts for
       // zoom in the screen height. Use the live, unzoomed vertical FOV here.
-      this.levels[1].distance = plantCardDistance(height, share, camera.fov ?? DEFAULT_FOV);
+      this.levels[1].distance = distanceFor(camera.fov ?? DEFAULT_FOV);
     }
     update.call(this, camera);
   };

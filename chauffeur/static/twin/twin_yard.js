@@ -1,5 +1,6 @@
 import { plantGeneration, plantGenerationKey, branchInstance } from './plant_generations.js';
 import { instanceHandPlants } from './hand_plant_scene.js';
+import { plantCardPlane } from './plant_card_geometry.js';
 import { createPlantCosts } from './plant_cost.js';
 import { grassSpecies, coverageBlades, clumpTriangles } from './yard_grass_species.js';
 import { lawnWidthMm, widthGain } from './grass_field.js';
@@ -266,7 +267,11 @@ const hookedCardRenderers = new WeakSet();
 function cardBakePool(renderer) {
   let pool = cardBakePools.get(renderer);
   if (!pool) {
-    pool = { materials: new Map(), warmed: new WeakSet(), users: new Set(), chain: Promise.resolve(), disposed: false };
+    const scene = new THREE.Scene();
+    // Ambient irradiance times Three's Lambert 1/pi yields the source colour.
+    // No directional or environment light contributes a specular term.
+    scene.add(new THREE.AmbientLight(0xffffff, Math.PI));
+    pool = { scene, materials: new Map(), warmed: new WeakSet(), users: new Set(), chain: Promise.resolve(), disposed: false };
     cardBakePools.set(renderer, pool);
     if (typeof renderer.dispose === 'function' && !hookedCardRenderers.has(renderer)) {
       hookedCardRenderers.add(renderer);
@@ -337,6 +342,18 @@ function checkoutCardMaterial(pool, src, usedPerSig) {
   return retained;
 }
 
+function bindCardBakeMaterials(tree, pool) {
+  const usedPerSig = new Map(), mapped = new Map();
+  const bind = source => {
+    if (!mapped.has(source)) mapped.set(source, checkoutCardMaterial(pool, source, usedPerSig));
+    return mapped.get(source);
+  };
+  tree.traverse(o => {
+    if (o.isMesh && o.material) o.material = Array.isArray(o.material) ? o.material.map(bind) : bind(o.material);
+  });
+  return [...mapped.values()];
+}
+
 const CARD_WIDTH = 256, CARD_HEIGHT = 512;
 
 async function bakePreset(preset, seed, renderer, options, season, { seasonKind, useRenderTarget = false, samples = 4, compileAsync = null, sourceVariant = null, draw = () => true } = {}) {
@@ -344,19 +361,8 @@ async function bakePreset(preset, seed, renderer, options, season, { seasonKind,
   let cpuStart = performance.now();
   if (sourceVariant?.meshes?.length) {
     tree = new THREE.Group();
-    const plainMats = useRenderTarget ? null : new Map();
     for (const part of sourceVariant.meshes) {
-      const m = part.material;
-      let mat = m;
-      if (!useRenderTarget) {
-        if (!plainMats.has(m)) plainMats.set(m, new THREE.MeshStandardMaterial({
-          name: m.name, color: m.color, map: m.map, normalMap: m.normalMap,
-          alphaMap: m.alphaMap, alphaTest: m.alphaTest, side: m.side,
-          roughness: m.roughness ?? 0.9, flatShading: !!m.flatShading,
-        }));
-        mat = plainMats.get(m);
-      }
-      const mesh = new THREE.Mesh(part.geometry, mat);
+      const mesh = new THREE.Mesh(part.geometry, part.material);
       mesh.matrixAutoUpdate = false; mesh.matrix.copy(part.matrix);
       tree.add(mesh);
     }
@@ -364,7 +370,7 @@ async function bakePreset(preset, seed, renderer, options, season, { seasonKind,
     await imagesReady(tree);
     cpuStart = performance.now();
     bounds = sourceVariant.bounds; size = sourceVariant.size; leaves = sourceVariant.leaves;
-    cleanup = () => plainMats?.forEach(m => m.dispose());
+    cleanup = () => {};
   } else {
     tree = presetTree(preset, seed, options, season);
     standardTree(tree, null, tree.userData.seasonKind, options ? preset : null);
@@ -382,9 +388,6 @@ async function bakePreset(preset, seed, renderer, options, season, { seasonKind,
   }
   const center = bounds.getCenter(new THREE.Vector3());
   const height = Math.max(0.01, size.y), width = Math.max(size.x, size.z, height * 0.2) * 1.08;
-  const scene = new THREE.Scene(); scene.add(tree);
-  scene.add(new THREE.HemisphereLight('#ffffff', '#586c41', 2.2));
-  const sun = new THREE.DirectionalLight('#fff3db', 2.5); sun.position.set(-height, height * 2, height * 2); scene.add(sun);
   const camera = new THREE.OrthographicCamera(-width / 2, width / 2, height * 0.54, -height * 0.54, 0.01, height * 12);
   camera.position.set(center.x, center.y, center.z + height * 4); camera.lookAt(center);
   const leafMeshes = [], bareMeshes = [];
@@ -398,32 +401,21 @@ async function bakePreset(preset, seed, renderer, options, season, { seasonKind,
   const textureWidth = cardAtlas ? CARD_WIDTH * 2 : CARD_WIDTH;
   try {
     if (!draw()) return null;
+    const pool = cardBakePool(renderer), {scene} = pool;
     if (useRenderTarget) {
       // Render directly into a target on the main WebGL context: avoids spinning up
       // a second context (200+ ms), compiling cold shaders, and CPU pixel readback.
       // Retain renderer-owned plain materials keyed by shader signature so r187
       // keeps their compiled programs alive across sequential looks.
-      const pool = cardBakePool(renderer);
       const run = async () => {
         if (!draw()) return null;
         if (pool.disposed) throw new Error('Card bake renderer disposed');
-        const usedPerSig = new Map(), mapped = new Map(), usedRetained = [];
         let workMs = 0, segStart = performance.now();
-        tree.traverse(o => {
-          if (!o.isMesh || !o.material) return;
-          const bind = src => {
-            if (!mapped.has(src)) {
-              const retained = checkoutCardMaterial(pool, src, usedPerSig);
-              mapped.set(src, retained);
-              usedRetained.push(retained);
-            }
-            return mapped.get(src);
-          };
-          o.material = Array.isArray(o.material) ? o.material.map(bind) : bind(o.material);
-        });
+        const usedRetained = bindCardBakeMaterials(tree, pool);
         const maxSamples = Number.isFinite(renderer.capabilities?.maxSamples) ? renderer.capabilities.maxSamples : samples;
         const msaa = renderer.capabilities?.isWebGL2 ? Math.max(0, Math.min(samples, maxSamples)) : 0;
         let target = null, targetOwned = false;
+        scene.add(tree);
         try {
           target = new THREE.WebGLRenderTarget(textureWidth, CARD_HEIGHT, { samples: msaa, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
           target.texture.colorSpace = THREE.LinearSRGBColorSpace;
@@ -486,6 +478,7 @@ async function bakePreset(preset, seed, renderer, options, season, { seasonKind,
           workMs += performance.now() - segStart;
           return workMs;
         } finally {
+          scene.remove(tree);
           for (const m of usedRetained) { m.map = m.normalMap = m.alphaMap = null; }
           if (target && !targetOwned) target.dispose();
         }
@@ -498,21 +491,28 @@ async function bakePreset(preset, seed, renderer, options, season, { seasonKind,
       cpuMs += workMs;
       cpuStart = performance.now();
     } else {
-      if (renderer.domElement.width !== CARD_WIDTH || renderer.domElement.height !== CARD_HEIGHT) renderer.setSize(CARD_WIDTH, CARD_HEIGHT, false);
-      renderer.setClearColor(0, 0); renderer.render(scene, camera);
-      // Copy pixels out of the baking context; render-target textures cannot be
-      // shared between two WebGL contexts. CanvasTexture uploads on the main one.
-      const canvas = document.createElement('canvas'); canvas.width = textureWidth; canvas.height = CARD_HEIGHT;
-      const context = canvas.getContext('2d');
-      context.drawImage(renderer.domElement, 0, 0);
-      if (cardAtlas) {
-        try {
-          for (const mesh of leafMeshes) mesh.visible = false;
-          renderer.render(scene, camera);
-          context.drawImage(renderer.domElement, CARD_WIDTH, 0);
-        } catch { cardAtlas = 1; }
+      const usedRetained = bindCardBakeMaterials(tree, pool);
+      scene.add(tree);
+      try {
+        if (renderer.domElement.width !== CARD_WIDTH || renderer.domElement.height !== CARD_HEIGHT) renderer.setSize(CARD_WIDTH, CARD_HEIGHT, false);
+        renderer.toneMapping = THREE.NoToneMapping;
+        renderer.setClearColor(0, 0); renderer.render(scene, camera);
+        // CanvasTexture transfers the pixels between the two WebGL contexts.
+        const canvas = document.createElement('canvas'); canvas.width = textureWidth; canvas.height = CARD_HEIGHT;
+        const context = canvas.getContext('2d');
+        context.drawImage(renderer.domElement, 0, 0);
+        if (cardAtlas) {
+          try {
+            for (const mesh of leafMeshes) mesh.visible = false;
+            renderer.render(scene, camera);
+            context.drawImage(renderer.domElement, CARD_WIDTH, 0);
+          } catch { cardAtlas = 1; }
+        }
+        texture = new THREE.CanvasTexture(canvas); texture.colorSpace = THREE.SRGBColorSpace;
+      } finally {
+        scene.remove(tree);
+        for (const m of usedRetained) { m.map = m.normalMap = m.alphaMap = null; }
       }
-      texture = new THREE.CanvasTexture(canvas); texture.colorSpace = THREE.SRGBColorSpace;
     }
   } finally {
     cleanup();
@@ -1392,7 +1392,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
               mats.set(cardKey,material);
             }
             for (const angle of [0, Math.PI / 2]) {
-              const geometry = new THREE.PlaneGeometry(h * card.aspect, h).translate(0, h / 2, 0).rotateY(angle + (p.seed || 0) * 2.39996);
+              const geometry = plantCardPlane(h * card.aspect, h, angle + (p.seed || 0) * 2.39996);
               const attribute=[];
               for(let i=0;i<geometry.attributes.position.count;i++)attribute.push(seasonHash((p.id||index)+':card:'+angle),hue);
               geometry.setAttribute('seasonLeaf',new THREE.Float32BufferAttribute(attribute,2));
