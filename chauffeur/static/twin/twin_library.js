@@ -1086,19 +1086,64 @@ export function applyPartMaterials(root, record = root?.userData.modelRecord || 
     partUvModes.set(mesh.geometry, mode);
     let uv;
     if (useModelUv) uv = modelUv(attributeValues(original.uv), resolved.tiles, material.userData.tileFt || [4, 4]);
-    else {
-      if (!original.boxUv) {
-        const projected = authored.clone();
-        if (!projected.attributes.normal) projected.computeVertexNormals();
-        if (original.matrix) projected.applyMatrix4(original.matrix);
-        original.boxUv = boxUvFeet(attributeValues(projected.attributes.position), attributeValues(projected.attributes.normal), 1);
-        projected.dispose();
-      }
-      uv = original.boxUv;
-    }
+    else uv = realPartUv(original);
     geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   });
   reapplyObjectMaterials(root, record);
+}
+
+function realPartUv(original) {
+  if (!original.boxUv) {
+    const projected = original.geometry.clone();
+    if (!projected.attributes.normal) projected.computeVertexNormals();
+    if (original.matrix) projected.applyMatrix4(original.matrix);
+    original.boxUv = boxUvFeet(attributeValues(projected.attributes.position), attributeValues(projected.attributes.normal), 1);
+    projected.dispose();
+  }
+  return original.boxUv;
+}
+
+// Source reads preserve the authored geometry and transform for the reducer. A
+// comparison places its private copy like a normal Library preview.
+export function originalModelPlacement(source) {
+  const materials = new Set(), retained = new Set();
+  source.traverse(mesh => { if (mesh.material) [].concat(mesh.material).forEach(m => materials.add(m)); });
+  const model = mergeByMaterial(source, { perNode: true });
+  Object.assign(model.userData, source.userData);
+  model.traverse(mesh => { if (mesh.material) [].concat(mesh.material).forEach(m => retained.add(m)); });
+  // Undrawn material slots disappeared with the original mesh. Release those
+  // private materials while keeping maps still used by the split meshes.
+  const unused = [...materials].filter(m => !retained.has(m));
+  if (unused.length) disposeObject({ userData: {}, material: unused, children: [] }, { keepMaterials: retained });
+  const authored = { position: model.position.clone(), scale: model.scale.clone(), turn: model.rotation.y };
+  const size = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3()).toArray();
+  const offset = new THREE.Vector3();
+  const place = fix => {
+    model.position.copy(authored.position);
+    model.scale.copy(authored.scale).multiplyScalar(fixScale(fix, size));
+    model.rotation.y = authored.turn + fixTurnRadians(fix);
+    const box = new THREE.Box3().setFromObject(model);
+    if (box.isEmpty()) throw new Error('The original model has no geometry to compare.');
+    box.getCenter(offset); offset.y = box.min.y;
+    model.position.sub(offset);
+    model.updateWorldMatrix(true, true);
+    model.traverse(mesh => {
+      if (!mesh.isMesh || Array.isArray(mesh.material)) return;
+      let original = partOriginals.get(mesh.geometry);
+      if (!original) {
+        original = { geometry: mesh.geometry, material: mesh.material, uv: mesh.geometry.attributes.uv };
+        partOriginals.set(mesh.geometry, original);
+      }
+      original.matrix = mesh.matrixWorld.clone();
+      original.boxUv = null;
+      const real = partUvVariants.get(original.geometry)?.get('real');
+      if (real) {
+        real.attributes.uv.array.set(realPartUv(original));
+        real.attributes.uv.needsUpdate = true;
+      }
+    });
+  };
+  return { model, place };
 }
 
 // Bind model overrides to the receiving scene's existing wall/slot cache.

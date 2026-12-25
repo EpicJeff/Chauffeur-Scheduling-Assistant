@@ -7,6 +7,7 @@ import { BUILTIN_LOOKS, builtinMaterial } from '../surface_kinds.js';
 import { sunPosition } from '../sky/ephemeris.js';
 import { resolveSite, previewDate, modelDirection, lookAt } from '../sky/look.js';
 import { GIZMO_LAYER } from '../view_modes.js';
+import { createModelComparison } from './model_comparison.js';
 
 // Preview geometry uses feet just like generator UVs. World positions are metres.
 const FT = .3048;
@@ -85,17 +86,45 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), new THREE.MeshStandardMaterial({ color: '#525866', roughness: 1 }));
   floor.rotation.x = -Math.PI / 2; floor.position.y = -.01; scene.add(floor);
 
+  // Created only when Compare first receives an original.
+  let originalHolder, originalWire, comparison, originalModel;
+  function setComparison(object, options) {
+    if (!comparison && !object) return;
+    if (!comparison) {
+      originalHolder = new THREE.Group();
+      originalHolder.visible = false;
+      originalWire = new THREE.Group();
+      scene.add(originalHolder);
+      comparison = createModelComparison({ renderer, scene, camera, controls, original: originalHolder,
+        right: [modelHolder, wireGroup, highlightGroup, anchorGroup], surroundings: [floor, figure], fitCamera });
+      comparison.resize(canvas.clientWidth || 400, canvas.clientHeight || 400);
+    }
+    if (object !== originalModel || options?.transformChanged) {
+      originalModel = object;
+      originalHolder.clear();
+      originalHolder.add(originalWire);
+      if (object) originalHolder.add(object);
+      syncWireframe();
+    }
+    comparison.set(object, options);
+  }
+
   function syncWireframe() {
-    wireGroup.clear();
-    if (!wireframe || !currentModel) return;
-    modelHolder.updateMatrixWorld(true);
-    currentModel.traverse(mesh => {
+    syncWireModel(currentModel, wireGroup);
+    if (originalWire) syncWireModel(originalModel, originalWire);
+  }
+
+  function syncWireModel(model, group) {
+    group.clear();
+    if (!wireframe || !model) return;
+    model.updateWorldMatrix(true, true);
+    model.traverse(mesh => {
       if (!mesh.isMesh || !mesh.geometry) return;
       const overlay = new THREE.Mesh(mesh.geometry, wireMaterial);
       overlay.matrixAutoUpdate = false;
       overlay.matrix.copy(mesh.matrixWorld);
       overlay.userData.helper = true;
-      wireGroup.add(overlay);
+      group.add(overlay);
     });
   }
   function syncHighlight() {
@@ -269,6 +298,16 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
       anchorGroup.add(marker);
     }
   }
+  function fitCamera(box) {
+    const centre = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
+    const span = Math.max(size.x, size.y, size.z, .7);
+    controls.target.set(centre.x, Math.max(centre.y, .25), centre.z);
+    camera.position.set(centre.x + span * 1.4, Math.max(centre.y + span * .7, .85), centre.z + span * 1.75);
+    controls.minDistance = Math.max(.35, span * .3);
+    controls.maxDistance = Math.max(15, span * 8);
+    controls.update();
+  }
+
   function setModel(object3d, { refit = false, preserveView = false } = {}) {
     activeHighlight = null;
     highlightGroup.clear();
@@ -282,15 +321,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
       const box = new THREE.Box3().setFromObject(currentModel);
       if (!box.isEmpty()) {
         figure.position.x = Math.min(-1.2, box.min.x - .85);
-        if (refit) {
-          const centre = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
-          const span = Math.max(size.x, size.y, size.z, .7);
-          controls.target.set(centre.x, Math.max(centre.y, .25), centre.z);
-          camera.position.set(centre.x + span * 1.4, Math.max(centre.y + span * .7, .85), centre.z + span * 1.75);
-          controls.minDistance = Math.max(.35, span * .3);
-          controls.maxDistance = Math.max(15, span * 8);
-          controls.update();
-        }
+        if (refit) fitCamera(box);
       }
       syncWireframe();
     } else {
@@ -301,8 +332,9 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
   }
   function setWireframe(on) { wireframe = !!on; syncWireframe(); }
   function raycastModel(x, y) {
-    if (!currentModel) return [];
-    const rect = canvas.getBoundingClientRect();
+    if (!currentModel || comparison?.rightHidden()) return [];
+    const canvasRect = canvas.getBoundingClientRect();
+    const rect = comparison?.rightRect(canvasRect) || canvasRect;
     if (!rect.width || !rect.height) return [];
     if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return [];
     const ndc = new THREE.Vector2(((x - rect.left) / rect.width) * 2 - 1, -((y - rect.top) / rect.height) * 2 + 1);
@@ -347,11 +379,12 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
     });
     if (box.isEmpty()) return null;
     const point = box.getCenter(new THREE.Vector3()).project(camera);
-    const rect = canvas.getBoundingClientRect();
+    const canvasRect = canvas.getBoundingClientRect();
+    const rect = comparison?.rightRect(canvasRect) || canvasRect;
     return { x: rect.left + (point.x * .5 + .5) * rect.width, y: rect.top + (-point.y * .5 + .5) * rect.height };
   }
   function captureThumbnail() {
-    if (!currentModel) return null;
+    if (!currentModel || comparison?.rightHidden()) return null;
     modelHolder.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(modelHolder);
     if (box.isEmpty()) return FALLBACK_PNG;
@@ -374,7 +407,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
       renderer.setClearAlpha(1);
       renderer.setPixelRatio(prevRatio);
       resize();
-      renderer.render(scene, camera);
+      if (!comparison?.draw()) renderer.render(scene, camera);
     }
     return url;
   }
@@ -483,7 +516,9 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
   }
   function resize() {
     const width = canvas.clientWidth || 400, height = canvas.clientHeight || 400;
-    renderer.setSize(width, height, false); camera.aspect = width / height; camera.updateProjectionMatrix();
+    renderer.setSize(width, height, false);
+    if (comparison) comparison.resize(width, height);
+    else { camera.aspect = width / height; camera.updateProjectionMatrix(); }
   }
   const observer = new ResizeObserver(resize); observer.observe(canvas); resize();
   let frame = null;
@@ -492,8 +527,10 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
     // A late map attachment can restore the initial Auto multiplier. Always
     // draw with the latest draft, including maps arriving after ready's budget.
     if (!currentModel) updateParams();
-    controls.update(); renderer.render(scene, camera);
-    if(scene.children.some(o=>o.name==='editor-gizmo3d')) {
+    controls.update();
+    const compared = comparison?.draw();
+    if (!compared) renderer.render(scene, camera);
+    if(!compared && scene.children.some(o=>o.name==='editor-gizmo3d')) {
       // The background would repaint over the first pass.
       const mask=camera.layers.mask,autoClear=renderer.autoClear,background=scene.background;
       try { camera.layers.set(GIZMO_LAYER);renderer.autoClear=false;scene.background=null;renderer.clearDepth?.();renderer.render(scene,camera); }
@@ -511,7 +548,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
     gizmoView:{scene,camera,renderer3:renderer,controls,state:{camera:'orbit'},groups:{levels:{}}},
     setMaterial, setShape, setLight, setModel, setWireframe, isWireframe: () => wireframe,
     partAt, hitAt, setAnchors, highlightPart, highlightedPart: () => activeHighlight, partScreenPoint,
-    captureThumbnail, setDropHandler: fn => { dropHandler = fn; }, setActive, resize,
+    captureThumbnail, setComparison, setDropHandler: fn => { dropHandler = fn; }, setActive, resize,
     get currentModel() { return currentModel; },
     get anchorGroup() { return anchorGroup; },
     dispose() {
@@ -519,6 +556,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
       canvasAbort.abort(); observer.disconnect(); controls.dispose();
       // Detach borrowed model & overlays before disposing preview-owned geometries.
       clearAnchorGroup();
+      setComparison(null);
       modelHolder.clear(); wireGroup.clear(); highlightGroup.clear(); currentModel = null;
       material.dispose(); wireMaterial.dispose(); highlightFillMat.dispose(); highlightOutlineMat.dispose(); highlightEdgeMat.dispose();
       const geometries = new Set();

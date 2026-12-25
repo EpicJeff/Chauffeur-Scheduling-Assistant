@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { generateLevel, frame, LOD_TEXTURE_SIZES } from './model_lods.js';
-import { partKeys, DEFAULT_LOD_PERCENT, DEFAULT_LOD_REDUCE, lodReduce, needsFullLevel, sameLodReduce } from './model_parts.js';
+import { partKeys, DEFAULT_LOD_PERCENT, lodReduce, needsFullLevel, sameLodReduce } from './model_parts.js';
 import { base, rememberImport, disposeObject } from './twin_library.js';
 
 const check = signal => { if (signal?.aborted) throw Object.assign(new Error('Making lighter versions cancelled.'), { cancelled: true }); };
@@ -92,7 +92,7 @@ export function pendingLevels(record, regenerate = !record.parts_version) {
     if (!level && !needsFullLevel(record)) return false;
     const old = record.lods?.find(l => l.name === name);
     return regenerate || !old || !(old.revision >= 1) || (old.percent ?? DEFAULT_LOD_PERCENT[level]) !== percent
-      || !sameLodReduce(lodReduce(record, level), old.reduce ?? DEFAULT_LOD_REDUCE);
+      || !sameLodReduce(lodReduce(record, level), lodReduce({ lod_reduce: [old.reduce] }, 0));
   });
 }
 

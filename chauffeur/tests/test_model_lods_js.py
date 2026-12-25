@@ -57,6 +57,85 @@ const face = mesh => Array.from(mesh.geometry.index.array, index => mesh.geometr
 const meshFor = (root, key) => root.children.find(mesh => mesh.material.userData.partKey === key);
 const details = model => model.children.map(({geometry,material}) => [material.userData, attrs(geometry), Array.from(geometry.index.array)]);
 {
+  const {simplifyModel} = await import(file('static/twin/lod_worker.js'));
+  const position = array => ({itemSize:3, array:Float32Array.from(array)});
+  const corners = (mesh, axis = 2) => Array.from(mesh.indices, i => mesh.attributes.normal.array[i*3+axis]);
+  const reduce = async (points, indices, normals, method, doubled, ratio=1, simplifier=MeshoptSimplifier) => {
+    const result = await simplifyModel({parts:[{slot:0,chunks:[{indices:Uint32Array.from(indices),
+      attributes:{position:position(points),normal:position(normals)}}]}], ratio, reduce:rowFor(method, 10, doubled)},simplifier);
+    return result.meshes[0];
+  };
+  for (const method of ['merge','crude']) for (const doubled of [false,true]) {
+    const geometry = new THREE.PlaneGeometry(1,1,16,16);
+    const points = geometry.attributes.position.array, indices = geometry.index.array;
+    const normals = geometry.attributes.normal.array;
+    const patch = await reduce(points,indices,normals.map(x=>-x),method,doubled,.25);
+    assert.ok(patch.indices.length < indices.length, `${method} reduces the reversed patch`);
+    assert.ok(corners(patch).every(z=>z===-1), `${method} keeps the reversed patch dark`);
+    const normal = await reduce(tri,[0,1,2],[0,0,1,0,0,1,0,0,1],method,doubled);
+    // d3d6cab9f emits these buffers for the ordinary triangle.
+    assert.deepEqual(Buffer.from(normal.attributes.position.array.buffer),Buffer.from(Float32Array.from(tri).buffer));
+    assert.deepEqual(Buffer.from(normal.attributes.normal.array.buffer),Buffer.from(Float32Array.from([0,0,1,0,0,1,0,0,1]).buffer));
+    assert.deepEqual(normal.indices,Uint32Array.from([0,1,2]));
+    const s = Math.fround(Math.SQRT1_2);
+    const both = await reduce([...tri,0,0,1],[0,1,2,0,3,1],[0,-s,s,0,-s,s,0,0,1,0,-1,0],method,doubled);
+    assert.deepEqual(corners(both,1),[-s,-s,0,-s,-1,-s], 'shared edge preserves both uses of authored normals');
+    const opposite = await reduce(tri,[0,1,2,0,2,1],[0,0,-1,0,0,-1,0,0,-1],method,doubled);
+    assert.deepEqual(corners(opposite), doubled ? [-1,-1,-1] : [-1,-1,-1,-1,-1,-1]);
+    geometry.dispose();
+  }
+  for (const reversedFirst of [false,true]) {
+    const points = [], indices = [], normals = [];
+    for (const reversed of [reversedFirst,!reversedFirst]) {
+      const patch = new THREE.PlaneGeometry(1,1,8,8).translate(reversed ? .5 : -.5,0,0);
+      const offset = points.length/3;
+      points.push(...patch.attributes.position.array);
+      normals.push(...patch.attributes.normal.array.map(n=>reversed ? -n : n));
+      indices.push(...patch.index.array.map(i=>i+offset));
+      patch.dispose();
+    }
+    for (const method of ['merge','crude']) for (const ratio of [1,.25]) {
+      const mesh = await reduce(points,indices,normals,method,false,ratio);
+      assert.ok(ratio===1 ? mesh.indices.length===indices.length : mesh.indices.length<indices.length);
+      const z = corners(mesh);
+      for (let i=0; i<mesh.indices.length; i+=3) {
+        const xs = Array.from(mesh.indices.subarray(i,i+3), id=>mesh.attributes.position.array[id*3]);
+        if (Math.max(...xs)<=0 || ratio===1) {
+          const expected = Math.max(...xs)<=0 ? 1 : -1;
+          assert.deepEqual(z.slice(i,i+3),[expected,expected,expected],
+            `${method} ratio ${ratio}, reversed first ${reversedFirst}, face at ${xs}`);
+        }
+      }
+    }
+  }
+  const torus = new THREE.TorusGeometry(2, .3, 24, 64);
+  const reversedNormals = torus.attributes.normal.array.map(n => -n);
+  for (const method of ['merge', 'crude']) {
+    const mesh = await reduce(torus.attributes.position.array, torus.index.array, reversedNormals, method, false, .05);
+    assert.ok(mesh.indices.length < torus.index.count, `${method} reduces the reversed torus`);
+    const point = id => new THREE.Vector3().fromArray(mesh.attributes.position.array, id * 3);
+    const authored = id => new THREE.Vector3().fromArray(mesh.attributes.normal.array, id * 3);
+    for (let i = 0; i < mesh.indices.length; i += 3) {
+      const [a, b, c] = mesh.indices.subarray(i, i + 3);
+      const geometric = point(b).sub(point(a)).cross(point(c).sub(point(a))).normalize();
+      for (const id of [a, b, c]) {
+        assert.ok(authored(id).dot(geometric) <= 1e-6, `${method} face ${i / 3} corner ${id} stays reversed`);
+      }
+    }
+  }
+  torus.dispose();
+  // Force the precise winding change Crude can produce during a collapse.
+  const geometry = new THREE.PlaneGeometry(1,1,16,16);
+  const flip = {getScale:MeshoptSimplifier.getScale, simplifySloppy:input=>[Uint32Array.of(input[0],input[2],input[1]),0]};
+  for (const doubled of [false,true]) {
+    const mesh = await reduce(geometry.attributes.position.array,geometry.index.array,
+      geometry.attributes.normal.array,'crude',doubled,.25,flip);
+    assert.deepEqual(corners(mesh),[-1,-1,-1], 'a flipped result face uses its geometric fallback');
+  }
+  geometry.dispose();
+  console.log('ok reversed original faces, shared corners, and flipped Crude faces');
+}
+{
   const paint = part('paint'), panel = part('panel'), glass = part('glass');
   paint.userData.viewingOpaque = true;
   const positions = geometryFrom([...tri,...tri,...tri]);

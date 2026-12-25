@@ -310,6 +310,7 @@ globalThis.Renderer = class {
   constructor() {
     this.domElement = new Element('canvas'); this.shadowMap = {};
     this.info = {autoReset:true, render: {calls: 0, triangles: 0}, reset() { this.render.calls = this.render.triangles = 0; }};
+    this.viewport = new RendererTypes.Vector4(); this.scissor = new RendererTypes.Vector4(); this.scissorTest = false;
     this.pixelRatio = 1; this.size = new RendererTypes.Vector2(1,1); this.target = null;
     this.autoClear = true; this.color = new RendererTypes.Color(); this.alpha = 1;
     this.toneMappingExposure = 1; this.outputColorSpace = RendererTypes.SRGBColorSpace;
@@ -320,6 +321,12 @@ globalThis.Renderer = class {
   getContext() { return {getExtension: () => null}; }
   setSize(w,h) { this.size.set(w,h); this.domElement.width = Math.floor(w*this.pixelRatio); this.domElement.height = Math.floor(h*this.pixelRatio); }
   getSize(v) { return v.copy(this.size); }
+  getViewport(v) { return v.copy(this.viewport); }
+  getScissor(v) { return v.copy(this.scissor); }
+  setViewport(x,y,w,h) { if (x.isVector4) this.viewport.copy(x); else this.viewport.set(x,y,w,h); }
+  setScissor(x,y,w,h) { if (x.isVector4) this.scissor.copy(x); else this.scissor.set(x,y,w,h); }
+  getScissorTest() { return this.scissorTest; }
+  setScissorTest(on) { this.scissorTest = on; }
   setRenderTarget(t,face=0,mip=0) { this.target=t; this.face=face; this.mip=mip; }
   getRenderTarget() { return this.target; }
   getActiveCubeFace() { return this.face || 0; } getActiveMipmapLevel() { return this.mip || 0; }
