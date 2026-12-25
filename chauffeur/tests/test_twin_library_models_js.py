@@ -503,7 +503,7 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
         throw Object.assign(new Error('This model changed in another tab.'), { status: 409, record: clone(rec) });
       }
       const h = history.get(id) || { undo: [], redo: [] };
-      const snap = r => ({ lod_percent: clone(r.lod_percent), fix: clone(r.fix), materials: clone(r.materials), glow: clone(r.glow || []), anchors: clone(r.anchors || []) });
+      const snap = r => ({ lod_percent: clone(r.lod_percent), lod_reduce: clone(r.lod_reduce), fix: clone(r.fix), materials: clone(r.materials), glow: clone(r.glow || []), anchors: clone(r.anchors || []) });
       if (op === 'undo') {
         const prev = h.undo.pop();
         if (!prev) throw Object.assign(new Error('No model undo is available.'), { status: 400 });
@@ -516,7 +516,7 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
         Object.assign(rec, next);
       } else if (op === 'reset') {
         h.undo.push(snap(rec)); h.redo = [];
-        rec.lod_percent = [100, 25, 5]; rec.fix = { turn: 0 }; rec.materials = {}; rec.glow = []; rec.anchors = [];
+        rec.lod_percent = [100, 25, 5]; delete rec.lod_reduce; rec.fix = { turn: 0 }; rec.materials = {}; rec.glow = []; rec.anchors = [];
       }
       rec.revision += 1;
       return clone(rec);
@@ -535,7 +535,7 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
           throw Object.assign(new Error('This model changed in another tab. Reload its current record.'), { status: 409, record: clone(rec) });
         }
         const h = history.get(id) || { undo: [], redo: [] };
-        h.undo.push({ lod_percent: clone(rec.lod_percent), fix: clone(rec.fix), materials: clone(rec.materials), glow: clone(rec.glow || []), anchors: clone(rec.anchors || []) });
+        h.undo.push({ lod_percent: clone(rec.lod_percent), lod_reduce: clone(rec.lod_reduce), fix: clone(rec.fix), materials: clone(rec.materials), glow: clone(rec.glow || []), anchors: clone(rec.anchors || []) });
         h.redo = [];
         if ('parts' in body) rec.parts = clone(body.parts);
         if ('parts_version' in body) rec.parts_version = body.parts_version;
@@ -548,6 +548,12 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
               if (i === 0 && rec.lod_percent[0] === 100) delete rec.files['lod0.glb'];
             }
           });
+        }
+        if ('lod_reduce' in body) {
+          const {lodReduce, sameLodReduce} = await import(file('static/twin/model_parts.js'));
+          const old = [0,1,2].map(i => lodReduce(rec,i));
+          rec.lod_reduce = clone(body.lod_reduce);
+          rec.lods = rec.lods.filter(lod => sameLodReduce(old[Number(lod.name[3])],lodReduce(rec,Number(lod.name[3]))));
         }
         if ('fix' in body) rec.fix = clone(body.fix);
         if ('materials' in body) rec.materials = clone(body.materials);
@@ -577,12 +583,13 @@ function createHarness({ initialSearch = '?model=' + MODEL_ID, models: seedModel
       if (up.meta.lod && up.meta.asset_id) {
         const rec = models.get(up.meta.asset_id);
         const idx = ['lod0.glb', 'lod1.glb', 'lod2.glb'].indexOf(up.meta.lod);
-        if (rec.lod_percent[idx] !== up.meta.percent) {
+        const {lodReduce, sameLodReduce} = await import(file('static/twin/model_parts.js'));
+        if (rec.lod_percent[idx] !== up.meta.percent || !sameLodReduce(lodReduce(rec,idx),up.meta.reduce)) {
           throw Object.assign(new Error('These detail percentages changed. Rebuild the current level.'), { status: 409, record: clone(rec) });
         }
         const prevRev = rec.lods.find(l => l.name === up.meta.lod)?.revision || 0;
         rec.lods = rec.lods.filter(l => l.name !== up.meta.lod);
-        rec.lods.push({ name: up.meta.lod, triangles: Math.max(12, Math.round(1056 * up.meta.percent / 100)), bytes: up.meta.size || 2048, percent: up.meta.percent, revision: prevRev + 1 });
+        rec.lods.push({ name: up.meta.lod, triangles: Math.max(12, Math.round(1056 * up.meta.percent / 100)), bytes: up.meta.size || 2048, percent: up.meta.percent, reduce: up.meta.reduce, reduce_result: up.meta.reduce_result, revision: prevRev + 1 });
         rec.files[up.meta.lod] = true;
         rec.revision += 1;
         return clone(rec);
@@ -2416,6 +2423,179 @@ await test('area_line_anchor_controls_preview_and_glow_part_pick',async()=>{
  a=c.models.get(MODEL_ID).anchors[0];assert.equal(a.to[0],.6096);assert.ok(!a.size);assert.ok(!a.glow_part);
  assert.ok(preview.anchorGroup.children[0].children.some(o=>o.isLine),'line preview');
  }finally{c.cleanup(page);}
+});
+
+await test('reducer_controls_save_three_rows_and_undo_one_edit', async () => {
+  const c = createHarness();
+  const page = mountLibraryPage(c.host,{api:c.api});
+  const control = (field,level=1) => c.host.querySelector(`[data-lod-${field}="${level}"]`);
+  try {
+    await page.ready;
+    assert.equal(control('doubled').disabled,true);
+    assert.equal(control('doubled').checked,false);
+    control('drift').focus();
+    await edit(control('drift'),'change',{value:'10.1'});
+    assert.equal(control('drift').value,'1');
+    assert.match(c.alerts.pop(),/0.1 to 10/);
+    await Promise.all([edit(control('percent'),'change',{value:'30'}),edit(control('method'),'change',{value:'merge'})]);
+    await pause(60);
+    assert.deepEqual(c.models.get(MODEL_ID).lod_percent,[100,30,5]);
+    assert.equal(control('doubled').disabled,false);
+    await edit(control('drift'),'change',{value:'1.7'});
+    control('doubled').checked=true;
+    await fire(control('doubled'),'change');
+    await pause(60);
+    const patches=c.calls.filter(call=>call.method==='PATCH'&&call.body.lod_reduce);
+    const careful={method:'careful',drift:1,doubled:false};
+    assert.equal(patches.length,3);
+    assert.deepEqual(patches[2].body.lod_reduce,[careful,{method:'merge',drift:1.7,doubled:true},careful]);
+    await click(c.host.querySelector('[data-action="undo"]'));await pause(30);
+    assert.deepEqual(c.models.get(MODEL_ID).lod_reduce[1],{method:'merge',drift:1.7,doubled:false});
+    await page.modelsView.select(BUILTIN_ID);
+    assert.equal(c.host.querySelector('[data-model-levels]'),null);
+    assert.equal(c.host.querySelector('[data-action="compare"]').hidden,true);
+  } finally {c.cleanup(page);}
+});
+
+await test('level_results_and_generated_full', async () => {
+  const {levelResult}=await import(file('static/twin/library_page/detail_levels.js'));
+  const result=(method,drift,extra={})=>levelResult({triangles:120,percent:20,...extra},500,{method,drift});
+  assert.match(result('careful',1),/goal 100.*try Merge first or Crude/);
+  assert.match(result('merge',1),/try Crude, or allow more drift/);
+  assert.match(result('crude',1),/allow more drift/);
+  assert.match(result('crude',10),/this is as light as it gets/);
+  assert.doesNotMatch(result('crude',10,{triangles:110}),/over goal/);
+  assert.doesNotMatch(result('crude',10,{percent:100,goal:1}),/over goal/);
+  assert.match(result('careful',1,{goal:95}),/goal 95/);
+  assert.match(result('merge',1,{building:true}),/Making this level/);
+  const reduce={method:'merge',drift:1,doubled:false}, model=makeModel(MODEL_ID);
+  model.lod_reduce=[reduce,null,null];
+  model.lods.push({name:'lod0.glb',triangles:741,bytes:2048,percent:100,reduce,revision:1});
+  model.files['lod0.glb']=true;
+  const c=createHarness({models:[model]}), page=mountLibraryPage(c.host,{api:c.api});
+  try {
+    await page.ready;
+    assert.match(c.host.querySelector('[data-model-level="0"]').textContent,/741 tris/);
+    assert.equal(page.modelsView.preview.currentModel.userData.modelMaterialKey[1],'lod0.glb');
+  } finally {c.cleanup(page);}
+});
+
+await test('compare_draws_and_restores_one_renderer_and_camera', async () => {
+  const {createPreview}=await import(file('static/twin/library_page/preview.js'));
+  const {compareCaption}=await import(file('static/twin/library_page/model_comparison.js'));
+  const canvas=document.createElement('canvas');canvas.clientWidth=700;canvas.clientHeight=400;
+  const preview=createPreview(canvas);
+  const {camera,controls,renderer3:renderer}=preview.gizmoView;
+  const mesh=new THREE.Mesh(new THREE.BoxGeometry(2,2,2),new THREE.MeshStandardMaterial());
+  mesh.userData.partKey='block';
+  const source=mesh.clone();
+  preview.setModel(mesh,{refit:true});
+  const cameraState=()=>[...camera.position.toArray(),...controls.target.toArray(),camera.fov,camera.near,camera.far,controls.minDistance,controls.maxDistance];
+  const initial=cameraState(), draws=[];
+  renderer.render=(scene,view)=>{scene.updateMatrixWorld(true);draws.push([scene,view,renderer.viewport.toArray()]);};
+  const frame=()=>{draws.length=0;tick();return draws.length;};
+  try {
+    assert.equal(frame(),1);
+    renderer.setViewport(1,2,3,4);renderer.setScissor(4,3,2,1);
+    preview.setComparison(source);
+    assert.equal(frame(),2);
+    assert.equal(draws[0][0],draws[1][0]);
+    assert.equal(draws[0][1],camera);assert.equal(draws[1][1],camera);
+    assert.deepEqual(draws.map(draw=>draw[2]),[[0,0,350,400],[350,0,350,400]]);
+    assert.deepEqual(renderer.viewport.toArray(),[1,2,3,4]);
+    assert.deepEqual(renderer.scissor.toArray(),[4,3,2,1]);
+    assert.equal(renderer.scissorTest,false);
+    const point=preview.partScreenPoint('block'), rect=canvas.getBoundingClientRect();
+    assert.equal(preview.partAt(point.x,point.y),'block');
+    assert.equal(preview.partAt(point.x-rect.width/2,point.y),null);
+    for (const span of [.1,30]) {
+      source.scale.setScalar(span/2);
+      const radius=Math.sqrt(3)*span/2;
+      for (const width of [400,700]) {
+        canvas.clientWidth=width;preview.resize();
+        for (const [level,k] of [4,8,24].entries()) {
+          preview.setComparison(source,{distance:'use',level});
+          const expected=2*Math.atan(Math.tan(19*Math.PI/180)*(width===400?200:400)/1080)*180/Math.PI;
+          assert.ok(Math.abs(camera.position.distanceTo(controls.target)-k*radius)<1e-8);
+          assert.ok(Math.abs(camera.fov-expected)<1e-8);
+          assert.equal(controls.enableZoom,false);assert.equal(controls.minDistance,controls.maxDistance);
+          assert.ok(camera.near<(k-1)*radius && camera.far>(k+1)*radius);
+        }
+      }
+    }
+    assert.match(compareCaption(0,1),/High and Medium.*26.2 ft/);
+    assert.match(compareCaption(1,1),/26.2 to 78.7 ft; Medium/);
+    assert.match(compareCaption(2,1),/78.7 ft; Low uses it at every distance/);
+    preview.setComparison(null);
+    assert.equal(frame(),1);
+    assert.deepEqual(cameraState(),initial);
+  } finally {preview.dispose();mesh.geometry.dispose();mesh.material.dispose();}
+});
+
+await test('compare_source_released_on_toggle_switch_stop_and_failure', async () => {
+  const {mountModels}=await import(file('static/twin/library_page/models.js'));
+  const c=createHarness();
+  let pending,mode='ok',loads=0,releases=0;
+  const loadModel=async(id,kit,late,options)=>{
+    if (!options.source||!late) return lib.loadModel(id,kit,late,options);
+    loads++;
+    if(mode==='fail')return null;
+    if(mode==='pending')await new Promise(resolve=>{pending=resolve;});
+    const object=new THREE.Mesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial());
+    object.geometry.addEventListener('dispose',()=>releases++);
+    return object;
+  };
+  const page=mountModels(c.host,{api:c.api,initialModelId:MODEL_ID,loadModel});
+  const button=()=>c.host.querySelector('[data-action="compare"]');
+  try {
+    await page.ready;assert.equal(loads,0);
+    await click(button());await pause(10);assert.equal(loads,1);
+    await click(c.host.querySelector('[data-action="compare-in-use"]'));
+    await click(c.host.querySelector('[data-model-level="1"]'));await pause(10);assert.equal(loads,1);
+    await click(button());assert.equal(releases,1);
+    mode='pending';const loading=click(button());await pause(10);
+    await page.select(BUILTIN_ID);pending();await loading;await pause(10);
+    assert.equal(releases,2);
+    await page.select(MODEL_ID);
+    mode='fail';await click(button());await pause(10);
+    assert.match(c.alerts.at(-1),/original model could not be loaded/);
+    assert.equal(button().getAttribute('aria-pressed'),'false');
+    mode='ok';await click(button());await pause(10);page.stop();assert.equal(releases,3);
+  } finally {c.cleanup(page);}
+});
+
+await test('stale build after a reducer edit cannot attach or report a conflict', async () => {
+  const {mountModels}=await import(file('static/twin/library_page/models.js'));
+  const c=createHarness();
+  let releaseOld, oldSignal, resultingJob;
+  const buildLevels=async(record,source,job)=>{
+    const method=record.lod_reduce?.[1].method;
+    if(method==='merge'){
+      oldSignal=job.signal;
+      await new Promise(resolve=>{releaseOld=resolve;});
+      await job.levelReady(source,1,{...record,name:'Stale result'});
+      throw Object.assign(new Error('Stale reducer'),{status:409,record});
+    }
+    if(method==='crude')resultingJob=record;
+    return record;
+  };
+  const page=mountModels(c.host,{api:c.api,initialModelId:MODEL_ID,buildLevels});
+  try {
+    await page.ready;
+    const mid=c.host.querySelector('[data-lod-method="1"]');
+    await edit(mid,'change',{value:'merge'});
+    for(let i=0;i<20&&!releaseOld;i++)await pause(10);
+    assert.ok(releaseOld);
+    assert.match(c.host.querySelector('[data-lod-result="1"]').textContent,/Making this level/);
+    await edit(mid,'change',{value:'crude'});
+    for(let i=0;i<20&&!oldSignal.aborted;i++)await pause(10);
+    assert.equal(oldSignal.aborted,true);
+    releaseOld();
+    for(let i=0;i<20&&!resultingJob;i++)await pause(10);
+    assert.equal(resultingJob.lod_reduce[1].method,'crude');
+    assert.equal(c.alerts.length,0);
+    assert.doesNotMatch(c.host.textContent,/Stale result/);
+  } finally {c.cleanup(page);}
 });
 finish();
 """

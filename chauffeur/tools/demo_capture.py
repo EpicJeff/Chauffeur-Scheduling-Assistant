@@ -94,7 +94,7 @@ OPT_IN_SHOTS += ('twin-sky-orbit', 'twin-first-person')
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
 OPT_IN_SHOTS += RICH_PART_SHOTS
-OPT_IN_SHOTS += ('library-models-online',)
+OPT_IN_SHOTS += ('library-models-online', 'library-models-compare')
 FIRE_SHOTS = ('twin-fire-default', 'twin-fire-pit-close', 'twin-fire-gas-close',
               'twin-fire-fireplace-close', 'twin-fire-effect-close', 'twin-fire-smoke-close')
 OPT_IN_SHOTS += FIRE_SHOTS
@@ -312,6 +312,7 @@ SURFACE_LABELS.update({name: 'Placed speaker playing and idle' for name in
                      ('twin-speaker', 'twin-speaker-playing', 'twin-speaker-idle')})
 SURFACE_LABELS.update(dict(zip(SKY_ORBIT_STILLS, ('house orbit at its default height', 'house orbit at eye height', 'look-up tilt at a high sun'))))
 SURFACE_LABELS['library-models-online'] = 'online model library'
+SURFACE_LABELS['library-models-compare'] = 'model detail comparison'
 SURFACE_LABELS.update(dict(zip(FIRE_SHOTS, ('all fires at night, default overview',
     'wood fire pit at night', 'round and linear gas tables at night',
     'porch fireplace at night', 'fire effect trough at night', 'wood smoke above the flame tips at night'))))
@@ -1132,6 +1133,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && document.querySelector('[data-plant-name]')?.value === 'Demo Weeping Maple'
       && Number(document.querySelector('[data-plant-cost]')?.dataset.triangles) > 0;
   }
+  if (shot === 'library-models-compare') {
+    ready = path.endsWith('/house/library') && seen('[data-action="compare"]');
+    if (final) ready = ready && seen('.library-compare-labels')
+      && document.querySelector('[data-model-level="1"]')?.getAttribute('aria-pressed') === 'true'
+      && document.querySelector('[data-lod-method="1"]')?.value === 'merge';
+  }
   if (shot === 'library-models-online') {
     const online = document.querySelector('[data-models-online]');
     ready = path.endsWith('/house/library') && seen('[data-library-tab="models"][aria-selected="true"]') && !!online;
@@ -1416,7 +1423,7 @@ def _assert_surface(page, name, final=False):
 
 
 def _wait_surface(page, name):
-    timeout = MODEL_READY_TIMEOUT if name in ('library-models', 'library-model-pieces', 'library-anchor-rotation', 'library-default-mount') else TWIN_READY_TIMEOUT if name.startswith('twin-') else READY_TIMEOUT
+    timeout = MODEL_READY_TIMEOUT if name in ('library-models', 'library-model-pieces', 'library-anchor-rotation', 'library-default-mount', 'library-models-compare') else TWIN_READY_TIMEOUT if name.startswith('twin-') else READY_TIMEOUT
     with _shot_stage(name, SURFACE_LABELS[name], timeout=timeout):
         page.wait_for_function(
             '(spec) => { const s = (' + SURFACE_STATE + ')(spec); return s.blocked || s.ready; }',
@@ -4214,13 +4221,14 @@ def _capture_pages(served, data, token, out, shots):
                             data.setdefault('plant_species_stats', {})[still] = page.evaluate('() => window.__twin.stats()')
                             page.screenshot(path=str(out / (still + '.png')), full_page=False, animations='disabled')
             print('plant species stats', data['plant_species_stats'])
-        for library_shot in ('library-models', 'library-anchor-rotation', 'library-default-mount', 'library-models-online'):
+        for library_shot in ('library-models', 'library-anchor-rotation', 'library-default-mount', 'library-models-online', 'library-models-compare'):
             if library_shot not in shots:
                 continue
-            from tools.demo_seed import seed_library_model, seed_library_anchor_rotation, seed_library_default_mount
+            from tools.demo_seed import seed_library_model, seed_library_anchor_rotation, seed_library_default_mount, seed_library_compare
             with _shot_stage(library_shot, 'model seed'):
                 asset_id = (seed_library_default_mount() if library_shot == 'library-default-mount'
-                            else seed_library_anchor_rotation() if library_shot == 'library-anchor-rotation' else seed_library_model())
+                            else seed_library_anchor_rotation() if library_shot == 'library-anchor-rotation'
+                            else seed_library_compare() if library_shot == 'library-models-compare' else seed_library_model())
             with desktop.context.browser.new_context(viewport=dict(width=1600, height=900),
                     device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
                     service_workers='block') as library_context:
@@ -4248,6 +4256,10 @@ def _capture_pages(served, data, token, out, shots):
                     page.wait_for_selector(f'[data-model-part="{part_key}"]', state='visible', timeout=MODEL_READY_TIMEOUT)
                     if library_shot == 'library-models-online':
                         page.locator('[data-models-online] summary').click()
+                    elif library_shot == 'library-models-compare':
+                        page.locator('[data-model-level="1"]').click(timeout=MODEL_READY_TIMEOUT)
+                        page.locator('[data-action="compare"]').click(timeout=MODEL_READY_TIMEOUT)
+                        page.locator('[data-model-levels]').scroll_into_view_if_needed()
                     elif library_shot == 'library-default-mount':
                         page.locator('[data-default-mount]').scroll_into_view_if_needed()
                     else:

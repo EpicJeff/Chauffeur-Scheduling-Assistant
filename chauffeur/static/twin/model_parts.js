@@ -9,7 +9,9 @@ const REDUCE_KEYS = Object.keys(DEFAULT_LOD_REDUCE);
 
 export function lodReduce(record, level) {
   const row = record?.lod_reduce?.[level];
-  return { ...DEFAULT_LOD_REDUCE, ...row };
+  const normalized = { ...DEFAULT_LOD_REDUCE, ...row };
+  if (normalized.method === 'careful') normalized.doubled = false;
+  return normalized;
 }
 
 export const sameLodReduce = (a, b = DEFAULT_LOD_REDUCE) => REDUCE_KEYS.every(key => a[key] === b[key]);
