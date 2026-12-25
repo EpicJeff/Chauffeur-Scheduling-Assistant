@@ -663,6 +663,20 @@ await regression('colour batches preserve independent shadow flags', async () =>
         [[false, false, 6], [true, false, 12], [false, true, 6]]);
     frame.dispose();
 });
+
+await regression('the stage finds its haze already bound, so the warmed programs are the drawn ones', async () => {
+    const scene = new THREE.Scene(), stage = installStageHaze(scene);
+    scene.add(indexedWall(0));
+    stage.prepare(scene);
+    const frame = fixtureFrame(scene);
+    await frame.apply();
+    const materials = scene.children.filter(node => node.name === 'Baked colour').map(node => node.material);
+    assert(materials.length);
+    const before = materials.map(material => [material.customProgramCacheKey(), material.onBeforeCompile]);
+    stage.prepare(scene);
+    assert.deepEqual(materials.map(material => [material.customProgramCacheKey(), material.onBeforeCompile]), before);
+    frame.dispose();
+});
 if (failures.length) throw new AggregateError(failures);
 """
 

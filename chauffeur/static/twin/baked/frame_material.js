@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {environmentBindings} from '../sky/stage_haze.js';
+import {environmentBindings, ownEnvironmentBindings} from '../sky/stage_haze.js';
 import {patchBakedWeather} from '../sky/weather_surface.js';
 
 const weather = /^weather-surface-(solid|lawn|roof)-1$/;
@@ -108,5 +108,6 @@ export function bakedMaterial(source, {sum, detail = null, manifest, kind, verte
                     ? `${surfaceRead(hasDetail)}\nvec3 outgoingLight = diffuseColor.rgb * bakedLight${glow};`
                     : `vec3 outgoingLight = diffuseColor.rgb * vBakedLight${glow};`);
     };
+    ownEnvironmentBindings(material, bindings);
     return material;
 }

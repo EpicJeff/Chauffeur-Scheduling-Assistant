@@ -25,6 +25,11 @@ export function inheritEnvironmentBindings(material, before) {
   const bindings = source ? new Map([...(source.inherited || []), ...source.bindings]) : inheritedBindings.get(before);
   if (bindings) inheritedBindings.set(material.onBeforeCompile, bindings);
 }
+// For a hook that applies environment patches itself. Binding one of these again
+// would change the program key and throw away a warmed program.
+export function ownEnvironmentBindings(material, bindings) {
+  inheritedBindings.set(material.onBeforeCompile, new Map(bindings));
+}
 
 function sameUniforms(a, b) {
   return a === b || a && Object.keys(a).length === Object.keys(b).length &&
