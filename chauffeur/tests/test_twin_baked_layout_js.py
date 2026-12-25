@@ -38,12 +38,13 @@ def run(script, payload=None):
 
 
 SCRIPT = r"""
+const {readPoints} = await baked('point_reader');
 const {buildTwin} = await import(file('static/twin/twin_generator.js'));
 const {buildAtlas} = await import(file('static/twin/bake/atlas.js'));
 const {BAKED_ROOM, bakedAtlas, layoutReport} = await baked('layout');
 const {modelCopies, placePoints} = await baked('model_points');
 const {exportScene} = await baked('scene_export');
-const {packPoints, readPoints} = await baked('point_map');
+const {packPoints} = await baked('point_map');
 assert.deepEqual(BAKED_ROOM, {density: 4, page: 1024, gutter: 2});
 const demo = buildTwin(input.plan, input.kit, 'low');
 await demo.ready;
@@ -90,7 +91,7 @@ console.log('Demo models', JSON.stringify({points: points.total,
 const demoExport = await exportScene({root: demo.root, atlas, copies, points, lamps: [], plan: furnished});
 assert.ok(demoExport.scene.groups[0].count > 0);
 assert.ok(demoExport.buffers.uv.every(Number.isFinite));
-assert.equal((await readPoints(demoExport.pointFile)).size, 4);
+assert.equal((await readPoints(demoExport.pointFile, demoExport.scene.points.raw)).size, 4);
 console.log('Demo points file', JSON.stringify({raw: packPoints(copies, points).byteLength,
     compressed: demoExport.pointFile.byteLength}));
 console.log('Demo export triangles', JSON.stringify(demoExport.scene.groups));

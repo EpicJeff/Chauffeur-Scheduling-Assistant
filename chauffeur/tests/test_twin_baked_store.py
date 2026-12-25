@@ -143,7 +143,7 @@ def test_points():
     data = zlib.compress(b'BPT1' + bytes(20))
     manifest = {**body(key, b'', tiles=(), columns=0), 'vertexPages': 1,
                 'models': [{'id': 'furniture:a', 'first': 0, 'count': 4}],
-                'points': {'bytes': len(data)}}
+                'points': {'bytes': len(data), 'raw': 24}}
     with tempfile.TemporaryDirectory() as folder, patch.object(twin_store, 'DATA_DIR', folder), Ctx() as c:
         runner = {'X-Runner-Token': mint(c)}
         base = f'{BASE}/{key}'
@@ -151,13 +151,19 @@ def test_points():
         assert c.client.put(base, headers=runner, json=manifest).status_code == 400
         assert c.client.get(url, headers=c.panel).status_code == 404
         assert c.client.put(url, headers=c.panel, content=data).status_code == 403
-        for invalid in (b'invalid', zlib.compress(b'wrong magic')):
+        for invalid in (b'invalid', zlib.compress(b'wrong magic'), data[:-1], data[:-1] + bytes([data[-1] ^ 1]),
+                        data + b'x', data + data, zlib.compress(b'BPT1')):
             assert c.client.put(url, headers=runner, content=invalid).status_code == 400
-        assert c.client.put(url, headers=runner, content=data).json() == {'bytes': len(data)}
+        # Force several bounded reads, then test the exact raw limit and one byte over it.
+        with patch.object(twin_baked, '_POINTS_CHUNK', 7), patch.object(twin_baked, '_MAX_POINTS_RAW_BYTES', 24):
+            over = zlib.compress(b'BPT1' + bytes(21))
+            assert c.client.put(url, headers=runner, content=over).status_code == 400
+            assert c.client.put(url, headers=runner, content=data).json() == {'bytes': len(data)}
         assert c.client.get(url, headers=c.panel).status_code == 404
         absent = {**manifest, 'models': [], 'points': None}
-        wrong = {**manifest, 'points': {'bytes': len(data) + 1}}
-        for invalid in (absent, wrong):
+        wrong = {**manifest, 'points': {'bytes': len(data) + 1, 'raw': 24}}
+        wrong_raw = {**manifest, 'points': {'bytes': len(data), 'raw': 25}}
+        for invalid in (absent, wrong, wrong_raw):
             assert c.client.put(base, headers=runner, json=invalid).status_code == 400
         assert c.client.put(base, headers=runner, json=manifest).status_code == 200
         for reader in (c.panel, c.mum, runner):

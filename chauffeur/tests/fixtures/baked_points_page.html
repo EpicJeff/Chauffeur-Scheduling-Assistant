@@ -1,0 +1,61 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Baked model points worker check</title>
+<output id="status">Preparing invented model points</output>
+<script type="importmap">
+{"imports":{"three":"../../static/vendor/three-r187/three.module.js","three/addons/":"../../static/vendor/three-r187/addons/"}}
+</script>
+<script type="module">
+import {BufferAttribute, Matrix4} from 'three';
+import {compressPoints, packPoints} from '../../static/twin/baked/point_map.js';
+import {loadPoints} from '../../static/twin/baked/point_worker.js';
+
+// Serve from the chauffeur directory, like fixtures/baked_sum_page.html.
+const status = document.querySelector('#status');
+const check = window.pointsCheck = {
+    done: false, equal: false, damagedError: null, longestBlockMs: 0, error: null,
+};
+try {
+    const corners = 99999;
+    const position = new BufferAttribute(new Float32Array(corners * 3), 3);
+    for (let i = 0; i < corners; i++) position.setXYZ(i, i % 101, i % 97, i % 89);
+    const part = {node: {geometry: {attributes: {position}}}, matrix: new Matrix4(),
+        vertex: i => i, corners, count: corners};
+    const copies = Array.from({length: 20}, (_, i) => {
+        const index = Uint32Array.from({length: corners}, (_, j) => (j + i) % corners);
+        return {id: `invented:${i}`, count: corners, meshes: [{part, front: {}, first: 0, points: {index}}]};
+    });
+    const models = copies.map(({id, count}) => ({id, count}));
+    const raw = packPoints(copies, {models});
+    const compressed = await compressPoints(raw);
+    // Exclude preparation and the full equality check from the load measurement.
+    const record = entries => {
+        for (const entry of entries) check.longestBlockMs = Math.max(check.longestBlockMs, entry.duration);
+    };
+    const observer = new PerformanceObserver(list => record(list.getEntries()));
+    observer.observe({type: 'longtask'});
+    let decoded;
+    try {
+        decoded = await loadPoints(compressed, {raw: raw.length});
+        await new Promise(resolve => setTimeout(resolve, 0));
+    } finally {
+        record(observer.takeRecords());
+        observer.disconnect();
+    }
+    check.equal = decoded.size === copies.length && copies.every(({id, count, meshes: [mesh]}) => {
+        const copy = decoded.get(id), saved = copy?.parts[0];
+        return copy?.count === count && saved.sourceTriangles === corners / 3
+            && saved.points.length === corners && saved.points.every((point, i) => point === mesh.points.index[i]);
+    });
+    try {
+        await loadPoints(compressed.subarray(0, -1), {raw: raw.length});
+    } catch (error) {
+        check.damagedError = error.message;
+    }
+} catch (error) {
+    check.error = error.message;
+} finally {
+    check.done = true;
+    status.value = JSON.stringify(check);
+}
+</script>

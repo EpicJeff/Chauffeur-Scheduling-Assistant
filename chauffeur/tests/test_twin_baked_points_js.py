@@ -2,6 +2,7 @@
 from test_twin_baked_layout_js import run
 
 SCRIPT = r"""
+const {readPoints} = await baked('point_reader');
 const {mergeStatic} = await import(file('static/twin/twin_generator.js'));
 const {applyObject} = await import(file('static/twin/objects.js'));
 
@@ -81,8 +82,25 @@ for (const [id, parts] of late) assert.deepEqual(cornerOrders[id], parts.map(par
     `${id} must have the same corner order in both merge paths`);
 
 const {splitLongEdges, pointsOf, modelCopies, placePoints, applyPoints, frontCorner, pointTexel} = await baked('model_points');
-const {packPoints, compressPoints, readPoints} = await baked('point_map');
-const decode = async (copies, points) => readPoints(await compressPoints(packPoints(copies, points)));
+const {packPoints, compressPoints} = await baked('point_map');
+const decode = async (copies, points) => {
+    const raw = packPoints(copies, points);
+    return readPoints(await compressPoints(raw), raw.length);
+};
+
+{
+// All four vertices still occur in the same order after adding a third face.
+const indexed = new THREE.Mesh(new THREE.PlaneGeometry(.08, .08), new THREE.MeshStandardMaterial());
+indexed.geometry.userData.bakeExcluded = true;
+indexed.userData = {kind: 'furniture', pieceId: 'indexed'};
+const indexedPlan = {site: {furniture: [{id: 'indexed', kind: 'chair', at: [0, 0]}]}};
+const indexedCopies = await modelCopies(indexed, indexedPlan);
+const indexedPoints = placePoints(indexedCopies, {page: 64});
+const indexedMap = await decode(indexedCopies, indexedPoints);
+indexed.geometry.setIndex([...indexed.geometry.index.array, 0, 2, 1]);
+assert.deepEqual((await applyPoints(indexed, indexedPlan, indexedMap, indexedPoints.models)).unlit.map(row => row.id),
+    ['furniture:indexed']);
+}
 
 function faceData(geometry, matrix, mirrored, number) {
     const p = geometry.attributes.position, n = geometry.attributes.normal;

@@ -3,6 +3,7 @@ import {boundMaterials, materialParts} from '../bake/bindings.js';
 import {bakeSamples} from '../bake/fixture_terms.js';
 import {fingerprint} from '../bake/geometry_key.js';
 import {bakeAuthoredGlow, bakeAuthoredMaterial} from '../bake/source.js';
+import {SOURCE_LAYER} from '../fixture_models.js';
 import {BAKED_ROOM} from './layout.js';
 import {materialSkip, movingReason, openingDoors, rounded} from './model_points.js';
 import {compressPoints, packPoints} from './point_map.js';
@@ -62,7 +63,8 @@ function blockerKey(mesh) {
 function* blockerMeshes(node, mapped, modelNodes, doors, skip) {
     if (node.isLOD || node.userData.viewingWalls === 'cut' || movingReason(node, doors)) return;
     const geometry = node.geometry;
-    if (node.isMesh && geometry?.attributes.position && !modelNodes.has(node) && !node.layers.isEnabled(31)) {
+    if (node.isMesh && geometry?.attributes.position && !modelNodes.has(node) && !node.layers.isEnabled(31)
+        && !node.layers.isEnabled(SOURCE_LAYER)) {
         const material = bakeAuthoredMaterial(null, node) || node.material;
         const reason = materialSkip(material, node);
         if (!reason && !node.isInstancedMesh && !node.userData.noBake && !node.userData.pendingImport
@@ -90,10 +92,14 @@ export async function exportScene({root, atlas, copies, points, lamps, plan,
     const skip = reason => { skipped[reason] = (skipped[reason] || 0) + 1; };
     const p = new THREE.Vector3(), n = new THREE.Vector3(), normalMatrix = new THREE.Matrix3();
 
-    async function materialId(material) {
-        if (materialIds.has(material)) return materialIds.get(material);
+    async function materialId(material, vertexMean) {
+        const key = vertexMean?.join(',') ?? '';
+        if (!materialIds.has(material)) materialIds.set(material, new Map());
+        const ids = materialIds.get(material);
+        if (ids.has(key)) return ids.get(key);
         const name = material.name || '';
         let rgb = vector(material.color) || [.5, .5, .5];
+        if (vertexMean) rgb = rgb.map((value, k) => value * vertexMean[k]);
         if (material.map) {
             if (!averages.has(material.map)) {
                 let mean = null;
@@ -111,20 +117,30 @@ export async function exportScene({root, atlas, copies, points, lamps, plan,
         if (materials.length > 65535) throw new Error('The scene exceeds the 16-bit material index.');
         const id = materials.length;
         materials.push({name, rgb, side: material.side, glow});
-        materialIds.set(material, id);
+        ids.set(key, id);
         return id;
     }
 
     async function write({geometry, matrix, material, faces, atlasUV, chart = -1, page = -1, pointIndex, first}) {
-        const id = await materialId(material);
-        const {position, normal, uv3} = geometry.attributes;
+        const {position, normal, uv3, color} = geometry.attributes;
+        const hasColors = material.vertexColors && color?.itemSize >= 3;
+        const firstFace = mats.length;
+        const rgb = [0, 0, 0];
+        const faceColor = hasColors ? [0, 0, 0] : null;
+        const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+        let area = 0;
         normalMatrix.getNormalMatrix(matrix);
         for (const face of faces) {
+            const start = positions.length;
+            faceColor?.fill(0);
             for (let k = 0; k < 3; k++) {
                 const offset = face * 3 + k;
                 const i = geometry.index?.getX(offset) ?? offset;
                 p.fromBufferAttribute(position, i).applyMatrix4(matrix);
                 positions.push(p.x, p.y, p.z);
+                if (faceColor) for (let channel = 0; channel < 3; channel++) {
+                    faceColor[channel] += color.getComponent(i, channel);
+                }
                 if (normal) n.fromBufferAttribute(normal, i).applyNormalMatrix(normalMatrix);
                 else n.set(0, 0, 0);
                 normals.push(n.x, n.y, n.z);
@@ -132,9 +148,20 @@ export async function exportScene({root, atlas, copies, points, lamps, plan,
                 else uvs.push(-1, -1);
                 corners.push(pointIndex ? first + pointIndex[i] : -1);
             }
-            mats.push(id);
+            if (faceColor) {
+                a.fromArray(positions, start);
+                b.fromArray(positions, start + 3).sub(a);
+                c.fromArray(positions, start + 6).sub(a);
+                // Cross product length is twice the world-space area.
+                const weight = b.cross(c).length();
+                area += weight;
+                for (let channel = 0; channel < 3; channel++) rgb[channel] += faceColor[channel] * weight;
+            }
+            mats.push(0);
             charts.push(chart, page);
         }
+        const id = await materialId(material, area > 0 ? rgb.map(value => value / (3 * area)) : null);
+        mats.fill(id, firstFace);
     }
 
     const group = name => groups.push({name, first: mats.length});
@@ -217,10 +244,11 @@ export async function exportScene({root, atlas, copies, points, lamps, plan,
     hash.add(Uint16Array.from(mats, id => assignments[id]));
     for (const blocker of blockers) hash.add(blocker.key);
 
-    const pointFile = points.models.length ? await compressPoints(packPoints(copies, points)) : null;
+    const rawPoints = points.models.length ? packPoints(copies, points) : null;
+    const pointFile = rawPoints ? await compressPoints(rawPoints) : null;
     const scene = {
         page: BAKED_ROOM.page, pages: atlas.room.pages, vertexPages: points.vertexPages,
-        layout, models: points.models, points: pointFile ? {bytes: pointFile.byteLength} : null,
+        layout, models: points.models, points: pointFile ? {bytes: pointFile.byteLength, raw: rawPoints.byteLength} : null,
         inputs: hash.key(), triangles: mats.length,
         groups, materials, lamps: sortedLamps, skipped, problems,
         charts: roomCharts.map(c => ({id: c.id, page: c.page, rect: [c.rect.x, c.rect.y, c.rect.w, c.rect.h],

@@ -11,6 +11,7 @@ import time
 import zlib
 from collections import OrderedDict
 from copy import deepcopy
+from io import BytesIO
 from pathlib import Path
 
 from services import twin_store
@@ -22,6 +23,9 @@ MAX_UPLOAD_BYTES = 64 * 1024 * 1024
 _MAX_COLUMNS = 32
 _POINTS_FILE = 'points.bin'
 _POINTS_MAGIC = b'BPT1'
+_POINTS_HEADER = 12
+_MAX_POINTS_RAW_BYTES = 512 * 1024 * 1024
+_POINTS_CHUNK = 64 * 1024
 _MAX_SAFE_INTEGER = 2**53 - 1
 _UPLOAD_GRACE = 24 * 60 * 60
 _KEY = re.compile(r'[0-9a-f]{32}')
@@ -89,9 +93,10 @@ def validate_baked(body):
         raise ValueError('The manifest must list its placed models.')
     points = body['points']
     if models:
-        if (not isinstance(points, dict) or points.keys() != {'bytes'}
-                or not _whole(points['bytes'], 1) or points['bytes'] > MAX_UPLOAD_BYTES):
-            raise ValueError('Baked model points must list the compressed file size when models are present.')
+        if (not isinstance(points, dict) or points.keys() != {'bytes', 'raw'}
+                or not _whole(points['bytes'], 1) or points['bytes'] > MAX_UPLOAD_BYTES
+                or not _whole(points['raw'], _POINTS_HEADER) or points['raw'] > _MAX_POINTS_RAW_BYTES):
+            raise ValueError('Baked model points must list valid compressed and unpacked file sizes.')
     elif points is not None:
         raise ValueError('Baked model points require at least one model.')
     model_ids = set()
@@ -316,18 +321,35 @@ def read_points(key):
         raise FileNotFoundError(_POINTS_FILE)
 
 
+def _point_raw_size(file):
+    inflater = zlib.decompressobj()
+    size = 0
+    prefix = b''
+    error = 'Upload a valid compressed baked model points file.'
+    try:
+        while chunk := file.read(_POINTS_CHUNK):
+            while chunk:
+                output = inflater.decompress(chunk, min(_POINTS_CHUNK, _MAX_POINTS_RAW_BYTES - size + 1))
+                size += len(output)
+                if len(prefix) < len(_POINTS_MAGIC):
+                    prefix += output[:len(_POINTS_MAGIC) - len(prefix)]
+                if size > _MAX_POINTS_RAW_BYTES or inflater.unused_data:
+                    raise ValueError(error)
+                chunk = inflater.unconsumed_tail
+    except zlib.error as exc:
+        raise ValueError(error) from exc
+    if not inflater.eof or size < _POINTS_HEADER or prefix != _POINTS_MAGIC:
+        raise ValueError(error)
+    return size
+
+
 def save_points(key, data):
     check_key(key)
     with _LOCK:
         directory = _root() / key
         if (directory / 'baked.json').exists():
             raise LayerConflict('A published baked light points file cannot be replaced.')
-        try:
-            prefix = zlib.decompressobj().decompress(data, len(_POINTS_MAGIC))
-        except zlib.error as exc:
-            raise ValueError('Upload a compressed baked model points file with a valid header.') from exc
-        if prefix != _POINTS_MAGIC:
-            raise ValueError('Upload a compressed baked model points file with a valid header.')
+        _point_raw_size(BytesIO(data))
         _write(directory / _POINTS_FILE, data)
 
 
@@ -340,6 +362,11 @@ def save_manifest(key, body):
         directory = _root() / key
         if not _points_match(directory, body):
             raise ValueError('The baked model points file must match the manifest.')
+        if body['points'] is not None:
+            with (directory / _POINTS_FILE).open('rb') as file:
+                raw_size = _point_raw_size(file)
+            if raw_size != body['points']['raw']:
+                raise ValueError('The unpacked baked model points size must match the manifest.')
         if not _files_match(directory, body):
             raise ValueError('Each packed light layer must match the file size and dimensions in the manifest.')
         directories = _directories()

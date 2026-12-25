@@ -1,3 +1,4 @@
+import {HEADER as POINT_HEADER, MAX_RAW_BYTES} from './point_reader.js';
 export const BAKED_VERSION = 1;
 export const TILE = 64;
 const MAX_COLUMNS = 32;
@@ -123,7 +124,8 @@ export function validateBaked(manifest) {
     }
     if (!Array.isArray(models)) throw new Error('The manifest must list its placed models.');
     const {points} = manifest;
-    if (models.length ? !hasFields(points, ['bytes']) || !whole(points.bytes, 1) || points.bytes > 64 * 1024 ** 2
+    if (models.length ? !hasFields(points, ['bytes', 'raw']) || !whole(points.bytes, 1) || points.bytes > 64 * 1024 ** 2
+            || !whole(points.raw, POINT_HEADER) || points.raw > MAX_RAW_BYTES
         : points !== null) {
         throw new Error('Baked model points must list the compressed file size when models are present.');
     }

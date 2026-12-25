@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {SOURCE_LAYER} from '../fixture_models.js';
 import {fingerprint} from '../bake/geometry_key.js';
 import {copyId, opaque} from '../bake/model_occluder_meshes.js';
 import {placedCopies} from '../bake/model_occluders.js';
@@ -437,23 +438,37 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause)} 
     const doors = openingDoors(plan);
     const placed = new Set(placedCopies(plan).map(copy => copy.id));
     const robots = new Set();
+    const proposed = new Set();
     const mobile = piece => ['mower', 'robot_vacuum', 'robot_mop'].includes(piece.object_kind);
     for (const b of plan.buildings || []) {
+        const ghostWalls = new Set((b.walls || []).filter(wall => wall.state === 'ghost').map(wall => wall.id));
         for (const opening of b.openings || []) {
-            if (opening.model) placed.add(copyId({kind: 'opening', buildingId: b.id, pieceId: opening.id}));
+            const id = copyId({kind: 'opening', buildingId: b.id, pieceId: opening.id});
+            if (opening.state === 'ghost' || ghostWalls.has(opening.wall)) proposed.add(id);
+            else if (opening.model) placed.add(id);
         }
-        for (const item of b.items || []) if (mobile(item)) robots.add(`item:${b.id}:${item.id}`);
+        for (const item of b.items || []) {
+            const id = `item:${b.id}:${item.id}`;
+            if (item.state === 'ghost') proposed.add(id);
+            if (mobile(item)) robots.add(id);
+        }
     }
-    for (const piece of plan.site?.furniture || []) if (mobile(piece)) robots.add(`furniture:${piece.id}`);
+    for (const kind of ['furniture', 'planting']) for (const piece of plan.site?.[kind] || []) {
+        const id = `${kind}:${piece.id}`;
+        if (piece.state === 'ghost') proposed.add(id);
+        if (kind === 'furniture' && mobile(piece)) robots.add(id);
+    }
+    for (const id of proposed) placed.delete(id);
     const copies = new Map(), skipped = {}, drawnNodes = new Set(), seen = new Set();
     root.updateWorldMatrix(true, false);
-    function* visit(node, owner = null, path = [], moving = null, fixture = null) {
+    function* visit(node, owner = null, path = [], moving = null, fixture = null, dock = false) {
         yield;
         const d = node.userData;
         const own = copyId(d) || (d.fixtureModel != null ? `fixture:${d.fixtureModel}` : null);
         if (own && own !== owner) path = [];
         owner = own || owner;
         fixture = d.fixtureModel == null ? fixture : own;
+        dock ||= d.twinRobot && !d.mobileRobot;
         moving ||= movingReason(node, doors) || (robots.has(owner) ? 'robot' : null);
         if (moving && placed.has(owner)) seen.add(owner);
         if (d.pendingImport || d.ghost) return;
@@ -463,13 +478,13 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause)} 
             const level = far || node.levels[0];
             if (level) {
                 level.object.updateWorldMatrix(false, false);
-                yield* visit(level.object, owner, path, moving, fixture);
+                yield* visit(level.object, owner, path, moving, fixture, dock);
             }
             return;
         }
         const geometry = node.geometry;
-        if (node.isMesh && geometry?.attributes.position && !node.layers.isEnabled(31)
-            && (fixture || d.fixtureModelBatch || geometry.userData.bakeExcluded)) {
+        if (node.isMesh && geometry?.attributes.position && !node.layers.isEnabled(31) && !node.layers.isEnabled(SOURCE_LAYER)
+            && (fixture || dock || moving === 'robot' || d.fixtureModelBatch || geometry.userData.bakeExcluded)) {
             const total = countOf(geometry);
             const entries = d.snapRanges || geometry.userData.snapRanges || [{...d, start: 0, count: total}];
             const material = bakeAuthoredMaterial(root, node) || node.material;
@@ -499,7 +514,7 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause)} 
         }
         for (const child of node.children) {
             child.updateWorldMatrix(false, false);
-            yield* visit(child, owner, owner ? [...path, child.name] : [], moving, fixture);
+            yield* visit(child, owner, owner ? [...path, child.name] : [], moving, fixture, dock);
         }
     }
     for (const part of visit(root)) {
@@ -607,14 +622,14 @@ export function pointMapRows(copies, {models}) {
     return copies.map(({id, meshes}) => ({
         id, count: counts.get(id), parts: meshes.map(mesh => {
             const parents = splitParents.get(mesh.front);
-            return {corners: mesh.part.corners, parents, triangles: parents && mesh.front.index.array,
+            return {corners: mesh.part.corners, sourceTriangles: mesh.part.count / 3, parents, triangles: parents && mesh.front.index.array,
                 points: mesh.points.index.map(point => mesh.first + point), check: checkCorners(mesh.part)};
         }),
     }));
 }
 
 function matches(part, saved, world) {
-    if (part.corners !== saved.corners) return false;
+    if (part.corners !== saved.corners || part.count / 3 !== saved.sourceTriangles) return false;
     const pos = part.node.geometry.attributes.position;
     for (const [i, x, y, z] of saved.check) {
         world.fromBufferAttribute(pos, part.vertex(i)).applyMatrix4(part.matrix);
@@ -684,6 +699,9 @@ async function litGeometry(part, saved, first, clock) {
     return geometry;
 }
 
+// Call pieceVisibility.restore() before binding against the original buffers,
+// then call pieceVisibility.apply(). Split and ranged parts own their positions,
+// so the caller drawing those parts must apply their visibility itself.
 export async function applyPoints(root, plan, file, models, {pause} = {}) {
     const clock = budget(pause);
     const {copies} = await walkModelParts(root, plan, {clock});

@@ -2,9 +2,9 @@
 from test_twin_baked_layout_js import run
 
 SCRIPT = r"""
+const {readPoints} = await baked('point_reader');
 const {bakedAtlas} = await baked('layout');
 const {modelCopies, placePoints, applyPoints, frontCorner} = await baked('model_points');
-const {readPoints} = await baked('point_map');
 const {applyObjectMaterials} = await import(file('static/twin/objects.js'));
 const {captureBakeMaterials} = await import(file('static/twin/bake/source.js'));
 const {exportScene} = await baked('scene_export');
@@ -60,7 +60,7 @@ assert.equal(buffers.uv.length, scene.triangles * 6);
 assert.equal(buffers.chart.length, scene.triangles * 2);
 assert.ok(buffers.mat instanceof Uint16Array);
 assert.ok(buffers.point instanceof Int32Array);
-const bound = await applyPoints(root, plan, await readPoints(pointFile), points.models);
+const bound = await applyPoints(root, plan, await readPoints(pointFile, scene.points.raw), points.models);
 assert.deepEqual(bound.unlit, []);
 let corner = scene.groups[2].first * 3;
 assert.ok(buffers.point.slice(0, corner).every(number => number === -1));
@@ -123,6 +123,9 @@ assert.deepEqual(unread.scene.materials[0].rgb, [1, 1, 1]);
 assert.notEqual(unread.scene.inputs, moved.scene.inputs);
 plan.site.furniture.push({id: 'missing', kind: 'table', at: [0, 0]},
     {id: 'absent-mower', kind: 'mower', object_kind: 'mower', at: [0, 0]});
+plan.site.furniture.push({id: 'ghost-chair', kind: 'chair', state: 'ghost', at: [0, 0]});
+plan.buildings.push({id: 'house', walls: [{id: 'ghost-wall', state: 'ghost'}],
+    openings: [{id: 'window', wall: 'ghost-wall', model: 'window'}]});
 const placeholder = new THREE.Mesh(rug, new THREE.MeshStandardMaterial());
 placeholder.userData = {kind: 'furniture', pieceId: 'missing', pendingImport: true};
 root.add(placeholder);
@@ -166,6 +169,34 @@ for (const glow of [['shade'], []]) {
     plan.site.furniture.pop();
 }
 
+const vertexMaterial = new THREE.MeshStandardMaterial({color: new THREE.Color(.5, .75, .25), vertexColors: true});
+const docks = new THREE.Group();
+const dockPlan = {buildings: [{id: 'house', levels: [{id: 'L1', elevation: 0}], items: []}]};
+for (const [id, rgb, moving] of [['dock-a', [1, 0, 0]], ['dock-b', [0, 1, 0]], ['body', [0, 0, 1], true]]) {
+    const group = new THREE.Group();
+    group.userData = {twinRobot: true, mobileRobot: !!moving, kind: 'item', buildingId: 'house', pieceId: id};
+    const geometry = new THREE.BufferGeometry();
+    // Two triangles with a 1:2 area ratio. The smaller one has blue vertices.
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute([
+        0,0,0, .1,0,0, 0,.1,0, 0,0,0, .2,0,0, 0,.1,0], 3));
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute([
+        0,0,1, 0,0,1, 0,0,1, ...rgb, ...rgb, ...rgb], 3));
+    group.add(new THREE.Group());
+    group.children[0].add(new THREE.Mesh(geometry, vertexMaterial));
+    docks.add(group);
+    dockPlan.buildings[0].items.push({id, asset: id, at: [0, 0], level: 'L1',
+        object_kind: moving ? 'robot_vacuum' : 'cleaner_dock'});
+}
+const dockCopies = await modelCopies(docks, dockPlan);
+assert.deepEqual(dockCopies.map(copy => copy.id), ['item:house:dock-a', 'item:house:dock-b']);
+assert.deepEqual(dockCopies.missing, []);
+assert.equal(dockCopies.skipped.robot, 1);
+const dockExport = await exportScene({root: docks, atlas: bakedAtlas(docks, dockPlan), copies: dockCopies,
+    points: placePoints(dockCopies, {page: 1024}), lamps: [], plan: dockPlan});
+assert.deepEqual(dockExport.scene.groups.slice(2).map(group => group.count), [4, 0]);
+assert.deepEqual(dockExport.scene.materials.map(m => m.rgb.map(v => +v.toFixed(6))),
+    [[.333333, 0, .083333], [0, .5, .083333]]);
+
 const fixed = new THREE.Mesh(new THREE.PlaneGeometry(.1, .1),
     new THREE.MeshStandardMaterial({emissive: 0x884422, emissiveIntensity: 1}));
 fixed.geometry.userData.bakeExcluded = true;
@@ -179,6 +210,48 @@ captureBakeMaterials(root);
 assert.equal((await bake()).scene.inputs, authoredGlow.scene.inputs);
 assert.ok(!authoredGlow.scene.models.some(model => model.id === 'furniture:authored-glow'));
 assert.ok(!authoredGlow.scene.problems.some(problem => problem.copy === 'furniture:authored-glow'));
+// Use the real lamp builder and visibility hook on two batched copies.
+const {buildFixtureModels, SOURCE_LAYER} = await import(file('static/twin/fixture_models.js'));
+const {createPieceVisibility} = await import(file('static/twin/twin_visibility.js'));
+const fixture = {id: 'one', shape: 'model', model: 'lamp', at: [0, 0, 4]};
+const fixturePlan = {light_fixtures: {'light.test': [fixture, {...fixture, id: 'two', at: [4, 0, 4]}]}};
+const lampsBuilt = buildFixtureModels(fixturePlan, {}, 'low', {load: async () => {
+    const group = new THREE.Group();
+    for (const key of ['base', 'shade']) {
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(.01, .01, .01).translate(key === 'base' ? 0 : .05, 0, 0), new THREE.MeshStandardMaterial());
+        mesh.userData.partKey = key;
+        group.add(mesh);
+    }
+    return group;
+}});
+await lampsBuilt.ready;
+const lampCopies = await modelCopies(lampsBuilt.group, fixturePlan);
+let sources = 0;
+lampsBuilt.group.traverse(node => { if (node.isMesh && node.layers.isEnabled(SOURCE_LAYER)) sources++; });
+assert.ok(sources > 0);
+assert.deepEqual(lampCopies.map(copy => copy.meshes.length), [2, 2]);
+const lampPoints = placePoints(lampCopies, {page: 1024});
+const {packPoints, compressPoints} = await baked('point_map');
+const lampRaw = packPoints(lampCopies, lampPoints);
+const savedLamps = await readPoints(await compressPoints(lampRaw), lampRaw.length);
+const pieceVisibility = createPieceVisibility();
+const hiddenPart = lampCopies.find(copy => copy.id === 'fixture:one').meshes[0].part;
+const batch = hiddenPart.node.geometry.attributes.position.array;
+const originalPositions = batch.slice();
+pieceVisibility.set(['fixture:one'], []);
+pieceVisibility.apply(lampsBuilt.group);
+assert.notDeepEqual(batch, originalPositions, 'Hiding the lamp collapses its batch range');
+const collapsed = await applyPoints(lampsBuilt.group, fixturePlan, savedLamps, lampPoints.models);
+assert.deepEqual(collapsed.unlit.map(copy => copy.id), ['fixture:one']);
+assert.deepEqual(collapsed.lit.map(copy => copy.id), ['fixture:two']);
+pieceVisibility.restore();
+assert.equal((await applyPoints(lampsBuilt.group, fixturePlan, savedLamps, lampPoints.models)).lit.length, 2);
+pieceVisibility.apply(lampsBuilt.group);
+pieceVisibility.restore();
+const lampExport = await exportScene({root: lampsBuilt.group, atlas: bakedAtlas(lampsBuilt.group, fixturePlan),
+    copies: lampCopies, points: lampPoints, lamps: [], plan: fixturePlan});
+assert.deepEqual(lampExport.scene.groups.slice(2).map(group => group.count), [48, 0]);
+
 console.log('Neutral scene groups, model points, sorted lamps and texture fallback passed.');
 """
 
