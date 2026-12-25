@@ -378,40 +378,73 @@ def box_sum(image, radius):
     return sum_along(sum_along(image, radius, 0), radius, 1)
 
 
+def edge_sums(moments, axis, rows, columns, radii):
+    along = np.swapaxes(moments, 0, axis)
+    along_ids, across_ids = (columns, rows) if axis == 1 else (rows, columns)
+    running = np.empty((len(along) + 1, *along.shape[1:]), np.float64)
+    running[0] = 0
+    np.cumsum(along, axis=0, dtype=np.float64, out=running[1:])
+    sums = []
+    for radius in radii:
+        first, stop = window_edges(len(along), radius)
+        sums.append(running[stop[along_ids], across_ids] - running[first[along_ids], across_ids])
+    return sums
+
+
 def correct_boundary(clean, raw, mask, raw_levels, clean_levels, radius):
     """Estimate missing edge light from covered samples along the same side."""
     padded = np.pad(mask, 1)
     residual = raw_levels - clean_levels
     corrections = np.zeros_like(clean_levels)
     levels = np.pad(clean_levels, 1)
-    for adjacent, inward, axis in ((padded[:-2, 1:-1], levels[2:, 1:-1], 1),
-                                   (padded[2:, 1:-1], levels[:-2, 1:-1], 1),
-                                   (padded[1:-1, :-2], levels[1:-1, 2:], 0),
-                                   (padded[1:-1, 2:], levels[1:-1, :-2], 0)):
+    interior = np.pad(mask & padded[:-2, 1:-1] & padded[2:, 1:-1]
+                      & padded[1:-1, :-2] & padded[1:-1, 2:], 1)
+    for adjacent, dy, dx, axis in ((padded[:-2, 1:-1], 1, 0, 1),
+                                   (padded[2:, 1:-1], -1, 0, 1),
+                                   (padded[1:-1, :-2], 0, 1, 0),
+                                   (padded[1:-1, 2:], 0, -1, 0)):
         edge = mask & ~adjacent
-        depressed = edge & (clean_levels < .88 * inward)
-        yy, xx = np.nonzero(depressed)
+        yy, xx = np.nonzero(edge)
+        iy, ix = yy + 1 + dy, xx + 1 + dx
+        inward = levels[iy, ix]
+        # At a corner the straight inward neighbour can still be on the
+        # border. Prefer a diagonal interior texel if there is one.
+        left, right = (iy - dx, ix - dy), (iy + dx, ix + dy)
+        diagonals = np.minimum(np.where(interior[left], levels[left], np.inf),
+                               np.where(interior[right], levels[right], np.inf))
+        inward = np.where(~interior[iy, ix] & np.isfinite(diagonals), diagonals, inward)
+        depressed = clean_levels[yy, xx] < .97 * inward
+        yy, xx = yy[depressed], xx[depressed]
         if not len(yy):
             continue
         # Sample along this side wherever a border pixel may be darkened.
-        rows = np.unique(yy if axis == 1 else xx)
-        strip = (rows, slice(None)) if axis == 1 else (slice(None), rows)
+        lines, index = np.unique(yy if axis == 1 else xx, return_inverse=True)
+        strip = (lines, slice(None)) if axis == 1 else (slice(None), lines)
+        strip_y, strip_x = (index, xx) if axis == 1 else (yy, index)
         border = edge[strip]
         values = residual[strip]
-        moments = np.stack((values, values**2, raw_levels[strip], clean_levels[strip],
-                            border), axis=-1) * border[..., None]
-        delta, square, incoming, outgoing, count = np.moveaxis(sum_along(moments, radius, axis), -1, 0)
+        raw_edge, clean_edge = raw_levels[strip], clean_levels[strip]
+        moments = np.stack((values, values**2, raw_edge, clean_edge, border, clean_edge**2, raw_edge**2),
+                           axis=-1) * border[..., None]
+        near, wide, short = edge_sums(moments, axis, strip_y, strip_x, (radius, 4 * radius, 2))
+        wide_clean, wide_count, wide_square = wide[:, 3:6].T
+        # Pool more raw samples along a level edge. Keep the short window
+        # where the wider one would pool across changes in the denoised light.
+        flat = wide_square * wide_count <= 1.0025 * wide_clean**2
+        delta, square, incoming, outgoing, count = np.where(flat[:, None], wide, near)[:, :5].T
         count = np.maximum(count, 1)
         error = np.sqrt(np.maximum(0, square - delta**2 / count))
         missing = np.maximum(0, delta - error)
         # Require a clear systematic loss. Use local denoised contrast when
         # scaling, and leave raw-dark pixels on the shadow side of an edge.
         raw_mean, clean_mean = incoming / count, outgoing / count
-        affected = depressed[strip] & (missing > .12 * incoming) & (raw_levels[strip] >= .4 * raw_mean)
-        strength = np.divide(clean_levels[strip], clean_mean, out=np.ones_like(clean_mean),
+        short_raw, short_count, short_square = short[:, [2, 4, 6]].T
+        short_error = np.sqrt(np.maximum(0, short_square - short_raw**2 / np.maximum(short_count, 1)))
+        affected = (missing > .03 * incoming) & (short_raw + 2 * short_error >= .4 * raw_mean * short_count)
+        strength = np.divide(clean_levels[yy, xx], clean_mean, out=np.ones_like(clean_mean),
                              where=clean_mean > 1e-10)
         gain = np.where(affected, missing / count * np.clip(strength, .5, 2.), 0)
-        corrections[strip] = np.maximum(corrections[strip], gain)
+        corrections[yy, xx] = np.maximum(corrections[yy, xx], gain)
 
     if corrections.any():
         levels = (clean_levels + corrections)[..., None]

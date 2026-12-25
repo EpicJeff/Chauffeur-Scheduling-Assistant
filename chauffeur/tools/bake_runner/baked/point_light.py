@@ -1,6 +1,8 @@
 """Filter Monte Carlo noise on connected flat model faces."""
 import numpy as np
 
+LUMA = np.array([.2126, .7152, .0722], np.float32)
+
 
 def planar_point_edges(triangles, faces, positions, normals, buried):
     valid = (triangles >= 0).all(axis=1)
@@ -24,7 +26,7 @@ def planar_point_edges(triangles, faces, positions, normals, buried):
     return start, end, delta[row, (drop + 1) % 3], delta[row, (drop + 2) % 3], positions
 
 
-def smooth_point_patches(rgb, luma, start, end, positions):
+def smooth_point_patches(rgb, luma, sigma, start, end, positions):
     # Label the connected components of the graph after removing shadows.
     # Hook higher labels to lower labels, then compress paths in parallel.
     size = int(start.max()) + 1
@@ -55,13 +57,13 @@ def smooth_point_patches(rgb, luma, start, end, positions):
         batch = max(1, 65536 // n)
         for first in range(0, len(starts), batch):
             ids = points[starts[first:first + batch, None] + np.arange(n)]
-            accepted, predicted = fit_point_patches(positions[ids], rgb[ids], luma[ids])
+            accepted, predicted = fit_point_patches(positions[ids], rgb[ids], luma[ids], sigma[ids])
             rgb[ids[accepted]] = np.maximum(0, predicted[accepted])
             smoothed[ids[accepted]] = True
     return smoothed
 
 
-def fit_point_patches(coords, measured, light):
+def fit_point_patches(coords, measured, light, sigma):
     n = coords.shape[1]
     coords = coords.astype(np.float64)
     coords -= coords.mean(axis=1, keepdims=True)
@@ -73,6 +75,7 @@ def fit_point_patches(coords, measured, light):
     design = np.stack([np.ones_like(u), u, v, u*u, u*v, v*v], axis=-1)
     mean = light.mean(axis=1, keepdims=True)
     predicted = np.broadcast_to(measured.mean(axis=1, keepdims=True), measured.shape).copy()
+    nonuniform = np.zeros(len(coords), bool)
     residual = light - mean
     squared = (residual**2).sum(axis=1)
     for width in (3, 6):
@@ -80,56 +83,102 @@ def fit_point_patches(coords, measured, light):
         # solving ill-conditioned normal equations.
         basis, strength, _ = np.linalg.svd(design[..., :width], full_matrices=False)
         model = basis @ (basis.swapaxes(-2, -1) @ measured)
-        model_residual = light - model @ np.array([.2126, .7152, .0722])
+        model_residual = light - model @ LUMA
         error = (model_residual**2).sum(axis=1)
         # Increase the model's order only when the additional structure
         # is stronger than the sample variance.
-        supported = (strength[:, -1] > 1e-9 * strength[:, 0]) & (squared - error > 6 * error / (n - width))
+        supported = (strength[:, -1] > 1e-9 * strength[:, 0]) & (squared - error > 10 * error / (n - width))
         predicted[supported] = model[supported]
         residual[supported] = model_residual[supported]
         squared[supported] = error[supported]
-    accepted = planar & (np.sqrt(squared / n) <= .10 * mean[:, 0])
-    accepted &= np.max(np.abs(residual), axis=1) <= .27 * mean[:, 0]
+        nonuniform |= supported
+    # A plausible patch must explain the measured variations at the noise
+    # level, both across the face and at individual points.
+    relative = np.abs(residual) / np.maximum(sigma, 1e-6 * light)
+    accepted = planar & (np.mean(relative**2, axis=1) <= np.where(nonuniform, 1.15, 1.7))
+    accepted &= np.max(relative, axis=1) <= np.where(nonuniform, 2.8, 3.5)
     return accepted, predicted
 
 
-def filter_point_light(rgb, edges):
+def filter_point_light(rgb, edges, half_difference):
+    """Move the two-pass mean only within its measured sampling uncertainty."""
     start, end, x, y, positions = edges
+    if not len(start) or not half_difference.any():
+        return
+    size = int(start.max()) + 1
+    rgb = rgb[:size]
+    luma = rgb @ LUMA
+    raw = rgb.copy()
+    # The signed half difference estimates the standard error of the mean.
+    # Pool relative variance over the mesh so one unusually small difference
+    # doesn't set the budget, and bright points don't set it for dim ones.
+    scale = np.maximum(luma, np.finfo(np.float32).tiny)
+    difference = half_difference[:size] / scale[:, None]
+    variance = np.column_stack((difference, difference @ LUMA))**2
+    count = 1 + np.bincount(start, minlength=size)
+    for _ in range(4):
+        variance = (variance + np.column_stack([
+            np.bincount(start, weights=variance[end, channel], minlength=size)
+            for channel in range(4)])) / count[:, None]
+    noise = np.sqrt(variance) * luma[:, None]
+
+    smooth_point_light(rgb, raw, edges, luma, noise[:, 3])
+    np.clip(rgb, raw - 2 * noise[:, :3], raw + 2 * noise[:, :3], out=rgb)
+
+
+def smooth_point_light(rgb, raw, edges, luma, sigma):
+    start, end, x, y, positions = edges
+    # Freeze the shadow boundary from the raw pass so smoothing cannot walk
+    # across it. A jump also has to exceed uncertainty on both sides.
+    delta = np.abs(luma[start] - luma[end])
+    joint = np.hypot(sigma[start], sigma[end])
+    use = (delta <= 3.5 * joint) & (luma[start] > 0) & (luma[end] > 0)
+    shadow = np.bincount(start, weights=(delta > 2 * joint) & (luma[end] > 0),
+                         minlength=len(rgb)) > 0
+    start, end, x, y, delta, joint = (field[use] for field in (start, end, x, y, delta, joint))
     if not len(start):
         return
-    luma = rgb @ np.array([.2126, .7152, .0722], np.float32)
-    lo, hi = np.minimum(luma[start], luma[end]), np.maximum(luma[start], luma[end])
-    # Freeze the shadow boundary from the raw pass so repeated smoothing
-    # cannot walk across it.
-    use = (hi <= 1.5 * lo) & (hi > 0)
-    start, end, x, y = start[use], end[use], x[use], y[use]
-    if not len(start):
-        return
-    # On a consistently lit flat patch, pooling the whole patch gathers
-    # more samples and avoids tying the result to the triangulation.
-    smoothed = smooth_point_patches(rgb, luma, start, end, positions)
-    todo = ~smoothed[start]
-    start, end, x, y = start[todo], end[todo], x[todo], y[todo]
+    smoothed = smooth_point_patches(rgb, luma, sigma, start, end, positions)
+    if smoothed.any():
+        # A real pocket of light or shade may be too small to reject the
+        # whole patch. Leave more of a residual when its neighbours show
+        # the same departure from the fitted surface.
+        region = slice(len(smoothed))
+        fitted = rgb[region] @ LUMA
+        residual = luma[region] - fitted
+        error = np.divide(residual, sigma[region], out=np.zeros_like(residual), where=sigma[region] > 0)
+        peer_count = np.bincount(start, minlength=len(smoothed))
+        peer_error = np.bincount(start, weights=error[end], minlength=len(smoothed))
+        coherent = (error + peer_error) * np.sign(error) / (1 + peer_count)
+        keep = np.clip((coherent - 1.15) / .55, 0, 1)
+        rgb[region] += keep[:, None] * (raw[region] - rgb[region])
+    todo = ~smoothed[start] & ~shadow[start]
+    start, end, x, y, delta, joint = (field[todo] for field in (start, end, x, y, delta, joint))
     if not len(start):
         return
     size = int(start.max()) + 1
     def sums(values):
         return np.bincount(start, weights=values, minlength=size)
 
-    xx, xy, yy = sums(x*x), sums(x*y), sums(y*y)
+    # In rejected patches make a conservative local estimate, weighting
+    # neighbours by the support for their having the same light.
+    contrast = np.divide(delta, joint, out=np.zeros_like(joint), where=joint > 0)
+    support = np.exp(-.5 * contrast**2)
+    xx, xy, yy = sums(support*x*x), sums(support*x*y), sums(support*y*y)
     ridge = (xx + yy) * 1e-6 + 1e-15
     xx += ridge
     yy += ridge
-    sx, sy = sums(x), sums(y)
+    sx, sy = sums(support*x), sums(support*y)
     determinant = xx * yy - xy**2
     a, b = (yy * sx - xy * sy) / determinant, (xx * sy - xy * sx) / determinant
-    weights = 1 - a[start] * x - b[start] * y
+    weights = support * (1 - a[start] * x - b[start] * y)
     total = 1 + sums(weights)
     # The intercept weights can be slightly negative at an irregular
     # boundary. Discard unstable stencils rather than extrapolate.
     unstable = sums(np.maximum(0, -weights)) > .15 * total
-    weights[unstable[start]] = 0
-    total[unstable] = 1
-    for _ in range(6):
-        neighbours = np.column_stack([sums(weights * rgb[end, channel]) for channel in range(3)])
-        np.maximum(0, (rgb[:size] + neighbours) / total[:, None], out=rgb[:size])
+    skip = unstable | (np.bincount(start, minlength=size) < 3)
+    weights[skip[start]] = 0
+    total[skip] = 1
+    neighbours = np.column_stack([sums(weights * (rgb[end, channel] - rgb[start, channel]))
+                                  for channel in range(3)])
+    np.maximum(0, rgb[:size] + .5 * neighbours / total[:, None], out=rgb[:size])

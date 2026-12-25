@@ -56,6 +56,7 @@ def calibrate(folder):
     from bake_layers import CyclesBake, SceneExport, bake_folder, bake_layers, lamp_sources, point_burial
     from unittest.mock import Mock, patch
     from pack_layers import clip_layer, copy_receivers, correct_surface, pack_layer, receiver_copy_map, repair_points
+    from point_light import filter_point_light
 
     def panel(x, y, z, radius, down=False):
         corners = np.array([[x-radius, y, z-radius], [x-radius, y, z+radius],
@@ -119,6 +120,19 @@ def calibrate(folder):
     with np.testing.assert_raises(BakeError) as missing:
         check_chart_coverage(slivers.info['charts'], np.zeros((1, 64, 64), bool), slivers.required_charts(), 1)
     assert missing.exception.diagnostic['missingCharts'] == [0, 3]
+
+    # A float32 step near the far edge of a 2048 map is about .00012 texels.
+    # Even a long triangle with this width can miss every texel centre.
+    slivers.page = 2048
+    slivers.chart_ids[:] = [4, 5]
+    slivers.areas[:] = 1
+    narrow = np.float32(.9)
+    slivers.uv[:] = [[[narrow, .5], [np.nextafter(narrow, np.float32(1)), .5],
+                      [narrow, .515625]],
+                     [[narrow, .5], [narrow + .02 / 2048, .5], [narrow, .515625]]]
+    slivers.info['receiverCopies'] = [[i, 0, uv.ravel().tolist(), []]
+                                      for i, uv in enumerate(slivers.uv, 6)]
+    assert slivers.required_charts() == {5, 7}
 
     # A sparse receiver-only pass shares the full coverage budget, and the
     # bad texels on both passes count against that budget.
@@ -367,8 +381,16 @@ def calibrate(folder):
     noisy = probes(256)
     raw_seconds = perf_counter() - started
     reference = probes(4096)
+    unfiltered = None
+
+    def capture_mean(pixels, edges, half_difference):
+        nonlocal unfiltered
+        unfiltered = pixels[:len(coords)].mean(axis=1)
+        filter_point_light(pixels, edges, half_difference)
+
     started = perf_counter()
-    filtered = door.points(indirect=True)[:len(coords)].mean(axis=1)
+    with patch('bake_layers.filter_point_light', side_effect=capture_mean):
+        filtered = door.points(indirect=True)[:len(coords)].mean(axis=1)
     filtered_seconds = perf_counter() - started
     delta = (noisy - reference) / reference
     relative_diagonal = (reference[cell] + reference[cell+5] - reference[cell+1] - reference[cell+4]) / (
@@ -378,9 +400,37 @@ def calibrate(folder):
                           noiseMax=float(np.max(np.abs(delta))),
                           diagonalRms=float(np.sqrt(np.mean(relative_diagonal**2))),
                           diagonalMax=float(np.max(np.abs(relative_diagonal))),
+                          splitRawRms=float(np.sqrt(np.mean((unfiltered / reference - 1)**2))),
+                          filteredRms=float(np.sqrt(np.mean(filtered_error**2))),
                           filteredMax=float(np.max(np.abs(filtered_error))), rawSeconds=raw_seconds,
                           filteredSeconds=filtered_seconds, **door.last_readback)), flush=True)
     np.testing.assert_allclose(filtered, reference, rtol=.03)
+
+    # A small lamp over a flat tabletop has steep, real illumination gradients.
+    table_coords = coords[:, [1, 0, 2]].copy()
+    table_coords[:, 1] = 0
+    table_path = fixture('lamp-table', [], [], models=table_coords[tris])
+    saved_ids[:len(tris)].tofile(table_path / 'point.i32')
+    table = CyclesBake(SceneExport(table_path))
+    table.light('lamp', dict(id='pendant', samples=[source([1.0668, .8, .4572], 7)]))
+    def table_points(samples):
+        values, _ = table._bake(table.probe, table.probe_images, 64, samples, 'raw',
+                                expected=table.point_coverage)
+        return values.reshape(-1, 3)[:len(table_coords)].mean(axis=1)
+
+    table_ref = table_points(4096)
+    table_raw = table_points(256)
+    with patch('bake_layers.filter_point_light', side_effect=capture_mean):
+        table_filtered = table.points()[:len(table_coords)].mean(axis=1)
+
+    def rms(values):
+        return float(np.sqrt(np.mean((values / table_ref - 1)**2)))
+
+    assert table_ref.max() > 3 * table_ref.min() > 0
+    print(json.dumps(dict(check='pendant table', rawRms=rms(table_raw),
+                          splitRawRms=rms(unfiltered),
+                          filteredRms=rms(table_filtered))), flush=True)
+    assert rms(table_filtered) <= rms(unfiltered) + 1e-6
 
     no_bounce_path = fixture('clear-sun', receiver, [(0, 4, 4)], blockers=reflector,
                              owners=[dict(id='clear', first=2, count=2, casts=False, box=None)])

@@ -416,6 +416,102 @@ def test_boundary_brightness():
                                            rtol=.03, err_msg=f'{factor=} {width=} {dark=}')
 
 
+def test_boundary_corners():
+    for factor in (1, 2):
+        mask = np.ones((1, 40 * factor, 320 * factor), bool)
+        raw = np.ones((*mask.shape, 3), np.float32)
+        clean = raw.copy()
+        clean[:, [0, -1]] = .53
+        clean[:, :, [0, -1]] = .53
+        correct_surface(clean, raw, mask, factor=factor)
+        np.testing.assert_allclose(clean[0, [0, 0, -1, -1], [0, -1, 0, -1]], 1, rtol=.03)
+
+
+def test_boundary_noise_and_steps():
+    for level, noise in ((.53, .25), (.53, .43), (.53, .75),
+                         (.89, 0), (.92, 0), (.95, 0),
+                         (.4, .05), (.4, .20), (.4, .50)):
+        rng = np.random.default_rng(7)
+        truth = .4 if level == .4 else 1.
+        mask = np.ones((1, 48, 420), bool)
+        clean = np.ones((*mask.shape, 3), np.float32)
+        clean[:, 0] = level
+        raw = np.maximum(0, rng.normal(1, noise, mask.shape)).astype(np.float32)
+        raw[:, 0] *= truth
+        correct_surface(clean, np.repeat(raw[..., None], 3, axis=-1), mask)
+        edge = clean[0, 0, :, 0]
+        if level == .53:
+            if noise < .75:
+                assert edge.min() >= .7, (noise, edge.min())
+            else:
+                print(f'75% edge noise: mean {edge.mean():.3f}, minimum {edge.min():.3f}, '
+                      f'{np.mean(edge < .7):.1%} below .7')
+        elif noise:
+            np.testing.assert_allclose(edge.mean(), truth, rtol=.03, err_msg=f'{level=} {noise=}')
+        else:
+            np.testing.assert_allclose(edge, truth, rtol=.03, err_msg=f'{level=}')
+
+
+def point_grid(height, width):
+    from tools.bake_runner.baked.point_light import planar_point_edges
+
+    yy, xx = np.indices((height, width))
+    xyz = np.column_stack((xx.ravel(), yy.ravel(), np.zeros(xx.size))) * .3048
+    ids = np.arange(xx.size).reshape(xx.shape)[:-1, :-1].ravel()
+    tris = np.concatenate([np.column_stack([ids, ids + 1, ids + width + 1]),
+                           np.column_stack([ids, ids + width + 1, ids + width])])
+    normals = np.tile([0., 0., 1.], (len(xyz), 1))
+    return planar_point_edges(tris, xyz[tris], xyz, normals, np.zeros(len(xyz), bool))
+
+
+def test_measured_point_noise():
+    from tools.bake_runner.baked.point_light import filter_point_light
+
+    def lamp(height, width, distance):
+        y, x = np.indices((height, width))
+        radius2 = ((x - (width - 1) / 2)**2 + (y - (height - 1) / 2)**2) * .3048**2
+        return distance / (distance**2 + radius2)**1.5
+
+    door = np.ones((8, 4))
+    door_row = door.copy()
+    door_row[-1] = .8
+    table = np.ones((4, 7))
+    table[1:3, 2:5] = .75
+    top = np.ones((12, 12))
+    top[4:7, 4:7] = .75
+    wall = np.ones((12, 12))
+    wall[-1] = .75
+    shadow = np.ones((16, 16))
+    shadow[6:8, 6:9] = .76
+    cases = {
+        'even door': door, 'door at wall': door_row, '2 m lamp': lamp(8, 4, 2),
+        '1 m lamp': lamp(8, 4, 1), 'table shadow': table, 'pendant': lamp(4, 7, .8),
+        'top shadow': top, 'top at wall': wall, 'six-point shadow': shadow,
+    }
+    for name, light in cases.items():
+        edges = point_grid(*light.shape)
+        truth = light.ravel()
+        for noise in (0, .025, .1):
+            rng = np.random.default_rng(42)
+            halves = truth * rng.normal(1, noise * np.sqrt(2), (2, len(truth)))
+            raw = halves.mean(axis=0)
+            rgb = np.repeat(raw[:, None], 3, axis=1)
+            # Each half contributes equally to the RGB average.
+            error = np.repeat(((halves[0] - halves[1]) / 2)[:, None], 3, axis=1)
+            filter_point_light(rgb, edges, error)
+            after = rgb[:, 0]
+            if not noise:
+                np.testing.assert_allclose(after, truth, rtol=.005, err_msg=name)
+                continue
+            before_rms = np.sqrt(np.mean((raw / truth - 1)**2))
+            after_rms = np.sqrt(np.mean((after / truth - 1)**2))
+            limit = .5 if name == 'even door' else 1.
+            assert after_rms <= limit * before_rms, (name, noise, before_rms, after_rms)
+            if name == 'six-point shadow':
+                depth = after[truth == 1].mean() - after[truth < 1].mean()
+                assert depth >= .8 * .24, (noise, depth)
+
+
 def test_filter_points():
     from tools.bake_runner.baked.point_light import planar_point_edges, filter_point_light
 
@@ -431,8 +527,10 @@ def test_filter_points():
     for light, noise, limit in ((np.ones(len(xyz)), .1, .03),
                                 (1. + xyz[:, 0] * .04 + xyz[:, 1] * .01, 0, .001),
                                 (np.where(xyz[:, 0] < 8, .15, 1.), .02, .03)):
-        values = np.repeat((light * (1 + noise * rng.choice([-1, 1], len(light))))[:, None], 3, axis=1)
-        filter_point_light(values, edges)
+        raw = light * (1 + noise * rng.choice([-1, 1], len(light)))
+        values = np.repeat(raw[:, None], 3, axis=1)
+        error = np.repeat((light * noise)[:, None], 3, axis=1)
+        filter_point_light(values, edges, error)
         np.testing.assert_allclose(values[:, 0], light, rtol=limit, atol=0)
 
     # The folds share indices, but their point normals face the first panel.
@@ -443,7 +541,7 @@ def test_filter_points():
     edges = planar_point_edges(corner_tris, corner_xyz[corner_tris], corner_xyz, corner_normals,
                                np.zeros(5, bool))
     light = np.repeat(np.array([1., 1., 1., 1.2, 1.2])[:, None], 3, axis=1)
-    filter_point_light(light, edges)
+    filter_point_light(light, edges, np.ones_like(light) * .01)
     np.testing.assert_array_equal(light[:, 0], [1., 1., 1., 1.2, 1.2])
 
 
@@ -451,7 +549,10 @@ if __name__ == '__main__':
     test_folder()
     test_degenerate_receiver_copies()
     test_lamp_dither()
+    test_measured_point_noise()
     test_filter_points()
+    test_boundary_corners()
+    test_boundary_noise_and_steps()
     test_boundary_brightness()
     test_receiver_copy_hairline()
     test_gutter_and_points()

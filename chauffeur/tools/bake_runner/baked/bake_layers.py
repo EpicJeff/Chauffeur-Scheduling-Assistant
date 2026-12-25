@@ -74,7 +74,8 @@ class SceneExport:
 
     def required_charts(self):
         faces = slice(self.groups['receivers'].start, self.groups['covers'].stop)
-        area_limit = 1e-9 / self.page**2
+        # The cross product is twice the triangle's area.
+        area_limit = 2 * .01 / self.page**2
         area = (self.areas[faces] > 1e-12) & (uv_double_area(self.uv[faces].astype(np.float64)) >= area_limit)
         required = set(self.chart_ids[faces][area & (self.chart[faces] >= 0)].tolist())
         required.update(target for target, _, uv, _ in self.info.get('receiverCopies', [])
@@ -530,18 +531,39 @@ class CyclesBake:
         return rgb, covered
 
     def points(self, *, indirect=False):
-        rgb, covered = self._bake(self.probe, self.probe_images, self.data.page, 256, 'raw', indirect,
-                                  expected=self.point_coverage)
-        pixels = rgb.reshape(-1, 3)
+        split = self.planar_edges is not None and len(self.planar_edges[0]) > 0
+        pixels = self._point_pass(128 if split else 256, indirect)
+        if split:
+            first_readback = self.last_readback
+            cycles = self.scene.cycles
+            seed = cycles.seed
+            try:
+                cycles.seed = seed ^ 2
+                second = self._point_pass(128, indirect)
+            finally:
+                cycles.seed = seed
+            self.last_readback = {key: first_readback[key] + amount for key, amount in self.last_readback.items()}
+            size = int(self.planar_edges[0].max()) + 1
+            half_difference = .5 * (pixels[:size] - second[:size])
+            pixels += second
+            pixels *= .5
+            del second
         if self.buried is not None:
-            missing = np.count_nonzero(~covered.ravel()[self.point_ids])
-            if missing:
-                raise BakeError(f'Model point bake coverage is missing {missing} texels.')
             started = perf_counter()
-            filter_point_light(pixels, self.planar_edges)
+            if split:
+                filter_point_light(pixels, self.planar_edges, half_difference)
             repair_points(pixels, self.data.point, self.buried, edges=self.edges)
             self.last_readback['filterSeconds'] = round(perf_counter() - started, 3)
         return pixels
+
+    def _point_pass(self, samples, indirect):
+        rgb, covered = self._bake(self.probe, self.probe_images, self.data.page, samples, 'raw', indirect,
+                                  expected=self.point_coverage)
+        if self.point_coverage is not None:
+            missing = np.count_nonzero(~covered.ravel()[self.point_ids])
+            if missing:
+                raise BakeError(f'Model point bake coverage is missing {missing} texels.')
+        return rgb.reshape(-1, 3)
 
 
 def bake_folder(source, output):
