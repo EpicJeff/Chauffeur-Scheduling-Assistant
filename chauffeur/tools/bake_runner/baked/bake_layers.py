@@ -689,7 +689,7 @@ def bake_layers(data, folder):
                 raise BakeError('Albedo division produced non-finite light values.')
         progress('bake denoised', started, layer=layer, **bake.last_readback)
         started = perf_counter()
-        raw, _ = bake.surface(16, high=high, indirect=indirect)
+        raw, _ = bake.surface(64, high=high, indirect=indirect)
         progress('bake raw', started, layer=layer, **bake.last_readback)
         started = perf_counter()
         energy = correct_surface(rgb, raw, covered, factor=2 if high else 1, charts=charts)

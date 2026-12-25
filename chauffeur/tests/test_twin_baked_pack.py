@@ -16,8 +16,8 @@ from services import twin_baked, twin_store
 from test_twin_baked_layout_js import PREFIX, run
 from twin_editor_dom import run_node
 from tools.bake_runner.baked.pack_layers import (
-    BakeFolder, clip_layer, copy_receivers, correct_surface, detail_ratio, fill_gutter, pack_layer,
-    receiver_copy_map, repair_points,
+    BakeFolder, LUMA, boundary_batches, box_sum, clip_layer, copy_receivers, correct_surface,
+    detail_ratio, fill_gutter, pack_layer, receiver_copy_map, repair_points,
 )
 
 
@@ -434,6 +434,7 @@ def boundary_reference_fixture(factor):
     mask = np.zeros((2, 26 * factor, 26 * factor), bool)
     raw = np.zeros((*mask.shape, 3), np.float32)
     clean = np.zeros_like(raw)
+    truth = np.zeros_like(raw)
     probes = []
     chroma = np.array([1., .7, .3], np.float32)
     for i, chart in enumerate(charts):
@@ -450,39 +451,107 @@ def boundary_reference_fixture(factor):
         rect = np.s_[page, y:y+h, x:x+w]
         mask[rect] = covered
         light = (.3 + .3 * i) * (1. + .012 * xx + .009 * yy)
+        truth[rect] = (light * covered)[..., None] * chroma
         raw[rect] = (light * (1. + .04 * ((xx + 2 * yy) % 5 - 2)) * covered)[..., None] * chroma
         clean[rect] = (light * np.where(interior, 1., .55) * covered)[..., None] * chroma
         for j, k in ((0, 0), (1, w - 1), (h // 2, w // 2), (h - 1, w // 2)):
             if j < h:
                 probes.append((page, y + j, x + k))
-    return clean, raw, mask, charts, tuple(zip(*probes)), chroma
+    return clean, raw, truth, mask, charts, tuple(zip(*probes)), chroma
 
 
 def test_batched_boundary_reference():
-    # Samples and diagnostics from 7ef3b2898, including touching charts,
-    # slanted coverage, holes, corners and charts larger than the blur window.
-    expected = {
-        1: [0.29034421, 0.31669256, 0.32076091, 0.31347808,
-            0.58620638, 0.66482109, 0.64169329, 0.65252858,
-            0.82701916, 0.82701916, 0.82701916,
-            1.23001659, 1.26698375, 0., 1.26247382,
-            1.48428702, 1.94364357, 0., 1.98129356],
-        2: [0.29394105, 0.34293747, 0.34186965, 0.35069230,
-            0.58962095, 0.68573397, 0.68554181, 0.69466734,
-            0.86059672, 0.87866926, 0.87866926, 0.87866926,
-            1.17576420, 1.37174988, 0., 1.40276921,
-            1.47348571, 2.39085388, 0., 2.47237659],
-    }
-    diagnostics = {
-        1: [771.012538164854, .9988154079171245, 11.158105056755753, .0006293995864211673],
-        2: [3674.052386417985, .9997049661605838, 54.95277538027719, .00030748186126155737],
+    # Edge-only values captured before changing the surface correction.
+    expected_edge = {
+        1: [0.28865975, 0.31485531, 0.31889999, 0.31165946,
+            0.58429414, 0.66265225, 0.63959998, 0.65040004,
+            0.495, 0.495, 0.495,
+            1.15463901, 1.25942123, 0., 1.24663782,
+            1.47944522, 1.9373033, 0., 1.97502172],
+        2: [0.29353723, 0.34246635, 0.3414, 0.35021058,
+            0.58881092, 0.68479192, 0.6846, 0.69371307,
+            0.495, 0.505395, 0.505395, 0.505395,
+            1.17414892, 1.36986542, 0., 1.40084231,
+            1.47146142, 2.38756895, 0., 2.46897984],
     }
     for factor in (1, 2):
-        clean, raw, mask, charts, probes, chroma = boundary_reference_fixture(factor)
-        energy = correct_surface(clean, raw, mask, factor, charts=charts)
-        np.testing.assert_allclose(clean[probes], np.array(expected[factor])[:, None] * chroma, rtol=1e-5)
-        keys = ('raw', 'gain', 'brightestCorrected', 'largestChartResidual')
-        np.testing.assert_allclose([energy[key] for key in keys], diagnostics[factor], rtol=1e-5)
+        clean, raw, truth, mask, charts, probes, chroma = boundary_reference_fixture(factor)
+        rects = []
+        for chart in charts:
+            x, y, w, h = (v * factor for v in chart['rect'])
+            rects.append(np.s_[chart['page'], y:y+h, x:x+w])
+        boundary = clean.copy()
+        for _ in boundary_batches(boundary, raw, mask, rects, 8 * factor):
+            pass
+        np.testing.assert_allclose(boundary[probes], np.array(expected_edge[factor])[:, None] * chroma,
+                                   rtol=1e-5)
+        correct_surface(clean, raw, mask, factor, charts=charts)
+        assert not clean[~mask].any()
+        for rect in rects:
+            covered = mask[rect]
+            measured = clean[rect][covered]
+            expected = truth[rect][covered]
+            np.testing.assert_allclose(measured.mean(axis=0), expected.mean(axis=0), rtol=.1)
+            rms = np.sqrt(np.mean(np.square(measured[:, 0] / expected[:, 0] - 1)))
+            assert rms < .12, (factor, rect, rms)
+
+
+def test_surface_noise_and_missing_light():
+    y, x = np.indices((40, 58))
+    truth = ((1 + y * .002 + x * .003)[None, ..., None] * [1.1, 1., .75]).astype(np.float32)
+    clean = (truth * (1 + .01 * np.sin(x / 4) * np.cos(y / 6))[None, ..., None]
+             * [1.01, .995, 1.01]).astype(np.float32)
+    mask = np.ones(truth.shape[:-1], bool)
+    loss = np.s_[0, 11:28, 20:37]
+    truth_luma = truth[0] @ LUMA
+    truth_chroma = truth[0] / truth_luma[..., None]
+    counts = box_sum(mask[0], 2)
+
+    def score(rgb):
+        luma = rgb[0] @ LUMA
+        blotch = box_sum(luma - truth_luma, 2) / counts
+        color = rgb[0] / luma[..., None] - truth_chroma
+        return np.sqrt([np.mean(blotch**2), np.mean(color**2)])
+
+    smooth_scores, restored_light, restored_color = [], [], []
+    for seed in range(64):
+        rng = np.random.default_rng(seed)
+        # Positive 40% rms luma noise plus independent RGB sampling noise.
+        intensity = rng.gamma(6.25, .16, mask.shape)
+        chroma = rng.gamma(100, .01, truth.shape)
+        raw = (truth * intensity[..., None] * chroma).astype(np.float32)
+        smooth = clean.copy()
+        correct_surface(smooth, raw, mask)
+        smooth_scores.append(score(smooth))
+
+        damaged = clean.copy()
+        damaged[loss] *= .8
+        missing = np.sum((truth[loss] - damaged[loss]) @ LUMA)
+        correct_surface(damaged, raw, mask)
+        restored_light.append(1 - np.sum((truth[loss] - damaged[loss]) @ LUMA) / missing)
+
+        shifted = clean * np.array([.8, 1., 1.2], np.float32)
+        before_color = score(shifted)[1]
+        correct_surface(shifted, raw, mask)
+        restored_color.append(1 - score(shifted)[1] / before_color)
+
+    before = score(clean)
+    after = np.percentile(smooth_scores, [50, 95], axis=0)
+    print(f'Smooth wall error ratios (median and p95): {after / before}; '
+          f'median light restored: {np.median(restored_light):.1%}; '
+          f'median colour error removed: {np.median(restored_color):.1%}')
+    assert (after <= 1.1 * before).all()
+    assert np.median(restored_light) >= .8
+    assert np.median(restored_color) >= .8
+
+
+def test_surface_refill_color():
+    clean = np.zeros((1, 24, 24, 3), np.float32)
+    raw = clean.copy()
+    raw[0, 12, 12] = [.0001, .0003, .0007]
+    correct_surface(clean, raw, np.ones(raw.shape[:-1], bool))
+    assert np.count_nonzero(clean[..., 0]) == 1
+    np.testing.assert_allclose(clean[0, 12, 12], raw[0, 12, 12] / 25, rtol=1e-6)
 
 
 def test_boundary_noise_and_steps():
@@ -679,6 +748,8 @@ if __name__ == '__main__':
     test_flat_point_inset()
     test_boundary_corners()
     test_batched_boundary_reference()
+    test_surface_noise_and_missing_light()
+    test_surface_refill_color()
     test_boundary_noise_and_steps()
     test_boundary_brightness()
     test_receiver_copy_hairline()
