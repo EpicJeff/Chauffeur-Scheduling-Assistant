@@ -2492,7 +2492,7 @@ await test('compare_draws_and_restores_one_renderer_and_camera', async () => {
   preview.setModel(mesh,{refit:true});
   const cameraState=()=>[...camera.position.toArray(),...controls.target.toArray(),camera.fov,camera.near,camera.far,controls.minDistance,controls.maxDistance];
   const initial=cameraState(), draws=[];
-  renderer.render=(scene,view)=>{scene.updateMatrixWorld(true);draws.push([scene,view,renderer.viewport.toArray()]);};
+  renderer.render=(scene,view)=>{scene.updateMatrixWorld(true);draws.push([scene,view,renderer.viewport.toArray(),source.parent?.visible]);};
   const frame=()=>{draws.length=0;tick();return draws.length;};
   try {
     assert.equal(frame(),1);
@@ -2505,6 +2505,11 @@ await test('compare_draws_and_restores_one_renderer_and_camera', async () => {
     assert.deepEqual(renderer.viewport.toArray(),[1,2,3,4]);
     assert.deepEqual(renderer.scissor.toArray(),[4,3,2,1]);
     assert.equal(renderer.scissorTest,false);
+    preview.setWireframe(true);
+    assert.equal(source.parent.children.find(child=>child!==source).children.length,1,'original has a wire overlay');
+    draws.length=0;
+    preview.captureThumbnail();
+    assert.equal(draws.find(draw=>draw[1]!==camera)[3],false,'thumbnail omits the original');
     const point=preview.partScreenPoint('block'), rect=canvas.getBoundingClientRect();
     assert.equal(preview.partAt(point.x,point.y),'block');
     assert.equal(preview.partAt(point.x-rect.width/2,point.y),null);
@@ -2520,6 +2525,16 @@ await test('compare_draws_and_restores_one_renderer_and_camera', async () => {
           assert.ok(Math.abs(camera.fov-expected)<1e-8);
           assert.equal(controls.enableZoom,false);assert.equal(controls.minDistance,controls.maxDistance);
           assert.ok(camera.near<(k-1)*radius && camera.far>(k+1)*radius);
+          if (span===30 && level===2) {
+            assert.ok(camera.near>100,'Far uses a tighter depth range');
+            const direction=camera.position.clone().sub(controls.target).normalize();
+            const scene=preview.gizmoView.scene;
+            for (const object of [scene.getObjectByName('6 ft scale figure'),scene.children.find(o=>o.geometry?.type==='PlaneGeometry')]) {
+              const {min,max}=new THREE.Box3().setFromObject(object);
+              const nearest=new THREE.Vector3(direction.x>=0?max.x:min.x,direction.y>=0?max.y:min.y,direction.z>=0?max.z:min.z);
+              assert.ok(camera.position.clone().sub(nearest).dot(direction)>camera.near);
+            }
+          }
         }
       }
     }
@@ -2596,6 +2611,253 @@ await test('stale build after a reducer edit cannot attach or report a conflict'
     assert.equal(c.alerts.length,0);
     assert.doesNotMatch(c.host.textContent,/Stale result/);
   } finally {c.cleanup(page);}
+});
+const compareControl = (host, name = 'compare') => host.querySelector(`[data-action="${name}"]`);
+const midButton = host => host.querySelector('[data-model-level="1"]');
+const waitFor = async (check, message) => {
+  for (let i=0; i<100 && !check(); i++) await pause(10);
+  assert.ok(check(),message);
+};
+
+for (const scenario of ['redo','undo','late upload','500']) await test(`resume cancelled build after ${scenario}`, async () => {
+  const {mountModels}=await import(file('static/twin/library_page/models.js'));
+  const jobs=[];
+  let release, request, editRequests=0;
+  const c=createHarness({models:[makeModel(MODEL_ID,{lods:[],files:{'original.glb':true}})],hooks:{
+    api(path,method,body,{models}) {
+      if (scenario==='undo' && path.endsWith('/undo')) {
+        const record=models.get(MODEL_ID);
+        record.name='External edit'; record.revision++;
+        throw Object.assign(new Error('External conflict'),{status:409,record:clone(record)});
+      }
+    },
+    patch(id,body,record) {
+      if (!body.lod_reduce) return;
+      editRequests++;
+      if (scenario==='500') throw Object.assign(new Error('Could not save'),{status:500});
+      if (scenario==='late upload' && editRequests===1) {
+        record.lods.push({name:'lod1.glb',percent:25,triangles:264,revision:1});
+        record.files['lod1.glb']=true; record.revision++;
+      }
+    },
+  }});
+  const page=mountModels(c.host,{api:c.api,initialModelId:MODEL_ID,async buildLevels(record, source, job) {
+    jobs.push({record,job});
+    if (jobs.length===1) await new Promise(resolve=>{release=resolve;});
+    return record;
+  }});
+  try {
+    await page.ready; await waitFor(()=>release,'first build');
+    const method=c.host.querySelector('[data-lod-method="1"]');
+    request=scenario==='undo'||scenario==='redo'
+      ? click(compareControl(c.host,scenario)) : edit(method,'change',{value:'crude'});
+    await waitFor(()=>jobs[0].job.signal.aborted,'write cancelled first build');
+    await request;
+    release();
+    await waitFor(()=>jobs.length===2,'replacement build');
+    if (scenario==='late upload') {
+      assert.equal(editRequests,2);
+      assert.equal(jobs[1].record.lod_reduce[1].method,'crude');
+      assert.deepEqual(c.alerts,[]);
+    } else {
+      assert.match(c.alerts.at(-1),scenario==='undo'?/External conflict/:scenario==='redo'?/No model redo/:/Could not save/);
+      if (scenario==='undo') assert.equal(jobs[1].record.name,'External edit');
+    }
+  } finally { release?.(); c.cleanup(page); }
+});
+
+await test('Compare cannot open while the next model record is pending',async()=>{
+  const {mountModels}=await import(file('static/twin/library_page/models.js'));
+  let resolveRecord, originalLoads=0;
+  const c=createHarness({models:[makeModel(MODEL_ID),makeModel(MODEL_B_ID,{name:'Second'})],hooks:{
+    api(path,method) { if (method==='GET' && path===`models/${MODEL_B_ID}`) return new Promise(resolve=>{resolveRecord=resolve;}); },
+  }});
+  const page=mountModels(c.host,{api:c.api,initialModelId:MODEL_ID,loadModel(id,kit,late,options) {
+    if (options.source && late) originalLoads++;
+    return lib.loadModel(id,kit,late,options);
+  }});
+  try {
+    await page.ready;
+    const selection=page.select(MODEL_B_ID), button=compareControl(c.host);
+    await click(button);
+    resolveRecord(c.models.get(MODEL_B_ID)); await selection;
+    assert.equal(originalLoads,0);
+    assert.equal(button.getAttribute('aria-pressed'),'false');
+    assert.equal(button.textContent,'Compare');
+  } finally { c.cleanup(page); }
+});
+
+await test('select replaces an aborted build still unwinding',async()=>{
+  const {mountModels}=await import(file('static/twin/library_page/models.js'));
+  let release, refuse, redo;
+  const jobs=[];
+  const c=createHarness({models:[makeModel(MODEL_ID,{lods:[]})],hooks:{
+    api(path) { if (path.endsWith('/redo')) return new Promise((_,reject)=>{refuse=reject;}); },
+  }});
+  const page=mountModels(c.host,{api:c.api,initialModelId:MODEL_ID,async buildLevels(record,source,job){
+    jobs.push(job);
+    if (jobs.length===1) await new Promise(resolve=>{release=resolve;});
+    return record;
+  }});
+  try {
+    await page.ready; await waitFor(()=>release,'first job');
+    redo=click(compareControl(c.host,'redo'));
+    await waitFor(()=>refuse,'pending redo');
+    assert.equal(jobs[0].signal.aborted,true);
+    await page.select(MODEL_ID);
+    release();
+    await waitFor(()=>jobs.length===2,'select starts a new job before the redo responds');
+  } finally { release?.(); refuse?.(new Error('Redo refused')); await redo; c.cleanup(page); }
+});
+
+await test('Compare original splits material groups and projects each node at its own scale',async()=>{
+  const group=new THREE.Group(), shared=new THREE.BoxGeometry(1,1,1);
+  const materials=['first','second'].map(partKey=>{
+    const material=new THREE.MeshStandardMaterial(); material.userData.partKey=partKey; return material;
+  });
+  const multi=new THREE.BoxGeometry(1,1,1);
+  for (const range of multi.groups) range.materialIndex%=2;
+  group.add(new THREE.Mesh(multi,materials));
+  for (const [x,scale] of [[2,1],[6,3]]) {
+    const mesh=new THREE.Mesh(shared,materials[0]); mesh.position.x=x; mesh.scale.setScalar(scale); group.add(mesh);
+  }
+  const c=createHarness(), {mountModels}=await import(file('static/twin/library_page/models.js'));
+  const record=c.models.get(MODEL_ID);
+  record.parts=materials.map(m=>({key:m.userData.partKey,has_uv:false}));
+  record.materials={first:{material:'material-oak'},second:{material:'material-oak'}};
+  const page=mountModels(c.host,{api:c.api,initialModelId:MODEL_ID,loadModel:(id,kit,late,opts)=>
+    opts.source&&late ? Promise.resolve(group) : lib.loadModel(id,kit,late,opts)});
+  try {
+    await page.ready; await click(compareControl(c.host));
+    const meshes=[];
+    page.preview.gizmoView.scene.traverse(obj=>{if (obj.parent===group || obj.userData.partKey==='first'||obj.userData.partKey==='second') if(obj.isMesh) meshes.push(obj);});
+    assert.equal(meshes.length,4);
+    assert.ok(meshes.every(m=>!Array.isArray(m.material)&&m.material!==materials[0]&&m.material!==materials[1]));
+    const span=mesh=>{
+      const uv=mesh.geometry.attributes.uv;
+      const values=Array.from({length:3},(_,i)=>uv.getX(i));
+      return Math.max(...values)-Math.min(...values);
+    };
+    const spans=meshes.filter(m=>m.geometry.attributes.position.count===36).map(span).sort((a,b)=>a-b);
+    assert.equal(spans.length,2);
+    assert.ok(Math.abs(spans[1]/spans[0]-3)<1e-5);
+  } finally { c.cleanup(page); }
+});
+
+for (const fails of [false,true]) await test(`Compare handles a ${fails?'failed':'pending'} replacement level`,async()=>{
+  const {mountModels}=await import(file('static/twin/library_page/models.js'));
+  const c=createHarness(); let release;
+  const captures=[];
+  const {createPreview}=await import(file('static/twin/library_page/preview.js'));
+  const page=mountModels(c.host,{api:c.api,initialModelId:MODEL_ID,createPreview(canvas,options){
+    const preview=createPreview(canvas,options), capture=preview.captureThumbnail;
+    preview.captureThumbnail=()=>{
+      const box=new THREE.Box3().setFromObject(preview.currentModel);
+      captures.push({lod:preview.currentModel.userData.modelMaterialKey, size:box.getSize(new THREE.Vector3())});
+      return capture();
+    };
+    return preview;
+  },async buildLevels(record,source,job){
+    await new Promise(resolve=>{release=resolve;});
+    if (fails) throw new Error('Build refused');
+    const fresh=c.models.get(MODEL_ID);
+    fresh.lods.push({name:'lod1.glb',percent:25,triangles:123,revision:2}); fresh.revision++;
+    await job.levelReady(source,1,clone(fresh));
+    return {...clone(fresh),revision:record.revision,fix:record.fix};
+  }});
+  try {
+    await page.ready; await click(midButton(c.host)); await click(compareControl(c.host));
+    await edit(c.host.querySelector('[data-lod-method="1"]'),'change',{value:'crude'});
+    await waitFor(()=>release,'replacement build');
+    captures.length=0;
+    if (!fails) {
+      await edit(c.host.querySelector('[data-fix-feet]'),'change',{value:'12'});
+      await waitFor(()=>c.models.get(MODEL_ID).fix.height_m,'new real size');
+      await click(compareControl(c.host,'turn-90'));
+      await waitFor(()=>c.models.get(MODEL_ID).fix.turn===90,'new turn');
+      await pause(40);
+      assert.equal(c.calls.filter(c=>c.body?.thumbnail).length,0);
+      assert.deepEqual(captures,[]);
+      assert.match(c.host.querySelector('.library-compare-labels').textContent,/Mid · Making this level/);
+    }
+    release();
+    if (fails) {
+      await waitFor(()=>/could not be made/i.test(c.host.textContent),'failed level message');
+      const {scene,renderer3}=page.preview.gizmoView;
+      const visibility=[];
+      renderer3.render=()=>visibility.push(scene.getObjectByName('library-model-holder').visible);
+      tick();
+      assert.deepEqual(visibility,[false,false],'neither pane renders the stale level');
+      page.setActive(false);
+      assert.equal(midButton(c.host).getAttribute('aria-pressed'),'false');
+    } else {
+      await waitFor(()=>c.calls.some(c=>c.body?.thumbnail),'deferred thumbnail');
+      await pause(30);
+      assert.equal(c.calls.filter(c=>c.body?.thumbnail).length,1);
+      assert.equal(captures.length,1);
+      assert.deepEqual(captures[0].lod.slice(1),['lod1.glb',2]);
+      assert.ok(Math.abs(captures[0].size.y-12*.3048)<1e-5);
+    }
+  } finally { release?.(); c.cleanup(page); }
+});
+
+await test('restored detail draft saves on blur once after a card rebuild',async()=>{
+  const {mountModels}=await import(file('static/twin/library_page/models.js'));
+  const c=createHarness({models:[makeModel(MODEL_ID,{lods:[]})]});
+  let patchParts;
+  const page=mountModels(c.host,{api:c.api,initialModelId:MODEL_ID,async buildLevels(record,source,job){
+    if (!patchParts) await new Promise(resolve=>{patchParts=()=>resolve();});
+    if (record.parts.length===4) return job.patch({parts:record.parts.slice(0,3)});
+    return record;
+  }});
+  try {
+    await page.ready; await waitFor(()=>patchParts,'parts update ready');
+    const drift=()=>c.host.querySelector('[data-lod-drift="1"]');
+    const original=drift(); original.focus(); original.value='1.8';
+    patchParts(); await waitFor(()=>drift()!==original,'card rebuilt');
+    const replacement=drift(); assert.equal(replacement.value,'1.8');
+    replacement.blur(); await fire(replacement,'blur');
+    await waitFor(()=>c.models.get(MODEL_ID).lod_reduce?.[1]?.drift===1.8,'restored draft saved on blur');
+    await fire(replacement,'blur');
+    assert.equal(c.calls.filter(call=>call.body?.lod_reduce).length,1);
+  } finally { patchParts?.(); c.cleanup(page); }
+});
+
+await test('failed reducer saves restore focused method and checkbox',async()=>{
+  const c=createHarness({hooks:{patch(id,body){ if(body.lod_reduce) throw new Error('Save refused'); }}});
+  const record=c.models.get(MODEL_ID);
+  record.lod_reduce=[null,{method:'merge',drift:1,doubled:false},null];
+  const page=mountLibraryPage(c.host,{api:c.api});
+  try {
+    await page.ready;
+    const method=c.host.querySelector('[data-lod-method="1"]'), doubled=c.host.querySelector('[data-lod-doubled="1"]');
+    method.focus(); await edit(method,'change',{value:'crude'});
+    await waitFor(()=>c.alerts.length===1,'method refusal');
+    assert.equal(method.value,'merge');
+    doubled.focus(); await edit(doubled,'change',{checked:true});
+    await waitFor(()=>c.alerts.length===2,'checkbox refusal');
+    assert.equal(doubled.checked,false);
+  } finally { c.cleanup(page); }
+});
+
+for (const distance of ['close','in-use']) await test(`real size refits Compare ${distance}`,async()=>{
+  const c=createHarness(), page=mountLibraryPage(c.host,{api:c.api});
+  try {
+    await page.ready; await click(compareControl(c.host));
+    const {camera,controls}=page.modelsView.preview.gizmoView;
+    const initial=controls.maxDistance;
+    assert.match(c.host.textContent,/Scroll or pinch to zoom/);
+    assert.match(c.host.textContent,/turn it off if a colour changes or flickers/);
+    if (distance==='in-use') {
+      await click(compareControl(c.host,'compare-in-use'));
+      assert.doesNotMatch(c.host.textContent,/Scroll or pinch to zoom/);
+    }
+    await edit(c.host.querySelector('[data-fix-feet]'),'change',{value:'90'});
+    await waitFor(()=>c.calls.some(call=>call.body?.thumbnail),'size preview');
+    if (distance==='in-use') await click(compareControl(c.host,'compare-close'));
+    assert.ok(controls.maxDistance>initial*2);
+    assert.ok(camera.position.distanceTo(controls.target)>10);
+  } finally { c.cleanup(page); }
 });
 finish();
 """

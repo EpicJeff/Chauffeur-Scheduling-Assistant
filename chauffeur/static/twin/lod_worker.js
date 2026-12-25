@@ -111,7 +111,7 @@ async function weldPart(chunks, tolerance, doubled, yieldWork) {
       }
       weldError = Math.max(weldError, Math.hypot(...point.map((x, k) => x - positions[id*3+k])));
       const normal = attributes.normal?.array.subarray(offset, offset+3);
-      const source = { id, index, attributes, normal, seen: false };
+      const source = { id, index, attributes, normal, seen: 0 };
       welded.set(index, source);
       return source;
     };
@@ -126,9 +126,15 @@ async function weldPart(chunks, tolerance, doubled, yieldWork) {
         for (const source of corners) {
           if (!source.normal || !Math.hypot(...source.normal)) {
             sources[source.id].push({ ...source, normal });
-          } else if (!source.seen) {
-            source.seen = true;
-            sources[source.id].push(source);
+          } else {
+            const [x, y, z] = source.normal;
+            const reversed = x*normal[0] + y*normal[1] + z*normal[2] < 0;
+            const use = reversed ? 2 : 1;
+            if (source.seen & use) continue;
+            source.seen |= use;
+            // One authored vertex can face both ways. Match each use by its
+            // original winding, then write the same authored attributes.
+            sources[source.id].push(reversed ? { ...source, reversed, vertex: source } : source);
           }
         }
         const key = faceKey(a, b, c);
@@ -215,10 +221,11 @@ async function restoreAttributes(part, lists, yieldWork) {
         let best = candidates[0], dot = -Infinity;
         for (const source of candidates) {
           const [x, y, z] = source.normal;
-          const similarity = x*normal[0] + y*normal[1] + z*normal[2];
+          const similarity = (source.reversed ? -1 : 1) * (x*normal[0] + y*normal[1] + z*normal[2]);
           if (similarity > dot) { dot = similarity; best = source; }
         }
         const chosenNormal = dot >= .5 ? best.normal : normal;
+        best = best.vertex || best;
         if (!vertices.has(best)) vertices.set(best, new Map());
         const variants = vertices.get(best), key = dot >= .5 ? '' : normal.join(',');
         if (!variants.has(key)) {

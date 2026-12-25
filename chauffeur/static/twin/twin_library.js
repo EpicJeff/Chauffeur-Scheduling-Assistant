@@ -1105,11 +1105,20 @@ function realPartUv(original) {
 
 // Source reads preserve the authored geometry and transform for the reducer. A
 // comparison places its private copy like a normal Library preview.
-export function originalModelPlacement(model) {
+export function originalModelPlacement(source) {
+  const materials = new Set(), retained = new Set();
+  source.traverse(mesh => { if (mesh.material) [].concat(mesh.material).forEach(m => materials.add(m)); });
+  const model = mergeByMaterial(source, { perNode: true });
+  Object.assign(model.userData, source.userData);
+  model.traverse(mesh => { if (mesh.material) [].concat(mesh.material).forEach(m => retained.add(m)); });
+  // Undrawn material slots disappeared with the original mesh. Release those
+  // private materials while keeping maps still used by the split meshes.
+  const unused = [...materials].filter(m => !retained.has(m));
+  if (unused.length) disposeObject({ userData: {}, material: unused, children: [] }, { keepMaterials: retained });
   const authored = { position: model.position.clone(), scale: model.scale.clone(), turn: model.rotation.y };
   const size = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3()).toArray();
   const offset = new THREE.Vector3();
-  return fix => {
+  const place = fix => {
     model.position.copy(authored.position);
     model.scale.copy(authored.scale).multiplyScalar(fixScale(fix, size));
     model.rotation.y = authored.turn + fixTurnRadians(fix);
@@ -1119,8 +1128,12 @@ export function originalModelPlacement(model) {
     model.position.sub(offset);
     model.updateWorldMatrix(true, true);
     model.traverse(mesh => {
-      const original = partOriginals.get(mesh.geometry);
-      if (!original) return;
+      if (!mesh.isMesh || Array.isArray(mesh.material)) return;
+      let original = partOriginals.get(mesh.geometry);
+      if (!original) {
+        original = { geometry: mesh.geometry, material: mesh.material, uv: mesh.geometry.attributes.uv };
+        partOriginals.set(mesh.geometry, original);
+      }
       original.matrix = mesh.matrixWorld.clone();
       original.boxUv = null;
       const real = partUvVariants.get(original.geometry)?.get('real');
@@ -1130,6 +1143,7 @@ export function originalModelPlacement(model) {
       }
     });
   };
+  return { model, place };
 }
 
 // Bind model overrides to the receiving scene's existing wall/slot cache.

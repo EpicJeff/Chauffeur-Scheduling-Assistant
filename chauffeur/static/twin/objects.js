@@ -134,9 +134,10 @@ export function bakeMatrix(geometry, matrix) {
   return geometry;
 }
 
-export function mergeByMaterial(source) {
+export function mergeByMaterial(source, { perNode = false } = {}) {
   source.updateMatrixWorld(true);
   const groups = new Map(), originals = new Set(), meshes = [];
+  const batches = [groups];
   source.traverse(mesh => {
     // Animated/deformed geometry must retain its hierarchy and skin bindings.
     if (!mesh.isMesh || mesh.isSkinnedMesh || mesh.instanceColor || mesh.morphTexture || Object.keys(mesh.geometry.morphAttributes).length) return;
@@ -148,6 +149,8 @@ export function mergeByMaterial(source) {
     const materials = [].concat(mesh.material);
     const ranges = Array.isArray(mesh.material) ? geo.groups : [{ start: 0, count: geo.attributes.position.count, materialIndex: 0 }];
     for (let instance = 0; instance < (mesh.isInstancedMesh ? mesh.count : 1); ++instance) {
+      const batch = perNode ? new Map() : groups;
+      if (perNode) batches.push(batch);
       const matrix = mesh.matrixWorld.clone();
       if (mesh.isInstancedMesh) { const local = new THREE.Matrix4(); mesh.getMatrixAt(instance, local); matrix.multiply(local); }
       for (const range of ranges) {
@@ -162,15 +165,15 @@ export function mergeByMaterial(source) {
         }
         bakeMatrix(part, matrix);
         const key = material.userData.partKey || material;
-        if (!groups.has(key)) groups.set(key, { material, parts: [] });
-        groups.get(key).parts.push(part);
+        if (!batch.has(key)) batch.set(key, { material, parts: [] });
+        batch.get(key).parts.push(part);
       }
     }
     geo.dispose();
   });
   const result = new THREE.Group();
   result.add(source);
-  for (const { material, parts } of groups.values()) {
+  for (const batch of batches) for (const { material, parts } of batch.values()) {
     const attributes = new Map();
     parts.forEach(part => Object.entries(part.attributes).forEach(([key, attr]) => attributes.set(key, Math.max(attributes.get(key) || 0, attr.itemSize))));
     // glTF can omit an optional attribute on some primitives of one material.
@@ -182,12 +185,12 @@ export function mergeByMaterial(source) {
       if (old) for (let i = 0; i < old.count; ++i) for (let c = 0; c < old.itemSize; ++c) values[i * size + c] = old.getComponent(i, c);
       part.setAttribute(key, new THREE.BufferAttribute(values, size));
     }
-    const geometry = mergeGeometries(parts);
+    const geometry = perNode && parts.length === 1 ? parts[0] : mergeGeometries(parts);
     if (!geometry) throw new Error('Could not merge the model geometry.');
     const mesh = new THREE.Mesh(geometry, material);
     if (material.userData.partKey) mesh.userData.partKey = material.userData.partKey;
     mesh.castShadow = mesh.receiveShadow = true; result.add(mesh);
-    parts.forEach(part => part.dispose());
+    parts.forEach(part => { if (part !== geometry) part.dispose(); });
   }
   // Keep non-mesh descendants and their transforms in the original hierarchy.
   for (const mesh of meshes) {
@@ -195,7 +198,7 @@ export function mergeByMaterial(source) {
     if (mesh.children.length) replacement.add(...mesh.children);
     mesh.parent?.add(replacement); mesh.removeFromParent();
   }
-  const retained = new Set(); source.traverse(o => { if (o.geometry) retained.add(o.geometry); });
+  const retained = new Set(); result.traverse(o => { if (o.geometry) retained.add(o.geometry); });
   originals.forEach(g => { if (!retained.has(g)) g.dispose(); });
   return result;
 }

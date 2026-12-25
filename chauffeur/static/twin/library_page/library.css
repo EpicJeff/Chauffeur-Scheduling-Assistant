@@ -90,10 +90,12 @@
 #material-library .library-level-meta { font-variant-numeric:tabular-nums; }
 #material-library .library-fix-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
 #material-library .library-fix-row input { display:block; width:100%; min-width:0; margin-top:4px; font-variant-numeric:tabular-nums; }
-#material-library .library-lod-row { display:grid; gap:6px; margin:10px 0; min-inline-size:0; padding:8px; border:1px solid var(--library-line); border-radius:8px; }
-#material-library .library-lod-row label { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-#material-library .library-lod-row input[type=number] { width:5rem; min-width:0; }
-#material-library .library-lod-row select { max-width:60%; }
+#material-library .library-lod-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 8px; margin:8px 0; min-inline-size:0; padding:8px; border:1px solid var(--library-line); border-radius:8px; }
+#material-library .library-lod-row label { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:2px 4px; margin:0; min-width:0; }
+#material-library .library-lod-row label:nth-of-type(n+3),#material-library .library-lod-row p { grid-column:1/-1; }
+#material-library .library-lod-row input[type=number] { box-sizing:border-box; width:4rem; min-width:0; max-width:100%; padding-inline:4px; }
+#material-library .library-lod-row select { width:auto; min-width:0; max-width:100%; margin:0; }
+#material-library .library-lod-row label:last-of-type { flex-direction:row-reverse; justify-content:flex-end; min-height:44px; }
 #material-library .library-lod-row p { margin:0; }
 
 /* Shared slot row presentation (editor.css:126-128, 384-391) adapted to Library tokens. */

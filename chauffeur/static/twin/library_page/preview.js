@@ -96,7 +96,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
       originalWire = new THREE.Group();
       scene.add(originalHolder);
       comparison = createModelComparison({ renderer, scene, camera, controls, original: originalHolder,
-        right: [modelHolder, wireGroup, highlightGroup, anchorGroup] });
+        right: [modelHolder, wireGroup, highlightGroup, anchorGroup], surroundings: [floor, figure], fitCamera });
       comparison.resize(canvas.clientWidth || 400, canvas.clientHeight || 400);
     }
     if (object !== originalModel || options?.transformChanged) {
@@ -298,6 +298,16 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
       anchorGroup.add(marker);
     }
   }
+  function fitCamera(box) {
+    const centre = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
+    const span = Math.max(size.x, size.y, size.z, .7);
+    controls.target.set(centre.x, Math.max(centre.y, .25), centre.z);
+    camera.position.set(centre.x + span * 1.4, Math.max(centre.y + span * .7, .85), centre.z + span * 1.75);
+    controls.minDistance = Math.max(.35, span * .3);
+    controls.maxDistance = Math.max(15, span * 8);
+    controls.update();
+  }
+
   function setModel(object3d, { refit = false, preserveView = false } = {}) {
     activeHighlight = null;
     highlightGroup.clear();
@@ -311,15 +321,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
       const box = new THREE.Box3().setFromObject(currentModel);
       if (!box.isEmpty()) {
         figure.position.x = Math.min(-1.2, box.min.x - .85);
-        if (refit) {
-          const centre = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
-          const span = Math.max(size.x, size.y, size.z, .7);
-          controls.target.set(centre.x, Math.max(centre.y, .25), centre.z);
-          camera.position.set(centre.x + span * 1.4, Math.max(centre.y + span * .7, .85), centre.z + span * 1.75);
-          controls.minDistance = Math.max(.35, span * .3);
-          controls.maxDistance = Math.max(15, span * 8);
-          controls.update();
-        }
+        if (refit) fitCamera(box);
       }
       syncWireframe();
     } else {
@@ -330,7 +332,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
   }
   function setWireframe(on) { wireframe = !!on; syncWireframe(); }
   function raycastModel(x, y) {
-    if (!currentModel) return [];
+    if (!currentModel || comparison?.rightHidden()) return [];
     const canvasRect = canvas.getBoundingClientRect();
     const rect = comparison?.rightRect(canvasRect) || canvasRect;
     if (!rect.width || !rect.height) return [];
@@ -382,7 +384,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
     return { x: rect.left + (point.x * .5 + .5) * rect.width, y: rect.top + (-point.y * .5 + .5) * rect.height };
   }
   function captureThumbnail() {
-    if (!currentModel) return null;
+    if (!currentModel || comparison?.rightHidden()) return null;
     modelHolder.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(modelHolder);
     if (box.isEmpty()) return FALLBACK_PNG;

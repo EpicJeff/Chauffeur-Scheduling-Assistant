@@ -28,6 +28,7 @@ export function mountDetailLevels({ record, info, original, save, report, signal
     node('p', 'Careful keeps the shape and often cannot get heavy models light.', 'place-muted'),
     node('p', 'Merge first joins pieces of the same material, then reduces.', 'place-muted'),
     node('p', 'Crude gets models lightest and can damage detail close up.', 'place-muted'),
+    node('p', 'Remove doubled faces can show the wrong side where two materials share a surface, so turn it off if a colour changes or flickers.', 'place-muted'),
   );
 
   const rows = LEVEL_NAMES.map((name, level) => {
@@ -43,13 +44,13 @@ export function mountDetailLevels({ record, info, original, save, report, signal
       return input;
     };
     const percent = control('lodPercent', 'Detail (%)', 'input', { type: 'number', min: '1', max: '100', step: '1' });
+    const drift = control('lodDrift', 'Drift (%)', 'input', { type: 'number', min: '0.1', max: '10', step: '0.1' });
     const method = control('lodMethod', 'Method', 'select');
     for (const [value, label] of METHODS) {
       const option = node('option', label);
       option.value = value;
       method.append(option);
     }
-    const drift = control('lodDrift', 'Drift (%)', 'input', { type: 'number', min: '0.1', max: '10', step: '0.1' });
     const doubled = control('lodDoubled', 'Remove doubled faces', 'input', { type: 'checkbox' });
     const result = node('p', '', 'place-muted');
     result.dataset.lodResult = String(level);
@@ -68,9 +69,20 @@ export function mountDetailLevels({ record, info, original, save, report, signal
       const normalized = validateLodReduce(next);
       return sameLodReduce(normalized[level], before) ? null : { lod_reduce: normalized };
     });
-    method.addEventListener('change', () => {
+    let methodSaves = 0, doubledSaves = 0;
+    const syncRow = () => {
+      const current = record(), reducer = lodReduce(current, level);
+      if (document.activeElement !== percent) percent.value = String(current.lod_percent?.[level] ?? DEFAULT_LOD_PERCENT[level]);
+      if (!methodSaves) method.value = reducer.method;
+      if (document.activeElement !== drift) drift.value = String(reducer.drift);
+      syncDoubled(method.value, doubledSaves ? doubled.checked : reducer.doubled);
+      result.textContent = levelResult(info(current, level), original(current), reducer);
+    };
+    method.addEventListener('change', async () => {
+      methodSaves++;
       syncDoubled(method.value, doubled.checked);
-      changeReducer('method', method.value);
+      try { await changeReducer('method', method.value); }
+      finally { methodSaves--; if (!signal.aborted) syncRow(); }
     }, { signal });
     drift.addEventListener('change', () => {
       const value = Number(drift.value);
@@ -81,16 +93,13 @@ export function mountDetailLevels({ record, info, original, save, report, signal
       }
       changeReducer('drift', value);
     }, { signal });
-    doubled.addEventListener('change', () => changeReducer('doubled', doubled.checked), { signal });
+    doubled.addEventListener('change', async () => {
+      doubledSaves++;
+      try { await changeReducer('doubled', doubled.checked); }
+      finally { doubledSaves--; if (!signal.aborted) syncRow(); }
+    }, { signal });
 
-    return { percent, sync() {
-      const current = record(), reducer = lodReduce(current, level);
-      if (document.activeElement !== percent) percent.value = String(current.lod_percent?.[level] ?? DEFAULT_LOD_PERCENT[level]);
-      if (document.activeElement !== method) method.value = reducer.method;
-      if (document.activeElement !== drift) drift.value = String(reducer.drift);
-      syncDoubled(method.value, document.activeElement === doubled ? doubled.checked : reducer.doubled);
-      result.textContent = levelResult(info(current, level), original(current), reducer);
-    } };
+    return { percent, sync: syncRow };
   });
   const sync = () => rows.forEach(row => row.sync());
   for (const { percent } of rows) percent.addEventListener('change', () => {

@@ -23,11 +23,25 @@ export function compareCaption(level, radius) {
   ][level];
 }
 
-export function createModelComparison({ renderer, scene, camera, controls, original, right }) {
+export function createModelComparison({ renderer, scene, camera, controls, original, right, surroundings, fitCamera }) {
   let bounds = null, options = {}, saved = null;
   let panes, width, height;
   const viewport = new THREE.Vector4(), scissor = new THREE.Vector4();
   const direction = new THREE.Vector3();
+  const surroundingsBounds = new THREE.Box3();
+  const frontCorner = new THREE.Vector3();
+
+  function updateNearPlane() {
+    const distance = camera.position.distanceTo(controls.target);
+    direction.subVectors(camera.position, controls.target).normalize();
+    // The corner furthest toward the camera bounds the floor and scale
+    // figure for every orbit angle, including when they extend past the model.
+    const { min, max } = surroundingsBounds;
+    frontCorner.set(direction.x >= 0 ? max.x : min.x, direction.y >= 0 ? max.y : min.y,
+      direction.z >= 0 ? max.z : min.z).sub(controls.target);
+    const closest = distance - Math.max(bounds.radius, frontCorner.dot(direction));
+    camera.near = Math.max(Math.min(.05, distance / 10), closest * .95);
+  }
 
   function restoreCamera() {
     if (!saved) return;
@@ -39,7 +53,7 @@ export function createModelComparison({ renderer, scene, camera, controls, origi
     controls.update();
   }
 
-  function resize(w, h) {
+  function resize(w, h, useDirection) {
     width = w; height = h;
     panes = bounds ? comparePanes(w, h) : null;
     const [, , paneWidth, paneHeight] = panes?.[1] || [0, 0, w, h];
@@ -51,13 +65,14 @@ export function createModelComparison({ renderer, scene, camera, controls, origi
         limits: { minDistance: controls.minDistance, maxDistance: controls.maxDistance,
           enableZoom: controls.enableZoom, enablePan: controls.enablePan },
       };
-      direction.subVectors(camera.position, controls.target).normalize();
+      if (useDirection) direction.copy(useDirection);
+      else direction.subVectors(camera.position, controls.target).normalize();
       const distance = USE_RADII[options.level] * bounds.radius;
       controls.target.copy(bounds.center);
       camera.position.copy(controls.target).addScaledVector(direction, distance);
       controls.minDistance = controls.maxDistance = distance;
       controls.enableZoom = controls.enablePan = false;
-      camera.near = Math.min(.05, distance / 10);
+      updateNearPlane();
       camera.far = Math.max(100, distance + bounds.radius * 2);
       camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(19 * Math.PI / 180) * paneHeight / 1080));
       controls.update();
@@ -68,9 +83,22 @@ export function createModelComparison({ renderer, scene, camera, controls, origi
 
   function set(object, next = {}) {
     options = next;
-    bounds = object ? new THREE.Box3().setFromObject(object).getBoundingSphere(new THREE.Sphere()) : null;
-    if (bounds) bounds.radius = Math.max(.01, bounds.radius);
-    resize(width, height);
+    const box = object && new THREE.Box3().setFromObject(object);
+    bounds = box ? box.getBoundingSphere(new THREE.Sphere()) : null;
+    let useDirection;
+    if (bounds) {
+      bounds.radius = Math.max(.01, bounds.radius);
+      if (options.refit) {
+        if (saved && options.distance === 'use') useDirection = new THREE.Vector3().subVectors(camera.position, controls.target).normalize();
+        restoreCamera();
+        fitCamera(box);
+      }
+      if (options.distance === 'use') {
+        surroundingsBounds.makeEmpty();
+        surroundings.forEach(object => surroundingsBounds.expandByObject(object));
+      }
+    }
+    resize(width, height, useDirection);
   }
 
   function rightRect(rect) {
@@ -89,11 +117,12 @@ export function createModelComparison({ renderer, scene, camera, controls, origi
     const scissorTest = renderer.getScissorTest();
     const visibility = right.map(object => object.visible);
     const originalVisible = original.visible, aspect = camera.aspect;
+    if (options.distance === 'use') updateNearPlane();
     try {
       renderer.setScissorTest(true);
       for (const [index, pane] of panes.entries()) {
         original.visible = index === 0;
-        right.forEach((object, i) => { object.visible = index === 1 && visibility[i]; });
+        right.forEach((object, i) => { object.visible = index === 1 && !rightHidden() && visibility[i]; });
         renderer.setViewport(...pane);
         renderer.setScissor(...pane);
         camera.aspect = pane[2] / Math.max(1, pane[3]);
@@ -112,5 +141,6 @@ export function createModelComparison({ renderer, scene, camera, controls, origi
     return true;
   }
 
-  return { set, resize, rightRect, draw };
+  const rightHidden = () => !!bounds && options.showRight === false;
+  return { set, resize, rightRect, draw, rightHidden };
 }
