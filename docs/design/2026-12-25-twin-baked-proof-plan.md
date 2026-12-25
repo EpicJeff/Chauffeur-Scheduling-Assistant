@@ -61,13 +61,13 @@ Models are not in the light layout, and their merged textures share small swatch
 
 ## 4. Adding the layers up
 
-- **Rebuilt from its layers every time**, never adjusted.
+- **Two passes for a change.** The quick pass takes the finished tile and adds only what changed: new minus old multiplier, for the layers that moved. It needs that lamp's layer alone, so a switch shows at once. The exact pass then rebuilds the same tiles from all their layers in the background, so rounding never builds up. Where the exact pass is as cheap as the quick one, only the exact pass runs. (Changed 2026-12-25: rebuilding alone took 35 steps for one lamp in an invented 18 page house, and in daylight needs the sky and three sun layers decoded too.)
 - **The unit of work is a 64 texel tile, not a page.** The packer sorts charts by size, not by place, so one lamp can touch most pages while lighting a fraction of their tiles.
 - For each tile to rebuild, every layer with light there is added in 16-bit float, then the direct sun, then a small dither, and the result goes to a waiting area of 1,024 tiles. Finished pages are `R11F_G11F_B10F`, 4 bytes a texel, in one texture array: surface pages first, then vertex pages. Vertex tiles get no dither.
 - **Only touched tiles.** A lamp that changes rebuilds only the tiles its layer lists. Sky and sun changes rebuild all lit tiles.
 - **Spread over frames:** a fixed number of tiles a frame while the picture is still, none during an orbit. The waiting area is copied into the finished pages in one frame, so a lamp switch shows at once, not in patches. A change larger than the waiting area goes in several copies.
 - **One smaller mip level, no more.** The 2 texel border supports one halving; further levels would bleed between charts.
-- **Fetching:** a worker fetches and decodes the PNGs and hands over only the tiles asked for. Decoded layers stay in main memory up to a limit, 192 MB to start: the sky alone is about 50 MB decoded, a lamp about 10. Past the limit the oldest are dropped and decoded again when needed. Files stay in the browser's cache by bake key.
+- **Fetching:** a worker fetches and decodes the PNGs and hands over only the tiles asked for. Decoded layers stay in main memory up to a limit, 256 MB to start: the sky and each sun are about 50 MB decoded, a lamp about 10, so sky and three suns alone need 200. Past the limit, layers that are switched off go first, then the most recently used of the rest, because a full rebuild reads them in a circle and dropping the oldest would miss every time. Files stay in the browser's cache by bake key.
 - **Memory on the graphics side:** live light 18 pages, 75 MB, or 94 MB with its one mip level (design: 117). Detail, one channel compressed, 38 MB, or 50 MB with mipmaps (design: 44). The waiting area and the tiles on their way in add about 28 MB, to be measured.
 - If the device cannot draw to the packed float format, the tier is not offered and says so.
 

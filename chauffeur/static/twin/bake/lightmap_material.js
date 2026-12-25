@@ -8,6 +8,7 @@ import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUnifo
 import { materialParts } from './bindings.js';
 import {inheritEnvironmentBindings} from '../sky/stage_haze.js';
 import { keyInputs } from './key_inputs.js';
+import { versioned as resolveVersioned } from '../versioned.js';
 
 const floatTexture = (width, height) => {
   const t = new THREE.DataTexture(new Float32Array(Math.max(1, width) * Math.max(1, height) * 4),
@@ -460,11 +461,8 @@ async function remember(db, key, input) {
     tx.oncomplete = resolve; tx.onerror = tx.onabort = resolve;
   });
 }
-// A module's URL as this page's import map versions it (I9): a worker script is never
-// served from last week's cache.
 export function versioned(spec, from = import.meta.url) {
-  const plain = new URL(spec, from).href;
-  try { return import.meta.resolve ? import.meta.resolve(plain) : plain; } catch { return plain; }
+  return resolveVersioned(spec, from);
 }
 // Large houses take more than 30 seconds on a desk, longer on a wall panel.
 // Still bound a worker that never answers or errors, so the live-light fallback can retry.
