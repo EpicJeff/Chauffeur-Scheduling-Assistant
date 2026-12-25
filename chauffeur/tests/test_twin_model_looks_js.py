@@ -186,6 +186,42 @@ for (const [kind,piece,parsed,frame] of [
   same(copyScale(copyOf(kind,piece,{building:'home',porch:'p'}),bounds,{buildings:[house]}),Math.max(...fitted.feetScale)*ft);
 }
 same(copyScale(copyOf('bed_plant',{size:[4,3,7]}),bounds),3*ft);
+{
+  const {buildTwin}=await import(file('static/twin/twin_generator.js'));
+  const {rememberImport}=await import(file('static/twin/twin_library.js'));
+  const outline=[[0,0],[40,0],[40,28],[0,28]], row={...record,id:asset,keep_materials:false,size:[.5,.6,.3],files:{'model.glb':{}}};
+  rememberImport(row);
+  const model=type=>({type,model:asset,upper:{type:'none'}});
+  const kitchen={id:'run:0',at:20,host:{wall:'south',side:'left'},elements:[
+    {...model('range'),upper:{type:'microwave',model:asset}},model('oven_tower'),model('dishwasher'),model('fridge'),
+    {...model('sink'),faucet_model:asset},
+  ]};
+  const bath={id:'run:1',kind:'bath',at:10,host:{wall:'west',side:'left'},elements:[
+    {...model('vanity'),faucet_model:asset,upper:{type:'mirror',model:asset}},
+    {type:'shower',variant:'walk_in',width_in:36,fixtures:[{kind:'head',wall:'back',model:asset}]},
+  ]};
+  const runs={units:'ft',site:{terraces:[]},buildings:[{id:'slots',position:[0,0],levels:[{id:'L',elevation:0,ceiling:9,outline}],
+    rooms:[{id:'room',level:'L',polygon:outline}],walls:[
+      {id:'south',level:'L',from:[0,0],to:[40,0],height:9,thickness:.5},
+      {id:'west',level:'L',from:[0,28],to:[0,0],height:9,thickness:.5},
+    ],roof:{sections:[]},runs:[kitchen,bath,{...kitchen,id:'run:2',state:'ghost'},{...bath,id:'run:3',state:'proposal'},
+      {...kitchen,id:'run:4',host:{wall:'gone',side:'left'}}]}]};
+  const reads=new Set(), prior=globalThis.fetch;
+  const {runError}=await import(file('static/twin/kitchen_runs.js'));
+  for (const run of [kitchen,bath]) assert.equal(runError(runs.buildings[0],run),null,run.id);
+  window.chfBase='http://localhost/';
+  globalThis.fetch=async()=>new Response('',{status:404});
+  try {
+    const generated=buildTwin(runs,{},'low',{viewing:true,looks:{byCopy:new Map(),keyFor:id=>{reads.add(id);return null;}}});
+    await generated.ready;
+  } finally {globalThis.fetch=prior;}
+  const copies=modelCopies(runs,{},new Map([[asset,row]])).filter(copy=>copy.host.kind==='run_model');
+  assert.deepEqual(new Set(copies.map(copy=>copy.id)),reads);
+  assert.ok(copies.length>=10,[...reads].join(', '));
+  assert.ok(copies.some(copy=>copy.id.includes(':fixture:')));
+  assert.ok(copies.some(copy=>copy.id.endsWith(':faucet')));
+  assert.ok(copies.some(copy=>copy.host.partFinish&&copyLook(copy,row).reason==='part_finish'));
+}
 """
 
 if __name__ == '__main__':

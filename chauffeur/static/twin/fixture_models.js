@@ -8,19 +8,22 @@ import { fixScale } from './model_parts.js';
 import { resolveFixture } from './live/emitters.js';
 import { FT } from './twin_light_math.js';
 import { ownGlow, emissiveCopy, hostedGlowParts } from './own_glow.js';
+import { viewerLooks, lookKeyInput } from './look_set.js';
 
 const fixturesOf = plan => Object.values(plan.light_fixtures || {}).flat()
   .filter(f => f.shape === 'model' && f.model)
   .map(f => ({...f, own_glow:f.own_glow || hostedGlowParts(plan, {kind:'fixture',id:f.id})}));
 const placementKey = (fixture, plan) => JSON.stringify([fixture, resolveFixture(fixture, plan).at]);
-const assetInputs = (fixture, kit, tier, viewing) => JSON.stringify([fixture.model,
-  modelAssetKey(fixture.model, kit), modelMaterialInputs(fixture.model, {}, kit), tier, viewing]);
+const assetInputs = (fixture, kit, tier, viewing, look) => JSON.stringify([fixture.model,
+  modelAssetKey(fixture.model, kit), modelMaterialInputs(fixture.model, {}, kit), tier, viewing, ...lookKeyInput(look)]);
 
 // Independent from building/yard keys: an unmodelled plan changes neither.
-export function fixtureModelsKey(plan, kit = {}, tier, {viewing = false} = {}) {
+export function fixtureModelsKey(plan, kit = {}, tier, {viewing = false, looks = null, bakeSource, modelSource, hostFaces} = {}) {
+  const lookSet = viewerLooks(looks, kit, tier, {viewing,bakeSource,modelSource,hostFaces});
   const entities = new Map(Object.entries(plan.light_fixtures || {}).flatMap(([entity, rows]) => rows.map(f => [f.id, entity])));
   return JSON.stringify(fixturesOf(plan).map(f => [f, resolveFixture(f, plan).at,
-    modelAssetKey(f.model, kit), modelMaterialInputs(f.model, {}, kit), tier, viewing, entities.get(f.id)]));
+    modelAssetKey(f.model, kit), modelMaterialInputs(f.model, {}, kit), tier, viewing, entities.get(f.id),
+    ...lookKeyInput(lookSet?.keyFor(`fixture:${f.id}`))]));
 }
 
 const materialIdentity = ['releaseMaterialParams', 'materialId', 'materialRevision', 'materialRef', 'materialKey', 'ready'];
@@ -383,7 +386,8 @@ function buildAssetBatch(rows, owner) {
 }
 
 export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = false,
-  load = loadModel, onFailure, materials = new Map(), modelTier = tier} = {}) {
+  load = loadModel, onFailure, materials = new Map(), modelTier = tier, looks = null, bakeSource, modelSource, hostFaces} = {}) {
+  const lookSet = modelTier === 'low' ? viewerLooks(looks, kit, tier, {viewing,bakeSource,modelSource,hostFaces}) : null;
   const group = new THREE.Group(); group.name = 'fixture-models'; group.scale.setScalar(1 / FT);
   const entries = new Map(), assets = new Map(), pendingModels = [];
   const batches = new Map(), queued = new Set();
@@ -410,7 +414,7 @@ export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = 
   };
   Object.defineProperty(group.userData, 'rebuildFixtureAsset', {value:schedule});
   const entities = new Map(Object.entries(plan.light_fixtures || {}).flatMap(([entity, rows]) => rows.map(f => [f.id,entity])));
-  const entryKey = fixture => fixtureModelsKey({...plan, light_fixtures:{[entities.get(fixture.id) || '']:[fixture]}}, kit, modelTier, {viewing});
+  const entryKey = fixture => fixtureModelsKey({...plan, light_fixtures:{[entities.get(fixture.id) || '']:[fixture]}}, kit, modelTier, {viewing, looks:lookSet});
   const modelKit = modelMaterialKit(kit, tier, materials, () => null);
   const remember = (entry, cache = entry.cache) => {
     for (const key of cache.keys()) if (key.startsWith(`fixture-model:${entry.id}:`)) cache.delete(key);
@@ -418,6 +422,7 @@ export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = 
       cache.set(`fixture-model:${entry.id}:${i}`, material);
   };
   for (const fixture of fixturesOf(plan)) {
+    const look = lookSet?.keyFor(`fixture:${fixture.id}`);
     const key = entryKey(fixture);
     const old = previous?.entries.get(fixture.id);
     if (old?.key === key && !old.failed && !old.resource.failed && old.model && !old.model.userData.disposed
@@ -425,7 +430,7 @@ export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = 
       entries.set(fixture.id, old); remember(old, materials);
       assets.set(old.assetKey, old.resource); continue;
     }
-    const assetKey = assetInputs(fixture, kit, modelTier, viewing);
+    const assetKey = assetInputs(fixture, kit, modelTier, viewing, look);
     let resource = assets.get(assetKey) || previous?.assets.get(assetKey);
     if (!resource || resource.failed || resource.current?.disposed) {
       resource = {subscribers: new Set(), current: null, failed: false};
@@ -455,7 +460,7 @@ export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = 
         }
       };
       resource.ready = Promise.resolve().then(() => load(fixture.model, loadKit, publish, {
-        tier: modelTier, editor: !viewing, onFailure: () => {
+        tier: modelTier, editor: !viewing, look, onFailure: () => {
           resource.failed = true;
           for (const row of entries.values()) if (row.resource === resource) row.failed = true;
           onFailure?.();
@@ -531,7 +536,7 @@ export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = 
         entry.key = entryKey(fixture);
         // Model discovery can fill the manifest during this load. Subsequent
         // placements must find the same resource under its discovered inputs.
-        entry.assetKey = assetInputs(fixture, kit, modelTier, viewing);
+        entry.assetKey = assetInputs(fixture, kit, modelTier, viewing, look);
         assets.set(entry.assetKey, resource);
       }
     }));

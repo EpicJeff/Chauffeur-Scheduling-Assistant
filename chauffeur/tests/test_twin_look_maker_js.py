@@ -396,6 +396,135 @@ try {
   await assert.rejects(make(scene,{...look,normals:true,parts:{kit:{material:'test',picture:broken}}}),/texture did not load/);
 } finally { THREE.TextureLoader.prototype.load = loadImage; }
 
+{
+const {loadModel} = await import(file('static/twin/twin_library.js'));
+const {planLooks,lookKey} = await import(file('static/twin/model_looks.js'));
+const {GLTFExporter} = await import('three/addons/exporters/GLTFExporter.js');
+const {buildTwin,buildingKey} = await import(file('static/twin/twin_generator.js'));
+const {resolveLooks} = await import(file('static/twin/look_set.js'));
+const {placementFrame} = await import(file('static/twin/objects.js'));
+const {bakeSource} = await import(file('static/twin/bake/source.js'));
+const modelFetch=globalThis.fetch, downloads=new Map(), stored=new Map(), records=new Map(), requested=[];
+window.chfBase='http://localhost/';
+globalThis.fetch=async (input,init)=>{
+  const href=typeof input==='string'?input:input.url;
+  if (/^(data:|blob:)/.test(href)) return modelFetch(input,init);
+  const path=new URL(href).pathname, segments=path.split('/');
+  if (path.endsWith('/twin/imports')) return Response.json([...records.values()].filter(r=>r.id.startsWith('import-')));
+  if (path.includes('/models/')) return Response.json(records.get(segments.at(-1)));
+  if (path.includes('/looks/')) {
+    const key=segments.at(-1).split('.')[0]; requested.push(key);
+    return stored.has(key)?new Response(stored.get(key)):new Response('',{status:404});
+  }
+  const bytes=downloads.get(segments.at(-2));
+  if (bytes) return new Response(bytes);
+  throw new Error(`Unexpected model request ${href}`);
+};
+const modelKit={manifest:{},materials:{}};
+const drawStats=root=>{
+  let draws=0,triangles=0;
+  root.traverseVisible(o=>{
+    if (!o.isMesh||!o.layers.isEnabled(0)) return;
+    draws+=Array.isArray(o.material)?o.geometry.groups.length:1;
+    triangles+=(o.geometry.index?.count??o.geometry.attributes.position.count)/3;
+  });
+  return {draws,triangles};
+};
+const outline=[[0,0],[32,0],[32,20],[0,20]];
+const house={units:'ft',site:{terraces:[]},buildings:[{id:'house',position:[0,0],levels:[{id:'ground',elevation:0,ceiling:9,outline}],
+  walls:[{id:'wall',level:'ground',from:[0,0],to:[32,0],height:9,thickness:.5}],rooms:[{id:'room',level:'ground',polygon:outline}],
+  roof:{sections:[]},items:[{id:'chair-a',asset:'import-chair',at:[5,5],level:'ground'},
+    {id:'chair-b',asset:'import-chair',at:[8,5],level:'ground'},
+    {id:'cabinet',asset:'library-cabinet',at:[10,9],level:'ground'}],
+  runs:[{id:'run:0',at:15,host:{wall:'wall',side:'left'},elements:[{type:'range',model:'import-range',upper:{type:'none'}}]}]}]};
+for (const asset of ['import-chair','library-cabinet','import-range']) {
+  const scene=new THREE.Group(), leaf=new THREE.Group();
+  leaf.position.set(.3,.12,.08); leaf.rotation.y=.24; scene.add(leaf);
+  const parts=Array.from({length:6},(_,i)=>({key:`finish_${i}`,opaque:i!==5,has_uv:true}));
+  for (const [i,part] of parts.entries()) {
+    const material=new THREE.MeshStandardMaterial({name:part.key,color:new THREE.Color(.1+i*.12,.4,.3),
+      transparent:!part.opaque,opacity:part.opaque?1:.6,side:THREE.DoubleSide});
+    const mesh=new THREE.Mesh(new THREE.BoxGeometry(.1,.6,.2),material);
+    mesh.position.set(i*.1,.3,0); leaf.add(mesh);
+  }
+  records.set(asset,{id:asset,model:'model.glb',files:{'model.glb':{}},parts_version:1,parts,
+    materials:{finish_5:{material:'mirror'}},...(asset.startsWith('import-')&&{fix:{turn:90,height_m:.5}})});
+  downloads.set(asset,await new GLTFExporter().parseAsync(scene,{binary:true}));
+}
+const planned=planLooks(house,{kit:modelKit,records});
+assert.equal(planned.byCopy.get('house:chair-a'),planned.byCopy.get('house:chair-b'));
+assert.ok(planned.byCopy.has('house:run:0:element:0'));
+for (const [key,row] of planned.looks) {
+  const normal=await loadModel(row.asset,modelKit,undefined,{tier:'low'});
+  stored.set(key,(await make(normal,{...row,normals:true})).bytes);
+  const merged=await loadModel(row.asset,modelKit,undefined,{tier:'low',look:key});
+  assert.ok(merged?.userData.modelLook,row.asset);
+  assert.notEqual(merged.userData.modelLook.key,lookKey({...row,normals:true}));
+  assert.equal(merged.userData.modelMaterialKey.at(-1),key);
+  for (const field of ['modelSize','modelOffset','modelParts'])
+    assert.deepEqual(merged.userData[field]??null,normal.userData[field]??null);
+  assert.deepEqual(placementFrame(merged),placementFrame(normal));
+  const bounds=root=>new THREE.Box3().setFromObject(root);
+  assert.ok(bounds(merged).min.distanceTo(bounds(normal).min)<1e-6);
+  assert.ok(bounds(merged).max.distanceTo(bounds(normal).max)<1e-6);
+  const kept=root=>root.getObjectsByProperty('isMesh',true).find(o=>o.userData.partKey==='finish_5');
+  assert.equal(kept(merged).material.name,kept(normal).material.name);
+  assert.deepEqual(kept(merged).material.color,kept(normal).material.color);
+  const uv=root=>kept(root).geometry.attributes.uv.array;
+  assert.ok(uv(merged).every((value,i)=>Math.abs(value-uv(normal)[i])<1e-6));
+  assert.ok(merged.getObjectsByProperty('isMesh',true).every(m=>m.geometry.userData.bakeExcluded&&m.castShadow&&m.receiveShadow));
+  assert.equal(drawStats(merged).triangles,drawStats(normal).triangles);
+  assert.equal(drawStats(normal).draws,6);
+  assert.equal(drawStats(merged).draws,2);
+}
+const display=resolveLooks(house,modelKit,{keys:new Set(stored.keys()),records});
+const buildLow=async (options={})=>{
+  const twin=buildTwin(house,modelKit,'low',{viewing:true,...options});
+  await twin.ready; return twin;
+};
+const normalHouse=await buildLow(), mergedHouse=await buildLow({looks:display});
+const ordinary=drawStats(normalHouse.root), mergedDraws=drawStats(mergedHouse.root);
+console.log(`Synthetic Low house: ${ordinary.draws} -> ${mergedDraws.draws} draws, ${ordinary.triangles} -> ${mergedDraws.triangles} triangles`);
+assert.equal(mergedDraws.triangles,ordinary.triangles);
+assert.ok(mergedDraws.draws<ordinary.draws);
+const chairBatches=mergedHouse.root.getObjectsByProperty('isMesh',true).filter(mesh=>{
+  const ids=new Set(mesh.userData.snapRanges?.map(row=>row.pieceId));
+  return mesh.material.userData?.partKey==='@look'&&ids.has('chair-a')&&ids.has('chair-b');
+});
+assert.equal(chairBatches.length,1,'copies with the same look share one merged draw');
+const retained=opts=>buildingKey(house,house.buildings[0],modelKit,'low',{viewing:true,...opts});
+assert.notEqual(retained({looks:display}),retained({}));
+assert.equal(retained({looks:display,bakeSource:true}),retained({bakeSource:true}));
+assert.deepEqual(drawStats(bakeSource(mergedHouse.root)),drawStats(bakeSource(normalHouse.root)));
+const previousWarn=console.warn, warnings=[];
+console.warn=(...args)=>warnings.push(args);
+try {
+  const good=planned.byCopy.get('house:chair-a'), missingLook='a'.repeat(32), badLook='b'.repeat(32), slowLook='c'.repeat(32);
+  stored.set(badLook,new Uint8Array([1,2,3]));
+  let failed=0;
+  for (const look of [missingLook,badLook]) {
+    const fallback=await loadModel('import-chair',modelKit,undefined,{tier:'low',look,onFailure:()=>failed++});
+    assert.equal(drawStats(fallback).draws,6);
+  }
+  const fetchLook=globalThis.fetch, timer=setTimeout;
+  let deliver;
+  globalThis.fetch=(input,init)=>String(input).includes(slowLook)?new Promise(resolve=>{deliver=resolve;}):fetchLook(input,init);
+  globalThis.setTimeout=(fn,ms,...args)=>timer(fn,ms===15000?1:ms,...args);
+  try {
+    const fallback=await loadModel('import-chair',modelKit,()=>assert.fail('late look replaced its fallback'),
+      {tier:'low',look:slowLook,onFailure:()=>failed++});
+    assert.equal(drawStats(fallback).draws,6);
+    deliver(new Response(stored.get(good)));
+  } finally {globalThis.fetch=fetchLook;globalThis.setTimeout=timer;}
+  assert.equal(failed,0); assert.equal(warnings.length,3);
+  const count=requested.length;
+  for (const options of [{tier:'high'},{tier:'low',editor:true},{tier:'low',source:true}])
+    await loadModel('import-chair',modelKit,undefined,{...options,look:good});
+  await loadModel('import-chair',{...modelKit,bakeOnly:true},undefined,{tier:'low',look:good});
+  assert.equal(requested.length,count);
+} finally { console.warn=previousWarn; globalThis.fetch=modelFetch; }
+}
+
 const big = new THREE.Group(), many = new THREE.Mesh(new THREE.PlaneGeometry(8,4,100,60),
   new THREE.MeshStandardMaterial({map:boxMaps[0]}));
 big.add(many);

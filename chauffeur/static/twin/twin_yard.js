@@ -12,7 +12,8 @@ import { createSkyCover, writeWeatherOpen, weatherOpenSteps } from './sky/sky_co
 import { plantSeason, seasonHash } from './sky/seasons.js';
 import { cleanOptions, plantSpecies, plantLookKey, plantSpeciesMap, plantSpeciesRevisions } from './plant_species.js';
 import { plantMixMap, plantMixRevisions } from './plant_mixes.js';
-import { bedPlantRecords, bedPlantObstacles } from './bed_plants.js';
+import { bedPlantRecords, bedPlantObstacles, bedPlantRefId } from './bed_plants.js';
+import { viewerLooks, lookKeyInput } from './look_set.js';
 import { buildBedPlantScene, bedPlantBase, cloneBedAsset } from './bed_plant_scene.js';
 import { bedModelScale } from './model_sizing.js';
 import * as EZTree from '@dgreenheck/ez-tree';
@@ -707,7 +708,7 @@ const padStairLifts = (plan, pad) => (pad.edges || [])
 
 export const YARD_PARTS = ['terrain', 'plants', 'fences', 'hardscape', 'pool', 'fire_pits', 'fireplaces', 'retaining_walls', 'furniture', 'grass'];
 
-export function yardPartKeys(plan, kit, tier, { viewing = false, stage = defaultStage(plan), bakeSource = false, glowPartsByHost = hostedGlowPartsByHost(plan) } = {}) {
+export function yardPartKeys(plan, kit, tier, { viewing = false, stage = defaultStage(plan), bakeSource = false, modelSource = false, hostFaces = null, modelTier = tier, looks = null, glowPartsByHost = hostedGlowPartsByHost(plan) } = {}) {
   const site = plan.site || {};
   // groundAt and slab subdivision read ordered pads, not their wall finishes.
   const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, (p.edges || []).map(e => e.edge),
@@ -733,6 +734,17 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     ...(site.planting || []).filter(p => p.asset?.startsWith('import-')).map(f => ['planting',f])]
     .map(([kind,f]) => [f.id,hostedGlowParts(plan,{kind,id:f.id},glowPartsByHost)]).filter(([,g]) => g.length);
   const seatedDevices=bakeSource?[]:(site.devices || []).filter(i=>i.host?.piece?.site===true);
+  const lookSet = modelTier === 'low' && viewerLooks(looks, kit, tier, {viewing,bakeSource,modelSource,hostFaces});
+  const lookInputs = ids => {
+    const matches = ids.map(id => [id, lookSet.keyFor(id)]).filter(([,key]) => key);
+    return matches.length ? [['looks', matches]] : [];
+  };
+  const fireplaceLooks = lookSet ? lookInputs((site.fireplaces || []).map(f => `site:${f.id}`)) : [];
+  const furnitureLooks = lookSet ? lookInputs([
+    ...(site.furniture || []).map(f => `site:${f.id}`),
+    ...(site.planting || []).filter(p => p.asset?.startsWith('import-')).map(p => `site:${p.id}`),
+    ...(mixBeds.length ? bedPlantRecords(plan, plantMixMap()).flatMap(({bed, plants}) => plants.map(p => bedPlantRefId(bed.id,p.key))) : []),
+  ]) : [];
   return {
     // Seat/check metadata invalidates whole-yard reuse without rebuilding models.
     ...(seatedDevices.length?{host_seats:key(seatedDevices.map(i=>fields(i,'id device host offset state')),yardHostInputs(plan,seatedDevices))}:{}),
@@ -762,7 +774,7 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     // fire_pits: tier; ground grade; id/shape/at/radius/rotation/polygon/fuel/
     // body/top/height_in/glass/entity/elevation/materials; resolved finishes.
     fire_pits: key(tier, grade, own[4], finishes(['fire_pit'])),
-    fireplaces: site.fireplaces?.some(fp=>!['ghost','proposal'].includes(fp.state)) ? key(tier,grade,site.fireplaces,finishes(['fireplaces']),site.fireplaces.filter(f=>f.model).map(f=>[modelAssetKey(f.model,kit),modelMaterialInputs(f.model,f.model_materials,kit)])) : key('none'),
+    fireplaces: site.fireplaces?.some(fp=>!['ghost','proposal'].includes(fp.state)) ? key(tier,grade,site.fireplaces,finishes(['fireplaces']),site.fireplaces.filter(f=>f.model).map(f=>[modelAssetKey(f.model,kit),modelMaterialInputs(f.model,f.model_materials,kit)]), ...fireplaceLooks) : key('none'),
     // retaining_walls: tier; ordered grade; wall/cap/stair/rail dimensions,
     // styles and material slots; resolved stair top lifts (manual or Auto from
     // touching hardscape); resolved pad-edge finishes.
@@ -778,7 +790,7 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
       ...yardHostInputs(plan),
       buildings, models.map(id => [id, modelAssetKey(id, kit)]), ...(modelFinishes.length ? [modelFinishes] : []),
       ...(modelGlows.length ? [modelGlows] : []), ...mixInputs,
-      ...(mixAssets.length ? [mixAssets.map(id => [id, modelAssetKey(id, kit)])] : [])),
+      ...(mixAssets.length ? [mixAssets.map(id => [id, modelAssetKey(id, kit)])] : []), ...furnitureLooks),
     // Field positions come from the GPU lattice and lawn texture. Density and
     // seed and distance radii update the retained field (no yard/raster rebuild);
     // lot/grade/cover geometry, lawn identity
@@ -863,7 +875,8 @@ function waitWith(group, waits, onDispose = () => {}) {
   return wait.signal;
 }
 
-async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier, seatingRefs = null, notify = () => {}, renderer = null, compileAsync = null, canPrebake = () => true, drawPlantCards = () => true, onFireplaceModelLoaded = () => {} } = {}) {
+async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier, hostFaces = null, looks = null, seatingRefs = null, notify = () => {}, renderer = null, compileAsync = null, canPrebake = () => true, drawPlantCards = () => true, onFireplaceModelLoaded = () => {} } = {}) {
+  const lookSet = modelTier === 'low' ? viewerLooks(looks, kit, tier, {viewing,bakeSource,modelSource,hostFaces}) : null;
   const glowPartsByHost = hostedGlowPartsByHost(plan);
   const root = new THREE.Group(); root.name = 'yard';
   Object.defineProperty(root.userData, 'notify', {value: notify});
@@ -890,7 +903,8 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
   Object.defineProperty(root.userData, 'waterSurfaces', { value: [], writable: true });
   const overdue = new Set(); // furniture models this yard still waits for
   Object.defineProperty(root.userData, 'overdueModels', { value: overdue });
-  const keys = yardPartKeys(plan, kit, tier, { viewing, stage, bakeSource, glowPartsByHost }), reused = new Map();
+  const keyOptions = {viewing, stage, bakeSource, glowPartsByHost, looks:lookSet};
+  const keys = yardPartKeys(plan, kit, tier, keyOptions), reused = new Map();
   const plantPlacements = [];
   let grassCommit = null, pendingJointMesh = null, lampSeats = null;
   const site = plan.site || {}, mats = materials && materials !== previous?.userData.materials
@@ -1218,7 +1232,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
       stopPool();
     },
     fireplaces: async group => {
-      await buildYardFireplaces(group,plan,materialKit,tier,{materials:mats,mat:(role,ref)=>mat(role,ref),surfaceMesh,modelsOnly:modelSource,modelTier,viewing,liveRoot:root,signal,notify,onFireplaceModelLoaded});
+      await buildYardFireplaces(group,plan,materialKit,tier,{materials:mats,mat:(role,ref)=>mat(role,ref),surfaceMesh,modelsOnly:modelSource,modelTier,viewing,looks:lookSet,liveRoot:root,signal,notify,onFireplaceModelLoaded});
     },
     fire_pits: async group => {
       const stopFirePits = part('fire_pits');
@@ -1522,14 +1536,16 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
           disposeObject(source, {keepMaterials: keep});
         }
       };
-      // One request for each asset of a group: the yard's own furniture, or one bed.
-      const request = (models, id, signal, place) => {
-        if (!models.has(id)) {
+      const requestKey = (id, look) => look ? JSON.stringify([id, look]) : id;
+      // Share requests between copies of the same asset and look in one group.
+      const request = (models, id, look, signal, place) => {
+        const key = requestKey(id, look);
+        if (!models.has(key)) {
           const places = [];
-          models.set(id, { places, loaded: loadModel(id, modelKit, onLate(id, places), { tier: modelTier, editor: !viewing,
-            signal, onFailure: lighter => { if (!lighter) end(id); } }) });
+          models.set(key, { places, loaded: loadModel(id, modelKit, onLate(key, places), { tier: modelTier, editor: !viewing,
+            signal, look, onFailure: lighter => { if (!lighter) end(key); } }) });
         }
-        const { places, loaded } = models.get(id);
+        const { places, loaded } = models.get(key);
         places.push(place); return loaded;
       };
       const placements = await Promise.all([...(site.furniture || []), ...(site.planting || []).filter(p => p.asset?.startsWith('import-'))].filter(f => objectShown(f, !viewing)).map(async f => {
@@ -1570,8 +1586,9 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
           }
           return model;
         };
-        const source = await request(models, assetId, signal, place);
-        if (!source && !ended.has(assetId)) overdue.add(assetId);
+        const look = lookSet?.keyFor(`site:${f.id}`), key = requestKey(assetId, look);
+        const source = await request(models, assetId, look, signal, place);
+        if (!source && !ended.has(key)) overdue.add(key);
         return source ? place(source.clone(true)) : null;
       }));
       placements.filter(Boolean).forEach(model => group.add(model));
@@ -1579,7 +1596,8 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
         const imported = record.plants.filter(p => p.look.asset);
         if (!imported.length) continue;
         const appearance = JSON.stringify([tier, viewing, record.bed, record.mix.revision, imported,
-          imported.map(p => [bedPlantBase(plan, record.bed, p.at), modelAssetKey(p.look.asset, kit)])]);
+          imported.map(p => [bedPlantBase(plan, record.bed, p.at), modelAssetKey(p.look.asset, kit),
+            ...lookKeyInput(lookSet?.keyFor(bedPlantRefId(record.bed.id,p.key)))])]);
         const kept = previous?.children.find(o => o.userData.yardPart === 'furniture' && o.userData.bedPlantsFor === record.bed.id && o.userData.bedAppearance === appearance);
         if (kept) {
           Object.defineProperty(kept.userData, 'bedPlantRecord', {value: record, configurable: true});
@@ -1610,7 +1628,8 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
             return holder;
           };
           place.bedPlantGroup = bedGroup;
-          const source = await request(bedModels, id, bedSignal, place); if (source) place(source);
+          const source = await request(bedModels, id, lookSet?.keyFor(bedPlantRefId(record.bed.id,plant.key)), bedSignal, place);
+          if (source) place(source);
         }
         if (viewing) mergeStatic(bedGroup);
       }
@@ -1976,7 +1995,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
   }
   // Keys are taken after the builds: furniture's key includes imported-model metadata
   // that its loads resolve. Reused parts keep the key they were built with.
-  const built = !bakeSource && (!reused.has('furniture') || !reused.has('fireplaces')) ? yardPartKeys(plan, kit, tier, { viewing, stage, glowPartsByHost }) : keys;
+  const built = !bakeSource && (!reused.has('furniture') || !reused.has('fireplaces')) ? yardPartKeys(plan, kit, tier, keyOptions) : keys;
   root.userData.yardPartKeys = Object.fromEntries(YARD_PARTS.map(name => [name, reused.has(name) ? previousKeys[name] : built[name]]));
   root.userData.padEdgeKeys = reused.has('retaining_walls') ? previous.userData.padEdgeKeys : padKeys;
   root.userData.yardReusedParts = [...reused.keys()].filter(name => YARD_PARTS.includes(name));

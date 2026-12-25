@@ -10,6 +10,7 @@ import { handPlantHit } from './hand_plant_scene.js';
 import { bedPlantRefId, pickBedPlantAt, findBedPlant } from './bed_plants.js';
 import { bedPlantBase } from './bed_plant_scene.js';
 import { plantMixMap } from './plant_mixes.js';
+import { plantSpeciesMap } from './plant_species.js';
 import { BED_SLAB_TOP_FT } from './yard_surface_constants.js';
 import { withDraft } from './draft_mode.js';
 import { fingerprintScene, diffFingerprints, renderRecord, planText } from './scene_parity.js';
@@ -98,6 +99,7 @@ import { createPieceVisibility } from './twin_visibility.js';
 import { freezeViewerMatrices } from './static_matrices.js';
 import { buildEffects, effectsKey } from './effects/index.js';
 import { fixtureModelsKey } from './fixture_models.js';
+import { readLookStore, resolveLooks } from './look_set.js';
 
 // A recut owns both host walls, including the wall an opening just left.
 function changedOpeningWalls(before, after, levelId = null) {
@@ -429,6 +431,32 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     ]);
   };
   let rebuildWork = null, parityWork = null;
+  const usesLooks = !editor && tier === 'low' && !kit.bakeOnly;
+  let lookStore = null, lookPlan = null, lookRead = null;
+  const lookKit = () => ({...kit, plantMixes:plantMixMap(), plantSpecies:plantSpeciesMap()});
+  function requestLooks(nextPlan, refresh = false) {
+    if (!usesLooks || !nextPlan || disposed) return Promise.resolve();
+    lookRead?.abort();
+    const request = new AbortController();
+    lookRead = request; lookPlan = nextPlan;
+    const ready = readLookStore(nextPlan, lookKit(), {signal:request.signal,refresh}).then(async store => {
+      if (request.signal.aborted) return;
+      lookStore = store;
+      if (twin) await updateDisplayedLooks();
+    }).catch(error => console.warn('Model look refresh failed:', error));
+    // The file list and record reads can finish after the first picture.
+    let deadline;
+    return Promise.race([ready, new Promise(resolve => { deadline = setTimeout(resolve, 3000); })])
+      .finally(() => clearTimeout(deadline));
+  }
+  async function updateDisplayedLooks() {
+    if (!usesLooks) return;
+    while (rebuildWork) await rebuildWork;
+    if (disposed || !twin) return;
+    const previous = twin.looks?.byCopy, next = resolveLooks(plan, lookKit(), lookStore)?.byCopy;
+    if (previous?.size === next?.size && (!next || [...next].every(([id,key]) => previous.get(id) === key))) return;
+    await view.rebuild(plan, {yardLater:true});
+  }
   const materialBindings = new Map();
   scene.environment = environment;
   scene.background = sky.clearCube;
@@ -1562,9 +1590,13 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     get site() { return site; },
     get materialManifest() { return manifest(kit); },
     get kitMaterials() { return kit.materials; },
+    refreshLooks({refresh = false} = {}) { return requestLooks(plan, refresh); },
     async refreshPlants() {
       while (rebuildWork) await rebuildWork;
-      if (disposed || !twin || yardGroup?.userData.yardKey === yardKey(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan) })) return;
+      if (disposed || !twin) return;
+      if (usesLooks) await updateDisplayedLooks();
+      if (disposed || yardGroup?.userData.yardKey === yardKey(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan), looks:twin.looks })) return;
+      if (usesLooks) void requestLooks(plan);
       deferYard(plan, revision);
       if (editor) bakeWaiting = bakes;
       else if (!view.bake) startBake();
@@ -1589,6 +1621,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const materials = changed.filter(m => known[m.userData.materialId]);
       if (!materials.length) {
         if (needsRebuild) await view.rebuild(plan);
+        else if (usesLooks) await updateDisplayedLooks();
         return;
       }
       for (const m of materials) if (!m.userData.materialRef
@@ -1664,12 +1697,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           }
         }
       }
-      if (yardGroup) Object.assign(yardGroup.userData, { yardKey: yardKey(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan) }),
-        yardMaterialKey: yardMaterialKey(plan, kit, tier), yardPartKeys: yardPartKeys(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan) }) });
+      // A deferred yard still holds the previous plan and looks until adoption.
+      if (yardGroup && (!usesLooks || !view.yardSettling)) Object.assign(yardGroup.userData, { yardKey: yardKey(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan), looks:twin.looks }),
+        yardMaterialKey: yardMaterialKey(plan, kit, tier), yardPartKeys: yardPartKeys(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan), looks:twin.looks }) });
       view.bake?.materialsChanged([...new Set(materials.map(m => m.userData.materialId))]);
       await Promise.all(materials.map(m => m.userData.ready));
       materials.forEach(sync);
       if (needsRebuild) await view.rebuild(plan);
+      else if (usesLooks) await updateDisplayedLooks();
     },
     get roofSurfaces() { return twin?.roofSurfaces; },
     render,
@@ -2277,6 +2312,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       Object.assign(manifest, next.manifest || {});
       for (const key of Object.keys(kit)) delete kit[key];
       Object.assign(kit, next, { manifest });
+      lookPlan = null;
     },
     setLiveLamps(on) {
       // Drawn from the view's own state both ways, never restored from a copy:
@@ -3130,7 +3166,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const siteGuttersChanged = GUTTER_SITE_FIELDS.some(field => !same(beforePlan.site?.[field], nextPlan.site?.[field]));
       if (siteGuttersChanged && (planHasGutters(beforePlan) || planHasGutters(nextPlan))) ensureGutters();
       let rebuild = ghostOpeningPreviews.size > 0 || previous.size !== (nextPlan.buildings || []).length || !same(beforePlan.materials, nextPlan.materials)
-        || fixtureModelsKey(beforePlan, kit, tier, {viewing: !editor}) !== fixtureModelsKey(nextPlan, kit, tier, {viewing: !editor});
+        || fixtureModelsKey(beforePlan, kit, tier, {viewing: !editor, looks:twin.looks}) !== fixtureModelsKey(nextPlan, kit, tier, {viewing: !editor, looks:twin.looks});
       for (const after of nextPlan.buildings || []) {
         const before = previous.get(after.id);
         const pending = pendingStructureScopes.get(after.id);
@@ -3535,9 +3571,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const work = (async () => {
         let cold;
         try {
-          cold = buildTwin(sourcePlan, kit, tier, { showAnchors: !!view.showAnchors, viewing: !editor, previous: null });
+          const looks = usesLooks ? resolveLooks(sourcePlan, lookKit(), lookStore) : null;
+          cold = buildTwin(sourcePlan, kit, tier, { showAnchors: !!view.showAnchors, viewing: !editor, previous: null, looks });
           addIncompletePieces(cold, sourcePlan);
-          const yard = await buildYard(sourcePlan, kit, tier, { viewing: !editor,
+          const yard = await buildYard(sourcePlan, kit, tier, { viewing: !editor, looks,
             stage: stageForPlan(sourcePlan), previous: null, materials: new Map(), skyCover: cold.skyCover });
           cold.groups.site.add(yard.group);
           await cold.ready;
@@ -3610,6 +3647,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       else startBake();
     },
     rebuild(nextPlan, { preserveYard = false, timing = null, yardLater = false, force = false, previewCurrent = null } = {}) {
+      const looks = usesLooks ? resolveLooks(nextPlan, lookKit(), lookStore) : null;
+      if (usesLooks && lookPlan !== nextPlan) void requestLooks(nextPlan);
       const work = (async () => {
       const version = ++revision; view.ready = false; view.houseSettling = false;
       pendingHouseExposure = null;
@@ -3625,9 +3664,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       stopBake();
       pieceVisibility?.restore({ keepHiddenPads: true });
       let next;
-      try { next = buildTwin(nextPlan, kit, tier, { showAnchors: !!view.showAnchors, viewing: !editor, previous: force ? null : twin, timing }); }
+      try { next = buildTwin(nextPlan, kit, tier, { showAnchors: !!view.showAnchors, viewing: !editor, previous: force ? null : twin, timing, looks }); }
       finally { pieceVisibility?.apply(scene); }
-      const reuseYard = !!yardGroup && (preserveYard || yardGroup.userData.yardKey === yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan) }));
+      next.looks = looks;
+      const reuseYard = !!yardGroup && (preserveYard || yardGroup.userData.yardKey === yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), looks }));
       if (timing) timing.yard_reused = reuseYard;
       const yardMaterials = reuseYard ? yardGroup?.userData.materials : new Map(yardGroup?.userData.materials);
       const keepMaterials = expandKeepMaterials([...(yardMaterials?.values() || []), ...(twin?.materials.values() || [])]);
@@ -3638,7 +3678,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         stopBatch();
         if (!reuseYard && !yardLater) {
           const stopYard = editSpan(detail, 'yard');
-          const yard = await buildYard(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), materials: yardMaterials, timing: detail, previous: yardGroup, skyCover: next.skyCover, renderer: renderer3, compileAsync: compileFor, drawPlantCards, canPrebake: () => !disposed && view.ready && !compiling, onFireplaceModelLoaded: (id,data) => {next.fireplaceModelFrames.set(id,data);next.refreshFireplaceEffects?.(nextPlan);}, notify: () => { if (!disposed) render(); } }); next.groups.site.add(yard.group);
+          const yard = await buildYard(nextPlan, kit, tier, { viewing: !editor, looks, stage:stageForPlan(nextPlan), materials: yardMaterials, timing: detail, previous: yardGroup, skyCover: next.skyCover, renderer: renderer3, compileAsync: compileFor, drawPlantCards, canPrebake: () => !disposed && view.ready && !compiling, onFireplaceModelLoaded: (id,data) => {next.fireplaceModelFrames.set(id,data);next.refreshFireplaceEffects?.(nextPlan);}, notify: () => { if (!disposed) render(); } }); next.groups.site.add(yard.group);
           stopYard();
           next.yardGroup = yard.group;
         }
@@ -3789,6 +3829,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       reflections.dispose();
       if (disposed) return;
       disposed = true; ++revision; view.ready = false;
+      lookRead?.abort();
       shaderLook.abort(); programQueue?.stop(); frameWaits.clear();
       el.removeEventListener('twinyardrebuilt', redrawAfterYard);
       view.meter?.stop();
@@ -3862,7 +3903,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // A later gesture may start before this task gets its turn. Keep heavy
       // yard/neutral-cover work out of that pointer lane too.
       if (view.isGestureActive?.()) { deferred = true; setTimeout(run, 50); return; }
-      if (yardGroup?.userData.yardKey === yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan) })) {
+      const looks = twin?.looks;
+      if (yardGroup?.userData.yardKey === yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), looks })) {
         if (!await expose(yardGroup)) return;
         sun.shadow.needsUpdate = true; reflections.request(); render();
         return;
@@ -3872,7 +3914,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       let group;
       try {
         const stop = editSpan(timing?.detail, 'yard');
-        try { ({ group } = await buildYard(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), materials, timing: timing?.detail, previous, skyCover: twin?.skyCover, renderer: renderer3, compileAsync: compileFor, drawPlantCards, canPrebake: () => !disposed && view.ready && !compiling, onFireplaceModelLoaded: (id,data) => {if(twin){twin.fireplaceModelFrames.set(id,data);twin.refreshFireplaceEffects?.(nextPlan);}}, notify: () => { if (!disposed) render(); } })); }
+        try { ({ group } = await buildYard(nextPlan, kit, tier, { viewing: !editor, looks, stage:stageForPlan(nextPlan), materials, timing: timing?.detail, previous, skyCover: twin?.skyCover, renderer: renderer3, compileAsync: compileFor, drawPlantCards, canPrebake: () => !disposed && view.ready && !compiling, onFireplaceModelLoaded: (id,data) => {if(twin){twin.fireplaceModelFrames.set(id,data);twin.refreshFireplaceEffects?.(nextPlan);}}, notify: () => { if (!disposed) render(); } })); }
         finally { stop(); }
         // Even a completely reused yard resolves in microtasks. Its live and
         // neutral exposure/adoption must have their own task after building.
@@ -4302,6 +4344,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   try {
     view.plantWatcher = watchPlantSpecies(view, { stream: liveUpdates, required: requiredPlants });
     view.plantMixWatcher = watchPlantMixes(view, { stream: liveUpdates, required: requiredPlants });
+    const firstMixes = usesLooks ? plantMixMap() : null;
+    const firstLooks = usesLooks ? requestLooks(plan) : null;
     if (plantsPending) {
       // Draw after the short initial reads. Lighting can wait for the first
       // answers and, if they changed the yard, for its replacement to attach.
@@ -4314,9 +4358,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       plantDeadline = setTimeout(release, 30000);
       Promise.all([view.plantWatcher.first, view.plantMixWatcher.first]).then(release);
     }
-    await Promise.all([view.plantWatcher.ready, view.plantMixWatcher.ready]);
+    await Promise.all([view.plantWatcher.ready, view.plantMixWatcher.ready, firstLooks]);
     requiredPlants?.throwIfAborted();
     if (disposed) return view;
+    if (usesLooks && firstMixes !== plantMixMap() && plan.site?.beds?.some(bed => bed.plants?.mix)) lookPlan = null;
     await view.rebuild(plan);
     // Independent of the house root: full rebuilds and bake copies cannot
     // adopt, merge, or dispose this distant scenery.
@@ -4326,7 +4371,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       neighbourhoodReady=!!(handle?.group.parent||handle?.capturing);
       syncStage(plan);
       // Existing part keys replace only terrain on a ready/gone transition.
-      if(twin && yardGroup?.userData.yardKey!==yardKey(plan,kit,tier,{viewing:!editor,stage:stageForPlan(plan)})){
+      if(twin && yardGroup?.userData.yardKey!==yardKey(plan,kit,tier,{viewing:!editor,stage:stageForPlan(plan),looks:twin.looks})){
         deferYard(plan,revision);
       }
       handle?.setWireframe(['wireframe','clay'].includes(state.viewMode));

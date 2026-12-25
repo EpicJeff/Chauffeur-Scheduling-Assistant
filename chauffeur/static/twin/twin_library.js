@@ -755,7 +755,7 @@ function fixedStandIn(size, fix, kind) {
   return root;
 }
 
-export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure, signal, sourceDecision = null } = {}) {
+export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure, signal, sourceDecision = null, look = null } = {}) {
   if (cleanerKind(assetId)) {
     const model = builtInCleaner(cleanerKind(assetId));
     Object.assign(model.userData, {modelRecord:cleanerRecord(assetId), modelTier:tier});
@@ -794,6 +794,26 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
   try { record = await modelRecord(assetId); }
   catch { record = isImport ? imported.get(assetId) : manifest(kit)[assetId]; }
   const asset = record;
+  if (look && tier === 'low' && !editor && !source && !lodName && !kit?.bakeOnly) {
+    const url = base() + `api/house/looks/${encodeURIComponent(look)}.glb`;
+    const key = `${url}:${encodeURIComponent(assetId)}/`;
+    const read = () => readModelLook(url, assetId, isImport);
+    const entry = modelCache.get(key) || assetRequest(modelCache, key, read);
+    try {
+      const stored = await optionalAsset(modelCache, key, read, model => model, undefined, undefined, signal);
+      if (stored) {
+        const copy = shared ? stored.clone(true) : copyModel(stored);
+        copy.userData.modelTier = tier;
+        copy.userData.modelMaterialKey = [...stored.userData.modelLook.materialKey, look];
+        applyPartMaterials(copy, record || {}, {}, kit);
+        return renderOnly(copy);
+      }
+    } catch { /* The ordinary Low load below owns late results and asset failures. */ }
+    if (!signal?.aborted && !entry.warned) {
+      entry.warned = true;
+      console.warn(`Model ${assetId}: could not load look ${look}; using the Low model.`);
+    }
+  }
   const full = needsFullLevel(asset) ? asset?.lods?.find(l => l.name === 'lod0.glb') : undefined;
   const fullTriangles = full?.triangles ?? asset?.triangles;
   if (!source && isImport && !editor && !lodName && asset?.lods?.length && (tier !== 'low' || asset.lods.some(l => l.name === 'lod2.glb'))) {
@@ -874,6 +894,46 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     if (!source) applyPartMaterials(copy, { ...asset, parts: asset?.parts?.length ? asset.parts : model.userData.modelParts }, {}, kit);
     return renderOnly(copy);
   }, onLate, onFailure, signal);
+}
+
+async function readModelLook(url, assetId, isImport) {
+  const response = await fetch(window.chfAuthUrl ? window.chfAuthUrl(url) : url, {signal:AbortSignal.timeout(ASSET_TIMEOUT_MS)});
+  if (!response.ok) return null;
+  const bytes = await response.arrayBuffer();
+  if (bytes.byteLength < 12 || new DataView(bytes).getUint32(0, true) !== 0x46546c67) return null;
+  const manager = new THREE.LoadingManager();
+  let textureFailed = false;
+  manager.onError = () => { textureFailed = true; };
+  manager.setURLModifier(raw => {
+    if (/^(data:|blob:)/.test(raw)) return raw;
+    throw new Error('Model looks must contain their own resources.');
+  });
+  const {scene} = await modelLoader('look.glb', manager, {}).parseAsync(bytes, '');
+  const meta = scene.userData.modelLook || scene.children.find(o => o.userData.modelLook)?.userData.modelLook;
+  const vector = value => Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
+  if (textureFailed || meta?.version !== 1 || meta.asset !== assetId || !vector(meta.size)
+    || meta.offset != null && !vector(meta.offset) || !Array.isArray(meta.parts) || !Array.isArray(meta.materialKey)) {
+    disposeObject(scene); return null;
+  }
+  Object.assign(scene.userData, {modelLook:meta, modelSize:meta.size, modelOffset:meta.offset, modelParts:meta.parts});
+  scene.updateMatrixWorld(true);
+  let merged = false;
+  scene.traverse(mesh => {
+    if (!mesh.isMesh || Array.isArray(mesh.material)) return;
+    const key = mesh.userData.partKey || mesh.material.userData.partKey;
+    const material = mesh.material;
+    mesh.material = singlePassMaterial(material);
+    if (mesh.material !== material) material.dispose();
+    mesh.material.userData.partKey = mesh.userData.partKey = key;
+    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.geometry.userData.bakeExcluded = true;
+    if (key === '@look') merged = true;
+    else partOriginals.set(mesh.geometry, {geometry:mesh.geometry, material:mesh.material,
+      uv:mesh.geometry.attributes.uv, matrix:isImport ? null : mesh.matrixWorld.clone()});
+  });
+  if (!merged) { disposeObject(scene); return null; }
+  scene.traverse(o => { if (o.isSkinnedMesh && o.skeleton) cachedSkeletons.set(o.skeleton, scene); });
+  return scene;
 }
 
 // The read a cached request runs. It may never end, so it holds the file's facts and none of the caller's kit or callbacks.
@@ -1033,11 +1093,13 @@ export function applyPartMaterials(root, record = root?.userData.modelRecord || 
     const id = `${record.id || 'model'}:${key}`;
     if (!partWarnings.has(id)) { partWarnings.add(id); console.warn(`Model ${record.id || ''}: original material kept for part ${key}; override target is unavailable.`); }
   };
-  for (const key of new Set([...Object.keys(record.materials || {}), ...Object.keys(copyMaterials)])) if (!byKey.has(key)) warn(key);
+  if (!root.userData.modelLook) {
+    for (const key of new Set([...Object.keys(record.materials || {}), ...Object.keys(copyMaterials)])) if (!byKey.has(key)) warn(key);
+  }
   root.traverse(mesh => {
     if (!mesh.isMesh || Array.isArray(mesh.material)) return;
     const key = mesh.userData.partKey || mesh.material.userData.partKey;
-    if (!key) return;
+    if (!key || key === '@look' && root.userData.modelLook) return;
     mesh.userData.partKey = key;
     let original = partOriginals.get(mesh.geometry);
     if (!original) { original = { geometry:mesh.geometry, material: mesh.material, uv: mesh.geometry.attributes.uv }; partOriginals.set(mesh.geometry, original); }

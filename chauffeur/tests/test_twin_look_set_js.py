@@ -1,0 +1,63 @@
+from twin_live_node_rig import run
+
+
+DRIVER = r"""
+{
+const {readLookStore, resolveLooks} = await import(file('static/twin/look_set.js'));
+const {planLooks} = await import(file('static/twin/model_looks.js'));
+const {rememberImport} = await import(file('static/twin/twin_library.js'));
+const id = 'import-look-test';
+const record = {id, model:'model.glb', parts_version:1, parts:['a','b','c','d','e'].map(key=>({key,opaque:true}))};
+const plan = {buildings:[{id:'house',items:[{id:'one',asset:id},{id:'two',asset:id}]}]};
+const kit = {};
+const key = planLooks(plan,{kit,records:new Map([[id,record]])}).byCopy.get('house:one');
+assert.match(key,/^[a-f0-9]{32}$/);
+let reads = 0;
+globalThis.fetch = async () => { reads++; return Response.json(record); };
+const read = (looks,options={}) => readLookStore(plan,kit,{api:async()=>Response.json({version:1,looks}),...options});
+assert.equal(resolveLooks(plan,kit,await read({})),null);
+assert.equal(resolveLooks(plan,kit,await readLookStore(plan,kit,{api:async()=>new Response('',{status:404})})),null);
+assert.equal(reads,0);
+rememberImport(record);
+const store = await read({[key]:{asset:id}});
+assert.equal(reads,0);
+const resolved = resolveLooks(plan,kit,store);
+assert.equal(resolved.keyFor('house:one'),key);
+assert.equal(resolved.keyFor('house:two'),key);
+assert.equal(resolved.keyFor('missing'),null);
+assert.equal(resolveLooks(plan,kit,await read({['0'.repeat(32)]:{asset:id}})),null);
+assert.equal(resolveLooks(plan,kit,await read({[key]:{asset:id}},{refresh:true})).keyFor('house:two'),key);
+assert.equal(reads,1);
+const {buildFixtureModels, fixtureModelsKey} = await import(file('static/twin/fixture_models.js'));
+registerHooks({resolve(spec,ctx,next) {
+  if (spec === '@dgreenheck/ez-tree') return {url:file('static/vendor/ez-tree/ez-tree.es.js'),shortCircuit:true};
+  return next(spec,ctx);
+}});
+const {yardPartKeys} = await import(file('static/twin/twin_yard.js'));
+const variants = new Map([['fixture:a',key],['fixture:b',key],['fixture:d','f'.repeat(32)],['site:chair',key],['site:fire',key]]);
+const looks = {byCopy:variants,keyFor:copyId=>variants.get(copyId)??null};
+const fixtures = {light_fixtures:{'light.fake':['a','b','c','d'].map((id,i)=>({id,at:[i,0,5],shape:'model',model:record.id}))}};
+const options = {viewing:true,looks};
+const requests = [];
+const built = buildFixtureModels(fixtures,kit,'low',{...options,load:async (asset,_,late,opts)=>{
+  requests.push([asset,opts.look]); return new THREE.Group();
+}});
+await built.ready;
+assert.deepEqual(requests,[[id,key],[id,null],[id,'f'.repeat(32)]]);
+assert.equal(built.entries.get('a').resource,built.entries.get('b').resource);
+assert.notEqual(built.entries.get('c').resource,built.entries.get('d').resource);
+assert.notEqual(fixtureModelsKey(fixtures,kit,'low',options),fixtureModelsKey(fixtures,kit,'low',{viewing:true}));
+assert.equal(fixtureModelsKey(fixtures,kit,'low',{...options,bakeSource:true}),fixtureModelsKey(fixtures,kit,'low',{viewing:true,bakeSource:true}));
+const yard = {site:{furniture:[{id:'chair',asset:id,at:[0,0]}],fireplaces:[{id:'fire',model:id,at:[5,5]}]}};
+const ordinary = yardPartKeys(yard,kit,'low',{viewing:true});
+const varied = yardPartKeys(yard,kit,'low',options);
+assert.deepEqual(Object.keys(ordinary).filter(part=>ordinary[part]!==varied[part]).sort(),['fireplaces','furniture']);
+for (const mode of ['bakeSource','modelSource','hostFaces']) {
+  assert.deepEqual(yardPartKeys(yard,kit,'low',{...options,[mode]:true}),yardPartKeys(yard,kit,'low',{viewing:true,[mode]:true}));
+}
+}
+"""
+
+
+if __name__ == '__main__':
+    raise SystemExit(run(DRIVER))

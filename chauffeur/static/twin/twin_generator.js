@@ -66,6 +66,7 @@ import { buildFixtureModels } from './fixture_models.js';
 import { hostedGlowParts, hostedGlowPartsByHost } from './own_glow.js';
 import { hostedLampTransform } from './model_anchors.js';
 import { runModelPlacement, runModelRecordPlacement } from './run_model_fit.js';
+import { viewerLooks } from './look_set.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
 
 import { FT } from './twin_light_math.js';
@@ -737,7 +738,7 @@ function footprintPanel(footprint, a, c, lo, ta, tc, roofCaps = null) {
 // Imported opening/item metadata/LODs, tier, viewing, showAnchors, the building's
 // editableLevel and global edit-mode object visibility also participate.
 // Keep the mutation guard alongside these inputs.
-function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = false, editableLevel = null, gutters = null, modelTier = tier, glowPartsByHost = hostedGlowPartsByHost(plan) } = {}) {
+function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = false, editableLevel = null, gutters = null, modelTier = tier, glowPartsByHost = hostedGlowPartsByHost(plan), looks, bakeSource, modelSource, hostFaces } = {}) {
   const known = manifest(kit), refs = { ...plan.materials, ...b.materials };
   const materialKit = materialKitWithRefs(kit, refs, known);
   const roles = new Set(['floor', 'patio_concrete', 'base']);
@@ -947,6 +948,9 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
     const slice = gutters || sliceForBuilding(resolveGutterPlacement(plan), b.id);
     fixedParts.push(gutterSliceHash(slice));
   }
+  const lookSet = modelTier === 'low' ? viewerLooks(looks, kit, tier, {viewing,bakeSource,modelSource,hostFaces}) : null;
+  const lookKeys = lookSet && [...lookSet.byCopy].filter(([id]) => id.startsWith(`${b.id}:`));
+  const modelInputs = modelTier === tier ? models : [...models, ['modelTier', modelTier]];
   return {
     fixed: JSON.stringify(fixedParts, function(key,value) {
       return key === 'columns' && Array.isArray(value) ? value.map((c,i) => {
@@ -955,7 +959,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
       }) : value;
     }),
     finishes: JSON.stringify([finishes, tier]),
-    models: JSON.stringify(modelTier === tier ? models : [...models, ['modelTier', modelTier]]),
+    models: JSON.stringify(lookKeys?.length ? [...modelInputs, ['looks', lookKeys]] : modelInputs),
   };
 }
 const keyFromParts = parts => JSON.stringify([parts.fixed, parts.models]);
@@ -1696,7 +1700,8 @@ function generateTwin(...args) {
   return step.value;
 }
 
-function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostMeshes = null, exteriorBake = false, bakeSource = false, hostFaces = null } = {}) {
+function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostMeshes = null, exteriorBake = false, bakeSource = false, hostFaces = null, modelSource = false, looks = null } = {}) {
+  const lookSet = modelTier === 'low' ? viewerLooks(looks, kit, tier, {viewing,bakeSource,modelSource,hostFaces}) : null;
   const tracedStreet = exteriorBake && plan.neighbourhoodType && !plan.neighbourhoodType.volume;
   const heightAt = createRoofHeightQuery();
   let failedModel = false;
@@ -2840,7 +2845,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const placeholder = localBox(cu, cv, width, height, Math.min(thickness, .08), kindMat('window_frame', h), 0, kindRef('window_frame', h), 'window_frame');
           if (placeholder) placeholder.userData.pendingImport = true;
           const openingData = activePiece;
-          pendingModels.push(loadModel(h.model, modelKit, undefined, { tier: modelTier, editor: !viewing, onFailure: onAssetFailure }).then(source => {
+          pendingModels.push(loadModel(h.model, modelKit, undefined, { tier: modelTier, editor: !viewing, look: lookSet?.keyFor(`${b.id}:${openingData.pieceId}`), onFailure: onAssetFailure }).then(source => {
             if (!source) return;
             if (root.userData.disposed) { disposeObject(source); return; }
             const livePlaceholder = pieces.get(`${b.id}:${openingData.pieceId}`)?.find(o => o === placeholder);
@@ -3930,6 +3935,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const fpData = activePiece;
       const fpKey = `${b.id}:${fpData.pieceId}`;
       const pendingKey=fpKey+modelId;
+      const copyKey = modelId ? pendingKey : ownerKey(fpData);
       const target = {
         root, fpGroup, pieces, pieceBounds, pickObjects, roofSurfaces, fireplaceModelFrames,
         onLoaded: onFireplaceModelLoaded, adopted: false,
@@ -4121,8 +4127,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         clearPending();
         onAssetFailure();
       };
+      const look = lookSet?.keyFor(copyKey);
       if (!hostFaces) pendingModels.push(loadModel(parsed.model, modelKit, source => install(source, true), {
-        tier: modelTier, editor: !viewing, onFailure: onModelFailure,
+        tier: modelTier, editor: !viewing, look: partFinish ? null : look, onFailure: onModelFailure,
       }).then(source => install(source), () => { clearPending(); }));
     }
     for (const [index, po] of porches.entries()) {
@@ -6697,7 +6704,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 batch(doorGroup, { perPiece: !!editableLevel && doorGroup.userData.levelKey === editableLevel });
                 if (late) writeWeatherOpen(doorGroup, createSkyCover(plan, roofSurfaces));
               };
-              if (!hostFaces) pendingModels.push(loadModel(door.model, modelKit, source => install(source, true), { tier: modelTier, editor: !viewing, onFailure: onAssetFailure }).then(source => install(source)));
+              if (!hostFaces) pendingModels.push(loadModel(door.model, modelKit, source => install(source, true), { tier: modelTier, editor: !viewing, look:lookSet?.keyFor(ownerKey(doorData)), onFailure: onAssetFailure }).then(source => install(source)));
             }
             activePiece = porchPiece;
           }
@@ -7359,19 +7366,20 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       // Nowhere to stand: nothing is loaded, and only a fallback is drawn.
       if (!point) { if (!root.userData.disposed) drawItem(); return; }
       pendingItems.set(key, pending);
-      if (!models.has(asset)) {
-        lateItems.set(asset, []);
-        models.set(asset, loadModel(asset, modelKit, model => {
-          const waiting = lateItems.get(asset).filter(entry => entry.pending.wanted());
+      const look = lookSet?.keyFor(key), requestKey = look ? JSON.stringify([asset, look]) : asset;
+      if (!models.has(requestKey)) {
+        lateItems.set(requestKey, []);
+        models.set(requestKey, loadModel(asset, modelKit, model => {
+          const waiting = lateItems.get(requestKey).filter(entry => entry.pending.wanted());
           if (!waiting.length) disposeObject(model);
           for (const entry of waiting) entry.arrive(model.clone(true));
-        }, { tier: modelTier, editor: !viewing, onFailure: lighter => {
+        }, { tier: modelTier, editor: !viewing, look, onFailure: lighter => {
           onAssetFailure();
-          if (!lighter) for (const entry of lateItems.get(asset)) entry.pending.fail();
+          if (!lighter) for (const entry of lateItems.get(requestKey)) entry.pending.fail();
         } }));
       }
-      lateItems.get(asset).push({ pending, arrive });
-      source = await models.get(asset);
+      lateItems.get(requestKey).push({ pending, arrive });
+      source = await models.get(requestKey);
       draw(source?.clone(true));
     });
     faces?.discard(); // Every job seats before its first await.

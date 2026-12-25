@@ -42,6 +42,23 @@ export function runModelRecordPlacement(record,slot) {
   return {...fit,size,fittedSize:size.clone().multiplyScalar(fit.scale*FT/12)};
 }
 
+// Visit the slots the Low generator actually draws, including composite slots
+// and cabinet dimensions that depend on an earlier measurement of the model.
+export function visitRunModelSlots(building, recordFor, visit) {
+  const runs = (building.runs || []).filter(run => !['ghost','proposal'].includes(run.state));
+  if (!runs.some(run => (run.elements || []).some(e => e.model || e.faucet_model || e.upper?.model || e.fixtures?.some(f => f.model)))) return;
+  for (const level of building.levels || []) {
+    const placed = runs.filter(run => (floorPiece(run) ? islandFrame(building,run)?.room?.level : runFrame(building,run)?.wall.level) === level.id);
+    if (!placed.length) continue;
+    buildKitchenRuns({THREE,modelSlotsOnly:true,boxGeometry:(...v)=>new THREE.BoxGeometry(...v),
+      bakeMatrix:(g,m)=>g.applyMatrix4(m),use(){},buildApplianceModel:slot=>{
+        const fit = runModelRecordPlacement(recordFor(slot.element.model), slot);
+        if (!slot.measureOnly) visit(slot);
+        return fit;
+      }}, {building,runs:placed,level,group:new THREE.Group(),tier:'low'});
+  }
+}
+
 // Metadata only: the Python/JS validators intentionally do not know Library
 // sizes. These client-side warnings use the same slot builders as drawing,
 // without loading a model, creating meshes or requiring a rendered scene.

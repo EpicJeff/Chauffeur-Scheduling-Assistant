@@ -7850,7 +7850,7 @@ def _house_fixture_response(payload):
 def _house_twin_revision(settings, round_id, *, draft=False):
     import hashlib
     import json
-    from services import twin_store, twin_site, twin_stage, twin_neighbourhood, storage
+    from services import twin_store, twin_site, twin_stage, twin_neighbourhood, twin_looks, storage
     def fingerprint(value):
         return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()[:20]
     row = twin_store._state(settings)
@@ -7859,6 +7859,7 @@ def _house_twin_revision(settings, round_id, *, draft=False):
             'kit_id': 'modern_farmhouse',
             'site': fingerprint([row['generation'], row.get('place'), site]),
             'neighbourhood': twin_neighbourhood.revision(),
+            'looks': fingerprint(twin_looks.stored_keys()),
             'stage': fingerprint([storage.get_app_state(key) for key in
                                  (twin_stage.KEY, twin_stage.MIRROR_KEY, twin_stage.PROBE_CLOUD_KEY)])}
 

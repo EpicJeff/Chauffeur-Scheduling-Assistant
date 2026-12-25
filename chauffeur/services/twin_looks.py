@@ -48,6 +48,14 @@ def manifest():
         return {'version': state['version'], 'looks': state['looks']}
 
 
+def stored_keys():
+    try:
+        with _LOCK:
+            return sorted(_state()['looks'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
 def read_glb(key):
     with _LOCK:
         return _path(key).read_bytes()
@@ -89,7 +97,8 @@ def save_manifest(body):
         if missing:
             raise MissingLooks(f'Model look files missing: {missing}.')
         state = _state()
-        previous = state['looks'] if body['looks'].keys() != state['looks'].keys() else state.get('previous', {})
+        changed = body['looks'].keys() != state['looks'].keys()
+        previous = state['looks'] if changed else state.get('previous', {})
         _write(root() / 'looks.json', json.dumps({**body, 'previous': previous}, allow_nan=False).encode())
         for path in root().glob('*.glb'):
             if _KEY.fullmatch(path.stem) and path.stem not in body['looks'] and path.stem not in previous:
@@ -97,4 +106,6 @@ def save_manifest(body):
                     path.unlink(missing_ok=True)
                 except OSError:
                     _LOGGER.warning('Unable to remove obsolete model look %s', path.name, exc_info=True)
+    if changed:
+        twin_store.notify_change()
     return body

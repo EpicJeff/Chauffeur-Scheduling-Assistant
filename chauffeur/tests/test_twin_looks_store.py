@@ -1,6 +1,7 @@
 import struct
 
 from test_twin_bakes import Ctx
+from services import twin_store
 
 
 def test_store():
@@ -34,6 +35,35 @@ def test_store():
         assert c.client.get(url(keys[1]), headers=c.panel).content == glb
 
 
+def test_revision_notifies_only_for_changed_keys():
+    with Ctx() as c:
+        revision = '/api/house/twin/revision'
+        def read():
+            return c.client.get(revision, headers=c.panel).json()
+
+        before = read()
+        events = []
+        remove = twin_store.add_change_listener(lambda: events.append('twin'))
+        try:
+            key = 'a' * 32
+            glb = struct.pack('<4sII', b'glTF', 2, 12)
+            assert c.client.put(f'/api/house/looks/{key}.glb', content=glb, headers=c.mum).status_code == 200
+            assert read() == before and events == []
+            body = {'version': 1, 'looks': {key: {'asset': 'import-table', 'bytes': 12,
+                    'width': 16, 'height': 16, 'triangles': 8, 'draws': 1, 'density': 'auto'}}}
+            assert c.client.put('/api/house/looks', json=body, headers=c.mum).status_code == 200
+            after = read()
+            assert after['looks'] != before['looks']
+            assert {**after, 'looks': before['looks']} == before
+            assert events == ['twin']
+            body['looks'][key]['width'] = 32
+            assert c.client.put('/api/house/looks', json=body, headers=c.mum).status_code == 200
+            assert read() == after and events == ['twin']
+        finally:
+            remove()
+
+
 if __name__ == '__main__':
     test_store()
+    test_revision_notifies_only_for_changed_keys()
     print('Looks store passed.')

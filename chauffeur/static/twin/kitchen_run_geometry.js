@@ -183,7 +183,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,detail=TIER
     cuts.push(...[...new Set(bad.flatMap(r=>r.slice(2)).filter(Number.isFinite))].map(v=>[1,v]));
     const bucket=slot=>{if(!buckets.has(slot))buckets.set(slot,[]);return buckets.get(slot);};
     const route=(g,slot,emit=null)=>{
-      // Only runModelFitMessages sets modelSlotsOnly to collect the real model slots.
+      // Slot collection needs the real dimensions but no render meshes.
       if(ctx.modelSlotsOnly){g.dispose();return;}
       if(localTransform)bakeMatrix(g,localTransform);
       const put=(part,key)=>{bakeMatrix(part,frame);if(emit)emit(part,key);else bucket(key).push(part);};

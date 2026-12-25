@@ -12,6 +12,8 @@ import { porchDoor, porchDoorFrame } from './porch_doors.js';
 import { PORCH_FIREPLACE, porchFireplace, porchFireplaceFrame } from './porch_fireplaces.js';
 import { PORCH_SIDES, porchSides, skipEdge } from './porch_sides.js';
 import { roomFireplace, roomFireplaceBodyFrame } from './room_fireplaces.js';
+import { visitRunModelSlots } from './run_model_fit.js';
+import { createPieceOwnerKey } from './piece_owner.js';
 
 export const LOOK_VERSION = 1, AUTO_DENSITY = 32, AUTO_MAX_SIDE = 1024;
 
@@ -20,7 +22,7 @@ const excludedKinds = new Set(['mower', 'mower_dock', 'robot_vacuum', 'robot_mop
 const excludedAssets = new Set([...excludedKinds].map(kind => 'builtin-' + kind.replaceAll('_', '-')));
 const lookup = (catalogue, id) => catalogue instanceof Map ? catalogue.get(id) : catalogue?.[id];
 
-export function modelCopies(plan, kit = {}) {
+export function modelCopies(plan, kit = {}, records) {
   const copies = [], glowIndex = hostedGlowPartsByHost(plan);
   const add = (id, host, piece, source, frameGlow = []) => {
     if (typeof source !== 'string' || !source || unplaced(piece)
@@ -33,6 +35,7 @@ export function modelCopies(plan, kit = {}) {
   };
 
   for (const b of plan.buildings || []) {
+    const ownerKey = createPieceOwnerKey(b);
     const buildingCopy = (kind, piece, asset) =>
       add(`${b.id}:${piece.id}`, {kind, id:piece.id, building:b.id}, piece, asset);
     for (const item of b.items || []) buildingCopy('item', item, item.asset);
@@ -43,13 +46,17 @@ export function modelCopies(plan, kit = {}) {
     for (const fireplace of b.fireplaces || []) {
       buildingCopy('room_fireplace', fireplace, fireplace.model);
     }
+    visitRunModelSlots(b, asset => lookup(records, asset), ({run, index, element, partFinish}) => {
+      const id = `${run.id}:element:${index}`;
+      add(`${b.id}:${id}`, {kind:'run_model', id, building:b.id, partFinish:!!partFinish}, run, element.model);
+    });
     for (const [index, porch] of allPorches(b).entries()) {
       if (unplaced(porch) || unplaced(b.rooms?.find(room => room.id === porch.id))) continue;
       const porchId = porch.id || (porch === b.porch ? 'porch' : `porch:${index}`);
       for (const [collection, kind] of [['doors', 'porch_door'], ['fireplaces', 'porch_fireplace']]) {
         for (const [i, piece] of (porch[collection] || []).entries()) {
           const id = piece.id || `${kind === 'porch_door' ? 'pdoor' : 'pfire'}:${porch.id}:${i}`;
-          add(`${b.id}:${id}`, {kind, id, building:b.id, porch:porchId}, piece, piece.model);
+          add(ownerKey({kind, pieceId:id, parentPieceId:porchId}), {kind, id, building:b.id, porch:porchId}, piece, piece.model);
         }
       }
     }
@@ -60,7 +67,7 @@ export function modelCopies(plan, kit = {}) {
     const frame = fixture.model_frame;
     const frameGlow = [...(frame?.glow || []), ...(frame?.anchors || [])
       .filter(anchor => anchor.kind === 'light' && anchor.shape === 'area').map(anchor => anchor.glow_part)].filter(Boolean);
-    add(`fixture:${fixture.id}`, {kind:'fixture', id:fixture.id}, fixture, fixture.model, frameGlow);
+    add(`fixture:${fixture.id}`, {kind:'fixture', id:fixture.id, partFinish:!!frame?.cord && fixture.pendant_drop_ft != null}, fixture, fixture.model, frameGlow);
   }
 
   const site = plan.site || {};
@@ -77,7 +84,7 @@ export function modelCopies(plan, kit = {}) {
     add(`site:${fireplace.id}`, {kind:'yard_fireplace', id:fireplace.id}, fireplace, fireplace.model);
   }
   const bedRecords = site.beds?.some(bed => bed.plants?.mix)
-    ? bedPlantRecords(plan, kit.plantMixes || plantMixMap()) : [];
+    ? bedPlantRecords(plan, kit.plantMixes || plantMixMap(), kit.plantSpecies) : [];
   for (const {bed, plants} of bedRecords) {
     if (unplaced(bed)) continue;
     for (const plant of plants) {
@@ -103,6 +110,7 @@ export function copyScale({piece, host}, record, plan = {}) {
   const maximum = axes => Math.max(...axes.map(Math.abs));
   const feetFit = axes => maximum(axes) * METRES_PER_FOOT;
   const kind = host?.kind;
+  if (kind === 'run_model') return 1;
   if (kind === 'fixture') return maximum(fixtureScale(piece));
   if (!kind || ['item','furniture','planting'].includes(kind)) return maximum(objectScale(piece));
   const size = fixedModelSize(record);
@@ -169,6 +177,7 @@ function kitPicture(record, normals) {
 export function copyLook(copy, record, materials, plan = {}, kit = {}) {
   const {asset, piece} = copy;
   const skip = reason => ({look:null, reason});
+  if (copy.host?.partFinish) return skip('part_finish');
   if ((piece.keep_materials ?? record?.keep_materials) === true) return skip('keep_materials');
   if (!record) return skip('missing_record');
   const source = lowFile(asset, record);
@@ -233,7 +242,7 @@ export function planLooks(plan, {records, materials, kit} = {}) {
   const yardKit = materialKitWithRefs(baseKit,yardMaterialRefs(plan),known);
   const buildingKits = new Map((plan.buildings || []).map(building => [building.id,
     materialKitWithRefs(baseKit,buildingMaterialRefs(plan,building,baseKit),known)]));
-  for (const copy of modelCopies(plan, kit)) {
+  for (const copy of modelCopies(plan, kit, records)) {
     const effectiveKit = copy.host.kind === 'fixture' ? baseKit : buildingKits.get(copy.host.building) || yardKit;
     const {look, reason} = copyLook(copy, lookup(records, copy.asset), undefined, plan, effectiveKit);
     if (!look) { skipped.set(copy.id, reason); continue; }

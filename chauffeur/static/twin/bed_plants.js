@@ -52,8 +52,8 @@ export function bedPlantLook(ref, species = plantSpeciesMap()) {
     speciesLook: record ? `${record.id}@${record.revision}` : null,
   } : null;
 }
-export function bedPlantRecords(plan, mixMap) {
-  const obstacles = bedPlantObstacles(plan), species = plantSpeciesMap();
+export function bedPlantRecords(plan, mixMap, species = plantSpeciesMap()) {
+  const obstacles = bedPlantObstacles(plan);
   const beds = (plan.site?.beds || []).filter(b => b.plants?.mix && mixMap?.[b.plants.mix]);
   const key = JSON.stringify([beds, beds.map(b => mixMap[b.plants.mix]), obstacles, species]);
   if (key === memoKey) return memoRecords;
