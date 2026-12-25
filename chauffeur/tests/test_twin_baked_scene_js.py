@@ -516,6 +516,7 @@ for (const sound of [false, true]) {
     assert.ok(scene.suns.every(dir => Math.abs(Math.hypot(...dir) - 1) < 1e-12 && dir[1] > Math.sin(Math.PI / 36)));
     const post = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
     post.geometry.userData.bakeExcluded = true;
+    post.onBeforeRender = () => {};
     post.userData = {kind: 'furniture', pieceId: 'post'};
     const root = new THREE.Group();
     root.add(post);
@@ -533,6 +534,27 @@ for (const sound of [false, true]) {
     const noShadow = (await exportScene({...args, site})).scene;
     assert.notEqual(noShadow.inputs, base.inputs);
     assert.deepEqual(noShadow.owners.map(({id, casts}) => [id, casts]), [['furniture:post', false]]);
+    assert.equal(noShadow.owners[0].first, noShadow.groups[3].first);
+    assert.equal(noShadow.owners[0].count, noShadow.groups[3].count);
+    assert.ok(noShadow.owners[0].box);
+    post.position.x += .000001;
+    const rounding = (await exportScene({...args, site})).scene;
+    assert.notDeepEqual(rounding.owners[0].box, noShadow.owners[0].box);
+    assert.equal(rounding.inputs, noShadow.inputs);
+    const badSpot = {device: 'bad', kind: 1, emitters: [
+        {shape: 'spot', position: [0, 2, 0], output_lm: 100, output_fraction: 1, cone_deg: 60, softness: .2, range: 20},
+    ]};
+    const noAim = (await exportScene({...args, site, lamps: [badSpot]})).scene;
+    assert.ok(noAim.lamps[0].samples.every(row => row.spot && row.axis == null));
+    const unknown = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    unknown.name = 'cabinet panel';
+    unknown.geometry.userData.bakeExcluded = true;
+    unknown.userData = {kind: 'furniture', pieceId: 'cabinet',
+        snapRanges: [{start: 0, count: 6, pieceId: 'cabinet'}, {start: 6, count: 4, pieceId: 'trim'}]};
+    root.add(unknown);
+    const withCabinet = (await exportScene({...args, site})).scene;
+    assert.equal(withCabinet.owners.find(row => row.id === 'furniture:cabinet').box, null);
+    assert.ok(withCabinet.problems.some(row => row.mesh === 'cabinet panel' && row.reason.includes('whole triangles')));
 }
 
 // The real yard builder draws a proposed piece like a settled one, so it is lit, not a blocker.

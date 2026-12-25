@@ -14,13 +14,23 @@ import numpy as np
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pack_layers import BakeFolder, buried_edges, correct_surface, detail_ratio, fill_gutter, gutter_map, repair_points
+from pack_layers import (BakeFolder, buried_edges, correct_surface, detail_ratio,
+                         fill_gutter, gutter_map, repair_points, repair_readback)
 
 PROGRESS = sys.stdout
 
 
+class BakeError(ValueError):
+    """A failure whose public message does not contain scene details."""
+
+    def __init__(self, message, *, diagnostic=None):
+        super().__init__(message)
+        self.diagnostic = diagnostic
+
+
 def progress(step, started, **fields):
-    print(json.dumps(dict(step=step, seconds=round(perf_counter() - started, 3), **fields)), file=PROGRESS, flush=True)
+    print(json.dumps(dict(step=step, seconds=round(perf_counter() - started, 3), **fields), allow_nan=False),
+          file=PROGRESS, flush=True)
 
 
 def z_up(values):
@@ -49,7 +59,7 @@ class SceneExport:
         self.nor = z_up(load('nor.f32', '<f4', 3, 3))
         self.uv = load('uv.f32', '<f4', 3, 2)
         self.mat = load('mat.u16', '<u2')
-        self.chart = load('chart.i32', '<i4', 2)[:, 1]
+        self.chart_ids, self.chart = load('chart.i32', '<i4', 2).T
         self.point = load('point.i32', '<i4', 3)
         geometric = np.cross(self.pos[:, 1] - self.pos[:, 0], self.pos[:, 2] - self.pos[:, 0])
         self.areas = np.linalg.norm(geometric, axis=1)
@@ -98,18 +108,35 @@ def lamp_sources(lamp):
         source = {key: sample.get(key) for key in keys}
         origin = source['origin']
         if not isinstance(origin, list) or len(origin) != 3 or not all(math.isfinite(x) for x in origin):
-            raise ValueError(f"Lamp {lamp['id']} has an invalid source position.")
+            raise BakeError('A lamp has an invalid source position.')
+        outer, axis = source['outer'], source['axis']
+        if sample.get('spot') or (outer is not None and outer > -1) or (axis and any(axis)):
+            if not isinstance(axis, list) or len(axis) != 3 or not all(map(math.isfinite, axis)) or not any(axis):
+                raise BakeError('A spot has no valid aim direction.')
+            inner = source['inner']
+            if outer is None or inner is None or not -1 < outer < 1 or not outer <= inner <= 1:
+                raise BakeError('A spot has an invalid cone.')
         key = json.dumps(source, sort_keys=True)
         row = sources.setdefault(key, dict(source, cd=0.))
-        row['cd'] += sample['cd'] * sample['weight']
+        contribution = sample['cd'] * sample['weight']
+        if not math.isfinite(contribution):
+            raise BakeError('A lamp has invalid source strength.')
+        row['cd'] += contribution
     return [source for source in sources.values() if source['cd'] > 0]
 
 
-def point_burial(positions, normal, triangles):
+def point_burial(positions, normal, triangles, sides=None):
     # Search the forward hemisphere for first hits on the inside of a solid.
     # Make the acceleration structure once, before the probe triangles exist.
-    vertices, indices = np.unique(triangles.reshape(-1, 3), axis=0, return_inverse=True)
-    bvh = BVHTree.FromPolygons(vertices.tolist(), indices.reshape(-1, 3).tolist(), all_triangles=True)
+    if not len(triangles):
+        return np.zeros(len(positions), bool)
+    # The input already stores separate triangle corners. Welding them is
+    # expensive and the ray queries do not depend on shared vertex indices.
+    vertices = triangles.reshape(-1, 3).tolist()
+    indices = np.arange(len(vertices), dtype=np.int32).reshape(-1, 3).tolist()
+    bvh = BVHTree.FromPolygons(vertices, indices, all_triangles=True)
+    del vertices, indices
+    two_sided = None if sides is None else sides == 2
     buried = np.zeros(len(positions), bool)
     for i, (position, outward) in enumerate(zip(positions, normal)):
         origin, n = Vector(position), Vector(outward)
@@ -118,9 +145,16 @@ def point_burial(positions, normal, triangles):
         tangent = n.orthogonal().normalized()
         side = n.cross(tangent)
         inside = 0
-        for ray in (n, n + tangent, n - tangent, n + side, n - side):
-            _, hit_normal, _, _ = bvh.ray_cast(origin, ray)
+        for index, ray in enumerate((n, n + tangent, n - tangent, n + side, n - side)):
+            hit, hit_normal, face, _ = bvh.ray_cast(origin, ray)
+            if two_sided is not None and hit_normal is not None and two_sided[face] and hit_normal.dot(ray) > 0:
+                ray = ray.normalized()
+                while hit_normal is not None and two_sided[face] and hit_normal.dot(ray) > 0:
+                    epsilon = max(1e-5, 2e-7 * max(map(abs, hit)))
+                    hit, hit_normal, face, _ = bvh.ray_cast(hit + ray * epsilon, ray)
             inside += hit_normal is not None and hit_normal.dot(ray) > 0
+            if inside >= 3 or inside + 4 - index < 3:
+                break
         buried[i] = inside >= 3
     return buried
 
@@ -137,7 +171,7 @@ class CyclesBake:
         preferences.refresh_devices()
         devices = [device for device in preferences.devices if device.type == 'OPTIX']
         if not devices:
-            raise RuntimeError('Cycles requires a GPU available through OptiX.')
+            raise BakeError('Cycles requires a GPU available through OptiX.')
         for device in preferences.devices:
             device.use = device.type == 'OPTIX'
         cycles = scene.cycles
@@ -160,29 +194,41 @@ class CyclesBake:
         self.lights = []
         self.links = {}
         self.casters = []
+        self.solid = data.areas > 1e-12
+        self.surface_coverage = {}
+        self.last_readback = {}
         self.images = self._images('Surface', data.page, data.pages)
         self.high_images = None
         self.materials = {}
         self.targets = []
         receivers = np.arange(data.groups['receivers'].start, data.groups['covers'].stop)
         receivers = receivers[(data.areas[receivers] > 1e-12) & (data.chart[receivers] >= 0)]
+        self.active_charts = set(data.chart_ids[receivers].tolist())
         self.receivers = self._mesh('Surfaces', data.pos[receivers], data.nor[receivers], data.uv[receivers],
                                     data.mat[receivers], data.chart[receivers], self.images)
         self.casters.append((self.receivers, None, True, None))
         self._build_solids()
-        progress('build scene', started, triangles=len(data.pos), gpu=devices[0].name)
+        progress('build scene', started, triangles=len(data.pos), gpuDevices=len(devices))
         started = perf_counter()
         self.probe_images = self._images('Points', data.page, data.point_pages)
         self.probe = None
         self.buried = None
         self.edges = None
+        self.point_coverage = None
         geometry = data.point_geometry()
         if geometry is not None:
             length, ids, positions, normals, triangles = geometry
+            self.point_ids = ids
+            start_burial = perf_counter()
             self.buried = np.zeros(length, bool)
-            self.buried[ids] = point_burial(positions, normals, data.pos[data.areas > 1e-12])
+            solid_sides = np.array([row['side'] for row in data.info['materials']], np.uint8)
+            self.buried[ids] = point_burial(positions, normals, data.pos[self.solid],
+                                            solid_sides[data.mat[self.solid]])
+            progress('check burial', start_burial, buried=int(self.buried.sum()))
             self.edges = buried_edges(data.point, self.buried)
             page_area = data.page ** 2
+            self.point_coverage = np.zeros((data.point_pages, data.page, data.page), bool)
+            self.point_coverage.ravel()[ids] = True
             pages, within = np.divmod(ids, page_area)
             y, x = np.divmod(within, data.page)
             texel = np.stack([x, y], axis=1)
@@ -272,8 +318,13 @@ class CyclesBake:
             faces = faces[data.areas[faces] > 1e-12]
             if not len(faces):
                 continue
-            obj = self._mesh(owner or 'Unowned blockers', data.pos[faces], data.nor[faces], None, data.mat[faces], -1, [])
-            obj.visible_shadow = casts
+            obj = self._mesh('Solid', data.pos[faces], data.nor[faces], None, data.mat[faces], -1, [])
+            if not casts:
+                # The geometry is still a bake target through its model points.
+                # Suppress intersections by light-transport rays.
+                for ray in ('shadow', 'diffuse', 'glossy', 'transmission', 'volume_scatter'):
+                    setattr(obj, f'visible_{ray}', False)
+                self.solid[faces] = False
             self.casters.append((obj, owner, casts, box))
 
     def _shadow_links(self, origin=None, own=None):
@@ -303,21 +354,21 @@ class CyclesBake:
             obj.location = z_up(origin)
         return obj, data
 
-    def light(self, kind, value=None):
+    def light(self, kind, value=None, *, sources=None):
         for obj in self.lights:
             data = obj.data
             bpy.data.objects.remove(obj, do_unlink=True)
             bpy.data.lights.remove(data)
         self.lights.clear()
         self.sky.inputs[1].default_value = 1 if kind == 'sky' else 0
-        if kind == 'sun':
+        if kind == 'sun' and value[1] >= 0:
             lamp, data = self._bulb('SUN')
             lamp.rotation_euler = Vector(-z_up(value)).to_track_quat('-Z', 'Y').to_euler()
             data.angle = 0
             data.energy = 1
             lamp.light_linking.blocker_collection = self._shadow_links()
         elif kind == 'lamp':
-            for source in lamp_sources(value):
+            for source in lamp_sources(value) if sources is None else sources:
                 origin, cd, piece, axis = (source[key] for key in ('origin', 'cd', 'piece', 'axis'))
                 fixture = source['fixture']
                 if piece:
@@ -343,9 +394,10 @@ class CyclesBake:
                     data.energy = 4 * math.pi * cd
                 lamp.light_linking.blocker_collection = self._shadow_links(origin, f'fixture:{fixture}' if fixture is not None else None)
 
-    def _bake(self, obj, images, size, samples, mode, indirect=False):
+    def _bake(self, obj, images, size, samples, mode, indirect=False, *, expected=None):
         rgb = np.zeros((len(images), size, size, 3), np.float32)
         covered = np.zeros(rgb.shape[:-1], bool)
+        self.last_readback = dict(operatorSeconds=0., readbackSeconds=0., repaired=0, nonFiniteValues=0)
         if obj is None or not len(obj.data.polygons):
             return rgb, covered
         cycles = self.scene.cycles
@@ -360,15 +412,34 @@ class CyclesBake:
         elif mode == 'combined':
             bake_type = 'COMBINED'
             passes.add('DIFFUSE')
+        started = perf_counter()
         try:
-            bpy.ops.object.bake(type=bake_type, pass_filter=passes)
+            if bpy.ops.object.bake(type=bake_type, pass_filter=passes) != {'FINISHED'}:
+                raise BakeError('The Cycles bake operator did not finish.')
         finally:
             obj.select_set(False)
+        self.last_readback['operatorSeconds'] = round(perf_counter() - started, 3)
+        started = perf_counter()
         buffer = np.empty((size, size, 4), np.float32)
+        bad_alpha = None
         for index, image in enumerate(images):
             image.pixels.foreach_get(buffer.ravel())
             rgb[index] = buffer[..., :3]
-            covered[index] = buffer[..., 3] > 0
+            alpha = buffer[..., 3]
+            covered[index] = alpha > 0
+            invalid = ~np.isfinite(alpha)
+            if invalid.any():
+                if bad_alpha is None:
+                    bad_alpha = np.zeros_like(covered)
+                bad_alpha[index] = invalid
+                reference = expected[index] if expected is not None else np.any(rgb[index] > 0, axis=-1)
+                covered[index, invalid] = reference[invalid]
+        try:
+            repaired, values = repair_readback(rgb, covered, bad_alpha)
+            self.last_readback.update(repaired=repaired, nonFiniteValues=values)
+        except ValueError as error:
+            raise BakeError(str(error)) from error
+        self.last_readback['readbackSeconds'] = round(perf_counter() - started, 3)
         return rgb, covered
 
     def surface(self, samples, mode='raw', *, high=False, indirect=False):
@@ -377,75 +448,169 @@ class CyclesBake:
         images = self.high_images if high else self.images
         for node, page in self.targets:
             node.image = images[page]
-        return self._bake(self.receivers, images, self.data.page * (2 if high else 1), samples, mode, indirect)
+        factor = 2 if high else 1
+        expected = self.surface_coverage.get(high)
+        rgb, covered = self._bake(self.receivers, images, self.data.page * factor, samples, mode, indirect,
+                                  expected=expected)
+        if expected is not None and not np.array_equal(covered, expected):
+            difference = sum(np.count_nonzero(actual != reference) for actual, reference in zip(covered, expected))
+            raise BakeError(f'Surface bake coverage differs from the layout by {difference} texels.')
+        if mode == 'color' and expected is None:
+            missing = []
+            for chart in self.data.info['charts']:
+                if chart['id'] not in self.active_charts:
+                    continue
+                x, y, w, h = (int(v * factor) for v in chart['rect'])
+                if not covered[chart['page'], y:y+h, x:x+w].any():
+                    missing.append(chart['id'])
+            if missing:
+                raise BakeError(f'Surface bake coverage is missing from {len(missing)} layout charts.',
+                                diagnostic={'missingCharts': missing, 'resolution': factor})
+            self.surface_coverage[high] = covered
+        return rgb, covered
 
     def points(self, *, indirect=False):
-        rgb, _ = self._bake(self.probe, self.probe_images, self.data.page, 256, 'raw', indirect)
+        rgb, covered = self._bake(self.probe, self.probe_images, self.data.page, 256, 'raw', indirect,
+                                  expected=self.point_coverage)
         pixels = rgb.reshape(-1, 3)
         if self.buried is not None:
+            missing = np.count_nonzero(~covered.ravel()[self.point_ids])
+            if missing:
+                raise BakeError(f'Model point bake coverage is missing {missing} texels.')
             repair_points(pixels, self.data.point, self.buried, edges=self.edges)
         return pixels
 
 
 def bake_folder(source, output):
     started = perf_counter()
-    data = SceneExport(source)
-    folder = BakeFolder(source, output, data.info)
-    progress('read export', started, problems=data.info.get('problems', []))
+    if Path(output).is_dir() and any(Path(output).iterdir()):
+        raise BakeError('The bake output folder must be empty. It may contain a failed bake.')
+    try:
+        data = SceneExport(source)
+    except Exception as error:
+        Path(output).mkdir(parents=True, exist_ok=True)
+        write_details(output, {'error': str(error)})
+        raise BakeError('The scene export could not be read.') from error
+    details = {key: data.info.get(key, []) for key in ('owners', 'materials', 'skipped', 'problems')}
+    details['lamps'] = {f'lamp-{index:03}': lamp['id'] for index, lamp in enumerate(data.info['lamps'])}
+    progress('read export', started, problems=len(details['problems']))
+    try:
+        folder = BakeFolder(source, output, data.info)
+        bake_layers(data, folder)
+        write_details(output, details)
+        started = perf_counter()
+        manifest = folder.finish()
+        progress('baked', started, key=manifest['key'])
+    except Exception as error:
+        details['error'] = str(error)
+        if isinstance(error, BakeError) and error.diagnostic is not None:
+            details['diagnostic'] = error.diagnostic
+        if Path(output).is_dir():
+            write_details(output, details)
+        raise
+
+
+def write_details(output, details):
+    (Path(output) / 'bake-details.json').write_text(json.dumps(details, ensure_ascii=False) + '\n', encoding='utf-8')
+
+
+def bake_layers(data, folder):
     bake = CyclesBake(data)
+    charts = data.info['charts']
     started = perf_counter()
     albedo, layout_coverage = bake.surface(1, 'color')
-    progress('bake albedo', started)
+    progress('bake albedo', started, **bake.last_readback)
     started = perf_counter()
-    gutters = gutter_map(layout_coverage, data.info['charts'])
+    gutters = gutter_map(layout_coverage, charts)
     progress('map gutters', started)
 
     def surface_layer(layer, high=False, indirect=False):
         started = perf_counter()
-        color = bake.surface(1, 'color', high=True)[0] if high else albedo
+        if high:
+            color, _ = bake.surface(1, 'color', high=True)
+            progress('bake albedo', started, layer=layer, **bake.last_readback)
+            started = perf_counter()
+        else:
+            color = albedo
         rgb, covered = bake.surface(64, 'combined', high=high, indirect=indirect)
-        np.divide(rgb, color, out=rgb, where=color > 0)
-        progress('bake denoised', started, layer=layer)
+        for page, calibration in zip(rgb, color):
+            np.divide(page, calibration, out=page, where=calibration > 0)
+            if not np.isfinite(page).all():
+                raise BakeError('Albedo division produced non-finite light values.')
+        progress('bake denoised', started, layer=layer, **bake.last_readback)
         started = perf_counter()
         raw, _ = bake.surface(16, high=high, indirect=indirect)
-        progress('bake raw', started, layer=layer)
+        progress('bake raw', started, layer=layer, **bake.last_readback)
         started = perf_counter()
-        energy = correct_surface(rgb, raw, covered, factor=2 if high else 1)
+        energy = correct_surface(rgb, raw, covered, factor=2 if high else 1, charts=charts)
         progress('correct energy', started, layer=layer, **energy)
         return rgb, covered
 
-    def save(layer, kind, rgb, coverage, **fields):
+    def save(layer, kind, rgb, coverage, *, cap=None, strength=0., **fields):
         started = perf_counter()
         high = kind == 'detail'
-        fill_gutter(rgb, coverage, data.info['charts'], factor=2 if high else 1, mapping=None if high else gutters)
+        clipped = 0
+
+        def clip(values):
+            if cap is None:
+                return 0
+            total = 0
+            for page in values:
+                total += int(np.count_nonzero(np.max(page, axis=-1) > cap))
+                np.minimum(page, cap, out=page)
+            return total
+
+        if rgb is not None:
+            clipped += clip(rgb)
+            fill_gutter(rgb, coverage, charts, factor=2 if high else 1, mapping=None if high else gutters)
         if not high and data.point_pages:
             progress('fill gutters', started, layer=layer)
             started = perf_counter()
-            points = bake.points(indirect=kind == 'sun').reshape(data.point_pages, data.page, data.page, 3)
-            progress('bake points', started, layer=layer)
+            points = bake.points(indirect=kind == 'sun') if rgb is not None else None
+            progress('bake points', started, layer=layer, **(bake.last_readback if points is not None else {}))
             started = perf_counter()
-            rgb = np.concatenate((rgb, points))
-        folder.add(layer, kind, rgb, **fields)
-        progress('pack layer', started, layer=layer)
+            if points is not None:
+                points = points.reshape(data.point_pages, data.page, data.page, 3)
+                clipped += clip(points)
+                rgb = np.concatenate((rgb, points))
+        if rgb is None:
+            folder.add_empty(layer, kind, **fields)
+        else:
+            folder.add(layer, kind, rgb, **fields)
+        warning = {}
+        if strength > 0 and folder.manifest['layers'][-1]['scale'] == 0:
+            warning['warning'] = 'A lamp with positive strength lit no texels.'
+        progress('pack layer', started, layer=layer, cap=cap, clipped=clipped, **warning)
 
     for index, lamp in enumerate(data.info['lamps']):
         layer = f'lamp-{index:03}'
-        bake.light('lamp', lamp)
-        save(layer, 'lamp', *surface_layer(layer), lamp=lamp['id'])
+        try:
+            sources = lamp_sources(lamp)
+        except BakeError as error:
+            raise BakeError(f'{layer}: {error}') from error
+        strength = max((source['cd'] for source in sources), default=0.)
+        if sources:
+            bake.light('lamp', sources=sources)
+            rgb, coverage = surface_layer(layer)
+        else:
+            rgb, coverage = None, None
+        save(layer, 'lamp', rgb, coverage, cap=max(4, strength / (math.pi * .25)),
+             lamp=lamp['id'], strength=strength)
     bake.light('sky')
     sky, coverage = surface_layer('sky')
-    save('sky', 'sky', sky, coverage)
+    # A white sky of radiance 1 cannot light a surface above 1.
+    save('sky', 'sky', sky, coverage, cap=1)
     fine, coverage = surface_layer('detail', high=True)
-    detail = detail_ratio(fine, sky, coverage, data.info['charts'])
-    save('detail', 'detail', detail, coverage)
+    detail = detail_ratio(fine, sky, coverage, charts, clamp=False)
+    save('detail', 'detail', detail, coverage, cap=2)
     del sky, fine, detail
     for index, direction in enumerate(data.info['suns']):
         layer = f'sun-{index:02}'
+        if direction[1] < 0:
+            save(layer, 'sun', None, None, cap=.5, direction=direction)
+            continue
         bake.light('sun', direction)
-        save(layer, 'sun', *surface_layer(layer, indirect=True), direction=direction)
-    started = perf_counter()
-    manifest = folder.finish()
-    progress('baked', started, key=manifest['key'])
+        save(layer, 'sun', *surface_layer(layer, indirect=True), cap=.5, direction=direction)
 
 
 def main():
@@ -457,7 +622,7 @@ def main():
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     class ProgressParser(argparse.ArgumentParser):
         def error(self, message):
-            raise ValueError(message)
+            raise BakeError('Use --scene and --out to name the input and output folders.')
 
     parser = ProgressParser(description='Bake an exported Twin scene into Baked layers.')
     parser.add_argument('--scene', type=Path, required=True)
@@ -467,7 +632,8 @@ def main():
         args = parser.parse_args(sys.argv[sys.argv.index('--') + 1:])
         bake_folder(args.scene, args.out)
     except Exception as error:
-        progress('failed', started, error=str(error))
+        message = str(error) if isinstance(error, BakeError) else 'The bake failed. See bake-details.json for details.'
+        progress('failed', started, error=message)
         raise SystemExit(1) from None
 
 

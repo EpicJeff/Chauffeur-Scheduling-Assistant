@@ -7,6 +7,7 @@ import {bakeAuthoredGlow, bakeAuthoredMaterial} from '../bake/source.js';
 import {MODEL_LIGHT_CACHE_SUFFIX} from '../bake/model_light_material.js';
 import {environmentBindings} from '../sky/stage_haze.js';
 import {FT} from '../twin_light_math.js';
+import {transientBakeNode} from './scene_membership.js';
 
 const countOf = geometry => geometry.index?.count ?? geometry.attributes.position.count;
 const vertexAt = (geometry, offset) => geometry.index?.getX(offset) ?? offset;
@@ -557,6 +558,7 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause), 
     root.updateWorldMatrix(true, false);
     function* visit(node, owner = null, path = [], moving = null, cut = false) {
         yield;
+        if (transientBakeNode(node)) return;
         const d = node.userData;
         cut ||= d.viewingWalls === 'cut';
         const own = pointOwner(node);

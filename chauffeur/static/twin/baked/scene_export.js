@@ -10,6 +10,7 @@ import {modelDirection, resolveSite} from '../sky/look.js';
 import {BAKED_ROOM} from './layout.js';
 import {materialSkip, movingReason, pieceId, pointOwner, rounded} from './model_points.js';
 import {compressPoints, packPoints} from './point_map.js';
+import {inTransientBakeTree, transientBakeNode} from './scene_membership.js';
 
 const valueOrder = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const vector = value => value?.toArray() ?? null;
@@ -37,16 +38,28 @@ export function textureAverage(texture) {
 }
 
 function lampRows(plan, lamps) {
-    return lamps.map(light => ({
-        id: light.device, kind: light.kind || 0, shapes: light.emitters?.map(e => e.shape) || null,
-        room: light.room ?? null, level: light.level ?? null, building: light.building ?? null,
-        samples: bakeSamples(plan, light).map(s => ({
-            source: vector(s.source), origin: vector(s.origin), range: s.range, cd: s.cd, weight: s.weight,
-            normal: vector(s.normal), axis: vector(s.axis), outer: s.outer, inner: s.inner,
-            fixture: light.emitters?.[s.emitter]?.model_fixture_id ?? null,
-            piece: s.piece ? {position: vector(s.piece.position), u: vector(s.piece.u), v: vector(s.piece.v)} : null,
-        })),
-    })).sort((a, b) => valueOrder(a.id, b.id) || valueOrder(JSON.stringify(a), JSON.stringify(b)));
+    return lamps.map(light => {
+        const missingAim = new Set();
+        const emitters = light.emitters?.map((emitter, index) => {
+            if (emitter.shape !== 'spot'
+                || (Array.isArray(emitter.aim) && emitter.aim.length === 3 && emitter.aim.every(Number.isFinite))) return emitter;
+            missingAim.add(index);
+            // Keep the shared sample builder's strength calculation. The
+            // exported null below tells Cycles the direction is invalid.
+            return {...emitter, aim: [0, 0, 0]};
+        });
+        return {
+            id: light.device, kind: light.kind || 0, shapes: emitters?.map(e => e.shape) || null,
+            room: light.room ?? null, level: light.level ?? null, building: light.building ?? null,
+            samples: bakeSamples(plan, {...light, emitters}).map(s => ({
+                source: vector(s.source), origin: vector(s.origin), range: s.range, cd: s.cd, weight: s.weight,
+                normal: vector(s.normal), axis: missingAim.has(s.emitter) ? null : vector(s.axis),
+                outer: s.outer, inner: s.inner, ...(missingAim.has(s.emitter) ? {spot: true} : {}),
+                fixture: emitters?.[s.emitter]?.model_fixture_id ?? null,
+                piece: s.piece ? {position: vector(s.piece.position), u: vector(s.piece.u), v: vector(s.piece.v)} : null,
+            })),
+        };
+    }).sort((a, b) => valueOrder(a.id, b.id) || valueOrder(JSON.stringify(a), JSON.stringify(b)));
 }
 
 function sunDirections(site) {
@@ -82,11 +95,11 @@ function* ownerRanges(node, start, stop, owner) {
     if (next < stop) yield {start: next, stop, id: owner};
 }
 
-function ownerBounds(root) {
+function ownerBounds(root, known) {
     const byId = new Map(), position = new THREE.Vector3();
     const owners = new WeakMap();
     function visit(node, id = null) {
-        if (node.userData.viewingWalls === 'cut' || node.userData.ghost || movingReason(node)) return;
+        if (transientBakeNode(node) || node.userData.viewingWalls === 'cut' || node.userData.ghost || movingReason(node)) return;
         id = pointOwner(node) || id;
         if (node.isLOD) {
             const far = node.levels.find(({object}) => object.userData.modelMaterialKey?.[1] === 'lod2.glb');
@@ -101,7 +114,7 @@ function ownerBounds(root) {
             const attribute = geometry.attributes.position;
             const {start, count} = geometry.drawRange;
             for (const range of ownerRanges(node, start, Math.min(start + count, geometry.index?.count ?? attribute.count), id)) {
-                if (range.id == null) continue;
+                if (!known.has(range.id) || range.start % 3 || range.stop % 3) continue;
                 if (!byId.has(range.id)) byId.set(range.id, new THREE.Box3());
                 const box = byId.get(range.id);
                 for (let corner = range.start; corner < range.stop; corner++) {
@@ -133,7 +146,8 @@ function blockerKey(mesh) {
 }
 
 function* blockerMeshes(node, mapped, modelNodes, malformed, problems, skip) {
-    if (node.isLOD || node.userData.viewingWalls === 'cut' || node.userData.bakeOnlyReceiver || movingReason(node)) return;
+    if (transientBakeNode(node) || node.isLOD || node.userData.viewingWalls === 'cut'
+        || node.userData.bakeOnlyReceiver || movingReason(node)) return;
     const geometry = node.geometry;
     if (node.isMesh && geometry?.attributes.position && !node.userData.solarConduit && !node.userData.solarConduitHalo
         && !node.layers.isEnabled(31)
@@ -145,8 +159,8 @@ function* blockerMeshes(node, mapped, modelNodes, malformed, problems, skip) {
             const total = geometry.index?.count ?? geometry.attributes.position.count;
             const {start, count} = geometry.drawRange;
             const stop = Math.min(total, start + count), used = mapped.get(node);
-            if (stop > start && start % 3) {
-                problems.push({mesh: node.name || node.type, reason: 'Blocker draw start does not align with whole triangles'});
+            if (stop > start && (start % 3 || stop % 3)) {
+                problems.push({mesh: node.name || node.type, reason: 'Blocker draw range does not align with whole triangles'});
             } else if (!malformed?.has(node) && stop > start && (!used || used.size < (stop - start) / 3)) {
                 yield {node, material, start, stop, used, key: blockerKey(node)};
             }
@@ -169,11 +183,14 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
     const skipped = {...copies.skipped}, seen = new Map();
     const skip = reason => { skipped[reason] = (skipped[reason] || 0) + 1; };
     const p = new THREE.Vector3(), n = new THREE.Vector3(), normalMatrix = new THREE.Matrix3();
-    const bounds = ownerBounds(root);
     const castsById = new Map(placedCopies(plan).map(copy => [copy.id, copy.castsShadow]));
     for (const b of plan.buildings || []) for (const o of b.openings || []) {
         castsById.set(`opening:${b.id}:${o.id}`, o.casts_shadow !== false);
     }
+    for (const fixture of Object.values(plan.light_fixtures || {}).flat()) {
+        castsById.set(`fixture:${fixture.id}`, fixture.casts_shadow !== false);
+    }
+    const bounds = ownerBounds(root, castsById);
     const owners = [];
     function recordOwner(id, material, first) {
         const count = mats.length - first;
@@ -270,6 +287,7 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
                 : proxy ? chart.proxies || [] : [chart];
             for (const part of selected) {
                 const {mesh} = part;
+                if (inTransientBakeTree(mesh)) continue;
                 if (!byMesh.has(mesh)) byMesh.set(mesh, []);
                 byMesh.get(mesh).push({chart, faces: part.faces});
             }
@@ -333,7 +351,11 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
     blockers.sort((a, b) => valueOrder(a.key, b.key));
     for (const {node, material, start, stop, used} of blockers) {
         for (const range of ownerRanges(node, start, stop, bounds.owners.get(node) ?? null)) {
-            if (range.start % 3) continue;
+            if (range.start % 3 || range.stop % 3) {
+                problems.push({mesh: node.name || node.type, copy: range.id,
+                    start: range.start, end: range.stop, reason: 'Blocker owner range does not align with whole triangles'});
+                continue;
+            }
             const first = mats.length;
             await write({geometry: node.geometry, matrix: node.matrixWorld, material, faces: facesBetween(range.start, range.stop, used)});
             recordOwner(range.id, material, first);
@@ -350,7 +372,8 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
     // while keeping the samples' full precision for the baker.
     const lampKeys = sortedLamps.map(({samples, ...lamp}) => [lamp, JSON.stringify(samples,
         (_, value) => typeof value === 'number' && Number.isFinite(value) ? rounded(value) / 1e4 : value)]);
-    hash.add(JSON.stringify([layout, lampKeys, points.models, owners, suns,
+    const ownerKeys = owners.map(owner => ({...owner, box: owner.box?.map(rounded) ?? null}));
+    hash.add(JSON.stringify([layout, lampKeys, points.models, ownerKeys, suns,
         [...copies].sort((a, b) => valueOrder(a.id, b.id)).map(copy => copy.hash)]));
     const colors = materials.map(({rgb, side, glow}) =>
         JSON.stringify([...rgb.map(quantizeColor), side, ...glow.map(quantizeColor)]));

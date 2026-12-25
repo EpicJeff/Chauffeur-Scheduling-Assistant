@@ -34,7 +34,15 @@ def launch():
         assert failure.returncode != 0
         steps = [json.loads(line) for line in failure.stdout.splitlines() if line.strip()]
         assert steps[-1]['step'] == 'failed' and 'invalid source position' in steps[-1]['error']
+        assert 'invented-private-id' not in failure.stdout
+        assert 'invented-private-id' in (path / 'failed-cli' / 'bake-details.json').read_text(encoding='utf-8')
         assert (path / 'failed-cli' / 'lamp-000.png').exists()
+        assert not (path / 'failed-cli' / 'baked.json').exists()
+        retry = subprocess.run(cmd, cwd=ROOT, env=env, timeout=max(1, 58 - (perf_counter() - started)),
+                               capture_output=True, text=True, errors='replace')
+        assert retry.returncode != 0
+        retry_steps = [json.loads(line) for line in retry.stdout.splitlines() if line.strip()]
+        assert retry_steps[-1]['step'] == 'failed' and 'may contain a failed bake' in retry_steps[-1]['error']
         assert not (path / 'failed-cli' / 'baked.json').exists()
         print(f'Cycles calibration and command failure passed in {perf_counter() - started:.1f} s.')
 
@@ -46,6 +54,7 @@ def calibrate(folder):
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(BAKER))
     from bake_layers import CyclesBake, SceneExport, bake_folder, lamp_sources, point_burial
+    from unittest.mock import Mock, patch
     from pack_layers import correct_surface, repair_points
 
     def panel(x, y, z, radius, down=False):
@@ -104,6 +113,9 @@ def calibrate(folder):
     path = fixture('units', positions, [(0, 4, 4), (2, 20, 4)], models=model_faces, lamps=lamps)
     scene = SceneExport(path)
     bake = CyclesBake(scene)
+    invalid_spot = dict(id='directionless', samples=[source([0, 2, 0], 7, outer=.7, inner=.9)])
+    with np.testing.assert_raises_regex(ValueError, 'aim direction'):
+        lamp_sources(invalid_spot)
     assert len(lamp_sources(lamps[0])) == 1
     expected = [7/(math.pi*4), 7/(math.pi*4), 7/(math.pi*4), 7/math.pi*(1/4 + 1/9)]
     for i, lamp in enumerate(lamps):
@@ -126,6 +138,14 @@ def calibrate(folder):
     sky_area, sky_points = surface[0, 6:10, 6:10].mean(), bake.points()[:12].mean()
     print(json.dumps(dict(check='sky', area=float(sky_area), points=float(sky_points))), flush=True)
     np.testing.assert_allclose([sky_area, sky_points], 1, rtol=.02)
+    with patch('bake_layers.bpy', wraps=__import__('bpy')) as patched_bpy:
+        patched_bpy.ops = Mock()
+        patched_bpy.ops.object.bake.return_value = {'CANCELLED'}
+        with np.testing.assert_raises_regex(ValueError, 'finish'):
+            bake.surface(1, 'color')
+    with patch.object(bake, '_bake', return_value=(np.zeros((1, 64, 64, 3)), np.zeros((1, 64, 64), bool))):
+        with np.testing.assert_raises_regex(ValueError, 'point.*coverage'):
+            bake.points()
 
     # A horizontal white sun lights the vertical reflector at x=0. The
     # receiver at x=1 faces it and sees the analytic finite-square form factor.
@@ -145,6 +165,12 @@ def calibrate(folder):
     sun_points = sun.points(indirect=True)[:6].mean()
     print(json.dumps(dict(check='sun bounce', area=float(measured_sun), points=float(sun_points), expected=expected_sun)), flush=True)
     np.testing.assert_allclose([measured_sun, sun_points], expected_sun, rtol=.02)
+    no_bounce_path = fixture('clear-sun', receiver, [(0, 4, 4)], blockers=reflector,
+                             owners=[dict(id='clear', first=2, count=2, casts=False, box=None)])
+    no_bounce = CyclesBake(SceneExport(no_bounce_path))
+    no_bounce.light('sun', [1, 0, 0])
+    clear_area, _ = no_bounce.surface(64, indirect=True)
+    assert not clear_area.any()
 
     shade = panel(0, 1, 0, .1, down=False)  # Its back faces the receiver and must still block.
     unshadowed = panel(1.5, 1, 0, .1)
@@ -162,6 +188,19 @@ def calibrate(folder):
                           own=float(owned[left].mean()), noShadow=float(owned[right].mean()))), flush=True)
     assert exempt[left].mean() > .65 and .25 < owned[left].mean() < .32
     assert owned[right].mean() > .80
+    shadow.light('sky')
+    sky, _ = shadow.surface(256)
+    assert sky[right].mean() > .98
+    # A large no-shadow model hangs over a receiver. It still gets its own
+    # point lighting and contributes neither a sky shadow nor a sun bounce.
+    roof = panel(0, .25, 0, 2)
+    roof_path = fixture('roof', panel(0, 0, 0, .01), [(0, 4, 4)], models=roof,
+                        owners=[dict(id='roof', first=2, count=2, casts=False, box=None)])
+    no_shadow = CyclesBake(SceneExport(roof_path))
+    no_shadow.light('sky')
+    rgb, _ = no_shadow.surface(256)
+    np.testing.assert_allclose(rgb[left].mean(), 1, rtol=.02)
+    np.testing.assert_allclose(no_shadow.points()[:6], 1, rtol=.02)
 
     cover_path = fixture('cover', np.concatenate([panel(0, 0, 0, .06), panel(3, 0, 0, .3)]),
                          [(0, 4, 4), (2, 20, 4, 40)], covers=panel(0, .5, 0, .06), colors=[0, 0, 0, 0, 1, 1])
@@ -169,11 +208,14 @@ def calibrate(folder):
     cover.light('lamp', dict(id='bright', samples=[source([0, 2, 0], 7), source([3, .15, 0], 3)]))
     high, mask = cover.surface(64, 'combined')
     color, _ = cover.surface(1, 'color')
+    with patch.object(cover, '_bake', return_value=(high, ~mask)):
+        with np.testing.assert_raises_regex(ValueError, 'Surface bake coverage'):
+            cover.surface(16)
     np.testing.assert_allclose(color[0, 6:10, 6:10], .8, rtol=.01)
     raw, _ = cover.surface(16)
     reference, _ = cover.surface(1024)
     np.divide(high, color, out=high, where=color > 0)
-    energy = correct_surface(high, raw, mask)
+    energy = correct_surface(high, raw, mask, charts=cover.data.info['charts'])
     values = high[mask]
     np.testing.assert_allclose(reference[left].mean(), 7/math.pi/(1.5**2), rtol=.02)
     np.testing.assert_allclose(values, values.mean(axis=1, keepdims=True) * np.ones((1, 3)), rtol=.01)
@@ -193,17 +235,28 @@ def calibrate(folder):
     buried = point_burial(np.array([[0, 0, 0], [0, .2, 0], [0, -.2, 0]]),
                           np.array([[0, 1, 0], [0, 1, 0], [0, -1, 0]]), cube)
     np.testing.assert_array_equal(buried, [True, False, False])
+    sheet = panel(0, .05, 0, .5)
+    assert not point_burial(np.array([[0, 0, 0]]), np.array([[0, 1, 0]]),
+                            sheet, np.full(len(sheet), 2))[0]
     light = np.array([[0, 0, 0], [1, 1, 1], [3, 3, 3]], np.float32)
     repair_points(light, np.array([[0, 1, 2]]), buried)
     np.testing.assert_allclose(light[0], 2)
 
     # Exercise the production pack and progress path. With a bad second
     # source, lamp-000 can be packed but the manifest must never appear.
-    path = fixture('cli', panel(0, 0, 0, .05), [(0, 4, 4)], lamps=lamps[:1], suns=[[0, 1, 0]])
-    bake_folder(path, folder / 'baked')
+    smothered = dict(id='smothered', samples=[source([0, -2, 0], 7)])
+    path = fixture('cli', panel(0, 0, 0, .05), [(0, 4, 4)], lamps=[lamps[0], smothered], suns=[[0, -1, 0]])
+    import io
+    stream = io.StringIO()
+    with patch('bake_layers.PROGRESS', stream):
+        bake_folder(path, folder / 'baked')
+    steps = [json.loads(line) for line in stream.getvalue().splitlines()]
+    assert any(step.get('layer') == 'lamp-001' and step.get('warning') for step in steps)
+    completed = json.loads((folder / 'baked' / 'baked.json').read_text())
+    assert next(layer for layer in completed['layers'] if layer['id'] == 'sun-00')['bytes'] == 0
     assert (folder / 'baked' / 'baked.json').is_file()
     manifest = json.loads((path / 'scene.json').read_text())
-    manifest['lamps'].append(dict(id='bad', samples=[source(None, 1)]))
+    manifest['lamps'].append(dict(id='invented-private-id', samples=[source(None, 1)]))
     (path / 'scene.json').write_text(json.dumps(manifest))
 
 

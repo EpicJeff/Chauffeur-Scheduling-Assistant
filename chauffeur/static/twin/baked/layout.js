@@ -1,18 +1,24 @@
 import {buildAtlas} from '../bake/atlas.js';
+import {inTransientBakeTree} from './scene_membership.js';
 
 export const BAKED_ROOM = Object.freeze({density: 4, page: 1024, gutter: 2});
 
 export function bakedAtlas(root, plan) {
     // This root and its receiving geometry belong to Baked alone. The atlas
     // writes uv3, lmRoom and lmLightPage onto them.
-    const fixtures = [];
+    const exclusions = [];
     root.traverse(mesh => {
         if (!mesh.isMesh || mesh.userData.noBake) return;
+        if (inTransientBakeTree(mesh)) {
+            exclusions.push([mesh, mesh.userData.noBake]);
+            mesh.userData.noBake = true;
+            return;
+        }
         for (let node = mesh; node; node = node.parent) {
             if (!node.userData.fixtureModelBatch && node.userData.fixtureModel == null) continue;
             // The fixture batching path can produce atlas-eligible geometry.
             // Its copies already share the model point map.
-            fixtures.push([mesh, mesh.userData.noBake]);
+            exclusions.push([mesh, mesh.userData.noBake]);
             mesh.userData.noBake = true;
             break;
         }
@@ -20,7 +26,7 @@ export function bakedAtlas(root, plan) {
     try {
         return buildAtlas(root, plan, {room: BAKED_ROOM});
     } finally {
-        for (const [mesh, previous] of fixtures) {
+        for (const [mesh, previous] of exclusions) {
             if (previous === undefined) delete mesh.userData.noBake;
             else mesh.userData.noBake = previous;
         }
