@@ -59,6 +59,7 @@ Models are not in the light layout, and their merged textures share small swatch
 - **What a lamp is doing never decides which parts get points.** Glow parts are told by how the model was authored, not by its brightness at that moment.
 - **A placed model that is missing from the scene at export is named,** so the baker stops or warns instead of leaving it out.
 - **Points buried inside another object** read black and would smear. The baker marks points that mostly see the backs of faces, and the packer gives them the average of their unburied neighbours.
+- **An object is lit as a whole or not at all.** If any part of a model fails the check, the whole model keeps Low's lighting, so one object never looks half and half.
 - Bake noise: 256 samples and an average over the corners that share a point.
 - Doors, robots and anything that moves use today's light grid.
 
@@ -110,6 +111,7 @@ The projected time is 42 layers x 8 s, about 6 minutes, plus model points at 4 t
 |---|---|---|---|
 | 31 | Layer format, storage and routes (`static/twin/baked/format.js`, `services/twin_baked.py`) | Codex | Node and Python tests: round trip, missing tiles, interrupted upload, permissions |
 | 39 | Layout at 4 a foot, scene export with model points and split triangles (`static/twin/baked/layout.js`, `scene_export.js`) | Codex | Tests on the demo house: no chart under 2 texels, same points in export and viewer |
+| 40 | The bake ships the point map; lamp state never decides which parts are lit; missing models are named (`static/twin/baked/point_map.js`, storage and routes) | Codex | A model merged late gets the same points as on time; size and viewer time on the house copy |
 | 32, 33 | Our own baker, and the comparison. Only if the owner asks for the race | Gemini, Claude | Owner's rule |
 | 34 | Baker run from the PC bake runner: all layers, energy match, buried points, packing, upload | Codex | Full bake of the house copy, with time and a seam and leak check by picture |
 | 35 | Adding the layers up; live lamps and time of day (`static/twin/baked/sum.js`) | Codex | Sum equals the reference within 1/255; no work during an orbit |
@@ -118,7 +120,7 @@ The projected time is 42 layers x 8 s, about 6 minutes, plus model points at 4 t
 | 38 | Baked as a choice, off by default; out of date and unsupported messages | Codex | Tests, and pictures in the views the owner uses |
 | 9 | Review, land as a piece, panel readings | Claude | 33 ms go, 33 to 50 owner decides, above 50 stop |
 
-31, 39 and 35 need no baker, so they go first. A made-up layer set of the demo house stands in until 34.
+31, 39, 35 and 40 need no baker, so they go first. A made-up layer set of the demo house stands in until 34.
 
 Nothing reaches the owner before task 9. The piece lands whole: storage or a baker without the tier to look at would give the owner nothing to do.
 
