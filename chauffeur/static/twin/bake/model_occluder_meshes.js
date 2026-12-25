@@ -28,10 +28,10 @@ function cachedRange(geometry, start, count) {
   return cache.get(key);
 }
 
-const copyId = d => d.pieceId == null ? null : ['item', 'opening'].includes(d.kind)
+export const copyId = d => d.pieceId == null ? null : ['item', 'opening'].includes(d.kind)
   ? `${d.kind}:${d.buildingId}:${d.pieceId}`
   : ['furniture', 'planting'].includes(d.kind) ? `${d.kind}:${d.pieceId}` : null;
-const opaque = m => m && !Array.isArray(m) && (!m.transparent || m.userData.viewingOpaque)
+export const opaque = m => m && !Array.isArray(m) && (!m.transparent || m.userData.viewingOpaque)
   && !(m.alphaTest > 0) && !['fixture', 'glass'].includes(m.name)
   && !m.userData.fixtureModelGlow && m.userData.castsShadow !== false;
 

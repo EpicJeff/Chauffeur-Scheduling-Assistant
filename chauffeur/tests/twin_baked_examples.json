@@ -2,10 +2,15 @@
   "base": {
     "version": 1,
     "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "inputs": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "layout": "test-layout",
     "page": 64,
     "pages": 2,
     "vertexPages": 1,
+    "models": [
+      {"id": "furniture:a", "hash": "cccccccccccccccccccccccccccccccc", "first": 0, "count": 3},
+      {"id": "furniture:b", "hash": "cccccccccccccccccccccccccccccccc", "first": 4095, "count": 1}
+    ],
     "layers": [
       {"id": "lamp-a", "kind": "lamp", "lamp": "light.test", "scale": 2, "tiles": [0, 2], "columns": 2, "bytes": 200},
       {"id": "sky", "kind": "sky", "scale": 0, "tiles": [], "columns": 0, "bytes": 0},
@@ -14,7 +19,8 @@
     ]
   },
   "good": [
-    {"pages": 501, "vertexPages": 0},
+    {"pages": 501, "vertexPages": 0, "models": []},
+    {"key": "dddddddddddddddddddddddddddddddd"},
     {"version": 1.0, "page": 64.0},
     {"layers": []}
   ],
@@ -22,6 +28,17 @@
     {"version": true},
     {"key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
     {"key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"},
+    {"inputs": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+    {"inputs": null},
+    {"models": {}},
+    {"models": [{"id": "", "hash": "cccccccccccccccccccccccccccccccc", "first": 0, "count": 1}]},
+    {"models": [{"id": "a", "hash": "invalid", "first": 0, "count": 1}]},
+    {"models": [{"id": "a", "hash": "cccccccccccccccccccccccccccccccc", "first": 0, "count": 0}]},
+    {"models": [{"id": "a", "hash": "cccccccccccccccccccccccccccccccc", "first": false, "count": 1}]},
+    {"models": [{"id": "a", "hash": "cccccccccccccccccccccccccccccccc", "first": 4095, "count": 2}]},
+    {"model": 1, "set": {"id": "furniture:a"}},
+    {"model": 1, "set": {"first": 2}},
+    {"model": 0, "set": {"first": 4, "count": 1}, "reverse": true},
     {"layout": ""},
     {"page": 96},
     {"pages": false},

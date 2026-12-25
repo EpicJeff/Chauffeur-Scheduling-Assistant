@@ -21,7 +21,8 @@ _MAX_SAFE_INTEGER = 2**53 - 1
 _UPLOAD_GRACE = 24 * 60 * 60
 _KEY = re.compile(r'[0-9a-f]{32}')
 _ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
-_FIELDS = {'version', 'key', 'layout', 'page', 'pages', 'vertexPages', 'layers'}
+_FIELDS = {'version', 'key', 'inputs', 'layout', 'page', 'pages', 'vertexPages', 'models', 'layers'}
+_MODEL_FIELDS = {'id', 'hash', 'first', 'count'}
 _LAYER_FIELDS = {'id', 'kind', 'scale', 'tiles', 'columns', 'bytes'}
 _KIND_FIELDS = {'lamp': {'lamp'}, 'sun': {'direction'}, 'sky': set(), 'detail': set()}
 _COLOR_CHUNKS = {b'gAMA', b'sRGB', b'iCCP', b'cHRM'}
@@ -34,8 +35,12 @@ class LayerConflict(Exception):
     """The published key already has this layer file."""
 
 
+def _hex(value):
+    return isinstance(value, str) and bool(_KEY.fullmatch(value))
+
+
 def check_key(key):
-    if not isinstance(key, str) or not _KEY.fullmatch(key):
+    if not _hex(key):
         raise ValueError('A baked light key must contain 32 lowercase hexadecimal characters.')
 
 
@@ -61,6 +66,8 @@ def validate_baked(body):
             or not _whole(body['version'], 1) or body['version'] != VERSION):
         raise ValueError('Upload a version 1 baked light manifest with the required fields.')
     check_key(body['key'])
+    if not _hex(body['inputs']):
+        raise ValueError('Baked light inputs must contain 32 lowercase hexadecimal characters.')
     layout = body['layout']
     if not isinstance(layout, str) or not 1 <= len(layout) <= 200:
         raise ValueError('The baked light layout must contain 1 to 200 characters.')
@@ -69,6 +76,23 @@ def validate_baked(body):
         raise ValueError('Page dimensions must be positive multiples of 64.')
     if not _whole(pages, 1) or not _whole(vertex_pages) or not isinstance(body['layers'], list):
         raise ValueError('The manifest must list its page counts and layers.')
+
+    models = body['models']
+    if not isinstance(models, list):
+        raise ValueError('The manifest must list its placed models.')
+    model_ids = set()
+    capacity = int(vertex_pages) * int(page)**2
+    end = 0
+    for model in models:
+        if (not isinstance(model, dict) or model.keys() != _MODEL_FIELDS
+                or not isinstance(model['id'], str) or not model['id'] or model['id'] in model_ids
+                or not _hex(model['hash']) or not _whole(model['first']) or not _whole(model['count'], 1)):
+            raise ValueError('Each baked model needs a unique identifier, a hash and a nonempty point range.')
+        first, count = int(model['first']), int(model['count'])
+        if first < end or first + count > capacity:
+            raise ValueError('Model point ranges must ascend without overlap and fit the vertex pages.')
+        end = first + count
+        model_ids.add(model['id'])
 
     ids = set()
     singletons = set()

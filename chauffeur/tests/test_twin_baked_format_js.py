@@ -58,7 +58,9 @@ const examples = JSON.parse(readFileSync('tests/twin_baked_examples.json', 'utf8
 function example(change) {
     const result = structuredClone(examples.base);
     if ('layer' in change) Object.assign(result.layers[change.layer], change.set);
+    else if ('model' in change) Object.assign(result.models[change.model], change.set);
     else Object.assign(result, change);
+    if (change.reverse) result.models.reverse();
     return result;
 }
 for (const change of [{}, ...examples.good]) {

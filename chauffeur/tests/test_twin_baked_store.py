@@ -28,8 +28,12 @@ def test_examples():
             body = deepcopy(examples['base'])
             if 'layer' in change:
                 body['layers'][change['layer']].update(change['set'])
+            elif 'model' in change:
+                body['models'][change['model']].update(change['set'])
             else:
                 body.update(change)
+            if change.get('reverse'):
+                body['models'].reverse()
             if valid:
                 assert twin_baked.validate_baked(body) is body
             else:
@@ -47,7 +51,8 @@ def png(width=64, height=64, extra=b'', color=2, interlace=0):
 
 
 def body(key, data, tiles=(0,), columns=1):
-    return {'version': 1, 'key': key, 'layout': 'layout', 'page': 64, 'pages': 1, 'vertexPages': 0,
+    return {'version': 1, 'key': key, 'inputs': 'f' * 32, 'layout': 'layout', 'page': 64,
+            'pages': 1, 'vertexPages': 0, 'models': [],
             'layers': [{'id': 'sky', 'kind': 'sky', 'scale': 1 if tiles else 0, 'tiles': list(tiles),
                         'columns': columns, 'bytes': len(data)}]}
 

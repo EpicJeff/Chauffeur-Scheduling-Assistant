@@ -62,17 +62,19 @@ Models are not in the light layout, and their merged textures share small swatch
 ## 4. Adding the layers up
 
 - **Rebuilt from its layers every time**, never adjusted.
-- One 1024 page at a time: draw its lit tiles into a 16-bit float scratch page, up to 8 layers a draw, then the direct sun, then copy with a small dither into the finished page. Finished pages are `R11F_G11F_B10F`, 4 bytes a texel. Vertex pages are copied without dither or mipmaps.
-- **Only touched tiles.** A lamp that changes rebuilds only the pages where its layer has tiles. Weather and sun changes rebuild all pages.
-- **Spread over frames:** one page a frame while the picture is still, none during an orbit. The new pages replace the old ones together, so the room never shows half a change. Double memory is avoided by swapping page by page only for sky and sun changes, which are slow enough not to show.
-- **Fetching:** PNG decode happens in a worker. Decoded lit lamps and the current sky and sun layers stay in main memory. Files stay in the browser's cache by bake key.
-- **Memory on the graphics side:** live light 18 pages, 75 MB, or 100 MB with mipmaps (design: 117). Detail, one channel compressed, 38 MB, or 50 MB with mipmaps (design: 44). The scratch page is 8 MB.
+- **The unit of work is a 64 texel tile, not a page.** The packer sorts charts by size, not by place, so one lamp can touch most pages while lighting a fraction of their tiles.
+- For each tile to rebuild, every layer with light there is added in 16-bit float, then the direct sun, then a small dither, and the result goes to a waiting area of 1,024 tiles. Finished pages are `R11F_G11F_B10F`, 4 bytes a texel, in one texture array: surface pages first, then vertex pages. Vertex tiles get no dither.
+- **Only touched tiles.** A lamp that changes rebuilds only the tiles its layer lists. Sky and sun changes rebuild all lit tiles.
+- **Spread over frames:** a fixed number of tiles a frame while the picture is still, none during an orbit. The waiting area is copied into the finished pages in one frame, so a lamp switch shows at once, not in patches. A change larger than the waiting area goes in several copies.
+- **One smaller mip level, no more.** The 2 texel border supports one halving; further levels would bleed between charts.
+- **Fetching:** a worker fetches and decodes the PNGs and hands over only the tiles asked for. Decoded layers stay in main memory up to a limit, 192 MB to start: the sky alone is about 50 MB decoded, a lamp about 10. Past the limit the oldest are dropped and decoded again when needed. Files stay in the browser's cache by bake key.
+- **Memory on the graphics side:** live light 18 pages, 75 MB, or 94 MB with its one mip level (design: 117). Detail, one channel compressed, 38 MB, or 50 MB with mipmaps (design: 44). The waiting area and the tiles on their way in add about 28 MB, to be measured.
 - If the device cannot draw to the packed float format, the tier is not offered and says so.
 
 ## 5. Sun
 
 - **Bounce:** the two or four nearest sun layers are blended by the sun's position.
-- **Direct sun:** one 2048 shadow map of the house, drawn when the sun has moved enough. Then each light page is drawn in its own layout with position and normal, testing that map with a soft edge. This runs in the page rebuild, so an ordinary frame pays nothing for it.
+- **Direct sun:** one 2048 shadow map of the house, drawn when the sun has moved enough. Then the tiles being rebuilt are drawn in the light layout with position and normal, testing that map with a soft edge. This runs in the tile rebuild, so an ordinary frame pays nothing for it.
 - **How often:** when shadows would move by more than one light texel at 10 ft from the caster, about every 2 minutes at most. The threshold is set from pictures.
 - Leaves cast from their captured cards, so tree shadows stay broken up.
 - **Risk:** at 4 a foot a shadow edge is 3 inches wide per texel. Task 37 reports pictures at 4 and 8 a foot on the pages with sunlit floors.

@@ -1,0 +1,223 @@
+import * as THREE from 'three';
+import {boundMaterials, materialParts} from '../bake/bindings.js';
+import {bakeSamples} from '../bake/fixture_terms.js';
+import {fingerprint} from '../bake/geometry_key.js';
+import {bakeAuthoredMaterial} from '../bake/source.js';
+import {BAKED_ROOM} from './layout.js';
+import {materialSkip, movingReason, openingDoors} from './model_points.js';
+
+const valueOrder = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+const vector = value => value?.toArray() ?? null;
+const quantizeColor = value => Math.round(255 * Math.max(0, Math.min(1, value)));
+const linear = byte => {
+    const value = byte / 255;
+    return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
+};
+
+// The reader returns mean linear RGB. Alpha weights exclude transparent pixels.
+export function textureAverage(texture) {
+    const canvas = new OffscreenCanvas(32, 32);
+    const context = canvas.getContext('2d', {willReadFrequently: true});
+    context.drawImage(texture.image, 0, 0, 32, 32);
+    const {data} = context.getImageData(0, 0, 32, 32);
+    const sum = [0, 0, 0];
+    let weight = 0;
+    for (let i = 0; i < data.length; i += 4) {
+        const alpha = data[i + 3] / 255;
+        weight += alpha;
+        for (let k = 0; k < 3; k++) sum[k] += linear(data[i + k]) * alpha;
+    }
+    if (!weight) throw new Error('The texture has no opaque pixels.');
+    return sum.map(value => value / weight);
+}
+
+function lampRows(plan, lamps) {
+    return lamps.map(light => ({
+        id: light.device, kind: light.kind || 0, shapes: light.emitters?.map(e => e.shape) || null,
+        room: light.room ?? null, level: light.level ?? null, building: light.building ?? null,
+        samples: bakeSamples(plan, light).map(s => ({
+            source: vector(s.source), origin: vector(s.origin), range: s.range, cd: s.cd, weight: s.weight,
+            normal: vector(s.normal), axis: vector(s.axis), outer: s.outer, inner: s.inner,
+            piece: s.piece ? {position: vector(s.piece.position), u: vector(s.piece.u), v: vector(s.piece.v)} : null,
+        })),
+    })).sort((a, b) => valueOrder(a.id, b.id) || valueOrder(JSON.stringify(a), JSON.stringify(b)));
+}
+
+function blockerKey(mesh) {
+    const hash = fingerprint();
+    const {geometry} = mesh;
+    for (const attribute of [geometry.attributes.position, geometry.index]) {
+        if (!attribute) continue;
+        const values = new Float32Array(attribute.count * attribute.itemSize);
+        for (let i = 0; i < values.length; i++) {
+            values[i] = attribute.getComponent(Math.floor(i / attribute.itemSize), i % attribute.itemSize);
+        }
+        hash.add(values);
+    }
+    hash.add(JSON.stringify([mesh.matrixWorld.elements, geometry.drawRange]));
+    return hash.key();
+}
+
+function* blockerMeshes(node, mapped, modelNodes, doors, skip) {
+    if (node.isLOD || node.userData.viewingWalls === 'cut' || movingReason(node, doors)) return;
+    const geometry = node.geometry;
+    if (node.isMesh && geometry?.attributes.position && !modelNodes.has(node) && !node.layers.isEnabled(31)) {
+        const material = bakeAuthoredMaterial(null, node) || node.material;
+        const reason = materialSkip(material);
+        if (!reason && !node.isInstancedMesh && !node.userData.noBake && !node.userData.pendingImport
+            && !node.userData.ghost && !geometry.userData.bakeHeightfield) {
+            const total = geometry.index?.count ?? geometry.attributes.position.count;
+            const {start, count} = geometry.drawRange;
+            const stop = Math.min(total, start + count), used = mapped.get(node);
+            if (stop > start && (!used || used.size < (stop - start) / 3)) {
+                yield {node, material, start, stop, used, key: blockerKey(node)};
+            }
+        } else if (reason && !mapped.has(node)) skip(reason);
+    }
+    for (const child of node.children) yield* blockerMeshes(child, mapped, modelNodes, doors, skip);
+}
+
+export async function exportScene({root, atlas, copies, points, lamps, plan,
+    textureAverage: readAverage = textureAverage, pause = async () => {}}) {
+    root.updateWorldMatrix(true, true);
+    atlas.sourceRoot?.updateWorldMatrix(true, true);
+    const numbers = new Map(points.models.map(model => [model.id, model]));
+    const positions = [], normals = [], uvs = [], mats = [], charts = [], corners = [];
+    const groups = [], materials = [], problems = [], materialIds = new Map(), averages = new Map();
+    const skipped = {...copies.skipped}, seen = new Map();
+    const skip = reason => { skipped[reason] = (skipped[reason] || 0) + 1; };
+    const p = new THREE.Vector3(), n = new THREE.Vector3(), normalMatrix = new THREE.Matrix3();
+
+    async function materialId(material) {
+        if (materialIds.has(material)) return materialIds.get(material);
+        const name = material.name || '';
+        let rgb = vector(material.color) || [.5, .5, .5];
+        if (material.map) {
+            if (!averages.has(material.map)) {
+                let mean = null;
+                try {
+                    const result = await readAverage(material.map);
+                    if (result?.length === 3 && Array.from(result).every(Number.isFinite)) mean = Array.from(result);
+                } catch { /* Use the material's own colour when the image cannot be read. */ }
+                averages.set(material.map, mean);
+            }
+            const mean = averages.get(material.map);
+            if (mean) rgb = rgb.map((value, k) => value * mean[k]);
+            else problems.push({material: name, reason: 'Texture average unavailable'});
+        }
+        const glow = (vector(material.emissive) || [0, 0, 0]).map(value => value * (material.emissiveIntensity ?? 1));
+        if (materials.length > 65535) throw new Error('The scene exceeds the 16-bit material index.');
+        const id = materials.length;
+        materials.push({name, rgb, side: material.side, glow});
+        materialIds.set(material, id);
+        return id;
+    }
+
+    async function write({geometry, matrix, material, faces, atlasUV, chart = -1, page = -1, pointIndex, first}) {
+        const id = await materialId(material);
+        const {position, normal, uv3} = geometry.attributes;
+        normalMatrix.getNormalMatrix(matrix);
+        for (const face of faces) {
+            for (let k = 0; k < 3; k++) {
+                const offset = face * 3 + k;
+                const i = geometry.index?.getX(offset) ?? offset;
+                p.fromBufferAttribute(position, i).applyMatrix4(matrix);
+                positions.push(p.x, p.y, p.z);
+                if (normal) n.fromBufferAttribute(normal, i).applyNormalMatrix(normalMatrix);
+                else n.set(0, 0, 0);
+                normals.push(n.x, n.y, n.z);
+                if (atlasUV) uvs.push(uv3.getX(i), uv3.getY(i));
+                else uvs.push(-1, -1);
+                corners.push(pointIndex ? first + pointIndex[i] : -1);
+            }
+            mats.push(id);
+            charts.push(chart, page);
+        }
+    }
+
+    const group = name => groups.push({name, first: mats.length});
+    const roomCharts = atlas.room.charts;
+    for (const proxy of [false, true]) {
+        group(proxy ? 'covers' : 'receivers');
+        const byMesh = new Map();
+        for (const chart of roomCharts) {
+            const parts = boundMaterials(chart) ? materialParts(chart) : [];
+            const selected = parts.length ? parts.filter(part => !!part.proxy === proxy)
+                : proxy ? chart.proxies || [] : [chart];
+            for (const part of selected) {
+                const {mesh} = part;
+                if (!byMesh.has(mesh)) byMesh.set(mesh, []);
+                byMesh.get(mesh).push({chart, faces: part.faces});
+            }
+        }
+        for (const [mesh, batches] of byMesh) {
+            const material = bakeAuthoredMaterial(root, mesh) || mesh.material;
+            if (!seen.has(mesh)) seen.set(mesh, new Set());
+            const used = seen.get(mesh);
+            for (const {chart, faces} of batches) {
+                for (const face of faces) used.add(face);
+                await write({geometry: mesh.geometry, matrix: mesh.matrixWorld, material, faces,
+                    atlasUV: true, chart: chart.id, page: chart.page});
+            }
+            await pause();
+        }
+    }
+
+    function* facesBetween(start, stop, used) {
+        for (let offset = start; offset + 2 < stop; offset += 3) {
+            const face = offset / 3;
+            if (!used?.has(face)) yield face;
+        }
+    }
+
+    group('models');
+    for (const copy of [...copies].sort((a, b) => valueOrder(a.id, b.id))) {
+        const model = numbers.get(copy.id);
+        if (!model || model.hash !== copy.hash || model.count !== copy.count) {
+            throw new Error(`Model points do not match copy ${copy.id}.`);
+        }
+        if (model.first + model.count > 2 ** 31) throw new Error('The scene exceeds the signed model point index.');
+        for (const mesh of copy.meshes) {
+            const {geometry} = mesh;
+            const total = geometry.index?.count ?? geometry.attributes.position.count;
+            const {start, count} = geometry.drawRange;
+            await write({...mesh, faces: facesBetween(start, Math.min(start + count, total)),
+                pointIndex: mesh.points.index, first: model.first + mesh.first});
+            await pause();
+        }
+    }
+
+    group('blockers');
+    const blockers = [...blockerMeshes(root, seen, copies.drawnNodes || new Set(), openingDoors(plan), skip)];
+    blockers.sort((a, b) => valueOrder(a.key, b.key));
+    for (const {node, material, start, stop, used} of blockers) {
+        await write({geometry: node.geometry, matrix: node.matrixWorld, material, faces: facesBetween(start, stop, used)});
+        await pause();
+    }
+    groups.forEach((group, i) => { group.count = (groups[i + 1]?.first ?? mats.length) - group.first; });
+
+    const layout = atlas.key;
+    const sortedLamps = lampRows(plan, lamps);
+    const hash = fingerprint();
+    hash.add(JSON.stringify([layout, sortedLamps, points.models]));
+    const colors = materials.map(({rgb, side, glow}) =>
+        JSON.stringify([...rgb.map(quantizeColor), side, ...glow.map(quantizeColor)]));
+    const palette = [...new Set(colors)].sort();
+    const colorIds = new Map(palette.map((color, i) => [color, i]));
+    const assignments = colors.map(color => colorIds.get(color));
+    hash.add(JSON.stringify(palette));
+    hash.add(Uint16Array.from(mats, id => assignments[id]));
+    for (const blocker of blockers) hash.add(blocker.key);
+
+    const scene = {
+        page: BAKED_ROOM.page, pages: atlas.room.pages, vertexPages: points.vertexPages,
+        layout, models: points.models, inputs: hash.key(), triangles: mats.length,
+        groups, materials, lamps: sortedLamps, skipped, problems,
+        charts: roomCharts.map(c => ({id: c.id, page: c.page, rect: [c.rect.x, c.rect.y, c.rect.w, c.rect.h],
+            room: c.room, outdoor: c.outdoor, density: c.density, field: !!c.heightfield})),
+        rooms: atlas.room.rooms.map(r => ({id: r.id, name: r.name ?? null, outdoor: !!r.outdoor,
+            building: r.building ?? null, level: r.level ?? null})),
+    };
+    return {scene, buffers: {pos: new Float32Array(positions), nor: new Float32Array(normals), uv: new Float32Array(uvs),
+        mat: new Uint16Array(mats), chart: new Int32Array(charts), point: new Int32Array(corners)}};
+}

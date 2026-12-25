@@ -92,10 +92,12 @@ export function unpackLayer({width, height, pages, scale, tiles, columns, pixels
     return rgb;
 }
 
-const MANIFEST_FIELDS = ['version', 'key', 'layout', 'page', 'pages', 'vertexPages', 'layers'];
+const MANIFEST_FIELDS = ['version', 'key', 'inputs', 'layout', 'page', 'pages', 'vertexPages', 'models', 'layers'];
+const MODEL_FIELDS = ['id', 'hash', 'first', 'count'];
 const LAYER_FIELDS = ['id', 'kind', 'scale', 'tiles', 'columns', 'bytes'];
 const KINDS = ['lamp', 'sky', 'sun', 'detail'];
 const whole = (value, minimum = 0) => Number.isSafeInteger(value) && value >= minimum;
+const hex = value => typeof value === 'string' && value.length === 32 && !/[^0-9a-f]/.test(value);
 
 function hasFields(value, fields) {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -107,16 +109,33 @@ export function validateBaked(manifest) {
     if (!hasFields(manifest, MANIFEST_FIELDS) || manifest.version !== BAKED_VERSION) {
         throw new Error('Upload a version 1 baked light manifest with the required fields.');
     }
-    const {key, layout, page, pages, vertexPages, layers} = manifest;
-    if (typeof key !== 'string' || key.length !== 32 || /[^0-9a-f]/.test(key)) {
+    const {key, inputs, layout, page, pages, vertexPages, models, layers} = manifest;
+    if (!hex(key)) {
         throw new Error('A baked light key must contain 32 lowercase hexadecimal characters.');
     }
+    if (!hex(inputs)) throw new Error('Baked light inputs must contain 32 lowercase hexadecimal characters.');
     if (typeof layout !== 'string' || !layout.length || [...layout].length > 200) {
         throw new Error('The baked light layout must contain 1 to 200 characters.');
     }
     checkDimensions(page, page);
     if (!whole(pages, 1) || !whole(vertexPages) || !Array.isArray(layers)) {
         throw new Error('The manifest must list its page counts and layers.');
+    }
+    if (!Array.isArray(models)) throw new Error('The manifest must list its placed models.');
+    const modelIds = new Set();
+    const capacity = BigInt(vertexPages) * BigInt(page) ** 2n;
+    let end = 0n;
+    for (const model of models) {
+        if (!hasFields(model, MODEL_FIELDS) || typeof model.id !== 'string' || !model.id.length
+            || modelIds.has(model.id) || !hex(model.hash) || !whole(model.first) || !whole(model.count, 1)) {
+            throw new Error('Each baked model needs a unique identifier, a hash and a nonempty point range.');
+        }
+        const first = BigInt(model.first);
+        if (first < end || first + BigInt(model.count) > capacity) {
+            throw new Error('Model point ranges must ascend without overlap and fit the vertex pages.');
+        }
+        end = first + BigInt(model.count);
+        modelIds.add(model.id);
     }
 
     const ids = new Set();
