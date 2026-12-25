@@ -378,55 +378,61 @@ def box_sum(image, radius):
     return sum_along(sum_along(image, radius, 0), radius, 1)
 
 
-def edge_sums(moments, axis, rows, columns, radii):
-    along = np.swapaxes(moments, 0, axis)
-    along_ids, across_ids = (columns, rows) if axis == 1 else (rows, columns)
-    running = np.empty((len(along) + 1, *along.shape[1:]), np.float64)
-    running[0] = 0
-    np.cumsum(along, axis=0, dtype=np.float64, out=running[1:])
+def edge_sums(moments, lines, offsets, radii):
+    running = np.empty((moments.shape[0], moments.shape[1] + 1, moments.shape[2]), np.float64)
+    running[:, 0] = 0
+    np.cumsum(moments, axis=1, dtype=np.float64, out=running[:, 1:])
     sums = []
     for radius in radii:
-        first, stop = window_edges(len(along), radius)
-        sums.append(running[stop[along_ids], across_ids] - running[first[along_ids], across_ids])
+        first, stop = window_edges(moments.shape[1], radius)
+        sums.append(running[lines, stop[offsets]] - running[lines, first[offsets]])
     return sums
 
 
-def correct_boundary(clean, raw, mask, raw_levels, clean_levels, radius):
-    """Estimate missing edge light from covered samples along the same side."""
-    padded = np.pad(mask, 1)
+def correct_boundary(clean, raw, mask, radius):
+    """Correct a batch of equal-sized charts, keeping each side's sums separate."""
+    raw_levels, clean_levels = raw @ LUMA, clean @ LUMA
+    chart_padding = ((0, 0), (1, 1), (1, 1))
+    padded = np.pad(mask, chart_padding)
     residual = raw_levels - clean_levels
     corrections = np.zeros_like(clean_levels)
-    levels = np.pad(clean_levels, 1)
-    interior = np.pad(mask & padded[:-2, 1:-1] & padded[2:, 1:-1]
-                      & padded[1:-1, :-2] & padded[1:-1, 2:], 1)
-    for adjacent, dy, dx, axis in ((padded[:-2, 1:-1], 1, 0, 1),
-                                   (padded[2:, 1:-1], -1, 0, 1),
-                                   (padded[1:-1, :-2], 0, 1, 0),
-                                   (padded[1:-1, 2:], 0, -1, 0)):
+    levels = np.pad(clean_levels, chart_padding)
+    interior = np.pad(mask & padded[:, :-2, 1:-1] & padded[:, 2:, 1:-1]
+                      & padded[:, 1:-1, :-2] & padded[:, 1:-1, 2:], chart_padding)
+    for adjacent, dy, dx in ((padded[:, :-2, 1:-1], 1, 0),
+                             (padded[:, 2:, 1:-1], -1, 0),
+                             (padded[:, 1:-1, :-2], 0, 1),
+                             (padded[:, 1:-1, 2:], 0, -1)):
         edge = mask & ~adjacent
-        yy, xx = np.nonzero(edge)
+        chart, yy, xx = np.nonzero(edge)
         iy, ix = yy + 1 + dy, xx + 1 + dx
-        inward = levels[iy, ix]
-        # At a corner the straight inward neighbour can still be on the
-        # border. Prefer a diagonal interior texel if there is one.
-        left, right = (iy - dx, ix - dy), (iy + dx, ix + dy)
+        inward = levels[chart, iy, ix]
+        # At a corner, prefer the darker of any interior diagonal neighbours
+        # when the straight inward neighbour is still on the border.
+        left = (chart, iy - dx, ix - dy)
+        right = (chart, iy + dx, ix + dy)
         diagonals = np.minimum(np.where(interior[left], levels[left], np.inf),
                                np.where(interior[right], levels[right], np.inf))
-        inward = np.where(~interior[iy, ix] & np.isfinite(diagonals), diagonals, inward)
-        depressed = clean_levels[yy, xx] < .97 * inward
-        yy, xx = yy[depressed], xx[depressed]
-        if not len(yy):
+        inward = np.where(~interior[chart, iy, ix] & np.isfinite(diagonals), diagonals, inward)
+        depressed = clean_levels[chart, yy, xx] < .97 * inward
+        chart, yy, xx = chart[depressed], yy[depressed], xx[depressed]
+        if not len(chart):
             continue
-        # Sample along this side wherever a border pixel may be darkened.
-        lines, index = np.unique(yy if axis == 1 else xx, return_inverse=True)
-        strip = (lines, slice(None)) if axis == 1 else (slice(None), lines)
-        strip_y, strip_x = (index, xx) if axis == 1 else (yy, index)
+
+        # Each strip is one row or column of one chart. Prefix sums start
+        # afresh on every strip, including where atlas rectangles touch.
+        rows, offsets = (yy, xx) if dy else (xx, yy)
+        length = mask.shape[1 if dy else 2]
+        lines = chart * length + rows
+        unique, index = np.unique(lines, return_inverse=True)
+        owners, across = np.divmod(unique, length)
+        strip = (owners, across, slice(None)) if dy else (owners, slice(None), across)
         border = edge[strip]
         values = residual[strip]
         raw_edge, clean_edge = raw_levels[strip], clean_levels[strip]
         moments = np.stack((values, values**2, raw_edge, clean_edge, border, clean_edge**2, raw_edge**2),
                            axis=-1) * border[..., None]
-        near, wide, short = edge_sums(moments, axis, strip_y, strip_x, (radius, 4 * radius, 2))
+        near, wide, short = edge_sums(moments, index, offsets, (radius, 4 * radius, 2))
         wide_clean, wide_count, wide_square = wide[:, 3:6].T
         # Pool more raw samples along a level edge. Keep the short window
         # where the wider one would pool across changes in the denoised light.
@@ -441,17 +447,72 @@ def correct_boundary(clean, raw, mask, raw_levels, clean_levels, radius):
         short_raw, short_count, short_square = short[:, [2, 4, 6]].T
         short_error = np.sqrt(np.maximum(0, short_square - short_raw**2 / np.maximum(short_count, 1)))
         affected = (missing > .03 * incoming) & (short_raw + 2 * short_error >= .4 * raw_mean * short_count)
-        strength = np.divide(clean_levels[yy, xx], clean_mean, out=np.ones_like(clean_mean),
+        pixels = (chart, yy, xx)
+        strength = np.divide(clean_levels[pixels], clean_mean, out=np.ones_like(clean_mean),
                              where=clean_mean > 1e-10)
         gain = np.where(affected, missing / count * np.clip(strength, .5, 2.), 0)
-        corrections[yy, xx] = np.maximum(corrections[yy, xx], gain)
+        corrections[pixels] = np.maximum(corrections[pixels], gain)
 
-    if corrections.any():
-        levels = (clean_levels + corrections)[..., None]
-        source = np.divide(raw, raw_levels[..., None], out=np.ones_like(raw), where=raw_levels[..., None] > 0)
-        ratio = np.divide(clean, clean_levels[..., None], out=source, where=clean_levels[..., None] > 0)
-        clean[:] = levels * ratio
+    changed = corrections.any(axis=(1, 2))
+    if changed.any():
+        # Preserve the original chroma round trip on the whole changed chart.
+        raw_luma = raw_levels[changed, ..., None]
+        clean_luma = clean_levels[changed, ..., None]
+        source = raw[changed]
+        ratio = np.divide(source, raw_luma, out=np.ones_like(source), where=raw_luma > 0)
+        np.divide(clean[changed], clean_luma, out=ratio, where=clean_luma > 0)
+        clean[changed] = (clean_luma + corrections[changed, ..., None]) * ratio
         clean_levels += corrections
+    return raw_levels, clean_levels, changed
+
+
+def boundary_batches(denoised, raw, covered, rects, radius):
+    by_page = {}
+    for index, (page, y, x) in enumerate(rects):
+        by_page.setdefault(page, []).append((index, y, x))
+
+    sizes = {}
+    for page, regions in by_page.items():
+        occupied = np.zeros_like(covered[page])
+        overlap = False
+        for _, y, x in regions:
+            section = occupied[y, x]
+            overlap |= section.any()
+            section[:] = True
+
+        if overlap:
+            # Keep sequential updates for callers with overlapping rectangles.
+            for index, y, x in regions:
+                rect = np.s_[page:page + 1, y, x]
+                incoming, outgoing, _ = correct_boundary(denoised[rect], raw[rect], covered[rect], radius)
+                yield index, incoming[0], outgoing[0]
+            continue
+
+        for index, y, x in regions:
+            height, width = occupied[y, x].shape
+            if height and width:
+                # Padding with uncovered texels combines uncommon chart sizes
+                # into a handful of batches without joining their strips.
+                shape = 1 << (height - 1).bit_length(), 1 << (width - 1).bit_length()
+                sizes.setdefault(shape, []).append((index, page, y.start, x.start, height, width))
+
+    for (height, width), group in sizes.items():
+        # Bound the working arrays for large groups and doubled layouts.
+        batch = max(1, 262144 // (height * width))
+        rows, columns = np.arange(height)[None, :, None], np.arange(width)[None, None, :]
+        for start in range(0, len(group), batch):
+            indices, pages, tops, lefts, heights, widths = np.array(group[start:start + batch]).T
+            yy = np.minimum(tops[:, None, None] + rows, covered.shape[1] - 1)
+            xx = np.minimum(lefts[:, None, None] + columns, covered.shape[2] - 1)
+            pages = pages[:, None, None]
+            inside = (rows < heights[:, None, None]) & (columns < widths[:, None, None])
+            clean, source = denoised[pages, yy, xx], raw[pages, yy, xx]
+            clean[~inside] = source[~inside] = 0
+            incoming, outgoing, changed = correct_boundary(clean, source, inside & covered[pages, yy, xx], radius)
+            chart, y, x = np.nonzero(inside & changed[:, None, None])
+            denoised[pages[chart, 0, 0], yy[chart, y, 0], xx[chart, 0, x]] = clean[chart, y, x]
+            for index, h, w, src, dst in zip(indices, heights, widths, incoming, outgoing):
+                yield index, src[:h, :w], dst[:h, :w]
 
 
 def correct_surface(denoised, raw, covered, factor=1, *, charts=None):
@@ -463,14 +524,16 @@ def correct_surface(denoised, raw, covered, factor=1, *, charts=None):
         charts = [dict(page=page, rect=[0, 0, width // factor, height // factor])
                   for page in range(len(covered))]
 
-    regions = []
+    rects, areas = [], []
     for chart in charts:
         x, y, w, h = (int(v * factor) for v in chart['rect'])
-        rect = np.s_[chart['page'], y:y+h, x:x+w]
+        rects.append(np.s_[chart['page'], y:y+h, x:x+w])
+        areas.append(w * h)
+    ordered = [None] * len(rects)
+    for index, raw_levels, clean_levels in boundary_batches(denoised, raw, covered, rects, radius):
+        rect = rects[index]
         clean, source, mask = denoised[rect], raw[rect], covered[rect]
-        raw_levels, clean_levels = source @ LUMA, clean @ LUMA
-        correct_boundary(clean, source, mask, raw_levels, clean_levels, radius)
-        if w * h > window_area:
+        if areas[index] > window_area:
             lit = mask & ((raw_levels != 0) | (clean_levels != 0))
             rows, columns = np.flatnonzero(lit.any(axis=1)), np.flatnonzero(lit.any(axis=0))
             if not len(rows):
@@ -484,7 +547,10 @@ def correct_surface(denoised, raw, covered, factor=1, *, charts=None):
         clean_sum = clean_levels.sum(dtype=np.float64)
         if raw_sum == clean_sum == 0:
             continue
-        regions.append((clean, source, mask, raw_levels, clean_levels, raw_sum, clean_sum))
+        # Keep only lit regions' luma, so later passes do not retain padded batches.
+        ordered[index] = (clean, source, mask, raw_levels.copy(), clean_levels.copy(), raw_sum, clean_sum)
+
+    regions = [region for region in ordered if region is not None]
 
     raw_total = sum(region[-2] for region in regions)
     clean_total = sum(region[-1] for region in regions)
@@ -506,34 +572,35 @@ def correct_surface(denoised, raw, covered, factor=1, *, charts=None):
         residual_square = np.square(residual)
         if whole:
             # Every window includes the same set of samples.
-            sample_count = pixels
-            window_raw, window_clean = raw_sum, clean_sum
-            window_square = residual_square.sum(dtype=np.float64)
-        else:
-            moments = np.stack((raw_levels, clean_levels, residual_square, mask), axis=-1)
-            window_raw, window_clean, window_square, sample_count = np.moveaxis(box_sum(moments, reach), -1, 0)
-        # Subtract the uncertainty of the raw sum from the proposed correction.
-        # The same rule applies whether the window spans a whole chart or part of one.
-        delta = window_raw - overall * window_clean
-        variance_sum = np.maximum(0, window_square - delta**2 / np.maximum(sample_count, 1))
-        error = np.sqrt(variance_sum)
-        trusted_raw = window_raw - np.clip(delta, -error, error)
-        gain = np.divide(trusted_raw, window_clean, out=np.full_like(trusted_raw, overall),
-                         where=window_clean > 1e-10)
-        if whole:
+            # Use the same uncertainty rule as a local window, with scalar sums.
+            delta = raw_sum - overall * clean_sum
+            variance_sum = residual_square.sum(dtype=np.float64) - delta**2 / max(pixels, 1)
+            error = math.sqrt(max(0., variance_sum))
+            trusted_raw = raw_sum - min(error, max(-error, delta))
+            gain = trusted_raw / clean_sum if clean_sum > 1e-10 else overall
             if gain <= .5:
                 low_count += pixels
                 low_energy += clean_sum
                 low_max = max(low_max, clean_levels.max(initial=0))
             if gain >= 2:
                 high_energy += clean_sum
+            fixed = clean_levels * np.float64(min(2., max(.5, gain)))
         else:
+            moments = np.stack((raw_levels, clean_levels, residual_square, mask), axis=-1)
+            window_raw, window_clean, window_square, sample_count = np.moveaxis(box_sum(moments, reach), -1, 0)
+            # Subtract the uncertainty of the raw sum from the proposed correction.
+            delta = window_raw - overall * window_clean
+            variance_sum = np.maximum(0, window_square - delta**2 / np.maximum(sample_count, 1))
+            error = np.sqrt(variance_sum)
+            trusted_raw = window_raw - np.clip(delta, -error, error)
+            gain = np.divide(trusted_raw, window_clean, out=np.full_like(trusted_raw, overall),
+                             where=window_clean > 1e-10)
             low = mask & (gain <= .5)
             low_count += np.count_nonzero(low)
             low_energy += np.sum(clean_levels, where=low, dtype=np.float64)
             high_energy += np.sum(clean_levels, where=mask & (gain >= 2), dtype=np.float64)
             low_max = max(low_max, np.max(clean_levels, where=low, initial=0))
-        fixed = clean_levels * np.clip(gain, .5, 2)
+            fixed = clean_levels * np.clip(gain, .5, 2)
 
         # The denoiser can invent a broad peak in a chart smaller than its
         # filter footprint. Keep only as much contrast as the raw chart supports.

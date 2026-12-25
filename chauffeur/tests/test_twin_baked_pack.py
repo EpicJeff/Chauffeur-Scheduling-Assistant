@@ -427,6 +427,64 @@ def test_boundary_corners():
         np.testing.assert_allclose(clean[0, [0, 0, -1, -1], [0, -1, 0, -1]], 1, rtol=.03)
 
 
+def boundary_reference_fixture(factor):
+    charts = [dict(page=page, rect=rect) for page, rect in (
+        (0, [0, 0, 7, 6]), (0, [7, 0, 8, 5]), (0, [2, 6, 1, 1]),
+        (1, [0, 0, 7, 6]), (1, [0, 6, 26, 20]))]
+    mask = np.zeros((2, 26 * factor, 26 * factor), bool)
+    raw = np.zeros((*mask.shape, 3), np.float32)
+    clean = np.zeros_like(raw)
+    probes = []
+    chroma = np.array([1., .7, .3], np.float32)
+    for i, chart in enumerate(charts):
+        page = chart['page']
+        x, y, w, h = (v * factor for v in chart['rect'])
+        yy, xx = np.indices((h, w))
+        covered = np.ones((h, w), bool)
+        if i == 1:
+            covered &= xx + yy < w + h // 3
+        if i in (3, 4):
+            covered &= (xx != w // 2) | (yy != h // 2)
+        padded = np.pad(covered, 1)
+        interior = covered & padded[:-2, 1:-1] & padded[2:, 1:-1] & padded[1:-1, :-2] & padded[1:-1, 2:]
+        rect = np.s_[page, y:y+h, x:x+w]
+        mask[rect] = covered
+        light = (.3 + .3 * i) * (1. + .012 * xx + .009 * yy)
+        raw[rect] = (light * (1. + .04 * ((xx + 2 * yy) % 5 - 2)) * covered)[..., None] * chroma
+        clean[rect] = (light * np.where(interior, 1., .55) * covered)[..., None] * chroma
+        for j, k in ((0, 0), (1, w - 1), (h // 2, w // 2), (h - 1, w // 2)):
+            if j < h:
+                probes.append((page, y + j, x + k))
+    return clean, raw, mask, charts, tuple(zip(*probes)), chroma
+
+
+def test_batched_boundary_reference():
+    # Samples and diagnostics from 7ef3b2898, including touching charts,
+    # slanted coverage, holes, corners and charts larger than the blur window.
+    expected = {
+        1: [0.29034421, 0.31669256, 0.32076091, 0.31347808,
+            0.58620638, 0.66482109, 0.64169329, 0.65252858,
+            0.82701916, 0.82701916, 0.82701916,
+            1.23001659, 1.26698375, 0., 1.26247382,
+            1.48428702, 1.94364357, 0., 1.98129356],
+        2: [0.29394105, 0.34293747, 0.34186965, 0.35069230,
+            0.58962095, 0.68573397, 0.68554181, 0.69466734,
+            0.86059672, 0.87866926, 0.87866926, 0.87866926,
+            1.17576420, 1.37174988, 0., 1.40276921,
+            1.47348571, 2.39085388, 0., 2.47237659],
+    }
+    diagnostics = {
+        1: [771.012538164854, .9988154079171245, 11.158105056755753, .0006293995864211673],
+        2: [3674.052386417985, .9997049661605838, 54.95277538027719, .00030748186126155737],
+    }
+    for factor in (1, 2):
+        clean, raw, mask, charts, probes, chroma = boundary_reference_fixture(factor)
+        energy = correct_surface(clean, raw, mask, factor, charts=charts)
+        np.testing.assert_allclose(clean[probes], np.array(expected[factor])[:, None] * chroma, rtol=1e-5)
+        keys = ('raw', 'gain', 'brightestCorrected', 'largestChartResidual')
+        np.testing.assert_allclose([energy[key] for key in keys], diagnostics[factor], rtol=1e-5)
+
+
 def test_boundary_noise_and_steps():
     for level, noise in ((.53, .25), (.53, .43), (.53, .75),
                          (.89, 0), (.92, 0), (.95, 0),
@@ -552,6 +610,7 @@ if __name__ == '__main__':
     test_measured_point_noise()
     test_filter_points()
     test_boundary_corners()
+    test_batched_boundary_reference()
     test_boundary_noise_and_steps()
     test_boundary_brightness()
     test_receiver_copy_hairline()
