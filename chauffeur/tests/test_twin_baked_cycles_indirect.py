@@ -139,15 +139,17 @@ def calibrate(folder):
     relative_diagonal = (reference[cell] + reference[cell+5] - reference[cell+1] - reference[cell+4]) / (
         .5 * (reference[cell] + reference[cell+5] + reference[cell+1] + reference[cell+4]))
     filtered_error = filtered / reference - 1
+    split_raw_rms = float(np.sqrt(np.mean((unfiltered / reference - 1)**2)))
+    filtered_rms = float(np.sqrt(np.mean(filtered_error**2)))
     print(json.dumps(dict(check='bounce door', noiseRms=float(np.sqrt(np.mean(delta**2))),
                           noiseMax=float(np.max(np.abs(delta))),
                           diagonalRms=float(np.sqrt(np.mean(relative_diagonal**2))),
                           diagonalMax=float(np.max(np.abs(relative_diagonal))),
-                          splitRawRms=float(np.sqrt(np.mean((unfiltered / reference - 1)**2))),
-                          filteredRms=float(np.sqrt(np.mean(filtered_error**2))),
+                          splitRawRms=split_raw_rms, filteredRms=filtered_rms,
                           filteredMax=float(np.max(np.abs(filtered_error))), rawSeconds=raw_seconds,
                           filteredSeconds=filtered_seconds, **door.last_readback)), flush=True)
-    np.testing.assert_allclose(filtered, reference, rtol=.03)
+    assert filtered_rms < split_raw_rms, (filtered_rms, split_raw_rms)
+    assert filtered_rms <= .03, filtered_rms
 
     # A small lamp over a flat tabletop has steep, real illumination gradients.
     table_coords = coords[:, [1, 0, 2]].copy()

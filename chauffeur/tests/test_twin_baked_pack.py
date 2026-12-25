@@ -646,6 +646,29 @@ def test_flat_point_inset():
                               [[0, 1, 2], [0, 3, 1]])
     np.testing.assert_array_equal(moved[:2], original[:2])
 
+    # Coincident back-facing points have their own fan, including at the
+    # perimeter where the front and back half-edges have opposite normals.
+    door = np.array([[x * .29, y * .3, 0] for y in range(8) for x in range(4)])
+    cells = np.arange(32).reshape(8, 4)[:-1, :-1].ravel()
+    faces = np.concatenate([np.stack([cells, cells + 1, cells + 5], axis=1),
+                            np.stack([cells, cells + 5, cells + 4], axis=1)])
+    single, _ = offsets(door, faces)
+    doubled = np.concatenate([door, door])
+    back = np.concatenate([faces, faces[:, ::-1] + len(door)])
+    moved, _ = offsets(doubled, back)
+    np.testing.assert_allclose(moved, np.concatenate([single, single]), atol=1e-7)
+    duplicate = np.concatenate([faces, faces + len(door)])
+    moved, original = offsets(doubled, duplicate)
+    np.testing.assert_array_equal(moved, original)
+
+    # Three panels use the same left edge. Each uses separate shading IDs.
+    side = door.copy()
+    side[:, [0, 2]] = side[:, [2, 0]]
+    xyz = np.concatenate([door, side, side * [1, 1, -1]])
+    moved, original = offsets(xyz, np.concatenate([faces, faces + 32, faces + 64]))
+    np.testing.assert_array_equal(moved[::4], original[::4])
+    np.testing.assert_allclose(moved[3:32:4], single[3::4], atol=1e-7)
+
 
 if __name__ == '__main__':
     test_folder()

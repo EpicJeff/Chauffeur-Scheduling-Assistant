@@ -37,12 +37,28 @@ def flat_neighbours(vertices, triangles, geometric, groups):
     opposite = (start[a] == end[b]) & (start[a] != end[a])
     same_plane = np.linalg.norm(geometric[a // 3] - geometric[b // 3], axis=1) <= .0002
     neighbours = np.full(len(start), -1, np.int32)
-    # More than two uses, or two equally wound uses, have no unambiguous fan.
+    # Ambiguous edges break the fan unless the four uses below identify two skins.
     neighbours[order[np.repeat(counts > 2, counts)]] = -2
     neighbours[a[~opposite]] = neighbours[b[~opposite]] = -2
     join = opposite & same_plane
     neighbours[a[join]], neighbours[b[join]] = b[join], a[join]
-    return neighbours
+
+    # Two coincident skins have two uses per winding normal. Pair only when
+    # each skin has exactly one half-edge in each direction along the seam.
+    four_uses = stops[:-1][counts == 4]
+    quads = order[four_uses[:, None] + np.arange(4)]
+    normals = geometric[quads // 3]
+    difference = normals[:, :, None] - normals[:, None, :]
+    same_skin = np.linalg.norm(difference, axis=-1) <= .0002
+    back_skin = np.linalg.norm(normals[:, :, None] + normals[:, None, :], axis=-1) <= .0002
+    edge_start, edge_end = start[quads], end[quads]
+    reverse = (edge_start[:, :, None] == edge_end[:, None, :]) & (edge_start != edge_end)[:, :, None]
+    matches = same_skin & reverse
+    two_skins = ((same_skin.sum(axis=2) == 2) & (back_skin.sum(axis=2) == 2)
+                 & (matches.sum(axis=2) == 1)).all(axis=1)
+    quad, half_edge, partner = np.nonzero(matches & two_skins[:, None, None])
+    neighbours[quads[quad, half_edge]] = quads[quad, partner]
+    return neighbours, weld
 
 
 def boundary_inset(vertices, normals, selected_planes, faces, triangles, groups, legacy, distance):
@@ -61,11 +77,13 @@ def boundary_inset(vertices, normals, selected_planes, faces, triangles, groups,
     exact = (faces == vertices[triangles]).all(axis=2)
     flat = normals.any(axis=1)
     flat[triangles[~(aligned & exact)]] = False
-    result[flat] = 0
-
-    neighbours = flat_neighbours(vertices, triangles, geometric, groups)
-    flat_corners = flat[triangles.ravel()]
-    first = np.flatnonzero((neighbours == -1) & flat_corners)
+    neighbours, weld = flat_neighbours(vertices, triangles, geometric, groups)
+    ids = triangles.ravel()
+    # A split shading ID can be flat even if another ID on the same fan
+    # belongs to a crease. Traverse across the seam, then move only flat IDs.
+    flat_weld = np.zeros(len(vertices), bool)
+    flat_weld[weld[flat]] = True
+    first = np.flatnonzero((neighbours < 0) & flat_weld[weld[ids]])
     previous = np.arange(len(neighbours), dtype=np.int32).reshape(-1, 3)[:, [2, 0, 1]].ravel()
     geometric = geometric[first // 3]
     frontier = np.arange(len(first))
@@ -73,17 +91,25 @@ def boundary_inset(vertices, normals, selected_planes, faces, triangles, groups,
     last = np.full(len(first), -1, np.int32)
     steps = []
     # Each step walks all currently open fans across one triangle at once.
-    # A manifold open fan ends at its other boundary. A broken fan is skipped.
+    # Starting at breaks too identifies every non-closed fan, including one
+    # with no open edge. A manifold open fan ends at its other boundary.
     while len(frontier):
         steps.append((frontier, corner))
         incoming = previous[corner]
         across = neighbours[incoming]
-        stop = (across == -1) & flat_corners[corner]
+        stop = across == -1
         last[frontier[stop]] = incoming[stop]
-        advance = (across >= 0) & flat_corners[corner]
+        advance = across >= 0
         frontier, corner = frontier[advance], across[advance]
 
-    path_ok = last >= 0
+    closed = np.zeros(len(vertices), bool)
+    closed[ids] = flat[ids]
+    path_ok = (neighbours[first] == -1) & (last >= 0)
+    broken = np.zeros(len(vertices), bool)
+    for fan, corner in steps:
+        closed[ids[corner]] = False
+        broken[ids[corner[~path_ok[fan]]]] = True
+    result[closed] = 0
     edge = edge.reshape(-1, 3)
     direction = unit(np.cross(geometric, unit(edge[first]) + unit(edge[last])))
     width = np.zeros(len(first), np.float32)
@@ -104,6 +130,6 @@ def boundary_inset(vertices, normals, selected_planes, faces, triangles, groups,
     # bound on the local width of the whole face in this direction.
     offset = direction * np.minimum(distance, .25 * width)[:, None]
     for fan, corner in steps:
-        use = path_ok[fan] & flat_corners[corner]
-        result[triangles.ravel()[corner[use]]] = offset[fan[use]]
+        use = path_ok[fan] & flat[ids[corner]] & ~broken[ids[corner]] & (width[fan] > 0)
+        result[ids[corner[use]]] = offset[fan[use]]
     return result

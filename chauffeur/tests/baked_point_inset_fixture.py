@@ -27,7 +27,7 @@ def box(low, high):
     return np.concatenate(sides)
 
 
-def evaluate(folder, name, x, z, lamp, blockers, distances, *, contact=None, frame=None):
+def evaluate(folder, name, x, z, lamp, blockers, distances, *, contact=None, frame=None, gap=False):
     import numpy as np
     from bake_layers import CyclesBake, SceneExport, z_up
     from point_light import planar_point_edges
@@ -46,8 +46,13 @@ def evaluate(folder, name, x, z, lamp, blockers, distances, *, contact=None, fra
     point.tofile(path / 'point.i32')
     scene = SceneExport(path)
     bake = CyclesBake(scene)
-    lamp = dict(id=name, samples=[lamp])
-    bake.light('lamp', lamp)
+    kind = 'sky' if lamp is None else 'lamp'
+    lamp = None if lamp is None else dict(id=name, samples=[lamp])
+    bake.light(kind, lamp)
+    if gap:
+        moved = bake.planar_edges[-1][:len(vertices)]
+        baseline = scene.point_geometry(0)[2]
+        assert (np.linalg.norm((moved - baseline)[len(x):-len(x):len(x)], axis=1) > .04).all()
 
     # A UV-mapped copy of the whole face, invisible to transport rays, gives
     # one independent 4,096-sample reading per texel at its centre.
@@ -110,7 +115,7 @@ def evaluate(folder, name, x, z, lamp, blockers, distances, *, contact=None, fra
                     sample = CyclesBake(scene)
             else:
                 sample = CyclesBake(scene)
-        sample.light('lamp', lamp)
+        sample.light(kind, lamp)
         rows[str(distance)] = measure(sample.points())
         if door and distance is None:
             jamb = next(obj for obj, owner, _, _ in sample.casters if owner == 'frame')
@@ -146,13 +151,10 @@ def check_point_insets(folder):
     def area(origin, half_width, half_depth):
         return source(origin, 7, piece=dict(u=[half_width, 0, 0], v=[0, 0, half_depth]), normal=[0, -1, 0])
 
-    floor_x = np.linspace(-.6, .6, 13)
-    floor_z = np.linspace(-.7, .7, 15)
-    crate = box((-.25, 0, -.19), (.25, .45, .19))
-    floor, before = evaluate(folder, 'box on floor', floor_x, floor_z,
-                             area([-.35, 1.2, -.15], .45, .32), crate, [None],
-                             contact=lambda xx, zz: (xx > .25) & (xx < .42) & (np.abs(zz) < .18))
-    assert floor['rms'] <= before['None']['rms'] and floor['worst'] <= before['None']['worst']
+    nearby_wall = box((-.12, -.35, -.4), (-.002, .05, 2.5))
+    cabinet_gap, _ = evaluate(folder, 'cabinet side with 2 mm gap', x, z, None,
+                              nearby_wall, [], gap=True)
+    assert cabinet_gap['rms'] <= .05, cabinet_gap
     wall = box((-.12, -.35, -.4), (0, .38, 2.5))
     cabinet, before = evaluate(folder, 'cabinet side at wall', np.linspace(0, .87, 11), np.linspace(0, 2.1, 15),
                                area([-.15, 1.3, 1.06], .45, .35), wall, [None],
