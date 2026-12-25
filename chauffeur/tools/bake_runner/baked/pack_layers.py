@@ -64,7 +64,8 @@ def nearest_donor(page, good, y, x, bounds):
             distance = (yy + y0 - y)**2 + (xx + x0 - x)**2
             nearest = distance.argmin()
             if distance[nearest] <= radius**2 or radius >= limit:
-                return page[yy[nearest] + y0, xx[nearest] + x0]
+                coords = yy[nearest] + y0, xx[nearest] + x0
+                return coords if page is None else page[coords]
         if radius >= limit:
             return None
         radius *= 2
@@ -78,7 +79,7 @@ def clip_layer(rgb, cap):
     return clipped
 
 
-def pack_layer(rgb):
+def pack_layer(rgb, power=2):
     pages, height, width, channels = rgb.shape
     if not width or not height or width % TILE or height % TILE or channels != 3:
         raise ValueError('The layer needs RGB pages with dimensions divisible by 64.')
@@ -95,7 +96,7 @@ def pack_layer(rgb):
         normalized = blocks[positive].astype(np.float64)
         np.clip(normalized, 0, scale, out=normalized)
         normalized /= scale
-        encoded = np.floor(255 * np.sqrt(normalized) + .5).astype(np.uint8)
+        encoded = np.floor(255 * (np.sqrt(normalized) if power == 2 else normalized**(1 / power)) + .5).astype(np.uint8)
         lit = encoded.any(axis=(1, 2, 3))
         tiles.extend((np.flatnonzero(positive)[lit] + page * down * across).tolist())
         kept.extend(encoded[lit])
@@ -142,7 +143,7 @@ class BakeFolder:
         count = pages if kind == 'detail' else pages + self.manifest['vertexPages']
         if rgb.shape != (count, size, size, 3):
             raise ValueError(f'{layer} does not match the declared page layout.')
-        scale, tiles, columns, image = pack_layer(rgb)
+        scale, tiles, columns, image = pack_layer(rgb, fields.get('power', 2))
         byte_count = 0
         if image is not None:
             data = rgb_png(image)
@@ -204,6 +205,96 @@ def fill_gutter(rgb, coverage, charts, factor=1, *, mapping=None):
     dest, source = gutter_map(coverage, charts, factor) if mapping is None else mapping
     pixels = rgb.reshape(-1, 3)
     pixels[dest] = pixels[source]
+
+
+def receiver_copy_map(copies, charts, coverage, factor):
+    """Map destination texel centres to covered source texels at the same location."""
+    if not copies:
+        return coverage, None
+    size = coverage.shape[1]
+    assigned = coverage.copy()
+    by_id = {chart['id']: chart for chart in charts}
+    destinations, sources, weights = [], [], []
+
+    def transfers():
+        yield from ((row, False) for row in copies)
+        empty = set()
+        for target_id in {row[0] for row in copies}:
+            chart = by_id[target_id]
+            x, y, w, h = (int(v * factor) for v in chart['rect'])
+            if not assigned[chart['page'], y:y+h, x:x+w].any():
+                empty.add(target_id)
+        # A seeded hairline can straddle two fine texel centres. Give only
+        # otherwise empty charts edge samples within the texel's footprint.
+        yield from ((row, True) for row in copies if row[0] in empty)
+
+    for (target_id, source_id, target_uv, source_uv), seed in transfers():
+        target, source = by_id[target_id], by_id[source_id]
+        target_uv, source_uv = (np.array(uv).reshape(3, 2) * size for uv in (target_uv, source_uv))
+        a, b, c = target_uv
+        matrix = np.stack([b-a, c-a], axis=1)
+        if abs(np.linalg.det(matrix)) < 1e-9:
+            continue
+        lower = np.array(target['rect'][:2]) * factor
+        upper = lower + np.array(target['rect'][2:]) * factor
+        first = np.maximum(lower, np.ceil(target_uv.min(axis=0) - (.999999 if seed else .5)).astype(int))
+        stop = np.minimum(upper, np.floor(target_uv.max(axis=0) - (0 if seed else .5)).astype(int) + 1)
+        if np.any(first >= stop):
+            continue
+        y, x = np.mgrid[first[1]:stop[1], first[0]:stop[0]].reshape(2, -1)
+        centers = np.column_stack([x, y]) + .5
+        uv = (centers - a) @ np.linalg.inv(matrix).T
+        barycentric = np.column_stack([1 - uv.sum(axis=1), uv])
+        inside = (barycentric >= -1e-6).all(axis=1)
+        if seed:
+            nearest = np.where(inside, 0., np.inf)
+            for i, j in ((0, 1), (1, 2), (2, 0)):
+                start = target_uv[i]
+                edge = target_uv[j] - start
+                along = np.clip((centers - start) @ edge / (edge @ edge), 0, 1)
+                distance = np.square(centers - start - along[:, None] * edge).sum(axis=1)
+                closer = distance < nearest
+                nearest[closer] = distance[closer]
+                barycentric[closer] = 0
+                barycentric[closer, i] = 1 - along[closer]
+                barycentric[closer, j] = along[closer]
+            inside = nearest <= .5
+        keep = inside & ~assigned[target['page'], y, x]
+        x, y = x[keep], y[keep]
+        if not len(x):
+            continue
+        sample = barycentric[keep] @ source_uv - .5
+        base = np.floor(sample).astype(int)
+        u, v = (sample - base).T
+        sx, sy = (base[:, None, :] + [[0, 0], [1, 0], [0, 1], [1, 1]]).transpose(2, 0, 1)
+        weight = np.column_stack([(1-u)*(1-v), u*(1-v), (1-u)*v, u*v])
+        left, bottom, width, height = (int(v * factor) for v in source['rect'])
+        right, top = left + width, bottom + height
+        sx = np.clip(sx, left, right - 1)
+        sy = np.clip(sy, bottom, top - 1)
+        source_page = source['page']
+        weight *= coverage[source_page, sy, sx]
+        for row in np.flatnonzero(weight.sum(axis=1) == 0):
+            donor = nearest_donor(None, coverage[source_page], sy[row, 0], sx[row, 0], (left, bottom, right, top))
+            if donor is not None:
+                sy[row, 0], sx[row, 0] = donor
+                weight[row, 0] = 1
+        total = weight.sum(axis=1)
+        valid = total > 0
+        x, y = x[valid], y[valid]
+        assigned[target['page'], y, x] = True
+        destinations.append((target['page'] * size + y) * size + x)
+        sources.append((source_page * size + sy[valid]) * size + sx[valid])
+        weights.append((weight[valid] / total[valid, None]).astype(np.float32))
+    mapping = tuple(np.concatenate(rows) for rows in (destinations, sources, weights)) if destinations else None
+    return assigned, mapping
+
+
+def copy_receivers(rgb, mapping):
+    if mapping is not None:
+        destination, source, weights = mapping
+        flat = rgb.reshape(-1, 3)
+        flat[destination] = np.einsum('ijk,ij->ik', flat[source], weights)
 
 
 def buried_edges(triangles, buried):
@@ -288,26 +379,30 @@ def correct_surface(denoised, raw, covered, factor=1, *, charts=None):
     low_count = 0
     chart_totals, highlights = [], []
     for clean, source, mask, raw_levels, clean_levels, raw_sum, clean_sum in regions:
+        if raw_sum <= 0:
+            clean.fill(0)
+            continue
         pixels = np.count_nonzero(mask)
         small_weight = min(1., max(0., 2 - pixels / window_area))
         # For a small chart use all its samples. Taper the window back to the
         # blur radius for larger charts so adding a texel cannot switch estimators.
         reach = radius + round(small_weight * max(0, max(mask.shape) - 1 - radius))
         whole = reach >= max(mask.shape) - 1
-        raw_square = np.square(raw_levels)
+        residual = raw_levels - overall * clean_levels
+        residual_square = np.square(residual)
         if whole:
             # Every window includes the same set of samples.
             sample_count = pixels
             window_raw, window_clean = raw_sum, clean_sum
-            window_square = raw_square.sum(dtype=np.float64)
+            window_square = residual_square.sum(dtype=np.float64)
         else:
-            moments = np.stack((raw_levels, clean_levels, raw_square, mask), axis=-1)
+            moments = np.stack((raw_levels, clean_levels, residual_square, mask), axis=-1)
             window_raw, window_clean, window_square, sample_count = np.moveaxis(box_sum(moments, reach), -1, 0)
         # Subtract the uncertainty of the raw sum from the proposed correction.
         # The same rule applies whether the window spans a whole chart or part of one.
-        variance_sum = np.maximum(0, window_square - window_raw**2 / np.maximum(sample_count, 1))
-        error = np.sqrt(variance_sum)
         delta = window_raw - overall * window_clean
+        variance_sum = np.maximum(0, window_square - delta**2 / np.maximum(sample_count, 1))
+        error = np.sqrt(variance_sum)
         trusted_raw = window_raw - np.clip(delta, -error, error)
         gain = np.divide(trusted_raw, window_clean, out=np.full_like(trusted_raw, overall),
                          where=window_clean > 1e-10)
@@ -330,9 +425,12 @@ def correct_surface(denoised, raw, covered, factor=1, *, charts=None):
         # filter footprint. Keep only as much contrast as the raw chart supports.
         if small_weight > 0 and clean_sum > 0:
             clean_variance = np.square(clean_levels).sum(dtype=np.float64) - clean_sum**2 / pixels
-            raw_variance = raw_square.sum(dtype=np.float64) - raw_sum**2 / pixels
-            if clean_variance > max(raw_variance, 1e-10):
-                blend = small_weight * (1 - math.sqrt(max(raw_variance, 0) / clean_variance))
+            if clean_variance > 1e-10:
+                raw_variance = np.square(raw_levels).sum(dtype=np.float64) - raw_sum**2 / pixels
+                covariance = (raw_levels * clean_levels).sum(dtype=np.float64) - raw_sum * clean_sum / pixels
+                slope = covariance / clean_variance
+                spread = math.sqrt(max(0, raw_variance - covariance * slope) / max(1, pixels - 2) / clean_variance)
+                blend = small_weight * (1 - min(1, max(0, (slope + spread) * clean_sum / raw_sum)))
                 fixed *= 1 - blend
                 np.add(fixed, blend * raw_sum / pixels, out=fixed, where=clean_levels > 0)
 

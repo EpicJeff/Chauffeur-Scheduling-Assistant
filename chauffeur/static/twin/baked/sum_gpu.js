@@ -18,7 +18,9 @@ const vertex = `
     in vec2 destination;
     #ifdef ADD_LIGHT
         in vec3 multiplier;
+        in float encodingPower;
         flat out vec3 gain;
+        flat out float power;
     #endif
     uniform float targetSize;
     uniform float tileSize;
@@ -29,6 +31,7 @@ const vertex = `
         origin = ivec2(destination);
         #ifdef ADD_LIGHT
             gain = multiplier;
+            power = encodingPower;
         #endif
         vec2 uv = (destination + position * tileSize) / targetSize;
         gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
@@ -50,6 +53,7 @@ const fragment = `
     flat in ivec2 origin;
     #ifdef ADD_LIGHT
         flat in vec3 gain;
+        flat in float power;
     #endif
     out vec4 color;
 
@@ -77,7 +81,9 @@ const fragment = `
         ivec2 at = pixel - origin;
         #ifdef ADD_LIGHT
             vec3 sampleValue = texelFetch(inputTexture, source + at, 0).rgb;
-            color = vec4(sampleValue * sampleValue * gain, 0.0);
+            vec3 light = sampleValue * sampleValue;
+            if (power == 5.0) light *= light * sampleValue;
+            color = vec4(light * gain, 0.0);
         #elif defined(SEED_LIGHT)
             color = vec4(texelFetch(inputTexture, ivec3(source + at, inputLayer), 0).rgb, 0.0);
         #else
@@ -205,7 +211,10 @@ function instances(corner, stride) {
     geometry.setAttribute('position', corner);
     geometry.setAttribute('sourceSlot', new InterleavedBufferAttribute(data, 2, 0));
     geometry.setAttribute('destination', new InterleavedBufferAttribute(data, 2, 2));
-    if (stride === 7) geometry.setAttribute('multiplier', new InterleavedBufferAttribute(data, 3, 4));
+    if (stride === 8) {
+        geometry.setAttribute('multiplier', new InterleavedBufferAttribute(data, 3, 4));
+        geometry.setAttribute('encodingPower', new InterleavedBufferAttribute(data, 1, 7));
+    }
     const range = {start: 0, count: 0};
     return {
         geometry, data,
@@ -250,7 +259,7 @@ export function createSumGpu(renderer, manifest) {
     const destination = new Vector2();
     const camera = new Camera();
     const corner = new BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1]), 2);
-    const add = instances(corner, 7), finish = instances(corner, 4);
+    const add = instances(corner, 8), finish = instances(corner, 4);
     const addPass = pass('baked-add', add.geometry, stage.texture, SIDE, TILE, {ADD_LIGHT: 1});
     const seedPass = pass('baked-seed', finish.geometry, output.texture, SIDE, TILE, {SEED_LIGHT: 1});
     const copyPass = pass('baked-copy', finish.geometry, target.texture, page, TILE);
@@ -324,10 +333,10 @@ export function createSumGpu(renderer, manifest) {
             const data = add.data.array;
             for (let i = 0; i < count; i++) {
                 const index = offset + i;
-                const {slot, multiplier} = contributions[index];
+                const {slot, multiplier, power = 2} = contributions[index];
                 const {slotX, slotY} = slots[slot];
                 const x = (index % ACROSS) * TILE, y = Math.floor(index / ACROSS) * TILE;
-                const at = i * 7;
+                const at = i * 8;
                 data[at] = x;
                 data[at + 1] = y;
                 data[at + 2] = slotX;
@@ -335,6 +344,7 @@ export function createSumGpu(renderer, manifest) {
                 data[at + 4] = multiplier[0];
                 data[at + 5] = multiplier[1];
                 data[at + 6] = multiplier[2];
+                data[at + 7] = power;
             }
             add.update(count);
             renderer.setRenderTarget(target);

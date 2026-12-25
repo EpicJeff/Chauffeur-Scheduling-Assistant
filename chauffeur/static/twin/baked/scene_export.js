@@ -11,6 +11,7 @@ import {BAKED_ROOM} from './layout.js';
 import {materialSkip, movingReason, pieceId, pointOwner, rounded} from './model_points.js';
 import {compressPoints, packPoints} from './point_map.js';
 import {inTransientBakeTree, transientBakeNode} from './scene_membership.js';
+import {resolveReceiverPlanes, viewingWallGroup} from './receiver_planes.js';
 
 const valueOrder = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const vector = value => value?.toArray() ?? null;
@@ -115,10 +116,11 @@ function ownerBounds(root, known) {
             const {start, count} = geometry.drawRange;
             for (const range of ownerRanges(node, start, Math.min(start + count, geometry.index?.count ?? attribute.count), id)) {
                 const alignedStop = range.stop - range.stop % 3;
-                if (!known.has(range.id) || range.start % 3 || alignedStop <= range.start) continue;
+                const alignedStart = Math.ceil(range.start / 3) * 3;
+                if (!known.has(range.id) || alignedStop <= alignedStart) continue;
                 if (!byId.has(range.id)) byId.set(range.id, new THREE.Box3());
                 const box = byId.get(range.id);
-                for (let corner = range.start; corner < alignedStop; corner++) {
+                for (let corner = alignedStart; corner < alignedStop; corner++) {
                     const vertex = geometry.index?.getX(corner) ?? corner;
                     if (!node.userData.readUnmaskedPosition?.(vertex, position)) position.fromBufferAttribute(attribute, vertex);
                     box.expandByPoint(position.applyMatrix4(node.matrixWorld));
@@ -163,7 +165,7 @@ function* blockerMeshes(node, mapped, modelNodes, malformed, problems, skip) {
             if (stop > start && (start % 3 || stop % 3)) {
                 problems.push({mesh: node.name || node.type, reason: 'Blocker draw range does not align with whole triangles'});
             }
-            if (start % 3 === 0 && !malformed?.has(node) && stop - start >= 3 && (!used || used.size < (stop - start) / 3)) {
+            if (!malformed?.has(node) && stop - start >= 3 && (!used || used.size < (stop - start) / 3)) {
                 yield {node, material, start, stop, used, key: blockerKey(node)};
             }
         } else if (reason && !mapped.has(node) && !modelNodes.has(node)) skip(reason);
@@ -280,8 +282,8 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
 
     const group = name => groups.push({name, first: mats.length});
     const roomCharts = atlas.room.charts;
+    const rows = [];
     for (const proxy of [false, true]) {
-        group(proxy ? 'covers' : 'receivers');
         const byMesh = new Map();
         for (const chart of roomCharts) {
             const parts = boundMaterials(chart) ? materialParts(chart) : [];
@@ -296,6 +298,8 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
         }
         for (const [mesh, batches] of byMesh) {
             const material = bakeAuthoredMaterial(root, mesh) || mesh.material;
+            const wall = viewingWallGroup(mesh);
+            const cut = wall?.userData.viewingWalls === 'cut';
             if (!seen.has(mesh)) seen.set(mesh, new Set());
             const used = seen.get(mesh);
             for (const {chart, faces} of batches) {
@@ -305,15 +309,38 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
                     return true;
                 });
                 if (!unique.length) continue;
+                const first = mats.length;
                 await write({geometry: mesh.geometry, matrix: mesh.matrixWorld, material, faces: unique,
                     atlasUV: true, chart: chart.id, page: chart.page});
+                for (let i = first; i < mats.length; i++) rows.push({i, cut, proxy, wallLevel: wall?.parent});
             }
             await pause();
         }
     }
+    const {receivers, copies: receiverCopies, figures} = resolveReceiverPlanes({positions, normals, uvs, mats, charts, rows, materials});
+    const roomMaterials = mats.slice(), roomPages = charts.slice();
+    positions.length = normals.length = uvs.length = mats.length = charts.length = corners.length = 0;
+    function appendReceiver({vertices, i}) {
+        for (const {position, normal, uv} of vertices) {
+            positions.push(position.x, position.y, position.z);
+            normals.push(normal.x, normal.y, normal.z);
+            uvs.push(uv.x, uv.y);
+            corners.push(-1);
+        }
+        mats.push(roomMaterials[i]);
+        charts.push(roomPages[2 * i], roomPages[2 * i + 1]);
+    }
+    group('receivers');
+    for (const row of receivers) if (!row.proxy && !row.cut) appendReceiver(row);
+    group('covers');
+    for (const row of receivers) if (row.proxy && !row.cut) appendReceiver(row);
+    const isolatedStart = mats.length;
+    for (const row of receivers) if (row.cut) appendReceiver(row);
+    const receiverOnly = mats.length - isolatedStart;
+    if (figures.coincidentReceiverArea > 0) problems.push({reason: 'Coincident baked receivers remain', area: figures.coincidentReceiverArea});
 
     function* facesBetween(start, stop, used) {
-        for (let offset = start; offset + 2 < stop; offset += 3) {
+        for (let offset = Math.ceil(start / 3) * 3; offset + 2 < stop; offset += 3) {
             const face = offset / 3;
             if (!used?.has(face)) yield face;
         }
@@ -357,7 +384,6 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
                 problems.push({mesh: node.name || node.type, copy: range.id,
                     start: range.start, end: range.stop, reason: 'Blocker owner range does not align with whole triangles'});
             }
-            if (range.start % 3) continue;
             const first = mats.length;
             await write({geometry: node.geometry, matrix: node.matrixWorld, material, faces: facesBetween(range.start, range.stop, used)});
             recordOwner(range.id, material, first);
@@ -384,6 +410,9 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
     const assignments = colors.map(color => colorIds.get(color));
     hash.add(JSON.stringify(palette));
     hash.add(Uint16Array.from(mats, id => assignments[id]));
+    hash.add(JSON.stringify([receiverOnly, receiverCopies]));
+    hash.add(Float32Array.from(positions.slice(0, groups[2].first * 9)));
+    hash.add(Float32Array.from(uvs.slice(0, groups[2].first * 6)));
     for (const blocker of blockers) hash.add(blocker.key);
 
     const rawPoints = points.models.length ? packPoints(copies, points) : null;
@@ -392,7 +421,7 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
         page: BAKED_ROOM.page, pages: atlas.room.pages, vertexPages: points.vertexPages,
         layout, models: points.models, points: pointFile ? {bytes: pointFile.byteLength, raw: rawPoints.byteLength} : null,
         inputs: hash.key(), triangles: mats.length,
-        groups, owners, materials, lamps: sortedLamps, suns, skipped, problems,
+        groups, owners, materials, lamps: sortedLamps, suns, skipped, problems, figures, receiverOnly, receiverCopies,
         charts: roomCharts.map(c => ({id: c.id, page: c.page, rect: [c.rect.x, c.rect.y, c.rect.w, c.rect.h],
             room: c.room, outdoor: c.outdoor, density: c.density, field: !!c.heightfield})),
         rooms: atlas.room.rooms.map(r => ({id: r.id, name: r.name ?? null, outdoor: !!r.outdoor,

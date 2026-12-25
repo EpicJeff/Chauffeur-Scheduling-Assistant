@@ -130,13 +130,13 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             quick.delete(tile);
             exact.delete(tile);
             if (forced.delete(tile)) requestedExact.push(tile);
-            for (const {id} of index[tile]) {
+            for (const {id, power} of index[tile]) {
                 if (skipped.has(id)) continue;
                 const next = multipliers.get(id);
                 const gain = isQuick ? delta(snapshots[tile].get(id), next) : next;
                 if (!gain?.some(value => value !== 0)) continue;
                 if (!grouped.has(id)) grouped.set(id, []);
-                grouped.get(id).push({slot, multiplier: gain, layer: id});
+                grouped.get(id).push({slot, multiplier: gain, layer: id, power});
             }
             return {tile, ...tilePlace(tile, shape), slotX: slot % WIDE * TILE, slotY: Math.floor(slot / WIDE) * TILE};
         });

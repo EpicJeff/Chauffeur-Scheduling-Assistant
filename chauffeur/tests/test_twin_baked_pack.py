@@ -16,7 +16,8 @@ from services import twin_baked, twin_store
 from test_twin_baked_layout_js import PREFIX, run
 from twin_editor_dom import run_node
 from tools.bake_runner.baked.pack_layers import (
-    BakeFolder, clip_layer, correct_surface, detail_ratio, fill_gutter, pack_layer, repair_points,
+    BakeFolder, clip_layer, copy_receivers, correct_surface, detail_ratio, fill_gutter, pack_layer,
+    receiver_copy_map, repair_points,
 )
 
 
@@ -76,6 +77,25 @@ assert(decoded.every((value, i) => Math.abs(Math.sqrt(value) - Math.sqrt(rgb[i])
 """, {'manifest': manifest, 'samples': [[i, rgb.reshape(-1)[i:i+3].tolist()]
                                              for i in [0, 63 * 64 * 3, 64 * 64 * 3]],
       'pixels': b64encode(pixels(out / 'sky.png').tobytes()).decode()})
+
+
+def test_receiver_copy_hairline():
+    charts = [dict(id=0, page=0, rect=[4, 4, 4, 4]), dict(id=1, page=1, rect=[20, 4, 4, 2])]
+    # The first resolution sees a row at 4.5. At double size the nearby
+    # centres land at 4.25 and 4.75, just outside the same geometry.
+    source = np.array([[4, 4], [4, 6], [8, 4]]) / 64
+    target = np.array([[20, 4.26], [20, 4.74], [24, 4.26]]) / 64
+    rows = [[1, 0, target.ravel(), source.ravel()]]
+    for factor in (1, 2):
+        size = 64 * factor
+        coverage = np.zeros((2, size, size), bool)
+        coverage[0, 4*factor:8*factor, 4*factor:8*factor] = True
+        rgb = np.zeros((*coverage.shape, 3), np.float32)
+        rgb[coverage] = [.1, .2, .3]
+        covered, mapping = receiver_copy_map(rows, charts, coverage, factor)
+        copy_receivers(rgb, mapping)
+        assert covered[1].any()
+        np.testing.assert_allclose(rgb[1][covered[1]], np.tile([.1, .2, .3], (covered[1].sum(), 1)))
 
 
 def test_gutter_and_points():
@@ -195,6 +215,24 @@ def test_small_chart_peak():
                             charts=[dict(page=0, rect=[0, 0, 12, 12])])
     assert abs(stats['brightestCorrected'] / stats['brightestRaw'] - 1) <= .03
     np.testing.assert_allclose(uneven.mean(), 1, atol=1e-6)
+
+    raw = uniform * (1 + .2 * np.random.default_rng(7).choice([-1, 1], size=uniform.shape[:-1]))[..., None]
+    uneven[:] = (1 + .6 * bump)[None, ..., None]
+    correct_surface(uneven, raw, np.ones(raw.shape[:-1], bool))
+    assert uneven.max() < 1.12, uneven.max()
+
+
+def test_small_chart_shadow_edge():
+    raw = np.ones((1, 12, 24, 3), np.float32)
+    raw[:, :, 6:12] = .001
+    raw[:, :, 12:] = 0
+    clean = raw * 1.1
+    clean[:, :, 12:] = .03
+    raw *= (1 + .05 * np.random.default_rng(7).choice([-1, 1], size=raw.shape[:-1]))[..., None]
+    correct_surface(clean, raw, np.ones(raw.shape[:-1], bool),
+                    charts=[dict(page=0, rect=[0, 0, 12, 12]), dict(page=0, rect=[12, 0, 12, 12])])
+    np.testing.assert_allclose(clean[:, :, 6:12], .001, atol=.00005)
+    assert not clean[:, :, 12:].any()
 
 
 def test_chart_isolation():
@@ -322,9 +360,11 @@ def test_readback():
 
 if __name__ == '__main__':
     test_folder()
+    test_receiver_copy_hairline()
     test_gutter_and_points()
     test_tight_rects()
     test_energy()
+    test_small_chart_shadow_edge()
     test_small_chart_peak()
     test_chart_isolation()
     test_shadow_refill()

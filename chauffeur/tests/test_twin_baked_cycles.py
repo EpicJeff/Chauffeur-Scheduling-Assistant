@@ -55,7 +55,7 @@ def calibrate(folder):
     sys.path.insert(0, str(BAKER))
     from bake_layers import CyclesBake, SceneExport, bake_folder, bake_layers, lamp_sources, point_burial
     from unittest.mock import Mock, patch
-    from pack_layers import correct_surface, repair_points
+    from pack_layers import clip_layer, copy_receivers, correct_surface, pack_layer, receiver_copy_map, repair_points
 
     def panel(x, y, z, radius, down=False):
         corners = np.array([[x-radius, y, z-radius], [x-radius, y, z+radius],
@@ -138,8 +138,51 @@ def calibrate(folder):
     scales = {layer['kind']: layer['scale'] for layer in packed.manifest['layers']}
     assert scales['sky'] == scales['detail'] == 1
 
+    # A 600 cd spot gives a near wall >16 and a grazing/far face .01.
+    # Use a controlled readback to test the actual storage path and coloured decoding.
+    lamp = dict(id='bright', samples=[source([0, .5, 0], 600, axis=[0, -1, 0], outer=.7, inner=.9)])
+    # The deliberately distant wall stays on-axis and beyond the near wall's shadow.
+    far = math.sqrt(600 / (math.pi * .01) - 12**2)
+    bright_positions = np.concatenate([panel(0, 0, 0, .008), panel(12, .5-far, 0, .03)])
+    bright_path = fixture('bright', bright_positions, [(0, 4, 4), (2, 20, 4)], lamps=[lamp])
+    bright_scene = SceneExport(bright_path)
+    packed = BakeFolder(bright_path, folder / 'bright-pack', bright_scene.info)
+    def bright_surface(samples, mode='raw', *, high=False, indirect=False):
+        size = 128 if high else 64
+        values = np.ones((1, size, size, 3), np.float32)
+        if not high and mode != 'color':
+            values[:, 2:14, 2:14] = 600 / (math.pi * .5**2)
+            values[:, 2:14, 18:30] = [.01, .008, .006]
+        return values, np.ones(values.shape[:-1], bool)
+
+    fake.surface.side_effect = bright_surface
+    with patch('bake_layers.CyclesBake', return_value=fake):
+        bake_layers(bright_scene, packed)
+    layer = packed.manifest['layers'][0]
+    assert layer['scale'] == 16, layer['scale']
+    import struct
+    import zlib
+    png = (folder / 'bright-pack' / 'lamp-000.png').read_bytes()
+    size = struct.unpack_from('>I', png, 33)[0]
+    rows = np.frombuffer(zlib.decompress(png[41:41 + size]), np.uint8).reshape(64, 193)
+    decoded = (rows[8, 73:76] / 255.)**layer['power'] * layer['scale']
+    np.testing.assert_allclose(decoded, [.01, .008, .006], rtol=.05)
+    bright_bake = CyclesBake(bright_scene)
+    bright_bake.light('lamp', lamp)
+    measurements, _ = bright_bake.surface(256)
+    assert measurements[0, 6:10, 6:10].mean() > 16
+    np.testing.assert_allclose(measurements[0, 6:10, 22:26].mean(), .01, rtol=.05)
+    clipped = clip_layer(measurements, 16)
+    assert clipped >= 64
+    scale, _, _, picture = pack_layer(measurements, layer['power'])
+    dim = (picture[6:10, 22:26] / 255.)**layer['power'] * scale
+    np.testing.assert_allclose(dim.mean(), .01, rtol=.05)
+    np.testing.assert_array_equal(dim[..., 0], dim[..., 1])
+    np.testing.assert_array_equal(dim[..., 1], dim[..., 2])
+    print(json.dumps(dict(check='600 cd spot', clipped=clipped, decoded=float(dim.mean()))), flush=True)
+
     def fail_progress(step, *args, **kwargs):
-        if step == 'baked':
+        if step == 'writing manifest':
             raise OSError('progress stream closed')
 
     output = folder / 'failed-progress'
@@ -187,6 +230,39 @@ def calibrate(folder):
     # receiver at x=1 faces it and sees the analytic finite-square form factor.
     def vertical(radius, x, toward):
         return panel(0, x, 0, radius, down=not toward)[..., [1, 2, 0]]
+
+    full = vertical(.008, 0, True)
+    cut = vertical(.008, .001, True)
+    cut[..., 1] *= .5  # Only the middle of the original full wall has a cut twin.
+    cap = vertical(.0005, .002, True)
+    twin_lamp = dict(id='wall', samples=[source([.5, 0, 0], 1)])
+    old_path = fixture('old-twins', np.concatenate([full, cut]), [(0, 4, 4), (2, 20, 4)])
+    old = CyclesBake(SceneExport(old_path))
+    old.light('lamp', twin_lamp)
+    old_light, _ = old.surface(64)
+    expected_wall = 1 / (math.pi * .5**2)
+    assert old_light[0, 6:10, 6:10].mean() < expected_wall * .5, 'the cut twin shadows the full wall'
+    np.testing.assert_allclose(old_light[0, [4, 11], 6:10].mean(), expected_wall, rtol=.02)
+
+    twin_path = fixture('wall-twins', np.concatenate([full, cap]), [(0, 4, 4), (2, 36, 4)])
+    twin_scene = SceneExport(twin_path)
+    twin_scene.info['receiverOnly'] = 2
+    twin_scene.info['charts'].append(dict(id=2, page=0, rect=[18, 2, 12, 12]))
+    for uv in twin_scene.uv[:2]:
+        twin_scene.info.setdefault('receiverCopies', []).append([2, 0, (uv + [16/64, 0]).ravel().tolist(), uv.ravel().tolist()])
+    twins = CyclesBake(twin_scene)
+    _, coverage = twins.surface(1, 'color')
+    coverage, mapping = receiver_copy_map(twin_scene.info['receiverCopies'], twin_scene.info['charts'], coverage, 1)
+    twins.light('lamp', twin_lamp)
+    twin_light, _ = twins.surface(64)
+    copy_receivers(twin_light, mapping)
+    lit_wall, lit_twin = twin_light[0, 4:12, 4:12], twin_light[0, 4:12, 20:28]
+    np.testing.assert_allclose(lit_wall, expected_wall, rtol=.02)
+    np.testing.assert_array_equal(lit_wall, lit_twin)
+    assert coverage[0, 4:12, 20:28].all() and twin_light[0, 6:10, 38:42].mean() > 1
+    print(json.dumps(dict(check='wall twins', before=float(old_light[0, 6:10, 6:10].mean()),
+                          full=float(lit_wall.mean()), cut=float(lit_twin.mean()),
+                          variation=float(np.ptp(lit_wall) / lit_wall.mean()))), flush=True)
 
     reflector = vertical(.5, 0, True)
     receiver = vertical(.008, 1, False)

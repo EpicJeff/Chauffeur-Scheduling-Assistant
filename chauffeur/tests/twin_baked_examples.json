@@ -20,6 +20,7 @@
     ]
   },
   "good": [
+    {"layer": 0, "set": {"power": 5}},
     {"pages": 501, "vertexPages": 0, "models": [], "points": null},
     {"key": "dddddddddddddddddddddddddddddddd"},
     {"version": 1.0, "page": 64.0},
@@ -55,6 +56,8 @@
     {"vertexPages": -1},
     {"extra": null},
     {"layer": 0, "set": {"lamp": ""}},
+    {"layer": 0, "set": {"power": 3}},
+    {"layer": 1, "set": {"power": 5}},
     {"layer": 0, "set": {"id": "lamp-a\n"}},
     {"layer": 0, "set": {"direction": [1, 0, 0]}},
     {"layer": 0, "set": {"tiles": [0, 0]}},

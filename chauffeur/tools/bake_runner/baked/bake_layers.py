@@ -14,8 +14,8 @@ import numpy as np
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pack_layers import (BakeFolder, buried_edges, clip_layer, correct_surface, detail_ratio,
-                         fill_gutter, gutter_map, repair_points, repair_readback)
+from pack_layers import (BakeFolder, buried_edges, clip_layer, copy_receivers, correct_surface, detail_ratio,
+                         fill_gutter, gutter_map, receiver_copy_map, repair_points, repair_readback)
 
 PROGRESS = sys.stdout
 
@@ -68,6 +68,7 @@ class SceneExport:
             values[flip] = values[flip, ::-1]
         self.groups = {group['name']: slice(group['first'], group['first'] + group['count'])
                        for group in self.info['groups']}
+        self.copied_charts = {target for target, *_ in self.info.get('receiverCopies', [])}
 
     def point_geometry(self):
         faces, corners = np.nonzero(self.point >= 0)
@@ -99,6 +100,19 @@ class SceneExport:
         bitangent = np.cross(normal, tangent)
         triangles = np.stack((pos - tangent - bitangent, pos + tangent - bitangent, pos + bitangent), axis=1)
         return length, present, pos, normal, triangles
+
+
+def check_chart_coverage(charts, coverage, active, factor):
+    missing = []
+    for chart in charts:
+        if chart['id'] not in active:
+            continue
+        x, y, w, h = (int(v * factor) for v in chart['rect'])
+        if not coverage[chart['page'], y:y+h, x:x+w].any():
+            missing.append(chart['id'])
+    if missing:
+        raise BakeError(f'Surface bake coverage is missing from {len(missing)} layout charts.',
+                        diagnostic={'missingCharts': missing, 'resolution': factor})
 
 
 def lamp_sources(lamp):
@@ -204,12 +218,26 @@ class CyclesBake:
         self.high_images = None
         self.materials = {}
         self.targets = []
-        receivers = np.arange(data.groups['receivers'].start, data.groups['covers'].stop)
+        first = data.groups['receivers'].start
+        stop = data.groups['covers'].stop
+        isolated = data.info.get('receiverOnly', 0)
+        if not isinstance(isolated, int) or not 0 <= isolated <= stop - first:
+            raise BakeError('Invalid receiver-only triangle count.')
+        receivers = np.arange(first, stop)
         receivers = receivers[(data.areas[receivers] > 1e-12) & (data.chart[receivers] >= 0)]
         self.active_charts = set(data.chart_ids[receivers].tolist())
-        self.receivers = self._mesh('Surfaces', data.pos[receivers], data.nor[receivers], data.uv[receivers],
-                                    data.mat[receivers], data.chart[receivers], self.images)
+        def surface_mesh(name, faces):
+            return self._mesh(name, data.pos[faces], data.nor[faces], data.uv[faces], data.mat[faces],
+                              data.chart[faces], self.images)
+
+        self.receivers = surface_mesh('Surfaces', receivers[receivers < stop - isolated])
         self.casters.append((self.receivers, None, True, None))
+        self.receiver_only = None
+        if isolated:
+            self.solid[stop-isolated:stop] = False
+            self.receiver_only = surface_mesh('Receiver only', receivers[receivers >= stop - isolated])
+            for ray in ('camera', 'diffuse', 'glossy', 'transmission', 'volume_scatter', 'shadow'):
+                setattr(self.receiver_only, f'visible_{ray}', False)
         self._build_solids()
         progress('build scene', started, triangles=len(data.pos), gpuDevices=len(devices))
         started = perf_counter()
@@ -452,24 +480,30 @@ class CyclesBake:
         for node, page in self.targets:
             node.image = images[page]
         factor = 2 if high else 1
-        expected = self.surface_coverage.get(high)
+        expected = self.surface_coverage.get((high, False))
         rgb, covered = self._bake(self.receivers, images, self.data.page * factor, samples, mode, indirect,
                                   expected=expected, charts=self.data.info['charts'], factor=factor)
         if expected is not None and not np.array_equal(covered, expected):
             difference = sum(np.count_nonzero(actual != reference) for actual, reference in zip(covered, expected))
             raise BakeError(f'Surface bake coverage differs from the layout by {difference} texels.')
-        if mode == 'color' and expected is None:
-            missing = []
-            for chart in self.data.info['charts']:
-                if chart['id'] not in self.active_charts:
-                    continue
-                x, y, w, h = (int(v * factor) for v in chart['rect'])
-                if not covered[chart['page'], y:y+h, x:x+w].any():
-                    missing.append(chart['id'])
-            if missing:
-                raise BakeError(f'Surface bake coverage is missing from {len(missing)} layout charts.',
-                                diagnostic={'missingCharts': missing, 'resolution': factor})
-            self.surface_coverage[high] = covered
+        first_pass = mode == 'color' and expected is None
+        if first_pass:
+            self.surface_coverage[high, False] = covered.copy() if self.receiver_only else covered
+        if self.receiver_only:
+            isolated_expected = self.surface_coverage.get((high, True))
+            base_readback = self.last_readback
+            extra, extra_covered = self._bake(self.receiver_only, images, self.data.page * factor, samples, mode, indirect,
+                                             expected=isolated_expected, charts=self.data.info['charts'], factor=factor)
+            self.last_readback = {key: base_readback[key] + amount for key, amount in self.last_readback.items()}
+            if isolated_expected is not None and not np.array_equal(extra_covered, isolated_expected):
+                raise BakeError('Receiver-only bake coverage differs from the layout.')
+            if first_pass:
+                self.surface_coverage[high, True] = extra_covered
+            for page, extra_page, mask, extra_mask in zip(rgb, extra, covered, extra_covered):
+                np.copyto(page, extra_page, where=(extra_mask & ~mask)[..., None])
+                mask |= extra_mask
+        if first_pass:
+            check_chart_coverage(self.data.info['charts'], covered, self.active_charts - self.data.copied_charts, factor)
         return rgb, covered
 
     def points(self, *, indirect=False):
@@ -495,6 +529,7 @@ def bake_folder(source, output):
         write_details(output, {'error': str(error)})
         raise BakeError('The scene export could not be read.') from error
     details = {key: data.info.get(key, []) for key in ('owners', 'materials', 'skipped', 'problems')}
+    details['figures'] = data.info.get('figures', {})
     details['lamps'] = {f'lamp-{index:03}': lamp['id'] for index, lamp in enumerate(data.info['lamps'])}
     progress('read export', started, problems=len(details['problems']))
     try:
@@ -502,7 +537,7 @@ def bake_folder(source, output):
         bake_layers(data, folder)
         write_details(output, details)
         started = perf_counter()
-        progress('baked', started, key=folder.manifest['key'])
+        progress('writing manifest', started, key=folder.manifest['key'])
         folder.finish()
     except Exception as error:
         details['error'] = str(error)
@@ -524,9 +559,14 @@ def bake_layers(data, folder):
     albedo, layout_coverage = bake.surface(1, 'color')
     progress('bake albedo', started, **bake.last_readback)
     started = perf_counter()
-    fine_albedo, _ = bake.surface(1, 'color', high=True)
+    fine_albedo, fine_coverage = bake.surface(1, 'color', high=True)
     progress('bake albedo', started, layer='detail', **bake.last_readback)
     started = perf_counter()
+    copies = data.info.get('receiverCopies', [])
+    layout_coverage, copy_map = receiver_copy_map(copies, charts, layout_coverage, 1)
+    fine_coverage, fine_copy_map = receiver_copy_map(copies, charts, fine_coverage, 2)
+    check_chart_coverage(charts, layout_coverage, data.copied_charts, 1)
+    check_chart_coverage(charts, fine_coverage, data.copied_charts, 2)
     gutters = gutter_map(layout_coverage, charts)
     progress('map gutters', started)
 
@@ -545,7 +585,8 @@ def bake_layers(data, folder):
         started = perf_counter()
         energy = correct_surface(rgb, raw, covered, factor=2 if high else 1, charts=charts)
         progress('correct energy', started, layer=layer, **energy)
-        return rgb, covered
+        copy_receivers(rgb, fine_copy_map if high else copy_map)
+        return rgb, fine_coverage if high else layout_coverage
 
     def save(layer, kind, rgb, coverage, *, cap, strength=0., **fields):
         started = perf_counter()
@@ -586,8 +627,9 @@ def bake_layers(data, folder):
             rgb, coverage = surface_layer(layer)
         else:
             rgb, coverage = None, None
-        save(layer, 'lamp', rgb, coverage, cap=max(4, strength / (math.pi * .25)),
-             lamp=lamp['id'], strength=strength)
+        # Give dim coloured contributions more byte codes even when part of the layer clips.
+        save(layer, 'lamp', rgb, coverage, cap=min(16, max(4, strength / (math.pi * .25))),
+             lamp=lamp['id'], strength=strength, power=5)
     bake.light('sky')
     sky, coverage = surface_layer('sky')
     # A white sky of radiance 1 cannot light a surface above 1.

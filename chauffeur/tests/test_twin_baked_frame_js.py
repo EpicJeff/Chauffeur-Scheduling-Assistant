@@ -449,6 +449,36 @@ function fixtureFrame(scene, options = {}) {
 }
 const realTask = () => new Promise(resolve => setImmediate(resolve));
 
+await regression('full and cut walls draw from one chart when their footprints match', async () => {
+    const scene = new THREE.Scene(), full = new THREE.Group(), cut = new THREE.Group();
+    full.userData.viewingWalls = 'full';
+    cut.userData.viewingWalls = 'cut';
+    for (const group of [full, cut]) {
+        const wall = indexedWall(0);
+        wall.geometry.translate(4, 0, -4);
+        wall.userData.merged = true;
+        group.add(wall);
+        scene.add(group);
+    }
+    cut.position.z = .001;
+    const atlas = bakedAtlas(scene, {});
+    assert.equal(atlas.room.charts.length, 1);
+    const frame = createBakedFrame({renderer: {}, scene, plan: {}, manifest: {page: 1024, pages: 1}, sum});
+    cut.visible = false;
+    await frame.apply();
+    frame.beforeRender();
+    const fullBatch = full.children.find(node => node.material?.userData.bakedFrame === 'surface');
+    const cutBatch = cut.children.find(node => node.material?.userData.bakedFrame === 'surface');
+    assert.ok(fullBatch && cutBatch);
+    assert.deepEqual(fullBatch.geometry.attributes.uv3.array, cutBatch.geometry.attributes.uv3.array);
+    assert.equal(frame.stats().color.draws, 1);
+    full.visible = false;
+    cut.visible = true;
+    frame.beforeRender();
+    assert.equal(frame.stats().color.draws, 1);
+    frame.dispose();
+});
+
 await regression('apply and restore take effect in call order', async () => {
     const scene = new THREE.Scene(), source = indexedWall(0);
     scene.add(source);

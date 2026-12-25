@@ -118,8 +118,9 @@ def validate_baked(body):
     across = int(page) // TILE
     for layer in body['layers']:
         kind = layer.get('kind') if isinstance(layer, dict) else None
+        encoding = {'power'} if kind == 'lamp' and layer.get('power') == 5 else set()
         if (not isinstance(kind, str) or kind not in _KIND_FIELDS
-                or layer.keys() != _LAYER_FIELDS | _KIND_FIELDS[kind]):
+                or layer.keys() != _LAYER_FIELDS | _KIND_FIELDS[kind] | encoding):
             raise ValueError('Each baked light layer needs a valid kind and the required fields.')
         layer_id = layer['id']
         check_layer(layer_id)

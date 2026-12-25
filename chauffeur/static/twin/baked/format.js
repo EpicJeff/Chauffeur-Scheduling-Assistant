@@ -74,7 +74,7 @@ export function packLayer({width, height, pages, rgb}) {
     return {scale, tiles, columns, rows, pixels};
 }
 
-export function unpackLayer({width, height, pages, scale, tiles, columns, pixels}) {
+export function unpackLayer({width, height, pages, scale, tiles, columns, pixels, power = 2}) {
     checkDimensions(width, height);
     const rgb = new Float32Array(width * height * pages * 3);
     const stride = columns * TILE * 3;
@@ -86,7 +86,7 @@ export function unpackLayer({width, height, pages, scale, tiles, columns, pixels
             const to = ((place.page * height + place.y + row) * width + place.x) * 3;
             for (let offset = 0; offset < TILE * 3; offset++) {
                 const value = pixels[from + offset] / 255;
-                rgb[to + offset] = value * value * scale;
+                rgb[to + offset] = value ** power * scale;
             }
         }
     });
@@ -152,7 +152,7 @@ export function validateBaked(manifest) {
     const across = BigInt(page / TILE);
     for (const layer of layers) {
         const kind = layer?.kind;
-        const fields = kind === 'lamp' ? [...LAYER_FIELDS, 'lamp']
+        const fields = kind === 'lamp' ? [...LAYER_FIELDS, 'lamp', ...(layer.power === 5 ? ['power'] : [])]
             : kind === 'sun' ? [...LAYER_FIELDS, 'direction'] : LAYER_FIELDS;
         if (!KINDS.includes(kind) || !hasFields(layer, fields)) {
             throw new Error('Each baked light layer needs a valid kind and the required fields.');

@@ -113,8 +113,9 @@ class CpuRenderer {
                 if (material.name === 'baked-add') {
                     const prior = this.accumulation.get(key) ?? [0, 0, 0];
                     const light = [attr.multiplier.getX(i), attr.multiplier.getY(i), attr.multiplier.getZ(i)];
+                    const power = attr.encodingPower.getX(i);
                     this.accumulation.set(key, this.staging.get(source).map((byte, c) =>
-                        this.round(prior[c] + (byte / 255) ** 2 * light[c])));
+                        this.round(prior[c] + (byte / 255) ** power * light[c])));
                 } else if (material.name === 'baked-seed') {
                     const page = material.uniforms.inputLayer.value;
                     this.accumulation.set(key, this.output.get(`${page}:0:${source}${suffix}`));
@@ -133,6 +134,7 @@ const all = Array.from({length: 1024}, (_, i) => i);
 const lampTiles = [0, 257, 768, ...Array.from({length: 62}, (_, i) => i + 2)].sort((a, b) => a - b);
 const layer = (id, kind, tiles, scale, value) => ({id, kind, lamp: id, tiles, scale, value, columns: 1});
 const layers = [layer('sky', 'sky', all, 1, 64), layer('lamp', 'lamp', lampTiles, 2, 200)];
+layers[1].power = 5;
 for (let i = 0; i < 10; i++) layers.push(layer(`other-${i}`, 'lamp', all, 1, 35 + i));
 const manifest = {page: 1024, pages: 3, vertexPages: 1, layers};
 const renderer = new CpuRenderer();

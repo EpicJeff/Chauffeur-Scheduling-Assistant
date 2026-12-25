@@ -1,5 +1,7 @@
 import {buildAtlas} from '../bake/atlas.js';
+import {fingerprint} from '../bake/geometry_key.js';
 import {inTransientBakeTree} from './scene_membership.js';
+import {shareViewingCharts, viewingWallKind} from './receiver_planes.js';
 
 export const BAKED_ROOM = Object.freeze({density: 4, page: 1024, gutter: 2});
 
@@ -24,7 +26,11 @@ export function bakedAtlas(root, plan) {
         }
     });
     try {
-        return buildAtlas(root, plan, {room: BAKED_ROOM});
+        const atlas = buildAtlas(root, plan, {room: BAKED_ROOM, shareCharts: shareViewingCharts,
+            canProxy: chart => viewingWallKind(chart.mesh) !== 'cut'});
+        const hash = fingerprint();
+        hash.add(JSON.stringify(['receiver-plane-copies-v1', atlas.key]));
+        return {...atlas, key: hash.key()};
     } finally {
         for (const [mesh, previous] of exclusions) {
             if (previous === undefined) delete mesh.userData.noBake;

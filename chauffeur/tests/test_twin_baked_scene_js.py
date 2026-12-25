@@ -46,6 +46,28 @@ const lamps = [{device: 'lamp', absolute: true, at: [0, 0, 5], on: false, color:
     {device: 'area', color: 'green', emitters: [{shape: 'point', position: [0, 1, 0],
         range: 10, output_lm: 250, output_fraction: 1}]}];
 
+{
+    const root = new THREE.Group(), plan = {buildings: []};
+    function surface(name, width, segments, x, z) {
+        const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, 2, segments, 1),
+            new THREE.MeshStandardMaterial({name}));
+        mesh.userData.merged = true;
+        mesh.position.set(x, 0, z);
+        root.add(mesh);
+    }
+    surface('base', 2, 1, 0, 0);
+    surface('patio_concrete', 2, 2, 1, .0015);
+    surface('trim', 1, 3, 0, .001);
+    const atlas = bakedAtlas(root, plan), copies = await modelCopies(root, plan);
+    const {scene} = await exportScene({root, plan, atlas, copies, points: placePoints(copies, {page: 1024}), lamps: []});
+    assert.equal(scene.figures.coincidentReceiverArea, 0);
+    assert.ok(Math.abs(scene.figures.receiverArea - 6) < 1e-6);
+    assert.ok(Math.abs(scene.figures.coDrawnReceiverMaterials['patio_concrete from base'] - 2) < 1e-6);
+    assert.ok(Math.abs(scene.figures.coDrawnReceiverMaterials['trim from base'] - 2) < 1e-6);
+    assert.ok(scene.receiverCopies.length > 4);
+    assert.equal(root.children.length, 3);
+}
+
 for (const indexed of [false, true]) for (const sliver of [false, true]) {
     const gaps = new THREE.Group();
     const plan = {site: {furniture: [{id: 'gaps', kind: 'chair'}]}};
@@ -134,6 +156,13 @@ for (const indexed of [false, true]) for (const sliver of [false, true]) {
     delete window.chfBase;
     garagePose(open.moving, 1);
     const {output, copies} = await bake(closed);
+    const {scene} = output;
+    console.log('Viewing demo', JSON.stringify({pages: scene.pages, charts: scene.charts.length,
+        receivers: scene.groups.find(row => row.name === 'receivers').count,
+        covers: scene.groups.find(row => row.name === 'covers').count,
+        receiverOnly: scene.receiverOnly, figures: scene.figures}));
+    assert.equal(scene.figures?.coincidentReceiverArea, 0);
+    assert.ok(scene.figures?.copiedReceiverArea > 0, 'the viewing build has matching wall faces');
     const ids = [door, window, garage, slider].map(piece => `opening:${building.id}:${piece.id}`);
     const runId = `run:${building.id}:${kitchen.id}`;
     ids.push(runId, `room_fireplace:${building.id}:${fireplace.id}`, `porch_stair:${building.id}:${stair.id}`);
@@ -563,10 +592,11 @@ for (const ownerRange of [false, true]) {
     unknown.name = 'cabinet panel';
     unknown.geometry.userData.bakeExcluded = true;
     unknown.userData = {kind: 'furniture', pieceId: 'cabinet',
-        snapRanges: [{start: 0, count: 6, pieceId: 'cabinet'}, {start: 6, count: 4, pieceId: 'trim'}]};
+        snapRanges: [{start: 0, count: 10, kind: 'furniture', pieceId: 'trim'}]};
     root.add(unknown);
     const withCabinet = (await exportScene({...args, site})).scene;
     assert.equal(withCabinet.owners.find(row => row.id === 'furniture:cabinet').box, null);
+    assert.equal(withCabinet.owners.find(row => row.id === 'furniture:cabinet').count, 8);
     assert.ok(withCabinet.problems.some(row => row.mesh === 'cabinet panel' && row.reason.includes('whole triangles')));
 }
 
