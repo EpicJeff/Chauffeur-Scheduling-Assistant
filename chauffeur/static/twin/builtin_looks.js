@@ -11,3 +11,10 @@ export const BUILTIN_LOOKS = {
 };
 
 export const builtinAlphaMode = id => BUILTIN_LOOKS[id].alphaTest > 0 ? 'cutout' : BUILTIN_LOOKS[id].transparent ? 'blend' : 'opaque';
+
+export function keepLookMaterialApart({ builtIn, role, ref, entry }) {
+  return role === 'granite' || ref?.pattern === 'lattice'
+    || (Object.hasOwn(BUILTIN_LOOKS, builtIn)
+      ? builtIn === 'mirror' || builtinAlphaMode(builtIn) !== 'opaque'
+      : ['blend','cutout'].includes(entry?.params?.alpha_mode));
+}

@@ -31,6 +31,7 @@ import { PORCH_FIREPLACE, fireplaceRef, porchFireplace, porchFireplaceFrame, bum
 import { buildRailing } from './fence_geometry.js';
 import { stairFlight } from './pad_edge_geometry.js';
 import { resolveSurfaceMaterial } from './surface_material.js';
+import { buildingMaterialRefs, materialKitWithRefs } from './material_slot.js';
 import { supportMaterialSurface } from './support_material.js';
 import { undersideMaterialSurface } from './underside_material.js';
 import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
@@ -723,18 +724,6 @@ function footprintPanel(footprint, a, c, lo, ta, tc, roofCaps = null) {
   });
 }
 
-function materialKitWithRefs(kit, refs) {
-  const materialKit = { ...kit, materials: { ...kit.materials } }, known = manifest(kit);
-  for (const [role, ref] of Object.entries(refs || {})) {
-    const source = kit.materials?.[ref.id] || kit.materials?.[role];
-    materialKit.materials[role] = { ...source, color: ref.color || (known[ref.id]?.household ? undefined : source?.color),
-      asset: known[ref.id] ? ref.id : source?.asset };
-    if (known[ref.id]?.household) materialKit.materials[role].id = ref.id;
-    else if (known[ref.id]) delete materialKit.materials[role].id;
-  }
-  return materialKit;
-}
-
 // Building inputs: the complete building record (including levels, walls/joints,
 // rooms/floor offsets, openings, roof/roofs/solar zones, both porch forms, stairs,
 // foundation, placement/base, fixtures/lights, anchors, items and their appearance).
@@ -750,7 +739,7 @@ function materialKitWithRefs(kit, refs) {
 // Keep the mutation guard alongside these inputs.
 function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = false, editableLevel = null, gutters = null, modelTier = tier, glowPartsByHost = hostedGlowPartsByHost(plan) } = {}) {
   const known = manifest(kit), refs = { ...plan.materials, ...b.materials };
-  const materialKit = materialKitWithRefs(kit, refs);
+  const materialKit = materialKitWithRefs(kit, refs, known);
   const roles = new Set(['floor', 'patio_concrete', 'base']);
   if (b.levels?.length > 1) roles.add('interior_wall');
   if (b.walls?.length) { roles.add('siding'); roles.add('interior_wall'); }
@@ -782,11 +771,11 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   }
   const resolved = (role, override = null) => {
     const ref = override || refs[role], source = kit.materials?.[ref?.id] || kit.materials?.[role];
-    const effective = override ? materialKitWithRefs(kit, { ...refs, [role]: override }).materials[role] : materialKit.materials[role];
+    const effective = override ? materialKitWithRefs(kit, { ...refs, [role]: override }, known).materials[role] : materialKit.materials[role];
     return [role, ref, source, effective, known[effective?.id || effective?.asset]];
   };
   const finishes = [...roles].sort().map(role => resolved(role));
-  const planFloor = materialKitWithRefs(kit, plan.materials).materials.floor;
+  const planFloor = materialKitWithRefs(kit, plan.materials, known).materials.floor;
   finishes.push(['supplementary-floor', planFloor, known[planFloor?.id || planFloor?.asset]]);
   for (const l of b.levels || []) for (const [role, ref] of Object.entries(l.materials || {})) if (roles.has(role)) finishes.push(resolved(role, ref));
   for (const w of b.walls || []) for (const ref of Object.values(w.faces || {})) finishes.push(resolved('siding', ref), resolved('interior_wall', ref));
@@ -1734,7 +1723,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   const ghostRoofCover = new Map(), postGeometry = new Map(), openingRoofContexts = new Map(), fireplaceModelFrames = new Map(), pendingFireplaceModels = new Map(), pendingItems = new Map(), fireplaceErrors = new Map(), fireplaceShedChecks = new Map(), porchesWithSides = new Set();
   const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), cleaners: new THREE.Group(), levels: {} };
   for (const [id, group] of Object.entries(groups)) if (group.isGroup) { group.name = id; root.add(group); }
-  const materialKitFor = refs => materialKitWithRefs(kit, refs);
+  const materialKitFor = refs => materialKitWithRefs(kit, refs, manifest(kit));
   const materials = material(() => new Map([...(reuseMaterials || [])].filter(([, m]) => currentMaterial(m, manifest(kit)))));
   let parkingIcon = materials.get('parking_icon#ffffff') || null;
   const plain = (name, color, extra = {}) => material(() => {
@@ -1765,9 +1754,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   for (const b of plan.buildings || []) {
     const buildingStart = timing ? performance.now() : 0;
     const buildingMaterials = detail?.materials || 0, buildingBatch = detail?.batch || 0;
-    const materialKit = material(() => materialKitFor(Object.fromEntries(
-      [...new Set([...Object.keys(plan.materials || {}), ...Object.keys(b.materials || {})])]
-        .map(role => [role, resolveSurfaceMaterial(plan, {role, building:b, kit}).ref]))));
+    const materialKit = material(() => materialKitFor(buildingMaterialRefs(plan,b,kit)));
     const surfaceRef = (role, level = null, ref = null, extra = {}) =>
       resolveSurfaceMaterial(plan, { role, building: b, level, ref, kit, ...extra }).ref;
     const mat = (role, level = null, override = null, extra = {}) => material(() => {

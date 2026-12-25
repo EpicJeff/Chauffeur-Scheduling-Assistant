@@ -82,6 +82,7 @@ import { FT, addMesh, boxGeometry, boxRect, polygon, mergeStatic, allPorches } f
 import { applyPartMaterials, modelMaterialKit, modelMaterialInputs, kitMaterial, materialSlot, materialKey, loadModel, disposeObject, cacheModelMaterials, manifest, modelAssetKey, offsetSurfaceUvs, offsetSurfaceUvParts, copyMaterialParams } from './twin_library.js';
 import { hostedGlowParts, hostedGlowPartsByHost } from './own_glow.js';
 import { resolveSurfaceMaterial } from './surface_material.js';
+import { materialKitWithRefs, yardMaterialRefs } from './material_slot.js';
 import { waterDrives, createWaterDrive, driveGains } from './effects/water_drive.js';
 import { setWaterDriveGains } from './effects/water_surface.js';
 import { withoutSurfaceMaterials } from './bake/geometry_key.js';
@@ -533,15 +534,7 @@ async function bakePreset(preset, seed, renderer, options, season, { seasonKind,
 }
 
 function yardMaterialKit(plan, kit) {
-  const materialKit = { ...kit, materials: { ...kit.materials } }, known = manifest(kit);
-  for (const [role, ref] of Object.entries(plan.materials || {})) {
-    if (role === 'water' || role.startsWith('pool_')) continue; // Code-side looks, resolved as slots below.
-    const source = kit.materials?.[ref.id] || kit.materials?.[role];
-    materialKit.materials[role] = { ...source, color: ref.color || (known[ref.id]?.household ? undefined : source?.color), asset: known[ref.id] ? ref.id : source?.asset };
-    if (known[ref.id]?.household) materialKit.materials[role].id = ref.id;
-    else if (known[ref.id]) delete materialKit.materials[role].id;
-  }
-  return materialKit;
+  return materialKitWithRefs(kit, yardMaterialRefs(plan), manifest(kit));
 }
 
 function yardMaterialInputs(plan, kit) {

@@ -1,6 +1,7 @@
 import { fingerprint } from './bake/geometry_key.js';
 import { bedPlantRecords, bedPlantRefId } from './bed_plants.js';
-import { BUILTIN_LOOKS } from './builtin_looks.js';
+import { BUILTIN_LOOKS, keepLookMaterialApart } from './builtin_looks.js';
+import { buildingMaterialRefs, hasModelMaterial, materialKitWithRefs, modelMaterialSlot, yardMaterialRefs } from './material_slot.js';
 import { allPorches } from './gutter_presence.js';
 import { hostedGlowParts, hostedGlowPartsByHost } from './hosted_glow_parts.js';
 import { needsFullLevel, resolvePart } from './model_parts.js';
@@ -165,7 +166,7 @@ function kitPicture(record, normals) {
   };
 }
 
-export function copyLook(copy, record, materials = {}, plan = {}) {
+export function copyLook(copy, record, materials, plan = {}, kit = {}) {
   const {asset, piece} = copy;
   const skip = reason => ({look:null, reason});
   if ((piece.keep_materials ?? record?.keep_materials) === true) return skip('keep_materials');
@@ -184,25 +185,29 @@ export function copyLook(copy, record, materials = {}, plan = {}) {
   }
 
   const apart = [];
+  const known = materials
+    ? {...kit.manifest, ...(materials instanceof Map ? Object.fromEntries(materials) : materials)}
+    : kit.manifest || {};
+  const refs = kit.materials || {};
   const wantNormals = piece.normal_maps ?? record.normal_maps ?? false;
   let normals = false;
   const parts = Object.fromEntries(record.parts.map(part => {
     const resolved = resolvePart(part, record.materials, copy.host?.kind === 'fixture' ? undefined : piece.model_materials);
-    const builtIn = Object.hasOwn(BUILTIN_LOOKS, resolved.material);
-    const materialRecord = lookup(materials, resolved.material);
-    // Match applyPartMaterials: missing or archived overrides use the source.
-    const material = builtIn || materialRecord && !materialRecord.archived ? resolved.material : null;
-    const kept = part.opaque === false || part.skinned || part.morph || builtIn
-      || ['blend', 'cutout'].includes(materialRecord?.params?.alpha_mode) || glowing.has(part.key);
+    const material = hasModelMaterial(resolved.material, refs, known) ? resolved.material : null;
+    const slot = material ? modelMaterialSlot(material, refs, known) : null;
+    const entry = slot?.ref && known[slot.ref.id || slot.ref.asset];
+    const kept = part.opaque === false || part.skinned || part.morph || glowing.has(part.key)
+      || slot && keepLookMaterialApart({...slot, entry});
     if (kept) apart.push(part.key);
     // Old stamps do not say whether their immutable source file has a map.
     // Keep the request for those files so the maker can check the actual mesh.
     const hasNormal = !!(wantNormals && !kept && (material
-      ? materialRecord.maps?.normal || Object.keys(materialRecord.files || {}).some(file => normalFile.test(file))
+      ? entry?.maps?.normal || Object.keys(entry?.files || {}).some(file => normalFile.test(file))
       : part.has_normal_map ?? Number.isInteger(part.triangles)));
     normals ||= hasNormal;
-    const picture = builtIn ? BUILTIN_LOOKS[material] : material ? kitPicture(materialRecord, hasNormal) : null;
-    return [part.key, {material, picture, texture:material ? resolved.texture : 'real', tiles:material ? resolved.tiles : 1}];
+    const picture = slot?.builtIn ? BUILTIN_LOOKS[material] : slot ? kitPicture(entry || {}, hasNormal) : null;
+    return [part.key, {material, picture, ...(slot?.ref && {role:slot.role, ref:slot.ref}),
+      texture:material ? resolved.texture : 'real', tiles:material ? resolved.tiles : 1}];
   }));
   if (record.parts.length - apart.length < 2) return skip('no_draw_saving');
 
@@ -217,14 +222,20 @@ const canonical = value => Array.isArray(value) ? value.map(canonical)
 
 export function lookKey(look) {
   const hash = fingerprint();
-  hash.add(JSON.stringify([LOOK_VERSION, canonical(look)]));
+  hash.add(JSON.stringify([LOOK_VERSION, 'lossless-atlas', canonical(look)]));
   return hash.key();
 }
 
 export function planLooks(plan, {records, materials, kit} = {}) {
   const groups = new Map(), looks = new Map(), byCopy = new Map(), skipped = new Map();
+  const known = {...kit?.manifest, ...(materials instanceof Map ? Object.fromEntries(materials) : materials)};
+  const baseKit = {...kit, manifest:known};
+  const yardKit = materialKitWithRefs(baseKit,yardMaterialRefs(plan),known);
+  const buildingKits = new Map((plan.buildings || []).map(building => [building.id,
+    materialKitWithRefs(baseKit,buildingMaterialRefs(plan,building,baseKit),known)]));
   for (const copy of modelCopies(plan, kit)) {
-    const {look, reason} = copyLook(copy, lookup(records, copy.asset), materials, plan);
+    const effectiveKit = copy.host.kind === 'fixture' ? baseKit : buildingKits.get(copy.host.building) || yardKit;
+    const {look, reason} = copyLook(copy, lookup(records, copy.asset), undefined, plan, effectiveKit);
     if (!look) { skipped.set(copy.id, reason); continue; }
     const identity = lookKey({...look, density:'auto', scale:1});
     if (!groups.has(identity)) groups.set(identity, {look, ids:[]});

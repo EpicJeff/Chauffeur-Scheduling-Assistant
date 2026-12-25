@@ -78,6 +78,28 @@ revised.buildings[0].items[1].texture_density = 32;
 const tied = planLooks(revised,{records:{[asset]:{...record,keep_materials:false,texture_density:null}},materials,kit});
 assert.equal(tied.looks.get(tied.byCopy.get('b:item')).density,32);
 
+const finishRecord = {...record, keep_materials:false, glow:[],
+  parts:['wood','steel','stone','mirror','screen','glass','water','wire'].map(key => part(key)),
+  materials:{wood:{material:'oak'},steel:{material:'black_metal'},stone:{material:'granite'},
+    mirror:{material:'mirror'},screen:{material:'screen'},glass:{material:'glass'},
+    water:{material:'water'},wire:{material:'chain_link'}}};
+const finishKey = (color, unrelated = '#fff', roughness) => {
+  const finishKit = {...kit,materials:{trim:{asset:'oak',color,roughness},granite:{asset:'stone',color:'#121212'},
+    door:{color:unrelated}}};
+  const planned = planLooks(revised,{records:{[asset]:finishRecord},materials:{...materials,stone:{}},kit:finishKit});
+  const key = planned.byCopy.get('b:item');
+  assert.deepEqual(planned.looks.get(key)?.apart,['glass','mirror','screen','stone','water','wire']);
+  return key;
+};
+assert.notEqual(finishKey('#123456'),finishKey('#654321'));
+assert.equal(finishKey('#123456'),finishKey('#123456','#000'));
+assert.notEqual(finishKey('#123456','#fff',.3),finishKey('#123456','#fff',.8));
+const changedTrim = structuredClone(revised);
+changedTrim.buildings[0].materials = {trim:{color:'#654321'}};
+const kitTrim = {...kit,materials:{trim:{asset:'oak',color:'#123456'},granite:{asset:'stone',color:'#121212'}}};
+const finishOptions = {records:{[asset]:finishRecord},materials:{...materials,stone:{}},kit:kitTrim};
+assert.equal(planLooks(changedTrim,finishOptions).byCopy.get('b:item'),finishKey('#654321'));
+
 for (const placed of modelCopies(revised,kit)) {
   placed.piece.texture_density = 80;
   placed.piece.keep_materials = true;

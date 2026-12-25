@@ -56,6 +56,39 @@ assert.equal(loadedMesh.geometry.index.count,plain.root.children[0].geometry.ind
 assert.equal(loadedMesh.material.map.image.width,plain.info.width);
 const again = await make(model,{...look,normals:true});
 assert.deepEqual(plain.bytes,again.bytes);
+const canvasCalls = [];
+globalThis.ImageData = class {
+  constructor(pixels,width,height) { Object.assign(this,{pixels,width,height}); }
+};
+globalThis.OffscreenCanvas = class {
+  getContext() { return {putImageData: image => { this.image = image; }}; }
+  async convertToBlob(options) {
+    canvasCalls.push(options);
+    // Use the test's PNG pixel transport behind the WebP MIME type. This
+    // exercises encoder options and the real GLB export/loader extension.
+    return new Blob([encode(this.image)],{type:options.type});
+  }
+};
+const encodedScene = model.clone();
+encodedScene.children[1].material = new THREE.MeshStandardMaterial({
+  roughness:.2,metalness:.7,normalMap:new THREE.DataTexture(new Uint8Array([128,128,255,255]),1,1),
+});
+const webp = await make(encodedScene,{...look,normals:true},{encode:undefined});
+assert.deepEqual(canvasCalls,Array.from({length:3},() => ({type:'image/webp',quality:1})));
+const view = new DataView(webp.bytes);
+const glb = JSON.parse(new TextDecoder().decode(new Uint8Array(webp.bytes,20,view.getUint32(12,true))));
+assert.equal(glb.images.length,3);
+assert.ok(glb.images.every(image => image.mimeType === 'image/webp'));
+assert.ok(glb.textures.every(texture => texture.extensions?.EXT_texture_webp));
+const webpMesh = (await new GLTFLoader().parseAsync(webp.bytes,'')).scene.children[0].children[0];
+assert.deepEqual(webpMesh.material.map.image.data,webp.root.children[0].material.map.image.data);
+assert.ok(webpMesh.material.normalMap);
+assert.equal(webpMesh.material.roughnessMap,webpMesh.material.metalnessMap);
+OffscreenCanvas.prototype.convertToBlob = async function () { return encode(this.image); };
+const png = await make(model,look,{encode:undefined});
+assert.equal(png.root.children[0].material.map.userData.mimeType,'image/png');
+delete globalThis.OffscreenCanvas;
+delete globalThis.ImageData;
 assert.equal(model.children[1].position.x,2);
 assert.equal(model.children[0].geometry.attributes.uv.count,24);
 const controller = new AbortController();
@@ -286,7 +319,56 @@ for (const [rotation,repeat,mirrorUV,reflect,dx,tangents] of [
   }
 }
 
-const {applyPartMaterials} = await import(file('static/twin/twin_library.js'));
+const {applyPartMaterials,kitMaterial,modelMaterialKit} = await import(file('static/twin/twin_library.js'));
+const {copyLook} = await import(file('static/twin/model_looks.js'));
+const {builtinMaterial} = await import(file('static/twin/surface_kinds.js'));
+const finishes = {
+  manifest:{painted_trim:{kind:'geometry'},untinted:{kind:'geometry'},tinted:{params:{tint:'#734923'}},
+    paint:{household:true,params:{roughness:.54,metalness:.38}},stone:{kind:'geometry'}},
+  materials:{trim:{asset:'painted_trim',color:'#a24c31',roughness:.64,metalness:.22},
+    panels:{id:'paint',color:'#789aab'},stainless:{color:'#aabbcc'},roof:{color:'#664422'},
+    granite:{asset:'stone',color:'#333333'}},
+};
+const sharedSlots = new Map();
+const firstTrim = modelMaterialKit(finishes,'low',sharedSlots,() => null).modelMaterial('painted_trim');
+const blueTrim = {...finishes,materials:{...finishes.materials,trim:{...finishes.materials.trim,color:'#2266aa'}}};
+const secondTrim = modelMaterialKit(blueTrim,'low',sharedSlots,() => null).modelMaterial('painted_trim');
+assert.equal(firstTrim.color.getHexString(),'a24c31');
+assert.equal(secondTrim.color.getHexString(),'2266aa');
+for (const [id,role,ref] of [
+  ['painted_trim','trim',finishes.materials.trim], ['trim','trim',finishes.materials.trim],
+  ['untinted','material',{asset:'untinted',color:'#b8b0a4',tint:true}],
+  ['tinted','material',{asset:'tinted',color:'#734923',tint:true}],
+  ['panels','panels',finishes.materials.panels], ['stainless','stainless',finishes.materials.stainless],
+  ['roof','roof',finishes.materials.roof], ['black_metal'], ['satin_nickel'],
+]) {
+  const scene = new THREE.Group();
+  scene.userData.modelTier = 'low';
+  const parts = ['a','b'].map(key => ({key,opaque:true,has_uv:true}));
+  for (const {key} of parts) {
+    const mesh = surface(new THREE.MeshStandardMaterial());
+    mesh.userData.partKey = key;
+    scene.add(mesh);
+  }
+  const record = {model:'model.glb',parts_version:1,parts,materials:{a:{material:id},b:{material:id}}};
+  const {look:planned} = copyLook({asset:'import-test',piece:{normal_maps:true}},record,finishes.manifest,{},finishes);
+  assert.ok(planned,id);
+  applyPartMaterials(scene,record,{},finishes);
+  const high = role ? kitMaterial(role,{...finishes,materials:{[role]:ref}},'high') : builtinMaterial(id);
+  const baked = await make(scene,planned);
+  const material = baked.root.children[0].material;
+  const expected = high.color.clone().convertLinearToSRGB().toArray().map(c => Math.round(255*c));
+  assert.deepEqual(Array.from(material.map.image.data.slice(0,3)),expected,id);
+  assert.ok(Math.abs(material.roughness-high.roughness) < 1e-6,id);
+  assert.ok(Math.abs(material.metalness-high.metalness) < 1e-6,id);
+  assert.equal(baked.info.draws,1,id);
+}
+const graniteScene = model.clone();
+graniteScene.userData.modelTier = 'low';
+const graniteRecord = {parts:[{key:'part-0',has_uv:true}],materials:{'part-0':{material:'granite'}}};
+applyPartMaterials(graniteScene,graniteRecord,{},finishes);
+assert.equal(graniteScene.children[0].material.name,'granite');
+assert.equal((await make(graniteScene,look)).info.draws,2,'the maker keeps a granite shader in a separate draw');
 const kits = [], loadImage = THREE.TextureLoader.prototype.load;
 THREE.TextureLoader.prototype.load = (url,onLoad,_progress,onError) => {
   kits.push(url);
@@ -326,6 +408,11 @@ const limited = await make(big,{...look,density:16},{maxTextureSize:64});
 assert.ok(limited.info.halved && limited.info.density<16);
 const automatic = await make(big,{...look,density:'auto',scale:8});
 assert.ok(automatic.info.density<32 && !automatic.info.halved);
+const nearLimit = new THREE.Group();
+nearLimit.add(new THREE.Mesh(new THREE.PlaneGeometry(10,1),new THREE.MeshStandardMaterial({map:boxMaps[0]})));
+const nearAuto = await make(nearLimit,{...look,density:'auto'});
+assert.ok(nearAuto.info.density >= .7 * 30.9 && nearAuto.info.density < 32);
+assert.equal((await make(nearLimit,{...look,density:32},{maxTextureSize:1024})).info.density,16);
 }
 """
 

@@ -147,8 +147,9 @@ function layout(charts, density, limit, floor) {
       rectangles.push(chart.rect);
     }
   }
-  rectangles.sort((a,b) => Math.max(b.width,b.height)-Math.max(a.width,a.height) || b.height-a.height || b.width-a.width);
   const area = rectangles.reduce((sum,r) => sum+r.width*r.height,0);
+  if (area > limit**2) return null;
+  rectangles.sort((a,b) => Math.max(b.width,b.height)-Math.max(a.width,a.height) || b.height-a.height || b.width-a.width);
   for (let side=SWATCH; side<=limit; side*=2) {
     if (side < floor || side**2 < area) continue;
     for (const [width,height] of [[side,side/2],[side/2,side],[side,side]]) {
@@ -428,11 +429,13 @@ export function bakeLook({parts, density, maxSide, auto, autoSide = 1024}) {
   const side = 2**Math.floor(Math.log2(auto ? Math.min(maxSide,autoSide) : maxSide));
   if (!(side >= SWATCH) || !Number.isFinite(side)) throw new Error('The texture limit must be at least 4 texels.');
   let reached = density, packed;
-  for (let i=0; i<1100; i++) {
+  const step = auto ? 2**(-1/4) : .5;
+  for (let i=0; i<(auto ? 4400 : 1100); i++) {
     packed = layout(charts,reached,side,SWATCH);
     if (packed) break;
-    reached *= .5;
-    if (!reached) break;
+    const next = reached * step;
+    if (!next || next === reached) break;
+    reached = next;
   }
   if (!packed) throw new Error('The look cannot fit its swatches within the texture limit.');
   return { ...fillImage(packed,reached,normals), geometry:mergedGeometry(charts,packed.width,packed.height,normals),

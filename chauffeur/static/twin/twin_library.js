@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { modelLoader, colladaTexturesReady, dropEdgeLines } from './import_loaders.js';
-import { normaliseModel, modelBudget, mergeByMaterial, singlePassMaterial, heavyStandIn, reapplyObjectMaterials, expandKeepMaterials } from './objects.js';
+import { normaliseModel, modelBudget, mergeByMaterial, singlePassMaterial, heavyStandIn, reapplyObjectMaterials, expandKeepMaterials, sourceMaterialOf } from './objects.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { tierModel } from './model_lods.js';
 import { BUILTIN_LOOKS, builtinMaterial } from './surface_kinds.js';
+import { hasModelMaterial, modelMaterialSlot, resolveMaterialSlot, slotLibraryAsset } from './material_slot.js';
 import { stampParts } from './model_levels.js';
 import { opaqueGltfMaterials, opaqueSourcePartKeys, rememberOpaqueSourcePartKeys, forgetAlphaSources, makeOpaque } from './alpha_source.js';
 import { DEFAULT_LOD_PERCENT, DEFAULT_LOD_REDUCE, lodReduce, needsFullLevel, sameLodReduce, resolvePart, fixScale, fixTurnRadians, boxUvFeet, modelUv } from './model_parts.js';
@@ -518,6 +519,8 @@ export function applyMaterialParams(material, entry, ref, role, tier, lookNormal
   return material;
 }
 
+const lookKitRefs = new WeakMap();
+
 export function kitMaterial(role, kit, tier, lookNormals) {
   const ref = kit.materials?.[role] || {};
   const id = ref.id || ref.asset;
@@ -532,6 +535,7 @@ export function kitMaterial(role, kit, tier, lookNormals) {
     metalness: ref.metalness ?? (role === 'stainless' ? 0.8 : role === 'roof' ? 0.45 : 0),
     side: THREE.FrontSide,
   });
+  lookKitRefs.set(material, {role, ref:{ ...ref }});
   material.userData.alphaMode = alphaModeOf(asset, ref);
   material.userData.bakeMaterialId = id || role;
   // Authored tiles retain their real dimensions; legacy kit maps keep 4 ft
@@ -605,11 +609,7 @@ export function kitMaterial(role, kit, tier, lookNormals) {
 // Geometry details must use the same asset as the rendered slot. Built-in looks
 // and household materials do not use the library's geometric siding recipes.
 export function materialSlotAsset(value, defaultRole, kit) {
-  const refs = kit.materials || {};
-  if (!value) return refs[defaultRole]?.asset;
-  const id = value.id || defaultRole;
-  if (Object.hasOwn(BUILTIN_LOOKS, id) || manifest(kit)[id]?.household) return undefined;
-  return refs[id] ? refs[id].asset : id;
+  return slotLibraryAsset(value, defaultRole, kit.materials || {}, manifest(kit));
 }
 
 // Feature slots share the scene's role cache, including across rebuilds and yard.
@@ -627,29 +627,23 @@ export function materialSlot(value, defaultRole, kit, tier, cache, roleMaterial)
     }
     return cache.get(key);
   }
-  const refs = kit.materials || {}, named = refs[value.id];
-  const known = manifest(kit), id = known[value.id]?.household ? value.id : named?.id || named?.asset;
-  if (known[id]?.household) {
+  const refs = kit.materials || {}, known = manifest(kit);
+  const { role, ref, named, household, reuseRole } = resolveMaterialSlot(value, defaultRole, refs, known);
+  if (household) {
     const roleRef = refs[defaultRole];
-    if (!value.color && (roleRef?.id || roleRef?.asset) === id) {
+    if (!value.color && (roleRef?.id || roleRef?.asset) === ref.id) {
       const role = roleMaterial(defaultRole);
       if (role?.name === defaultRole && role.userData.materialKey === materialKey(roleRef, defaultRole, tier, known)) return role;
     }
-    const ref = { ...(named || {}), id, color: value.color || named?.color };
     const key = materialKey(ref, defaultRole, tier, known);
     if (!cache.has(key)) cache.set(key, kitMaterial(defaultRole,
       { ...kit, materials: { ...refs, [defaultRole]: ref } }, tier));
     return cache.get(key);
   }
-  const asset = materialSlotAsset(value, defaultRole, kit);
-  const role = named ? value.id : Object.keys(refs).find(key => refs[key].asset === asset);
-  const ref = named || (role && refs[role]) || { asset,
-    color: known[value.id]?.params?.tint || '#b8b0a4' };
   const key = JSON.stringify(['material-slot', value.id, value.color || null, named || null]);
   if (!cache.has(key)) {
-    const material = (!value.color || value.color === ref.color) && role ? roleMaterial(role)
-      : kitMaterial(role || 'material', { ...kit, materials: { ...refs,
-        [role || 'material']: { ...ref, asset: ref.asset || value.id, color: value.color || ref.color, tint: true } } }, tier);
+    const material = reuseRole ? roleMaterial(role)
+      : kitMaterial(role, { ...kit, materials: { ...refs, [role]:ref } }, tier);
     cache.set(key, material);
   }
   return cache.get(key);
@@ -1052,7 +1046,7 @@ export function applyPartMaterials(root, record = root?.userData.modelRecord || 
     const part = byKey.get(key);
     let resolved = part && resolvePart(part, record.materials || {}, copyMaterials);
     if (!part) { if (record.materials?.[key] || copyMaterials[key]) warn(key); resolved = null; }
-    if (resolved?.material && ((!Object.hasOwn(BUILTIN_LOOKS, resolved.material) && !known[resolved.material]) || known[resolved.material]?.archived)) { warn(key); resolved = null; }
+    if (resolved?.material && !hasModelMaterial(resolved.material, kit.materials || {}, known)) { warn(key); resolved = null; }
     // No override leaves today's tint/lamp material and attributes untouched.
     if (!resolved?.material) {
       if (sharedPartMaterials.has(mesh.material) || mesh.material.userData?.borrowedMaps || resolved?.source === 'copy') mesh.material = original.material;
@@ -1104,10 +1098,16 @@ export function authoredLookPart(mesh) {
   return partOriginals.get(mesh.geometry) || mesh;
 }
 
+export function lookKitSource(material) {
+  for (let source; (source = sourceMaterialOf(material));) material = source;
+  return lookKitRefs.get(material) || {role:material.userData.materialRole, ref:material.userData.materialRef};
+}
+
 export function lookKitMaterial(id, entry, material, normals) {
-  const role = material.userData.materialRole || material.name || 'material';
-  const ref = material.userData.materialRef || {id};
-  const kit = {manifest:{[id]:entry}, materials:{[role]:ref}};
+  const source = lookKitSource(material);
+  const role = source.role || material.name || 'material';
+  const ref = source.ref || {id};
+  const kit = {manifest:{[ref.id || ref.asset || id]:entry}, materials:{[role]:ref}};
   return kitMaterial(role,kit,'high',normals);
 }
 
@@ -1175,13 +1175,17 @@ export function modelMaterialKit(kit, tier, cache, roleMaterial) {
         : m.userData.materialKey === materialKey({id}, m.name, tier, manifest(kit));
     });
     if (existing) return existing;
-    const role = Object.keys(kit.materials || {}).find(r => (kit.materials[r].id || kit.materials[r].asset) === id && !kit.materials[r].color) || 'material';
-    const clean = { ...kit, materials:{...kit.materials, [role]:{id}} };
-    return materialSlot({ id }, role, clean, tier, cache, r => {
-      const candidate = roleMaterial(r), key = materialKey({id}, r, tier, manifest(kit));
+    const known = manifest(kit), { refs, defaultRole, role, reuseRole } = modelMaterialSlot(id, kit.materials || {}, known);
+    const clean = { ...kit, materials:refs };
+    const resolveRole = r => {
+      const ref = refs[r] || {};
+      const candidate = roleMaterial(r), key = materialKey(ref, r, tier, known);
       if (candidate?.userData.materialKey === key) return candidate;
       if (!cache.has(key)) cache.set(key, kitMaterial(r, clean, tier)); return cache.get(key);
-    });
+    };
+    // Shared slot keys for asset aliases do not include the building's ref.
+    // Use the receiving role's material cache directly for those overrides.
+    return reuseRole ? resolveRole(role) : materialSlot({ id }, defaultRole, clean, tier, cache, resolveRole);
   } };
 }
 

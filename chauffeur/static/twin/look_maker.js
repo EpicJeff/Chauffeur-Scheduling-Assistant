@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { clone as cloneSkeletons } from 'three/addons/utils/SkeletonUtils.js';
 import { bakeMatrix } from './objects.js';
-import { authoredLookPart, lookKitMaterial } from './twin_library.js';
+import { authoredLookPart, lookKitMaterial, lookKitSource } from './twin_library.js';
+import { BUILTIN_LOOKS, keepLookMaterialApart } from './builtin_looks.js';
 import { AUTO_DENSITY, AUTO_MAX_SIDE, LOOK_VERSION, lookKey } from './model_looks.js';
 import { METRES_PER_FOOT } from './model_sizing.js';
 import { bakeLook } from './look_worker.js';
@@ -111,6 +112,7 @@ function ranges(mesh) {
 function kept(mesh,range,apart) {
   const m = range.material;
   return apart.has(range.key) || mesh.isSkinnedMesh || mesh.isInstancedMesh
+    || keepLookMaterialApart({builtIn:m.userData.bakeMaterialId,role:lookKitSource(m).role})
     || Object.keys(mesh.geometry.morphAttributes).length > 0 || m.transparent || m.alphaTest > 0
     || m.transmission > 0 || m.emissiveMap || m.emissive?.getHex() > 0 || m.side === THREE.BackSide
     || !m.isMeshStandardMaterial;
@@ -166,7 +168,8 @@ async function collect(look,sources,signal) {
     for (const source of sources.values()) for (const range of source.draw) {
       if (source.keep.includes(range) || loaded.has(range.material)) continue;
       const entry = look.parts?.[range.key];
-      const material = entry?.material && entry.picture ? lookKitMaterial(entry.material,entry.picture,range.material,!!look.normals) : range.material;
+      const material = entry?.material && entry.picture && !Object.hasOwn(BUILTIN_LOOKS,entry.material)
+        ? lookKitMaterial(entry.material,entry.picture,range.material,!!look.normals) : range.material;
       loaded.set(range.material,material);
       if (material !== range.material) temporary.add(material);
     }
@@ -253,15 +256,13 @@ function keptMaterial(source,owned) {
   return material;
 }
 
-async function encodeImage({width,height,pixels,kind}) {
+async function encodeImage({width,height,pixels}) {
   const canvas = new OffscreenCanvas(width,height);
   canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(pixels),width,height),0,0);
-  if (kind === 'color') {
-    try {
-      const webp = await canvas.convertToBlob({type:'image/webp',quality:.9});
-      if (webp.type === 'image/webp') return webp;
-    } catch { /* A PNG works on browsers without a WebP encoder. */ }
-  }
+  try {
+    const webp = await canvas.convertToBlob({type:'image/webp',quality:1});
+    if (webp.type === 'image/webp') return webp;
+  } catch { /* A PNG works on browsers without a WebP encoder. */ }
   return canvas.convertToBlob({type:'image/png'});
 }
 
@@ -339,8 +340,9 @@ export async function makeLook(model, look, {signal,maxTextureSize = 4096,encode
     for (const texture of [map,rm,exportedNormal]) if (texture) {
       const {data:pixels,width,height} = texture.image;
       const blob = await untilAbort(() => encode({width,height,pixels,kind:texture.name},signal),signal);
-      if (!(blob instanceof Blob) || !blob.size || !['image/png','image/webp'].includes(blob.type)
-          || texture !== map && blob.type !== 'image/png') throw new Error('The model look encoder did not produce a supported image.');
+      if (!(blob instanceof Blob) || !blob.size || !['image/png','image/webp'].includes(blob.type)) {
+        throw new Error('The model look encoder did not produce a supported image.');
+      }
       texture.userData.mimeType = blob.type; encoded.set(texture.image,blob);
     }
     const root = new THREE.Group();
