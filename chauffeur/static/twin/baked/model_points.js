@@ -2,13 +2,13 @@ import * as THREE from 'three';
 import {fingerprint} from '../bake/geometry_key.js';
 import {copyId, opaque} from '../bake/model_occluder_meshes.js';
 import {placedCopies} from '../bake/model_occluders.js';
-import {bakeAuthoredMaterial} from '../bake/source.js';
+import {bakeAuthoredGlow, bakeAuthoredMaterial} from '../bake/source.js';
 import {FT} from '../twin_light_math.js';
 
 const countOf = geometry => geometry.index?.count ?? geometry.attributes.position.count;
 const vertexAt = (geometry, offset) => geometry.index?.getX(offset) ?? offset;
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-const rounded = value => Math.round(value * 1e4) || 0;
+export const rounded = value => Math.round(value * 1e4) || 0;
 
 function packedArray(attribute) {
     if (!attribute || attribute.normalized || attribute.isInterleavedBufferAttribute
@@ -40,6 +40,8 @@ function triangleEdges(positions, transform, maxFeet) {
         return edge.lengthSq() / limit;
     };
 }
+
+const splitParents = new WeakMap();
 
 export function splitLongEdges(geometry, scale, maxFeet = 1) {
     const transform = new THREE.Matrix3();
@@ -92,11 +94,17 @@ export function splitLongEdges(geometry, scale, maxFeet = 1) {
     // with separate indices. Short edges are never bisected.
     function emit(a, b, c) {
         const ab = length(a, b), bc = length(b, c), ca = length(c, a);
-        if (Math.max(ab, bc, ca) <= 1) {
+        const longest = Math.max(ab, bc, ca);
+        if (longest <= 1) {
             indices.push(a, b, c);
         } else {
-            if (bc > ab && bc >= ca) { [a, b, c] = [b, c, a]; }
-            else if (ca > ab && ca > bc) { [a, b, c] = [c, a, b]; }
+            // Equivalent baked vertices and world matrices can disagree in the
+            // last Float32 digits. Prefer the first long edge when lengths tie.
+            const tied = length => length > 1 && longest - length <= longest * 1e-6;
+            if (!tied(ab)) {
+                if (tied(bc)) [a, b, c] = [b, c, a];
+                else [a, b, c] = [c, a, b];
+            }
             const mid = midpoint(a, b);
             emit(a, mid, c);
             emit(mid, b, c);
@@ -117,6 +125,7 @@ export function splitLongEdges(geometry, scale, maxFeet = 1) {
     split.name = geometry.name;
     split.userData = {...geometry.userData};
     split.setIndex(indices);
+    splitParents.set(split, Uint32Array.from(parents.flat()));
     for (const [name, attribute] of Object.entries(geometry.attributes)) {
         const stride = attribute.itemSize;
         const data = name === 'position' ? new Float32Array(coords) : components(attribute, null, parents.length);
@@ -139,14 +148,14 @@ const MERGE_DISTANCE_SQ = MERGE_DISTANCE ** 2;
 const CELL_SIZE = MERGE_DISTANCE * 4;
 // Look across a face at equality too, allowing for round-off in cell coordinates.
 const FACE = .25 + 1e-12;
-const NORMAL_DOT = Math.cos(15 * Math.PI / 180);
+const NORMAL_DOT = 0.9659258262890683;
 
 function axesScale(matrix) {
     const e = matrix.elements;
     const sx = Math.hypot(e[0], e[1], e[2]);
     const sy = Math.hypot(e[4], e[5], e[6]);
     const sz = Math.hypot(e[8], e[9], e[10]);
-    const tolerance = 64 * Number.EPSILON;
+    const tolerance = 1e-6;
     if (!(sx > 0 && sy > 0 && sz > 0)
         || Math.abs(e[0] * e[4] + e[1] * e[5] + e[2] * e[6]) > tolerance * sx * sy
         || Math.abs(e[0] * e[8] + e[1] * e[9] + e[2] * e[10]) > tolerance * sx * sz
@@ -261,13 +270,15 @@ export function openingDoors(plan) {
     return doors;
 }
 
-export function materialSkip(material) {
+export function materialSkip(material, node) {
     if (Array.isArray(material)) return 'multiple materials';
     if (!material) return 'missing material';
     if (material.name === 'glass' || material.transmission > 0) return 'glass';
     if (material.alphaTest > 0 || material.userData.alphaMode === 'cutout') return 'cut-out';
     if (material.name === 'fixture' || material.userData.fixtureModelGlow
-        || material.emissiveMap || material.emissiveIntensity > 0 && material.emissive?.getHex()) return 'glow';
+        || material.userData.fixtureModelGlowIds?.length || material.userData.objectLight
+        || node?.userData.objectLight || node?.userData.fixtureModelGlow || node?.userData.fixtureModelGlowIds?.length
+        || material.emissiveMap || bakeAuthoredGlow(material).some(value => value > 0)) return 'glow';
     if (material.transparent && !material.userData.viewingOpaque) return 'transparent';
     return opaque(material) ? null : 'non-shadowing material';
 }
@@ -291,27 +302,82 @@ function geometryState(geometry) {
     return state;
 }
 
-function geometryRange(geometry, start, end) {
-    if (start === 0 && end === countOf(geometry) && !geometry.groups.length
-        && geometry.drawRange.start === 0 && geometry.drawRange.count >= end) return geometry;
-    const cache = geometryState(geometry).ranges, key = `${start}:${end}`;
+// A negative world determinant reverses which end of the drawn triangle is first.
+export function frontCorner(offset, mirrored) {
+    return mirrored ? offset + 2 - 2 * (offset % 3) : offset;
+}
+
+function indexAttribute(indices, corners) {
+    const ArrayType = corners > 65535 ? Uint32Array : Uint16Array;
+    return new THREE.BufferAttribute(new ArrayType(indices), 1);
+}
+
+function geometryRange(part) {
+    const {node: {geometry}, start, count, mirrored, indices} = part;
+    if (part.whole && !mirrored && !geometry.index && !geometry.groups.length) return geometry;
+    const cache = geometryState(geometry).ranges, key = `${start}:${count}:${mirrored}`;
     if (cache.has(key)) return cache.get(key);
-    const vertices = [], indices = [], used = new Map();
-    for (let offset = start; offset < end; offset++) {
-        const vertex = vertexAt(geometry, offset);
-        if (!used.has(vertex)) {
-            used.set(vertex, vertices.length);
-            vertices.push(vertex);
-        }
-        indices.push(used.get(vertex));
-    }
     const slice = new THREE.BufferGeometry();
-    if (geometry.index) slice.setIndex(indices);
+    if (indices) slice.setIndex(indexAttribute(indices, part.corners));
     for (const [name, attribute] of Object.entries(geometry.attributes)) {
-        slice.setAttribute(name, new THREE.BufferAttribute(components(attribute, vertices), attribute.itemSize));
+        const values = new Float32Array(part.corners * attribute.itemSize);
+        copyComponents(attribute, part.vertex, values, 0, part.corners);
+        slice.setAttribute(name, new THREE.BufferAttribute(values, attribute.itemSize));
     }
+    slice.morphAttributes = geometry.morphAttributes;
     cache.set(key, slice);
     return slice;
+}
+
+function copyComponents(attribute, vertex, values, from, to) {
+    const stride = attribute.itemSize;
+    const packed = packedArray(attribute);
+    for (let i = from; i < to; i++) {
+        const source = vertex(i);
+        for (let k = 0; k < stride; k++) {
+            values[i * stride + k] = packed ? packed[source * stride + k] : attribute.getComponent(source, k);
+        }
+    }
+}
+
+function budget(pause) {
+    let start = performance.now();
+    return {
+        due: () => !!pause && performance.now() - start >= 6,
+        async yield() {
+            await pause();
+            start = performance.now();
+        },
+    };
+}
+
+const BATCH = 4096;
+
+async function numberCorners(part, clock) {
+    const {node: {geometry}, start, count, mirrored} = part;
+    if (!geometry.index) {
+        part.corners = count;
+        part.vertex = i => start + frontCorner(i, mirrored);
+        return;
+    }
+    const countPosition = geometry.attributes.position.count;
+    const sourceToPart = new Uint32Array(countPosition);
+    const vertices = new Uint32Array(Math.min(count, countPosition)), indices = new Uint32Array(count);
+    const index = geometry.index.array;
+    let corners = 0;
+    for (let offset = 0; offset < count; offset += BATCH) {
+        const stop = Math.min(count, offset + BATCH);
+        for (let i = offset; i < stop; i++) {
+            const source = index[start + frontCorner(i, mirrored)];
+            if (!sourceToPart[source]) {
+                vertices[corners] = source;
+                sourceToPart[source] = ++corners;
+            }
+            indices[i] = sourceToPart[source] - 1;
+        }
+        if (clock.due()) await clock.yield();
+    }
+    Object.assign(part, {vertices: vertices.subarray(0, corners), indices, corners, vertex: i => vertices[i]});
 }
 
 function geometryHash(geometry) {
@@ -367,15 +433,20 @@ function meshHash(geometryHash, matrix) {
     return hash.key();
 }
 
-export async function modelCopies(root, plan, {pause} = {}) {
-    let sliceStart = pause ? performance.now() : 0;
-    root.updateWorldMatrix(true, true);
+export async function walkModelParts(root, plan, {pause, clock = budget(pause)} = {}) {
     const doors = openingDoors(plan);
     const placed = new Set(placedCopies(plan).map(copy => copy.id));
-    for (const b of plan.buildings || []) for (const opening of b.openings || []) {
-        if (opening.model) placed.add(copyId({kind: 'opening', buildingId: b.id, pieceId: opening.id}));
+    const robots = new Set();
+    const mobile = piece => ['mower', 'robot_vacuum', 'robot_mop'].includes(piece.object_kind);
+    for (const b of plan.buildings || []) {
+        for (const opening of b.openings || []) {
+            if (opening.model) placed.add(copyId({kind: 'opening', buildingId: b.id, pieceId: opening.id}));
+        }
+        for (const item of b.items || []) if (mobile(item)) robots.add(`item:${b.id}:${item.id}`);
     }
-    const copies = new Map(), skipped = {}, drawnNodes = new Set();
+    for (const piece of plan.site?.furniture || []) if (mobile(piece)) robots.add(`furniture:${piece.id}`);
+    const copies = new Map(), skipped = {}, drawnNodes = new Set(), seen = new Set();
+    root.updateWorldMatrix(true, false);
     function* visit(node, owner = null, path = [], moving = null, fixture = null) {
         yield;
         const d = node.userData;
@@ -383,12 +454,17 @@ export async function modelCopies(root, plan, {pause} = {}) {
         if (own && own !== owner) path = [];
         owner = own || owner;
         fixture = d.fixtureModel == null ? fixture : own;
-        moving ||= movingReason(node, doors);
+        moving ||= movingReason(node, doors) || (robots.has(owner) ? 'robot' : null);
+        if (moving && placed.has(owner)) seen.add(owner);
+        if (d.pendingImport || d.ghost) return;
         if (node.isLOD) {
             // Low uses Far when supplied and otherwise uses Full.
             const far = node.levels.find(({object}) => object.userData.modelMaterialKey?.[1] === 'lod2.glb');
             const level = far || node.levels[0];
-            if (level) yield* visit(level.object, owner, path, moving, fixture);
+            if (level) {
+                level.object.updateWorldMatrix(false, false);
+                yield* visit(level.object, owner, path, moving, fixture);
+            }
             return;
         }
         const geometry = node.geometry;
@@ -397,43 +473,73 @@ export async function modelCopies(root, plan, {pause} = {}) {
             const total = countOf(geometry);
             const entries = d.snapRanges || geometry.userData.snapRanges || [{...d, start: 0, count: total}];
             const material = bakeAuthoredMaterial(root, node) || node.material;
+            const mirrored = node.matrixWorld.determinant() < 0;
             for (const range of entries) {
                 const id = (range.fixtureModel != null ? `fixture:${range.fixtureModel}` : null) || copyId(range) || fixture || owner;
                 if (!placed.has(id)) continue;
                 drawnNodes.add(node);
-                const reason = moving || movingReason({userData: range}, doors) || materialSkip(material)
+                const reason = moving || movingReason({userData: range}, doors) || (robots.has(id) ? 'robot' : null)
+                    || materialSkip(material, node)
                     || (node.isInstancedMesh ? 'instanced mesh' : null);
                 if (reason) {
+                    seen.add(id);
                     skipped[reason] = (skipped[reason] || 0) + 1;
+                    yield;
                     continue;
                 }
                 const start = Math.max(range.start, geometry.drawRange.start);
                 const end = Math.min(range.start + range.count, total, geometry.drawRange.start + geometry.drawRange.count);
                 if (end <= start) continue;
                 if (start % 3 || end % 3) throw new Error('Baked model ranges must align with whole triangles.');
-                const source = geometryRange(geometry, start, end);
-                const matrix = node.matrixWorld.clone();
-                const prepared = prepareGeometry(source, matrix);
-                if (!copies.has(id)) copies.set(id, []);
-                const modelPath = [...path, range.partKey || d.partKey || material.name];
-                copies.get(id).push({path: modelPath, geometry: prepared.geometry, points: prepared.points,
-                    orderKey: meshHash(prepared.geometryHash, matrix), matrix, material, source: node,
-                    addedTriangles: (countOf(prepared.geometry) - countOf(source)) / 3});
-                yield;
+                seen.add(id);
+                yield {id, node, start, count: end - start, whole: start === 0 && end === total,
+                    matrix: node.matrixWorld.clone(), material, mirrored,
+                    path: [...path, range.partKey || d.partKey || material.name]};
             }
         }
         for (const child of node.children) {
+            child.updateWorldMatrix(false, false);
             yield* visit(child, owner, owner ? [...path, child.name] : [], moving, fixture);
         }
     }
-    for (const _ of visit(root)) {
-        if (pause && performance.now() - sliceStart >= 8) {
-            await pause();
-            sliceStart = performance.now();
+    for (const part of visit(root)) {
+        if (part) {
+            await numberCorners(part, clock);
+            if (!copies.has(part.id)) copies.set(part.id, []);
+            copies.get(part.id).push(part);
         }
+        if (clock.due()) await clock.yield();
     }
+    const missing = [...placed].filter(id => !seen.has(id) && !doors.has(id) && !robots.has(id)).sort(compare);
+    return {copies, skipped, drawnNodes, missing};
+}
+
+function nodeWinding(front) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.attributes = {...front.attributes};
+    const count = countOf(front);
+    const index = new Uint32Array(count);
+    for (let i = 0; i < count; i++) index[i] = vertexAt(front, frontCorner(i, true));
+    geometry.setIndex(indexAttribute(index, front.attributes.position.count));
+    return geometry;
+}
+
+export async function modelCopies(root, plan, {pause} = {}) {
+    const clock = budget(pause);
+    const {copies, skipped, drawnNodes, missing} = await walkModelParts(root, plan, {clock});
     const ordered = [];
-    for (const [id, meshes] of [...copies].sort(([a], [b]) => compare(a, b))) {
+    for (const [id, parts] of [...copies].sort(([a], [b]) => compare(a, b))) {
+        const meshes = [];
+        for (const part of parts) {
+            const source = geometryRange(part);
+            const prepared = prepareGeometry(source, part.matrix);
+            const front = prepared.geometry;
+            meshes.push({path: part.path, geometry: part.mirrored ? nodeWinding(front) : front,
+                front, part, points: prepared.points, orderKey: meshHash(prepared.geometryHash, part.matrix),
+                matrix: part.matrix, material: part.material,
+                addedTriangles: (countOf(front) - part.count) / 3});
+            if (clock.due()) await clock.yield();
+        }
         meshes.sort((a, b) => {
             for (let i = 0; i < Math.min(a.path.length, b.path.length); i++) {
                 const left = a.path[i], right = b.path[i];
@@ -452,21 +558,18 @@ export async function modelCopies(root, plan, {pause} = {}) {
             addedTriangles += mesh.addedTriangles;
         }
         ordered.push({id, meshes, hash: hash.key(), count, addedTriangles});
-        if (pause && performance.now() - sliceStart >= 8) {
-            await pause();
-            sliceStart = performance.now();
-        }
+        if (clock.due()) await clock.yield();
     }
-    return Object.assign(ordered, {skipped, drawnNodes});
+    return Object.assign(ordered, {skipped, drawnNodes, missing});
 }
 
 export function placePoints(copies, {page}) {
     if (!Number.isSafeInteger(page) || page <= 0) throw new Error('Model points need a positive integer page size.');
     let total = 0;
     const models = [];
-    for (const {id, hash, count} of [...copies].sort((a, b) => compare(a.id, b.id))) {
+    for (const {id, count} of [...copies].sort((a, b) => compare(a.id, b.id))) {
         if (!count) continue;
-        models.push({id, hash, first: total, count});
+        models.push({id, first: total, count});
         total += count;
     }
     return {models, vertexPages: Math.ceil(total / page ** 2), total};
@@ -477,46 +580,147 @@ export function pointTexel(number, {page, pages}) {
     return {page: pages + Math.floor(number / page ** 2), x: within % page, y: Math.floor(within / page)};
 }
 
-const bindings = new WeakMap();
-export function bindPoints(copies, models) {
-    const byId = new Map(models.map(model => [model.id, model]));
-    const starts = new Map();
-    for (const copy of copies) {
-        const model = byId.get(copy.id);
-        const match = model?.hash === copy.hash && model.count === copy.count;
-        starts.set(copy.id, match ? model.first : null);
-        for (const mesh of copy.meshes) {
-            const source = mesh.unboundGeometry || mesh.geometry;
-            if (!match) {
-                mesh.geometry = source;
-                continue;
-            }
-            mesh.unboundGeometry = source;
-            if (!bindings.has(source)) bindings.set(source, new Map());
-            const cache = bindings.get(source);
-            const indices = mesh.points.index;
-            const key = mesh.first;
-            let entries = cache.get(key);
-            if (!entries) cache.set(key, entries = []);
-            let bound = entries.find(candidate => indices.every((value, i) =>
-                value + mesh.first === candidate.attributes.bakedPoint.getX(i)));
-            if (!bound) {
-                bound = new THREE.BufferGeometry();
-                bound.name = source.name;
-                bound.userData = {...source.userData};
-                bound.index = source.index;
-                bound.attributes = {...source.attributes};
-                bound.setDrawRange(source.drawRange.start, source.drawRange.count);
-                for (const {start, count, materialIndex} of source.groups) bound.addGroup(start, count, materialIndex);
-                bound.boundingBox = source.boundingBox?.clone() ?? null;
-                bound.boundingSphere = source.boundingSphere?.clone() ?? null;
-                const attribute = new THREE.BufferAttribute(indices.map(value => value + mesh.first), 1);
-                attribute.gpuType = THREE.IntType;
-                bound.setAttribute('bakedPoint', attribute);
-                entries.push(bound);
-            }
-            mesh.geometry = bound;
+function checkCorners(part) {
+    const position = part.node.geometry.attributes.position;
+    const p = new THREE.Vector3();
+    const at = i => p.fromBufferAttribute(position, part.vertex(i)).applyMatrix4(part.matrix);
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    const low = [0, 0, 0], high = [0, 0, 0];
+    for (let i = 0; i < part.corners; i++) {
+        at(i);
+        for (let axis = 0; axis < 3; axis++) {
+            const v = p.getComponent(axis);
+            if (v < min[axis]) { min[axis] = v; low[axis] = i; }
+            if (v > max[axis]) { max[axis] = v; high[axis] = i; }
         }
     }
-    return starts;
+    const chosen = new Set([...low, ...high]);
+    const size = Math.min(16, part.corners);
+    const spread = size - chosen.size;
+    for (let i = 1; i <= spread; i++) chosen.add(Math.floor(i * (part.corners - 1) / (spread + 1)));
+    for (let i = 0; chosen.size < size; i++) chosen.add(i);
+    return [...chosen].map(i => [i, ...at(i).toArray()]);
+}
+
+export function pointMapRows(copies, {models}) {
+    const counts = new Map(models.map(model => [model.id, model.count]));
+    return copies.map(({id, meshes}) => ({
+        id, count: counts.get(id), parts: meshes.map(mesh => {
+            const parents = splitParents.get(mesh.front);
+            return {corners: mesh.part.corners, parents, triangles: parents && mesh.front.index.array,
+                points: mesh.points.index.map(point => mesh.first + point), check: checkCorners(mesh.part)};
+        }),
+    }));
+}
+
+function matches(part, saved, world) {
+    if (part.corners !== saved.corners) return false;
+    const pos = part.node.geometry.attributes.position;
+    for (const [i, x, y, z] of saved.check) {
+        world.fromBufferAttribute(pos, part.vertex(i)).applyMatrix4(part.matrix);
+        const distance = (world.x - x) ** 2 + (world.y - y) ** 2 + (world.z - z) ** 2;
+        if (!(distance <= .001 ** 2)) return false;
+    }
+    return true;
+}
+
+async function litGeometry(part, saved, first, clock) {
+    const {node: {geometry: source}, start, whole, mirrored, corners} = part;
+    const split = !!saved.parents.length;
+    const geometry = new THREE.BufferGeometry();
+    geometry.name = source.name;
+    const native = !split && (whole || !source.index);
+    const numbers = new Int32Array(!split && whole ? source.attributes.position.count : saved.points.length);
+    if (native && whole) {
+        geometry.attributes = {...source.attributes};
+        geometry.index = source.index;
+        geometry.morphAttributes = source.morphAttributes;
+        geometry.morphTargetsRelative = source.morphTargetsRelative;
+        geometry.boundingBox = source.boundingBox?.clone() ?? null;
+        geometry.boundingSphere = source.boundingSphere?.clone() ?? null;
+        geometry.setDrawRange(source.drawRange.start, source.drawRange.count);
+        for (const group of source.groups) geometry.addGroup(group.start, group.count, group.materialIndex);
+    } else {
+        for (const [name, attribute] of Object.entries(source.attributes)) {
+            const stride = attribute.itemSize;
+            const values = new Float32Array(numbers.length * stride);
+            const vertex = native ? i => start + i : part.vertex;
+            for (let offset = 0; offset < corners; offset += BATCH) {
+                copyComponents(attribute, vertex, values, offset, Math.min(corners, offset + BATCH));
+                if (clock.due()) await clock.yield();
+            }
+            for (let offset = 0; offset < saved.parents.length; offset += 2 * BATCH) {
+                const stop = Math.min(saved.parents.length, offset + 2 * BATCH);
+                for (let i = offset; i < stop; i += 2) {
+                    const dest = (corners + i / 2) * stride;
+                    const a = saved.parents[i] * stride, b = saved.parents[i + 1] * stride;
+                    for (let k = 0; k < stride; k++) values[dest + k] = (values[a + k] + values[b + k]) / 2;
+                }
+                if (clock.due()) await clock.yield();
+            }
+            geometry.setAttribute(name, new THREE.BufferAttribute(values, stride));
+        }
+        const triangles = split ? saved.triangles : part.indices;
+        if (triangles) {
+            const ArrayType = numbers.length > 65535 ? Uint32Array : Uint16Array;
+            const index = new ArrayType(triangles.length);
+            for (let offset = 0; offset < index.length; offset += BATCH) {
+                const stop = Math.min(index.length, offset + BATCH);
+                for (let i = offset; i < stop; i++) index[i] = triangles[frontCorner(i, mirrored)];
+                if (clock.due()) await clock.yield();
+            }
+            geometry.setIndex(new THREE.BufferAttribute(index, 1));
+        }
+    }
+    const dest = native ? (whole ? part.vertex : i => part.vertex(i) - start) : i => i;
+    for (let offset = 0; offset < saved.points.length; offset += BATCH) {
+        const stop = Math.min(saved.points.length, offset + BATCH);
+        for (let i = offset; i < stop; i++) numbers[dest(i)] = first + saved.points[i];
+        if (clock.due()) await clock.yield();
+    }
+    const attribute = new THREE.BufferAttribute(numbers, 1);
+    attribute.gpuType = THREE.IntType;
+    geometry.setAttribute('bakedPoint', attribute);
+    return geometry;
+}
+
+export async function applyPoints(root, plan, file, models, {pause} = {}) {
+    const clock = budget(pause);
+    const {copies} = await walkModelParts(root, plan, {clock});
+    const world = new THREE.Vector3(), lit = [], unlit = [];
+    const byId = new Map(models.map(model => [model.id, model]));
+    const ids = new Set([...byId.keys(), ...copies.keys()]);
+    for (const id of ids) {
+        const parts = copies.get(id), model = byId.get(id), saved = file?.get(id);
+        if (!parts || !model || !saved || model.count !== saved.count
+            || model.first + model.count > 2 ** 31 || parts.length !== saved.parts.length) {
+            unlit.push({id, reason: parts ? 'Baked points are missing or do not cover every drawn part'
+                : 'Model missing from the scene'});
+            continue;
+        }
+        const used = new Set(), pairs = [];
+        for (const part of parts) {
+            let i = 0;
+            for (; i < saved.parts.length; i++) {
+                if (!used.has(i) && matches(part, saved.parts[i], world)) break;
+                if (clock.due()) await clock.yield();
+            }
+            if (i === saved.parts.length) break;
+            used.add(i);
+            pairs.push([part, saved.parts[i]]);
+            if (clock.due()) await clock.yield();
+        }
+        if (pairs.length !== parts.length) {
+            unlit.push({id, reason: 'A drawn part differs from the baked model'});
+            continue;
+        }
+        const bound = [];
+        for (const [part, row] of pairs) {
+            const {node, start, count, matrix, material} = part;
+            bound.push({node, start, count, matrix, material, geometry: await litGeometry(part, row, model.first, clock)});
+        }
+        lit.push({id, parts: bound});
+        if (clock.due()) await clock.yield();
+    }
+    return {lit, unlit};
 }

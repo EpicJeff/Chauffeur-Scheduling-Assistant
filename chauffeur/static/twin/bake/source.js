@@ -10,6 +10,14 @@ const providers = new WeakMap(), sources = new WeakMap(), madeRoots = new WeakSe
 const clonedGeometry = new WeakSet(), beforeAtlas = new WeakMap();
 // Meshes can move intact between provider roots during building reuse.
 const authoredByMesh = new WeakMap();
+const authoredGlow = new WeakMap();
+export function bakeAuthoredGlow(material) {
+  if (!authoredGlow.has(material)) {
+    const rgb = material.emissive?.toArray().map(value => value * (material.emissiveIntensity ?? 1));
+    authoredGlow.set(material, rgb || [0, 0, 0]);
+  }
+  return authoredGlow.get(material);
+}
 // A drawn provider root and the neutral root it made are the same place. Receiver
 // matching names meshes relative to it (bindings.js domain), never by the drawn
 // parents above it: the yard is drawn under the twin's 'site' group, while its
@@ -85,7 +93,10 @@ export function cloneBakeGeometry(root,children=root.children) {
 }
 export function captureBakeMaterials(root) {
   root.traverse(mesh => {
-    if (mesh.isMesh && mesh.material && !authoredByMesh.has(mesh)) authoredByMesh.set(mesh, mesh.material);
+    if (mesh.isMesh && mesh.material && !authoredByMesh.has(mesh)) {
+      authoredByMesh.set(mesh, mesh.material);
+      for (const material of [].concat(mesh.material)) if (material) bakeAuthoredGlow(material);
+    }
   });
 }
 export function bakeAuthoredMaterial(root, mesh) { return authoredByMesh.get(mesh); }

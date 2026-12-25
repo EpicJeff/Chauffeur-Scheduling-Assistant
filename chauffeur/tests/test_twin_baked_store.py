@@ -52,7 +52,7 @@ def png(width=64, height=64, extra=b'', color=2, interlace=0):
 
 def body(key, data, tiles=(0,), columns=1):
     return {'version': 1, 'key': key, 'inputs': 'f' * 32, 'layout': 'layout', 'page': 64,
-            'pages': 1, 'vertexPages': 0, 'models': [],
+            'pages': 1, 'vertexPages': 0, 'models': [], 'points': None,
             'layers': [{'id': 'sky', 'kind': 'sky', 'scale': 1 if tiles else 0, 'tiles': list(tiles),
                         'columns': columns, 'bytes': len(data)}]}
 
@@ -138,6 +138,48 @@ def test_manifest_cache():
         assert twin_baked._manifest(path.parent) is None
 
 
+def test_points():
+    key = KEYS[0]
+    data = zlib.compress(b'BPT1' + bytes(20))
+    manifest = {**body(key, b'', tiles=(), columns=0), 'vertexPages': 1,
+                'models': [{'id': 'furniture:a', 'first': 0, 'count': 4}],
+                'points': {'bytes': len(data)}}
+    with tempfile.TemporaryDirectory() as folder, patch.object(twin_store, 'DATA_DIR', folder), Ctx() as c:
+        runner = {'X-Runner-Token': mint(c)}
+        base = f'{BASE}/{key}'
+        url = f'{base}/points.bin'
+        assert c.client.put(base, headers=runner, json=manifest).status_code == 400
+        assert c.client.get(url, headers=c.panel).status_code == 404
+        assert c.client.put(url, headers=c.panel, content=data).status_code == 403
+        for invalid in (b'invalid', zlib.compress(b'wrong magic')):
+            assert c.client.put(url, headers=runner, content=invalid).status_code == 400
+        assert c.client.put(url, headers=runner, content=data).json() == {'bytes': len(data)}
+        assert c.client.get(url, headers=c.panel).status_code == 404
+        absent = {**manifest, 'models': [], 'points': None}
+        wrong = {**manifest, 'points': {'bytes': len(data) + 1}}
+        for invalid in (absent, wrong):
+            assert c.client.put(base, headers=runner, json=invalid).status_code == 400
+        assert c.client.put(base, headers=runner, json=manifest).status_code == 200
+        for reader in (c.panel, c.mum, runner):
+            response = c.client.get(url, headers=reader)
+            assert response.status_code == 200 and response.content == data
+            assert response.headers['cache-control'] == 'private, max-age=31536000, immutable'
+        assert c.client.get(url).status_code == 401
+        assert c.client.put(url, headers=runner, content=data).status_code == 409
+        with patch.object(twin_baked, 'MAX_UPLOAD_BYTES', len(data) - 1):
+            assert c.client.put(url, headers=runner, content=data).status_code == 413
+        twin_baked.current()['points']['bytes'] = 0
+        with patch.object(twin_baked, 'validate_baked', wraps=twin_baked.validate_baked) as validate:
+            assert c.client.get(url, headers=c.panel).content == data
+            assert validate.call_count == 0
+        path = Path(folder) / 'baked' / key / 'points.bin'
+        path.write_bytes(data + b'x')
+        assert twin_baked.current() is None
+        assert c.client.get(url, headers=c.panel).status_code == 404
+        path.unlink()
+        assert twin_baked.manifest(key) is None
+
+
 def test_routes():
     key, second, *_ = KEYS
     data = png()
@@ -174,6 +216,7 @@ def test_routes():
 
 
 if __name__ == '__main__':
+    test_points()
     test_examples()
     test_store()
     test_manifest_cache()

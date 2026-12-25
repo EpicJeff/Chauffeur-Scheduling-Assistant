@@ -11,7 +11,7 @@ import {mix} from '../../static/twin/baked/light_mix.js';
 const status = document.querySelector('#status');
 const renderer = new WebGLRenderer();
 const manifest = {version: 1, key: '0'.repeat(32), inputs: '1'.repeat(32), layout: 'test', page: 1024,
-    pages: 2, vertexPages: 1, models: [], layers: []};
+    pages: 2, vertexPages: 1, models: [], points: null, layers: []};
 const urls = new Map(), sources = new Map();
 const word = x => Uint8Array.of(x >>> 24, x >>> 16, x >>> 8, x);
 function chunk(name, data) {

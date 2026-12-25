@@ -9127,6 +9127,43 @@ def house_put_baked_manifest(key: str, body: dict):
         raise HTTPException(400, str(exc)) from exc
 
 
+@app.get('/api/house/baked/{key}/points.bin')
+def house_baked_points(key: str):
+    from services import twin_baked
+    try:
+        data = twin_baked.read_points(key)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, 'That baked model points file does not exist.') from exc
+    return Response(data, media_type='application/octet-stream',
+                    headers={'Cache-Control': 'private, max-age=31536000, immutable'})
+
+
+@app.put('/api/house/baked/{key}/points.bin')
+async def house_put_baked_points(key: str, request: Request):
+    from services import twin_baked
+    try:
+        twin_baked.check_key(key)
+        data = await _baked_upload(request, 'points file')
+        await asyncio.to_thread(twin_baked.save_points, key, data)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except twin_baked.LayerConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {'bytes': len(data)}
+
+
+async def _baked_upload(request, kind):
+    from services import twin_baked
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > twin_baked.MAX_UPLOAD_BYTES:
+            raise HTTPException(413, f'A single baked light {kind} upload can be at most 64 MB.')
+        data.extend(chunk)
+    return data
+
+
 @app.get('/api/house/baked/{key}/{layer}.png')
 def house_baked_layer(key: str, layer: str):
     from services import twin_baked
@@ -9146,11 +9183,7 @@ async def house_put_baked_layer(key: str, layer: str, request: Request):
     try:
         twin_baked.check_key(key)
         twin_baked.check_layer(layer)
-        data = bytearray()
-        async for chunk in request.stream():
-            if len(data) + len(chunk) > twin_baked.MAX_UPLOAD_BYTES:
-                raise HTTPException(413, 'A single baked light layer upload can be at most 64 MB.')
-            data.extend(chunk)
+        data = await _baked_upload(request, 'layer')
         await asyncio.to_thread(twin_baked.save_layer, key, layer, data)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc

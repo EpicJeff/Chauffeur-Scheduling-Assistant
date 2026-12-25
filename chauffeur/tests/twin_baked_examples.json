@@ -8,9 +8,10 @@
     "pages": 2,
     "vertexPages": 1,
     "models": [
-      {"id": "furniture:a", "hash": "cccccccccccccccccccccccccccccccc", "first": 0, "count": 3},
-      {"id": "furniture:b", "hash": "cccccccccccccccccccccccccccccccc", "first": 4095, "count": 1}
+      {"id": "furniture:a", "first": 0, "count": 3},
+      {"id": "furniture:b", "first": 4095, "count": 1}
     ],
+    "points": {"bytes": 128},
     "layers": [
       {"id": "lamp-a", "kind": "lamp", "lamp": "light.test", "scale": 2, "tiles": [0, 2], "columns": 2, "bytes": 200},
       {"id": "sky", "kind": "sky", "scale": 0, "tiles": [], "columns": 0, "bytes": 0},
@@ -19,7 +20,7 @@
     ]
   },
   "good": [
-    {"pages": 501, "vertexPages": 0, "models": []},
+    {"pages": 501, "vertexPages": 0, "models": [], "points": null},
     {"key": "dddddddddddddddddddddddddddddddd"},
     {"version": 1.0, "page": 64.0},
     {"layers": []}
@@ -31,11 +32,16 @@
     {"inputs": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
     {"inputs": null},
     {"models": {}},
-    {"models": [{"id": "", "hash": "cccccccccccccccccccccccccccccccc", "first": 0, "count": 1}]},
+    {"models": []},
+    {"points": null},
+    {"points": {"bytes": 0}},
+    {"points": {"bytes": 67108865}},
+    {"points": {"bytes": 128, "extra": true}},
+    {"models": [{"id": "", "first": 0, "count": 1}]},
     {"models": [{"id": "a", "hash": "invalid", "first": 0, "count": 1}]},
-    {"models": [{"id": "a", "hash": "cccccccccccccccccccccccccccccccc", "first": 0, "count": 0}]},
-    {"models": [{"id": "a", "hash": "cccccccccccccccccccccccccccccccc", "first": false, "count": 1}]},
-    {"models": [{"id": "a", "hash": "cccccccccccccccccccccccccccccccc", "first": 4095, "count": 2}]},
+    {"models": [{"id": "a", "first": 0, "count": 0}]},
+    {"models": [{"id": "a", "first": false, "count": 1}]},
+    {"models": [{"id": "a", "first": 4095, "count": 2}]},
     {"model": 1, "set": {"id": "furniture:a"}},
     {"model": 1, "set": {"first": 2}},
     {"model": 0, "set": {"first": 4, "count": 1}, "reverse": true},

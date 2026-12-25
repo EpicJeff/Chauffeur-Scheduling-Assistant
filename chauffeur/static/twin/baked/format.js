@@ -92,8 +92,8 @@ export function unpackLayer({width, height, pages, scale, tiles, columns, pixels
     return rgb;
 }
 
-const MANIFEST_FIELDS = ['version', 'key', 'inputs', 'layout', 'page', 'pages', 'vertexPages', 'models', 'layers'];
-const MODEL_FIELDS = ['id', 'hash', 'first', 'count'];
+const MANIFEST_FIELDS = ['version', 'key', 'inputs', 'layout', 'page', 'pages', 'vertexPages', 'models', 'points', 'layers'];
+const MODEL_FIELDS = ['id', 'first', 'count'];
 const LAYER_FIELDS = ['id', 'kind', 'scale', 'tiles', 'columns', 'bytes'];
 const KINDS = ['lamp', 'sky', 'sun', 'detail'];
 const whole = (value, minimum = 0) => Number.isSafeInteger(value) && value >= minimum;
@@ -122,16 +122,21 @@ export function validateBaked(manifest) {
         throw new Error('The manifest must list its page counts and layers.');
     }
     if (!Array.isArray(models)) throw new Error('The manifest must list its placed models.');
+    const {points} = manifest;
+    if (models.length ? !hasFields(points, ['bytes']) || !whole(points.bytes, 1) || points.bytes > 64 * 1024 ** 2
+        : points !== null) {
+        throw new Error('Baked model points must list the compressed file size when models are present.');
+    }
     const modelIds = new Set();
     const capacity = BigInt(vertexPages) * BigInt(page) ** 2n;
     let end = 0n;
     for (const model of models) {
         if (!hasFields(model, MODEL_FIELDS) || typeof model.id !== 'string' || !model.id.length
-            || modelIds.has(model.id) || !hex(model.hash) || !whole(model.first) || !whole(model.count, 1)) {
-            throw new Error('Each baked model needs a unique identifier, a hash and a nonempty point range.');
+            || modelIds.has(model.id) || !whole(model.first) || !whole(model.count, 1)) {
+            throw new Error('Each baked model needs a unique identifier and a nonempty point range.');
         }
         const first = BigInt(model.first);
-        if (first < end || first + BigInt(model.count) > capacity) {
+        if (first < end || first + BigInt(model.count) > capacity || first + BigInt(model.count) > 2n ** 31n) {
             throw new Error('Model point ranges must ascend without overlap and fit the vertex pages.');
         }
         end = first + BigInt(model.count);

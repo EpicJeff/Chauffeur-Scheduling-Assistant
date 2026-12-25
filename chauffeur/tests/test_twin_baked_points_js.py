@@ -20,11 +20,14 @@ for (const offset of [0, .3]) {
     yardSource.add(new THREE.Mesh(geometry, sharedMaterial));
 }
 
-function yard(loadedLate) {
+function yard(loadedLate, split = false) {
     const root = new THREE.Group(), scratch = new THREE.Group();
     root.scale.setScalar(.3048);
     for (const piece of yardPieces) {
         const model = yardSource.clone(true);
+        if (split) model.traverse(node => {
+            if (node.geometry) node.geometry = node.geometry.clone().scale(14, 12, 1);
+        });
         applyObject(model, {...piece, rotation: 31, scale: 1.4, scale_axes: [1, .85, 1.1]});
         model.position.set(piece.at[0], .25, -piece.at[1]);
         model.traverse(node => Object.assign(node.userData, {pieceId: piece.id, kind: 'furniture'}));
@@ -44,19 +47,20 @@ function yard(loadedLate) {
     return root;
 }
 
-function worldParts(root) {
+const {walkModelParts} = await baked('model_points');
+const yardPlan = {site: {furniture: yardPieces.map(piece => ({kind: 'chair', ...piece}))}};
+async function worldParts(root) {
     const parts = new Map(yardPieces.map(({id}) => [id, []]));
-    root.traverse(node => {
-        for (const {pieceId, start, count} of node.userData.snapRanges || []) {
-            const position = node.geometry.attributes.position;
-            parts.get(pieceId).push(Array.from({length: count}, (_, i) => new THREE.Vector3()
-                .fromBufferAttribute(position, start + i).applyMatrix4(node.matrixWorld)));
-        }
-    });
+    const walk = await walkModelParts(root, yardPlan);
+    for (const [id, rows] of walk.copies) for (const part of rows) {
+        const position = part.node.geometry.attributes.position;
+        parts.get(id.slice('furniture:'.length)).push(Array.from({length: part.corners}, (_, i) =>
+            new THREE.Vector3().fromBufferAttribute(position, part.vertex(i)).applyMatrix4(part.matrix)));
+    }
     return parts;
 }
 
-const onTime = worldParts(yard(false)), late = worldParts(yard(true));
+const onTime = await worldParts(yard(false)), late = await worldParts(yard(true));
 const cornerOrders = {};
 for (const {id} of yardPieces) {
     assert.equal(onTime.get(id).length, 2);
@@ -76,7 +80,111 @@ console.log('Late corners mapped to on-time offsets', JSON.stringify(cornerOrder
 for (const [id, parts] of late) assert.deepEqual(cornerOrders[id], parts.map(part => part.map((_, i) => i)),
     `${id} must have the same corner order in both merge paths`);
 
-const {splitLongEdges, pointsOf, modelCopies, placePoints, bindPoints, pointTexel} = await baked('model_points');
+const {splitLongEdges, pointsOf, modelCopies, placePoints, applyPoints, frontCorner, pointTexel} = await baked('model_points');
+const {packPoints, compressPoints, readPoints} = await baked('point_map');
+const decode = async (copies, points) => readPoints(await compressPoints(packPoints(copies, points)));
+
+function faceData(geometry, matrix, mirrored, number) {
+    const p = geometry.attributes.position, n = geometry.attributes.normal;
+    const normalMatrix = new THREE.Matrix3().getNormalMatrix(matrix);
+    const corners = [];
+    for (let i = 0; i < (geometry.index?.count ?? p.count); i++) {
+        const offset = frontCorner(i, mirrored);
+        const vertex = geometry.index?.getX(offset) ?? offset;
+        corners.push({point: number(vertex),
+            world: new THREE.Vector3().fromBufferAttribute(p, vertex).applyMatrix4(matrix),
+            normal: new THREE.Vector3().fromBufferAttribute(n, vertex).applyNormalMatrix(normalMatrix)});
+    }
+    for (let i = 0; i < corners.length; i += 3) {
+        const [a, b, c] = corners.slice(i, i + 3);
+        const normal = b.world.clone().sub(a.world).cross(c.world.clone().sub(a.world)).normalize();
+        for (const corner of [a, b, c]) assert.ok(normal.dot(corner.normal) > .9999);
+    }
+    return corners;
+}
+
+function sameFaces(expected, actual) {
+    assert.equal(expected.length, actual.length);
+    for (let i = 0; i < expected.length; i++) {
+        assert.equal(actual[i].point, expected[i].point);
+        assert.ok(actual[i].world.distanceTo(expected[i].world) < .00001, `corner ${i} differed`);
+    }
+}
+
+async function transfer(from, to, plan, expectSplit) {
+    const copies = await modelCopies(from, plan);
+    const points = placePoints(copies, {page: 1024});
+    const file = await decode(copies, points);
+    const result = await applyPoints(to, plan, file, points.models);
+    assert.deepEqual(result.unlit, []);
+    assert.equal(result.lit.length, copies.length);
+    for (const {id, parts} of result.lit) {
+        const {meshes} = copies.find(copy => copy.id === id);
+        const model = points.models.find(model => model.id === id);
+        assert.equal(parts.length, meshes.length);
+        const expected = meshes.map(mesh => {
+            assert.equal(mesh.addedTriangles > 0, expectSplit);
+            return faceData(mesh.geometry, mesh.matrix, mesh.matrix.determinant() < 0,
+                i => model.first + mesh.first + mesh.points.index[i]);
+        });
+        for (const {node, geometry, matrix} of parts) {
+            assert.equal(node.geometry.attributes.bakedPoint, undefined);
+            assert.ok(geometry.attributes.bakedPoint.array instanceof Int32Array);
+            const actual = faceData(geometry, matrix, matrix.determinant() < 0,
+                i => geometry.attributes.bakedPoint.getX(i));
+            const match = expected.findIndex(corners => corners[0].world.distanceTo(actual[0].world) < .00001);
+            assert.ok(match >= 0, id);
+            sameFaces(expected.splice(match, 1)[0], actual);
+        }
+    }
+}
+function compareCopies(onTimeCopies, lateCopies) {
+    assert.deepEqual(onTimeCopies.map(copy => copy.id), lateCopies.map(copy => copy.id));
+    for (const [i, copy] of onTimeCopies.entries()) {
+        const faces = mesh => faceData(mesh.geometry, mesh.matrix, mesh.matrix.determinant() < 0,
+            vertex => mesh.points.index[vertex]);
+        const lateParts = lateCopies[i].meshes.map(faces);
+        for (const mesh of copy.meshes) {
+            const expected = faces(mesh);
+            const match = lateParts.findIndex(part => part[0].world.distanceTo(expected[0].world) < .00001);
+            assert.ok(match >= 0, copy.id);
+            sameFaces(expected, lateParts.splice(match, 1)[0]);
+        }
+    }
+}
+
+for (const split of [false, true]) {
+    const earlyRoot = yard(false, split), lateRoot = yard(true, split);
+    compareCopies(await modelCopies(earlyRoot, yardPlan), await modelCopies(lateRoot, yardPlan));
+    await transfer(earlyRoot, lateRoot, yardPlan, split);
+    await transfer(lateRoot, earlyRoot, yardPlan, split);
+}
+const nested = new THREE.Group(), indexedPlan = {site: {furniture: []}};
+nested.scale.x = -1;
+for (const [id, scale] of [['indexed-mirror', 1], ['double-mirror', -1]]) {
+    const source = new THREE.PlaneGeometry(.1, .13);
+    source.userData.bakeExcluded = true;
+    const mesh = new THREE.Mesh(source, sharedMaterial);
+    mesh.userData = {kind: 'furniture', pieceId: id};
+    mesh.scale.x = scale;
+    nested.add(mesh);
+    indexedPlan.site.furniture.push({id, kind: 'chair', at: [0, 0]});
+}
+const nestedParts = (await walkModelParts(nested, indexedPlan)).copies;
+assert.deepEqual([...nestedParts.get('furniture:indexed-mirror')[0].vertices], [1, 2, 0, 3]);
+assert.deepEqual([...nestedParts.get('furniture:double-mirror')[0].vertices], [0, 2, 1, 3]);
+await transfer(nested, nested, indexedPlan, false);
+const indexedCopies = await modelCopies(nested, indexedPlan);
+const indexedPoints = placePoints(indexedCopies, {page: 1024});
+const indexedFile = await decode(indexedCopies, indexedPoints);
+const boundIndexed = await applyPoints(nested, indexedPlan, indexedFile, indexedPoints.models);
+for (const {parts: [{node, geometry}]} of boundIndexed.lit) {
+    assert.equal(geometry.index, node.geometry.index);
+    assert.equal(geometry.attributes.position, node.geometry.attributes.position);
+}
+const largeIndexed = nested.clone(true);
+largeIndexed.children.forEach(mesh => { mesh.scale.multiplyScalar(10); });
+await transfer(largeIndexed, largeIndexed, indexedPlan, true);
 const MERGE_DISTANCE = .0005;
 const NORMAL_DOT = Math.cos(15 * Math.PI / 180);
 const cellKey = (x, y, z) => `${x}:${y}:${z}`;
@@ -197,29 +305,33 @@ for (const id of ['z', 'b', 'a']) {
 const copies = await modelCopies(root, plan);
 const placed = placePoints(copies, {page: 16, pages: 3});
 assert.deepEqual(placed.models.map(m => m.id), ['furniture:a', 'furniture:b', 'furniture:z']);
-assert.equal(placed.models[0].hash, placed.models[1].hash);
+assert.equal(copies[0].hash, copies[1].hash);
 assert.equal(copies[0].meshes[0].geometry, copies[1].meshes[0].geometry);
 assert.ok(placed.models[2].count > placed.models[1].count);
 assert.equal(placed.vertexPages, 2);
 assert.deepEqual(pointTexel(256, {page: 16, pages: 3}), {page: 4, x: 0, y: 0});
-const large = placePoints([{id: 'a', count: 1024 ** 2, hash: placed.models[0].hash},
+const large = placePoints([{id: 'a', count: 1024 ** 2},
     {id: 'b', count: 1, hash: placed.models[1].hash}], {page: 1024, pages: 3});
 assert.equal(large.vertexPages, 2);
 assert.deepEqual(pointTexel(large.models[1].first, {page: 1024, pages: 3}), {page: 4, x: 0, y: 0});
-const starts = bindPoints(copies, placed.models);
-assert.equal(starts.get('furniture:a'), 0);
-assert.ok(rug.attributes.bakedPoint === undefined);
-assert.ok(copies[0].meshes[0].geometry.attributes.bakedPoint.array instanceof Uint32Array);
+const rugFile = await decode(copies, placed);
+const initial = await applyPoints(root, plan, rugFile, placed.models);
+assert.equal(initial.lit.length, 3);
+assert.equal(rug.attributes.bakedPoint, undefined);
+assert.ok(initial.lit[0].parts[0].geometry.attributes.bakedPoint.array instanceof Int32Array);
 root.children.reverse();
 plan.site.furniture.reverse();
 assert.deepEqual(placePoints(await modelCopies(root, plan), {page: 16, pages: 3}), placed);
 root.children.find(mesh => mesh.userData.pieceId === 'b').position.x = .00000001;
 assert.deepEqual(placePoints(await modelCopies(root, plan), {page: 16, pages: 3}), placed);
-root.children.find(mesh => mesh.userData.pieceId === 'b').position.x = 1;
+const bMesh = root.children.find(mesh => mesh.userData.pieceId === 'b');
+bMesh.position.x = .0002;
+assert.equal((await applyPoints(root, plan, rugFile, placed.models)).lit.length, 3);
+bMesh.position.x = .005;
 const moved = await modelCopies(root, plan);
 const updated = placePoints(moved, {page: 16, pages: 3});
 assert.deepEqual(updated.models.filter(m => m.id !== 'furniture:b'), placed.models.filter(m => m.id !== 'furniture:b'));
-assert.equal(bindPoints(moved, placed.models).get('furniture:b'), null);
+assert.deepEqual((await applyPoints(root, plan, rugFile, placed.models)).unlit.map(entry => entry.id), ['furniture:b']);
 console.log('Invented rugs', JSON.stringify({points: placed.total,
     addedTriangles: copies.reduce((sum, copy) => sum + copy.addedTriangles, 0)}));
 
@@ -229,8 +341,7 @@ stationary.scale.set(1, 1.25, .85);
 turned.rotation.set(.39, .82, .57);
 turned.scale.set(-1.000001, 1.25, .85);
 const rotated = await modelCopies(root, plan);
-assert.equal(rotated[0].meshes[0].points, rotated[1].meshes[0].points);
-assert.equal(rotated[0].meshes[0].geometry, rotated[1].meshes[0].geometry);
+assert.deepEqual(rotated[0].meshes[0].points.count, rotated[1].meshes[0].points.count);
 assert.notEqual(rotated[0].hash, rotated[1].hash);
 const position = rug.attributes.position;
 position.setX(0, position.getX(0) - .01);
@@ -263,9 +374,12 @@ for (const [i, level] of ['original.glb', 'lod1.glb', 'lod2.glb'].entries()) {
     lod.addLevel(mesh, i * 10);
 }
 lod.levels[2].object.visible = false;
-assert.equal((await modelCopies(lod, plan))[0].meshes[0].geometry, lod.levels[2].object.geometry);
+const farCopies = await modelCopies(lod, plan);
+const farPoints = placePoints(farCopies, {page: 1024});
+const lodFile = await decode(farCopies, farPoints);
+assert.equal((await applyPoints(lod, plan, lodFile, farPoints.models)).lit[0].parts[0].node, lod.levels[2].object);
 lod.removeLevel(20);
-assert.equal((await modelCopies(lod, plan))[0].meshes[0].geometry, lod.levels[0].object.geometry);
+assert.deepEqual((await applyPoints(lod, plan, lodFile, farPoints.models)).unlit.map(row => row.id), ['furniture:a']);
 
 const batch = new THREE.PlaneGeometry(.2, .1, 2, 1).toNonIndexed();
 batch.userData.bakeExcluded = true;
@@ -278,6 +392,20 @@ const batched = await modelCopies(batchMesh, plan);
 assert.deepEqual(batched.map(copy => copy.id), ['furniture:a', 'furniture:b']);
 assert.deepEqual(batched.map(copy => copy.meshes[0].geometry.attributes.position.count), [6, 6]);
 assert.equal(batch.attributes.position.count, 12);
+const batchPoints = placePoints(batched, {page: 1024});
+const batchFile = await decode(batched, batchPoints);
+const appliedBatch = await applyPoints(batchMesh, plan, batchFile, batchPoints.models);
+assert.equal(appliedBatch.lit.length, 2);
+for (const {parts: [{start, count, geometry}]} of appliedBatch.lit) {
+    assert.deepEqual([...geometry.attributes.position.array], [...batch.attributes.position.array.slice(start * 3, (start + count) * 3)]);
+}
+const groupPoints = placePoints(originalOrder, {page: 1024});
+const groupFile = await decode(originalOrder, groupPoints);
+assert.equal((await applyPoints(group, plan, groupFile, groupPoints.models)).lit[0].parts.length, 2);
+group.children[0].position.x += .005;
+const brokenPart = await applyPoints(group, plan, groupFile, groupPoints.models);
+assert.equal(brokenPart.lit.length, 0);
+assert.deepEqual(brokenPart.unlit.map(row => row.id), ['furniture:a']);
 
 if (input.benchmark) {
     const house = new THREE.Group(), housePlan = {site: {furniture: []}};
@@ -308,24 +436,28 @@ if (input.benchmark) {
         house.add(mesh);
         if (i < 54) housePlan.site.furniture.push({id, kind: 'chair', at: [0, 0]});
     }
-    let pauses = 0;
+    const bakedHouse = await modelCopies(house, housePlan);
+    const housePoints = placePoints(bakedHouse, {page: 1024});
+    const houseFile = await decode(bakedHouse, housePoints);
+    let pauses = 0, largestSlice = 0;
     const start = performance.now();
-    const first = await modelCopies(house, housePlan, {pause: async () => {
+    let last = start;
+    const result = await applyPoints(house, housePlan, houseFile, housePoints.models, {pause: async () => {
+        largestSlice = Math.max(largestSlice, performance.now() - last);
         pauses++;
         await new Promise(resolve => setImmediate(resolve));
+        last = performance.now();
     }});
-    const middle = performance.now();
-    const second = await modelCopies(house, housePlan);
-    const end = performance.now();
-    assert.deepEqual(first.map(copy => copy.hash), second.map(copy => copy.hash));
-    if (!input.baseline) assert.ok(pauses > 0);
-    console.log(JSON.stringify({firstMs: middle - start, secondMs: end - middle, pauses,
-        vertices: 83 * 27711, copies: first.length, points: first.reduce((n, copy) => n + copy.count, 0)}));
+    const viewerMs = performance.now() - start;
+    assert.equal(result.lit.length, 54);
+    assert.deepEqual(result.unlit, []);
+    console.log(JSON.stringify({viewerMs, largestSlice, pauses, corners: 83 * 27711, copies: result.lit.length}));
 }
+
 console.log('Model point subdivision, sharing, validation and allocation passed.');
 """
 
+
 if __name__ == '__main__':
     import sys
-
     run(SCRIPT, {'benchmark': '--benchmark' in sys.argv})

@@ -8,6 +8,7 @@ import struct
 import sys
 import threading
 import time
+import zlib
 from collections import OrderedDict
 from copy import deepcopy
 from pathlib import Path
@@ -19,12 +20,14 @@ VERSION = 1
 TILE = 64
 MAX_UPLOAD_BYTES = 64 * 1024 * 1024
 _MAX_COLUMNS = 32
+_POINTS_FILE = 'points.bin'
+_POINTS_MAGIC = b'BPT1'
 _MAX_SAFE_INTEGER = 2**53 - 1
 _UPLOAD_GRACE = 24 * 60 * 60
 _KEY = re.compile(r'[0-9a-f]{32}')
 _ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
-_FIELDS = {'version', 'key', 'inputs', 'layout', 'page', 'pages', 'vertexPages', 'models', 'layers'}
-_MODEL_FIELDS = {'id', 'hash', 'first', 'count'}
+_FIELDS = {'version', 'key', 'inputs', 'layout', 'page', 'pages', 'vertexPages', 'models', 'points', 'layers'}
+_MODEL_FIELDS = {'id', 'first', 'count'}
 _LAYER_FIELDS = {'id', 'kind', 'scale', 'tiles', 'columns', 'bytes'}
 _KIND_FIELDS = {'lamp': {'lamp'}, 'sun': {'direction'}, 'sky': set(), 'detail': set()}
 _COLOR_CHUNKS = {b'gAMA', b'sRGB', b'iCCP', b'cHRM'}
@@ -84,16 +87,23 @@ def validate_baked(body):
     models = body['models']
     if not isinstance(models, list):
         raise ValueError('The manifest must list its placed models.')
+    points = body['points']
+    if models:
+        if (not isinstance(points, dict) or points.keys() != {'bytes'}
+                or not _whole(points['bytes'], 1) or points['bytes'] > MAX_UPLOAD_BYTES):
+            raise ValueError('Baked model points must list the compressed file size when models are present.')
+    elif points is not None:
+        raise ValueError('Baked model points require at least one model.')
     model_ids = set()
     capacity = int(vertex_pages) * int(page)**2
     end = 0
     for model in models:
         if (not isinstance(model, dict) or model.keys() != _MODEL_FIELDS
                 or not isinstance(model['id'], str) or not model['id'] or model['id'] in model_ids
-                or not _hex(model['hash']) or not _whole(model['first']) or not _whole(model['count'], 1)):
-            raise ValueError('Each baked model needs a unique identifier, a hash and a nonempty point range.')
+                or not _whole(model['first']) or not _whole(model['count'], 1)):
+            raise ValueError('Each baked model needs a unique identifier and a nonempty point range.')
         first, count = int(model['first']), int(model['count'])
-        if first < end or first + count > capacity:
+        if first < end or first + count > min(capacity, 2**31):
             raise ValueError('Model point ranges must ascend without overlap and fit the vertex pages.')
         end = first + count
         model_ids.add(model['id'])
@@ -198,6 +208,17 @@ def _manifest(directory):
     return body
 
 
+def _points_match(directory, body):
+    path = directory / _POINTS_FILE
+    try:
+        size = path.stat().st_size
+    except FileNotFoundError:
+        return body['points'] is None
+    except OSError:
+        return False
+    return body['points'] is not None and size == body['points']['bytes']
+
+
 def _files_match(directory, body):
     for layer in body['layers']:
         path = directory / (layer['id'] + '.png')
@@ -220,7 +241,7 @@ def _files_match(directory, body):
 
 def _complete(directory):
     body = _manifest(directory)
-    return body if body is not None and _files_match(directory, body) else None
+    return body if body is not None and _points_match(directory, body) and _files_match(directory, body) else None
 
 
 def _directories():
@@ -283,6 +304,33 @@ def save_layer(key, layer_id, data):
         _write(path, data)
 
 
+def read_points(key):
+    check_key(key)
+    with _LOCK:
+        directory = _root() / key
+        body = _manifest(directory)
+        if body is not None and body['points'] is not None and _points_match(directory, body):
+            data = (directory / _POINTS_FILE).read_bytes()
+            if len(data) == body['points']['bytes']:
+                return data
+        raise FileNotFoundError(_POINTS_FILE)
+
+
+def save_points(key, data):
+    check_key(key)
+    with _LOCK:
+        directory = _root() / key
+        if (directory / 'baked.json').exists():
+            raise LayerConflict('A published baked light points file cannot be replaced.')
+        try:
+            prefix = zlib.decompressobj().decompress(data, len(_POINTS_MAGIC))
+        except zlib.error as exc:
+            raise ValueError('Upload a compressed baked model points file with a valid header.') from exc
+        if prefix != _POINTS_MAGIC:
+            raise ValueError('Upload a compressed baked model points file with a valid header.')
+        _write(directory / _POINTS_FILE, data)
+
+
 def save_manifest(key, body):
     check_key(key)
     validate_baked(body)
@@ -290,6 +338,8 @@ def save_manifest(key, body):
         raise ValueError('The manifest key must match its upload key.')
     with _LOCK:
         directory = _root() / key
+        if not _points_match(directory, body):
+            raise ValueError('The baked model points file must match the manifest.')
         if not _files_match(directory, body):
             raise ValueError('Each packed light layer must match the file size and dimensions in the manifest.')
         directories = _directories()
