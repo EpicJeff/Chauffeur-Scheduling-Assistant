@@ -619,7 +619,7 @@ def surface_gain(raw_levels, clean_levels, mask, radius, small_weight, raw_sum, 
     clean_square_sum = np.einsum('ij,ij->', scaled, scaled, dtype=np.float64)
     relative_variance = variance / clean_square_sum if clean_square_sum > 0 else 0.
     gain = window_gain(residual, scaled, mask, radius, relative_variance)
-    if chart_gain > 0 and chart_gain != 1:
+    if chart_gain != 1:
         # Keep a supported chart total from being counted again where the
         # residual window fit is asymmetric (for example along a chart rim).
         window_delta = np.einsum('ij,ij->', scaled, gain, dtype=np.float64) - clean_sum * chart_gain
@@ -631,33 +631,30 @@ def surface_gain(raw_levels, clean_levels, mask, radius, small_weight, raw_sum, 
     return gain
 
 
-def chroma_window(moments):
-    """Sum a 5 x 5 window without carrying rounding error across the chart."""
-    for axis in (0, 1):
-        rows = np.swapaxes(moments, 0, axis)
-        totals = rows.copy()
-        for offset in (1, 2):
-            totals[offset:] += rows[:-offset]
-            totals[:-offset] += rows[offset:]
-        moments = np.swapaxes(totals, 0, axis)
-    return moments
-
-
 def correct_color(clean, source, clean_levels, raw_levels, mask, fixed, gain):
     """Correct chroma in place at the luma set by the surface gain."""
     lit = mask & (clean_levels > 0)
     if lit.any():
         # Centre the raw first and second moments on the chart chroma to
         # avoid cancellation on nearly uniform charts.
-        raw_levels = np.where(mask, raw_levels, 0)
+        color_levels = np.where(mask, raw_levels, 0)
         raw_rgb = np.where(mask[..., None], source, 0)
-        raw_energy = raw_levels.sum(dtype=np.float64)
+        # The cap of 8 was tuned on bright coloured outliers. Keep uncapped
+        # raw light available for the refill of missing denoised texels.
+        cap = 8 * clean_levels
+        outliers = np.nonzero(lit & (color_levels > cap))
+        if outliers[0].size:
+            outlier_levels = color_levels[outliers]
+            capped = np.minimum(outlier_levels, cap[outliers])
+            raw_rgb[outliers] *= (capped / outlier_levels)[:, None]
+            color_levels[outliers] = capped
+        raw_energy = color_levels.sum(dtype=np.float64)
         center = (raw_rgb.sum(axis=(0, 1), dtype=np.float64) / max(raw_energy, 1e-30)).astype(source.dtype)
-        raw_delta = raw_rgb - raw_levels[..., None] * center
+        raw_delta = raw_rgb - color_levels[..., None] * center
         square = np.einsum('ijc,ijc->ij', raw_delta, raw_delta)
-        square = np.divide(square, raw_levels, out=square, where=raw_levels > 0)
-        moments = np.dstack((raw_delta, square, raw_levels, raw_levels**2))
-        local = chroma_window(moments)
+        square = np.divide(square, color_levels, out=square, where=color_levels > 0)
+        moments = np.dstack((raw_delta, square, color_levels, color_levels**2))
+        local = box_sum(moments, 2)
         energy = local[..., 4]
         supported = lit & (energy > 0)
         local = local[supported]
@@ -672,16 +669,22 @@ def correct_color(clean, source, clean_levels, raw_levels, mask, fixed, gain):
 
         # Pool the 5 x 5 estimates when their differences are explained by
         # sampling noise. Keep detail where the data resolves spatial chroma.
+        # The 1.25 noise allowance, bias factor 3 and blend allowance 8 were
+        # tuned on noisy colour spots, edges, white drift and reference bakes.
         spatial_scatter = np.sum(offset_square * local_energy, dtype=np.float64)
         spatial_noise = np.sum(raw_error * local_energy, dtype=np.float64)
         detail = max(0., spatial_scatter - 1.25 * spatial_noise) / max(spatial_scatter, 1e-30)
         raw_chroma = center + detail * raw_offset
         chart_error = spatial_noise / max(np.sum(local_energy, dtype=np.float64), 1e-30)
-        raw_error = detail**2 * raw_error + (1 - detail)**2 * chart_error * 25 / max(25, len(local_energy))
+        if len(local_energy):
+            mean_count = box_sum(mask, 2)[supported].mean()
+            chart_error *= mean_count / max(mean_count, len(local_energy))
+        pooled_error = chart_error + np.maximum(0, offset_square - 3 * raw_error)
+        raw_error = detail**2 * raw_error + (1 - detail)**2 * pooled_error
 
         delta = raw_chroma - clean[supported] / clean_levels[supported, None]
         disagreement = np.einsum('ij,ij->i', delta, delta)
-        # Allow for fluctuations in the noise estimate from just 25 texels.
+        # Allow for noise-estimate fluctuations in a single window.
         denoised_error = np.maximum(0, disagreement - 8 * raw_error)
         weight = denoised_error / np.maximum(denoised_error + raw_error, 1e-12)
         clean *= np.where(lit, gain, 0)[..., None]

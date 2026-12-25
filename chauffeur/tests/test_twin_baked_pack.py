@@ -612,6 +612,59 @@ def test_surface_chroma_drift():
     assert max(edge_errors) <= .02, edge_errors
 
 
+def test_surface_chroma_spot():
+    truth = np.ones((1, 128, 128, 3), np.float32)
+    spot = np.s_[0, 56:72, 56:72]
+    color = np.array([1.6, .95, .5], np.float32)
+    color /= color @ LUMA
+    truth[spot] = color
+    tint = color - 1
+    mask = np.ones(truth.shape[:-1], bool)
+    retained = []
+    for seed in range(8):
+        rng = np.random.default_rng(seed)
+        raw = np.maximum(truth + rng.normal(0, .4, truth.shape), 0).astype(np.float32)
+        clean = truth.copy()
+        correct_surface(clean, raw, mask)
+        rgb = clean[spot]
+        chroma = rgb / (rgb @ LUMA)[..., None]
+        retained.append((chroma.mean(axis=(0, 1)) - 1) @ tint / (tint @ tint))
+    print(f'Coloured spot retention: {min(retained):.1%} to {max(retained):.1%}')
+    assert min(retained) >= .85, retained
+
+
+def test_surface_chroma_firefly():
+    color = np.array([1.6, .95, .5], np.float32)
+    color /= color @ LUMA
+    errors = {}
+    for size in (12, 24, 64):
+        center = size // 2
+        for strength in (100, 300, 3000):
+            clean = np.ones((1, size, size, 3), np.float32)
+            raw = clean.copy()
+            raw[0, center, center] = strength * color
+            correct_surface(clean, raw, np.ones(clean.shape[:-1], bool))
+            rgb = clean[0, center - 2:center + 3, center - 2:center + 3]
+            chroma = rgb / (rgb @ LUMA)[..., None]
+            errors[size, strength] = np.abs(chroma - 1).mean()
+    print(f'Firefly mean chroma errors: {errors}')
+    assert max(errors.values()) <= .02, errors
+
+
+def test_surface_chroma_thin_strip():
+    raw = np.ones((1, 2, 40, 3), np.float32)
+    tint = np.array([1., -(.2126 + .0722) / .7152, 1.], np.float32)
+    clean = raw + .15 * tint
+    rng = np.random.default_rng(0)
+    noise = rng.choice(np.array([-.3, .3], np.float32), raw.shape)
+    noise -= (noise @ LUMA)[..., None]
+    correct_surface(clean, raw + noise, np.ones(raw.shape[:-1], bool))
+    chroma = clean / (clean @ LUMA)[..., None]
+    retained = (chroma.mean(axis=(0, 1, 2)) - 1) @ tint / (.15 * (tint @ tint))
+    print(f'Thin strip tint remaining: {retained:.1%}')
+    assert abs(retained) <= .4, retained
+
+
 def test_surface_chroma_isolation():
     raw = np.ones((1, 24, 48, 3), np.float32)
     mask = np.ones(raw.shape[:-1], bool)
@@ -902,6 +955,9 @@ if __name__ == '__main__':
     test_surface_refill_color()
     test_nearly_uniform_raw_color()
     test_surface_chroma_drift()
+    test_surface_chroma_spot()
+    test_surface_chroma_firefly()
+    test_surface_chroma_thin_strip()
     test_surface_chroma_isolation()
     test_boundary_noise_and_steps()
     test_boundary_brightness()
