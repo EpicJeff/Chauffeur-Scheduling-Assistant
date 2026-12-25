@@ -102,10 +102,10 @@ The bake key covers the layout, every lamp's place and shape, every placed model
 ## 8. Making the bake
 
 1. The PC bake page builds the house as it does today and exports the neutral scene: surfaces, model points, blockers, lamps, surface colours.
-2. The baker turns the scene into layers. **Cycles or our own is still the owner's answer.** Everything else in this plan is the same for both.
+2. The baker, Cycles in Blender, turns the scene into layers. **The owner chose Cycles only on 2026-12-25;** we do not build our own.
 3. The packer writes the files and uploads them to the add-on under the bake key. `baked.json` goes last, so an interrupted upload never counts.
 
-With Cycles, the bake runner starts Blender in the background from a path set on the PC. Without one, the button says Blender is needed. Nothing is installed automatically.
+The bake runner starts Blender in the background from a path set on the PC. Without one, the button says Blender is needed. Nothing is installed automatically.
 
 The projected time is 42 layers x 8 s, about 6 minutes, plus model points at 4 to 7 s a layer if they cannot share the same bake. That can pass the 5 minute goal; the first full run measures it.
 
@@ -116,7 +116,6 @@ The projected time is 42 layers x 8 s, about 6 minutes, plus model points at 4 t
 | 31 | Layer format, storage and routes (`static/twin/baked/format.js`, `services/twin_baked.py`) | Codex | Node and Python tests: round trip, missing tiles, interrupted upload, permissions |
 | 39 | Layout at 4 a foot, scene export with model points and split triangles (`static/twin/baked/layout.js`, `scene_export.js`) | Codex | Tests on the demo house: no chart under 2 texels, same points in export and viewer |
 | 40 | The bake ships the point map; lamp state never decides which parts are lit; missing models are named (`static/twin/baked/point_map.js`, storage and routes) | Codex | A model merged late gets the same points as on time; size and viewer time on the house copy |
-| 32, 33 | Our own baker, and the comparison. Only if the owner asks for the race | Gemini, Claude | Owner's rule |
 | 34 | Baker run from the PC bake runner: all layers, energy match, buried points, packing, upload | Codex | Full bake of the house copy, with time and a seam and leak check by picture |
 | 35 | Adding the layers up; live lamps and time of day (`static/twin/baked/sum.js`) | Codex | Sum equals the reference within 1/255; no work during an orbit |
 | 36 | Plain surfaces and models under baked light, depth first, merged draws (`static/twin/baked/frame.js`) | Codex | Layers a pixel, draws and triangles on the house copy; hiding and fades as on Low |
