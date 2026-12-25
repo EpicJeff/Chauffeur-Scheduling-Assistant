@@ -16,7 +16,7 @@ from services import twin_baked, twin_store
 from test_twin_baked_layout_js import PREFIX, run
 from twin_editor_dom import run_node
 from tools.bake_runner.baked.pack_layers import (
-    BakeFolder, correct_surface, detail_ratio, fill_gutter, pack_layer, repair_points,
+    BakeFolder, clip_layer, correct_surface, detail_ratio, fill_gutter, pack_layer, repair_points,
 )
 
 
@@ -178,11 +178,13 @@ def test_energy():
     covered[0, :, :24] = covered[0, :4, 28:] = True
     tiny[~covered] = 0
     noisy = tiny.copy()
-    noisy[0, :4, 28:] *= 1.8
+    noisy[0, :4, 28:] *= np.array([.7, 1.5, .7, 1.5])[None, :, None]
     correct_surface(tiny, noisy, covered,
                     charts=[dict(page=0, rect=[0, 0, 24, 32]), dict(page=0, rect=[28, 0, 4, 4])])
-    assert 1 <= tiny[0, 0, 28, 0] < 1.25
+    np.testing.assert_allclose(tiny[0, :4, 28:], 1, atol=.01)
 
+
+def test_small_chart_peak():
     # OIDN can leave a broad artificial hot spot on a tiny, evenly lit chart.
     # The layer mean alone cannot distinguish it from the right answer.
     yy, xx = np.indices((12, 12))
@@ -195,6 +197,77 @@ def test_energy():
     np.testing.assert_allclose(uneven.mean(), 1, atol=1e-6)
 
 
+def test_chart_isolation():
+    clean = np.zeros((1, 64, 144, 3), np.float32)
+    raw = clean.copy()
+    mask = np.zeros(clean.shape[:-1], bool)
+    charts = []
+    for i, level in enumerate((1., .3, .1)):
+        x = 48 * i
+        charts.append(dict(page=0, rect=[x, 0, 48, 32]))
+        clean[0, :32, x:x+48] = raw[0, :32, x:x+48] = level
+        mask[0, :32, x:x+48] = True
+    for i in range(60):
+        x, y = 4 * (i % 20), 32 + 4 * (i // 20)
+        charts.append(dict(page=0, rect=[x, y, 4, 4]))
+        clean[0, y:y+4, x:x+4] = 1.05
+        raw[0, y:y+4, x:x+4] = .5
+        mask[0, y:y+4, x:x+4] = True
+    stats = correct_surface(clean, raw, mask, charts=charts)
+    np.testing.assert_allclose(clean[0, :32], raw[0, :32], rtol=.01)
+    assert abs(stats['gain'] * (1 + stats['residualBefore']) - 1) < 1e-6
+
+    raw = np.ones((1, 64, 128, 3), np.float32)
+    raw[:, :, 64:] = .3
+    clean = raw.copy()
+    yy, xx = np.indices((64, 64))
+    residue = np.exp(-((xx - 32)**2 + (yy - 32)**2) / 8)
+    clean[0, :, :64] += (.02 * residue / residue.mean())[..., None]
+    stats = correct_surface(clean, raw, np.ones(raw.shape[:-1], bool),
+                            charts=[dict(page=0, rect=[0, 0, 64, 64]), dict(page=0, rect=[64, 0, 64, 64])])
+    np.testing.assert_allclose(clean[:, :, 64:], .3, rtol=.02)
+    top = np.sort(clean[..., 0].ravel())[-82:]
+    np.testing.assert_allclose(stats['brightestCorrected'], top.sum(), rtol=1e-6)
+
+
+def test_shadow_refill():
+    clean = np.zeros((1, 32, 32, 3), np.float32)
+    clean[:, :, :16] = 1
+    raw = clean.copy()
+    raw[0, 16, 24] = .0001
+    correct_surface(clean, raw, np.ones(raw.shape[:-1], bool))
+    assert np.count_nonzero(clean[:, :, 16:, 0]) == 1
+    assert 0 < clean[0, 16, 24, 0] < .0001
+
+
+def seam_rms(noise):
+    rng = np.random.default_rng(814)
+    charts = [dict(page=0, rect=[0, 0, 64, 512]), dict(page=0, rect=[64, 0, 64, 512])]
+    clean = np.ones((1, 512, 128, 3), np.float32)
+    raw = clean * (1 + noise * rng.choice([-1, 1], size=clean.shape[:-1]))[..., None]
+    correct_surface(clean, raw.astype(np.float32), np.ones(raw.shape[:-1], bool), charts=charts)
+    return np.sqrt(np.mean((clean[0, :, 63, 0] - clean[0, :, 64, 0])**2))
+
+
+def test_noisy_seam():
+    assert seam_rms(.2) <= .01
+
+
+def test_energy_diagnostics():
+    raw = np.ones((1, 32, 64, 3), np.float32)
+    clean = raw.copy()
+    raw[:, :, 30:31] = .7
+    raw[:, :, 31:32] = 1e-10
+    clean[:, :, 30:31] = 2
+    clean[:, :, 31:32] = 1e-6
+    charts = [dict(page=0, rect=[x, 0, w, 32]) for x, w in ((0, 30), (30, 1), (31, 1), (32, 32))]
+    stats = correct_surface(clean, raw, np.ones(raw.shape[:-1], bool), charts=charts)
+    assert .02 < stats['lowLimitShare'] < .04, stats
+    np.testing.assert_allclose(stats['largestResidualChartRaw'], 32 * .7)
+    chart_residual = abs(clean[:, :, 30].sum(dtype=np.float64) - raw[:, :, 30].sum(dtype=np.float64))
+    np.testing.assert_allclose(stats['largestChartResidual'], chart_residual / raw.sum(dtype=np.float64), rtol=1e-5)
+
+
 def test_precision_and_detail():
     values = np.zeros((2, 64, 64, 3), np.float32)
     cd = 7
@@ -202,7 +275,8 @@ def test_precision_and_detail():
     values[0, 0, 0] = wall
     values[1, 0, 0] = cd / (np.pi * .05**2)
     cap = cd / (np.pi * .25)
-    scale, _, _, pixels = pack_layer(values, cap=cap)
+    assert clip_layer(values, cap) == 1
+    scale, _, _, pixels = pack_layer(values)
     assert scale == np.float32(cap)
     assert abs((int(pixels[0, 0, 0]) / 255)**2 * scale / wall - 1) < .03
     values[0, 0, 0, 0] = np.nan
@@ -237,12 +311,25 @@ def test_readback():
     with np.testing.assert_raises_regex(ValueError, '5.*non-finite'):
         repair_readback(rgb, coverage)
 
+    charts = [dict(page=0, rect=[30, 29, 2, 3])]
+    # Only one donor belongs to this chart, farther away than the bright neighbour.
+    large = np.full((1, 128, 128, 3), 5., np.float32)
+    large[0, 29:32, 30:32] = np.nan
+    large[0, 29, 30] = .05
+    repair_readback(large, np.ones(large.shape[:-1], bool), charts=charts)
+    np.testing.assert_allclose(large[0, 29:32, 30:32], .05)
+
 
 if __name__ == '__main__':
     test_folder()
     test_gutter_and_points()
     test_tight_rects()
     test_energy()
+    test_small_chart_peak()
+    test_chart_isolation()
+    test_shadow_refill()
+    test_noisy_seam()
+    test_energy_diagnostics()
     test_precision_and_detail()
     test_readback()
     print('Python packing, browser decoding, storage, gutters and buried neighbours passed.')

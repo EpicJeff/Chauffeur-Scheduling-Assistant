@@ -14,7 +14,7 @@ import numpy as np
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pack_layers import (BakeFolder, buried_edges, correct_surface, detail_ratio,
+from pack_layers import (BakeFolder, buried_edges, clip_layer, correct_surface, detail_ratio,
                          fill_gutter, gutter_map, repair_points, repair_readback)
 
 PROGRESS = sys.stdout
@@ -149,10 +149,13 @@ def point_burial(positions, normal, triangles, sides=None):
             hit, hit_normal, face, _ = bvh.ray_cast(origin, ray)
             if two_sided is not None and hit_normal is not None and two_sided[face] and hit_normal.dot(ray) > 0:
                 ray = ray.normalized()
-                while hit_normal is not None and two_sided[face] and hit_normal.dot(ray) > 0:
+                for _ in range(64):
+                    if hit_normal is None or not two_sided[face] or hit_normal.dot(ray) <= 0:
+                        break
                     epsilon = max(1e-5, 2e-7 * max(map(abs, hit)))
                     hit, hit_normal, face, _ = bvh.ray_cast(hit + ray * epsilon, ray)
-            inside += hit_normal is not None and hit_normal.dot(ray) > 0
+            inside += (hit_normal is not None and hit_normal.dot(ray) > 0
+                       and (two_sided is None or not two_sided[face]))
             if inside >= 3 or inside + 4 - index < 3:
                 break
         buried[i] = inside >= 3
@@ -394,7 +397,7 @@ class CyclesBake:
                     data.energy = 4 * math.pi * cd
                 lamp.light_linking.blocker_collection = self._shadow_links(origin, f'fixture:{fixture}' if fixture is not None else None)
 
-    def _bake(self, obj, images, size, samples, mode, indirect=False, *, expected=None):
+    def _bake(self, obj, images, size, samples, mode, indirect=False, *, expected=None, charts=(), factor=1):
         rgb = np.zeros((len(images), size, size, 3), np.float32)
         covered = np.zeros(rgb.shape[:-1], bool)
         self.last_readback = dict(operatorSeconds=0., readbackSeconds=0., repaired=0, nonFiniteValues=0)
@@ -435,7 +438,7 @@ class CyclesBake:
                 reference = expected[index] if expected is not None else np.any(rgb[index] > 0, axis=-1)
                 covered[index, invalid] = reference[invalid]
         try:
-            repaired, values = repair_readback(rgb, covered, bad_alpha)
+            repaired, values = repair_readback(rgb, covered, bad_alpha, charts=charts, factor=factor)
             self.last_readback.update(repaired=repaired, nonFiniteValues=values)
         except ValueError as error:
             raise BakeError(str(error)) from error
@@ -451,7 +454,7 @@ class CyclesBake:
         factor = 2 if high else 1
         expected = self.surface_coverage.get(high)
         rgb, covered = self._bake(self.receivers, images, self.data.page * factor, samples, mode, indirect,
-                                  expected=expected)
+                                  expected=expected, charts=self.data.info['charts'], factor=factor)
         if expected is not None and not np.array_equal(covered, expected):
             difference = sum(np.count_nonzero(actual != reference) for actual, reference in zip(covered, expected))
             raise BakeError(f'Surface bake coverage differs from the layout by {difference} texels.')
@@ -499,8 +502,8 @@ def bake_folder(source, output):
         bake_layers(data, folder)
         write_details(output, details)
         started = perf_counter()
-        manifest = folder.finish()
-        progress('baked', started, key=manifest['key'])
+        progress('baked', started, key=folder.manifest['key'])
+        folder.finish()
     except Exception as error:
         details['error'] = str(error)
         if isinstance(error, BakeError) and error.diagnostic is not None:
@@ -521,17 +524,15 @@ def bake_layers(data, folder):
     albedo, layout_coverage = bake.surface(1, 'color')
     progress('bake albedo', started, **bake.last_readback)
     started = perf_counter()
+    fine_albedo, _ = bake.surface(1, 'color', high=True)
+    progress('bake albedo', started, layer='detail', **bake.last_readback)
+    started = perf_counter()
     gutters = gutter_map(layout_coverage, charts)
     progress('map gutters', started)
 
     def surface_layer(layer, high=False, indirect=False):
         started = perf_counter()
-        if high:
-            color, _ = bake.surface(1, 'color', high=True)
-            progress('bake albedo', started, layer=layer, **bake.last_readback)
-            started = perf_counter()
-        else:
-            color = albedo
+        color = fine_albedo if high else albedo
         rgb, covered = bake.surface(64, 'combined', high=high, indirect=indirect)
         for page, calibration in zip(rgb, color):
             np.divide(page, calibration, out=page, where=calibration > 0)
@@ -546,22 +547,13 @@ def bake_layers(data, folder):
         progress('correct energy', started, layer=layer, **energy)
         return rgb, covered
 
-    def save(layer, kind, rgb, coverage, *, cap=None, strength=0., **fields):
+    def save(layer, kind, rgb, coverage, *, cap, strength=0., **fields):
         started = perf_counter()
         high = kind == 'detail'
         clipped = 0
 
-        def clip(values):
-            if cap is None:
-                return 0
-            total = 0
-            for page in values:
-                total += int(np.count_nonzero(np.max(page, axis=-1) > cap))
-                np.minimum(page, cap, out=page)
-            return total
-
         if rgb is not None:
-            clipped += clip(rgb)
+            clipped += clip_layer(rgb, cap)
             fill_gutter(rgb, coverage, charts, factor=2 if high else 1, mapping=None if high else gutters)
         if not high and data.point_pages:
             progress('fill gutters', started, layer=layer)
@@ -571,7 +563,7 @@ def bake_layers(data, folder):
             started = perf_counter()
             if points is not None:
                 points = points.reshape(data.point_pages, data.page, data.page, 3)
-                clipped += clip(points)
+                clipped += clip_layer(points, cap)
                 rgb = np.concatenate((rgb, points))
         if rgb is None:
             folder.add_empty(layer, kind, **fields)
@@ -601,6 +593,8 @@ def bake_layers(data, folder):
     # A white sky of radiance 1 cannot light a surface above 1.
     save('sky', 'sky', sky, coverage, cap=1)
     fine, coverage = surface_layer('detail', high=True)
+    del fine_albedo
+    clip_layer(fine, 1)
     detail = detail_ratio(fine, sky, coverage, charts, clamp=False)
     save('detail', 'detail', detail, coverage, cap=2)
     del sky, fine, detail

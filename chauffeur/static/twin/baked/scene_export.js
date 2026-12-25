@@ -114,10 +114,11 @@ function ownerBounds(root, known) {
             const attribute = geometry.attributes.position;
             const {start, count} = geometry.drawRange;
             for (const range of ownerRanges(node, start, Math.min(start + count, geometry.index?.count ?? attribute.count), id)) {
-                if (!known.has(range.id) || range.start % 3 || range.stop % 3) continue;
+                const alignedStop = range.stop - range.stop % 3;
+                if (!known.has(range.id) || range.start % 3 || alignedStop <= range.start) continue;
                 if (!byId.has(range.id)) byId.set(range.id, new THREE.Box3());
                 const box = byId.get(range.id);
-                for (let corner = range.start; corner < range.stop; corner++) {
+                for (let corner = range.start; corner < alignedStop; corner++) {
                     const vertex = geometry.index?.getX(corner) ?? corner;
                     if (!node.userData.readUnmaskedPosition?.(vertex, position)) position.fromBufferAttribute(attribute, vertex);
                     box.expandByPoint(position.applyMatrix4(node.matrixWorld));
@@ -161,7 +162,8 @@ function* blockerMeshes(node, mapped, modelNodes, malformed, problems, skip) {
             const stop = Math.min(total, start + count), used = mapped.get(node);
             if (stop > start && (start % 3 || stop % 3)) {
                 problems.push({mesh: node.name || node.type, reason: 'Blocker draw range does not align with whole triangles'});
-            } else if (!malformed?.has(node) && stop > start && (!used || used.size < (stop - start) / 3)) {
+            }
+            if (start % 3 === 0 && !malformed?.has(node) && stop - start >= 3 && (!used || used.size < (stop - start) / 3)) {
                 yield {node, material, start, stop, used, key: blockerKey(node)};
             }
         } else if (reason && !mapped.has(node) && !modelNodes.has(node)) skip(reason);
@@ -354,8 +356,8 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
             if (range.start % 3 || range.stop % 3) {
                 problems.push({mesh: node.name || node.type, copy: range.id,
                     start: range.start, end: range.stop, reason: 'Blocker owner range does not align with whole triangles'});
-                continue;
             }
+            if (range.start % 3) continue;
             const first = mats.length;
             await write({geometry: node.geometry, matrix: node.matrixWorld, material, faces: facesBetween(range.start, range.stop, used)});
             recordOwner(range.id, material, first);

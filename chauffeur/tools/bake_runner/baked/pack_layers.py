@@ -1,4 +1,5 @@
 """Process linear light arrays and write the Baked viewer's version 1 format."""
+from functools import lru_cache
 import json
 import math
 from pathlib import Path
@@ -14,8 +15,8 @@ LUMA = np.array([.2126, .7152, .0722], dtype=np.float32)
 MAX_UPLOAD = 64 * 1024 ** 2
 
 
-def repair_readback(rgb, coverage, bad_alpha=None):
-    """Replace invalid channels from nearby finite, covered pixels."""
+def repair_readback(rgb, coverage, bad_alpha=None, *, charts=(), factor=1):
+    """Replace invalid channels, preferring finite, covered pixels in the same chart."""
     bad_pixels = []
     count = values = 0
     for index, (page, covered) in enumerate(zip(rgb, coverage)):
@@ -31,41 +32,59 @@ def repair_readback(rgb, coverage, bad_alpha=None):
         count += len(rows)
     if count and count > np.count_nonzero(coverage) * .001:
         raise ValueError(f'{count} covered texels were non-finite, above the 0.1% limit.')
-    for page, covered, bad, rows, columns in bad_pixels:
+    for index, (page, covered, bad, rows, columns) in enumerate(bad_pixels):
         if not len(rows):
             continue
         good = covered & ~bad
+        height, width = covered.shape
+        rects = [tuple(int(v * factor) for v in chart['rect']) for chart in charts if chart['page'] == index]
         for y, x in zip(rows, columns):
-            # Most repairs use a 3x3 neighborhood. Expand only for clusters.
-            radius = 1
-            height, width = covered.shape
-            while True:
-                y0, x0 = max(0, y - radius), max(0, x - radius)
-                nearby = good[y0:y+radius+1, x0:x+radius+1]
-                yy, xx = np.nonzero(nearby)
-                if len(yy):
-                    distance = (yy + y0 - y)**2 + (xx + x0 - x)**2
-                    nearest = distance.argmin()
-                    if distance[nearest] <= radius**2 or radius >= max(height, width):
-                        donor = page[yy[nearest] + y0, xx[nearest] + x0]
-                        current = page[y, x]
-                        current[:] = np.where(np.isfinite(current), current, donor)
-                        break
-                elif radius >= max(height, width):
-                    raise ValueError('A non-finite texel has no covered finite neighbour.')
-                radius *= 2
+            own_chart = next(((left, top, left + w, top + h) for left, top, w, h in rects
+                              if left <= x < left + w and top <= y < top + h), None)
+            donor = nearest_donor(page, good, y, x, own_chart) if own_chart is not None else None
+            if donor is None:
+                donor = nearest_donor(page, good, y, x, (0, 0, width, height))
+            if donor is None:
+                raise ValueError('A non-finite texel has no covered finite neighbour.')
+            current = page[y, x]
+            current[:] = np.where(np.isfinite(current), current, donor)
     return count, values
 
 
-def pack_layer(rgb, *, cap=None):
+def nearest_donor(page, good, y, x, bounds):
+    left, top, right, bottom = bounds
+    radius = 1
+    limit = max(right - left, bottom - top)
+    # Most repairs use a 3x3 neighborhood. Expand only for clusters.
+    while True:
+        y0, x0 = max(top, y - radius), max(left, x - radius)
+        nearby = good[y0:min(bottom, y + radius + 1), x0:min(right, x + radius + 1)]
+        yy, xx = np.nonzero(nearby)
+        if len(yy):
+            distance = (yy + y0 - y)**2 + (xx + x0 - x)**2
+            nearest = distance.argmin()
+            if distance[nearest] <= radius**2 or radius >= limit:
+                return page[yy[nearest] + y0, xx[nearest] + x0]
+        if radius >= limit:
+            return None
+        radius *= 2
+
+
+def clip_layer(rgb, cap):
+    clipped = 0
+    for page in rgb:
+        clipped += int(np.count_nonzero(np.max(page, axis=-1) > cap))
+        np.minimum(page, cap, out=page)
+    return clipped
+
+
+def pack_layer(rgb):
     pages, height, width, channels = rgb.shape
     if not width or not height or width % TILE or height % TILE or channels != 3:
         raise ValueError('The layer needs RGB pages with dimensions divisible by 64.')
     if any(not np.isfinite(values).all() for values in rgb):
         raise ValueError('Cannot pack a layer with non-finite light values.')
     scale = float(np.max(rgb, initial=0))
-    if cap is not None:
-        scale = min(scale, float(np.asarray(cap, dtype=rgb.dtype)))
     kept, tiles = [], []
     if scale == 0:
         return scale, tiles, 0, None
@@ -116,14 +135,14 @@ class BakeFolder:
                 raise ValueError('Exported points.bin does not match the declared size.')
             shutil.copyfile(source_points, self.target / 'points.bin')
 
-    def add(self, layer, kind, rgb, *, cap=None, **fields):
+    def add(self, layer, kind, rgb, **fields):
         page = self.manifest['page']
         pages = self.manifest['pages']
         size = 2 * page if kind == 'detail' else page
         count = pages if kind == 'detail' else pages + self.manifest['vertexPages']
         if rgb.shape != (count, size, size, 3):
             raise ValueError(f'{layer} does not match the declared page layout.')
-        scale, tiles, columns, image = pack_layer(rgb, cap=cap)
+        scale, tiles, columns, image = pack_layer(rgb)
         byte_count = 0
         if image is not None:
             data = rgb_png(image)
@@ -209,139 +228,159 @@ def repair_points(rgb, triangles, buried, *, edges=None):
         rgb[destinations] = sums / counts[:, None]
 
 
-def box_blur(image, radius):
+@lru_cache(maxsize=256)
+def window_edges(length, radius):
+    centers = np.arange(length)
+    return np.maximum(centers - radius, 0), np.minimum(centers + radius + 1, length)
+
+
+def box_sum(image, radius):
     for axis in (0, 1):
-        pad = [(0, 0)] * image.ndim
-        pad[axis] = (radius + 1, radius)
-        running = np.cumsum(np.pad(image, pad), axis=axis, dtype=np.float64)
-        head = [slice(None)] * image.ndim
-        tail = head.copy()
-        head[axis], tail[axis] = slice(2 * radius + 1, None), slice(None, -2 * radius - 1)
-        image = ((running[tuple(head)] - running[tuple(tail)]) / (2 * radius + 1)).astype(np.float32)
+        rows = np.swapaxes(image, 0, axis)
+        length = len(rows)
+        if length <= radius + 1:
+            sums = np.broadcast_to(rows.sum(axis=0, dtype=np.float64), rows.shape)
+        else:
+            running = np.empty((length + 1, *rows.shape[1:]), np.float64)
+            running[0] = 0
+            np.cumsum(rows, axis=0, dtype=np.float64, out=running[1:])
+            first, stop = window_edges(length, radius)
+            sums = running[stop] - running[first]
+        image = np.swapaxes(sums, 0, axis)
     return image
 
 
 def correct_surface(denoised, raw, covered, factor=1, *, charts=None):
     """Match raw energy with gains and chroma estimated inside each chart."""
     radius = 8 * factor
+    window_area = (2 * radius + 1)**2
     if charts is None:
         height, width = covered.shape[1:]
         charts = [dict(page=page, rect=[0, 0, width // factor, height // factor])
                   for page in range(len(covered))]
-    count = int(np.count_nonzero(covered))
-    stats = dict(raw=0., corrected=0., brightestRaw=0., brightestCorrected=0.,
-                 residualBefore=0., gain=1., lowLimitShare=0., highLimitShare=0.,
-                 largestChartResidual=0., largestResidualChartRaw=0., peakGain=None)
-    if not raw.any() and not denoised.any():
-        return stats
 
     regions = []
     for chart in charts:
         x, y, w, h = (int(v * factor) for v in chart['rect'])
         rect = np.s_[chart['page'], y:y+h, x:x+w]
         clean, source, mask = denoised[rect], raw[rect], covered[rect]
-        lit = mask & (np.any(source, axis=2) | np.any(clean, axis=2))
-        rows, columns = np.flatnonzero(lit.any(axis=1)), np.flatnonzero(lit.any(axis=0))
-        if not len(rows):
-            continue
-        # Restrict convolution to the light's footprint and its blur margin.
-        bounds = np.s_[max(0, rows[0]-radius):rows[-1]+radius+1,
-                       max(0, columns[0]-radius):columns[-1]+radius+1]
-        clean, source, mask = clean[bounds], source[bounds], mask[bounds]
         raw_levels, clean_levels = source @ LUMA, clean @ LUMA
+        if w * h > window_area:
+            lit = mask & ((raw_levels != 0) | (clean_levels != 0))
+            rows, columns = np.flatnonzero(lit.any(axis=1)), np.flatnonzero(lit.any(axis=0))
+            if not len(rows):
+                continue
+            # Restrict convolution to the light's footprint and its blur margin.
+            bounds = np.s_[max(0, rows[0]-radius):rows[-1]+radius+1,
+                           max(0, columns[0]-radius):columns[-1]+radius+1]
+            clean, source, mask = clean[bounds], source[bounds], mask[bounds]
+            raw_levels, clean_levels = raw_levels[bounds], clean_levels[bounds]
         raw_sum = raw_levels.sum(dtype=np.float64)
         clean_sum = clean_levels.sum(dtype=np.float64)
+        if raw_sum == clean_sum == 0:
+            continue
         regions.append((clean, source, mask, raw_levels, clean_levels, raw_sum, clean_sum))
 
     raw_total = sum(region[-2] for region in regions)
     clean_total = sum(region[-1] for region in regions)
     overall = raw_total / clean_total if clean_total else 1.
-    before_total = 0.
-    low_limited = high_limited = 0
+    before_total = low_energy = high_energy = low_max = 0.
+    low_count = 0
     chart_totals, highlights = [], []
     for clean, source, mask, raw_levels, clean_levels, raw_sum, clean_sum in regions:
         pixels = np.count_nonzero(mask)
-        if pixels <= (2 * radius + 1)**2:
-            # A prior equivalent to 64 covered texels at the same sample
-            # count suppresses the gain of tiny charts with noisy sums.
-            weight = pixels / (pixels + 64)
-            local = raw_sum / clean_sum if clean_sum else overall
-            gain = np.full(mask.shape, overall + weight * (local - overall), np.float32)
-            chroma = source.sum(axis=(0, 1), dtype=np.float64)
-            luma = chroma @ LUMA
-            ratio = chroma / luma if luma > 1e-10 else np.ones(3)
+        small_weight = min(1., max(0., 2 - pixels / window_area))
+        # For a small chart use all its samples. Taper the window back to the
+        # blur radius for larger charts so adding a texel cannot switch estimators.
+        reach = radius + round(small_weight * max(0, max(mask.shape) - 1 - radius))
+        whole = reach >= max(mask.shape) - 1
+        raw_square = np.square(raw_levels)
+        if whole:
+            # Every window includes the same set of samples.
+            sample_count = pixels
+            window_raw, window_clean = raw_sum, clean_sum
+            window_square = raw_square.sum(dtype=np.float64)
         else:
-            wide_raw = box_blur(raw_levels, radius)
-            wide_clean = box_blur(clean_levels, radius)
-            gain = np.divide(wide_raw, wide_clean, out=np.full_like(wide_raw, overall), where=wide_clean > 1e-10)
-            chroma = box_blur(source, 2 * factor)
-            luma = chroma @ LUMA
-            ratio = np.divide(chroma, luma[..., None], out=np.ones_like(chroma), where=luma[..., None] > 1e-10)
-        low_limited += int(np.count_nonzero(mask & (gain <= .5)))
-        high_limited += int(np.count_nonzero(mask & (gain >= 2)))
+            moments = np.stack((raw_levels, clean_levels, raw_square, mask), axis=-1)
+            window_raw, window_clean, window_square, sample_count = np.moveaxis(box_sum(moments, reach), -1, 0)
+        # Subtract the uncertainty of the raw sum from the proposed correction.
+        # The same rule applies whether the window spans a whole chart or part of one.
+        variance_sum = np.maximum(0, window_square - window_raw**2 / np.maximum(sample_count, 1))
+        error = np.sqrt(variance_sum)
+        delta = window_raw - overall * window_clean
+        trusted_raw = window_raw - np.clip(delta, -error, error)
+        gain = np.divide(trusted_raw, window_clean, out=np.full_like(trusted_raw, overall),
+                         where=window_clean > 1e-10)
+        if whole:
+            if gain <= .5:
+                low_count += pixels
+                low_energy += clean_sum
+                low_max = max(low_max, clean_levels.max(initial=0))
+            if gain >= 2:
+                high_energy += clean_sum
+        else:
+            low = mask & (gain <= .5)
+            low_count += np.count_nonzero(low)
+            low_energy += np.sum(clean_levels, where=low, dtype=np.float64)
+            high_energy += np.sum(clean_levels, where=mask & (gain >= 2), dtype=np.float64)
+            low_max = max(low_max, np.max(clean_levels, where=low, initial=0))
         fixed = clean_levels * np.clip(gain, .5, 2)
-        # If denoising erased a signal, recover it from a local covered mean.
-        # This path never puts individual raw samples back into the image.
-        if np.any((clean_levels <= 0) & (raw_levels > 0)):
-            density = box_blur(mask.astype(np.float32), radius)
-            estimate = np.divide(box_blur(raw_levels, radius), density,
-                                 out=np.zeros_like(raw_levels), where=density > 0)
-            missing = (clean_levels <= 0) & mask
-            fixed[missing] = estimate[missing]
+
+        # The denoiser can invent a broad peak in a chart smaller than its
+        # filter footprint. Keep only as much contrast as the raw chart supports.
+        if small_weight > 0 and clean_sum > 0:
+            clean_variance = np.square(clean_levels).sum(dtype=np.float64) - clean_sum**2 / pixels
+            raw_variance = raw_square.sum(dtype=np.float64) - raw_sum**2 / pixels
+            if clean_variance > max(raw_variance, 1e-10):
+                blend = small_weight * (1 - math.sqrt(max(raw_variance, 0) / clean_variance))
+                fixed *= 1 - blend
+                np.add(fixed, blend * raw_sum / pixels, out=fixed, where=clean_levels > 0)
+
+        missing = mask & (clean_levels <= 0) & (raw_levels > 0)
+        if missing.any():
+            density = box_sum(mask, 2)[missing]
+            fixed[missing] = box_sum(raw_levels, 2)[missing] / density
         fixed[~mask] = 0
+        if small_weight:
+            average = source.sum(axis=(0, 1), dtype=np.float64) / pixels
+        if small_weight == 1:
+            chroma = average
+        else:
+            chroma_sum = box_sum(source, 2 * factor)
+            if small_weight:
+                count = box_sum(mask, 2 * factor)
+                chroma = chroma_sum * (1 - small_weight) + (count * small_weight)[..., None] * average
+            else:
+                chroma = chroma_sum
+        luma = chroma @ LUMA
+        ratio = np.divide(chroma, luma[..., None], out=np.ones_like(chroma), where=luma[..., None] > 1e-10)
         clean[:] = ratio * fixed[..., None]
         fixed_sum = fixed.sum(dtype=np.float64)
         before_total += fixed_sum
         chart_totals.append((raw_sum, fixed_sum))
-        highlights.append((clean_levels[mask], raw_levels[mask], fixed[mask]))
+        highlights.append((raw_levels[mask], fixed[mask]))
 
     gain = raw_total / before_total if before_total else 1.
-    overall_gain = gain
-    peak_gain = None
+    for clean, *_ in regions:
+        clean *= gain
     brightest_raw = brightest_fixed = 0.
+    covered_count = int(np.count_nonzero(covered))
     if highlights:
-        levels, reference, fixed = (np.concatenate(parts) for parts in zip(*highlights))
-        n = min(len(levels), max(1, math.ceil(count * .01)))
-        best = np.argpartition(levels, -n)[-n:]
-        cutoff = levels[best].min()
+        reference, fixed = (np.concatenate(parts) for parts in zip(*highlights))
+        n = min(len(fixed), max(1, math.ceil(covered_count * .01)))
+        best = np.argpartition(fixed, -n)[-n:]
         brightest_raw = reference[best].sum(dtype=np.float64)
-        peak_sum = fixed[best].sum(dtype=np.float64)
-        brightest_fixed = peak_sum * gain
-        if cutoff > 0 and brightest_raw > 0 and peak_sum > 0 and abs(brightest_fixed / brightest_raw - 1) > .03:
-            # Choose the peak and its fade in the original denoised image.
-            # Widen the raw estimate for a peak with few samples, using the
-            # same smooth rank, so a noisy texel cannot set the peak gain.
-            def peak_weight(values):
-                weight = np.clip((values / cutoff - .75) * 4, 0, 1)
-                return weight * weight * (3 - 2 * weight)
-
-            target = brightest_raw
-            if n < 64:
-                target = reference[levels >= .98 * cutoff].mean(dtype=np.float64) * n
-            candidate = float(np.clip(target / peak_sum, .5 * gain, 2 * gain))
-            peak_energy = np.sum(fixed * peak_weight(levels), dtype=np.float64)
-            other_energy = before_total - peak_energy
-            if other_energy > before_total * .01 and candidate * peak_energy < raw_total:
-                peak_gain = candidate
-                overall_gain = (raw_total - peak_gain * peak_energy) / other_energy
-                brightest_fixed = peak_sum * peak_gain
-                for i, (clean, _, mask, _, clean_rank, raw_sum, _) in enumerate(regions):
-                    weight = peak_weight(clean_rank)
-                    clean *= (overall_gain + weight * (peak_gain - overall_gain))[..., None]
-                    chart_totals[i] = raw_sum, float((clean @ LUMA)[mask].sum(dtype=np.float64))
-    if peak_gain is None:
-        for clean, *_ in regions:
-            clean *= gain
-        chart_totals = [(ref, fixed * gain) for ref, fixed in chart_totals]
-    corrected = sum(fixed for _, fixed in chart_totals)
-    largest_residual, chart_reference = max(((abs(fixed / ref - 1), ref)
-                                             for ref, fixed in chart_totals if ref > 0), default=(0., 0.))
-    return dict(raw=float(raw_total), corrected=float(corrected),
+        brightest_fixed = fixed[best].sum(dtype=np.float64) * gain
+    largest_difference, chart_reference = max(((abs(fixed * gain - ref), ref) for ref, fixed in chart_totals),
+                                               default=(0., 0.))
+    return dict(raw=float(raw_total), corrected=float(before_total * gain),
                 brightestRaw=float(brightest_raw), brightestCorrected=float(brightest_fixed),
                 residualBefore=float(before_total / raw_total - 1) if raw_total else 0.,
-                gain=float(overall_gain), peakGain=peak_gain, lowLimitShare=low_limited / max(count, 1),
-                highLimitShare=high_limited / max(count, 1),
-                largestChartResidual=float(largest_residual), largestResidualChartRaw=float(chart_reference))
+                gain=float(gain), lowLimitShare=float(low_energy / clean_total) if clean_total else 0.,
+                highLimitShare=float(high_energy / clean_total) if clean_total else 0.,
+                lowLimitTexelShare=float(low_count / max(covered_count, 1)), lowLimitMax=float(low_max),
+                largestChartResidual=float(largest_difference / raw_total) if raw_total else 0.,
+                largestResidualChartRaw=float(chart_reference))
 
 
 def detail_ratio(high, low, coverage, charts, *, clamp=True):

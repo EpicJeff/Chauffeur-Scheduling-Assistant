@@ -53,7 +53,7 @@ def calibrate(folder):
 
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(BAKER))
-    from bake_layers import CyclesBake, SceneExport, bake_folder, lamp_sources, point_burial
+    from bake_layers import CyclesBake, SceneExport, bake_folder, bake_layers, lamp_sources, point_burial
     from unittest.mock import Mock, patch
     from pack_layers import correct_surface, repair_points
 
@@ -112,6 +112,42 @@ def calibrate(folder):
     model_faces = np.concatenate([panel(.06, 0, 0, .008), panel(.06, 3, 0, .008, down=True)])
     path = fixture('units', positions, [(0, 4, 4), (2, 20, 4)], models=model_faces, lamps=lamps)
     scene = SceneExport(path)
+
+    # Check the production ordering and packing with controlled readback values.
+    from pack_layers import BakeFolder
+    colors = []
+    high_calls = []
+    def read_surface(samples, mode='raw', *, high=False, indirect=False):
+        size = 128 if high else 64
+        if high:
+            high_calls.append(mode)
+        if mode == 'color':
+            colors.append(high)
+        else:
+            assert colors == [False, True], 'Both resolutions must be checked before the first lamp'
+        return (np.full((1, size, size, 3), 1.5 if high and mode != 'color' else 1, np.float32),
+                np.ones((1, size, size), bool))
+
+    fake = Mock(last_readback={})
+    fake.surface.side_effect = read_surface
+    fake.points.return_value = np.full((64 * 64, 3), 4, np.float32)
+    packed = BakeFolder(path, folder / 'controlled', scene.info)
+    with patch('bake_layers.CyclesBake', return_value=fake):
+        bake_layers(scene, packed)
+    assert high_calls == ['color', 'combined', 'raw']
+    scales = {layer['kind']: layer['scale'] for layer in packed.manifest['layers']}
+    assert scales['sky'] == scales['detail'] == 1
+
+    def fail_progress(step, *args, **kwargs):
+        if step == 'baked':
+            raise OSError('progress stream closed')
+
+    output = folder / 'failed-progress'
+    with patch('bake_layers.bake_layers'), patch('bake_layers.progress', side_effect=fail_progress):
+        with np.testing.assert_raises_regex(OSError, 'progress stream closed'):
+            bake_folder(path, output)
+    assert not (output / 'baked.json').exists()
+
     bake = CyclesBake(scene)
     invalid_spot = dict(id='directionless', samples=[source([0, 2, 0], 7, outer=.7, inner=.9)])
     with np.testing.assert_raises_regex(ValueError, 'aim direction'):
@@ -238,6 +274,15 @@ def calibrate(folder):
     sheet = panel(0, .05, 0, .5)
     assert not point_burial(np.array([[0, 0, 0]]), np.array([[0, 1, 0]]),
                             sheet, np.full(len(sheet), 2))[0]
+    tree = Mock()
+    def skip_sheet(origin, ray):
+        assert tree.ray_cast.call_count <= 3 * 65, 'Burial must stop skipping two-sided hits'
+        return origin, ray.normalized(), 0, 0
+
+    tree.ray_cast.side_effect = skip_sheet
+    with patch('bake_layers.BVHTree') as bvh:
+        bvh.FromPolygons.return_value = tree
+        assert not point_burial(np.array([[0, 0, 0]]), np.array([[0, 1, 0]]), sheet, np.array([2, 2]))[0]
     light = np.array([[0, 0, 0], [1, 1, 1], [3, 3, 3]], np.float32)
     repair_points(light, np.array([[0, 1, 2]]), buried)
     np.testing.assert_allclose(light[0], 2)

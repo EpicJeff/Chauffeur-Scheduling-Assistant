@@ -511,6 +511,19 @@ for (const sound of [false, true]) {
     assert.ok(scene.problems.some(row => row.mesh === 'offset draw'));
 }
 
+for (const ownerRange of [false, true]) {
+    const root = new THREE.Group(), geometry = new THREE.PlaneGeometry(.5, .5, 2, 1).toNonIndexed();
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial());
+    mesh.name = 'loose blocker tail';
+    if (ownerRange) mesh.userData.snapRanges = [{start: 0, count: 10, pieceId: 'wall'}];
+    else geometry.setDrawRange(0, 10);
+    root.add(mesh);
+    const {scene} = await exportScene({root, atlas: bakedAtlas(root, {}), copies: [], plan: {}, lamps: [],
+        points: placePoints([], {page: 1024})});
+    assert.equal(scene.groups.find(group => group.name === 'blockers').count, 3);
+    assert.ok(scene.problems.some(row => row.mesh === mesh.name));
+}
+
 {
     assert.equal(scene.suns.length, 12);
     assert.ok(scene.suns.every(dir => Math.abs(Math.hypot(...dir) - 1) < 1e-12 && dir[1] > Math.sin(Math.PI / 36)));
