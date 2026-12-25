@@ -15,7 +15,12 @@ LUMA = np.array([.2126, .7152, .0722], dtype=np.float32)
 MAX_UPLOAD = 64 * 1024 ** 2
 
 
-def repair_readback(rgb, coverage, bad_alpha=None, *, charts=(), factor=1):
+def check_readback_limit(count, coverage):
+    if count and count > np.count_nonzero(coverage) * .001:
+        raise ValueError(f'{count} covered texels were non-finite, above the 0.1% limit.')
+
+
+def repair_readback(rgb, coverage, bad_alpha=None, *, charts=(), factor=1, check_limit=True):
     """Replace invalid channels, preferring finite, covered pixels in the same chart."""
     bad_pixels = []
     count = values = 0
@@ -30,8 +35,8 @@ def repair_readback(rgb, coverage, bad_alpha=None, *, charts=(), factor=1):
         rows, columns = np.nonzero(bad)
         bad_pixels.append((page, covered, bad, rows, columns))
         count += len(rows)
-    if count and count > np.count_nonzero(coverage) * .001:
-        raise ValueError(f'{count} covered texels were non-finite, above the 0.1% limit.')
+    if check_limit:
+        check_readback_limit(count, coverage)
     for index, (page, covered, bad, rows, columns) in enumerate(bad_pixels):
         if not len(rows):
             continue
@@ -79,7 +84,10 @@ def clip_layer(rgb, cap):
     return clipped
 
 
-def pack_layer(rgb, power=2):
+def pack_layer(rgb, power=2, *, dither=None):
+    if dither is None:
+        dither = power != 2
+    rng = np.random.default_rng(0) if dither else None
     pages, height, width, channels = rgb.shape
     if not width or not height or width % TILE or height % TILE or channels != 3:
         raise ValueError('The layer needs RGB pages with dimensions divisible by 64.')
@@ -96,7 +104,15 @@ def pack_layer(rgb, power=2):
         normalized = blocks[positive].astype(np.float64)
         np.clip(normalized, 0, scale, out=normalized)
         normalized /= scale
-        encoded = np.floor(255 * (np.sqrt(normalized) if power == 2 else normalized**(1 / power)) + .5).astype(np.uint8)
+        codes = 255 * (np.sqrt(normalized) if power == 2 else normalized**(1 / power))
+        offset = rng.random((*codes.shape[:-1], 1)) if rng is not None else .5
+        encoded = np.floor(codes + offset).astype(np.uint8)
+        if rng is not None:
+            # Keep a tile that ordinary rounding would retain. Use the same
+            # offset for all channels, including at its brightest texel.
+            for block in np.flatnonzero(~encoded.any(axis=(1, 2, 3)) & (codes.max(axis=(1, 2, 3)) >= .5)):
+                peak = np.unravel_index(codes[block].argmax(), codes[block].shape)[:2]
+                encoded[(block, *peak)] = np.floor(codes[(block, *peak)] + .5)
         lit = encoded.any(axis=(1, 2, 3))
         tiles.extend((np.flatnonzero(positive)[lit] + page * down * across).tolist())
         kept.extend(encoded[lit])
@@ -143,7 +159,7 @@ class BakeFolder:
         count = pages if kind == 'detail' else pages + self.manifest['vertexPages']
         if rgb.shape != (count, size, size, 3):
             raise ValueError(f'{layer} does not match the declared page layout.')
-        scale, tiles, columns, image = pack_layer(rgb, fields.get('power', 2))
+        scale, tiles, columns, image = pack_layer(rgb, fields.get('power', 2), dither='power' in fields)
         byte_count = 0
         if image is not None:
             data = rgb_png(image)
@@ -207,6 +223,12 @@ def fill_gutter(rgb, coverage, charts, factor=1, *, mapping=None):
     pixels[dest] = pixels[source]
 
 
+def uv_double_area(triangles):
+    triangles = np.asarray(triangles)
+    ab, ac = np.moveaxis(triangles[..., 1:, :] - triangles[..., :1, :], -2, 0)
+    return np.abs(ab[..., 0] * ac[..., 1] - ab[..., 1] * ac[..., 0])
+
+
 def receiver_copy_map(copies, charts, coverage, factor):
     """Map destination texel centres to covered source texels at the same location."""
     if not copies:
@@ -233,7 +255,8 @@ def receiver_copy_map(copies, charts, coverage, factor):
         target_uv, source_uv = (np.array(uv).reshape(3, 2) * size for uv in (target_uv, source_uv))
         a, b, c = target_uv
         matrix = np.stack([b-a, c-a], axis=1)
-        if abs(np.linalg.det(matrix)) < 1e-9:
+        has_area = uv_double_area(target_uv) >= 1e-9
+        if not has_area and not seed:
             continue
         lower = np.array(target['rect'][:2]) * factor
         upper = lower + np.array(target['rect'][2:]) * factor
@@ -243,15 +266,21 @@ def receiver_copy_map(copies, charts, coverage, factor):
             continue
         y, x = np.mgrid[first[1]:stop[1], first[0]:stop[0]].reshape(2, -1)
         centers = np.column_stack([x, y]) + .5
-        uv = (centers - a) @ np.linalg.inv(matrix).T
-        barycentric = np.column_stack([1 - uv.sum(axis=1), uv])
-        inside = (barycentric >= -1e-6).all(axis=1)
+        if has_area:
+            uv = (centers - a) @ np.linalg.inv(matrix).T
+            barycentric = np.column_stack([1 - uv.sum(axis=1), uv])
+            inside = (barycentric >= -1e-6).all(axis=1)
+        else:
+            barycentric = np.zeros((len(centers), 3))
+            inside = np.zeros(len(centers), bool)
         if seed:
             nearest = np.where(inside, 0., np.inf)
             for i, j in ((0, 1), (1, 2), (2, 0)):
                 start = target_uv[i]
                 edge = target_uv[j] - start
-                along = np.clip((centers - start) @ edge / (edge @ edge), 0, 1)
+                length_squared = edge @ edge
+                along = (np.clip((centers - start) @ edge / length_squared, 0, 1)
+                         if length_squared > 0 else np.zeros(len(centers)))
                 distance = np.square(centers - start - along[:, None] * edge).sum(axis=1)
                 closer = distance < nearest
                 nearest[closer] = distance[closer]
@@ -275,10 +304,16 @@ def receiver_copy_map(copies, charts, coverage, factor):
         source_page = source['page']
         weight *= coverage[source_page, sy, sx]
         for row in np.flatnonzero(weight.sum(axis=1) == 0):
-            donor = nearest_donor(None, coverage[source_page], sy[row, 0], sx[row, 0], (left, bottom, right, top))
-            if donor is not None:
-                sy[row, 0], sx[row, 0] = donor
-                weight[row, 0] = 1
+            px, py = sample[row]
+            x0, y0 = max(left, math.ceil(px - 4)), max(bottom, math.ceil(py - 4))
+            x1, y1 = min(right, math.floor(px + 4) + 1), min(top, math.floor(py + 4) + 1)
+            yy, xx = np.nonzero(coverage[source_page, y0:max(y0, y1), x0:max(x0, x1)])
+            if len(yy):
+                distances = (xx + x0 - px)**2 + (yy + y0 - py)**2
+                nearest = distances.argmin()
+                if distances[nearest] <= 16:
+                    sy[row, 0], sx[row, 0] = yy[nearest] + y0, xx[nearest] + x0
+                    weight[row, 0] = 1
         total = weight.sum(axis=1)
         valid = total > 0
         x, y = x[valid], y[valid]
@@ -325,20 +360,65 @@ def window_edges(length, radius):
     return np.maximum(centers - radius, 0), np.minimum(centers + radius + 1, length)
 
 
+def sum_along(image, radius, axis):
+    rows = np.swapaxes(image, 0, axis)
+    length = len(rows)
+    if length <= radius + 1:
+        sums = np.broadcast_to(rows.sum(axis=0, dtype=np.float64), rows.shape)
+    else:
+        running = np.empty((length + 1, *rows.shape[1:]), np.float64)
+        running[0] = 0
+        np.cumsum(rows, axis=0, dtype=np.float64, out=running[1:])
+        first, stop = window_edges(length, radius)
+        sums = running[stop] - running[first]
+    return np.swapaxes(sums, 0, axis)
+
+
 def box_sum(image, radius):
-    for axis in (0, 1):
-        rows = np.swapaxes(image, 0, axis)
-        length = len(rows)
-        if length <= radius + 1:
-            sums = np.broadcast_to(rows.sum(axis=0, dtype=np.float64), rows.shape)
-        else:
-            running = np.empty((length + 1, *rows.shape[1:]), np.float64)
-            running[0] = 0
-            np.cumsum(rows, axis=0, dtype=np.float64, out=running[1:])
-            first, stop = window_edges(length, radius)
-            sums = running[stop] - running[first]
-        image = np.swapaxes(sums, 0, axis)
-    return image
+    return sum_along(sum_along(image, radius, 0), radius, 1)
+
+
+def correct_boundary(clean, raw, mask, raw_levels, clean_levels, radius):
+    """Estimate missing edge light from covered samples along the same side."""
+    padded = np.pad(mask, 1)
+    residual = raw_levels - clean_levels
+    corrections = np.zeros_like(clean_levels)
+    levels = np.pad(clean_levels, 1)
+    for adjacent, inward, axis in ((padded[:-2, 1:-1], levels[2:, 1:-1], 1),
+                                   (padded[2:, 1:-1], levels[:-2, 1:-1], 1),
+                                   (padded[1:-1, :-2], levels[1:-1, 2:], 0),
+                                   (padded[1:-1, 2:], levels[1:-1, :-2], 0)):
+        edge = mask & ~adjacent
+        depressed = edge & (clean_levels < .88 * inward)
+        yy, xx = np.nonzero(depressed)
+        if not len(yy):
+            continue
+        # Sample along this side wherever a border pixel may be darkened.
+        rows = np.unique(yy if axis == 1 else xx)
+        strip = (rows, slice(None)) if axis == 1 else (slice(None), rows)
+        border = edge[strip]
+        values = residual[strip]
+        moments = np.stack((values, values**2, raw_levels[strip], clean_levels[strip],
+                            border), axis=-1) * border[..., None]
+        delta, square, incoming, outgoing, count = np.moveaxis(sum_along(moments, radius, axis), -1, 0)
+        count = np.maximum(count, 1)
+        error = np.sqrt(np.maximum(0, square - delta**2 / count))
+        missing = np.maximum(0, delta - error)
+        # Require a clear systematic loss. Use local denoised contrast when
+        # scaling, and leave raw-dark pixels on the shadow side of an edge.
+        raw_mean, clean_mean = incoming / count, outgoing / count
+        affected = depressed[strip] & (missing > .12 * incoming) & (raw_levels[strip] >= .4 * raw_mean)
+        strength = np.divide(clean_levels[strip], clean_mean, out=np.ones_like(clean_mean),
+                             where=clean_mean > 1e-10)
+        gain = np.where(affected, missing / count * np.clip(strength, .5, 2.), 0)
+        corrections[strip] = np.maximum(corrections[strip], gain)
+
+    if corrections.any():
+        levels = (clean_levels + corrections)[..., None]
+        source = np.divide(raw, raw_levels[..., None], out=np.ones_like(raw), where=raw_levels[..., None] > 0)
+        ratio = np.divide(clean, clean_levels[..., None], out=source, where=clean_levels[..., None] > 0)
+        clean[:] = levels * ratio
+        clean_levels += corrections
 
 
 def correct_surface(denoised, raw, covered, factor=1, *, charts=None):
@@ -356,6 +436,7 @@ def correct_surface(denoised, raw, covered, factor=1, *, charts=None):
         rect = np.s_[chart['page'], y:y+h, x:x+w]
         clean, source, mask = denoised[rect], raw[rect], covered[rect]
         raw_levels, clean_levels = source @ LUMA, clean @ LUMA
+        correct_boundary(clean, source, mask, raw_levels, clean_levels, radius)
         if w * h > window_area:
             lit = mask & ((raw_levels != 0) | (clean_levels != 0))
             rows, columns = np.flatnonzero(lit.any(axis=1)), np.flatnonzero(lit.any(axis=0))

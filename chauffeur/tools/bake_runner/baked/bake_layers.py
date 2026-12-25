@@ -14,8 +14,11 @@ import numpy as np
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from pack_layers import (BakeFolder, buried_edges, clip_layer, copy_receivers, correct_surface, detail_ratio,
-                         fill_gutter, gutter_map, receiver_copy_map, repair_points, repair_readback)
+from pack_layers import (BakeFolder, buried_edges, check_readback_limit, clip_layer, copy_receivers,
+                         correct_surface, detail_ratio, fill_gutter, gutter_map, receiver_copy_map,
+                         repair_points, repair_readback, uv_double_area)
+
+from point_light import filter_point_light, planar_point_edges
 
 PROGRESS = sys.stdout
 
@@ -68,7 +71,15 @@ class SceneExport:
             values[flip] = values[flip, ::-1]
         self.groups = {group['name']: slice(group['first'], group['first'] + group['count'])
                        for group in self.info['groups']}
-        self.copied_charts = {target for target, *_ in self.info.get('receiverCopies', [])}
+
+    def required_charts(self):
+        faces = slice(self.groups['receivers'].start, self.groups['covers'].stop)
+        area_limit = 1e-9 / self.page**2
+        area = (self.areas[faces] > 1e-12) & (uv_double_area(self.uv[faces].astype(np.float64)) >= area_limit)
+        required = set(self.chart_ids[faces][area & (self.chart[faces] >= 0)].tolist())
+        required.update(target for target, _, uv, _ in self.info.get('receiverCopies', [])
+                        if uv_double_area(np.asarray(uv).reshape(3, 2)) >= area_limit)
+        return required
 
     def point_geometry(self):
         faces, corners = np.nonzero(self.point >= 0)
@@ -225,7 +236,6 @@ class CyclesBake:
             raise BakeError('Invalid receiver-only triangle count.')
         receivers = np.arange(first, stop)
         receivers = receivers[(data.areas[receivers] > 1e-12) & (data.chart[receivers] >= 0)]
-        self.active_charts = set(data.chart_ids[receivers].tolist())
         def surface_mesh(name, faces):
             return self._mesh(name, data.pos[faces], data.nor[faces], data.uv[faces], data.mat[faces],
                               data.chart[faces], self.images)
@@ -245,6 +255,7 @@ class CyclesBake:
         self.probe = None
         self.buried = None
         self.edges = None
+        self.planar_edges = None
         self.point_coverage = None
         geometry = data.point_geometry()
         if geometry is not None:
@@ -257,6 +268,13 @@ class CyclesBake:
                                             solid_sides[data.mat[self.solid]])
             progress('check burial', start_burial, buried=int(self.buried.sum()))
             self.edges = buried_edges(data.point, self.buried)
+            coords, directions = np.zeros((length, 3), np.float32), np.zeros((length, 3), np.float32)
+            # Use the mesh positions for gradients. The probe positions
+            # themselves have a small offset off the mesh to avoid self hits.
+            face_rows, corners = np.nonzero(data.point >= 0)
+            coords[data.point[face_rows, corners]] = data.pos[face_rows, corners]
+            directions[ids] = normals
+            self.planar_edges = planar_point_edges(data.point, data.pos, coords, directions, self.buried)
             page_area = data.page ** 2
             self.point_coverage = np.zeros((data.point_pages, data.page, data.page), bool)
             self.point_coverage.ravel()[ids] = True
@@ -425,7 +443,7 @@ class CyclesBake:
                     data.energy = 4 * math.pi * cd
                 lamp.light_linking.blocker_collection = self._shadow_links(origin, f'fixture:{fixture}' if fixture is not None else None)
 
-    def _bake(self, obj, images, size, samples, mode, indirect=False, *, expected=None, charts=(), factor=1):
+    def _bake(self, obj, images, size, samples, mode, indirect=False, *, expected=None, charts=(), factor=1, check_limit=True):
         rgb = np.zeros((len(images), size, size, 3), np.float32)
         covered = np.zeros(rgb.shape[:-1], bool)
         self.last_readback = dict(operatorSeconds=0., readbackSeconds=0., repaired=0, nonFiniteValues=0)
@@ -466,7 +484,8 @@ class CyclesBake:
                 reference = expected[index] if expected is not None else np.any(rgb[index] > 0, axis=-1)
                 covered[index, invalid] = reference[invalid]
         try:
-            repaired, values = repair_readback(rgb, covered, bad_alpha, charts=charts, factor=factor)
+            repaired, values = repair_readback(rgb, covered, bad_alpha, charts=charts, factor=factor,
+                                               check_limit=check_limit)
             self.last_readback.update(repaired=repaired, nonFiniteValues=values)
         except ValueError as error:
             raise BakeError(str(error)) from error
@@ -482,7 +501,8 @@ class CyclesBake:
         factor = 2 if high else 1
         expected = self.surface_coverage.get((high, False))
         rgb, covered = self._bake(self.receivers, images, self.data.page * factor, samples, mode, indirect,
-                                  expected=expected, charts=self.data.info['charts'], factor=factor)
+                                  expected=expected, charts=self.data.info['charts'], factor=factor,
+                                  check_limit=self.receiver_only is None)
         if expected is not None and not np.array_equal(covered, expected):
             difference = sum(np.count_nonzero(actual != reference) for actual, reference in zip(covered, expected))
             raise BakeError(f'Surface bake coverage differs from the layout by {difference} texels.')
@@ -493,7 +513,8 @@ class CyclesBake:
             isolated_expected = self.surface_coverage.get((high, True))
             base_readback = self.last_readback
             extra, extra_covered = self._bake(self.receiver_only, images, self.data.page * factor, samples, mode, indirect,
-                                             expected=isolated_expected, charts=self.data.info['charts'], factor=factor)
+                                             expected=isolated_expected, charts=self.data.info['charts'], factor=factor,
+                                             check_limit=False)
             self.last_readback = {key: base_readback[key] + amount for key, amount in self.last_readback.items()}
             if isolated_expected is not None and not np.array_equal(extra_covered, isolated_expected):
                 raise BakeError('Receiver-only bake coverage differs from the layout.')
@@ -502,8 +523,10 @@ class CyclesBake:
             for page, extra_page, mask, extra_mask in zip(rgb, extra, covered, extra_covered):
                 np.copyto(page, extra_page, where=(extra_mask & ~mask)[..., None])
                 mask |= extra_mask
-        if first_pass:
-            check_chart_coverage(self.data.info['charts'], covered, self.active_charts - self.data.copied_charts, factor)
+            try:
+                check_readback_limit(self.last_readback['repaired'], covered)
+            except ValueError as error:
+                raise BakeError(str(error)) from error
         return rgb, covered
 
     def points(self, *, indirect=False):
@@ -514,7 +537,10 @@ class CyclesBake:
             missing = np.count_nonzero(~covered.ravel()[self.point_ids])
             if missing:
                 raise BakeError(f'Model point bake coverage is missing {missing} texels.')
+            started = perf_counter()
+            filter_point_light(pixels, self.planar_edges)
             repair_points(pixels, self.data.point, self.buried, edges=self.edges)
+            self.last_readback['filterSeconds'] = round(perf_counter() - started, 3)
         return pixels
 
 
@@ -565,10 +591,11 @@ def bake_layers(data, folder):
     copies = data.info.get('receiverCopies', [])
     layout_coverage, copy_map = receiver_copy_map(copies, charts, layout_coverage, 1)
     fine_coverage, fine_copy_map = receiver_copy_map(copies, charts, fine_coverage, 2)
-    check_chart_coverage(charts, layout_coverage, data.copied_charts, 1)
-    check_chart_coverage(charts, fine_coverage, data.copied_charts, 2)
+    required = data.required_charts()
+    check_chart_coverage(charts, layout_coverage, required, 1)
+    check_chart_coverage(charts, fine_coverage, required, 2)
     gutters = gutter_map(layout_coverage, charts)
-    progress('map gutters', started)
+    progress('map gutters', started, areaFreeCharts=sum(chart['id'] not in required for chart in charts))
 
     def surface_layer(layer, high=False, indirect=False):
         started = perf_counter()

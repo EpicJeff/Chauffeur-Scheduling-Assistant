@@ -358,8 +358,101 @@ def test_readback():
     np.testing.assert_allclose(large[0, 29:32, 30:32], .05)
 
 
+def test_degenerate_receiver_copies():
+    charts = [dict(id=0, page=0, rect=[0, 0, 40, 12]),
+              dict(id=1, page=1, rect=[0, 4, 34, 2]),
+              dict(id=2, page=1, rect=[40, 4, 3, 2])]
+    source = np.array([[3.5, 4.5], [4.5, 4.5], [4.5, 4.5]])
+    targets = [np.array([[3, 4.5], [33, 4.5], [33, 4.5]]),
+               np.array([[42.8, 4.497], [42.6, 4.498], [42.6, 4.498]])]
+    copies = [[i, 0, target.ravel() / 64, source.ravel() / 64]
+              for i, target in enumerate(targets, 1)]
+    for factor in (1, 2):
+        coverage = np.zeros((2, 64 * factor, 64 * factor), bool)
+        coverage[0, 4*factor:5*factor, 3*factor:5*factor] = True
+        assigned, _ = receiver_copy_map(copies, charts, coverage, factor)
+        assert assigned[1, :, :34*factor].any()
+        assert assigned[1, :, 40*factor:].any()
+        coverage[0] = False
+        coverage[0, 4*factor, 12*factor] = True
+        assigned, _ = receiver_copy_map(copies, charts, coverage, factor)
+        assert not assigned[1].any(), 'copies cannot borrow light from far-away texels'
+
+
+def test_lamp_dither():
+    codes = np.tile(np.linspace(12.125, 13.125, 64), (64, 1))
+    rgb = np.zeros((3, 64, 64, 3), np.float32)
+    rgb[0, ..., :] = ((codes / 255)**5)[..., None]
+    rgb[0, 1, 1] = [1, 1, 0]
+    rgb[1, 0, 0] = (.51 / 255)**5
+    _, tiles, _, image = pack_layer(rgb, 5)
+    assert 1 in tiles and 2 not in tiles
+    assert tuple(image[1, 1]) == (255, 255, 0)
+    assert np.array_equal(image[..., 0], image[..., 1])
+    assert np.unique(image[:, 32, 0]).tolist() == [12, 13]
+    assert np.array_equal(image, pack_layer(rgb, 5)[3])
+    assert np.unique(pack_layer(rgb, 5, dither=False)[3][:, 32, 0]).size == 1
+
+
+def test_boundary_brightness():
+    for factor in (1, 2):
+        for width in (2, 3, 4, 5, 6, 25):
+            for dark in (False, True):
+                w, h = width * factor, 40 * factor
+                mask = np.zeros((1, h + 4, w + 4), bool)
+                mask[:, 2:-2, 2:-2] = True
+                raw = np.zeros((*mask.shape, 3), np.float32)
+                clean = raw.copy()
+                source, denoised = raw[:, 2:-2, 2:-2], clean[:, 2:-2, 2:-2]
+                source[:] = denoised[:] = 1.
+                n = min(w, 6)
+                source[:] *= np.array(([1.] * (w - n)) + [.937, 1., 1., .954, .972, 1.][-n:])[None, None, :, None]
+                denoised[:] *= np.array(([1.] * (w - n)) + [.986, .975, .960, .976, 1.029, .531][-n:])[None, None, :, None]
+                if dark:
+                    source[:, :, -1] = .05
+                    denoised[:, :, -1] = .05
+                correct_surface(clean, raw, mask, factor=factor)
+                np.testing.assert_allclose(denoised[0, 8:-8, -1].mean(), source[0, 8:-8, -1].mean(),
+                                           rtol=.03, err_msg=f'{factor=} {width=} {dark=}')
+
+
+def test_filter_points():
+    from tools.bake_runner.baked.point_light import planar_point_edges, filter_point_light
+
+    yy, xx = np.indices((16, 16))
+    xyz = np.column_stack((xx.ravel(), yy.ravel(), np.zeros(xx.size)))
+    ids = np.arange(xx.size).reshape(xx.shape)[:-1, :-1].ravel()
+    tris = np.concatenate([np.column_stack([ids, ids + 1, ids + 17]),
+                           np.column_stack([ids, ids + 17, ids + 16])])
+    normals = np.tile([0., 0., 1.], (len(xyz), 1))
+    buried = np.zeros(len(xyz), bool)
+    edges = planar_point_edges(tris, xyz[tris], xyz, normals, buried)
+    rng = np.random.default_rng(7)
+    for light, noise, limit in ((np.ones(len(xyz)), .1, .03),
+                                (1. + xyz[:, 0] * .04 + xyz[:, 1] * .01, 0, .001),
+                                (np.where(xyz[:, 0] < 8, .15, 1.), .02, .03)):
+        values = np.repeat((light * (1 + noise * rng.choice([-1, 1], len(light))))[:, None], 3, axis=1)
+        filter_point_light(values, edges)
+        np.testing.assert_allclose(values[:, 0], light, rtol=limit, atol=0)
+
+    # The folds share indices, but their point normals face the first panel.
+    # The second panel has separate lighting all the way to its edge.
+    corner_xyz = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 1, 1]], float)
+    corner_normals = np.array([[0, 0, 1]] * 3 + [[1, 0, 0]] * 2, float)
+    corner_tris = np.array([[0, 1, 2], [0, 2, 4], [0, 4, 3]])
+    edges = planar_point_edges(corner_tris, corner_xyz[corner_tris], corner_xyz, corner_normals,
+                               np.zeros(5, bool))
+    light = np.repeat(np.array([1., 1., 1., 1.2, 1.2])[:, None], 3, axis=1)
+    filter_point_light(light, edges)
+    np.testing.assert_array_equal(light[:, 0], [1., 1., 1., 1.2, 1.2])
+
+
 if __name__ == '__main__':
     test_folder()
+    test_degenerate_receiver_copies()
+    test_lamp_dither()
+    test_filter_points()
+    test_boundary_brightness()
     test_receiver_copy_hairline()
     test_gutter_and_points()
     test_tight_rects()

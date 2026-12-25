@@ -13,7 +13,7 @@ const {bakedAtlas} = await baked('layout');
 const {modelCopies, placePoints, applyPoints, frontCorner} = await baked('model_points');
 const {applyObjectMaterials} = await import(file('static/twin/objects.js'));
 const {captureBakeMaterials} = await import(file('static/twin/bake/source.js'));
-const {exportScene} = await baked('scene_export');
+const {exportScene, reportCoincidentReceivers} = await baked('scene_export');
 const {buildTwin} = await import(file('static/twin/twin_generator.js'));
 const {garagePose} = await import(file('static/twin/garage_door.js'));
 const {rememberImport} = await import(file('static/twin/twin_library.js'));
@@ -47,6 +47,18 @@ const lamps = [{device: 'lamp', absolute: true, at: [0, 0, 5], on: false, color:
         range: 10, output_lm: 250, output_fraction: 1}]}];
 
 {
+    const problems = [];
+    const figures = {coincidentReceiverArea: 3.4e-9, coincidentReceiverShare: 3.4e-9 / 40924};
+    reportCoincidentReceivers(figures, problems);
+    assert.deepEqual(problems, []);
+    assert.equal(figures.coincidentReceiverArea, 3.4e-9);
+    reportCoincidentReceivers({coincidentReceiverArea: .01, coincidentReceiverShare: 1e-6}, problems);
+    assert.deepEqual(problems, []);
+    reportCoincidentReceivers({coincidentReceiverArea: .02, coincidentReceiverShare: 2e-6}, problems);
+    assert.deepEqual(problems, [{reason: 'Coincident baked receivers remain', area: .02}]);
+}
+
+{
     const root = new THREE.Group(), plan = {buildings: []};
     function surface(name, width, segments, x, z) {
         const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, 2, segments, 1),
@@ -66,6 +78,19 @@ const lamps = [{device: 'lamp', absolute: true, at: [0, 0, 5], on: false, color:
     assert.ok(Math.abs(scene.figures.coDrawnReceiverMaterials['trim from base'] - 2) < 1e-6);
     assert.ok(scene.receiverCopies.length > 4);
     assert.equal(root.children.length, 3);
+}
+
+{
+    // Normals fall on opposite sides of a .001-wide rounded bin but still
+    // satisfy the plane comparison. Both receiver triangles must find the donor.
+    const {resolveReceiverPlanes} = await baked('receiver_planes');
+    const positions = [0, 0, 0, 1, 0, .00049, 0, 1, 0, .1, .1, 0, .7, .1, .6 * .00051, .1, .7, 0];
+    const normals = Array.from({length: 6}, () => [0, 0, 1]).flat();
+    const result = resolveReceiverPlanes({positions, normals,
+        uvs: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1], mats: [0, 0], charts: [0, 0, 1, 0],
+        rows: [{i: 0}, {i: 1}], materials: [{name: 'plane'}]});
+    assert.equal(result.receivers.length, 1);
+    assert.equal(result.copies.length, 1);
 }
 
 for (const indexed of [false, true]) for (const sliver of [false, true]) {
@@ -161,6 +186,12 @@ for (const indexed of [false, true]) for (const sliver of [false, true]) {
         receivers: scene.groups.find(row => row.name === 'receivers').count,
         covers: scene.groups.find(row => row.name === 'covers').count,
         receiverOnly: scene.receiverOnly, figures: scene.figures}));
+    const wallTops = [];
+    closed.root.traverse(node => { if (node.material?.name === 'viewing_wall_top') wallTops.push(node); });
+    assert.ok(wallTops.length, 'viewing demo generates cut wall tops');
+    assert.ok(!closed.atlas.room.charts.some(chart => wallTops.includes(chart.mesh)));
+    assert.ok(!scene.materials.some(material => material.name === 'viewing_wall_top'));
+    assert.ok(!copies.some(copy => copy.meshes.some(mesh => wallTops.includes(mesh.part.node))));
     assert.equal(scene.figures?.coincidentReceiverArea, 0);
     assert.ok(scene.figures?.copiedReceiverArea > 0, 'the viewing build has matching wall faces');
     const ids = [door, window, garage, slider].map(piece => `opening:${building.id}:${piece.id}`);

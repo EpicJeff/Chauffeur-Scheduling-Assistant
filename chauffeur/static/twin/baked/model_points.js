@@ -7,7 +7,7 @@ import {bakeAuthoredGlow, bakeAuthoredMaterial} from '../bake/source.js';
 import {MODEL_LIGHT_CACHE_SUFFIX} from '../bake/model_light_material.js';
 import {environmentBindings} from '../sky/stage_haze.js';
 import {FT} from '../twin_light_math.js';
-import {transientBakeNode} from './scene_membership.js';
+import {isViewingWallTop, transientBakeNode} from './scene_membership.js';
 
 const countOf = geometry => geometry.index?.count ?? geometry.attributes.position.count;
 const vertexAt = (geometry, offset) => geometry.index?.getX(offset) ?? offset;
@@ -268,6 +268,7 @@ export function materialSkip(material, node) {
     if (node?.userData.plantCard || node?.geometry?.attributes.plantCardNormal) return 'plant card';
     if (Array.isArray(material)) return 'multiple materials';
     if (!material) return 'missing material';
+    if (isViewingWallTop(material)) return 'flat cut-wall top';
     if (material.name === 'water' || material.userData.waterSurface || material.userData.litWater) return 'water';
     if (material.userData.seasonFoliage || material.userData.seasonCardAtlas || material.userData.plantWind
         || material.userData.grassUniforms) return 'plant';
@@ -293,6 +294,7 @@ export function frameFallback(mesh, detail, {pointWalk = false} = {}) {
     if (data.fireFlame || data.fireSmoke || data.effectFixture || flags.objectLight || flags.fixtureModelGlow) return 'live effect or glow';
     if (flags.waterSurface || flags.litWater || data.kind === 'water' || material?.name === 'water') return 'water';
     if (Array.isArray(material) || !material?.color) return 'multiple materials or custom shader';
+    if (isViewingWallTop(material)) return 'flat cut-wall top';
     if (material.name === 'glass' || material.transmission > 0) return 'glass';
     if (material.transparent && !flags.viewingOpaque && !flags.styledFade) return 'transparent';
     if (material.blending !== THREE.NormalBlending || !material.colorWrite || material.wireframe) return 'special render state';

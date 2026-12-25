@@ -3,6 +3,11 @@ import {Box3, Vector2, Vector3} from 'three';
 const DISTANCE = .002;
 const MIN_AREA = 1e-9;
 const CELL = 2;
+const SAME_NORMAL = .99999999;
+const NORMAL_SCALE = 1000;
+// Unit vectors passing the dot-product test differ by at most this
+// much in any component. Probe all rounding bins that interval touches.
+const NORMAL_REACH = NORMAL_SCALE * Math.sqrt(2 * (1 - SAME_NORMAL));
 
 function area(vertices) {
     const origin = vertices[0].position;
@@ -81,11 +86,23 @@ function* cells(box) {
     }
 }
 
+function* normalKeys(normal) {
+    const first = normal.toArray().map(v => Math.round(v * NORMAL_SCALE - NORMAL_REACH));
+    const last = normal.toArray().map(v => Math.round(v * NORMAL_SCALE + NORMAL_REACH));
+    for (let x = first[0]; x <= last[0]; x++) for (let y = first[1]; y <= last[1]; y++) {
+        for (let z = first[2]; z <= last[2]; z++) yield `${x},${y},${z}`;
+    }
+}
+
 function planeIndex() {
-    const grid = new Map(), large = [], all = [];
+    const bins = new Map(), order = new Map();
     const oversized = box => box.getSize(new Vector3()).toArray()
         .reduce((cells, length) => cells * (2 + length / CELL), 1) > 512;
     function add(face) {
+        order.set(face, order.size);
+        const normal = face.surface.normal.toArray().map(v => Math.round(v * NORMAL_SCALE)).join(',');
+        if (!bins.has(normal)) bins.set(normal, {grid: new Map(), large: [], all: []});
+        const {grid, large, all} = bins.get(normal);
         all.push(face);
         if (oversized(face.box)) large.push(face);
         else for (const key of cells(face.box)) {
@@ -95,10 +112,19 @@ function planeIndex() {
     }
     function matches(face) {
         const box = face.box.clone().expandByScalar(DISTANCE);
-        const candidates = oversized(box) ? all : new Set([...large, ...Array.from(cells(box)).flatMap(key => grid.get(key) || [])]);
-        return Array.from(candidates).filter(donor => box.intersectsBox(donor.box)
-            && donor.surface.normal.dot(face.surface.normal) > .99999999
-            && Math.abs(donor.surface.offset - face.surface.offset) <= DISTANCE);
+        const cellKeys = oversized(box) ? null : [...cells(box)];
+        const candidates = [];
+        for (const normal of normalKeys(face.surface.normal)) {
+            const bin = bins.get(normal);
+            if (!bin) continue;
+            const nearby = cellKeys ? new Set([...bin.large, ...cellKeys.flatMap(key => bin.grid.get(key) || [])]) : bin.all;
+            for (const donor of nearby) {
+                if (box.intersectsBox(donor.box) && donor.surface.normal.dot(face.surface.normal) > SAME_NORMAL
+                    && Math.abs(donor.surface.offset - face.surface.offset) <= DISTANCE) candidates.push(donor);
+            }
+        }
+        // Clipping assigns overlap to the first donor in scene order.
+        return candidates.sort((a, b) => order.get(a) - order.get(b));
     }
     return {add, matches};
 }

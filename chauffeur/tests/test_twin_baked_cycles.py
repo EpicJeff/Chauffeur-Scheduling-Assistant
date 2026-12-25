@@ -102,6 +102,72 @@ def calibrate(folder):
         (path / 'scene.json').write_text(json.dumps(manifest), encoding='utf-8')
         return path
 
+    # A chart with actual geometric/UV area requires coverage even when it
+    # also has copies. A repeated corner, with or without a face, does not.
+    from bake_layers import BakeError, check_chart_coverage
+    slivers = SceneExport(fixture('chart-area', panel(0, 0, 0, 1), [(0, 4, 4)]))
+    slivers.chart_ids[:] = [0, 1]
+    slivers.areas[1] = 0
+    degenerate = (np.array([[25.839, 4.497], [25.636, 4.498], [25.636, 4.498]]) / 64).ravel()
+    slivers.info['receiverCopies'] = [[i, 0, degenerate, degenerate] for i in (0, 1, 2)]
+    real_copy = (np.array([[30, 10], [33, 10], [30, 13]]) / 64).ravel()
+    slivers.info['receiverCopies'].append([3, 0, real_copy, real_copy])
+    slivers.info['charts'] += [dict(id=1, page=0, rect=[22, 4, 34, 2]),
+                               dict(id=2, page=0, rect=[24, 4, 3, 2]),
+                               dict(id=3, page=0, rect=[30, 10, 3, 3])]
+    assert slivers.required_charts() == {0, 3}
+    with np.testing.assert_raises(BakeError) as missing:
+        check_chart_coverage(slivers.info['charts'], np.zeros((1, 64, 64), bool), slivers.required_charts(), 1)
+    assert missing.exception.diagnostic['missingCharts'] == [0, 3]
+
+    # A sparse receiver-only pass shares the full coverage budget, and the
+    # bad texels on both passes count against that budget.
+    coverage_data = SceneExport(fixture('readback-budget', np.concatenate([
+        panel(0, 0, 0, 1), panel(3, 0, 0, .1)]), [(0, 2, 2, 50), (2, 55, 4, 3)]))
+    coverage_data.info['receiverOnly'] = 2
+    budget_bake = CyclesBake(coverage_data)
+    normal = np.zeros((1, 64, 64), bool)
+    normal[:, 2:52, 2:52] = True
+    isolated = np.zeros_like(normal)
+    isolated[:, 4:7, 55:58] = True
+    def readback(obj, *args, **kwargs):
+        extra = obj is budget_bake.receiver_only
+        mask = isolated if extra else normal
+        count = 2 if extra else bad_primary
+        budget_bake.last_readback = dict(repaired=count)
+        return np.repeat(mask[..., None], 3, axis=3).astype(np.float32), mask.copy()
+
+    with patch.object(budget_bake, '_bake', side_effect=readback):
+        bad_primary = 0
+        budget_bake.surface(1, 'color')
+        bad_primary = 1
+        with np.testing.assert_raises_regex(BakeError, '3.*non-finite'):
+            budget_bake.surface(1)
+
+    # Coplanar panels abut in world space and have separate charts with
+    # uncovered texels around them. Compare the edge with its own interior
+    # and with the other panel at the seam.
+    max_seam = {1: 0., 2: 0.}
+    for width in (2, 3, 4, 5, 6, 20):
+        panels = np.concatenate([panel(-1, 0, 0, 1), panel(1, 0, 0, 1)])
+        seam = CyclesBake(SceneExport(fixture(f'seam-{width}', panels, [(0, 3, 3, width), (2, 33, 3, width)])))
+        seam.light('sky')
+        charts = seam.data.info['charts']
+        for factor in (1, 2):
+            high = factor == 2
+            albedo, _ = seam.surface(1, 'color', high=high)
+            clean, covered = seam.surface(64, 'combined', high=high)
+            np.divide(clean, albedo, out=clean, where=albedo > 0)
+            raw, _ = seam.surface(16, high=high)
+            correct_surface(clean, raw, covered, factor, charts=charts)
+            rows = slice(3 * factor, (3 + width) * factor)
+            left, right = (3 + width) * factor - 1, 33 * factor
+            levels = clean[0, rows][:, [left-1, left, right, right+1], :].mean(axis=(0, 2))
+            seam_step = float(levels.max() / levels.min() - 1)
+            max_seam[factor] = max(max_seam[factor], seam_step)
+            assert seam_step <= .03, (width, factor, levels)
+    print(json.dumps(dict(check='sky seams', maxStep=max_seam)), flush=True)
+
     lamps = [dict(id='point', samples=[source([0, 2, 0], 7, weight=.5), source([0, 2, 0], 7, weight=.5)]),
              dict(id='spot', samples=[source([0, 2, 0], 7, axis=[0, -1, 0], outer=.7, inner=.9)]),
              dict(id='rect', samples=[source([0, 2, 0], 7, normal=[0, -1, 0],
@@ -277,6 +343,45 @@ def calibrate(folder):
     sun_points = sun.points(indirect=True)[:6].mean()
     print(json.dumps(dict(check='sun bounce', area=float(measured_sun), points=float(sun_points), expected=expected_sun)), flush=True)
     np.testing.assert_allclose([measured_sun, sun_points], expected_sun, rtol=.02)
+    # Flat door-sized slab with one-foot point spacing, lit through bounce
+    # from an opposing diffuse panel. Reuse both diagonal interpolants at
+    # cell centres to isolate triangle pattern from low-sample lighting noise.
+    coords = np.array([[2.5, height * .3048, side * .3048]
+                       for height in range(8) for side in range(4)])
+    cell = np.arange(len(coords)).reshape(8, 4)[:-1, :-1].ravel()
+    tris = np.concatenate([np.column_stack([cell, cell+1, cell+5]),
+                           np.column_stack([cell, cell+5, cell+4])])
+    door_path = fixture('bounce-door', [], [], models=coords[tris],
+                        blockers=vertical(2.5, 0, True) + [0, 1.05, .45])
+    saved_ids = np.full((len(tris) + 2, 3), -1, dtype='<i4')
+    saved_ids[:len(tris)] = tris
+    saved_ids.tofile(door_path / 'point.i32')
+    door = CyclesBake(SceneExport(door_path))
+    door.light('sun', [1, 0, 0])
+    def probes(samples):
+        values, _ = door._bake(door.probe, door.probe_images, 64, samples, 'raw', True,
+                               expected=door.point_coverage)
+        return values.reshape(-1, 3)[:len(coords)].mean(axis=1)
+
+    started = perf_counter()
+    noisy = probes(256)
+    raw_seconds = perf_counter() - started
+    reference = probes(4096)
+    started = perf_counter()
+    filtered = door.points(indirect=True)[:len(coords)].mean(axis=1)
+    filtered_seconds = perf_counter() - started
+    delta = (noisy - reference) / reference
+    relative_diagonal = (reference[cell] + reference[cell+5] - reference[cell+1] - reference[cell+4]) / (
+        .5 * (reference[cell] + reference[cell+5] + reference[cell+1] + reference[cell+4]))
+    filtered_error = filtered / reference - 1
+    print(json.dumps(dict(check='bounce door', noiseRms=float(np.sqrt(np.mean(delta**2))),
+                          noiseMax=float(np.max(np.abs(delta))),
+                          diagonalRms=float(np.sqrt(np.mean(relative_diagonal**2))),
+                          diagonalMax=float(np.max(np.abs(relative_diagonal))),
+                          filteredMax=float(np.max(np.abs(filtered_error))), rawSeconds=raw_seconds,
+                          filteredSeconds=filtered_seconds, **door.last_readback)), flush=True)
+    np.testing.assert_allclose(filtered, reference, rtol=.03)
+
     no_bounce_path = fixture('clear-sun', receiver, [(0, 4, 4)], blockers=reflector,
                              owners=[dict(id='clear', first=2, count=2, casts=False, box=None)])
     no_bounce = CyclesBake(SceneExport(no_bounce_path))

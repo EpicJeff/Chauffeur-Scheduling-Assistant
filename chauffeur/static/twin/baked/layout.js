@@ -1,6 +1,6 @@
 import {buildAtlas} from '../bake/atlas.js';
 import {fingerprint} from '../bake/geometry_key.js';
-import {inTransientBakeTree} from './scene_membership.js';
+import {inTransientBakeTree, isViewingWallTop} from './scene_membership.js';
 import {shareViewingCharts, viewingWallKind} from './receiver_planes.js';
 
 export const BAKED_ROOM = Object.freeze({density: 4, page: 1024, gutter: 2});
@@ -11,7 +11,7 @@ export function bakedAtlas(root, plan) {
     const exclusions = [];
     root.traverse(mesh => {
         if (!mesh.isMesh || mesh.userData.noBake) return;
-        if (inTransientBakeTree(mesh)) {
+        if (inTransientBakeTree(mesh) || isViewingWallTop(mesh.material)) {
             exclusions.push([mesh, mesh.userData.noBake]);
             mesh.userData.noBake = true;
             return;

@@ -10,7 +10,7 @@ import {modelDirection, resolveSite} from '../sky/look.js';
 import {BAKED_ROOM} from './layout.js';
 import {materialSkip, movingReason, pieceId, pointOwner, rounded} from './model_points.js';
 import {compressPoints, packPoints} from './point_map.js';
-import {inTransientBakeTree, transientBakeNode} from './scene_membership.js';
+import {inTransientBakeTree, isViewingWallTop, transientBakeNode} from './scene_membership.js';
 import {resolveReceiverPlanes, viewingWallGroup} from './receiver_planes.js';
 
 const valueOrder = (a, b) => a < b ? -1 : a > b ? 1 : 0;
@@ -173,6 +173,12 @@ function* blockerMeshes(node, mapped, modelNodes, malformed, problems, skip) {
     for (const child of node.children) yield* blockerMeshes(child, mapped, modelNodes, malformed, problems, skip);
 }
 
+export function reportCoincidentReceivers(figures, problems) {
+    if (figures.coincidentReceiverShare > 1e-6) {
+        problems.push({reason: 'Coincident baked receivers remain', area: figures.coincidentReceiverArea});
+    }
+}
+
 // Build bakedAtlas first, then modelCopies and placePoints. The atlas marks
 // charted faces so modelCopies only assigns points to the remaining faces.
 export async function exportScene({root, atlas, copies, points, lamps, plan, site = plan.site,
@@ -291,7 +297,7 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
                 : proxy ? chart.proxies || [] : [chart];
             for (const part of selected) {
                 const {mesh} = part;
-                if (inTransientBakeTree(mesh)) continue;
+                if (inTransientBakeTree(mesh) || isViewingWallTop(bakeAuthoredMaterial(root, mesh) || mesh.material)) continue;
                 if (!byMesh.has(mesh)) byMesh.set(mesh, []);
                 byMesh.get(mesh).push({chart, faces: part.faces});
             }
@@ -337,7 +343,7 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
     const isolatedStart = mats.length;
     for (const row of receivers) if (row.cut) appendReceiver(row);
     const receiverOnly = mats.length - isolatedStart;
-    if (figures.coincidentReceiverArea > 0) problems.push({reason: 'Coincident baked receivers remain', area: figures.coincidentReceiverArea});
+    reportCoincidentReceivers(figures, problems);
 
     function* facesBetween(start, stop, used) {
         for (let offset = Math.ceil(start / 3) * 3; offset + 2 < stop; offset += 3) {

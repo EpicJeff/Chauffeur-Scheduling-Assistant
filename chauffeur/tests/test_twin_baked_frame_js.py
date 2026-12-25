@@ -155,6 +155,13 @@ for (const reason of ['water', 'live effect or glow', 'robot', 'door', 'seasonal
     assert.equal(stats.low[reason], 1, reason);
 }
 for (const node of remaining) assert.equal(node.layers.mask, originals.get(node).mask);
+const wallTops = [...originals.keys()].filter(node => node.material?.name === 'viewing_wall_top');
+assert.ok(wallTops.length, 'viewing demo generates cut wall tops');
+for (const node of wallTops) {
+    assert.equal(node.material, originals.get(node).material);
+    assert.equal(node.layers.mask, originals.get(node).mask);
+    assert.equal(node.geometry.attributes.uv3, undefined);
+}
 const generated = [];
 scene.traverse(node => {if (node.material?.userData.bakedFrame) generated.push(node);});
 assert.ok(generated.some(node => node.geometry.attributes.uv3));

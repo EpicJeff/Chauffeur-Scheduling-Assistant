@@ -16,3 +16,6 @@ export function inTransientBakeTree(node) {
     }
     return false;
 }
+
+// The viewing generator gives cut-wall caps their flat plan material.
+export const isViewingWallTop = material => material?.name === 'viewing_wall_top';
