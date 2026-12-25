@@ -124,9 +124,11 @@ export function validateBaked(manifest) {
     }
     if (!Array.isArray(models)) throw new Error('The manifest must list its placed models.');
     const {points} = manifest;
-    if (models.length ? !hasFields(points, ['bytes', 'raw']) || !whole(points.bytes, 1) || points.bytes > 64 * 1024 ** 2
-            || !whole(points.raw, POINT_HEADER) || points.raw > MAX_RAW_BYTES
-        : points !== null) {
+    if (!models.length && points !== null) {
+        throw new Error('Baked model points require at least one model.');
+    }
+    if (models.length && (!hasFields(points, ['bytes', 'raw']) || !whole(points.bytes, 1) || points.bytes > 64 * 1024 ** 2
+            || !whole(points.raw, POINT_HEADER) || points.raw > MAX_RAW_BYTES)) {
         throw new Error('Baked model points must list valid compressed and unpacked file sizes.');
     }
     const modelIds = new Set();

@@ -315,14 +315,15 @@ export function frameFallback(mesh, detail, {pointWalk = false} = {}) {
     return null;
 }
 
-export function triangleArea(geometry, matrixWorld) {
+export function triangleArea(geometry, matrixWorld, readPosition) {
     const {position} = geometry.attributes;
     const linear = new THREE.Matrix3().setFromMatrix4(matrixWorld);
     const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+    const read = readPosition ?? ((vertex, target) => target.fromBufferAttribute(position, vertex));
     return start => {
-        a.fromBufferAttribute(position, vertexAt(geometry, start));
-        b.fromBufferAttribute(position, vertexAt(geometry, start + 1)).sub(a).applyMatrix3(linear);
-        c.fromBufferAttribute(position, vertexAt(geometry, start + 2)).sub(a).applyMatrix3(linear);
+        read(vertexAt(geometry, start), a);
+        read(vertexAt(geometry, start + 1), b).sub(a).applyMatrix3(linear);
+        read(vertexAt(geometry, start + 2), c).sub(a).applyMatrix3(linear);
         return b.cross(c).length() / 2;
     };
 }
@@ -394,7 +395,7 @@ function indexAttribute(indices, corners) {
 }
 
 function geometryRange(part) {
-    const {node: {geometry}, start, count, ranges, mirrored, indices} = part;
+    const {geometry, start, count, ranges, mirrored, indices} = part;
     if (part.whole && !mirrored && !geometry.index && !geometry.groups.length) return geometry;
     const cache = geometryState(geometry).ranges;
     const key = ranges ? `${mirrored}:${ranges.map(({start, end}) => `${start}:${end}`).join(',')}`
@@ -412,7 +413,12 @@ function geometryRange(part) {
     return slice;
 }
 
-function copyComponents(attribute, vertex, values, from, to) {
+function copyComponents(attribute, vertex, values, from, to, readPosition) {
+    if (readPosition) {
+        const position = new THREE.Vector3();
+        for (let i = from; i < to; i++) readPosition(vertex(i), position).toArray(values, i * 3);
+        return;
+    }
     const stride = attribute.itemSize;
     const packed = packedArray(attribute);
     for (let i = from; i < to; i++) {
@@ -437,7 +443,7 @@ export function budget(pause) {
 const BATCH = 4096;
 
 async function numberCorners(part, clock) {
-    const {node: {geometry}, start, count, ranges, mirrored} = part;
+    const {geometry, start, count, ranges, mirrored} = part;
     if (!geometry.index && !ranges) {
         part.corners = count;
         part.vertex = i => start + frontCorner(i, mirrored);
@@ -521,7 +527,7 @@ function meshHash(geometryHash, matrix) {
     return hash.key();
 }
 
-export async function walkModelParts(root, plan, {pause, clock = budget(pause)} = {}) {
+export async function walkModelParts(root, plan, {pause, clock = budget(pause), positionReader} = {}) {
     const placed = new Set(placedCopies(plan).map(copy => copy.id));
     const robots = new Set();
     const proposed = new Set();
@@ -545,7 +551,7 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause)} 
     }
     for (const id of proposed) placed.delete(id);
     const copies = new Map(), alternates = new Map(), unowned = new Map(), skipped = {};
-    const drawnNodes = new Set(), seen = new Set(), unsettled = new Set();
+    const drawnNodes = new Set(), seen = new Set(), unsettled = new Set(), malformed = new Set();
     const skip = reason => { skipped[reason] = (skipped[reason] || 0) + 1; };
     root.updateWorldMatrix(true, false);
     function* visit(node, owner = null, path = [], moving = null, cut = false) {
@@ -559,7 +565,7 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause)} 
         if (moving && placed.has(owner)) seen.add(owner);
         if (d.ghost || d.bakeOnlyReceiver) return;
         if (d.pendingImport) {
-            if (owner && !cut) unsettled.add(owner);
+            if (owner && !cut && moving !== 'robot' && !robots.has(owner)) unsettled.add(owner);
             return;
         }
         if (node.isLOD) {
@@ -582,14 +588,14 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause)} 
             const fallback = moving || frameFallback(node, null, {pointWalk: true});
             const reason = materialSkip(material, node) || fallback;
             const mirrored = node.matrixWorld.determinant() < 0;
-            const area = hasChartAttributes(geometry) ? triangleArea(geometry, node.matrixWorld) : null;
+            const readPosition = positionReader?.(node, geometry.attributes.position);
+            const area = hasChartAttributes(geometry) ? triangleArea(geometry, node.matrixWorld, readPosition) : null;
             let rangeIndex = 0;
             for (let start = first; start + 2 < last;) {
                 while (entries[rangeIndex]?.start + entries[rangeIndex]?.count <= start) rangeIndex++;
                 const range = entries[rangeIndex];
                 const inside = range?.start <= start;
                 const end = Math.min(last, inside ? range.start + range.count : range?.start ?? last);
-                if (start % 3 || end % 3) throw new Error('Baked model ranges must align with whole triangles.');
                 const id = inside ? (range.fixtureModel != null ? `fixture:${range.fixtureModel}` : pieceId(range)) || owner : owner;
                 const excluded = reason || (robots.has(id) ? 'robot' : null)
                     || (range?.ghost && inside || proposed.has(id) ? 'excluded from bake' : null)
@@ -600,6 +606,10 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause)} 
                 }
                 if (excluded) {
                     if (placed.has(id) || excluded.startsWith('material shader hook:')) skip(excluded);
+                } else if (start % 3 || end % 3) {
+                    malformed.add(node);
+                    skip('model range does not align with whole triangles');
+                    break;
                 } else {
                     // Geometry is in the garage door's bind pose. Only its bones move,
                     // so these checks and the exported triangles use the closed leaf.
@@ -622,7 +632,7 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause)} 
                     }
                     if (count && id) {
                         const first = ranges[0].start;
-                        yield {id, node, start: first, count, ranges: ranges.length > 1 ? ranges : null,
+                        yield {id, node, geometry, readPosition, start: first, count, ranges: ranges.length > 1 ? ranges : null,
                             whole: first === 0 && count === total, matrix: node.matrixWorld.clone(), material, mirrored,
                             moving: node.isSkinnedMesh, cut, path: [...path, (inside && range.partKey) || d.partKey || material.name]};
                     } else if (count && !unowned.has(node)) {
@@ -653,9 +663,16 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause)} 
         copies.delete(id);
         alternates.delete(id);
     }
+    if (malformed.size) for (const target of [copies, alternates]) {
+        for (const [id, parts] of target) {
+            const aligned = parts.filter(part => !malformed.has(part.node));
+            if (aligned.length) target.set(id, aligned);
+            else target.delete(id);
+        }
+    }
     const missing = new Set(unsettled);
     for (const id of placed) if (!seen.has(id) && !robots.has(id)) missing.add(id);
-    return {copies, alternates, unowned, skipped, drawnNodes, missing: [...missing].sort(compare)};
+    return {copies, alternates, unowned, skipped, drawnNodes, malformed, missing: [...missing].sort(compare)};
 }
 
 function nodeWinding(front) {
@@ -799,10 +816,15 @@ const byScore = (a, b) => a.score - b.score || a.row - b.row;
 async function candidates(part, rows, shapes, clock, {skip, all = false} = {}) {
     const shape = shapes.get(shapeKey(part.corners, part.count / 3));
     if (!shape) return all ? [] : null;
-    const pos = part.node.geometry.attributes.position;
+    const pos = part.geometry.attributes.position;
     const world = new THREE.Vector3(), sampled = new Map();
     const positionAt = i => {
-        if (!sampled.has(i)) sampled.set(i, world.fromBufferAttribute(pos, part.vertex(i)).applyMatrix4(part.matrix).toArray());
+        if (!sampled.has(i)) {
+            const vertex = part.vertex(i);
+            if (part.readPosition) part.readPosition(vertex, world);
+            else world.fromBufferAttribute(pos, vertex);
+            sampled.set(i, world.applyMatrix4(part.matrix).toArray());
+        }
         return sampled.get(i);
     };
     const [x, y, z] = positionAt(0);
@@ -878,7 +900,7 @@ async function pairRows(parts, rows, shapes, clock) {
 }
 
 async function litGeometry(part, saved, first, clock, attributeNames) {
-    const {node: {geometry: source}, whole, mirrored, corners} = part;
+    const {geometry: source, whole, mirrored, corners, readPosition} = part;
     const split = !!saved.parents.length;
     const geometry = new THREE.BufferGeometry();
     geometry.name = source.name;
@@ -901,7 +923,8 @@ async function litGeometry(part, saved, first, clock, attributeNames) {
             const values = new Float32Array(numbers.length * stride);
             const vertex = native ? i => part.vertex(frontCorner(i, mirrored)) : part.vertex;
             for (let offset = 0; offset < corners; offset += BATCH) {
-                copyComponents(attribute, vertex, values, offset, Math.min(corners, offset + BATCH));
+                copyComponents(attribute, vertex, values, offset, Math.min(corners, offset + BATCH),
+                    name === 'position' ? readPosition : null);
                 if (clock.due()) await clock.yield();
             }
             for (let offset = 0; offset < saved.parents.length; offset += 2 * BATCH) {
@@ -939,12 +962,11 @@ async function litGeometry(part, saved, first, clock, attributeNames) {
     return geometry;
 }
 
-// Call pieceVisibility.restore() before binding against the original buffers,
-// then call pieceVisibility.apply(). Split and ranged parts own their positions,
-// so the caller drawing those parts must apply their visibility itself.
-export async function applyPoints(root, plan, file, models, {pause, attributes} = {}) {
+// Split and ranged parts own their positions. The caller drawing them applies
+// row visibility and can supply a reader for source buffers masked in place.
+export async function applyPoints(root, plan, file, models, {pause, attributes, positionReader} = {}) {
     const clock = budget(pause);
-    const {copies, alternates, unowned} = await walkModelParts(root, plan, {clock});
+    const {copies, alternates, unowned, malformed} = await walkModelParts(root, plan, {clock, positionReader});
     const lit = [], unlit = [];
     const byId = new Map(models.map(model => [model.id, model]));
     const ids = new Set([...byId.keys(), ...copies.keys()]);
@@ -979,5 +1001,5 @@ export async function applyPoints(root, plan, file, models, {pause, attributes} 
         lit.push({id, parts: bound});
         if (clock.due()) await clock.yield();
     }
-    return {lit, unlit, unowned};
+    return {lit, unlit, unowned, malformed};
 }

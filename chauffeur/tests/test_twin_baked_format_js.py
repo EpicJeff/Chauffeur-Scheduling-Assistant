@@ -68,6 +68,8 @@ for (const change of [{}, ...examples.good]) {
     assert.equal(validateBaked(manifest), manifest);
 }
 for (const change of examples.bad) assert.throws(() => validateBaked(example(change)), undefined, JSON.stringify(change));
+assert.throws(() => validateBaked(example({models: [], points: {bytes: 24, raw: 24}})),
+    {message: 'Baked model points require at least one model.'});
 """
 
 

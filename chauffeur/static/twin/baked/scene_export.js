@@ -213,12 +213,14 @@ export async function exportScene({root, atlas, copies, points, lamps, plan,
         }
         if (model.first + model.count > 2 ** 31) throw new Error('The scene exceeds the signed model point index.');
         for (const mesh of copy.meshes) {
-            const {node, start: sourceStart, count: sourceCount} = mesh.part;
+            const {node, start: sourceStart, count: sourceCount, ranges} = mesh.part;
             if (!seen.has(node)) seen.set(node, new Set());
             const used = seen.get(node);
-            for (const face of facesBetween(sourceStart, sourceStart + sourceCount)) {
-                if (used.has(face)) throw new Error(`Triangle has multiple baked receivers in ${copy.id}.`);
-                used.add(face);
+            for (const range of ranges ?? [{start: sourceStart, end: sourceStart + sourceCount}]) {
+                for (const face of facesBetween(range.start, range.end)) {
+                    if (used.has(face)) throw new Error(`Triangle has multiple baked receivers in ${copy.id}.`);
+                    used.add(face);
+                }
             }
             // Model geometry is exported in world space using the shared walk's front-facing order.
             const geometry = mesh.front;

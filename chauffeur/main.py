@@ -1576,7 +1576,7 @@ async def add_no_cache_headers(request: Request, call_next):
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
     elif ((request.url.path.startswith(("/static/twin/bake/", "/static/twin/baked/")) and request.url.path.endswith(".js"))
-          or request.url.path == "/static/twin/twin_light_math.js"):
+          or request.url.path in ("/static/twin/twin_light_math.js", "/static/twin/versioned.js")):
         # The lightmap and baked light workers import their modules by relative URL, where no import
         # map applies: revalidate those (a cheap 304) so a panel never runs last
         # week's worker code against this week's page (I9).

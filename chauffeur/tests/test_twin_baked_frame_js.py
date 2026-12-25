@@ -429,6 +429,241 @@ try {
     globalThis.scheduler = originalScheduler;
     globalThis.performance = originalPerformance;
 }
+
+const failures = [];
+async function regression(name, test) {
+    try { await test(); }
+    catch (error) { failures.push(new Error(name, {cause: error})); }
+}
+function indexedWall(x) {
+    const geometry = new THREE.PlaneGeometry(1, 1);
+    geometry.setAttribute('uv3', geometry.attributes.uv.clone());
+    geometry.setAttribute('lmLightPage', new THREE.Float32BufferAttribute([0, 0, 0, 0], 1));
+    const mesh = new THREE.Mesh(geometry, sourceMaterial);
+    mesh.position.x = x;
+    return mesh;
+}
+const frameManifest = {page: 64, pages: 1};
+function fixtureFrame(scene, options = {}) {
+    return createBakedFrame({renderer: {}, scene, plan: {}, manifest: frameManifest, sum, ...options});
+}
+const realTask = () => new Promise(resolve => setImmediate(resolve));
+
+await regression('apply and restore take effect in call order', async () => {
+    const scene = new THREE.Scene(), source = indexedWall(0);
+    scene.add(source);
+    const frame = fixtureFrame(scene);
+    let time = 0;
+    globalThis.performance = {now: () => (time += 6)};
+    try {
+        const first = frame.apply({pause: realTask});
+        assert.equal(frame.apply(), first);
+        await Promise.resolve();
+        frame.restore();
+        const replacement = frame.apply({pause: realTask});
+        const freshPromise = replacement !== first;
+        await Promise.all([first, replacement]);
+        assert.equal(frame.stats().color.draws, 1);
+        assert.ok(freshPromise);
+        frame.restore();
+        assert.equal(source.layers.mask, 1);
+        const cancelled = frame.apply({pause: realTask});
+        await Promise.resolve();
+        frame.restore();
+        const alsoCancelled = frame.apply({pause: realTask});
+        frame.restore();
+        await Promise.all([cancelled, alsoCancelled]);
+        assert.deepEqual(scene.children, [source]);
+        await assert.rejects(frame.apply({pause: async () => {throw Error('failed pause');}}), /failed pause/);
+        await frame.apply();
+        assert.equal(frame.stats().color.draws, 1);
+        frame.restore();
+        const failing = frame.apply({pause: async () => {await realTask(); throw Error('old failure');}});
+        await Promise.resolve();
+        frame.restore();
+        const retry = frame.apply({pause: realTask});
+        await assert.rejects(failing, /old failure/);
+        await retry;
+        assert.equal(frame.stats().color.draws, 1);
+        frame.restore();
+        const pending = frame.apply({pause: realTask});
+        frame.restore();
+        const queued = frame.apply({pause: realTask});
+        frame.dispose();
+        await Promise.all([pending, queued]);
+        assert.deepEqual(scene.children, [source]);
+        assert.equal(source.layers.mask, 1);
+        assert.throws(() => frame.apply(), /disposed/);
+    } finally {
+        globalThis.performance = originalPerformance;
+        frame.dispose();
+    }
+});
+
+await regression('preparation reads full shapes while keeping source visibility live', async () => {
+    const scene = new THREE.Scene();
+    const model = new THREE.Mesh(new THREE.PlaneGeometry(.4, .12, 2, 1).toNonIndexed(), sourceMaterial);
+    model.geometry.userData.bakeExcluded = true;
+    model.userData.snapRanges = ['left', 'right'].map((pieceId, i) => ({pieceId, kind: 'furniture', start: i * 6, count: 6}));
+    const wall = indexedWall(2);
+    wall.geometry = wall.geometry.toNonIndexed();
+    wall.userData.snapRanges = [{pieceId: 'wall', start: 0, count: 6}];
+    const whole = indexedWall(4);
+    whole.userData.pieceId = 'whole';
+    scene.add(model, wall, whole);
+    const plan = {site: {furniture: ['left', 'right'].map(id => ({id, kind: 'chair'}))}};
+    const copies = await modelCopies(scene, plan);
+    const manifest = {...frameManifest, ...placePoints(copies, frameManifest)};
+    const raw = packPoints(copies, manifest);
+    const points = await readPoints(await compressPoints(raw), raw.length);
+    const visibility = createPieceVisibility(), frame = fixtureFrame(scene, {plan, manifest, points, pieceVisibility: visibility});
+    const modelPosition = model.geometry.attributes.position.array;
+    const wallPosition = wall.geometry.attributes.position.array;
+    const originalModel = modelPosition.slice(), originalWall = wallPosition.slice();
+    const collapsed = (array, start = 0) => array[start] === array[start + 3] && array[start + 1] === array[start + 4]
+        && array[start + 2] === array[start + 5];
+    const samples = [];
+    const watch = () => [!whole.visible, collapsed(modelPosition), collapsed(modelPosition, 18), collapsed(wallPosition)];
+    visibility.set(['whole', 'left'], []);
+    visibility.apply(scene);
+    let time = 0;
+    globalThis.performance = {now: () => (time += 6)};
+    try {
+        await frame.apply({pause: async () => {
+            samples.push(watch());
+            if (samples.length === 1) {
+                visibility.set(['whole', 'left', 'right', 'wall'], []);
+                visibility.apply(scene);
+            }
+            await realTask();
+        }});
+        assert.deepEqual(samples[0], [true, true, false, false]);
+        assert.ok(samples.length > 2);
+        assert.ok(samples.slice(1).every(sample => sample.every(Boolean)));
+        assert.ok(watch().every(Boolean));
+        assert.deepEqual(frame.stats().unlitModels, []);
+        const color = scene.children.filter(node => node.name === 'Baked colour');
+        for (const mesh of color) {
+            assert.equal(mesh.visible, false);
+            const {position} = mesh.geometry.attributes;
+            for (const range of mesh.userData.snapRanges) {
+                // The first two source vertices are distinct even while the row is hidden.
+                const at = range.pieceId === 'right' ? 18 : 0;
+                const original = range.kind === 'furniture' ? originalModel : range.pieceId === 'wall'
+                    ? originalWall : whole.geometry.attributes.position.array;
+                const offset = range.pieceId === 'wall' ? 2 : range.pieceId === 'whole' ? 4 : 0;
+                for (let i = at; i < at + 6; i += 3) {
+                    assert.ok(Array.from({length: position.count}, (_, vertex) => vertex).some(vertex =>
+                        Math.abs(position.getX(vertex) - (original[i] + offset)) < 1e-6
+                        && position.getY(vertex) === original[i + 1] && position.getZ(vertex) === original[i + 2]));
+                }
+            }
+        }
+        visibility.set([], []);
+        visibility.apply(scene);
+        frame.beforeRender();
+        assert.equal(frame.stats().color.triangles, 8);
+        assert.ok(color.every(mesh => mesh.visible));
+        for (const {geometry} of color) {
+            const {index, attributes: {position}} = geometry;
+            const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+            for (let i = 0; i < index.count; i += 3) {
+                a.fromBufferAttribute(position, index.getX(i));
+                b.fromBufferAttribute(position, index.getX(i + 1)).sub(a);
+                c.fromBufferAttribute(position, index.getX(i + 2)).sub(a);
+                assert.ok(b.cross(c).lengthSq() > 0);
+            }
+        }
+    } finally {
+        globalThis.performance = originalPerformance;
+        frame.dispose();
+    }
+});
+
+await regression('shader links are polled on a timer and can be cancelled', async () => {
+    const scene = new THREE.Scene();
+    scene.add(indexedWall(0));
+    let polls = 0, uniforms = 0, ready = false;
+    const renderer = {shadowMap: {}, getRenderTarget: () => null, *createProgramWarmup() {
+        yield {isReady() {polls++; return ready;}, getUniforms() {uniforms++;}};
+    }};
+    const frame = fixtureFrame(scene, {renderer});
+    const makeReady = setTimeout(() => {ready = true;}, 140);
+    try {
+        await frame.apply();
+        assert.ok(polls >= 2 && polls <= 24, `Expected a poll about every 10 ms, got ${polls}`);
+        assert.equal(uniforms, 1);
+        frame.restore();
+        ready = false;
+        const cancelled = frame.apply();
+        setTimeout(() => frame.restore(), 25);
+        await cancelled;
+        assert.equal(uniforms, 1);
+        assert.equal(frame.stats().color.draws, 0);
+    } finally {
+        clearTimeout(makeReady);
+        frame.dispose();
+    }
+});
+
+await regression('dispose releases an outstanding asynchronous compile', async () => {
+    const scene = new THREE.Scene(), source = indexedWall(0);
+    scene.add(source);
+    let submitted;
+    const started = new Promise(resolve => { submitted = resolve; });
+    const renderer = {compileAsync() { submitted(); return new Promise(() => {}); }};
+    const frame = fixtureFrame(scene, {renderer});
+    const preparing = frame.apply();
+    await started;
+    frame.dispose();
+    let timeout;
+    try {
+        await Promise.race([preparing, new Promise((_, reject) => {
+            timeout = setTimeout(() => reject(Error('Preparation is still pending after disposal')), 500);
+        })]);
+        assert.deepEqual(scene.children, [source]);
+    } finally {
+        clearTimeout(timeout);
+    }
+});
+
+await regression('indexed depth batches mask indices without touching positions', async () => {
+    const scene = new THREE.Scene(), visibility = createPieceVisibility();
+    for (const [i, pieceId] of ['first', 'second'].entries()) {
+        const mesh = indexedWall(i * 2);
+        mesh.userData.pieceId = pieceId;
+        scene.add(mesh);
+    }
+    const frame = fixtureFrame(scene, {pieceVisibility: visibility});
+    await frame.apply();
+    const depth = scene.children.find(node => node.name === 'Baked depth pass').children[0];
+    assert.equal(depth.geometry.attributes.position.count, 8);
+    const positions = depth.geometry.attributes.position.array.slice();
+    const indices = depth.geometry.index.array.slice();
+    visibility.set(['first'], []);
+    visibility.apply(scene);
+    frame.beforeRender();
+    assert.deepEqual(depth.geometry.attributes.position.array, positions);
+    assert.equal(new Set(depth.geometry.index.array.slice(0, 6)).size, 1);
+    assert.deepEqual(depth.geometry.index.array.slice(6), indices.slice(6));
+    frame.dispose();
+});
+
+await regression('colour batches preserve independent shadow flags', async () => {
+    const scene = new THREE.Scene();
+    for (const [i, flags] of [[false, false], [true, false], [false, true], [true, false]].entries()) {
+        const wall = indexedWall(i * 2);
+        [wall.castShadow, wall.receiveShadow] = flags;
+        scene.add(wall);
+    }
+    const frame = fixtureFrame(scene);
+    await frame.apply();
+    const colour = scene.children.filter(node => node.name === 'Baked colour');
+    assert.deepEqual(colour.map(mesh => [mesh.castShadow, mesh.receiveShadow, mesh.geometry.index.count]),
+        [[false, false, 6], [true, false, 12], [false, true, 6]]);
+    frame.dispose();
+});
+if (failures.length) throw new AggregateError(failures);
 """
 
 

@@ -46,6 +46,35 @@ const lamps = [{device: 'lamp', absolute: true, at: [0, 0, 5], on: false, color:
     {device: 'area', color: 'green', emitters: [{shape: 'point', position: [0, 1, 0],
         range: 10, output_lm: 250, output_fraction: 1}]}];
 
+for (const indexed of [false, true]) for (const sliver of [false, true]) {
+    const gaps = new THREE.Group();
+    const plan = {site: {furniture: [{id: 'gaps', kind: 'chair'}]}};
+    const pages = sliver ? [-1, -1, -1, 0] : [-1, 0, -1];
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(pages.flatMap((_, face) => {
+        const x = face * .1;
+        return [x, 0, 0, x + .05, 0, 0, x, sliver && face === 1 ? .00001 : .05, 0];
+    }), 3));
+    geometry.setAttribute('lmLightPage', new THREE.Float32BufferAttribute(pages.flatMap(page => [page, page, page]), 1));
+    geometry.setAttribute('uv3', new THREE.Float32BufferAttribute(pages.flatMap(() => [0, 0, 1, 0, 0, 1]), 2));
+    if (indexed) geometry.setIndex(pages.flatMap((_, face) => [3 * face + 1, 3 * face + 2, 3 * face]));
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial());
+    mesh.userData = {kind: 'furniture', pieceId: 'gaps'};
+    gaps.add(mesh);
+    const chart = {mesh, id: 0, page: 0, faces: [pages.indexOf(0)], rect: {x: 0, y: 0, w: 3, h: 3}};
+    const atlas = {key: 'gaps', room: {charts: [chart], pages: 1, rooms: []}};
+    const copies = await modelCopies(gaps, plan);
+    assert.deepEqual(copies[0].meshes[0].part.ranges, [{start: 0, end: 3}, {start: 6, end: 9}]);
+    const {scene, buffers} = await exportScene({root: gaps, atlas, copies, plan, lamps: [],
+        points: placePoints(copies, {page: 64, pages: 1})});
+    assert.deepEqual(scene.groups.map(({count}) => count), [1, 0, 2, Number(sliver)]);
+    const faces = Array.from({length: scene.triangles}, (_, i) => {
+        const offset = i * 9;
+        return Math.round(10 * Math.min(buffers.pos[offset], buffers.pos[offset + 3], buffers.pos[offset + 6]));
+    });
+    assert.deepEqual(faces.sort((a, b) => a - b), pages.map((_, i) => i));
+}
+
 // Real opening builders create rigid door leaves and a tracked, skinned garage leaf.
 {
     const plan = structuredClone(input.demo);
@@ -380,6 +409,34 @@ assert.deepEqual(collapsed.lit.map(copy => copy.id), ['fixture:two']);
 pieceVisibility.restore();
 assert.equal((await applyPoints(lampsBuilt.group, fixturePlan, savedLamps, lampPoints.models)).lit.length, 2);
 pieceVisibility.apply(lampsBuilt.group);
+const {createBakedFrame} = await baked('frame');
+const lampsFrame = createBakedFrame({renderer: {}, scene: lampsBuilt.group, plan: fixturePlan,
+    manifest: {page: 1024, pages: 1, models: lampPoints.models},
+    points: savedLamps, sum: {texture: new THREE.DataArrayTexture()}, pieceVisibility});
+const maskedPositions = batch.slice();
+const savedPerformance = globalThis.performance;
+let fixtureTime = 0, fixturePauses = 0;
+globalThis.performance = {now: () => (fixtureTime += 6)};
+try {
+    await lampsFrame.apply({pause: async () => {
+        fixturePauses++;
+        assert.deepEqual(batch, maskedPositions);
+    }});
+    assert.ok(fixturePauses > 1);
+    assert.deepEqual(lampsFrame.stats().unlitModels, []);
+    let paintedParts = 0;
+    lampsBuilt.group.traverse(node => {
+        if (node.material?.userData.bakedFrame !== 'model') return;
+        for (const range of node.userData.snapRanges.filter(range => range.fixtureId === 'one')) {
+            assert.equal(range.frameRow.pieceVisible, false);
+            paintedParts++;
+        }
+    });
+    assert.equal(paintedParts, 2);
+} finally {
+    globalThis.performance = savedPerformance;
+    lampsFrame.dispose();
+}
 pieceVisibility.restore();
 const lampExport = await exportScene({root: lampsBuilt.group, atlas: bakedAtlas(lampsBuilt.group, fixturePlan),
     copies: lampCopies, points: lampPoints, lamps: [], plan: fixturePlan});

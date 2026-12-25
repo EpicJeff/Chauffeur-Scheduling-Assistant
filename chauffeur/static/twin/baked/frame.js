@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import {SOURCE_LAYER} from '../fixture_models.js';
 import {bakeAuthoredGlow} from '../bake/source.js';
-import {programReady} from '../program_links.js';
+import {programReady, waitForLinks} from '../program_links.js';
 import {taskYielder} from '../task_yielder.js';
 import {bakedMaterial, frameBindings} from './frame_material.js';
 import {
@@ -147,12 +147,15 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false) {
         for (let k = 0; k < layout.length; k++) {
             const [name, size] = layout[k], attribute = source.attributes[name], array = buffers[k];
             const bakedColor = row.kind !== 'low' && name === 'color';
+            const readPosition = name === 'position' && attribute === row.record.geometry.attributes.position
+                ? row.record.readPosition : null;
             for (let i = 0; i < count; i++) {
                 const corner = selected ? selected[Math.floor(i / 3)] + i % 3 : start + i;
                 const vertex = native ? i : vertexAt(source, corner);
                 const at = (vertexOffset + i) * size;
                 if (name === 'position' || name === 'normal') {
-                    vector.fromBufferAttribute(attribute, vertex);
+                    if (readPosition) readPosition(vertex, vector);
+                    else vector.fromBufferAttribute(attribute, vertex);
                     if (name === 'position') bounds.expandByPoint(vector.applyMatrix4(local));
                     else vector.applyNormalMatrix(normalMatrix);
                     vector.toArray(array, at);
@@ -199,6 +202,10 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false) {
     const {record: first} = rows[0].row || rows[0];
     mesh.layers.mask = first.mask;
     mesh.renderOrder = first.node.renderOrder;
+    if (!depth) {
+        mesh.castShadow = first.castShadow;
+        mesh.receiveShadow = first.receiveShadow;
+    }
     const batch = {mesh, rows: rowsForDraw, index, saved, parent, dirty: true};
     const sources = new Set(), ranges = [];
     for (const {row, start, end} of rowsForDraw) {
@@ -213,7 +220,7 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false) {
         if (clock.due()) await clock.yield();
     }
     mesh.userData.snapRanges = ranges;
-    if (!depth) mesh.userData.setRangeVisibility = (range, visible) => {
+    mesh.userData.setRangeVisibility = depth ? () => {} : (range, visible) => {
         const row = range.frameRow;
         if (row.pieceVisible === visible) return;
         row.pieceVisible = visible;
@@ -292,7 +299,7 @@ function basicProgram(mesh, material, scene, renderer) {
         mesh.isSkinnedMesh === true, Object.keys(attributes).sort()]);
 }
 
-async function warmPrograms(renderer, scene, camera, batches, clock, cancelled) {
+async function warmPrograms(renderer, scene, camera, batches, clock, cancelled, linkStops) {
     const meshes = [], variants = new Map(), keys = new Set();
     for (const batch of batches) {
         const {mesh} = batch;
@@ -312,7 +319,7 @@ async function warmPrograms(renderer, scene, camera, batches, clock, cancelled) 
             if (cancelled()) return 0;
         }
         const submitted = [...programs];
-        while (!cancelled() && !submitted.every(programReady)) await clock.yield();
+        await waitForLinks(() => submitted.every(programReady), cancelled, linkStops);
         for (const program of programs) {
             if (cancelled()) return 0;
             if (!Object.hasOwn(program, 'program') || program.program !== undefined) program.getUniforms();
@@ -337,8 +344,19 @@ async function warmPrograms(renderer, scene, camera, batches, clock, cancelled) 
             } else renderer.compile(warm, camera, scene);
             if (clock.due()) await clock.yield();
         }
-        const failed = (await Promise.all(pending)).find(Boolean);
-        if (failed) throw failed.error;
+        if (pending.length && !cancelled()) {
+            let stop;
+            const interrupted = new Promise(resolve => {
+                stop = () => resolve([]);
+                linkStops.add(stop);
+            });
+            try {
+                const failed = (await Promise.race([Promise.all(pending), interrupted])).find(Boolean);
+                if (failed) throw failed.error;
+            } finally {
+                linkStops.delete(stop);
+            }
+        }
     }
     return keys.size;
 }
@@ -346,6 +364,7 @@ async function warmPrograms(renderer, scene, camera, batches, clock, cancelled) 
 export function createBakedFrame({renderer, scene, plan, manifest, sum, points, detail = null,
     pieceVisibility = null, camera = new THREE.PerspectiveCamera(), depthFirst: useDepth = true, depthArea = .05}) {
     let state = null, pending = null, revision = 0, disposed = false;
+    const linkStops = new Set();
 
     function beforeRender() {
         if (!state) return;
@@ -391,7 +410,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         for (const batch of state.depth) if (batch.dirty) updateBatch(batch, useDepth, true);
     }
 
-    async function prepare({pause} = {}) {
+    async function prepare(stamp, {pause} = {}) {
         const yielder = pause == null ? taskYielder() : null;
         const wait = pause ?? yielder.yield;
         const cancelled = {};
@@ -399,9 +418,11 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             await wait();
             if (stamp !== revision) throw cancelled;
         };
-        const stamp = revision, clock = budget(pause);
+        const clock = budget(pause);
+        const positionReader = pieceVisibility?.positionReader;
         const color = [], depth = [], records = [], nodes = [], low = {}, missing = [];
         const before = tally(), materials = new Set(), shapes = new Map(), groups = new Map();
+        const depthParents = new Map();
         let omittedUnchartedTriangles = 0;
         const ids = new WeakMap();
         const id = value => {
@@ -412,15 +433,17 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         let idsCount = 1;
         const countLow = reason => { low[reason] = (low[reason] || 0) + 1; };
         const disposeBuilt = () => {
-            for (const batch of [...color, ...depth]) batch.mesh.geometry.dispose();
+            for (const group of depthParents.values()) group.removeFromParent();
+            for (const {mesh} of [...color, ...depth]) {
+                mesh.removeFromParent();
+                mesh.geometry.dispose();
+            }
             for (const material of materials) material.dispose();
         };
         try {
-            pieceVisibility?.restore({keepHiddenPads: true});
             if (clock.due()) await clock.yield();
-            // applyPoints reads the original ranges and keeps changes off the source geometry.
             const bound = await applyPoints(scene, plan, points, manifest.models || [], {
-                pause,
+                pause, positionReader,
                 attributes: (node, material) => {
                     const names = attributes(node.geometry, 'model', material);
                     if (material.vertexColors) names.push('color');
@@ -452,7 +475,8 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 if (!node.material || node.layers.isEnabled(pickLayer) || node.layers.isEnabled(SOURCE_LAYER)) continue;
                 nodes.push(node);
                 if (isShown(node)) add(before, drawCounts(node));
-                const reason = frameFallback(node, detail);
+                const reason = frameFallback(node, detail)
+                    || (bound.malformed.has(node) ? 'model range does not align with whole triangles' : null);
                 const parts = byNode.get(node) || [];
                 byNode.delete(node);
                 const geometry = node.geometry;
@@ -465,8 +489,10 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 const source = node.material;
                 const cutout = source.alphaTest > 0 || source.alphaHash || source.alphaToCoverage || source.userData.alphaMode === 'cutout';
                 const eligible = !cutout && !source.polygonOffset && source.depthTest;
-                const area = chart ? triangleArea(geometry, node.matrixWorld) : null;
-                const record = {node, source, geometry: node.geometry, mask: node.layers.mask, cutout,
+                const readPosition = positionReader?.(node, geometry.attributes.position);
+                const area = chart ? triangleArea(geometry, node.matrixWorld, readPosition) : null;
+                const record = {node, source, geometry, readPosition, mask: node.layers.mask, cutout,
+                    castShadow: node.castShadow, receiveShadow: node.receiveShadow,
                     batches: new Set(), colorBatches: [], rayRows: [], map: source.map, alphaMap: source.alphaMap,
                     color: source.color.clone(), glow: bakeAuthoredGlow(source),
                     compile: source.onBeforeCompile, programKey: source.customProgramCacheKey};
@@ -503,6 +529,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                         || source.userData.styledFade;
                     const parent = row.moving ? node : node.parent;
                     const key = JSON.stringify([parent.id, record.mask, node.renderOrder, row.kind,
+                        record.castShadow, record.receiveShadow,
                         row.kind === 'low' || live ? source.id : null, layout, source.side, id(source.map),
                         id(source.alphaMap), cutout, source.alphaTest, source.alphaHash, source.alphaToCoverage, source.opacity,
                         source.depthWrite, source.depthTest, source.transparent, source.fog, source.toneMapped,
@@ -565,7 +592,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 }
                 if (stamp !== revision) { disposeBuilt(); return; }
             }
-            const depthMaterials = new Map(), depthParents = new Map();
+            const depthMaterials = new Map();
             for (const {rows, parent, side} of groups.values()) {
                 if (!depthMaterials.has(side)) {
                     const material = new THREE.MeshBasicMaterial({side, colorWrite: false, fog: false,
@@ -583,23 +610,25 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 depthParents.get(parent).add(batch.mesh);
                 if (stamp !== revision) { disposeBuilt(); return; }
             }
-            const programs = await warmPrograms(renderer, scene, camera, [...color, ...depth], clock, () => stamp !== revision);
+            const programs = await warmPrograms(renderer, scene, camera, [...color, ...depth], clock,
+                () => stamp !== revision, linkStops);
             if (stamp !== revision) { disposeBuilt(); return; }
             for (const batch of color) batch.parent.add(batch.mesh);
             for (const [parent, group] of depthParents) parent.add(group);
+            pieceVisibility?.apply(scene);
             state = {before, color, depth, depthParents, records, nodes, low, missing, materials, programs, omittedUnchartedTriangles};
         } catch (error) {
             disposeBuilt();
             if (error !== cancelled) throw error;
         } finally {
             yielder?.dispose();
-            pieceVisibility?.apply(scene);
         }
         beforeRender();
     }
 
     function restore() {
         revision++;
+        for (const stop of linkStops) stop();
         if (!state) return;
         pieceVisibility?.restore({keepHiddenPads: true});
         for (const record of state.records) record.node.layers.mask = record.mask;
@@ -616,8 +645,16 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         apply(options) {
             if (disposed) throw new Error('Baked frame is disposed');
             if (state) return Promise.resolve();
-            if (!pending) pending = prepare(options).finally(() => { pending = null; });
-            return pending;
+            if (pending?.stamp === revision) return pending.promise;
+            const wait = pending?.promise.catch(() => {}) ?? Promise.resolve();
+            const run = {stamp: revision};
+            run.promise = wait.then(() => {
+                if (run.stamp === revision) return prepare(run.stamp, options);
+            }).finally(() => {
+                if (pending === run) pending = null;
+            });
+            pending = run;
+            return run.promise;
         },
         beforeRender, restore,
         setDepthFirst(enabled) {

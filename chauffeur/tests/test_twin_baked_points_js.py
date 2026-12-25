@@ -6,6 +6,39 @@ const {readPoints} = await baked('point_reader');
 const {mergeStatic} = await import(file('static/twin/twin_generator.js'));
 const {applyObject} = await import(file('static/twin/objects.js'));
 
+{
+    const {walkModelParts} = await baked('model_points');
+    const root = new THREE.Group();
+    const plan = {site: {furniture: [{id: 'robot', kind: 'mower', object_kind: 'mower', at: [0, 0]},
+        {id: 'dock', kind: 'chair', at: [1, 0]}]}};
+    for (const id of ['robot', 'dock']) {
+        const placeholder = new THREE.Group();
+        placeholder.userData = {kind: 'furniture', pieceId: id, pendingImport: true};
+        root.add(placeholder);
+    }
+    assert.deepEqual((await walkModelParts(root, plan)).missing, ['furniture:dock']);
+}
+
+{
+    const {walkModelParts} = await baked('model_points');
+    const root = new THREE.Group(), material = new THREE.MeshStandardMaterial();
+    const plan = {site: {furniture: [{id: 'helper', kind: 'chair', at: [0, 0]}, {id: 'good', kind: 'chair', at: [1, 0]}]}};
+    const odd = new THREE.PlaneGeometry(.1, .1);
+    odd.setDrawRange(1, 4);
+    const helper = new THREE.Mesh(odd, material.clone()), good = new THREE.Mesh(new THREE.PlaneGeometry(.1, .1), material);
+    helper.material.name = 'water';
+    helper.userData = {kind: 'furniture', pieceId: 'helper'};
+    good.userData = {kind: 'furniture', pieceId: 'good'};
+    root.add(helper, good);
+    const excluded = await walkModelParts(root, plan);
+    assert.deepEqual([...excluded.copies.keys()], ['furniture:good']);
+    assert.equal(excluded.skipped.water, 1);
+    helper.material.name = '';
+    const malformed = await walkModelParts(root, plan);
+    assert.deepEqual([...malformed.copies.keys()], ['furniture:good']);
+    assert.equal(malformed.skipped['model range does not align with whole triangles'], 1);
+}
+
 // Match the two yard merge paths. The on-time merge bakes placement into a
 // shared buffer. The late merge leaves placement on each model's parent.
 const yardPieces = [
