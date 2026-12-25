@@ -2,6 +2,80 @@
 from test_twin_baked_layout_js import run
 
 SCRIPT = r"""
+const {mergeStatic} = await import(file('static/twin/twin_generator.js'));
+const {applyObject} = await import(file('static/twin/objects.js'));
+
+// Match the two yard merge paths. The on-time merge bakes placement into a
+// shared buffer. The late merge leaves placement on each model's parent.
+const yardPieces = [
+    {id: 'first', at: [4, 2]},
+    {id: 'second', at: [8, 2]},
+    {id: 'mirrored', at: [12, 2], mirror_x: true},
+];
+const sharedMaterial = new THREE.MeshStandardMaterial();
+const yardSource = new THREE.Group();
+for (const offset of [0, .3]) {
+    const geometry = new THREE.PlaneGeometry(.1, .12).translate(offset, 0, 0);
+    geometry.userData.bakeExcluded = true;
+    yardSource.add(new THREE.Mesh(geometry, sharedMaterial));
+}
+
+function yard(loadedLate) {
+    const root = new THREE.Group(), scratch = new THREE.Group();
+    root.scale.setScalar(.3048);
+    for (const piece of yardPieces) {
+        const model = yardSource.clone(true);
+        applyObject(model, {...piece, rotation: 31, scale: 1.4, scale_axes: [1, .85, 1.1]});
+        model.position.set(piece.at[0], .25, -piece.at[1]);
+        model.traverse(node => Object.assign(node.userData, {pieceId: piece.id, kind: 'furniture'}));
+        if (loadedLate) {
+            model.traverse(node => { if (node.geometry) node.geometry = node.geometry.clone(); });
+            root.add(model);
+            mergeStatic(model);
+        } else {
+            scratch.add(model);
+        }
+    }
+    if (!loadedLate) {
+        mergeStatic(scratch);
+        root.add(...scratch.children);
+    }
+    root.updateWorldMatrix(true, true);
+    return root;
+}
+
+function worldParts(root) {
+    const parts = new Map(yardPieces.map(({id}) => [id, []]));
+    root.traverse(node => {
+        for (const {pieceId, start, count} of node.userData.snapRanges || []) {
+            const position = node.geometry.attributes.position;
+            parts.get(pieceId).push(Array.from({length: count}, (_, i) => new THREE.Vector3()
+                .fromBufferAttribute(position, start + i).applyMatrix4(node.matrixWorld)));
+        }
+    });
+    return parts;
+}
+
+const onTime = worldParts(yard(false)), late = worldParts(yard(true));
+const cornerOrders = {};
+for (const {id} of yardPieces) {
+    assert.equal(onTime.get(id).length, 2);
+    assert.equal(late.get(id).length, 2);
+    cornerOrders[id] = late.get(id).map((part, i) => {
+        const expected = onTime.get(id)[i];
+        assert.equal(part.length, expected.length);
+        return part.map((corner, j) => {
+            const triangle = Math.floor(j / 3) * 3;
+            const match = expected.slice(triangle, triangle + 3).findIndex(other => corner.distanceTo(other) < .00001);
+            assert.notEqual(match, -1, `${id} part ${i} corner ${j} has no matching position in its triangle`);
+            return triangle + match;
+        });
+    });
+}
+console.log('Late corners mapped to on-time offsets', JSON.stringify(cornerOrders));
+for (const [id, parts] of late) assert.deepEqual(cornerOrders[id], parts.map(part => part.map((_, i) => i)),
+    `${id} must have the same corner order in both merge paths`);
+
 const {splitLongEdges, pointsOf, modelCopies, placePoints, bindPoints, pointTexel} = await baked('model_points');
 const MERGE_DISTANCE = .0005;
 const NORMAL_DOT = Math.cos(15 * Math.PI / 180);
