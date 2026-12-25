@@ -343,13 +343,13 @@ export function chartPage(geometry, offset) {
         && a === page.getX(vertexAt(geometry, offset + 2)) ? a : -1;
 }
 
-function pieceId(data) {
+export function pieceId(data) {
     if (['item', 'opening'].includes(data.kind) && data.buildingId == null) return null;
     return copyId(data) || (data.kind && data.pieceId != null
         ? [data.kind, data.buildingId, data.pieceId].filter(value => value != null).join(':') : null);
 }
 
-function pointOwner(node) {
+export function pointOwner(node) {
     const data = node.userData;
     if (data.fixtureModel != null) return `fixture:${data.fixtureModel}`;
     if (data.solarConduitMetal != null) return `solar_conduit:${data.solarConduitMetal}`;
@@ -552,6 +552,7 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause), 
     for (const id of proposed) placed.delete(id);
     const copies = new Map(), alternates = new Map(), unowned = new Map(), skipped = {};
     const drawnNodes = new Set(), seen = new Set(), unsettled = new Set(), malformed = new Set();
+    const ownersByMesh = new Map();
     const skip = reason => { skipped[reason] = (skipped[reason] || 0) + 1; };
     root.updateWorldMatrix(true, false);
     function* visit(node, owner = null, path = [], moving = null, cut = false) {
@@ -591,12 +592,16 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause), 
             const readPosition = positionReader?.(node, geometry.attributes.position);
             const area = hasChartAttributes(geometry) ? triangleArea(geometry, node.matrixWorld, readPosition) : null;
             let rangeIndex = 0;
-            for (let start = first; start + 2 < last;) {
+            for (let start = first; start < last;) {
                 while (entries[rangeIndex]?.start + entries[rangeIndex]?.count <= start) rangeIndex++;
                 const range = entries[rangeIndex];
                 const inside = range?.start <= start;
                 const end = Math.min(last, inside ? range.start + range.count : range?.start ?? last);
                 const id = inside ? (range.fixtureModel != null ? `fixture:${range.fixtureModel}` : pieceId(range)) || owner : owner;
+                if (id) {
+                    if (!ownersByMesh.has(node)) ownersByMesh.set(node, new Set());
+                    ownersByMesh.get(node).add(id);
+                }
                 const excluded = reason || (robots.has(id) ? 'robot' : null)
                     || (range?.ghost && inside || proposed.has(id) ? 'excluded from bake' : null)
                     || (id?.startsWith('planting:') ? 'plant' : null);
@@ -608,8 +613,6 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause), 
                     if (placed.has(id) || excluded.startsWith('material shader hook:')) skip(excluded);
                 } else if (start % 3 || end % 3) {
                     malformed.add(node);
-                    skip('model range does not align with whole triangles');
-                    break;
                 } else {
                     // Geometry is in the garage door's bind pose. Only its bones move,
                     // so these checks and the exported triangles use the closed leaf.
@@ -663,16 +666,21 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause), 
         copies.delete(id);
         alternates.delete(id);
     }
-    if (malformed.size) for (const target of [copies, alternates]) {
-        for (const [id, parts] of target) {
-            const aligned = parts.filter(part => !malformed.has(part.node));
-            if (aligned.length) target.set(id, aligned);
-            else target.delete(id);
-        }
+    const malformedIds = new Set();
+    const malformedReason = 'model range does not align with whole triangles';
+    for (const node of malformed) {
+        skip(malformedReason);
+        for (const id of ownersByMesh.get(node) || []) malformedIds.add(id);
     }
+    for (const id of malformedIds) {
+        seen.add(id);
+        copies.delete(id);
+        alternates.delete(id);
+    }
+    const problems = [...malformedIds].sort(compare).map(copy => ({copy, reason: malformedReason}));
     const missing = new Set(unsettled);
     for (const id of placed) if (!seen.has(id) && !robots.has(id)) missing.add(id);
-    return {copies, alternates, unowned, skipped, drawnNodes, malformed, missing: [...missing].sort(compare)};
+    return {copies, alternates, unowned, skipped, drawnNodes, malformed, problems, missing: [...missing].sort(compare)};
 }
 
 function nodeWinding(front) {
@@ -687,7 +695,7 @@ function nodeWinding(front) {
 
 export async function modelCopies(root, plan, {pause} = {}) {
     const clock = budget(pause);
-    const {copies, skipped, drawnNodes, missing} = await walkModelParts(root, plan, {clock});
+    const {copies, skipped, drawnNodes, missing, malformed, problems} = await walkModelParts(root, plan, {clock});
     const ordered = [];
     for (const [id, parts] of [...copies].sort(([a], [b]) => compare(a, b))) {
         const meshes = [];
@@ -721,7 +729,7 @@ export async function modelCopies(root, plan, {pause} = {}) {
         ordered.push({id, meshes, hash: hash.key(), count, addedTriangles});
         if (clock.due()) await clock.yield();
     }
-    return Object.assign(ordered, {skipped, drawnNodes, missing});
+    return Object.assign(ordered, {skipped, drawnNodes, missing, malformed, problems});
 }
 
 export function placePoints(copies, {page}) {
@@ -966,10 +974,11 @@ async function litGeometry(part, saved, first, clock, attributeNames) {
 // row visibility and can supply a reader for source buffers masked in place.
 export async function applyPoints(root, plan, file, models, {pause, attributes, positionReader} = {}) {
     const clock = budget(pause);
-    const {copies, alternates, unowned, malformed} = await walkModelParts(root, plan, {clock, positionReader});
-    const lit = [], unlit = [];
+    const {copies, alternates, unowned, malformed, problems} = await walkModelParts(root, plan, {clock, positionReader});
+    const lit = [], unlit = problems.map(({copy, reason}) => ({id: copy, reason}));
     const byId = new Map(models.map(model => [model.id, model]));
     const ids = new Set([...byId.keys(), ...copies.keys()]);
+    for (const {copy} of problems) ids.delete(copy);
     for (const id of ids) {
         const parts = copies.get(id), model = byId.get(id), saved = file?.get(id);
         if (!parts || !model || !saved || model.count !== saved.count

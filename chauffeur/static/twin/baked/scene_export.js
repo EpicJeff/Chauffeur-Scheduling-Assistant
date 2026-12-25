@@ -2,10 +2,13 @@ import * as THREE from 'three';
 import {boundMaterials, materialParts} from '../bake/bindings.js';
 import {bakeSamples} from '../bake/fixture_terms.js';
 import {fingerprint} from '../bake/geometry_key.js';
+import {placedCopies} from '../bake/model_occluders.js';
 import {bakeAuthoredGlow, bakeAuthoredMaterial} from '../bake/source.js';
 import {SOURCE_LAYER} from '../fixture_models.js';
+import {sunPosition} from '../sky/ephemeris.js';
+import {modelDirection, resolveSite} from '../sky/look.js';
 import {BAKED_ROOM} from './layout.js';
-import {materialSkip, movingReason, rounded} from './model_points.js';
+import {materialSkip, movingReason, pieceId, pointOwner, rounded} from './model_points.js';
 import {compressPoints, packPoints} from './point_map.js';
 
 const valueOrder = (a, b) => a < b ? -1 : a > b ? 1 : 0;
@@ -40,9 +43,78 @@ function lampRows(plan, lamps) {
         samples: bakeSamples(plan, light).map(s => ({
             source: vector(s.source), origin: vector(s.origin), range: s.range, cd: s.cd, weight: s.weight,
             normal: vector(s.normal), axis: vector(s.axis), outer: s.outer, inner: s.inner,
+            fixture: light.emitters?.[s.emitter]?.model_fixture_id ?? null,
             piece: s.piece ? {position: vector(s.piece.position), u: vector(s.piece.u), v: vector(s.piece.v)} : null,
         })),
     })).sort((a, b) => valueOrder(a.id, b.id) || valueOrder(JSON.stringify(a), JSON.stringify(b)));
+}
+
+function sunDirections(site) {
+    // Use a fixed calendar for reproducible inputs. Longitude anchors each solar day.
+    const {lat, lon, front_bearing_deg: front} = resolveSite(site, new Date(Date.UTC(2026, 2, 20, 12)));
+    return [[2, 20], [5, 21], [11, 21]].flatMap(([month, day]) => {
+        const noon = Date.UTC(2026, month, day, 12) - lon / 15 * 3600000;
+        const position = minute => sunPosition(new Date(noon + minute * 60000), lat, lon);
+        const daySamples = Array.from({length: 289}, (_, i) => ({minute: i * 5 - 720, ...position(i * 5 - 720)}));
+        const daylight = daySamples.filter(({altitude}) => altitude > 5 * Math.PI / 180);
+        // At polar sites a season may have no sun above the threshold. Keep
+        // samples near the highest sun instead of inventing a different site.
+        const peak = daySamples.reduce((a, b) => a.altitude >= b.altitude ? a : b).minute;
+        const start = daylight[0]?.minute ?? peak - 45, end = daylight.at(-1)?.minute ?? peak + 45;
+        return Array.from({length: 4}, (_, i) => {
+            const {azimuth, altitude} = position(start + (end - start) * (i + .5) / 4);
+            return modelDirection(azimuth, altitude, front);
+        });
+    });
+}
+
+function* ownerRanges(node, start, stop, owner) {
+    const geometry = node.geometry;
+    let next = start;
+    for (const range of node.userData.snapRanges || geometry.userData.snapRanges || []) {
+        const first = Math.max(next, range.start), end = Math.min(stop, range.start + range.count);
+        if (end <= first) continue;
+        if (first > next) yield {start: next, stop: first, id: owner};
+        const id = range.fixtureModel != null ? `fixture:${range.fixtureModel}` : pieceId(range) || owner;
+        yield {start: first, stop: end, id};
+        next = end;
+    }
+    if (next < stop) yield {start: next, stop, id: owner};
+}
+
+function ownerBounds(root) {
+    const byId = new Map(), position = new THREE.Vector3();
+    const owners = new WeakMap();
+    function visit(node, id = null) {
+        if (node.userData.viewingWalls === 'cut' || node.userData.ghost || movingReason(node)) return;
+        id = pointOwner(node) || id;
+        if (node.isLOD) {
+            const far = node.levels.find(({object}) => object.userData.modelMaterialKey?.[1] === 'lod2.glb');
+            const level = far || node.levels[0];
+            if (level) visit(level.object, id);
+            return;
+        }
+        const {geometry} = node;
+        if (node.isMesh && geometry?.attributes.position && !node.layers.isEnabled(31)
+            && !node.layers.isEnabled(SOURCE_LAYER) && !node.userData.bakeOnlyReceiver) {
+            owners.set(node, id);
+            const attribute = geometry.attributes.position;
+            const {start, count} = geometry.drawRange;
+            for (const range of ownerRanges(node, start, Math.min(start + count, geometry.index?.count ?? attribute.count), id)) {
+                if (range.id == null) continue;
+                if (!byId.has(range.id)) byId.set(range.id, new THREE.Box3());
+                const box = byId.get(range.id);
+                for (let corner = range.start; corner < range.stop; corner++) {
+                    const vertex = geometry.index?.getX(corner) ?? corner;
+                    if (!node.userData.readUnmaskedPosition?.(vertex, position)) position.fromBufferAttribute(attribute, vertex);
+                    box.expandByPoint(position.applyMatrix4(node.matrixWorld));
+                }
+            }
+        }
+        for (const child of node.children) visit(child, id);
+    }
+    visit(root);
+    return {owners, byId};
 }
 
 function blockerKey(mesh) {
@@ -60,7 +132,7 @@ function blockerKey(mesh) {
     return hash.key();
 }
 
-function* blockerMeshes(node, mapped, modelNodes, skip) {
+function* blockerMeshes(node, mapped, modelNodes, malformed, problems, skip) {
     if (node.isLOD || node.userData.viewingWalls === 'cut' || node.userData.bakeOnlyReceiver || movingReason(node)) return;
     const geometry = node.geometry;
     if (node.isMesh && geometry?.attributes.position && !node.userData.solarConduit && !node.userData.solarConduitHalo
@@ -73,25 +145,47 @@ function* blockerMeshes(node, mapped, modelNodes, skip) {
             const total = geometry.index?.count ?? geometry.attributes.position.count;
             const {start, count} = geometry.drawRange;
             const stop = Math.min(total, start + count), used = mapped.get(node);
-            if (stop > start && (!used || used.size < (stop - start) / 3)) {
+            if (stop > start && start % 3) {
+                problems.push({mesh: node.name || node.type, reason: 'Blocker draw start does not align with whole triangles'});
+            } else if (!malformed?.has(node) && stop > start && (!used || used.size < (stop - start) / 3)) {
                 yield {node, material, start, stop, used, key: blockerKey(node)};
             }
         } else if (reason && !mapped.has(node) && !modelNodes.has(node)) skip(reason);
     }
-    for (const child of node.children) yield* blockerMeshes(child, mapped, modelNodes, skip);
+    for (const child of node.children) yield* blockerMeshes(child, mapped, modelNodes, malformed, problems, skip);
 }
 
-export async function exportScene({root, atlas, copies, points, lamps, plan,
+// Build bakedAtlas first, then modelCopies and placePoints. The atlas marks
+// charted faces so modelCopies only assigns points to the remaining faces.
+export async function exportScene({root, atlas, copies, points, lamps, plan, site = plan.site,
     textureAverage: readAverage = textureAverage, pause = async () => {}}) {
     root.updateWorldMatrix(true, true);
     atlas.sourceRoot?.updateWorldMatrix(true, true);
     const numbers = new Map(points.models.map(model => [model.id, model]));
     const positions = [], normals = [], uvs = [], mats = [], charts = [], corners = [];
     const groups = [], materials = [], materialIds = new Map(), averages = new Map();
-    const problems = (copies.missing || []).map(copy => ({copy, reason: 'Model missing from the scene'}));
+    const problems = [...(copies.problems || []),
+        ...(copies.missing || []).map(copy => ({copy, reason: 'Model missing from the scene'}))];
     const skipped = {...copies.skipped}, seen = new Map();
     const skip = reason => { skipped[reason] = (skipped[reason] || 0) + 1; };
     const p = new THREE.Vector3(), n = new THREE.Vector3(), normalMatrix = new THREE.Matrix3();
+    const bounds = ownerBounds(root);
+    const castsById = new Map(placedCopies(plan).map(copy => [copy.id, copy.castsShadow]));
+    for (const b of plan.buildings || []) for (const o of b.openings || []) {
+        castsById.set(`opening:${b.id}:${o.id}`, o.casts_shadow !== false);
+    }
+    const owners = [];
+    function recordOwner(id, material, first) {
+        const count = mats.length - first;
+        if (!count) return;
+        const boundsBox = bounds.byId.get(id);
+        const box = boundsBox ? [...boundsBox.min.toArray(), ...boundsBox.max.toArray()] : null;
+        const casts = castsById.get(id) !== false && material.userData.castsShadow !== false;
+        const previous = owners.at(-1);
+        if (previous?.id === id && previous.casts === casts && previous.first + previous.count === first
+            && first !== groups.at(-1).first) previous.count += count;
+        else owners.push({id, first, count, box, casts});
+    }
 
     async function materialId(material, vertexMean) {
         const key = vertexMean?.join(',') ?? '';
@@ -218,7 +312,7 @@ export async function exportScene({root, atlas, copies, points, lamps, plan,
             const used = seen.get(node);
             for (const range of ranges ?? [{start: sourceStart, end: sourceStart + sourceCount}]) {
                 for (const face of facesBetween(range.start, range.end)) {
-                    if (used.has(face)) throw new Error(`Triangle has multiple baked receivers in ${copy.id}.`);
+                    if (used.has(face)) throw new Error(`Triangle has multiple baked receivers in ${copy.id}. Build the baked atlas before modelCopies.`);
                     used.add(face);
                 }
             }
@@ -226,29 +320,37 @@ export async function exportScene({root, atlas, copies, points, lamps, plan,
             const geometry = mesh.front;
             const total = geometry.index?.count ?? geometry.attributes.position.count;
             const {start, count} = geometry.drawRange;
+            const first = mats.length;
             await write({...mesh, geometry, faces: facesBetween(start, Math.min(start + count, total)),
                 pointIndex: mesh.points.index, first: model.first + mesh.first});
+            recordOwner(copy.id, mesh.material, first);
             await pause();
         }
     }
 
     group('blockers');
-    const blockers = [...blockerMeshes(root, seen, copies.drawnNodes || new Set(), skip)];
+    const blockers = [...blockerMeshes(root, seen, copies.drawnNodes || new Set(), copies.malformed, problems, skip)];
     blockers.sort((a, b) => valueOrder(a.key, b.key));
     for (const {node, material, start, stop, used} of blockers) {
-        await write({geometry: node.geometry, matrix: node.matrixWorld, material, faces: facesBetween(start, stop, used)});
+        for (const range of ownerRanges(node, start, stop, bounds.owners.get(node) ?? null)) {
+            if (range.start % 3) continue;
+            const first = mats.length;
+            await write({geometry: node.geometry, matrix: node.matrixWorld, material, faces: facesBetween(range.start, range.stop, used)});
+            recordOwner(range.id, material, first);
+        }
         await pause();
     }
     groups.forEach((group, i) => { group.count = (groups[i + 1]?.first ?? mats.length) - group.first; });
 
     const layout = atlas.key;
     const sortedLamps = lampRows(plan, lamps);
+    const suns = sunDirections(site);
     const hash = fingerprint();
     // Only the PC computes inputs. Round sample numbers for the fingerprint
     // while keeping the samples' full precision for the baker.
     const lampKeys = sortedLamps.map(({samples, ...lamp}) => [lamp, JSON.stringify(samples,
         (_, value) => typeof value === 'number' && Number.isFinite(value) ? rounded(value) / 1e4 : value)]);
-    hash.add(JSON.stringify([layout, lampKeys, points.models,
+    hash.add(JSON.stringify([layout, lampKeys, points.models, owners, suns,
         [...copies].sort((a, b) => valueOrder(a.id, b.id)).map(copy => copy.hash)]));
     const colors = materials.map(({rgb, side, glow}) =>
         JSON.stringify([...rgb.map(quantizeColor), side, ...glow.map(quantizeColor)]));
@@ -265,7 +367,7 @@ export async function exportScene({root, atlas, copies, points, lamps, plan,
         page: BAKED_ROOM.page, pages: atlas.room.pages, vertexPages: points.vertexPages,
         layout, models: points.models, points: pointFile ? {bytes: pointFile.byteLength, raw: rawPoints.byteLength} : null,
         inputs: hash.key(), triangles: mats.length,
-        groups, materials, lamps: sortedLamps, skipped, problems,
+        groups, owners, materials, lamps: sortedLamps, suns, skipped, problems,
         charts: roomCharts.map(c => ({id: c.id, page: c.page, rect: [c.rect.x, c.rect.y, c.rect.w, c.rect.h],
             room: c.room, outdoor: c.outdoor, density: c.density, field: !!c.heightfield})),
         rooms: atlas.room.rooms.map(r => ({id: r.id, name: r.name ?? null, outdoor: !!r.outdoor,

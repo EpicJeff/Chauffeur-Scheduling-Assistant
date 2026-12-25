@@ -666,15 +666,33 @@ await regression('colour batches preserve independent shadow flags', async () =>
 
 await regression('the stage finds its haze already bound, so the warmed programs are the drawn ones', async () => {
     const scene = new THREE.Scene(), stage = installStageHaze(scene);
-    scene.add(indexedWall(0));
+    const wall = indexedWall(0);
+    scene.add(wall);
     stage.prepare(scene);
     const frame = fixtureFrame(scene);
     await frame.apply();
-    const materials = scene.children.filter(node => node.name === 'Baked colour').map(node => node.material);
-    assert(materials.length);
-    const before = materials.map(material => [material.customProgramCacheKey(), material.onBeforeCompile]);
-    stage.prepare(scene);
-    assert.deepEqual(materials.map(material => [material.customProgramCacheKey(), material.onBeforeCompile]), before);
+    const draw = scene.children.find(node => node.name === 'Baked colour');
+    const materials = [];
+    for (const clipped of [false, true]) {
+        wall.material.opacity = clipped ? .5 : 1;
+        wall.material.depthWrite = !clipped;
+        frame.beforeRender();
+        const material = draw.material;
+        materials.push(material);
+        assert.equal(material.transparent, clipped);
+        const before = [material.customProgramCacheKey(), material.onBeforeCompile];
+        stage.prepare(scene);
+        assert.deepEqual([material.customProgramCacheKey(), material.onBeforeCompile], before);
+    }
+    assert.notEqual(materials[0], materials[1]);
+    const nextStage = installStageHaze(new THREE.Scene());
+    nextStage.set({radius: 17});
+    const before = draw.material.onBeforeCompile;
+    nextStage.prepare(scene);
+    assert.notEqual(draw.material.onBeforeCompile, before);
+    const rebound = draw.material.onBeforeCompile;
+    nextStage.prepare(scene);
+    assert.equal(draw.material.onBeforeCompile, rebound);
     frame.dispose();
 });
 if (failures.length) throw new AggregateError(failures);

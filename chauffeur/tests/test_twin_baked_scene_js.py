@@ -377,7 +377,7 @@ const {buildFixtureModels, SOURCE_LAYER} = await import(file('static/twin/fixtur
 const {createPieceVisibility} = await import(file('static/twin/twin_visibility.js'));
 const fixture = {id: 'one', shape: 'model', model: 'lamp', at: [0, 0, 4]};
 const fixturePlan = {light_fixtures: {'light.test': [fixture, {...fixture, id: 'two', at: [4, 0, 4]}]}};
-const lampsBuilt = buildFixtureModels(fixturePlan, {}, 'low', {load: async () => {
+const loadLamp = async () => {
     const group = new THREE.Group();
     for (const key of ['base', 'shade']) {
         const mesh = new THREE.Mesh(new THREE.BoxGeometry(.01, .01, .01).translate(key === 'base' ? 0 : .05, 0, 0), new THREE.MeshStandardMaterial());
@@ -385,7 +385,8 @@ const lampsBuilt = buildFixtureModels(fixturePlan, {}, 'low', {load: async () =>
         group.add(mesh);
     }
     return group;
-}});
+};
+const lampsBuilt = buildFixtureModels(fixturePlan, {}, 'low', {load: loadLamp});
 await lampsBuilt.ready;
 const lampCopies = await modelCopies(lampsBuilt.group, fixturePlan);
 let sources = 0;
@@ -439,8 +440,100 @@ try {
 }
 pieceVisibility.restore();
 const lampExport = await exportScene({root: lampsBuilt.group, atlas: bakedAtlas(lampsBuilt.group, fixturePlan),
-    copies: lampCopies, points: lampPoints, lamps: [], plan: fixturePlan});
+    copies: lampCopies, points: lampPoints, lamps: [{device: 'light.test', emitters: [{shape: 'point',
+        position: [0, 1, 0], range: 10, output_lm: 100, output_fraction: 1, model_fixture_id: 'one'}]}], plan: fixturePlan});
 assert.deepEqual(lampExport.scene.groups.slice(2).map(group => group.count), [48, 0]);
+assert.deepEqual(lampExport.scene.owners.map(({id, count, casts}) => [id, count, casts]),
+    [['fixture:one', 24, true], ['fixture:two', 24, true]]);
+assert.ok(lampExport.scene.owners.every(({box}) => box[3] - box[0] > .05));
+assert.ok(lampExport.scene.lamps[0].samples.every(({fixture}) => fixture === 'one'));
+
+for (const id of ['one', 'fixture:one']) {
+    const single = {light_fixtures: {'light.test': [fixture]}};
+    const previous = buildFixtureModels(single, {}, 'low', {load: loadLamp});
+    await previous.ready;
+    const visibility = createPieceVisibility();
+    visibility.set([id], []);
+    visibility.apply(previous.group);
+    // The namespaced filter can hide the batch row independently of the root.
+    const model = previous.entries.get('one').model;
+    if (id === 'fixture:one') model.visible = false;
+    assert.equal(model.visible, false);
+    const rebuilt = buildFixtureModels(fixturePlan, {}, 'low', {previous, load: loadLamp});
+    await rebuilt.ready;
+    const frame = createBakedFrame({renderer: {}, scene: rebuilt.group, plan: fixturePlan,
+        manifest: {page: 1024, pages: 1, models: lampPoints.models}, points: savedLamps,
+        sum: {texture: new THREE.DataArrayTexture()}, pieceVisibility: visibility});
+    await frame.apply();
+    assert.deepEqual(frame.stats().unlitModels, [], id);
+    frame.dispose();
+}
+
+for (const sound of [false, true]) {
+    const root = new THREE.Group(), plan = {site: {furniture: [{id: 'a'}, {id: 'b'}]}};
+    const geometry = new THREE.PlaneGeometry(.15, .15, 2, 1).toNonIndexed();
+    geometry.userData.bakeExcluded = true;
+    const material = new THREE.MeshStandardMaterial();
+    const bad = new THREE.Mesh(geometry, material);
+    bad.userData.snapRanges = [[0, 6, 'a'], [6, 4, 'b'], [10, 2, 'a']].map(([start, count, pieceId]) =>
+        ({start, count, kind: 'furniture', pieceId}));
+    root.add(bad);
+    if (sound) {
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.userData = {kind: 'furniture', pieceId: 'a'};
+        root.add(mesh);
+    }
+    const atlas = bakedAtlas(root, plan);
+    const copies = await modelCopies(root, plan), points = placePoints(copies, {page: 1024});
+    const {scene} = await exportScene({root, atlas, copies, points, plan, lamps: []});
+    assert.deepEqual(scene.models, []);
+    assert.deepEqual(scene.problems.map(row => row.copy), ['furniture:a', 'furniture:b']);
+    const frame = createBakedFrame({renderer: {}, scene: root, plan,
+        manifest: {...scene, pages: 1}, points: new Map(), sum: {texture: new THREE.DataArrayTexture()}});
+    await frame.apply();
+    assert.deepEqual(frame.stats().unlitModels.map(row => row.id), ['furniture:a', 'furniture:b']);
+    frame.dispose();
+}
+
+{
+    const root = new THREE.Group(), geometry = new THREE.PlaneGeometry(.5, .5, 2, 1).toNonIndexed();
+    geometry.setAttribute('uv3', geometry.attributes.uv);
+    geometry.setDrawRange(1, 9);
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial());
+    mesh.name = 'offset draw';
+    root.add(mesh);
+    const chart = {mesh, id: 0, page: 0, faces: [1], rect: {x: 0, y: 0, w: 3, h: 3}};
+    const atlas = {key: 'offset', room: {charts: [chart], pages: 1, rooms: []}};
+    const copies = await modelCopies(root, {});
+    const {scene} = await exportScene({root, atlas, copies, plan: {}, lamps: [],
+        points: placePoints(copies, {page: 1024})});
+    assert.equal(scene.groups[3].count, 0);
+    assert.ok(scene.problems.some(row => row.mesh === 'offset draw'));
+}
+
+{
+    assert.equal(scene.suns.length, 12);
+    assert.ok(scene.suns.every(dir => Math.abs(Math.hypot(...dir) - 1) < 1e-12 && dir[1] > Math.sin(Math.PI / 36)));
+    const post = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    post.geometry.userData.bakeExcluded = true;
+    post.userData = {kind: 'furniture', pieceId: 'post'};
+    const root = new THREE.Group();
+    root.add(post);
+    const piece = {id: 'post', kind: 'post', at: [0, 0]};
+    const plan = {site: {furniture: [piece]}};
+    const atlas = bakedAtlas(root, plan), copies = await modelCopies(root, plan);
+    const args = {root, atlas, copies, plan, lamps: [], points: placePoints(copies, {page: 1024})};
+    const site = {lat: 38, lon: -117, front_bearing_deg: 90};
+    const base = (await exportScene({...args, site})).scene;
+    const rotated = (await exportScene({...args, site: {...site, front_bearing_deg: 180}})).scene;
+    assert.notEqual(base.inputs, rotated.inputs);
+    assert.ok(rotated.suns.every(([x, y, z], i) => Math.abs(x - base.suns[i][2]) < 1e-12
+        && y === base.suns[i][1] && Math.abs(z + base.suns[i][0]) < 1e-12));
+    piece.casts_shadow = false;
+    const noShadow = (await exportScene({...args, site})).scene;
+    assert.notEqual(noShadow.inputs, base.inputs);
+    assert.deepEqual(noShadow.owners.map(({id, casts}) => [id, casts]), [['furniture:post', false]]);
+}
 
 // The real yard builder draws a proposed piece like a settled one, so it is lit, not a blocker.
 registerHooks({resolve(spec, ctx, next) {

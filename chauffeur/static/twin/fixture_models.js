@@ -358,7 +358,7 @@ function buildAssetBatch(rows, owner) {
         else if (vertex >= range.start + range.count) low = mid + 1;
         else {
           const binding = rangeBindings.get(range);
-          if (binding.pieceVisible || !binding.authoredVisible || !binding.lods.every(l => l.object.visible)) return false;
+          if (!binding.authoredVisible || !binding.lods.every(l => l.object.visible)) return false;
           target.fromArray(binding.positions, (vertex - range.start) * 3);
           return true;
         }
