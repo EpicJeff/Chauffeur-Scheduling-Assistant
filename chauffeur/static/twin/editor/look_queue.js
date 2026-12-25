@@ -52,7 +52,7 @@ export function createLookQueue({
   const life = new AbortController(), {signal} = life;
   const failures = new Map(), pointers = new Set(), halved = new Map();
   let value = idle(), lastInput = -Infinity, timer, due = 0, requested = 0;
-  let running = false, pendingPlan, currentRun, runSignal, retryAt = 0;
+  let running = false, pendingPlan, currentRun, runSignal, retryAt = 0, readVersion = 0;
   const update = next => { value = next; onChange(next); };
   const listen = (target,type,fn) => target.addEventListener(type,fn,{signal,capture:true,passive:true});
   const input = event => {
@@ -132,6 +132,7 @@ export function createLookQueue({
       if (remaining > 0) { await delay(Math.min(remaining,200),runSignal); continue; }
       const {plan,error} = await startPlanning();
       if (version !== requested) continue;
+      readVersion = version;
       if (error) throw error;
       return {plan,version};
     }
@@ -222,7 +223,8 @@ export function createLookQueue({
     }
     if (!available()) { timer = setTimeout(launch,200); return; }
     running = true;
-    let paused = false;
+    let paused = false, unauthorized = false;
+    readVersion = requested;
     const work = async lock => {
       if (signal.aborted) return;
       if (!lock) { retryAt = performance.now() + RETRY; return; }
@@ -246,7 +248,8 @@ export function createLookQueue({
       check();
       try { await run(); }
       catch (error) {
-        if (!signal.aborted && !signedOut(error)) {
+        unauthorized = signedOut(error);
+        if (!signal.aborted && !unauthorized) {
           const saved = currentRun && await interrupted(saveRows(currentRun,true),signal).catch(() => null);
           const failed = [...value.failed];
           if (saved) noteMissing(currentRun,saved.missing,failed);
@@ -268,7 +271,7 @@ export function createLookQueue({
     } finally {
       running = false;
       pendingPlan = null;
-      if (paused || retryAt) schedule();
+      if (paused || retryAt || (!unauthorized && requested !== readVersion)) schedule();
     }
   }
 

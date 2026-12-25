@@ -433,17 +433,22 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let rebuildWork = null, parityWork = null;
   const usesLooks = !editor && tier === 'low' && !kit.bakeOnly;
   let lookStore = null, lookPlan = null, lookRead = null;
-  let lookReadIncomplete = false;
+  let lookReadIncomplete = false, lookListFailed = false, lookRefreshPending = false;
   const lookKit = () => ({...kit, plantMixes:plantMixMap(), plantSpecies:plantSpeciesMap()});
-  function requestLooks(nextPlan, refresh = false) {
+  function requestLooks(nextPlan, {refresh = false, retry = false} = {}) {
     if (!usesLooks || !nextPlan || disposed) return Promise.resolve();
     lookRead?.abort();
     const request = new AbortController();
     lookRead = request; lookPlan = nextPlan;
-    const ready = readLookStore(nextPlan, lookKit(), {signal:request.signal,refresh,previous:lookStore}).then(async store => {
+    lookRefreshPending ||= refresh;
+    retry &&= !lookRefreshPending;
+    const ready = readLookStore(nextPlan, lookKit(), {signal:request.signal,refresh:lookRefreshPending,
+      retry,readList:!retry || lookListFailed || !lookStore,previous:lookStore}).then(async store => {
       if (request.signal.aborted) return;
+      lookListFailed = !store;
       lookReadIncomplete = !store || store.incomplete;
       if (!store) return;
+      lookRefreshPending = false;
       lookStore = store;
       if (twin) await updateDisplayedLooks();
     }).catch(error => {
@@ -1597,7 +1602,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     get materialManifest() { return manifest(kit); },
     get kitMaterials() { return kit.materials; },
     get lookReadIncomplete() { return lookReadIncomplete; },
-    refreshLooks({refresh = false} = {}) { return requestLooks(plan, refresh); },
+    refreshLooks(options) { return requestLooks(plan, options); },
     async refreshPlants() {
       while (rebuildWork) await rebuildWork;
       if (disposed || !twin) return;

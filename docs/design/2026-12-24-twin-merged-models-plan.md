@@ -41,7 +41,7 @@ Texels per foot of the model as placed. **Auto** is 32 a foot, up to 1024 a side
 
 - Model record and placed copy (objects, openings, yard furniture): `texture_density` (positive number, or `null` for Auto on a model and "as the model" on a copy), `keep_materials` (true or false, or `null` on a copy to inherit), and `normal_maps` (true for On, false for Off, `null` for Auto on a model and "as the model" on a copy). None of them may change an atlas, lamp or occluder key.
 - `DATA_DIR/twin/looks/<key>.glb`, and `looks.json`: `{version, looks: {<key>: {asset, bytes, width, height, triangles, draws, density}}}`.
-- Routes: `GET /api/house/looks` and `GET /api/house/looks/{key}.glb` (WALL_OR_SERVICE), `PUT /api/house/looks/{key}.glb` and `PUT /api/house/looks` (PARENTS). Saving the list drops files that are in neither the new list nor the one before it.
+- Routes: `GET /api/house/looks` and `GET /api/house/looks/{key}.glb` (WALL_OR_SERVICE), `PUT /api/house/looks/{key}.glb` and `PUT /api/house/looks` (PARENTS). Saving the list is a merge, so two desks cannot drop each other's work: the body is `{version, add: {<key>: row}, remove: [<key>]}` and the answer is `{version, looks, missing}`, where `missing` names added keys without a usable file. A save drops files that are in neither the new list nor the one before it and are over an hour old. A listed file that is lost or damaged leaves the list, so the editor makes it again.
 
 ## Who makes them
 

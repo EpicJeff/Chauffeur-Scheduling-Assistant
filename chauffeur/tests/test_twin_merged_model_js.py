@@ -94,9 +94,11 @@ try {
     paintCopy({model:{normal_maps:value},hasBump:true,autoBump});
     assert.equal(copyBump.children[0].textContent,`As the model (${expected})`);
   }
-  paintCopy({reason:'no_parts_stamp'});
-  assert.match(copyControls.textContent,/parts have not been recorded/);
+  paintCopy({reason:'no_parts_stamp',hasBump:false});
+  assert.doesNotMatch(copyControls.textContent,/parts have not been recorded/);
   assert.doesNotMatch(copyControls.textContent,/No part of this model/);
+  paintCopy({reason:'keep_materials',model:{keep_materials:true}});
+  assert.doesNotMatch(copyControls.textContent,/bump detail do not apply/);
   paintCopy({model:{keep_materials:true},piece:{texture_density:42}});
   const copyDensity=copyControls.querySelector('[data-look-field="texture_density"]');
   assert.equal(copyDensity.disabled,false);

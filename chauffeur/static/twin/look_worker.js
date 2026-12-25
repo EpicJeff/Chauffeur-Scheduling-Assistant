@@ -155,6 +155,17 @@ function sourceLifetime(charts, releaseSources = false) {
 
 function layout(charts, density, limit, floor) {
   const swatches = new Map(), rectangles = [];
+  let largeArea = 0;
+  // Reject impossible layouts before sampling any of the small charts.
+  for (const chart of charts) {
+    const spanX = (chart.box[2]-chart.box[0])*density, spanY = (chart.box[3]-chart.box[1])*density;
+    chart.rect = null;
+    if (chart.plain || Math.max(spanX,spanY) < 3 || chart.faces.every(face => !face.area)) continue;
+    const width = Math.ceil(spanX)+2*BORDER+1, height = Math.ceil(spanY)+2*BORDER+1;
+    largeArea += width*height;
+    if (width > limit || height > limit || largeArea > limit**2) return null;
+    chart.rect = {width,height,chart};
+  }
   const release = sourceLifetime(charts);
   function swatch(value) {
     const key = value.join(',');
@@ -165,13 +176,8 @@ function layout(charts, density, limit, floor) {
     return swatches.get(key);
   }
   for (const chart of charts) {
-    const spanX = (chart.box[2]-chart.box[0])*density, spanY = (chart.box[3]-chart.box[1])*density;
-    if (chart.plain || Math.max(spanX,spanY) < 3 || chart.faces.every(face => !face.area)) {
-      chart.rect = swatch(chart.plain || averageChart(chart,density));
-    } else {
-      chart.rect = {width:Math.ceil(spanX)+2*BORDER+1,height:Math.ceil(spanY)+2*BORDER+1,chart};
-      rectangles.push(chart.rect);
-    }
+    if (chart.rect) rectangles.push(chart.rect);
+    else chart.rect = swatch(chart.plain || averageChart(chart,density));
     release(chart);
   }
   const area = rectangles.reduce((sum,r) => sum+r.width*r.height,0);

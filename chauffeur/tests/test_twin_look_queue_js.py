@@ -98,6 +98,26 @@ function rig({snapshot=plan,stored={},load,make,save,rejectKey,large=false,halve
 }
 
 {
+  const release = gate();
+  let saves = 0;
+  const r = rig({save:async () => {
+    if (++saves === 2) await release.promise;
+    throw new TypeError('offline');
+  }});
+  r.q.request('opened');
+  await advance(5000);
+  assert.equal(r.saves.length,2,'the recovery save is still pending');
+  r.q.request('published again');
+  await advance(5000);
+  release.resolve();
+  await advance(0);
+  assert.equal(r.reads.filter(path => path === 'api/house/looks').length,2);
+  await advance(60000);
+  assert.equal(r.reads.filter(path => path === 'api/house/looks').length,2,'no further run without a request');
+  r.q.dispose();
+}
+
+{
   const r=rig({snapshot:published});
   r.q.request('opened');r.q.request('library');
   await advance(4999);assert.deepEqual(r.reads,[]);

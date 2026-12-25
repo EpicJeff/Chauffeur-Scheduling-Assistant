@@ -3,39 +3,51 @@ import { base, cachedModelRecord, importedModels, modelRecord } from './twin_lib
 
 export async function readLookStore(plan, kit, {
   api = (path, init) => fetch(base() + path, init), signal, refresh = false, previous,
+  retry = false, readList = !retry || !previous,
 } = {}) {
-  const keys = new Set(), records = new Map();
-  let body;
-  try {
-    const response = await api('api/house/looks', {signal, cache:'no-cache'});
-    if (!response.ok) return null;
-    body = await response.json();
-  } catch { return null; }
-  if (body?.version !== 1 || !body.looks || typeof body.looks !== 'object'
-    || Array.isArray(body.looks) || signal?.aborted) return null;
-  for (const [key, row] of Object.entries(body.looks)) {
-    if (!/^[a-f0-9]{32}$/.test(key) || typeof row?.asset !== 'string') return null;
-    keys.add(key);
+  const keys = readList ? new Set() : previous.keys;
+  const records = new Map(), checked = new Set(), failed = new Set();
+  if (readList) {
+    const deadline = AbortSignal.timeout(15000);
+    const listSignal = signal ? AbortSignal.any([signal,deadline]) : deadline;
+    let body;
+    try {
+      const response = await api('api/house/looks', {signal:listSignal, cache:'no-cache'});
+      if (!response.ok) return null;
+      body = await response.json();
+    } catch { return null; }
+    if (body?.version !== 1 || !body.looks || typeof body.looks !== 'object'
+      || Array.isArray(body.looks) || listSignal.aborted) return null;
+    for (const [key, row] of Object.entries(body.looks)) {
+      if (!/^[a-f0-9]{32}$/.test(key) || typeof row?.asset !== 'string') return null;
+      keys.add(key);
+    }
   }
-  if (!keys.size) return {keys, records, incomplete:false};
-  let incomplete = false;
-  const needed = new Set(modelCopies(plan, kit).map(copy => copy.asset));
-  const imports = [...needed].some(id => id.startsWith('import-') && !cachedModelRecord(id, kit)?.model)
+  if (!keys.size) return {keys, records, checked, failed, incomplete:false};
+  const needed = [...new Set(modelCopies(plan, kit).map(copy => copy.asset))];
+  const pending = needed.filter(id => {
+    if (!retry || !previous?.checked.has(id) || previous.failed.has(id)) return true;
+    checked.add(id);
+    if (previous.records.has(id)) records.set(id, previous.records.get(id));
+    return false;
+  });
+  const imports = pending.some(id => id.startsWith('import-') && !cachedModelRecord(id, kit)?.model)
     ? importedModels().catch(() => {}) : null;
-  await Promise.all([...needed].map(async id => {
+  await Promise.all(pending.map(async id => {
     if (imports && id.startsWith('import-')) await imports;
     if (signal?.aborted) return;
+    checked.add(id);
     try {
-      const record = await modelRecord(id, {refresh});
+      const record = await modelRecord(id, {refresh:refresh || !!(retry && previous?.failed.has(id))});
       if (record) records.set(id, record);
     } catch (error) {
       if (error.status === 404) return;
-      incomplete = true;
+      failed.add(id);
       const known = previous?.records.get(id) ?? cachedModelRecord(id, kit);
       if (known) records.set(id, known);
     }
   }));
-  return {keys, records, incomplete};
+  return {keys, records, checked, failed, incomplete:failed.size > 0};
 }
 
 const resolvedPlans = new WeakMap();

@@ -17,6 +17,7 @@ MAX_BYTES = 50 * 1024 * 1024
 _KEY = re.compile(r'[0-9a-f]{32}')
 _LOCK = threading.RLock()
 _LOGGER = logging.getLogger(__name__)
+_unreadable_list = None
 
 
 def root():
@@ -34,18 +35,33 @@ def _path(key):
 
 
 def _state():
+    global _unreadable_list
+    path = root() / 'looks.json'
+    stat = None
     try:
-        state = json.loads((root() / 'looks.json').read_text(encoding='utf-8'))
+        with path.open(encoding='utf-8') as file:
+            stat = os.fstat(file.fileno())
+            state = json.load(file)
         if (not isinstance(state, dict) or set(state) - {'previous'} != {'version', 'looks'}
                 or type(state['version']) is not int or state['version'] != VERSION):
             raise ValueError('Expected a version 1 look list.')
         _validate_rows(state['looks'])
         _validate_rows(state.get('previous', {}))
+        _unreadable_list = None
         return state
     except FileNotFoundError:
+        _unreadable_list = None
         return {'version': VERSION, 'looks': {}}
     except (OSError, ValueError) as exc:
-        _LOGGER.warning('Unable to read the model look list: %s', exc)
+        if stat is None:
+            try:
+                stat = path.stat()
+            except OSError:
+                pass
+        identity = (path, stat.st_mtime_ns, stat.st_size) if stat else (path, None, None)
+        if identity != _unreadable_list:
+            _unreadable_list = identity
+            _LOGGER.warning('Unable to read the model look list: %s', exc)
         return None
 
 

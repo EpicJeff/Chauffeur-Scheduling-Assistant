@@ -39,16 +39,16 @@ revision.round=5;window.dispatchEvent(new Event('focus'));await flush();assert.e
 revision.site='b';revision.stage='b';n=rebuilds.length;await w.check();assert.equal(rebuilds.length,n);assert.ok(sites.length);assert.ok(stages.length);
 view.setKit=()=>{};revision.kit_id='new-kit';await w.check();assert.equal(reads.filter(p=>p.includes('/kit/')).length,1);await w.check();assert.equal(reads.filter(p=>p.includes('/kit/')).length,1);
 n=rebuilds.length;revision.bake='new-bake';await w.check();assert.equal(rebuilds.length,n,'key-only publish keeps geometry');assert.equal(bakeRefreshes,1,'key-only publish refreshes baked lighting');
-let lookRefreshes=0;
-view.refreshLooks=async options=>{assert.equal(options.refresh,true);lookRefreshes++;};
+const lookRefreshes=[];
+view.refreshLooks=async options=>{lookRefreshes.push(options.refresh);};
 revision.looks='new-looks';before=reads.length;await w.check();
-assert.equal(lookRefreshes,1);assert.equal(reads.length,before+1,'looks-only updates skip the snapshot and kit');
+assert.deepEqual(lookRefreshes,[true]);assert.equal(reads.length,before+1,'looks-only updates skip the snapshot and kit');
 view.lookReadIncomplete=true;
 await w.check();
-assert.equal(lookRefreshes,2,'an incomplete read retries with the same revision');
+assert.deepEqual(lookRefreshes,[true,false],'an incomplete read retries with the same revision');
 view.lookReadIncomplete=false;
 await w.check();
-assert.equal(lookRefreshes,2);
+assert.equal(lookRefreshes.length,2);
 
 assert.equal(rebuilds.length,n);assert.equal(bakeRefreshes,1);
 w.stop();location.search='?draft=1';reads=[];

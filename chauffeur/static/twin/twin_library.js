@@ -123,7 +123,7 @@ function loadTexture(url) {
 // The callers told how a request ends, for tests: a request that never ends keeps whatever they hold.
 export const modelWaiters = (asset = '') => [...modelCache].reduce((n, [key, entry]) => n + (key.includes(asset) ? entry.waiting.size : 0), 0);
 // The request belongs to the cache and outlives its callers, so it is made here, out of sight of what the first one holds.
-function assetRequest(cache, key, load) {
+function assetRequest(cache, key, load, keepDeadline = false) {
   const entry = { waiting: new Set() }; cache.set(key, entry);
   // Issue the request before starting its readiness budget. Completion stays
   // alive after that budget, for this scene and subsequent builds.
@@ -139,10 +139,14 @@ function assetRequest(cache, key, load) {
     return value;
   });
   entry.complete.then(value => { for (const tell of entry.waiting) tell(value); entry.waiting.clear(); });
-  entry.ready = new Promise(resolve => {
+  entry.deadline = new Promise(resolve => {
     const timer = setTimeout(() => resolve(null), ASSET_TIMEOUT_MS);
-    entry.complete.then(value => { clearTimeout(timer); resolve(value); });
+    entry.complete.then(value => {
+      if (!value && keepDeadline) return;
+      clearTimeout(timer); resolve(value);
+    });
   });
+  entry.ready = Promise.race([entry.complete, entry.deadline]);
   return entry;
 }
 // A caller whose `signal` aborts is let go with all it holds.
@@ -803,7 +807,7 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     const url = base() + `api/house/looks/${encodeURIComponent(look)}.glb`;
     const key = `${url}:${encodeURIComponent(assetId)}/`;
     const read = () => readModelLook(url, assetId, isImport);
-    const entry = modelCache.get(key) || assetRequest(modelCache, key, read);
+    const entry = modelCache.get(key) || assetRequest(modelCache, key, read, true);
     const copyLook = stored => {
       if (signal?.aborted) return null;
       const copy = shared ? stored.clone(true) : copyModel(stored);
@@ -818,7 +822,8 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
       console.warn(`Model ${assetId}: could not load look ${look}; using the Low model.`);
     };
     if (onLate) {
-      let overdue = false, timer;
+      if (entry.done && entry.value) return copyLook(entry.value);
+      let overdue = false;
       const deliver = model => { if (model && !signal?.aborted) onLate(model); };
       const loaded = new Promise(resolve => {
         if (entry.done || signal?.aborted) { resolve(entry.value); return; }
@@ -839,10 +844,12 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
         return null;
       });
       // A failed look and its ordinary fallback share this readiness budget.
-      const ready = new Promise(resolve => {
-        timer = setTimeout(() => { overdue = true; resolve(null); },ASSET_TIMEOUT_MS);
+      const ready = entry.deadline.then(value => {
+        if (value) return finished;
+        overdue = true;
+        return null;
       });
-      return Promise.race([finished,ready]).finally(() => clearTimeout(timer));
+      return Promise.race([finished,ready]);
     }
     const stored = await optionalAsset(modelCache,key,read,copyLook,undefined,undefined,signal);
     if (stored || signal?.aborted) return stored;

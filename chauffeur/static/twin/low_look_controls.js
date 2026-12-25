@@ -75,7 +75,9 @@ export function lowLookControls({host, copy = false, save, report, signal}) {
     density.disabled = keep.disabled || (keepOriginal && !savedDensity);
     custom.disabled = keep.disabled || keepOriginal;
     bump.disabled = keep.disabled || (!bumpAvailable && !savedBump);
-    note.textContent = LOOK_REASONS[reason] || (keepOriginal ? KEEP_ORIGINAL : hasBump === false ? NO_BUMP : '');
+    const statusReason = LOOK_REASONS[reason];
+    const bumpNote = keepOriginal ? KEEP_ORIGINAL : hasBump === false && !statusReason ? NO_BUMP : '';
+    note.textContent = bumpNote === statusReason ? '' : bumpNote;
     note.hidden = !note.textContent;
   }
   async function write(field, value) {

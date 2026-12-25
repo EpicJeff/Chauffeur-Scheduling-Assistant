@@ -55,12 +55,27 @@ def test_store():
             (twin_looks.root() / 'looks.json').write_text(damaged, encoding='utf-8')
             with TestCase().assertLogs(twin_looks.__name__, logging.WARNING) as logged:
                 assert read()['looks'] == {}
+                assert read()['looks'] == {}
             assert len(logged.records) == 1
             assert save({keys[1]: row}).json()['looks'] == {keys[1]: row}
             assert glb_path(keys[0]).exists() and glb_path(keys[2]).exists()
         assert save({}, [keys[1]]).json()['looks'] == {}
         assert glb_path(keys[1]).exists()
         assert not glb_path(keys[0]).exists() and not glb_path(keys[2]).exists()
+        path = twin_looks.root() / 'looks.json'
+        path.write_text('{', encoding='utf-8')
+        original = path.stat()
+        with TestCase().assertLogs(twin_looks.__name__, logging.WARNING) as logged:
+            read()
+            path.write_text('{}', encoding='utf-8')
+            os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+            read()
+            path.write_text('{"version":1,"looks":{}}', encoding='utf-8')
+            read()
+            path.write_text('{', encoding='utf-8')
+            os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+            read()
+        assert len(logged.records) == 3
 
 
 def test_revision_tracks_usable_files_and_updates_notify():

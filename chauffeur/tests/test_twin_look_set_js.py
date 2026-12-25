@@ -39,6 +39,51 @@ globalThis.fetch = async () => new Response('',{status:502});
 const incomplete = await read({[key]:{asset:id}},{refresh:true,previous:store});
 assert.equal(incomplete.incomplete,true);
 assert.equal(resolveLooks(plan,kit,incomplete).keyFor('house:one'),key);
+{
+  const other = 'import-other-look-test', otherRecord = {...record,id:other};
+  const both = structuredClone(plan);
+  both.buildings[0].items.push({id:'other',asset:other});
+  rememberImport(otherRecord);
+  let requests = [];
+  globalThis.fetch = async url => {
+    const requested = String(url).split('/').at(-1);
+    requests.push(requested);
+    return requested === id ? new Response('',{status:502}) : Response.json(otherRecord);
+  };
+  const first = await readLookStore(both,kit,{refresh:true,api:async()=>Response.json({version:1,looks:{[key]:{asset:id}}})});
+  assert.deepEqual(requests.sort(),[id,other].sort());
+  requests = [];
+  globalThis.fetch = async url => { requests.push(String(url).split('/').at(-1)); return Response.json(record); };
+  const retried = await readLookStore(both,kit,{retry:true,previous:first,
+    api:async()=>assert.fail('record retry should not read the list')});
+  assert.deepEqual(requests,[id]);
+  assert.equal(retried.incomplete,false);
+  assert.equal(retried.records.get(other),first.records.get(other));
+}
+{
+  const timeout = AbortSignal.timeout, caller = new AbortController();
+  const deadline = new AbortController();
+  let received;
+  AbortSignal.timeout = ms => { assert.equal(ms,15000); return deadline.signal; };
+  try {
+    const pending = readLookStore(plan,kit,{signal:caller.signal,api:(_,{signal})=>{
+      received = signal;
+      return new Promise((resolve,reject) => signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+    }});
+    deadline.abort();
+    assert.equal(received.aborted,true);
+    assert.equal(await pending,null);
+    const second = new AbortController();
+    AbortSignal.timeout = () => second.signal;
+    const aborted = readLookStore(plan,kit,{signal:caller.signal,api:async (_,{signal})=>{
+      received = signal;
+      return Response.json({version:1,looks:{}});
+    }});
+    caller.abort();
+    assert.equal(received.aborted,true);
+    assert.equal(await aborted,null);
+  } finally { AbortSignal.timeout = timeout; }
+}
 globalThis.fetch = async () => new Response('',{status:404});
 const absent = await read({[key]:{asset:id}},{refresh:true,previous:store});
 assert.equal(absent.incomplete,false);

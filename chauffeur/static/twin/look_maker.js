@@ -25,7 +25,7 @@ function slices(signal) {
   };
 }
 
-function untilAbort(operation,signal,timeout = TIMEOUT) {
+function untilAbort(operation,signal,timeout = TIMEOUT,retryable = true) {
   check(signal);
   return new Promise((resolve,reject) => {
     const finish = (callback,value) => {
@@ -33,7 +33,7 @@ function untilAbort(operation,signal,timeout = TIMEOUT) {
     };
     const abort = () => finish(reject,cancellation());
     const timer = timeout == null ? null
-      : setTimeout(() => finish(reject,Object.assign(new Error('Making the model look timed out.'), {retryable:true})),timeout);
+      : setTimeout(() => finish(reject,Object.assign(new Error('Making the model look timed out.'), {retryable})),timeout);
     signal?.addEventListener('abort',abort,{once:true});
     Promise.resolve().then(() => { check(signal); return operation(); }).then(
       result => finish(resolve,result), error => finish(reject,error));
@@ -58,7 +58,7 @@ function runInWorker(input,signal) {
           for (const map of part.maps) if (map) buffers.add(map.pixels.buffer);
         }
         worker.postMessage(input,[...buffers]);
-      }),signal);
+      }),signal,TIMEOUT,false);
     } finally { worker.terminate(); }
   });
   workerTail = job.catch(() => {});
@@ -403,7 +403,7 @@ export async function makeLook(model, look, {signal,maxTextureSize = 4096,encode
     const density = (auto ? AUTO_DENSITY : look.density)*perFoot;
     if (!(density>0) || !Number.isFinite(density)) throw new Error('The model look needs a finite, positive texture density.');
     const result = await untilAbort(() => runWorker({parts,density,maxSide:maxTextureSize,auto,autoSide:AUTO_MAX_SIDE},signal),
-      signal,runWorker === runInWorker ? null : TIMEOUT);
+      signal,runWorker === runInWorker ? null : TIMEOUT,false);
     const {color,normal,roughMetal,values,geometry} = result;
     const map = atlasTexture(color,'color',owned), rm = atlasTexture(roughMetal,'roughness-metalness',owned);
     const normalMap = atlasTexture(normal,'normal',owned);

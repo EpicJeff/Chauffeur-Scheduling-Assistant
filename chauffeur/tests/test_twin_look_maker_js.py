@@ -42,6 +42,43 @@ for (const [i,color] of ['#b13422','#b13422','#395ba5'].entries()) {
 model.userData.modelSize = [5,1,1];
 const look = {asset:'import-test',density:8,scale:1,parts:{},apart:[],normals:false};
 {
+  const timer = setTimeout, previousWorker = globalThis.Worker;
+  let terminated = false;
+  globalThis.setTimeout = (fn, ms, ...args) => timer(fn, ms === 120000 ? 10 : ms, ...args);
+  globalThis.Worker = class {
+    postMessage() {}
+    terminate() { terminated = true; }
+  };
+  try {
+    await assert.rejects(makeLook(model, look, {encode}), error => {
+      assert.match(error.message, /timed out/);
+      assert.ok(!error.retryable, 'a worker deadline is a permanent build failure');
+      return true;
+    });
+    assert.equal(terminated, true);
+  } finally {
+    globalThis.Worker = previousWorker;
+    globalThis.setTimeout = timer;
+  }
+}
+{
+  let builds = 0;
+  const pixels = new Uint8Array(16 * 16 * 4).fill(128);
+  const makePart = () => ({
+    position:new Float32Array([2,0,0, 2.001,0,0, 2,.001,0, 0,0,0, 1,0,0, 0,1,0]),
+    index:new Uint16Array([0,1,2,3,4,5]),
+    uvs:{0:new Float32Array([0,0,1,0,0,1,0,0,1,0,0,1])},
+    maps:[{width:16,height:16,channel:0,matrix:[1,0,0,0,1,0,0,0,1],
+      get pixels() { builds++; return pixels; }}],
+    color:[1,1,1],roughness:1,metalness:0,flat:true,
+  });
+  const parts = Array.from({length:3}, makePart);
+  const baked = bakeLook({parts,density:64,maxSide:64,auto:true},{releaseSources:true});
+  assert.ok(baked.density < 64 * 2**(-1/4), 'Auto tried several densities');
+  assert.equal(builds, 6, 'each map builds once for swatches and once for final rasterization');
+  assert.ok(parts.every(part => part.maps.every(map => map === null)));
+}
+{
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position',new THREE.Int16BufferAttribute([-32767,0,0,32767,0,0,-32767,32767,0],3,true));
   geometry.setAttribute('normal',new THREE.Int16BufferAttribute([0,0,32767,0,0,32767,0,0,32767],3,true));
@@ -637,8 +674,18 @@ try {
     const start = await loadModel('import-chair',modelKit,arrived,
       {tier:'low',look:slowLook,onFailure:()=>failed++});
     assert.equal(start,null);
+    let secondArrived;
+    const secondLate = new Promise(resolve => { secondArrived = resolve; });
+    let freshTimers = 0;
+    globalThis.setTimeout = (fn,ms,...args) => {
+      if (ms === 15000) freshTimers++;
+      return timer(fn,ms===15000?1:ms,...args);
+    };
+    assert.equal(await loadModel('import-chair',modelKit,secondArrived,{tier:'low',look:slowLook}),null);
+    assert.equal(freshTimers,0,'a later caller reuses the expired deadline');
     deliver(new Response(stored.get(good)));
     const result = await late;
+    assert.notEqual(await secondLate,result);
     assert.equal(drawStats(result).draws,2);
     assert.equal(result.userData.modelMaterialKey.at(-1),slowLook);
     const failedLate='d'.repeat(32);
