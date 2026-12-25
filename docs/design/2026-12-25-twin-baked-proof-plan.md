@@ -55,6 +55,9 @@ Models are not in the light layout, and their merged textures share small swatch
 - **Light is stored at each corner point of the lightest model, one texel a point,** in extra pages after the surface pages. They use the same layers, files and summing. The vertex shader reads its texel by number, so a model costs no extra texture unit in the pixel shader.
 - About 400k model triangles should need a few hundred thousand points, less than one 1024 page. To be counted by the exporter.
 - **Large flat triangles** such as rugs are split until no edge is over 1 ft. The exporter and the viewer call the same function, so the points match. The added triangles are reported.
+- **The bake ships the point map; the viewer does not work it out.** (Changed 2026-12-25 after review.) A second file lists, for each part of each model, the point number of every corner, and the added corners and triangles where edges were split. Corners are named by their place in the drawn part, which stays the same whether a model was merged with the yard or loaded late; coordinates do not. The viewer checks the corner count and a few corner positions, within 1 mm, and then only copies numbers. Working it out again on the panel would take many seconds and could differ in the last digit, and a difference loses the model's light.
+- **What a lamp is doing never decides which parts get points.** Glow parts are told by how the model was authored, not by its brightness at that moment.
+- **A placed model that is missing from the scene at export is named,** so the baker stops or warns instead of leaving it out.
 - **Points buried inside another object** read black and would smear. The baker marks points that mostly see the backs of faces, and the packer gives them the average of their unburied neighbours.
 - Bake noise: 256 samples and an average over the corners that share a point.
 - Doors, robots and anything that moves use today's light grid.
@@ -62,6 +65,7 @@ Models are not in the light layout, and their merged textures share small swatch
 ## 4. Adding the layers up
 
 - **Two passes for a change.** The quick pass takes the finished tile and adds only what changed: new minus old multiplier, for the layers that moved. It needs that lamp's layer alone, so a switch shows at once. The exact pass then rebuilds the same tiles from all their layers in the background, so rounding never builds up. Where the exact pass is as cheap as the quick one, only the exact pass runs. (Changed 2026-12-25: rebuilding alone took 35 steps for one lamp in an invented 18 page house, and in daylight needs the sky and three sun layers decoded too.)
+- **Quick passes are limited.** Each one rounds again, and in a model of the shader a lamp that kept changing drifted visibly within 5 to 10 seconds. A tile gets at most 6 quick passes, then an exact one, and its quiet time is its own, so one flickering lamp does not hold off the rest of the house.
 - **The unit of work is a 64 texel tile, not a page.** The packer sorts charts by size, not by place, so one lamp can touch most pages while lighting a fraction of their tiles.
 - For each tile to rebuild, every layer with light there is added in 16-bit float, then the direct sun, then a small dither, and the result goes to a waiting area of 1,024 tiles. Finished pages are `R11F_G11F_B10F`, 4 bytes a texel, in one texture array: surface pages first, then vertex pages. Vertex tiles get no dither.
 - **Only touched tiles.** A lamp that changes rebuilds only the tiles its layer lists. Sky and sun changes rebuild all lit tiles.
