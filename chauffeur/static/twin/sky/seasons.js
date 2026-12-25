@@ -171,6 +171,58 @@ if (seasonCardAtlas > 0.0) {
     .replace('float leafLuminance=', 'if (!seasonCardBare) {\nfloat leafLuminance=')
     .replace('vec3(1.12,1.18,.85),seasonFoliage.z);', 'vec3(1.12,1.18,.85),seasonFoliage.z);\n}');
 };
+const CARD_SHADOW_GLSL = `
+#if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
+attribute mat3 plantCardCrown;
+struct DirectionalLight {
+  vec3 direction;
+  vec3 color;
+};
+uniform DirectionalLight directionalLights[ NUM_DIR_LIGHTS ];
+
+float plantCardExitDistance(vec2 p, float radiusSquared, float y, float halfHeight, vec2 d, float dy) {
+  // The upper (or lower) cap and the positive root of the cylinder wall.
+  // The wall root is the remaining part of the chord, at most one diameter.
+  float cap = dy == 0.0 ? 1e20 : max(0.0, halfHeight - sign(dy) * y) / abs(dy);
+  float a = dot(d, d);
+  float b = dot(p, d);
+  float room = max(0.0, radiusSquared - dot(p, p));
+  float wall = a == 0.0 ? 1e20 : (sqrt(b * b + a * room) - b) / a;
+  return min(cap, wall) + 0.05; // Five centimetres in world space.
+}
+
+float plantCardRadiusSquared(vec2 up, vec2 edge) {
+  // Maximum squared radius of the two corners up + edge and up - edge.
+  return dot(up, up) + dot(edge, edge) + 2.0 * abs(dot(up, edge));
+}
+#endif
+`;
+const CARD_SHADOW_FRAME = `
+#if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
+  mat3 cardWorldFrame = plantCardCrown;
+  #ifdef USE_INSTANCING
+    cardWorldFrame = mat3(instanceMatrix) * cardWorldFrame;
+  #endif
+  cardWorldFrame = mat3(modelMatrix) * cardWorldFrame;
+  vec3 cardEdge = cardWorldFrame[0], cardCross = cardWorldFrame[1], cardUp = cardWorldFrame[2];
+  vec3 cardVertex = cardEdge * (2.0 * uv.x - 1.0) + cardUp * (2.0 * uv.y - 1.0);
+  float cardRadiusSquared = max(plantCardRadiusSquared(cardUp.xz, cardEdge.xz),
+                                plantCardRadiusSquared(cardUp.xz, cardCross.xz));
+  float cardHalfHeight = abs(cardUp.y) + max(abs(cardEdge.y), abs(cardCross.y));
+#endif
+`;
+const CARD_DIRECTIONAL_COORD = `
+  vec3 cardSunDirection = directionalLights[ i ].direction * mat3(viewMatrix);
+  float cardExit = plantCardExitDistance(cardVertex.xz, cardRadiusSquared, cardVertex.y,
+                                         cardHalfHeight, cardSunDirection.xz, cardSunDirection.y);
+  // The exit distance replaces the directional normal bias on cards, keeping
+  // the receiver on the same ray through any other shadow casters.
+  vDirectionalShadowCoord[ i ] = directionalShadowMatrix[ i ] * vec4( worldPosition.xyz + cardSunDirection * cardExit, 1.0 );`;
+const CARD_SUN_GLSL = `
+const float PLANT_CARD_LEAF_SUN = 0.55;
+const float PLANT_CARD_BARE_SUN = 0.8;
+`;
+
 const cardSurfacePatch = shader => {
   cardFoliagePatch(shader);
   shader.vertexShader = 'attribute vec3 plantCardNormal; varying vec3 vPlantCardNormal;\n' + shader.vertexShader;
@@ -181,6 +233,22 @@ const cardSurfacePatch = shader => {
   vPlantCardNormal = normalize(transformedNormal);
 }
 #include <defaultnormal_vertex>`);
+  const shadowInclude = '#include <shadowmap_vertex>';
+  if (shader.vertexShader.includes(shadowInclude)) {
+    const anchor = /shadowWorldPosition = worldPosition \+ vec4\( shadowWorldNormal \* directionalLightShadows\[ i \]\.shadowNormalBias, 0 \);\s+vDirectionalShadowCoord\[ i \] = directionalShadowMatrix\[ i \] \* shadowWorldPosition;/;
+    const chunk = THREE.ShaderChunk.shadowmap_vertex;
+    if (!anchor.test(chunk)) throw new Error('Plant card shader missing directional shadow coordinate');
+    shader.vertexShader = CARD_SHADOW_GLSL + shader.vertexShader.replace(shadowInclude,
+      CARD_SHADOW_FRAME + chunk.replace(anchor, CARD_DIRECTIONAL_COORD));
+  }
+  const lightsInclude = '#include <lights_fragment_begin>';
+  if (shader.fragmentShader.includes(lightsInclude)) {
+    const anchor = 'getDirectionalLightInfo( directionalLight, directLight );';
+    const chunk = THREE.ShaderChunk.lights_fragment_begin;
+    if (!chunk.includes(anchor)) throw new Error('Plant card shader missing directional light');
+    shader.fragmentShader = CARD_SUN_GLSL + shader.fragmentShader.replace(lightsInclude, chunk.replace(anchor,
+      anchor + '\n  directLight.color *= seasonCardBare ? PLANT_CARD_BARE_SUN : PLANT_CARD_LEAF_SUN;'));
+  }
   shader.fragmentShader = 'uniform vec2 seasonCardSurface; varying vec3 vPlantCardNormal;\n' + shader.fragmentShader;
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>

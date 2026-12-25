@@ -22,8 +22,11 @@ const {setPlantMixes} = await import(file('static/twin/plant_mixes.js'));
 const {setPlantSpecies} = await import(file('static/twin/plant_species.js'));
 const {installSeasons} = await import(file('static/twin/sky/seasons.js'));
 const {disposeObject} = await import(file('static/twin/twin_library.js'));
-const {handPlantHit} = await import(file('static/twin/hand_plant_scene.js'));
+const {handCardGeometry, handPlantHit} = await import(file('static/twin/hand_plant_scene.js'));
+const {plantCardPlane} = await import(file('static/twin/plant_card_geometry.js'));
+const {mergeStatic} = await import(file('static/twin/twin_generator.js'));
 const {createSeasonTouches} = await import(file('static/twin/sky/season_touches.js'));
+const {createHash} = await import('node:crypto');
 const ft = .3048, kit = {materials:{}};
 const meshes = root => { const out = []; root.traverse(o => { if(o.isMesh) out.push(o); }); return out; };
 const cells = root => root.children.filter(o => o.userData.handPlantCell);
@@ -33,6 +36,95 @@ const release = (root, keep = new Set()) => {
 const build = async (plan, tier, options = {}) => (await buildYard(plan, kit, tier, {
   viewing:true, renderer:new Renderer(), canPrebake:() => false, ...options,
 })).group;
+const keyDigest = keys => createHash('sha256').update(JSON.stringify([...new Set(keys)].sort())).digest('hex');
+const occurrences = (source, anchor) => source.split(anchor).length - 1;
+const xyz = (x,y,z) => new THREE.Vector3(x,y,z);
+function crownBounds(geometry, first, count, transform) {
+  const position = geometry.attributes.position;
+  const points = Array.from({length:count}, (_,i) =>
+    new THREE.Vector3().fromBufferAttribute(position, first+i).applyMatrix4(transform));
+  const box = new THREE.Box3().setFromPoints(points);
+  const centre = box.getCenter(new THREE.Vector3());
+  const radius = Math.max(...points.map(p => Math.hypot(p.x-centre.x, p.z-centre.z)));
+  return {centre, radius, top:box.max.y};
+}
+function checkCrown(geometry, first, count, transform, bounds, directions, exit, wall) {
+  const {position, plantCardCrown, uv} = geometry.attributes;
+  assert.equal(plantCardCrown?.itemSize, 9, 'each card vertex carries its crown axes');
+  const linear = new THREE.Matrix3().setFromMatrix4(transform);
+  const horizontal = v => new THREE.Vector2(v.x,v.z);
+  const {centre,radius,top} = bounds;
+  for (let i=first; i<first+count; i++) {
+    const axes = [0,3,6].map(k => new THREE.Vector3()
+      .fromArray(plantCardCrown.array, i*9+k).applyMatrix3(linear));
+    const [edge, cross, up] = axes;
+    const radial = edge.clone().multiplyScalar(2*uv.getX(i)-1).addScaledVector(up, 2*uv.getY(i)-1);
+    const extent = axis => Math.max(horizontal(up.clone().add(axis)).lengthSq(),
+      horizontal(up.clone().sub(axis)).lengthSq());
+    const radiusSquared = Math.max(extent(edge), extent(cross));
+    const halfHeight = Math.abs(up.y) + Math.max(Math.abs(edge.y), Math.abs(cross.y));
+    const point = new THREE.Vector3().fromBufferAttribute(position,i).applyMatrix4(transform);
+    assert.ok(point.clone().sub(radial).distanceTo(centre)<1e-5, 'axes find this crown centre after the transforms');
+    assert.ok(Math.abs(Math.sqrt(radiusSquared)-radius)<1e-5 && Math.abs(centre.y+halfHeight-top)<1e-5);
+    const inside = p => p.y<=top+1e-6 && Math.hypot(p.x-centre.x,p.z-centre.z)<=radius+1e-6;
+    for (const sun of directions) {
+      const t = exit(horizontal(radial),radiusSquared,radial.y,halfHeight,horizontal(sun),sun.y);
+      assert.ok(t>=0 && !inside(point.clone().addScaledVector(sun,t)), 'lookup leaves the world crown');
+      assert.ok(inside(point.clone().addScaledVector(sun,Math.max(0,t-.05001))), 'lookup advances only 5 cm past the exit');
+      if (wall) {
+        const start = point.clone().addScaledVector(sun,t);
+        assert.ok(new THREE.Ray(start,sun).intersectBox(wall,xyz(0,0,0)),
+          'the wall still occludes the displaced receiver');
+      }
+    }
+  }
+}
+function checkCardShadowGeometry(glsl) {
+  // Run the shader's scalar exit function in Node with the world-space axes
+  // from real card geometry. Compare the resulting points to independent bounds.
+  const body = glsl.match(/float plantCardExitDistance\([\s\S]*?\)\s*\{([\s\S]*?)\n\}/)?.[1];
+  assert.ok(body, 'assembled shader has the exit calculation');
+  const exit = new Function('p','radiusSquared','y','halfHeight','d','dy','dot','sqrt','max','min','abs','sign',
+    body.replace(/\bfloat\b/g,'const'));
+  const distance = (...args) => exit(...args,(a,b)=>a.dot(b),Math.sqrt,Math.max,Math.min,Math.abs,Math.sign);
+  const directions = [10,45,80].flatMap(height => [0,37,91,163,270].map(azimuth => {
+    const a = THREE.MathUtils.degToRad(azimuth), h = THREE.MathUtils.degToRad(height);
+    return xyz(Math.cos(h)*Math.cos(a),Math.sin(h),Math.cos(h)*Math.sin(a));
+  }));
+  directions.push(xyz(0,1,0),xyz(1,0,0));
+  const card = new THREE.InstancedMesh(handCardGeometry(.72),new THREE.MeshStandardMaterial(),1);
+  card.position.set(7,2,-9); card.scale.set(.3048,.45,.38); card.rotation.set(.05,.48,-.03);
+  card.setMatrixAt(0,new THREE.Matrix4().compose(xyz(3,2,4),
+    new THREE.Quaternion().setFromEuler(new THREE.Euler(.08,-.65,.12)),xyz(13,27,16)));
+  card.updateMatrixWorld(true);
+  const world = new THREE.Matrix4();
+  card.getMatrixAt(0,world); world.premultiply(card.matrixWorld);
+  checkCrown(card.geometry,0,8,world,crownBounds(card.geometry,0,8,world),directions,distance);
+
+  const group = new THREE.Group(), material = new THREE.MeshStandardMaterial();
+  group.scale.setScalar(ft);
+  const bed = new THREE.Group(); group.add(bed);
+  const bounds = [];
+  for (const [x, width, height, scale, rotation] of [[0,2,3,xyz(1,1,1),.0],[10,4,6,xyz(-1.2,.9,1.5),.61]]) {
+    const shrub = new THREE.Group(); bed.add(shrub);
+    shrub.position.x=x; shrub.scale.copy(scale); shrub.rotation.y=rotation;
+    // The real bed builder authors the dimensions before merging.
+    const crossed = handCardGeometry(width / height).scale(height,height,height);
+    shrub.updateWorldMatrix(true,false);
+    bounds.push(crownBounds(crossed,0,8,shrub.matrixWorld));
+    crossed.dispose();
+    for (const angle of [0,Math.PI/2]) shrub.add(new THREE.Mesh(plantCardPlane(width,height,angle),material));
+  }
+  mergeStatic(bed);
+  group.updateMatrixWorld(true);
+  const merged = meshes(bed);
+  assert.equal(merged.length,1);
+  for (let i=0; i<bounds.length; i++) {
+    checkCrown(merged[0].geometry,i*12,12,merged[0].matrixWorld,bounds[i],directions,distance);
+  }
+  const wall = new THREE.Box3(xyz(3*ft,0,-3*ft),xyz(3.25*ft,8*ft,3*ft));
+  checkCrown(merged[0].geometry,0,12,merged[0].matrixWorld,bounds[0],[xyz(1,1,0).normalize()],distance,wall);
+}
 setPlantMixes(input.mixes);
 setPlantSpecies(Object.fromEntries(input.species.map(species => [species.id, species])));
 for (const [name, plan] of Object.entries(input.demos)) {
@@ -73,17 +165,61 @@ for (const tier of ['low', 'medium', 'high', 'max']) {
   if (renderer.shadowMap.enabled) lights.directionalShadowMap = [{}];
   const cards = meshes(root).filter(o => o.material.name.startsWith('plant card:'));
   const keys = new Set(cards.map(o => programSource(renderer, cache, scene, o, lights).key));
-  console.log('CARD_PROGRAMS ' + JSON.stringify({tier, colour:keys.size}));
+  const shadowKeys = ['customDepthMaterial','customDistanceMaterial'].map(type => keyDigest(
+    cards.filter(card => card[type]).map(card =>
+      cache.getProgramCacheKey(cache.getParameters(card[type], makeLights(), [], scene, card, [])))));
+  console.log('CARD_PROGRAMS ' + JSON.stringify({tier, colour:keys.size, colourKeys:keyDigest(keys), shadowKeys}));
   if (!input.baseline) {
     assert.equal(keys.size, tier === 'low' ? 3 : 2, 'card looks share colour programs within each draw type');
+    assert.equal(keyDigest(keys), tier === 'low'
+      ? 'a76e7a4f8e7b1f79c9bd31428bcc4e3b657d9f2c2ae7e10b6adda79e4ab5160e'
+      : '7ce9f7f91bf55555bcbb3ed4cf1beecc8193e38fe18548f9e681cec755dc0371');
+    assert.deepEqual(shadowKeys, [
+      '2b28127c21262901177fc6ffaee6cc824de4f47bf02c0c0de8caf33a91687fab',
+      '36b2a3b26c46deb73a0369dd7cb7916ddb564eb1a4c55598345ff09111ad8d09',
+    ]);
     assert.ok(cards.some(o => o.isInstancedMesh) && cards.some(o => !o.isInstancedMesh));
+    const shadows = makeLights();
+    shadows.directional = [{}]; shadows.point = [{}]; shadows.spot = [{}];
+    shadows.directionalShadowMap = [{}]; shadows.pointShadowMap = [{}]; shadows.spotShadowMap = [{}];
+    const hand = cards.find(card => card.isInstancedMesh);
+    const allLights = programSource(renderer,cache,scene,hand,tier === 'low' ? lights : shadows);
+    const activeVertex = preprocess(allLights[1]);
+    const activeFragment = preprocess(allLights[2]);
+    assert.match(activeFragment,/const float PLANT_CARD_LEAF_SUN = 0\.55;/);
+    assert.match(activeFragment,/const float PLANT_CARD_BARE_SUN = 0\.8;/);
+    assert.equal(occurrences(activeFragment,'directLight.color *= seasonCardBare ?'),1);
+    assert.match(activeFragment,/getDirectionalLightInfo\( directionalLight, directLight \);\s*directLight.color \*= seasonCardBare \? PLANT_CARD_BARE_SUN : PLANT_CARD_LEAF_SUN;/);
+    if (tier === 'low') {
+      assert.equal(occurrences(activeVertex,'plantCardExitDistance'),0);
+      assert.ok(!activeVertex.includes('plantCardCrown'));
+    } else {
+      assert.equal(occurrences(activeVertex,'plantCardExitDistance('),2, 'one definition, one directional call');
+      assert.ok(activeVertex.includes('mat3(instanceMatrix) * cardWorldFrame'));
+      assert.match(activeVertex,/vDirectionalShadowCoord\[ 0 \] = directionalShadowMatrix\[ 0 \] \* vec4\( worldPosition.xyz \+ cardSunDirection \* cardExit, 1.0 \);/);
+      const stock = THREE.ShaderChunk.shadowmap_vertex;
+      const local = stock.indexOf('#if NUM_POINT_LIGHT_SHADOWS > 0');
+      assert.ok(local >= 0 && allLights.shader.vertexShader.includes(stock.slice(local)),
+        'point and spot shadow coordinate blocks match r187');
+      if (tier === 'medium') {
+        checkCardShadowGeometry(activeVertex);
+        shadows.directionalShadowMap = [];
+        const localOnly = preprocess(programSource(renderer,cache,scene,hand,shadows)[1]);
+        assert.ok(localOnly.includes('vPointShadowCoord[ 0 ] ='));
+        assert.ok(localOnly.includes('vSpotLightCoord[ 0 ] ='));
+        assert.ok(!localOnly.includes('plantCardCrown'));
+      }
+    }
     for (const card of cards) {
       const source = programSource(renderer, cache, scene, card, lights);
       assert.ok(source.shader.vertexShader.includes('plantCardNormal'));
       assert.ok(source.shader.fragmentShader.includes('normal = normalize(vPlantCardNormal)'));
       assert.ok(source.shader.fragmentShader.includes('plantCardCoverage'));
+      assert.equal(source.shader.fragmentShader.includes('#include <lights_fragment_begin>'),false);
+      assert.equal(source.shader.vertexShader.includes('#include <shadowmap_vertex>'),false);
       const attribute = card.geometry.attributes.plantCardNormal;
       assert.equal(attribute.count, card.geometry.attributes.position.count);
+      assert.equal(card.geometry.attributes.plantCardCrown.count, attribute.count);
       scene.updateMatrixWorld(true);
       const transform = card.matrixWorld.clone();
       if (card.isInstancedMesh) {
@@ -103,6 +239,7 @@ for (const tier of ['low', 'medium', 'high', 'max']) {
         shadow.onBeforeCompile(shader, renderer);
         assert.ok(shader.fragmentShader.includes('diffuseColor.a < 0.20'));
         assert.ok(!shader.fragmentShader.includes('plantCardCoverage'));
+        assert.ok(!shader.vertexShader.includes('plantCardCrown'));
       } else assert.equal(shadow, undefined);
     }
     const bed = root.children.find(o => o.userData.bedPlantsFor === 'short-bed');
