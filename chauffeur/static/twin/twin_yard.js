@@ -1577,7 +1577,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
           model.traverse(object => {
             Object.assign(object.userData, {pieceId:f.id, kind:(site.planting || []).includes(f) ? 'planting' : 'furniture', visibilityKind: f.object_kind === 'lamp' ? 'fixture' : undefined});
           });
-          if (viewing && f.object_kind === 'mower') Object.assign(model.userData, {twinRobot: true, twinMower: true});
+          if (viewing && f.object_kind === 'mower') Object.assign(model.userData, {twinRobot: true, mobileRobot: true, twinMower: true});
           if (late) {
             // The late source is released after all placements; meshes own their buffers.
             model.traverse(o => { if (o.geometry) o.geometry = o.geometry.clone(); });

@@ -1,6 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1220 (2026-12-25).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1221 (2026-12-25).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1221 (2026-12-25, node and Python tests, real bakes and night pictures on a copy of the owner's house on the dev PC, NOT device-verified): lighting baked on the PC includes the shadows of placed models.**
+
+- **The fault:** the PC bake page did not hand its placed models to the baker, so furniture, doors and fixtures cast no shadow in lamp pages baked there. Bakes made in the editor tab were right.
+- **Now** the PC page (`static/twin/bake_runner.js`) loads every placed model that casts, cleaner docks included, before the first lamp.
+- **Downloads:** a server or network error is retried once after 2 seconds, then the bake fails and names the model. Three minutes without a received byte while a model download is open also fails it. Slow decoding does not count.
+- **Models that cannot load** (missing or damaged record or full level) are left out, and the finished status says "Baked without the shadows of:" with up to five names and a count of the rest. A missing lighter level or image leaves nothing out.
+- **Existing bakes stay lit** and keep their old shadows: no bake key changed. "Re-bake all lighting" replaces them.
+- **The bake runner's sign-in** cannot read or write merged models (`/api/house/looks`).
+- **Known limit:** robots with their own models cast in the editor's bakes and not in the PC's.
 
 **v2.499.1220 (2026-12-25, node and Python tests, browser pictures, and draw counts on a copy of the owner's house on the dev PC, NOT device-verified): Low draws each imported model as one merged mesh with one texture set, where that saves draws.**
 

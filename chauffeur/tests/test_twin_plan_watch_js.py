@@ -40,12 +40,14 @@ revision.site='b';revision.stage='b';n=rebuilds.length;await w.check();assert.eq
 view.setKit=()=>{};revision.kit_id='new-kit';await w.check();assert.equal(reads.filter(p=>p.includes('/kit/')).length,1);await w.check();assert.equal(reads.filter(p=>p.includes('/kit/')).length,1);
 n=rebuilds.length;revision.bake='new-bake';await w.check();assert.equal(rebuilds.length,n,'key-only publish keeps geometry');assert.equal(bakeRefreshes,1,'key-only publish refreshes baked lighting');
 const lookRefreshes=[];
-view.refreshLooks=async options=>{lookRefreshes.push(options.refresh);};
+view.refreshLooks=async ({refresh,retry,readList})=>{lookRefreshes.push({refresh,retry,readList});};
 revision.looks='new-looks';before=reads.length;await w.check();
-assert.deepEqual(lookRefreshes,[true]);assert.equal(reads.length,before+1,'looks-only updates skip the snapshot and kit');
+assert.deepEqual(lookRefreshes,[{refresh:true,retry:false,readList:undefined}]);
+assert.equal(reads.length,before+1,'looks-only updates skip the snapshot and kit');
 view.lookReadIncomplete=true;
 await w.check();
-assert.deepEqual(lookRefreshes,[true,false],'an incomplete read retries with the same revision');
+assert.deepEqual(lookRefreshes,[{refresh:true,retry:false,readList:undefined},
+ {refresh:false,retry:true,readList:undefined}],'the mounted view decides which reads to retry');
 view.lookReadIncomplete=false;
 await w.check();
 assert.equal(lookRefreshes.length,2);
@@ -104,7 +106,7 @@ try {
  }
 } finally {console.error=originalError;w.stop();}
 // Exercise the actual mounted viewer, including navigation and camera state.
-globalThis.bakeStarts=[];globalThis.mapBuilds=[];globalThis.yardStages=[];
+globalThis.bakeStarts=[];globalThis.mapBuilds=[];globalThis.yardStages=[];globalThis.lookReadOptions=[];
 let plantsOffline=false;
 globalThis.fetch=async url=>{
  if(String(url).endsWith('/plant-mixes'))return Response.json({revision:0,mixes:{}});
@@ -116,6 +118,13 @@ globalThis.fetch=async url=>{
  return new Response('',{status:404});
 };
 registerHooks({resolve(spec,ctx,next){
+ if(spec==='./look_set.js'&&ctx.parentURL.endsWith('/twin_view.js'))return {url:data(`
+  import {readLookStore as read} from '${file('static/twin/look_set.js')}';
+  export {resolveLooks} from '${file('static/twin/look_set.js')}';
+  export function readLookStore(plan,kit,options){
+    const {refresh,retry,readList}=options;globalThis.lookReadOptions.push({refresh,retry,readList});
+    return read(plan,kit,options);
+  }`),shortCircuit:true};
  if(spec==='./neighbourhood/view.js'&&ctx.parentURL.endsWith('/twin_view.js'))return {url:data(`import {mountNeighbourhood as mount} from '${file('static/twin/neighbourhood/view.js')}';export function mountNeighbourhood(scene,options){return mount(scene,{...options,onChange(handle){if(handle.group.parent)globalThis.mapBuilds.push(handle);options.onChange?.(handle);}});}`),shortCircuit:true};
  if(spec==='./twin_yard.js')return {url:data(`import {Group} from '${three}';export const yardKey=(p,k,t,o)=>JSON.stringify([p.site,t,o]);export const yardMaterialKey=(p,k,t)=>JSON.stringify([p.materials,k.materials,t]);export const yardPartKeys=(p,k,t,o)=>({terrain:JSON.stringify(o.stage)});export async function buildYard(p,k,t,o){globalThis.yardStages.push(o.stage);const group=new Group();group.name='test-yard';return {group};}`),shortCircuit:true};
  if(spec==='./bake/runtime.js'&&ctx.parentURL.endsWith('/twin_view.js'))return {url:data(`export function mountBake(view){globalThis.bakeStarts.push({round:view.round,lighting:view.lighting});view.bake={stop(){},active:()=>true};}`),shortCircuit:true};
@@ -183,7 +192,7 @@ mounted.dispose();
  const key=planLooks(firstPlan,{kit,records:new Map([[modelId,asset]])}).byCopy.get(`${building.id}:look-chair`);
  assert.match(key,/^[a-f0-9]{32}$/);
  const lookHost=new Element();document.body.append(lookHost);
- let lookBuilds=0, glbs=0, releaseList, listStatus=200, recordStatus=200;
+ let lookBuilds=0, glbs=0, releaseList, holdList, listStatus=200, recordStatus=200, lists=0, records=0;
  lookHost.addEventListener('twinrebuilt',()=>lookBuilds++);
  const fetchBefore=globalThis.fetch, timer=setTimeout, warnings=console.warn;
  const windowLocation=window.location;
@@ -191,11 +200,15 @@ mounted.dispose();
  const list={version:1,looks:{[key]:{asset:modelId}}};
  globalThis.fetch=(url,options)=>{
    if(String(url).endsWith('/house/looks')) {
+     lists++;
      if(!releaseList)return new Promise(resolve=>{releaseList=()=>resolve(new Response('',{status:502}));});
+     if(holdList){const pending=holdList;holdList=null;return pending;}
      return Promise.resolve(listStatus === 200 ? Response.json(list) : new Response('',{status:listStatus}));
    }
-   if(String(url).endsWith(`/models/${modelId}`))return Promise.resolve(recordStatus === 200
-     ? Response.json(asset) : new Response('',{status:recordStatus}));
+   if(String(url).endsWith(`/models/${modelId}`)) {
+     records++;
+     return Promise.resolve(recordStatus === 200 ? Response.json(asset) : new Response('',{status:recordStatus}));
+   }
    if(String(url).endsWith(`/looks/${key}.glb`))glbs++;
    return fetchBefore(url,options);
  };
@@ -220,9 +233,15 @@ mounted.dispose();
    assert.equal(lookBuilds,2);assert.equal(glbs,1,'retrying the first list triggers one look request');
    assert.deepEqual(looking.camera.position.toArray(),pose.position.toArray());
    listStatus=502;
-   await looking.refreshLooks({refresh:true});
+   await looking.refreshLooks();
    assert.equal(lookBuilds,2,'failed list retains the mounted scene');
    assert.equal(looking.lookReadIncomplete,true);
+   listStatus=200;
+   let readsBefore=[lists,records];
+   await looking.refreshLooks({retry:true});
+   assert.deepEqual([lists,records],[readsBefore[0]+1,readsBefore[1]],'retry rereads the failed list even with a good cached list');
+   assert.deepEqual(lookReadOptions.at(-1),{refresh:false,retry:true,readList:true});
+   assert.equal(looking.lookReadIncomplete,false);
    listStatus=200;recordStatus=502;
    await looking.refreshLooks({refresh:true});
    assert.equal(lookBuilds,2,'failed record read retains the last known record');
@@ -231,6 +250,18 @@ mounted.dispose();
    await looking.refreshLooks({refresh:true});
    assert.equal(lookBuilds,2,'same resolved map keeps the mounted scene');
    assert.equal(looking.lookReadIncomplete,false);
+   let finishOldList;
+   holdList=new Promise(resolve=>{finishOldList=resolve;});
+   readsBefore=[lists,records];
+   const oldRefresh=looking.refreshLooks({refresh:true});
+   await looking.refreshLooks({retry:true});
+   finishOldList(Response.json({version:1,looks:{}}));
+   await oldRefresh;
+   assert.deepEqual([lists,records],[readsBefore[0]+2,readsBefore[1]+1],
+     'a retry during refresh carries the pending list and record refresh forward');
+   assert.deepEqual(lookReadOptions.slice(-2),[{refresh:true,retry:false,readList:true},
+     {refresh:true,retry:false,readList:true}]);
+   assert.equal(lookBuilds,2,'the superseded list cannot remove a displayed look');
    kit.manifest.felt={...kit.manifest.felt,revision:2,params:{tint:'#bb6633'}};
    await looking.refreshMaterials(['felt']);
    assert.equal(lookBuilds,3,'a live Library edit invalidates the stored look');

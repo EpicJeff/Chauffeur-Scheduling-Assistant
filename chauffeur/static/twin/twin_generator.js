@@ -7338,7 +7338,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           if (lamp) seats.set(key, { ...lamp, seatedFor: seatOwner });
           use(item, 'item', item.id);
           if (viewing && ['mower', 'robot_vacuum', 'robot_mop', 'cleaner_dock'].includes(item.object_kind)) {
-            Object.assign(model.userData, {twinRobot: true, twinMower: item.object_kind === 'mower', pieceId: item.id, buildingId: b.id, kind: 'item'});
+            Object.assign(model.userData, {twinRobot: true, mobileRobot: item.object_kind !== 'cleaner_dock', twinMower: item.object_kind === 'mower', pieceId: item.id, buildingId: b.id, kind: 'item'});
             retainLod(group, model); registerRecords(); return;
           }
           if (model.isLOD) {

@@ -174,7 +174,7 @@ function meterFailure(message) {
 }
 
 export function mountBake(view, root, { host, mode = 'manual', parent = false, display = true, disabledReason = '', blocked = () => '', controls = view.controls, layout: requestedLayout, poll: pollMs = 10000,
-  expectedKey = null, allowEmpty = false, onLight = null, background = null, forceRound = null, unattended = false, jobId = null, beginCommit,
+  expectedKey = null, allowEmpty = false, onLight = null, background = null, forceRound = null, unattended = false, jobId = null, beginCommit, modelSource = null,
   api: request = (path, init) => fetch(base() + path, init) } = {}) {
   let retained = view.bake?.snapshot?.();
   // A fetch that rejects is the network being away, which the poll rides out in silence.
@@ -1495,8 +1495,13 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     // Members of a fresh shared channel are fresh: the live layer asks by its own lamp ids.
     fresh: () => valid() && !patchInstalling ? [...fresh].flatMap(id => [id, ...(lights.find(l => l.device === id)?.members || [])]) : [], light, idle, refresh,
     occlusionRoot: () => atlas?.sourceRoot || root,
-    modelRoot: () => bakeModelRoot(root),
-    modelReady: () => prepareBakeModels(root),
+    modelRoot: () => bakeModelRoot(root) || modelSource?.root() || null,
+    modelReady: modelSource ? async () => {
+      await prepareBakeModels(root);
+      await modelSource.ready?.();
+    } : () => prepareBakeModels(root),
+    // The caller's drawn scene supplies depth casters only.
+    receiverModelRoot: () => bakeModelRoot(root),
     snapshot: () => atlas && pages ? {key:atlas.key,layers,bankBase,banks:pages.banks,present:[...present],etags:[...etags],manifest:pageManifest} : null,
     refreshMaterials(ids) {
       if (inspectOnly && (!running || !atlas)) return;

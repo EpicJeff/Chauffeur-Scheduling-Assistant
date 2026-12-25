@@ -153,33 +153,7 @@ function sourceLifetime(charts, releaseSources = false) {
   };
 }
 
-function layout(charts, density, limit, floor) {
-  const swatches = new Map(), rectangles = [];
-  let largeArea = 0;
-  // Reject impossible layouts before sampling any of the small charts.
-  for (const chart of charts) {
-    const spanX = (chart.box[2]-chart.box[0])*density, spanY = (chart.box[3]-chart.box[1])*density;
-    chart.rect = null;
-    if (chart.plain || Math.max(spanX,spanY) < 3 || chart.faces.every(face => !face.area)) continue;
-    const width = Math.ceil(spanX)+2*BORDER+1, height = Math.ceil(spanY)+2*BORDER+1;
-    largeArea += width*height;
-    if (width > limit || height > limit || largeArea > limit**2) return null;
-    chart.rect = {width,height,chart};
-  }
-  const release = sourceLifetime(charts);
-  function swatch(value) {
-    const key = value.join(',');
-    if (!swatches.has(key)) {
-      const rect = {width:SWATCH,height:SWATCH,value};
-      swatches.set(key,rect); rectangles.push(rect);
-    }
-    return swatches.get(key);
-  }
-  for (const chart of charts) {
-    if (chart.rect) rectangles.push(chart.rect);
-    else chart.rect = swatch(chart.plain || averageChart(chart,density));
-    release(chart);
-  }
+function fitRectangles(rectangles, limit, floor) {
   const area = rectangles.reduce((sum,r) => sum+r.width*r.height,0);
   if (area > limit**2) return null;
   rectangles.sort((a,b) => Math.max(b.width,b.height)-Math.max(a.width,a.height) || b.height-a.height || b.width-a.width);
@@ -191,6 +165,41 @@ function layout(charts, density, limit, floor) {
     }
   }
   return null;
+}
+
+function layout(charts, density, limit, floor) {
+  const rectangles = [];
+  let largeArea = 0;
+  // Reject impossible layouts before sampling any of the small charts.
+  for (const chart of charts) {
+    const spanX = (chart.box[2]-chart.box[0])*density, spanY = (chart.box[3]-chart.box[1])*density;
+    chart.rect = null;
+    if (chart.plain || Math.max(spanX,spanY) < 3 || chart.faces.every(face => !face.area)) continue;
+    const width = Math.ceil(spanX)+2*BORDER+1, height = Math.ceil(spanY)+2*BORDER+1;
+    largeArea += width*height;
+    if (width > limit || height > limit || largeArea > limit**2) return null;
+    chart.rect = {width,height,chart};
+    rectangles.push(chart.rect);
+  }
+  // Large charts sort ahead of all swatches. If that prefix cannot fit any
+  // candidate atlas, adding swatches cannot make the skyline pack succeed.
+  const large = rectangles.length ? fitRectangles(rectangles,limit,floor) : null;
+  if (rectangles.length && !large) return null;
+  const swatches = new Map();
+  const release = sourceLifetime(charts);
+  function swatch(value) {
+    const key = value.join(',');
+    if (!swatches.has(key)) {
+      const rect = {width:SWATCH,height:SWATCH,value};
+      swatches.set(key,rect); rectangles.push(rect);
+    }
+    return swatches.get(key);
+  }
+  for (const chart of charts) {
+    chart.rect ||= swatch(chart.plain || averageChart(chart,density));
+    release(chart);
+  }
+  return swatches.size ? fitRectangles(rectangles,limit,floor) : large;
 }
 
 function pyramid(map, slot) {

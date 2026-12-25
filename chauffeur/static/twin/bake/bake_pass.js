@@ -161,8 +161,7 @@ export function occluders(view, source, range, includeModels = true, ownCopyId =
 }
 
 export async function createLampShadows(view, light, checkpoint = async () => {}) {
-  // The editor's model-bearing physical build loads imports asynchronously.
-  // Do not publish a fresh page made before those blockers exist.
+  // Let the model source finish loading before the first depth pass.
   await view.bake?.modelReady?.();
   await checkpoint();
   const { source, range: reach } = bakedLightSource(view.plan, light), far = Math.max(reach * 2, 30);

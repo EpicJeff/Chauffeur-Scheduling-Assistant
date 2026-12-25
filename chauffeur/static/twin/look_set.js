@@ -1,4 +1,5 @@
 import { modelCopies, planLooks } from './model_looks.js';
+import { requestDeadline } from './request_deadline.js';
 import { base, cachedModelRecord, importedModels, modelRecord } from './twin_library.js';
 
 export async function readLookStore(plan, kit, {
@@ -8,14 +9,14 @@ export async function readLookStore(plan, kit, {
   const keys = readList ? new Set() : previous.keys;
   const records = new Map(), checked = new Set(), failed = new Set();
   if (readList) {
-    const deadline = AbortSignal.timeout(15000);
-    const listSignal = signal ? AbortSignal.any([signal,deadline]) : deadline;
+    const {signal:listSignal, dispose} = requestDeadline(15000, signal);
     let body;
     try {
       const response = await api('api/house/looks', {signal:listSignal, cache:'no-cache'});
       if (!response.ok) return null;
       body = await response.json();
     } catch { return null; }
+    finally { dispose(); }
     if (body?.version !== 1 || !body.looks || typeof body.looks !== 'object'
       || Array.isArray(body.looks) || listSignal.aborted) return null;
     for (const [key, row] of Object.entries(body.looks)) {
@@ -38,7 +39,7 @@ export async function readLookStore(plan, kit, {
     if (signal?.aborted) return;
     checked.add(id);
     try {
-      const record = await modelRecord(id, {refresh:refresh || !!(retry && previous?.failed.has(id))});
+      const record = await modelRecord(id, {refresh:refresh || !!previous?.failed.has(id)});
       if (record) records.set(id, record);
     } catch (error) {
       if (error.status === 404) return;
