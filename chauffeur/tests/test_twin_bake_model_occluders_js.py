@@ -237,7 +237,7 @@ console.log(`${passed}/${Object.keys(tests).length} passed`);
 MOUNTED_PREFIX = EDITOR_DRIVER[:EDITOR_DRIVER.index('const plan=input.plan')].replace(
     'if(globalThis.__holdYard && !args[3]?.bakeSource)',
     "if(args[3]?.modelSource){globalThis.__modelYardAttempts=(globalThis.__modelYardAttempts||0)+1;if(globalThis.__failModelYard)throw new Error();}if(globalThis.__holdYard && !args[3]?.bakeSource)")
-MOUNTED = MOUNTED_PREFIX + r"""
+MOUNTED_MODEL_FIXTURE = r"""
 const {rememberImport}=await import(file('static/twin/twin_library.js'));
 const {modelOccluderMeshes}=await import(file('static/twin/bake/model_occluder_meshes.js'));
 window.location={href:'http://house.test/house/editor'};window.chfBase='../';
@@ -251,6 +251,8 @@ rememberImport({id:asset,model:'model.gltf',files:{'model.gltf':true,'mesh.bin':
 globalThis.fetch=async input=>{
  const url=typeof input==='string'?input:input.url;
  if(url.includes('materials/manifest'))return new Response('{"revision":0,"entries":{}}');
+ if(url.endsWith('/plants'))return Response.json({revision:0,species:{}});
+ if(url.endsWith('/plant-mixes'))return Response.json({revision:0,mixes:{}});
  const repeats=url.includes('mid.bin')||url.includes('lod1.glb')?2:url.includes('far.bin')||url.includes('lod2.glb')?3:1;
  const data=new Float32Array(Array.from({length:repeats},()=>Array.from(vertices)).flat()),model=structuredClone(doc);
  model.buffers[0]={uri:repeats===2?'mid.bin':repeats===3?'far.bin':'mesh.bin',byteLength:data.byteLength};
@@ -264,13 +266,18 @@ const rect=[[0,0],[12,0],[12,12],[0,12]],plan={buildings:[{id:'b',position:[10,2
  items:[{id:'chair',asset,host:{floor:'r',u:.5,v:.5}}]}],
  site:{furniture:[{id:'yard-chair',asset,at:[30,30]}]}};
 const kit={materials:{},manifest:{}};
+"""
+MOUNTED = MOUNTED_PREFIX + MOUNTED_MODEL_FIXTURE + r"""
 const editor=await mountTwin(host(true),{plan,kit,tier:input.editorTier||'high',bake:{api:async()=>new Promise(()=>{})}});
 try {
  if(!input.failYard)await test('mounted_editor_models_'+(input.onlyLod2?'only_lod2':input.editorTier||'high'),async()=>{
   assert.ok(editor.bake,'real controller mounted');
   assert.equal(editor.bake.modelRoot(),null,'physical model source is lazy');
   const drawn=editor.scene.children.find(isBakeRoot),neutral=bakeSource(drawn);
-  let neutralModels=0;neutral.traverse(m=>{if(m.geometry?.userData.bakeExcluded)neutralModels++;});
+  let neutralModels=0;neutral.traverse(m=>{
+   // The neutral source still owns the opening's placeholder frame.
+   if(m.geometry?.userData.bakeExcluded&&!m.userData.pendingImport)neutralModels++;
+  });
   assert.equal(neutralModels,0,'neutral atlas topology has no models');
   const yard=editor.scene.getObjectByName('yard'),original=[];
   yard.traverse(m=>{if(m.isMesh&&m.geometry?.userData.bakeExcluded)original.push(m);});

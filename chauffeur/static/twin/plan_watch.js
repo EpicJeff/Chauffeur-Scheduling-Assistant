@@ -1,6 +1,7 @@
 import { withDraft } from './draft_mode.js';
 import { base } from './twin_library.js';
 import { shareServerStream } from './server_stream.js';
+import { requestDeadline } from './request_deadline.js';
 
 export function watchTwinPlan(view, {
   api = (path, init) => fetch(base() + path, init),
@@ -16,17 +17,7 @@ export function watchTwinPlan(view, {
   const stopStream = probe ? () => {} : shareServerStream();
   function stop() { halt.abort(); clearInterval(timer); stopStream(); }
   async function read(path) {
-    let signal, deadline = null, onHalt = null;
-    if (typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function') {
-      signal = AbortSignal.any([halt.signal, AbortSignal.timeout(timeout)]);
-    } else {
-      const request = new AbortController();
-      signal = request.signal;
-      onHalt = () => request.abort(halt.signal.reason);
-      if (halt.signal.aborted) onHalt();
-      else halt.signal.addEventListener('abort', onHalt, { once: true });
-      deadline = setTimeout(() => request.abort(new DOMException('House refresh timed out', 'TimeoutError')), timeout);
-    }
+    const {signal, dispose} = requestDeadline(timeout, halt.signal, 'House refresh timed out');
     const networkError = error => Object.assign(new Error('House refresh network failure', { cause: error }), { network: true });
     try {
       let response;
@@ -42,8 +33,7 @@ export function watchTwinPlan(view, {
       if (signal.aborted && !halt.signal.aborted && !error?.network) throw networkError(error);
       throw error;
     } finally {
-      clearTimeout(deadline);
-      if (onHalt) halt.signal.removeEventListener('abort', onHalt);
+      dispose();
     }
   }
   async function refresh() {

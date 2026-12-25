@@ -490,7 +490,7 @@ export async function bootRunner() {
           ...(site.furniture || []), ...(site.planting || [])];
         const bakeFullLods = new Set(pieces.filter(piece => piece.object_kind === 'lamp')
           .map(piece => (piece.asset || kit.furniture?.[piece.kind] || '').replace(/^polyhaven:/, '')));
-        const view = await mountTwin(host, { plan, kit: {...kit, bakeOnly: true, bakeFullLods}, round: house.round, site: house.site, stage: house.stage, tier: 'max',
+        const view = await mountTwin(host, { plan, kit: {...kit, bakeOnly: true, bakeFullLods, bakeSignal: signal}, round: house.round, site: house.site, stage: house.stage, tier: 'max',
           liveUpdates: false, requiredPlants: signal, bake: { mount: (v, r) => { root = r; rootVersion++; } } });
         view.lighting = house.lighting;
         return { view, dispose: () => view.dispose() };
@@ -527,6 +527,7 @@ export async function bootRunner() {
         };
         const controller = mountBake(view, root, { mode: 'auto', api, poll: 0, unattended: true, allowEmpty: true,
           expectedKey, jobId, forceRound, beginCommit,
+          modelSource: {root: () => view.scene, ready: () => waitForHouse(view, undefined, signal)},
           onLight: state => !state.stopped && reportProgress(bakeProgress(state), true) });
         let deadline, expire;
         const expired = new Promise(resolve => { expire = resolve; });

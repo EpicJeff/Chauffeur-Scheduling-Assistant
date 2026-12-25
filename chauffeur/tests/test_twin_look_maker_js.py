@@ -6,6 +6,25 @@ const {crc32, deflateSync, inflateSync} = await import('node:zlib');
 const {GLTFLoader} = await import('three/addons/loaders/GLTFLoader.js');
 const {makeLook} = await import(file('static/twin/look_maker.js'));
 const {bakeLook} = await import(file('static/twin/look_worker.js'));
+{
+  const {createHash} = await import('node:crypto');
+  let smallSamples = 0;
+  const map = {width:1,height:1,channel:0,matrix:[1,0,0,0,1,0,0,0,1],
+    get pixels(){ smallSamples++; return new Uint8Array([155,89,230,255]); }};
+  const part = (span,x,texture) => ({position:new Float32Array([x,0,0,x+span,0,0,x,span,0]),
+    flat:true,side:0,index:new Uint32Array([0,1,2]),uvs:[new Float32Array([0,0,1,0,0,1])],
+    maps:[texture,null,null,null],color:[1,1,1],roughness:.5,metalness:0});
+  const broad = {...map,pixels:map.pixels};
+  const parts = [part(4,0,broad),part(4,6,broad),part(1,12,map)];
+  smallSamples = 0;
+  const baked = bakeLook({parts,density:1,maxSide:16});
+  // Two 9x9 charts fit by area but cannot share the 16x16 atlas at density 1.
+  assert.equal(baked.density,.5);
+  const digest = createHash('sha256').update(JSON.stringify(baked,(_,v)=>ArrayBuffer.isView(v)?Array.from(v):v)).digest('hex');
+  assert.equal(digest,'6410cf293b5547a99c6dae64ce65bc8a638849f56c62c2e017c417c301487bfd',
+    'the packed image bytes, geometry and UVs match the original output');
+  assert.equal(smallSamples,1,'the small chart is sampled only at the density that can pack');
+}
 globalThis.FileReader = class {
   readAsArrayBuffer(blob) { blob.arrayBuffer().then(data => { this.result = data; this.onloadend(); }); }
 };

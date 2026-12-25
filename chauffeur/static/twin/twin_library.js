@@ -10,6 +10,7 @@ import { opaqueGltfMaterials, opaqueSourcePartKeys, rememberOpaqueSourcePartKeys
 import { DEFAULT_LOD_PERCENT, DEFAULT_LOD_REDUCE, lodReduce, needsFullLevel, sameLodReduce, resolvePart, fixScale, fixTurnRadians, boxUvFeet, modelUv } from './model_parts.js';
 import { builtInCleaner, cleanerKind, cleanerRecord } from './live/cleaner_models.js';
 import { builtInModel, mowerKind, mowerRecord } from './live/mower_models.js';
+import { requestDeadline } from './request_deadline.js';
 
 export const base = () => window.chfBase ?? '../';
 export function libUrl(assetId, name, revision = 0) {
@@ -150,8 +151,26 @@ function assetRequest(cache, key, load, keepDeadline = false) {
   return entry;
 }
 // A caller whose `signal` aborts is let go with all it holds.
-function optionalAsset(cache, key, load, copy, onLate, onFailure, signal) {
+function optionalAsset(cache, key, load, copy, onLate, onFailure, signal, bakeSignal) {
+  if (bakeSignal?.aborted) return Promise.resolve(null);
   const entry = cache.get(key) || assetRequest(cache, key, load);
+  if (bakeSignal) {
+    // A visual placeholder is enough for the first viewer picture. The PC
+    // runner must wait for the actual model (or a failed load) before baking.
+    return new Promise(resolve => {
+      const abort = () => resolve(null);
+      bakeSignal.addEventListener('abort', abort, {once:true});
+      entry.complete.then(value => {
+        bakeSignal.removeEventListener('abort', abort);
+        resolve(value);
+      });
+    }).then(value => {
+      if (bakeSignal.aborted) return null;
+      if (value) return copy(value);
+      onFailure?.();
+      return null;
+    });
+  }
   // A deadline only releases readiness. Notify every owner only when the
   // underlying request actually fails, including failures after that deadline.
   let overdue = false;
@@ -719,7 +738,8 @@ export async function modelRecord(assetId, { refresh = false } = {}) {
   if (!refresh && failure && failure.until > Date.now()) throw failure.error;
   if (refresh) modelReads.delete(assetId);
   if (!modelReads.has(assetId)) {
-    const pending = fetch(base() + 'api/house/models/' + encodeURIComponent(assetId), { signal: AbortSignal.timeout(ASSET_TIMEOUT_MS) }).then(async response => {
+    const {signal, dispose} = requestDeadline(ASSET_TIMEOUT_MS);
+    const pending = fetch(base() + 'api/house/models/' + encodeURIComponent(assetId), {signal}).then(async response => {
       if (!response.ok) throw Object.assign(new Error(`Could not read model (HTTP ${response.status}).`), {status:response.status});
       const record = await response.json();
       if (record.id !== assetId) throw new Error('Could not read the model record.');
@@ -730,7 +750,10 @@ export async function modelRecord(assetId, { refresh = false } = {}) {
       return modelRecords.get(assetId);
     }).catch(error => {
       failedModelReads.set(assetId, { error, until:Date.now() + 30000 }); throw error;
-    }).finally(() => { if (modelReads.get(assetId) === pending) modelReads.delete(assetId); });
+    }).finally(() => {
+      dispose();
+      if (modelReads.get(assetId) === pending) modelReads.delete(assetId);
+    });
     modelReads.set(assetId, pending);
   }
   return modelReads.get(assetId);
@@ -765,6 +788,7 @@ function fixedStandIn(size, fix, kind) {
 
 export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure, signal, sourceDecision = null, look = null, lookSource = null } = {}) {
   if (lookSource) signal?.throwIfAborted();
+  if (kit?.bakeSignal?.aborted) return null;
   if (cleanerKind(assetId)) {
     const model = builtInCleaner(cleanerKind(assetId));
     Object.assign(model.userData, {modelRecord:cleanerRecord(assetId), modelTier:tier});
@@ -886,8 +910,8 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
       if (model) levels[i] = model;
     };
     await Promise.all([null, 'lod1.glb', skipFar ? null : far].map(loadLevel));
-    // LOD0 supplies the mount frame and the full lamp. The shadow LOD is the
-    // next available level, which can be LOD2 when LOD1 is missing or failed.
+    // Keep a far level for the viewer when the middle level is unavailable.
+    // LOD0 still supplies the mount frame and the full lamp.
     if (skipFar && !levels[1]) await loadLevel(far, 2);
     initial = false;
     if (levels[0]) { delivered = true; return renderOnly(tierModel(levels, tier)); }
@@ -941,7 +965,7 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     copy.userData.modelMaterialKey = [assetId, name, revision];
     if (!source && !lookSource?.geometryOnly) applyPartMaterials(copy, { ...asset, parts: asset?.parts?.length ? asset.parts : model.userData.modelParts }, lookSource?.materials || {}, kit);
     return renderOnly(copy);
-  }, onLate, onFailure, signal);
+  }, onLate, onFailure, signal, bakeOnly ? kit.bakeSignal : null);
   return entry ? result.then(model => {
     if (!model && entry.error) {
       if (entry.status) throw Object.assign(new Error('The Low model could not be read.'),{status:entry.status});

@@ -42,19 +42,24 @@ export function modelOccluderMeshes(root, plan, source, range, ownCopyId = null)
   // Also cover openings whose plan-only host cannot currently be resolved.
   for (const b of plan.buildings || []) for (const o of b.openings || [])
     casts.set(`opening:${b.id}:${o.id}`, o.casts_shadow !== false);
+  // The runner supplies its drawn scene. The editor supplies an isolated source.
+  const drawn = root.isScene;
   const copies = new Map();
   function visit(node, fixtureId = null) {
+    if (drawn && (node.userData.twinRobot || node.userData.viewingWalls === 'cut')) return;
     if (node.userData.fixtureModel != null) fixtureId = `fixture:${node.userData.fixtureModel}`;
     if (node.isLOD) {
-      const mid = node.levels[1] || node.levels[0];
-      if (mid) visit(mid.object, fixtureId);
+      const mid = node.levels[1]?.object;
+      // At Max, a model with no lod1 can have lod2 in the second slot.
+      const caster = mid && mid.userData.modelMaterialKey?.[1] !== 'lod2.glb' ? mid : node.levels[0]?.object;
+      if (caster) visit(caster, fixtureId);
       return; // Never walk the other detail levels, even when they are visible.
     }
     if (node.isMesh && (fixtureId || node.geometry?.userData.bakeExcluded) && !node.layers.isEnabled(31)) {
       const g = node.geometry, total = g.index?.count || g.attributes.position?.count || 0;
       for (const r of (fixtureId ? [{start: 0, count: total}] : node.userData.snapRanges || g.userData.snapRanges || [{ ...node.userData, start: 0, count: total }])) {
         const id = fixtureId || copyId(r);
-        if (!id || casts.get(id) === false || !total) continue;
+        if (!id || casts.get(id) === false || drawn && !casts.has(id) || !total) continue;
         const start = Math.max(0, r.start), count = Math.min(r.count, total - start);
         if (!(count > 0)) continue;
         const entry = cachedRange(g, start, count), world = entry.bounds.clone().applyMatrix4(node.matrixWorld);
