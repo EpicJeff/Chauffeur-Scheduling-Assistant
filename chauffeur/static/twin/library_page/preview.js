@@ -30,7 +30,7 @@ function collectModelMeshes(root, out = []) {
   return out;
 }
 
-export function createPreview(canvas, { onPartDrop = null } = {}) {
+export function createPreview(canvas, { onPartDrop = null, canPickPart = () => true, onPartBlocked = () => {} } = {}) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -344,6 +344,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
     return raycaster.intersectObjects(collectModelMeshes(currentModel), false);
   }
   function partAt(x, y) {
+    if (!canPickPart()) return null;
     for (const hit of raycastModel(x, y)) {
       const key = meshPartKey(hit.object, hit.face);
       if (key) return key;
@@ -430,6 +431,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
     const materialId = event.dataTransfer?.getData?.('application/x-chauffeur-material') || window.__chfDragMaterial;
     if (!materialId) return;
     event.preventDefault();
+    if (!canPickPart()) { onPartBlocked(); return; }
     const key = partAt(event.clientX, event.clientY);
     highlightPart(null);
     if (key) dropHandler(key, materialId);
@@ -545,6 +547,7 @@ export function createPreview(canvas, { onPartDrop = null } = {}) {
   }
   setShape('sphere'); setLight('studio'); draw();
   return {
+    maxTextureSize: renderer.capabilities?.maxTextureSize,
     gizmoView:{scene,camera,renderer3:renderer,controls,state:{camera:'orbit'},groups:{levels:{}}},
     setMaterial, setShape, setLight, setModel, setWireframe, isWireframe: () => wireframe,
     partAt, hitAt, setAnchors, highlightPart, highlightedPart: () => activeHighlight, partScreenPoint,

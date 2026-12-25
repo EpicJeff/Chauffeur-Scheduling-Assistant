@@ -53,13 +53,14 @@ function shaped() {
     item.addEventListener('dispose',()=>disposed.push(name));
   root.add(mesh);return {root,disposed};
 }
-function rig({snapshot=plan,stored={},load,make}={}) {
+function rig({snapshot=plan,stored={},load,make,save}={}) {
   const reads=[],uploads=[],saves=[],changes=[],loads=[],models=[],results=[];
   let busy=false,mounted=true;
   const api=async(path,init={})=>{
     if (init.method==='PUT') {
       if (path==='api/house/looks') {
         stored=JSON.parse(init.body).looks;saves.push({stored,keepalive:init.keepalive});
+        await save?.(init);
       } else uploads.push(path.split('/').at(-1).replace('.glb',''));
       return Response.json({});
     }
@@ -136,6 +137,15 @@ function rig({snapshot=plan,stored={},load,make}={}) {
   first.resolve();await advance(0);
   assert.equal(r.saves.length,1);assert.equal(r.loads.length,2);
   r.q.dispose();
+}
+{
+  const finish=gate(),r=rig({save:init=>init.keepalive?null:finish.promise});
+  r.q.request();await advance(5000);
+  assert.equal(r.saves.length,1);
+  r.q.dispose();await advance(0);
+  assert.deepEqual(r.saves.map(row=>row.keepalive),[false,true]);
+  assert.deepEqual(r.saves[1].stored,r.saves[0].stored);
+  finish.resolve();await advance(0);
 }
 {
   const second=gate(),r=rig({stored:{[oldKey]:oldRow},make:look=>look.asset===bench?second.promise:null});

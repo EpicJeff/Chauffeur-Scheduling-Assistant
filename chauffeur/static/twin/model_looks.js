@@ -18,6 +18,13 @@ import { createPieceOwnerKey } from './piece_owner.js';
 
 export const LOOK_VERSION = 1, AUTO_DENSITY = 32, AUTO_MAX_SIDE = 1024;
 
+export function copyLookKit(plan, kit, copy) {
+  if (copy.host.kind === 'fixture') return kit;
+  const building = plan.buildings?.find(row => row.id === copy.host.building);
+  const refs = building ? buildingMaterialRefs(plan,building,kit) : yardMaterialRefs(plan);
+  return materialKitWithRefs(kit,refs,kit.manifest || {});
+}
+
 const unplaced = piece => ['ghost', 'proposal'].includes(piece?.state);
 const excludedKinds = new Set(['mower', 'mower_dock', 'robot_vacuum', 'robot_mop', 'cleaner_dock']);
 const excludedAssets = new Set([...excludedKinds].map(kind => 'builtin-' + kind.replaceAll('_', '-')));
@@ -201,7 +208,7 @@ export function copyLook(copy, record, materials, plan = {}, kit = {}) {
     : kit.manifest || {};
   const refs = kit.materials || {};
   const wantNormals = piece.normal_maps ?? record.normal_maps ?? false;
-  let normals = false;
+  let hasBump = false, normals = false;
   const parts = Object.fromEntries(record.parts.map(part => {
     const resolved = resolvePart(part, record.materials, copy.host?.kind === 'fixture' ? undefined : piece.model_materials);
     const material = hasModelMaterial(resolved.material, refs, known) ? resolved.material : null;
@@ -212,9 +219,11 @@ export function copyLook(copy, record, materials, plan = {}, kit = {}) {
     if (kept) apart.push(part.key);
     // Old stamps do not say whether their immutable source file has a map.
     // Keep the request for those files so the maker can check the actual mesh.
-    const hasNormal = !!(wantNormals && !kept && (material
+    const bump = !!(!kept && (material
       ? entry?.maps?.normal || Object.keys(entry?.files || {}).some(file => normalFile.test(file))
       : part.has_normal_map ?? Number.isInteger(part.triangles)));
+    hasBump ||= bump;
+    const hasNormal = wantNormals && bump;
     normals ||= hasNormal;
     const picture = slot?.builtIn ? BUILTIN_LOOKS[material] : slot ? kitPicture(entry || {}, hasNormal) : null;
     return [part.key, {material, picture, ...(slot?.ref && {role:slot.role, ref:slot.ref}),
@@ -224,7 +233,7 @@ export function copyLook(copy, record, materials, plan = {}, kit = {}) {
 
   const density = piece.texture_density ?? record.texture_density ?? 'auto';
   const scale = scaleStep(copyScale(copy,record,plan));
-  return {look:{asset, ...source, fix:record.fix || null, parts, apart:apart.sort(), density, scale, normals}, reason:null};
+  return {look:{asset, ...source, fix:record.fix || null, parts, apart:apart.sort(), density, scale, normals}, reason:null, hasBump};
 }
 
 const canonical = value => Array.isArray(value) ? value.map(canonical)

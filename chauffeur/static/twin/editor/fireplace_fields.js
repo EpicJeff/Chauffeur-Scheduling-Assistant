@@ -1,3 +1,4 @@
+import { drawCopyOnLow } from './copy_on_low.js';
 import { PORCH_FIREPLACE } from '../porch_fireplaces.js';
 import { drawOpeningModelSlot, linkEntityPicker } from './object_shelf.js';
 import { materialSlot } from './material_slot.js';
@@ -82,6 +83,7 @@ export function drawFireplaceFields(section,record,{getPlan,getKit,canEdit,queue
       const saved=await change({model});
       if(saved===false) throw Object.assign(new Error(error.textContent),{shown:true});
     }});
+  drawCopyOnLow(section,record,{getPlan,getKit,canEdit,getPiece:latest,save:change,report:fail,ownSlot});
   for(const [key,label,role,fallback] of [['surround','Surround','siding','Surround'],['upper','Upper','siding','From the house'],['outside','Outside','siding','From the house'],['mantel','Mantel','trim','Mantel'],['hearth','Hearth','concrete','Hearth']]) {
     if(key==='outside'&&!showOutside(fireplace))continue;
     section.append(materialSlot({library,ownSlot,label,value:record.piece.materials?.[key] || null,

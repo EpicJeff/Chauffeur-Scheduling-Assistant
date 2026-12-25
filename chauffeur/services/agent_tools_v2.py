@@ -8326,7 +8326,7 @@ class HouseDesignTool(BaseModel):
     Edit, accept, reread and describe operate on the house and its build as before.
     """
     action: Literal['status', 'edit', 'accept', 'reread', 'describe',
-                    'add_building', 'set_building', 'remove_building']
+                    'add_building', 'set_building', 'remove_building', 'read_model_low', 'set_model_low']
     edit: Optional[dict] = Field(None, description=(
         "One op object; ? means optional. Feet, degrees, pitch in 12. Include building id for connected edits. "
         "set (id or legacy piece, field, value); move (piece, by:[dx,dy]); rotate (building, to); "
@@ -8348,6 +8348,7 @@ class HouseDesignTool(BaseModel):
         "add_anchor (kind, host); add_item (asset, host, rotation?, scale?, object_kind?); items can hang on a room fireplace with host:{fireplace:'fire:n',at,z}, at in feet from its centre toward the wall's to end, z above the level floor. Hung items follow the fireplace's wall, side and depth; deleting the fireplace deletes its hung items in the same undoable operation. "
         "Items and devices also mount on any house piece with host:{piece:{kind,id,porch?},at:[x,y,z],normal:[x,y,z]}; coordinates are feet in the piece frame, normal is a unit direction. Kinds run (kitchens, built-ins, islands), porch, porch_fireplace, porch_post, porch_stair, porch_door, stair, chimney; porch_* refs need the parent porch id. For hang on a piece, use host:{piece:{kind,id,porch?},face:front|top|left|right,u?,z?}; left and right are as seen when facing the piece front; the server centres it on the authored body face, u is feet along that face and z is feet above its floor (omit z on top). Stored hosts always use at/normal. Yard items use add_site_item list furniture, yard devices use place_device without building, and fixtures omit building: host.piece is {kind,id,site:true,segment?}. Yard kinds pad (hardscape or terrace), retaining_wall (terrace edge), fence, pool, spa (pool feature), fire_pit, yard_fireplace (site.fireplaces). Fence and retaining_wall require segment, a zero-based segment index. Use the actual authored stable id. A shed is a building of kind shed; hang shed items as building items on its walls. Yard and building hosts cannot cross spaces. Generic delete removes any pool feature by its stable id (including spas, ledges and steps). Use move_site_item with host:null and a free at:[x,y] to return yard furniture to the ground. The editor Library drop, surface drag, rotate and Distance from surface provide the same hand path. Moving the piece carries its children; deleting it cascades them in one undo step. "
         "set_object (building,id or list:planting|furniture,id, properties:{pitch?,rotation?,roll?,...}); pitch and roll are degrees, free objects only; send all three orientation values together for a tilt. Hosted legacy tilt can be cleared with pitch:0,roll:0 before changing surfaces; same-surface moves keep working. "
+        "On Low settings for placed model copies: texture_density is positive texels per foot, keep_materials keeps separate original materials, and normal_maps keeps bump detail. Each accepts null to follow the Library model. Read with describe. Write in set_object properties or as fields of update_fireplace, update_porch_fireplace, update_porch_door, or update_site_shape (list:fireplaces). "
         "place_device (device id from describe of a linked room, anchor or building+host, offset?, "
         "host may be {opening, side:in|out}); "
         "unplace_device (device); "
@@ -8407,6 +8408,12 @@ class HouseDesignTool(BaseModel):
     step: Optional[str] = Field(None, description="Build step id to reread.")
     confirm: bool = Field(False, strict=True, description='Compose re-read: ask first; true requires explicit approval to re-lay plants and beds.')
     piece: Optional[str] = Field(None, description="Piece id to describe.")
+    model_id: Optional[str] = Field(None, description="Library asset ID for read_model_low or set_model_low. Omit when reading to list models by name and ID.")
+    model_revision: Optional[int] = Field(None, strict=True, description="Revision from read_model_low, required for set_model_low.")
+    model_low: Optional[dict] = Field(None, description=(
+        "Fields to update with set_model_low. texture_density is positive texels per foot or null for Auto "
+        "(32 per foot, at most 1024 a side). keep_materials true draws parts separately. "
+        "normal_maps true keeps bump detail using an additional texture. Omitted fields keep their current values."))
     building: Optional[str] = Field(None, description=(
         "Target building id or name (case-insensitive) for set_building or remove_building; "
         "building id when piece ids are ambiguous for edit or describe."))
@@ -10583,6 +10590,28 @@ def handle_house_design(args: dict, actor=None) -> dict:
         params = HouseDesignTool.model_validate(args)
         if params.action == 'status':
             return {'status': 'ok', **house_design_status()}
+        if params.action in ('read_model_low', 'set_model_low'):
+            from services import twin_model_parts, twin_model_records
+            if params.action == 'read_model_low' and not params.model_id:
+                models = twin_model_records.catalog()
+                return {'status': 'ok', 'models': [{key: row[key] for key in ('id', 'name')} for row in models]}
+            if not params.model_id:
+                raise ValueError('Choose a Library model by its asset ID.')
+            try:
+                if params.action == 'set_model_low':
+                    changes = params.model_low
+                    if not changes or changes.keys() - twin_model_parts.LOOK_DEFAULTS.keys():
+                        raise ValueError('Choose texture resolution, original materials, or bump detail to update.')
+                    record = twin_model_records.update(params.model_id, changes, params.model_revision)
+                    twin_store.notify_change()
+                else:
+                    record = twin_model_records.get(params.model_id)
+            except KeyError:
+                raise ValueError('That Library model could not be found.')
+            except twin_model_records.Conflict as exc:
+                return {'status': 'error', 'message': str(exc), 'revision': exc.current['revision']}
+            return {'status': 'ok', 'changed': params.action == 'set_model_low',
+                    'model': {key: record[key] for key in ('id', 'name', 'revision', *twin_model_parts.LOOK_DEFAULTS)}}
         if params.action in ('add_building', 'set_building', 'remove_building'):
             with twin_store.LIFECYCLE:
                 buildings = twin_store.place()['buildings']
@@ -10690,8 +10719,24 @@ def handle_house_design(args: dict, actor=None) -> dict:
             plan = twin_store.current()
             if plan is None:
                 raise ValueError('Build a house before describing a piece.')
+            from services.twin_model_parts import LOOK_DEFAULTS
             from services.twin_porch_posts import post_ref
             from services.twin_plan import porches
+            copies = [(piece, b['id']) for b in plan['buildings'] if params.building in (None, b['id'])
+                      for piece in [*b.get('items', []), *(piece for porch in porches(b)
+                                    for field in ('doors', 'fireplaces') for piece in porch.get(field, []))]
+                      if piece.get('id') == params.piece and (piece.get('model') or piece.get('asset'))]
+            if params.building is None:
+                copies.extend((piece, None) for field in ('planting', 'furniture', 'fireplaces')
+                              for piece in plan.get('site', {}).get(field, [])
+                              if piece.get('id') == params.piece and (piece.get('model') or piece.get('asset')))
+            if len(copies) > 1:
+                raise ValueError('Choose a building for that piece.')
+            if copies:
+                piece, owner = copies[0]
+                return {'status': 'ok', 'summary': f"Low settings for {piece.get('name') or params.piece}.",
+                        'asset': piece.get('model') or piece.get('asset'), 'building': owner,
+                        'model_low': {key: piece.get(key) for key in LOOK_DEFAULTS}}
             post_matches = [(b, p) for b in plan['buildings'] if params.building in (None, b['id'])
                             for p in porches(b) if p['id'] == params.piece
                             or any(post_ref(p, i) == params.piece for i in range(len(p.get('columns', []))))]
@@ -10741,6 +10786,8 @@ def handle_house_design(args: dict, actor=None) -> dict:
                                if key != 'src' and not (key == 'columns' and posts is not None))
             label = 'Fireplace' if kind == 'room_fireplace' else kind.capitalize()
             out = {'status': 'ok', 'summary': f"{label} in {building['id']}: {fields}."}
+            if kind in ('opening', 'room_fireplace') and piece.get('model'):
+                out['model_low'] = {key: piece.get(key) for key in LOOK_DEFAULTS}
             if posts is not None:
                 out['posts'] = posts
                 out['summary'] += f' Posts: {posts}.'

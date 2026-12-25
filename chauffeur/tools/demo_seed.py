@@ -337,7 +337,7 @@ def seed_publish_draft():
     twin_store.update_model(rename, 'edit', note='demo unpublished room name')
 
 
-def seed_low_model_status():
+def seed_low_model_status(copy_settings=False):
     """Published demo bench with a draft edit so Publish stays visible in the shot."""
     _require_demo_storage('demo Low model status seed')
     from services import twin_model_bridge, twin_store
@@ -345,6 +345,7 @@ def seed_low_model_status():
     plan = demo_plan()
     plan.setdefault('site', {}).setdefault('furniture', []).append({
         'id': 'demo-low-bench', 'kind': 'bench', 'asset': asset, 'at': [18, -14],
+        **({'texture_density': 64} if copy_settings else {}),
     })
     first = twin_store.update_model(lambda _: twin_model_bridge.assemble(plan)[0],
                                     'edit', note='demo published bench')

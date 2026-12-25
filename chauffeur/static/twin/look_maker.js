@@ -116,7 +116,7 @@ async function describeMap(texture,cache,pause) {
   return map;
 }
 
-function ranges(mesh) {
+export function lookMeshRanges(mesh) {
   const {geometry,material} = mesh, count = geometry.index?.count ?? geometry.attributes.position?.count ?? 0;
   const materials = [].concat(material), groups = Array.isArray(material) ? geometry.groups : [{start:0,count,materialIndex:0}];
   return groups.flatMap(group => {
@@ -153,7 +153,7 @@ async function sourceMeshes(model,apart,pause) {
     matrices.set(node,matrix);
     for (let i=node.children.length-1; i>=0; i--) nodes.push(node.children[i]);
     if (node.isMesh) {
-      const draw = ranges(node);
+      const draw = lookMeshRanges(node);
       sources.set(node,{matrix,draw,keep:draw.filter(range => kept(node,range,apart))});
     }
   }
@@ -415,7 +415,7 @@ export async function makeLook(model, look, {signal,maxTextureSize = 4096,encode
     });
     let draws = 0, triangles = 0;
     root.traverseVisible(mesh => {
-      if (mesh.isMesh) for (const range of ranges(mesh)) { draws++; triangles += range.length/3; }
+      if (mesh.isMesh) for (const range of lookMeshRanges(mesh)) { draws++; triangles += range.length/3; }
     });
     await pause(true);
     const bytes = await untilAbort(() => exporterFor(encoded,normalMap,exportedNormal,pause).parseAsync(root,

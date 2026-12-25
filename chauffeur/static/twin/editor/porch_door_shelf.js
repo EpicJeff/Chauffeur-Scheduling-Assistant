@@ -1,3 +1,4 @@
+import { drawCopyOnLow } from './copy_on_low.js';
 import { allPorches } from '../gutter_presence.js';
 import { stairSide, sideHandleEdges } from '../porch_stairs.js';
 import { doorRef, findPorchDoor, porchDoor } from '../porch_doors.js';
@@ -92,6 +93,7 @@ export function drawPorchDoorShelf(host, record, { getPlan, getKit, canEdit, que
       const saved=await change({model});
       if(saved===false) throw Object.assign(new Error(error.textContent),{shown:true});
     }});
+  drawCopyOnLow(section,record,{getPlan,getKit,canEdit,getPiece:latest,save:change,report:fail,ownSlot});
   for(const [key,label,role,fallback] of [['frame','Frame','trim','From the porch frame'],['screen','Screen','screen','Screen']]) {
     section.append(materialSlot({library,ownSlot,label,value:record.piece.materials?.[key] || null,
       defaultLabel:fallback,kit:getKit(),readOnly:()=>!canEdit(),report:fail,

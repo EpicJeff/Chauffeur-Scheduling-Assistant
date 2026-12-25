@@ -1,25 +1,12 @@
+import { interrupted, prepareLook } from '../prepare_look.js';
 import { LOOK_VERSION, modelCopies, planLooks } from '../model_looks.js';
-import { base, disposeObject, loadModel, modelMaterialKit, normaliseModelRecord, releaseLookSource } from '../twin_library.js';
+import { base, disposeObject, loadModel, normaliseModelRecord } from '../twin_library.js';
 
 const LIST = 'api/house/looks';
 const DEBOUNCE = 5000, QUIET = 3000;
 const idle = () => ({running:false,done:0,total:0,current:null,failed:[]});
 const signedOut = error => error?.status === 401 || error?.status === 403;
 const sameKeys = (a,b) => a.size === b.size && [...a.keys()].every(key => b.has(key));
-
-// An injected loader or encoder may finish even after cancellation. Release
-// its result on arrival without holding the lock or the queue open.
-function interrupted(work, signal, release = () => {}) {
-  return new Promise((resolve,reject) => {
-    const abort = () => reject(signal.reason);
-    if (signal.aborted) abort();
-    else signal.addEventListener('abort',abort,{once:true});
-    Promise.resolve(work).then(value => {
-      if (signal.aborted) release(value);
-      else resolve(value);
-    },reject).finally(() => signal.removeEventListener('abort',abort));
-  });
-}
 
 const read = async (api,path,signal,{missing = false} = {}) => {
   signal = AbortSignal.any([signal,AbortSignal.timeout(15000)]);
@@ -58,7 +45,7 @@ async function readPlan(api,signal,view) {
 
 export function createLookQueue({
   view, busy, api = (path,init) => fetch(base() + path,init), load = loadModel,
-  make = async (...args) => (await import('../look_maker.js')).makeLook(...args), onChange = () => {},
+  make, onChange = () => {},
 }) {
   const life = new AbortController(), {signal} = life;
   const failures = new Map(), pointers = new Set();
@@ -104,38 +91,23 @@ export function createLookQueue({
     const rows = {...run.old,...run.added};
     const looks = partial ? rows : Object.fromEntries(Object.entries(rows).filter(([key]) => run.plan.looks.has(key)));
     if (run.saved || sameKeys(new Map(Object.entries(looks)),new Map(Object.entries(run.old)))) return Promise.resolve(looks);
-    run.saved = true;
-    return put(LIST,JSON.stringify({version:LOOK_VERSION,looks}),partial).then(() => looks);
+    return put(LIST,JSON.stringify({version:LOOK_VERSION,looks}),partial).then(() => {
+      run.saved = true;
+      document.dispatchEvent(new Event('twin-looks-changed'));
+      return looks;
+    });
   }
 
   async function prepare(key, look, plan) {
     const {copy,kit} = plan.sources.get(key), record = plan.records.get(look.asset);
-    const cache = new Map(), materials = new Map(), dressedKit = modelMaterialKit(kit,'low',materials,() => null);
-    const releaseModel = model => { if (model) disposeObject(model,{keepMaterials:new Set(materials.values()),ownedPartSources:true}); };
-    const releaseResult = result => { if (result?.root) disposeObject(result.root); };
-    let model, result;
+    const result = await prepareLook(look,{record,kit,signal,load,make,
+      maxTextureSize:view()?.renderer3?.capabilities?.maxTextureSize,
+      partMaterials:copy.host.kind === 'fixture' ? {} : copy.piece.model_materials});
     try {
-      model = await interrupted(load(look.asset,dressedKit,undefined,{tier:'low',signal,
-        lookSource:{record,cache,signal,materials:copy.host.kind === 'fixture' ? {} : copy.piece.model_materials}}),
-      signal,releaseModel);
-      if (!model || model.userData.heavyStandIn) throw new Error('The Low model did not arrive in time.');
-      const modelMaterials = new Set(materials.values());
-      model.traverse(node => {
-        for (const material of [].concat(node.material || [])) modelMaterials.add(material);
-      });
-      await interrupted(Promise.all([...modelMaterials].map(material => material.userData.ready)),signal);
-      if ([...modelMaterials].some(material => material.userData.assetFailed))
-        throw new Error('A model texture did not load.');
-      result = await interrupted(make(model,look,{signal}),signal,releaseResult);
-      signal.throwIfAborted();
       await put(`${LIST}/${key}.glb`,result.bytes);
       const {width,height,triangles,draws} = result.info;
-      return {asset:look.asset,bytes:result.bytes.byteLength,width,height,triangles,draws,density:look.density};
-    } finally {
-      releaseResult(result); releaseModel(model);
-      for (const material of materials.values()) material.dispose();
-      releaseLookSource(cache);
-    }
+      return {asset:look.asset,bytes:result.bytes.byteLength,width,height,triangles,draws,original_draws:result.info.originalDraws,density:look.density};
+    } finally { disposeObject(result.root); }
   }
 
   function startPlanning() {

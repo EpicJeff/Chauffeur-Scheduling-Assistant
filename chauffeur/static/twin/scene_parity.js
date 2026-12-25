@@ -1,4 +1,5 @@
 import { Matrix3, Matrix4, Vector3 } from 'three';
+import { LOOK_DEFAULTS } from './model_parts.js';
 
 // Every normal and kept case for these operations passes test_twin_edit_parity_js.
 // "batch" is a corpus-only label; the editor checks each expanded member op.
@@ -46,9 +47,9 @@ export function parityOpKeys(operation, plan = null) {
 }
 const PICK_MASK = (1 << 31) >>> 0;
 const rounded = (value, precision) => Math.round(value * precision) / precision || 0;
-// Authorship provenance never changes generated geometry. Share this rule with
-// settle's deformable-record comparison and the editor's correction safety net.
-export const renderRecord = record => Object.fromEntries(Object.entries(record).filter(([key]) => key !== 'src'));
+// Provenance and Low-only settings do not affect the editor's scene.
+export const renderRecord = record => Object.fromEntries(Object.entries(record)
+  .filter(([key]) => key !== 'src' && !Object.hasOwn(LOOK_DEFAULTS, key)));
 // Compare plan records at the position fingerprint's precision. Object insertion
 // order is transport detail; array order and every authored field still count.
 function contentKey(value, renderOnly) {
@@ -70,6 +71,13 @@ export function planText(plan) {
   if (!plan) return JSON.stringify(plan);
   if (!planTexts.has(plan)) planTexts.set(plan, JSON.stringify(plan));
   return planTexts.get(plan);
+}
+const editorBakeTexts = new WeakMap();
+export function editorBakeText(plan) {
+  if (!plan) return JSON.stringify(plan);
+  if (!editorBakeTexts.has(plan))
+    editorBakeTexts.set(plan, JSON.stringify(plan, (key, value) => Object.hasOwn(LOOK_DEFAULTS, key) ? undefined : value));
+  return editorBakeTexts.get(plan);
 }
 const materialKey = m => JSON.stringify([m.userData?.materialKey || m.name || m.type,
   m.color?.getHexString() ?? null, !!m.transparent, rounded(m.opacity ?? 1, 100), m.side ?? null, !!m.map]);

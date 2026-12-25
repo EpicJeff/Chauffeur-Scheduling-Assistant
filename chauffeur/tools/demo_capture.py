@@ -94,7 +94,7 @@ OPT_IN_SHOTS += ('twin-sky-orbit', 'twin-first-person')
 RICH_PART_SHOTS = ('argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                    'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person')
 OPT_IN_SHOTS += RICH_PART_SHOTS
-OPT_IN_SHOTS += ('library-models-online', 'library-models-compare')
+OPT_IN_SHOTS += ('library-models-online', 'library-models-compare', 'library-merged-model', 'twin-copy-on-low')
 FIRE_SHOTS = ('twin-fire-default', 'twin-fire-pit-close', 'twin-fire-gas-close',
               'twin-fire-fireplace-close', 'twin-fire-effect-close', 'twin-fire-smoke-close')
 OPT_IN_SHOTS += FIRE_SHOTS
@@ -313,6 +313,8 @@ SURFACE_LABELS.update({name: 'Placed speaker playing and idle' for name in
 SURFACE_LABELS.update(dict(zip(SKY_ORBIT_STILLS, ('house orbit at its default height', 'house orbit at eye height', 'look-up tilt at a high sun'))))
 SURFACE_LABELS['library-models-online'] = 'online model library'
 SURFACE_LABELS['library-models-compare'] = 'model detail comparison'
+SURFACE_LABELS['library-merged-model'] = 'Original and Merged model comparison with Low settings'
+SURFACE_LABELS['twin-copy-on-low'] = 'open On Low settings on a placed model'
 SURFACE_LABELS.update(dict(zip(FIRE_SHOTS, ('all fires at night, default overview',
     'wood fire pit at night', 'round and linear gas tables at night',
     'porch fireplace at night', 'fire effect trough at night', 'wood smoke above the flame tips at night'))))
@@ -777,6 +779,11 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && seen('.editor-publish')
       && document.querySelector('.editor-publish').textContent.includes('Draft not live');
   }
+  if (shot === 'twin-copy-on-low') {
+    ready = path.endsWith('/house/editor') && twin;
+    if (final) ready = ready && seen('#piece-card [data-copy-on-low][open] [data-look-field="texture_density"]')
+      && window.__editor.selected()?.pieceId === 'demo-low-bench';
+  }
   if (shot === 'twin-low-model-status') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
     if (final) ready = ready && seen('.editor-low-models details[open]')
@@ -1138,6 +1145,12 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     if (final) ready = ready && seen('[data-plant][aria-pressed="true"]')
       && document.querySelector('[data-plant-name]')?.value === 'Demo Weeping Maple'
       && Number(document.querySelector('[data-plant-cost]')?.dataset.triangles) > 0;
+  }
+  if (shot === 'library-merged-model') {
+    ready = path.endsWith('/house/library') && seen('[data-model-level="merged"]');
+    if (final) ready = ready && seen('.library-compare-labels') && seen('[data-merged-model]')
+      && document.querySelector('.library-compare-labels span:last-child')?.textContent.startsWith('Merged')
+      && document.querySelector('[data-look-cost]')?.textContent.includes('instead of');
   }
   if (shot === 'library-models-compare') {
     ready = path.endsWith('/house/library') && seen('[data-action="compare"]');
@@ -3222,6 +3235,8 @@ def _capture_pages(served, data, token, out, shots):
             editor_shots.append('twin-editor-pc-bake')
         if 'twin-low-model-status' in shots:
             editor_shots.append('twin-low-model-status')
+        if 'twin-copy-on-low' in shots:
+            editor_shots.append('twin-copy-on-low')
         if 'twin-shutters' in shots:
             editor_shots.append('twin-shutters')
         if 'twin-window-types' in shots:
@@ -3324,6 +3339,11 @@ def _capture_pages(served, data, token, out, shots):
                             }""")
                         elif shot == 'twin-publish-draft':
                             editor.wait_for_function("() => document.querySelector('.editor-publish')?.textContent.includes('Draft not live')", timeout=READY_TIMEOUT)
+                        elif shot == 'twin-copy-on-low':
+                            editor.evaluate("() => window.__twinEditor.selectionStore.set([{pieceId:'demo-low-bench',kind:'furniture'}])")
+                            low = editor.locator('#piece-card [data-copy-on-low]')
+                            low.locator('summary').click(timeout=TWIN_READY_TIMEOUT)
+                            low.locator('[data-look-field="texture_density"]').scroll_into_view_if_needed()
                         elif shot == 'twin-low-model-status':
                             editor.locator('.editor-low-models summary').click(timeout=TWIN_READY_TIMEOUT)
                         elif shot == 'twin-slow-frame-guard':
@@ -4236,7 +4256,7 @@ def _capture_pages(served, data, token, out, shots):
                             data.setdefault('plant_species_stats', {})[still] = page.evaluate('() => window.__twin.stats()')
                             page.screenshot(path=str(out / (still + '.png')), full_page=False, animations='disabled')
             print('plant species stats', data['plant_species_stats'])
-        for library_shot in ('library-models', 'library-anchor-rotation', 'library-default-mount', 'library-models-online', 'library-models-compare'):
+        for library_shot in ('library-models', 'library-anchor-rotation', 'library-default-mount', 'library-models-online', 'library-models-compare', 'library-merged-model'):
             if library_shot not in shots:
                 continue
             from tools.demo_seed import seed_library_model, seed_library_anchor_rotation, seed_library_default_mount, seed_library_compare
@@ -4275,6 +4295,10 @@ def _capture_pages(served, data, token, out, shots):
                         page.locator('[data-model-level="1"]').click(timeout=MODEL_READY_TIMEOUT)
                         page.locator('[data-action="compare"]').click(timeout=MODEL_READY_TIMEOUT)
                         page.locator('[data-model-levels]').scroll_into_view_if_needed()
+                    elif library_shot == 'library-merged-model':
+                        page.locator('[data-model-level="merged"]').click(timeout=MODEL_READY_TIMEOUT)
+                        page.locator('[data-action="compare"]').click(timeout=MODEL_READY_TIMEOUT)
+                        page.locator('[data-look-cost]').scroll_into_view_if_needed()
                     elif library_shot == 'library-default-mount':
                         page.locator('[data-default-mount]').scroll_into_view_if_needed()
                     else:
@@ -5208,9 +5232,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-publish-draft' in shots:
             from tools.demo_seed import seed_publish_draft
             seed_publish_draft()
-        if 'twin-low-model-status' in shots:
+        if 'twin-low-model-status' in shots or 'twin-copy-on-low' in shots:
             from tools.demo_seed import seed_low_model_status
-            seed_low_model_status()
+            seed_low_model_status(copy_settings='twin-copy-on-low' in shots)
         if 'twin-editor-pc-bake' in shots:
             from tools.demo_seed import seed_editor_pc_bake
             data['editor_pc_bake'] = seed_editor_pc_bake()

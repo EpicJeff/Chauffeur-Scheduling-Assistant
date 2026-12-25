@@ -26,6 +26,22 @@ drawing.start('fireplaces');drawing.add([40,50],true);assert.equal(drawn.length,
 assert.deepEqual(drawn,[{op:'add_site_shape',list:'fireplaces',at:[40,50]}]);
 '''
 MOUNTED=POSTS_DRIVER.split('// ---------------------------------------------------------------------------\n// 1.')[0]+r'''
+await test('yard fireplace saves Low settings on its normal operation',async()=>{
+ const {drawYardFireplaceShelf}=await import(file('static/twin/editor/yard_fireplace_shelf.js'));
+ const {rememberImport}=await import(file('static/twin/twin_library.js'));
+ const asset='import-test-firebox';
+ rememberImport({id:asset,model:'fire.glb',parts_version:1,parts:[{key:'box'},{key:'back'}]});
+ const p=structuredClone(input.patioPlan),b=p.buildings[0],piece={id:'yard_fire:0',at:[25,-12],model:asset};
+ const host=document.createElement('div'),ops=[],slots=[];
+ const options={getPlan:()=>p,getKit:()=>baseKit,canEdit:()=>true,queue:fn=>fn(),op:op=>ops.push(op),
+   report:error=>{throw error;},ownSlot:slot=>slots.push(slot)};
+ try{
+  p.site.fireplaces=[piece]; drawYardFireplaceShelf(host,{kind:'fireplaces',piece},options);
+  const control=host.querySelector('[data-copy-on-low] [data-look-field="keep_materials"]');
+  assert.ok(control); control.value='true'; await fire(control,'change'); await flush();
+  assert.deepEqual(ops.at(-1),{op:'update_site_shape',list:'fireplaces',id:piece.id,keep_materials:true});
+ }finally{slots.forEach(slot=>slot.dispose());}
+});
 await test('yard default stone and timber resolve exactly like a room fireplace',async()=>{
  const {buildYard}=await import(file('static/twin/twin_yard.js'));
  const {buildTwin}=await import(file('static/twin/twin_generator.js'));

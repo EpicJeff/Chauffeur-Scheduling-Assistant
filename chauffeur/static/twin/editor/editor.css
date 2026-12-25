@@ -124,6 +124,7 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 .editor-shell[data-reviewing] #piece-card { display: none !important; }
 #editor-flag-count { flex: 0 0 auto; margin: 0 12px; color: var(--editor-accent); }
 #piece-card label, #pause-card label { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 8px 0; }
+#piece-card [data-copy-on-low] label[hidden] { display: none; }
 #piece-card input:not([type="checkbox"]), #piece-card select { width: 145px; min-width: 0; }
 #piece-card input[type="checkbox"] { width: 44px; }
 #piece-card > button:not([aria-label]), :is(#review-card, #check-card) > button:not([aria-label]) { width: 100%; margin-top: 8px; }

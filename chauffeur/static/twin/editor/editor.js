@@ -39,7 +39,7 @@ import { mountDialogs } from './dialog.js';
 import { createContextMenu } from './context_menu.js';
 import { houseMaterialsShelf } from './house_materials.js';
 import { createVisibility, existingPostIds, postParentId } from './visibility.js';
-import { PARITY_PROVEN, parityOpKey, parityOpKeys, planContentKey, planRenderKey, planText } from '../scene_parity.js';
+import { editorBakeText, PARITY_PROVEN, parityOpKey, parityOpKeys, planContentKey, planRenderKey, planText } from '../scene_parity.js';
 
 const el = id => document.getElementById(id);
 const notSaved = label => `${label} ${label === 'The selected pieces' ? 'were' : 'was'} not saved`;
@@ -576,7 +576,7 @@ export async function boot() {
       // so a later edit cannot report the same error again.
       sceneWork = localWork.catch(() => {});
       const settled = await localWork;
-      if (settled?.path !== 'rebuild' && !provenOp(info.op)) {
+      if (settled?.path !== 'rebuild' && !provenOp(info.op) && planRenderKey(beforeEdit) !== planRenderKey(localPlan)) {
         const building = operation.building ?? null;
         scheduleBuildingRefresh([...new Set([...(building != null ? [building] : []), ...(localPlan.buildings || [])
           .filter(b => planContentKey(beforeEdit?.buildings?.find(old => old.id === b.id)) !== planContentKey(b)).map(b => b.id)])]);
@@ -1151,7 +1151,7 @@ export async function boot() {
         : queue.pending() ? 'Saving edits; bake when they land'
         : JSON.stringify(previewPlan()) !== planText(shownPlan() || emptyPlan())
           ? 'Finish or cancel the preview to bake'
-        : view?.bakePlan && planText(view.bakePlan) !== planText(snapshot.plan || emptyPlan())
+        : view?.bakePlan && editorBakeText(view.bakePlan) !== editorBakeText(snapshot.plan || emptyPlan())
           ? 'Saving edits; bake when they land' : '' }, stage:snapshot.stage });
     view.isPiecePickable = isPickable;
     mountSlowFrameGuard({ view, getPlan: shownPlan, op: applyOp, canEdit, signal: lifecycle.signal,

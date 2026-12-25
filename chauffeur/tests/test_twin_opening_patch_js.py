@@ -8,6 +8,25 @@ from test_twin_scene_parity_js import PREFIX
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = PRIORITY + PREFIX + r"""
 const {applyLocal}=await import(file('static/twin/editor/local_ops.js'));
+await test('opening card writes Low settings through set_object',async()=>{
+ const {drawObjectShelf}=await import(file('static/twin/editor/object_shelf.js'));
+ const {rememberImport}=await import(file('static/twin/twin_library.js'));
+ const p=fixture(),b=p.buildings[0],asset='import-demo-door';
+ const piece={id:'demo-door',kind:'door',wall:'w0',at:4,width:3,head:7,sill:0,model:asset};
+ b.openings=[piece];
+ rememberImport({id:asset,model:'door.glb',parts_version:1,parts:[{key:'frame',has_normal_map:true},{key:'panel'}]});
+ window.twinObjectSchema=JSON.parse(readFileSync(new URL(file('static/twin/object_schema.json'))));
+ const host=document.createElement('div'),saved=[],slots=[];
+ const fetchBefore=globalThis.fetch;
+ globalThis.fetch=async()=>Response.json([]);
+ try{
+  drawObjectShelf(host,{kind:'opening',building:b,piece},{canEdit:()=>true,getPlan:()=>p,queue:async fn=>fn(),
+   op:op=>saved.push(op),report:error=>{throw error;},ownSlot:row=>slots.push(row)});
+  const bump=host.querySelector('[data-copy-on-low] [data-look-field="normal_maps"]');
+  assert.ok(bump);bump.value='false';bump.dispatchEvent(new Event('change'));await new Promise(setImmediate);
+  assert.deepEqual(saved,[{op:'set_object',building:b.id,id:piece.id,properties:{normal_maps:false}}]);
+ }finally{slots.forEach(slot=>slot.dispose());globalThis.fetch=fetchBefore;}
+});
 await test('package_card_patches_are_atomic_and_resize_scales_units',async()=>{
  const {openingPatch,transomPatch}=await import(file('static/twin/editor/window_package_patch.js'));
  const p={id:'package',kind:'window',width:8,panels:3,sill:2,head:7,unit_widths:[2,4,2]};

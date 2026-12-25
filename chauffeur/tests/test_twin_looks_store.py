@@ -25,10 +25,13 @@ def test_store():
         missing = c.client.put(base, json=manifest(keys[0]), headers=c.mum)
         assert missing.status_code == 409 and '1' in missing.json()['detail']
         for key in keys:
+            expected = manifest(key)
+            if key == keys[-1]:
+                expected['looks'][key]['original_draws'] = 3
             assert c.client.put(url(key), content=glb, headers=c.mum).status_code == 200
-            assert c.client.put(base, json=manifest(key), headers=c.mum).status_code == 200
+            assert c.client.put(base, json=expected, headers=c.mum).status_code == 200
             for headers in (c.mum, c.panel, c.kid):
-                assert c.client.get(base, headers=headers).json() == manifest(key)
+                assert c.client.get(base, headers=headers).json() == expected
                 response = c.client.get(url(key), headers=headers)
                 assert response.content == glb and 'immutable' in response.headers['cache-control']
         assert c.client.get(url(keys[0]), headers=c.panel).status_code == 404

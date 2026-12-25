@@ -13,7 +13,7 @@ import { plantMixMap } from './plant_mixes.js';
 import { plantSpeciesMap } from './plant_species.js';
 import { BED_SLAB_TOP_FT } from './yard_surface_constants.js';
 import { withDraft } from './draft_mode.js';
-import { fingerprintScene, diffFingerprints, renderRecord, planText } from './scene_parity.js';
+import { editorBakeText, fingerprintScene, diffFingerprints, renderRecord, planText } from './scene_parity.js';
 import { gutterPlacement, GUTTER_SITE_FIELDS } from './gutters.js';
 import { planHasGutters } from './gutter_presence.js';
 import { porchStairs, stairSide } from './porch_stairs.js';
@@ -3640,7 +3640,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     },
     syncBake() {
       if (disposed) return;
-      const active = view.bake?.active?.(), text = planText(plan);
+      const active = view.bake?.active?.(), text = editor ? editorBakeText(plan) : planText(plan);
       if (active && bakeSignature === text) return;
       // Who made a change is not baked: the running bake keeps what it read and built, for the new plan.
       if (active && samePlacing(view.bakePlan, plan) && view.bake.adopt?.(plan)) bakeSignature = text;
@@ -4157,7 +4157,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     view.bake?.stop({replacing});
     if (!replacing) { view.bakedLighting?.fallback(); return; }
     view.bakePlan = plan;
-    bakeSignature = planText(plan);
+    bakeSignature = editor ? editorBakeText(plan) : planText(plan);
     if (editor) {
       // Re-read the final plan after in-place deforms. Never clone the edited
       // scene: it contains sheets, handles and temporarily ghosted finishes.

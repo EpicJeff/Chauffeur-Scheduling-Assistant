@@ -80,12 +80,14 @@ def _validate_manifest(body):
         raise ValueError('Upload a version 1 model look list.')
     for key, row in body['looks'].items():
         check_key(key)
-        if (not isinstance(row, dict) or set(row) != {
+        if (not isinstance(row, dict) or set(row) - {'original_draws'} != {
                 'asset', 'bytes', 'width', 'height', 'triangles', 'draws', 'density'}
                 or not isinstance(row['asset'], str) or not row['asset']
                 or any(type(row[k]) is not int or row[k] < 0
                        for k in ('bytes', 'width', 'height', 'triangles', 'draws'))):
             raise ValueError('Each look needs an asset, byte count, dimensions, triangle and draw counts, and density.')
+        if 'original_draws' in row and (type(row['original_draws']) is not int or row['original_draws'] < 0):
+            raise ValueError('The original draw count must be a nonnegative integer.')
         if row['density'] != 'auto' and validate_texture_density(row['density']) is None:
             raise ValueError('Choose Auto or a positive texture density.')
 
