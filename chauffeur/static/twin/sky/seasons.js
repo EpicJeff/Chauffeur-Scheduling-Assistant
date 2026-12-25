@@ -221,12 +221,14 @@ const CARD_SHADOW_FRAME = `
 #endif
 `;
 const CARD_DIRECTIONAL_COORD = `
+{
   vec3 cardSunDirection = directionalLights[ i ].direction * mat3(viewMatrix);
   float cardExit = plantCardExitDistance(cardVertex.xz, cardRadiusSquared, cardVertex.y,
                                          cardHalfHeight, cardSunDirection.xz, cardSunDirection.y);
   // The exit distance replaces the directional normal bias on cards, keeping
   // the receiver on the same ray through any other shadow casters.
-  vDirectionalShadowCoord[ i ] = directionalShadowMatrix[ i ] * vec4( worldPosition.xyz + cardSunDirection * cardExit, 1.0 );`;
+  vDirectionalShadowCoord[ i ] = directionalShadowMatrix[ i ] * vec4( worldPosition.xyz + cardSunDirection * cardExit, 1.0 );
+}`;
 const CARD_SUN_GLSL = `
 const float PLANT_CARD_LEAF_SUN = 0.55;
 const float PLANT_CARD_BARE_SUN = 0.8;

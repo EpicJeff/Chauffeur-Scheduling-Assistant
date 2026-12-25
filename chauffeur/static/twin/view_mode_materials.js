@@ -46,6 +46,17 @@ function patchClayCutoutMap(shader) {
   shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', CLAY_CUTOUT_MAP_FRAGMENT);
 }
 
+export function patchLeafyCardAtlas(shader) {
+  const anchor = '#include <uv_vertex>';
+  if (!shader.vertexShader.includes(anchor)) {
+    throw new Error('Plant card atlas shader missing uv_vertex anchor');
+  }
+  shader.vertexShader = shader.vertexShader.replace(anchor, `${anchor}
+#ifdef USE_MAP
+  vMapUv.x *= 0.5;
+#endif`);
+}
+
 export function shouldSkipModeObject(object) {
   if (!object?.isMesh || !object.material) return true;
   return object.layers.mask === (1 << EDITOR_LAYER)
@@ -105,7 +116,7 @@ export function createModeMaterials() {
     return material;
   }
 
-  function makeClay(side, { alphaTest = 0, alphaMap = null, map = null, hook = null, uniforms = null, fade = null, plantWind = null } = {}) {
+  function makeClay(side, { alphaTest = 0, alphaMap = null, map = null, hook = null, uniforms = null, fade = null, plantWind = null, cardAtlas = false } = {}) {
     const cutout = alphaTest > 0;
     const material = new THREE.MeshStandardMaterial({
       name: 'mode:clay',
@@ -122,15 +133,19 @@ export function createModeMaterials() {
       alphaMap: cutout ? alphaMap : null,
       map: cutout ? map : null,
     });
-    if (hook && cutout) {
-      material.onBeforeCompile = (shader, renderer) => { hook.hook(shader, renderer); patchClayCutoutMap(shader); };
-      material.customProgramCacheKey = () => `${hook.key()}|clay-cutout-map-1`;
+    if (cutout) {
+      material.onBeforeCompile = (shader, renderer) => {
+        hook?.hook(shader, renderer);
+        if (cardAtlas) patchLeafyCardAtlas(shader);
+        patchClayCutoutMap(shader);
+      };
+      material.customProgramCacheKey = () => {
+        const key = hook ? `${hook.key()}|clay-cutout-map-1` : 'mode-clay-cutout-map-1';
+        return cardAtlas ? `${key}|clay-leafy-atlas-1` : key;
+      };
     } else if (hook) {
       material.onBeforeCompile = hook.hook;
       material.customProgramCacheKey = hook.key;
-    } else if (cutout) {
-      material.onBeforeCompile = shader => patchClayCutoutMap(shader);
-      material.customProgramCacheKey = () => 'mode-clay-cutout-map-1';
     }
     if (uniforms) material.uniforms = uniforms;
     if (fade) material.userData.styledFade = true;
@@ -193,6 +208,7 @@ export function createModeMaterials() {
           uniforms: source.uniforms || null,
           fade,
           plantWind,
+          cardAtlas: source.userData?.seasonCardAtlas > 0,
         })
         : makeWireframe(side, {
           litwire: mode === 'litwire',

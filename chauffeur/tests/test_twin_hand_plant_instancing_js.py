@@ -204,11 +204,11 @@ if(!input.baseline){
  globalThis.clearTimeout=id=>{const item=timers.find(q=>q.id===id);if(item)item.cancelled=true;};
  const flush=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
  const slot=async()=>{const item=idle.find(q=>!q.cancelled);assert.ok(item);item.cancelled=true;item.fn();await flush();};
- const setup=async(cardFor,allowed=()=>true)=>{
+ const setup=async(cardFor,allowed=()=>true,looks=[{key:'look0',seasonKind:'deciduous'},{key:'look1',seasonKind:'deciduous'}])=>{
   const group=new THREE.Group(),material=new THREE.MeshStandardMaterial(),geometry=new THREE.BoxGeometry();
-  const entries=[0,1].map(i=>{
+  const entries=looks.map((look,i)=>{
    const carrier=new THREE.Object3D();group.add(carrier);
-   return {p:{height:3},at:[i,0],id:'idle'+i,index:i,look:{key:'look'+i,seasonKind:'deciduous'},seed:1000,hue:.3,carrier,position:new THREE.Vector3(i,0,0),matrix:new THREE.Matrix4(),meshes:[{geometry,material,matrix:new THREE.Matrix4()}]};
+   return {p:{height:3},at:[i,0],id:'idle'+i,index:i,look,seed:1000,hue:.3,carrier,position:new THREE.Vector3(i,0,0),matrix:new THREE.Matrix4(),meshes:[{geometry,material,matrix:new THREE.Matrix4()}]};
   });
   await instanceHandPlants(group,entries,{tier:'high',cardFor,mats:new Map(),cardsReady:()=>{},useVariant:()=>{},canPrebake:allowed});
   const cell=group.children.find(o=>o.isLOD);return {cell,cleanup:()=>{disposeTestPlant(group);geometry.dispose();material.dispose();}};
@@ -219,6 +219,14 @@ if(!input.baseline){
   const paced=await setup(async look=>{if(!cache.has(look.key)){calls++;cache.set(look.key,{aspect:1,material});}return cache.get(look.key);},()=>allowed);
   paced.cell.userData.scheduleBedPlantCards();await slot();assert.equal(calls,0);assert.equal(timers.length,0,'compile hold never polls a timer');
   allowed=true;await slot();assert.equal(calls,1);await slot();assert.equal(calls,2,'one new look per idle slot');await slot();assert.ok(paced.cell.levels[1].object.children.length);paced.cleanup();
+  const seasonCalls=[];
+  const mixed=await setup(async look=>{seasonCalls.push(look.seasonKind);return {aspect:1,material};},()=>true,
+    [{key:'shared',seasonKind:'deciduous'},{key:'shared',seasonKind:'evergreen'}]);
+  mixed.cell.userData.scheduleBedPlantCards();
+  await slot();assert.deepEqual(seasonCalls,['deciduous']);
+  await slot();assert.deepEqual(seasonCalls,['deciduous','evergreen'],'season kinds prebake in separate idle slots');
+  assert.equal(mixed.cell.levels[1].object.children.length,0,'instancing starts after both pictures prebake');
+  mixed.cleanup();
   idle.length=0;timers.length=0;let attempts=0;
   const failing=await setup(async()=>{attempts++;throw Error('card failure');});failing.cell.userData.scheduleBedPlantCards();await slot();
   for(const delay of [1000,5000,30000]){const timer=timers.find(t=>!t.cancelled);assert.ok(timer);assert.equal(timer.ms,delay);timer.cancelled=true;timer.fn();await slot();}

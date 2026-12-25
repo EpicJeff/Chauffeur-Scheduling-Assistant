@@ -241,6 +241,13 @@ for (const tier of ['low', 'medium', 'high', 'max']) {
         'point and spot shadow coordinate blocks match r187');
       if (tier === 'medium') {
         checkCardShadowGeometry(activeVertex);
+        shadows.directional = [{},{}];
+        shadows.directionalShadowMap = [{},{}];
+        const twoShadows = programSource(renderer,cache,scene,hand,shadows)[1];
+        assert.ok(!twoShadows.includes('#pragma unroll_loop_'), 'Three unrolls the full loops with inner braces');
+        const blocks = [...preprocess(twoShadows).matchAll(/\{\s*vec3 cardSunDirection = directionalLights\[ (\d) \][^{}]+?vDirectionalShadowCoord\[ (\d) \][^{}]+?;\s*\}/g)];
+        assert.deepEqual(blocks.map(match => match.slice(1)), [['0','0'],['1','1']],
+          'each directional shadow coordinate declares its locals in its own block');
         shadows.directionalShadowMap = [];
         const localOnly = preprocess(programSource(renderer,cache,scene,hand,shadows)[1]);
         assert.ok(localOnly.includes('vPointShadowCoord[ 0 ] ='));

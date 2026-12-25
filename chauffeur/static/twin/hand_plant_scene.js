@@ -103,7 +103,7 @@ export async function instanceHandPlants(group, entries, {tier, cardFor, mats, g
     const local = plants.map(p => ({...p, matrix:offset.clone().multiply(p.matrix)}));
     if (!low) instances(high,local);
     let ready=false, pending=null, idleBusy=null, cancelIdle=null, timer=null, failures=0, lookIndex=0;
-    const looks=[...new Map(plants.map(p=>[JSON.stringify([p.look.key,p.seed]),p])).values()];
+    const looks=[...new Map(plants.map(p=>[JSON.stringify([p.look.key,p.seed,p.look.seasonKind]),p])).values()];
     const stopIdle=()=>{cancelIdle?.();cancelIdle=null;clearTimeout(timer);timer=null;};
     async function buildCards() {
       const cardEntries=[], geometries=new Map(), leafData=new Map();
