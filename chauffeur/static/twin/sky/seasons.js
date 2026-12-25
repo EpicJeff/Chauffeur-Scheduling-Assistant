@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { bindEnvironmentMaterial, environmentSnapshot, environmentMaterials } from './stage_haze.js';
+import { PLANT_ALPHA_GLSL } from './plant_alpha.js';
 
 const finite = v => typeof v === 'number' && Number.isFinite(v);
 const clamp = v => finite(v) ? Math.max(0, Math.min(1, v)) : 0;
@@ -141,18 +142,22 @@ leafAutumn*=leafLuminance/max(dot(leafAutumn,vec3(.2126,.7152,.0722)),.0001);
 diffuseColor.rgb=mix(diffuseColor.rgb,leafAutumn,seasonFoliage.y);
 diffuseColor.rgb*=mix(vec3(1.0),vec3(1.12,1.18,.85),seasonFoliage.z);`);
 };
-const cardFoliagePatch = shader => {
+const cardFoliagePatch = (shader, surface = false) => {
   foliagePatch(shader);
   shader.fragmentShader = 'uniform float seasonCardAtlas;\n' + shader.fragmentShader;
   shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `
 bool seasonCardBare = seasonCardAtlas > 1.0 && vSeasonLeaf.x >= seasonFoliage.x;
 #ifdef USE_MAP
+${surface ? `vec2 cardTexelSize = vec2(textureSize(map, 0));
+if (seasonCardAtlas > 0.0) cardTexelSize.x *= 0.5;
+float plantCardLod = plantMipLod(vMapUv, cardTexelSize);
+if (seasonCardAtlas > 0.0) plantCardLod = min(plantCardLod, 8.0);` : ''}
 if (seasonCardAtlas > 0.0) {
   // The 256x512 images stay separate down to mip 8. Inset to the
   // coarser mip's texel centers to keep trilinear filtering inside each half.
-  vec2 pixelUv = vMapUv * vec2(256.0, 512.0);
+  ${surface ? `float lod = plantCardLod;` : `vec2 pixelUv = vMapUv * vec2(256.0, 512.0);
   vec2 dx = dFdx(pixelUv), dy = dFdy(pixelUv);
-  float lod = clamp(0.5 * log2(max(max(dot(dx,dx), dot(dy,dy)), 1.0)), 0.0, 8.0);
+  float lod = clamp(0.5 * log2(max(max(dot(dx,dx), dot(dy,dy)), 1.0)), 0.0, 8.0);`}
   float inset = exp2(ceil(lod)) / 1024.0;
   float u = clamp(vMapUv.x * 0.5, inset, 0.5 - inset) + (seasonCardBare ? 0.5 : 0.0);
   diffuseColor *= textureLod(map, vec2(u, vMapUv.y), lod);
@@ -181,14 +186,18 @@ struct DirectionalLight {
 uniform DirectionalLight directionalLights[ NUM_DIR_LIGHTS ];
 
 float plantCardExitDistance(vec2 p, float radiusSquared, float y, float halfHeight, vec2 d, float dy) {
-  // The upper (or lower) cap and the positive root of the cylinder wall.
-  // The wall root is the remaining part of the chord, at most one diameter.
-  float cap = dy == 0.0 ? 1e20 : max(0.0, halfHeight - sign(dy) * y) / abs(dy);
-  float a = dot(d, d);
-  float b = dot(p, d);
-  float room = max(0.0, radiusSquared - dot(p, p));
-  float wall = a == 0.0 ? 1e20 : (sqrt(b * b + a * room) - b) / a;
-  return min(cap, wall) + 0.05; // Five centimetres in world space.
+  // Choose the supporting plane with the shorter worst-case exit. The choice
+  // is constant over the card, so the plane distance interpolates exactly.
+  float radius = sqrt(radiusSquared);
+  float across = sqrt(dot(d, d));
+  float vertical = abs(dy);
+  float exitDistance = 0.0;
+  if (vertical > 0.0 && (across == 0.0 || halfHeight * across < radius * vertical)) {
+    exitDistance = (halfHeight - sign(dy) * y) / vertical;
+  } else if (across > 0.0) {
+    exitDistance = (radius - dot(p, d) / across) / across;
+  }
+  return exitDistance + 0.05; // Five centimetres in world space.
 }
 
 float plantCardRadiusSquared(vec2 up, vec2 edge) {
@@ -224,7 +233,7 @@ const float PLANT_CARD_BARE_SUN = 0.8;
 `;
 
 const cardSurfacePatch = shader => {
-  cardFoliagePatch(shader);
+  cardFoliagePatch(shader, true);
   shader.vertexShader = 'attribute vec3 plantCardNormal; varying vec3 vPlantCardNormal;\n' + shader.vertexShader;
   shader.vertexShader = shader.vertexShader.replace('#include <defaultnormal_vertex>', `
 {
@@ -249,7 +258,8 @@ const cardSurfacePatch = shader => {
     shader.fragmentShader = CARD_SUN_GLSL + shader.fragmentShader.replace(lightsInclude, chunk.replace(anchor,
       anchor + '\n  directLight.color *= seasonCardBare ? PLANT_CARD_BARE_SUN : PLANT_CARD_LEAF_SUN;'));
   }
-  shader.fragmentShader = 'uniform vec2 seasonCardSurface; varying vec3 vPlantCardNormal;\n' + shader.fragmentShader;
+  shader.fragmentShader = PLANT_ALPHA_GLSL +
+    'uniform vec2 seasonCardSurface; varying vec3 vPlantCardNormal;\n' + shader.fragmentShader;
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
 normal = normalize(vPlantCardNormal);
@@ -263,14 +273,9 @@ if (seasonCardSurface.y > 0.0) diffuseColor.rgb /= max(plantCardCoverage, 0.0001
 #include <color_fragment>`)
     .replace('#include <alphatest_fragment>', `
 #if defined(USE_MAP) && defined(USE_ALPHATEST)
-  // Mip alpha is the fraction of the footprint covered by leaves.
-  // Screen-space thresholds preserve that coverage in expectation.
-  vec2 cardTexel = vMapUv * vec2(256.0, 512.0);
-  vec2 cardDx = dFdx(cardTexel), cardDy = dFdy(cardTexel);
-  float cardMinify = clamp(0.5 * log2(max(max(dot(cardDx, cardDx), dot(cardDy, cardDy)), 1.0)), 0.0, 1.0);
-  float cardNoise = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
-  if (plantCardCoverage <= mix(alphaTest, cardNoise, cardMinify)) discard;
-  diffuseColor.a = mix(diffuseColor.a, opacity, cardMinify);
+  float leafCoverage = plantMipAlpha(plantCardCoverage, plantCardLod);
+  if (leafCoverage <= alphaTest) discard;
+  diffuseColor.a = leafCoverage * opacity;
 #else
   #include <alphatest_fragment>
 #endif`);

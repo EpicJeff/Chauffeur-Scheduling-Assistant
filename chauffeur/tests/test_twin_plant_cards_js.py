@@ -20,6 +20,7 @@ DRIVER = CENSUS_PREFIX.replace(
 const {buildYard} = await import(file('static/twin/twin_yard.js'));
 const {setPlantMixes} = await import(file('static/twin/plant_mixes.js'));
 const {setPlantSpecies} = await import(file('static/twin/plant_species.js'));
+const {installPlantWind} = await import(file('static/twin/sky/wind.js'));
 const {installSeasons} = await import(file('static/twin/sky/seasons.js'));
 const {disposeObject} = await import(file('static/twin/twin_library.js'));
 const {handCardGeometry, handPlantHit} = await import(file('static/twin/hand_plant_scene.js'));
@@ -54,6 +55,7 @@ function checkCrown(geometry, first, count, transform, bounds, directions, exit,
   const linear = new THREE.Matrix3().setFromMatrix4(transform);
   const horizontal = v => new THREE.Vector2(v.x,v.z);
   const {centre,radius,top} = bounds;
+  const offsets = new Map();
   for (let i=first; i<first+count; i++) {
     const axes = [0,3,6].map(k => new THREE.Vector3()
       .fromArray(plantCardCrown.array, i*9+k).applyMatrix3(linear));
@@ -66,15 +68,27 @@ function checkCrown(geometry, first, count, transform, bounds, directions, exit,
     const point = new THREE.Vector3().fromBufferAttribute(position,i).applyMatrix4(transform);
     assert.ok(point.clone().sub(radial).distanceTo(centre)<1e-5, 'axes find this crown centre after the transforms');
     assert.ok(Math.abs(Math.sqrt(radiusSquared)-radius)<1e-5 && Math.abs(centre.y+halfHeight-top)<1e-5);
-    const inside = p => p.y<=top+1e-6 && Math.hypot(p.x-centre.x,p.z-centre.z)<=radius+1e-6;
-    for (const sun of directions) {
-      const t = exit(horizontal(radial),radiusSquared,radial.y,halfHeight,horizontal(sun),sun.y);
-      assert.ok(t>=0 && !inside(point.clone().addScaledVector(sun,t)), 'lookup leaves the world crown');
-      assert.ok(inside(point.clone().addScaledVector(sun,Math.max(0,t-.05001))), 'lookup advances only 5 cm past the exit');
-      if (wall) {
+    offsets.set(i, directions.map(sun => exit(horizontal(radial),radiusSquared,radial.y,halfHeight,horizontal(sun),sun.y)));
+  }
+  const bottom = 2 * centre.y - top;
+  const inside = p => p.y>=bottom-1e-6 && p.y<=top+1e-6 &&
+    Math.hypot(p.x-centre.x,p.z-centre.z)<=radius+1e-6;
+  const index = geometry.index;
+  for (let i=0; i<(index?.count ?? position.count); i+=3) {
+    const indices = [0,1,2].map(j => index ? index.getX(i+j) : i+j);
+    if (!indices.every(j => offsets.has(j))) continue;
+    for (let a=0; a<=8; a++) for (let b=0; b<=8-a; b++) {
+      const weights = [a/8,b/8,(8-a-b)/8];
+      const point = indices.reduce((p,j,k) => p.addScaledVector(
+        xyz(0,0,0).fromBufferAttribute(position,j).applyMatrix4(transform),weights[k]),xyz(0,0,0));
+      for (const [k,sun] of directions.entries()) {
+        const t = indices.reduce((sum,j,n) => sum + weights[n] * offsets.get(j)[k],0);
         const start = point.clone().addScaledVector(sun,t);
-        assert.ok(new THREE.Ray(start,sun).intersectBox(wall,xyz(0,0,0)),
-          'the wall still occludes the displaced receiver');
+        assert.ok(t>=0 && !inside(start), 'interpolated shadow lookup leaves the world crown throughout each quad');
+        if (wall) {
+          assert.ok(new THREE.Ray(start,sun).intersectBox(wall,xyz(0,0,0)),
+            'the wall still occludes the displaced receiver');
+        }
       }
     }
   }
@@ -85,7 +99,7 @@ function checkCardShadowGeometry(glsl) {
   const body = glsl.match(/float plantCardExitDistance\([\s\S]*?\)\s*\{([\s\S]*?)\n\}/)?.[1];
   assert.ok(body, 'assembled shader has the exit calculation');
   const exit = new Function('p','radiusSquared','y','halfHeight','d','dy','dot','sqrt','max','min','abs','sign',
-    body.replace(/\bfloat\b/g,'const'));
+    body.replace(/\bfloat\b/g,'let'));
   const distance = (...args) => exit(...args,(a,b)=>a.dot(b),Math.sqrt,Math.max,Math.min,Math.abs,Math.sign);
   const directions = [10,45,80].flatMap(height => [0,37,91,163,270].map(azimuth => {
     const a = THREE.MathUtils.degToRad(azimuth), h = THREE.MathUtils.degToRad(height);
@@ -122,8 +136,25 @@ function checkCardShadowGeometry(glsl) {
   for (let i=0; i<bounds.length; i++) {
     checkCrown(merged[0].geometry,i*12,12,merged[0].matrixWorld,bounds[i],directions,distance);
   }
-  const wall = new THREE.Box3(xyz(3*ft,0,-3*ft),xyz(3.25*ft,8*ft,3*ft));
+  const wall = new THREE.Box3(xyz(3*ft,0,-3*ft),xyz(3.25*ft,9*ft,3*ft));
   checkCrown(merged[0].geometry,0,12,merged[0].matrixWorld,bounds[0],[xyz(1,1,0).normalize()],distance,wall);
+  const centre = new THREE.Vector2();
+  assert.equal(distance(centre,4,0,3,new THREE.Vector2(1,0),0),2.05);
+  assert.equal(distance(centre,4,0,3,centre,-1),3.05);
+  assert.equal(distance(centre,4,0,3,centre,0),.05);
+}
+function checkMipAlpha(glsl) {
+  const gain = glsl.match(/const float PLANT_ALPHA_MIP_GAIN = ([\d.]+);/)?.[1];
+  assert.equal(Number(gain),.18);
+  const body = glsl.match(/float plantMipAlpha\(float alpha, float lod\) \{([\s\S]*?)\n\}/)?.[1];
+  assert.ok(body);
+  const alpha = new Function('alpha','lod','min','max','PLANT_ALPHA_MIP_GAIN',body);
+  const sample = (coverage,lod) => alpha(coverage,lod,Math.min,Math.max,Number(gain));
+  assert.equal(sample(.4,0),.4);
+  assert.equal(sample(.4,-1),.4);
+  assert.ok(Math.abs(sample(.4,1)-.472)<1e-9);
+  assert.equal(sample(.6,4),1);
+  assert.equal(sample(0,8),0);
 }
 setPlantMixes(input.mixes);
 setPlantSpecies(Object.fromEntries(input.species.map(species => [species.id, species])));
@@ -159,17 +190,23 @@ for (const tier of ['low', 'medium', 'high', 'max']) {
   const view = {plan, scene, camera, controls:{target}, renderer3:renderer, roomLights:[]};
   const viewing = createViewing(view, model, () => 0, () => {}, {explicit:true});
   const seasons = installSeasons(scene);
+  installPlantWind(scene,{tier}).prepare();
   seasons.prepare();
   const cache = programs(renderer), lights = makeLights();
   lights.hemi = [{}]; lights.directional = [{}];
   if (renderer.shadowMap.enabled) lights.directionalShadowMap = [{}];
   const cards = meshes(root).filter(o => o.material.name.startsWith('plant card:'));
   const keys = new Set(cards.map(o => programSource(renderer, cache, scene, o, lights).key));
+  const plantMeshes = meshes(root).filter(o => o.material.userData.plantWind);
+  const meshSources = plantMeshes.map(o => programSource(renderer, cache, scene, o, lights));
+  const meshKeys = new Set(meshSources.map(source => source.key));
+  console.log('MESH_PLANT_PROGRAMS ' + JSON.stringify({tier, colour:meshKeys.size}));
   const shadowKeys = ['customDepthMaterial','customDistanceMaterial'].map(type => keyDigest(
     cards.filter(card => card[type]).map(card =>
       cache.getProgramCacheKey(cache.getParameters(card[type], makeLights(), [], scene, card, [])))));
   console.log('CARD_PROGRAMS ' + JSON.stringify({tier, colour:keys.size, colourKeys:keyDigest(keys), shadowKeys}));
   if (!input.baseline) {
+    assert.equal(meshKeys.size,{low:0,medium:3,high:5,max:5}[tier], 'mesh plants retain program sharing');
     assert.equal(keys.size, tier === 'low' ? 3 : 2, 'card looks share colour programs within each draw type');
     assert.equal(keyDigest(keys), tier === 'low'
       ? 'a76e7a4f8e7b1f79c9bd31428bcc4e3b657d9f2c2ae7e10b6adda79e4ab5160e'
@@ -186,6 +223,7 @@ for (const tier of ['low', 'medium', 'high', 'max']) {
     const allLights = programSource(renderer,cache,scene,hand,tier === 'low' ? lights : shadows);
     const activeVertex = preprocess(allLights[1]);
     const activeFragment = preprocess(allLights[2]);
+    checkMipAlpha(activeFragment);
     assert.match(activeFragment,/const float PLANT_CARD_LEAF_SUN = 0\.55;/);
     assert.match(activeFragment,/const float PLANT_CARD_BARE_SUN = 0\.8;/);
     assert.equal(occurrences(activeFragment,'directLight.color *= seasonCardBare ?'),1);
@@ -210,11 +248,29 @@ for (const tier of ['low', 'medium', 'high', 'max']) {
         assert.ok(!localOnly.includes('plantCardCrown'));
       }
     }
+    for (const [i, source] of meshSources.entries()) {
+      const material = plantMeshes[i].material;
+      const fragment = preprocess(source[2]);
+      const amplified = material.userData.plantWind === 'leaves' && tier !== 'low';
+      assert.equal(occurrences(fragment,'const float PLANT_ALPHA_MIP_GAIN'),Number(amplified));
+      if (!amplified) continue;
+      const boost = fragment.indexOf('diffuseColor.a = min(opacity, plantMipAlpha(');
+      assert.ok(boost >= 0 && boost < fragment.indexOf('if ( diffuseColor.a < alphaTest ) discard;'));
+      assert.match(fragment,/textureSize\(map, 0\)/);
+      for (const shadow of [plantMeshes[i].customDepthMaterial,plantMeshes[i].customDistanceMaterial]) {
+        if (!shadow) continue;
+        const shader = {...THREE.ShaderLib.depth, uniforms:{}};
+        shadow.onBeforeCompile(shader, renderer);
+        assert.ok(!shader.fragmentShader.includes('PLANT_ALPHA_MIP_GAIN'));
+      }
+    }
     for (const card of cards) {
       const source = programSource(renderer, cache, scene, card, lights);
       assert.ok(source.shader.vertexShader.includes('plantCardNormal'));
       assert.ok(source.shader.fragmentShader.includes('normal = normalize(vPlantCardNormal)'));
       assert.ok(source.shader.fragmentShader.includes('plantCardCoverage'));
+      assert.ok(source.shader.fragmentShader.includes('plantMipAlpha(plantCardCoverage,'));
+      assert.ok(!source.shader.fragmentShader.includes('cardNoise'));
       assert.equal(source.shader.fragmentShader.includes('#include <lights_fragment_begin>'),false);
       assert.equal(source.shader.vertexShader.includes('#include <shadowmap_vertex>'),false);
       const attribute = card.geometry.attributes.plantCardNormal;
@@ -238,6 +294,7 @@ for (const tier of ['low', 'medium', 'high', 'max']) {
         const shader = {...THREE.ShaderLib.depth, uniforms:{}};
         shadow.onBeforeCompile(shader, renderer);
         assert.ok(shader.fragmentShader.includes('diffuseColor.a < 0.20'));
+        assert.ok(!shader.fragmentShader.includes('PLANT_ALPHA_MIP_GAIN'));
         assert.ok(!shader.fragmentShader.includes('plantCardCoverage'));
         assert.ok(!shader.vertexShader.includes('plantCardCrown'));
       } else assert.equal(shadow, undefined);
