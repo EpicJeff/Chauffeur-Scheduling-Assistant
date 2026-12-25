@@ -603,12 +603,57 @@ def test_filter_points():
     np.testing.assert_array_equal(light[:, 0], [1., 1., 1., 1.2, 1.2])
 
 
+def test_flat_point_inset():
+    from tools.bake_runner.baked.point_samples import boundary_inset, legacy_inset, unit
+
+    def offsets(vertices, triangles, groups=None):
+        vertices = np.array(vertices, np.float32)
+        triangles = np.array(triangles, np.int32)
+        faces = vertices[triangles]
+        plane = unit(np.cross(faces[:, 1] - faces[:, 0], faces[:, 2] - faces[:, 0]))
+        point, first = np.unique(triangles.ravel(), return_index=True)
+        np.testing.assert_array_equal(point, np.arange(len(vertices)))
+        normals = plane[first // 3]
+        original = legacy_inset(vertices, faces[first // 3])
+        if groups is None:
+            groups = np.zeros(len(vertices), int)
+        return boundary_inset(vertices, normals, normals, faces, triangles,
+                              groups, original, .03), original
+
+    # The centre lies on a split UV seam, with duplicate IDs at both ends.
+    xyz = [[x, y, 0] for y in range(3) for x in range(3)]
+    triangles = [[0, 1, 4], [0, 4, 3], [3, 4, 7], [3, 7, 6],
+                 [9, 2, 5], [9, 5, 10], [10, 5, 8], [10, 8, 11]]
+    xyz += [xyz[i].copy() for i in [1, 4, 7]]
+    moved, _ = offsets(xyz, triangles)
+    np.testing.assert_allclose(np.linalg.norm(moved[0]), .03, atol=1e-7)
+    assert (moved[0, :2] > 0).all()
+    np.testing.assert_array_equal(moved[[4, 10]], 0)
+    np.testing.assert_array_equal(moved[[1, 7]], moved[[9, 11]])
+    for duplicate in (9, 10, 11):
+        xyz[duplicate][0] += .001
+    moved, _ = offsets(xyz, triangles)
+    np.testing.assert_allclose(moved[[4, 10], 0], [-.03, .03], atol=1e-7)
+
+    strip = np.array([[0, 0, 0], [1, 0, 0], [0, .008, 0], [1, .008, 0]])
+    moved, _ = offsets(strip, [[0, 1, 3], [0, 3, 2]])
+    np.testing.assert_array_less(0, moved[:2, 1])
+    np.testing.assert_array_less(moved[2:, 1], 0)
+    assert np.max(np.abs(moved[:, 1])) <= .00200001
+
+    # A shared ID at a crease retains its original nudge.
+    moved, original = offsets([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                              [[0, 1, 2], [0, 3, 1]])
+    np.testing.assert_array_equal(moved[:2], original[:2])
+
+
 if __name__ == '__main__':
     test_folder()
     test_degenerate_receiver_copies()
     test_lamp_dither()
     test_measured_point_noise()
     test_filter_points()
+    test_flat_point_inset()
     test_boundary_corners()
     test_batched_boundary_reference()
     test_boundary_noise_and_steps()

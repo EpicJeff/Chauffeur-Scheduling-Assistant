@@ -9,6 +9,7 @@ from time import perf_counter
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from baked_cycles_fixture import BAKER, ROOT, fixture as scene_fixture, launch, panel, source
+from baked_point_inset_fixture import check_point_insets
 
 
 def check_cli(cmd, path, env, started):
@@ -239,6 +240,7 @@ def calibrate(folder):
     manifest = json.loads((path / 'scene.json').read_text())
     manifest['lamps'].append(dict(id='invented-private-id', samples=[source(None, 1)]))
     (path / 'scene.json').write_text(json.dumps(manifest))
+    check_point_insets(folder)
 
 
 if __name__ == '__main__':

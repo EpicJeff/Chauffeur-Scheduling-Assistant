@@ -19,6 +19,7 @@ from pack_layers import (BakeFolder, buried_edges, check_readback_limit, clip_la
                          repair_points, repair_readback, uv_double_area)
 
 from point_light import filter_point_light, planar_point_edges
+from point_samples import BOUNDARY_INSET, boundary_inset, legacy_inset, unit
 
 PROGRESS = sys.stdout
 
@@ -39,11 +40,6 @@ def progress(step, started, **fields):
 def z_up(values):
     values = np.asarray(values)
     return np.stack((values[..., 0], -values[..., 2], values[..., 1]), axis=-1)
-
-
-def unit(values):
-    lengths = np.linalg.norm(values, axis=-1, keepdims=True)
-    return np.divide(values, lengths, out=np.zeros_like(values), where=lengths > 0)
 
 
 class SceneExport:
@@ -82,7 +78,7 @@ class SceneExport:
                         if uv_double_area(np.asarray(uv).reshape(3, 2)) >= area_limit)
         return required
 
-    def point_geometry(self):
+    def point_geometry(self, inset=BOUNDARY_INSET, contact_tree=None):
         faces, corners = np.nonzero(self.point >= 0)
         if not len(faces):
             return None
@@ -101,11 +97,30 @@ class SceneExport:
         tri = self.pos[face]
         pos = tri[np.arange(len(face)), corner]
         normal = unit(self.nor[face, corner])
+        plane = unit(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]))
         missing = ~normal.any(axis=1)
-        normal[missing] = unit(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]))[missing]
-        toward = (tri.mean(axis=1) - pos) * .1
-        distance = np.linalg.norm(toward, axis=1)
-        toward *= np.minimum(1, .005 / np.maximum(distance, 1e-12))[:, None]
+        normal[missing] = plane[missing]
+        toward = legacy_inset(pos, tri)
+        if inset is not None:
+            lookup = np.full(length, -1, np.int32)
+            lookup[present] = np.arange(len(present), dtype=np.int32)
+            point = np.full_like(self.point, -1)
+            point[faces, corners] = lookup[ids]
+            starts = sorted(model['first'] for model in self.info.get('models', ()))
+            groups = np.searchsorted(starts, present, side='right') if starts else np.zeros(len(pos), np.int32)
+            legacy = toward
+            toward = boundary_inset(pos, normal, plane, self.pos, point, groups, legacy, inset)
+            if contact_tree is not None:
+                # A perpendicular solid in direct contact with a flat edge
+                # casts a real contact shadow. Query across the original edge
+                # from just inside the face. The sub-mm reach leaves a door's
+                # millimetre-scale clearance open, even at a recessed jamb.
+                moved = np.flatnonzero((toward != 0).any(axis=1) & (toward != legacy).any(axis=1))
+                outward = -unit(toward[moved])
+                origins = pos[moved] + normal[moved] * .001 - outward * .0002
+                for point_id, origin, ray in zip(moved, origins, outward):
+                    if contact_tree.ray_cast(Vector(origin), Vector(ray), .0006)[0] is not None:
+                        toward[point_id] = legacy[point_id]
         pos = pos + toward + normal * .001
         tangent_axis = np.eye(3, dtype=np.float32)[np.argmin(np.abs(normal), axis=1)]
         tangent = unit(np.cross(tangent_axis, normal)) * .0001
@@ -151,17 +166,19 @@ def lamp_sources(lamp):
     return [source for source in sources.values() if source['cd'] > 0]
 
 
-def point_burial(positions, normal, triangles, sides=None):
-    # Search the forward hemisphere for first hits on the inside of a solid.
-    # Make the acceleration structure once, before the probe triangles exist.
-    if not len(triangles):
-        return np.zeros(len(positions), bool)
+def solid_tree(triangles):
     # The input already stores separate triangle corners. Welding them is
     # expensive and the ray queries do not depend on shared vertex indices.
     vertices = triangles.reshape(-1, 3).tolist()
     indices = np.arange(len(vertices), dtype=np.int32).reshape(-1, 3).tolist()
-    bvh = BVHTree.FromPolygons(vertices, indices, all_triangles=True)
-    del vertices, indices
+    return BVHTree.FromPolygons(vertices, indices, all_triangles=True)
+
+
+def point_burial(positions, normal, triangles, sides=None, *, tree=None):
+    # Search the forward hemisphere for first hits on the inside of a solid.
+    if not len(triangles):
+        return np.zeros(len(positions), bool)
+    bvh = solid_tree(triangles) if tree is None else tree
     two_sided = None if sides is None else sides == 2
     buried = np.zeros(len(positions), bool)
     for i, (position, outward) in enumerate(zip(positions, normal)):
@@ -258,22 +275,23 @@ class CyclesBake:
         self.edges = None
         self.planar_edges = None
         self.point_coverage = None
-        geometry = data.point_geometry()
+        solid_faces = data.pos[self.solid] if data.point_pages else None
+        tree = solid_tree(solid_faces) if solid_faces is not None and len(solid_faces) else None
+        geometry = data.point_geometry(contact_tree=tree)
         if geometry is not None:
             length, ids, positions, normals, triangles = geometry
             self.point_ids = ids
             start_burial = perf_counter()
             self.buried = np.zeros(length, bool)
             solid_sides = np.array([row['side'] for row in data.info['materials']], np.uint8)
-            self.buried[ids] = point_burial(positions, normals, data.pos[self.solid],
-                                            solid_sides[data.mat[self.solid]])
+            self.buried[ids] = point_burial(positions, normals, solid_faces,
+                                            solid_sides[data.mat[self.solid]], tree=tree)
             progress('check burial', start_burial, buried=int(self.buried.sum()))
             self.edges = buried_edges(data.point, self.buried)
             coords, directions = np.zeros((length, 3), np.float32), np.zeros((length, 3), np.float32)
-            # Use the mesh positions for gradients. The probe positions
-            # themselves have a small offset off the mesh to avoid self hits.
-            face_rows, corners = np.nonzero(data.point >= 0)
-            coords[data.point[face_rows, corners]] = data.pos[face_rows, corners]
+            # Keep connectivity and flatness tests on the mesh. Light was
+            # measured at the probe centres, so fit gradients there too.
+            coords[ids] = positions
             directions[ids] = normals
             self.planar_edges = planar_point_edges(data.point, data.pos, coords, directions, self.buried)
             page_area = data.page ** 2
