@@ -251,9 +251,8 @@ def test_chart_isolation():
         clean[0, y:y+4, x:x+4] = 1.05
         raw[0, y:y+4, x:x+4] = .5
         mask[0, y:y+4, x:x+4] = True
-    stats = correct_surface(clean, raw, mask, charts=charts)
+    correct_surface(clean, raw, mask, charts=charts)
     np.testing.assert_allclose(clean[0, :32], raw[0, :32], rtol=.01)
-    assert abs(stats['gain'] * (1 + stats['residualBefore']) - 1) < 1e-6
 
     raw = np.ones((1, 64, 128, 3), np.float32)
     raw[:, :, 64:] = .3
@@ -301,6 +300,8 @@ def test_energy_diagnostics():
     charts = [dict(page=0, rect=[x, 0, w, 32]) for x, w in ((0, 30), (30, 1), (31, 1), (32, 32))]
     stats = correct_surface(clean, raw, np.ones(raw.shape[:-1], bool), charts=charts)
     assert .02 < stats['lowLimitShare'] < .04, stats
+    assert stats['gain'] == 1.
+    np.testing.assert_allclose(stats['residualBefore'], stats['corrected'] / stats['raw'] - 1)
     np.testing.assert_allclose(stats['largestResidualChartRaw'], 32 * .7)
     chart_residual = abs(clean[:, :, 30].sum(dtype=np.float64) - raw[:, :, 30].sum(dtype=np.float64))
     np.testing.assert_allclose(stats['largestChartResidual'], chart_residual / raw.sum(dtype=np.float64), rtol=1e-5)
@@ -554,6 +555,67 @@ def test_surface_refill_color():
     np.testing.assert_allclose(clean[0, 12, 12], raw[0, 12, 12] / 25, rtol=1e-6)
 
 
+def test_nearly_uniform_raw_color():
+    raw = np.ones((1, 24, 24, 3), np.float32)
+    mask = np.ones(raw.shape[:-1], bool)
+    tint = np.array([1., 0., -LUMA[0] / LUMA[2]], np.float32)
+    clean = raw + np.linspace(-.04, .04, 24, dtype=np.float32)[None, None, :, None] * tint
+    exact = clean.copy()
+    correct_surface(exact, raw, mask)
+    raw[0, 12, 12, 0] += 1e-5
+    correct_surface(clean, raw, mask)
+    np.testing.assert_allclose(clean, exact, rtol=0, atol=1e-4)
+    np.testing.assert_allclose(clean, 1, rtol=0, atol=.005)
+
+
+def test_uniform_chart_loss():
+    clean = np.full((1, 40, 100, 3), .9, np.float32)
+    mask = np.ones(clean.shape[:-1], bool)
+    charts = [dict(page=0, rect=[0, 0, 60, 40]), dict(page=0, rect=[60, 0, 40, 40])]
+    blotch, seams = [], []
+    for seed in range(24):
+        rng = np.random.default_rng(seed)
+        raw = np.repeat(rng.gamma(6.25, .16, (*mask.shape, 1)).astype(np.float32), 3, axis=-1)
+        fixed = clean.copy()
+        correct_surface(fixed, raw, mask, charts=charts)
+        left, right = fixed[0, :, :60, 0], fixed[0, :, 60:, 0]
+        blotch.append(max(left.std(), right.std()))
+        seams.append(np.sqrt(np.mean((left[:, -1] - right[:, 0])**2)))
+    assert max(blotch) <= .01, max(blotch)
+    assert np.median(seams) <= .015, np.median(seams)
+
+
+def test_surface_gain_transition():
+    for contrast in (.15, .5):
+        changes = []
+        for seed in range(24):
+            rng = np.random.default_rng(seed)
+            light = rng.gamma(6.25, .16, (1, 17, 18, 1)).astype(np.float32)
+            raw = np.repeat(light, 3, axis=-1)
+            clean = np.broadcast_to(1 + contrast * np.linspace(-1, 1, 17, dtype=np.float32)[None, :, None, None],
+                                    raw.shape).copy()
+            small = clean[:, :, :17].copy()
+            correct_surface(small, raw[:, :, :17], np.ones(small.shape[:-1], bool))
+            correct_surface(clean, raw, np.ones(clean.shape[:-1], bool))
+            changes.append(np.sqrt(np.mean((small - clean[:, :, :17])**2)))
+        rms_change = np.sqrt(np.mean(np.square(changes)))
+        assert rms_change <= .025, (contrast, rms_change)
+
+
+def test_surface_rare_samples():
+    clean = np.ones((1, 96, 96, 3), np.float32)
+    mask = np.ones(clean.shape[:-1], bool)
+    for noise in (4, 8):
+        for seed in range(8):
+            rng = np.random.default_rng(seed)
+            raw = np.repeat(rng.gamma(1 / noise**2, noise**2, (*mask.shape, 1)).astype(np.float32),
+                            3, axis=-1)
+            fixed = clean.copy()
+            correct_surface(fixed, raw, mask)
+            error = np.sqrt(np.mean((fixed - clean)**2))
+            assert error <= .01, (noise, seed, error)
+
+
 def test_boundary_noise_and_steps():
     for level, noise in ((.53, .25), (.53, .43), (.53, .75),
                          (.89, 0), (.92, 0), (.95, 0),
@@ -637,6 +699,29 @@ def test_measured_point_noise():
             if name == 'six-point shadow':
                 depth = after[truth == 1].mean() - after[truth < 1].mean()
                 assert depth >= .8 * .24, (noise, depth)
+
+
+def test_resample_noisy_points():
+    from tools.bake_runner.baked.point_light import filter_point_light, noisy_points, point_noise
+
+    width = 32
+    edges = point_grid(width, width)
+    means = []
+    for seed in range(24):
+        rng = np.random.default_rng(seed)
+        # At 256 rays, a Poisson mean of one hit has 100% relative noise.
+        halves = rng.poisson(.5, (2, width**2))
+        level = halves.sum(axis=0).astype(np.float32)
+        raw = np.repeat(level[:, None], 3, axis=1)
+        error = np.repeat((halves[0] - halves[1])[:, None].astype(np.float32), 3, axis=1)
+        noise = point_noise(level, edges, error)
+        ids = noisy_points(level, edges, noise, scale=16., power=2)
+        assert (level[ids] == 0).any()
+        raw[ids] = (level[ids] + rng.poisson(7, len(ids)))[:, None] / 8
+        noise[ids] /= np.sqrt(8)
+        filter_point_light(raw, edges, error, noise=noise)
+        means.append(raw.mean())
+    assert abs(np.mean(means) - 1) <= .05, means
 
 
 def test_filter_points():
@@ -744,12 +829,17 @@ if __name__ == '__main__':
     test_degenerate_receiver_copies()
     test_lamp_dither()
     test_measured_point_noise()
+    test_resample_noisy_points()
     test_filter_points()
     test_flat_point_inset()
     test_boundary_corners()
     test_batched_boundary_reference()
     test_surface_noise_and_missing_light()
+    test_uniform_chart_loss()
+    test_surface_gain_transition()
+    test_surface_rare_samples()
     test_surface_refill_color()
+    test_nearly_uniform_raw_color()
     test_boundary_noise_and_steps()
     test_boundary_brightness()
     test_receiver_copy_hairline()

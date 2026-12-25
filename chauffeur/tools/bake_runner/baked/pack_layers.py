@@ -558,8 +558,7 @@ def whole_chart_gain(clean, residual, clean_sum, delta, variance, count):
         offset = np.where(clean > 0, clean - mean, 0)
         gain += np.divide(slope_delta * offset, clean, out=np.zeros_like(clean), where=clean > 0)
     if has_contrast:
-        # In a dark strip, use its own samples to keep a bright part of the
-        # chart from imposing its correction on a distinct lighting level.
+        # A dark strip can carry a different residual from the bright chart.
         dark = (clean > 0) & (clean < .25 * mean)
         if dark.any():
             dark_clean, dark_residual = clean[dark], residual[dark]
@@ -571,55 +570,88 @@ def whole_chart_gain(clean, residual, clean_sum, delta, variance, count):
     return gain
 
 
-def surface_gain(raw_levels, clean_levels, mask, reach, whole, raw_sum, clean_sum, pixels):
+def window_gain(residual, clean_levels, mask, radius, relative_variance):
     """Estimate the local luma gain, allowing the window to span a light or shadow edge."""
-    residual = raw_levels - clean_levels
-    delta = raw_sum - clean_sum
-    variance = max(0., np.einsum('ij,ij->', residual, residual, dtype=np.float64) - delta**2 / pixels)
-    if whole:
-        return whole_chart_gain(clean_levels, residual, clean_sum, delta, variance, pixels), math.sqrt(variance)
     moments = np.stack((residual, residual**2, clean_levels, clean_levels**2,
                         residual * clean_levels, mask), axis=-1)
     lit = mask & (clean_levels > 1e-10)
     levels = clean_levels[lit]
-    delta, square, clean, clean_square, cross, count = box_sum(moments, reach)[lit].T
+    delta, square, clean, clean_square, cross, count = box_sum(moments, radius)[lit].T
     count = np.maximum(count, 1)
     window_variance = np.maximum(0, square - delta**2 / count)
     contrast = np.maximum(0, clean_square - clean**2 / count)
     covariance = cross - delta * clean / count
     has_contrast = contrast > 1e-6 * clean_square
     slope = np.divide(covariance, contrast, out=np.zeros_like(covariance), where=has_contrast)
-    scatter = np.maximum(0, window_variance - slope * covariance)
-    slope_error = np.sqrt(scatter * contrast / np.maximum(count - 2, 1))
+    # An unlucky window can miss rare bright samples and appear both dark
+    # and quiet. Use the chart's relative noise as a floor at its local light.
+    noise_floor = relative_variance * clean_square
+    degrees = np.maximum(count - 2, 1)
+    scatter = np.maximum(noise_floor, window_variance - slope * covariance)
+    slope_error = np.sqrt(scatter * contrast / degrees)
     slope = np.divide(supported_delta(covariance, slope_error, 2.75), contrast,
                       out=np.zeros_like(slope), where=has_contrast)
 
-    # A well-supported slope lets the correction follow contrast edges.
-    # Increase uncertainty away from the mean, where the fit has less support.
     offset = levels - clean / count
-    leverage = np.divide(offset**2, contrast, out=np.zeros_like(offset), where=(slope != 0) & has_contrast)
-    scatter = np.maximum(0, window_variance - slope * covariance)
-    error = np.sqrt(scatter / np.maximum(count - 2, 1) * (1 / count + leverage))
+    scatter = np.maximum(noise_floor, window_variance - slope * covariance)
+    error = np.sqrt(scatter / (degrees * count))
     correction = supported_delta(delta / count + slope * offset, error, 2.75)
-    # Near black, prefer a proportional gain so a bright neighbour's
-    # absolute residual cannot spill into a much darker texel.
-    relative = np.divide(levels * count, clean, out=np.ones_like(levels, dtype=np.float64), where=clean > 0)
-    dark = relative < .75
-    if dark.any():
-        use_fit = np.maximum(2 * relative[dark] - .5, 0)
-        proportional = relative[dark] * supported_delta(delta[dark] / count[dark], error[dark], 2.75)
-        correction[dark] = use_fit * correction[dark] + (1 - use_fit) * proportional
     gain = np.ones_like(clean_levels)
     gain[lit] += correction / levels
-    return gain, math.sqrt(variance)
+    return gain
 
 
-def apply_color(clean, source, clean_levels, raw_levels, lit, fixed, gain):
+def surface_gain(raw_levels, clean_levels, mask, radius, small_weight, raw_sum, clean_sum, pixels):
+    """Blend the chart fit with a window fit on the remaining chart residual."""
+    residual = raw_levels - clean_levels
+    delta = raw_sum - clean_sum
+    variance = max(0., np.einsum('ij,ij->', residual, residual, dtype=np.float64) - delta**2 / pixels)
+    if small_weight:
+        whole_gain = whole_chart_gain(clean_levels, residual, clean_sum, delta, variance, pixels)
+        if small_weight == 1:
+            return whole_gain
+    chart_delta = supported_total(delta, math.sqrt(variance)) if clean_sum > 1e-10 else 0.
+    chart_gain = 1 + chart_delta / clean_sum if chart_delta else 1.
+    scaled = clean_levels
+    if chart_gain != 1:
+        scaled = clean_levels * chart_gain
+        residual = raw_levels - scaled
+    clean_square_sum = np.einsum('ij,ij->', scaled, scaled, dtype=np.float64)
+    relative_variance = variance / clean_square_sum if clean_square_sum > 0 else 0.
+    gain = window_gain(residual, scaled, mask, radius, relative_variance)
+    if chart_gain > 0 and chart_gain != 1:
+        # Keep a supported chart total from being counted again where the
+        # residual window fit is asymmetric (for example along a chart rim).
+        window_delta = np.einsum('ij,ij->', scaled, gain, dtype=np.float64) - clean_sum * chart_gain
+        total_weight = chart_delta / delta
+        gain -= total_weight * window_delta / (clean_sum * chart_gain)
+    gain *= chart_gain
+    if small_weight:
+        gain += small_weight * (whole_gain - gain)
+    return gain
+
+
+def apply_color(clean, source, clean_levels, raw_levels, lit, fixed, gain, raw_sum):
     # Compare chroma at the same luma, so brightness errors and common RGB
     # sampling noise do not look like a colour shift.
     ratio = np.divide(raw_levels, clean_levels, out=np.zeros_like(raw_levels), where=lit)
-    residual = ratio[..., None] * clean
-    np.subtract(source, residual, out=residual)
+    chroma = (source.sum(axis=(0, 1), dtype=np.float64) / raw_sum).astype(source.dtype)
+    neutral = raw_levels[..., None] * chroma
+    raw_deviation = source - neutral
+    denoised_deviation = ratio[..., None] * clean
+    denoised_deviation -= neutral
+    denoised_deviation[~lit] = 0
+    raw_scatter = np.einsum('ijc,ijc->', raw_deviation, raw_deviation)
+    denoised_scatter = np.einsum('ijc,ijc->', denoised_deviation, denoised_deviation)
+    # A shared chart chroma can remove spatial tint from OIDN. Require the
+    # raw spatial scatter to be small compared with the denoised departure,
+    # since a real colour detail may only cover a few texels.
+    weight = max(0., denoised_scatter - 9 * raw_scatter) / max(denoised_scatter, 1e-12 * raw_sum**2)
+    if weight == 1:
+        clean[:] = np.where(lit, fixed, 0)[..., None] * chroma
+        return
+
+    residual = np.subtract(raw_deviation, denoised_deviation, out=raw_deviation)
     residual[~lit] = 0
     delta = residual.sum(axis=(0, 1), dtype=np.float64)
     count = max(1, np.count_nonzero(lit))
@@ -635,22 +667,16 @@ def apply_color(clean, source, clean_levels, raw_levels, lit, fixed, gain):
         np.maximum(clean, 0, out=clean)
         gain = np.divide(fixed, clean @ LUMA, out=np.zeros_like(fixed), where=lit)
     clean *= np.where(lit, gain, 0)[..., None]
+    if weight:
+        clean += weight * (np.where(lit, fixed, 0)[..., None] * chroma - clean)
 
 
-def correct_color(clean, source, clean_levels, raw_levels, mask, fixed, gain):
+def correct_color(clean, source, clean_levels, raw_levels, mask, fixed, gain, raw_sum):
     lit = mask & (clean_levels > 0)
-    # Raw samples sometimes agree on chroma to float precision, such as
-    # under an unobstructed white sky. That also rules out spatial shifts
-    # in the denoised chroma, even when those shifts average to zero.
-    peak = divmod(raw_levels.argmax(), raw_levels.shape[1])
-    chroma = source[peak] / raw_levels[peak]
-    color_error = raw_levels[..., None] * chroma
-    np.subtract(source, color_error, out=color_error)
-    np.abs(color_error, out=color_error)
-    if (color_error <= 2e-6 * raw_levels[..., None]).all() and np.count_nonzero(raw_levels) > 1:
-        clean[:] = fixed[..., None] * chroma
+    if lit.any():
+        apply_color(clean, source, clean_levels, raw_levels, lit, fixed, gain, raw_sum)
     else:
-        apply_color(clean, source, clean_levels, raw_levels, lit, fixed, gain)
+        clean.fill(0)
 
     missing = mask & ~lit & (raw_levels > 0)
     if missing.any():
@@ -699,8 +725,8 @@ def correct_surface(denoised, raw, covered, factor=1, *, charts=None):
 
     raw_total = sum(region[-2] for region in regions)
     clean_total = sum(region[-1] for region in regions)
-    before_total = low_energy = high_energy = low_max = 0.
-    low_count = layer_variance = 0
+    corrected_total = low_energy = high_energy = low_max = 0.
+    low_count = 0
     chart_totals, highlights = [], []
     for clean, source, mask, raw_levels, clean_levels, raw_sum, clean_sum in regions:
         if raw_sum <= 0:
@@ -708,20 +734,9 @@ def correct_surface(denoised, raw, covered, factor=1, *, charts=None):
             continue
         pixels = np.count_nonzero(mask)
         small_weight = min(1., max(0., 2 - pixels / window_area))
-        # For a small chart use all its samples. Taper the window back to the
-        # blur radius for larger charts so adding a texel cannot switch estimators.
-        reach = radius + round(small_weight * max(0, max(mask.shape) - 1 - radius))
-        whole = reach >= max(mask.shape) - 1
-        gain, error = surface_gain(raw_levels, clean_levels, mask, reach, whole, raw_sum, clean_sum, pixels)
-        layer_variance += error**2
+        gain = surface_gain(raw_levels, clean_levels, mask, radius, small_weight, raw_sum, clean_sum, pixels)
         limited_gain = np.clip(gain, .5, 2)
         fixed = clean_levels * limited_gain
-        fixed_sum = fixed.sum(dtype=np.float64)
-        chart_delta = supported_total(raw_sum - fixed_sum, error) if fixed_sum else 0.
-        if chart_delta:
-            gain *= 1 + chart_delta / fixed_sum
-            np.clip(gain, .5, 2, out=limited_gain)
-            np.multiply(clean_levels, limited_gain, out=fixed)
         low = mask & (gain <= .5)
         low_pixels = np.count_nonzero(low)
         if low_pixels:
@@ -729,28 +744,12 @@ def correct_surface(denoised, raw, covered, factor=1, *, charts=None):
             low_energy += clean_levels[low].sum(dtype=np.float64)
             low_max = max(low_max, np.max(clean_levels, where=low, initial=0))
         high_energy += np.sum(clean_levels, where=mask & (gain >= 2), dtype=np.float64)
-        correct_color(clean, source, clean_levels, raw_levels, mask, fixed, limited_gain)
+        correct_color(clean, source, clean_levels, raw_levels, mask, fixed, limited_gain, raw_sum)
         fixed_sum = fixed.sum(dtype=np.float64)
-        before_total += fixed_sum
-        chart_totals.append((raw_sum, fixed_sum, error**2))
+        corrected_total += fixed_sum
+        chart_totals.append((abs(fixed_sum - raw_sum), raw_sum))
         highlights.append((raw_levels[mask], fixed[mask]))
 
-    gain = 1.
-    if before_total:
-        delta = raw_total - before_total
-        layer_delta = supported_total(delta, math.sqrt(layer_variance))
-        if layer_delta and len(chart_totals) > 1:
-            # A layer-wide gain also reaches charts that already agree with
-            # the raw pass. Require evidence beyond the largest contributor.
-            sign = math.copysign(1., delta)
-            ref, fixed, variance = max(chart_totals, key=lambda row: sign * (row[0] - row[1]))
-            other = sign * (delta - (ref - fixed))
-            error = math.sqrt(max(0., layer_variance - variance))
-            layer_delta *= supported_total(other, error) / other if other > 0 else 0
-        gain += layer_delta / before_total
-    if gain != 1:
-        for clean, *_ in regions:
-            clean *= gain
     brightest_raw = brightest_fixed = 0.
     covered_count = int(np.count_nonzero(covered))
     if highlights:
@@ -758,13 +757,12 @@ def correct_surface(denoised, raw, covered, factor=1, *, charts=None):
         n = min(len(fixed), max(1, math.ceil(covered_count * .01)))
         best = np.argpartition(fixed, -n)[-n:]
         brightest_raw = reference[best].sum(dtype=np.float64)
-        brightest_fixed = fixed[best].sum(dtype=np.float64) * gain
-    largest_difference, chart_reference = max(((abs(fixed * gain - ref), ref) for ref, fixed, _ in chart_totals),
-                                               default=(0., 0.))
-    return dict(raw=float(raw_total), corrected=float(before_total * gain),
+        brightest_fixed = fixed[best].sum(dtype=np.float64)
+    largest_difference, chart_reference = max(chart_totals, default=(0., 0.))
+    return dict(raw=float(raw_total), corrected=float(corrected_total),
                 brightestRaw=float(brightest_raw), brightestCorrected=float(brightest_fixed),
-                residualBefore=float(before_total / raw_total - 1) if raw_total else 0.,
-                gain=float(gain), lowLimitShare=float(low_energy / clean_total) if clean_total else 0.,
+                residualBefore=float(corrected_total / raw_total - 1) if raw_total else 0.,
+                gain=1., lowLimitShare=float(low_energy / clean_total) if clean_total else 0.,
                 highLimitShare=float(high_energy / clean_total) if clean_total else 0.,
                 lowLimitTexelShare=float(low_count / max(covered_count, 1)), lowLimitMax=float(low_max),
                 largestChartResidual=float(largest_difference / raw_total) if raw_total else 0.,

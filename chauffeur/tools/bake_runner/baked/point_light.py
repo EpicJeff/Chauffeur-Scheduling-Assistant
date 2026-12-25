@@ -118,9 +118,19 @@ def point_noise(luma, edges, half_difference):
 
 def noisy_points(luma, edges, noise, scale, power):
     # Edges are sorted by start ID and exclude buried and nonplanar points.
-    start = edges[0]
+    start, end, *_ = edges
+    if not len(start):
+        return start
     points = start[np.r_[True, start[1:] != start[:-1]]]
-    level, sigma = luma[points], noise[points, 3]
+    count = 1 + np.bincount(start, minlength=len(luma))[points]
+    # Size the sampling decision at the patch's light level. A zero from
+    # both passes carries no noise estimate of its own.
+    neighbour_light = np.bincount(start, weights=luma[end], minlength=len(luma))
+    level = (luma[points] + neighbour_light[points]) / count
+    variance = noise[:, 3]**2
+    neighbour_variance = np.bincount(start, weights=variance[end], minlength=len(luma))
+    pooled_sigma = np.sqrt((variance[points] + neighbour_variance[points]) / count)
+    sigma = np.maximum(noise[points, 3], pooled_sigma)
     codes = np.minimum(254, np.floor(255 * (np.minimum(level, scale) / scale)**(1 / power)))
     step = scale * (((codes + 1) / 255)**power - (codes / 255)**power)
     return points[(sigma > .04 * level) & (sigma > step)]
