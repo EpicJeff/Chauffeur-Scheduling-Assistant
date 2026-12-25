@@ -2699,7 +2699,55 @@ await test('Compare cannot open while the next model record is pending',async()=
   } finally { c.cleanup(page); }
 });
 
-for (const pending of ['preview','turn edit']) await test(`failed selection during ${pending} restores the first model`,async()=>{
+for (const next of ['opens', 'fails', 'both fail']) await test(`delete during a pending selection that ${next}`, async () => {
+  const {mountModels} = await import(file('static/twin/library_page/models.js'));
+  let finishDelete, replyToSelection;
+  const c = createHarness({models: [
+    makeModel(LEGACY_ID, {name: 'First'}),
+    makeModel(MODEL_ID, {name: 'Shown'}),
+    makeModel(MODEL_B_ID, {name: 'Requested'}),
+  ], hooks: {
+    async api(path, method) {
+      if (method === 'DELETE' && path === `editor/imports/${MODEL_ID}`) {
+        await new Promise(resolve => { finishDelete = resolve; });
+      }
+      if (method === 'GET' && path === `models/${MODEL_B_ID}`) {
+        return new Promise((resolve, reject) => {
+          replyToSelection = () => next === 'opens' ? resolve(c.models.get(MODEL_B_ID)) : reject(new Error('Requested model unavailable'));
+        });
+      }
+      if (next === 'both fail' && method === 'GET' && path === `models/${LEGACY_ID}`) {
+        throw new Error('Fallback model unavailable');
+      }
+    },
+  }});
+  const page = mountModels(c.host, {api: c.api, initialModelId: MODEL_ID});
+  const tile = id => c.host.querySelector(`[data-model="${id}"]`);
+  try {
+    await page.ready;
+    const deletion = click(c.host.querySelector('[data-action="delete"]'));
+    await waitFor(() => finishDelete, 'delete is in flight');
+    const selection = page.select(MODEL_B_ID);
+    const settledSelection = next === 'opens' ? selection : assert.rejects(selection, /Requested model unavailable/);
+    await waitFor(() => replyToSelection, 'selection is in flight');
+    finishDelete();
+    await waitFor(() => !tile(MODEL_ID), 'deleted model removed from grid');
+    const startedFallbackEarly = c.calls.some(call => call.method === 'GET' && call.path === `models/${LEGACY_ID}`);
+    replyToSelection();
+    await settledSelection;
+    await deletion;
+    if (next === 'both fail') {
+      assert.equal(tile(LEGACY_ID).getAttribute('aria-pressed'), 'false');
+    } else {
+      assert.equal(tile(next === 'opens' ? MODEL_B_ID : LEGACY_ID).getAttribute('aria-pressed'), 'true');
+    }
+    assert.equal(c.calls.filter(call => call.method === 'GET' && call.path === `models/${LEGACY_ID}`).length,
+      next === 'opens' ? 0 : 1, 'fallback runs at most once, after a failed selection');
+    assert.equal(startedFallbackEarly, false, 'fallback waits for the requested model to fail');
+  } finally { c.cleanup(page); }
+});
+
+for (const pending of ['preview','turn edit','refused turn edit']) await test(`failed selection during ${pending} restores the first model`,async()=>{
   const {mountModels}=await import(file('static/twin/library_page/models.js'));
   let releasePreview, releaseEdit;
   const c=createHarness({models:[makeModel(MODEL_ID),makeModel(MODEL_B_ID,{name:'Second'})],hooks:{
@@ -2707,9 +2755,12 @@ for (const pending of ['preview','turn edit']) await test(`failed selection duri
       if (method==='GET' && path===`models/${MODEL_B_ID}`) throw new Error('Second model unavailable');
     },
     async patch(id,body) {
-      if (body.fix) await new Promise(resolve=>{releaseEdit=resolve;});
+      if (!body.fix) return;
+      if (pending==='refused turn edit') throw new Error('Edit refused');
+      await new Promise(resolve=>{releaseEdit=resolve;});
     },
   }});
+  const statusText = () => c.host.querySelector('output[role="status"]').textContent;
   const page=mountModels(c.host,{api:c.api,initialModelId:MODEL_ID,async loadModel(id,kit,late,options) {
     if (pending==='preview' && id===MODEL_ID && options.lodName===null && !releasePreview) {
       await new Promise(resolve=>{releasePreview=resolve;});
@@ -2722,10 +2773,13 @@ for (const pending of ['preview','turn edit']) await test(`failed selection duri
     } else {
       await page.ready;
       await click(compareControl(c.host,'turn-90'));
-      await waitFor(()=>releaseEdit,'turn write in flight');
+      if (pending==='turn edit') await waitFor(()=>releaseEdit,'turn write in flight');
+      else await waitFor(()=>statusText()==='Save failed','turn write refused');
     }
     await assert.rejects(page.select(MODEL_B_ID),/Second model unavailable/);
     if (pending==='preview') assert.ok(page.preview.currentModel,'recovery loads the preview before the stale request returns');
+    if (pending==='turn edit') assert.equal(statusText(),'Saving…');
+    if (pending==='refused turn edit') assert.equal(statusText(),'Save failed');
     releasePreview?.();
     releaseEdit?.();
     await page.ready;
@@ -2737,7 +2791,7 @@ for (const pending of ['preview','turn edit']) await test(`failed selection duri
     }
     assert.ok(page.preview.currentModel);
     assert.equal(compareControl(c.host).disabled,false);
-    assert.match(c.host.textContent,/Saved/);
+    assert.equal(statusText(), pending==='refused turn edit' ? 'Save failed' : 'Saved');
   } finally { releasePreview?.(); releaseEdit?.(); await page.ready; c.cleanup(page); }
 });
 

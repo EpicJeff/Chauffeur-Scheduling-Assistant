@@ -108,6 +108,22 @@ const details = model => model.children.map(({geometry,material}) => [material.u
       }
     }
   }
+  const torus = new THREE.TorusGeometry(2, .3, 24, 64);
+  const reversedNormals = torus.attributes.normal.array.map(n => -n);
+  for (const method of ['merge', 'crude']) {
+    const mesh = await reduce(torus.attributes.position.array, torus.index.array, reversedNormals, method, false, .05);
+    assert.ok(mesh.indices.length < torus.index.count, `${method} reduces the reversed torus`);
+    const point = id => new THREE.Vector3().fromArray(mesh.attributes.position.array, id * 3);
+    const authored = id => new THREE.Vector3().fromArray(mesh.attributes.normal.array, id * 3);
+    for (let i = 0; i < mesh.indices.length; i += 3) {
+      const [a, b, c] = mesh.indices.subarray(i, i + 3);
+      const geometric = point(b).sub(point(a)).cross(point(c).sub(point(a))).normalize();
+      for (const id of [a, b, c]) {
+        assert.ok(authored(id).dot(geometric) <= 1e-6, `${method} face ${i / 3} corner ${id} stays reversed`);
+      }
+    }
+  }
+  torus.dispose();
   // Force the precise winding change Crude can produce during a collapse.
   const geometry = new THREE.PlaneGeometry(1,1,16,16);
   const flip = {getScale:MeshoptSimplifier.getScale, simplifySloppy:input=>[Uint32Array.of(input[0],input[2],input[1]),0]};

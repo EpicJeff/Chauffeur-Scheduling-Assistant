@@ -237,13 +237,17 @@ async function restoreAttributes(part, lists, yieldWork) {
       // for the whole face, and keep the original fallback for mixed faces.
       const useOrdinary = corners.every(corner => corner.ordinaryDot >= .5);
       const useReversed = !useOrdinary && corners.every(corner => corner.reversedDot >= .5);
-      for (const { id, fallback, dot, ordinary, reversed } of corners) {
-        let best = useOrdinary ? ordinary : useReversed ? reversed : fallback;
-        const matched = useOrdinary || useReversed || dot >= .5;
-        const chosenNormal = matched ? best.normal : normal;
+      const onlyReversed = !useOrdinary && !useReversed &&
+        corners.every(({ id }) => sources[id].every(source => source.reversed));
+      const fallbackNormal = onlyReversed ? normal.map(value => -value) : normal;
+      for (const { id, fallback, dot, ordinary, reversed, reversedDot } of corners) {
+        const matchesReversed = useReversed || (onlyReversed && reversedDot >= .5);
+        let best = useOrdinary ? ordinary : matchesReversed ? reversed : fallback;
+        const matched = useOrdinary || matchesReversed || (!onlyReversed && dot >= .5);
+        const chosenNormal = matched ? best.normal : fallbackNormal;
         best = best.vertex || best;
         if (!vertices.has(best)) vertices.set(best, new Map());
-        const variants = vertices.get(best), key = matched ? '' : normal.join(',');
+        const variants = vertices.get(best), key = matched ? '' : chosenNormal.join(',');
         if (!variants.has(key)) {
           variants.set(key, values.position.length / 3);
           values.position.push(positions[id*3], positions[id*3+1], positions[id*3+2]);

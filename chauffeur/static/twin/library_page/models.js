@@ -1616,7 +1616,7 @@ export function mountModels(root, {
         propsHost.replaceChildren(); actionsBar.replaceChildren();
         drawGrid();
         status.textContent = 'Model deleted';
-        if (rows.length) await select(rows[0].id);
+        if (rows.length && !selectionPending) await select(rows[0].id, null, { fallbackOnFailure: false });
       } else {
         drawGrid();
       }
@@ -2066,7 +2066,7 @@ export function mountModels(root, {
     drawGrid();
   }
 
-  async function select(id, entry = null, { skipAutoBuild = false } = {}) {
+  async function select(id, entry = null, { skipAutoBuild = false, fallbackOnFailure = true } = {}) {
     // Keep edits and thumbnails attached to the displayed model until the
     // request succeeds and a different selection can take over.
     const request = ++selectionRequest;
@@ -2085,10 +2085,11 @@ export function mountModels(root, {
           if (current) {
             current = latestRecord(current.id);
             syncOrRenderProperties();
-            status.textContent = 'Saved';
             if (!previewMatchesLevel()) await showPreview({ refit: !loadedCurrentObject() });
             else paintLevelBar();
             queueDeferredThumbnail();
+          } else if (rows.length && fallbackOnFailure) {
+            await select(rows[0].id, null, { fallbackOnFailure: false }).catch(report);
           } else paintCompare();
         }
       }
@@ -2133,7 +2134,7 @@ export function mountModels(root, {
     if (pick) await select(pick);
     else status.textContent = 'Import a model to begin.';
   })().catch(error => {
-    if (!stopped) status.textContent = 'Models could not open. Reload to try again.';
+    if (!stopped && !current) status.textContent = 'Models could not open. Reload to try again.';
     report(error);
   });
 
