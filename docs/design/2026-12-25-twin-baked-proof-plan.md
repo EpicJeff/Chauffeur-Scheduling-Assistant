@@ -87,6 +87,9 @@ Models are not in the light layout, and their merged textures share small swatch
 ## 6. Frame
 
 - **Plain:** colour texture x (live light x detail) + glow, tone mapped in the same shader. Three texture units.
+- **Depth first.** (Added 2026-12-25 after measuring Low on the house copy.) Rooms shade 4.2 to 5.9 layers a pixel, the overview 1.6; the budget is 2. Sorting draws by distance only reaches 3.9 to 4.5, because surfaces are merged across a whole floor. Writing depth first brings it to 1. So settled solid surfaces are drawn twice: depth only, merged into a few position-only meshes for each part that can hide on its own, then colour. The cost is their triangles a second time, about 7 ms for 250k on the panel by the synthetic test, against about 4 ms for each layer saved. The panel decides whether it stays on for the overview.
+- **Settled solids are opaque.** Today the viewer marks every solid surface see-through and clipped, so floors can fade. Baked does that only while a fade is running.
+- **Draws:** Low takes 342 in the overview with looks on: 58 are truly solid or cut-out, 284 marked see-through, most of them solid. Grouped by floor and texture, solids need far fewer.
 - **Rich:** adds surface detail and one captured reflection, for floors, counters, glass and water.
 - Static surfaces are merged by material within a building level, so floors and cutaways still hide on their own. Budget: 150 draws, 250k triangles, 33 ms.
 - Rooms, focus, cutaways, picking, live devices and controls work as on Low. Anything without baked light draws with Low's lighting.
@@ -115,7 +118,8 @@ The projected time is 42 layers x 8 s, about 6 minutes, plus model points at 4 t
 | 32, 33 | Our own baker, and the comparison. Only if the owner asks for the race | Gemini, Claude | Owner's rule |
 | 34 | Baker run from the PC bake runner: all layers, energy match, buried points, packing, upload | Codex | Full bake of the house copy, with time and a seam and leak check by picture |
 | 35 | Adding the layers up; live lamps and time of day (`static/twin/baked/sum.js`) | Codex | Sum equals the reference within 1/255; no work during an orbit |
-| 36 | Plain and rich materials, merged draws, glow | Gemini | Pictures against High; draws, triangles, texture units |
+| 36 | Plain surfaces and models under baked light, depth first, merged draws (`static/twin/baked/frame.js`) | Codex | Layers a pixel, draws and triangles on the house copy; hiding and fades as on Low |
+| 41 | Rich surfaces, lamp glow, smooth edges. Needs real layers from 34 | Gemini | Pictures against High; texture units |
 | 37 | Sun shadow into the light pages | Gemini | Pictures over a day; cost of a page |
 | 38 | Baked as a choice, off by default; out of date and unsupported messages | Codex | Tests, and pictures in the views the owner uses |
 | 9 | Review, land as a piece, panel readings | Claude | 33 ms go, 33 to 50 owner decides, above 50 stop |
