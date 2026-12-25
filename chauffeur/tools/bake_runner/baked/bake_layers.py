@@ -18,7 +18,7 @@ from pack_layers import (BakeFolder, buried_edges, check_readback_limit, clip_la
                          correct_surface, detail_ratio, fill_gutter, gutter_map, receiver_copy_map,
                          repair_points, repair_readback, uv_double_area)
 
-from point_light import filter_point_light, planar_point_edges
+from point_light import LUMA, filter_point_light, noisy_points, planar_point_edges, point_noise
 from point_samples import BOUNDARY_INSET, boundary_inset, legacy_inset, unit
 
 PROGRESS = sys.stdout
@@ -78,7 +78,7 @@ class SceneExport:
                         if uv_double_area(np.asarray(uv).reshape(3, 2)) >= area_limit)
         return required
 
-    def point_geometry(self, inset=BOUNDARY_INSET, contact_tree=None):
+    def point_geometry(self, inset=BOUNDARY_INSET):
         faces, corners = np.nonzero(self.point >= 0)
         if not len(faces):
             return None
@@ -108,19 +108,7 @@ class SceneExport:
             point[faces, corners] = lookup[ids]
             starts = sorted(model['first'] for model in self.info.get('models', ()))
             groups = np.searchsorted(starts, present, side='right') if starts else np.zeros(len(pos), np.int32)
-            legacy = toward
-            toward = boundary_inset(pos, normal, plane, self.pos, point, groups, legacy, inset)
-            if contact_tree is not None:
-                # A perpendicular solid in direct contact with a flat edge
-                # casts a real contact shadow. Query across the original edge
-                # from just inside the face. The sub-mm reach leaves a door's
-                # millimetre-scale clearance open, even at a recessed jamb.
-                moved = np.flatnonzero((toward != 0).any(axis=1) & (toward != legacy).any(axis=1))
-                outward = -unit(toward[moved])
-                origins = pos[moved] + normal[moved] * .001 - outward * .0002
-                for point_id, origin, ray in zip(moved, origins, outward):
-                    if contact_tree.ray_cast(Vector(origin), Vector(ray), .0006)[0] is not None:
-                        toward[point_id] = legacy[point_id]
+            toward = boundary_inset(pos, normal, plane, self.pos, point, groups, toward, inset)
         pos = pos + toward + normal * .001
         tangent_axis = np.eye(3, dtype=np.float32)[np.argmin(np.abs(normal), axis=1)]
         tangent = unit(np.cross(tangent_axis, normal)) * .0001
@@ -277,10 +265,11 @@ class CyclesBake:
         self.point_coverage = None
         solid_faces = data.pos[self.solid] if data.point_pages else None
         tree = solid_tree(solid_faces) if solid_faces is not None and len(solid_faces) else None
-        geometry = data.point_geometry(contact_tree=tree)
+        geometry = data.point_geometry()
         if geometry is not None:
             length, ids, positions, normals, triangles = geometry
             self.point_ids = ids
+            self.point_triangles = triangles
             start_burial = perf_counter()
             self.buried = np.zeros(length, bool)
             solid_sides = np.array([row['side'] for row in data.info['materials']], np.uint8)
@@ -294,17 +283,9 @@ class CyclesBake:
             coords[ids] = positions
             directions[ids] = normals
             self.planar_edges = planar_point_edges(data.point, data.pos, coords, directions, self.buried)
-            page_area = data.page ** 2
             self.point_coverage = np.zeros((data.point_pages, data.page, data.page), bool)
             self.point_coverage.ravel()[ids] = True
-            pages, within = np.divmod(ids, page_area)
-            y, x = np.divmod(within, data.page)
-            texel = np.stack([x, y], axis=1)
-            uv = (texel[:, None] + [[0, 0], [1, 0], [.5, 1]]) / data.page
-            mats = np.full(len(ids), -1, np.int32)
-            self.probe = self._mesh('Probes', triangles, None, uv, mats, pages, self.probe_images)
-            for ray in ('camera', 'diffuse', 'glossy', 'transmission', 'volume_scatter', 'shadow'):
-                setattr(self.probe, f'visible_{ray}', False)
+            self.probe = self._probe_mesh('Probes', triangles, ids, data.page, self.probe_images)
         progress('build points', started, points=0 if geometry is None else len(ids),
                  buried=0 if self.buried is None else int(self.buried.sum()))
 
@@ -312,6 +293,17 @@ class CyclesBake:
     def _images(name, size, pages):
         return [bpy.data.images.new(f'{name} {i}', size, size, alpha=True, float_buffer=True, is_data=True)
                 for i in range(pages)]
+
+    def _probe_mesh(self, name, triangles, ids, size, images):
+        pages, within = np.divmod(ids, size**2)
+        y, x = np.divmod(within, size)
+        texel = np.stack([x, y], axis=1)
+        uv = (texel[:, None] + [[0, 0], [1, 0], [.5, 1]]) / size
+        mats = np.full(len(ids), -1, np.int32)
+        probe = self._mesh(name, triangles, None, uv, mats, pages, images)
+        for ray in ('camera', 'diffuse', 'glossy', 'transmission', 'volume_scatter', 'shadow'):
+            setattr(probe, f'visible_{ray}', False)
+        return probe
 
     def _material(self, index, page, images):
         image = images[page] if page >= 0 else None
@@ -548,7 +540,7 @@ class CyclesBake:
                 raise BakeError(str(error)) from error
         return rgb, covered
 
-    def points(self, *, indirect=False):
+    def points(self, *, indirect=False, cap=math.inf, power=2, surface_max=0.):
         split = self.planar_edges is not None and len(self.planar_edges[0]) > 0
         pixels = self._point_pass(128 if split else 256, indirect)
         if split:
@@ -566,13 +558,63 @@ class CyclesBake:
             pixels += second
             pixels *= .5
             del second
+            started = perf_counter()
+            noisy_count = extra_samples = 0
+            scale = min(cap, max(surface_max, float(pixels.max(initial=0))))
+            noise = None
+            if scale > 0 and half_difference.any():
+                luma = pixels[:size] @ LUMA
+                noise = point_noise(luma, self.planar_edges, half_difference)
+                ids = noisy_points(luma, self.planar_edges, noise, scale, power)
+                if len(ids):
+                    extra_samples = self._resample_points(pixels, noise, ids, indirect)
+                    noisy_count = len(ids) if extra_samples else 0
+            self.last_readback.update(resampledPoints=noisy_count, extraSamples=extra_samples,
+                                      resampleSeconds=round(perf_counter() - started, 3))
         if self.buried is not None:
             started = perf_counter()
             if split:
-                filter_point_light(pixels, self.planar_edges, half_difference)
+                filter_point_light(pixels, self.planar_edges, half_difference, noise=noise)
             repair_points(pixels, self.data.point, self.buried, edges=self.edges)
             self.last_readback['filterSeconds'] = round(perf_counter() - started, 3)
         return pixels
+
+    def _resample_points(self, pixels, noise, ids, indirect):
+        base = self.last_readback
+        # Price the extra rays using the two passes on this scene. Reserve
+        # two seconds for selection, a compact target and Cycles setup.
+        # For tiny fixtures the operator is dominated by launch time, so
+        # avoid treating the few hundred extra rays as another full launch.
+        rays_per_second = 256 * max(256, len(self.point_ids)) / max(.001, base['operatorSeconds'])
+        samples = min(1792, 128 * int(4 * rays_per_second / (128 * len(ids))))
+        if samples == 0:
+            return 0
+        packed = np.arange(len(ids))
+        size = min(1024, 64 * math.ceil(math.sqrt(len(ids)) / 64))
+        pages = math.ceil(len(ids) / size**2)
+        images = self._images('Point resamples', size, pages)
+        triangles = self.point_triangles[np.searchsorted(self.point_ids, ids)]
+        expected = (np.arange(pages * size**2) < len(ids)).reshape(pages, size, size)
+        probe = self._probe_mesh('Point resamples', triangles, packed, size, images)
+        cycles = self.scene.cycles
+        seed, mesh = cycles.seed, probe.data
+        try:
+            cycles.seed = seed ^ 4
+            extra, covered = self._bake(probe, images, size, samples, 'raw', indirect, expected=expected)
+            if not covered[expected].all():
+                raise BakeError('The extra model point bake is missing texels.')
+        finally:
+            cycles.seed = seed
+            bpy.data.objects.remove(probe, do_unlink=True)
+            bpy.data.meshes.remove(mesh)
+            for image in images:
+                bpy.data.materials.remove(self.materials.pop((-1, image)))
+                bpy.data.images.remove(image)
+        total = 256 + samples
+        pixels[ids] += (samples / total) * (extra.reshape(-1, 3)[:len(ids)] - pixels[ids])
+        noise[ids] *= math.sqrt(256 / total)
+        self.last_readback = {key: base[key] + amount for key, amount in self.last_readback.items()}
+        return samples
 
     def _point_pass(self, samples, indirect):
         rgb, covered = self._bake(self.probe, self.probe_images, self.data.page, samples, 'raw', indirect,
@@ -666,7 +708,8 @@ def bake_layers(data, folder):
         if not high and data.point_pages:
             progress('fill gutters', started, layer=layer)
             started = perf_counter()
-            points = bake.points(indirect=kind == 'sun') if rgb is not None else None
+            points = bake.points(indirect=kind == 'sun', cap=cap, power=fields.get('power', 2),
+                                 surface_max=float(rgb.max(initial=0))) if rgb is not None else None
             progress('bake points', started, layer=layer, **(bake.last_readback if points is not None else {}))
             started = perf_counter()
             if points is not None:

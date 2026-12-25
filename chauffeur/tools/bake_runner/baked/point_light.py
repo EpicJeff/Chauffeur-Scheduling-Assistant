@@ -100,27 +100,43 @@ def fit_point_patches(coords, measured, light, sigma):
     return accepted, predicted
 
 
-def filter_point_light(rgb, edges, half_difference):
-    """Move the two-pass mean only within its measured sampling uncertainty."""
-    start, end, x, y, positions = edges
+def point_noise(luma, edges, half_difference):
+    start, end, *_ = edges
+    # The signed half difference estimates the standard error of the mean.
+    # Pool relative variance over the mesh so one unusually small difference
+    # doesn't set the budget, and bright points don't set it for dim ones.
+    scale = np.maximum(luma, np.finfo(np.float32).tiny)
+    difference = half_difference / scale[:, None]
+    variance = np.column_stack((difference, difference @ LUMA))**2
+    count = 1 + np.bincount(start, minlength=len(luma))
+    for _ in range(4):
+        variance = (variance + np.column_stack([
+            np.bincount(start, weights=variance[end, channel], minlength=len(luma))
+            for channel in range(4)])) / count[:, None]
+    return np.sqrt(variance) * luma[:, None]
+
+
+def noisy_points(luma, edges, noise, scale, power):
+    # Edges are sorted by start ID and exclude buried and nonplanar points.
+    start = edges[0]
+    points = start[np.r_[True, start[1:] != start[:-1]]]
+    level, sigma = luma[points], noise[points, 3]
+    codes = np.minimum(254, np.floor(255 * (np.minimum(level, scale) / scale)**(1 / power)))
+    step = scale * (((codes + 1) / 255)**power - (codes / 255)**power)
+    return points[(sigma > .04 * level) & (sigma > step)]
+
+
+def filter_point_light(rgb, edges, half_difference, *, noise=None):
+    """Move the measured mean only within its sampling uncertainty."""
+    start = edges[0]
     if not len(start) or not half_difference.any():
         return
     size = int(start.max()) + 1
     rgb = rgb[:size]
     luma = rgb @ LUMA
     raw = rgb.copy()
-    # The signed half difference estimates the standard error of the mean.
-    # Pool relative variance over the mesh so one unusually small difference
-    # doesn't set the budget, and bright points don't set it for dim ones.
-    scale = np.maximum(luma, np.finfo(np.float32).tiny)
-    difference = half_difference[:size] / scale[:, None]
-    variance = np.column_stack((difference, difference @ LUMA))**2
-    count = 1 + np.bincount(start, minlength=size)
-    for _ in range(4):
-        variance = (variance + np.column_stack([
-            np.bincount(start, weights=variance[end, channel], minlength=size)
-            for channel in range(4)])) / count[:, None]
-    noise = np.sqrt(variance) * luma[:, None]
+    if noise is None:
+        noise = point_noise(luma, edges, half_difference[:size])
 
     smooth_point_light(rgb, raw, edges, luma, noise[:, 3])
     np.clip(rgb, raw - 2 * noise[:, :3], raw + 2 * noise[:, :3], out=rgb)

@@ -126,10 +126,10 @@ def calibrate(folder):
     reference = probes(4096)
     unfiltered = None
 
-    def capture_mean(pixels, edges, half_difference):
+    def capture_mean(pixels, edges, half_difference, *, noise):
         nonlocal unfiltered
         unfiltered = pixels[:len(coords)].mean(axis=1)
-        filter_point_light(pixels, edges, half_difference)
+        filter_point_light(pixels, edges, half_difference, noise=noise)
 
     started = perf_counter()
     with patch('bake_layers.filter_point_light', side_effect=capture_mean):

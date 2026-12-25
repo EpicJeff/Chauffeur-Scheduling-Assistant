@@ -27,7 +27,7 @@ def box(low, high):
     return np.concatenate(sides)
 
 
-def evaluate(folder, name, x, z, lamp, blockers, distances, *, contact=None, frame=None, gap=False):
+def evaluate(folder, name, x, z, lamp, blockers, distances, *, frame=None, gap=False):
     import numpy as np
     from bake_layers import CyclesBake, SceneExport, z_up
     from point_light import planar_point_edges
@@ -77,7 +77,7 @@ def evaluate(folder, name, x, z, lamp, blockers, distances, *, contact=None, fra
     u = (xx - x[col]) / (x[col+1] - x[col])
     v = (zz - z[row]) / (z[row+1] - z[row])
     lower = row * len(x) + col
-    mask = contact(xx, zz) if contact else np.ones(reference.shape, bool)
+    edge = xx - x[0] < .02
 
     def measure(rgb):
         values = rgb[:len(vertices)].mean(axis=1)
@@ -87,7 +87,8 @@ def evaluate(folder, name, x, z, lamp, blockers, distances, *, contact=None, fra
                         + np.maximum(u - v, 0) * values[lower + 1]
                         + np.maximum(v - u, 0) * values[lower + len(x)])
         error = np.abs(interpolated - reference) / reference.mean()
-        result = dict(rms=float(np.sqrt(np.mean(error[mask]**2))), worst=float(error[mask].max()))
+        result = dict(rms=float(np.sqrt(np.mean(error**2))), worst=float(error.max()),
+                      touchingEdgePeak=float(error[edge].max()))
         if door:
             # The physical jamb shadow occupies the first few centimetres.
             # Measure its spill across the rest of the first column of triangles.
@@ -109,7 +110,7 @@ def evaluate(folder, name, x, z, lamp, blockers, distances, *, contact=None, fra
         return planar_point_edges(triangles, faces, mesh, normals, buried)
 
     for distance in distances:
-        with patch.object(scene, 'point_geometry', lambda contact_tree: geometry(distance, contact_tree)):
+        with patch.object(scene, 'point_geometry', lambda: geometry(distance)):
             if distance is None:
                 with patch('bake_layers.planar_point_edges', side_effect=legacy_edges):
                     sample = CyclesBake(scene)
@@ -123,8 +124,8 @@ def evaluate(folder, name, x, z, lamp, blockers, distances, *, contact=None, fra
             clear = measure(sample.points())['leftEdge']
             assert min(clear[1:-1]) > .3, clear
             rows['withoutFrame'] = {'leftEdge': clear}
-    print(json.dumps(dict(check=name, referenceMean=float(reference[mask].mean()),
-                          referenceMin=float(reference[mask].min()), actual=actual, sweep=rows)), flush=True)
+    print(json.dumps(dict(check=name, referenceMean=float(reference.mean()),
+                          referenceMin=float(reference.min()), actual=actual, sweep=rows)), flush=True)
     return actual, rows
 
 
@@ -148,6 +149,13 @@ def check_point_insets(folder):
     # narrow physical shadow is still included in the full-face comparison.
     assert door['spillRms'] <= .06 and door['spillWorst'] <= .16
 
+    closed_frame = np.concatenate([box((-.07, -.08, -.07), (0, .047, 2.17)),
+                                   box((.87, -.08, -.07), (.94, .047, 2.17)),
+                                   box((0, -.08, 2.1), (.87, .047, 2.17))])
+    zero_gap, before = evaluate(folder, 'door touching jamb', x, z, source([-.85, 1.35, 1.1], 7),
+                                body, [None], frame=closed_frame)
+    assert zero_gap['rms'] <= .65 * before['None']['rms'], (zero_gap, before)
+
     def area(origin, half_width, half_depth):
         return source(origin, 7, piece=dict(u=[half_width, 0, 0], v=[0, 0, half_depth]), normal=[0, -1, 0])
 
@@ -157,6 +165,7 @@ def check_point_insets(folder):
     assert cabinet_gap['rms'] <= .05, cabinet_gap
     wall = box((-.12, -.35, -.4), (0, .38, 2.5))
     cabinet, before = evaluate(folder, 'cabinet side at wall', np.linspace(0, .87, 11), np.linspace(0, 2.1, 15),
-                               area([-.15, 1.3, 1.06], .45, .35), wall, [None],
-                               contact=lambda xx, zz: (xx < .22) & (zz > .25) & (zz < 1.85))
-    assert cabinet['rms'] <= before['None']['rms']
+                               area([-.15, 1.3, 1.06], .45, .35), wall, [None])
+    # A fine cabinet grid confines the error to the contact. Limit whole-face
+    # RMS to 3% of mean reference light, as for filtered point lighting.
+    assert cabinet['rms'] <= .03, (cabinet, before)
