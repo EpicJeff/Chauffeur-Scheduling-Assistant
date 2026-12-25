@@ -22,9 +22,9 @@ def test_content():
     for host in [b['openings'][0], b['items'][0], b['fireplaces'][0],
                  b['porches_detail'][0]['doors'][0], b['porches_detail'][0]['fireplaces'][0],
                  s['fireplaces'][0], s['planting'][0], s['furniture'][0]]:
-        host.update(texture_density=22, keep_materials=True)
+        host.update(texture_density=22, keep_materials=True, normal_maps=True)
         assert fingerprint(look_hosts) == before
-    s['compose_overrides']['properties'] = {'plant-1': {'texture_density': 40, 'keep_materials': False}}
+    s['compose_overrides']['properties'] = {'plant-1': {'texture_density': 40, 'keep_materials': False, 'normal_maps': True}}
     assert fingerprint(look_hosts) == before
     null_site = {'site': None}
     assert len(fingerprint(null_site)) == 32

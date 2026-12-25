@@ -18,12 +18,17 @@ class ModelParts(unittest.TestCase):
         self.assertEqual(mp.validate_texture_density(12.5), 12.5)
         self.assertIs(mp.validate_keep_materials(False), False)
         self.assertIsNone(mp.validate_keep_materials(None, per_copy=True))
+        self.assertIs(mp.validate_normal_maps(False), False)
+        self.assertIs(mp.validate_normal_maps(True, per_copy=True), True)
+        self.assertIsNone(mp.validate_normal_maps(None, per_copy=True))
         for bad in (True, False, 0, -1, float('nan'), float('inf'), float('-inf'), '12'):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 mp.validate_texture_density(bad)
         for bad in (0, 1, 'true', None):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 mp.validate_keep_materials(bad)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                mp.validate_normal_maps(bad)
 
     def test_part_keys(self):
         self.assertEqual(mp.part_keys(['Wood', None, 'Wood', '', 'Metal', 'Wood']),

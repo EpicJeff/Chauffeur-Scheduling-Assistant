@@ -90,10 +90,13 @@ def _parts(value):
         raise ValueError('Model parts must be a list.')
     seen = set()
     for part in value:
-        if (not isinstance(part, dict) or set(part) != {'key', 'name', 'triangles', 'has_uv', 'opaque'}
+        fields = {'key', 'name', 'triangles', 'has_uv', 'opaque'}
+        flags = {'has_normal_map', 'skinned', 'morph'}
+        if (not isinstance(part, dict) or set(part) - flags != fields
                 or not isinstance(part['key'], str) or not part['key'].strip()
                 or part['key'] in seen or not (part['name'] is None or isinstance(part['name'], str))
                 or type(part['triangles']) is not int or part['triangles'] < 0
+                or any(type(part.get(flag, False)) is not bool for flag in flags)
                 or type(part['has_uv']) is not bool or type(part['opaque']) is not bool):
             raise ValueError('Each part needs a unique key, name, triangle count, has_uv and opaque flags.')
         seen.add(part['key'])
@@ -226,6 +229,8 @@ def update(asset_id, changes, revision):
             record['texture_density'] = twin_model_parts.validate_texture_density(changes['texture_density'])
         if 'keep_materials' in changes:
             record['keep_materials'] = twin_model_parts.validate_keep_materials(changes['keep_materials'])
+        if 'normal_maps' in changes:
+            record['normal_maps'] = twin_model_parts.validate_normal_maps(changes['normal_maps'])
         if 'fix' in changes:
             record['fix'] = twin_model_parts.validate_fix(changes['fix'])
         if 'materials' in changes:

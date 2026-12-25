@@ -85,7 +85,7 @@ const tests={
   const after=structuredClone(before),ab=after.buildings[0],as=after.site;
   for(const host of [...ab.items,...ab.openings,...ab.fireplaces,...ab.porches[0].doors,
                      ...ab.porches[0].fireplaces,...as.fireplaces,...as.furniture,...as.planting]) {
-   Object.assign(host,{texture_density:48,keep_materials:true});
+   Object.assign(host,{texture_density:48,keep_materials:true,normal_maps:true});
   }
   const atlas=atlasFor(before),next=atlasFor(after);
   assert.equal(next.key,atlas.key);

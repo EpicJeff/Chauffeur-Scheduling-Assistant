@@ -1,0 +1,333 @@
+from twin_live_node_rig import run
+
+DRIVER = r"""
+{
+const {crc32, deflateSync, inflateSync} = await import('node:zlib');
+const {GLTFLoader} = await import('three/addons/loaders/GLTFLoader.js');
+const {makeLook} = await import(file('static/twin/look_maker.js'));
+const {bakeLook} = await import(file('static/twin/look_worker.js'));
+globalThis.FileReader = class {
+  readAsArrayBuffer(blob) { blob.arrayBuffer().then(data => { this.result = data; this.onloadend(); }); }
+};
+globalThis.ProgressEvent ??= class extends Event {
+  constructor(type,init) { super(type); Object.assign(this,init); }
+};
+const chunk = (type,data) => {
+  const tag = Buffer.from(type), length = Buffer.alloc(4), crc = Buffer.alloc(4);
+  length.writeUInt32BE(data.length); crc.writeUInt32BE(crc32(Buffer.concat([tag,data])));
+  return Buffer.concat([length,tag,data,crc]);
+};
+const encode = ({width,height,pixels}) => {
+  const stride = 4*width+1, rows = Buffer.alloc(stride*height), header = Buffer.alloc(13);
+  for (let y=0; y<height; y++) rows.set(pixels.subarray(4*width*y,4*width*(y+1)),y*stride+1);
+  header.writeUInt32BE(width); header.writeUInt32BE(height,4); header[8]=8; header[9]=6;
+  return new Blob([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',header),
+    chunk('IDAT',deflateSync(rows)),chunk('IEND',Buffer.alloc(0))],{type:'image/png'});
+};
+globalThis.self = globalThis;
+globalThis.createImageBitmap = async blob => {
+  const png = Buffer.from(await blob.arrayBuffer()), width = png.readUInt32BE(16), height = png.readUInt32BE(20);
+  const rows = inflateSync(png.subarray(41,41+png.readUInt32BE(33))), data = new Uint8Array(width*height*4);
+  for (let y=0; y<height; y++) data.set(rows.subarray(y*(width*4+1)+1,(y+1)*(width*4+1)),y*width*4);
+  return {width,height,data,close(){}};
+};
+const make = (model,look,options) => makeLook(model,look,{encode,runWorker:bakeLook,...options});
+const model = new THREE.Group();
+for (const [i,color] of ['#b13422','#b13422','#395ba5'].entries()) {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({color,roughness:.65}));
+  mesh.userData.partKey = `part-${i}`;
+  mesh.position.x = i * 2;
+  model.add(mesh);
+}
+model.userData.modelSize = [5,1,1];
+const look = {asset:'import-test',density:8,scale:1,parts:{},apart:[],normals:false};
+const plain = await make(model,look);
+assert.equal(plain.info.draws,1);
+assert.equal(plain.info.triangles,36);
+assert.ok(plain.info.width <= 8 && plain.info.height <= 8);
+assert.ok(Math.abs(plain.root.children[0].material.roughness-.65) < 1e-6);
+assert.equal(plain.root.children[0].material.normalMap,null);
+assert.equal(plain.root.userData.modelLook.asset,look.asset);
+assert.equal(new DataView(plain.bytes).getUint32(0,true),0x46546c67);
+const reloaded = await new GLTFLoader().parseAsync(plain.bytes,'');
+assert.deepEqual(reloaded.scene.children[0].userData.modelLook,JSON.parse(JSON.stringify(plain.root.userData.modelLook)));
+const loadedMesh = reloaded.scene.children[0].children[0];
+assert.equal(loadedMesh.geometry.index.count,plain.root.children[0].geometry.index.count);
+assert.equal(loadedMesh.material.map.image.width,plain.info.width);
+const again = await make(model,{...look,normals:true});
+assert.deepEqual(plain.bytes,again.bytes);
+assert.equal(model.children[1].position.x,2);
+assert.equal(model.children[0].geometry.attributes.uv.count,24);
+const controller = new AbortController();
+await assert.rejects(make(model,look,{signal:controller.signal,runWorker:() => {
+  controller.abort();
+  return new Promise(() => {});
+}}), {name:'AbortError'});
+
+const texture = (width,height,pixel,srgb = false) => {
+  const data = Uint8Array.from(Array.from({length:width*height},(_,i) => pixel(i%width,i/width|0)).flat());
+  const map = new THREE.DataTexture(data,width,height);
+  map.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  return map;
+};
+const solid = (r,g,b) => texture(4,4,() => [r,g,b,255]);
+const read = (map,uv) => {
+  const {width,height,data} = map.image, coordinates = uv.clone().applyMatrix3(map.matrix);
+  const x = coordinates.x*width-.5, y = (map.flipY ? 1-coordinates.y : coordinates.y)*height-.5;
+  const ix = Math.floor(x), iy = Math.floor(y);
+  const index = (n,size,mode) => {
+    if (mode === THREE.RepeatWrapping) return THREE.MathUtils.euclideanModulo(n,size);
+    if (mode === THREE.MirroredRepeatWrapping) {
+      const k = THREE.MathUtils.euclideanModulo(n,2*size);
+      return k < size ? k : 2*size-1-k;
+    }
+    return THREE.MathUtils.clamp(n,0,size-1);
+  };
+  const at = (i,j,c) => data[4*(index(j,height,map.wrapT)*width+index(i,width,map.wrapS))+c];
+  const mix = THREE.MathUtils.lerp;
+  return [0,1,2].map(c => mix(mix(at(ix,iy,c),at(ix+1,iy,c),x-ix),
+    mix(at(ix,iy+1,c),at(ix+1,iy+1,c),x-ix),y-iy));
+};
+let seed = 9437;
+const random = () => (seed = (Math.imul(seed,1664525)+1013904223)>>>0)/2**32;
+const hit = (root,point,normal) => new THREE.Raycaster(point.clone().addScaledVector(normal,2),normal.clone().negate())
+  .intersectObject(root,true)[0];
+const checkColors = (source,result,points) => {
+  source.updateMatrixWorld(true); result.root.updateMatrixWorld(true);
+  for (const {point,normal,expected} of points) {
+    const a = hit(source,point,normal), b = hit(result.root,point,normal);
+    assert.ok(a && b,'both meshes cover the point');
+    const target = expected(a), actual = read(b.object.material.map,b.uv);
+    for (let i=0; i<3; i++) assert.ok(Math.abs(actual[i]-target[i]) <= 2,JSON.stringify({actual,target}));
+  }
+};
+
+const box = new THREE.Group();
+const boxMaps = Array.from({length:6},(_,face) => texture(8,8,(x,y) =>
+  [x<4 ? 210 : 25,y<4 ? 42 : 180,28+38*face,255],true));
+box.add(new THREE.Mesh(new THREE.BoxGeometry(),boxMaps.map(map => new THREE.MeshStandardMaterial({map}))));
+const bakedBox = await make(box,{...look,density:32});
+const points = [];
+const faceAxes = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
+for (const axis of faceAxes) for (let i=0; i<18; i++) {
+  const coordinate = () => (random()<.5 ? -1 : 1)*(.18+random()*.13);
+  points.push({point:new THREE.Vector3(...axis.map(n => n ? n*.5 : coordinate())),normal:new THREE.Vector3(...axis),
+    expected:a => read(boxMaps[a.face.materialIndex],a.uv)});
+}
+checkColors(box,bakedBox,points);
+
+const surface = (material,w=1,h=1) => new THREE.Mesh(new THREE.PlaneGeometry(w,h),material);
+for (const flipY of [false,true]) {
+  const map = texture(8,8,(x,y) => [31*x,29*y,70,255]);
+  map.channel = 1; map.flipY = flipY; map.wrapS = THREE.MirroredRepeatWrapping; map.wrapT = THREE.RepeatWrapping;
+  map.rotation = .24; map.repeat.set(1.6,1.4); map.offset.set(.22,-.27); map.updateMatrix();
+  const mesh = surface(new THREE.MeshStandardMaterial({map}));
+  const uv1 = mesh.geometry.attributes.uv.clone();
+  for (let i=0; i<uv1.count; i++) uv1.setXY(i,uv1.getX(i)*.8+.1,uv1.getY(i)*.8+.05);
+  mesh.geometry.setAttribute('uv1',uv1);
+  const group = new THREE.Group(); group.add(mesh);
+  const result = await make(group,{...look,density:64});
+  const comparisons = [];
+  for (let i=0; i<70; i++) {
+    const point = new THREE.Vector3(random()*.7-.35,random()*.7-.35,0);
+    const u = point.x+.5, v = point.y+.5;
+    const coords = new THREE.Vector2(u*.8+.1,v*.8+.05);
+    const sampled = coords.clone().applyMatrix3(map.matrix);
+    if (Math.abs(8*sampled.x-Math.round(8*sampled.x-.5)-.5)<.12 ||
+        Math.abs(8*sampled.y-Math.round(8*sampled.y-.5)-.5)<.12) continue;
+    comparisons.push({point,normal:new THREE.Vector3(0,0,1),
+      expected:() => read(map,coords).map(value => 255*(value/255<=.0031308 ? 12.92*value/255 : 1.055*(value/255)**(1/2.4)-.055))});
+  }
+  checkColors(group,result,comparisons);
+}
+
+const parts = new THREE.Group(), gray = new THREE.MeshStandardMaterial();
+const mirror = surface(gray); mirror.scale.x = -1; parts.add(mirror);
+const twoSided = surface(new THREE.MeshStandardMaterial({side:THREE.DoubleSide,roughness:.5,metalness:.8}));
+twoSided.position.x=2; parts.add(twoSided);
+const thinGlass = surface(new THREE.MeshStandardMaterial({transparent:true,opacity:.3}));
+thinGlass.userData.partKey='glass'; parts.add(thinGlass);
+const glow = surface(new THREE.MeshStandardMaterial());
+glow.userData.partKey='glow'; parts.add(glow);
+const merged = await make(parts,{...look,apart:['glow','glass']});
+assert.equal(merged.info.draws,4);
+assert.equal(merged.info.triangles,8);
+const atlasMeshes = merged.root.children.filter(child => child.userData.partKey === '@look');
+assert.equal(atlasMeshes[0].material.map,atlasMeshes[1].material.map);
+assert.equal(atlasMeshes[0].material.roughnessMap,atlasMeshes[0].material.metalnessMap);
+const [a,b,c] = Array.from(atlasMeshes[0].geometry.index.array.slice(0,3),i =>
+  new THREE.Vector3().fromBufferAttribute(atlasMeshes[0].geometry.attributes.position,i));
+assert.ok(b.clone().sub(a).cross(c.clone().sub(a)).z>0);
+const retained = [];
+merged.root.traverse(node => {if (node.userData.partKey === 'glass' || node.userData.partKey === 'glow') retained.push(node);});
+assert.deepEqual(retained.map(node => node.userData.partKey),['glass','glow']);
+
+const vertexGroup = new THREE.Group(), painted = surface(new THREE.MeshStandardMaterial({vertexColors:true}));
+painted.geometry.setAttribute('color',new THREE.Float32BufferAttribute([1,0,0, 0,1,0, 0,0,1, 1,1,1],3));
+vertexGroup.add(painted);
+let vertexLook = await make(vertexGroup,{...look,density:24});
+assert.ok(vertexLook.info.width >= 32);
+painted.geometry.attributes.color.array.fill(.5);
+vertexLook = await make(vertexGroup,look);
+assert.equal(vertexLook.info.width,4);
+assert.ok(Math.abs(vertexLook.root.children[0].material.map.image.data[0]-188)<=1);
+const tiny = surface(new THREE.MeshStandardMaterial({map:boxMaps[0]}),.002,.002);
+const tinyGroup = new THREE.Group(); tinyGroup.add(tiny);
+const thumb = await make(tinyGroup,look), thumbData = thumb.root.children[0].material.map.image.data;
+assert.equal(thumb.info.width,4);
+assert.ok(thumbData.every((value,i) => i%4===3 || value>0),'no dark empty texels reach the smallest mip');
+
+// Two neighboring triangles continue into a folded-over shell. Their faces
+// point within the chart cone but the later layer covers the first in UV.
+const overlay = new THREE.Group();
+const sheet = new THREE.Mesh(new THREE.BufferGeometry(),new THREE.MeshStandardMaterial({map:boxMaps[1]}));
+sheet.geometry.setAttribute('position',new THREE.Float32BufferAttribute([
+  0,0,0, 2,0,0, 0,2,0, 2,2,0, 4,2,0, 4,4,0, 0,4,0, 0,-1,.2, 2,-1,.2,
+],3));
+sheet.geometry.setAttribute('uv',new THREE.Float32BufferAttribute([0,0,.5,0,0,.5,.5,.5,1,.5,1,1,0,1,0,0,.5,0],2));
+sheet.geometry.setIndex([0,1,2, 1,3,2, 1,4,3, 3,4,5, 3,5,6, 2,3,6, 6,3,7, 3,8,7]);
+overlay.add(sheet);
+const shell = await make(overlay,{...look,density:12});
+function assertNoOverlap(result) {
+  const chartTriangles = result.root.children[0].geometry;
+  const coordinates = chartTriangles.attributes.uv;
+  const coverage = new Uint8Array(result.info.width*result.info.height);
+  const low = new THREE.Vector2(), high = new THREE.Vector2();
+  for (let i=0; i<chartTriangles.index.count; i+=3) {
+    const triangle = Array.from({length:3},(_,j) => new THREE.Vector2().fromBufferAttribute(coordinates,chartTriangles.index.getX(i+j)));
+    low.set(Infinity,Infinity); high.set(-Infinity,-Infinity);
+    triangle.forEach(p => {low.min(p); high.max(p);});
+    const [p,q,r] = triangle;
+    const signed = (a,b,x,y) => (b.x-a.x)*(y-a.y)-(b.y-a.y)*(x-a.x);
+    for (let y=Math.floor(low.y*result.info.height); y<=high.y*result.info.height; y++) {
+      for (let x=Math.floor(low.x*result.info.width); x<=high.x*result.info.width; x++) {
+        const u=(x+.5)/result.info.width,v=(y+.5)/result.info.height;
+        if ([signed(p,q,u,v),signed(q,r,u,v),signed(r,p,u,v)].every(value => value>1e-10)) {
+          assert.equal(coverage[y*result.info.width+x]++,0,'projected triangles do not double-cover a texel');
+        }
+      }
+    }
+  }
+  assert.ok(coverage.some(Boolean));
+}
+assertNoOverlap(shell);
+const helix = new THREE.Group(), strip = new THREE.BufferGeometry();
+const hp=[], hu=[], hi=[];
+for (let step=0; step<=48; step++) {
+  const turn=step*Math.PI/12;
+  for (const radius of [1,1.6]) hp.push(radius*Math.cos(turn),radius*Math.sin(turn),step*.012);
+  hu.push(step/48,0,step/48,1);
+  if (step) {
+    const a=(step-1)*2,b=step*2;
+    hi.push(a,a+1,b,b,a+1,b+1);
+  }
+}
+strip.setAttribute('position',new THREE.Float32BufferAttribute(hp,3));
+strip.setAttribute('uv',new THREE.Float32BufferAttribute(hu,2)); strip.setIndex(hi);
+helix.add(new THREE.Mesh(strip,new THREE.MeshStandardMaterial({map:boxMaps[1]})));
+assertNoOverlap(await make(helix,{...look,density:14}));
+
+const shaderNormal = (intersection) => {
+  const {object,face,uv} = intersection, material = object.material, map = material.normalMap;
+  const ids = [face.a,face.b,face.c], geo = object.geometry;
+  const [a,b,c] = ids.map(i => new THREE.Vector3().fromBufferAttribute(geo.attributes.position,i).applyMatrix4(object.matrixWorld));
+  const n = new THREE.Vector3(0,0,1);
+  if (geo.attributes.tangent) {
+    const tangent = new THREE.Vector4().fromBufferAttribute(geo.attributes.tangent,face.a);
+    const t = new THREE.Vector3(tangent.x,tangent.y,tangent.z).transformDirection(object.matrixWorld);
+    const b = n.clone().cross(t).multiplyScalar(tangent.w);
+    const [x,y,z] = read(map,uv).map(value => value/127.5-1);
+    return n.multiplyScalar(z).addScaledVector(t,x*material.normalScale.x)
+      .addScaledVector(b,y*material.normalScale.y).normalize();
+  }
+  const e1 = b.sub(a), e2 = c.sub(a);
+  const winding = Math.sign(e1.clone().cross(e2).dot(n));
+  const q1 = e2.cross(n), q0 = n.clone().cross(e1);
+  const [p,q,r] = ids.map(i => new THREE.Vector2().fromBufferAttribute(geo.attributes.uv,i).applyMatrix3(map.matrix));
+  q.sub(p); r.sub(p);
+  const t = q1.clone().multiplyScalar(q.x).addScaledVector(q0,r.x);
+  const bitangent = q1.multiplyScalar(q.y).addScaledVector(q0,r.y);
+  const divisor = Math.max(t.length(),bitangent.length()) || 1;
+  const [x,y,z] = read(map,uv).map(value => value/127.5-1);
+  return n.multiplyScalar(z).addScaledVector(t,winding*x*material.normalScale.x/divisor)
+    .addScaledVector(bitangent,winding*y*material.normalScale.y/divisor).normalize();
+};
+for (const [rotation,repeat,mirrorUV,reflect,dx,tangents] of [
+  [0,1,false,false,false], [.57,1.8,false,false,false],
+  [0,1,true,false,false], [0,1,false,true,false], [.41,2,true,true,true],
+  [.41,2,true,true,true,true],
+]) {
+  const normalMap = solid(193,70,224);
+  normalMap.rotation=rotation; normalMap.repeat.set(repeat,repeat); normalMap.updateMatrix();
+  const normalMaterial = new THREE.MeshStandardMaterial({normalMap,normalScale:new THREE.Vector2(.5,dx ? -.5 : .5)});
+  const normalSource = new THREE.Group(), samplePlane = surface(normalMaterial,2,1);
+  if (reflect) samplePlane.scale.x=-1;
+  if (mirrorUV) {
+    const uvs = samplePlane.geometry.attributes.uv;
+    for (let i=0; i<uvs.count; i++) uvs.setX(i,1-uvs.getX(i));
+  }
+  if (tangents) samplePlane.geometry.computeTangents();
+  normalSource.add(samplePlane);
+  const baked = await make(normalSource,{...look,normals:true,density:35});
+  const off = await make(normalSource,{...look,normals:false});
+  assert.equal(off.info.normalBytes,0);
+  assert.ok(baked.info.normalBytes>0);
+  assert.deepEqual(baked.root.children[0].material.normalScale.toArray(),[1,1]);
+  normalSource.updateMatrixWorld(true); baked.root.updateMatrixWorld(true);
+  const decoded = await new GLTFLoader().parseAsync(baked.bytes,'');
+  decoded.scene.updateMatrixWorld(true);
+  for (let i=0; i<25; i++) {
+    const point = new THREE.Vector3(random()*1.4-.7,random()*.6-.3,0), dir = new THREE.Vector3(0,0,1);
+    const source = shaderNormal(hit(normalSource,point,dir));
+    for (const root of [baked.root,decoded.scene]) {
+      const actual = shaderNormal(hit(root,point,dir));
+      assert.ok(source.angleTo(actual) < Math.PI/90, `Normal mismatch ${source.toArray()} / ${actual.toArray()}`);
+    }
+  }
+}
+
+const {applyPartMaterials} = await import(file('static/twin/twin_library.js'));
+const kits = [], loadImage = THREE.TextureLoader.prototype.load;
+THREE.TextureLoader.prototype.load = (url,onLoad,_progress,onError) => {
+  kits.push(url);
+  queueMicrotask(() => url.includes('missing') ? onError() : onLoad(url.includes('rough')
+    ? solid(0,204,0) : url.includes('normal') ? solid(200,128,225) : solid(255,255,255)));
+};
+try {
+  const set = {household:true, kind:'material',maps:{base_color:'materials/test/color.png',
+    roughness:'materials/test/rough.png',normal:'materials/test/normal.png',ao:'materials/test/ao.png'},
+    params:{roughness:.5,normal_scale:.5,normal_convention:'dx'}};
+  const scene = new THREE.Group(), fixture = surface(new THREE.MeshStandardMaterial());
+  scene.add(fixture); scene.userData.modelTier='low'; fixture.userData.partKey='kit';
+  const record = {parts:[{key:'kit',has_uv:true}],materials:{kit:{material:'test',texture:'model'}}};
+  applyPartMaterials(scene,record,{}, {manifest:{test:set}});
+  await fixture.material.userData.ready;
+  assert.equal(kits.length,1);
+  assert.equal(fixture.material.roughnessMap,null);
+  assert.equal(fixture.material.normalMap,null);
+  const baked = await make(scene,{...look,normals:true,parts:{kit:{material:'test',picture:set}}});
+  assert.ok(Math.abs(baked.root.children[0].material.roughness-.4)<.004);
+  assert.ok(baked.info.normalBytes>0);
+  assert.equal(kits.filter(url => url.includes('ao.png')).length,0);
+  assert.equal(fixture.material.roughnessMap,null);
+  const broken = {...set,maps:{...set.maps,roughness:'materials/test/missing.png'}};
+  await assert.rejects(make(scene,{...look,normals:true,parts:{kit:{material:'test',picture:broken}}}),/texture did not load/);
+} finally { THREE.TextureLoader.prototype.load = loadImage; }
+
+const big = new THREE.Group(), many = new THREE.Mesh(new THREE.PlaneGeometry(8,4,100,60),
+  new THREE.MeshStandardMaterial({map:boxMaps[0]}));
+big.add(many);
+let started = performance.now();
+const benchmark = await make(big,{...look,density:'auto'});
+assert.equal(benchmark.info.triangles,12000);
+assert.equal(Math.max(benchmark.info.width,benchmark.info.height),1024);
+console.log(`12,000 triangles, ${benchmark.info.width}x${benchmark.info.height}, ${Math.round(performance.now()-started)} ms`);
+const limited = await make(big,{...look,density:16},{maxTextureSize:64});
+assert.ok(limited.info.halved && limited.info.density<16);
+const automatic = await make(big,{...look,density:'auto',scale:8});
+assert.ok(automatic.info.density<32 && !automatic.info.halved);
+}
+"""
+
+if __name__ == '__main__':
+    raise SystemExit(run(DRIVER))

@@ -4,6 +4,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { twinGlass, twinText } from './palette.js';
 import { LUCIDE } from '../vendor/lucide/icons.js';
 import { anchorsOf, copyPoint, modelFrame } from './model_anchors.js';
+import { objectScale, openingScale } from './model_sizing.js';
 import { ownGlow, emissiveCopy } from './own_glow.js';
 import { litPoints } from './lit_extents.js';
 import { lampRecordAt } from './lamp_records.js';
@@ -235,8 +236,7 @@ export function fitOpening(model, width, height, thickness) {
   model = normaliseModel(model, source);
   const box = new THREE.Box3().setFromObject(source), size = box.getSize(new THREE.Vector3());
   if (!(size.x > 0 && size.y > 0)) throw new Error('The opening model needs width and height.');
-  const sx = width / size.x, sy = height / size.y;
-  const sz = (sx + sy) / 2;
+  const [sx, sy, sz] = openingScale(width, height, size.toArray());
   const edge = size.x * .06, head = size.y * .06, point = new THREE.Vector3();
   const strips = Array.from({ length: 3 }, () => ({ minZ: Infinity, maxZ: -Infinity }));
   // A leaf hinged at a jamb can contaminate that strip. Measure each jamb and
@@ -461,9 +461,7 @@ export function reapplyObjectMaterials(model, record = model?.userData?.modelRec
 // Shared by the editor, viewer, yard and opening builders. Clone material
 // instances before multiplying colour: changing one chair never tints another.
 export function applyObject(model, piece, { units = 1 / FT, id = piece.id, rotate = true, record = model.userData?.modelRecord } = {}) {
-  const axes = piece.scale_axes || [1, 1, 1], scale = piece.scale ?? 1;
-  model.scale.multiply(new THREE.Vector3(axes[0] * scale * units * (piece.mirror_x ? -1 : 1),
-    axes[1] * scale * units, axes[2] * scale * units * (piece.mirror_y ? -1 : 1)));
+  model.scale.multiply(new THREE.Vector3(...objectScale(piece).map(axis => axis * units)));
   if (rotate) model.rotation.set(THREE.MathUtils.degToRad(piece.pitch || 0), THREE.MathUtils.degToRad(piece.rotation || 0), THREE.MathUtils.degToRad(piece.roll || 0), 'YXZ');
   return applyObjectMaterials(model, piece, { id, record });
 }

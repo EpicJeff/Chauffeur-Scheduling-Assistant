@@ -25,7 +25,7 @@ _DISPLAY = frozenset(('name', 'label', 'notes'))
 # identity explicitly excludes those mirrored choices. Neither generator nor
 # reach reads src. A rename also marks its record person-owned via twin_edit.
 _NEUTRAL = _DISPLAY | {'src'}
-_LOOK_SETTINGS = frozenset(('texture_density', 'keep_materials'))
+_LOOK_SETTINGS = frozenset(('texture_density', 'keep_materials', 'normal_maps'))
 _CHILDREN = _PIECES | _SINGLE
 _CONTEXTS = {
     'model': {'buildings': 'building', 'site': 'site'},

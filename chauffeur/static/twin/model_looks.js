@@ -5,6 +5,12 @@ import { allPorches } from './gutter_presence.js';
 import { hostedGlowParts, hostedGlowPartsByHost } from './hosted_glow_parts.js';
 import { needsFullLevel, resolvePart } from './model_parts.js';
 import { plantMixMap } from './plant_mixes.js';
+import { bedModelScale, fireboxAxes, fireboxHeight, fireboxScale, fixedModelSize, fixtureScale,
+  METRES_PER_FOOT, objectScale, openingScale, yardFireboxDimensions } from './model_sizing.js';
+import { porchDoor, porchDoorFrame } from './porch_doors.js';
+import { PORCH_FIREPLACE, porchFireplace, porchFireplaceFrame } from './porch_fireplaces.js';
+import { PORCH_SIDES, porchSides, skipEdge } from './porch_sides.js';
+import { roomFireplace, roomFireplaceBodyFrame } from './room_fireplaces.js';
 
 export const LOOK_VERSION = 1, AUTO_DENSITY = 32, AUTO_MAX_SIDE = 1024;
 
@@ -92,7 +98,74 @@ function lowFile(asset, record) {
   return {file, level: level ? Number(file[3]) : 0, revision: level?.revision || 0};
 }
 
-export function copyLook(copy, record, materials = {}) {
+export function copyScale({piece, host}, record, plan = {}) {
+  const maximum = axes => Math.max(...axes.map(Math.abs));
+  const feetFit = axes => maximum(axes) * METRES_PER_FOOT;
+  const kind = host?.kind;
+  if (kind === 'fixture') return maximum(fixtureScale(piece));
+  if (!kind || ['item','furniture','planting'].includes(kind)) return maximum(objectScale(piece));
+  const size = fixedModelSize(record);
+  if (!size) return 1;
+  if (kind === 'bed_plant') return feetFit(bedModelScale(piece.size, size));
+  const building = plan.buildings?.find(b => b.id === host.building);
+  const porch = building && allPorches(building).find((p,i) =>
+    (p.id || (p === building.porch ? 'porch' : `porch:${i}`)) === host.porch);
+  const room = porch && (building.rooms?.find(r => r.id === porch.id)
+    || {...porch, kind:'porch', level:porch.level || building.levels?.[0]?.id});
+  if (kind === 'opening' && size[0] > 0 && size[1] > 0) {
+    return piece.width > 0 && piece.head > piece.sill
+      ? feetFit(openingScale(piece.width, piece.head - piece.sill, size)) : 1;
+  }
+  if (kind === 'porch_door' && size[0] > 0 && size[1] > 0) {
+    const frame = room && porchDoorFrame(building, room, piece), parsed = porchDoor(piece);
+    const sides = porchSides(porch);
+    const isSkipped = frame && sides.skip.some(point => skipEdge(building,room,point) === frame.edge);
+    const type = isSkipped ? 'open' : sides.type;
+    const ceiling = building?.levels?.find(level => level.id === room?.level)?.ceiling;
+    const headroom = Number.isFinite(ceiling)
+      ? ceiling - PORCH_SIDES.frameFaceFt * (type === 'screened' ? 2 : 1) : Infinity;
+    const height = type === 'railing' ? sides.rail_in / 12 : Math.min(parsed.height_in / 12,headroom);
+    return feetFit(openingScale(frame?.length ?? parsed.width_ft,height,size));
+  }
+  let frame, parsed;
+  if (kind === 'room_fireplace') {
+    frame = building && roomFireplaceBodyFrame(building,piece);
+    parsed = roomFireplace(piece);
+  } else if (kind === 'porch_fireplace') {
+    frame = room && porchFireplaceFrame(building,room,piece);
+    parsed = porchFireplace(piece);
+  } else if (kind === 'yard_fireplace') {
+    parsed = porchFireplace(piece);
+    const {height,firebox} = yardFireboxDimensions(piece,parsed,PORCH_FIREPLACE);
+    parsed.surround_ft = height;
+    const angle = (piece.rotation || 0) * Math.PI / 180;
+    frame = {axis:[Math.cos(angle),Math.sin(angle)],inward:[-Math.sin(angle),Math.cos(angle)],firebox};
+  }
+  if (!frame?.firebox || !size[0] || !size[1]) return 1;
+  const {width_ft, depth_ft} = frame.firebox;
+  const axes = fireboxAxes(frame, record);
+  if (!size[axes[0]] || !size[axes[1]]) return 1;
+  return feetFit(fireboxScale(width_ft, fireboxHeight(parsed,frame.firebox), depth_ft, size, axes));
+}
+
+const scaleStep = scale => scale > 0 && Number.isFinite(scale) ? 2 ** (Math.ceil(2 * Math.log2(scale) - 1e-10) / 2) : 1;
+const normalFile = /_nor_gl_/;
+const normalParams = new Set(['normal_scale', 'normal_convention']);
+
+function kitPicture(record, normals) {
+  const {household, kind, source, revision, params, maps, files, recipe_revision, color, colour} = record;
+  return {
+    household, kind, source, revision: household ? undefined : revision, recipe_revision, color, colour,
+    params: params && Object.fromEntries(Object.entries(params).filter(([key]) =>
+      key !== 'ao_intensity' && (normals || !normalParams.has(key)))),
+    maps: maps && Object.fromEntries(Object.entries(maps).filter(([key]) =>
+      !['ao','height'].includes(key) && (normals || key !== 'normal'))),
+    files: files && Object.fromEntries(Object.entries(files).filter(([key]) =>
+      /_diff_|_rough_|_metal_|_arm_/.test(key) || normals && normalFile.test(key))),
+  };
+}
+
+export function copyLook(copy, record, materials = {}, plan = {}) {
   const {asset, piece} = copy;
   const skip = reason => ({look:null, reason});
   if ((piece.keep_materials ?? record?.keep_materials) === true) return skip('keep_materials');
@@ -111,23 +184,31 @@ export function copyLook(copy, record, materials = {}) {
   }
 
   const apart = [];
+  const wantNormals = piece.normal_maps ?? record.normal_maps ?? false;
+  let normals = false;
   const parts = Object.fromEntries(record.parts.map(part => {
     const resolved = resolvePart(part, record.materials, copy.host?.kind === 'fixture' ? undefined : piece.model_materials);
     const builtIn = Object.hasOwn(BUILTIN_LOOKS, resolved.material);
     const materialRecord = lookup(materials, resolved.material);
     // Match applyPartMaterials: missing or archived overrides use the source.
     const material = builtIn || materialRecord && !materialRecord.archived ? resolved.material : null;
-    const {revision, params, maps, recipe_revision, color, colour} = material && !builtIn ? materialRecord : {};
-    const picture = builtIn ? BUILTIN_LOOKS[material]
-      : material ? {revision, params, maps, recipe_revision, color, colour} : null;
-    if (part.opaque === false || part.skinned || part.morph || builtIn
-        || ['blend', 'cutout'].includes(params?.alpha_mode) || glowing.has(part.key)) apart.push(part.key);
+    const kept = part.opaque === false || part.skinned || part.morph || builtIn
+      || ['blend', 'cutout'].includes(materialRecord?.params?.alpha_mode) || glowing.has(part.key);
+    if (kept) apart.push(part.key);
+    // Old stamps do not say whether their immutable source file has a map.
+    // Keep the request for those files so the maker can check the actual mesh.
+    const hasNormal = !!(wantNormals && !kept && (material
+      ? materialRecord.maps?.normal || Object.keys(materialRecord.files || {}).some(file => normalFile.test(file))
+      : part.has_normal_map ?? Number.isInteger(part.triangles)));
+    normals ||= hasNormal;
+    const picture = builtIn ? BUILTIN_LOOKS[material] : material ? kitPicture(materialRecord, hasNormal) : null;
     return [part.key, {material, picture, texture:material ? resolved.texture : 'real', tiles:material ? resolved.tiles : 1}];
   }));
   if (record.parts.length - apart.length < 2) return skip('no_draw_saving');
 
   const density = piece.texture_density ?? record.texture_density ?? 'auto';
-  return {look:{asset, ...source, fix:record.fix || null, parts, apart:apart.sort(), density}, reason:null};
+  const scale = scaleStep(copyScale(copy,record,plan));
+  return {look:{asset, ...source, fix:record.fix || null, parts, apart:apart.sort(), density, scale, normals}, reason:null};
 }
 
 const canonical = value => Array.isArray(value) ? value.map(canonical)
@@ -143,15 +224,16 @@ export function lookKey(look) {
 export function planLooks(plan, {records, materials, kit} = {}) {
   const groups = new Map(), looks = new Map(), byCopy = new Map(), skipped = new Map();
   for (const copy of modelCopies(plan, kit)) {
-    const {look, reason} = copyLook(copy, lookup(records, copy.asset), materials);
+    const {look, reason} = copyLook(copy, lookup(records, copy.asset), materials, plan);
     if (!look) { skipped.set(copy.id, reason); continue; }
-    const identity = lookKey({...look, density:'auto'});
+    const identity = lookKey({...look, density:'auto', scale:1});
     if (!groups.has(identity)) groups.set(identity, {look, ids:[]});
     const group = groups.get(identity);
     group.ids.push(copy.id);
-    const density = value => value === 'auto' ? AUTO_DENSITY : value;
-    if (density(look.density) > density(group.look.density)
-        || density(look.density) === density(group.look.density) && group.look.density === 'auto') group.look = look;
+    const requested = row => (row.density === 'auto' ? AUTO_DENSITY : row.density) * row.scale;
+    if (requested(look) > requested(group.look)
+        || requested(look) === requested(group.look) && (group.look.density === 'auto' && look.density !== 'auto'
+          || (look.density === 'auto') === (group.look.density === 'auto') && look.scale > group.look.scale)) group.look = look;
   }
   for (const {look, ids} of groups.values()) {
     const key = lookKey(look);

@@ -61,6 +61,8 @@ def validate_copy_look_fields(piece):
         twin_model_parts.validate_texture_density(piece['texture_density'])
     if 'keep_materials' in piece:
         twin_model_parts.validate_keep_materials(piece['keep_materials'], per_copy=True)
+    if 'normal_maps' in piece:
+        twin_model_parts.validate_normal_maps(piece['normal_maps'], per_copy=True)
 
 
 def validate_plan_model_materials(plan):
@@ -100,6 +102,8 @@ def validate(field, value, spec):
         return twin_model_parts.validate_texture_density(value)
     if field == 'keep_materials':
         return twin_model_parts.validate_keep_materials(value, per_copy=True)
+    if field == 'normal_maps':
+        return twin_model_parts.validate_normal_maps(value, per_copy=True)
     number = lambda v: type(v) in (int, float) and math.isfinite(v)
     if value is None and spec.get('nullable'):
         return None

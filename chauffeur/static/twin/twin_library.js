@@ -422,7 +422,7 @@ function householdTexture(path, tier, onLate, onFailure) {
 
 // Also used by the Library preview. Returns immediately; ready is bounded by
 // the same optional-asset budget as built-ins and late maps still attach.
-export function applyMaterialParams(material, entry, ref, role, tier) {
+export function applyMaterialParams(material, entry, ref, role, tier, lookNormals) {
   // A preview may apply another revision to the same material while maps load.
   material.userData.releaseMaterialParams?.();
   material.userData.assetFailed = false;
@@ -490,14 +490,18 @@ export function applyMaterialParams(material, entry, ref, role, tier) {
   const slots = [['base_color', ['map']]];
   if (mode !== 'opaque' && ref.pattern !== 'lattice') slots.push(['opacity', ['alphaMap']]);
   if (tier !== 'low') {
-    slots.push(['normal', ['normalMap']]);
-    if (maps.orm) slots.push(['orm', ['roughnessMap', 'metalnessMap', 'aoMap']]);
-    else slots.push(['roughness', ['roughnessMap']], ['metalness', ['metalnessMap']], ['ao', ['aoMap']]);
+    if (lookNormals !== false) slots.push(['normal', ['normalMap']]);
+    if (maps.orm) slots.push(['orm', lookNormals === undefined ? ['roughnessMap', 'metalnessMap', 'aoMap'] : ['roughnessMap', 'metalnessMap']]);
+    else {
+      slots.push(['roughness', ['roughnessMap']], ['metalness', ['metalnessMap']]);
+      if (lookNormals === undefined) slots.push(['ao', ['aoMap']]);
+    }
   }
   // Ingested base-colour JPEGs have their alpha stored in the separate opacity
   // texture. Retain older alpha-bearing base maps as well as explicit opacity.
   const used = ([slot]) => maps[slot] && (!material.userData.bakeOnly || slot === 'opacity'
     || slot === 'base_color' && mode !== 'opaque' && !/\.jpe?g$/i.test(maps[slot]));
+  if (lookNormals !== undefined) material.userData.lookMaps = slots.filter(used).flatMap(([,properties]) => properties);
   material.userData.ready = Promise.all(slots.filter(used).map(([slot, properties]) => {
     const url = materialUrl(maps[slot]); urls.add(url);
     if (!householdUrls.has(id)) householdUrls.set(id, new Set());
@@ -514,14 +518,14 @@ export function applyMaterialParams(material, entry, ref, role, tier) {
   return material;
 }
 
-export function kitMaterial(role, kit, tier) {
+export function kitMaterial(role, kit, tier, lookNormals) {
   const ref = kit.materials?.[role] || {};
   const id = ref.id || ref.asset;
   const asset = manifest(kit)[id];
   if (asset?.household) {
     const material = new THREE.MeshStandardMaterial({ side: THREE.FrontSide });
     if (kit.bakeOnly) material.userData.bakeOnly = true;
-    return applyMaterialParams(material, asset, ref, role, tier);
+    return applyMaterialParams(material, asset, ref, role, tier, lookNormals);
   }
   const material = new THREE.MeshStandardMaterial({
     name: role, color: ref.color || '#c3c6c2', roughness: ref.roughness ?? (role === 'stainless' ? 0.3 : role === 'roof' ? 0.45 : 0.85),
@@ -563,9 +567,10 @@ export function kitMaterial(role, kit, tier) {
     if (!disposed) material.dispatchEvent({ type: 'texturesattached' });
   };
   for (const [property, pattern] of [['map', /_diff_/], ['normalMap', /_nor_gl_/], ['roughnessMap', /_rough_/]]) {
-    if (tier === 'low' && property !== 'map') continue;
+    if (tier === 'low' && property !== 'map' || lookNormals === false && property === 'normalMap') continue;
     const name = Object.keys(asset.files || {}).find(n => pattern.test(n));
     if (!name) continue;
+    if (lookNormals !== undefined) (material.userData.lookMaps ||= []).push(property);
     pending.push(new Promise(resolve => {
       completions.add(resolve);
       const url = libUrl(id, name, asset.recipe_revision);
@@ -880,6 +885,8 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
 // The read a cached request runs. It may never end, so it holds the file's facts and none of the caller's kit or callbacks.
 function modelRead({ assetId, asset, name, lodName, revision, directory, manager, modelUrl, isImport, source, level, sourceKeys, secondary, fullIdentity, bakeOnly, kit }) {
   return async () => {
+    let textureFailed = false;
+    manager.onError = () => { textureFailed = true; };
     const loader = modelLoader(name, manager, asset.files || {}, {bakeOnly});
     let result;
     try {
@@ -983,6 +990,7 @@ function modelRead({ assetId, asset, name, lodName, revision, directory, manager
     } else if (!source && asset?.fix) model = normaliseModel(model);
     model.userData.modelParts = parts;
     model.userData.modelSize = fullSize || authoredSize;
+    if (textureFailed) model.userData.modelTextureFailed = true;
     if (!source) modelSizes.set(assetId, [...model.userData.modelSize]);
     model.updateMatrixWorld(true);
     model.traverse(o => {
@@ -1090,6 +1098,17 @@ export function applyPartMaterials(root, record = root?.userData.modelRecord || 
     geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   });
   reapplyObjectMaterials(root, record);
+}
+
+export function authoredLookPart(mesh) {
+  return partOriginals.get(mesh.geometry) || mesh;
+}
+
+export function lookKitMaterial(id, entry, material, normals) {
+  const role = material.userData.materialRole || material.name || 'material';
+  const ref = material.userData.materialRef || {id};
+  const kit = {manifest:{[id]:entry}, materials:{[role]:ref}};
+  return kitMaterial(role,kit,'high',normals);
 }
 
 function realPartUv(original) {

@@ -1,4 +1,4 @@
-import { LOOK_DEFAULTS, validateTextureDensity, validateKeepMaterials } from './model_parts.js';
+import { LOOK_DEFAULTS, validateTextureDensity, validateKeepMaterials, validateNormalMaps } from './model_parts.js';
 // Porch fireplaces: a full-height wall with a firebox on an open porch side,
 // inset into the porch or bumped out past its edge. Contract shared by the
 // generator, the editor and services/twin_porch_fireplaces.py
@@ -54,6 +54,7 @@ export function recordError(value) {
   try {
     if ('texture_density' in value) validateTextureDensity(value.texture_density);
     if ('keep_materials' in value) validateKeepMaterials(value.keep_materials, {perCopy:true});
+    if ('normal_maps' in value) validateNormalMaps(value.normal_maps, {perCopy:true});
   } catch (error) { return error.message; }
   if(!Array.isArray(value.at)||value.at.length!==2||!value.at.every(Number.isFinite))return 'Choose a finite fireplace position.';
   if('id' in value&&(typeof value.id!=='string'||!value.id.startsWith('pfire:')||[...value.id].length>120))return 'Choose a fireplace id starting with pfire: and at most 120 characters.';

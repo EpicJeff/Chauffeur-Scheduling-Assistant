@@ -42,7 +42,7 @@ def _positive(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
 
 
-LOOK_DEFAULTS = {'texture_density': None, 'keep_materials': False}
+LOOK_DEFAULTS = {'texture_density': None, 'keep_materials': False, 'normal_maps': False}
 
 
 def validate_texture_density(value):
@@ -58,6 +58,12 @@ def validate_keep_materials(value, *, per_copy=False):
         return None
     if type(value) is not bool:
         raise ValueError('Choose whether to keep the model materials.')
+    return value
+
+
+def validate_normal_maps(value, *, per_copy=False):
+    if type(value) is not bool and not (per_copy and value is None):
+        raise ValueError('Choose whether to bake model normal maps.')
     return value
 
 

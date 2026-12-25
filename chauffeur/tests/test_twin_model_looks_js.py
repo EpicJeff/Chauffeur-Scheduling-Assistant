@@ -1,7 +1,7 @@
 from twin_live_node_rig import run
 
 DRIVER = r"""
-const {copyLook, modelCopies, lookKey, planLooks} = await import(file('static/twin/model_looks.js'));
+const {copyLook, copyScale, modelCopies, lookKey, planLooks} = await import(file('static/twin/model_looks.js'));
 const {authoredGeometry} = await import(file('static/twin/bake/geometry_key.js'));
 const {keyInputs} = await import(file('static/twin/bake/key_inputs.js'));
 const {occluderInputs} = await import(file('static/twin/model_parts.js'));
@@ -81,10 +81,89 @@ assert.equal(tied.looks.get(tied.byCopy.get('b:item')).density,32);
 for (const placed of modelCopies(revised,kit)) {
   placed.piece.texture_density = 80;
   placed.piece.keep_materials = true;
+  placed.piece.normal_maps = true;
 }
 assert.equal(authoredGeometry(plan),authoredGeometry(revised));
 assert.deepEqual(keyInputs({plan}),keyInputs({plan:revised}));
-assert.equal(occluderInputs(record),occluderInputs({...record,texture_density:90,keep_materials:false}));
+assert.equal(occluderInputs(record),occluderInputs({...record,texture_density:90,keep_materials:false,normal_maps:true}));
+
+const noNormals = {...record,parts:record.parts.map(p => ({...p,has_normal_map:false}))};
+const requested = {...enabled,piece:{...enabled.piece,normal_maps:true}};
+assert.equal(get(requested,noNormals).look.normals,false);
+assert.equal(lookKey(get(requested,noNormals).look),lookKey(get(enabled,noNormals).look));
+const normalRecord = {...noNormals,parts:noNormals.parts.map(p => p.key === 'steel' ? {...p,has_normal_map:true} : p)};
+assert.equal(get(requested,normalRecord).look.normals,true);
+assert.equal(get(enabled,{...normalRecord,normal_maps:true}).look.normals,true);
+assert.equal(get({...enabled,piece:{...enabled.piece,normal_maps:false}},{...normalRecord,normal_maps:true}).look.normals,false);
+
+const mapped = {oak:{kind:'material',household:true,revision:12,params:{normal_scale:.5,normal_convention:'dx'},
+  maps:{base_color:'a.png',normal:'n.png',orm:'packed.png'}}};
+const changedNormals = {oak:{...mapped.oak,revision:13,params:{normal_scale:.25,normal_convention:'gl'},
+  maps:{...mapped.oak.maps,normal:'next.png'}}};
+assert.equal(lookKey(get(enabled,noNormals,mapped).look),lookKey(get(enabled,noNormals,changedNormals).look));
+assert.notEqual(lookKey(get(requested,noNormals,mapped).look),lookKey(get(requested,noNormals,changedNormals).look));
+assert.notEqual(lookKey(get(enabled,noNormals,mapped).look),lookKey(get(enabled,noNormals,
+  {oak:{...mapped.oak,maps:{...mapped.oak.maps,orm:'changed.png'}}}).look));
+
+const sized = (scale,mirror_x=false) => ({...enabled,piece:{...enabled.piece,scale,mirror_x}});
+assert.equal(get(sized(1)).look.scale,1);
+assert.equal(lookKey(get(sized(1.12)).look),lookKey(get(sized(1.16)).look));
+assert.notEqual(lookKey(get(sized(1)).look),lookKey(get(sized(2)).look));
+assert.equal(lookKey(get(sized(2)).look),lookKey(get(sized(2,true)).look));
+const twoSizes = structuredClone(plan);
+Object.assign(twoSizes.buildings[0].items[0],{scale:2,texture_density:30,own_glow:['lit']});
+Object.assign(twoSizes.buildings[0].items[1],{scale:1,texture_density:55,own_glow:['lit']});
+const grouped = planLooks(twoSizes,{records:{[asset]:{...record,keep_materials:false}},materials,kit});
+assert.equal(grouped.byCopy.get('b:item'),grouped.byCopy.get('b:other'));
+assert.equal(grouped.looks.get(grouped.byCopy.get('b:item')).scale,2);
+assert.equal(grouped.looks.get(grouped.byCopy.get('b:item')).density,30);
+twoSizes.buildings[0].items[0].normal_maps = true;
+const split = planLooks(twoSizes,{records:{[asset]:{...normalRecord,keep_materials:false}},materials,kit});
+assert.notEqual(split.byCopy.get('b:item'),split.byCopy.get('b:other'));
+
+const {applyObject,fitOpening} = await import(file('static/twin/objects.js'));
+const {fixtureModelTransform} = await import(file('static/twin/model_anchors.js'));
+const {fireplaceModelPlacement} = await import(file('static/twin/effects/fireplace_fixtures.js'));
+const {roomFireplace,roomFireplaceBodyFrame} = await import(file('static/twin/room_fireplaces.js'));
+const {porchFireplace,porchFireplaceFrame} = await import(file('static/twin/porch_fireplaces.js'));
+const {yardFireplace,yardFireplaceFrame} = await import(file('static/twin/yard_fireplaces.js'));
+const bounds = {size:[2,3,1]}, ft = .3048;
+const same = (a,b) => assert.ok(Math.abs(a-b)<1e-8,`${a} vs ${b}`);
+const copyOf = (kind,piece,host={}) => ({piece,host:{kind,...host}});
+const viewerModel = () => {
+  const root = new THREE.Group();
+  root.add(new THREE.Mesh(new THREE.BoxGeometry(...bounds.size),new THREE.MeshStandardMaterial()));
+  return root;
+};
+const object = {scale:2,scale_axes:[.6,1.3,1.1],mirror_x:true};
+for (const kind of ['item','furniture','planting']) {
+  const viewer = applyObject(viewerModel(),object);
+  same(copyScale(copyOf(kind,object),bounds),Math.max(...viewer.scale.toArray().map(Math.abs))*ft);
+}
+const fixture = {...object,at:[0,0,8]};
+same(copyScale(copyOf('fixture',fixture),bounds),Math.max(...fixtureModelTransform(fixture,bounds).scale));
+for (const kind of ['door','window']) {
+  const opening = {kind,width:5,sill:kind==='window'?3:0,head:7};
+  same(copyScale(copyOf('opening',opening),bounds),Math.max(...fitOpening(viewerModel(),5,7-opening.sill,.5).scale.toArray())*ft);
+}
+const gate = {at:[5,0],width_ft:4,height_in:80}, porch = {id:'p',level:'level',polygon:[[0,0],[12,0],[12,9],[0,9]],
+  sides:{type:'railing',rail_in:36},doors:[gate]};
+const house = {id:'home',levels:[{id:'level',elevation:0,ceiling:9}],porches:[porch],
+  rooms:[{id:'room',level:'level',polygon:[[0,-6],[12,-6],[12,0],[0,0]]}],
+  walls:[{id:'wall',level:'level',from:[0,-6],to:[12,-6],thickness:.5,exterior:true}]};
+same(copyScale(copyOf('porch_door',gate,{building:'home',porch:'p'}),bounds,{buildings:[house]}),
+  Math.max(...fitOpening(viewerModel(),4,3,.125).scale.toArray())*ft);
+const indoor = {at:4,host:{wall:'wall',side:'left'}}, outdoors = {at:[5,0]};
+for (const [kind,piece,parsed,frame] of [
+  ['room_fireplace',indoor,roomFireplace(indoor),roomFireplaceBodyFrame(house,indoor)],
+  ['porch_fireplace',outdoors,porchFireplace(outdoors),porchFireplaceFrame(house,{...porch,kind:'porch'},outdoors)],
+  ['yard_fireplace',outdoors,yardFireplace(outdoors),yardFireplaceFrame(outdoors)],
+]) {
+  assert.ok(frame,kind);
+  const fitted = fireplaceModelPlacement(house,0,0,frame,parsed,bounds,{copySizeMeters:bounds.size});
+  same(copyScale(copyOf(kind,piece,{building:'home',porch:'p'}),bounds,{buildings:[house]}),Math.max(...fitted.feetScale)*ft);
+}
+same(copyScale(copyOf('bed_plant',{size:[4,3,7]}),bounds),3*ft);
 """
 
 if __name__ == '__main__':

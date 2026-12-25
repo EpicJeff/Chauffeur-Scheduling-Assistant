@@ -14,6 +14,7 @@ import { cleanOptions, plantSpecies, plantLookKey, plantSpeciesMap, plantSpecies
 import { plantMixMap, plantMixRevisions } from './plant_mixes.js';
 import { bedPlantRecords, bedPlantObstacles } from './bed_plants.js';
 import { buildBedPlantScene, bedPlantBase, cloneBedAsset } from './bed_plant_scene.js';
+import { bedModelScale } from './model_sizing.js';
 import * as EZTree from '@dgreenheck/ez-tree';
 const { Tree } = EZTree;
 
@@ -1602,10 +1603,10 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
           const place = source => {
             if (bedGroup.userData.disposed || yardOwner(bedGroup, root).userData.disposed) return;
             const model = cloneBedAsset(source, modelTier), bounds = new THREE.Box3().setFromObject(model), size = bounds.getSize(new THREE.Vector3());
-            const centre = bounds.getCenter(new THREE.Vector3()), [w, d, h] = plant.size;
+            const centre = bounds.getCenter(new THREE.Vector3());
             const holder = new THREE.Group();
             holder.add(model); model.position.sub(new THREE.Vector3(centre.x, bounds.min.y, centre.z));
-            holder.scale.set(w / Math.max(.01, size.x), h / Math.max(.01, size.y), d / Math.max(.01, size.z));
+            holder.scale.set(...bedModelScale(plant.size,size.toArray()));
             holder.rotation.y = plant.rotation * Math.PI / 180;
             holder.position.set(plant.at[0], bedPlantBase(plan, record.bed, plant.at), -plant.at[1]);
             holder.traverse(o => {

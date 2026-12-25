@@ -314,9 +314,11 @@ class RecordTests(unittest.TestCase):
             original = self.get(asset)
             self.assertIsNone(original['texture_density'])
             self.assertIs(original['keep_materials'], False)
-            changed = self.change({'texture_density': 48.5, 'keep_materials': True}, asset=asset)
+            self.assertIs(original['normal_maps'], False)
+            changed = self.change({'texture_density': 48.5, 'keep_materials': True, 'normal_maps': True}, asset=asset)
             self.assertEqual(changed['texture_density'], 48.5)
             self.assertIs(changed['keep_materials'], True)
+            self.assertIs(changed['normal_maps'], True)
             for action, expected in [('undo', None), ('redo', 48.5), ('reset', None)]:
                 response = self.client.post(f'{API}/{asset}/{action}', headers=self.parent,
                                             json={'revision': changed['revision']})
@@ -324,10 +326,12 @@ class RecordTests(unittest.TestCase):
                 changed = response.json()
                 self.assertEqual(changed['texture_density'], expected)
                 self.assertIs(changed['keep_materials'], expected is not None)
+                self.assertIs(changed['normal_maps'], expected is not None)
             from services.twin_model_records import _path
             stored = json.loads(_path(asset).read_text(encoding='utf-8'))
             self.assertNotIn('texture_density', stored)
             self.assertNotIn('keep_materials', stored)
+            self.assertNotIn('normal_maps', stored)
 
     def test_builtin_record_persists(self):
         row = self.change({'fix': {'turn': 90}}, asset=BUILTIN)
@@ -345,7 +349,7 @@ class RecordTests(unittest.TestCase):
         b['items'].append({'id': 'model-copy', 'asset': self.asset,
                           'host': {'floor': b['rooms'][0]['id'], 'u': .5, 'v': .5}})
         props = {'model_materials': {'Wood': {'material': 'original'}},
-                 'texture_density': 18.5, 'keep_materials': False}
+                 'texture_density': 18.5, 'keep_materials': False, 'normal_maps': True}
         op = {'op': 'set_object', 'building': b['id'], 'id': 'model-copy', 'properties': props}
         changed = twin_model_ops.apply(model, op)[0]
         for key, value in props.items():

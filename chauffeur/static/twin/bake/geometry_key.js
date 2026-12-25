@@ -6,7 +6,7 @@ import { plantSpeciesRevisions } from '../plant_species.js';
 import { plantMixRevisions } from '../plant_mixes.js';
 
 const renderMetadata = new Set(['tier', 'lod', 'lods', 'src', 'name', 'label', 'notes', 'plane_edges', 'gutter_ack']);
-const finishes = new Set(['texture_density', 'keep_materials', 'materials', 'model_materials', 'material', 'plane_materials', 'floor_material', 'ceiling_material', 'wall_material', 'tint']);
+const finishes = new Set(['texture_density', 'keep_materials', 'normal_maps', 'materials', 'model_materials', 'material', 'plane_materials', 'floor_material', 'ceiling_material', 'wall_material', 'tint']);
 const isWall = value => value.from !== undefined && value.to !== undefined && value.level !== undefined;
 
 // A missing authored finish may draw with the kit's fallback material. Its
