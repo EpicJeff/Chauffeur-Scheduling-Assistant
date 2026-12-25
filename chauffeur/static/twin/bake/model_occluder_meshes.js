@@ -46,7 +46,7 @@ export function modelOccluderMeshes(root, plan, source, range, ownCopyId = null)
   const drawn = root.isScene;
   const copies = new Map();
   function visit(node, fixtureId = null) {
-    if (drawn && (node.userData.twinRobot || node.userData.viewingWalls === 'cut')) return;
+    if (drawn && (node.userData.mobileRobot || node.userData.viewingWalls === 'cut')) return;
     if (node.userData.fixtureModel != null) fixtureId = `fixture:${node.userData.fixtureModel}`;
     if (node.isLOD) {
       const mid = node.levels[1]?.object;

@@ -124,7 +124,7 @@ function loadTexture(url) {
 // The callers told how a request ends, for tests: a request that never ends keeps whatever they hold.
 export const modelWaiters = (asset = '') => [...modelCache].reduce((n, [key, entry]) => n + (key.includes(asset) ? entry.waiting.size : 0), 0);
 // The request belongs to the cache and outlives its callers, so it is made here, out of sight of what the first one holds.
-function assetRequest(cache, key, load, keepDeadline = false) {
+function assetRequest(cache, key, load, keepDeadline = false, waitForLoad = false) {
   const entry = { waiting: new Set() }; cache.set(key, entry);
   // Issue the request before starting its readiness budget. Completion stays
   // alive after that budget, for this scene and subsequent builds.
@@ -140,6 +140,7 @@ function assetRequest(cache, key, load, keepDeadline = false) {
     return value;
   });
   entry.complete.then(value => { for (const tell of entry.waiting) tell(value); entry.waiting.clear(); });
+  if (waitForLoad) return entry;
   entry.deadline = new Promise(resolve => {
     const timer = setTimeout(() => resolve(null), ASSET_TIMEOUT_MS);
     entry.complete.then(value => {
@@ -153,12 +154,12 @@ function assetRequest(cache, key, load, keepDeadline = false) {
 // A caller whose `signal` aborts is let go with all it holds.
 function optionalAsset(cache, key, load, copy, onLate, onFailure, signal, bakeSignal) {
   if (bakeSignal?.aborted) return Promise.resolve(null);
-  const entry = cache.get(key) || assetRequest(cache, key, load);
+  const entry = cache.get(key) || assetRequest(cache, key, load, false, !!bakeSignal);
   if (bakeSignal) {
     // A visual placeholder is enough for the first viewer picture. The PC
     // runner must wait for the actual model (or a failed load) before baking.
     return new Promise(resolve => {
-      const abort = () => resolve(null);
+      const abort = () => { bakeSignal.removeEventListener('abort', abort); resolve(null); };
       bakeSignal.addEventListener('abort', abort, {once:true});
       entry.complete.then(value => {
         bakeSignal.removeEventListener('abort', abort);
@@ -168,7 +169,7 @@ function optionalAsset(cache, key, load, copy, onLate, onFailure, signal, bakeSi
       if (bakeSignal.aborted) return null;
       if (value) return copy(value);
       onFailure?.();
-      return null;
+      throw entry.error || new Error('Could not decode the model.');
     });
   }
   // A deadline only releases readiness. Notify every owner only when the
@@ -729,16 +730,16 @@ export function rememberImport(entry) {
 }
 // Call with refresh after an out-of-band edit. PATCH/upload replies can instead
 // be passed to rememberImport, avoiding another GET before the next PATCH.
-export async function modelRecord(assetId, { refresh = false } = {}) {
+export async function modelRecord(assetId, { refresh = false, bakeSignal } = {}) {
   if (cleanerKind(assetId)) return cleanerRecord(assetId);
   if (mowerKind(assetId)) return mowerRecord(assetId);
   const known = modelRecords.get(assetId);
   if (!refresh && known) return known;
   const failure = failedModelReads.get(assetId);
-  if (!refresh && failure && failure.until > Date.now()) throw failure.error;
+  if (!refresh && !bakeSignal && failure && failure.until > Date.now()) throw failure.error;
   if (refresh) modelReads.delete(assetId);
   if (!modelReads.has(assetId)) {
-    const {signal, dispose} = requestDeadline(ASSET_TIMEOUT_MS);
+    const {signal, dispose} = bakeSignal ? {signal:bakeSignal, dispose() {}} : requestDeadline(ASSET_TIMEOUT_MS);
     const pending = fetch(base() + 'api/house/models/' + encodeURIComponent(assetId), {signal}).then(async response => {
       if (!response.ok) throw Object.assign(new Error(`Could not read model (HTTP ${response.status}).`), {status:response.status});
       const record = await response.json();
@@ -786,7 +787,15 @@ function fixedStandIn(size, fix, kind) {
   return root;
 }
 
-export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure, signal, sourceDecision = null, look = null, lookSource = null } = {}) {
+export async function loadModel(assetId, kit, onLate, options) {
+  const bake = kit?.bakeModels;
+  if (!bake) return loadModelImpl(assetId, kit, onLate, options);
+  const label = modelRecords.get(assetId)?.name || manifest(kit)[assetId]?.name;
+  return bake.run(assetId, label, () => loadModelImpl(assetId, kit, onLate, options),
+    model => { if (!options?.shared) disposeObject(model); });
+}
+
+async function loadModelImpl(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure, signal, sourceDecision = null, look = null, lookSource = null } = {}) {
   if (lookSource) signal?.throwIfAborted();
   if (kit?.bakeSignal?.aborted) return null;
   if (cleanerKind(assetId)) {
@@ -819,13 +828,17 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     return model;
   };
   const isImport = assetId.startsWith('import-');
-  if (isImport && !lookSource && !imported.has(assetId)) {
+  if (isImport && !lookSource && !kit?.bakeModels && !imported.has(assetId)) {
     try { await importedModels(); }
     catch { onFailure?.(); return null; }
   }
   let record;
-  try { record = lookSource?.record || await modelRecord(assetId); }
-  catch { record = isImport ? imported.get(assetId) : manifest(kit)[assetId]; }
+  try { record = lookSource?.record || await modelRecord(assetId, {bakeSignal:kit?.bakeSignal}); }
+  catch (error) {
+    if (kit?.bakeModels) throw error;
+    record = isImport ? imported.get(assetId) : manifest(kit)[assetId];
+  }
+  kit?.bakeModels?.label(assetId, record?.name);
   const asset = record;
   if (look && tier === 'low' && !editor && !source && !lodName && !kit?.bakeOnly) {
     const url = base() + `api/house/looks/${encodeURIComponent(look)}.glb`;
@@ -894,25 +907,31 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
         delivered = true; onLate?.(renderOnly(tierModel(levels, tier)));
       }, 0);
     };
-    const fullLoad = loadModel(assetId, kit, onLate ? late(0) : undefined, { tier: 'high', kind, shared, editor: true, onFailure, signal });
+    const fullLoad = loadModelImpl(assetId, kit, onLate ? late(0) : undefined, { tier: 'high', kind, shared, editor: true, onFailure, signal });
     // When level zero is the original, let its loaded parser classify all the
     // lighter levels too. Geometry-cache hits reuse that source decision.
     const decision = !full && /\.(gltf|glb)$/i.test(asset.model || '')
-      ? fullLoad.then(() => sourceOpaqueKeys(asset)).catch(() => new Set()) : null;
+      ? fullLoad.then(model => kit?.bakeModels && (!model || kit.bakeSignal.aborted)
+        ? new Set() : sourceOpaqueKeys(asset)).catch(() => new Set()) : null;
     const far = tier === 'medium' ? null : 'lod2.glb';
     // An object lamp can fall back to the bounds of every drawn lit part.
     const skipFar = kit?.bakeOnly && !kit.bakeFullLods?.has(assetId);
     const loadLevel = async (name, i) => {
       if (i && (!name || !names.has(name))) return;
-      const model = i === 0 ? await fullLoad : await loadModel(assetId, kit, onLate ? late(i) : undefined,
+      const model = i === 0 ? await fullLoad : await loadModelImpl(assetId, kit, onLate ? late(i) : undefined,
         // A lighter level that fails (`true`) leaves the model itself still to come.
         { tier: 'high', kind, shared, editor: true, lodName: name, onFailure: () => onFailure?.(true), signal, sourceDecision: decision });
       if (model) levels[i] = model;
     };
-    await Promise.all([null, 'lod1.glb', skipFar ? null : far].map(loadLevel));
-    // Keep a far level for the viewer when the middle level is unavailable.
-    // LOD0 still supplies the mount frame and the full lamp.
-    if (skipFar && !levels[1]) await loadLevel(far, 2);
+    const loads = [null, 'lod1.glb', skipFar ? null : far].map(loadLevel);
+    if (kit?.bakeModels) {
+      const results = await Promise.allSettled(loads);
+      const failure = results.find(result => result.status === 'rejected');
+      if (failure) {
+        if (!shared) for (const model of levels) if (model) disposeObject(model);
+        throw failure.reason;
+      }
+    } else await Promise.all(loads);
     initial = false;
     if (levels[0]) { delivered = true; return renderOnly(tierModel(levels, tier)); }
     return null;
@@ -938,7 +957,7 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     ? sourceDecision || sourceOpaqueKeys(asset).catch(() => new Set()) : null;
   if (lookSource) signal?.throwIfAborted();
   const load = modelRead({ assetId, asset, name, lodName, revision, directory, manager, modelUrl, isImport, source, level, sourceKeys, secondary, fullIdentity, bakeOnly, lookSource,
-    kit: { manifest: manifest(kit), materials: kit?.materials } });
+    kit: { manifest: manifest(kit), materials: kit?.materials, bakeOnly, bakeSignal:kit?.bakeSignal, bakeModels:kit?.bakeModels } });
   const cached = modelCache.get(cacheKey);
   const needsLookSource = lookSource && (!cached || cached.value?.userData.modelTextureFailed);
   const cache = source ? new Map() : needsLookSource ? lookSource.cache : modelCache;
@@ -1043,12 +1062,21 @@ function modelRead({ assetId, asset, name, lodName, revision, directory, manager
     let result;
     try {
       result = await loader.setResourcePath(new URL(name.slice(0, name.lastIndexOf('/') + 1), directory).href).loadAsync(modelUrl);
-      if (result && /\.(dae|kmz)$/i.test(name)) await colladaTexturesReady(result.scene);
+      if (result && /\.(dae|kmz)$/i.test(name)) {
+        const readiness = kit.bakeSignal
+          ? {signal:kit.bakeSignal, streamed:/\.dae$/i.test(name), failed:() => textureFailed}
+          : undefined;
+        await colladaTexturesReady(result.scene, readiness);
+      }
     } catch (error) {
       if (result?.scene) disposeObject(result.scene);
       throw error;
     } finally { loader.release?.(); }
     if (!result) return null;
+    if (bakeOnly && textureFailed) {
+      disposeObject(result.scene);
+      return null;
+    }
     // Applied on every load, so models imported before this keep no edge lines either.
     if (isImport) dropEdgeLines(result.scene);
     if (isImport && /\.(gltf|glb)$/i.test(name)) {
@@ -1120,7 +1148,7 @@ function modelRead({ assetId, asset, name, lodName, revision, directory, manager
         // ordinary generated files take the metadata-only path above.
         let origin;
         try {
-          origin = await loadModel(assetId, kit, undefined, { editor:true, shared:true,
+          origin = await loadModelImpl(assetId, kit, undefined, { editor:true, shared:true,
             lookSource:lookSource && {...lookSource,geometryOnly:true} });
         } catch (error) {
           disposeObject(result.scene);

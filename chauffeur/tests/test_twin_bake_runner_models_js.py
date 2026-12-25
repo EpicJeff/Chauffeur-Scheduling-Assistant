@@ -19,11 +19,49 @@ DRIVER = PREFIX + MOUNTED_MODEL_FIXTURE + r"""
 const {bootRunner} = await import(file('static/twin/bake_runner.js'));
 const {renderPage} = await import(file('static/twin/bake/bake_pass.js'));
 const {receiverKitRoles} = await import(file('static/twin/bake/key_inputs.js'));
+const {requestDeadline} = await import(file('static/twin/request_deadline.js'));
+const {colladaTexturesReady} = await import(file('static/twin/import_loaders.js'));
+if(!input.fault)await test('runner waits for streamed Collada textures beyond viewer readiness',async()=>{
+  const texture=new THREE.Texture(), scene=new THREE.Group();
+  scene.add(new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial({map:texture})));
+  const now=Date.now, signal=new AbortController().signal;
+  let elapsed=0;
+  Date.now=()=>elapsed+=16000;
+  try {
+    setTimeout(()=>{texture.image={width:1,height:1};texture.needsUpdate=true;},10);
+    await colladaTexturesReady(scene,{signal,streamed:true});
+    assert.equal(texture.version,1);
+  }finally{Date.now=now;}
+});
+await test('requestDeadline fallback passes on abort and disposes its timer and listener',()=>{
+  const nativeAny=AbortSignal.any, nativeTimer=setTimeout, nativeClear=clearTimeout;
+  const parent=new AbortController(), reason=new Error('cancelled by parent');
+  let added, removed, timer, cleared;
+  parent.signal.addEventListener=(_event,listener)=>{added=listener;};
+  parent.signal.removeEventListener=(_event,listener)=>{removed=listener;};
+  try {
+    AbortSignal.any=undefined;
+    globalThis.setTimeout=()=>timer={};
+    globalThis.clearTimeout=id=>{cleared=id;};
+    const pending=requestDeadline(30,parent.signal);
+    parent.abort(reason);added();
+    assert.equal(pending.signal.reason,reason);
+    pending.dispose();
+    assert.equal(removed,added);
+    assert.equal(cleared,timer);
+    const already=requestDeadline(30,parent.signal);
+    assert.equal(already.signal.reason,reason);
+    already.dispose();
+  } finally {
+    AbortSignal.any=nativeAny;globalThis.setTimeout=nativeTimer;globalThis.clearTimeout=nativeClear;
+  }
+});
 window.chfBase='/';window.chfRunnerVersion='test-version';
 location.href='http://house.test/house/twin/bake-runner?runner=test';
 window.location=location;
 globalThis.history={replaceState(_state,_title,href){location.href=href;}};
-globalThis.sessionStorage={getItem(){},setItem(){},removeItem(){}};
+const storage=new Map();
+globalThis.sessionStorage={getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)};
 let reloads=0;location.reload=()=>reloads++;
 const makeElement=document.createElement.bind(document);
 document.createElement=tag=>{
@@ -41,25 +79,76 @@ rememberImport({id:lampAsset,model:'model.gltf',files:{'model.gltf':true,'mesh.b
   lods:[{name:'lod2.glb'}]});
 plan.site.furniture.push({id:'yard-lamp',asset:lampAsset,object_kind:'lamp',at:[32,30]});
 plan.buildings[0].items.push({id:'cleaner',object_kind:'robot_vacuum',asset,host:{floor:'r',u:.25,v:.25}});
+plan.buildings[0].items.push({id:'dock',object_kind:'cleaner_dock',asset,host:{floor:'r',u:.75,v:.75}});
+plan.buildings[0].levels.push({id:'upper',elevation:9,ceiling:8,outline:rect});
+plan.buildings[0].rooms.push({id:'up',level:'upper',polygon:rect});
+plan.buildings[0].items.push({id:'upper-chair',asset,host:{floor:'up',u:.5,v:.5}});
+plan.site.planting=[{id:'shrub',asset,at:[34,30]}];
+plan.light_fixtures={'light.test':[{id:'shade',shape:'model',model:asset,ref:'absolute',at:[15,15,8]}]};
+const fault=input.fault;
+const badAsset='import-'+'f'.repeat(32), badRecord={id:badAsset,name:'Test cabinet',model:'model.gltf',
+  files:{'model.gltf':true,'mesh.bin':true,'mid.bin':true,'lod1.glb':true},lods:[{name:'lod1.glb'}]};
+if(fault){
+  plan.site.furniture.push({id:'bad',asset:badAsset,at:[36,30]});
+  if(!fault.startsWith('record'))rememberImport(badRecord);
+}
 const job={id:'shadow-test',round:1,key:'test-key'}, house={plan,round:1,kit_id:'kit',live:{markers:[]}};
 const fetchModel=globalThis.fetch, requests=[];
-let finished, startMid, releaseMid;
+let finished, startMid, releaseMid, releaseBadMid, badAttempts=0, recordAttempts=0, cancel=false, badStarted, retryDelay=0;
 const midStarted=new Promise(resolve=>{startMid=resolve;});
 const midGate=new Promise(resolve=>{releaseMid=resolve;});
-globalThis.fetch=async input=>{
+const badMidRead=new Promise(resolve=>{releaseBadMid=resolve;});
+globalThis.fetch=async (input,init)=>{
   const {pathname:path}=new URL(typeof input==='string'?input:input.url);
   if(path.endsWith('/claim'))return Response.json({job});
   if(path.endsWith('/house'))return Response.json(house);
-  if(path.endsWith('/progress'))return Response.json({});
-  if(path.endsWith('/finish'))return Response.json({});
+  if(path.endsWith('/progress'))return Response.json({cancel});
+  if(path.endsWith('/finish'))return Response.json({state:finished.ok?'done':'failed',message:finished.message});
   if(path.endsWith('/kit/kit'))return Response.json(kit);
   if(path.endsWith('/bakes/test-key'))return Response.json({complete:true});
   if(path.endsWith('/bake-runner'))return new Response('');
   if(path.endsWith('/plant-mixes'))return Response.json({revision:0,mixes:{}});
   if(path.endsWith('/plants'))return Response.json({revision:0,species:{}});
+  if(path.endsWith('/models/'+badAsset)){
+    recordAttempts++;
+    if(fault==='record500' || fault==='recordRetry' && recordAttempts===1)return new Response(null,{status:503});
+    if(fault==='record404')return new Response(null,{status:404});
+    return Response.json(badRecord);
+  }
+  if(path.includes(badAsset+'/') && path.endsWith('model.gltf')){
+    badAttempts++;
+    if(fault==='server' && badAttempts===2)await badMidRead;
+    if(fault==='server' || fault==='retry' && badAttempts===1)return new Response(null,{status:503});
+    if(fault==='network')throw new TypeError('fetch failed');
+    if(fault==='missing')return new Response(null,{status:404});
+    if(fault==='damaged')return new Response('invalid glTF');
+    if(fault==='bodyRetry' && badAttempts===1)return new Response(new ReadableStream({
+      pull(controller){controller.error(new TypeError('connection lost during transfer'));}
+    }));
+    if(fault==='slow'){
+      const bytes=new Uint8Array(await (await fetchModel(input)).arrayBuffer());
+      let offset=0;
+      return new Response(new ReadableStream({
+        async pull(controller){
+          await new Promise(resolve=>setTimeout(resolve,45));
+          controller.enqueue(bytes.slice(offset,offset+=Math.ceil(bytes.length/6)));
+          if(offset>=bytes.length)controller.close();
+        }
+      }));
+    }
+    if(fault==='stall' || fault==='cancel'){
+      badStarted=true;
+      cancel=fault==='cancel';
+      const signal=init?.signal || input.signal;
+      return new Response(new ReadableStream({start(controller){
+        if(fault==='cancel')signal?.addEventListener('abort',()=>controller.error(signal.reason),{once:true});
+      }}));
+    }
+  }
   if(path.includes('/imports/')){
     requests.push(path);
-    if(path.endsWith('/lod1.glb')){startMid();await midGate;}
+    if(path.includes(asset+'/')&&path.endsWith('/lod1.glb')){startMid();await midGate;}
+    if(path.includes(badAsset+'/')&&path.endsWith('/mid.bin'))releaseBadMid();
     return fetchModel(input);
   }
   return path.includes('materials/manifest')?fetchModel(input):new Response('',{status:404});
@@ -67,7 +156,7 @@ globalThis.fetch=async input=>{
 const request=globalThis.fetch;
 globalThis.fetch=(url,init)=>{
   if(String(url).endsWith('/finish'))finished=JSON.parse(init.body);
-  return request(url);
+  return request(url,init);
 };
 const mountRoots=[], renderChecks=[];
 let probeError;
@@ -107,8 +196,11 @@ globalThis.probeRunnerBake=(view,root,controller,options)=>{
     };
     try {
       await renderPage(view,renderer,[],4,{absolute:true,at:[0,0,12],range:80,rangeUnit:'m'},{},atlas);
-      const expected=[['furniture:yard-chair',6],['furniture:yard-lamp',3],
-        [first?'item:b:chair':'item:b:moved-chair',6],['opening:b:door',6]];
+      const expected=[['fixture:shade',6],['furniture:yard-chair',6],['furniture:yard-lamp',3],
+        [first?'item:b:chair':'item:b:moved-chair',6],['item:b:dock',6],['item:b:upper-chair',6],
+        ['opening:b:door',6],['planting:shrub',6]];
+      if(['retry','bodyRetry','recordRetry','slow'].includes(fault))expected.push(['furniture:bad',6]);
+      expected.sort();
       assert.equal(faces.length,96);
       for(const face of faces)assert.deepEqual(face,expected,`each cube face draws the placed mid or full model (${JSON.stringify(face)})`);
       renderChecks.push(first);
@@ -126,8 +218,19 @@ globalThis.probeRunnerBake=(view,root,controller,options)=>{
   return controller;
 };
 await test('runner renders placed models after a slow load and again after rebuilding',async()=>{
-  const timer=setTimeout;
-  globalThis.setTimeout=(fn,ms,...args)=>timer(fn,ms===15000?10:ms,...args);
+  const timer=setTimeout, clear=clearTimeout, watchdogs=new Set();
+  globalThis.setTimeout=(fn,ms,...args)=>{
+    if(ms===2000)retryDelay++;
+    if(ms===180000){
+      const id=timer(()=>{watchdogs.delete(id);fn();},fault==='cancel'?5000:180);
+      watchdogs.add(id);
+      return id;
+    }
+    return timer(fn,ms===15000?10:ms===2000?10:ms,...args);
+  };
+  globalThis.clearTimeout=id=>{watchdogs.delete(id);clear(id);};
+  const interval=setInterval;
+  globalThis.setInterval=(fn,ms,...args)=>interval(fn,ms===2000?20:ms,...args);
   try {
     const boot=bootRunner();
     await midStarted;
@@ -136,22 +239,43 @@ await test('runner renders placed models after a slow load and again after rebui
     releaseMid();
     await boot;
     if(probeError)throw probeError;
+    assert.equal(watchdogs.size,0,'watchdog cleaned up');
     assert.equal(mountedWhileLoading,0,'no controller or lamp before the delayed mid LOD is ready');
+    if(['server','network','record500','stall','cancel'].includes(fault)){
+      assert.equal(finished?.ok,false,JSON.stringify(finished));
+      assert.equal(mountRoots.length,0);
+      if(fault==='cancel'){assert.ok(badStarted);assert.equal(finished.error,undefined);}
+      else assert.match(finished.error,new RegExp(fault==='record500'?badAsset:'Test cabinet'));
+      if(fault==='record500')assert.equal(recordAttempts,2);
+      else assert.equal(badAttempts,['stall','cancel'].includes(fault)?1:2);
+      return;
+    }
     assert.equal(finished?.ok,true,JSON.stringify(finished));
     assert.equal(reloads,1);
     assert.deepEqual(renderChecks,[true,false]);
     assert.notEqual(mountRoots[0],mountRoots[1]);
     assert.equal(globalThis.__modelYardAttempts ?? 0,0,'reuse the drawn yard');
-    assert.equal(requests.filter(path=>path.endsWith('/lod1.glb')).length,1);
+    assert.equal(requests.filter(path=>path.includes(asset+'/')&&path.endsWith('/lod1.glb')).length,1);
     assert.deepEqual(requests.filter(path=>path.endsWith('/lod2.glb')).map(path=>path.split('/').at(-2)),[lampAsset]);
-  } finally { globalThis.setTimeout=timer; }
+    if(['retry','bodyRetry'].includes(fault)){assert.equal(badAttempts,2);assert.equal(retryDelay,1);}
+    if(fault==='recordRetry'){assert.equal(recordAttempts,2);assert.equal(badAttempts,1);assert.equal(retryDelay,1);}
+    if(['missing','damaged','record404'].includes(fault)){
+      assert.equal(finished.message,'Baked without the shadows of: '+(fault==='record404'?badAsset:'Test cabinet'));
+      assert.equal(storage.get('chf.bake-runner.message'),finished.message);
+      assert.equal(fault==='record404'?recordAttempts:badAttempts,1);
+    }
+  } finally { globalThis.setTimeout=timer;globalThis.clearTimeout=clear;globalThis.setInterval=interval; }
 });
 finish();
 """
 
 
 if __name__ == '__main__':
-    code, output = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=30, below_normal=True)
-    print(output, end='')
-    if code:
-        raise SystemExit(code)
+    import sys
+
+    for fault in sys.argv[1:] or [None, 'slow', 'retry', 'bodyRetry', 'recordRetry', 'server',
+                                  'network', 'record500', 'missing', 'damaged', 'record404', 'stall', 'cancel']:
+        code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'fault': fault}, timeout=30, below_normal=True)
+        print(f'{fault or "normal"}: {output}', end='')
+        if code:
+            raise SystemExit(code)

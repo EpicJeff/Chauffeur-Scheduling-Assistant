@@ -161,6 +161,8 @@ await regression('witnessed outcomes last until a press or a different round',as
    const cases=[
      [{state:'done',baked:1},'Baked 1 lamp'],
      [{state:'done',baked:4,publish:true},'Baked 4 lamps'],
+     [{state:'done',baked:2,message:'Baked without the shadows of: Test cabinet'},
+      'Baked 2 lamps. Baked without the shadows of: Test cabinet'],
      [{state:'done',baked:0},'Lighting was already up to date'],
      [{state:'done'},'Lighting bake finished'],
      [{state:'done',baked:1,cancel_requested:true},'Saving had already started, so this bake was finished.'],
