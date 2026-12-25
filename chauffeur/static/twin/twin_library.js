@@ -169,7 +169,7 @@ function optionalAsset(cache, key, load, copy, onLate, onFailure, signal, bakeSi
       if (bakeSignal.aborted) return null;
       if (value) return copy(value);
       onFailure?.();
-      throw entry.error || new Error('Could not decode the model.');
+      return null;
     });
   }
   // A deadline only releases readiness. Notify every owner only when the
@@ -934,6 +934,7 @@ async function loadModelImpl(assetId, kit, onLate, { tier = 'high', kind, editor
     } else await Promise.all(loads);
     initial = false;
     if (levels[0]) { delivered = true; return renderOnly(tierModel(levels, tier)); }
+    if (kit?.bakeModels && !shared) for (const model of levels) if (model) disposeObject(model);
     return null;
   }
   if (!source && !editor && !lodName && isImport && tier === 'low' && fullTriangles > 300000 && asset?.size) {
@@ -1059,21 +1060,24 @@ function modelRead({ assetId, asset, name, lodName, revision, directory, manager
     let textureFailed = false;
     manager.onError = () => { textureFailed = true; };
     const loader = modelLoader(name, manager, asset.files || {}, {bakeOnly});
+    // Collada returns geometry while its textures are still loading. The
+    // runner needs the texture requests to settle, even when decoding fails.
+    const texturesSettled = kit.bakeSignal && /\.dae$/i.test(name)
+      ? new Promise(resolve => { manager.onLoad = resolve; }) : null;
     let result;
     try {
       result = await loader.setResourcePath(new URL(name.slice(0, name.lastIndexOf('/') + 1), directory).href).loadAsync(modelUrl);
       if (result && /\.(dae|kmz)$/i.test(name)) {
-        const readiness = kit.bakeSignal
-          ? {signal:kit.bakeSignal, streamed:/\.dae$/i.test(name), failed:() => textureFailed}
-          : undefined;
-        await colladaTexturesReady(result.scene, readiness);
+        if (texturesSettled) await texturesSettled;
+        else await colladaTexturesReady(result.scene, kit.bakeSignal
+          ? {signal:kit.bakeSignal, tolerateMissing:true} : undefined);
       }
     } catch (error) {
       if (result?.scene) disposeObject(result.scene);
       throw error;
     } finally { loader.release?.(); }
     if (!result) return null;
-    if (bakeOnly && textureFailed) {
+    if (kit.bakeSignal?.aborted) {
       disposeObject(result.scene);
       return null;
     }

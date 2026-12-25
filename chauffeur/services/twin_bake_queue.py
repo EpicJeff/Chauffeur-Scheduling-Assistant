@@ -330,8 +330,8 @@ def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=
                     except twin_publish.PublishError:
                         job['publish_result'] = 'skipped-not-ready'
         if job['state'] == 'done':
-            if message:
-                job['message'] = message
+            if message and job.get('baked') != 0:
+                job['message'] = message[:300]
             twin_bakes.discard_raw_if_complete(job['key'])
         _save(state)
         return deepcopy(job)

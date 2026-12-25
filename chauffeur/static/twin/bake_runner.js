@@ -128,7 +128,7 @@ export function limitHouseDownloads(request, appURL, { idleMs = 60000, onBytes }
 
 function bakeModelDownloads(parent) {
   const controller = new AbortController(), {signal} = controller;
-  const pending = new Set(), names = new Map(), omitted = new Set();
+  const pending = new Set(), transfers = new Set(), names = new Map(), omitted = new Set();
   let timer, failure;
   const abort = () => { clearTimeout(timer); controller.abort(parent.reason); };
   if (parent.aborted) abort();
@@ -141,8 +141,8 @@ function bakeModelDownloads(parent) {
   const name = id => names.get(id) || id;
   const onBytes = () => {
     clearTimeout(timer);
-    if (pending.size && !signal.aborted) timer = setTimeout(() => {
-      fail(`No download progress for 3 minutes while loading ${name(pending.values().next().value.id)}.`);
+    if (transfers.size && !signal.aborted) timer = setTimeout(() => {
+      fail(`No download progress for 3 minutes while loading ${name(transfers.values().next().value.id)}.`);
     }, 180000);
   };
   const run = async (id, label, load, disposeModel) => {
@@ -150,7 +150,6 @@ function bakeModelDownloads(parent) {
     if (label) names.set(id, label);
     const entry = {id};
     pending.add(entry);
-    if (pending.size === 1) onBytes();
     let cancel;
     try {
       const stopped = new Promise(resolve => {
@@ -173,7 +172,6 @@ function bakeModelDownloads(parent) {
     } finally {
       signal.removeEventListener('abort', cancel);
       pending.delete(entry);
-      if (!pending.size || signal.aborted) clearTimeout(timer);
     }
     omitted.add(id);
     return null;
@@ -181,48 +179,63 @@ function bakeModelDownloads(parent) {
   const download = async (path, method, read) => {
     const match = MODEL_ASSET.exec(path);
     const id = match && decodeURIComponent(match[1] || match[2]);
-    if (method !== 'GET' || !id || ![...pending].some(entry => entry.id === id)) return read();
-    for (let attempt = 0; ; attempt++) {
-      signal.throwIfAborted();
-      try {
-        const response = await read(signal);
-        if (response.status === 404) { omitted.add(id); return response; }
-        if (response.status >= 500 && response.status < 600) {
-          response.body?.cancel().catch(() => {});
-          throw new Error(`HTTP ${response.status}`);
-        }
-        if (!response.ok) {
-          fail(`Could not download ${name(id)} (HTTP ${response.status}).`);
-          throw failure;
-        }
-        if (!response.body) return response;
-        // Buffer one attempt so a broken body can be retried before a loader
-        // receives a partial file. The queue still tracks bytes as they arrive.
-        return withFetchMetadata(new Response(await response.blob(), {
-          status: response.status, statusText: response.statusText, headers: response.headers,
-        }), response);
-      } catch (error) {
+    if (method !== 'GET' || !id) return read();
+    signal.throwIfAborted();
+    if (![...pending].some(entry => entry.id === id)) return read();
+    const transfer = {id};
+    transfers.add(transfer);
+    if (transfers.size === 1) onBytes();
+    try {
+      for (let attempt = 0; ; attempt++) {
         signal.throwIfAborted();
-        if (attempt) {
-          fail(`Could not download ${name(id)} after two attempts.`);
-          throw failure;
+        try {
+          const response = await read(signal);
+          if (response.status === 404) return response;
+          if (response.status >= 500 && response.status < 600) {
+            response.body?.cancel().catch(() => {});
+            throw new Error(`HTTP ${response.status}`);
+          }
+          if (!response.ok) {
+            fail(`Could not download ${name(id)} (HTTP ${response.status}).`);
+            throw failure;
+          }
+          if (!response.body) return response;
+          // Buffer one attempt so a broken body can be retried before a loader
+          // receives a partial file. The queue still tracks bytes as they arrive.
+          return withFetchMetadata(new Response(await response.blob(), {
+            status: response.status, statusText: response.statusText, headers: response.headers,
+          }), response);
+        } catch (error) {
+          signal.throwIfAborted();
+          if (attempt) {
+            fail(`Could not download ${name(id)} after two attempts.`);
+            throw failure;
+          }
+          await new Promise(resolve => {
+            const done = () => {
+              clearTimeout(delay);
+              signal.removeEventListener('abort', done);
+              resolve();
+            };
+            const delay = setTimeout(done, 2000);
+            signal.addEventListener('abort', done, {once:true});
+          });
         }
-        await new Promise(resolve => {
-          const done = () => {
-            clearTimeout(delay);
-            signal.removeEventListener('abort', done);
-            resolve();
-          };
-          const delay = setTimeout(done, 2000);
-          signal.addEventListener('abort', done, {once:true});
-        });
       }
+    } finally {
+      transfers.delete(transfer);
+      if (!transfers.size) clearTimeout(timer);
     }
   };
   return {signal, onBytes, run, download,
     label: (id, label) => { if (label) names.set(id, label); },
     check: () => { if (failure) throw failure; },
-    message: () => omitted.size ? 'Baked without the shadows of: ' + [...omitted].sort().map(name).join(', ') : null,
+    message: () => {
+      if (!omitted.size) return null;
+      const labels = [...omitted].sort().slice(0, 5).map(name);
+      const more = omitted.size - labels.length;
+      return 'Baked without the shadows of: ' + labels.join(', ') + (more ? ` and ${more} more` : '');
+    },
     dispose() { abort(); parent.removeEventListener('abort', abort); }
   };
 }
@@ -498,7 +511,7 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
         try {
           const result = await json(api, path + '/finish', { runner, ok, baked: bakedIds?.length, baked_ids: bakedIds,
             ...(error ? {error} : {}), ...(mismatch ? {mismatch} : {}), ...(message ? {message} : {}) });
-          if (result.state === 'done' && result.message) {
+          if (result.state === 'done' && result.baked !== 0 && result.message) {
             lastMessage = result.message;
             rememberMessage(lastMessage);
             status(lastMessage);
@@ -628,7 +641,7 @@ export async function bootRunner() {
       const baked = new Set();
       const ready = async () => {
         await waitForHouse(view, undefined, signal);
-        models.check();
+        models?.check();
       };
       let done = 0;
       for (let restarts = 0; !signal.aborted; restarts++) {

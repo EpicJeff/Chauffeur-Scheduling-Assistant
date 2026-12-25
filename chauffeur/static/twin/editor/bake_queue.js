@@ -62,7 +62,7 @@ function resultText({state, baked, error, message, force, cancel_requested, mani
     : baked == null ? 'Lighting bake finished'
     : baked === 0 ? 'Lighting was already up to date'
     : baked === 1 ? 'Baked 1 lamp' : `Baked ${baked} lamps`;
-  return message ? result.replace(/\.$/, '') + '. ' + message : result;
+  return message && baked !== 0 ? result.replace(/\.$/, '') + '. ' + message : result;
 }
 
 export function beginBake(queue, round) {

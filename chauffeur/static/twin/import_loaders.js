@@ -111,7 +111,7 @@ export function modelLoader(name, manager, files, {bakeOnly = false} = {}) {
 
 // Collada returns its scene before TextureLoader/TGALoader finish. Wait before
 // cloning, downscaling and making the thumbnail, including KMZ's private manager.
-export async function colladaTexturesReady(scene, {signal, streamed = false, failed = () => false} = {}) {
+export async function colladaTexturesReady(scene, {signal, streamed = false, tolerateMissing = false} = {}) {
   const textures = new Set();
   scene.traverse(o => {
     for (const m of o.material ? [].concat(o.material) : [])
@@ -120,7 +120,10 @@ export async function colladaTexturesReady(scene, {signal, streamed = false, fai
   const end = streamed ? Infinity : Date.now() + 15000;
   while ([...textures].some(t => !t.version || !t.image?.width || !t.image?.height)) {
     signal?.throwIfAborted();
-    if (failed() || Date.now() >= end) throw new Error('Could not load the included model textures.');
+    if (Date.now() >= end) {
+      if (tolerateMissing) return;
+      throw new Error('Could not load the included model textures.');
+    }
     await new Promise(resolve => setTimeout(resolve, 25));
   }
 }

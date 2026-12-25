@@ -229,8 +229,10 @@ def test_finish_persists_optional_baked_count():
         if state == 'done':
             legacy_manifest(KEY, job['round'])
         options = {} if count is None else {'baked': count}
-        result = queue.finish(job_id, 'pc', state == 'done', **options)
+        result = queue.finish(job_id, 'pc', state == 'done', message='Omitted shadows', **options)
         assert result['state'] == state
+        if count == 0:
+            assert 'message' not in result
         stored = queue.get(job_id)
         if count is None:
             assert 'baked' not in stored
@@ -264,9 +266,9 @@ def test_finish_publish_results():
             return original(*args)
         with patch.object(twin_publish, 'publish', side_effect=publish) as call:
             message = 'Baked without the shadows of: Test cabinet'
-            result = queue.finish(job['id'], 'pc', True, message=message)
+            result = queue.finish(job['id'], 'pc', True, baked=1, message=message + 'x' * 400)
         assert result['state'] == 'done' and result['publish_result'] == expected, result
-        assert result['message'] == queue.status()['recent'][0]['message'] == message
+        assert result['message'] == queue.status()['recent'][0]['message'] == (message + 'x' * 400)[:300]
         assert call.call_count == (expected != 'skipped-draft-changed')
         if expected == 'published':
             assert ts.published_bake_key() == KEY
