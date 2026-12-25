@@ -397,19 +397,20 @@ try {
 } finally { THREE.TextureLoader.prototype.load = loadImage; }
 
 {
-const {loadModel} = await import(file('static/twin/twin_library.js'));
+const {disposeObject,loadModel,releaseLookSource} = await import(file('static/twin/twin_library.js'));
 const {planLooks,lookKey} = await import(file('static/twin/model_looks.js'));
 const {GLTFExporter} = await import('three/addons/exporters/GLTFExporter.js');
 const {buildTwin,buildingKey} = await import(file('static/twin/twin_generator.js'));
 const {resolveLooks} = await import(file('static/twin/look_set.js'));
 const {placementFrame} = await import(file('static/twin/objects.js'));
 const {bakeSource} = await import(file('static/twin/bake/source.js'));
-const modelFetch=globalThis.fetch, downloads=new Map(), stored=new Map(), records=new Map(), requested=[];
+const modelFetch=globalThis.fetch, downloads=new Map(), stored=new Map(), records=new Map(), requested=[], decoded=[];
 window.chfBase='http://localhost/';
 globalThis.fetch=async (input,init)=>{
   const href=typeof input==='string'?input:input.url;
   if (/^(data:|blob:)/.test(href)) return modelFetch(input,init);
   const path=new URL(href).pathname, segments=path.split('/');
+  if (segments.at(-2)==='denied-cabinet') return new Response('',{status:403});
   if (path.endsWith('/twin/imports')) return Response.json([...records.values()].filter(r=>r.id.startsWith('import-')));
   if (path.includes('/models/')) return Response.json(records.get(segments.at(-1)));
   if (path.includes('/looks/')) {
@@ -417,7 +418,7 @@ globalThis.fetch=async (input,init)=>{
     return stored.has(key)?new Response(stored.get(key)):new Response('',{status:404});
   }
   const bytes=downloads.get(segments.at(-2));
-  if (bytes) return new Response(bytes);
+  if (bytes) { decoded.push(segments.at(-2)); return new Response(bytes); }
   throw new Error(`Unexpected model request ${href}`);
 };
 const modelKit={manifest:{},materials:{}};
@@ -454,6 +455,24 @@ for (const asset of ['import-chair','library-cabinet','import-range']) {
 const planned=planLooks(house,{kit:modelKit,records});
 assert.equal(planned.byCopy.get('house:chair-a'),planned.byCopy.get('house:chair-b'));
 assert.ok(planned.byCopy.has('house:run:0:element:0'));
+{
+  const asset='library-cabinet', cache=new Map(), signal=new AbortController().signal;
+  const lookSource={record:records.get(asset),cache,signal};
+  const first=await loadModel(asset,modelKit,undefined,{tier:'low',signal,lookSource});
+  assert.ok(first);assert.equal(cache.size,1);
+  disposeObject(first,{ownedPartSources:true});releaseLookSource(cache);
+  assert.equal(cache.size,0);
+  const foreground=await loadModel(asset,modelKit,undefined,{tier:'low'});
+  assert.ok(foreground);
+  assert.equal(decoded.filter(id=>id===asset).length,2,'look-only decode leaves no foreground cache entry');
+  const borrowed=await loadModel(asset,modelKit,undefined,{tier:'low',signal,lookSource});
+  assert.ok(borrowed);assert.equal(cache.size,0,'look borrows a foreground decode');
+  disposeObject(borrowed,{ownedPartSources:true});disposeObject(foreground);
+  releaseLookSource(cache);
+  await assert.rejects(loadModel('denied-cabinet',modelKit,undefined,{tier:'low',signal,lookSource}),
+    error=>error.status===403);
+  releaseLookSource(cache);
+}
 for (const [key,row] of planned.looks) {
   const normal=await loadModel(row.asset,modelKit,undefined,{tier:'low'});
   stored.set(key,(await make(normal,{...row,normals:true})).bytes);

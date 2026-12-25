@@ -19,14 +19,6 @@ export async function readLookStore(plan, kit, {
   }
   if (!keys.size) return {keys, records};
   const needed = new Set(modelCopies(plan, kit).map(copy => copy.asset));
-  for (const building of plan.buildings || []) for (const run of building.runs || []) {
-    if (['ghost','proposal'].includes(run.state)) continue;
-    for (const element of run.elements || []) {
-      for (const id of [element.model, element.faucet_model, element.upper?.model, ...(element.fixtures || []).map(f => f.model)]) {
-        if (id) needed.add(id);
-      }
-    }
-  }
   const imports = [...needed].some(id => id.startsWith('import-') && !cachedModelRecord(id, kit)?.model)
     ? importedModels().catch(() => {}) : null;
   await Promise.all([...needed].map(async id => {
@@ -39,12 +31,19 @@ export async function readLookStore(plan, kit, {
   return {keys, records};
 }
 
+const resolvedPlans = new WeakMap();
+
 export function resolveLooks(plan, kit, store) {
   if (!store?.keys.size) return null;
   const catalogue = {plantMixes:{}, plantSpecies:{}, ...kit};
   const {byCopy: planned} = planLooks(plan, {kit:catalogue, records:store.records});
+  const stamp = JSON.stringify([...store.keys]);
+  const cached = resolvedPlans.get(planned);
+  if (cached?.stamp === stamp) return cached.result;
   const byCopy = new Map([...planned].filter(([, key]) => store.keys.has(key)));
-  return byCopy.size ? {byCopy, keyFor: id => byCopy.get(id) ?? null} : null;
+  const result = byCopy.size ? {byCopy, keyFor: id => byCopy.get(id) ?? null} : null;
+  resolvedPlans.set(planned,{stamp,result});
+  return result;
 }
 
 export function viewerLooks(looks, kit, tier, {viewing, bakeSource, modelSource, hostFaces} = {}) {

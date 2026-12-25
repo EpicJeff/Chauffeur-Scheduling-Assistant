@@ -213,6 +213,32 @@ if (which === 'chip_words_follow_state') {
   text = await say({state: 'done', cost: 1, estimate: null});
   assert.match(text, /Lighting is up to date/);
   console.log('  ok chip_preserves_manual_bake_controls');
+} else if (which === 'low_model_status') {
+  const row=host.children.find(node=>node.className==='editor-low-models');
+  const live=host.children.find(node=>node.className==='editor-low-announcement');
+  const [counts,details]=row.children,[summary,reasons]=details.children;
+  assert.equal(row.hidden,true);
+  chip.updateLooks({running:true,done:0,total:30,failed:[]});
+  assert.equal(row.hidden,false);
+  assert.equal(counts.getAttribute('role'),'status');
+  assert.equal(counts.getAttribute('aria-live'),'off');
+  assert.equal(live.textContent,'Preparing models for Low');
+  chip.updateLooks({running:true,done:3,total:30,failed:[]});
+  assert.equal(counts.textContent,'Preparing models for Low: 3 of 30');
+  assert.equal(live.textContent,'Preparing models for Low','progress does not change the live text');
+  chip.updateLooks({running:false,failed:[{name:'Bench',reason:'A model texture did not load.'},
+    {name:'Chair',reason:'The Low model did not arrive in time.'}]});
+  assert.equal(summary.textContent,'2 models keep their normal look on Low');
+  assert.match(summary.title,/Bench: A model texture did not load/);
+  assert.equal(details.tagName,'DETAILS');
+  assert.equal(details.hidden,false);
+  assert.equal(reasons.children.length,2,'the same details are available by opening the summary');
+  assert.equal(live.textContent,summary.textContent);
+  chip.updateLooks({running:true,done:0,total:1,failed:[]});
+  chip.updateLooks({running:false,failed:[]});
+  assert.equal(row.hidden,true);
+  assert.equal(live.textContent,'Finished preparing models for Low');
+  console.log('  ok low_model_status');
 } else {
   let text = await say({state: 'running', pause: null, cost: 1.234, estimate: 0.5});
   assert.match(text, /\$1\.23 so far/, 'spend shows as $x.xx so far: ' + text);
@@ -234,7 +260,7 @@ if (which === 'chip_words_follow_state') {
 process.exit(0);
 """
 
-TESTS = ['chip_words_follow_state', 'spend_and_estimate_format', 'chip_preserves_manual_bake_controls']
+TESTS = ['chip_words_follow_state', 'spend_and_estimate_format', 'chip_preserves_manual_bake_controls', 'low_model_status']
 
 
 def run():

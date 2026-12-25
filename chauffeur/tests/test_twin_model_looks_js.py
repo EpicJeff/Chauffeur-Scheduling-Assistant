@@ -28,6 +28,11 @@ const copies = modelCopies(plan,kit);
 assert.deepEqual(copies.filter(copy=>copy.host.kind !== 'bed_plant').map(copy=>copy.host.kind), ['item','item','opening','opening','opening','room_fireplace',
   'porch_door','porch_fireplace','fixture','furniture','planting','yard_fireplace']);
 assert.ok(copies.some(copy=>copy.host.kind === 'bed_plant' && copy.asset === asset && copy.id.startsWith('bed_plant:bed:')));
+const proceduralPlan = structuredClone(plan);
+Object.defineProperty(proceduralPlan.site,'hardscape',{get(){assert.fail('procedural mix should not inspect scatter obstacles');}});
+const proceduralKit = structuredClone(kit);
+proceduralKit.plantMixes.mix.rows[0].plant = {preset:'shrub'};
+assert.ok(modelCopies(proceduralPlan,proceduralKit).every(copy=>copy.host.kind !== 'bed_plant'));
 const copy = copies[0];
 assert.deepEqual(copy.glowParts,['lit']);
 assert.deepEqual(copies.find(copy=>copy.host.kind === 'fixture').glowParts,['lit']);
@@ -197,30 +202,56 @@ same(copyScale(copyOf('bed_plant',{size:[4,3,7]}),bounds),3*ft);
     {...model('sink'),faucet_model:asset},
   ]};
   const bath={id:'run:1',kind:'bath',at:10,host:{wall:'west',side:'left'},elements:[
-    {...model('vanity'),faucet_model:asset,upper:{type:'mirror',model:asset}},
+    {...model('vanity'),width_in:60,sinks:2,faucet_model:asset,upper:{type:'mirror',model:asset}},
     {type:'shower',variant:'walk_in',width_in:36,fixtures:[{kind:'head',wall:'back',model:asset}]},
+    model('toilet'),{...model('tub'),faucet_model:asset},
   ]};
+  const builtIn={id:'run:5',kind:'built_in',at:29,host:{wall:'south',side:'left'},top:{height_in:96},
+    elements:[{type:'shelves',width_in:24}, {...model('laundry'),width_in:60}]};
+  const island={id:'run:6',kind:'island',at:[14,12],rotation:15,host:{floor:'room'},
+    elements:[model('rangetop'),{...model('sink'),faucet_model:asset}]};
+  const floorTub={id:'run:7',kind:'bath_floor',at:[26,19],host:{floor:'room'},
+    elements:[{type:'freestanding_tub',model:asset,variant:'oval',width_in:66,faucet_model:asset}]};
+  const redUpper={id:'run:8',kind:'bath',at:28,host:{wall:'west',side:'left'},uppers:{bottom_in:36},
+    elements:[{...model('vanity'),upper:{type:'medicine',model:asset}}]};
   const runs={units:'ft',site:{terraces:[]},buildings:[{id:'slots',position:[0,0],levels:[{id:'L',elevation:0,ceiling:9,outline}],
     rooms:[{id:'room',level:'L',polygon:outline}],walls:[
       {id:'south',level:'L',from:[0,0],to:[40,0],height:9,thickness:.5},
       {id:'west',level:'L',from:[0,28],to:[0,0],height:9,thickness:.5},
     ],roof:{sections:[]},runs:[kitchen,bath,{...kitchen,id:'run:2',state:'ghost'},{...bath,id:'run:3',state:'proposal'},
-      {...kitchen,id:'run:4',host:{wall:'gone',side:'left'}}]}]};
+      {...kitchen,id:'run:4',host:{wall:'gone',side:'left'}},builtIn,island,floorTub,redUpper]}]};
   const reads=new Set(), prior=globalThis.fetch;
   const {runError}=await import(file('static/twin/kitchen_runs.js'));
-  for (const run of [kitchen,bath]) assert.equal(runError(runs.buildings[0],run),null,run.id);
+  for (const run of [kitchen,bath,builtIn,island,floorTub,redUpper]) assert.equal(runError(runs.buildings[0],run),null,run.id);
   window.chfBase='http://localhost/';
   globalThis.fetch=async()=>new Response('',{status:404});
   try {
     const generated=buildTwin(runs,{},'low',{viewing:true,looks:{byCopy:new Map(),keyFor:id=>{reads.add(id);return null;}}});
     await generated.ready;
   } finally {globalThis.fetch=prior;}
-  const copies=modelCopies(runs,{},new Map([[asset,row]])).filter(copy=>copy.host.kind==='run_model');
+  const copies=modelCopies(runs,{}).filter(copy=>copy.host.kind==='run_model');
   assert.deepEqual(new Set(copies.map(copy=>copy.id)),reads);
   assert.ok(copies.length>=10,[...reads].join(', '));
   assert.ok(copies.some(copy=>copy.id.includes(':fixture:')));
   assert.ok(copies.some(copy=>copy.id.endsWith(':faucet')));
   assert.ok(copies.some(copy=>copy.host.partFinish&&copyLook(copy,row).reason==='part_finish'));
+  for (const [run,index] of [[0,'0:upper'],[1,'0:basin:1'],[1,'0:faucet:1'],[1,'2:toilet'],[1,'3:spout'],
+    [5,'1'],[6,'1:faucet'],[7,'0:tub'],[7,'0:filler'],[8,'0:upper']])
+    assert.ok(reads.has(`slots:run:${run}:element:${index}`),`generator uses ${run} ${index}`);
+  assert.equal(copies.find(copy=>copy.id==='slots:run:8:element:0:upper').host.partFinish,false);
+  const {buildKitchenRuns}=await import(file('static/twin/kitchen_run_geometry.js'));
+  const {runModelRecordPlacement}=await import(file('static/twin/run_model_fit.js'));
+  const indexed=new Map(copies.map(copy=>[copy.id,copy]));
+  const building=runs.buildings[0],level=building.levels[0];
+  buildKitchenRuns({THREE,modelSlotsOnly:true,boxGeometry:(...args)=>new THREE.BoxGeometry(...args),
+    bakeMatrix:(g,m)=>g.applyMatrix4(m),use(){},buildApplianceModel:slot=>{
+      if (!slot.measureOnly) {
+        const copy=indexed.get(`slots:${slot.run.id}:element:${slot.index}`);
+        assert.equal(copy?.asset,slot.element.model);
+        assert.equal(copy?.host.partFinish,!!slot.partFinish);
+      }
+      return runModelRecordPlacement(row,slot);
+    }},{building,runs:building.runs,level,group:new THREE.Group(),tier:'low'});
 }
 """
 

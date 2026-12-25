@@ -6,6 +6,7 @@ import { allPorches } from './gutter_presence.js';
 import { hostedGlowParts, hostedGlowPartsByHost } from './hosted_glow_parts.js';
 import { needsFullLevel, resolvePart } from './model_parts.js';
 import { plantMixMap } from './plant_mixes.js';
+import { plantSpeciesMap } from './plant_species.js';
 import { bedModelScale, fireboxAxes, fireboxHeight, fireboxScale, fixedModelSize, fixtureScale,
   METRES_PER_FOOT, objectScale, openingScale, yardFireboxDimensions } from './model_sizing.js';
 import { porchDoor, porchDoorFrame } from './porch_doors.js';
@@ -22,7 +23,7 @@ const excludedKinds = new Set(['mower', 'mower_dock', 'robot_vacuum', 'robot_mop
 const excludedAssets = new Set([...excludedKinds].map(kind => 'builtin-' + kind.replaceAll('_', '-')));
 const lookup = (catalogue, id) => catalogue instanceof Map ? catalogue.get(id) : catalogue?.[id];
 
-export function modelCopies(plan, kit = {}, records) {
+export function modelCopies(plan, kit = {}) {
   const copies = [], glowIndex = hostedGlowPartsByHost(plan);
   const add = (id, host, piece, source, frameGlow = []) => {
     if (typeof source !== 'string' || !source || unplaced(piece)
@@ -46,9 +47,9 @@ export function modelCopies(plan, kit = {}, records) {
     for (const fireplace of b.fireplaces || []) {
       buildingCopy('room_fireplace', fireplace, fireplace.model);
     }
-    visitRunModelSlots(b, asset => lookup(records, asset), ({run, index, element, partFinish}) => {
+    visitRunModelSlots(b, ({run, index, asset, partFinish}) => {
       const id = `${run.id}:element:${index}`;
-      add(`${b.id}:${id}`, {kind:'run_model', id, building:b.id, partFinish:!!partFinish}, run, element.model);
+      add(`${b.id}:${id}`, {kind:'run_model', id, building:b.id, partFinish}, run, asset);
     });
     for (const [index, porch] of allPorches(b).entries()) {
       if (unplaced(porch) || unplaced(b.rooms?.find(room => room.id === porch.id))) continue;
@@ -83,8 +84,9 @@ export function modelCopies(plan, kit = {}, records) {
   for (const fireplace of site.fireplaces || []) {
     add(`site:${fireplace.id}`, {kind:'yard_fireplace', id:fireplace.id}, fireplace, fireplace.model);
   }
-  const bedRecords = site.beds?.some(bed => bed.plants?.mix)
-    ? bedPlantRecords(plan, kit.plantMixes || plantMixMap(), kit.plantSpecies) : [];
+  const mixes = kit.plantMixes || plantMixMap();
+  const bedRecords = site.beds?.some(bed => !unplaced(bed) && mixes[bed.plants?.mix]?.rows?.some(row => row.plant?.asset))
+    ? bedPlantRecords(plan, mixes, kit.plantSpecies) : [];
   for (const {bed, plants} of bedRecords) {
     if (unplaced(bed)) continue;
     for (const plant of plants) {
@@ -235,30 +237,44 @@ export function lookKey(look) {
   return hash.key();
 }
 
+const plannedLooks = new WeakMap();
+const entries = catalogue => catalogue instanceof Map ? [...catalogue] : catalogue;
+
 export function planLooks(plan, {records, materials, kit} = {}) {
-  const groups = new Map(), looks = new Map(), byCopy = new Map(), skipped = new Map();
+  // Material watchers mutate the manifest in place. Stamp the inputs as well
+  // as using plan identity so in-place edits and record replacements miss.
+  const stamp = JSON.stringify([plan,entries(records),entries(materials),kit?.revision,
+    kit?.materials,kit?.manifest,kit?.furniture,kit?.plantMixes || plantMixMap(),kit?.plantSpecies || plantSpeciesMap()]);
+  const cached = plannedLooks.get(plan);
+  if (cached?.stamp === stamp) return cached.result;
+  const groups = new Map(), looks = new Map(), byCopy = new Map(), skipped = new Map(), sources = new Map();
   const known = {...kit?.manifest, ...(materials instanceof Map ? Object.fromEntries(materials) : materials)};
   const baseKit = {...kit, manifest:known};
   const yardKit = materialKitWithRefs(baseKit,yardMaterialRefs(plan),known);
   const buildingKits = new Map((plan.buildings || []).map(building => [building.id,
     materialKitWithRefs(baseKit,buildingMaterialRefs(plan,building,baseKit),known)]));
-  for (const copy of modelCopies(plan, kit, records)) {
+  for (const copy of modelCopies(plan, kit)) {
     const effectiveKit = copy.host.kind === 'fixture' ? baseKit : buildingKits.get(copy.host.building) || yardKit;
     const {look, reason} = copyLook(copy, lookup(records, copy.asset), undefined, plan, effectiveKit);
     if (!look) { skipped.set(copy.id, reason); continue; }
     const identity = lookKey({...look, density:'auto', scale:1});
-    if (!groups.has(identity)) groups.set(identity, {look, ids:[]});
+    if (!groups.has(identity)) groups.set(identity, {look, ids:[], copy, kit:effectiveKit});
     const group = groups.get(identity);
     group.ids.push(copy.id);
     const requested = row => (row.density === 'auto' ? AUTO_DENSITY : row.density) * row.scale;
     if (requested(look) > requested(group.look)
         || requested(look) === requested(group.look) && (group.look.density === 'auto' && look.density !== 'auto'
-          || (look.density === 'auto') === (group.look.density === 'auto') && look.scale > group.look.scale)) group.look = look;
+          || (look.density === 'auto') === (group.look.density === 'auto') && look.scale > group.look.scale)) {
+      Object.assign(group,{look,copy,kit:effectiveKit});
+    }
   }
-  for (const {look, ids} of groups.values()) {
+  for (const {look, ids, copy, kit} of groups.values()) {
     const key = lookKey(look);
     looks.set(key, look);
+    sources.set(key, {copy,kit});
     for (const id of ids) byCopy.set(id, key);
   }
-  return {looks, byCopy, skipped};
+  const result = {looks, byCopy, skipped, sources};
+  plannedLooks.set(plan,{stamp,result});
+  return result;
 }

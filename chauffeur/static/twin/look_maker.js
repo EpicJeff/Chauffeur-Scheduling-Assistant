@@ -13,6 +13,18 @@ const MAPS = ['map','roughnessMap','metalnessMap','normalMap'];
 const cancellation = () => Object.assign(new Error('Making the model look was cancelled.'), {name:'AbortError',cancelled:true});
 const check = signal => { if (signal?.aborted) throw cancellation(); };
 
+function slices(signal) {
+  let started = performance.now();
+  return async (force = false) => {
+    check(signal);
+    if (!force && performance.now() - started < 8) return;
+    if (globalThis.scheduler?.yield) await globalThis.scheduler.yield();
+    else await new Promise(resolve => setTimeout(resolve,0));
+    check(signal);
+    started = performance.now();
+  };
+}
+
 function untilAbort(operation,signal,timeout = TIMEOUT) {
   check(signal);
   return new Promise((resolve,reject) => {
@@ -53,14 +65,18 @@ function runInWorker(input,signal) {
   return job;
 }
 
-function attribute(attr,stride) {
+async function attribute(attr,stride,pause) {
   if (!attr) return null;
   const values = new Float32Array(attr.count*stride);
-  for (let i=0; i<attr.count; i++) for (let c=0; c<stride; c++) values[i*stride+c] = attr.getComponent(i,c);
+  for (let offset=0; offset<attr.count; offset+=16384) {
+    await pause();
+    for (let i=offset; i<Math.min(offset+16384,attr.count); i++)
+      for (let c=0; c<stride; c++) values[i*stride+c] = attr.getComponent(i,c);
+  }
   return values;
 }
 
-function texturePixels(texture) {
+async function texturePixels(texture,pause) {
   const image = texture.image, width = image?.naturalWidth || image?.videoWidth || image?.width;
   const height = image?.naturalHeight || image?.videoHeight || image?.height;
   if (!(width > 0 && height > 0)) throw new Error(`Texture ${texture.name || '(unnamed)'} did not load.`);
@@ -68,10 +84,13 @@ function texturePixels(texture) {
     const channels = image.data.length/(width*height), pixels = new Uint8Array(width*height*4);
     if (channels !== 3 && channels !== 4) throw new Error('Look textures need RGB or RGBA image data.');
     const floating = image.data instanceof Float32Array || image.data instanceof Float64Array;
-    for (let i=0; i<width*height; i++) {
-      for (let c=0; c<3; c++) pixels[i*4+c] = floating
-        ? Math.round(255*Math.max(0,Math.min(1,image.data[i*channels+c]))) : image.data[i*channels+c];
-      pixels[i*4+3] = 255;
+    for (let offset=0; offset<width*height; offset+=16384) {
+      await pause();
+      for (let i=offset; i<Math.min(offset+16384,width*height); i++) {
+        for (let c=0; c<3; c++) pixels[i*4+c] = floating
+          ? Math.round(255*Math.max(0,Math.min(1,image.data[i*channels+c]))) : image.data[i*channels+c];
+        pixels[i*4+3] = 255;
+      }
     }
     return {width,height,pixels};
   }
@@ -84,13 +103,14 @@ function texturePixels(texture) {
   }
 }
 
-function describeMap(texture,cache) {
+async function describeMap(texture,cache,pause) {
   if (!texture) return null;
   if (cache.has(texture)) return cache.get(texture);
   const matrix = texture.matrixAutoUpdate ? new THREE.Matrix3().setUvTransform(
     texture.offset.x,texture.offset.y,texture.repeat.x,texture.repeat.y,texture.rotation,texture.center.x,texture.center.y)
     : texture.matrix;
-  const map = {...texturePixels(texture),matrix:matrix.toArray(),channel:texture.channel || 0,
+  await pause(true);
+  const map = {...await texturePixels(texture,pause),matrix:matrix.toArray(),channel:texture.channel || 0,
     wrapS:texture.wrapS,wrapT:texture.wrapT,flipY:texture.flipY,srgb:texture.colorSpace === THREE.SRGBColorSpace};
   cache.set(texture,map);
   return map;
@@ -118,9 +138,12 @@ function kept(mesh,range,apart) {
     || !m.isMeshStandardMaterial;
 }
 
-function sourceMeshes(model,apart) {
-  const sources = new Map(), matrices = new Map();
-  model.traverseVisible(node => {
+async function sourceMeshes(model,apart,pause) {
+  const sources = new Map(), matrices = new Map(), nodes = [model];
+  while (nodes.length) {
+    const node = nodes.pop();
+    if (node.visible === false) continue;
+    await pause();
     const matrix = new THREE.Matrix4();
     if (node !== model) {
       if (node.matrixAutoUpdate) matrix.compose(node.position,node.quaternion,node.scale);
@@ -128,10 +151,12 @@ function sourceMeshes(model,apart) {
       matrix.premultiply(matrices.get(node.parent));
     }
     matrices.set(node,matrix);
-    if (!node.isMesh) return;
-    const draw = ranges(node);
-    sources.set(node,{matrix,draw,keep:draw.filter(range => kept(node,range,apart))});
-  });
+    for (let i=node.children.length-1; i>=0; i--) nodes.push(node.children[i]);
+    if (node.isMesh) {
+      const draw = ranges(node);
+      sources.set(node,{matrix,draw,keep:draw.filter(range => kept(node,range,apart))});
+    }
+  }
   return sources;
 }
 
@@ -139,7 +164,7 @@ function takeIndices(geometry,start,length) {
   return Uint32Array.from({length},(_,i) => geometry.index?.getX(start+i) ?? start+i);
 }
 
-function mergeInput(mesh, source, range, material, maps) {
+async function mergeInput(mesh, source, range, material, maps, pause) {
   const geometry = mesh.geometry.clone();
   // Use only this draw's indices. In particular drawRange can start partway
   // through a source group, so winding must flip in that range's own triples.
@@ -152,21 +177,22 @@ function mergeInput(mesh, source, range, material, maps) {
       if (!map || uvs[map.channel]) continue;
       const uv = geometry.attributes[map.channel ? `uv${map.channel}` : 'uv'];
       if (!uv) throw new Error(`Part ${range.key || '(unnamed)'} is missing texture coordinates for channel ${map.channel}.`);
-      uvs[map.channel] = attribute(uv,2);
+      uvs[map.channel] = await attribute(uv,2,pause);
     }
-    return {position:attribute(geometry.attributes.position,3),normal:attribute(geometry.attributes.normal,3),
-      tangent:attribute(geometry.attributes.tangent,4),colors:material.vertexColors ? attribute(geometry.attributes.color,3) : null,
+    return {position:await attribute(geometry.attributes.position,3,pause),normal:await attribute(geometry.attributes.normal,3,pause),
+      tangent:await attribute(geometry.attributes.tangent,4,pause),colors:material.vertexColors ? await attribute(geometry.attributes.color,3,pause) : null,
       index:geometry.index.array,uvs,maps,color:material.color?.toArray() || [1,1,1],
       roughness:material.roughness ?? 1,metalness:material.metalness ?? 0,
       normalScale:material.normalScale?.toArray() || [1,1],flat:!!material.flatShading,side:range.material.side};
   } finally { geometry.dispose(); }
 }
 
-async function collect(look,sources,signal) {
+async function collect(look,sources,signal,pause) {
   const loaded = new Map(), temporary = new Set(), images = new Map(), parts = [];
   try {
     for (const source of sources.values()) for (const range of source.draw) {
       if (source.keep.includes(range) || loaded.has(range.material)) continue;
+      await pause();
       const entry = look.parts?.[range.key];
       const material = entry?.material && entry.picture && !Object.hasOwn(BUILTIN_LOOKS,entry.material)
         ? lookKitMaterial(entry.material,entry.picture,range.material,!!look.normals) : range.material;
@@ -176,16 +202,19 @@ async function collect(look,sources,signal) {
     await untilAbort(() => Promise.all([...loaded.values()].map(m => m.userData.ready)),signal);
     for (const [mesh,source] of sources) for (const range of source.draw) {
       if (source.keep.includes(range)) continue;
-      check(signal);
+      await pause();
       const material = loaded.get(range.material);
       if (material.userData.assetFailed || material.userData.lookMaps?.some(name => !material[name])) {
         throw new Error(`A texture did not load for model part ${range.key || material.name || '(unnamed)'}.`);
       }
-      const maps = MAPS.map(name => name !== 'normalMap' || look.normals ? describeMap(material[name],images) : null);
+      const maps = [];
+      for (const name of MAPS) maps.push(name !== 'normalMap' || look.normals
+        ? await describeMap(material[name],images,pause) : null);
+      await pause();
       if (maps[3] && material.normalMapType !== THREE.TangentSpaceNormalMap) {
         throw new Error(`Part ${range.key || '(unnamed)'} uses an unsupported object-space normal map.`);
       }
-      parts.push(mergeInput(mesh,source,range,material,maps));
+      parts.push(await mergeInput(mesh,source,range,material,maps,pause));
     }
     return parts;
   } finally { temporary.forEach(material => material.dispose()); }
@@ -197,13 +226,14 @@ function copyTransform(to,from) {
   to.matrix.copy(from.matrix); to.matrixAutoUpdate = from.matrixAutoUpdate;
 }
 
-function cloneKept(model,sources,owned) {
+async function cloneKept(model,sources,owned,pause) {
   if (![...sources.values()].some(source => source.keep.length)) return null;
   const hierarchy = cloneSkeletons(model), originals = [], clones = [];
   model.traverse(node => originals.push(node)); hierarchy.traverse(node => clones.push(node));
   for (let i=clones.length-1; i>=0; i--) {
     const node = clones[i], original = originals[i], source = sources.get(original);
     if (!node.isMesh) continue;
+    await pause();
     if (source?.keep.length) {
       const authored = authoredLookPart(original);
       if (!Array.isArray(original.material) && source.keep.length === 1) {
@@ -276,9 +306,13 @@ function atlasTexture(image,kind,owned) {
   return texture;
 }
 
-function exporterFor(encoded, normal, exportedNormal) {
+function exporterFor(encoded, normal, exportedNormal, pause) {
   const exporter = new GLTFExporter();
   exporter.register(writer => {
+    for (const name of ['processMeshAsync','processTextureAsync']) {
+      const process = writer[name].bind(writer);
+      writer[name] = async (...args) => { await pause(); return process(...args); };
+    }
     const processImage = writer.processImage.bind(writer);
     writer.processImage = (image, ...args) => {
       const blob = encoded.get(image);
@@ -316,9 +350,11 @@ export async function makeLook(model, look, {signal,maxTextureSize = 4096,encode
   check(signal);
   if (!model || model.userData.heavyStandIn) throw new Error('Load the Low model before making its look.');
   if (model.userData.modelTextureFailed) throw new Error('A texture in the original model did not load.');
-  const owned = new Set(), sources = sourceMeshes(model,new Set(look.apart));
+  const owned = new Set(), pause = slices(signal);
   try {
-    const parts = await collect(look,sources,signal);
+    await pause(true);
+    const sources = await sourceMeshes(model,new Set(look.apart),pause);
+    const parts = await collect(look,sources,signal,pause);
     const auto = look.density == null || look.density === 'auto';
     const perFoot = (look.scale ?? 1)/METRES_PER_FOOT;
     const density = (auto ? AUTO_DENSITY : look.density)*perFoot;
@@ -333,11 +369,15 @@ export async function makeLook(model, look, {signal,maxTextureSize = 4096,encode
       // GLTFLoader negates normalScale.y for meshes without tangents. Bake
       // that green-channel flip into the GLB, keeping the returned root native.
       const pixels = normal.pixels.slice();
-      for (let i=1; i<pixels.length; i+=4) pixels[i] = 255-pixels[i];
+      for (let offset=1; offset<pixels.length; offset+=65536) {
+        await pause();
+        for (let i=offset; i<Math.min(offset+65536,pixels.length); i+=4) pixels[i] = 255-pixels[i];
+      }
       exportedNormal = atlasTexture({...normal,pixels},'normal',owned);
     }
     const encoded = new Map();
     for (const texture of [map,rm,exportedNormal]) if (texture) {
+      await pause(true);
       const {data:pixels,width,height} = texture.image;
       const blob = await untilAbort(() => encode({width,height,pixels,kind:texture.name},signal),signal);
       if (!(blob instanceof Blob) || !blob.size || !['image/png','image/webp'].includes(blob.type)) {
@@ -347,13 +387,14 @@ export async function makeLook(model, look, {signal,maxTextureSize = 4096,encode
     }
     const root = new THREE.Group();
     copyTransform(root,model);
-    const keptRoot = cloneKept(model,sources,owned);
+    const keptRoot = await cloneKept(model,sources,owned,pause);
     if (keptRoot) {
       keptRoot.position.set(0,0,0); keptRoot.quaternion.identity(); keptRoot.scale.setScalar(1); keptRoot.matrix.identity();
       for (const key of ['modelRecord','modelTier','modelSize','modelOffset','modelParts','modelMaterialKey']) delete keptRoot.userData[key];
       root.add(keptRoot);
     }
     for (const group of geometry) {
+      await pause();
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position',new THREE.BufferAttribute(group.position,3));
       geo.setAttribute('normal',new THREE.BufferAttribute(group.normal,3));
@@ -376,7 +417,8 @@ export async function makeLook(model, look, {signal,maxTextureSize = 4096,encode
     root.traverseVisible(mesh => {
       if (mesh.isMesh) for (const range of ranges(mesh)) { draws++; triangles += range.length/3; }
     });
-    const bytes = await untilAbort(() => exporterFor(encoded,normalMap,exportedNormal).parseAsync(root,
+    await pause(true);
+    const bytes = await untilAbort(() => exporterFor(encoded,normalMap,exportedNormal,pause).parseAsync(root,
       {binary:true,onlyVisible:true}),signal);
     if (exportedNormal) exportedNormal.dispose();
     return {root,bytes,info:{width:color.width,height:color.height,triangles,draws,

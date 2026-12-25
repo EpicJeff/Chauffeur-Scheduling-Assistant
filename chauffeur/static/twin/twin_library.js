@@ -129,7 +129,10 @@ function assetRequest(cache, key, load) {
   // alive after that budget, for this scene and subsequent builds.
   try { entry.complete = Promise.resolve(load()); }
   catch { entry.complete = Promise.resolve(null); }
-  entry.complete = entry.complete.catch(() => null).then(value => {
+  entry.complete = entry.complete.catch(error => {
+    entry.status = error?.response?.status ?? error?.status;
+    return null;
+  }).then(value => {
     entry.done = true; entry.value = value;
     if (!value && cache.get(key) === entry) cache.delete(key);
     return value;
@@ -685,7 +688,7 @@ export function modelMaterialInputs(id, copyMaterials, kit) {
   return Object.entries({ ...record?.materials, ...copyMaterials }).map(([key, ref]) => [key, ref, known[ref.material]]);
 }
 let importRead = null;
-function normaliseModelRecord(entry) {
+export function normaliseModelRecord(entry) {
   return { ...entry, revision: entry.revision || 0, parts: entry.parts || [],
     lod_percent: entry.lod_percent || DEFAULT_LOD_PERCENT,
     lod_reduce: DEFAULT_LOD_PERCENT.map((_, level) => lodReduce(entry, level)),
@@ -755,7 +758,8 @@ function fixedStandIn(size, fix, kind) {
   return root;
 }
 
-export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure, signal, sourceDecision = null, look = null } = {}) {
+export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure, signal, sourceDecision = null, look = null, lookSource = null } = {}) {
+  if (lookSource) signal?.throwIfAborted();
   if (cleanerKind(assetId)) {
     const model = builtInCleaner(cleanerKind(assetId));
     Object.assign(model.userData, {modelRecord:cleanerRecord(assetId), modelTier:tier});
@@ -786,12 +790,12 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     return model;
   };
   const isImport = assetId.startsWith('import-');
-  if (isImport && !imported.has(assetId)) {
+  if (isImport && !lookSource && !imported.has(assetId)) {
     try { await importedModels(); }
     catch { onFailure?.(); return null; }
   }
   let record;
-  try { record = await modelRecord(assetId); }
+  try { record = lookSource?.record || await modelRecord(assetId); }
   catch { record = isImport ? imported.get(assetId) : manifest(kit)[assetId]; }
   const asset = record;
   if (look && tier === 'low' && !editor && !source && !lodName && !kit?.bakeOnly) {
@@ -818,7 +822,7 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
   const fullTriangles = full?.triangles ?? asset?.triangles;
   if (!source && isImport && !editor && !lodName && asset?.lods?.length && (tier !== 'low' || asset.lods.some(l => l.name === 'lod2.glb'))) {
     const names = new Set(asset.lods.map(l => l.name));
-    if (tier === 'low' && names.has('lod2.glb')) return loadModel(assetId, kit, onLate, { tier, kind, shared, lodName: 'lod2.glb', onFailure, signal });
+    if (tier === 'low' && names.has('lod2.glb')) return loadModel(assetId, kit, onLate, { tier, kind, shared, lodName: 'lod2.glb', onFailure, signal, lookSource });
     const levels = [null, null, null]; let initial = true, delivered = false, delivery = null;
     const late = i => model => {
       levels[i] = model;
@@ -871,11 +875,16 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
   const level = isModelLevel(name, asset);
   const sourceKeys = isImport && level && /\.(gltf|glb)$/i.test(asset.model || '')
     ? sourceDecision || sourceOpaqueKeys(asset).catch(() => new Set()) : null;
-  const load = modelRead({ assetId, asset, name, lodName, revision, directory, manager, modelUrl, isImport, source, level, sourceKeys, secondary, fullIdentity, bakeOnly,
+  if (lookSource) signal?.throwIfAborted();
+  const load = modelRead({ assetId, asset, name, lodName, revision, directory, manager, modelUrl, isImport, source, level, sourceKeys, secondary, fullIdentity, bakeOnly, lookSource,
     kit: { manifest: manifest(kit), materials: kit?.materials } });
-  return optionalAsset(source ? new Map() : modelCache, cacheKey, load, async model => {
+  const cache = source ? new Map() : lookSource && !modelCache.has(cacheKey) ? lookSource.cache : modelCache;
+  const entry = lookSource && (cache.get(cacheKey) || assetRequest(cache,cacheKey,load));
+  const result = optionalAsset(cache, cacheKey, load, async model => {
+    if (lookSource?.signal.aborted) return null;
     if (sourceKeys) {
       const keys = await sourceKeys;
+      if (lookSource?.signal.aborted) return null;
       if (keys.size) {
         makeOpaqueParts(model, keys);
         const stamped = new Map(stampParts(model).map(part => [part.key, part]));
@@ -891,9 +900,21 @@ export async function loadModel(assetId, kit, onLate, { tier = 'high', kind, edi
     const copy = source ? model : shared ? model.clone(true) : copyModel(model);
     copy.userData.modelTier = tier;
     copy.userData.modelMaterialKey = [assetId, name, revision];
-    if (!source) applyPartMaterials(copy, { ...asset, parts: asset?.parts?.length ? asset.parts : model.userData.modelParts }, {}, kit);
+    if (!source && !lookSource?.geometryOnly) applyPartMaterials(copy, { ...asset, parts: asset?.parts?.length ? asset.parts : model.userData.modelParts }, lookSource?.materials || {}, kit);
     return renderOnly(copy);
   }, onLate, onFailure, signal);
+  return entry ? result.then(model => {
+    if (!model && (entry.status === 401 || entry.status === 403))
+      throw Object.assign(new Error('The Low model could not be read.'),{status:entry.status});
+    return model;
+  }) : result;
+}
+
+// A look may borrow an already cached source. New sources belong to the look
+// alone, including any legacy full-level load used to align the Low file.
+export function releaseLookSource(cache) {
+  for (const entry of cache.values()) entry.complete.then(model => { if (model) disposeObject(model); });
+  cache.clear();
 }
 
 async function readModelLook(url, assetId, isImport) {
@@ -937,7 +958,7 @@ async function readModelLook(url, assetId, isImport) {
 }
 
 // The read a cached request runs. It may never end, so it holds the file's facts and none of the caller's kit or callbacks.
-function modelRead({ assetId, asset, name, lodName, revision, directory, manager, modelUrl, isImport, source, level, sourceKeys, secondary, fullIdentity, bakeOnly, kit }) {
+function modelRead({ assetId, asset, name, lodName, revision, directory, manager, modelUrl, isImport, source, level, sourceKeys, secondary, fullIdentity, bakeOnly, kit, lookSource }) {
   return async () => {
     let textureFailed = false;
     manager.onError = () => { textureFailed = true; };
@@ -1017,10 +1038,17 @@ function modelRead({ assetId, asset, name, lodName, revision, directory, manager
         const centre = box.getCenter(new THREE.Vector3()); centre.y = box.min.y;
         centre.multiplyScalar(fixScale(asset.fix, fullSize)).applyAxisAngle(new THREE.Vector3(0,1,0), fixTurnRadians(asset.fix));
         fullOffset = centre.toArray();
-      } else if (secondary) {
+      } else if (secondary && !lookSource?.signal.aborted) {
         // Early stamped files lack anchor extras. Resolve their full level once;
         // ordinary generated files take the metadata-only path above.
-        const origin = await loadModel(assetId, kit, undefined, { editor:true, shared:true });
+        let origin;
+        try {
+          origin = await loadModel(assetId, kit, undefined, { editor:true, shared:true,
+            lookSource:lookSource && {...lookSource,geometryOnly:true} });
+        } catch (error) {
+          disposeObject(result.scene);
+          throw error;
+        }
         fullOffset = origin?.userData.modelOffset;
         fullSize = origin?.userData.modelSize;
       }
@@ -1290,13 +1318,21 @@ export function cacheModelMaterials(root, key, cache) {
   textures.forEach(t => t.dispose()); return root;
 }
 
-export function disposeObject(root, { keepMaterials = new Set(), keepGeometries = new Set(), skipMaterials = null } = {}) {
+export function disposeObject(root, { keepMaterials = new Set(), keepGeometries = new Set(), skipMaterials = null, ownedPartSources = false } = {}) {
   const keep = expandKeepMaterials(keepMaterials);
   const geometries = new Set(), materials = new Set(), textures = new Set(), keepTextures = new Set(), skeletons = new Set();
   const keepMaps = material => {
     for (const value of Object.values(material)) if (value?.isTexture) keepTextures.add(value);
   };
   keep.forEach(keepMaps);
+  const collectMaterial = m => {
+    if (keep.has(m) || standalonePartMaterials.has(m)) { keepMaps(m); return; }
+    if (skipMaterials?.has(m)) return;
+    materials.add(m);
+    if (m.userData?.borrowedMaps) return;
+    // Environment maps belong to the view, never to the surface.
+    for (const [key, value] of Object.entries(m)) if (value?.isTexture && key !== 'envMap') textures.add(value);
+  };
   const collect = o => {
     // Shared model placements own their subtree's resource lifetime.
     if (o.userData.disposeResources) { o.userData.disposeResources({keepMaterials: keep}); return; }
@@ -1305,13 +1341,13 @@ export function disposeObject(root, { keepMaterials = new Set(), keepGeometries 
     if (o.isInstancedMesh) o.dispose();
     if (o.isSkinnedMesh && o.skeleton && (!cachedSkeletons.has(o.skeleton) || cachedSkeletons.get(o.skeleton) === root)) skeletons.add(o.skeleton);
     if (o.geometry && !o.geometry.userData.bedVariant && !keepGeometries.has(o.geometry)) geometries.add(o.geometry);
-    for (const m of o.material ? [].concat(o.material) : []) {
-      if (keep.has(m) || standalonePartMaterials.has(m)) { keepMaps(m); continue; }
-      if (skipMaterials?.has(m)) continue;
-      materials.add(m);
-      if (m.userData?.borrowedMaps) continue;
-      // An environment map belongs to the view (the sky, a reflection probe), never to the surface.
-      for (const [key, value] of Object.entries(m)) if (value?.isTexture && key !== 'envMap') textures.add(value);
+    for (const m of o.material ? [].concat(o.material) : []) collectMaterial(m);
+    if (ownedPartSources && o.geometry) {
+      const original = partOriginals.get(o.geometry);
+      if (original) {
+        geometries.add(original.geometry);
+        collectMaterial(original.material);
+      }
     }
     for (const child of o.children) collect(child);
   };

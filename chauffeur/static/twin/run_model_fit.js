@@ -5,7 +5,7 @@ import { fixScale, fixTurnRadians } from './model_parts.js';
 import { FT } from './twin_light_math.js';
 import { cachedModelRecord } from './twin_library.js';
 import { buildKitchenRuns } from './kitchen_run_geometry.js';
-import { floorPiece, islandFrame, runFrame, kitchenRun } from './kitchen_runs.js';
+import { bathUpperBelowBacksplash, floorPiece, islandFrame, runFrame, kitchenRun, runModelIndex } from './kitchen_runs.js';
 
 // Deck/floor mounts must not tip run fixtures; drawing and warnings share this rule.
 const orientation=frame=>{
@@ -42,20 +42,45 @@ export function runModelRecordPlacement(record,slot) {
   return {...fit,size,fittedSize:size.clone().multiplyScalar(fit.scale*FT/12)};
 }
 
-// Visit the slots the Low generator actually draws, including composite slots
-// and cabinet dimensions that depend on an earlier measurement of the model.
-export function visitRunModelSlots(building, recordFor, visit) {
-  const runs = (building.runs || []).filter(run => !['ghost','proposal'].includes(run.state));
-  if (!runs.some(run => (run.elements || []).some(e => e.model || e.faucet_model || e.upper?.model || e.fixtures?.some(f => f.model)))) return;
-  for (const level of building.levels || []) {
-    const placed = runs.filter(run => (floorPiece(run) ? islandFrame(building,run)?.room?.level : runFrame(building,run)?.wall.level) === level.id);
-    if (!placed.length) continue;
-    buildKitchenRuns({THREE,modelSlotsOnly:true,boxGeometry:(...v)=>new THREE.BoxGeometry(...v),
-      bakeMatrix:(g,m)=>g.applyMatrix4(m),use(){},buildApplianceModel:slot=>{
-        const fit = runModelRecordPlacement(recordFor(slot.element.model), slot);
-        if (!slot.measureOnly) visit(slot);
-        return fit;
-      }}, {building,runs:placed,level,group:new THREE.Group(),tier:'low'});
+// This lists candidate slots. Clipping, crowded runs and model fitting can
+// leave some undrawn, so no size, geometry or Library record is needed here.
+export function visitRunModelSlots(building, visit) {
+  for (const run of building.runs || []) {
+    if (['ghost','proposal'].includes(run.state) ||
+        !run.elements?.some(e => e.model || e.faucet_model || e.upper?.model || e.fixtures?.some(f => f.model))) continue;
+    const frame = floorPiece(run) ? islandFrame(building,run) : runFrame(building,run);
+    if (!frame?.room) continue;
+    const p = kitchenRun(run);
+    const add = (index, asset, partFinish = false) => { if (asset) visit({run,index,asset,partFinish}); };
+    if (p.kind === 'bath_floor') {
+      add(runModelIndex(0,'tub'),p.elements[0].model);
+      add(runModelIndex(0,'filler'),p.elements[0].faucet_model);
+    } else if (p.kind === 'bath') {
+      for (const [i,e] of p.elements.entries()) {
+        if (['vanity','vessel_vanity'].includes(e.type)) {
+          for (let j = 0; j < e.sinks; j++) {
+            add(runModelIndex(i,'basin',j),e.model);
+            add(runModelIndex(i,'faucet',j),e.faucet_model);
+          }
+        } else if (e.type === 'tub') {
+          add(runModelIndex(i,'tub'),e.model);
+          add(runModelIndex(i,'spout'),e.faucet_model);
+        } else if (e.type === 'toilet') add(runModelIndex(i,'toilet'),e.model);
+        else if (e.type === 'shower') {
+          add(runModelIndex(i,'head'),e.model);
+          e.fixtures?.forEach((fixture,j) => add(runModelIndex(i,'fixture',j),fixture.model));
+        }
+        if (['mirror','medicine'].includes(e.upper.type))
+          add(runModelIndex(i,'upper'),e.upper.model,!bathUpperBelowBacksplash(p,e));
+      }
+    } else if (p.form !== 'table') {
+      for (const [i,e] of p.elements.entries()) {
+        if (p.kind !== 'built_in' || e.type === 'laundry') add(i,e.model);
+        if (e.type === 'sink') add(runModelIndex(i,'faucet'),e.faucet_model);
+        if (p.kind === 'kitchen' && ['microwave','hood','chimney_hood'].includes(e.upper.type))
+          add(runModelIndex(i,'upper'),e.upper.model);
+      }
+    }
   }
 }
 

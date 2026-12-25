@@ -108,7 +108,7 @@ ALPHA_STONE_STILLS = ('twin-alpha-stone', 'twin-alpha-stone-focus', 'twin-alpha-
 OPT_IN_SHOTS += ('twin-alpha-stone',)
 REFERENCE_SLOPE_SHOTS = ('twin-reference-slope', 'twin-reference-slope-overview')
 OPT_IN_SHOTS += ('twin-grade-marks-close',) + REFERENCE_SLOPE_SHOTS
-OPT_IN_SHOTS += ('twin-publish-draft',)
+OPT_IN_SHOTS += ('twin-publish-draft', 'twin-low-model-status')
 OPT_IN_SHOTS += ('twin-editor-pc-bake',)
 OPT_IN_SHOTS += ('config-bake-runner',)
 OPT_IN_SHOTS += ('twin-bake-runner',)
@@ -340,6 +340,7 @@ SURFACE_LABELS.update(dict(zip(ALPHA_STONE_STILLS, (
     'Grill islands: RGBA stone keeps the cutout path, RGB stone loads opaque',
     'Grill island end faces: hidden doors behind the cutout stone'))))
 SURFACE_LABELS['twin-publish-draft'] = 'draft publish, preview and back to published controls'
+SURFACE_LABELS['twin-low-model-status'] = 'Low model preparation notice and model details'
 SURFACE_LABELS['twin-editor-pc-bake'] = 'editor PC bake progress with Publish and Cancel'
 SURFACE_LABELS['config-bake-runner'] = 'bake runner token controls with an invented set-token status'
 SURFACE_LABELS['twin-bake-runner'] = 'dedicated PC bake runner idle status with an invented credential'
@@ -775,6 +776,11 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
     if (final) ready = ready && seen('.editor-publish')
       && document.querySelector('.editor-publish').textContent.includes('Draft not live');
+  }
+  if (shot === 'twin-low-model-status') {
+    ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
+    if (final) ready = ready && seen('.editor-low-models details[open]')
+      && document.querySelector('.editor-low-models summary').textContent.includes('normal look on Low');
   }
   if (shot === 'twin-editor' || shot === 'twin-awning-editor' || shot === 'twin-awning-box-editor' || shot === 'twin-posts') {
     ready = path.endsWith('/house/editor') && twin && window.__editor?.ready === true;
@@ -1539,7 +1545,7 @@ def capture(out, shots, timeout=82, clip=False):
         # Each staged capture owns a fresh model and process tree. Authored
         # opt-in yard changes must not alter another shot's baseline.
         isolated = ('twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-grade-marks-close', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-dormer-interior', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras', 'twin-speaker')
-        isolated += REFERENCE_SLOPE_SHOTS + ('twin-publish-draft', 'twin-editor-pc-bake')
+        isolated += REFERENCE_SLOPE_SHOTS + ('twin-publish-draft', 'twin-editor-pc-bake', 'twin-low-model-status')
         isolated += ('config-bake-runner',)
         isolated += PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS
         isolated += ('twin-bake-runner',)
@@ -3214,6 +3220,8 @@ def _capture_pages(served, data, token, out, shots):
         editor_shots.extend(name for name in WALL_FIT_SHOTS if name in shots)
         if 'twin-editor-pc-bake' in shots:
             editor_shots.append('twin-editor-pc-bake')
+        if 'twin-low-model-status' in shots:
+            editor_shots.append('twin-low-model-status')
         if 'twin-shutters' in shots:
             editor_shots.append('twin-shutters')
         if 'twin-window-types' in shots:
@@ -3226,6 +3234,8 @@ def _capture_pages(served, data, token, out, shots):
             browser = desktop.context.browser
             first_editor_shot = editor_shots[0] if editor_shots else 'twin-downspout-hand'
             editor_viewport = dict(width=1280, height=800) if editor_shots == ['twin-gizmo'] else dict(width=1600, height=900)
+            if editor_shots == ['twin-low-model-status']:
+                editor_viewport = dict(width=390, height=844)
             with browser.new_context(viewport=editor_viewport,
                     device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
                     service_workers='block') as editor_context:
@@ -3233,6 +3243,9 @@ def _capture_pages(served, data, token, out, shots):
                 setup_page(editor)
                 if 'twin-editor-pc-bake' in editor_shots:
                     editor.route('**/api/house/bake-queue', lambda route: route.fulfill(json=data['editor_pc_bake']))
+                if 'twin-low-model-status' in editor_shots:
+                    editor.route('**/api/house/looks/*.glb', lambda route: route.fulfill(status=503)
+                                 if route.request.method == 'PUT' else route.continue_())
                 noon = now.replace(hour=12, tzinfo=timezone.utc).isoformat()
                 with _shot_stage(first_editor_shot, 'editor', timeout=TWIN_READY_TIMEOUT):
                     H.open_editor(editor, served, timeout=TWIN_READY_TIMEOUT)  # cold start on an empty profile
@@ -3311,6 +3324,8 @@ def _capture_pages(served, data, token, out, shots):
                             }""")
                         elif shot == 'twin-publish-draft':
                             editor.wait_for_function("() => document.querySelector('.editor-publish')?.textContent.includes('Draft not live')", timeout=READY_TIMEOUT)
+                        elif shot == 'twin-low-model-status':
+                            editor.locator('.editor-low-models summary').click(timeout=TWIN_READY_TIMEOUT)
                         elif shot == 'twin-slow-frame-guard':
                             editor.evaluate("""async sample => {
                               const {mountSlowFrameGuard} = await import('/static/twin/editor/slow_frame_guard.js');
@@ -5193,6 +5208,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-publish-draft' in shots:
             from tools.demo_seed import seed_publish_draft
             seed_publish_draft()
+        if 'twin-low-model-status' in shots:
+            from tools.demo_seed import seed_low_model_status
+            seed_low_model_status()
         if 'twin-editor-pc-bake' in shots:
             from tools.demo_seed import seed_editor_pc_bake
             data['editor_pc_bake'] = seed_editor_pc_bake()

@@ -28,6 +28,7 @@ import { createDevicePlacement } from './device_placement.js';
 import { createBuildGhosts } from './build_ghosts.js';
 import { createStatusChip } from './status_chip.js';
 import { createBakeQueue, startEditorBake } from './bake_queue.js';
+import { createLookQueue } from './look_queue.js';
 import { createSteps } from './steps.js';
 import { createChecks } from './checks.js';
 import { createEditQueue } from './edit_queue.js';
@@ -80,6 +81,27 @@ export async function boot() {
     },
   }), seenBuildRounds = new Set();
   const lifecycle = new AbortController();
+  const lookQueue = createLookQueue({
+    view: () => hooks.ready && !previewing && !resuming && !active(currentBuild) && !session.signedOut ? view : null,
+    busy: () => gestureActive() || checkPointers.size || queue.pending() || answersPending || optimistic ||
+      !view?.ready || view.houseSettling || view.yardSettling || view.hasPendingPreview?.({release:true}) ||
+      view.bake?.state?.().baking || bakeQueue.active?.()?.state === 'running',
+    onChange: state => statusChip.updateLooks?.(state),
+  });
+  let publishedRound;
+  function notePublished(round) {
+    if (round === undefined || round === publishedRound) return;
+    publishedRound = round;
+    lookQueue.request('published');
+  }
+  async function checkPublished() {
+    if (!hooks.ready || document.hidden || session.signedOut) return;
+    try {
+      const response = await fetch((window.chfBase ?? '../') + 'api/house/twin/revision',
+        {cache:'no-cache',signal:lifecycle.signal});
+      if (response.ok && !lifecycle.signal.aborted) notePublished((await response.json()).round);
+    } catch { /* The next update or editor poll reads the published round. */ }
+  }
   const checkEditsToggle = el('editor-check-edits');
   let checkEdits = false, checkTimer = null, checkPending = false, checkRevision = 0, lastEditLabel = '';
   let checkAttempts = 0;
@@ -775,6 +797,7 @@ export async function boot() {
     await view.rebuild(plan);
     drew(plan);
     await renderScene();
+    lookQueue.request('library');
   }
   function drawFloors() {
     tools?.drawFloors();
@@ -801,6 +824,7 @@ export async function boot() {
         await loadSheets();
       }
       snapshot = { ...snapshot, ...state };
+      notePublished(snapshot.published?.round);
       bakeQueue.setRound(snapshot.current_round);
       if (!visibilityLoaded && snapshot.plan) loadVisibility(visibilityHouse, snapshot.plan);
       syncBuildButton();
@@ -1069,7 +1093,17 @@ export async function boot() {
     isEmpty: () => !snapshot.plan?.buildings?.length && sheets.sources.length === 0,
   });
   const signedOut = () => { polling.stop(); syncBuildButton(); setStatus('Home Assistant signed the tab out'); };
-  const foreground = () => { if (!document.hidden) polling.resume().catch(report); else polling.stop(); };
+  const foreground = event => {
+    if (!document.hidden) {
+      polling.resume().catch(report);
+      if (event?.type === 'visibilitychange') lookQueue.request('visible');
+    } else polling.stop();
+  };
+  // Look manifests emit the same twin event as Publish. Check only the
+  // published revision here so a manifest cannot restart work or reload a draft.
+  listen(document,'chf-twin-update',checkPublished);
+  for (const type of ['chf-server-update','chf-materials-changed','chf-plant-mixes-changed','chf-plant-species-changed'])
+    listen(document,type,() => lookQueue.request(type));
   window.addEventListener('editor-signed-out', signedOut);
   document.addEventListener('visibilitychange', foreground);
   window.addEventListener('focus', foreground);
@@ -1083,10 +1117,14 @@ export async function boot() {
   const watchAnswers = async (input, init) => {
     const response = await originalFetch(input, init);
     const url = typeof input === 'string' ? input : input.url;
+    const method = (init?.method || input?.method || 'GET').toUpperCase();
     if (response.ok && /\/api\/house\/editor\/build\/[^/]+\/(answer|reread)$/.test(url)
-        && (init?.method || input?.method || 'GET').toUpperCase() === 'POST' && currentBuild) {
+        && method === 'POST' && currentBuild) {
       polling.follow(currentBuild.id).catch(report);
     }
+    if (response.ok && ['POST','PATCH','PUT','DELETE'].includes(method) &&
+        /\/api\/house\/(models\/[^/?]+(?:\/(?:undo|redo|reset))?|materials(?:\/[^?]+)?)$/.test(url))
+      lookQueue.request('library');
     return response;
   };
   window.fetch = watchAnswers;
@@ -1094,7 +1132,7 @@ export async function boot() {
     cancelEditCheck();
     refreshPending.clear();
     refreshTopLevel = false;
-    polling.stop(); statusChip.dispose(); bakeQueue.dispose(); buildGhosts?.clear(); lifecycle.abort(); view?.dispose(); panel.dispose();
+    polling.stop(); lookQueue.dispose(); statusChip.dispose(); bakeQueue.dispose(); buildGhosts?.clear(); lifecycle.abort(); view?.dispose(); panel.dispose();
     window.removeEventListener('editor-signed-out', signedOut);
     document.removeEventListener('visibilitychange', foreground);
     window.removeEventListener('focus', foreground);
@@ -1272,6 +1310,7 @@ export async function boot() {
     } catch (error) { report(error); }
     view.scene.background?.set?.('#171e27');
     hooks.ready = true;
+    lookQueue.request('opened');
     syncBuildButton();
   } catch (error) {
     setStatus(error.signedOut ? 'Home Assistant signed the tab out'
