@@ -1,6 +1,19 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1219 (2026-12-24).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1220 (2026-12-25).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1220 (2026-12-25, node and Python tests, browser pictures, and draw counts on a copy of the owner's house on the dev PC, NOT device-verified): Low draws each imported model as one merged mesh with one texture set, where that saves draws.**
+
+- **A "look"** (`static/twin/model_looks.js`, `look_maker.js`) is one stored file for a model as it is dressed: its lightest level, resolved part materials and texture. Its name is a key of everything that decides the picture. Low uses a look only when the key it works out itself exists, so an outdated look cannot show; without one the model draws the ordinary way. Medium, High, Max and the editor keep the original materials.
+- **Kept as separate parts:** see-through, cut-out, glowing and lamp parts, built-in finishes such as mirror, glass and water, and skinned or morphing meshes. Lamps with no chosen glow parts, stand-ins, and models where merging saves no draw get no look.
+- **The house editor makes missing looks by itself** (`editor/look_queue.js`) for the published plan, after Publish and on opening, one at a time and only after 3 seconds without input. A model that fails keeps drawing the ordinary way and is named in the status line.
+- **Library, "Merged model (Low)":** Texture resolution (Auto is 32 texels per foot, at most 1024 a side; a chosen number has no fixed limit), Keep original materials, and Bump detail. The Merged button shows the result and its cost, and Compare puts it beside the original.
+- **Bump detail** is Auto, On or Off. Auto is decided per part: on where the part draws the model file's own normal map, off for Library and built-in materials.
+- **Placed copies** have the same three settings under "On Low", each able to follow the model. Argyle reads and writes them through the house design tool.
+- **No re-bake.** None of these settings enters an atlas, lamp or occluder key.
+- **Storage:** `DATA_DIR/twin/looks/<key>.glb` and `looks.json`. Saving the list drops files that are in neither the new list nor the one before it. Routes: `GET` and `PUT /api/house/looks` and `/api/house/looks/{key}.glb`; writing needs a parent.
+- **Measured** on the dev PC, Low, a copy of the owner's house without a bake: overview 545 to 361 draws, guest bathroom 342 to 240, pool lounge 170 to 138, kitchen 157 to 142, living room 127 to 113. 30 looks, 69 MB of files. Frame rate and the wall panel are not measured.
+- **Known limits:** detail that the lightest level has already lost, such as thin taps, is missing from the look too. An unpublished edit draws the ordinary way until it is published and its look is made.
 
 **v2.499.1219 (2026-12-24, node and Python tests, browser pictures, and triangle counts on a copy of the owner's house on the dev PC, NOT device-verified): the Library page controls how each detail level of a model is made, and compares it with the original.**
 
@@ -2265,8 +2278,8 @@ Models mode Task 5. The Library page (`house/library`) now has a `Materials | Mo
 
 - **Layout** (`static/twin/library_page/models.js`, `mountModels`), in three columns:
   - Left: the model grid, with search, All / Built-in / Mine and a kind filter, Import model, and a model-file drop. Below the grid sits a searchable Materials palette, for dragging onto parts and for Use selected.
-  - Centre: the preview, with Full / Mid / Far (each showing its triangle count and bytes), a Wireframe toggle and Compare.
-  - Right: Undo, Redo, Reset and Delete; Name and Kind; Size (feet and inches, height or width) and quarter turns; Detail levels (detail, drift, method and doubled faces per level); Parts.
+  - Centre: the preview, with Full / Mid / Far (each showing its triangle count and bytes), Merged, a Wireframe toggle and Compare.
+  - Right: Undo, Redo, Reset and Delete; Name and Kind; Size (feet and inches, height or width) and quarter turns; Detail levels (detail, drift, method and doubled faces per level); Merged model (Low); Parts.
 - **Import** uses the editor's path (`uploadFiles`, then `rememberImport`, then `buildLevels`). An older import with no `parts_version` regenerates once on selection and shows its progress.
 - **Parts:** each part has a `createSlotRow` row with Real size / Model's own (disabled with no uv), Tiles (shown only with Model's own), Use selected and Clear. A material dropped on a part in the preview applies to it. Dragging over a part shows a tinted outline (`preview.js` `partAt`, `highlightPart`).
 - **Writes:**
