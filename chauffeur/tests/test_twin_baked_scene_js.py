@@ -1,5 +1,6 @@
 """Run the neutral scene exporter with an invented room and placed assets."""
 import sys
+from base64 import b64encode
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -13,6 +14,11 @@ const {modelCopies, placePoints, applyPoints, frontCorner} = await baked('model_
 const {applyObjectMaterials} = await import(file('static/twin/objects.js'));
 const {captureBakeMaterials} = await import(file('static/twin/bake/source.js'));
 const {exportScene} = await baked('scene_export');
+const {buildTwin} = await import(file('static/twin/twin_generator.js'));
+const {garagePose} = await import(file('static/twin/garage_door.js'));
+const {rememberImport} = await import(file('static/twin/twin_library.js'));
+const {runError} = await import(file('static/twin/kitchen_runs.js'));
+const {roomFireplaceError} = await import(file('static/twin/room_fireplaces.js'));
 const root = new THREE.Group();
 const plan = {buildings: [], site: {furniture: []}};
 const floor = new THREE.Mesh(new THREE.PlaneGeometry(4, 4).rotateX(-Math.PI / 2),
@@ -39,6 +45,128 @@ const atlas = bakedAtlas(root, plan);
 const lamps = [{device: 'lamp', absolute: true, at: [0, 0, 5], on: false, color: 'blue'},
     {device: 'area', color: 'green', emitters: [{shape: 'point', position: [0, 1, 0],
         range: 10, output_lm: 250, output_fraction: 1}]}];
+
+// Real opening builders create rigid door leaves and a tracked, skinned garage leaf.
+{
+    const plan = structuredClone(input.demo);
+    const building = plan.buildings[0];
+    const door = building.openings.find(opening => opening.kind === 'door');
+    const window = building.openings.find(opening => opening.kind === 'window');
+    const garage = {...door, id: 'test-garage', kind: 'garage', wall: 'w2', at: 21, width: 8};
+    const slider = {...door, id: 'test-slider', kind: 'slider', wall: 'w2', at: 8, width: 6};
+    building.openings = building.openings.filter(opening => opening.wall !== garage.wall);
+    if (!building.openings.includes(door)) {
+        door.wall = 'w0'; door.at = 4;
+        building.openings.push(door);
+    }
+    if (!building.openings.includes(window)) {
+        window.wall = 'w0'; window.at = 13;
+        building.openings.push(window);
+    }
+    building.openings.push(garage, slider);
+    const asset = 'import-baked-test-cabinet';
+    const kitchen = {id: 'run:0', at: 10, host: {wall: 'w1', side: 'left'},
+        elements: [{type: 'fridge', width_in: 36, model: asset, upper: {type: 'none'}}]};
+    building.runs = [kitchen];
+    const fireplace = {id: 'fire:0', host: {wall: 'w3', side: 'left'}, at: 12,
+        placement: 'breast', width_ft: 6, depth_ft: 2, model: asset};
+    building.fireplaces = [fireplace];
+    const stair = building.porches[0].stairs[0];
+    stair.materials = {tread: {id: 'trim'}};
+    assert.equal(runError(building, kitchen), null);
+    assert.equal(roomFireplaceError(building, fireplace), null);
+    rememberImport({id: asset, kind: 'furniture', model: 'model.glb', files: {'model.glb': true},
+        size: [.6, 1.5, .6], keep_materials: true});
+    globalThis.ProgressEvent ||= class extends Event {};
+    const oldFetch = globalThis.fetch;
+    window.chfBase = 'http://localhost/';
+    globalThis.fetch = async request => {
+        const url = request.url || String(request);
+        return url.includes(asset) && url.endsWith('.glb')
+            ? new Response(Buffer.from(input.model, 'base64')) : new Response(null, {status: 404});
+    };
+    async function build() {
+        const twin = buildTwin(plan, input.kit, 'low', {viewing: true});
+        await twin.ready;
+        const atlas = bakedAtlas(twin.root, plan);
+        let moving;
+        twin.root.traverse(node => { if (node.userData.garageOpening) moving = node; });
+        assert.ok(moving, 'real garage builder emitted a moving leaf');
+        return {root: twin.root, atlas, moving};
+    }
+    async function bake({root, atlas}) {
+        const copies = await modelCopies(root, plan);
+        const points = placePoints(copies, {page: 1024});
+        const output = await exportScene({root, atlas, copies, points, lamps: [], plan, textureAverage: () => [1, 1, 1]});
+        return {output, copies};
+    }
+    const closed = await build(), open = await build();
+    globalThis.fetch = oldFetch;
+    delete window.chfBase;
+    garagePose(open.moving, 1);
+    const {output, copies} = await bake(closed);
+    const ids = [door, window, garage, slider].map(piece => `opening:${building.id}:${piece.id}`);
+    const runId = `run:${building.id}:${kitchen.id}`;
+    ids.push(runId, `room_fireplace:${building.id}:${fireplace.id}`, `porch_stair:${building.id}:${stair.id}`);
+    for (const id of ids) {
+        assert.ok(output.scene.models.some(model => model.id === id), id);
+        const copy = copies.find(copy => copy.id === id);
+        if (id.startsWith('run:')) assert.ok(copy.meshes.some(mesh => mesh.part.node.geometry.userData.bakeExcluded),
+            'the imported refrigerator reached the points walk');
+    }
+    const {output: openOutput} = await bake(open);
+    assert.deepEqual(openOutput, output, 'the sensor pose must not change the export');
+    const pointMap = await readPoints(output.pointFile, output.scene.points.raw);
+    const closedBound = await applyPoints(closed.root, plan, pointMap, output.scene.models);
+    const bound = await applyPoints(open.root, plan, pointMap, output.scene.models);
+    const faceNumbers = result => result.lit.map(({id, parts}) =>
+        [id, ...parts.map(part => part.geometry.attributes.bakedPoint.array)]);
+    assert.deepEqual(faceNumbers(bound), faceNumbers(closedBound));
+    assert.deepEqual(bound.unlit, []);
+    const incomplete = new Map(pointMap), savedRun = incomplete.get(runId);
+    assert.ok(savedRun.parts.length > 1);
+    incomplete.set(runId, {...savedRun, parts: savedRun.parts.slice(1)});
+    const unpaired = await applyPoints(open.root, plan, incomplete, output.scene.models);
+    assert.deepEqual(unpaired.unlit.map(({id}) => id), [runId]);
+    assert.ok(!unpaired.lit.some(({id}) => id === runId));
+    assert.equal(open.moving.userData.garageOpening.travel, 1);
+    for (let face = 0; face < output.scene.triangles; face++) {
+        assert.ok(output.buffers.chart[face * 2] < 0 || output.buffers.point[face * 3] < 0,
+            'a triangle cannot have both a lightmap chart and points');
+    }
+    const {createBakedFrame} = await baked('frame');
+    const {createPieceVisibility} = await import(file('static/twin/twin_visibility.js'));
+    const visibility = createPieceVisibility();
+    const frame = createBakedFrame({renderer: {}, scene: open.root, plan, manifest: output.scene,
+        points: pointMap, sum: {texture: new THREE.DataArrayTexture()}, pieceVisibility: visibility});
+    await frame.apply();
+    assert.deepEqual(frame.stats().unlitModels, []);
+    const leaf = open.moving.children.find(node => node.isSkinnedMesh);
+    const draw = leaf.children.find(node => node.material?.userData.bakedFrame === 'model');
+    assert.ok(draw?.isSkinnedMesh && draw.skeleton === leaf.skeleton, 'the Baked leaf follows the original track');
+    const pointNumbers = draw.geometry.attributes.bakedPoint.array.slice();
+    const openCorner = draw.getVertexPosition(0, new THREE.Vector3());
+    garagePose(open.moving, 0);
+    frame.beforeRender();
+    assert.ok(draw.getVertexPosition(0, new THREE.Vector3()).distanceTo(openCorner) > .1);
+    assert.deepEqual(draw.geometry.attributes.bakedPoint.array, pointNumbers);
+    visibility.set([kitchen.id], []);
+    visibility.apply(open.root);
+    frame.beforeRender();
+    let hiddenRun = 0;
+    open.root.traverse(node => {
+        if (node.material?.userData.bakedFrame !== 'model') return;
+        for (const range of node.userData.snapRanges.filter(range => range.pieceId === kitchen.id)) {
+            assert.equal(range.frameRow.pieceVisible, false);
+            hiddenRun++;
+        }
+    });
+    assert.ok(hiddenRun);
+    frame.restore();
+    assert.equal(draw.parent, null);
+    console.log('Augmented demo', JSON.stringify({models: output.scene.models.map(({id, count}) => [id, count]),
+        groups: output.scene.groups, skips: output.scene.skipped}));
+}
 let pauses = 0;
 async function bake(readTexture = () => [.2, .4, .6]) {
     const copies = await modelCopies(root, plan);
@@ -57,7 +185,7 @@ assert.deepEqual(scene.groups.map(group => group.name), ['receivers', 'covers', 
 assert.ok(scene.groups[0].count > 0);
 assert.ok(scene.groups[2].count > 0);
 assert.equal(scene.groups[3].count, 12);
-assert.deepEqual(scene.skipped, {glass: 1, robot: 1});
+assert.deepEqual(scene.skipped, {glass: 1, robot: 1, 'unowned solid: Mesh': 1});
 assert.deepEqual(scene.materials[0].rgb, [.2, .4, .6]);
 assert.equal(buffers.pos.length, scene.triangles * 9);
 assert.equal(buffers.nor.length, scene.triangles * 9);
@@ -264,6 +392,23 @@ registerHooks({resolve(spec, ctx, next) {
 const element = () => ({style: {}, addEventListener() {}, removeEventListener() {}, getContext: () => null});
 globalThis.document ||= {createElementNS: element, createElement: element};
 const {buildYard} = await import(file('static/twin/twin_yard.js'));
+{
+    const lot = [[0, 0], [20, 0], [20, 20], [0, 20]];
+    const pad = {id: 'demo-pad', polygon: [[4, 4], [10, 4], [10, 10], [4, 10]],
+        height: 2, blend: 0, edges: Array.from({length: 4}, () => ({edge: 'sharp'}))};
+    const plan = {buildings: [], site: {lot, terraces: [pad]}};
+    const built = await buildYard(plan, input.kit, 'low', {viewing: true});
+    const yard = built.isObject3D ? built : built.root || built.group;
+    await built.ready;
+    const atlas = bakedAtlas(yard, plan);
+    const copies = await modelCopies(yard, plan);
+    const lawn = copies.find(copy => copy.id === 'terrain:lawn');
+    assert.ok(lawn && atlas.room.charts.some(chart => chart.field), 'chart the lawn top and point-light its earth skirts');
+    for (const {part} of lawn.meshes) {
+        const page = part.node.geometry.attributes.lmLightPage;
+        for (let i = 0; i < part.corners; i++) assert.equal(page.getX(part.vertex(i)), -1);
+    }
+}
 const yardGroups = [];
 for (const state of ['settled', 'ghost']) {
     const yardPlan = {buildings: [], site: {furniture: [
@@ -283,4 +428,7 @@ console.log('Neutral scene groups, model points, sorted lamps and texture fallba
 """
 
 if __name__ == '__main__':
-    run(SCRIPT, {'kit': {**kit('modern_farmhouse'), 'manifest': {}}})
+    from tools.demo_seed import demo_kitchen_model_glb, demo_plan
+
+    run(SCRIPT, {'kit': {**kit('modern_farmhouse'), 'manifest': {}}, 'demo': demo_plan(),
+                 'model': b64encode(demo_kitchen_model_glb((28, 62, 24), 0)).decode('ascii')})

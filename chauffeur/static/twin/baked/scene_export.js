@@ -5,7 +5,7 @@ import {fingerprint} from '../bake/geometry_key.js';
 import {bakeAuthoredGlow, bakeAuthoredMaterial} from '../bake/source.js';
 import {SOURCE_LAYER} from '../fixture_models.js';
 import {BAKED_ROOM} from './layout.js';
-import {materialSkip, movingReason, openingDoors, rounded} from './model_points.js';
+import {materialSkip, movingReason, rounded} from './model_points.js';
 import {compressPoints, packPoints} from './point_map.js';
 
 const valueOrder = (a, b) => a < b ? -1 : a > b ? 1 : 0;
@@ -60,10 +60,11 @@ function blockerKey(mesh) {
     return hash.key();
 }
 
-function* blockerMeshes(node, mapped, modelNodes, doors, skip) {
-    if (node.isLOD || node.userData.viewingWalls === 'cut' || movingReason(node, doors)) return;
+function* blockerMeshes(node, mapped, modelNodes, skip) {
+    if (node.isLOD || node.userData.viewingWalls === 'cut' || node.userData.bakeOnlyReceiver || movingReason(node)) return;
     const geometry = node.geometry;
-    if (node.isMesh && geometry?.attributes.position && !modelNodes.has(node) && !node.layers.isEnabled(31)
+    if (node.isMesh && geometry?.attributes.position && !node.userData.solarConduit && !node.userData.solarConduitHalo
+        && !node.layers.isEnabled(31)
         && !node.layers.isEnabled(SOURCE_LAYER)) {
         const material = bakeAuthoredMaterial(null, node) || node.material;
         const reason = materialSkip(material, node);
@@ -75,9 +76,9 @@ function* blockerMeshes(node, mapped, modelNodes, doors, skip) {
             if (stop > start && (!used || used.size < (stop - start) / 3)) {
                 yield {node, material, start, stop, used, key: blockerKey(node)};
             }
-        } else if (reason && !mapped.has(node)) skip(reason);
+        } else if (reason && !mapped.has(node) && !modelNodes.has(node)) skip(reason);
     }
-    for (const child of node.children) yield* blockerMeshes(child, mapped, modelNodes, doors, skip);
+    for (const child of node.children) yield* blockerMeshes(child, mapped, modelNodes, skip);
 }
 
 export async function exportScene({root, atlas, copies, points, lamps, plan,
@@ -184,8 +185,13 @@ export async function exportScene({root, atlas, copies, points, lamps, plan,
             if (!seen.has(mesh)) seen.set(mesh, new Set());
             const used = seen.get(mesh);
             for (const {chart, faces} of batches) {
-                for (const face of faces) used.add(face);
-                await write({geometry: mesh.geometry, matrix: mesh.matrixWorld, material, faces,
+                const unique = faces.filter(face => {
+                    if (used.has(face)) return false;
+                    used.add(face);
+                    return true;
+                });
+                if (!unique.length) continue;
+                await write({geometry: mesh.geometry, matrix: mesh.matrixWorld, material, faces: unique,
                     atlasUV: true, chart: chart.id, page: chart.page});
             }
             await pause();
@@ -207,6 +213,13 @@ export async function exportScene({root, atlas, copies, points, lamps, plan,
         }
         if (model.first + model.count > 2 ** 31) throw new Error('The scene exceeds the signed model point index.');
         for (const mesh of copy.meshes) {
+            const {node, start: sourceStart, count: sourceCount} = mesh.part;
+            if (!seen.has(node)) seen.set(node, new Set());
+            const used = seen.get(node);
+            for (const face of facesBetween(sourceStart, sourceStart + sourceCount)) {
+                if (used.has(face)) throw new Error(`Triangle has multiple baked receivers in ${copy.id}.`);
+                used.add(face);
+            }
             // Model geometry is exported in world space using the shared walk's front-facing order.
             const geometry = mesh.front;
             const total = geometry.index?.count ?? geometry.attributes.position.count;
@@ -218,7 +231,7 @@ export async function exportScene({root, atlas, copies, points, lamps, plan,
     }
 
     group('blockers');
-    const blockers = [...blockerMeshes(root, seen, copies.drawnNodes || new Set(), openingDoors(plan), skip)];
+    const blockers = [...blockerMeshes(root, seen, copies.drawnNodes || new Set(), skip)];
     blockers.sort((a, b) => valueOrder(a.key, b.key));
     for (const {node, material, start, stop, used} of blockers) {
         await write({geometry: node.geometry, matrix: node.matrixWorld, material, faces: facesBetween(start, stop, used)});

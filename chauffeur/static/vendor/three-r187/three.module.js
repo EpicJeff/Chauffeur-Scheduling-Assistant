@@ -17241,10 +17241,12 @@ class WebGLRenderer {
 					const parameters = programCache.getParameters( material, lights.lights.state,
 						lights.shadowsArray, passScene, object, lights.lightProbeGridArray, destination, shadowsEnabled );
 					const key = programCache.getProgramCacheKey( parameters );
+					if ( options.programKeys?.has( key ) ) return;
 					let keys = visited.get( material );
 					if ( ! keys ) { keys = new Set(); visited.set( material, keys ); }
 					if ( keys.has( key ) && properties.get( material ).programs?.has( key ) ) return;
 					const program = getProgram( material, passScene, object, parameters, key );
+					options.programKeys?.add( key );
 					keys.add( key );
 					return program;
 				} finally {

@@ -1,17 +1,15 @@
 import * as THREE from 'three';
 import {SOURCE_LAYER} from '../fixture_models.js';
-import {MODEL_LIGHT_CACHE_SUFFIX} from '../bake/model_light_material.js';
 import {bakeAuthoredGlow} from '../bake/source.js';
-import {environmentBindings} from '../sky/stage_haze.js';
+import {programReady} from '../program_links.js';
 import {bakedMaterial, frameBindings} from './frame_material.js';
-import {applyPoints, budget, frontCorner, movingReason, openingDoors} from './model_points.js';
+import {applyPoints, budget, chartedFace, frameFallback, frontCorner, minUnchartedArea, triangleArea} from './model_points.js';
 
 const countOf = geometry => geometry.index?.count ?? geometry.attributes.position.count;
 const vertexAt = (geometry, corner) => geometry.index?.getX(corner) ?? corner;
 const neutralPlane = 1e6 * .3048;
 const pickLayer = 31;
 const batchSize = 1024;
-const minUnchartedArea = 1e-6;
 const isVisible = mesh => {
     if (mesh.material?.visible === false) return false;
     for (let node = mesh; node; node = node.parent) if (!node.visible) return false;
@@ -19,61 +17,11 @@ const isVisible = mesh => {
 };
 const isShown = mesh => !!(mesh.layers.mask & 1) && isVisible(mesh);
 
-function fallback(mesh, doors, detail) {
-    const material = mesh.material, data = mesh.userData, flags = material?.userData || {};
-    if (mesh.isSprite) return 'sprite';
-    if (!mesh.isMesh || !mesh.geometry?.attributes.position) return 'non-mesh';
-    for (let node = mesh; node; node = node.parent) {
-        const reason = movingReason(node, doors);
-        if (reason) return reason;
-        if (node.isLOD && node.autoUpdate) return 'changing model level';
-    }
-    if (data.fireFlame || data.fireSmoke || data.effectFixture || flags.objectLight || flags.fixtureModelGlow) return 'live effect or glow';
-    if (flags.waterSurface || flags.litWater || data.kind === 'water' || material?.name === 'water') return 'water';
-    if (Array.isArray(material) || !material?.color) return 'multiple materials or custom shader';
-    if (material.name === 'glass' || material.transmission > 0) return 'glass';
-    if (material.transparent && !flags.viewingOpaque && !flags.styledFade) return 'transparent';
-    if (material.blending !== THREE.NormalBlending || !material.colorWrite || material.wireframe) return 'special render state';
-    if (material.emissiveMap) return 'emissive texture';
-    if (data.noBake || data.ghost || data.pendingImport) return 'excluded from bake';
-    if (mesh.isInstancedMesh || mesh.isBatchedMesh) return 'instanced or batched mesh';
-    if (mesh.morphTargetInfluences || material.displacementMap || flags.plantWind || flags.grassUniforms) return 'moving vertices';
-    if (flags.seasonFoliage || flags.seasonCardAtlas || data.plantCard || mesh.geometry.attributes.plantCardNormal) return 'seasonal plant cards or foliage';
-    if (mesh.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender) return 'object render hook';
-    if (data.setRangeVisibility || data.visibilityGeometry) return 'custom range visibility';
-    const {base} = environmentBindings(material);
-    const key = material.customProgramCacheKey();
-    if (base !== THREE.Material.prototype.onBeforeCompile && !key.includes('|lm-') && !key.includes(MODEL_LIGHT_CACHE_SUFFIX)) {
-        return 'material shader hook';
-    }
-    if (detail && material.map && material.alphaMap) return 'texture unit limit';
-    return null;
-}
-
-function triangleArea(mesh) {
-    const {geometry, matrixWorld} = mesh, {position} = geometry.attributes;
-    const linear = new THREE.Matrix3().setFromMatrix4(matrixWorld);
-    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
-    return start => {
-        a.fromBufferAttribute(position, vertexAt(geometry, start));
-        b.fromBufferAttribute(position, vertexAt(geometry, start + 1)).sub(a).applyMatrix3(linear);
-        c.fromBufferAttribute(position, vertexAt(geometry, start + 2)).sub(a).applyMatrix3(linear);
-        return b.cross(c).length() / 2;
-    };
-}
-
 function* spans(mesh, kind, parts, pages, area) {
     const geometry = mesh.geometry;
     const first = geometry.drawRange.start, last = Math.min(countOf(geometry), first + geometry.drawRange.count);
     const owners = mesh.userData.snapRanges || geometry.userData.snapRanges || [];
-    const page = geometry.attributes.lmLightPage;
-    const valid = i => {
-        if (!page) return false;
-        const a = page.getX(vertexAt(geometry, i));
-        return Number.isInteger(a) && a >= 0 && a < pages && a === page.getX(vertexAt(geometry, i + 1))
-            && a === page.getX(vertexAt(geometry, i + 2));
-    };
-    const classify = i => kind === 'surface' && valid(i) ? 'surface'
+    const classify = i => kind === 'surface' && chartedFace(geometry, i, pages) ? 'surface'
         : kind === 'surface' && area(i) < minUnchartedArea ? 'omitted' : 'low';
     let ownerIndex = 0, partIndex = 0;
     for (let start = first; start + 2 < last;) {
@@ -86,7 +34,7 @@ function* spans(mesh, kind, parts, pages, area) {
             const drawGeometry = part.geometry;
             const at = drawGeometry.drawRange.start;
             const count = Math.min(countOf(drawGeometry) - at, drawGeometry.drawRange.count);
-            yield {owner, geometry: drawGeometry, start: at, count, kind: 'model', sourceStart: start,
+            yield {owner, geometry: drawGeometry, start: at, count, kind: 'model', moving: part.moving, sourceStart: start,
                 sourceEnd: start + part.count};
             start += part.count;
             continue;
@@ -133,7 +81,14 @@ async function packAttribute(name, array, clock) {
 }
 
 async function makeBatch(rows, layout, parent, material, clock, depth = false) {
-    const geometry = new THREE.BufferGeometry(), mesh = new THREE.Mesh(geometry, material);
+    const geometry = new THREE.BufferGeometry();
+    const sourceNode = rows[0].record?.node;
+    const mesh = rows[0].moving ? new THREE.SkinnedMesh(geometry, material) : new THREE.Mesh(geometry, material);
+    if (mesh.isSkinnedMesh) {
+        mesh.bindMode = sourceNode.bindMode;
+        mesh.bind(sourceNode.skeleton, sourceNode.bindMatrix);
+        mesh.frustumCulled = false;
+    }
     const local = new THREE.Matrix4(), normalMatrix = new THREE.Matrix3(), vector = new THREE.Vector3();
     const inverse = parent.matrixWorld.clone().invert();
     const bounds = new THREE.Box3();
@@ -211,7 +166,7 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false) {
     geometry.setIndex(index);
     geometry.boundingBox = bounds;
     geometry.boundingSphere = bounds.getBoundingSphere(new THREE.Sphere());
-    mesh.name = depth ? 'Baked depth' : 'Baked colour';
+    mesh.name = depth ? 'Baked depth' : mesh.isSkinnedMesh ? 'Baked moving door' : 'Baked colour';
     const {record: first} = rows[0].row || rows[0];
     mesh.layers.mask = first.mask;
     mesh.renderOrder = first.node.renderOrder;
@@ -295,6 +250,70 @@ function drawCounts(mesh, material = mesh.material) {
 const add = (out, row) => { out.draws += row.draws; out.triangles += row.triangles; };
 const tally = () => ({draws: 0, triangles: 0});
 
+// The renderer supplies its exact key on the normal path. The Basic-only
+// signature also supports callers with the stock compile interface.
+function basicProgram(mesh, material, scene, renderer) {
+    const {attributes} = mesh.geometry;
+    const texture = map => map && [map.channel, map.isVideoTexture === true, map.isVideoTexture ? map.colorSpace : null];
+    return JSON.stringify([material.customProgramCacheKey(), material.side, material.transparent, material.forceSinglePass,
+        texture(material.map), texture(material.alphaMap), material.vertexColors && attributes.color?.itemSize,
+        material.alphaTest > 0, material.alphaHash, material.fog, !!scene.fog, !!scene.fog?.isFogExp2, material.alphaToCoverage,
+        material.dithering, material.premultipliedAlpha, material.toneMapped, material.flatShading,
+        renderer.localClippingEnabled ? material.clippingPlanes?.length || 0 : 0, material.clipIntersection,
+        mesh.isSkinnedMesh === true, Object.keys(attributes).sort()]);
+}
+
+async function warmPrograms(renderer, scene, camera, batches, clock, cancelled) {
+    const meshes = [], variants = new Map(), keys = new Set();
+    for (const batch of batches) {
+        const {mesh} = batch;
+        if (!mesh.material.userData.bakedFrame) continue;
+        meshes.push(mesh);
+        variants.set(mesh, batch.variants ? Object.values(batch.variants) : mesh.material);
+        if (clock.due()) await clock.yield();
+    }
+    if (cancelled()) return 0;
+    if (renderer.createProgramWarmup) {
+        const programs = new Set();
+        const warm = renderer.createProgramWarmup(meshes, camera, scene, {materials: variants, programKeys: keys,
+            destination: renderer.getRenderTarget(), shadows: renderer.shadowMap.enabled, prepare() {}});
+        for (const program of warm) {
+            if (program) programs.add(program);
+            if (clock.due()) await clock.yield();
+            if (cancelled()) return 0;
+        }
+        const submitted = [...programs];
+        while (!cancelled() && !submitted.every(programReady)) await clock.yield();
+        for (const program of programs) {
+            if (cancelled()) return 0;
+            if (!Object.hasOwn(program, 'program') || program.program !== undefined) program.getUniforms();
+            if (clock.due()) await clock.yield();
+        }
+    } else {
+        const pending = [];
+        for (const mesh of meshes) for (const material of [].concat(variants.get(mesh))) {
+            if (cancelled()) break;
+            const key = basicProgram(mesh, material, scene, renderer);
+            if (keys.has(key)) continue;
+            keys.add(key);
+            if (!renderer.compileAsync && !renderer.compile) continue;
+            const warm = new THREE.Scene();
+            const object = mesh.isSkinnedMesh ? new THREE.SkinnedMesh(mesh.geometry, material) : new THREE.Mesh(mesh.geometry, material);
+            if (mesh.isSkinnedMesh) object.bind(mesh.skeleton, mesh.bindMatrix);
+            object.layers.mask = mesh.layers.mask;
+            warm.add(object);
+            if (renderer.compileAsync) {
+                // Let preparation and link submissions continue while the driver works.
+                pending.push(Promise.resolve(renderer.compileAsync(warm, camera, scene)).then(() => null, error => ({error})));
+            } else renderer.compile(warm, camera, scene);
+            if (clock.due()) await clock.yield();
+        }
+        const failed = (await Promise.all(pending)).find(Boolean);
+        if (failed) throw failed.error;
+    }
+    return keys.size;
+}
+
 export function createBakedFrame({renderer, scene, plan, manifest, sum, points, detail = null,
     pieceVisibility = null, camera = new THREE.PerspectiveCamera(), depthFirst: useDepth = true, depthArea = .05}) {
     let state = null, pending = null, revision = 0, disposed = false;
@@ -304,9 +323,14 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         for (const record of state.records) {
             const {node, source, cutout} = record;
             const material = node.material;
+            if (material === source && (record.compile !== source.onBeforeCompile || record.programKey !== source.customProgramCacheKey)) {
+                record.compile = source.onBeforeCompile;
+                record.programKey = source.customProgramCacheKey;
+                record.liveFallback = frameFallback(node, detail);
+            }
             // The room selection owner can temporarily install its own material
             // groups for a tint or ghost. Let that original mesh draw the groups.
-            const original = material !== source || node.geometry !== record.geometry
+            const original = !!record.liveFallback || material !== source || node.geometry !== record.geometry
                 || source.map !== record.map || source.alphaMap !== record.alphaMap
                 || !source.color.equals(record.color);
             const draw = node.visible && !original && source.visible;
@@ -340,7 +364,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
 
     async function prepare({pause} = {}) {
         pause ??= () => new Promise(resolve => setTimeout(resolve, 0));
-        const stamp = revision, clock = budget(pause), doors = openingDoors(plan);
+        const stamp = revision, clock = budget(pause);
         const color = [], depth = [], records = [], nodes = [], low = {}, missing = [];
         const before = tally(), materials = new Set(), shapes = new Map(), groups = new Map();
         let omittedUnchartedTriangles = 0;
@@ -365,6 +389,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 attributes: (node, material) => {
                     const names = attributes(node.geometry, 'model', material);
                     if (material.vertexColors) names.push('color');
+                    if (node.isSkinnedMesh) names.push('skinIndex', 'skinWeight');
                     return names;
                 },
             });
@@ -392,23 +417,25 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 if (!node.material || node.layers.isEnabled(pickLayer) || node.layers.isEnabled(SOURCE_LAYER)) continue;
                 nodes.push(node);
                 if (isShown(node)) add(before, drawCounts(node));
-                const reason = fallback(node, doors, detail);
+                const reason = frameFallback(node, detail);
                 const parts = byNode.get(node) || [];
                 byNode.delete(node);
                 const geometry = node.geometry;
                 const chart = geometry?.attributes.uv3 && geometry.attributes.lmLightPage
                     && (!geometry.userData.bakeExcluded || geometry.userData.bakeHeightfield);
                 if (reason || !parts.length && !chart) {
-                    countLow(reason || (node.geometry?.userData.bakeExcluded ? 'no baked model points' : 'no baked chart'));
+                    countLow(reason || bound.unowned.get(node)
+                        || (node.geometry?.userData.bakeExcluded ? 'no baked model points' : 'no baked chart'));
                     continue;
                 }
                 const source = node.material;
                 const cutout = source.alphaTest > 0 || source.alphaHash || source.alphaToCoverage || source.userData.alphaMode === 'cutout';
                 const eligible = !cutout && !source.polygonOffset && source.depthTest;
-                const area = chart ? triangleArea(node) : null;
+                const area = chart ? triangleArea(geometry, node.matrixWorld) : null;
                 const record = {node, source, geometry: node.geometry, mask: node.layers.mask, cutout,
                     batches: new Set(), colorBatches: [], rayRows: [], map: source.map, alphaMap: source.alphaMap,
-                    color: source.color.clone(), glow: bakeAuthoredGlow(source)};
+                    color: source.color.clone(), glow: bakeAuthoredGlow(source),
+                    compile: source.onBeforeCompile, programKey: source.customProgramCacheKey};
                 parts.sort((a, b) => a.start - b.start);
                 const rows = record.rayRows;
                 let transformed = false, hasLow = false;
@@ -426,11 +453,12 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                     }
                     if (clock.due()) await clock.yield();
                 }
-                if (!transformed) { countLow('no baked chart'); continue; }
-                if (hasLow) countLow(parts.length ? 'unlit model ranges' : 'uncharted surface triangles');
+                if (!transformed) { countLow(bound.unowned.get(node) || 'no baked chart'); continue; }
+                if (hasLow) countLow(bound.unowned.get(node) || (parts.length ? 'unlit model ranges' : 'uncharted surface triangles'));
                 records.push(record);
                 for (const row of rows) {
                     const layout = attributes(row.geometry, row.kind, source).map(name => [name, row.geometry.attributes[name].itemSize]);
+                    if (row.moving) layout.push(['skinIndex', 4], ['skinWeight', 4]);
                     if (row.kind !== 'low') {
                         const alpha = source.vertexColors && row.geometry.attributes.color?.itemSize === 4;
                         layout.push(['color', alpha ? 4 : 3]);
@@ -439,7 +467,8 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                     // Sources with a live material-param owner stay separate.
                     const live = source.userData.fixtureWeatherOpen || source.userData.releaseMaterialParams
                         || source.userData.styledFade;
-                    const key = JSON.stringify([node.parent.id, record.mask, node.renderOrder, row.kind,
+                    const parent = row.moving ? node : node.parent;
+                    const key = JSON.stringify([parent.id, record.mask, node.renderOrder, row.kind,
                         row.kind === 'low' || live ? source.id : null, layout, source.side, id(source.map),
                         id(source.alphaMap), cutout, source.alphaTest, source.alphaHash, source.alphaToCoverage, source.opacity,
                         source.depthWrite, source.depthTest, source.transparent, source.fog, source.toneMapped,
@@ -447,7 +476,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                         source.premultipliedAlpha, source.dithering, source.clipIntersection,
                         source.flatShading, source.wireframe, source.clippingPlanes?.map(id), frameBindings(source).map(([name, {uniforms}]) =>
                             [name, Object.values(uniforms).map(id)])]);
-                    if (!shapes.has(key)) shapes.set(key, {rows: [], layout, parent: node.parent, vertexGlow: false});
+                    if (!shapes.has(key)) shapes.set(key, {rows: [], layout, parent, vertexGlow: false});
                     const shape = shapes.get(key);
                     shape.rows.push(row);
                     shape.vertexGlow ||= row.kind !== 'low' && record.glow.some(value => value !== 0);
@@ -477,24 +506,6 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 }
             }
 
-            // Basic Baked shaders never read the scene's lights or environment.
-            // Use its fog without walking the whole house for each compile.
-            const warm = new THREE.Scene();
-            warm.fog = scene.fog;
-            async function warmMesh(geometry, material, mask) {
-                if (!renderer.compileAsync && !renderer.compile) return;
-                await clock.yield();
-                if (stamp !== revision) return;
-                const standin = new THREE.Mesh(geometry, material);
-                standin.layers.mask = mask;
-                warm.add(standin);
-                try {
-                    if (renderer.compileAsync) await renderer.compileAsync(warm, camera);
-                    else renderer.compile(warm, camera);
-                } finally {
-                    warm.remove(standin);
-                }
-            }
             for (const {rows, layout, parent, vertexGlow} of shapes.values()) {
                 const {kind, record: {source, cutout}} = rows[0];
                 let material = source, variants;
@@ -518,13 +529,9 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 }
                 batch.variants = variants;
                 color.push(batch);
-                if (variants) {
-                    for (const m of [variants.opaque, variants.clipped])
-                        await warmMesh(batch.mesh.geometry, m, batch.mesh.layers.mask);
-                }
                 if (stamp !== revision) { disposeBuilt(); return; }
             }
-            const depthMaterials = new Map(), depthParents = new Map(), warmedDepth = new Set();
+            const depthMaterials = new Map(), depthParents = new Map();
             for (const {rows, parent, side} of groups.values()) {
                 if (!depthMaterials.has(side)) {
                     const material = new THREE.MeshBasicMaterial({side, colorWrite: false, fog: false,
@@ -540,16 +547,13 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                     depthParents.set(parent, group);
                 }
                 depthParents.get(parent).add(batch.mesh);
-                if (!warmedDepth.has(side)) {
-                    warmedDepth.add(side);
-                    await warmMesh(batch.mesh.geometry, batch.mesh.material, batch.mesh.layers.mask);
-                }
                 if (stamp !== revision) { disposeBuilt(); return; }
             }
+            const programs = await warmPrograms(renderer, scene, camera, [...color, ...depth], clock, () => stamp !== revision);
             if (stamp !== revision) { disposeBuilt(); return; }
             for (const batch of color) batch.parent.add(batch.mesh);
             for (const [parent, group] of depthParents) parent.add(group);
-            state = {before, color, depth, depthParents, records, nodes, low, missing, materials, omittedUnchartedTriangles};
+            state = {before, color, depth, depthParents, records, nodes, low, missing, materials, programs, omittedUnchartedTriangles};
         } catch (error) {
             disposeBuilt();
             throw error;
@@ -590,10 +594,12 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         stats() {
             const color = tally(), depth = tally(), before = state?.before || tally();
             let textureUnits = 0, addedVertexBytes = 0;
-            const programs = new Set();
             const low = {...state?.low};
             if (state) {
-                for (const {node} of state.records) if (node.layers.mask) low['active Low presentation'] = (low['active Low presentation'] || 0) + 1;
+                for (const {node, liveFallback} of state.records) if (node.layers.mask) {
+                    const reason = liveFallback || 'active Low presentation';
+                    low[reason] = (low[reason] || 0) + 1;
+                }
                 for (const node of state.nodes) if (isShown(node)) add(color, drawCounts(node));
                 for (const batch of [...state.color, ...state.depth]) {
                     const {mesh} = batch, {geometry, material} = mesh;
@@ -603,15 +609,10 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                     const variants = batch.variants ? Object.values(batch.variants) : [material];
                     for (const variant of variants) if (variant.userData.bakedFrame) {
                         textureUnits = Math.max(textureUnits, variant.userData.textureUnits || 0);
-                        programs.add(JSON.stringify([variant.customProgramCacheKey(), variant.side, !!variant.map,
-                            variant.map?.channel, !!variant.alphaMap, variant.alphaMap?.channel, variant.vertexColors,
-                            geometry.attributes.color?.itemSize, !!variant.alphaTest, variant.alphaHash, variant.fog && !!scene.fog,
-                            variant.transparent, variant.clippingPlanes?.length || 0, variant.alphaToCoverage,
-                            variant.dithering, variant.premultipliedAlpha, variant.toneMapped, !!variant.flatShading]));
                     }
                 }
             }
-            return {before, color, depth, textureUnits, programs: programs.size, addedVertexBytes,
+            return {before, color, depth, textureUnits, programs: state?.programs ?? 0, addedVertexBytes,
                 omittedUnchartedTriangles: state?.omittedUnchartedTriangles ?? 0, low, unlitModels: [...state?.missing || []]};
         },
         dispose() { restore(); disposed = true; },

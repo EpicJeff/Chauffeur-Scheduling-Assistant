@@ -84,14 +84,15 @@ for (const [i, [asset, bytes]] of Object.entries(input.furniture).entries()) {
     demo.root.add(scene);
 }
 const copies = await modelCopies(demo.root, furnished);
-assert.equal(copies.length, 4);
+assert.equal(copies.filter(copy => copy.id.startsWith('item:')).length, 4);
+assert.ok(copies.some(copy => copy.id.startsWith('opening:')));
 const points = placePoints(copies, {page: 1024, pages: report.pages});
 console.log('Demo models', JSON.stringify({points: points.total,
     addedTriangles: copies.reduce((sum, copy) => sum + copy.addedTriangles, 0)}));
 const demoExport = await exportScene({root: demo.root, atlas, copies, points, lamps: [], plan: furnished});
 assert.ok(demoExport.scene.groups[0].count > 0);
 assert.ok(demoExport.buffers.uv.every(Number.isFinite));
-assert.equal((await readPoints(demoExport.pointFile, demoExport.scene.points.raw)).size, 4);
+assert.equal((await readPoints(demoExport.pointFile, demoExport.scene.points.raw)).size, copies.length);
 console.log('Demo points file', JSON.stringify({raw: packPoints(copies, points).byteLength,
     compressed: demoExport.pointFile.byteLength}));
 console.log('Demo export triangles', JSON.stringify(demoExport.scene.groups));

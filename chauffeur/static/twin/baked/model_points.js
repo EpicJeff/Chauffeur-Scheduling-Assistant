@@ -4,6 +4,8 @@ import {fingerprint} from '../bake/geometry_key.js';
 import {copyId, opaque} from '../bake/model_occluder_meshes.js';
 import {placedCopies} from '../bake/model_occluders.js';
 import {bakeAuthoredGlow, bakeAuthoredMaterial} from '../bake/source.js';
+import {MODEL_LIGHT_CACHE_SUFFIX} from '../bake/model_light_material.js';
+import {environmentBindings} from '../sky/stage_haze.js';
 import {FT} from '../twin_light_math.js';
 
 const countOf = geometry => geometry.index?.count ?? geometry.attributes.position.count;
@@ -253,27 +255,21 @@ function mergePoints(geometry, scale, matrix) {
         normal: new Float32Array(normal.subarray(0, count * 3))};
 }
 
-export function movingReason({userData: d, isSkinnedMesh}, doors) {
+export function movingReason({userData: d, isSkinnedMesh}) {
     if (d.mobileRobot || d.twinMower) return 'robot';
-    if (d.garageDoor || d.garageOpening || doors.get(copyId(d)) === 'garage') return 'garage door';
-    if (d.kind === 'porch_door' || doors.has(copyId(d))) return 'door';
-    if (isSkinnedMesh) return 'skinned mesh';
+    if (d.kind === 'porch_door' && d.pieceId == null) return 'door';
+    if (isSkinnedMesh && !d.garageDoor) return 'skinned mesh';
     return null;
 }
 
-export function openingDoors(plan) {
-    const doors = new Map();
-    for (const building of plan.buildings || []) for (const opening of building.openings || []) {
-        if (opening.kind === 'door' || opening.kind === 'garage') {
-            doors.set(copyId({kind: 'opening', buildingId: building.id, pieceId: opening.id}), opening.kind);
-        }
-    }
-    return doors;
-}
-
 export function materialSkip(material, node) {
+    if (node?.userData.fireFlame || node?.userData.fireSmoke || node?.userData.effectFixture) return 'live effect or glow';
+    if (node?.userData.plantCard || node?.geometry?.attributes.plantCardNormal) return 'plant card';
     if (Array.isArray(material)) return 'multiple materials';
     if (!material) return 'missing material';
+    if (material.name === 'water' || material.userData.waterSurface || material.userData.litWater) return 'water';
+    if (material.userData.seasonFoliage || material.userData.seasonCardAtlas || material.userData.plantWind
+        || material.userData.grassUniforms) return 'plant';
     if (material.name === 'glass' || material.transmission > 0) return 'glass';
     if (material.alphaTest > 0 || material.userData.alphaMode === 'cutout') return 'cut-out';
     if (material.name === 'fixture' || material.userData.fixtureModelGlow
@@ -282,6 +278,77 @@ export function materialSkip(material, node) {
         || material.emissiveMap || bakeAuthoredGlow(material).some(value => value > 0)) return 'glow';
     if (material.transparent && !material.userData.viewingOpaque) return 'transparent';
     return opaque(material) ? null : 'non-shadowing material';
+}
+
+export function frameFallback(mesh, detail, {pointWalk = false} = {}) {
+    const material = mesh.material, data = mesh.userData, flags = material?.userData || {};
+    if (mesh.isSprite) return 'sprite';
+    if (!mesh.isMesh || !mesh.geometry?.attributes.position) return 'non-mesh';
+    for (let node = mesh; node; node = node.parent) {
+        const reason = movingReason(node);
+        if (reason) return reason;
+        if (!pointWalk && node.isLOD && node.autoUpdate) return 'changing model level';
+    }
+    if (data.fireFlame || data.fireSmoke || data.effectFixture || flags.objectLight || flags.fixtureModelGlow) return 'live effect or glow';
+    if (flags.waterSurface || flags.litWater || data.kind === 'water' || material?.name === 'water') return 'water';
+    if (Array.isArray(material) || !material?.color) return 'multiple materials or custom shader';
+    if (material.name === 'glass' || material.transmission > 0) return 'glass';
+    if (material.transparent && !flags.viewingOpaque && !flags.styledFade) return 'transparent';
+    if (material.blending !== THREE.NormalBlending || !material.colorWrite || material.wireframe) return 'special render state';
+    if (material.emissiveMap) return 'emissive texture';
+    if (data.noBake || data.ghost || data.pendingImport) return 'excluded from bake';
+    if (mesh.isInstancedMesh || mesh.isBatchedMesh) return 'instanced or batched mesh';
+    if (mesh.morphTargetInfluences || material.displacementMap || flags.plantWind || flags.grassUniforms) return 'moving vertices';
+    if (flags.seasonFoliage || flags.seasonCardAtlas || data.plantCard || mesh.geometry.attributes.plantCardNormal) return 'seasonal plant cards or foliage';
+    if (mesh.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender) return 'object render hook';
+    if (data.visibilityGeometry || data.setRangeVisibility && !data.fixtureModelBatch) return 'custom range visibility';
+    const {base} = environmentBindings(material);
+    const key = material.customProgramCacheKey();
+    for (const hook of ['underwater-6', 'fire-embers-v2', 'solarWave']) {
+        if (key.includes(hook)) return 'material shader hook: ' + hook;
+    }
+    if (base !== THREE.Material.prototype.onBeforeCompile && !key.includes('|lm-') && !key.includes(MODEL_LIGHT_CACHE_SUFFIX)) {
+        return 'material shader hook: ' + (material.customProgramCacheKey === THREE.Material.prototype.customProgramCacheKey
+            ? base.name || material.name || 'unnamed' : key.split('|')[0]);
+    }
+    if (detail && material.map && material.alphaMap) return 'texture unit limit';
+    return null;
+}
+
+export function triangleArea(geometry, matrixWorld) {
+    const {position} = geometry.attributes;
+    const linear = new THREE.Matrix3().setFromMatrix4(matrixWorld);
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+    return start => {
+        a.fromBufferAttribute(position, vertexAt(geometry, start));
+        b.fromBufferAttribute(position, vertexAt(geometry, start + 1)).sub(a).applyMatrix3(linear);
+        c.fromBufferAttribute(position, vertexAt(geometry, start + 2)).sub(a).applyMatrix3(linear);
+        return b.cross(c).length() / 2;
+    };
+}
+
+export const minUnchartedArea = 1e-6;
+
+export function chartedFace(geometry, offset, pages = Infinity) {
+    const page = geometry.attributes.lmLightPage;
+    if (!page || !geometry.attributes.uv3 || geometry.userData.bakeExcluded && !geometry.userData.bakeHeightfield) return false;
+    const a = page.getX(vertexAt(geometry, offset));
+    return Number.isInteger(a) && a >= 0 && a < pages && a === page.getX(vertexAt(geometry, offset + 1))
+        && a === page.getX(vertexAt(geometry, offset + 2));
+}
+
+function pieceId(data) {
+    if (['item', 'opening'].includes(data.kind) && data.buildingId == null) return null;
+    return copyId(data) || (data.kind && data.pieceId != null
+        ? [data.kind, data.buildingId, data.pieceId].filter(value => value != null).join(':') : null);
+}
+
+function pointOwner(node) {
+    const data = node.userData;
+    if (data.fixtureModel != null) return `fixture:${data.fixtureModel}`;
+    if (data.solarConduitMetal != null) return `solar_conduit:${data.solarConduitMetal}`;
+    if (node.geometry?.userData.bakeHeightfield && data.terrain) return 'terrain:lawn';
+    return pieceId(data);
 }
 
 const geometryCache = new WeakMap();
@@ -344,7 +411,7 @@ function copyComponents(attribute, vertex, values, from, to) {
 export function budget(pause) {
     let start = performance.now();
     return {
-        due: () => !!pause && performance.now() - start >= 6,
+        due: () => !!pause && performance.now() - start >= 4,
         async yield() {
             await pause();
             start = performance.now();
@@ -435,7 +502,6 @@ function meshHash(geometryHash, matrix) {
 }
 
 export async function walkModelParts(root, plan, {pause, clock = budget(pause)} = {}) {
-    const doors = openingDoors(plan);
     const placed = new Set(placedCopies(plan).map(copy => copy.id));
     const robots = new Set();
     const proposed = new Set();
@@ -458,74 +524,110 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause)} 
         if (kind === 'furniture' && mobile(piece)) robots.add(`${kind}:${piece.id}`);
     }
     for (const id of proposed) placed.delete(id);
-    const copies = new Map(), skipped = {}, drawnNodes = new Set(), seen = new Set();
+    const copies = new Map(), alternates = new Map(), unowned = new Map(), skipped = {};
+    const drawnNodes = new Set(), seen = new Set(), unsettled = new Set();
+    const skip = reason => { skipped[reason] = (skipped[reason] || 0) + 1; };
     root.updateWorldMatrix(true, false);
-    function* visit(node, owner = null, path = [], moving = null, fixture = null, dock = false) {
+    function* visit(node, owner = null, path = [], moving = null, cut = false) {
         yield;
         const d = node.userData;
-        const own = copyId(d) || (d.fixtureModel != null ? `fixture:${d.fixtureModel}` : null);
+        cut ||= d.viewingWalls === 'cut';
+        const own = pointOwner(node);
         if (own && own !== owner) path = [];
         owner = own || owner;
-        fixture = d.fixtureModel == null ? fixture : own;
-        dock ||= d.twinRobot && !d.mobileRobot;
-        moving ||= movingReason(node, doors) || (robots.has(owner) ? 'robot' : null);
+        moving ||= movingReason(node) || (robots.has(owner) ? 'robot' : null);
         if (moving && placed.has(owner)) seen.add(owner);
-        if (d.pendingImport || d.ghost) return;
+        if (d.ghost || d.bakeOnlyReceiver) return;
+        if (d.pendingImport) {
+            if (owner && !cut) unsettled.add(owner);
+            return;
+        }
         if (node.isLOD) {
             // Low uses Far when supplied and otherwise uses Full.
             const far = node.levels.find(({object}) => object.userData.modelMaterialKey?.[1] === 'lod2.glb');
             const level = far || node.levels[0];
             if (level) {
                 level.object.updateWorldMatrix(false, false);
-                yield* visit(level.object, owner, path, moving, fixture, dock);
+                yield* visit(level.object, owner, path, moving, cut);
             }
             return;
         }
         const geometry = node.geometry;
         if (node.isMesh && geometry?.attributes.position && !node.layers.isEnabled(31) && !node.layers.isEnabled(SOURCE_LAYER)
-            && (fixture || dock || moving === 'robot' || d.fixtureModelBatch || geometry.userData.bakeExcluded)) {
+            && !d.solarConduit && !d.solarConduitHalo) {
             const total = countOf(geometry);
-            const entries = d.snapRanges || geometry.userData.snapRanges || [{...d, start: 0, count: total}];
+            const first = geometry.drawRange.start, last = Math.min(total, first + geometry.drawRange.count);
+            const entries = d.snapRanges || geometry.userData.snapRanges || [];
             const material = bakeAuthoredMaterial(root, node) || node.material;
+            const fallback = moving || frameFallback(node, null, {pointWalk: true});
+            const reason = materialSkip(material, node) || fallback;
             const mirrored = node.matrixWorld.determinant() < 0;
-            for (const range of entries) {
-                const id = (range.fixtureModel != null ? `fixture:${range.fixtureModel}` : null) || copyId(range) || fixture || owner;
-                if (!placed.has(id)) continue;
-                drawnNodes.add(node);
-                const reason = moving || movingReason({userData: range}, doors) || (robots.has(id) ? 'robot' : null)
-                    || materialSkip(material, node)
-                    || (node.isInstancedMesh ? 'instanced mesh' : null);
-                if (reason) {
-                    seen.add(id);
-                    skipped[reason] = (skipped[reason] || 0) + 1;
-                    yield;
-                    continue;
-                }
-                const start = Math.max(range.start, geometry.drawRange.start);
-                const end = Math.min(range.start + range.count, total, geometry.drawRange.start + geometry.drawRange.count);
-                if (end <= start) continue;
+            const area = triangleArea(geometry, node.matrixWorld);
+            const eligible = offset => !chartedFace(geometry, offset) && area(offset) >= minUnchartedArea;
+            let rangeIndex = 0;
+            for (let start = first; start + 2 < last;) {
+                while (entries[rangeIndex]?.start + entries[rangeIndex]?.count <= start) rangeIndex++;
+                const range = entries[rangeIndex];
+                const inside = range?.start <= start;
+                const end = Math.min(last, inside ? range.start + range.count : range?.start ?? last);
                 if (start % 3 || end % 3) throw new Error('Baked model ranges must align with whole triangles.');
-                seen.add(id);
-                yield {id, node, start, count: end - start, whole: start === 0 && end === total,
-                    matrix: node.matrixWorld.clone(), material, mirrored,
-                    path: [...path, range.partKey || d.partKey || material.name]};
+                const id = inside ? (range.fixtureModel != null ? `fixture:${range.fixtureModel}` : pieceId(range)) || owner : owner;
+                const excluded = reason || (robots.has(id) ? 'robot' : null)
+                    || (range?.ghost && inside || proposed.has(id) ? 'excluded from bake' : null)
+                    || (id?.startsWith('planting:') ? 'plant' : null);
+                if (placed.has(id)) {
+                    seen.add(id);
+                    drawnNodes.add(node);
+                }
+                if (excluded) {
+                    if (placed.has(id) || excluded.startsWith('material shader hook:')) skip(excluded);
+                } else {
+                    // Geometry is in the garage door's bind pose. Only its bones move,
+                    // so these checks and the exported triangles use the closed leaf.
+                    let uncharted = start;
+                    for (let offset = start; offset <= end; offset += 3) {
+                        if (offset === end || !eligible(offset)) {
+                            if (uncharted < offset) {
+                                if (!id) {
+                                    const label = `unowned solid: ${node.name || material.name || node.type}`;
+                                    if (!unowned.has(node)) skip(label);
+                                    unowned.set(node, label);
+                                    break;
+                                }
+                                yield {id, node, start: uncharted, count: offset - uncharted, whole: uncharted === 0 && offset === total,
+                                    matrix: node.matrixWorld.clone(), material, mirrored, moving: node.isSkinnedMesh, cut,
+                                    path: [...path, (inside && range.partKey) || d.partKey || material.name]};
+                            }
+                            uncharted = offset + 3;
+                        }
+                        if (offset % (3 * 1024) === 0) yield;
+                    }
+                }
+                start = end;
+                yield;
             }
         }
         for (const child of node.children) {
             child.updateWorldMatrix(false, false);
-            yield* visit(child, owner, owner ? [...path, child.name] : [], moving, fixture, dock);
+            yield* visit(child, owner, owner ? [...path, child.name] : [], moving, cut);
         }
     }
     for (const part of visit(root)) {
         if (part) {
             await numberCorners(part, clock);
-            if (!copies.has(part.id)) copies.set(part.id, []);
-            copies.get(part.id).push(part);
+            const target = part.cut ? alternates : copies;
+            if (!target.has(part.id)) target.set(part.id, []);
+            target.get(part.id).push(part);
         }
         if (clock.due()) await clock.yield();
     }
-    const missing = [...placed].filter(id => !seen.has(id) && !doors.has(id) && !robots.has(id)).sort(compare);
-    return {copies, skipped, drawnNodes, missing};
+    for (const id of unsettled) {
+        copies.delete(id);
+        alternates.delete(id);
+    }
+    const missing = new Set(unsettled);
+    for (const id of placed) if (!seen.has(id) && !robots.has(id)) missing.add(id);
+    return {copies, alternates, unowned, skipped, drawnNodes, missing: [...missing].sort(compare)};
 }
 
 function nodeWinding(front) {
@@ -705,7 +807,7 @@ async function litGeometry(part, saved, first, clock, attributeNames) {
 // so the caller drawing those parts must apply their visibility itself.
 export async function applyPoints(root, plan, file, models, {pause, attributes} = {}) {
     const clock = budget(pause);
-    const {copies} = await walkModelParts(root, plan, {clock});
+    const {copies, alternates, unowned} = await walkModelParts(root, plan, {clock});
     const world = new THREE.Vector3(), lit = [], unlit = [];
     const byId = new Map(models.map(model => [model.id, model]));
     const ids = new Set([...byId.keys(), ...copies.keys()]);
@@ -733,15 +835,25 @@ export async function applyPoints(root, plan, file, models, {pause, attributes} 
             unlit.push({id, reason: 'A drawn part differs from the baked model'});
             continue;
         }
+        // A cutaway may show a second copy of an opening. Its exact matching
+        // ranges reuse the physical opening's numbers without adding blockers.
+        for (const part of alternates.get(id) || []) {
+            let row;
+            for (const candidate of saved.parts) {
+                if (matches(part, candidate, world)) { row = candidate; break; }
+                if (clock.due()) await clock.yield();
+            }
+            if (row) pairs.push([part, row]);
+        }
         const bound = [];
         for (const [part, row] of pairs) {
-            const {node, start, count, matrix, material} = part;
+            const {node, start, count, matrix, material, moving} = part;
             const names = attributes?.(node, node.material);
             const geometry = await litGeometry(part, row, model.first, clock, names);
-            bound.push({node, start, count, matrix, material, geometry});
+            bound.push({node, start, count, matrix, material, moving, geometry});
         }
         lit.push({id, parts: bound});
         if (clock.due()) await clock.yield();
     }
-    return {lit, unlit};
+    return {lit, unlit, unowned};
 }

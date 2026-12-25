@@ -5,7 +5,26 @@ export const BAKED_ROOM = Object.freeze({density: 4, page: 1024, gutter: 2});
 export function bakedAtlas(root, plan) {
     // This root and its receiving geometry belong to Baked alone. The atlas
     // writes uv3, lmRoom and lmLightPage onto them.
-    return buildAtlas(root, plan, {room: BAKED_ROOM});
+    const fixtures = [];
+    root.traverse(mesh => {
+        if (!mesh.isMesh || mesh.userData.noBake) return;
+        for (let node = mesh; node; node = node.parent) {
+            if (!node.userData.fixtureModelBatch && node.userData.fixtureModel == null) continue;
+            // The fixture batching path can produce atlas-eligible geometry.
+            // Its copies already share the model point map.
+            fixtures.push([mesh, mesh.userData.noBake]);
+            mesh.userData.noBake = true;
+            break;
+        }
+    });
+    try {
+        return buildAtlas(root, plan, {room: BAKED_ROOM});
+    } finally {
+        for (const [mesh, previous] of fixtures) {
+            if (previous === undefined) delete mesh.userData.noBake;
+            else mesh.userData.noBake = previous;
+        }
+    }
 }
 
 export function layoutReport({room: {pages, charts}}) {

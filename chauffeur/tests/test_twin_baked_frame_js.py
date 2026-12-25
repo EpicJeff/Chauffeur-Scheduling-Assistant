@@ -93,6 +93,8 @@ scene.traverse(node => {
     for (const list of node.userData.pieceObjectLists || []) owners.set(list, [...list]);
 });
 let programs = 0, weatherPrograms = 0, clippedPrograms = 0, warmCalls = 0;
+let releaseLinks;
+let holdLinks = new Promise(resolve => { releaseLinks = resolve; });
 const renderer = {localClippingEnabled: true, compileAsync: async root => {
     warmCalls++;
     let materials = 0;
@@ -112,18 +114,29 @@ const renderer = {localClippingEnabled: true, compileAsync: async root => {
         }
     });
     assert.ok(materials <= 2, 'warm-up submits at most two materials at once');
+    await holdLinks;
 }};
 const frame = createBakedFrame({renderer, scene, plan: input.plan, manifest, points, sum,
     pieceVisibility: visibility, camera: new THREE.PerspectiveCamera()});
 let pauses = 0;
-await frame.apply({pause: async () => {pauses++; await new Promise(resolve => setImmediate(resolve));}});
+const preparing = frame.apply({pause: async () => {pauses++; await new Promise(resolve => setImmediate(resolve));}});
+let preparationError;
+preparing.catch(error => { preparationError = error; });
+for (let i = 0; i < 200 && warmCalls < 2 && !preparationError; i++) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+}
+assert.ok(warmCalls > 1, 'submissions continue while the first program is still linking');
+assert.equal(frame.stats().color.draws, 0, 'nothing publishes while programs link');
+releaseLinks();
+await preparing;
 assert.ok(pauses > 0, 'preparation calls the supplied pause helper');
 const stats = frame.stats();
 console.log('Demo frame', JSON.stringify(stats));
 assert.ok(warmCalls > 1 && programs > 1 && weatherPrograms > 0 && clippedPrograms > 0);
+assert.equal(warmCalls, stats.programs);
 assert.ok(stats.before.draws > 0 && stats.color.draws > 0 && stats.depth.draws > 0);
 assert.ok(stats.programs >= 3 && stats.textureUnits <= 3);
-assert.ok(stats.low['no baked chart'] > 0);
+assert.equal(stats.low['unowned solid: Mesh'], 1);
 assert.ok(stats.low.glass > 0);
 assert.equal(stats.low['unlit model ranges'], 1);
 assert.deepEqual(stats.unlitModels.map(row => row.id), ['furniture:frame-missing-copy']);

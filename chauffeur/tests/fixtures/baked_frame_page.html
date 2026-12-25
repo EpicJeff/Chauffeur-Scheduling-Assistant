@@ -118,26 +118,15 @@ try {
     const frame = createBakedFrame({renderer, scene, plan, manifest, points, sum: {texture}, detail, camera});
     let sliceStart = performance.now(), longestBlock = 0;
     const recordBlock = () => { longestBlock = Math.max(longestBlock, performance.now() - sliceStart); };
-    const compileAsync = renderer.compileAsync.bind(renderer);
-    renderer.compileAsync = async (...args) => {
-        const compilation = compileAsync(...args);
+    await frame.apply({pause: () => {
         recordBlock();
-        await compilation;
-        sliceStart = performance.now();
-    };
-    try {
-        await frame.apply({pause: () => {
-            recordBlock();
-            return new Promise(resolve => requestAnimationFrame(() => {
-                sliceStart = performance.now();
-                resolve();
-            }));
-        }});
-        recordBlock();
-        check.longestApplyBlockMs = longestBlock;
-    } finally {
-        renderer.compileAsync = compileAsync;
-    }
+        return new Promise(resolve => requestAnimationFrame(() => {
+            sliceStart = performance.now();
+            resolve();
+        }));
+    }});
+    recordBlock();
+    check.longestApplyBlockMs = longestBlock;
     const mergedDraws = mergedWalls.children.filter(mesh => mesh.material?.userData.bakedFrame === 'surface');
     const depthOwners = mergedWalls.children.flatMap(group => group.children).filter(mesh =>
         mesh.material?.userData.bakedFrame === 'depth').flatMap(mesh => mesh.userData.snapRanges.map(range => range.pieceId));
