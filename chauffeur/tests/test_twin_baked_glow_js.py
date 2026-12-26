@@ -424,6 +424,269 @@ function makeWallScene() {
     glow.dispose();
 }
 
+// =========================================================================
+// 6. Round 3 Item 1 (CPU): exposure synced in beforeRender (incl. 0 instances),
+//    NEVER in mesh.onBeforeRender
+// =========================================================================
+{
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, 1920 / 962, 0.1, 100);
+    const renderer = mockRenderer({toneMappingExposure: 0.4});
+    const glow = createBakedGlow({renderer, scene, camera});
+    glow.setLamps([{id: 'wake', position: [1, 2, 3], kind: 'point', radius: 0.1}]);
+    glow.update('wake', [255, 241, 201], 1.0);
+    assert.equal(glow.stats().instances, 0, 'below threshold at low exposure');
+    assert.equal(glow.mesh.visible, false);
+
+    // Raise exposure, call mesh.onBeforeRender directly: must NOT repack, upload or replace geometry!
+    const geoBefore = glow.mesh.geometry;
+    const verBefore = geoBefore.attributes.iPosRad.data.version;
+    renderer.toneMappingExposure = 1.2;
+    glow.mesh.onBeforeRender(renderer, scene, camera);
+    assert.equal(glow.mesh.geometry, geoBefore, 'onBeforeRender must not replace geometry');
+    assert.equal(geoBefore.attributes.iPosRad.data.version, verBefore, 'onBeforeRender must not upload');
+    assert.equal(glow.mesh.visible, false, 'onBeforeRender must not repack or wake invisible glow');
+
+    // beforeRender() syncs exposure even from zero instances and wakes glow
+    glow.beforeRender();
+    assert.equal(glow.stats().instances, 1, 'beforeRender wakes glow from zero instances');
+    assert.equal(glow.mesh.visible, true);
+    glow.dispose();
+}
+
+// =========================================================================
+// 7. Round 3 Item 2: buffer growth preserves written prefix, failed grow retries
+//    on identical update(), interleaved swap-remove with lamp/row id collision
+// =========================================================================
+{
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, 1920 / 962, 0.1, 100);
+    const renderer = mockRenderer({toneMappingExposure: 0.4});
+    let failAlloc = false;
+    const glow = createBakedGlow({
+        renderer, scene, camera,
+        _allocate(len) {
+            if (failAlloc) throw new RangeError('Simulated OOM');
+            return new Float32Array(len);
+        },
+    });
+
+    // 7a. 17 lamps, failed initial reservation (capacity stays 16), exposure lights all 17
+    const lamps17 = Array.from({length: 17}, (_, i) => ({
+        id: `G${i}`, position: [i + 1, 2, -i - 0.5], kind: 'point', radius: 0.1,
+    }));
+    failAlloc = true;
+    glow.setLamps(lamps17);
+    assert.equal(glow.stats().capacity, 16, 'failed reservation kept capacity 16');
+    for (let i = 0; i < 17; i++) {
+        glow.update(`G${i}`, [200 + (i % 5) * 10, 230, 180 + (i % 3) * 20], 1.0);
+    }
+    assert.equal(glow.stats().instances, 0, 'all 17 below threshold at exposure=0.4');
+
+    failAlloc = false;
+    renderer.toneMappingExposure = 1.2;
+    glow.beforeRender();
+    assert.equal(glow.stats().instances, 17, 'all 17 active after growth in repack');
+    assert.ok(glow.stats().capacity >= 32, 'capacity grew to hold 17');
+    const arr = glow.mesh.geometry.attributes.iPosRad.data.array;
+    for (let i = 0; i < 17; i++) {
+        const off = i * 16;
+        assert.ok(Math.abs(arr[off] - (i + 1)) < 1e-5, `slot ${i} x=${arr[off]} expected ${i + 1}`);
+        assert.ok(Math.abs(arr[off + 1] - 2) < 1e-5, `slot ${i} y=${arr[off + 1]} expected 2`);
+        assert.ok(Math.abs(arr[off + 2] - (-i - 0.5)) < 1e-5, `slot ${i} z=${arr[off + 2]} expected ${-i - 0.5}`);
+        assert.ok(arr[off + 12] > 0.1 && arr[off + 13] > 0.1 && arr[off + 14] > 0.1, `slot ${i} color non-zero`);
+    }
+    glow.dispose();
+
+    // 7b. Failed growth on lamp 17, then identical update() after recovery lights lamp 17
+    failAlloc = false;
+    const renderer2 = mockRenderer({toneMappingExposure: 1.2});
+    const glow2 = createBakedGlow({
+        renderer: renderer2, scene, camera,
+        _allocate(len) {
+            if (failAlloc) throw new RangeError('Simulated OOM');
+            return new Float32Array(len);
+        },
+    });
+    failAlloc = true;
+    glow2.setLamps(lamps17);
+    assert.equal(glow2.stats().capacity, 16);
+    for (let i = 0; i < 16; i++) glow2.update(`G${i}`, [255, 241, 201], 1.0);
+    assert.equal(glow2.stats().instances, 16);
+    glow2.update('G16', [255, 241, 201], 1.0);
+    assert.equal(glow2.stats().instances, 16, 'lamp 17 could not grow while OOM');
+
+    failAlloc = false;
+    glow2.update('G16', [255, 241, 201], 1.0);
+    assert.equal(glow2.stats().instances, 17, 'identical update() retries and lights lamp 17');
+    const arr2 = glow2.mesh.geometry.attributes.iPosRad.data.array;
+    assert.ok(Math.abs(arr2[16 * 16] - 17) < 1e-5, 'lamp 17 position written in slot 16');
+    assert.ok(arr2[16 * 16 + 12] > 0.1, 'lamp 17 color written in slot 16');
+    glow2.dispose();
+
+    // 7c. Interleaved off/on swap-remove with a lamp id equal to another lamp's row id
+    const renderer3 = mockRenderer({toneMappingExposure: 1.2});
+    const glow3 = createBakedGlow({renderer: renderer3, scene, camera});
+    glow3.setLamps([
+        {id: 'shared', lamp: 'L_first', position: [1, 1, 1], kind: 'point', radius: 0.1},
+        {id: 'row_two', lamp: 'shared', position: [2, 2, 2], kind: 'point', radius: 0.1},
+        {id: 'row_three', lamp: 'L_third', position: [3, 3, 3], kind: 'point', radius: 0.1},
+        {id: 'row_four', lamp: 'L_fourth', position: [4, 4, 4], kind: 'point', radius: 0.1},
+    ]);
+    glow3.update('L_first', [255, 220, 180], 1.0);
+    glow3.update('shared', [180, 255, 200], 1.0);
+    glow3.update('L_third', [180, 210, 255], 1.0);
+    glow3.update('L_fourth', [255, 255, 220], 1.0);
+    assert.equal(glow3.stats().instances, 4);
+
+    // Turn off L_first (slot 0 -> swap-removed with slot 3 = L_fourth) and L_third
+    glow3.update('L_first', [255, 220, 180], 0);
+    glow3.update('L_third', [180, 210, 255], 0);
+    assert.equal(glow3.stats().instances, 2);
+    // Turn L_first back on with green-tinted white, then turn 'shared' (lamp group, NOT L_first's row) off
+    glow3.update('L_first', [160, 255, 220], 1.0);
+    glow3.update('shared', [180, 255, 200], 0);
+    assert.equal(glow3.stats().instances, 2);
+
+    const readPacked = g => {
+        const a = g.mesh.geometry.attributes.iPosRad.data.array, n = g.stats().instances, out = [];
+        for (let i = 0; i < n; i++) {
+            const o = i * 16;
+            out.push({pos: [a[o], a[o + 1], a[o + 2]], col: [a[o + 12], a[o + 13], a[o + 14]]});
+        }
+        return out.sort((p, q) => p.pos[0] - q.pos[0]);
+    };
+    const rem = readPacked(glow3);
+    assert.deepEqual(rem.map(r => r.pos), [[1, 1, 1], [4, 4, 4]], 'only L_first and L_fourth remain packed');
+    assert.ok(rem[0].col[1] > rem[0].col[0], 'L_first has updated green-cyan color');
+    assert.ok(rem[1].col[0] > 0.5 && rem[1].col[1] > 0.5, 'L_fourth kept its warm-white color after swap-remove');
+    glow3.dispose();
+}
+
+// =========================================================================
+// 8. Round 3 Item 4: destroyed pending program requeues at most once/frame,
+//    context loss while waiting gates replacement independently, parallelCompile stat
+// =========================================================================
+{
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, 1920 / 962, 0.1, 100);
+
+    // 8a. Destroyed pending program is NOT ready; requeues at most once per frame
+    const progs = [];
+    let warmReqs = 0;
+    let yieldDestroyed = false;
+    const rendererA = mockRenderer({
+        extensions: {has: name => name === 'KHR_parallel_shader_compile'},
+        *createProgramWarmup() {
+            warmReqs++;
+            const p = {
+                program: yieldDestroyed ? undefined : {id: warmReqs},
+                ready: false,
+                isReady() { return this.ready; },
+                getUniforms() {},
+            };
+            progs.push(p);
+            yield p;
+        },
+    });
+    const glowA = createBakedGlow({renderer: rendererA, scene, camera});
+    assert.equal(glowA.stats().parallelCompile, true, 'reports parallelCompile=true when extension present');
+    glowA.setLamps([{id: 'p1', position: [0, 2, 0], kind: 'point', radius: 0.1}]);
+    glowA.update('p1', [255, 241, 201], 1.0);
+    assert.equal(warmReqs, 1);
+    assert.equal(glowA.stats().waiting, true);
+    assert.equal(glowA.stats().linked, false);
+
+    // Destroy prog 1 while pending, and make the next returned program ALSO destroyed:
+    // beforeRender must requeue AT MOST ONCE in this frame and never publish ready!
+    progs[0].program = undefined;
+    yieldDestroyed = true;
+    glowA.beforeRender();
+    assert.equal(warmReqs, 2, 'at most one new request per frame even if replacement is also destroyed');
+    assert.equal(glowA.stats().linked, false, 'destroyed pending program must NOT be published as ready');
+    assert.equal(glowA.mesh.visible, false);
+    // Repeated stats() in the same frame must not loop or request again
+    glowA.stats();
+    glowA.stats();
+    assert.equal(warmReqs, 2, 'no extra requests within same frame');
+
+    // Next frame yields a live pending program, then becomes ready
+    yieldDestroyed = false;
+    glowA.beforeRender();
+    assert.equal(warmReqs, 3, 'next frame requests replacement once');
+    assert.equal(glowA.stats().waiting, true);
+    assert.equal(glowA.stats().linked, false);
+    progs[2].ready = true;
+    glowA.beforeRender();
+    assert.equal(glowA.stats().linked, true);
+    assert.equal(glowA.mesh.visible, true);
+    glowA.dispose();
+
+    // 8b. Context lost while still waiting, then restored: new program waited on its own
+    const progsB = [];
+    const rendererB = mockRenderer({
+        extensions: {has: () => false},
+        *createProgramWarmup() {
+            const p = {program: {}, ready: false, isReady() { return this.ready; }, getUniforms() {}};
+            progsB.push(p);
+            yield p;
+        },
+    });
+    const glowB = createBakedGlow({renderer: rendererB, scene, camera});
+    assert.equal(glowB.stats().parallelCompile, false, 'reports parallelCompile=false without extension');
+    glowB.setLamps([{id: 'p1', position: [0, 2, 0], kind: 'point', radius: 0.1}]);
+    glowB.update('p1', [255, 241, 201], 1.0);
+    assert.equal(progsB.length, 1);
+    assert.equal(glowB.stats().waiting, true);
+
+    rendererB.domElement.dispatchEvent(new Event('webglcontextlost'));
+    rendererB.domElement.dispatchEvent(new Event('webglcontextrestored'));
+    assert.equal(progsB.length, 2, 'restore created a new pending program');
+    assert.equal(glowB.stats().waiting, true, 'still waiting for replacement program');
+    assert.equal(glowB.stats().linked, false);
+
+    // Old program flipping ready must NOT unlock the new context's glow
+    progsB[0].ready = true;
+    glowB.beforeRender();
+    assert.equal(glowB.stats().linked, false, 'old program cannot satisfy new context wait');
+    assert.equal(glowB.mesh.visible, false);
+
+    // New program flipping ready unlocks it
+    progsB[1].ready = true;
+    glowB.beforeRender();
+    assert.equal(glowB.stats().linked, true);
+    assert.equal(glowB.mesh.visible, true);
+    glowB.dispose();
+}
+
+// =========================================================================
+// 9. Round 3 Item 5 (unit): setSuspended hides glow while keeping rows current
+// =========================================================================
+{
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, 1920 / 962, 0.1, 100);
+    const renderer = mockRenderer();
+    const glow = createBakedGlow({renderer, scene, camera});
+    glow.setLamps([
+        {id: 'a', position: [1, 2, 3], kind: 'point', radius: 0.1},
+        {id: 'b', position: [4, 5, 6], kind: 'point', radius: 0.1},
+    ]);
+    glow.update('a', [255, 241, 201], 1.0);
+    assert.equal(glow.mesh.visible, true);
+    glow.setSuspended(true);
+    assert.equal(glow.mesh.visible, false);
+    assert.equal(glow.stats().draws, 0);
+    glow.update('a', [255, 241, 201], 0);
+    glow.update('b', [180, 255, 220], 1.0);
+    assert.equal(glow.mesh.visible, false, 'update while suspended keeps mesh hidden');
+    assert.equal(glow.stats().instances, 1, 'rows stay current while suspended');
+    glow.setSuspended(false);
+    assert.equal(glow.mesh.visible, true);
+    assert.equal(glow.stats().draws, 1);
+    assert.equal(glow.mesh.geometry.attributes.iPosRad.data.array[0], 4, 'resumed with lamp b');
+    glow.dispose();
+}
+
 console.log('Node CPU glow tests passed');
 """
 
@@ -647,7 +910,7 @@ window.runGpuTests = async () => {
     renderer.render(scene, camera);
     const baseBuf = readAll(renderer);
 
-    // 2a. Lamp behind the wall -> adds NOTHING (head-on 0.35 m behind, and 35 deg angled 0.9 m behind)
+    // 2a. Lamp behind the wall -> adds NOTHING (head-on 0.35 m, angled 0.95 m without walls, AND near-partition 0.20 m with walls)
     camera.position.set(0, 0, 4.5);
     camera.lookAt(0, 0, 0);
     camera.updateMatrixWorld(true);
@@ -665,8 +928,14 @@ window.runGpuTests = async () => {
     glow.update('behind_ang', [255, 241, 201], 1.0);
     renderer.render(scene, camera);
     const behindDiff = diffStats(readAll(renderer), baseBuf);
-    behindDiff.maxDiff = Math.max(behindDiff.maxDiff, behindHeadDiff.maxDiff);
-    behindDiff.changedPx += behindHeadDiff.changedPx;
+
+    glow.setLamps([{id: 'behind_near', position: [0, 0, -0.20], kind: 'point', radius: 0.1, walls: [[0, 0, 0.20]]}]);
+    glow.update('behind_near', [255, 241, 201], 1.0);
+    renderer.render(scene, camera);
+    const behindNearDiff = diffStats(readAll(renderer), baseBuf);
+
+    behindDiff.maxDiff = Math.max(behindDiff.maxDiff, behindHeadDiff.maxDiff, behindNearDiff.maxDiff);
+    behindDiff.changedPx += behindHeadDiff.changedPx + behindNearDiff.changedPx;
 
     // 2b. Lamp ON the wall at 35 deg -> symmetric, not cut in half
     glow.setLamps([{id: 'onwall', position: [0, 0, 0.10], kind: 'point', normal: [0, 0, 1], radius: 0.1}]);
@@ -945,6 +1214,373 @@ window.runGpuTests = async () => {
     glow.dispose();
   }
 
+  // =========================================================================
+  // GPU 7 (Item 1): Exposure-only change across threshold both ways on first
+  // frame, plus exposure-triggered buffer growth after failed reservation
+  // =========================================================================
+  {
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0.02, 0.025, 0.04);
+    const camera = new THREE.PerspectiveCamera(45, W / H, 0.1, 100);
+    camera.position.set(0, 0, 6);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld(true);
+
+    renderer.toneMappingExposure = 1.2;
+    const glow = createBakedGlow({renderer, scene, camera});
+    glow.setLamps([{id: 'exp1', position: [0, 0, 0], kind: 'point', radius: 0.12}]);
+    glow.warm(renderer, scene, camera);
+    await waitLinked(glow);
+
+    renderer.render(scene, camera);
+    const expBaseBuf = readAll(renderer);
+
+    glow.update('exp1', [255, 241, 201], 1.0);
+    glow.beforeRender();
+    renderer.render(scene, camera);
+    const litFirst = readCenterPatch(renderer, W >> 1, H >> 1, 16).max;
+
+    // Only exposure drops below threshold -> first frame has no added glow
+    renderer.toneMappingExposure = 0.4;
+    glow.beforeRender();
+    renderer.render(scene, camera);
+    const darkDiff = diffStats(readAll(renderer), expBaseBuf);
+
+    // Only exposure rises back above threshold (from 0 instances) -> first frame has full glow
+    renderer.toneMappingExposure = 1.2;
+    glow.beforeRender();
+    renderer.render(scene, camera);
+    const wokeFirst = readCenterPatch(renderer, W >> 1, H >> 1, 16).max;
+    glow.dispose();
+
+    // Same with buffer that must grow because earlier reservation failed (17 lamps)
+    while (gl.getError() !== 0) {}
+    let failAlloc = false;
+    renderer.toneMappingExposure = 0.4;
+    const glowG = createBakedGlow({
+      renderer, scene, camera,
+      _allocate(len) {
+        if (failAlloc) throw new RangeError('Simulated OOM');
+        return new Float32Array(len);
+      },
+    });
+    const lamps17 = Array.from({length: 17}, (_, i) => ({
+      id: `eg${i}`, position: [-2.4 + i * 0.3, 0, 0], kind: 'point', radius: 0.07,
+    }));
+    failAlloc = true;
+    glowG.setLamps(lamps17);
+    for (let i = 0; i < 17; i++) glowG.update(`eg${i}`, [255, 241, 201], 1.0);
+    glowG.warm(renderer, scene, camera);
+    await waitLinked(glowG);
+    glowG.beforeRender();
+    renderer.render(scene, camera);
+    const growBase = readAll(renderer);
+
+    failAlloc = false;
+    renderer.toneMappingExposure = 1.2;
+    glowG.beforeRender();
+    renderer.render(scene, camera);
+    const glErr = gl.getError();
+    const pFirst = new THREE.Vector3(-2.4, 0, 0).project(camera);
+    const pLast = new THREE.Vector3(-2.4 + 16 * 0.3, 0, 0).project(camera);
+    const pxAt = (p) => readCenterPatch(renderer, Math.round((p.x * 0.5 + 0.5) * W), Math.round((p.y * 0.5 + 0.5) * H), 8).max;
+    const firstLampLit = pxAt(pFirst);
+    const lastLampLit = pxAt(pLast);
+    const growDiff = diffStats(readAll(renderer), growBase);
+    glowG.dispose();
+
+    results.exposureSync = {litFirst, darkMaxDiff: darkDiff.maxDiff, darkChangedPx: darkDiff.changedPx, wokeFirst, firstLampLit, lastLampLit, growChangedPx: growDiff.changedPx, glErr};
+  }
+
+  // =========================================================================
+  // GPU 8 (Item 3): Free point lamp 20 cm & 12 cm behind partition at 0, 30,
+  // 60, 75 deg (perspective & ortho), doorway >= 90% light, corner with 2 walls
+  // =========================================================================
+  {
+    const anglesDeg = [0, 30, 60, 75];
+    const distsBehind = [0.20, 0.12];
+    let worstWallLeak255 = 0, worstWallCase = '';
+    let minDoorwayRatio = 10, worstDoorCase = '';
+
+    for (const isOrtho of [false, true]) {
+      const cam = isOrtho
+        ? new THREE.OrthographicCamera(-2.4, 2.4, 2.4 * H / W, -2.4 * H / W, 0.1, 100)
+        : new THREE.PerspectiveCamera(45, W / H, 0.1, 100);
+      for (const dWall of distsBehind) {
+        for (const deg of anglesDeg) {
+          const rad = deg * Math.PI / 180;
+          const cDist = 3.5;
+          cam.position.set(Math.sin(rad) * cDist, 0, Math.cos(rad) * cDist);
+          cam.lookAt(0, 0, -dWall);
+          cam.updateMatrixWorld(true);
+
+          // 8a. Solid partition at z = 0
+          const scSolid = new THREE.Scene();
+          scSolid.background = new THREE.Color(0.02, 0.025, 0.04);
+          const wall = new THREE.Mesh(new THREE.PlaneGeometry(24, 12), new THREE.MeshBasicMaterial({color: 0x26282e, side: THREE.DoubleSide}));
+          scSolid.add(wall);
+          renderer.render(scSolid, cam);
+          const base = readAll(renderer);
+
+          const glow = createBakedGlow({renderer, scene: scSolid, camera: cam});
+          glow.setLamps([{id: 'p', position: [0, 0, -dWall], kind: 'point', radius: 0.10, walls: [[0, 0, dWall]]}]);
+          glow.update('p', [255, 241, 201], 1.0);
+          glow.warm(renderer, scSolid, cam);
+          await waitLinked(glow);
+          glow.beforeRender();
+          renderer.render(scSolid, cam);
+          const lit = readAll(renderer);
+          let maxAdd255 = 0;
+          for (let i = 0; i < lit.length; i += 4) {
+            const a = Math.max(lit[i] - base[i], lit[i + 1] - base[i + 1], lit[i + 2] - base[i + 2]);
+            if (a > maxAdd255) maxAdd255 = a;
+          }
+          if (maxAdd255 > worstWallLeak255) {
+            worstWallLeak255 = maxAdd255;
+            worstWallCase = `${isOrtho ? 'ortho' : 'persp'} d=${dWall} ang=${deg}`;
+          }
+          glow.dispose();
+
+          // 8b. Same geometry through a doorway centered on the view ray's wall crossing
+          const rayXAtWall = cam.position.x * (dWall / (cam.position.z + dWall));
+          const scDoor = new THREE.Scene();
+          scDoor.background = new THREE.Color(0.02, 0.025, 0.04);
+          const doorHalf = 0.75;
+          const mWall = new THREE.MeshBasicMaterial({color: 0x26282e, side: THREE.DoubleSide});
+          const wL = new THREE.Mesh(new THREE.PlaneGeometry(12, 12), mWall);
+          wL.position.set(rayXAtWall - doorHalf - 6, 0, 0);
+          const wR = new THREE.Mesh(new THREE.PlaneGeometry(12, 12), mWall);
+          wR.position.set(rayXAtWall + doorHalf + 6, 0, 0);
+          scDoor.add(wL, wR);
+          renderer.render(scDoor, cam);
+          const doorBase = readAll(renderer);
+
+          const sumAdded = (buf) => {
+            let s = 0;
+            for (let i = 0; i < buf.length; i += 4) {
+              s += Math.max(0, buf[i] - doorBase[i]) + Math.max(0, buf[i + 1] - doorBase[i + 1]) + Math.max(0, buf[i + 2] - doorBase[i + 2]);
+            }
+            return s;
+          };
+
+          const glowNoW = createBakedGlow({renderer, scene: scDoor, camera: cam});
+          glowNoW.setLamps([{id: 'p', position: [0, 0, -dWall], kind: 'point', radius: 0.10}]);
+          glowNoW.update('p', [255, 241, 201], 1.0);
+          glowNoW.warm(renderer, scDoor, cam);
+          await waitLinked(glowNoW);
+          glowNoW.beforeRender();
+          renderer.render(scDoor, cam);
+          const sumNoW = sumAdded(readAll(renderer));
+          glowNoW.dispose();
+
+          const glowWithW = createBakedGlow({renderer, scene: scDoor, camera: cam});
+          glowWithW.setLamps([{id: 'p', position: [0, 0, -dWall], kind: 'point', radius: 0.10, walls: [[0, 0, dWall]]}]);
+          glowWithW.update('p', [255, 241, 201], 1.0);
+          glowWithW.warm(renderer, scDoor, cam);
+          await waitLinked(glowWithW);
+          glowWithW.beforeRender();
+          renderer.render(scDoor, cam);
+          const sumWithW = sumAdded(readAll(renderer));
+          glowWithW.dispose();
+
+          const ratio = sumWithW / Math.max(sumNoW, 1);
+          if (ratio < minDoorwayRatio) {
+            minDoorwayRatio = ratio;
+            worstDoorCase = `${isOrtho ? 'ortho' : 'persp'} d=${dWall} ang=${deg} (${sumWithW}/${sumNoW})`;
+          }
+        }
+      }
+    }
+
+    // 8c. Lamp in a corner with two walls (z = 0 and x = 0, lamp at (-0.18, 0, -0.18))
+    const scCorner = new THREE.Scene();
+    scCorner.background = new THREE.Color(0.02, 0.025, 0.04);
+    const cMat = new THREE.MeshBasicMaterial({color: 0x26282e, side: THREE.DoubleSide});
+    const wZ = new THREE.Mesh(new THREE.PlaneGeometry(10, 8), cMat);
+    wZ.position.set(-5, 0, 0);
+    const wX = new THREE.Mesh(new THREE.PlaneGeometry(10, 8), cMat);
+    wX.rotation.y = Math.PI / 2;
+    wX.position.set(0, 0, -5);
+    scCorner.add(wZ, wX);
+    const camC = new THREE.PerspectiveCamera(45, W / H, 0.1, 100);
+    camC.position.set(2.8, 0.2, 2.2);
+    camC.lookAt(-0.18, 0, -0.18);
+    camC.updateMatrixWorld(true);
+    renderer.render(scCorner, camC);
+    const cornerBase = readAll(renderer);
+    const glowC = createBakedGlow({renderer, scene: scCorner, camera: camC});
+    glowC.setLamps([{
+      id: 'corner', position: [-0.18, 0, -0.18], kind: 'point', radius: 0.10,
+      walls: [[0, 0, 0.18], [0.18, 0, 0]],
+    }]);
+    glowC.update('corner', [255, 241, 201], 1.0);
+    glowC.warm(renderer, scCorner, camC);
+    await waitLinked(glowC);
+    glowC.beforeRender();
+    renderer.render(scCorner, camC);
+    const cornerLit = readAll(renderer);
+    let cornerLeak255 = 0;
+    for (let i = 0; i < cornerLit.length; i += 4) {
+      const a = Math.max(cornerLit[i] - cornerBase[i], cornerLit[i + 1] - cornerBase[i + 1], cornerLit[i + 2] - cornerBase[i + 2]);
+      if (a > cornerLeak255) cornerLeak255 = a;
+    }
+    glowC.dispose();
+
+    // 8d. Camera on the lamp's side of walls: pixel-identical to no-walls (depth unchanged)
+    const scSame = new THREE.Scene();
+    scSame.background = new THREE.Color(0.02, 0.025, 0.04);
+    const bulbSame = new THREE.Mesh(new THREE.SphereGeometry(0.10, 20, 14), new THREE.MeshBasicMaterial({color: 0x404044}));
+    bulbSame.position.set(0, 0, -0.20);
+    scSame.add(bulbSame);
+    const camSame = new THREE.PerspectiveCamera(45, W / H, 0.1, 100);
+    camSame.position.set(0, 0, -3.5);
+    camSame.lookAt(0, 0, -0.20);
+    camSame.updateMatrixWorld(true);
+    const glowSameA = createBakedGlow({renderer, scene: scSame, camera: camSame});
+    glowSameA.setLamps([{id: 's', position: [0, 0, -0.20], kind: 'point', radius: 0.10}]);
+    glowSameA.update('s', [255, 241, 201], 1.0);
+    glowSameA.warm(renderer, scSame, camSame);
+    await waitLinked(glowSameA);
+    glowSameA.beforeRender();
+    renderer.render(scSame, camSame);
+    const sameNoW = readAll(renderer);
+    glowSameA.dispose();
+    const glowSameB = createBakedGlow({renderer, scene: scSame, camera: camSame});
+    glowSameB.setLamps([{id: 's', position: [0, 0, -0.20], kind: 'point', radius: 0.10, walls: [[0, 0, 0.20]]}]);
+    glowSameB.update('s', [255, 241, 201], 1.0);
+    glowSameB.warm(renderer, scSame, camSame);
+    await waitLinked(glowSameB);
+    glowSameB.beforeRender();
+    renderer.render(scSame, camSame);
+    const sameSideDiff = diffStats(readAll(renderer), sameNoW).maxDiff;
+    glowSameB.dispose();
+
+    results.partitionWalls = {worstWallLeak255, worstWallCase, minDoorwayRatio, worstDoorCase, cornerLeak255, sameSideDiff};
+  }
+
+  // =========================================================================
+  // GPU 9 (Item 6): Patches at grazing angles 80, 85, 87, 89 deg (ortho & persp)
+  // No light on something 10 cm in front of the wall, smooth fade (no hard cut)
+  // =========================================================================
+  {
+    const angles = [80, 85, 87, 89];
+    let worstForeLeak255 = 0, worstForeCase = '';
+    const curve = {persp: [], ortho: []};
+    for (const isOrtho of [false, true]) {
+      const cam = isOrtho
+        ? new THREE.OrthographicCamera(-2.0, 2.0, 2.0 * H / W, -2.0 * H / W, -50, 100)
+        : new THREE.PerspectiveCamera(45, W / H, 0.1, 100);
+      for (const deg of angles) {
+        const rad = deg * Math.PI / 180;
+        const dist = 8.0;
+        cam.position.set(Math.sin(rad) * dist, 0, Math.cos(rad) * dist);
+        cam.lookAt(0, 0, 0);
+        cam.updateMatrixWorld(true);
+
+        // 9a. Foreground blocker 10 cm in front of wall (2.5 m wide at z = 0.10, stays in front of camera)
+        const scOcc = new THREE.Scene();
+        scOcc.background = new THREE.Color(0.02, 0.025, 0.04);
+        const wall = new THREE.Mesh(new THREE.PlaneGeometry(16, 8), new THREE.MeshBasicMaterial({color: 0x22242a, side: THREE.DoubleSide}));
+        const fore = new THREE.Mesh(new THREE.PlaneGeometry(3.5, 4.0), new THREE.MeshBasicMaterial({color: 0x16181e, side: THREE.DoubleSide}));
+        fore.position.set(0, 0, 0.10);
+        scOcc.add(wall, fore);
+        renderer.render(scOcc, cam);
+        const occBase = readAll(renderer);
+
+        const glowOcc = createBakedGlow({renderer, scene: scOcc, camera: cam});
+        glowOcc.setLamps([{id: 'gp', kind: 'patch', position: [0, 0, 0], normal: [0, 0, 1], h: 0.25, e: [28, 22, 14]}]);
+        glowOcc.update('gp', [255, 241, 201], 1.0);
+        glowOcc.warm(renderer, scOcc, cam);
+        await waitLinked(glowOcc);
+        glowOcc.beforeRender();
+        renderer.render(scOcc, cam);
+        const occLit = readAll(renderer);
+        // Check pixels covered by the foreground slab (center band around x = W/2, y = H/2)
+        const pL = new THREE.Vector3(-1.5, 0, 0.10).project(cam), pR = new THREE.Vector3(1.5, 0, 0.10).project(cam);
+        const x0 = Math.max(0, Math.ceil((Math.min(pL.x, pR.x) * 0.5 + 0.5) * W) + 2);
+        const x1 = Math.min(W - 1, Math.floor((Math.max(pL.x, pR.x) * 0.5 + 0.5) * W) - 2);
+        const y0 = Math.max(0, (H >> 1) - 60), y1 = Math.min(H - 1, (H >> 1) + 60);
+        let leak255 = 0;
+        for (let y = y0; y <= y1; y++) {
+          for (let x = x0; x <= x1; x++) {
+            const i = (y * W + x) * 4;
+            const a = Math.max(occLit[i] - occBase[i], occLit[i + 1] - occBase[i + 1], occLit[i + 2] - occBase[i + 2]);
+            if (a > leak255) leak255 = a;
+          }
+        }
+        if (leak255 > worstForeLeak255) {
+          worstForeLeak255 = leak255;
+          worstForeCase = `${isOrtho ? 'ortho' : 'persp'} ang=${deg}`;
+        }
+        glowOcc.dispose();
+
+        // 9b. Unoccluded wall patch brightness curve across 80, 85, 87, 89 deg
+        const scOpen = new THREE.Scene();
+        scOpen.background = new THREE.Color(0.02, 0.025, 0.04);
+        scOpen.add(new THREE.Mesh(new THREE.PlaneGeometry(16, 8), new THREE.MeshBasicMaterial({color: 0x22242a, side: THREE.DoubleSide})));
+        renderer.render(scOpen, cam);
+        const openBase = readAll(renderer);
+        const glowOpen = createBakedGlow({renderer, scene: scOpen, camera: cam});
+        glowOpen.setLamps([{id: 'gp', kind: 'patch', position: [0, 0, 0], normal: [0, 0, 1], h: 0.25, e: [28, 22, 14]}]);
+        glowOpen.update('gp', [255, 241, 201], 1.0);
+        glowOpen.warm(renderer, scOpen, cam);
+        await waitLinked(glowOpen);
+        glowOpen.beforeRender();
+        renderer.render(scOpen, cam);
+        const openLit = readAll(renderer);
+        let maxAdded = 0;
+        for (let i = 0; i < openLit.length; i += 4) {
+          const a = Math.max(openLit[i] - openBase[i], openLit[i + 1] - openBase[i + 1], openLit[i + 2] - openBase[i + 2]) / 255;
+          if (a > maxAdded) maxAdded = a;
+        }
+        curve[isOrtho ? 'ortho' : 'persp'].push(maxAdded);
+        glowOpen.dispose();
+      }
+    }
+    results.grazingPatches = {worstForeLeak255, worstForeCase, curve};
+  }
+
+  // =========================================================================
+  // GPU 10 (Item 7): Tiny target 2 px min pad must not exceed area cap
+  // =========================================================================
+  {
+    const TW = 24, TH = 24;
+    const rt = new THREE.WebGLRenderTarget(TW, TH);
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0.02, 0.02, 0.03);
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+    camera.position.set(0, 0, 3);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld(true);
+
+    const glow = createBakedGlow({renderer, scene, camera, maxScreenFraction: 0.015});
+    glow.setLamps([
+      {id: 'tiny_rect', position: [0, 0, 0], kind: 'area', u: [0.05, 0, 0], v: [0, 0.05, 0], normal: [0, 0, 1], radius: 0.02},
+    ]);
+    glow.warm(renderer, scene, camera);
+    await waitLinked(glow);
+    renderer.setRenderTarget(rt);
+    renderer.render(scene, camera);
+    const base = new Uint8Array(TW * TH * 4);
+    renderer.readRenderTargetPixels(rt, 0, 0, TW, TH, base);
+
+    glow.update('tiny_rect', [255, 241, 201], 1.0);
+    glow.beforeRender();
+    renderer.render(scene, camera);
+    const lit = new Uint8Array(TW * TH * 4);
+    renderer.readRenderTargetPixels(rt, 0, 0, TW, TH, lit);
+    renderer.setRenderTarget(null);
+    rt.dispose();
+    glow.dispose();
+
+    let litPx = 0;
+    for (let i = 0; i < lit.length; i += 4) {
+      if (Math.max(lit[i] - base[i], lit[i + 1] - base[i + 1], lit[i + 2] - base[i + 2]) > 2) litPx++;
+    }
+    // Area cap is 0.015 * 576 = 8.64 px^2; with 2px forced pad it would light ~25+ pixels!
+    results.tinyTarget = {litPx, maxAllowedPx: 14};
+  }
+
   renderer.dispose();
   return results;
 };
@@ -1046,6 +1682,31 @@ def run_gpu():
     assert cl['beforeLoss'] > 0.25, f'Expected visible halo before context loss: {cl}'
     assert cl['linked'] is True and cl['afterRestore'] > 0.25, f'Halo did not recover after context restore: {cl}'
 
+    es = res['exposureSync']
+    assert es['litFirst'] > 0.25, f'Expected lit glow before exposure drop: {es}'
+    assert es['darkMaxDiff'] == 0 and es['darkChangedPx'] == 0, f'Exposure drop did not hide glow on first frame: {es}'
+    assert es['wokeFirst'] > 0.25, f'Exposure rise did not wake glow on first frame: {es}'
+    assert es['glErr'] == 0, f'GL error on exposure-triggered growth: {es}'
+    assert es['firstLampLit'] > 0.20 and es['lastLampLit'] > 0.20, f'17-lamp exposure growth missing lamps on first frame: {es}'
+
+    pw = res['partitionWalls']
+    assert pw['worstWallLeak255'] <= 1, f'Lamp leaked through partition ({pw["worstWallCase"]}): {pw}'
+    assert pw['minDoorwayRatio'] >= 0.90, f'Doorway lamp lost too much light ({pw["worstDoorCase"]}): {pw}'
+    assert pw['cornerLeak255'] <= 1, f'Corner lamp leaked through two walls: {pw}'
+    assert pw['sameSideDiff'] == 0, f'Lamp-side view differed with walls: {pw}'
+
+    gp = res['grazingPatches']
+    assert gp['worstForeLeak255'] <= 1, f'Grazing patch leaked onto 10 cm foreground ({gp["worstForeCase"]}): {gp}'
+    for mode in ('persp', 'ortho'):
+        c = gp['curve'][mode]
+        assert c[0] > 0.08, f'{mode} 80 deg patch should still be visible: {c}'
+        assert c[3] < 0.02, f'{mode} 89 deg patch should be faded out: {c}'
+        assert c[0] >= c[1] - 0.02 and c[1] >= c[2] - 0.02 and c[2] >= c[3] - 0.01, f'{mode} grazing fade not smooth/monotonic: {c}'
+        assert c[2] < c[0] * 0.75, f'{mode} 87 deg should already be fading smoothly (no hard cut): {c}'
+
+    tt = res['tinyTarget']
+    assert tt['litPx'] <= tt['maxAllowedPx'], f'Tiny target 2 px min pad exceeded area cap: {tt}'
+
     print('WebGL2 GPU glow tests passed:', json.dumps({
         'mixed100Calls': m100['calls100'],
         'mixed100Tris': m100['tris100'],
@@ -1056,6 +1717,11 @@ def run_gpu():
         'bulbPost12Steps': [round(bp['maxBulbStep'], 4), round(bp['maxPostStep'], 4)],
         'closeUpFrac': round(sl['changedFrac'], 4),
         'contextRecovered': round(cl['afterRestore'], 3),
+        'partitionLeak255': pw['worstWallLeak255'],
+        'doorwayMinRatio': round(pw['minDoorwayRatio'], 3),
+        'cornerLeak255': pw['cornerLeak255'],
+        'grazingForeLeak255': gp['worstForeLeak255'],
+        'tinyTargetPx': tt['litPx'],
     }))
 
 

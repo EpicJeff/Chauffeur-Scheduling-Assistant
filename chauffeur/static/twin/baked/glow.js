@@ -10,12 +10,16 @@ const OCT_CORNERS = new Float32Array([0, 0, 1, 1, 1, 1, -1, 1, -1, 1, -1, -1, -1
 const OCT_PADS = new Float32Array([0, 0, 1, C_OCT, C_OCT, 1, -C_OCT, 1, -1, C_OCT, -1, -C_OCT, -C_OCT, -1, C_OCT, -1, 1, -C_OCT]);
 const OCT_INDICES = new Uint16Array([0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 5, 0, 5, 6, 0, 6, 7, 0, 7, 8, 0, 8, 1]);
 
+const KERNEL_COMMON = `const float W5[5] = float[5](0.480, 0.465, 0.450, 0.435, 0.420), S5[5] = float[5](4.0, 13.92, 39.84, 103.94, 256.66);
+float erfFast(float x) { return sign(x) * sqrt(max(0.0, 1.0 - exp(-1.27323954 * x * x))); }
+float box1d(float x, float hs, float s) { float i = 0.70710678 / s; return 0.5 * (erfFast((x + hs) * i) - erfFast((x - hs) * i)); }`;
+
 const VERTEX_SHADER = `precision highp float;
 in vec2 aCorner; in vec2 aPad; in vec4 iPosRad; in vec4 iAxisU; in vec4 iAxisV; in vec4 iColor;
 uniform mat4 viewMatrix; uniform mat4 projectionMatrix; uniform vec3 cameraPosition;
 uniform vec4 uViewport; uniform float uMaxFrac; uniform float uExposure;
 flat out vec2 vCenterPx; flat out vec2 vBasisX; flat out vec4 vShape; flat out vec4 vColor; flat out vec4 vRef; flat out vec2 vExt;
-const float W5[5] = float[5](0.480, 0.465, 0.450, 0.435, 0.420), S5[5] = float[5](4.0, 13.92, 39.84, 103.94, 256.66);
+${KERNEL_COMMON}
 vec2 toPx(vec4 c) { return uViewport.xy + (c.xy / max(c.w, 0.02) * 0.5 + 0.5) * uViewport.zw; }
 float srgbAces(float x) {
     float v = x / 0.6, a = clamp((v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.4329510) + 0.238081), 0.0, 1.0);
@@ -29,13 +33,19 @@ vec2 projEnd(vec3 vc, vec3 vd, float s, bool ortho) {
 vec4 placeOnPlane(vec2 ndc, vec3 pV, vec3 nV, bool ortho) {
     if (ortho) {
         vec2 xy = vec2((ndc.x - projectionMatrix[3][0]) / projectionMatrix[0][0], (ndc.y - projectionMatrix[3][1]) / projectionMatrix[1][1]);
-        float zP = pV.z - dot(xy - pV.xy, nV.xy) / max(nV.z, 0.08);
-        return projectionMatrix * vec4(xy, clamp(zP, pV.z - 40.0, pV.z + 40.0), 1.0);
+        return projectionMatrix * vec4(xy, pV.z - dot(xy - pV.xy, nV.xy) / max(nV.z, 1e-5), 1.0);
     }
     vec3 ray = vec3((ndc.x + projectionMatrix[2][0]) / projectionMatrix[0][0], (ndc.y + projectionMatrix[2][1]) / projectionMatrix[1][1], -1.0);
-    float num = dot(pV, nV), den = dot(ray, nV), zC = -pV.z, farT = max(zC * 12.0, 40.0);
-    float t = clamp(den < -1e-4 ? num / den : farT, max(0.05, min(zC * 0.5, -num * 0.4)), farT);
-    return projectionMatrix * vec4(ray * t, 1.0);
+    return projectionMatrix * vec4(ray * max(-dot(pV, nV), 1e-4), -dot(ray, nV));
+}
+vec4 clampWall(vec4 best, vec2 ndc, vec3 pV, vec3 wW, bool ortho) {
+    float d = length(wW); if (d <= 1e-4) return best;
+    vec3 nV = normalize(mat3(viewMatrix) * wW);
+    float eps = min(clamp(0.008 + max(-pV.z, 0.0) * 0.0005, 0.008, 0.02), d * 0.15);
+    vec3 qV = pV + nV * (d - eps);
+    if (ortho ? (nV.z <= 0.0 || ((-1.0 - projectionMatrix[3][2]) / projectionMatrix[2][2] - pV.z) * nV.z <= d - eps) : (-dot(qV, nV) <= 0.0)) return best;
+    vec4 cW = placeOnPlane(ndc, qV, nV, ortho);
+    return cW.z / cW.w > best.z / best.w ? cW : best;
 }
 float computePad(float a, float b, float maxCh, float bg, float maxPadPx) {
     float slope = max((srgbAces((bg + 0.02) * uExposure) - srgbAces(bg * uExposure)) * 50.0, 0.08);
@@ -60,13 +70,13 @@ void main() {
         float nl = length(vVec); if (nl <= 1e-6) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
         planeN = vVec / nl;
         float cn = dot(planeN, toCam), dPerp = ortho ? 10.0 : -dot(viewC, normalize(mat3(viewMatrix) * planeN));
-        if (cn <= 0.002 || dPerp <= 0.001) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
-        facing = smoothstep(0.002, 0.06, cn);
+        if (cn <= 0.025 || dPerp <= 0.001) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+        facing = smoothstep(0.025, 0.10, cn);
     } else if (kind > 1.5) {
         vec3 n = cross(uVec, vVec); float nl = length(n); if (nl > 1e-6) { planeN = n / nl; facing = smoothstep(-0.12, 0.28, dot(planeN, toCam)); }
     } else if (kind > 0.5) {
         float nl = length(vVec); if (nl > 1e-6) facing = smoothstep(-0.30, 0.25, dot(vVec / nl, toCam));
-    } else {
+    } else if (kind > -0.5) {
         float nl = length(vVec); if (nl > 0.5) { planeN = vVec / nl; facing = smoothstep(-0.32, -0.05, dot(planeN, toCam)); }
     }
     if (facing <= 0.002) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
@@ -100,15 +110,17 @@ void main() {
     float pad = computePad(aK, bK, max(col.r, max(col.g, col.b)), bgRim, kind > 2.5 ? 240.0 : 180.0);
     float maxArea = (kind > 2.5 ? min(0.45, uMaxFrac * 12.0) : uMaxFrac) * uViewport.z * uViewport.w;
     bool isEllip = kind < 0.5 || kind > 2.5;
-    float rx = aK + pad, ry = bK + pad, haloPad = pad;
+    float rx = aK + pad, ry = bK + pad, haloPad = pad, rectKEdge = 0.0;
     if (isEllip) {
         if (${OCT_AREA_K.toFixed(6)} * rx * ry > maxArea) { float sc = sqrt(maxArea / (${OCT_AREA_K.toFixed(6)} * rx * ry)); rx *= sc; ry *= sc; }
     } else {
         float boxArea = 4.0 * halfW * halfH;
         if (boxArea > maxArea * 0.85) { float sc = sqrt((maxArea * 0.85) / boxArea); halfW *= sc; halfH *= sc; }
         float bq = 4.0 * (halfW + halfH), cq = 4.0 * halfW * halfH - maxArea;
-        haloPad = min(pad, max((-bq + sqrt(max(0.0, bq * bq - 4.0 * ${OCT_AREA_K.toFixed(6)} * cq))) / (2.0 * ${OCT_AREA_K.toFixed(6)}), 2.0));
+        haloPad = min(pad, max((-bq + sqrt(max(0.0, bq * bq - 4.0 * ${OCT_AREA_K.toFixed(6)} * cq))) / (2.0 * ${OCT_AREA_K.toFixed(6)}), 0.0));
         rx = halfW + haloPad; ry = halfH + haloPad;
+        float ax = max(halfW, rSrcPx * 0.886), ay = max(halfH, rSrcPx * 0.886);
+        for (int m = 0; m < 5; m++) rectKEdge += W5[m] * box1d(0.0, ax, S5[m]) * box1d(halfH + haloPad, ay, S5[m]);
     }
     vec2 eY = vec2(-eX.y, eX.x);
     vec2 vertPx = isEllip ? centerPx + (aPad.x * rx) * eX + (aPad.y * ry) * eY
@@ -122,26 +134,30 @@ void main() {
     } else if (kind < 0.5 && hasPlane < 0.5) {
         vec4 clipZ = projectionMatrix * vec4(0.0, 0.0, viewC.z + min(radius * 1.2 + 0.05, distToCam * 0.45), 1.0);
         float wC = max(clipZ.w, 0.02); gl_Position = vec4(ndc * wC, clipZ.z, wC);
+        if (kind < -0.5) {
+            gl_Position = clampWall(gl_Position, ndc, viewC, uVec, ortho);
+            gl_Position = clampWall(gl_Position, ndc, viewC, vVec, ortho);
+        }
     } else if (hasPlane > 0.5 && (kind < 0.5 || kind > 1.5)) {
         vec3 nEff = normalize(mix(toCam, planeN, smoothstep(0.0, 0.35, dot(planeN, toCam))));
-        float clear = min(kind < 0.5 ? radius * 1.2 + 0.04 : max(radius, 0.04) + 0.03, distToCam * 0.4);
-        gl_Position = placeOnPlane(ndc, (viewMatrix * vec4(P + nEff * clear, 1.0)).xyz, normalize(mat3(viewMatrix) * nEff), ortho);
+        vec3 nV = normalize(mat3(viewMatrix) * nEff);
+        float clear = min(kind < 0.5 ? radius * 1.2 + 0.04 : max(radius, 0.04) + 0.03, (ortho ? 10.0 : -dot(viewC, nV)) * 0.45);
+        gl_Position = placeOnPlane(ndc, (viewMatrix * vec4(P + nEff * clear, 1.0)).xyz, nV, ortho);
     } else {
         vec4 clipD = projectionMatrix * (viewMatrix * vec4(anchorW + toCam * min(radius * 1.2 + 0.05, distToCam * 0.45), 1.0));
         float wC = max(clipD.w, 0.02); gl_Position = vec4(ndc * wC, clipD.z, wC);
     }
     vCenterPx = centerPx; vBasisX = eX;
     vShape = isEllip ? vec4(aK, bK, aD, max(aD * (bK / max(aK, 1e-4)), 0.35)) : vec4(halfW, halfH, rSrcPx, haloPad);
-    vColor = vec4(col, kind); vRef = kind > 2.5 ? vec4(bg, uVec.z, uVec.y, 1.0) : vec4(bg, 0.0, 0.0, 0.0); vExt = vec2(rx, ry);
+    vColor = vec4(col, kind); vRef = kind > 2.5 ? vec4(bg, uVec.z, uVec.y, 1.0) : vec4(bg, 0.0, 0.0, 0.0);
+    vExt = isEllip ? vec2(rx, ry) : vec2(rectKEdge, 0.0);
 }`;
 
 const FRAGMENT_SHADER = `precision highp float;
 uniform float uExposure;
 flat in vec2 vCenterPx; flat in vec2 vBasisX; flat in vec4 vShape; flat in vec4 vColor; flat in vec4 vRef; flat in vec2 vExt;
 out vec4 outColor;
-const float W5[5] = float[5](0.480, 0.465, 0.450, 0.435, 0.420), S5[5] = float[5](4.0, 13.92, 39.84, 103.94, 256.66);
-float erfFast(float x) { return sign(x) * sqrt(max(0.0, 1.0 - exp(-1.27323954 * x * x))); }
-float box1d(float x, float hs, float s) { float i = 0.70710678 / s; return 0.5 * (erfFast((x + hs) * i) - erfFast((x - hs) * i)); }
+${KERNEL_COMMON}
 vec3 aces(vec3 c) {
     const mat3 mIn = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777);
     const mat3 mOut = mat3(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602);
@@ -168,13 +184,16 @@ void main() {
         float a = vShape.x, b = vShape.y, r = length(vec2(lx, ly));
         vec2 dir = r > 1e-4 ? vec2(lx, ly) / r : vec2(1.0, 0.0);
         float rDir = (a * b) / max(length(vec2(b * dir.x, a * dir.y)), 1e-4);
-        float rEdge = (vExt.x * vExt.y) / max(length(vec2(vExt.y * dir.x, vExt.x * dir.y)), 1e-4);
-        k = ellipKernel(r, rDir, a, b); kEdge = ellipKernel(rEdge, rDir, a, b);
+        k = ellipKernel(r, rDir, a, b);
+        if (u > 0.55) {
+            float rEdge = (vExt.x * vExt.y) / max(length(vec2(vExt.y * dir.x, vExt.x * dir.y)), 1e-4);
+            kEdge = ellipKernel(rEdge, rDir, a, b);
+        }
     } else {
         float hw = vShape.x, hh = vShape.y, rSrc = vShape.z, pad = vShape.w;
         float distOut = length(vec2(max(abs(lx) - hw, 0.0), max(abs(ly) - hh, 0.0))); if (distOut >= pad) discard;
-        u = distOut / max(pad, 1.0); float ax = max(hw, rSrc * 0.886), ay = max(hh, rSrc * 0.886);
-        k = boxKernel(lx, ly, ax, ay); kEdge = boxKernel(0.0, hh + pad, ax, ay);
+        u = distOut / max(pad, 1e-4); float ax = max(hw, rSrc * 0.886), ay = max(hh, rSrc * 0.886);
+        k = boxKernel(lx, ly, ax, ay); kEdge = vExt.x;
     }
     vec3 bloomLin = vColor.rgb * max(0.0, k - kEdge * smoothstep(0.55, 1.0, u));
     float lRef = vRef.x;
@@ -282,9 +301,13 @@ export function createBakedGlow({renderer, scene, camera,
     mesh.userData = {reflectionExclude: true, noOcclusion: true, bakedGlow: true}; mesh.raycast = () => {};
     refScene?.add(mesh);
 
-    let disposed = false, lost = false, activeCount = 0, packedExposure = readExposure();
+    let disposed = false, lost = false, suspended = false, activeCount = 0, packedExposure = readExposure();
     let warmState = 'idle', readyMs = 0, warmStart = 0, pendingProgram = null, warmToken = 0;
-    const updateVisibility = () => { mesh.visible = !disposed && !lost && warmState === 'ready' && activeCount > 0; };
+    let needsRewarm = false, requeueAllowed = true;
+    const hasParallelCompile = (r = refRenderer) => Boolean(r?.extensions?.has?.('KHR_parallel_shader_compile')
+        ?? (!r?.getContext?.()?.isContextLost?.() && r?.getContext?.()?.getExtension?.('KHR_parallel_shader_compile')));
+    const updateVisibility = () => { mesh.visible = !disposed && !lost && !suspended && warmState === 'ready' && activeCount > 0; };
+    function setSuspended(flag) { const next = Boolean(flag); if (suspended !== next) { suspended = next; updateVisibility(); } }
     function markUpload() {
         geometry.instanceCount = activeCount;
         if (activeCount > 0) { instBuffer.clearUpdateRanges(); instBuffer.addUpdateRange(0, activeCount * STRIDE); instBuffer.needsUpdate = true; }
@@ -295,37 +318,46 @@ export function createBakedGlow({renderer, scene, camera,
         const off = slot * STRIDE, isPatch = row.kind === 4;
         data[off] = row.px; data[off + 1] = row.py; data[off + 2] = row.pz; data[off + 3] = isPatch ? ex[4] : row.radius;
         data[off + 4] = isPatch ? ex[5] : row.ux; data[off + 5] = isPatch ? ex[6] : row.uy;
-        data[off + 6] = isPatch ? ex[7] : row.uz; data[off + 7] = isPatch ? 3 : (row.kind >= 2 ? 2 : row.kind);
+        data[off + 6] = isPatch ? ex[7] : row.uz; data[off + 7] = isPatch ? 3 : (row.kind >= 2 ? 2 : (row.hasWalls ? -1 : row.kind));
         data[off + 8] = row.vx; data[off + 9] = row.vy; data[off + 10] = row.vz; data[off + 11] = row.bg;
         data[off + 12] = ex[0]; data[off + 13] = ex[1]; data[off + 14] = ex[2]; data[off + 15] = ex[3];
     }
 
-    function ensureCapacity(needed) {
+    function ensureCapacity(needed, copyCount = activeCount) {
         if (needed <= capacity) return true;
         let nextCap = capacity; while (nextCap < needed) nextCap *= 2;
         try {
             const nextData = _allocate(nextCap * STRIDE);
-            if (activeCount > 0) nextData.set(data.subarray(0, activeCount * STRIDE));
+            if (copyCount > 0) nextData.set(data.subarray(0, copyCount * STRIDE));
             const built = buildGeometry(nextData), oldGeo = geometry;
             geometry = built.geometry; instBuffer = built.instBuffer; data = nextData; capacity = nextCap;
-            geometry.instanceCount = activeCount; mesh.geometry = geometry; oldGeo.dispose();
+            geometry.instanceCount = copyCount; mesh.geometry = geometry; oldGeo.dispose();
             return true;
         } catch { return false; }
     }
 
     function finishWarm(ok) {
-        pendingProgram = null; warmState = ok ? 'ready' : 'failed';
+        pendingProgram = null; needsRewarm = false; warmState = ok ? 'ready' : 'failed';
         if (ok) readyMs = Math.max(0, performance.now() - warmStart);
         updateVisibility();
     }
+    // Without KHR_parallel_shader_compile, Three reports ready immediately and link/uniform queries can block.
     function checkPending(r = refRenderer) {
-        if (!pendingProgram || disposed || lost) return;
+        if (disposed || lost) return;
+        const destroyed = pendingProgram && Object.hasOwn(pendingProgram, 'program') && pendingProgram.program === undefined;
+        if (destroyed || (needsRewarm && !pendingProgram)) {
+            pendingProgram = null;
+            if (!requeueAllowed) { needsRewarm = true; warmState = 'waiting'; updateVisibility(); return; }
+            requeueAllowed = false; needsRewarm = false; warmState = 'idle'; warm(r, refScene, refCamera);
+            return;
+        }
+        if (!pendingProgram) return;
         const prog = pendingProgram;
         try {
-            if (!(Object.hasOwn(prog, 'program') && prog.program === undefined) && prog.isReady?.() === false) return;
+            if (prog.isReady?.() === false) return;
             const gl = (r || refRenderer)?.getContext?.();
             if (gl && prog.program && !gl.isContextLost?.() && gl.getProgramParameter?.(prog.program, gl.LINK_STATUS) === false) return finishWarm(false);
-            if (!Object.hasOwn(prog, 'program') || prog.program !== undefined) prog.getUniforms?.();
+            prog.getUniforms?.();
             finishWarm(prog.diagnostics?.runnable !== false);
         } catch { finishWarm(false); }
     }
@@ -360,9 +392,9 @@ export function createBakedGlow({renderer, scene, camera,
         packedExposure = exposure; uniforms.uExposure.value = exposure;
         let count = 0; activeList.length = 0;
         for (const row of rowsById.values()) {
-            if (!excessOf(row, exposure, _exScratch)) { row.slot = -1; continue; }
-            if (count >= capacity && !ensureCapacity(count + 1)) { row.slot = -1; continue; }
-            row.slot = count; activeList.push(row); writeSlot(count++, row, _exScratch);
+            if (!excessOf(row, exposure, _exScratch)) { row.slot = -1; row.missed = false; continue; }
+            if (count >= capacity && !ensureCapacity(count + 1, count)) { row.slot = -1; row.missed = true; continue; }
+            row.slot = count; row.missed = false; activeList.push(row); writeSlot(count++, row, _exScratch);
         }
         activeCount = count;
         if (count > 0 && warmState === 'idle') warm(refRenderer, refScene, refCamera);
@@ -375,7 +407,7 @@ export function createBakedGlow({renderer, scene, camera,
     }
 
     function syncExposure(r = refRenderer) { if (!disposed) { checkPending(r); const e = readExposure(r); if (e !== packedExposure) repackAll(e); } }
-    mesh.onBeforeRender = (r, s, c) => { if (c) refCamera = c; readViewport(r); syncExposure(r); };
+    mesh.onBeforeRender = (r, s, c) => { if (c) refCamera = c; readViewport(r); };
 
     function estimateCoverage() {
         const vp = uniforms.uViewport.value, total = vp.z * vp.w;
@@ -395,7 +427,7 @@ export function createBakedGlow({renderer, scene, camera,
                 if (kind > 2.5) {
                     const dx = camPos.x - data[o], dy = camPos.y - data[o + 1], dz = camPos.z - data[o + 2];
                     const cn = (data[o + 8] * dx + data[o + 9] * dy + data[o + 10] * dz) / (Math.hypot(dx, dy, dz) || 1);
-                    if (cn <= 0.002) continue;
+                    if (cn <= 0.025) continue;
                     a *= data[o + 4]; b = Math.max(a * cn, 0.35 * data[o + 4]);
                 }
                 const bgRim = bg + (kind > 2.5 ? data[o + 6] / Math.pow(1 + 4 * data[o + 5], 1.5) : 0);
@@ -420,8 +452,12 @@ export function createBakedGlow({renderer, scene, camera,
             const [px, py, pz] = vec3Of(item.position), [nx0, ny0, nz0] = vec3Of(item.normal), nl = Math.hypot(nx0, ny0, nz0);
             const nx = nl > 1e-6 ? nx0 / nl : 0, ny = nl > 1e-6 ? ny0 / nl : 0, nz = nl > 1e-6 ? nz0 / nl : 0;
             const radius = Number.isFinite(item.radius) && item.radius > 0 ? item.radius : (kind === 1 ? 0.025 : 0.1);
-            let ux = 0, uy = 0, uz = 0, vx = nx, vy = ny, vz = nz, h = 0, er = 0, eg = 0, eb = 0;
-            if (kind === 1) [ux, uy, uz] = vec3Of(item.axis || item.u);
+            let ux = 0, uy = 0, uz = 0, vx = nx, vy = ny, vz = nz, h = 0, er = 0, eg = 0, eb = 0, hasWalls = false;
+            if (kind === 0 && nl <= 1e-6 && Array.isArray(item.walls)) {
+                const ws = [];
+                for (const w of item.walls) { const v = vec3Of(w); if (Math.hypot(v[0], v[1], v[2]) > 1e-4) { ws.push(v); if (ws.length === 2) break; } }
+                if (ws.length) { hasWalls = true; [ux, uy, uz] = ws[0]; if (ws[1]) [vx, vy, vz] = ws[1]; }
+            } else if (kind === 1) [ux, uy, uz] = vec3Of(item.axis || item.u);
             else if (kind === 2 || kind === 3) {
                 [ux, uy, uz] = vec3Of(item.u, radius, 0, 0); [vx, vy, vz] = vec3Of(item.v, 0, radius, 0);
                 if (nl > 1e-6 && _v3C.crossVectors(_v3A.set(ux, uy, uz), _v3B.set(vx, vy, vz)).dot(_v3A.set(nx, ny, nz)) < 0) { vx = -vx; vy = -vy; vz = -vz; }
@@ -430,21 +466,22 @@ export function createBakedGlow({renderer, scene, camera,
                 [er, eg, eb] = vec3Of(item.e); er = Math.max(0, er); eg = Math.max(0, eg); eb = Math.max(0, eb);
             }
             const bg = bgLumOf(item.bg, kind === 4 ? 0.03 : DEFAULT_BG);
-            rowsById.set(id, {id, lampKey, px, py, pz, ux, uy, uz, vx, vy, vz, radius, kind, h, er, eg, eb, bg, r: 1, g: 0.88, b: 0.585, level: 0, slot: -1});
+            rowsById.set(id, {id, lampKey, px, py, pz, ux, uy, uz, vx, vy, vz, radius, kind, hasWalls, h, er, eg, eb, bg, r: 1, g: 0.88, b: 0.585, level: 0, slot: -1, missed: false});
         }
         for (const row of rowsById.values()) { let g = rowsByLamp.get(row.lampKey); if (!g) { g = []; rowsByLamp.set(row.lampKey, g); } g.push(row); }
-        if (rowsById.size > capacity) ensureCapacity(rowsById.size);
+        if (rowsById.size > capacity) ensureCapacity(rowsById.size, 0);
         markUpload();
     }
 
     function applyRow(row, lv, bgVal, exposure) {
         const nextBg = bgVal === undefined ? row.bg : bgLumOf(bgVal, row.bg);
-        if (row.level === lv && row.bg === nextBg && (lv === 0 || (row.r === _linScratch[0] && row.g === _linScratch[1] && row.b === _linScratch[2]))) return false;
+        if (!row.missed && row.level === lv && row.bg === nextBg && (lv === 0 || (row.r === _linScratch[0] && row.g === _linScratch[1] && row.b === _linScratch[2]))) return false;
         row.level = lv; row.bg = nextBg; if (lv > 0) { row.r = _linScratch[0]; row.g = _linScratch[1]; row.b = _linScratch[2]; }
         if (excessOf(row, exposure, _exScratch)) {
-            if (row.slot === -1) { if (activeCount >= capacity && !ensureCapacity(activeCount + 1)) return false; row.slot = activeCount++; activeList.push(row); }
-            writeSlot(row.slot, row, _exScratch); return true;
+            if (row.slot === -1) { if (activeCount >= capacity && !ensureCapacity(activeCount + 1)) { row.missed = true; return false; } row.slot = activeCount++; activeList.push(row); }
+            row.missed = false; writeSlot(row.slot, row, _exScratch); return true;
         }
+        row.missed = false;
         if (row.slot !== -1) {
             const slot = row.slot, last = activeList.pop(); activeCount--;
             if (last && last !== row) { data.copyWithin(slot * STRIDE, activeCount * STRIDE, (activeCount + 1) * STRIDE); last.slot = slot; activeList[slot] = last; }
@@ -473,13 +510,13 @@ export function createBakedGlow({renderer, scene, camera,
         if (dirty) { if (activeCount > 0 && warmState === 'idle') warm(refRenderer, refScene, refCamera); markUpload(); }
     }
 
-    function onContextLost(e) { e?.preventDefault?.(); lost = true; warmToken++; pendingProgram = null; warmState = 'idle'; readyMs = 0; updateVisibility(); }
+    function onContextLost(e) { e?.preventDefault?.(); lost = true; warmToken++; pendingProgram = null; needsRewarm = false; warmState = 'idle'; readyMs = 0; updateVisibility(); }
     function onContextRestored() { lost = false; warm(refRenderer, refScene, refCamera); repackAll(readExposure(), true); }
     refRenderer?.domElement?.addEventListener?.('webglcontextlost', onContextLost);
     refRenderer?.domElement?.addEventListener?.('webglcontextrestored', onContextRestored);
 
     return {
-        mesh, setLamps, update, warm, beforeRender() { syncExposure(); },
+        mesh, setLamps, update, warm, setSuspended, beforeRender(r = refRenderer) { requeueAllowed = true; syncExposure(r); },
         stats() {
             syncExposure(); readViewport();
             const draws = mesh.visible ? 1 : 0, cov = draws ? estimateCoverage() : {pixels: 0, fraction: 0};
@@ -487,12 +524,13 @@ export function createBakedGlow({renderer, scene, camera,
                 lamps: rowsById.size, instances: activeCount, draws, triangles: draws ? activeCount * 8 : 0,
                 programs: warmState === 'failed' ? 0 : 1, textureUnits: 0, capacity, bufferBytes: data.byteLength,
                 linked: warmState === 'ready', waiting: warmState === 'waiting', failed: warmState === 'failed',
-                readyMs: Math.round(readyMs * 100) / 100, maxScreenFraction, coveredPixels: cov.pixels, coveredFraction: cov.fraction,
+                parallelCompile: hasParallelCompile(), readyMs: Math.round(readyMs * 100) / 100,
+                maxScreenFraction, coveredPixels: cov.pixels, coveredFraction: cov.fraction,
             };
         },
         dispose() {
             if (disposed) return;
-            disposed = true; warmToken++; pendingProgram = null;
+            disposed = true; warmToken++; pendingProgram = null; needsRewarm = false;
             refRenderer?.domElement?.removeEventListener?.('webglcontextlost', onContextLost);
             refRenderer?.domElement?.removeEventListener?.('webglcontextrestored', onContextRestored);
             mesh.removeFromParent(); mesh.onBeforeRender = () => {}; geometry.dispose(); material.dispose();

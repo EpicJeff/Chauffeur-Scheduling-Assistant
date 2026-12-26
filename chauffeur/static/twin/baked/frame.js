@@ -1174,6 +1174,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 reflections: targetReflections, table: draftTable?.places ?? null,
                 placeUboHandle, lostStore: false};
             published = true;
+            glow?.setSuspended?.(false);
 
             syncPlantProxies(plantNodes, {retireMissing: true, bestEffort: true});
             if (liveOld) {
@@ -1195,6 +1196,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
     function restore() {
         revision++;
         for (const stop of linkStops) stop();
+        glow?.setSuspended?.(true);
         if (!state) return;
         daylight?.setPlants?.(null);
         plants.restore();
@@ -1422,6 +1424,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 || state.reflections !== pendingReflections
                 || Boolean(pendingReflections?.needsFrameRebuild?.(state.table));
             if (state && !needsRebuild) {
+                glow?.setSuspended?.(false);
                 if (plants.apply()) {
                     state.plantNodes.length = 0;
                     scene.traverse(n => { if (isBakedPlantCard(n)) state.plantNodes.push(n); });

@@ -1547,6 +1547,65 @@ await regression('round-3 Should 3: disposing bound store marks frame for rebuil
     assert.equal(scene.children.filter(n => n.material?.userData?.bakedRich).length, 0, 'rebuilt frame has plain Baked batches, no stale rich batches');
     frame.dispose();
 });
+
+await regression('round-4 Item 5: frame suspends glow on restore/dispose and resumes on apply while keeping rows current', async () => {
+    const {createBakedGlow} = await baked('glow');
+    const scene = new THREE.Scene();
+    scene.add(indexedWall(0));
+    const mockR = {
+        domElement: new EventTarget(),
+        toneMappingExposure: 1.2,
+        shadowMap: {enabled: false},
+        getRenderTarget: () => null,
+        getCurrentViewport: v => v.set(0, 0, 1920, 962),
+    };
+    const glow = createBakedGlow({renderer: mockR, scene, camera: new THREE.PerspectiveCamera()});
+    glow.setLamps([
+        {id: 'lampA', position: [1, 2, 0], kind: 'point', radius: 0.1},
+        {id: 'lampB', position: [5, 2, 0], kind: 'point', radius: 0.1},
+    ]);
+    glow.update('lampA', [255, 241, 201], 1.0);
+
+    const frame = fixtureFrame(scene, {renderer: mockR, glow});
+    await frame.apply();
+    assert.equal(glow.mesh.visible, true, 'glow visible after apply');
+    assert.equal(glow.stats().draws, 1);
+    assert.equal(frame.stats().glow.draws, 1);
+
+    // restore() suspends glow (no halo, no draw)
+    frame.restore();
+    assert.equal(glow.mesh.visible, false, 'restore hides glow');
+    assert.equal(glow.stats().draws, 0, 'restore leaves 0 glow draws');
+    assert.equal(frame.stats().glow.draws, 0);
+
+    // Lamp change while suspended keeps rows current without showing halo
+    glow.update('lampA', [255, 241, 201], 0);
+    glow.update('lampB', [160, 255, 220], 1.0);
+    assert.equal(glow.mesh.visible, false, 'suspended glow stays hidden on lamp update');
+    assert.equal(glow.stats().draws, 0);
+    assert.equal(glow.stats().instances, 1);
+
+    // apply() resumes glow with the new state
+    await frame.apply();
+    assert.equal(glow.mesh.visible, true, 'apply resumes glow');
+    assert.equal(glow.stats().draws, 1);
+    assert.equal(glow.mesh.geometry.attributes.iPosRad.data.array[0], 5, 'resumed glow carries updated lampB');
+
+    // frame.dispose() suspends glow without disposing caller-owned glow
+    frame.dispose();
+    assert.equal(glow.mesh.visible, false, 'frame.dispose suspends glow');
+    assert.equal(glow.stats().draws, 0);
+    assert.equal(scene.children.includes(glow.mesh), true, 'frame.dispose does not dispose caller-owned glow');
+    glow.dispose();
+    assert.equal(scene.children.includes(glow.mesh), false);
+
+    // Without a glow the frame behaves unchanged
+    const plainFrame = fixtureFrame(scene, {renderer: mockR});
+    await plainFrame.apply();
+    assert.equal('glow' in plainFrame.stats(), false);
+    plainFrame.restore();
+    plainFrame.dispose();
+});
 if (failures.length) throw new AggregateError(failures);
 """
 
