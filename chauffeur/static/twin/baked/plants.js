@@ -547,24 +547,62 @@ export function createBakedPlants({renderer = null, scene} = {}) {
     let crownList = [];
     let lastLook = null;
 
+    function sameShallowAttributes(wrapperAttrs, sourceAttrs, shadeAttr) {
+        if (wrapperAttrs.plantSunShade !== shadeAttr) return false;
+        let sourceCount = 0;
+        for (const key in sourceAttrs) {
+            if (key === 'plantSunShade') continue;
+            sourceCount++;
+            if (wrapperAttrs[key] !== sourceAttrs[key]) return false;
+        }
+        let wrapperCount = 0;
+        for (const key in wrapperAttrs) {
+            if (key === 'plantSunShade') continue;
+            wrapperCount++;
+        }
+        return wrapperCount === sourceCount;
+    }
+
+    function syncThinGeometry(wrapper, source, shadeAttr) {
+        wrapper.index = source.index;
+        if (!sameShallowAttributes(wrapper.attributes, source.attributes, shadeAttr)) {
+            wrapper.attributes = {...source.attributes, plantSunShade: shadeAttr};
+        }
+        wrapper.morphAttributes = source.morphAttributes;
+        wrapper.morphTargetsRelative = source.morphTargetsRelative;
+        wrapper.groups = source.groups;
+        wrapper.drawRange.start = source.drawRange.start;
+        wrapper.drawRange.count = source.drawRange.count;
+        if (source.boundingBox) {
+            if (wrapper.boundingBox) wrapper.boundingBox.copy(source.boundingBox);
+            else wrapper.boundingBox = source.boundingBox.clone();
+        } else {
+            wrapper.boundingBox = null;
+        }
+        if (source.boundingSphere) {
+            if (wrapper.boundingSphere) wrapper.boundingSphere.copy(source.boundingSphere);
+            else wrapper.boundingSphere = source.boundingSphere.clone();
+        } else {
+            wrapper.boundingSphere = null;
+        }
+        wrapper.userData = source.userData;
+    }
+
     function makeThinGeometry(source, shadeAttr) {
         const geo = new THREE.BufferGeometry();
-        geo.index = source.index;
-        geo.attributes = {...source.attributes, plantSunShade: shadeAttr};
-        geo.morphAttributes = source.morphAttributes;
-        geo.morphTargetsRelative = source.morphTargetsRelative;
-        geo.groups = source.groups;
-        geo.drawRange = {...source.drawRange};
-        geo.boundingBox = source.boundingBox ? source.boundingBox.clone() : null;
-        geo.boundingSphere = source.boundingSphere ? source.boundingSphere.clone() : null;
-        geo.userData = source.userData;
+        syncThinGeometry(geo, source, shadeAttr);
+        // Ordinary scene teardown may call wrapper.dispose() directly while siblings still draw
+        // with the shared source buffers; strip shared references before Three's dispose event fires.
+        geo.dispose = function() {
+            this.index = null;
+            this.attributes = shadeAttr ? {plantSunShade: shadeAttr} : {};
+            this.morphAttributes = {};
+            THREE.BufferGeometry.prototype.dispose.call(this);
+        };
         return geo;
     }
 
-    function disposeThinGeometry(wrapper, shadeAttr) {
-        wrapper.index = null;
-        wrapper.attributes = shadeAttr ? {plantSunShade: shadeAttr} : {};
-        wrapper.morphAttributes = {};
+    function disposeThinGeometry(wrapper) {
         wrapper.dispose();
     }
 
@@ -573,7 +611,7 @@ export function createBakedPlants({renderer = null, scene} = {}) {
             rec.mesh.geometry = rec.sourceGeometry;
         }
         if (rec.isWrapper) {
-            disposeThinGeometry(rec.activeGeometry, rec.shadeAttr);
+            disposeThinGeometry(rec.activeGeometry);
         } else {
             if (rec.hadShadeAttr && rec.prevShadeAttr) {
                 rec.sourceGeometry.setAttribute('plantSunShade', rec.prevShadeAttr);
@@ -647,6 +685,7 @@ export function createBakedPlants({renderer = null, scene} = {}) {
             const sourceMaterial = (prevRec && node.material === prevRec.baked) ? prevRec.source : node.material;
             if (sourceMaterial.userData?.bakedPlant) return;
             const sourceGeometry = (prevRec && node.geometry === prevRec.activeGeometry) ? prevRec.sourceGeometry : node.geometry;
+            if (!sourceGeometry?.attributes?.position || !sourceGeometry.attributes.plantCardCrown) return;
             liveMeshes.add(node);
             liveEntries.push({node, prevRec, sourceMaterial, sourceGeometry});
             geoCounts.set(sourceGeometry, (geoCounts.get(sourceGeometry) || 0) + 1);
@@ -684,6 +723,9 @@ export function createBakedPlants({renderer = null, scene} = {}) {
 
         for (const {node, prevRec, sourceMaterial, sourceGeometry} of liveEntries) {
             if (prevRec && keptRecords.has(prevRec)) {
+                if (prevRec.isWrapper) {
+                    syncThinGeometry(prevRec.activeGeometry, sourceGeometry, prevRec.shadeAttr);
+                }
                 nextMaterialMap.set(prevRec.source, prevRec.baked);
                 const extracted = extractCrownsFromMesh(node, prevRec.shadeAttr);
                 for (const c of extracted) nextCrowns.push(c);
@@ -741,7 +783,9 @@ export function createBakedPlants({renderer = null, scene} = {}) {
                     || Math.abs(a.center[1] - b.center[1]) > 1e-4
                     || Math.abs(a.center[2] - b.center[2]) > 1e-4
                     || Math.abs(a.radius - b.radius) > 1e-4
-                    || Math.abs(a.halfHeight - b.halfHeight) > 1e-4) {
+                    || Math.abs(a.halfHeight - b.halfHeight) > 1e-4
+                    || (a.vertices?.length ?? 0) !== (b.vertices?.length ?? 0)
+                    || (a.vertices && a.vertices.some((v, k) => v !== b.vertices[k]))) {
                     changed = true;
                     break;
                 }

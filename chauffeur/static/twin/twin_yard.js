@@ -1519,17 +1519,70 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
   const plantPlacements = [];
   let grassCommit = null, pendingJointMesh = null, lampSeats = null;
   const site = plan.site || {};
+  const DELETED_MAT = Symbol('deleted');
   const targetMaterials = materials && materials !== previous?.userData.materials ? materials : null;
-  const initialTargetEntries = targetMaterials ? [...targetMaterials.entries()] : null;
-  const mats = targetMaterials || new Map(materials || previous?.userData.materials || []);
+  const backingMats = targetMaterials || new Map(materials || previous?.userData.materials || []);
   const borrowedMaterials = expandKeepMaterials([
     ...(materials ? materials.values() : []),
     ...(previous?.userData.materials ? previous.userData.materials.values() : []),
   ]);
+  const ownedMaterials = new Map();
+  const externalMaterials = new Set();
+  const writtenKeys = new Map();
+  let trackingMats = true;
+  const mats = new Proxy(backingMats, {
+    get(target, prop, receiver) {
+      if (prop === 'set') {
+        return (key, value) => {
+          if (trackingMats) {
+            const existed = target.has(key);
+            const prev = existed ? target.get(key) : undefined;
+            if (!writtenKeys.has(key)) {
+              writtenKeys.set(key, { existed, prev, value });
+              if (existed && prev && !ownedMaterials.has(prev)) externalMaterials.add(prev);
+            } else {
+              writtenKeys.get(key).value = value;
+            }
+            if (value && !borrowedMaterials.has(value) && !externalMaterials.has(value)) {
+              let keys = ownedMaterials.get(value);
+              if (!keys) { keys = []; ownedMaterials.set(value, keys); }
+              keys.push(key);
+            }
+          }
+          target.set(key, value);
+          return receiver;
+        };
+      }
+      if (prop === 'delete') {
+        return key => {
+          if (trackingMats) {
+            if (!writtenKeys.has(key) && target.has(key)) {
+              const prev = target.get(key);
+              writtenKeys.set(key, { existed: true, prev, value: DELETED_MAT });
+              if (prev && !ownedMaterials.has(prev)) externalMaterials.add(prev);
+            } else if (writtenKeys.has(key)) {
+              writtenKeys.get(key).value = DELETED_MAT;
+            }
+          }
+          return target.delete(key);
+        };
+      }
+      if (prop === 'get') {
+        return key => {
+          const val = target.get(key);
+          if (trackingMats && val && !ownedMaterials.has(val)) externalMaterials.add(val);
+          return val;
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
   const prevNeutral = !bakeSource && !modelSource ? (previous?.userData.bakeNeutral || null) : null;
   let neutralGroup = null, neutralAdopted = false, neutralReleased = false, collectOutsideReceivers;
   let activeScratch = null, pendingSimulations = null;
   const cleanupRejected = () => {
+    trackingMats = false;
     releaseBakePool();
     for (const variant of variants) {
       variant.users.delete(root);
@@ -1540,51 +1593,69 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
       for (const sim of pendingSimulations.values()) sim.dispose();
       pendingSimulations = null;
     }
+    const keepMaterials = new Set(borrowedMaterials);
+    if (externalMaterials.size) {
+      for (const m of expandKeepMaterials(externalMaterials)) keepMaterials.add(m);
+    }
+    if (targetMaterials) {
+      for (const m of targetMaterials.values()) {
+        if (!ownedMaterials.has(m)) {
+          for (const dep of expandKeepMaterials([m])) keepMaterials.add(dep);
+        }
+      }
+    }
     const materialTextures = m => [
       ...Object.values(m).filter(v => v?.isTexture),
       ...[m.userData?.plantSurfaceMap].filter(v => v?.isTexture),
     ];
-    const keptCasters = new Set([...borrowedMaterials].map(m => m.userData?.plantCaster).filter(Boolean));
-    const keptTextures = new Set([...borrowedMaterials].flatMap(materialTextures));
+    const keptCasters = new Set([...keepMaterials].map(m => m.userData?.plantCaster).filter(Boolean));
+    const keptTextures = new Set([...keepMaterials].flatMap(materialTextures));
     const disposedMaterials = new Set();
     const castersToDispose = new Set();
     const texturesToDispose = new Set();
-    for (const [key, material] of mats) {
-      if (borrowedMaterials.has(material) || disposedMaterials.has(material)) continue;
+    for (const [material, keys] of ownedMaterials) {
+      if (keepMaterials.has(material) || disposedMaterials.has(material)) continue;
       disposedMaterials.add(material);
       material.dispose();
       const caster = material.userData?.plantCaster;
       if (caster && !keptCasters.has(caster)) castersToDispose.add(caster);
-      if (!key.startsWith('tree:') && !key.startsWith('model:plant:') && !material.userData?.borrowedMaps) {
+      const isSharedTex = keys.some(k => k.startsWith('tree:') || k.startsWith('model:plant:'));
+      if (!isSharedTex && !material.userData?.borrowedMaps) {
         for (const t of materialTextures(material)) if (!keptTextures.has(t)) texturesToDispose.add(t);
       }
     }
     texturesToDispose.forEach(t => t.dispose());
     castersToDispose.forEach(c => c.dispose());
-    if (initialTargetEntries) {
-      targetMaterials.clear();
-      for (const [key, value] of initialTargetEntries) targetMaterials.set(key, value);
+    if (targetMaterials) {
+      for (const [key, rec] of writtenKeys) {
+        const stillOurs = rec.value === DELETED_MAT
+          ? !targetMaterials.has(key)
+          : (targetMaterials.has(key) && targetMaterials.get(key) === rec.value);
+        if (!stillOurs) continue;
+        if (rec.existed) targetMaterials.set(key, rec.prev);
+        else targetMaterials.delete(key);
+      }
     }
     if (outsideReceivers) {
       const dead = outsideReceivers;
       outsideReceivers = null;
-      disposeObject(dead, { keepMaterials: borrowedMaterials, skipMaterials: disposedMaterials });
+      disposeObject(dead, { keepMaterials, skipMaterials: disposedMaterials });
       dead.removeFromParent();
     }
     if (pendingJointMesh) {
       const dead = pendingJointMesh;
       pendingJointMesh = null;
-      disposeObject(dead, { keepMaterials: borrowedMaterials, skipMaterials: disposedMaterials });
+      disposeObject(dead, { keepMaterials, skipMaterials: disposedMaterials });
     }
     if (activeScratch) {
       const dead = activeScratch;
       activeScratch = null;
-      disposeObject(dead, { keepMaterials: borrowedMaterials, skipMaterials: disposedMaterials });
+      disposeObject(dead, { keepMaterials, skipMaterials: disposedMaterials });
     }
-    disposeObject(root, { keepMaterials: borrowedMaterials, skipMaterials: disposedMaterials });
+    disposeObject(root, { keepMaterials, skipMaterials: disposedMaterials });
     if (neutralGroup && !neutralReleased) {
       neutralReleased = true;
-      const keepNeutral = new Set(borrowedMaterials);
+      const keepNeutral = new Set(keepMaterials);
       const retainLiveNeutral = source => {
         const seen = new Set();
         while (source && neutralHandoffs.has(source) && !seen.has(source)) {
@@ -2928,6 +2999,8 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
   }
   if (!bakeSource && !previous) for (const child of root.children) child.userData.scheduleBedPlantCards?.();
   if (!bakeSource) root.userData.plantCosts = createPlantCosts(root, plan, bedPlantRecords(plan, plantMixMap()), tier);
+  trackingMats = false;
+  root.userData.materials = backingMats;
   return { group: root, triangles };
   } catch (error) {
     cleanupRejected();

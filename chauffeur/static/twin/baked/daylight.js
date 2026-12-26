@@ -619,7 +619,7 @@ function makeShadowTarget(size) {
 // backing storage to 1x1 when WebGL2 accepts a depth-only framebuffer.
 function stripShadowColorAttachment(renderer) {
     const gl = renderer.getContext?.();
-    if (!gl || !gl.getFramebufferAttachmentParameter || !gl.drawBuffers
+    if (!gl || gl.isContextLost?.() || !gl.getFramebufferAttachmentParameter || !gl.drawBuffers
         || !gl.framebufferTexture2D || !gl.bindTexture || !gl.texImage2D) {
         return false;
     }
@@ -2119,7 +2119,18 @@ function makeCrownSamplePass() {
     let target = null, capacityPx = 0, readBuf = null, pbo = null, sync = null, pendingCrowns = 0, pollCount = 0;
     let cachedCrowns = null, stepDistAttr = null;
 
+    function forgetContext() {
+        pbo = null;
+        sync = null;
+        pendingCrowns = 0;
+        pollCount = 0;
+    }
+
     function clearPending(gl) {
+        if (gl?.isContextLost?.()) {
+            forgetContext();
+            return;
+        }
         if (sync && gl?.deleteSync) gl.deleteSync(sync);
         sync = null;
         pendingCrowns = 0;
@@ -2130,7 +2141,10 @@ function makeCrownSamplePass() {
         if (pxCount <= capacityPx && target) return;
         clearPending(gl);
         if (target) target.dispose();
-        if (pbo && gl?.deleteBuffer) { gl.deleteBuffer(pbo); pbo = null; }
+        if (pbo) {
+            if (gl && !gl.isContextLost?.() && gl.deleteBuffer) gl.deleteBuffer(pbo);
+            pbo = null;
+        }
         capacityPx = Math.max(16 * SAMPLES_PER_CROWN, pxCount);
         target = new THREE.WebGLRenderTarget(capacityPx, 1, {
             format: THREE.RGBAFormat,
@@ -2200,6 +2214,10 @@ function makeCrownSamplePass() {
     function renderPass(renderer, orthoCam, crowns, shadowTexture, fit, sunDir, softRadiusUv, {useObbExit, combineMin, readback}) {
         const n = crowns?.length || 0;
         const gl = renderer.getContext?.();
+        if (gl?.isContextLost?.()) {
+            forgetContext();
+            return {pending: false, bytes: null, lost: true};
+        }
         if (readback) clearPending(gl);
         if (!n || !renderer.readRenderTargetPixels) return {pending: false, bytes: null};
         const pxCount = n * SAMPLES_PER_CROWN;
@@ -2231,25 +2249,53 @@ function makeCrownSamplePass() {
         renderer.state.buffers.color.setMask(true);
         renderer.render(scene, orthoCam);
         if (!readback) return {pending: false, bytes: null};
-
-        // Use non-blocking WebGL2 PBO + fenceSync so the shadow pass never stalls the pipeline.
-        if (gl && gl.PIXEL_PACK_BUFFER && gl.fenceSync && gl.getBufferSubData) {
-            if (!pbo) {
-                pbo = gl.createBuffer();
-                gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
-                gl.bufferData(gl.PIXEL_PACK_BUFFER, capacityPx * 4, gl.STREAM_READ);
-            } else {
-                gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
-            }
-            gl.readPixels(0, 0, pxCount, 1, gl.RGBA, gl.UNSIGNED_BYTE, 0);
-            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-            sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-            pendingCrowns = n;
-            pollCount = 0;
-            return {pending: true, bytes: null};
+        if (gl?.isContextLost?.()) {
+            forgetContext();
+            return {pending: false, bytes: null, lost: true};
         }
 
-        renderer.readRenderTargetPixels(target, 0, 0, pxCount, 1, readBuf);
+        // Use non-blocking WebGL2 PBO + fenceSync so the shadow pass never stalls the pipeline.
+        if (gl && gl.PIXEL_PACK_BUFFER && gl.fenceSync && gl.getBufferSubData && gl.createBuffer) {
+            if (!pbo) {
+                const nextPbo = gl.createBuffer();
+                if (nextPbo) {
+                    pbo = nextPbo;
+                    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+                    gl.bufferData(gl.PIXEL_PACK_BUFFER, capacityPx * 4, gl.STREAM_READ);
+                    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+                }
+            }
+            if (pbo && !gl.isContextLost?.()) {
+                gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+                gl.readPixels(0, 0, pxCount, 1, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+                gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+                const nextSync = gl.isContextLost?.() ? null : gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+                if (nextSync && !gl.isContextLost?.()) {
+                    sync = nextSync;
+                    pendingCrowns = n;
+                    pollCount = 0;
+                    return {pending: true, bytes: null};
+                }
+            }
+            if (gl.isContextLost?.()) {
+                forgetContext();
+                return {pending: false, bytes: null, lost: true};
+            }
+        }
+
+        try {
+            renderer.readRenderTargetPixels(target, 0, 0, pxCount, 1, readBuf);
+        } catch {
+            if (gl?.isContextLost?.()) {
+                forgetContext();
+                return {pending: false, bytes: null, lost: true};
+            }
+            return {pending: false, bytes: null, failed: true};
+        }
+        if (gl?.isContextLost?.()) {
+            forgetContext();
+            return {pending: false, bytes: null, lost: true};
+        }
         return {pending: false, bytes: averageCrownSamples(readBuf, n)};
     }
 
@@ -2276,39 +2322,71 @@ function makeCrownSamplePass() {
             });
         },
         flush(renderer) {
-            if (sync) renderer.getContext?.()?.flush?.();
+            const gl = renderer.getContext?.();
+            if (sync && gl && !gl.isContextLost?.()) gl.flush?.();
         },
         poll(renderer) {
             if (!sync || !pendingCrowns) return {done: true, bytes: null};
             const gl = renderer.getContext?.();
             if (!gl || gl.isContextLost?.()) {
-                clearPending(gl);
-                return {done: true, bytes: null};
+                forgetContext();
+                return {done: true, bytes: null, lost: true};
             }
-            const status = gl.clientWaitSync(sync, 0, 0);
-            if (status === gl.TIMEOUT_EXPIRED) {
+            const ALREADY_SIGNALED = gl.ALREADY_SIGNALED ?? 0x911A;
+            const TIMEOUT_EXPIRED = gl.TIMEOUT_EXPIRED ?? 0x911B;
+            const CONDITION_SATISFIED = gl.CONDITION_SATISFIED ?? 0x911C;
+            const isSignaled = s => s === ALREADY_SIGNALED || s === CONDITION_SATISFIED;
+            let status = gl.clientWaitSync(sync, 0, 0);
+            if (status === TIMEOUT_EXPIRED) {
                 pollCount++;
                 if (pollCount < 30) return {done: false, bytes: null};
-                gl.clientWaitSync(sync, gl.SYNC_FLUSH_COMMANDS_BIT, 5_000_000);
+                status = gl.clientWaitSync(sync, gl.SYNC_FLUSH_COMMANDS_BIT, 5_000_000);
             }
             const n = pendingCrowns;
-            gl.deleteSync(sync);
+            const activeSync = sync;
             sync = null;
             pendingCrowns = 0;
             pollCount = 0;
+            if (gl.isContextLost?.()) {
+                forgetContext();
+                return {done: true, bytes: null, lost: true};
+            }
+            gl.deleteSync?.(activeSync);
+            if (!isSignaled(status) || !pbo) {
+                return {done: true, bytes: null, failed: true};
+            }
             const raw = new Uint8Array(n * SAMPLES_PER_CROWN * 4);
-            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
-            gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, raw);
-            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+            try {
+                gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+                gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, raw);
+                gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+            } catch {
+                if (gl.isContextLost?.()) {
+                    forgetContext();
+                    return {done: true, bytes: null, lost: true};
+                }
+                return {done: true, bytes: null, failed: true};
+            }
+            if (gl.isContextLost?.()) {
+                forgetContext();
+                return {done: true, bytes: null, lost: true};
+            }
             return {done: true, bytes: averageCrownSamples(raw, n)};
         },
         cancel(renderer) {
             clearPending(renderer?.getContext?.());
         },
+        onContextLost() {
+            forgetContext();
+        },
         dispose(renderer) {
             const gl = renderer?.getContext?.();
-            clearPending(gl);
-            if (pbo && gl?.deleteBuffer) { gl.deleteBuffer(pbo); pbo = null; }
+            if (gl?.isContextLost?.()) {
+                forgetContext();
+            } else {
+                clearPending(gl);
+                if (pbo && gl?.deleteBuffer) { gl.deleteBuffer(pbo); pbo = null; }
+            }
             if (target) { target.dispose(); target = null; }
             geometry.dispose();
             material.dispose();
@@ -2335,7 +2413,10 @@ export function createDaylight({
     }
     const {page, pages, vertexPages = 0} = manifest;
     const totalPages = pages + vertexPages;
-    const moveCosine = Math.cos(Math.max(0, sunThreshold));
+    const MAX_CROWN_READBACK_TRIES = 3;
+    const moveChord = 2 * Math.sin(
+        Math.max(0, Math.min(Math.PI, Number.isFinite(sunThreshold) ? sunThreshold : DEFAULT_SUN_THRESHOLD)) * 0.5,
+    );
     const preserve = preserveRenderer(renderer);
     const orthoCam = new THREE.Camera();
     const shadowCam = new THREE.OrthographicCamera(-10, 10, 10, -10, 1, 100);
@@ -2382,6 +2463,7 @@ export function createDaylight({
     let renderedCasterGeneration = -1;
     let sunEpoch = 0;
     let lastWrittenCrown = null;
+    let crownFailure = null;
     let dirtyPlantCasters = false;
     let lastYardCardsVersion = 0;
     let yardNodes = [];
@@ -2402,14 +2484,25 @@ export function createDaylight({
         return false;
     }
 
+    function crownReadbackSuppressed(now) {
+        return Boolean(
+            crownFailure
+            && crownFailure.count >= MAX_CROWN_READBACK_TRIES
+            && crownFailure.sunEpoch === sunEpoch
+            && sameCrownSnapshot(crownFailure, now),
+        );
+    }
+
     function crownSampleOwed() {
         if (!sunActiveFor(current)) return false;
         if (!renderer.readRenderTargetPixels) return false;
         const now = captureCrownSnapshot();
         if (!now.crowns.length) return false;
-        if (!lastWrittenCrown) return true;
-        if (lastWrittenCrown.sunEpoch !== sunEpoch) return true;
-        return !sameCrownSnapshot(lastWrittenCrown, now);
+        if (lastWrittenCrown && lastWrittenCrown.sunEpoch === sunEpoch && sameCrownSnapshot(lastWrittenCrown, now)) {
+            return false;
+        }
+        if (crownReadbackSuppressed(now)) return false;
+        return true;
     }
 
     function isSettled() {
@@ -2477,6 +2570,7 @@ export function createDaylight({
         shadowDraws: 0,
         shadowTriangles: 0,
         shadowPasses: 0,
+        crownReadbackFailures: 0,
         lastRedrawMs: 0,
         largestStepMs: 0,
         pageMs: [],
@@ -2632,7 +2726,14 @@ export function createDaylight({
 
     function sunMovedBeyondThreshold(a, b) {
         if (!a || !b) return true;
-        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] < moveCosine;
+        if (a === b || (a[0] === b[0] && a[1] === b[1] && a[2] === b[2])) return false;
+        const la = Math.hypot(a[0], a[1], a[2]);
+        const lb = Math.hypot(b[0], b[1], b[2]);
+        if (la <= 1e-8 || lb <= 1e-8) return true;
+        const dx = a[0] / la - b[0] / lb;
+        const dy = a[1] / la - b[1] / lb;
+        const dz = a[2] / la - b[2] / lb;
+        return Math.hypot(dx, dy, dz) > moveChord + 1e-12;
     }
 
     function startJob(mode = 'full') {
@@ -2660,6 +2761,7 @@ export function createDaylight({
             crownHouseDone: false,
             crownPending: false,
             crownSunBytes: null,
+            crownFailed: false,
             totalMs: 0,
             largestStepMs: 0,
             pageMs: new Array(totalPages).fill(0),
@@ -2730,10 +2832,11 @@ export function createDaylight({
                     renderer, orthoCam, snap.crowns, shadowTarget.depthTexture,
                     fit, job.sunDir, softRadiusUv, !hasPlants,
                 );
-                job.crownHouseDone = true;
+                job.crownHouseDone = !res.lost;
                 if (!hasPlants) {
                     job.crownPending = res.pending;
                     if (res.bytes) job.crownSunBytes = res.bytes;
+                    else if (res.failed) job.crownFailed = true;
                 }
             }
         }
@@ -2765,11 +2868,13 @@ export function createDaylight({
                 );
                 job.crownPending = res.pending;
                 if (res.bytes) job.crownSunBytes = res.bytes;
+                else if (res.failed) job.crownFailed = true;
             } else {
                 // Crown list arrived or changed after Stage 1: drop Stage 1; crownSampleOwed() keeps it pending.
                 crownSamplePass.cancel(renderer);
                 job.crownPending = false;
                 job.crownSunBytes = null;
+                job.crownFailed = false;
             }
         }
         job.plantBatchIndex = -1;
@@ -2837,11 +2942,26 @@ export function createDaylight({
             notifiedSunRgb = current.sun.rgb;
             syncDirectUniforms();
         }
-        if (job.crownSunBytes) {
+        const gl = renderer.getContext?.();
+        const contextHealthy = !lost && !gl?.isContextLost?.();
+        if (job.crownSunBytes && contextHealthy) {
             const now = captureCrownSnapshot();
             if (job.crownSnapshot && sameCrownSnapshot(job.crownSnapshot, now)) {
                 plantsRef?.setCrownSun?.(job.crownSunBytes);
                 lastWrittenCrown = {...now, sunEpoch};
+                crownFailure = null;
+            }
+        } else if (job.crownFailed && contextHealthy) {
+            const now = captureCrownSnapshot();
+            if (job.crownSnapshot && sameCrownSnapshot(job.crownSnapshot, now)) {
+                if (crownFailure && crownFailure.sunEpoch === sunEpoch && sameCrownSnapshot(crownFailure, now)) {
+                    crownFailure.count += 1;
+                } else {
+                    crownFailure = {...now, sunEpoch, count: 1};
+                }
+                if (crownFailure.count === MAX_CROWN_READBACK_TRIES) {
+                    metrics.crownReadbackFailures += 1;
+                }
             }
         }
         releaseTransient();
@@ -2916,6 +3036,7 @@ export function createDaylight({
             if (pollMs > job.largestStepMs) job.largestStepMs = pollMs;
             job.crownPending = false;
             if (res.bytes) job.crownSunBytes = res.bytes;
+            else if (res.failed) job.crownFailed = true;
             job.phase = 'finish';
             finishJob();
             return !isSettled();
@@ -3098,10 +3219,11 @@ export function createDaylight({
         cacheReady = false;
         renderedCasterGeneration = -1;
         lastWrittenCrown = null;
+        crownFailure = null;
         needsWarmup = true;
         if (setupState?.uploadedPages) setupState.uploadedPages.fill(0);
         if (cacheActive) { cacheActive.dispose(); cacheActive = null; }
-        crownSamplePass.cancel(renderer);
+        crownSamplePass.onContextLost();
         releaseTransient();
     }
 
@@ -3124,6 +3246,7 @@ export function createDaylight({
                 crownSamplePass.cancel(renderer);
                 job.crownPending = false;
                 job.crownSunBytes = null;
+                job.crownFailed = false;
                 if (job.mode === 'crowns-only') {
                     releaseTransient();
                     job = null;
@@ -3169,6 +3292,7 @@ export function createDaylight({
             };
             return {
                 ...metrics,
+                crownReadbackFailed: crownReadbackSuppressed(captureCrownSnapshot()),
                 activeSunDir: activeSunDir?.slice() ?? null,
                 pageMs: [...metrics.pageMs],
                 pages: {surface: pages, vertex: vertexPages},

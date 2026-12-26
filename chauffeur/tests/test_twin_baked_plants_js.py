@@ -452,6 +452,220 @@ const approx = (a, b, tol = 1e-5, msg = '') => {
         plainMat.dispose();
     }
 
+    // Round 3 Finding 4: thin geometry wrappers refresh metadata on source changes without copying vertex data,
+    //                    and direct disposal via ordinary scene teardown preserves shared buffers for siblings.
+    {
+        const s4 = new THREE.Scene();
+        const srcGeo = plantCardPlane(2.0, 2.0, 0); // 4 verts, 2 tris (6 indices)
+        srcGeo.computeBoundingBox();
+        srcGeo.computeBoundingSphere();
+        srcGeo.clearGroups();
+        srcGeo.addGroup(0, 6, 0);
+        const m1 = new THREE.Mesh(srcGeo, bedMat);
+        const m2 = new THREE.Mesh(srcGeo, bedMat);
+        m1.position.set(0, 0, 0);
+        m2.position.set(10, 0, 0);
+        s4.add(m1, m2);
+
+        const p4 = createBakedPlants({renderer: {}, scene: s4});
+        p4.apply();
+        const w1 = m1.geometry, w2 = m2.geometry;
+        assert.notEqual(w1, srcGeo);
+        assert.notEqual(w2, srcGeo);
+        assert.notEqual(w1, w2);
+
+        // 4a: Replace index, drawRange, groups, morphAttributes, morphTargetsRelative, boundingBox, boundingSphere
+        const newIndex = new THREE.Uint16BufferAttribute([0, 1, 2], 1); // keep only triangle 0 (drop triangle 1!)
+        srcGeo.setIndex(newIndex);
+        srcGeo.setDrawRange(0, 3);
+        srcGeo.clearGroups();
+        srcGeo.addGroup(0, 3, 0);
+        const morphPos = new THREE.Float32BufferAttribute(new Float32Array(srcGeo.attributes.position.array.length), 3);
+        srcGeo.morphAttributes = {position: [morphPos]};
+        srcGeo.morphTargetsRelative = true;
+        srcGeo.boundingBox = new THREE.Box3(new THREE.Vector3(-1, 0, -0.5), new THREE.Vector3(1, 2, 0.5));
+        srcGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1, 0), 1.5);
+        p4.apply();
+
+        assert.equal(m1.geometry, w1, 'R3.4a: wrapper reused in place when shade size unchanged');
+        assert.equal(w1.index, newIndex, 'R3.4a: wrapper 1 refreshed index without copying');
+        assert.equal(w2.index, newIndex, 'R3.4a: wrapper 2 refreshed index without copying');
+        assert.equal(w1.drawRange.start, 0);
+        assert.equal(w1.drawRange.count, 3, 'R3.4a: wrapper 1 refreshed drawRange');
+        assert.equal(w2.drawRange.count, 3, 'R3.4a: wrapper 2 refreshed drawRange');
+        assert.equal(w1.groups, srcGeo.groups, 'R3.4a: wrapper 1 refreshed groups');
+        assert.equal(w2.groups, srcGeo.groups, 'R3.4a: wrapper 2 refreshed groups');
+        assert.equal(w1.morphAttributes, srcGeo.morphAttributes, 'R3.4a: wrapper 1 refreshed morphAttributes');
+        assert.equal(w1.morphTargetsRelative, true, 'R3.4a: wrapper 1 refreshed morphTargetsRelative');
+        assert.ok(w1.boundingBox.equals(srcGeo.boundingBox), 'R3.4a: wrapper 1 refreshed boundingBox');
+        assert.ok(w1.boundingSphere.equals(srcGeo.boundingSphere), 'R3.4a: wrapper 1 refreshed boundingSphere');
+
+        // Raycaster must respect refreshed index/drawRange (triangle 1 dropped -> ray at upper-right misses!)
+        const raycaster = new THREE.Raycaster();
+        m1.updateMatrixWorld(true);
+        // Triangle 0 uses vertices (0, 1, 2); vertex 3 is the dropped corner (+x, +y). Cast near corner 3:
+        const v0 = new THREE.Vector3().fromBufferAttribute(srcGeo.attributes.position, 0);
+        const v1 = new THREE.Vector3().fromBufferAttribute(srcGeo.attributes.position, 1);
+        const v2 = new THREE.Vector3().fromBufferAttribute(srcGeo.attributes.position, 2);
+        const v3 = new THREE.Vector3().fromBufferAttribute(srcGeo.attributes.position, 3);
+        const tri0Center = v0.clone().add(v1).add(v2).multiplyScalar(1 / 3);
+        const tri1Only = v3.clone().lerp(v1.clone().add(v2).multiplyScalar(0.5), 0.15);
+        raycaster.set(new THREE.Vector3(tri0Center.x, tri0Center.y, 5), new THREE.Vector3(0, 0, -1));
+        assert.equal(raycaster.intersectObject(m1, false).length, 1, 'R3.4a: ray hits retained triangle 0');
+        raycaster.set(new THREE.Vector3(tri1Only.x, tri1Only.y, 5), new THREE.Vector3(0, 0, -1));
+        assert.equal(raycaster.intersectObject(m1, false).length, 0, 'R3.4a: ray does not hit dropped triangle 1');
+
+        // Replace position attribute (same vertex count, shifted crown) -> must refresh & count as change!
+        const shiftedPos = srcGeo.attributes.position.clone();
+        for (let i = 0; i < shiftedPos.count; i++) shiftedPos.setY(i, shiftedPos.getY(i) + 3.0);
+        srcGeo.setAttribute('position', shiftedPos);
+        const revBeforeShift = p4.revision;
+        const shiftChanged = p4.apply();
+        assert.equal(shiftChanged, true, 'R3.4a: replacing position attribute shifting crowns counts as change');
+        assert.equal(p4.revision, revBeforeShift + 1, 'R3.4a: revision bumped when crown shifts');
+        assert.equal(w1.attributes.position, shiftedPos, 'R3.4a: wrapper 1 points directly to new position attribute');
+        assert.equal(w2.attributes.position, shiftedPos, 'R3.4a: wrapper 2 points directly to new position attribute');
+        assert.ok(p4.crowns()[0].center[1] > 3.5, 'R3.4a: extracted crown reflects new position');
+
+        // Replace attributes with a different vertex count (shade size depends on it!) -> must resize & count as change!
+        const biggerGeo = plantCardPlane(2.0, 2.0, 0);
+        const doublePos = new Float32Array(biggerGeo.attributes.position.array.length * 2);
+        doublePos.set(biggerGeo.attributes.position.array, 0);
+        doublePos.set(biggerGeo.attributes.position.array, biggerGeo.attributes.position.array.length);
+        const doubleUv = new Float32Array(biggerGeo.attributes.uv.array.length * 2);
+        doubleUv.set(biggerGeo.attributes.uv.array, 0);
+        doubleUv.set(biggerGeo.attributes.uv.array, biggerGeo.attributes.uv.array.length);
+        const doubleCrown = new Float32Array(biggerGeo.attributes.plantCardCrown.array.length * 2);
+        doubleCrown.set(biggerGeo.attributes.plantCardCrown.array, 0);
+        doubleCrown.set(biggerGeo.attributes.plantCardCrown.array, biggerGeo.attributes.plantCardCrown.array.length);
+        const newPosAttr = new THREE.BufferAttribute(doublePos, 3);
+        srcGeo.setAttribute('position', newPosAttr);
+        srcGeo.setAttribute('uv', new THREE.BufferAttribute(doubleUv, 2));
+        srcGeo.setAttribute('plantCardCrown', new THREE.BufferAttribute(doubleCrown, 9));
+        srcGeo.setIndex(null);
+        srcGeo.setDrawRange(0, Infinity);
+        const revBeforeResize = p4.revision;
+        const resizeChanged = p4.apply();
+        assert.equal(resizeChanged, true, 'R3.4a: vertex count change counts as change');
+        assert.equal(p4.revision, revBeforeResize + 1);
+        assert.equal(m1.geometry.attributes.position, newPosAttr, 'R3.4a: resized wrapper still shares source position');
+        assert.equal(m1.geometry.attributes.plantSunShade.count, 8, 'R3.4a: wrapper 1 shade attribute resized to 8');
+        assert.equal(m2.geometry.attributes.plantSunShade.count, 8, 'R3.4a: wrapper 2 shade attribute resized to 8');
+        biggerGeo.dispose();
+        p4.dispose();
+
+        // 4b: Direct disposal of one wrapper with the vendored Three.js WebGLRenderer disposal handler
+        //     while its sibling stays in the scene must NOT delete shared GPU buffers!
+        const makeVendoredFakeGl = () => {
+            let nextId = 1;
+            const deletedBuffers = new Set();
+            const bufferByArray = new Map();
+            const boundDuringDraw = [];
+            const bound = {};
+            const gl = new Proxy({
+                ARRAY_BUFFER: 0x8892, ELEMENT_ARRAY_BUFFER: 0x8893,
+                STATIC_DRAW: 0x88E4, DYNAMIC_DRAW: 0x88E8,
+                FLOAT: 0x1406, UNSIGNED_SHORT: 0x1403, UNSIGNED_INT: 0x1405,
+                TEXTURE_2D: 0x0DE1, TEXTURE0: 0x84C0, RGBA: 0x1908, UNSIGNED_BYTE: 0x1401,
+                CLAMP_TO_EDGE: 0x812F, LINEAR: 0x2601, NEAREST: 0x2600,
+                COLOR_BUFFER_BIT: 0x4000, DEPTH_BUFFER_BIT: 0x0100, STENCIL_BUFFER_BIT: 0x0400,
+                VERSION: 0x1F02, MAX_TEXTURE_IMAGE_UNITS: 0x8872, MAX_VERTEX_TEXTURE_IMAGE_UNITS: 0x8B4C,
+                MAX_TEXTURE_SIZE: 0x0D33, MAX_CUBE_MAP_TEXTURE_SIZE: 0x851C, MAX_VERTEX_ATTRIBS: 0x8869,
+                MAX_VERTEX_UNIFORM_VECTORS: 0x8DFB, MAX_VARYING_VECTORS: 0x8DFC, MAX_FRAGMENT_UNIFORM_VECTORS: 0x8DFD,
+                MAX_SAMPLES: 0x8D57, MAX_COMBINED_TEXTURE_IMAGE_UNITS: 0x8B4D,
+                SCISSOR_TEST: 0x0C11, DEPTH_TEST: 0x0B71, BLEND: 0x0BE2, CULL_FACE: 0x0B44,
+                FRONT: 0x0404, BACK: 0x0405, CCW: 0x0901, CW: 0x0900,
+                LESS: 0x0201, LEQUAL: 0x0203, ALWAYS: 0x0207,
+                FUNC_ADD: 0x8006, SRC_ALPHA: 0x0302, ONE_MINUS_SRC_ALPHA: 0x0303, ONE: 1, ZERO: 0,
+                COMPILE_STATUS: 0x8B81, LINK_STATUS: 0x8B82, ACTIVE_UNIFORMS: 0x8B86, ACTIVE_ATTRIBUTES: 0x8B89,
+                VERTEX_SHADER: 0x8B31, FRAGMENT_SHADER: 0x8B30, TRIANGLES: 0x0004,
+                FRAMEBUFFER: 0x8D40, FRAMEBUFFER_COMPLETE: 0x8CD5,
+                canvas: {width: 64, height: 64, style: {}, addEventListener() {}, removeEventListener() {}},
+                getContextAttributes: () => ({alpha: true, depth: true, stencil: true, antialias: false, premultipliedAlpha: true}),
+                getExtension: () => null,
+                getParameter: p => {
+                    if (p === 0x1F02) return 'WebGL 2.0 (Fake)';
+                    if (p === 0x8872 || p === 0x8B4C || p === 0x8B4D || p === 0x8869) return 16;
+                    if (p === 0x0D33 || p === 0x851C) return 4096;
+                    if (p === 0x8DFB || p === 0x8DFD) return 256;
+                    if (p === 0x8DFC) return 32;
+                    if (p === 0x8D57) return 4;
+                    return 0;
+                },
+                getShaderPrecisionFormat: () => ({rangeMin: 127, rangeMax: 127, precision: 23}),
+                createBuffer: () => ({id: nextId++}),
+                bindBuffer: (target, buf) => { bound[target] = buf; if (buf) boundDuringDraw.push(buf); },
+                bufferData: (target, data) => { if (bound[target] && data) bufferByArray.set(data, bound[target]); },
+                deleteBuffer: buf => { if (buf) deletedBuffers.add(buf); },
+                createVertexArray: () => ({vao: nextId++}),
+                deleteVertexArray: () => {},
+                bindVertexArray: () => {},
+                createFramebuffer: () => ({fbo: nextId++}),
+                deleteFramebuffer: () => {},
+                createTexture: () => ({tex: nextId++}),
+                deleteTexture: () => {},
+                createProgram: () => ({prog: nextId++}),
+                createShader: () => ({sh: nextId++}),
+                getShaderParameter: () => true,
+                getProgramParameter: (_p, k) => k === 0x8B82 ? true : 0,
+                getShaderInfoLog: () => '',
+                getProgramInfoLog: () => '',
+                checkFramebufferStatus: () => 0x8CD5,
+                isContextLost: () => false,
+            }, {
+                get(target, prop) { return prop in target ? target[prop] : () => {}; },
+            });
+            return {gl, deletedBuffers, bufferByArray, boundDuringDraw};
+        };
+
+        const {gl: fakeGl, deletedBuffers, bufferByArray, boundDuringDraw} = makeVendoredFakeGl();
+        const glRenderer = new THREE.WebGLRenderer({canvas: fakeGl.canvas, context: fakeGl});
+        const sDispose = new THREE.Scene();
+        const cam = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+        cam.position.set(0, 2, 10);
+        const sharedCardGeo = plantCardPlane(2.0, 2.0, 0);
+        const sibling1 = new THREE.Mesh(sharedCardGeo, bedMat);
+        const sibling2 = new THREE.Mesh(sharedCardGeo, bedMat);
+        sibling1.position.set(-2, 0, 0);
+        sibling2.position.set(2, 0, 0);
+        sDispose.add(sibling1, sibling2);
+
+        const pDispose = createBakedPlants({renderer: glRenderer, scene: sDispose});
+        pDispose.apply();
+        glRenderer.render(sDispose, cam);
+
+        const posBuf = bufferByArray.get(sharedCardGeo.attributes.position.array);
+        const uvBuf = bufferByArray.get(sharedCardGeo.attributes.uv.array);
+        const crownBuf = bufferByArray.get(sharedCardGeo.attributes.plantCardCrown.array);
+        const idxBuf = bufferByArray.get(sharedCardGeo.index.array);
+        const shadeBuf1 = bufferByArray.get(sibling1.geometry.attributes.plantSunShade.array);
+        const shadeBuf2 = bufferByArray.get(sibling2.geometry.attributes.plantSunShade.array);
+        assert.ok(posBuf && uvBuf && crownBuf && idxBuf && shadeBuf1 && shadeBuf2,
+            'R3.4b: vendored WebGLRenderer uploaded all shared and per-wrapper buffers');
+
+        // Ordinary scene teardown removes sibling1 and disposes its wrapper geometry directly!
+        sDispose.remove(sibling1);
+        sibling1.geometry.dispose();
+
+        assert.equal(deletedBuffers.has(shadeBuf1), true, 'R3.4b: departing wrapper frees its own plantSunShade buffer');
+        assert.equal(deletedBuffers.has(posBuf), false, 'R3.4b: shared position buffer MUST stay alive for sibling');
+        assert.equal(deletedBuffers.has(uvBuf), false, 'R3.4b: shared uv buffer MUST stay alive for sibling');
+        assert.equal(deletedBuffers.has(crownBuf), false, 'R3.4b: shared plantCardCrown buffer MUST stay alive for sibling');
+        assert.equal(deletedBuffers.has(idxBuf), false, 'R3.4b: shared index buffer MUST stay alive for sibling');
+        assert.equal(deletedBuffers.has(shadeBuf2), false, 'R3.4b: staying sibling shade buffer MUST stay alive');
+
+        // Staying sibling renders cleanly without touching any deleted buffer
+        boundDuringDraw.length = 0;
+        glRenderer.render(sDispose, cam);
+        for (const b of boundDuringDraw) {
+            assert.equal(deletedBuffers.has(b), false, 'R3.4b: staying sibling must not bind any deleted buffer');
+        }
+        pDispose.dispose();
+        sharedCardGeo.dispose();
+        glRenderer.dispose();
+        srcGeo.dispose();
+    }
+
     colorMap.dispose();
     surfaceMap.dispose();
     instGeo.dispose();
@@ -1063,6 +1277,119 @@ for (const tier of ['low', 'medium', 'high', 'max']) {
             THREE.BufferGeometry.prototype.dispose = origGeoDispose;
             THREE.Material.prototype.dispose = origMatDispose;
         }
+    }
+
+    // Round 3 Finding 5: cleanupRejected() must track build-owned materials and writes only,
+    //                    leaving concurrent caller insertions untouched and restoring replaced entries only if still ours.
+    {
+        let rejectReady, markReadyAwaited, readyReads = 0;
+        const readyAwaited = new Promise(r => { markReadyAwaited = r; });
+        const deferredReady = new Promise((_res, rej) => { rejectReady = rej; });
+        const gateMat = new THREE.MeshStandardMaterial({name: 'deferred-gate'});
+        Object.defineProperty(gateMat.userData, 'ready', {
+            get() {
+                readyReads++;
+                // Read 1 happens inside pool before water-ripples is written; gate on Read 2 (final readiness wait)
+                if (readyReads < 2) return Promise.resolve();
+                markReadyAwaited();
+                return deferredReady;
+            },
+            enumerable: true, configurable: true,
+        });
+
+        const callerMats = new Map(prevYard.userData.materials);
+        callerMats.set('injected:gate', gateMat);
+
+        // Pre-populate a key that this build will replace (water-ripples:pool:0) so we can verify restoration
+        const poolPlan = {
+            buildings: [],
+            site: {
+                lot: [[-40, -40], [40, -40], [40, 40], [-40, 40]],
+                pool: {
+                    id: 'pool:0',
+                    polygon: [[-10, -10], [10, -10], [10, 10], [-10, 10]],
+                    depth: 5,
+                    drive: {entity: 'switch.pool_pump'},
+                },
+                planting: nextPlan.site.planting,
+            },
+        };
+        const oldReplacedMat = new THREE.MeshStandardMaterial({name: 'caller-old-water'});
+        let oldReplacedDisposed = 0;
+        oldReplacedMat.addEventListener('dispose', () => oldReplacedDisposed++);
+        callerMats.set('water-ripples:pool:0', oldReplacedMat);
+
+        // Also pre-populate a second key that we will overwrite from the caller side mid-build
+        const callerMat = new THREE.MeshStandardMaterial({name: 'caller-concurrent'});
+        const callerTex = new THREE.DataTexture(new Uint8Array([10, 20, 30, 255]), 1, 1, THREE.RGBAFormat);
+        callerMat.map = callerTex;
+        let callerMatDisposed = 0, callerTexDisposed = 0;
+        callerMat.addEventListener('dispose', () => callerMatDisposed++);
+        callerTex.addEventListener('dispose', () => callerTexDisposed++);
+
+        const callerOverrideMat = new THREE.MeshStandardMaterial({name: 'caller-override-pine'});
+        let callerOverrideDisposed = 0;
+        callerOverrideMat.addEventListener('dispose', () => callerOverrideDisposed++);
+
+        const poolStart = plantCasterPoolSize();
+        const buildPromise = buildYard(poolPlan, kit, 'low', {
+            viewing: true, renderer, canPrebake: () => false, bakedPlantCards: true,
+            previous: prevYard, materials: callerMats,
+        });
+
+        // Wait until the build has written its materials and reached the ready gate
+        await readyAwaited;
+        const builtWaterMat = callerMats.get('water-ripples:pool:0');
+        assert.notEqual(builtWaterMat, oldReplacedMat, 'R3.5 setup: build replaced water-ripples:pool:0');
+        let builtWaterDisposed = 0;
+        builtWaterMat.addEventListener('dispose', () => builtWaterDisposed++);
+
+        // Find the Pine plant_card key that this build inserted, and overwrite it from the caller side
+        const pineKey = [...callerMats.keys()].find(k => k.startsWith('plant_card:') && k.includes('Pine Medium'));
+        assert.ok(pineKey, 'R3.5 setup: build inserted Pine Medium card key');
+        const builtPineMat = callerMats.get(pineKey);
+        let builtPineDisposed = 0;
+        builtPineMat.addEventListener('dispose', () => builtPineDisposed++);
+        callerMats.set(pineKey, callerOverrideMat);
+
+        // Concurrently insert a brand-new caller-owned material while the build is waiting!
+        callerMats.set('caller:concurrent', callerMat);
+
+        // Reject the build
+        rejectReady(new Error('simulated concurrent rejection'));
+        let gotReject = false;
+        try { await buildPromise; } catch (e) { gotReject = /simulated concurrent rejection/.test(String(e)); }
+        assert.equal(gotReject, true, 'R3.5: build rejected as expected');
+
+        // 1. Concurrent caller insertion stays untouched and undisposed
+        assert.equal(callerMats.get('caller:concurrent'), callerMat, 'R3.5: concurrent caller entry must remain in map');
+        assert.equal(callerMatDisposed, 0, 'R3.5: concurrent caller material must not be disposed');
+        assert.equal(callerTexDisposed, 0, 'R3.5: concurrent caller texture must not be disposed');
+
+        // 2. Entry replaced by this build (still holding ours) is put back, and ours is disposed
+        assert.equal(callerMats.get('water-ripples:pool:0'), oldReplacedMat, 'R3.5: replaced entry put back when map still held ours');
+        assert.equal(oldReplacedDisposed, 0, 'R3.5: original replaced material must not be disposed');
+        assert.equal(builtWaterDisposed, 1, 'R3.5: build replacement material disposed once');
+
+        // 3. Entry written by this build then overwritten by caller keeps caller's override, while ours is disposed
+        assert.equal(callerMats.get(pineKey), callerOverrideMat, 'R3.5: caller override kept when map no longer holds ours');
+        assert.equal(callerOverrideDisposed, 0, 'R3.5: caller override material must not be disposed');
+        assert.equal(builtPineDisposed, 1, 'R3.5: build overwritten material still disposed once');
+        assert.equal(plantCasterPoolSize(), poolStart, 'R3.5: build casters still freed');
+
+        // 4. Successful build preserves caller's materials map identity
+        const okMats = new Map();
+        const {group: okYard} = await buildYard(prevPlan, kit, 'low', {
+            viewing: true, renderer, canPrebake: () => false, bakedPlantCards: true, materials: okMats,
+        });
+        assert.equal(okYard.userData.materials, okMats, 'R3.5: successful build keeps caller materials map identity');
+        release(okYard);
+
+        oldReplacedMat.dispose();
+        callerMat.dispose();
+        callerTex.dispose();
+        callerOverrideMat.dispose();
+        gateMat.dispose();
     }
 
     disposeObject(prevYard, {keepMaterials: retryYard.userData.materials.values(), skipMaterials: prevYard.userData.releasePlants(retryYard.userData.materials.values())});

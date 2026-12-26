@@ -1251,7 +1251,449 @@ thin.dispose();
         dl.dispose();
     }
 
-    // Randomised scheduler invariant check across 250 fixed seeds
+    // Round 3 Findings 1, 2 & 3: crown readback fault handling, context loss raw GL invalidation, and sunThreshold: 0
+    const makeStrictPboRenderer = () => {
+        const r = makeSchedRenderer();
+        let nextObjId = 1;
+        let contextLost = false;
+        const liveBuffers = new Set();
+        const liveSyncs = new Set();
+        r.pboReady = true;
+        r.nullFence = false;
+        r.nullBuffer = false;
+        r.waitFailed = false;
+        r.syncReadThrows = false;
+        r.loseOnSyncRead = false;
+        r.readPixelsPayload = new Uint8Array([180, 160, 140, 255]);
+        r.pboSnapshot = null;
+        r.createdBuffers = 0;
+        r.createdSyncs = 0;
+        r.getBufferSubDataCalls = 0;
+        r.syncReadCalls = 0;
+        r.deadGlCalls = [];
+        const checkObj = (op, obj) => {
+            if (contextLost) r.deadGlCalls.push(`${op}:while-lost`);
+            if (obj && !obj.alive) r.deadGlCalls.push(`${op}:dead-${obj.kind}#${obj.id}`);
+        };
+        r.loseContext = ({dispatch = true} = {}) => {
+            contextLost = true;
+            for (const b of liveBuffers) b.alive = false;
+            for (const s of liveSyncs) s.alive = false;
+            liveBuffers.clear();
+            liveSyncs.clear();
+            if (dispatch) r.domElement.dispatchEvent(new Event('webglcontextlost'));
+        };
+        r.restoreContext = ({dispatch = true} = {}) => {
+            contextLost = false;
+            r.pboSnapshot = null;
+            if (dispatch) r.domElement.dispatchEvent(new Event('webglcontextrestored'));
+        };
+        r.readRenderTargetPixels = (_t, _x, _y, w, _h, buf) => {
+            r.syncReadCalls++;
+            if (r.loseOnSyncRead) {
+                r.loseContext({dispatch: false});
+                buf.fill(0, 0, w * 4);
+                return;
+            }
+            if (r.syncReadThrows) throw new Error('simulated readRenderTargetPixels failure');
+            for (let i = 0; i < w * 4; i++) buf[i] = r.readPixelsPayload[i % r.readPixelsPayload.length];
+        };
+        r.gl.PIXEL_PACK_BUFFER = 0x88EB;
+        r.gl.SYNC_GPU_COMMANDS_COMPLETE = 0x9117;
+        r.gl.ALREADY_SIGNALED = 0x911A;
+        r.gl.TIMEOUT_EXPIRED = 0x911B;
+        r.gl.CONDITION_SATISFIED = 0x911C;
+        r.gl.WAIT_FAILED = 0x911D;
+        r.gl.SYNC_FLUSH_COMMANDS_BIT = 1;
+        r.gl.RGBA = 0x1908;
+        r.gl.UNSIGNED_BYTE = 0x1401;
+        r.gl.STREAM_READ = 0x88E1;
+        r.gl.isContextLost = () => contextLost;
+        let boundPbo = null;
+        r.gl.createBuffer = () => {
+            if (contextLost) { r.deadGlCalls.push('createBuffer:while-lost'); return null; }
+            if (r.nullBuffer) return null;
+            const buf = {kind: 'buffer', id: nextObjId++, alive: true};
+            liveBuffers.add(buf);
+            r.createdBuffers++;
+            return buf;
+        };
+        r.gl.deleteBuffer = buf => {
+            checkObj('deleteBuffer', buf);
+            if (buf) { buf.alive = false; liveBuffers.delete(buf); }
+        };
+        r.gl.bindBuffer = (target, buf) => {
+            if (target === r.gl.PIXEL_PACK_BUFFER) {
+                checkObj('bindBuffer', buf);
+                boundPbo = buf;
+            }
+        };
+        r.gl.bufferData = (target) => {
+            if (target === r.gl.PIXEL_PACK_BUFFER) checkObj('bufferData', boundPbo);
+        };
+        r.gl.readPixels = (_x, _y, w, h) => {
+            checkObj('readPixels', boundPbo);
+            if (!boundPbo || !boundPbo.alive || contextLost) {
+                r.pboSnapshot = new Uint8Array(w * h * 4);
+                return;
+            }
+            const snap = new Uint8Array(w * h * 4);
+            for (let i = 0; i < snap.length; i++) snap[i] = r.readPixelsPayload[i % r.readPixelsPayload.length];
+            r.pboSnapshot = snap;
+        };
+        r.gl.fenceSync = () => {
+            if (contextLost) { r.deadGlCalls.push('fenceSync:while-lost'); return null; }
+            if (r.nullFence) return null;
+            const s = {kind: 'sync', id: nextObjId++, alive: true};
+            liveSyncs.add(s);
+            r.createdSyncs++;
+            return s;
+        };
+        r.gl.deleteSync = s => {
+            checkObj('deleteSync', s);
+            if (s) { s.alive = false; liveSyncs.delete(s); }
+        };
+        r.gl.flush = () => {
+            if (contextLost) r.deadGlCalls.push('flush:while-lost');
+        };
+        r.gl.clientWaitSync = s => {
+            checkObj('clientWaitSync', s);
+            if (contextLost || !s?.alive || r.waitFailed) return r.gl.WAIT_FAILED;
+            return r.pboReady ? r.gl.CONDITION_SATISFIED : r.gl.TIMEOUT_EXPIRED;
+        };
+        r.gl.getBufferSubData = (_target, _off, out) => {
+            checkObj('getBufferSubData', boundPbo);
+            r.getBufferSubDataCalls++;
+            if (!boundPbo || !boundPbo.alive || contextLost || !r.pboSnapshot) {
+                out.fill(0);
+                return;
+            }
+            for (let i = 0; i < out.length; i++) out[i] = r.pboSnapshot[i] ?? 0;
+        };
+        return r;
+    };
+
+    // R3.1a: null fenceSync on a healthy context falls back synchronously to readRenderTargetPixels
+    {
+        const r = makeStrictPboRenderer();
+        r.nullFence = true;
+        r.readPixelsPayload = new Uint8Array([120, 140, 160, 255]);
+        const {s} = makeSchedScene();
+        const mp = makeMockPlants([makeCrown(5)]);
+        const dl = createDaylight({renderer: r, scene: s, plan: {}, manifest: m1, plants: mp});
+        dl.update(lookA);
+        let steps = 0;
+        while (steps < 40) {
+            const more = dl.step();
+            assert.equal(more, !dl.settled, `R3.1a step #${steps}: step()=${more} vs settled=${dl.settled}`);
+            steps++;
+            await Promise.resolve();
+            if (!more) break;
+        }
+        assert.ok(steps < 40, 'R3.1a: null fenceSync must settle via sync fallback');
+        assert.equal(dl.settled, true);
+        assert.equal(mp.writes.length, 1, 'R3.1a: crown shade written once via sync fallback');
+        assert.deepEqual(mp.writes[0].bytes, [120, 140, 160, 255]);
+        assert.equal(r.syncReadCalls, 1, 'R3.1a: fell back to readRenderTargetPixels');
+        assert.equal(dl.stats().crownReadbackFailures, 0);
+        dl.dispose();
+    }
+
+    // R3.1b: null createBuffer on a healthy context falls back synchronously without binding null PBO
+    {
+        const r = makeStrictPboRenderer();
+        r.nullBuffer = true;
+        r.readPixelsPayload = new Uint8Array([110, 130, 150, 255]);
+        const {s} = makeSchedScene();
+        const mp = makeMockPlants([makeCrown(5)]);
+        const dl = createDaylight({renderer: r, scene: s, plan: {}, manifest: m1, plants: mp});
+        dl.update(lookA);
+        let steps = 0;
+        while (steps < 40) {
+            const more = dl.step();
+            assert.equal(more, !dl.settled, `R3.1b step #${steps}: step() vs settled`);
+            steps++;
+            await Promise.resolve();
+            if (!more) break;
+        }
+        assert.ok(steps < 40, 'R3.1b: null createBuffer must settle via sync fallback');
+        assert.equal(mp.writes.length, 1);
+        assert.deepEqual(mp.writes[0].bytes, [110, 130, 150, 255]);
+        assert.equal(r.createdSyncs, 0, 'R3.1b: must not call fenceSync when createBuffer returned null');
+        assert.equal(r.syncReadCalls, 1);
+        assert.equal(dl.stats().crownReadbackFailures, 0);
+        dl.dispose();
+    }
+
+    // R3.1c: persistent readback failure stops after 3 tries, keeps last shade, reports once in stats(),
+    //        recovers when crowns, sun, or context change, and step() agrees with settled throughout.
+    {
+        const r = makeStrictPboRenderer();
+        r.readPixelsPayload = new Uint8Array([210, 190, 170, 255]);
+        const {s} = makeSchedScene();
+        const mp = makeMockPlants([makeCrown(5)]);
+        const dl = createDaylight({renderer: r, scene: s, plan: {}, manifest: m1, plants: mp});
+        dl.update(lookA);
+        for (let i = 0; i < 40 && dl.step(); i++) await Promise.resolve();
+        assert.equal(dl.settled, true);
+        assert.equal(mp.writes.length, 1);
+        assert.deepEqual(mp.writes[0].bytes, [210, 190, 170, 255]);
+
+        // Now break both PBO and sync readback on a sun move
+        r.nullFence = true;
+        r.syncReadThrows = true;
+        r.syncReadCalls = 0;
+        dl.update(lookB);
+        let steps = 0;
+        while (steps < 60) {
+            const more = dl.step();
+            assert.equal(more, !dl.settled, `R3.1c fail step #${steps}: step()=${more} vs settled=${dl.settled}`);
+            steps++;
+            await Promise.resolve();
+            if (!more) break;
+        }
+        assert.ok(steps < 60, 'R3.1c: persistent failure must stop asking and settle');
+        assert.equal(dl.settled, true);
+        assert.equal(r.syncReadCalls, 3, `R3.1c: must try exactly 3 times, got ${r.syncReadCalls}`);
+        assert.equal(mp.writes.length, 1, 'R3.1c: keeps last shade on persistent failure');
+        assert.equal(dl.stats().crownReadbackFailures, 1, 'R3.1c: reports failure once in stats()');
+        assert.equal(dl.stats().crownReadbackFailed, true);
+        // Further steps do zero work and do not re-count failure
+        for (let i = 0; i < 20; i++) {
+            assert.equal(dl.step(), false, 'R3.1c: step() stays false after 3-try stop');
+            assert.equal(dl.settled, true);
+        }
+        assert.equal(r.syncReadCalls, 3, 'R3.1c: no further readbacks while unchanged');
+        assert.equal(dl.stats().crownReadbackFailures, 1, 'R3.1c: stats() still reports failure once');
+
+        // Recovery 1: crowns change -> retries and succeeds when readback works again
+        r.nullFence = false;
+        r.syncReadThrows = false;
+        r.readPixelsPayload = new Uint8Array([95, 105, 115, 255]);
+        mp.replace([makeCrown(8)]);
+        assert.equal(dl.settled, false, 'R3.1c: crown change clears 3-try stop');
+        for (let i = 0; i < 40 && dl.step(); i++) await Promise.resolve();
+        assert.equal(dl.settled, true);
+        assert.equal(mp.writes.length, 2);
+        assert.deepEqual(mp.writes[1].bytes, [95, 105, 115, 255]);
+        assert.equal(dl.stats().crownReadbackFailed, false);
+
+        // Fail 3 times again, then verify Recovery 2 (sun change)
+        r.nullFence = true;
+        r.syncReadThrows = true;
+        r.syncReadCalls = 0;
+        dl.update(lookA);
+        for (let i = 0; i < 60 && dl.step(); i++) await Promise.resolve();
+        assert.equal(dl.settled, true);
+        assert.equal(r.syncReadCalls, 3);
+        assert.equal(dl.stats().crownReadbackFailures, 2);
+        r.nullFence = false;
+        r.syncReadThrows = false;
+        r.readPixelsPayload = new Uint8Array([60, 70, 80, 255]);
+        dl.update(lookB);
+        assert.equal(dl.settled, false, 'R3.1c: sun change retries');
+        for (let i = 0; i < 40 && dl.step(); i++) await Promise.resolve();
+        assert.equal(dl.settled, true);
+        assert.equal(mp.writes.length, 3);
+        assert.deepEqual(mp.writes[2].bytes, [60, 70, 80, 255]);
+
+        // Fail 3 times again, then verify Recovery 3 (context loss & restore)
+        r.nullFence = true;
+        r.syncReadThrows = true;
+        r.syncReadCalls = 0;
+        dl.update(lookA);
+        for (let i = 0; i < 60 && dl.step(); i++) await Promise.resolve();
+        assert.equal(dl.settled, true);
+        assert.equal(r.syncReadCalls, 3);
+        r.loseContext();
+        r.nullFence = false;
+        r.syncReadThrows = false;
+        r.readPixelsPayload = new Uint8Array([44, 55, 66, 255]);
+        r.restoreContext();
+        for (let i = 0; i < 40 && dl.step(); i++) await Promise.resolve();
+        assert.equal(dl.settled, true);
+        assert.equal(mp.writes.length, 4);
+        assert.deepEqual(mp.writes[3].bytes, [44, 55, 66, 255]);
+        assert.deepEqual(r.deadGlCalls, []);
+        dl.dispose();
+    }
+
+    // R3.1d: clientWaitSync returning WAIT_FAILED must NEVER publish bytes and must terminate after 3 tries
+    {
+        const r = makeStrictPboRenderer();
+        r.readPixelsPayload = new Uint8Array([200, 200, 200, 255]);
+        const {s} = makeSchedScene();
+        const mp = makeMockPlants([makeCrown(5)]);
+        const dl = createDaylight({renderer: r, scene: s, plan: {}, manifest: m1, plants: mp});
+        dl.update(lookA);
+        for (let i = 0; i < 40 && dl.step(); i++) await Promise.resolve();
+        assert.equal(mp.writes.length, 1);
+
+        r.waitFailed = true;
+        r.getBufferSubDataCalls = 0;
+        r.createdSyncs = 0;
+        dl.update(lookB);
+        let steps = 0;
+        while (steps < 60) {
+            const more = dl.step();
+            assert.equal(more, !dl.settled, `R3.1d step #${steps}: step() vs settled`);
+            steps++;
+            await Promise.resolve();
+            if (!more) break;
+        }
+        assert.ok(steps < 60, 'R3.1d: WAIT_FAILED must settle after 3 tries');
+        assert.equal(dl.settled, true);
+        assert.equal(r.getBufferSubDataCalls, 0, 'R3.1d: WAIT_FAILED must never read or publish PBO bytes');
+        assert.equal(mp.writes.length, 1, 'R3.1d: WAIT_FAILED kept last shade');
+        assert.equal(r.createdSyncs, 3, `R3.1d: expected 3 tries, got ${r.createdSyncs}`);
+        assert.equal(dl.stats().crownReadbackFailures, 1);
+        dl.dispose();
+    }
+
+    // R3.2: Context loss invalidates PBO and sync without calling GL on dead objects,
+    //       recreates PBO after restore, and drops bytes if context is lost mid-readback.
+    {
+        const r = makeStrictPboRenderer();
+        r.readPixelsPayload = new Uint8Array([180, 170, 160, 255]);
+        const {s} = makeSchedScene();
+        const mp = makeMockPlants([makeCrown(5)]);
+        const dl = createDaylight({renderer: r, scene: s, plan: {}, manifest: m1, plants: mp});
+        dl.update(lookA);
+        for (let i = 0; i < 40 && dl.step(); i++) await Promise.resolve();
+        assert.equal(dl.settled, true);
+        assert.equal(r.createdBuffers, 1);
+        assert.deepEqual(mp.writes[0].bytes, [180, 170, 160, 255]);
+
+        // Lose context while PBO is idle (same crown count after restore!)
+        r.loseContext();
+        assert.deepEqual(r.deadGlCalls, [], 'R3.2a: context loss must not call GL on dead objects');
+        r.readPixelsPayload = new Uint8Array([90, 110, 130, 255]);
+        r.restoreContext();
+        for (let i = 0; i < 40 && dl.step(); i++) await Promise.resolve();
+        assert.equal(dl.settled, true);
+        assert.equal(r.createdBuffers, 2, 'R3.2a: restore must allocate a replacement PBO');
+        assert.deepEqual(r.deadGlCalls, [], 'R3.2a: zero GL calls on dead buffers/syncs after restore');
+        assert.equal(mp.writes.length, 2);
+        assert.deepEqual(mp.writes[1].bytes, [90, 110, 130, 255], 'R3.2a: published fresh bytes, not zero-filled');
+
+        // Context loss mid-flight while a fence is pending in crown-read
+        r.pboReady = false;
+        dl.update(lookB);
+        for (let i = 0; i < 20 && r.createdSyncs < 3; i++) { dl.step(); await Promise.resolve(); }
+        dl.step(); // raster page -> crown-read
+        dl.step(); // first poll -> TIMEOUT_EXPIRED
+        const writesBeforeLoss = mp.writes.length;
+        // Lose context before DOM event fires, then step: must drop bytes & not call GL on dead objects
+        r.loseContext({dispatch: false});
+        dl.step();
+        assert.deepEqual(r.deadGlCalls, [], 'R3.2b: poll on lost context must not call GL on dead sync/PBO');
+        assert.equal(mp.writes.length, writesBeforeLoss, 'R3.2b: lost-context readback must not publish bytes');
+        assert.equal(dl.settled, false, 'R3.2b: lost-context readback must not be recorded as written');
+        // Now fire DOM event, restore, and settle cleanly
+        r.domElement.dispatchEvent(new Event('webglcontextlost'));
+        assert.deepEqual(r.deadGlCalls, [], 'R3.2b: DOM webglcontextlost makes zero dead GL calls');
+        r.pboReady = true;
+        r.readPixelsPayload = new Uint8Array([77, 88, 99, 255]);
+        r.restoreContext();
+        for (let i = 0; i < 40 && dl.step(); i++) await Promise.resolve();
+        assert.equal(dl.settled, true);
+        assert.equal(r.createdBuffers, 3, 'R3.2b: allocated fresh PBO after mid-flight loss');
+        assert.deepEqual(r.deadGlCalls, []);
+        assert.equal(mp.writes.length, writesBeforeLoss + 1);
+        assert.deepEqual(mp.writes.at(-1).bytes, [77, 88, 99, 255]);
+
+        // Context loss during synchronous fallback must also drop bytes and not record as written
+        r.nullFence = true;
+        r.loseOnSyncRead = true;
+        const writesBeforeSyncLoss = mp.writes.length;
+        dl.update(lookA);
+        for (let i = 0; i < 15 && r.syncReadCalls === 0; i++) { dl.step(); await Promise.resolve(); }
+        assert.equal(r.syncReadCalls, 1);
+        assert.equal(mp.writes.length, writesBeforeSyncLoss, 'R3.2c: sync fallback on lost context drops bytes');
+        assert.equal(dl.settled, false, 'R3.2c: sync fallback on lost context not recorded as written');
+        r.domElement.dispatchEvent(new Event('webglcontextlost'));
+        r.nullFence = false;
+        r.loseOnSyncRead = false;
+        r.readPixelsPayload = new Uint8Array([55, 66, 77, 255]);
+        r.restoreContext();
+        for (let i = 0; i < 40 && dl.step(); i++) await Promise.resolve();
+        assert.equal(dl.settled, true);
+        assert.equal(mp.writes.length, writesBeforeSyncLoss + 1);
+        assert.deepEqual(mp.writes.at(-1).bytes, [55, 66, 77, 255]);
+        assert.deepEqual(r.deadGlCalls, []);
+        dl.dispose();
+    }
+
+    // R3.3: sunThreshold: 0 settles on a stable direction whose self-dot rounds below 1,
+    //       and default threshold stays accurate just below and just above 0.5 deg.
+    {
+        let dRound = null;
+        for (let k = 1; k < 200; k++) {
+            const l = Math.hypot(1, k, 3);
+            const v = [1 / l, k / l, 3 / l];
+            if (v[0] * v[0] + v[1] * v[1] + v[2] * v[2] < 1) { dRound = v; break; }
+        }
+        assert.ok(dRound && dRound[0] * dRound[0] + dRound[1] * dRound[1] + dRound[2] * dRound[2] < 1,
+            'R3.3 setup: test vector self-dot rounds below 1');
+        const r0 = makeSchedRenderer();
+        const {s: s0} = makeSchedScene();
+        const dl0 = createDaylight({renderer: r0, scene: s0, plan: {}, manifest: m1, sunThreshold: 0});
+        const l0 = daylightLook({look: dayLook, sunDirection: dRound});
+        dl0.update(l0);
+        for (let i = 0; i < 60; i++) {
+            dl0.step();
+            await Promise.resolve();
+        }
+        assert.equal(dl0.settled, true, 'R3.3a: sunThreshold: 0 must settle on stable direction');
+        assert.equal(dl0.stats().redraws, 1, `R3.3a: expected 1 redraw in 60 steps, got ${dl0.stats().redraws}`);
+        assert.equal(dl0.update(daylightLook({look: dayLook, sunDirection: dRound})).sunMoved, false,
+            'R3.3a: equal direction counts as not moved');
+        assert.equal(dl0.update(daylightLook({look: dayLook, sunDirection: [3 * dRound[0], 3 * dRound[1], 3 * dRound[2]]})).sunMoved, false,
+            'R3.3a: same direction with 1-ULP rounding diff counts as not moved');
+        // Distinct small move (~1e-5 rad) MUST count as moved at sunThreshold: 0
+        const tinyRad = 1e-5;
+        const movedSmall = [
+            dRound[0] * Math.cos(tinyRad) - dRound[2] * Math.sin(tinyRad),
+            dRound[1],
+            dRound[0] * Math.sin(tinyRad) + dRound[2] * Math.cos(tinyRad),
+        ];
+        assert.equal(dl0.update(daylightLook({look: dayLook, sunDirection: movedSmall})).sunMoved, true,
+            'R3.3a: distinct small angle moves at sunThreshold: 0');
+        for (let i = 0; i < 40 && dl0.step(); i++) await Promise.resolve();
+        assert.equal(dl0.settled, true);
+        assert.equal(dl0.stats().redraws, 2);
+        dl0.dispose();
+
+        // Default threshold (0.5 deg): test just below (0.49 deg) and just above (0.51 deg)
+        const rDef = makeSchedRenderer();
+        const {s: sDef} = makeSchedScene();
+        const dlDef = createDaylight({renderer: rDef, scene: sDef, plan: {}, manifest: m1});
+        const baseRad = Math.PI / 4;
+        const rotY = deg => {
+            const rad = baseRad + deg * Math.PI / 180;
+            return [0, Math.sin(rad), Math.cos(rad)];
+        };
+        dlDef.update(daylightLook({look: dayLook, sunDirection: rotY(0)}));
+        for (let i = 0; i < 40 && dlDef.step(); i++) await Promise.resolve();
+        assert.equal(dlDef.settled, true);
+        assert.equal(dlDef.stats().redraws, 1);
+
+        const below = dlDef.update(daylightLook({look: dayLook, sunDirection: rotY(0.49)}));
+        assert.equal(below.sunMoved, false, 'R3.3b: 0.49 deg is below default 0.5 deg threshold');
+        assert.equal(dlDef.settled, true);
+        assert.equal(dlDef.step(), false);
+        assert.equal(dlDef.stats().redraws, 1);
+
+        const above = dlDef.update(daylightLook({look: dayLook, sunDirection: rotY(0.51)}));
+        assert.equal(above.sunMoved, true, 'R3.3b: 0.51 deg is above default 0.5 deg threshold');
+        assert.equal(dlDef.settled, false);
+        for (let i = 0; i < 40 && dlDef.step(); i++) await Promise.resolve();
+        assert.equal(dlDef.settled, true);
+        assert.equal(dlDef.stats().redraws, 2);
+        dlDef.dispose();
+    }
+
+    // Randomised scheduler invariant check across 250 fixed seeds (extended with null fences, failed waits, and context loss/restore)
     {
         const t0 = performance.now();
         const looks = [lookA, lookB, dlNight];
@@ -1263,7 +1705,8 @@ thin.dispose();
             };
             const pick = n => Math.floor(rand() * n);
 
-            const r = makeSchedRenderer();
+            const r = makeStrictPboRenderer();
+            r.pboReady = false;
             const {s, yard, placement} = makeSchedScene();
             let casterX = 5;
             let activePlants = makeMockPlants([makeCrown(5)]);
@@ -1271,6 +1714,7 @@ thin.dispose();
             let pendingWarmResolve = null;
             let lastCrownWrite = null;
             let redrawAtLastWrite = -1;
+            let isLost = false;
             const wrapMock = arr => {
                 const mp = makeMockPlants(arr);
                 const origSet = mp.setCrownSun.bind(mp);
@@ -1285,9 +1729,9 @@ thin.dispose();
             const dl = createDaylight({renderer: r, scene: s, plan: {}, manifest: m1, plants: activePlants});
             dl.update(activeLook);
 
-            const ops = 10 + pick(12);
+            const ops = 12 + pick(14);
             for (let op = 0; op < ops; op++) {
-                const action = pick(10);
+                const action = pick(14);
                 if (action === 0) {
                     // update: same sun, new sun, or sun down
                     const mode = pick(3);
@@ -1331,11 +1775,33 @@ thin.dispose();
                     res();
                     await Promise.resolve();
                     await Promise.resolve();
+                } else if (action === 8) {
+                    // Toggle null fence / null buffer / sync fallback fault
+                    r.nullFence = rand() < 0.4;
+                    r.nullBuffer = rand() < 0.25;
+                    r.syncReadThrows = rand() < 0.25;
+                } else if (action === 9) {
+                    // Toggle PBO readiness or WAIT_FAILED
+                    r.waitFailed = rand() < 0.35;
+                    r.pboReady = rand() < 0.6;
+                } else if (action === 10) {
+                    // Context loss or restore
+                    if (!isLost) {
+                        isLost = true;
+                        r.loseContext();
+                    } else {
+                        isLost = false;
+                        r.restoreContext();
+                    }
                 } else {
                     const more = dl.step({still: true});
                     assert.equal(more, !dl.settled, `seed ${seed} op ${op}: step disagreed with settled`);
                     await Promise.resolve();
                 }
+            }
+            if (isLost) {
+                isLost = false;
+                r.restoreContext();
             }
             if (pendingWarmResolve) {
                 const res = pendingWarmResolve;
@@ -1345,6 +1811,21 @@ thin.dispose();
                 await Promise.resolve();
                 await Promise.resolve();
             }
+            // Keep persistent readback failure active on every 5th seed to verify 3-try termination under fuzzing
+            const persistentFault = (seed % 5 === 0);
+            if (persistentFault) {
+                r.nullFence = false;
+                r.nullBuffer = false;
+                r.syncReadThrows = false;
+                r.waitFailed = true;
+                r.pboReady = true;
+            } else {
+                r.nullFence = false;
+                r.nullBuffer = false;
+                r.syncReadThrows = false;
+                r.waitFailed = false;
+                r.pboReady = true;
+            }
             let steps = 0;
             while (steps < 120) {
                 const more = dl.step({still: true});
@@ -1353,13 +1834,14 @@ thin.dispose();
                 await Promise.resolve();
                 if (!more) break;
             }
+            assert.deepEqual(r.deadGlCalls, [], `seed ${seed}: zero GL calls on dead objects`);
             assert.ok(steps < 120, `seed ${seed}: failed to settle within 120 steps`);
             assert.equal(dl.settled, true, `seed ${seed}: settled at end`);
             const sunUp = Boolean(activeLook.sun?.direction && activeLook.sun.direction[1] > 0 && activeLook.sun.rgb.some(v => v > 0));
             if (sunUp) {
                 assert.equal(r.lastShadowCasterX, casterX, `seed ${seed}: last sun redraw used current caster (${r.lastShadowCasterX} vs ${casterX})`);
                 const curCrowns = activePlants?.crowns?.() || [];
-                if (curCrowns.length) {
+                if (curCrowns.length && !persistentFault) {
                     assert.ok(lastCrownWrite, `seed ${seed}: non-empty crowns must have been written`);
                     assert.equal(lastCrownWrite.plants, activePlants, `seed ${seed}: last write belongs to current plants`);
                     assert.equal(lastCrownWrite.rev, activePlants.revision, `seed ${seed}: last write matches current crown revision`);
