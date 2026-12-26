@@ -36,15 +36,23 @@ assert.deepEqual(tileLayers(manifest)[5].map(layer => layer.id), ['sun-5', 'lamp
 assert.deepEqual(tileLayers(manifest)[15], []);
 
 const withFill = {...manifest, layers: [...manifest.layers, {kind: 'fill', id: 'fill', scale: 2, tiles: [14]}]};
-const fill = {up: [1, 0, 0], side: [0, 1, 0], down: [0, 0, 1]};
+const hemi = {up: [1, 0, 0], side: [0, 1, 0], down: [0, 0, 1]};
+const env = {up: [0, .5, 0], side: [.5, 0, 0], down: [.5, 0, 0]};
+const fill = {hemi, env};
 const daylight = mix({fill}, withFill);
-assert.deepEqual(daylight.get('fill'), [2, 0, 0, 0, 2, 0, 0, 0, 2]);
-assert.deepEqual(changedTiles(daylight, mix({fill: {...fill, down: [0, 0, 1.004]}}, withFill), withFill),
+assert.deepEqual(daylight.get('fill'), [2, 1, 0, 1, 2, 0, 1, 0, 2]);
+assert.deepEqual(changedTiles(daylight, mix({fill: {hemi: {...hemi, down: [0, 0, 1.004]}, env}}, withFill), withFill),
     Uint32Array.of());
-assert.deepEqual(changedTiles(daylight, mix({fill: {...fill, down: [0, 0, 1.006]}}, withFill), withFill),
+assert.deepEqual(changedTiles(daylight, mix({fill: {hemi: {...hemi, down: [0, 0, 1.006]}, env}}, withFill), withFill),
     Uint32Array.of(14));
 assert.deepEqual(changedTiles(daylight, mix({fill: null}, withFill), withFill), Uint32Array.of(14));
 assert.deepEqual([...mix({fill}, manifest)], []);
+const withEnv = {...withFill, layers: [...withFill.layers, {kind: 'fill-env', id: 'fill-env', scale: 1, tiles: [15]}]};
+const split = mix({fill}, withEnv);
+assert.deepEqual(split.get('fill'), [2, 0, 0, 0, 2, 0, 0, 0, 2]);
+assert.deepEqual(split.get('fill-env'), [0, .5, 0, .5, 0, 0, .5, 0, 0]);
+assert.deepEqual(changedTiles(split, mix({fill: {hemi, env: {...env, up: [0, 0, .5]}}}, withEnv), withEnv),
+    Uint32Array.of(15));
 
 const tiles = Array.from({length: 5000}, (_, i) => i);
 const large = {page: 1024, pages: 20, vertexPages: 0, layers: suns.concat(

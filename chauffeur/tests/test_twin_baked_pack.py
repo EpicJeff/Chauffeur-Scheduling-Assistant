@@ -54,6 +54,9 @@ def test_folder():
         fill[0, 0, :3] = np.eye(3, dtype=np.float32)
         fill[1, 0, 0] = [.1, .2, .3]
         bake.add('fill', 'fill', fill)
+        env = np.zeros_like(fill)
+        env[1, 0, 0] = [.3, 0, 0]
+        bake.add('fill-env', 'fill-env', env)
         bake.add('sun-00', 'sun', np.zeros_like(rgb), direction=[0, 1, 0])
         assert not (out / 'baked.json').exists()
         manifest = bake.finish()
@@ -62,6 +65,7 @@ def test_folder():
         assert not (out / 'sun-00.png').exists()
         twin_baked.save_layer(key, 'sky', (out / 'sky.png').read_bytes())
         twin_baked.save_layer(key, 'fill', (out / 'fill.png').read_bytes())
+        twin_baked.save_layer(key, 'fill-env', (out / 'fill-env.png').read_bytes())
         twin_baked.save_points(key, (out / 'points.bin').read_bytes())
         (out / 'bake-details.json').write_text('{"problems":[]}', encoding='utf-8')
         (twin_baked._root() / key / 'bake-details.json').write_bytes((out / 'bake-details.json').read_bytes())
@@ -87,10 +91,19 @@ const fillPixels = Uint8Array.from(Buffer.from(input.fillPixels, 'base64'));
 const weights = unpackLayer({width, height, pages, ...fill, pixels: fillPixels});
 assert.deepEqual([...weights.slice(0, 9)], [1, 0, 0, 0, 1, 0, 0, 0, 1]);
 assert(Math.abs(weights[64 * 64 * 3 + 2] - .3) < .005);
+const env = manifest.layers[2];
+assert.equal(env.kind, 'fill-env');
+assert.deepEqual(env.tiles, [1]);
+const envPixels = Uint8Array.from(Buffer.from(input.envPixels, 'base64'));
+const envWeights = unpackLayer({width, height, pages, ...env, pixels: envPixels});
+assert(Math.abs(envWeights[64 * 64 * 3] - .3) < .005);
+assert.throws(() => validateBaked({...input.manifest, layers: input.manifest.layers.map(layer =>
+    layer.kind === 'fill-env' ? {...layer, id: 'other'} : layer)}), /identifier fill-env/);
 """, {'manifest': manifest, 'samples': [[i, rgb.reshape(-1)[i:i+3].tolist()]
                                              for i in [0, 63 * 64 * 3, 64 * 64 * 3]],
       'pixels': b64encode(pixels(out / 'sky.png').tobytes()).decode(),
-      'fillPixels': b64encode(pixels(out / 'fill.png').tobytes()).decode()})
+      'fillPixels': b64encode(pixels(out / 'fill.png').tobytes()).decode(),
+      'envPixels': b64encode(pixels(out / 'fill-env.png').tobytes()).decode()})
 
 
 def test_receiver_copy_hairline():
@@ -99,15 +112,17 @@ def test_receiver_copy_hairline():
     # centres land at 4.25 and 4.75, just outside the same geometry.
     source = np.array([[4, 4], [4, 6], [8, 4]]) / 64
     target = np.array([[20, 4.26], [20, 4.74], [24, 4.26]]) / 64
-    rows = [[1, 0, target.ravel(), source.ravel()]]
+    rows = [[1, 0, target.ravel(), source.ravel(), .3]]
     for factor in (1, 2):
         size = 64 * factor
         coverage = np.zeros((2, size, size), bool)
         coverage[0, 4*factor:8*factor, 4*factor:8*factor] = True
         rgb = np.zeros((*coverage.shape, 3), np.float32)
         rgb[coverage] = [.1, .2, .3]
-        covered, mapping = receiver_copy_map(rows, charts, coverage, factor)
+        covered, mapping = receiver_copy_map(rows, charts, coverage, factor, keep_env_shares=factor == 1)
         copy_receivers(rgb, mapping)
+        if factor == 1:
+            np.testing.assert_allclose(mapping[3], .3)
         assert covered[1].any()
         np.testing.assert_allclose(rgb[1][covered[1]], np.tile([.1, .2, .3], (covered[1].sum(), 1)))
 

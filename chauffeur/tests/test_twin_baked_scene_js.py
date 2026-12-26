@@ -47,6 +47,35 @@ const lamps = [{device: 'lamp', absolute: true, at: [0, 0, 5], on: false, color:
         range: 10, output_lm: 250, output_fraction: 1}]}];
 
 {
+    const root = new THREE.Group(), level = new THREE.Group();
+    Object.assign(level.userData, {buildingId: 'house', levelId: 'L1'});
+    root.add(level);
+    const plan = {buildings: [{id: 'house', levels: [{id: 'L1', elevation: 0}]}], site: {}};
+    const material = new THREE.MeshStandardMaterial({name: 'interior_wall'});
+    function surface(parent, x) {
+        const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), material);
+        mesh.userData.merged = true;
+        mesh.position.x = x;
+        parent.add(mesh);
+    }
+    const imported = new THREE.Group();
+    imported.userData.modelParts = [];
+    level.add(imported);
+    surface(level, 0);
+    surface(root, 4);
+    surface(imported, 8);
+    const atlas = bakedAtlas(root, plan), copies = await modelCopies(root, plan);
+    const {scene, buffers} = await exportScene({root, plan, atlas, copies,
+        points: placePoints(copies, {page: 1024}), lamps: []});
+    assert.deepEqual(scene.materials.filter(m => m.name === material.name).map(m => m.envShare ?? 1).sort(), [.3, 1]);
+    for (const x of [0, 4, 8]) {
+        const faces = [...buffers.mat].filter((_, i) => Math.abs(buffers.pos[9 * i] - x) <= 1);
+        assert.ok(faces.length, `Missing exported surface at ${x}`);
+        assert.ok(faces.every(id => (scene.materials[id].envShare ?? 1) === (x === 0 ? .3 : 1)));
+    }
+}
+
+{
     const problems = [];
     const figures = {coincidentReceiverArea: 3.4e-9, coincidentReceiverShare: 3.4e-9 / 40924};
     reportCoincidentReceivers(figures, problems);
@@ -182,6 +211,10 @@ for (const indexed of [false, true]) for (const sliver of [false, true]) {
     garagePose(open.moving, 1);
     const {output, copies} = await bake(closed);
     const {scene} = output;
+    for (const name of ['interior_wall', 'floor', 'ceiling']) {
+        assert.ok(scene.materials.some(row => row.name === name && row.envShare === .3),
+            `The generated viewing scene exports indoor environment share for ${name}`);
+    }
     console.log('Viewing demo', JSON.stringify({pages: scene.pages, charts: scene.charts.length,
         receivers: scene.groups.find(row => row.name === 'receivers').count,
         covers: scene.groups.find(row => row.name === 'covers').count,

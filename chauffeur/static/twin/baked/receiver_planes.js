@@ -199,10 +199,13 @@ export function resolveReceiverPlanes({positions, normals, uvs, mats, charts, ro
                 }
                 if (face.chart === donor.chart) continue;
                 for (const tri of triangles(inside)) {
-                    copies.push([face.chart, donor.chart, tri.flatMap(v => v.uv.toArray()), tri.flatMap(v => {
+                    const copy = [face.chart, donor.chart, tri.flatMap(v => v.uv.toArray()), tri.flatMap(v => {
                         const weights = donor.plane.weights(v.position);
                         return donor.vertices.reduce((uv, vertex, k) => uv.addScaledVector(vertex.uv, weights[k]), new Vector2()).toArray();
-                    })]);
+                    })];
+                    const {envShare} = materials[mats[i]];
+                    if (envShare !== undefined) copy.push(envShare);
+                    copies.push(copy);
                 }
             }
             pending = remaining;

@@ -1,4 +1,4 @@
-import {TILE} from './format.js';
+import {TILE, isFillKind} from './format.js';
 
 const ZERO = [0, 0, 0];
 const cosine = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -43,10 +43,11 @@ export function mix({lamps, sky, sun, fill}, {layers}) {
         ? new Map(sunWeights(sun.direction, layers.filter(layer => layer.kind === 'sun'))
             .map(({id, weight}) => [id, weight]))
         : new Map();
+    const hasEnvLayer = layers.some(layer => layer.kind === 'fill-env');
     for (const {id, lamp, kind, scale} of layers) {
         if (!scale) continue;
         const color = kind === 'lamp' ? (lamps instanceof Map ? lamps.get(lamp) : lamps?.[lamp])
-            : kind === 'sky' ? sky : kind === 'fill' && fill ? [...fill.up, ...fill.side, ...fill.down]
+            : kind === 'sky' ? sky : isFillKind(kind) && fill ? fillColors(fill, kind, hasEnvLayer)
             : kind === 'sun' && weights.has(id) ? sun.rgb : null;
         if (!color) continue;
         const factor = kind === 'sun' ? scale * weights.get(id) : scale;
@@ -54,6 +55,15 @@ export function mix({lamps, sky, sun, fill}, {layers}) {
         if (multiplier.some(value => value !== 0)) result.set(id, multiplier);
     }
     return result;
+}
+
+function fillColors({hemi, env}, kind, hasEnvLayer) {
+    if (kind === 'fill-env') return [...env.up, ...env.side, ...env.down];
+    const colors = [...hemi.up, ...hemi.side, ...hemi.down];
+    if (hasEnvLayer) return colors;
+    // Old bakes apply both palettes through their single set of weights.
+    const environment = [...env.up, ...env.side, ...env.down];
+    return colors.map((value, i) => value + environment[i]);
 }
 
 export function multiplierChanged(before = ZERO, after = ZERO, threshold = 0.005) {

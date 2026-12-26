@@ -158,12 +158,18 @@ export function daylightLook({
         envSide = side.map(c => c * factor);
     }
 
+    const hemiSide = [0, 1, 2].map(i => 0.5 * (hemiTop[i] + hemiBottom[i]));
     const fillTop = [0, 1, 2].map(i => hemiTop[i] + envTop[i]);
     const fillBottom = [0, 1, 2].map(i => hemiBottom[i] + envBottom[i]);
-    const fillSide = [0, 1, 2].map(i => 0.5 * (hemiTop[i] + hemiBottom[i]) + envSide[i]);
+    const fillSide = [0, 1, 2].map(i => hemiSide[i] + envSide[i]);
     const scaledTop = fillTop.map(c => c * s);
     const scaledSide = fillSide.map(c => c * s);
     const scaledBottom = fillBottom.map(c => c * s);
+    const scale = rgb => rgb.map(c => c * s);
+    const palettes = {
+        hemi: {up: scale(hemiTop), side: scale(hemiSide), down: scale(hemiBottom)},
+        env: {up: scale(envTop), side: scale(envSide), down: scale(envBottom)},
+    };
 
     const skyRgb = fillTop.map(c => c * SCALE_FACTORS.sky * (1 - s));
     const result = {
@@ -184,7 +190,7 @@ export function daylightLook({
         },
         apply(sum, daylight) {
             sum?.setSky(skyRgb);
-            sum?.setFill?.({up: scaledTop, side: scaledSide, down: scaledBottom});
+            sum?.setFill?.(palettes);
             sum?.setSun(dir, bounceRgb);
             return daylight?.update(result);
         },

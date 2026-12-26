@@ -501,7 +501,8 @@ losing.dispose();
 const fillRenderer = new CpuRenderer();
 const fillLayers = [
     layer('lamp', 'lamp', [0, 1, 2, 3], 1, 255),
-    layer('fill', 'fill', [0, 1, 2], 1, 255),
+    layer('fill', 'fill', [0, 1], 1, 255),
+    layer('fill-env', 'fill-env', [0, 2], 1, 255),
 ];
 const fillStore = {
     want() {}, dispose() {}, stats() {},
@@ -511,14 +512,20 @@ const fillStore = {
         for (const {layer, tiles} of requests) for (const tile of tiles) {
             const rgb = layer === 'lamp' ? [255, 255, 255] : [0, 0, 0];
             if (layer === 'fill') rgb[tile] = 255;
+            if (layer === 'fill-env') rgb[tile] = 255;
             pixels.set(rgb, slot++ * 64 * 4);
         }
         return {pixels, failed: []};
     },
 };
+const fillRequests = [];
+const trackedFillStore = {...fillStore, tiles(requests) {
+    fillRequests.push(...requests);
+    return fillStore.tiles(requests);
+}};
 let fillClock = 0;
 const fillSum = createLightSum({renderer: fillRenderer, manifest: {page: 128, pages: 1, layers: fillLayers},
-    store: fillStore, clock: () => fillClock});
+    store: trackedFillStore, clock: () => fillClock});
 async function settleFill() {
     for (let i = 0; i < 30; i++) {
         const ready = fillSum.step({still: true});
@@ -528,14 +535,27 @@ async function settleFill() {
     }
     assert.fail('Fill sum did not settle');
 }
-const palette = {up: [1, 0, 0], side: [0, 1, 0], down: [0, 0, 1]};
+const hemi = {up: [1, 0, 0], side: [0, 1, 0], down: [0, 0, 1]};
+const env = {up: [0, .5, 0], side: [.5, 0, 0], down: [0, 0, 1]};
+const palette = {hemi, env};
 fillSum.setFill(palette);
 fillSum.setLamp('lamp', [.25, .25, .25]);
 await settleFill();
 const fillPixel = (x, y) => fillRenderer.output.get(`0:0:${x},${y}`);
 assert.deepEqual([fillPixel(0, 0), fillPixel(64, 0), fillPixel(0, 64), fillPixel(64, 64)],
-    [[1.25, .25, .25], [.25, 1.25, .25], [.25, .25, 1.25], [.25, .25, .25]]);
+    [[1.25, .75, .25], [.25, 1.25, .25], [.25, .25, 1.25], [.25, .25, .25]]);
 assert.equal(fillRenderer.draws.filter(name => name === 'baked-add-fill').length, 1);
+fillRequests.length = 0;
+fillSum.setFill({hemi, env: {...env, down: [0, 1, 0]}});
+await settleFill();
+const envChanges = fillRequests.filter(request => request.layer === 'fill-env');
+assert.ok(envChanges.length > 0);
+for (const {tiles} of envChanges) assert.deepEqual(tiles, [0, 2]);
+assert.ok(fillRequests.every(({tiles}) => !tiles.includes(1) && !tiles.includes(3)));
+assert.deepEqual(fillPixel(0, 64), [.25, 1.25, .25]);
+assert.deepEqual(fillPixel(64, 0), [.25, 1.25, .25]);
+fillSum.setFill(palette);
+await settleFill();
 fillSum.setLamp('lamp', [.5, .5, .5]);
 await settleFill();
 assert.deepEqual(fillPixel(0, 64), [.5, .5, 1.5]);
@@ -560,17 +580,18 @@ const advance = async () => {
     }
 };
 oneSum.setLamp('lamp', [.5, .5, .5]);
-oneSum.setFill(palette);
+const legacyEnv = {up: [0, 0, 0], side: [0, 0, 0], down: [0, .5, 0]};
+oneSum.setFill({hemi, env: legacyEnv});
 await advance();
 const firstFill = oneSum.stats();
-oneSum.setFill({...palette, down: [0, 0, 1.004]});
+oneSum.setFill({hemi: {...hemi, down: [0, 0, 1.004]}, env: legacyEnv});
 await advance();
 assert.equal(oneSum.stats().tilesRebuilt, firstFill.tilesRebuilt);
-oneSum.setFill({...palette, down: [1, 0, 1]});
+oneSum.setFill({hemi: {...hemi, down: [1, 0, 1]}, env: legacyEnv});
 await advance();
 assert.equal(oneSum.stats().tilesRebuilt, firstFill.tilesRebuilt + 1);
 assert.equal(oneSum.stats().quickTiles, firstFill.quickTiles + 1);
-assert.deepEqual(oneFill.output.get('0:0:0,64'), [1.5, .5, 1.5]);
+assert.deepEqual(oneFill.output.get('0:0:0,64'), [1.5, 1, 1.5]);
 oneSum.dispose();
 
 function twoRooms({missing = [], hold = false} = {}) {

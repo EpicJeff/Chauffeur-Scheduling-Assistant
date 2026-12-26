@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {boundMaterials, materialParts} from '../bake/bindings.js';
+import {INDOOR_ENV_SHARE, INDOOR_ENV_MATERIALS} from '../sky/indoor_environment.js';
 import {bakeSamples} from '../bake/fixture_terms.js';
 import {fingerprint} from '../bake/geometry_key.js';
 import {placedCopies} from '../bake/model_occluders.js';
@@ -377,8 +378,18 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
         else owners.push({id, first, count, box, casts});
     }
 
-    async function materialId(material, vertexMean) {
-        const key = vertexMean?.join(',') ?? '';
+    function envShareFor(mesh, material) {
+        if (!INDOOR_ENV_MATERIALS.has(material.name) || mesh.geometry.userData.bakeExcluded) return 1;
+        for (let node = mesh; node; node = node.parent) {
+            const data = node.userData;
+            if (data.modelParts || data.modelRecord || data.modelLook) return 1;
+            if (data.buildingId != null && data.levelId != null) return INDOOR_ENV_SHARE;
+        }
+        return 1;
+    }
+
+    async function materialId(material, vertexMean, envShare) {
+        const key = `${envShare}:${vertexMean?.join(',') ?? ''}`;
         if (!materialIds.has(material)) materialIds.set(material, new Map());
         const ids = materialIds.get(material);
         if (ids.has(key)) return ids.get(key);
@@ -401,12 +412,12 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
         const glow = [...bakeAuthoredGlow(material)];
         if (materials.length > 65535) throw new Error('The scene exceeds the 16-bit material index.');
         const id = materials.length;
-        materials.push({name, rgb, side: material.side, glow});
+        materials.push({name, rgb, side: material.side, glow, ...(envShare === 1 ? {} : {envShare})});
         ids.set(key, id);
         return id;
     }
 
-    async function write({geometry, matrix, material, faces, atlasUV, chart = -1, page = -1, pointIndex, first}) {
+    async function write({geometry, matrix, material, faces, atlasUV, chart = -1, page = -1, pointIndex, first, envShare = 1}) {
         const {position, normal, uv3, color} = geometry.attributes;
         const hasColors = material.vertexColors && color?.itemSize >= 3;
         const firstFace = mats.length;
@@ -445,7 +456,7 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
             mats.push(0);
             charts.push(chart, page);
         }
-        const id = await materialId(material, area > 0 ? rgb.map(value => value / (3 * area)) : null);
+        const id = await materialId(material, area > 0 ? rgb.map(value => value / (3 * area)) : null, envShare);
         mats.fill(id, firstFace);
     }
 
@@ -467,6 +478,7 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
         }
         for (const [mesh, batches] of byMesh) {
             const material = bakeAuthoredMaterial(root, mesh) || mesh.material;
+            const envShare = envShareFor(mesh, material);
             const wall = viewingWallGroup(mesh);
             const cut = wall?.userData.viewingWalls === 'cut';
             if (!seen.has(mesh)) seen.set(mesh, new Set());
@@ -480,7 +492,7 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
                 if (!unique.length) continue;
                 const first = mats.length;
                 await write({geometry: mesh.geometry, matrix: mesh.matrixWorld, material, faces: unique,
-                    atlasUV: true, chart: chart.id, page: chart.page});
+                    atlasUV: true, chart: chart.id, page: chart.page, envShare});
                 for (let i = first; i < mats.length; i++) rows.push({i, cut, proxy, wallLevel: wall?.parent});
             }
             await pause();
@@ -676,8 +688,8 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
     const ownerKeys = owners.map(owner => ({...owner, box: owner.box?.map(rounded) ?? null}));
     hash.add(JSON.stringify([layout, lampKeys, points.models, ownerKeys, suns,
         [...copies].sort((a, b) => valueOrder(a.id, b.id)).map(copy => copy.hash)]));
-    const colors = materials.map(({rgb, side, glow}) =>
-        JSON.stringify([...rgb.map(quantizeColor), side, ...glow.map(quantizeColor)]));
+    const colors = materials.map(({rgb, side, glow, envShare}) =>
+        JSON.stringify([...rgb.map(quantizeColor), side, ...glow.map(quantizeColor), ...(envShare === undefined ? [] : [envShare])]));
     const palette = [...new Set(colors)].sort();
     const colorIds = new Map(palette.map((color, i) => [color, i]));
     const assignments = colors.map(color => colorIds.get(color));

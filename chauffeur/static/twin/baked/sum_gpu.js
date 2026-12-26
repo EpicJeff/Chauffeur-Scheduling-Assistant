@@ -5,7 +5,7 @@ import {
     RGBFormat, Scene, Sphere, UnsignedInt101111Type, Vector2, Vector3, Vector4, WebGLRenderTarget,
 } from '../../vendor/three-r187/three.module.js';
 import {WebGLArrayRenderTarget} from '../../vendor/three-r187/three.core.js';
-import {TILE} from './format.js';
+import {TILE, isFillKind} from './format.js';
 import {stagingHeight, STAGE_TILES_ACROSS as ACROSS, STAGE_WIDTH as SIDE} from './tile_worker.js';
 
 export const BATCH_TILES = ACROSS ** 2;
@@ -285,7 +285,7 @@ export function createSumGpu(renderer, manifest) {
     const corner = new BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1]), 2);
     const add = instances(corner, 8), finish = instances(corner, 4);
     const addPass = pass('baked-add', add.geometry, stage.texture, SIDE, TILE, {ADD_LIGHT: 1});
-    const mixed = manifest.layers?.some(layer => layer.kind === 'fill' && layer.scale > 0) ? instances(corner, 14) : null;
+    const mixed = manifest.layers?.some(layer => isFillKind(layer.kind) && layer.scale > 0) ? instances(corner, 14) : null;
     const mixedPass = mixed && pass('baked-add-fill', mixed.geometry, stage.texture, SIDE, TILE,
         {ADD_LIGHT: 1, FILL_LIGHT: 1});
     const seedPass = pass('baked-seed', finish.geometry, output.texture, SIDE, TILE, {SEED_LIGHT: 1});

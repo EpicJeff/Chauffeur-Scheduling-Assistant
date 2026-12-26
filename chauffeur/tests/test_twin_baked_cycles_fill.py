@@ -1,5 +1,6 @@
 """Opt-in Cycles fixture for up, side, down, cover and contact shading."""
 from base64 import b64encode
+from hashlib import sha256
 import json
 from pathlib import Path
 import sys
@@ -48,6 +49,9 @@ def calibrate(folder):
     scene.info['materials'].append(dict(rgb=[0, 0, 0], side=2, fillMask=0, wrap=['extend', 'extend'], cutoff=.5))
     scene.info['materials'].append(dict(rgb=[.5, .5, .5], side=2))
     scene.mat[2:4] = 3
+    for face in (1, 3, 5, 7, 15):
+        scene.info['materials'].append({**scene.info['materials'][scene.mat[face]], 'envShare': .3})
+        scene.mat[face] = len(scene.info['materials']) - 1
     scene.info['fillMasks'] = [dict(width=2, height=1, alpha=b64encode(zlib.compress(bytes([0, 255]))).decode())]
     scene.uv[24:] = [0, .5]
     scene.uv[22:24] = [[[0, 0], [0, 1], [1, 1]], [[0, 0], [1, 1], [1, 0]]]
@@ -57,12 +61,19 @@ def calibrate(folder):
     started = perf_counter()
     distance = 2.5
     bake.scene.world.light_settings.distance = distance
-    rgb, points = bake.fill()
+    (rgb, points), (env, env_points) = bake.fill()
     assert bake.scene.world.light_settings.distance == distance
     fill_gutter(rgb, covered, scene.info['charts'])
     _, _, _, packed = pack_layer(np.concatenate((rgb, points)))
-    size = len(rgb_png(packed))
-    print(json.dumps(dict(seconds=perf_counter() - started, bytes=size, up=rgb[0, 8, 8].tolist(),
+    png = rgb_png(packed)
+    env_started = perf_counter()
+    fill_gutter(env, covered, scene.info['charts'])
+    scale, tiles, columns, env_packed = pack_layer(np.concatenate((env, env_points)))
+    env_bytes = len(rgb_png(env_packed))
+    env_row = dict(id='fill-env', kind='fill-env', scale=scale, tiles=tiles, columns=columns, bytes=env_bytes)
+    print(json.dumps(dict(seconds=perf_counter() - started, bytes=len(png), envBytes=env_bytes,
+                          envManifestBytes=len(json.dumps(env_row)) + 2, envPackSeconds=perf_counter() - env_started,
+                          sha256=sha256(png).hexdigest(), up=rgb[0, 8, 8].tolist(),
                           down=rgb[0, 8, 24].tolist(), wall=rgb[0, 9:12, 40].tolist(),
                           roof=rgb[0, 26, 8].tolist(), thin=rgb[0, 22:24, 24].tolist(),
                           model=points.reshape(-1, 3)[:6].tolist(), glass=rgb[0, 26, 40].tolist(),
@@ -81,6 +92,21 @@ def calibrate(folder):
     strip = rgb[0, 22:30, 20:28].reshape(-1, 3)
     assert (strip[:, 0] > .97).any()
     np.testing.assert_allclose(points.reshape(-1, 3)[:6], np.tile([1, 0, 0], (6, 1)), atol=.03)
+    # The hemisphere weights sum to contact. The open/covered facing values
+    # are pinned independently above, as are the wall and ceiling directions.
+    for x, y, hemi_weights, env_weights in (
+        (4, 4, [1, 0, 0], [1, 0, 0]),
+        (20, 4, [0, 0, 1], [0, 0, 1]),
+        (36, 4, [0, 1, 0], [0, 1, 0]),
+        (4, 22, [0, 0, 1], [.3, 0, 0]),
+    ):
+        for dx, dy, share in ((2, 5, 1), (5, 2, .3)):
+            hemi = rgb[0, y + dy, x + dx]
+            contact = hemi.sum()
+            np.testing.assert_allclose(hemi, contact * np.array(hemi_weights), atol=.03)
+            np.testing.assert_allclose(env[0, y + dy, x + dx], contact * share * np.array(env_weights), atol=.03)
+    np.testing.assert_allclose(env_points.reshape(-1, 3)[:6],
+                               [[1, 0, 0]] * 3 + [[.3, 0, 0]] * 3, atol=.03)
 
 
 if __name__ == '__main__':

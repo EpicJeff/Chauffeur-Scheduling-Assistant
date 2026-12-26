@@ -195,12 +195,17 @@ def test_routes():
         for item, actor in ((key, c.mum), (second, runner)):
             manifest = f'{BASE}/{item}'
             layer = f'{manifest}/{LAYER}'
+            payload = body(item, data)
+            if actor is runner:
+                env_layer = f'{manifest}/fill-env.png'
+                assert c.client.put(env_layer, headers=actor, content=data).status_code == 200
+                payload['layers'].append({**payload['layers'][0], 'id': 'fill-env', 'kind': 'fill-env'})
             response = c.client.put(layer, headers=actor, content=data)
             assert response.status_code == 200, response.text
             assert c.client.get(layer, headers=c.panel).status_code == 404
             for method, url, kwargs in (
                     ('PUT', layer, {'content': data}),
-                    ('PUT', manifest, {'json': body(item, data)})):
+                    ('PUT', manifest, {'json': payload})):
                 assert c.client.request(method, url, headers=c.panel, **kwargs).status_code == 403
                 response = c.client.request(method, url, headers=actor, **kwargs)
                 assert response.status_code == 200, response.text
@@ -208,12 +213,14 @@ def test_routes():
                 for url in (BASE, manifest):
                     response = c.client.get(url, headers=reader)
                     assert response.status_code == 200, response.text
-                    assert response.json() == body(item, data)
+                    assert response.json() == payload
                     assert response.headers['cache-control'] == 'no-cache'
                 response = c.client.get(layer, headers=reader)
                 assert response.status_code == 200 and response.content == data
                 assert response.headers['content-type'] == 'image/png'
                 assert response.headers['cache-control'] == 'private, max-age=31536000, immutable'
+                if actor is runner:
+                    assert c.client.get(env_layer, headers=reader).content == data
             assert c.client.put(layer, headers=actor, content=data).status_code == 409
         with patch.object(twin_baked, 'MAX_UPLOAD_BYTES', len(data) - 1):
             response = c.client.put(f'{BASE}/{KEYS[2]}/{LAYER}', headers=c.mum, content=data)

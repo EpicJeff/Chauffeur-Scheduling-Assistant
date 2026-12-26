@@ -76,7 +76,7 @@ class SceneExport:
         area_limit = 2 * .01 / self.page**2
         area = (self.areas[faces] > 1e-12) & (uv_double_area(self.uv[faces].astype(np.float64)) >= area_limit)
         required = set(self.chart_ids[faces][area & (self.chart[faces] >= 0)].tolist())
-        required.update(target for target, _, uv, _ in self.info.get('receiverCopies', [])
+        required.update(target for target, _, uv, *_ in self.info.get('receiverCopies', [])
                         if uv_double_area(np.asarray(uv).reshape(3, 2)) >= area_limit)
         return required
 
@@ -116,7 +116,7 @@ class SceneExport:
         tangent = unit(np.cross(tangent_axis, normal)) * .0001
         bitangent = np.cross(normal, tangent)
         triangles = np.stack((pos - tangent - bitangent, pos + tangent - bitangent, pos + bitangent), axis=1)
-        return length, present, pos, normal, triangles
+        return length, present, pos, normal, triangles, self.mat[face]
 
 
 def check_chart_coverage(charts, coverage, active, factor):
@@ -271,7 +271,7 @@ class CyclesBake:
         tree = solid_tree(solid_faces) if solid_faces is not None and len(solid_faces) else None
         geometry = data.point_geometry()
         if geometry is not None:
-            length, ids, positions, normals, triangles = geometry
+            length, ids, positions, normals, triangles, self.point_materials = geometry
             self.point_ids = ids
             self.point_triangles = triangles
             start_burial = perf_counter()
@@ -691,15 +691,19 @@ class CyclesBake:
             links.new(mix.outputs[0], output.inputs[0])
         return obj
 
-    def fill(self):
-        # Red receives a unit vertical sun and green emits exact normal height.
+    def fill(self, copy_map=None):
+        # Red receives a unit vertical sun, green emits exact normal height,
+        # and blue emits the receiver's environment share.
         receivers = [obj for obj in (self.receivers, self.receiver_only, self.probe) if obj]
         materials = {material for obj in receivers for material in obj.data.materials}
+        shares = [row.get('envShare', 1) for row in self.data.info['materials']]
+        material_shares = {material: shares[index] if index >= 0 else 1
+                           for (index, _), material in self.materials.items()}
         outputs = []
         for material in materials:
             tree = material.node_tree
             surface = next(node for node in tree.nodes if node.type == 'OUTPUT_MATERIAL').inputs['Surface']
-            outputs.append((tree, surface, surface.links[0].from_socket, set(tree.nodes)))
+            outputs.append((tree, surface, surface.links[0].from_socket, set(tree.nodes), material_shares[material]))
 
         def surfaces(samples, mode):
             started = perf_counter()
@@ -709,7 +713,7 @@ class CyclesBake:
 
         cutouts = None
         try:
-            for tree, surface, _, _ in outputs:
+            for tree, surface, _, _, share in outputs:
                 nodes, links = tree.nodes, tree.links
                 geometry = nodes.new('ShaderNodeNewGeometry')
                 axis = nodes.new('ShaderNodeSeparateXYZ')
@@ -720,6 +724,7 @@ class CyclesBake:
                 links.new(axis.outputs['Z'], height.inputs[0])
                 color = nodes.new('ShaderNodeCombineXYZ')
                 links.new(height.outputs[0], color.inputs['Y'])
+                color.inputs['Z'].default_value = share
                 emission = nodes.new('ShaderNodeEmission')
                 links.new(color.outputs[0], emission.inputs['Color'])
                 direct = nodes.new('ShaderNodeBsdfDiffuse')
@@ -739,7 +744,7 @@ class CyclesBake:
             facing, coverage = surfaces(1, 'fill-facing')
             point_facing = self._point_pass(1, False, 'fill-facing')
             self.light('none')
-            for tree, surface, original, _ in outputs:
+            for tree, surface, original, _, _ in outputs:
                 tree.links.new(original, surface)
             world = self.scene.world.light_settings
             distance = world.distance
@@ -759,19 +764,30 @@ class CyclesBake:
                 mesh = cutouts.data
                 bpy.data.objects.remove(cutouts, do_unlink=True)
                 bpy.data.meshes.remove(mesh)
-            for tree, surface, original, keep in outputs:
+            for tree, surface, original, keep, _ in outputs:
                 tree.links.new(original, surface)
                 for node in set(tree.nodes) - keep:
                     tree.nodes.remove(node)
             self.light('sky')
 
-        for rgb, ao, mask in zip(facing, contact, coverage):
-            fill_weights(rgb, ao, mask)
+        started = perf_counter()
+        surface_shares = facing[..., 2].copy()
+        environment = np.empty_like(facing)
+        for rgb, env, ao, mask in zip(facing, environment, contact, coverage):
+            fill_weights(rgb, env, ao, mask)
+        copy_receivers(facing, copy_map)
+        copy_receivers(environment, copy_map)
+        if copy_map is not None:
+            surface_shares.ravel()[copy_map[0]] = copy_map[3]
+        environment *= surface_shares[..., None]
+        point_facing = point_facing.reshape(self.data.point_pages, self.data.page, self.data.page, 3)
+        point_environment = np.zeros_like(point_facing)
         if self.point_coverage is not None:
-            point_facing = point_facing.reshape(self.point_coverage.shape + (3,))
-            for rgb, ao, mask in zip(point_facing, point_contact, self.point_coverage):
-                fill_weights(rgb, ao, mask)
-        return facing, point_facing.reshape(self.data.point_pages, self.data.page, self.data.page, 3)
+            for rgb, env, ao, mask in zip(point_facing, point_environment, point_contact, self.point_coverage):
+                fill_weights(rgb, env, ao, mask)
+            point_environment.reshape(-1, 3)[self.point_ids] *= np.asarray(shares, np.float32)[self.point_materials, None]
+        progress('build fill weights', started)
+        return (facing, point_facing), (environment, point_environment)
 
     def _fill_point_contact(self):
         split = self.planar_edges is not None and len(self.planar_edges[0]) > 0
@@ -793,7 +809,7 @@ class CyclesBake:
         return contact.reshape(self.point_coverage.shape + (3,))
 
 
-def fill_weights(rgb, ambient_occlusion, covered):
+def fill_weights(rgb, env, ambient_occlusion, covered):
     upness = np.clip(2 * rgb[..., 1] - 1, -1, 1)
     sky = np.clip(rgb[..., 0], 0, 1)
     # Match High's visibility contrast and strength on the short-range AO.
@@ -803,6 +819,10 @@ def fill_weights(rgb, ambient_occlusion, covered):
     rgb[..., 1] = contact * (1 - upness**2)
     rgb[..., 2] = contact * (np.minimum(upness, 0)**2 + up * (1 - sky))
     rgb[~covered] = 0
+    env[..., 0] = contact * up * (sky + .3 * (1 - sky))
+    env[..., 1] = rgb[..., 1]
+    env[..., 2] = contact * np.minimum(upness, 0)**2
+    env[~covered] = 0
 
 
 def bake_folder(source, output):
@@ -850,7 +870,7 @@ def bake_layers(data, folder):
     progress('bake albedo', started, layer='detail', **bake.last_readback)
     started = perf_counter()
     copies = data.info.get('receiverCopies', [])
-    layout_coverage, copy_map = receiver_copy_map(copies, charts, layout_coverage, 1)
+    layout_coverage, copy_map = receiver_copy_map(copies, charts, layout_coverage, 1, keep_env_shares=True)
     fine_coverage, fine_copy_map = receiver_copy_map(copies, charts, fine_coverage, 2)
     required = data.required_charts()
     check_chart_coverage(charts, layout_coverage, required, 1)
@@ -926,11 +946,14 @@ def bake_layers(data, folder):
     # A white sky of radiance 1 cannot light a surface above 1.
     save('sky', 'sky', sky, coverage, cap=1)
     started = perf_counter()
-    fill, points = bake.fill()
-    copy_receivers(fill, copy_map)
+    (fill, points), (env, env_points) = bake.fill(copy_map)
     save('fill', 'fill', fill, layout_coverage, cap=1, point_rgb=points)
     progress('bake fill', started, bytes=folder.manifest['layers'][-1]['bytes'])
     del fill, points
+    started = perf_counter()
+    save('fill-env', 'fill-env', env, layout_coverage, cap=1, point_rgb=env_points)
+    progress('bake fill environment', started, bytes=folder.manifest['layers'][-1]['bytes'])
+    del env, env_points
     fine, coverage = surface_layer('detail', high=True)
     del fine_albedo
     clip_layer(fine, 1)

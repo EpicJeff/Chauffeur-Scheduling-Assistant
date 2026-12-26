@@ -129,15 +129,15 @@ def calibrate(folder):
     fake = Mock(last_readback={})
     fake.surface.side_effect = read_surface
     fake.points.return_value = np.full((64 * 64, 3), 4, np.float32)
-    fake.fill.return_value = (np.ones((1, 64, 64, 3), np.float32),
-                              np.ones((1, 64, 64, 3), np.float32))
+    fake.fill.return_value = tuple((np.ones((1, 64, 64, 3), np.float32),
+                                    np.ones((1, 64, 64, 3), np.float32)) for _ in range(2))
     packed = BakeFolder(path, folder / 'controlled', scene.info)
     with patch('bake_layers.CyclesBake', return_value=fake):
         bake_layers(scene, packed)
     assert high_calls == ['color', 'combined', 'raw']
     scales = {layer['kind']: layer['scale'] for layer in packed.manifest['layers']}
-    assert scales['sky'] == scales['fill'] == scales['detail'] == 1
-    assert [layer['kind'] for layer in packed.manifest['layers']][-3:] == ['sky', 'fill', 'detail']
+    assert scales['sky'] == scales['fill'] == scales['fill-env'] == scales['detail'] == 1
+    assert [layer['kind'] for layer in packed.manifest['layers']][-4:] == ['sky', 'fill', 'fill-env', 'detail']
 
     # A 600 cd spot gives a near wall >16 and a grazing/far face .01.
     # Use a controlled readback to test the actual storage path and coloured decoding.

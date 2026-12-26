@@ -45,7 +45,7 @@ for (let c = 0; c < 3; c++) {
     assert.ok(Math.abs(dlShare1.fill.scaledBottom[c] - dlShare1.fill.bottom[c]) < 1e-6);
 }
 
-// Verify apply() calls setSky, setFill({up, side, down}), setSun with exact match to normal heights 1, 0, -1
+// The two palettes add up to the original fill for up, side and down.
 const recordedSum = {sky: null, fill: null, sun: null};
 const spySum = {
     setSky(rgb) { recordedSum.sky = rgb; },
@@ -58,10 +58,10 @@ assert.deepEqual(recordedSum.sun.d, dir);
 assert.deepEqual(recordedSum.sun.rgb, dlClear.bounce.rgb);
 for (let c = 0; c < 3; c++) {
     // Old normal height formula at ny = 1, 0, -1:
-    // ny=+1 -> scaledTop; ny=0 -> 0.5*(scaledBottom+scaledTop) + (fillSide - 0.5*(fillTop+fillBottom))*share = fillSide*share; ny=-1 -> scaledBottom
-    assert.ok(Math.abs(recordedSum.fill.up[c] - dlClear.fill.top[c] * 0.5) < 1e-12);
-    assert.ok(Math.abs(recordedSum.fill.side[c] - dlClear.fill.side[c] * 0.5) < 1e-12);
-    assert.ok(Math.abs(recordedSum.fill.down[c] - dlClear.fill.bottom[c] * 0.5) < 1e-12);
+    for (const [direction, old] of [['up', 'top'], ['side', 'side'], ['down', 'bottom']]) {
+        const {hemi, env} = recordedSum.fill;
+        assert.ok(Math.abs(hemi[direction][c] + env[direction][c] - dlClear.fill[old][c] * 0.5) < 1e-9);
+    }
 }
 
 const dlNight = daylightLook({
@@ -555,7 +555,7 @@ window.runGpuTests = async () => {
     results.boxRoom = {insideCount, insideBad, outsideCount, outsideBad, maxHiddenDiff, stats: withRoof.stats};
 
     // =========================================================================
-    // TEST B: Baked fill layer via sum.setFill({up, side, down}), share=0 & share=1,
+    // TEST B: Baked fill palettes, share=0 & share=1,
     //         older manifest without fill layer (no fill, no error), night zero-work/zero-draw.
     // Invented fill layer encodes weights (1,0,0) in x<20, (0,1,0) in 20<=x<40, (0,0,1) in x>=40.
     // =========================================================================
@@ -631,6 +631,28 @@ window.runGpuTests = async () => {
     };
     sumB.dispose();
     dlB.dispose();
+
+    // Exercise both matrices and independent tile coverage on the WebGL sum.
+    const splitManifest = {page, pages: 3, vertexPages: 0, models: [], layers: [
+        {id: 'fill', kind: 'fill', scale: 1, tiles: [0, 1], columns: 2},
+        {id: 'fill-env', kind: 'fill-env', scale: 1, tiles: [0, 2], columns: 2},
+    ]};
+    const splitClock = {now: 0};
+    const splitStore = makeConstantStore({fill: () => [255, 0, 0], 'fill-env': () => [0, 0, 255]});
+    const splitSum = createLightSum({renderer, manifest: splitManifest, store: splitStore, clock: () => splitClock.now});
+    const hemi = {up: [.5, 0, 0], side: [1, 1, 1], down: [1, 1, 1]};
+    const env = {up: [1, 1, 1], side: [1, 1, 1], down: [0, .25, 0]};
+    async function splitPixels(palettes) {
+        splitSum.setFill(palettes);
+        await drainSum(splitSum, splitClock);
+        return [0, 1, 2].map(tile => Array.from(reader.read(splitSum.texture, tile).slice(0, 3)));
+    }
+    results.splitFill = [
+        await splitPixels({hemi, env}),
+        await splitPixels({hemi, env: {...env, down: [0, 0, .75]}}),
+        await splitPixels(null),
+    ];
+    splitSum.dispose();
 
     // =========================================================================
     // TEST C: Model points in sun & shade, mirrored model, second skin facing away
@@ -961,6 +983,14 @@ def run_gpu():
         assert fc['noFillPx'][c] < 1e-4, f'manifest without fill layer added fill: {fc}'
     assert fc['noSunRedraws'] == 0, f'no-sun fill run should do zero sun redraws: {fc}'
     assert fc['noSunDirectDraws'] == 0, f'no-sun fill run should do zero direct draws: {fc}'
+    expected_split = [
+        [[.5, .25, 0], [.5, 0, 0], [0, .25, 0]],
+        [[.5, 0, .75], [.5, 0, 0], [0, 0, .75]],
+        [[0, 0, 0]] * 3,
+    ]
+    for actual, expected in zip(res['splitFill'], expected_split, strict=True):
+        for pixel, target in zip(actual, expected, strict=True):
+            assert all(abs(got - want) < .02 for got, want in zip(pixel, target, strict=True)), (actual, expected)
 
     # Verify TEST C: model points in sun/shade, mirrored model, second skin facing away
     mod = res['models']

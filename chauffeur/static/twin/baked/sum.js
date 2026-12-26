@@ -1,4 +1,4 @@
-import {TILE, tilePlace} from './format.js';
+import {TILE, isFillKind, tilePlace} from './format.js';
 import {mix, multiplierChanged, tileLayers} from './light_mix.js';
 import {BATCH_TILES, createSumGpu, lightSumLimits} from './sum_gpu.js';
 import {stagingHeight, STAGE_TILES_ACROSS as WIDE, STAGE_WIDTH} from './tile_worker.js';
@@ -14,6 +14,7 @@ function delta(before, after) {
     return before ? after.map((value, channel) => value - before[channel]) : after;
 }
 const channels = rgb => Array.from(rgb, value => Number.isFinite(value) ? Math.max(0, value) : 0);
+const palette = ({up, side, down}) => ({up: channels(up), side: channels(side), down: channels(down)});
 
 export function createLightSum({renderer, manifest, store, direct = null, tilesPerStep = 256, clock = () => performance.now(), onChange}) {
     if (!Number.isSafeInteger(tilesPerStep) || tilesPerStep < WIDE || tilesPerStep > BATCH_TILES || tilesPerStep % WIDE !== 0) {
@@ -158,7 +159,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
                     requests.push(request);
                 }
                 request.tiles.push(tiles[contribution.slot]);
-                if (kind === 'fill') {
+                if (isFillKind(kind)) {
                     fillStart = Math.min(fillStart, contributions.length);
                     fillEnd = contributions.length + 1;
                 }
@@ -365,7 +366,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         setLamp(device, rgb) { live.lamps.set(device, channels(rgb)); updated = true; notify(); },
         setSky(rgb) { live.sky = channels(rgb); updated = true; notify(); },
         setFill(fill) {
-            live.fill = fill ? {up: channels(fill.up), side: channels(fill.side), down: channels(fill.down)} : null;
+            live.fill = fill ? {hemi: palette(fill.hemi), env: palette(fill.env)} : null;
             updated = true;
             notify();
         },

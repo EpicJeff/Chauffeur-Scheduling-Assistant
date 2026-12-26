@@ -229,14 +229,14 @@ def uv_double_area(triangles):
     return np.abs(ab[..., 0] * ac[..., 1] - ab[..., 1] * ac[..., 0])
 
 
-def receiver_copy_map(copies, charts, coverage, factor):
+def receiver_copy_map(copies, charts, coverage, factor, *, keep_env_shares=False):
     """Map destination texel centres to covered source texels at the same location."""
     if not copies:
         return coverage, None
     size = coverage.shape[1]
     assigned = coverage.copy()
     by_id = {chart['id']: chart for chart in charts}
-    destinations, sources, weights = [], [], []
+    destinations, sources, weights, shares = [], [], [], []
 
     def transfers():
         yield from ((row, False) for row in copies)
@@ -250,7 +250,7 @@ def receiver_copy_map(copies, charts, coverage, factor):
         # otherwise empty charts edge samples within the texel's footprint.
         yield from ((row, True) for row in copies if row[0] in empty)
 
-    for (target_id, source_id, target_uv, source_uv), seed in transfers():
+    for (target_id, source_id, target_uv, source_uv, *env_share), seed in transfers():
         target, source = by_id[target_id], by_id[source_id]
         target_uv, source_uv = (np.array(uv).reshape(3, 2) * size for uv in (target_uv, source_uv))
         a, b, c = target_uv
@@ -321,13 +321,17 @@ def receiver_copy_map(copies, charts, coverage, factor):
         destinations.append((target['page'] * size + y) * size + x)
         sources.append((source_page * size + sy[valid]) * size + sx[valid])
         weights.append((weight[valid] / total[valid, None]).astype(np.float32))
+        if keep_env_shares:
+            shares.append(np.full(len(x), env_share[0] if env_share else 1, dtype=np.float32))
     mapping = tuple(np.concatenate(rows) for rows in (destinations, sources, weights)) if destinations else None
+    if mapping is not None and shares:
+        mapping += (np.concatenate(shares),)
     return assigned, mapping
 
 
 def copy_receivers(rgb, mapping):
     if mapping is not None:
-        destination, source, weights = mapping
+        destination, source, weights = mapping[:3]
         flat = rgb.reshape(-1, 3)
         flat[destination] = np.einsum('ijk,ij->ik', flat[source], weights)
 
