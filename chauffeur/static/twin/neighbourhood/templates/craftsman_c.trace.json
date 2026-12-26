@@ -757,5 +757,8 @@
     "main-w4-1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "upper-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "derived-stanley-gable-vent-rear": "No exposed matching gable end: aperture meets an adjacent roof at a permitted fit."
-  }
+  },
+  "accents": [
+    "#44536c"
+  ]
 }

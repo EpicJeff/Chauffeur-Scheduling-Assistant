@@ -46,6 +46,14 @@
       "author": "Carl Nurmi / Cascade Painting and Restoration"
     }
   },
+  "accent_finishes": [
+    [
+      "buildings",
+      0,
+      "materials",
+      "shutter"
+    ]
+  ],
   "plan": {
     "schema": "chauffeur.twin.plan/2",
     "units": "ft",

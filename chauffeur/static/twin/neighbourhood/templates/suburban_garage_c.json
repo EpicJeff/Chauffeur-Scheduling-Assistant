@@ -62,6 +62,60 @@
       "reference_only": true
     }
   },
+  "accent_finishes": [
+    [
+      "buildings",
+      0,
+      "materials",
+      "door"
+    ],
+    [
+      "buildings",
+      0,
+      "materials",
+      "garage_door"
+    ],
+    [
+      "buildings",
+      0,
+      "walls",
+      1,
+      "cladding_split",
+      "material"
+    ],
+    [
+      "buildings",
+      0,
+      "walls",
+      2,
+      "cladding_split",
+      "material"
+    ],
+    [
+      "buildings",
+      0,
+      "walls",
+      11,
+      "cladding_split",
+      "material"
+    ],
+    [
+      "buildings",
+      0,
+      "porches",
+      0,
+      "materials",
+      "column"
+    ],
+    [
+      "buildings",
+      0,
+      "porches",
+      0,
+      "materials",
+      "trim"
+    ]
+  ],
   "plan": {
     "schema": "chauffeur.twin.plan/2",
     "units": "ft",
@@ -1696,6 +1750,10 @@
               "column": {
                 "id": "painted_trim",
                 "color": "#795237"
+              },
+              "trim": {
+                "id": "painted_trim",
+                "color": "#795237"
               }
             },
             "foundation": {
@@ -1930,12 +1988,6 @@
               "overhang": 1.25,
               "pitch_source": "photos",
               "porch": true,
-              "materials": {
-                "trim": {
-                  "id": "painted_trim",
-                  "color": "#795237"
-                }
-              },
               "edges": [
                 {},
                 {

@@ -382,6 +382,10 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           for(const type of planned){const b=plans.get(type.id).buildings[0],count=Object.values(assign).filter(f=>f.type===type.id).length;
             const wallRefs=[b.materials.siding,...b.levels.map(l=>l.materials?.cladding_split?.material),
               ...b.walls.map(w=>w.cladding_split?.material),...(b.chimneys||[]).map(c=>c.material)].filter(Boolean);
+            const accents=[...b.levels.map(l=>l.materials?.siding),
+              ...b.walls.flatMap(w=>Object.values(w.faces||{})),
+              ...b.roof.sections.map(s=>s.materials?.siding)].filter(ref=>ref?.accent);
+            wallRefs.push(...accents);
             for(const id of new Set(wallRefs.map(r=>r.id)))finishes.push({slot:'cladding',id,count});
             finishes.push({slot:'roof',id:b.materials.roof.id,count});
           }

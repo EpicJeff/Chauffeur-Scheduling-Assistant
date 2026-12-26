@@ -250,7 +250,7 @@ export function kitForLot(mix, seed) {
   return choose(mix.map(e => [e.kit, e.weight]), `${seed}|mix`);
 }
 
-function jitter(colour, amount, key) {
+export function jitter(colour, amount, key) {
   if (!amount) return colour.toLowerCase();
   const k = 1 + (roll(key) * 2 - 1) * amount;
   return '#' + [1, 3, 5].map(i => Math.max(0, Math.min(255, Math.round(parseInt(colour.slice(i, i + 2), 16) * k)))

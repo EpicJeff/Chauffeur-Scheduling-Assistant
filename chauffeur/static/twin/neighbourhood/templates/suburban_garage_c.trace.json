@@ -1169,12 +1169,6 @@
       "overhang": 1.25,
       "pitch_source": "photos",
       "porch": true,
-      "materials": {
-        "trim": {
-          "id": "painted_trim",
-          "color": "#795237"
-        }
-      },
       "edges": [
         {},
         {
@@ -1234,6 +1228,10 @@
       },
       "materials": {
         "column": {
+          "id": "painted_trim",
+          "color": "#795237"
+        },
+        "trim": {
           "id": "painted_trim",
           "color": "#795237"
         }
@@ -1305,5 +1303,9 @@
     "leftdormer-w3-1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "rightdormer-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "rightdormer-w3-1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit."
-  }
+  },
+  "accents": [
+    "#8e8779",
+    "#795237"
+  ]
 }

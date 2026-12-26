@@ -124,6 +124,7 @@ regression('template selection, stretched plan, optional records and material id
  const expected=T.stretchPlan(t.plan,(t.elastic??t.stretch),[2,-2]),eb=expected.buildings[0],remove=new Set(t.optional[0].records);
  for(const key of ['walls','openings','porches','chimneys'])eb[key]=eb[key].filter(r=>!remove.has(r.id));eb.roof.sections=eb.roof.sections.filter(r=>!remove.has(r.id));
  for(const [role,c]of Object.entries({siding:'wall',trim:'trim',door:'door',roof:'roof'}))eb.materials[role].color=UNTINTED_MATERIALS.includes(eb.materials[role].id)?'#ffffff':type.spec.colours[c];
+ eb.materials.shutter.accent=true;
  expected.neighbourhoodType={id:type.id,own:false};eb.id=type.id;
  assert.deepEqual(typePlan(type),expected);assert.deepEqual(t.plan,sourcePlan,'source plan never mutated');
  assert.equal(Object.hasOwn(typePlan(type).neighbourhoodType,'volume'),false,'traced templates do not use volume geometry');

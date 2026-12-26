@@ -95,16 +95,6 @@ STRETCH_EXCEPTIONS = {
     'suburban_1990s_e': (.1548207010, 'upper-w0 / upper-small-left: 2 ft start corner; upper-cross, portico and side step rigid'),
 }
 
-# Lancaster needs its two gable faces isolated from the continuous stucco
-# carrier. Record the existing wrong slot and its exact triangle counts
-# at all three depths until that retrace is done.
-GABLE_FINISH_PINS = {
-    'suburban_garage_b': {
-        'left-cross': {'white_plaster_02': 6},
-        'right-cross': {'white_plaster_02': 9},
-    },
-}
-
 DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + r"""
 const tri=g=>(g?.index?.count||g?.attributes.position.count||0)/3;
 """ + GATES + CHECKS + r"""
@@ -239,9 +229,7 @@ async function photoDetails(plan,label,evidence,fit) {
   console.log('PHOTO DETAILS '+JSON.stringify({label,fit,counts,rails,spouts}));
   for(const [id,expected] of Object.entries(evidence.gable_finish||{})){
    await test(label+' '+id+' baked gable finish '+fit,()=>{
-    const pin=input.gableFinishPins[label]?.[id];
-    if(pin)assert.deepEqual(counts[id],pin,'recheck the pinned departure from '+expected);
-    else assert.deepEqual(Object.keys(counts[id]),[expected],JSON.stringify(counts[id]));
+    assert.deepEqual(Object.keys(counts[id]),[expected],JSON.stringify(counts[id]));
    });
   }
   for(const [id,rail] of Object.entries(rails)){
@@ -728,7 +716,7 @@ def main():
     code, reports = run_template_shards(
         DRIVER, 'SET_CASE ', 850, standalone=True, omit=('SHARD_RESULT ',),
         evidence=EVIDENCE, stretchExceptions=STRETCH_EXCEPTIONS,
-        donorFixtures=donor_rows, gableFinishPins=GABLE_FINISH_PINS)
+        donorFixtures=donor_rows)
     assert reports[0]['passed'] + reports[0]['failed'] == 6, 'standalone check count'
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
