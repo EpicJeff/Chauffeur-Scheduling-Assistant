@@ -18,6 +18,14 @@ def packing():
               for i in range(13)]
     size, packed = pack_rects(charts, 64)
     assert size == 64 and max(chart['page'] for chart in packed) > 0
+    # Rounding can cover one row past a rect, which must not be a neighbour's.
+    owner = np.zeros((4, size + 1, size + 1), int)
+    for target in packed:
+        x, y, w, h = target['rect']
+        assert x + w <= size and y + h <= size
+        owner[target['page'], y:y+h+1, x:x+w+1] += 1
+    assert owner.max() == 1
+    assert pack_rects([dict(id=0, page=0, rect=[0, 0, 64, 64])], 64)[1][0]['rect'] == (0, 0, 64, 64)
     original = np.arange(4 * 64**2).reshape(4, 64, 64)
     compact = np.full((4, size, size), -1)
     restored = np.full_like(original, -1)
@@ -32,6 +40,21 @@ def packing():
 
 def vertical(x, y, z, radius, right=True):
     return panel(0, x, 0, radius, down=not right)[..., [1, 2, 0]] + [0, y, z]
+
+
+def placement():
+    """Turn the room off the axes, as in a real house. Positions then round,
+    and a copy of a surface can lie a hair behind the surface itself."""
+    import numpy as np
+    a, b = -.37, .21
+    turn = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+    tilt = np.array([[np.cos(b), -np.sin(b), 0], [np.sin(b), np.cos(b), 0], [0, 0, 1]])
+    return turn @ tilt, np.array([13.7, 2.9, -8.3])
+
+
+def y_up(point):
+    # Meshes are already in Blender's axes, lights still come in the export's.
+    return [float(point[0]), float(point[2]), -float(point[1])]
 
 
 def bounce_scene(folder):
@@ -56,10 +79,12 @@ def bounce_scene(folder):
                                          cz + .023 * ((row + step / 2) / width - .5),
                                          .0115 * step / width, right=i == 60))
                 texels = np.array([[[0, 0], [0, 1], [1, 1]], [[0, 0], [1, 1], [1, 0]]])
-                # Inset the outer boundary off the integer texel edges.
-                # Cycles otherwise covers an extra row and column there.
+                # Real charts start on integer texel edges, where rounding
+                # decides whether Cycles covers an extra row and column. Keep
+                # some of those, and inset the others to hold their size.
                 local = texels * step + [col, row]
-                uv.extend((local * (1 - .4 / width) + [x + .2, y + .2]) / 64)
+                inset = 0 if i % 6 in (1, 3) else .2
+                uv.extend((local * (1 - 2 * inset / width) + [x + inset, y + inset]) / 64)
                 ids.extend([(i, page)] * 2)
         specs.append(dict(id=i, page=page, rect=[x-2, y-2, width+4, width+4]))
     # Sun along +x lights the diffuse reflector. The receiver wall is measured
@@ -76,6 +101,9 @@ def bounce_scene(folder):
     ids, uv = np.asarray(ids)[order], np.asarray(uv)[order]
     scene.chart_ids[:len(ids)], scene.chart[:len(ids)] = ids.T
     scene.uv[:len(uv)] = uv
+    turn, shift = placement()
+    scene.pos = (scene.pos.astype(np.float64) @ turn.T + shift).astype(np.float32)
+    scene.nor = (scene.nor.astype(np.float64) @ turn.T).astype(np.float32)
     return scene
 
 
@@ -87,7 +115,8 @@ def measure_bounce(folder):
 
     scene = bounce_scene(folder)
     bake = CyclesBake(scene)
-    bake.light('sun', [1, 0, 0])
+    turn, shift = placement()
+    bake.light('sun', y_up(turn @ [1, 0, 0]))
     bake.lights[0].data.energy = 8
     cycles = bake.scene.cycles
     albedo, coverage = bake.surface(1, 'color')
@@ -157,7 +186,7 @@ def measure_bounce(folder):
     assert passes.call_count == 4, 'only the base and receiver-only denoised and raw bakes'
 
     def bounce_level(**fields):
-        bake.light('lamp', dict(samples=[source([1, 0, 0], 30, **fields)]))
+        bake.light('lamp', dict(samples=[source(y_up(turn @ [1, 0, 0] + shift), 30, **fields)]))
         lit, _ = bake.surface(2048, indirect=True)
         rect = regions[61]
         return lit[rect][mask[rect]].mean()

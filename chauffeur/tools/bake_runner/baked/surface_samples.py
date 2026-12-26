@@ -26,9 +26,13 @@ def rect_slice(chart):
 
 
 def pack_rects(charts, page_size):
-    """Pack whole chart rects, in input order on return, without rotating."""
+    """Pack whole chart rects, in input order on return, without rotating.
+
+    Chart edges lie on texel edges, where rounding can cover one row more. An
+    empty texel between the rects keeps that row off the neighbour's light.
+    """
     extent = max(max(chart['rect'][2:]) for chart in charts)
-    area = sum(chart['rect'][2] * chart['rect'][3] for chart in charts)
+    area = sum((chart['rect'][2] + 1) * (chart['rect'][3] + 1) for chart in charts)
     # Power-of-two targets preserve fractional UV precision for binary atlases.
     side = max(64, 1 << (math.ceil(max(extent, math.sqrt(area))) - 1).bit_length())
     side = min(side, page_size) if extent <= page_size else side
@@ -38,11 +42,11 @@ def pack_rects(charts, page_size):
     for i in order:
         w, h = charts[i]['rect'][2:]
         if x + w > side:
-            x, y, row_height = 0, y + row_height, 0
+            x, y, row_height = 0, y + row_height + 1, 0
         if y + h > side:
             page, x, y, row_height = page + 1, 0, 0, 0
         packed[i] = dict(id=charts[i]['id'], page=page, rect=(x, y, w, h))
-        x += w
+        x += w + 1
         row_height = max(row_height, h)
     return side, packed
 

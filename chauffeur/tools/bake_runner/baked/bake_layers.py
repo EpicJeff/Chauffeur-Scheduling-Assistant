@@ -26,6 +26,8 @@ from surface_samples import (BASE_SAMPLES, DISPLAY_FLOOR, MAX_CHART_TEXELS, MIN_
                              chart_batches, display_error, pack_rects, rect_slice, stabilize_pool, use_pooled)
 
 PROGRESS = sys.stdout
+# Metres. Far above float32 rounding on a lot, far below any real gap.
+SURFACE_LIFT = 1e-4
 
 
 class BakeError(ValueError):
@@ -672,7 +674,8 @@ class CyclesBake:
             for chart, region, slots in selection:
                 blocks = packed[i:i + len(slots)]
                 i += len(slots)
-                if any(not np.array_equal(mask[rect_slice(block)], expected)
+                # An extra row from rounding is harmless, a missing texel is not.
+                if any((expected & ~mask[rect_slice(block)]).any()
                        for block, (_, expected) in zip(blocks, slots)):
                     mismatches += 1
                     continue
@@ -708,12 +711,18 @@ class CyclesBake:
             faces.append(indices)
             face_pages.extend([target['page']] * len(indices))
         faces = np.concatenate(faces)
+        # In its original place the copy lies in the surface itself, which then
+        # blocks about half of the rays. Lift it clear, to the side that is lit.
+        corners = data.pos[faces].astype(np.float64)
+        normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+        normal /= np.linalg.norm(normal, axis=1, keepdims=True)
+        corners += SURFACE_LIFT * normal[:, None]
         images = self._images('Surface resamples', size, pages)
         obj = None
         cycles = self.scene.cycles
         seed = cycles.seed
         try:
-            obj = self._mesh('Surface resamples', data.pos[faces], data.nor[faces], np.concatenate(uv),
+            obj = self._mesh('Surface resamples', corners, data.nor[faces], np.concatenate(uv),
                              data.mat[faces], np.asarray(face_pages), images)
             hide_from_rays(obj)
             cycles.seed = seed ^ 8
