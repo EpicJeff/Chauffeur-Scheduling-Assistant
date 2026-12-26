@@ -12,7 +12,8 @@ import {transientBakeNode, isViewingWallTop} from './scene_membership.js';
 import {BATCH_TILES} from './sum_gpu.js';
 import {STAGE_WIDTH as SIDE} from './tile_worker.js';
 
-export const DEFAULT_SHARE = 0.65;
+// 1 is High's own fill. Lower values blend in the baked sky.
+export const DEFAULT_SHARE = 1;
 export const DEFAULT_SHADOW_SIZE = 2048;
 export const DEFAULT_SUN_THRESHOLD = 0.5 * Math.PI / 180;
 export const SCALE_FACTORS = Object.freeze({
