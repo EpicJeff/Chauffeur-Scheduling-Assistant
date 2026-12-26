@@ -110,20 +110,10 @@
     [
       "buildings",
       0,
-      "roof",
-      "sections",
-      9,
+      "porches",
+      0,
       "materials",
       "trim"
-    ],
-    [
-      "buildings",
-      0,
-      "roof",
-      "sections",
-      9,
-      "materials",
-      "fascia"
     ]
   ],
   "plan": {
@@ -1760,6 +1750,10 @@
               "column": {
                 "id": "painted_trim",
                 "color": "#795237"
+              },
+              "trim": {
+                "id": "painted_trim",
+                "color": "#795237"
               }
             },
             "foundation": {
@@ -1994,16 +1988,6 @@
               "overhang": 1.25,
               "pitch_source": "photos",
               "porch": true,
-              "materials": {
-                "trim": {
-                  "id": "painted_trim",
-                  "color": "#795237"
-                },
-                "fascia": {
-                  "id": "painted_trim",
-                  "color": "#795237"
-                }
-              },
               "edges": [
                 {},
                 {

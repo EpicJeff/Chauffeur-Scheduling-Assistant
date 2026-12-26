@@ -590,7 +590,9 @@ def _item_slots(building, notes):
                 continue
             if 'materials' not in piece or (kind == 'fixture' and 'rect' not in piece):
                 continue
-            value = clean_slots(piece['materials'], ITEM_PARTS[kind], notes,
+            # The beam renderer reads trim from the flat porch drawing record.
+            allowed = ITEM_PARTS[kind] + ('trim',) if collection == 'porches' else ITEM_PARTS[kind]
+            value = clean_slots(piece['materials'], allowed, notes,
                                 piece.get('name') or piece.get('kind') or kind)
             if value:
                 piece['materials'] = value

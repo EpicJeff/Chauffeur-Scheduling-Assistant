@@ -1644,6 +1644,10 @@
               "column": {
                 "id": "painted_trim",
                 "color": "#795237"
+              },
+              "trim": {
+                "id": "painted_trim",
+                "color": "#795237"
               }
             },
             "foundation": {
@@ -1878,16 +1882,6 @@
               "overhang": 1.25,
               "pitch_source": "photos",
               "porch": true,
-              "materials": {
-                "trim": {
-                  "id": "painted_trim",
-                  "color": "#795237"
-                },
-                "fascia": {
-                  "id": "painted_trim",
-                  "color": "#795237"
-                }
-              },
               "edges": [
                 {},
                 {
@@ -1963,7 +1957,7 @@
       }
     }
   },
-  "size": 18709,
+  "size": 18640,
   "state": {
     "place": {
       "buildings": [

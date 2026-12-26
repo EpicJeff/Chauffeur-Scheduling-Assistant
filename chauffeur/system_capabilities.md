@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1223 (2026-12-26).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1224 (2026-12-26).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1224 (2026-12-26, node tests incl. batch, bake, wall-coverage, coplanar and template-set gates over every traced template, plus template street bakes; manager look in Chrome on the demo street against the source photos; NOT device-verified): traced neighbours keep the accent colours of their photos.**
+
+Design `docs/design/twin-neighbourhood.md` piece 4 "Houses from real plans", plan task 48.
+
+- **What changes on screen.** The main wall colour still varies from lot to lot, but a second finish now holds the photo's colour with the kit's usual small variation. Before, every wall finish took the lot's wall colour and every trim or garage finish took the lot's trim colour.
+- **Houses.** `modern_box_b` (charcoal wing, cedar panel and porch posts), `craftsman_c` (blue upper storey with its gables), `neo_traditional_b` (shingled dormer gable), `suburban_garage_a` and `suburban_1990s_a` (shutters), `suburban_garage_b` (dark gables, stone base, shutters, garage and front door), `suburban_garage_c` (stone bases, wood doors, porch posts and beam). `modern_box_a` has no accent; its buff brick now rises to about the porch roof on the front block, as in the photo.
+- **How.** A trace lists `accents`; the compiler marks every finish record of that colour by path (`accent_finishes`) and rejects a malformed or unused colour and one equal to the main siding. The mark goes through `typePlan`, the generator (street plans only) and the bake's piece key, so an accent is one more geometry and one more instance in the same material batch. Its tint skips the 0.6..1.4 clamp of the lot palette and survives material aliasing. Far shells keep one wall colour.
+- **Generator and plan.** Gable infill on a traced street house can carry its own accent finish. The plan normaliser now keeps a `trim` finish on a porch, which the beam already read. Household geometry, bake keys and stamps do not change, and no lighting rebake is needed.
+- **Cost.** Draws: +1 on `neo_traditional_b` and `suburban_garage_b` when no other near house uses that gable material, none elsewhere. Triangles at authored size: `modern_box_a` +36, `neo_traditional_b` +40, `suburban_garage_b` +80, others unchanged.
+- **Known gaps.** Accents are photo colours used as surface colours, so in full sun wood reads lighter and more orange than in the photo. A dark accent in shade is almost black, like other shaded neighbour walls.
 
 **v2.499.1223 (2026-12-26, node tests incl. roof-drainage, wall-coverage, coplanar and gable-detail gates over every traced template, plus template street bakes; manager look in Chrome on the demo street against the source photos; NOT device-verified): no roof on a traced neighbour drains into a taller part of its own house.**
 

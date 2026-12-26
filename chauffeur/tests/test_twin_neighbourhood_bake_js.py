@@ -334,8 +334,16 @@ const photoFinishes={
  modern_box_b:[['cladding','white_plaster_02','#363638'],['cladding','lap_siding_cedar','#bd8a5d'],['porch','lap_siding_cedar','#bd8a5d']],
  craftsman_c:[['cladding','board_and_batten','#44536c']],
  neo_traditional_b:[['cladding','shingle_siding','#c6b76d']],
+ suburban_garage_a:[],
+ suburban_1990s_a:[],
  suburban_garage_b:[['cladding','stacked_stone_wall','#b4aa94'],['cladding','lap_siding_smooth','#525249']],
- suburban_garage_c:[['cladding','stacked_stone_wall','#8e8779'],...['porch','trim','door','garage'].map(slot=>[slot,'painted_trim','#795237'])],
+ suburban_garage_c:[['cladding','stacked_stone_wall','#8e8779']],
+};
+const photoParts={
+ suburban_garage_a:[['shutter','#71756a']],
+ suburban_1990s_a:[['shutter','#191a1c']],
+ suburban_garage_b:[['shutter','#302929'],['garage_door','#40332c'],['door','#362a24']],
+ suburban_garage_c:['porch-beam','column','door','garage_door'].map(part=>[part,'#795237']),
 };
 for(const [id,expected] of Object.entries(photoFinishes)){
  const template=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json'));
@@ -345,14 +353,40 @@ for(const [id,expected] of Object.entries(photoFinishes)){
  }}});
  assert.equal(JSON.stringify(template),original,'runtime marks only the stretched copy');
  assert.equal(plan.buildings[0].materials.siding.color,'#e0e0e0');
- const baked=await bakeType(plan,kit,'high');
+ const woodParts=[],gableFascia=[];
+ const baked=await bakeType(plan,kit,'high',{beforeExtract(){
+  if(id!=='suburban_garage_c')return;
+  globalThis.bakedTwin.root.traverse(o=>{
+   const ranges=o.userData.snapRanges||o.geometry?.userData.snapRanges||[o.userData];
+   for(const r of ranges){
+    const part=r.bakePart||r.part;
+    const accent=o.material?.userData.neighbourAccent;
+    if(accent==='#795237')woodParts.push({part,pieceId:r.pieceId});
+    if(r.pieceId==='entry-gable'&&part==='fascia')gableFascia.push(accent);
+   }
+  });
+ }});
  try{
   const descriptors=Object.values(baked.slots);
   for(const [slot,material,accent] of expected)
    assert.ok(descriptors.some(d=>d.slot===slot&&d.id===material&&d.accent===accent),`${id} ${slot} ${material} ${accent}`);
+  for(const [part,accent] of photoParts[id]||[])
+   verify(()=>assert.ok(Object.values(baked.source).some(g=>g.userData.slot.accent===accent
+    &&g.userData.partRanges.some(r=>r.kind===part)),`${id} ${part} must bake with ${accent}`));
+  if(id==='suburban_garage_c'){
+   verify(()=>assert.ok(gableFascia.length&&gableFascia.every(accent=>accent===undefined),
+    'entry-gable rake and fascia are present and follow lot trim'));
+   const posts=new Set(woodParts.filter(r=>r.part==='column').map(r=>r.pieceId));
+   verify(()=>assert.equal(posts.size,2,'both entry posts use wood'));
+   const bakedWood=new Set(Object.values(baked.source).filter(g=>g.userData.slot.accent==='#795237')
+    .flatMap(g=>g.userData.partRanges.map(r=>r.kind)));
+   verify(()=>assert.deepEqual([...bakedWood].sort(),['column','door','garage_door','porch-beam'],
+    'wood is confined to the beam, posts and doors'));
+  }
   if(id==='modern_box_b')assert.ok(descriptors.some(d=>d.slot==='cladding'&&d.id==='white_plaster_02'&&!d.accent));
  }finally{baked.dispose();}
 }
+assert.deepEqual([...new Set(failures)],[],'traced photo accents');
 console.log('ok authored trace accents reach real wall, porch, trim, door and garage bakes');
 // Unknown material names do not recover structural wall faces by ownership.
 // This also fails closed when an interior face has a library material name.

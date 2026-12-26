@@ -552,7 +552,8 @@ export function typePlan(type) {
     plan=stretchPlan(template.plan,template,type.spec.delta);
     // These paths are into the compiled plan, before optional records are pruned.
     for(const path of template.accent_finishes||[]){
-      const ref=path.reduce((value,key)=>value[key],plan);
+      const ref=path.reduce((value,key)=>value?.[key],plan);
+      if(typeof ref?.color!=='string')continue;
       ref.color=ref.color.toLowerCase();
       ref.accent=true;
     }

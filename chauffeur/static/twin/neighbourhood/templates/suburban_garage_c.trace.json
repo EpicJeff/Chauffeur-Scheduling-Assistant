@@ -1169,16 +1169,6 @@
       "overhang": 1.25,
       "pitch_source": "photos",
       "porch": true,
-      "materials": {
-        "trim": {
-          "id": "painted_trim",
-          "color": "#795237"
-        },
-        "fascia": {
-          "id": "painted_trim",
-          "color": "#795237"
-        }
-      },
       "edges": [
         {},
         {
@@ -1238,6 +1228,10 @@
       },
       "materials": {
         "column": {
+          "id": "painted_trim",
+          "color": "#795237"
+        },
+        "trim": {
           "id": "painted_trim",
           "color": "#795237"
         }

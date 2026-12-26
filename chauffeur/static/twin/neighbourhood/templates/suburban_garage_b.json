@@ -58,6 +58,24 @@
     [
       "buildings",
       0,
+      "materials",
+      "door"
+    ],
+    [
+      "buildings",
+      0,
+      "materials",
+      "shutter"
+    ],
+    [
+      "buildings",
+      0,
+      "materials",
+      "garage_door"
+    ],
+    [
+      "buildings",
+      0,
       "walls",
       8,
       "cladding_split",
