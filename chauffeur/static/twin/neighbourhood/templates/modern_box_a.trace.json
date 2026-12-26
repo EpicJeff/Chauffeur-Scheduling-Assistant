@@ -427,19 +427,19 @@
   "max_stretch": 0.25,
   "cladding_split": {
     "main-w0": {
-      "height_ft": 3.2,
+      "height_ft": 8.25,
       "material": {
         "id": "brick_buff"
       }
     },
     "main-w1": {
-      "height_ft": 3.2,
+      "height_ft": 8.25,
       "material": {
         "id": "brick_buff"
       }
     },
     "main-w2": {
-      "height_ft": 3.2,
+      "height_ft": 7.75,
       "material": {
         "id": "brick_buff"
       }

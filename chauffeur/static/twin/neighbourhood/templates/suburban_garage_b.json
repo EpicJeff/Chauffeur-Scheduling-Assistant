@@ -54,6 +54,50 @@
       "reference_only": true
     }
   },
+  "accent_finishes": [
+    [
+      "buildings",
+      0,
+      "walls",
+      8,
+      "cladding_split",
+      "material"
+    ],
+    [
+      "buildings",
+      0,
+      "walls",
+      13,
+      "faces",
+      "right"
+    ],
+    [
+      "buildings",
+      0,
+      "walls",
+      17,
+      "faces",
+      "right"
+    ],
+    [
+      "buildings",
+      0,
+      "roof",
+      "sections",
+      1,
+      "materials",
+      "siding"
+    ],
+    [
+      "buildings",
+      0,
+      "roof",
+      "sections",
+      2,
+      "materials",
+      "siding"
+    ]
+  ],
   "plan": {
     "schema": "chauffeur.twin.plan/2",
     "units": "ft",
@@ -659,6 +703,19 @@
             "height": 8.5,
             "thickness": 0.5,
             "exterior": true,
+            "cladding_split": {
+              "height_ft": 8.5,
+              "material": {
+                "id": "white_plaster_02",
+                "color": "#a19173"
+              }
+            },
+            "faces": {
+              "right": {
+                "id": "lap_siding_smooth",
+                "color": "#525249"
+              }
+            },
             "footprint": [
               [
                 -20.6,
@@ -791,6 +848,19 @@
             "height": 8.5,
             "thickness": 0.5,
             "exterior": true,
+            "cladding_split": {
+              "height_ft": 8.5,
+              "material": {
+                "id": "white_plaster_02",
+                "color": "#a19173"
+              }
+            },
+            "faces": {
+              "right": {
+                "id": "lap_siding_smooth",
+                "color": "#525249"
+              }
+            },
             "footprint": [
               [
                 4.2,

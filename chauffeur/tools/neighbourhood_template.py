@@ -10,6 +10,7 @@ from copy import deepcopy
 import json
 from math import ceil, hypot
 from pathlib import Path
+import re
 from statistics import median
 import subprocess
 import sys
@@ -426,6 +427,50 @@ def derive_openings(trace):
     return trace
 
 
+def accent_finishes(trace, plan):
+    """Mark compiled plan refs by path so ordinary house exports keep their schema."""
+    accents = trace.get('accents', [])
+    if not isinstance(accents, list):
+        raise ValueError('Trace accents must be a list of #rrggbb colours.')
+    colours = set()
+    for accent in accents:
+        if not isinstance(accent, str) or not re.fullmatch(r'#[0-9a-fA-F]{6}', accent):
+            raise ValueError(f'Invalid accent colour {accent!r}; expected #rrggbb.')
+        colours.add(accent.lower())
+    if not colours:
+        return []
+    main = plan['buildings'][0]['materials'].get('siding', {}).get('color', '').lower()
+    if main in colours:
+        raise ValueError(f'Accent {main} equals the trace main siding colour.')
+
+    paths, used = [], set()
+
+    def mark(ref, path):
+        colour = ref.get('color') if isinstance(ref, dict) else None
+        if isinstance(colour, str) and colour.lower() in colours:
+            paths.append(path)
+            used.add(colour.lower())
+
+    def walk(value, path):
+        if isinstance(value, list):
+            for index, item in enumerate(value):
+                walk(item, [*path, index])
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                child = [*path, key]
+                if key == 'material' or key.endswith('_material'):
+                    mark(item, child)
+                elif key in ('materials', 'faces', 'plane_materials') and isinstance(item, dict):
+                    for slot, ref in item.items():
+                        mark(ref, [*child, slot])
+                walk(item, child)
+
+    walk(plan, [])
+    if unused := colours - used:
+        raise ValueError('Unused accent colour ' + ', '.join(sorted(unused)) + '; no finish uses it.')
+    return paths
+
+
 def compile_trace(trace):
     if trace.get('derived_openings_rule'):
         trace = derive_openings(trace)
@@ -545,6 +590,7 @@ def compile_trace(trace):
     plan, notes = normalize(dict(schema='chauffeur.twin.plan/2', units='ft', materials={}, site={}, buildings=[b]))
     if notes:
         raise ValueError('Trace was repaired instead of accepted: ' + '; '.join(notes))
+    accents = accent_finishes(trace, plan)
     mapping = ({'elastic': {k: [[round(a-offset, 6), round(b-offset, 6)] for a, b in trace['elastic'].get(k, [])]
                            for k, offset in [('x', cx), ('y', cy)]}} if 'elastic' in trace else {})
     return dict(version=1, id=trace['id'], **{'class': trace['class']}, **mapping,
@@ -556,7 +602,8 @@ def compile_trace(trace):
                 **({'fit_outline': polygon(trace['fit_outline'])} if 'fit_outline' in trace else {}),
                 **({'stretch': {k: [round(v-offset, 6) for v in trace['stretch'].get(k, [])]
                                 for k, offset in [('x', cx), ('y', cy)]}} if 'stretch' in trace else {}),
-                optional=[], source=deepcopy(trace['source']), plan=plan)
+                optional=[], source=deepcopy(trace['source']),
+                **({'accent_finishes': accents} if accents else {}), plan=plan)
 
 
 def refresh_house_exports(template, directory):

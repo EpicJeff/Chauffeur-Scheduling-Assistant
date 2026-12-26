@@ -1173,6 +1173,10 @@
         "trim": {
           "id": "painted_trim",
           "color": "#795237"
+        },
+        "fascia": {
+          "id": "painted_trim",
+          "color": "#795237"
         }
       },
       "edges": [
@@ -1305,5 +1309,9 @@
     "leftdormer-w3-1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "rightdormer-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "rightdormer-w3-1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit."
-  }
+  },
+  "accents": [
+    "#8e8779",
+    "#795237"
+  ]
 }

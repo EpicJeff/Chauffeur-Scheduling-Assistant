@@ -37,7 +37,7 @@ import { undersideMaterialSurface } from './underside_material.js';
 import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
 import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
 import { registerCanonicalRunAlpha } from './bake/alpha_source.js';
-import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, kindRow, resolveSlot } from './surface_kinds.js';
+import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, builtinMaterial, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint, freeObjectPoint } from './twin_hosts.js';
 import { pieceFrame, pieceVector } from './piece_frames.js';
 import { reseatPiecePoint, faceSeat, pieceRenderMeshIndex, pieceHostKey } from './piece_host_reseat.js';
@@ -1760,24 +1760,36 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     const buildingStart = timing ? performance.now() : 0;
     const buildingMaterials = detail?.materials || 0, buildingBatch = detail?.batch || 0;
     const materialKit = material(() => materialKitFor(buildingMaterialRefs(plan,b,kit)));
+    const resolveFinish = options => resolveSurfaceMaterial(plan, { building: b, kit, preserveAccent: tracedStreet, ...options });
     const surfaceRef = (role, level = null, ref = null, extra = {}) =>
-      resolveSurfaceMaterial(plan, { role, building: b, level, ref, kit, ...extra }).ref;
+      resolveFinish({ role, level, ref, ...extra }).ref;
     const mat = (role, level = null, override = null, extra = {}) => material(() => {
       const ref = surfaceRef(role, level, override, extra);
       // UVs belong to the geometry; neither the cache nor a shared material
       // records the slot that happened to request it.
       const look = { id: ref.id, ...(ref.color !== undefined ? { color: ref.color } : {}) };
-      if (Object.hasOwn(BUILTIN_LOOKS, look.id))
+      const builtin = Object.hasOwn(BUILTIN_LOOKS, look.id);
+      if (builtin && !ref.accent)
         return materialSlot(look, role, materialKit, tier, materials, mat);
       const resolvedKit = materialKitFor({ [role]: look });
-      const key = materialKey(resolvedKit.materials[role] || {}, role, tier, manifest(kit));
+      const baseKey = materialKey(resolvedKit.materials[role] || {}, role, tier, manifest(kit));
+      // A palette colour can coincide with an authored finish. Keep their
+      // material metadata separate during street extraction.
+      const key = ref.accent ? JSON.stringify(['neighbour-accent', baseKey, look.id, look.color]) : baseKey;
       // Retain the public role aliases used by view/reuseMaterials callers.
       // They point into the resolved cache; a slot's authorship is never an
       // instance key and cannot create another batch.
-      const defaultRequest = !override && !level?.materials?.[role] && !extra.parents;
+      const defaultRequest = !ref.accent && !override && !level?.materials?.[role] && !extra.parents;
       const alias = Object.hasOwn(b.materials || {}, role) ? JSON.stringify([b.id, role]) : role;
       if (!materials.has(key) && defaultRequest && materials.has(alias)) materials.set(key, materials.get(alias));
-      if (!materials.has(key)) materials.set(key, kitMaterial(role, resolvedKit, tier));
+      if (!materials.has(key)) {
+        const finish = builtin ? builtinMaterial(look.id, role) : kitMaterial(role, resolvedKit, tier);
+        if (ref.accent) {
+          if (builtin) finish.color.set(look.color);
+          finish.userData.neighbourAccent = look.color;
+        }
+        materials.set(key, finish);
+      }
       if (defaultRequest) materials.set(alias, materials.get(key));
       return materials.get(key);
     });
@@ -1785,10 +1797,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     const kindResolution = (kind, item = null) => {
       const fallback = kindRow(kind).fallback;
       const level = b.levels.find(l => l.id === (item?.level || b.walls?.find(w => w.id === item?.wall)?.level));
-      return resolveSurfaceMaterial(plan, {role:kind, building:b, level, kit,
+      return resolveFinish({role:kind, level,
           ref:kind === 'ceiling' ? item?.ceiling_material : item?.materials?.[kind],
-          fallback: fallback.role ? resolveSurfaceMaterial(plan, {role:fallback.role, building:b,
-          level:kind === 'garage_door' ? level : null, kit}) : null,
+          fallback: fallback.role ? resolveFinish({role:fallback.role,
+          level:kind === 'garage_door' ? level : null}) : null,
           defaultRef:{ id: fallback.builtin || fallback.look || 'ceramic' } });
     };
     const kindRef = (kind, item = null) => kindResolution(kind, item).ref;
@@ -2577,7 +2589,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
         cuts.push(...crossings); cuts.sort((a, c) => a - c);
       }
-      const wallMat = role ? mat(role) : mat(exterior ? 'siding' : 'interior_wall');
+      const wallMat = profile.wallMaterial || (role ? mat(role) : mat(exterior ? 'siding' : 'interior_wall'));
       // A roof bearing on this wall's plate can cover just one side of its
       // footprint. The station fit gives both sides the same height, which
       // can leave a flat strip above the low end of the shingle plane.
@@ -3807,6 +3819,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             : boxRect(u - .3, end - .3, u + .3, end + .3, first.elevation, section.plate - .65), mat('trim'));
         }
         const gableSiding = () => mat('siding', null, gableFinish);
+        const accentSiding = tracedStreet && surfaceRef('siding', roofLevel(section), section.materials?.siding || gableFinish);
+        if (accentSiding?.accent) gableFinish = accentSiding;
         const holes = (b.openings || []).filter(o => o.section === section.id && o.gable === (front ? 'front' : 'rear'));
         if (holes.length) {
           const from = alongX ? [end, front ? y1 : y0] : [front ? x0 : x1, end];
@@ -3823,7 +3837,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const holes = openings.filter(o => o.u1 > start && o.u0 < finish)
               .map(o => ({ ...o, u0: Math.max(o.u0, start) - start, u1: Math.min(o.u1, finish) - start }));
             wall(local.gableFull, point(start), point(finish), section.plate, .5, u => top(u + start), holes, true,
-              null, true, sharedRake ? {bakePart:'gable-skin'} : {});
+              null, true, {...(sharedRake ? {bakePart:'gable-skin'} : {}),
+                ...(accentSiding?.accent ? {wallMaterial:gableSiding()} : {})});
             wall(local.gableCut, point(start), point(finish), section.plate, .5, u => Math.min(8, top(u + start)), holes.filter(o => o.v1 <= 8), true);
           }
           const base = [];
@@ -3832,7 +3847,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             if ([2, 5, 8].every(j => triangle[j] <= section.plate + 1e-5)) base.push(...triangle);
           }
           if (base.length) for (const group of [local.gableFull, local.gableCut]) {
-            const skin = mesh(group, roofGeometry(base), mat('siding'));
+            const skin = mesh(group, roofGeometry(base), accentSiding?.accent ? gableSiding() : mat('siding'));
             if (sharedRake) skin.userData.bakePart = 'gable-skin';
           }
         } else {

@@ -62,9 +62,15 @@ try{
  const faceDepth=.3-wall.thickness*ft/2;
  const skinHits=rayHits(new THREE.Raycaster(pier,inward,0,faceDepth+.025),
   g=>['cladding','walls','trim','foundation'].includes(slot(g)));
+ const probe=wallLine.clone();probe.x+=.3;probe.y=top-.001;
+ const soffit=rayHits(new THREE.Raycaster(probe,inward,0,.3),porch).find(h=>h.face.normal.y<-.1);
+ assert.ok(soffit,'plate probe must hit a porch soffit before the wall line');
+ const aboveHits=rayHits(new THREE.Raycaster(soffit.point,down.clone().negate(),0,.27*ft),g=>slot(g)==='roof')
+  .filter(h=>h.face.normal.y>.1 && !roofHits.some(r=>r.object.geometry===h.object.geometry && r.faceIndex===h.faceIndex));
+ assert.ok(aboveHits.length,'the shingles over the soffit and wall line must be independently removable');
  const check=slots=>continuity(slots,world,'authored portico',horizontalRayMeshes);
  const rejected=slots=>assert.throws(()=>check(slots),error=>{
-  assert.match(error.message,/main edge main-w1 line 1 .* has a wall hole/);
+  assert.match(error.message,/main edge main-w1 line 1 at 3\.0470m has a wall hole/);
   console.log(error.message);
   return true;
  });
@@ -73,6 +79,7 @@ try{
   ['b roof removed over the wall line',()=>withoutHits(roofHits,rejected)],
   ['c porch ceiling removed',()=>rejected(Object.fromEntries(Object.entries(source).filter(([,g])=>!porch(g))))],
   ['d wall skin removed below the slab',()=>withoutHits(skinHits,rejected)],
+  ['e shingles above the soffit hit removed',()=>withoutHits(aboveHits,rejected)],
  ];
  let passed=0;
  for(const [name,run] of cases){

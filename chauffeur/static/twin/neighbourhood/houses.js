@@ -3,6 +3,7 @@ import { housePoint } from './contract.js';
 import { planes, sectionHeight } from '../twin_roof.js';
 import { distanceFromLot } from '../yard_bounds.js';
 import { UNTINTED_MATERIALS } from './types.js';
+import { jitter } from './kit.js';
 
 const EPS=1e-7;
 const linear=n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4;
@@ -36,6 +37,13 @@ function random(seed){let h=hash(seed);h=Math.imul(h^(h>>>16),0x85ebca6b);h=Math
 export function finishTint(finish,reference,id,seed) {
   if(UNTINTED_MATERIALS.includes(id))return Array(3).fill(.94+.12*random(seed+':material-value'));
   return tint(finish,reference);
+}
+export function accentTint(finish,reference,id,seed,amount) {
+  if(UNTINTED_MATERIALS.includes(id))return finishTint(finish,reference,id,seed);
+  const authored=colour(jitter(finish,amount,seed+':accent'));
+  if(!reference)return authored;
+  const base=colour(reference);
+  return authored.map((v,i)=>v/Math.max(1e-9,base[i]));
 }
 export const occupied = id => random(id+':occupied')<.35;
 export function litWindows(id,windows) {

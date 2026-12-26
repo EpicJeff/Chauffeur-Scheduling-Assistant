@@ -189,7 +189,11 @@ export function houseTypes(records,{kits=new Map(),templates=new Map(),mix=[],ti
   }
   const make=(group,own)=>{const row=median(group),type={id:(own?'own:':'type:')+row.record.id,
     key:JSON.stringify([signature(row.record,row.spec),row.spec]),own,record:row.record,spec:row.spec};
-    if(row.template)Object.defineProperty(type,'template',{value:row.template});return type;};
+    if(row.template){
+      Object.defineProperty(type,'template',{value:row.template});
+      if(row.template.accent_finishes)type.accentJitter=kits.get(row.spec.kit).palette.jitter;
+    }
+    return type;};
   const types=[...nearest.map(r=>make([r],true)),...clusters.map(rs=>make(rs,false))],assign={},used=new Map(),typeById=new Map(types.map(t=>[t.id,t]));
   for(const row of rows){
     const candidates=own.has(row.record.id)?types.filter(t=>t.own&&t.record.id===row.record.id)
@@ -545,10 +549,17 @@ export function typePlan(type) {
       if(value&&typeof value==='object')for(const key of Object.keys(value))value[key]=prune(value[key]);
       return value;
     };
-    plan=prune(stretchPlan(template.plan,template,type.spec.delta));
+    plan=stretchPlan(template.plan,template,type.spec.delta);
+    // These paths are into the compiled plan, before optional records are pruned.
+    for(const path of template.accent_finishes||[]){
+      const ref=path.reduce((value,key)=>value[key],plan);
+      ref.color=ref.color.toLowerCase();
+      ref.accent=true;
+    }
+    plan=prune(plan);
     const materials=plan.buildings[0].materials||{};
     for(const [role,colour]of Object.entries({siding:'wall',trim:'trim',door:'door',roof:'roof'})){
-      const ref=materials[role];if(ref)ref.color=UNTINTED_MATERIALS.includes(ref.id)?'#ffffff':type.spec.colours[colour];
+      const ref=materials[role];if(ref&&!ref.accent)ref.color=UNTINTED_MATERIALS.includes(ref.id)?'#ffffff':type.spec.colours[colour];
     }
   }else plan=specPlan(type.spec,{outline:type.record.outline});
   plan.neighbourhoodType={id:type.id,own:!!type.own,...(type.spec.template?{}:{volume:true})};plan.buildings[0].id=type.id;return plan;

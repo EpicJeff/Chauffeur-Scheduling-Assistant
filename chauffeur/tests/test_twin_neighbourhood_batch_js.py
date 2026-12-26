@@ -71,6 +71,65 @@ for(const mid of ['brick_red','brick_brown','brick_buff']){
  brick.dispose();for(const prop of ['map','normalMap','roughnessMap'])material[prop].dispose();material.dispose();
 }
 console.log('ok authored brick actual batch colours and unchanged three-map texture usage');
+
+const accent='#363638',reference='#eeeeee',accentSlots=['cladding','trim','door','garage','porch'];
+const accentAssign={a:assign.a,b:assign.b};
+for(const aliased of [false,true]){
+ const source={},slots={};let released=0;
+ const add=(key,slot,id,accent)=> {
+  source[key]=new THREE.BoxGeometry(4,3,2).translate(accent?.75:0,0,0);
+  source[key].addEventListener('dispose',()=>released++);
+  slots[key]={slot,id,role:'siding',...(accent?{accent}:{})};
+ };
+ add('main','cladding','pale');
+ for(const slot of accentSlots)add(slot,slot,aliased&&slot==='cladding'?'rare':'pale',accent);
+ const material=new THREE.MeshStandardMaterial({color:reference});
+ const aliases=materialAliases([{slot:'cladding',id:'pale',count:2},{slot:'cladding',id:'rare'}],1);
+ const batches=createTypeBatches({assign:accentAssign,records,height:()=>0,aliases,
+  materialFor:()=>({material,colour:reference})});
+ batches.add({id:'one',accentJitter:0},{source,slots,dispose(){Object.values(source).forEach(g=>g.dispose());}});
+ assert.equal(batches.meshes.length,accentSlots.length);
+ const wall=batches.meshes.find(m=>m.userData.slot==='cladding');
+ assert.equal(wall.instanceCount,4);
+ assert.equal(wall.userData.geometryCount,4,'main and accent each have a mirrored geometry');
+ assert.ok(wall.maxInstanceCount>=4);
+ const read=(mesh,id)=>mesh.getColorAt(id,new THREE.Color()).toArray();
+ const close=(values,expected)=>values.every((v,i)=>Math.abs(v-expected[i])<1e-5);
+ for(const mesh of batches.meshes){
+  const instances=mesh.userData.instances;
+  const accents=mesh===wall?instances.slice(2):instances;
+  for(const {id} of accents)
+   assert.ok(close(read(mesh,id).map((v,i)=>v*tint(reference)[i]),tint(accent)),mesh.userData.slot+' reaches the dark accent');
+ }
+ assert.ok(!close(read(wall,0),read(wall,1)),'main palette differs by lot');
+ assert.ok(!close(read(wall,0),read(wall,2)),'main and accent differ');
+ let gpu=0,textures=0;
+ for(const mesh of batches.meshes){
+  mesh.geometry.addEventListener('dispose',()=>gpu++);
+  for(const texture of [mesh._matricesTexture,mesh._indirectTexture,mesh._colorsTexture])
+   texture.addEventListener('dispose',()=>textures++);
+ }
+ batches.dispose();batches.dispose();material.dispose();
+ assert.equal(released,6);assert.equal(gpu,5);assert.equal(textures,15);
+}
+const sourceAccent=new THREE.BoxGeometry(),materialAccent=new THREE.MeshStandardMaterial();
+const colourful=createTypeBatches({assign:accentAssign,records,height:()=>0,
+ materialFor:()=>({material:materialAccent,colour:'#ffffff'})});
+const bakedAccent={source:{accent:sourceAccent},slots:{accent:{slot:'cladding',id:'pale',accent}},dispose(){}};
+for(let i=0;i<2;i++)colourful.add({id:'one',accentJitter:.06},bakedAccent);
+const coloured=colourful.meshes[0];
+const colourAt=id=>coloured.getColorAt(id,new THREE.Color()).toArray();
+const lotColours=[colourAt(0),colourAt(1)];
+assert.deepEqual(lotColours,[colourAt(2),colourAt(3)],'stable per lot key');
+assert.notDeepEqual(...lotColours,'nonzero jitter differs between these lot keys');
+// The kit jitters RGB bytes by 6%, with rounding, before converting to linear.
+for(const rgb of lotColours)rgb.forEach((v,i)=>{
+ const byte=parseInt(accent.slice(1+i*2,3+i*2),16);
+ const hex=n=>'#'+Math.round(byte*n).toString(16).repeat(3);
+ assert.ok(v>=tint(hex(.94))[0]-1e-7&&v<=tint(hex(1.06))[0]+1e-7);
+});
+colourful.dispose();sourceAccent.dispose();materialAccent.dispose();
+console.log('ok shared accent batches, aliasing, mirrors, disposal, and stable kit jitter');
 """
 if __name__ == '__main__':
     code, out = run_node(DRIVER, {'root': ROOT.as_posix()})
