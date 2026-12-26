@@ -65,6 +65,8 @@ function continuity(slots,plan,label,makeRayMeshes=(geometries,material)=>{
  const roofShell=Object.values(slots).filter(g=>['roof','trim'].includes(g.userData.slot.slot)||
   g.userData.slot.role==='porch_ceiling')
   .map(g=>new THREE.Mesh(g,material));
+ const shingles=roofShell.filter(m=>m.geometry.userData.slot.slot==='roof');
+ const porchCeilings=roofShell.filter(m=>m.geometry.userData.slot.role==='porch_ceiling');
  const sections=R.tuckedSections(R.mitredSections(R.joinedSections(building.roof.sections)),building.levels,building.roof.sections);
  // Include the middle and both sides of every structural rim, as well as
  // regular 10 cm height samples from the foundation top to the top plate.
@@ -118,11 +120,28 @@ function continuity(slots,plan,label,makeRayMeshes=(geometries,material)=>{
     }
     return tangentSlab&&height>=tangentSlab[0]&&height<=tangentSlab[1];
    };
+   const closesAtPorchSlab=ray=>ray.intersectObjects(porchCeilings,false).some(hit=>{
+    const normal=hit.face.normal;
+    if(normal.y>=-.1)return false;
+    const up=new THREE.Raycaster(hit.point,new THREE.Vector3(0,1,0),0,.27*ft);
+    if(!up.intersectObjects(shingles,false).some(h=>h.face.normal.y>.1))return false;
+    const wallLine=new THREE.Vector3(x*ft,top*ft+.005,-y*ft);
+    const down=new THREE.Raycaster(wallLine,new THREE.Vector3(0,-1,0),0,.010);
+    if(!down.intersectObjects(shingles,false).some(h=>h.face.normal.y>.1))return false;
+    // The underside can end at the valley seam. Extend the plane of the
+    // face we hit to find the slab bottom exactly at the wall line.
+    wallLine.y=hit.point.y;
+    const underside=hit.point.y-normal.dot(wallLine.sub(hit.point))/normal.y;
+    const pier=origin.clone();pier.y=underside-.001;
+    const faceDepth=.3-(wall.footprint?wall.thickness/2*ft:0);
+    return new THREE.Raycaster(pier,inward,0,faceDepth+.025).intersectObjects(meshes.at(pier.y),false)
+     .some(h=>Math.abs(h.distance-faceDepth)<.025);
+   });
    for(const height of heights){origin.y=height;const ray=new THREE.Raycaster(origin,inward,0,.3+.5*ft+.05);
     // At intersecting lower roofs the sloped slab occupies the last .25 ft
     // of the contact. Require wall skin below it and a closed shell through it.
     assert.ok(ray.intersectObjects(meshes.at(height),false).length||height>=(top-.25)*ft&&
-     (ray.intersectObjects(roofs.at(height),false).length||closesAtTangentSlab(height)),
+     (ray.intersectObjects(roofs.at(height),false).length||closesAtTangentSlab(height)||closesAtPorchSlab(ray)),
      `${label} ${level.id} edge ${edge} line ${sample} at ${height.toFixed(4)}m has a wall hole`);
    }
   }

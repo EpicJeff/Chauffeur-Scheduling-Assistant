@@ -4,14 +4,15 @@
 
 **v2.499.1222 (2026-12-26, node tests incl. roof-drainage, wall-coverage, coplanar and gable-detail gates over every traced template, plus template street bakes; manager look in Chrome on the demo street against the source photos; NOT device-verified): no roof on a traced neighbour drains into a taller part of its own house.**
 
-Design `docs/design/twin-neighbourhood.md` piece 4 "Houses from real plans", plan task 38. Five houses change, by their traces only.
+Design `docs/design/twin-neighbourhood.md` piece 4 "Houses from real plans", plan task 38. Six houses change, by their traces only.
 
-- **`split_level_b`.** The rear wing has one gable over its full width, as in the photo, and the bedroom roof ends against its front wall. The bedroom roof used to drain into that wall for 15.1 ft.
+- **`split_level_b`.** The rear wing has one gable over its full width, as in the photo, and the bedroom roof ends against its front wall. The bedroom roof used to drain into the rear wing's left side wall (`upper-left-w1-1`, at x 28) for 15.1 ft.
 - **`neo_traditional_b`.** The front dormer's roof runs back until it dies into the main roof. Its rear wall and that wall's estimated window, both hidden from the street, are gone.
 - **`suburban_garage_a`.** The main roof is steeper (7.5/12, was 3/12) and rises above the front cross gable, as in the photo. The cross gable dies into it, and the entry roof meets the garage roof in a valley.
 - **`suburban_1990s_b`.** The lower front roof runs left under the garage roof and meets it in a valley.
 - **`neo_traditional_d`.** The mudroom has a small front-facing gable behind the porch, as in the photo, in place of a hip that drained into the porch end.
-- **Gates.** The drainage gate surveys exposed siding wherever it stands above a roof, with or without a wall line below, and counts a fall only when water from roof open to the sky reaches it. It finds none on the 24 traced houses at three depths, and its list of allowed falls is gone. A new check in the gable-detail gate requires each eave to cover the outer face of its bearing wall; `suburban_1990s_e` is the one listed exception, at two roof ends against taller walls. The wall gate accepts a roof joint that baked shingles cover.
+- **`suburban_1990s_e`.** A 0.25 ft overhang brings the living cross roof out to the face of its bearing wall. At authored depth it uses 15,332 triangles (was 15,316) and 12 draws.
+- **Gates.** The drainage gate surveys exposed siding wherever it stands above a roof, with or without a wall line below, and counts a fall only when water from roof open to the sky reaches it. It finds none on the 24 traced houses at three depths, and its list of allowed falls is gone. A new check in the gable-detail gate requires each eave to cover the outer face of its bearing wall. The one listed end is on `suburban_1990s_e`, where `portico-roof` and `upper-cross` fully cover the garage roof end. The wall gate accepts a roof joint that baked shingles cover and counts a porch roof slab as closed only where shingles cover it and the wall reaches it.
 - **Cost.** Triangles / draws at authored size: split-level B 19,174 / 9 (was 19,200 / 9), neo-traditional B 8,812 / 9 (was 9,695 / 9), garage-forward A 13,148 / 12 (was 13,307 / 12), 1990s B 13,540 / 12 (was 13,437 / 12), neo-traditional D 13,009 / 10 (was 13,485 / 10). No generator, bake or household change and no lighting rebake is needed.
 - **Known gaps.** `split_level_b`'s rear gable shows a step above the bedroom roof: plain siding on the left, battened wall standing slightly proud on the right, where the photo has one flat battened face. Gable infill cannot carry battens yet. The rear of `neo_traditional_b` is inferred; no photo shows it.
 

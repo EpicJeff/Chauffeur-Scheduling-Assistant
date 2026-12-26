@@ -13,8 +13,8 @@ const {kitColours}=await import(file('static/twin/neighbourhood/kit.js'));
 const {ROOF_THICKNESS,FASCIA}=await import(file('static/twin/trim_dims.js'));
 const {isSupported,roofPoint}=await import(file('static/twin/roof_supports.js'));
 
-// The trace ends these entry-facing eaves at the adjoining taller walls.
-const flushBearingEaves={suburban_1990s_e:['living-cross/x1/main-w1','garage-roof/x0/garage-w3-1']};
+// The garage roof end is fully covered by portico-roof and upper-cross.
+const flushBearingEaves={suburban_1990s_e:['garage-roof/x0/garage-w3-1']};
 
 function uncoveredBearingEaves(body) {
  const faults=[];
@@ -501,7 +501,6 @@ FAR_SLOPE_PINS = {
     'suburban_1990s_a': dict.fromkeys(('authored', 'min', 'max'), {'garage-double-roof/0': 1.75}),
     # The full-width split-level rear roof stands above the bedroom roof.
     'split_level_b': dict.fromkeys(('authored', 'min', 'max'), {'rear-gable/0': 6.6771}),
-    # The original saddle is back and its rear clearance stays constant.
     'suburban_1990s_c': dict.fromkeys(('authored', 'min', 'max'), {'rear-wall-saddle/1': 1.0875}),
     'suburban_1990s_d': dict.fromkeys(('authored', 'min', 'max'),
                                      {'main-gable/0': 2.9167, 'main-gable/1': 1.75}),

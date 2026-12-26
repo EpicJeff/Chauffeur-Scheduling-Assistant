@@ -1792,7 +1792,7 @@
               "edges": [
                 {},
                 {
-                  "overhang_ft": 0
+                  "overhang_ft": 0.25
                 },
                 {
                   "overhang_ft": 0
@@ -2044,7 +2044,7 @@
       }
     }
   },
-  "size": 15600,
+  "size": 15603,
   "state": {
     "place": {
       "buildings": [

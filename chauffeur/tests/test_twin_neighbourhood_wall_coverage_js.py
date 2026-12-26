@@ -366,6 +366,9 @@ function shedRoofJoints(body, meshes, roofMeshes, ft) {
       return new THREE.Raycaster(origin,new THREE.Vector3(0,-1,0),0,.024*ft)
        .intersectObjects(roofMeshes,false).length>0;
      });
+     // Every candidate station on the current fits is covered, so the
+     // pinned side-ray count is zero. The masked suburban_1990s_b case
+     // exercises the check.
      if(covered||continued)continue;
      const [ox,oy]=point(u,.04), z=(high+low)/2;
      const origin=new THREE.Vector3(ox*ft,(z+base)*ft,-oy*ft);
@@ -742,8 +745,8 @@ def main():
     # The split-level templates and the fitted Blackburn lot add 2,697 rim
     # finish rays and 24 fitted skirt faces. The procedural probes stay in.
     # C's pent and opening changes remove 30 rim rays and 12 skirt faces.
-    # The restored west eaves and the original 1990s C saddle shift which
-    # slabs are visible in the roof-joint fits, removing 27 rim rays.
+    # From main, rim finish rays fall by 245: neo_traditional_b -132,
+    # suburban_garage_a -105, and neo_traditional_d -8.
     assert (rims, rim_drops) == (38239, 57)
     print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
     # Neo-traditional C's saddle starts at the outer face, so it no longer
@@ -764,8 +767,8 @@ def main():
     print('STREET_WALL_TOTALS (exposed above an adjacent roof)', exposed)
     # The wider survey adds 11,194 rays on the original templates. C's
     # pent, wall and openings then remove 18 of those rays at its three fits.
-    # The corrected west eaves and the restored 1990s C saddle change the
-    # exposed bands above adjacent roofs. The full run adds 284 rays.
+    # From main, exposed wall rays fall by 83: split_level_b -160,
+    # suburban_garage_a -57, suburban_1990s_b +186, and neo_traditional_d -52.
     assert exposed == 34764
     print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
     # The retraced B perimeter removes 114 band rays across the three fits.
@@ -774,7 +777,11 @@ def main():
     # Nine split-level depth fits and one demo fit add (3486, 927, 927, 2051).
     # C's three fits add 171 wall rays and 225 band rays, and remove 27
     # gable rays, all on full-storey gables.
-    # Updated trace and fitted-demo cases occur in both rosters.
+    # From main, wall rays change by -54 (neo_traditional_b -54).
+    # Gable rays change by +45 (neo_traditional_b -27, neo_traditional_d +72).
+    # Full-storey gable rays change by +72 (neo_traditional_d +72).
+    # Band rays change by -112 (suburban_garage_a -45, suburban_1990s_b -3,
+    # neo_traditional_d -64). Both rosters include the updated traced cases.
     assert totals == ((167043, 36942, 34854, 27318) if args.full else (65490, 16086, 15261, 27318))
     # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
     # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
@@ -785,10 +792,16 @@ def main():
     # The split-level cases add 360 corner rays and use no lap siding.
     # Neo-traditional C roof cuts add 138 lap-wall triangles, including 81
     # from the adjusted garage rake and rear saddle.
-    # The garage and shed skins meet across the last 1990s B station at all
-    # three depths. The restored saddle and eaves also change the lap cuts,
-    # removing 276 wall-skin and 8 rim triangles.
-    expected = (4587, 0, 150175, 4106)
+    # From main, corner rays fall by 72 (neo_traditional_b -72) and roof
+    # joint rays fall by 20 (suburban_garage_a -3, suburban_1990s_b -9,
+    # neo_traditional_d -8).
+    # Lap wall triangles change by -2,304 (neo_traditional_b -1,116,
+    # suburban_garage_a -264, suburban_1990s_b +83, neo_traditional_d -1,007).
+    # Lap rim triangles change by -152 (neo_traditional_b -24,
+    # suburban_1990s_b +8, neo_traditional_d -136).
+    # The suburban_1990s_e eave adds four lap wall triangles at each
+    # traced depth and removes 48 from the fitted demo, a net loss of 36.
+    expected = (4587, 0, 150139, 4106)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 
