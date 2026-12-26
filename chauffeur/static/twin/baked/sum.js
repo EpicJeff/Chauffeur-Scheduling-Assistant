@@ -48,25 +48,29 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
     function queueAll() { for (let tile = 0; tile < index.length; tile++) exact.add(tile); }
     queueAll();
 
-    function queue(tile) {
+    function queue(tile, sunBusy = false) {
         quick.delete(tile);
         exact.delete(tile);
         const before = snapshots[tile];
-        if (!before || forced.has(tile)) {
+        if (!before || (forced.has(tile) && !sunBusy)) {
             exact.add(tile);
             return;
         }
-        let changes = 0, lit = 0;
+        let changes = 0, lit = 0, lampChanged = false;
         for (const {id} of index[tile]) {
             const previous = before.get(id) ?? ZERO;
             const next = failed.has(id) ? previous : multipliers.get(id) ?? ZERO;
             if (next !== ZERO) lit++;
-            if (multiplierChanged(previous, next, 0)) changes++;
+            if (multiplierChanged(previous, next, 0)) {
+                changes++;
+                lampChanged ||= sunBusy && layerById.get(id).kind === 'lamp';
+            }
         }
+        if (forced.has(tile)) exact.add(tile);
         if (changes === 0) return;
-        // A tile losing its last light takes the zero-contribution exact path.
-        // That clears it to black instead of leaving rounding residue from subtraction.
-        (changes < lit && quickPasses[tile] < QUICK_PASS_LIMIT ? quick : exact).add(tile);
+        // Keep lamp edits visible while an exact pass is blocked on direct sun.
+        // Normally a tile losing its last light rebuilds exactly to clear rounding residue.
+        (lampChanged || (!sunBusy && changes < lit && quickPasses[tile] < QUICK_PASS_LIMIT) ? quick : exact).add(tile);
     }
 
     function applyChanges() {
@@ -90,7 +94,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         if (wantChanged) store.want(multipliers.keys());
         for (const tile of invalidated) {
             tileRevisions[tile] = revision;
-            queue(tile);
+            queue(tile, direct?.busy);
             corrections.delete(tile);
             corrections.set(tile, due);
         }
@@ -103,18 +107,22 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             corrections.delete(tile);
             if (quickPasses[tile] || quick.has(tile)) {
                 forced.add(tile);
-                queue(tile);
+                if (direct?.busy && quick.has(tile)) exact.add(tile);
+                else queue(tile);
             }
         }
     }
 
     function interruptExact() {
-        if (!batch || batch.quick || !quick.size || drops >= 2) return;
+        if (!batch || batch.quick || !quick.size || (drops >= 2 && !direct?.busy)) return;
         // Both passes share the accumulator, so even unrelated exact work yields
         // when it would otherwise make a visible lamp change wait.
         batch.controller.abort();
         for (const tile of batch.forced) forced.add(tile);
-        for (const tile of batch.tiles) queue(tile);
+        for (const tile of batch.tiles) {
+            if (!direct?.busy) queue(tile);
+            else if (!quick.has(tile)) exact.add(tile);
+        }
         batch = null;
         counts.restarts++;
         drops++;
@@ -131,8 +139,8 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         const skipped = new Set(failed);
         const slots = Array.from(tiles, (tile, slot) => {
             quick.delete(tile);
-            exact.delete(tile);
-            if (forced.delete(tile)) requestedExact.push(tile);
+            if (!isQuick || !forced.has(tile)) exact.delete(tile);
+            if (!isQuick && forced.delete(tile)) requestedExact.push(tile);
             for (const {id, power} of index[tile]) {
                 if (skipped.has(id)) continue;
                 const next = multipliers.get(id);
@@ -270,7 +278,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             queueCorrections();
             // Let quick work respond first, then let queued exact work start even
             // if another slider change arrives before the quick batch finishes.
-            if (quick.size && (!exact.size || (!quickOverExact && drops < 2))) {
+            if (quick.size && (direct?.busy || !exact.size || (!quickOverExact && drops < 2))) {
                 quickOverExact = Boolean(exact.size);
                 batch = prepareBatch(quick, true);
             } else if (exact.size) {
@@ -304,6 +312,9 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             return true;
         }
 
+        // Stage exact work while the cache is busy. Commit it on the first
+        // available step between redraws, even while the sun keeps moving.
+        if (!work.quick && direct?.busy) return true;
         gpu.preserve(() => {
             start(work);
             // Quick work started with the previous direct light already in the tile.
@@ -382,7 +393,8 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             for (const tile of tiles) {
                 if (!Number.isSafeInteger(tile) || tile < 0 || tile >= index.length) continue;
                 forced.add(tile);
-                queue(tile);
+                if (direct?.busy && quick.has(tile)) exact.add(tile);
+                else queue(tile);
             }
             notify();
         },

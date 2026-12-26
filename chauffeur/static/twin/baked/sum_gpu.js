@@ -155,17 +155,21 @@ function checkArray(renderer, target) {
     return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
 }
 
-function preserveRenderer(renderer) {
-    const viewport = new Vector4(), scissor = new Vector4(), activeViewport = new Vector4();
-    const activeScissor = new Vector4(), targetViewport = new Vector4(), targetScissor = new Vector4();
+export function preserveRenderer(renderer) {
+    const viewport = new Vector4(), scissor = new Vector4();
+    const activeViewport = new Vector4(), activeScissor = new Vector4();
+    const targetViewport = new Vector4(), targetScissor = new Vector4();
     const color = new Color();
     return work => {
         const gl = renderer.getContext();
         const target = renderer.getRenderTarget();
         const layer = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
         const autoClear = renderer.autoClear, autoReset = renderer.info.autoReset;
+        const localClipping = renderer.localClippingEnabled;
+        const shadowEnabled = renderer.shadowMap ? renderer.shadowMap.enabled : false;
         const scissorTest = renderer.getScissorTest();
         const activeScissorTest = gl.isEnabled(gl.SCISSOR_TEST);
+        const savedInfo = renderer.info?.render ? {...renderer.info.render} : null;
         renderer.getViewport(viewport);
         renderer.getCurrentViewport(activeViewport);
         renderer.getScissor(scissor);
@@ -175,10 +179,15 @@ function preserveRenderer(renderer) {
         try {
             renderer.autoClear = false;
             renderer.info.autoReset = false;
+            renderer.localClippingEnabled = false;
+            if (renderer.shadowMap) renderer.shadowMap.enabled = false;
             return work();
         } finally {
             renderer.autoClear = autoClear;
             renderer.info.autoReset = autoReset;
+            renderer.localClippingEnabled = localClipping;
+            if (renderer.shadowMap) renderer.shadowMap.enabled = shadowEnabled;
+            if (savedInfo && renderer.info?.render) Object.assign(renderer.info.render, savedInfo);
             renderer.setClearColor(color, alpha);
             if (target) {
                 renderer.setViewport(viewport);

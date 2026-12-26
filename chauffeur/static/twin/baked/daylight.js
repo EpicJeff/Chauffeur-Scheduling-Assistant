@@ -9,7 +9,7 @@ import {TILE} from './format.js';
 import {applyPoints, hasChartAttributes, chartPage, movingReason, pointOwner} from './model_points.js';
 import {viewingWallKind} from './receiver_planes.js';
 import {transientBakeNode, isViewingWallTop} from './scene_membership.js';
-import {BATCH_TILES} from './sum_gpu.js';
+import {BATCH_TILES, preserveRenderer} from './sum_gpu.js';
 import {STAGE_WIDTH as SIDE} from './tile_worker.js';
 
 // 1 is High's own fill. Lower values blend in the baked sky.
@@ -33,7 +33,8 @@ const ZERO = [0, 0, 0];
 // Max 3D error for normalized Int16 positions (65,534 steps across span):
 // sqrt(3) * (span / 65534) / 2 <= 0.001 m => span <= ~75.67 m (0.79 mm on a 60 m lot).
 const INT16_POS_MAX_SPAN = (0.001 * 2 * 65534) / Math.sqrt(3);
-const THIN_ALTITUDE_TEXELS = 1.5;
+const THIN_ALTITUDE_TEXELS = 2.2;
+const COVERAGE_INSET = 1 / 32;
 const EDGE_EPS = 1e-4;
 
 const clamp01 = v => Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
@@ -163,9 +164,6 @@ export function daylightLook({
     const fillTop = [0, 1, 2].map(i => hemiTop[i] + envTop[i]);
     const fillBottom = [0, 1, 2].map(i => hemiBottom[i] + envBottom[i]);
     const fillSide = [0, 1, 2].map(i => hemiSide[i] + envSide[i]);
-    const scaledTop = fillTop.map(c => c * s);
-    const scaledSide = fillSide.map(c => c * s);
-    const scaledBottom = fillBottom.map(c => c * s);
     const scale = rgb => rgb.map(c => c * s);
     const palettes = {
         hemi: {up: scale(hemiTop), side: scale(hemiSide), down: scale(hemiBottom)},
@@ -174,7 +172,6 @@ export function daylightLook({
 
     const skyRgb = fillTop.map(c => c * SCALE_FACTORS.sky * (1 - s));
     const result = {
-        isDaylightLook: true,
         share: s,
         sunDirection: dir,
         sky: skyRgb,
@@ -185,9 +182,6 @@ export function daylightLook({
             bottom: fillBottom,
             side: fillSide,
             share: s,
-            scaledTop,
-            scaledSide,
-            scaledBottom,
         },
         apply(sum, daylight) {
             sum?.setSky(skyRgb);
@@ -296,8 +290,15 @@ void main() {
 
 const RASTER_VERTEX = `
 precision highp float;
+precision highp int;
 in vec3 position;
+#ifdef POINT_MODE
+in vec2 octNormal;
+uniform int pointStart;
+uniform int pageSize;
+#else
 in vec3 normal;
+#endif
 in vec2 uv;
 uniform vec3 posCenter;
 uniform vec3 posHalfExtent;
@@ -305,11 +306,20 @@ out vec3 vWorldPos;
 out vec3 vWorldNormal;
 void main() {
     vWorldPos = position * posHalfExtent + posCenter;
-    vWorldNormal = normal;
-    gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
+    vec2 rasterUv = uv;
     #ifdef POINT_MODE
+        vec3 n = vec3(octNormal, 1.0 - abs(octNormal.x) - abs(octNormal.y));
+        n.xy += mix(vec2(max(-n.z, 0.0)), vec2(min(n.z, 0.0)), greaterThanEqual(n.xy, vec2(0.0)));
+        vWorldNormal = n;
+        if (pointStart >= 0) {
+            int texel = pointStart + gl_VertexID;
+            rasterUv = (vec2(texel % pageSize, texel / pageSize) + 0.5) / float(pageSize);
+        }
         gl_PointSize = 1.0;
+    #else
+        vWorldNormal = normal;
     #endif
+    gl_Position = vec4(rasterUv * 2.0 - 1.0, 0.0, 1.0);
 }
 `;
 
@@ -509,69 +519,6 @@ void main() {
     color = vec4(sunRgb * lit, 0.0);
 }
 `;
-
-function preserveRenderer(renderer) {
-    const viewport = new THREE.Vector4(), scissor = new THREE.Vector4();
-    const activeViewport = new THREE.Vector4(), activeScissor = new THREE.Vector4();
-    const targetViewport = new THREE.Vector4(), targetScissor = new THREE.Vector4();
-    const color = new THREE.Color();
-    return work => {
-        const gl = renderer.getContext();
-        const target = renderer.getRenderTarget();
-        const layer = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
-        const autoClear = renderer.autoClear, autoReset = renderer.info.autoReset;
-        const localClipping = renderer.localClippingEnabled;
-        const shadowEnabled = renderer.shadowMap ? renderer.shadowMap.enabled : false;
-        const scissorTest = renderer.getScissorTest();
-        const activeScissorTest = gl.isEnabled(gl.SCISSOR_TEST);
-        const savedInfo = renderer.info?.render ? {...renderer.info.render} : null;
-        renderer.getViewport(viewport);
-        renderer.getCurrentViewport(activeViewport);
-        renderer.getScissor(scissor);
-        activeScissor.fromArray(gl.getParameter(gl.SCISSOR_BOX));
-        renderer.getClearColor(color);
-        const alpha = renderer.getClearAlpha();
-        try {
-            renderer.autoClear = false;
-            renderer.info.autoReset = false;
-            renderer.localClippingEnabled = false;
-            if (renderer.shadowMap) renderer.shadowMap.enabled = false;
-            return work();
-        } finally {
-            renderer.autoClear = autoClear;
-            renderer.info.autoReset = autoReset;
-            renderer.localClippingEnabled = localClipping;
-            if (renderer.shadowMap) renderer.shadowMap.enabled = shadowEnabled;
-            if (savedInfo && renderer.info?.render) Object.assign(renderer.info.render, savedInfo);
-            renderer.setClearColor(color, alpha);
-            if (target) {
-                renderer.setViewport(viewport);
-                renderer.setScissor(scissor);
-                renderer.setScissorTest(scissorTest);
-                const targetScissorTest = target.scissorTest;
-                targetViewport.copy(target.viewport);
-                targetScissor.copy(target.scissor);
-                target.viewport.copy(activeViewport);
-                target.scissor.copy(activeScissor);
-                target.scissorTest = activeScissorTest;
-                try { renderer.setRenderTarget(target, layer, level); }
-                finally {
-                    target.viewport.copy(targetViewport);
-                    target.scissor.copy(targetScissor);
-                    target.scissorTest = targetScissorTest;
-                }
-            } else {
-                renderer.setRenderTarget(null, layer, level);
-                renderer.setViewport(viewport);
-                renderer.setScissor(scissor);
-                renderer.setScissorTest(scissorTest);
-                renderer.state.viewport(activeViewport);
-                renderer.state.scissor(activeScissor);
-                renderer.state.setScissorTest(activeScissorTest);
-            }
-        }
-    };
-}
 
 function makeCacheArray(page, depth) {
     return new WebGLArrayRenderTarget(page, page, Math.max(1, depth), {
@@ -969,53 +916,33 @@ function segmentIntersectsBox2D(x0, y0, x1, y1, bx0, by0, bx1, by1) {
 
 const _bary = [0, 0, 0];
 
-// Mark every texel centre strictly inside triangle (ax,ay)-(bx,by)-(cx,cy)
-// in the page's bitset so conservative points are never emitted for pixels
-// the triangle rasterizer will already cover.
+// Count a centre only if it survives UV packing and stays far enough
+// inside each edge to survive the GPU rasterizer's subpixel rounding.
 function markTriangleCovered(covered, page, d) {
-    const ax = d[6] * page, ay = d[7] * page;
-    const bx = d[14] * page, by = d[15] * page;
-    const cx = d[22] * page, cy = d[23] * page;
-    const area2 = Math.abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay));
-    if (area2 <= 1e-9) return;
-    const minY = Math.min(ay, by, cy), maxY = Math.max(ay, by, cy);
-    const iy0 = Math.max(0, Math.ceil(minY - 0.5));
-    const iy1 = Math.min(page - 1, Math.floor(maxY - 0.5));
-    if (iy0 > iy1) return;
-    const minX = Math.min(ax, bx, cx), maxX = Math.max(ax, bx, cx);
-    const ixMin = Math.max(0, Math.ceil(minX - 0.5));
-    const ixMax = Math.min(page - 1, Math.floor(maxX - 0.5));
-    if (ixMin > ixMax) return;
+    const texel = uv => quantizeUint16(uv) * page / 65535;
+    const ax = texel(d[6]), ay = texel(d[7]);
+    const bx = texel(d[14]), by = texel(d[15]);
+    const cx = texel(d[22]), cy = texel(d[23]);
+    const area2 = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+    if (Math.abs(area2) <= 1e-9) return;
+    const winding = Math.sign(area2);
+    const edges = [[ax, ay, bx - ax, by - ay], [bx, by, cx - bx, cy - by], [cx, cy, ax - cx, ay - cy]]
+        .map(([x, y, dx, dy]) => ({x, y, dx: dx * winding, dy: dy * winding,
+            inset: COVERAGE_INSET * Math.hypot(dx, dy)}));
+    const iy0 = Math.max(0, Math.ceil(Math.min(ay, by, cy) - 0.5));
+    const iy1 = Math.min(page - 1, Math.floor(Math.max(ay, by, cy) - 0.5));
 
-    const e0y = by - ay, e1y = cy - by, e2y = ay - cy;
-    const e0x = bx - ax, e1x = cx - bx, e2x = ax - cx;
     for (let iy = iy0; iy <= iy1; iy++) {
-        const py = iy + 0.5;
-        let xLeft = Infinity, xRight = -Infinity;
-        if ((ay <= py && by > py) || (by <= py && ay > py)) {
-            const x = ax + ((py - ay) / e0y) * e0x;
-            if (x < xLeft) xLeft = x;
-            if (x > xRight) xRight = x;
+        let left = 0.5, right = page - 0.5;
+        for (const {x, y, dx, dy, inset} of edges) {
+            const offset = dx * (iy + 0.5 - y) - inset;
+            if (dy > 0) right = Math.min(right, x + offset / dy);
+            else if (dy < 0) left = Math.max(left, x + offset / dy);
+            else if (offset < 0) { right = -1; break; }
         }
-        if ((by <= py && cy > py) || (cy <= py && by > py)) {
-            const x = bx + ((py - by) / e1y) * e1x;
-            if (x < xLeft) xLeft = x;
-            if (x > xRight) xRight = x;
-        }
-        if ((cy <= py && ay > py) || (ay <= py && cy > py)) {
-            const x = cx + ((py - cy) / e2y) * e2x;
-            if (x < xLeft) xLeft = x;
-            if (x > xRight) xRight = x;
-        }
-        if (xLeft > xRight) continue;
-        // Inset slightly so centres sitting on a shared edge (GPU tie-break) stay conservative.
-        let ix0 = Math.ceil(xLeft - 0.5 + 1e-5);
-        let ix1 = Math.floor(xRight - 0.5 - 1e-5);
-        if (ix0 < ixMin) ix0 = ixMin;
-        if (ix1 > ixMax) ix1 = ixMax;
-        const rowOff = iy * page;
-        for (let ix = ix0; ix <= ix1; ix++) {
-            const bit = rowOff + ix;
+        const end = Math.floor(right - 0.5);
+        for (let ix = Math.ceil(left - 0.5); ix <= end; ix++) {
+            const bit = iy * page + ix;
             covered[bit >>> 5] |= 1 << (bit & 31);
         }
     }
@@ -1298,7 +1225,7 @@ function packSurfaceTriangles(list, transform) {
     return {geo, bytes, vertices: uniqueCount, triangles: triCount};
 }
 
-function packPointBuffer(entries, page, transform) {
+function packPointBuffer(entries, page, transform, start = -1) {
     const count = entries.length;
     if (!count) return {geo: null, bytes: 0};
     const {useInt16Pos, posCenter, posHalfExtent} = transform;
@@ -1306,8 +1233,8 @@ function packPointBuffer(entries, page, transform) {
     const hx = posHalfExtent.x, hy = posHalfExtent.y, hz = posHalfExtent.z;
 
     const posBuf = useInt16Pos ? new Int16Array(count * 3) : new Float32Array(count * 3);
-    const norBuf = new Int8Array(count * 3);
-    const uvBuf = new Uint16Array(count * 2);
+    const norBuf = new Int8Array(count * 2);
+    const uvBuf = start < 0 ? new Uint16Array(count * 2) : null;
     for (let i = 0; i < count; i++) {
         const p = entries[i];
         const v3 = i * 3, v2 = i * 2;
@@ -1318,17 +1245,21 @@ function packPointBuffer(entries, page, transform) {
         } else {
             posBuf[v3] = p.px; posBuf[v3 + 1] = p.py; posBuf[v3 + 2] = p.pz;
         }
-        norBuf[v3] = quantizeInt8(p.nx);
-        norBuf[v3 + 1] = quantizeInt8(p.ny);
-        norBuf[v3 + 2] = quantizeInt8(p.nz);
-        uvBuf[v2] = quantizeUint16((p.ix + 0.5) / page);
-        uvBuf[v2 + 1] = quantizeUint16((p.iy + 0.5) / page);
+        const scale = Math.abs(p.nx) + Math.abs(p.ny) + Math.abs(p.nz);
+        const x = p.nx / scale, y = p.ny / scale;
+        norBuf[v2] = quantizeInt8(p.nz < 0 ? (1 - Math.abs(y)) * (x < 0 ? -1 : 1) : x);
+        norBuf[v2 + 1] = quantizeInt8(p.nz < 0 ? (1 - Math.abs(x)) * (y < 0 ? -1 : 1) : y);
+        if (uvBuf) {
+            uvBuf[v2] = quantizeUint16((p.ix + 0.5) / page);
+            uvBuf[v2 + 1] = quantizeUint16((p.iy + 0.5) / page);
+        }
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(posBuf, 3, useInt16Pos));
-    geo.setAttribute('normal', new THREE.BufferAttribute(norBuf, 3, true));
-    geo.setAttribute('uv', new THREE.BufferAttribute(uvBuf, 2, true));
-    const bytes = posBuf.byteLength + norBuf.byteLength + uvBuf.byteLength;
+    geo.setAttribute('octNormal', new THREE.BufferAttribute(norBuf, 2, true));
+    if (uvBuf) geo.setAttribute('uv', new THREE.BufferAttribute(uvBuf, 2, true));
+    geo.userData.pointStart = start;
+    const bytes = posBuf.byteLength + norBuf.byteLength + (uvBuf?.byteLength ?? 0);
     return {geo, bytes};
 }
 
@@ -1487,7 +1418,7 @@ async function buildVertexPages(scene, plan, points, manifest, receiverBox, cove
     const pageBoxes = Array.from({length: vertexPages}, () => new THREE.Box3());
     if (!vertexPages || !points || !manifest.models?.length) {
         return {
-            geometries: new Array(vertexPages).fill(null),
+            geometries: Array.from({length: vertexPages}, () => []),
             transforms: Array.from({length: vertexPages}, () => pagePositionTransform(null)),
             pageBoxes,
             bufferBytes: 0,
@@ -1501,12 +1432,15 @@ async function buildVertexPages(scene, plan, points, manifest, receiverBox, cove
     const across = page / TILE;
     const tilesPerPage = across * across;
     const pointMap = new Map();
+    const modelCounts = new Map(manifest.models.map(({id, count}) => [id, count]));
+    const sparseModels = new Set();
     const p0 = new THREE.Vector3(), p1 = new THREE.Vector3(), p2 = new THREE.Vector3();
     const n0 = new THREE.Vector3(), n1 = new THREE.Vector3(), n2 = new THREE.Vector3();
     const e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), faceN = new THREE.Vector3();
     const normalMatrix = new THREE.Matrix3();
 
     for (const copy of bound.lit) {
+        const before = pointMap.size;
         for (const part of copy.parts) {
             const geo = part.geometry;
             const posAttr = geo.attributes.position;
@@ -1559,10 +1493,12 @@ async function buildVertexPages(scene, plan, points, manifest, receiverBox, cove
                         wn.copy(faceN);
                     }
                     if (flipSide < 0) wn.negate();
-                    pointMap.set(id, {area, px: wp.x, py: wp.y, pz: wp.z, nx: wn.x, ny: wn.y, nz: wn.z});
+                    pointMap.set(id, {model: copy.id, area,
+                        px: wp.x, py: wp.y, pz: wp.z, nx: wn.x, ny: wn.y, nz: wn.z});
                 }
             }
         }
+        if (pointMap.size - before !== modelCounts.get(copy.id)) sparseModels.add(copy.id);
     }
 
     const buckets = Array.from({length: vertexPages}, () => []);
@@ -1572,7 +1508,7 @@ async function buildVertexPages(scene, plan, points, manifest, receiverBox, cove
         if (vp < 0 || vp >= vertexPages) continue;
         const within = id % pageArea;
         const ix = within % page, iy = Math.floor(within / page);
-        buckets[vp].push({ix, iy, ...entry});
+        buckets[vp].push({within, ix, iy, ...entry});
         ptVec.set(entry.px, entry.py, entry.pz);
         pageBoxes[vp].expandByPoint(ptVec);
         receiverBox.expandByPoint(ptVec);
@@ -1587,10 +1523,31 @@ async function buildVertexPages(scene, plan, points, manifest, receiverBox, cove
         const list = buckets[vp];
         const transform = pagePositionTransform(pageBoxes[vp]);
         transforms.push(transform);
-        if (!list.length) { geometries.push(null); continue; }
-        const packed = packPointBuffer(list, page, transform);
-        bufferBytes += packed.bytes;
-        geometries.push(packed.geo);
+        const pageGeometries = [];
+        const sparse = [];
+        let run = [];
+        const pack = (entries, start) => {
+            if (!entries.length) return;
+            const {geo, bytes} = packPointBuffer(entries, page, transform, start);
+            bufferBytes += bytes;
+            pageGeometries.push(geo);
+        };
+        for (const point of list.sort((a, b) => a.within - b.within)) {
+            // Missing draw-range points can leave holes within a model.
+            // Only those models need explicit coordinates.
+            if (sparseModels.has(point.model)) {
+                sparse.push(point);
+                continue;
+            }
+            if (run.length && point.within !== run.at(-1).within + 1) {
+                pack(run, run[0].within);
+                run = [];
+            }
+            run.push(point);
+        }
+        pack(run, run[0]?.within);
+        pack(sparse, -1);
+        geometries.push(pageGeometries);
     }
     return {geometries, transforms, pageBoxes, bufferBytes, totalPoints: pointMap.size};
 }
@@ -1744,6 +1701,8 @@ function makeRasterMaterial(pointMode) {
             posCenter: {value: new THREE.Vector3(0, 0, 0)},
             posHalfExtent: {value: new THREE.Vector3(1, 1, 1)},
             passMode: {value: 0},
+            pointStart: {value: -1},
+            pageSize: {value: 1},
             depthRange: {value: 100},
             shadowExtent: {value: 10},
             texelWorld: {value: 0.02},
@@ -1763,6 +1722,7 @@ function makeDummyRasterGeometry() {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(new Int16Array(9), 3, true));
     geo.setAttribute('normal', new THREE.BufferAttribute(new Int8Array([0, 127, 0, 0, 127, 0, 0, 127, 0]), 3, true));
+    geo.setAttribute('octNormal', new THREE.BufferAttribute(new Int8Array([0, 127, 0, 127, 0, 127]), 2, true));
     geo.setAttribute('uv', new THREE.BufferAttribute(new Uint16Array(6), 2, true));
     return geo;
 }
@@ -1792,6 +1752,16 @@ export function createDaylight({
     const directPass = makeDirectPass(null);
     const surfaceRasterMat = makeRasterMaterial(false);
     const pointRasterMat = makeRasterMaterial(true);
+    pointRasterMat.uniforms.pageSize.value = page;
+    function rasterPoints(geo) {
+        const points = new THREE.Points(geo, pointRasterMat);
+        points.frustumCulled = false;
+        points.onBeforeRender = () => {
+            pointRasterMat.uniforms.pointStart.value = geo.userData.pointStart;
+            pointRasterMat.uniformsNeedUpdate = true;
+        };
+        return points;
+    }
     const dilate2D = makeFullscreenPass('daylight-dilate-2d', DILATE_FRAGMENT, {
         inputTexture: {value: null},
         pageSize: {value: page},
@@ -1809,6 +1779,7 @@ export function createDaylight({
     let cacheActive = null, cacheReady = false, shadowTarget = null, shadowInitialized = false;
     let shadowDepthOnly = true, pageScratch = null;
     let activeSunDir = null;
+    let notifiedSunRgb = ZERO;
     let setupState = null;
     let warmupPromise = null;
     let needsWarmup = false;
@@ -1889,7 +1860,7 @@ export function createDaylight({
             const vertex = await buildVertexPages(scene, plan, points, manifest, surface.receiverBox, surface.coveredTiles);
             if (disposed || setupState !== state) {
                 casters.dispose();
-                for (const g of [...surface.geometries, ...surface.pointGeometries, ...vertex.geometries]) g?.dispose();
+                for (const g of [...surface.geometries, ...surface.pointGeometries, ...vertex.geometries.flat()]) g?.dispose();
                 return;
             }
             const houseBox = casters.houseBox.clone();
@@ -1908,10 +1879,10 @@ export function createDaylight({
 
             // Classify each page: 0 = empty, 1 = house only, 2 = yard only, 3 = mixed (straddles houseBox).
             const allBoxes = [...surface.pageBoxes, ...vertex.pageBoxes];
-            const allGeos = [...surface.geometries, ...vertex.geometries];
+            const allGeos = [...surface.geometries.map(geo => geo ? [geo] : []), ...vertex.geometries];
             const pageTransforms = [...surface.transforms, ...vertex.transforms];
             const pageKinds = allBoxes.map((box, idx) => {
-                if (!allGeos[idx] || box.isEmpty()) return 0;
+                if (!allGeos[idx].length || box.isEmpty()) return 0;
                 if (!twoPass) return 1;
                 const intersectsHouse = box.intersectsBox(houseBox);
                 const fullyInside = houseBox.containsBox(box);
@@ -1922,25 +1893,20 @@ export function createDaylight({
             // Wrap each page's static geometry in a reusable Scene.
             // Conservative thin-triangle points draw BEFORE triangles (renderOrder 0 vs 1)
             // so a real covered texel always wins.
-            const pageScenes = allGeos.map((geo, idx) => {
-                if (!geo) return null;
+            const pageScenes = allGeos.map((geometries, idx) => {
+                if (!geometries.length) return null;
                 const s = new THREE.Scene();
                 if (idx < pages) {
                     const ptGeo = surface.pointGeometries[idx];
                     if (ptGeo) {
-                        const pts = new THREE.Points(ptGeo, pointRasterMat);
-                        pts.frustumCulled = false;
-                        pts.renderOrder = 0;
-                        s.add(pts);
+                        s.add(rasterPoints(ptGeo));
                     }
-                    const mesh = new THREE.Mesh(geo, surfaceRasterMat);
+                    const mesh = new THREE.Mesh(geometries[0], surfaceRasterMat);
                     mesh.frustumCulled = false;
                     mesh.renderOrder = 1;
                     s.add(mesh);
                 } else {
-                    const pts = new THREE.Points(geo, pointRasterMat);
-                    pts.frustumCulled = false;
-                    s.add(pts);
+                    for (const geo of geometries) s.add(rasterPoints(geo));
                 }
                 return s;
             });
@@ -1948,7 +1914,7 @@ export function createDaylight({
             await warmShaders(casters);
             if (disposed || setupState !== state) {
                 casters.dispose();
-                for (const g of [...surface.geometries, ...surface.pointGeometries, ...vertex.geometries]) g?.dispose();
+                for (const g of [...surface.geometries, ...surface.pointGeometries, ...vertex.geometries.flat()]) g?.dispose();
                 return;
             }
 
@@ -1988,7 +1954,6 @@ export function createDaylight({
             sunDir,
             phase: 'house-shadow',
             pageIndex: 0,
-            mixedTouched: false,
             totalMs: 0,
             largestStepMs: 0,
             pageMs: new Array(totalPages).fill(0),
@@ -2072,16 +2037,10 @@ export function createDaylight({
             renderer.render(dilate2D.scene, orthoCam);
         } else {
             renderer.setRenderTarget(cacheActive, idx, 0);
-            const shouldClear = isSurface
-                ? (passMode !== 2 || setupState.pageKinds[idx] === 2)
-                : (!cacheReady || passMode !== 2) && (passMode !== 2 || setupState.pageKinds[idx] === 2);
-            if (shouldClear) {
+            if (passMode !== 2 || setupState.pageKinds[idx] === 2) {
                 renderer.state.buffers.color.setMask(true);
                 renderer.setClearColor(0, 0);
                 renderer.clear(true, false, false);
-            }
-            if (isSurface && passMode === 1 && setupState.pageKinds[idx] === 3) {
-                job.mixedTouched = true;
             }
             renderer.render(pageScene, orthoCam);
         }
@@ -2100,6 +2059,7 @@ export function createDaylight({
     function finishJob() {
         cacheReady = true;
         activeSunDir = job.sunDir;
+        notifiedSunRgb = current.sun.rgb;
         releaseTransient();
         syncDirectUniforms();
 
@@ -2211,21 +2171,8 @@ export function createDaylight({
         return true;
     }
 
-    function update(input) {
+    function update(next) {
         if (disposed) return {sunMoved: false, colorChanged: false};
-        const next = input?.isDaylightLook
-            ? input
-            : daylightLook({
-                look: input?.look ?? input,
-                sunDirection: input?.sunDirection ?? input?.direction ?? current.sunDirection,
-                cloudTransmittance: input?.cloudTransmittance,
-                share: input?.share ?? current.share,
-                skyIrradiance: input?.skyIrradiance,
-                overcast: input?.overcast ?? 0,
-                fog: input?.fog ?? 0,
-                moonDirection: input?.moonDirection,
-                moonFraction: input?.moonFraction ?? 0,
-            });
         const colorChanged = rgbChanged(current.sun.rgb, next.sun.rgb);
         const wantsSun = sunActiveFor(next);
         const referenceDir = job ? job.sunDir : activeSunDir;
@@ -2234,27 +2181,11 @@ export function createDaylight({
         current = next;
         syncDirectUniforms();
 
-        if (!wantsSun) {
-            dirtySun = false;
-            if (job) {
-                if (job.mixedTouched) {
-                    activeSunDir = null;
-                    cacheReady = false;
-                }
-                job = null;
-                releaseTransient();
-            }
-        } else if (sunMoved) {
-            dirtySun = true;
-            if (job) {
-                if (job.mixedTouched) activeSunDir = null;
-                job = null;
-            }
-        } else if (!cacheReady && !job) {
-            dirtySun = true;
-        }
+        // A job owns the in-place cache until all its pages describe its sun.
+        dirtySun = wantsSun && (sunMoved || (!cacheReady && !job));
 
-        if (colorChanged && cacheReady) {
+        if (cacheReady && !job && !dirtySun && rgbChanged(notifiedSunRgb, next.sun.rgb)) {
+            notifiedSunRgb = next.sun.rgb;
             onChange?.({type: 'color', colorChanged: true, tiles: setupState?.coveredTiles});
         }
         return {sunMoved, colorChanged};
@@ -2262,7 +2193,7 @@ export function createDaylight({
 
     function direct({renderer: sumRenderer, slots}) {
         metrics.directCalls++;
-        if (disposed || !cacheReady || !cacheActive || !slots?.length) return;
+        if (disposed || job || !cacheReady || !cacheActive || !slots?.length) return;
         if (rgbZero(current.sun.rgb)) return;
 
         const data = directPass.data.array;
@@ -2286,6 +2217,8 @@ export function createDaylight({
             start = end;
         }
     }
+
+    Object.defineProperty(direct, 'busy', {get: () => Boolean(job)});
 
     function contextLost(event) {
         event.preventDefault();
@@ -2312,6 +2245,7 @@ export function createDaylight({
         direct,
         update,
         step,
+        get busy() { return direct.busy; },
         get ready() {
             if (disposed || lost) return false;
             return sunActiveFor(current) ? cacheReady : true;
@@ -2333,6 +2267,7 @@ export function createDaylight({
             const pageScratchBytes = pageScratch ? scratchBytes : 0;
             return {
                 ...metrics,
+                activeSunDir: activeSunDir?.slice() ?? null,
                 pageMs: [...metrics.pageMs],
                 pages: {surface: pages, vertex: vertexPages},
                 coveredTiles: setupState?.coveredTiles?.length ?? 0,
@@ -2342,11 +2277,8 @@ export function createDaylight({
                 casters: setupState?.casters?.casterCount ?? 0,
                 twoPass: Boolean(setupState?.twoPass),
                 shadowDepthOnly,
-                frameTextureUnits: 0,
-                ordinaryFrameDraws: 0,
                 graphicsBytes: {
                     cacheActive: cacheActiveBytes,
-                    cachePending: 0,
                     shadowMap: shadowMapBytes,
                     pageScratch: pageScratchBytes,
                     receiverBuffers,
@@ -2370,7 +2302,7 @@ export function createDaylight({
                 for (const g of [
                     ...setupState.surface.geometries,
                     ...setupState.surface.pointGeometries,
-                    ...setupState.vertex.geometries,
+                    ...setupState.vertex.geometries.flat(),
                 ]) g?.dispose();
             }
             setupState = null;

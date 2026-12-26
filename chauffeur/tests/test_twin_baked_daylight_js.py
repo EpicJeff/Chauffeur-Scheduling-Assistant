@@ -8,10 +8,69 @@ from playwright.sync_api import sync_playwright
 
 from test_twin_baked_layout_js import ROOT, run
 
+FIXTURES = r"""
+function chart(geo, uv, layer = 0) {
+    geo.setAttribute('uv3', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setAttribute('lmLightPage', new THREE.Float32BufferAttribute(
+        Array(geo.attributes.position.count).fill(layer), 1));
+    return geo;
+}
+
+async function mixedLot() {
+    const scene = new THREE.Scene();
+    const material = new THREE.MeshStandardMaterial();
+    const lot = new THREE.PlaneGeometry(40, 4);
+    lot.rotateX(-Math.PI / 2);
+    chart(lot, [4, 44, 60, 44, 4, 20, 60, 20].map(v => v / 64));
+    scene.add(new THREE.Mesh(lot, material));
+    const house = new THREE.Mesh(new THREE.BoxGeometry(2, 1, 2), material);
+    house.name = 'roof';
+    house.position.y = .5;
+    scene.add(house);
+    const furniture = [];
+    for (const [id, x] of [['patio', 2], ['yard', 12]]) {
+        const geo = new THREE.PlaneGeometry(.3, .3);
+        geo.rotateX(-Math.PI / 2);
+        const model = new THREE.Mesh(geo, material);
+        model.userData = {kind: 'furniture', pieceId: id, castsShadow: false};
+        model.position.set(x, .2, 0);
+        furniture.push({id, kind: 'chair'});
+        scene.add(model);
+    }
+    const plan = {site: {furniture}};
+    const copies = await modelCopies(scene, plan);
+    const manifest = {page: 64, pages: 1, ...placePoints(copies, {page: 64}), layers: []};
+    const raw = packPoints(copies, manifest);
+    const points = await readPoints(await compressPoints(raw), raw.length);
+    return {scene, plan, manifest, points};
+}
+
+function thinTriangles() {
+    // First loses a centre after 16-bit packing and subpixel rounding.
+    // Second contains no centre at all despite a 1.607 texel minimum altitude.
+    const shapes = [
+        [5.812014, 5.860627, 6.911519, 6.880965, 6.085642, 6.224697],
+        [5.528535, 5.145942, 3.840671, 4.002310, 5.407321, 3.122472],
+    ];
+    const scene = new THREE.Scene();
+    for (const [layer, uv] of shapes.entries()) {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 1, 1, 0, 0], 3));
+        geo.setAttribute('normal', new THREE.Float32BufferAttribute([0, 1, 0, 0, 1, 0, 0, 1, 0], 3));
+        scene.add(new THREE.Mesh(chart(geo, uv.map(v => v / 64), layer), new THREE.MeshStandardMaterial()));
+    }
+    return scene;
+}
+"""
+
 NODE_SCRIPT = r"""
 const {createDaylight, daylightLook, DEFAULT_SHARE, SCALE_FACTORS} = await baked('daylight');
 const {createLightSum} = await baked('sum');
 const {lookAt} = await import(file('static/twin/sky/look.js'));
+const {modelCopies, placePoints} = await baked('model_points');
+const {packPoints, compressPoints} = await baked('point_map');
+const {readPoints} = await baked('point_reader');
+""" + FIXTURES + r"""
 
 // 1. Scale factors and daylightLook contract (including setFill hand-off)
 assert.equal(SCALE_FACTORS.sky, 1);
@@ -32,20 +91,6 @@ for (let c = 0; c < 3; c++) {
     assert.ok(Math.abs(dlCloud.bounce.rgb[c] - dlClear.bounce.rgb[c] * 0.4) < 1e-6);
     assert.ok(Math.abs(dlClear.bounce.rgb[c] / dlClear.sun.rgb[c] - Math.PI) < 1e-6);
 }
-const dlShare0 = daylightLook({look: dayLook, sunDirection: dir, share: 0});
-const dlShare1 = daylightLook({look: dayLook, sunDirection: dir, share: 1});
-for (let c = 0; c < 3; c++) {
-    assert.ok(Math.abs(dlShare0.sky[c] - dlShare0.fill.top[c]) < 1e-6);
-    assert.equal(dlShare0.fill.scaledTop[c], 0);
-    assert.equal(dlShare0.fill.scaledSide[c], 0);
-    assert.equal(dlShare0.fill.scaledBottom[c], 0);
-    assert.equal(dlShare1.sky[c], 0);
-    assert.ok(Math.abs(dlShare1.fill.scaledTop[c] - dlShare1.fill.top[c]) < 1e-6);
-    assert.ok(Math.abs(dlShare1.fill.scaledSide[c] - dlShare1.fill.side[c]) < 1e-6);
-    assert.ok(Math.abs(dlShare1.fill.scaledBottom[c] - dlShare1.fill.bottom[c]) < 1e-6);
-}
-
-// The two palettes add up to the original fill for up, side and down.
 const recordedSum = {sky: null, fill: null, sun: null};
 const spySum = {
     setSky(rgb) { recordedSum.sky = rgb; },
@@ -56,13 +101,25 @@ dlClear.apply(spySum, null);
 assert.deepEqual(recordedSum.sky, dlClear.sky);
 assert.deepEqual(recordedSum.sun.d, dir);
 assert.deepEqual(recordedSum.sun.rgb, dlClear.bounce.rgb);
-for (let c = 0; c < 3; c++) {
-    // Old normal height formula at ny = 1, 0, -1:
-    for (const [direction, old] of [['up', 'top'], ['side', 'side'], ['down', 'bottom']]) {
-        const {hemi, env} = recordedSum.fill;
-        assert.ok(Math.abs(hemi[direction][c] + env[direction][c] - dlClear.fill[old][c] * 0.5) < 1e-9);
-    }
+const paletteInput = {
+    look: {ambient: Math.PI, environment: 2, skyFill: [.2, .4, .6], groundFill: [.6, .4, .2]},
+    skyIrradiance: {top: [.25, .5, .75], side: [.75, .25, .5], bottom: [.5, .75, .25]},
+};
+function checkColors(actual, expected) {
+    assert.deepEqual(actual.map(v => Math.round(v * 100) / 100), expected);
 }
+daylightLook({...paletteInput, share: .5}).apply(spySum);
+checkColors(Object.values(recordedSum.fill.hemi).flat(), [.1, .2, .3, .2, .2, .2, .3, .2, .1]);
+checkColors(Object.values(recordedSum.fill.env).flat(), [.25, .5, .75, .75, .25, .5, .5, .75, .25]);
+checkColors(recordedSum.sky, [.35, .7, 1.05]);
+daylightLook(paletteInput).apply(spySum);
+checkColors(recordedSum.sky, [0, 0, 0]);
+checkColors(Object.values(recordedSum.fill.hemi).flat(), [.2, .4, .6, .4, .4, .4, .6, .4, .2]);
+checkColors(Object.values(recordedSum.fill.env).flat(), [.5, 1, 1.5, 1.5, .5, 1, 1, 1.5, .5]);
+daylightLook({...paletteInput, share: 0}).apply(spySum);
+checkColors(recordedSum.sky, [.7, 1.4, 2.1]);
+checkColors(Object.values(recordedSum.fill.hemi).flat(), Array(9).fill(0));
+checkColors(Object.values(recordedSum.fill.env).flat(), Array(9).fill(0));
 
 const dlNight = daylightLook({
     look: {sun: 0, sunClear: 0, sunColor: [1, 1, 1], ambient: 0, environment: 0, skyFill: [0, 0, 0], groundFill: [0, 0, 0]},
@@ -72,9 +129,9 @@ const dlNight = daylightLook({
 assert.deepEqual(dlNight.sky, [0, 0, 0]);
 assert.deepEqual(dlNight.sun.rgb, [0, 0, 0]);
 assert.deepEqual(dlNight.bounce.rgb, [0, 0, 0]);
-assert.deepEqual(dlNight.fill.scaledTop, [0, 0, 0]);
-assert.deepEqual(dlNight.fill.scaledSide, [0, 0, 0]);
-assert.deepEqual(dlNight.fill.scaledBottom, [0, 0, 0]);
+dlNight.apply(spySum);
+checkColors(Object.values(recordedSum.fill.hemi).flat(), Array(9).fill(0));
+checkColors(Object.values(recordedSum.fill.env).flat(), Array(9).fill(0));
 
 // 2. CPU renderer test for scheduler, orbit pause, in-place redraw, shader warmup, spread uploads,
 //    fill-only color change isolation, night zero-work, context restore, and memory accounting.
@@ -113,6 +170,9 @@ class CpuRenderer {
     draws = [];
     compiled = new Set();
     shadowScenes = [];
+    pageDirections = new Map();
+    cachePasses = new Map();
+    pointBuffers = [];
     getContext() { return this.gl; }
     getRenderTarget() { return this.target; }
     getActiveCubeFace() { return this.layer; }
@@ -137,13 +197,28 @@ class CpuRenderer {
     async compileAsync(scene) {
         for (const c of scene.children) if (c.material?.name) this.compiled.add(c.material.name);
     }
-    clear() {}
+    clear(color) {
+        if (color && this.target?.isWebGLArrayRenderTarget) this.cachePasses.set(this.layer, []);
+    }
     copyTextureToTexture() {}
     render(scene) {
         const names = scene.children.map(c => c.material?.name || 'mesh');
         this.draws.push(...names);
         this.info.render.calls += scene.children.length;
         for (const child of scene.children) {
+            const material = child.material;
+            if (material?.name?.startsWith('daylight-raster-')) {
+                this.rasterDirection = material.uniforms.sunDir.value.toArray();
+                if (this.target?.isWebGLArrayRenderTarget) {
+                    const passes = this.cachePasses.get(this.layer) ?? [];
+                    passes.push(material.uniforms.passMode.value);
+                    this.cachePasses.set(this.layer, passes);
+                }
+                if (child.isPoints) this.pointBuffers.push(child.geometry);
+            }
+            if (child.material?.name === 'daylight-dilate-2d') {
+                this.pageDirections.set(this.layer, this.rasterDirection);
+            }
             const g = child.geometry;
             const tris = (g?.index?.count ?? g?.attributes?.position?.count ?? 0) / 3;
             this.info.render.triangles += tris * (child.isInstancedMesh ? child.count : 1);
@@ -240,11 +315,9 @@ assert.equal(daylight.settled, true);
 assert.deepEqual(savedState(), beforeState, 'renderer state preserved');
 assert.equal(daylight.stats().casters, 2, 'only the hidden roof and wall cast; glass, robot, cut wall and gableCut excluded');
 assert.equal(daylight.stats().redraws, 1);
+assert.deepEqual(events.at(-1), {type: 'swapped', swapped: true, sun: true, tiles: Uint32Array.of(0, 1)});
 assert.equal(daylight.stats().graphicsBytes.cacheActive, 64 * 64 * 2, 'R8 cache is 1 byte per texel');
 assert.equal(daylight.stats().graphicsBytes.shadowMap, 0, 'shadow target released after redraw');
-assert.equal(daylight.stats().graphicsBytes.cachePending, 0, 'no second cache allocated');
-assert.equal(daylight.stats().ordinaryFrameDraws, 0);
-assert.equal(daylight.stats().frameTextureUnits, 0);
 // Receiver buffers: 4 indexed vertices per plane * 13 bytes + 6 Uint16 indices * 2 = 64 bytes per plane = 128 bytes total
 // (old unindexed Float32 was 12 vertices * 32 bytes = 384 bytes)
 assert.ok(daylight.stats().graphicsBytes.receiverBuffers < 200,
@@ -300,14 +373,13 @@ for (let i = 0; i < 30 && !sum.settled; i++) { clock += 1000; sum.step({still: t
 assert.equal(daylight.stats().redraws, redrawsBeforeLamp, 'lamp change causes zero sun redraws');
 assert.equal(renderer.draws.filter(d => d.startsWith('daylight-shadow')).length, shadowDrawsBeforeLamp);
 
-// Sun moves enough: redraws in place (no cachePending), pauses on orbit, keeps ready true
+// Sun moves enough: redraws in place, pauses on orbit, keeps ready true
 const movedDir = [0.5, 0.7, 0.5];
 const resMoved = daylight.update(daylightLook({look: dayLook, sunDirection: movedDir, share: 0.5}));
 assert.equal(resMoved.sunMoved, true);
 assert.equal(daylight.ready, true, 'old sun remains active during in-place redraw');
 assert.equal(daylight.settled, false);
 daylight.step({still: true}); // shadow pass only
-assert.equal(daylight.stats().graphicsBytes.cachePending, 0, 'in-place redraw allocates no second cache');
 assert.equal(daylight.settled, false);
 const midDraws = renderer.draws.length;
 assert.equal(daylight.step({still: false}), true, 'orbit pauses redraw mid-flight');
@@ -323,16 +395,22 @@ assert.equal(daylight.stats().redraws, redrawsBeforeLamp + 1);
 // Context lost & restored: ready stays false until all pages of restored redraw complete
 renderer.domElement.dispatchEvent(new Event('webglcontextlost'));
 assert.equal(daylight.ready, false, 'context loss clears ready');
+renderer.compiled.clear();
 renderer.domElement.dispatchEvent(new Event('webglcontextrestored'));
 assert.equal(daylight.ready, false, 'ready stays false after restore until full redraw finishes');
 let sawRestoredMid = false;
+const restoredUploads = [];
 for (let i = 0; i < 30 && !daylight.ready; i++) {
     const before = renderer.draws.length;
     daylight.step({still: true});
+    const uploads = renderer.draws.slice(before).filter(n => n === 'daylight-raster-surface').length;
+    if (uploads) restoredUploads.push(uploads);
     if (!daylight.ready && renderer.draws.length > before) sawRestoredMid = true;
     await Promise.resolve();
 }
 assert.equal(sawRestoredMid, true, 'ready stayed false mid-way through post-restore redraw');
+assert.deepEqual(restoredUploads, [1, 1], 'restored uploads are spread across steps again');
+assert.ok(renderer.compiled.has('daylight-raster-surface') && renderer.compiled.has('daylight-direct'));
 assert.equal(daylight.ready, true);
 assert.equal(daylight.settled, true);
 
@@ -345,6 +423,145 @@ assert.equal(daylight.step({still: true}), false, 'night step does zero work');
 
 sum.dispose();
 daylight.dispose();
+
+// Four ordinary pages reproduce the mixed-direction regression even without a yard pass.
+const motionScene = new THREE.Scene();
+for (let layer = 0; layer < 4; layer++) {
+    const mesh = page1Mesh.clone();
+    mesh.geometry = mesh.geometry.clone();
+    mesh.geometry.attributes.lmLightPage.array.fill(layer);
+    motionScene.add(mesh);
+}
+const motionRenderer = new CpuRenderer();
+const changes = [];
+const moving = createDaylight({renderer: motionRenderer, scene: motionScene,
+    manifest: {...manifest, pages: 4}, onChange: e => changes.push(e.type)});
+const lookA = daylightLook({look: dayLook, sunDirection: dir});
+const lookB = daylightLook({look: {...dayLook, sun: dayLook.sun * .8}, sunDirection: movedDir});
+async function settleMotion() {
+    for (let i = 0; !moving.settled && i < 25; i++) {
+        moving.step();
+        await Promise.resolve();
+    }
+    assert.ok(moving.settled);
+}
+moving.update(lookA);
+await settleMotion();
+moving.update(lookB);
+moving.step(); // shadow
+moving.step();
+moving.step();
+assert.deepEqual([...motionRenderer.pageDirections.values()],
+    [lookB.sun.direction, lookB.sun.direction, lookA.sun.direction, lookA.sun.direction]);
+moving.update(dlNight);
+assert.equal(moving.busy, true);
+moving.step();
+moving.update(lookA);
+await settleMotion();
+assert.deepEqual([...motionRenderer.pageDirections.values()], Array(4).fill(lookA.sun.direction));
+assert.ok(!changes.includes('color'), 'swapped covers colour changes during redraw');
+
+const motionSum = createLightSum({renderer: motionRenderer, manifest: {...manifest, pages: 4}, store,
+    direct: moving.direct, clock: () => clock});
+moving.update(lookB);
+for (let i = 0; !motionSum.settled && i < 25; i++) {
+    motionSum.setLamp('lamp', [.4, .4, .4]);
+    motionSum.step({still: true});
+    await Promise.resolve();
+}
+assert.ok(motionSum.settled);
+moving.step();
+motionSum.touchDirect([0, 1]);
+motionSum.setLamp('lamp', [0, 0, 0]);
+const beforeBlocked = moving.stats().directCalls;
+for (let i = 0; i < 16; i++) {
+    clock += 1000;
+    motionSum.step({still: true});
+    await Promise.resolve();
+}
+assert.equal(moving.stats().directCalls, beforeBlocked, 'exact work waits for a complete sun page');
+assert.ok(motionSum.stats().quickBatches > 0, 'lamp changes on forced tiles still get a quick pass');
+let finished = 0;
+for (let frame = 0; frame < 200; frame++) {
+    if (frame % 2 === 0) {
+        const angle = frame * Math.PI / 360;
+        daylightLook({look: dayLook, share: frame % 4 ? .5 : .25,
+            sunDirection: [Math.sin(angle), 1, Math.cos(angle)]}).apply(motionSum, moving);
+    }
+    const before = moving.stats().redraws;
+    moving.step();
+    if (moving.stats().redraws !== before) {
+        finished++;
+        assert.equal(moving.busy, false);
+        assert.deepEqual([...motionRenderer.pageDirections.values()], Array(4).fill(moving.stats().activeSunDir));
+        motionSum.touchDirect(moving.tiles);
+    }
+    motionSum.step({still: true});
+    await Promise.resolve();
+}
+assert.ok(finished >= 30, 'continuously moving sun still finishes redraws');
+assert.ok(motionSum.stats().exactBatches > 2, 'exact batches finish between redraws');
+motionSum.dispose();
+moving.dispose();
+
+const mixedFixture = await mixedLot();
+const mixedRenderer = new CpuRenderer();
+const mixed = createDaylight({renderer: mixedRenderer, ...mixedFixture});
+mixed.update(lookA);
+for (let i = 0; !mixedRenderer.cachePasses.get(1)?.length && i < 50; i++) {
+    mixed.step();
+    await new Promise(resolve => setTimeout(resolve, 0));
+}
+assert.ok(mixed.stats().twoPass && mixed.busy);
+assert.deepEqual(mixedRenderer.cachePasses.get(0), [1]);
+assert.deepEqual(mixedRenderer.cachePasses.get(1), [1]);
+mixed.update(dlNight);
+for (let i = 0; mixed.busy && i < 20; i++) mixed.step();
+assert.equal(mixed.stats().shadowPasses, 2);
+assert.equal(mixed.stats().redraws, 1, 'mixed redraw finishes after sunset');
+assert.deepEqual(mixedRenderer.cachePasses.get(0), [1, 2]);
+assert.deepEqual(mixedRenderer.cachePasses.get(1), [1, 2]);
+assert.ok(mixedRenderer.draws.indexOf('daylight-dilate-array') < mixedRenderer.draws.indexOf('daylight-blit'));
+assert.ok(mixedRenderer.draws.includes('daylight-blit'));
+const [dense] = mixedRenderer.pointBuffers;
+assert.equal(dense.userData.pointStart, 0);
+assert.equal(dense.attributes.octNormal.itemSize, 2);
+assert.equal(dense.attributes.uv, undefined);
+assert.equal(dense.attributes.position.array.byteLength + dense.attributes.octNormal.array.byteLength,
+    mixedFixture.manifest.total * 8);
+mixed.dispose();
+
+// The point format can omit a number within an otherwise bindable model.
+const sparsePart = mixedFixture.points.get('furniture:patio').parts[0];
+sparsePart.points[sparsePart.points.indexOf(1)] = 0;
+const sparseRenderer = new CpuRenderer();
+const sparse = createDaylight({renderer: sparseRenderer, ...mixedFixture});
+sparse.update(lookA);
+for (let i = 0; !sparse.settled && i < 50; i++) {
+    sparse.step();
+    await new Promise(resolve => setTimeout(resolve, 0));
+}
+assert.ok(sparse.settled);
+const [yardPoints, patioPoints] = sparseRenderer.pointBuffers;
+assert.equal(yardPoints.attributes.uv, undefined);
+assert.equal(yardPoints.userData.pointStart, mixedFixture.manifest.models[1].first);
+assert.ok(patioPoints.attributes.uv);
+assert.equal(patioPoints.attributes.position.count, mixedFixture.manifest.models[0].count - 1);
+sparse.dispose();
+
+const thinRenderer = new CpuRenderer();
+const thin = createDaylight({renderer: thinRenderer, scene: thinTriangles(), manifest: {...manifest, layers: []}});
+thin.update(lookA);
+for (let i = 0; !thin.settled && i < 30; i++) { thin.step(); await Promise.resolve(); }
+assert.ok(thin.settled);
+assert.equal(thinRenderer.pointBuffers.length, 2);
+for (const {attributes: {uv}} of thinRenderer.pointBuffers) {
+    assert.ok(uv.count > 0, 'each triangle needs conservative coverage');
+}
+assert.ok(Array.from({length: thinRenderer.pointBuffers[0].attributes.uv.count}, (_, i) =>
+    thinRenderer.pointBuffers[0].attributes.uv.getX(i) * 64).some(x => Math.abs(x - 6.5) < .001),
+    'the rounded-out centre must receive a point');
+thin.dispose();
 console.log('Node daylight scheduler & contract checks passed');
 """
 
@@ -366,6 +583,7 @@ import {createLightSum} from '/twin/baked/sum.js';
 import {modelCopies, placePoints} from '/twin/baked/model_points.js';
 import {packPoints, compressPoints} from '/twin/baked/point_map.js';
 import {readPoints} from '/twin/baked/point_reader.js';
+""" + FIXTURES + r"""
 
 function makePlane(w, h, u0, v0, u1, v1, page) {
     const geo = new THREE.PlaneGeometry(w, h);
@@ -597,7 +815,6 @@ window.runGpuTests = async () => {
             side: sample(p0, 30, 10),
             down: sample(p0, 50, 10),
             lampOnly: sample(p1, 10, 10),
-            lookObj,
         };
     }
 
@@ -619,10 +836,10 @@ window.runGpuTests = async () => {
     sumNF.dispose();
 
     results.fillCheck = {
-        s0Up: s0.up, s0Expected: s0.lookObj.sky.map(v => v * 0.5),
-        s1Up: s1.up, s1UpExp: s1.lookObj.fill.top,
-        s1Side: s1.side, s1SideExp: s1.lookObj.fill.side,
-        s1Down: s1.down, s1DownExp: s1.lookObj.fill.bottom,
+        s0Up: s0.up,
+        s1Up: s1.up,
+        s1Side: s1.side,
+        s1Down: s1.down,
         lampOnlyS0: s0.lampOnly, lampOnlyS1: s1.lampOnly, lampOnlyNight: nightRes.lampOnly,
         nightUp: nightRes.up,
         noFillPx,
@@ -914,6 +1131,61 @@ window.runGpuTests = async () => {
     dl60.dispose();
     dl100.dispose();
 
+    const mixedFixture = await mixedLot();
+    const mixedClock = {now: 0};
+    let mixedSum;
+    const mixed = createDaylight({renderer, ...mixedFixture, shadowSize: 512, onChange(event) {
+        if (event.tiles) mixedSum.touchDirect(event.tiles);
+    }});
+    mixedSum = createLightSum({renderer, manifest: mixedFixture.manifest, store: makeConstantStore({}),
+        direct: mixed.direct, clock: () => mixedClock.now});
+    const noon = daylightLook({look: sunOnlyLook, sunDirection: [0, 1, 0]});
+    noon.apply(mixedSum, mixed);
+    await drainDaylight(mixed);
+    await drainSum(mixedSum, mixedClock);
+    const readMixed = () => {
+        const surface = reader.read(mixedSum.texture, 0);
+        const vertex = reader.read(mixedSum.texture, 1);
+        return {
+            yard: surface[(32 * page + 52) * 4],
+            gutter: [35, 36].map(x => surface[(44 * page + x) * 4]),
+            models: mixedFixture.manifest.models.map(({first}) => vertex[first * 4]),
+        };
+    };
+    const beforeSunset = readMixed();
+    daylightLook({look: sunOnlyLook, sunDirection: [.5, 1, .5]}).apply(mixedSum, mixed);
+    mixed.step();
+    mixed.step(); // House pass is written and the mixed surface page is still raw.
+    daylightLook({look: {sun: 0}}).apply(mixedSum, mixed);
+    await drainDaylight(mixed);
+    await drainSum(mixedSum, mixedClock);
+    const afterSunset = readMixed();
+    const passesAtNight = mixed.stats().shadowPasses;
+    const redrawsAtNight = mixed.stats().redraws;
+    noon.apply(mixedSum, mixed);
+    await drainDaylight(mixed);
+    await drainSum(mixedSum, mixedClock);
+    results.mixed = {beforeSunset, afterSunset, sunrise: readMixed(), passesAtNight, redrawsAtNight,
+        twoPass: mixed.stats().twoPass};
+    mixedSum.dispose();
+    mixed.dispose();
+
+    const thinManifest = {page, pages: 2, vertexPages: 0, models: [], layers: []};
+    const thin = createDaylight({renderer, scene: thinTriangles(), manifest: thinManifest, shadowSize: 256});
+    noon.apply(null, thin);
+    await drainDaylight(thin);
+    const thinClock = {now: 0};
+    const thinSum = createLightSum({renderer, manifest: thinManifest, store: makeConstantStore({}),
+        direct: thin.direct, clock: () => thinClock.now});
+    await drainSum(thinSum, thinClock);
+    results.thinSamples = [0, 1].map(layer => {
+        const pixels = reader.read(thinSum.texture, layer);
+        return Math.max(...Array.from({length: 8}, (_, y) =>
+            Math.max(...Array.from({length: 8}, (_, x) => pixels[(y * page + x) * 4]))));
+    });
+    thinSum.dispose();
+    thin.dispose();
+
     reader.dispose();
     renderer.dispose();
     return results;
@@ -972,10 +1244,10 @@ def run_gpu():
     # Verify TEST B: baked fill layer via setFill, older manifest without fill, night zero work/draws
     fc = res['fillCheck']
     for c in range(3):
-        assert abs(fc['s0Up'][c] - fc['s0Expected'][c]) < 0.02, f'share=0 mismatch: {fc}'
-        assert abs(fc['s1Up'][c] - fc['s1UpExp'][c]) < 0.02, f'share=1 up mismatch: {fc}'
-        assert abs(fc['s1Side'][c] - fc['s1SideExp'][c]) < 0.02, f'share=1 side mismatch: {fc}'
-        assert abs(fc['s1Down'][c] - fc['s1DownExp'][c]) < 0.02, f'share=1 down mismatch: {fc}'
+        assert abs(fc['s0Up'][c] - [.3, .4, .5][c]) < 0.02, f'share=0 mismatch: {fc}'
+        assert abs(fc['s1Up'][c] - [.6, .8, 1][c]) < 0.02, f'share=1 up mismatch: {fc}'
+        assert abs(fc['s1Side'][c] - [.5, .55, .6][c]) < 0.02, f'share=1 side mismatch: {fc}'
+        assert abs(fc['s1Down'][c] - [.4, .3, .2][c]) < 0.02, f'share=1 down mismatch: {fc}'
         assert abs(fc['lampOnlyS0'][c] - 0.4) < 0.02, f'lamp-only s0 changed: {fc}'
         assert abs(fc['lampOnlyS1'][c] - 0.4) < 0.02, f'lamp-only s1 changed: {fc}'
         assert abs(fc['lampOnlyNight'][c] - 0.4) < 0.02, f'lamp-only night changed: {fc}'
@@ -983,6 +1255,12 @@ def run_gpu():
         assert fc['noFillPx'][c] < 1e-4, f'manifest without fill layer added fill: {fc}'
     assert fc['noSunRedraws'] == 0, f'no-sun fill run should do zero sun redraws: {fc}'
     assert fc['noSunDirectDraws'] == 0, f'no-sun fill run should do zero direct draws: {fc}'
+    mixed = res['mixed']
+    assert mixed['twoPass'] and mixed['passesAtNight'] == 2 and mixed['redrawsAtNight'] == 2, mixed
+    for period, expected in (('beforeSunset', 1), ('afterSunset', 0), ('sunrise', 1)):
+        sample = mixed[period]
+        assert all(abs(v - expected) < .05 for v in [sample['yard'], *sample['gutter'], *sample['models']]), mixed
+    assert all(v > .95 for v in res['thinSamples']), res['thinSamples']
     expected_split = [
         [[.5, .25, 0], [.5, 0, 0], [0, .25, 0]],
         [[.5, 0, .75], [.5, 0, 0], [0, 0, .75]],

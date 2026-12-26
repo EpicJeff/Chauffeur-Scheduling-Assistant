@@ -116,7 +116,7 @@ class SceneExport:
         tangent = unit(np.cross(tangent_axis, normal)) * .0001
         bitangent = np.cross(normal, tangent)
         triangles = np.stack((pos - tangent - bitangent, pos + tangent - bitangent, pos + bitangent), axis=1)
-        return length, present, pos, normal, triangles, self.mat[face]
+        return length, present, pos, normal, triangles
 
 
 def check_chart_coverage(charts, coverage, active, factor):
@@ -271,7 +271,7 @@ class CyclesBake:
         tree = solid_tree(solid_faces) if solid_faces is not None and len(solid_faces) else None
         geometry = data.point_geometry()
         if geometry is not None:
-            length, ids, positions, normals, triangles, self.point_materials = geometry
+            length, ids, positions, normals, triangles = geometry
             self.point_ids = ids
             self.point_triangles = triangles
             start_burial = perf_counter()
@@ -471,10 +471,7 @@ class CyclesBake:
         obj.select_set(True)
         passes = {'INDIRECT'} if indirect else {'DIRECT', 'INDIRECT'}
         bake_type = 'DIFFUSE'
-        if mode == 'emit':
-            bake_type = 'EMIT'
-            passes = set()
-        elif mode == 'color':
+        if mode == 'color':
             passes = {'COLOR'}
         elif mode in ('fill-contact', 'point-contact'):
             bake_type = 'AO'
@@ -785,7 +782,6 @@ class CyclesBake:
         if self.point_coverage is not None:
             for rgb, env, ao, mask in zip(point_facing, point_environment, point_contact, self.point_coverage):
                 fill_weights(rgb, env, ao, mask)
-            point_environment.reshape(-1, 3)[self.point_ids] *= np.asarray(shares, np.float32)[self.point_materials, None]
         progress('build fill weights', started)
         return (facing, point_facing), (environment, point_environment)
 
@@ -812,16 +808,26 @@ class CyclesBake:
 def fill_weights(rgb, env, ambient_occlusion, covered):
     upness = np.clip(2 * rgb[..., 1] - 1, -1, 1)
     sky = np.clip(rgb[..., 0], 0, 1)
-    # Match High's visibility contrast and strength on the short-range AO.
-    contact = .3 + .7 * np.clip(ambient_occlusion[..., 0], 0, 1) ** 1.5
+    # High's screen-space occlusion fades with distance and misses hidden
+    # occluders. A full 1 m hemisphere pass needs less contrast. Fitted on
+    # 638 flat house patches, bias moved from -.085 to -.005 and RMS from .185 to .140.
+    visibility = np.clip(ambient_occlusion[..., 0], 0, 1)
+    contact = 1 - .4 * (1 - visibility**2)
     up = np.maximum(upness, 0) ** 2
-    rgb[..., 0] = contact * up * sky
+    down = np.minimum(upness, 0)**2
+    # Match High's cover ramp. It transfers that fraction of the sky lobe to
+    # ground for hemisphere fill, and attenuates the whole environment.
+    ramp = np.clip(2 * upness - .4, 0, 1)
+    cover = 1 - sky
+    transfer = cover * ramp * up
+    rgb[..., 0] = contact * (up - transfer)
     rgb[..., 1] = contact * (1 - upness**2)
-    rgb[..., 2] = contact * (np.minimum(upness, 0)**2 + up * (1 - sky))
+    rgb[..., 2] = contact * (down + transfer)
     rgb[~covered] = 0
-    env[..., 0] = contact * up * (sky + .3 * (1 - sky))
-    env[..., 1] = rgb[..., 1]
-    env[..., 2] = contact * np.minimum(upness, 0)**2
+    env_strength = contact * (1 - .7 * cover * ramp)
+    env[..., 0] = env_strength * up
+    env[..., 1] = env_strength * (1 - upness**2)
+    env[..., 2] = env_strength * down
     env[~covered] = 0
 
 

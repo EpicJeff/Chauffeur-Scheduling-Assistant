@@ -16,8 +16,18 @@ def calibrate(folder):
 
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(BAKER))
-    from bake_layers import CyclesBake, SceneExport
+    from bake_layers import CyclesBake, SceneExport, fill_weights
     from pack_layers import fill_gutter, pack_layer, rgb_png
+
+    # At 45 degrees High's cover ramp is 1. Hemisphere transfers the
+    # covered sky to ground, and environment scales all lobes by .3.
+    facing = np.array([[0, (1 + 2**-.5) / 2, 1], [.5, (1 + 2**-.5) / 2, 1], [.5, .75, 1]])
+    env = np.empty_like(facing)
+    visibility = np.tile([.5, 0, 0], (len(facing), 1))
+    fill_weights(facing, env, visibility, np.ones(len(facing), bool))
+    strength = 1 - .4 * (1 - .5**2)
+    np.testing.assert_allclose(facing, strength * np.array([[0, .5, .5], [.25, .5, .25], [.175, .75, .075]]))
+    np.testing.assert_allclose(env, strength * np.array([[.15, .15, 0], [.325, .325, 0], [.1975, .5925, 0]]))
 
     up = panel(0, 0, 0, .4)
     down = panel(4, 0, 0, .4, down=True)
@@ -81,10 +91,10 @@ def calibrate(folder):
     np.testing.assert_allclose(rgb[0, 8, 8], [1, 0, 0], atol=.03)
     np.testing.assert_allclose(rgb[0, 8, 24], [0, 0, 1], atol=.03)
     np.testing.assert_allclose(rgb[0, 9, 40], [0, 1, 0], atol=.03)
-    assert rgb[0, 4, 40, 1] < .85
+    assert rgb[0, 4, 40, 1] < .92
     assert rgb[0, 9, 40, 1] > .95
     np.testing.assert_allclose(rgb[0, 26, 8, :2], [0, 0], atol=.03)
-    assert .3 <= rgb[0, 26, 8, 2] < .5
+    assert .6 <= rgb[0, 26, 8, 2] < .75
     # The sum of the three fill weights is contact, independent of facing.
     assert rgb[0, 26, 40].sum() > .95
     np.testing.assert_allclose(rgb[0, 26, 40], [1, 0, 0], atol=.03)
@@ -105,8 +115,7 @@ def calibrate(folder):
             contact = hemi.sum()
             np.testing.assert_allclose(hemi, contact * np.array(hemi_weights), atol=.03)
             np.testing.assert_allclose(env[0, y + dy, x + dx], contact * share * np.array(env_weights), atol=.03)
-    np.testing.assert_allclose(env_points.reshape(-1, 3)[:6],
-                               [[1, 0, 0]] * 3 + [[.3, 0, 0]] * 3, atol=.03)
+    np.testing.assert_allclose(env_points.reshape(-1, 3)[:6], [[1, 0, 0]] * 6, atol=.03)
 
 
 if __name__ == '__main__':
