@@ -217,6 +217,34 @@ for (const method of ['role', 'place', 'yard']) {
         `${method}: coverage over 99.9% binds and preserves the remainder`);
 }
 
+// The same wall cut into other triangles, turned and far from the origin:
+// Float32 rounding must not leave it unlit.
+let seed = 1;
+const random = () => (seed = seed * 48271 % 2147483647) / 2147483647;
+for (const reach of [30, 150]) for (let turn = 0; turn < 40; turn++) {
+    const rotation = new THREE.Quaternion().setFromEuler(new THREE.Euler(random() * 3, random() * 6, random() * 3));
+    const at = new THREE.Vector3(random() * reach, random() * 20, -random() * reach);
+    const p = (x, y) => new THREE.Vector3(x, y, 0).applyQuaternion(rotation).add(at).toArray();
+    const cuts = [0, ...[random(), random(), random()].map(x => x * 8).sort((a, b) => a - b), 8];
+    const parts = cuts.slice(1).flatMap((x, i) => [[...p(cuts[i], 0), ...p(x, 0), ...p(x, 2)], [...p(cuts[i], 0), ...p(x, 2), ...p(cuts[i], 2)]]);
+    const drawn = surface('cabinet', [...p(0, 0), ...p(8, 0), ...p(0, 2)]);
+    binding(parts.map(points => surface('cabinet', points)), drawn);
+    // Only hairline gaps along the cuts may stay without light.
+    const {position, lmLightPage} = drawn.geometry.attributes, face = new THREE.Triangle();
+    let lit = 0;
+    for (let i = 0; i < position.count; i += 3) if (lmLightPage.getX(i) >= 0) {
+        lit += face.set(...[0, 1, 2].map(k => new THREE.Vector3().fromBufferAttribute(position, i + k))).getArea();
+    }
+    assert.ok(Math.abs(lit - 8) < .008, `lit ${lit} of 8 at ${reach}, turn ${turn}`);
+}
+
+{
+    const drawn = surface('trim', [...triangle, 0, 0, 0, 1, 0, 0, .5, 1e-9, 0]);
+    drawn.geometry.setAttribute('uv3', new THREE.Float32BufferAttribute(new Float32Array(12), 2));
+    binding([surface('cabinet', triangle.map(x => x + 5))], drawn);
+    assert.equal(drawn.geometry.attributes.position.count, 3, 'a sliver is not drawn, a face without light is');
+}
+
 for (const role of ['trim', 'cabinet']) {
     const drawn = surface(role, triangle, owner('a'));
     const peer = surface('cabinet', half, owner('a'));

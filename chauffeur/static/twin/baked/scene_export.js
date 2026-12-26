@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {boundMaterials, materialParts} from '../bake/bindings.js';
+import {boundMaterials, isSliver, materialParts} from '../bake/bindings.js';
 import {INDOOR_ENV_SHARE, INDOOR_ENV_MATERIALS} from '../sky/indoor_environment.js';
 import {bakeSamples} from '../bake/fixture_terms.js';
 import {fingerprint} from '../bake/geometry_key.js';
@@ -614,7 +614,7 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
         for (const face of facesBetween(start, stop, seen.get(node))) {
             readFace(geometry, face);
             const area = triangle.getArea();
-            if (heightfield ? area >= 1e-6 && Math.abs(triangle.getNormal(n).y) >= .25 : area > 0) faces.push(face);
+            if (heightfield ? area >= 1e-6 && Math.abs(triangle.getNormal(n).y) >= .25 : !isSliver(...vertices)) faces.push(face);
             if (chartClock.due()) await chartClock.yield();
         }
         if (faces.length) problems.push({mesh: node.name || node.type, material: receiverMaterial(node).name, faces,

@@ -38,6 +38,14 @@ def packing():
         stray = wall.copy()
         stray[7] += .2
         assert not use_pooled(wall + 1e-4, wall, stray, 512)
+    # A small bright spot in both passes is real, if the denoiser smears it.
+    room = np.full((30, 30), .05)
+    room[10:12, 10:12] = 1.5
+    blurred = room.copy()
+    blurred[9:13, 9:13] = room[9:13, 9:13].mean()
+    speckle = np.where(np.indices(room.shape).sum(0) % 2, 1.15, .85)
+    spot, blurred, first = (np.repeat(x.reshape(-1, 1), 3, 1) for x in (room, blurred, room * speckle))
+    assert use_pooled(blurred, first, spot, 512)
 
     charts = [dict(id=i, page=i // 4, rect=[32 * (i % 2), 32 * (i % 4 // 2), 28, 30])
               for i in range(13)]

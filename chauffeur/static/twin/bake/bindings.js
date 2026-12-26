@@ -62,6 +62,21 @@ function cells(points) {
 const sameFace = (points, normal, record) => record.normal.dot(normal) > .99999 &&
   points.every(p => record.points.some(q => p.equals(q)));
 
+// Too thin to see or to light: its height is under a ten-millionth of its
+// longest edge. Relative, so that a very small but well-shaped face stays.
+export function isSliver(a, b, c) {
+  const longest = Math.max(a.distanceToSquared(b), b.distanceToSquared(c), c.distanceToSquared(a));
+  return new THREE.Triangle(a, b, c).getArea() <= 1e-7 * longest;
+}
+
+// Positions are Float32, so faces of one plane drift apart by rounding that
+// grows with the distance from the origin.
+function planeTolerance(points) {
+  let reach = 0;
+  for (const p of points) reach = Math.max(reach, Math.abs(p.x), Math.abs(p.y), Math.abs(p.z));
+  return Math.max(2e-5, reach * 2 ** -21);
+}
+
 function polygonArea(points) {
   const triangle = new THREE.Triangle();
   let area = 0;
@@ -102,10 +117,13 @@ function partition(points, edges) {
 
 function coveredFace(points, normal, candidates, byPlace = false) {
   let remaining = [points];
-  const overlaps = [], delta = new THREE.Vector3();
+  const overlaps = [], delta = new THREE.Vector3(), tolerance = planeTolerance(points);
   for (const record of candidates) {
+    // Test the smaller face against the plane of the larger one too: rounding
+    // tilts a narrow face, and its plane then misses the far corners.
     if (record.normal.dot(normal) < .99999 ||
-        points.some(p => Math.abs(record.normal.dot(delta.subVectors(p, record.points[0]))) > 2e-5)) continue;
+        points.some(p => Math.abs(record.normal.dot(delta.subVectors(p, record.points[0]))) > tolerance) &&
+        record.points.some(p => Math.abs(normal.dot(delta.subVectors(p, points[0]))) > tolerance)) continue;
     const edges = record.edges ??= record.points.map((origin, i) => ({origin,
       inward: record.normal.clone().cross(delta.subVectors(record.points[(i + 1) % 3], origin))}));
     // Overlapping different roles leave the finish's owner ambiguous. Disjoint
@@ -332,6 +350,7 @@ export function bindReceivers(atlas, meshes, pageSize) {
         const r=sourceRanges[rangeIndex];currentRange=f*3>=r.start&&f*3<r.start+r.count?r:null;
       }
       const indices=[f*3,f*3+1,f*3+2],points=indices.map(i=>new THREE.Vector3().fromBufferAttribute(old.attributes.position,i).applyMatrix4(mesh.matrixWorld));
+      if(isSliver(...points))continue;
       const normal=new THREE.Triangle(...points).getNormal(new THREE.Vector3());
       const direct=exact.get(faceKey(role,points))?.find(r=>sameFace(points,normal,r));
       if(direct){emit(points,direct,points,indices);continue;}
