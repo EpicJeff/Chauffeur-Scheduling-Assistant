@@ -579,10 +579,14 @@ function patchLit(mode,instanceExposure=false) {
 // to classify exposure, while the baked light already contains the shading.
 export function patchBakedWeather(shader, patch) {
   patch(shader);
-  shader.vertexShader = 'varying vec3 vViewPosition;\n' + shader.vertexShader
+  const hasNormals = Boolean(shader.skinning || shader.envMap);
+  let vertex = shader.vertexShader
     .replace('#include <common>', '#include <common>\n#include <normal_pars_vertex>')
-    .replace('#include <begin_vertex>', '#include <defaultnormal_vertex>\n#include <normal_vertex>\n#include <begin_vertex>')
-    .replace('#include <batching_vertex>', '#include <batching_vertex>\n#include <beginnormal_vertex>')
+    .replace('#include <begin_vertex>', (hasNormals ? '' : '#include <defaultnormal_vertex>\n') + '#include <normal_vertex>\n#include <begin_vertex>');
+  if (!hasNormals) {
+    vertex = vertex.replace('#include <batching_vertex>', '#include <batching_vertex>\n#include <beginnormal_vertex>');
+  }
+  shader.vertexShader = 'varying vec3 vViewPosition;\n' + vertex
     .replace('#include <project_vertex>', '#include <project_vertex>\nvViewPosition = -mvPosition.xyz;');
   shader.fragmentShader = 'varying vec3 vViewPosition;\n' + shader.fragmentShader
     .replace('#include <common>', '#include <common>\n' + WEATHER_GLSL)

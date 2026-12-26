@@ -910,6 +910,7 @@ await regression('frame owns its store and place table across store rebinding, r
             setViewport() {}, setScissor() {}, setScissorTest() {},
             getClearColor(o) { return o.copy(this.clearColor); }, getClearAlpha: () => 1,
             setClearColor() {}, clear() {}, render() {},
+            readRenderTargetPixels(_rt, _x, _y, _w, _h, out) { out.set([0.4, 0.4, 0.4, 1.0]); },
         };
     }
     const plan = {
@@ -1072,6 +1073,271 @@ await regression('frame beforeRender does not mutate displayed batches during ca
     glass.visible = false;
     frame.beforeRender();
     assert.equal(bakedGlass.visible, false, 'beforeRender resumes working after failed capture cleanup');
+
+    frame.dispose();
+    refl.dispose();
+});
+
+await regression('round-2 Must 1: failed rebuild or disposed/replaced store leaves live frame, layers, plants, and visibility intact', async () => {
+    const {createReflections} = await baked('reflections');
+    function makeR() {
+        return {
+            domElement: new EventTarget(),
+            autoClear: true, localClippingEnabled: true, clippingPlanes: [],
+            toneMapping: THREE.ACESFilmicToneMapping, xr: {enabled: false},
+            shadowMap: {enabled: false, autoUpdate: true, needsUpdate: false},
+            info: {autoReset: true, render: {frame: 1, calls: 0, triangles: 0, points: 0, lines: 0}},
+            viewport: new THREE.Vector4(0, 0, 100, 100), scissor: new THREE.Vector4(0, 0, 100, 100),
+            scissorTest: false, clearColor: new THREE.Color(), clearAlpha: 1, target: null,
+            state: {viewport() {}, scissor() {}, setScissorTest() {}, buffers: {color: {setMask() {}}}},
+            gl: {
+                FRAMEBUFFER: 1, FRAMEBUFFER_COMPLETE: 2, SCISSOR_BOX: 3, SCISSOR_TEST: 4,
+                getExtension: () => ({}), isContextLost: () => false,
+                getParameter: () => [0, 0, 100, 100], isEnabled: () => false, checkFramebufferStatus: () => 2,
+            },
+            getContext() { return this.gl; },
+            getRenderTarget() { return this.target; },
+            getActiveCubeFace: () => 0, getActiveMipmapLevel: () => 0,
+            setRenderTarget(t) { this.target = t; },
+            getViewport(o) { return o.copy(this.viewport); }, getCurrentViewport(o) { return o.copy(this.viewport); },
+            getScissor(o) { return o.copy(this.scissor); }, getScissorTest: () => false,
+            setViewport() {}, setScissor() {}, setScissorTest() {},
+            getClearColor(o) { return o.copy(this.clearColor); }, getClearAlpha: () => 1,
+            setClearColor() {}, clear() {}, render() {},
+            readRenderTargetPixels(_rt, _x, _y, _w, _h, out) { out.set([0.4, 0.4, 0.4, 1.0]); },
+        };
+    }
+    const plan = {
+        buildings: [{
+            id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+            rooms: [
+                {id: 'kitchen', level: 'L1', polygon: [[0, 0], [12, 0], [12, 12], [0, 12]]},
+                {id: 'bath', level: 'L1', polygon: [[20, 0], [32, 0], [32, 12], [20, 12]]},
+            ],
+        }],
+    };
+    const scene = new THREE.Scene();
+    const kMetal = indexedWall(0);
+    kMetal.position.set(6 * 0.3048, 1.0, -6 * 0.3048);
+    kMetal.material = new THREE.MeshStandardMaterial({name: 'stainless', roughness: 0.2, metalness: 0.9});
+    kMetal.userData.pieceId = 'k-metal';
+    const bMetal = indexedWall(0);
+    bMetal.position.set(26 * 0.3048, 1.0, -6 * 0.3048);
+    bMetal.material = new THREE.MeshStandardMaterial({name: 'chrome', roughness: 0.15, metalness: 0.95});
+    bMetal.userData.pieceId = 'b-metal';
+    scene.add(kMetal, bMetal);
+
+    const visibility = createPieceVisibility();
+    visibility.set(['b-metal'], []);
+    visibility.apply(scene);
+
+    const mockR = makeR();
+    const sumReady = {texture: sum.texture, settled: true};
+    const storeA = createReflections({renderer: mockR, scene, plan, sum: sumReady, size: 64});
+    let releaseWarm = null;
+    const warmRenderer = {
+        localClippingEnabled: true,
+        compileAsync() {
+            if (!releaseWarm) return Promise.resolve();
+            return new Promise(resolve => { const r = releaseWarm; releaseWarm = () => { r(); resolve(); }; });
+        },
+    };
+    const frame = fixtureFrame(scene, {renderer: warmRenderer, plan, reflections: storeA, sum: sumReady, pieceVisibility: visibility});
+    storeA.apply(frame);
+    await frame.apply();
+    const origRichMeshes = scene.children.filter(n => n.material?.userData?.bakedRich === 'rich');
+    assert.ok(origRichMeshes.length >= 1, 'initial rich meshes attached');
+    assert.equal(kMetal.layers.mask, 0, 'kMetal drawn by Baked');
+    assert.equal(frame.hasState(), true);
+
+    // 1. Throw from commitTable() during rebuild -> old frame MUST stay intact!
+    const origCommit = storeA.commitTable;
+    storeA.commitTable = () => { throw new Error('boom commitTable'); };
+    plan.buildings[0].rooms.reverse();
+    storeA.apply(frame);
+    await assert.rejects(frame.apply(), /boom commitTable/);
+    assert.equal(frame.hasState(), true, 'old frame state survives commitTable throw');
+    assert.equal(kMetal.layers.mask, 0, 'source mesh stays on layer 0 after commitTable throw');
+    for (const m of origRichMeshes) assert.equal(m.parent, scene, 'old rich mesh stays attached after commitTable throw');
+    assert.equal(scene.children.filter(n => n.material?.userData?.bakedRich === 'rich').length, origRichMeshes.length, 'no draft meshes leaked');
+    storeA.commitTable = origCommit;
+
+    // 2. Throw from pieceVisibility.apply() during rebuild -> old frame MUST stay intact!
+    const origVisApply = visibility.apply.bind(visibility);
+    let failVisOnce = true;
+    visibility.apply = (...args) => {
+        if (failVisOnce) { failVisOnce = false; throw new Error('boom visibility'); }
+        return origVisApply(...args);
+    };
+    await assert.rejects(frame.apply(), /boom visibility/);
+    assert.equal(frame.hasState(), true, 'old frame state survives visibility throw');
+    assert.equal(kMetal.layers.mask, 0, 'source mesh stays on layer 0 after visibility throw');
+    for (const m of origRichMeshes) assert.equal(m.parent, scene, 'old rich mesh stays attached after visibility throw');
+    visibility.apply = origVisApply;
+
+    // 3. Store disposed while links are awaited -> commitTable returns false / caller obeys and keeps old frame!
+    const heldResolves = [];
+    warmRenderer.compileAsync = () => new Promise(resolve => { heldResolves.push(resolve); });
+    const storeB = createReflections({renderer: mockR, scene, plan, sum: sumReady, size: 64});
+    frame.setReflections(storeB);
+    const pendingApply = frame.apply();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    storeB.dispose();
+    heldResolves.splice(0).forEach(r => r());
+    await pendingApply;
+    assert.equal(frame.hasState(), true, 'old frame kept when pending store is disposed mid-link');
+    assert.equal(kMetal.layers.mask, 0, 'source stays on layer 0 when pending store disposed');
+    for (const m of origRichMeshes) assert.equal(m.parent, scene, 'old rich mesh still attached when pending store disposed');
+    assert.equal(frame.reflections, storeA, 'frame still owns storeA after aborted storeB rebuild');
+
+    // 4. Store replaced while links are awaited -> aborted draft does NOT overwrite live frame!
+    const storeC = createReflections({renderer: mockR, scene, plan, sum: sumReady, size: 64});
+    const storeD = createReflections({renderer: mockR, scene, plan, sum: sumReady, size: 64});
+    frame.setReflections(storeC);
+    const pendingApply2 = frame.apply();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    frame.setReflections(storeD);
+    heldResolves.splice(0).forEach(r => r());
+    await pendingApply2;
+    assert.equal(frame.hasState(), true, 'old frame kept when store replaced mid-link');
+    for (const m of origRichMeshes) assert.equal(m.parent, scene, 'old rich mesh still attached when store replaced mid-link');
+
+    storeC.dispose();
+    storeD.dispose();
+    storeA.dispose();
+    frame.dispose();
+});
+
+await regression('round-2 Should 1, 2, 5: capture eligibility shares display predicate, doorway chunks included, plant proxies reused with live instance bounds, unchanged index selection skips upload', async () => {
+    const {createReflections} = await baked('reflections');
+    const FT = 0.3048;
+    const plan = {
+        buildings: [{
+            id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+            rooms: [
+                {id: 'roomA', level: 'L1', polygon: [[0, 0], [12, 0], [12, 12], [0, 12]]},
+                {id: 'roomB', level: 'L1', polygon: [[12, 0], [32, 0], [32, 12], [12, 12]]},
+            ],
+        }],
+    };
+    const scene = new THREE.Scene();
+
+    // Stainless mesh in roomA (will have material replaced!)
+    const stainlessMat = new THREE.MeshStandardMaterial({name: 'stainless', roughness: 0.2, metalness: 0.9});
+    const stainless = indexedWall(0);
+    stainless.position.set(6 * FT, 1.0, -6 * FT);
+    stainless.material = stainlessMat;
+
+    // Cutout mesh in roomA (authored alphaTest) in front of camera looking +X
+    const cutoutMat = new THREE.MeshStandardMaterial({name: 'screen', roughness: 0.85, metalness: 0, alphaTest: 0.5});
+    const cutout = indexedWall(0);
+    cutout.position.set(8 * FT, 1.0, -6 * FT);
+    cutout.material = cutoutMat;
+
+    // Far wall chunk inside adjacent roomB at x = 28 ft (~4.88 m past roomA boundary at x = 12 ft!)
+    const adjWallMat = new THREE.MeshStandardMaterial({name: 'interior_wall', roughness: 0.9, metalness: 0});
+    const adjWall = indexedWall(0);
+    adjWall.position.set(28 * FT, 1.0, -6 * FT);
+    adjWall.material = adjWallMat;
+
+    // Second mesh sharing adjWallMat in roomA so batch is dynamic (2 chunks)
+    const ownWall = indexedWall(0);
+    ownWall.position.set(2 * FT, 1.0, -6 * FT);
+    ownWall.material = adjWallMat;
+
+    // Instanced baked plant card whose base geometry is at (0,0,0) but its single instance is translated 20 m away!
+    const plantGeo = new THREE.PlaneGeometry(1, 2);
+    const vc = plantGeo.attributes.position.count;
+    const crown = new Float32Array(vc * 9);
+    for (let i = 0; i < vc; i++) { crown[i * 9] = 0.5; crown[i * 9 + 4] = 0.5; crown[i * 9 + 8] = 1; }
+    plantGeo.setAttribute('plantCardCrown', new THREE.BufferAttribute(crown, 9));
+    const plantTex = new THREE.DataTexture(new Uint8Array([0, 200, 0, 255]), 1, 1, THREE.RGBAFormat);
+    const plantMat = new THREE.MeshStandardMaterial({name: 'plant', map: plantTex, alphaTest: 0.5});
+    plantMat.userData.seasonFoliage = 'card';
+    const plantInst = new THREE.InstancedMesh(plantGeo, plantMat, 1);
+    plantInst.setMatrixAt(0, new THREE.Matrix4().makeTranslation(20, 1, 0));
+    plantInst.instanceMatrix.needsUpdate = true;
+
+    scene.add(stainless, cutout, adjWall, ownWall, plantInst);
+
+    const refl = createReflections({
+        renderer: {getContext: () => ({isContextLost: () => true}), domElement: new EventTarget()},
+        scene, plan, sum, size: 64,
+    });
+    const frame = fixtureFrame(scene, {plan, reflections: refl, depthFirst: false});
+    refl.apply(frame);
+    await frame.apply();
+    frame.beforeRender();
+
+    const roomA = refl.places.find(p => p.roomId === 'roomA');
+    const yard = refl.places[0];
+    const cam = new THREE.PerspectiveCamera(90, 1, 0.1, 100);
+    cam.position.copy(roomA.centre);
+    cam.lookAt(30 * FT, 1.0, -6 * FT); // looking +X toward roomB!
+    cam.updateMatrixWorld(true);
+    const frustum = new THREE.Frustum().setFromProjectionMatrix(
+        new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+
+    // Should 1a: Initially stainless & cutout & roomB far chunk are in capture scene
+    const capScene = new THREE.Scene();
+    let cleanup = frame.populateCaptureScene(capScene, {place: roomA, frustum, places: refl.places});
+    const hasCutout = capScene.children.some(m => m.material.alphaTest === 0.5);
+    assert.equal(hasCutout, true, 'authored cutout is drawn in capture with alphaTest');
+    const dynWalls = capScene.children.find(m => m.geometry.index?.count === 12);
+    assert.ok(dynWalls && dynWalls.geometry.drawRange.count >= 6, 'adjacent roomB chunk past 1.25 m is included through open room boundary');
+    cleanup();
+
+    // Should 1b: Replace stainless material -> display returns it to Low AND capture MUST omit stale proxy!
+    stainless.material = new THREE.MeshStandardMaterial({name: 'override', color: 0xff0000});
+    frame.beforeRender();
+    assert.equal(stainless.layers.mask, 1, 'replaced stainless draws via Low source');
+    const capScene2 = new THREE.Scene();
+    // Look straight at stainless
+    cam.lookAt(6 * FT, 1.0, -6 * FT);
+    cam.updateMatrixWorld(true);
+    const f2 = new THREE.Frustum().setFromProjectionMatrix(
+        new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+    cleanup = frame.populateCaptureScene(capScene2, {place: roomA, frustum: f2, places: refl.places});
+    const staleStainless = capScene2.children.some(m => m.material.name.includes('stainless'));
+    assert.equal(staleStainless, false, 'stale stainless capture proxy must be excluded after live material replacement');
+    cleanup();
+    stainless.material = stainlessMat;
+    frame.beforeRender();
+
+    // Should 2: Plant proxy reused (same object ID) and live instance bounds at x=20m pass frustum!
+    const w1 = frame.captureWarmupTargets();
+    const w2 = frame.captureWarmupTargets();
+    const p1 = w1.meshes.find(m => m.isInstancedMesh);
+    const p2 = w2.meshes.find(m => m.isInstancedMesh);
+    assert.ok(p1 && p2 && p1 === p2 && p1.id === p2.id, 'plant proxy must be reused with same object id');
+    const plantCam = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+    plantCam.position.set(20, 1, 5);
+    plantCam.lookAt(20, 1, 0); // Frustum covers (20,1,0) and EXCLUDES origin (0,0,0)!
+    plantCam.updateMatrixWorld(true);
+    const plantFrustum = new THREE.Frustum().setFromProjectionMatrix(
+        new THREE.Matrix4().multiplyMatrices(plantCam.projectionMatrix, plantCam.matrixWorldInverse));
+    const capYard = new THREE.Scene();
+    cleanup = frame.populateCaptureScene(capYard, {place: yard, frustum: plantFrustum, places: refl.places});
+    const capturedPlant = capYard.children.find(m => m.isInstancedMesh);
+    assert.ok(capturedPlant && capturedPlant.id === p1.id, 'instanced plant translated 20 m from origin must pass frustum with reused proxy');
+    cleanup();
+
+    // Should 5: Identical consecutive selection MUST NOT bump dynamic index buffer version or upload bytes!
+    const wideCam = new THREE.PerspectiveCamera(90, 1, 0.1, 100);
+    wideCam.position.set(6 * FT, 1.0, 10);
+    wideCam.lookAt(6 * FT, 1.0, -6 * FT);
+    wideCam.updateMatrixWorld(true);
+    const wideFrustum = new THREE.Frustum().setFromProjectionMatrix(
+        new THREE.Matrix4().multiplyMatrices(wideCam.projectionMatrix, wideCam.matrixWorldInverse));
+    const mOut1 = {indexUploadBytes: 0}, mOut2 = {indexUploadBytes: 0};
+    cleanup = frame.populateCaptureScene(capScene, {place: roomA, frustum: wideFrustum, places: refl.places, metricsOut: mOut1});
+    const dynCap = capScene.children.find(m => m.geometry.index?.count === 12);
+    const verAfterFirst = dynCap.geometry.index.version;
+    cleanup();
+    cleanup = frame.populateCaptureScene(capScene, {place: roomA, frustum: wideFrustum, places: refl.places, metricsOut: mOut2});
+    assert.equal(dynCap.geometry.index.version, verAfterFirst, 'unchanged selection must not bump capture index version');
+    assert.equal(mOut2.indexUploadBytes, 0, 'unchanged selection uploads 0 index bytes');
+    cleanup();
 
     frame.dispose();
     refl.dispose();

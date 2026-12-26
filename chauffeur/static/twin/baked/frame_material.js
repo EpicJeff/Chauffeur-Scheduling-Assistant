@@ -428,10 +428,12 @@ uniform highp sampler2DArray bakedRefl;
 uniform float bakedReflMaxLod;
 uniform float bakedReflSize;
 uniform int bakedPlaceCount;
-uniform vec4 bakedPlaceCentre[${tableCap}];
-uniform vec4 bakedPlaceMin[${tableCap}];
-uniform vec4 bakedPlaceMax[${tableCap}];
-uniform vec4 bakedPlaceAvg[${tableCap}];
+layout(std140) uniform BakedPlaces {
+    vec4 bakedPlaceCentre[${tableCap}];
+    vec4 bakedPlaceMin[${tableCap}];
+    vec4 bakedPlaceMax[${tableCap}];
+    vec4 bakedPlaceAvg[${tableCap}];
+};
 uniform float bakedCaptureMode;
 uniform vec3 bakedSunDir;
 uniform vec3 bakedSunRgb;
@@ -572,7 +574,7 @@ function uvAttrOf(tex) {
     return c > 0 ? `uv${c}` : 'uv';
 }
 
-function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, reflections, packedCache = null, tableCapacity = null}) {
+function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, reflections, packedCache = null, tableCapacity = null, placeGroup = null}) {
     const isGlass = rich === 'glass';
     const isWater = rich === 'water';
     const isMirror = rich === 'mirror';
@@ -656,6 +658,8 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
         weatherOpen: [1],
         bakedPlace: [-1],
     };
+    const activePlaceGroup = placeGroup || reflections?.placeGroup || null;
+    if (activePlaceGroup) material.uniformsGroups = [activePlaceGroup];
     material.userData = {
         bakedFrame: kind,
         bakedRich: rich,
@@ -710,7 +714,13 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
             if (weather.test(name)) patchBakedWeather(shader, patch);
             else patch?.(shader);
         }
-        if (reflections?.uniforms) Object.assign(shader.uniforms, reflections.uniforms);
+        if (reflections?.uniforms) {
+            for (const [uKey, uVal] of Object.entries(reflections.uniforms)) {
+                if (uKey === 'bakedPlaceCentre' || uKey === 'bakedPlaceMin'
+                    || uKey === 'bakedPlaceMax' || uKey === 'bakedPlaceAvg') continue;
+                shader.uniforms[uKey] = uVal;
+            }
+        }
         if (!shader.uniforms.bakedSkyFillLum) shader.uniforms.bakedSkyFillLum = {value: new THREE.Vector3(0, 0, 0)};
         if (needsLight) {
             shader.uniforms.bakedSum = bakedSum;
@@ -833,15 +843,14 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
                     vec3 boxDir = richBoxProject(richR, vRichWorldPos, placeIdx);
                     float paneFresnel = 0.1 + 0.9 * pow(1.0 - abs(dot(richN, richV)), 5.0);
                     vec3 paneRefl = richSampleOct(boxDir, clamp(uRichRoughness, 0.02, 0.25), placeIdx) * paneFresnel;
-                    // richPlaceAvg is the room's average reflected radiance (albedo * irradiance),
-                    // which is darker and tinted by wall/floor albedo compared to ambient daylight.
-                    // Desaturate wall albedo tint partially and rescale by inverse mean room reflectance
-                    // so indoor glass-front cabinets stay pale and match High's brightness.
+                    // richPlaceAvg is the room's true spherical average reflected radiance (albedo * irradiance).
+                    // Use neutral room luminance for indoor glass ambient so brown floors do not warm-tint
+                    // pale blue glass cabinets while paneRefl still reflects the true room colors.
                     vec3 placeAvg = richPlaceAvg(placeIdx);
                     float placeLum = dot(placeAvg, vec3(0.2126, 0.7152, 0.0722));
                     vec3 paneIrr = placeIdx > 0
-                        ? mix(vec3(placeLum), placeAvg, 0.35) * 1.9
-                        : mix(vec3(placeLum), placeAvg, 0.5) * 1.4;
+                        ? vec3(placeLum) * 0.80
+                        : mix(vec3(placeLum), placeAvg, 0.35) * 0.9;
                     vec3 paneAmbient = max(paneIrr, vec3(0.02));
                     vec3 outgoingLight = diffuseColor.rgb * paneAmbient;
                 `)
@@ -922,9 +931,9 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
     return material;
 }
 
-export function bakedMaterial(source, {sum, detail = null, manifest, kind, vertexGlow, rich = null, reflections = null, packedCache = null, tableCapacity = null}) {
+export function bakedMaterial(source, {sum, detail = null, manifest, kind, vertexGlow, rich = null, reflections = null, packedCache = null, tableCapacity = null, placeGroup = null}) {
     if (kind !== 'surface' && kind !== 'model') throw new Error(`Unknown baked material kind ${kind}`);
-    if (rich) return buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, reflections, packedCache, tableCapacity});
+    if (rich) return buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, reflections, packedCache, tableCapacity, placeGroup});
     const surface = kind === 'surface';
     const hasDetail = surface && !!detail;
     const bindings = frameBindings(source);

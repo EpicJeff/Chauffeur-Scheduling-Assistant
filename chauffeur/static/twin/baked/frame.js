@@ -116,7 +116,7 @@ async function packAttribute(name, array, clock) {
     return bytes;
 }
 
-function buildCaptureEntry(batch, captureMaterial, places) {
+async function buildCaptureEntry(batch, captureMaterial, places, clock = null) {
     const srcGeo = batch.mesh.geometry;
     const captureGeo = new THREE.BufferGeometry();
     // Share vertex attributes directly with the display batch (zero duplicate vertex memory).
@@ -196,6 +196,7 @@ function buildCaptureEntry(batch, captureMaterial, places) {
                     if (!b) { b = {tris: [], box: new THREE.Box3()}; buckets.set(key, b); }
                     b.tris.push(i0, i1, i2);
                     b.box.expandByPoint(tmpA).expandByPoint(tmpB).expandByPoint(tmpC);
+                    if (((i - entry.start) / 3) % batchSize === 0 && clock?.due()) await clock.yield();
                 }
                 for (const b of buckets.values()) {
                     const start = writeCursor;
@@ -207,8 +208,10 @@ function buildCaptureEntry(batch, captureMaterial, places) {
                         start,
                         count: b.tris.length,
                     });
+                    if (clock?.due()) await clock.yield();
                 }
             }
+            if (clock?.due()) await clock.yield();
         }
     } else {
         for (const entry of batch.rows) {
@@ -250,6 +253,9 @@ function buildCaptureEntry(batch, captureMaterial, places) {
         captureIndex,
         dynamic,
         isModel: batch.rows[0]?.row?.kind === 'model',
+        lastChunks: [],
+        selected: [],
+        lastWritten: 0,
     };
 }
 
@@ -594,17 +600,47 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
     const plants = createBakedPlants({renderer, scene});
     const roomExpandScratch = new THREE.Box3();
     const plantBoxScratch = new THREE.Box3();
+    const plantInstBoxScratch = new THREE.Box3();
+    const plantInstMatScratch = new THREE.Matrix4();
+    const adjacentRoomsScratch = new Set();
 
-    function disposeState(targetState) {
+    function disposeState(targetState, {preserveNodes = null} = {}) {
         if (!targetState) return;
-        targetState.reflections?.cancelCapture?.();
-        for (const record of targetState.records) record.node.layers.mask = record.mask;
+        if (!preserveNodes) targetState.reflections?.cancelCapture?.();
+        for (const record of targetState.records) {
+            if (!preserveNodes?.has(record.node)) record.node.layers.mask = record.mask;
+        }
         for (const group of targetState.depthParents.values()) group.removeFromParent();
         for (const {mesh} of [...targetState.color, ...targetState.depth]) {
             mesh.removeFromParent(); mesh.geometry.dispose();
         }
         for (const cap of targetState.capture || []) cap.geometry.dispose();
         for (const material of targetState.materials) material.dispose();
+        // Plant proxies share display geometry, material, and instance buffers: drop references only.
+        targetState.plantProxies?.clear?.();
+    }
+
+    // Shared display & capture eligibility predicate: true when the Baked frame draws this
+    // record's own batch geometry rather than letting the live source mesh draw on Low.
+    function recordUsesBaked(record) {
+        const {node, source, optical} = record;
+        const material = node.material;
+        if (!optical && material === source && (record.compile !== source.onBeforeCompile || record.programKey !== source.customProgramCacheKey)) {
+            record.compile = source.onBeforeCompile;
+            record.programKey = source.customProgramCacheKey;
+            record.liveFallback = frameFallback(node, detail);
+        }
+        const colorChanged = !source.color.equals(record.color);
+        return !record.liveFallback && material === source && node.geometry === record.geometry
+            && source.map === record.map && source.alphaMap === record.alphaMap
+            && (optical || !colorChanged);
+    }
+
+    function rowDrawnByBaked(row, {checkAncestors = false} = {}) {
+        const record = row.record;
+        if (!row.pieceVisible || !record.source.visible) return false;
+        if (checkAncestors ? !isVisible(record.node) : !record.node.visible) return false;
+        return recordUsesBaked(record);
     }
 
     function beforeRender() {
@@ -613,21 +649,11 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         plants.beforeRender();
         for (const record of state.records) {
             const {node, source, cutout, optical} = record;
-            const material = node.material;
-            if (!optical && material === source && (record.compile !== source.onBeforeCompile || record.programKey !== source.customProgramCacheKey)) {
-                record.compile = source.onBeforeCompile;
-                record.programKey = source.customProgramCacheKey;
-                record.liveFallback = frameFallback(node, detail);
-            }
-            // The room selection owner can temporarily install its own material
-            // groups for a tint or ghost. Let that original mesh draw the groups.
-            // Optical panes keep their Baked draw on in-place tint or clipping edits.
+            const usesBaked = recordUsesBaked(record);
             const colorChanged = !source.color.equals(record.color);
             const clipChanged = optical && source.clippingPlanes !== record.clippingPlanes;
-            const original = !!record.liveFallback || material !== source || node.geometry !== record.geometry
-                || source.map !== record.map || source.alphaMap !== record.alphaMap
-                || (!optical && colorChanged);
-            const draw = node.visible && !original && source.visible;
+            const original = !usesBaked;
+            const draw = node.visible && usesBaked && source.visible;
             const settled = !optical && source.opacity === 1 && source.depthWrite && !source.userData.styledFade
                 && (!source.clippingPlanes?.length || source.clippingPlanes.length === 1 &&
                     source.clippingPlanes[0].normal.x === 0 && source.clippingPlanes[0].normal.y === -1 &&
@@ -675,6 +701,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         const targetReflections = pendingReflections;
         const draftTable = targetReflections?.draftTable ? targetReflections.draftTable() : null;
         const tableCap = draftTable?.tableCapacity ?? targetReflections?.tableCapacity ?? null;
+        const draftPlaceGroup = draftTable?.placeGroup ?? targetReflections?.placeGroup ?? null;
         const usedPlaces = targetReflections ? new Set() : null;
         const richBoxesByIndex = targetReflections ? new Map() : null;
         const packedCache = new Map();
@@ -702,6 +729,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         let idsCount = 1;
         const countLow = reason => { low[reason] = (low[reason] || 0) + 1; };
         const disposeBuilt = () => {
+            draftTable?.abort?.();
             for (const group of depthParents.values()) group.removeFromParent();
             for (const {mesh} of [...color, ...depth]) {
                 mesh.removeFromParent();
@@ -895,7 +923,8 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 let material = source, variants, captureMaterial = null;
                 if (kind !== 'low') {
                     const options = {sum, detail, manifest, kind, vertexGlow, rich,
-                        reflections: targetReflections, packedCache, tableCapacity: tableCap};
+                        reflections: targetReflections, packedCache, tableCapacity: tableCap,
+                        placeGroup: draftPlaceGroup};
                     if (vertexGlow) layout.push(['bakedGlow', 3]);
                     if (rich === 'glass' || rich === 'water') {
                         material = bakedMaterial(source, options);
@@ -920,7 +949,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 batch.variants = variants;
                 color.push(batch);
                 if (captureMaterial) {
-                    capture.push(buildCaptureEntry(batch, captureMaterial, draftTable?.places));
+                    capture.push(await buildCaptureEntry(batch, captureMaterial, draftTable?.places, clock));
                 }
                 // Point subdivision can allocate temporary copies of large
                 // buffers. The draw and ray paths only need the recorded span.
@@ -950,24 +979,75 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             }
             const programs = await warmPrograms(renderer, scene, camera, [...color, ...depth], clock,
                 () => stamp !== revision, linkStops);
-            if (stamp !== revision) { disposeBuilt(); return; }
+            if (stamp !== revision || disposed) { disposeBuilt(); return; }
+            if (targetReflections && (targetReflections !== pendingReflections || targetReflections.isDisposed?.())) {
+                disposeBuilt();
+                return;
+            }
+            const plantProxies = new Map();
+            syncPlantProxies(plantProxies, plantNodes);
 
-            // Atomic swap: retire old frame state and publish new batches + place table together.
-            if (oldState) {
-                pieceVisibility?.restore({keepHiddenPads: true});
-                disposeState(oldState);
+            // Atomic publication with full rollback: never dispose oldState until every
+            // scene, plant, visibility and place-table commit succeeds.
+            const liveOld = state;
+            const detachedOld = [];
+            let visChanged = false;
+            const rollbackPublication = () => {
+                for (const batch of color) batch.mesh.removeFromParent();
+                for (const group of depthParents.values()) group.removeFromParent();
+                for (const {node, parent} of detachedOld) parent.add(node);
+                if (liveOld) {
+                    try { plants.apply(); daylight?.setPlants?.(plants); } catch {}
+                    if (visChanged) {
+                        try { pieceVisibility?.restore({keepHiddenPads: true}); pieceVisibility?.apply(scene); } catch {}
+                    }
+                    try { beforeRender(); } catch {}
+                } else if (visChanged) {
+                    try { pieceVisibility?.restore({keepHiddenPads: true}); pieceVisibility?.apply(scene); } catch {}
+                }
+            };
+            try {
+                if (liveOld) {
+                    pieceVisibility?.restore({keepHiddenPads: true});
+                    visChanged = true;
+                    for (const {mesh} of liveOld.color) {
+                        if (mesh.parent) { detachedOld.push({node: mesh, parent: mesh.parent}); mesh.removeFromParent(); }
+                    }
+                    for (const group of liveOld.depthParents.values()) {
+                        if (group.parent) { detachedOld.push({node: group, parent: group.parent}); group.removeFromParent(); }
+                    }
+                }
+                for (const batch of color) batch.parent.add(batch.mesh);
+                for (const [parent, group] of depthParents) parent.add(group);
+                plants.apply();
+                daylight?.setPlants?.(plants);
+                pieceVisibility?.apply(scene);
+                visChanged = true;
+                syncPlantProxies(plantProxies, plantNodes);
+                if (targetReflections && draftTable) {
+                    const committed = targetReflections.commitTable?.(draftTable, usedPlaces, richBoxesByIndex);
+                    if (committed === false) {
+                        rollbackPublication();
+                        disposeBuilt();
+                        return;
+                    }
+                }
+            } catch (pubError) {
+                rollbackPublication();
+                disposeBuilt();
+                throw pubError;
             }
-            for (const batch of color) batch.parent.add(batch.mesh);
-            for (const [parent, group] of depthParents) parent.add(group);
-            plants.apply();
-            daylight?.setPlants?.(plants);
-            pieceVisibility?.apply(scene);
-            if (targetReflections && draftTable) {
-                targetReflections.commitTable?.(draftTable, usedPlaces, richBoxesByIndex);
-            }
-            state = {before, color, depth, capture, depthParents, records, nodes, plantNodes, low, missing,
-                materials, programs, omittedUnchartedTriangles,
+
+            state = {before, color, depth, capture, depthParents, records, nodes, plantNodes, plantProxies,
+                low, missing, materials, programs, omittedUnchartedTriangles,
                 reflections: targetReflections, table: draftTable?.places ?? null};
+            if (liveOld) {
+                if (liveOld.reflections && liveOld.reflections !== targetReflections) {
+                    liveOld.reflections.cancelCapture?.();
+                }
+                const keptNodes = new Set(records.map(r => r.node));
+                disposeState(liveOld, {preserveNodes: keptNodes});
+            }
         } catch (error) {
             disposeBuilt();
             if (error !== cancelled) throw error;
@@ -1004,6 +1084,53 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         return proxy;
     }
 
+    function syncPlantProxy(node, proxy) {
+        if (proxy.geometry !== node.geometry) proxy.geometry = node.geometry;
+        if (proxy.material !== node.material) proxy.material = node.material;
+        if (node.isInstancedMesh) {
+            proxy.instanceMatrix = node.instanceMatrix;
+            proxy.instanceColor = node.instanceColor;
+            proxy.count = node.count;
+        }
+        proxy.matrixWorld.copy(node.matrixWorld);
+        return proxy;
+    }
+
+    function syncPlantProxies(targetMap, list) {
+        const live = new Set();
+        for (const node of list) {
+            live.add(node);
+            const existing = targetMap.get(node);
+            if (existing && Boolean(existing.isInstancedMesh) === Boolean(node.isInstancedMesh)) {
+                syncPlantProxy(node, existing);
+            } else {
+                targetMap.set(node, makePlantProxy(node));
+            }
+        }
+        for (const node of [...targetMap.keys()]) {
+            if (!live.has(node)) targetMap.delete(node);
+        }
+    }
+
+    function computePlantWorldBox(node, outBox) {
+        outBox.makeEmpty();
+        const geo = node.geometry;
+        if (!geo) return outBox;
+        if (!geo.boundingBox) geo.computeBoundingBox();
+        if (!geo.boundingBox || geo.boundingBox.isEmpty()) return outBox;
+        if (node.isInstancedMesh) {
+            for (let i = 0; i < node.count; i++) {
+                node.getMatrixAt(i, plantInstMatScratch);
+                plantInstBoxScratch.copy(geo.boundingBox).applyMatrix4(plantInstMatScratch);
+                outBox.union(plantInstBoxScratch);
+            }
+            if (!outBox.isEmpty()) outBox.applyMatrix4(node.matrixWorld);
+        } else {
+            outBox.copy(geo.boundingBox).applyMatrix4(node.matrixWorld);
+        }
+        return outBox;
+    }
+
     function captureWarmupTargets() {
         if (!state) return {meshes: [], materials: new Map()};
         const meshes = [], matMap = new Map();
@@ -1013,21 +1140,54 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         }
         for (const node of state.plantNodes) {
             if (!node.material?.userData?.bakedPlant) continue;
-            const proxy = makePlantProxy(node);
+            let proxy = state.plantProxies.get(node);
+            if (!proxy || Boolean(proxy.isInstancedMesh) !== Boolean(node.isInstancedMesh)) {
+                proxy = makePlantProxy(node);
+                state.plantProxies.set(node, proxy);
+            } else {
+                syncPlantProxy(node, proxy);
+            }
             meshes.push(proxy);
             matMap.set(proxy, node.material);
         }
         return {meshes, materials: matMap};
     }
 
-    function populateCaptureScene(captureScene, {place, frustum}) {
+    function populateCaptureScene(captureScene, {place, frustum, places = null, metricsOut = null}) {
         captureScene.children.length = 0;
+        if (metricsOut) metricsOut.indexUploadBytes = 0;
         if (!state) return () => { captureScene.children.length = 0; };
         const isRoom = place.kind === 'room';
+        adjacentRoomsScratch.clear();
         if (isRoom) {
             roomExpandScratch.copy(place.box).expandByScalar(1.25);
+            // Include chunks of rooms touching this room's expanded box so an adjacent room
+            // seen through a doorway or open boundary is not clipped off beyond 1.25 m.
+            if (places) {
+                for (const other of places) {
+                    if (other.kind === 'room' && other.index !== place.index
+                        && other.box.intersectsBox(roomExpandScratch)) {
+                        adjacentRoomsScratch.add(other.index);
+                    }
+                }
+            }
         }
+        const chunkInScope = (c, isModel) => {
+            if (!c.box || c.box.isEmpty()) return true;
+            if (isRoom) {
+                const inRoom = c.box.intersectsBox(roomExpandScratch)
+                    || (c.roomIndex >= 0 && adjacentRoomsScratch.has(c.roomIndex));
+                const allowExt = place.hasExteriorView && c.roomIndex === -1;
+                if (!inRoom && !allowExt) return false;
+            } else if (isModel && c.roomIndex >= 0) {
+                return false;
+            }
+            return frustum.intersectsBox(c.box);
+        };
         const updatedParents = new Set();
+        let uploadedBytes = 0;
+        // Captures intentionally draw uncut geometry (captureMaterial has clippingPlanes = null
+        // while uncut() reveals full walls) and preserve authored cutouts (alphaTest / alphaHash).
         for (const cap of state.capture) {
             const parent = cap.batch.parent;
             if (!updatedParents.has(parent)) {
@@ -1039,61 +1199,67 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             if (!cap.dynamic) {
                 const c = cap.chunks[0];
                 if (!c) continue;
-                const rec = c.row.record;
-                if (!c.row.pieceVisible || !rec.source.visible || !isVisible(rec.node)) continue;
-                if (c.box && !c.box.isEmpty()) {
-                    if (isRoom) {
-                        const inRoom = c.box.intersectsBox(roomExpandScratch);
-                        const allowExt = place.hasExteriorView && c.roomIndex === -1;
-                        if (!inRoom && !allowExt) continue;
-                    } else if (cap.isModel && c.roomIndex >= 0) {
-                        continue;
-                    }
-                    if (!frustum.intersectsBox(c.box)) continue;
-                }
+                if (!rowDrawnByBaked(c.row, {checkAncestors: true})) continue;
+                if (!chunkInScope(c, cap.isModel)) continue;
                 cap.geometry.setDrawRange(0, c.count);
                 captureScene.children.push(cap.proxy);
                 continue;
             }
 
-            const dst = cap.captureIndex.array;
-            const src = cap.captureSaved;
-            let written = 0;
-            for (const c of cap.chunks) {
-                const rec = c.row.record;
-                if (!c.row.pieceVisible || !rec.source.visible || !isVisible(rec.node)) continue;
-                if (c.box && !c.box.isEmpty()) {
-                    if (isRoom) {
-                        const inRoom = c.box.intersectsBox(roomExpandScratch);
-                        const allowExt = place.hasExteriorView && c.roomIndex === -1;
-                        if (!inRoom && !allowExt) continue;
-                    } else if (cap.isModel && c.roomIndex >= 0) {
-                        continue;
-                    }
-                    if (!frustum.intersectsBox(c.box)) continue;
-                }
-                dst.set(src.subarray(c.start, c.start + c.count), written);
-                written += c.count;
+            const selected = cap.selected;
+            selected.length = 0;
+            for (let ci = 0; ci < cap.chunks.length; ci++) {
+                const c = cap.chunks[ci];
+                if (!rowDrawnByBaked(c.row, {checkAncestors: true})) continue;
+                if (!chunkInScope(c, cap.isModel)) continue;
+                selected.push(ci);
             }
-            if (written > 0) {
+            if (!selected.length) continue;
+
+            let same = selected.length === cap.lastChunks.length;
+            if (same) {
+                for (let i = 0; i < selected.length; i++) {
+                    if (selected[i] !== cap.lastChunks[i]) { same = false; break; }
+                }
+            }
+            if (!same) {
+                const dst = cap.captureIndex.array;
+                const src = cap.captureSaved;
+                let written = 0;
+                for (let i = 0; i < selected.length; i++) {
+                    const c = cap.chunks[selected[i]];
+                    dst.set(src.subarray(c.start, c.start + c.count), written);
+                    written += c.count;
+                }
                 cap.captureIndex.clearUpdateRanges();
                 cap.captureIndex.addUpdateRange(0, written);
                 cap.captureIndex.needsUpdate = true;
                 cap.geometry.setDrawRange(0, written);
-                captureScene.children.push(cap.proxy);
+                cap.lastChunks.length = selected.length;
+                for (let i = 0; i < selected.length; i++) cap.lastChunks[i] = selected[i];
+                cap.lastWritten = written;
+                uploadedBytes += written * dst.BYTES_PER_ELEMENT;
+            } else {
+                cap.geometry.setDrawRange(0, cap.lastWritten);
             }
+            captureScene.children.push(cap.proxy);
         }
+        if (metricsOut) metricsOut.indexUploadBytes = uploadedBytes;
         // Include Baked plant cards when capturing yard or a room with exterior view.
         if (!isRoom || place.hasExteriorView) {
             for (const node of state.plantNodes) {
                 if (!node.material?.userData?.bakedPlant || !isVisible(node)) continue;
                 node.updateWorldMatrix(true, false);
-                if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
-                if (node.geometry.boundingBox) {
-                    plantBoxScratch.copy(node.geometry.boundingBox).applyMatrix4(node.matrixWorld);
-                    if (!frustum.intersectsBox(plantBoxScratch)) continue;
+                computePlantWorldBox(node, plantBoxScratch);
+                if (!plantBoxScratch.isEmpty() && !frustum.intersectsBox(plantBoxScratch)) continue;
+                let proxy = state.plantProxies.get(node);
+                if (!proxy || Boolean(proxy.isInstancedMesh) !== Boolean(node.isInstancedMesh)) {
+                    proxy = makePlantProxy(node);
+                    state.plantProxies.set(node, proxy);
+                } else {
+                    syncPlantProxy(node, proxy);
                 }
-                captureScene.children.push(makePlantProxy(node));
+                captureScene.children.push(proxy);
             }
         }
         return () => { captureScene.children.length = 0; };
@@ -1106,7 +1272,12 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 || state.reflections !== pendingReflections
                 || Boolean(pendingReflections?.needsFrameRebuild?.(state.table));
             if (state && !needsRebuild) {
-                if (plants.apply()) daylight?.refreshPlants?.();
+                if (plants.apply()) {
+                    state.plantNodes.length = 0;
+                    scene.traverse(n => { if (isBakedPlantCard(n)) state.plantNodes.push(n); });
+                    syncPlantProxies(state.plantProxies, state.plantNodes);
+                    daylight?.refreshPlants?.();
+                }
                 return Promise.resolve();
             }
             if (pending?.stamp === revision) return pending.promise;
@@ -1126,6 +1297,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             if (changed) {
                 state.plantNodes.length = 0;
                 scene.traverse(n => { if (isBakedPlantCard(n)) state.plantNodes.push(n); });
+                syncPlantProxies(state.plantProxies, state.plantNodes);
             }
             daylight?.refreshPlants?.();
             return changed;

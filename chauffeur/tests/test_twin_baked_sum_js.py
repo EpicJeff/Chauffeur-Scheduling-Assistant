@@ -5,6 +5,7 @@ SCRIPT = r"""
 import assert from 'node:assert/strict';
 import {Color, Vector4} from './static/vendor/three-r187/three.module.js';
 import {createLightSum, lightSumSupported, QUICK_PASS_LIMIT} from './static/twin/baked/sum.js';
+import {preserveRenderer} from './static/twin/baked/sum_gpu.js';
 import {tilePlace, unpackLayer} from './static/twin/baked/format.js';
 
 function packedStep(value, channel) {
@@ -728,6 +729,42 @@ await scratch.draw();
 await quickFailure.draw();
 assert.deepEqual(quickFailure.read(0), scratch.read(0));
 for (const {sum} of [missingSky, stale, quickFailure, scratch]) sum.dispose();
+
+// preserveRenderer with queryScissor: false derives active scissor from Three state with zero GL queries.
+{
+    const noQueryRenderer = new CpuRenderer();
+    let getParamCalls = 0, isEnabledCalls = 0;
+    noQueryRenderer.pixelRatio = 2;
+    noQueryRenderer.getPixelRatio = () => noQueryRenderer.pixelRatio;
+    noQueryRenderer.gl.getParameter = () => { getParamCalls++; return [0, 0, 0, 0]; };
+    noQueryRenderer.gl.isEnabled = () => { isEnabledCalls++; return false; };
+
+    // Case 1: active render target -> uses target.scissor & target.scissorTest
+    noQueryRenderer.target = {viewport: new Vector4(2, 3, 4, 5), scissor: new Vector4(6, 7, 8, 9), scissorTest: true};
+    const p = preserveRenderer(noQueryRenderer, {queryScissor: false});
+    p(() => {
+        noQueryRenderer.setRenderTarget(null);
+        noQueryRenderer.setScissor(new Vector4(10, 11, 12, 13));
+        noQueryRenderer.setScissorTest(false);
+    });
+    assert.equal(getParamCalls, 0, 'preserveRenderer({queryScissor:false}) must not call gl.getParameter with target');
+    assert.equal(isEnabledCalls, 0, 'preserveRenderer({queryScissor:false}) must not call gl.isEnabled with target');
+    assert.deepEqual(noQueryRenderer.currentScissor.toArray(), [6, 7, 8, 9]);
+    assert.equal(noQueryRenderer.currentScissorTest, true);
+
+    // Case 2: null render target -> derives from getScissor() * pixelRatio rounded and getScissorTest()
+    noQueryRenderer.target = null;
+    noQueryRenderer.scissor.set(1.2, 2.4, 30.6, 40.3);
+    noQueryRenderer.scissorTest = true;
+    p(() => {
+        noQueryRenderer.setScissor(new Vector4(0, 0, 1, 1));
+        noQueryRenderer.setScissorTest(false);
+    });
+    assert.equal(getParamCalls, 0, 'preserveRenderer({queryScissor:false}) must not call gl.getParameter without target');
+    assert.equal(isEnabledCalls, 0, 'preserveRenderer({queryScissor:false}) must not call gl.isEnabled without target');
+    assert.deepEqual(noQueryRenderer.currentScissor.toArray(), [Math.round(1.2 * 2), Math.round(2.4 * 2), Math.round(30.6 * 2), Math.round(40.3 * 2)]);
+    assert.equal(noQueryRenderer.currentScissorTest, true);
+}
 
 """
 

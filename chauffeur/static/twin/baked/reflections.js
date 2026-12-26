@@ -9,7 +9,11 @@ const FT = 0.3048;
 export const DEFAULT_REFLECTION_SIZE = 128;
 export const LIGHT_DEBOUNCE_MS = 500;
 export const MAX_LIGHT_WAIT_MS = 5000;
+export const WARMUP_LINK_DEADLINE_MS = 20000;
 const TABLE_STEP = 32;
+const MAX_AVG_RETRIES = 3;
+const GROW_LAYERS_PER_STEP = 8;
+const ZERO_AVG = new Float32Array(4);
 
 export function tableCapacityFor(count) {
     return Math.max(TABLE_STEP, Math.ceil(Math.max(1, count) / TABLE_STEP) * TABLE_STEP);
@@ -413,7 +417,7 @@ function checkFormatComplete(renderer, size, layers, maxLod, formatInfo) {
     if (!gl || gl.isContextLost?.()) return {ok: true, target: createArrayTarget(size, layers, maxLod, formatInfo)};
     if (!gl.getExtension?.('EXT_color_buffer_float')) return {ok: false, target: null};
     const target = createArrayTarget(size, layers, maxLod, formatInfo);
-    const ok = preserveRenderer(renderer)(() => {
+    const ok = preserveRenderer(renderer, {queryScissor: false})(() => {
         renderer.setRenderTarget(target, 0, 0);
         if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return false;
         if (maxLod >= 1) {
@@ -427,6 +431,29 @@ function checkFormatComplete(renderer, size, layers, maxLod, formatInfo) {
         return {ok: false, target: null};
     }
     return {ok: true, target};
+}
+
+function makePlaceUniformsGroup(cap) {
+    const centre = Array.from({length: cap}, () => new THREE.Vector4(0, 0, 0, -1));
+    const min = Array.from({length: cap}, () => new THREE.Vector4());
+    const max = Array.from({length: cap}, () => new THREE.Vector4());
+    const avg = Array.from({length: cap}, () => new THREE.Vector4());
+    const group = new THREE.UniformsGroup();
+    group.setName('BakedPlaces');
+    group.setUsage(THREE.DynamicDrawUsage);
+    group.add(new THREE.Uniform(centre));
+    group.add(new THREE.Uniform(min));
+    group.add(new THREE.Uniform(max));
+    group.add(new THREE.Uniform(avg));
+    return {group, centre, min, max, avg};
+}
+
+function validAvgSample(buf) {
+    if (!buf || buf.length < 4) return false;
+    const r = buf[0], g = buf[1], b = buf[2], a = buf[3];
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b) || !Number.isFinite(a)) return false;
+    if (r < 0 || g < 0 || b < 0) return false;
+    return Math.abs(a - 1.0) < 0.05;
 }
 
 function mipBytes(size, maxLod, bytesPerTexel) {
@@ -498,15 +525,39 @@ export function createReflections({
     let cubeCamera = null;
     let avgTarget = null;
     let avgPbo = null;
+    let scratchCubeTarget = null;
+    let scratchArrayTarget = null;
     let freeLayers = [];
+    let targetGen = 0;
+    let contextGen = 0;
+    let pendingGrowth = null; // {oldTarget, newTarget, toCopy, cursor}
+    let activeJob = null; // {place, stage, index, startMs, dstLayer, targetGen, copying, avgSync, avgPollCount, avgVal, avgFailed, staleDuringPostCube, overdueCapture}
+
+    // Query GL limits once at setup for diagnostics (never during capture steps).
+    const glCaps = {maxFragmentUniformVectors: null, maxUniformBlockSize: null};
+    {
+        const gl = renderer?.getContext?.();
+        if (gl && !gl.isContextLost?.() && gl.getParameter) {
+            if (gl.MAX_FRAGMENT_UNIFORM_VECTORS !== undefined) {
+                glCaps.maxFragmentUniformVectors = gl.getParameter(gl.MAX_FRAGMENT_UNIFORM_VECTORS);
+            }
+            if (gl.MAX_UNIFORM_BLOCK_SIZE !== undefined) {
+                glCaps.maxUniformBlockSize = gl.getParameter(gl.MAX_UNIFORM_BLOCK_SIZE);
+            }
+        }
+    }
 
     const captureScene = new THREE.Scene();
     captureScene.name = 'baked-refl-capture';
     captureScene.matrixWorldAutoUpdate = false;
+    const warmScene = new THREE.Scene();
+    warmScene.name = 'baked-refl-warm';
+    warmScene.matrixWorldAutoUpdate = false;
 
     // Shared fullscreen quad + passes (created once, disposed on dispose()).
     const quadGeo = new THREE.BufferGeometry();
     quadGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1]), 2));
+    quadGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0.5, 0.5, 0), 1);
     const orthoCam = new THREE.Camera();
 
     const foldMat = new THREE.RawShaderMaterial({
@@ -579,35 +630,41 @@ export function createReflections({
     avgMesh.frustumCulled = false;
     avgScene.add(avgMesh);
 
-    // Uniforms shared directly by all rich materials (sized in steps of TABLE_STEP, 0 extra samplers).
+    // Shared std140 UBO for the place table (one group per store, disposed with it; 0 extra samplers).
+    let placeUbo = makePlaceUniformsGroup(tableCap);
+
+    // Uniforms shared directly by all rich materials (place table arrays live in placeUbo).
     const uniforms = {
         bakedRefl: {value: null},
         bakedReflMaxLod: {value: maxLod},
         bakedReflSize: {value: size},
         bakedPlaceCount: {value: places.length},
-        bakedPlaceCentre: {value: Array.from({length: tableCap}, () => new THREE.Vector4(0, 0, 0, -1))},
-        bakedPlaceMin: {value: Array.from({length: tableCap}, () => new THREE.Vector4())},
-        bakedPlaceMax: {value: Array.from({length: tableCap}, () => new THREE.Vector4())},
-        bakedPlaceAvg: {value: Array.from({length: tableCap}, () => new THREE.Vector4())},
+        bakedPlaceCentre: placeUbo.group.uniforms[0],
+        bakedPlaceMin: placeUbo.group.uniforms[1],
+        bakedPlaceMax: placeUbo.group.uniforms[2],
+        bakedPlaceAvg: placeUbo.group.uniforms[3],
         bakedCaptureMode: {value: 0},
         bakedSunDir: {value: new THREE.Vector3(0, 1, 0)},
         bakedSunRgb: {value: new THREE.Vector3(0, 0, 0)},
         bakedSkyFillLum: {value: new THREE.Vector3(0, 0, 0)},
     };
 
-    function ensureUniformCapacity(cap) {
-        if (cap <= tableCap) return;
-        tableCap = cap;
-        while (uniforms.bakedPlaceCentre.value.length < tableCap) {
-            uniforms.bakedPlaceCentre.value.push(new THREE.Vector4(0, 0, 0, -1));
-            uniforms.bakedPlaceMin.value.push(new THREE.Vector4());
-            uniforms.bakedPlaceMax.value.push(new THREE.Vector4());
-            uniforms.bakedPlaceAvg.value.push(new THREE.Vector4());
-        }
+    function bindPlaceUbo(nextUbo, nextCap) {
+        const prevUbo = placeUbo;
+        placeUbo = nextUbo;
+        tableCap = nextCap;
+        uniforms.bakedPlaceCentre = placeUbo.group.uniforms[0];
+        uniforms.bakedPlaceMin = placeUbo.group.uniforms[1];
+        uniforms.bakedPlaceMax = placeUbo.group.uniforms[2];
+        uniforms.bakedPlaceAvg = placeUbo.group.uniforms[3];
+        if (prevUbo && prevUbo !== nextUbo) prevUbo.group.dispose();
     }
 
     function syncPlaceUniforms() {
-        ensureUniformCapacity(tableCapacityFor(places.length));
+        const neededCap = tableCapacityFor(places.length);
+        if (neededCap > tableCap) {
+            bindPlaceUbo(makePlaceUniformsGroup(neededCap), neededCap);
+        }
         uniforms.bakedPlaceCount.value = places.length;
         for (let i = 0; i < tableCap; i++) {
             const p = places[i];
@@ -629,6 +686,9 @@ export function createReflections({
         const depth = arrayTarget ? arrayTarget.depth : 0;
         const used = new Set();
         for (const p of places) if (p.ready && p.layer >= 0 && p.layer < depth) used.add(p.layer);
+        if (activeJob && activeJob.dstLayer >= 0 && activeJob.dstLayer < depth && activeJob.targetGen === targetGen) {
+            used.add(activeJob.dstLayer);
+        }
         freeLayers = [];
         for (let l = depth - 1; l >= 0; l--) if (!used.has(l)) freeLayers.push(l);
     }
@@ -641,75 +701,42 @@ export function createReflections({
         avgPbo = null;
     }
 
+    function cancelPendingGrowth() {
+        if (!pendingGrowth) return;
+        const g = pendingGrowth;
+        pendingGrowth = null;
+        g.newTarget?.dispose?.();
+    }
+
     function disposeTargets() {
+        cancelPendingGrowth();
         deleteAvgPbo();
+        targetGen++;
         arrayTarget?.dispose(); arrayTarget = null;
         cubeTarget?.dispose(); cubeTarget = null;
         avgTarget?.dispose(); avgTarget = null;
+        scratchCubeTarget?.dispose(); scratchCubeTarget = null;
+        scratchArrayTarget?.dispose(); scratchArrayTarget = null;
         for (const rt of stageMips) rt.dispose();
         stageMips = [];
         cubeCamera = null;
         freeLayers = [];
     }
 
-    function copyPreservedLayers(oldTarget, newTarget) {
-        const gl = renderer?.getContext?.();
-        if (!oldTarget || !renderer || !gl || gl.isContextLost?.()) return;
-        const toCopy = places.filter(p => p.ready && p.layer >= 0 && p.layer < oldTarget.depth && p.layer < newTarget.depth);
-        if (!toCopy.length) return;
-        withFullCaptureState(() => {
-            renderer.autoClear = false;
-            copyArrayMat.uniforms.srcArray.value = oldTarget.texture;
-            for (const p of toCopy) {
-                copyArrayMat.uniforms.srcLayer.value = p.layer;
-                for (let level = 0; level <= maxLod; level++) {
-                    const dim = size >> level;
-                    newTarget.viewport.set(0, 0, dim, dim);
-                    copyArrayMat.uniforms.srcLevel.value = level;
-                    renderer.setRenderTarget(newTarget, p.layer, level);
-                    renderer.render(copyArrayScene, orthoCam);
-                }
-            }
-            copyArrayMat.uniforms.srcArray.value = null;
-        });
-    }
-
-    function ensureTargets({allowShrink = false} = {}) {
-        const neededCount = places.filter(p => p.needed).length;
-        // Always allocate at least neededCount + 1 layers so there is >= 1 spare layer for atomic swaps.
-        const requiredDepth = Math.max(2, neededCount + 1);
-        const canReuse = arrayTarget
-            && arrayTarget.depth >= requiredDepth
-            && (!allowShrink || arrayTarget.depth === requiredDepth);
-        if (canReuse && cubeTarget && avgTarget && stageMips.length === maxLod + 1) {
-            if (!freeLayers.length) rebuildFreeLayers();
-            return;
-        }
-        const oldArray = arrayTarget;
-        arrayTarget = null;
-
+    function allocateArrayTarget(requiredDepth) {
         let checked = checkFormatComplete(renderer, size, requiredDepth, maxLod, FORMAT_R11F);
         if (checked.ok) {
-            formatInfo = FORMAT_R11F;
-            fallbackUsed = false;
-            arrayTarget = checked.target;
-        } else {
-            formatInfo = FORMAT_RGBA16F;
-            fallbackUsed = true;
-            checked = checkFormatComplete(renderer, size, requiredDepth, maxLod, FORMAT_RGBA16F);
-            arrayTarget = checked.target || createArrayTarget(size, requiredDepth, maxLod, FORMAT_RGBA16F);
+            return {target: checked.target, format: FORMAT_R11F, fallback: false};
         }
-        if (oldArray) {
-            try {
-                copyPreservedLayers(oldArray, arrayTarget);
-            } catch {
-                for (const p of places) { p.layer = -1; p.ready = false; p.fresh = false; }
-            }
-            oldArray.dispose();
-        }
-        uniforms.bakedRefl.value = arrayTarget.texture;
-        rebuildFreeLayers();
+        checked = checkFormatComplete(renderer, size, requiredDepth, maxLod, FORMAT_RGBA16F);
+        return {
+            target: checked.target || createArrayTarget(size, requiredDepth, maxLod, FORMAT_RGBA16F),
+            format: FORMAT_RGBA16F,
+            fallback: true,
+        };
+    }
 
+    function ensureAuxTargets() {
         if (!cubeTarget) {
             cubeTarget = new THREE.WebGLCubeRenderTarget(size, {
                 ...makeTargetOptions(formatInfo),
@@ -739,9 +766,98 @@ export function createReflections({
                 magFilter: THREE.NearestFilter,
             });
         }
+        if (!scratchCubeTarget) {
+            scratchCubeTarget = new THREE.WebGLRenderTarget(8, 8, {
+                ...makeTargetOptions(formatInfo),
+                depthBuffer: true,
+            });
+        }
+        if (!scratchArrayTarget) {
+            scratchArrayTarget = createArrayTarget(4, 2, 0, formatInfo);
+        }
     }
 
-    const preserve = renderer ? preserveRenderer(renderer) : fn => fn();
+    function ensureTargets() {
+        const neededCount = places.filter(p => p.needed).length;
+        // Always allocate at least neededCount + 1 layers so there is >= 1 spare layer for atomic swaps.
+        // Never shrink: a kept picture in a high layer may keep the array large (stated in stats()).
+        const requiredDepth = Math.max(2, neededCount + 1);
+        const currentDepth = pendingGrowth ? pendingGrowth.newTarget.depth : (arrayTarget ? arrayTarget.depth : 0);
+        if (arrayTarget && currentDepth >= requiredDepth && cubeTarget && avgTarget && stageMips.length === maxLod + 1) {
+            if (!freeLayers.length) rebuildFreeLayers();
+            return;
+        }
+        if (!arrayTarget || currentDepth < requiredDepth) {
+            const alloc = allocateArrayTarget(requiredDepth);
+            const oldArray = arrayTarget;
+            cancelPendingGrowth();
+            formatInfo = alloc.format;
+            fallbackUsed = alloc.fallback;
+            const toCopy = oldArray
+                ? places.filter(p => p.ready && p.layer >= 0 && p.layer < oldArray.depth && p.layer < alloc.target.depth)
+                : [];
+            if (oldArray && toCopy.length > 0) {
+                // Keep oldArray live while copying kept layers across steps; swap atomically when complete.
+                pendingGrowth = {oldTarget: oldArray, newTarget: alloc.target, toCopy, cursor: 0};
+            } else {
+                arrayTarget = alloc.target;
+                targetGen++;
+                uniforms.bakedRefl.value = arrayTarget.texture;
+                oldArray?.dispose();
+                rebuildFreeLayers();
+            }
+        }
+        ensureAuxTargets();
+    }
+
+    function stepGrowthCopy() {
+        if (!pendingGrowth) return false;
+        const g = pendingGrowth;
+        const gl = renderer?.getContext?.();
+        if (!renderer || !gl || gl.isContextLost?.()) {
+            const newTarget = g.newTarget;
+            const oldTarget = g.oldTarget;
+            pendingGrowth = null;
+            arrayTarget = newTarget;
+            targetGen++;
+            uniforms.bakedRefl.value = arrayTarget.texture;
+            oldTarget?.dispose();
+            rebuildFreeLayers();
+            return false;
+        }
+        const end = Math.min(g.toCopy.length, g.cursor + GROW_LAYERS_PER_STEP);
+        withFullCaptureState(() => {
+            renderer.autoClear = false;
+            copyArrayMat.uniforms.srcArray.value = g.oldTarget.texture;
+            for (let i = g.cursor; i < end; i++) {
+                if (disposed || lost || pendingGrowth !== g) break;
+                const p = g.toCopy[i];
+                copyArrayMat.uniforms.srcLayer.value = p.layer;
+                for (let level = 0; level <= maxLod; level++) {
+                    if (disposed || lost || pendingGrowth !== g) break;
+                    const dim = size >> level;
+                    g.newTarget.viewport.set(0, 0, dim, dim);
+                    copyArrayMat.uniforms.srcLevel.value = level;
+                    renderer.setRenderTarget(g.newTarget, p.layer, level);
+                    renderer.render(copyArrayScene, orthoCam);
+                }
+            }
+            copyArrayMat.uniforms.srcArray.value = null;
+        });
+        if (disposed || lost || pendingGrowth !== g) return false;
+        g.cursor = end;
+        if (g.cursor >= g.toCopy.length) {
+            pendingGrowth = null;
+            arrayTarget = g.newTarget;
+            targetGen++;
+            uniforms.bakedRefl.value = arrayTarget.texture;
+            g.oldTarget?.dispose();
+            rebuildFreeLayers();
+        }
+        return true;
+    }
+
+    const preserve = renderer ? preserveRenderer(renderer, {queryScissor: false}) : fn => fn();
 
     function withFullCaptureState(work) {
         if (!renderer) return work();
@@ -784,14 +900,13 @@ export function createReflections({
     let dirtyPlaces = new Set(places.filter(p => p.needed).map(p => p.index));
     let debounceUntil = 0;
     let firstRequestAt = null;
-    let droppedOverdue = false;
-    let activeJob = null; // {place, stage: 'face'|'fold'|'blur'|'swap'|'readback', index, startMs, dstLayer, avgSync, avgPollCount, avgVal, staleDuringPostCube}
     let captureWarmed = false;
-    let warmupQueue = null; // array of warmup jobs: {meshes, materials, scene, camera, target}
-    let warmupPending = []; // active linking programs
-    let warmupSyncPolls = 0;
-    let warmupLastPollMs = 0;
+    let warmupQueue = null;
+    let warmupPending = []; // {program, key, submittedAt, item}
+    let warmupDrawQueue = []; // {program, key, item}
     let warmupKeys = new Set();
+    let warmedPrograms = new Map(); // programKey -> {program, contextGen, formatName}
+    let failedCaptureProxies = new Set();
     let pendingTableRefresh = false;
 
     const frustum = new THREE.Frustum();
@@ -799,6 +914,7 @@ export function createReflections({
     const projScreen = new THREE.Matrix4();
     const camPos = new THREE.Vector3();
     const avgReadBuf = new Float32Array(4);
+    const faceMetricsOut = {indexUploadBytes: 0};
     const metrics = {
         steps: 0,
         captures: 0,
@@ -807,7 +923,11 @@ export function createReflections({
         lastPlaceMs: 0,
         lastFaceDraws: 0,
         lastFaceTriangles: 0,
+        lastFaceIndexUploadBytes: 0,
+        indexUploadBytes: 0,
         extraCapturePrograms: 0,
+        timedOutPrograms: 0,
+        readbackFailures: 0,
     };
 
     function clearJobSync(job) {
@@ -819,26 +939,69 @@ export function createReflections({
         job.avgSync = null;
     }
 
+    function releaseJobLayer(job) {
+        if (!job || job.dstLayer < 0) return;
+        const layer = job.dstLayer;
+        job.dstLayer = -1;
+        if (!disposed && !lost && arrayTarget && job.targetGen === targetGen
+            && layer < arrayTarget.depth && layer !== job.place?.layer
+            && !freeLayers.includes(layer)) {
+            freeLayers.push(layer);
+        }
+    }
+
+    function jobStillLive(job) {
+        return !disposed && !lost && activeJob === job && job.targetGen === targetGen;
+    }
+
     function cancelActiveJob(requeue = true) {
         if (!activeJob) return;
         const job = activeJob;
         activeJob = null;
         clearJobSync(job);
-        if (job.dstLayer >= 0 && job.dstLayer !== job.place.layer && !freeLayers.includes(job.dstLayer)) {
-            freeLayers.push(job.dstLayer);
-        }
+        // Defer layer release if the copy loop is still on the stack so it releases once when unwinding.
+        if (!job.copying) releaseJobLayer(job);
         if (requeue && job.place && job.place.needed && places[job.place.index] === job.place) {
             dirtyPlaces.add(job.place.index);
         }
     }
 
-    function resetWarmup() {
+    function failCaptureJob(job) {
+        const place = job.place;
+        if (activeJob === job) activeJob = null;
+        clearJobSync(job);
+        if (!job.copying) releaseJobLayer(job);
+        metrics.readbackFailures++;
+        if (place && place.needed && places[place.index] === place) {
+            place.avgRetries = (place.avgRetries || 0) + 1;
+            if (place.avgRetries < MAX_AVG_RETRIES) {
+                dirtyPlaces.add(place.index);
+            }
+        }
+    }
+
+    function isWarmEntryValid(entry) {
+        if (!entry || entry.contextGen !== contextGen || entry.formatName !== formatInfo.name) return false;
+        if (entry.program && Object.hasOwn(entry.program, 'usedTimes') && entry.program.usedTimes <= 0) return false;
+        return programReady(entry.program);
+    }
+
+    function resetWarmup({dropAll = false} = {}) {
         captureWarmed = false;
         warmupQueue = null;
         warmupPending = [];
-        warmupSyncPolls = 0;
-        warmupLastPollMs = 0;
+        warmupDrawQueue = [];
         warmupKeys = new Set();
+        failedCaptureProxies.clear();
+        if (dropAll) {
+            warmedPrograms.clear();
+        } else {
+            // Keep warm programs that are still valid across frame rebuilds.
+            for (const [k, entry] of [...warmedPrograms]) {
+                if (!isWarmEntryValid(entry)) warmedPrograms.delete(k);
+                else warmupKeys.add(k);
+            }
+        }
     }
 
     function isPlaceInView(place, hasCamera) {
@@ -881,30 +1044,126 @@ export function createReflections({
         return visible[0];
     }
 
+    function scratchDrawSceneMesh(mesh, faceCam, captureBg) {
+        if (!scratchCubeTarget || !renderer) return;
+        const geo = mesh.geometry;
+        const savedStart = geo?.drawRange?.start ?? 0;
+        const savedCount = geo?.drawRange?.count ?? Infinity;
+        const savedInstCount = mesh.isInstancedMesh ? mesh.count : 0;
+        try {
+            if (mesh.isInstancedMesh) mesh.count = Math.min(1, savedInstCount);
+            if (geo?.drawRange) geo.setDrawRange(0, Math.min(3, geo.index?.count ?? geo.attributes?.position?.count ?? 3));
+            warmScene.background = captureBg;
+            warmScene.fog = scene?.fog ?? null;
+            warmScene.children.length = 0;
+            warmScene.children.push(mesh);
+            renderer.autoClear = true;
+            renderer.setRenderTarget(scratchCubeTarget, 0, 0);
+            renderer.setClearColor(0x000000, 1);
+            renderer.clear(true, true, false);
+            renderer.render(warmScene, faceCam);
+        } finally {
+            warmScene.children.length = 0;
+            if (geo?.drawRange) geo.setDrawRange(savedStart, savedCount);
+            if (mesh.isInstancedMesh) mesh.count = savedInstCount;
+        }
+    }
+
     function initWarmupQueue() {
         warmupQueue = [];
         warmupPending = [];
+        warmupDrawQueue = [];
         warmupKeys = new Set();
+        for (const [k, entry] of [...warmedPrograms]) {
+            if (isWarmEntryValid(entry)) warmupKeys.add(k);
+            else warmedPrograms.delete(k);
+        }
         if (!renderer?.createProgramWarmup) {
             captureWarmed = true;
             return;
         }
-        // 1. Utility fullscreen passes (fold, blur, copy, avg) — prevents the ~135 ms first-blur spike!
+        ensureAuxTargets();
+        const smallestStage = stageMips[maxLod] || stageMips[0];
+        const faceCam = cubeCamera.children[0];
+        const captureBg = sky?.() ?? scene?.background ?? null;
+
+        // 1. Utility fullscreen passes (fold, blur, copy, avg)
         foldMat.uniforms.cubeMap.value = cubeTarget.texture;
         blurMat.uniforms.srcOct.value = stageMips[0].texture;
         copyMat.uniforms.srcOct.value = stageMips[0].texture;
         avgMat.uniforms.srcOct.value = stageMips[Math.max(0, maxLod - 1)].texture;
         warmupQueue.push(
-            {meshes: [foldMesh], materials: new Map([[foldMesh, foldMat]]), warmScene: foldScene, warmCam: orthoCam, target: stageMips[0]},
-            {meshes: [blurMesh], materials: new Map([[blurMesh, blurMat]]), warmScene: blurScene, warmCam: orthoCam, target: stageMips[Math.min(1, maxLod)]},
-            {meshes: [copyMesh], materials: new Map([[copyMesh, copyMat]]), warmScene: copyScene, warmCam: orthoCam, target: arrayTarget},
-            {meshes: [avgMesh], materials: new Map([[avgMesh, avgMat]]), warmScene: avgScene, warmCam: orthoCam, target: avgTarget},
+            {
+                meshes: [foldMesh], materials: new Map([[foldMesh, foldMat]]),
+                warmScene: foldScene, warmCam: orthoCam, target: stageMips[0],
+                scratchDraw() {
+                    foldMat.uniforms.cubeMap.value = cubeTarget.texture;
+                    foldMat.uniforms.dstSize.value = smallestStage.width;
+                    renderer.autoClear = false;
+                    renderer.setRenderTarget(smallestStage);
+                    renderer.render(foldScene, orthoCam);
+                },
+            },
+            {
+                meshes: [blurMesh], materials: new Map([[blurMesh, blurMat]]),
+                warmScene: blurScene, warmCam: orthoCam, target: stageMips[Math.min(1, maxLod)],
+                scratchDraw() {
+                    blurMat.uniforms.srcOct.value = stageMips[0].texture;
+                    blurMat.uniforms.srcSize.value = size;
+                    blurMat.uniforms.dstSize.value = smallestStage.width;
+                    blurMat.uniforms.alpha2.value = 0.05;
+                    renderer.autoClear = false;
+                    renderer.setRenderTarget(smallestStage);
+                    renderer.render(blurScene, orthoCam);
+                },
+            },
+            {
+                meshes: [copyMesh], materials: new Map([[copyMesh, copyMat]]),
+                warmScene: copyScene, warmCam: orthoCam, target: scratchArrayTarget,
+                scratchDraw() {
+                    copyMat.uniforms.srcOct.value = smallestStage.texture;
+                    scratchArrayTarget.viewport.set(0, 0, scratchArrayTarget.width, scratchArrayTarget.height);
+                    renderer.autoClear = false;
+                    renderer.setRenderTarget(scratchArrayTarget, 0, 0);
+                    renderer.render(copyScene, orthoCam);
+                },
+            },
+            {
+                meshes: [avgMesh], materials: new Map([[avgMesh, avgMat]]),
+                warmScene: avgScene, warmCam: orthoCam, target: avgTarget,
+                scratchDraw() {
+                    avgMat.uniforms.srcOct.value = smallestStage.texture;
+                    avgMat.uniforms.srcSize.value = smallestStage.width;
+                    renderer.autoClear = false;
+                    renderer.setRenderTarget(avgTarget);
+                    renderer.render(avgScene, orthoCam);
+                },
+            },
         );
-        // 2. Scene capture meshes (plain Baked batches, rich-as-plain capture batches, and Baked plant cards)
+
+        // 2. Sky background program (if sky/background is a texture)
+        if (captureBg?.isTexture) {
+            warmupQueue.push({
+                meshes: [], materials: new Map(),
+                warmScene: captureScene, warmCam: faceCam, target: scratchCubeTarget,
+                background: [captureBg],
+                scratchDraw() {
+                    warmScene.background = captureBg;
+                    warmScene.fog = scene?.fog ?? null;
+                    warmScene.children.length = 0;
+                    renderer.autoClear = true;
+                    renderer.setRenderTarget(scratchCubeTarget, 0, 0);
+                    renderer.setClearColor(0x000000, 1);
+                    renderer.clear(true, true, false);
+                    renderer.render(warmScene, faceCam);
+                },
+            });
+        }
+
+        // 3. Scene capture meshes (plain Baked batches, rich-as-plain capture batches, and Baked plant cards)
         const targets = boundFrame?.captureWarmupTargets?.();
         if (targets?.meshes?.length) {
-            const faceCam = cubeCamera.children[0];
-            captureScene.background = sky?.() ?? scene?.background ?? null;
+            captureScene.background = captureBg;
             captureScene.fog = scene?.fog ?? null;
             for (const mesh of targets.meshes) {
                 const mat = targets.materials.get(mesh) || mesh.material;
@@ -913,7 +1172,8 @@ export function createReflections({
                     materials: new Map([[mesh, mat]]),
                     warmScene: captureScene,
                     warmCam: faceCam,
-                    target: cubeTarget,
+                    target: scratchCubeTarget,
+                    scratchDraw() { scratchDrawSceneMesh(mesh, faceCam, null); },
                 });
             }
         }
@@ -924,56 +1184,89 @@ export function createReflections({
         if (!warmupQueue) initWarmupQueue();
         if (captureWarmed) return false;
 
-        // Wait for any submitted capture programs to finish linking before submitting more or drawing.
+        const now = clock();
+
+        // 1. Poll active async links; move finished ones to first-draw queue and time out stuck ones after 20 s.
         if (warmupPending.length) {
-            if (!warmupPending.every(programReady)) {
-                const nowMs = performance.now();
-                // Real animation loops yield between steps (dt >= 0.5 ms), so wait asynchronously
-                // without ever blocking. Only tight synchronous test loops (0 ms between polls) flush.
-                if (nowMs - warmupLastPollMs >= 0.5) warmupSyncPolls = 0;
-                else warmupSyncPolls++;
-                warmupLastPollMs = nowMs;
+            const stillLinking = [];
+            for (const entry of warmupPending) {
+                if (programReady(entry.program)) {
+                    if (!Object.hasOwn(entry.program, 'program') || entry.program.program !== undefined) {
+                        entry.program.getUniforms?.();
+                    }
+                    warmupDrawQueue.push(entry);
+                } else if (now - entry.submittedAt >= WARMUP_LINK_DEADLINE_MS) {
+                    metrics.timedOutPrograms++;
+                    for (const m of entry.item.meshes) failedCaptureProxies.add(m);
+                } else {
+                    stillLinking.push(entry);
+                }
+            }
+            warmupPending = stillLinking;
+            if (warmupPending.length) {
                 const gl = renderer?.getContext?.();
-                if (warmupSyncPolls < 6 || !gl?.getProgramParameter) return true;
-                gl.flush?.();
+                gl?.flush?.();
             }
-            warmupSyncPolls = 0;
-            for (const prog of warmupPending) {
-                if (!Object.hasOwn(prog, 'program') || prog.program !== undefined) prog.getUniforms?.();
-            }
-            warmupPending.length = 0;
-            if (!warmupQueue.length) captureWarmed = true;
+        }
+
+        // 2. Pre-draw linked capture programs into tiny scratch targets (1 per step so GPU
+        //    first-draw PSO compilation stays within the 30 ms frame budget even on a cold cache).
+        if (warmupDrawQueue.length) {
+            withFullCaptureState(() => {
+                if (!disposed && !lost && warmupDrawQueue.length) {
+                    const entry = warmupDrawQueue.shift();
+                    try {
+                        entry.item.scratchDraw?.();
+                    } catch {}
+                    if (entry.key) {
+                        warmedPrograms.set(entry.key, {
+                            program: entry.program,
+                            contextGen,
+                            formatName: formatInfo.name,
+                        });
+                    }
+                }
+            });
+            if (disposed || lost) return false;
+            if (!warmupQueue.length && !warmupPending.length && !warmupDrawQueue.length) captureWarmed = true;
             return true;
         }
 
-        if (!warmupQueue.length) {
+        // 3. Submit next batch of link jobs if nothing is currently waiting to draw.
+        if (!warmupPending.length && warmupQueue.length) {
+            const maxSubmit = 2;
+            withFullCaptureState(() => {
+                while (warmupQueue.length && warmupPending.length < maxSubmit) {
+                    const item = warmupQueue.shift();
+                    const keysBefore = warmupKeys.size;
+                    const opts = {
+                        materials: item.materials,
+                        programKeys: warmupKeys,
+                        destination: item.target,
+                        shadows: false,
+                        prepare() {},
+                    };
+                    if (item.background) opts.background = item.background;
+                    const warm = renderer.createProgramWarmup(item.meshes, item.warmCam, item.warmScene, opts);
+                    let addedKey = null;
+                    for (const prog of warm) {
+                        if (prog) {
+                            if (warmupKeys.size > keysBefore) {
+                                // Last added key in warmupKeys Set
+                                for (const k of warmupKeys) addedKey = k;
+                            }
+                            warmupPending.push({program: prog, key: addedKey, submittedAt: now, item});
+                            metrics.extraCapturePrograms++;
+                        }
+                    }
+                }
+            });
+        }
+
+        if (!warmupQueue.length && !warmupPending.length && !warmupDrawQueue.length) {
             captureWarmed = true;
             return false;
         }
-
-        // Submit 1 program per step so even a heavy blur/scene shader never blocks > 50 ms on a cold cache.
-        const maxSubmit = 1;
-        withFullCaptureState(() => {
-            while (warmupQueue.length && warmupPending.length < maxSubmit) {
-                const item = warmupQueue.shift();
-                const warm = renderer.createProgramWarmup(item.meshes, item.warmCam, item.warmScene, {
-                    materials: item.materials,
-                    programKeys: warmupKeys,
-                    destination: item.target,
-                    shadows: false,
-                    prepare() {},
-                });
-                for (const prog of warm) {
-                    if (prog) {
-                        warmupPending.push(prog);
-                        metrics.extraCapturePrograms++;
-                    }
-                }
-            }
-        });
-        warmupSyncPolls = 0;
-        warmupLastPollMs = performance.now();
-        if (!warmupPending.length && !warmupQueue.length) captureWarmed = true;
         return true;
     }
 
@@ -1013,6 +1306,7 @@ export function createReflections({
 
                 const callsBefore = renderer.info?.render?.calls ?? 0;
                 const trisBefore = renderer.info?.render?.triangles ?? 0;
+                faceMetricsOut.indexUploadBytes = 0;
                 if (useFrameCapture) {
                     captureScene.background = (captureSky !== null && captureSky !== undefined)
                         ? captureSky : (scene?.background ?? null);
@@ -1021,7 +1315,11 @@ export function createReflections({
                         place,
                         frustum: faceFrustum,
                         places,
+                        metricsOut: faceMetricsOut,
                     });
+                    if (failedCaptureProxies.size > 0) {
+                        captureScene.children = captureScene.children.filter(c => !failedCaptureProxies.has(c));
+                    }
                     renderer.render(captureScene, faceCam);
                 } else if (scene) {
                     scene.traverse(o => {
@@ -1033,6 +1331,8 @@ export function createReflections({
                     if (captureSky !== null && captureSky !== undefined) scene.background = captureSky;
                     renderer.render(scene, faceCam);
                 }
+                metrics.lastFaceIndexUploadBytes = faceMetricsOut.indexUploadBytes;
+                metrics.indexUploadBytes += faceMetricsOut.indexUploadBytes;
                 if (renderer.info?.render) {
                     metrics.lastFaceDraws = Math.max(0, renderer.info.render.calls - callsBefore);
                     metrics.lastFaceTriangles = Math.max(0, renderer.info.render.triangles - trisBefore);
@@ -1068,7 +1368,10 @@ export function createReflections({
             avgMat.uniforms.srcSize.value = srcDim;
             renderer.autoClear = false;
             renderer.setRenderTarget(avgTarget);
+            renderer.setClearColor(0x000000, 0);
+            renderer.clear(true, false, false);
             renderer.render(avgScene, orthoCam);
+            if (!jobStillLive(job)) return;
 
             const gl = renderer?.getContext?.();
             if (gl && !gl.isContextLost?.() && gl.PIXEL_PACK_BUFFER && gl.fenceSync && gl.getBufferSubData && gl.createBuffer) {
@@ -1077,7 +1380,7 @@ export function createReflections({
                     if (pbo) {
                         try {
                             gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
-                            gl.bufferData(gl.PIXEL_PACK_BUFFER, 16, gl.STREAM_READ);
+                            gl.bufferData(gl.PIXEL_PACK_BUFFER, ZERO_AVG, gl.STREAM_READ);
                             avgPbo = pbo;
                         } catch {
                             gl.deleteBuffer?.(pbo);
@@ -1090,6 +1393,8 @@ export function createReflections({
                     let readOk = true;
                     try {
                         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, avgPbo);
+                        // Orphan with zeroed alpha=0 buffer so a silent GL error in readPixels cannot leave stale alpha=1.
+                        gl.bufferData(gl.PIXEL_PACK_BUFFER, ZERO_AVG, gl.STREAM_READ);
                         gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.FLOAT, 0);
                     } catch {
                         readOk = false;
@@ -1101,63 +1406,73 @@ export function createReflections({
                         if (sync) {
                             gl.flush?.();
                             job.avgSync = sync;
+                            job.avgStartMs = clock();
                             job.avgPollCount = 0;
                             return;
                         }
                     }
                 }
+                job.avgFailed = true;
+                return;
             }
-            // Fallback for non-PBO renderers (e.g. Node MockRenderer)
+            // Fallback for non-PBO renderers (e.g. Node mocks that supply readRenderTargetPixels)
             if (renderer?.readRenderTargetPixels && gl && !gl.isContextLost?.()) {
+                avgReadBuf.fill(0);
                 try {
                     renderer.readRenderTargetPixels(avgTarget, 0, 0, 1, 1, avgReadBuf);
-                    job.avgVal = new THREE.Vector3(
-                        Math.max(0, avgReadBuf[0] || 0),
-                        Math.max(0, avgReadBuf[1] || 0),
-                        Math.max(0, avgReadBuf[2] || 0),
-                    );
-                    return;
+                    if (validAvgSample(avgReadBuf)) {
+                        job.avgVal = new THREE.Vector3(avgReadBuf[0], avgReadBuf[1], avgReadBuf[2]);
+                        return;
+                    }
                 } catch {}
             }
-            job.avgVal = new THREE.Vector3(0.5, 0.5, 0.5);
+            job.avgFailed = true;
         });
     }
 
     function pollAvgReadback(job) {
+        if (!jobStillLive(job)) return {done: true, aborted: true};
+        if (job.avgFailed) return {done: true, failed: true};
         if (job.avgVal) return {done: true, avg: job.avgVal};
-        if (!job.avgSync) return {done: true, avg: new THREE.Vector3(0.5, 0.5, 0.5)};
+        if (!job.avgSync) return {done: true, failed: true};
         const gl = renderer?.getContext?.();
         if (!gl || gl.isContextLost?.()) {
             clearJobSync(job);
-            return {done: true, lost: true};
+            return {done: true, aborted: true};
         }
         const ALREADY_SIGNALED = gl.ALREADY_SIGNALED ?? 0x911A;
         const TIMEOUT_EXPIRED = gl.TIMEOUT_EXPIRED ?? 0x911B;
         const CONDITION_SATISFIED = gl.CONDITION_SATISFIED ?? 0x911C;
         const isSignaled = s => s === ALREADY_SIGNALED || s === CONDITION_SATISFIED;
-        let status = gl.clientWaitSync(job.avgSync, 0, 0);
+        // WebGL2 MAX_CLIENT_WAIT_TIMEOUT_WEBGL is 0 on Chromium; always poll non-blocking with timeout 0.
+        const status = gl.clientWaitSync(job.avgSync, 0, 0);
+        if (!jobStillLive(job)) {
+            clearJobSync(job);
+            return {done: true, aborted: true};
+        }
         if (status === TIMEOUT_EXPIRED) {
             job.avgPollCount = (job.avgPollCount || 0) + 1;
-            if (job.avgPollCount < 15) return {done: false};
-            status = gl.clientWaitSync(job.avgSync, gl.SYNC_FLUSH_COMMANDS_BIT, 5_000_000);
+            const elapsed = clock() - (job.avgStartMs ?? clock());
+            if (job.avgPollCount < 120 && elapsed < 2000) return {done: false};
         }
         clearJobSync(job);
         if (!isSignaled(status) || !avgPbo || gl.isContextLost?.()) {
-            return {done: true, avg: job.place.ready ? job.place.avg.clone() : new THREE.Vector3(0.25, 0.25, 0.25)};
+            return {done: true, failed: true};
         }
+        avgReadBuf.fill(0);
         try {
             gl.bindBuffer(gl.PIXEL_PACK_BUFFER, avgPbo);
             gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, avgReadBuf);
         } catch {
-            return {done: true, avg: job.place.ready ? job.place.avg.clone() : new THREE.Vector3(0.25, 0.25, 0.25)};
+            return {done: true, failed: true};
         } finally {
             if (!gl.isContextLost?.()) gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
         }
-        const avg = new THREE.Vector3(
-            Number.isFinite(avgReadBuf[0]) ? Math.max(0, avgReadBuf[0]) : 0,
-            Number.isFinite(avgReadBuf[1]) ? Math.max(0, avgReadBuf[1]) : 0,
-            Number.isFinite(avgReadBuf[2]) ? Math.max(0, avgReadBuf[2]) : 0,
-        );
+        if (!jobStillLive(job)) return {done: true, aborted: true};
+        if (!validAvgSample(avgReadBuf)) {
+            return {done: true, failed: true};
+        }
+        const avg = new THREE.Vector3(avgReadBuf[0], avgReadBuf[1], avgReadBuf[2]);
         job.avgVal = avg;
         return {done: true, avg};
     }
@@ -1179,10 +1494,16 @@ export function createReflections({
             renderer.setRenderTarget(stageMips[level]);
             renderer.render(blurScene, orthoCam);
         });
+        if (!jobStillLive(job)) return;
         if (level === maxLod) startAvgPass(job);
     }
 
     function publishPlace(job, avg) {
+        if (!jobStillLive(job)) {
+            clearJobSync(job);
+            releaseJobLayer(job);
+            return;
+        }
         const place = job.place;
         const oldLayer = place.layer;
         place.layer = job.dstLayer;
@@ -1190,6 +1511,7 @@ export function createReflections({
         place.avg.copy(avg);
         place.ready = true;
         place.fresh = !job.staleDuringPostCube;
+        place.avgRetries = 0;
         if (job.staleDuringPostCube && place.needed) dirtyPlaces.add(place.index);
         place.captures++;
         uniforms.bakedPlaceCentre.value[place.index].w = place.layer;
@@ -1201,37 +1523,55 @@ export function createReflections({
         metrics.swaps++;
         metrics.lastPlaceMs = Math.max(0, clock() - job.startMs);
         activeJob = null;
-        droppedOverdue = false;
         firstRequestAt = dirtyPlaces.size > 0 ? clock() : null;
     }
 
     function renderSwapPass(job) {
+        if (!jobStillLive(job)) return;
         if (!freeLayers.length) rebuildFreeLayers();
         const dstLayer = freeLayers.pop();
         if (dstLayer === undefined) {
             cancelActiveJob(true);
             return;
         }
+        // Job owns its spare layer from reservation; defer release while copy is on the stack.
+        job.dstLayer = dstLayer;
+        job.targetGen = targetGen;
+        job.copying = true;
         try {
             withFullCaptureState(() => {
                 renderer.autoClear = false;
                 for (let level = 0; level <= maxLod; level++) {
+                    if (!jobStillLive(job)) break;
                     const dim = size >> level;
                     arrayTarget.viewport.set(0, 0, dim, dim);
                     copyMat.uniforms.srcOct.value = stageMips[level].texture;
                     renderer.setRenderTarget(arrayTarget, dstLayer, level);
                     renderer.render(copyScene, orthoCam);
+                    if (!jobStillLive(job)) break;
                 }
             });
         } catch (err) {
-            freeLayers.push(dstLayer);
-            cancelActiveJob(true);
+            job.copying = false;
+            if (activeJob === job) cancelActiveJob(true);
+            else { clearJobSync(job); releaseJobLayer(job); }
             throw err;
+        } finally {
+            job.copying = false;
         }
-        job.dstLayer = dstLayer;
+        if (!jobStillLive(job)) {
+            clearJobSync(job);
+            releaseJobLayer(job);
+            return;
+        }
         const rb = pollAvgReadback(job);
-        if (rb.lost) {
-            cancelActiveJob(true);
+        if (rb.aborted || !jobStillLive(job)) {
+            clearJobSync(job);
+            releaseJobLayer(job);
+            return;
+        }
+        if (rb.failed) {
+            failCaptureJob(job);
             return;
         }
         if (rb.done) {
@@ -1247,29 +1587,66 @@ export function createReflections({
 
     function draftTable() {
         const nextPlaces = buildPlaces(plan, scene);
-        const cap = tableCapacityFor(nextPlaces.length);
+        const cap = Math.max(tableCap, tableCapacityFor(nextPlaces.length));
+        const newUbo = cap > tableCap ? makePlaceUniformsGroup(cap) : null;
+        let committed = false;
         return {
             places: nextPlaces,
             tableCapacity: cap,
+            placeGroup: newUbo ? newUbo.group : placeUbo.group,
+            _ubo: newUbo,
+            _markCommitted() { committed = true; },
+            abort() {
+                if (newUbo && !committed) newUbo.group.dispose();
+            },
             placeForPoint: (point, normal = null, opts = {}) => placeForPointIn(nextPlaces, point, normal, opts),
         };
     }
 
     function commitTable(draft, usedIndices = null, richBoxesByIndex = null) {
         if (disposed) return false;
-        // Always drop any capture in progress at a frame/table swap so faces never mix across frames.
-        cancelActiveJob(false);
-
         const prevById = new Map(places.map(p => [p.id, p]));
         const nextPlaces = draft.places;
-        const changed = !samePlaceTable(places, nextPlaces);
+        const neededCap = Math.max(tableCap, draft.tableCapacity || tableCapacityFor(nextPlaces.length));
 
-        for (const p of nextPlaces) {
-            p.needed = usedIndices ? usedIndices.has(p.index) : true;
-            p.richBoxes = richBoxesByIndex?.get(p.index) || null;
+        // Prepare every potentially throwing resource (place UBO, target growth) BEFORE mutating live state.
+        const nextStates = nextPlaces.map(p => {
+            const needed = usedIndices ? usedIndices.has(p.index) : true;
+            const richBoxes = richBoxesByIndex?.get(p.index) || null;
             const prev = prevById.get(p.id);
             const unchanged = Boolean(prev && prev.centre.equals(p.centre) && prev.box.equals(p.box));
-            if (unchanged && p.needed && prev.ready && prev.layer >= 0) {
+            return {p, needed, richBoxes, prev, preserve: Boolean(unchanged && needed && prev.ready && prev.layer >= 0)};
+        });
+        const neededCount = nextStates.filter(s => s.needed).length;
+        const requiredDepth = Math.max(2, neededCount + 1);
+        const liveDepth = arrayTarget ? arrayTarget.depth : 0;
+
+        let preparedAlloc = null;
+        let preparedUbo = null;
+        try {
+            if (neededCap > tableCap) {
+                preparedUbo = draft._ubo || makePlaceUniformsGroup(neededCap);
+            }
+            if (!arrayTarget || liveDepth < requiredDepth) {
+                preparedAlloc = allocateArrayTarget(requiredDepth);
+            }
+            ensureAuxTargets();
+        } catch (err) {
+            preparedAlloc?.target?.dispose?.();
+            if (preparedUbo && preparedUbo !== draft._ubo) preparedUbo.group.dispose();
+            throw err;
+        }
+
+        // Everything prepared cleanly: now publish atomically!
+        cancelActiveJob(false);
+        cancelPendingGrowth();
+
+        for (const s of nextStates) {
+            const {p, needed, richBoxes, prev, preserve: keep} = s;
+            p.needed = needed;
+            p.richBoxes = richBoxes;
+            p.avgRetries = 0;
+            if (keep) {
                 p.layer = prev.layer;
                 p.ready = true;
                 p.fresh = prev.fresh;
@@ -1284,22 +1661,37 @@ export function createReflections({
             }
         }
 
-        const anyPreserved = nextPlaces.some(p => p.ready && p.layer >= 0);
         places = nextPlaces;
         pendingTableRefresh = false;
-        ensureUniformCapacity(draft.tableCapacity);
-        ensureTargets({allowShrink: Boolean(usedIndices) && !anyPreserved});
-        rebuildFreeLayers();
-        syncPlaceUniforms();
+        draft._markCommitted?.();
+        if (preparedUbo) bindPlaceUbo(preparedUbo, neededCap);
 
+        if (preparedAlloc) {
+            const oldArray = arrayTarget;
+            formatInfo = preparedAlloc.format;
+            fallbackUsed = preparedAlloc.fallback;
+            const toCopy = oldArray
+                ? places.filter(p => p.ready && p.layer >= 0 && p.layer < oldArray.depth && p.layer < preparedAlloc.target.depth)
+                : [];
+            if (oldArray && toCopy.length > 0) {
+                pendingGrowth = {oldTarget: oldArray, newTarget: preparedAlloc.target, toCopy, cursor: 0};
+            } else {
+                arrayTarget = preparedAlloc.target;
+                targetGen++;
+                uniforms.bakedRefl.value = arrayTarget.texture;
+                oldArray?.dispose();
+                rebuildFreeLayers();
+            }
+        } else {
+            rebuildFreeLayers();
+        }
+
+        syncPlaceUniforms();
         dirtyPlaces = new Set();
         for (const p of places) if (p.needed && !p.fresh) dirtyPlaces.add(p.index);
-        if (dirtyPlaces.size === 0) {
-            firstRequestAt = null;
-            droppedOverdue = false;
-        }
-        resetWarmup();
-        return changed;
+        if (dirtyPlaces.size === 0) firstRequestAt = null;
+        resetWarmup({dropAll: false});
+        return true;
     }
 
     function request(reason = 'light') {
@@ -1308,24 +1700,28 @@ export function createReflections({
         for (const p of places) {
             if (!p.needed) continue;
             p.fresh = false;
+            p.avgRetries = 0;
             dirtyPlaces.add(p.index);
         }
         if (reason === 'immediate' || reason === 'init') {
             cancelActiveJob(true);
             debounceUntil = now;
             firstRequestAt = null;
-            droppedOverdue = false;
             return;
         }
         if (firstRequestAt === null && dirtyPlaces.size > 0) firstRequestAt = now;
         debounceUntil = now + LIGHT_DEBOUNCE_MS;
-        // Drop a capture in progress ONLY if continuing it would mix two different lights (mid-cube faces).
+        // Drop a capture in progress ONLY if continuing it would mix two different lights before the 5 s deadline.
         if (activeJob) {
             if (activeJob.stage === 'face' && activeJob.index > 0) {
-                if (firstRequestAt !== null && (now - firstRequestAt) >= MAX_LIGHT_WAIT_MS) {
-                    droppedOverdue = true;
+                const overdueNow = activeJob.overdueCapture
+                    || (firstRequestAt !== null && (now - firstRequestAt) >= MAX_LIGHT_WAIT_MS);
+                if (overdueNow) {
+                    activeJob.overdueCapture = true;
+                    activeJob.staleDuringPostCube = true;
+                } else {
+                    cancelActiveJob(true);
                 }
-                cancelActiveJob(true);
             } else if (activeJob.stage !== 'face') {
                 // All 6 faces were already rendered under one consistent light; let fold/blur/swap finish!
                 activeJob.staleDuringPostCube = true;
@@ -1335,14 +1731,25 @@ export function createReflections({
 
     function step({still = false} = {}) {
         if (disposed || lost || !still) return false;
-        if (sum && sum.settled === false) return false;
         const now = clock();
         const overdue = firstRequestAt !== null && (now - firstRequestAt) >= MAX_LIGHT_WAIT_MS;
-        if (!activeJob && now < debounceUntil && !overdue) return false;
+        // Once the 5 s deadline has passed, do not return early only because the light sum is unsettled.
+        if (sum && sum.settled === false && !overdue && !activeJob?.overdueCapture) return false;
 
         ensureTargets();
 
-        // Warm up capture programs in small background steps before starting any face!
+        // Drain incremental array growth copies before warming up or capturing new faces.
+        if (pendingGrowth) {
+            const t0 = performance.now();
+            stepGrowthCopy();
+            metrics.steps++;
+            metrics.lastStepMs = performance.now() - t0;
+            return Boolean(pendingGrowth || activeJob || pickNextPlace());
+        }
+
+        if (!activeJob && now < debounceUntil && !overdue) return false;
+
+        // Warm up capture programs (async links + budgeted first-draw into scratch targets) before face 0.
         if (!captureWarmed) {
             if (!activeJob && !pickNextPlace()) return false;
             const t0 = performance.now();
@@ -1363,24 +1770,22 @@ export function createReflections({
                 index: 0,
                 startMs: now,
                 dstLayer: -1,
+                targetGen,
+                copying: false,
                 avgSync: null,
                 avgPollCount: 0,
                 avgVal: null,
+                avgFailed: false,
                 staleDuringPostCube: false,
+                overdueCapture: overdue,
             };
         }
 
         const t0 = performance.now();
         const job = activeJob;
         if (job.stage === 'face') {
-            if (overdue && droppedOverdue) {
-                // Continuous high-frequency light changes exceeded 5 s: capture all 6 faces
-                // atomically under the current light so one in-view place finishes without mixing lights.
-                for (let f = job.index; f < 6; f++) renderCubeFace(job.place, f);
-                job.index = 0;
-                job.stage = 'fold';
-            } else {
-                renderCubeFace(job.place, job.index);
+            renderCubeFace(job.place, job.index);
+            if (jobStillLive(job)) {
                 job.index++;
                 if (job.index >= 6) {
                     job.stage = 'fold';
@@ -1389,27 +1794,35 @@ export function createReflections({
             }
         } else if (job.stage === 'fold') {
             renderFoldPass();
-            job.stage = 'blur';
-            job.index = 1;
+            if (jobStillLive(job)) {
+                job.stage = 'blur';
+                job.index = 1;
+            }
         } else if (job.stage === 'blur') {
             renderBlurPass(job, job.index);
-            job.index++;
-            if (job.index > maxLod) {
-                job.stage = 'swap';
-                job.index = 0;
+            if (jobStillLive(job)) {
+                job.index++;
+                if (job.index > maxLod) {
+                    job.stage = 'swap';
+                    job.index = 0;
+                }
             }
         } else if (job.stage === 'swap') {
             renderSwapPass(job);
         } else if (job.stage === 'readback') {
             const rb = pollAvgReadback(job);
-            if (rb.lost) {
-                cancelActiveJob(true);
+            if (rb.aborted || !jobStillLive(job)) {
+                clearJobSync(job);
+                releaseJobLayer(job);
+            } else if (rb.failed) {
+                failCaptureJob(job);
             } else if (rb.done) {
                 publishPlace(job, rb.avg);
             }
         }
         metrics.steps++;
         metrics.lastStepMs = performance.now() - t0;
+        if (disposed || lost) return false;
         if (activeJob) return true;
         return Boolean(pickNextPlace());
     }
@@ -1417,13 +1830,17 @@ export function createReflections({
     function contextLost(event) {
         event.preventDefault();
         lost = true;
+        contextGen++;
+        targetGen++;
         cancelActiveJob(false);
+        cancelPendingGrowth();
         avgPbo = null;
-        resetWarmup();
+        resetWarmup({dropAll: true});
         for (const p of places) {
             p.layer = -1;
             p.fresh = false;
             p.ready = false;
+            p.avgRetries = 0;
             if (p.needed) dirtyPlaces.add(p.index);
         }
         syncPlaceUniforms();
@@ -1431,12 +1848,12 @@ export function createReflections({
 
     function contextRestored() {
         lost = false;
+        contextGen++;
         disposeTargets();
         ensureTargets();
         debounceUntil = 0;
         firstRequestAt = null;
-        droppedOverdue = false;
-        resetWarmup();
+        resetWarmup({dropAll: true});
         syncPlaceUniforms();
     }
 
@@ -1447,6 +1864,8 @@ export function createReflections({
         get texture() { return arrayTarget?.texture ?? null; },
         get places() { return places; },
         get tableCapacity() { return tableCap; },
+        get placeGroup() { return placeUbo.group; },
+        isDisposed() { return disposed; },
         uniforms,
         placeForPoint,
         draftTable,
@@ -1468,12 +1887,19 @@ export function createReflections({
             const changed = !samePlaceTable(places, draft.places);
             if (boundFrame?.hasState?.()) {
                 // Defer table publication until the owning frame's apply() swaps batches + table together.
+                draft.abort();
                 if (changed) pendingTableRefresh = true;
                 return changed;
             }
             if (changed) {
-                commitTable(draft);
+                try {
+                    commitTable(draft);
+                } catch (err) {
+                    draft.abort();
+                    throw err;
+                }
             } else {
+                draft.abort();
                 syncPlaceUniforms();
             }
             return changed;
@@ -1512,7 +1938,7 @@ export function createReflections({
         step,
         get settled() {
             if (disposed || lost) return false;
-            return !activeJob && dirtyPlaces.size === 0 && places.every(p => !p.needed || p.fresh);
+            return !pendingGrowth && !activeJob && dirtyPlaces.size === 0 && places.every(p => !p.needed || p.fresh);
         },
         stats() {
             const perPlaceBytes = mipBytes(size, maxLod, formatInfo.bytesPerTexel);
@@ -1526,6 +1952,7 @@ export function createReflections({
                 places: places.length,
                 neededPlaces,
                 allocatedLayers,
+                shrinkPolicy: 'never',
                 tableCapacity: tableCap,
                 size,
                 maxLod,
@@ -1538,11 +1965,17 @@ export function createReflections({
                 activeCapture: Boolean(activeJob),
                 captureWarmed,
                 extraCapturePrograms: metrics.extraCapturePrograms,
+                timedOutPrograms: metrics.timedOutPrograms,
+                readbackFailures: metrics.readbackFailures,
                 settled: api.settled,
                 lastStepMs: metrics.lastStepMs,
                 lastPlaceMs: metrics.lastPlaceMs,
                 lastFaceDraws: metrics.lastFaceDraws,
                 lastFaceTriangles: metrics.lastFaceTriangles,
+                lastFaceIndexUploadBytes: metrics.lastFaceIndexUploadBytes,
+                indexUploadBytes: metrics.indexUploadBytes,
+                maxFragmentUniformVectors: glCaps.maxFragmentUniformVectors,
+                maxUniformBlockSize: glCaps.maxUniformBlockSize,
                 graphicsBytes: {
                     array: arrayBytes,
                     logicalArray: logicalArrayBytes,
@@ -1556,7 +1989,9 @@ export function createReflections({
             if (disposed) return;
             disposed = true;
             cancelActiveJob(false);
+            cancelPendingGrowth();
             dirtyPlaces.clear();
+            resetWarmup({dropAll: true});
             renderer?.domElement?.removeEventListener?.('webglcontextlost', contextLost);
             renderer?.domElement?.removeEventListener?.('webglcontextrestored', contextRestored);
             disposeTargets();
@@ -1566,6 +2001,7 @@ export function createReflections({
                 uniforms.bakedPlaceCentre.value[i].set(0, 0, 0, -1);
                 uniforms.bakedPlaceAvg.value[i].set(0, 0, 0, 0);
             }
+            placeUbo.group.dispose();
             foldMat.dispose();
             blurMat.dispose();
             copyMat.dispose();

@@ -155,7 +155,7 @@ function checkArray(renderer, target) {
     return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
 }
 
-export function preserveRenderer(renderer) {
+export function preserveRenderer(renderer, {queryScissor = true} = {}) {
     const viewport = new Vector4(), scissor = new Vector4();
     const activeViewport = new Vector4(), activeScissor = new Vector4();
     const targetViewport = new Vector4(), targetScissor = new Vector4();
@@ -168,13 +168,23 @@ export function preserveRenderer(renderer) {
         const localClipping = renderer.localClippingEnabled;
         const shadowEnabled = renderer.shadowMap ? renderer.shadowMap.enabled : false;
         const scissorTest = renderer.getScissorTest();
-        const activeScissorTest = gl.isEnabled(gl.SCISSOR_TEST);
         // Three uses frame to decide whether to upload changed geometry.
         const {frame: _frame, ...savedInfo} = renderer.info?.render ?? {};
         renderer.getViewport(viewport);
         renderer.getCurrentViewport(activeViewport);
         renderer.getScissor(scissor);
-        activeScissor.fromArray(gl.getParameter(gl.SCISSOR_BOX));
+        let activeScissorTest;
+        if (queryScissor) {
+            activeScissorTest = gl.isEnabled(gl.SCISSOR_TEST);
+            activeScissor.fromArray(gl.getParameter(gl.SCISSOR_BOX));
+        } else if (target) {
+            activeScissorTest = Boolean(target.scissorTest);
+            activeScissor.copy(target.scissor);
+        } else {
+            activeScissorTest = scissorTest;
+            const pr = renderer.getPixelRatio?.() ?? 1;
+            activeScissor.copy(scissor).multiplyScalar(pr).round();
+        }
         renderer.getClearColor(color);
         const alpha = renderer.getClearAlpha();
         try {
