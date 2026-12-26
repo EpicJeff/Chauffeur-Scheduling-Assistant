@@ -1,4 +1,4 @@
-"""Exercise Baked lamp glow sprites in Node (CPU + GC) and Chromium WebGL2."""
+"""Exercise Baked lamp glow sprites (bulbs + wall patches) in Node (CPU + GC) and Chromium WebGL2."""
 import http.server
 import json
 import os
@@ -62,19 +62,16 @@ function makeWallScene() {
         {id: 'panel1', position: [2, 2, 0], kind: 'area', u: [0.3, 0, 0], v: [0, 0.2, 0], normal: [0, 0, 1], radius: 0.05},
         {id: 'tv1', position: [4, 1.5, 0], kind: 'screen', u: [0.6, 0, 0], v: [0, 0.35, 0], normal: [0, 0, 1], radius: 0.05},
     ]);
-    // All lamps start off -> nothing drawn
     assert.equal(glow.stats().lamps, 4);
     assert.equal(glow.stats().instances, 0);
     assert.equal(glow.stats().draws, 0);
     assert.equal(glow.mesh.visible, false);
 
-    // Turn on wall1 -> 1 instance, 1 draw
     glow.update('wall1', [255, 241, 201], 1.0);
     assert.equal(glow.stats().instances, 1);
     assert.equal(glow.stats().draws, 1);
     assert.equal(glow.mesh.visible, true);
 
-    // Turn on strip1 and panel1 -> 3 instances, still 1 draw
     glow.update('strip1', [255, 241, 201], 1.0);
     glow.update('panel1', [255, 241, 201], 1.0);
     assert.equal(glow.stats().instances, 3);
@@ -84,19 +81,18 @@ function makeWallScene() {
     glow.update('tv1', [160, 200, 255], 1.0);
     assert.equal(glow.stats().instances, 3);
 
-    // Dimmed to 30% -> 0.3 * 3 * 0.884 = 0.796 < 1.333 -> below threshold -> left out!
+    // Dimmed to 30% -> 0.3 * 3 * 0.884 = 0.796 < 1.333 -> left out
     glow.update('wall1', [255, 241, 201], 0.3);
     assert.equal(glow.stats().instances, 2);
 
-    // Coloured lamp below luminance threshold (deep red [255, 0, 0]: 0.2126*3=0.64 < 1.333) -> left out!
+    // Deep red below luminance threshold -> left out
     glow.update('wall1', [255, 0, 0], 1.0);
     assert.equal(glow.stats().instances, 2);
 
-    // Bright cyan lamp ([60, 255, 220]: lum ~0.78*3=2.34 > 1.333) -> included!
+    // Bright cyan -> included
     glow.update('wall1', [60, 255, 220], 1.0);
     assert.equal(glow.stats().instances, 3);
 
-    // Cutaway / off via level 0 -> immediately removed
     glow.update('wall1', [60, 255, 220], 0);
     glow.update('strip1', [255, 241, 201], 0);
     glow.update('panel1', [255, 241, 201], 0);
@@ -104,13 +100,94 @@ function makeWallScene() {
     assert.equal(glow.stats().draws, 0);
     assert.equal(glow.mesh.visible, false);
 
-    // Excluded from picking and reflection captures
     assert.equal(glow.mesh.userData.reflectionExclude, true);
     const ray = new THREE.Raycaster(new THREE.Vector3(0, 1.7, 5), new THREE.Vector3(0, 0, -1));
     assert.deepEqual(ray.intersectObject(glow.mesh, true), []);
 
     glow.dispose();
     assert.equal(scene.children.includes(glow.mesh), false);
+}
+
+// =========================================================================
+// 1b. Patches: size & colour vs formula at 3 levels, orange wall cap,
+//     one lamp with 3 patches on/off, and dimming to nothing
+// =========================================================================
+{
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, 1920 / 962, 0.1, 100);
+    const renderer = mockRenderer({toneMappingExposure: 1.2});
+    const glow = createBakedGlow({renderer, scene, camera});
+
+    // Orange wall patch: e = [12, 4.5, 1.0], h = 0.2 m, white lamp [1, 1, 1]
+    // Threshold = 1.6 / 1.2 = 1.333333, ceiling = 2.2 * threshold = 2.933333
+    const h = 0.2, e = [12.0, 4.5, 1.0];
+    const threshold = 1.6 / 1.2, ceiling = threshold * 2.2;
+    glow.setLamps([
+        {id: 'p_orange', lamp: 'sconce1', kind: 'patch', position: [0, 2, 0], normal: [0, 0, 1], h, e},
+    ]);
+
+    const prevRadii = [];
+    for (const level of [1.0, 0.5, 0.25]) {
+        glow.update('sconce1', [1, 1, 1], level);
+        assert.equal(glow.stats().instances, 1, `patch active at level=${level}`);
+        const buf = glow.mesh.geometry.attributes.iPosRad.data.array;
+        const dStored = buf[3];
+        const rRatio = buf[4];
+        const colR = buf[12], colG = buf[13], colB = buf[14];
+        const L0 = (0.2126 * e[0] + 0.7152 * e[1] + 0.0722 * e[2]) * level;
+        const expectedD = h * Math.sqrt(Math.pow(L0 / threshold, 2 / 3) - 1);
+        assert.ok(Math.abs(dStored - expectedD) < 1e-4, `level=${level}: d=${dStored} vs expected ${expectedD}`);
+        prevRadii.push(dStored);
+
+        // At level=1.0, both R (12) and G (4.5) are capped at 2.2*threshold -> yellow-white shift (G/R > 4.5/12 = 0.375)!
+        if (level === 1.0) {
+            assert.ok(colG / colR > 0.72, `capped orange patch should shift toward yellow-white, got G/R=${colG / colR}`);
+            assert.ok(colB < colG * 0.5, `blue stays lower than green on orange wall: B=${colB}, G=${colG}`);
+        }
+        // Check no emitter gain: raw peak radiance at level=0.25 is [3.0, 1.125, 0.25], L0 = 1.4606 > 1.3333,
+        // and excess color scaled by rRatio^2 must be strictly <= ceiling * (1 - threshold / ceiling).
+        const avgR = colR * rRatio * rRatio;
+        const maxPossibleEx = ceiling * (1 - threshold / ceiling);
+        assert.ok(avgR <= maxPossibleEx + 1e-3, `avg excess R (${avgR}) exceeded capped maximum (${maxPossibleEx})`);
+    }
+    assert.ok(prevRadii[0] > prevRadii[1] && prevRadii[1] > prevRadii[2], `dimming shrinks patch radius: ${prevRadii}`);
+
+    // Dim below threshold (L0 = 0.20 * 5.84 = 1.168 < 1.333) -> removed!
+    glow.update('sconce1', [1, 1, 1], 0.20);
+    assert.equal(glow.stats().instances, 0, 'patch dimmed below threshold must be removed');
+    assert.equal(glow.stats().draws, 0);
+
+    // One lamp with bulb + three patches switched on and off together in one update() call
+    glow.setLamps([
+        {id: 'L1', position: [0, 2, 0.3], kind: 'point', radius: 0.08},
+        {id: 'L1_wall', lamp: 'L1', kind: 'patch', position: [0, 2, 0], normal: [0, 0, 1], h: 0.3, e: [8, 7, 6]},
+        {id: 'L1_ceil', lamp: 'L1', kind: 'patch', position: [0, 2.5, 0.3], normal: [0, -1, 0], h: 0.5, e: [4, 4, 4]},
+        {id: 'L1_floor', lamp: 'L1', kind: 'patch', position: [0, 0, 0.3], normal: [0, 1, 0], h: 2.0, e: [2.5, 2.5, 2.5]},
+        {id: 'L2', position: [5, 2, 0.3], kind: 'point', radius: 0.08},
+    ]);
+    const ib = glow.mesh.geometry.attributes.iPosRad.data;
+    const vBefore = ib.version;
+    glow.update('L1', [255, 241, 201], 1.0);
+    assert.equal(glow.stats().instances, 4, 'bulb + 3 patches all active');
+    assert.equal(glow.stats().draws, 1, 'still 1 draw');
+    assert.equal(ib.version, vBefore + 1, 'one update() does one buffer upload for bulb + 3 patches');
+
+    // Dim to 0.65: floor patch (2.5 * 0.65 * 0.884 = 1.436 > 1.333) still active, dim to 0.55 -> floor drops out!
+    glow.update('L1', [255, 241, 201], 0.55);
+    assert.equal(glow.stats().instances, 3, 'weakest patch drops out first while stronger patches remain');
+
+    // Dim to 0.25: bulb (0.25*3*0.884=0.66 < 1.33) and ceil (4*0.25*0.884=0.88 < 1.33) drop out, wall (8*0.25*0.884=1.77) remains!
+    glow.update('L1', [255, 241, 201], 0.25);
+    assert.equal(glow.stats().instances, 1, 'only brightest wall patch remains at 25%');
+
+    // Dim to 0 -> all off in one call
+    const vBeforeOff = ib.version;
+    glow.update('L1', [255, 241, 201], 0);
+    assert.equal(glow.stats().instances, 0);
+    assert.equal(glow.stats().draws, 0);
+    assert.equal(ib.version, vBeforeOff, 'zero instances skips buffer upload');
+
+    glow.dispose();
 }
 
 // =========================================================================
@@ -144,7 +221,6 @@ function makeWallScene() {
     assert.equal(glow.stats().instances, 10);
     const smallCap = glow.stats().capacity;
 
-    // Grow well past initial capacity (e.g. 150 lamps)
     glow.setLamps(makeLamps(150));
     for (let i = 0; i < 150; i++) glow.update(`L${i}`, [255, 241, 201], 1);
     assert.equal(glow.stats().instances, 150);
@@ -152,7 +228,6 @@ function makeWallScene() {
     const goodCap = glow.stats().capacity;
     const goodGeo = glow.mesh.geometry;
 
-    // Simulate OOM when trying to grow even larger: must keep last good buffer and not crash
     failAlloc = true;
     glow.setLamps(makeLamps(goodCap + 200));
     for (let i = 0; i < goodCap + 200; i++) glow.update(`L${i}`, [255, 241, 201], 1);
@@ -177,7 +252,6 @@ function makeWallScene() {
 
     const buf = glow.mesh.geometry.attributes.iPosRad.data;
     const versionAfter = buf.version;
-    // Identical update + beforeRender should not re-upload buffer
     glow.update('a', [255, 241, 201], 1);
     glow.beforeRender();
     assert.equal(buf.version, versionAfter, 'identical update must not trigger buffer upload');
@@ -185,7 +259,7 @@ function makeWallScene() {
 }
 
 // =========================================================================
-// 4. Frame integration: optional, program queue warmup, never-linking shader
+// 4. Frame integration & Item 4: slow link never times out; waiting vs failed
 // =========================================================================
 {
     // 4a. Without glow option, createBakedFrame behaves identically
@@ -199,12 +273,13 @@ function makeWallScene() {
     assert.equal('glow' in frame0.stats(), false);
     frame0.dispose();
 
-    // 4b. With glow option: warmed through frame's createProgramWarmup BEFORE first lamp turns on
+    // 4b. Slow link: stays 'waiting' (never fails on timeout), checks in beforeRender(), shows whenever ready
     const scene1 = makeWallScene();
     const camera1 = new THREE.PerspectiveCamera(45, 1920 / 962, 0.1, 100);
     let glowProgramReady = false;
     let glowWarmups = 0;
     let glowUniformInits = 0;
+    let readyChecks = 0;
     const renderer1 = mockRenderer({
         *createProgramWarmup(meshes) {
             const list = Array.isArray(meshes) ? meshes : [meshes];
@@ -212,7 +287,7 @@ function makeWallScene() {
                 if (m.material?.userData?.bakedGlow) {
                     glowWarmups++;
                     yield {
-                        isReady: () => glowProgramReady,
+                        isReady: () => { readyChecks++; return glowProgramReady; },
                         getUniforms: () => { glowUniformInits++; },
                     };
                 } else {
@@ -221,71 +296,92 @@ function makeWallScene() {
             }
         },
     });
-    const glow1 = createBakedGlow({renderer: renderer1, scene: scene1, camera: camera1, linkTimeoutMs: 500});
+    const glow1 = createBakedGlow({renderer: renderer1, scene: scene1, camera: camera1});
     glow1.setLamps([{id: 'p1', position: [0, 1, 0], kind: 'point', radius: 0.1}]);
     const frame1 = createBakedFrame({
         renderer: renderer1, scene: scene1, plan: {buildings: []},
         manifest: {page: 64, pages: 1}, sum: {texture: new THREE.DataArrayTexture()},
         camera: camera1, glow: glow1,
     });
-    // frame.apply() must NOT block while glow shader is still linking!
     await frame1.apply();
     assert.equal(glowWarmups, 1, 'frame warmed glow program through createProgramWarmup');
     assert.equal(glow1.stats().linked, false);
+    assert.equal(glow1.stats().waiting, true, 'slow program reports waiting=true');
+    assert.equal(glow1.stats().failed, false, 'slow program reports failed=false');
     assert.equal(glow1.stats().draws, 0, 'unlinked shader leaves halo out');
-    glow1.update('p1', [255, 241, 201], 1);
-    assert.equal(glow1.mesh.visible, false, 'switching lamp on before link completes must not draw or stall');
 
-    // Now finish linking
+    glow1.update('p1', [255, 241, 201], 1);
+    assert.equal(glow1.mesh.visible, false, 'switching lamp on while waiting draws nothing');
+
+    // Simulate many frames passing while still waiting (no timeout!)
+    for (let f = 0; f < 20; f++) frame1.beforeRender();
+    assert.equal(glow1.stats().waiting, true, 'still waiting after many frames');
+    assert.equal(glow1.stats().failed, false, 'never fails just from waiting');
+    assert.equal(glow1.mesh.visible, false);
+
+    // Program finally becomes ready -> very next beforeRender() shows it and records readyMs
+    await new Promise(r => setTimeout(r, 25));
     glowProgramReady = true;
-    await new Promise(r => setTimeout(r, 35));
+    const checksBefore = readyChecks;
+    frame1.beforeRender();
+    assert.equal(readyChecks, checksBefore + 1, 'beforeRender does exactly one cheap readiness check');
     assert.equal(glow1.stats().linked, true);
-    assert.equal(glow1.stats().linkFailed, false);
+    assert.equal(glow1.stats().waiting, false);
+    assert.equal(glow1.stats().failed, false);
+    assert.ok(glow1.stats().readyMs >= 20, `readyMs records time until ready: ${glow1.stats().readyMs}`);
     assert.equal(glowUniformInits, 1);
     assert.equal(glow1.stats().draws, 1);
     assert.equal(glow1.mesh.visible, true);
-    // Glow mesh must NOT be counted as a Low fallback in frame.stats()
     assert.deepEqual(frame1.stats().low, {});
     assert.equal(frame1.stats().glow.instances, 1);
+
+    // Once ready, beforeRender no longer calls isReady()
+    const checksAfter = readyChecks;
+    frame1.beforeRender();
+    assert.equal(readyChecks, checksAfter, 'no readiness checks once linked');
 
     frame1.dispose();
     glow1.dispose();
 
-    // 4c. Shader that NEVER links: frame.apply() does not wait, halo stays out, stats reports linkFailed
+    // 4c. Real link error (LINK_STATUS === false) reports failed=true, waiting=false, programs=0
     const scene2 = makeWallScene();
     const camera2 = new THREE.PerspectiveCamera(45, 1920 / 962, 0.1, 100);
+    const fakeProg = {};
     const renderer2 = mockRenderer({
+        getContext: () => ({
+            LINK_STATUS: 0x8B82,
+            isContextLost: () => false,
+            getProgramParameter: (p, param) => (p === fakeProg && param === 0x8B82 ? false : true),
+        }),
         *createProgramWarmup(meshes) {
-            const list = Array.isArray(meshes) ? meshes : [meshes];
-            for (const m of list) {
-                if (m.material?.userData?.bakedGlow) {
-                    yield {isReady: () => false, getUniforms() {}};
-                } else {
-                    yield {isReady: () => true, getUniforms() {}};
-                }
+            for (const m of [].concat(meshes)) {
+                if (m.material?.userData?.bakedGlow) yield {program: fakeProg, isReady: () => true, getUniforms() {}};
+                else yield {isReady: () => true, getUniforms() {}};
             }
         },
     });
-    const glow2 = createBakedGlow({renderer: renderer2, scene: scene2, camera: camera2, linkTimeoutMs: 60});
+    const glow2 = createBakedGlow({renderer: renderer2, scene: scene2, camera: camera2});
     glow2.setLamps([{id: 'p1', position: [0, 1, 0], kind: 'point', radius: 0.1}]);
     glow2.update('p1', [255, 241, 201], 1);
-    const frame2 = createBakedFrame({
-        renderer: renderer2, scene: scene2, plan: {buildings: []},
-        manifest: {page: 64, pages: 1}, sum: {texture: new THREE.DataArrayTexture()},
-        camera: camera2, glow: glow2,
-    });
-    const t0 = performance.now();
-    await frame2.apply();
-    assert.ok(performance.now() - t0 < 40, 'frame.apply() did not wait on unlinked glow shader');
-    assert.equal(glow2.mesh.visible, false);
-    await new Promise(r => setTimeout(r, 110));
     assert.equal(glow2.stats().linked, false);
-    assert.equal(glow2.stats().linkFailed, true);
+    assert.equal(glow2.stats().waiting, false);
+    assert.equal(glow2.stats().failed, true, 'real LINK_STATUS=false reports failed=true');
     assert.equal(glow2.stats().programs, 0);
     assert.equal(glow2.stats().draws, 0);
     assert.equal(glow2.mesh.visible, false);
-    frame2.dispose();
     glow2.dispose();
+
+    // 4d. Throw during warm/isReady reports failed=true, waiting=false
+    const renderer3 = mockRenderer({
+        *createProgramWarmup() { throw new Error('driver crash'); },
+    });
+    const glow3 = createBakedGlow({renderer: renderer3, scene: new THREE.Scene(), camera: camera2});
+    glow3.setLamps([{id: 'p1', position: [0, 1, 0], kind: 'point', radius: 0.1}]);
+    glow3.update('p1', [255, 241, 201], 1);
+    assert.equal(glow3.stats().failed, true);
+    assert.equal(glow3.stats().waiting, false);
+    assert.equal(glow3.stats().programs, 0);
+    glow3.dispose();
 }
 
 // =========================================================================
@@ -311,12 +407,10 @@ function makeWallScene() {
     assert.equal(glow.stats().instances, 2);
     assert.equal(glow.mesh.visible, true);
 
-    const lostEv = new Event('webglcontextlost');
-    renderer.domElement.dispatchEvent(lostEv);
+    renderer.domElement.dispatchEvent(new Event('webglcontextlost'));
     assert.equal(glow.mesh.visible, false);
     assert.equal(glow.stats().draws, 0);
 
-    // Lamp changes while lost are remembered
     glow.update('b', [255, 241, 201], 0);
     const beforeVer = glow.mesh.geometry.attributes.iPosRad.data.version;
 
@@ -341,8 +435,6 @@ if (typeof globalThis.gc !== 'function') {
     throw new Error('GC test requires --expose-gc');
 }
 
-// Verify repeated setLamps drops old input lamp objects and old grown buffers,
-// and dispose drops references to scene, lamps, and buffers.
 let sceneRef, lampRef, oldGeoRef, glow;
 (() => {
     const scene = new THREE.Scene();
@@ -365,7 +457,6 @@ let sceneRef, lampRef, oldGeoRef, glow;
         glow.update('old_0', [255, 241, 201], 1);
         oldGeoRef = new WeakRef(glow.mesh.geometry);
     })();
-    // Replace with larger batch -> forces buffer grow & old geometry disposal
     for (let round = 0; round < 5; round++) {
         const nextBatch = Array.from({length: 40 + round * 30}, (_, i) => ({
             id: `new_${round}_${i}`, position: [i * 0.2, 2, 0], kind: 'point', radius: 0.1,
@@ -397,7 +488,6 @@ GPU_HTML = r"""<!DOCTYPE html>
 </script></head><body><script type="module">
 import * as THREE from 'three';
 import {createBakedGlow} from '/static/twin/baked/glow.js';
-import {createBakedFrame} from '/static/twin/baked/frame.js';
 import {createReflections} from '/static/twin/baked/reflections.js';
 
 const W = 640, H = 360;
@@ -437,6 +527,14 @@ function diffStats(a, b) {
   return {maxDiff, meanDiff: sumDiff / (W * H), changedPx, changedFrac: changedPx / (W * H)};
 }
 
+async function waitLinked(glow) {
+  for (let t = 0; t < 200; t++) {
+    glow.beforeRender();
+    if (glow.stats().linked) return;
+    await new Promise(r => setTimeout(r, 10));
+  }
+}
+
 window.runGpuTests = async () => {
   const renderer = new THREE.WebGLRenderer({antialias: false, preserveDrawingBuffer: true});
   renderer.setSize(W, H, false);
@@ -453,58 +551,55 @@ window.runGpuTests = async () => {
   const results = {};
 
   // =========================================================================
-  // GPU 1: 30 mixed lamps -> 1 draw, 1 program, 0 compiles on light/exposure/camera/RT change
+  // GPU 1: 40 mixed lamps + 60 patches = 100 instances -> 1 draw, 1 program, 0 compiles on changes
   // =========================================================================
   {
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0.03, 0.04, 0.07);
     const camera = new THREE.PerspectiveCamera(45, W / H, 0.1, 100);
-    camera.position.set(0, 2, 16);
+    camera.position.set(0, 2, 18);
     camera.lookAt(0, 2, 0);
     camera.updateMatrixWorld(true);
 
     const glow = createBakedGlow({renderer, scene, camera});
-    const lamps = [];
-    for (let i = 0; i < 30; i++) {
-      const col = (i % 6) - 2.5, row = Math.floor(i / 6) - 2;
+    const items = [];
+    for (let i = 0; i < 40; i++) {
+      const col = (i % 8) - 3.5, row = Math.floor(i / 8) - 2;
       const kind = i % 3 === 0 ? 'point' : i % 3 === 1 ? 'line' : 'area';
-      lamps.push({
-        id: `m${i}`,
-        position: [col * 2.0, 2.0 + row * 1.1, 0],
-        kind,
-        axis: [0.4, 0, 0],
-        u: [0.25, 0, 0],
-        v: [0, 0.15, 0],
-        normal: [0, 0, 1],
-        radius: 0.08,
+      items.push({
+        id: `m${i}`, position: [col * 1.8, 2.0 + row * 1.1, 0.2], kind,
+        axis: [0.35, 0, 0], u: [0.22, 0, 0], v: [0, 0.14, 0], normal: [0, 0, 1], radius: 0.08,
       });
     }
-    glow.setLamps(lamps);
-    // Warm up
+    for (let i = 0; i < 60; i++) {
+      const lampIdx = i % 40;
+      const col = (i % 10) - 4.5, row = Math.floor(i / 10) - 2.5;
+      items.push({
+        id: `p${i}`, lamp: `m${lampIdx}`, kind: 'patch',
+        position: [col * 1.4, 2.0 + row * 0.9, 0], normal: [0, 0, 1], h: 0.2, e: [10, 8, 5],
+      });
+    }
+    glow.setLamps(items);
     glow.warm(renderer, scene, camera);
-    for (let t = 0; t < 100 && !glow.stats().linked; t++) await new Promise(r => setTimeout(r, 10));
+    await waitLinked(glow);
 
-    // All off -> 0 calls
     renderer.info.reset();
     renderer.render(scene, camera);
     const callsAllOff = renderer.info.render.calls;
 
-    // Turn all 30 on -> exactly 1 draw, 1 program
-    for (let i = 0; i < 30; i++) glow.update(`m${i}`, [255, 241, 201], 1.0);
-    const linksBeforeFirstDraw = linkCalls;
+    for (let i = 0; i < 40; i++) glow.update(`m${i}`, [255, 241, 201], 1.0);
+    const instances100 = glow.stats().instances;
     renderer.info.reset();
     renderer.render(scene, camera);
-    const calls30 = renderer.info.render.calls;
-    const tris30 = renderer.info.render.triangles;
-    const linksAfterFirstDraw = linkCalls;
+    const calls100 = renderer.info.render.calls;
+    const tris100 = renderer.info.render.triangles;
 
-    // Change lights, colours, levels, exposure, camera, AND render to a second RenderTarget -> 0 new links!
     const linksBeforeChanges = linkCalls;
-    for (let i = 0; i < 30; i++) glow.update(`m${i}`, [100, 255, 220], i % 2 === 0 ? 1.0 : 0.0);
+    for (let i = 0; i < 40; i++) glow.update(`m${i}`, [100, 255, 220], i % 2 === 0 ? 1.0 : 0.0);
     renderer.toneMappingExposure = 1.0;
     renderer.render(scene, camera);
     const ortho = new THREE.OrthographicCamera(-8, 8, 5, -5, 0.1, 100);
-    ortho.position.set(0, 2, 16);
+    ortho.position.set(0, 2, 18);
     ortho.lookAt(0, 2, 0);
     renderer.render(scene, ortho);
     const rt = new THREE.WebGLRenderTarget(128, 128, {type: THREE.HalfFloatType});
@@ -515,12 +610,11 @@ window.runGpuTests = async () => {
     renderer.toneMappingExposure = 1.2;
     const linksAfterChanges = linkCalls;
 
-    results.mixed30 = {
+    results.mixed100 = {
       callsAllOff,
-      calls30,
-      tris30,
-      linksBeforeFirstDraw,
-      linksAfterFirstDraw,
+      calls100,
+      tris100,
+      instances: instances100,
       newLinksOnChanges: linksAfterChanges - linksBeforeChanges,
       linked: glow.stats().linked,
       programs: glow.stats().programs,
@@ -530,70 +624,200 @@ window.runGpuTests = async () => {
   }
 
   // =========================================================================
-  // GPU 2: Lamp behind a wall adds nothing; lamp ON a wall is not cut in half
+  // GPU 2: Wall depth (behind wall, on wall, patch flat grazing angle, patch occlusion)
   // =========================================================================
   {
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0.02, 0.03, 0.05);
     const wall = new THREE.Mesh(
-      new THREE.PlaneGeometry(8, 5),
+      new THREE.PlaneGeometry(12, 6),
       new THREE.MeshBasicMaterial({color: 0x222226, side: THREE.DoubleSide})
     );
-    wall.position.set(0, 0, 0);
     scene.add(wall);
 
     const camera = new THREE.PerspectiveCamera(45, W / H, 0.1, 100);
-    // View wall at a 35-degree angle to test that a wall-mounted lamp is NOT cut in half
     camera.position.set(2.5, 0, 4.2);
     camera.lookAt(0, 0, 0);
     camera.updateMatrixWorld(true);
 
     const glow = createBakedGlow({renderer, scene, camera});
     glow.warm(renderer, scene, camera);
-    for (let t = 0; t < 100 && !glow.stats().linked; t++) await new Promise(r => setTimeout(r, 10));
+    await waitLinked(glow);
 
-    // Baseline without glow
     renderer.render(scene, camera);
     const baseBuf = readAll(renderer);
 
-    // 2a. Lamp behind the wall (z = -0.35) -> must add NOTHING!
-    glow.setLamps([{id: 'behind', position: [0, 0, -0.35], kind: 'point', radius: 0.1}]);
-    glow.update('behind', [255, 241, 201], 1.0);
+    // 2a. Lamp behind the wall -> adds NOTHING (head-on 0.35 m behind, and 35 deg angled 0.9 m behind)
+    camera.position.set(0, 0, 4.5);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld(true);
     renderer.render(scene, camera);
-    const behindBuf = readAll(renderer);
-    const behindDiff = diffStats(behindBuf, baseBuf);
+    const headBaseBuf = readAll(renderer);
+    glow.setLamps([{id: 'behind_head', position: [0, 0, -0.35], kind: 'point', radius: 0.1}]);
+    glow.update('behind_head', [255, 241, 201], 1.0);
+    renderer.render(scene, camera);
+    const behindHeadDiff = diffStats(readAll(renderer), headBaseBuf);
 
-    // 2b. Lamp ON the wall (z = +0.10 in front of wall, viewed at 35 deg) -> symmetric left/right halo, NOT cut in half!
+    camera.position.set(2.5, 0, 4.2);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld(true);
+    glow.setLamps([{id: 'behind_ang', position: [0, 0, -0.95], kind: 'point', radius: 0.1}]);
+    glow.update('behind_ang', [255, 241, 201], 1.0);
+    renderer.render(scene, camera);
+    const behindDiff = diffStats(readAll(renderer), baseBuf);
+    behindDiff.maxDiff = Math.max(behindDiff.maxDiff, behindHeadDiff.maxDiff);
+    behindDiff.changedPx += behindHeadDiff.changedPx;
+
+    // 2b. Lamp ON the wall at 35 deg -> symmetric, not cut in half
     glow.setLamps([{id: 'onwall', position: [0, 0, 0.10], kind: 'point', normal: [0, 0, 1], radius: 0.1}]);
     glow.update('onwall', [255, 241, 201], 1.0);
     renderer.render(scene, camera);
     const onWallBuf = readAll(renderer);
     const proj = new THREE.Vector3(0, 0, 0.10).project(camera);
-    const cx = Math.round((proj.x * 0.5 + 0.5) * W);
-    const cy = Math.round((proj.y * 0.5 + 0.5) * H);
-
-    const sampleSide = dx => {
+    const cx = Math.round((proj.x * 0.5 + 0.5) * W), cy = Math.round((proj.y * 0.5 + 0.5) * H);
+    const sampleSide = (buf, base, dx) => {
       let sum = 0, n = 0;
-      for (let oy = -4; oy <= 4; oy++) {
-        for (let ox = -2; ox <= 2; ox++) {
-          const x = Math.min(W - 1, Math.max(0, cx + dx + ox));
-          const y = Math.min(H - 1, Math.max(0, cy + oy));
-          const i = (y * W + x) * 4;
-          const d = (onWallBuf[i] - baseBuf[i] + onWallBuf[i + 1] - baseBuf[i + 1] + onWallBuf[i + 2] - baseBuf[i + 2]) / (3 * 255);
-          sum += d; n++;
-        }
+      for (let oy = -4; oy <= 4; oy++) for (let ox = -2; ox <= 2; ox++) {
+        const x = Math.min(W - 1, Math.max(0, cx + dx + ox)), y = Math.min(H - 1, Math.max(0, cy + oy));
+        const i = (y * W + x) * 4;
+        sum += (buf[i] - base[i] + buf[i + 1] - base[i + 1] + buf[i + 2] - base[i + 2]) / (3 * 255); n++;
       }
       return sum / n;
     };
-    const leftAdded = sampleSide(-14);
-    const rightAdded = sampleSide(+14);
+    const leftAdded = sampleSide(onWallBuf, baseBuf, -14), rightAdded = sampleSide(onWallBuf, baseBuf, +14);
+
+    // 2c. Patch facing away adds NOTHING
+    glow.setLamps([{id: 'patch_back', kind: 'patch', position: [0, 0, 0], normal: [0, 0, -1], h: 0.2, e: [20, 16, 10]}]);
+    glow.update('patch_back', [255, 241, 201], 1.0);
+    renderer.render(scene, camera);
+    const patchBackDiff = diffStats(readAll(renderer), baseBuf);
+
+    // 2d. Patch on wall seen at a flat 76-degree angle must NOT be cut by the wall!
+    camera.position.set(4.8, 0, 1.2);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld(true);
+    glow.setLamps([]);
+    renderer.render(scene, camera);
+    const flatBase = readAll(renderer);
+    glow.setLamps([{id: 'patch_flat', kind: 'patch', position: [0, 0, 0], normal: [0, 0, 1], h: 0.2, e: [24, 18, 10]}]);
+    glow.update('patch_flat', [255, 241, 201], 1.0);
+    renderer.render(scene, camera);
+    const flatBuf = readAll(renderer);
+    const pFlat = new THREE.Vector3(0, 0, 0).project(camera);
+    const fcx = Math.round((pFlat.x * 0.5 + 0.5) * W), fcy = Math.round((pFlat.y * 0.5 + 0.5) * H);
+    const sampleAt = (buf, base, sx, sy) => {
+      let sum = 0, n = 0;
+      for (let oy = -3; oy <= 3; oy++) for (let ox = -1; ox <= 1; ox++) {
+        const x = Math.min(W - 1, Math.max(0, sx + ox)), y = Math.min(H - 1, Math.max(0, sy + oy));
+        const i = (y * W + x) * 4;
+        sum += (buf[i] - base[i] + buf[i + 1] - base[i + 1] + buf[i + 2] - base[i + 2]) / (3 * 255); n++;
+      }
+      return sum / n;
+    };
+    const flatNear = sampleAt(flatBuf, flatBase, fcx + 12, fcy);
+    const flatFar = sampleAt(flatBuf, flatBase, fcx - 12, fcy);
+
+    // 2e. Patch hidden by a pillar standing in front of the wall
+    camera.position.set(0, 0, 4.5);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld(true);
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.4, 3.0, 0.4), new THREE.MeshBasicMaterial({color: 0x151518}));
+    pillar.position.set(0, 0, 0.8);
+    scene.add(pillar);
+    glow.setLamps([]);
+    renderer.render(scene, camera);
+    const occBase = readAll(renderer);
+    glow.setLamps([{id: 'patch_occ', kind: 'patch', position: [0, 0, 0], normal: [0, 0, 1], h: 0.2, e: [24, 18, 10]}]);
+    glow.update('patch_occ', [255, 241, 201], 1.0);
+    renderer.render(scene, camera);
+    const occBuf = readAll(renderer);
+    const onPillar = sampleAt(occBuf, occBase, W >> 1, H >> 1);
+    const besidePillar = sampleAt(occBuf, occBase, (W >> 1) + 42, H >> 1);
+
     results.wallDepth = {
       behindMaxDiff: behindDiff.maxDiff,
       behindChangedPx: behindDiff.changedPx,
-      leftAdded,
-      rightAdded,
+      leftAdded, rightAdded,
       ratio: Math.min(leftAdded, rightAdded) / Math.max(leftAdded, rightAdded, 1e-6),
+      patchBackMaxDiff: patchBackDiff.maxDiff,
+      flatNear, flatFar,
+      flatRatio: Math.min(flatNear, flatFar) / Math.max(flatNear, flatFar, 1e-6),
+      onPillar, besidePillar,
     };
+    glow.dispose();
+  }
+
+  // =========================================================================
+  // GPU 2b (Item 2): Bulb with a post, 12 angles -> NO step over bulb or down post!
+  // =========================================================================
+  {
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0.02, 0.025, 0.04);
+    const bulbR = 0.12, bulbY = 1.5;
+    // Matte gray bulb and post so added light is clearly measurable everywhere on them
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(bulbR, 24, 16), new THREE.MeshBasicMaterial({color: 0x404044}));
+    bulb.position.set(0, bulbY, 0);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, bulbY, 16), new THREE.MeshBasicMaterial({color: 0x35353a}));
+    post.position.set(0, bulbY * 0.5, 0);
+    scene.add(bulb, post);
+
+    const camera = new THREE.PerspectiveCamera(45, W / H, 0.1, 100);
+    const glow = createBakedGlow({renderer, scene, camera});
+    glow.setLamps([{id: 'floor', position: [0, bulbY, 0], kind: 'point', radius: bulbR}]);
+    glow.warm(renderer, scene, camera);
+    await waitLinked(glow);
+
+    let maxBulbStep = 0, maxPostStep = 0, minBulbAdded = 1, worstAngle = -1;
+    for (let a = 0; a < 12; a++) {
+      const az = (a / 12) * Math.PI * 2;
+      // Vary elevation across angles: level, looking down (+0.7m), looking up (-0.5m)
+      const elev = [0, 0.6, -0.45, 0.25][a % 4];
+      const dist = 3.2;
+      camera.position.set(Math.cos(az) * dist, bulbY + elev, Math.sin(az) * dist);
+      camera.lookAt(0, bulbY - 0.1, 0);
+      camera.updateMatrixWorld(true);
+
+      glow.update('floor', [255, 241, 201], 0);
+      renderer.render(scene, camera);
+      const base = readAll(renderer);
+
+      glow.update('floor', [255, 241, 201], 1);
+      renderer.render(scene, camera);
+      const lit = readAll(renderer);
+
+      const pBulb = new THREE.Vector3(0, bulbY, 0).project(camera);
+      const bx = Math.round((pBulb.x * 0.5 + 0.5) * W), by = Math.round((pBulb.y * 0.5 + 0.5) * H);
+      const pxPerM = (H * 0.5) / Math.tan(Math.PI / 8) / dist;
+      const rPx = Math.round(bulbR * pxPerM);
+
+      const addedAt = (x, y) => {
+        const cx = Math.min(W - 1, Math.max(0, x)), cy = Math.min(H - 1, Math.max(0, y));
+        const i = (cy * W + cx) * 4;
+        return (lit[i] - base[i] + lit[i + 1] - base[i + 1] + lit[i + 2] - base[i + 2]) / (3 * 255);
+      };
+
+      // Scan horizontally across the entire bulb diameter (left rim -> center -> right rim)
+      // A depth cut ("yellow bite") produces a sudden adjacent-pixel step down to 0!
+      let prev = addedAt(bx - rPx - 2, by);
+      for (let dx = -rPx - 1; dx <= rPx + 2; dx++) {
+        const cur = addedAt(bx + dx, by);
+        const step = Math.abs(cur - prev);
+        if (step > maxBulbStep) { maxBulbStep = step; worstAngle = a; }
+        if (Math.abs(dx) <= rPx - 2 && cur < minBulbAdded) minBulbAdded = cur;
+        prev = cur;
+      }
+
+      // Scan vertically down the post from bulb center down 50 px (gl.readPixels y=0 is bottom!)
+      let prevP = addedAt(bx, by);
+      for (let dy = 1; dy <= 55; dy++) {
+        const cur = addedAt(bx, by - dy);
+        // Should decay smoothly (no sudden drop/step across the post!)
+        const step = Math.abs(cur - prevP);
+        if (step > maxPostStep) { maxPostStep = step; worstAngle = a; }
+        prevP = cur;
+      }
+    }
+    results.bulbPost12 = {maxBulbStep, maxPostStep, minBulbAdded, worstAngle};
     glow.dispose();
   }
 
@@ -610,7 +834,7 @@ window.runGpuTests = async () => {
 
     const glow = createBakedGlow({renderer, scene, camera});
     glow.warm(renderer, scene, camera);
-    for (let t = 0; t < 100 && !glow.stats().linked; t++) await new Promise(r => setTimeout(r, 10));
+    await waitLinked(glow);
 
     renderer.render(scene, camera);
     const baseBuf = readAll(renderer);
@@ -618,8 +842,7 @@ window.runGpuTests = async () => {
     glow.setLamps([{id: 'near', position: [0, 0, 0], kind: 'point', radius: 0.12}]);
     glow.update('near', [255, 241, 201], 1.0);
     renderer.render(scene, camera);
-    const nearBuf = readAll(renderer);
-    const nearDiff = diffStats(nearBuf, baseBuf);
+    const nearDiff = diffStats(readAll(renderer), baseBuf);
 
     results.sizeLimit = {
       changedFrac: nearDiff.changedFrac,
@@ -638,7 +861,7 @@ window.runGpuTests = async () => {
     const camera = new THREE.PerspectiveCamera(45, W / H, 0.1, 100);
     const glow = createBakedGlow({renderer, scene, camera});
     glow.warm(renderer, scene, camera);
-    for (let t = 0; t < 100 && !glow.stats().linked; t++) await new Promise(r => setTimeout(r, 10));
+    await waitLinked(glow);
 
     glow.setLamps([{
       id: 'panel', position: [0, 0, 0], kind: 'area',
@@ -653,10 +876,7 @@ window.runGpuTests = async () => {
       renderer.render(scene, camera);
       return readCenterPatch(renderer, W >> 1, H >> 1, 24).mean;
     };
-    const frontMean = measureAt(0, 0, 5);
-    const edgeMean = measureAt(5, 0, 0.05);
-    const backMean = measureAt(0, 0, -5);
-    results.areaFacing = {frontMean, edgeMean, backMean};
+    results.areaFacing = {frontMean: measureAt(0, 0, 5), edgeMean: measureAt(5, 0, 0.05), backMean: measureAt(0, 0, -5)};
     glow.dispose();
   }
 
@@ -671,19 +891,17 @@ window.runGpuTests = async () => {
     camera.lookAt(0, 1.5, 0);
     camera.updateMatrixWorld(true);
 
-    // Put a super-bright lamp right next to the yard reflection probe centre (0, 1.5, 0)
     const glow = createBakedGlow({renderer, scene, camera});
     glow.setLamps([{id: 'probe_lamp', position: [0, 1.5, -1.0], kind: 'point', radius: 0.2}]);
     glow.update('probe_lamp', [255, 241, 201], 1.0);
     glow.warm(renderer, scene, camera);
-    for (let t = 0; t < 100 && !glow.stats().linked; t++) await new Promise(r => setTimeout(r, 10));
+    await waitLinked(glow);
 
     const plan = {buildings: [], site: {lot: [[-10, -10], [10, -10], [10, 10], [-10, 10]]}};
     const refl = createReflections({renderer, scene, plan, camera, size: 32});
     const linksBefore = linkCalls;
     for (let i = 0; i < 40; i++) refl.step({still: true});
     const avg = refl.uniforms.bakedPlaceAvg.value[0];
-    // Background is (0.01, 0.01, 0.01) — if glow leaked into the capture, avg would spike way above 0.05
     results.captureExclusion = {
       avgR: avg.x, avgG: avg.y, avgB: avg.z,
       reflectionExcludeFlag: glow.mesh.userData.reflectionExclude,
@@ -709,7 +927,7 @@ window.runGpuTests = async () => {
     glow.setLamps([{id: 'ctx', position: [0, 0, 0], kind: 'point', radius: 0.1}]);
     glow.update('ctx', [255, 241, 201], 1.0);
     glow.warm(renderer, scene, camera);
-    for (let t = 0; t < 100 && !glow.stats().linked; t++) await new Promise(r => setTimeout(r, 10));
+    await waitLinked(glow);
     renderer.render(scene, camera);
     const beforeLoss = readCenterPatch(renderer, W >> 1, H >> 1, 16).max;
 
@@ -719,7 +937,7 @@ window.runGpuTests = async () => {
       await new Promise(r => setTimeout(r, 30));
       loseExt.restoreContext();
       await restored;
-      for (let t = 0; t < 100 && !glow.stats().linked; t++) await new Promise(r => setTimeout(r, 10));
+      await waitLinked(glow);
       renderer.render(scene, camera);
     }
     const afterRestore = readCenterPatch(renderer, W >> 1, H >> 1, 16).max;
@@ -791,17 +1009,26 @@ def run_gpu():
         finally:
             httpd.shutdown()
 
-    m30 = res['mixed30']
-    assert m30['callsAllOff'] == 0, f'Expected 0 draws when all off: {m30}'
-    assert m30['calls30'] == 1, f'Expected 1 draw for 30 mixed lamps: {m30}'
-    assert m30['tris30'] == 30 * 8, f'Expected 240 triangles for 30 octagonal halos: {m30}'
-    assert m30['linked'] is True and m30['programs'] == 1 and m30['textureUnits'] <= 1, f'Program/texture mismatch: {m30}'
-    assert m30['newLinksOnChanges'] == 0, f'Light/exposure/camera/RT change compiled a new program: {m30}'
+    m100 = res['mixed100']
+    assert m100['callsAllOff'] == 0, f'Expected 0 draws when all off: {m100}'
+    assert m100['instances'] == 100, f'Expected 100 active instances (40 lamps + 60 patches): {m100}'
+    assert m100['calls100'] == 1, f'Expected 1 draw for 100 lamps+patches: {m100}'
+    assert m100['tris100'] == 100 * 8, f'Expected 800 triangles for 100 octagonal halos: {m100}'
+    assert m100['linked'] is True and m100['programs'] == 1 and m100['textureUnits'] <= 1, f'Program/texture mismatch: {m100}'
+    assert m100['newLinksOnChanges'] == 0, f'Light/exposure/camera/RT change compiled a new program: {m100}'
 
     wd = res['wallDepth']
     assert wd['behindMaxDiff'] == 0 and wd['behindChangedPx'] == 0, f'Lamp behind wall bled through: {wd}'
     assert wd['leftAdded'] > 0.05 and wd['rightAdded'] > 0.05, f'Lamp on wall too dim or missing: {wd}'
-    assert wd['ratio'] > 0.70, f'Lamp on wall appears cut in half (left={wd["leftAdded"]:.4f}, right={wd["rightAdded"]:.4f}): {wd}'
+    assert wd['ratio'] > 0.70, f'Lamp on wall appears cut in half: {wd}'
+    assert wd['patchBackMaxDiff'] == 0, f'Patch facing away added light: {wd}'
+    assert wd['flatNear'] > 0.04 and wd['flatFar'] > 0.04 and wd['flatRatio'] > 0.65, f'Flat-angle wall cut the patch: {wd}'
+    assert wd['onPillar'] < 0.005 and wd['besidePillar'] > 0.08, f'Pillar in front did not hide patch cleanly: {wd}'
+
+    bp = res['bulbPost12']
+    assert bp['minBulbAdded'] > 0.15, f'Halo missing over bulb (possible bite): {bp}'
+    assert bp['maxBulbStep'] < 0.08, f'Hard step over bulb across 12 angles: {bp}'
+    assert bp['maxPostStep'] < 0.08, f'Hard step down post across 12 angles: {bp}'
 
     sl = res['sizeLimit']
     assert sl['changedFrac'] <= 0.04, f'Close-up halo filled too much of screen ({sl["changedFrac"]:.4f}): {sl}'
@@ -820,10 +1047,13 @@ def run_gpu():
     assert cl['linked'] is True and cl['afterRestore'] > 0.25, f'Halo did not recover after context restore: {cl}'
 
     print('WebGL2 GPU glow tests passed:', json.dumps({
-        'mixed30Calls': m30['calls30'],
-        'mixed30Tris': m30['tris30'],
-        'newLinksOnChanges': m30['newLinksOnChanges'],
+        'mixed100Calls': m100['calls100'],
+        'mixed100Tris': m100['tris100'],
+        'newLinksOnChanges': m100['newLinksOnChanges'],
         'wallSymmetryRatio': round(wd['ratio'], 3),
+        'patchFlatRatio': round(wd['flatRatio'], 3),
+        'patchOcclusion': [round(wd['onPillar'], 4), round(wd['besidePillar'], 3)],
+        'bulbPost12Steps': [round(bp['maxBulbStep'], 4), round(bp['maxPostStep'], 4)],
         'closeUpFrac': round(sl['changedFrac'], 4),
         'contextRecovered': round(cl['afterRestore'], 3),
     }))
