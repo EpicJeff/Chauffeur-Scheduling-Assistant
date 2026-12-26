@@ -120,6 +120,7 @@ The projected time is 42 layers x 8 s, about 6 minutes, plus model points at 4 t
 | 35 | Adding the layers up; live lamps and time of day (`static/twin/baked/sum.js`) | Codex | Sum equals the reference within 1/255; no work during an orbit |
 | 36 | Plain surfaces and models under baked light, depth first, merged draws (`static/twin/baked/frame.js`) | Codex | Layers a pixel, draws and triangles on the house copy; hiding and fades as on Low |
 | 41 | Rich surfaces, lamp glow, smooth edges. Needs real layers from 34 | Gemini | Pictures against High; texture units |
+| 42 | Plants and trees: captured normals and openness on the cards, self-shadow, shade from neighbours, crown-shaped ground shadows (`static/twin/baked/plants.js`) | Gemini | Crown brightness, spread and shadow area against High; redraw time |
 | 37 | Sun shadow into the light pages | Gemini | Pictures over a day; cost of a page |
 | 38 | Baked as a choice, off by default; out of date and unsupported messages | Codex | Tests, and pictures in the views the owner uses |
 | 9 | Review, land as a piece, panel readings | Claude | 33 ms go, 33 to 50 owner decides, above 50 stop |
