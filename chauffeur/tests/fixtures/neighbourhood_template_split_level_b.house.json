@@ -748,7 +748,7 @@
               21,
               4.45
             ],
-            "height": 8.75,
+            "height": 7.5,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -781,7 +781,7 @@
               21,
               19.55
             ],
-            "height": 8.75,
+            "height": 7.5,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -814,7 +814,7 @@
               7,
               19.55
             ],
-            "height": 8.75,
+            "height": 7.5,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -1086,7 +1086,7 @@
                 -21,
                 -7.55,
                 7,
-                19.55
+                4.45
               ],
               "plate": 17.5,
               "pitch": 4,
@@ -1098,7 +1098,9 @@
                 {
                   "overhang_ft": 0.6
                 },
-                {},
+                {
+                  "overhang_ft": 0
+                },
                 {}
               ]
             },
@@ -1165,13 +1167,13 @@
               "level": "upper",
               "kind": "gable",
               "rect": [
-                7,
+                -21.25,
                 4.45,
                 21,
                 19.55
               ],
-              "plate": 19,
-              "pitch": 4,
+              "plate": 17.75,
+              "pitch": 5,
               "overhang": 1.25,
               "pitch_source": "photos",
               "ridge": "y",
@@ -1180,7 +1182,7 @@
                 {},
                 {},
                 {
-                  "overhang_ft": 0
+                  "overhang_ft": 1
                 }
               ]
             }
@@ -1369,7 +1371,7 @@
       }
     }
   },
-  "size": 12207,
+  "size": 12227,
   "state": {
     "place": {
       "buildings": [
@@ -1381,7 +1383,7 @@
             "storeys": 2,
             "wall_height": 8.5,
             "roof": "gable",
-            "pitch": 4,
+            "pitch": 5,
             "door_side": "front"
           }
         }

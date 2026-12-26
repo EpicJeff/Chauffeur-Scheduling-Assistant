@@ -18,14 +18,15 @@ const revisedRoofs={
  contemporary_farmhouse_c:['front-porch-shed','left-garage-gable','rear-bump-shed'],
  modern_box_a:['porch-shed','alley-shed'],
  modern_box_b:['entry-shed','corner-canopy','rear-shed'],
- split_level_b:['garage-shed','living-hip','living-east-hip'],
+ split_level_b:['garage-shed','living-hip','living-east-hip','bedroom-gable','rear-gable'],
  split_level_c:['garage-pent','living-hip','right-return-hip'],
  neo_traditional_a:['porch-skirt','garage-wing-roof'],
  neo_traditional_d:['mudroom-hip'],
- suburban_1990s_b:['garage-wall-roof'],
+ suburban_1990s_b:['garage-wall-roof','lower-front'],
  suburban_1990s_c:['rear-wall-saddle'],
  suburban_1990s_d:['left-wing','left-rear-roof','single-roof','garage-skirt'],
  suburban_1990s_e:['garage-roof'],
+ suburban_garage_a:['entry-shed','main-hip','upper-cross'],
  suburban_garage_c:['garage-skirt','middle-skirt','right-entry-skirt','back-entry-skirt','right-wing-hip','rear-hip','entry-gable'],
 };
 // 1990s C's parent roof changed only on the rear facet. Its front dormer
@@ -33,11 +34,10 @@ const revisedRoofs={
 const revisedAt=(body,section,upper)=>revisedRoofs[body.id]?.includes(section.id)||
  body.id==='suburban_1990s_c'&&section.id==='body-main'&&upper.id==='rearupper';
 
-// Existing joints outside the two retraces, measured at each of the three
-// depths. Positions are feet from the low end of the named roof edge.
+// Existing joints measured at all three depths. Positions are feet from
+// the low end of the named roof edge.
 const existingJoints={
  craftsman_a:[{joint:'porch-shed / y0',kind:'missing exposed porch fascia',samples:1,max:1,side:'y0',from:11,to:11}],
- neo_traditional_d:[{joint:'mudroom-hip / porch-side',kind:'skirt eave above porch roof',samples:8,max:1.213,side:'y0',from:7.4,to:8.24}],
  suburban_1990s_b:[{joint:'garage-roof / lower-front',kind:'skirt eave above porch roof',samples:10,max:.893,side:'x1',from:.08,to:1.16}],
 };
 const existingBeamOverruns={
@@ -45,95 +45,6 @@ const existingBeamOverruns={
  suburban_1990s_a:{'front-porch / y0 / 0':1.525,'front-porch / y0 / 1':2.225},
  suburban_1990s_e:{'entry-portico / y0 / 0':.25},
  suburban_garage_a:{'entry-porch / y0 / 0':1.725,'entry-porch / y0 / 1':10.675},
-};
-// Existing baked falls. Each run is [length, first station, last station],
-// in feet from wall.from. Fit-specific runs are authored, min, max.
-// A shortened or repaired run may pass within its original bounds.
-const existingFalls={
- contemporary_farmhouse_a:[
-  ['alley-gable','garage-w1',1,[[0.25,0.125,0.125]],[[0.2423,0.1212,0.1212]],[[0.2498,0.1249,0.1249]]],
-  ['alley-gable','garage-w3',1,[[0.25,10.875,10.875]],[[0.2423,7.3909,7.3909]],[[0.2498,14.363,14.363]]],
- ],
- contemporary_farmhouse_b:[
-  ['alley-gable','garage-w1',1,[[0.2494,0.1247,0.1247]],[[0.2469,0.1234,0.1234]],[[0.2482,0.1241,0.1241]]],
- ],
- craftsman_b:[
-  ['alley-gable','garage-w1',1,[[0.25,0.125,0.125]],[[0.2456,0.1228,0.1228]],[[0.2498,0.1249,0.1249]]],
- ],
- craftsman_c:[
-  ['alley-gable','garage-w3',1,[[0.25,18.875,18.875]],[[0.2445,10.1451,10.1451]],[[0.2498,27.6077,27.6077]]],
- ],
- neo_traditional_a:[
-  ['front-cross','garage-w3-1',1,[[0.2433,0.1217,0.1217]]],
-  ['front-cross','upper-w1',1,[[0.2433,0.1217,0.1217]]],
- ],
- neo_traditional_b:[
-  ['main-side-gable','main-w0',1,[[0.25,6.375,6.375],[0.25,20.625,20.625]]],
-  ['main-side-gable','upper-w0',1,[[0.25,6.375,6.375],[0.25,20.625,20.625]]],
-  ['main-side-gable','dormer-w2',0,[[9.5,2.375,11.625]]],
- ],
- neo_traditional_d:[
-  ['left-cross-gable','main-w1',1,[[0.248,12.276,12.276]]],
-  ['mudroom-hip','main-w4',1,[[1.8857,0.1179,1.7679]]],
-  ['mudroom-hip','main-w6',1,[[0.2357,3.1821,3.1821]]],
-  ['main-front-gable','main-w7',1,[[0.25,14.875,14.875]],[[0.2483,7.3236,7.3236]],[[0.2478,22.4284,22.4284]]],
-  ['left-cross-gable','upper-w1',1,[[0.248,12.276,12.276]]],
-  ['main-front-gable','upper-w3',1,[[0.2492,30.2754,30.2754]],[[0.2483,22.7236,22.7236]],[[0.2497,37.8274,37.8274]]],
- ],
- split_level_a:[
-  ['loggia-side-gable','centre-w2',1,[[0.25,21.875,21.875]]],
-  ['loggia-side-gable','centre-w0',1,[],[[0.25,0.125,0.125]],[]],
- ],
- split_level_b:[
-  ['bedroom-gable','left-w1',1,[[15.4147,11.8096,26.9757]],[[11.25,10.375,21.375]],[[19.4702,13.3546,32.5752]]],
-  ['living-east-hip','living-w1',1,[[0.2485,16.7757,16.7757]],[[0.2468,15.1766,15.1766]],[[0.2467,18.3767,18.3767]]],
-  ['bedroom-gable','upper-left-w1',1,[[0.25,11.875,11.875]],[[0.2476,10.2762,10.2762]],[[0.2473,13.4764,13.4764]]],
-  ['bedroom-gable','upper-left-w1-1',1,[[15.1,0.1238,14.9762]],[[11.1,0.1233,10.9767]],[[19.1,0.124,18.976]]],
- ],
- suburban_1990s_a:[
-  ['garage-single-roof','garage-single-level-w0',1,[[0.2449,11.8776,11.8776]]],
-  ['garage-double-roof','garage-w2',1,[[0.249,0.1245,0.1245]]],
- ],
- suburban_1990s_b:[
-  ['garage-wall-roof','garage-w2',1,[[0.25,0.125,0.125]]],
- ],
- suburban_1990s_c:[
-  ['wing-roof','main-w1',1,[[0.25,3.875,3.875]]],
-  ['body-main','rearupper-w0',0,[[8,2.375,10.125]]],
- ],
- suburban_1990s_d:[
-  ['rear-gable','main-w5',1,[[0.2459,8.977,8.977]],[[0.2445,7.7014,7.7014]],[[0.2471,10.2528,10.2528]]],
-  ['single-roof','garage-single-w2',1,[[0.2472,12.9764,12.9764]]],
-  ['nested-cross','upper-w1',1,[[0.25,0.125,0.125]]],
-  ['nested-cross','upper-w3',1,[[0.25,0.875,0.875]]],
-  ['rear-gable','upper-w7',1,[[0.2459,8.977,8.977]],[[0.2445,7.7014,7.7014]],[[0.2471,10.2528,10.2528]]],
- ],
- suburban_1990s_e:[
-  ['garage-roof','main-w3',0,[[0.2495,0.1248,0.1248]],[[0.2497,0.1248,0.1248]],[[0.2494,0.1247,0.1247]]],
-  ['body-right-rear','main-w6',1,[[0.2333,1.2833,1.2833]]],
-  ['body-main','main-w10',1,[[0.248,0.124,0.124]]],
-  ['garage-roof','garage-w2',1,[[0.2447,9.1776,9.1776]]],
-  ['garage-roof','garage-w3',1,[[0.2495,25.0752,25.0752]],[[0.2497,21.3474,21.3474]],[[0.2494,28.8031,28.8031]]],
-  ['garage-roof','garage-w3-1',1,[[0.25,0.125,0.125]]],
-  ['body-right-rear','upper-w4',1,[[0.2333,1.2833,1.2833]]],
-  ['body-main','upper-w8',1,[[0.248,0.124,0.124]]],
- ],
- suburban_garage_a:[
-  ['garage-gable','garage-w3-1',1,[[6.2037,0.1241,6.0796]]],
- ],
- suburban_garage_c:[
-  ['middle-skirt','main-w0',1,[[1.9704,4.8028,6.5269]]],
-  ['right-entry-skirt','main-w0',1,[[5.1722,6.7731,11.6991]]],
-  ['right-wing-hip','main-w0',1,[[0.9852,10.9602,11.6991]]],
-  ['rear-hip','main-w5',1,[[0.2424,0.1212,0.1212]],[[0.2424,0.1212,0.1212]],[[0.25,0.125,0.125]]],
-  ['rear-hip','main-w7',1,[[0.25,7.875,7.875]],[[0.2491,7.8478,7.8478]],[[0.2494,7.856,7.856]]],
-  ['garage-skirt','garage-w3',1,[[0.2488,11.072,11.072]]],
-  ['left-wall-dormer','leftdormer-w1',1,[[0.25,1.875,1.875]]],
-  ['left-wall-dormer','leftdormer-w3-1',1,[[0.25,0.125,0.125]]],
-  ['right-wall-dormer','rightdormer-w1',1,[[0.25,1.875,1.875]]],
-  ['right-wall-dormer','rightdormer-w3-1',1,[[0.25,0.125,0.125]]],
-  ['right-wing-hip','main-w2',1,[],[[0.2458,11.6771,11.6771]],[]],
- ],
 };
 const templatesWithSharedContacts=new Set([
  'contemporary_farmhouse_a','contemporary_farmhouse_b','contemporary_farmhouse_c','craftsman_a',
@@ -143,8 +54,189 @@ const templatesWithSharedContacts=new Set([
  'suburban_garage_c',
 ]);
 
-function wallRoofContacts(body, meshes, skins) {
- const groups=new Map(), sills=new Map();
+const sidingKinds=new Set(['wall_skin','roof-step','gable-skin']);
+function isSiding(hit) {
+ const start=hit.object.userData.faceStarts[hit.faceIndex];
+ return hit.object.geometry.userData.partRanges.some(r=>start>=r.start&&start<r.start+r.count&&sidingKinds.has(r.kind));
+}
+
+// The perpendicular siding ray locates a possible stop. Confirm it along
+// the flow direction so a corner beside a sloping roof isn't itself a dam.
+function hitsSidingDownhill(body,meshes,skins,contact,point,outward,distance) {
+ const {section,height,normal}=contact;
+ const grade=Math.hypot(normal.x,normal.z)/normal.y;
+ if(grade<=.01)return false;
+ const flow=[normal.x,-normal.z].map(v=>v/Math.hypot(normal.x,normal.z));
+ const approach=flow.reduce((sum,v,k)=>sum-v*outward[k],0);
+ if(approach<=.01)return false;
+ const length=distance/approach;
+ const base=body.base||0;
+ const y=(base+height+.05)*ft;
+ const direction=new THREE.Vector3(flow[0],-grade,-flow[1]);
+ const ray=new THREE.Raycaster(new THREE.Vector3(point[0]*ft,y,-point[1]*ft),
+  direction.clone().normalize(),0,(length+.015)*ft*direction.length());
+ const lastY=y-grade*(length+.015)*ft;
+ const hits=ray.intersectObjects([...new Set([...skins.at(y),...skins.at(lastY)])],false);
+ const hit=hits.find(isSiding);
+ if(!hit)return false;
+ const run=hit.distance/(ft*direction.length())-.005;
+ const near=point.map((v,k)=>v+run*flow[k]);
+ const expected=R.sectionHeight(section,...near);
+ if(expected===null||Math.abs(expected-height+run*grade)>.014)return false;
+ const roof=new THREE.Raycaster(new THREE.Vector3(near[0]*ft,(base+expected+.025)*ft,-near[1]*ft),
+  new THREE.Vector3(0,-1,0),0,.04*ft);
+ return !!roof.intersectObjects(meshes,false).length;
+}
+
+// Follow the retained roof upstream under an overhang. Cover at the wall
+// says nothing about whether rain can reach it from farther up the slope.
+function rainReaches(body,meshes,skins,contact,point) {
+ const {section,normal}=contact;
+ const base=body.base||0;
+ const rise=[-normal.x/normal.y,normal.z/normal.y];
+ const grade=Math.hypot(...rise);
+ if(grade<=.01)return false;
+ const uphill=rise.map(v=>v/grade);
+ const down=new THREE.Raycaster(undefined,new THREE.Vector3(0,-1,0));
+ const across=new THREE.Raycaster();
+ const [x0,y0,x1,y1]=R.roofBounds(section);
+ const limit=Math.hypot(x1-x0,y1-y0);
+ let previousHeight=contact.height;
+ const covers=new Set();
+ for(let distance=0;distance<limit;distance+=.125){
+  const at=point.map((v,k)=>v+distance*uphill[k]);
+  const height=R.sectionHeight(section,...at);
+  if(height===null||Math.abs(height-contact.height-distance*grade)>.012)return false;
+  if(distance){
+   const z=(base+(height+previousHeight)/2+.015)*ft;
+   across.ray.origin.set(at[0]*ft,z,-at[1]*ft);
+   across.ray.direction.set(-uphill[0],0,uphill[1]);
+   across.far=.125*ft;
+   if(across.intersectObjects(skins.at(z),false).some(isSiding))return false;
+  }
+  // An uphill path that starts under a baked cover ends where the planes
+  // cross. Beyond the crossing we would be following a separate catchment.
+  for(const other of body.roof.sections){
+   if(other===section)continue;
+   const cover=R.sectionHeight(other,...at);
+   if(cover===null){covers.delete(other);continue;}
+   if(cover<=height){
+    if(covers.has(other))return false;
+    continue;
+   }
+   if(covers.has(other))continue;
+   down.ray.origin.set(at[0]*ft,(base+cover+.025)*ft,-at[1]*ft);
+   down.far=.04*ft;
+   if(down.intersectObjects(meshes,false).length)covers.add(other);
+  }
+  down.ray.origin.set(at[0]*ft,(base+height+.025)*ft,-at[1]*ft);
+  down.far=.04*ft;
+  if(!down.intersectObjects(meshes,false).length)return false;
+  down.ray.origin.y=(base+100)*ft;
+  down.far=(100-height-.03)*ft;
+  if(!down.intersectObjects(meshes,false).length)return true;
+  previousHeight=height;
+ }
+ return false;
+}
+
+// Use the baked siding itself for ends without bearing walls. Group faces
+// by their vertical plane and outward direction before laying out stations.
+function claddingRuns(wallSlots) {
+ const runs=new Map();
+ for(const geometry of wallSlots){
+  const vertices=geometry.attributes.position,index=geometry.index;
+  for(const {kind,start,count} of geometry.userData.partRanges){
+   if(!sidingKinds.has(kind))continue;
+   for(let i=start;i<start+count;i+=3){
+    const [a,b,c]=[0,1,2].map(j=>new THREE.Vector3().fromBufferAttribute(vertices,index.getX(i+j)));
+    const normal=b.clone().sub(a).cross(c.clone().sub(a)).normalize();
+    if(Math.abs(normal.y)>.05||normal.lengthSq()<.5)continue;
+    const outward=[normal.x,-normal.z];
+    if(Math.abs(outward[0])>.99999)outward.splice(0,2,Math.sign(outward[0]),0);
+    if(Math.abs(outward[1])>.99999)outward.splice(0,2,0,Math.sign(outward[1]));
+    const along=[-outward[1],outward[0]];
+    const d=(a.x*outward[0]-a.z*outward[1])/ft;
+    const key=[...outward,d].map(v=>Math.round(v*1000)).join('/');
+    const run=runs.get(key)??{outward,along,d,spans:[]};
+    runs.set(key,run);
+    const stations=[a,b,c].map(v=>(v.x*along[0]-v.z*along[1])/ft);
+    run.spans.push([Math.min(...stations),Math.max(...stations)]);
+   }
+  }
+ }
+ return [...runs.values()].flatMap(run=>{
+  const spans=[];
+  for(const span of run.spans.sort((a,b)=>a[0]-b[0])){
+   const previous=spans.at(-1);
+   if(previous&&span[0]<=previous[1]+.002)previous[1]=Math.max(previous[1],span[1]);
+   else spans.push(span);
+  }
+  return spans.map(([start,end])=>({...run,start,end}));
+ });
+}
+
+function roofEndFalls(body,meshes,skins,wallSlots) {
+ const falls=[],base=body.base||0;
+ const down=new THREE.Raycaster(undefined,new THREE.Vector3(0,-1,0));
+ const across=new THREE.Raycaster();
+ for(const {outward,along,d,start,end} of claddingRuns(wallSlots)){
+  const length=end-start;
+  if(length<.001)continue;
+  const intervals=Math.ceil(length/.25),step=length/intervals;
+  const groups=new Map();
+  for(let i=0;i<intervals;i++){
+   const station=start+(i+.5)*step;
+   const border=outward.map((v,k)=>v*d+along[k]*station);
+   // Bearing walls, including their mitred ends, have their own probes.
+   const withinWall=border.map((v,k)=>v-.015*outward[k]);
+   if(body.walls.some(w=>{
+    if(w.footprint&&contains(w.footprint,withinWall))return true;
+    const tangent=w.to.map((v,k)=>(v-w.from[k])/wallLength(w));
+    const alongWall=border.reduce((sum,v,k)=>sum+(v-w.from[k])*tangent[k],0);
+    const fromWall=border.reduce((sum,v,k)=>sum+(v-w.from[k])*outward[k],0);
+    return Math.abs(tangent[0]*outward[0]+tangent[1]*outward[1])<.01&&
+     Math.abs(fromWall)<=(w.footprint?w.thickness/2:0)+.04&&alongWall>=0&&alongWall<=wallLength(w);
+   }))continue;
+   const point=border.map((v,k)=>v+outward[k]*.038);
+   for(const section of body.roof.sections){
+    const height=R.sectionHeight(section,...point);
+    if(height===null)continue;
+    const inner=point.map((v,k)=>v-outward[k]*.015);
+    if((R.sectionHeight(section,...inner)??Infinity)>=height-.00015)continue;
+    down.ray.origin.set(point[0]*ft,(base+height+.02)*ft,-point[1]*ft);
+    down.far=.032*ft;
+    const [hit]=down.intersectObjects(meshes,false);
+    if(!hit)continue;
+    const z=(base+height+.05)*ft;
+    across.ray.origin.set(point[0]*ft,z,-point[1]*ft);
+    across.ray.direction.set(-outward[0],0,outward[1]);
+    across.far=.05*ft;
+    const siding=across.intersectObjects(skins.at(z),false).find(isSiding);
+    if(!siding)continue;
+    const contact={section,height,normal:hit.face.normal};
+    if(!hitsSidingDownhill(body,meshes,skins,contact,point,outward,siding.distance/ft)||
+     !rainReaches(body,meshes,skins,contact,point))continue;
+    if(!groups.has(section.id))groups.set(section.id,[]);
+    groups.get(section.id).push(i);
+   }
+  }
+  for(const [section,indices] of groups){
+   for(let i=0;i<indices.length;){
+    let j=i;
+    while(indices[j+1]===indices[j]+1)j++;
+    falls.push({section,wall:'roof cladding',side:outward,plane:+d.toFixed(3),
+     feet:+((j-i+1)*step).toFixed(4),first:+(start+(indices[i]+.5)*step).toFixed(4),
+     last:+(start+(indices[j]+.5)*step).toFixed(4)});
+    i=j+1;
+   }
+  }
+ }
+ return falls;
+}
+
+function wallRoofContacts(body, meshes, skins, wallSlots) {
+ const groups=new Map(), rawGroups=new Map(), sills=new Map();
  let checked=0, shared=0;
  const caster=new THREE.Raycaster(undefined,new THREE.Vector3(0,-1,0));
  const base=body.base||0;
@@ -191,20 +283,23 @@ function wallRoofContacts(body, meshes, skins) {
    wallCaster.ray.origin.set(point[0]*ft,z,-point[1]*ft);
    wallCaster.ray.direction.set(sign*right[0],0,-sign*right[1]);
    wallCaster.far=Math.max(.4,2*half+.06)*ft;
-   return wallCaster.intersectObjects(skins.at(z),false).some(h=>{
-    const start=h.object.userData.faceStarts[h.faceIndex];
-    return h.object.geometry.userData.partRanges.some(r=>start>=r.start&&start<r.start+r.count&&
-     ['wall_skin','roof-step','gable-skin'].includes(r.kind));
-   });
+   return wallCaster.intersectObjects(skins.at(z),false).find(isSiding);
   }
   function record(contact,side,i,point,cladding=false) {
    const {section,normal}=contact;
    const outward=right.map(v=>side?-v:v);
    const fall=-(normal.x*outward[0]-normal.z*outward[1])/normal.y;
-   if(fall<=.01||!(cladding||claddingAbove(contact,side,point)))return;
+   if(fall<=.01)return;
+   const siding=cladding||claddingAbove(contact,side,point);
+   if(!siding)return;
    const key=section.id+' / '+wall.id+' / '+side;
-   if(!groups.has(key))groups.set(key,{section:section.id,wall:wall.id,side,step:length/intervals,stations:new Set()});
-   groups.get(key).stations.add(i);
+   function add(rows) {
+    if(!rows.has(key))rows.set(key,{section:section.id,wall:wall.id,side,step:length/intervals,stations:new Set()});
+    rows.get(key).stations.add(i);
+   }
+   add(rawGroups);
+   if(hitsSidingDownhill(body,meshes,skins,contact,point,outward,siding.distance/ft)&&
+    rainReaches(body,meshes,skins,contact,point))add(groups);
   }
   // Keep the bearing contacts below upper eaves, and also inspect the
   // roofs from both sides of every wall. A cladding ray above the baked
@@ -220,10 +315,12 @@ function wallRoofContacts(body, meshes, skins) {
       candidates.push(bakedContact([candidate],point));
     }
     for(const contact of candidates){
-     if(!contact||alreadySurveyed.has(`${side}/${contact.section.id}`)||!claddingAbove(contact,side,point))continue;
+     if(!contact||alreadySurveyed.has(`${side}/${contact.section.id}`))continue;
+     const siding=claddingAbove(contact,side,point);
+     if(!siding)continue;
      if(wall.exterior)checked++;
      else shared++;
-     record(contact,side,i,point,true);
+     record(contact,side,i,point,siding);
     }
    }
   }
@@ -298,6 +395,11 @@ function wallRoofContacts(body, meshes, skins) {
    surveyBothSides(sides,i,alreadySurveyed);
   }
  }
+ return {checked,shared,sills:[...sills],rawFalls:fallRuns(rawGroups),
+  falls:[...fallRuns(groups),...roofEndFalls(body,meshes,skins,wallSlots)]};
+}
+
+function fallRuns(groups) {
  const falls=[];
  for(const {section,wall,side,step,stations} of groups.values()){
   const indices=[...stations].sort((a,b)=>a-b);
@@ -309,15 +411,7 @@ function wallRoofContacts(body, meshes, skins) {
    start=end+1;
   }
  }
- return {checked,shared,sills:[...sills],falls};
-}
-
-function unexpectedFalls(id,fit,falls) {
- const fitIndex=['authored','min','max'].indexOf(fit);
- const pins=existingFalls[id]??[];
- return falls.filter(f=>!pins.some(([section,wall,side,authored,min=authored,max=authored])=>
-  section===f.section&&wall===f.wall&&side===f.side&&[authored,min,max][fitIndex].some(([feet,first,last])=>
-   f.feet<=feet+1e-6&&f.first>=first-1e-6&&f.last<=last+1e-6)));
+ return falls;
 }
 
 function splitLevelRoofDetails(template, body, skins) {
@@ -459,13 +553,14 @@ function neoTraditionalRoofDetails(body, meshes, cladding, shared) {
   'saddle ends at the outer faces of both garage side walls');
  const dams=[];
  let damProbes=0;
- for(let y=rearFace+.01;y<rearFace+1;y+=.05)for(let run=.01;run<.5;run+=.04)for(const x of [westFace+run,eastFace-run]){
+ for(let y=rearFace+.01;y<rearFace+1;y+=.05)for(let run=.01;run<.5;run+=.04)for(const [x,right] of [[westFace+run,false],[eastFace-run,true]]){
   // Past the seam the garage roof takes over and runs in under the main eave.
-  if(garage.plate+(y-garage.rect[1])*garage.pitch/12>saddle.plate+run*saddle.pitch/12)continue;
+  const garageHeight=garage.plate+(y-garage.rect[1])*garage.pitch/12;
+  const underEave=right&&garageHeight>saddle.plate+run*saddle.pitch/12;
   rakeCaster.ray.origin.set(x*ft,(main.plate-.05+(body.base||0))*ft,-y*ft);
   const [hit]=rakeCaster.intersectObjects(roofAndCladding,false);
   damProbes++;
-  if(!hit||!meshes.includes(hit.object))dams.push([x,y]);
+  if(!hit||!meshes.includes(hit.object)&&!(underEave&&hit.point.y/ft-(body.base||0)<=garageHeight+.01))dams.push([x,y]);
  }
  assert.ok(damProbes>100,'the strip beside the saddle was probed');
  assert.deepEqual(dams,[],'roof covers the garage side walls beside the saddle');
@@ -683,6 +778,10 @@ function jointProbes(body, roofs, skins, fascia, slots) {
     if(covers.some(({other,height})=>Math.abs(height-edge)<FASCIA.depthFt+.06 ||
      (height>edge&&outside.every((v,k)=>v>other.rect[k]+.03&&v<other.rect[k+2]-.03))))continue;
     if(exterior.some(w=>w.footprint&&contains(w.footprint,outside)))continue;
+    // A ray exactly where two fascia boards meet can fall between their
+    // triangles. Both sides still need a physically covered edge.
+    if([-.015,.015].every(delta=>cast(fascia,point(u+delta,.035),
+     edge-FASCIA.depthFt*.67,inward,.075)))continue;
     note(s.id+' / '+side,'missing exposed porch fascia',1,{side,along:u-bounds[along]});
    }
   }
@@ -886,15 +985,18 @@ function roofOverlaps(body,meshes) {
 
 const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
 assert.deepEqual(problems,[]);
-async function requireBakedFall(plan,section,wall,feet) {
+async function requireBakedFall(plan,section,wall,feet,roofEnd=false) {
  const baked=await bakeType(plan,input.kit,'high');
  const material=new THREE.MeshBasicMaterial();
  const slots=Object.values(baked.source);
  const meshes=slots.filter(g=>g.userData.slot.slot==='roof').map(g=>new THREE.Mesh(g,material));
- const skins=horizontalRayMeshes(slots.filter(g=>['cladding','walls'].includes(g.userData.slot.slot)),material);
+ const wallSlots=slots.filter(g=>['cladding','walls'].includes(g.userData.slot.slot));
+ const skins=horizontalRayMeshes(wallSlots,material);
  try{
-  const {falls}=wallRoofContacts(plan.buildings[0],meshes,skins);
-  const matching=falls.filter(f=>f.section===section&&f.wall===wall);
+  const {falls,rawFalls}=wallRoofContacts(plan.buildings[0],meshes,skins,wallSlots);
+  assert.ok(falls.some(f=>f.section===section&&f.wall===wall),
+   `rain should reach ${section} / ${wall}: ${JSON.stringify(falls)}`);
+  const matching=(roofEnd?falls:rawFalls).filter(f=>f.section===section&&f.wall===wall);
   assert.ok(Math.abs(matching.reduce((sum,f)=>sum+f.feet,0)-feet)<.3,
    `expected about ${feet} ft at ${section} / ${wall}: ${JSON.stringify(matching)}`);
  }finally{skins.dispose();material.dispose();baked.dispose();}
@@ -932,7 +1034,7 @@ for(const template of input.templates) {
    try {
     const meshes=slots.filter(g=>g.userData.slot.slot==='roof').map(g=>new THREE.Mesh(g,material));
     const body=plan.buildings[0];
-    const {checked,shared,falls,sills}=wallRoofContacts(body,meshes,skins);
+    const {checked,shared,falls,rawFalls,sills}=wallRoofContacts(body,meshes,skins,wallSlots);
     const splitDetails=splitLevelRoofDetails(template,body,skins);
     const overlaps=roofOverlaps(body,meshes);
     contacts+=checked;
@@ -945,11 +1047,11 @@ for(const template of input.templates) {
     halfStations+=joints.halfStations;
     eaveStations+=joints.eaveStations;
     valleyStations+=joints.valleyStations;
-    console.log('DRAINAGE '+JSON.stringify({id:template.id,fit,checked,shared,triangles,draws:slots.length,falls,sills,overlaps,joints,splitDetails}));
+    console.log('DRAINAGE '+JSON.stringify({id:template.id,fit,checked,shared,triangles,draws:slots.length,falls,rawFalls,sills,overlaps,joints,splitDetails}));
     assert.deepEqual(splitDetails,[],'split-level roof details');
     if(template.id!=='craftsman_d')assert.ok(checked>0,'multi-storey template must have visible lower roof contacts');
     if(templatesWithSharedContacts.has(template.id))assert.ok(shared>0,'template must retain shared-wall coverage');
-    assert.deepEqual(unexpectedFalls(template.id,fit,falls),[],'lower roofs must drain away from taller walls');
+    assert.deepEqual(falls,[],'lower roofs must drain away from taller walls');
     if(template.id==='neo_traditional_c'){
      neoTraditionalRoofDetails(body,meshes,wallSlots.map(g=>new THREE.Mesh(g,material)),shared);
     }
@@ -965,6 +1067,21 @@ for(const template of input.templates) {
     assert.deepEqual(joints.beamSurvey.filter(({porch,side,end,feet})=>
      feet>(beamPins[porch+' / '+side+' / '+end]??0)+1e-5),[],'no new or larger porch beam overruns');
    }finally{skins.dispose();material.dispose();baked.dispose();}
+  });
+  if(template.id==='suburban_1990s_b'&&fit==='authored')await test('a closed shed end without a bearing wall blocks rain',async()=>{
+   const altered=structuredClone(plan);
+   const body=altered.buildings[0];
+   body.roof.sections=body.roof.sections.filter(s=>s.id!=='lower-front-return');
+   const sections=body.roof.sections;
+   sections.find(s=>s.id==='garage-wall-roof').rect[1]+=2.25;
+   await requireBakedFall(altered,'garage-roof','roof cladding',2.58,true);
+  });
+  if(template.id==='suburban_garage_a'&&fit==='authored')await test('a free-standing gable end blocks rain',async()=>{
+   const altered=structuredClone(plan);
+   const sections=altered.buildings[0].roof.sections;
+   sections.find(s=>s.id==='main-hip').pitch=3;
+   sections.find(s=>s.id==='upper-cross').rect[3]-=1.5;
+   await requireBakedFall(altered,'main-hip','roof cladding',3.47,true);
   });
   if(template.id==='neo_traditional_c'&&fit==='authored')await test('garage roof crossing a shared wall is surveyed',async()=>{
    const altered=structuredClone(plan),body=altered.buildings[0];
@@ -985,9 +1102,11 @@ def main():
     totals = {key: sum(report[key] for report in reports) for key in
               ('passed', 'failed', 'contacts', 'sharedContacts', 'halfStations', 'eaveStations', 'valleyStations')}
     print(f"{totals['passed']} drainage checks passed; {totals['failed']} failed")
-    assert totals['passed'] + totals['failed'] == 74, 'drainage check count'
+    assert totals['passed'] + totals['failed'] == 76, 'drainage check count'
     assert totals['contacts'] > 0, 'the drainage gate must sample built lower roofs'
-    assert totals['sharedContacts'] == 5770, 'shared-wall contact count'
+    # The full-width split-level rear gable removes 359 contacts. Extending
+    # the 1990s B garage-wall roof adds 30 at its new front junction.
+    assert totals['sharedContacts'] == 5441, 'shared-wall contact count'
     assert totals['halfStations'] > 0 and totals['eaveStations'] > 0, 'the joint gate must sample overhangs and eaves'
     assert totals['valleyStations'] > 0, 'the joint gate must sample intersecting roof planes'
     print('DRAINAGE_TOTALS', totals)
