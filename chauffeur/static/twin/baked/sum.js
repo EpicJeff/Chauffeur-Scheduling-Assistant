@@ -41,6 +41,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         quickTiles: 0, quickBatches: 0, exactTiles: 0, exactBatches: 0};
     let remaining = index.length, drops = 0, revision = 0, failureEpoch = 0;
     let quickOverExact = false;
+    let wasSunBusy = false;
     let batch = null, updated = false, disposed = false, lost = false, compilation = null;
 
     function notify() { if (!disposed) onChange?.(); }
@@ -50,8 +51,8 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
 
     function queue(tile, sunBusy = false) {
         quick.delete(tile);
-        exact.delete(tile);
         const before = snapshots[tile];
+        if (before && !forced.has(tile)) exact.delete(tile);
         if (!before || (forced.has(tile) && !sunBusy)) {
             exact.add(tile);
             return;
@@ -126,6 +127,25 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         batch = null;
         counts.restarts++;
         drops++;
+    }
+
+    function promoteLampEdits() {
+        const waiting = new Set(exact);
+        if (batch && !batch.quick) {
+            for (const tile of batch.tiles) waiting.add(tile);
+        }
+        for (const tile of waiting) {
+            if (!snapshots[tile]) continue;
+            const queued = exact.has(tile);
+            queue(tile, true);
+            if (quick.has(tile)) {
+                forced.add(tile);
+                exact.add(tile);
+            } else if (!queued) {
+                // The in-flight exact batch still owns this tile.
+                exact.delete(tile);
+            }
+        }
     }
 
     function prepareBatch(source, isQuick) {
@@ -273,6 +293,9 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         }
         if (!compilation.ready) return true;
         applyChanges();
+        const sunBusy = Boolean(direct?.busy);
+        if (sunBusy && !wasSunBusy) promoteLampEdits();
+        wasSunBusy = sunBusy;
         interruptExact();
         if (!batch) {
             queueCorrections();
@@ -328,7 +351,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             else quickPasses[tile] = 0;
             const changed = tileRevisions[tile] > work.revision;
             if (!work.quick && !changed) corrections.delete(tile);
-            if (changed || forced.has(tile)) queue(tile);
+            if (changed || forced.has(tile)) queue(tile, direct?.busy);
         }
         counts.steps++;
         counts.batches++;
@@ -354,6 +377,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         remaining = index.length;
         drops = 0;
         quickOverExact = false;
+        wasSunBusy = false;
         quickPasses.fill(0);
         snapshots.fill(undefined);
         quick.clear();

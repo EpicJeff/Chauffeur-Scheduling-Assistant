@@ -169,7 +169,8 @@ export function preserveRenderer(renderer) {
         const shadowEnabled = renderer.shadowMap ? renderer.shadowMap.enabled : false;
         const scissorTest = renderer.getScissorTest();
         const activeScissorTest = gl.isEnabled(gl.SCISSOR_TEST);
-        const savedInfo = renderer.info?.render ? {...renderer.info.render} : null;
+        // Three uses frame to decide whether to upload changed geometry.
+        const {frame: _frame, ...savedInfo} = renderer.info?.render ?? {};
         renderer.getViewport(viewport);
         renderer.getCurrentViewport(activeViewport);
         renderer.getScissor(scissor);
@@ -187,7 +188,7 @@ export function preserveRenderer(renderer) {
             renderer.info.autoReset = autoReset;
             renderer.localClippingEnabled = localClipping;
             if (renderer.shadowMap) renderer.shadowMap.enabled = shadowEnabled;
-            if (savedInfo && renderer.info?.render) Object.assign(renderer.info.render, savedInfo);
+            if (renderer.info?.render) Object.assign(renderer.info.render, savedInfo);
             renderer.setClearColor(color, alpha);
             if (target) {
                 renderer.setViewport(viewport);

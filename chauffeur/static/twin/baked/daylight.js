@@ -31,7 +31,8 @@ const QUAD_NODES = [0.0694318442, 0.3300094782, 0.6699905218, 0.9305681558];
 const QUAD_WEIGHTS = [0.1739274226, 0.3260725774, 0.3260725774, 0.1739274226];
 const ZERO = [0, 0, 0];
 // Int16 positions move a point by at most half a step on each axis: diagonal / 65534 / 2.
-// 2 mm is far below the shadow bias (over 10 mm on a house lot) and allows a 262 m diagonal.
+// 2 mm is below the 7.3–8.5 mm bias for a 12–14 m house shadow area with the sun overhead
+// and allows a 262 m diagonal.
 const INT16_POS_MAX_DIAGONAL = 0.002 * 2 * 65534;
 const THIN_ALTITUDE_TEXELS = 2.2;
 const COVERAGE_INSET = 1 / 32;

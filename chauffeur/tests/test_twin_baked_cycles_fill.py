@@ -19,15 +19,20 @@ def calibrate(folder):
     from bake_layers import CyclesBake, SceneExport, fill_weights
     from pack_layers import fill_gutter, pack_layer, rgb_png
 
-    # At 45 degrees High's cover ramp is 1. Hemisphere transfers the
-    # covered sky to ground, and environment scales all lobes by .3.
-    facing = np.array([[0, (1 + 2**-.5) / 2, 1], [.5, (1 + 2**-.5) / 2, 1], [.5, .75, 1]])
+    open_sky = np.array([0, .5, .5, 1, 0, 0, 0])
+    normal_up = np.array([2**-.5, 2**-.5, .5, 2**-.5, 1, 0, -1])
+    facing = np.column_stack((open_sky, (1 + normal_up) / 2, np.ones(len(normal_up))))
     env = np.empty_like(facing)
     visibility = np.tile([.5, 0, 0], (len(facing), 1))
     fill_weights(facing, env, visibility, np.ones(len(facing), bool))
     strength = 1 - .4 * (1 - .5**2)
-    np.testing.assert_allclose(facing, strength * np.array([[0, .5, .5], [.25, .5, .25], [.175, .75, .075]]))
-    np.testing.assert_allclose(env, strength * np.array([[.15, .15, 0], [.325, .325, 0], [.1975, .5925, 0]]))
+    open_lobes = np.array([[.5, .5, 0], [.5, .5, 0], [.25, .75, 0], [.5, .5, 0],
+                           [1, 0, 0], [0, 1, 0], [0, 0, 1]])
+    # High's weather_surface.js mixes the open hemisphere colour toward
+    # ground by cov and applies a separate 70% attenuation to environment.
+    cov = ((1 - open_sky) * np.clip(2 * normal_up - .4, 0, 1))[:, None]
+    np.testing.assert_allclose(facing, strength * ((1 - cov) * open_lobes + cov * [0, 0, 1]))
+    np.testing.assert_allclose(env, strength * (1 - .7 * cov) * open_lobes)
 
     up = panel(0, 0, 0, .4)
     down = panel(4, 0, 0, .4, down=True)

@@ -140,7 +140,7 @@ class CpuRenderer {
     autoClear = true;
     localClippingEnabled = true;
     shadowMap = {enabled: true};
-    info = {autoReset: true, render: {calls: 0, triangles: 0}};
+    info = {autoReset: true, render: {frame: 0, calls: 0, triangles: 0}};
     target = null;
     layer = 0;
     level = 0;
@@ -202,6 +202,7 @@ class CpuRenderer {
     }
     copyTextureToTexture() {}
     render(scene) {
+        this.info.render.frame++;
         const names = scene.children.map(c => c.material?.name || 'mesh');
         this.draws.push(...names);
         this.info.render.calls += scene.children.length;
@@ -298,8 +299,10 @@ let sawMidRedrawNotReady = false;
 let pageStepCounts = [];
 for (let i = 0; i < 30 && !daylight.ready; i++) {
     const beforeDraws = renderer.draws.length;
+    const beforeFrame = renderer.info.render.frame;
     daylight.step({still: true});
     const newDraws = renderer.draws.slice(beforeDraws);
+    if (newDraws.length) assert.ok(renderer.info.render.frame > beforeFrame, 'offscreen draws advance the Three frame');
     const rasterCount = newDraws.filter(n => n === 'daylight-raster-surface').length;
     if (rasterCount > 0) pageStepCounts.push(rasterCount);
     if (!daylight.ready && newDraws.length > 0) sawMidRedrawNotReady = true;
@@ -504,6 +507,110 @@ assert.ok(motionSum.stats().exactBatches > 2, 'exact batches finish between redr
 motionSum.dispose();
 moving.dispose();
 
+function queueFixture(page, pages, lamps = []) {
+    const all = Array.from({length: pages * (page / 64) ** 2}, (_, tile) => tile);
+    const exactAt = all.map(() => -1);
+    let now = 0, sun = 0;
+    const direct = ({slots}) => { for (const {tile} of slots) exactAt[tile] = sun; };
+    direct.busy = false;
+    const manifest = {page, pages, vertexPages: 0, models: [], layers: lamps.map((tiles, lamp) =>
+        ({id: String(lamp), kind: 'lamp', lamp: String(lamp), scale: 1, tiles, columns: 1}))};
+    const sum = createLightSum({renderer: new CpuRenderer(), manifest, store, direct, clock: () => now});
+    async function step(ms = 16) {
+        now += ms;
+        sum.step({still: true});
+        await Promise.resolve();
+    }
+    async function settle() {
+        for (let i = 0; i < 100 && !sum.settled; i++) await step(1000);
+        assert.ok(sum.settled, 'light sum settles');
+    }
+    return {all, exactAt, direct, sum, step, settle, setSun: value => { sun = value; }};
+}
+
+// Five exact batches compete for one idle frame between sun redraws.
+{
+    const t = queueFixture(1024, 20);
+    await t.settle();
+    for (let sun = 1; sun <= 12; sun++) {
+        t.direct.busy = true;
+        for (let frame = 0; frame < 4; frame++) await t.step();
+        t.direct.busy = false;
+        t.setSun(sun);
+        t.sum.touchDirect(t.all);
+        await t.step();
+    }
+    assert.equal(t.exactAt.filter(sun => sun === 0).length, 0, 'every tile gets new sunlight while it moves');
+    await t.settle();
+    assert.ok(t.exactAt.every(sun => sun === 12));
+    t.sum.dispose();
+}
+
+for (const secondLamp of [false, true]) {
+    for (const forced of [false, true]) {
+        const t = queueFixture(64, 1, secondLamp ? [[0], [0]] : [[0]]);
+        t.sum.setLamp('0', [1, 1, 1]);
+        if (secondLamp) t.sum.setLamp('1', [1, 1, 1]);
+        await t.settle();
+        const before = t.sum.stats();
+        t.direct.busy = true;
+        if (forced) t.sum.touchDirect([0]);
+        t.sum.setLamp('0', [.5, .5, .5]);
+        await t.step(); // First quick batch is in flight.
+        t.sum.setLamp('0', [.2, .2, .2]);
+        for (let i = 0; i < 12; i++) await t.step();
+        assert.equal(t.sum.stats().quickBatches - before.quickBatches, 2,
+            `both edits reach the picture during redraw (forced=${forced}, second lamp=${secondLamp})`);
+        assert.equal(t.sum.stats().exactBatches, before.exactBatches);
+        t.direct.busy = false;
+        t.setSun(1);
+        await t.settle();
+        assert.deepEqual(t.exactAt, [1], 'late edit still gets an exact pass');
+        t.sum.dispose();
+    }
+
+    // One tile goes into the exact batch and one still waits in the queue.
+    const t = queueFixture(1024, 5, secondLamp ? [[0, 1024], [0, 1024]] : [[0, 1024]]);
+    t.sum.setLamp('0', [1, 1, 1]);
+    if (secondLamp) t.sum.setLamp('1', [1, 1, 1]);
+    await t.settle();
+    const before = t.sum.stats();
+    t.sum.touchDirect(t.all);
+    t.sum.setLamp('0', [.2, .2, .2]);
+    await t.step();
+    t.direct.busy = true;
+    for (let i = 0; i < 12; i++) await t.step();
+    assert.equal(t.sum.stats().quickTiles - before.quickTiles, 2,
+        'both queued lamp edits reach the picture as a redraw starts');
+    assert.equal(t.sum.stats().exactBatches, before.exactBatches);
+    t.direct.busy = false;
+    t.setSun(1);
+    await t.settle();
+    assert.ok(t.exactAt.every(sun => sun === 1), 'all tiles get their exact pass after the redraw');
+    t.sum.dispose();
+}
+
+// An unrelated quick edit must yield the shared accumulator without dropping exact tiles.
+{
+    const t = queueFixture(64, 3, [[2]]);
+    t.sum.setLamp('0', [1, 1, 1]);
+    await t.settle();
+    const before = t.sum.stats();
+    t.direct.busy = true;
+    t.sum.touchDirect([0, 1]);
+    await t.step(); // Stage exact work that cannot yet commit.
+    t.sum.setLamp('0', [.2, .2, .2]);
+    for (let i = 0; i < 12; i++) await t.step();
+    assert.equal(t.sum.stats().restarts - before.restarts, 1);
+    assert.equal(t.sum.stats().quickTiles - before.quickTiles, 1);
+    assert.equal(t.sum.stats().exactBatches, before.exactBatches);
+    t.direct.busy = false;
+    t.setSun(1);
+    await t.settle();
+    assert.deepEqual(t.exactAt, [1, 1, 1], 'interrupted and edited tiles all reach the new sun');
+    t.sum.dispose();
+}
+
 const mixedFixture = await mixedLot();
 const mixedRenderer = new CpuRenderer();
 const mixed = createDaylight({renderer: mixedRenderer, ...mixedFixture});
@@ -679,6 +786,63 @@ async function drainSum(sum, clockRef) {
         if (!more && sum.settled) return;
     }
     throw new Error('Sum did not settle');
+}
+
+async function multiTileLampEdits(renderer) {
+    const page = 128, pages = 3;
+    const reader = makeReader(renderer, page);
+    const tiles = Array.from({length: pages * 4}, (_, tile) => tile);
+    const levels = {a: tile => 60 + (tile * 37) % 190, b: tile => 40 + (tile * 53) % 200};
+    const manifest = {page, pages, vertexPages: 0, models: [], layers: Object.keys(levels).map(id =>
+        ({id, kind: 'lamp', lamp: id, scale: 1, tiles, columns: 1}))};
+    const store = makeConstantStore(Object.fromEntries(Object.entries(levels)
+        .map(([id, level]) => [id, tile => Array(3).fill(level(tile))])));
+    const scene = new THREE.Scene();
+    const geometry = new THREE.BoxGeometry();
+    const material = new THREE.MeshBasicMaterial();
+    scene.add(new THREE.Mesh(geometry, material));
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.z = 3;
+    for (const ordinaryRenders of [0, 1, 2]) {
+        let now = 0;
+        const sum = createLightSum({renderer, manifest, store, clock: () => now});
+        async function step() {
+            sum.step({still: true});
+            for (let i = 0; i < ordinaryRenders; i++) renderer.render(scene, camera);
+            await new Promise(resolve => setTimeout(resolve, 0));
+        }
+        function checkTiles(stage, gain) {
+            for (let p = 0; p < pages; p++) {
+                const rgba = reader.read(sum.texture, p);
+                for (let t = 0; t < 4; t++) {
+                    const tile = p * 4 + t;
+                    const x = (t % 2) * 64 + 32, y = (t >> 1) * 64 + 32;
+                    const expected = gain * (levels.a(tile) / 255) ** 2 + (levels.b(tile) / 255) ** 2;
+                    const actual = rgba[(y * page + x) * 4];
+                    if (!(Math.abs(actual - expected) <= .04 * expected + .01)) {
+                        throw new Error(`${ordinaryRenders} ordinary renders, ${stage}, tile ${tile}: ${actual} vs ${expected}`);
+                    }
+                }
+            }
+        }
+        sum.setLamp('a', [1, 1, 1]);
+        sum.setLamp('b', [1, 1, 1]);
+        for (let i = 0; i < 60 && !sum.settled; i++) { now += 1000; await step(); }
+        if (!sum.settled) throw new Error('initial lamp build did not settle');
+        checkTiles('initial', 1);
+        sum.setLamp('a', [.3, .3, .3]);
+        for (let i = 0; i < 60 && !sum.stats().quickBatches; i++) await step();
+        if (sum.stats().quickTiles !== tiles.length) throw new Error('quick pass missed tiles');
+        checkTiles('quick', .3);
+        now += 2000;
+        for (let i = 0; i < 60 && !sum.settled; i++) await step();
+        if (!sum.settled || sum.stats().exactTiles !== 2 * tiles.length) throw new Error('exact pass missed tiles');
+        checkTiles('exact', .3);
+        sum.dispose();
+    }
+    geometry.dispose();
+    material.dispose();
+    reader.dispose();
 }
 
 window.runGpuTests = async () => {
@@ -881,6 +1045,7 @@ window.runGpuTests = async () => {
         {id: 'shade-box', kind: 'chair'},
         {id: 'mirror-card', kind: 'chair'},
         {id: 'back-skin', kind: 'chair'},
+        {id: 'away-card', kind: 'chair'},
     ]}};
 
     const shadeRoof = new THREE.Mesh(new THREE.BoxGeometry(4, 0.2, 4), modelMat);
@@ -903,6 +1068,9 @@ window.runGpuTests = async () => {
     makeModelMesh('shade-box', gShade, [5, 0.5, 0]);
     const gMirror = new THREE.PlaneGeometry(0.5, 0.5); gMirror.rotateY(Math.PI / 2);
     makeModelMesh('mirror-card', gMirror, [-4, 0.5, 0], [-1, 1, 1]);
+    const gAway = new THREE.PlaneGeometry(.5, .5);
+    gAway.rotateY(3 * Math.PI / 4);
+    makeModelMesh('away-card', gAway, [9, .5, 0]);
     const gFront = new THREE.PlaneGeometry(0.5, 0.5); gFront.rotateY(Math.PI / 2);
     const gBack = new THREE.PlaneGeometry(0.5, 0.5); gBack.rotateY(-Math.PI / 2);
     const skinGroup = new THREE.Group();
@@ -928,12 +1096,12 @@ window.runGpuTests = async () => {
     await drainSum(sumC, clockC);
     const vp = reader.read(sumC.texture, 1);
 
-    const readModel = id => {
+    const readModel = (id, pixels = vp) => {
         const rec = manifestC.models.find(m => m.id === id);
         const vals = [];
         for (let p = rec.first; p < rec.first + rec.count; p++) {
             const x = p % page, y = Math.floor(p / page);
-            vals.push(vp[(y * page + x) * 4]);
+            vals.push(pixels[(y * page + x) * 4]);
         }
         return vals;
     };
@@ -953,7 +1121,12 @@ window.runGpuTests = async () => {
         const x = p % page, y = Math.floor(p / page);
         mirrorAway.push(vp2[(y * page + x) * 4]);
     }
-    results.models = {sunVals, shadeVals, mirrorVals, mirrorAway, skinVals};
+    dlC.update(daylightLook({look: sunOnlyLook, sunDirection: [.6, .2, -Math.sqrt(.6)], share: 0}));
+    await drainDaylight(dlC);
+    sumC.touchDirect();
+    await drainSum(sumC, clockC);
+    const awayVals = readModel('furniture:away-card', reader.read(sumC.texture, 1));
+    results.models = {sunVals, shadeVals, mirrorVals, mirrorAway, skinVals, awayVals};
     sumC.dispose();
     dlC.dispose();
 
@@ -1187,6 +1360,7 @@ window.runGpuTests = async () => {
     thin.dispose();
 
     reader.dispose();
+    await multiTileLampEdits(renderer);
     renderer.dispose();
     return results;
 };
@@ -1277,6 +1451,8 @@ def run_gpu():
     assert mod['shadeVals'] and all(v < 0.02 for v in mod['shadeVals']), f'shade model wrong: {mod}'
     assert mod['mirrorVals'] and all(abs(v - expected) < 0.05 for v in mod['mirrorVals']), f'mirrored model lit wrong: {mod}'
     assert mod['mirrorAway'] and all(v < 0.02 for v in mod['mirrorAway']), f'mirrored model away wrong: {mod}'
+    low_sun = (0.6 + 0.6**0.5) * 0.5**0.5
+    assert mod['awayVals'] and all(abs(v - low_sun) < 0.05 for v in mod['awayVals']), f'negative-Z model wrong: {mod}'
     lit_skins = [v for v in mod['skinVals'] if abs(v - expected) < 0.05]
     dark_skins = [v for v in mod['skinVals'] if v < 0.02]
     assert len(lit_skins) >= 4 and len(dark_skins) >= 4 and len(lit_skins) + len(dark_skins) == len(mod['skinVals']), f'two-skin wrong: {mod}'

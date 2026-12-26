@@ -815,18 +815,18 @@ def fill_weights(rgb, env, ambient_occlusion, covered):
     contact = 1 - .4 * (1 - visibility**2)
     up = np.maximum(upness, 0) ** 2
     down = np.minimum(upness, 0)**2
-    # Match High's cover ramp. It transfers that fraction of the sky lobe to
-    # ground for hemisphere fill, and attenuates the whole environment.
+    # Match High's cover ramp. It moves hemisphere fill toward ground
+    # and attenuates the whole environment.
     ramp = np.clip(2 * upness - .4, 0, 1)
-    cover = 1 - sky
-    transfer = cover * ramp * up
-    rgb[..., 0] = contact * (up - transfer)
-    rgb[..., 1] = contact * (1 - upness**2)
-    rgb[..., 2] = contact * (down + transfer)
+    moved = (1 - sky) * ramp
+    side = 1 - upness**2
+    rgb[..., 0] = contact * up * (1 - moved)
+    rgb[..., 1] = contact * side * (1 - moved)
+    rgb[..., 2] = contact * (down + moved * (up + side))
     rgb[~covered] = 0
-    env_strength = contact * (1 - .7 * cover * ramp)
+    env_strength = contact * (1 - .7 * moved)
     env[..., 0] = env_strength * up
-    env[..., 1] = env_strength * (1 - upness**2)
+    env[..., 1] = env_strength * side
     env[..., 2] = env_strength * down
     env[~covered] = 0
 
