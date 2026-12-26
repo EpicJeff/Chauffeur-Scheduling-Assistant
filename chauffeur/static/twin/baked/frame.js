@@ -622,7 +622,7 @@ async function warmPrograms(renderer, scene, camera, batches, clock, cancelled, 
 
 export function createBakedFrame({renderer, scene, plan, manifest, sum, points, detail = null,
     pieceVisibility = null, camera = new THREE.PerspectiveCamera(), depthFirst: useDepth = true, depthArea = .05,
-    daylight = null, reflections = null}) {
+    daylight = null, reflections = null, glow = null}) {
     let state = null, pending = null, revision = 0, disposed = false;
     let pendingReflections = reflections || null;
     let captureActive = false;
@@ -719,6 +719,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         // Never mutate displayed batches while a reflection capture is drawing.
         if (!state || captureActive) return;
         plants.beforeRender();
+        glow?.beforeRender?.();
         for (const record of state.records) {
             const {node, source, cutout, optical} = record;
             const usesBaked = recordUsesBaked(record);
@@ -847,7 +848,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                     stack.push(node.children[i]);
                     if (i % batchSize === 0 && clock.due()) await clock.yield();
                 }
-                if (!node.material || node.material.userData?.bakedFrame || node.layers.isEnabled(pickLayer) || node.layers.isEnabled(SOURCE_LAYER)) continue;
+                if (!node.material || node.material.userData?.bakedFrame || node.material.userData?.bakedGlow || node.layers.isEnabled(pickLayer) || node.layers.isEnabled(SOURCE_LAYER)) continue;
                 const effectiveMask = oldRecordsByNode.get(node)?.mask ?? node.layers.mask;
                 nodes.push(node);
                 if (Boolean(effectiveMask & 1) && isVisible(node)) add(before, drawCounts(node));
@@ -1099,6 +1100,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 depthParents.get(parent).add(batch.mesh);
                 if (stamp !== revision) { disposeBuilt(); return; }
             }
+            glow?.warm?.(renderer, scene, camera);
             const programs = await warmPrograms(renderer, scene, camera, [...color, ...depth], clock,
                 () => stamp !== revision, linkStops);
             if (stamp !== revision || disposed) { disposeBuilt(); return; }
@@ -1477,6 +1479,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         },
         get plants() { return plants; },
         get reflections() { return state?.reflections ?? pendingReflections; },
+        get glow() { return glow; },
         setDepthFirst(enabled) {
             if (useDepth === !!enabled) return;
             useDepth = !!enabled;
@@ -1508,7 +1511,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             }
             return {before, color, depth, textureUnits, programs: state?.programs ?? 0, addedVertexBytes,
                 omittedUnchartedTriangles: state?.omittedUnchartedTriangles ?? 0, low, unlitModels: [...state?.missing || []],
-                plants: plants.stats()};
+                plants: plants.stats(), ...(glow ? {glow: glow.stats()} : {})};
         },
         dispose() { restore(); plants.dispose(); disposed = true; },
     };
