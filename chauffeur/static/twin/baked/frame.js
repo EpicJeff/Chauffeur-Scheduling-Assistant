@@ -259,7 +259,7 @@ async function buildCaptureEntry(batch, captureMaterial, places, clock = null) {
     };
 }
 
-async function makeBatch(rows, layout, parent, material, clock, depth = false, draftTable = null, usedPlaces = null, richBoxesByIndex = null) {
+async function makeBatch(rows, layout, parent, material, clock, depth = false, draftTable = null, usedPlaces = null, richBoxesByIndex = null, richAreaByIndex = null) {
     const geometry = new THREE.BufferGeometry();
     const sourceNode = rows[0].record?.node;
     const mesh = rows[0].moving ? new THREE.SkinnedMesh(geometry, material) : new THREE.Mesh(geometry, material);
@@ -271,6 +271,7 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false, d
     const local = new THREE.Matrix4(), normalMatrix = new THREE.Matrix3(), vector = new THREE.Vector3();
     const worldPos = new THREE.Vector3(), worldNor = new THREE.Vector3(), worldNorMatrix = new THREE.Matrix3();
     const negNor = new THREE.Vector3();
+    const triA = new THREE.Vector3(), triB = new THREE.Vector3(), triC = new THREE.Vector3();
     const inverse = parent.matrixWorld.clone().invert();
     const bounds = new THREE.Box3();
     const batchRich = rows[0].rich || null;
@@ -363,6 +364,35 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false, d
                     array[vertexOffset + i] = assigned;
                     rowPlaces.add(assigned);
                     if ((i + 1) % batchSize === 0 && clock.due()) await clock.yield();
+                }
+                if (richAreaByIndex) {
+                    const readPos = readPosition;
+                    const readWorld = (v, out) => {
+                        if (readPos) readPos(v, out);
+                        else out.fromBufferAttribute(posAttr, v);
+                        return out.applyMatrix4(row.record.node.matrixWorld);
+                    };
+                    for (let t = 0; t + 2 < cornerCount; t += 3) {
+                        const lv0 = native ? source.index.getX(t) : t;
+                        const lv1 = native ? source.index.getX(t + 1) : t + 1;
+                        const lv2 = native ? source.index.getX(t + 2) : t + 2;
+                        const sv0 = native ? lv0 : vertexAt(source, selected ? selected[t / 3] : start + t);
+                        const sv1 = native ? lv1 : vertexAt(source, selected ? selected[t / 3] + 1 : start + t + 1);
+                        const sv2 = native ? lv2 : vertexAt(source, selected ? selected[t / 3] + 2 : start + t + 2);
+                        readWorld(sv0, triA);
+                        readWorld(sv1, triB).sub(triA);
+                        readWorld(sv2, triC).sub(triA);
+                        const thirdArea = triB.cross(triC).length() / 6;
+                        if (thirdArea > 0) {
+                            const p0 = array[vertexOffset + lv0];
+                            const p1 = array[vertexOffset + lv1];
+                            const p2 = array[vertexOffset + lv2];
+                            richAreaByIndex.set(p0, (richAreaByIndex.get(p0) || 0) + thirdArea);
+                            richAreaByIndex.set(p1, (richAreaByIndex.get(p1) || 0) + thirdArea);
+                            richAreaByIndex.set(p2, (richAreaByIndex.get(p2) || 0) + thirdArea);
+                        }
+                        if (((t / 3) + 1) % batchSize === 0 && clock.due()) await clock.yield();
+                    }
                 }
                 if (usedPlaces) {
                     for (const pIdx of rowPlaces) {
@@ -598,26 +628,68 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
     let captureActive = false;
     const linkStops = new Set();
     const plants = createBakedPlants({renderer, scene});
+    // Kept for the life of the frame object so retained plant cards reuse their proxy & VAO across rebuilds.
+    const plantProxies = new Map();
     const roomExpandScratch = new THREE.Box3();
     const plantBoxScratch = new THREE.Box3();
     const plantInstBoxScratch = new THREE.Box3();
     const plantInstMatScratch = new THREE.Matrix4();
     const adjacentRoomsScratch = new Set();
 
-    function disposeState(targetState, {preserveNodes = null} = {}) {
+    function retirePlantProxy(proxy) {
+        if (!proxy) return;
+        if (proxy.isInstancedMesh) {
+            // Detach shared instance buffers before disposing so Three's onInstancedMeshDispose
+            // releases this proxy's VAO binding states without deleting the live plant's buffers.
+            proxy.instanceMatrix = new THREE.InstancedBufferAttribute(new Float32Array(0), 16);
+            proxy.instanceColor = null;
+            proxy.morphTexture = null;
+            proxy.dispose();
+        }
+        proxy.geometry = null;
+        proxy.material = null;
+    }
+
+    function disposeState(targetState, {preserveNodes = null, bestEffort = false} = {}) {
         if (!targetState) return;
-        if (!preserveNodes) targetState.reflections?.cancelCapture?.();
+        let firstError = null;
+        const guard = bestEffort
+            ? fn => { try { fn(); } catch (err) { if (!firstError) firstError = err; } }
+            : fn => fn();
+        // Restore departing source layer masks first so a later disposal error cannot leave them hidden.
         for (const record of targetState.records) {
-            if (!preserveNodes?.has(record.node)) record.node.layers.mask = record.mask;
+            if (!preserveNodes?.has(record.node)) {
+                guard(() => { record.node.layers.mask = record.mask; });
+            }
         }
-        for (const group of targetState.depthParents.values()) group.removeFromParent();
+        if (!preserveNodes) {
+            guard(() => targetState.reflections?.cancelCapture?.());
+        }
+        for (const group of targetState.depthParents.values()) {
+            guard(() => group.removeFromParent());
+        }
         for (const {mesh} of [...targetState.color, ...targetState.depth]) {
-            mesh.removeFromParent(); mesh.geometry.dispose();
+            guard(() => mesh.removeFromParent());
+            guard(() => mesh.geometry.dispose());
         }
-        for (const cap of targetState.capture || []) cap.geometry.dispose();
-        for (const material of targetState.materials) material.dispose();
-        // Plant proxies share display geometry, material, and instance buffers: drop references only.
-        targetState.plantProxies?.clear?.();
+        for (const cap of targetState.capture || []) {
+            guard(() => cap.geometry.dispose());
+        }
+        for (const material of targetState.materials) {
+            guard(() => material.dispose());
+        }
+        if (targetState.placeUboHandle) {
+            guard(() => targetState.placeUboHandle.release());
+        }
+        if (!preserveNodes) {
+            for (const proxy of plantProxies.values()) {
+                guard(() => retirePlantProxy(proxy));
+            }
+            plantProxies.clear();
+        }
+        if (firstError) {
+            console.error('Baked frame retirement error:', firstError);
+        }
     }
 
     // Shared display & capture eligibility predicate: true when the Baked frame draws this
@@ -700,12 +772,15 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         const clock = budget(pause);
         const targetReflections = pendingReflections;
         const draftTable = targetReflections?.draftTable ? targetReflections.draftTable() : null;
-        const tableCap = draftTable?.tableCapacity ?? targetReflections?.tableCapacity ?? null;
-        const draftPlaceGroup = draftTable?.placeGroup ?? targetReflections?.placeGroup ?? null;
+        let tableCap = null;
+        let draftPlaceGroup = null;
+        let placeUboHandle = null;
         const usedPlaces = targetReflections ? new Set() : null;
         const richBoxesByIndex = targetReflections ? new Map() : null;
+        const richAreaByIndex = targetReflections ? new Map() : null;
         const packedCache = new Map();
         const captureMaterialCache = new Map();
+        let published = false;
 
         const oldState = state;
         const oldRecordsByNode = new Map();
@@ -918,14 +993,70 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 return mat;
             };
 
+            const richPending = [];
             for (const {rows, layout, parent, vertexGlow, rich} of shapes.values()) {
                 const {kind, record: {source, cutout}} = rows[0];
-                let material = source, variants, captureMaterial = null;
-                if (kind !== 'low') {
+                if (kind !== 'low' && rich) {
+                    if (vertexGlow) layout.push(['bakedGlow', 3]);
+                    const batch = await makeBatch(rows, layout, parent, null, clock, false,
+                        draftTable, usedPlaces, richBoxesByIndex, richAreaByIndex);
+                    color.push(batch);
+                    richPending.push({batch, source, kind, vertexGlow, cutout, rich});
+                } else {
+                    let material = source, variants, captureMaterial = null;
+                    if (kind !== 'low') {
+                        const options = {sum, detail, manifest, kind, vertexGlow, rich: null};
+                        if (vertexGlow) layout.push(['bakedGlow', 3]);
+                        const opaque = bakedMaterial(source, options), clipped = bakedMaterial(source, options);
+                        opaque.transparent = false; opaque.opacity = 1; opaque.clippingPlanes = null;
+                        opaque.depthWrite = cutout ? source.depthWrite : true;
+                        clipped.transparent = true;
+                        clipped.forceSinglePass ||= cutout;
+                        material = opaque; variants = {opaque, clipped};
+                        materials.add(opaque); materials.add(clipped);
+                        captureMaterial = opaque;
+                    }
+                    const batch = await makeBatch(rows, layout, parent, material, clock, false,
+                        draftTable, usedPlaces, richBoxesByIndex, richAreaByIndex);
+                    batch.variants = variants;
+                    color.push(batch);
+                    if (captureMaterial) {
+                        capture.push(await buildCaptureEntry(batch, captureMaterial, draftTable?.places, clock));
+                    }
+                }
+                // Point subdivision can allocate temporary copies of large
+                // buffers. The draw and ray paths only need the recorded span.
+                if (kind === 'model') for (const row of rows) {
+                    row.geometry = null;
+                    if (clock.due()) await clock.yield();
+                }
+                if (stamp !== revision) { disposeBuilt(); return; }
+            }
+            if (targetReflections && draftTable) {
+                const finalized = draftTable.finalize
+                    ? draftTable.finalize(usedPlaces, richAreaByIndex, richBoxesByIndex, {frameOwned: true})
+                    : {
+                        slotMap: null,
+                        tableCapacity: draftTable.tableCapacity ?? targetReflections.tableCapacity ?? null,
+                        placeGroup: draftTable.placeGroup ?? targetReflections.placeGroup ?? null,
+                        placeUboHandle: null,
+                    };
+                tableCap = finalized.tableCapacity;
+                draftPlaceGroup = finalized.placeGroup;
+                placeUboHandle = finalized.placeUboHandle;
+                for (const {batch, source, kind, vertexGlow, cutout, rich} of richPending) {
+                    if (finalized.slotMap) {
+                        const placeAttr = batch.mesh.geometry.attributes.bakedPlace;
+                        if (placeAttr) {
+                            const arr = placeAttr.array;
+                            for (let i = 0; i < arr.length; i++) arr[i] = finalized.slotMap.get(arr[i]) ?? 0;
+                            placeAttr.needsUpdate = true;
+                        }
+                    }
                     const options = {sum, detail, manifest, kind, vertexGlow, rich,
                         reflections: targetReflections, packedCache, tableCapacity: tableCap,
                         placeGroup: draftPlaceGroup};
-                    if (vertexGlow) layout.push(['bakedGlow', 3]);
+                    let material, variants, captureMaterial = null;
                     if (rich === 'glass' || rich === 'water') {
                         material = bakedMaterial(source, options);
                         materials.add(material);
@@ -940,24 +1071,15 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                         if (rich === 'rich') {
                             // Draw rich surfaces plain during capture so they share plain capture programs.
                             captureMaterial = getPlainCaptureMaterial(source, kind, vertexGlow, cutout);
-                        } else if (!rich) {
-                            captureMaterial = opaque;
                         }
                     }
+                    batch.mesh.material = material;
+                    batch.variants = variants;
+                    if (captureMaterial) {
+                        capture.push(await buildCaptureEntry(batch, captureMaterial, draftTable.places, clock));
+                    }
+                    if (stamp !== revision) { disposeBuilt(); return; }
                 }
-                const batch = await makeBatch(rows, layout, parent, material, clock, false, draftTable, usedPlaces, richBoxesByIndex);
-                batch.variants = variants;
-                color.push(batch);
-                if (captureMaterial) {
-                    capture.push(await buildCaptureEntry(batch, captureMaterial, draftTable?.places, clock));
-                }
-                // Point subdivision can allocate temporary copies of large
-                // buffers. The draw and ray paths only need the recorded span.
-                if (kind === 'model') for (const row of rows) {
-                    row.geometry = null;
-                    if (clock.due()) await clock.yield();
-                }
-                if (stamp !== revision) { disposeBuilt(); return; }
             }
             const depthMaterials = new Map();
             for (const {rows, parent, side} of groups.values()) {
@@ -984,26 +1106,31 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 disposeBuilt();
                 return;
             }
-            const plantProxies = new Map();
-            syncPlantProxies(plantProxies, plantNodes);
-
             // Atomic publication with full rollback: never dispose oldState until every
             // scene, plant, visibility and place-table commit succeeds.
             const liveOld = state;
             const detachedOld = [];
             let visChanged = false;
+            let plantsApplied = false;
             const rollbackPublication = () => {
                 for (const batch of color) batch.mesh.removeFromParent();
                 for (const group of depthParents.values()) group.removeFromParent();
                 for (const {node, parent} of detachedOld) parent.add(node);
                 if (liveOld) {
-                    try { plants.apply(); daylight?.setPlants?.(plants); } catch {}
+                    if (plantsApplied) {
+                        try { plants.apply(); daylight?.setPlants?.(plants); } catch {}
+                    }
                     if (visChanged) {
                         try { pieceVisibility?.restore({keepHiddenPads: true}); pieceVisibility?.apply(scene); } catch {}
                     }
                     try { beforeRender(); } catch {}
-                } else if (visChanged) {
-                    try { pieceVisibility?.restore({keepHiddenPads: true}); pieceVisibility?.apply(scene); } catch {}
+                } else {
+                    if (plantsApplied) {
+                        try { daylight?.setPlants?.(null); plants.restore(); } catch {}
+                    }
+                    if (visChanged) {
+                        try { pieceVisibility?.restore({keepHiddenPads: true}); pieceVisibility?.apply(scene); } catch {}
+                    }
                 }
             };
             try {
@@ -1020,12 +1147,12 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 for (const batch of color) batch.parent.add(batch.mesh);
                 for (const [parent, group] of depthParents) parent.add(group);
                 plants.apply();
+                plantsApplied = true;
                 daylight?.setPlants?.(plants);
                 pieceVisibility?.apply(scene);
                 visChanged = true;
-                syncPlantProxies(plantProxies, plantNodes);
                 if (targetReflections && draftTable) {
-                    const committed = targetReflections.commitTable?.(draftTable, usedPlaces, richBoxesByIndex);
+                    const committed = targetReflections.commitTable?.(draftTable, usedPlaces, richBoxesByIndex, richAreaByIndex);
                     if (committed === false) {
                         rollbackPublication();
                         disposeBuilt();
@@ -1038,18 +1165,24 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 throw pubError;
             }
 
-            state = {before, color, depth, capture, depthParents, records, nodes, plantNodes, plantProxies,
+            // Publication has succeeded: commit state first; retiring the old frame is best effort
+            // and must never tear down the published frame.
+            state = {before, color, depth, capture, depthParents, records, nodes, plantNodes,
                 low, missing, materials, programs, omittedUnchartedTriangles,
-                reflections: targetReflections, table: draftTable?.places ?? null};
+                reflections: targetReflections, table: draftTable?.places ?? null,
+                placeUboHandle, lostStore: false};
+            published = true;
+
+            syncPlantProxies(plantNodes, {retireMissing: true, bestEffort: true});
             if (liveOld) {
                 if (liveOld.reflections && liveOld.reflections !== targetReflections) {
-                    liveOld.reflections.cancelCapture?.();
+                    try { liveOld.reflections.cancelCapture?.(); } catch {}
                 }
                 const keptNodes = new Set(records.map(r => r.node));
-                disposeState(liveOld, {preserveNodes: keptNodes});
+                disposeState(liveOld, {preserveNodes: keptNodes, bestEffort: true});
             }
         } catch (error) {
-            disposeBuilt();
+            if (!published) disposeBuilt();
             if (error !== cancelled) throw error;
         } finally {
             yielder?.dispose();
@@ -1071,7 +1204,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
 
     function makePlantProxy(node) {
         const proxy = node.isInstancedMesh
-            ? new THREE.InstancedMesh(node.geometry, node.material, node.count)
+            ? new THREE.InstancedMesh(node.geometry, node.material, 0)
             : new THREE.Mesh(node.geometry, node.material);
         if (node.isInstancedMesh) {
             proxy.instanceMatrix = node.instanceMatrix;
@@ -1096,20 +1229,31 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         return proxy;
     }
 
-    function syncPlantProxies(targetMap, list) {
+    function syncPlantProxies(list, {retireMissing = true, bestEffort = false} = {}) {
+        let firstError = null;
+        const guard = bestEffort
+            ? fn => { try { fn(); } catch (err) { if (!firstError) firstError = err; } }
+            : fn => fn();
         const live = new Set();
         for (const node of list) {
             live.add(node);
-            const existing = targetMap.get(node);
+            const existing = plantProxies.get(node);
             if (existing && Boolean(existing.isInstancedMesh) === Boolean(node.isInstancedMesh)) {
                 syncPlantProxy(node, existing);
             } else {
-                targetMap.set(node, makePlantProxy(node));
+                if (existing) guard(() => retirePlantProxy(existing));
+                plantProxies.set(node, makePlantProxy(node));
             }
         }
-        for (const node of [...targetMap.keys()]) {
-            if (!live.has(node)) targetMap.delete(node);
+        if (retireMissing) {
+            for (const [node, proxy] of [...plantProxies]) {
+                if (!live.has(node)) {
+                    plantProxies.delete(node);
+                    guard(() => retirePlantProxy(proxy));
+                }
+            }
         }
+        if (firstError) console.error('Baked frame plant proxy retirement error:', firstError);
     }
 
     function computePlantWorldBox(node, outBox) {
@@ -1140,10 +1284,11 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         }
         for (const node of state.plantNodes) {
             if (!node.material?.userData?.bakedPlant) continue;
-            let proxy = state.plantProxies.get(node);
+            let proxy = plantProxies.get(node);
             if (!proxy || Boolean(proxy.isInstancedMesh) !== Boolean(node.isInstancedMesh)) {
+                if (proxy) retirePlantProxy(proxy);
                 proxy = makePlantProxy(node);
-                state.plantProxies.set(node, proxy);
+                plantProxies.set(node, proxy);
             } else {
                 syncPlantProxy(node, proxy);
             }
@@ -1252,10 +1397,11 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 node.updateWorldMatrix(true, false);
                 computePlantWorldBox(node, plantBoxScratch);
                 if (!plantBoxScratch.isEmpty() && !frustum.intersectsBox(plantBoxScratch)) continue;
-                let proxy = state.plantProxies.get(node);
+                let proxy = plantProxies.get(node);
                 if (!proxy || Boolean(proxy.isInstancedMesh) !== Boolean(node.isInstancedMesh)) {
+                    if (proxy) retirePlantProxy(proxy);
                     proxy = makePlantProxy(node);
-                    state.plantProxies.set(node, proxy);
+                    plantProxies.set(node, proxy);
                 } else {
                     syncPlantProxy(node, proxy);
                 }
@@ -1269,13 +1415,15 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         apply(options) {
             if (disposed) throw new Error('Baked frame is disposed');
             const needsRebuild = !state
+                || Boolean(state.lostStore)
+                || Boolean(state.reflections?.isDisposed?.())
                 || state.reflections !== pendingReflections
                 || Boolean(pendingReflections?.needsFrameRebuild?.(state.table));
             if (state && !needsRebuild) {
                 if (plants.apply()) {
                     state.plantNodes.length = 0;
                     scene.traverse(n => { if (isBakedPlantCard(n)) state.plantNodes.push(n); });
-                    syncPlantProxies(state.plantProxies, state.plantNodes);
+                    syncPlantProxies(state.plantNodes);
                     daylight?.refreshPlants?.();
                 }
                 return Promise.resolve();
@@ -1297,7 +1445,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             if (changed) {
                 state.plantNodes.length = 0;
                 scene.traverse(n => { if (isBakedPlantCard(n)) state.plantNodes.push(n); });
-                syncPlantProxies(state.plantProxies, state.plantNodes);
+                syncPlantProxies(state.plantNodes);
             }
             daylight?.refreshPlants?.();
             return changed;
@@ -1315,7 +1463,10 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         setReflections(next) { pendingReflections = next || null; },
         onReflectionsDisposed(store) {
             if (pendingReflections === store) pendingReflections = null;
-            if (state?.reflections === store) state.reflections = null;
+            if (state?.reflections === store) {
+                state.reflections = null;
+                state.lostStore = true;
+            }
         },
         setCaptureMode(active) {
             captureActive = Boolean(active);

@@ -11,12 +11,17 @@ export const LIGHT_DEBOUNCE_MS = 500;
 export const MAX_LIGHT_WAIT_MS = 5000;
 export const WARMUP_LINK_DEADLINE_MS = 20000;
 const TABLE_STEP = 32;
+const DEFAULT_MAX_UNIFORM_BLOCK_SIZE = 16384;
+const BYTES_PER_PLACE_SLOT = 64;
 const MAX_AVG_RETRIES = 3;
 const GROW_LAYERS_PER_STEP = 8;
 const ZERO_AVG = new Float32Array(4);
 
-export function tableCapacityFor(count) {
-    return Math.max(TABLE_STEP, Math.ceil(Math.max(1, count) / TABLE_STEP) * TABLE_STEP);
+export function tableCapacityFor(count, maxSlots = Infinity) {
+    const limit = Number.isFinite(maxSlots) && maxSlots >= 1 ? Math.floor(maxSlots) : Infinity;
+    const wanted = Math.max(1, Math.min(count, limit));
+    const stepped = Math.max(TABLE_STEP, Math.ceil(wanted / TABLE_STEP) * TABLE_STEP);
+    return Math.min(stepped, limit);
 }
 
 const FULLSCREEN_VERTEX = `
@@ -122,18 +127,6 @@ uniform sampler2D srcOct;
 out vec4 outColor;
 void main() {
     outColor = texelFetch(srcOct, ivec2(gl_FragCoord.xy), 0);
-}
-`;
-
-// Copy one mip from an older 2D texture array layer when growing the array target.
-const COPY_ARRAY_FRAGMENT = `
-precision highp float;
-uniform highp sampler2DArray srcArray;
-uniform int srcLayer;
-uniform int srcLevel;
-out vec4 outColor;
-void main() {
-    outColor = texelFetch(srcArray, ivec3(ivec2(gl_FragCoord.xy), srcLayer), srcLevel);
 }
 `;
 
@@ -326,6 +319,7 @@ function buildPlaces(plan, scene) {
         id: 'yard',
         kind: 'yard',
         index: 0,
+        slot: 0,
         layer: -1,
         buildingId: null,
         roomId: null,
@@ -333,7 +327,7 @@ function buildPlaces(plan, scene) {
         box: yardBox,
         polygon: null,
         hasExteriorView: true,
-        needed: true,
+        needed: false,
         richBoxes: null,
         fresh: false,
         ready: false,
@@ -345,8 +339,9 @@ function buildPlaces(plan, scene) {
         places.push({
             ...room,
             index: places.length,
+            slot: -1,
             layer: -1,
-            needed: true,
+            needed: false,
             richBoxes: null,
             fresh: false,
             ready: false,
@@ -445,7 +440,25 @@ function makePlaceUniformsGroup(cap) {
     group.add(new THREE.Uniform(min));
     group.add(new THREE.Uniform(max));
     group.add(new THREE.Uniform(avg));
-    return {group, centre, min, max, avg};
+    let refs = 1;
+    let groupDisposed = false;
+    const handle = {
+        group, centre, min, max, avg, capacity: cap,
+        retain() {
+            if (groupDisposed) return null;
+            refs++;
+            return handle;
+        },
+        release() {
+            if (groupDisposed) return;
+            refs--;
+            if (refs <= 0) {
+                groupDisposed = true;
+                group.dispose();
+            }
+        },
+    };
+    return handle;
 }
 
 function validAvgSample(buf) {
@@ -512,7 +525,8 @@ export function createReflections({
     }
     const maxLod = Math.max(1, Math.round(Math.log2(size)) - 2);
     let places = buildPlaces(plan, scene);
-    let tableCap = tableCapacityFor(places.length);
+    let tablePlaces = [places[0]];
+    let overflowPlaces = 0;
     let boundFrame = frame;
     let disposed = false;
     let lost = false;
@@ -525,15 +539,18 @@ export function createReflections({
     let cubeCamera = null;
     let avgTarget = null;
     let avgPbo = null;
+    let blitReadFbo = null;
+    let blitDrawFbo = null;
     let scratchCubeTarget = null;
     let scratchArrayTarget = null;
     let freeLayers = [];
     let targetGen = 0;
     let contextGen = 0;
     let pendingGrowth = null; // {oldTarget, newTarget, toCopy, cursor}
+    let growthDeferred = false;
     let activeJob = null; // {place, stage, index, startMs, dstLayer, targetGen, copying, avgSync, avgPollCount, avgVal, avgFailed, staleDuringPostCube, overdueCapture}
 
-    // Query GL limits once at setup for diagnostics (never during capture steps).
+    // Query GL limits once at setup (never during capture steps).
     const glCaps = {maxFragmentUniformVectors: null, maxUniformBlockSize: null};
     {
         const gl = renderer?.getContext?.();
@@ -546,6 +563,11 @@ export function createReflections({
             }
         }
     }
+    const effectiveMaxBlockBytes = (Number.isFinite(glCaps.maxUniformBlockSize) && glCaps.maxUniformBlockSize >= BYTES_PER_PLACE_SLOT)
+        ? glCaps.maxUniformBlockSize
+        : DEFAULT_MAX_UNIFORM_BLOCK_SIZE;
+    const maxTableSlots = Math.max(1, Math.floor(effectiveMaxBlockBytes / BYTES_PER_PLACE_SLOT));
+    let tableCap = tableCapacityFor(1, maxTableSlots);
 
     const captureScene = new THREE.Scene();
     captureScene.name = 'baked-refl-capture';
@@ -602,20 +624,6 @@ export function createReflections({
     copyMesh.frustumCulled = false;
     copyScene.add(copyMesh);
 
-    const copyArrayMat = new THREE.RawShaderMaterial({
-        name: 'baked-refl-copy-array',
-        glslVersion: THREE.GLSL3,
-        vertexShader: FULLSCREEN_VERTEX,
-        fragmentShader: COPY_ARRAY_FRAGMENT,
-        uniforms: {srcArray: {value: null}, srcLayer: {value: 0}, srcLevel: {value: 0}},
-        depthTest: false, depthWrite: false, toneMapped: false, blending: THREE.NoBlending,
-    });
-    const copyArrayScene = new THREE.Scene();
-    copyArrayScene.name = 'baked-refl-copy-array';
-    const copyArrayMesh = new THREE.Mesh(quadGeo, copyArrayMat);
-    copyArrayMesh.frustumCulled = false;
-    copyArrayScene.add(copyArrayMesh);
-
     const avgMat = new THREE.RawShaderMaterial({
         name: 'baked-refl-avg',
         glslVersion: THREE.GLSL3,
@@ -630,7 +638,7 @@ export function createReflections({
     avgMesh.frustumCulled = false;
     avgScene.add(avgMesh);
 
-    // Shared std140 UBO for the place table (one group per store, disposed with it; 0 extra samplers).
+    // Shared std140 UBO for the place table (ref-counted so a bound frame keeps it alive until detach).
     let placeUbo = makePlaceUniformsGroup(tableCap);
 
     // Uniforms shared directly by all rich materials (place table arrays live in placeUbo).
@@ -638,7 +646,7 @@ export function createReflections({
         bakedRefl: {value: null},
         bakedReflMaxLod: {value: maxLod},
         bakedReflSize: {value: size},
-        bakedPlaceCount: {value: places.length},
+        bakedPlaceCount: {value: tablePlaces.length},
         bakedPlaceCentre: placeUbo.group.uniforms[0],
         bakedPlaceMin: placeUbo.group.uniforms[1],
         bakedPlaceMax: placeUbo.group.uniforms[2],
@@ -651,23 +659,26 @@ export function createReflections({
 
     function bindPlaceUbo(nextUbo, nextCap) {
         const prevUbo = placeUbo;
+        if (nextUbo !== prevUbo) nextUbo.retain();
         placeUbo = nextUbo;
         tableCap = nextCap;
         uniforms.bakedPlaceCentre = placeUbo.group.uniforms[0];
         uniforms.bakedPlaceMin = placeUbo.group.uniforms[1];
         uniforms.bakedPlaceMax = placeUbo.group.uniforms[2];
         uniforms.bakedPlaceAvg = placeUbo.group.uniforms[3];
-        if (prevUbo && prevUbo !== nextUbo) prevUbo.group.dispose();
+        if (prevUbo && prevUbo !== nextUbo) prevUbo.release();
     }
 
     function syncPlaceUniforms() {
-        const neededCap = tableCapacityFor(places.length);
+        const neededCap = tableCapacityFor(tablePlaces.length, maxTableSlots);
         if (neededCap > tableCap) {
-            bindPlaceUbo(makePlaceUniformsGroup(neededCap), neededCap);
+            const freshUbo = makePlaceUniformsGroup(neededCap);
+            bindPlaceUbo(freshUbo, neededCap);
+            freshUbo.release();
         }
-        uniforms.bakedPlaceCount.value = places.length;
+        uniforms.bakedPlaceCount.value = tablePlaces.length;
         for (let i = 0; i < tableCap; i++) {
-            const p = places[i];
+            const p = tablePlaces[i];
             if (p) {
                 uniforms.bakedPlaceCentre.value[i].set(p.centre.x, p.centre.y, p.centre.z, p.ready && p.layer >= 0 ? p.layer : -1);
                 uniforms.bakedPlaceMin.value[i].set(p.box.min.x, p.box.min.y, p.box.min.z, 0);
@@ -701,6 +712,16 @@ export function createReflections({
         avgPbo = null;
     }
 
+    function deleteBlitFbos() {
+        const gl = renderer?.getContext?.();
+        if (gl && !gl.isContextLost?.() && gl.deleteFramebuffer) {
+            if (blitReadFbo) try { gl.deleteFramebuffer(blitReadFbo); } catch {}
+            if (blitDrawFbo) try { gl.deleteFramebuffer(blitDrawFbo); } catch {}
+        }
+        blitReadFbo = null;
+        blitDrawFbo = null;
+    }
+
     function cancelPendingGrowth() {
         if (!pendingGrowth) return;
         const g = pendingGrowth;
@@ -711,6 +732,7 @@ export function createReflections({
     function disposeTargets() {
         cancelPendingGrowth();
         deleteAvgPbo();
+        deleteBlitFbos();
         targetGen++;
         arrayTarget?.dispose(); arrayTarget = null;
         cubeTarget?.dispose(); cubeTarget = null;
@@ -779,15 +801,17 @@ export function createReflections({
 
     function ensureTargets() {
         const neededCount = places.filter(p => p.needed).length;
-        // Always allocate at least neededCount + 1 layers so there is >= 1 spare layer for atomic swaps.
+        // Allocate nothing when no rich surfaces need a reflection layer.
+        if (neededCount === 0) return;
+        // Always allocate neededCount + 1 layers so there is >= 1 spare layer for atomic swaps.
         // Never shrink: a kept picture in a high layer may keep the array large (stated in stats()).
-        const requiredDepth = Math.max(2, neededCount + 1);
+        const requiredDepth = neededCount + 1;
         const currentDepth = pendingGrowth ? pendingGrowth.newTarget.depth : (arrayTarget ? arrayTarget.depth : 0);
         if (arrayTarget && currentDepth >= requiredDepth && cubeTarget && avgTarget && stageMips.length === maxLod + 1) {
             if (!freeLayers.length) rebuildFreeLayers();
             return;
         }
-        if (!arrayTarget || currentDepth < requiredDepth) {
+        if ((!arrayTarget || currentDepth < requiredDepth) && !growthDeferred) {
             const alloc = allocateArrayTarget(requiredDepth);
             const oldArray = arrayTarget;
             cancelPendingGrowth();
@@ -810,41 +834,99 @@ export function createReflections({
         ensureAuxTargets();
     }
 
+    function abortGrowthForLostContext(g) {
+        pendingGrowth = null;
+        const oldTarget = g.oldTarget;
+        const newTarget = g.newTarget;
+        arrayTarget = null;
+        targetGen++;
+        uniforms.bakedRefl.value = null;
+        freeLayers = [];
+        blitReadFbo = null;
+        blitDrawFbo = null;
+        try { newTarget?.dispose?.(); } catch {}
+        try { oldTarget?.dispose?.(); } catch {}
+        for (const p of places) {
+            p.layer = -1;
+            p.ready = false;
+            p.fresh = false;
+            p.avgRetries = 0;
+            if (p.needed) dirtyPlaces.add(p.index);
+        }
+        syncPlaceUniforms();
+    }
+
     function stepGrowthCopy() {
         if (!pendingGrowth) return false;
         const g = pendingGrowth;
         const gl = renderer?.getContext?.();
         if (!renderer || !gl || gl.isContextLost?.()) {
-            const newTarget = g.newTarget;
-            const oldTarget = g.oldTarget;
-            pendingGrowth = null;
-            arrayTarget = newTarget;
-            targetGen++;
-            uniforms.bakedRefl.value = arrayTarget.texture;
-            oldTarget?.dispose();
-            rebuildFreeLayers();
+            abortGrowthForLostContext(g);
             return false;
         }
         const end = Math.min(g.toCopy.length, g.cursor + GROW_LAYERS_PER_STEP);
+        let failed = false;
+        let lostMid = false;
         withFullCaptureState(() => {
-            renderer.autoClear = false;
-            copyArrayMat.uniforms.srcArray.value = g.oldTarget.texture;
-            for (let i = g.cursor; i < end; i++) {
-                if (disposed || lost || pendingGrowth !== g) break;
-                const p = g.toCopy[i];
-                copyArrayMat.uniforms.srcLayer.value = p.layer;
-                for (let level = 0; level <= maxLod; level++) {
-                    if (disposed || lost || pendingGrowth !== g) break;
-                    const dim = size >> level;
-                    g.newTarget.viewport.set(0, 0, dim, dim);
-                    copyArrayMat.uniforms.srcLevel.value = level;
-                    renderer.setRenderTarget(g.newTarget, p.layer, level);
-                    renderer.render(copyArrayScene, orthoCam);
+            try {
+                renderer.initRenderTarget?.(g.oldTarget);
+                renderer.initRenderTarget?.(g.newTarget);
+                const srcTex = renderer.properties?.get?.(g.oldTarget.texture)?.__webglTexture ?? null;
+                const dstTex = renderer.properties?.get?.(g.newTarget.texture)?.__webglTexture ?? null;
+                if (gl.blitFramebuffer) {
+                    renderer.state?.setScissorTest?.(false);
+                    const bindFbo = renderer.state?.bindFramebuffer
+                        ? (target, fbo) => renderer.state.bindFramebuffer(target, fbo)
+                        : (target, fbo) => gl.bindFramebuffer(target, fbo);
+                    const useRealFbos = Boolean(srcTex && dstTex && gl.framebufferTextureLayer && gl.createFramebuffer);
+                    if (useRealFbos) {
+                        if (!blitReadFbo) blitReadFbo = gl.createFramebuffer();
+                        if (!blitDrawFbo) blitDrawFbo = gl.createFramebuffer();
+                        bindFbo(gl.READ_FRAMEBUFFER, blitReadFbo);
+                        bindFbo(gl.DRAW_FRAMEBUFFER, blitDrawFbo);
+                    }
+                    try {
+                        for (let i = g.cursor; i < end; i++) {
+                            if (disposed || lost || pendingGrowth !== g) break;
+                            if (gl.isContextLost?.()) { lostMid = true; break; }
+                            const p = g.toCopy[i];
+                            for (let level = 0; level <= maxLod; level++) {
+                                if (disposed || lost || pendingGrowth !== g) break;
+                                if (gl.isContextLost?.()) { lostMid = true; break; }
+                                const dim = size >> level;
+                                if (useRealFbos) {
+                                    gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, srcTex, level, p.layer);
+                                    gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, dstTex, level, p.layer);
+                                }
+                                gl.blitFramebuffer(0, 0, dim, dim, 0, 0, dim, dim, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+                                if (gl.isContextLost?.()) { lostMid = true; break; }
+                            }
+                            if (lostMid) break;
+                        }
+                    } finally {
+                        if (useRealFbos && !gl.isContextLost?.()) {
+                            bindFbo(gl.READ_FRAMEBUFFER, null);
+                            bindFbo(gl.DRAW_FRAMEBUFFER, null);
+                        }
+                    }
                 }
+            } catch {
+                failed = true;
             }
-            copyArrayMat.uniforms.srcArray.value = null;
         });
         if (disposed || lost || pendingGrowth !== g) return false;
+        if (lostMid || gl.isContextLost?.()) {
+            abortGrowthForLostContext(g);
+            return false;
+        }
+        if (failed) {
+            pendingGrowth = null;
+            growthDeferred = true;
+            metrics.growthErrors++;
+            try { g.newTarget?.dispose?.(); } catch {}
+            rebuildFreeLayers();
+            return false;
+        }
         g.cursor = end;
         if (g.cursor >= g.toCopy.length) {
             pendingGrowth = null;
@@ -893,11 +975,10 @@ export function createReflections({
         });
     }
 
-    ensureTargets();
     syncPlaceUniforms();
 
-    // Scheduler & warmup state
-    let dirtyPlaces = new Set(places.filter(p => p.needed).map(p => p.index));
+    // Scheduler & warmup state (tracked by exact renderer program key)
+    let dirtyPlaces = new Set();
     let debounceUntil = 0;
     let firstRequestAt = null;
     let captureWarmed = false;
@@ -905,8 +986,14 @@ export function createReflections({
     let warmupPending = []; // {program, key, submittedAt, item}
     let warmupDrawQueue = []; // {program, key, item}
     let warmupKeys = new Set();
-    let warmedPrograms = new Map(); // programKey -> {program, contextGen, formatName}
-    let failedCaptureProxies = new Set();
+    let programStates = new Map(); // exactKey -> {state: 'waiting'|'ready'|'timed_out', program, contextGen, formatName}
+    let keyMeshes = new Map(); // exactKey -> Set<Object3D>
+    let meshKeys = new Map(); // Object3D -> Set<string>
+    let warmedMeshMaterials = new Map(); // Object3D -> Material
+    let warmedBgTexture = null;
+    let utilityKeys = new Set();
+    let backgroundKeysByTex = new Map(); // Texture -> Set<string>
+    let utilityTimedOut = false;
     let pendingTableRefresh = false;
 
     const frustum = new THREE.Frustum();
@@ -928,7 +1015,10 @@ export function createReflections({
         extraCapturePrograms: 0,
         timedOutPrograms: 0,
         readbackFailures: 0,
+        growthErrors: 0,
     };
+
+    const isExhausted = p => Boolean(p.needed && !p.fresh && (p.avgRetries || 0) >= MAX_AVG_RETRIES);
 
     function clearJobSync(job) {
         if (!job?.avgSync) return;
@@ -976,14 +1066,61 @@ export function createReflections({
             place.avgRetries = (place.avgRetries || 0) + 1;
             if (place.avgRetries < MAX_AVG_RETRIES) {
                 dirtyPlaces.add(place.index);
+            } else if (dirtyPlaces.size === 0) {
+                firstRequestAt = null;
             }
         }
     }
 
     function isWarmEntryValid(entry) {
-        if (!entry || entry.contextGen !== contextGen || entry.formatName !== formatInfo.name) return false;
+        if (!entry || entry.state !== 'ready' || entry.contextGen !== contextGen || entry.formatName !== formatInfo.name) {
+            return false;
+        }
         if (entry.program && Object.hasOwn(entry.program, 'usedTimes') && entry.program.usedTimes <= 0) return false;
         return programReady(entry.program);
+    }
+
+    function recordMeshKey(mesh, key) {
+        let meshes = keyMeshes.get(key);
+        if (!meshes) { meshes = new Set(); keyMeshes.set(key, meshes); }
+        meshes.add(mesh);
+        let keys = meshKeys.get(mesh);
+        if (!keys) { keys = new Set(); meshKeys.set(mesh, keys); }
+        keys.add(key);
+    }
+
+    function clearMeshKeys(mesh) {
+        const oldKeys = meshKeys.get(mesh);
+        if (!oldKeys) return;
+        for (const k of oldKeys) {
+            const set = keyMeshes.get(k);
+            if (set) {
+                set.delete(mesh);
+                if (set.size === 0) keyMeshes.delete(k);
+            }
+        }
+        meshKeys.delete(mesh);
+    }
+
+    function isMeshCaptureReady(mesh) {
+        if (!renderer?.createProgramWarmup) return true;
+        if (warmedMeshMaterials.get(mesh) !== mesh.material) return false;
+        const keys = meshKeys.get(mesh);
+        if (!keys || keys.size === 0) return false;
+        for (const k of keys) {
+            if (programStates.get(k)?.state !== 'ready') return false;
+        }
+        return true;
+    }
+
+    function isBackgroundReady(bgTex) {
+        if (!bgTex?.isTexture || !renderer?.createProgramWarmup) return true;
+        const keys = backgroundKeysByTex.get(bgTex);
+        if (!keys || keys.size === 0) return false;
+        for (const k of keys) {
+            if (programStates.get(k)?.state !== 'ready') return false;
+        }
+        return true;
     }
 
     function resetWarmup({dropAll = false} = {}) {
@@ -992,14 +1129,20 @@ export function createReflections({
         warmupPending = [];
         warmupDrawQueue = [];
         warmupKeys = new Set();
-        failedCaptureProxies.clear();
+        keyMeshes.clear();
+        meshKeys.clear();
+        warmedMeshMaterials.clear();
+        warmedBgTexture = null;
+        utilityKeys.clear();
+        backgroundKeysByTex.clear();
+        utilityTimedOut = false;
         if (dropAll) {
-            warmedPrograms.clear();
+            programStates.clear();
         } else {
-            // Keep warm programs that are still valid across frame rebuilds.
-            for (const [k, entry] of [...warmedPrograms]) {
-                if (!isWarmEntryValid(entry)) warmedPrograms.delete(k);
-                else warmupKeys.add(k);
+            // Keep still-valid ready programs across frame rebuilds; drop timed-out and waiting keys so they try once more.
+            for (const [k, entry] of [...programStates]) {
+                if (isWarmEntryValid(entry)) warmupKeys.add(k);
+                else programStates.delete(k);
             }
         }
     }
@@ -1069,14 +1212,62 @@ export function createReflections({
         }
     }
 
+    function enqueueMeshWarmup(mesh, mat, faceCam) {
+        clearMeshKeys(mesh);
+        warmedMeshMaterials.set(mesh, mat);
+        warmupQueue.push({
+            role: 'mesh',
+            fallbackKey: mat?.name || mat?.customProgramCacheKey?.() || `mesh:${mesh.id}`,
+            meshes: [mesh],
+            materials: new Map([[mesh, mat]]),
+            warmScene: captureScene,
+            warmCam: faceCam,
+            target: scratchCubeTarget,
+            scratchDraw() { scratchDrawSceneMesh(mesh, faceCam, null); },
+        });
+    }
+
+    function enqueueBgWarmup(captureBg, faceCam) {
+        warmedBgTexture = captureBg;
+        warmupQueue.push({
+            role: 'background',
+            fallbackKey: `bg:${captureBg.id}`,
+            bgTexture: captureBg,
+            meshes: [],
+            materials: new Map(),
+            warmScene: captureScene,
+            warmCam: faceCam,
+            target: scratchCubeTarget,
+            background: [captureBg],
+            scratchDraw() {
+                warmScene.background = captureBg;
+                warmScene.fog = scene?.fog ?? null;
+                warmScene.children.length = 0;
+                renderer.autoClear = true;
+                renderer.setRenderTarget(scratchCubeTarget, 0, 0);
+                renderer.setClearColor(0x000000, 1);
+                renderer.clear(true, true, false);
+                renderer.render(warmScene, faceCam);
+            },
+        });
+    }
+
     function initWarmupQueue() {
         warmupQueue = [];
         warmupPending = [];
         warmupDrawQueue = [];
         warmupKeys = new Set();
-        for (const [k, entry] of [...warmedPrograms]) {
+        keyMeshes.clear();
+        meshKeys.clear();
+        warmedMeshMaterials.clear();
+        warmedBgTexture = null;
+        utilityKeys.clear();
+        backgroundKeysByTex.clear();
+        utilityTimedOut = false;
+        for (const [k, entry] of [...programStates]) {
             if (isWarmEntryValid(entry)) warmupKeys.add(k);
-            else warmedPrograms.delete(k);
+            else if (entry.state === 'timed_out') warmupKeys.add(k);
+            else programStates.delete(k);
         }
         if (!renderer?.createProgramWarmup) {
             captureWarmed = true;
@@ -1094,6 +1285,7 @@ export function createReflections({
         avgMat.uniforms.srcOct.value = stageMips[Math.max(0, maxLod - 1)].texture;
         warmupQueue.push(
             {
+                role: 'utility', fallbackKey: foldMat.name,
                 meshes: [foldMesh], materials: new Map([[foldMesh, foldMat]]),
                 warmScene: foldScene, warmCam: orthoCam, target: stageMips[0],
                 scratchDraw() {
@@ -1105,6 +1297,7 @@ export function createReflections({
                 },
             },
             {
+                role: 'utility', fallbackKey: blurMat.name,
                 meshes: [blurMesh], materials: new Map([[blurMesh, blurMat]]),
                 warmScene: blurScene, warmCam: orthoCam, target: stageMips[Math.min(1, maxLod)],
                 scratchDraw() {
@@ -1118,6 +1311,7 @@ export function createReflections({
                 },
             },
             {
+                role: 'utility', fallbackKey: copyMat.name,
                 meshes: [copyMesh], materials: new Map([[copyMesh, copyMat]]),
                 warmScene: copyScene, warmCam: orthoCam, target: scratchArrayTarget,
                 scratchDraw() {
@@ -1129,6 +1323,7 @@ export function createReflections({
                 },
             },
             {
+                role: 'utility', fallbackKey: avgMat.name,
                 meshes: [avgMesh], materials: new Map([[avgMesh, avgMat]]),
                 warmScene: avgScene, warmCam: orthoCam, target: avgTarget,
                 scratchDraw() {
@@ -1142,23 +1337,7 @@ export function createReflections({
         );
 
         // 2. Sky background program (if sky/background is a texture)
-        if (captureBg?.isTexture) {
-            warmupQueue.push({
-                meshes: [], materials: new Map(),
-                warmScene: captureScene, warmCam: faceCam, target: scratchCubeTarget,
-                background: [captureBg],
-                scratchDraw() {
-                    warmScene.background = captureBg;
-                    warmScene.fog = scene?.fog ?? null;
-                    warmScene.children.length = 0;
-                    renderer.autoClear = true;
-                    renderer.setRenderTarget(scratchCubeTarget, 0, 0);
-                    renderer.setClearColor(0x000000, 1);
-                    renderer.clear(true, true, false);
-                    renderer.render(warmScene, faceCam);
-                },
-            });
-        }
+        if (captureBg?.isTexture) enqueueBgWarmup(captureBg, faceCam);
 
         // 3. Scene capture meshes (plain Baked batches, rich-as-plain capture batches, and Baked plant cards)
         const targets = boundFrame?.captureWarmupTargets?.();
@@ -1167,16 +1346,37 @@ export function createReflections({
             captureScene.fog = scene?.fog ?? null;
             for (const mesh of targets.meshes) {
                 const mat = targets.materials.get(mesh) || mesh.material;
-                warmupQueue.push({
-                    meshes: [mesh],
-                    materials: new Map([[mesh, mat]]),
-                    warmScene: captureScene,
-                    warmCam: faceCam,
-                    target: scratchCubeTarget,
-                    scratchDraw() { scratchDrawSceneMesh(mesh, faceCam, null); },
-                });
+                enqueueMeshWarmup(mesh, mat, faceCam);
             }
         }
+    }
+
+    function syncLateWarmupTargets() {
+        if (!renderer?.createProgramWarmup || !captureWarmed || utilityTimedOut) return false;
+        ensureAuxTargets();
+        const faceCam = cubeCamera.children[0];
+        const captureBg = sky?.() ?? scene?.background ?? null;
+        let added = false;
+        if (captureBg?.isTexture && captureBg !== warmedBgTexture) {
+            if (!warmupQueue) warmupQueue = [];
+            enqueueBgWarmup(captureBg, faceCam);
+            added = true;
+        }
+        const targets = boundFrame?.captureWarmupTargets?.();
+        if (targets?.meshes?.length) {
+            captureScene.background = captureBg;
+            captureScene.fog = scene?.fog ?? null;
+            for (const mesh of targets.meshes) {
+                const mat = targets.materials.get(mesh) || mesh.material;
+                if (warmedMeshMaterials.get(mesh) !== mat) {
+                    if (!warmupQueue) warmupQueue = [];
+                    enqueueMeshWarmup(mesh, mat, faceCam);
+                    added = true;
+                }
+            }
+        }
+        if (added) captureWarmed = false;
+        return added;
     }
 
     function stepWarmup() {
@@ -1197,12 +1397,30 @@ export function createReflections({
                     warmupDrawQueue.push(entry);
                 } else if (now - entry.submittedAt >= WARMUP_LINK_DEADLINE_MS) {
                     metrics.timedOutPrograms++;
-                    for (const m of entry.item.meshes) failedCaptureProxies.add(m);
+                    if (entry.key) {
+                        programStates.set(entry.key, {
+                            state: 'timed_out',
+                            program: entry.program,
+                            contextGen,
+                            formatName: formatInfo.name,
+                        });
+                        if (utilityKeys.has(entry.key)) utilityTimedOut = true;
+                    } else if (entry.item.role === 'utility') {
+                        utilityTimedOut = true;
+                    }
                 } else {
                     stillLinking.push(entry);
                 }
             }
             warmupPending = stillLinking;
+            if (utilityTimedOut) {
+                warmupQueue = [];
+                warmupPending = [];
+                warmupDrawQueue = [];
+                captureWarmed = true;
+                cancelActiveJob(false);
+                return false;
+            }
             if (warmupPending.length) {
                 const gl = renderer?.getContext?.();
                 gl?.flush?.();
@@ -1219,7 +1437,8 @@ export function createReflections({
                         entry.item.scratchDraw?.();
                     } catch {}
                     if (entry.key) {
-                        warmedPrograms.set(entry.key, {
+                        programStates.set(entry.key, {
+                            state: 'ready',
                             program: entry.program,
                             contextGen,
                             formatName: formatInfo.name,
@@ -1238,29 +1457,68 @@ export function createReflections({
             withFullCaptureState(() => {
                 while (warmupQueue.length && warmupPending.length < maxSubmit) {
                     const item = warmupQueue.shift();
-                    const keysBefore = warmupKeys.size;
+                    let currentKey = null;
+                    let sawCallback = false;
+                    const recordItemKey = (obj, k) => {
+                        if (item.role === 'utility') {
+                            utilityKeys.add(k);
+                            if (programStates.get(k)?.state === 'timed_out') utilityTimedOut = true;
+                        } else if (item.role === 'background') {
+                            let set = backgroundKeysByTex.get(item.bgTexture);
+                            if (!set) { set = new Set(); backgroundKeysByTex.set(item.bgTexture, set); }
+                            set.add(k);
+                        } else if (item.role === 'mesh') {
+                            recordMeshKey(obj || item.meshes[0], k);
+                        }
+                    };
                     const opts = {
                         materials: item.materials,
                         programKeys: warmupKeys,
                         destination: item.target,
                         shadows: false,
                         prepare() {},
+                        onProgramKey(object, _material, key) {
+                            sawCallback = true;
+                            currentKey = key;
+                            recordItemKey(object, key);
+                        },
                     };
                     if (item.background) opts.background = item.background;
                     const warm = renderer.createProgramWarmup(item.meshes, item.warmCam, item.warmScene, opts);
-                    let addedKey = null;
+                    let yielded = false;
                     for (const prog of warm) {
                         if (prog) {
-                            if (warmupKeys.size > keysBefore) {
-                                // Last added key in warmupKeys Set
-                                for (const k of warmupKeys) addedKey = k;
+                            yielded = true;
+                            const key = currentKey ?? item.fallbackKey;
+                            if (!sawCallback && key) recordItemKey(item.meshes[0], key);
+                            if (key) {
+                                programStates.set(key, {
+                                    state: 'waiting',
+                                    program: prog,
+                                    contextGen,
+                                    formatName: formatInfo.name,
+                                });
                             }
-                            warmupPending.push({program: prog, key: addedKey, submittedAt: now, item});
+                            warmupPending.push({program: prog, key, submittedAt: now, item});
                             metrics.extraCapturePrograms++;
+                            currentKey = null;
                         }
                     }
+                    // Fallback for test mocks that skip via programKeys without calling onProgramKey.
+                    if (!sawCallback && !yielded && item.fallbackKey && warmupKeys.has(item.fallbackKey)) {
+                        recordItemKey(item.meshes[0], item.fallbackKey);
+                    }
+                    if (utilityTimedOut) break;
                 }
             });
+            if (utilityTimedOut) {
+                warmupQueue = [];
+                warmupPending = [];
+                warmupDrawQueue = [];
+                captureWarmed = true;
+                cancelActiveJob(false);
+                return false;
+            }
         }
 
         if (!warmupQueue.length && !warmupPending.length && !warmupDrawQueue.length) {
@@ -1308,8 +1566,9 @@ export function createReflections({
                 const trisBefore = renderer.info?.render?.triangles ?? 0;
                 faceMetricsOut.indexUploadBytes = 0;
                 if (useFrameCapture) {
-                    captureScene.background = (captureSky !== null && captureSky !== undefined)
+                    const rawBg = (captureSky !== null && captureSky !== undefined)
                         ? captureSky : (scene?.background ?? null);
+                    captureScene.background = (rawBg?.isTexture && !isBackgroundReady(rawBg)) ? null : rawBg;
                     captureScene.fog = scene?.fog ?? null;
                     restoreCapture = boundFrame.populateCaptureScene(captureScene, {
                         place,
@@ -1317,8 +1576,8 @@ export function createReflections({
                         places,
                         metricsOut: faceMetricsOut,
                     });
-                    if (failedCaptureProxies.size > 0) {
-                        captureScene.children = captureScene.children.filter(c => !failedCaptureProxies.has(c));
+                    if (renderer?.createProgramWarmup) {
+                        captureScene.children = captureScene.children.filter(c => isMeshCaptureReady(c));
                     }
                     renderer.render(captureScene, faceCam);
                 } else if (scene) {
@@ -1328,7 +1587,10 @@ export function createReflections({
                             o.visible = false;
                         }
                     });
-                    if (captureSky !== null && captureSky !== undefined) scene.background = captureSky;
+                    const rawBg = (captureSky !== null && captureSky !== undefined)
+                        ? captureSky : (scene.background ?? null);
+                    if (rawBg?.isTexture && !isBackgroundReady(rawBg)) scene.background = null;
+                    else if (captureSky !== null && captureSky !== undefined) scene.background = captureSky;
                     renderer.render(scene, faceCam);
                 }
                 metrics.lastFaceIndexUploadBytes = faceMetricsOut.indexUploadBytes;
@@ -1514,8 +1776,10 @@ export function createReflections({
         place.avgRetries = 0;
         if (job.staleDuringPostCube && place.needed) dirtyPlaces.add(place.index);
         place.captures++;
-        uniforms.bakedPlaceCentre.value[place.index].w = place.layer;
-        uniforms.bakedPlaceAvg.value[place.index].set(place.avg.x, place.avg.y, place.avg.z, 1);
+        if (place.slot >= 0 && place.slot < tableCap) {
+            uniforms.bakedPlaceCentre.value[place.slot].w = place.layer;
+            uniforms.bakedPlaceAvg.value[place.slot].set(place.avg.x, place.avg.y, place.avg.z, 1);
+        }
         if (oldLayer >= 0 && oldLayer !== place.layer && !freeLayers.includes(oldLayer)) {
             freeLayers.push(oldLayer);
         }
@@ -1585,65 +1849,142 @@ export function createReflections({
         return placeForPointIn(places, point, normal, opts);
     }
 
-    function draftTable() {
-        const nextPlaces = buildPlaces(plan, scene);
-        const cap = Math.max(tableCap, tableCapacityFor(nextPlaces.length));
-        const newUbo = cap > tableCap ? makePlaceUniformsGroup(cap) : null;
-        let committed = false;
+    function computeSlotLayout(nextPlaces, usedIndices, richAreaByIndex, richBoxesByIndex) {
+        const yard = nextPlaces[0];
+        const yardDirect = usedIndices ? usedIndices.has(0) : true;
+        const neededRooms = [];
+        for (let i = 1; i < nextPlaces.length; i++) {
+            const p = nextPlaces[i];
+            if (!usedIndices || usedIndices.has(p.index)) neededRooms.push(p);
+        }
+        const roomCap = Math.max(0, maxTableSlots - 1);
+        let keptSet = null;
+        let overflowSet = null;
+        if (neededRooms.length > roomCap) {
+            const ranked = [...neededRooms].sort((a, b) => {
+                const areaA = richAreaByIndex?.get(a.index) ?? a.area ?? 0;
+                const areaB = richAreaByIndex?.get(b.index) ?? b.area ?? 0;
+                if (areaB !== areaA) return areaB - areaA;
+                const rA = a.area ?? 0, rB = b.area ?? 0;
+                if (rB !== rA) return rB - rA;
+                return a.index - b.index;
+            });
+            keptSet = new Set(ranked.slice(0, roomCap));
+            overflowSet = new Set(ranked.slice(roomCap));
+        } else {
+            keptSet = new Set(neededRooms);
+            overflowSet = new Set();
+        }
+
+        const nextTablePlaces = [yard];
+        const slotMap = new Map([[0, 0]]);
+        const neededRoomSet = new Set();
+        const yardNeeded = yardDirect || overflowSet.size > 0;
+        const yardBoxes = richBoxesByIndex?.get(0) ? [...richBoxesByIndex.get(0)] : [];
+        for (let i = 1; i < nextPlaces.length; i++) {
+            const p = nextPlaces[i];
+            if (keptSet.has(p)) {
+                const slot = nextTablePlaces.length;
+                nextTablePlaces.push(p);
+                slotMap.set(p.index, slot);
+                neededRoomSet.add(p.index);
+            } else if (overflowSet.has(p)) {
+                slotMap.set(p.index, 0);
+                const extraBoxes = richBoxesByIndex?.get(p.index);
+                if (extraBoxes) for (const b of extraBoxes) yardBoxes.push(b);
+            }
+        }
+        const neededCap = tableCapacityFor(nextTablePlaces.length, maxTableSlots);
         return {
-            places: nextPlaces,
-            tableCapacity: cap,
-            placeGroup: newUbo ? newUbo.group : placeUbo.group,
-            _ubo: newUbo,
-            _markCommitted() { committed = true; },
-            abort() {
-                if (newUbo && !committed) newUbo.group.dispose();
-            },
-            placeForPoint: (point, normal = null, opts = {}) => placeForPointIn(nextPlaces, point, normal, opts),
+            nextTablePlaces,
+            slotMap,
+            neededRoomSet,
+            yardNeeded,
+            yardBoxes: yardBoxes.length ? yardBoxes : null,
+            overflowCount: overflowSet.size,
+            neededCap,
         };
     }
 
-    function commitTable(draft, usedIndices = null, richBoxesByIndex = null) {
+    function draftTable() {
+        const nextPlaces = buildPlaces(plan, scene);
+        let finalized = null;
+        let committed = false;
+        let aborted = false;
+        const draft = {
+            places: nextPlaces,
+            get tableCapacity() { return finalized ? finalized.neededCap : tableCap; },
+            get placeGroup() { return finalized ? finalized.uboHandle.group : placeUbo.group; },
+            get _finalized() { return finalized; },
+            finalize(usedIndices = null, richAreaByIndex = null, richBoxesByIndex = null, {frameOwned = false} = {}) {
+                if (finalized) return finalized;
+                const layout = computeSlotLayout(nextPlaces, usedIndices, richAreaByIndex, richBoxesByIndex);
+                const reuseStore = !disposed && layout.neededCap === tableCap && placeUbo;
+                const uboHandle = reuseStore ? placeUbo.retain() : makePlaceUniformsGroup(layout.neededCap);
+                finalized = {
+                    ...layout,
+                    uboHandle,
+                    frameOwned: Boolean(frameOwned),
+                    tableCapacity: layout.neededCap,
+                    placeGroup: uboHandle.group,
+                    placeUboHandle: uboHandle,
+                    overflowPlaces: layout.overflowCount,
+                };
+                return finalized;
+            },
+            _markCommitted() { committed = true; },
+            abort() {
+                if (!committed && !aborted) {
+                    aborted = true;
+                    finalized?.uboHandle?.release();
+                }
+            },
+            placeForPoint: (point, normal = null, opts = {}) => placeForPointIn(nextPlaces, point, normal, opts),
+        };
+        return draft;
+    }
+
+    function commitTable(draft, usedIndices = null, richBoxesByIndex = null, richAreaByIndex = null) {
         if (disposed) return false;
         const prevById = new Map(places.map(p => [p.id, p]));
         const nextPlaces = draft.places;
-        const neededCap = Math.max(tableCap, draft.tableCapacity || tableCapacityFor(nextPlaces.length));
+        const ownFinalize = !draft._finalized;
+        const fin = draft._finalized || draft.finalize(usedIndices, richAreaByIndex, richBoxesByIndex, {frameOwned: false});
 
-        // Prepare every potentially throwing resource (place UBO, target growth) BEFORE mutating live state.
+        // Prepare every potentially throwing resource BEFORE mutating live state.
         const nextStates = nextPlaces.map(p => {
-            const needed = usedIndices ? usedIndices.has(p.index) : true;
-            const richBoxes = richBoxesByIndex?.get(p.index) || null;
+            const needed = p.index === 0 ? fin.yardNeeded : fin.neededRoomSet.has(p.index);
+            const slot = fin.slotMap.has(p.index) ? fin.slotMap.get(p.index) : -1;
+            const richBoxes = p.index === 0 ? fin.yardBoxes : (richBoxesByIndex?.get(p.index) || null);
             const prev = prevById.get(p.id);
             const unchanged = Boolean(prev && prev.centre.equals(p.centre) && prev.box.equals(p.box));
-            return {p, needed, richBoxes, prev, preserve: Boolean(unchanged && needed && prev.ready && prev.layer >= 0)};
+            return {p, needed, slot, richBoxes, prev, preserve: Boolean(unchanged && needed && prev.ready && prev.layer >= 0)};
         });
         const neededCount = nextStates.filter(s => s.needed).length;
-        const requiredDepth = Math.max(2, neededCount + 1);
+        const requiredDepth = neededCount > 0 ? neededCount + 1 : 0;
         const liveDepth = arrayTarget ? arrayTarget.depth : 0;
 
         let preparedAlloc = null;
-        let preparedUbo = null;
         try {
-            if (neededCap > tableCap) {
-                preparedUbo = draft._ubo || makePlaceUniformsGroup(neededCap);
-            }
-            if (!arrayTarget || liveDepth < requiredDepth) {
+            if (requiredDepth > 0 && (!arrayTarget || liveDepth < requiredDepth)) {
                 preparedAlloc = allocateArrayTarget(requiredDepth);
             }
-            ensureAuxTargets();
+            if (requiredDepth > 0) ensureAuxTargets();
         } catch (err) {
             preparedAlloc?.target?.dispose?.();
-            if (preparedUbo && preparedUbo !== draft._ubo) preparedUbo.group.dispose();
+            if (ownFinalize) draft.abort();
             throw err;
         }
 
         // Everything prepared cleanly: now publish atomically!
         cancelActiveJob(false);
         cancelPendingGrowth();
+        growthDeferred = false;
 
         for (const s of nextStates) {
-            const {p, needed, richBoxes, prev, preserve: keep} = s;
+            const {p, needed, slot, richBoxes, prev, preserve: keep} = s;
             p.needed = needed;
+            p.slot = slot;
             p.richBoxes = richBoxes;
             p.avgRetries = 0;
             if (keep) {
@@ -1662,9 +2003,17 @@ export function createReflections({
         }
 
         places = nextPlaces;
+        tablePlaces = fin.nextTablePlaces;
+        overflowPlaces = fin.overflowCount;
         pendingTableRefresh = false;
         draft._markCommitted?.();
-        if (preparedUbo) bindPlaceUbo(preparedUbo, neededCap);
+        if (fin.uboHandle !== placeUbo) {
+            bindPlaceUbo(fin.uboHandle, fin.neededCap);
+        }
+        if (!fin.frameOwned) {
+            // Standalone commit (no frame holds a ref): release draft's ref so store alone owns it.
+            fin.uboHandle.release();
+        }
 
         if (preparedAlloc) {
             const oldArray = arrayTarget;
@@ -1697,6 +2046,7 @@ export function createReflections({
     function request(reason = 'light') {
         if (disposed) return;
         const now = clock();
+        growthDeferred = false;
         for (const p of places) {
             if (!p.needed) continue;
             p.fresh = false;
@@ -1729,25 +2079,34 @@ export function createReflections({
         }
     }
 
+    // Capture steps run between frames, never with a renderer scissor override open (see preserveRenderer).
     function step({still = false} = {}) {
-        if (disposed || lost || !still) return false;
+        if (disposed || lost || !still || utilityTimedOut) return false;
+        if (growthDeferred) return false;
         const now = clock();
         const overdue = firstRequestAt !== null && (now - firstRequestAt) >= MAX_LIGHT_WAIT_MS;
         // Once the 5 s deadline has passed, do not return early only because the light sum is unsettled.
         if (sum && sum.settled === false && !overdue && !activeJob?.overdueCapture) return false;
 
         ensureTargets();
+        if (!arrayTarget && !pendingGrowth) return false;
 
         // Drain incremental array growth copies before warming up or capturing new faces.
         if (pendingGrowth) {
             const t0 = performance.now();
-            stepGrowthCopy();
+            const ok = stepGrowthCopy();
             metrics.steps++;
             metrics.lastStepMs = performance.now() - t0;
+            if (!ok || growthDeferred || !arrayTarget) return false;
             return Boolean(pendingGrowth || activeJob || pickNextPlace());
         }
 
         if (!activeJob && now < debounceUntil && !overdue) return false;
+
+        // Warm any late-added meshes or new background textures before the next face draws.
+        if (captureWarmed && (activeJob || pickNextPlace())) {
+            syncLateWarmupTargets();
+        }
 
         // Warm up capture programs (async links + budgeted first-draw into scratch targets) before face 0.
         if (!captureWarmed) {
@@ -1758,6 +2117,7 @@ export function createReflections({
                 metrics.lastStepMs = performance.now() - t0;
                 return true;
             }
+            if (utilityTimedOut) return false;
         }
 
         if (!activeJob) {
@@ -1834,7 +2194,10 @@ export function createReflections({
         targetGen++;
         cancelActiveJob(false);
         cancelPendingGrowth();
+        growthDeferred = false;
         avgPbo = null;
+        blitReadFbo = null;
+        blitDrawFbo = null;
         resetWarmup({dropAll: true});
         for (const p of places) {
             p.layer = -1;
@@ -1849,6 +2212,7 @@ export function createReflections({
     function contextRestored() {
         lost = false;
         contextGen++;
+        growthDeferred = false;
         disposeTargets();
         ensureTargets();
         debounceUntil = 0;
@@ -1885,22 +2249,17 @@ export function createReflections({
             }
             const draft = draftTable();
             const changed = !samePlaceTable(places, draft.places);
-            if (boundFrame?.hasState?.()) {
-                // Defer table publication until the owning frame's apply() swaps batches + table together.
+            if (boundFrame) {
+                // Defer table & array allocation until the owning frame's apply() reports rich usage.
                 draft.abort();
-                if (changed) pendingTableRefresh = true;
+                if (changed || !boundFrame.hasState?.()) pendingTableRefresh = true;
                 return changed;
             }
-            if (changed) {
-                try {
-                    commitTable(draft);
-                } catch (err) {
-                    draft.abort();
-                    throw err;
-                }
-            } else {
+            try {
+                commitTable(draft);
+            } catch (err) {
                 draft.abort();
-                syncPlaceUniforms();
+                throw err;
             }
             return changed;
         },
@@ -1938,19 +2297,25 @@ export function createReflections({
         step,
         get settled() {
             if (disposed || lost) return false;
-            return !pendingGrowth && !activeJob && dirtyPlaces.size === 0 && places.every(p => !p.needed || p.fresh);
+            // Nothing more happens without a new request: no program for captures, or a failed array growth.
+            if (utilityTimedOut || growthDeferred) return true;
+            return !pendingGrowth && !activeJob && dirtyPlaces.size === 0
+                && places.every(p => !p.needed || p.fresh || isExhausted(p));
         },
         stats() {
             const perPlaceBytes = mipBytes(size, maxLod, formatInfo.bytesPerTexel);
             const allocatedLayers = arrayTarget ? arrayTarget.depth : 0;
             const neededPlaces = places.filter(p => p.needed).length;
+            const exhaustedPlaces = places.filter(isExhausted).length;
             const arrayBytes = perPlaceBytes * allocatedLayers;
             const logicalArrayBytes = perPlaceBytes * neededPlaces;
-            const cubeBytes = size * size * 6 * formatInfo.bytesPerTexel + size * size * 4;
-            const stagingBytes = perPlaceBytes;
+            const cubeBytes = cubeTarget ? size * size * 6 * formatInfo.bytesPerTexel + size * size * 4 : 0;
+            const stagingBytes = stageMips.length ? perPlaceBytes : 0;
             return {
                 places: places.length,
                 neededPlaces,
+                exhaustedPlaces,
+                overflowPlaces,
                 allocatedLayers,
                 shrinkPolicy: 'never',
                 tableCapacity: tableCap,
@@ -1964,9 +2329,11 @@ export function createReflections({
                 pending: dirtyPlaces.size + (activeJob ? 1 : 0),
                 activeCapture: Boolean(activeJob),
                 captureWarmed,
+                utilityTimedOut,
                 extraCapturePrograms: metrics.extraCapturePrograms,
                 timedOutPrograms: metrics.timedOutPrograms,
                 readbackFailures: metrics.readbackFailures,
+                growthErrors: metrics.growthErrors,
                 settled: api.settled,
                 lastStepMs: metrics.lastStepMs,
                 lastPlaceMs: metrics.lastPlaceMs,
@@ -1990,6 +2357,7 @@ export function createReflections({
             disposed = true;
             cancelActiveJob(false);
             cancelPendingGrowth();
+            growthDeferred = false;
             dirtyPlaces.clear();
             resetWarmup({dropAll: true});
             renderer?.domElement?.removeEventListener?.('webglcontextlost', contextLost);
@@ -2001,11 +2369,10 @@ export function createReflections({
                 uniforms.bakedPlaceCentre.value[i].set(0, 0, 0, -1);
                 uniforms.bakedPlaceAvg.value[i].set(0, 0, 0, 0);
             }
-            placeUbo.group.dispose();
+            placeUbo.release();
             foldMat.dispose();
             blurMat.dispose();
             copyMat.dispose();
-            copyArrayMat.dispose();
             avgMat.dispose();
             quadGeo.dispose();
             boundFrame?.onReflectionsDisposed?.(api);

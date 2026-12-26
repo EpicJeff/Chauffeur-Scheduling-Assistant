@@ -60,8 +60,11 @@ unless upstream has fixed it.
 yields incremental submissions for the viewer to schedule across frames.
 Stock `compile` and `compileAsync` still serve the editor and bake runner.
 The optional `programKeys` set deduplicates submissions across materials by
-the renderer's exact program key, so Baked warms each shader variant once.
-Covered by `tests/test_twin_program_queue_js.py` and
-`tests/test_twin_baked_frame_js.py`.
+the renderer's exact program key, so Baked warms each shader variant once, and
+the optional `onProgramKey(object, material, key)` callback runs before that
+skip so callers can track every mesh that depends on a key.
+Covered by `tests/test_twin_program_queue_js.py`,
+`tests/test_twin_baked_frame_js.py`, and
+`tests/test_twin_baked_reflections_js.py`.
 
 License: MIT (see LICENSE). fflate is MIT.

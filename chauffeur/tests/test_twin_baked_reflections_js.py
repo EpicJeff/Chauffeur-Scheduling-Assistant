@@ -1052,14 +1052,40 @@ function makeDataTexture(width, height, fill) {
         assert.equal(rD.stats().shrinkPolicy, 'never', 'Should 4: stats() states no-shrink policy');
 
         // Rebuild keeps still-valid warm programs (no re-submits for unchanged good programs!)
+        // Nit: actually request a capture after commit so warm-up runs, cached keys are reused,
+        // and the previously timed-out key IS retried!
+        const submittedAfterRebuild = [];
+        const origWarmup = mockD.createProgramWarmup;
+        mockD.createProgramWarmup = function* (meshes, _cam, _sc, opts) {
+            for (const m of meshes) {
+                const mat = opts.materials?.get(m) || m.material;
+                const k = mat.name;
+                opts.onProgramKey?.(m, mat, k);
+                if (opts.programKeys?.has(k)) continue;
+                opts.programKeys?.add(k);
+                warmSubmits++;
+                submittedAfterRebuild.push(k);
+                const isStuck = k.includes('stuck_wall');
+                yield {
+                    isReady: () => isStuck ? stuckReady : true,
+                    getUniforms() { if (isStuck) stuckUniformsFetched++; },
+                };
+            }
+        };
         const submitsBeforeRebuild = warmSubmits;
+        const capsBeforeRebuild = rD.stats().captures;
         const draft = rD.draftTable();
         rD.commitTable(draft);
-        // Only the previously timed-out stuck_wall (if retried) or 0 already-warmed good programs should submit
+        rD.request('immediate');
         nowMs += 16;
         stuckReady = true;
         for (let step = 0; step < 100 && !rD.settled; step++) { nowMs += 16; rD.step({still: true}); }
-        assert.ok(warmSubmits - submitsBeforeRebuild <= 1, `rebuild should keep valid warm programs (re-submitted ${warmSubmits - submitsBeforeRebuild})`);
+        assert.equal(rD.settled, true, 'Nit: post-rebuild requested capture settled');
+        assert.ok(rD.stats().captures > capsBeforeRebuild, 'Nit: post-rebuild capture actually ran');
+        assert.equal(rD.stats().captureWarmed, true, 'Nit: warm-up actually ran after rebuild');
+        assert.equal(warmSubmits - submitsBeforeRebuild, 1, `Nit: expected exactly 1 re-submit (the timed-out stuck_wall), got ${submittedAfterRebuild}`);
+        assert.ok(submittedAfterRebuild[0].includes('stuck_wall'), `Nit: retried key must be stuck_wall, got ${submittedAfterRebuild}`);
+        mockD.createProgramWarmup = origWarmup;
 
         // Context loss drops all old program refs -> re-warms everything after restore!
         const submitsBeforeLoss = warmSubmits;
@@ -1095,6 +1121,458 @@ function makeDataTexture(width, height, fill) {
         assert.ok(maxFacesPerStep <= 1, `must never burst 6 faces in one step (maxFacesPerStep=${maxFacesPerStep})`);
         rU.dispose();
     }
+
+    // =========================================================================
+    // Round-3 Node tests: Must 1, Should 2, Should 4, Should 5 & 7
+    // =========================================================================
+    const r3Failures = [];
+    const r3Check = async (name, fn) => {
+        try { await fn(); } catch (err) { r3Failures.push(new Error(`Round-3 ${name}: ${err.message}`, {cause: err})); }
+    };
+
+    // Must 1a: Two capture meshes sharing a stalled key -> NEITHER is drawn in capture faces!
+    await r3Check('Must 1a shared stalled key', async () => {
+        const sceneS = new THREE.Scene();
+        const planS = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+            rooms: [{id: 'r1', level: 'L1', polygon: [[0, 0], [10, 0], [10, 10], [0, 10]]}]}]};
+        const mkWall = (x, name, extra = {}) => {
+            const g = new THREE.PlaneGeometry(1, 1);
+            g.setAttribute('uv3', g.attributes.uv.clone());
+            g.setAttribute('lmLightPage', new THREE.Float32BufferAttribute(new Array(g.attributes.position.count).fill(0), 1));
+            const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({name, roughness: 0.9, metalness: 0, ...extra}));
+            m.position.set(x * 0.3048, 1, -5 * 0.3048);
+            return m;
+        };
+        // Two separate batches (different renderOrder) that share the SAME shader program key!
+        const stalled1 = mkWall(3, 'wallA', {side: THREE.DoubleSide});
+        stalled1.renderOrder = 1;
+        const stalled2 = mkWall(5, 'wallB', {side: THREE.DoubleSide});
+        stalled2.renderOrder = 2;
+        const healthy = mkWall(7, 'stainless', {roughness: 0.2, metalness: 0.9});
+        sceneS.add(stalled1, stalled2, healthy);
+
+        let nowMs = 1000;
+        const drawnInFaces = [];
+        const mockS = makeSimpleMockRenderer();
+        mockS.createProgramWarmup = function* (meshes, _cam, _sc, opts) {
+            for (const m of meshes) {
+                const mat = opts.materials?.get(m) || m.material;
+                // Both stalled1 and stalled2 map to the exact same key 'stalled-shared-key'!
+                const k = mat.side === THREE.DoubleSide ? 'stalled-shared-key' : mat.name;
+                opts.onProgramKey?.(m, mat, k);
+                if (opts.programKeys?.has(k)) continue;
+                opts.programKeys?.add(k);
+                yield {
+                    isReady: () => k !== 'stalled-shared-key',
+                    getUniforms() {},
+                };
+            }
+        };
+        const origR = mockS.render.bind(mockS);
+        mockS.render = (sc, cam) => {
+            if (sc?.name === 'baked-refl-capture') {
+                for (const c of sc.children) drawnInFaces.push(c.material.side === THREE.DoubleSide ? 'stalled' : 'healthy');
+            }
+            origR(sc, cam);
+        };
+        const rS = createReflections({renderer: mockS, scene: sceneS, plan: planS, sum: {settled: true}, size: 64, clock: () => nowMs});
+        const fS = createBakedFrame({renderer: {}, scene: sceneS, plan: planS, manifest: {page: 64, pages: 1}, sum: {texture: new THREE.DataArrayTexture(), settled: true}, reflections: rS});
+        rS.apply(fS);
+        await fS.apply();
+        for (let step = 0; step < 2000 && !rS.settled; step++) { nowMs += 16; rS.step({still: true}); }
+        assert.equal(rS.settled, true, 'settled after shared key timeout');
+        assert.equal(drawnInFaces.filter(x => x === 'stalled').length, 0, 'neither mesh sharing stalled key may be drawn in capture faces');
+        assert.ok(drawnInFaces.filter(x => x === 'healthy').length >= 1, 'healthy mesh still drawn');
+        fS.dispose(); rS.dispose();
+    });
+
+    // Must 1b: Stalled utility pass -> ZERO capture draws, keeps old picture/fallback, stats() says so, no retry loop
+    await r3Check('Must 1b stalled utility pass', async () => {
+        const planU = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+            rooms: [{id: 'r1', level: 'L1', polygon: [[0, 0], [10, 0], [10, 10], [0, 10]]}]}]};
+        let nowMs = 1000, faceDraws = 0, utilitySubmits = 0, foldReady = false;
+        const mockU = makeSimpleMockRenderer();
+        mockU.createProgramWarmup = function* (meshes, _cam, _sc, opts) {
+            for (const m of meshes) {
+                const mat = opts.materials?.get(m) || m.material;
+                const k = mat.name;
+                opts.onProgramKey?.(m, mat, k);
+                if (opts.programKeys?.has(k)) continue;
+                opts.programKeys?.add(k);
+                if (k === 'baked-refl-fold') utilitySubmits++;
+                yield {isReady: () => k === 'baked-refl-fold' ? foldReady : true, getUniforms() {}};
+            }
+        };
+        const origR = mockU.render.bind(mockU);
+        mockU.render = (sc, cam) => {
+            if (sc?.name === 'baked-refl-capture' || sc?.name === '') faceDraws++;
+            origR(sc, cam);
+        };
+        const rU = createReflections({renderer: mockU, scene: new THREE.Scene(), plan: planU, sum: {settled: true}, size: 64, clock: () => nowMs});
+        rU.apply();
+        for (let step = 0; step < 2000; step++) {
+            nowMs += 16;
+            if (!rU.step({still: true})) break;
+        }
+        assert.equal(faceDraws, 0, 'stalled utility pass must execute ZERO capture face draws');
+        assert.equal(rU.stats().captures, 0, 'stalled utility pass publishes zero captures');
+        assert.equal(rU.stats().utilityTimedOut, true, 'stats() reports utilityTimedOut');
+        assert.equal(rU.step({still: true}), false, 'stalled utility pass does not retry in a loop');
+        const submitsAfterStall = utilitySubmits;
+        rU.request('immediate');
+        assert.equal(rU.step({still: true}), false, 'plain request() does not loop stalled utility pass');
+        assert.equal(utilitySubmits, submitsAfterStall, 'timed-out utility pass not retried in a loop');
+
+        // Context restore retries the timed-out utility pass!
+        foldReady = true;
+        mockU.domElement.dispatchEvent(new Event('webglcontextlost', {cancelable: true}));
+        mockU.domElement.dispatchEvent(new Event('webglcontextrestored'));
+        for (let step = 0; step < 200 && !rU.settled; step++) { nowMs += 16; rU.step({still: true}); }
+        assert.equal(rU.stats().utilityTimedOut, false, 'utilityTimedOut cleared after context restore');
+        assert.ok(rU.stats().captures >= 1, 'captures succeed after context restore');
+        rU.dispose();
+    });
+
+    // Must 1c: Stalled texture background -> captures with plain clear colour (null background)
+    await r3Check('Must 1c stalled texture background', async () => {
+        const planB = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+            rooms: [{id: 'r1', level: 'L1', polygon: [[0, 0], [10, 0], [10, 10], [0, 10]]}]}]};
+        const sceneB = new THREE.Scene();
+        const g = new THREE.PlaneGeometry(1, 1);
+        g.setAttribute('uv3', g.attributes.uv.clone());
+        g.setAttribute('lmLightPage', new THREE.Float32BufferAttribute(new Array(g.attributes.position.count).fill(0), 1));
+        const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({name: 'stainless', roughness: 0.2, metalness: 0.9}));
+        m.position.set(5 * 0.3048, 1, -5 * 0.3048);
+        sceneB.add(m);
+        const skyTex = makeDataTexture(4, 4, () => [100, 150, 255]);
+        let nowMs = 1000;
+        const faceBackgrounds = [];
+        const mockB = makeSimpleMockRenderer();
+        mockB.createProgramWarmup = function* (meshes, _cam, _sc, opts) {
+            if (opts.background) {
+                for (const tex of opts.background) {
+                    const k = 'bg-tex-stalled';
+                    opts.onProgramKey?.({}, {}, k);
+                    if (opts.programKeys?.has(k)) continue;
+                    opts.programKeys?.add(k);
+                    yield {isReady: () => false, getUniforms() {}};
+                }
+            }
+            for (const mesh of meshes) {
+                const mat = opts.materials?.get(mesh) || mesh.material;
+                const k = mat.name;
+                opts.onProgramKey?.(mesh, mat, k);
+                if (opts.programKeys?.has(k)) continue;
+                opts.programKeys?.add(k);
+                yield {isReady: () => true, getUniforms() {}};
+            }
+        };
+        const origR = mockB.render.bind(mockB);
+        mockB.render = (sc, cam) => {
+            if (sc?.name === 'baked-refl-capture') faceBackgrounds.push(sc.background);
+            origR(sc, cam);
+        };
+        const rB = createReflections({
+            renderer: mockB, scene: sceneB, plan: planB, sum: {settled: true}, size: 64,
+            clock: () => nowMs, sky: () => skyTex,
+        });
+        const fB = createBakedFrame({renderer: {}, scene: sceneB, plan: planB, manifest: {page: 64, pages: 1}, sum: {texture: new THREE.DataArrayTexture(), settled: true}, reflections: rB});
+        rB.apply(fB);
+        await fB.apply();
+        for (let step = 0; step < 2000 && !rB.settled; step++) { nowMs += 16; rB.step({still: true}); }
+        assert.equal(rB.settled, true, 'settled with plain clear colour after background timeout');
+        assert.ok(faceBackgrounds.length >= 6, 'faces still captured');
+        assert.ok(faceBackgrounds.every(bg => bg === null), `stalled texture background must fall back to null/clear colour, got ${faceBackgrounds}`);
+        fB.dispose(); rB.dispose(); skyTex.dispose();
+    });
+
+    // Must 1d: Late mesh added after warm-up is warmed before drawn, never linked inside a face
+    await r3Check('Must 1d late mesh warmed before draw', async () => {
+        const planL = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+            rooms: [{id: 'r1', level: 'L1', polygon: [[0, 0], [10, 0], [10, 10], [0, 10]]}]}]};
+        const sceneL = new THREE.Scene();
+        const g = new THREE.PlaneGeometry(1, 1);
+        g.setAttribute('uv3', g.attributes.uv.clone());
+        g.setAttribute('lmLightPage', new THREE.Float32BufferAttribute(new Array(g.attributes.position.count).fill(0), 1));
+        const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({name: 'stainless', roughness: 0.2, metalness: 0.9}));
+        m.position.set(5 * 0.3048, 1, -5 * 0.3048);
+        sceneL.add(m);
+        let lateReady = false;
+        const warmedLateKeys = new Set();
+        let lateDrawnBeforeReady = false;
+        const mockL = makeSimpleMockRenderer();
+        mockL.createProgramWarmup = function* (meshes, _cam, _sc, opts) {
+            for (const mesh of meshes) {
+                const mat = opts.materials?.get(mesh) || mesh.material;
+                const k = mat.name;
+                opts.onProgramKey?.(mesh, mat, k);
+                if (opts.programKeys?.has(k)) continue;
+                opts.programKeys?.add(k);
+                const isLate = k.includes('late_plant');
+                if (isLate) warmedLateKeys.add(k);
+                yield {isReady: () => isLate ? lateReady : true, getUniforms() {}};
+            }
+        };
+        const origR = mockL.render.bind(mockL);
+        mockL.render = (sc, cam) => {
+            if (sc?.name === 'baked-refl-capture') {
+                for (const c of sc.children) {
+                    if (c.material.name.includes('late_plant') && !lateReady) lateDrawnBeforeReady = true;
+                }
+            }
+            origR(sc, cam);
+        };
+        const rL = createReflections({renderer: mockL, scene: sceneL, plan: planL, sum: {settled: true}, size: 64});
+        const fL = createBakedFrame({renderer: {}, scene: sceneL, plan: planL, manifest: {page: 64, pages: 1}, sum: {texture: new THREE.DataArrayTexture(), settled: true}, reflections: rL});
+        rL.apply(fL);
+        await fL.apply();
+        for (let s = 0; s < 100 && !rL.settled; s++) rL.step({still: true});
+        assert.equal(rL.settled, true);
+
+        // Add a new plant card AFTER initial warm-up via refreshPlants()!
+        const pg = new THREE.PlaneGeometry(1, 2);
+        const vc = pg.attributes.position.count;
+        const cr = new Float32Array(vc * 9);
+        for (let i = 0; i < vc; i++) { cr[i * 9] = 0.5; cr[i * 9 + 4] = 0.5; cr[i * 9 + 8] = 1; }
+        pg.setAttribute('plantCardCrown', new THREE.BufferAttribute(cr, 9));
+        const ptex = makeDataTexture(2, 2, () => [0, 180, 0]);
+        const pmat = new THREE.MeshStandardMaterial({name: 'late_plant', map: ptex, alphaTest: 0.5});
+        pmat.userData.seasonFoliage = 'card';
+        const latePlant = new THREE.Mesh(pg, pmat);
+        latePlant.position.set(5 * 0.3048, 1, -5 * 0.3048);
+        sceneL.add(latePlant);
+        fL.refreshPlants();
+        rL.request('immediate');
+        rL.step({still: true});
+        rL.step({still: true});
+        assert.ok(warmedLateKeys.size >= 1, 'late plant was submitted to warm-up before capture');
+        assert.equal(lateDrawnBeforeReady, false, 'late plant must NEVER draw before its program is warmed');
+        lateReady = true;
+        for (let s = 0; s < 100 && !rL.settled; s++) rL.step({still: true});
+        assert.equal(rL.settled, true);
+        fL.dispose(); rL.dispose(); pg.dispose(); pmat.dispose(); ptex.dispose();
+    });
+
+    // Should 2: Three bad readbacks -> settled true, exhaustedPlaces 1, old picture kept; request() recovers!
+    await r3Check('Should 2 retry exhaustion settles', async () => {
+        const plan1 = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+            rooms: [{id: 'r1', level: 'L1', polygon: [[0, 0], [10, 0], [10, 10], [0, 10]]}]}]};
+        const sceneE = new THREE.Scene();
+        const g = new THREE.PlaneGeometry(1, 1);
+        g.setAttribute('uv3', g.attributes.uv.clone());
+        g.setAttribute('lmLightPage', new THREE.Float32BufferAttribute(new Array(g.attributes.position.count).fill(0), 1));
+        const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({name: 'stainless', roughness: 0.2, metalness: 0.9}));
+        m.position.set(5 * 0.3048, 1, -5 * 0.3048);
+        sceneE.add(m);
+        const mE = makePboMockRenderer();
+        mE.nextAvg = [0.25, 0.5, 0.75, 1.0];
+        const rE = createReflections({renderer: mE, scene: sceneE, plan: plan1, sum: {settled: true}, size: 64});
+        const fE = createBakedFrame({renderer: {}, scene: sceneE, plan: plan1, manifest: {page: 64, pages: 1}, sum: {texture: new THREE.DataArrayTexture(), settled: true}, reflections: rE});
+        rE.apply(fE);
+        await fE.apply();
+        for (let s = 0; s < 100 && !rE.settled; s++) rE.step({still: true});
+        const p1 = rE.places[1];
+        const savedLayer = p1.layer;
+        const savedAvg = p1.avg.toArray();
+
+        // Force 3 bad readbacks on the 1 needed room
+        mE.writeValidAvg = false;
+        rE.request('immediate');
+        for (let s = 0; s < 200; s++) { if (!rE.step({still: true})) break; }
+        assert.equal(rE.settled, true, 'settled must be true when only remaining place is exhausted');
+        assert.equal(rE.stats().exhaustedPlaces, 1, 'stats().exhaustedPlaces must be 1');
+        assert.equal(rE.stats().pending, 0, 'pending must be 0');
+        assert.equal(rE.step({still: true}), false, 'step() returns false when exhausted');
+        assert.equal(p1.layer, savedLayer, 'old layer kept');
+        assert.deepEqual(p1.avg.toArray(), savedAvg, 'old avg kept');
+
+        // Next request() clears tries and recovers it!
+        mE.writeValidAvg = true;
+        mE.nextAvg = [0.8, 0.2, 0.1, 1.0];
+        rE.request('immediate');
+        assert.equal(rE.stats().exhaustedPlaces, 0, 'request() clears exhausted count');
+        assert.equal(rE.settled, false, 'request() marks unsettled');
+        for (let s = 0; s < 100 && !rE.settled; s++) rE.step({still: true});
+        assert.equal(rE.settled, true, 'recovered after request()');
+        assert.equal(rE.stats().exhaustedPlaces, 0);
+        assert.ok(Math.abs(p1.avg.x - 0.8) < 1e-4, 'updated avg published on recovery');
+        fE.dispose(); rE.dispose();
+    });
+
+    // Should 4: Uniform block limit (16 KiB = 256 slots): 256 needed, 257 needed (overflow smallest rich area), 300 rooms with 5 needed
+    await r3Check('Should 4 uniform block limit & rich-only slots', async () => {
+        const FT = 0.3048;
+        const makeMock16K = () => {
+            const m = makeSimpleMockRenderer();
+            m.gl.MAX_UNIFORM_BLOCK_SIZE = 0x8A30;
+            const origGetP = m.gl.getParameter;
+            m.gl.getParameter = k => k === 0x8A30 ? 16384 : origGetP(k);
+            return m;
+        };
+        const makeHouse = (roomCount, richIndices, areaOf) => {
+            const rooms = Array.from({length: roomCount}, (_, i) => {
+                const x = (i % 20) * 14, y = Math.floor(i / 20) * 14;
+                return {id: `rm${i}`, level: 'L1', polygon: [[x, y], [x + 10, y], [x + 10, y + 10], [x, y + 10]]};
+            });
+            const plan = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}], rooms}]};
+            const sc = new THREE.Scene();
+            const rMat = new THREE.MeshStandardMaterial({name: 'stainless', roughness: 0.2, metalness: 0.9});
+            for (const idx of richIndices) {
+                const side = Math.sqrt(areaOf ? areaOf(idx) : 1.0);
+                const g = new THREE.PlaneGeometry(side, side);
+                g.setAttribute('uv3', g.attributes.uv.clone());
+                g.setAttribute('lmLightPage', new THREE.Float32BufferAttribute(new Array(g.attributes.position.count).fill(0), 1));
+                const mesh = new THREE.Mesh(g, rMat);
+                if (idx < 0) {
+                    // Yard exterior rich surface
+                    mesh.position.set(-20 * FT, 1, 20 * FT);
+                } else {
+                    const x = (idx % 20) * 14 + 5, y = Math.floor(idx / 20) * 14 + 5;
+                    mesh.position.set(x * FT, 1, -y * FT);
+                }
+                sc.add(mesh);
+            }
+            return {plan, sc};
+        };
+
+        // Case 1: 256 needed places (yard + 255 rooms) at 16 KiB -> fits exactly, 0 overflow!
+        {
+            const h256 = makeHouse(255, [-1, ...Array.from({length: 255}, (_, i) => i)]);
+            const r = createReflections({renderer: makeMock16K(), scene: h256.sc, plan: h256.plan, sum: {settled: true}, size: 32});
+            const f = createBakedFrame({renderer: {}, scene: h256.sc, plan: h256.plan, manifest: {page: 32, pages: 1}, sum: {texture: new THREE.DataArrayTexture(), settled: true}, reflections: r});
+            r.apply(f);
+            await f.apply();
+            assert.equal(r.stats().tableCapacity, 256, '256 needed fits in 256-slot (16 KiB) block');
+            assert.equal(r.stats().overflowPlaces, 0, '256 needed has 0 overflowPlaces');
+            assert.equal(r.stats().neededPlaces, 256);
+            f.dispose(); r.dispose();
+        }
+
+        // Case 2: 257 needed places (yard + 256 rooms, room 7 has smallest rich area 0.04 m^2) -> 1 overflow (room 7 uses yard slot 0)!
+        {
+            const h257 = makeHouse(256, [-1, ...Array.from({length: 256}, (_, i) => i)], idx => idx === 7 ? 0.04 : (idx < 0 ? 1.0 : 2.0 + idx * 0.01));
+            const r = createReflections({renderer: makeMock16K(), scene: h257.sc, plan: h257.plan, sum: {settled: true}, size: 32});
+            const f = createBakedFrame({renderer: {}, scene: h257.sc, plan: h257.plan, manifest: {page: 32, pages: 1}, sum: {texture: new THREE.DataArrayTexture(), settled: true}, reflections: r});
+            r.apply(f);
+            await f.apply();
+            assert.equal(r.stats().tableCapacity, 256, '257 needed stays capped at 256 slots (16 KiB)');
+            assert.equal(r.stats().overflowPlaces, 1, '257 needed reports overflowPlaces === 1');
+            const rm7 = r.places.find(p => p.roomId === 'rm7');
+            assert.equal(rm7.slot, 0, 'smallest rich area room (rm7) overflows to yard slot 0');
+            const rm0 = r.places.find(p => p.roomId === 'rm0');
+            assert.ok(rm0.slot > 0 && rm0.slot < 256, 'larger room keeps its own table slot');
+            f.dispose(); r.dispose();
+        }
+
+        // Case 3: 300 rooms of which 5 are needed -> tableCapacity 32 (not 320!), overflowPlaces 0!
+        {
+            const h300 = makeHouse(300, [0, 50, 120, 210, 299]);
+            const r = createReflections({renderer: makeMock16K(), scene: h300.sc, plan: h300.plan, sum: {settled: true}, size: 32});
+            const f = createBakedFrame({renderer: {}, scene: h300.sc, plan: h300.plan, manifest: {page: 32, pages: 1}, sum: {texture: new THREE.DataArrayTexture(), settled: true}, reflections: r});
+            r.apply(f);
+            await f.apply();
+            assert.equal(r.stats().places, 301, 'all 300 rooms + yard tracked');
+            assert.equal(r.stats().neededPlaces, 5, 'only 5 rooms needed');
+            assert.equal(r.stats().tableCapacity, 32, '300 rooms with 5 needed uses only 32-slot UBO');
+            assert.equal(r.stats().overflowPlaces, 0, '0 overflowPlaces');
+            assert.equal(r.stats().allocatedLayers, 6, 'Should 7: array sized strictly to needed (5) + 1 = 6 layers');
+            f.dispose(); r.dispose();
+        }
+    });
+
+    // Should 5 & 7: Lazy array allocation (needed+1, 0 when no rich), growth error recovery, pre-event context loss
+    await r3Check('Should 5 & 7 lazy array sizing, growth error & pre-event loss', async () => {
+        const FT = 0.3048;
+        // 5a. House without rich surfaces allocates 0 layers!
+        {
+            const planNoRich = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+                rooms: Array.from({length: 10}, (_, i) => ({id: `r${i}`, level: 'L1', polygon: [[i * 12, 0], [i * 12 + 10, 0], [i * 12 + 10, 10], [i * 12, 10]]}))}]};
+            const sc = new THREE.Scene();
+            const g = new THREE.PlaneGeometry(1, 1);
+            g.setAttribute('uv3', g.attributes.uv.clone());
+            g.setAttribute('lmLightPage', new THREE.Float32BufferAttribute(new Array(g.attributes.position.count).fill(0), 1));
+            sc.add(new THREE.Mesh(g, new THREE.MeshStandardMaterial({name: 'interior_wall', roughness: 0.9})));
+            const r = createReflections({renderer: makeSimpleMockRenderer(), scene: sc, plan: planNoRich, sum: {settled: true}, size: 64});
+            const f = createBakedFrame({renderer: {}, scene: sc, plan: planNoRich, manifest: {page: 64, pages: 1}, sum: {texture: new THREE.DataArrayTexture(), settled: true}, reflections: r});
+            r.apply(f);
+            await f.apply();
+            assert.equal(r.stats().neededPlaces, 0);
+            assert.equal(r.stats().allocatedLayers, 0, 'house without rich surfaces must allocate 0 array layers');
+            assert.equal(r.stats().graphicsBytes.array, 0);
+            assert.equal(r.settled, true);
+            f.dispose(); r.dispose();
+        }
+
+        // 5b. Error in the middle of growth drops new array, keeps old array, waits for next request(), then succeeds
+        {
+            const mG = makeSimpleMockRenderer();
+            let blitCalls = 0, failBlit = true, lostFlag = false;
+            mG.initRenderTarget = () => {};
+            mG.gl.isContextLost = () => lostFlag;
+            mG.gl.COLOR_BUFFER_BIT = 0x4000;
+            mG.gl.NEAREST = 0x2600;
+            mG.gl.READ_FRAMEBUFFER = 0x8CA8;
+            mG.gl.DRAW_FRAMEBUFFER = 0x8CA9;
+            mG.gl.COLOR_ATTACHMENT0 = 0x8CE0;
+            mG.gl.createFramebuffer = () => ({});
+            mG.gl.deleteFramebuffer = () => {};
+            mG.gl.bindFramebuffer = () => {};
+            mG.gl.framebufferTextureLayer = () => {};
+            mG.gl.blitFramebuffer = () => {
+                blitCalls++;
+                if (failBlit && blitCalls === 2) throw new Error('boom mid growth blit');
+            };
+            const planG = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+                rooms: [{id: 'keep', level: 'L1', polygon: [[0, 0], [10, 0], [10, 10], [0, 10]]}]}]};
+            const rG = createReflections({renderer: mG, scene: new THREE.Scene(), plan: planG, sum: {settled: true}, size: 64});
+            rG.apply();
+            for (let s = 0; s < 100 && !rG.settled; s++) rG.step({still: true});
+            const oldTex = rG.texture;
+            const oldDepth = rG.stats().allocatedLayers;
+            assert.equal(oldDepth, 3, '2 places (yard+keep) -> 3 layers');
+            assert.equal(rG.places[1].ready, true);
+
+            // Grow to 6 places -> needs 7 layers -> blit throws on mip 1!
+            for (let k = 1; k < 5; k++) {
+                planG.buildings[0].rooms.push({id: `rm${k}`, level: 'L1', polygon: [[k * 15, 0], [k * 15 + 10, 0], [k * 15 + 10, 10], [k * 15, 10]]});
+            }
+            rG.apply();
+            rG.step({still: true}); // throws internally -> caught, drops new array, keeps old array!
+            assert.equal(rG.texture, oldTex, 'error mid-growth keeps old array bound');
+            assert.equal(rG.stats().allocatedLayers, oldDepth, 'error mid-growth keeps old depth');
+            assert.equal(rG.places[1].ready, true, 'kept place stays ready in old array');
+            const callsAfterFail = blitCalls;
+            assert.equal(rG.step({still: true}), false, 'does not loop retrying growth before next request()');
+            assert.equal(rG.settled, true, 'failed growth is settled: nothing more happens before the next request()');
+            assert.equal(blitCalls, callsAfterFail, 'no extra blit before next request()');
+
+            // Next request() tries growth once more and succeeds!
+            failBlit = false;
+            rG.request('immediate');
+            for (let s = 0; s < 300 && !rG.settled; s++) rG.step({still: true});
+            assert.equal(rG.settled, true, 'growth succeeds after next request()');
+            assert.equal(rG.stats().allocatedLayers, 7, 'grown to needed (6) + 1 = 7 layers');
+            assert.notEqual(rG.texture, oldTex, 'new array published after full copy');
+
+            // 5c. Loss in the middle of growth BEFORE webglcontextlost event arrives -> drops both, marks all not ready!
+            for (let k = 5; k < 12; k++) {
+                planG.buildings[0].rooms.push({id: `rm${k}`, level: 'L1', polygon: [[k * 15, 0], [k * 15 + 10, 0], [k * 15 + 10, 10], [k * 15, 10]]});
+            }
+            let lossTriggered = false;
+            mG.gl.blitFramebuffer = () => {
+                if (!lossTriggered) { lossTriggered = true; lostFlag = true; }
+            };
+            rG.apply();
+            rG.step({still: true});
+            assert.equal(lossTriggered, true, 'loss injected mid-growth before event');
+            assert.equal(rG.texture, null, 'pre-event loss drops both arrays (never publishes unfilled array)');
+            assert.equal(rG.stats().allocatedLayers, 0, 'allocatedLayers is 0 after pre-event loss');
+            assert.ok(rG.places.every(p => !p.ready && p.layer === -1), 'every place marked not ready on pre-event loss');
+            rG.dispose();
+        }
+    });
+
+    if (r3Failures.length) throw new AggregateError(r3Failures);
 }
 
 console.log('Node reflection tests passed');
@@ -2136,34 +2614,51 @@ window.runGpuTests = async () => {
                 s81.add(plate);
                 return {cx, cz, plate};
             };
-            // Place index 40 is rooms80[39], place index 80 is rooms80[79]
+            // Place index 40 is rooms80[39], place index 80 is rooms80[79]; add a small chrome marker
+            // to every other room too so all 80 rooms genuinely need table slots (81 places -> 96-slot UBO).
+            const sharedChromeMat = new THREE.MeshStandardMaterial({name: 'chrome', color: 0xffffff, roughness: 0.02, metalness: 1.0});
+            const smallPlateGeo = chartBox(new THREE.PlaneGeometry(0.4, 0.4));
+            for (let i = 0; i < 80; i++) {
+                if (i === 39 || i === 79) continue;
+                const x0 = (i % 10) * 14, y0 = Math.floor(i / 10) * 14;
+                const marker = new THREE.Mesh(smallPlateGeo, sharedChromeMat);
+                marker.position.set((x0 + 5) * FT, 5 * FT, -(y0 + 5) * FT);
+                s81.add(marker);
+            }
             const r40 = addBoxRoom(39, 0xff0000);
             const r80 = addBoxRoom(79, 0x0000ff);
             w81.prepare(s81); h81.prepare(s81);
-            const refl81 = createReflections({renderer, scene: s81, plan: p81, sum: sumObj, size: 64});
+            const cam40 = new THREE.PerspectiveCamera(45, 1, 0.1, 50);
+            cam40.position.set(r40.cx, 5 * FT, r40.cz + 1.4); cam40.lookAt(r40.cx, 5 * FT, r40.cz); cam40.updateMatrixWorld(true);
+            const refl81 = createReflections({renderer, scene: s81, plan: p81, sum: sumObj, camera: cam40, size: 64});
             const frame81 = createBakedFrame({renderer, scene: s81, plan: p81, manifest: manifestObj, sum: sumObj, reflections: refl81, depthFirst: false});
             refl81.apply(frame81);
             await frame81.apply();
             frame81.beforeRender();
 
             // Draw place 40 BEFORE capture (table not ready -> black), then capture, then draw NEXT frame!
-            const cam40 = new THREE.PerspectiveCamera(45, 1, 0.1, 50);
-            cam40.position.set(r40.cx, 5 * FT, r40.cz + 1.4); cam40.lookAt(r40.cx, 5 * FT, r40.cz); cam40.updateMatrixWorld(true);
             renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 1); renderer.clear();
             renderer.render(s81, cam40);
             const p40Before = readRegion(renderer, rt, 60, 60, 8, 8);
 
-            // Capture needed places (40 and 80) -> publishes into UBO between frames!
-            await settleRefl(refl81);
+            // Capture in-view place 40 -> publishes into UBO between frames!
+            for (let i = 0; i < 200; i++) {
+                if (!refl81.step({still: true})) break;
+                if (i % 4 === 3 || refl81.stats().activeCapture) await new Promise(r => setTimeout(r, 0));
+            }
 
             renderer.setRenderTarget(rt); renderer.clear();
             renderer.render(s81, cam40);
             const p40After = readRegion(renderer, rt, 60, 60, 8, 8);
 
-            const cam80 = new THREE.PerspectiveCamera(45, 1, 0.1, 50);
-            cam80.position.set(r80.cx, 5 * FT, r80.cz + 1.4); cam80.lookAt(r80.cx, 5 * FT, r80.cz); cam80.updateMatrixWorld(true);
+            // Move camera to place 80 and capture place 80!
+            cam40.position.set(r80.cx, 5 * FT, r80.cz + 1.4); cam40.lookAt(r80.cx, 5 * FT, r80.cz); cam40.updateMatrixWorld(true);
+            for (let i = 0; i < 200; i++) {
+                if (!refl81.step({still: true})) break;
+                if (i % 4 === 3 || refl81.stats().activeCapture) await new Promise(r => setTimeout(r, 0));
+            }
             renderer.setRenderTarget(rt); renderer.clear();
-            renderer.render(s81, cam80);
+            renderer.render(s81, cam40);
             const p80After = readRegion(renderer, rt, 60, 60, 8, 8);
 
             // Count active default-block (non-UBO) uniform vectors in the 96-place rich program!
@@ -2218,7 +2713,10 @@ window.runGpuTests = async () => {
             inst.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0, 1.5, -3));
             inst.setMatrixAt(1, new THREE.Matrix4().makeTranslation(3, 1.5, 0));
             inst.instanceMatrix.needsUpdate = true;
-            pScene.add(inst);
+            const pYardMetal = new THREE.Mesh(chartBox(new THREE.PlaneGeometry(1, 1)),
+                new THREE.MeshStandardMaterial({name: 'stainless', roughness: 0.2, metalness: 0.9}));
+            pYardMetal.position.set(-10 * FT, 1.5, 10 * FT);
+            pScene.add(inst, pYardMetal);
             const pRefl = createReflections({renderer, scene: pScene, plan: {buildings: []}, sum: sumObj, size: 32});
             const pFrame = createBakedFrame({renderer, scene: pScene, plan: {buildings: []}, manifest: manifestObj, sum: sumObj, reflections: pRefl, depthFirst: false});
             pRefl.apply(pFrame);
@@ -2255,13 +2753,13 @@ window.runGpuTests = async () => {
             const gRefl = createReflections({renderer, scene: gScene, plan: gPlan, sum: sumObj, size: 64});
             gRefl.apply();
             await settleRefl(gRefl);
-            const sampleLayer = (layer) => {
+            const sampleLayer = (layer, lod = 0.0) => {
                 const mat = new THREE.ShaderMaterial({
-                    uniforms: {tex: gRefl.uniforms.bakedRefl, layer: {value: layer}},
+                    uniforms: {tex: gRefl.uniforms.bakedRefl, layer: {value: layer}, lod: {value: lod}},
                     vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
                     fragmentShader: `precision highp float; precision highp sampler2DArray;
-                        uniform sampler2DArray tex; uniform float layer; varying vec2 vUv;
-                        void main(){ gl_FragColor = vec4(textureLod(tex, vec3(vUv, layer), 0.0).rgb, 1.0); }`,
+                        uniform sampler2DArray tex; uniform float layer; uniform float lod; varying vec2 vUv;
+                        void main(){ gl_FragColor = vec4(textureLod(tex, vec3(vUv, layer), lod).rgb, 1.0); }`,
                 });
                 const qs = new THREE.Scene();
                 qs.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat));
@@ -2271,7 +2769,8 @@ window.runGpuTests = async () => {
                 mat.dispose();
                 return px;
             };
-            const keepBefore = sampleLayer(gRefl.places[1].layer);
+            const keepBefore = sampleLayer(gRefl.places[1].layer, 0.0);
+            const keepMip2Before = sampleLayer(gRefl.places[1].layer, 2.0);
             const depthBefore = gRefl.stats().allocatedLayers;
             // Grow from 1 room (depth 3) to 8 rooms (depth 10)!
             for (let k = 1; k < 8; k++) {
@@ -2280,12 +2779,243 @@ window.runGpuTests = async () => {
                     polygon: [[k * 15, 0], [k * 15 + 10, 0], [k * 15 + 10, 10], [k * 15, 10]],
                 });
             }
+            let growthLinkPrograms = 0;
+            const origLinkProg = gl.linkProgram.bind(gl);
+            gl.linkProgram = (...a) => { growthLinkPrograms++; return origLinkProg(...a); };
             gRefl.apply();
+            // Step ONLY the growth copy steps first and verify 0 programs linked during growth!
+            let growthSteps = 0;
+            while (gRefl.stats().allocatedLayers === depthBefore && growthSteps++ < 50) {
+                gRefl.step({still: true});
+            }
+            gl.linkProgram = origLinkProg;
             await settleRefl(gRefl, 600);
             const depthAfter = gRefl.stats().allocatedLayers;
-            const keepAfter = sampleLayer(gRefl.places[1].layer);
-            results.growPreservesPixels = {depthBefore, depthAfter, keepBefore, keepAfter};
+            const keepAfter = sampleLayer(gRefl.places[1].layer, 0.0);
+            const keepMip2After = sampleLayer(gRefl.places[1].layer, 2.0);
+            results.growPreservesPixels = {depthBefore, depthAfter, keepBefore, keepAfter, keepMip2Before, keepMip2After, growthLinkPrograms};
             gRefl.dispose();
+        }
+
+        // --- Round-3 Should 4 GPU: 256 and 257 needed places at 16 KiB limit link and draw cleanly ---
+        {
+            const testBlockCap = async (roomCount) => {
+                const rooms = Array.from({length: roomCount}, (_, i) => {
+                    const x = (i % 20) * 14, y = Math.floor(i / 20) * 14;
+                    return {id: `rm${i}`, level: 'L1', polygon: [[x, y], [x + 10, y], [x + 10, y + 10], [x, y + 10]]};
+                });
+                const pl = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}], rooms}]};
+                const sc = new THREE.Scene();
+                sc.background = new THREE.Color(0.2, 0.6, 0.3);
+                const rMat = new THREE.MeshStandardMaterial({name: 'chrome', color: 0xffffff, roughness: 0.05, metalness: 1.0});
+                // Yard exterior plate so yard is needed too (1 + roomCount needed total!)
+                const extP = new THREE.Mesh(chartBox(new THREE.PlaneGeometry(1.5, 1.5)), rMat);
+                extP.position.set(-20 * FT, 1.5, 20 * FT);
+                sc.add(extP);
+                for (let i = 0; i < roomCount; i++) {
+                    const s = i === 3 ? 0.2 : 1.0;
+                    const p = new THREE.Mesh(chartBox(new THREE.PlaneGeometry(s, s)), rMat);
+                    const x = (i % 20) * 14 + 5, y = Math.floor(i / 20) * 14 + 5;
+                    p.position.set(x * FT, 1.5, -y * FT);
+                    sc.add(p);
+                }
+                const c = new THREE.PerspectiveCamera(45, 1, 0.1, 50);
+                c.position.set(-20 * FT, 1.5, 20 * FT + 2.0); c.lookAt(-20 * FT, 1.5, 20 * FT); c.updateMatrixWorld(true);
+                const origGetP = gl.getParameter.bind(gl);
+                gl.getParameter = k => k === gl.MAX_UNIFORM_BLOCK_SIZE ? 16384 : origGetP(k);
+                let rf;
+                try {
+                    rf = createReflections({renderer, scene: sc, plan: pl, sum: sumObj, camera: c, size: 32});
+                } finally {
+                    gl.getParameter = origGetP;
+                }
+                const fr = createBakedFrame({renderer, scene: sc, plan: pl, manifest: manifestObj, sum: sumObj, reflections: rf, depthFirst: false});
+                rf.apply(fr);
+                await fr.apply();
+                fr.beforeRender();
+                while (gl.getError() !== gl.NO_ERROR) {}
+                renderer.setRenderTarget(rt); renderer.clear(); renderer.render(sc, c);
+                const err = gl.getError();
+                const richM = sc.children.find(n => n.material?.userData?.bakedRich);
+                const prog = renderer.properties.get(richM.material)?.currentProgram;
+                const linked = Boolean(prog?.program && gl.getProgramParameter(prog.program, gl.LINK_STATUS));
+                let uboSize = 0;
+                if (linked) {
+                    const bIdx = gl.getUniformBlockIndex(prog.program, 'BakedPlaces');
+                    if (bIdx !== gl.INVALID_INDEX) uboSize = gl.getActiveUniformBlockParameter(prog.program, bIdx, gl.UNIFORM_BLOCK_DATA_SIZE);
+                }
+                const st = rf.stats();
+                fr.dispose(); rf.dispose(); rMat.dispose();
+                return {tableCapacity: st.tableCapacity, overflowPlaces: st.overflowPlaces, uboSize, linked, err};
+            };
+            results.r3Should4Gpu = {
+                n256: await testBlockCap(255),
+                n257: await testBlockCap(256),
+            };
+        }
+
+        // --- Round-3 Must 1 GPU: real Three.js createProgramWarmup reports exact key via onProgramKey before skip ---
+        {
+            const kMat1 = new THREE.MeshBasicMaterial({color: 0xff0000});
+            const kMat2 = new THREE.MeshBasicMaterial({color: 0x00ff00});
+            const kGeo = new THREE.PlaneGeometry(1, 1);
+            const kMesh1 = new THREE.Mesh(kGeo, kMat1);
+            const kMesh2 = new THREE.Mesh(kGeo, kMat2);
+            const kScene = new THREE.Scene();
+            kScene.add(kMesh1, kMesh2);
+            const kCam = new THREE.PerspectiveCamera(45, 1, 0.1, 50);
+            const seenKeys = [];
+            const dedupSet = new Set();
+            let yieldedProgs = 0;
+            const warm = renderer.createProgramWarmup([kMesh1, kMesh2], kCam, kScene, {
+                programKeys: dedupSet,
+                destination: null,
+                shadows: false,
+                prepare() {},
+                onProgramKey(obj, _mat, key) { seenKeys.push({id: obj.id, key}); },
+            });
+            for (const p of warm) if (p) yieldedProgs++;
+            results.r3Must1OnProgramKey = {
+                seenCount: seenKeys.length,
+                sameKey: seenKeys.length === 2 && seenKeys[0].key === seenKeys[1].key,
+                distinctObjs: seenKeys.length === 2 && seenKeys[0].id !== seenKeys[1].id,
+                yieldedProgs,
+            };
+            kGeo.dispose(); kMat1.dispose(); kMat2.dispose();
+        }
+
+        // --- Round-3 Must 2 GPU: 50 rebuilds with instanced plant kept + 50 remove/add cycles -> flat live VAOs! ---
+        {
+            const r2Plan = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+                rooms: [{id: 'rm0', level: 'L1', polygon: [[0, 0], [10, 0], [10, 10], [0, 10]]}]}]};
+            const r2Scene = new THREE.Scene();
+            r2Scene.background = new THREE.Color(0.2, 0.3, 0.4);
+            const pGeo = new THREE.PlaneGeometry(1, 2);
+            const vc = pGeo.attributes.position.count;
+            const cr = new Float32Array(vc * 9);
+            for (let i = 0; i < vc; i++) { cr[i * 9] = 0.5; cr[i * 9 + 4] = 0.5; cr[i * 9 + 8] = 1; }
+            pGeo.setAttribute('plantCardCrown', new THREE.BufferAttribute(cr, 9));
+            const pTex = new THREE.DataTexture(new Uint8Array([40, 180, 40, 255]), 1, 1, THREE.RGBAFormat);
+            pTex.needsUpdate = true;
+            const pMat = new THREE.MeshStandardMaterial({name: 'foliage', map: pTex, alphaTest: 0.5});
+            pMat.userData.seasonFoliage = 'card';
+            const inst = new THREE.InstancedMesh(pGeo, pMat, 2);
+            inst.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0, 1.5, -3));
+            inst.setMatrixAt(1, new THREE.Matrix4().makeTranslation(3, 1.5, 0));
+            inst.instanceMatrix.needsUpdate = true;
+            // Exterior metal so yard is needed
+            const extM = new THREE.Mesh(chartBox(new THREE.PlaneGeometry(1, 1)),
+                new THREE.MeshStandardMaterial({name: 'stainless', roughness: 0.2, metalness: 0.9}));
+            extM.position.set(-10 * FT, 1.5, 10 * FT);
+            r2Scene.add(inst, extM);
+
+            const r2Refl = createReflections({renderer, scene: r2Scene, plan: r2Plan, sum: sumObj, size: 32});
+            const r2Frame = createBakedFrame({renderer, scene: r2Scene, plan: r2Plan, manifest: manifestObj, sum: sumObj, reflections: r2Refl, depthFirst: false});
+            r2Refl.apply(r2Frame);
+            await r2Frame.apply();
+            r2Frame.beforeRender();
+            await settleRefl(r2Refl);
+            const baseProxyId = r2Frame.captureWarmupTargets().meshes.find(m => m.isInstancedMesh).id;
+
+            let liveVaos = 0;
+            const origCreateVao = gl.createVertexArray.bind(gl);
+            const origDeleteVao = gl.deleteVertexArray.bind(gl);
+            gl.createVertexArray = () => { liveVaos++; return origCreateVao(); };
+            gl.deleteVertexArray = (v) => { if (v) liveVaos--; return origDeleteVao(v); };
+            let maxLiveVaosKeep = 0, proxyIdsAllMatch = true;
+            let maxLiveVaosChurn = 0;
+            try {
+                // 50 rebuilds with changing place table, inst kept, yard captured each time
+                for (let i = 0; i < 50; i++) {
+                    r2Plan.buildings[0].rooms[0].polygon = [[i * 0.2, 0], [10 + i * 0.2, 0], [10 + i * 0.2, 10], [i * 0.2, 10]];
+                    r2Refl.apply(r2Frame);
+                    await r2Frame.apply();
+                    const pid = r2Frame.captureWarmupTargets().meshes.find(m => m.isInstancedMesh).id;
+                    if (pid !== baseProxyId) proxyIdsAllMatch = false;
+                    r2Refl.request('immediate');
+                    await settleRefl(r2Refl, 100);
+                    if (liveVaos > maxLiveVaosKeep) maxLiveVaosKeep = liveVaos;
+                }
+                const liveVaosAfter50Rebuilds = liveVaos;
+
+                // Plant removed and added again 50 times (rebuilt + yard captured each time)
+                for (let i = 0; i < 50; i++) {
+                    r2Scene.remove(inst);
+                    r2Plan.buildings[0].rooms[0].polygon = [[20 + i * 0.2, 0], [30 + i * 0.2, 0], [30 + i * 0.2, 10], [20 + i * 0.2, 10]];
+                    r2Refl.apply(r2Frame);
+                    await r2Frame.apply();
+                    r2Scene.add(inst);
+                    r2Plan.buildings[0].rooms[0].polygon = [[40 + i * 0.2, 0], [50 + i * 0.2, 0], [50 + i * 0.2, 10], [40 + i * 0.2, 10]];
+                    r2Refl.apply(r2Frame);
+                    await r2Frame.apply();
+                    r2Refl.request('immediate');
+                    await settleRefl(r2Refl, 100);
+                    if (liveVaos > maxLiveVaosChurn) maxLiveVaosChurn = liveVaos;
+                }
+                results.r3Must2Vaos = {proxyIdsAllMatch, liveVaosAfter50Rebuilds, maxLiveVaosKeep, liveVaosAfter50Churn: liveVaos, maxLiveVaosChurn};
+            } finally {
+                gl.createVertexArray = origCreateVao;
+                gl.deleteVertexArray = origDeleteVao;
+            }
+            r2Frame.dispose(); r2Refl.dispose(); pGeo.dispose(); pMat.dispose(); pTex.dispose();
+        }
+
+        // --- Round-3 Should 3 GPU: Dispose store -> draw -> apply -> draw -> GL uniform buffer count returns to start! ---
+        {
+            const s3Plan = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+                rooms: [{id: 'r1', level: 'L1', polygon: [[0, 0], [10, 0], [10, 10], [0, 10]]}]}]};
+            const s3Scene = new THREE.Scene();
+            const m3 = new THREE.Mesh(chartBox(new THREE.PlaneGeometry(2, 2)),
+                new THREE.MeshStandardMaterial({name: 'stainless', color: 0xd0d4d8, roughness: 0.2, metalness: 0.9}));
+            m3.position.set(5 * FT, 1.5, -5 * FT);
+            s3Scene.add(m3);
+            const cam3 = new THREE.PerspectiveCamera(45, 1, 0.1, 50);
+            cam3.position.set(5 * FT, 1.5, -2 * FT); cam3.lookAt(5 * FT, 1.5, -5 * FT); cam3.updateMatrixWorld(true);
+
+            const uboBufs = new Set();
+            const origBindBase = gl.bindBufferBase.bind(gl);
+            const origBindBuf = gl.bindBuffer.bind(gl);
+            const origDelBuf = gl.deleteBuffer.bind(gl);
+            gl.bindBufferBase = (target, idx, buf) => {
+                if (target === gl.UNIFORM_BUFFER && buf) uboBufs.add(buf);
+                return origBindBase(target, idx, buf);
+            };
+            gl.bindBuffer = (target, buf) => {
+                if (target === gl.UNIFORM_BUFFER && buf) uboBufs.add(buf);
+                return origBindBuf(target, buf);
+            };
+            gl.deleteBuffer = (buf) => {
+                if (buf) uboBufs.delete(buf);
+                return origDelBuf(buf);
+            };
+            try {
+                const startUbos = uboBufs.size;
+                const s3Refl = createReflections({renderer, scene: s3Scene, plan: s3Plan, sum: sumObj, size: 32});
+                const s3Frame = createBakedFrame({renderer, scene: s3Scene, plan: s3Plan, manifest: manifestObj, sum: sumObj, reflections: s3Refl, depthFirst: false});
+                s3Refl.apply(s3Frame);
+                await s3Frame.apply();
+                s3Frame.beforeRender();
+                renderer.setRenderTarget(rt); renderer.clear(); renderer.render(s3Scene, cam3);
+                const ubosAfterFirstDraw = uboBufs.size;
+                s3Refl.dispose();
+                const ubosAfterStoreDispose = uboBufs.size;
+                renderer.setRenderTarget(rt); renderer.clear(); renderer.render(s3Scene, cam3);
+                const ubosAfterDrawWithDisposedStore = uboBufs.size;
+                await s3Frame.apply();
+                s3Frame.beforeRender();
+                const ubosAfterRebuild = uboBufs.size;
+                renderer.setRenderTarget(rt); renderer.clear(); renderer.render(s3Scene, cam3);
+                const ubosAfterFinalDraw = uboBufs.size;
+                results.r3Should3Ubos = {
+                    startUbos, ubosAfterFirstDraw, ubosAfterStoreDispose,
+                    ubosAfterDrawWithDisposedStore, ubosAfterRebuild, ubosAfterFinalDraw,
+                };
+                s3Frame.dispose();
+            } finally {
+                gl.bindBufferBase = origBindBase;
+                gl.bindBuffer = origBindBuf;
+                gl.deleteBuffer = origDelBuf;
+            }
         }
 
         litSum.dispose();
@@ -2434,8 +3164,31 @@ def run_gpu():
 
     gp = res['growPreservesPixels']
     assert gp['depthAfter'] > gp['depthBefore'], f'Should 4 array did not grow: {gp}'
+    assert gp['growthLinkPrograms'] == 0, f'Should 5 linked {gp["growthLinkPrograms"]} programs during growth step: {gp}'
     for c in range(3):
-        assert abs(gp['keepAfter'][c] - gp['keepBefore'][c]) < 1e-3, f'Should 4 kept picture changed pixels after grow: {gp}'
+        assert abs(gp['keepAfter'][c] - gp['keepBefore'][c]) < 1e-3, f'Should 4 kept picture changed mip 0 pixels after grow: {gp}'
+        assert abs(gp['keepMip2After'][c] - gp['keepMip2Before'][c]) < 1e-3, f'Should 5 kept picture changed mip 2 pixels after grow: {gp}'
+
+    s4g = res['r3Should4Gpu']
+    assert s4g['n256']['linked'] is True and s4g['n256']['err'] == 0, f'Should 4 256 needed failed to link: {s4g}'
+    assert s4g['n256']['tableCapacity'] == 256 and s4g['n256']['overflowPlaces'] == 0 and s4g['n256']['uboSize'] <= 16384, f'Should 4 256 needed mismatch: {s4g}'
+    assert s4g['n257']['linked'] is True and s4g['n257']['err'] == 0, f'Should 4 257 needed failed to link: {s4g}'
+    assert s4g['n257']['tableCapacity'] == 256 and s4g['n257']['overflowPlaces'] == 1 and s4g['n257']['uboSize'] <= 16384, f'Should 4 257 needed mismatch: {s4g}'
+
+    m1k = res['r3Must1OnProgramKey']
+    assert m1k['seenCount'] == 2 and m1k['sameKey'] is True and m1k['distinctObjs'] is True and m1k['yieldedProgs'] == 1, f'Must 1 onProgramKey real Three check failed: {m1k}'
+
+    m2 = res['r3Must2Vaos']
+    assert m2['proxyIdsAllMatch'] is True, f'Must 2 proxy id changed across 50 rebuilds: {m2}'
+    assert m2['liveVaosAfter50Rebuilds'] <= 1 and m2['maxLiveVaosKeep'] <= 1, f'Must 2 VAOs leaked across 50 rebuilds: {m2}'
+    assert m2['liveVaosAfter50Churn'] <= 2 and m2['maxLiveVaosChurn'] <= 3, f'Must 2 VAOs leaked across 50 remove/add cycles: {m2}'
+
+    s3 = res['r3Should3Ubos']
+    assert s3['ubosAfterFirstDraw'] == s3['startUbos'] + 1, f'Should 3 expected 1 live UBO: {s3}'
+    assert s3['ubosAfterStoreDispose'] == s3['startUbos'] + 1, f'Should 3 UBO must stay live until frame detaches: {s3}'
+    assert s3['ubosAfterDrawWithDisposedStore'] == s3['startUbos'] + 1, f'Should 3 draw must not allocate extra UBO: {s3}'
+    assert s3['ubosAfterRebuild'] == s3['startUbos'], f'Should 3 UBO must free on frame rebuild: {s3}'
+    assert s3['ubosAfterFinalDraw'] == s3['startUbos'], f'Should 3 UBO count must return to start after final draw: {s3}'
 
     print('WebGL2 GPU reflection tests passed:', json.dumps({
         'format': res['format'],

@@ -731,6 +731,64 @@ const approx = (a, b, tol = 1e-5, msg = '') => {
         srcGeo.dispose();
     }
 
+    // Round 3 Should 1: plants.apply() is all-or-nothing when installing the second plant throws
+    {
+        const sFail = new THREE.Scene();
+        const g1 = plantCardPlane(1.5, 1.5, 0);
+        const g2 = plantCardPlane(1.5, 1.5, 0);
+        const m1 = new THREE.Mesh(g1, bedMat);
+        const m2 = new THREE.Mesh(g2, bedMat);
+        m1.position.set(0, 0, 0);
+        m2.position.set(4, 0, 0);
+        sFail.add(m1, m2);
+
+        const origSetAttr = g2.setAttribute.bind(g2);
+        let failSecond = true;
+        g2.setAttribute = (name, attr) => {
+            if (failSecond && name === 'plantSunShade') throw new Error('boom second plant shade install');
+            return origSetAttr(name, attr);
+        };
+
+        const pFail = createBakedPlants({renderer: {}, scene: sFail});
+        assert.throws(() => pFail.apply(), /boom second plant shade install/);
+        assert.equal(m1.material, bedMat, 'R3.S1: first plant material restored on second plant throw');
+        assert.equal(m2.material, bedMat, 'R3.S1: second plant material unchanged on throw');
+        assert.equal(g1.attributes.plantSunShade, undefined, 'R3.S1: first plant shade attribute removed on throw');
+        assert.equal(g2.attributes.plantSunShade, undefined, 'R3.S1: second plant shade attribute absent on throw');
+        assert.equal(pFail.stats().applied, false, 'R3.S1: plants controller stays unapplied after failed apply');
+        assert.equal(pFail.stats().meshes, 0, 'R3.S1: no partial plant records kept');
+
+        // Recover once fault is cleared, then test a failed second apply() adding a new plant
+        failSecond = false;
+        pFail.apply();
+        assert.equal(m1.material.userData.bakedPlant, true);
+        assert.equal(m2.material.userData.bakedPlant, true);
+        const m1Baked = m1.material;
+        const g3 = plantCardPlane(1.5, 1.5, 0);
+        const g4 = plantCardPlane(1.5, 1.5, 0);
+        const m3 = new THREE.Mesh(g3, bedMat);
+        const m4 = new THREE.Mesh(g4, bedMat);
+        m3.position.set(8, 0, 0);
+        m4.position.set(12, 0, 0);
+        g4.setAttribute = (name, attr) => {
+            if (name === 'plantSunShade') throw new Error('boom incremental plant install');
+            return THREE.BufferGeometry.prototype.setAttribute.call(g4, name, attr);
+        };
+        sFail.add(m3, m4);
+        assert.throws(() => pFail.apply(), /boom incremental plant install/);
+        assert.equal(m1.material, m1Baked, 'R3.S1: existing baked plant stays baked on failed incremental apply');
+        assert.equal(m3.material, bedMat, 'R3.S1: first new plant rolled back to source material');
+        assert.equal(g3.attributes.plantSunShade, undefined, 'R3.S1: first new plant shade attribute rolled back');
+        assert.equal(m4.material, bedMat, 'R3.S1: failing new plant left on source material');
+
+        pFail.dispose();
+        assert.equal(m1.material, bedMat);
+        assert.equal(m2.material, bedMat);
+        assert.equal(m3.material, bedMat);
+        assert.equal(m4.material, bedMat);
+        g1.dispose(); g2.dispose(); g3.dispose(); g4.dispose();
+    }
+
     colorMap.dispose();
     surfaceMap.dispose();
     instGeo.dispose();

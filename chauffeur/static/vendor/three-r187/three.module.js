@@ -17242,7 +17242,8 @@ class WebGLRenderer {
 					const parameters = programCache.getParameters( material, lights.lights.state,
 						lights.shadowsArray, passScene, object, lights.lightProbeGridArray, destination, shadowsEnabled );
 					const key = programCache.getProgramCacheKey( parameters );
-					// Chauffeur patch (VENDORED.md): deduplicate by exact renderer program key.
+					// Chauffeur patch (VENDORED.md): report exact key before deduplication so callers track every dependent mesh.
+					options.onProgramKey?.( object, material, key );
 					if ( options.programKeys?.has( key ) ) return;
 					let keys = visited.get( material );
 					if ( ! keys ) { keys = new Set(); visited.set( material, keys ); }

@@ -716,69 +716,143 @@ export function createBakedPlants({renderer = null, scene} = {}) {
             }
         }
 
+        const undos = [];
+        const createdMaterials = [];
+        const createdWrappers = [];
+        const wrappersToDispose = [];
         let changed = !applied;
-        // Retire every removed or replaced binding before installing new ones so shared geometries start clean.
-        for (const rec of records) {
-            if (keptRecords.has(rec)) continue;
-            changed = true;
-            if (!liveMeshes.has(rec.mesh) && rec.mesh.material === rec.baked) {
-                rec.mesh.material = rec.source;
-            }
-            retireGeometryBinding(rec);
-        }
-
         const nextRecords = [];
         const nextMaterialMap = new Map();
         const nextCrowns = [];
 
-        for (const {node, prevRec, sourceMaterial, sourceGeometry} of liveEntries) {
-            if (prevRec && keptRecords.has(prevRec)) {
-                if (prevRec.isWrapper) {
-                    syncThinGeometry(prevRec.activeGeometry, sourceGeometry, prevRec.shadeAttr);
+        try {
+            // Retire every removed or replaced binding before installing new ones so shared geometries start clean.
+            for (const rec of records) {
+                if (keptRecords.has(rec)) continue;
+                changed = true;
+                if (!liveMeshes.has(rec.mesh) && rec.mesh.material === rec.baked) {
+                    const prevMat = rec.mesh.material;
+                    rec.mesh.material = rec.source;
+                    undos.push(() => { rec.mesh.material = prevMat; });
                 }
-                nextMaterialMap.set(prevRec.source, prevRec.baked);
-                const extracted = extractCrownsFromMesh(node, prevRec.shadeAttr);
-                for (const c of extracted) nextCrowns.push(c);
-                nextRecords.push(prevRec);
-                continue;
+                if (rec.mesh.geometry === rec.activeGeometry) {
+                    const prevGeo = rec.mesh.geometry;
+                    rec.mesh.geometry = rec.sourceGeometry;
+                    undos.push(() => { rec.mesh.geometry = prevGeo; });
+                }
+                if (rec.isWrapper) {
+                    wrappersToDispose.push(rec.activeGeometry);
+                } else {
+                    const curShade = rec.sourceGeometry.attributes.plantSunShade || null;
+                    if (rec.hadShadeAttr && rec.prevShadeAttr) {
+                        rec.sourceGeometry.setAttribute('plantSunShade', rec.prevShadeAttr);
+                    } else {
+                        rec.sourceGeometry.deleteAttribute('plantSunShade');
+                    }
+                    undos.push(() => {
+                        if (curShade) rec.sourceGeometry.setAttribute('plantSunShade', curShade);
+                        else rec.sourceGeometry.deleteAttribute('plantSunShade');
+                    });
+                }
             }
-            changed = true;
-            let baked = nextMaterialMap.get(sourceMaterial) || materialMap.get(sourceMaterial);
-            if (!baked) {
-                baked = bakedPlantMaterial(sourceMaterial, lightUniforms);
-            }
-            nextMaterialMap.set(sourceMaterial, baked);
 
-            const shadeAttr = createShadeAttr(node, sourceGeometry);
-            const useWrapper = (geoCounts.get(sourceGeometry) || 0) > 1;
-            let activeGeometry, hadShadeAttr = false, prevShadeAttr = null;
-            if (useWrapper) {
-                activeGeometry = makeThinGeometry(sourceGeometry, shadeAttr);
-                node.geometry = activeGeometry;
-            } else {
-                hadShadeAttr = Boolean(sourceGeometry.attributes.plantSunShade);
-                prevShadeAttr = sourceGeometry.attributes.plantSunShade || null;
-                sourceGeometry.setAttribute('plantSunShade', shadeAttr);
-                activeGeometry = sourceGeometry;
+            for (const {node, prevRec, sourceMaterial, sourceGeometry} of liveEntries) {
+                if (prevRec && keptRecords.has(prevRec)) {
+                    if (prevRec.isWrapper) {
+                        const w = prevRec.activeGeometry;
+                        const snap = {
+                            index: w.index,
+                            attributes: w.attributes,
+                            morphAttributes: w.morphAttributes,
+                            morphTargetsRelative: w.morphTargetsRelative,
+                            groups: w.groups,
+                            drawStart: w.drawRange.start,
+                            drawCount: w.drawRange.count,
+                            boundingBox: w.boundingBox ? w.boundingBox.clone() : null,
+                            boundingSphere: w.boundingSphere ? w.boundingSphere.clone() : null,
+                            userData: w.userData,
+                        };
+                        syncThinGeometry(w, sourceGeometry, prevRec.shadeAttr);
+                        undos.push(() => {
+                            w.index = snap.index;
+                            w.attributes = snap.attributes;
+                            w.morphAttributes = snap.morphAttributes;
+                            w.morphTargetsRelative = snap.morphTargetsRelative;
+                            w.groups = snap.groups;
+                            w.drawRange.start = snap.drawStart;
+                            w.drawRange.count = snap.drawCount;
+                            w.boundingBox = snap.boundingBox;
+                            w.boundingSphere = snap.boundingSphere;
+                            w.userData = snap.userData;
+                        });
+                    }
+                    nextMaterialMap.set(prevRec.source, prevRec.baked);
+                    const extracted = extractCrownsFromMesh(node, prevRec.shadeAttr);
+                    for (const c of extracted) nextCrowns.push(c);
+                    nextRecords.push(prevRec);
+                    continue;
+                }
+                changed = true;
+                let baked = nextMaterialMap.get(sourceMaterial) || materialMap.get(sourceMaterial);
+                if (!baked) {
+                    baked = bakedPlantMaterial(sourceMaterial, lightUniforms);
+                    createdMaterials.push(baked);
+                }
+                nextMaterialMap.set(sourceMaterial, baked);
+
+                const shadeAttr = createShadeAttr(node, sourceGeometry);
+                const useWrapper = (geoCounts.get(sourceGeometry) || 0) > 1;
+                let activeGeometry, hadShadeAttr = false, prevShadeAttr = null;
+                if (useWrapper) {
+                    activeGeometry = makeThinGeometry(sourceGeometry, shadeAttr);
+                    createdWrappers.push(activeGeometry);
+                    const prevGeo = node.geometry;
+                    node.geometry = activeGeometry;
+                    undos.push(() => { node.geometry = prevGeo; });
+                } else {
+                    hadShadeAttr = Boolean(sourceGeometry.attributes.plantSunShade);
+                    prevShadeAttr = sourceGeometry.attributes.plantSunShade || null;
+                    sourceGeometry.setAttribute('plantSunShade', shadeAttr);
+                    undos.push(() => {
+                        if (hadShadeAttr && prevShadeAttr) sourceGeometry.setAttribute('plantSunShade', prevShadeAttr);
+                        else sourceGeometry.deleteAttribute('plantSunShade');
+                    });
+                    activeGeometry = sourceGeometry;
+                }
+                const prevMat = node.material;
+                node.material = baked;
+                undos.push(() => { node.material = prevMat; });
+
+                const extracted = extractCrownsFromMesh(node, shadeAttr);
+                for (const c of extracted) nextCrowns.push(c);
+                nextRecords.push({
+                    mesh: node,
+                    source: sourceMaterial,
+                    baked,
+                    sourceGeometry,
+                    activeGeometry,
+                    isWrapper: useWrapper,
+                    hadShadeAttr,
+                    prevShadeAttr,
+                    shadeAttr,
+                    isInstanced: Boolean(node.isInstancedMesh),
+                });
             }
-            node.material = baked;
-            const extracted = extractCrownsFromMesh(node, shadeAttr);
-            for (const c of extracted) nextCrowns.push(c);
-            nextRecords.push({
-                mesh: node,
-                source: sourceMaterial,
-                baked,
-                sourceGeometry,
-                activeGeometry,
-                isWrapper: useWrapper,
-                hadShadeAttr,
-                prevShadeAttr,
-                shadeAttr,
-                isInstanced: Boolean(node.isInstancedMesh),
-            });
+        } catch (err) {
+            for (let i = undos.length - 1; i >= 0; i--) {
+                try { undos[i](); } catch {}
+            }
+            for (const w of createdWrappers) {
+                try { disposeThinGeometry(w); } catch {}
+            }
+            for (const m of createdMaterials) {
+                try { m.dispose(); } catch {}
+            }
+            throw err;
         }
 
-        // Dispose baked materials no longer used by any live record
+        // All installs succeeded: dispose retired wrappers and unused baked materials.
+        for (const w of wrappersToDispose) disposeThinGeometry(w);
         const keptBaked = new Set(nextMaterialMap.values());
         for (const baked of materialMap.values()) {
             if (!keptBaked.has(baked)) baked.dispose();

@@ -1342,6 +1342,211 @@ await regression('round-2 Should 1, 2, 5: capture eligibility shares display pre
     frame.dispose();
     refl.dispose();
 });
+
+await regression('round-3 Must 2: plant proxies persist across 50 rebuilds and retire cleanly without deleting live buffers', async () => {
+    const {createReflections} = await baked('reflections');
+    const FT = 0.3048;
+    const plan = {
+        buildings: [{
+            id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+            rooms: [{id: 'r0', level: 'L1', polygon: [[0, 0], [10, 0], [10, 10], [0, 10]]}],
+        }],
+    };
+    const scene = new THREE.Scene();
+    const plantGeo = new THREE.PlaneGeometry(1, 2);
+    const vc = plantGeo.attributes.position.count;
+    const crown = new Float32Array(vc * 9);
+    for (let i = 0; i < vc; i++) { crown[i * 9] = 0.5; crown[i * 9 + 4] = 0.5; crown[i * 9 + 8] = 1; }
+    plantGeo.setAttribute('plantCardCrown', new THREE.BufferAttribute(crown, 9));
+    const plantTex = new THREE.DataTexture(new Uint8Array([0, 200, 0, 255]), 1, 1, THREE.RGBAFormat);
+    const plantMat = new THREE.MeshStandardMaterial({name: 'plant', map: plantTex, alphaTest: 0.5});
+    plantMat.userData.seasonFoliage = 'card';
+    const inst = new THREE.InstancedMesh(plantGeo, plantMat, 2);
+    inst.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0, 1, -2));
+    inst.setMatrixAt(1, new THREE.Matrix4().makeTranslation(2, 1, -2));
+    inst.instanceMatrix.needsUpdate = true;
+    scene.add(inst);
+
+    const refl = createReflections({
+        renderer: {getContext: () => ({isContextLost: () => true}), domElement: new EventTarget()},
+        scene, plan, sum, size: 32,
+    });
+    const frame = fixtureFrame(scene, {plan, reflections: refl, depthFirst: false});
+    refl.apply(frame);
+    await frame.apply();
+    const firstProxy = frame.captureWarmupTargets().meshes.find(m => m.isInstancedMesh);
+    assert.ok(firstProxy, 'initial instanced plant proxy created');
+    const firstId = firstProxy.id;
+    let liveMatrixDisposed = 0;
+    const origMatDispose = inst.instanceMatrix.dispose?.bind(inst.instanceMatrix);
+    inst.instanceMatrix.dispose = () => { liveMatrixDisposed++; origMatDispose?.(); };
+
+    // 50 rebuilds with a changing place table while inst stays in scene -> proxy id MUST stay identical!
+    for (let i = 0; i < 50; i++) {
+        plan.buildings[0].rooms[0].polygon = [[i * 0.1, 0], [10 + i * 0.1, 0], [10 + i * 0.1, 10], [i * 0.1, 10]];
+        refl.apply(frame);
+        await frame.apply();
+        const curProxy = frame.captureWarmupTargets().meshes.find(m => m.isInstancedMesh);
+        assert.equal(curProxy.id, firstId, `rebuild ${i}: retained plant proxy id must stay unchanged`);
+    }
+
+    // Remove and re-add inst 10 times: departing proxy dispatches dispose without disposing live instanceMatrix!
+    let proxyDisposeEvents = 0;
+    for (let i = 0; i < 10; i++) {
+        const p = frame.captureWarmupTargets().meshes.find(m => m.isInstancedMesh);
+        p.addEventListener('dispose', () => { proxyDisposeEvents++; });
+        scene.remove(inst);
+        plan.buildings[0].rooms[0].polygon = [[20 + i, 0], [30 + i, 0], [30 + i, 10], [20 + i, 10]];
+        refl.apply(frame);
+        await frame.apply();
+        scene.add(inst);
+        plan.buildings[0].rooms[0].polygon = [[40 + i, 0], [50 + i, 0], [50 + i, 10], [40 + i, 10]];
+        refl.apply(frame);
+        await frame.apply();
+    }
+    assert.equal(proxyDisposeEvents, 10, 'each removed plant proxy dispatches dispose on retirement');
+    assert.equal(liveMatrixDisposed, 0, 'retiring plant proxies must NEVER dispose live instanceMatrix');
+    frame.dispose();
+    refl.dispose();
+    plantGeo.dispose(); plantMat.dispose(); plantTex.dispose();
+});
+
+await regression('round-3 Should 1: post-commit old-batch dispose error keeps new frame intact; second-plant throw rolls back cleanly', async () => {
+    const {createReflections} = await baked('reflections');
+    const FT = 0.3048;
+    const plan = {
+        buildings: [{
+            id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+            rooms: [
+                {id: 'rA', level: 'L1', polygon: [[0, 0], [12, 0], [12, 12], [0, 12]]},
+                {id: 'rB', level: 'L1', polygon: [[20, 0], [32, 0], [32, 12], [20, 12]]},
+            ],
+        }],
+    };
+    const scene = new THREE.Scene();
+    const sharedWall = indexedWall(0);
+    sharedWall.position.set(6 * FT, 1, -6 * FT);
+    sharedWall.material = new THREE.MeshStandardMaterial({name: 'stainless', roughness: 0.2, metalness: 0.9});
+    const departingWall = indexedWall(0);
+    departingWall.position.set(26 * FT, 1, -6 * FT);
+    departingWall.material = new THREE.MeshStandardMaterial({name: 'chrome', roughness: 0.15, metalness: 0.95});
+
+    const mkPlant = (x) => {
+        const g = new THREE.PlaneGeometry(1, 2);
+        const vc = g.attributes.position.count;
+        const cr = new Float32Array(vc * 9);
+        for (let i = 0; i < vc; i++) { cr[i * 9] = 0.5; cr[i * 9 + 4] = 0.5; cr[i * 9 + 8] = 1; }
+        g.setAttribute('plantCardCrown', new THREE.BufferAttribute(cr, 9));
+        const tex = new THREE.DataTexture(new Uint8Array([0, 180, 0, 255]), 1, 1, THREE.RGBAFormat);
+        const mat = new THREE.MeshStandardMaterial({name: 'plant', map: tex, alphaTest: 0.5});
+        mat.userData.seasonFoliage = 'card';
+        const m = new THREE.Mesh(g, mat);
+        m.position.set(x, 1, -4 * FT);
+        return {m, g, mat, tex};
+    };
+    const p1 = mkPlant(2);
+    scene.add(sharedWall, departingWall, p1.m);
+
+    const refl = createReflections({
+        renderer: {getContext: () => ({isContextLost: () => true}), domElement: new EventTarget()},
+        scene, plan, sum, size: 32,
+    });
+    const frame = fixtureFrame(scene, {plan, reflections: refl, depthFirst: false});
+    refl.apply(frame);
+    await frame.apply();
+    const oldBatches = scene.children.filter(n => n.material?.userData?.bakedFrame);
+    assert.ok(oldBatches.length >= 2);
+    // Attach throwing dispose listeners to old batches
+    for (const b of oldBatches) {
+        b.geometry.addEventListener('dispose', () => { throw new Error('boom old batch dispose'); });
+    }
+    // Remove departingWall from scene (so its record departs) and change plan to trigger rebuild!
+    scene.remove(departingWall);
+    plan.buildings[0].rooms.reverse();
+    refl.apply(frame);
+    const logged = [];
+    const origErr = console.error;
+    console.error = (...a) => logged.push(a.join(' '));
+    try {
+        await frame.apply();
+    } finally {
+        console.error = origErr;
+    }
+    assert.equal(frame.hasState(), true, 'new frame stays published despite old batch dispose throw');
+    const newBatches = scene.children.filter(n => n.material?.userData?.bakedFrame);
+    assert.equal(newBatches.length, 1, 'only new batch for sharedWall is attached');
+    assert.ok(!oldBatches.includes(newBatches[0]), 'old batches detached, new batch attached');
+    assert.equal(sharedWall.layers.mask, 0, 'shared source mask stays 0');
+    assert.equal(departingWall.layers.mask, 1, 'departing source mask restored to 1 before throwing dispose');
+    assert.equal(p1.m.material.userData.bakedPlant, true, 'plant material stays baked');
+    assert.equal(refl.places[1].roomId, 'rB', 'new table remained committed');
+    assert.equal(logged.length, 1, `first retirement error logged once, got ${logged.length}`);
+
+    // Now test second plant attribute install throwing during frame rebuild!
+    const p2 = mkPlant(6);
+    const p3 = mkPlant(10);
+    p3.g.setAttribute = (name, attr) => {
+        if (name === 'plantSunShade') throw new Error('boom second new plant attr');
+        return THREE.BufferGeometry.prototype.setAttribute.call(p3.g, name, attr);
+    };
+    scene.add(p2.m, p3.m);
+    const tableBeforeFail = refl.places.map(p => p.roomId);
+    const batchesBeforeFail = [...newBatches];
+    plan.buildings[0].rooms.reverse();
+    refl.apply(frame);
+    await assert.rejects(frame.apply(), /boom second new plant attr/);
+    assert.equal(frame.hasState(), true, 'old frame survives plant throw');
+    assert.deepEqual(scene.children.filter(n => n.material?.userData?.bakedFrame), batchesBeforeFail, 'old batches stayed attached');
+    assert.equal(sharedWall.layers.mask, 0, 'shared source mask stayed 0');
+    assert.equal(p1.m.material.userData.bakedPlant, true, 'existing plant stayed baked');
+    assert.equal(p2.m.material, p2.mat, 'first new plant rolled back to source material');
+    assert.equal(p2.g.attributes.plantSunShade, undefined, 'first new plant shade attribute rolled back');
+    assert.equal(p3.m.material, p3.mat, 'failing new plant left on source material');
+    assert.deepEqual(refl.places.map(p => p.roomId), tableBeforeFail, 'reflection table stayed at old table');
+
+    frame.dispose();
+    refl.dispose();
+    for (const p of [p1, p2, p3]) { p.g.dispose(); p.mat.dispose(); p.tex.dispose(); }
+});
+
+await regression('round-3 Should 3: disposing bound store marks frame for rebuild and holds UniformsGroup until detach', async () => {
+    const {createReflections} = await baked('reflections');
+    const FT = 0.3048;
+    const plan = {
+        buildings: [{
+            id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+            rooms: [{id: 'r1', level: 'L1', polygon: [[0, 0], [12, 0], [12, 12], [0, 12]]}],
+        }],
+    };
+    const scene = new THREE.Scene();
+    const metal = indexedWall(0);
+    metal.position.set(6 * FT, 1, -6 * FT);
+    metal.material = new THREE.MeshStandardMaterial({name: 'stainless', roughness: 0.2, metalness: 0.9});
+    scene.add(metal);
+
+    const refl = createReflections({
+        renderer: {getContext: () => ({isContextLost: () => true}), domElement: new EventTarget()},
+        scene, plan, sum, size: 32,
+    });
+    const frame = fixtureFrame(scene, {plan, reflections: refl, depthFirst: false});
+    refl.apply(frame);
+    await frame.apply();
+    const richMesh = scene.children.find(n => n.material?.userData?.bakedRich === 'rich');
+    assert.ok(richMesh, 'rich mesh attached');
+    const group = richMesh.material.uniformsGroups[0];
+    let groupDisposed = 0;
+    group.addEventListener('dispose', () => { groupDisposed++; });
+
+    // Dispose store while frame still uses it -> group MUST NOT dispose yet!
+    refl.dispose();
+    assert.equal(groupDisposed, 0, 'UniformsGroup must stay alive while old frame still holds it');
+
+    // Next frame.apply() rebuilds without the disposed store and releases the old UniformsGroup!
+    await frame.apply();
+    assert.equal(groupDisposed, 1, 'UniformsGroup disposed once old frame detached on rebuild');
+    assert.equal(scene.children.filter(n => n.material?.userData?.bakedRich).length, 0, 'rebuilt frame has plain Baked batches, no stale rich batches');
+    frame.dispose();
+});
 if (failures.length) throw new AggregateError(failures);
 """
 

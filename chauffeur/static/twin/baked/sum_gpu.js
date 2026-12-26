@@ -155,6 +155,9 @@ function checkArray(renderer, target) {
     return gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
 }
 
+// queryScissor: false skips gl.getParameter(SCISSOR_BOX) / gl.isEnabled(SCISSOR_TEST).
+// Three does not expose the active scissor override rectangle, so callers passing
+// queryScissor: false must run only between frames when no scissor override is open.
 export function preserveRenderer(renderer, {queryScissor = true} = {}) {
     const viewport = new Vector4(), scissor = new Vector4();
     const activeViewport = new Vector4(), activeScissor = new Vector4();
