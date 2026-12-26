@@ -4,6 +4,7 @@ import math
 
 import numpy as np
 
+from pack_layers import box_sum
 from point_light import LUMA
 
 BASE_SAMPLES = 64
@@ -115,8 +116,9 @@ def bounce_visibility(raw, clean, covered):
     error = float(np.partition(grain, typical - 1)[:typical].mean()) / 6
     # Light from few paths leaves single bright texels, which the trim drops,
     # among texels that got nothing although the denoiser puts light there.
-    missed = interior & (raw[1:-1, 1:-1].max(axis=-1) <= 0) & (clean[1:-1, 1:-1] @ LUMA > DISPLAY_FLOOR)
-    if np.count_nonzero(missed) > .1 * np.count_nonzero(interior):
+    bright = interior & (clean[1:-1, 1:-1] @ LUMA > DISPLAY_FLOOR)
+    missed = bright & (raw[1:-1, 1:-1].max(axis=-1) <= 0)
+    if np.count_nonzero(missed) > .2 * np.count_nonzero(bright):
         error = max(error, float(np.square(residual[1:-1, 1:-1][interior]).mean()))
     # Rounded, as summation order on the GPU changes the last bits.
     return float(f'{error:.3g}') if error > MIN_DISPLAY_ERROR**2 else 0.
@@ -146,12 +148,30 @@ def bounce_batches(candidates, *, indirect):
     return result
 
 
-def solid(mask):
-    """The parts of a mask at least 3 x 3 texels large. Outside the image counts as set."""
-    padded = np.pad(mask, 1, constant_values=True)
-    core = np.logical_and.reduce([padded[y:y+mask.shape[0], x:x+mask.shape[1]] for y in range(3) for x in range(3)])
-    padded = np.pad(core, 1)
-    return np.logical_or.reduce([padded[y:y+mask.shape[0], x:x+mask.shape[1]] for y in range(3) for x in range(3)])
+def unlit_area(lit, covered):
+    """Covered texels in areas too empty to be chance.
+
+    `lit` texels got light from the samples. Where only some texels did, nearby
+    empty ones may have had no luck: the fewer were lit, the larger an empty
+    square must be before it counts as unlit.
+    """
+    reach, size = 8, box_sum(covered, 1)
+    lit = lit.astype(np.float64)
+    near = covered & (box_sum(lit, 2) > 0)
+    share = lit * box_sum(lit, reach) / np.maximum(box_sum(near, reach), 1)
+    count = box_sum(lit, reach)
+    # The mean share around the lit texels in reach. With none, nothing is lit here.
+    share = np.divide(box_sum(share, reach), count, out=np.ones_like(count), where=count > .5)
+    surprise = -np.log1p(-np.clip(share, 0, .99))
+    unlit = np.zeros_like(covered)
+    for radius in range(1, reach):
+        if radius > 1:
+            size = box_sum(covered, radius)
+        # Fewer than one false area in 100,000 texels.
+        empty = (box_sum(lit, radius) < .5) & (size * surprise > 11.5)
+        if empty.any():
+            unlit |= box_sum(empty, radius) > .5
+    return covered & unlit
 
 
 def rim_level(clean, raw, covered):
@@ -162,7 +182,7 @@ def rim_level(clean, raw, covered):
     """
     clean_level = clean @ LUMA
     raw_level = raw @ LUMA
-    unlit = covered & solid(~(covered & (raw_level > 0)))
+    unlit = unlit_area(covered & (raw_level > 0), covered)
     lit = covered & ~unlit
     clean[unlit] = 0
     if not lit.any():

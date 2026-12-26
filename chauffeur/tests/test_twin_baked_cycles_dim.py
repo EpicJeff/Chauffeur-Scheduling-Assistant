@@ -63,14 +63,26 @@ def check_cpu():
     whole[40:60, 40:60] = False
     everywhere = np.ones_like(whole)
     flat = np.full(whole.shape + (3,), .02, np.float32)
-    for paths, limit in ((1, 6), (2, 4), (5, 3)):
+    # .2 and .4 are what charts with .05 paths a texel at 64 samples get from 256 and 512.
+    for paths, limit in ((.2, 16), (.4, 10), (1, 6), (2, 4), (5, 3)):
         sparse = np.repeat(random.poisson(paths, whole.shape)[..., None] * whole[..., None] * .02 / paths, 3, 2).astype(np.float32)
         clean = flat.copy()
         rim_level(clean, sparse, everywhere)
+        # Only the edge of the unlit block may be a few texels off.
         assert np.mean(clean[whole] == 0) < .005, (paths, np.mean(clean[whole] == 0))
+        np.testing.assert_array_equal(clean[:36] > 0, True)
+        np.testing.assert_array_equal(clean[64:] > 0, True)
         error = level(clean)[whole] - level(flat)[whole]
-        assert np.sqrt(np.mean(error[clean[whole][..., 0] > 0]**2)) < limit, (paths, np.sqrt(np.mean(error**2)))
-        np.testing.assert_array_equal(clean[42:58, 42:58], 0)
+        assert np.sqrt(np.mean(error[clean[whole][..., 0] > 0]**2)) < limit, (paths, np.sqrt(np.mean(error[clean[whole][..., 0] > 0]**2)))
+        np.testing.assert_array_equal(clean[45:55, 45:55], 0)
+    # Sparse and dense light on one wall, and unlit strips at its border.
+    mixed = np.repeat(np.where(np.arange(100) < 50, random.poisson(.4, whole.shape) / .4, random.poisson(8, whole.shape) / 8)[..., None] * .02, 3, 2).astype(np.float32)
+    mixed[:, 97:] = 0
+    clean = flat.copy()
+    rim_level(clean, mixed, everywhere)
+    np.testing.assert_array_equal(clean[:, :97] > 0, True)
+    np.testing.assert_array_equal(clean[2:-2, 97:], 0)
+    assert bounce_batches([], indirect=False) == (0, [])
     # The mottling of one path in twenty texels is the worst of all, not a clean chart.
     sparse = np.repeat(random.poisson(.05, whole.shape)[..., None] * .4, 3, 2).astype(np.float32)
     assert bounce_visibility(sparse, flat, everywhere) > bounce_visibility(raw * noise, raw, covered)
