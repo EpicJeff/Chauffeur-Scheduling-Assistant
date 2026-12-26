@@ -59,6 +59,15 @@ test('outline classes', () => {
 });
 
 test('a door style survives a nonzero wall stretch', () => {
+
+  const marked=structuredClone(T.rect);
+  marked.plan.buildings[0].materials={siding:{id:'plaster',color:'#ffffff'}};
+  marked.accent_finishes=[['buildings',0,'materials','siding']];
+  assert.deepEqual(t.templateProblems(marked),[]);
+  for(const path of [['buildings',0,'materials','missing'],['buildings',0,'materials','siding','color']]){
+    marked.accent_finishes=[path];
+    assert.ok(t.templateProblems(marked).some(error=>error.includes('accent_finishes')&&error.includes(path.join('.'))));
+  }
   const q=structuredClone(T.rect), b=q.plan.buildings[0];
   b.walls=[{id:'front',from:[-20,-15],to:[20,-15]}];
   b.openings=[{id:'entry',kind:'door',wall:'front',at:30,width:3,door_style:'full_lite'}];

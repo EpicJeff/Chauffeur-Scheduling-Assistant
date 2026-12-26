@@ -4,7 +4,7 @@ import { yardRect, lotRect, distanceFromLot } from '../yard_bounds.js';
 import { validateNeighbourhood } from './contract.js';
 import { neighbourhoodHeight, terrainGeometry, forgetTerrain, roadGeometry, woodCards, TIER_LIMITS, COVER_COLOURS } from './geometry.js';
 
-import { houseParts } from './houses.js';
+import { finishTint, houseParts, watchTintReference } from './houses.js';
 import { houseTypes, typePlan, housePosition } from './types.js';
 import { loadKits, defaultMix } from './kits.js';
 import { mixProblems } from './kit.js';
@@ -167,7 +167,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       }
       // An absent catalogue swatch is still a coloured library material.
       // Use its actual tint as the reference, so dark finishes are not squared.
-      materials.set(key,{material:m,colour:supplied?.colour??(supplied?.material?'#'+m.color.getHexString():null)});
+      materials.set(key,{material:m,meanColor:supplied?.meanColor,colour:supplied?.colour??(supplied?.material?'#'+m.color.getHexString():null)});
     }
     return materials.get(key);
   }
@@ -187,16 +187,21 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           m.emissiveIntensity=descriptor.slot==='glass-lit'?nightGlow:.15;
         }
       };
+      const meanColor=glass?null:supplied?.meanColor;
+      const update=()=>{
+        configure();
+        if(meanColor)m.dispatchEvent({type:'texturesattached'});
+      };
       if(source){
         // Keep the provider alive while clones borrow its maps; late catalogue
         // attachments/edits reach every slot variant, including warm glass.
         m.onBeforeCompile=source.onBeforeCompile;m.customProgramCacheKey=source.customProgramCacheKey;
-        source.addEventListener('texturesattached',configure);source.addEventListener('materialparamschange',configure);
-        m.addEventListener('dispose',()=>{source.removeEventListener('texturesattached',configure);source.removeEventListener('materialparamschange',configure);});
+        source.addEventListener('texturesattached',update);source.addEventListener('materialparamschange',update);
+        m.addEventListener('dispose',()=>{source.removeEventListener('texturesattached',update);source.removeEventListener('materialparamschange',update);});
         materials.set('source:'+key,{material:source,colour:supplied.colour});
       }
       configure();if(glass)installGlassWindows(m,descriptor.slot==='glass-lit');
-      materials.set(key,{material:m,source,colour:supplied?.colour??(source?'#'+source.color.getHexString():null),glow:descriptor.slot==='glass-lit'});
+      materials.set(key,{material:m,source,meanColor,colour:supplied?.colour??(source?'#'+source.color.getHexString():null),glow:descriptor.slot==='glass-lit'});
     }
     return materials.get(key);
   }
@@ -222,6 +227,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     const geometries=new Set(keep.map(o=>o.geometry)),keptMaterials=new Set([...keep.map(o=>o.material),...[...materials.values()].map(v=>v.material)]);
     for(const o of objects) {
       if(o.isBatchedMesh){if(!keep.includes(o))continue;}
+      if(!keep.includes(o))o.userData.unwatchTint?.();
       if(!geometries.has(o.geometry)){o.geometry.dispose();geometries.add(o.geometry);}
       if(!keptMaterials.has(o.material)){o.material.dispose();keptMaterials.add(o.material);}
       if(!keep.includes(o))o.dispose?.(); // Instanced matrix/colour GPU buffers.
@@ -302,14 +308,29 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           }
         } while(!step.done);
         const houses=step.value;records=houses.records;
+        const byId=new Map(records.map(h=>[h.id,h]));
         for(const [key,part] of houses.parts) {
           if(!part.indices.length)continue;
           const geo=new THREE.BufferGeometry();
           for(const [name,values,size] of [['position',part.positions,3],['normal',part.normals,3],['uv',part.uvs,2],['color',part.colours,3]])geo.setAttribute(name,new THREE.Float32BufferAttribute(values,size));
           geo.setIndex(part.indices);geo.computeBoundingSphere();
-          const mesh=tag(new THREE.Mesh(geo,houseMaterial(key).material));
+          const supplied=houseMaterial(key),mesh=tag(new THREE.Mesh(geo,supplied.material));
           mesh.name='neighbourhood-house-'+key;mesh.receiveShadow=true;
           Object.assign(mesh.userData,{shellRanges:houses.ranges.get(key)||[],shellIndices:geo.index.array.slice(),typed:new Set(),activeShells:(houses.ranges.get(key)||[]).map(r=>r.house)});
+          if(supplied.meanColor){
+            const {shellRanges:ranges,shellIndices:indices}=mesh.userData,attribute=geo.attributes.color;
+            const roof=key.startsWith('roof:'),id=key.slice(5);
+            mesh.userData.unwatchTint=watchTintReference(supplied,(reference,mapped)=>{
+              // House faces append their own vertices. Use the original indices
+              // so even hidden shells are ready if they replace a type again.
+              ranges.forEach(({house,start},i)=>{
+                const h=byId.get(house),rgb=finishTint(roof?h.finish.roof:h.finish.wall,reference,id,house,mapped);
+                const first=indices[start],end=i+1<ranges.length?indices[ranges[i+1].start]:attribute.count;
+                for(let j=first;j<end;j++)attribute.setXYZ(j,...rgb);
+              });
+              attribute.needsUpdate=true;
+            });
+          }
           local.add(mesh);
         }
         if(houses.shrubs.rotations.length) {

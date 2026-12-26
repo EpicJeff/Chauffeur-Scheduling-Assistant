@@ -164,6 +164,18 @@ export function templateProblems(t) {
     || !Number.isInteger(s.era) || s.era < 1880 || s.era > 2035) bad('source');
   const plan = t.plan;
   if (plan?.schema !== 'chauffeur.twin.plan/2' || plan.units !== 'ft' || plan.buildings?.length !== 1) bad('plan');
+  if ('accent_finishes' in t) {
+    if (!Array.isArray(t.accent_finishes)) bad('accent_finishes must be an array of finish paths');
+    else for (const [i, path] of t.accent_finishes.entries()) {
+      if (!Array.isArray(path) || !path.length ||
+          !path.every(key => typeof key === 'string' || Number.isInteger(key))) {
+        bad('accent_finishes[' + i + '] must be a nonempty finish path');
+        continue;
+      }
+      const finish = path.reduce((value, key) => value && Object.hasOwn(value, key) ? value[key] : undefined, plan);
+      if (typeof finish?.color !== 'string') bad('accent_finishes ' + path.join('.') + ' must point to a finish with a string color');
+    }
+  }
   const foot = templateFootprint(t);
   if (!Array.isArray(foot) || foot.length < 4 || !foot.every(point)) { bad('footprint'); return errors; }
   const [x0, y0, x1, y1] = bounds(foot);

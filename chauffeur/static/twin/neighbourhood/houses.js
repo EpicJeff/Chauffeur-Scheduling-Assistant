@@ -8,9 +8,32 @@ import { jitter } from './kit.js';
 const EPS=1e-7;
 const linear=n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4;
 const colour=hex=>[1,3,5].map(i=>linear(parseInt(hex.slice(i,i+2),16)/255));
-export function tint(finishHex,materialHex=null) {
+export function tint(finishHex,materialHex=null,mapped=false) {
   const finish=colour(finishHex);
-  return materialHex?finish.map((v,i)=>Math.max(.6,Math.min(1.4,v/Math.max(1e-9,colour(materialHex)[i])))):finish;
+  if(!materialHex)return finish;
+  const base=colour(materialHex),min=mapped ? .1 : .6,max=mapped ? 6 : 1.4;
+  return finish.map((v,i)=>Math.max(min,Math.min(max,v/Math.max(1e-9,base[i]))));
+}
+
+// The texture loader emits the same event when it attaches a map or falls
+// back to flat colour. Refresh only when the effective reference changes.
+export function watchTintReference({material,colour,meanColor},update) {
+  if(!meanColor)return;
+  let previous;
+  function refresh() {
+    const {r,g,b}=material.color;
+    const mapped=!!material.map&&r===1&&g===1&&b===1;
+    if(mapped===previous)return;
+    previous=mapped;
+    update(mapped?meanColor:colour,mapped);
+  }
+  material.addEventListener('texturesattached',refresh);
+  material.addEventListener('materialparamschange',refresh);
+  refresh();
+  return ()=>{
+    material.removeEventListener('texturesattached',refresh);
+    material.removeEventListener('materialparamschange',refresh);
+  };
 }
 const value=(p,[x,y])=>p[0]*x+p[1]*y+p[2];
 const mix=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
@@ -34,9 +57,9 @@ function hash(text){let h=2166136261;for(const c of text){h^=c.charCodeAt(0);h=M
 function random(seed){let h=hash(seed);h=Math.imul(h^(h>>>16),0x85ebca6b);h=Math.imul(h^(h>>>13),0xc2b2ae35);return ((h^(h>>>16))>>>0)/4294967296;}
 // Unpainted brick keeps its authored hue, including in the instance colour
 // texture. A seeded, linear value multiply is bounded to +/-6% per house.
-export function finishTint(finish,reference,id,seed) {
+export function finishTint(finish,reference,id,seed,mapped=false) {
   if(UNTINTED_MATERIALS.includes(id))return Array(3).fill(.94+.12*random(seed+':material-value'));
-  return tint(finish,reference);
+  return tint(finish,reference,mapped);
 }
 export function accentTint(finish,reference,id,seed,amount) {
   if(UNTINTED_MATERIALS.includes(id))return finishTint(finish,reference,id,seed);

@@ -1,5 +1,6 @@
 """Neighbourhood lifecycle and budgets with real vendored THREE, no browser."""
 from pathlib import Path
+import re
 import sys
 from twin_editor_dom import run_node
 from test_twin_neighbourhood_geometry_js import DRIVER as GEOMETRY
@@ -24,6 +25,7 @@ registerHooks({resolve(spec,ctx,next){
   import {bakeType as bake} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/bake.js').href}';
   export function bakeType(plan,kit,tier,options){globalThis.assertNoGesture?.('build');const guard=options.beforeExtract;return bake(plan,kit,tier,{...options,beforeExtract:async()=>{await guard();globalThis.assertNoGesture?.('extract');}});}`),shortCircuit:true};
  if(spec==='./houses.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
+  export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js').href}';
   import {houseParts as build} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js').href}';
   export function* houseParts(...args){
    const generator=build(...args),t=globalThis.houseTiming={slices:[],start:performance.now(),active:true,maxHouse:0},start=t.start;
@@ -463,6 +465,42 @@ await check('off-centre lot rectangle flips y into the neighbourhood frame',asyn
  const twins=new Set(v.group.children.filter(o=>o.isBatchedMesh).flatMap(o=>o.userData.instances.map(i=>i.house)));
  assert.deepEqual([...twins],[d.houses[0].id]);v.dispose();
 });
+
+await check('mapped plaster updates live shell vertices and type colours without baking',async()=>{
+ const d=fixture(),flat='#f4f1ea',mean='#8e887b';
+ d.houses=[house(0,-100,'gable',0,40,32),house(0,300,'gable',0,40,32)];
+ d.houses.forEach(h=>{h.finish.wall=flat;});
+ const {tint}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js').href);
+ const source=new THREE.MeshStandardMaterial({color:flat}),map=new THREE.Texture();
+ let bakes=0,assignment,batchMaterial;
+ globalThis.observeHouseTypes=(_,result)=>{assignment=result.assign;};
+ globalThis.assertNoGesture=phase=>{if(phase==='build')bakes++;};
+ const v=mount(d,{kit:input.kit,nearFt:150,materialFor:(id,role)=>['siding','walls'].includes(role)
+   ?{material:source,colour:flat,meanColor:mean}:{material:new THREE.MeshStandardMaterial(),colour:null}});
+ try{
+  assert.equal(await v.ready,true);
+  const before=bakes,shell=v.group.getObjectByName('neighbourhood-house-wall:siding');
+  const batch=v.group.children.find(o=>o.isBatchedMesh&&o.userData.slot==='cladding');
+  assert.ok(before&&shell&&batch);
+  batchMaterial=batch.material;
+  const count=batch.instanceCount,draws=v.counts().draws,colours=shell.geometry.attributes.color;
+  const flatBatch=batch.getColorAt(0,new THREE.Color()).toArray();
+  const flatShell=Array.from(colours.array);
+  source.map=map;source.color.set('#ffffff');source.dispatchEvent({type:'texturesattached'});
+  const check=(actual,expected)=>assert.ok(actual.every((x,i)=>Math.abs(x-expected[i])<1e-5));
+  const range=shell.userData.shellRanges.at(-1),vertex=shell.userData.shellIndices[range.start];
+  check(Array.from(colours.array.slice(vertex*3,vertex*3+3)),tint(flat,mean,true));
+  const rgb=batch.getColorAt(0,new THREE.Color()).toArray();
+  const instance=batch.userData.instances[0];
+  check(rgb,tint(assignment[instance.house].palette.wall,mean,true));
+  assert.equal(batch.material.map,map);assert.notDeepEqual(rgb,flatBatch);
+  source.map=null;source.color.set(flat);source.dispatchEvent({type:'texturesattached'});
+  check(batch.getColorAt(0,new THREE.Color()).toArray(),flatBatch);check(Array.from(colours.array),flatShell);
+  assert.equal(batch.material.map,null);assert.equal(batch.instanceCount,count);assert.equal(v.counts().draws,draws);
+  assert.ok(v.group.children.includes(batch)&&v.group.children.includes(shell));assert.equal(bakes,before);
+ }finally{v.dispose();delete globalThis.assertNoGesture;delete globalThis.observeHouseTypes;map.dispose();}
+ for(const m of [source,batchMaterial])for(const event of ['texturesattached','materialparamschange'])assert.equal(m._listeners?.[event]?.length||0,0);
+});
 await check('batched library clones keep late maps, independent night glow, and exact material disposal',async()=>{
  const d=fixture();d.houses=Array.from({length:20},(_,i)=>{const a=i*Math.PI/10;return house(95*Math.cos(a),95*Math.sin(a),'gable',i*18,20,14);});
  const provider=catalogueFor(),sources=new Set();let payload=d;
@@ -690,6 +728,12 @@ if __name__ == '__main__':
     import json
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     manifest = json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))
+    for material_id, entry in manifest.items():
+        mapped = (entry.get('source') == 'polyhaven' and entry.get('kind') == 'material'
+                  and any('_diff_' in name for name in entry.get('files', {})))
+        assert ('mean_color' in entry) == mapped, material_id
+        if mapped:
+            assert re.fullmatch(r'#[0-9a-fA-F]{6}', entry['mean_color']), material_id
     kit['manifest'] = {key: {**value, 'files': {}} for key, value in manifest.items()}
     code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'kit': kit}, timeout=900)
     print(out)
