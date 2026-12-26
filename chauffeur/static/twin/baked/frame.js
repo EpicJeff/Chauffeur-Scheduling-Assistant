@@ -3,7 +3,7 @@ import {SOURCE_LAYER} from '../fixture_models.js';
 import {bakeAuthoredGlow} from '../bake/source.js';
 import {programReady, waitForLinks} from '../program_links.js';
 import {taskYielder} from '../task_yielder.js';
-import {bakedMaterial, frameBindings} from './frame_material.js';
+import {bakedMaterial, frameBindings, richKind} from './frame_material.js';
 import {createBakedPlants, isBakedPlantCard} from './plants.js';
 import {
     applyPoints, budget, chartPage, frameFallback, frontCorner, hasChartAttributes, minUnchartedArea, triangleArea,
@@ -80,12 +80,18 @@ function coversCorner(row, corner) {
     return false;
 }
 
-function attributes(geometry, kind, material) {
+function attributes(geometry, kind, material, rich = null) {
     if (kind === 'low') return Object.keys(geometry.attributes).filter(name => name !== 'bakedPoint');
     const names = ['position'];
-    if (kind === 'surface') names.push('uv3', 'lmLightPage');
-    else names.push('bakedPoint');
-    for (const map of [material.map, material.alphaMap]) {
+    if (rich !== 'glass' && rich !== 'water') {
+        if (kind === 'surface') names.push('uv3', 'lmLightPage');
+        else names.push('bakedPoint');
+    }
+    if (rich) names.push('normal');
+    const maps = rich
+        ? [material.map, material.alphaMap, material.normalMap, material.roughnessMap, material.metalnessMap]
+        : [material.map, material.alphaMap];
+    for (const map of maps) {
         if (map) names.push(map.channel ? `uv${map.channel}` : 'uv');
     }
     if (frameBindings(material).some(([name]) => name.startsWith('weather-surface'))) names.push('normal', 'weatherOpen');
@@ -110,7 +116,7 @@ async function packAttribute(name, array, clock) {
     return bytes;
 }
 
-async function makeBatch(rows, layout, parent, material, clock, depth = false) {
+async function makeBatch(rows, layout, parent, material, clock, depth = false, reflections = null) {
     const geometry = new THREE.BufferGeometry();
     const sourceNode = rows[0].record?.node;
     const mesh = rows[0].moving ? new THREE.SkinnedMesh(geometry, material) : new THREE.Mesh(geometry, material);
@@ -120,8 +126,11 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false) {
         mesh.frustumCulled = false;
     }
     const local = new THREE.Matrix4(), normalMatrix = new THREE.Matrix3(), vector = new THREE.Vector3();
+    const worldPos = new THREE.Vector3(), worldNor = new THREE.Vector3(), worldNorMatrix = new THREE.Matrix3();
+    const negNor = new THREE.Vector3();
     const inverse = parent.matrixWorld.clone().invert();
     const bounds = new THREE.Box3();
+    const batchRich = rows[0].rich || null;
     let vertices = 0, corners = 0;
     for (const {geometry, start, count, selected} of rows) {
         vertices += !selected && geometry.index && start === 0 && count === geometry.index.count
@@ -131,7 +140,7 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false) {
     }
     const rowsForDraw = [], buffers = [];
     for (const [name, size] of layout) {
-        const ArrayType = name === 'bakedPoint' ? Int32Array : Float32Array;
+        const ArrayType = name === 'bakedPoint' ? Int32Array : name === 'bakedPlace' ? Uint8Array : Float32Array;
         buffers.push(new ArrayType(vertices * size));
         if (clock.due()) await clock.yield();
     }
@@ -144,12 +153,66 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false) {
         const count = native ? source.attributes.position.count : cornerCount;
         local.multiplyMatrices(inverse, row.record.node.matrixWorld);
         normalMatrix.getNormalMatrix(local);
+        worldNorMatrix.getNormalMatrix(row.record.node.matrixWorld);
         const mirrored = local.determinant() < 0;
         for (let k = 0; k < layout.length; k++) {
             const [name, size] = layout[k], attribute = source.attributes[name], array = buffers[k];
             const bakedColor = row.kind !== 'low' && name === 'color';
-            const readPosition = name === 'position' && attribute === row.record.geometry.attributes.position
+            const readPosition = (name === 'position' || name === 'bakedPlace')
+                && source.attributes.position === row.record.geometry.attributes.position
                 ? row.record.readPosition : null;
+            if (name === 'bakedPlace') {
+                const posAttr = source.attributes.position;
+                const norAttr = source.attributes.normal;
+                const isWater = row.rich === 'water';
+                const isGlass = row.rich === 'glass';
+                const forcedExterior = row.record.source.userData?.reflection?.kind === 'exterior';
+                const segBox = new THREE.Box3();
+                const segCentre = new THREE.Vector3();
+                const toCentre = new THREE.Vector3();
+                if (!isWater && !isGlass && !forcedExterior && reflections && count > 0) {
+                    for (let i = 0; i < count; i++) {
+                        const corner = selected ? selected[Math.floor(i / 3)] + i % 3 : start + i;
+                        const vertex = native ? i : vertexAt(source, corner);
+                        if (readPosition) readPosition(vertex, worldPos);
+                        else worldPos.fromBufferAttribute(posAttr, vertex);
+                        segBox.expandByPoint(worldPos.applyMatrix4(row.record.node.matrixWorld));
+                    }
+                    segBox.getCenter(segCentre);
+                }
+                for (let i = 0; i < count; i++) {
+                    if (isWater || forcedExterior || !reflections) {
+                        array[vertexOffset + i] = 0;
+                    } else {
+                        const corner = selected ? selected[Math.floor(i / 3)] + i % 3 : start + i;
+                        const vertex = native ? i : vertexAt(source, corner);
+                        if (readPosition) readPosition(vertex, worldPos);
+                        else worldPos.fromBufferAttribute(posAttr, vertex);
+                        worldPos.applyMatrix4(row.record.node.matrixWorld);
+                        if (norAttr) {
+                            worldNor.fromBufferAttribute(norAttr, vertex).applyNormalMatrix(worldNorMatrix).normalize();
+                        } else {
+                            worldNor.set(0, 1, 0);
+                        }
+                        if (isGlass) {
+                            const p1 = reflections.placeForPoint(worldPos, worldNor);
+                            negNor.copy(worldNor).negate();
+                            const p2 = reflections.placeForPoint(worldPos, negNor);
+                            array[vertexOffset + i] = (p1 === 0 || p2 === 0) ? 0 : p1;
+                        } else {
+                            // Nudge boundary vertices 2 cm toward the piece's centre so room-edge floor/counter
+                            // vertices never fall outside their room polygon into yard layer 0.
+                            toCentre.subVectors(segCentre, worldPos);
+                            const dist = toCentre.length();
+                            if (dist > 1e-4) worldPos.addScaledVector(toCentre, Math.min(0.02, dist * 0.25) / dist);
+                            array[vertexOffset + i] = reflections.placeForPoint(worldPos, worldNor);
+                        }
+                    }
+                    if ((i + 1) % batchSize === 0 && clock.due()) await clock.yield();
+                }
+                if (clock.due()) await clock.yield();
+                continue;
+            }
             for (let i = 0; i < count; i++) {
                 const corner = selected ? selected[Math.floor(i / 3)] + i % 3 : start + i;
                 const vertex = native ? i : vertexAt(source, corner);
@@ -158,7 +221,7 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false) {
                     if (readPosition) readPosition(vertex, vector);
                     else vector.fromBufferAttribute(attribute, vertex);
                     if (name === 'position') bounds.expandByPoint(vector.applyMatrix4(local));
-                    else vector.applyNormalMatrix(normalMatrix);
+                    else vector.applyNormalMatrix(normalMatrix).normalize();
                     vector.toArray(array, at);
                 } else if (bakedColor) {
                     const rgb = row.record.color;
@@ -184,8 +247,9 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false) {
         if (clock.due()) await clock.yield();
     }
     for (const [i, [name, size]] of layout.entries()) {
-        const packed = !depth && rows[0].kind !== 'low' && ['normal', 'lmLightPage', 'weatherOpen'].includes(name)
-            ? await packAttribute(name, buffers[i], clock) : buffers[i];
+        const allowPack = !depth && rows[0].kind !== 'low'
+            && (name === 'lmLightPage' || name === 'weatherOpen' || (name === 'normal' && !batchRich));
+        const packed = allowPack ? await packAttribute(name, buffers[i], clock) : buffers[i];
         const attribute = new THREE.BufferAttribute(packed, size, packed instanceof Int8Array);
         if (name === 'bakedPoint') attribute.gpuType = THREE.IntType;
         geometry.setAttribute(name, attribute);
@@ -364,8 +428,9 @@ async function warmPrograms(renderer, scene, camera, batches, clock, cancelled, 
 
 export function createBakedFrame({renderer, scene, plan, manifest, sum, points, detail = null,
     pieceVisibility = null, camera = new THREE.PerspectiveCamera(), depthFirst: useDepth = true, depthArea = .05,
-    daylight = null}) {
+    daylight = null, reflections = null}) {
     let state = null, pending = null, revision = 0, disposed = false;
+    let activeReflections = reflections;
     const linkStops = new Set();
     const plants = createBakedPlants({renderer, scene});
 
@@ -373,9 +438,9 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         if (!state) return;
         plants.beforeRender();
         for (const record of state.records) {
-            const {node, source, cutout} = record;
+            const {node, source, cutout, optical} = record;
             const material = node.material;
-            if (material === source && (record.compile !== source.onBeforeCompile || record.programKey !== source.customProgramCacheKey)) {
+            if (!optical && material === source && (record.compile !== source.onBeforeCompile || record.programKey !== source.customProgramCacheKey)) {
                 record.compile = source.onBeforeCompile;
                 record.programKey = source.customProgramCacheKey;
                 record.liveFallback = frameFallback(node, detail);
@@ -386,11 +451,11 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 || source.map !== record.map || source.alphaMap !== record.alphaMap
                 || !source.color.equals(record.color);
             const draw = node.visible && !original && source.visible;
-            const settled = source.opacity === 1 && source.depthWrite && !source.userData.styledFade
+            const settled = !optical && source.opacity === 1 && source.depthWrite && !source.userData.styledFade
                 && (!source.clippingPlanes?.length || source.clippingPlanes.length === 1 &&
                     source.clippingPlanes[0].normal.x === 0 && source.clippingPlanes[0].normal.y === -1 &&
                     source.clippingPlanes[0].normal.z === 0 && source.clippingPlanes[0].constant >= neutralPlane - .01);
-            const solid = settled || cutout && !source.clippingPlanes?.length && !source.transparent;
+            const solid = settled || (!optical && cutout && !source.clippingPlanes?.length && !source.transparent);
             node.layers.mask = original ? record.mask : 0;
             if (record.draw === draw && record.settled === settled && record.solid === solid &&
                 record.opacity === source.opacity && record.depthWrite === source.depthWrite) continue;
@@ -408,6 +473,8 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 // All merged rows use the same live fade channel and authored alpha.
                 clipped.opacity = record.source.opacity;
                 clipped.depthWrite = record.source.depthWrite;
+            } else if (record.optical) {
+                batch.mesh.material.opacity = record.source.opacity;
             }
             updateBatch(batch, useDepth);
         }
@@ -449,7 +516,8 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             const bound = await applyPoints(scene, plan, points, manifest.models || [], {
                 pause, positionReader,
                 attributes: (node, material) => {
-                    const names = attributes(node.geometry, 'model', material);
+                    const nodeRich = activeReflections ? richKind(material, node.geometry) : null;
+                    const names = attributes(node.geometry, 'model', material, nodeRich);
                     if (material.vertexColors) names.push('color');
                     if (node.isSkinnedMesh) names.push('skinIndex', 'skinWeight');
                     return names;
@@ -480,23 +548,32 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 nodes.push(node);
                 if (isShown(node)) add(before, drawCounts(node));
                 if (isBakedPlantCard(node)) continue;
-                const reason = frameFallback(node, detail)
+                const rawReason = frameFallback(node, detail)
                     || (bound.malformed.has(node) ? 'model range does not align with whole triangles' : null);
                 const parts = byNode.get(node) || [];
                 byNode.delete(node);
                 const geometry = node.geometry;
                 const chart = hasChartAttributes(geometry);
-                if (reason || !parts.length && !chart) {
+                const nodeRich = activeReflections ? richKind(node.material, geometry) : null;
+                const takeOptical = Boolean(activeReflections && (nodeRich === 'glass' || nodeRich === 'water')
+                    && (rawReason === 'glass' || rawReason === 'water')
+                    && !(node.userData.noBake || node.userData.ghost || node.userData.pendingImport)
+                    && !node.isInstancedMesh && !node.isBatchedMesh && !node.morphTargetInfluences);
+                const takeUnbakedMirror = Boolean(activeReflections && nodeRich === 'mirror' && !rawReason
+                    && !parts.length && !chart
+                    && !(node.userData.noBake || node.userData.ghost || node.userData.pendingImport));
+                const reason = takeOptical ? null : rawReason;
+                if (reason || (!takeOptical && !takeUnbakedMirror && !parts.length && !chart)) {
                     countLow(reason || bound.unowned.get(node)
                         || (node.geometry?.userData.bakeExcluded ? 'no baked model points' : 'no baked chart'));
                     continue;
                 }
                 const source = node.material;
-                const cutout = source.alphaTest > 0 || source.alphaHash || source.alphaToCoverage || source.userData.alphaMode === 'cutout';
-                const eligible = !cutout && !source.polygonOffset && source.depthTest;
+                const cutout = !takeOptical && (source.alphaTest > 0 || source.alphaHash || source.alphaToCoverage || source.userData.alphaMode === 'cutout');
+                const eligible = !takeOptical && !cutout && !source.polygonOffset && source.depthTest;
                 const readPosition = positionReader?.(node, geometry.attributes.position);
-                const area = chart ? triangleArea(geometry, node.matrixWorld, readPosition) : null;
-                const record = {node, source, geometry, readPosition, mask: node.layers.mask, cutout,
+                const area = (!takeOptical && chart) ? triangleArea(geometry, node.matrixWorld, readPosition) : null;
+                const record = {node, source, geometry, readPosition, mask: node.layers.mask, cutout, optical: takeOptical,
                     castShadow: node.castShadow, receiveShadow: node.receiveShadow,
                     batches: new Set(), colorBatches: [], rayRows: [], map: source.map, alphaMap: source.alphaMap,
                     color: source.color.clone(), glow: bakeAuthoredGlow(source),
@@ -504,36 +581,53 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 parts.sort((a, b) => a.start - b.start);
                 const rows = record.rayRows;
                 let transformed = false, hasLow = false;
-                for (const span of spans(node, parts, manifest.pages, area)) {
-                    transformed ||= span.kind !== 'low';
-                    hasLow ||= span.kind === 'low';
-                    if (span.kind === 'omitted') omittedUnchartedTriangles += span.count / 3;
-                    else {
-                        const previous = rows.at(-1);
-                        if (span.kind !== 'model' && previous?.kind === span.kind && previous.owner === span.owner
-                            && previous.sourceEnd === span.sourceStart) {
-                            previous.count += span.count;
-                            previous.sourceEnd = span.sourceEnd;
-                        } else rows.push({...span, record, pieceVisible: true});
+                if (takeOptical || takeUnbakedMirror) {
+                    const first = geometry.drawRange.start;
+                    const last = Math.min(countOf(geometry), first + geometry.drawRange.count);
+                    if (last - first >= 3) {
+                        transformed = true;
+                        rows.push({owner: node.userData, geometry, start: first, count: last - first,
+                            kind: 'surface', rich: nodeRich, sourceStart: first, sourceEnd: last, record, pieceVisible: true});
                     }
-                    if (clock.due()) await clock.yield();
+                } else {
+                    for (const span of spans(node, parts, manifest.pages, area)) {
+                        transformed ||= span.kind !== 'low';
+                        hasLow ||= span.kind === 'low';
+                        if (span.kind === 'omitted') omittedUnchartedTriangles += span.count / 3;
+                        else {
+                            const rowRich = span.kind === 'low' ? null : nodeRich;
+                            const previous = rows.at(-1);
+                            if (span.kind !== 'model' && previous?.kind === span.kind && previous.rich === rowRich
+                                && previous.owner === span.owner && previous.sourceEnd === span.sourceStart) {
+                                previous.count += span.count;
+                                previous.sourceEnd = span.sourceEnd;
+                            } else rows.push({...span, rich: rowRich, record, pieceVisible: true});
+                        }
+                        if (clock.due()) await clock.yield();
+                    }
                 }
                 if (!transformed) { countLow(bound.unowned.get(node) || 'no baked chart'); continue; }
                 if (hasLow) countLow(bound.unowned.get(node) || (parts.length ? 'unlit model ranges' : 'uncharted surface triangles'));
                 records.push(record);
                 for (const row of rows) {
-                    const layout = attributes(row.geometry, row.kind, source).map(name => [name, row.geometry.attributes[name].itemSize]);
+                    const rowRich = row.rich || null;
+                    const layout = attributes(row.geometry, row.kind, source, rowRich).map(name => [name, row.geometry.attributes[name].itemSize]);
                     if (row.moving) layout.push(['skinIndex', 4], ['skinWeight', 4]);
-                    if (row.kind !== 'low') {
+                    if (row.kind !== 'low' && rowRich !== 'glass' && rowRich !== 'water') {
                         const alpha = source.vertexColors && row.geometry.attributes.color?.itemSize === 4;
                         layout.push(['color', alpha ? 4 : 3]);
                     }
+                    if (rowRich) layout.push(['bakedPlace', 1]);
                     // Clipping planes and their authored opacity identify independently fading channels.
                     // Sources with a live material-param owner stay separate.
                     const live = source.userData.fixtureWeatherOpen || source.userData.releaseMaterialParams
-                        || source.userData.styledFade;
+                        || source.userData.styledFade || rowRich === 'water';
                     const parent = row.moving ? node : node.parent;
-                    const key = JSON.stringify([parent.id, record.mask, node.renderOrder, row.kind,
+                    const richKey = rowRich ? [rowRich, source.roughness, source.metalness,
+                        id(source.normalMap), source.normalScale?.x, source.normalScale?.y,
+                        id(source.roughnessMap), id(source.metalnessMap),
+                        (rowRich === 'glass' || rowRich === 'water') ? source.color.getHex() : null] : null;
+                    const key = JSON.stringify([parent.id, record.mask, node.renderOrder, row.kind, richKey,
                         record.castShadow, record.receiveShadow,
                         row.kind === 'low' || live ? source.id : null, layout, source.side, id(source.map),
                         id(source.alphaMap), cutout, source.alphaTest, source.alphaHash, source.alphaToCoverage, source.opacity,
@@ -542,11 +636,12 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                         source.premultipliedAlpha, source.dithering, source.clipIntersection,
                         source.flatShading, source.wireframe, source.clippingPlanes?.map(id), frameBindings(source).map(([name, {uniforms}]) =>
                             [name, Object.values(uniforms).map(id)])]);
-                    if (!shapes.has(key)) shapes.set(key, {rows: [], layout, parent, vertexGlow: false});
+                    if (!shapes.has(key)) shapes.set(key, {rows: [], layout, parent, vertexGlow: false, rich: rowRich});
                     const shape = shapes.get(key);
                     shape.rows.push(row);
-                    shape.vertexGlow ||= row.kind !== 'low' && record.glow.some(value => value !== 0);
-                    if (row.kind === 'surface' && eligible) {
+                    shape.vertexGlow ||= row.kind !== 'low' && rowRich !== 'glass' && rowRich !== 'water'
+                        && record.glow.some(value => value !== 0);
+                    if (row.kind === 'surface' && eligible && !takeUnbakedMirror) {
                         const groupKey = JSON.stringify([node.parent.id, record.mask, source.side,
                             source.clippingPlanes?.map(id), source.opacity, source.depthWrite]);
                         let group = groups.get(groupKey);
@@ -572,21 +667,26 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 }
             }
 
-            for (const {rows, layout, parent, vertexGlow} of shapes.values()) {
+            for (const {rows, layout, parent, vertexGlow, rich} of shapes.values()) {
                 const {kind, record: {source, cutout}} = rows[0];
                 let material = source, variants;
                 if (kind !== 'low') {
-                    const options = {sum, detail, manifest, kind, vertexGlow};
+                    const options = {sum, detail, manifest, kind, vertexGlow, rich, reflections: activeReflections};
                     if (vertexGlow) layout.push(['bakedGlow', 3]);
-                    const opaque = bakedMaterial(source, options), clipped = bakedMaterial(source, options);
-                    opaque.transparent = false; opaque.opacity = 1; opaque.clippingPlanes = null;
-                    opaque.depthWrite = cutout ? source.depthWrite : true;
-                    clipped.transparent = true;
-                    clipped.forceSinglePass ||= cutout;
-                    material = opaque; variants = {opaque, clipped};
-                    materials.add(opaque); materials.add(clipped);
+                    if (rich === 'glass' || rich === 'water') {
+                        material = bakedMaterial(source, options);
+                        materials.add(material);
+                    } else {
+                        const opaque = bakedMaterial(source, options), clipped = bakedMaterial(source, options);
+                        opaque.transparent = false; opaque.opacity = 1; opaque.clippingPlanes = null;
+                        opaque.depthWrite = cutout ? source.depthWrite : true;
+                        clipped.transparent = true;
+                        clipped.forceSinglePass ||= cutout;
+                        material = opaque; variants = {opaque, clipped};
+                        materials.add(opaque); materials.add(clipped);
+                    }
                 }
-                const batch = await makeBatch(rows, layout, parent, material, clock);
+                const batch = await makeBatch(rows, layout, parent, material, clock, false, activeReflections);
                 batch.variants = variants;
                 color.push(batch);
                 // Point subdivision can allocate temporary copies of large
@@ -675,8 +775,18 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             return changed;
         },
         beforeRender, restore,
-        setLight(look) { plants.setLight(look); },
+        setLight(look) {
+            plants.setLight(look);
+            activeReflections?.setSun?.(look?.sun?.direction ?? null, look?.sun?.rgb ?? null);
+        },
+        setReflections(next) { activeReflections = next || null; },
+        setCaptureMode(active) {
+            if (activeReflections?.uniforms?.bakedCaptureMode) {
+                activeReflections.uniforms.bakedCaptureMode.value = active ? 1 : 0;
+            }
+        },
         get plants() { return plants; },
+        get reflections() { return activeReflections; },
         setDepthFirst(enabled) {
             if (useDepth === !!enabled) return;
             useDepth = !!enabled;

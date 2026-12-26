@@ -732,6 +732,63 @@ await regression('the stage finds its haze already bound, so the warmed programs
     assert.equal(draw.material.onBeforeCompile, rebound);
     frame.dispose();
 });
+
+await regression('rich surfaces, glass, mirror and water run in the Baked frame with reflections and restore cleanly', async () => {
+    const {createReflections} = await baked('reflections');
+    const scene = new THREE.Scene();
+    const wall = indexedWall(0);
+    wall.material = new THREE.MeshStandardMaterial({name: 'interior_wall', roughness: 0.85, metalness: 0});
+    const metal = indexedWall(2);
+    metal.material = new THREE.MeshStandardMaterial({name: 'stainless', color: 0xd0d4d8, roughness: 0.25, metalness: 0.9});
+    const mirror = indexedWall(4);
+    mirror.material = new THREE.MeshStandardMaterial({name: 'bath-mirror', color: 0xfafbfc, roughness: 0.03, metalness: 1.0});
+    const glassGeo = new THREE.PlaneGeometry(1, 1);
+    const glassMat = new THREE.MeshStandardMaterial({name: 'glass', color: 0xb9d7db, transparent: true, opacity: 0.26, roughness: 0.1, depthWrite: false});
+    const glass = new THREE.Mesh(glassGeo, glassMat);
+    glass.position.x = 6;
+    const waterGeo = new THREE.PlaneGeometry(2, 2);
+    waterGeo.rotateX(-Math.PI / 2);
+    const waterMat = new THREE.MeshStandardMaterial({name: 'water', color: 0x7fd0e6, transparent: true, opacity: 0.65, roughness: 0.12, depthWrite: false});
+    waterMat.userData.waterSurface = {
+        waterTime: {value: 0}, waterMotion: {value: new THREE.Vector3()},
+        waterBaseOpacity: {value: 0.65}, waterLookWave: {value: new THREE.Vector4(1, 1, 0, 0)},
+        waterMotionTime: {value: new THREE.Vector4(0, 0, 0, 0)},
+    };
+    const water = new THREE.Mesh(waterGeo, waterMat);
+    water.position.x = 8;
+    scene.add(wall, metal, mirror, glass, water);
+
+    const plan = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+        rooms: [{id: 'r1', level: 'L1', polygon: [[-10, -10], [20, -10], [20, 10], [-10, 10]]}]}]};
+    const refl = createReflections({renderer: {getContext: () => ({isContextLost: () => true}), domElement: new EventTarget()}, scene, plan, sum});
+    const frame = fixtureFrame(scene, {plan, reflections: refl});
+    refl.apply(frame);
+    for (let pass = 0; pass < 2; pass++) {
+        await frame.apply();
+        const stats = frame.stats();
+        assert.ok(stats.textureUnits <= 5, `textureUnits ${stats.textureUnits} exceeds 5`);
+        assert.equal(stats.low.glass || 0, 0, 'Baked takes over glass');
+        assert.equal(stats.low.water || 0, 0, 'Baked takes over water');
+        assert.equal(glass.layers.mask, 0, 'Low glass hidden');
+        assert.equal(water.layers.mask, 0, 'Low water hidden');
+        assert.equal(mirror.layers.mask, 0, 'Low mirror hidden');
+        assert.equal(metal.layers.mask, 0, 'Low metal hidden');
+        const bakedNodes = scene.children.filter(n => n.material?.userData?.bakedFrame);
+        assert.ok(bakedNodes.some(n => n.material.userData.bakedRich === null), 'plain wall stays plain');
+        assert.ok(bakedNodes.some(n => n.material.userData.bakedRich === 'rich'), 'metal is rich');
+        assert.ok(bakedNodes.some(n => n.material.userData.bakedRich === 'mirror'), 'mirror is mirror');
+        assert.ok(bakedNodes.some(n => n.material.userData.bakedRich === 'glass'), 'glass is glass');
+        assert.ok(bakedNodes.some(n => n.material.userData.bakedRich === 'water'), 'water is water');
+        frame.restore();
+        assert.equal(glass.layers.mask, 1);
+        assert.equal(water.layers.mask, 1);
+        assert.equal(mirror.layers.mask, 1);
+        assert.equal(metal.layers.mask, 1);
+        assert.equal(scene.children.length, 5);
+    }
+    frame.dispose();
+    refl.dispose();
+});
 if (failures.length) throw new AggregateError(failures);
 """
 
