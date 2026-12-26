@@ -250,7 +250,7 @@ export function bindReceivers(atlas, meshes, pageSize) {
   if(matched.size===sourceMeshes.length && !unused.size) {
     for(const chart of atlas.room.charts){chart.mesh=matched.get(chart.mesh);
       if(chart.proxies)chart.proxies=chart.proxies.map(p=>({...p,mesh:matched.get(p.mesh)}));
-      const parts = [{mesh:chart.mesh,faces:chart.faces},...(chart.proxies||[]).map(p=>({...p,proxy:true}))];
+      const parts = [{mesh:chart.mesh,faces:chart.faces},...(chart.proxies||[]).map(p=>({...p,proxy:!p.receiver}))];
       bindings.set(chart.faces,parts);
       if (parts.some(part => part.mesh.userData.bakeOnlyReceiver)) {
         Object.defineProperty(chart,'receivers',{value:parts.filter(part => !part.mesh.userData.bakeOnlyReceiver), configurable:true});
@@ -264,7 +264,7 @@ export function bindReceivers(atlas, meshes, pageSize) {
     Object.defineProperty(chart,'receivers',{value:[], configurable:true});
     compound.add(chart.faces);
     for(const part of [{mesh:chart.mesh,faces:chart.faces},...(chart.proxies||[])]) {
-      const proxy=part.mesh!==chart.mesh || part.faces!==chart.faces, drawn=matched.get(part.mesh);
+      const proxy=!part.receiver && (part.mesh!==chart.mesh || part.faces!==chart.faces), drawn=matched.get(part.mesh);
       const field=heightfields.get(part.mesh);
       if(field){const faces=field.faces.get(chart);if(faces?.length)chart.receivers.push({mesh:field.mesh,faces,proxy});continue;}
       if(drawn){chart.receivers.push({mesh:drawn,faces:part.faces,proxy});continue;}

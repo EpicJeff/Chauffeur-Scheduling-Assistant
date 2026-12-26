@@ -1,7 +1,8 @@
 import {buildAtlas} from '../bake/atlas.js';
 import {fingerprint} from '../bake/geometry_key.js';
 import {inTransientBakeTree, isViewingWallTop} from './scene_membership.js';
-import {shareViewingCharts, viewingWallKind} from './receiver_planes.js';
+import {joinBakedCharts} from './chart_seams.js';
+import {viewingWallKind} from './receiver_planes.js';
 
 export const BAKED_ROOM = Object.freeze({density: 4, page: 1024, gutter: 2});
 
@@ -26,11 +27,13 @@ export function bakedAtlas(root, plan) {
         }
     });
     try {
-        const atlas = buildAtlas(root, plan, {room: BAKED_ROOM, shareCharts: shareViewingCharts,
+        const seams = {joined: 0, occluded: 0, pageLimit: 0, areaLimit: 0};
+        const atlas = buildAtlas(root, plan, {room: BAKED_ROOM, independentCharts: true, canonicalSource: true,
+            shareCharts: (charts, context) => joinBakedCharts(charts, context, seams),
             canProxy: chart => viewingWallKind(chart.mesh) !== 'cut'});
         const hash = fingerprint();
-        hash.add(JSON.stringify(['receiver-plane-copies-v1', atlas.key]));
-        return {...atlas, key: hash.key()};
+        hash.add(JSON.stringify(['continuous-receivers-v1', atlas.key]));
+        return {...atlas, key: hash.key(), seams};
     } finally {
         for (const [mesh, previous] of exclusions) {
             if (previous === undefined) delete mesh.userData.noBake;

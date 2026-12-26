@@ -1017,7 +1017,7 @@ export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSourc
       const r = cachedModelRecord(id, kit);
       return [id, r?.size ?? null, r?.fix ?? null, r?.anchors ?? null];
     })));
-  let bakeOwned, makeBakeSource;
+  let bakeOwned, makeBakeSource, makeCanonical;
   const copy = (entry, source = entry.model) => {
     for (const name of registries) for (const [key, value] of source[name])
       if (name === 'roofSurfaces' ? key === entry.id : key.startsWith(entry.id + ':')) next[name].set(key, value);
@@ -1130,7 +1130,7 @@ export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSourc
       bakeOwned.splice(0,bakeOwned.length,...root.children,...[...next.buildings.values()].map(e=>e.model.root),...Object.values(groups.levels));
       // Registration snapshots owned children; replace it after adopting fresh
       // groups so the bake does not clone those groups again as scene extras.
-      registerBakeSource(root, makeBakeSource, {children:bakeOwned});
+      registerBakeSource(root, makeBakeSource, {children:bakeOwned, makeCanonical});
     }
   });
   next.updateGhosts = () => { for (const entry of next.buildings.values()) entry.model.updateGhosts(); };
@@ -1141,10 +1141,11 @@ export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSourc
     const owned=bakeOwned=[...root.children,...[...next.buildings.values()].map(entry=>entry.model.root),...Object.values(groups.levels)];
     // Keep the neutral source and clone eligibility independent of display
     // detail so one atlas serves the editor, runner and every viewer.
-    makeBakeSource = () => (tier === 'high' || tier === 'max') && !opts.editableLevel && defaultBuildingFinishes(plan,kit) ? cloneBakeGeometry(root,owned)
-      : buildTwin(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, BAKE_SOURCE_TIER,
+    const generateNeutral = () => buildTwin(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, BAKE_SOURCE_TIER,
         {viewing: !!opts.viewing, bakeSource: true, gutters: placement, weatherSampleSource: root}).root;
-    registerBakeSource(root, makeBakeSource, {children:owned});
+    if ((tier === 'high' || tier === 'max') && !opts.editableLevel) makeCanonical = generateNeutral;
+    makeBakeSource = () => makeCanonical && defaultBuildingFinishes(plan,kit) ? cloneBakeGeometry(root,owned) : generateNeutral();
+    registerBakeSource(root, makeBakeSource, {children:owned, makeCanonical});
   }
   return next;
 }
@@ -2550,6 +2551,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       holes = holes.filter(h => h.state !== 'ghost');
       const start = profile.footprint ? Math.min(...profile.footprint.map(p => p[0])) : -(profile.extendStart || 0);
       const end = profile.footprint ? Math.max(...profile.footprint.map(p => p[0])) : length + (profile.extendEnd || 0), offset = profile.offset || 0;
+      // Keep the generated partition volume for testing whether chart edges
+      // are exposed, including the height limits and holes cut below.
+      const solid = profile.partition && !profile.cutaway ? {matrix: matrix.toArray(), footprint: profile.footprint ||
+        [[start, offset - thickness / 2], [end, offset - thickness / 2],
+          [end, offset + thickness / 2], [start, offset + thickness / 2]], spans: []} : null;
+      if (solid) (group.userData.bakePartitions ||= []).push(solid);
       const samples = Array.from({ length: 17 }, (_, i) => start + (end - start) * i / 16);
       // Include every envelope face boundary crossed by this wall. Uniform
       // samples alone can bridge a narrow valley and put siding above it.
@@ -2756,6 +2763,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           // single shared height at a step would interpolate siding across it.
           const ta = Math.min(hi, top(a, mid)), tc = Math.min(hi, top(c, mid));
           if (ta <= lo && tc <= lo) continue;
+          if (solid) solid.spans.push([a, c, lo, ta, tc]);
           if (profile.footprint && !role) {
             for (const [side, geo] of footprintPanel(profile.footprint, a, c, lo, ta, tc, Number.isFinite(hi) ? null : roofCaps)) {
               separateRoofContact(geo, a, c, top(a, mid), top(c, mid), 0, true);
@@ -3665,6 +3673,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         for (const [u0, u1] of spans) holes.push({ ...opening({ ...o, sill: o.sill + section.plate - l.elevation,
           head: o.head + section.plate - l.elevation }, at), u0, u1 });
       }
+      profile.partition = !w.exterior;
       wall(wallFull[w.level] || local[w.level], w.from, w.to, l.elevation, w.thickness, top, holes, w.exterior, null, true, profile);
       if (viewing) {
         // Closed plain slabs, including opening notches. Built once;

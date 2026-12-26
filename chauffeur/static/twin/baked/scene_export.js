@@ -476,7 +476,7 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
     const roomCharts = atlas.room.charts;
     for (const chart of roomCharts) {
         const bound = boundMaterials(chart), selected = bound ? materialParts(chart) : null;
-        const neutral = () => [chart, ...(chart.proxies || []).map(part => ({...part, proxy: true}))];
+        const neutral = () => [chart, ...(chart.proxies || []).map(part => ({...part, proxy: !part.receiver}))];
         const parts = (selected ?? neutral()).filter(part => part.faces.length && eligibleReceiver(part.mesh));
         if (bound && !selected.length) {
             const omitted = neutral().filter(part => part.faces.length && eligibleReceiver(part.mesh));
@@ -484,12 +484,13 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
             const removed = omitted.filter(part => !part.mesh.userData.bakeOnlyReceiver);
             if (removed.length) {
                 unboundCharts++;
-                // Report the omitted chart's primary surface area. A cover can
-                // share the same footprint and should not be counted twice.
-                if (removed.includes(chart)) for (const face of chart.faces) {
-                    readFace(chart.mesh.geometry, face, chart.mesh.matrixWorld);
-                    unboundChartArea += triangle.getArea();
-                    if (chartClock.due()) await chartClock.yield();
+                for (const {mesh, faces, proxy} of removed) {
+                    if (proxy) continue;
+                    for (const face of faces) {
+                        readFace(mesh.geometry, face, mesh.matrixWorld);
+                        unboundChartArea += triangle.getArea();
+                        if (chartClock.due()) await chartClock.yield();
+                    }
                 }
             }
         }

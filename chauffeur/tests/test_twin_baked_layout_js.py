@@ -37,6 +37,235 @@ def run(script, payload=None):
     assert code == 0
 
 
+SEAMS = r"""
+const {bakedAtlas, BAKED_ROOM} = await baked('layout');
+const {buildAtlas} = await import(file('static/twin/bake/atlas.js'));
+const {exportScene} = await baked('scene_export');
+const {placePoints} = await baked('model_points');
+const {createHash} = await import('node:crypto');
+const {buildTwin} = await import(file('static/twin/twin_generator.js'));
+const {cloneBakeGeometry, registerBakeSource} = await import(file('static/twin/bake/source.js'));
+const room = (id, x0, x1) => ({id, level: 'L1', polygon: [[x0, 0], [x1, 0], [x1, 8], [x0, 8]]});
+const plan = {buildings: [{id: 'hall', levels: [{id: 'L1', elevation: 0, ceiling: 8}],
+    rooms: [room('left', 0, 8), room('right', 8, 16)]}]};
+function fixture() {
+    const root = new THREE.Group();
+    root.scale.setScalar(.3048);
+    root.userData.buildingId = 'hall';
+    const panel = (name, x0, x1, y0, y1, z, parent = root, reverse = false) => {
+        const geometry = new THREE.PlaneGeometry(x1 - x0, y1 - y0);
+        if (reverse) geometry.rotateY(Math.PI);
+        geometry.translate((x0 + x1) / 2, (y0 + y1) / 2, z);
+        return surface(name, geometry, parent);
+    };
+    function surface(name, geometry, parent = root) {
+        const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({name}));
+        mesh.name = name;
+        mesh.userData.merged = true;
+        parent.add(mesh);
+        return mesh;
+    }
+    function walls(kind) {
+        const group = new THREE.Group();
+        group.userData.viewingWalls = kind;
+        root.add(group);
+        return group;
+    }
+    return {root, panel, surface, walls};
+}
+function openPlan() {
+    const f = fixture();
+    f.panel('west plaster', 0, 8, 0, 8, -8);
+    f.panel('east tile', 8, 16, 0, 8, -8);
+    f.surface('ceiling', new THREE.PlaneGeometry(16, 8).rotateX(Math.PI / 2).translate(8, 8, -4));
+    return f.root;
+}
+const high = openPlan();
+const highAtlas = buildAtlas(high, plan);
+const signature = createHash('sha256').update(JSON.stringify([highAtlas.key,
+    highAtlas.room.charts.map(({key, room, page, rect, faces}) => [key, room, page, rect, faces]),
+    high.children.map(mesh => [...mesh.geometry.attributes.uv3.array])])).digest('hex');
+assert.equal(signature, '4cefbb75ac4e7dc3f34a5f870efa75d623967a414ed31d476ace30111209a70b');
+const root = openPlan(), atlas = bakedAtlas(root, plan);
+const {shareViewingCharts} = await baked('receiver_planes');
+const {fingerprint} = await import(file('static/twin/bake/geometry_key.js'));
+const old = fingerprint();
+old.add(JSON.stringify(['receiver-plane-copies-v1', buildAtlas(openPlan(), plan,
+    {room: BAKED_ROOM, shareCharts: shareViewingCharts}).key]));
+assert.equal(atlas.room.charts.length, 2);
+assert.notEqual(atlas.key, old.key());
+const repeat = bakedAtlas(openPlan(), plan);
+assert.equal(repeat.key, atlas.key);
+assert.deepEqual(repeat.room.charts.map(c => [c.key, c.rect]), atlas.room.charts.map(c => [c.key, c.rect]));
+const [west, east] = root.children;
+function uvAt(mesh, point) {
+    const {position, uv3} = mesh.geometry.attributes;
+    for (let i = 0; i < position.count; i += 3) {
+        const triangle = new THREE.Triangle(...[0, 1, 2].map(k => new THREE.Vector3().fromBufferAttribute(position, i + k)));
+        const weights = triangle.getBarycoord(point, new THREE.Vector3());
+        if (Math.min(...weights) < -1e-6) continue;
+        return new THREE.Vector2().fromBufferAttribute(uv3, i).multiplyScalar(weights.x)
+            .addScaledVector(new THREE.Vector2().fromBufferAttribute(uv3, i + 1), weights.y)
+            .addScaledVector(new THREE.Vector2().fromBufferAttribute(uv3, i + 2), weights.z);
+    }
+    assert.fail('Point missed the surface');
+}
+const cm = .01 / .3048;
+for (const [a, b, y, z] of [[west, east, 3, -8], [root.children[2], root.children[2], 8, -4]]) {
+    const distance = uvAt(a, new THREE.Vector3(8 - cm, y, z)).distanceTo(uvAt(b, new THREE.Vector3(8 + cm, y, z)));
+    assert.ok(Math.abs(distance * BAKED_ROOM.page - 2 * cm * BAKED_ROOM.density) < 1e-4);
+}
+const exported = await exportScene({root, plan, atlas, copies: [],
+    points: placePoints([], {page: 1024, pages: atlas.room.pages}), lamps: []});
+const materialIds = new Set(exported.scene.materials.flatMap(({name}, i) => /plaster|tile/.test(name) ? [i] : []));
+const {first, count} = exported.scene.groups.find(g => g.name === 'receivers');
+const wallFaces = [...exported.buffers.mat].flatMap((m, i) => materialIds.has(m) ? [i] : []);
+assert.equal(wallFaces.length, 4);
+assert.ok(wallFaces.every(i => i >= first && i < first + count));
+assert.equal(new Set(wallFaces.map(i => exported.buffers.chart[2 * i])).size, 1);
+const boundRoot = openPlan();
+registerBakeSource(boundRoot, () => cloneBakeGeometry(boundRoot));
+const bound = bakedAtlas(boundRoot, plan);
+const boundWall = bound.room.charts.find(chart => chart.mesh.name === west.name);
+assert.deepEqual(boundWall.receivers.map(part => [part.mesh.name, !!part.proxy]), [[west.name, false], [east.name, false]]);
+
+for (const [variant, wallCount, ceilingCount] of [['solid', 2, 2], ['door', 1, 2], ['short', 1, 1]]) {
+    const withWall = structuredClone(plan), b = withWall.buildings[0];
+    b.position = [0, 0];
+    b.levels[0].outline = [[0, 0], [16, 0], [16, 8], [0, 8]];
+    b.walls = [{id: 'partition', level: 'L1', from: [8, 0], to: [8, 8.25], thickness: .5,
+        height: variant === 'short' ? 7 : 8, exterior: false}];
+    // The notch reaches the adjoining wall so the vertical border includes
+    // exposed space below the door head and solid above it.
+    if (variant === 'door') b.openings = [{id: 'door', wall: 'partition', kind: 'door', at: 7.25, width: 2,
+        sill: 0, head: 6.5}];
+    const twin = buildTwin(withWall, input.kit, 'high', {viewing: true});
+    await twin.ready;
+    const f = openPlan();
+    twin.root.updateMatrixWorld(true);
+    twin.root.traverse(node => {
+        if (!node.userData.bakePartitions) return;
+        const group = new THREE.Group();
+        group.matrixAutoUpdate = false;
+        group.matrix.makeScale(1 / .3048, 1 / .3048, 1 / .3048).multiply(node.matrixWorld);
+        group.userData.bakePartitions = node.userData.bakePartitions;
+        f.add(group);
+    });
+    assert.ok(f.children.some(node => node.userData.bakePartitions?.length));
+    const {room: {charts}} = bakedAtlas(f, withWall);
+    assert.equal(charts.filter(c => c.mesh.name !== 'ceiling').length, wallCount, variant);
+    assert.equal(charts.filter(c => c.mesh.name === 'ceiling').length, ceilingCount, variant);
+}
+
+{
+    const f = fixture(), oneRoom = {buildings: [{...plan.buildings[0], rooms: [room('hall', 0, 32)]}]};
+    f.panel('long edge', 1, 5, 0, 8, -4);
+    f.panel('T edge', 5, 9, 2, 8, -4);
+    f.panel('gap', 10, 12, 0, 8, -4);
+    f.panel('opposite', 12, 14, 0, 8, -4, f.root, true);
+    const {room: {charts}} = bakedAtlas(f.root, oneRoom);
+    assert.equal(charts.length, 3);
+    assert.equal(charts.find(c => c.mesh.name === 'long edge').proxies[0].mesh.name, 'T edge');
+}
+
+{
+    // Covers travel with the wall they lie on: a thin batten in front of each
+    // half, and the right half is an open gutter shell, drawn back to back.
+    const f = fixture();
+    f.panel('left wall', 0, 8, 0, 8, -4);
+    f.panel('left batten', 3, 3.2, 1, 7, -3.95);
+    const double = new THREE.PlaneGeometry(8, 8).toNonIndexed(), back = double.clone();
+    const {position, normal} = back.attributes;
+    for (const a of [position, normal]) for (let i = 0; i < a.count; i += 3) {
+        const one = [a.getX(i + 1), a.getY(i + 1), a.getZ(i + 1)];
+        a.setXYZ(i + 1, a.getX(i + 2), a.getY(i + 2), a.getZ(i + 2)); a.setXYZ(i + 2, ...one);
+    }
+    for (let i = 0; i < normal.count; i++) normal.setXYZ(i, 0, 0, -1);
+    const {mergeGeometries} = await import(file('static/vendor/three-r187/addons/utils/BufferGeometryUtils.js'));
+    const gutter = f.surface('gutter', mergeGeometries([double, back]).translate(12, 4, -4));
+    gutter.geometry.userData.snapRanges = [{surfaceKind: 'gutter', start: 0, count: 12}];
+    f.panel('right batten', 12, 12.2, 1, 7, -3.95);
+    const {room: {charts}} = bakedAtlas(f.root, plan);
+    assert.equal(charts.length, 1);
+    const receivers = charts[0].proxies.filter(p => p.receiver), covers = charts[0].proxies.filter(p => !p.receiver);
+    assert.equal(receivers.length, 1);
+    assert.deepEqual(covers.map(p => p.mesh.name).sort(), ['gutter', 'left batten', 'right batten']);
+    const mesh = name => f.root.children.find(m => m.name === name);
+    const at = (name, x, y, z) => uvAt(mesh(name), new THREE.Vector3(x, y, z)).multiplyScalar(BAKED_ROOM.page);
+    const origin = at('left wall', 1, 4, -4);
+    for (const [name, x, z] of [['left wall', 7, -4], ['left batten', 3.1, -3.95], ['gutter', 9, -4], ['gutter', 15.9, -4], ['right batten', 12.1, -3.95]]) {
+        const distance = at(name, x, 4, z).distanceTo(origin);
+        assert.ok(Math.abs(distance - (x - 1) * BAKED_ROOM.density) < 1e-3, `${name} at ${x}: ${distance}`);
+    }
+    // Both sides of the double faces read the same texels, up to the very edge.
+    const {uv3, position: points} = gutter.geometry.attributes, seen = new Map();
+    for (let i = 0; i < points.count; i++) {
+        const key = `${points.getX(i)},${points.getY(i)}`, uv = [uv3.getX(i), uv3.getY(i)];
+        assert.deepEqual(seen.get(key) ?? uv, uv); seen.set(key, uv);
+    }
+}
+
+{
+    const f = fixture(), full = f.walls('full'), cut = f.walls('cut');
+    f.panel('full left', 0, 8, 0, 8, -8, full);
+    f.panel('full right', 8, 16, 0, 8, -8, full);
+    // The only cut chart is attributed to the right room and overlaps both
+    // full wall parts. The donor has to account for both rooms' faces.
+    f.panel('cut', 7, 12, 0, 3, -8, cut);
+    const {room: {charts}} = bakedAtlas(f.root, plan);
+    assert.equal(charts.length, 1);
+    assert.deepEqual(charts[0].proxies.map(p => [p.mesh.name, !!p.receiver]), [['full right', true], ['cut', false]]);
+}
+
+{
+    const f = fixture();
+    const oneRoom = {buildings: [{...plan.buildings[0], rooms: [room('hall', 0, 16)]}]};
+    const outline = [[0, 0], [3, 0], [3, 6], [6, 6], [6, 0], [16, 0], [16, 8], [0, 8]];
+    const shape = new THREE.Shape(outline.map(p => new THREE.Vector2(...p)));
+    shape.holes.push(new THREE.Path([[9, 3], [9, 6], [13, 6], [13, 3]].map(p => new THREE.Vector2(...p))));
+    const wall = f.surface('openings', new THREE.ShapeGeometry(shape).translate(0, 0, -8));
+    const {room: {charts}} = bakedAtlas(f.root, oneRoom);
+    assert.equal(charts.length, 1);
+    assert.deepEqual([charts[0].rect.w, charts[0].rect.h], [32, 64]);
+    const {position} = wall.geometry.attributes;
+    let area = 0;
+    for (let i = 0; i < position.count; i += 3) {
+        const triangle = new THREE.Triangle(...[0, 1, 2].map(k => new THREE.Vector3().fromBufferAttribute(position, i + k)));
+        area += triangle.getArea();
+        for (const [x, y] of [[4.5, 3], [11, 4.5]]) assert.ok(!triangle.containsPoint(new THREE.Vector3(x, y, -8)));
+    }
+    assert.equal(area, 16 * 8 - 3 * 6 - 4 * 3);
+}
+
+{
+    const f = fixture(), yard = {buildings: []};
+    f.panel('long outdoor wall', 0, 300, 0, 8, -4);
+    f.panel('short outdoor wall', 300, 310, 0, 8, -4);
+    const {room: {charts}} = bakedAtlas(f.root, yard);
+    assert.equal(charts.length, 2);
+    assert.notEqual(charts[0].density, charts[1].density);
+}
+
+{
+    const f = fixture();
+    f.panel('wide', 0, 129, 0, 8, -4);
+    f.panel('also wide', 129, 258, 0, 8, -4);
+    const wide = {buildings: [{...plan.buildings[0], rooms: [room('left', 0, 129), room('right', 129, 258)]}]};
+    const atlas = bakedAtlas(f.root, wide);
+    assert.equal(atlas.room.charts.length, 2);
+    assert.equal(atlas.seams.pageLimit, 1);
+}
+
+{
+    const f = fixture();
+    f.panel('leg', 0, 2, 0, 8, -4);
+    f.panel('foot', 2, 16, 0, 2, -4);
+    const atlas = bakedAtlas(f.root, plan);
+    assert.equal(atlas.room.charts.length, 2);
+    assert.equal(atlas.seams.areaLimit, 1);
+}
+"""
+
 SCRIPT = r"""
 const {readPoints} = await baked('point_reader');
 const {buildTwin} = await import(file('static/twin/twin_generator.js'));
@@ -59,6 +288,11 @@ shadow.traverse(node => {
 assert.ok(saved.size);
 const atlas = bakedAtlas(demo.root, input.plan);
 const report = layoutReport(atlas);
+const desk = buildTwin(input.plan, input.kit, 'high');
+await desk.ready;
+const deskAtlas = bakedAtlas(desk.root, input.plan);
+assert.equal(deskAtlas.key, atlas.key);
+assert.deepEqual(deskAtlas.room.charts.map(c => [c.key, c.page, c.rect]), atlas.room.charts.map(c => [c.key, c.page, c.rect]));
 assert.notEqual(atlas.key, shadowAtlas.key);
 assert.deepEqual(report, layoutReport(bakedAtlas(demo.root, input.plan)));
 assert.ok(report.charts > 0 && report.fill > 0 && report.fill <= 1);
@@ -124,4 +358,6 @@ if __name__ == '__main__':
     from services.twin_library import kit
 
     furniture = {key: b64encode(data).decode('ascii') for key, (_, _, data) in demo_furniture_glbs().items()}
-    run(SCRIPT, {'plan': demo_plan(), 'kit': {**kit('modern_farmhouse'), 'manifest': {}}, 'furniture': furniture})
+    test_kit = {**kit('modern_farmhouse'), 'manifest': {}}
+    run(SEAMS, {'kit': test_kit})
+    run(SCRIPT, {'plan': demo_plan(), 'kit': test_kit, 'furniture': furniture})

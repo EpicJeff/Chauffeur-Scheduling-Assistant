@@ -1,9 +1,9 @@
 import {Box3, Vector2, Vector3} from 'three';
 
-const DISTANCE = .002;
+export const DISTANCE = .002;
 const MIN_AREA = 1e-9;
 const CELL = 2;
-const SAME_NORMAL = .99999999;
+export const SAME_NORMAL = .99999999;
 const NORMAL_SCALE = 1000;
 // Unit vectors passing the dot-product test differ by at most this
 // much in any component. Probe all rounding bins that interval touches.
@@ -134,37 +134,44 @@ const bounds = vertices => new Box3().setFromPoints(vertices.map(v => v.position
 export function shareViewingCharts(charts) {
     const index = planeIndex();
     const wallKind = new Map();
-    function* faces(chart) {
-        const {position} = chart.mesh.geometry.attributes;
-        for (const face of chart.faces) {
+    function* faces(part, chart) {
+        const {position} = part.mesh.geometry.attributes;
+        for (const face of part.faces) {
             const vertices = [0, 1, 2].map(k => ({position: new Vector3().fromBufferAttribute(position, face * 3 + k)
-                .applyMatrix4(chart.mesh.matrixWorld), normal: new Vector3(), uv: new Vector2()}));
+                .applyMatrix4(part.mesh.matrixWorld), normal: new Vector3(), uv: new Vector2()}));
             const surface = plane(vertices);
             yield {chart, vertices, surface, plane: surface, box: bounds(vertices)};
         }
     }
     for (const chart of charts) {
         if (!wallKind.has(chart.mesh)) wallKind.set(chart.mesh, viewingWallKind(chart.mesh));
-        if (wallKind.get(chart.mesh) === 'full') for (const face of faces(chart)) index.add(face);
+        if (wallKind.get(chart.mesh) !== 'full') continue;
+        for (const part of [chart, ...(chart.proxies || []).filter(part => part.receiver)]) {
+            for (const face of faces(part, chart)) index.add(face);
+        }
     }
     return charts.filter(chart => {
         if (wallKind.get(chart.mesh) !== 'cut' || chart.proxies?.length) return true;
-        let host;
-        for (const face of faces(chart)) {
-            let pending = [face.vertices];
-            const candidates = index.matches(face).filter(donor => donor.chart.room === chart.room && (!host || donor.chart === host));
-            for (const donor of candidates) {
-                if (host && donor.chart !== host) continue;
-                pending = pending.flatMap(polygon => {
-                    const hit = split(polygon, donor);
-                    if (!hit.outside) return [polygon];
-                    host = donor.chart;
-                    return hit.outside;
-                });
-                if (!pending.length) break;
+        let hosts;
+        for (const face of faces(chart, chart)) {
+            const byChart = new Map();
+            for (const donor of index.matches(face)) {
+                if (donor.chart.outdoor !== chart.outdoor || hosts && !hosts.has(donor.chart)) continue;
+                if (!byChart.has(donor.chart)) byChart.set(donor.chart, []);
+                byChart.get(donor.chart).push(donor);
             }
-            if (pending.length) return true;
+            hosts = new Set();
+            for (const [host, donors] of byChart) {
+                let pending = [face.vertices];
+                for (const donor of donors) {
+                    pending = pending.flatMap(polygon => split(polygon, donor).outside ?? [polygon]);
+                    if (!pending.length) break;
+                }
+                if (!pending.length) hosts.add(host);
+            }
+            if (!hosts.size) return true;
         }
+        const host = hosts?.values().next().value;
         if (!host) return true;
         (host.proxies ||= []).push({mesh: chart.mesh, faces: chart.faces, sharedPlane: true});
         return false;
