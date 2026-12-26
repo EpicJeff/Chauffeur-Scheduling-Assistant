@@ -43,7 +43,9 @@ vec4 clampWall(vec4 best, vec2 ndc, vec3 pV, vec3 wW, bool ortho) {
     vec3 nV = normalize(mat3(viewMatrix) * wW);
     float eps = min(clamp(0.008 + max(-pV.z, 0.0) * 0.0005, 0.008, 0.02), d * 0.15);
     vec3 qV = pV + nV * (d - eps);
-    if (ortho ? (nV.z <= 0.0 || ((-1.0 - projectionMatrix[3][2]) / projectionMatrix[2][2] - pV.z) * nV.z <= d - eps) : (-dot(qV, nV) <= 0.0)) return best;
+    // Orthographic: a ray that starts on the lamp's side meets the plane before it starts, so the farther depth is the
+    // present one. A wall within 0.06 degrees of edge-on (every wall in a plan view) hides nothing and is left out.
+    if (ortho ? nV.z <= 1e-3 : -dot(qV, nV) <= 0.0) return best;
     vec4 cW = placeOnPlane(ndc, qV, nV, ortho);
     return cW.z / cW.w > best.z / best.w ? cW : best;
 }
@@ -341,6 +343,7 @@ export function createBakedGlow({renderer, scene, camera,
         if (ok) readyMs = Math.max(0, performance.now() - warmStart);
         updateVisibility();
     }
+    // A destroyed program is asked for again at most once per beforeRender(); reading stats() alone does not retry.
     // Without KHR_parallel_shader_compile, Three reports ready immediately and link/uniform queries can block.
     function checkPending(r = refRenderer) {
         if (disposed || lost) return;
@@ -425,7 +428,8 @@ export function createBakedGlow({renderer, scene, camera,
             if (kind < 0.5 || kind > 2.5) {
                 let a = Math.max(radius * pxPerM, 0.75), b = a;
                 if (kind > 2.5) {
-                    const dx = camPos.x - data[o], dy = camPos.y - data[o + 1], dz = camPos.z - data[o + 2];
+                    const back = refCamera.matrixWorld.elements; // orthographic rays all share the camera's direction
+                    const dx = isOrtho ? back[8] : camPos.x - data[o], dy = isOrtho ? back[9] : camPos.y - data[o + 1], dz = isOrtho ? back[10] : camPos.z - data[o + 2];
                     const cn = (data[o + 8] * dx + data[o + 9] * dy + data[o + 10] * dz) / (Math.hypot(dx, dy, dz) || 1);
                     if (cn <= 0.025) continue;
                     a *= data[o + 4]; b = Math.max(a * cn, 0.35 * data[o + 4]);
@@ -511,7 +515,7 @@ export function createBakedGlow({renderer, scene, camera,
     }
 
     function onContextLost(e) { e?.preventDefault?.(); lost = true; warmToken++; pendingProgram = null; needsRewarm = false; warmState = 'idle'; readyMs = 0; updateVisibility(); }
-    function onContextRestored() { lost = false; warm(refRenderer, refScene, refCamera); repackAll(readExposure(), true); }
+    function onContextRestored() { lost = false; requeueAllowed = true; warm(refRenderer, refScene, refCamera); repackAll(readExposure(), true); }
     refRenderer?.domElement?.addEventListener?.('webglcontextlost', onContextLost);
     refRenderer?.domElement?.addEventListener?.('webglcontextrestored', onContextRestored);
 

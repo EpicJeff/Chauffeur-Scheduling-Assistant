@@ -1567,6 +1567,16 @@ await regression('round-4 Item 5: frame suspends glow on restore/dispose and res
     glow.update('lampA', [255, 241, 201], 1.0);
 
     const frame = fixtureFrame(scene, {renderer: mockR, glow});
+    assert.equal(glow.mesh.visible, false, 'a lit glow is hidden until the frame has published');
+    let duringApply = null;
+    const realClock = globalThis.performance;
+    let clockMs = 0;
+    globalThis.performance = {now: () => (clockMs += 6)}; // every step is over its time, so the apply pauses
+    try {
+        await assert.rejects(frame.apply({pause: async () => { duringApply = glow.mesh.visible; throw Error('failed pause'); }}), /failed pause/);
+    } finally { globalThis.performance = realClock; }
+    assert.equal(duringApply, false, 'hidden while the first apply runs');
+    assert.equal(glow.mesh.visible, false, 'hidden after a failed first apply');
     await frame.apply();
     assert.equal(glow.mesh.visible, true, 'glow visible after apply');
     assert.equal(glow.stats().draws, 1);

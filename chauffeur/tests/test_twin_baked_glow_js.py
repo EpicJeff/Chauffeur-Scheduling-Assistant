@@ -449,8 +449,26 @@ function makeWallScene() {
 
     // beforeRender() syncs exposure even from zero instances and wakes glow
     glow.beforeRender();
-    assert.equal(glow.stats().instances, 1, 'beforeRender wakes glow from zero instances');
+    assert.equal(glow.mesh.geometry.instanceCount, 1, 'beforeRender wakes glow from zero instances');
     assert.equal(glow.mesh.visible, true);
+    assert.equal(glow.stats().instances, 1);
+    glow.dispose();
+}
+
+// Orthographic coverage: every ray has the camera's direction, so a patch far off centre counts when it faces that
+// direction and not when it only faces the camera's position.
+{
+    const scene = new THREE.Scene();
+    const camera = new THREE.OrthographicCamera(-20, 20, 10, -10, 0.1, 100);
+    camera.position.set(0, 0, 5); camera.updateMatrixWorld(true);
+    const glow = createBakedGlow({renderer: mockRenderer({toneMappingExposure: 1.2}), scene, camera});
+    const covered = normal => {
+        glow.setLamps([{id: 'p', kind: 'patch', position: [15, 0, 0], normal, h: 0.25, e: [28, 22, 14]}]);
+        glow.update('p', [255, 241, 201], 1);
+        return glow.stats().coveredPixels;
+    };
+    assert.ok(covered([0.95, 0, 0.312]) > 0, 'faces the view direction, away from the camera position');
+    assert.equal(covered([-1, 0, -0.05]), 0, 'faces the camera position, away from the view direction');
     glow.dispose();
 }
 
@@ -1455,7 +1473,55 @@ window.runGpuTests = async () => {
     const sameSideDiff = diffStats(readAll(renderer), sameNoW).maxDiff;
     glowSameB.dispose();
 
-    results.partitionWalls = {worstWallLeak255, worstWallCase, minDoorwayRatio, worstDoorCase, cornerLeak255, sameSideDiff};
+    // 8e. Orthographic view almost along the wall: rays start on both sides of it. The wall's face stays clean.
+    const nearWall = new THREE.Scene();
+    nearWall.background = new THREE.Color(0.02, 0.025, 0.04);
+    nearWall.add(new THREE.Mesh(new THREE.PlaneGeometry(12, 12), new THREE.MeshBasicMaterial({color: 0x26282e, side: THREE.DoubleSide})));
+    const camAlong = new THREE.OrthographicCamera(-0.5, 0.5, 0.5 * H / W, -0.5 * H / W, 0.1, 100);
+    camAlong.position.set(2 * Math.sqrt(1 - 0.015 ** 2), 0, -0.04 + 2 * 0.015);
+    camAlong.lookAt(0, 0, -0.04);
+    camAlong.updateMatrixWorld(true);
+    const litWith = async (sc, cam, position, walls) => {
+      const glow = createBakedGlow({renderer, scene: sc, camera: cam});
+      glow.setLamps([{id: 'a', position, kind: 'point', radius: 0.10, walls}]);
+      glow.update('a', [255, 241, 201], 1.0);
+      glow.warm(renderer, sc, cam);
+      await waitLinked(glow);
+      glow.beforeRender();
+      renderer.render(sc, cam);
+      const px = readAll(renderer);
+      glow.dispose();
+      return px;
+    };
+    renderer.render(nearWall, camAlong);
+    const alongBase = readAll(renderer), alongLit = await litWith(nearWall, camAlong, [0, 0, -0.04], [[0, 0, 0.04]]);
+    let alongLeak255 = 0, alongLampSide255 = 0;
+    const startP = new THREE.Vector3();
+    for (let x = 0; x < W; x++) {
+      const startZ = startP.set((x + 0.5) / W * 2 - 1, 0, -1).unproject(camAlong).z;
+      for (let y = 0; y < H; y++) {
+        const i = (y * W + x) * 4, a = Math.max(alongLit[i] - alongBase[i], alongLit[i + 1] - alongBase[i + 1], alongLit[i + 2] - alongBase[i + 2]);
+        if (startZ > 0.002) alongLeak255 = Math.max(alongLeak255, a);
+        else if (startZ < -0.002) alongLampSide255 = Math.max(alongLampSide255, a);
+      }
+    }
+
+    // 8f. Plan and elevation views: a wall exactly edge-on hides nothing, so its halo is not cut (walls at any plan angle).
+    let edgeOnDiff = 0;
+    const plan = new THREE.Scene();
+    plan.background = new THREE.Color(0.02, 0.025, 0.04);
+    const camPlan = new THREE.OrthographicCamera(-1.5, 1.5, 1.5 * H / W, -1.5 * H / W, 0.1, 100);
+    for (const [pos, up] of [[[0, 6, 0], [0, 0, -1]], [[0, 0, 6], [0, 1, 0]]]) {
+      camPlan.position.set(...pos); camPlan.up.set(...up); camPlan.lookAt(0, 0, 0); camPlan.updateMatrixWorld(true);
+      const bare = await litWith(plan, camPlan, [0, 0, 0]);
+      for (const deg of pos[1] ? [0, 30, 137, 250] : [0, 180]) {
+        const c = Math.cos(deg * Math.PI / 180), s = Math.sin(deg * Math.PI / 180);
+        edgeOnDiff = Math.max(edgeOnDiff, diffStats(await litWith(plan, camPlan, [0, 0, 0], [[0.2 * c, 0, 0.2 * s]]), bare).maxDiff);
+      }
+    }
+
+    results.partitionWalls = {worstWallLeak255, worstWallCase, minDoorwayRatio, worstDoorCase, cornerLeak255, sameSideDiff,
+      alongLeak255, alongLampSide255, edgeOnDiff};
   }
 
   // =========================================================================
@@ -1694,6 +1760,9 @@ def run_gpu():
     assert pw['minDoorwayRatio'] >= 0.90, f'Doorway lamp lost too much light ({pw["worstDoorCase"]}): {pw}'
     assert pw['cornerLeak255'] <= 1, f'Corner lamp leaked through two walls: {pw}'
     assert pw['sameSideDiff'] == 0, f'Lamp-side view differed with walls: {pw}'
+    assert pw['alongLeak255'] <= 1, f'Halo drawn on the face of a wall seen almost along it: {pw}'
+    assert pw['alongLampSide255'] > 20, f'Lamp in plain view lost its halo beside that wall: {pw}'
+    assert pw['edgeOnDiff'] <= 1, f'Plan or elevation view cut the halo at an edge-on wall: {pw}'
 
     gp = res['grazingPatches']
     assert gp['worstForeLeak255'] <= 1, f'Grazing patch leaked onto 10 cm foreground ({gp["worstForeCase"]}): {gp}'
@@ -1720,6 +1789,8 @@ def run_gpu():
         'partitionLeak255': pw['worstWallLeak255'],
         'doorwayMinRatio': round(pw['minDoorwayRatio'], 3),
         'cornerLeak255': pw['cornerLeak255'],
+        'alongWall255': [pw['alongLeak255'], pw['alongLampSide255']],
+        'edgeOnDiff': pw['edgeOnDiff'],
         'grazingForeLeak255': gp['worstForeLeak255'],
         'tinyTargetPx': tt['litPx'],
     }))

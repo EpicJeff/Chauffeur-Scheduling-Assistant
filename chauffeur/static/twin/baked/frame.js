@@ -626,6 +626,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
     let state = null, pending = null, revision = 0, disposed = false;
     let pendingReflections = reflections || null;
     let captureActive = false;
+    glow?.setSuspended?.(true); // no halo over a scene this frame has not published yet
     const linkStops = new Set();
     const plants = createBakedPlants({renderer, scene});
     // Kept for the life of the frame object so retained plant cards reuse their proxy & VAO across rebuilds.
