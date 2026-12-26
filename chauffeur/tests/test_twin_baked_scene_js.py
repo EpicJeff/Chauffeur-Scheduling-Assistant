@@ -656,15 +656,17 @@ for (const ownerRange of [false, true]) {
     assert.equal(blocks.buffers.pos[(first + 2) * 9 + 1] - blocks.buffers.pos[first * 9 + 1], 2);
 }
 
-for (const charted of [[0, 1], [0]]) {
+for (const cloned of [false, true]) for (const charted of [[0, 1], [0]]) {
     const root = new THREE.Group();
     const geometry = new THREE.PlaneGeometry();
     geometry.setAttribute('uv3', geometry.attributes.uv);
     const material = new THREE.MeshStandardMaterial({map: new THREE.Texture(), alphaTest: .5});
     const mesh = new THREE.Mesh(geometry, material);
     root.add(mesh);
-    const chart = {mesh, id: 0, page: 0, faces: charted, rect: {x: 0, y: 0, w: 3, h: 3}};
-    const atlas = {key: 'cutouts', room: {charts: [chart], pages: 1, rooms: []}};
+    const sourceRoot = cloned ? root.clone() : undefined;
+    const chart = {mesh: sourceRoot?.children[0] ?? mesh,
+        id: 0, page: 0, faces: charted, rect: {x: 0, y: 0, w: 3, h: 3}};
+    const atlas = {key: 'cutouts', sourceRoot, room: {charts: [chart], pages: 1, rooms: []}};
     let reads = 0;
     const {scene, buffers} = await exportScene({root, atlas, copies: [], plan: {}, lamps: [],
         points: placePoints([], {page: 1024}), textureAverage: () => [1, 1, 1],
@@ -672,7 +674,78 @@ for (const charted of [[0, 1], [0]]) {
     const fill = scene.groups.find(group => group.name === 'fillBlockers');
     assert.equal(fill?.count ?? 0, 2 - charted.length);
     assert.equal(reads, 2 - charted.length);
+    assert.equal(scene.materials.filter(row => row.fillMask !== undefined).length, 2 - charted.length);
     if (fill) assert.deepEqual([...buffers.uv.slice(fill.first * 6)], [0, 0, 1, 0, 1, 1]);
+}
+
+{
+    // The model point walk prefers Far. Fill reads the Full level, where this
+    // part still uses the original alpha-tested material.
+    const root = new THREE.Group();
+    const lod = new THREE.LOD();
+    lod.userData = {kind: 'furniture', pieceId: 'chair'};
+    const geometry = new THREE.PlaneGeometry(.15, .15);
+    const material = new THREE.MeshStandardMaterial({map: new THREE.Texture(), alphaTest: .5});
+    const full = new THREE.Mesh(geometry, material);
+    const far = new THREE.Mesh(geometry.clone(), new THREE.MeshStandardMaterial());
+    far.userData.modelMaterialKey = ['chair', 'lod2.glb'];
+    lod.addLevel(full, 0);
+    lod.addLevel(far, 10);
+    root.add(lod);
+    const plan = {site: {furniture: [{id: 'chair', model: 'chair'}]}};
+    const atlas = bakedAtlas(root, plan), copies = await modelCopies(root, plan);
+    assert.equal(copies[0].meshes[0].part.node, far);
+    let maskReads = 0;
+    const {scene} = await exportScene({root, atlas, copies, points: placePoints(copies, {page: 1024}), plan,
+        lamps: [], readMask: () => { maskReads++; return {width: 1, height: 1, alpha: 'fixture'}; }});
+    assert.equal(scene.groups.find(group => group.name === 'models').count, 2);
+    assert.ok(!scene.groups.some(group => group.name === 'fillBlockers'));
+    assert.equal(maskReads, 0);
+}
+
+for (const prior of ['receiver-only', 'covers', 'blockers']) {
+    // World coordinates are in metres. The offset crosses a centroid cell boundary
+    // and the receiver lists its corners in a different order.
+    const root = new THREE.Group();
+    const step = .001;
+    const makeFace = (positions, material) => {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        geometry.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
+        geometry.setAttribute('uv3', geometry.attributes.uv);
+        geometry.computeVertexNormals();
+        return new THREE.Mesh(geometry, material);
+    };
+    const boundary = step * 20;
+    const surface = boundary - .2 * step;
+    const receiver = makeFace([surface, 0, 1, surface, 1, 0, surface, 0, 0], new THREE.MeshStandardMaterial());
+    const sourceRoot = new THREE.Group();
+    const chart = {mesh: receiver, id: 0, page: 0, faces: [0], rect: {x: 0, y: 0, w: 3, h: 3}};
+    const charts = [];
+    if (prior === 'blockers') root.add(receiver);
+    else if (prior === 'covers') {
+        sourceRoot.add(receiver);
+        charts.push({...chart, faces: [], proxies: [{mesh: receiver, faces: [0]}]});
+    } else {
+        sourceRoot.userData.viewingWalls = 'cut';
+        sourceRoot.add(receiver);
+        charts.push(chart);
+    }
+    const atlas = {key: 'cutout-offsets', sourceRoot, room: {charts, pages: 1, rooms: []}};
+    const material = new THREE.MeshStandardMaterial({map: new THREE.Texture(), alphaTest: .5});
+    const face = makeFace([surface, 0, 0, surface, 1, 0, surface, 0, 1], material);
+    const cards = new THREE.InstancedMesh(face.geometry, material, 3);
+    cards.setMatrixAt(0, new THREE.Matrix4().makeTranslation(.4 * step, 0, 0));
+    cards.setMatrixAt(1, new THREE.Matrix4().makeTranslation(5 * step, 0, 0));
+    cards.setMatrixAt(2, new THREE.Matrix4().makeTranslation(.8 * step, .8 * step, 0));
+    root.add(cards);
+    const {scene, buffers} = await exportScene({root, atlas, copies: [], points: placePoints([], {page: 1024}),
+        plan: {}, lamps: [], readMask: () => ({width: 1, height: 1, alpha: 'fixture'})});
+    assert.equal(scene.receiverOnly, prior === 'receiver-only' ? 1 : 0);
+    if (prior !== 'receiver-only') assert.equal(scene.groups.find(group => group.name === prior).count, 1);
+    const fill = scene.groups.find(group => group.name === 'fillBlockers');
+    assert.equal(fill?.count, 2);
+    assert.ok(Math.abs(buffers.pos[fill.first * 9] - (surface + 5 * step)) < 1e-6);
 }
 
 {
@@ -799,6 +872,32 @@ for (const state of ['settled', 'ghost']) {
 assert.deepEqual(yardGroups[1], yardGroups[0]);
 
 console.log('Neutral scene groups, model points, sorted lamps and texture fallback passed.');
+
+{
+    const {coincidentCutouts} = await baked('scene_export');
+    const earlierCount = 1_520_000, candidateCount = 31_768;
+    const earlier = [], candidates = [];
+    for (let i = 0; i < earlierCount; i++) {
+        const x = (i % 1250) * .2, z = Math.floor(i / 1250) * .2;
+        earlier.push(x, 0, z, x + .16, 0, z, x, 0, z + .16);
+    }
+    for (let i = 0; i < candidateCount; i++) {
+        const offset = i * 47 * 9, y = i % 7 === 0 ? .005 : 0;
+        const x = earlier[offset], z = earlier[offset + 2];
+        candidates.push(x, y, z + .16, x, y, z, x + .16, y, z);
+    }
+    let start = performance.now(), longest = 0;
+    const started = start;
+    const pause = async () => {
+        longest = Math.max(longest, performance.now() - start);
+        await new Promise(resolve => setImmediate(resolve));
+        start = performance.now();
+    };
+    const matched = await coincidentCutouts(earlier, candidates, pause);
+    longest = Math.max(longest, performance.now() - start);
+    console.log(`Cutout index and scan: ${(performance.now() - started).toFixed(1)} ms, longest slice ${longest.toFixed(1)} ms`);
+    assert.equal(matched.reduce((a, b) => a + b, 0), candidateCount - Math.ceil(candidateCount / 7));
+}
 """
 
 if __name__ == '__main__':

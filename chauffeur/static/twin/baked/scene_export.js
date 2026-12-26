@@ -8,7 +8,7 @@ import {SOURCE_LAYER} from '../fixture_models.js';
 import {sunPosition} from '../sky/ephemeris.js';
 import {modelDirection, resolveSite} from '../sky/look.js';
 import {BAKED_ROOM} from './layout.js';
-import {materialSkip, movingReason, pieceId, pointOwner, rounded} from './model_points.js';
+import {budget, materialSkip, movingReason, pieceId, pointOwner, rounded} from './model_points.js';
 import {compressPoints, packPoints} from './point_map.js';
 import {inTransientBakeTree, isViewingWallTop, transientBakeNode} from './scene_membership.js';
 import {resolveReceiverPlanes, viewingWallGroup} from './receiver_planes.js';
@@ -271,6 +271,77 @@ export function reportCoincidentReceivers(figures, problems) {
     }
 }
 
+// The scene root converts plan feet to world metres.
+const cutoutTolerance = .001;
+const cutoutCell = 4 * cutoutTolerance;
+const centroidScale = 1 / (3 * cutoutCell);
+const centroidMargin = 1.000001 * cutoutTolerance / cutoutCell;
+const cellHash = (x, y, z) => Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791);
+
+function cornersNear(a, i, b, j) {
+    const dx = a[i] - b[j], dy = a[i + 1] - b[j + 1], dz = a[i + 2] - b[j + 2];
+    return dx * dx + dy * dy + dz * dz <= cutoutTolerance ** 2;
+}
+
+function sameTriangle(a, i, b, j) {
+    for (let corner = 0; corner < 3; corner++) {
+        if (!cornersNear(a, i, b, j + 3 * corner)) continue;
+        const second = j + 3 * ((corner + 1) % 3), third = j + 3 * ((corner + 2) % 3);
+        if ((cornersNear(a, i + 3, b, second) && cornersNear(a, i + 6, b, third))
+            || (cornersNear(a, i + 3, b, third) && cornersNear(a, i + 6, b, second))) return true;
+    }
+    return false;
+}
+
+export async function coincidentCutouts(earlier, candidates, pause) {
+    const matched = new Uint8Array(candidates.length / 9);
+    const cells = new Map(), clock = budget(pause);
+    // Matching corners imply centroids within the same tolerance. Index each
+    // candidate in every cell that could contain a match so each earlier
+    // triangle needs just one lookup. Check corners to resolve hash collisions.
+    for (let i = 0; i < candidates.length; i += 9) {
+        const x = (candidates[i] + candidates[i + 3] + candidates[i + 6]) * centroidScale;
+        const y = (candidates[i + 1] + candidates[i + 4] + candidates[i + 7]) * centroidScale;
+        const z = (candidates[i + 2] + candidates[i + 5] + candidates[i + 8]) * centroidScale;
+        const maxX = Math.floor(x + centroidMargin), maxY = Math.floor(y + centroidMargin), maxZ = Math.floor(z + centroidMargin);
+        if (![maxX, maxY, maxZ].every(Number.isSafeInteger)) continue;
+        for (let cx = Math.floor(x - centroidMargin); cx <= maxX; cx++) {
+            for (let cy = Math.floor(y - centroidMargin); cy <= maxY; cy++) {
+                for (let cz = Math.floor(z - centroidMargin); cz <= maxZ; cz++) {
+                    const key = cellHash(cx, cy, cz);
+                    const bucket = cells.get(key);
+                    if (bucket) bucket.push(i);
+                    else cells.set(key, [i]);
+                }
+            }
+        }
+        if (i % (9 * 1024) === 0 && clock.due()) await clock.yield();
+    }
+    let remaining = matched.length;
+    for (let i = 0; i < earlier.length && remaining; i += 9) {
+        const x = Math.floor((earlier[i] + earlier[i + 3] + earlier[i + 6]) * centroidScale);
+        const y = Math.floor((earlier[i + 1] + earlier[i + 4] + earlier[i + 7]) * centroidScale);
+        const z = Math.floor((earlier[i + 2] + earlier[i + 5] + earlier[i + 8]) * centroidScale);
+        const key = cellHash(x, y, z);
+        const bucket = cells.get(key);
+        if (bucket) {
+            for (let k = bucket.length - 1; k >= 0; k--) {
+                const j = bucket[k], face = j / 9;
+                if (!matched[face]) {
+                    if (!sameTriangle(earlier, i, candidates, j)) continue;
+                    matched[face] = 1;
+                    remaining--;
+                }
+                bucket[k] = bucket[bucket.length - 1];
+                bucket.pop();
+            }
+            if (!bucket.length) cells.delete(key);
+        }
+        if (i % (9 * 1024) === 0 && clock.due()) await clock.yield();
+    }
+    return matched;
+}
+
 // Build bakedAtlas first, then modelCopies and placePoints. The atlas marks
 // charted faces so modelCopies only assigns points to the remaining faces.
 export async function exportScene({root, atlas, copies, points, lamps, plan, site = plan.site,
@@ -477,7 +548,6 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
     const blockers = [...blockerMeshes(root, seen, copies.drawnNodes || new Set(), copies.malformed, problems, skip)];
     blockers.sort((a, b) => valueOrder(a.key, b.key));
     for (const {node, material, start, stop, used} of blockers) {
-        const trackCutout = cutoutTexture(bakeAuthoredMaterial(root, node) || node.material);
         for (const range of ownerRanges(node, start, stop, bounds.owners.get(node) ?? null)) {
             if (range.start % 3 || range.stop % 3) {
                 problems.push({mesh: node.name || node.type, copy: range.id,
@@ -486,11 +556,6 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
             const first = mats.length;
             await write({geometry: node.geometry, matrix: node.matrixWorld, material, faces: facesBetween(range.start, range.stop, used)});
             recordOwner(range.id, material, first);
-            if (trackCutout && mats.length > first) {
-                const exported = seen.get(node) ?? new Set();
-                for (const face of facesBetween(range.start, range.stop)) exported.add(face);
-                seen.set(node, exported);
-            }
         }
         await pause();
     }
@@ -498,28 +563,62 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
     // previously baked lamp, sky, bounce, or model point burial calculation.
     const fillMasks = [], masks = new Map();
     const fillBlockers = {name: 'fillBlockers', first: mats.length};
+    const cutoutPositions = [], cutoutVertices = [], cutoutBatches = [];
+    const cutoutClock = budget(pause);
     const instance = new THREE.Matrix4(), matrix = new THREE.Matrix4(), texel = new THREE.Vector2();
-    async function writeCutouts(node, owner = null) {
+    async function collectCutouts(node, owner = null) {
         if (transientBakeNode(node) || movingReason(node) || node.userData.viewingWalls === 'cut'
             || node.userData.noBake || node.userData.ghost || node.userData.bakeOnlyReceiver
             || node.userData.castsShadow === false) return;
         owner = pointOwner(node) || owner;
         if (castsById.get(owner) === false) return;
         if (node.isLOD) {
-            if (node.levels.length) await writeCutouts(node.levels[0].object, owner);
+            if (node.levels.length) await collectCutouts(node.levels[0].object, owner);
             return;
         }
         const {geometry} = node;
         const material = node.isMesh && (bakeAuthoredMaterial(root, node) || node.material);
         const texture = cutoutTexture(material);
         const {position, uv} = geometry?.attributes || {};
-        let faces = [];
         if (texture && position && uv && !node.layers.isEnabled(31) && !node.layers.isEnabled(SOURCE_LAYER)) {
             const {start, count} = geometry.drawRange;
             const stop = Math.min(start + count, geometry.index?.count ?? position.count);
-            faces = [...facesBetween(start, stop, seen.get(node))];
+            const first = cutoutPositions.length / 9;
+            const instanced = node.isInstancedMesh;
+            for (let copy = 0; copy < (instanced ? node.count : 1); copy++) {
+                matrix.copy(node.matrixWorld);
+                if (instanced) {
+                    node.getMatrixAt(copy, instance);
+                    matrix.multiply(instance);
+                }
+                for (const face of facesBetween(start, stop)) {
+                    for (let k = 0; k < 3; k++) {
+                        const offset = face * 3 + k;
+                        const vertex = geometry.index?.getX(offset) ?? offset;
+                        p.fromBufferAttribute(position, vertex).applyMatrix4(matrix);
+                        cutoutPositions.push(p.x, p.y, p.z);
+                        cutoutVertices.push(vertex);
+                    }
+                    if (face % 1024 === 0 && cutoutClock.due()) await cutoutClock.yield();
+                }
+                if (cutoutClock.due()) await cutoutClock.yield();
+            }
+            const end = cutoutPositions.length / 9;
+            if (end > first) cutoutBatches.push({first, end, uv, texture, material});
         }
-        if (faces.length) {
+        if (cutoutClock.due()) await cutoutClock.yield();
+        for (const child of node.children) await collectCutouts(child, owner);
+    }
+    await collectCutouts(root);
+    const matched = await coincidentCutouts(positions, cutoutPositions, pause);
+    async function writeCutouts() {
+        for (const {first, end, uv, texture, material} of cutoutBatches) {
+            let face = first;
+            while (face < end && matched[face]) {
+                face++;
+                if (face % 1024 === 0 && cutoutClock.due()) await cutoutClock.yield();
+            }
+            if (face === end) continue;
             const channel = material.alphaMap ? 1 : 3;
             if (!masks.has(texture)) masks.set(texture, new Map());
             const byChannel = masks.get(texture);
@@ -543,18 +642,13 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
                 materials.push({name: material.name, rgb: [0, 0, 0], side: 2, glow: [0, 0, 0],
                     fillMask: mask, cutoff: (material.alphaTest || .5) / Math.max(material.opacity, 1e-8),
                     wrap: [wrap(texture.wrapS), wrap(texture.wrapT)]});
-                const instanced = node.isInstancedMesh;
-                for (let copy = 0; copy < (instanced ? node.count : 1); copy++) {
-                    if (instanced) node.getMatrixAt(copy, instance);
-                    matrix.copy(node.matrixWorld);
-                    if (instanced) matrix.multiply(instance);
-                    for (const face of faces) {
+                for (; face < end; face++) {
+                    if (face % 1024 === 0 && cutoutClock.due()) await cutoutClock.yield();
+                    if (!matched[face]) {
                         for (let k = 0; k < 3; k++) {
-                            const offset = face * 3 + k;
-                            const vertex = geometry.index?.getX(offset) ?? offset;
-                            p.fromBufferAttribute(position, vertex).applyMatrix4(matrix);
-                            texel.fromBufferAttribute(uv, vertex).applyMatrix3(texture.matrix);
-                            positions.push(p.x, p.y, p.z);
+                            const offset = face * 9 + 3 * k;
+                            texel.fromBufferAttribute(uv, cutoutVertices[face * 3 + k]).applyMatrix3(texture.matrix);
+                            positions.push(cutoutPositions[offset], cutoutPositions[offset + 1], cutoutPositions[offset + 2]);
                             uvs.push(texel.x, texel.y);
                             normals.push(0, 0, 0);
                             corners.push(-1);
@@ -563,12 +657,11 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
                         charts.push(-1, -1);
                     }
                 }
-                await pause();
             }
+            if (cutoutClock.due()) await cutoutClock.yield();
         }
-        for (const child of node.children) await writeCutouts(child, owner);
     }
-    await writeCutouts(root);
+    await writeCutouts();
     if (mats.length > fillBlockers.first) groups.push(fillBlockers);
     groups.forEach((group, i) => { group.count = (groups[i + 1]?.first ?? mats.length) - group.first; });
 
