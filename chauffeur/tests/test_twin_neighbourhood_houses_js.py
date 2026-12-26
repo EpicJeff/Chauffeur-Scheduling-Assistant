@@ -24,6 +24,16 @@ test('plaster mean reaches white and charcoal in sRGB',()=>{
  assert.deepEqual(tint('#ffffff','#363636'),[1.4,1.4,1.4]);
  assert.deepEqual(tint('#000000','#f4f1ea'),[.6,.6,.6]);
 });
+test('mapped limits scale the whole tint in linear light',()=>{
+ const mean='#604631';
+ for(const [finish,limit] of [['#e0d9c8',6],['#120906',.1]]){
+  const raw=tint(finish).map((value,i)=>value/tint(mean)[i]);
+  const actual=tint(finish,mean,true);
+  assert.ok(Math.abs(Math.max(...actual)-limit)<1e-9);
+  actual.forEach((value,i)=>assert.ok(Math.abs(value-raw[i]*limit/Math.max(...raw))<1e-9));
+ }
+ assert.deepEqual(tint('#000000',mean,true),[0,0,0]);
+});
 const distanceCentre=[40,-30];
 test('shared lot bounds omit grade reach; rectangle distance handles interior, corners and missing lot',()=>{
  const p={site:{lot:ring(-50,20,100,150),grade_marks:[{blends:[120]}]}};

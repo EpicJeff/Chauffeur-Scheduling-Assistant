@@ -29,12 +29,12 @@ for(const attachedFirst of [true,false]){
  const check=(reference,mapped)=>{
   assert.equal(batches.meshes[0],mesh);assert.equal(mesh.instanceCount,count);
   const actual=new THREE.Color();mesh.getColorAt(0,actual);
-  const expected=tint(assign.a.palette.wall,reference,mapped);
+  const expected=tint(assign.a.palette.wall,reference,mapped,mapped?material.color.toArray():null);
   assert.ok(actual.toArray().every((v,i)=>Math.abs(v-expected[i])<1e-6));
  };
  check(attachedFirst?mean:flat,attachedFirst);
  change(texture,'#ffffff');check(mean,true);
- change(texture,flat);check(flat,false);
+ material.color.set(flat);material.dispatchEvent({type:'materialparamschange'});check(mean,true);
  change(texture,'#ffffff');check(mean,true);
  change(null,flat);check(flat,false);
  batches.dispose();

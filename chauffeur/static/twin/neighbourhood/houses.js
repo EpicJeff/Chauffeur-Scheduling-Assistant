@@ -8,24 +8,31 @@ import { jitter } from './kit.js';
 const EPS=1e-7;
 const linear=n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4;
 const colour=hex=>[1,3,5].map(i=>linear(parseInt(hex.slice(i,i+2),16)/255));
-export function tint(finishHex,materialHex=null,mapped=false) {
+export function tint(finishHex,materialHex=null,mapped=false,materialTint=null) {
   const finish=colour(finishHex);
   if(!materialHex)return finish;
-  const base=colour(materialHex),min=mapped ? .1 : .6,max=mapped ? 6 : 1.4;
-  return finish.map((v,i)=>Math.max(min,Math.min(max,v/Math.max(1e-9,base[i]))));
+  const base=colour(materialHex);
+  const ratios=finish.map((v,i)=>v/Math.max(1e-9,base[i]));
+  if(!mapped)return ratios.map(v=>Math.max(.6,Math.min(1.4,v)));
+  // Limit the map correction as a whole, then compensate for the material's
+  // own tint. Black stays black because it has no hue to scale.
+  const peak=Math.max(...ratios);
+  const scale=peak?Math.max(.1,Math.min(6,peak))/peak:1;
+  return ratios.map((v,i)=>v*scale/Math.max(1e-9,materialTint?.[i]??1));
 }
 
 // The texture loader emits the same event when it attaches a map or falls
 // back to flat colour. Refresh only when the effective reference changes.
-export function watchTintReference({material,colour,meanColor},update) {
+export function watchTintReference({material,colour,meanColor},update,{skipInitialUnmapped=false}={}) {
   if(!meanColor)return;
   let previous;
   function refresh() {
-    const {r,g,b}=material.color;
-    const mapped=!!material.map&&r===1&&g===1&&b===1;
-    if(mapped===previous)return;
-    previous=mapped;
-    update(mapped?meanColor:colour,mapped);
+    // The mean is fixed, so a change in these channels changes mean × tint.
+    const materialTint=material.map?material.color.toArray():null;
+    if(materialTint?previous&&materialTint.every((v,i)=>v===previous[i]):previous===null)return;
+    const skip=previous===undefined&&materialTint===null&&skipInitialUnmapped;
+    previous=materialTint;
+    if(!skip)update(materialTint?meanColor:colour,!!materialTint,materialTint);
   }
   material.addEventListener('texturesattached',refresh);
   material.addEventListener('materialparamschange',refresh);
@@ -57,16 +64,16 @@ function hash(text){let h=2166136261;for(const c of text){h^=c.charCodeAt(0);h=M
 function random(seed){let h=hash(seed);h=Math.imul(h^(h>>>16),0x85ebca6b);h=Math.imul(h^(h>>>13),0xc2b2ae35);return ((h^(h>>>16))>>>0)/4294967296;}
 // Unpainted brick keeps its authored hue, including in the instance colour
 // texture. A seeded, linear value multiply is bounded to +/-6% per house.
-export function finishTint(finish,reference,id,seed,mapped=false) {
+export function finishTint(finish,reference,id,seed,mapped=false,materialTint=null) {
   if(UNTINTED_MATERIALS.includes(id))return Array(3).fill(.94+.12*random(seed+':material-value'));
-  return tint(finish,reference,mapped);
+  return tint(finish,reference,mapped,materialTint);
 }
-export function accentTint(finish,reference,id,seed,amount) {
+export function accentTint(finish,reference,id,seed,amount,materialTint=null) {
   if(UNTINTED_MATERIALS.includes(id))return finishTint(finish,reference,id,seed);
   const authored=colour(jitter(finish,amount,seed+':accent'));
   if(!reference)return authored;
   const base=colour(reference);
-  return authored.map((v,i)=>v/Math.max(1e-9,base[i]));
+  return authored.map((v,i)=>v/Math.max(1e-9,base[i]*(materialTint?.[i]??1)));
 }
 export const occupied = id => random(id+':occupied')<.35;
 export function litWindows(id,windows) {

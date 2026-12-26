@@ -88,8 +88,8 @@ export function createTypeBatches({assign,records,height,materialFor,aliases=new
             Object.assign(mesh.userData,{instances:[],geometryCount:0,triangles:0,textureUnits:textureUnits(mesh.material)});
             entry={mesh,colour:supplied.colour,mapped:false,recolour:[],vertices:0,indices:0};
             batches.set(batchKey,entry);meshes.push(mesh);
-            if(!glass)entry.unwatch=watchTintReference(supplied,(colour,mapped)=>{
-              Object.assign(entry,{colour,mapped});
+            if(!glass)entry.unwatch=watchTintReference(supplied,(colour,mapped,materialTint)=>{
+              Object.assign(entry,{colour,mapped,materialTint});
               for(const paint of entry.recolour)paint();
             });
           }
@@ -122,8 +122,8 @@ export function createTypeBatches({assign,records,height,materialFor,aliases=new
             }else{
               const paint=()=>{
                 const rgb=descriptor.accent
-                  ?accentTint(descriptor.accent,entry.colour,baked.slots[key].id,house,type.accentJitter??0)
-                  :finishTint(f.palette[paletteKey],entry.colour,descriptor.id,house,entry.mapped);
+                  ?accentTint(descriptor.accent,entry.colour,baked.slots[key].id,house,type.accentJitter??0,entry.materialTint)
+                  :finishTint(f.palette[paletteKey],entry.colour,descriptor.id,house,entry.mapped,entry.materialTint);
                 mesh.setColorAt(id,new THREE.Color().fromArray(rgb));
               };
               paint();

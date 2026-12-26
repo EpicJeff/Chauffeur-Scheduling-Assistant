@@ -466,40 +466,76 @@ await check('off-centre lot rectangle flips y into the neighbourhood frame',asyn
  assert.deepEqual([...twins],[d.houses[0].id]);v.dispose();
 });
 
-await check('mapped plaster updates live shell vertices and type colours without baking',async()=>{
- const d=fixture(),flat='#f4f1ea',mean='#8e887b';
+await check('wall and roof shell ranges follow maps across neighbourhood switches',async()=>{
+ const d=fixture(),flat='#f4f1ea',mean='#8e887b',roofFlat='#b8b0a4',roofMean='#5d351d';
  d.houses=[house(0,-100,'gable',0,40,32),house(0,300,'gable',0,40,32)];
- d.houses.forEach(h=>{h.finish.wall=flat;});
+ Object.assign(d.houses[0].finish,{wall:flat,roof:'#ad6a49'});
+ Object.assign(d.houses[1].finish,{wall:'#858377',roof:'#3d4143'});
  const {tint}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js').href);
- const source=new THREE.MeshStandardMaterial({color:flat}),map=new THREE.Texture();
- let bakes=0,assignment,batchMaterial;
+ const {createNeighbourhoodSwitch}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/switch.js').href);
+ const source=new THREE.MeshStandardMaterial({color:flat}),roof=new THREE.MeshStandardMaterial({color:roofFlat}),map=new THREE.Texture();
+ let bakes=0,assignment;
  globalThis.observeHouseTypes=(_,result)=>{assignment=result.assign;};
  globalThis.assertNoGesture=phase=>{if(phase==='build')bakes++;};
- const v=mount(d,{kit:input.kit,nearFt:150,materialFor:(id,role)=>['siding','walls'].includes(role)
-   ?{material:source,colour:flat,meanColor:mean}:{material:new THREE.MeshStandardMaterial(),colour:null}});
+ const sw=createNeighbourhoodSwitch({search:'?neighbourhood=1',mount:()=>mount(d,{kit:input.kit,nearFt:150,materialFor:(id,role)=>
+  ['siding','walls'].includes(role)?{material:source,colour:flat,meanColor:mean}:
+   role==='roof'?{material:roof,colour:roofFlat,meanColor:roofMean}:{material:new THREE.MeshStandardMaterial(),colour:null}})});
+ const check=(actual,expected)=>actual.forEach((value,i)=>assert.ok(Math.abs(value-expected[i])<1e-5,[i,value,expected[i]].join(' ')));
+ function checkShells(v,mapped,initialFlat=false){
+  for(const [name,finish,base,average,material] of [
+   ['wall:siding','wall',flat,mean,source],['roof:roof','roof',roofFlat,roofMean,roof],
+  ]){
+   const shell=v.group.getObjectByName('neighbourhood-house-'+name);
+   const {shellRanges:ranges,shellIndices:indices}=shell.userData,attribute=shell.geometry.attributes.color;
+   assert.equal(ranges.length,2,name);assert.equal(indices[ranges[0].start],0,name);
+   if(initialFlat)assert.equal(attribute.version,0,name+' already has flat colours');
+   for(const [i,{house,start,count}] of ranges.entries()){
+    const first=indices[start],end=i+1<ranges.length?indices[ranges[i+1].start]:attribute.count;
+    const vertices=new Set(indices.slice(start,start+count));
+    assert.equal(vertices.size,end-first,name+' range covers all its vertices');
+    const record=d.houses.find(record=>record.id===house);
+    const expected=tint(record.finish[finish],mapped?average:base,mapped);
+    for(const vertex of vertices){
+     assert.ok(vertex>=first&&vertex<end,name+' range owns its vertices');
+     const actual=Array.from(attribute.array.slice(vertex*3,vertex*3+3));
+     check(mapped?actual.map((value,j)=>value*material.color.toArray()[j]):actual,expected);
+    }
+   }
+  }
+ }
+ function setMaps(on){
+  for(const [m,colour] of [[source,on?'#ffffff':flat],[roof,roofFlat]]){
+   m.map=on?map:null;m.color.set(colour);m.dispatchEvent({type:'texturesattached'});
+  }
+ }
+ function released(...materials){
+  for(const m of materials)for(const event of ['texturesattached','materialparamschange'])assert.equal(m._listeners?.[event]?.length||0,0);
+ }
  try{
+  await sw.ready;const v=sw.handle;
   assert.equal(await v.ready,true);
+  checkShells(v,false,true);
   const before=bakes,shell=v.group.getObjectByName('neighbourhood-house-wall:siding');
   const batch=v.group.children.find(o=>o.isBatchedMesh&&o.userData.slot==='cladding');
   assert.ok(before&&shell&&batch);
-  batchMaterial=batch.material;
-  const count=batch.instanceCount,draws=v.counts().draws,colours=shell.geometry.attributes.color;
+  const count=batch.instanceCount,draws=v.counts().draws;
   const flatBatch=batch.getColorAt(0,new THREE.Color()).toArray();
-  const flatShell=Array.from(colours.array);
-  source.map=map;source.color.set('#ffffff');source.dispatchEvent({type:'texturesattached'});
-  const check=(actual,expected)=>assert.ok(actual.every((x,i)=>Math.abs(x-expected[i])<1e-5));
-  const range=shell.userData.shellRanges.at(-1),vertex=shell.userData.shellIndices[range.start];
-  check(Array.from(colours.array.slice(vertex*3,vertex*3+3)),tint(flat,mean,true));
+  setMaps(true);checkShells(v,true);
   const rgb=batch.getColorAt(0,new THREE.Color()).toArray();
   const instance=batch.userData.instances[0];
   check(rgb,tint(assignment[instance.house].palette.wall,mean,true));
   assert.equal(batch.material.map,map);assert.notDeepEqual(rgb,flatBatch);
-  source.map=null;source.color.set(flat);source.dispatchEvent({type:'texturesattached'});
-  check(batch.getColorAt(0,new THREE.Color()).toArray(),flatBatch);check(Array.from(colours.array),flatShell);
+  setMaps(false);checkShells(v,false);
+  check(batch.getColorAt(0,new THREE.Color()).toArray(),flatBatch);
   assert.equal(batch.material.map,null);assert.equal(batch.instanceCount,count);assert.equal(v.counts().draws,draws);
   assert.ok(v.group.children.includes(batch)&&v.group.children.includes(shell));assert.equal(bakes,before);
- }finally{v.dispose();delete globalThis.assertNoGesture;delete globalThis.observeHouseTypes;map.dispose();}
- for(const m of [source,batchMaterial])for(const event of ['texturesattached','materialparamschange'])assert.equal(m._listeners?.[event]?.length||0,0);
+  await sw.setEnabled(false);assert.equal(v.group.children.length,0);released(source,roof,batch.material);
+  setMaps(true);
+  await sw.setEnabled(true);assert.notEqual(sw.handle,v);assert.equal(await sw.handle.ready,true);
+  checkShells(sw.handle,true);
+  setMaps(false);checkShells(sw.handle,false);
+ }finally{await sw.stop();delete globalThis.assertNoGesture;delete globalThis.observeHouseTypes;map.dispose();}
+ released(source,roof);
 });
 await check('batched library clones keep late maps, independent night glow, and exact material disposal',async()=>{
  const d=fixture();d.houses=Array.from({length:20},(_,i)=>{const a=i*Math.PI/10;return house(95*Math.cos(a),95*Math.sin(a),'gable',i*18,20,14);});

@@ -320,16 +320,16 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           if(supplied.meanColor){
             const {shellRanges:ranges,shellIndices:indices}=mesh.userData,attribute=geo.attributes.color;
             const roof=key.startsWith('roof:'),id=key.slice(5);
-            mesh.userData.unwatchTint=watchTintReference(supplied,(reference,mapped)=>{
+            mesh.userData.unwatchTint=watchTintReference(supplied,(reference,mapped,materialTint)=>{
               // House faces append their own vertices. Use the original indices
               // so even hidden shells are ready if they replace a type again.
               ranges.forEach(({house,start},i)=>{
-                const h=byId.get(house),rgb=finishTint(roof?h.finish.roof:h.finish.wall,reference,id,house,mapped);
+                const h=byId.get(house),rgb=finishTint(roof?h.finish.roof:h.finish.wall,reference,id,house,mapped,materialTint);
                 const first=indices[start],end=i+1<ranges.length?indices[ranges[i+1].start]:attribute.count;
                 for(let j=first;j<end;j++)attribute.setXYZ(j,...rgb);
               });
               attribute.needsUpdate=true;
-            });
+            },{skipInitialUnmapped:true});
           }
           local.add(mesh);
         }
