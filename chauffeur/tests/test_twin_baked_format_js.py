@@ -60,6 +60,11 @@ function example(change) {
     if ('layer' in change) Object.assign(result.layers[change.layer], change.set);
     else if ('model' in change) Object.assign(result.models[change.model], change.set);
     else Object.assign(result, change);
+    if (change.repeatGlow) {
+        const {field, count} = change.repeatGlow;
+        const glow = result.layers[change.layer].glow;
+        glow[field] = Array(count).fill(glow[field][0]);
+    }
     if (change.reverse) result.models.reverse();
     return result;
 }

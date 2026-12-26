@@ -126,7 +126,8 @@ def calibrate(folder):
         return (np.full((1, size, size, 3), 1.5 if high and mode != 'color' else 1, np.float32),
                 np.ones((1, size, size), bool))
 
-    fake = Mock(last_readback={}, last_surface_resample={}, resampled=frozenset({0}), data=scene)
+    fake = Mock(last_readback={}, last_surface_resample={}, resampled=frozenset({0}), data=scene,
+                solid_bvh=None, solid=None)
     fake.surface_layer.side_effect = lambda *args, **kwargs: CyclesBake.surface_layer(fake, *args, **kwargs)
     fake._resample_surface.return_value = set()
     fake._resample_dim_surface.return_value = set()
@@ -167,6 +168,7 @@ def calibrate(folder):
         bake_layers(bright_scene, packed)
     layer = packed.manifest['layers'][0]
     assert layer['scale'] == 16, layer['scale']
+    assert layer['glow']['bulbs'] == []
     import struct
     import zlib
     png = (folder / 'bright-pack' / 'lamp-000.png').read_bytes()
@@ -236,7 +238,8 @@ def calibrate(folder):
     # Exercise the production pack and progress path. With a bad second
     # source, lamp-000 can be packed but the manifest must never appear.
     smothered = dict(id='smothered', samples=[source([0, -2, 0], 7)])
-    path = fixture('cli', panel(0, 0, 0, .05), [(0, 4, 4)], lamps=[lamps[0], smothered], suns=[[0, -1, 0]])
+    off = dict(id='off', samples=[source([0, 2, 0], 0)])
+    path = fixture('cli', panel(0, 0, 0, .05), [(0, 4, 4)], lamps=[lamps[0], smothered, off], suns=[[0, -1, 0]])
     import io
     stream = io.StringIO()
     with patch('bake_layers.PROGRESS', stream):
@@ -244,6 +247,13 @@ def calibrate(folder):
     steps = [json.loads(line) for line in stream.getvalue().splitlines()]
     assert any(step.get('layer') == 'lamp-001' and step.get('warning') for step in steps)
     completed = json.loads((folder / 'baked' / 'baked.json').read_text())
+    by_id = {layer['id']: layer for layer in completed['layers']}
+    assert by_id['lamp-000']['glow']['bulbs'] == [dict(position=[0, 2, 0], walls=[])]
+    assert 'glow' not in by_id['lamp-002']
+    glow_step = next(index for index, step in enumerate(steps) if step['step'] == 'bake lamp glow')
+    first_lamp = next(index for index, step in enumerate(steps) if step.get('layer') == 'lamp-000')
+    assert glow_step < first_lamp
+    assert steps[glow_step]['bulbs'] == 2
     assert next(layer for layer in completed['layers'] if layer['id'] == 'sun-00')['bytes'] == 0
     assert (folder / 'baked' / 'baked.json').is_file()
     manifest = json.loads((path / 'scene.json').read_text())

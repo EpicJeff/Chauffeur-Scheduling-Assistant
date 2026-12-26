@@ -11,7 +11,6 @@ import zlib
 
 import bpy
 from mathutils import Matrix, Vector
-from mathutils.bvhtree import BVHTree
 import numpy as np
 
 sys.dont_write_bytecode = True
@@ -20,6 +19,7 @@ from pack_layers import (BakeFolder, buried_edges, check_readback_limit, clip_la
                          correct_surface, detail_ratio, fill_gutter, gutter_map, receiver_copy_map,
                          repair_points, repair_readback, uv_double_area, with_copies)
 
+from glow_patches import GlowGeometry, lamp_glow, solid_tree, z_up
 from point_light import LUMA, filter_point_light, noisy_points, planar_point_edges, point_noise
 from point_samples import BOUNDARY_INSET, boundary_inset, legacy_inset, unit
 from surface_samples import (BASE_SAMPLES, DISPLAY_FLOOR, MAX_CHART_TEXELS, MIN_DISPLAY_ERROR, ChartCandidate,
@@ -46,11 +46,6 @@ def progress(step, started, **fields):
 
 class ReadbackError(BakeError):
     """A finished bake with light values that cannot be used."""
-
-
-def z_up(values):
-    values = np.asarray(values)
-    return np.stack((values[..., 0], -values[..., 2], values[..., 1]), axis=-1)
 
 
 class SceneExport:
@@ -206,14 +201,6 @@ def hide_from_rays(obj):
         setattr(obj, f'visible_{ray}', False)
 
 
-def solid_tree(triangles):
-    # The input already stores separate triangle corners. Welding them is
-    # expensive and the ray queries do not depend on shared vertex indices.
-    vertices = triangles.reshape(-1, 3).tolist()
-    indices = np.arange(len(vertices), dtype=np.int32).reshape(-1, 3).tolist()
-    return BVHTree.FromPolygons(vertices, indices, all_triangles=True)
-
-
 def point_burial(positions, normal, triangles, sides=None, *, tree=None):
     # Search the forward hemisphere for first hits on the inside of a solid.
     if not len(triangles):
@@ -246,7 +233,7 @@ def point_burial(positions, normal, triangles, sides=None, *, tree=None):
 
 
 class CyclesBake:
-    def __init__(self, data):
+    def __init__(self, data, *, keep_solid_tree=False):
         started = perf_counter()
         self.data = data
         bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -332,6 +319,7 @@ class CyclesBake:
         self.point_coverage = None
         solid_faces = data.pos[self.solid] if data.point_pages else None
         tree = solid_tree(solid_faces) if solid_faces is not None and len(solid_faces) else None
+        self.solid_bvh = tree if keep_solid_tree else None
         geometry = data.point_geometry()
         if geometry is not None:
             length, ids, positions, normals, triangles = geometry
@@ -1194,7 +1182,32 @@ def write_details(output, details):
 
 
 def bake_layers(data, folder):
-    bake = CyclesBake(data)
+    lamps = []
+    lamp_errors = {}
+    for index, lamp in enumerate(data.info['lamps']):
+        layer = f'lamp-{index:03}'
+        try:
+            sources = lamp_sources(lamp)
+        except BakeError as error:
+            # Report the error when its layer is reached so prior lamps can be packed.
+            lamp_errors[layer] = error
+            sources = ()
+        lamps.append((layer, lamp, sources))
+    has_glow = any(sources for _, _, sources in lamps)
+    bake = CyclesBake(data, keep_solid_tree=has_glow)
+    glow = {}
+    if has_glow:
+        started = perf_counter()
+        geometry = GlowGeometry(data, burial_tree=bake.solid_bvh, burial_mask=bake.solid)
+        bake.solid_bvh = None
+        omitted = dict(patches=0, bulbs=0)
+        for layer, lamp, sources in lamps:
+            if sources:
+                glow[layer] = lamp_glow(data, lamp, geometry, sources=sources, omitted=omitted)
+        del geometry
+        progress('bake lamp glow', started, patches=sum(len(row['patches']) for row in glow.values()),
+                 bulbs=sum(len(row['bulbs']) for row in glow.values()),
+                 omittedPatches=omitted['patches'], omittedBulbs=omitted['bulbs'])
     charts = data.info['charts']
     started = perf_counter()
     albedo, layout_coverage = bake.surface(1, 'color')
@@ -1248,11 +1261,9 @@ def bake_layers(data, folder):
             warning['warning'] = 'A lamp with positive strength lit no texels.'
         progress('pack layer', started, layer=layer, cap=cap, clipped=clipped, **warning)
 
-    for index, lamp in enumerate(data.info['lamps']):
-        layer = f'lamp-{index:03}'
-        try:
-            sources = lamp_sources(lamp)
-        except BakeError as error:
+    for layer, lamp, sources in lamps:
+        if layer in lamp_errors:
+            error = lamp_errors[layer]
             raise BakeError(f'{layer}: {error}') from error
         strength = max((source['cd'] for source in sources), default=0.)
         if sources:
@@ -1261,8 +1272,9 @@ def bake_layers(data, folder):
         else:
             rgb, coverage = None, None
         # Give dim coloured contributions more byte codes even when part of the layer clips.
+        fields = {'glow': glow[layer]} if layer in glow else {}
         save(layer, 'lamp', rgb, coverage, cap=min(16, max(4, strength / (math.pi * .25))),
-             lamp=lamp['id'], strength=strength, power=5)
+             lamp=lamp['id'], strength=strength, power=5, **fields)
     bake.light('sky')
     sky, coverage = copied_surface('sky')
     level = with_copies(bake.resampled, copies)

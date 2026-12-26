@@ -32,6 +32,10 @@ def test_examples():
                 body['models'][change['model']].update(change['set'])
             else:
                 body.update(change)
+            if 'repeatGlow' in change:
+                field = change['repeatGlow']['field']
+                glow = body['layers'][change['layer']]['glow']
+                glow[field] *= change['repeatGlow']['count']
             if change.get('reverse'):
                 body['models'].reverse()
             if valid:

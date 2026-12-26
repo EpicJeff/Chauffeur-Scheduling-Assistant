@@ -74,6 +74,36 @@ def _whole(value, minimum=0):
     return _finite(value) and minimum <= value <= _MAX_SAFE_INTEGER and int(value) == value
 
 
+def _vector(value):
+    return isinstance(value, list) and len(value) == 3 and all(map(_finite, value))
+
+
+def _glow_position(value):
+    return _vector(value) and math.hypot(*value) <= 10000
+
+
+def _valid_glow(glow):
+    if not isinstance(glow, dict) or glow.keys() != {'patches', 'bulbs'}:
+        return False
+    patches, bulbs = glow['patches'], glow['bulbs']
+    if not isinstance(patches, list) or len(patches) > 32 or not isinstance(bulbs, list) or len(bulbs) > 64:
+        return False
+    for patch in patches:
+        if (not isinstance(patch, dict) or patch.keys() != {'position', 'normal', 'h', 'e'}
+                or not _glow_position(patch['position']) or not _vector(patch['normal'])
+                or not .999 <= math.hypot(*patch['normal']) <= 1.001
+                or not _finite(patch['h']) or patch['h'] <= 0
+                or not _vector(patch['e']) or any(value < 0 for value in patch['e'])):
+            return False
+    for bulb in bulbs:
+        if (not isinstance(bulb, dict) or bulb.keys() != {'position', 'walls'}
+                or not _glow_position(bulb['position']) or not isinstance(bulb['walls'], list)
+                or len(bulb['walls']) > 2
+                or any(not _vector(wall) or math.hypot(*wall) > 1 for wall in bulb['walls'])):
+            return False
+    return True
+
+
 def validate_baked(body):
     if (not isinstance(body, dict) or body.keys() != _FIELDS
             or not _whole(body['version'], 1) or body['version'] != VERSION):
@@ -120,9 +150,12 @@ def validate_baked(body):
     across = int(page) // TILE
     for layer in body['layers']:
         kind = layer.get('kind') if isinstance(layer, dict) else None
-        encoding = {'power'} if kind == 'lamp' and layer.get('power') == 5 else set()
+        optional = {'power'} if kind == 'lamp' and layer.get('power') == 5 else set()
+        has_glow = kind == 'lamp' and 'glow' in layer
+        if has_glow:
+            optional.add('glow')
         if (not isinstance(kind, str) or kind not in _KIND_FIELDS
-                or layer.keys() != _LAYER_FIELDS | _KIND_FIELDS[kind] | encoding):
+                or layer.keys() != _LAYER_FIELDS | _KIND_FIELDS[kind] | optional):
             raise ValueError('Each baked light layer needs a valid kind and the required fields.')
         layer_id = layer['id']
         check_layer(layer_id)
@@ -137,6 +170,8 @@ def validate_baked(body):
             raise ValueError(f'The {kind} layer needs the identifier {kind}.')
         if kind == 'lamp' and (not isinstance(layer['lamp'], str) or not layer['lamp']):
             raise ValueError('A lamp layer needs a device identifier.')
+        if has_glow and not _valid_glow(layer['glow']):
+            raise ValueError('Invalid baked lamp glow.')
         if kind == 'sun':
             direction = layer['direction']
             if (not isinstance(direction, list) or len(direction) != 3
