@@ -362,6 +362,13 @@ def test_precision_and_detail():
     assert not ratio[0, 1, 6].any()
     np.testing.assert_allclose(ratio[0, 1, 7], 2)
     np.testing.assert_allclose(detail_ratio(fine, coarse, coverage, charts, clamp=False)[0, 1, 7], 3)
+    # With better coarse light in a chart, keep the pattern but not the level.
+    for i, chart in enumerate(charts):
+        chart['id'] = i
+    plain, level = (detail_ratio(fine, coarse, coverage, charts, clamp=False, level=ids) for ids in ((), {1}))
+    np.testing.assert_array_equal(level[:, :, :4], plain[:, :, :4])
+    np.testing.assert_allclose(level[:, :, 4:], plain[:, :, 4:] * 7 / 6, rtol=1e-6)
+    np.testing.assert_allclose(level[:, :, 4:][coverage[:, :, 4:]].mean(), 1, rtol=1e-6)
 
 
 def test_readback():

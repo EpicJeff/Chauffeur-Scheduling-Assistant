@@ -70,6 +70,8 @@ def chart_batches(candidates):
     groups = [(minimum, cap, rows) for minimum, cap, rows in groups if rows]
     # 7.1M texels * (1024 - 64) samples / (81 - 13) s, discounted
     # for compact targets. Reserve CPU time and setup for each invocation.
+    # A constant, not this scene's own timings, as those would change the
+    # sample counts and so the baked bytes from run to run.
     budget = int((6 - .75 - 1.75 * len(groups)) * 90_000_000)
     for index, (minimum, cap, rows) in enumerate(groups):
         allowance = int(.7 * budget) if index + 1 < len(groups) else budget

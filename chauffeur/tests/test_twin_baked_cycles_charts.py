@@ -107,6 +107,52 @@ def bounce_scene(folder):
     return scene
 
 
+def check_fallbacks(bake, albedo, coverage):
+    """Charts that keep the denoised light, and an extra pass with a bad texel."""
+    import numpy as np
+    import bake_layers
+    from pack_layers import correct_surface
+
+    charts, original = bake.data.info['charts'], bake.surface
+    reads = [original(64, mode, indirect=True)[0] for mode in ('combined', 'raw')]
+    np.divide(reads[0], albedo, out=reads[0], where=albedo > 0)
+
+    def corrected(raw):
+        light = reads[0].copy()
+        correct_surface(light, raw, coverage, charts=charts)
+        return light
+
+    def finished():
+        # The same buffers every time, as separate GPU runs differ in rounding.
+        passes = iter([reads[0] * np.where(albedo > 0, albedo, 1), reads[1].copy()])
+        with patch.object(bake, 'surface', side_effect=lambda *args, **kwargs: (next(passes), coverage.copy())):
+            return bake.surface_layer('fallback', albedo, indirect=True)[0]
+
+    # Keeping the denoised light means correcting it, against all the samples.
+    seen = []
+    def correct(clean, raw, *args, **kwargs):
+        seen.append(raw.copy())
+        return correct_surface(clean, raw, *args, **kwargs)
+    with patch.object(bake_layers, 'use_pooled', return_value=False), \
+            patch.object(bake_layers, 'correct_surface', side_effect=correct):
+        kept = finished()
+    stats = bake.last_surface_resample
+    assert stats['pooledCharts'] == 0 and stats['resampledCharts'] >= 55, stats
+    assert np.abs(seen[0] - reads[1]).max() > .01, 'the extra samples reach the correction'
+    np.testing.assert_allclose(kept, corrected(seen[0]), rtol=1e-5, atol=1e-6)
+
+    # One bad texel in the optional pass must not end the bake.
+    real = bake_layers.repair_readback
+    def spoil(rgb, *args, **kwargs):
+        rgb[tuple(np.argwhere(args[0])[0])] = np.nan
+        return real(rgb, *args, **kwargs)
+    with patch.object(bake_layers, 'repair_readback', side_effect=spoil):
+        spoiled = finished()
+    stats = bake.last_surface_resample
+    assert stats['resampledCharts'] == 0 and stats['failedPasses'] >= 1, stats
+    np.testing.assert_allclose(spoiled, corrected(reads[1]), rtol=1e-5, atol=1e-6)
+
+
 def measure_bounce(folder):
     import numpy as np
     from bake_layers import CyclesBake
@@ -145,6 +191,7 @@ def measure_bounce(folder):
     np.testing.assert_array_equal(baked[3], repeated[3])
     print(json.dumps(dict(check='bounce repeat', maxFloatDifference=float(np.max(np.abs(new - again))),
                           firstScale=baked[0], secondScale=repeated[0])), flush=True)
+    check_fallbacks(bake, albedo, coverage)
     cycles.seed = 73
     reference, _ = bake.surface(8192, indirect=True)
     cycles.seed = 0

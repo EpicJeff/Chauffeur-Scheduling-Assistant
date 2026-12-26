@@ -43,6 +43,10 @@ def progress(step, started, **fields):
           file=PROGRESS, flush=True)
 
 
+class ReadbackError(BakeError):
+    """A finished bake with light values that cannot be used."""
+
+
 def z_up(values):
     values = np.asarray(values)
     return np.stack((values[..., 0], -values[..., 2], values[..., 1]), axis=-1)
@@ -282,6 +286,7 @@ class CyclesBake:
         self.surface_faces = {}, {}
         self.small_charts = None
         self.last_readback = {}
+        self.resampled = frozenset()
         self.images = self._images('Surface', data.page, data.pages)
         self.high_images = None
         self.materials = {}
@@ -562,7 +567,7 @@ class CyclesBake:
                                                check_limit=check_limit)
             self.last_readback.update(repaired=repaired, nonFiniteValues=values)
         except ValueError as error:
-            raise BakeError(str(error)) from error
+            raise ReadbackError(str(error)) from error
         self.last_readback['readbackSeconds'] = round(perf_counter() - started, 3)
         return rgb, covered
 
@@ -621,15 +626,20 @@ class CyclesBake:
         charts = self.data.info['charts']
         if not high:
             started = perf_counter()
-            resampled = self._resample_surface(rgb, raw, covered, indirect)
+            finished = self._resample_surface(rgb, raw, covered, indirect)
             progress('resample surface', started, layer=layer, **self.last_surface_resample)
-            charts = [chart for chart in charts if chart['id'] not in resampled]
+            charts = [chart for chart in charts if chart['id'] not in finished]
         started = perf_counter()
         energy = correct_surface(rgb, raw, covered, factor=2 if high else 1, charts=charts)
         progress('correct energy', started, layer=layer, **energy)
         return rgb, covered
 
     def _resample_surface(self, clean, raw, covered, indirect):
+        """Add samples to noisy small charts. Return those whose light is final.
+
+        The others still need the energy correction, for which `raw` then
+        holds all the samples taken.
+        """
         started = perf_counter()
         if self.small_charts is None:
             self.small_charts = []
@@ -664,12 +674,20 @@ class CyclesBake:
             setup = sum(8 * w * h + 2048 * len(faces) for faces, _ in slots)
             candidates.append(ChartCandidate(chart['id'], count, cost, error, setup))
 
-        used = set()
-        pooled = mismatches = 0
+        used, pooled = set(), set()
+        mismatches = failed = 0
         passes = []
         for samples, ids in chart_batches(candidates):
             selection = [targets[i] for i in ids]
-            extra, mask, packed = self._compact_surface(selection, samples, indirect)
+            try:
+                extra, mask, packed = self._compact_surface(selection, samples, indirect)
+            except ReadbackError:
+                extra = None
+            # This pass is optional. Repairing a texel could borrow another
+            # chart's light, so leave all its charts to the usual correction.
+            if extra is None or self.last_readback['repaired']:
+                failed += 1
+                continue
             i = 0
             for chart, region, slots in selection:
                 blocks = packed[i:i + len(slots)]
@@ -683,19 +701,23 @@ class CyclesBake:
                 reference = extra[first]
                 if len(blocks) == 2:
                     second = rect_slice(blocks[1])
-                    np.copyto(reference, extra[second], where=(mask[second] & ~mask[first])[..., None])
+                    np.copyto(reference, extra[second], where=(slots[1][1] & ~slots[0][1])[..., None])
                 mask_here = covered[region]
                 denoised, base, measured = clean[region][mask_here], raw[region][mask_here], reference[mask_here]
+                accumulated = BASE_SAMPLES * base.astype(np.float64) + samples * measured.astype(np.float64)
+                light = stabilize_pool(accumulated / (BASE_SAMPLES + samples))
                 if use_pooled(denoised, base, measured, samples):
-                    accumulated = BASE_SAMPLES * base.astype(np.float64) + samples * measured.astype(np.float64)
-                    clean[region][mask_here] = stabilize_pool(accumulated / (BASE_SAMPLES + samples))
-                    pooled += 1
+                    clean[region][mask_here] = light
+                    pooled.add(chart['id'])
+                else:
+                    raw[region][mask_here] = light
                 used.add(chart['id'])
             passes.append(dict(samples=samples, charts=len(ids)))
-        self.last_surface_resample = dict(resampledCharts=len(used), pooledCharts=pooled,
-                                          coverageMismatches=mismatches, passes=passes,
+        self.last_surface_resample = dict(resampledCharts=len(used), pooledCharts=len(pooled),
+                                          coverageMismatches=mismatches, failedPasses=failed, passes=passes,
                                           resampleSeconds=round(perf_counter() - started, 3))
-        return used
+        self.resampled = frozenset(used)
+        return pooled
 
     def _compact_surface(self, selection, samples, indirect):
         data = self.data
@@ -1132,6 +1154,7 @@ def bake_layers(data, folder):
              lamp=lamp['id'], strength=strength, power=5)
     bake.light('sky')
     sky, coverage = copied_surface('sky')
+    level = bake.resampled
     # A white sky of radiance 1 cannot light a surface above 1.
     save('sky', 'sky', sky, coverage, cap=1)
     started = perf_counter()
@@ -1146,7 +1169,7 @@ def bake_layers(data, folder):
     fine, coverage = copied_surface('detail', high=True)
     del fine_albedo
     clip_layer(fine, 1)
-    detail = detail_ratio(fine, sky, coverage, charts, clamp=False)
+    detail = detail_ratio(fine, sky, coverage, charts, clamp=False, level=level)
     save('detail', 'detail', detail, coverage, cap=2)
     del sky, fine, detail
     for index, direction in enumerate(data.info['suns']):

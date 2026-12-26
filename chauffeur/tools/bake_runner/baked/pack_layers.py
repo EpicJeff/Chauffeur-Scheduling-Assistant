@@ -787,8 +787,12 @@ def correct_surface(denoised, raw, covered, factor=1, *, charts=None):
                 largestResidualChartRaw=float(chart_reference))
 
 
-def detail_ratio(high, low, coverage, charts, *, clamp=True):
-    """Compare against the coarse texels sampled at the same UV, within each chart."""
+def detail_ratio(high, low, coverage, charts, *, clamp=True, level=()):
+    """Compare against the coarse texels sampled at the same UV, within each chart.
+
+    Charts named in `level` have better coarse light than fine light. There the
+    ratio only carries the pattern: it is scaled to leave their total light alone.
+    """
     output = np.zeros_like(high)
     for chart in charts:
         page = chart['page']
@@ -804,6 +808,11 @@ def detail_ratio(high, low, coverage, charts, *, clamp=True):
         coarse_x = coarse[:, i] * (1 - u) + coarse[:, x1] * u
         reference = coarse_x[j] * (1 - v) + coarse_x[y1] * v
         multiplier = np.divide(fine, reference, out=np.ones_like(fine), where=reference > .005)
+        if level and chart['id'] in level:
+            weight = reference * coverage[rect]
+            total = float((multiplier * weight).sum(dtype=np.float64))
+            if total > 0:
+                multiplier *= float(weight.sum(dtype=np.float64)) / total
         multiplier = np.clip(multiplier, 0, 2 if clamp else None)
         output[rect] = (multiplier * coverage[rect])[..., None]
     return output
