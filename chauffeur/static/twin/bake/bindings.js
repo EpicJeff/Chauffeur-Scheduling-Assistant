@@ -17,6 +17,41 @@ function domain(mesh, role=true) {
   for(let p=mesh;p && !p.isScene && !isBakeRoot(p);p=p.parent)if(p.name)names.push(p.name);
   return JSON.stringify([role?mesh.material.name:'@yard',mesh.userData.yardPart||null,names]);
 }
+const rangesOf = mesh => mesh.geometry.userData.snapRanges || mesh.userData.snapRanges;
+const pieceKey = data => data?.pieceId != null && data.pieceId !== '' && data.kind
+  ? JSON.stringify([data.buildingId, data.kind, data.pieceId, data.bakePart ?? data.part]) : null;
+
+function pieceAt(mesh, offset) {
+  const ranges = rangesOf(mesh);
+  if (!ranges) return pieceKey(mesh.userData);
+  let lo = 0, hi = ranges.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (ranges[mid].start + ranges[mid].count <= offset) lo = mid + 1;
+    else hi = mid;
+  }
+  const range = ranges[lo];
+  return range && range.start <= offset && offset + 3 <= range.start + range.count ? pieceKey(range) : null;
+}
+
+function pieceSpans(mesh) {
+  const count = mesh.geometry.attributes.position.count;
+  const spans = [], ranges = rangesOf(mesh) ?? [{...mesh.userData, start: 0, count}];
+  let end = 0;
+  for (const range of ranges) {
+    const piece = pieceKey(range);
+    if (!piece || range.start !== end || range.count % 3) return null;
+    end += range.count;
+    if (spans.at(-1)?.[0] === piece) spans.at(-1)[1] = end;
+    else spans.push([piece, end]);
+  }
+  return end === count ? spans : null;
+}
+
+function appendTo(index, key, value) {
+  if (!index.has(key)) index.set(key, []);
+  index.get(key).push(value);
+}
 function cells(points) {
   const lo = [0,1,2].map(i => Math.floor((Math.min(...points.map(p => p.getComponent(i))) - 1e-5) / cell));
   const hi = [0,1,2].map(i => Math.floor((Math.max(...points.map(p => p.getComponent(i))) + 1e-5) / cell));
@@ -78,21 +113,53 @@ function bindHeightfield(mesh, charts, pageSize) {
 
 export function bindReceivers(atlas, meshes, pageSize) {
   const sourceMeshes=[...new Set(atlas.room.charts.flatMap(c=>[c.mesh,...(c.proxies||[]).map(p=>p.mesh)]))];
-  const sameArray=(a,b)=>a?.length===b?.length && a.every((v,i)=>v===b[i]);
+  const sameArray=(a,b)=>a===b || !!a && a.length===b?.length && a.every((v,i)=>v===b[i]);
+  const identical=(mesh,source)=>sameArray(mesh.matrixWorld.elements,source.matrixWorld.elements) &&
+    sameArray(mesh.geometry.attributes.position.array,source.geometry.attributes.position.array) &&
+    sameArray(mesh.geometry.attributes.normal?.array,source.geometry.attributes.normal?.array);
+  const roles=new Map(), places=new Map();
+  const roleOf=mesh=>{if(!roles.has(mesh))roles.set(mesh,domain(mesh));return roles.get(mesh);};
+  const placeOf=mesh=>{if(!places.has(mesh))places.set(mesh,domain(mesh,false));return places.get(mesh);};
   const matched=new Map(),heightfields=new Map(),unused=new Set(meshes);
   for(const source of sourceMeshes) {
-    const match=[...unused].find(m=>domain(m)===domain(source) &&
-      sameArray(m.matrixWorld.elements,source.matrixWorld.elements) &&
-      sameArray(m.geometry.attributes.position.array,source.geometry.attributes.position.array) &&
-      sameArray(m.geometry.attributes.normal?.array,source.geometry.attributes.normal?.array));
+    const role=roleOf(source);
+    const match=[...unused].find(m=>roleOf(m)===role && identical(m,source));
     if(match && (!source.geometry.userData.bakeHeightfield ||
         ['uv3','lmRoom','lmLightPage'].every(name=>source.geometry.attributes[name]))) {
       matched.set(source,match);unused.delete(match);continue;
     }
     if(source.geometry.userData.bakeHeightfield) {
-      const mesh=[...unused].find(m=>m.geometry.userData.bakeHeightfield && domain(m)===domain(source) &&
+      const mesh=[...unused].find(m=>m.geometry.userData.bakeHeightfield && roleOf(m)===role &&
         sameArray(m.matrixWorld.elements,source.matrixWorld.elements));
       if(mesh){heightfields.set(source,bindHeightfield(mesh,atlas.room.charts.filter(c=>c.mesh===source),pageSize));unused.delete(mesh);}
+    }
+  }
+  if (unused.size && matched.size + heightfields.size < sourceMeshes.length) {
+    // Clone the buffers for an exact, uniquely owned mesh. Leave shared pieces
+    // and meshes with possible role matches to the per-face tests below.
+    const remaining = sourceMeshes.filter(mesh => !matched.has(mesh) && !heightfields.has(mesh));
+    const remainingRoles = new Set(remaining.map(roleOf)), byPlace = new Map();
+    const refinished = [...unused].filter(mesh => !remainingRoles.has(roleOf(mesh)) &&
+      !mesh.userData.yardPart && !mesh.geometry.userData.bakeHeightfield);
+    if (refinished.length) for (const source of sourceMeshes) appendTo(byPlace, placeOf(source), source);
+    for (const mesh of refinished) {
+      const others = byPlace.get(placeOf(mesh));
+      if (!others?.length) continue;
+      const spans = pieceSpans(mesh);
+      if (!spans?.length) continue;
+      const signature = JSON.stringify(spans), keys = new Set(spans.map(([key]) => key));
+      let source;
+      for (const candidate of others) {
+        const data = rangesOf(candidate) ?? [candidate.userData];
+        if (!data.some(range => keys.has(pieceKey(range)))) continue;
+        if (source || matched.has(candidate) || heightfields.has(candidate) || candidate.geometry.userData.bakeHeightfield ||
+            !identical(mesh,candidate) || JSON.stringify(pieceSpans(candidate)) !== signature) {
+          source = null;
+          break;
+        }
+        source = candidate;
+      }
+      if (source) { matched.set(source,mesh); unused.delete(mesh); }
     }
   }
   // A drawn mesh identical to its source takes the source's attributes as they are,
@@ -122,26 +189,56 @@ export function bindReceivers(atlas, meshes, pageSize) {
       const field=heightfields.get(part.mesh);
       if(field){const faces=field.faces.get(chart);if(faces?.length)chart.receivers.push({mesh:field.mesh,faces,proxy});continue;}
       if(drawn){chart.receivers.push({mesh:drawn,faces:part.faces,proxy});continue;}
-      const g=part.mesh.geometry,role=domain(part.mesh);
+      const g=part.mesh.geometry,role=roleOf(part.mesh);
       for(const f of part.faces) {
         const points=[0,1,2].map(k=>new THREE.Vector3().fromBufferAttribute(g.attributes.position,f*3+k).applyMatrix4(part.mesh.matrixWorld));
         const uv=[0,1,2].map(k=>new THREE.Vector2().fromBufferAttribute(g.attributes.uv3,f*3+k));
-        const record={chart,points,uv,proxy,
+        const record={chart,points,uv,proxy,mesh:part.mesh,face:f,
           normal:new THREE.Triangle(...points).getNormal(new THREE.Vector3())};
         records.push(record);
         const key=faceKey(role,points);
         if(!exact.has(key))exact.set(key,[]);exact.get(key).push(record);
         record.role=role;
-        if(part.mesh.userData.yardPart){record.alias=domain(part.mesh,false);const key=faceKey(record.alias,points);
+        if(part.mesh.userData.yardPart){record.alias=placeOf(part.mesh);const key=faceKey(record.alias,points);
           if(!exact.has(key))exact.set(key,[]);exact.get(key).push(record);}
       }
     }
+  }
+  let placeExact, placeGrid;
+  function matchPlace(mesh, data, points, normal, occupiedCells) {
+    const piece = pieceKey(data);
+    if (!piece) return [];
+    if (!placeExact) {
+      placeExact = new Map();
+      placeGrid = new Map();
+      for (const record of records) {
+        const key = pieceAt(record.mesh, record.face * 3);
+        if (!key) continue;
+        const place = placeOf(record.mesh) + ':' + key;
+        appendTo(placeExact, faceKey(place, record.points), record);
+        for (const c of cells(record.points)) appendTo(placeGrid, place + ':' + c, record);
+      }
+    }
+    const place = placeOf(mesh) + ':' + piece;
+    const exact = placeExact.get(faceKey(place, points))?.filter(r => r.normal.dot(normal) > .99999);
+    if (exact?.length) return exact.every(r => r.chart === exact[0].chart) ? [[points, exact[0]]] : [];
+    const candidates = new Set(occupiedCells.flatMap(c => placeGrid.get(place + ':' + c) || []));
+    const overlaps = [];
+    for (const record of candidates) {
+      const polygon = overlap(points, record.points);
+      if (!polygon.slice(1, -1).some((p, i) => new THREE.Triangle(polygon[0], p, polygon[i + 2]).getArea() >= 1e-12)) continue;
+      // Different roles over the same drawn face need an exact, unique chart.
+      if (overlaps.length && record.role !== overlaps[0][1].role) return [];
+      overlaps.push([polygon, record]);
+    }
+    return overlaps;
   }
   for(const mesh of unused) {
     const old=mesh.geometry,attrs=Object.entries(old.attributes).filter(([k])=>!['uv3','lmRoom','lmLightPage','uv2','lmSkyPage'].includes(k));
     const output=attrs.map(()=>[]),uv=[],rooms=[],pages=[],byChart=new Map(),inverse=mesh.matrixWorld.clone().invert();
     const bary=new THREE.Vector3(),world=new THREE.Vector3();let written=0;
-    const sourceRanges=old.userData.snapRanges||mesh.userData.snapRanges,snapRanges=[];
+    const sourceRanges=rangesOf(mesh),snapRanges=[];
+    const role=roleOf(mesh),alias=mesh.userData.yardPart&&placeOf(mesh);
     let rangeIndex=0,currentRange=null,previousRange=null;
     const emit=(points,record,original,indices)=>{
       const triangle=new THREE.Triangle(...original),target=record&&new THREE.Triangle(...record.points);
@@ -176,21 +273,27 @@ export function bindReceivers(atlas, meshes, pageSize) {
       }
       const indices=[f*3,f*3+1,f*3+2],points=indices.map(i=>new THREE.Vector3().fromBufferAttribute(old.attributes.position,i).applyMatrix4(mesh.matrixWorld));
       const normal=new THREE.Triangle(...points).getNormal(new THREE.Vector3());
-      const role=domain(mesh),alias=mesh.userData.yardPart&&domain(mesh,false);
       const direct=(exact.get(faceKey(role,points))||alias&&exact.get(faceKey(alias,points)))?.find(r=>r.normal.dot(normal)>.99999);
       if(direct){emit(points,direct,points,indices);continue;}
       if(!grid.size)for(const record of records)for(const c of cells(record.points)) {
         const key=record.role+':'+c;if(!grid.has(key))grid.set(key,[]);grid.get(key).push(record);
         if(record.alias){const key=record.alias+':'+c;if(!grid.has(key))grid.set(key,[]);grid.get(key).push(record);}
       }
-      const candidates=new Set(cells(points).flatMap(c=>grid.get(role+':'+c)||alias&&grid.get(alias+':'+c)||[]));
+      const occupiedCells=cells(points);
+      const candidates=new Set(occupiedCells.flatMap(c=>grid.get(role+':'+c)||alias&&grid.get(alias+':'+c)||[]));
       let found=false;
       for(const record of candidates) {
         const polygon=overlap(points,record.points);
         if(polygon.length<3)continue;
         emit(polygon,record,points,indices);found=true;
       }
-      if(!found)emit(points,null,points,indices);
+      if(!found) {
+        let owner=sourceRanges ? currentRange : mesh.userData;
+        if(currentRange && f*3+3>currentRange.start+currentRange.count)owner=null;
+        const matches=matchPlace(mesh,owner,points,normal,occupiedCells);
+        if(matches.length)for(const [polygon,record] of matches)emit(polygon,record,points,indices);
+        else emit(points,null,points,indices);
+      }
     }
     const geometry=new THREE.BufferGeometry();
     attrs.forEach(([name,a],j)=>geometry.setAttribute(name,new THREE.Float32BufferAttribute(output[j],a.itemSize,a.normalized)));
