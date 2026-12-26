@@ -9,7 +9,7 @@ import {SOURCE_LAYER} from '../fixture_models.js';
 import {sunPosition} from '../sky/ephemeris.js';
 import {modelDirection, resolveSite} from '../sky/look.js';
 import {BAKED_ROOM} from './layout.js';
-import {budget, frontCorner, materialSkip, movingReason, pieceId, pointOwner, rounded} from './model_points.js';
+import {budget, materialSkip, movingReason, pieceId, pointOwner, rounded} from './model_points.js';
 import {compressPoints, packPoints} from './point_map.js';
 import {inTransientBakeTree, isViewingWallTop, transientBakeNode} from './scene_membership.js';
 import {resolveReceiverPlanes, viewingWallGroup} from './receiver_planes.js';
@@ -343,62 +343,6 @@ export async function coincidentCutouts(earlier, candidates, pause) {
     return matched;
 }
 
-// The exported positions are Float32. Preserve winding so an opposite-facing
-// surface, such as the back of a thin panel, remains a separate receiver.
-function orientedFaceKey(a, b, c) {
-    const points = [a, b, c].map(p => `${Math.fround(p.x)},${Math.fround(p.y)},${Math.fround(p.z)}`);
-    let first = 0;
-    for (let i = 1; i < 3; i++) if (points[i] < points[first]) first = i;
-    return `${points[first]}|${points[(first + 1) % 3]}|${points[(first + 2) % 3]}`;
-}
-
-async function unboundReceivers(charts, copies, pause) {
-    const candidates = new Map(), duplicates = new Map();
-    const triangle = new THREE.Triangle(), vertices = [triangle.a, triangle.b, triangle.c];
-    const clock = budget(pause);
-    let unboundCharts = 0, unboundChartArea = 0;
-    function read(geometry, matrix, face, mirrored = false) {
-        for (let k = 0; k < 3; k++) {
-            const offset = frontCorner(face * 3 + k, mirrored);
-            vertices[k].fromBufferAttribute(geometry.attributes.position, geometry.index?.getX(offset) ?? offset)
-                .applyMatrix4(matrix);
-        }
-    }
-    for (const chart of charts) {
-        if (!boundMaterials(chart) || materialParts(chart).length) continue;
-        unboundCharts++;
-        for (const part of [chart, ...(chart.proxies || [])]) {
-            for (const face of part.faces) {
-                read(part.mesh.geometry, part.mesh.matrixWorld, face);
-                if (part === chart) unboundChartArea += triangle.getArea();
-                if (copies.length) {
-                    const key = orientedFaceKey(...vertices);
-                    if (!candidates.has(key)) candidates.set(key, []);
-                    candidates.get(key).push({part, face});
-                }
-                if (clock.due()) await clock.yield();
-            }
-        }
-    }
-    if (candidates.size) for (const copy of copies) for (const {part, matrix} of copy.meshes) {
-        // Use the model's source triangles here. Long edges may be subdivided
-        // for the point map, but the resulting faces still cover the source.
-        for (const {start, end} of part.ranges ?? [{start: part.start, end: part.start + part.count}]) {
-            for (let offset = start; offset + 2 < end; offset += 3) {
-                read(part.geometry, matrix, offset / 3, part.mirrored);
-                const key = orientedFaceKey(...vertices);
-                for (const {part: receiver, face} of candidates.get(key) || []) {
-                    if (!duplicates.has(receiver)) duplicates.set(receiver, new Set());
-                    duplicates.get(receiver).add(face);
-                }
-                candidates.delete(key);
-                if (clock.due()) await clock.yield();
-            }
-        }
-    }
-    return {duplicates, unboundCharts, unboundChartArea};
-}
-
 // Build bakedAtlas first, then modelCopies and placePoints. The atlas marks
 // charted faces so modelCopies only assigns points to the remaining faces.
 export async function exportScene({root, atlas, copies, points, lamps, plan, site = plan.site,
@@ -517,25 +461,48 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
     }
 
     const group = name => groups.push({name, first: mats.length});
+    const receiverMaterial = mesh => bakeAuthoredMaterial(root, mesh) || mesh.material;
+    const eligibleReceiver = mesh => !inTransientBakeTree(mesh) && !isViewingWallTop(receiverMaterial(mesh));
+    const triangle = new THREE.Triangle(), vertices = [triangle.a, triangle.b, triangle.c];
+    const readFace = (geometry, face, matrix) => {
+        for (let k = 0; k < 3; k++) {
+            const offset = face * 3 + k;
+            vertices[k].fromBufferAttribute(geometry.attributes.position, geometry.index?.getX(offset) ?? offset);
+            if (matrix) vertices[k].applyMatrix4(matrix);
+        }
+    };
+    const receiverBatches = [new Map(), new Map()], chartClock = budget(pause);
+    let unboundCharts = 0, unboundChartArea = 0;
     const roomCharts = atlas.room.charts;
-    const {duplicates, unboundCharts, unboundChartArea} = await unboundReceivers(roomCharts, copies, pause);
-    const rows = [];
-    for (const proxy of [false, true]) {
-        const byMesh = new Map();
-        for (const chart of roomCharts) {
-            const parts = boundMaterials(chart) ? materialParts(chart) : [];
-            const selected = parts.length ? parts.filter(part => !!part.proxy === proxy)
-                : proxy ? chart.proxies || [] : [chart];
-            for (const part of selected) {
-                const {mesh} = part;
-                if (inTransientBakeTree(mesh) || isViewingWallTop(bakeAuthoredMaterial(root, mesh) || mesh.material)) continue;
-                if (!byMesh.has(mesh)) byMesh.set(mesh, []);
-                const skip = duplicates.get(part);
-                byMesh.get(mesh).push({chart, faces: skip ? part.faces.filter(face => !skip.has(face)) : part.faces});
+    for (const chart of roomCharts) {
+        const bound = boundMaterials(chart), selected = bound ? materialParts(chart) : null;
+        const neutral = () => [chart, ...(chart.proxies || []).map(part => ({...part, proxy: true}))];
+        const parts = (selected ?? neutral()).filter(part => part.faces.length && eligibleReceiver(part.mesh));
+        if (bound && !selected.length) {
+            const omitted = neutral().filter(part => part.faces.length && eligibleReceiver(part.mesh));
+            parts.push(...omitted.filter(part => part.mesh.userData.bakeOnlyReceiver));
+            const removed = omitted.filter(part => !part.mesh.userData.bakeOnlyReceiver);
+            if (removed.length) {
+                unboundCharts++;
+                // Report the omitted chart's primary surface area. A cover can
+                // share the same footprint and should not be counted twice.
+                if (removed.includes(chart)) for (const face of chart.faces) {
+                    readFace(chart.mesh.geometry, face, chart.mesh.matrixWorld);
+                    unboundChartArea += triangle.getArea();
+                    if (chartClock.due()) await chartClock.yield();
+                }
             }
         }
-        for (const [mesh, batches] of byMesh) {
-            const material = bakeAuthoredMaterial(root, mesh) || mesh.material;
+        for (const {mesh, faces, proxy} of parts) {
+            const byMesh = receiverBatches[Number(!!proxy)];
+            if (!byMesh.has(mesh)) byMesh.set(mesh, []);
+            byMesh.get(mesh).push({chart, faces});
+        }
+    }
+    const rows = [];
+    for (const proxy of [false, true]) {
+        for (const [mesh, batches] of receiverBatches[Number(proxy)]) {
+            const material = receiverMaterial(mesh);
             const envShare = envShareFor(mesh, material);
             const wall = viewingWallGroup(mesh);
             const cut = wall?.userData.viewingWalls === 'cut';
@@ -629,6 +596,29 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
             recordOwner(range.id, material, first);
         }
         await pause();
+    }
+    // Cut walls and heightfields have no blocker fallback. Report opaque drawn
+    // faces left out of both the receivers and the model point map.
+    const receiverOnlyMeshes = [];
+    root.traverse(node => {
+        const {geometry, userData} = node;
+        if (!node.isMesh || !geometry?.attributes.position || userData.noBake || userData.bakeOnlyReceiver ||
+            node.layers.isEnabled(31) || node.layers.isEnabled(SOURCE_LAYER)) return;
+        if ((geometry.userData.bakeHeightfield || viewingWallGroup(node)?.userData.viewingWalls === 'cut') &&
+            eligibleReceiver(node) && !materialSkip(receiverMaterial(node), node)) receiverOnlyMeshes.push(node);
+    });
+    for (const node of receiverOnlyMeshes) {
+        const {geometry} = node, {start, count} = geometry.drawRange;
+        const stop = Math.min(start + count, geometry.index?.count ?? geometry.attributes.position.count);
+        const heightfield = geometry.userData.bakeHeightfield, faces = [];
+        for (const face of facesBetween(start, stop, seen.get(node))) {
+            readFace(geometry, face);
+            const area = triangle.getArea();
+            if (heightfield ? area >= 1e-6 && Math.abs(triangle.getNormal(n).y) >= .25 : area > 0) faces.push(face);
+            if (chartClock.due()) await chartClock.yield();
+        }
+        if (faces.length) problems.push({mesh: node.name || node.type, material: receiverMaterial(node).name, faces,
+            reason: 'Drawn faces missing from baked scene'});
     }
     // Keep alpha-tested casters separate so adding fill does not change any
     // previously baked lamp, sky, bounce, or model point burial calculation.
