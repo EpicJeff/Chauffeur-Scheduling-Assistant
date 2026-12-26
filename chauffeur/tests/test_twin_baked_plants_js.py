@@ -662,6 +662,71 @@ const approx = (a, b, tol = 1e-5, msg = '') => {
         }
         pDispose.dispose();
         sharedCardGeo.dispose();
+
+        // Round 4 Finding 4: Disposing a live wrapper while its mesh stays in the scene must restore
+        //                    shared references in finally so one apply() + draw keeps crown, baked
+        //                    material and shade intact, re-uploads shade, and never frees sibling buffers.
+        {
+            const sLive = new THREE.Scene();
+            const liveGeo = plantCardPlane(2.0, 2.0, 0);
+            const live1 = new THREE.Mesh(liveGeo, bedMat);
+            const live2 = new THREE.Mesh(liveGeo, bedMat);
+            live1.position.set(-3, 0, 0);
+            live2.position.set(3, 0, 0);
+            sLive.add(live1, live2);
+
+            const pLive = createBakedPlants({renderer: glRenderer, scene: sLive});
+            pLive.apply();
+            const cLive = pLive.crowns();
+            assert.equal(cLive.length, 2, 'R4.4: both live meshes extracted as crowns');
+            const shadeVals = new Float32Array(cLive.length * 3);
+            cLive.forEach((c, i) => {
+                if (c.mesh === live1) shadeVals.set([0.25, 0.5, 0.75], i * 3);
+                else shadeVals.set([0.8, 0.85, 0.9], i * 3);
+            });
+            pLive.setCrownSun(shadeVals);
+            glRenderer.render(sLive, cam);
+
+            const lPosBuf = bufferByArray.get(liveGeo.attributes.position.array);
+            const lUvBuf = bufferByArray.get(liveGeo.attributes.uv.array);
+            const lCrownBuf = bufferByArray.get(liveGeo.attributes.plantCardCrown.array);
+            const lIdxBuf = bufferByArray.get(liveGeo.index.array);
+            const lShade1 = bufferByArray.get(live1.geometry.attributes.plantSunShade.array);
+            const lShade2 = bufferByArray.get(live2.geometry.attributes.plantSunShade.array);
+            assert.ok(lPosBuf && lUvBuf && lCrownBuf && lIdxBuf && lShade1 && lShade2);
+
+            // Dispose live1's wrapper WITHOUT removing live1 from the scene!
+            live1.geometry.dispose();
+
+            assert.equal(deletedBuffers.has(lShade1), true, 'R4.4: disposed wrapper freed its old shade buffer');
+            assert.equal(deletedBuffers.has(lPosBuf), false, 'R4.4: shared position buffer never freed');
+            assert.equal(deletedBuffers.has(lUvBuf), false, 'R4.4: shared uv buffer never freed');
+            assert.equal(deletedBuffers.has(lCrownBuf), false, 'R4.4: shared plantCardCrown buffer never freed');
+            assert.equal(deletedBuffers.has(lIdxBuf), false, 'R4.4: shared index buffer never freed');
+            assert.equal(deletedBuffers.has(lShade2), false, 'R4.4: sibling shade buffer never freed');
+
+            // Apply ONCE and draw: crown, baked material and shade must all still be there
+            pLive.apply();
+            assert.equal(live1.material.userData.bakedPlant, true, 'R4.4: live1 kept its baked material after one apply()');
+            assert.equal(pLive.crowns().length, 2, 'R4.4: live1 kept its crown after one apply()');
+            assert.equal(live1.geometry.attributes.position, liveGeo.attributes.position, 'R4.4: shared position restored');
+            assert.equal(live1.geometry.attributes.plantCardCrown, liveGeo.attributes.plantCardCrown, 'R4.4: shared crown attr restored');
+            assert.equal(live1.geometry.index, liveGeo.index, 'R4.4: shared index restored');
+            approx(live1.geometry.attributes.plantSunShade.getX(0), 0.25, 1e-4, 'R4.4: live1 shade low preserved');
+            approx(live1.geometry.attributes.plantSunShade.getY(0), 0.5, 1e-4, 'R4.4: live1 shade mid preserved');
+            approx(live1.geometry.attributes.plantSunShade.getZ(0), 0.75, 1e-4, 'R4.4: live1 shade hi preserved');
+
+            boundDuringDraw.length = 0;
+            glRenderer.render(sLive, cam);
+            const lShade1New = bufferByArray.get(live1.geometry.attributes.plantSunShade.array);
+            assert.ok(lShade1New && lShade1New !== lShade1, 'R4.4: three.js re-uploaded live1 shade buffer on next draw');
+            for (const b of boundDuringDraw) {
+                assert.equal(deletedBuffers.has(b), false, 'R4.4: draw after live dispose binds zero deleted buffers');
+            }
+            pLive.dispose();
+            liveGeo.dispose();
+        }
+
         glRenderer.dispose();
         srcGeo.dispose();
     }
@@ -1384,6 +1449,115 @@ for (const tier of ['low', 'medium', 'high', 'max']) {
         });
         assert.equal(okYard.userData.materials, okMats, 'R3.5: successful build keeps caller materials map identity');
         release(okYard);
+
+        // Round 4 Finding 2a: Late card inserted into previous.userData.materials AFTER build start
+        //                     must NOT be disposed on rejection while previous still holds it.
+        {
+            const lateKey = 'plant_card:late-probe-card';
+            const lateTex = new THREE.DataTexture(new Uint8Array([40, 120, 40, 255]), 1, 1, THREE.RGBAFormat);
+            const lateSurf = new THREE.DataTexture(new Uint8Array([128, 128, 200, 255]), 1, 1, THREE.RGBAFormat);
+            let lateMatDisposed = 0, lateTexDisposed = 0, lateSurfDisposed = 0, lateCasterDisposed = 0;
+            const lateMat = new THREE.MeshStandardMaterial({name: 'plant card: Late Probe', map: lateTex});
+            lateMat.userData.plantSurfaceMap = lateSurf;
+            lateMat.userData.plantCaster = {dispose() { lateCasterDisposed++; }};
+            lateMat.addEventListener('dispose', () => lateMatDisposed++);
+            lateTex.addEventListener('dispose', () => lateTexDisposed++);
+            lateSurf.addEventListener('dispose', () => lateSurfDisposed++);
+
+            const probeMats = new Map(prevYard.userData.materials);
+            const rejectMat = new THREE.MeshStandardMaterial({name: 'r4-2a-fail'});
+            rejectMat.userData.ready = Promise.reject(new Error('r4-2a rejection'));
+            probeMats.set('injected:r4-2a', rejectMat);
+
+            const latePlan = {
+                buildings: [],
+                site: {
+                    lot: [[-42, -42], [42, -42], [42, 42], [-42, 42]],
+                    planting: nextPlan.site.planting,
+                },
+            };
+            const pLate = buildYard(latePlan, kit, 'low', {
+                viewing: true, renderer, canPrebake: () => false, bakedPlantCards: true,
+                previous: prevYard, materials: probeMats,
+            });
+            // Insert into previous.userData.materials AFTER borrowedMaterials snapshot (terrain yielded),
+            // BEFORE the plants builder runs and copies previous.userData.materials into mats.
+            prevYard.userData.materials.set(lateKey, lateMat);
+
+            let caughtLate = false;
+            try { await pLate; } catch (e) { caughtLate = /r4-2a rejection/.test(String(e)); }
+            assert.equal(caughtLate, true, 'R4.2a: build rejected as expected');
+            assert.equal(probeMats.has(lateKey), false, 'R4.2a: build write undone from caller map');
+            assert.equal(prevYard.userData.materials.get(lateKey), lateMat, 'R4.2a: previous yard still references late card');
+            assert.equal(lateMatDisposed, 0, 'R4.2a: late card in previous yard must NOT be disposed');
+            assert.equal(lateTexDisposed, 0, 'R4.2a: late card texture in previous yard must NOT be disposed');
+            assert.equal(lateSurfDisposed, 0, 'R4.2a: late card surface map in previous yard must NOT be disposed');
+            assert.equal(lateCasterDisposed, 0, 'R4.2a: late card caster in previous yard must NOT be disposed');
+
+            prevYard.userData.materials.delete(lateKey);
+            lateMat.dispose();
+            lateTex.dispose();
+            lateSurf.dispose();
+            rejectMat.dispose();
+        }
+
+        // Round 4 Finding 2b: Build-made card retained by caller under an untouched alias key
+        //                     must NOT be disposed (nor its texture, surface map, or caster) on rejection.
+        {
+            let rejectAlias, markAliasReady, aliasReads = 0;
+            const aliasReadyAwaited = new Promise(r => { markAliasReady = r; });
+            const aliasDeferred = new Promise((_res, rej) => { rejectAlias = rej; });
+            const aliasGate = new THREE.MeshStandardMaterial({name: 'r4-2b-gate'});
+            Object.defineProperty(aliasGate.userData, 'ready', {
+                get() {
+                    aliasReads++;
+                    markAliasReady();
+                    return aliasDeferred;
+                },
+                enumerable: true, configurable: true,
+            });
+
+            const aliasMats = new Map(prevYard.userData.materials);
+            aliasMats.set('injected:r4-2b', aliasGate);
+
+            const pAlias = buildYard(nextPlan, kit, 'low', {
+                viewing: true, renderer, canPrebake: () => false, bakedPlantCards: true,
+                previous: prevYard, materials: aliasMats,
+            });
+            await aliasReadyAwaited;
+
+            const pineCardKey = [...aliasMats.keys()].find(k => k.startsWith('plant_card:') && k.includes('Pine Medium'));
+            assert.ok(pineCardKey, 'R4.2b setup: build wrote Pine Medium plant_card key');
+            const aliasedPine = aliasMats.get(pineCardKey);
+            let aliasedDisposed = 0, aliasedTexDisposed = 0, aliasedSurfDisposed = 0;
+            aliasedPine.addEventListener('dispose', () => aliasedDisposed++);
+            aliasedPine.map?.addEventListener('dispose', () => aliasedTexDisposed++);
+            aliasedPine.userData.plantSurfaceMap?.addEventListener('dispose', () => aliasedSurfDisposed++);
+            const aliasedCaster = aliasedPine.userData.plantCaster;
+            assert.ok(aliasedCaster, 'R4.2b setup: Pine card carries plantCaster');
+
+            // Caller retains the build-made card under another untouched key
+            aliasMats.set('caller:alias-pine', aliasedPine);
+
+            rejectAlias(new Error('r4-2b rejection'));
+            let caughtAlias = false;
+            try { await pAlias; } catch (e) { caughtAlias = /r4-2b rejection/.test(String(e)); }
+            assert.equal(caughtAlias, true, 'R4.2b: build rejected as expected');
+            assert.equal(aliasMats.has(pineCardKey), false, 'R4.2b: build write undone from caller map');
+            assert.equal(aliasMats.get('caller:alias-pine'), aliasedPine, 'R4.2b: caller alias stays in map');
+            assert.equal(aliasedDisposed, 0, 'R4.2b: aliased build-made card must NOT be disposed');
+            assert.equal(aliasedTexDisposed, 0, 'R4.2b: aliased build-made card texture must NOT be disposed');
+            assert.equal(aliasedSurfDisposed, 0, 'R4.2b: aliased build-made card surface map must NOT be disposed');
+            assert.equal(aliasedCaster.disposed, false, 'R4.2b: aliased build-made card caster must NOT be disposed');
+
+            // Clean up the caller-retained alias so caster pool drains cleanly
+            aliasMats.delete('caller:alias-pine');
+            aliasedPine.dispose();
+            aliasedPine.map?.dispose();
+            aliasedPine.userData.plantSurfaceMap?.dispose();
+            aliasedCaster.dispose();
+            aliasGate.dispose();
+        }
 
         oldReplacedMat.dispose();
         callerMat.dispose();

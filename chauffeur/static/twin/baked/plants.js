@@ -592,12 +592,22 @@ export function createBakedPlants({renderer = null, scene} = {}) {
         const geo = new THREE.BufferGeometry();
         syncThinGeometry(geo, source, shadeAttr);
         // Ordinary scene teardown may call wrapper.dispose() directly while siblings still draw
-        // with the shared source buffers; strip shared references before Three's dispose event fires.
+        // with the shared source buffers; strip shared references only while Three's dispose event
+        // fires, then restore them so a still-live mesh can re-upload and draw cleanly.
         geo.dispose = function() {
+            const index = this.index;
+            const attributes = this.attributes;
+            const morphAttributes = this.morphAttributes;
             this.index = null;
             this.attributes = shadeAttr ? {plantSunShade: shadeAttr} : {};
             this.morphAttributes = {};
-            THREE.BufferGeometry.prototype.dispose.call(this);
+            try {
+                THREE.BufferGeometry.prototype.dispose.call(this);
+            } finally {
+                this.index = index;
+                this.attributes = attributes;
+                this.morphAttributes = morphAttributes;
+            }
         };
         return geo;
     }

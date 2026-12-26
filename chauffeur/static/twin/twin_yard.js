@@ -1526,8 +1526,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
     ...(materials ? materials.values() : []),
     ...(previous?.userData.materials ? previous.userData.materials.values() : []),
   ]);
-  const ownedMaterials = new Map();
-  const externalMaterials = new Set();
+  const writtenMaterials = new Map();
   const writtenKeys = new Map();
   let trackingMats = true;
   const mats = new Proxy(backingMats, {
@@ -1535,17 +1534,15 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
       if (prop === 'set') {
         return (key, value) => {
           if (trackingMats) {
-            const existed = target.has(key);
-            const prev = existed ? target.get(key) : undefined;
             if (!writtenKeys.has(key)) {
-              writtenKeys.set(key, { existed, prev, value });
-              if (existed && prev && !ownedMaterials.has(prev)) externalMaterials.add(prev);
+              const existed = target.has(key);
+              writtenKeys.set(key, { existed, prev: existed ? target.get(key) : undefined, value });
             } else {
               writtenKeys.get(key).value = value;
             }
-            if (value && !borrowedMaterials.has(value) && !externalMaterials.has(value)) {
-              let keys = ownedMaterials.get(value);
-              if (!keys) { keys = []; ownedMaterials.set(value, keys); }
+            if (value) {
+              let keys = writtenMaterials.get(value);
+              if (!keys) { keys = []; writtenMaterials.set(value, keys); }
               keys.push(key);
             }
           }
@@ -1557,21 +1554,12 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
         return key => {
           if (trackingMats) {
             if (!writtenKeys.has(key) && target.has(key)) {
-              const prev = target.get(key);
-              writtenKeys.set(key, { existed: true, prev, value: DELETED_MAT });
-              if (prev && !ownedMaterials.has(prev)) externalMaterials.add(prev);
+              writtenKeys.set(key, { existed: true, prev: target.get(key), value: DELETED_MAT });
             } else if (writtenKeys.has(key)) {
               writtenKeys.get(key).value = DELETED_MAT;
             }
           }
           return target.delete(key);
-        };
-      }
-      if (prop === 'get') {
-        return key => {
-          const val = target.get(key);
-          if (trackingMats && val && !ownedMaterials.has(val)) externalMaterials.add(val);
-          return val;
         };
       }
       const value = Reflect.get(target, prop, target);
@@ -1593,17 +1581,21 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
       for (const sim of pendingSimulations.values()) sim.dispose();
       pendingSimulations = null;
     }
-    const keepMaterials = new Set(borrowedMaterials);
-    if (externalMaterials.size) {
-      for (const m of expandKeepMaterials(externalMaterials)) keepMaterials.add(m);
-    }
     if (targetMaterials) {
-      for (const m of targetMaterials.values()) {
-        if (!ownedMaterials.has(m)) {
-          for (const dep of expandKeepMaterials([m])) keepMaterials.add(dep);
-        }
+      for (const [key, rec] of writtenKeys) {
+        const stillOurs = rec.value === DELETED_MAT
+          ? !targetMaterials.has(key)
+          : (targetMaterials.has(key) && targetMaterials.get(key) === rec.value);
+        if (!stillOurs) continue;
+        if (rec.existed) targetMaterials.set(key, rec.prev);
+        else targetMaterials.delete(key);
       }
     }
+    const keepMaterials = expandKeepMaterials([
+      ...borrowedMaterials,
+      ...(materials ? materials.values() : []),
+      ...(previous?.userData.materials ? previous.userData.materials.values() : []),
+    ]);
     const materialTextures = m => [
       ...Object.values(m).filter(v => v?.isTexture),
       ...[m.userData?.plantSurfaceMap].filter(v => v?.isTexture),
@@ -1613,7 +1605,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
     const disposedMaterials = new Set();
     const castersToDispose = new Set();
     const texturesToDispose = new Set();
-    for (const [material, keys] of ownedMaterials) {
+    for (const [material, keys] of writtenMaterials) {
       if (keepMaterials.has(material) || disposedMaterials.has(material)) continue;
       disposedMaterials.add(material);
       material.dispose();
@@ -1626,16 +1618,6 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
     }
     texturesToDispose.forEach(t => t.dispose());
     castersToDispose.forEach(c => c.dispose());
-    if (targetMaterials) {
-      for (const [key, rec] of writtenKeys) {
-        const stillOurs = rec.value === DELETED_MAT
-          ? !targetMaterials.has(key)
-          : (targetMaterials.has(key) && targetMaterials.get(key) === rec.value);
-        if (!stillOurs) continue;
-        if (rec.existed) targetMaterials.set(key, rec.prev);
-        else targetMaterials.delete(key);
-      }
-    }
     if (outsideReceivers) {
       const dead = outsideReceivers;
       outsideReceivers = null;
