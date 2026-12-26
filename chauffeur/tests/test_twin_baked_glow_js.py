@@ -1369,7 +1369,10 @@ window.runGpuTests = async () => {
           wL.position.set(rayXAtWall - doorHalf - 6, 0, 0);
           const wR = new THREE.Mesh(new THREE.PlaneGeometry(12, 12), mWall);
           wR.position.set(rayXAtWall + doorHalf + 6, 0, 0);
-          scDoor.add(wL, wR);
+          // 0.3 m behind the lamp: the wall bound, interpolated over the sprite, must not push the halo behind it.
+          const back = new THREE.Mesh(new THREE.PlaneGeometry(60, 12), mWall);
+          back.position.set(0, 0, -dWall - 0.3);
+          scDoor.add(wL, wR, back);
           renderer.render(scDoor, cam);
           const doorBase = readAll(renderer);
 
