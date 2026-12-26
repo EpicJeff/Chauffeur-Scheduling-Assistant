@@ -16,12 +16,22 @@ def packing():
     from surface_samples import pack_rects, rect_slice, use_pooled
 
     # Grain shows on anything larger than a few texels, so there the samples
-    # only correct the denoised light, however far off that is. Samples
-    # without visible grain keep sharp shadows, which the denoiser smears.
-    for texels, noise, direct in ((36, .3, True), (37, .3, False), (37, .01, True)):
-        light = np.full((texels, 3), .2)
-        noisy = light * (1 + noise * np.where(np.arange(texels) % 2, 1, -1))[:, None]
-        assert use_pooled(light * 4, noisy, light, 512) == direct
+    # only correct the denoised light, unless they have no visible grain.
+    def direct(light, noise, denoised):
+        noisy = light * (1 + noise * np.where(np.arange(len(light)) % 2, 1, -1))[:, None]
+        return use_pooled(denoised, noisy, light, 512)
+
+    flat = np.full((64, 3), .2)
+    assert direct(flat[:36], .3, flat[:36] * 1.5)
+    assert not direct(flat, .3, flat * 1.5)
+    assert direct(flat, .01, flat * 1.5)
+    # The correction cannot rebuild an edge or change a level by 4 times.
+    assert direct(flat, .3, flat * 4)
+    edge = flat * (np.arange(64) % 8 > 3)[:, None]
+    smeared = np.stack([np.convolve(row, np.ones(5) / 5, 'same') for row in np.pad(
+        edge[:, 0].reshape(8, 8), ((0, 0), (2, 2)), 'edge')])[:, 2:-2].reshape(-1, 1).repeat(3, 1)
+    assert direct(edge, .3, smeared)
+    assert direct(flat, .3, flat * 0), 'there is no light to scale'
 
     charts = [dict(id=i, page=i // 4, rect=[32 * (i % 2), 32 * (i % 4 // 2), 28, 30])
               for i in range(13)]

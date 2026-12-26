@@ -9,6 +9,8 @@ MAX_CHART_TEXELS = 1200
 TINY_CHART_TEXELS = 36
 DISPLAY_FLOOR = .003
 MIN_DISPLAY_ERROR = 2 / 255
+# Squared, so three times the grain.
+GRAIN_LIMIT = 9
 
 
 @dataclass(frozen=True)
@@ -92,9 +94,10 @@ def chart_batches(candidates):
 def use_pooled(clean, raw, extra, samples):
     """Compare errors against the independent extra pass, in display levels.
 
-    On all but the smallest charts, visible grain rules the samples out. It
-    is seen before a slightly wrong level of the smooth, denoised light, and
-    the energy correction has enough texels to set that level.
+    On all but the smallest charts, visible grain is worse than a slightly
+    wrong level of the smooth, denoised light, which the energy correction can
+    set. Use the samples there only if the denoised light stays far off at the
+    best level the correction can give it, as with a smeared shadow edge.
     """
     total = BASE_SAMPLES + samples
     # E[(raw - extra)^2] = var(raw) + var(extra). With independent draws,
@@ -104,7 +107,11 @@ def use_pooled(clean, raw, extra, samples):
     pooled_error = disagreement * BASE_SAMPLES * samples / total**2
     denoised_error = display_error(clean, extra) - disagreement * BASE_SAMPLES / total
     if len(clean) > TINY_CHART_TEXELS and pooled_error > MIN_DISPLAY_ERROR**2:
-        return False
+        light = max(float(clean.sum(dtype=np.float64)), 1e-9)
+        samples_light = float((BASE_SAMPLES * raw + samples * extra).sum(dtype=np.float64)) / total
+        gain = min(max(samples_light / light, .5), 2)
+        shape_error = display_error(clean * gain, extra) - disagreement * BASE_SAMPLES / total
+        return shape_error > GRAIN_LIMIT * pooled_error
     return pooled_error <= denoised_error
 
 
