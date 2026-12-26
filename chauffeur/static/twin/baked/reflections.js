@@ -407,22 +407,69 @@ function createArrayTarget(size, layers, maxLod, formatInfo) {
     return target;
 }
 
+function drainGlErrors(gl) {
+    if (!gl?.getError || gl.isContextLost?.()) return;
+    const noError = gl.NO_ERROR ?? 0;
+    for (let i = 0; i < 16; i++) {
+        if (gl.getError() === noError) return;
+    }
+}
+
+function hasGlError(gl) {
+    if (!gl?.getError || gl.isContextLost?.()) return false;
+    return gl.getError() !== (gl.NO_ERROR ?? 0);
+}
+
+function hasValidFramebufferHandle(fb, level = 0) {
+    if (!fb) return false;
+    if (Array.isArray(fb)) {
+        const entry = fb[level];
+        if (Array.isArray(entry)) return Boolean(entry[0]);
+        return Boolean(entry);
+    }
+    return true;
+}
+
 function checkFormatComplete(renderer, size, layers, maxLod, formatInfo) {
     const gl = renderer?.getContext?.();
-    if (!gl || gl.isContextLost?.()) return {ok: true, target: createArrayTarget(size, layers, maxLod, formatInfo)};
+    if (!gl) return {ok: true, target: createArrayTarget(size, layers, maxLod, formatInfo)};
+    if (gl.isContextLost?.()) return {ok: false, target: null};
     if (!gl.getExtension?.('EXT_color_buffer_float')) return {ok: false, target: null};
     const target = createArrayTarget(size, layers, maxLod, formatInfo);
-    const ok = preserveRenderer(renderer, {queryScissor: false})(() => {
-        renderer.setRenderTarget(target, 0, 0);
-        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return false;
-        if (maxLod >= 1) {
-            renderer.setRenderTarget(target, 0, 1);
-            if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return false;
-        }
-        return true;
-    });
+    const hasProps = typeof renderer.properties?.get === 'function';
+    let ok = false;
+    try {
+        ok = preserveRenderer(renderer, {queryScissor: false})(() => {
+            drainGlErrors(gl);
+            renderer.setRenderTarget(target, 0, 0);
+            if (gl.isContextLost?.()) return false;
+            if (hasProps) {
+                const tex = renderer.properties.get(target.texture)?.__webglTexture ?? null;
+                const fb = renderer.properties.get(target)?.__webglFramebuffer ?? null;
+                if (!tex || !hasValidFramebufferHandle(fb, 0)) return false;
+            }
+            if (gl.checkFramebufferStatus && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+                return false;
+            }
+            if (maxLod >= 1) {
+                renderer.setRenderTarget(target, 0, 1);
+                if (gl.isContextLost?.()) return false;
+                if (hasProps) {
+                    const fb = renderer.properties.get(target)?.__webglFramebuffer ?? null;
+                    if (!hasValidFramebufferHandle(fb, 1)) return false;
+                }
+                if (gl.checkFramebufferStatus && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+                    return false;
+                }
+            }
+            if (hasGlError(gl)) return false;
+            return true;
+        });
+    } catch {
+        ok = false;
+    }
     if (!ok) {
-        target.dispose();
+        try { target.dispose(); } catch {}
         return {ok: false, target: null};
     }
     return {ok: true, target};
@@ -551,7 +598,7 @@ export function createReflections({
     let activeJob = null; // {place, stage, index, startMs, dstLayer, targetGen, copying, avgSync, avgPollCount, avgVal, avgFailed, staleDuringPostCube, overdueCapture}
 
     // Query GL limits once at setup (never during capture steps).
-    const glCaps = {maxFragmentUniformVectors: null, maxUniformBlockSize: null};
+    const glCaps = {maxFragmentUniformVectors: null, maxUniformBlockSize: null, maxArrayTextureLayers: null};
     {
         const gl = renderer?.getContext?.();
         if (gl && !gl.isContextLost?.() && gl.getParameter) {
@@ -561,12 +608,18 @@ export function createReflections({
             if (gl.MAX_UNIFORM_BLOCK_SIZE !== undefined) {
                 glCaps.maxUniformBlockSize = gl.getParameter(gl.MAX_UNIFORM_BLOCK_SIZE);
             }
+            if (gl.MAX_ARRAY_TEXTURE_LAYERS !== undefined) {
+                glCaps.maxArrayTextureLayers = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS);
+            }
         }
     }
     const effectiveMaxBlockBytes = (Number.isFinite(glCaps.maxUniformBlockSize) && glCaps.maxUniformBlockSize >= BYTES_PER_PLACE_SLOT)
         ? glCaps.maxUniformBlockSize
         : DEFAULT_MAX_UNIFORM_BLOCK_SIZE;
     const maxTableSlots = Math.max(1, Math.floor(effectiveMaxBlockBytes / BYTES_PER_PLACE_SLOT));
+    const maxArrayLayers = (Number.isFinite(glCaps.maxArrayTextureLayers) && glCaps.maxArrayTextureLayers >= 2)
+        ? Math.floor(glCaps.maxArrayTextureLayers)
+        : Infinity;
     let tableCap = tableCapacityFor(1, maxTableSlots);
 
     const captureScene = new THREE.Scene();
@@ -746,16 +799,18 @@ export function createReflections({
     }
 
     function allocateArrayTarget(requiredDepth) {
+        if (requiredDepth > maxArrayLayers) {
+            return {ok: false, target: null, format: formatInfo, fallback: fallbackUsed};
+        }
         let checked = checkFormatComplete(renderer, size, requiredDepth, maxLod, FORMAT_R11F);
-        if (checked.ok) {
-            return {target: checked.target, format: FORMAT_R11F, fallback: false};
+        if (checked.ok && checked.target) {
+            return {ok: true, target: checked.target, format: FORMAT_R11F, fallback: false};
         }
         checked = checkFormatComplete(renderer, size, requiredDepth, maxLod, FORMAT_RGBA16F);
-        return {
-            target: checked.target || createArrayTarget(size, requiredDepth, maxLod, FORMAT_RGBA16F),
-            format: FORMAT_RGBA16F,
-            fallback: true,
-        };
+        if (checked.ok && checked.target) {
+            return {ok: true, target: checked.target, format: FORMAT_RGBA16F, fallback: true};
+        }
+        return {ok: false, target: null, format: formatInfo, fallback: fallbackUsed};
     }
 
     function ensureAuxTargets() {
@@ -813,6 +868,12 @@ export function createReflections({
         }
         if ((!arrayTarget || currentDepth < requiredDepth) && !growthDeferred) {
             const alloc = allocateArrayTarget(requiredDepth);
+            if (!alloc.ok) {
+                growthDeferred = true;
+                metrics.growthErrors++;
+                if (arrayTarget) rebuildFreeLayers();
+                return;
+            }
             const oldArray = arrayTarget;
             cancelPendingGrowth();
             formatInfo = alloc.format;
@@ -831,7 +892,7 @@ export function createReflections({
                 rebuildFreeLayers();
             }
         }
-        ensureAuxTargets();
+        if (arrayTarget || pendingGrowth) ensureAuxTargets();
     }
 
     function abortGrowthForLostContext(g) {
@@ -865,51 +926,69 @@ export function createReflections({
             return false;
         }
         const end = Math.min(g.toCopy.length, g.cursor + GROW_LAYERS_PER_STEP);
+        const hasRendererProps = typeof renderer.properties?.get === 'function';
         let failed = false;
         let lostMid = false;
         withFullCaptureState(() => {
             try {
+                drainGlErrors(gl);
                 renderer.initRenderTarget?.(g.oldTarget);
                 renderer.initRenderTarget?.(g.newTarget);
-                const srcTex = renderer.properties?.get?.(g.oldTarget.texture)?.__webglTexture ?? null;
-                const dstTex = renderer.properties?.get?.(g.newTarget.texture)?.__webglTexture ?? null;
-                if (gl.blitFramebuffer) {
-                    renderer.state?.setScissorTest?.(false);
-                    const bindFbo = renderer.state?.bindFramebuffer
-                        ? (target, fbo) => renderer.state.bindFramebuffer(target, fbo)
-                        : (target, fbo) => gl.bindFramebuffer(target, fbo);
-                    const useRealFbos = Boolean(srcTex && dstTex && gl.framebufferTextureLayer && gl.createFramebuffer);
-                    if (useRealFbos) {
-                        if (!blitReadFbo) blitReadFbo = gl.createFramebuffer();
-                        if (!blitDrawFbo) blitDrawFbo = gl.createFramebuffer();
-                        bindFbo(gl.READ_FRAMEBUFFER, blitReadFbo);
-                        bindFbo(gl.DRAW_FRAMEBUFFER, blitDrawFbo);
-                    }
-                    try {
-                        for (let i = g.cursor; i < end; i++) {
+                if (!gl.blitFramebuffer) {
+                    if (hasRendererProps) failed = true;
+                    return;
+                }
+                const srcTex = hasRendererProps ? (renderer.properties.get(g.oldTarget.texture)?.__webglTexture ?? null) : {};
+                const dstTex = hasRendererProps ? (renderer.properties.get(g.newTarget.texture)?.__webglTexture ?? null) : {};
+                if (!srcTex || !dstTex || !gl.framebufferTextureLayer || !gl.createFramebuffer) {
+                    failed = true;
+                    return;
+                }
+                if (!blitReadFbo) blitReadFbo = gl.createFramebuffer();
+                if (!blitDrawFbo) blitDrawFbo = gl.createFramebuffer();
+                if (!blitReadFbo || !blitDrawFbo) {
+                    deleteBlitFbos();
+                    failed = true;
+                    return;
+                }
+                renderer.state?.setScissorTest?.(false);
+                const bindFbo = renderer.state?.bindFramebuffer
+                    ? (target, fbo) => renderer.state.bindFramebuffer(target, fbo)
+                    : (target, fbo) => gl.bindFramebuffer(target, fbo);
+                bindFbo(gl.READ_FRAMEBUFFER, blitReadFbo);
+                bindFbo(gl.DRAW_FRAMEBUFFER, blitDrawFbo);
+                let checkedFbo = false;
+                try {
+                    for (let i = g.cursor; i < end; i++) {
+                        if (disposed || lost || pendingGrowth !== g) break;
+                        if (gl.isContextLost?.()) { lostMid = true; break; }
+                        const p = g.toCopy[i];
+                        for (let level = 0; level <= maxLod; level++) {
                             if (disposed || lost || pendingGrowth !== g) break;
                             if (gl.isContextLost?.()) { lostMid = true; break; }
-                            const p = g.toCopy[i];
-                            for (let level = 0; level <= maxLod; level++) {
-                                if (disposed || lost || pendingGrowth !== g) break;
-                                if (gl.isContextLost?.()) { lostMid = true; break; }
-                                const dim = size >> level;
-                                if (useRealFbos) {
-                                    gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, srcTex, level, p.layer);
-                                    gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, dstTex, level, p.layer);
+                            const dim = size >> level;
+                            gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, srcTex, level, p.layer);
+                            gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, dstTex, level, p.layer);
+                            if (!checkedFbo && gl.checkFramebufferStatus) {
+                                checkedFbo = true;
+                                if (gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE
+                                    || gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+                                    failed = true;
+                                    break;
                                 }
-                                gl.blitFramebuffer(0, 0, dim, dim, 0, 0, dim, dim, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-                                if (gl.isContextLost?.()) { lostMid = true; break; }
                             }
-                            if (lostMid) break;
+                            gl.blitFramebuffer(0, 0, dim, dim, 0, 0, dim, dim, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+                            if (gl.isContextLost?.()) { lostMid = true; break; }
                         }
-                    } finally {
-                        if (useRealFbos && !gl.isContextLost?.()) {
-                            bindFbo(gl.READ_FRAMEBUFFER, null);
-                            bindFbo(gl.DRAW_FRAMEBUFFER, null);
-                        }
+                        if (failed || lostMid) break;
+                    }
+                } finally {
+                    if (!gl.isContextLost?.()) {
+                        bindFbo(gl.READ_FRAMEBUFFER, null);
+                        bindFbo(gl.DRAW_FRAMEBUFFER, null);
                     }
                 }
+                if (!failed && !lostMid && hasGlError(gl)) failed = true;
             } catch {
                 failed = true;
             }
@@ -977,22 +1056,30 @@ export function createReflections({
 
     syncPlaceUniforms();
 
-    // Scheduler & warmup state (tracked by exact renderer program key)
+    // Scheduler & warmup state: one owner (targets + programs)
+    const BG_TARGET = Object.freeze({role: 'background'});
+    const utilitySpecs = [
+        {id: foldMesh, role: 'utility', mesh: foldMesh, material: foldMat, fallbackKey: foldMat.name},
+        {id: blurMesh, role: 'utility', mesh: blurMesh, material: blurMat, fallbackKey: blurMat.name},
+        {id: copyMesh, role: 'utility', mesh: copyMesh, material: copyMat, fallbackKey: copyMat.name},
+        {id: avgMesh, role: 'utility', mesh: avgMesh, material: avgMat, fallbackKey: avgMat.name},
+    ];
     let dirtyPlaces = new Set();
     let debounceUntil = 0;
     let firstRequestAt = null;
     let captureWarmed = false;
-    let warmupQueue = null;
-    let warmupPending = []; // {program, key, submittedAt, item}
-    let warmupDrawQueue = []; // {program, key, item}
-    let warmupKeys = new Set();
-    let programStates = new Map(); // exactKey -> {state: 'waiting'|'ready'|'timed_out', program, contextGen, formatName}
-    let keyMeshes = new Map(); // exactKey -> Set<Object3D>
-    let meshKeys = new Map(); // Object3D -> Set<string>
-    let warmedMeshMaterials = new Map(); // Object3D -> Material
-    let warmedBgTexture = null;
-    let utilityKeys = new Set();
-    let backgroundKeysByTex = new Map(); // Texture -> Set<string>
+    const targets = new Map();       // targetId (utilityMesh | BG_TARGET | sceneMesh) -> TargetRecord
+    const programs = new Map();      // exactKey -> {state: 'waiting'|'linked'|'ready'|'timed_out', program, submittedAt, contextGen, formatName}
+    const linkingKeys = new Set();   // exactKeys currently in state 'waiting'
+    const warmupQueue = [];          // TargetRecords in state 'queued'
+    const warmupDrawQueue = [];      // TargetRecords in state 'draw_ready'
+    const invalidatedKeysScratch = [];
+    const neededKeysScratch = new Set();
+    const singleMeshList = [null];
+    const singleMaterialMap = new Map();
+    const singleBgList = [null];
+    let reconcileEpoch = 0;
+    let programsNeedPrune = false;
     let utilityTimedOut = false;
     let pendingTableRefresh = false;
 
@@ -1007,6 +1094,7 @@ export function createReflections({
         captures: 0,
         swaps: 0,
         lastStepMs: 0,
+        lastReconcileMs: 0,
         lastPlaceMs: 0,
         lastFaceDraws: 0,
         lastFaceTriangles: 0,
@@ -1072,77 +1160,157 @@ export function createReflections({
         }
     }
 
+    function isProgramDestroyed(prog) {
+        if (!prog) return false;
+        if (Object.hasOwn(prog, 'usedTimes') && prog.usedTimes <= 0) return true;
+        if (Object.hasOwn(prog, 'program') && prog.program === undefined) return true;
+        return false;
+    }
+
     function isWarmEntryValid(entry) {
         if (!entry || entry.state !== 'ready' || entry.contextGen !== contextGen || entry.formatName !== formatInfo.name) {
             return false;
         }
-        if (entry.program && Object.hasOwn(entry.program, 'usedTimes') && entry.program.usedTimes <= 0) return false;
+        if (isProgramDestroyed(entry.program)) return false;
         return programReady(entry.program);
     }
 
-    function recordMeshKey(mesh, key) {
-        let meshes = keyMeshes.get(key);
-        if (!meshes) { meshes = new Set(); keyMeshes.set(key, meshes); }
-        meshes.add(mesh);
-        let keys = meshKeys.get(mesh);
-        if (!keys) { keys = new Set(); meshKeys.set(mesh, keys); }
-        keys.add(key);
+    function removeFromArray(arr, item) {
+        const idx = arr.indexOf(item);
+        if (idx >= 0) arr.splice(idx, 1);
     }
 
-    function clearMeshKeys(mesh) {
-        const oldKeys = meshKeys.get(mesh);
-        if (!oldKeys) return;
-        for (const k of oldKeys) {
-            const set = keyMeshes.get(k);
-            if (set) {
-                set.delete(mesh);
-                if (set.size === 0) keyMeshes.delete(k);
-            }
+    function queueTarget(rec) {
+        if (rec.status === 'draw_ready') removeFromArray(warmupDrawQueue, rec);
+        if (rec.keys.length) {
+            rec.keys.length = 0;
+            programsNeedPrune = true;
         }
-        meshKeys.delete(mesh);
+        rec.submittedMaterial = null;
+        rec.submittedTexture = null;
+        if (rec.status !== 'queued') {
+            rec.status = 'queued';
+            warmupQueue.push(rec);
+        }
+        captureWarmed = false;
+    }
+
+    function clearTargetRefs(rec) {
+        rec.keys.length = 0;
+        rec.mesh = null;
+        rec.material = null;
+        rec.texture = null;
+        rec.submittedMaterial = null;
+        rec.submittedTexture = null;
+        rec.status = 'removed';
+    }
+
+    function dropTarget(rec) {
+        if (rec.status === 'queued') removeFromArray(warmupQueue, rec);
+        else if (rec.status === 'draw_ready') removeFromArray(warmupDrawQueue, rec);
+        targets.delete(rec.id);
+        if (rec.keys.length) programsNeedPrune = true;
+        clearTargetRefs(rec);
+    }
+
+    function abortWarmupOnUtilityTimeout() {
+        warmupQueue.length = 0;
+        warmupDrawQueue.length = 0;
+        linkingKeys.clear();
+        captureWarmed = true;
+        cancelActiveJob(false);
+        return false;
+    }
+
+    function evaluateTargetStatus(rec) {
+        if (rec.status === 'queued' || rec.status === 'removed') return;
+        if (rec.keys.length === 0) {
+            if (rec.status === 'draw_ready') removeFromArray(warmupDrawQueue, rec);
+            rec.status = 'ready';
+            return;
+        }
+        let hasWaiting = false;
+        let hasLinked = false;
+        let hasTimedOut = false;
+        let hasMissing = false;
+        for (let i = 0; i < rec.keys.length; i++) {
+            const entry = programs.get(rec.keys[i]);
+            if (!entry) { hasMissing = true; break; }
+            if (entry.state === 'timed_out') hasTimedOut = true;
+            else if (entry.state === 'waiting') hasWaiting = true;
+            else if (entry.state === 'linked') hasLinked = true;
+        }
+        if (hasMissing) {
+            queueTarget(rec);
+            return;
+        }
+        if (hasTimedOut) {
+            if (rec.status === 'draw_ready') removeFromArray(warmupDrawQueue, rec);
+            rec.status = 'timed_out';
+            if (rec.role === 'utility') utilityTimedOut = true;
+            return;
+        }
+        if (hasWaiting) {
+            if (rec.status === 'draw_ready') removeFromArray(warmupDrawQueue, rec);
+            rec.status = 'linking';
+            return;
+        }
+        if (hasLinked) {
+            if (rec.status !== 'draw_ready') {
+                rec.status = 'draw_ready';
+                warmupDrawQueue.push(rec);
+            }
+            return;
+        }
+        if (rec.status === 'draw_ready') removeFromArray(warmupDrawQueue, rec);
+        rec.status = 'ready';
     }
 
     function isMeshCaptureReady(mesh) {
         if (!renderer?.createProgramWarmup) return true;
-        if (warmedMeshMaterials.get(mesh) !== mesh.material) return false;
-        const keys = meshKeys.get(mesh);
-        if (!keys || keys.size === 0) return false;
-        for (const k of keys) {
-            if (programStates.get(k)?.state !== 'ready') return false;
+        const rec = targets.get(mesh);
+        if (!rec || rec.status !== 'ready' || rec.keys.length === 0
+            || rec.material !== mesh.material || rec.submittedMaterial !== mesh.material) {
+            return false;
+        }
+        for (let i = 0; i < rec.keys.length; i++) {
+            if (programs.get(rec.keys[i])?.state !== 'ready') return false;
         }
         return true;
     }
 
     function isBackgroundReady(bgTex) {
         if (!bgTex?.isTexture || !renderer?.createProgramWarmup) return true;
-        const keys = backgroundKeysByTex.get(bgTex);
-        if (!keys || keys.size === 0) return false;
-        for (const k of keys) {
-            if (programStates.get(k)?.state !== 'ready') return false;
+        const rec = targets.get(BG_TARGET);
+        if (!rec || rec.status !== 'ready' || rec.keys.length === 0
+            || rec.texture !== bgTex || rec.submittedTexture !== bgTex) {
+            return false;
+        }
+        for (let i = 0; i < rec.keys.length; i++) {
+            if (programs.get(rec.keys[i])?.state !== 'ready') return false;
         }
         return true;
     }
 
     function resetWarmup({dropAll = false} = {}) {
         captureWarmed = false;
-        warmupQueue = null;
-        warmupPending = [];
-        warmupDrawQueue = [];
-        warmupKeys = new Set();
-        keyMeshes.clear();
-        meshKeys.clear();
-        warmedMeshMaterials.clear();
-        warmedBgTexture = null;
-        utilityKeys.clear();
-        backgroundKeysByTex.clear();
+        warmupQueue.length = 0;
+        warmupDrawQueue.length = 0;
+        linkingKeys.clear();
+        for (const rec of targets.values()) clearTargetRefs(rec);
+        targets.clear();
         utilityTimedOut = false;
+        programsNeedPrune = false;
+        captureScene.background = null;
+        captureScene.fog = null;
+        warmScene.background = null;
+        warmScene.fog = null;
         if (dropAll) {
-            programStates.clear();
+            programs.clear();
         } else {
-            // Keep still-valid ready programs across frame rebuilds; drop timed-out and waiting keys so they try once more.
-            for (const [k, entry] of [...programStates]) {
-                if (isWarmEntryValid(entry)) warmupKeys.add(k);
-                else programStates.delete(k);
+            // Keep still-valid ready programs across frame rebuilds; drop timed-out, waiting and linked entries so they try once more.
+            for (const [k, entry] of programs) {
+                if (!isWarmEntryValid(entry)) programs.delete(k);
             }
         }
     }
@@ -1187,60 +1355,44 @@ export function createReflections({
         return visible[0];
     }
 
-    function scratchDrawSceneMesh(mesh, faceCam, captureBg) {
-        if (!scratchCubeTarget || !renderer) return;
-        const geo = mesh.geometry;
-        const savedStart = geo?.drawRange?.start ?? 0;
-        const savedCount = geo?.drawRange?.count ?? Infinity;
-        const savedInstCount = mesh.isInstancedMesh ? mesh.count : 0;
-        try {
-            if (mesh.isInstancedMesh) mesh.count = Math.min(1, savedInstCount);
-            if (geo?.drawRange) geo.setDrawRange(0, Math.min(3, geo.index?.count ?? geo.attributes?.position?.count ?? 3));
-            warmScene.background = captureBg;
-            warmScene.fog = scene?.fog ?? null;
-            warmScene.children.length = 0;
-            warmScene.children.push(mesh);
-            renderer.autoClear = true;
-            renderer.setRenderTarget(scratchCubeTarget, 0, 0);
-            renderer.setClearColor(0x000000, 1);
-            renderer.clear(true, true, false);
-            renderer.render(warmScene, faceCam);
-        } finally {
-            warmScene.children.length = 0;
-            if (geo?.drawRange) geo.setDrawRange(savedStart, savedCount);
-            if (mesh.isInstancedMesh) mesh.count = savedInstCount;
+    function scratchDrawTarget(rec) {
+        if (!renderer) return;
+        const smallestStage = stageMips[maxLod] || stageMips[0];
+        const faceCam = cubeCamera.children[0];
+        if (rec.role === 'utility') {
+            if (rec.mesh === foldMesh) {
+                foldMat.uniforms.cubeMap.value = cubeTarget.texture;
+                foldMat.uniforms.dstSize.value = smallestStage.width;
+                renderer.autoClear = false;
+                renderer.setRenderTarget(smallestStage);
+                renderer.render(foldScene, orthoCam);
+            } else if (rec.mesh === blurMesh) {
+                blurMat.uniforms.srcOct.value = stageMips[0].texture;
+                blurMat.uniforms.srcSize.value = size;
+                blurMat.uniforms.dstSize.value = smallestStage.width;
+                blurMat.uniforms.alpha2.value = 0.05;
+                renderer.autoClear = false;
+                renderer.setRenderTarget(smallestStage);
+                renderer.render(blurScene, orthoCam);
+            } else if (rec.mesh === copyMesh) {
+                copyMat.uniforms.srcOct.value = smallestStage.texture;
+                scratchArrayTarget.viewport.set(0, 0, scratchArrayTarget.width, scratchArrayTarget.height);
+                renderer.autoClear = false;
+                renderer.setRenderTarget(scratchArrayTarget, 0, 0);
+                renderer.render(copyScene, orthoCam);
+            } else if (rec.mesh === avgMesh) {
+                avgMat.uniforms.srcOct.value = smallestStage.texture;
+                avgMat.uniforms.srcSize.value = smallestStage.width;
+                renderer.autoClear = false;
+                renderer.setRenderTarget(avgTarget);
+                renderer.render(avgScene, orthoCam);
+            }
+            return;
         }
-    }
-
-    function enqueueMeshWarmup(mesh, mat, faceCam) {
-        clearMeshKeys(mesh);
-        warmedMeshMaterials.set(mesh, mat);
-        warmupQueue.push({
-            role: 'mesh',
-            fallbackKey: mat?.name || mat?.customProgramCacheKey?.() || `mesh:${mesh.id}`,
-            meshes: [mesh],
-            materials: new Map([[mesh, mat]]),
-            warmScene: captureScene,
-            warmCam: faceCam,
-            target: scratchCubeTarget,
-            scratchDraw() { scratchDrawSceneMesh(mesh, faceCam, null); },
-        });
-    }
-
-    function enqueueBgWarmup(captureBg, faceCam) {
-        warmedBgTexture = captureBg;
-        warmupQueue.push({
-            role: 'background',
-            fallbackKey: `bg:${captureBg.id}`,
-            bgTexture: captureBg,
-            meshes: [],
-            materials: new Map(),
-            warmScene: captureScene,
-            warmCam: faceCam,
-            target: scratchCubeTarget,
-            background: [captureBg],
-            scratchDraw() {
-                warmScene.background = captureBg;
+        if (rec.role === 'background') {
+            if (!scratchCubeTarget || !rec.texture) return;
+            try {
+                warmScene.background = rec.texture;
                 warmScene.fog = scene?.fog ?? null;
                 warmScene.children.length = 0;
                 renderer.autoClear = true;
@@ -1248,280 +1400,381 @@ export function createReflections({
                 renderer.setClearColor(0x000000, 1);
                 renderer.clear(true, true, false);
                 renderer.render(warmScene, faceCam);
-            },
-        });
-    }
-
-    function initWarmupQueue() {
-        warmupQueue = [];
-        warmupPending = [];
-        warmupDrawQueue = [];
-        warmupKeys = new Set();
-        keyMeshes.clear();
-        meshKeys.clear();
-        warmedMeshMaterials.clear();
-        warmedBgTexture = null;
-        utilityKeys.clear();
-        backgroundKeysByTex.clear();
-        utilityTimedOut = false;
-        for (const [k, entry] of [...programStates]) {
-            if (isWarmEntryValid(entry)) warmupKeys.add(k);
-            else if (entry.state === 'timed_out') warmupKeys.add(k);
-            else programStates.delete(k);
-        }
-        if (!renderer?.createProgramWarmup) {
-            captureWarmed = true;
+            } finally {
+                warmScene.background = null;
+                warmScene.fog = null;
+                warmScene.children.length = 0;
+            }
             return;
         }
-        ensureAuxTargets();
-        const smallestStage = stageMips[maxLod] || stageMips[0];
-        const faceCam = cubeCamera.children[0];
-        const captureBg = sky?.() ?? scene?.background ?? null;
-
-        // 1. Utility fullscreen passes (fold, blur, copy, avg)
-        foldMat.uniforms.cubeMap.value = cubeTarget.texture;
-        blurMat.uniforms.srcOct.value = stageMips[0].texture;
-        copyMat.uniforms.srcOct.value = stageMips[0].texture;
-        avgMat.uniforms.srcOct.value = stageMips[Math.max(0, maxLod - 1)].texture;
-        warmupQueue.push(
-            {
-                role: 'utility', fallbackKey: foldMat.name,
-                meshes: [foldMesh], materials: new Map([[foldMesh, foldMat]]),
-                warmScene: foldScene, warmCam: orthoCam, target: stageMips[0],
-                scratchDraw() {
-                    foldMat.uniforms.cubeMap.value = cubeTarget.texture;
-                    foldMat.uniforms.dstSize.value = smallestStage.width;
-                    renderer.autoClear = false;
-                    renderer.setRenderTarget(smallestStage);
-                    renderer.render(foldScene, orthoCam);
-                },
-            },
-            {
-                role: 'utility', fallbackKey: blurMat.name,
-                meshes: [blurMesh], materials: new Map([[blurMesh, blurMat]]),
-                warmScene: blurScene, warmCam: orthoCam, target: stageMips[Math.min(1, maxLod)],
-                scratchDraw() {
-                    blurMat.uniforms.srcOct.value = stageMips[0].texture;
-                    blurMat.uniforms.srcSize.value = size;
-                    blurMat.uniforms.dstSize.value = smallestStage.width;
-                    blurMat.uniforms.alpha2.value = 0.05;
-                    renderer.autoClear = false;
-                    renderer.setRenderTarget(smallestStage);
-                    renderer.render(blurScene, orthoCam);
-                },
-            },
-            {
-                role: 'utility', fallbackKey: copyMat.name,
-                meshes: [copyMesh], materials: new Map([[copyMesh, copyMat]]),
-                warmScene: copyScene, warmCam: orthoCam, target: scratchArrayTarget,
-                scratchDraw() {
-                    copyMat.uniforms.srcOct.value = smallestStage.texture;
-                    scratchArrayTarget.viewport.set(0, 0, scratchArrayTarget.width, scratchArrayTarget.height);
-                    renderer.autoClear = false;
-                    renderer.setRenderTarget(scratchArrayTarget, 0, 0);
-                    renderer.render(copyScene, orthoCam);
-                },
-            },
-            {
-                role: 'utility', fallbackKey: avgMat.name,
-                meshes: [avgMesh], materials: new Map([[avgMesh, avgMat]]),
-                warmScene: avgScene, warmCam: orthoCam, target: avgTarget,
-                scratchDraw() {
-                    avgMat.uniforms.srcOct.value = smallestStage.texture;
-                    avgMat.uniforms.srcSize.value = smallestStage.width;
-                    renderer.autoClear = false;
-                    renderer.setRenderTarget(avgTarget);
-                    renderer.render(avgScene, orthoCam);
-                },
-            },
-        );
-
-        // 2. Sky background program (if sky/background is a texture)
-        if (captureBg?.isTexture) enqueueBgWarmup(captureBg, faceCam);
-
-        // 3. Scene capture meshes (plain Baked batches, rich-as-plain capture batches, and Baked plant cards)
-        const targets = boundFrame?.captureWarmupTargets?.();
-        if (targets?.meshes?.length) {
-            captureScene.background = captureBg;
-            captureScene.fog = scene?.fog ?? null;
-            for (const mesh of targets.meshes) {
-                const mat = targets.materials.get(mesh) || mesh.material;
-                enqueueMeshWarmup(mesh, mat, faceCam);
+        if (rec.role === 'mesh' && rec.mesh && scratchCubeTarget) {
+            const mesh = rec.mesh;
+            const geo = mesh.geometry;
+            const savedStart = geo?.drawRange?.start ?? 0;
+            const savedCount = geo?.drawRange?.count ?? Infinity;
+            const savedInstCount = mesh.isInstancedMesh ? mesh.count : 0;
+            try {
+                if (mesh.isInstancedMesh) mesh.count = Math.min(1, savedInstCount);
+                if (geo?.drawRange) geo.setDrawRange(0, Math.min(3, geo.index?.count ?? geo.attributes?.position?.count ?? 3));
+                warmScene.background = null;
+                warmScene.fog = scene?.fog ?? null;
+                warmScene.children.length = 0;
+                warmScene.children.push(mesh);
+                renderer.autoClear = true;
+                renderer.setRenderTarget(scratchCubeTarget, 0, 0);
+                renderer.setClearColor(0x000000, 1);
+                renderer.clear(true, true, false);
+                renderer.render(warmScene, faceCam);
+            } finally {
+                warmScene.children.length = 0;
+                warmScene.background = null;
+                warmScene.fog = null;
+                if (geo?.drawRange) geo.setDrawRange(savedStart, savedCount);
+                if (mesh.isInstancedMesh) mesh.count = savedInstCount;
             }
         }
     }
 
-    function syncLateWarmupTargets() {
-        if (!renderer?.createProgramWarmup || !captureWarmed || utilityTimedOut) return false;
-        ensureAuxTargets();
-        const faceCam = cubeCamera.children[0];
-        const captureBg = sky?.() ?? scene?.background ?? null;
-        let added = false;
-        if (captureBg?.isTexture && captureBg !== warmedBgTexture) {
-            if (!warmupQueue) warmupQueue = [];
-            enqueueBgWarmup(captureBg, faceCam);
-            added = true;
+    function upsertWarmupTarget(id, role, mesh, material, texture, epoch) {
+        let rec = targets.get(id);
+        if (!rec) {
+            const fallbackKey = role === 'background'
+                ? `bg:${texture.id}`
+                : (material?.name || material?.customProgramCacheKey?.() || `mesh:${mesh.id}`);
+            rec = {
+                id, role, mesh, material, texture,
+                keys: [], status: 'new',
+                submittedMaterial: null, submittedTexture: null,
+                seenEpoch: epoch, fallbackKey,
+            };
+            targets.set(id, rec);
+            queueTarget(rec);
+            return 0;
         }
-        const targets = boundFrame?.captureWarmupTargets?.();
-        if (targets?.meshes?.length) {
-            captureScene.background = captureBg;
-            captureScene.fog = scene?.fog ?? null;
-            for (const mesh of targets.meshes) {
-                const mat = targets.materials.get(mesh) || mesh.material;
-                if (warmedMeshMaterials.get(mesh) !== mat) {
-                    if (!warmupQueue) warmupQueue = [];
-                    enqueueMeshWarmup(mesh, mat, faceCam);
-                    added = true;
-                }
+        const counted = rec.seenEpoch !== epoch ? 1 : 0;
+        rec.seenEpoch = epoch;
+        const stale = role === 'background'
+            ? rec.texture !== texture
+            : (rec.material !== material || (rec.submittedMaterial !== null && mesh.material !== rec.submittedMaterial));
+        if (stale) {
+            rec.material = material;
+            rec.texture = texture;
+            rec.fallbackKey = role === 'background'
+                ? `bg:${texture.id}`
+                : (material?.name || material?.customProgramCacheKey?.() || `mesh:${mesh.id}`);
+            queueTarget(rec);
+        }
+        return counted;
+    }
+
+    function reconcileWarmup() {
+        const t0 = performance.now();
+        if (!renderer?.createProgramWarmup || utilityTimedOut) {
+            captureWarmed = true;
+            metrics.lastReconcileMs = performance.now() - t0;
+            return false;
+        }
+        ensureAuxTargets();
+        reconcileEpoch++;
+        const epoch = reconcileEpoch;
+        const prevTargetCount = targets.size;
+        let seenExisting = 0;
+
+        // Scan live targets (utility passes, optional texture background, frame capture targets).
+        // Zero allocation when nothing changed.
+        for (let i = 0; i < utilitySpecs.length; i++) {
+            const spec = utilitySpecs[i];
+            seenExisting += upsertWarmupTarget(spec.id, 'utility', spec.mesh, spec.material, null, epoch);
+        }
+
+        const captureBg = sky?.() ?? scene?.background ?? null;
+        if (captureBg?.isTexture) {
+            seenExisting += upsertWarmupTarget(BG_TARGET, 'background', null, null, captureBg, epoch);
+        }
+
+        const frameTargets = boundFrame?.captureWarmupTargets?.();
+        const meshes = frameTargets?.meshes;
+        const matMap = frameTargets?.materials;
+        if (meshes) {
+            for (let i = 0; i < meshes.length; i++) {
+                const mesh = meshes[i];
+                const mat = matMap?.get(mesh) || mesh.material;
+                seenExisting += upsertWarmupTarget(mesh, 'mesh', mesh, mat, null, epoch);
             }
         }
-        if (added) captureWarmed = false;
-        return added;
+
+        // 1. Remove departed targets with their queued and pending work.
+        if (seenExisting < prevTargetCount) {
+            for (const rec of targets.values()) {
+                if (rec.seenEpoch !== epoch) dropTarget(rec);
+            }
+        }
+
+        // 2. Remove ready programs that are no longer valid (and any destroyed waiting/linked programs).
+        //    Requeue every live target that needs a removed key.
+        invalidatedKeysScratch.length = 0;
+        for (const [key, entry] of programs) {
+            if (entry.state === 'ready' && !isWarmEntryValid(entry)) {
+                programs.delete(key);
+                invalidatedKeysScratch.push(key);
+            } else if ((entry.state === 'waiting' || entry.state === 'linked') && isProgramDestroyed(entry.program)) {
+                programs.delete(key);
+                linkingKeys.delete(key);
+                invalidatedKeysScratch.push(key);
+            }
+        }
+        if (invalidatedKeysScratch.length > 0) {
+            for (const rec of targets.values()) {
+                if (rec.status === 'queued' || rec.keys.length === 0) continue;
+                let affected = false;
+                for (let i = 0; i < rec.keys.length; i++) {
+                    if (invalidatedKeysScratch.includes(rec.keys[i])) { affected = true; break; }
+                }
+                if (affected) queueTarget(rec);
+            }
+            invalidatedKeysScratch.length = 0;
+            programsNeedPrune = true;
+        }
+
+        // 4. Remove program entries no live target needs, unless the program is still alive.
+        if (programsNeedPrune) {
+            neededKeysScratch.clear();
+            for (const rec of targets.values()) {
+                for (let i = 0; i < rec.keys.length; i++) neededKeysScratch.add(rec.keys[i]);
+            }
+            for (const [key, entry] of programs) {
+                if (neededKeysScratch.has(key)) continue;
+                if (entry.state === 'ready' && isWarmEntryValid(entry)) continue;
+                programs.delete(key);
+                linkingKeys.delete(key);
+            }
+            neededKeysScratch.clear();
+            programsNeedPrune = false;
+        }
+
+        captureWarmed = warmupQueue.length === 0 && linkingKeys.size === 0 && warmupDrawQueue.length === 0;
+        metrics.lastReconcileMs = performance.now() - t0;
+        return !captureWarmed;
+    }
+
+    function targetStillCurrentForDraw(rec) {
+        if (targets.get(rec.id) !== rec || rec.status !== 'draw_ready') return false;
+        if (rec.role === 'background') {
+            const curBg = sky?.() ?? scene?.background ?? null;
+            if (!rec.texture || rec.texture !== rec.submittedTexture || curBg !== rec.submittedTexture) return false;
+        } else {
+            if (!rec.mesh || rec.material !== rec.submittedMaterial || rec.mesh.material !== rec.submittedMaterial) return false;
+        }
+        for (let i = 0; i < rec.keys.length; i++) {
+            const entry = programs.get(rec.keys[i]);
+            if (!entry || (entry.state !== 'linked' && entry.state !== 'ready') || isProgramDestroyed(entry.program)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     function stepWarmup() {
         if (captureWarmed) return false;
-        if (!warmupQueue) initWarmupQueue();
-        if (captureWarmed) return false;
+        if (utilityTimedOut) { captureWarmed = true; return false; }
 
         const now = clock();
 
-        // 1. Poll active async links; move finished ones to first-draw queue and time out stuck ones after 20 s.
-        if (warmupPending.length) {
-            const stillLinking = [];
-            for (const entry of warmupPending) {
-                if (programReady(entry.program)) {
+        // 1. Poll active async links; move finished keys to 'linked' and time out stuck ones after 20 s.
+        if (linkingKeys.size > 0) {
+            let stateChanged = false;
+            for (const key of [...linkingKeys]) {
+                const entry = programs.get(key);
+                if (!entry || entry.state !== 'waiting') {
+                    linkingKeys.delete(key);
+                    continue;
+                }
+                if (isProgramDestroyed(entry.program)) {
+                    programs.delete(key);
+                    linkingKeys.delete(key);
+                    stateChanged = true;
+                } else if (programReady(entry.program)) {
                     if (!Object.hasOwn(entry.program, 'program') || entry.program.program !== undefined) {
                         entry.program.getUniforms?.();
                     }
-                    warmupDrawQueue.push(entry);
+                    entry.state = 'linked';
+                    linkingKeys.delete(key);
+                    stateChanged = true;
                 } else if (now - entry.submittedAt >= WARMUP_LINK_DEADLINE_MS) {
                     metrics.timedOutPrograms++;
-                    if (entry.key) {
-                        programStates.set(entry.key, {
-                            state: 'timed_out',
-                            program: entry.program,
-                            contextGen,
-                            formatName: formatInfo.name,
-                        });
-                        if (utilityKeys.has(entry.key)) utilityTimedOut = true;
-                    } else if (entry.item.role === 'utility') {
-                        utilityTimedOut = true;
-                    }
-                } else {
-                    stillLinking.push(entry);
+                    entry.state = 'timed_out';
+                    linkingKeys.delete(key);
+                    stateChanged = true;
                 }
             }
-            warmupPending = stillLinking;
-            if (utilityTimedOut) {
-                warmupQueue = [];
-                warmupPending = [];
-                warmupDrawQueue = [];
-                captureWarmed = true;
-                cancelActiveJob(false);
-                return false;
+            if (stateChanged) {
+                for (const rec of targets.values()) {
+                    if (rec.status === 'linking') evaluateTargetStatus(rec);
+                }
             }
-            if (warmupPending.length) {
+            if (utilityTimedOut) return abortWarmupOnUtilityTimeout();
+            if (linkingKeys.size > 0) {
                 const gl = renderer?.getContext?.();
                 gl?.flush?.();
             }
         }
 
-        // 2. Pre-draw linked capture programs into tiny scratch targets (1 per step so GPU
-        //    first-draw PSO compilation stays within the 30 ms frame budget even on a cold cache).
-        if (warmupDrawQueue.length) {
-            withFullCaptureState(() => {
-                if (!disposed && !lost && warmupDrawQueue.length) {
-                    const entry = warmupDrawQueue.shift();
-                    try {
-                        entry.item.scratchDraw?.();
-                    } catch {}
-                    if (entry.key) {
-                        programStates.set(entry.key, {
-                            state: 'ready',
-                            program: entry.program,
-                            contextGen,
-                            formatName: formatInfo.name,
-                        });
-                    }
+        // 2. Scratch-draw one target whose programs have ALL linked (1 per step so first-draw PSO
+        //    compilation stays within budget). Re-check ownership & material right before drawing.
+        if (warmupDrawQueue.length > 0) {
+            let drew = false;
+            while (warmupDrawQueue.length > 0) {
+                const rec = warmupDrawQueue.shift();
+                if (!targetStillCurrentForDraw(rec)) {
+                    if (targets.get(rec.id) === rec) queueTarget(rec);
+                    continue;
                 }
-            });
-            if (disposed || lost) return false;
-            if (!warmupQueue.length && !warmupPending.length && !warmupDrawQueue.length) captureWarmed = true;
-            return true;
-        }
-
-        // 3. Submit next batch of link jobs if nothing is currently waiting to draw.
-        if (!warmupPending.length && warmupQueue.length) {
-            const maxSubmit = 2;
-            withFullCaptureState(() => {
-                while (warmupQueue.length && warmupPending.length < maxSubmit) {
-                    const item = warmupQueue.shift();
-                    let currentKey = null;
-                    let sawCallback = false;
-                    const recordItemKey = (obj, k) => {
-                        if (item.role === 'utility') {
-                            utilityKeys.add(k);
-                            if (programStates.get(k)?.state === 'timed_out') utilityTimedOut = true;
-                        } else if (item.role === 'background') {
-                            let set = backgroundKeysByTex.get(item.bgTexture);
-                            if (!set) { set = new Set(); backgroundKeysByTex.set(item.bgTexture, set); }
-                            set.add(k);
-                        } else if (item.role === 'mesh') {
-                            recordMeshKey(obj || item.meshes[0], k);
-                        }
-                    };
-                    const opts = {
-                        materials: item.materials,
-                        programKeys: warmupKeys,
-                        destination: item.target,
-                        shadows: false,
-                        prepare() {},
-                        onProgramKey(object, _material, key) {
-                            sawCallback = true;
-                            currentKey = key;
-                            recordItemKey(object, key);
-                        },
-                    };
-                    if (item.background) opts.background = item.background;
-                    const warm = renderer.createProgramWarmup(item.meshes, item.warmCam, item.warmScene, opts);
-                    let yielded = false;
-                    for (const prog of warm) {
-                        if (prog) {
-                            yielded = true;
-                            const key = currentKey ?? item.fallbackKey;
-                            if (!sawCallback && key) recordItemKey(item.meshes[0], key);
-                            if (key) {
-                                programStates.set(key, {
-                                    state: 'waiting',
-                                    program: prog,
-                                    contextGen,
-                                    formatName: formatInfo.name,
-                                });
-                            }
-                            warmupPending.push({program: prog, key, submittedAt: now, item});
-                            metrics.extraCapturePrograms++;
-                            currentKey = null;
-                        }
-                    }
-                    // Fallback for test mocks that skip via programKeys without calling onProgramKey.
-                    if (!sawCallback && !yielded && item.fallbackKey && warmupKeys.has(item.fallbackKey)) {
-                        recordItemKey(item.meshes[0], item.fallbackKey);
-                    }
-                    if (utilityTimedOut) break;
+                let hasLinked = false;
+                for (let i = 0; i < rec.keys.length; i++) {
+                    if (programs.get(rec.keys[i])?.state === 'linked') { hasLinked = true; break; }
                 }
-            });
-            if (utilityTimedOut) {
-                warmupQueue = [];
-                warmupPending = [];
-                warmupDrawQueue = [];
-                captureWarmed = true;
-                cancelActiveJob(false);
-                return false;
+                if (!hasLinked) {
+                    rec.status = 'ready';
+                    continue;
+                }
+                withFullCaptureState(() => {
+                    if (!disposed && !lost) {
+                        try { scratchDrawTarget(rec); } catch {}
+                    }
+                });
+                if (disposed || lost) return false;
+                for (let i = 0; i < rec.keys.length; i++) {
+                    const entry = programs.get(rec.keys[i]);
+                    if (entry && entry.state === 'linked') entry.state = 'ready';
+                }
+                rec.status = 'ready';
+                for (const other of targets.values()) {
+                    if (other.status === 'draw_ready' || other.status === 'linking') evaluateTargetStatus(other);
+                }
+                drew = true;
+                break;
+            }
+            if (drew) {
+                captureWarmed = warmupQueue.length === 0 && linkingKeys.size === 0 && warmupDrawQueue.length === 0;
+                return true;
             }
         }
 
-        if (!warmupQueue.length && !warmupPending.length && !warmupDrawQueue.length) {
+        // 3. Submit next batch of link jobs when nothing is waiting to link or draw.
+        if (linkingKeys.size === 0 && warmupQueue.length > 0) {
+            reconcileWarmup();
+            if (utilityTimedOut) return abortWarmupOnUtilityTimeout();
+            if (warmupQueue.length > 0) {
+                const maxSubmit = 2;
+                const faceCam = cubeCamera.children[0];
+                const programKeys = new Set(programs.keys());
+                foldMat.uniforms.cubeMap.value = cubeTarget.texture;
+                blurMat.uniforms.srcOct.value = stageMips[0].texture;
+                copyMat.uniforms.srcOct.value = stageMips[0].texture;
+                avgMat.uniforms.srcOct.value = stageMips[Math.max(0, maxLod - 1)].texture;
+                withFullCaptureState(() => {
+                    while (warmupQueue.length > 0 && linkingKeys.size < maxSubmit) {
+                        const rec = warmupQueue.shift();
+                        if (targets.get(rec.id) !== rec || rec.status !== 'queued') continue;
+                        rec.keys.length = 0;
+                        rec.submittedMaterial = rec.material;
+                        rec.submittedTexture = rec.texture;
+                        rec.status = 'linking';
+
+                        let currentKey = null;
+                        let sawCallback = false;
+                        let yieldedCount = 0;
+                        const addRecKey = k => {
+                            if (k && !rec.keys.includes(k)) rec.keys.push(k);
+                        };
+
+                        let warmMeshes, warmCam, warmTargetScene, warmDest;
+                        const opts = {
+                            materials: singleMaterialMap,
+                            programKeys,
+                            destination: null,
+                            shadows: false,
+                            prepare() {},
+                            onProgramKey(_object, _material, key) {
+                                sawCallback = true;
+                                currentKey = key;
+                                addRecKey(key);
+                            },
+                        };
+
+                        if (rec.role === 'utility') {
+                            singleMeshList[0] = rec.mesh;
+                            singleMaterialMap.clear();
+                            singleMaterialMap.set(rec.mesh, rec.material);
+                            warmMeshes = singleMeshList;
+                            warmCam = orthoCam;
+                            warmTargetScene = rec.mesh === foldMesh ? foldScene
+                                : rec.mesh === blurMesh ? blurScene
+                                    : rec.mesh === copyMesh ? copyScene : avgScene;
+                            warmDest = rec.mesh === foldMesh ? stageMips[0]
+                                : rec.mesh === blurMesh ? stageMips[Math.min(1, maxLod)]
+                                    : rec.mesh === copyMesh ? scratchArrayTarget : avgTarget;
+                        } else if (rec.role === 'background') {
+                            singleMaterialMap.clear();
+                            singleBgList[0] = rec.texture;
+                            warmMeshes = [];
+                            warmCam = faceCam;
+                            warmTargetScene = captureScene;
+                            warmDest = scratchCubeTarget;
+                            opts.background = singleBgList;
+                        } else {
+                            singleMeshList[0] = rec.mesh;
+                            singleMaterialMap.clear();
+                            singleMaterialMap.set(rec.mesh, rec.material);
+                            warmMeshes = singleMeshList;
+                            warmCam = faceCam;
+                            warmTargetScene = captureScene;
+                            warmDest = scratchCubeTarget;
+                        }
+                        opts.destination = warmDest;
+                        captureScene.background = rec.role === 'background' ? rec.texture : null;
+                        captureScene.fog = scene?.fog ?? null;
+                        try {
+                            const warm = renderer.createProgramWarmup(warmMeshes, warmCam, warmTargetScene, opts);
+                            for (const prog of warm) {
+                                if (prog) {
+                                    const key = currentKey ?? (yieldedCount === 0 ? rec.fallbackKey : `${rec.fallbackKey}:${yieldedCount}`);
+                                    yieldedCount++;
+                                    if (!sawCallback && key) addRecKey(key);
+                                    if (key) {
+                                        programKeys.add(key);
+                                        programs.set(key, {
+                                            state: 'waiting',
+                                            program: prog,
+                                            submittedAt: now,
+                                            contextGen,
+                                            formatName: formatInfo.name,
+                                        });
+                                        linkingKeys.add(key);
+                                    }
+                                    metrics.extraCapturePrograms++;
+                                    currentKey = null;
+                                }
+                            }
+                        } finally {
+                            singleMeshList[0] = null;
+                            singleMaterialMap.clear();
+                            singleBgList[0] = null;
+                            captureScene.background = null;
+                            captureScene.fog = null;
+                        }
+                        if (!sawCallback && yieldedCount === 0 && rec.fallbackKey && programKeys.has(rec.fallbackKey)) {
+                            addRecKey(rec.fallbackKey);
+                        }
+                        evaluateTargetStatus(rec);
+                        if (utilityTimedOut) break;
+                    }
+                });
+                if (utilityTimedOut) return abortWarmupOnUtilityTimeout();
+            }
+        }
+
+        if (warmupQueue.length === 0 && linkingKeys.size === 0 && warmupDrawQueue.length === 0) {
             captureWarmed = true;
             return false;
         }
@@ -1603,6 +1856,7 @@ export function createReflections({
                 firstError = err;
             } finally {
                 captureClean(restoreCapture);
+                captureClean(() => { captureScene.background = null; captureScene.fog = null; });
                 captureClean(restoreCut);
                 captureClean(() => { for (const o of hidden) o.visible = true; });
                 captureClean(() => { boundFrame?.setCaptureMode?.(false); });
@@ -1857,7 +2111,10 @@ export function createReflections({
             const p = nextPlaces[i];
             if (!usedIndices || usedIndices.has(p.index)) neededRooms.push(p);
         }
-        const roomCap = Math.max(0, maxTableSlots - 1);
+        const maxLayerNeeded = Number.isFinite(maxArrayLayers) ? Math.max(0, maxArrayLayers - 1) : Infinity;
+        const roomCapNoOverflow = Math.max(0, Math.min(maxTableSlots - 1, yardDirect ? maxLayerNeeded - 1 : maxLayerNeeded));
+        const roomCapWithOverflow = Math.max(0, Math.min(maxTableSlots - 1, maxLayerNeeded - 1));
+        const roomCap = neededRooms.length <= roomCapNoOverflow ? roomCapNoOverflow : roomCapWithOverflow;
         let keptSet = null;
         let overflowSet = null;
         if (neededRooms.length > roomCap) {
@@ -1965,11 +2222,14 @@ export function createReflections({
         const liveDepth = arrayTarget ? arrayTarget.depth : 0;
 
         let preparedAlloc = null;
+        let allocFailed = false;
         try {
             if (requiredDepth > 0 && (!arrayTarget || liveDepth < requiredDepth)) {
-                preparedAlloc = allocateArrayTarget(requiredDepth);
+                const alloc = allocateArrayTarget(requiredDepth);
+                if (alloc.ok) preparedAlloc = alloc;
+                else allocFailed = true;
             }
-            if (requiredDepth > 0) ensureAuxTargets();
+            if (requiredDepth > 0 && (arrayTarget || preparedAlloc)) ensureAuxTargets();
         } catch (err) {
             preparedAlloc?.target?.dispose?.();
             if (ownFinalize) draft.abort();
@@ -2015,7 +2275,11 @@ export function createReflections({
             fin.uboHandle.release();
         }
 
-        if (preparedAlloc) {
+        if (allocFailed) {
+            growthDeferred = true;
+            metrics.growthErrors++;
+            if (arrayTarget) rebuildFreeLayers();
+        } else if (preparedAlloc) {
             const oldArray = arrayTarget;
             formatInfo = preparedAlloc.format;
             fallbackUsed = preparedAlloc.fallback;
@@ -2103,12 +2367,13 @@ export function createReflections({
 
         if (!activeJob && now < debounceUntil && !overdue) return false;
 
-        // Warm any late-added meshes or new background textures before the next face draws.
-        if (captureWarmed && (activeJob || pickNextPlace())) {
-            syncLateWarmupTargets();
+        // Reconcile warmup targets & program validity before any warm-up batch or face draw.
+        if (activeJob ? activeJob.stage === 'face' : Boolean(pickNextPlace())) {
+            reconcileWarmup();
+            if (utilityTimedOut) return false;
         }
 
-        // Warm up capture programs (async links + budgeted first-draw into scratch targets) before face 0.
+        // Warm up capture programs (async links + budgeted first-draw into scratch targets) before any face draws.
         if (!captureWarmed) {
             if (!activeJob && !pickNextPlace()) return false;
             const t0 = performance.now();
@@ -2330,12 +2595,18 @@ export function createReflections({
                 activeCapture: Boolean(activeJob),
                 captureWarmed,
                 utilityTimedOut,
+                warmupTargets: targets.size,
+                warmupPrograms: programs.size,
+                warmupQueued: warmupQueue.length,
+                warmupPending: linkingKeys.size,
+                warmupDrawQueued: warmupDrawQueue.length,
                 extraCapturePrograms: metrics.extraCapturePrograms,
                 timedOutPrograms: metrics.timedOutPrograms,
                 readbackFailures: metrics.readbackFailures,
                 growthErrors: metrics.growthErrors,
                 settled: api.settled,
                 lastStepMs: metrics.lastStepMs,
+                lastReconcileMs: metrics.lastReconcileMs,
                 lastPlaceMs: metrics.lastPlaceMs,
                 lastFaceDraws: metrics.lastFaceDraws,
                 lastFaceTriangles: metrics.lastFaceTriangles,
@@ -2343,6 +2614,7 @@ export function createReflections({
                 indexUploadBytes: metrics.indexUploadBytes,
                 maxFragmentUniformVectors: glCaps.maxFragmentUniformVectors,
                 maxUniformBlockSize: glCaps.maxUniformBlockSize,
+                maxArrayTextureLayers: glCaps.maxArrayTextureLayers,
                 graphicsBytes: {
                     array: arrayBytes,
                     logicalArray: logicalArrayBytes,

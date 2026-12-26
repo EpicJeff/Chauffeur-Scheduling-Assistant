@@ -851,12 +851,7 @@ export function createBakedPlants({renderer = null, scene} = {}) {
             throw err;
         }
 
-        // All installs succeeded: dispose retired wrappers and unused baked materials.
-        for (const w of wrappersToDispose) disposeThinGeometry(w);
-        const keptBaked = new Set(nextMaterialMap.values());
-        for (const baked of materialMap.values()) {
-            if (!keptBaked.has(baked)) baked.dispose();
-        }
+        const prevMaterialMap = materialMap;
 
         // Preserve crown objects & lastSun when nothing changed; otherwise bump revision
         if (!changed && nextCrowns.length === crownList.length) {
@@ -878,6 +873,7 @@ export function createBakedPlants({renderer = null, scene} = {}) {
             changed = true;
         }
 
+        // All installs succeeded: publish ownership first, then retire old resources best-effort.
         records = nextRecords;
         materialMap = nextMaterialMap;
         if (changed) {
@@ -887,6 +883,20 @@ export function createBakedPlants({renderer = null, scene} = {}) {
         applied = true;
         if (lastLook) setLight(lastLook);
         beforeRender();
+
+        let firstRetireError = null;
+        for (const w of wrappersToDispose) {
+            try { disposeThinGeometry(w); } catch (err) { if (!firstRetireError) firstRetireError = err; }
+        }
+        const keptBaked = new Set(nextMaterialMap.values());
+        for (const baked of prevMaterialMap.values()) {
+            if (!keptBaked.has(baked)) {
+                try { baked.dispose(); } catch (err) { if (!firstRetireError) firstRetireError = err; }
+            }
+        }
+        if (firstRetireError) {
+            console.error('Baked plants retirement error:', firstRetireError);
+        }
         return changed;
     }
 
@@ -921,16 +931,24 @@ export function createBakedPlants({renderer = null, scene} = {}) {
 
     function restore() {
         if (!applied) return;
-        for (const rec of records) {
-            if (rec.mesh.material === rec.baked) rec.mesh.material = rec.source;
-            retireGeometryBinding(rec);
-        }
-        for (const baked of materialMap.values()) baked.dispose();
+        const oldRecords = records;
+        const oldMaterialMap = materialMap;
         records = [];
         materialMap = new Map();
         crownList = [];
         applied = false;
         revision++;
+        let firstRetireError = null;
+        for (const rec of oldRecords) {
+            if (rec.mesh.material === rec.baked) rec.mesh.material = rec.source;
+            try { retireGeometryBinding(rec); } catch (err) { if (!firstRetireError) firstRetireError = err; }
+        }
+        for (const baked of oldMaterialMap.values()) {
+            try { baked.dispose(); } catch (err) { if (!firstRetireError) firstRetireError = err; }
+        }
+        if (firstRetireError) {
+            console.error('Baked plants restore retirement error:', firstRetireError);
+        }
     }
 
     function stats() {

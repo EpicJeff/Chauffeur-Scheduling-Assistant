@@ -789,6 +789,73 @@ const approx = (a, b, tol = 1e-5, msg = '') => {
         g1.dispose(); g2.dispose(); g3.dispose(); g4.dispose();
     }
 
+    // Round 4 Should 2: Throwing dispose listener on retired shared-geometry wrapper must not leave new plants untracked
+    {
+        const sRet = new THREE.Scene();
+        const sharedGeo = plantCardPlane(1.5, 1.5, 0);
+        const thirdGeo = plantCardPlane(1.8, 1.8, 0);
+        const p1 = new THREE.Mesh(sharedGeo, bedMat);
+        const p2 = new THREE.Mesh(sharedGeo, bedMat);
+        p1.position.set(0, 0, 0);
+        p2.position.set(4, 0, 0);
+        sRet.add(p1, p2);
+
+        const plantsRet = createBakedPlants({renderer: {}, scene: sRet});
+        plantsRet.apply();
+        const w1 = p1.geometry;
+        assert.notEqual(w1, sharedGeo, 'R4.S2: shared geometry installed thin wrapper on p1');
+        let threwOnce = false;
+        w1.addEventListener('dispose', () => {
+            if (!threwOnce) {
+                threwOnce = true;
+                throw new Error('boom retired wrapper dispose');
+            }
+        });
+
+        // Remove p1 and add p3 (with its own geometry and material so retirement also exercises material cleanup)
+        const p3Mat = new THREE.MeshStandardMaterial({
+            name: 'plant card: Third Bush', map: colorMap, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 1,
+        });
+        p3Mat.userData.seasonCardAtlas = 0;
+        p3Mat.userData.seasonFoliage = 'card';
+        p3Mat.userData.plantSurfaceMap = surfaceMap;
+        const p3 = new THREE.Mesh(thirdGeo, p3Mat);
+        p3.position.set(8, 0, 0);
+        sRet.remove(p1);
+        sRet.add(p3);
+
+        const loggedErrors = [];
+        const origConsoleError = console.error;
+        console.error = (...args) => loggedErrors.push(args);
+        try {
+            assert.doesNotThrow(() => plantsRet.apply(), 'R4.S2: apply() must succeed when retired wrapper dispose throws');
+        } finally {
+            console.error = origConsoleError;
+        }
+        assert.equal(threwOnce, true, 'R4.S2: throwing dispose listener actually ran');
+        assert.equal(loggedErrors.length, 1, `R4.S2: first retirement error logged once, got ${loggedErrors.length}`);
+        assert.equal(p1.material, bedMat, 'R4.S2: removed p1 restored to source material');
+        assert.equal(p1.geometry, sharedGeo, 'R4.S2: removed p1 restored to source geometry');
+        assert.equal(p2.material.userData.bakedPlant, true, 'R4.S2: p2 kept baked material');
+        assert.equal(p3.material.userData.bakedPlant, true, 'R4.S2: p3 got baked material');
+        assert.equal(plantsRet.stats().meshes, 2, 'R4.S2: controller owns p2 and p3');
+
+        plantsRet.restore();
+        assert.equal(p1.material, bedMat, 'R4.S2: p1 on source material after restore');
+        assert.equal(p1.geometry, sharedGeo, 'R4.S2: p1 on source geometry after restore');
+        assert.equal(p2.material, bedMat, 'R4.S2: p2 returned to source material after restore');
+        assert.equal(p2.geometry, sharedGeo, 'R4.S2: p2 returned to source geometry after restore');
+        assert.equal(p3.material, p3Mat, 'R4.S2: p3 returned to its own material after restore');
+        assert.equal(p3.geometry, thirdGeo, 'R4.S2: p3 returned to its own geometry after restore');
+        assert.equal(sharedGeo.attributes.plantSunShade, undefined, 'R4.S2: sharedGeo clean after restore');
+        assert.equal(thirdGeo.attributes.plantSunShade, undefined, 'R4.S2: thirdGeo clean after restore');
+
+        plantsRet.dispose();
+        sharedGeo.dispose();
+        thirdGeo.dispose();
+        p3Mat.dispose();
+    }
+
     colorMap.dispose();
     surfaceMap.dispose();
     instGeo.dispose();
