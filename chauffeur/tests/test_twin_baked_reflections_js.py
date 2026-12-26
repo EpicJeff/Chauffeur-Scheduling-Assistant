@@ -1783,6 +1783,32 @@ function makeDataTexture(width, height, fill) {
         rN.request('immediate');
         for (let s = 0; s < 300 && !rN.settled; s++) rN.step({still: true});
         assert.equal(rN.stats().allocatedLayers, 7, 'recovers once createFramebuffer succeeds');
+
+        // A larger array that cannot be allocated, twice: the step that retries must stop there,
+        // not warm or draw for the array that is too small.
+        const goodTex = rN.texture;
+        let failAlloc = true, code = 0;
+        mNull.gl.NO_ERROR = 0;
+        mNull.gl.getError = () => { const c = code; code = 0; return c; };
+        const setRT = mNull.setRenderTarget.bind(mNull);
+        mNull.setRenderTarget = (t, face = 0, mip = 0) => {
+            setRT(t, face, mip);
+            if (failAlloc && t?.depth > 7) code = 0x0506;
+        };
+        for (let k = 5; k < 8; k++) {
+            planN.buildings[0].rooms.push({id: `rm${k}`, level: 'L1', polygon: [[k * 15, 0], [k * 15 + 10, 0], [k * 15 + 10, 10], [k * 15, 10]]});
+        }
+        rN.apply();
+        const errorsBefore = rN.stats().growthErrors;
+        rN.request('immediate');
+        assert.equal(rN.step({still: true}), false, 'a failed retry does no capture work in the same step');
+        assert.equal(rN.stats().growthErrors, errorsBefore + 1, 'one retry per request');
+        assert.equal(rN.texture, goodTex, 'failed retry keeps the old array bound');
+        failAlloc = false;
+        rN.request('immediate');
+        for (let s = 0; s < 400 && !rN.settled; s++) rN.step({still: true});
+        assert.equal(rN.stats().allocatedLayers, 10, 'recovers once the allocation succeeds');
+        planN.buildings[0].rooms.length = 5;   // the case below uses the five rooms
         assert.ok(blitRan > 0, 'blitted after framebuffer creation succeeded');
         rN.dispose();
 
@@ -2198,6 +2224,78 @@ function makeDataTexture(width, height, fill) {
         }
     });
 
+    // Round 5: replacing every card that uses a timed-out shader must not start its 20 s wait again.
+    await r4Check('Round 5 timed-out key survives replacing all its users', async () => {
+        const plan5 = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+            rooms: [{id: 'r1', level: 'L1', polygon: [[0, 0], [10, 0], [10, 10], [0, 10]]}]}]};
+        const sc = new THREE.Scene();
+        const wallGeo = new THREE.PlaneGeometry(1, 1);
+        wallGeo.setAttribute('uv3', wallGeo.attributes.uv.clone());
+        wallGeo.setAttribute('lmLightPage', new THREE.Float32BufferAttribute(new Array(wallGeo.attributes.position.count).fill(0), 1));
+        const metal = new THREE.Mesh(wallGeo, new THREE.MeshStandardMaterial({name: 'stainless', roughness: 0.2, metalness: 0.9}));
+        metal.position.set(5 * 0.3048, 1, -5 * 0.3048);
+        sc.add(metal);
+        const ptex = makeDataTexture(2, 2, () => [0, 180, 0]);
+        let cards = [makeR4PlantCard(4, 5, 'old_a', ptex), makeR4PlantCard(6, 5, 'old_b', ptex)];
+        for (const c of cards) sc.add(c.mesh);
+
+        let nowMs = 1000, plantSubmits = 0, plantReady = false, plantFaceDraws = 0;
+        const mock5 = makeSimpleMockRenderer();
+        mock5.createProgramWarmup = function* (meshes, _cam, _sc, opts) {
+            for (const mesh of meshes) {
+                const mat = opts.materials?.get(mesh) || mesh.material;
+                const plant = Boolean(mat.userData?.bakedPlant);
+                const k = plant ? 'stuck-plant-key' : mat.name;
+                opts.onProgramKey?.(mesh, mat, k);
+                if (opts.programKeys?.has(k)) continue;
+                opts.programKeys?.add(k);
+                if (plant) plantSubmits++;
+                yield {usedTimes: 1, program: {}, isReady: () => plant ? plantReady : true, getUniforms() {}};
+            }
+        };
+        const origR = mock5.render.bind(mock5);
+        mock5.render = (sceneArg, camArg) => {
+            if (sceneArg?.name === 'baked-refl-capture') {
+                plantFaceDraws += sceneArg.children.filter(c => c.material?.userData?.bakedPlant).length;
+            }
+            origR(sceneArg, camArg);
+        };
+        const r5 = createReflections({renderer: mock5, scene: sc, plan: plan5, sum: {settled: true}, size: 64, clock: () => nowMs});
+        const f5 = createBakedFrame({renderer: {}, scene: sc, plan: plan5, manifest: {page: 64, pages: 1}, sum: {texture: new THREE.DataArrayTexture(), settled: true}, reflections: r5});
+        r5.apply(f5);
+        await f5.apply();
+        for (let s = 0; s < 2000 && !r5.settled; s++) { nowMs += 16; r5.step({still: true}); }
+        assert.equal(r5.settled, true, 'captures finish after the link deadline');
+        assert.equal(r5.stats().timedOutPrograms, 1);
+        assert.equal(plantSubmits, 1);
+
+        for (let round = 1; round <= 3; round++) {
+            for (const c of cards) { sc.remove(c.mesh); c.geo.dispose(); c.mat.dispose(); }
+            cards = [makeR4PlantCard(4, 5, `new_a_${round}`, ptex), makeR4PlantCard(6, 5, `new_b_${round}`, ptex)];
+            for (const c of cards) sc.add(c.mesh);
+            f5.refreshPlants();
+            const before = r5.stats().captures;
+            r5.request('immediate');
+            const started = nowMs;
+            for (let s = 0; s < 200 && !r5.settled; s++) { nowMs += 16; r5.step({still: true}); }
+            assert.equal(r5.settled, true, `round ${round}: a plain request captures without a second wait`);
+            assert.ok(r5.stats().captures > before, `round ${round}: capture ran`);
+            assert.ok(nowMs - started < 5000, `round ${round}: took ${nowMs - started} ms`);
+            assert.equal(plantSubmits, 1, `round ${round}: stuck shader not submitted again`);
+        }
+        assert.equal(plantFaceDraws, 0, 'cards with the stuck shader stay out of every face');
+
+        // A new frame table tries the shader once more, and the cards come back.
+        plantReady = true;
+        r5.commitTable(r5.draftTable());
+        r5.request('immediate');
+        for (let s = 0; s < 200 && !r5.settled; s++) { nowMs += 16; r5.step({still: true}); }
+        assert.equal(plantSubmits, 2, 'new frame retries the timed-out shader once');
+        assert.ok(plantFaceDraws > 0, 'cards are drawn after the retry links');
+        f5.dispose(); r5.dispose(); ptex.dispose();
+        for (const c of cards) { c.geo.dispose(); c.mat.dispose(); }
+    });
+
     if (r4Failures.length) throw new AggregateError(r4Failures);
 }
 
@@ -2333,6 +2431,64 @@ assert.equal(weakBg.deref(), undefined, 'replaced background texture MUST be gar
 
 frame.dispose();
 refl.dispose();
+
+// A utility pass that times out turns captures off; the store must not keep the scene of that moment alive.
+{
+    for (const child of [...scene.children]) if (child !== metal) scene.remove(child);   // the first case's card
+    let nowMs = 1000;
+    const abortR = Object.create(mockR);
+    abortR.domElement = new EventTarget();
+    abortR.createProgramWarmup = function* (meshes, _cam, _sc, opts) {
+        for (const tex of opts.background || []) {
+            const k = `bg:${tex.id}`;
+            opts.onProgramKey?.({}, {}, k);
+            if (opts.programKeys?.has(k)) continue;
+            yield {usedTimes: 1, program: {}, isReady: () => true, getUniforms() {}};
+        }
+        for (const m of meshes) {
+            const mat = opts.materials?.get(m) || m.material;
+            const k = mat.customProgramCacheKey?.() || mat.name;
+            opts.onProgramKey?.(m, mat, k);
+            if (opts.programKeys?.has(k)) continue;
+            const linked = mat.name !== 'baked-refl-fold';   // the closure must not hold the material
+            yield {usedTimes: 1, program: {}, isReady: () => linked, getUniforms() {}};
+        }
+    };
+    currentSky = makeTex(10, 20, 30);
+    const refl2 = createReflections({renderer: abortR, scene, plan, sum: {settled: true}, size: 32, sky: () => currentSky, clock: () => nowMs});
+    const frame2 = createBakedFrame({renderer: {}, scene, plan, manifest: {page: 32, pages: 1}, sum: {texture: new THREE.DataArrayTexture(), settled: true}, reflections: refl2});
+    refl2.apply(frame2);
+    let proxyRef = null, matRef = null;
+    const skyRef = new WeakRef(currentSky);
+    const card = makePlant('abort_card', makeTex(0, 90, 0));
+    await (async () => {
+        scene.add(card);
+        await frame2.apply();
+        refl2.request('immediate');
+        for (let s = 0; s < 2000; s++) { nowMs += 16; if (!refl2.step({still: true})) break; }
+        assert.equal(refl2.stats().utilityTimedOut, true, 'utility pass timed out');
+        const proxy = frame2.captureWarmupTargets().meshes.find(m => m.material?.userData?.bakedPlant);
+        proxyRef = new WeakRef(proxy);
+        matRef = new WeakRef(proxy.material);
+    })();
+    (() => {
+        scene.remove(card);
+        scene.add(makePlant('abort_replacement', makeTex(0, 91, 0)));
+        currentSky = makeTex(11, 21, 31);
+        frame2.refreshPlants();
+        refl2.request('immediate');
+        assert.equal(refl2.step({still: true}), false, 'captures stay off');
+    })();
+    for (let i = 0; i < 6; i++) {
+        globalThis.gc();
+        await new Promise(r => setTimeout(r, 10));
+    }
+    assert.equal(proxyRef.deref(), undefined, 'after an abort the retired plant proxy MUST be collected');
+    assert.equal(matRef.deref(), undefined, 'after an abort the retired plant material MUST be collected');
+    assert.equal(skyRef.deref(), undefined, 'after an abort the replaced sky MUST be collected');
+    frame2.dispose();
+    refl2.dispose();
+}
 console.log('Node GC weak-ref reflection tests passed');
 """
 

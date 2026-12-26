@@ -1214,9 +1214,12 @@ export function createReflections({
     }
 
     function abortWarmupOnUtilityTimeout() {
+        // Captures stay off until a new frame or context restore (resetWarmup), so hold no scene objects meanwhile.
         warmupQueue.length = 0;
         warmupDrawQueue.length = 0;
         linkingKeys.clear();
+        for (const rec of targets.values()) clearTargetRefs(rec);
+        targets.clear();
         captureWarmed = true;
         cancelActiveJob(false);
         return false;
@@ -1536,7 +1539,8 @@ export function createReflections({
             programsNeedPrune = true;
         }
 
-        // 4. Remove program entries no live target needs, unless the program is still alive.
+        // 3. Remove program entries no live target needs, unless the program is still alive.
+        //    A timed-out key stays as a marker: a new target with the same shader must not wait for it again.
         if (programsNeedPrune) {
             neededKeysScratch.clear();
             for (const rec of targets.values()) {
@@ -1544,6 +1548,7 @@ export function createReflections({
             }
             for (const [key, entry] of programs) {
                 if (neededKeysScratch.has(key)) continue;
+                if (entry.state === 'timed_out') continue;
                 if (entry.state === 'ready' && isWarmEntryValid(entry)) continue;
                 programs.delete(key);
                 linkingKeys.delete(key);
@@ -1574,7 +1579,7 @@ export function createReflections({
         return true;
     }
 
-    function stepWarmup() {
+    function stepWarmup(reconciled) {
         if (captureWarmed) return false;
         if (utilityTimedOut) { captureWarmed = true; return false; }
 
@@ -1603,6 +1608,7 @@ export function createReflections({
                 } else if (now - entry.submittedAt >= WARMUP_LINK_DEADLINE_MS) {
                     metrics.timedOutPrograms++;
                     entry.state = 'timed_out';
+                    entry.program = null;
                     linkingKeys.delete(key);
                     stateChanged = true;
                 }
@@ -1662,7 +1668,7 @@ export function createReflections({
 
         // 3. Submit next batch of link jobs when nothing is waiting to link or draw.
         if (linkingKeys.size === 0 && warmupQueue.length > 0) {
-            reconcileWarmup();
+            if (!reconciled) reconcileWarmup();
             if (utilityTimedOut) return abortWarmupOnUtilityTimeout();
             if (warmupQueue.length > 0) {
                 const maxSubmit = 2;
@@ -2353,7 +2359,7 @@ export function createReflections({
         if (sum && sum.settled === false && !overdue && !activeJob?.overdueCapture) return false;
 
         ensureTargets();
-        if (!arrayTarget && !pendingGrowth) return false;
+        if (growthDeferred || (!arrayTarget && !pendingGrowth)) return false;
 
         // Drain incremental array growth copies before warming up or capturing new faces.
         if (pendingGrowth) {
@@ -2368,7 +2374,8 @@ export function createReflections({
         if (!activeJob && now < debounceUntil && !overdue) return false;
 
         // Reconcile warmup targets & program validity before any warm-up batch or face draw.
-        if (activeJob ? activeJob.stage === 'face' : Boolean(pickNextPlace())) {
+        const reconciled = activeJob ? activeJob.stage === 'face' : Boolean(pickNextPlace());
+        if (reconciled) {
             reconcileWarmup();
             if (utilityTimedOut) return false;
         }
@@ -2377,7 +2384,7 @@ export function createReflections({
         if (!captureWarmed) {
             if (!activeJob && !pickNextPlace()) return false;
             const t0 = performance.now();
-            if (stepWarmup()) {
+            if (stepWarmup(reconciled)) {
                 metrics.steps++;
                 metrics.lastStepMs = performance.now() - t0;
                 return true;
