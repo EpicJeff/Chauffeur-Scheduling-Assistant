@@ -113,42 +113,58 @@ def bounce_visibility(raw, clean, covered):
     grain = np.minimum(np.square(across).mean(axis=-1), np.square(down).mean(axis=-1))[interior]
     typical = max(1, int(.9 * len(grain)))
     error = float(np.partition(grain, typical - 1)[:typical].mean()) / 6
-    return error if error > MIN_DISPLAY_ERROR**2 else 0.
+    # Light from few paths leaves single bright texels, which the trim drops,
+    # among texels that got nothing although the denoiser puts light there.
+    missed = interior & (raw[1:-1, 1:-1].max(axis=-1) <= 0) & (clean[1:-1, 1:-1] @ LUMA > DISPLAY_FLOOR)
+    if np.count_nonzero(missed) > .1 * np.count_nonzero(interior):
+        error = max(error, float(np.square(residual[1:-1, 1:-1][interior]).mean()))
+    # Rounded, as summation order on the GPU changes the last bits.
+    return float(f'{error:.3g}') if error > MIN_DISPLAY_ERROR**2 else 0.
 
 
 def bounce_batches(candidates, *, indirect):
-    """Fit the most visible large charts in one compact target."""
+    """Choose the sample count and charts that remove the most visible noise from one target."""
     minimum, cap, step = 256, 512, 64
     # Eight seconds at the compact raw rate, less 2.75 s for target setup,
     # operator dispatch and readback. Denoised passes cost about half again.
     # Reserve the direct pair when needed, and one albedo sample either way.
     budget = int((8 - 2.75) * 90_000_000)
     fixed = (0 if indirect else 5 * BASE_SAMPLES // 2) + 1
-
-    def cost(row, samples):
-        return (5 * samples // 2 + fixed) * row.bake_texels + row.setup_cost
-
-    order = sorted((row for row in candidates if row.error > 0 and cost(row, minimum) <= budget),
-                   key=lambda row: (-row.error, row.id))
-    if not order:
-        return 0, []
-    first = order[0]
-    samples = min(cap, step * ((budget - first.setup_cost - fixed * first.bake_texels)
-                               // (step * 5 * first.bake_texels // 2)))
-    chosen = []
-    for row in order:
-        amount = cost(row, samples)
-        if amount <= budget:
-            chosen.append(row.id)
-            budget -= amount
-    return samples, sorted(chosen)
+    order = sorted((row for row in candidates if row.error > 0), key=lambda row: (-row.error, row.id))
+    best, result = 0, (0, [])
+    for samples in range(cap, minimum - 1, -step):
+        left, gain, chosen = budget, 0, []
+        for row in order:
+            cost = (5 * samples // 2 + fixed) * row.bake_texels + row.setup_cost
+            if cost <= left:
+                chosen.append(row.id)
+                left -= cost
+                # The variance the extra samples take away, over the chart's area.
+                gain += row.error * row.texels * (1 - BASE_SAMPLES / samples)
+        if gain > best:
+            best, result = gain, (samples, sorted(chosen))
+    return result
 
 
-def bounce_rim(clean, raw, covered):
-    """Set the denoised bounce level along the chart's two-texel lit rim."""
+def solid(mask):
+    """The parts of a mask at least 3 x 3 texels large. Outside the image counts as set."""
+    padded = np.pad(mask, 1, constant_values=True)
+    core = np.logical_and.reduce([padded[y:y+mask.shape[0], x:x+mask.shape[1]] for y in range(3) for x in range(3)])
+    padded = np.pad(core, 1)
+    return np.logical_or.reduce([padded[y:y+mask.shape[0], x:x+mask.shape[1]] for y in range(3) for x in range(3)])
+
+
+def rim_level(clean, raw, covered):
+    """Set the denoised level along the chart's two-texel lit rim from the samples.
+
+    The denoiser mixes in the black beside a rim. A texel without light in an
+    otherwise lit area only had no luck with its samples, so it counts as lit.
+    """
+    clean_level = clean @ LUMA
     raw_level = raw @ LUMA
-    lit = covered & (raw_level > 0)
-    clean[covered & ~lit] = 0
+    unlit = covered & solid(~(covered & (raw_level > 0)))
+    lit = covered & ~unlit
+    clean[unlit] = 0
     if not lit.any():
         return
     h, w = lit.shape
@@ -158,8 +174,9 @@ def bounce_rim(clean, raw, covered):
     rim = lit & ~np.logical_and.reduce([vertical[y:y+h] for y in range(5)])
 
     # The same Gaussian weight normalises both lit-only blurs and cancels in
-    # their ratio. Blur luma directly, since luma is linear in RGB.
-    levels = np.stack((raw_level, clean @ LUMA), axis=-1)
+    # their ratio. Blur luma directly, since luma is linear in RGB. One stray
+    # path must not lift its surroundings: the cap is that of correct_color.
+    levels = np.stack((np.minimum(raw_level, 8 * clean_level), clean_level), axis=-1)
     levels[~lit] = 0
     radius = 6  # Four standard deviations at sigma 1.5.
     weights = np.exp(-.5 * (np.arange(-radius, radius + 1) / 1.5)**2).astype(levels.dtype)
@@ -173,7 +190,7 @@ def bounce_rim(clean, raw, covered):
             section[axis] = slice(index, index + levels.shape[axis])
             levels += weight * padded[tuple(section)]
     up, down = levels[rim].T
-    ratio = np.divide(up, down, out=np.full_like(up, 4), where=down > 0)
+    ratio = np.divide(up, down, out=np.ones_like(up), where=down > 0)
     clean[rim] *= np.clip(ratio, .5, 4)[:, None]
 
 

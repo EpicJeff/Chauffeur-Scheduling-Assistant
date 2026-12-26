@@ -23,8 +23,8 @@ from pack_layers import (BakeFolder, buried_edges, check_readback_limit, clip_la
 from point_light import LUMA, filter_point_light, noisy_points, planar_point_edges, point_noise
 from point_samples import BOUNDARY_INSET, boundary_inset, legacy_inset, unit
 from surface_samples import (BASE_SAMPLES, DISPLAY_FLOOR, MAX_CHART_TEXELS, MIN_DISPLAY_ERROR, ChartCandidate,
-                             bounce_batches, bounce_rim, bounce_visibility, chart_batches, display_error,
-                             pack_rects, rect_slice, stabilize_pool, use_pooled)
+                             bounce_batches, bounce_visibility, chart_batches, display_error, pack_rects,
+                             rect_slice, rim_level, stabilize_pool, use_pooled)
 
 PROGRESS = sys.stdout
 # Metres. Far above float32 rounding on a lot, far below any real gap.
@@ -632,7 +632,8 @@ class CyclesBake:
             finished = self._resample_surface(rgb, raw, covered, indirect)
             progress('resample surface', started, layer=layer, **self.last_surface_resample)
             started = perf_counter()
-            self.last_dim_resample = dict(charts=0, samples=0, failedPasses=0, coverageMismatches=0)
+            self.last_dim_resample = dict(charts=0, samples=0, noisyCharts=0, overBudget=0, littleBounce=0,
+                                          failedPasses=0, coverageMismatches=0)
             finished.update(self._resample_dim_surface(rgb, raw, covered, indirect))
             progress('resample bounced surface', started, layer=layer, **self.last_dim_resample)
             charts = [chart for chart in charts if chart['id'] not in finished]
@@ -749,10 +750,11 @@ class CyclesBake:
                     candidates.append(row)
                     targets[row.id] = target
         samples, ids = bounce_batches(candidates, indirect=indirect)
+        stats = self.last_dim_resample
+        stats.update(noisyCharts=len(candidates), overBudget=len(candidates) - len(ids))
         if not ids:
             return set()
 
-        stats = self.last_dim_resample
         stats['samples'] = samples
         selection = [targets[chart_id] for chart_id in ids]
         try:
@@ -761,6 +763,7 @@ class CyclesBake:
             stats['failedPasses'] += 1
             return set()
         if not parts:
+            stats['littleBounce'] = len(ids)
             return set()
         used = set()
         index = 0
@@ -783,9 +786,10 @@ class CyclesBake:
 
             bounced, bounce_raw = chart_light(*parts[0])
             if np.max(bounce_raw, where=mask_here[..., None], initial=0) <= DISPLAY_FLOOR:
+                stats['littleBounce'] += 1
                 continue
             correct_surface(bounced[None], bounce_raw[None], mask_here[None])
-            bounce_rim(bounced, bounce_raw, mask_here)
+            rim_level(bounced, bounce_raw, mask_here)
             if not indirect:
                 direct, direct_raw = chart_light(*parts[1])
                 correct_surface(direct[None], direct_raw[None], mask_here[None])
@@ -793,7 +797,6 @@ class CyclesBake:
             clean[region][mask_here] = stabilize_pool(bounced[mask_here])
             used.add(chart['id'])
         stats['charts'] = len(used)
-        self.resampled = self.resampled.union(used)
         return used
 
     def _compact_surface(self, selection, samples, indirect, *, split=False):

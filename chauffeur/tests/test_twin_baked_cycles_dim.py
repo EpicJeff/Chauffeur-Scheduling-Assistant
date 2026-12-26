@@ -15,7 +15,7 @@ sys.path.insert(0, str(BAKER))
 
 def check_cpu():
     import numpy as np
-    from surface_samples import ChartCandidate, bounce_batches, bounce_rim, bounce_visibility
+    from surface_samples import ChartCandidate, bounce_batches, bounce_visibility, rim_level
 
     mask = np.ones((50, 47), bool)
     mask[18:30, 19:30] = False
@@ -27,12 +27,12 @@ def check_cpu():
     darkened = ~np.lib.stride_tricks.sliding_window_view(np.pad(mask, 6), (13, 13)).all(axis=(-2, -1))
     clean[darkened] *= .7
     clean[~mask] = .02
-    bounce_rim(clean, raw, covered)
+    rim_level(clean, raw, covered)
     np.testing.assert_allclose(clean[rim], .05, rtol=.02)
     np.testing.assert_array_equal(clean[~mask], 0)
     clean = raw.copy()
     clean[rim] *= .5
-    bounce_rim(clean, clean.copy(), covered)
+    rim_level(clean, clean.copy(), covered)
     np.testing.assert_allclose(clean[rim], .025, rtol=.02)
 
     def candidate(chart, texels, error):
@@ -40,7 +40,11 @@ def check_cpu():
 
     noisy = [.04, .03, .02]
     rows = [candidate(i, 150_000, error) for i, error in enumerate(noisy)]
-    assert bounce_batches(rows[::-1], indirect=False) == (512, [0, 1])
+    assert bounce_batches(rows[::-1], indirect=False) == (320, [0, 1, 2])
+    # What does not fit is the least visible, and one chart does not decide for all.
+    rows.append(candidate(3, 150_000, .001))
+    assert bounce_batches(rows[::-1], indirect=False) == (320, [0, 1, 2])
+    assert bounce_batches([candidate(1, 2000, .0101), candidate(2, 400_000, .01)], indirect=False)[1] == [1, 2]
     assert bounce_batches([candidate(4, 630_000, .01)], indirect=False) == (0, [])
     samples, ids = bounce_batches([candidate(5, 560_000, .01)], indirect=False)
     assert (samples, ids) == (256, [5]), (samples, ids)
@@ -49,6 +53,40 @@ def check_cpu():
     assert bounce_visibility(raw * .01, raw * .02, covered) == 0
     noise = np.random.default_rng(2).uniform(.4, 1.6, mask.shape)[..., None]
     assert bounce_visibility(raw * noise, raw, covered) > 0
+
+    # Light that few paths reach: no black texels, no lifted neighbours.
+    def level(rgb):
+        return 255 * (rgb[..., 0] / (rgb[..., 0] + .18))**(1 / 2.2)
+
+    random = np.random.default_rng(3)
+    whole = np.ones((100, 100), bool)
+    whole[40:60, 40:60] = False
+    everywhere = np.ones_like(whole)
+    flat = np.full(whole.shape + (3,), .02, np.float32)
+    for paths, limit in ((1, 6), (2, 4), (5, 3)):
+        sparse = np.repeat(random.poisson(paths, whole.shape)[..., None] * whole[..., None] * .02 / paths, 3, 2).astype(np.float32)
+        clean = flat.copy()
+        rim_level(clean, sparse, everywhere)
+        assert np.mean(clean[whole] == 0) < .005, (paths, np.mean(clean[whole] == 0))
+        error = level(clean)[whole] - level(flat)[whole]
+        assert np.sqrt(np.mean(error[clean[whole][..., 0] > 0]**2)) < limit, (paths, np.sqrt(np.mean(error**2)))
+        np.testing.assert_array_equal(clean[42:58, 42:58], 0)
+    # The mottling of one path in twenty texels is the worst of all, not a clean chart.
+    sparse = np.repeat(random.poisson(.05, whole.shape)[..., None] * .4, 3, 2).astype(np.float32)
+    assert bounce_visibility(sparse, flat, everywhere) > bounce_visibility(raw * noise, raw, covered)
+    # A denoised halo beside a hard shadow edge is no sparse light.
+    half = flat.copy()
+    half[:, 50:] = 0
+    halo = half.copy()
+    halo[:, 50:53] = .01
+    assert bounce_visibility(half, halo, everywhere) == 0
+    # One stray path, 50 times too bright: 63 levels without the cap.
+    stray = np.full((40, 40, 3), .05, np.float32)
+    stray[0, 20] = 2.5
+    clean = np.full_like(stray, .05)
+    rim_level(clean, stray, np.ones((40, 40), bool))
+    assert level(clean).max() - level(np.full((1, 1, 3), .05))[0, 0] < 30, level(clean).max()
+
     print('Dim chart budget, visibility and rim checks passed.')
 
 
@@ -227,6 +265,7 @@ def calibrate(folder):
     bake = scene('direct light only', True, reflective=False)
     albedo, _ = bake.surface(1, 'color')
     bake.light('lamp', dict(id='direct only', samples=[direct]))
+    # A point source, as the grain of a soft shadow can rightly start a pass.
     bake.lights[0].data.shadow_soft_size = 0
     before, after, _, stats = compare(bake, 'direct only', albedo)
     assert stats['samples'] == 0
