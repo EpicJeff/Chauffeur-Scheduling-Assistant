@@ -238,6 +238,26 @@ for (const reach of [30, 150]) for (let turn = 0; turn < 40; turn++) {
     assert.ok(Math.abs(lit - 8) < .008, `lit ${lit} of 8 at ${reach}, turn ${turn}`);
 }
 
+// Donors of two roles that share a cut only touch, however it is rounded.
+for (let turn = 0; turn < 40; turn++) {
+    const rotation = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), random() * 6);
+    const at = new THREE.Vector3(random() * 30, random() * 20, -random() * 30), cut = 1 + random() * 6;
+    const p = (x, y) => new THREE.Vector3(x, y, 0).applyQuaternion(rotation).add(at).toArray();
+    const quad = (role, a, b) => [[...p(a, 0), ...p(b, 0), ...p(b, 2)], [...p(a, 0), ...p(b, 2), ...p(a, 2)]].map(points => surface(role, points, owner('a')));
+    const drawn = surface('trim', [...p(0, 0), ...p(8, 0), ...p(0, 2)], owner('a'));
+    binding([...quad('cabinet', 0, cut), ...quad('siding', cut, 8)], drawn);
+    const used = new Set([...drawn.geometry.attributes.lmLightPage.array].filter(page => page >= 0));
+    assert.ok(used.size > 1, `both roles light the face, turn ${turn}`);
+}
+
+// Copies one Float32 step apart, on either side of a search cell's edge.
+{
+    const wall = x => [x, 0, 0, x, 0, 3, x, 3, 0];
+    const drawn = surface('cabinet', wall(400 - 2 ** -15));
+    binding([surface('cabinet', wall(400 + 2 ** -15))], drawn);
+    assert.ok([...drawn.geometry.attributes.lmLightPage.array].every(page => page === 0), 'lit across a cell edge');
+}
+
 {
     const drawn = surface('trim', [...triangle, 0, 0, 0, 1, 0, 0, .5, 1e-9, 0]);
     drawn.geometry.setAttribute('uv3', new THREE.Float32BufferAttribute(new Float32Array(12), 2));
@@ -270,6 +290,9 @@ for (const role of ['trim', 'cabinet']) {
     cut.userData.viewingWalls = 'cut';
     const unlitCutWall = surface('trim', triangle);
     cut.add(unlitCutWall);
+    const cliff = surface('lawn', triangle.map((v, i) => i % 3 === 2 ? v + 9 : v));
+    cliff.geometry.userData.bakeHeightfield = true;
+    root.add(cliff);
     root.add(cut);
     const atlas = binding([duplicate, unique, reverse, cap, detached], drawn, detachedCopy, unlitCutWall);
     const copies = await modelCopies(root, plan);
@@ -281,6 +304,7 @@ for (const role of ['trim', 'cabinet']) {
     assert.deepEqual([...buffers.chart].slice(0, 2), [4, 4], 'the detached bake-only receiver is retained');
     assert.ok(scene.problems.some(p => p.reason === 'Drawn faces missing from baked scene' && p.faces.includes(0)),
         'reports the unlit cut wall face that has no blocker or model fallback');
+    assert.ok(scene.problems.some(p => p.reason === 'Steep terrain has no baked light' && p.material === 'lawn'));
 }
 
 const laundry = structuredClone(input.bath);

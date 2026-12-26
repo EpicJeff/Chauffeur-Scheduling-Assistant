@@ -53,8 +53,9 @@ function appendTo(index, key, value) {
   index.get(key).push(value);
 }
 function cells(points) {
-  const lo = [0,1,2].map(i => Math.floor((Math.min(...points.map(p => p.getComponent(i))) - 1e-5) / cell));
-  const hi = [0,1,2].map(i => Math.floor((Math.max(...points.map(p => p.getComponent(i))) + 1e-5) / cell));
+  const pad = planeTolerance(points);
+  const lo = [0,1,2].map(i => Math.floor((Math.min(...points.map(p => p.getComponent(i))) - pad) / cell));
+  const hi = [0,1,2].map(i => Math.floor((Math.max(...points.map(p => p.getComponent(i))) + pad) / cell));
   const out=[];
   for(let x=lo[0];x<=hi[0];x++)for(let y=lo[1];y<=hi[1];y++)for(let z=lo[2];z<=hi[2];z++)out.push(`${x},${y},${z}`);
   return out;
@@ -118,6 +119,7 @@ function partition(points, edges) {
 function coveredFace(points, normal, candidates, byPlace = false) {
   let remaining = [points];
   const overlaps = [], delta = new THREE.Vector3(), tolerance = planeTolerance(points);
+  const allowance = .001 * polygonArea(points);
   for (const record of candidates) {
     // Test the smaller face against the plane of the larger one too: rounding
     // tilts a narrow face, and its plane then misses the far corners.
@@ -126,10 +128,10 @@ function coveredFace(points, normal, candidates, byPlace = false) {
         record.points.some(p => Math.abs(normal.dot(delta.subVectors(p, points[0]))) > tolerance)) continue;
     const edges = record.edges ??= record.points.map((origin, i) => ({origin,
       inward: record.normal.clone().cross(delta.subVectors(record.points[(i + 1) % 3], origin))}));
-    // Overlapping different roles leave the finish's owner ambiguous. Disjoint
-    // donors can still tile the same drawn face.
+    // Overlapping different roles leave the finish's owner ambiguous. Donors
+    // that only touch, give or take rounding, can still tile the drawn face.
     if (byPlace &&
-        overlaps.some(([polygon, match]) => match.role !== record.role && polygonArea(partition(polygon, edges)?.inside || []) > 0)) return null;
+        overlaps.some(([polygon, match]) => match.role !== record.role && polygonArea(partition(polygon, edges)?.inside || []) > allowance)) return null;
     remaining = remaining.flatMap(polygon => {
       const split = partition(polygon, edges);
       if (!split || !polygonArea(split.inside)) return [polygon];
@@ -140,7 +142,7 @@ function coveredFace(points, normal, candidates, byPlace = false) {
   }
   // Accumulate coverage only on unclaimed polygons. Keep even a small real
   // remainder in the mesh when the covered portion qualifies for binding.
-  if (!overlaps.length || remaining.reduce((area, polygon) => area + polygonArea(polygon), 0) > .001 * polygonArea(points)) return null;
+  if (!overlaps.length || remaining.reduce((area, polygon) => area + polygonArea(polygon), 0) > allowance) return null;
   return [...overlaps, ...remaining.map(polygon => [polygon, null])];
 }
 

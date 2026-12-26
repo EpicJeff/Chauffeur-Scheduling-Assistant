@@ -610,15 +610,18 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
     for (const node of receiverOnlyMeshes) {
         const {geometry} = node, {start, count} = geometry.drawRange;
         const stop = Math.min(start + count, geometry.index?.count ?? geometry.attributes.position.count);
-        const heightfield = geometry.userData.bakeHeightfield, faces = [];
+        const heightfield = geometry.userData.bakeHeightfield, faces = [], steep = [];
         for (const face of facesBetween(start, stop, seen.get(node))) {
             readFace(geometry, face);
-            const area = triangle.getArea();
-            if (heightfield ? area >= 1e-6 && Math.abs(triangle.getNormal(n).y) >= .25 : !isSliver(...vertices)) faces.push(face);
+            if (heightfield ? triangle.getArea() < 1e-6 : isSliver(...vertices)) continue;
+            // Top-down terrain charts leave out the near-vertical faces.
+            (heightfield && Math.abs(triangle.getNormal(n).y) < .25 ? steep : faces).push(face);
             if (chartClock.due()) await chartClock.yield();
         }
         if (faces.length) problems.push({mesh: node.name || node.type, material: receiverMaterial(node).name, faces,
             reason: 'Drawn faces missing from baked scene'});
+        if (steep.length) problems.push({mesh: node.name || node.type, material: receiverMaterial(node).name, faces: steep,
+            reason: 'Steep terrain has no baked light'});
     }
     // Keep alpha-tested casters separate so adding fill does not change any
     // previously baked lamp, sky, bounce, or model point burial calculation.

@@ -46,6 +46,13 @@ def packing():
     speckle = np.where(np.indices(room.shape).sum(0) % 2, 1.15, .85)
     spot, blurred, first = (np.repeat(x.reshape(-1, 1), 3, 1) for x in (room, blurred, room * speckle))
     assert use_pooled(blurred, first, spot, 512)
+    # The same with noise in both passes and a spot the denoiser removed.
+    rng = np.random.default_rng(1)
+    def draw(samples):
+        shape = samples / 64 / .3**2
+        return np.repeat((room * rng.gamma(shape, 1 / shape, room.shape)).reshape(-1, 1), 3, 1)
+    kept = sum(use_pooled(np.full_like(spot, .05), draw(64), draw(512), 512) for _ in range(40))
+    assert kept >= 38, kept
 
     charts = [dict(id=i, page=i // 4, rect=[32 * (i % 2), 32 * (i % 4 // 2), 28, 30])
               for i in range(13)]

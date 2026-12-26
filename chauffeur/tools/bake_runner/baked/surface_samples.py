@@ -115,8 +115,10 @@ def use_pooled(clean, raw, extra, samples):
         gain = min(max(samples_light / light, .5), 2)
         # One stray bright path is no proof against the denoised light. It is
         # in one pass only, unlike a small real light, so judge without the
-        # few texels where the two passes differ most.
-        difference = np.square(display(raw) - display(extra)).sum(axis=-1)
+        # few texels where the two passes differ most for their light, as
+        # brighter texels are noisier too.
+        difference = (np.square(display(raw) - display(extra)).sum(axis=-1)
+                      / np.maximum(raw + extra, DISPLAY_FLOOR).sum(axis=-1))
         typical = np.argsort(difference, kind='stable')[:-math.ceil(len(clean) * STRAY_SHARE)]
         disagreement = display_error(raw[typical], extra[typical])
         shape_error = display_error((clean * gain)[typical], extra[typical]) - disagreement * BASE_SAMPLES / total
