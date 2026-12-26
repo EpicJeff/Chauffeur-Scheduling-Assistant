@@ -8,24 +8,28 @@ const ZERO = [0, 0, 0];
 
 // Shared lighting parameters for both the GLSL shader and the pure JS reference.
 export const BAKED_PLANT_PARAMS = Object.freeze({
-    crownDepth: 1.30,
-    clusterDepth: 2.30,
-    clusterKnee: 0.82,
-    extinction: 1.52,
+    viewTilt: 0.40,
+    sideBoost: 1.25,
+    shellBulge: 0.38,
+    crownDepth: 0.60,
+    clusterDepth: 2.10,
+    clusterKnee: 0.88,
+    extinction: 1.12,
     bareExtinction: 0.14,
-    fillFloor: 0.22,
-    bareFillFloor: 0.68,
-    fillScale: 0.85,
-    backLightStrength: 0.035,
+    fillFloor: 0.46,
+    bareFillFloor: 0.80,
+    fillScale: 0.87,
+    backLightStrength: 0.055,
     backLightTint: Object.freeze([1.06, 1.02, 0.84]),
-    sunScale: 1.24,
-    bareSunScale: 1.12,
+    sunScale: 1.09,
+    bareSunScale: 1.05,
     // Cheap 4% dielectric reflection (F0 = 0.04) from sky and sun matching High's roughness=0.9 PBR leaves.
     sheenF0: 0.04,
     sheenGrazing: 0.035,
-    sheenEnvScale: 0.40,
-    sheenSkyTint: Object.freeze([0.90, 0.98, 1.12]),
-    sheenSunScale: 0.18,
+    sheenEnvScale: 0.70,
+    sheenSkyTint: Object.freeze([1.0, 1.0, 1.0]),
+    sheenSunScale: 0.48,
+    sheenSpecFloor: 0.40,
 });
 
 function plantCardExitDistanceJs(px, pz, radiusSq, y, halfHeight, dx, dz, dy) {
@@ -66,10 +70,25 @@ export function evaluateBakedPlantLight({
 
     const open = Math.max(0, Math.min(1, openness));
     const ext = Math.max(0, Math.min(1, extSun));
-    const exitDist = plantCardExitDistanceJs(
-        cardPos[0], cardPos[2], radiusSq, cardPos[1], halfHeight, sx, sz, sy,
-    );
     const radius = Math.sqrt(Math.max(0, radiusSq));
+    // Reconstruct the front-hemisphere 3D shell offset along view-tilted forward axis viewF
+    // so front-lit leaves sit on the outer crown rather than the flat card mid-plane.
+    const toCamX = -vx, toCamY = -vy, toCamZ = -vz;
+    const hLen = Math.hypot(toCamX, toCamZ);
+    const fx = hLen > 1e-4 ? toCamX / hLen : 0;
+    const fz = hLen > 1e-4 ? toCamZ / hLen : 1;
+    const vfx0 = fx + (toCamX - fx) * P.viewTilt;
+    const vfy0 = toCamY * P.viewTilt;
+    const vfz0 = fz + (toCamZ - fz) * P.viewTilt;
+    const vfLen = Math.hypot(vfx0, vfy0, vfz0) || 1;
+    const vfx = vfx0 / vfLen, vfy = vfy0 / vfLen, vfz = vfz0 / vfLen;
+    const nzProj = Math.max(0, nx * vfx + ny * vfy + nz * vfz);
+    const sampleX = cardPos[0] + vfx * radius * nzProj * P.shellBulge;
+    const sampleY = cardPos[1] + vfy * radius * nzProj * P.shellBulge;
+    const sampleZ = cardPos[2] + vfz * radius * nzProj * P.shellBulge;
+    const exitDist = plantCardExitDistanceJs(
+        sampleX, sampleZ, radiusSq, sampleY, halfHeight, sx, sz, sy,
+    );
     const across = Math.hypot(sx, sz);
     const vertical = Math.abs(sy);
     const crownSpan = vertical > 0 && (across === 0 || halfHeight * across < radius * vertical)
@@ -91,7 +110,6 @@ export function evaluateBakedPlantLight({
     const sunGain = bare ? P.bareSunScale : P.sunScale;
 
     // 4% dielectric sky + sun sheen (unmultiplied by albedo, matching High's MeshStandardMaterial F0=0.04).
-    const toCamX = -vx, toCamY = -vy, toCamZ = -vz;
     const ndotv = Math.max(0, nx * toCamX + ny * toCamY + nz * toCamZ);
     const fresnel = P.sheenF0 + P.sheenGrazing * Math.pow(1 - ndotv, 4);
     const vDotN = vx * nx + vy * ny + vz * nz;
@@ -100,12 +118,13 @@ export function evaluateBakedPlantLight({
     const rmLen = Math.hypot(rmx, rmy, rmz) || 1;
     const reflY = rmy / rmLen;
     const hx = sx + toCamX, hy = sy + toCamY, hz = sz + toCamZ;
-    const hLen = Math.hypot(hx, hy, hz) || 1;
-    const ndoth = Math.max(0, (nx * hx + ny * hy + nz * hz) / hLen);
-    const specLobe = Math.pow(ndoth, 3);
-    const sheenOpen = 0.45 + 0.55 * open;
+    const halfLen = Math.hypot(hx, hy, hz) || 1;
+    const ndoth = Math.max(0, (nx * hx + ny * hy + nz * hz) / halfLen);
+    const specLobe = P.sheenSpecFloor + (1 - P.sheenSpecFloor) * ndoth * ndoth;
+    const sheenOpen = 0.55 + 0.45 * open;
 
-    const direct = [0, 0, 0], fill = [0, 0, 0], backlit = [0, 0, 0], sheen = [0, 0, 0], total = [0, 0, 0];
+    // albedoLight is the irradiance multiplied by the leaf colour (albedo * albedoLight + sheen).
+    const direct = [0, 0, 0], fill = [0, 0, 0], backlit = [0, 0, 0], sheen = [0, 0, 0], albedoLight = [0, 0, 0];
     for (let c = 0; c < 3; c++) {
         const rawFill = ny >= 0
             ? fillSide[c] + (fillTop[c] - fillSide[c]) * ny
@@ -118,9 +137,9 @@ export function evaluateBakedPlantLight({
         backlit[c] = sunRgb[c] * transmit * P.backLightStrength * P.backLightTint[c];
         sheen[c] = skyRefl * P.sheenSkyTint[c] * fresnel * P.sheenEnvScale * sheenOpen
             + sunRgb[c] * fresnel * P.sheenSunScale * specLobe * ndotl * selfShadow * ext;
-        total[c] = direct[c] + fill[c] + backlit[c];
+        albedoLight[c] = direct[c] + fill[c] + backlit[c];
     }
-    return {total, direct, fill, backlit, sheen, selfShadow};
+    return {albedoLight, direct, fill, backlit, sheen, selfShadow};
 }
 
 export function isBakedPlantCard(mesh) {
@@ -327,12 +346,16 @@ ${PLANT_CARD_EXIT_GLSL}
   #endif
 
   vec3 bpCamRight = normalize(cross(bpB, bpF));
+  vec3 bpViewF = normalize(mix(bpF, bpToCam, ${fLit(P.viewTilt)}));
+  vec3 bpViewUp = normalize(cross(bpViewF, bpCamRight));
   float bpUSign = dot(vCardEdge, bpCamRight) >= 0.0 ? 1.0 : -1.0;
-  vec3 bpNormal = normalize(bpCamRight * (bpUSign * bpNxy.x) + bpB * bpNxy.y + bpF * bpNz);
+  vec3 bpNormal = normalize(bpCamRight * (bpUSign * bpNxy.x * ${fLit(P.sideBoost)}) + bpViewUp * (bpNxy.y * ${fLit(P.sideBoost)}) + bpViewF * bpNz);
 
   vec3 bpSunDir = bakedPlantSunDir;
-  float bpExit = plantCardExitDistance(vCardPos.xz, vCardBounds.x, vCardPos.y, vCardBounds.y, bpSunDir.xz, bpSunDir.y);
   float bpRadius = sqrt(max(0.0, vCardBounds.x));
+  float bpNzProj = max(dot(bpNormal, bpViewF), 0.0);
+  vec3 bpSamplePos = vCardPos + bpViewF * (bpRadius * bpNzProj * ${fLit(P.shellBulge)});
+  float bpExit = plantCardExitDistance(bpSamplePos.xz, vCardBounds.x, bpSamplePos.y, vCardBounds.y, bpSunDir.xz, bpSunDir.y);
   float bpAcross = length(bpSunDir.xz);
   float bpVertical = abs(bpSunDir.y);
   float bpSpan = (bpVertical > 0.0 && (bpAcross == 0.0 || vCardBounds.y * bpAcross < bpRadius * bpVertical))
@@ -370,9 +393,10 @@ ${PLANT_CARD_EXIT_GLSL}
   vec3 bpSkyRefl = bpRefl.y >= 0.0
     ? mix(bakedPlantFillSide, bakedPlantFillTop, bpRefl.y)
     : mix(bakedPlantFillSide, bakedPlantFillBottom, -bpRefl.y);
-  vec3 bpSheenSky = bpSkyRefl * vec3(${fLit(P.sheenSkyTint[0])}, ${fLit(P.sheenSkyTint[1])}, ${fLit(P.sheenSkyTint[2])}) * (bpFresnel * ${fLit(P.sheenEnvScale)} * mix(0.45, 1.0, bpOpen));
+  vec3 bpSheenSky = bpSkyRefl * vec3(${fLit(P.sheenSkyTint[0])}, ${fLit(P.sheenSkyTint[1])}, ${fLit(P.sheenSkyTint[2])}) * (bpFresnel * ${fLit(P.sheenEnvScale)} * mix(0.55, 1.0, bpOpen));
   vec3 bpHalf = normalize(bpSunDir + bpToCam);
-  float bpSpec = pow(max(dot(bpNormal, bpHalf), 0.0), 3.0);
+  float bpNdotH = max(dot(bpNormal, bpHalf), 0.0);
+  float bpSpec = mix(${fLit(P.sheenSpecFloor)}, 1.0, bpNdotH * bpNdotH);
   vec3 bpSheenSun = bakedPlantSunRgb * (bpFresnel * ${fLit(P.sheenSunScale)} * bpSpec * bpNdotL * bpSelfShadow * bpExtSun);
   vec3 bpSheen = bpSheenSky + bpSheenSun;
 
@@ -517,7 +541,7 @@ export function createBakedPlants({renderer = null, scene} = {}) {
         bakedPlantFillBottom: {value: new THREE.Vector3(0.15, 0.14, 0.12)},
     };
 
-    let applied = false, disposed = false;
+    let applied = false, disposed = false, revision = 0;
     let records = [];      // {mesh, source, baked, geometry, hadShadeAttr, prevShadeAttr, shadeAttr}
     let materialMap = new Map(); // source -> baked
     let crownList = [];
@@ -564,27 +588,49 @@ export function createBakedPlants({renderer = null, scene} = {}) {
 
     function apply() {
         if (disposed) throw new Error('Baked plants controller is disposed.');
-        if (applied) return;
         scene.updateWorldMatrix(true, true);
-        records = [];
-        materialMap = new Map();
-        crownList = [];
+        const existingByMesh = new Map(records.map(r => [r.mesh, r]));
+        const existingByGeo = new Map(records.map(r => [r.geometry, r]));
+        const nextRecords = [];
+        const nextMaterialMap = new Map();
+        const nextCrowns = [];
         const attachedGeos = new Map();
+        const liveMeshes = new Set();
+        let changed = !applied;
 
         scene.traverse(node => {
             if (!isBakedPlantCard(node)) return;
-            const source = node.material;
+            liveMeshes.add(node);
+            const prevRec = existingByMesh.get(node);
+            if (prevRec && node.material === prevRec.baked && node.geometry === prevRec.geometry) {
+                const count = node.isInstancedMesh ? node.count : node.geometry.attributes.position.count;
+                if (prevRec.shadeAttr.count === count) {
+                    nextMaterialMap.set(prevRec.source, prevRec.baked);
+                    attachedGeos.set(prevRec.geometry, {
+                        hadShadeAttr: prevRec.hadShadeAttr,
+                        prevShadeAttr: prevRec.prevShadeAttr,
+                        shadeAttr: prevRec.shadeAttr,
+                    });
+                    const extracted = extractCrownsFromMesh(node, prevRec.shadeAttr);
+                    for (const c of extracted) nextCrowns.push(c);
+                    nextRecords.push(prevRec);
+                    return;
+                }
+            }
+            changed = true;
+            const source = (prevRec && node.material === prevRec.baked) ? prevRec.source : node.material;
             if (source.userData?.bakedPlant) return;
-            let baked = materialMap.get(source);
+            let baked = nextMaterialMap.get(source) || materialMap.get(source);
             if (!baked) {
                 baked = bakedPlantMaterial(source, lightUniforms);
-                materialMap.set(source, baked);
             }
+            nextMaterialMap.set(source, baked);
             const geometry = node.geometry;
             let shadeRecord = attachedGeos.get(geometry);
             if (!shadeRecord) {
-                const hadShadeAttr = Boolean(geometry.attributes.plantSunShade);
-                const prevShadeAttr = geometry.attributes.plantSunShade || null;
+                const prevGeo = existingByGeo.get(geometry);
+                const hadShadeAttr = prevGeo ? prevGeo.hadShadeAttr : Boolean(geometry.attributes.plantSunShade);
+                const prevShadeAttr = prevGeo ? prevGeo.prevShadeAttr : (geometry.attributes.plantSunShade || null);
                 let shadeAttr;
                 if (node.isInstancedMesh) {
                     const data = new Float32Array(node.count * 3);
@@ -600,9 +646,9 @@ export function createBakedPlants({renderer = null, scene} = {}) {
                 attachedGeos.set(geometry, shadeRecord);
             }
             const extracted = extractCrownsFromMesh(node, shadeRecord.shadeAttr);
-            for (const c of extracted) crownList.push(c);
+            for (const c of extracted) nextCrowns.push(c);
             node.material = baked;
-            records.push({
+            nextRecords.push({
                 mesh: node,
                 source,
                 baked,
@@ -611,9 +657,55 @@ export function createBakedPlants({renderer = null, scene} = {}) {
             });
         });
 
+        // Restore any previously upgraded meshes that were removed from the scene
+        const restoredGeos = new Set();
+        for (const rec of records) {
+            if (liveMeshes.has(rec.mesh)) continue;
+            changed = true;
+            if (rec.mesh.material === rec.baked) rec.mesh.material = rec.source;
+            if (!attachedGeos.has(rec.geometry) && !restoredGeos.has(rec.geometry)) {
+                restoredGeos.add(rec.geometry);
+                if (rec.hadShadeAttr && rec.prevShadeAttr) {
+                    rec.geometry.setAttribute('plantSunShade', rec.prevShadeAttr);
+                } else {
+                    rec.geometry.deleteAttribute('plantSunShade');
+                }
+            }
+        }
+        // Dispose baked materials no longer used by any live record
+        const keptBaked = new Set(nextMaterialMap.values());
+        for (const baked of materialMap.values()) {
+            if (!keptBaked.has(baked)) baked.dispose();
+        }
+
+        // Preserve crown objects & lastSun when nothing changed; otherwise bump revision
+        if (!changed && nextCrowns.length === crownList.length) {
+            for (let i = 0; i < nextCrowns.length; i++) {
+                const a = crownList[i], b = nextCrowns[i];
+                if (a.mesh !== b.mesh || a.instanceIndex !== b.instanceIndex
+                    || Math.abs(a.center[0] - b.center[0]) > 1e-4
+                    || Math.abs(a.center[1] - b.center[1]) > 1e-4
+                    || Math.abs(a.center[2] - b.center[2]) > 1e-4
+                    || Math.abs(a.radius - b.radius) > 1e-4
+                    || Math.abs(a.halfHeight - b.halfHeight) > 1e-4) {
+                    changed = true;
+                    break;
+                }
+            }
+        } else if (nextCrowns.length !== crownList.length) {
+            changed = true;
+        }
+
+        records = nextRecords;
+        materialMap = nextMaterialMap;
+        if (changed) {
+            crownList = nextCrowns;
+            revision++;
+        }
         applied = true;
         if (lastLook) setLight(lastLook);
         beforeRender();
+        return changed;
     }
 
     function setCrownSun(values) {
@@ -664,6 +756,7 @@ export function createBakedPlants({renderer = null, scene} = {}) {
         materialMap = new Map();
         crownList = [];
         applied = false;
+        revision++;
     }
 
     function stats() {
@@ -699,6 +792,7 @@ export function createBakedPlants({renderer = null, scene} = {}) {
         setLight,
         beforeRender,
         crowns: () => crownList,
+        get revision() { return revision; },
         setCrownSun,
         stats,
         dispose() {

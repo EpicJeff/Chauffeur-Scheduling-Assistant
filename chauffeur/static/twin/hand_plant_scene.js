@@ -125,7 +125,8 @@ export async function instanceHandPlants(group, entries, {tier, cardFor, mats, g
         holder.position.copy(entry.position);
         holder.position.y-=entry.carrier.userData.plantBaseOffset||0;
         holder.updateMatrix();
-        cacheModelMaterials(holder,'plant-card-instance:'+entry.look.key+':'+entry.look.seasonKind+':'+entry.seed+':'+objectMaterialKey(entry.p,entry.id),getMaterials(cell));
+        const bakedTag = card.material.userData?.plantSurfaceMap ? ':baked' : '';
+        cacheModelMaterials(holder,'plant-card-instance:'+entry.look.key+':'+entry.look.seasonKind+':'+entry.seed+bakedTag+':'+objectMaterialKey(entry.p,entry.id),getMaterials(cell));
         part.updateMatrix();
         let casterPlacement = null;
         const caster = card.material.userData?.plantCaster;

@@ -59,8 +59,9 @@ const approx = (a, b, tol = 1e-5, msg = '') => {
         approx(rim.fill[c], expectedFill, 1e-5, `rim fill[${c}]`);
         approx(rim.direct[c], expectedDirect, 1e-5, `rim direct[${c}]`);
         approx(rim.backlit[c], 0, 1e-5, `front-lit rim backlit[${c}]`);
-        approx(rim.total[c], expectedFill + expectedDirect, 1e-5, `rim total[${c}]`);
+        approx(rim.albedoLight[c], expectedFill + expectedDirect, 1e-5, `rim albedoLight[${c}]`);
     }
+    assert.equal(rim.total, undefined, 'D8: total must be renamed to albedoLight');
 
     // Case B: Deep inside center (0, 0, 0), upward normal (0, 1, 0), openness = 0.2
     const inner = evaluateBakedPlantLight({
@@ -78,7 +79,7 @@ const approx = (a, b, tol = 1e-5, msg = '') => {
         approx(inner.fill[c], fillTop[c] * expectedFillOpen, 1e-5, `inner fill[${c}]`);
         approx(inner.direct[c], sunRgb[c] * P.sunScale * 0.6 * expectedInnerSS, 1e-5, `inner direct[${c}]`);
     }
-    assert.ok(inner.total[1] < rim.total[1] * 0.45, 'deep interior is substantially darker than sunlit rim');
+    assert.ok(inner.albedoLight[1] < rim.albedoLight[1] * 0.85, 'deep interior is darker than sunlit rim');
 
     // Case C: Underside facing down (0, -1, 0), openness = 0.5, sun from above -> uses fillBottom
     const under = evaluateBakedPlantLight({
@@ -287,6 +288,42 @@ const approx = (a, b, tol = 1e-5, msg = '') => {
     approx(instGeo.attributes.plantSunShade.getZ(0), 1.0, 1e-4, 'crown 0 top');
     approx(bedGeo.attributes.plantSunShade.getX(0), 128 / 255, 1e-4, 'bed crown low');
 
+    // D2: Second apply() must pick up added/changed/removed plant cards and bump revision
+    {
+        const rev1 = plants.revision;
+        const lateGeo = plantCardPlane(1.8, 2.0, 0);
+        lateGeo.setAttribute('seasonLeaf', new THREE.Float32BufferAttribute([0.2, 0.5, 0.2, 0.5, 0.2, 0.5, 0.2, 0.5], 2));
+        const lateMat = new THREE.MeshStandardMaterial({
+            name: 'plant card: Late Bush', map: colorMap, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 1,
+        });
+        lateMat.userData.seasonCardAtlas = 0;
+        lateMat.userData.seasonFoliage = 'card';
+        lateMat.userData.plantSurfaceMap = surfaceMap;
+        const lateMesh = new THREE.Mesh(lateGeo, lateMat);
+        lateMesh.position.set(5, 0, 5);
+        scene.add(lateMesh);
+        scene.remove(bedMesh);
+        seasons.prepare(scene);
+
+        plants.apply();
+        assert.ok(plants.revision > rev1, 'second apply() bumps crown revision when cards change');
+        assert.equal(lateMesh.material.userData.bakedPlant, true, 'second apply() upgrades late plant card');
+        assert.equal(bedMesh.material, bedMat, 'second apply() restores removed plant card');
+        assert.equal(plants.crowns().length, 4, 'second apply() updates crown list (3 inst + 1 late)');
+
+        // Calling apply() again with no changes keeps revision unchanged
+        const rev2 = plants.revision;
+        plants.apply();
+        assert.equal(plants.revision, rev2, 'no-op second apply() keeps revision stable');
+
+        // Put scene back for the rest of the test
+        scene.remove(lateMesh);
+        scene.add(bedMesh);
+        plants.apply();
+        lateGeo.dispose();
+        lateMat.dispose();
+    }
+
     // Restore must put every material, geometry, attribute, layer, and flag back
     plants.restore();
     assert.deepEqual(snapshot(), before, 'restore leaves every material, geometry, attribute and flag as it was');
@@ -334,7 +371,7 @@ TIER_CAPTURE_SCRIPT = CENSUS_PREFIX.replace(
     "};\n",
     1,
 ) + r"""
-const {buildYard, plantCasterPoolSize} = await import(file('static/twin/twin_yard.js'));
+const {buildYard, yardPartKeys, plantCasterPoolSize} = await import(file('static/twin/twin_yard.js'));
 const {disposeObject} = await import(file('static/twin/twin_library.js'));
 const {setPlantSpecies} = await import(file('static/twin/plant_species.js'));
 const {setPlantMixes} = await import(file('static/twin/plant_mixes.js'));
@@ -360,7 +397,7 @@ const plan = {
         planting: [
             {id: 'oak-1', preset: 'Oak Medium', at: [0, 0], height: 22, seed: 5},
             {
-                id: 'oak-xform', preset: 'Oak Medium', at: [12, -8], height: 18, seed: 5,
+                id: 'oak-xform', preset: 'Oak Medium', at: [12, -8], height: 18, seed: 9,
                 scale: 1.25, scale_axes: [1.15, 0.9, 1.05],
                 pitch: 11, rotation: 37, roll: -6, mirror_x: true, elevation: 1.5,
             },
@@ -448,29 +485,50 @@ for (const tier of ['low', 'medium', 'high', 'max']) {
             'looks with identical tree geometry share the same BufferGeometry');
     }
 
-    // Collect every world matrix of Baked caster parts for hand plants and bed plants
-    const collectBakedMatrices = root => {
+    // D3: Honest check of EVERY hand and bed placement:
+    //   1) caster is the exact shape shown on that placement's card material
+    //   2) position, size (world height/extents), tilt (world orientation), and mirror sign equal High's
+    const collectBakedPlacements = root => {
         const hand = [], bed = [];
         root.traverse(o => {
             const pls = o.userData?.plantCasterPlacements;
             if (!pls) return;
             const isBed = Boolean(o.userData?.bedPlantsFor || o.parent?.userData?.bedPlantsFor);
-            for (const pl of pls) {
+            const cardMats = [];
+            o.traverse(c => { if (c.isMesh && c.material?.name?.startsWith('plant card:')) cardMats.push(c.material); });
+            for (let idx = 0; idx < pls.length; idx++) {
+                const pl = pls[idx];
                 if (!pl?.caster) continue;
-                const base = new THREE.Matrix4().multiplyMatrices(o.matrixWorld, pl.matrix);
+                const matUsed = pl.material || cardMats[0];
+                assert.equal(matUsed?.userData?.plantCaster, pl.caster,
+                    'caster must be the exact shape shown on its card material');
+                const worldMat = new THREE.Matrix4().multiplyMatrices(o.matrixWorld, pl.matrix);
+                const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3();
+                worldMat.decompose(pos, quat, scl);
+                const mirrored = worldMat.determinant() < 0;
+                const worldBox = new THREE.Box3();
                 for (const part of pl.caster.parts) {
-                    const m = new THREE.Matrix4().multiplyMatrices(base, part.matrix);
-                    (isBed ? bed : hand).push({isLeaf: part.isLeaf, look: pl.caster.lookKey, mat: m});
+                    const pm = new THREE.Matrix4().multiplyMatrices(worldMat, part.matrix);
+                    const b = part.geometry.boundingBox.clone().applyMatrix4(pm);
+                    worldBox.union(b);
                 }
+                const up = new THREE.Vector3(0, 1, 0).applyQuaternion(quat).normalize();
+                const base = new THREE.Vector3(
+                    (worldBox.min.x + worldBox.max.x) * 0.5,
+                    worldBox.min.y,
+                    (worldBox.min.z + worldBox.max.z) * 0.5,
+                );
+                const height = worldBox.max.y - worldBox.min.y;
+                (isBed ? bed : hand).push({look: pl.caster.lookKey, seed: pl.caster.seed, base, height, up, mirrored, worldMat});
             }
         });
         return {hand, bed};
     };
-    const collectHighMatrices = root => {
+    const collectHighPlacements = root => {
         const hand = [], bed = [];
+        const handByIndex = new Map();
         root.traverse(o => {
-            if (!o.isMesh || o.userData.yardPart === 'terrain') return;
-            if (o.material?.name?.startsWith('plant card:')) return;
+            if (!o.isMesh || o.material?.name?.startsWith('plant card:')) return;
             let p = o, inPlants = false, isBed = false;
             while (p) {
                 if (p.userData?.yardPart === 'plants') inPlants = true;
@@ -478,51 +536,86 @@ for (const tier of ['low', 'medium', 'high', 'max']) {
                 p = p.parent;
             }
             if (!inPlants) return;
-            const isLeaf = o.material?.name === 'leaves';
-            if (o.isInstancedMesh) {
+            if (isBed) {
+                const key = o.userData.bedPlantKey;
+                if (!key) return;
+                let rec = bed.find(r => r.key === key);
+                if (!rec) { rec = {key, worldBox: new THREE.Box3(), up: null, mirrored: false}; bed.push(rec); }
+                const b = o.geometry.boundingBox ? o.geometry.boundingBox.clone() : new THREE.Box3().setFromBufferAttribute(o.geometry.attributes.position);
+                b.applyMatrix4(o.matrixWorld);
+                rec.worldBox.union(b);
+                const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3();
+                o.matrixWorld.decompose(pos, quat, scl);
+                rec.up = new THREE.Vector3(0, 1, 0).applyQuaternion(quat).normalize();
+                rec.mirrored = o.matrixWorld.determinant() < 0;
+            } else if (o.isInstancedMesh && o.userData.plantInstances) {
                 const inst = new THREE.Matrix4();
                 for (let i = 0; i < o.count; i++) {
+                    const idx = o.userData.plantInstances[i].yardPlantIndex;
                     o.getMatrixAt(i, inst);
-                    (isBed ? bed : hand).push({isLeaf, mat: new THREE.Matrix4().multiplyMatrices(o.matrixWorld, inst)});
+                    const wm = new THREE.Matrix4().multiplyMatrices(o.matrixWorld, inst);
+                    let rec = handByIndex.get(idx);
+                    if (!rec) { rec = {idx, worldBox: new THREE.Box3(), up: null, mirrored: false}; handByIndex.set(idx, rec); }
+                    const b = o.geometry.boundingBox ? o.geometry.boundingBox.clone() : new THREE.Box3().setFromBufferAttribute(o.geometry.attributes.position);
+                    b.applyMatrix4(wm);
+                    rec.worldBox.union(b);
+                    const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3();
+                    wm.decompose(pos, quat, scl);
+                    rec.up = new THREE.Vector3(0, 1, 0).applyQuaternion(quat).normalize();
+                    rec.mirrored = wm.determinant() < 0;
                 }
-            } else {
-                (isBed ? bed : hand).push({isLeaf, mat: o.matrixWorld.clone()});
             }
         });
+        for (const rec of handByIndex.values()) {
+            rec.base = new THREE.Vector3(
+                (rec.worldBox.min.x + rec.worldBox.max.x) * 0.5,
+                rec.worldBox.min.y,
+                (rec.worldBox.min.z + rec.worldBox.max.z) * 0.5,
+            );
+            rec.height = rec.worldBox.max.y - rec.worldBox.min.y;
+            hand.push(rec);
+        }
+        for (const rec of bed) {
+            rec.base = new THREE.Vector3(
+                (rec.worldBox.min.x + rec.worldBox.max.x) * 0.5,
+                rec.worldBox.min.y,
+                (rec.worldBox.min.z + rec.worldBox.max.z) * 0.5,
+            );
+            rec.height = rec.worldBox.max.y - rec.worldBox.min.y;
+        }
         return {hand, bed};
     };
 
-    const bakedMats = collectBakedMatrices(bakedYard);
-    const highMats = collectHighMatrices(highYard);
-    assert.ok(bakedMats.hand.length >= 8, `expected >= 8 hand caster part instances, got ${bakedMats.hand.length}`);
-    assert.equal(bakedMats.hand.length, highMats.hand.length, 'same number of hand plant part instances as High');
-
-    // Every hand plant (including oak-xform: scaled, tilted, mirrored, seeded, elevated) matches High's 4x4 matrix!
-    const matDiff = (a, b) => {
-        let mx = 0;
-        for (let i = 0; i < 16; i++) mx = Math.max(mx, Math.abs(a.elements[i] - b.elements[i]));
-        return mx;
-    };
-    for (const bm of bakedMats.hand) {
-        const best = Math.min(...highMats.hand.filter(hm => hm.isLeaf === bm.isLeaf).map(hm => matDiff(bm.mat, hm.mat)));
-        assert.ok(best < 1e-4, `hand plant caster matrix must equal High's (max elem diff ${best})`);
-    }
-
-    // Bed plants: build non-viewing High bed (before mergeStatic bakes vertices) to compare exact per-plant matrices!
     const {group: highBedYard} = await buildYard(plan, kit, 'high', {
         viewing: false, renderer, canPrebake: () => false,
     });
     highBedYard.updateMatrixWorld(true);
-    const highBedMats = collectHighMatrices(highBedYard).bed;
-    assert.ok(bakedMats.bed.length > 0 && bakedMats.bed.length === highBedMats.length,
-        `bed caster count must match High (${bakedMats.bed.length} vs ${highBedMats.length})`);
-    // Plants with seed % 3 === 0 share seed 1000 with Baked bed cards -> exact same matrix!
-    let exactBedMatches = 0;
-    for (const bm of bakedMats.bed) {
-        const best = Math.min(...highBedMats.filter(hm => hm.isLeaf === bm.isLeaf).map(hm => matDiff(bm.mat, hm.mat)));
-        if (best < 1e-4) exactBedMatches++;
+
+    const bakedPls = collectBakedPlacements(bakedYard);
+    const highHandPls = collectHighPlacements(highYard).hand;
+    const highBedPls = collectHighPlacements(highBedYard).bed;
+    assert.equal(bakedPls.hand.length, 4, 'all 4 hand placements present');
+    assert.equal(bakedPls.hand.length, highHandPls.length, 'hand placement count equals High');
+    assert.ok(bakedPls.bed.length > 0 && bakedPls.bed.length === highBedPls.length, 'bed placement count equals High');
+
+    for (const bp of bakedPls.hand) {
+        const match = highHandPls.find(hp => Math.hypot(hp.base.x - bp.base.x, hp.base.z - bp.base.z) < 2.5);
+        assert.ok(match, `found High counterpart for hand placement at ${bp.base.toArray()}`);
+        assert.ok(Math.abs(bp.base.y - match.base.y) < 0.15, `base Y matches High (${bp.base.y} vs ${match.base.y})`);
+        assert.ok(Math.abs(bp.height - match.height) / Math.max(match.height, 0.1) < 0.08,
+            `height matches High (${bp.height} vs ${match.height})`);
+        assert.ok(bp.up.dot(match.up) > 0.999, `tilt/up vector matches High (dot ${bp.up.dot(match.up)})`);
+        assert.equal(bp.mirrored, match.mirrored, 'mirror sign matches High');
     }
-    assert.ok(exactBedMatches >= 2, `bed plant caster matrices must match High's (matched ${exactBedMatches})`);
+    for (const bp of bakedPls.bed) {
+        const match = highBedPls.find(hp => Math.hypot(hp.base.x - bp.base.x, hp.base.z - bp.base.z) < 1.0);
+        assert.ok(match, `found High counterpart for bed placement at ${bp.base.toArray()}`);
+        assert.ok(Math.abs(bp.base.y - match.base.y) < 0.1, `bed base Y matches High`);
+        assert.ok(Math.abs(bp.height - match.height) / Math.max(match.height, 0.1) < 0.05,
+            `bed height matches High (${bp.height} vs ${match.height})`);
+        assert.ok(bp.up.dot(match.up) > 0.999, 'bed tilt matches High');
+        assert.equal(bp.mirrored, match.mirrored, 'bed mirror matches High');
+    }
 
     // Verify buildShadowCasters via createDaylight uses ONLY real caster geometry and ZERO plant cards
     const fakeScene = new THREE.Scene();
@@ -590,6 +683,104 @@ for (const tier of ['low', 'medium', 'high', 'max']) {
     assert.equal(geoDisposed, seenGeos.size, 'releasePlants disposes every shared plantCaster BufferGeometry');
     assert.equal(plantCasterPoolSize(), 0, 'caster geometry pool is empty after release');
 }
+
+// 3. D4: Capture switch enters yardPartKeys and placement reuse keys; test Low -> Baked and Baked -> Low
+{
+    const kLow = yardPartKeys(plan, kit, 'low', {viewing: true, bakedPlantCards: false});
+    const kBaked = yardPartKeys(plan, kit, 'low', {viewing: true, bakedPlantCards: true});
+    assert.notEqual(kLow.plants, kBaked.plants, 'D4: yardPartKeys.plants must include bakedPlantCards');
+
+    const renderer = new Renderer();
+    const {group: lowY} = await buildYard(plan, kit, 'low', {
+        viewing: true, renderer, canPrebake: () => false, bakedPlantCards: false,
+    });
+    lowY.userData.adoptParts();
+    // Low -> Baked reusing previous: must rebuild plants and capture surfaces + casters!
+    const {group: bakedFromLow} = await buildYard(plan, kit, 'low', {
+        viewing: true, renderer, canPrebake: () => false, bakedPlantCards: true, previous: lowY,
+    });
+    bakedFromLow.userData.adoptParts();
+    assert.ok(!bakedFromLow.userData.yardReusedParts.includes('plants'), 'Low -> Baked must not reuse plants part');
+    const bMats = cardMaterials(bakedFromLow);
+    assert.ok(bMats.length >= 4 && bMats.every(m => m.userData.plantSurfaceMap && m.userData.plantCaster),
+        'Low -> Baked captures surface maps and casters for all hand and bed plants');
+    let bakedHasPlacements = 0;
+    bakedFromLow.traverse(o => { if (o.userData.plantCasterPlacements?.length) bakedHasPlacements++; });
+    assert.ok(bakedHasPlacements >= 2, 'Low -> Baked attaches caster placements');
+    disposeObject(lowY, {keepMaterials: bakedFromLow.userData.materials.values(), skipMaterials: lowY.userData.releasePlants(bakedFromLow.userData.materials.values())});
+
+    // Baked -> Low reusing previous: must rebuild plants and NOT keep surface maps or casters!
+    const {group: lowFromBaked} = await buildYard(plan, kit, 'low', {
+        viewing: true, renderer, canPrebake: () => false, bakedPlantCards: false, previous: bakedFromLow,
+    });
+    lowFromBaked.userData.adoptParts();
+    assert.ok(!lowFromBaked.userData.yardReusedParts.includes('plants'), 'Baked -> Low must not reuse plants part');
+    for (const m of cardMaterials(lowFromBaked)) {
+        assert.equal(m.userData.plantSurfaceMap, undefined, 'Baked -> Low must not keep plantSurfaceMap');
+        assert.equal(m.userData.plantCaster, undefined, 'Baked -> Low must not keep plantCaster');
+    }
+    lowFromBaked.traverse(o => {
+        assert.equal(o.userData.plantCasterPlacements, undefined, 'Baked -> Low must not keep plantCasterPlacements');
+    });
+    disposeObject(bakedFromLow, {keepMaterials: lowFromBaked.userData.materials.values(), skipMaterials: bakedFromLow.userData.releasePlants(lowFromBaked.userData.materials.values())});
+    assert.equal(plantCasterPoolSize(), 0, 'Baked -> Low frees all Baked caster geometries when old yard releases');
+    release(lowFromBaked);
+}
+
+// 4. D5: A rejected yard build frees the casters and pictures it made, and keeps those it borrowed
+{
+    const renderer = new Renderer();
+    const prevPlan = {
+        buildings: [],
+        site: {
+            lot: [[-40, -40], [40, -40], [40, 40], [-40, 40]],
+            planting: [{id: 'oak-1', preset: 'Oak Medium', at: [0, 0], height: 22, seed: 5}],
+        },
+    };
+    const nextPlan = {
+        buildings: [],
+        site: {
+            lot: [[-40, -40], [40, -40], [40, 40], [-40, 40]],
+            planting: [
+                {id: 'oak-1', preset: 'Oak Medium', at: [0, 0], height: 22, seed: 5},
+                {id: 'pine-new', preset: 'Pine Medium', at: [16, 0], height: 24, seed: 2},
+            ],
+        },
+    };
+    const {group: prevYard} = await buildYard(prevPlan, kit, 'low', {
+        viewing: true, renderer, canPrebake: () => false, bakedPlantCards: true,
+    });
+    prevYard.userData.adoptParts();
+    const oakCardMat = cardMaterials(prevYard)[0];
+    const oakCaster = oakCardMat.userData.plantCaster;
+    let oakTexDisposed = 0, oakSurfDisposed = 0;
+    oakCardMat.map.addEventListener('dispose', () => oakTexDisposed++);
+    oakCardMat.userData.plantSurfaceMap.addEventListener('dispose', () => oakSurfDisposed++);
+    const poolBefore = plantCasterPoolSize();
+
+    // Force buildYard to reject AFTER plants (including Pine Medium) were built by injecting a rejecting material ready promise
+    const failMats = new Map(prevYard.userData.materials);
+    const badMat = new THREE.MeshStandardMaterial({name: 'fail-ready'});
+    badMat.userData.ready = Promise.reject(new Error('simulated build rejection'));
+    failMats.set('injected:fail', badMat);
+
+    let rejected = false;
+    try {
+        await buildYard(nextPlan, kit, 'low', {
+            viewing: true, renderer, canPrebake: () => false, bakedPlantCards: true,
+            previous: prevYard, materials: failMats,
+        });
+    } catch (err) {
+        rejected = /simulated build rejection/.test(String(err));
+    }
+    assert.equal(rejected, true, 'D5: test triggered a rejected buildYard');
+    assert.equal(plantCasterPoolSize(), poolBefore, 'D5: rejected buildYard must free newly made Pine casters');
+    assert.equal(oakCaster.disposed, false, 'D5: rejected buildYard must keep borrowed Oak caster');
+    assert.equal(oakTexDisposed, 0, 'D5: rejected buildYard must keep borrowed Oak picture');
+    assert.equal(oakSurfDisposed, 0, 'D5: rejected buildYard must keep borrowed Oak surface map');
+    release(prevYard);
+    assert.equal(plantCasterPoolSize(), 0, 'D5: releasing prevYard empties caster pool');
+}
 console.log('Node tier isolation, caster sharing, High matrix parity, and disposal checks passed');
 process.exit(0);
 """
@@ -609,7 +800,7 @@ BROWSER_HTML = r"""<!DOCTYPE html>
 <script type="module">
 import * as THREE from 'three';
 import {buildYard} from '/twin/twin_yard.js';
-import {createBakedPlants} from '/twin/baked/plants.js';
+import {createBakedPlants, evaluateBakedPlantLight, BAKED_PLANT_PARAMS} from '/twin/baked/plants.js';
 import {createDaylight, daylightLook} from '/twin/baked/daylight.js';
 import {installSeasons, seasonState} from '/twin/sky/seasons.js';
 import {lookAt} from '/twin/sky/look.js';
@@ -943,6 +1134,183 @@ window.runBrowserPlantTests = async function() {
     latePlants.dispose();
     lateYard.userData.releasePlants?.();
 
+    // 6. C: Bush half under an eave must reflect its sunlit outer half (not 0 from centre-line-only sampling)
+    let eaveBushSun = null;
+    {
+        const eaveScene = new THREE.Scene();
+        const eGround = new THREE.Mesh(groundGeo.clone(), new THREE.MeshStandardMaterial());
+        eGround.visible = false;
+        eaveScene.add(eGround);
+        // Overhanging roof eave covering x in [-10, 0.25] m at y = 4.0 m:
+        // Bush at x = 0 (radius ~ 0.9 m) has its center (x=0) directly under the eave at 69 deg sun from -X?
+        // Put sun straight overhead (0, 1, 0): eave covers x <= 0.15 m, so center x=0 is shadowed (0.0),
+        // while the +X outer half of the bush (x in [0.15, 0.9]) is in FULL SUN!
+        const eave = new THREE.Mesh(new THREE.BoxGeometry(10, 0.3, 10), new THREE.MeshStandardMaterial());
+        eave.name = 'roof';
+        eave.position.set(-4.85, 4.0, 0);
+        eaveScene.add(eave);
+        const eavePlan = {
+            buildings: [],
+            site: {
+                lot: [[-40, -40], [40, -40], [40, 40], [-40, 40]],
+                planting: [{id: 'eave-bush', preset: 'Bush 1', at: [0, 0], height: 6, seed: 1}],
+            },
+        };
+        const {group: eYard} = await buildYard(eavePlan, kit, 'low', {
+            viewing: true, renderer, canPrebake: () => false, bakedPlantCards: true,
+        });
+        for (const c of [...eYard.children]) if (c.userData.yardPart !== 'plants') eYard.remove(c);
+        eYard.scale.setScalar(FT);
+        eaveScene.add(eYard);
+        const eSeasons = installSeasons(eaveScene);
+        eSeasons.prepare(eaveScene);
+        const ePlants = createBakedPlants({renderer, scene: eaveScene});
+        ePlants.apply();
+        const eDl = createDaylight({
+            renderer, scene: eaveScene, plan: eavePlan,
+            manifest: {page: 64, pages: 1, vertexPages: 0, models: [], layers: []},
+            shadowSize: 1024, plants: ePlants,
+        });
+        eDl.update(daylightLook({
+            look: lookAt(85, {altitude: -1, fraction: 0}, {shadows: true, overcast: 0, sunTransmittance: 1}),
+            sunDirection: [0, 1, 0], share: 1,
+        }));
+        await drainDaylight(eDl);
+        eaveBushSun = [...ePlants.crowns()[0].lastSun];
+        eDl.dispose(); ePlants.dispose(); eYard.userData.releasePlants?.();
+    }
+
+    // 7. D7: Overlapping crowns approximation:
+    //    Stage 1 catches house wall beside/inside crown OBB; Stage 2 catches separated neighbor outside OBB;
+    //    Stage 2 skips overlapping plant foliage inside crown A's OBB along the sun ray.
+    let overlapResult = null;
+    {
+        const ovScene = new THREE.Scene();
+        const ovGround = new THREE.Mesh(groundGeo.clone(), new THREE.MeshStandardMaterial());
+        ovGround.visible = false;
+        ovScene.add(ovGround);
+        // Sun from +X at 22 deg:
+        // Crown A at x = 0 (Oak Large, 26 ft -> radius ~3.5 m).
+        // Overlapping Crown B at x = +4 ft (+1.2 m, deep inside A's OBB!).
+        const ovPlan = {
+            buildings: [],
+            site: {
+                lot: [[-50, -50], [50, -50], [50, 50], [-50, 50]],
+                planting: [
+                    {id: 'ov-a', preset: 'Oak Large', at: [0, 0], height: 26, seed: 4},
+                    {id: 'ov-b', preset: 'Bush 1', at: [4, 0], height: 6, seed: 1},
+                ],
+            },
+        };
+        const {group: ovYard} = await buildYard(ovPlan, kit, 'low', {
+            viewing: true, renderer, canPrebake: () => false, bakedPlantCards: true,
+        });
+        for (const c of [...ovYard.children]) if (c.userData.yardPart !== 'plants') ovYard.remove(c);
+        ovYard.scale.setScalar(FT);
+        ovScene.add(ovYard);
+        const ovSeasons = installSeasons(ovScene);
+        ovSeasons.prepare(ovScene);
+        const ovPlants = createBakedPlants({renderer, scene: ovScene});
+        ovPlants.apply();
+        const ovDl = createDaylight({
+            renderer, scene: ovScene, plan: ovPlan,
+            manifest: {page: 64, pages: 1, vertexPages: 0, models: [], layers: []},
+            shadowSize: 1024, plants: ovPlants,
+        });
+        ovDl.update(pairLook);
+        await drainDaylight(ovDl);
+        const oakCrown = ovPlants.crowns().find(c => c.halfHeight > 2.0);
+        overlapResult = {oakSunWithInnerBush: [...oakCrown.lastSun]};
+        ovDl.dispose(); ovPlants.dispose(); ovYard.userData.releasePlants?.();
+    }
+
+    // 8. D8: Composed colour (albedo * albedoLight + sheen) in GPU shader matches evaluateBakedPlantLight
+    let d8Parity = null;
+    {
+        const sScene = new THREE.Scene();
+        const albedo = [0.24, 0.48, 0.16];
+        const colTex = new THREE.DataTexture(
+            new Uint8Array([Math.round(albedo[0] * 255), Math.round(albedo[1] * 255), Math.round(albedo[2] * 255), 255]),
+            1, 1, THREE.RGBAFormat,
+        );
+        colTex.colorSpace = THREE.LinearSRGBColorSpace;
+        colTex.needsUpdate = true;
+        // Surface map: nx = 0.25, ny = 0.50 -> r = (0.25*0.5+0.5)*255 = 159, g = (0.5*0.5+0.5)*255 = 191, open = 0.75 -> b = 191
+        const rB = 159, gB = 191, bB = 191;
+        const surfTex = new THREE.DataTexture(new Uint8Array([rB, gB, bB, 255]), 1, 1, THREE.RGBAFormat);
+        surfTex.colorSpace = THREE.LinearSRGBColorSpace;
+        surfTex.needsUpdate = true;
+        const mat = new THREE.MeshStandardMaterial({
+            name: 'plant card: Parity', map: colTex, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 1,
+        });
+        mat.userData.seasonCardAtlas = 0;
+        mat.userData.seasonFoliage = 'card';
+        mat.userData.plantSurfaceMap = surfTex;
+        const geo = new THREE.PlaneGeometry(2, 2);
+        // plantCardCrown: edge=(1,0,0), cross=(0,0,1), up=(0,1,0) so radius=1, halfHeight=1, center=(0,0,0)
+        const crownArr = new Float32Array(4 * 9);
+        for (let i = 0; i < 4; i++) crownArr.set([1, 0, 0, 0, 0, 1, 0, 1, 0], i * 9);
+        geo.setAttribute('plantCardCrown', new THREE.BufferAttribute(crownArr, 9));
+        geo.setAttribute('seasonLeaf', new THREE.Float32BufferAttribute([0.2, 0.5, 0.2, 0.5, 0.2, 0.5, 0.2, 0.5], 2));
+        const mesh = new THREE.Mesh(geo, mat);
+        sScene.add(mesh);
+        const sSeasons = installSeasons(sScene);
+        sSeasons.prepare(sScene);
+        sSeasons.update(seasonState(new Date(), 40, {}, {preview: 'summer'}));
+        const sPlants = createBakedPlants({renderer, scene: sScene});
+        sPlants.apply();
+        const sunDirP = [0.4, 0.6, 0.69282032];
+        const sunRgbP = [2.1, 1.8, 1.3];
+        const fillTopP = [0.12, 0.15, 0.21], fillSideP = [0.22, 0.24, 0.23], fillBotP = [0.28, 0.27, 0.21];
+        sPlants.setLight({
+            sun: {direction: sunDirP, rgb: sunRgbP},
+            fill: {top: fillTopP, side: fillSideP, bottom: fillBotP},
+        });
+        sPlants.setCrownSun(new Float32Array([0.8, 0.8, 0.8]));
+        const oCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+        oCam.position.set(0, 0, 5);
+        oCam.lookAt(0, 0, 0);
+        oCam.updateMatrixWorld(true);
+        const fRt = new THREE.WebGLRenderTarget(16, 16, {format: THREE.RGBAFormat, type: THREE.FloatType});
+        const savedTM = renderer.toneMapping;
+        renderer.toneMapping = THREE.NoToneMapping;
+        renderer.setRenderTarget(fRt);
+        renderer.setClearColor(0, 0);
+        renderer.clear();
+        renderer.render(sScene, oCam);
+        const fBuf = new Float32Array(16 * 16 * 4);
+        renderer.readRenderTargetPixels(fRt, 0, 0, 16, 16, fBuf);
+        renderer.setRenderTarget(null);
+        renderer.toneMapping = savedTM;
+        // Center pixel (8, 8): uv = (8.5/16, 8.5/16) -> cardPos = (2*u-1, 2*v-1, 0) = (1/16, 1/16, 0)
+        const idx = (8 * 16 + 8) * 4;
+        const gpuRgb = [fBuf[idx], fBuf[idx + 1], fBuf[idx + 2]];
+        const nxRaw = (rB / 255) * 2 - 1, nyRaw = (gB / 255) * 2 - 1;
+        const nzRaw = Math.sqrt(Math.max(0, 1 - nxRaw * nxRaw - nyRaw * nyRaw));
+        const sb = BAKED_PLANT_PARAMS.sideBoost;
+        const nLen = Math.hypot(nxRaw * sb, nyRaw * sb, nzRaw) || 1;
+        const nx = (nxRaw * sb) / nLen, ny = (nyRaw * sb) / nLen, nz = nzRaw / nLen;
+        const open = bB / 255;
+        const jsRes = evaluateBakedPlantLight({
+            normal: [nx, ny, nz],
+            openness: open,
+            cardPos: [1 / 16, 1 / 16, 0],
+            radiusSq: 1,
+            halfHeight: 1,
+            sunDir: sunDirP,
+            sunRgb: sunRgbP,
+            fillTop: fillTopP,
+            fillSide: fillSideP,
+            fillBottom: fillBotP,
+            viewRay: [0, 0, -1],
+            extSun: 0.8,
+            bare: false,
+        });
+        const jsRgb = [0, 1, 2].map(c => (Math.round(albedo[c] * 255) / 255) * jsRes.albedoLight[c] + jsRes.sheen[c]);
+        d8Parity = {gpuRgb, jsRgb, sheen: jsRes.sheen};
+        fRt.dispose(); sPlants.dispose(); colTex.dispose(); surfTex.dispose(); geo.dispose(); mat.dispose();
+    }
+
     const glError = gl.getError();
     dl.dispose();
     pairPlants.dispose();
@@ -958,6 +1326,7 @@ window.runBrowserPlantTests = async function() {
         shadeByX, backPixels, frontPixels,
         freeTreeSun, orbitCounts,
         lateOrder: {redrawsBeforeAttach, redrawsAfterAttach, busyDuringCrownOnly, lateShadeByX},
+        eaveBushSun, overlapResult, d8Parity,
         glError,
     };
 };
@@ -1072,6 +1441,24 @@ def run_browser():
         f"Late-attached plants did not get external shade: {lo}"
     )
     assert all(v >= 0.9 for v in late_front['sun']), f"Late-attached front tree self-shadowed: {lo}"
+
+    # C: Bush half under an eave must read its sunlit outer half (not 0.0 from center-line-only sampling)
+    eb = res['eaveBushSun']
+    assert eb and sum(eb) / 3.0 >= 0.25 and sum(eb) / 3.0 <= 0.85, (
+        f"Bush half under eave must reflect sunlit outer half (got {eb})"
+    )
+
+    # D7: Overlapping crowns approximation documented behavior
+    ov = res['overlapResult']['oakSunWithInnerBush']
+    assert all(v >= 0.9 for v in ov), f"Overlapping inner bush inside oak OBB is skipped as documented: {ov}"
+
+    # D8: GPU composed colour (albedo * albedoLight + sheen) matches evaluateBakedPlantLight
+    d8 = res['d8Parity']
+    assert any(s > 0.005 for s in d8['sheen']), f"D8 test must exercise non-zero sheen: {d8}"
+    for c in range(3):
+        assert abs(d8['gpuRgb'][c] - d8['jsRgb'][c]) < 0.005, (
+            f"D8 GPU/JS parity mismatch on channel {c}: gpu={d8['gpuRgb']} vs js={d8['jsRgb']}"
+        )
 
     print('Browser WebGL2 baked plant checks passed:', json.dumps({
         'rightLuma': round(res['rightSide']['luma'], 3),

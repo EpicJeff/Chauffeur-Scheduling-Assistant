@@ -653,7 +653,10 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
     return {
         apply(options) {
             if (disposed) throw new Error('Baked frame is disposed');
-            if (state) return Promise.resolve();
+            if (state) {
+                if (plants.apply()) daylight?.refreshPlants?.();
+                return Promise.resolve();
+            }
             if (pending?.stamp === revision) return pending.promise;
             const wait = pending?.promise.catch(() => {}) ?? Promise.resolve();
             const run = {stamp: revision};
@@ -664,6 +667,12 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             });
             pending = run;
             return run.promise;
+        },
+        refreshPlants() {
+            if (disposed || !state) return false;
+            const changed = plants.apply();
+            daylight?.refreshPlants?.();
+            return changed;
         },
         beforeRender, restore,
         setLight(look) { plants.setLight(look); },
