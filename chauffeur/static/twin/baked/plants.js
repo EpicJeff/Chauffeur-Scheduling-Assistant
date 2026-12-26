@@ -542,10 +542,57 @@ export function createBakedPlants({renderer = null, scene} = {}) {
     };
 
     let applied = false, disposed = false, revision = 0;
-    let records = [];      // {mesh, source, baked, geometry, hadShadeAttr, prevShadeAttr, shadeAttr}
+    let records = [];      // {mesh, source, baked, sourceGeometry, activeGeometry, isWrapper, hadShadeAttr, prevShadeAttr, shadeAttr, isInstanced}
     let materialMap = new Map(); // source -> baked
     let crownList = [];
     let lastLook = null;
+
+    function makeThinGeometry(source, shadeAttr) {
+        const geo = new THREE.BufferGeometry();
+        geo.index = source.index;
+        geo.attributes = {...source.attributes, plantSunShade: shadeAttr};
+        geo.morphAttributes = source.morphAttributes;
+        geo.morphTargetsRelative = source.morphTargetsRelative;
+        geo.groups = source.groups;
+        geo.drawRange = {...source.drawRange};
+        geo.boundingBox = source.boundingBox ? source.boundingBox.clone() : null;
+        geo.boundingSphere = source.boundingSphere ? source.boundingSphere.clone() : null;
+        geo.userData = source.userData;
+        return geo;
+    }
+
+    function disposeThinGeometry(wrapper, shadeAttr) {
+        wrapper.index = null;
+        wrapper.attributes = shadeAttr ? {plantSunShade: shadeAttr} : {};
+        wrapper.morphAttributes = {};
+        wrapper.dispose();
+    }
+
+    function retireGeometryBinding(rec) {
+        if (rec.mesh.geometry === rec.activeGeometry) {
+            rec.mesh.geometry = rec.sourceGeometry;
+        }
+        if (rec.isWrapper) {
+            disposeThinGeometry(rec.activeGeometry, rec.shadeAttr);
+        } else {
+            if (rec.hadShadeAttr && rec.prevShadeAttr) {
+                rec.sourceGeometry.setAttribute('plantSunShade', rec.prevShadeAttr);
+            } else {
+                rec.sourceGeometry.deleteAttribute('plantSunShade');
+            }
+        }
+    }
+
+    function createShadeAttr(node, sourceGeometry) {
+        if (node.isInstancedMesh) {
+            const data = new Float32Array(node.count * 3);
+            data.fill(1);
+            return new THREE.InstancedBufferAttribute(data, 3);
+        }
+        const data = new Float32Array(sourceGeometry.attributes.position.count * 3);
+        data.fill(1);
+        return new THREE.BufferAttribute(data, 3);
+    }
 
     function setLight(look) {
         lastLook = look || null;
@@ -590,88 +637,95 @@ export function createBakedPlants({renderer = null, scene} = {}) {
         if (disposed) throw new Error('Baked plants controller is disposed.');
         scene.updateWorldMatrix(true, true);
         const existingByMesh = new Map(records.map(r => [r.mesh, r]));
-        const existingByGeo = new Map(records.map(r => [r.geometry, r]));
-        const nextRecords = [];
-        const nextMaterialMap = new Map();
-        const nextCrowns = [];
-        const attachedGeos = new Map();
+        const liveEntries = [];
         const liveMeshes = new Set();
-        let changed = !applied;
+        const geoCounts = new Map();
 
         scene.traverse(node => {
             if (!isBakedPlantCard(node)) return;
+            const prevRec = existingByMesh.get(node) || null;
+            const sourceMaterial = (prevRec && node.material === prevRec.baked) ? prevRec.source : node.material;
+            if (sourceMaterial.userData?.bakedPlant) return;
+            const sourceGeometry = (prevRec && node.geometry === prevRec.activeGeometry) ? prevRec.sourceGeometry : node.geometry;
             liveMeshes.add(node);
-            const prevRec = existingByMesh.get(node);
-            if (prevRec && node.material === prevRec.baked && node.geometry === prevRec.geometry) {
-                const count = node.isInstancedMesh ? node.count : node.geometry.attributes.position.count;
-                if (prevRec.shadeAttr.count === count) {
-                    nextMaterialMap.set(prevRec.source, prevRec.baked);
-                    attachedGeos.set(prevRec.geometry, {
-                        hadShadeAttr: prevRec.hadShadeAttr,
-                        prevShadeAttr: prevRec.prevShadeAttr,
-                        shadeAttr: prevRec.shadeAttr,
-                    });
-                    const extracted = extractCrownsFromMesh(node, prevRec.shadeAttr);
-                    for (const c of extracted) nextCrowns.push(c);
-                    nextRecords.push(prevRec);
-                    return;
-                }
-            }
-            changed = true;
-            const source = (prevRec && node.material === prevRec.baked) ? prevRec.source : node.material;
-            if (source.userData?.bakedPlant) return;
-            let baked = nextMaterialMap.get(source) || materialMap.get(source);
-            if (!baked) {
-                baked = bakedPlantMaterial(source, lightUniforms);
-            }
-            nextMaterialMap.set(source, baked);
-            const geometry = node.geometry;
-            let shadeRecord = attachedGeos.get(geometry);
-            if (!shadeRecord) {
-                const prevGeo = existingByGeo.get(geometry);
-                const hadShadeAttr = prevGeo ? prevGeo.hadShadeAttr : Boolean(geometry.attributes.plantSunShade);
-                const prevShadeAttr = prevGeo ? prevGeo.prevShadeAttr : (geometry.attributes.plantSunShade || null);
-                let shadeAttr;
-                if (node.isInstancedMesh) {
-                    const data = new Float32Array(node.count * 3);
-                    data.fill(1);
-                    shadeAttr = new THREE.InstancedBufferAttribute(data, 3);
-                } else {
-                    const data = new Float32Array(geometry.attributes.position.count * 3);
-                    data.fill(1);
-                    shadeAttr = new THREE.BufferAttribute(data, 3);
-                }
-                geometry.setAttribute('plantSunShade', shadeAttr);
-                shadeRecord = {hadShadeAttr, prevShadeAttr, shadeAttr};
-                attachedGeos.set(geometry, shadeRecord);
-            }
-            const extracted = extractCrownsFromMesh(node, shadeRecord.shadeAttr);
-            for (const c of extracted) nextCrowns.push(c);
-            node.material = baked;
-            nextRecords.push({
-                mesh: node,
-                source,
-                baked,
-                geometry,
-                ...shadeRecord,
-            });
+            liveEntries.push({node, prevRec, sourceMaterial, sourceGeometry});
+            geoCounts.set(sourceGeometry, (geoCounts.get(sourceGeometry) || 0) + 1);
         });
 
-        // Restore any previously upgraded meshes that were removed from the scene
-        const restoredGeos = new Set();
-        for (const rec of records) {
-            if (liveMeshes.has(rec.mesh)) continue;
-            changed = true;
-            if (rec.mesh.material === rec.baked) rec.mesh.material = rec.source;
-            if (!attachedGeos.has(rec.geometry) && !restoredGeos.has(rec.geometry)) {
-                restoredGeos.add(rec.geometry);
-                if (rec.hadShadeAttr && rec.prevShadeAttr) {
-                    rec.geometry.setAttribute('plantSunShade', rec.prevShadeAttr);
-                } else {
-                    rec.geometry.deleteAttribute('plantSunShade');
-                }
+        const keptRecords = new Set();
+        for (const entry of liveEntries) {
+            const {node, prevRec, sourceGeometry} = entry;
+            if (!prevRec) continue;
+            const expectedCount = node.isInstancedMesh ? node.count : sourceGeometry.attributes.position.count;
+            const sharedConflict = !prevRec.isWrapper && (geoCounts.get(sourceGeometry) || 0) > 1;
+            if (node.material === prevRec.baked
+                && node.geometry === prevRec.activeGeometry
+                && prevRec.isInstanced === Boolean(node.isInstancedMesh)
+                && prevRec.shadeAttr.count === expectedCount
+                && !sharedConflict) {
+                keptRecords.add(prevRec);
             }
         }
+
+        let changed = !applied;
+        // Retire every removed or replaced binding before installing new ones so shared geometries start clean.
+        for (const rec of records) {
+            if (keptRecords.has(rec)) continue;
+            changed = true;
+            if (!liveMeshes.has(rec.mesh) && rec.mesh.material === rec.baked) {
+                rec.mesh.material = rec.source;
+            }
+            retireGeometryBinding(rec);
+        }
+
+        const nextRecords = [];
+        const nextMaterialMap = new Map();
+        const nextCrowns = [];
+
+        for (const {node, prevRec, sourceMaterial, sourceGeometry} of liveEntries) {
+            if (prevRec && keptRecords.has(prevRec)) {
+                nextMaterialMap.set(prevRec.source, prevRec.baked);
+                const extracted = extractCrownsFromMesh(node, prevRec.shadeAttr);
+                for (const c of extracted) nextCrowns.push(c);
+                nextRecords.push(prevRec);
+                continue;
+            }
+            changed = true;
+            let baked = nextMaterialMap.get(sourceMaterial) || materialMap.get(sourceMaterial);
+            if (!baked) {
+                baked = bakedPlantMaterial(sourceMaterial, lightUniforms);
+            }
+            nextMaterialMap.set(sourceMaterial, baked);
+
+            const shadeAttr = createShadeAttr(node, sourceGeometry);
+            const useWrapper = (geoCounts.get(sourceGeometry) || 0) > 1;
+            let activeGeometry, hadShadeAttr = false, prevShadeAttr = null;
+            if (useWrapper) {
+                activeGeometry = makeThinGeometry(sourceGeometry, shadeAttr);
+                node.geometry = activeGeometry;
+            } else {
+                hadShadeAttr = Boolean(sourceGeometry.attributes.plantSunShade);
+                prevShadeAttr = sourceGeometry.attributes.plantSunShade || null;
+                sourceGeometry.setAttribute('plantSunShade', shadeAttr);
+                activeGeometry = sourceGeometry;
+            }
+            node.material = baked;
+            const extracted = extractCrownsFromMesh(node, shadeAttr);
+            for (const c of extracted) nextCrowns.push(c);
+            nextRecords.push({
+                mesh: node,
+                source: sourceMaterial,
+                baked,
+                sourceGeometry,
+                activeGeometry,
+                isWrapper: useWrapper,
+                hadShadeAttr,
+                prevShadeAttr,
+                shadeAttr,
+                isInstanced: Boolean(node.isInstancedMesh),
+            });
+        }
+
         // Dispose baked materials no longer used by any live record
         const keptBaked = new Set(nextMaterialMap.values());
         for (const baked of materialMap.values()) {
@@ -739,17 +793,9 @@ export function createBakedPlants({renderer = null, scene} = {}) {
 
     function restore() {
         if (!applied) return;
-        const restoredGeos = new Set();
         for (const rec of records) {
-            rec.mesh.material = rec.source;
-            if (!restoredGeos.has(rec.geometry)) {
-                restoredGeos.add(rec.geometry);
-                if (rec.hadShadeAttr && rec.prevShadeAttr) {
-                    rec.geometry.setAttribute('plantSunShade', rec.prevShadeAttr);
-                } else {
-                    rec.geometry.deleteAttribute('plantSunShade');
-                }
-            }
+            if (rec.mesh.material === rec.baked) rec.mesh.material = rec.source;
+            retireGeometryBinding(rec);
         }
         for (const baked of materialMap.values()) baked.dispose();
         records = [];
@@ -760,13 +806,14 @@ export function createBakedPlants({renderer = null, scene} = {}) {
     }
 
     function stats() {
-        let textureUnits = 0, draws = 0, triangles = 0;
+        let textureUnits = 0, draws = 0, triangles = 0, shadeAttributeBytes = 0;
         const surfaceTexes = new Set();
         for (const rec of records) {
-            const m = rec.mesh, g = rec.geometry;
+            const m = rec.mesh, g = rec.activeGeometry;
             const count = g.index ? g.index.count : g.attributes.position.count;
             draws += 1;
             triangles += (count / 3) * (m.isInstancedMesh ? m.count : 1);
+            shadeAttributeBytes += rec.shadeAttr?.array?.byteLength || 0;
         }
         for (const baked of materialMap.values()) {
             textureUnits = Math.max(textureUnits, baked.userData?.textureUnits || 0);
@@ -783,6 +830,7 @@ export function createBakedPlants({renderer = null, scene} = {}) {
             draws,
             triangles,
             surfaceTextureBytes,
+            shadeAttributeBytes,
         };
     }
 

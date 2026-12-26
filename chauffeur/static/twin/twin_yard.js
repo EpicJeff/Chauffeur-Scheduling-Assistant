@@ -1518,12 +1518,17 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
   const keys = yardPartKeys(plan, kit, tier, keyOptions), reused = new Map();
   const plantPlacements = [];
   let grassCommit = null, pendingJointMesh = null, lampSeats = null;
-  const site = plan.site || {}, mats = materials && materials !== previous?.userData.materials
-    ? materials : new Map(materials || previous?.userData.materials || []);
+  const site = plan.site || {};
+  const targetMaterials = materials && materials !== previous?.userData.materials ? materials : null;
+  const initialTargetEntries = targetMaterials ? [...targetMaterials.entries()] : null;
+  const mats = targetMaterials || new Map(materials || previous?.userData.materials || []);
   const borrowedMaterials = expandKeepMaterials([
     ...(materials ? materials.values() : []),
     ...(previous?.userData.materials ? previous.userData.materials.values() : []),
   ]);
+  const prevNeutral = !bakeSource && !modelSource ? (previous?.userData.bakeNeutral || null) : null;
+  let neutralGroup = null, neutralAdopted = false, neutralReleased = false, collectOutsideReceivers;
+  let activeScratch = null, pendingSimulations = null;
   const cleanupRejected = () => {
     releaseBakePool();
     for (const variant of variants) {
@@ -1531,10 +1536,9 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
       if (!variant.users.size) variant.dispose();
     }
     variants.clear();
-    if (pendingJointMesh) {
-      const dead = pendingJointMesh;
-      pendingJointMesh = null;
-      disposeObject(dead, { keepMaterials: borrowedMaterials });
+    if (pendingSimulations) {
+      for (const sim of pendingSimulations.values()) sim.dispose();
+      pendingSimulations = null;
     }
     const materialTextures = m => [
       ...Object.values(m).filter(v => v?.isTexture),
@@ -1542,10 +1546,12 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
     ];
     const keptCasters = new Set([...borrowedMaterials].map(m => m.userData?.plantCaster).filter(Boolean));
     const keptTextures = new Set([...borrowedMaterials].flatMap(materialTextures));
+    const disposedMaterials = new Set();
     const castersToDispose = new Set();
     const texturesToDispose = new Set();
     for (const [key, material] of mats) {
-      if (borrowedMaterials.has(material)) continue;
+      if (borrowedMaterials.has(material) || disposedMaterials.has(material)) continue;
+      disposedMaterials.add(material);
       material.dispose();
       const caster = material.userData?.plantCaster;
       if (caster && !keptCasters.has(caster)) castersToDispose.add(caster);
@@ -1555,7 +1561,45 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
     }
     texturesToDispose.forEach(t => t.dispose());
     castersToDispose.forEach(c => c.dispose());
-    disposeObject(root, { keepMaterials: borrowedMaterials });
+    if (initialTargetEntries) {
+      targetMaterials.clear();
+      for (const [key, value] of initialTargetEntries) targetMaterials.set(key, value);
+    }
+    if (outsideReceivers) {
+      const dead = outsideReceivers;
+      outsideReceivers = null;
+      disposeObject(dead, { keepMaterials: borrowedMaterials, skipMaterials: disposedMaterials });
+      dead.removeFromParent();
+    }
+    if (pendingJointMesh) {
+      const dead = pendingJointMesh;
+      pendingJointMesh = null;
+      disposeObject(dead, { keepMaterials: borrowedMaterials, skipMaterials: disposedMaterials });
+    }
+    if (activeScratch) {
+      const dead = activeScratch;
+      activeScratch = null;
+      disposeObject(dead, { keepMaterials: borrowedMaterials, skipMaterials: disposedMaterials });
+    }
+    disposeObject(root, { keepMaterials: borrowedMaterials, skipMaterials: disposedMaterials });
+    if (neutralGroup && !neutralReleased) {
+      neutralReleased = true;
+      const keepNeutral = new Set(borrowedMaterials);
+      const retainLiveNeutral = source => {
+        const seen = new Set();
+        while (source && neutralHandoffs.has(source) && !seen.has(source)) {
+          seen.add(source);
+          source = neutralHandoffs.get(source);
+        }
+        if (!source || seen.has(source) || source.userData.disposed) return;
+        for (const m of expandKeepMaterials(source.userData.materials?.values())) keepNeutral.add(m);
+        source.traverse(o => { for (const m of o.material ? [].concat(o.material) : []) for (const dep of expandKeepMaterials([m])) keepNeutral.add(dep); });
+      };
+      retainLiveNeutral(prevNeutral);
+      const disposedNeutral = neutralGroup.userData.releasePlants?.(keepNeutral);
+      disposeObject(neutralGroup, { keepMaterials: keepNeutral, skipMaterials: disposedNeutral });
+      neutralGroup = null;
+    }
   };
   try {
   const grassSubKeys = (() => {
@@ -2501,7 +2545,8 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
       continue;
     }
     const scratch = new THREE.Group();
-    try { await builders[name](scratch); } catch (error) { releaseBakePool(); throw error; }
+    activeScratch = scratch;
+    await builders[name](scratch);
     if (name === 'pool' && !seatingRefs) {
       root.userData.waterSurfaces = [];
       scratch.traverse(object => { if (object.isMesh && object.userData.part === 'water') root.userData.waterSurfaces.push(object); });
@@ -2517,6 +2562,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
         const holes = body.id === poolBody?.id ? bodies.filter(b => b !== poolBody).map(b => b.polygon) : [];
         simulations.set(body.id, createWaterSimulation({...body, holes}));
       }
+      pendingSimulations = new Map(simulations);
       const driven = new Set(bakeSource ? [] : waterDrives(plan).map(row => row.bodyId));
       const sourced = new Map();
       for (const mesh of root.userData.waterSurfaces) {
@@ -2538,7 +2584,10 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
           if (body) {
             rows.push(row);
             row.mesh = mesh;
-            if (row.simulation) row.material.addEventListener('dispose', () => row.simulation.dispose());
+            if (row.simulation) {
+              pendingSimulations.delete(body.id);
+              row.material.addEventListener('dispose', () => row.simulation.dispose());
+            }
           }
         }
         mesh.material = row.material;
@@ -2664,6 +2713,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
     }
     stop();
     for (const child of [...scratch.children]) { child.userData.yardPart = name; root.add(child); }
+    activeScratch = null;
   }
   // Keys are taken after the builds: furniture's key includes imported-model metadata
   // that its loads resolve. Reused parts keep the key they were built with.
@@ -2672,8 +2722,6 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
   root.userData.padEdgeKeys = reused.has('retaining_walls') ? previous.userData.padEdgeKeys : padKeys;
   root.userData.yardReusedParts = [...reused.keys()].filter(name => YARD_PARTS.includes(name));
   root.userData.yardRebuiltParts = YARD_PARTS.filter(name => !reused.has(name));
-  const prevNeutral = !bakeSource && !modelSource ? (previous?.userData.bakeNeutral || null) : null;
-  let neutralGroup = null, neutralAdopted = false, neutralReleased = false, collectOutsideReceivers;
   // Commit only after twin_view's revision check. Until then the live scene
   // owns reused groups and can survive a failed/superseded asynchronous rebuild.
   // A pending build owns its references too; cancelling it must release only

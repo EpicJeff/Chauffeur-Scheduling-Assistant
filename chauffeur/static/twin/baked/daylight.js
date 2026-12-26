@@ -248,7 +248,9 @@ in vec2 vSeasonLeaf;
 uniform vec3 seasonFoliage;
 #endif
 uniform float alphaTest;
+#ifdef USE_SHADOW_MIP_BIAS
 uniform float shadowMipBias;
+#endif
 out vec4 outColor;
 void main() {
     #if defined(USE_MAP) || defined(USE_ALPHAMAP) || defined(USE_SEASON_LEAF)
@@ -257,10 +259,18 @@ void main() {
             if (vSeasonLeaf.x >= seasonFoliage.x) discard;
         #endif
         #ifdef USE_MAP
-            alpha *= texture(map, vUv, shadowMipBias).a;
+            #ifdef USE_SHADOW_MIP_BIAS
+                alpha *= texture(map, vUv, shadowMipBias).a;
+            #else
+                alpha *= texture(map, vUv).a;
+            #endif
         #endif
         #ifdef USE_ALPHAMAP
-            alpha *= texture(alphaMap, vUv, shadowMipBias).g;
+            #ifdef USE_SHADOW_MIP_BIAS
+                alpha *= texture(alphaMap, vUv, shadowMipBias).g;
+            #else
+                alpha *= texture(alphaMap, vUv).g;
+            #endif
         #endif
         if (alpha < alphaTest) discard;
     #endif
@@ -746,10 +756,35 @@ function buildShadowCasters(scene, plan, plantTrisPerStep = PLANT_TRIS_PER_STEP,
     });
     ownedMaterials.push(opaqueMaterial, opaqueInstanced);
 
-    function getAlphaMaterial(source, geometry, instanced, seasonHolder = null, targetSeasonList = baseSeasonSources) {
+    const seasonUniformIds = new WeakMap();
+    let nextSeasonUniformId = 1;
+    function seasonUniformId(...holders) {
+        for (const h of holders) {
+            const live = readSeasonUniform(h);
+            if (!live) continue;
+            const token = (live.value && typeof live.value === 'object') ? live.value : live;
+            let id = seasonUniformIds.get(token);
+            if (!id) {
+                id = nextSeasonUniformId++;
+                seasonUniformIds.set(token, id);
+            }
+            return id;
+        }
+        return 0;
+    }
+    function firstSeasonHolder(...holders) {
+        for (const h of holders) {
+            if (readSeasonUniform(h)) return h;
+        }
+        return holders.find(Boolean) || null;
+    }
+
+    function getAlphaMaterial(source, geometry, instanced, seasonHolder = null, targetSeasonList = baseSeasonSources, isPlantCaster = false) {
         const d = source.userData || {};
         const hasSeasonLeaf = Boolean((d.seasonFoliage || source.seasonFoliage) && geometry.attributes.seasonLeaf);
-        const key = `${source.map?.id ?? 0}:${source.alphaMap?.id ?? 0}:${source.alphaTest}:${source.side}:${hasSeasonLeaf}:${instanced}:${targetSeasonList === baseSeasonSources ? 0 : 1}`;
+        const seasonId = hasSeasonLeaf ? seasonUniformId(seasonHolder, source) : 0;
+        const useMipBias = Boolean(isPlantCaster && shadowMipBias !== 0);
+        const key = `${source.map?.id ?? 0}:${source.alphaMap?.id ?? 0}:${source.alphaTest}:${source.side}:${hasSeasonLeaf}:${seasonId}:${instanced}:${useMipBias ? 1 : 0}:${targetSeasonList === baseSeasonSources ? 0 : 1}`;
         if (alphaMaterials.has(key)) {
             const existing = alphaMaterials.get(key);
             if (hasSeasonLeaf && seasonHolder && existing._seasonSet) existing._seasonSet.add(seasonHolder);
@@ -758,15 +793,18 @@ function buildShadowCasters(scene, plan, plantTrisPerStep = PLANT_TRIS_PER_STEP,
         const defines = {};
         const uniforms = {
             alphaTest: {value: source.alphaTest > 0 ? source.alphaTest : 0.5},
-            shadowMipBias: {value: shadowMipBias},
         };
+        if (useMipBias) {
+            defines.USE_SHADOW_MIP_BIAS = 1;
+            uniforms.shadowMipBias = {value: shadowMipBias};
+        }
         if (instanced) defines.USE_INSTANCING = 1;
         if (source.map) { defines.USE_MAP = 1; defines.USE_UV = 1; uniforms.map = {value: source.map}; }
         if (source.alphaMap) { defines.USE_ALPHAMAP = 1; defines.USE_UV = 1; uniforms.alphaMap = {value: source.alphaMap}; }
         let seasonSet = null;
         if (hasSeasonLeaf) {
             defines.USE_SEASON_LEAF = 1;
-            const liveFoliage = readSeasonUniform(seasonHolder || source);
+            const liveFoliage = readSeasonUniform(seasonHolder) || readSeasonUniform(source);
             uniforms.seasonFoliage = {value: liveFoliage?.value ? liveFoliage.value.clone() : new THREE.Vector3(1, 0, 0)};
             seasonSet = new Set();
             if (seasonHolder) seasonSet.add(seasonHolder);
@@ -842,7 +880,7 @@ function buildShadowCasters(scene, plan, plantTrisPerStep = PLANT_TRIS_PER_STEP,
                     if (info) {
                         const instanced = Boolean(node.isInstancedMesh);
                         const depthMat = info.alphaTested
-                            ? getAlphaMaterial(info.mat, geometry, instanced, node.material, baseSeasonSources)
+                            ? getAlphaMaterial(info.mat, geometry, instanced, node.material, baseSeasonSources, false)
                             : (instanced ? opaqueInstanced : opaqueMaterial);
                         let proxy;
                         if (instanced) {
@@ -899,20 +937,25 @@ function buildShadowCasters(scene, plan, plantTrisPerStep = PLANT_TRIS_PER_STEP,
                     if (owner && castsById.get(owner) === false) continue;
                     const worldBase = new THREE.Matrix4().multiplyMatrices(node.matrixWorld, pl.matrix);
                     const cardMat = bakeAuthoredMaterial(scene, node) || node.material || pl.material || null;
+                    const seasonHolder = firstSeasonHolder(node.material, cardMat, pl.material);
+                    const placementSeasonId = seasonUniformId(node.material, cardMat, pl.material);
                     // The whole placement counts: a new shape, size, tilt or season material at the same spot is a change.
-                    sigParts.push([...pl.caster.parts.map(p => p.geometry?.uuid), cardMat?.uuid, pl.material?.uuid,
+                    sigParts.push([...pl.caster.parts.map(p => p.geometry?.uuid), cardMat?.uuid, pl.material?.uuid, placementSeasonId,
                         ...worldBase.elements.map(v => Math.round(v * 1e4))].join());
                     for (const part of pl.caster.parts) {
                         const geo = part.geometry;
                         if (!geo?.attributes?.position) continue;
-                        const pKey = `${geo.uuid}:${part.map?.id ?? 0}:${part.alphaMap?.id ?? 0}:${part.alphaTest}:${part.seasonFoliage}:${part.side}`;
+                        const partSeasonId = (part.seasonFoliage && geo.attributes.seasonLeaf) ? placementSeasonId : 0;
+                        const pKey = `${geo.uuid}:${part.map?.id ?? 0}:${part.alphaMap?.id ?? 0}:${part.alphaTest}:${part.seasonFoliage}:${partSeasonId}:${part.side}`;
                         let bucket = plantBuckets.get(pKey);
                         if (!bucket) {
-                            bucket = {part, matrices: [], cardMaterials: new Set()};
+                            bucket = {part, matrices: [], cardMaterials: new Set(), seasonHolder};
                             plantBuckets.set(pKey, bucket);
                         }
+                        if (!bucket.seasonHolder && seasonHolder) bucket.seasonHolder = seasonHolder;
                         const fullMat = new THREE.Matrix4().multiplyMatrices(worldBase, part.matrix);
                         bucket.matrices.push(fullMat);
+                        if (node.material) bucket.cardMaterials.add(node.material);
                         if (cardMat) bucket.cardMaterials.add(cardMat);
                         if (pl.material) bucket.cardMaterials.add(pl.material);
                         if (!geo.boundingBox) geo.computeBoundingBox();
@@ -956,7 +999,7 @@ function buildShadowCasters(scene, plan, plantTrisPerStep = PLANT_TRIS_PER_STEP,
         let plantCasterUniqueTriangles = 0, plantCasterBytes = 0;
         const budget = Math.max(1000, plantTrisPerStep);
 
-        for (const {part, matrices, cardMaterials} of plantBuckets.values()) {
+        for (const {part, matrices, cardMaterials, seasonHolder} of plantBuckets.values()) {
             const geo = part.geometry;
             const trisPerInst = (geo.index ? geo.index.count : geo.attributes.position.count) / 3;
             if (!trisPerInst || !matrices.length) continue;
@@ -968,8 +1011,8 @@ function buildShadowCasters(scene, plan, plantTrisPerStep = PLANT_TRIS_PER_STEP,
                 if (geo.index) plantCasterBytes += geo.index.array.byteLength;
             }
             const alphaTested = Boolean(part.alphaTest > 0 || part.alphaMap || part.seasonFoliage);
-            const firstCardMat = cardMaterials.values().next().value || null;
-            const depthMat = alphaTested ? getAlphaMaterial(part, geo, true, firstCardMat, plantSeasonSources) : opaqueInstanced;
+            const firstCardMat = seasonHolder || cardMaterials.values().next().value || null;
+            const depthMat = alphaTested ? getAlphaMaterial(part, geo, true, firstCardMat, plantSeasonSources, true) : opaqueInstanced;
             if (alphaTested && depthMat._seasonSet) {
                 for (const cm of cardMaterials) depthMat._seasonSet.add(cm);
             }
@@ -2335,12 +2378,50 @@ export function createDaylight({
     let warmupPromise = null;
     let needsWarmup = false;
     let job = null;
-    let dirtySun = false;
-    let dirtyCrowns = false;
+    let casterGeneration = 0;
+    let renderedCasterGeneration = -1;
+    let sunEpoch = 0;
+    let lastWrittenCrown = null;
     let dirtyPlantCasters = false;
     let lastYardCardsVersion = 0;
     let yardNodes = [];
     let disposed = false, lost = false;
+
+    function yardCardsDirty() {
+        return Boolean(setupState?.ready && readYardCardsVersion() !== lastYardCardsVersion);
+    }
+
+    function sunRedrawOwed() {
+        if (!sunActiveFor(current)) return false;
+        if (!cacheReady) return true;
+        if (casterGeneration !== renderedCasterGeneration) return true;
+        if (!activeSunDir || sunMovedBeyondThreshold(current.sun.direction, activeSunDir)) return true;
+        if (setupState?.ready && seasonSnapshotChanged(setupState.casters.readSeasonSnapshot(), activeSeasonSnapshot)) {
+            return true;
+        }
+        return false;
+    }
+
+    function crownSampleOwed() {
+        if (!sunActiveFor(current)) return false;
+        if (!renderer.readRenderTargetPixels) return false;
+        const now = captureCrownSnapshot();
+        if (!now.crowns.length) return false;
+        if (!lastWrittenCrown) return true;
+        if (lastWrittenCrown.sunEpoch !== sunEpoch) return true;
+        return !sameCrownSnapshot(lastWrittenCrown, now);
+    }
+
+    function isSettled() {
+        if (disposed || lost) return false;
+        if (!sunActiveFor(current)) return !job;
+        if (job) return false;
+        if (!setupState?.ready || needsWarmup || warmupPromise) return false;
+        if (dirtyPlantCasters || yardCardsDirty()) return false;
+        if (sunRedrawOwed()) return false;
+        if (crownSampleOwed()) return false;
+        return true;
+    }
 
     function captureCrownSnapshot() {
         const crowns = plantsRef?.crowns?.();
@@ -2559,12 +2640,8 @@ export function createDaylight({
             ? [...activeSunDir]
             : [...current.sun.direction];
         if (mode === 'full') {
-            dirtySun = false;
-            dirtyCrowns = false;
             cacheActive ??= makeCacheArray(page, totalPages);
             if (pages > 0) pageScratch ??= makePageScratch(page);
-        } else {
-            dirtyCrowns = false;
         }
         shadowTarget ??= makeShadowTarget(shadowSize);
         // Take the season values once at the start of a sun redraw and use them to its end.
@@ -2573,6 +2650,7 @@ export function createDaylight({
         job = {
             mode,
             sunDir,
+            casterGeneration,
             seasonSnapshot,
             phase: mode === 'crowns-only' ? 'crowns-only-shadow' : 'house-shadow',
             pageIndex: 0,
@@ -2688,11 +2766,10 @@ export function createDaylight({
                 job.crownPending = res.pending;
                 if (res.bytes) job.crownSunBytes = res.bytes;
             } else {
-                // Crown list arrived or changed after Stage 1: drop Stage 1 and queue a full resample.
+                // Crown list arrived or changed after Stage 1: drop Stage 1; crownSampleOwed() keeps it pending.
                 crownSamplePass.cancel(renderer);
                 job.crownPending = false;
                 job.crownSunBytes = null;
-                if (now.crowns.length && sunActiveFor(current)) dirtyCrowns = true;
             }
         }
         job.plantBatchIndex = -1;
@@ -2750,27 +2827,27 @@ export function createDaylight({
     }
 
     function finishJob() {
+        const isFull = job.mode === 'full';
+        if (isFull) {
+            cacheReady = true;
+            activeSunDir = job.sunDir;
+            renderedCasterGeneration = job.casterGeneration;
+            activeSeasonSnapshot = job.seasonSnapshot;
+            sunEpoch += 1;
+            notifiedSunRgb = current.sun.rgb;
+            syncDirectUniforms();
+        }
         if (job.crownSunBytes) {
             const now = captureCrownSnapshot();
             if (job.crownSnapshot && sameCrownSnapshot(job.crownSnapshot, now)) {
                 plantsRef?.setCrownSun?.(job.crownSunBytes);
-            } else if (now.crowns.length && sunActiveFor(current)) {
-                dirtyCrowns = true;
+                lastWrittenCrown = {...now, sunEpoch};
             }
         }
         releaseTransient();
-        if (job.mode === 'crowns-only') {
+        if (!isFull) {
             job = null;
             return;
-        }
-        cacheReady = true;
-        activeSunDir = job.sunDir;
-        activeSeasonSnapshot = job.seasonSnapshot;
-        notifiedSunRgb = current.sun.rgb;
-        syncDirectUniforms();
-        if (sunActiveFor(current) && !dirtySun
-            && seasonSnapshotChanged(setupState.casters.readSeasonSnapshot(), activeSeasonSnapshot)) {
-            dirtySun = true;
         }
 
         metrics.redraws += 1;
@@ -2788,16 +2865,9 @@ export function createDaylight({
         if (disposed) return false;
         if (setupState?.error) throw setupState.error;
         if (lost) return true;
-        if (setupState?.ready && !dirtyPlantCasters) {
-            const curYardVer = readYardCardsVersion();
-            if (curYardVer !== lastYardCardsVersion) {
-                lastYardCardsVersion = curYardVer;
-                dirtyPlantCasters = true;
-            }
-        }
         const wantsSun = sunActiveFor(current);
         if (!wantsSun && !job) return false;
-        if (!still) return Boolean(!setupState?.ready || warmupPromise || dirtyPlantCasters || dirtySun || dirtyCrowns || job);
+        if (!still) return !isSettled();
         if (!setupState) {
             beginSetup();
             return true;
@@ -2809,30 +2879,22 @@ export function createDaylight({
             return true;
         }
         if (warmupPromise) return true;
-        if (!job && dirtyPlantCasters) {
+        if (!job && (dirtyPlantCasters || yardCardsDirty())) {
             dirtyPlantCasters = false;
             lastYardCardsVersion = readYardCardsVersion();
-            const plantsChanged = Boolean(plantsRef?.apply?.());
+            plantsRef?.apply?.();
             const castersChanged = setupState.casters.refreshPlantCasters();
             if (castersChanged) {
-                if (wantsSun) dirtySun = true;
+                casterGeneration += 1;
                 if (setupState.casters.plantShadowBatches.length && renderer.compileAsync) {
                     warmupPromise = warmShaders(setupState.casters).finally(() => { warmupPromise = null; });
                     return true;
                 }
-            } else if (plantsChanged && wantsSun && !dirtySun) {
-                dirtyCrowns = true;
-            }
-        }
-        if (!job && wantsSun && cacheReady && !dirtySun) {
-            const curSeason = setupState.casters.readSeasonSnapshot();
-            if (seasonSnapshotChanged(curSeason, activeSeasonSnapshot)) {
-                dirtySun = true;
             }
         }
         if (!job) {
-            if (dirtySun) startJob('full');
-            else if (dirtyCrowns && plantsRef?.crowns?.()?.length) startJob('crowns-only');
+            if (sunRedrawOwed()) startJob('full');
+            else if (crownSampleOwed()) startJob('crowns-only');
             else return false;
         }
 
@@ -2842,10 +2904,9 @@ export function createDaylight({
                 crownSamplePass.cancel(renderer);
                 job.crownPending = false;
                 job.crownSunBytes = null;
-                if (now.crowns.length && sunActiveFor(current)) dirtyCrowns = true;
                 job.phase = 'finish';
                 finishJob();
-                return Boolean(dirtyPlantCasters || dirtySun || dirtyCrowns);
+                return !isSettled();
             }
             const pollStart = performance.now();
             const res = crownSamplePass.poll(renderer);
@@ -2857,7 +2918,7 @@ export function createDaylight({
             if (res.bytes) job.crownSunBytes = res.bytes;
             job.phase = 'finish';
             finishJob();
-            return Boolean(dirtyPlantCasters || dirtySun || dirtyCrowns);
+            return !isSettled();
         }
 
         const stepStart = performance.now();
@@ -2976,7 +3037,7 @@ export function createDaylight({
 
         if (job.phase === 'finish') {
             finishJob();
-            return Boolean(dirtyPlantCasters || dirtySun || dirtyCrowns);
+            return !isSettled();
         }
         return true;
     }
@@ -2991,11 +3052,8 @@ export function createDaylight({
         current = next;
         syncDirectUniforms();
 
-        // A job owns the in-place cache until all its pages describe its sun.
-        dirtySun = wantsSun && (sunMoved || (!cacheReady && !(job && job.mode === 'full')));
-        if (dirtySun) dirtyCrowns = false;
-
-        if (cacheReady && !(job && job.mode === 'full') && !dirtySun && rgbChanged(notifiedSunRgb, next.sun.rgb)) {
+        const pendingRedraw = wantsSun && (sunRedrawOwed() || dirtyPlantCasters || yardCardsDirty());
+        if (cacheReady && !(job && job.mode === 'full') && !pendingRedraw && rgbChanged(notifiedSunRgb, next.sun.rgb)) {
             notifiedSunRgb = next.sun.rgb;
             onChange?.({type: 'color', colorChanged: true, tiles: setupState?.coveredTiles});
         }
@@ -3038,7 +3096,8 @@ export function createDaylight({
         activeSunDir = null;
         activeSeasonSnapshot = null;
         cacheReady = false;
-        dirtyCrowns = false;
+        renderedCasterGeneration = -1;
+        lastWrittenCrown = null;
         needsWarmup = true;
         if (setupState?.uploadedPages) setupState.uploadedPages.fill(0);
         if (cacheActive) { cacheActive.dispose(); cacheActive = null; }
@@ -3048,7 +3107,6 @@ export function createDaylight({
 
     function contextRestored() {
         lost = false;
-        if (sunActiveFor(current)) dirtySun = true;
         onChange?.({type: 'restored'});
     }
 
@@ -3071,25 +3129,10 @@ export function createDaylight({
                     job = null;
                 }
             }
-            if (now.crowns.length) {
-                // Only skip queueing a resample if the active job has NOT yet drawn Stage 1 for crowns.
-                const jobWillStartHouseStage = Boolean(job && (
-                    (job.phase === 'house-shadow' && !setupState?.twoPass && job.plantBatchIndex < 0)
-                    || (job.phase === 'house-shadow' && setupState?.twoPass)
-                    || (job.phase === 'house-pages' && setupState?.twoPass)
-                    || (job.phase === 'yard-shadow' && job.plantBatchIndex < 0)
-                    || (job.phase === 'crowns-only-shadow' && job.plantBatchIndex < 0)
-                ));
-                if (sunActiveFor(current) && !dirtySun && !jobWillStartHouseStage) {
-                    dirtyCrowns = true;
-                }
-            } else {
-                dirtyCrowns = false;
-                if (job?.mode === 'crowns-only') {
-                    crownSamplePass.cancel(renderer);
-                    releaseTransient();
-                    job = null;
-                }
+            if (!now.crowns.length && job?.mode === 'crowns-only') {
+                crownSamplePass.cancel(renderer);
+                releaseTransient();
+                job = null;
             }
         },
         refreshPlants() {
@@ -3107,8 +3150,7 @@ export function createDaylight({
             return sunActiveFor(current) ? cacheReady : true;
         },
         get settled() {
-            if (disposed || lost) return false;
-            return sunActiveFor(current) ? Boolean(cacheReady && !dirtyPlantCasters && !dirtySun && !dirtyCrowns && !job) : !job;
+            return isSettled();
         },
         get tiles() { return setupState?.coveredTiles ?? new Uint32Array(0); },
         get current() { return current; },

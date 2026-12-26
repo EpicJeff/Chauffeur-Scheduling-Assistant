@@ -708,6 +708,7 @@ thin.dispose();
         r.crownPassLog = [];
         r.pboReady = false;
         r.readPixelsPayload = null;
+        r.pboSnapshot = null;
         r.readRenderTargetPixels = (_t, _x, _y, w, _h, buf) => {
             for (let i = 0; i < w * 4; i++) buf[i] = r.readPixelsPayload ? r.readPixelsPayload[i % r.readPixelsPayload.length] : 200;
         };
@@ -724,13 +725,21 @@ thin.dispose();
             r.gl.deleteBuffer = () => {};
             r.gl.bindBuffer = () => {};
             r.gl.bufferData = () => {};
-            r.gl.readPixels = () => {};
+            r.gl.readPixels = (_x, _y, w, h) => {
+                const snap = new Uint8Array(w * h * 4);
+                for (let i = 0; i < snap.length; i++) {
+                    snap[i] = r.readPixelsPayload ? r.readPixelsPayload[i % r.readPixelsPayload.length] : 180;
+                }
+                r.pboSnapshot = snap;
+            };
             r.gl.fenceSync = () => ({sync: true});
             r.gl.deleteSync = () => {};
             r.gl.flush = () => {};
             r.gl.clientWaitSync = () => r.pboReady ? r.gl.CONDITION_SATISFIED : r.gl.TIMEOUT_EXPIRED;
             r.gl.getBufferSubData = (_target, _off, out) => {
-                for (let i = 0; i < out.length; i++) out[i] = r.readPixelsPayload ? r.readPixelsPayload[i % r.readPixelsPayload.length] : 180;
+                const src = r.pboSnapshot;
+                assert.ok(src, 'fake PBO readPixels must have snapshotted pixels before poll');
+                for (let i = 0; i < out.length; i++) out[i] = src[i] ?? 0;
             };
         }
         const origRender = r.render.bind(r);
@@ -738,15 +747,41 @@ thin.dispose();
             origRender(sc);
             for (const ch of sc.children) {
                 if (ch.material?.name === 'daylight-crown-sample') {
+                    const arr = ch.geometry.attributes.crownCenter.array;
+                    const pts = [];
+                    for (let i = 0; i < ch.geometry.drawRange.count; i++) {
+                        pts.push([arr[i * 3], arr[i * 3 + 1], arr[i * 3 + 2]]);
+                    }
+                    const stride = (pts.length >= 7 && pts.length % 7 === 0) ? 7 : 1;
+                    const centers = [];
+                    for (let i = 0; i < pts.length; i += stride) centers.push(pts[i]);
                     r.crownPassLog.push({
                         blending: ch.material.blending,
                         count: ch.geometry.drawRange.count,
                         hasObbStep: Array.from(ch.geometry.attributes.crownStepDist.array).some(v => v > 0),
+                        points: pts,
+                        centers,
                     });
                 }
             }
         };
         return r;
+    };
+    const assertPairedStages = (log, expectedCenters, label) => {
+        const stage2Indices = [];
+        for (let i = 0; i < log.length; i++) {
+            if (log[i].hasObbStep) {
+                stage2Indices.push(i);
+                assert.equal(log[i].blending, THREE.CustomBlending, `${label}: Stage 2 must MIN-blend with Stage 1`);
+                assert.ok(i > 0 && !log[i - 1].hasObbStep, `${label}: Stage 2 at #${i} must immediately follow Stage 1`);
+                assert.deepEqual(log[i].points, log[i - 1].points,
+                    `${label}: Stage 2 positions must match Stage 1 (${JSON.stringify(log[i].centers)} vs ${JSON.stringify(log[i - 1].centers)})`);
+            }
+        }
+        assert.ok(stage2Indices.length >= 1, `${label}: expected at least one Stage 2 draw`);
+        const lastIdx = stage2Indices.at(-1);
+        assert.deepEqual(log[lastIdx - 1].centers, expectedCenters, `${label}: final Stage 1 drew current crowns`);
+        assert.deepEqual(log[lastIdx].centers, expectedCenters, `${label}: final Stage 2 drew current crowns`);
     };
     const makeMockPlants = (crownArr) => {
         let rev = 1;
@@ -775,10 +810,7 @@ thin.dispose();
         for (let i = 0; i < 40 && !dl.settled; i++) { dl.step(); await Promise.resolve(); }
         assert.ok(dl.settled, 'D1.1: settled after full resample');
         assert.equal(mp.writes.length, 1, 'D1.1: crowns sampled after attach between stages');
-        // Must NOT have run Stage 2 without Stage 1 (every Stage 2 draw with hasObbStep must follow a Stage 1 draw with !hasObbStep)
-        const stage2Draws = r.crownPassLog.filter(e => e.hasObbStep);
-        assert.ok(stage2Draws.length >= 1 && stage2Draws.every(e => e.blending === THREE.CustomBlending),
-            `D1.1: Stage 2 must always combine with Stage 1 (log: ${JSON.stringify(r.crownPassLog)})`);
+        assertPairedStages(r.crownPassLog, [[5, 2, 0]], 'D1.1');
         dl.dispose();
     }
 
@@ -795,6 +827,7 @@ thin.dispose();
         for (let i = 0; i < 40 && !dl.settled; i++) { dl.step(); await Promise.resolve(); }
         assert.ok(dl.settled, 'D1.2: settled');
         assert.equal(mp.writes.length, 1, 'D1.2: crowns attached during first redraw pages must be sampled');
+        assertPairedStages(r.crownPassLog, [[5, 2, 0]], 'D1.2');
         dl.dispose();
     }
 
@@ -806,11 +839,13 @@ thin.dispose();
         dl.update(lookA);
         for (let i = 0; i < 10 && r.crownPassLog.length === 0; i++) { dl.step(); await Promise.resolve(); }
         assert.equal(r.crownPassLog.length, 1, 'D1.3: Stage 1 ran with 1 crown');
+        assert.deepEqual(r.crownPassLog[0].centers, [[5, 2, 0]]);
         mp.replace([makeCrown(5), makeCrown(8)]);
         for (let i = 0; i < 40 && !dl.settled; i++) { dl.step(); await Promise.resolve(); }
         assert.ok(dl.settled, 'D1.3: settled');
         assert.equal(mp.writes.length, 1, 'D1.3: stale 1-crown sample dropped, 2-crown resample written');
         assert.equal(mp.writes[0].len, 8, 'D1.3: written bytes match 2 crowns');
+        assertPairedStages(r.crownPassLog, [[5, 2, 0], [8, 2, 0]], 'D1.3');
         dl.dispose();
     }
 
@@ -822,11 +857,13 @@ thin.dispose();
         dl.update(lookA);
         for (let i = 0; i < 10 && r.crownPassLog.length === 0; i++) { dl.step(); await Promise.resolve(); }
         assert.equal(r.crownPassLog.length, 1, 'D1.4: Stage 1 ran with original 2 crowns');
+        assert.deepEqual(r.crownPassLog[0].centers, [[5, 2, 0], [8, 2, 0]]);
         mp.replace([makeCrown(12), makeCrown(15)]);
         for (let i = 0; i < 40 && !dl.settled; i++) { dl.step(); await Promise.resolve(); }
         assert.ok(dl.settled, 'D1.4: settled');
         assert.equal(mp.writes.length, 1, 'D1.4: stale same-length sample dropped, new crowns resampled');
         assert.equal(mp.writes[0].rev, 2, 'D1.4: write occurred for revision 2');
+        assertPairedStages(r.crownPassLog, [[12, 2, 0], [15, 2, 0]], 'D1.4');
         dl.dispose();
     }
 
@@ -852,6 +889,7 @@ thin.dispose();
         assert.equal(mp1.writes.length, 0, 'D1.5: old plants must not receive stale readback');
         assert.equal(mp2.writes.length, 1, 'D1.5: new plants receive fresh resample');
         assert.deepEqual(mp2.writes[0].bytes, [99, 88, 77, 255], 'D1.5: new plants got fresh bytes, not stale [11,22,33]');
+        assertPairedStages(r.crownPassLog, [[10, 2, 0]], 'D1.5');
         dl.dispose();
     }
 }
@@ -933,13 +971,13 @@ thin.dispose();
     house.position.set(0, 1.5, 0);
     s.add(house);
 
-    // Two distinct foliage casters with separate seasonFoliage uniform objects
+    // Two distinct foliage casters with separate seasonFoliage uniform objects and the SAME alphaTest
     const u1 = {value: new THREE.Vector3(1, 0, 0)};
     const u2 = {value: new THREE.Vector3(1, 0, 0)};
     for (const [idx, u] of [[0, u1], [1, u2]]) {
         const lg = new THREE.PlaneGeometry(2, 2);
         lg.setAttribute('seasonLeaf', new THREE.Float32BufferAttribute([0.5, 0, 0.5, 0, 0.5, 0, 0.5, 0], 2));
-        const lm = new THREE.MeshStandardMaterial({alphaTest: idx === 0 ? 0.5 : 0.45});
+        const lm = new THREE.MeshStandardMaterial({alphaTest: 0.5});
         lm.userData.seasonFoliage = true;
         lm.userData.bakedPlantUniforms = {seasonFoliage: u};
         const m = new THREE.Mesh(lg, lm);
@@ -963,8 +1001,377 @@ thin.dispose();
     // Now keep u1 unchanged (0) and change ONLY the second distinct season source u2 (1 -> 0)!
     u2.value.set(0, 0, 0);
     for (let i = 0; i < 30 && dl.stats().redraws < 3; i++) { dl.step(); await Promise.resolve(); }
-    assert.equal(dl.stats().redraws, 3, 'D6: changing ONLY the second distinct season value must trigger a new redraw');
+    assert.equal(dl.stats().redraws, 3, 'D6: changing ONLY the second distinct season value with same alphaTest must trigger a new redraw');
     dl.dispose();
+}
+
+// Finding 5 (plant batching by live season uniform) & Finding 6 (shadowMipBias scoped to plant casters only)
+{
+    const r = new CpuRenderer();
+    const baseAlphaMats = [], plantAlphaMats = [];
+    const origRender = r.render.bind(r);
+    r.render = sc => {
+        origRender(sc);
+        for (const ch of sc.children) {
+            if (ch.material?.name === 'daylight-shadow-alpha') {
+                if (ch.isInstancedMesh) plantAlphaMats.push(ch.material);
+                else baseAlphaMats.push(ch.material);
+            }
+        }
+    };
+    const s = new THREE.Scene();
+    const g = new THREE.PlaneGeometry(20, 20);
+    g.rotateX(-Math.PI / 2);
+    chart(g, [0.1, 0.1, 0.9, 0.1, 0.1, 0.9, 0.9, 0.9]);
+    s.add(new THREE.Mesh(g, new THREE.MeshStandardMaterial()));
+
+    // Non-plant alpha-tested fence cutout
+    const fenceTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+    fenceTex.needsUpdate = true;
+    const fenceMat = new THREE.MeshStandardMaterial({map: fenceTex, alphaTest: 0.5, side: THREE.DoubleSide});
+    const fence = new THREE.Mesh(new THREE.PlaneGeometry(3, 2), fenceMat);
+    fence.position.set(0, 1, 3);
+    s.add(fence);
+
+    // 3 plant placements sharing identical leaf geometry & alphaTest: placements 0 & 2 share uA, placement 1 uses uB
+    const leafGeo = new THREE.PlaneGeometry(2, 2);
+    leafGeo.setAttribute('seasonLeaf', new THREE.Float32BufferAttribute([0.5, 0, 0.5, 0, 0.5, 0, 0.5, 0], 2));
+    leafGeo.computeBoundingBox();
+    const leafTex = new THREE.DataTexture(new Uint8Array([80, 140, 60, 255]), 1, 1, THREE.RGBAFormat);
+    leafTex.needsUpdate = true;
+    const uA = {value: new THREE.Vector3(1, 0, 0)};
+    const uB = {value: new THREE.Vector3(1, 0, 0)};
+    const matA1 = new THREE.MeshStandardMaterial({name: 'cardA1'});
+    matA1.userData.bakedPlantUniforms = {seasonFoliage: uA};
+    const matA2 = new THREE.MeshStandardMaterial({name: 'cardA2'});
+    matA2.userData.bakedPlantUniforms = {seasonFoliage: {value: uA.value}}; // shares same live Vector3!
+    const matB = new THREE.MeshStandardMaterial({name: 'cardB'});
+    matB.userData.bakedPlantUniforms = {seasonFoliage: uB};
+    const caster = {parts: [{geometry: leafGeo, matrix: new THREE.Matrix4(), map: leafTex, alphaTest: 0.5, seasonFoliage: true, side: THREE.DoubleSide}]};
+    const holder = new THREE.Group();
+    holder.userData.plantCasterPlacements = [
+        {caster, matrix: new THREE.Matrix4().makeTranslation(-4, 2, 0), material: matA1, castsShadow: true},
+        {caster, matrix: new THREE.Matrix4().makeTranslation(0, 2, 0), material: matB, castsShadow: true},
+        {caster, matrix: new THREE.Matrix4().makeTranslation(4, 2, 0), material: matA2, castsShadow: true},
+    ];
+    s.add(holder);
+
+    const m1 = {page: 64, pages: 1, vertexPages: 0, models: [], layers: []};
+    const dl = createDaylight({renderer: r, scene: s, plan: {}, manifest: m1, shadowSize: 2048});
+    dl.update(lookA);
+    for (let i = 0; i < 40 && !dl.settled; i++) { dl.step(); await Promise.resolve(); }
+    assert.equal(dl.stats().redraws, 1);
+    assert.equal(dl.stats().plantCasters.draws, 2, 'placements sharing a live season uniform share 1 draw, distinct uniform gets its own');
+    assert.ok(baseAlphaMats.length >= 1, 'fence cutout rendered with alpha shadow material');
+    assert.ok(plantAlphaMats.length >= 2, 'plant casters rendered with alpha shadow materials');
+    for (const bm of baseAlphaMats) {
+        assert.equal(bm.defines?.USE_SHADOW_MIP_BIAS, undefined, 'F6: base cutout must not define USE_SHADOW_MIP_BIAS');
+        assert.equal(bm.uniforms?.shadowMipBias, undefined, 'F6: base cutout must not carry unused shadowMipBias uniform');
+    }
+    for (const pm of plantAlphaMats) {
+        assert.equal(pm.defines?.USE_SHADOW_MIP_BIAS, 1, 'F6: plant caster must define USE_SHADOW_MIP_BIAS at 2048');
+        assert.equal(pm.uniforms?.shadowMipBias?.value, -1, 'F6: plant caster shadowMipBias is -1 at 2048');
+    }
+    // Mutating ONLY uB must trigger a new redraw
+    uB.value.set(0, 0, 0);
+    for (let i = 0; i < 40 && !dl.settled; i++) { dl.step(); await Promise.resolve(); }
+    assert.equal(dl.stats().redraws, 2, 'F5: changing only second plant season source triggers redraw');
+    dl.dispose();
+    fenceTex.dispose();
+    leafTex.dispose();
+}
+
+// Findings 1 & 2: caster invalidation through warmup, cancelling crowns-only, frame.refreshPlants, empty crown agreement, and randomised sequences
+{
+    const {createBakedFrame} = await baked('frame');
+    const {plantCardPlane} = await import(file('static/twin/plant_card_geometry.js'));
+    const m1 = {page: 64, pages: 1, vertexPages: 0, models: [], layers: []};
+    const makeCrown = x => ({
+        center: [x, 2, 0], radius: 1.5, halfHeight: 2.0, crownCenterFrac: 0.58,
+        obb: {
+            invMatrix: new THREE.Matrix4().makeTranslation(-x, -2, 0),
+            bMin: new THREE.Vector3(-1.5, -2, -1.5),
+            bMax: new THREE.Vector3(1.5, 2, 1.5),
+        },
+        lastSun: [1, 1, 1],
+    });
+    const makeMockPlants = (crownArr) => {
+        let rev = 1;
+        const writes = [];
+        return {
+            get revision() { return rev; },
+            crowns: () => crownArr,
+            apply() { return false; },
+            replace(next) { crownArr = next; rev++; },
+            setCrownSun(bytes) { writes.push({rev, len: bytes.length, centers: crownArr.map(c => c.center), bytes: Array.from(bytes)}); },
+            writes,
+        };
+    };
+    const makeSchedScene = () => {
+        const s = new THREE.Scene();
+        const g = new THREE.PlaneGeometry(4, 4);
+        g.rotateX(-Math.PI / 2);
+        chart(g, [0.1, 0.1, 0.9, 0.1, 0.1, 0.9, 0.9, 0.9]);
+        s.add(new THREE.Mesh(g, new THREE.MeshStandardMaterial()));
+        const house = new THREE.Mesh(new THREE.BoxGeometry(2, 3, 2), new THREE.MeshStandardMaterial());
+        house.name = 'roof';
+        house.position.set(0, 1.5, 0);
+        s.add(house);
+        const yard = new THREE.Group();
+        yard.name = 'yard';
+        const cGeo = new THREE.BoxGeometry(1, 2, 1);
+        cGeo.computeBoundingBox();
+        const placement = {
+            caster: {parts: [{geometry: cGeo, matrix: new THREE.Matrix4(), isLeaf: false, alphaTest: 0, side: THREE.FrontSide}]},
+            matrix: new THREE.Matrix4().makeTranslation(5, 1, 0),
+            castsShadow: true,
+        };
+        yard.userData.plantCasterPlacements = [placement];
+        s.add(yard);
+        return {s, yard, placement};
+    };
+    const makeSchedRenderer = () => {
+        const r = new CpuRenderer();
+        r.deferredCompile = null;
+        r.crownPassLog = [];
+        r.lastShadowCasterX = null;
+        r.readRenderTargetPixels = (_t, _x, _y, w, _h, buf) => { for (let i = 0; i < w * 4; i++) buf[i] = 200; };
+        const origCompile = r.compileAsync.bind(r);
+        r.compileAsync = sc => r.deferredCompile ? r.deferredCompile : origCompile(sc);
+        const origRender = r.render.bind(r);
+        r.render = sc => {
+            origRender(sc);
+            for (const ch of sc.children) {
+                if (ch.isInstancedMesh && ch.material?.name?.startsWith('daylight-shadow')) {
+                    const m = new THREE.Matrix4();
+                    ch.getMatrixAt(0, m);
+                    r.lastShadowCasterX = m.elements[12];
+                }
+                if (ch.material?.name === 'daylight-crown-sample') {
+                    r.crownPassLog.push({count: ch.geometry.drawRange.count});
+                }
+            }
+        };
+        return r;
+    };
+
+    // F1: caster move -> deferred shader warm-up -> update(same sun) during warm-up must still redraw
+    {
+        const r = makeSchedRenderer();
+        const {s, placement} = makeSchedScene();
+        const dl = createDaylight({renderer: r, scene: s, plan: {}, manifest: m1});
+        dl.update(lookA);
+        for (let i = 0; i < 40 && dl.step(); i++) await Promise.resolve();
+        assert.equal(dl.stats().redraws, 1);
+        let releaseWarm;
+        r.deferredCompile = new Promise(res => { releaseWarm = res; });
+        placement.matrix.makeTranslation(9, 1, 0);
+        dl.refreshPlants();
+        assert.equal(dl.step(), true);
+        dl.update(lookA); // same sun while warmup is pending
+        assert.equal(dl.settled, false);
+        r.deferredCompile = null;
+        releaseWarm();
+        await Promise.resolve();
+        await Promise.resolve();
+        for (let i = 0; i < 40 && dl.step(); i++) await Promise.resolve();
+        assert.equal(dl.settled, true);
+        assert.equal(dl.stats().redraws, 2, 'F1: caster invalidation survives update(same sun) during warmup');
+        assert.equal(r.lastShadowCasterX, 9, 'F1: second redraw used moved caster');
+        dl.dispose();
+    }
+
+    // F2a: refreshPlants() midway through crowns-only with unchanged casters & plants.apply() still writes sample
+    {
+        const r = makeSchedRenderer();
+        const {s} = makeSchedScene();
+        const dl = createDaylight({renderer: r, scene: s, plan: {}, manifest: m1});
+        dl.update(lookA);
+        for (let i = 0; i < 40 && dl.step(); i++) await Promise.resolve();
+        const mp = makeMockPlants([makeCrown(5)]);
+        dl.setPlants(mp);
+        assert.equal(dl.step(), true);
+        assert.equal(r.crownPassLog.length, 1);
+        dl.refreshPlants();
+        for (let i = 0; i < 40 && dl.step(); i++) await Promise.resolve();
+        assert.equal(dl.settled, true);
+        assert.equal(mp.writes.length, 1, 'F2a: cancelled crowns-only still produces crown sample');
+        dl.dispose();
+    }
+
+    // F2b: frame.refreshPlants() applies new crown list before daylight detects change
+    {
+        const r = makeSchedRenderer();
+        const {s} = makeSchedScene();
+        const tex = new THREE.DataTexture(new Uint8Array([80, 140, 55, 255]), 1, 1, THREE.RGBAFormat);
+        tex.needsUpdate = true;
+        const mat = new THREE.MeshStandardMaterial({name: 'plant card: Bush', map: tex, alphaTest: 0.45, side: THREE.DoubleSide});
+        mat.userData.seasonCardAtlas = 0;
+        mat.userData.seasonFoliage = 'card';
+        const g1 = plantCardPlane(1.5, 1.5, 0);
+        g1.setAttribute('seasonLeaf', new THREE.Float32BufferAttribute([0.2, 0.5, 0.2, 0.5, 0.2, 0.5, 0.2, 0.5], 2));
+        const card1 = new THREE.Mesh(g1, mat);
+        card1.position.set(1, 0, 1);
+        s.add(card1);
+        const dl = createDaylight({renderer: r, scene: s, plan: {}, manifest: m1});
+        const frame = createBakedFrame({renderer: r, scene: s, plan: {}, manifest: m1, points: new Map(), sum: {texture: new THREE.DataArrayTexture()}, daylight: dl});
+        await frame.apply();
+        dl.update(lookA);
+        for (let i = 0; i < 40 && dl.step(); i++) await Promise.resolve();
+        assert.equal(dl.settled, true);
+
+        const g2 = plantCardPlane(1.5, 1.5, 0);
+        g2.setAttribute('seasonLeaf', new THREE.Float32BufferAttribute([0.2, 0.5, 0.2, 0.5, 0.2, 0.5, 0.2, 0.5], 2));
+        const card2 = new THREE.Mesh(g2, mat);
+        card2.position.set(-2, 0, 2);
+        s.add(card2);
+        const passesBefore = r.crownPassLog.length;
+        frame.refreshPlants();
+        for (let i = 0; i < 40 && dl.step(); i++) await Promise.resolve();
+        assert.equal(dl.settled, true);
+        assert.ok(r.crownPassLog.length > passesBefore, 'F2b: frame.refreshPlants resamples new crown revision');
+        frame.dispose();
+        dl.dispose();
+        tex.dispose();
+    }
+
+    // F2c: emptying crown list after queueing leaves settled=true and step()=false
+    {
+        const r = makeSchedRenderer();
+        const {s} = makeSchedScene();
+        const dl = createDaylight({renderer: r, scene: s, plan: {}, manifest: m1});
+        dl.update(lookA);
+        for (let i = 0; i < 40 && dl.step(); i++) await Promise.resolve();
+        const mp = makeMockPlants([makeCrown(5)]);
+        dl.setPlants(mp);
+        assert.equal(dl.settled, false);
+        mp.replace([]);
+        assert.equal(dl.settled, true, 'F2c: empty crown list owes nothing');
+        assert.equal(dl.step(), false, 'F2c: step() agrees with settled=true');
+        dl.dispose();
+    }
+
+    // Randomised scheduler invariant check across 250 fixed seeds
+    {
+        const t0 = performance.now();
+        const looks = [lookA, lookB, dlNight];
+        for (let seed = 1; seed <= 250; seed++) {
+            let state = seed >>> 0;
+            const rand = () => {
+                state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+                return state / 4294967296;
+            };
+            const pick = n => Math.floor(rand() * n);
+
+            const r = makeSchedRenderer();
+            const {s, yard, placement} = makeSchedScene();
+            let casterX = 5;
+            let activePlants = makeMockPlants([makeCrown(5)]);
+            let activeLook = lookA;
+            let pendingWarmResolve = null;
+            let lastCrownWrite = null;
+            let redrawAtLastWrite = -1;
+            const wrapMock = arr => {
+                const mp = makeMockPlants(arr);
+                const origSet = mp.setCrownSun.bind(mp);
+                mp.setCrownSun = bytes => {
+                    origSet(bytes);
+                    lastCrownWrite = {plants: mp, rev: mp.revision, centers: mp.crowns().map(c => c.center)};
+                    redrawAtLastWrite = dl.stats().redraws;
+                };
+                return mp;
+            };
+            activePlants = wrapMock([makeCrown(5)]);
+            const dl = createDaylight({renderer: r, scene: s, plan: {}, manifest: m1, plants: activePlants});
+            dl.update(activeLook);
+
+            const ops = 10 + pick(12);
+            for (let op = 0; op < ops; op++) {
+                const action = pick(10);
+                if (action === 0) {
+                    // update: same sun, new sun, or sun down
+                    const mode = pick(3);
+                    activeLook = mode === 0 ? activeLook : looks[pick(looks.length)];
+                    dl.update(activeLook);
+                } else if (action === 1 || action === 2) {
+                    const still = rand() > 0.2;
+                    const more = dl.step({still});
+                    assert.equal(more, !dl.settled, `seed ${seed} op ${op}: step(${still})=${more} disagreed with settled=${dl.settled}`);
+                    await Promise.resolve();
+                } else if (action === 3) {
+                    dl.refreshPlants();
+                } else if (action === 4) {
+                    // setPlants: new, same, or null
+                    const which = pick(3);
+                    if (which === 0) activePlants = wrapMock([makeCrown(2 + pick(15))]);
+                    else if (which === 2) activePlants = null;
+                    dl.setPlants(activePlants);
+                } else if (action === 5 && activePlants) {
+                    // crown list grown, shrunk, replaced, or emptied
+                    const cur = activePlants.crowns();
+                    const mode = pick(4);
+                    if (mode === 0) activePlants.replace([...cur, makeCrown(3 + pick(20))]);
+                    else if (mode === 1) activePlants.replace(cur.slice(0, Math.max(0, cur.length - 1)));
+                    else if (mode === 2) activePlants.replace(cur.map(() => makeCrown(1 + pick(20))));
+                    else activePlants.replace([]);
+                } else if (action === 6) {
+                    // move caster (with optional late warm-up)
+                    casterX = 2 + pick(20);
+                    placement.matrix.makeTranslation(casterX, 1, 0);
+                    if (rand() < 0.4 && !pendingWarmResolve) {
+                        r.deferredCompile = new Promise(res => { pendingWarmResolve = res; });
+                    }
+                    if (rand() < 0.5) dl.refreshPlants();
+                    else yard.userData.plantCardsVersion = (yard.userData.plantCardsVersion || 0) + 1;
+                } else if (action === 7 && pendingWarmResolve) {
+                    // late warm-up finishes
+                    const res = pendingWarmResolve;
+                    pendingWarmResolve = null;
+                    r.deferredCompile = null;
+                    res();
+                    await Promise.resolve();
+                    await Promise.resolve();
+                } else {
+                    const more = dl.step({still: true});
+                    assert.equal(more, !dl.settled, `seed ${seed} op ${op}: step disagreed with settled`);
+                    await Promise.resolve();
+                }
+            }
+            if (pendingWarmResolve) {
+                const res = pendingWarmResolve;
+                pendingWarmResolve = null;
+                r.deferredCompile = null;
+                res();
+                await Promise.resolve();
+                await Promise.resolve();
+            }
+            let steps = 0;
+            while (steps < 120) {
+                const more = dl.step({still: true});
+                assert.equal(more, !dl.settled, `seed ${seed} drain #${steps}: step()=${more} disagreed with settled=${dl.settled}`);
+                steps++;
+                await Promise.resolve();
+                if (!more) break;
+            }
+            assert.ok(steps < 120, `seed ${seed}: failed to settle within 120 steps`);
+            assert.equal(dl.settled, true, `seed ${seed}: settled at end`);
+            const sunUp = Boolean(activeLook.sun?.direction && activeLook.sun.direction[1] > 0 && activeLook.sun.rgb.some(v => v > 0));
+            if (sunUp) {
+                assert.equal(r.lastShadowCasterX, casterX, `seed ${seed}: last sun redraw used current caster (${r.lastShadowCasterX} vs ${casterX})`);
+                const curCrowns = activePlants?.crowns?.() || [];
+                if (curCrowns.length) {
+                    assert.ok(lastCrownWrite, `seed ${seed}: non-empty crowns must have been written`);
+                    assert.equal(lastCrownWrite.plants, activePlants, `seed ${seed}: last write belongs to current plants`);
+                    assert.equal(lastCrownWrite.rev, activePlants.revision, `seed ${seed}: last write matches current crown revision`);
+                    assert.deepEqual(lastCrownWrite.centers, curCrowns.map(c => c.center), `seed ${seed}: last write matches current crown centers`);
+                    assert.ok(redrawAtLastWrite >= dl.stats().redraws - 1, `seed ${seed}: crown sample was not stale`);
+                }
+            }
+            dl.dispose();
+        }
+        const elapsed = performance.now() - t0;
+        assert.ok(elapsed < 5000, `randomised scheduler test took ${elapsed.toFixed(0)} ms (> 5000 ms)`);
+    }
 }
 
 console.log('Node daylight scheduler & contract checks passed');

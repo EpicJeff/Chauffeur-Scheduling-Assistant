@@ -350,6 +350,108 @@ const approx = (a, b, tol = 1e-5, msg = '') => {
     assert.deepEqual(snapshot(), before, 'frame.restore puts every plant card back');
     frame.dispose();
 
+    // Finding 3: per-mesh shade ownership (shared geometry thin wrappers, instance count growth, geometry/material swap, clean restore/dispose)
+    {
+        const s3 = new THREE.Scene();
+        const gA = plantCardPlane(1.5, 1.5, 0);
+        const gB = plantCardPlane(2.0, 2.0, 0);
+        const mSwap = new THREE.Mesh(gA, bedMat);
+        mSwap.position.set(1, 0, 1);
+        s3.add(mSwap);
+
+        const sharedGeo = handCardGeometry(0.75);
+        const im1 = new THREE.InstancedMesh(sharedGeo, instMat, 1);
+        const im2 = new THREE.InstancedMesh(sharedGeo, instMat, 3);
+        im2.count = 1;
+        im1.setMatrixAt(0, new THREE.Matrix4().makeTranslation(0, 0, 0));
+        im2.setMatrixAt(0, new THREE.Matrix4().makeTranslation(5, 0, 0));
+        s3.add(im1, im2);
+
+        const p3 = createBakedPlants({renderer: {}, scene: s3});
+        p3.apply();
+
+        // Shared geometry must get per-mesh thin wrappers sharing every other attribute & index (no copied vertex data)
+        assert.notEqual(im1.geometry, sharedGeo, 'shared mesh 1 uses thin wrapper');
+        assert.notEqual(im2.geometry, sharedGeo, 'shared mesh 2 uses thin wrapper');
+        assert.notEqual(im1.geometry, im2.geometry, 'shared meshes have distinct thin wrappers');
+        assert.equal(im1.geometry.attributes.position, sharedGeo.attributes.position, 'no copied position data on mesh 1');
+        assert.equal(im2.geometry.attributes.position, sharedGeo.attributes.position, 'no copied position data on mesh 2');
+        assert.equal(im1.geometry.index, sharedGeo.index, 'shared index on mesh 1');
+        assert.equal(im2.geometry.index, sharedGeo.index, 'shared index on mesh 2');
+        assert.equal(sharedGeo.attributes.plantSunShade, undefined, 'shared source geometry carries no baked attribute');
+
+        // Independent shade values per mesh sharing a geometry (0.2 vs 0.8 must not overwrite)
+        const cList1 = p3.crowns();
+        assert.equal(cList1.length, 3); // mSwap (1) + im1 (1) + im2 (1)
+        const vals1 = new Float32Array(cList1.length * 3);
+        cList1.forEach((c, i) => {
+            const v = c.mesh === im1 ? 0.2 : c.mesh === im2 ? 0.8 : 0.5;
+            vals1[i * 3] = vals1[i * 3 + 1] = vals1[i * 3 + 2] = v;
+        });
+        p3.setCrownSun(vals1);
+        approx(im1.geometry.attributes.plantSunShade.getX(0), 0.2, 1e-4, 'im1 keeps 0.2 shade');
+        approx(im2.geometry.attributes.plantSunShade.getX(0), 0.8, 1e-4, 'im2 keeps 0.8 shade');
+
+        // Grow im2 from 1 to 3 instances -> must resize shade attribute without touching im1
+        im2.count = 3;
+        im2.setMatrixAt(1, new THREE.Matrix4().makeTranslation(8, 0, 0));
+        im2.setMatrixAt(2, new THREE.Matrix4().makeTranslation(11, 0, 0));
+        // Replace geometry on mSwap (gA -> gB) -> must retire gA's baked attribute immediately
+        mSwap.geometry = gB;
+        p3.apply();
+
+        assert.equal(gA.attributes.plantSunShade, undefined, 'replaced geometry gA retires plantSunShade immediately');
+        assert.equal(im1.geometry.attributes.plantSunShade.count, 1, 'im1 keeps count 1');
+        assert.equal(im2.geometry.attributes.plantSunShade.count, 3, 'im2 resizes shade attribute to count 3');
+        assert.equal(p3.crowns().length, 5, '1 swap + 1 im1 + 3 im2 = 5 crowns');
+        // Extra graphics memory must be shade values only: (gB verts + 1 + 3) * 3 * 4 bytes
+        const expectedShadeBytes = (gB.attributes.position.count + 1 + 3) * 3 * 4;
+        assert.equal(p3.stats().shadeAttributeBytes, expectedShadeBytes, 'extra graphics memory is shade values only');
+
+        // Write distinct shade values to all 3 instances of im2 and verify independence
+        const vals2 = new Float32Array(p3.crowns().length * 3);
+        p3.crowns().forEach((c, i) => {
+            const v = c.mesh === im1 ? 0.15 : c.mesh === im2 ? (0.3 + 0.2 * c.instanceIndex) : 0.6;
+            vals2[i * 3] = vals2[i * 3 + 1] = vals2[i * 3 + 2] = v;
+        });
+        p3.setCrownSun(vals2);
+        approx(im1.geometry.attributes.plantSunShade.getX(0), 0.15, 1e-4, 'im1 shade after im2 resize');
+        approx(im2.geometry.attributes.plantSunShade.getX(0), 0.3, 1e-4, 'im2 inst 0');
+        approx(im2.geometry.attributes.plantSunShade.getX(1), 0.5, 1e-4, 'im2 inst 1');
+        approx(im2.geometry.attributes.plantSunShade.getX(2), 0.7, 1e-4, 'im2 inst 2');
+
+        // Restore must put original geometries & materials back and leave zero baked attributes
+        p3.restore();
+        assert.equal(mSwap.geometry, gB, 'restore keeps current geometry gB');
+        assert.equal(mSwap.material, bedMat, 'restore restores mSwap material');
+        assert.equal(im1.geometry, sharedGeo, 'restore puts sharedGeo back on im1');
+        assert.equal(im2.geometry, sharedGeo, 'restore puts sharedGeo back on im2');
+        assert.equal(im1.material, instMat, 'restore restores im1 material');
+        assert.equal(im2.material, instMat, 'restore restores im2 material');
+        assert.equal(gA.attributes.plantSunShade, undefined, 'gA clean after restore');
+        assert.equal(gB.attributes.plantSunShade, undefined, 'gB clean after restore');
+        assert.equal(sharedGeo.attributes.plantSunShade, undefined, 'sharedGeo clean after restore');
+
+        // Verify dispose() also restores cleanly and handles material swap to non-plant material
+        p3.apply();
+        const plainMat = new THREE.MeshStandardMaterial({color: 0x333333});
+        mSwap.material = plainMat;
+        p3.apply();
+        assert.equal(mSwap.material, plainMat, 'non-plant material replacement is not clobbered');
+        assert.equal(gB.attributes.plantSunShade, undefined, 'material swap to non-plant retires gB shade attribute');
+        p3.dispose();
+        assert.equal(im1.geometry, sharedGeo, 'dispose restores im1 geometry');
+        assert.equal(im2.geometry, sharedGeo, 'dispose restores im2 geometry');
+        assert.equal(im1.material, instMat, 'dispose restores im1 material');
+        assert.equal(im2.material, instMat, 'dispose restores im2 material');
+        assert.equal(sharedGeo.attributes.plantSunShade, undefined, 'sharedGeo clean after dispose');
+
+        gA.dispose();
+        gB.dispose();
+        sharedGeo.dispose();
+        plainMat.dispose();
+    }
+
     colorMap.dispose();
     surfaceMap.dispose();
     instGeo.dispose();
@@ -485,15 +587,31 @@ for (const tier of ['low', 'medium', 'high', 'max']) {
             'looks with identical tree geometry share the same BufferGeometry');
     }
 
-    // D3: Honest check of EVERY hand and bed placement:
+    // D3 & Finding 8: Honest check of EVERY hand and bed placement matched by index/id:
     //   1) caster is the exact shape shown on that placement's card material
-    //   2) position, size (world height/extents), tilt (world orientation), and mirror sign equal High's
+    //   2) position, mirror sign, and all three transformed basis axes (direction AND scaled length) match High
+    const extractAxes = mat => [0, 1, 2].map(col => {
+        const v = new THREE.Vector3().setFromMatrixColumn(mat, col);
+        const len = v.length();
+        return {dir: v.clone().divideScalar(len || 1), len};
+    });
+    const assertAxesMatch = (bakedAxes, bakedRefScale, highAxes, highRefScale, label) => {
+        for (let a = 0; a < 3; a++) {
+            const dot = bakedAxes[a].dir.dot(highAxes[a].dir);
+            assert.ok(dot > 0.9999, `${label} axis ${a} direction mismatch (dot=${dot})`);
+            const bLen = bakedAxes[a].len * bakedRefScale[a];
+            const hLen = highAxes[a].len * highRefScale[a];
+            assert.ok(Math.abs(bLen - hLen) <= Math.max(1e-4, Math.abs(hLen) * 1e-4),
+                `${label} axis ${a} length mismatch (${bLen} vs ${hLen})`);
+        }
+    };
     const collectBakedPlacements = root => {
-        const hand = [], bed = [];
+        const hand = new Map(), bed = new Map();
         root.traverse(o => {
             const pls = o.userData?.plantCasterPlacements;
             if (!pls) return;
-            const isBed = Boolean(o.userData?.bedPlantsFor || o.parent?.userData?.bedPlantsFor);
+            const bedId = o.userData?.bedPlantsFor || o.parent?.userData?.bedPlantsFor || null;
+            const instMeta = o.userData?.plantInstances || [];
             const cardMats = [];
             o.traverse(c => { if (c.isMesh && c.material?.name?.startsWith('plant card:')) cardMats.push(c.material); });
             for (let idx = 0; idx < pls.length; idx++) {
@@ -503,8 +621,6 @@ for (const tier of ['low', 'medium', 'high', 'max']) {
                 assert.equal(matUsed?.userData?.plantCaster, pl.caster,
                     'caster must be the exact shape shown on its card material');
                 const worldMat = new THREE.Matrix4().multiplyMatrices(o.matrixWorld, pl.matrix);
-                const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3();
-                worldMat.decompose(pos, quat, scl);
                 const mirrored = worldMat.determinant() < 0;
                 const worldBox = new THREE.Box3();
                 for (const part of pl.caster.parts) {
@@ -512,76 +628,94 @@ for (const tier of ['low', 'medium', 'high', 'max']) {
                     const b = part.geometry.boundingBox.clone().applyMatrix4(pm);
                     worldBox.union(b);
                 }
-                const up = new THREE.Vector3(0, 1, 0).applyQuaternion(quat).normalize();
                 const base = new THREE.Vector3(
                     (worldBox.min.x + worldBox.max.x) * 0.5,
                     worldBox.min.y,
                     (worldBox.min.z + worldBox.max.z) * 0.5,
                 );
                 const height = worldBox.max.y - worldBox.min.y;
-                (isBed ? bed : hand).push({look: pl.caster.lookKey, seed: pl.caster.seed, base, height, up, mirrored, worldMat});
+                const hLocal = pl.caster.bounds.max.y - pl.caster.bounds.min.y;
+                const sz = pl.caster.size;
+                const axes = extractAxes(worldMat);
+                if (bedId) {
+                    const list = bed.get(bedId) || [];
+                    list.push({bedId, index: idx, base, height, mirrored, axes, refScale: [sz.x, sz.y, sz.z], worldMat});
+                    bed.set(bedId, list);
+                } else {
+                    const meta = instMeta[idx];
+                    assert.ok(meta && meta.yardPlantIndex !== undefined, 'hand placement carries stable yardPlantIndex');
+                    hand.set(meta.yardPlantIndex, {
+                        index: meta.yardPlantIndex, id: meta.pieceId, base, height, mirrored, axes,
+                        refScale: [hLocal, hLocal, hLocal], worldMat,
+                    });
+                }
             }
         });
         return {hand, bed};
     };
     const collectHighPlacements = root => {
-        const hand = [], bed = [];
-        const handByIndex = new Map();
+        const hand = new Map(), bed = new Map();
         root.traverse(o => {
             if (!o.isMesh || o.material?.name?.startsWith('plant card:')) return;
-            let p = o, inPlants = false, isBed = false;
+            let p = o, inPlants = false, bedId = null;
             while (p) {
                 if (p.userData?.yardPart === 'plants') inPlants = true;
-                if (p.userData?.bedPlantsFor) isBed = true;
+                if (p.userData?.bedPlantsFor) bedId = p.userData.bedPlantsFor;
                 p = p.parent;
             }
             if (!inPlants) return;
-            if (isBed) {
+            if (bedId) {
                 const key = o.userData.bedPlantKey;
                 if (!key) return;
-                let rec = bed.find(r => r.key === key);
-                if (!rec) { rec = {key, worldBox: new THREE.Box3(), up: null, mirrored: false}; bed.push(rec); }
-                const b = o.geometry.boundingBox ? o.geometry.boundingBox.clone() : new THREE.Box3().setFromBufferAttribute(o.geometry.attributes.position);
-                b.applyMatrix4(o.matrixWorld);
-                rec.worldBox.union(b);
-                const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3();
-                o.matrixWorld.decompose(pos, quat, scl);
-                rec.up = new THREE.Vector3(0, 1, 0).applyQuaternion(quat).normalize();
-                rec.mirrored = o.matrixWorld.determinant() < 0;
+                let list = bed.get(bedId);
+                if (!list) { list = []; bed.set(bedId, list); }
+                let rec = list.find(r => r.key === key);
+                if (!rec) {
+                    rec = {bedId, key, worldBox: new THREE.Box3(), localBox: new THREE.Box3(), axes: extractAxes(o.matrixWorld), mirrored: o.matrixWorld.determinant() < 0};
+                    list.push(rec);
+                }
+                const lb = o.geometry.boundingBox ? o.geometry.boundingBox.clone() : new THREE.Box3().setFromBufferAttribute(o.geometry.attributes.position);
+                rec.localBox.union(lb);
+                rec.worldBox.union(lb.clone().applyMatrix4(o.matrixWorld));
             } else if (o.isInstancedMesh && o.userData.plantInstances) {
                 const inst = new THREE.Matrix4();
                 for (let i = 0; i < o.count; i++) {
-                    const idx = o.userData.plantInstances[i].yardPlantIndex;
+                    const meta = o.userData.plantInstances[i];
+                    const idx = meta.yardPlantIndex;
                     o.getMatrixAt(i, inst);
                     const wm = new THREE.Matrix4().multiplyMatrices(o.matrixWorld, inst);
-                    let rec = handByIndex.get(idx);
-                    if (!rec) { rec = {idx, worldBox: new THREE.Box3(), up: null, mirrored: false}; handByIndex.set(idx, rec); }
-                    const b = o.geometry.boundingBox ? o.geometry.boundingBox.clone() : new THREE.Box3().setFromBufferAttribute(o.geometry.attributes.position);
-                    b.applyMatrix4(wm);
-                    rec.worldBox.union(b);
-                    const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3();
-                    wm.decompose(pos, quat, scl);
-                    rec.up = new THREE.Vector3(0, 1, 0).applyQuaternion(quat).normalize();
-                    rec.mirrored = wm.determinant() < 0;
+                    let rec = hand.get(idx);
+                    if (!rec) {
+                        rec = {index: idx, id: meta.pieceId, worldBox: new THREE.Box3(), localBox: new THREE.Box3(), axes: extractAxes(wm), mirrored: wm.determinant() < 0};
+                        hand.set(idx, rec);
+                    }
+                    const lb = o.geometry.boundingBox ? o.geometry.boundingBox.clone() : new THREE.Box3().setFromBufferAttribute(o.geometry.attributes.position);
+                    rec.localBox.union(lb);
+                    rec.worldBox.union(lb.clone().applyMatrix4(wm));
                 }
             }
         });
-        for (const rec of handByIndex.values()) {
+        for (const rec of hand.values()) {
+            const hLocal = rec.localBox.max.y - rec.localBox.min.y;
+            rec.refScale = [hLocal, hLocal, hLocal];
             rec.base = new THREE.Vector3(
                 (rec.worldBox.min.x + rec.worldBox.max.x) * 0.5,
                 rec.worldBox.min.y,
                 (rec.worldBox.min.z + rec.worldBox.max.z) * 0.5,
             );
             rec.height = rec.worldBox.max.y - rec.worldBox.min.y;
-            hand.push(rec);
         }
-        for (const rec of bed) {
-            rec.base = new THREE.Vector3(
-                (rec.worldBox.min.x + rec.worldBox.max.x) * 0.5,
-                rec.worldBox.min.y,
-                (rec.worldBox.min.z + rec.worldBox.max.z) * 0.5,
-            );
-            rec.height = rec.worldBox.max.y - rec.worldBox.min.y;
+        for (const list of bed.values()) {
+            for (const rec of list) {
+                const sz = rec.localBox.getSize(new THREE.Vector3());
+                rec.refScale = [sz.x, sz.y, sz.z];
+                rec.base = new THREE.Vector3(
+                    (rec.worldBox.min.x + rec.worldBox.max.x) * 0.5,
+                    rec.worldBox.min.y,
+                    (rec.worldBox.min.z + rec.worldBox.max.z) * 0.5,
+                );
+                rec.height = rec.worldBox.max.y - rec.worldBox.min.y;
+            }
         }
         return {hand, bed};
     };
@@ -594,27 +728,44 @@ for (const tier of ['low', 'medium', 'high', 'max']) {
     const bakedPls = collectBakedPlacements(bakedYard);
     const highHandPls = collectHighPlacements(highYard).hand;
     const highBedPls = collectHighPlacements(highBedYard).bed;
-    assert.equal(bakedPls.hand.length, 4, 'all 4 hand placements present');
-    assert.equal(bakedPls.hand.length, highHandPls.length, 'hand placement count equals High');
-    assert.ok(bakedPls.bed.length > 0 && bakedPls.bed.length === highBedPls.length, 'bed placement count equals High');
+    assert.equal(bakedPls.hand.size, 4, 'all 4 hand placements present');
+    assert.equal(bakedPls.hand.size, highHandPls.size, 'hand placement count equals High');
 
-    for (const bp of bakedPls.hand) {
-        const match = highHandPls.find(hp => Math.hypot(hp.base.x - bp.base.x, hp.base.z - bp.base.z) < 2.5);
-        assert.ok(match, `found High counterpart for hand placement at ${bp.base.toArray()}`);
+    for (const [idx, bp] of bakedPls.hand) {
+        const match = highHandPls.get(idx);
+        assert.ok(match, `found High counterpart for hand placement index ${idx}`);
+        assert.equal(bp.id, match.id, `hand placement id matches High (${bp.id} vs ${match.id})`);
+        assert.ok(Math.hypot(bp.base.x - match.base.x, bp.base.z - match.base.z) < 2.5, `hand base XZ matches High`);
         assert.ok(Math.abs(bp.base.y - match.base.y) < 0.15, `base Y matches High (${bp.base.y} vs ${match.base.y})`);
         assert.ok(Math.abs(bp.height - match.height) / Math.max(match.height, 0.1) < 0.08,
             `height matches High (${bp.height} vs ${match.height})`);
-        assert.ok(bp.up.dot(match.up) > 0.999, `tilt/up vector matches High (dot ${bp.up.dot(match.up)})`);
+        assertAxesMatch(bp.axes, bp.refScale, match.axes, match.refScale, `hand[${idx}:${bp.id}]`);
         assert.equal(bp.mirrored, match.mirrored, 'mirror sign matches High');
     }
-    for (const bp of bakedPls.bed) {
-        const match = highBedPls.find(hp => Math.hypot(hp.base.x - bp.base.x, hp.base.z - bp.base.z) < 1.0);
-        assert.ok(match, `found High counterpart for bed placement at ${bp.base.toArray()}`);
-        assert.ok(Math.abs(bp.base.y - match.base.y) < 0.1, `bed base Y matches High`);
-        assert.ok(Math.abs(bp.height - match.height) / Math.max(match.height, 0.1) < 0.05,
-            `bed height matches High (${bp.height} vs ${match.height})`);
-        assert.ok(bp.up.dot(match.up) > 0.999, 'bed tilt matches High');
-        assert.equal(bp.mirrored, match.mirrored, 'bed mirror matches High');
+    assert.ok(bakedPls.bed.size > 0 && bakedPls.bed.size === highBedPls.size, 'bed count matches High');
+    for (const [bedId, bList] of bakedPls.bed) {
+        const hList = highBedPls.get(bedId);
+        assert.ok(hList && bList.length === hList.length, `bed ${bedId} placement count matches High`);
+        for (let i = 0; i < bList.length; i++) {
+            const bp = bList[i], match = hList[i];
+            assert.ok(Math.hypot(bp.base.x - match.base.x, bp.base.z - match.base.z) < 1.0, `bed[${bedId}#${i}] base XZ matches High`);
+            assert.ok(Math.abs(bp.base.y - match.base.y) < 0.1, `bed[${bedId}#${i}] base Y matches High`);
+            assert.ok(Math.abs(bp.height - match.height) / Math.max(match.height, 0.1) < 0.05,
+                `bed[${bedId}#${i}] height matches High (${bp.height} vs ${match.height})`);
+            assertAxesMatch(bp.axes, bp.refScale, match.axes, match.refScale, `bed[${bedId}#${i}]`);
+            assert.equal(bp.mirrored, match.mirrored, 'bed mirror matches High');
+        }
+    }
+    // Verify a wrong yaw and an uneven horizontal scale both fail assertAxesMatch
+    {
+        const bp0 = bakedPls.hand.get(0);
+        const hp0 = highHandPls.get(0);
+        const wrongYaw = extractAxes(bp0.worldMat.clone().multiply(new THREE.Matrix4().makeRotationY(0.1)));
+        assert.throws(() => assertAxesMatch(wrongYaw, bp0.refScale, hp0.axes, hp0.refScale, 'wrong-yaw'),
+            /direction mismatch/, 'wrong yaw must fail placement axis check');
+        const unevenScale = extractAxes(bp0.worldMat.clone().multiply(new THREE.Matrix4().makeScale(1.15, 1.0, 0.85)));
+        assert.throws(() => assertAxesMatch(unevenScale, bp0.refScale, hp0.axes, hp0.refScale, 'uneven-scale'),
+            /length mismatch/, 'uneven horizontal scale must fail placement axis check');
     }
 
     // Verify buildShadowCasters via createDaylight uses ONLY real caster geometry and ZERO plant cards
@@ -778,8 +929,145 @@ for (const tier of ['low', 'medium', 'high', 'max']) {
     assert.equal(oakCaster.disposed, false, 'D5: rejected buildYard must keep borrowed Oak caster');
     assert.equal(oakTexDisposed, 0, 'D5: rejected buildYard must keep borrowed Oak picture');
     assert.equal(oakSurfDisposed, 0, 'D5: rejected buildYard must keep borrowed Oak surface map');
-    release(prevYard);
-    assert.equal(plantCasterPoolSize(), 0, 'D5: releasing prevYard empties caster pool');
+
+    // Finding 4a: caller's materials map must have no leaked Pine entries; retry with same map makes fresh Pine caster
+    for (const [k, m] of failMats) {
+        if (k === 'injected:fail') continue;
+        assert.ok(!k.includes('Pine Medium'), `F4a: leaked rejected Pine entry in caller materials map: ${k}`);
+        assert.ok(!m.userData?.plantCaster?.disposed, `F4a: caller materials map holds disposed caster for ${k}`);
+    }
+    failMats.delete('injected:fail');
+    const {group: retryYard} = await buildYard(nextPlan, kit, 'low', {
+        viewing: true, renderer, canPrebake: () => false, bakedPlantCards: true,
+        previous: prevYard, materials: failMats,
+    });
+    retryYard.userData.adoptParts();
+    let pineCaster = null;
+    retryYard.traverse(o => {
+        for (const pl of o.userData?.plantCasterPlacements || []) {
+            if (pl?.caster?.lookKey === 'Pine Medium') pineCaster = pl.caster;
+        }
+    });
+    assert.ok(pineCaster, 'F4a: retry yard has Pine caster');
+    assert.equal(pineCaster.disposed, false, 'F4a: retry yard made a fresh non-disposed Pine caster');
+    assert.ok(plantCasterPoolSize() > poolBefore, 'F4a: pool holds fresh Pine caster');
+
+    // Finding 4b: mid-part rejection releases detached scratch geometry & newly cached card/surface/caster ONCE
+    {
+        const geoDisposals = new Map(), matDisposals = new Map(), texDisposals = new Map();
+        const origGeoDispose = THREE.BufferGeometry.prototype.dispose;
+        const origMatDispose = THREE.Material.prototype.dispose;
+        const origTexDispose = THREE.Texture.prototype.dispose;
+        THREE.BufferGeometry.prototype.dispose = function() {
+            geoDisposals.set(this, (geoDisposals.get(this) || 0) + 1);
+            return origGeoDispose.call(this);
+        };
+        THREE.Material.prototype.dispose = function() {
+            matDisposals.set(this, (matDisposals.get(this) || 0) + 1);
+            return origMatDispose.call(this);
+        };
+        THREE.Texture.prototype.dispose = function() {
+            texDisposals.set(this, (texDisposals.get(this) || 0) + 1);
+            return origTexDispose.call(this);
+        };
+        try {
+            const scratchMats = new Map();
+            let drawCalls = 0;
+            const poolStart = plantCasterPoolSize();
+            let midRejected = false;
+            try {
+                await buildYard(nextPlan, kit, 'low', {
+                    viewing: false, renderer, canPrebake: () => false, bakedPlantCards: true,
+                    materials: scratchMats,
+                    drawPlantCards: () => {
+                        drawCalls++;
+                        if (drawCalls > 2) throw new Error('simulated mid-plants scratch failure');
+                        return true;
+                    },
+                });
+            } catch (err) {
+                midRejected = /simulated mid-plants scratch failure/.test(String(err));
+            }
+            assert.equal(midRejected, true, 'F4b: mid-plants failure rejected');
+            assert.equal(scratchMats.size, 0, 'F4b: caller map rolled back to empty');
+            assert.equal(plantCasterPoolSize(), poolStart, 'F4b: mid-plants casters freed');
+            assert.ok(geoDisposals.size > 0, 'F4b: detached scratch geometries were disposed');
+            for (const [, n] of geoDisposals) assert.equal(n, 1, 'F4b: each geometry disposed exactly once');
+            for (const [, n] of matDisposals) assert.equal(n, 1, 'F4b: each material disposed exactly once');
+            for (const [, n] of texDisposals) assert.equal(n, 1, 'F4b: each texture disposed exactly once');
+        } finally {
+            THREE.BufferGeometry.prototype.dispose = origGeoDispose;
+            THREE.Material.prototype.dispose = origMatDispose;
+            THREE.Texture.prototype.dispose = origTexDispose;
+        }
+    }
+
+    // Finding 4c: failure AFTER neutral yard is created disposes neutral yard once and preserves prevNeutral
+    {
+        const prevNeutral = retryYard.userData.bakeNeutral;
+        assert.ok(prevNeutral, 'F4c: retryYard has bakeNeutral');
+        const prevNeutralGeos = new Set(), prevNeutralMats = new Set();
+        prevNeutral.traverse(o => {
+            if (o.geometry) prevNeutralGeos.add(o.geometry);
+            if (o.material) for (const m of [].concat(o.material)) prevNeutralMats.add(m);
+        });
+        const geoDisposals = new Map(), matDisposals = new Map();
+        const origGeoDispose = THREE.BufferGeometry.prototype.dispose;
+        const origMatDispose = THREE.Material.prototype.dispose;
+        THREE.BufferGeometry.prototype.dispose = function() {
+            geoDisposals.set(this, (geoDisposals.get(this) || 0) + 1);
+            return origGeoDispose.call(this);
+        };
+        THREE.Material.prototype.dispose = function() {
+            matDisposals.set(this, (matDisposals.get(this) || 0) + 1);
+            return origMatDispose.call(this);
+        };
+        try {
+            // Change lot slightly so neutral yard builds fresh terrain (not purely reused), then throw right after neutral finishes
+            const postNeutralPlan = {
+                buildings: [],
+                site: {
+                    lot: [[-45, -45], [45, -45], [45, 45], [-45, 45]],
+                    planting: nextPlan.site.planting,
+                },
+            };
+            let nbReads = 0;
+            const stage = {
+                centre: [0, 0], radius: 80,
+                get neighbourhood() {
+                    nbReads++;
+                    // Reads 1..2: outer yardPartKeys + terrain; Reads 3..4: neutral yardPartKeys + terrain; Read 5: right after neutral = await buildYard(...)!
+                    if (nbReads >= 5) throw new Error('simulated post-neutral failure');
+                    return false;
+                },
+            };
+            const poolStart = plantCasterPoolSize();
+            const postMats = new Map(retryYard.userData.materials);
+            let postRejected = false;
+            try {
+                await buildYard(postNeutralPlan, kit, 'low', {
+                    viewing: true, renderer, canPrebake: () => false, bakedPlantCards: true,
+                    previous: retryYard, materials: postMats, stage,
+                });
+            } catch (err) {
+                postRejected = /simulated post-neutral failure/.test(String(err));
+            }
+            assert.equal(postRejected, true, 'F4c: post-neutral failure rejected');
+            assert.equal(plantCasterPoolSize(), poolStart, 'F4c: caster pool unchanged');
+            assert.ok(geoDisposals.size > 0, 'F4c: neutral yard geometries were disposed');
+            for (const g of prevNeutralGeos) assert.equal(geoDisposals.get(g) || 0, 0, 'F4c: borrowed prevNeutral geometry untouched');
+            for (const m of prevNeutralMats) assert.equal(matDisposals.get(m) || 0, 0, 'F4c: borrowed prevNeutral material untouched');
+            for (const [, n] of geoDisposals) assert.equal(n, 1, 'F4c: each owned/neutral geometry disposed once');
+            for (const [, n] of matDisposals) assert.equal(n, 1, 'F4c: each owned/neutral material disposed once');
+        } finally {
+            THREE.BufferGeometry.prototype.dispose = origGeoDispose;
+            THREE.Material.prototype.dispose = origMatDispose;
+        }
+    }
+
+    disposeObject(prevYard, {keepMaterials: retryYard.userData.materials.values(), skipMaterials: prevYard.userData.releasePlants(retryYard.userData.materials.values())});
+    release(retryYard);
+    assert.equal(plantCasterPoolSize(), 0, 'D5: releasing yards empties caster pool');
 }
 console.log('Node tier isolation, caster sharing, High matrix parity, and disposal checks passed');
 process.exit(0);
