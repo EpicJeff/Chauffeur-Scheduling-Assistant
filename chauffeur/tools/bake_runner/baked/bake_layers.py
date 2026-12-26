@@ -22,6 +22,8 @@ from pack_layers import (BakeFolder, buried_edges, check_readback_limit, clip_la
 
 from point_light import LUMA, filter_point_light, noisy_points, planar_point_edges, point_noise
 from point_samples import BOUNDARY_INSET, boundary_inset, legacy_inset, unit
+from surface_samples import (BASE_SAMPLES, DISPLAY_FLOOR, MAX_CHART_TEXELS, MIN_DISPLAY_ERROR, ChartCandidate,
+                             chart_batches, display_error, pack_rects, rect_slice, stabilize_pool, use_pooled)
 
 PROGRESS = sys.stdout
 
@@ -135,11 +137,19 @@ def check_chart_coverage(charts, coverage, active, factor):
 def lamp_sources(lamp):
     sources = {}
     for sample in lamp['samples']:
-        keys = ('origin', 'axis', 'outer', 'inner', 'normal', 'piece', 'fixture')
+        keys = ('origin', 'axis', 'outer', 'inner', 'normal', 'piece', 'fixture', 'range')
         source = {key: sample.get(key) for key in keys}
         origin = source['origin']
         if not isinstance(origin, list) or len(origin) != 3 or not all(math.isfinite(x) for x in origin):
             raise BakeError('A lamp has an invalid source position.')
+        reach = source['range']
+        if reach is not None:
+            try:
+                if type(reach) not in (int, float) or not math.isfinite(reach):
+                    raise ValueError
+                source['range'] = float(reach)
+            except (OverflowError, ValueError):
+                raise BakeError('A lamp has an invalid source range.') from None
         outer, axis = source['outer'], source['axis']
         if sample.get('spot') or (outer is not None and outer > -1) or (axis and any(axis)):
             if not isinstance(axis, list) or len(axis) != 3 or not all(map(math.isfinite, axis)) or not any(axis):
@@ -154,6 +164,39 @@ def lamp_sources(lamp):
             raise BakeError('A lamp has invalid source strength.')
         row['cd'] += contribution
     return [source for source in sources.values() if source['cd'] > 0]
+
+
+def lamp_fade(light, reach):
+    if reach is None or reach <= 0:
+        return
+    light.use_nodes = True
+    nodes, links = light.node_tree.nodes, light.node_tree.links
+    nodes.clear()
+
+    def math_node(operation, left, right, clamp=False):
+        node = nodes.new('ShaderNodeMath')
+        node.operation = operation
+        node.use_clamp = clamp
+        for value, socket in zip((left, right), node.inputs):
+            if isinstance(value, float):
+                socket.default_value = value
+            else:
+                links.new(value, socket)
+        return node.outputs[0]
+
+    # Cycles supplies the length of the segment from the last surface to
+    # the emitter, including when that surface was reached via a bounce.
+    distance = nodes.new('ShaderNodeLightPath').outputs['Ray Length']
+    scaled = math_node('DIVIDE', distance, float(reach))
+    fade = math_node('SUBTRACT', 1., math_node('POWER', scaled, 4.), clamp=True)
+    emission = nodes.new('ShaderNodeEmission')
+    links.new(math_node('MULTIPLY', fade, fade), emission.inputs['Strength'])
+    links.new(emission.outputs[0], nodes.new('ShaderNodeOutputLight').inputs['Surface'])
+
+
+def hide_from_rays(obj):
+    for ray in ('camera', 'diffuse', 'glossy', 'transmission', 'volume_scatter', 'shadow'):
+        setattr(obj, f'visible_{ray}', False)
 
 
 def solid_tree(triangles):
@@ -234,6 +277,8 @@ class CyclesBake:
         if 'fillBlockers' in data.groups:
             self.solid[data.groups['fillBlockers']] = False
         self.surface_coverage = {}
+        self.surface_faces = {}, {}
+        self.small_charts = None
         self.last_readback = {}
         self.images = self._images('Surface', data.page, data.pages)
         self.high_images = None
@@ -246,18 +291,27 @@ class CyclesBake:
             raise BakeError('Invalid receiver-only triangle count.')
         receivers = np.arange(first, stop)
         receivers = receivers[(data.areas[receivers] > 1e-12) & (data.chart[receivers] >= 0)]
+
         def surface_mesh(name, faces):
             return self._mesh(name, data.pos[faces], data.nor[faces], data.uv[faces], data.mat[faces],
                               data.chart[faces], self.images)
 
-        self.receivers = surface_mesh('Surfaces', receivers[receivers < stop - isolated])
+        primary, secondary = receivers[receivers < stop - isolated], receivers[receivers >= stop - isolated]
+        self.receivers = surface_mesh('Surfaces', primary)
         self.casters.append((self.receivers, None, True, None))
         self.receiver_only = None
         if isolated:
             self.solid[stop-isolated:stop] = False
-            self.receiver_only = surface_mesh('Receiver only', receivers[receivers >= stop - isolated])
-            for ray in ('camera', 'diffuse', 'glossy', 'transmission', 'volume_scatter', 'shadow'):
-                setattr(self.receiver_only, f'visible_{ray}', False)
+            self.receiver_only = surface_mesh('Receiver only', secondary)
+            hide_from_rays(self.receiver_only)
+        for groups, faces in zip(self.surface_faces, (primary, secondary)):
+            order = np.argsort(data.chart_ids[faces], kind='stable')
+            ordered = faces[order]
+            ids = data.chart_ids[ordered]
+            starts = np.r_[0, np.flatnonzero(ids[1:] != ids[:-1]) + 1, len(ids)]
+            for start, end in zip(starts[:-1], starts[1:]):
+                if end > start:
+                    groups[int(ids[start])] = ordered[start:end]
         self._build_solids()
         progress('build scene', started, triangles=len(data.pos), gpuDevices=len(devices))
         started = perf_counter()
@@ -305,8 +359,7 @@ class CyclesBake:
         uv = (texel[:, None] + [[0, 0], [1, 0], [.5, 1]]) / size
         mats = np.full(len(ids), -1, np.int32)
         probe = self._mesh(name, triangles, None, uv, mats, pages, images)
-        for ray in ('camera', 'diffuse', 'glossy', 'transmission', 'volume_scatter', 'shadow'):
-            setattr(probe, f'visible_{ray}', False)
+        hide_from_rays(probe)
         return probe
 
     def _material(self, index, page, images):
@@ -456,6 +509,7 @@ class CyclesBake:
                     lamp, data = self._bulb('POINT', origin)
                     data.shadow_soft_size = .045
                     data.energy = 4 * math.pi * cd
+                lamp_fade(data, source.get('range'))
                 lamp.light_linking.blocker_collection = self._shadow_links(origin, f'fixture:{fixture}' if fixture is not None else None)
 
     def _bake(self, obj, images, size, samples, mode, indirect=False, *, expected=None, charts=(), factor=1, check_limit=True):
@@ -546,6 +600,138 @@ class CyclesBake:
             except ValueError as error:
                 raise BakeError(str(error)) from error
         return rgb, covered
+
+    def surface_layer(self, layer, albedo=None, *, high=False, indirect=False):
+        """Return corrected linear light and coverage before copying, gutters, or clipping."""
+        if albedo is None:
+            albedo, _ = self.surface(1, 'color', high=high)
+        started = perf_counter()
+        rgb, covered = self.surface(BASE_SAMPLES, 'combined', high=high, indirect=indirect)
+        for page, calibration in zip(rgb, albedo):
+            np.divide(page, calibration, out=page, where=calibration > 0)
+            if not np.isfinite(page).all():
+                raise BakeError('Albedo division produced non-finite light values.')
+        progress('bake denoised', started, layer=layer, **self.last_readback)
+        started = perf_counter()
+        raw, _ = self.surface(BASE_SAMPLES, high=high, indirect=indirect)
+        progress('bake raw', started, layer=layer, **self.last_readback)
+
+        charts = self.data.info['charts']
+        if not high:
+            started = perf_counter()
+            resampled = self._resample_surface(rgb, raw, covered, indirect)
+            progress('resample surface', started, layer=layer, **self.last_surface_resample)
+            charts = [chart for chart in charts if chart['id'] not in resampled]
+        started = perf_counter()
+        energy = correct_surface(rgb, raw, covered, factor=2 if high else 1, charts=charts)
+        progress('correct energy', started, layer=layer, **energy)
+        return rgb, covered
+
+    def _resample_surface(self, clean, raw, covered, indirect):
+        started = perf_counter()
+        if self.small_charts is None:
+            self.small_charts = []
+            for chart in self.data.info['charts']:
+                region = rect_slice(chart)
+                count = int(np.count_nonzero(covered[region]))
+                if 0 < count <= MAX_CHART_TEXELS:
+                    self.small_charts.append((chart, region, count))
+        candidates, targets = [], {}
+        for chart, region, count in self.small_charts:
+            base, denoised = raw[region], clean[region]
+            # A denoised halo alone cannot justify spending rays on an
+            # unlit chart. The unmodified correction clears zero raw energy.
+            if base.max(initial=0) <= DISPLAY_FLOOR:
+                continue
+            mask = covered[region]
+            error = display_error(base[mask], denoised[mask])
+            if error <= MIN_DISPLAY_ERROR**2:
+                continue
+            slots = []
+            for isolated, groups in enumerate(self.surface_faces):
+                faces = groups.get(chart['id'])
+                if faces is not None:
+                    expected = self.surface_coverage[False, bool(isolated)][region]
+                    if expected.any():
+                        slots.append((faces, expected))
+            if not slots:
+                continue
+            targets[chart['id']] = (chart, region, slots)
+            _, _, w, h = chart['rect']
+            cost = sum(int(np.count_nonzero(expected)) for _, expected in slots)
+            setup = sum(8 * w * h + 2048 * len(faces) for faces, _ in slots)
+            candidates.append(ChartCandidate(chart['id'], count, cost, error, setup))
+
+        used = set()
+        pooled = mismatches = 0
+        passes = []
+        for samples, ids in chart_batches(candidates):
+            selection = [targets[i] for i in ids]
+            extra, mask, packed = self._compact_surface(selection, samples, indirect)
+            i = 0
+            for chart, region, slots in selection:
+                blocks = packed[i:i + len(slots)]
+                i += len(slots)
+                if any(not np.array_equal(mask[rect_slice(block)], expected)
+                       for block, (_, expected) in zip(blocks, slots)):
+                    mismatches += 1
+                    continue
+                first = rect_slice(blocks[0])
+                reference = extra[first]
+                if len(blocks) == 2:
+                    second = rect_slice(blocks[1])
+                    np.copyto(reference, extra[second], where=(mask[second] & ~mask[first])[..., None])
+                mask_here = covered[region]
+                denoised, base, measured = clean[region][mask_here], raw[region][mask_here], reference[mask_here]
+                if use_pooled(denoised, base, measured, samples):
+                    accumulated = BASE_SAMPLES * base.astype(np.float64) + samples * measured.astype(np.float64)
+                    clean[region][mask_here] = stabilize_pool(accumulated / (BASE_SAMPLES + samples))
+                    pooled += 1
+                used.add(chart['id'])
+            passes.append(dict(samples=samples, charts=len(ids)))
+        self.last_surface_resample = dict(resampledCharts=len(used), pooledCharts=pooled,
+                                          coverageMismatches=mismatches, passes=passes,
+                                          resampleSeconds=round(perf_counter() - started, 3))
+        return used
+
+    def _compact_surface(self, selection, samples, indirect):
+        data = self.data
+        size, packed = pack_rects([chart for chart, _, slots in selection for _ in slots], data.page)
+        pages = max(target['page'] for target in packed) + 1
+        expected = np.zeros((pages, size, size), bool)
+        faces, uv, face_pages = [], [], []
+        pairs = ((chart, indices, mask) for chart, _, slots in selection for indices, mask in slots)
+        for target, (chart, indices, mask) in zip(packed, pairs):
+            expected[rect_slice(target)] = mask
+            offset = np.subtract(target['rect'][:2], chart['rect'][:2])
+            uv.append((data.uv[indices].astype(np.float64) * data.page + offset) / size)
+            faces.append(indices)
+            face_pages.extend([target['page']] * len(indices))
+        faces = np.concatenate(faces)
+        images = self._images('Surface resamples', size, pages)
+        obj = None
+        cycles = self.scene.cycles
+        seed = cycles.seed
+        try:
+            obj = self._mesh('Surface resamples', data.pos[faces], data.nor[faces], np.concatenate(uv),
+                             data.mat[faces], np.asarray(face_pages), images)
+            hide_from_rays(obj)
+            cycles.seed = seed ^ 8
+            rgb, covered = self._bake(obj, images, size, samples, 'raw', indirect,
+                                      expected=expected, charts=packed)
+        finally:
+            cycles.seed = seed
+            if obj is not None:
+                mesh = obj.data
+                bpy.data.objects.remove(obj, do_unlink=True)
+                bpy.data.meshes.remove(mesh)
+            targets = set(images)
+            for key in list(self.materials):
+                if key[1] in targets:
+                    bpy.data.materials.remove(self.materials.pop(key))
+            for image in images:
+                bpy.data.images.remove(image)
+        return rgb, covered, packed
 
     def points(self, *, indirect=False, cap=math.inf, power=2, surface_max=0.):
         split = self.planar_edges is not None and len(self.planar_edges[0]) > 0
@@ -884,21 +1070,9 @@ def bake_layers(data, folder):
     gutters = gutter_map(layout_coverage, charts)
     progress('map gutters', started, areaFreeCharts=sum(chart['id'] not in required for chart in charts))
 
-    def surface_layer(layer, high=False, indirect=False):
-        started = perf_counter()
+    def copied_surface(layer, high=False, indirect=False):
         color = fine_albedo if high else albedo
-        rgb, covered = bake.surface(64, 'combined', high=high, indirect=indirect)
-        for page, calibration in zip(rgb, color):
-            np.divide(page, calibration, out=page, where=calibration > 0)
-            if not np.isfinite(page).all():
-                raise BakeError('Albedo division produced non-finite light values.')
-        progress('bake denoised', started, layer=layer, **bake.last_readback)
-        started = perf_counter()
-        raw, _ = bake.surface(64, high=high, indirect=indirect)
-        progress('bake raw', started, layer=layer, **bake.last_readback)
-        started = perf_counter()
-        energy = correct_surface(rgb, raw, covered, factor=2 if high else 1, charts=charts)
-        progress('correct energy', started, layer=layer, **energy)
+        rgb, _ = bake.surface_layer(layer, color, high=high, indirect=indirect)
         copy_receivers(rgb, fine_copy_map if high else copy_map)
         return rgb, fine_coverage if high else layout_coverage
 
@@ -941,14 +1115,14 @@ def bake_layers(data, folder):
         strength = max((source['cd'] for source in sources), default=0.)
         if sources:
             bake.light('lamp', sources=sources)
-            rgb, coverage = surface_layer(layer)
+            rgb, coverage = copied_surface(layer)
         else:
             rgb, coverage = None, None
         # Give dim coloured contributions more byte codes even when part of the layer clips.
         save(layer, 'lamp', rgb, coverage, cap=min(16, max(4, strength / (math.pi * .25))),
              lamp=lamp['id'], strength=strength, power=5)
     bake.light('sky')
-    sky, coverage = surface_layer('sky')
+    sky, coverage = copied_surface('sky')
     # A white sky of radiance 1 cannot light a surface above 1.
     save('sky', 'sky', sky, coverage, cap=1)
     started = perf_counter()
@@ -960,7 +1134,7 @@ def bake_layers(data, folder):
     save('fill-env', 'fill-env', env, layout_coverage, cap=1, point_rgb=env_points)
     progress('bake fill environment', started, bytes=folder.manifest['layers'][-1]['bytes'])
     del env, env_points
-    fine, coverage = surface_layer('detail', high=True)
+    fine, coverage = copied_surface('detail', high=True)
     del fine_albedo
     clip_layer(fine, 1)
     detail = detail_ratio(fine, sky, coverage, charts, clamp=False)
@@ -972,7 +1146,7 @@ def bake_layers(data, folder):
             save(layer, 'sun', None, None, cap=.5, direction=direction)
             continue
         bake.light('sun', direction)
-        save(layer, 'sun', *surface_layer(layer, indirect=True), cap=.5, direction=direction)
+        save(layer, 'sun', *copied_surface(layer, indirect=True), cap=.5, direction=direction)
 
 
 def main():

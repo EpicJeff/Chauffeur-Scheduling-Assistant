@@ -126,7 +126,9 @@ def calibrate(folder):
         return (np.full((1, size, size, 3), 1.5 if high and mode != 'color' else 1, np.float32),
                 np.ones((1, size, size), bool))
 
-    fake = Mock(last_readback={})
+    fake = Mock(last_readback={}, last_surface_resample={}, data=scene)
+    fake.surface_layer.side_effect = lambda *args, **kwargs: CyclesBake.surface_layer(fake, *args, **kwargs)
+    fake._resample_surface.return_value = set()
     fake.surface.side_effect = read_surface
     fake.points.return_value = np.full((64 * 64, 3), 4, np.float32)
     fake.fill.return_value = tuple((np.ones((1, 64, 64, 3), np.float32),
@@ -157,6 +159,7 @@ def calibrate(folder):
         return values, np.ones(values.shape[:-1], bool)
 
     fake.surface.side_effect = bright_surface
+    fake.data = bright_scene
     with patch('bake_layers.CyclesBake', return_value=fake):
         bake_layers(bright_scene, packed)
     layer = packed.manifest['layers'][0]
