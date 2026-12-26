@@ -1,11 +1,13 @@
 """Blender --background --factory-startup --python-exit-code 1 --python bake_layers.py -- --scene DIR --out DIR"""
 import argparse
+from base64 import b64decode
 import json
 import math
 import os
 from pathlib import Path
 import sys
 from time import perf_counter
+import zlib
 
 import bpy
 from mathutils import Matrix, Vector
@@ -229,6 +231,8 @@ class CyclesBake:
         self.links = {}
         self.casters = []
         self.solid = data.areas > 1e-12
+        if 'fillBlockers' in data.groups:
+            self.solid[data.groups['fillBlockers']] = False
         self.surface_coverage = {}
         self.last_readback = {}
         self.images = self._images('Surface', data.page, data.pages)
@@ -462,16 +466,19 @@ class CyclesBake:
             return rgb, covered
         cycles = self.scene.cycles
         cycles.samples = samples
-        cycles.use_denoising = mode == 'combined'
+        cycles.use_denoising = mode in ('combined', 'fill-contact')
         bpy.context.view_layer.objects.active = obj
         obj.select_set(True)
         passes = {'INDIRECT'} if indirect else {'DIRECT', 'INDIRECT'}
         bake_type = 'DIFFUSE'
-        if mode == 'color':
+        if mode == 'emit':
+            bake_type = 'EMIT'
+            passes = set()
+        elif mode == 'color':
             passes = {'COLOR'}
-        elif mode == 'combined':
+        elif mode in ('combined', 'fill-facing', 'fill-contact'):
             bake_type = 'COMBINED'
-            passes.add('DIFFUSE')
+            passes = {'DIRECT', 'DIFFUSE', 'EMIT'} if mode.startswith('fill-') else passes | {'DIFFUSE'}
         started = perf_counter()
         try:
             if bpy.ops.object.bake(type=bake_type, pass_filter=passes) != {'FINISHED'}:
@@ -616,14 +623,181 @@ class CyclesBake:
         self.last_readback = {key: base[key] + amount for key, amount in self.last_readback.items()}
         return samples
 
-    def _point_pass(self, samples, indirect):
-        rgb, covered = self._bake(self.probe, self.probe_images, self.data.page, samples, 'raw', indirect,
+    def _point_pass(self, samples, indirect, mode='raw'):
+        rgb, covered = self._bake(self.probe, self.probe_images, self.data.page, samples, mode, indirect,
                                   expected=self.point_coverage)
         if self.point_coverage is not None:
             missing = np.count_nonzero(~covered.ravel()[self.point_ids])
             if missing:
                 raise BakeError(f'Model point bake coverage is missing {missing} texels.')
         return rgb.reshape(-1, 3)
+
+    def _fill_cutouts(self):
+        data = self.data
+        faces = data.groups.get('fillBlockers')
+        if faces is None:
+            return None
+        indices = np.arange(faces.start, faces.stop)
+        indices = indices[data.areas[indices] > 1e-12]
+        if not len(indices):
+            return None
+        ids = np.unique(data.mat[indices])
+        obj = self._mesh('Fill cutouts', data.pos[indices], None, data.uv[indices], data.mat[indices], -1, [])
+        images = {}
+        for slot, index in enumerate(ids):
+            row = data.info['materials'][index]
+            mask = row['fillMask']
+            if mask not in images:
+                image = data.info['fillMasks'][mask]
+                width, height = image['width'], image['height']
+                alpha = np.frombuffer(zlib.decompress(b64decode(image['alpha'])), np.uint8)
+                pixels = np.ones((height * width, 4), np.float32)
+                pixels[:, :3] = alpha[:, None] / 255
+                texture = bpy.data.images.new('Fill cutout mask', width, height, alpha=False, is_data=True)
+                texture.pixels.foreach_set(pixels.ravel())
+                images[mask] = texture
+            material = obj.data.materials[slot]
+            nodes, links = material.node_tree.nodes, material.node_tree.links
+            texture = nodes.new('ShaderNodeTexImage')
+            texture.image = images[mask]
+            texture.extension = 'EXTEND'
+            if row['wrap'] != ['extend', 'extend']:
+                uv = nodes.new('ShaderNodeTexCoord')
+                axis = nodes.new('ShaderNodeSeparateXYZ')
+                links.new(uv.outputs['UV'], axis.inputs[0])
+                combine = nodes.new('ShaderNodeCombineXYZ')
+                for channel, wrap in zip('XY', row['wrap']):
+                    value = axis.outputs[channel]
+                    if wrap != 'extend':
+                        remap = nodes.new('ShaderNodeMath')
+                        remap.operation = 'PINGPONG' if wrap == 'mirror' else 'FRACT'
+                        remap.inputs[1].default_value = 1
+                        links.new(value, remap.inputs[0])
+                        value = remap.outputs[0]
+                    links.new(value, combine.inputs[channel])
+                links.new(combine.outputs[0], texture.inputs['Vector'])
+            threshold = nodes.new('ShaderNodeMath')
+            threshold.operation = 'LESS_THAN'
+            threshold.inputs[1].default_value = row['cutoff']
+            links.new(texture.outputs['Color'], threshold.inputs[0])
+            output = next(node for node in nodes if node.type == 'OUTPUT_MATERIAL')
+            mix = nodes.new('ShaderNodeMixShader')
+            links.new(output.inputs[0].links[0].from_socket, mix.inputs[1])
+            links.new(nodes.new('ShaderNodeBsdfTransparent').outputs[0], mix.inputs[2])
+            links.new(threshold.outputs[0], mix.inputs[0])
+            links.new(mix.outputs[0], output.inputs[0])
+        return obj
+
+    def fill(self):
+        # Keep facing and vertical visibility out of the contact denoiser.
+        # Red receives a unit vertical sun and green emits exact normal height.
+        receivers = [obj for obj in (self.receivers, self.receiver_only, self.probe) if obj]
+        materials = {material for obj in receivers for material in obj.data.materials}
+        outputs = []
+        for material in materials:
+            tree = material.node_tree
+            surface = next(node for node in tree.nodes if node.type == 'OUTPUT_MATERIAL').inputs['Surface']
+            outputs.append((tree, surface, surface.links[0].from_socket, set(tree.nodes)))
+
+        def surfaces(samples, mode):
+            started = perf_counter()
+            surface, coverage = self.surface(samples, mode)
+            progress('bake fill surfaces', started, passName=mode, **self.last_readback)
+            return surface, coverage
+
+        cutouts = None
+        try:
+            for tree, surface, _, _ in outputs:
+                nodes, links = tree.nodes, tree.links
+                geometry = nodes.new('ShaderNodeNewGeometry')
+                axis = nodes.new('ShaderNodeSeparateXYZ')
+                links.new(geometry.outputs['Normal'], axis.inputs[0])
+                height = nodes.new('ShaderNodeMath')
+                height.operation = 'MULTIPLY_ADD'
+                height.inputs[1].default_value = height.inputs[2].default_value = .5
+                links.new(axis.outputs['Z'], height.inputs[0])
+                color = nodes.new('ShaderNodeCombineXYZ')
+                links.new(height.outputs[0], color.inputs['Y'])
+                emission = nodes.new('ShaderNodeEmission')
+                links.new(color.outputs[0], emission.inputs['Color'])
+                direct = nodes.new('ShaderNodeBsdfDiffuse')
+                direct.inputs['Color'].default_value = (1, 0, 0, 1)
+                vertical = nodes.new('ShaderNodeCombineXYZ')
+                vertical.inputs['Z'].default_value = 1
+                links.new(vertical.outputs[0], direct.inputs['Normal'])
+                add = nodes.new('ShaderNodeAddShader')
+                links.new(direct.outputs[0], add.inputs[0])
+                links.new(emission.outputs[0], add.inputs[1])
+                links.new(add.outputs[0], surface)
+            self.light('sun', [0, 1, 0])
+            self.lights[-1].data.energy = math.pi
+            cutouts = self._fill_cutouts()
+            if cutouts is not None:
+                self.lights[-1].light_linking.blocker_collection = None
+            facing, coverage = surfaces(1, 'fill-facing')
+            point_facing = self._point_pass(1, False, 'fill-facing')
+            self.light('none')
+            for tree, surface, _, _ in outputs:
+                nodes, links = tree.nodes, tree.links
+                ao = nodes.new('ShaderNodeAmbientOcclusion')
+                ao.inputs['Distance'].default_value = 1  # High's OCCLUSION_RADIUS in metres.
+                emission = nodes.new('ShaderNodeEmission')
+                links.new(ao.outputs['AO'], emission.inputs['Color'])
+                links.new(emission.outputs[0], surface)
+            contact, _ = surfaces(16, 'fill-contact')
+            if self.point_coverage is not None:
+                started = perf_counter()
+                point_contact = self._fill_point_contact()
+                progress('bake fill points', started)
+        finally:
+            if cutouts is not None:
+                mesh = cutouts.data
+                bpy.data.objects.remove(cutouts, do_unlink=True)
+                bpy.data.meshes.remove(mesh)
+            for tree, surface, original, keep in outputs:
+                tree.links.new(original, surface)
+                for node in set(tree.nodes) - keep:
+                    tree.nodes.remove(node)
+            self.light('sky')
+
+        for rgb, ao, mask in zip(facing, contact, coverage):
+            fill_weights(rgb, ao, mask)
+        if self.point_coverage is not None:
+            point_facing = point_facing.reshape(self.point_coverage.shape + (3,))
+            for rgb, ao, mask in zip(point_facing, point_contact, self.point_coverage):
+                fill_weights(rgb, ao, mask)
+        return facing, point_facing.reshape(self.data.point_pages, self.data.page, self.data.page, 3)
+
+    def _fill_point_contact(self):
+        split = self.planar_edges is not None and len(self.planar_edges[0]) > 0
+        contact = self._point_pass(32 if split else 64, False, 'emit')
+        if split:
+            cycles = self.scene.cycles
+            seed = cycles.seed
+            try:
+                cycles.seed = seed ^ 2
+                second = self._point_pass(32, False, 'emit')
+            finally:
+                cycles.seed = seed
+            length = int(self.planar_edges[0].max()) + 1
+            difference = .5 * (contact[:length] - second[:length])
+            contact += second
+            contact *= .5
+            filter_point_light(contact, self.planar_edges, difference)
+        repair_points(contact, self.data.point, self.buried, edges=self.edges)
+        return contact.reshape(self.point_coverage.shape + (3,))
+
+
+def fill_weights(rgb, ambient_occlusion, covered):
+    upness = np.clip(2 * rgb[..., 1] - 1, -1, 1)
+    sky = np.clip(rgb[..., 0], 0, 1)
+    # Match High's visibility contrast and strength on the short-range AO.
+    contact = .3 + .7 * np.clip(ambient_occlusion[..., 0], 0, 1) ** 1.5
+    up = np.maximum(upness, 0) ** 2
+    rgb[..., 0] = contact * up * sky
+    rgb[..., 1] = contact * (1 - upness**2)
+    rgb[..., 2] = contact * (np.minimum(upness, 0)**2 + up * (1 - sky))
+    rgb[~covered] = 0
 
 
 def bake_folder(source, output):
@@ -697,7 +871,7 @@ def bake_layers(data, folder):
         copy_receivers(rgb, fine_copy_map if high else copy_map)
         return rgb, fine_coverage if high else layout_coverage
 
-    def save(layer, kind, rgb, coverage, *, cap, strength=0., **fields):
+    def save(layer, kind, rgb, coverage, *, cap, strength=0., point_rgb=None, **fields):
         started = perf_counter()
         high = kind == 'detail'
         clipped = 0
@@ -708,9 +882,11 @@ def bake_layers(data, folder):
         if not high and data.point_pages:
             progress('fill gutters', started, layer=layer)
             started = perf_counter()
-            points = bake.points(indirect=kind == 'sun', cap=cap, power=fields.get('power', 2),
-                                 surface_max=float(rgb.max(initial=0))) if rgb is not None else None
-            progress('bake points', started, layer=layer, **(bake.last_readback if points is not None else {}))
+            points = point_rgb
+            if points is None and rgb is not None:
+                points = bake.points(indirect=kind == 'sun', cap=cap, power=fields.get('power', 2),
+                                     surface_max=float(rgb.max(initial=0)))
+                progress('bake points', started, layer=layer, **bake.last_readback)
             started = perf_counter()
             if points is not None:
                 points = points.reshape(data.point_pages, data.page, data.page, 3)
@@ -744,6 +920,12 @@ def bake_layers(data, folder):
     sky, coverage = surface_layer('sky')
     # A white sky of radiance 1 cannot light a surface above 1.
     save('sky', 'sky', sky, coverage, cap=1)
+    started = perf_counter()
+    fill, points = bake.fill()
+    copy_receivers(fill, copy_map)
+    save('fill', 'fill', fill, layout_coverage, cap=1, point_rgb=points)
+    progress('bake fill', started, bytes=folder.manifest['layers'][-1]['bytes'])
+    del fill, points
     fine, coverage = surface_layer('detail', high=True)
     del fine_albedo
     clip_layer(fine, 1)

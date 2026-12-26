@@ -110,12 +110,22 @@ class CpuRenderer {
             for (let sample = 0; sample < this.samples; sample++) {
                 const suffix = sample ? `/${sample}` : '';
                 const key = dest + suffix;
-                if (material.name === 'baked-add') {
+                if (material.defines.ADD_LIGHT) {
                     const prior = this.accumulation.get(key) ?? [0, 0, 0];
                     const light = [attr.multiplier.getX(i), attr.multiplier.getY(i), attr.multiplier.getZ(i)];
                     const power = attr.encodingPower.getX(i);
-                    this.accumulation.set(key, this.staging.get(source).map((byte, c) =>
-                        this.round(prior[c] + (byte / 255) ** power * light[c])));
+                    const bytes = this.staging.get(source);
+                    if (power === 0) {
+                        assert.equal(material.defines.FILL_LIGHT, 1);
+                        const {sideMultiplier: side, downMultiplier: down} = attr;
+                        const columns = [light, [side.getX(i), side.getY(i), side.getZ(i)],
+                            [down.getX(i), down.getY(i), down.getZ(i)]];
+                        this.accumulation.set(key, prior.map((value, c) => this.round(value
+                            + bytes.reduce((sum, byte, k) => sum + (byte / 255) ** 2 * columns[k][c], 0))));
+                    } else {
+                        this.accumulation.set(key, bytes.map((byte, c) =>
+                            this.round(prior[c] + (byte / 255) ** power * light[c])));
+                    }
                 } else if (material.name === 'baked-seed') {
                     const page = material.uniforms.inputLayer.value;
                     this.accumulation.set(key, this.output.get(`${page}:0:${source}${suffix}`));
@@ -487,6 +497,81 @@ for (let i = 0; i < 16 && !losing.ready; i++) {
 }
 assert.ok(losing.ready);
 losing.dispose();
+
+const fillRenderer = new CpuRenderer();
+const fillLayers = [
+    layer('lamp', 'lamp', [0, 1, 2, 3], 1, 255),
+    layer('fill', 'fill', [0, 1, 2], 1, 255),
+];
+const fillStore = {
+    want() {}, dispose() {}, stats() {},
+    async tiles(requests) {
+        const pixels = new Uint8Array(64 * 2048 * 4);
+        let slot = 0;
+        for (const {layer, tiles} of requests) for (const tile of tiles) {
+            const rgb = layer === 'lamp' ? [255, 255, 255] : [0, 0, 0];
+            if (layer === 'fill') rgb[tile] = 255;
+            pixels.set(rgb, slot++ * 64 * 4);
+        }
+        return {pixels, failed: []};
+    },
+};
+let fillClock = 0;
+const fillSum = createLightSum({renderer: fillRenderer, manifest: {page: 128, pages: 1, layers: fillLayers},
+    store: fillStore, clock: () => fillClock});
+async function settleFill() {
+    for (let i = 0; i < 30; i++) {
+        const ready = fillSum.step({still: true});
+        await Promise.resolve();
+        if (!ready) return;
+        if (fillSum.ready && i === 15) fillClock += 1000;
+    }
+    assert.fail('Fill sum did not settle');
+}
+const palette = {up: [1, 0, 0], side: [0, 1, 0], down: [0, 0, 1]};
+fillSum.setFill(palette);
+fillSum.setLamp('lamp', [.25, .25, .25]);
+await settleFill();
+const fillPixel = (x, y) => fillRenderer.output.get(`0:0:${x},${y}`);
+assert.deepEqual([fillPixel(0, 0), fillPixel(64, 0), fillPixel(0, 64), fillPixel(64, 64)],
+    [[1.25, .25, .25], [.25, 1.25, .25], [.25, .25, 1.25], [.25, .25, .25]]);
+assert.equal(fillRenderer.draws.filter(name => name === 'baked-add-fill').length, 1);
+fillSum.setLamp('lamp', [.5, .5, .5]);
+await settleFill();
+assert.deepEqual(fillPixel(0, 64), [.5, .5, 1.5]);
+assert.ok(fillRenderer.draws.includes('baked-add'));
+fillSum.setFill(null);
+await settleFill();
+assert.deepEqual(fillPixel(0, 64), [.5, .5, .5]);
+fillSum.setFill(palette);
+fillRenderer.domElement.dispatchEvent(new Event('webglcontextlost', {cancelable: true}));
+fillRenderer.domElement.dispatchEvent(new Event('webglcontextrestored'));
+await settleFill();
+assert.deepEqual(fillPixel(0, 64), [.5, .5, 1.5]);
+fillSum.dispose();
+
+const oneFill = new CpuRenderer();
+const oneSum = createLightSum({renderer: oneFill, manifest: {page: 128, pages: 1,
+    layers: [fillLayers[0], {...fillLayers[1], tiles: [2]}]}, store: fillStore});
+const advance = async () => {
+    for (let i = 0; i < 10; i++) {
+        oneSum.step({still: true});
+        await Promise.resolve();
+    }
+};
+oneSum.setLamp('lamp', [.5, .5, .5]);
+oneSum.setFill(palette);
+await advance();
+const firstFill = oneSum.stats();
+oneSum.setFill({...palette, down: [0, 0, 1.004]});
+await advance();
+assert.equal(oneSum.stats().tilesRebuilt, firstFill.tilesRebuilt);
+oneSum.setFill({...palette, down: [1, 0, 1]});
+await advance();
+assert.equal(oneSum.stats().tilesRebuilt, firstFill.tilesRebuilt + 1);
+assert.equal(oneSum.stats().quickTiles, firstFill.quickTiles + 1);
+assert.deepEqual(oneFill.output.get('0:0:0,64'), [1.5, .5, 1.5]);
+oneSum.dispose();
 
 function twoRooms({missing = [], hold = false} = {}) {
     const renderer = new CpuRenderer();

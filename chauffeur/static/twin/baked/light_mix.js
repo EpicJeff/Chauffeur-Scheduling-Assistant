@@ -37,7 +37,7 @@ export function sunWeights(direction, layers) {
     return nearest.map(({id}, i) => ({id, weight: total > 0 ? weights[i] / total : 1 / nearest.length}));
 }
 
-export function mix({lamps, sky, sun}, {layers}) {
+export function mix({lamps, sky, sun, fill}, {layers}) {
     const result = new Map();
     const weights = sun?.rgb?.some(value => value > 0)
         ? new Map(sunWeights(sun.direction, layers.filter(layer => layer.kind === 'sun'))
@@ -46,7 +46,8 @@ export function mix({lamps, sky, sun}, {layers}) {
     for (const {id, lamp, kind, scale} of layers) {
         if (!scale) continue;
         const color = kind === 'lamp' ? (lamps instanceof Map ? lamps.get(lamp) : lamps?.[lamp])
-            : kind === 'sky' ? sky : kind === 'sun' && weights.has(id) ? sun.rgb : null;
+            : kind === 'sky' ? sky : kind === 'fill' && fill ? [...fill.up, ...fill.side, ...fill.down]
+            : kind === 'sun' && weights.has(id) ? sun.rgb : null;
         if (!color) continue;
         const factor = kind === 'sun' ? scale * weights.get(id) : scale;
         const multiplier = Array.from(color, value => value * factor);
@@ -55,10 +56,12 @@ export function mix({lamps, sky, sun}, {layers}) {
     return result;
 }
 
-export function multiplierChanged(before = ZERO, after = ZERO) {
-    for (let c = 0; c < 3; c++) {
-        const a = before[c], b = after[c];
-        if (a !== b && (a === 0 || b === 0 || Math.abs(a - b) > Math.max(Math.abs(a), Math.abs(b)) * 0.005)) {
+export function multiplierChanged(before = ZERO, after = ZERO, threshold = 0.005) {
+    if (before === after) return false;
+    const length = Math.max(before.length, after.length);
+    for (let c = 0; c < length; c++) {
+        const a = before[c] ?? 0, b = after[c] ?? 0;
+        if (a !== b && (a === 0 || b === 0 || Math.abs(a - b) > Math.max(Math.abs(a), Math.abs(b)) * threshold)) {
             return true;
         }
     }

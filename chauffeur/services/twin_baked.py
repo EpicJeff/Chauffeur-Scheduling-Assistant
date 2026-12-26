@@ -33,7 +33,7 @@ _ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 _FIELDS = {'version', 'key', 'inputs', 'layout', 'page', 'pages', 'vertexPages', 'models', 'points', 'layers'}
 _MODEL_FIELDS = {'id', 'first', 'count'}
 _LAYER_FIELDS = {'id', 'kind', 'scale', 'tiles', 'columns', 'bytes'}
-_KIND_FIELDS = {'lamp': {'lamp'}, 'sun': {'direction'}, 'sky': set(), 'detail': set()}
+_KIND_FIELDS = {'lamp': {'lamp'}, 'sun': {'direction'}, 'sky': set(), 'fill': set(), 'detail': set()}
 _COLOR_CHUNKS = {b'gAMA', b'sRGB', b'iCCP', b'cHRM'}
 _LOCK = threading.RLock()
 _LOGGER = logging.getLogger(__name__)
@@ -127,10 +127,12 @@ def validate_baked(body):
         if layer_id in ids:
             raise ValueError('Each baked light layer needs a unique lowercase identifier.')
         ids.add(layer_id)
-        if kind in ('sky', 'detail'):
+        if kind in ('sky', 'fill', 'detail'):
             if kind in singletons:
-                raise ValueError('A bake can have one sky layer and one detail layer.')
+                raise ValueError(f'A bake can have only one {kind} layer.')
             singletons.add(kind)
+        if kind == 'fill' and layer_id != 'fill':
+            raise ValueError('The fill layer needs the identifier fill.')
         if kind == 'lamp' and (not isinstance(layer['lamp'], str) or not layer['lamp']):
             raise ValueError('A lamp layer needs a device identifier.')
         if kind == 'sun':

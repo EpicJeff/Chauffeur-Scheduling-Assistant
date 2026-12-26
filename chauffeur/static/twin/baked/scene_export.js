@@ -38,6 +38,22 @@ export function textureAverage(texture) {
     return sum.map(value => value / weight);
 }
 
+async function textureMask(texture, channel) {
+    const {width, height} = texture.image;
+    const canvas = new OffscreenCanvas(width, height);
+    const context = canvas.getContext('2d', {willReadFrequently: true});
+    context.drawImage(texture.image, 0, 0);
+    const {data} = context.getImageData(0, 0, width, height);
+    const alpha = new Uint8Array(width * height);
+    for (let y = 0; y < height; y++) {
+        const row = texture.flipY ? height - 1 - y : y;
+        for (let x = 0; x < width; x++) alpha[y * width + x] = data[4 * (row * width + x) + channel];
+    }
+    const stream = new Blob([alpha]).stream().pipeThrough(new CompressionStream('deflate'));
+    const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    return {width, height, alpha: bytes.toBase64()};
+}
+
 function lampRows(plan, lamps) {
     return lamps.map(light => {
         const missingAim = new Set();
@@ -182,7 +198,7 @@ export function reportCoincidentReceivers(figures, problems) {
 // Build bakedAtlas first, then modelCopies and placePoints. The atlas marks
 // charted faces so modelCopies only assigns points to the remaining faces.
 export async function exportScene({root, atlas, copies, points, lamps, plan, site = plan.site,
-    textureAverage: readAverage = textureAverage, pause = async () => {}}) {
+    textureAverage: readAverage = textureAverage, readMask = textureMask, pause = async () => {}}) {
     root.updateWorldMatrix(true, true);
     atlas.sourceRoot?.updateWorldMatrix(true, true);
     const numbers = new Map(points.models.map(model => [model.id, model]));
@@ -396,6 +412,81 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
         }
         await pause();
     }
+    // Keep alpha-tested casters separate so adding fill does not change any
+    // previously baked lamp, sky, bounce, or model point burial calculation.
+    const fillMasks = [], masks = new Map();
+    const fillBlockers = {name: 'fillBlockers', first: mats.length};
+    const instance = new THREE.Matrix4(), matrix = new THREE.Matrix4(), texel = new THREE.Vector2();
+    async function writeCutouts(node, owner = null) {
+        if (transientBakeNode(node) || movingReason(node) || node.userData.viewingWalls === 'cut'
+            || node.userData.noBake || node.userData.ghost || node.userData.bakeOnlyReceiver
+            || node.userData.castsShadow === false) return;
+        owner = pointOwner(node) || owner;
+        if (castsById.get(owner) === false) return;
+        if (node.isLOD) {
+            if (node.levels.length) await writeCutouts(node.levels[0].object, owner);
+            return;
+        }
+        const {geometry} = node;
+        const material = node.isMesh && (bakeAuthoredMaterial(root, node) || node.material);
+        const texture = material?.alphaMap || material?.map;
+        const {position, uv} = geometry?.attributes || {};
+        if (texture && position && uv && !node.layers.isEnabled(31) && !node.layers.isEnabled(SOURCE_LAYER)
+            && material.name !== 'glass' && !(material.transmission > 0) && material.userData.castsShadow !== false
+            && !material.userData.grassUniforms && (material.alphaTest > 0 || material.userData.seasonFoliage
+                || material.userData.seasonCardAtlas || material.userData.alphaMode === 'cutout')) {
+            const channel = material.alphaMap ? 1 : 3;
+            if (!masks.has(texture)) masks.set(texture, new Map());
+            const byChannel = masks.get(texture);
+            if (!byChannel.has(channel)) {
+                let index = null;
+                try {
+                    const mask = await readMask(texture, channel);
+                    index = fillMasks.push(mask) - 1;
+                } catch {
+                    problems.push({material: material.name, reason: 'Fill caster alpha texture unavailable'});
+                }
+                byChannel.set(channel, index);
+            }
+            const mask = byChannel.get(channel);
+            if (mask !== null) {
+                if (texture.matrixAutoUpdate) texture.updateMatrix();
+                const id = materials.length;
+                if (id > 65535) throw new Error('The scene exceeds the 16-bit material index.');
+                const wrap = value => value === THREE.RepeatWrapping ? 'repeat' : value === THREE.MirroredRepeatWrapping
+                    ? 'mirror' : 'extend';
+                materials.push({name: material.name, rgb: [0, 0, 0], side: 2, glow: [0, 0, 0],
+                    fillMask: mask, cutoff: (material.alphaTest || .5) / Math.max(material.opacity, 1e-8),
+                    wrap: [wrap(texture.wrapS), wrap(texture.wrapT)]});
+                const {start, count} = geometry.drawRange;
+                const stop = Math.min(start + count, geometry.index?.count ?? position.count);
+                const instanced = node.isInstancedMesh;
+                for (let copy = 0; copy < (instanced ? node.count : 1); copy++) {
+                    if (instanced) node.getMatrixAt(copy, instance);
+                    matrix.copy(node.matrixWorld);
+                    if (instanced) matrix.multiply(instance);
+                    for (const face of facesBetween(start, stop)) {
+                        for (let k = 0; k < 3; k++) {
+                            const offset = face * 3 + k;
+                            const vertex = geometry.index?.getX(offset) ?? offset;
+                            p.fromBufferAttribute(position, vertex).applyMatrix4(matrix);
+                            texel.fromBufferAttribute(uv, vertex).applyMatrix3(texture.matrix);
+                            positions.push(p.x, p.y, p.z);
+                            uvs.push(texel.x, texel.y);
+                            normals.push(0, 0, 0);
+                            corners.push(-1);
+                        }
+                        mats.push(id);
+                        charts.push(-1, -1);
+                    }
+                }
+                await pause();
+            }
+        }
+        for (const child of node.children) await writeCutouts(child, owner);
+    }
+    await writeCutouts(root);
+    if (mats.length > fillBlockers.first) groups.push(fillBlockers);
     groups.forEach((group, i) => { group.count = (groups[i + 1]?.first ?? mats.length) - group.first; });
 
     const layout = atlas.key;
@@ -420,6 +511,12 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
     hash.add(Float32Array.from(positions.slice(0, groups[2].first * 9)));
     hash.add(Float32Array.from(uvs.slice(0, groups[2].first * 6)));
     for (const blocker of blockers) hash.add(blocker.key);
+    if (fillMasks.length) {
+        hash.add(JSON.stringify([fillMasks, materials.filter(row => row.fillMask !== undefined)]));
+        hash.add(Float32Array.from(positions.slice(fillBlockers.first * 9)));
+        hash.add(Float32Array.from(uvs.slice(fillBlockers.first * 6)));
+        hash.add(Uint16Array.from(mats.slice(fillBlockers.first)));
+    }
 
     const rawPoints = points.models.length ? packPoints(copies, points) : null;
     const pointFile = rawPoints ? await compressPoints(rawPoints) : null;
@@ -428,6 +525,7 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
         layout, models: points.models, points: pointFile ? {bytes: pointFile.byteLength, raw: rawPoints.byteLength} : null,
         inputs: hash.key(), triangles: mats.length,
         groups, owners, materials, lamps: sortedLamps, suns, skipped, problems, figures, receiverOnly, receiverCopies,
+        ...(fillMasks.length ? {fillMasks} : {}),
         charts: roomCharts.map(c => ({id: c.id, page: c.page, rect: [c.rect.x, c.rect.y, c.rect.w, c.rect.h],
             room: c.room, outdoor: c.outdoor, density: c.density, field: !!c.heightfield})),
         rooms: atlas.room.rooms.map(r => ({id: r.id, name: r.name ?? null, outdoor: !!r.outdoor,

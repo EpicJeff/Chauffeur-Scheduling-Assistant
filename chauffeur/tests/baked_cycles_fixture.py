@@ -20,7 +20,8 @@ def launch(script, check_cli=None):
         started = perf_counter()
         cmd = [blender, '--background', '--factory-startup', '--python-exit-code', '1',
                '--python', str(Path(script).resolve()), '--', folder]
-        env = {**os.environ, 'OPTIX_CACHE_PATH': folder, 'PYTHONDONTWRITEBYTECODE': '1'}
+        env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}
+        env.setdefault('OPTIX_CACHE_PATH', folder)
         report = subprocess.run(cmd, cwd=ROOT, env=env, timeout=58, capture_output=True, text=True, errors='replace')
         print(report.stdout, end='')
         print(report.stderr, end='', file=sys.stderr)

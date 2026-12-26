@@ -631,6 +631,31 @@ for (const ownerRange of [false, true]) {
     assert.ok(withCabinet.problems.some(row => row.mesh === 'cabinet panel' && row.reason.includes('whole triangles')));
 }
 
+{
+    const root = new THREE.Group();
+    const texture = new THREE.Texture();
+    const geometry = new THREE.PlaneGeometry();
+    const leaves = new THREE.MeshStandardMaterial({map: texture, alphaTest: .5});
+    const panes = new THREE.MeshStandardMaterial({map: texture, alphaTest: .5});
+    panes.name = 'glass';
+    const cards = new THREE.InstancedMesh(geometry, leaves, 2);
+    cards.setMatrixAt(1, new THREE.Matrix4().makeTranslation(0, 2, 0));
+    root.add(cards, new THREE.Mesh(geometry, panes));
+    const blocks = await exportScene({root, atlas: bakedAtlas(root, {}), copies: [],
+        points: placePoints([], {page: 1024}), lamps: [], plan: {},
+        readMask: (source, channel) => {
+            assert.equal(source, texture);
+            assert.equal(channel, 3);
+            return {width: 2, height: 1, alpha: 'fixture'};
+        }});
+    assert.deepEqual(blocks.scene.groups.slice(-2).map(({name, count}) => [name, count]),
+        [['blockers', 0], ['fillBlockers', 4]]);
+    assert.equal(blocks.scene.fillMasks.length, 1);
+    const first = blocks.scene.groups.at(-1).first;
+    assert.deepEqual([...blocks.buffers.uv.slice(first * 6, first * 6 + 6)], [0, 1, 0, 0, 1, 1]);
+    assert.equal(blocks.buffers.pos[(first + 2) * 9 + 1] - blocks.buffers.pos[first * 9 + 1], 2);
+}
+
 // The real yard builder draws a proposed piece like a settled one, so it is lit, not a blocker.
 registerHooks({resolve(spec, ctx, next) {
     return spec === '@dgreenheck/ez-tree' ? {url: file('static/vendor/ez-tree/ez-tree.es.js'), shortCircuit: true} : next(spec, ctx);

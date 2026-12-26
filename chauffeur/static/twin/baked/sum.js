@@ -9,7 +9,10 @@ const ZERO = [0, 0, 0];
 const EXACT_DELAY = 1000;
 export const QUICK_PASS_LIMIT = 3;
 const PHASE_STEP = 0.6180339887498949;
-const delta = (before = ZERO, after = ZERO) => after.map((value, channel) => value - before[channel]);
+function delta(before, after) {
+    if (!after) return before?.map(value => -value);
+    return before ? after.map((value, channel) => value - before[channel]) : after;
+}
 const channels = rgb => Array.from(rgb, value => Number.isFinite(value) ? Math.max(0, value) : 0);
 
 export function createLightSum({renderer, manifest, store, direct = null, tilesPerStep = 256, clock = () => performance.now(), onChange}) {
@@ -23,7 +26,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
     const shape = {width: manifest.page, height: manifest.page};
     const layers = manifest.layers.filter(layer => layer.kind !== 'detail');
     const layerById = new Map(layers.map(layer => [layer.id, layer]));
-    const live = {lamps: new Map(), sky: null, sun: null};
+    const live = {lamps: new Map(), sky: null, sun: null, fill: null};
     let multipliers = new Map();
     const quick = new Set(), exact = new Set();
     // Moving changed tiles to the end keeps the earliest deadline at the front.
@@ -57,8 +60,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             const previous = before.get(id) ?? ZERO;
             const next = failed.has(id) ? previous : multipliers.get(id) ?? ZERO;
             if (next !== ZERO) lit++;
-            if (previous !== next && (previous[0] !== next[0] || previous[1] !== next[1]
-                || previous[2] !== next[2])) changes++;
+            if (multiplierChanged(previous, next, 0)) changes++;
         }
         if (changes === 0) return;
         // A tile losing its last light takes the zero-contribution exact path.
@@ -144,9 +146,9 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         // Group by layer for cache reuse. One transfer and staging fill are bounded
         // even when every tile in a batch is lit by every layer.
         const fills = [];
-        let requests = [], contributions = [];
+        let requests = [], contributions = [], fillStart = Infinity, fillEnd = 0;
         // A fixed layer order also makes exact results independent of batch composition.
-        for (const {id: layer} of layers) {
+        for (const {id: layer, kind} of layers) {
             const contributionsForLayer = grouped.get(layer);
             if (!contributionsForLayer) continue;
             let request;
@@ -156,16 +158,22 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
                     requests.push(request);
                 }
                 request.tiles.push(tiles[contribution.slot]);
+                if (kind === 'fill') {
+                    fillStart = Math.min(fillStart, contributions.length);
+                    fillEnd = contributions.length + 1;
+                }
                 contributions.push(contribution);
                 if (contributions.length === BATCH_TILES) {
-                    fills.push({requests, contributions});
+                    fills.push({requests, contributions, fillStart, fillEnd});
                     requests = [];
                     contributions = [];
+                    fillStart = Infinity;
+                    fillEnd = 0;
                     request = null;
                 }
             }
         }
-        if (contributions.length) fills.push({requests, contributions});
+        if (contributions.length) fills.push({requests, contributions, fillStart, fillEnd});
         let snapshot = multipliers;
         if (!isQuick && skipped.size) {
             snapshot = new Map(snapshot);
@@ -279,9 +287,11 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             const {pixels, contributions, offset} = work.transfer;
             if (!pixels) return true;
             const count = Math.min(tilesPerStep, contributions.length - offset);
+            const {fillStart, fillEnd} = work.fills[work.nextFill];
             gpu.preserve(() => {
                 start(work);
-                gpu.add(pixels, contributions, work.slots, offset, count);
+                gpu.add(pixels, contributions, work.slots, offset, count,
+                    offset < fillEnd && offset + count > fillStart);
             });
             counts.steps++;
             work.transfer.offset += count;
@@ -354,6 +364,11 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         texture: gpu.texture,
         setLamp(device, rgb) { live.lamps.set(device, channels(rgb)); updated = true; notify(); },
         setSky(rgb) { live.sky = channels(rgb); updated = true; notify(); },
+        setFill(fill) {
+            live.fill = fill ? {up: channels(fill.up), side: channels(fill.side), down: channels(fill.down)} : null;
+            updated = true;
+            notify();
+        },
         // This updates baked bounce light. Use touchDirect() to redraw direct sun.
         setSun(direction, rgb) {
             const at = Array.isArray(direction) || ArrayBuffer.isView(direction)

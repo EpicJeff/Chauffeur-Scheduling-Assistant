@@ -50,6 +50,10 @@ def test_folder():
         rgb[0, 63, 0] = [.25, .5, .75]
         rgb[1, 0, 0] = [.005, .004, .003]
         bake.add('sky', 'sky', rgb)
+        fill = np.zeros_like(rgb)
+        fill[0, 0, :3] = np.eye(3, dtype=np.float32)
+        fill[1, 0, 0] = [.1, .2, .3]
+        bake.add('fill', 'fill', fill)
         bake.add('sun-00', 'sun', np.zeros_like(rgb), direction=[0, 1, 0])
         assert not (out / 'baked.json').exists()
         manifest = bake.finish()
@@ -57,6 +61,7 @@ def test_folder():
         key = manifest['key']
         assert not (out / 'sun-00.png').exists()
         twin_baked.save_layer(key, 'sky', (out / 'sky.png').read_bytes())
+        twin_baked.save_layer(key, 'fill', (out / 'fill.png').read_bytes())
         twin_baked.save_points(key, (out / 'points.bin').read_bytes())
         (out / 'bake-details.json').write_text('{"problems":[]}', encoding='utf-8')
         (twin_baked._root() / key / 'bake-details.json').write_bytes((out / 'bake-details.json').read_bytes())
@@ -74,9 +79,18 @@ assert.deepEqual({scale, tiles, columns, pixels},
     {scale: expected.scale, tiles: expected.tiles, columns: expected.columns, pixels: expected.pixels});
 const decoded = unpackLayer({width, height, pages, scale, tiles, columns, pixels});
 assert(decoded.every((value, i) => Math.abs(Math.sqrt(value) - Math.sqrt(rgb[i])) <= 1 / 255));
+const fill = manifest.layers[1];
+assert.equal(fill.kind, 'fill');
+assert.equal(fill.scale, 1);
+assert.deepEqual(fill.tiles, [0, 1]);
+const fillPixels = Uint8Array.from(Buffer.from(input.fillPixels, 'base64'));
+const weights = unpackLayer({width, height, pages, ...fill, pixels: fillPixels});
+assert.deepEqual([...weights.slice(0, 9)], [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+assert(Math.abs(weights[64 * 64 * 3 + 2] - .3) < .005);
 """, {'manifest': manifest, 'samples': [[i, rgb.reshape(-1)[i:i+3].tolist()]
                                              for i in [0, 63 * 64 * 3, 64 * 64 * 3]],
-      'pixels': b64encode(pixels(out / 'sky.png').tobytes()).decode()})
+      'pixels': b64encode(pixels(out / 'sky.png').tobytes()).decode(),
+      'fillPixels': b64encode(pixels(out / 'fill.png').tobytes()).decode()})
 
 
 def test_receiver_copy_hairline():

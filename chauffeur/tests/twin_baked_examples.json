@@ -20,6 +20,9 @@
     ]
   },
   "good": [
+    {"layers": [
+      {"id": "fill", "kind": "fill", "scale": 1, "tiles": [0, 2], "columns": 2, "bytes": 200}
+    ]},
     {"layer": 0, "set": {"power": 5}},
     {"pages": 501, "vertexPages": 0, "models": [], "points": null},
     {"key": "dddddddddddddddddddddddddddddddd"},
@@ -27,6 +30,12 @@
     {"layers": []}
   ],
   "bad": [
+    {"layers": [
+      {"id": "fill", "kind": "fill", "scale": 0, "tiles": [], "columns": 0, "bytes": 0},
+      {"id": "fill-other", "kind": "fill", "scale": 0, "tiles": [], "columns": 0, "bytes": 0}
+    ]},
+    {"layer": 1, "set": {"id": "fill-other", "kind": "fill"}},
+    {"layer": 1, "set": {"id": "fill", "kind": "fill", "power": 5}},
     {"version": true},
     {"key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
     {"key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"},

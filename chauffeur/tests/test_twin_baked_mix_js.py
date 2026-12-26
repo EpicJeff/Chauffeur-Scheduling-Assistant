@@ -35,6 +35,17 @@ assert.deepEqual(changedTiles(start, new Map([['lamp-a', [2, 1e-8, 4]], ['lamp-b
 assert.deepEqual(tileLayers(manifest)[5].map(layer => layer.id), ['sun-5', 'lamp-a', 'lamp-b']);
 assert.deepEqual(tileLayers(manifest)[15], []);
 
+const withFill = {...manifest, layers: [...manifest.layers, {kind: 'fill', id: 'fill', scale: 2, tiles: [14]}]};
+const fill = {up: [1, 0, 0], side: [0, 1, 0], down: [0, 0, 1]};
+const daylight = mix({fill}, withFill);
+assert.deepEqual(daylight.get('fill'), [2, 0, 0, 0, 2, 0, 0, 0, 2]);
+assert.deepEqual(changedTiles(daylight, mix({fill: {...fill, down: [0, 0, 1.004]}}, withFill), withFill),
+    Uint32Array.of());
+assert.deepEqual(changedTiles(daylight, mix({fill: {...fill, down: [0, 0, 1.006]}}, withFill), withFill),
+    Uint32Array.of(14));
+assert.deepEqual(changedTiles(daylight, mix({fill: null}, withFill), withFill), Uint32Array.of(14));
+assert.deepEqual([...mix({fill}, manifest)], []);
+
 const tiles = Array.from({length: 5000}, (_, i) => i);
 const large = {page: 1024, pages: 20, vertexPages: 0, layers: suns.concat(
     Array.from({length: 30}, (_, i) => ({kind: 'lamp', id: `lamp-${i}`, tiles})),

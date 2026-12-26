@@ -96,7 +96,7 @@ export function unpackLayer({width, height, pages, scale, tiles, columns, pixels
 const MANIFEST_FIELDS = ['version', 'key', 'inputs', 'layout', 'page', 'pages', 'vertexPages', 'models', 'points', 'layers'];
 const MODEL_FIELDS = ['id', 'first', 'count'];
 const LAYER_FIELDS = ['id', 'kind', 'scale', 'tiles', 'columns', 'bytes'];
-const KINDS = ['lamp', 'sky', 'sun', 'detail'];
+const KINDS = ['lamp', 'sky', 'fill', 'sun', 'detail'];
 const whole = (value, minimum = 0) => Number.isSafeInteger(value) && value >= minimum;
 const hex = value => typeof value === 'string' && value.length === 32 && !/[^0-9a-f]/.test(value);
 
@@ -162,10 +162,11 @@ export function validateBaked(manifest) {
             throw new Error('Each baked light layer needs a unique lowercase identifier.');
         }
         ids.add(id);
-        if (kind === 'sky' || kind === 'detail') {
-            if (singletons.has(kind)) throw new Error('A bake can have one sky layer and one detail layer.');
+        if (kind === 'sky' || kind === 'fill' || kind === 'detail') {
+            if (singletons.has(kind)) throw new Error(`A bake can have only one ${kind} layer.`);
             singletons.add(kind);
         }
+        if (kind === 'fill' && id !== 'fill') throw new Error('The fill layer needs the identifier fill.');
         if (kind === 'lamp' && (typeof lamp !== 'string' || !lamp.length)) {
             throw new Error('A lamp layer needs a device identifier.');
         }

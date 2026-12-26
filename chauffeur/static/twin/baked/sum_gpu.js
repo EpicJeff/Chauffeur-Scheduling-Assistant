@@ -22,6 +22,12 @@ const vertex = `
         flat out vec3 gain;
         flat out float power;
     #endif
+    #ifdef FILL_LIGHT
+        in vec3 sideMultiplier;
+        in vec3 downMultiplier;
+        flat out vec3 sideGain;
+        flat out vec3 downGain;
+    #endif
     uniform float targetSize;
     uniform float tileSize;
     flat out ivec2 source;
@@ -32,6 +38,10 @@ const vertex = `
         #ifdef ADD_LIGHT
             gain = multiplier;
             power = encodingPower;
+        #endif
+        #ifdef FILL_LIGHT
+            sideGain = sideMultiplier;
+            downGain = downMultiplier;
         #endif
         vec2 uv = (destination + position * tileSize) / targetSize;
         gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
@@ -54,6 +64,10 @@ const fragment = `
     #ifdef ADD_LIGHT
         flat in vec3 gain;
         flat in float power;
+    #endif
+    #ifdef FILL_LIGHT
+        flat in vec3 sideGain;
+        flat in vec3 downGain;
     #endif
     out vec4 color;
 
@@ -83,6 +97,12 @@ const fragment = `
             vec3 sampleValue = texelFetch(inputTexture, source + at, 0).rgb;
             vec3 light = sampleValue * sampleValue;
             if (power == 5.0) light *= light * sampleValue;
+            #ifdef FILL_LIGHT
+                if (power == 0.0) {
+                    color = vec4(light.r * gain + light.g * sideGain + light.b * downGain, 0.0);
+                    return;
+                }
+            #endif
             color = vec4(light * gain, 0.0);
         #elif defined(SEED_LIGHT)
             color = vec4(texelFetch(inputTexture, ivec3(source + at, inputLayer), 0).rgb, 0.0);
@@ -211,9 +231,13 @@ function instances(corner, stride) {
     geometry.setAttribute('position', corner);
     geometry.setAttribute('sourceSlot', new InterleavedBufferAttribute(data, 2, 0));
     geometry.setAttribute('destination', new InterleavedBufferAttribute(data, 2, 2));
-    if (stride === 8) {
+    if (stride >= 8) {
         geometry.setAttribute('multiplier', new InterleavedBufferAttribute(data, 3, 4));
         geometry.setAttribute('encodingPower', new InterleavedBufferAttribute(data, 1, 7));
+    }
+    if (stride === 14) {
+        geometry.setAttribute('sideMultiplier', new InterleavedBufferAttribute(data, 3, 8));
+        geometry.setAttribute('downMultiplier', new InterleavedBufferAttribute(data, 3, 11));
     }
     const range = {start: 0, count: 0};
     return {
@@ -261,6 +285,9 @@ export function createSumGpu(renderer, manifest) {
     const corner = new BufferAttribute(new Float32Array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1]), 2);
     const add = instances(corner, 8), finish = instances(corner, 4);
     const addPass = pass('baked-add', add.geometry, stage.texture, SIDE, TILE, {ADD_LIGHT: 1});
+    const mixed = manifest.layers?.some(layer => layer.kind === 'fill' && layer.scale > 0) ? instances(corner, 14) : null;
+    const mixedPass = mixed && pass('baked-add-fill', mixed.geometry, stage.texture, SIDE, TILE,
+        {ADD_LIGHT: 1, FILL_LIGHT: 1});
     const seedPass = pass('baked-seed', finish.geometry, output.texture, SIDE, TILE, {SEED_LIGHT: 1});
     const copyPass = pass('baked-copy', finish.geometry, target.texture, page, TILE);
     const mipPass = pass('baked-mip', finish.geometry, target.texture, page / 2, TILE / 2, {SMALL_MIP: 1});
@@ -274,7 +301,8 @@ export function createSumGpu(renderer, manifest) {
             mipLevel: (page / 2) ** 2 * (pages + vertexPages) * 4,
             staging: SIDE * SIDE * 4,
             accumulation: SIDE * SIDE * 8,
-            instanceBuffers: add.data.array.byteLength + finish.data.array.byteLength + corner.array.byteLength,
+            instanceBuffers: add.data.array.byteLength + (mixed?.data.array.byteLength ?? 0)
+                + finish.data.array.byteLength + corner.array.byteLength,
         },
         compile() {
             return preserve(() => {
@@ -287,12 +315,13 @@ export function createSumGpu(renderer, manifest) {
                     throw new Error('The floating point light accumulator is incomplete.');
                 }
                 const adding = renderer.compileAsync(addPass.scene, camera);
+                const addingFill = mixedPass && renderer.compileAsync(mixedPass.scene, camera);
                 const seeding = renderer.compileAsync(seedPass.scene, camera);
                 renderer.setRenderTarget(output, 0, 0);
                 const copying = renderer.compileAsync(copyPass.scene, camera);
                 renderer.setRenderTarget(output, 0, 1);
                 const reducing = renderer.compileAsync(mipPass.scene, camera);
-                return Promise.all([adding, seeding, copying, reducing]);
+                return Promise.all([adding, addingFill, seeding, copying, reducing]);
             });
         },
         preserve,
@@ -322,7 +351,7 @@ export function createSumGpu(renderer, manifest) {
                 start = end;
             }
         },
-        add(pixels, contributions, slots, offset, count) {
+        add(pixels, contributions, slots, offset, count, hasFill = false) {
             upload.image.data = pixels;
             upload.image.height = stagingHeight(contributions.length);
             region.min.y = offset / ACROSS * TILE;
@@ -330,13 +359,16 @@ export function createSumGpu(renderer, manifest) {
             destination.set(0, region.min.y);
             renderer.copyTextureToTexture(upload, stage.texture, region, destination);
             upload.image.data = null;
-            const data = add.data.array;
+            // Fill contributions keep their original position within the batch.
+            // Lamp-only steps use the original attributes and shader.
+            const instances = hasFill ? mixed : add;
+            const {array: data, stride} = instances.data;
             for (let i = 0; i < count; i++) {
                 const index = offset + i;
                 const {slot, multiplier, power = 2} = contributions[index];
                 const {slotX, slotY} = slots[slot];
                 const x = (index % ACROSS) * TILE, y = Math.floor(index / ACROSS) * TILE;
-                const at = i * 8;
+                const at = i * stride;
                 data[at] = x;
                 data[at + 1] = y;
                 data[at + 2] = slotX;
@@ -345,10 +377,14 @@ export function createSumGpu(renderer, manifest) {
                 data[at + 5] = multiplier[1];
                 data[at + 6] = multiplier[2];
                 data[at + 7] = power;
+                if (hasFill && multiplier.length === 9) {
+                    data[at + 7] = 0;
+                    for (let c = 3; c < 9; c++) data[at + c + 5] = multiplier[c];
+                }
             }
-            add.update(count);
+            instances.update(count);
             renderer.setRenderTarget(target);
-            renderer.render(addPass.scene, camera);
+            renderer.render((hasFill ? mixedPass : addPass).scene, camera);
         },
         finish(slots, direct, quickPhase = null) {
             renderer.setRenderTarget(target);
@@ -381,6 +417,8 @@ export function createSumGpu(renderer, manifest) {
         },
         dispose() {
             for (const {material} of [addPass, seedPass, copyPass, mipPass]) material.dispose();
+            mixedPass?.material.dispose();
+            mixed?.geometry.dispose();
             add.geometry.dispose();
             finish.geometry.dispose();
             stage.dispose();
