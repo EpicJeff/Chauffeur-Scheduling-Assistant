@@ -687,6 +687,7 @@ GPU_HTML = r"""<!DOCTYPE html>
 import * as THREE from 'three';
 import {createDaylight, daylightLook} from '/twin/baked/daylight.js';
 import {createLightSum} from '/twin/baked/sum.js';
+import {handCardGeometry} from '/twin/hand_plant_scene.js';
 import {modelCopies, placePoints} from '/twin/baked/model_points.js';
 import {packPoints, compressPoints} from '/twin/baked/point_map.js';
 import {readPoints} from '/twin/baked/point_reader.js';
@@ -1359,6 +1360,84 @@ window.runGpuTests = async () => {
     thinSum.dispose();
     thin.dispose();
 
+    // =========================================================================
+    // TEST G: Plant card crown shadow area for high sun (69 deg) and low sun (26 deg)
+    // A circular crown card (side + top-down alpha disc) must cast a full crown
+    // shadow instead of a thin crossed-plane star/propeller.
+    // =========================================================================
+    function makeDiscTexture(size, radiusFrac, cyFrac = 0.5) {
+        const data = new Uint8Array(size * size * 4);
+        for (let y = 0; y < size; y++) {
+            for (let x = 0; x < size; x++) {
+                const u = (x + 0.5) / size - 0.5;
+                const v = (y + 0.5) / size - cyFrac;
+                const inside = (u * u + v * v) <= radiusFrac * radiusFrac;
+                const i = (y * size + x) * 4;
+                data[i] = 60; data[i + 1] = 120; data[i + 2] = 45;
+                data[i + 3] = inside ? 255 : 0;
+            }
+        }
+        const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+        tex.minFilter = THREE.LinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.needsUpdate = true;
+        return tex;
+    }
+    const sideDisc = makeDiscTexture(64, 0.35, 0.62);
+    const topDisc = makeDiscTexture(64, 0.38, 0.50);
+    const plantGroundScene = new THREE.Scene();
+    const pg = makePlane(24, 24, 0.05, 0.05, 0.95, 0.95, 0);
+    pg.rotateX(-Math.PI / 2);
+    plantGroundScene.add(new THREE.Mesh(pg, solidMat));
+    const cardMat = new THREE.MeshStandardMaterial({
+        name: 'plant card: TestCrown', map: sideDisc, alphaTest: 0.45, side: THREE.DoubleSide,
+    });
+    cardMat.userData.seasonCardAtlas = 0;
+    cardMat.userData.plantTopShadowMap = topDisc;
+    cardMat.userData.plantCrownCenterFrac = 0.62;
+    const cardGeo = handCardGeometry(1.0);
+    const cardMesh = new THREE.Mesh(cardGeo, cardMat);
+    cardMesh.scale.setScalar(6);
+    cardMesh.position.set(0, 0, 0);
+    plantGroundScene.add(cardMesh);
+
+    const plantShadowAreas = {};
+    const texelArea = (24 / (0.9 * page)) ** 2;
+    for (const [label, deg] of [['high69', 69], ['low26', 26]]) {
+        const rad = deg * Math.PI / 180;
+        const az = 35 * Math.PI / 180;
+        const dir = [Math.cos(rad) * Math.cos(az), Math.sin(rad), Math.cos(rad) * Math.sin(az)];
+        const dlP = createDaylight({
+            renderer, scene: plantGroundScene, plan: {},
+            manifest: {page, pages: 1, vertexPages: 0, models: [], layers: []},
+            shadowSize: 512, share: 0,
+        });
+        dlP.update(daylightLook({look: sunOnlyLook, sunDirection: dir, share: 0}));
+        await drainDaylight(dlP);
+        const clockP = {now: 0};
+        const sumP = createLightSum({
+            renderer, manifest: {page, pages: 1, vertexPages: 0, models: [], layers: []},
+            store: makeConstantStore({}), direct: dlP.direct, clock: () => clockP.now,
+        });
+        await drainSum(sumP, clockP);
+        const pxP = reader.read(sumP.texture, 0);
+        const litVal = Math.sin(rad);
+        let shadedTexels = 0;
+        for (let y = 4; y < page - 4; y++) {
+            for (let x = 4; x < page - 4; x++) {
+                if (pxP[(y * page + x) * 4] < litVal * 0.5) shadedTexels++;
+            }
+        }
+        plantShadowAreas[label] = shadedTexels * texelArea;
+        sumP.dispose();
+        dlP.dispose();
+    }
+    sideDisc.dispose();
+    topDisc.dispose();
+    cardGeo.dispose();
+    cardMat.dispose();
+    results.plantShadowAreas = plantShadowAreas;
+
     reader.dispose();
     await multiTileLampEdits(renderer);
     renderer.dispose();
@@ -1483,6 +1562,14 @@ def run_gpu():
     lp = res['lotPacking']
     assert lp['bytes180'] == 64, f'expected 64 B for 180 m Int16 plane, got {lp}'
     assert lp['bytes300'] == 88, f'expected 88 B for 300 m Float32 plane, got {lp}'
+
+    # Verify TEST G: Plant card crown casts full crown-area shadow at both 69 deg (high) and 26 deg (low) sun
+    # Disc radius = 0.38 * 6 = 2.28 m -> top-down area = pi * 2.28^2 = 16.33 m^2.
+    # Side disc radius = 0.35 * 6 = 2.10 m -> area projected at 26 deg = pi * 2.1^2 / sin(26 deg) = 31.6 m^2.
+    # Crossed vertical planes without top-down/billboarding would cast < 6 m^2 at 69 deg!
+    psa = res['plantShadowAreas']
+    assert 11.5 <= psa['high69'] <= 24.0, f'High sun (69 deg) plant crown shadow area wrong: {psa}'
+    assert 22.0 <= psa['low26'] <= 44.0, f'Low sun (26 deg) plant crown shadow area wrong: {psa}'
 
     print('WebGL2 GPU daylight checks passed:', json.dumps({
         'boxInside': box['insideCount'], 'boxOutside': box['outsideCount'],

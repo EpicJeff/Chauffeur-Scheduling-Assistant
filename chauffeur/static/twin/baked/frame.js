@@ -4,6 +4,7 @@ import {bakeAuthoredGlow} from '../bake/source.js';
 import {programReady, waitForLinks} from '../program_links.js';
 import {taskYielder} from '../task_yielder.js';
 import {bakedMaterial, frameBindings} from './frame_material.js';
+import {createBakedPlants, isBakedPlantCard} from './plants.js';
 import {
     applyPoints, budget, chartPage, frameFallback, frontCorner, hasChartAttributes, minUnchartedArea, triangleArea,
 } from './model_points.js';
@@ -362,12 +363,15 @@ async function warmPrograms(renderer, scene, camera, batches, clock, cancelled, 
 }
 
 export function createBakedFrame({renderer, scene, plan, manifest, sum, points, detail = null,
-    pieceVisibility = null, camera = new THREE.PerspectiveCamera(), depthFirst: useDepth = true, depthArea = .05}) {
+    pieceVisibility = null, camera = new THREE.PerspectiveCamera(), depthFirst: useDepth = true, depthArea = .05,
+    daylight = null}) {
     let state = null, pending = null, revision = 0, disposed = false;
     const linkStops = new Set();
+    const plants = createBakedPlants({renderer, scene});
 
     function beforeRender() {
         if (!state) return;
+        plants.beforeRender();
         for (const record of state.records) {
             const {node, source, cutout} = record;
             const material = node.material;
@@ -475,6 +479,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 if (!node.material || node.layers.isEnabled(pickLayer) || node.layers.isEnabled(SOURCE_LAYER)) continue;
                 nodes.push(node);
                 if (isShown(node)) add(before, drawCounts(node));
+                if (isBakedPlantCard(node)) continue;
                 const reason = frameFallback(node, detail)
                     || (bound.malformed.has(node) ? 'model range does not align with whole triangles' : null);
                 const parts = byNode.get(node) || [];
@@ -615,6 +620,8 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             if (stamp !== revision) { disposeBuilt(); return; }
             for (const batch of color) batch.parent.add(batch.mesh);
             for (const [parent, group] of depthParents) parent.add(group);
+            plants.apply();
+            daylight?.setPlants?.(plants);
             pieceVisibility?.apply(scene);
             state = {before, color, depth, depthParents, records, nodes, low, missing, materials, programs, omittedUnchartedTriangles};
         } catch (error) {
@@ -630,6 +637,8 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         revision++;
         for (const stop of linkStops) stop();
         if (!state) return;
+        daylight?.setPlants?.(null);
+        plants.restore();
         pieceVisibility?.restore({keepHiddenPads: true});
         for (const record of state.records) record.node.layers.mask = record.mask;
         for (const group of state.depthParents.values()) group.removeFromParent();
@@ -657,6 +666,8 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             return run.promise;
         },
         beforeRender, restore,
+        setLight(look) { plants.setLight(look); },
+        get plants() { return plants; },
         setDepthFirst(enabled) {
             if (useDepth === !!enabled) return;
             useDepth = !!enabled;
@@ -683,10 +694,13 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                         textureUnits = Math.max(textureUnits, variant.userData.textureUnits || 0);
                     }
                 }
+                const plantStats = plants.stats();
+                textureUnits = Math.max(textureUnits, plantStats.textureUnits);
             }
             return {before, color, depth, textureUnits, programs: state?.programs ?? 0, addedVertexBytes,
-                omittedUnchartedTriangles: state?.omittedUnchartedTriangles ?? 0, low, unlitModels: [...state?.missing || []]};
+                omittedUnchartedTriangles: state?.omittedUnchartedTriangles ?? 0, low, unlitModels: [...state?.missing || []],
+                plants: plants.stats()};
         },
-        dispose() { restore(); disposed = true; },
+        dispose() { restore(); plants.dispose(); disposed = true; },
     };
 }

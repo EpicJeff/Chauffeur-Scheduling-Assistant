@@ -130,7 +130,7 @@ leafAutumn*=leafLuminance/max(dot(leafAutumn,vec3(.2126,.7152,.0722)),.0001);
 diffuseColor.rgb=mix(diffuseColor.rgb,leafAutumn,seasonFoliage.y);
 diffuseColor.rgb*=mix(vec3(1.0),vec3(1.12,1.18,.85),seasonFoliage.z);`);
 };
-const cardFoliagePatch = (shader, surface = false) => {
+export const cardFoliagePatch = (shader, surface = false) => {
   foliagePatch(shader);
   shader.fragmentShader = 'uniform float seasonCardAtlas;\n' + shader.fragmentShader;
   shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `
@@ -164,15 +164,7 @@ if (seasonCardAtlas > 0.0) {
     .replace('float leafLuminance=', 'if (!seasonCardBare) {\nfloat leafLuminance=')
     .replace('vec3(1.12,1.18,.85),seasonFoliage.z);', 'vec3(1.12,1.18,.85),seasonFoliage.z);\n}');
 };
-const CARD_SHADOW_GLSL = `
-#if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
-attribute mat3 plantCardCrown;
-struct DirectionalLight {
-  vec3 direction;
-  vec3 color;
-};
-uniform DirectionalLight directionalLights[ NUM_DIR_LIGHTS ];
-
+export const PLANT_CARD_EXIT_GLSL = `
 float plantCardExitDistance(vec2 p, float radiusSquared, float y, float halfHeight, vec2 d, float dy) {
   // Choose the supporting plane with the shorter worst-case exit. The choice
   // is constant over the card, so the plane distance interpolates exactly.
@@ -192,7 +184,16 @@ float plantCardRadiusSquared(vec2 up, vec2 edge) {
   // Maximum squared radius of the two corners up + edge and up - edge.
   return dot(up, up) + dot(edge, edge) + 2.0 * abs(dot(up, edge));
 }
-#endif
+`;
+const CARD_SHADOW_GLSL = `
+#if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
+attribute mat3 plantCardCrown;
+struct DirectionalLight {
+  vec3 direction;
+  vec3 color;
+};
+uniform DirectionalLight directionalLights[ NUM_DIR_LIGHTS ];
+${PLANT_CARD_EXIT_GLSL}#endif
 `;
 const CARD_SHADOW_FRAME = `
 #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
@@ -222,7 +223,7 @@ const float PLANT_CARD_LEAF_SUN = 0.55;
 const float PLANT_CARD_BARE_SUN = 0.8;
 `;
 
-const cardSurfacePatch = shader => {
+export const cardSurfacePatch = shader => {
   cardFoliagePatch(shader, true);
   shader.vertexShader = 'attribute vec3 plantCardNormal; varying vec3 vPlantCardNormal;\n' + shader.vertexShader;
   shader.vertexShader = shader.vertexShader.replace('#include <defaultnormal_vertex>', `
@@ -350,6 +351,12 @@ export function installSeasons(scene) {
   function prepare(root) {
     const snapshot = environmentSnapshot(scene, root);
     for (const [material, object] of environmentMaterials(scene, root)) {
+      if (material.userData.bakedPlant) {
+        if (material.userData.bakedPlantUniforms?.seasonFoliage) {
+          material.userData.bakedPlantUniforms.seasonFoliage.value = uniforms.seasonFoliage.value;
+        }
+        continue;
+      }
       const cardAtlas = material.userData.seasonCardAtlas;
       if (cardAtlas !== undefined || material.userData.seasonFoliage === 'card') {
         const options = Number(material.userData.seasonFoliage === 'card') + 2 * Number(!!material.map?.isRenderTargetTexture);

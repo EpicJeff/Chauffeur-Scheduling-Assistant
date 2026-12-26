@@ -211,6 +211,15 @@ in vec3 plantSeason;
 #ifdef USE_INSTANCING
 in mat4 instanceMatrix;
 #endif
+#ifdef USE_PLANT_CARD_CASTER
+in mat3 plantCardCrown;
+uniform mat4 modelMatrix;
+uniform mat4 viewMatrix;
+uniform vec3 sunDir;
+uniform float plantCrownCenterFrac;
+uniform float hasTopShadowMap;
+out float vCardQuad;
+#endif
 uniform mat4 modelViewMatrix;
 uniform mat4 projectionMatrix;
 void main() {
@@ -226,11 +235,52 @@ void main() {
             #endif
         #endif
     #endif
-    vec4 pos = vec4(position, 1.0);
-    #ifdef USE_INSTANCING
-        pos = instanceMatrix * pos;
+    #ifdef USE_PLANT_CARD_CASTER
+        mat4 worldMat = modelMatrix;
+        #ifdef USE_INSTANCING
+            worldMat = worldMat * instanceMatrix;
+        #endif
+        mat3 crownWorld = mat3(worldMat) * plantCardCrown;
+        vec3 cEdge = crownWorld[0];
+        vec3 cCross = crownWorld[1];
+        vec3 cUp = crownWorld[2];
+        vec3 wPos = (worldMat * vec4(position, 1.0)).xyz;
+        vec3 cCenter = wPos - cEdge * (2.0 * uv.x - 1.0) - cUp * (2.0 * uv.y - 1.0);
+        float halfW = max(length(cEdge.xz), length(cCross.xz));
+        float halfH = length(cUp);
+        vec3 upDir = halfH > 1e-5 ? cUp / halfH : vec3(0.0, 1.0, 0.0);
+        vec3 sunHoriz = vec3(sunDir.x, 0.0, sunDir.z);
+        float shLen = length(sunHoriz);
+        sunHoriz = shLen > 1e-4 ? sunHoriz / shLen : vec3(0.0, 0.0, 1.0);
+        vec3 billRight = normalize(cross(upDir, sunHoriz));
+
+        int quadIdx = (gl_VertexID >> 2) & 1;
+        vCardQuad = float(quadIdx);
+        if (quadIdx == 0) {
+            wPos = cCenter + billRight * (halfW * (2.0 * uv.x - 1.0)) + cUp * (2.0 * uv.y - 1.0);
+        } else {
+            float topScale = smoothstep(0.42, 0.56, sunDir.y);
+            vec3 crownY = cCenter + cUp * (2.0 * plantCrownCenterFrac - 1.0);
+            float r = halfW * topScale;
+            if (hasTopShadowMap > 0.5) {
+                vec3 horizEdge = vec3(cEdge.x, 0.0, cEdge.z);
+                float heLen = length(horizEdge);
+                vec3 tX = heLen > 1e-4 ? horizEdge / heLen : vec3(1.0, 0.0, 0.0);
+                vec3 tZ = normalize(cross(vec3(0.0, 1.0, 0.0), tX));
+                wPos = crownY + tX * (r * (2.0 * uv.x - 1.0)) + tZ * (r * (2.0 * uv.y - 1.0));
+            } else {
+                vec3 sunUp = normalize(cross(sunDir, billRight));
+                wPos = crownY + billRight * (r * (2.0 * uv.x - 1.0)) + sunUp * (r * (2.0 * uv.y - 1.0));
+            }
+        }
+        gl_Position = projectionMatrix * viewMatrix * vec4(wPos, 1.0);
+    #else
+        vec4 pos = vec4(position, 1.0);
+        #ifdef USE_INSTANCING
+            pos = instanceMatrix * pos;
+        #endif
+        gl_Position = projectionMatrix * modelViewMatrix * pos;
     #endif
-    gl_Position = projectionMatrix * modelViewMatrix * pos;
 }
 `;
 
@@ -241,6 +291,12 @@ in vec2 vUv;
 #endif
 #ifdef USE_MAP
 uniform sampler2D map;
+#endif
+#ifdef USE_TOP_SHADOW_MAP
+uniform sampler2D topShadowMap;
+#endif
+#ifdef USE_PLANT_CARD_CASTER
+in float vCardQuad;
 #endif
 #ifdef USE_ALPHAMAP
 uniform sampler2D alphaMap;
@@ -274,10 +330,14 @@ void main() {
             vec2 sampleUv = vUv;
             #ifdef USE_CARD_ATLAS
                 if (seasonCardAtlas > 0.0) {
-                    sampleUv.x = clamp(sampleUv.x * 0.5, 0.002, 0.498) + (cardBare ? 0.5 : 0.0);
+                    sampleUv.x = clamp(sampleUv.x * 0.5, 0.004, 0.496) + (cardBare ? 0.5 : 0.0);
                 }
             #endif
-            alpha *= texture(map, sampleUv).a;
+            #if defined(USE_PLANT_CARD_CASTER) && defined(USE_TOP_SHADOW_MAP)
+                alpha *= vCardQuad > 0.5 ? texture(topShadowMap, sampleUv).a : texture(map, sampleUv).a;
+            #else
+                alpha *= texture(map, sampleUv).a;
+            #endif
         #endif
         #ifdef USE_ALPHAMAP
             alpha *= texture(alphaMap, vUv).g;
@@ -286,6 +346,73 @@ void main() {
         if (alpha < threshold) discard;
     #endif
     outColor = vec4(0.0);
+}
+`;
+
+const CROWN_SAMPLE_VERTEX = `
+precision highp float;
+in vec3 crownCenter;
+in vec3 crownShape;
+uniform float crownCount;
+out vec3 vCenter;
+out vec3 vShape;
+void main() {
+    vCenter = crownCenter;
+    vShape = crownShape;
+    float u = (float(gl_VertexID) + 0.5) / max(crownCount, 1.0);
+    gl_Position = vec4(u * 2.0 - 1.0, 0.0, 0.0, 1.0);
+    gl_PointSize = 1.0;
+}
+`;
+
+const CROWN_SAMPLE_FRAGMENT = `
+precision highp float;
+uniform sampler2D shadowMap;
+uniform mat4 shadowMatrix;
+uniform vec3 sunDir;
+uniform float depthRange;
+uniform float texelWorld;
+uniform float softRadiusUv;
+in vec3 vCenter;
+in vec3 vShape;
+out vec4 outColor;
+
+const vec2 DISC9[9] = vec2[9](
+    vec2( 0.000,  0.000),
+    vec2( 0.924,  0.383), vec2( 0.383,  0.924),
+    vec2(-0.383,  0.924), vec2(-0.924,  0.383),
+    vec2(-0.924, -0.383), vec2(-0.383, -0.924),
+    vec2( 0.383, -0.924), vec2( 0.924, -0.383)
+);
+
+float testTier(float yTier) {
+    float topCardY = vCenter.y + vShape.y * (2.0 * vShape.z - 1.0);
+    float stepDist = max(0.25, 0.12 * vShape.x);
+    if (sunDir.y > 0.42 && yTier < topCardY + 0.08) {
+        float clearTop = (topCardY + 0.12 - yTier) / max(sunDir.y, 0.05);
+        float clearSide = (vShape.x + 0.10) / max(length(sunDir.xz), 0.05);
+        stepDist = max(stepDist, min(clearTop, clearSide));
+    }
+    vec3 probe = vec3(vCenter.x, yTier, vCenter.z) + sunDir * stepDist;
+    vec4 clip = shadowMatrix * vec4(probe, 1.0);
+    vec3 proj = clip.xyz / clip.w * 0.5 + 0.5;
+    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) return 1.0;
+    float bias = max(3.0e-4, (texelWorld * 1.2) / max(depthRange, 0.1));
+    float cmpZ = proj.z - bias;
+    float r = max(softRadiusUv * 1.5, 0.0015);
+    float vis = 0.0;
+    for (int i = 0; i < 9; i++) {
+        vec2 suv = clamp(proj.xy + DISC9[i] * r, vec2(0.0), vec2(1.0));
+        vis += cmpZ <= textureLod(shadowMap, suv, 0.0).r ? 1.0 : 0.0;
+    }
+    return vis / 9.0;
+}
+
+void main() {
+    float lo = testTier(vCenter.y - 0.50 * vShape.y);
+    float mid = testTier(vCenter.y + 0.10 * vShape.y);
+    float hi = testTier(vCenter.y + 0.70 * vShape.y);
+    outColor = vec4(lo, mid, hi, 1.0);
 }
 `;
 
@@ -643,7 +770,7 @@ function casterMaterialInfo(mat) {
     return {mat, alphaTested: hasAlphaTest, isFoliage};
 }
 
-function buildShadowCasters(scene, plan) {
+function buildShadowCasters(scene, plan, shadowSunDir) {
     const {castsById, robots} = planShadowRules(plan);
     const shadowScene = new THREE.Scene();
     const houseBox = new THREE.Box3();
@@ -684,7 +811,10 @@ function buildShadowCasters(scene, plan) {
         const hasSeasonLeaf = Boolean(d.seasonFoliage && geometry.attributes.seasonLeaf);
         const cardAtlas = d.seasonCardAtlas ?? 0;
         const plantCardInstancing = Boolean(instanced && geometry.attributes.plantSeason && source.defines?.PLANT_CARD_INSTANCING);
-        const key = `${source.map?.id ?? 0}:${source.alphaMap?.id ?? 0}:${source.alphaTest}:${source.side}:${hasSeasonLeaf}:${cardAtlas}:${instanced}:${plantCardInstancing}`;
+        const isPlantCard = Boolean(geometry.attributes.plantCardCrown && source.map);
+        const topShadowMap = isPlantCard ? (d.plantTopShadowMap || null) : null;
+        const crownCenterFrac = isPlantCard ? (d.plantCrownCenterFrac ?? 0.58) : 0.58;
+        const key = `${source.map?.id ?? 0}:${source.alphaMap?.id ?? 0}:${topShadowMap?.id ?? 0}:${crownCenterFrac}:${source.alphaTest}:${source.side}:${hasSeasonLeaf}:${cardAtlas}:${instanced}:${plantCardInstancing}:${isPlantCard}`;
         if (alphaMaterials.has(key)) return alphaMaterials.get(key);
         const defines = {};
         const uniforms = {alphaTest: {value: source.alphaTest > 0 ? source.alphaTest : 0.5}};
@@ -693,9 +823,11 @@ function buildShadowCasters(scene, plan) {
         if (source.alphaMap) { defines.USE_ALPHAMAP = 1; defines.USE_UV = 1; uniforms.alphaMap = {value: source.alphaMap}; }
         if (hasSeasonLeaf) {
             defines.USE_SEASON_LEAF = 1;
-            let liveFoliage = null;
-            for (const [, binding] of environmentBindings(source).bindings) {
-                if (binding.uniforms?.seasonFoliage) { liveFoliage = binding.uniforms.seasonFoliage; break; }
+            let liveFoliage = d.bakedPlantUniforms?.seasonFoliage || null;
+            if (!liveFoliage) {
+                for (const [, binding] of environmentBindings(source).bindings) {
+                    if (binding.uniforms?.seasonFoliage) { liveFoliage = binding.uniforms.seasonFoliage; break; }
+                }
             }
             uniforms.seasonFoliage = liveFoliage || {value: new THREE.Vector3(1, 0, 0)};
             if (plantCardInstancing) defines.PLANT_CARD_INSTANCING = 1;
@@ -703,6 +835,16 @@ function buildShadowCasters(scene, plan) {
         if (cardAtlas > 0) {
             defines.USE_CARD_ATLAS = 1;
             uniforms.seasonCardAtlas = {value: cardAtlas};
+        }
+        if (isPlantCard) {
+            defines.USE_PLANT_CARD_CASTER = 1;
+            uniforms.sunDir = shadowSunDir;
+            uniforms.plantCrownCenterFrac = {value: crownCenterFrac};
+            uniforms.hasTopShadowMap = {value: topShadowMap ? 1.0 : 0.0};
+            if (topShadowMap) {
+                defines.USE_TOP_SHADOW_MAP = 1;
+                uniforms.topShadowMap = {value: topShadowMap};
+            }
         }
         const material = new THREE.RawShaderMaterial({
             name: 'daylight-shadow-alpha',
@@ -1727,12 +1869,178 @@ function makeDummyRasterGeometry() {
     return geo;
 }
 
+function makeCrownSamplePass() {
+    const geometry = new THREE.BufferGeometry();
+    const material = new THREE.RawShaderMaterial({
+        name: 'daylight-crown-sample',
+        glslVersion: THREE.GLSL3,
+        vertexShader: CROWN_SAMPLE_VERTEX,
+        fragmentShader: CROWN_SAMPLE_FRAGMENT,
+        uniforms: {
+            shadowMap: {value: null},
+            shadowMatrix: {value: new THREE.Matrix4()},
+            sunDir: {value: new THREE.Vector3(0, 1, 0)},
+            depthRange: {value: 100},
+            texelWorld: {value: 0.02},
+            softRadiusUv: {value: 0.002},
+            crownCount: {value: 1},
+        },
+        depthTest: false,
+        depthWrite: false,
+        toneMapped: false,
+        blending: THREE.NoBlending,
+    });
+    const points = new THREE.Points(geometry, material);
+    points.frustumCulled = false;
+    const scene = new THREE.Scene();
+    scene.add(points);
+    let target = null, capacity = 0, readBuf = null, pbo = null, sync = null, pendingCount = 0, pollCount = 0;
+    let cachedCrowns = null, cachedCount = 0;
+
+    function clearPending(gl) {
+        if (sync && gl?.deleteSync) gl.deleteSync(sync);
+        sync = null;
+        pendingCount = 0;
+        pollCount = 0;
+    }
+
+    function ensureCapacity(n, gl) {
+        if (n <= capacity && target) return;
+        clearPending(gl);
+        if (target) target.dispose();
+        if (pbo && gl?.deleteBuffer) { gl.deleteBuffer(pbo); pbo = null; }
+        capacity = Math.max(16, n);
+        target = new THREE.WebGLRenderTarget(capacity, 1, {
+            format: THREE.RGBAFormat,
+            type: THREE.UnsignedByteType,
+            minFilter: THREE.NearestFilter,
+            magFilter: THREE.NearestFilter,
+            depthBuffer: false,
+            generateMipmaps: false,
+        });
+        readBuf = new Uint8Array(capacity * 4);
+    }
+
+    function syncGeometry(crowns, n) {
+        if (cachedCrowns === crowns && cachedCount === n) return;
+        cachedCrowns = crowns;
+        cachedCount = n;
+        const centers = new Float32Array(n * 3);
+        const shapes = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) {
+            const c = crowns[i];
+            centers[i * 3] = c.center[0];
+            centers[i * 3 + 1] = c.center[1];
+            centers[i * 3 + 2] = c.center[2];
+            shapes[i * 3] = c.radius;
+            shapes[i * 3 + 1] = c.halfHeight;
+            shapes[i * 3 + 2] = c.crownCenterFrac ?? 0.58;
+        }
+        geometry.setAttribute('crownCenter', new THREE.BufferAttribute(centers, 3));
+        geometry.setAttribute('crownShape', new THREE.BufferAttribute(shapes, 3));
+        geometry.setDrawRange(0, n);
+    }
+
+    return {
+        scene,
+        warmGeometry() {
+            if (!geometry.attributes.crownCenter) {
+                geometry.setAttribute('crownCenter', new THREE.BufferAttribute(new Float32Array(3), 3));
+                geometry.setAttribute('crownShape', new THREE.BufferAttribute(new Float32Array([1, 1, 0.58]), 3));
+                geometry.setDrawRange(0, 1);
+                cachedCrowns = null;
+                cachedCount = 0;
+            }
+        },
+        start(renderer, orthoCam, crowns, shadowTexture, fit, sunDir, softRadiusUv) {
+            const n = crowns?.length || 0;
+            const gl = renderer.getContext?.();
+            clearPending(gl);
+            if (!n || !renderer.readRenderTargetPixels) return {pending: false, bytes: null};
+            ensureCapacity(n, gl);
+            syncGeometry(crowns, n);
+
+            const u = material.uniforms;
+            u.shadowMap.value = shadowTexture;
+            u.shadowMatrix.value.copy(fit.shadowMatrix);
+            u.sunDir.value.set(sunDir[0], sunDir[1], sunDir[2]);
+            u.depthRange.value = fit.depthRange;
+            u.texelWorld.value = fit.texelWorld;
+            u.softRadiusUv.value = softRadiusUv;
+            u.crownCount.value = capacity;
+
+            renderer.setRenderTarget(target);
+            renderer.state.buffers.color.setMask(true);
+            renderer.render(scene, orthoCam);
+
+            // Use non-blocking WebGL2 PBO + fenceSync so the shadow pass never stalls the pipeline.
+            if (gl && gl.PIXEL_PACK_BUFFER && gl.fenceSync && gl.getBufferSubData) {
+                if (!pbo) {
+                    pbo = gl.createBuffer();
+                    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+                    gl.bufferData(gl.PIXEL_PACK_BUFFER, capacity * 4, gl.STREAM_READ);
+                } else {
+                    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+                }
+                gl.readPixels(0, 0, n, 1, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+                gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+                sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+                pendingCount = n;
+                pollCount = 0;
+                return {pending: true, bytes: null};
+            }
+
+            renderer.readRenderTargetPixels(target, 0, 0, n, 1, readBuf);
+            return {pending: false, bytes: readBuf.slice(0, n * 4)};
+        },
+        flush(renderer) {
+            if (sync) renderer.getContext?.()?.flush?.();
+        },
+        poll(renderer) {
+            if (!sync || !pendingCount) return {done: true, bytes: null};
+            const gl = renderer.getContext?.();
+            if (!gl || gl.isContextLost?.()) {
+                clearPending(gl);
+                return {done: true, bytes: null};
+            }
+            const status = gl.clientWaitSync(sync, 0, 0);
+            if (status === gl.TIMEOUT_EXPIRED) {
+                pollCount++;
+                if (pollCount < 30) return {done: false, bytes: null};
+                gl.clientWaitSync(sync, gl.SYNC_FLUSH_COMMANDS_BIT, 5_000_000);
+            }
+            const n = pendingCount;
+            gl.deleteSync(sync);
+            sync = null;
+            pendingCount = 0;
+            pollCount = 0;
+            const out = new Uint8Array(n * 4);
+            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
+            gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, out);
+            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+            return {done: true, bytes: out};
+        },
+        cancel(renderer) {
+            clearPending(renderer?.getContext?.());
+        },
+        dispose(renderer) {
+            const gl = renderer?.getContext?.();
+            clearPending(gl);
+            if (pbo && gl?.deleteBuffer) { gl.deleteBuffer(pbo); pbo = null; }
+            if (target) { target.dispose(); target = null; }
+            geometry.dispose();
+            material.dispose();
+        },
+    };
+}
+
 export function createDaylight({
     renderer,
     scene,
     plan = {},
     manifest,
     points = null,
+    plants = null,
     share = DEFAULT_SHARE,
     shadowSize = DEFAULT_SHADOW_SIZE,
     pagesPerStep = 1,
@@ -1748,6 +2056,9 @@ export function createDaylight({
     const preserve = preserveRenderer(renderer);
     const orthoCam = new THREE.Camera();
     const shadowCam = new THREE.OrthographicCamera(-10, 10, 10, -10, 1, 100);
+    const shadowSunDir = {value: new THREE.Vector3(0, 1, 0)};
+    const crownSamplePass = makeCrownSamplePass();
+    let plantsRef = plants;
 
     const directPass = makeDirectPass(null);
     const surfaceRasterMat = makeRasterMaterial(false);
@@ -1841,6 +2152,10 @@ export function createDaylight({
                 list.push(renderer.compileAsync(dilateArray.scene, orthoCam));
                 list.push(renderer.compileAsync(blitPass.scene, orthoCam));
                 list.push(renderer.compileAsync(directPass.scene, orthoCam));
+                if (plantsRef?.crowns?.()?.length) {
+                    crownSamplePass.warmGeometry();
+                    list.push(renderer.compileAsync(crownSamplePass.scene, orthoCam));
+                }
                 return list;
             });
             await Promise.all(promises);
@@ -1855,7 +2170,7 @@ export function createDaylight({
         state.promise = (async () => {
             await Promise.resolve();
             if (disposed || setupState !== state) return;
-            const casters = buildShadowCasters(scene, plan);
+            const casters = buildShadowCasters(scene, plan, shadowSunDir);
             const surface = buildSurfacePages(scene, manifest);
             const vertex = await buildVertexPages(scene, plan, points, manifest, surface.receiverBox, surface.coveredTiles);
             if (disposed || setupState !== state) {
@@ -1965,6 +2280,7 @@ export function createDaylight({
 
     function renderShadowPass(targetBox, lightTexelWorld) {
         const {casters} = setupState;
+        shadowSunDir.value.set(job.sunDir[0], job.sunDir[1], job.sunDir[2]);
         const fit = fitShadowCamera(shadowCam, targetBox, casters.casterBox, job.sunDir, shadowSize);
         renderer.setRenderTarget(shadowTarget);
         if (!shadowInitialized) {
@@ -2004,6 +2320,7 @@ export function createDaylight({
             u.texelWorld.value = fit.texelWorld;
             u.softRadiusUv.value = softRadiusUv;
         }
+        return {fit, softRadiusUv};
     }
 
     function clearLayer(target, layer) {
@@ -2060,6 +2377,7 @@ export function createDaylight({
         cacheReady = true;
         activeSunDir = job.sunDir;
         notifiedSunRgb = current.sun.rgb;
+        if (job.crownSunBytes) plantsRef?.setCrownSun?.(job.crownSunBytes);
         releaseTransient();
         syncDirectUniforms();
 
@@ -2097,11 +2415,33 @@ export function createDaylight({
             startJob();
         }
 
+        if (job.phase === 'crown-read') {
+            const pollStart = performance.now();
+            const res = crownSamplePass.poll(renderer);
+            const pollMs = performance.now() - pollStart;
+            if (!res.done) return true;
+            job.totalMs += pollMs;
+            if (pollMs > job.largestStepMs) job.largestStepMs = pollMs;
+            job.crownPending = false;
+            if (res.bytes) job.crownSunBytes = res.bytes;
+            job.phase = 'finish';
+            finishJob();
+            return dirtySun;
+        }
+
         const stepStart = performance.now();
         preserve(() => {
             if (job.phase === 'house-shadow') {
                 const targetBox = setupState.twoPass ? setupState.houseBox : setupState.yardBox;
-                renderShadowPass(targetBox, HOUSE_LIGHT_TEXEL_M);
+                const {fit, softRadiusUv} = renderShadowPass(targetBox, HOUSE_LIGHT_TEXEL_M);
+                if (!setupState.twoPass && plantsRef?.crowns?.()?.length) {
+                    const res = crownSamplePass.start(
+                        renderer, orthoCam, plantsRef.crowns(), shadowTarget.depthTexture,
+                        fit, job.sunDir, softRadiusUv,
+                    );
+                    job.crownPending = res.pending;
+                    if (res.bytes) job.crownSunBytes = res.bytes;
+                }
                 job.phase = 'house-pages';
                 job.pageIndex = 0;
             } else if (job.phase === 'house-pages') {
@@ -2132,11 +2472,26 @@ export function createDaylight({
                     }
                 }
                 if (job.pageIndex >= totalPages) {
-                    job.phase = setupState.twoPass ? 'yard-shadow' : 'finish';
+                    if (setupState.twoPass) {
+                        job.phase = 'yard-shadow';
+                    } else if (job.crownPending) {
+                        crownSamplePass.flush(renderer);
+                        job.phase = 'crown-read';
+                    } else {
+                        job.phase = 'finish';
+                    }
                     job.pageIndex = 0;
                 }
             } else if (job.phase === 'yard-shadow') {
-                renderShadowPass(setupState.yardBox, YARD_LIGHT_TEXEL_M);
+                const {fit, softRadiusUv} = renderShadowPass(setupState.yardBox, YARD_LIGHT_TEXEL_M);
+                if (plantsRef?.crowns?.()?.length) {
+                    const res = crownSamplePass.start(
+                        renderer, orthoCam, plantsRef.crowns(), shadowTarget.depthTexture,
+                        fit, job.sunDir, softRadiusUv,
+                    );
+                    job.crownPending = res.pending;
+                    if (res.bytes) job.crownSunBytes = res.bytes;
+                }
                 job.phase = 'yard-pages';
                 job.pageIndex = 0;
             } else if (job.phase === 'yard-pages') {
@@ -2157,7 +2512,14 @@ export function createDaylight({
                         }
                     }
                 }
-                if (job.pageIndex >= totalPages) job.phase = 'finish';
+                if (job.pageIndex >= totalPages) {
+                    if (job.crownPending) {
+                        crownSamplePass.flush(renderer);
+                        job.phase = 'crown-read';
+                    } else {
+                        job.phase = 'finish';
+                    }
+                }
             }
         });
         const stepMs = performance.now() - stepStart;
@@ -2229,6 +2591,7 @@ export function createDaylight({
         needsWarmup = true;
         if (setupState?.uploadedPages) setupState.uploadedPages.fill(0);
         if (cacheActive) { cacheActive.dispose(); cacheActive = null; }
+        crownSamplePass.cancel(renderer);
         releaseTransient();
     }
 
@@ -2245,6 +2608,7 @@ export function createDaylight({
         direct,
         update,
         step,
+        setPlants(next) { plantsRef = next || null; },
         get busy() { return direct.busy; },
         get ready() {
             if (disposed || lost) return false;
@@ -2312,6 +2676,7 @@ export function createDaylight({
             dilate2D.dispose();
             dilateArray.dispose();
             blitPass.dispose();
+            crownSamplePass.dispose(renderer);
         },
     };
 }
