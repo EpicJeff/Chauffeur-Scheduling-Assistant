@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1224 (2026-12-26).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1225 (2026-12-26).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1225 (2026-12-26, node tests on tint, batch, shell and template load; manager look in Chrome with the real downloaded maps on two traced houses, before and after; NOT device-verified): neighbour walls and roofs show their intended colour on downloaded textures.**
+
+Plan task 49 in `docs/design/twin-neighbourhood-plan.md`.
+
+- **What changes on screen.** White and cream plaster neighbours were mottled brown-beige, and dark plaster or stone accents were nearly black. They now average the lot palette or photo colour; the texture's own mottling stays. Shaded sides of those houses read lighter for the same reason. No light level changed.
+- **Cause.** A downloaded base-colour map replaces the material's flat colour, but the instance tint still divided by the pale catalogue swatch.
+- **How.** Every Poly Haven material with a base-colour map carries `mean_color` in `twin_library/manifest.json`, the sRGB hex of the map's linear average. The neighbourhood uses it as the tint reference only while the map is attached and untinted, with a 0.1..6 clamp; other references keep 0.6..1.4. When a map arrives late or fails, batch instance colours and shell vertex colours are rewritten in place. A new Poly Haven material needs its `mean_color`; a test fails without it.
+- **Template load.** A template whose `accent_finishes` path does not reach a coloured finish is rejected.
+- **Scope and cost.** Neighbourhood only: household surfaces, bake keys and stamps do not change. Draws and triangles are identical.
+- **Known gap.** The demo has no downloaded maps, so its captures do not show this fault or its fix.
 
 **v2.499.1224 (2026-12-26, node tests incl. batch, bake, wall-coverage, coplanar and template-set gates over every traced template, plus template street bakes; manager look in Chrome on the demo street against the source photos; NOT device-verified): traced neighbours keep the accent colours of their photos.**
 
