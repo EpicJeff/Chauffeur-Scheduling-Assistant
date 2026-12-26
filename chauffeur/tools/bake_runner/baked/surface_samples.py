@@ -90,7 +90,12 @@ def chart_batches(candidates):
 
 
 def use_pooled(clean, raw, extra, samples):
-    """Compare errors against the independent extra pass, in display levels."""
+    """Compare errors against the independent extra pass, in display levels.
+
+    On all but the smallest charts, visible grain rules the samples out. It
+    is seen before a slightly wrong level of the smooth, denoised light, and
+    the energy correction has enough texels to set that level.
+    """
     total = BASE_SAMPLES + samples
     # E[(raw - extra)^2] = var(raw) + var(extra). With independent draws,
     # the variance of the sample-count weighted average is that sum times
@@ -98,6 +103,8 @@ def use_pooled(clean, raw, extra, samples):
     disagreement = display_error(raw, extra)
     pooled_error = disagreement * BASE_SAMPLES * samples / total**2
     denoised_error = display_error(clean, extra) - disagreement * BASE_SAMPLES / total
+    if len(clean) > TINY_CHART_TEXELS and pooled_error > MIN_DISPLAY_ERROR**2:
+        return False
     return pooled_error <= denoised_error
 
 

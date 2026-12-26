@@ -1,4 +1,5 @@
 """Measure compact chart resampling and finite-range lights in Cycles."""
+from functools import partial
 import json
 from pathlib import Path
 import sys
@@ -12,7 +13,15 @@ sys.path.insert(0, str(BAKER))
 
 def packing():
     import numpy as np
-    from surface_samples import pack_rects, rect_slice
+    from surface_samples import pack_rects, rect_slice, use_pooled
+
+    # Grain shows on anything larger than a few texels, so there the samples
+    # only correct the denoised light, however far off that is. Samples
+    # without visible grain keep sharp shadows, which the denoiser smears.
+    for texels, noise, direct in ((36, .3, True), (37, .3, False), (37, .01, True)):
+        light = np.full((texels, 3), .2)
+        noisy = light * (1 + noise * np.where(np.arange(texels) % 2, 1, -1))[:, None]
+        assert use_pooled(light * 4, noisy, light, 512) == direct
 
     charts = [dict(id=i, page=i // 4, rect=[32 * (i % 2), 32 * (i % 4 // 2), 28, 30])
               for i in range(13)]
@@ -141,16 +150,22 @@ def check_fallbacks(bake, albedo, coverage):
     assert np.abs(seen[0] - reads[1]).max() > .01, 'the extra samples reach the correction'
     np.testing.assert_allclose(kept, corrected(seen[0]), rtol=1e-5, atol=1e-6)
 
-    # One bad texel in the optional pass must not end the bake.
+    # One bad texel in the optional pass must not end the bake, whether it
+    # is over the limit for so few texels or was repaired.
     real = bake_layers.repair_readback
-    def spoil(rgb, *args, **kwargs):
+    def spoil(rgb, *args, limit, **kwargs):
         rgb[tuple(np.argwhere(args[0])[0])] = np.nan
+        kwargs['check_limit'] = limit
         return real(rgb, *args, **kwargs)
-    with patch.object(bake_layers, 'repair_readback', side_effect=spoil):
-        spoiled = finished()
-    stats = bake.last_surface_resample
-    assert stats['resampledCharts'] == 0 and stats['failedPasses'] >= 1, stats
-    np.testing.assert_allclose(spoiled, corrected(reads[1]), rtol=1e-5, atol=1e-6)
+    for limit in (True, False):
+        with patch.object(bake_layers, 'check_readback_limit'), \
+                patch('pack_layers.check_readback_limit', side_effect=ValueError('over the limit')), \
+                patch.object(bake_layers, 'repair_readback', side_effect=partial(spoil, limit=limit)):
+            spoiled = finished()
+        stats = bake.last_surface_resample
+        assert stats['resampledCharts'] == 0 and stats['failedPasses'] >= 1, stats
+        assert bool(bake.last_readback['repaired']) == (not limit)
+        np.testing.assert_allclose(spoiled, corrected(reads[1]), rtol=1e-5, atol=1e-6)
 
 
 def measure_bounce(folder):

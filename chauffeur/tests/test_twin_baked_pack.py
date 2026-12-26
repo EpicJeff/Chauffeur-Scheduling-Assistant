@@ -17,7 +17,7 @@ from test_twin_baked_layout_js import PREFIX, run
 from twin_editor_dom import run_node
 from tools.bake_runner.baked.pack_layers import (
     BakeFolder, LUMA, boundary_batches, box_sum, clip_layer, copy_receivers, correct_surface,
-    detail_ratio, fill_gutter, pack_layer, receiver_copy_map, repair_points,
+    detail_ratio, with_copies, fill_gutter, pack_layer, receiver_copy_map, repair_points,
 )
 
 
@@ -369,6 +369,17 @@ def test_precision_and_detail():
     np.testing.assert_array_equal(level[:, :, :4], plain[:, :, :4])
     np.testing.assert_allclose(level[:, :, 4:], plain[:, :, 4:] * 7 / 6, rtol=1e-6)
     np.testing.assert_allclose(level[:, :, 4:][coverage[:, :, 4:]].mean(), 1, rtol=1e-6)
+    # Too little sky to compare: such texels stay neutral, at any level.
+    half = np.repeat(np.array([[[[.004]] * 4 + [[.02]] * 4]], np.float32).reshape(1, 1, 8, 1), 3, axis=3)
+    dim = np.full((1, 2, 16, 3), .002, np.float32)
+    chart, seen = [dict(id=1, page=0, rect=[0, 0, 8, 1])], np.ones((1, 2, 16), bool)
+    level = detail_ratio(dim, half, seen, chart, clamp=False, level={1})
+    np.testing.assert_array_equal(level[:, :, :7], 1)
+    # Two texels on the edge between the halves take a little of the light.
+    np.testing.assert_allclose(level[:, :, 9:], .1 * .164 / .018, rtol=1e-5)
+    np.testing.assert_array_equal(detail_ratio(dim * 0, half, seen, chart, clamp=False, level={1}), 1)
+    # A chart that shows another's light shares its level.
+    assert with_copies({1, 5}, [[2, 1, []], [3, 4, []], [1, 6, []]]) == {1, 2, 5}
 
 
 def test_readback():

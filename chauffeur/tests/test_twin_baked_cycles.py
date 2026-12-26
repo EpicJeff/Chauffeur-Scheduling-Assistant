@@ -112,7 +112,7 @@ def calibrate(folder):
     scene = SceneExport(path)
 
     # Check the production ordering and packing with controlled readback values.
-    from pack_layers import BakeFolder
+    from pack_layers import BakeFolder, detail_ratio
     colors = []
     high_calls = []
     def read_surface(samples, mode='raw', *, high=False, indirect=False):
@@ -126,7 +126,7 @@ def calibrate(folder):
         return (np.full((1, size, size, 3), 1.5 if high and mode != 'color' else 1, np.float32),
                 np.ones((1, size, size), bool))
 
-    fake = Mock(last_readback={}, last_surface_resample={}, resampled=frozenset(), data=scene)
+    fake = Mock(last_readback={}, last_surface_resample={}, resampled=frozenset({0}), data=scene)
     fake.surface_layer.side_effect = lambda *args, **kwargs: CyclesBake.surface_layer(fake, *args, **kwargs)
     fake._resample_surface.return_value = set()
     fake.surface.side_effect = read_surface
@@ -134,8 +134,10 @@ def calibrate(folder):
     fake.fill.return_value = tuple((np.ones((1, 64, 64, 3), np.float32),
                                     np.ones((1, 64, 64, 3), np.float32)) for _ in range(2))
     packed = BakeFolder(path, folder / 'controlled', scene.info)
-    with patch('bake_layers.CyclesBake', return_value=fake):
+    with patch('bake_layers.CyclesBake', return_value=fake), \
+            patch('bake_layers.detail_ratio', wraps=detail_ratio) as ratio:
         bake_layers(scene, packed)
+    assert ratio.call_args.kwargs['level'] == {0}, 'detail keeps the light of charts with extra sky samples'
     assert high_calls == ['color', 'combined', 'raw']
     scales = {layer['kind']: layer['scale'] for layer in packed.manifest['layers']}
     assert scales['sky'] == scales['fill'] == scales['fill-env'] == scales['detail'] == 1

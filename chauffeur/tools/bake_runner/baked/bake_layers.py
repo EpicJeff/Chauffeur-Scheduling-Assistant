@@ -18,7 +18,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pack_layers import (BakeFolder, buried_edges, check_readback_limit, clip_layer, copy_receivers,
                          correct_surface, detail_ratio, fill_gutter, gutter_map, receiver_copy_map,
-                         repair_points, repair_readback, uv_double_area)
+                         repair_points, repair_readback, uv_double_area, with_copies)
 
 from point_light import LUMA, filter_point_light, noisy_points, planar_point_edges, point_noise
 from point_samples import BOUNDARY_INSET, boundary_inset, legacy_inset, unit
@@ -1154,7 +1154,7 @@ def bake_layers(data, folder):
              lamp=lamp['id'], strength=strength, power=5)
     bake.light('sky')
     sky, coverage = copied_surface('sky')
-    level = bake.resampled
+    level = with_copies(bake.resampled, copies)
     # A white sky of radiance 1 cannot light a surface above 1.
     save('sky', 'sky', sky, coverage, cap=1)
     started = perf_counter()

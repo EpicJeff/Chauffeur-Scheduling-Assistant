@@ -787,11 +787,17 @@ def correct_surface(denoised, raw, covered, factor=1, *, charts=None):
                 largestResidualChartRaw=float(chart_reference))
 
 
+def with_copies(charts, copies):
+    """Add the charts that show light copied from any of these charts."""
+    return set(charts) | {row[0] for row in copies if row[1] in charts}
+
+
 def detail_ratio(high, low, coverage, charts, *, clamp=True, level=()):
     """Compare against the coarse texels sampled at the same UV, within each chart.
 
     Charts named in `level` have better coarse light than fine light. There the
-    ratio only carries the pattern: it is scaled to leave their total light alone.
+    ratio only carries the pattern: it is scaled to leave their total light alone,
+    except for what the caller clips.
     """
     output = np.zeros_like(high)
     for chart in charts:
@@ -807,12 +813,13 @@ def detail_ratio(high, low, coverage, charts, *, clamp=True, level=()):
         x1, y1 = np.minimum(i + 1, width - 1), np.minimum(j + 1, height - 1)
         coarse_x = coarse[:, i] * (1 - u) + coarse[:, x1] * u
         reference = coarse_x[j] * (1 - v) + coarse_x[y1] * v
-        multiplier = np.divide(fine, reference, out=np.ones_like(fine), where=reference > .005)
+        lit = reference > .005
+        multiplier = np.divide(fine, reference, out=np.ones_like(fine), where=lit)
         if level and chart['id'] in level:
-            weight = reference * coverage[rect]
+            weight = reference * (coverage[rect] & lit)
             total = float((multiplier * weight).sum(dtype=np.float64))
-            if total > 0:
-                multiplier *= float(weight.sum(dtype=np.float64)) / total
+            # Without any fine light there is no pattern to carry.
+            multiplier[lit] = multiplier[lit] * float(weight.sum(dtype=np.float64)) / total if total > 0 else 1
         multiplier = np.clip(multiplier, 0, 2 if clamp else None)
         output[rect] = (multiplier * coverage[rect])[..., None]
     return output
