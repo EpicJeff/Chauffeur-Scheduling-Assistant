@@ -1108,8 +1108,8 @@ window.runGpuTests = async () => {
     dlE.dispose();
 
     // =========================================================================
-    // TEST F: Oversized 100 m lot automatically falls back to Float32 positions
-    //         while 60 m lot uses Int16 positions (< 1 mm error)
+    // TEST F: Oversized 300 m lot automatically falls back to Float32 positions
+    //         while 180 m lot uses Int16 positions (< 2 mm error)
     // =========================================================================
     const makeLotScene = span => {
         const s = new THREE.Scene();
@@ -1118,18 +1118,18 @@ window.runGpuTests = async () => {
         s.add(new THREE.Mesh(g, unlitMat));
         return s;
     };
-    const dl60 = createDaylight({renderer, scene: makeLotScene(60), plan: {}, manifest: manifestE, shadowSize: 256, share: 0});
-    dl60.update(daylightLook({look: sunOnlyLook, sunDirection: [0, 1, 0], share: 0}));
-    await drainDaylight(dl60);
-    const dl100 = createDaylight({renderer, scene: makeLotScene(100), plan: {}, manifest: manifestE, shadowSize: 256, share: 0});
-    dl100.update(daylightLook({look: sunOnlyLook, sunDirection: [0, 1, 0], share: 0}));
-    await drainDaylight(dl100);
+    const dl180 = createDaylight({renderer, scene: makeLotScene(180), plan: {}, manifest: manifestE, shadowSize: 256, share: 0});
+    dl180.update(daylightLook({look: sunOnlyLook, sunDirection: [0, 1, 0], share: 0}));
+    await drainDaylight(dl180);
+    const dl300 = createDaylight({renderer, scene: makeLotScene(300), plan: {}, manifest: manifestE, shadowSize: 256, share: 0});
+    dl300.update(daylightLook({look: sunOnlyLook, sunDirection: [0, 1, 0], share: 0}));
+    await drainDaylight(dl300);
     results.lotPacking = {
-        bytes60: dl60.stats().graphicsBytes.receiverBuffers,
-        bytes100: dl100.stats().graphicsBytes.receiverBuffers,
+        bytes180: dl180.stats().graphicsBytes.receiverBuffers,
+        bytes300: dl300.stats().graphicsBytes.receiverBuffers,
     };
-    dl60.dispose();
-    dl100.dispose();
+    dl180.dispose();
+    dl300.dispose();
 
     const mixedFixture = await mixedLot();
     const mixedClock = {now: 0};
@@ -1305,8 +1305,8 @@ def run_gpu():
 
     # Verify TEST F: 60 m lot uses Int16 positions (64 B for 4 verts + 6 indices), 100 m falls back to Float32 (88 B)
     lp = res['lotPacking']
-    assert lp['bytes60'] == 64, f'expected 64 B for 60 m Int16 plane, got {lp}'
-    assert lp['bytes100'] == 88, f'expected 88 B for 100 m Float32 plane, got {lp}'
+    assert lp['bytes180'] == 64, f'expected 64 B for 180 m Int16 plane, got {lp}'
+    assert lp['bytes300'] == 88, f'expected 88 B for 300 m Float32 plane, got {lp}'
 
     print('WebGL2 GPU daylight checks passed:', json.dumps({
         'boxInside': box['insideCount'], 'boxOutside': box['outsideCount'],

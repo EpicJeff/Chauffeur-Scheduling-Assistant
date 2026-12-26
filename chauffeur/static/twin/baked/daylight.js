@@ -30,9 +30,9 @@ const YARD_LIGHT_TEXEL_M = 0.5 * 0.3048;   // 2 texels/ft blend across patios/la
 const QUAD_NODES = [0.0694318442, 0.3300094782, 0.6699905218, 0.9305681558];
 const QUAD_WEIGHTS = [0.1739274226, 0.3260725774, 0.3260725774, 0.1739274226];
 const ZERO = [0, 0, 0];
-// Max 3D error for normalized Int16 positions (65,534 steps across span):
-// sqrt(3) * (span / 65534) / 2 <= 0.001 m => span <= ~75.67 m (0.79 mm on a 60 m lot).
-const INT16_POS_MAX_SPAN = (0.001 * 2 * 65534) / Math.sqrt(3);
+// Int16 positions move a point by at most half a step on each axis: diagonal / 65534 / 2.
+// 2 mm is far below the shadow bias (over 10 mm on a house lot) and allows a 262 m diagonal.
+const INT16_POS_MAX_DIAGONAL = 0.002 * 2 * 65534;
 const THIN_ALTITUDE_TEXELS = 2.2;
 const COVERAGE_INSET = 1 / 32;
 const EDGE_EPS = 1e-4;
@@ -1105,8 +1105,7 @@ function pagePositionTransform(pageBox) {
         };
     }
     const size = pageBox.getSize(new THREE.Vector3());
-    const maxSpan = Math.max(size.x, size.y, size.z);
-    if (Number.isFinite(maxSpan) && maxSpan <= INT16_POS_MAX_SPAN) {
+    if (size.length() <= INT16_POS_MAX_DIAGONAL) {
         const posCenter = pageBox.getCenter(new THREE.Vector3());
         const posHalfExtent = new THREE.Vector3(
             Math.max(size.x * 0.5, 1e-6),
@@ -1139,7 +1138,7 @@ function quantizeUint16(value) {
 }
 
 // Pack sorted page triangles with shared-vertex indexing and compact attributes:
-// Int16 normalized positions (or Float32 when span > ~75.7 m), Int8 normalized normals, Uint16 normalized UVs.
+// Int16 normalized positions (or Float32 for very large pages), Int8 normalized normals, Uint16 normalized UVs.
 function packSurfaceTriangles(list, transform) {
     const triCount = list.length;
     const rawVerts = triCount * 3;
