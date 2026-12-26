@@ -12,6 +12,8 @@ MIN_DISPLAY_ERROR = 2 / 255
 # Squared, so three times the grain.
 GRAIN_LIMIT = 9
 STRAY_SHARE = .02
+# Of 0 to 1: how far two passes disagree for their light. Noise stays far below.
+STRAY_DIFFERENCE = .1
 
 
 @dataclass(frozen=True)
@@ -110,16 +112,18 @@ def use_pooled(clean, raw, extra, samples):
     grain = np.square(display(raw) - display(extra)).mean(axis=-1) * BASE_SAMPLES * samples / total**2
     if len(clean) > TINY_CHART_TEXELS and (pooled_error > MIN_DISPLAY_ERROR**2
                                            or grain.max() > GRAIN_LIMIT * MIN_DISPLAY_ERROR**2):
-        light = max(float(clean.sum(dtype=np.float64)), 1e-9)
-        samples_light = float((BASE_SAMPLES * raw + samples * extra).sum(dtype=np.float64)) / total
-        gain = min(max(samples_light / light, .5), 2)
         # One stray bright path is no proof against the denoised light. It is
         # in one pass only, unlike a small real light, so judge without the
         # few texels where the two passes differ most for their light, as
-        # brighter texels are noisier too.
+        # brighter texels are noisier too. On a black wall any lit texel comes
+        # first in that order, so they must also really differ.
         difference = (np.square(display(raw) - display(extra)).sum(axis=-1)
                       / np.maximum(raw + extra, DISPLAY_FLOOR).sum(axis=-1))
-        typical = np.argsort(difference, kind='stable')[:-math.ceil(len(clean) * STRAY_SHARE)]
+        typical = difference < STRAY_DIFFERENCE
+        typical[np.argsort(difference, kind='stable')[:-math.ceil(len(clean) * STRAY_SHARE)]] = True
+        light = max(float(clean[typical].sum(dtype=np.float64)), 1e-9)
+        samples_light = float((BASE_SAMPLES * raw + samples * extra)[typical].sum(dtype=np.float64)) / total
+        gain = min(max(samples_light / light, .5), 2)
         disagreement = display_error(raw[typical], extra[typical])
         shape_error = display_error((clean * gain)[typical], extra[typical]) - disagreement * BASE_SAMPLES / total
         grain = disagreement * BASE_SAMPLES * samples / total**2

@@ -48,11 +48,19 @@ def packing():
     assert use_pooled(blurred, first, spot, 512)
     # The same with noise in both passes and a spot the denoiser removed.
     rng = np.random.default_rng(1)
-    def draw(samples):
-        shape = samples / 64 / .3**2
-        return np.repeat((room * rng.gamma(shape, 1 / shape, room.shape)).reshape(-1, 1), 3, 1)
-    kept = sum(use_pooled(np.full_like(spot, .05), draw(64), draw(512), 512) for _ in range(40))
-    assert kept >= 38, kept
+    def draw(light, samples, noise=.3):
+        shape = samples / 64 / noise**2
+        return np.repeat((light * rng.gamma(shape, 1 / shape, light.shape)).reshape(-1, 1), 3, 1)
+    for level in (.05, .002, 0.):
+        room[room < 1] = level
+        kept = sum(use_pooled(np.full_like(spot, level), draw(room, 64), draw(room, 512), 512) for _ in range(40))
+        assert kept >= 38, (level, kept)
+    # A strong stray path must not set the level the denoised light is judged at.
+    wall = np.full((14, 14), .05)
+    for _ in range(40):
+        stray = draw(wall, 512, .15)
+        stray[7] = 5
+        assert not use_pooled(np.full((196, 3), .05), draw(wall, 64, .15), stray, 512)
 
     charts = [dict(id=i, page=i // 4, rect=[32 * (i % 2), 32 * (i % 4 // 2), 28, 30])
               for i in range(13)]
