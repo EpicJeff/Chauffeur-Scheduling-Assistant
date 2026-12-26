@@ -1567,13 +1567,17 @@ async def add_no_cache_headers(request: Request, call_next):
             and response.status_code == 200
             and response.headers.get('Cache-Control') == 'private, max-age=31536000, immutable'):
         return response
+    if ((request.url.path == '/api/house/baked' or request.url.path.startswith('/api/house/baked/'))
+            and response.status_code == 200
+            and response.headers.get('Cache-Control') in ('no-cache', 'private, max-age=31536000, immutable')):
+        return response
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
-    elif ((request.url.path.startswith("/static/twin/bake/") and request.url.path.endswith(".js"))
-          or request.url.path == "/static/twin/twin_light_math.js"):
-        # The lightmap workers import their modules by relative URL, where no import
+    elif ((request.url.path.startswith(("/static/twin/bake/", "/static/twin/baked/")) and request.url.path.endswith(".js"))
+          or request.url.path in ("/static/twin/twin_light_math.js", "/static/twin/versioned.js")):
+        # The lightmap and baked light workers import their modules by relative URL, where no import
         # map applies: revalidate those (a cheap 304) so a panel never runs last
         # week's worker code against this week's page (I9).
         response.headers["Cache-Control"] = "no-cache"
@@ -9091,6 +9095,101 @@ def house_put_looks(body: dict):
         return twin_looks.save_manifest(body)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+
+
+def _baked_manifest_response(body):
+    if body is None:
+        raise HTTPException(404, 'That baked light manifest does not exist.')
+    return JSONResponse(body, headers={'Cache-Control': 'no-cache'})
+
+
+@app.get('/api/house/baked')
+def house_baked_current():
+    from services import twin_baked
+    return _baked_manifest_response(twin_baked.current())
+
+
+@app.get('/api/house/baked/{key}')
+def house_baked_manifest(key: str):
+    from services import twin_baked
+    try:
+        return _baked_manifest_response(twin_baked.manifest(key))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.put('/api/house/baked/{key}')
+def house_put_baked_manifest(key: str, body: dict):
+    from services import twin_baked
+    try:
+        return _baked_manifest_response(twin_baked.save_manifest(key, body))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get('/api/house/baked/{key}/points.bin')
+def house_baked_points(key: str):
+    from services import twin_baked
+    try:
+        data = twin_baked.read_points(key)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, 'That baked model points file does not exist.') from exc
+    return Response(data, media_type='application/octet-stream',
+                    headers={'Cache-Control': 'private, max-age=31536000, immutable'})
+
+
+@app.put('/api/house/baked/{key}/points.bin')
+async def house_put_baked_points(key: str, request: Request):
+    from services import twin_baked
+    try:
+        twin_baked.check_key(key)
+        data = await _baked_upload(request, 'points file')
+        await asyncio.to_thread(twin_baked.save_points, key, data)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except twin_baked.LayerConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {'bytes': len(data)}
+
+
+async def _baked_upload(request, kind):
+    from services import twin_baked
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > twin_baked.MAX_UPLOAD_BYTES:
+            raise HTTPException(413, f'A single baked light {kind} upload can be at most 64 MB.')
+        data.extend(chunk)
+    return data
+
+
+@app.get('/api/house/baked/{key}/{layer}.png')
+def house_baked_layer(key: str, layer: str):
+    from services import twin_baked
+    try:
+        data = twin_baked.read_layer(key, layer)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, 'That baked light layer does not exist.') from exc
+    return Response(data, media_type='image/png',
+                    headers={'Cache-Control': 'private, max-age=31536000, immutable'})
+
+
+@app.put('/api/house/baked/{key}/{layer}.png')
+async def house_put_baked_layer(key: str, layer: str, request: Request):
+    from services import twin_baked
+    try:
+        twin_baked.check_key(key)
+        twin_baked.check_layer(layer)
+        data = await _baked_upload(request, 'layer')
+        await asyncio.to_thread(twin_baked.save_layer, key, layer, data)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except twin_baked.LayerConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {'bytes': len(data)}
 
 
 @app.get('/api/house/bakes')

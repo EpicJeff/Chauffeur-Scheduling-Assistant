@@ -36,6 +36,31 @@ const devices=[
  {device_id:'solar',name:'Solar',kind:'power',entity_id:'sensor.solar_power',state:'2000',attributes:{device_class:'power',unit_of_measurement:'W'}},
  {device_id:'panel',name:'Panel',kind:'power',entity_id:'sensor.house_power',state:'2000',attributes:{device_class:'power',unit_of_measurement:'W'}}];
 function tagged(t,tag){const out=[];t.view.scene.traverse(o=>{if(o.userData[tag])out.push(o);});return out;}
+check('Cycles export excludes the mounted bulb and line glow',async()=>{
+ const rows={'light.a':[
+  {id:'point',shape:'point',ref:'absolute',at:[0,0,5]},
+  {id:'strip',shape:'line',ref:'absolute',at:[0,0,4],path:[[0,0,4],[3,0,4]],width_in:1}
+ ]};
+ const t=await rig({devices:[devices[0]],layoutExtra:{light_fixtures:rows}});
+ try{
+  t.live.setMode('lights');
+  const root=t.view.scene, plan=t.view.plan;
+  const {bakedAtlas}=await import(file('static/twin/baked/layout.js'));
+  const {modelCopies,placePoints}=await import(file('static/twin/baked/model_points.js'));
+  const {exportScene}=await import(file('static/twin/baked/scene_export.js'));
+  const bulb=tagged(t,'bulb')[0], glow=tagged(t,'fixtureGlow')[0];
+  assert.ok(bulb?.isMesh && glow?.isMesh);
+  async function exported(){
+   const atlas=bakedAtlas(root,plan), copies=await modelCopies(root,plan);
+   return (await exportScene({root,plan,atlas,copies,points:placePoints(copies,{page:1024}),lamps:t.live.lights()})).scene;
+  }
+  const mounted=await exported();
+  bulb.removeFromParent();glow.removeFromParent();
+  const bare=await exported();
+  assert.deepEqual(mounted.groups,bare.groups);
+  assert.equal(mounted.inputs,bare.inputs);
+ }finally{t.cleanup();}
+});
 check('model_glow_follows_entity_without_bulb_spheres',async()=>{
  const model={id:'fixture:model',shape:'model',model:'sconce',at:[0,0,5],ref:'absolute',model_frame:{anchors:[
   {id:'one',kind:'light',at:[0,1,0],dir:[0,-1,0]}, {id:'two',kind:'light',at:[1,1,0],dir:[0,-1,0]}]}};

@@ -1,3 +1,4 @@
+import { markLiveOverlay } from '../baked/scene_membership.js';
 import { twinAttention } from '../palette.js';
 import * as THREE from 'three';
 import { LUCIDE } from '../../vendor/lucide/icons.js';
@@ -49,7 +50,7 @@ const numeric = row => row?.state != null && String(row.state).trim()!=='' && Nu
 // Mounted once by the live keeper, including a house with no HA. The live
 // state is read at draw time, so pushes and layer recovery use the same path.
 export function mountCars({view, live = () => view.live, modelLoader = loadModel}) {
-  const root=new THREE.Group();root.userData.twinCars=true;view.scene.add(root);
+  const root=new THREE.Group();root.userData.twinCars=true;view.scene.add(markLiveOverlay(root));
   const labels=document.createElement('div');labels.className='twin-car-labels';document.body.append(labels);
   const sheet=document.createElement('aside');sheet.className='twin-car-sheet';sheet.hidden=true;sheet.setAttribute('role','dialog');document.body.append(sheet);
   const events=new AbortController(),textures=new Map(),rows=new Map();let selected=null,stopped=false;

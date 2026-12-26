@@ -1,3 +1,4 @@
+import { markLiveOverlay } from '../baked/scene_membership.js';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { FT } from '../twin_light_math.js';
@@ -40,7 +41,7 @@ export function createFixtureGlow(scene, emitter, gain = 1) {
   let bucket = '0,0,0', paletteKey = '';
   const mesh = new THREE.Mesh(geometry, materialFor(bucket, [0, 0, 0])); mesh.visible = false; mesh.userData.fixtureGlow = emitter.fixture_id;
   if (emitter.shape === 'area') { mesh.position.copy(fixturePoint(emitter.at)); mesh.quaternion.copy(fixtureRotation(emitter)); }
-  scene.add(mesh);
+  scene.add(markLiveOverlay(mesh));
   function release() {
     if (!bucket) return;
     const entry = materials.get(bucket);

@@ -66,6 +66,7 @@ import { installPlantWind } from './sky/wind.js';
 import { installStageHaze, startEnvironmentFrame } from './sky/stage_haze.js';
 import { installCloudShadow } from './sky/cloud_shadow.js';
 import { installWeatherSurface } from './sky/weather_surface.js';
+import { INDOOR_ENV_SHARE, INDOOR_ENV_MATERIALS } from './sky/indoor_environment.js';
 import { createRoofWater, eaveRunoff } from './sky/roof_water.js';
 import { seasonState, createSeasonPreview, installSeasons } from './sky/seasons.js';
 import { createPrecipitation } from './sky/precipitation.js';
@@ -1130,7 +1131,6 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   // irradiance x ground albedo) that vertical faces already get. Open up = 1,
   // vertical = .5 (stock hemisphere), covered up = 1 - cover, so the cover
   // block adds cover x (ground - sky) via stageRing[6..8].w.
-  const INDOOR_SKY = .3, INDOOR = new Set(['interior_wall', 'floor', 'ceiling']);
   let indoorSky = null;
   function applyIndoorSky() {
     let roofFade = 1;
@@ -1154,14 +1154,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // because the bake and the level fades swap in copies of their own.
     indoorSky ??= Object.values(twin.groups.levels).map(group => {
       const meshes = [];
-      group.traverse(o => { if ([].concat(o.material || []).some(m => INDOOR.has(m.name))) meshes.push(o); });
+      group.traverse(o => { if ([].concat(o.material || []).some(m => INDOOR_ENV_MATERIALS.has(m.name))) meshes.push(o); });
       return { id: group.userData.buildingId, meshes };
     });
     const map = state.unlit ? null : environment;
     for (const { id, meshes } of indoorSky) {
       const roofed = viewing ? viewing.roofAlpha(id) : +twin.groups.roof.visible;
-      const share = (timeLook?.environment ?? 0) * (1 + (INDOOR_SKY - 1) * roofed);
-      for (const mesh of meshes) for (const m of [].concat(mesh.material)) if (INDOOR.has(m.name)) { m.envMap = map; m.envMapIntensity = share; }
+      const share = (timeLook?.environment ?? 0) * (1 + (INDOOR_ENV_SHARE - 1) * roofed);
+      for (const mesh of meshes) for (const m of [].concat(mesh.material)) if (INDOOR_ENV_MATERIALS.has(m.name)) { m.envMap = map; m.envMapIntensity = share; }
     }
   }
   const soundMachines = [], soundStates = {};

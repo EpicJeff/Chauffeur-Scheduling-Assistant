@@ -6,6 +6,7 @@ import { FT } from '../twin_light_math.js';
 import { groundAt, buildingBase, inPolygon } from '../twin_ground.js';
 import { roomData } from './atlas.js';
 import { fingerprint } from './geometry_key.js';
+import { taskYielder } from '../task_yielder.js';
 
 export const INDOOR_SPACING_FT = 1;
 export const INDOOR_SPACING = INDOOR_SPACING_FT * FT;
@@ -294,31 +295,11 @@ export function insideMask(points, bvh, layout, indices = null) {
 
 export const GRID_MASK_SLICE_MS = 1;
 
-// One channel per mask operation, reused across slices and closed on every exit.
-// MessageChannel tasks do not inherit the nested-timer clamp.
-function gridYielder() {
-  let channel = null, resume = null;
-  return {
-    yield() {
-      if (globalThis.scheduler?.yield) return globalThis.scheduler.yield();
-      if (typeof globalThis.MessageChannel === 'function') {
-        if (!channel) {
-          channel = new globalThis.MessageChannel();
-          channel.port1.onmessage = () => { const done = resume; resume = null; done(); };
-        }
-        return new Promise(resolve => { resume = resolve; channel.port2.postMessage(0); });
-      }
-      return new Promise(resolve => setTimeout(resolve, 0));
-    },
-    dispose() { channel?.port1.close(); channel?.port2.close(); },
-  };
-}
-
 // cache: 0 unknown, 1 valid, 2 invalid. Never scan unrelated layout points.
 // Check lease/pause/cancellation once per slice; scheduling is owned here.
 export async function maskGridIndices(points, bvh, layout, indices, cache, checkpoint) {
   let maskMs = 0, maskMaxMs = 0, maskPoints = 0, maskSlices = 0, maskYields = 0, next = 0;
-  const yielder = gridYielder();
+  const yielder = taskYielder();
   const skipKnown = () => { while (next < indices.length && cache[indices[next]] !== 0) next++; };
   try {
     skipKnown();

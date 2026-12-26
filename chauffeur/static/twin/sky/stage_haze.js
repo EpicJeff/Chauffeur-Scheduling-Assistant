@@ -8,12 +8,27 @@ const hooks = new WeakMap();
 // independently, but must not mistake each other's hook for a new base hook.
 const appliedPatches=new WeakMap();
 const inheritedBindings = new WeakMap();
+
+// A different shading model can reuse environment uniforms without inheriting
+// the source's light, shadow or reflection shader.
+export function environmentBindings(material) {
+  const hook = material.onBeforeCompile, source = hooks.get(hook);
+  return {
+    base: source?.compile || hook,
+    bindings: new Map([...(source?.inherited || inheritedBindings.get(hook) || []), ...(source?.bindings || [])]),
+  };
+}
 // A wrapper that calls the previous hook already contains its environment
 // patches. Keep that provenance when adding another effect.
 export function inheritEnvironmentBindings(material, before) {
   const source = hooks.get(before);
   const bindings = source ? new Map([...(source.inherited || []), ...source.bindings]) : inheritedBindings.get(before);
   if (bindings) inheritedBindings.set(material.onBeforeCompile, bindings);
+}
+// For a hook that applies environment patches itself. Binding one of these again
+// would change the program key and throw away a warmed program.
+export function ownEnvironmentBindings(material, bindings) {
+  inheritedBindings.set(material.onBeforeCompile, new Map(bindings));
 }
 
 function sameUniforms(a, b) {

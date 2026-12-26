@@ -2,6 +2,7 @@
 
 **Living specification. Current through v2.499.1222 (2026-12-26).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
+<<<<<<< HEAD
 **v2.499.1222 (2026-12-26, node tests incl. roof-drainage, wall-coverage, coplanar and gable-detail gates over every traced template, plus template street bakes; manager look in Chrome on the demo street against the source photos; NOT device-verified): no roof on a traced neighbour drains into a taller part of its own house.**
 
 Design `docs/design/twin-neighbourhood.md` piece 4 "Houses from real plans", plan task 38. Six houses change, by their traces only.
@@ -15,6 +16,16 @@ Design `docs/design/twin-neighbourhood.md` piece 4 "Houses from real plans", pla
 - **Gates.** The drainage gate surveys exposed siding wherever it stands above a roof, with or without a wall line below, and counts a fall only when water from roof open to the sky reaches it. It finds none on the 24 traced houses at three depths, and its list of allowed falls is gone. A new check in the gable-detail gate requires each eave to cover the outer face of its bearing wall. The one listed end is on `suburban_1990s_e`, where `portico-roof` and `upper-cross` fully cover the garage roof end. The wall gate accepts a roof joint that baked shingles cover and counts a porch roof slab as closed only where shingles cover it and the wall reaches it.
 - **Cost.** Triangles / draws at authored size: split-level B 19,174 / 9 (was 19,200 / 9), neo-traditional B 8,812 / 9 (was 9,695 / 9), garage-forward A 13,148 / 12 (was 13,307 / 12), 1990s B 13,540 / 12 (was 13,437 / 12), neo-traditional D 13,009 / 10 (was 13,485 / 10). No generator, bake or household change and no lighting rebake is needed.
 - **Known gaps.** `split_level_b`'s rear gable shows a step above the bedroom roof: plain siding on the left, battened wall standing slightly proud on the right, where the photo has one flat battened face. Gable infill cannot carry battens yet. The rear of `neo_traditional_b` is inferred; no photo shows it.
+=======
+**v2.499.1222 (2026-12-26, node and Python tests, a real lamp bake and before/after night pictures on High on a copy of the owner's house on the dev PC, NOT device-verified): surfaces finished with another role's material get their baked lamp light.**
+
+- **The fault:** a surface finished with a material that belongs to another role (a cabinet or mantel in the trim paint, a stainless backsplash) found no place in the light map, so High showed it without baked lamp light.
+- **Now** `static/twin/bake/bindings.js` pairs such faces by shape and place as well as by material. A face covered only in part keeps its whole area. A face shared by two roles with real overlap is still refused rather than lit from the wrong one.
+- **Measured** on the owner's house: drawn triangles without a light map, trees left out, went from 3,076 to 12. The clearest gain is the living room mantel under a lit TV. The kitchen cabinets look the same.
+- **One more bake:** lamps that reach such a surface are baked once more after the update. Houses without refinished surfaces keep every baked lamp.
+- **Known limit:** the hidden cut-wall copies of doors and window frames still have no baked light.
+- **Not switched on:** the parts of the coming Baked tier are in the code, but no setting selects it.
+>>>>>>> main
 
 **v2.499.1221 (2026-12-25, node and Python tests, real bakes and night pictures on a copy of the owner's house on the dev PC, NOT device-verified): lighting baked on the PC includes the shadows of placed models.**
 
