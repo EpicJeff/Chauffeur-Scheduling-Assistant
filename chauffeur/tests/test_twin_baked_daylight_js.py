@@ -678,7 +678,8 @@ GPU_HTML = r"""<!DOCTYPE html>
 {
   "imports": {
     "three": "/vendor/three-r187/three.module.js",
-    "three/addons/": "/vendor/three-r187/addons/"
+    "three/addons/": "/vendor/three-r187/addons/",
+    "@dgreenheck/ez-tree": "/vendor/ez-tree/ez-tree.es.js"
   }
 }
 </script>
@@ -688,6 +689,8 @@ import * as THREE from 'three';
 import {createDaylight, daylightLook} from '/twin/baked/daylight.js';
 import {createLightSum} from '/twin/baked/sum.js';
 import {handCardGeometry} from '/twin/hand_plant_scene.js';
+import {buildYard} from '/twin/twin_yard.js';
+import {installSeasons, seasonState} from '/twin/sky/seasons.js';
 import {modelCopies, placePoints} from '/twin/baked/model_points.js';
 import {packPoints, compressPoints} from '/twin/baked/point_map.js';
 import {readPoints} from '/twin/baked/point_reader.js';
@@ -1361,56 +1364,23 @@ window.runGpuTests = async () => {
     thin.dispose();
 
     // =========================================================================
-    // TEST G: Plant card crown shadow area for high sun (69 deg) and low sun (26 deg)
-    // A circular crown card (side + top-down alpha disc) must cast a full crown
-    // shadow instead of a thin crossed-plane star/propeller.
+    // TEST G: Real geometry plant casters in Baked tier:
+    //  1) Plant pictures NEVER cast shadows in Baked.
+    //  2) Real generated tree geometry casts full shadows at 69 deg and 26 deg.
+    //  3) Leaf drop thins the shadow in autumn/spring and casts bare branches in winter.
+    //  4) Spreading plant caster draws over multiple steps produces identical shadow.
     // =========================================================================
-    function makeDiscTexture(size, radiusFrac, cyFrac = 0.5) {
-        const data = new Uint8Array(size * size * 4);
-        for (let y = 0; y < size; y++) {
-            for (let x = 0; x < size; x++) {
-                const u = (x + 0.5) / size - 0.5;
-                const v = (y + 0.5) / size - cyFrac;
-                const inside = (u * u + v * v) <= radiusFrac * radiusFrac;
-                const i = (y * size + x) * 4;
-                data[i] = 60; data[i + 1] = 120; data[i + 2] = 45;
-                data[i + 3] = inside ? 255 : 0;
-            }
-        }
-        const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
-        tex.minFilter = THREE.LinearFilter;
-        tex.magFilter = THREE.LinearFilter;
-        tex.needsUpdate = true;
-        return tex;
-    }
-    const sideDisc = makeDiscTexture(64, 0.35, 0.62);
-    const topDisc = makeDiscTexture(64, 0.38, 0.50);
-    const plantGroundScene = new THREE.Scene();
-    const pg = makePlane(24, 24, 0.05, 0.05, 0.95, 0.95, 0);
-    pg.rotateX(-Math.PI / 2);
-    plantGroundScene.add(new THREE.Mesh(pg, solidMat));
-    const cardMat = new THREE.MeshStandardMaterial({
-        name: 'plant card: TestCrown', map: sideDisc, alphaTest: 0.45, side: THREE.DoubleSide,
-    });
-    cardMat.userData.seasonCardAtlas = 0;
-    cardMat.userData.plantTopShadowMap = topDisc;
-    cardMat.userData.plantCrownCenterFrac = 0.62;
-    const cardGeo = handCardGeometry(1.0);
-    const cardMesh = new THREE.Mesh(cardGeo, cardMat);
-    cardMesh.scale.setScalar(6);
-    cardMesh.position.set(0, 0, 0);
-    plantGroundScene.add(cardMesh);
-
-    const plantShadowAreas = {};
+    const FT = 0.3048;
     const texelArea = (24 / (0.9 * page)) ** 2;
-    for (const [label, deg] of [['high69', 69], ['low26', 26]]) {
+    async function measureShadowArea(sceneObj, planObj, deg, {plantTrisPerStep} = {}) {
         const rad = deg * Math.PI / 180;
         const az = 35 * Math.PI / 180;
         const dir = [Math.cos(rad) * Math.cos(az), Math.sin(rad), Math.cos(rad) * Math.sin(az)];
         const dlP = createDaylight({
-            renderer, scene: plantGroundScene, plan: {},
+            renderer, scene: sceneObj, plan: planObj,
             manifest: {page, pages: 1, vertexPages: 0, models: [], layers: []},
-            shadowSize: 512, share: 0,
+            shadowSize: 1024, share: 0,
+            ...(plantTrisPerStep ? {plantTrisPerStep} : {}),
         });
         dlP.update(daylightLook({look: sunOnlyLook, sunDirection: dir, share: 0}));
         await drainDaylight(dlP);
@@ -1428,15 +1398,75 @@ window.runGpuTests = async () => {
                 if (pxP[(y * page + x) * 4] < litVal * 0.5) shadedTexels++;
             }
         }
-        plantShadowAreas[label] = shadedTexels * texelArea;
+        const stats = dlP.stats();
         sumP.dispose();
         dlP.dispose();
+        return {area: shadedTexels * texelArea, stats};
     }
-    sideDisc.dispose();
-    topDisc.dispose();
+
+    // G1: Plant picture WITHOUT real caster MUST cast zero shadow
+    const picOnlyScene = new THREE.Scene();
+    const pg0 = makePlane(24, 24, 0.05, 0.05, 0.95, 0.95, 0);
+    pg0.rotateX(-Math.PI / 2);
+    picOnlyScene.add(new THREE.Mesh(pg0, solidMat));
+    const opaqueTex = new THREE.DataTexture(new Uint8Array([80, 140, 60, 255]), 1, 1, THREE.RGBAFormat);
+    opaqueTex.needsUpdate = true;
+    const cardMat = new THREE.MeshStandardMaterial({
+        name: 'plant card: TestCrown', map: opaqueTex, alphaTest: 0.45, side: THREE.DoubleSide,
+    });
+    cardMat.userData.seasonCardAtlas = 0;
+    const cardGeo = handCardGeometry(1.0);
+    const cardMesh = new THREE.Mesh(cardGeo, cardMat);
+    cardMesh.scale.setScalar(6);
+    picOnlyScene.add(cardMesh);
+    const picOnlyRes = await measureShadowArea(picOnlyScene, {}, 69);
+    opaqueTex.dispose();
     cardGeo.dispose();
     cardMat.dispose();
-    results.plantShadowAreas = plantShadowAreas;
+
+    // G2 + G3 + G4: Real generated Oak Medium via buildYard(..., {bakedPlantCards: true})
+    const treePlan = {
+        buildings: [],
+        site: {
+            lot: [[-40, -40], [40, -40], [40, 40], [-40, 40]],
+            planting: [{id: 'oak-g', preset: 'Oak Medium', at: [0, 0], height: 22, seed: 5}],
+        },
+    };
+    const treeScene = new THREE.Scene();
+    const pg1 = makePlane(24, 24, 0.05, 0.05, 0.95, 0.95, 0);
+    pg1.rotateX(-Math.PI / 2);
+    treeScene.add(new THREE.Mesh(pg1, solidMat));
+    const {group: treeYard} = await buildYard(treePlan, {materials: {}}, 'low', {
+        viewing: true, renderer, canPrebake: () => false, bakedPlantCards: true,
+    });
+    for (const c of [...treeYard.children]) if (c.userData.yardPart !== 'plants') treeYard.remove(c);
+    treeYard.scale.setScalar(FT);
+    treeScene.add(treeYard);
+    const treeSeasons = installSeasons(treeScene);
+    treeSeasons.prepare(treeScene);
+
+    treeSeasons.update(seasonState(new Date(), 40, {}, {preview: 'summer'}));
+    const high69Summer = await measureShadowArea(treeScene, treePlan, 69);
+    const low26Summer = await measureShadowArea(treeScene, treePlan, 26);
+    // Multi-step spread with tiny triangle budget (5000 tris/step -> multiple batches) must produce same shadow
+    const low26Spread = await measureShadowArea(treeScene, treePlan, 26, {plantTrisPerStep: 5000});
+    // Leaf drop: half presence thins shadow; winter bare branches keep non-zero branch shadow
+    treeSeasons.update(seasonState(new Date(), 40, {}, {preview: 'spring'})); // presence = 0.5
+    const low26Spring = await measureShadowArea(treeScene, treePlan, 26);
+    treeSeasons.update(seasonState(new Date(), 40, {}, {preview: 'winter'})); // presence = 0.0
+    const low26Winter = await measureShadowArea(treeScene, treePlan, 26);
+    treeYard.userData.releasePlants?.();
+
+    results.realPlantCasters = {
+        picOnlyArea: picOnlyRes.area,
+        high69Summer: high69Summer.area,
+        low26Summer: low26Summer.area,
+        low26Spread: low26Spread.area,
+        spreadBatches: low26Spread.stats.plantCasters.batches,
+        low26Spring: low26Spring.area,
+        low26Winter: low26Winter.area,
+        plantStats: low26Summer.stats.plantCasters,
+    };
 
     reader.dispose();
     await multiTileLampEdits(renderer);
@@ -1563,13 +1593,16 @@ def run_gpu():
     assert lp['bytes180'] == 64, f'expected 64 B for 180 m Int16 plane, got {lp}'
     assert lp['bytes300'] == 88, f'expected 88 B for 300 m Float32 plane, got {lp}'
 
-    # Verify TEST G: Plant card crown casts full crown-area shadow at both 69 deg (high) and 26 deg (low) sun
-    # Disc radius = 0.38 * 6 = 2.28 m -> top-down area = pi * 2.28^2 = 16.33 m^2.
-    # Side disc radius = 0.35 * 6 = 2.10 m -> area projected at 26 deg = pi * 2.1^2 / sin(26 deg) = 31.6 m^2.
-    # Crossed vertical planes without top-down/billboarding would cast < 6 m^2 at 69 deg!
-    psa = res['plantShadowAreas']
-    assert 11.5 <= psa['high69'] <= 24.0, f'High sun (69 deg) plant crown shadow area wrong: {psa}'
-    assert 22.0 <= psa['low26'] <= 44.0, f'Low sun (26 deg) plant crown shadow area wrong: {psa}'
+    # Verify TEST G: Real geometry plant casters (no picture casts, leaf drop, multi-step spreading)
+    rpc = res['realPlantCasters']
+    assert rpc['picOnlyArea'] == 0.0, f'Plant picture must NEVER cast in Baked: {rpc}'
+    assert rpc['plantStats']['triangles'] > 10000 and rpc['plantStats']['uniqueGeometries'] >= 2, rpc
+    assert rpc['high69Summer'] >= 10.0, f'High sun (69 deg) real tree shadow too small: {rpc}'
+    assert rpc['low26Summer'] >= 25.0, f'Low sun (26 deg) real tree shadow too small: {rpc}'
+    assert rpc['spreadBatches'] >= 2, f'Expected multi-step plant caster batches: {rpc}'
+    assert abs(rpc['low26Spread'] - rpc['low26Summer']) < 0.5, f'Multi-step spreading altered shadow: {rpc}'
+    assert rpc['low26Spring'] < rpc['low26Summer'] * 0.92, f'Leaf drop (spring 0.5) did not thin shadow: {rpc}'
+    assert 1.5 < rpc['low26Winter'] < rpc['low26Spring'], f'Bare winter tree must cast branch shadow only: {rpc}'
 
     print('WebGL2 GPU daylight checks passed:', json.dumps({
         'boxInside': box['insideCount'], 'boxOutside': box['outsideCount'],

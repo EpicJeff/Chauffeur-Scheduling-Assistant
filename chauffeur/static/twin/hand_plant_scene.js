@@ -46,6 +46,12 @@ function instances(parent, entries) {
     mesh.userData.kind = 'planting';
     mesh.userData.plantInstances = bucket.map(({entry}) => ({...entry.carrier.userData,yardPlantIndex:entry.index}));
     mesh.userData.instances = mesh.userData.plantInstances;
+    if (bucket.some(({entry}) => entry.casterPlacement)) {
+      Object.defineProperty(mesh.userData, 'plantCasterPlacements', {
+        value: bucket.map(({entry}) => entry.casterPlacement || null),
+        configurable: true,
+      });
+    }
     if(first.mirrored && source.index){
       const renderIndex=geometry.index;
       // CPU ray tests already invert each instance transform and need the
@@ -121,7 +127,28 @@ export async function instanceHandPlants(group, entries, {tier, cardFor, mats, g
         holder.updateMatrix();
         cacheModelMaterials(holder,'plant-card-instance:'+entry.look.key+':'+entry.look.seasonKind+':'+entry.seed+':'+objectMaterialKey(entry.p,entry.id),getMaterials(cell));
         part.updateMatrix();
-        cardEntries.push({...entry,generation:null,matrix:offset.clone().multiply(holder.matrix),meshes:[part]});
+        let casterPlacement = null;
+        const caster = card.material.userData?.plantCaster;
+        if (caster) {
+          // Exact same matrix High computes in twin_yard.js (scale, tilt, mirror, seeded facing, baseOffset).
+          const bounds = caster.bounds, h = bounds.max.y - bounds.min.y, scale = entry.p.height / Math.max(0.01, h);
+          const mObj = new THREE.Object3D();
+          mObj.scale.setScalar(scale);
+          applyObject(mObj, entry.p, {units: 1});
+          const baseOffset = -bounds.min.y * scale * (entry.p.scale ?? 1) * (entry.p.scale_axes?.[1] ?? 1);
+          mObj.position.copy(entry.position);
+          mObj.position.y -= entry.carrier.userData.plantBaseOffset || 0;
+          mObj.position.y += baseOffset;
+          mObj.rotateY((entry.p.seed || 0) * 2.39996);
+          mObj.updateMatrix();
+          casterPlacement = {
+            caster,
+            matrix: offset.clone().multiply(mObj.matrix),
+            material: part.material,
+            castsShadow: entry.p.casts_shadow !== false,
+          };
+        }
+        cardEntries.push({...entry,generation:null,matrix:offset.clone().multiply(holder.matrix),meshes:[part],casterPlacement});
         if (low && card.seasonLeaves && !entry.carrier.seasonLeaves) {
           const data=card.seasonLeaves,h=entry.p.height;
           // Particle emitters read this metadata; transforms and hues live on
