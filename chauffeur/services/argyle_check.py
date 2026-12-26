@@ -34,7 +34,7 @@ class Recorder:
     def skip(self, name, args):
         self.skipped.append({'name': name, 'args': deepcopy(args)})
         result = {'status': 'error',
-                  'message': f'Not run in check mode: {name} would change the house.'}
+                  'message': f'The check skipped {name}. It was not tried and did not fail.'}
         self.record(name, args, False, result)
         return result
 

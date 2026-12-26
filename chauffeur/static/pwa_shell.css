@@ -1654,6 +1654,10 @@ html[data-audience="adult"] #pwa-home .ah-meal-media {
   overflow: hidden;
   background: var(--pwa-msg-soft);
 }
+html[data-audience="adult"] #pwa-home .ah-meal-media[hidden],
+html[data-audience="adult"] #pwa-home .ah-meal-dish-thumb[hidden] {
+  display: none;
+}
 html[data-audience="adult"] #pwa-home .ah-meal-photo {
   width: 100%;
   height: 100%;
@@ -1828,6 +1832,31 @@ html[data-audience="adult"] #pwa-home :is(.ah-host-framed, .ah-sheet-framed) :is
   background: var(--pwa-msg-soft);
   border: 0;
   border-radius: 16px;
+}
+@keyframes ah-row-spin {
+  to { transform: rotate(360deg); }
+}
+html[data-audience="adult"] #pwa-home :is(.ah-summary-day, .ah-summary-days) .pwa-agenda-row[aria-busy="true"] {
+  background: color-mix(in srgb, var(--pwa-accent) 10%, var(--pwa-msg-soft));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pwa-accent) 32%, transparent);
+  cursor: progress;
+}
+html[data-audience="adult"] #pwa-home :is(.ah-summary-day, .ah-summary-days) .pwa-agenda-row[aria-busy="true"]::after {
+  content: '';
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--pwa-accent) 28%, transparent);
+  border-top-color: var(--pwa-accent);
+  animation: ah-row-spin .8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-audience="adult"] #pwa-home :is(.ah-summary-day, .ah-summary-days) .pwa-agenda-row[aria-busy="true"]::after {
+    animation: none;
+    border-color: var(--pwa-accent);
+    opacity: .6;
+  }
 }
 html[data-audience="adult"] #pwa-home .ah-host-framed #action-sheet-content,
 html[data-audience="adult"] #pwa-home .ah-sheet-framed #action-sheet-content {

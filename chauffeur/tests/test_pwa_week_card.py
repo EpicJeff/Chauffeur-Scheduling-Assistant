@@ -137,10 +137,70 @@ async function run() {
   resolve({ok:true,json:async()=>payload}); await tick(); assert.equal(host.children.length,0);
   w.fetch = async()=>({ok:false});
   undo = w.PwaCards.summary('day',host,params); await tick();
-  assert.equal(host.querySelector('[role=status]').textContent,'Could not load these days.'); undo();
+  assert.equal(host.querySelector('[role=status]').textContent,'Could not load these days.');
+  const retryWeek = [...host.querySelectorAll('button')].find(b=>b.textContent==='Try again');
+  assert(retryWeek, 'failed week card must show Try again');
+  w.fetch = async()=>({ok:true,json:async()=>payload});
+  retryWeek.click(); await tick();
+  assert.equal(host.querySelector('.ah-summary-head').textContent,'Wed 9 – Sat 19');
+  undo();
   w.fetch = async()=>{throw new Error('offline')};
   undo = w.PwaCards.summary('day',host,params); await tick();
-  assert.equal(host.querySelector('[role=status]').textContent,'Could not load these days.'); undo();
+  assert.equal(host.querySelector('[role=status]').textContent,'Could not load these days.');
+  assert([...host.querySelectorAll('button')].some(b=>b.textContent==='Try again'));
+  undo();
+
+  // Family week: reads api/family/days, draws names + driver meta, headings open day with scope:family, inert rows, 3 states
+  const familyPayload = {
+    scope: 'family', start: date(9), end: date(15),
+    days: [
+      { date: date(9), rows: [row(9, 'Soccer match', { meta: 'Casey · Avery driving', names: ['Casey'] })] },
+      { date: date(10), rows: [row(10, 'Piano lesson', { kind: 'session', meta: 'Pip · Open chords', names: ['Pip'] })] },
+      ...Array.from({length: 5}, (_, i) => ({ date: date(11 + i), rows: [] })),
+    ],
+  };
+  let famUrls = [];
+  let famResolve;
+  w.fetch = url => { famUrls.push(url); return new Promise(r => { famResolve = r; }); };
+  undo = w.PwaCards.summary('day', host, { date: 'today', through: date(15), scope: 'family' });
+  assert.equal(host.querySelector('[role=status]').textContent, 'Loading family week…');
+  famResolve({ ok: false, status: 500 }); await tick();
+  assert.equal(host.querySelector('[role=status]').textContent, 'Could not load these days.');
+  const famRetry = [...host.querySelectorAll('button')].find(b => b.textContent === 'Try again');
+  assert(famRetry, 'failed family week must offer Try again');
+  w.fetch = async url => { famUrls.push(url); return { ok: true, json: async () => familyPayload }; };
+  famRetry.click(); await tick();
+  assert.deepEqual(famUrls, [
+    'ingress/api/family/days?start=2026-12-09&end=2026-12-15',
+    'ingress/api/family/days?start=2026-12-09&end=2026-12-15',
+  ]);
+  assert.equal(host.querySelector('.ah-summary-head').textContent, 'Family week');
+  assert(host.textContent.includes('Casey · Avery driving'), host.textContent);
+  assert(host.textContent.includes('Pip · Open chords'), host.textContent);
+  assert.equal(host.querySelector('.ah-days-block .pwa-row-main'), null, 'family week rows must stay inert');
+  let famOpened = null;
+  const onFamOpen = e => { famOpened = e.detail; };
+  host.addEventListener('pwa-card-open', onFamOpen);
+  host.querySelector('.ah-days-head').click();
+  assert.deepEqual(famOpened, { card: 'day', params: { date: date(9), scope: 'family' } });
+  host.removeEventListener('pwa-card-open', onFamOpen);
+  undo();
+
+  // Family custom range heading
+  undo = w.PwaCards.summary('day', host, { date: date(9), through: date(19), scope: 'family' }); await tick();
+  assert.equal(host.querySelector('.ah-summary-head').textContent, 'Family · Wed 9 – Sat 19');
+  undo();
+
+  // Escaping quotes and </script> in titles inside range actions
+  const hostileTitle = `Mom's "big" </script><img src=x onerror=bad()>`;
+  w.fetch = async () => ({ ok: true, json: async () => ({ days: [{ date: date(9), rows: [row(9, hostileTitle, { event_id: 'ev-hostile' })] }] }) });
+  undo = w.PwaCards.summary('day', host, { date: date(9), through: date(9) }); await tick();
+  assert.equal(host.querySelectorAll('img').length, 0, 'hostile title must not inject HTML');
+  assert(!host.innerHTML.includes('</script>'), 'generated action must escape </script>');
+  host.querySelector('.pwa-row-main').click();
+  assert.equal(w.rideAction[0], 'ev-hostile');
+  assert.equal(w.rideAction[1], hostileTitle);
+  undo();
 
   // Argyle home can mount before applyRoleTabs unhides My Day.
   w.PwaHome = {isOpen:()=>true};
@@ -166,7 +226,8 @@ async function run() {
   w.pwaRenderBrief = () => {};
   w.pwaBriefSelectDate = date => { selected++;
     d.getElementById('myday-content').innerHTML = `<section class="pwa-brief-schedule" data-date="${date}"><div class="pwa-brief-day"></div></section>`; };
-  undo = w.PwaCards.summary('day',host,{date:'today'});
+  w.fetch = async()=>({ok:true,json:async()=>({days:[{date:date(9),rows:[]}]})});
+  undo = w.PwaCards.summary('day',host,{date:'today'}); await tick();
   assert.equal(selected,1); assert.equal(prepared,1);
   assert(host.querySelector('.ah-summary-day')); assert(!host.querySelector('.ah-summary-days')); undo();
   undo = w.PwaCards.mount('day',host,{date:'today'});

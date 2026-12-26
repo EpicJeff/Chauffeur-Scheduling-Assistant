@@ -166,6 +166,7 @@ def get_calendar_events(start_date: str, end_date: str, spoken: bool = False,
     this tool offered no way to ask for one person's drives.
     """
     from services.storage import get_all_drivers, get_all_members
+    from services.day_range import time_label_for
     import re
     from dateutil.parser import parse
     import datetime
@@ -219,6 +220,8 @@ def get_calendar_events(start_date: str, end_date: str, spoken: bool = False,
                         "location": ev.get("location"),
                         "start": ev.get("start"),
                         "end": ev.get("end"),
+                        "start_label": time_label_for(ev.get("start"), ev.get("all_day")),
+                        "end_label": time_label_for(ev.get("end"), ev.get("all_day")),
                     }, sched, drv_id, start)
                     row["assigned_driver"] = driver_names.get(drv_id, drv_id)
                     slim_events.append(row)
@@ -1578,9 +1581,15 @@ def list_chores() -> Dict[str, Any]:
     if done:
         parts.append("Waiting for a parent to verify: " + "; ".join(
             f"{c.get('title')} — {names.get(c.get('claimed_by'), '?')}" for c in done))
-    if not parts:
-        return {"status": "success", "chores": structured, "open_chores": [c for c in structured if not c["done"]], "message": "The chore pot is empty right now."}
-    return {"status": "success", "chores": structured, "open_chores": [c for c in structured if not c["done"]], "message": " | ".join(parts)}
+    counts = [(len(rows), label) for rows, label in (
+        (open_c, 'open'), (claimed, 'claimed'), (done, 'waiting for a check')) if rows]
+    summary = []
+    for count, label in counts:
+        noun = (' chore' if count == 1 else ' chores') if not summary else ''
+        summary.append(f'{count}{noun} {label}')
+    return {"status": "success", "chores": structured, "open_chores": [c for c in structured if not c["done"]],
+            "message": " | ".join(parts) or "The chore pot is empty right now.",
+            "summary": ", ".join(summary) + "." if summary else "No chores open."}
 
 
 def list_open_findings(acting_member=None, focus_key=None) -> Dict[str, Any]:
@@ -3350,7 +3359,7 @@ def get_days(start_date: str, end_date: str, member_name: str = '',
              acting_member: dict = None) -> Dict[str, Any]:
     """Read the card's exact rows before describing a member's range of days."""
     from services import storage
-    from services.day_range import member_days
+    from services.day_range import HIDDEN_DAY_MESSAGE, member_days
     target = acting_member
     if (member_name or '').strip():
         low = member_name.strip().lower()
@@ -3371,8 +3380,19 @@ def get_days(start_date: str, end_date: str, member_name: str = '',
         _, params = app_cards.validate('day', {'date': start_date, 'through': end_date}, today=today)
         start = app_cards._day(params['date'], today)
         end = app_cards._day(params.get('through', params['date']), today)
-        result = member_days(target['id'], start, end, viewer=_calendar_viewer.get())
-        return {'status': 'success', 'days': [{**day, 'count': len(day['rows'])} for day in result['days']]}
+        viewer = _calendar_viewer.get()
+        result = member_days(target['id'], start, end, viewer=viewer)
+        if any(day.get('hidden') for day in result['days']):
+            return {'status': 'error', 'message': HIDDEN_DAY_MESSAGE}
+        unavailable = [day['date'] for day in result['days'] if day.get('unavailable')]
+        payload = {'status': 'success', 'days': [day if day.get('unavailable') else {**day, 'count': len(day['rows'])}
+                                                for day in result['days']]}
+        if unavailable:
+            payload['message'] = ('The schedule is unavailable for ' + ', '.join(unavailable)
+                                  + '. Say it could not be read for those dates.')
+        if viewer and not access.is_house(viewer):
+            payload['member_id'] = result['member_id']
+        return payload
     except (ValueError, LookupError) as exc:
         return {'status': 'error', 'message': str(exc)}
 
@@ -5444,7 +5464,7 @@ def get_available_tools() -> List[Dict]:
                 "properties": {
                     "start_date": {"type": "string", "description": "The start date as YYYY-MM-DD, resolved from the CURRENT DATE in your context."},
                     "end_date": {"type": "string", "description": "The end date as YYYY-MM-DD (inclusive), resolved from the CURRENT DATE in your context."},
-                    "member_name": {"type": "string", "description": "Limit to one person's drives ('when do I leave', 'Jeff's drives', 'my day'). For a voice speaker asking about their own day, pass the Named lens. Omit for the whole household."}
+                    "member_name": {"type": "string", "description": "Limit to one person's drives ('when do I leave', 'Avery's drives'). For a voice speaker asking about their own day, pass the Named lens. Omit for the whole household. Use get_days for a personal day schedule."}
                 },
                 "required": ["start_date", "end_date"]
             }
@@ -6228,7 +6248,7 @@ def get_available_tools() -> List[Dict]:
         },
         {
             "name": "get_days",
-            "description": "Read a member's events and drives for a range before showing a day range card. Empty days are included, with rows and a count for each day. Defaults to the acting member; at most 14 days.",
+            "description": "Read a member's events and drives for a range before showing a day range card. Loaded days include rows and a count. For any day marked unavailable, say its schedule could not be read. Defaults to the acting member; at most 14 days.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -8239,7 +8259,7 @@ class GetTravelTimeTool(BaseModel):
 
 
 class GetDaysTool(BaseModel):
-    """Read a member's day range with events, drives and per-day counts before showing its card. Defaults to the acting member; at most 14 days."""
+    """Read a member's day range with events, drives and per-day counts before showing its card. For any day marked unavailable, say its schedule could not be read. Defaults to the acting member; at most 14 days."""
     start_date: str = Field(..., description="today, tomorrow, a weekday name or YYYY-MM-DD.")
     end_date: str = Field(..., description="Inclusive end; a weekday counts forward from start_date.")
     member_name: Optional[str] = Field(None, description="Omit for the acting member.")
@@ -9019,6 +9039,47 @@ def handle_delete_errand_rule(args: dict) -> dict:
     except ValueError:
         return {"status": "error", "message": "rule_id must be an integer"}
 
+def place_distance(meters):
+    import math
+
+    if (not isinstance(meters, (int, float)) or isinstance(meters, bool)
+            or not math.isfinite(meters) or meters <= 0):
+        return ''
+    miles = meters / 1609.344
+    if miles < 0.1:
+        return '<0.1 mi'
+    return f'{miles:.1f} mi' if miles < 10 else f'{miles:.0f} mi'
+
+
+def _short_place_address(name, address):
+    """Keep the street line and town from a provider's comma-separated label."""
+    import re
+    from services.standards import STATES
+
+    parts = [part.strip() for part in (address or '').split(',') if part.strip()]
+    if parts and parts[0].casefold() == (name or '').strip().casefold():
+        parts.pop(0)
+    if not parts:
+        return ''
+
+    street = ''
+    if re.match(r'^\d+[a-zA-Z]?\s+\S', parts[0]):
+        street = parts.pop(0)
+    elif (len(parts) > 1 and re.fullmatch(r'\d+[a-zA-Z]?', parts[0])
+          and not re.fullmatch(r'\d{5}', parts[0])):
+        street = ' '.join(parts[:2])
+        parts = parts[2:]
+
+    town = re.sub(r'\s+\d{5}(?:-\d{4})?$', '', parts[0]) if parts else ''
+    if (town.casefold() in {state.casefold() for state in (*STATES, *STATES.values(), 'US', 'USA',
+                                                 'United States', 'United States of America', 'Canada',
+                                                 'United Kingdom', 'UK', 'Australia', 'Mexico')}
+            or re.search(r'\b(county|parish|borough)$', town.casefold())
+            or re.match(r'^\d', town)):
+        town = ''
+    return ', '.join(part for part in (street, town) if part)
+
+
 def handle_search_places(args: dict) -> dict:
     from services import maps
     query = args.get("query")
@@ -9026,7 +9087,13 @@ def handle_search_places(args: dict) -> dict:
     results = maps.search_places(query, proximity)
     if not results:
         return {"status": "success", "message": "No places found matching the query."}
-    return {"status": "success", "results": results}
+    places = []
+    for result in results:
+        place = dict(result)
+        place['distance'] = place_distance(place.pop('distance_meters', None))
+        place['short_address'] = _short_place_address(place.get('name'), place.get('address'))
+        places.append(place)
+    return {"status": "success", "results": places}
 
 def handle_generate_trip_plan(args: dict) -> dict:
     from services import storage

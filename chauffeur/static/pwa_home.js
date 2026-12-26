@@ -247,6 +247,7 @@
         if (card === 'tasks') return 'Here are your household tasks.';
         if (card === 'projects') return 'Here are your active projects.';
         if (card === 'rewards') return 'Here are the family rewards.';
+        if (card === 'drive') return "Here's your drive.";
         return `Here's ${cardMeta(card).title.toLowerCase()}.`;
     }
 

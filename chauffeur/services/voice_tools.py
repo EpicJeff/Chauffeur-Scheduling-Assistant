@@ -4,6 +4,7 @@ from services import storage, scope, access
 from services.voice_identity import VoiceContext, _revision, voice_names
 
 TOOLS = frozenset({'board_view', 'board_find_more', 'board_keep', 'board_buy', 'board_combine', 'get_calendar_events', 'get_travel_time', 'get_weather', 'assign_driver_to_event_fuzzy',
+                   'get_days', 'get_drive_digest',
                    'remove_override_for_event_fuzzy', 'get_shopping_list_items',
                    'add_shopping_items', 'check_off_shopping_item', 'send_family_message', 'send_direct_message',
                    'find_in_chauffeur', 'start_project', 'prepare_voice_approval', 'house', 'music', 'memory',
@@ -91,7 +92,7 @@ def row_checks_before(name, args, member):
     return True
 
 
-def row_checks_after(name, result, *, check_drive_digest=True):
+def row_checks_after(name, result, *, check_drive_digest=True, phone_member=None):
     if name in ('board_view', 'board_find_more', 'board_keep', 'board_buy', 'board_combine'):
         from services import boards
         if not isinstance(result, dict):
@@ -119,6 +120,9 @@ def row_checks_after(name, result, *, check_drive_digest=True):
             if not source or not speech_safe(source):
                 return False
     elif name == 'get_days' and isinstance(result, dict):
+        own_phone = (phone_member and phone_member.get('id') and not access.is_house(phone_member)
+                     and phone_member['id'] == result.get('member_id'))
+        personal_refs = {'session': 'program', 'routine': 'routine', 'task': 'task'}
         schedule = access.cached_schedule()
         sources = {r.get('id'): r for r in schedule.get('events', []) if r.get('id')}
         sources.update({r.get('id'): r for r in schedule.get('scheduled_errands', []) if r.get('id')})
@@ -128,6 +132,12 @@ def row_checks_after(name, result, *, check_drive_digest=True):
             | (schedule.get('assist_assignments') or {}).keys()
         for day in result.get('days', []):
             for row in day.get('rows', []):
+                ref_type = personal_refs.get(row.get('kind'))
+                if ref_type:
+                    ref = row.get('ref')
+                    if not own_phone or not isinstance(ref, dict) or ref.get('type') != ref_type or not ref.get('id'):
+                        return False
+                    continue
                 event_id = row.get('event_id')
                 ids = [row.get('leg_id') or event_id]
                 if not row.get('leg_id') and event_id:
@@ -177,7 +187,7 @@ def record_action(ctx, name, principal=None, details=None, provenance=None):
 
 # Tools that take a person and answer "whose day": a first-person question
 # from a known speaker is about them.
-_PERSONAL = ('get_calendar_events', 'get_drive_digest')
+_PERSONAL = ('get_calendar_events', 'get_drive_digest', 'get_days')
 _FIRST_PERSON = re.compile(r"(?i)(?<![\w'])(i|i'm|i’m|me|my|mine|myself)(?![\w'])")
 
 
@@ -242,6 +252,16 @@ def dispatch(name, args, ctx: VoiceContext, focus_key=None):
     elif name == 'get_calendar_events':
         result = tools.get_calendar_events(args.get('start_date'), args.get('end_date'), spoken=True,
                                            member_name=args.get('member_name') or '')
+    elif name in ('get_days', 'get_drive_digest'):
+        if name == 'get_days':
+            result = tools.get_days(args.get('start_date') or '', args.get('end_date') or '',
+                                    member_name=args.get('member_name') or '', acting_member=access.HOUSE)
+        else:
+            result = tools.get_drive_digest(target_date=args.get('target_date') or 'today',
+                                            member_name=args.get('member_name') or '')
+        # Shared speakers have no personal turn to hold a private answer.
+        if not row_checks_after(name, result):
+            return {'status': 'refused', 'message': 'That schedule detail needs your phone.'}
     elif name == 'get_travel_time':
         result = tools.get_travel_time(origin=args.get('origin') or '',
                                        destination=args.get('destination') or '')

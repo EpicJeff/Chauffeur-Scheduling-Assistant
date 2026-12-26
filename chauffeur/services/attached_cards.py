@@ -1,7 +1,6 @@
 """Conservative answer cards from one successful kind of read."""
 import json
 import logging
-import math
 import re
 from datetime import date
 from functools import partial
@@ -10,49 +9,97 @@ from services import app_cards, built_cards, rich_parts
 _log = logging.getLogger(__name__)
 
 READS = {'get_calendar_events': ('events', 'event'),
+         'get_drive_digest': ('events', 'event'),
          'get_tonights_plate': ('dishes', 'dish'), 'suggest_dinner': ('dishes', 'dish'),
          'board_view': ('board_id', 'board')}
 
+_CLOCK_TIME = re.compile(r"(?<![\w:])(?:(?:1[0-2]|0?[1-9])(?::[0-5]\d)?\s*[ap]\.?m\.?|"
+                         r"(?:[01]?\d|2[0-3]):[0-5]\d|noon|midnight)(?![\w:])")
+
 
 def _is_drive_ask(text):
-    text = (text or '').lower()
-    if re.search(r'\b(?:drive\s+(?:to|me)|navigate|directions)\b', text):
+    text = ' '.join((text or '').casefold().replace('’', "'").split())
+    if re.search(r'\b(?:navigate|directions|(?:google|hard|test) drive|drive[- ](?:thru|through))\b'
+                 r'|^(?:please )?(?:(?:can|could|will|would) you )?drive (?:me|to)\b', text):
         return False
     return bool(re.search(
-        r'\b(?:drive|drives|driving|driver|drivers|leave\s+by|when\s+do\s+i\s+leave|prep\s+kit)\b', text))
+        r"\b(?:who(?:se|'s)?|which)\b[^?.!]*\b(?:drive|drives|driving|driver|drivers)\b"
+        r"|^(?:am|is|are)\s+(?!there\b|(?:a|an|the|my|your|our) driving\b)[^?.!]+\bdriving\b"
+        r"|^(?:do|does)\s+[^?.!]+?\bdrive\b"
+        r"|\b(?:need|have) to drive (?:anyone|anybody|someone|somebody)\b"
+        r"|\b(?:how many|what) drives\b"
+        r"|\b(?:my|our|your|their|his|her|\w+'s) drives?\b"
+        r"|(?:^|\b(?:show|list|any) )drives\b"
+        r"|\b(?:when|what time)\b[^?.!]*\b(?:leave|depart)\b"
+        r"|\b(?:leave by|departure time|prep[- ]kit)\b", text))
 
 
-def _from_record(results, viewer, *, ask=None):
-    from services.agent_router import _is_admin_member, _may_show_card
-    if len(results) != 1 or not _may_show_card(viewer):
-        return None
-    reads = [(sig.split(':', 1)[0], sig.split(':', 1)[1], result) for sig, result in results.items()
-             if sig.split(':', 1)[0] in READS]
-    if len(reads) != 1:
-        return None
-    name, arguments, result = reads[0]
-    if not isinstance(result, dict) or result.get('error') or result.get('status', 'success') != 'success':
-        return None
+def _whole_day_ask(ask):
+    week = r'(?:(?:this |next |our |the (?:family )?|family )?week)'
+    day = (rf'(?:today|tomorrow|tonight|{week}|(?:the |our |family )?day'
+           r'|(?:(?:this|next) )?(?:mon|tues|wednes|thurs|fri|satur|sun)day)')
+    schedule = r'(?:the |our |family |the family )?(?:schedule|calendar|agenda)'
+    text = ' '.join((ask or '').casefold().replace('’', "'").split()).rstrip('?!.,')
+    return bool(re.fullmatch(
+        rf"(?:what(?:'s| is) (?:on |happening |planned )*|what do we have (?:on |planned )?){day}"
+        rf"|(?:what does {day} look like|how does {day} look)"
+        rf"|show (?:me |us )?{week}"
+        rf"|(?:what(?:'s| is) (?:on )?|show (?:me |us )?){schedule}(?:(?: for| on)? {day})?",
+        text))
+
+
+def _title_in_reply(title, reply):
+    if not isinstance(title, str) or not isinstance(reply, str):
+        return False
+    title_words = re.findall(r'[^\W_]+', title.casefold())
+    reply_words = re.findall(r'[^\W_]+', reply.casefold())
+    if not title_words:
+        return False
+    if f" {' '.join(title_words)} " in f" {' '.join(reply_words)} ":
+        return True
+    common = {'a', 'an', 'and', 'at', 'for', 'in', 'of', 'on', 'or', 'the', 'to', 'with'}
+    distinctive = {word for word in title_words if word not in common and not word.isdecimal()}
+    return bool(distinctive) and 2 * len(distinctive.intersection(reply_words)) >= len(distinctive)
+
+
+def _event_read_failed(title, reply):
+    if not isinstance(reply, str):
+        return False
+    text = ' '.join(reply.casefold().replace('’', "'").split())
+    if _CLOCK_TIME.search(text):
+        return False
+
+    # Match the thing the lookup failed to find. An event mentioned as context
+    # for a missing driver or location does not make the event itself missing.
+    event_words = r"(?:it|that|anything|(?:any )?(?:matching )?events?|calendar|schedule)"
+    title_words = re.findall(r"[^\W_]+", title.casefold()) if isinstance(title, str) else []
+    if title_words:
+        title_pattern = r"[\W_]+".join(map(re.escape, title_words))
+        event_words = rf"(?:{event_words}|{title_pattern})"
+    subject = rf"(?:a |an |the |your |my |our )?{event_words}"
+    day = (r"(?:today|tomorrow|yesterday|tonight|(?:this |next |last )?"
+           r"(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|week|weekend|month|year))")
+    end_of_subject = (rf"(?=[,.!?;]|$| (?:yet|scheduled|right now|(?:(?:on|for) )?{day}|"
+                      r"(?:on|in) (?:the |your |my |our )?(?:calendar|schedule))\b)")
+    failed = r"(?:couldn't|can't|could not|cannot|unable to|didn't|did not|don't|do not)"
+    lookup = r"(?:find|see|look up|check|read|load|access|pull up|retrieve|have)"
+    return bool(re.search(
+        rf"\b{failed} {lookup} {subject}{end_of_subject}"
+        rf"|\b(?:there (?:is|are|were)|there's) no {event_words}{end_of_subject}"
+        rf"|\bno {event_words} (?:was |were )?(?:found|scheduled)\b"
+        rf"|\b(?:found nothing|nothing (?:was found|(?:is )?scheduled)){end_of_subject}",
+        text))
+
+
+def _from_record(name, args, result, viewer):
+    from services.agent_router import _is_admin_member
     field, kind = READS[name]
     rows = ([{'id': result[field]}] if kind == 'board' and result.get(field) else result.get(field))
     if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict) or not rows[0].get('id'):
         return None
     record = rows[0]
     try:
-        if name == 'get_calendar_events' and _is_drive_ask(ask):
-            args = json.loads(arguments)
-            # Shared day date/range normaliser: one-day ranges collapse; over-limit ranges keep the record card.
-            try:
-                _, params = app_cards.validate('day', {'date': args.get('start_date') or 'today',
-                                                      'through': args.get('end_date')})
-            except ValueError:
-                # A range beyond the day card's limit can still have a record card.
-                params = None
-            if params is not None and 'through' not in params:
-                choice = _drives({**args, 'target_date': params['date']}, result, viewer)
-                return app_cards.message_card(*choice) if choice is not None else None
         if kind == 'dish':
-            args = json.loads(arguments)
             day = rich_parts.meal_date(result.get('date') or args.get('target_date') or 'today')
             on_plate = name == 'get_tonights_plate'
             if not on_plate:
@@ -88,11 +135,15 @@ def _own_day(args, viewer):
     return not driver or driver == viewer.get('driver_id')
 
 
+def _family_calendar(args):
+    return not str(args.get('member_name') or '').strip() and not args.get('driver_id')
+
+
 def _day(args, result, viewer, *, family=False):
     if viewer.get('role') in ('helper', 'guest') or not _own_day(args, viewer):
         return None
     params = {'date': args.get('start_date') or 'today'}
-    if family and not str(args.get('member_name') or '').strip() and not args.get('driver_id'):
+    if family and _family_calendar(args):
         params['scope'] = 'family'
     end = args.get('end_date')
     # The validator resolves relative dates and drops a one-day range.
@@ -208,20 +259,27 @@ def _week_dinners(args, result, viewer):
 
 
 def _places(args, result, viewer):
-    items = []
+    from collections import Counter
+    from services.agent_tools_v2 import place_distance
+
+    listed = []
     for place in _rows(result, 'results'):
-        text = _trim(place.get('name'), 'text')
-        if not text:
+        name = _trim(place.get('name'), 'text')
+        if not name:
             continue
-        distance = place.get('distance_meters')
-        if (isinstance(distance, (int, float)) and not isinstance(distance, bool)
-                and math.isfinite(distance) and distance > 0):
-            miles = distance / 1609.344
-            distance = '<0.1 mi' if miles < 0.1 else f'{miles:.1f} mi' if miles < 10 else f'{miles:.0f} mi'
-            text = _trim(f'{text} ({distance})', 'text')
-        items.append({'text': text})
-        if len(items) == 5:
+        listed.append((name, place))
+        if len(listed) == 5:
             break
+    counts = Counter(name.casefold() for name, _ in listed)
+    items = []
+    for name, place in listed:
+        short_address = _trim(place.get('short_address'), 'text') if counts[name.casefold()] > 1 else ''
+        distance = (_trim(place['distance'], 'text') if 'distance' in place
+                    else place_distance(place.get('distance_meters')))
+        text = f'{name} · {short_address}' if short_address else name
+        if distance:
+            text = f'{text} ({distance})'
+        items.append({'text': _trim(text, 'text')})
     return _built('Places', {'type': 'list', 'items': items}, viewer)
 
 
@@ -255,18 +313,69 @@ BUILT_READS = {
 }
 
 
-def from_results(results, viewer, *, ask=None):
+def _owns_drive(args, row, viewer):
+    driver_id = row.get('driver_id')
+    return _own_day(args, viewer) and (not driver_id or driver_id == viewer.get('driver_id'))
+
+
+def _calendar_plan(args, viewer):
+    """A single event can point to the Plan for its day."""
+    if viewer.get('role') in ('helper', 'guest'):
+        return None
+    try:
+        _, params = app_cards.validate('day', {'date': args.get('start_date') or 'today',
+                                              'through': args.get('end_date')})
+    except ValueError:
+        # A range beyond the day card limit can still show an event.
+        return None
+    if 'through' not in params:
+        return app_cards.message_card('plan_day', {'date': params['date']})
+
+
+def settle_day_card(card, results, viewer):
+    """Apply day-read visibility and scope to cards selected by the model."""
+    if not card:
+        return None
+    from services.day_range import HIDDEN_DAY_MESSAGE
+
+    if any(signature.startswith('get_days:') and isinstance(result, dict)
+           and result.get('status') == 'error' and result.get('message') == HIDDEN_DAY_MESSAGE
+           for signature, result in results.items()):
+        return None
+    if card.get('card') != 'day' or card.get('params', {}).get('scope') != 'family' or not viewer:
+        return card
+    own_days = False
+    for signature, result in results.items():
+        name, _, arguments = signature.partition(':')
+        if name not in ('get_days', 'get_calendar_events'):
+            continue
+        try:
+            args = json.loads(arguments)
+        except ValueError:
+            return card
+        if not isinstance(args, dict) or not _own_day(args, viewer):
+            return card
+        if name == 'get_calendar_events' and _family_calendar(args):
+            return card
+        if name == 'get_days' and isinstance(result, dict):
+            if result.get('member_id') not in (None, viewer.get('id')):
+                return card
+            own_days |= not result.get('error') and result.get('status', 'success') == 'success'
+    if own_days:
+        params = {key: value for key, value in card['params'].items() if key != 'scope'}
+        return {**card, **app_cards.message_card('day', params)}
+    return card
+
+
+def from_results(results, viewer, *, ask=None, reply=None):
     from services.agent_router import _is_admin_member, _may_show_card
     if not _may_show_card(viewer):
         return None
-    card = _from_record(results, viewer, ask=ask)
-    if card is not None:
-        return card
     name = None
     last = None
     for signature, result in results.items():
         tool, _, arguments = signature.partition(':')
-        if (tool not in APP_CARD_READS and tool not in BUILT_READS or name not in (None, tool)
+        if (tool not in APP_CARD_READS and tool not in BUILT_READS and tool not in READS or name not in (None, tool)
                 or not isinstance(result, dict) or result.get('error')
                 or result.get('status', 'success') != 'success'):
             built_tool = next((sig.partition(':')[0] for sig in results
@@ -307,6 +416,43 @@ def from_results(results, viewer, *, ask=None):
     try:
         args = json.loads(arguments)
         if not isinstance(args, dict):
+            return None
+        if len(results) == 1 and name in READS:
+            if name not in ('get_calendar_events', 'get_drive_digest'):
+                card = _from_record(name, args, result, viewer)
+                if card is not None:
+                    return card
+            elif len(rows) == 1 and rows[0].get('id'):
+                drive_ask = _is_drive_ask(ask)
+                title = rows[0].get('title')
+                if _event_read_failed(title, reply):
+                    return None
+                named_in_ask = _title_in_reply(title, ask)
+                family_read = _family_calendar(args)
+                own_drive = drive_ask and not family_read and _owns_drive(args, rows[0], viewer)
+                if drive_ask and family_read:
+                    show_event = named_in_ask
+                    if not show_event and name == 'get_calendar_events':
+                        plan = _calendar_plan(args, viewer)
+                        if plan is not None:
+                            return plan
+                        # A range has no single Plan day. Keep the record fallback.
+                        show_event = True
+                elif name == 'get_drive_digest':
+                    show_event = drive_ask and not own_drive
+                else:
+                    show_event = not (family_read and _whole_day_ask(ask))
+                    if own_drive:
+                        plan = _calendar_plan(args, viewer)
+                        if plan is not None:
+                            return plan
+                if show_event:
+                    if reply is not None and not (named_in_ask or _title_in_reply(title, reply)):
+                        return None
+                    card = _from_record(name, args, result, viewer)
+                    if card is not None or drive_ask:
+                        return card
+        if name not in APP_CARD_READS:
             return None
         choice = APP_CARD_READS[name](args, result, viewer)
         if choice is not None:

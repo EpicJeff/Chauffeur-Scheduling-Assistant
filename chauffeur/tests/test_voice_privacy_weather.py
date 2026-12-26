@@ -33,7 +33,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import test_voice_private_answers as base     # sets CHAUFFEUR_DATA_DIR first
-from services import storage, voice_tools, ha_api, agent_tools_v2
+from services import access, agent_router, storage, voice_tools, ha_api, agent_tools_v2
 
 SHARED = ('get_drive_digest', 'get_run_sheet', 'get_household_tasks', 'get_kid_tasks', 'get_routine_status',
           'get_week_dinners', 'get_tonights_plate', 'list_chores', 'get_household_status', 'get_errands',
@@ -82,8 +82,42 @@ class ScheduleOnTheSatellite(unittest.TestCase):
     say = base.PrivateAnswerTests.say
     dm = base.PrivateAnswerTests.dm
 
+    def test_my_day_uses_the_named_lens_and_house_rows(self):
+        from services import day_range
+        from services.voice_identity import VoiceContext
+
+        storage.add_member({'id': 'lens', 'name': 'Avery', 'role': 'parent', 'calendar_ids': ['lens-calendar']})
+        member = storage.get_member('lens')
+        storage.set_cached_schedule({'events': [
+            {'id': 'shared', 'title': 'Swimming', 'calendar_ids': ['lens-calendar'],
+             'start': '2026-12-10T17:00:00', 'end': '2026-12-10T18:00:00'},
+            {'id': 'elsewhere', 'title': 'Other event', 'calendar_ids': ['other-calendar'],
+             'start': '2026-12-10T17:00:00', 'end': '2026-12-10T18:00:00'},
+        ]})
+        context = VoiceContext('', '', 'request', 'generation', level='named', member_id='lens')
+        call = {'name': 'get_days', 'arguments': {'start_date': '2026-12-10', 'end_date': '2026-12-10'}}
+        with patch.object(VoiceContext, 'member', return_value=member), \
+                patch.object(agent_router, 'call_gemma_with_fallback', side_effect=[
+                    {'tool_calls': [call]}, {'message': 'Swimming starts at 5 PM.'}]) as model, \
+                patch.object(day_range, 'member_days', wraps=day_range.member_days) as days, \
+                patch.object(voice_tools, 'row_checks_after', wraps=voice_tools.row_checks_after) as check_rows:
+            answer = agent_router.process_agent_request('What does my day look like?', source='voice',
+                                                         voice_context=context)
+        self.assertEqual(answer['message'], 'Swimming starts at 5 PM.')
+        _, offered, prompt = model.call_args_list[0].args[:3]
+        self.assertTrue({'get_calendar_events', 'get_drive_digest', 'get_days'} <= {t['name'] for t in offered})
+        self.assertIn("'my day' uses get_days", prompt)
+        self.assertIn('Named lens: Avery', prompt)
+        days.assert_called_once_with('lens', datetime.date(2026, 12, 10), datetime.date(2026, 12, 10),
+                                     viewer=access.HOUSE)
+        name, result = check_rows.call_args.args[:2]
+        self.assertEqual(name, 'get_days')
+        self.assertEqual(result['status'], 'success')
+        self.assertEqual([r['event_id'] for r in result['days'][0]['rows']], ['shared'])
+        self.assertTrue(voice_tools.row_checks_after(name, result))
+
     def test_whats_next_is_answered_aloud(self):
-        digest = 'Next up: Jeff drives Ben to soccer at 4:15.'
+        digest = 'Next up: Robin drives Juniper to soccer at 4:15.'
         self.reply = digest
         with patch.object(agent_tools_v2, 'get_drive_digest',
                           base.fake({'status': 'success', 'message': digest})):

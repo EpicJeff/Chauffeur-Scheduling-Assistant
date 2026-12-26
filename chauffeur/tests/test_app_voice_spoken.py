@@ -327,6 +327,20 @@ class PhoneSpokenTests(unittest.TestCase):
             agent_router.process_agent_request('Hello', acting_member=self.member, source='family')
         self.assertNotIn('PHONE VOICE', typed.call_args.args[2])
 
+    def test_phone_speaks_the_chores_summary_posted_with_the_card(self):
+        turn = self.turn('What chores are open?')
+        call = {'name': 'list_chores', 'arguments': {}}
+        chores = {'status': 'success', 'chores': [{'id': 'c', 'state': 'open'}],
+                  'message': 'Open chores:\n- Water the plants', 'summary': '1 chore open.'}
+        with patch.object(agent_router, 'call_gemma_with_fallback', return_value={'tool_calls': [call]}), \
+                patch.object(agent_tools_v2, 'list_chores', return_value=chores):
+            result = voice.run(turn, main._run_argyle_mention)
+        self.assertEqual(result['reply'], chores['summary'])
+        self.assertEqual(result['speech'], chores['summary'])
+        message = storage.get_channel_messages(turn.channel['id'])[-1]
+        self.assertEqual(message['body'], chores['summary'])
+        self.assertEqual(message['card']['card'], 'chores')
+
     def test_text_and_json_model_answers(self):
         answer = {'message': 'Screen answer.', 'spoken': 'Spoken answer.'}
         for response in (json.dumps(answer), {'text': json.dumps(answer)},

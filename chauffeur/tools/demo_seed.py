@@ -240,6 +240,8 @@ def household(today=None):
                     'argyle-home-family-day': {'card':'day', 'params':{'date':'today', 'scope':'family'}},
                     'argyle-home-week': {'card':'day', 'params':{'date':'today',
                         'through': (today + timedelta(days=6)).isoformat()}},
+                    'argyle-home-family-week': {'card':'day', 'params':{'date':'today',
+                        'through': (today + timedelta(days=6)).isoformat(), 'scope':'family'}},
                     'argyle-home-chores': {'card':'chores', 'params':{'segment':'available'}},
                     'argyle-home-drives': {'card':'plan_day', 'params':{'date':'today'}},
                     'argyle-home-dinner': {'card':'meal', 'params':{'date':'today'}}},
