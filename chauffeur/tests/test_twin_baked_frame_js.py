@@ -789,6 +789,293 @@ await regression('rich surfaces, glass, mirror and water run in the Baked frame 
     frame.dispose();
     refl.dispose();
 });
+
+await regression('skinned glass stays on the Low path and is reported in stats', async () => {
+    const {createReflections} = await baked('reflections');
+    const scene = new THREE.Scene();
+    const glassGeo = new THREE.PlaneGeometry(1, 1);
+    const vc = glassGeo.attributes.position.count;
+    glassGeo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(new Uint16Array(vc * 4), 4));
+    const weights = new Float32Array(vc * 4);
+    for (let i = 0; i < vc; i++) weights[i * 4] = 1;
+    glassGeo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights, 4));
+    const glassMat = new THREE.MeshStandardMaterial({name: 'glass', color: 0xb9d7db, transparent: true, opacity: 0.26, roughness: 0.1, depthWrite: false});
+    const doorPane = new THREE.SkinnedMesh(glassGeo, glassMat);
+    const bone = new THREE.Bone();
+    doorPane.add(bone);
+    doorPane.bind(new THREE.Skeleton([bone]));
+    doorPane.userData.garageDoor = true;
+    scene.add(doorPane);
+
+    const plan = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+        rooms: [{id: 'r1', level: 'L1', polygon: [[-10, -10], [20, -10], [20, 10], [-10, 10]]}]}]};
+    const refl = createReflections({renderer: {getContext: () => ({isContextLost: () => true}), domElement: new EventTarget()}, scene, plan, sum});
+    const frame = fixtureFrame(scene, {plan, reflections: refl});
+    refl.apply(frame);
+    await frame.apply();
+    assert.equal(doorPane.layers.mask, 1, 'skinned glass must stay on the Low source path');
+    assert.ok((frame.stats().low['skinned glass'] || 0) >= 1, 'stats() must report skinned glass kept on Low');
+    assert.equal(scene.children.filter(n => n.material?.userData?.bakedRich === 'glass').length, 0, 'no static glass replacement created');
+    frame.dispose();
+    refl.dispose();
+});
+
+await regression('batched glass preserves snapRanges and per-piece visibility through optical takeover', async () => {
+    const {createReflections} = await baked('reflections');
+    const scene = new THREE.Scene(), visibility = createPieceVisibility();
+    const glassGeo = new THREE.PlaneGeometry(2, 1, 2, 1).toNonIndexed();
+    const glassMat = new THREE.MeshStandardMaterial({name: 'glass', color: 0xb9d7db, transparent: true, opacity: 0.26, roughness: 0.1, depthWrite: false});
+    const mesh = new THREE.Mesh(glassGeo, glassMat);
+    mesh.userData.snapRanges = [
+        {pieceId: 'open-a', kind: 'window', start: 0, count: 6},
+        {pieceId: 'open-b', kind: 'window', start: 6, count: 6},
+    ];
+    scene.add(mesh);
+
+    const plan = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+        rooms: [{id: 'r1', level: 'L1', polygon: [[-10, -10], [20, -10], [20, 10], [-10, 10]]}]}]};
+    const refl = createReflections({renderer: {getContext: () => ({isContextLost: () => true}), domElement: new EventTarget()}, scene, plan, sum});
+    const frame = fixtureFrame(scene, {plan, reflections: refl, pieceVisibility: visibility});
+    refl.apply(frame);
+    await frame.apply();
+    const bakedGlass = scene.children.find(n => n.material?.userData?.bakedRich === 'glass');
+    assert.ok(bakedGlass, 'glass taken over by Baked');
+    assert.equal(bakedGlass.userData.snapRanges.length, 2, 'snapRanges preserved on baked glass');
+    visibility.set(['open-a'], []);
+    visibility.apply(scene);
+    frame.beforeRender();
+    const rangeA = bakedGlass.userData.snapRanges.find(r => r.pieceId === 'open-a');
+    const rangeB = bakedGlass.userData.snapRanges.find(r => r.pieceId === 'open-b');
+    assert.equal(new Set(bakedGlass.geometry.index.array.slice(rangeA.start, rangeA.start + rangeA.count)).size, 1, 'hidden pane range collapsed');
+    assert.ok(new Set(bakedGlass.geometry.index.array.slice(rangeB.start, rangeB.start + rangeB.count)).size > 1, 'visible pane range intact');
+    frame.dispose();
+    refl.dispose();
+});
+
+await regression('independent optical panes do not interfere on fade or in-place tint and keep authored base opacity', async () => {
+    const {createReflections} = await baked('reflections');
+    const scene = new THREE.Scene();
+    const matA = new THREE.MeshStandardMaterial({name: 'glass', color: 0xb9d7db, transparent: true, opacity: 0.26, roughness: 0.1, depthWrite: false});
+    const matB = new THREE.MeshStandardMaterial({name: 'glass', color: 0xb9d7db, transparent: true, opacity: 0.26, roughness: 0.1, depthWrite: false});
+    const paneA = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), matA);
+    const paneB = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), matB);
+    paneB.position.x = 2;
+    scene.add(paneA, paneB);
+
+    const plan = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+        rooms: [{id: 'r1', level: 'L1', polygon: [[-10, -10], [20, -10], [20, 10], [-10, 10]]}]}]};
+    const refl = createReflections({renderer: {getContext: () => ({isContextLost: () => true}), domElement: new EventTarget()}, scene, plan, sum});
+    const frame = fixtureFrame(scene, {plan, reflections: refl});
+    refl.apply(frame);
+    await frame.apply();
+    const bakedGlass = scene.children.filter(n => n.material?.userData?.bakedRich === 'glass');
+    assert.equal(bakedGlass.length, 2, 'separate material owners stay in separate glass batches');
+    const shaderA = {...THREE.ShaderLib.basic, uniforms: {}};
+    bakedGlass[0].material.onBeforeCompile(shaderA);
+    matA.opacity = 0.05;
+    matA.color.setHex(0xffccaa);
+    frame.beforeRender();
+    assert.equal(paneA.layers.mask, 0, 'in-place tint change keeps Baked optical draw');
+    assert.ok(Math.abs(bakedGlass[0].material.opacity - 0.05) < 1e-6, 'pane A opacity updated');
+    assert.ok(Math.abs(bakedGlass[1].material.opacity - 0.26) < 1e-6, 'pane B opacity untouched');
+    assert.ok(Math.abs(shaderA.uniforms.uPaneBaseOpacity.value - 0.26) < 1e-6, 'uPaneBaseOpacity stays at authored 0.26, not live 0.05');
+    assert.equal(bakedGlass[0].material.color.getHex(), 0xffccaa, 'pane A tint synced in place');
+    frame.dispose();
+    refl.dispose();
+});
+
+await regression('frame owns its store and place table across store rebinding, room reorder, mid-capture rebuild, and store disposal', async () => {
+    const {createReflections} = await baked('reflections');
+    function makeMockRenderer() {
+        return {
+            domElement: new EventTarget(),
+            autoClear: true, localClippingEnabled: true, clippingPlanes: [],
+            toneMapping: THREE.ACESFilmicToneMapping, xr: {enabled: false},
+            shadowMap: {enabled: false, autoUpdate: true, needsUpdate: false},
+            info: {autoReset: true, render: {frame: 1, calls: 0, triangles: 0, points: 0, lines: 0}},
+            viewport: new THREE.Vector4(0, 0, 100, 100), scissor: new THREE.Vector4(0, 0, 100, 100),
+            scissorTest: false, clearColor: new THREE.Color(), clearAlpha: 1, target: null,
+            state: {viewport() {}, scissor() {}, setScissorTest() {}, buffers: {color: {setMask() {}}}},
+            gl: {
+                FRAMEBUFFER: 1, FRAMEBUFFER_COMPLETE: 2, SCISSOR_BOX: 3, SCISSOR_TEST: 4,
+                getExtension: () => ({}), isContextLost: () => false,
+                getParameter: () => [0, 0, 100, 100], isEnabled: () => false, checkFramebufferStatus: () => 2,
+            },
+            getContext() { return this.gl; },
+            getRenderTarget() { return this.target; },
+            getActiveCubeFace: () => 0, getActiveMipmapLevel: () => 0,
+            setRenderTarget(t) { this.target = t; },
+            getViewport(o) { return o.copy(this.viewport); }, getCurrentViewport(o) { return o.copy(this.viewport); },
+            getScissor(o) { return o.copy(this.scissor); }, getScissorTest: () => false,
+            setViewport() {}, setScissor() {}, setScissorTest() {},
+            getClearColor(o) { return o.copy(this.clearColor); }, getClearAlpha: () => 1,
+            setClearColor() {}, clear() {}, render() {},
+        };
+    }
+    const plan = {
+        buildings: [{
+            id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+            rooms: [
+                {id: 'kitchen', level: 'L1', polygon: [[0, 0], [12, 0], [12, 12], [0, 12]]},
+                {id: 'bath', level: 'L1', polygon: [[20, 0], [32, 0], [32, 12], [20, 12]]},
+            ],
+        }],
+    };
+    const scene = new THREE.Scene();
+    const kMetal = indexedWall(0);
+    kMetal.position.set(6 * 0.3048, 1.0, -6 * 0.3048);
+    kMetal.material = new THREE.MeshStandardMaterial({name: 'stainless', roughness: 0.2, metalness: 0.9});
+    const bMetal = indexedWall(0);
+    bMetal.position.set(26 * 0.3048, 1.0, -6 * 0.3048);
+    bMetal.material = new THREE.MeshStandardMaterial({name: 'chrome', roughness: 0.15, metalness: 0.95});
+    scene.add(kMetal, bMetal);
+
+    const mockR = makeMockRenderer();
+    const sumReady = {texture: sum.texture, settled: true};
+    const storeA = createReflections({renderer: mockR, scene, plan, sum: sumReady, size: 64});
+    const storeB = createReflections({renderer: mockR, scene, plan, sum: sumReady, size: 64});
+    const frame = fixtureFrame(scene, {plan, reflections: storeA, sum: sumReady});
+    storeA.apply(frame);
+    await frame.apply();
+
+    // Capture both rooms on storeA
+    let guard = 0;
+    while (!storeA.settled && guard++ < 200) storeA.step({still: true});
+    assert.equal(storeA.settled, true);
+    const kPlaceBefore = storeA.places.find(p => p.roomId === 'kitchen');
+    const bPlaceBefore = storeA.places.find(p => p.roomId === 'bath');
+    const kLayerBefore = kPlaceBefore.layer;
+    const bLayerBefore = bPlaceBefore.layer;
+    assert.ok(kLayerBefore >= 0 && bLayerBefore >= 0);
+
+    // Reverse room order in plan: table must NOT corrupt live batches until frame.apply() swaps both together!
+    plan.buildings[0].rooms.reverse();
+    storeA.apply(frame);
+    // Reapply frame: publishes new table + remapped batches together, preserving finished pictures for unchanged rooms!
+    await frame.apply();
+    const kPlaceAfter = storeA.places.find(p => p.roomId === 'kitchen');
+    const bPlaceAfter = storeA.places.find(p => p.roomId === 'bath');
+    assert.equal(kPlaceAfter.index, 2, 'kitchen moved to index 2');
+    assert.equal(bPlaceAfter.index, 1, 'bath moved to index 1');
+    assert.equal(kPlaceAfter.ready, true, 'unchanged kitchen kept its finished picture');
+    assert.equal(bPlaceAfter.ready, true, 'unchanged bath kept its finished picture');
+    assert.equal(kPlaceAfter.layer, kLayerBefore, 'kitchen kept its layer');
+    assert.equal(bPlaceAfter.layer, bLayerBefore, 'bath kept its layer');
+    const bakedRichMeshes = scene.children.filter(n => n.material?.userData?.bakedRich === 'rich');
+    const placeValues = new Set();
+    for (const m of bakedRichMeshes) {
+        for (const v of m.geometry.attributes.bakedPlace.array) placeValues.add(v);
+    }
+    assert.ok(placeValues.has(1) && placeValues.has(2), 'bakedPlace vertices updated to match new indices');
+
+    // Mid-capture frame replacement drops active capture so faces cannot mix across frames
+    storeA.request('immediate');
+    assert.equal(storeA.step({still: true}), true); // face 0 rendered
+    assert.equal(storeA.stats().activeCapture, true, 'capture is in progress');
+    frame.restore();
+    await frame.apply();
+    assert.equal(storeA.stats().activeCapture, false, 'mid-capture dropped at frame swap');
+
+    // Store rebinding takes effect at the next apply(), NOT on live materials
+    const liveMat = scene.children.find(n => n.material?.userData?.bakedRich === 'rich').material;
+    const liveShader = {...THREE.ShaderLib.basic, uniforms: {}};
+    liveMat.onBeforeCompile(liveShader);
+    assert.equal(liveShader.uniforms.bakedRefl, storeA.uniforms.bakedRefl);
+    frame.setReflections(storeB);
+    const stillAShader = {...THREE.ShaderLib.basic, uniforms: {}};
+    liveMat.onBeforeCompile(stillAShader);
+    assert.equal(stillAShader.uniforms.bakedRefl, storeA.uniforms.bakedRefl, 'live material unchanged before next apply()');
+    await frame.apply();
+    const nextMat = scene.children.find(n => n.material?.userData?.bakedRich === 'rich').material;
+    const nextShader = {...THREE.ShaderLib.basic, uniforms: {}};
+    nextMat.onBeforeCompile(nextShader);
+    assert.equal(nextShader.uniforms.bakedRefl, storeB.uniforms.bakedRefl, 'new frame binds storeB');
+
+    // Disposing storeA clears its texture uniform so no material holds a disposed texture
+    storeA.dispose();
+    assert.equal(storeA.uniforms.bakedRefl.value, null, 'disposed storeA clears bakedRefl uniform');
+    storeB.dispose();
+    assert.equal(storeB.uniforms.bakedRefl.value, null, 'disposed storeB clears bakedRefl uniform');
+    frame.dispose();
+});
+
+await regression('frame beforeRender does not mutate displayed batches during capture and cleanup runs even when uncut throws', async () => {
+    const {createReflections} = await baked('reflections');
+    const scene = new THREE.Scene();
+    const wall = indexedWall(0);
+    wall.material = new THREE.MeshStandardMaterial({name: 'interior_wall', roughness: 0.85, metalness: 0});
+    const glass = new THREE.Mesh(
+        new THREE.PlaneGeometry(1, 1),
+        new THREE.MeshStandardMaterial({name: 'glass', color: 0xb9d7db, transparent: true, opacity: 0.26, roughness: 0.1, depthWrite: false}),
+    );
+    glass.position.set(1, 1, -1);
+    scene.add(wall, glass);
+
+    const plan = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+        rooms: [{id: 'r1', level: 'L1', polygon: [[-10, -10], [20, -10], [20, 10], [-10, 10]]}]}]};
+    let frameRef = null;
+    let throwUncutRestore = false;
+    const mockR = {
+        domElement: new EventTarget(),
+        autoClear: true, localClippingEnabled: true, clippingPlanes: [],
+        toneMapping: THREE.ACESFilmicToneMapping, xr: {enabled: false},
+        shadowMap: {enabled: false, autoUpdate: true, needsUpdate: false},
+        info: {autoReset: true, render: {frame: 1, calls: 0, triangles: 0, points: 0, lines: 0}},
+        viewport: new THREE.Vector4(0, 0, 100, 100), scissor: new THREE.Vector4(0, 0, 100, 100),
+        scissorTest: false, clearColor: new THREE.Color(), clearAlpha: 1, target: null,
+        state: {viewport() {}, scissor() {}, setScissorTest() {}, buffers: {color: {setMask() {}}}},
+        gl: {
+            FRAMEBUFFER: 1, FRAMEBUFFER_COMPLETE: 2, SCISSOR_BOX: 3, SCISSOR_TEST: 4,
+            getExtension: () => ({}), isContextLost: () => false,
+            getParameter: () => [0, 0, 100, 100], isEnabled: () => false, checkFramebufferStatus: () => 2,
+        },
+        getContext() { return this.gl; },
+        getRenderTarget() { return this.target; },
+        getActiveCubeFace: () => 0, getActiveMipmapLevel: () => 0,
+        setRenderTarget(t) { this.target = t; },
+        getViewport(o) { return o.copy(this.viewport); }, getCurrentViewport(o) { return o.copy(this.viewport); },
+        getScissor(o) { return o.copy(this.scissor); }, getScissorTest: () => false,
+        setViewport() {}, setScissor() {}, setScissorTest() {},
+        getClearColor(o) { return o.copy(this.clearColor); }, getClearAlpha: () => 1,
+        setClearColor() {}, clear() {},
+        render() {
+            // Simulate a scene render hook invoking frame.beforeRender() during capture!
+            frameRef?.beforeRender();
+        },
+    };
+    const sumReady = {texture: sum.texture, settled: true};
+    const refl = createReflections({
+        renderer: mockR, scene, plan, sum: sumReady, size: 64,
+        uncut: () => () => { if (throwUncutRestore) throw new Error('uncut undo boom'); },
+    });
+    const frame = fixtureFrame(scene, {plan, reflections: refl, sum: sumReady});
+    frameRef = frame;
+    refl.apply(frame);
+    await frame.apply();
+    const bakedGlass = scene.children.find(n => n.material?.userData?.bakedRich === 'glass');
+    const beforeIndices = Array.from(bakedGlass.geometry.index.array);
+    assert.equal(bakedGlass.visible, true);
+
+    // Step capture while render hook runs frame.beforeRender()
+    refl.step({still: true});
+    assert.deepEqual(Array.from(bakedGlass.geometry.index.array), beforeIndices, 'displayed glass indices untouched by capture');
+    assert.equal(bakedGlass.visible, true, 'displayed glass remains visible after capture');
+    assert.equal(refl.uniforms.bakedCaptureMode.value, 0, 'capture mode restored');
+
+    // Now force uncut restore to throw and verify cleanup STILL runs!
+    throwUncutRestore = true;
+    assert.throws(() => refl.step({still: true}), /uncut undo boom/);
+    assert.equal(refl.uniforms.bakedCaptureMode.value, 0, 'capture mode restored even after uncut throw');
+    assert.equal(bakedGlass.visible, true, 'glass visibility restored even after uncut throw');
+    assert.equal(glass.visible, true, 'source glass visibility restored even after uncut throw');
+    // And normal beforeRender still works afterward!
+    glass.visible = false;
+    frame.beforeRender();
+    assert.equal(bakedGlass.visible, false, 'beforeRender resumes working after failed capture cleanup');
+
+    frame.dispose();
+    refl.dispose();
+});
 if (failures.length) throw new AggregateError(failures);
 """
 

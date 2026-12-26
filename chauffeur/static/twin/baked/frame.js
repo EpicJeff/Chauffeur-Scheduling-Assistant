@@ -116,7 +116,144 @@ async function packAttribute(name, array, clock) {
     return bytes;
 }
 
-async function makeBatch(rows, layout, parent, material, clock, depth = false, reflections = null) {
+function buildCaptureEntry(batch, captureMaterial, places) {
+    const srcGeo = batch.mesh.geometry;
+    const captureGeo = new THREE.BufferGeometry();
+    // Share vertex attributes directly with the display batch (zero duplicate vertex memory).
+    const needAttrs = ['position', 'color', 'uv', 'uv1', 'uv2', 'uv3', 'lmLightPage', 'bakedPoint', 'bakedGlow', 'weatherOpen', 'normal'];
+    if (batch.mesh.isSkinnedMesh) needAttrs.push('skinIndex', 'skinWeight');
+    for (const name of needAttrs) {
+        if (srcGeo.attributes[name]) captureGeo.setAttribute(name, srcGeo.attributes[name]);
+    }
+    const placesList = places || [];
+    const findRoomIndex = box => {
+        if (placesList.length <= 1 || !box || box.isEmpty()) return -1;
+        const c = box.getCenter(new THREE.Vector3());
+        for (let i = 1; i < placesList.length; i++) {
+            const p = placesList[i];
+            if (box.min.x >= p.box.min.x - 0.15 && box.max.x <= p.box.max.x + 0.15
+                && box.min.y >= p.box.min.y - 0.15 && box.max.y <= p.box.max.y + 0.15
+                && box.min.z >= p.box.min.z - 0.15 && box.max.z <= p.box.max.z + 0.15) {
+                return p.index;
+            }
+        }
+        // Check if strictly inside a room by center when box is small
+        const sz = box.getSize(new THREE.Vector3());
+        if (sz.x < 4 && sz.y < 4 && sz.z < 4) {
+            for (let i = 1; i < placesList.length; i++) {
+                if (placesList[i].box.containsPoint(c)) return placesList[i].index;
+            }
+        }
+        return -1;
+    };
+
+    const chunks = [];
+    const saved = batch.saved;
+    let captureSaved = saved;
+    const posAttr = srcGeo.attributes.position;
+    const matW = batch.parent.matrixWorld;
+    const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3(), tmpC = new THREE.Vector3();
+
+    // Check if any row is huge (>2048 tris and >6 m span) and benefits from spatial chunking.
+    let needsSpatialReorder = false;
+    for (const entry of batch.rows) {
+        const count = entry.end - entry.start;
+        if (count > 6144 && entry.worldBox && !entry.worldBox.isEmpty()) {
+            const sz = entry.worldBox.getSize(new THREE.Vector3());
+            if (Math.max(sz.x, sz.y, sz.z) > 6) { needsSpatialReorder = true; break; }
+        }
+    }
+
+    if (needsSpatialReorder) {
+        captureSaved = new saved.constructor(saved.length);
+        let writeCursor = 0;
+        const CELL = 4.0;
+        for (const entry of batch.rows) {
+            const count = entry.end - entry.start;
+            const sz = entry.worldBox ? entry.worldBox.getSize(new THREE.Vector3()) : null;
+            if (count <= 6144 || !sz || Math.max(sz.x, sz.y, sz.z) <= 6) {
+                captureSaved.set(saved.subarray(entry.start, entry.end), writeCursor);
+                chunks.push({
+                    row: entry.row,
+                    box: entry.worldBox,
+                    roomIndex: findRoomIndex(entry.worldBox),
+                    start: writeCursor,
+                    count,
+                });
+                writeCursor += count;
+            } else {
+                const buckets = new Map();
+                for (let i = entry.start; i + 2 < entry.end; i += 3) {
+                    const i0 = saved[i], i1 = saved[i + 1], i2 = saved[i + 2];
+                    tmpA.fromBufferAttribute(posAttr, i0).applyMatrix4(matW);
+                    tmpB.fromBufferAttribute(posAttr, i1).applyMatrix4(matW);
+                    tmpC.fromBufferAttribute(posAttr, i2).applyMatrix4(matW);
+                    const gx = Math.floor((tmpA.x + tmpB.x + tmpC.x) / (3 * CELL));
+                    const gy = Math.floor((tmpA.y + tmpB.y + tmpC.y) / (3 * CELL));
+                    const gz = Math.floor((tmpA.z + tmpB.z + tmpC.z) / (3 * CELL));
+                    const key = `${gx}:${gy}:${gz}`;
+                    let b = buckets.get(key);
+                    if (!b) { b = {tris: [], box: new THREE.Box3()}; buckets.set(key, b); }
+                    b.tris.push(i0, i1, i2);
+                    b.box.expandByPoint(tmpA).expandByPoint(tmpB).expandByPoint(tmpC);
+                }
+                for (const b of buckets.values()) {
+                    const start = writeCursor;
+                    for (let k = 0; k < b.tris.length; k++) captureSaved[writeCursor++] = b.tris[k];
+                    chunks.push({
+                        row: entry.row,
+                        box: b.box,
+                        roomIndex: findRoomIndex(b.box),
+                        start,
+                        count: b.tris.length,
+                    });
+                }
+            }
+        }
+    } else {
+        for (const entry of batch.rows) {
+            chunks.push({
+                row: entry.row,
+                box: entry.worldBox,
+                roomIndex: findRoomIndex(entry.worldBox),
+                start: entry.start,
+                count: entry.end - entry.start,
+            });
+        }
+    }
+
+    const dynamic = chunks.length > 1;
+    const captureIndex = dynamic
+        ? new THREE.BufferAttribute(new captureSaved.constructor(captureSaved.length), 1).setUsage(THREE.DynamicDrawUsage)
+        : new THREE.BufferAttribute(captureSaved, 1);
+    captureGeo.setIndex(captureIndex);
+    captureGeo.boundingBox = srcGeo.boundingBox;
+    captureGeo.boundingSphere = srcGeo.boundingSphere;
+
+    const proxy = batch.mesh.isSkinnedMesh
+        ? new THREE.SkinnedMesh(captureGeo, captureMaterial)
+        : new THREE.Mesh(captureGeo, captureMaterial);
+    if (proxy.isSkinnedMesh) {
+        proxy.bindMode = batch.mesh.bindMode;
+        proxy.bind(batch.mesh.skeleton, batch.mesh.bindMatrix);
+    }
+    proxy.name = 'Baked capture proxy';
+    proxy.frustumCulled = false;
+    proxy.matrixAutoUpdate = false;
+    return {
+        batch,
+        proxy,
+        geometry: captureGeo,
+        material: captureMaterial,
+        chunks,
+        captureSaved,
+        captureIndex,
+        dynamic,
+        isModel: batch.rows[0]?.row?.kind === 'model',
+    };
+}
+
+async function makeBatch(rows, layout, parent, material, clock, depth = false, draftTable = null, usedPlaces = null, richBoxesByIndex = null) {
     const geometry = new THREE.BufferGeometry();
     const sourceNode = rows[0].record?.node;
     const mesh = rows[0].moving ? new THREE.SkinnedMesh(geometry, material) : new THREE.Mesh(geometry, material);
@@ -131,6 +268,8 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false, r
     const inverse = parent.matrixWorld.clone().invert();
     const bounds = new THREE.Box3();
     const batchRich = rows[0].rich || null;
+    const placeCount = draftTable?.places?.length ?? 0;
+    const placeArrayType = placeCount > 255 ? Uint16Array : Uint8Array;
     let vertices = 0, corners = 0;
     for (const {geometry, start, count, selected} of rows) {
         vertices += !selected && geometry.index && start === 0 && count === geometry.index.count
@@ -140,7 +279,7 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false, r
     }
     const rowsForDraw = [], buffers = [];
     for (const [name, size] of layout) {
-        const ArrayType = name === 'bakedPoint' ? Int32Array : name === 'bakedPlace' ? Uint8Array : Float32Array;
+        const ArrayType = name === 'bakedPoint' ? Int32Array : name === 'bakedPlace' ? placeArrayType : Float32Array;
         buffers.push(new ArrayType(vertices * size));
         if (clock.due()) await clock.yield();
     }
@@ -155,6 +294,17 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false, r
         normalMatrix.getNormalMatrix(local);
         worldNorMatrix.getNormalMatrix(row.record.node.matrixWorld);
         const mirrored = local.determinant() < 0;
+        const worldBox = new THREE.Box3();
+        const posAttrForBox = source.attributes.position;
+        const readPosForBox = posAttrForBox === row.record.geometry.attributes.position ? row.record.readPosition : null;
+        for (let i = 0; i < count; i++) {
+            const corner = selected ? selected[Math.floor(i / 3)] + i % 3 : start + i;
+            const vertex = native ? i : vertexAt(source, corner);
+            if (readPosForBox) readPosForBox(vertex, worldPos);
+            else worldPos.fromBufferAttribute(posAttrForBox, vertex);
+            worldBox.expandByPoint(worldPos.applyMatrix4(row.record.node.matrixWorld));
+            if ((i + 1) % batchSize === 0 && clock.due()) await clock.yield();
+        }
         for (let k = 0; k < layout.length; k++) {
             const [name, size] = layout[k], attribute = source.attributes[name], array = buffers[k];
             const bakedColor = row.kind !== 'low' && name === 'color';
@@ -167,22 +317,14 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false, r
                 const isWater = row.rich === 'water';
                 const isGlass = row.rich === 'glass';
                 const forcedExterior = row.record.source.userData?.reflection?.kind === 'exterior';
-                const segBox = new THREE.Box3();
-                const segCentre = new THREE.Vector3();
+                const isInteriorRun = row.owner?.kind === 'run' || row.record.node.userData?.kind === 'run';
+                const segCentre = worldBox.isEmpty() ? new THREE.Vector3() : worldBox.getCenter(new THREE.Vector3());
                 const toCentre = new THREE.Vector3();
-                if (!isWater && !isGlass && !forcedExterior && reflections && count > 0) {
-                    for (let i = 0; i < count; i++) {
-                        const corner = selected ? selected[Math.floor(i / 3)] + i % 3 : start + i;
-                        const vertex = native ? i : vertexAt(source, corner);
-                        if (readPosition) readPosition(vertex, worldPos);
-                        else worldPos.fromBufferAttribute(posAttr, vertex);
-                        segBox.expandByPoint(worldPos.applyMatrix4(row.record.node.matrixWorld));
-                    }
-                    segBox.getCenter(segCentre);
-                }
+                const rowPlaces = new Set();
                 for (let i = 0; i < count; i++) {
-                    if (isWater || forcedExterior || !reflections) {
-                        array[vertexOffset + i] = 0;
+                    let assigned = 0;
+                    if (isWater || forcedExterior || !draftTable) {
+                        assigned = 0;
                     } else {
                         const corner = selected ? selected[Math.floor(i / 3)] + i % 3 : start + i;
                         const vertex = native ? i : vertexAt(source, corner);
@@ -195,20 +337,36 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false, r
                             worldNor.set(0, 1, 0);
                         }
                         if (isGlass) {
-                            const p1 = reflections.placeForPoint(worldPos, worldNor);
+                            const p1 = draftTable.placeForPoint(worldPos, worldNor);
                             negNor.copy(worldNor).negate();
-                            const p2 = reflections.placeForPoint(worldPos, negNor);
-                            array[vertexOffset + i] = (p1 === 0 || p2 === 0) ? 0 : p1;
+                            const p2 = draftTable.placeForPoint(worldPos, negNor);
+                            if (isInteriorRun) {
+                                assigned = p1 || p2 || draftTable.placeForPoint(segCentre);
+                            } else {
+                                assigned = (p1 === 0 || p2 === 0) ? 0 : p1;
+                            }
                         } else {
                             // Nudge boundary vertices 2 cm toward the piece's centre so room-edge floor/counter
-                            // vertices never fall outside their room polygon into yard layer 0.
+                            // vertices never fall outside their room polygon into yard index 0.
                             toCentre.subVectors(segCentre, worldPos);
                             const dist = toCentre.length();
                             if (dist > 1e-4) worldPos.addScaledVector(toCentre, Math.min(0.02, dist * 0.25) / dist);
-                            array[vertexOffset + i] = reflections.placeForPoint(worldPos, worldNor);
+                            assigned = draftTable.placeForPoint(worldPos, worldNor);
                         }
                     }
+                    array[vertexOffset + i] = assigned;
+                    rowPlaces.add(assigned);
                     if ((i + 1) % batchSize === 0 && clock.due()) await clock.yield();
+                }
+                if (usedPlaces) {
+                    for (const pIdx of rowPlaces) {
+                        usedPlaces.add(pIdx);
+                        if (richBoxesByIndex && !worldBox.isEmpty()) {
+                            let list = richBoxesByIndex.get(pIdx);
+                            if (!list) { list = []; richBoxesByIndex.set(pIdx, list); }
+                            list.push(worldBox);
+                        }
+                    }
                 }
                 if (clock.due()) await clock.yield();
                 continue;
@@ -241,7 +399,7 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false, r
             saved[indexOffset + i] = vertexOffset + (native ? source.index.getX(offset) : offset);
             if ((i + 1) % batchSize === 0 && clock.due()) await clock.yield();
         }
-        rowsForDraw.push({row, start: indexOffset, end: indexOffset + cornerCount, shown: true});
+        rowsForDraw.push({row, start: indexOffset, end: indexOffset + cornerCount, shown: true, worldBox});
         indexOffset += cornerCount;
         vertexOffset += count;
         if (clock.due()) await clock.yield();
@@ -430,12 +588,28 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
     pieceVisibility = null, camera = new THREE.PerspectiveCamera(), depthFirst: useDepth = true, depthArea = .05,
     daylight = null, reflections = null}) {
     let state = null, pending = null, revision = 0, disposed = false;
-    let activeReflections = reflections;
+    let pendingReflections = reflections || null;
+    let captureActive = false;
     const linkStops = new Set();
     const plants = createBakedPlants({renderer, scene});
+    const roomExpandScratch = new THREE.Box3();
+    const plantBoxScratch = new THREE.Box3();
+
+    function disposeState(targetState) {
+        if (!targetState) return;
+        targetState.reflections?.cancelCapture?.();
+        for (const record of targetState.records) record.node.layers.mask = record.mask;
+        for (const group of targetState.depthParents.values()) group.removeFromParent();
+        for (const {mesh} of [...targetState.color, ...targetState.depth]) {
+            mesh.removeFromParent(); mesh.geometry.dispose();
+        }
+        for (const cap of targetState.capture || []) cap.geometry.dispose();
+        for (const material of targetState.materials) material.dispose();
+    }
 
     function beforeRender() {
-        if (!state) return;
+        // Never mutate displayed batches while a reflection capture is drawing.
+        if (!state || captureActive) return;
         plants.beforeRender();
         for (const record of state.records) {
             const {node, source, cutout, optical} = record;
@@ -447,9 +621,12 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             }
             // The room selection owner can temporarily install its own material
             // groups for a tint or ghost. Let that original mesh draw the groups.
+            // Optical panes keep their Baked draw on in-place tint or clipping edits.
+            const colorChanged = !source.color.equals(record.color);
+            const clipChanged = optical && source.clippingPlanes !== record.clippingPlanes;
             const original = !!record.liveFallback || material !== source || node.geometry !== record.geometry
                 || source.map !== record.map || source.alphaMap !== record.alphaMap
-                || !source.color.equals(record.color);
+                || (!optical && colorChanged);
             const draw = node.visible && !original && source.visible;
             const settled = !optical && source.opacity === 1 && source.depthWrite && !source.userData.styledFade
                 && (!source.clippingPlanes?.length || source.clippingPlanes.length === 1 &&
@@ -458,7 +635,10 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             const solid = settled || (!optical && cutout && !source.clippingPlanes?.length && !source.transparent);
             node.layers.mask = original ? record.mask : 0;
             if (record.draw === draw && record.settled === settled && record.solid === solid &&
-                record.opacity === source.opacity && record.depthWrite === source.depthWrite) continue;
+                record.opacity === source.opacity && record.depthWrite === source.depthWrite &&
+                !(optical && (colorChanged || clipChanged))) continue;
+            if (optical && colorChanged) record.color.copy(source.color);
+            if (optical && clipChanged) record.clippingPlanes = source.clippingPlanes;
             Object.assign(record, {draw, settled, solid, opacity: source.opacity, depthWrite: source.depthWrite});
             for (const batch of record.batches) batch.dirty = true;
         }
@@ -475,6 +655,8 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 clipped.depthWrite = record.source.depthWrite;
             } else if (record.optical) {
                 batch.mesh.material.opacity = record.source.opacity;
+                batch.mesh.material.color.copy(record.source.color);
+                batch.mesh.material.clippingPlanes = record.source.clippingPlanes;
             }
             updateBatch(batch, useDepth);
         }
@@ -490,8 +672,24 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             if (stamp !== revision) throw cancelled;
         };
         const clock = budget(pause);
+        const targetReflections = pendingReflections;
+        const draftTable = targetReflections?.draftTable ? targetReflections.draftTable() : null;
+        const tableCap = draftTable?.tableCapacity ?? targetReflections?.tableCapacity ?? null;
+        const usedPlaces = targetReflections ? new Set() : null;
+        const richBoxesByIndex = targetReflections ? new Map() : null;
+        const packedCache = new Map();
+        const captureMaterialCache = new Map();
+
+        const oldState = state;
+        const oldRecordsByNode = new Map();
+        const oldDepthParents = new Set();
+        if (oldState) {
+            for (const rec of oldState.records) oldRecordsByNode.set(rec.node, rec);
+            for (const g of oldState.depthParents.values()) oldDepthParents.add(g);
+        }
+
         const positionReader = pieceVisibility?.positionReader;
-        const color = [], depth = [], records = [], nodes = [], low = {}, missing = [];
+        const color = [], depth = [], capture = [], records = [], nodes = [], plantNodes = [], low = {}, missing = [];
         const before = tally(), materials = new Set(), shapes = new Map(), groups = new Map();
         const depthParents = new Map();
         let omittedUnchartedTriangles = 0;
@@ -509,6 +707,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 mesh.removeFromParent();
                 mesh.geometry.dispose();
             }
+            for (const cap of capture) cap.geometry.dispose();
             for (const material of materials) material.dispose();
         };
         try {
@@ -516,7 +715,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             const bound = await applyPoints(scene, plan, points, manifest.models || [], {
                 pause, positionReader,
                 attributes: (node, material) => {
-                    const nodeRich = activeReflections ? richKind(material, node.geometry) : null;
+                    const nodeRich = targetReflections ? richKind(material, node.geometry) : null;
                     const names = attributes(node.geometry, 'model', material, nodeRich);
                     if (material.vertexColors) names.push('color');
                     if (node.isSkinnedMesh) names.push('skinIndex', 'skinWeight');
@@ -539,30 +738,36 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             while (stack.length) {
                 if (clock.due()) await clock.yield();
                 const node = stack.pop();
+                if (oldDepthParents.has(node)) continue;
                 if (node !== scene) node.updateWorldMatrix(false, false);
                 for (let i = node.children.length - 1; i >= 0; i--) {
                     stack.push(node.children[i]);
                     if (i % batchSize === 0 && clock.due()) await clock.yield();
                 }
-                if (!node.material || node.layers.isEnabled(pickLayer) || node.layers.isEnabled(SOURCE_LAYER)) continue;
+                if (!node.material || node.material.userData?.bakedFrame || node.layers.isEnabled(pickLayer) || node.layers.isEnabled(SOURCE_LAYER)) continue;
+                const effectiveMask = oldRecordsByNode.get(node)?.mask ?? node.layers.mask;
                 nodes.push(node);
-                if (isShown(node)) add(before, drawCounts(node));
-                if (isBakedPlantCard(node)) continue;
+                if (Boolean(effectiveMask & 1) && isVisible(node)) add(before, drawCounts(node));
+                if (isBakedPlantCard(node)) { plantNodes.push(node); continue; }
                 const rawReason = frameFallback(node, detail)
                     || (bound.malformed.has(node) ? 'model range does not align with whole triangles' : null);
                 const parts = byNode.get(node) || [];
                 byNode.delete(node);
                 const geometry = node.geometry;
                 const chart = hasChartAttributes(geometry);
-                const nodeRich = activeReflections ? richKind(node.material, geometry) : null;
-                const takeOptical = Boolean(activeReflections && (nodeRich === 'glass' || nodeRich === 'water')
+                const nodeRich = targetReflections ? richKind(node.material, geometry) : null;
+                const isSkinnedOptical = Boolean(targetReflections && node.isSkinnedMesh
+                    && (nodeRich === 'glass' || nodeRich === 'water')
+                    && (rawReason === 'glass' || rawReason === 'water'));
+                const takeOptical = Boolean(targetReflections && !node.isSkinnedMesh
+                    && (nodeRich === 'glass' || nodeRich === 'water')
                     && (rawReason === 'glass' || rawReason === 'water')
                     && !(node.userData.noBake || node.userData.ghost || node.userData.pendingImport)
                     && !node.isInstancedMesh && !node.isBatchedMesh && !node.morphTargetInfluences);
-                const takeUnbakedMirror = Boolean(activeReflections && nodeRich === 'mirror' && !rawReason
+                const takeUnbakedMirror = Boolean(targetReflections && !node.isSkinnedMesh && nodeRich === 'mirror' && !rawReason
                     && !parts.length && !chart
                     && !(node.userData.noBake || node.userData.ghost || node.userData.pendingImport));
-                const reason = takeOptical ? null : rawReason;
+                const reason = isSkinnedOptical ? `skinned ${nodeRich}` : (takeOptical ? null : rawReason);
                 if (reason || (!takeOptical && !takeUnbakedMirror && !parts.length && !chart)) {
                     countLow(reason || bound.unowned.get(node)
                         || (node.geometry?.userData.bakeExcluded ? 'no baked model points' : 'no baked chart'));
@@ -573,21 +778,26 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 const eligible = !takeOptical && !cutout && !source.polygonOffset && source.depthTest;
                 const readPosition = positionReader?.(node, geometry.attributes.position);
                 const area = (!takeOptical && chart) ? triangleArea(geometry, node.matrixWorld, readPosition) : null;
-                const record = {node, source, geometry, readPosition, mask: node.layers.mask, cutout, optical: takeOptical,
+                const record = {node, source, geometry, readPosition, mask: effectiveMask, cutout, optical: takeOptical,
                     castShadow: node.castShadow, receiveShadow: node.receiveShadow,
                     batches: new Set(), colorBatches: [], rayRows: [], map: source.map, alphaMap: source.alphaMap,
-                    color: source.color.clone(), glow: bakeAuthoredGlow(source),
+                    color: source.color.clone(), clippingPlanes: source.clippingPlanes, glow: bakeAuthoredGlow(source),
                     compile: source.onBeforeCompile, programKey: source.customProgramCacheKey};
                 parts.sort((a, b) => a.start - b.start);
                 const rows = record.rayRows;
                 let transformed = false, hasLow = false;
                 if (takeOptical || takeUnbakedMirror) {
-                    const first = geometry.drawRange.start;
-                    const last = Math.min(countOf(geometry), first + geometry.drawRange.count);
-                    if (last - first >= 3) {
+                    // Walk snapRanges through spans() so per-piece visibility survives optical takeover.
+                    for (const span of spans(node, [], 0, null)) {
                         transformed = true;
-                        rows.push({owner: node.userData, geometry, start: first, count: last - first,
-                            kind: 'surface', rich: nodeRich, sourceStart: first, sourceEnd: last, record, pieceVisible: true});
+                        const previous = rows.at(-1);
+                        if (previous && previous.owner === span.owner && previous.sourceEnd === span.sourceStart) {
+                            previous.count += span.count;
+                            previous.sourceEnd = span.sourceEnd;
+                        } else {
+                            rows.push({...span, kind: 'surface', rich: nodeRich, record, pieceVisible: true});
+                        }
+                        if (clock.due()) await clock.yield();
                     }
                 } else {
                     for (const span of spans(node, parts, manifest.pages, area)) {
@@ -618,10 +828,9 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                         layout.push(['color', alpha ? 4 : 3]);
                     }
                     if (rowRich) layout.push(['bakedPlace', 1]);
-                    // Clipping planes and their authored opacity identify independently fading channels.
-                    // Sources with a live material-param owner stay separate.
+                    // Optical panes merge only when they share the owner of opacity, tint and clipping (source).
                     const live = source.userData.fixtureWeatherOpen || source.userData.releaseMaterialParams
-                        || source.userData.styledFade || rowRich === 'water';
+                        || source.userData.styledFade || rowRich === 'glass' || rowRich === 'water';
                     const parent = row.moving ? node : node.parent;
                     const richKey = rowRich ? [rowRich, source.roughness, source.metalness,
                         id(source.normalMap), source.normalScale?.x, source.normalScale?.y,
@@ -667,11 +876,26 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 }
             }
 
+            const getPlainCaptureMaterial = (source, kind, vertexGlow, cutout) => {
+                const capKey = JSON.stringify([kind, vertexGlow, source.side, id(source.map), id(source.alphaMap),
+                    cutout, source.alphaTest, source.alphaHash, source.alphaToCoverage, source.fog,
+                    source.flatShading, frameBindings(source).map(([name, {uniforms}]) =>
+                        [name, Object.values(uniforms).map(id)])]);
+                if (captureMaterialCache.has(capKey)) return captureMaterialCache.get(capKey);
+                const mat = bakedMaterial(source, {sum, detail: null, manifest, kind, vertexGlow, rich: null});
+                mat.transparent = false; mat.opacity = 1; mat.clippingPlanes = null;
+                mat.depthWrite = cutout ? source.depthWrite : true;
+                materials.add(mat);
+                captureMaterialCache.set(capKey, mat);
+                return mat;
+            };
+
             for (const {rows, layout, parent, vertexGlow, rich} of shapes.values()) {
                 const {kind, record: {source, cutout}} = rows[0];
-                let material = source, variants;
+                let material = source, variants, captureMaterial = null;
                 if (kind !== 'low') {
-                    const options = {sum, detail, manifest, kind, vertexGlow, rich, reflections: activeReflections};
+                    const options = {sum, detail, manifest, kind, vertexGlow, rich,
+                        reflections: targetReflections, packedCache, tableCapacity: tableCap};
                     if (vertexGlow) layout.push(['bakedGlow', 3]);
                     if (rich === 'glass' || rich === 'water') {
                         material = bakedMaterial(source, options);
@@ -684,11 +908,20 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                         clipped.forceSinglePass ||= cutout;
                         material = opaque; variants = {opaque, clipped};
                         materials.add(opaque); materials.add(clipped);
+                        if (rich === 'rich') {
+                            // Draw rich surfaces plain during capture so they share plain capture programs.
+                            captureMaterial = getPlainCaptureMaterial(source, kind, vertexGlow, cutout);
+                        } else if (!rich) {
+                            captureMaterial = opaque;
+                        }
                     }
                 }
-                const batch = await makeBatch(rows, layout, parent, material, clock, false, activeReflections);
+                const batch = await makeBatch(rows, layout, parent, material, clock, false, draftTable, usedPlaces, richBoxesByIndex);
                 batch.variants = variants;
                 color.push(batch);
+                if (captureMaterial) {
+                    capture.push(buildCaptureEntry(batch, captureMaterial, draftTable?.places));
+                }
                 // Point subdivision can allocate temporary copies of large
                 // buffers. The draw and ray paths only need the recorded span.
                 if (kind === 'model') for (const row of rows) {
@@ -718,12 +951,23 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             const programs = await warmPrograms(renderer, scene, camera, [...color, ...depth], clock,
                 () => stamp !== revision, linkStops);
             if (stamp !== revision) { disposeBuilt(); return; }
+
+            // Atomic swap: retire old frame state and publish new batches + place table together.
+            if (oldState) {
+                pieceVisibility?.restore({keepHiddenPads: true});
+                disposeState(oldState);
+            }
             for (const batch of color) batch.parent.add(batch.mesh);
             for (const [parent, group] of depthParents) parent.add(group);
             plants.apply();
             daylight?.setPlants?.(plants);
             pieceVisibility?.apply(scene);
-            state = {before, color, depth, depthParents, records, nodes, low, missing, materials, programs, omittedUnchartedTriangles};
+            if (targetReflections && draftTable) {
+                targetReflections.commitTable?.(draftTable, usedPlaces, richBoxesByIndex);
+            }
+            state = {before, color, depth, capture, depthParents, records, nodes, plantNodes, low, missing,
+                materials, programs, omittedUnchartedTriangles,
+                reflections: targetReflections, table: draftTable?.places ?? null};
         } catch (error) {
             disposeBuilt();
             if (error !== cancelled) throw error;
@@ -740,20 +984,128 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         daylight?.setPlants?.(null);
         plants.restore();
         pieceVisibility?.restore({keepHiddenPads: true});
-        for (const record of state.records) record.node.layers.mask = record.mask;
-        for (const group of state.depthParents.values()) group.removeFromParent();
-        for (const {mesh} of [...state.color, ...state.depth]) {
-            mesh.removeFromParent(); mesh.geometry.dispose();
-        }
-        for (const material of state.materials) material.dispose();
+        disposeState(state);
         state = null;
         pieceVisibility?.apply(scene);
+    }
+
+    function makePlantProxy(node) {
+        const proxy = node.isInstancedMesh
+            ? new THREE.InstancedMesh(node.geometry, node.material, node.count)
+            : new THREE.Mesh(node.geometry, node.material);
+        if (node.isInstancedMesh) {
+            proxy.instanceMatrix = node.instanceMatrix;
+            proxy.instanceColor = node.instanceColor;
+            proxy.count = node.count;
+        }
+        proxy.frustumCulled = false;
+        proxy.matrixAutoUpdate = false;
+        proxy.matrixWorld.copy(node.matrixWorld);
+        return proxy;
+    }
+
+    function captureWarmupTargets() {
+        if (!state) return {meshes: [], materials: new Map()};
+        const meshes = [], matMap = new Map();
+        for (const cap of state.capture) {
+            meshes.push(cap.proxy);
+            matMap.set(cap.proxy, cap.material);
+        }
+        for (const node of state.plantNodes) {
+            if (!node.material?.userData?.bakedPlant) continue;
+            const proxy = makePlantProxy(node);
+            meshes.push(proxy);
+            matMap.set(proxy, node.material);
+        }
+        return {meshes, materials: matMap};
+    }
+
+    function populateCaptureScene(captureScene, {place, frustum}) {
+        captureScene.children.length = 0;
+        if (!state) return () => { captureScene.children.length = 0; };
+        const isRoom = place.kind === 'room';
+        if (isRoom) {
+            roomExpandScratch.copy(place.box).expandByScalar(1.25);
+        }
+        const updatedParents = new Set();
+        for (const cap of state.capture) {
+            const parent = cap.batch.parent;
+            if (!updatedParents.has(parent)) {
+                parent.updateWorldMatrix(true, false);
+                updatedParents.add(parent);
+            }
+            cap.proxy.matrixWorld.copy(parent.matrixWorld);
+
+            if (!cap.dynamic) {
+                const c = cap.chunks[0];
+                if (!c) continue;
+                const rec = c.row.record;
+                if (!c.row.pieceVisible || !rec.source.visible || !isVisible(rec.node)) continue;
+                if (c.box && !c.box.isEmpty()) {
+                    if (isRoom) {
+                        const inRoom = c.box.intersectsBox(roomExpandScratch);
+                        const allowExt = place.hasExteriorView && c.roomIndex === -1;
+                        if (!inRoom && !allowExt) continue;
+                    } else if (cap.isModel && c.roomIndex >= 0) {
+                        continue;
+                    }
+                    if (!frustum.intersectsBox(c.box)) continue;
+                }
+                cap.geometry.setDrawRange(0, c.count);
+                captureScene.children.push(cap.proxy);
+                continue;
+            }
+
+            const dst = cap.captureIndex.array;
+            const src = cap.captureSaved;
+            let written = 0;
+            for (const c of cap.chunks) {
+                const rec = c.row.record;
+                if (!c.row.pieceVisible || !rec.source.visible || !isVisible(rec.node)) continue;
+                if (c.box && !c.box.isEmpty()) {
+                    if (isRoom) {
+                        const inRoom = c.box.intersectsBox(roomExpandScratch);
+                        const allowExt = place.hasExteriorView && c.roomIndex === -1;
+                        if (!inRoom && !allowExt) continue;
+                    } else if (cap.isModel && c.roomIndex >= 0) {
+                        continue;
+                    }
+                    if (!frustum.intersectsBox(c.box)) continue;
+                }
+                dst.set(src.subarray(c.start, c.start + c.count), written);
+                written += c.count;
+            }
+            if (written > 0) {
+                cap.captureIndex.clearUpdateRanges();
+                cap.captureIndex.addUpdateRange(0, written);
+                cap.captureIndex.needsUpdate = true;
+                cap.geometry.setDrawRange(0, written);
+                captureScene.children.push(cap.proxy);
+            }
+        }
+        // Include Baked plant cards when capturing yard or a room with exterior view.
+        if (!isRoom || place.hasExteriorView) {
+            for (const node of state.plantNodes) {
+                if (!node.material?.userData?.bakedPlant || !isVisible(node)) continue;
+                node.updateWorldMatrix(true, false);
+                if (!node.geometry.boundingBox) node.geometry.computeBoundingBox();
+                if (node.geometry.boundingBox) {
+                    plantBoxScratch.copy(node.geometry.boundingBox).applyMatrix4(node.matrixWorld);
+                    if (!frustum.intersectsBox(plantBoxScratch)) continue;
+                }
+                captureScene.children.push(makePlantProxy(node));
+            }
+        }
+        return () => { captureScene.children.length = 0; };
     }
 
     return {
         apply(options) {
             if (disposed) throw new Error('Baked frame is disposed');
-            if (state) {
+            const needsRebuild = !state
+                || state.reflections !== pendingReflections
+                || Boolean(pendingReflections?.needsFrameRebuild?.(state.table));
+            if (state && !needsRebuild) {
                 if (plants.apply()) daylight?.refreshPlants?.();
                 return Promise.resolve();
             }
@@ -771,22 +1123,37 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         refreshPlants() {
             if (disposed || !state) return false;
             const changed = plants.apply();
+            if (changed) {
+                state.plantNodes.length = 0;
+                scene.traverse(n => { if (isBakedPlantCard(n)) state.plantNodes.push(n); });
+            }
             daylight?.refreshPlants?.();
             return changed;
         },
         beforeRender, restore,
+        hasState() { return Boolean(state); },
+        captureWarmupTargets,
+        populateCaptureScene,
         setLight(look) {
             plants.setLight(look);
-            activeReflections?.setSun?.(look?.sun?.direction ?? null, look?.sun?.rgb ?? null);
+            const store = state?.reflections || pendingReflections;
+            if (store?.setLight) store.setLight(look);
+            else store?.setSun?.(look?.sun?.direction ?? null, look?.sun?.rgb ?? null);
         },
-        setReflections(next) { activeReflections = next || null; },
+        setReflections(next) { pendingReflections = next || null; },
+        onReflectionsDisposed(store) {
+            if (pendingReflections === store) pendingReflections = null;
+            if (state?.reflections === store) state.reflections = null;
+        },
         setCaptureMode(active) {
-            if (activeReflections?.uniforms?.bakedCaptureMode) {
-                activeReflections.uniforms.bakedCaptureMode.value = active ? 1 : 0;
+            captureActive = Boolean(active);
+            const store = state?.reflections || pendingReflections;
+            if (store?.uniforms?.bakedCaptureMode) {
+                store.uniforms.bakedCaptureMode.value = captureActive ? 1 : 0;
             }
         },
         get plants() { return plants; },
-        get reflections() { return activeReflections; },
+        get reflections() { return state?.reflections ?? pendingReflections; },
         setDepthFirst(enabled) {
             if (useDepth === !!enabled) return;
             useDepth = !!enabled;

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import {environmentBindings, ownEnvironmentBindings} from '../sky/stage_haze.js';
 import {patchBakedWeather} from '../sky/weather_surface.js';
 import {WAVE_GLSL, FIELD_GLSL, WATER_MIRROR_POWER, waterLookUniforms} from '../effects/water_surface.js';
-import {MAX_PLACES} from './reflections.js';
+import {tableCapacityFor} from './reflections.js';
 
 const weather = /^weather-surface-(solid|lawn|roof)-1$/;
 const plainBindings = new Set(['stage-haze-1', 'season-lawn-1']);
@@ -16,59 +16,164 @@ export function frameBindings(source) {
 // Map sampling & surface classification: richKind(material, geometry)
 // =========================================================================
 
-const textureStatsCache = new WeakMap();
+const texturePixelsCache = new WeakMap();
+const textureWholeStatsCache = new WeakMap();
+const geoMapStatsCache = new WeakMap();
 let sampleCanvas = null;
 let sampleCtx = null;
 
-function sampleTextureStats(texture) {
+function wrapCoord(v, mode) {
+    if (mode === THREE.RepeatWrapping) {
+        const f = v - Math.floor(v);
+        return f < 0 ? f + 1 : f;
+    }
+    if (mode === THREE.MirroredRepeatWrapping) {
+        const p = Math.floor(v);
+        const f = v - p;
+        return (p & 1) ? 1 - f : f;
+    }
+    return Math.max(0, Math.min(1, v));
+}
+
+function getTexturePixels(texture, maxDim = 256) {
     if (!texture) return null;
-    const cached = textureStatsCache.get(texture);
-    if (cached && cached.version === texture.version) return cached.stats;
+    const cached = texturePixelsCache.get(texture);
+    if (cached && cached.version === texture.version) return cached.src;
     const img = texture.image;
     if (!img) return null;
-
-    let pixels = null;
-    let width = 0, height = 0, stride = 4, scale = 1 / 255;
-
+    let src = null;
     if (img.data && img.width > 0 && img.height > 0) {
-        pixels = img.data;
-        width = img.width;
-        height = img.height;
-        stride = Math.max(1, Math.round(pixels.length / (width * height)));
-        if (pixels instanceof Float32Array) scale = 1;
-        else if (pixels instanceof Uint16Array) scale = 1 / 65535;
-        else scale = 1 / 255;
+        const pixels = img.data;
+        const width = img.width, height = img.height;
+        const stride = Math.max(1, Math.round(pixels.length / (width * height)));
+        const scale = pixels instanceof Float32Array ? 1 : pixels instanceof Uint16Array ? 1 / 65535 : 1 / 255;
+        src = {pixels, width, height, stride, scale, isCanvas: false};
     } else if ((img.width > 0 || img.naturalWidth > 0) && typeof document !== 'undefined') {
         try {
+            const natW = img.naturalWidth || img.width;
+            const natH = img.naturalHeight || img.height;
+            const w = Math.max(1, Math.min(maxDim, natW));
+            const h = Math.max(1, Math.min(maxDim, natH));
             if (!sampleCanvas) {
                 sampleCanvas = typeof OffscreenCanvas !== 'undefined'
-                    ? new OffscreenCanvas(16, 16)
+                    ? new OffscreenCanvas(w, h)
                     : document.createElement('canvas');
-                sampleCanvas.width = 16;
-                sampleCanvas.height = 16;
                 sampleCtx = sampleCanvas.getContext('2d', {willReadFrequently: true});
             }
             if (sampleCtx) {
-                sampleCtx.clearRect(0, 0, 16, 16);
-                sampleCtx.drawImage(img, 0, 0, 16, 16);
-                pixels = sampleCtx.getImageData(0, 0, 16, 16).data;
-                width = 16;
-                height = 16;
-                stride = 4;
-                scale = 1 / 255;
+                if (sampleCanvas.width !== w) sampleCanvas.width = w;
+                if (sampleCanvas.height !== h) sampleCanvas.height = h;
+                sampleCtx.clearRect(0, 0, w, h);
+                sampleCtx.drawImage(img, 0, 0, w, h);
+                src = {pixels: sampleCtx.getImageData(0, 0, w, h).data, width: w, height: h, stride: 4, scale: 1 / 255, isCanvas: true};
             }
         } catch {
             return null;
         }
     }
+    if (src) texturePixelsCache.set(texture, {version: texture.version, src});
+    return src;
+}
 
-    if (!pixels || width <= 0 || height <= 0) return null;
+function statsFromSums(sum, sumSq, n) {
+    const chan = c => {
+        const mean = sum[c] / n;
+        const variance = Math.max(0, sumSq[c] / n - mean * mean);
+        return {mean, std: Math.sqrt(variance)};
+    };
+    return {r: chan(0), g: chan(1), b: chan(2)};
+}
 
+function sampleTextureStats(texture, geometry = null) {
+    if (!texture) return null;
+    const uvName = texture.channel ? `uv${texture.channel}` : 'uv';
+    const uvAttr = geometry?.attributes?.[uvName];
+    const posAttr = geometry?.attributes?.position;
+    const totalCount = geometry ? (geometry.index?.count ?? posAttr?.count ?? 0) : 0;
+    const rangeStart = geometry?.drawRange?.start ?? 0;
+    const rangeCount = geometry ? Math.min(totalCount - rangeStart, geometry.drawRange?.count ?? totalCount) : 0;
+
+    // Area-weighted UV sampling over the geometry's used triangles (handles shared atlases).
+    if (uvAttr && posAttr && rangeCount >= 3) {
+        let byTex = geoMapStatsCache.get(geometry);
+        const entry = byTex?.get(texture);
+        if (entry && entry.texVer === texture.version && entry.uvVer === uvAttr.version
+            && entry.start === rangeStart && entry.count === rangeCount) {
+            return entry.stats;
+        }
+        const src = getTexturePixels(texture, 256);
+        if (!src) return null;
+        if (texture.matrixAutoUpdate) texture.updateMatrix();
+        const m = texture.matrix.elements;
+        const idxAttr = geometry.index;
+        const triCount = Math.floor(rangeCount / 3);
+        const cumArea = new Float64Array(triCount);
+        let totalArea = 0;
+        for (let t = 0; t < triCount; t++) {
+            const c0 = rangeStart + t * 3;
+            const i0 = idxAttr ? idxAttr.getX(c0) : c0;
+            const i1 = idxAttr ? idxAttr.getX(c0 + 1) : c0 + 1;
+            const i2 = idxAttr ? idxAttr.getX(c0 + 2) : c0 + 2;
+            const ax = posAttr.getX(i1) - posAttr.getX(i0);
+            const ay = posAttr.getY(i1) - posAttr.getY(i0);
+            const az = posAttr.getZ(i1) - posAttr.getZ(i0);
+            const bx = posAttr.getX(i2) - posAttr.getX(i0);
+            const by = posAttr.getY(i2) - posAttr.getY(i0);
+            const bz = posAttr.getZ(i2) - posAttr.getZ(i0);
+            const cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx;
+            totalArea += 0.5 * Math.hypot(cx, cy, cz);
+            cumArea[t] = totalArea;
+        }
+        const sampleCount = Math.min(256, Math.max(16, triCount));
+        const sum = [0, 0, 0], sumSq = [0, 0, 0];
+        const {pixels, width, height, stride, scale, isCanvas} = src;
+        const flip = isCanvas ? (texture.flipY !== false) : Boolean(texture.flipY);
+        let triCursor = 0;
+        for (let k = 0; k < sampleCount; k++) {
+            let t;
+            if (totalArea > 1e-12) {
+                const target = (k + 0.5) * totalArea / sampleCount;
+                while (triCursor + 1 < triCount && cumArea[triCursor] < target) triCursor++;
+                t = triCursor;
+            } else {
+                t = Math.min(triCount - 1, Math.floor((k + 0.5) * triCount / sampleCount));
+            }
+            const c0 = rangeStart + t * 3;
+            const i0 = idxAttr ? idxAttr.getX(c0) : c0;
+            const i1 = idxAttr ? idxAttr.getX(c0 + 1) : c0 + 1;
+            const i2 = idxAttr ? idxAttr.getX(c0 + 2) : c0 + 2;
+            let r1 = ((k + 0.5) * 0.6180339887498949) % 1;
+            let r2 = ((k + 0.5) * 0.3819660112501051) % 1;
+            if (r1 + r2 > 1) { r1 = 1 - r1; r2 = 1 - r2; }
+            const b0 = 1 - r1 - r2;
+            const u0 = b0 * uvAttr.getX(i0) + r1 * uvAttr.getX(i1) + r2 * uvAttr.getX(i2);
+            const v0 = b0 * uvAttr.getY(i0) + r1 * uvAttr.getY(i1) + r2 * uvAttr.getY(i2);
+            const tu = wrapCoord(m[0] * u0 + m[3] * v0 + m[6], texture.wrapS);
+            const tv = wrapCoord(m[1] * u0 + m[4] * v0 + m[7], texture.wrapT);
+            const px = Math.min(width - 1, Math.max(0, Math.floor(tu * width)));
+            const py = Math.min(height - 1, Math.max(0, Math.floor((flip ? 1 - tv : tv) * height)));
+            const base = (py * width + px) * stride;
+            for (let c = 0; c < 3; c++) {
+                const v = Math.max(0, Math.min(1, pixels[base + Math.min(c, stride - 1)] * scale));
+                sum[c] += v;
+                sumSq[c] += v * v;
+            }
+        }
+        const stats = statsFromSums(sum, sumSq, sampleCount);
+        if (!byTex) { byTex = new WeakMap(); geoMapStatsCache.set(geometry, byTex); }
+        byTex.set(texture, {texVer: texture.version, uvVer: uvAttr.version, start: rangeStart, count: rangeCount, stats});
+        return stats;
+    }
+
+    const cached = textureWholeStatsCache.get(texture);
+    if (cached && cached.version === texture.version) return cached.stats;
+    const src = getTexturePixels(texture, 64);
+    if (!src) return null;
+    const {pixels, width, height, stride, scale} = src;
     const gridX = Math.min(16, width);
     const gridY = Math.min(16, height);
     const n = gridX * gridY;
-    const sum = [0, 0, 0];
-    const sumSq = [0, 0, 0];
+    const sum = [0, 0, 0], sumSq = [0, 0, 0];
     for (let gy = 0; gy < gridY; gy++) {
         const y = Math.min(height - 1, Math.floor((gy + 0.5) * height / gridY));
         for (let gx = 0; gx < gridX; gx++) {
@@ -81,13 +186,8 @@ function sampleTextureStats(texture) {
             }
         }
     }
-    const chan = c => {
-        const mean = sum[c] / n;
-        const variance = Math.max(0, sumSq[c] / n - mean * mean);
-        return {mean, std: Math.sqrt(variance)};
-    };
-    const stats = {r: chan(0), g: chan(1), b: chan(2)};
-    textureStatsCache.set(texture, {version: texture.version, stats});
+    const stats = statsFromSums(sum, sumSq, n);
+    textureWholeStatsCache.set(texture, {version: texture.version, stats});
     return stats;
 }
 
@@ -115,8 +215,8 @@ export function richKind(material, geometry = null) {
 
     const roughFactor = Number.isFinite(material.roughness) ? material.roughness : 1;
     const metalFactor = Number.isFinite(material.metalness) ? material.metalness : 0;
-    const roughStats = sampleTextureStats(material.roughnessMap);
-    const metalStats = sampleTextureStats(material.metalnessMap);
+    const roughStats = sampleTextureStats(material.roughnessMap, geometry);
+    const metalStats = sampleTextureStats(material.metalnessMap, geometry);
 
     const roughMean = roughStats ? roughFactor * roughStats.g.mean : roughFactor;
     const roughLow = roughStats ? roughFactor * Math.max(0, roughStats.g.mean - roughStats.g.std) : roughFactor;
@@ -207,7 +307,23 @@ vec2 bakedGradient(vec2 d, vec2 other, float size) {
 // Rich Baked Material helpers (octahedral lookup, Karis BRDF, normal bumps)
 // =========================================================================
 
-const packedOrmCache = new WeakMap();
+const standalonePackedOrmCache = new WeakMap();
+
+function uvMatrixOf(tex) {
+    if (!tex) return new THREE.Matrix3();
+    if (tex.matrixAutoUpdate) tex.updateMatrix();
+    return tex.matrix.clone();
+}
+
+function canPackRoughMetal(roughTex, metalTex) {
+    if (!roughTex || !metalTex) return false;
+    if ((roughTex.channel || 0) !== (metalTex.channel || 0)) return false;
+    if (roughTex.wrapS !== metalTex.wrapS || roughTex.wrapT !== metalTex.wrapT) return false;
+    if (Boolean(roughTex.flipY) !== Boolean(metalTex.flipY)) return false;
+    if (roughTex.matrixAutoUpdate) roughTex.updateMatrix();
+    if (metalTex.matrixAutoUpdate) metalTex.updateMatrix();
+    return roughTex.matrix.equals(metalTex.matrix);
+}
 
 function extractPixels(texture, size = 64) {
     const img = texture?.image;
@@ -231,9 +347,15 @@ function extractPixels(texture, size = 64) {
     return null;
 }
 
-function packRoughMetalTexture(roughTex, metalTex) {
-    let byMetal = packedOrmCache.get(roughTex);
-    if (byMetal?.has(metalTex)) return byMetal.get(metalTex);
+function acquirePackedOrm(roughTex, metalTex, ownerCache) {
+    const cache = ownerCache || standalonePackedOrmCache;
+    let byMetal = cache.get(roughTex);
+    const existing = byMetal?.get(metalTex);
+    if (existing && !existing.disposed && existing.refs > 0
+        && existing.roughVer === roughTex.version && existing.metalVer === metalTex.version) {
+        existing.refs++;
+        return existing;
+    }
     const rSrc = extractPixels(roughTex);
     const mSrc = extractPixels(metalTex);
     if (!rSrc || !mSrc) return null;
@@ -258,32 +380,62 @@ function packRoughMetalTexture(roughTex, metalTex) {
         }
     }
     const packed = new THREE.DataTexture(out, w, h, THREE.RGBAFormat);
+    packed.channel = roughTex.channel || 0;
     packed.wrapS = roughTex.wrapS;
     packed.wrapT = roughTex.wrapT;
-    packed.repeat.copy(roughTex.repeat);
-    packed.offset.copy(roughTex.offset);
-    packed.rotation = roughTex.rotation;
-    packed.center.copy(roughTex.center);
+    packed.flipY = roughTex.flipY;
+    packed.matrixAutoUpdate = roughTex.matrixAutoUpdate;
+    if (roughTex.matrixAutoUpdate) {
+        packed.repeat.copy(roughTex.repeat);
+        packed.offset.copy(roughTex.offset);
+        packed.rotation = roughTex.rotation;
+        packed.center.copy(roughTex.center);
+        packed.updateMatrix();
+    } else {
+        packed.matrix.copy(roughTex.matrix);
+    }
     packed.minFilter = THREE.LinearMipmapLinearFilter;
     packed.magFilter = THREE.LinearFilter;
     packed.generateMipmaps = true;
     packed.needsUpdate = true;
-    if (!byMetal) { byMetal = new WeakMap(); packedOrmCache.set(roughTex, byMetal); }
-    byMetal.set(metalTex, packed);
-    return packed;
+
+    if (!byMetal) {
+        byMetal = ownerCache ? new Map() : new WeakMap();
+        cache.set(roughTex, byMetal);
+    }
+    const entry = {
+        texture: packed,
+        roughVer: roughTex.version,
+        metalVer: metalTex.version,
+        refs: 1,
+        disposed: false,
+        release() {
+            this.refs--;
+            if (this.refs <= 0 && !this.disposed) {
+                this.disposed = true;
+                this.texture.dispose();
+                if (byMetal.get(metalTex) === this) byMetal.delete(metalTex);
+            }
+        },
+    };
+    byMetal.set(metalTex, entry);
+    return entry;
 }
 
-const RICH_REFL_GLSL = `
+function richReflGlsl(tableCap) {
+    return `
 uniform highp sampler2DArray bakedRefl;
 uniform float bakedReflMaxLod;
 uniform float bakedReflSize;
 uniform int bakedPlaceCount;
-uniform vec4 bakedPlaceCentre[${MAX_PLACES}];
-uniform vec4 bakedPlaceMin[${MAX_PLACES}];
-uniform vec4 bakedPlaceMax[${MAX_PLACES}];
+uniform vec4 bakedPlaceCentre[${tableCap}];
+uniform vec4 bakedPlaceMin[${tableCap}];
+uniform vec4 bakedPlaceMax[${tableCap}];
+uniform vec4 bakedPlaceAvg[${tableCap}];
 uniform float bakedCaptureMode;
 uniform vec3 bakedSunDir;
 uniform vec3 bakedSunRgb;
+uniform vec3 bakedSkyFillLum;
 varying vec3 vRichWorldPos;
 varying vec3 vRichWorldNormal;
 flat varying float vBakedPlace;
@@ -303,7 +455,7 @@ int richResolvePlace(vec3 worldPos, vec3 worldN) {
         idx = 0;
         vec3 probe = worldPos + worldN * 0.05;
         float bestVol = 1e30;
-        for (int i = 1; i < ${MAX_PLACES}; i++) {
+        for (int i = 1; i < ${tableCap}; i++) {
             if (i >= bakedPlaceCount) break;
             vec3 bMin = bakedPlaceMin[i].xyz;
             vec3 bMax = bakedPlaceMax[i].xyz;
@@ -314,7 +466,7 @@ int richResolvePlace(vec3 worldPos, vec3 worldN) {
             }
         }
     }
-    if (idx > 0 && bakedPlaceCentre[idx].w < 0.5) idx = 0;
+    if (idx > 0 && bakedPlaceCentre[idx].w < -0.5) idx = 0;
     return idx;
 }
 
@@ -324,13 +476,21 @@ vec3 richBoxProject(vec3 dir, vec3 worldPos, int idx) {
     vec3 pC = bakedPlaceCentre[idx].xyz;
     vec3 safeDir = mix(vec3(-0.00001), vec3(0.00001), step(vec3(0.0), dir));
     safeDir = mix(safeDir, dir, step(vec3(0.00001), abs(dir)));
-    vec3 farFace = max((pMin - worldPos) / safeDir, (pMax - worldPos) / safeDir);
-    float dist = min(min(farFace.x, farFace.y), farFace.z);
-    return normalize(worldPos + dir * max(0.0, dist) - pC);
+    vec3 t0 = (pMin - worldPos) / safeDir;
+    vec3 t1 = (pMax - worldPos) / safeDir;
+    vec3 nearFace = min(t0, t1);
+    vec3 farFace = max(t0, t1);
+    float tEnter = max(max(nearFace.x, nearFace.y), nearFace.z);
+    float tExit = min(min(farFace.x, farFace.y), farFace.z);
+    if (tExit <= max(tEnter, 0.0)) return normalize(dir);
+    vec3 proj = worldPos + dir * tExit - pC;
+    float len2 = dot(proj, proj);
+    return len2 > 1e-10 ? proj * inversesqrt(len2) : normalize(dir);
 }
 
-vec3 richSampleOct(vec3 dir, float roughness, int layer) {
-    if (bakedPlaceCentre[layer].w < 0.5) return vec3(0.0);
+vec3 richSampleOct(vec3 dir, float roughness, int idx) {
+    float layer = bakedPlaceCentre[idx].w;
+    if (layer < -0.5) return vec3(0.0);
     vec2 oct = richOctEncode(dir);
     float r = clamp(roughness, 0.0, 1.0);
     float lod = bakedReflMaxLod * r * (2.0 - r);
@@ -341,14 +501,14 @@ vec3 richSampleOct(vec3 dir, float roughness, int layer) {
     float m1 = max(4.0, m0 * 0.5);
     vec2 uv0 = oct * ((m0 - 2.0) / m0) + (1.0 / m0);
     vec2 uv1 = oct * ((m1 - 2.0) / m1) + (1.0 / m1);
-    vec3 c0 = textureLod(bakedRefl, vec3(uv0, float(layer)), lod0).rgb;
-    vec3 c1 = textureLod(bakedRefl, vec3(uv1, float(layer)), lod1).rgb;
+    vec3 c0 = textureLod(bakedRefl, vec3(uv0, layer), lod0).rgb;
+    vec3 c1 = textureLod(bakedRefl, vec3(uv1, layer), lod1).rgb;
     return mix(c0, c1, frac);
 }
 
-vec3 richPlaceAvg(int layer) {
-    if (bakedPlaceCentre[layer].w < 0.5) return vec3(0.0);
-    return textureLod(bakedRefl, vec3(0.5, 0.5, float(layer)), bakedReflMaxLod).rgb;
+vec3 richPlaceAvg(int idx) {
+    if (bakedPlaceCentre[idx].w < -0.5) return vec3(0.0);
+    return bakedPlaceAvg[idx].rgb;
 }
 
 vec2 richEnvBRDF(float roughness, float ndotv) {
@@ -359,6 +519,7 @@ vec2 richEnvBRDF(float roughness, float ndotv) {
     return vec2(-1.04, 1.04) * a004 + r.zw;
 }
 `;
+}
 
 const PERTURB_NORMAL_GLSL = `
 uniform sampler2D uRichNormalMap;
@@ -406,19 +567,21 @@ waterFoam = min(0.65, sourceFoam * 0.5);
 diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.97, 0.98), waterFoam);
 `;
 
-function uvMatrixOf(tex) {
-    if (!tex) return new THREE.Matrix3();
-    tex.updateMatrix();
-    return tex.matrix.clone();
+function uvAttrOf(tex) {
+    const c = tex?.channel || 0;
+    return c > 0 ? `uv${c}` : 'uv';
 }
 
-function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, reflections}) {
+function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, reflections, packedCache = null, tableCapacity = null}) {
     const isGlass = rich === 'glass';
     const isWater = rich === 'water';
     const isMirror = rich === 'mirror';
     const needsLight = !isGlass && !isWater;
     const surface = kind === 'surface';
     const bindings = frameBindings(source);
+    const tableCap = tableCapacity
+        || reflections?.tableCapacity
+        || tableCapacityFor(reflections?.uniforms?.bakedPlaceCentre?.value?.length || 1);
 
     // Resolve roughness/metalness/normal maps while staying strictly <= 5 texture units total.
     const baseMap = !isWater ? source.map : null;
@@ -427,6 +590,7 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
     let roughMap = (!isWater && !isGlass && !isMirror && source.roughnessMap) ? source.roughnessMap : null;
     let metalMap = (!isWater && !isGlass && !isMirror && source.metalnessMap) ? source.metalnessMap : null;
     let ormMap = null;
+    let packedEntry = null;
 
     if (roughMap && metalMap && roughMap === metalMap) {
         ormMap = roughMap;
@@ -442,20 +606,22 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
         + Number(!!baseMap) + Number(!!baseAlpha) + Number(!!normalMap)
         + Number(!!ormMap) + Number(!!roughMap) + Number(!!metalMap) + Number(hasWaterField);
 
-    if (countUnits() > 5 && roughMap && metalMap) {
-        const packed = packRoughMetalTexture(roughMap, metalMap);
-        if (packed) {
-            ormMap = packed;
+    if (countUnits() > 5 && roughMap && metalMap && canPackRoughMetal(roughMap, metalMap)) {
+        const entry = acquirePackedOrm(roughMap, metalMap, packedCache);
+        if (entry) {
+            packedEntry = entry;
+            ormMap = entry.texture;
             roughMap = null;
-            metalMap = null;
-        } else {
-            // Headless fallback without pixel access: prefer roughnessMap over separate metalnessMap.
             metalMap = null;
         }
     }
     if (countUnits() > 5 && normalMap) normalMap = null;
+    if (countUnits() > 5 && metalMap) metalMap = null;
     const textureUnits = countUnits();
-    if (textureUnits > 5) throw new Error(`Rich baked material exceeds 5 texture units (${textureUnits})`);
+    if (textureUnits > 5) {
+        packedEntry?.release();
+        throw new Error(`Rich baked material exceeds 5 texture units (${textureUnits})`);
+    }
 
     const material = new THREE.MeshBasicMaterial({
         color: 0xffffff,
@@ -497,8 +663,20 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
         viewingOpaque: source.userData.viewingOpaque,
     };
 
+    if (packedEntry) {
+        let released = false;
+        material.addEventListener('dispose', () => {
+            if (released) return;
+            released = true;
+            packedEntry.release();
+        });
+    }
+
+    const normCh = normalMap ? (normalMap.channel || 0) : '-';
+    const ormCh = (ormMap || roughMap) ? ((ormMap || roughMap).channel || 0) : '-';
+    const metCh = metalMap ? (metalMap.channel || 0) : '-';
     const rmMode = ormMap ? 'orm' : (roughMap && metalMap ? 'rm' : roughMap ? 'r' : metalMap ? 'm' : 'f');
-    const key = `baked-rich-1:${kind}:${rich}:${vertexGlow}:${!!normalMap}:${rmMode}:${hasWaterRipples}:${hasWaterField}:${bindings.map(([name]) => name).join(',')}`;
+    const key = `baked-rich-2:${kind}:${rich}:${vertexGlow}:${!!normalMap}:${rmMode}:uv${normCh},${ormCh},${metCh}:cap${tableCap}:${hasWaterRipples}:${hasWaterField}:${bindings.map(([name]) => name).join(',')}`;
     material.customProgramCacheKey = () => key;
 
     const bakedSum = {value: sum?.texture ?? null};
@@ -506,10 +684,25 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
     const uRoughness = {value: Number.isFinite(source.roughness) ? source.roughness : 0.5};
     const uMetalness = {value: Number.isFinite(source.metalness) ? source.metalness : 0};
     const uNormalScale = {value: source.normalScale ? source.normalScale.clone() : new THREE.Vector2(1, 1)};
-    const uPaneBaseOpacity = {get value() { return Math.max(0.0001, source.opacity); }};
+    const authoredOpacity = Number.isFinite(source.userData?.paneBaseOpacity)
+        ? source.userData.paneBaseOpacity
+        : Number.isFinite(source.userData?.baseOpacity)
+            ? source.userData.baseOpacity
+            : source.opacity;
+    const uPaneBaseOpacity = {value: Math.max(0.0001, authoredOpacity)};
     const uNormalUvMat = {value: uvMatrixOf(normalMap)};
-    const uOrmUvMat = {value: uvMatrixOf(ormMap || roughMap || metalMap)};
+    const uOrmUvMat = {value: uvMatrixOf(ormMap || roughMap)};
     const uMetalUvMat = {value: uvMatrixOf(metalMap)};
+
+    const extraUvChannels = new Set();
+    for (const tex of [normalMap, ormMap, roughMap, metalMap]) {
+        const c = tex?.channel || 0;
+        if (c > 0 && !(needsLight && surface && c === 3)) extraUvChannels.add(c);
+    }
+    const extraUvAttrDecls = [...extraUvChannels].sort((a, b) => a - b)
+        .map(c => `#ifndef USE_UV${c}\nattribute vec2 uv${c};\n#endif\n`).join('');
+
+    const reflGlsl = richReflGlsl(tableCap);
 
     material.onBeforeCompile = shader => {
         for (const [name, {uniforms, patch}] of bindings) {
@@ -518,6 +711,7 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
             else patch?.(shader);
         }
         if (reflections?.uniforms) Object.assign(shader.uniforms, reflections.uniforms);
+        if (!shader.uniforms.bakedSkyFillLum) shader.uniforms.bakedSkyFillLum = {value: new THREE.Vector3(0, 0, 0)};
         if (needsLight) {
             shader.uniforms.bakedSum = bakedSum;
             if (!surface) shader.uniforms.bakedSize = bakedSize;
@@ -547,20 +741,20 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
         } else if (isWater) {
             shader.uniforms.waterMotionTime = {value: new THREE.Vector4(0, 0, 0, 0)};
             shader.uniforms.waterLookWave = {value: new THREE.Vector4(1, 1, 0, 0)};
-            shader.uniforms.waterBaseOpacity = {value: Math.max(0.0001, source.opacity)};
+            shader.uniforms.waterBaseOpacity = {value: Math.max(0.0001, authoredOpacity)};
         }
 
         const glowVarying = needsLight && vertexGlow ? 'varying vec3 vBakedGlow;\n' : '';
         const glowExpr = needsLight && vertexGlow ? ' + vBakedGlow' : '';
-        const uvDeclsVert = [
+        const uvDeclsVert = extraUvAttrDecls + [
             normalMap ? 'uniform mat3 uRichNormalUvMat;\nvarying vec2 vRichNormalUv;\n' : '',
             (ormMap || roughMap) ? 'uniform mat3 uRichOrmUvMat;\nvarying vec2 vRichOrmUv;\n' : '',
             metalMap ? 'uniform mat3 uRichMetalUvMat;\nvarying vec2 vRichMetalUv;\n' : '',
         ].join('');
         const uvAssignVert = [
-            normalMap ? 'vRichNormalUv = (uRichNormalUvMat * vec3(uv, 1.0)).xy;\n' : '',
-            (ormMap || roughMap) ? 'vRichOrmUv = (uRichOrmUvMat * vec3(uv, 1.0)).xy;\n' : '',
-            metalMap ? 'vRichMetalUv = (uRichMetalUvMat * vec3(uv, 1.0)).xy;\n' : '',
+            normalMap ? `vRichNormalUv = (uRichNormalUvMat * vec3(${uvAttrOf(normalMap)}, 1.0)).xy;\n` : '',
+            (ormMap || roughMap) ? `vRichOrmUv = (uRichOrmUvMat * vec3(${uvAttrOf(ormMap || roughMap)}, 1.0)).xy;\n` : '',
+            metalMap ? `vRichMetalUv = (uRichMetalUvMat * vec3(${uvAttrOf(metalMap)}, 1.0)).xy;\n` : '',
         ].join('');
 
         const lightVertDecl = !needsLight ? '' : (surface ? surfaceVertex : modelVertex);
@@ -580,10 +774,11 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
                 .replace('#include <project_vertex>', `
                     vRichWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
                     #ifdef USE_SKINNING
-                        vRichWorldNormal = normalize(mat3(modelMatrix) * skinnedNormal.xyz);
+                        vec3 richViewNormal = normalMatrix * objectNormal;
                     #else
-                        vRichWorldNormal = normalize(mat3(modelMatrix) * normal);
+                        vec3 richViewNormal = normalMatrix * normal;
                     #endif
+                    vRichWorldNormal = transformNormalByInverseViewMatrix(richViewNormal, viewMatrix);
                     #include <project_vertex>`);
 
         const rmFragDecl = [
@@ -601,7 +796,7 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
                 + WAVE_GLSL
                 + (hasWaterRipples ? WATER_RIPPLE_GLSL : 'uniform float waterBaseOpacity;\n')
                 + (hasWaterField ? FIELD_GLSL : '');
-            shader.fragmentShader = RICH_REFL_GLSL + rmFragDecl + waterHead + shader.fragmentShader
+            shader.fragmentShader = reflGlsl + rmFragDecl + waterHead + shader.fragmentShader
                 .replace('vec3 outgoingLight = reflectedLight.indirectDiffuse;', `
                     vec2 waterPoint = vec2(vRichWorldPos.x, -vRichWorldPos.z) / 0.3048;
                     vec2 rippleSlope = waterSlope(waterPoint, waterMotion);
@@ -623,12 +818,12 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
                 `)
                 .replace('#include <opaque_fragment>', `
                     float waterFade = clamp(diffuseColor.a / max(waterBaseOpacity, 0.0001), 0.0, 1.0);
-                    float waterCover = clamp(max(waterFresnel, waterFoam) * waterFade, 0.0001, 1.0);
+                    float waterCover = clamp(max(waterFresnel, waterFoam) * waterFade, 0.0, 1.0);
                     vec3 waterOut = outgoingLight * waterFade;
-                    gl_FragColor = vec4(waterOut / waterCover, waterCover);
+                    gl_FragColor = vec4(waterCover > 0.0001 ? waterOut / waterCover : vec3(0.0), waterCover);
                 `);
         } else if (isGlass) {
-            shader.fragmentShader = RICH_REFL_GLSL + rmFragDecl + 'uniform float uPaneBaseOpacity;\n' + shader.fragmentShader
+            shader.fragmentShader = reflGlsl + rmFragDecl + 'uniform float uPaneBaseOpacity;\n' + shader.fragmentShader
                 .replace('vec3 outgoingLight = reflectedLight.indirectDiffuse;', `
                     vec3 richN = normalize(vRichWorldNormal) * (gl_FrontFacing ? 1.0 : -1.0);
                     ${normalMap ? 'richN = richPerturbNormal(richN, vRichWorldPos, vRichNormalUv);' : ''}
@@ -638,14 +833,23 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
                     vec3 boxDir = richBoxProject(richR, vRichWorldPos, placeIdx);
                     float paneFresnel = 0.1 + 0.9 * pow(1.0 - abs(dot(richN, richV)), 5.0);
                     vec3 paneRefl = richSampleOct(boxDir, clamp(uRichRoughness, 0.02, 0.25), placeIdx) * paneFresnel;
-                    vec3 paneAmbient = max(richPlaceAvg(placeIdx), vec3(0.02));
+                    // richPlaceAvg is the room's average reflected radiance (albedo * irradiance),
+                    // which is darker and tinted by wall/floor albedo compared to ambient daylight.
+                    // Desaturate wall albedo tint partially and rescale by inverse mean room reflectance
+                    // so indoor glass-front cabinets stay pale and match High's brightness.
+                    vec3 placeAvg = richPlaceAvg(placeIdx);
+                    float placeLum = dot(placeAvg, vec3(0.2126, 0.7152, 0.0722));
+                    vec3 paneIrr = placeIdx > 0
+                        ? mix(vec3(placeLum), placeAvg, 0.35) * 1.9
+                        : mix(vec3(placeLum), placeAvg, 0.5) * 1.4;
+                    vec3 paneAmbient = max(paneIrr, vec3(0.02));
                     vec3 outgoingLight = diffuseColor.rgb * paneAmbient;
                 `)
                 .replace('#include <opaque_fragment>', `
                     float paneFade = uPaneBaseOpacity > 0.00001 ? clamp(opacity / uPaneBaseOpacity, 0.0, 1.0) : 1.0;
-                    float paneCover = clamp(diffuseColor.a + (paneFade - diffuseColor.a) * paneFresnel, 0.0001, 1.0);
+                    float paneCover = clamp(diffuseColor.a + (paneFade - diffuseColor.a) * paneFresnel, 0.0, 1.0);
                     vec3 paneLight = outgoingLight * diffuseColor.a + paneRefl * paneFade;
-                    gl_FragColor = vec4(paneLight / paneCover, paneCover);
+                    gl_FragColor = vec4(paneCover > 0.0001 ? paneLight / paneCover : vec3(0.0), paneCover);
                 `);
         } else {
             const rmRead = ormMap
@@ -655,7 +859,7 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
                 : `float richRough = clamp(uRichRoughness${roughMap ? ' * texture2D(uRichRoughMap, vRichOrmUv).g' : ''}, 0.02, 1.0);
                    float richMetal = clamp(uRichMetalness${metalMap ? ' * texture2D(uRichMetalMap, vRichMetalUv).b' : ''}, 0.0, 1.0);`;
             const lightEval = surface ? surfaceRead(false) : 'vec3 bakedLight = vBakedLight;';
-            shader.fragmentShader = glowVarying + lightFragDecl + RICH_REFL_GLSL + rmFragDecl + shader.fragmentShader
+            shader.fragmentShader = glowVarying + lightFragDecl + reflGlsl + rmFragDecl + shader.fragmentShader
                 .replace('vec3 outgoingLight = reflectedLight.indirectDiffuse;', `
                     ${lightEval}
                     vec3 outgoingLight;
@@ -677,10 +881,10 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
                         vec3 specBrdf = f0 * ab.x + ab.y;
                         float dielectricSpec = clamp(0.04 * ab.x + ab.y, 0.0, 1.0);
                         float specOcc = 1.0;
+                        float hereLum = dot(bakedLight, vec3(0.2126, 0.7152, 0.0722));
                         ${isMirror ? '' : `
                         vec3 placeAvg = richPlaceAvg(placeIdx);
                         float placeLum = dot(placeAvg, vec3(0.2126, 0.7152, 0.0722));
-                        float hereLum = dot(bakedLight, vec3(0.2126, 0.7152, 0.0722));
                         specOcc = placeIdx == 0
                             ? clamp(hereLum / max(placeLum * 0.55, 0.001), 0.25, 1.0)
                             : clamp(hereLum / max(placeLum, 0.001), 0.05, 1.0);
@@ -700,7 +904,11 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
                                 float visG = 0.25 / max(ndotv * ndotl * (1.0 - k) + k, 0.05);
                                 vec3 sunF = f0 + (1.0 - f0) * pow(1.0 - max(dot(halfV, richV), 0.0), 5.0);
                                 float sunLum = dot(bakedSunRgb, vec3(0.2126, 0.7152, 0.0722)) * ndotl;
-                                float sunVis = smoothstep(0.05, 0.35, (hereLum - placeLum * 0.22) / max(sunLum, 0.05));
+                                float fillLum = richN.y >= 0.0
+                                    ? mix(bakedSkyFillLum.y, bakedSkyFillLum.x, richN.y)
+                                    : mix(bakedSkyFillLum.y, bakedSkyFillLum.z, -richN.y);
+                                float expectedFill = fillLum > 0.0001 ? fillLum : sunLum * 0.25;
+                                float sunVis = smoothstep(0.15, 0.55, (hereLum - expectedFill) / max(sunLum, 0.05));
                                 specTerm += bakedSunRgb * sunF * (Dpi * visG * ndotl * sunVis);
                             }
                         }
@@ -714,9 +922,9 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
     return material;
 }
 
-export function bakedMaterial(source, {sum, detail = null, manifest, kind, vertexGlow, rich = null, reflections = null}) {
+export function bakedMaterial(source, {sum, detail = null, manifest, kind, vertexGlow, rich = null, reflections = null, packedCache = null, tableCapacity = null}) {
     if (kind !== 'surface' && kind !== 'model') throw new Error(`Unknown baked material kind ${kind}`);
-    if (rich) return buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, reflections});
+    if (rich) return buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, reflections, packedCache, tableCapacity});
     const surface = kind === 'surface';
     const hasDetail = surface && !!detail;
     const bindings = frameBindings(source);

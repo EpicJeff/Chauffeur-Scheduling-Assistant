@@ -13,7 +13,7 @@ NODE_SCRIPT = r"""
 import crypto from 'node:crypto';
 
 const {bakedMaterial, richKind} = await baked('frame_material');
-const {createReflections, MAX_PLACES} = await baked('reflections');
+const {createReflections, tableCapacityFor} = await baked('reflections');
 const {createBakedFrame} = await baked('frame');
 
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
@@ -161,16 +161,19 @@ function makeDataTexture(width, height, fill) {
     const texB = makeDataTexture(8, 8, () => [128, 128, 255]);
     const texR = makeDataTexture(8, 8, () => [0, 80, 0]);
     const texM = makeDataTexture(8, 8, () => [0, 0, 230]);
+    const capStub = tableCapacityFor(1);
     const reflStub = {
         texture: new THREE.DataArrayTexture(),
+        tableCapacity: capStub,
         uniforms: {
             bakedRefl: {value: new THREE.DataArrayTexture()},
             bakedReflMaxLod: {value: 5},
             bakedReflSize: {value: 128},
             bakedPlaceCount: {value: 1},
-            bakedPlaceCentre: {value: Array.from({length: MAX_PLACES}, () => new THREE.Vector4())},
-            bakedPlaceMin: {value: Array.from({length: MAX_PLACES}, () => new THREE.Vector4())},
-            bakedPlaceMax: {value: Array.from({length: MAX_PLACES}, () => new THREE.Vector4())},
+            bakedPlaceCentre: {value: Array.from({length: capStub}, () => new THREE.Vector4(0, 0, 0, -1))},
+            bakedPlaceMin: {value: Array.from({length: capStub}, () => new THREE.Vector4())},
+            bakedPlaceMax: {value: Array.from({length: capStub}, () => new THREE.Vector4())},
+            bakedPlaceAvg: {value: Array.from({length: capStub}, () => new THREE.Vector4())},
             bakedCaptureMode: {value: 0},
         },
     };
@@ -360,22 +363,36 @@ function makeDataTexture(width, height, fill) {
     assert.equal(renderer.clearAlpha, beforeState.clearAlpha);
     assert.equal(scene.background, beforeState.background);
 
-    // Step until settled; verify each step runs at most 1 unit of work
+    // Step until visible places (bath + yard) finish; kitchen is out of view so it waits (still marked stale)!
+    const kitchenPlace = refl.places.find(p => p.roomId === 'kitchen');
+    assert.ok(kitchenPlace);
     let guard = 0;
-    while (!refl.settled && guard++ < 200) {
-        const before = renderer.renderLog.length;
-        refl.step({still: true});
-        const delta = renderer.renderLog.length - before;
-        // Swap step copies the mips from staging to the array layer; all other steps do 1 render
-        assert.ok(delta >= 1, `expected progress on step ${guard}`);
-    }
-    assert.equal(refl.settled, true, 'settled after capturing all places');
+    while (refl.step({still: true}) && guard++ < 200) {}
+    assert.equal(bathPlace.fresh, true, 'in-view bath finished');
+    assert.equal(bathPlace.ready, true);
+    assert.equal(bathPlace.captures, 1);
+    assert.equal(kitchenPlace.fresh, false, 'out-of-view kitchen stays stale');
+    assert.equal(kitchenPlace.captures, 0, 'out-of-view kitchen not captured');
+    assert.equal(refl.settled, false, 'unsettled while out-of-view kitchen is stale');
+
+    // Turn camera to look at kitchen -> now kitchen captures and everything settles!
+    cam.position.set(8 * 0.3048, 1.5, -6 * 0.3048);
+    cam.lookAt(2 * 0.3048, 1.5, -6 * 0.3048);
+    cam.updateMatrixWorld(true);
+    guard = 0;
+    while (refl.step({still: true}) && guard++ < 200) {}
+    assert.equal(refl.settled, true, 'settled after viewing all places');
     assert.ok(refl.places.every(p => p.fresh && p.ready && p.captures === 1));
 
     // No work once settled
     const settledRenders = renderer.renderLog.length;
     assert.equal(refl.step({still: true}), false);
     assert.equal(renderer.renderLog.length, settledRenders);
+
+    // Put camera high above looking down so all places are in view for burst + context loss checks
+    cam.position.set(15 * 0.3048, 25, 10);
+    cam.lookAt(15 * 0.3048, 0, -6 * 0.3048);
+    cam.updateMatrixWorld(true);
 
     // Burst of light changes: 500 ms debounce, old picture stays ready until swap, ONE refresh
     for (let i = 0; i < 6; i++) {
@@ -398,19 +415,28 @@ function makeDataTexture(width, height, fill) {
     assert.equal(refl.settled, true);
     assert.ok(refl.places.every(p => p.captures === 2), 'exactly one refresh for burst');
 
-    // Context loss and recovery
-    renderer.lost = true;
-    const lostEvent = new Event('webglcontextlost', {cancelable: true});
-    renderer.domElement.dispatchEvent(lostEvent);
-    assert.equal(lostEvent.defaultPrevented, true);
-    assert.equal(refl.settled, false);
-    assert.equal(refl.step({still: true}), false, 'no work while context lost');
-    renderer.lost = false;
-    renderer.domElement.dispatchEvent(new Event('webglcontextrestored'));
-    guard = 0;
-    while (!refl.settled && guard++ < 200) refl.step({still: true});
-    assert.equal(refl.settled, true, 'recovered after context restored');
-    assert.ok(refl.places.every(p => p.captures === 3));
+    // Context loss during face, fold, blur, and swap (Should 5)
+    for (const [stageName, stepsBeforeLoss] of [['face', 2], ['fold', 7], ['blur', 9], ['swap', 12]]) {
+        const prevLayers = refl.places.map(p => p.layer);
+        const prevCaptures = refl.places.map(p => p.captures);
+        refl.request('immediate');
+        for (let s = 0; s < stepsBeforeLoss; s++) refl.step({still: true});
+        // Before context loss, previously ready layers remain intact!
+        assert.deepEqual(refl.places.map(p => p.layer), prevLayers, `layers intact before loss in ${stageName}`);
+        renderer.lost = true;
+        const lostEvent = new Event('webglcontextlost', {cancelable: true});
+        renderer.domElement.dispatchEvent(lostEvent);
+        assert.equal(lostEvent.defaultPrevented, true);
+        assert.equal(refl.settled, false);
+        assert.equal(refl.step({still: true}), false, `no work while context lost in ${stageName}`);
+        renderer.lost = false;
+        renderer.domElement.dispatchEvent(new Event('webglcontextrestored'));
+        guard = 0;
+        while (!refl.settled && guard++ < 200) refl.step({still: true});
+        assert.equal(refl.settled, true, `recovered after context loss during ${stageName}`);
+        assert.ok(refl.places.every((p, idx) => p.captures === prevCaptures[idx] + 1 && p.ready && p.layer >= 0),
+            `first post-restore capture succeeded cleanly after ${stageName}`);
+    }
 
     // Dispose stops all work
     refl.dispose();
@@ -419,6 +445,351 @@ function makeDataTexture(width, height, fill) {
     now += 1000;
     assert.equal(refl.step({still: true}), false);
     assert.equal(renderer.renderLog.length, afterDispose);
+}
+
+// =========================================================================
+// 6. Round-1 fixes: atomic spare-layer swap, packed ORM lifecycle & UVs,
+//    80-room dynamic table, rich-only allocation, continuous light 5s cap,
+//    UV-sampled atlas richKind, and VRAM allocated-depth stats
+// =========================================================================
+{
+    // A4 (Must 7 & Should 2): packed ORM version update, disposal ownership, UV channels, incompatible pair
+    const sumStub = {texture: new THREE.DataArrayTexture()};
+    const manifestStub = {page: 1024, pages: 1};
+    const reflStub = {
+        texture: new THREE.DataArrayTexture(),
+        uniforms: {
+            bakedRefl: {value: new THREE.DataArrayTexture()},
+            bakedReflMaxLod: {value: 5},
+            bakedReflSize: {value: 128},
+            bakedPlaceCount: {value: 1},
+            bakedPlaceCentre: {value: Array.from({length: 32}, () => new THREE.Vector4(0, 0, 0, -1))},
+            bakedPlaceMin: {value: Array.from({length: 32}, () => new THREE.Vector4())},
+            bakedPlaceMax: {value: Array.from({length: 32}, () => new THREE.Vector4())},
+            bakedPlaceAvg: {value: Array.from({length: 32}, () => new THREE.Vector4())},
+            bakedCaptureMode: {value: 0},
+            bakedSunDir: {value: new THREE.Vector3(0, 1, 0)},
+            bakedSunRgb: {value: new THREE.Vector3(0, 0, 0)},
+            bakedSkyFillLum: {value: new THREE.Vector3(0, 0, 0)},
+        },
+        tableCapacity: 32,
+    };
+    const baseTex = makeDataTexture(4, 4, () => [200, 200, 200]);
+    const normTex = makeDataTexture(4, 4, () => [128, 128, 255]);
+    const roughTex = makeDataTexture(4, 4, () => [0, 50, 0]);
+    const metalTex = makeDataTexture(4, 4, () => [0, 0, 220]);
+    let roughDisposed = 0, metalDisposed = 0;
+    roughTex.addEventListener('dispose', () => { roughDisposed++; });
+    metalTex.addEventListener('dispose', () => { metalDisposed++; });
+
+    const src = new THREE.MeshStandardMaterial({
+        name: 'stainless', map: baseTex, normalMap: normTex, roughnessMap: roughTex, metalnessMap: metalTex,
+        roughness: 1, metalness: 1,
+    });
+    const m1 = bakedMaterial(src, {sum: sumStub, manifest: manifestStub, kind: 'surface', vertexGlow: false, rich: 'rich', reflections: reflStub});
+    const s1 = {...THREE.ShaderLib.basic, uniforms: {}};
+    m1.onBeforeCompile(s1);
+    const packed1 = s1.uniforms.uRichOrmMap?.value;
+    assert.ok(packed1 && packed1 !== roughTex && packed1 !== metalTex, 'separate rough+metal packed into ORM');
+    assert.equal(packed1.image.data[1], 50, 'initial packed roughness pixel is 50');
+    let packed1Disposed = 0;
+    packed1.addEventListener('dispose', () => { packed1Disposed++; });
+
+    // Mutate source pixels + needsUpdate -> next material must remake packed texture!
+    for (let i = 0; i < roughTex.image.data.length; i += 4) roughTex.image.data[i + 1] = 180;
+    roughTex.needsUpdate = true;
+    const m2 = bakedMaterial(src, {sum: sumStub, manifest: manifestStub, kind: 'surface', vertexGlow: false, rich: 'rich', reflections: reflStub});
+    const s2 = {...THREE.ShaderLib.basic, uniforms: {}};
+    m2.onBeforeCompile(s2);
+    const packed2 = s2.uniforms.uRichOrmMap?.value;
+    assert.notEqual(packed2, packed1, 'source version change remakes packed texture');
+    assert.equal(packed2.image.data[1], 180, 'remade packed texture has fresh pixels');
+    let packed2Disposed = 0;
+    packed2.addEventListener('dispose', () => { packed2Disposed++; });
+    m1.dispose();
+    assert.equal(packed1Disposed, 1, 'disposing m1 disposes packed1');
+    m2.dispose();
+    assert.equal(packed2Disposed, 1, 'disposing m2 disposes packed2');
+    assert.equal(roughDisposed, 0, 'source roughTex never disposed');
+    assert.equal(metalDisposed, 0, 'source metalTex never disposed');
+
+    // UV channel & transform selection (Should 2)
+    const normUv1 = makeDataTexture(4, 4, () => [128, 128, 255]);
+    normUv1.channel = 1;
+    normUv1.repeat.set(2, 3);
+    const srcUv1 = new THREE.MeshStandardMaterial({name: 'metal', roughness: 0.2, metalness: 0.8, normalMap: normUv1});
+    const mUv1 = bakedMaterial(srcUv1, {sum: sumStub, manifest: manifestStub, kind: 'surface', vertexGlow: false, rich: 'rich', reflections: reflStub});
+    const sUv1 = {...THREE.ShaderLib.basic, uniforms: {}};
+    mUv1.onBeforeCompile(sUv1);
+    assert.ok(sUv1.vertexShader.includes('uv1'), 'normalMap on channel 1 reads uv1');
+    assert.ok(sUv1.vertexShader.includes('#ifndef USE_UV1'), 'declares uv1 attribute guard');
+    const srcUv0 = new THREE.MeshStandardMaterial({name: 'metal', roughness: 0.2, metalness: 0.8, normalMap: normTex});
+    const mUv0 = bakedMaterial(srcUv0, {sum: sumStub, manifest: manifestStub, kind: 'surface', vertexGlow: false, rich: 'rich', reflections: reflStub});
+    assert.notEqual(mUv1.customProgramCacheKey(), mUv0.customProgramCacheKey(), 'UV channel choice enters program key');
+    mUv1.dispose(); mUv0.dispose();
+
+    // Incompatible rough+metal transforms/wrapping must NOT pack; drop normalMap to stay <= 5 units
+    const metalRot = makeDataTexture(4, 4, () => [0, 0, 220]);
+    metalRot.rotation = 0.5;
+    const srcIncompat = new THREE.MeshStandardMaterial({
+        name: 'metal', map: baseTex, normalMap: normTex, roughnessMap: roughTex, metalnessMap: metalRot,
+        roughness: 1, metalness: 1,
+    });
+    const mIncompat = bakedMaterial(srcIncompat, {sum: sumStub, manifest: manifestStub, kind: 'surface', vertexGlow: false, rich: 'rich', reflections: reflStub});
+    const sIncompat = {...THREE.ShaderLib.basic, uniforms: {}};
+    mIncompat.onBeforeCompile(sIncompat);
+    assert.ok(mIncompat.userData.textureUnits <= 5, 'incompatible pair stays <= 5 texture units');
+    assert.equal(sIncompat.uniforms.uRichOrmMap, undefined, 'incompatible rough+metal not packed');
+    assert.equal(sIncompat.uniforms.uRichNormalMap, undefined, 'normalMap dropped to keep 5 units');
+    assert.equal(sIncompat.uniforms.uRichRoughMap?.value, roughTex, 'roughMap kept separate');
+    assert.equal(sIncompat.uniforms.uRichMetalMap?.value, metalRot, 'metalMap kept separate');
+    mIncompat.dispose();
+
+    // B6: UV-area-weighted atlas sampling for richKind(material, geometry)
+    const atlasTex = makeDataTexture(16, 16, (x) => x < 8 ? [255, 25, 240] : [255, 230, 0]);
+    const atlasMat = new THREE.MeshStandardMaterial({name: 'merged_model', roughness: 1, metalness: 1, roughnessMap: atlasTex, metalnessMap: atlasTex});
+    const makeUvPlane = (u0, u1) => {
+        const g = new THREE.PlaneGeometry(1, 1);
+        const uv = g.attributes.uv;
+        for (let i = 0; i < uv.count; i++) uv.setX(i, u0 + uv.getX(i) * (u1 - u0));
+        uv.needsUpdate = true;
+        return g;
+    };
+    const metalGeo = makeUvPlane(0.05, 0.45);
+    const matteGeo = makeUvPlane(0.55, 0.95);
+    assert.equal(richKind(atlasMat, metalGeo), 'rich', 'UV island in shiny metal half is rich');
+    assert.equal(richKind(atlasMat, matteGeo), null, 'UV island in matte half is NOT rich');
+    // Flip atlas pixels + needsUpdate -> cache invalidates!
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+        const idx = (y * 16 + x) * 4;
+        if (x < 8) { atlasTex.image.data[idx + 1] = 230; atlasTex.image.data[idx + 2] = 0; }
+        else { atlasTex.image.data[idx + 1] = 25; atlasTex.image.data[idx + 2] = 240; }
+    }
+    atlasTex.needsUpdate = true;
+    assert.equal(richKind(atlasMat, metalGeo), null, 'atlas cache updates after version bump (now matte)');
+    assert.equal(richKind(atlasMat, matteGeo), 'rich', 'atlas cache updates after version bump (now rich)');
+
+    // A1 (Must 6) + B5 + B3 (80 rooms & rich-only) + Nit (VRAM allocated depth)
+    function makeSimpleMockRenderer() {
+        const r = {
+            domElement: new EventTarget(),
+            autoClear: true, localClippingEnabled: true, clippingPlanes: [],
+            toneMapping: THREE.ACESFilmicToneMapping, xr: {enabled: false},
+            shadowMap: {enabled: false, autoUpdate: true, needsUpdate: false},
+            info: {autoReset: true, render: {frame: 1, calls: 0, triangles: 0, points: 0, lines: 0}},
+            viewport: new THREE.Vector4(0, 0, 100, 100), scissor: new THREE.Vector4(0, 0, 100, 100),
+            scissorTest: false, clearColor: new THREE.Color(), clearAlpha: 1, target: null, face: 0, mip: 0,
+            failOnCopyMip: -1, copyLayers: [],
+            state: {viewport() {}, scissor() {}, setScissorTest() {}, buffers: {color: {setMask() {}}}},
+            gl: {
+                FRAMEBUFFER: 1, FRAMEBUFFER_COMPLETE: 2, SCISSOR_BOX: 3, SCISSOR_TEST: 4,
+                MAX_ARRAY_TEXTURE_LAYERS: 5, MAX_TEXTURE_SIZE: 6,
+                getExtension: () => ({}), isContextLost: () => false,
+                getParameter: k => k === 5 ? 256 : k === 6 ? 4096 : [0, 0, 100, 100],
+                isEnabled: () => false, checkFramebufferStatus: () => 2,
+            },
+            getContext() { return this.gl; },
+            getRenderTarget() { return this.target; },
+            getActiveCubeFace() { return this.face; }, getActiveMipmapLevel() { return this.mip; },
+            setRenderTarget(t, face = 0, mip = 0) { this.target = t; this.face = face; this.mip = mip; },
+            getViewport(o) { return o.copy(this.viewport); }, getCurrentViewport(o) { return o.copy(this.viewport); },
+            getScissor(o) { return o.copy(this.scissor); }, getScissorTest: () => false,
+            setViewport() {}, setScissor() {}, setScissorTest() {},
+            getClearColor(o) { return o.copy(this.clearColor); }, getClearAlpha: () => 1,
+            setClearColor() {}, clear() {},
+            render(sc) {
+                if (sc?.name === 'baked-refl-copy') {
+                    this.copyLayers.push({layer: this.face, mip: this.mip});
+                    if (this.failOnCopyMip >= 0 && this.mip === this.failOnCopyMip) {
+                        throw new Error('simulated mip copy failure');
+                    }
+                }
+            },
+        };
+        return r;
+    }
+
+    // Must 6: failed swap writes to spare layer and leaves displayed layer & uniform table completely unchanged
+    {
+        const mockR = makeSimpleMockRenderer();
+        const plan1 = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+            rooms: [{id: 'r1', level: 'L1', polygon: [[0, 0], [10, 0], [10, 10], [0, 10]]}]}]};
+        const r = createReflections({renderer: mockR, scene: new THREE.Scene(), plan: plan1, sum: {settled: true}, size: 64});
+        r.apply();
+        let g = 0; while (!r.settled && g++ < 100) r.step({still: true});
+        const p1 = r.places[1];
+        const origLayer = p1.layer;
+        assert.ok(origLayer >= 0 && p1.ready);
+        assert.equal(r.uniforms.bakedPlaceCentre.value[p1.index].w, origLayer, 'uniform table holds published layer');
+
+        // Refresh, fail on mip 1 of copy!
+        mockR.copyLayers.length = 0;
+        mockR.failOnCopyMip = 1;
+        r.request('immediate');
+        let threw = false;
+        for (let s = 0; s < 30; s++) {
+            try { r.step({still: true}); } catch (e) { if (/simulated mip copy/.test(e.message)) { threw = true; break; } throw e; }
+        }
+        assert.equal(threw, true, 'copy failure surfaced');
+        assert.equal(p1.layer, origLayer, 'failed copy kept original layer');
+        assert.equal(r.uniforms.bakedPlaceCentre.value[p1.index].w, origLayer, 'uniform table unchanged after failed copy');
+        assert.equal(p1.ready, true, 'place stays ready with coherent old layer');
+        assert.ok(mockR.copyLayers.every(c => c.layer !== origLayer), 'failed copy wrote to spare layer, never over displayed layer');
+        r.dispose();
+    }
+
+    // B5: constant light change finishes >= 1 in-view place every 5 s, and post-cube stage not dropped by request()
+    {
+        const mockR = makeSimpleMockRenderer();
+        const plan1 = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+            rooms: [{id: 'r1', level: 'L1', polygon: [[0, 0], [10, 0], [10, 10], [0, 10]]}]}]};
+        let t = 1000;
+        const r = createReflections({renderer: mockR, scene: new THREE.Scene(), plan: plan1, sum: {settled: true}, size: 64, clock: () => t});
+        r.apply();
+        let g = 0; while (!r.settled && g++ < 100) r.step({still: true});
+        const capsBefore = r.places.reduce((s, p) => s + p.captures, 0);
+        // Fire request('light') every 200 ms for 6 seconds while stepping every 50 ms
+        for (let ms = 0; ms < 6500; ms += 50) {
+            t += 50;
+            if (ms % 200 === 0) r.request('light');
+            r.step({still: true});
+        }
+        const capsAfter = r.places.reduce((s, p) => s + p.captures, 0);
+        assert.ok(capsAfter > capsBefore, `continuous light changes must finish >= 1 place within 5s (before=${capsBefore}, after=${capsAfter})`);
+
+        // Mid-face request('light') drops activeJob (prevents mixing lights), while fold/blur request('light') does NOT drop it!
+        r.request('immediate');
+        r.step({still: true}); // face 0
+        r.step({still: true}); // face 1
+        assert.equal(r.stats().activeCapture, true);
+        r.request('light');
+        assert.equal(r.stats().activeCapture, false, 'mid-face request drops active capture to avoid mixing lights');
+
+        r.request('immediate');
+        for (let i = 0; i < 6; i++) r.step({still: true}); // all 6 faces done, now at fold!
+        assert.equal(r.stats().activeCapture, true);
+        r.request('light');
+        assert.equal(r.stats().activeCapture, true, 'post-cube fold/blur capture is NOT dropped by light change');
+        r.dispose();
+    }
+
+    // B3: 80-room house works (no 48 cap!) + rich-only layer allocation + Nit (allocated depth after shrink)
+    {
+        const mockR = makeSimpleMockRenderer();
+        const rooms80 = Array.from({length: 80}, (_, i) => {
+            const x = (i % 10) * 12, y = Math.floor(i / 10) * 12;
+            return {id: `rm${i}`, level: 'L1', polygon: [[x, y], [x + 10, y], [x + 10, y + 10], [x, y + 10]]};
+        });
+        const plan80 = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}], rooms: rooms80}]};
+        const r80 = createReflections({renderer: mockR, scene: new THREE.Scene(), plan: plan80, sum: {settled: true}, size: 64});
+        r80.apply();
+        assert.equal(r80.places.length, 81, '80-room plan has all 81 places (no 48 cap)');
+        assert.ok(r80.tableCapacity >= 81, `tableCapacity ${r80.tableCapacity} covers 81 places`);
+
+        // Nit: shrink from 80 rooms down to 2 rooms -> graphicsBytes.array reflects allocated depth!
+        const bytesBeforeShrink = r80.stats().graphicsBytes.array;
+        const allocBeforeShrink = r80.stats().allocatedLayers;
+        plan80.buildings[0].rooms = rooms80.slice(0, 2);
+        r80.apply();
+        const statsAfterShrink = r80.stats();
+        assert.equal(statsAfterShrink.allocatedLayers, allocBeforeShrink, 'backing array target kept allocated depth');
+        assert.equal(statsAfterShrink.graphicsBytes.array, bytesBeforeShrink, 'graphicsBytes.array uses allocated depth');
+        assert.ok(statsAfterShrink.graphicsBytes.logicalArray < bytesBeforeShrink, 'logicalArray exposes smaller logical usage');
+        r80.dispose();
+
+        // Rich-only allocation: 3 rooms, only room 0 has a rich mesh -> only room 0 gets a layer!
+        const scene3 = new THREE.Scene();
+        const plan3 = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+            rooms: rooms80.slice(0, 3)}]};
+        const makeRoomMesh = (xFt, yFt, mat) => {
+            const g = new THREE.PlaneGeometry(1, 1);
+            g.setAttribute('uv3', g.attributes.uv.clone());
+            g.setAttribute('lmLightPage', new THREE.Float32BufferAttribute(new Array(g.attributes.position.count).fill(0), 1));
+            const m = new THREE.Mesh(g, mat);
+            m.position.set(xFt * 0.3048, 1.0, -yFt * 0.3048);
+            return m;
+        };
+        scene3.add(
+            makeRoomMesh(5, 5, new THREE.MeshStandardMaterial({name: 'stainless', roughness: 0.2, metalness: 0.9})),
+            makeRoomMesh(17, 5, new THREE.MeshStandardMaterial({name: 'interior_wall', roughness: 0.9, metalness: 0})),
+            makeRoomMesh(29, 5, new THREE.MeshStandardMaterial({name: 'interior_wall', roughness: 0.9, metalness: 0})),
+        );
+        const r3 = createReflections({renderer: mockR, scene: scene3, plan: plan3, sum: {settled: true}, size: 64});
+        const f3 = createBakedFrame({renderer: {}, scene: scene3, plan: plan3, manifest: {page: 64, pages: 1}, sum: {texture: new THREE.DataArrayTexture(), settled: true}, reflections: r3});
+        r3.apply(f3);
+        await f3.apply();
+        assert.equal(r3.places.filter(p => p.needed).length, 1, 'only the 1 room with rich vertices is needed');
+        assert.equal(r3.places.find(p => p.roomId === 'rm0').needed, true);
+        assert.equal(r3.places.find(p => p.roomId === 'rm1').needed, false);
+        assert.equal(r3.places.find(p => p.roomId === 'rm2').needed, false);
+        let g3 = 0; while (!r3.settled && g3++ < 100) r3.step({still: true});
+        assert.equal(r3.places.find(p => p.roomId === 'rm0').captures, 1);
+        assert.equal(r3.places.find(p => p.roomId === 'rm1').captures, 0, 'matte room never captured');
+        assert.equal(r3.places.find(p => p.roomId === 'rm2').captures, 0, 'matte room never captured');
+        f3.dispose();
+        r3.dispose();
+    }
+
+    // B1: Capture warmup compiles capture programs (using plain capture material for rich surfaces)
+    // and never starts a face while any capture program is still linking!
+    {
+        const sceneW = new THREE.Scene();
+        const planW = {buildings: [{id: 'b1', levels: [{id: 'L1', elevation: 0, wall_height: 9}],
+            rooms: [{id: 'r1', level: 'L1', polygon: [[0, 0], [10, 0], [10, 10], [0, 10]]}]}]};
+        const g = new THREE.PlaneGeometry(1, 1);
+        g.setAttribute('uv3', g.attributes.uv.clone());
+        g.setAttribute('lmLightPage', new THREE.Float32BufferAttribute(new Array(g.attributes.position.count).fill(0), 1));
+        const richMesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({name: 'stainless', roughness: 0.2, metalness: 0.9}));
+        richMesh.position.set(5 * 0.3048, 1.0, -5 * 0.3048);
+        const lowExtra = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({name: 'extra_low', transparent: true, opacity: 0.5}));
+        lowExtra.position.set(5 * 0.3048, 1.0, -5 * 0.3048);
+        sceneW.add(richMesh, lowExtra);
+
+        let linkReady = false;
+        const warmedKeys = [];
+        let faceDraws = 0;
+        const mockW = makeSimpleMockRenderer();
+        mockW.createProgramWarmup = function* (meshes, _cam, _sc, opts) {
+            for (const m of meshes) {
+                const mat = opts.materials?.get(m) || m.material;
+                const k = mat.customProgramCacheKey?.() || mat.name;
+                warmedKeys.push(k);
+                yield {isReady: () => linkReady, getUniforms() {}};
+            }
+        };
+        const origRender = mockW.render.bind(mockW);
+        mockW.render = (sc, cam) => {
+            if (sc?.name === 'baked-refl-capture') {
+                faceDraws++;
+                // Every captured mesh must be Baked plain (or plant), NEVER rich or non-baked Low!
+                for (const child of sc.children) {
+                    assert.equal(child.material.userData?.bakedRich ?? null, null, 'rich surface drawn plain in capture');
+                    assert.notEqual(child.material.name, 'extra_low', 'non-baked Low excluded from capture');
+                }
+            }
+            origRender(sc, cam);
+        };
+        const rW = createReflections({renderer: mockW, scene: sceneW, plan: planW, sum: {settled: true}, size: 64});
+        const fW = createBakedFrame({renderer: {}, scene: sceneW, plan: planW, manifest: {page: 64, pages: 1}, sum: {texture: new THREE.DataArrayTexture(), settled: true}, reflections: rW});
+        rW.apply(fW);
+        await fW.apply();
+
+        // First step submits warmup batch; while linkReady === false, NO face may render!
+        assert.equal(rW.step({still: true}), true);
+        assert.equal(faceDraws, 0, 'no face drawn during warmup submit');
+        assert.equal(rW.step({still: true}), true);
+        assert.equal(faceDraws, 0, 'no face drawn while capture program is still linking');
+        assert.ok(warmedKeys.every(k => !String(k).startsWith('baked-rich-')), `rich program must NOT be warmed for capture: ${warmedKeys}`);
+
+        // Once linking finishes, warmup completes and then face 0 starts!
+        linkReady = true;
+        let gw = 0;
+        while (!rW.settled && gw++ < 100) rW.step({still: true});
+        assert.equal(rW.settled, true);
+        assert.equal(faceDraws, 6, 'all 6 faces rendered after capture warmup completed');
+        fW.dispose();
+        rW.dispose();
+    }
 }
 
 console.log('Node reflection tests passed');
@@ -602,7 +973,7 @@ window.runGpuTests = async () => {
                 bakedReflMaxLod: refl.uniforms.bakedReflMaxLod,
                 bakedReflSize: refl.uniforms.bakedReflSize,
                 uRoughness: {value: 0.0},
-                uLayer: {value: 1.0},
+                uLayer: {value: refl.places[1].layer},
                 uMode: {value: 0}, // 0 = horizontal sweep across +X/-X boundary (red/blue), 1 = seam sweep across z=-1
             },
             vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
@@ -948,6 +1319,211 @@ window.runGpuTests = async () => {
         darkSum.dispose();
     }
 
+    // =====================================================================
+    // TEST 9 (GPU): Skinned rich compile, non-uniform scale inverse-transpose
+    //               normal, box miss direction, true spherical placeAvg,
+    //               current-only sun mask, and 80-room table compile
+    // =====================================================================
+    {
+        const litSum = makeSumTexture(1.0, 1.0, 1.0);
+        const room = makeRoomScene(litSum, {
+            wallColors: {px: 0xff0000, nx: 0x0000ff, pz: 0x000000, nz: 0x000000, py: 0x00ff00, ny: 0x000000},
+            sphereRoughness: 0.02, sphereMetal: 1.0,
+        });
+        const cam = new THREE.PerspectiveCamera(50, 1, 0.05, 50);
+        cam.position.set(0, 1.5, 2.2); cam.lookAt(0, 1.5, 0); cam.updateMatrixWorld(true);
+        const refl = createReflections({renderer, scene: room.scene, plan: room.plan, sum: room.sum, camera: cam, size: 64});
+        const frame = createBakedFrame({renderer, scene: room.scene, plan: room.plan, manifest: room.manifest, sum: room.sum, reflections: refl, camera: cam, depthFirst: false});
+        refl.apply(frame);
+        await frame.apply();
+        frame.beforeRender();
+        let g = 0; while (!refl.settled && g++ < 150) refl.step({still: true});
+
+        // B4: Room has +Z = BLACK, +X = RED, -X = BLUE, +Y = GREEN -> true spherical avg MUST be non-zero
+        // and rotation-invariant!
+        const avg1 = refl.places[1].avg ? [refl.places[1].avg.x, refl.places[1].avg.y, refl.places[1].avg.z] : [0, 0, 0];
+        const roomRot = makeRoomScene(litSum, {
+            wallColors: {px: 0x000000, nx: 0x000000, pz: 0xff0000, nz: 0x0000ff, py: 0x00ff00, ny: 0x000000},
+            sphereRoughness: 0.02, sphereMetal: 1.0,
+        });
+        const reflRot = createReflections({renderer, scene: roomRot.scene, plan: roomRot.plan, sum: roomRot.sum, camera: cam, size: 64});
+        const frameRot = createBakedFrame({renderer, scene: roomRot.scene, plan: roomRot.plan, manifest: roomRot.manifest, sum: roomRot.sum, reflections: reflRot, camera: cam, depthFirst: false});
+        reflRot.apply(frameRot);
+        await frameRot.apply();
+        frameRot.beforeRender();
+        g = 0; while (!reflRot.settled && g++ < 150) reflRot.step({still: true});
+        const avg2 = reflRot.places[1].avg ? [reflRot.places[1].avg.x, reflRot.places[1].avg.y, reflRot.places[1].avg.z] : [0, 0, 0];
+        results.placeAvg = {avg1, avg2};
+        frameRot.dispose(); reflRot.dispose();
+
+        // A3 (Must 2a): Skinned rich model compiles cleanly in WebGL2 (no undeclared skinnedNormal!)
+        const skinGeo = new THREE.PlaneGeometry(1, 1);
+        const svc = skinGeo.attributes.position.count;
+        skinGeo.setAttribute('color', new THREE.Float32BufferAttribute(new Array(svc * 3).fill(1), 3));
+        const bp = new THREE.Int32BufferAttribute(new Int32Array(svc).fill(0), 1);
+        bp.gpuType = THREE.IntType;
+        skinGeo.setAttribute('bakedPoint', bp);
+        skinGeo.setAttribute('bakedPlace', new THREE.Uint8BufferAttribute(new Uint8Array(svc).fill(1), 1));
+        skinGeo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(new Uint16Array(svc * 4), 4));
+        const sw = new Float32Array(svc * 4); for (let i = 0; i < svc; i++) sw[i * 4] = 1;
+        skinGeo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
+        const skinSrc = new THREE.MeshStandardMaterial({name: 'chrome', color: 0xffffff, roughness: 0.05, metalness: 1.0});
+        const skinMat = bakedMaterial(skinSrc, {sum: room.sum, manifest: {page: 16, pages: 0}, kind: 'model', vertexGlow: false, rich: 'rich', reflections: refl});
+        const skinMesh = new THREE.SkinnedMesh(skinGeo, skinMat);
+        const bone = new THREE.Bone();
+        skinMesh.add(bone);
+        skinMesh.bind(new THREE.Skeleton([bone]));
+        const skinScene = new THREE.Scene();
+        skinScene.add(skinMesh);
+        skinMesh.position.set(0, 1.5, 0);
+        const gl = renderer.getContext();
+        while (gl.getError() !== gl.NO_ERROR) {}
+        let shaderErrMsg = '';
+        const origErr = console.error;
+        console.error = (...args) => { shaderErrMsg += args.map(String).join(' ') + '\n'; origErr(...args); };
+        renderer.setRenderTarget(rt);
+        renderer.clear();
+        renderer.render(skinScene, cam);
+        console.error = origErr;
+        const glErr = gl.getError();
+        results.skinnedRichCompileOk = !shaderErrMsg && glErr === gl.NO_ERROR;
+        results.skinnedRichDebug = {shaderErrMsg, glErr};
+        skinMat.dispose(); skinGeo.dispose();
+
+        // A3 (Must 2b): Non-uniformly scaled parent (2, 1, 1) with slanted normal (1, 1, 0)/sqrt(2)
+        // Viewed from (+0.2, 1.5, +2) -> V = normalize(0.1, 0, 1) -> mostly +Z; wait: view straight from +X/+Y:
+        // Better: camera at (0, 2.5, 0) looking DOWN at plane at (0, 1.5, 0) (V = (0, 1, 0)).
+        // Slanted normal n_local = normalize(1, 1, 0) (45 deg):
+        //   Inverse-transpose under scale(2, 1, 1): n_world = normalize(0.5, 1, 0) -> angle 26.6 deg from +Y!
+        //   Reflected R = reflect((0,-1,0), (0.447, 0.894, 0)) = (0.8, 0.6, 0) -> hits +Y GREEN ceiling (y=3 before x=3: dy=1.5/0.6=2.5 < dx=3/0.8=3.75)!
+        //   WRONG mat3(modelMatrix) normal: n_wrong = normalize(2, 1, 0) -> angle 63.4 deg from +Y!
+        //   Reflected R_wrong = reflect((0,-1,0), (0.894, 0.447, 0)) = (0.8, -0.6, 0) -> goes DOWN into BLACK floor / +X RED wall!
+        const scaleParent = new THREE.Group();
+        scaleParent.position.set(0, 1.5, 0);
+        scaleParent.scale.set(2, 1, 1);
+        const slantGeo = chartBox(new THREE.PlaneGeometry(1, 1));
+        slantGeo.rotateX(-Math.PI / 2); // horizontal plane so visible from top camera
+        const slCount = slantGeo.attributes.position.count;
+        const slNor = new Float32Array(slCount * 3);
+        const invS2 = Math.SQRT1_2;
+        for (let i = 0; i < slCount; i++) { slNor[i * 3] = invS2; slNor[i * 3 + 1] = invS2; slNor[i * 3 + 2] = 0; }
+        slantGeo.setAttribute('normal', new THREE.BufferAttribute(slNor, 3));
+        slantGeo.setAttribute('color', new THREE.Float32BufferAttribute(new Array(slCount * 3).fill(1), 3));
+        slantGeo.setAttribute('bakedPlace', new THREE.Uint8BufferAttribute(new Uint8Array(slCount).fill(1), 1));
+        const slantMat = bakedMaterial(skinSrc, {sum: room.sum, manifest: room.manifest, kind: 'surface', vertexGlow: false, rich: 'rich', reflections: refl});
+        const slantMesh = new THREE.Mesh(slantGeo, slantMat);
+        scaleParent.add(slantMesh);
+        const slantScene = new THREE.Scene();
+        slantScene.add(scaleParent);
+        const topCam = new THREE.PerspectiveCamera(40, 1, 0.05, 50);
+        topCam.position.set(0, 2.8, 0.001); topCam.lookAt(0, 1.5, 0); topCam.updateMatrixWorld(true);
+        renderer.setRenderTarget(rt); renderer.clear(); renderer.render(slantScene, topCam);
+        results.nonUniformScalePx = readRegion(renderer, rt, 60, 60, 8, 8);
+        slantMat.dispose(); slantGeo.dispose();
+
+        // A6 (Should 3): Box miss -> fragment outside box [-3,3]x[0,3]x[-3,3] at (5, 1.5, 0),
+        // ray heading diagonally (+0.3, +0.95, 0) -> MISSES box, must reflect +Y GREEN (unprojected dir), NOT +X RED!
+        const missGeo = chartBox(new THREE.PlaneGeometry(1.5, 1.5));
+        missGeo.rotateX(-Math.PI / 2);
+        const mvc = missGeo.attributes.position.count;
+        missGeo.setAttribute('color', new THREE.Float32BufferAttribute(new Array(mvc * 3).fill(1), 3));
+        missGeo.setAttribute('bakedPlace', new THREE.Uint8BufferAttribute(new Uint8Array(mvc).fill(1), 1));
+        const missMat = bakedMaterial(skinSrc, {sum: room.sum, manifest: room.manifest, kind: 'surface', vertexGlow: false, rich: 'rich', reflections: refl});
+        const missMesh = new THREE.Mesh(missGeo, missMat);
+        missMesh.position.set(5.0, 1.5, 0);
+        const missScene = new THREE.Scene();
+        missScene.add(missMesh);
+        const missCam = new THREE.PerspectiveCamera(35, 1, 0.05, 50);
+        // Camera at (4.5, 3.0, 0) looking at (5.0, 1.5, 0) -> incident (0.316, -0.949, 0) -> reflected (+0.316, +0.949, 0) -> mostly +Y GREEN!
+        missCam.position.set(4.5, 3.0, 0.001); missCam.lookAt(5.0, 1.5, 0); missCam.updateMatrixWorld(true);
+        renderer.setRenderTarget(rt); renderer.clear(); renderer.render(missScene, missCam);
+        results.boxMissPx = readRegion(renderer, rt, 60, 60, 8, 8);
+        missMat.dispose(); missGeo.dispose();
+
+        // A7 (Should 4): Mixed light sun mask does not fire in shadow when old yard capture was dark night
+        const darkYardScene = new THREE.Scene();
+        darkYardScene.background = new THREE.Color(0.005, 0.005, 0.01);
+        const yardRefl = createReflections({renderer, scene: darkYardScene, plan: {buildings: []}, sum: {settled: true}, camera: cam, size: 64});
+        yardRefl.apply();
+        g = 0; while (!yardRefl.settled && g++ < 100) yardRefl.step({still: true});
+        // Now switch light to bright daytime sun + sky fill WITHOUT refreshing yardRefl!
+        // Surface bakedLight = skyFill (0.35, 0.35, 0.35) -> strictly in SHADOW (no direct sun!).
+        yardRefl.setLight({
+            sun: {direction: [0, 1, 0], rgb: [3.0, 3.0, 3.0]},
+            fill: {top: [0.4, 0.4, 0.4], side: [0.3, 0.3, 0.3], bottom: [0.2, 0.2, 0.2], share: 1},
+            sky: [0, 0, 0],
+        });
+        const shadowSum = makeSumTexture(0.35, 0.35, 0.35);
+        const sunTestGeo = chartBox(new THREE.PlaneGeometry(2, 2));
+        sunTestGeo.rotateX(-Math.PI / 2);
+        const stc = sunTestGeo.attributes.position.count;
+        sunTestGeo.setAttribute('color', new THREE.Float32BufferAttribute(new Array(stc * 3).fill(0.02), 3));
+        sunTestGeo.setAttribute('bakedPlace', new THREE.Uint8BufferAttribute(new Uint8Array(stc).fill(0), 1));
+        const sunSrc = new THREE.MeshStandardMaterial({name: 'roof', color: 0x050505, roughness: 0.15, metalness: 0.8});
+        const sunMat = bakedMaterial(sunSrc, {sum: {texture: shadowSum}, manifest: room.manifest, kind: 'surface', vertexGlow: false, rich: 'rich', reflections: yardRefl});
+        const sunScene = new THREE.Scene();
+        sunScene.add(new THREE.Mesh(sunTestGeo, sunMat));
+        const sunCam = new THREE.PerspectiveCamera(45, 1, 0.05, 50);
+        sunCam.position.set(0, 2.0, 0.001); sunCam.lookAt(0, 0, 0); sunCam.updateMatrixWorld(true);
+        renderer.setRenderTarget(rt); renderer.clear(); renderer.render(sunScene, sunCam);
+        results.mixedLightShadowPx = readRegion(renderer, rt, 60, 60, 8, 8);
+        sunMat.dispose(); sunTestGeo.dispose(); shadowSum.dispose(); yardRefl.dispose();
+
+        // B7: Glass-front cabinet (#b9d7db, roughness 0.1, opacity 0.26) in kitchen by day:
+        // uses kitchen's picture (NOT yard 0!), renders pale blue (B > R), and matches High within 20%!
+        const kSum = makeSumTexture(0.95, 0.93, 0.90);
+        const kRoom = makeRoomScene(kSum, {
+            wallColors: {px: 0xe6e0d4, nx: 0xe4ddd0, pz: 0xe8e2d6, nz: 0xeee8dc, py: 0xf7f5f0, ny: 0x9b724c},
+            sphereRoughness: 0.9, sphereMetal: 0.0, spherePos: [10, 1.5, 0], sphereRadius: 0.05,
+        });
+        const cabBackGeo = chartBox(new THREE.BoxGeometry(1.4, 0.9, 0.3));
+        const cabBack = new THREE.Mesh(cabBackGeo, new THREE.MeshStandardMaterial({name: 'cabinet', color: 0x3a3734, roughness: 0.85, metalness: 0}));
+        cabBack.position.set(0, 1.6, -2.75);
+        const cabPaneGeo = new THREE.PlaneGeometry(1.2, 0.75);
+        const cabPaneMat = new THREE.MeshStandardMaterial({name: 'glass', color: 0xb9d7db, transparent: true, opacity: 0.26, roughness: 0.1, depthWrite: false});
+        const cabPane = new THREE.Mesh(cabPaneGeo, cabPaneMat);
+        cabPane.position.set(0, 1.6, -2.55);
+        cabPane.userData = {kind: 'run', pieceId: 'cab-glass-1'};
+        kRoom.scene.add(cabBack, cabPane);
+        const kCam = new THREE.PerspectiveCamera(45, 1, 0.05, 50);
+        kCam.position.set(0, 1.6, 0.5); kCam.lookAt(0, 1.6, -2.55); kCam.updateMatrixWorld(true);
+        const kRefl = createReflections({renderer, scene: kRoom.scene, plan: kRoom.plan, sum: kRoom.sum, camera: kCam, size: 64});
+        const kFrame = createBakedFrame({renderer, scene: kRoom.scene, plan: kRoom.plan, manifest: kRoom.manifest, sum: kRoom.sum, reflections: kRefl, camera: kCam, depthFirst: false});
+        kRefl.apply(kFrame);
+        await kFrame.apply();
+        kFrame.beforeRender();
+        const kBakedGlass = kRoom.scene.children.find(n => n.material?.userData?.bakedRich === 'glass');
+        const cabAssignedPlace = kBakedGlass ? kBakedGlass.geometry.attributes.bakedPlace.getX(0) : -1;
+        g = 0; while (!kRefl.settled && g++ < 150) kRefl.step({still: true});
+        renderer.setRenderTarget(rt); renderer.clear(); renderer.render(kRoom.scene, kCam);
+        const cabBakedPx = readRegion(renderer, rt, 56, 56, 16, 16);
+        // Matched High render of the exact same cabinet glass over the same dark cabinet back
+        // (HemisphereLight uses 1/PI in Three r187 PBR, matching SCALE_FACTORS.hemisphere = 1/PI in daylight.js)
+        const hiScene = new THREE.Scene();
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        const envS = new THREE.Scene();
+        envS.background = new THREE.Color(0.55, 0.54, 0.50);
+        const hiEnv = pmrem.fromScene(envS, 0.04);
+        pmrem.dispose();
+        hiScene.environment = hiEnv.texture;
+        hiScene.environmentIntensity = 0.7;
+        const hiHemi = new THREE.HemisphereLight(0xf2f0eb, 0xb8a894, 0.95 * Math.PI * 0.65);
+        hiScene.add(hiHemi);
+        const hiBack = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.9, 0.3), new THREE.MeshStandardMaterial({color: 0x3a3734, roughness: 0.85, metalness: 0}));
+        hiBack.position.set(0, 1.6, -2.75);
+        const hiPane = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.75), new THREE.MeshStandardMaterial({color: 0xb9d7db, transparent: true, opacity: 0.26, roughness: 0.1, depthWrite: false}));
+        hiPane.position.set(0, 1.6, -2.55);
+        hiScene.add(hiBack, hiPane);
+        renderer.setRenderTarget(rt); renderer.clear(); renderer.render(hiScene, kCam);
+        const cabHighPx = readRegion(renderer, rt, 56, 56, 16, 16);
+        results.glassCabinet = {assignedPlace: cabAssignedPlace, baked: cabBakedPx, high: cabHighPx};
+        hiEnv.dispose(); kFrame.dispose(); kRefl.dispose(); kSum.dispose();
+
+        frame.dispose();
+        refl.dispose();
+        litSum.dispose();
+    }
+
     rt.dispose();
     renderer.dispose();
     return results;
@@ -1042,6 +1618,25 @@ def run_gpu():
     gf = res['glassFresnel']
     assert sum(gf['graze']) > sum(gf['head']) * 2.0, f'Glass grazing reflection should exceed head-on: {gf}'
     assert res['waterWaveDiff'] > 0.02, f'Water surface waves did not animate over waterTime: {res["waterWaveDiff"]}'
+
+    # Check Test 9 (GPU): round-1 fixes
+    pa = res['placeAvg']
+    assert sum(pa['avg1']) / 3 > 0.08, f'True spherical placeAvg should be non-zero even when +Z is black: {pa}'
+    for c in range(3):
+        assert abs(pa['avg1'][c] - pa['avg2'][c]) < 0.04, f'placeAvg must be rotation-invariant: {pa}'
+    assert res['skinnedRichCompileOk'] is True, f'Skinned rich material failed to compile in WebGL2: {res.get("skinnedRichDebug")}'
+    nus = res['nonUniformScalePx']
+    assert nus[1] > 0.5 and nus[1] > nus[0] * 2.0, f'Non-uniform scale (2,1,1) should reflect green +Y ceiling via inverse-transpose, got {nus}'
+    bmp = res['boxMissPx']
+    assert bmp[1] > 0.5 and bmp[1] > bmp[0] * 2.0, f'Box miss should sample unprojected +Y green direction, got {bmp}'
+    mls = res['mixedLightShadowPx']
+    assert max(mls) < 0.25, f'Shadowed rich surface with dark old yard capture got false sun highlight: {mls}'
+    gc = res['glassCabinet']
+    assert gc['assignedPlace'] == 1, f'Glass-front cabinet must use kitchen place 1, not yard 0: {gc}'
+    assert gc['baked'][2] > gc['baked'][0], f'Kitchen glass-front cabinet must keep pale blue tint (B > R): {gc}'
+    baked_lum = 0.2126 * gc['baked'][0] + 0.7152 * gc['baked'][1] + 0.0722 * gc['baked'][2]
+    high_lum = 0.2126 * gc['high'][0] + 0.7152 * gc['high'][1] + 0.0722 * gc['high'][2]
+    assert abs(baked_lum - high_lum) / max(high_lum, 1e-4) <= 0.20, f'Glass-front cabinet luminance missed High by >20%: baked={baked_lum:.4f}, high={high_lum:.4f}, raw={gc}'
 
     print('WebGL2 GPU reflection tests passed:', json.dumps({
         'format': res['format'],
