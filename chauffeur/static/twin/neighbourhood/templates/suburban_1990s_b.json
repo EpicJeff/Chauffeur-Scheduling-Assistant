@@ -1161,7 +1161,7 @@
               "kind": "hip",
               "rect": [
                 -16.1,
-                -16.55,
+                -18.8,
                 10.9,
                 9.9
               ],
@@ -1221,7 +1221,36 @@
               "pitch": 5,
               "overhang": 1,
               "pitch_source": "photos",
-              "porch": true
+              "porch": true,
+              "roof_group": "lower-front"
+            },
+            {
+              "id": "lower-front-return",
+              "level": "main",
+              "kind": "shed",
+              "rect": [
+                -5.1,
+                -20.3,
+                -1.1,
+                -15.8
+              ],
+              "low_side": "y0",
+              "plate": 8.625,
+              "pitch": 5,
+              "overhang": 1,
+              "pitch_source": "photos",
+              "porch": true,
+              "roof_group": "lower-front",
+              "edges": [
+                {},
+                {
+                  "overhang_ft": 0
+                },
+                {
+                  "overhang_ft": 0
+                },
+                {}
+              ]
             },
             {
               "id": "entry-porch-roof",
@@ -1238,7 +1267,15 @@
               "ridge": "x",
               "overhang": 1,
               "pitch_source": "photos",
-              "porch": true
+              "porch": true,
+              "edges": [
+                {},
+                {
+                  "overhang_ft": 1.04
+                },
+                {},
+                {}
+              ]
             }
           ],
           "extensions": []

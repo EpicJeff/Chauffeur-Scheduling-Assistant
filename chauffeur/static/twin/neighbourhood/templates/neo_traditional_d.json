@@ -1307,7 +1307,7 @@
             {
               "id": "mudroom-hip",
               "level": "main",
-              "kind": "hip",
+              "kind": "gable",
               "rect": [
                 10.2,
                 -7.0,
@@ -1316,7 +1316,7 @@
               ],
               "ridge": "y",
               "plate": 9,
-              "pitch": 4,
+              "pitch": 7,
               "overhang": 0.5,
               "pitch_source": "photos"
             },

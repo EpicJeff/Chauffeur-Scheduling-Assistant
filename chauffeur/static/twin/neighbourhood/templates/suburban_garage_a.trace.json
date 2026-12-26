@@ -658,7 +658,7 @@
       ],
       "ridge": "x",
       "plate": 18,
-      "pitch": 3,
+      "pitch": 7.5,
       "overhang": 1,
       "pitch_source": "photos"
     },
@@ -670,7 +670,7 @@
         0,
         13.4,
         19,
-        23
+        24.5
       ],
       "ridge": "y",
       "plate": 18,
@@ -709,7 +709,7 @@
       "rect": [
         0,
         8,
-        26.7,
+        32.5,
         13.4
       ],
       "ridge": "y",
@@ -808,7 +808,7 @@
   "elastic": {
     "y": [
       [
-        24,
+        25.6,
         33
       ],
       [
@@ -821,7 +821,7 @@
   "estimates": [
     "Normalized the municipal L to wall runs and assigned its inner front edge to the wall behind the porch. The porch projects 5.4 ft from that wall. Garage room continues 8.6 ft under the upper floor, beyond the exposed gable run.",
     "Raised living and porch floor 1.5 ft from the visible risers and slab; garage floor offset is -1.5 ft. All roof plates are relative to that living floor. The rear of the upper storey is assumed aligned with the outline; the upper front is aligned with the setback at y13.4.",
-    "The 3/12 hip is shallower than the source estimate to keep the 18 ft local plate near the municipal roof height. Cross gables follow the photo at 7/12 with limited valley overlap. The roof end behind the garage stops at the upper face.",
+    "The main hip rises above the front cross gable. The cross gable dies into the hip, and the entry shed meets the garage slope in a valley.",
     "Photo estimates include post widths and positions, stair placement, the upper gable width, depth and eaves, and individual aperture sizes, positions and finish colours. The editor uses a tall rectangular paired aperture for the Palladian window and a square fixed aperture for the round vent.",
     "The brick split on the garage reaches door head height so the brick reads as piers on either side of the opening. Width is fixed because the two gables and porch span the frontage. Depth grows through two blank rear zones clear of porch and both gabled projections.",
     "Derived opening derived-service-garage-w1 on garage-w1: rule, not photo evidence.",

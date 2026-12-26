@@ -104,7 +104,7 @@
   "porches": [],
   "estimates": [
     "The garage shed rises back toward the upper gable and falls toward the street. Its right-hand rake exposes the rise in the photo.",
-    "The front-left bedroom floor is modelled at 10.25 ft, with a 17.5 ft plate. The rear block shares that datum with a 19 ft plate. The living wing stays at grade with a 10.5 ft plate.",
+    "The front-left bedroom floor is modelled at 10.25 ft, with a 17.5 ft plate. The rear block shares that datum with a 17.75 ft plate. The living wing stays at grade with a 10.5 ft plate.",
     "The three clerestory panes sit on the right side of the front bedroom block, under its side fascia and above the hipped bay. Window and door heights, glazing subdivisions, entry placement, roof joins and chimney dimensions are estimates.",
     "Board-and-batten is the closest authored vertical finish to the grooved T1-11 plywood. The garden obscures much of the entry, so no separate porch is authored.",
     "The living roof uses a front-draining shed and a mitred east hip. The west rake bears on the wall face above the garage.",
@@ -319,7 +319,7 @@
           39.1
         ]
       ],
-      "height": 8.75
+      "height": 7.5
     }
   ],
   "rooms": [
@@ -801,7 +801,7 @@
         0,
         12,
         28,
-        39.1
+        24
       ],
       "plate": 17.5,
       "pitch": 4,
@@ -813,7 +813,9 @@
         {
           "overhang_ft": 0.6
         },
-        {},
+        {
+          "overhang_ft": 0
+        },
         {}
       ]
     },
@@ -880,13 +882,13 @@
       "level": "upper",
       "kind": "gable",
       "rect": [
-        28,
+        -0.25,
         24,
         42,
         39.1
       ],
-      "plate": 19,
-      "pitch": 4,
+      "plate": 17.75,
+      "pitch": 5,
       "overhang": 1.25,
       "pitch_source": "photos",
       "ridge": "y",
@@ -895,7 +897,7 @@
         {},
         {},
         {
-          "overhang_ft": 0
+          "overhang_ft": 1
         }
       ]
     }
