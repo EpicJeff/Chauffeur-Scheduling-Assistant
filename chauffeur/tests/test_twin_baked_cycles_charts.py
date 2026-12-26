@@ -32,6 +32,12 @@ def packing():
         edge[:, 0].reshape(8, 8), ((0, 0), (2, 2)), 'edge')])[:, 2:-2].reshape(-1, 1).repeat(3, 1)
     assert direct(edge, .3, smeared)
     assert direct(flat, .3, flat * 0), 'there is no light to scale'
+    # One stray bright path is a spot on the wall, not proof of missing light.
+    for level in (.1, 0.):
+        wall = np.full((400, 3), level)
+        stray = wall.copy()
+        stray[7] += .2
+        assert not use_pooled(wall + 1e-4, wall, stray, 512)
 
     charts = [dict(id=i, page=i // 4, rect=[32 * (i % 2), 32 * (i % 4 // 2), 28, 30])
               for i in range(13)]
