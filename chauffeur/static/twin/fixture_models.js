@@ -349,6 +349,22 @@ function buildAssetBatch(rows, owner) {
       if (!binding) return;
       binding.pieceVisible = visible; syncRange(binding);
     }});
+    Object.defineProperty(mesh.userData, 'readUnmaskedPosition', {value:(vertex, target) => {
+      let low = 0, high = ranges.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        const range = ranges[mid];
+        if (vertex < range.start) high = mid;
+        else if (vertex >= range.start + range.count) low = mid + 1;
+        else {
+          const binding = rangeBindings.get(range);
+          if (!binding.authoredVisible || !binding.lods.every(l => l.object.visible)) return false;
+          target.fromArray(binding.positions, (vertex - range.start) * 3);
+          return true;
+        }
+      }
+      return false;
+    }});
     root.add(mesh);
   }
   // Three updates each source LOD before traversing these batches. Collapse

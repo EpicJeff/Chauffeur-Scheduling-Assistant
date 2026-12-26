@@ -1,3 +1,4 @@
+import { markLiveOverlay } from '../baked/scene_membership.js';
 import { withDraft } from '../draft_mode.js';
 import { waterDrives } from '../effects/water_drive.js';
 import { allEffectFixtures } from '../effects/fireplace_fixtures.js';
@@ -848,7 +849,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   // A layout the layer cannot draw (say a malformed spot) takes down only the layer: everything
   // it built so far is removed and the house carries on without markers (review M5).
   try {
-    view.scene.add(root); host.append(labels); document.body.append(sheet);
+    view.scene.add(markLiveOverlay(root)); host.append(labels); document.body.append(sheet);
     host.addEventListener('twinrebuilt', syncWaterStream, {signal:events.signal});
     host.addEventListener('twinyardrebuilt', syncWaterStream, {signal:events.signal});
     cards = mountRoomCards(host, (building, room) => {

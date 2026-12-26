@@ -165,6 +165,11 @@ READERS = [
     # §4.5 voice
     ((R, 'POST', '/api/v2/converse'), '4.5-voice', ('thread', 'mission', 'program'), 'record_view(HOUSE)'),
     # §4.6 shared screens
+    ((R, 'GET', '/api/house/baked'), 'NONE', (), 'baked light layers; auth WALL_OR_SERVICE'),
+    ((R, 'GET', '/api/house/baked/{key}'), 'NONE', (), 'baked light layers; auth WALL_OR_SERVICE'),
+    ((R, 'PUT', '/api/house/baked/{key}'), 'NONE', (), 'baked light layers; auth PARENTS'),
+    ((R, 'GET', '/api/house/baked/{key}/{layer}.png'), 'NONE', (), 'baked light layers; auth WALL_OR_SERVICE'),
+    ((R, 'PUT', '/api/house/baked/{key}/{layer}.png'), 'NONE', (), 'baked light layers; auth PARENTS'),
     ((R, 'GET', '/api/house/looks'), 'NONE', (), 'derived model looks; auth WALL_OR_SERVICE'),
     ((R, 'GET', '/api/house/looks/{key}.glb'), 'NONE', (), 'derived model looks; auth WALL_OR_SERVICE'),
     ((R, 'PUT', '/api/house/looks'), 'NONE', (), 'derived model looks; auth PARENTS'),

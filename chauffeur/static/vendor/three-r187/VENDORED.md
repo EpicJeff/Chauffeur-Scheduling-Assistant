@@ -42,10 +42,10 @@ Added 2026-11-17 for screen-space sky occlusion and bloom (same tarball, sha512 
 | addons/shaders/LuminosityHighPassShader.js | 5044f780b6e6cf86 |
 | addons/math/SimplexNoise.js | 4b1455617135e6b4 |
 
-## Local patch to `three.module.js` (2026-11-20)
+## Local patches to `three.module.js`
 
-`three.module.js` is no longer byte-identical to the tarball. One change, in
-`WebGLRenderer.render`, where a finished render pops its render state: the
+`WebGLRenderer.render` restores texture units correctly after nested renders
+(2026-11-20). When a finished render pops its render state, the
 texture-unit counter handed back to the caller is the one the popped (nested)
 render saved at its own start. r187 handed back the count the outer render had
 at its start. A render nested inside `setProgram` (three regenerating a
@@ -55,5 +55,16 @@ owner's 16-unit GPU (ANGLE D3D11) the pool water asked for units 17 to 21 and
 those textures never bound. Search for `Chauffeur patch` to find it.
 Guarded by `tests/test_twin_texture_units_live.py`. Reapply on any three upgrade
 unless upstream has fixed it.
+
+`WebGLRenderer.createProgramWarmup` captures the requested lighting rig and
+yields incremental submissions for the viewer to schedule across frames.
+Stock `compile` and `compileAsync` still serve the editor and bake runner.
+The optional `programKeys` set deduplicates submissions across materials by
+the renderer's exact program key, so Baked warms each shader variant once, and
+the optional `onProgramKey(object, material, key)` callback runs before that
+skip so callers can track every mesh that depends on a key.
+Covered by `tests/test_twin_program_queue_js.py`,
+`tests/test_twin_baked_frame_js.py`, and
+`tests/test_twin_baked_reflections_js.py`.
 
 License: MIT (see LICENSE). fflate is MIT.

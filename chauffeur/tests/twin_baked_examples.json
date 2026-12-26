@@ -1,0 +1,91 @@
+{
+  "base": {
+    "version": 1,
+    "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "inputs": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "layout": "test-layout",
+    "page": 64,
+    "pages": 2,
+    "vertexPages": 1,
+    "models": [
+      {"id": "furniture:a", "first": 0, "count": 3},
+      {"id": "furniture:b", "first": 4095, "count": 1}
+    ],
+    "points": {"bytes": 128, "raw": 1024},
+    "layers": [
+      {"id": "lamp-a", "kind": "lamp", "lamp": "light.test", "scale": 2, "tiles": [0, 2], "columns": 2, "bytes": 200},
+      {"id": "sky", "kind": "sky", "scale": 0, "tiles": [], "columns": 0, "bytes": 0},
+      {"id": "sun-a", "kind": "sun", "direction": [0, 0.6, 0.8], "scale": 1, "tiles": [1], "columns": 32, "bytes": 100},
+      {"id": "detail", "kind": "detail", "scale": 1, "tiles": [0, 7], "columns": 1, "bytes": 100}
+    ]
+  },
+  "good": [
+    {"layers": [
+      {"id": "fill", "kind": "fill", "scale": 1, "tiles": [0, 2], "columns": 2, "bytes": 200}
+    ]},
+    {"layer": 0, "set": {"power": 5}},
+    {"pages": 501, "vertexPages": 0, "models": [], "points": null},
+    {"key": "dddddddddddddddddddddddddddddddd"},
+    {"version": 1.0, "page": 64.0},
+    {"layers": []}
+  ],
+  "bad": [
+    {"layers": [
+      {"id": "fill", "kind": "fill", "scale": 0, "tiles": [], "columns": 0, "bytes": 0},
+      {"id": "fill-other", "kind": "fill", "scale": 0, "tiles": [], "columns": 0, "bytes": 0}
+    ]},
+    {"layer": 1, "set": {"id": "fill-other", "kind": "fill"}},
+    {"layer": 1, "set": {"id": "fill", "kind": "fill", "power": 5}},
+    {"version": true},
+    {"key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+    {"key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"},
+    {"inputs": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+    {"inputs": null},
+    {"models": {}},
+    {"models": []},
+    {"points": null},
+    {"points": {"bytes": 0, "raw": 1024}},
+    {"points": {"bytes": 67108865, "raw": 1024}},
+    {"points": {"bytes": 128, "raw": 1024, "extra": true}},
+    {"points": {"bytes": 128}},
+    {"points": {"bytes": 128, "raw": 11}},
+    {"points": {"bytes": 128, "raw": 12.5}},
+    {"points": {"bytes": 128, "raw": 536870913}},
+    {"models": [{"id": "", "first": 0, "count": 1}]},
+    {"models": [{"id": "a", "hash": "invalid", "first": 0, "count": 1}]},
+    {"models": [{"id": "a", "first": 0, "count": 0}]},
+    {"models": [{"id": "a", "first": false, "count": 1}]},
+    {"models": [{"id": "a", "first": 4095, "count": 2}]},
+    {"model": 1, "set": {"id": "furniture:a"}},
+    {"model": 1, "set": {"first": 2}},
+    {"model": 0, "set": {"first": 4, "count": 1}, "reverse": true},
+    {"layout": ""},
+    {"page": 96},
+    {"pages": false},
+    {"vertexPages": -1},
+    {"extra": null},
+    {"layer": 0, "set": {"lamp": ""}},
+    {"layer": 0, "set": {"power": 3}},
+    {"layer": 1, "set": {"power": 5}},
+    {"layer": 0, "set": {"id": "lamp-a\n"}},
+    {"layer": 0, "set": {"direction": [1, 0, 0]}},
+    {"layer": 0, "set": {"tiles": [0, 0]}},
+    {"layer": 0, "set": {"tiles": [2, 0]}},
+    {"layer": 0, "set": {"tiles": [3]}},
+    {"layer": 0, "set": {"columns": 33}},
+    {"layer": 0, "set": {"columns": 0}},
+    {"layer": 0, "set": {"bytes": 0}},
+    {"layer": 0, "set": {"scale": -1}},
+    {"layer": 0, "set": {"scale": 0}},
+    {"layer": 1, "set": {"bytes": 1}},
+    {"layer": 1, "set": {"id": "lamp-a"}},
+    {"layer": 1, "set": {"extra": 1}},
+    {"layer": 2, "set": {"direction": [0, 0, 0.99]}},
+    {"layer": 2, "set": {"direction": [true, 0, 0]}},
+    {"layer": 2, "set": {"direction": [1, 0]}},
+    {"layer": 2, "set": {"lamp": "light.test"}},
+    {"layer": 3, "set": {"tiles": [8]}},
+    {"layer": 3, "set": {"kind": "sky"}},
+    {"layer": 1, "set": {"kind": "detail"}}
+  ]
+}

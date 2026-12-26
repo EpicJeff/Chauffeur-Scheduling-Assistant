@@ -1,3 +1,4 @@
+import { markLiveOverlay } from '../baked/scene_membership.js';
 import * as THREE from 'three';
 import { base, cachedModelRecord } from '../twin_library.js';
 import { withDraft } from '../draft_mode.js';
@@ -154,7 +155,7 @@ export function mountCleaners({view,live=view.live,modeIds,request=requestAPI,ed
     row.geometry=new THREE.BufferGeometry();
     row.geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(row.capacity*3),3).setUsage(THREE.DynamicDrawUsage));
     row.geometry.setDrawRange(0,0);row.line=new THREE.Line(row.geometry,pathMaterial);row.line.userData.cleanerPath=row.object.id;
-    row.line.frustumCulled=false;row.line.visible=false;view.scene.add(row.line);
+    row.line.frustumCulled=false;row.line.visible=false;view.scene.add(markLiveOverlay(row.line));
   }
   function appendLine(row,p) {
     pathLine(row);

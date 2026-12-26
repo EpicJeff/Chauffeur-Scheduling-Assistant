@@ -73,6 +73,42 @@ check('conduit mode visibility, threshold, idle dimming, forward pulse and retai
   const tail=route.points.at(-1);assert.ok(Math.abs(tail[0]+20)<1e-6&&Math.abs(tail[1])<1e-6&&Math.abs(tail[2]-10-2.5/12)<1e-6,JSON.stringify(tail));
  }finally{t.cleanup();t.panel.geometry.dispose();t.panel.material.dispose();}
 });
+check('Baked binds the real metal conduit even while the live flow tube is active', async () => {
+ const t = await conduitRig();
+ try {
+  t.live.setMode('energy');
+  let metal;
+  t.view.scene.traverse(node => { if (node.userData.solarConduitMetal) metal = node; });
+  assert.ok(metal && !metal.visible);
+  const root = metal.parent, plan = t.view.plan;
+  const {modelCopies, placePoints, applyPoints} = await import(file('static/twin/baked/model_points.js'));
+  const {bakedAtlas} = await import(file('static/twin/baked/layout.js'));
+  const {exportScene} = await import(file('static/twin/baked/scene_export.js'));
+  const {readPoints} = await import(file('static/twin/baked/point_reader.js'));
+  const {createBakedFrame} = await import(file('static/twin/baked/frame.js'));
+  const atlas = bakedAtlas(root, plan);
+  const copies = await modelCopies(root, plan);
+  const points = placePoints(copies, {page: 1024});
+  assert.deepEqual(copies.map(copy => copy.id), [`solar_conduit:${metal.userData.solarConduitMetal}`]);
+  const exported = await exportScene({root, atlas, plan, copies, points, lamps: []});
+  assert.equal(exported.scene.groups.find(group => group.name === 'blockers').count, 0);
+  const fileRows = await readPoints(exported.pointFile, exported.scene.points.raw);
+  const bound = await applyPoints(root, plan, fileRows, points.models);
+  assert.equal(bound.lit[0].parts[0].node, metal);
+  const frame = createBakedFrame({renderer: {}, scene: root, plan, manifest: exported.scene,
+      points: fileRows, sum: {texture: new THREE.DataArrayTexture()}});
+  await frame.apply();
+  const draw = root.children.find(node => node.material?.userData.bakedFrame === 'model');
+  assert.ok(draw && !draw.visible);
+  t.states['sensor.solar_power'].state = '0';
+  await t.live.refresh();
+  t.live.draw();
+  frame.beforeRender();
+  assert.ok(draw.visible);
+  frame.restore();
+  assert.equal(draw.parent, null);
+ } finally { t.cleanup(); t.panel.geometry.dispose(); t.panel.material.dispose(); }
+});
 check('zone power overrides total, invalid or missing readings fall back, and stale data idles',async()=>{
  const t=await conduitRig([d('solar','sensor.solar_power',4000,power),d('zone','sensor.zone_power',.049,{...power,unit_of_measurement:'kW'})]);let effect;
  try{

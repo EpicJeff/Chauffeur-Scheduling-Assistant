@@ -532,7 +532,7 @@ function chartCentre(c) {
   for (const f of c.faces) for (let k = 0; k < 3; k++) { sum.add(p.fromBufferAttribute(pos, f * 3 + k)); n++; }
   return sum.multiplyScalar(1 / Math.max(1, n));
 }
-export function assignProxies(charts, o) {
+export function assignProxies(charts, o, canProxy) {
   const small = [], hosts = [];
   for (const c of charts) {
     if (c.heightfield) { hosts.push(c); continue; }
@@ -545,7 +545,7 @@ export function assignProxies(charts, o) {
   for (const h of hosts) {
     // A host is a broad surface. A narrow one (a wall piece's buried end beside a batten, a
     // jamb) keeps its own rect but lends to nothing: its light is not the light around it.
-    if (h.heightfield || Math.min(h.width, h.height) * baseDensity(h, o) < PROXY_HOST_TEXELS) continue;
+    if (h.heightfield || canProxy && !canProxy(h) || Math.min(h.width, h.height) * baseDensity(h, o) < PROXY_HOST_TEXELS) continue;
     const box = new THREE.Box3(), pos = h.mesh.geometry.attributes.position, p = new THREE.Vector3();
     for (const f of h.faces) for (let k = 0; k < 3; k++) box.expandByPoint(p.fromBufferAttribute(pos, f * 3 + k).applyMatrix4(h.mesh.matrixWorld));
     box.expandByScalar(PROXY_REACH * .3048 + .01);
@@ -565,7 +565,8 @@ export function assignProxies(charts, o) {
   const proxies = [], orphans = [], local = new THREE.Vector3(), scratch = new THREE.Vector3();
   for (const c of small) {
     const world = chartCentre(c).applyMatrix4(c.mesh.matrixWorld), s = cell * .3048;
-    const candidates = [...(cells.get(key(Math.floor(world.x / s), Math.floor(world.y / s), Math.floor(world.z / s))) || []), ...large];
+    const candidates = canProxy && !canProxy(c) ? []
+        : [...(cells.get(key(Math.floor(world.x / s), Math.floor(world.y / s), Math.floor(world.z / s))) || []), ...large];
     const facing = chartNormal(c).transformDirection(c.mesh.matrixWorld);
     let best = null, corners = null;
     for (const h of candidates) {
@@ -664,7 +665,7 @@ function writeUV(charts, o, name, pageName) {
       const into = p.mesh === c.mesh ? null : c.mesh.matrixWorld.clone().invert().multiply(p.mesh.matrixWorld);
       for (const f of p.faces) for (let k = 0; k < 3; k++) {
         const i = f * 3 + k; point.fromBufferAttribute(ppos, i); if (into) point.applyMatrix4(into);
-        if (p.samePlane && p.mesh === c.mesh) {
+        if (p.sharedPlane || p.samePlane && p.mesh === c.mesh) {
           pb.uv[i * 2] = (c.rect.x + (c.offU || 0) + (point.dot(c.u) - c.minU) * c.density) / o.page;
           pb.uv[i * 2 + 1] = (c.rect.y + (c.offV || 0) + (point.dot(c.v) - c.minV) * c.density) / o.page;
         } else {
@@ -849,10 +850,10 @@ export function packAssignedBanks(layout, o, assigned, physical) {
 export function buildAtlas(group, plan, settings = {}) {
   return withAuthoredMaterials(group, () => buildAuthoredAtlas(group, plan, settings));
 }
-function buildAuthoredAtlas(group, plan, { room, diagnostics = true, generator } = {}) {
+function buildAuthoredAtlas(group, plan, { room, diagnostics = true, generator, shareCharts, canProxy } = {}) {
   const source = bakeSource(group);
   if (source !== group) {
-    const atlas = buildAtlas(source, plan, {room, diagnostics, generator});
+    const atlas = buildAtlas(source, plan, {room, diagnostics, generator, shareCharts, canProxy});
     const meshes=bakeReceiverRoots(group).flatMap(root=>prepareReceivers(root,plan));
     atlas.sourceRoot=source;
     return bindReceivers(atlas,meshes,options(room,'room').page);
@@ -888,7 +889,8 @@ function buildAuthoredAtlas(group, plan, { room, diagnostics = true, generator }
     if (diagnostic) diagnostic.add(part, partHash.key());
   });
   // Thin charts become proxies of the surface they sit on; only hosts take atlas space.
-  const { hosts, proxies } = assignProxies(raw, ro);
+  const { hosts: unshared, proxies } = assignProxies(raw, ro, canProxy);
+  const hosts = shareCharts ? shareCharts(unshared) : unshared;
   // Outdoor charts group by tile. A tile whose charts would not fit one page (big faces land
   // by their centre, so a tile can hold a whole roof plane) continues in a next room.
   const outdoors = new Map(), sizes = scaled(hosts, ro), budget = OUTDOOR_FILL * ro.page * ro.page;

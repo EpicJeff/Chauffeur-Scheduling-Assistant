@@ -191,6 +191,36 @@ function fakeGL() {
   }});
   return {gl,state,canvas};
 }
+{
+  const {gl,state,canvas} = fakeGL();
+  const renderer = new WebGLRenderer({canvas,context:gl});
+  renderer.localClippingEnabled = true;
+  const scene = new Scene(), camera = new PerspectiveCamera(45,1,.1,100);
+  camera.position.z = 4;
+  const geometry = new BoxGeometry();
+  const color = geometry.clone();
+  color.setAttribute('color', new Float32BufferAttribute(new Float32Array(color.attributes.position.count * 4), 4));
+  let hooks = 0;
+  const material = options => {
+    const basic = new THREE.MeshBasicMaterial(options);
+    basic.onBeforeCompile = () => { hooks++; };
+    return basic;
+  };
+  const meshes = [new Mesh(geometry, material({vertexColors: true})), new Mesh(geometry, material({vertexColors: true})),
+    new Mesh(color, material({vertexColors: true})),
+    new Mesh(geometry, material({vertexColors: true, clippingPlanes: [new Plane()]})),
+    new Mesh(geometry, material({vertexColors: true, side: THREE.BackSide}))];
+  const programKeys = new Set();
+  for (const program of renderer.createProgramWarmup(meshes, camera, scene, {destination: null, programKeys, prepare() {}})) {
+    program?.getUniforms();
+  }
+  assert.equal(programKeys.size, 4, 'clipping, vertex alpha, and side get distinct keys');
+  assert.equal(hooks, 4, 'two equivalent objects submit one warm-up');
+  assert.equal(state.created, 4);
+  scene.add(...meshes);
+  renderer.render(scene, camera);
+  assert.equal(state.created, 4, 'the real renderer selects the prepared programs on first draw');
+}
 for (const variant of ['medium', 'low', 'look change', 'low look change', 'house', 'yard', 'remount', 'no pool']) {
   const {gl,state,canvas} = fakeGL();
   const renderer = new WebGLRenderer({canvas,context:gl});

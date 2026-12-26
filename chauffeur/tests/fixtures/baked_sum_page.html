@@ -1,0 +1,118 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Baked light GPU check</title>
+<output id="status">Preparing invented light layers…</output>
+<script type="module">
+import {WebGLRenderer} from '../../static/vendor/three-r187/three.module.js';
+import {createLightSum, lightSumSupported} from '../../static/twin/baked/sum.js';
+import {createTileStore} from '../../static/twin/baked/tile_store.js';
+import {mix} from '../../static/twin/baked/light_mix.js';
+
+const status = document.querySelector('#status');
+const renderer = new WebGLRenderer();
+const manifest = {version: 1, key: '0'.repeat(32), inputs: '1'.repeat(32), layout: 'test', page: 1024,
+    pages: 2, vertexPages: 1, models: [], points: null, layers: []};
+const urls = new Map(), sources = new Map();
+const word = x => Uint8Array.of(x >>> 24, x >>> 16, x >>> 8, x);
+function chunk(name, data) {
+    const tag = new TextEncoder().encode(name);
+    let crc = 0xffffffff;
+    for (const bytes of [tag, data]) for (const byte of bytes) {
+        crc ^= byte;
+        for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+    return [word(data.length), tag, data, word(crc ^ 0xffffffff)];
+}
+async function png(tiles, seed) {
+    const height = 64 * tiles.length;
+    const rows = new Uint8Array(height * 193);
+    const pixels = new Uint8Array(tiles.length * 64 * 64 * 3);
+    for (let y = 0; y < height; y++) for (let x = 0; x < 192; x++) {
+        const value = 16 + (seed * 27 + x * 5 + y * 3) % 224;
+        rows[y * 193 + x + 1] = value;
+        pixels[y * 192 + x] = value;
+    }
+    const stream = new Blob([rows]).stream().pipeThrough(new CompressionStream('deflate'));
+    const compressed = new Uint8Array(await new Response(stream).arrayBuffer());
+    const header = Uint8Array.of(...word(64), ...word(height), 8, 2, 0, 0, 0);
+    const image = new Blob([Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10),
+        ...chunk('IHDR', header), ...chunk('IDAT', compressed), ...chunk('IEND', new Uint8Array())],
+    {type: 'image/png'});
+    return {image, pixels};
+}
+const lamps = new Map();
+const sky = [0.4, 0.4, 0.6], sun = {direction: [1, 0.5, 0.2], rgb: [0.7, 0.4, 0.2]};
+const supported = lightSumSupported(renderer, manifest);
+try {
+    if (!supported.ok) throw new Error(supported.reason);
+    for (let i = 0; i < 9; i++) {
+        const id = `layer-${i}`, kind = i < 4 ? 'lamp' : i === 4 ? 'sky' : 'sun';
+        const tiles = [0, 16 + i, 64 + i, 256 + i, 512 + i];
+        const {image, pixels} = await png(tiles, i);
+        const layer = {id, kind, tiles, scale: 0.25 + i / 10, columns: 1, bytes: image.size};
+        if (kind === 'lamp') { layer.lamp = id; lamps.set(id, [i / 5, 0.6, 0.2]); }
+        if (kind === 'sun') layer.direction = [Math.cos(i - 5), 0, Math.sin(i - 5)];
+        manifest.layers.push(layer);
+        urls.set(id, URL.createObjectURL(image));
+        sources.set(id, pixels);
+    }
+    const store = createTileStore({key: manifest.key, layers: manifest.layers, url: id => urls.get(id)});
+    const sum = createLightSum({renderer, manifest, store, tilesPerStep: 32});
+    for (const [id, rgb] of lamps) sum.setLamp(id, rgb);
+    sum.setSky(sky);
+    sum.setSun(sun.direction, sun.rgb);
+    function expected(tile) {
+        const result = new Float32Array(64 * 64 * 3);
+        const weights = mix({lamps, sky, sun}, manifest);
+        for (const {id, tiles} of manifest.layers) {
+            const index = tiles.indexOf(tile), gain = weights.get(id), bytes = sources.get(id);
+            if (index < 0 || !gain) continue;
+            for (let i = 0; i < result.length; i++) result[i] += (bytes[index * result.length + i] / 255) ** 2 * gain[i % 3];
+        }
+        return result;
+    }
+    const gl = renderer.getContext();
+    const unpack = (bits, mantissa) => {
+        const fraction = bits & ((1 << mantissa) - 1), exponent = bits >> mantissa;
+        return exponent === 31 ? (fraction ? NaN : Infinity)
+            : (exponent ? 1 + fraction / 2 ** mantissa : fraction / 2 ** mantissa) * 2 ** (Math.max(1, exponent) - 15);
+    };
+    function read(page, level = 0) {
+        const texture = renderer.properties.get(sum.texture).__webglTexture;
+        if (!texture) throw new Error('The light array has not been allocated.');
+        const previous = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING), size = manifest.page >> level;
+        const result = new Float32Array(size * size * 4);
+        const readBuffer = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, readBuffer);
+        try {
+            gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, texture, level, page);
+            if (gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('Read target incomplete.');
+            const type = gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_TYPE);
+            const format = gl.getParameter(gl.IMPLEMENTATION_COLOR_READ_FORMAT);
+            if (type === gl.UNSIGNED_INT_10F_11F_11F_REV && format === gl.RGB) {
+                const words = new Uint32Array(size * size);
+                gl.readPixels(0, 0, size, size, format, type, words);
+                for (let i = 0; i < words.length; i++) result.set([
+                    unpack(words[i] & 2047, 6), unpack((words[i] >>> 11) & 2047, 6), unpack(words[i] >>> 22, 5), 1,
+                ], i * 4);
+            } else gl.readPixels(0, 0, size, size, gl.RGBA, gl.FLOAT, result);
+            const error = gl.getError();
+            if (error !== gl.NO_ERROR) throw new Error(`Read failed with WebGL error ${error}.`);
+            return result;
+        } finally {
+            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, previous);
+            gl.deleteFramebuffer(readBuffer);
+        }
+    }
+    window.sumCheck = {sum, renderer, manifest, expected, read};
+    function frame() {
+        try { sum.step({still: true}); status.value = sum.ready ? 'Ready' : 'Summing invented light…'; }
+        catch (error) { status.value = error.message; throw error; }
+        requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+} catch (error) {
+    status.value = error.message;
+    throw error;
+}
+</script>

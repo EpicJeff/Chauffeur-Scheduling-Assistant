@@ -1,3 +1,4 @@
+import { markLiveOverlay } from '../baked/scene_membership.js';
 import { roomFloor } from '../twin_floors.js';
 import * as THREE from 'three';
 import { FT, polygon, contains, stairHoles } from '../twin_generator.js';
@@ -172,7 +173,7 @@ export function mountModes(view, live) {
   const fixtures = emitters.some(e => !e.legacy && !e.fire_pit), rig = createRealLights(view, {fixtures, deferCaster:!!behind});
   const hasEmitters = fixtures || emitters.some(e => e.fire_pit);
   const effects = new Map();
-  const overlays = new THREE.Group(); overlays.userData.twinMode = 'modes'; view.scene.add(overlays);
+  const overlays = new THREE.Group(); overlays.userData.twinMode = 'modes'; view.scene.add(markLiveOverlay(overlays));
   const context = {view, live, warm, overlays, modeIds: ids, lighting(on) { view.setLiveLamps?.(on); if (!behind) rig.show(on); }};
   for (const definition of availableModes) if (definition.mount) effects.set(definition.id, definition.mount(context));
   const controls = controlState(view);
@@ -201,7 +202,7 @@ export function mountModes(view, live) {
     const marker = emitter.legacy ? emitter.marker : {...emitter, at: [position.x / FT, -position.z / FT, position.y / FT]};
     const glow = !emitter.fire_pit && ['line', 'area'].includes(emitter.shape) ? createFixtureGlow(view.scene, emitter, gain) : null;
     const bulb = glow ? glow.mesh : (emitter.model_fixture_id ? null : new THREE.Mesh(bulbGeometry, new THREE.MeshBasicMaterial({ color: '#fff1c9', toneMapped: false })));
-    if (bulb && !glow) { bulb.position.copy(position); bulb.userData.bulb = marker.device_id; view.scene.add(bulb); }
+    if (bulb && !glow) { bulb.position.copy(position); bulb.userData.bulb = marker.device_id; view.scene.add(markLiveOverlay(bulb)); }
     if (bulb) bulb.visible = false;
     lamps.push({ marker, emitter, key: emitter.legacy ? marker.device_id : emitter.fixture_id,
       bulb, glow, position, distance: emitter.range * FT, intensity: 0, rgb: lightColor(), real: false });
@@ -295,7 +296,7 @@ export function mountModes(view, live) {
       continue;
     }
     const bulb = record?.lightAt ? null : new THREE.Mesh(bulbGeometry, new THREE.MeshBasicMaterial({ color: object.color, toneMapped: false }));
-    if (bulb) { bulb.position.copy(position); bulb.visible = false; view.scene.add(bulb); }
+    if (bulb) { bulb.position.copy(position); bulb.visible = false; view.scene.add(markLiveOverlay(bulb)); }
     const rgb = new THREE.Color(object.color).getRGB(new THREE.Color(), THREE.SRGBColorSpace);
     const owner = view.plan.buildings.find(b => object.id.startsWith(b.id + ':'));
     const piece = owner && [...(owner.items || []), ...(owner.anchors || [])].find(p => object.id === `${owner.id}:${p.id}`);
@@ -337,7 +338,7 @@ export function mountModes(view, live) {
     const centre = planRoom.polygon.reduce((sum, p) => [sum[0] + p[0], sum[1] + p[1]], [0, 0]).map(v => v / planRoom.polygon.length);
     const point = new THREE.Vector3(centre[0], roomFloor(level, planRoom) + .1, -centre[1]);
     if (room.yard) point.y += groundAt(view.plan, ...centre);
-    group.add(mesh); view.scene.add(group); floors.push({ room, mesh, group, parent, label, point,
+    group.add(mesh); view.scene.add(markLiveOverlay(group)); floors.push({ room, mesh, group, parent, label, point,
       cardKey: JSON.stringify([room.building, room.room]) });
   }
   // Compile Lights mode's shader programs now, with the pool, bulbs and washes

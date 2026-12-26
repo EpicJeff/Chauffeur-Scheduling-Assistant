@@ -87,6 +87,27 @@ export function createPieceVisibility({levelRoot = null} = {}) {
       else object.visible = false;
     }
   }
+  function positionReader(object, attribute) {
+    const custom = attribute === object.geometry?.attributes.position ? object.userData.readUnmaskedPosition : null;
+    return (vertex, target) => {
+      if (custom?.(vertex, target)) return target;
+      // Look up the current backup on each read. Masks can change between
+      // slices while a caller is copying this same attribute.
+      const rows = positions.get(attribute);
+      if (rows) {
+        const offset = vertex * 3;
+        let low = 0, high = rows.length;
+        while (low < high) {
+          const mid = (low + high) >>> 1;
+          const {start, values} = rows[mid];
+          if (offset < start) high = mid;
+          else if (offset >= start + values.length) low = mid + 1;
+          else return target.fromArray(values, offset - start);
+        }
+      }
+      return target.fromBufferAttribute(attribute, vertex);
+    };
+  }
   function apply(root) {
     restore({ keepHiddenPads: true });
     pendingHiddenPads = new Map();
@@ -179,5 +200,5 @@ export function createPieceVisibility({levelRoot = null} = {}) {
     setLightIntensity(object, intensity) {
       if (objects.has(object)) { objects.set(object, intensity); object.intensity = 0; }
       else object.intensity = intensity;
-    }, hidden, apply, restore, enforce };
+    }, hidden, apply, restore, enforce, positionReader };
 }

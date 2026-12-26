@@ -5,11 +5,13 @@ import { createPlantCosts } from './plant_cost.js';
 import { grassSpecies, coverageBlades, clumpTriangles } from './yard_grass_species.js';
 import { lawnWidthMm, widthGain } from './grass_field.js';
 import { applyObject, objectShown, objectMaterialKey, sitePieces, lampRecord, placementFrame, sourceMaterialOf, expandKeepMaterials } from './objects.js';
+import { cloneMaterial } from './material_clone.js';
 import { LampRecords, bindLampRecords, lampRecordsOf } from './lamp_records.js';
 import * as THREE from 'three';
 import { reflectionMaterial } from './reflection_probes.js';
 import { createSkyCover, writeWeatherOpen, weatherOpenSteps } from './sky/sky_cover.js';
 import { plantSeason, seasonHash } from './sky/seasons.js';
+import { PLANT_ALPHA_GLSL } from './sky/plant_alpha.js';
 import { cleanOptions, plantSpecies, plantLookKey, plantSpeciesMap, plantSpeciesRevisions } from './plant_species.js';
 import { plantMixMap, plantMixRevisions } from './plant_mixes.js';
 import { bedPlantRecords, bedPlantObstacles, bedPlantRefId } from './bed_plants.js';
@@ -274,7 +276,11 @@ function cardBakePool(renderer) {
     // Ambient irradiance times Three's Lambert 1/pi yields the source colour.
     // No directional or environment light contributes a specular term.
     scene.add(new THREE.AmbientLight(0xffffff, Math.PI));
-    pool = { scene, materials: new Map(), warmed: new WeakSet(), users: new Set(), chain: Promise.resolve(), disposed: false };
+    pool = {
+      scene, materials: new Map(), bakedMaterials: new Map(), warmed: new WeakSet(), users: new Set(),
+      chain: Promise.resolve(), disposed: false,
+      depthMaterials: new Map(), surfaceMaterials: new Map(), surfaceDepthTargets: null,
+    };
     cardBakePools.set(renderer, pool);
     if (typeof renderer.dispose === 'function' && !hookedCardRenderers.has(renderer)) {
       hookedCardRenderers.add(renderer);
@@ -299,6 +305,31 @@ export function releaseCardBakeMaterials(renderer) {
     }
   }
   pool.materials.clear();
+  for (const list of pool.bakedMaterials?.values() || []) {
+    for (const m of list) {
+      m.map = m.normalMap = m.alphaMap = null;
+      m.dispose();
+    }
+  }
+  pool.bakedMaterials?.clear();
+  for (const m of pool.depthMaterials?.values() || []) {
+    if (m.uniforms?.uMap) m.uniforms.uMap.value = null;
+    if (m.uniforms?.uAlphaMap) m.uniforms.uAlphaMap.value = null;
+    m.dispose();
+  }
+  pool.depthMaterials?.clear();
+  for (const m of pool.surfaceMaterials?.values() || []) {
+    if (m.uniforms?.uMap) m.uniforms.uMap.value = null;
+    if (m.uniforms?.uAlphaMap) m.uniforms.uAlphaMap.value = null;
+    for (let k = 0; k < 3; k++) if (m.uniforms?.['uOccDepth' + k]) m.uniforms['uOccDepth' + k].value = null;
+    m.dispose();
+  }
+  pool.surfaceMaterials?.clear();
+  for (const t of pool.surfaceDepthTargets || []) {
+    t.depthTexture?.dispose();
+    t.dispose();
+  }
+  pool.surfaceDepthTargets = null;
   pool.users.clear();
 }
 function cardMaterialSignature(m) {
@@ -345,21 +376,455 @@ function checkoutCardMaterial(pool, src, usedPerSig) {
   return retained;
 }
 
-function bindCardBakeMaterials(tree, pool) {
+function bindCardBakeMaterials(tree, pool, { bakedLeaves = false, leafSet = null } = {}) {
   const usedPerSig = new Map(), mapped = new Map();
-  const bind = source => {
-    if (!mapped.has(source)) mapped.set(source, checkoutCardMaterial(pool, source, usedPerSig));
-    return mapped.get(source);
+  const checkoutBakedLeaf = src => {
+    const sig = 'baked-leaf:' + cardMaterialSignature(src);
+    const index = usedPerSig.get(sig) || 0;
+    usedPerSig.set(sig, index + 1);
+    let list = pool.bakedMaterials.get(sig);
+    if (!list) { list = []; pool.bakedMaterials.set(sig, list); }
+    let retained = list[index];
+    if (!retained) {
+      retained = new THREE.MeshStandardMaterial({
+        name: 'baked plant card bake: ' + sig,
+        color: src.color ? src.color.clone() : new THREE.Color(0xffffff),
+        map: src.map || null,
+        normalMap: src.normalMap || null,
+        alphaMap: src.alphaMap || null,
+        alphaTest: src.alphaTest || 0,
+        side: src.side,
+        roughness: src.roughness ?? 0.9,
+        flatShading: !!src.flatShading,
+        vertexColors: !!src.vertexColors,
+      });
+      if (src.normalScale) retained.normalScale.copy(src.normalScale);
+      retained.customProgramCacheKey = () => 'baked-card-leaf-color-1:' + sig;
+      retained.onBeforeCompile = shader => {
+        if (!shader.fragmentShader?.includes('#include <map_fragment>')) return;
+        // Match High's sky/wind.js leaf shader: undo EZ-Tree's premultiplied-alpha
+        // black dilution at minification and preserve needle/leaf fullness across mips.
+        shader.fragmentShader = PLANT_ALPHA_GLSL + shader.fragmentShader
+          .replace('#include <map_fragment>', `#include <map_fragment>
+#if defined(USE_MAP) && defined(USE_ALPHATEST)
+  float plantLeafLod = plantMipLod(vMapUv, vec2(textureSize(map, 0)));
+  diffuseColor.rgb *= mix(1.0, opacity / max(diffuseColor.a, 0.0001), min(plantLeafLod, 1.0));
+#endif`)
+          .replace('#include <alphatest_fragment>', `
+#if defined(USE_MAP) && defined(USE_ALPHATEST)
+  diffuseColor.a = min(opacity, plantMipAlpha(diffuseColor.a, plantLeafLod));
+#endif
+#include <alphatest_fragment>`);
+      };
+      list[index] = retained;
+    } else {
+      if (src.color) retained.color.copy(src.color);
+      else retained.color.setHex(0xffffff);
+      retained.map = src.map || null;
+      retained.normalMap = src.normalMap || null;
+      retained.alphaMap = src.alphaMap || null;
+      retained.alphaTest = src.alphaTest || 0;
+      retained.roughness = src.roughness ?? 0.9;
+      if (src.normalScale) retained.normalScale.copy(src.normalScale);
+      else retained.normalScale.set(1, 1);
+    }
+    return retained;
+  };
+  const bind = (source, isLeaf) => {
+    const key = bakedLeaves && isLeaf && source?.map && source.alphaTest > 0 ? source : source;
+    const mapKey = bakedLeaves && isLeaf ? 'L:' + source.uuid : source.uuid;
+    if (!mapped.has(mapKey)) {
+      mapped.set(mapKey, bakedLeaves && isLeaf && key?.map && key.alphaTest > 0
+        ? checkoutBakedLeaf(key)
+        : checkoutCardMaterial(pool, source, usedPerSig));
+    }
+    return mapped.get(mapKey);
   };
   tree.traverse(o => {
-    if (o.isMesh && o.material) o.material = Array.isArray(o.material) ? o.material.map(bind) : bind(o.material);
+    if (!o.isMesh || !o.material) return;
+    const isLeaf = Boolean(leafSet?.has(o));
+    o.material = Array.isArray(o.material) ? o.material.map(m => bind(m, isLeaf)) : bind(o.material, isLeaf);
   });
   return [...mapped.values()];
 }
 
 const CARD_WIDTH = 256, CARD_HEIGHT = 512;
+const SURFACE_OCC_SIZE = 128;
 
-async function bakePreset(preset, seed, renderer, options, season, { seasonKind, useRenderTarget = false, samples = 4, compileAsync = null, sourceVariant = null, draw = () => true } = {}) {
+// Ref-counted shared caster geometry pool: looks that produce identical
+// vertex/index buffers (e.g. re-tinted species or same preset+seed) share
+// one GPU BufferGeometry and release it when the last look is disposed.
+const sharedCasterGeoPool = new Map();
+export function plantCasterPoolSize() {
+  let n = 0;
+  for (const list of sharedCasterGeoPool.values()) n += list.length;
+  return n;
+}
+
+function hashTypedBytes(arr, seed = 2166136261) {
+  const bytes = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+  let h = seed >>> 0;
+  const step = bytes.length > 4096 ? Math.max(1, bytes.length >> 10) : 1;
+  for (let i = 0; i < bytes.length; i += step) {
+    h = Math.imul(h ^ bytes[i], 16777619) >>> 0;
+  }
+  return Math.imul(h ^ bytes.length, 16777619) >>> 0;
+}
+
+function sameTypedBytes(a, b) {
+  if (a === b) return true;
+  if (!a || !b || a.constructor !== b.constructor || a.byteLength !== b.byteLength) return false;
+  const ba = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+  const bb = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+  for (let i = 0; i < ba.length; i++) if (ba[i] !== bb[i]) return false;
+  return true;
+}
+
+function acquireSharedCasterGeo(posArr, idxArr, uvArr, leafArr) {
+  let h = hashTypedBytes(posArr, 2166136261);
+  if (idxArr) h = hashTypedBytes(idxArr, h ^ 0x9e3779b9);
+  if (uvArr) h = hashTypedBytes(uvArr, h ^ 0x85ebca6b);
+  if (leafArr) h = hashTypedBytes(leafArr, h ^ 0xc2b2ae35);
+  const key = `${h}:${posArr.length}:${idxArr ? idxArr.length : 0}:${uvArr ? uvArr.length : 0}:${leafArr ? leafArr.length : 0}`;
+  let bucket = sharedCasterGeoPool.get(key);
+  if (bucket) {
+    for (const entry of bucket) {
+      if (sameTypedBytes(entry.geo.attributes.position.array, posArr)
+        && sameTypedBytes(entry.geo.index?.array ?? null, idxArr)
+        && sameTypedBytes(entry.geo.attributes.uv?.array ?? null, uvArr)
+        && sameTypedBytes(entry.geo.attributes.seasonLeaf?.array ?? null, leafArr)) {
+        entry.refs++;
+        return entry;
+      }
+    }
+  } else {
+    bucket = [];
+    sharedCasterGeoPool.set(key, bucket);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(posArr.slice(), 3));
+  if (idxArr) geo.setIndex(new THREE.BufferAttribute(idxArr.slice(), 1));
+  if (uvArr) geo.setAttribute('uv', new THREE.BufferAttribute(uvArr.slice(), 2));
+  if (leafArr) geo.setAttribute('seasonLeaf', new THREE.BufferAttribute(leafArr.slice(), 2));
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  const entry = {key, geo, refs: 1};
+  bucket.push(entry);
+  return entry;
+}
+
+function releaseSharedCasterGeo(entry) {
+  if (!entry || entry.refs <= 0) return;
+  entry.refs--;
+  if (entry.refs === 0) {
+    entry.geo.dispose();
+    const bucket = sharedCasterGeoPool.get(entry.key);
+    if (bucket) {
+      const idx = bucket.indexOf(entry);
+      if (idx >= 0) bucket.splice(idx, 1);
+      if (!bucket.length) sharedCasterGeoPool.delete(entry.key);
+    }
+  }
+}
+
+// Baked keeps one generated tree shape per look, shared with the picture card on screen:
+// the shadow matches the visible picture without paying load time and memory for every seed.
+function extractPlantCaster(tree, bounds, size, seasonKind, lookKey, seed) {
+  tree.updateMatrixWorld(true);
+  const parts = [];
+  tree.traverse(o => {
+    if (!o.isMesh || !o.geometry?.attributes?.position) return;
+    const count = o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count;
+    if (!count) return;
+    const mat = Array.isArray(o.material) ? o.material[0] : o.material;
+    const isLeaf = [].concat(o.material).every(m => m?.name === 'leaves');
+    const seasonFoliage = Boolean(isLeaf && seasonKind === 'deciduous' && o.geometry.attributes.seasonLeaf);
+    const alphaTested = Boolean(mat && (mat.alphaTest > 0 || mat.alphaMap || seasonFoliage));
+    const posArr = o.geometry.attributes.position.array;
+    const idxArr = o.geometry.index ? o.geometry.index.array : null;
+    const uvArr = alphaTested && o.geometry.attributes.uv ? o.geometry.attributes.uv.array : null;
+    const leafArr = seasonFoliage ? o.geometry.attributes.seasonLeaf.array : null;
+    const poolEntry = acquireSharedCasterGeo(posArr, idxArr, uvArr, leafArr);
+    parts.push({
+      geometry: poolEntry.geo,
+      matrix: o.matrixWorld.clone(),
+      isLeaf,
+      map: alphaTested ? (mat?.map || null) : null,
+      alphaMap: alphaTested ? (mat?.alphaMap || null) : null,
+      alphaTest: mat?.alphaTest > 0 ? mat.alphaTest : 0,
+      side: mat?.side ?? THREE.FrontSide,
+      seasonFoliage,
+      _poolEntry: poolEntry,
+    });
+  });
+  let disposed = false;
+  return {
+    key: `${lookKey}:${seed}:${seasonKind}`,
+    lookKey,
+    seed,
+    seasonKind,
+    bounds: bounds.clone(),
+    size: size.clone(),
+    parts,
+    get disposed() { return disposed; },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const part of parts) releaseSharedCasterGeo(part._poolEntry);
+    },
+  };
+}
+
+const CARD_DEPTH_VERTEX = `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+const CARD_DEPTH_FRAGMENT = `
+varying vec2 vUv;
+#ifdef USE_MAP
+uniform sampler2D uMap;
+uniform vec2 uMapSize;
+#endif
+#ifdef USE_ALPHAMAP
+uniform sampler2D uAlphaMap;
+#endif
+uniform float uAlphaTest;
+uniform float uIsLeaf;
+${PLANT_ALPHA_GLSL}
+void main() {
+  float a = 1.0;
+  #ifdef USE_MAP
+    float mapA = texture2D(uMap, vUv).a;
+    if (uIsLeaf > 0.5 && uAlphaTest > 0.0) {
+      mapA = plantMipAlpha(mapA, plantMipLod(vUv, uMapSize));
+    }
+    a *= mapA;
+  #endif
+  #ifdef USE_ALPHAMAP
+    a *= texture2D(uAlphaMap, vUv).g;
+  #endif
+  if (a < uAlphaTest) discard;
+  gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+}
+`;
+const CARD_SURFACE_VERTEX = `
+varying vec2 vUv;
+varying vec3 vTreePos;
+varying vec3 vViewNormal;
+void main() {
+  vUv = uv;
+  vec4 treePos = modelMatrix * vec4(position, 1.0);
+  vTreePos = treePos.xyz;
+  vViewNormal = normalize(normalMatrix * normal);
+  gl_Position = projectionMatrix * viewMatrix * treePos;
+}
+`;
+const CARD_SURFACE_FRAGMENT = `
+varying vec2 vUv;
+varying vec3 vTreePos;
+varying vec3 vViewNormal;
+#ifdef USE_MAP
+uniform sampler2D uMap;
+uniform vec2 uMapSize;
+#endif
+#ifdef USE_ALPHAMAP
+uniform sampler2D uAlphaMap;
+#endif
+uniform float uAlphaTest;
+uniform float uIsLeaf;
+uniform float uUseDepthOcc;
+uniform vec3 uCrownCenter;
+uniform vec3 uCrownHalf;
+uniform mat4 uOccMat0;
+uniform mat4 uOccMat1;
+uniform mat4 uOccMat2;
+uniform sampler2D uOccDepth0;
+uniform sampler2D uOccDepth1;
+uniform sampler2D uOccDepth2;
+${PLANT_ALPHA_GLSL}
+
+float sampleOccDir(sampler2D depthTex, mat4 mat, vec3 pos) {
+  vec4 clip = mat * vec4(pos, 1.0);
+  vec3 proj = clip.xyz / clip.w * 0.5 + 0.5;
+  if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0) return 1.0;
+  float stepUv = 1.25 / ${SURFACE_OCC_SIZE}.0;
+  float d0 = texture2D(depthTex, proj.xy).r;
+  float d1 = texture2D(depthTex, clamp(proj.xy + vec2(stepUv, 0.0), 0.0, 1.0)).r;
+  float d2 = texture2D(depthTex, clamp(proj.xy - vec2(stepUv, 0.0), 0.0, 1.0)).r;
+  float d3 = texture2D(depthTex, clamp(proj.xy + vec2(0.0, stepUv), 0.0, 1.0)).r;
+  float d4 = texture2D(depthTex, clamp(proj.xy - vec2(0.0, stepUv), 0.0, 1.0)).r;
+  float v = 0.0;
+  v += exp(-max(0.0, proj.z - d0 - 0.008) * 22.0);
+  v += exp(-max(0.0, proj.z - d1 - 0.008) * 22.0);
+  v += exp(-max(0.0, proj.z - d2 - 0.008) * 22.0);
+  v += exp(-max(0.0, proj.z - d3 - 0.008) * 22.0);
+  v += exp(-max(0.0, proj.z - d4 - 0.008) * 22.0);
+  return v * 0.2;
+}
+
+void main() {
+  float a = 1.0;
+  #ifdef USE_MAP
+    float mapA = texture2D(uMap, vUv).a;
+    if (uIsLeaf > 0.5 && uAlphaTest > 0.0) {
+      mapA = plantMipAlpha(mapA, plantMipLod(vUv, uMapSize));
+    }
+    a *= mapA;
+  #endif
+  #ifdef USE_ALPHAMAP
+    a *= texture2D(uAlphaMap, vUv).g;
+  #endif
+  if (a < uAlphaTest) discard;
+
+  vec3 viewN = normalize(vViewNormal);
+  if (!gl_FrontFacing) viewN = -viewN;
+  vec3 rel = (vTreePos - uCrownCenter) / max(uCrownHalf, vec3(0.01));
+  float relLen = length(rel);
+  vec3 macroN = relLen > 0.0001 ? rel / relLen : vec3(0.0, 0.0, 1.0);
+  vec3 n = uIsLeaf > 0.5 ? normalize(mix(macroN, viewN, 0.55)) : viewN;
+  n.z = max(n.z, 0.06);
+  n = normalize(n);
+
+  float openness;
+  if (uUseDepthOcc > 0.5) {
+    float vis0 = sampleOccDir(uOccDepth0, uOccMat0, vTreePos);
+    float vis1 = sampleOccDir(uOccDepth1, uOccMat1, vTreePos);
+    float vis2 = sampleOccDir(uOccDepth2, uOccMat2, vTreePos);
+    if (uIsLeaf > 0.5) {
+      float dirVis = 0.38 * vis0 + 0.25 * vis1 + 0.25 * vis2 + 0.12 * min(vis0, min(vis1, vis2));
+      float radial = clamp(relLen, 0.0, 1.2);
+      float shellCue = clamp(0.36 + 0.44 * radial + 0.20 * clamp(rel.y * 0.5 + 0.5, 0.0, 1.0), 0.18, 1.0);
+      openness = clamp(dirVis * (0.48 + 0.52 * shellCue), 0.16, 1.0);
+    } else {
+      // Trunk/bark sits below or inside the canopy; side visibility avoids crushing it black.
+      float sideVis = max(vis1, vis2);
+      openness = clamp(0.42 + 0.40 * (0.65 * sideVis + 0.35 * vis0), 0.40, 0.85);
+    }
+  } else {
+    openness = clamp(0.68 + 0.28 * clamp(rel.y * 0.5 + 0.5, 0.0, 1.0), 0.55, 1.0);
+  }
+  gl_FragColor = vec4(n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, openness, 1.0);
+}
+`;
+
+function ensureSurfaceDepthTargets(pool) {
+  if (pool.surfaceDepthTargets) return pool.surfaceDepthTargets;
+  pool.surfaceDepthTargets = [0, 1, 2].map(() => {
+    const depthTexture = new THREE.DepthTexture(SURFACE_OCC_SIZE, SURFACE_OCC_SIZE, THREE.UnsignedIntType);
+    depthTexture.format = THREE.DepthFormat;
+    depthTexture.minFilter = THREE.NearestFilter;
+    depthTexture.magFilter = THREE.NearestFilter;
+    return new THREE.WebGLRenderTarget(SURFACE_OCC_SIZE, SURFACE_OCC_SIZE, {
+      format: THREE.RGBAFormat,
+      type: THREE.UnsignedByteType,
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      depthBuffer: true,
+      stencilBuffer: false,
+      depthTexture,
+    });
+  });
+  return pool.surfaceDepthTargets;
+}
+
+function textureDim(tex) {
+  const w = tex?.image?.width || tex?.source?.data?.width || 1024;
+  const h = tex?.image?.height || tex?.source?.data?.height || 1024;
+  return new THREE.Vector2(w, h);
+}
+
+function checkoutCardDepthMaterial(pool, src, isLeaf, slot) {
+  const sig = `${!!src.map}:${!!src.alphaMap}:${src.side}:${isLeaf ? 1 : 0}:${slot}`;
+  let m = pool.depthMaterials.get(sig);
+  if (!m) {
+    const defines = {};
+    if (src.map) defines.USE_MAP = 1;
+    if (src.alphaMap) defines.USE_ALPHAMAP = 1;
+    m = new THREE.ShaderMaterial({
+      name: 'plant card depth: ' + sig,
+      defines,
+      uniforms: {
+        uMap: { value: src.map || null },
+        uMapSize: { value: textureDim(src.map) },
+        uAlphaMap: { value: src.alphaMap || null },
+        uAlphaTest: { value: src.alphaTest > 0 ? src.alphaTest : 0.0 },
+        uIsLeaf: { value: isLeaf ? 1.0 : 0.0 },
+      },
+      vertexShader: CARD_DEPTH_VERTEX,
+      fragmentShader: CARD_DEPTH_FRAGMENT,
+      side: src.side,
+      colorWrite: false,
+      depthTest: true,
+      depthWrite: true,
+    });
+    pool.depthMaterials.set(sig, m);
+  } else {
+    m.uniforms.uMap.value = src.map || null;
+    m.uniforms.uMapSize.value.copy(textureDim(src.map));
+    m.uniforms.uAlphaMap.value = src.alphaMap || null;
+    m.uniforms.uAlphaTest.value = src.alphaTest > 0 ? src.alphaTest : 0.0;
+    m.uniforms.uIsLeaf.value = isLeaf ? 1.0 : 0.0;
+  }
+  return m;
+}
+
+function checkoutCardSurfaceMaterial(pool, src, isLeaf, sharedUniforms, slot) {
+  const sig = `${!!src.map}:${!!src.alphaMap}:${src.side}:${isLeaf ? 1 : 0}:${slot}`;
+  let m = pool.surfaceMaterials.get(sig);
+  if (!m) {
+    const defines = {};
+    if (src.map) defines.USE_MAP = 1;
+    if (src.alphaMap) defines.USE_ALPHAMAP = 1;
+    m = new THREE.ShaderMaterial({
+      name: 'plant card surface: ' + sig,
+      defines,
+      uniforms: {
+        uMap: { value: src.map || null },
+        uMapSize: { value: textureDim(src.map) },
+        uAlphaMap: { value: src.alphaMap || null },
+        uAlphaTest: { value: src.alphaTest > 0 ? src.alphaTest : 0.0 },
+        uIsLeaf: { value: isLeaf ? 1.0 : 0.0 },
+        uUseDepthOcc: sharedUniforms.uUseDepthOcc,
+        uCrownCenter: sharedUniforms.uCrownCenter,
+        uCrownHalf: sharedUniforms.uCrownHalf,
+        uOccMat0: sharedUniforms.uOccMat0,
+        uOccMat1: sharedUniforms.uOccMat1,
+        uOccMat2: sharedUniforms.uOccMat2,
+        uOccDepth0: sharedUniforms.uOccDepth0,
+        uOccDepth1: sharedUniforms.uOccDepth1,
+        uOccDepth2: sharedUniforms.uOccDepth2,
+      },
+      vertexShader: CARD_SURFACE_VERTEX,
+      fragmentShader: CARD_SURFACE_FRAGMENT,
+      side: src.side,
+      depthTest: true,
+      depthWrite: true,
+      toneMapped: false,
+    });
+    pool.surfaceMaterials.set(sig, m);
+  } else {
+    m.uniforms.uMap.value = src.map || null;
+    m.uniforms.uMapSize.value.copy(textureDim(src.map));
+    m.uniforms.uAlphaMap.value = src.alphaMap || null;
+    m.uniforms.uAlphaTest.value = src.alphaTest > 0 ? src.alphaTest : 0.0;
+    m.uniforms.uIsLeaf.value = isLeaf ? 1.0 : 0.0;
+    m.uniforms.uUseDepthOcc = sharedUniforms.uUseDepthOcc;
+    m.uniforms.uCrownCenter = sharedUniforms.uCrownCenter;
+    m.uniforms.uCrownHalf = sharedUniforms.uCrownHalf;
+    m.uniforms.uOccMat0 = sharedUniforms.uOccMat0;
+    m.uniforms.uOccMat1 = sharedUniforms.uOccMat1;
+    m.uniforms.uOccMat2 = sharedUniforms.uOccMat2;
+    m.uniforms.uOccDepth0 = sharedUniforms.uOccDepth0;
+    m.uniforms.uOccDepth1 = sharedUniforms.uOccDepth1;
+    m.uniforms.uOccDepth2 = sharedUniforms.uOccDepth2;
+  }
+  return m;
+}
+
+async function bakePreset(preset, seed, renderer, options, season, { seasonKind, useRenderTarget = false, samples = 4, compileAsync = null, sourceVariant = null, draw = () => true, captureSurface = false } = {}) {
   let tree, bounds, size, leaves, cleanup, cpuMs = 0;
   let cpuStart = performance.now();
   if (sourceVariant?.meshes?.length) {
@@ -393,17 +858,33 @@ async function bakePreset(preset, seed, renderer, options, season, { seasonKind,
   const height = Math.max(0.01, size.y), width = Math.max(size.x, size.z, height * 0.2) * 1.08;
   const camera = new THREE.OrthographicCamera(-width / 2, width / 2, height * 0.54, -height * 0.54, 0.01, height * 12);
   camera.position.set(center.x, center.y, center.z + height * 4); camera.lookAt(center);
-  const leafMeshes = [], bareMeshes = [];
-  if (seasonKind === 'deciduous') tree.traverse(mesh => {
+  const leafMeshes = [], bareMeshes = [], allLeafMeshes = [];
+  tree.traverse(mesh => {
     if (!mesh.isMesh || !(mesh.geometry.index?.count ?? mesh.geometry.attributes.position?.count)) return;
-    const parts = [].concat(mesh.material).every(m => m?.name === 'leaves') ? leafMeshes : bareMeshes;
-    parts.push(mesh);
+    const isLeaf = [].concat(mesh.material).every(m => m?.name === 'leaves');
+    if (isLeaf) allLeafMeshes.push(mesh);
+    if (seasonKind === 'deciduous') (isLeaf ? leafMeshes : bareMeshes).push(mesh);
   });
+  let crownCenterFrac = 0.55;
+  const crownBounds = new THREE.Box3();
+  if (captureSurface) {
+    for (const mesh of allLeafMeshes) crownBounds.expandByObject(mesh);
+    if (crownBounds.isEmpty()) crownBounds.copy(bounds);
+    const crownCenterY = (crownBounds.min.y + crownBounds.max.y) * 0.5;
+    crownCenterFrac = Math.max(0.25, Math.min(0.85, (crownCenterY - (center.y - height * 0.54)) / (height * 1.08)));
+  }
   // The atlas occupies one sampler. A failed bare pass can still use its left half.
-  let texture, cardAtlas = leafMeshes.length && bareMeshes.length ? 2 : 0;
+  let texture, surfaceTexture = null, plantCaster = null, surfaceBakeMs = 0, casterExtractMs = 0;
+  let cardAtlas = leafMeshes.length && bareMeshes.length ? 2 : 0;
   const textureWidth = cardAtlas ? CARD_WIDTH * 2 : CARD_WIDTH;
+  let casterOwned = false;
   try {
     if (!draw()) return null;
+    if (captureSurface) {
+      const casterStart = performance.now();
+      plantCaster = extractPlantCaster(tree, bounds, size, seasonKind, preset, seed);
+      casterExtractMs = performance.now() - casterStart;
+    }
     const pool = cardBakePool(renderer), {scene} = pool;
     if (useRenderTarget) {
       // Render directly into a target on the main WebGL context: avoids spinning up
@@ -414,10 +895,16 @@ async function bakePreset(preset, seed, renderer, options, season, { seasonKind,
         if (!draw()) return null;
         if (pool.disposed) throw new Error('Card bake renderer disposed');
         let workMs = 0, segStart = performance.now();
-        const usedRetained = bindCardBakeMaterials(tree, pool);
+        const originalMaterials = captureSurface ? new Map() : null;
+        if (captureSurface) {
+          tree.traverse(o => { if (o.isMesh && o.material) originalMaterials.set(o, o.material); });
+        }
+        const leafSetForBake = captureSurface ? new Set(allLeafMeshes) : null;
+        const usedRetained = bindCardBakeMaterials(tree, pool, { bakedLeaves: captureSurface, leafSet: leafSetForBake });
         const maxSamples = Number.isFinite(renderer.capabilities?.maxSamples) ? renderer.capabilities.maxSamples : samples;
         const msaa = renderer.capabilities?.isWebGL2 ? Math.max(0, Math.min(samples, maxSamples)) : 0;
         let target = null, targetOwned = false;
+        let surfTarget = null, surfOwned = false;
         scene.add(tree);
         try {
           target = new THREE.WebGLRenderTarget(textureWidth, CARD_HEIGHT, { samples: msaa, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
@@ -467,6 +954,102 @@ async function bakePreset(preset, seed, renderer, options, season, { seasonKind,
                 renderer.render(scene, camera);
               }
             } else renderer.render(scene, camera);
+
+            if (captureSurface) {
+              // Directional depth maps (top, front-left-up, front-right-up) + surface atlas (normal XY + openness).
+              const surfStart = performance.now();
+              const depthTargets = ensureSurfaceDepthTargets(pool);
+              const treeSphere = bounds.getBoundingSphere(new THREE.Sphere());
+              const occRadius = Math.max(0.1, treeSphere.radius * 1.15);
+              const occDirs = [
+                { dir: new THREE.Vector3(0, 1, 0), up: new THREE.Vector3(0, 0, -1) },
+                { dir: new THREE.Vector3(-0.55, 0.55, 0.63).normalize(), up: new THREE.Vector3(0, 1, 0) },
+                { dir: new THREE.Vector3(0.55, 0.55, 0.63).normalize(), up: new THREE.Vector3(0, 1, 0) },
+              ];
+              const occMats = [new THREE.Matrix4(), new THREE.Matrix4(), new THREE.Matrix4()];
+              // Bind alpha-tested depth materials
+              let depthSlot = 0;
+              const depthBound = [];
+              for (const [mesh, origMat] of originalMaterials) {
+                const isLeaf = leafSetForBake.has(mesh);
+                const bindD = m => {
+                  const dm = checkoutCardDepthMaterial(pool, m, isLeaf, depthSlot++);
+                  depthBound.push(dm);
+                  return dm;
+                };
+                mesh.material = Array.isArray(origMat) ? origMat.map(bindD) : bindD(origMat);
+              }
+              for (let k = 0; k < 3; k++) {
+                const occCam = new THREE.OrthographicCamera(-occRadius, occRadius, occRadius, -occRadius, 0.01, occRadius * 4.5);
+                occCam.position.copy(center).addScaledVector(occDirs[k].dir, occRadius * 2.2);
+                occCam.up.copy(occDirs[k].up);
+                occCam.lookAt(center);
+                occCam.layers.enable(1);
+                occCam.updateMatrixWorld(true);
+                occMats[k].multiplyMatrices(occCam.projectionMatrix, occCam.matrixWorldInverse);
+                applyBakeState(renderer, depthTargets[k]);
+                renderer.clear(true, true, false);
+                renderer.render(scene, occCam);
+              }
+
+              // Render surface atlas (R=nx*0.5+0.5, G=ny*0.5+0.5, B=openness, A=coverage)
+              const sharedSurfaceUniforms = {
+                uUseDepthOcc: { value: 1.0 },
+                uCrownCenter: { value: crownBounds.getCenter(new THREE.Vector3()) },
+                uCrownHalf: { value: crownBounds.getSize(new THREE.Vector3()).multiplyScalar(0.5) },
+                uOccMat0: { value: occMats[0] },
+                uOccMat1: { value: occMats[1] },
+                uOccMat2: { value: occMats[2] },
+                uOccDepth0: { value: depthTargets[0].depthTexture },
+                uOccDepth1: { value: depthTargets[1].depthTexture },
+                uOccDepth2: { value: depthTargets[2].depthTexture },
+              };
+              let surfSlot = 0;
+              const leafSet = new Set(allLeafMeshes);
+              const surfaceBound = [];
+              for (const [mesh, origMat] of originalMaterials) {
+                const isLeaf = leafSet.has(mesh);
+                const bindS = m => {
+                  const sm = checkoutCardSurfaceMaterial(pool, m, isLeaf, sharedSurfaceUniforms, surfSlot++);
+                  surfaceBound.push(sm);
+                  return sm;
+                };
+                mesh.material = Array.isArray(origMat) ? origMat.map(bindS) : bindS(origMat);
+              }
+              surfTarget = new THREE.WebGLRenderTarget(textureWidth, CARD_HEIGHT, {
+                samples: msaa, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter,
+              });
+              surfTarget.texture.colorSpace = THREE.LinearSRGBColorSpace;
+              applyBakeState(renderer, surfTarget);
+              renderer.clear();
+              if (cardAtlas) {
+                const surfBare = camera.clone();
+                camera.viewport = new THREE.Vector4(0, 0, CARD_WIDTH, CARD_HEIGHT);
+                surfBare.viewport = new THREE.Vector4(CARD_WIDTH, 0, CARD_WIDTH, CARD_HEIGHT);
+                camera.layers.enable(1);
+                camera.updateMatrixWorld(true);
+                surfBare.updateMatrixWorld(true);
+                const surfPair = new THREE.ArrayCamera([camera, surfBare]);
+                surfPair.layers.enable(1);
+                surfPair.position.copy(camera.position);
+                surfPair.quaternion.copy(camera.quaternion);
+                surfPair.projectionMatrix.copy(camera.projectionMatrix);
+                for (const mesh of leafMeshes) mesh.onBeforeRender = () => { sharedSurfaceUniforms.uUseDepthOcc.value = 1.0; };
+                for (const mesh of bareMeshes) mesh.onBeforeRender = (_r, _s, view) => {
+                  sharedSurfaceUniforms.uUseDepthOcc.value = view === surfBare ? 0.0 : 1.0;
+                };
+                renderer.render(scene, surfPair);
+              } else {
+                sharedSurfaceUniforms.uUseDepthOcc.value = 1.0;
+                renderer.render(scene, camera);
+              }
+              for (const dm of depthBound) { dm.uniforms.uMap.value = null; dm.uniforms.uAlphaMap.value = null; }
+              for (const sm of surfaceBound) {
+                sm.uniforms.uMap.value = null; sm.uniforms.uAlphaMap.value = null;
+                sm.uniforms.uOccDepth0.value = sm.uniforms.uOccDepth1.value = sm.uniforms.uOccDepth2.value = null;
+              }
+              surfaceBakeMs = performance.now() - surfStart;
+            }
           }
           finally { restoreBakeState(renderer, saved); }
           for (const m of usedRetained) pool.warmed.add(m);
@@ -478,12 +1061,26 @@ async function bakePreset(preset, seed, renderer, options, season, { seasonKind,
           });
           texture = target.texture;
           targetOwned = true;
+          if (surfTarget) {
+            let surfDisposed = false;
+            surfTarget.texture.addEventListener('dispose', () => {
+              if (surfDisposed) return;
+              surfDisposed = true;
+              surfTarget.dispose();
+            });
+            surfaceTexture = surfTarget.texture;
+            surfOwned = true;
+          }
           workMs += performance.now() - segStart;
           return workMs;
         } finally {
           scene.remove(tree);
+          for (const mesh of leafMeshes) { mesh.layers.set(0); mesh.onBeforeRender = THREE.Object3D.prototype.onBeforeRender; }
+          for (const mesh of bareMeshes) mesh.onBeforeRender = THREE.Object3D.prototype.onBeforeRender;
+          if (originalMaterials) for (const [mesh, origMat] of originalMaterials) mesh.material = origMat;
           for (const m of usedRetained) { m.map = m.normalMap = m.alphaMap = null; }
           if (target && !targetOwned) target.dispose();
+          if (surfTarget && !surfOwned) surfTarget.dispose();
         }
       };
       cpuMs += performance.now() - cpuStart;
@@ -517,11 +1114,22 @@ async function bakePreset(preset, seed, renderer, options, season, { seasonKind,
         for (const m of usedRetained) { m.map = m.normalMap = m.alphaMap = null; }
       }
     }
+    casterOwned = true;
   } finally {
     cleanup();
+    if (plantCaster && !casterOwned) plantCaster.dispose();
   }
   const material = new THREE.MeshStandardMaterial({ name: 'plant card: ' + preset, map: texture, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 1 });
   material.userData.seasonCardAtlas = cardAtlas;
+  if (surfaceTexture) {
+    Object.defineProperty(material.userData, 'plantSurfaceMap', { value: surfaceTexture, configurable: true });
+    material.userData.plantCrownCenterFrac = crownCenterFrac;
+    material.userData.plantSurfaceBakeMs = surfaceBakeMs;
+  }
+  if (plantCaster) {
+    Object.defineProperty(material.userData, 'plantCaster', { value: plantCaster, configurable: true });
+    material.userData.plantCasterExtractMs = casterExtractMs;
+  }
   // Low cards keep this baked preset's real canopy, normalized to the holder's
   // height. It shares EZ-Tree's original leaf map, never the whole-tree card.
   if(leaves){
@@ -531,7 +1139,7 @@ async function bakePreset(preset, seed, renderer, options, season, { seasonKind,
     material.seasonLeaves={...leaves,positions,sizes,canopyArea:leaves.canopyArea/(height*height)};
   }
   cpuMs += performance.now() - cpuStart;
-  return { material, aspect: width / (height * 1.08), texture, bakeMs: cpuMs };
+  return { material, aspect: width / (height * 1.08), texture, surfaceTexture, plantCaster, bakeMs: cpuMs, surfaceBakeMs, casterExtractMs };
 }
 
 function yardMaterialKit(plan, kit) {
@@ -708,7 +1316,7 @@ const padStairLifts = (plan, pad) => (pad.edges || [])
 
 export const YARD_PARTS = ['terrain', 'plants', 'fences', 'hardscape', 'pool', 'fire_pits', 'fireplaces', 'retaining_walls', 'furniture', 'grass'];
 
-export function yardPartKeys(plan, kit, tier, { viewing = false, stage = defaultStage(plan), bakeSource = false, modelSource = false, hostFaces = null, modelTier = tier, looks = null, glowPartsByHost = hostedGlowPartsByHost(plan) } = {}) {
+export function yardPartKeys(plan, kit, tier, { viewing = false, stage = defaultStage(plan), bakeSource = false, modelSource = false, hostFaces = null, modelTier = tier, looks = null, glowPartsByHost = hostedGlowPartsByHost(plan), bakedPlantCards = false } = {}) {
   const site = plan.site || {};
   // groundAt and slab subdivision read ordered pads, not their wall finishes.
   const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, (p.edges || []).map(e => e.edge),
@@ -756,7 +1364,8 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     // plants: tier/viewing; ground grade; planting object fields (see
     // objectFields), including preset/height/seed and applyObject appearance.
     plants: bakeSource ? key(null) : key(tier, viewing, grade, own[8],
-      ...(Object.keys(speciesRevisions).length ? [speciesRevisions] : []), ...mixInputs),
+      ...(Object.keys(speciesRevisions).length ? [speciesRevisions] : []), ...mixInputs,
+      ...(bakedPlantCards ? ['baked-plants'] : [])),
     // fences: tier; ground grade; polyline/height/elevation/type and boards/posts/
     // rails slots; resolved fence role/slot refs, aliases and manifest revisions.
     fences: key(tier, grade, own[7], finishes(['fence'])),
@@ -812,11 +1421,13 @@ export const yardKey = (plan, kit, tier, options) => JSON.stringify(yardPartKeys
 
 const neutralHandoffs = new WeakMap();
 const bedCardReads = new WeakMap();
-const plantCardKey = (look, seed) => 'plant_card:' + JSON.stringify([look.key, seed,
-  ...(look.seasonKind === plantSeason(look.preset, undefined, look.season) ? [] : [look.seasonKind])]);
-function cachedPlantCard(cache, look, seed) {
-  const key=plantCardKey(look,seed), oldKey='plant_card:'+look.key;
+const plantCardKey = (look, seed, captureSurface = false) => 'plant_card:' + JSON.stringify([look.key, seed,
+  ...(look.seasonKind === plantSeason(look.preset, undefined, look.season) ? [] : [look.seasonKind]),
+  ...(captureSurface ? ['baked-surface'] : [])]);
+function cachedPlantCard(cache, look, seed, captureSurface = false) {
+  const key=plantCardKey(look,seed,captureSurface), oldKey='plant_card:'+look.key;
   if(cache.has(key))return cache.get(key);
+  if(captureSurface)return null;
   // Accept material maps supplied by older callers, retaining one owner entry.
   const old=cache.get(oldKey);
   if(old && (old.userData.cardSeed===undefined || old.userData.cardSeed===seed)){
@@ -875,7 +1486,7 @@ function waitWith(group, waits, onDispose = () => {}) {
   return wait.signal;
 }
 
-async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier, hostFaces = null, looks = null, seatingRefs = null, notify = () => {}, renderer = null, compileAsync = null, canPrebake = () => true, drawPlantCards = () => true, onFireplaceModelLoaded = () => {} } = {}) {
+async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier, hostFaces = null, looks = null, seatingRefs = null, notify = () => {}, renderer = null, compileAsync = null, canPrebake = () => true, drawPlantCards = () => true, bakedPlantCards = false, onFireplaceModelLoaded = () => {} } = {}) {
   const lookSet = modelTier === 'low' ? viewerLooks(looks, kit, tier, {viewing,bakeSource,modelSource,hostFaces}) : null;
   const glowPartsByHost = hostedGlowPartsByHost(plan);
   const root = new THREE.Group(); root.name = 'yard';
@@ -903,12 +1514,147 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
   Object.defineProperty(root.userData, 'waterSurfaces', { value: [], writable: true });
   const overdue = new Set(); // furniture models this yard still waits for
   Object.defineProperty(root.userData, 'overdueModels', { value: overdue });
-  const keyOptions = {viewing, stage, bakeSource, glowPartsByHost, looks:lookSet};
+  const keyOptions = {viewing, stage, bakeSource, glowPartsByHost, looks:lookSet, bakedPlantCards};
   const keys = yardPartKeys(plan, kit, tier, keyOptions), reused = new Map();
   const plantPlacements = [];
   let grassCommit = null, pendingJointMesh = null, lampSeats = null;
-  const site = plan.site || {}, mats = materials && materials !== previous?.userData.materials
-    ? materials : new Map(materials || previous?.userData.materials || []);
+  const site = plan.site || {};
+  const DELETED_MAT = Symbol('deleted');
+  const targetMaterials = materials && materials !== previous?.userData.materials ? materials : null;
+  const backingMats = targetMaterials || new Map(materials || previous?.userData.materials || []);
+  const borrowedMaterials = expandKeepMaterials([
+    ...(materials ? materials.values() : []),
+    ...(previous?.userData.materials ? previous.userData.materials.values() : []),
+  ]);
+  const writtenMaterials = new Map();
+  const writtenKeys = new Map();
+  let trackingMats = true;
+  const mats = new Proxy(backingMats, {
+    get(target, prop, receiver) {
+      if (prop === 'set') {
+        return (key, value) => {
+          if (trackingMats) {
+            if (!writtenKeys.has(key)) {
+              const existed = target.has(key);
+              writtenKeys.set(key, { existed, prev: existed ? target.get(key) : undefined, value });
+            } else {
+              writtenKeys.get(key).value = value;
+            }
+            if (value) {
+              let keys = writtenMaterials.get(value);
+              if (!keys) { keys = []; writtenMaterials.set(value, keys); }
+              keys.push(key);
+            }
+          }
+          target.set(key, value);
+          return receiver;
+        };
+      }
+      if (prop === 'delete') {
+        return key => {
+          if (trackingMats) {
+            if (!writtenKeys.has(key) && target.has(key)) {
+              writtenKeys.set(key, { existed: true, prev: target.get(key), value: DELETED_MAT });
+            } else if (writtenKeys.has(key)) {
+              writtenKeys.get(key).value = DELETED_MAT;
+            }
+          }
+          return target.delete(key);
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const prevNeutral = !bakeSource && !modelSource ? (previous?.userData.bakeNeutral || null) : null;
+  let neutralGroup = null, neutralAdopted = false, neutralReleased = false, collectOutsideReceivers;
+  let activeScratch = null, pendingSimulations = null;
+  const cleanupRejected = () => {
+    trackingMats = false;
+    releaseBakePool();
+    for (const variant of variants) {
+      variant.users.delete(root);
+      if (!variant.users.size) variant.dispose();
+    }
+    variants.clear();
+    if (pendingSimulations) {
+      for (const sim of pendingSimulations.values()) sim.dispose();
+      pendingSimulations = null;
+    }
+    if (targetMaterials) {
+      for (const [key, rec] of writtenKeys) {
+        const stillOurs = rec.value === DELETED_MAT
+          ? !targetMaterials.has(key)
+          : (targetMaterials.has(key) && targetMaterials.get(key) === rec.value);
+        if (!stillOurs) continue;
+        if (rec.existed) targetMaterials.set(key, rec.prev);
+        else targetMaterials.delete(key);
+      }
+    }
+    const keepMaterials = expandKeepMaterials([
+      ...borrowedMaterials,
+      ...(materials ? materials.values() : []),
+      ...(previous?.userData.materials ? previous.userData.materials.values() : []),
+    ]);
+    const materialTextures = m => [
+      ...Object.values(m).filter(v => v?.isTexture),
+      ...[m.userData?.plantSurfaceMap].filter(v => v?.isTexture),
+    ];
+    const keptCasters = new Set([...keepMaterials].map(m => m.userData?.plantCaster).filter(Boolean));
+    const keptTextures = new Set([...keepMaterials].flatMap(materialTextures));
+    const disposedMaterials = new Set();
+    const castersToDispose = new Set();
+    const texturesToDispose = new Set();
+    for (const [material, keys] of writtenMaterials) {
+      if (keepMaterials.has(material) || disposedMaterials.has(material)) continue;
+      disposedMaterials.add(material);
+      material.dispose();
+      const caster = material.userData?.plantCaster;
+      if (caster && !keptCasters.has(caster)) castersToDispose.add(caster);
+      const isSharedTex = keys.some(k => k.startsWith('tree:') || k.startsWith('model:plant:'));
+      if (!isSharedTex && !material.userData?.borrowedMaps) {
+        for (const t of materialTextures(material)) if (!keptTextures.has(t)) texturesToDispose.add(t);
+      }
+    }
+    texturesToDispose.forEach(t => t.dispose());
+    castersToDispose.forEach(c => c.dispose());
+    if (outsideReceivers) {
+      const dead = outsideReceivers;
+      outsideReceivers = null;
+      disposeObject(dead, { keepMaterials, skipMaterials: disposedMaterials });
+      dead.removeFromParent();
+    }
+    if (pendingJointMesh) {
+      const dead = pendingJointMesh;
+      pendingJointMesh = null;
+      disposeObject(dead, { keepMaterials, skipMaterials: disposedMaterials });
+    }
+    if (activeScratch) {
+      const dead = activeScratch;
+      activeScratch = null;
+      disposeObject(dead, { keepMaterials, skipMaterials: disposedMaterials });
+    }
+    disposeObject(root, { keepMaterials, skipMaterials: disposedMaterials });
+    if (neutralGroup && !neutralReleased) {
+      neutralReleased = true;
+      const keepNeutral = new Set(keepMaterials);
+      const retainLiveNeutral = source => {
+        const seen = new Set();
+        while (source && neutralHandoffs.has(source) && !seen.has(source)) {
+          seen.add(source);
+          source = neutralHandoffs.get(source);
+        }
+        if (!source || seen.has(source) || source.userData.disposed) return;
+        for (const m of expandKeepMaterials(source.userData.materials?.values())) keepNeutral.add(m);
+        source.traverse(o => { for (const m of o.material ? [].concat(o.material) : []) for (const dep of expandKeepMaterials([m])) keepNeutral.add(dep); });
+      };
+      retainLiveNeutral(prevNeutral);
+      const disposedNeutral = neutralGroup.userData.releasePlants?.(keepNeutral);
+      disposeObject(neutralGroup, { keepMaterials: keepNeutral, skipMaterials: disposedNeutral });
+      neutralGroup = null;
+    }
+  };
+  try {
   const grassSubKeys = (() => {
     if (bakeSource || !TIERS[tier].lawnBlades) return { field: null, edge: null, joint: null };
     const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, (p.edges || []).map(e => e.edge),
@@ -1314,25 +2060,25 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
         const sharedCard = async (look, seed, holder, sourceVariant=null) => {
           if(holder.userData.disposed || !drawPlantCards())return null;
           let cache=yardOwner(holder,root).userData.materials;
-          let material=cachedPlantCard(cache,look,seed), bakeMs=0;
+          let material=cachedPlantCard(cache,look,seed,bakedPlantCards), bakeMs=0;
           if(!material){
             if(!bedCardReads.has(cache))bedCardReads.set(cache,new Map());
-            const reads=bedCardReads.get(cache), readKey=plantCardKey(look,seed);
+            const reads=bedCardReads.get(cache), readKey=plantCardKey(look,seed,bakedPlantCards);
             if(!reads.has(readKey)){
               const bake=r=>bakePreset(look.preset,seed,r,look.options,look.season,{
                 useRenderTarget:!!renderer, samples:4, compileAsync:tier==='low'?null:compileAsync,
-                sourceVariant, draw:drawPlantCards, seasonKind:look.seasonKind,
+                sourceVariant, draw:drawPlantCards, seasonKind:look.seasonKind, captureSurface:bakedPlantCards,
               });
               reads.set(readKey,{users:new Set(),promise:(renderer?bake(renderer):baker?bake(baker):queuePlantBake(bake)).finally(()=>reads.delete(readKey))});
             }
             const pending=reads.get(readKey);pending.users.add(holder);
             const card=await pending.promise;
             if(!card)return null;
-            const release=()=>{if(!pending.released){pending.released=true;card.material.dispose();card.texture.dispose();}};
+            const release=()=>{if(!pending.released){pending.released=true;card.material.dispose();card.texture.dispose();card.surfaceTexture?.dispose();card.plantCaster?.dispose();}};
             if([...pending.users].every(g=>g.userData.disposed)){release();return null;}
             if(holder.userData.disposed)return null;
             cache=yardOwner(holder,root).userData.materials;
-            material=cachedPlantCard(cache,look,seed);
+            material=cachedPlantCard(cache,look,seed,bakedPlantCards);
             if(material){if(material!==card.material)release();}
             else {
               material=card.material;
@@ -1353,7 +2099,8 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
           // covers index-dependent lamp material keys; position and grade do not.
           const cardSeed = cardSeeds.get(look);
           const appearance = JSON.stringify([tier, viewing, p.id || index, tier==='low'?cardSeed:null, look,
-            Object.fromEntries(Object.entries(p).filter(([key]) => key !== 'at' && key !== 'elevation').sort(([a], [b]) => a.localeCompare(b)))]);
+            Object.fromEntries(Object.entries(p).filter(([key]) => key !== 'at' && key !== 'elevation').sort(([a], [b]) => a.localeCompare(b))),
+            ...(bakedPlantCards ? ['baked-plants'] : [])]);
           const kept = available.get(appearance)?.shift();
           if (kept) {
             reused.set('plant:' + index, [kept]);
@@ -1381,7 +2128,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
             const holder = new THREE.Group(); holder.userData.placedPlant = true; group.add(holder);
             object = holder;
             if (viewing) { holder.userData.viewingTree = true; holder.name = `tree:${index}`; }
-            const imageKey = plantCardKey(generationLook, cardSeed);
+            const imageKey = plantCardKey(generationLook, cardSeed, bakedPlantCards);
             if (!cards.has(imageKey)) {
               const card=await sharedCard(generationLook,cardSeed,holder);
               if(!card)return;
@@ -1394,9 +2141,9 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
             }
             // Isolate an evergreen kind using a generic deciduous preset.
             // Colour/tint clones made below retain this explicit tag.
-            const cardKey='plant-card-season:'+look+':'+seasonKind+':'+cardSeed;
+            const cardKey='plant-card-season:'+look+':'+seasonKind+':'+cardSeed+(bakedPlantCards?':baked':'');
             if(!mats.has(cardKey)){
-              const material=card.material.clone();material.userData.seasonFoliage=seasonKind==='deciduous' && 'card';
+              const material=cloneMaterial(card.material);material.userData.seasonFoliage=seasonKind==='deciduous' && 'card';
               mats.set(cardKey,material);
             }
             for (const angle of [0, Math.PI / 2]) {
@@ -1407,7 +2154,28 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
               addMesh(holder, geometry, mats.get(cardKey));
             }
             applyObject(holder, p, { units: 1 }); holder.position.set(p.at[0], groundAt(plan, ...p.at) + (p.elevation || 0), -p.at[1]);
-            cacheModelMaterials(holder, 'plant-card:' + look + ':' + seasonKind + ':' + cardSeed + ':' + objectMaterialKey(p, p.id || index), mats);
+            cacheModelMaterials(holder, 'plant-card:' + look + ':' + seasonKind + ':' + cardSeed + (bakedPlantCards ? ':baked' : '') + ':' + objectMaterialKey(p, p.id || index), mats);
+            const caster = mats.get(cardKey)?.userData?.plantCaster;
+            if (caster) {
+              const bounds = caster.bounds, ch = bounds.max.y - bounds.min.y, scale = p.height / Math.max(0.01, ch);
+              const mObj = new THREE.Object3D();
+              mObj.scale.setScalar(scale);
+              applyObject(mObj, p, { units: 1 });
+              const cBaseOffset = -bounds.min.y * scale * (p.scale ?? 1) * (p.scale_axes?.[1] ?? 1);
+              mObj.position.set(p.at[0], groundAt(plan, ...p.at) + (p.elevation || 0) + cBaseOffset, -p.at[1]);
+              mObj.rotateY((p.seed || 0) * 2.39996);
+              mObj.updateMatrix();
+              holder.updateMatrix();
+              Object.defineProperty(holder.userData, 'plantCasterPlacements', {
+                value: [{
+                  caster,
+                  matrix: holder.matrix.clone().invert().multiply(mObj.matrix),
+                  material: holder.children[0]?.material || mats.get(cardKey),
+                  castsShadow: p.casts_shadow !== false,
+                }],
+                configurable: true,
+              });
+            }
             if (viewing) mergeStatic(holder);
           } else {
             generation = plantGeneration({...generationLook,seasonKind:plantSeason(preset,species?.kind,species?.season)},p.seed ?? 1,mats,presetTree,standardTree);
@@ -1459,15 +2227,15 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
         }
         if (viewing) await instanceHandPlants(group,handEntries,{tier,mats,useVariant,canPrebake,
           getMaterials:holder=>yardOwner(holder,root).userData.materials,
-          cardsReady:holder=>{const owner=yardOwner(holder,root);writeWeatherOpen(holder,skyCover,owner.parent?1:FT);captureBakeMaterials(holder);owner.userData.plantCosts?.refresh();owner.userData.notify?.();},
+          cardsReady:holder=>{const owner=yardOwner(holder,root);writeWeatherOpen(holder,skyCover,owner.parent?1:FT);captureBakeMaterials(holder);owner.userData.plantCardsVersion=(owner.userData.plantCardsVersion||0)+1;owner.userData.plantCosts?.refresh();owner.userData.notify?.();},
           cardFor:async(look,seed,cell,source)=>{
             const sourceVariant=source && handEntries.find(e=>e.look.key===look.key && (e.p.seed??1)===seed)?.generation;
             const card=await sharedCard(look,seed,cell,sourceVariant);
             if(cell.userData.disposed||!card)return null;
             const cache=yardOwner(cell,root).userData.materials;
-            const kindKey='plant-card-season-instanced:'+look.key+':'+look.seasonKind+':'+seed;
+            const kindKey='plant-card-season-instanced:'+look.key+':'+look.seasonKind+':'+seed+(bakedPlantCards?':baked':'');
             if(!cache.has(kindKey)){
-              const copy=card.material.clone();copy.userData.seasonFoliage=look.seasonKind==='deciduous' && 'card';
+              const copy=cloneMaterial(card.material);copy.userData.seasonFoliage=look.seasonKind==='deciduous' && 'card';
               copy.defines={...copy.defines,PLANT_CARD_INSTANCING:1};cache.set(kindKey,copy);
             }
             return {...card,material:cache.get(kindKey),sourceMaterial:card.material};
@@ -1480,7 +2248,8 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
         };
         for (const record of bedPlantRecords(plan, plantMixMap())) {
           const appearance = JSON.stringify([tier, viewing, record.bed, record.mix.revision, record.plants,
-            record.plants.map(p => bedPlantBase(plan, record.bed, p.at))]);
+            record.plants.map(p => bedPlantBase(plan, record.bed, p.at)),
+            ...(bakedPlantCards ? ['baked-plants'] : [])]);
           const kept = previous?.children.find(o => o.userData.yardPart === 'plants' && o.userData.bedPlantsFor === record.bed.id && o.userData.bedAppearance === appearance);
           if (kept) {
             Object.defineProperty(kept.userData, 'bedPlantRecord', {value: record, configurable: true});
@@ -1488,7 +2257,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
             continue;
           }
           const bedGroup = await buildBedPlantScene(record, {plan, tier, viewing, mats, makeTree: presetTree, standardTree, cardFor, useVariant, deferPrebake: true, canPrebake,
-            cardsReady: holder => { delete holder.userData.bedPlantWorldBox; const owner = yardOwner(holder, root); writeWeatherOpen(holder, skyCover, owner.parent ? 1 : FT); captureBakeMaterials(holder); owner.userData.plantCosts?.refresh(); owner.userData.notify?.(); }});
+            cardsReady: holder => { delete holder.userData.bedPlantWorldBox; const owner = yardOwner(holder, root); writeWeatherOpen(holder, skyCover, owner.parent ? 1 : FT); captureBakeMaterials(holder); owner.userData.plantCardsVersion = (owner.userData.plantCardsVersion || 0) + 1; owner.userData.plantCosts?.refresh(); owner.userData.notify?.(); }});
           if (bedGroup) {
             bedGroup.userData.bedAppearance = appearance;
             Object.defineProperty(bedGroup.userData, 'bedPlantRecord', {value: record, configurable: true});
@@ -1501,10 +2270,10 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
         const species = plantSpecies(p, plantSpeciesMap()), preset = species?.base ?? p.preset;
         const key = plantLookKey(p, plantSpeciesMap()), seed = cardSeeds.get(key);
         const look = {key, preset, season:species?.season, seasonKind:plantSeason(preset,p.kind,species?.season)};
-        const cached = cachedPlantCard(mats,look,seed);
+        const cached = cachedPlantCard(mats,look,seed,bakedPlantCards);
         return !cached || cached.userData.cardSeed !== undefined && cached.userData.cardSeed !== seed;
       })) || (['low', 'medium'].includes(tier) && bedPlantRecords(plan, plantMixMap())
-        .some(r => r.plants.some(p => !p.look.asset && !cachedPlantCard(mats,p.look,1000)))));
+        .some(r => r.plants.some(p => !p.look.asset && !cachedPlantCard(mats,p.look,1000,bakedPlantCards)))));
       if (needsCards) await queuePlantBake(buildPlants);
       else await buildPlants(null);
       stopPlants();
@@ -1829,7 +2598,8 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
       continue;
     }
     const scratch = new THREE.Group();
-    try { await builders[name](scratch); } catch (error) { releaseBakePool(); throw error; }
+    activeScratch = scratch;
+    await builders[name](scratch);
     if (name === 'pool' && !seatingRefs) {
       root.userData.waterSurfaces = [];
       scratch.traverse(object => { if (object.isMesh && object.userData.part === 'water') root.userData.waterSurfaces.push(object); });
@@ -1845,6 +2615,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
         const holes = body.id === poolBody?.id ? bodies.filter(b => b !== poolBody).map(b => b.polygon) : [];
         simulations.set(body.id, createWaterSimulation({...body, holes}));
       }
+      pendingSimulations = new Map(simulations);
       const driven = new Set(bakeSource ? [] : waterDrives(plan).map(row => row.bodyId));
       const sourced = new Map();
       for (const mesh of root.userData.waterSurfaces) {
@@ -1866,7 +2637,10 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
           if (body) {
             rows.push(row);
             row.mesh = mesh;
-            if (row.simulation) row.material.addEventListener('dispose', () => row.simulation.dispose());
+            if (row.simulation) {
+              pendingSimulations.delete(body.id);
+              row.material.addEventListener('dispose', () => row.simulation.dispose());
+            }
           }
         }
         mesh.material = row.material;
@@ -1992,6 +2766,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
     }
     stop();
     for (const child of [...scratch.children]) { child.userData.yardPart = name; root.add(child); }
+    activeScratch = null;
   }
   // Keys are taken after the builds: furniture's key includes imported-model metadata
   // that its loads resolve. Reused parts keep the key they were built with.
@@ -2000,8 +2775,6 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
   root.userData.padEdgeKeys = reused.has('retaining_walls') ? previous.userData.padEdgeKeys : padKeys;
   root.userData.yardReusedParts = [...reused.keys()].filter(name => YARD_PARTS.includes(name));
   root.userData.yardRebuiltParts = YARD_PARTS.filter(name => !reused.has(name));
-  const prevNeutral = !bakeSource && !modelSource ? (previous?.userData.bakeNeutral || null) : null;
-  let neutralGroup = null, neutralAdopted = false, neutralReleased = false, collectOutsideReceivers;
   // Commit only after twin_view's revision check. Until then the live scene
   // owns reused groups and can survive a failed/superseded asynchronous rebuild.
   // A pending build owns its references too; cancelling it must release only
@@ -2069,12 +2842,13 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
       if (!variantKeys.has(key) && !variant.users.size) variant.dispose();
     for (const [key, material] of [...mats]) if (!used.has(material) &&
       (material.userData.plantSpeciesLook && !plantLooks.has(material.userData.plantSpeciesLook) ||
+       key.startsWith('plant_card:') && Boolean(material.userData.plantSurfaceMap || material.userData.plantCaster) !== Boolean(bakedPlantCards) ||
        !key.startsWith('tree:') && !key.startsWith('plant_card:'))) mats.delete(key);
     if (exposure) writeWeatherOpen(root, skyCover, root.parent ? 1 : FT);
     if (!bakeSource) for (const child of root.children) child.userData.scheduleBedPlantCards?.();
   };
   const stopMaterials = part('materials');
-  try { await Promise.all([...mats.values()].map(m => m.userData.ready)); } catch (error) { releaseBakePool(); throw error; }
+  await Promise.all([...mats.values()].map(m => m.userData.ready));
   stopMaterials();
   let triangles = 0;
   for (const object of [root, ...[...reused.values()].flat()]) object.traverse(o => { if (o.isMesh) triangles += (o.geometry.index?.count || o.geometry.attributes.position.count) / 3 * (o.isInstancedMesh ? o.count : 1); });
@@ -2093,16 +2867,25 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
       pendingJointMesh = null;
       disposeObject(dead, { keepMaterials: keep });
     }
-    const textures = new Set(), disposed = new Set(), kept = new Set([...keep].flatMap(m => Object.values(m).filter(v => v?.isTexture)));
+    const materialTextures = m => [
+      ...Object.values(m).filter(v => v?.isTexture),
+      ...[m.userData?.plantSurfaceMap].filter(v => v?.isTexture),
+    ];
+    const keptCasters = new Set([...keep].map(m => m.userData?.plantCaster).filter(Boolean));
+    const castersToDispose = new Set();
+    const textures = new Set(), disposed = new Set(), kept = new Set([...keep].flatMap(materialTextures));
     for (const [key, material] of mats) if (!keep.has(material) && !releasedMaterials.has(material)) {
       releasedMaterials.add(material);
       disposed.add(material);
       material.dispose();
+      const caster = material.userData?.plantCaster;
+      if (caster && !keptCasters.has(caster)) castersToDispose.add(caster);
       // EZ-Tree's module retains its bark/leaf textures, even after this view.
       if (!key.startsWith('tree:') && !key.startsWith('model:plant:') && !material.userData?.borrowedMaps)
-        for (const value of Object.values(material)) if (value?.isTexture && !kept.has(value)) textures.add(value);
+        for (const value of materialTextures(material)) if (!kept.has(value)) textures.add(value);
     }
     textures.forEach(t => t.dispose());
+    castersToDispose.forEach(c => c.dispose());
     if (neutralGroup && !neutralReleased) {
       neutralReleased = true;
       const keepNeutral = new Set(keep);
@@ -2134,8 +2917,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
   if (!bakeSource) captureBakeMaterials(root);
   if (!bakeSource && !modelSource) {
     let neutral;
-    try { neutral = await buildYard(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, tier, {viewing, stage, skyCover, bakeSource: true, previous: prevNeutral}); }
-    catch (error) { releaseBakePool(); throw error; }
+    neutral = await buildYard(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, tier, {viewing, stage, skyCover, bakeSource: true, previous: prevNeutral});
     neutralGroup = neutral.group;
     Object.defineProperty(root.userData, 'bakeNeutral', { value: neutralGroup });
     if (stage.neighbourhood) {
@@ -2199,5 +2981,11 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
   }
   if (!bakeSource && !previous) for (const child of root.children) child.userData.scheduleBedPlantCards?.();
   if (!bakeSource) root.userData.plantCosts = createPlantCosts(root, plan, bedPlantRecords(plan, plantMixMap()), tier);
+  trackingMats = false;
+  root.userData.materials = backingMats;
   return { group: root, triangles };
+  } catch (error) {
+    cleanupRejected();
+    throw error;
+  }
 }

@@ -122,6 +122,7 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
     if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
   };
   const clearPartialCards = () => {
+    delete cards.userData.plantCasterPlacements;
     while (cards.children.length) {
       const child = cards.children[cards.children.length - 1];
       cards.remove(child);
@@ -163,22 +164,49 @@ export async function buildBedPlantScene(record, {plan, tier, viewing, mats, mak
       cardByKey.set(look.key, card);
     }
     const assembleStart = performance.now();
+    const casterPlacements = [];
     for (const plant of plants) {
       if (group.userData.disposed) { clearPartialCards(); return; }
-      const card = cardByKey.get(plant.look.key), [w, , h] = plant.size;
+      const card = cardByKey.get(plant.look.key), [w, d, h] = plant.size;
       if (!card) { clearPartialCards(); return; }
+      const px = plant.at[0] - group.position.x;
+      const py = bedPlantBase(plan, bed, plant.at);
+      const pz = -plant.at[1] - group.position.z;
       for (const angle of [0, Math.PI / 2]) {
         const geometry = plantCardPlane(w, h, angle + plant.rotation * Math.PI / 180);
         const attr = [];
         for (let i = 0; i < geometry.attributes.position.count; i++) attr.push(seasonHash(plant.key + ':card:' + angle), seasonHash('hue:' + bed.id + ':' + plant.key));
         geometry.setAttribute('seasonLeaf', new THREE.Float32BufferAttribute(attr, 2));
         const mesh = new THREE.Mesh(geometry, card.material);
-        mesh.position.set(plant.at[0] - group.position.x, bedPlantBase(plan, bed, plant.at), -plant.at[1] - group.position.z);
+        mesh.position.set(px, py, pz);
         mesh.castShadow = mesh.receiveShadow = true; Object.assign(mesh.userData, pick(bed, plant)); cards.add(mesh);
+      }
+      const caster = card.material.userData?.plantCaster;
+      if (caster) {
+        const centre = caster.bounds.getCenter(new THREE.Vector3());
+        const casterMatrix = new THREE.Matrix4()
+          .makeTranslation(px, py, pz)
+          .multiply(new THREE.Matrix4().makeRotationY(plant.rotation * Math.PI / 180))
+          .multiply(new THREE.Matrix4().makeScale(
+            w / Math.max(.01, caster.size.x),
+            h / Math.max(.01, caster.size.y),
+            d / Math.max(.01, caster.size.z),
+          ))
+          .multiply(new THREE.Matrix4().makeTranslation(-centre.x, -caster.bounds.min.y, -centre.z));
+        casterPlacements.push({
+          caster,
+          matrix: casterMatrix,
+          material: card.material,
+          castsShadow: true,
+          at: [px, py, pz],
+        });
       }
       if (low) carrier(group, plan, bed, plant, card.material.seasonLeaves, new THREE.Vector3(card.aspect, 1, card.aspect));
     }
     if (viewing) mergeStatic(cards);
+    if (casterPlacements.length) {
+      Object.defineProperty(cards.userData, 'plantCasterPlacements', {value: casterPlacements, configurable: true});
+    }
     cost.cardMs = bakedMs + (performance.now() - assembleStart); ready = true;
     cardsReady(group);
   }

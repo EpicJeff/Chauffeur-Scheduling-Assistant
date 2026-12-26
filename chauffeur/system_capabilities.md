@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1221 (2026-12-25).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1222 (2026-12-26).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1222 (2026-12-26, node and Python tests, a real lamp bake and before/after night pictures on High on a copy of the owner's house on the dev PC, NOT device-verified): surfaces finished with another role's material get their baked lamp light.**
+
+- **The fault:** a surface finished with a material that belongs to another role (a cabinet or mantel in the trim paint, a stainless backsplash) found no place in the light map, so High showed it without baked lamp light.
+- **Now** `static/twin/bake/bindings.js` pairs such faces by shape and place as well as by material. A face covered only in part keeps its whole area. A face shared by two roles with real overlap is still refused rather than lit from the wrong one.
+- **Measured** on the owner's house: drawn triangles without a light map, trees left out, went from 3,076 to 12. The clearest gain is the living room mantel under a lit TV. The kitchen cabinets look the same.
+- **One more bake:** lamps that reach such a surface are baked once more after the update. Houses without refinished surfaces keep every baked lamp.
+- **Known limit:** the hidden cut-wall copies of doors and window frames still have no baked light.
+- **Not switched on:** the parts of the coming Baked tier are in the code, but no setting selects it.
 
 **v2.499.1221 (2026-12-25, node and Python tests, real bakes and night pictures on a copy of the owner's house on the dev PC, NOT device-verified): lighting baked on the PC includes the shadows of placed models.**
 
