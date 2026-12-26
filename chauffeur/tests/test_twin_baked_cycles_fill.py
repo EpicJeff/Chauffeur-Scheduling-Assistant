@@ -27,30 +27,38 @@ def calibrate(folder):
     thin[..., 2] *= .01
     mirrored = panel(20, 0, 0, .4)
     mirrored[..., 0] = 40 - mirrored[..., 0]
-    roof = panel(12, 2, 0, .8)
+    roof = panel(12, .3, 0, .8, down=True)
     glass = panel(24, .5, 0, .8)
+    clear_sheet = panel(22, .3, 0, .8)
+    clear_sheet[..., 0] = 22 + 4 * (clear_sheet[..., 0] - 22)
     leaves = panel(28, 2, 0, .5)
     surfaces = np.concatenate((up, down, wall, floor, thin, glass + [0, -.5, 0], leaves + [0, -2, 0]))
     path = fixture(folder, 'fill', surfaces, [(0, 4, 4), (2, 20, 4), (4, 36, 4), (6, 4, 22),
                    (8, 20, 22), (10, 36, 22), (12, 4, 40)], models=mirrored,
-                   blockers=np.concatenate((roof, corner, glass, leaves)))
-    normals = np.zeros((24, 3, 3), '<f4')
+                   blockers=np.concatenate((roof, corner, glass, leaves, clear_sheet)))
+    normals = np.zeros((26, 3, 3), '<f4')
     normals[14:16, :, 1] = 1
     normals.tofile(path / 'nor.f32')
     scene = SceneExport(path)
     scene.info['owners'] = [dict(id=None, first=14, count=6, casts=True, box=None),
                             dict(id='glass', first=20, count=2, casts=False, box=None)]
     scene.groups['blockers'] = slice(16, 22)
-    scene.groups['fillBlockers'] = slice(22, 24)
+    scene.groups['fillBlockers'] = slice(22, 26)
     scene.mat[22:] = 2
     scene.info['materials'].append(dict(rgb=[0, 0, 0], side=2, fillMask=0, wrap=['extend', 'extend'], cutoff=.5))
+    scene.info['materials'].append(dict(rgb=[.5, .5, .5], side=2))
+    scene.mat[2:4] = 3
     scene.info['fillMasks'] = [dict(width=2, height=1, alpha=b64encode(zlib.compress(bytes([0, 255]))).decode())]
-    scene.uv[22:] = [[[0, 0], [0, 1], [1, 1]], [[0, 0], [1, 1], [1, 0]]]
+    scene.uv[24:] = [0, .5]
+    scene.uv[22:24] = [[[0, 0], [0, 1], [1, 1]], [[0, 0], [1, 1], [1, 0]]]
     scene.uv[8:10, :, 1] = (22.3 + (scene.uv[8:10, :, 1] * 64 - 22) * .05) / 64
     bake = CyclesBake(scene)
     _, covered = bake.surface(1, 'color')
     started = perf_counter()
+    distance = 2.5
+    bake.scene.world.light_settings.distance = distance
     rgb, points = bake.fill()
+    assert bake.scene.world.light_settings.distance == distance
     fill_gutter(rgb, covered, scene.info['charts'])
     _, _, _, packed = pack_layer(np.concatenate((rgb, points)))
     size = len(rgb_png(packed))
@@ -62,9 +70,12 @@ def calibrate(folder):
     np.testing.assert_allclose(rgb[0, 8, 8], [1, 0, 0], atol=.03)
     np.testing.assert_allclose(rgb[0, 8, 24], [0, 0, 1], atol=.03)
     np.testing.assert_allclose(rgb[0, 9, 40], [0, 1, 0], atol=.03)
-    assert rgb[0, 11, 40, 1] < rgb[0, 9, 40, 1]
+    assert rgb[0, 4, 40, 1] < .85
     assert rgb[0, 9, 40, 1] > .95
-    np.testing.assert_allclose(rgb[0, 26, 8], [0, 0, 1], atol=.03)
+    np.testing.assert_allclose(rgb[0, 26, 8, :2], [0, 0], atol=.03)
+    assert .3 <= rgb[0, 26, 8, 2] < .5
+    # The sum of the three fill weights is contact, independent of facing.
+    assert rgb[0, 26, 40].sum() > .95
     np.testing.assert_allclose(rgb[0, 26, 40], [1, 0, 0], atol=.03)
     np.testing.assert_allclose(rgb[0, 41, [5, 10]], [[1, 0, 0], [0, 0, 1]], atol=.03)
     strip = rgb[0, 22:30, 20:28].reshape(-1, 3)

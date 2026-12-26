@@ -12,6 +12,7 @@ import {materialSkip, movingReason, pieceId, pointOwner, rounded} from './model_
 import {compressPoints, packPoints} from './point_map.js';
 import {inTransientBakeTree, isViewingWallTop, transientBakeNode} from './scene_membership.js';
 import {resolveReceiverPlanes, viewingWallGroup} from './receiver_planes.js';
+import {createSumGpu} from './sum_gpu.js';
 
 const valueOrder = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const vector = value => value?.toArray() ?? null;
@@ -38,20 +39,95 @@ export function textureAverage(texture) {
     return sum.map(value => value / weight);
 }
 
-async function textureMask(texture, channel) {
-    const {width, height} = texture.image;
-    const canvas = new OffscreenCanvas(width, height);
-    const context = canvas.getContext('2d', {willReadFrequently: true});
-    context.drawImage(texture.image, 0, 0);
-    const {data} = context.getImageData(0, 0, width, height);
+function cutoutTexture(material) {
+    if (!material || Array.isArray(material) || material.name === 'glass' || material.transmission > 0
+        || material.userData.castsShadow === false || material.userData.grassUniforms) return null;
+    if (material.alphaTest > 0 || material.userData.seasonFoliage || material.userData.seasonCardAtlas
+        || material.userData.alphaMode === 'cutout') return material.alphaMap || material.map;
+    return null;
+}
+
+function readMaskPixels(renderer, texture, width, height, atlas) {
+    const target = new THREE.WebGLRenderTarget(width, height, {depthBuffer: false});
+    const geometry = new THREE.PlaneGeometry(2, 2);
+    const material = new THREE.RawShaderMaterial({
+        uniforms: {source: {value: texture}, atlas: {value: atlas}},
+        vertexShader: `
+            attribute vec3 position;
+            attribute vec2 uv;
+            varying vec2 texel;
+            void main() { texel = uv; gl_Position = vec4(position, 1.0); }
+        `,
+        fragmentShader: `
+            precision highp float;
+            uniform sampler2D source;
+            uniform bool atlas;
+            varying vec2 texel;
+            void main() {
+                float u = atlas ? clamp(texel.x * .5, .002, .498) : texel.x;
+                gl_FragColor = texture2D(source, vec2(u, texel.y));
+            }
+        `,
+        blending: THREE.NoBlending, depthTest: false, depthWrite: false, toneMapped: false,
+    });
+    const scene = new THREE.Scene();
+    const quad = new THREE.Mesh(geometry, material);
+    quad.frustumCulled = false;
+    scene.add(quad);
+    const camera = new THREE.Camera();
+    // Use the light sum's state guard. Its own targets are never used or uploaded.
+    const guard = createSumGpu(renderer, {page: 2, pages: 1});
+    const stats = {...renderer.info.render};
+    const xrEnabled = renderer.xr?.enabled;
+    try {
+        return guard.preserve(() => {
+            if (renderer.xr) renderer.xr.enabled = false;
+            renderer.setRenderTarget(target);
+            renderer.render(scene, camera);
+            const pixels = new Uint8Array(width * height * 4);
+            renderer.readRenderTargetPixels(target, 0, 0, width, height, pixels);
+            return pixels;
+        });
+    } finally {
+        if (renderer.xr) renderer.xr.enabled = xrEnabled;
+        Object.assign(renderer.info.render, stats);
+        guard.dispose();
+        target.dispose();
+        geometry.dispose();
+        material.dispose();
+    }
+}
+
+async function textureMask(texture, channel, {renderer, atlas}) {
+    const image = texture.image;
+    const sourceWidth = image.width / (atlas ? 2 : 1), sourceHeight = image.height;
+    const scale = Math.min(1, 512 / Math.max(sourceWidth, sourceHeight));
+    const width = Math.max(1, Math.floor(sourceWidth * scale));
+    const height = Math.max(1, Math.floor(sourceHeight * scale));
+    let data, flipY = false;
+    try {
+        if (texture.isRenderTargetTexture) throw new Error('The texture is on the GPU.');
+        const canvas = new OffscreenCanvas(width, height);
+        const context = canvas.getContext('2d', {willReadFrequently: true});
+        context.drawImage(image, 0, 0, sourceWidth, sourceHeight, 0, 0, width, height);
+        data = context.getImageData(0, 0, width, height).data;
+        flipY = texture.flipY;
+    } catch (error) {
+        if (!renderer) throw error;
+        data = readMaskPixels(renderer, texture, width, height, atlas);
+    }
     const alpha = new Uint8Array(width * height);
     for (let y = 0; y < height; y++) {
-        const row = texture.flipY ? height - 1 - y : y;
+        const row = flipY ? height - 1 - y : y;
         for (let x = 0; x < width; x++) alpha[y * width + x] = data[4 * (row * width + x) + channel];
     }
     const stream = new Blob([alpha]).stream().pipeThrough(new CompressionStream('deflate'));
     const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
-    return {width, height, alpha: bytes.toBase64()};
+    const chunks = [];
+    for (let i = 0; i < bytes.length; i += 8192) {
+        chunks.push(String.fromCharCode(...bytes.subarray(i, i + 8192)));
+    }
+    return {width, height, alpha: btoa(chunks.join(''))};
 }
 
 function lampRows(plan, lamps) {
@@ -198,7 +274,7 @@ export function reportCoincidentReceivers(figures, problems) {
 // Build bakedAtlas first, then modelCopies and placePoints. The atlas marks
 // charted faces so modelCopies only assigns points to the remaining faces.
 export async function exportScene({root, atlas, copies, points, lamps, plan, site = plan.site,
-    textureAverage: readAverage = textureAverage, readMask = textureMask, pause = async () => {}}) {
+    renderer, textureAverage: readAverage = textureAverage, readMask = textureMask, pause = async () => {}}) {
     root.updateWorldMatrix(true, true);
     atlas.sourceRoot?.updateWorldMatrix(true, true);
     const numbers = new Map(points.models.map(model => [model.id, model]));
@@ -401,6 +477,7 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
     const blockers = [...blockerMeshes(root, seen, copies.drawnNodes || new Set(), copies.malformed, problems, skip)];
     blockers.sort((a, b) => valueOrder(a.key, b.key));
     for (const {node, material, start, stop, used} of blockers) {
+        const trackCutout = cutoutTexture(bakeAuthoredMaterial(root, node) || node.material);
         for (const range of ownerRanges(node, start, stop, bounds.owners.get(node) ?? null)) {
             if (range.start % 3 || range.stop % 3) {
                 problems.push({mesh: node.name || node.type, copy: range.id,
@@ -409,6 +486,11 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
             const first = mats.length;
             await write({geometry: node.geometry, matrix: node.matrixWorld, material, faces: facesBetween(range.start, range.stop, used)});
             recordOwner(range.id, material, first);
+            if (trackCutout && mats.length > first) {
+                const exported = seen.get(node) ?? new Set();
+                for (const face of facesBetween(range.start, range.stop)) exported.add(face);
+                seen.set(node, exported);
+            }
         }
         await pause();
     }
@@ -429,19 +511,22 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
         }
         const {geometry} = node;
         const material = node.isMesh && (bakeAuthoredMaterial(root, node) || node.material);
-        const texture = material?.alphaMap || material?.map;
+        const texture = cutoutTexture(material);
         const {position, uv} = geometry?.attributes || {};
-        if (texture && position && uv && !node.layers.isEnabled(31) && !node.layers.isEnabled(SOURCE_LAYER)
-            && material.name !== 'glass' && !(material.transmission > 0) && material.userData.castsShadow !== false
-            && !material.userData.grassUniforms && (material.alphaTest > 0 || material.userData.seasonFoliage
-                || material.userData.seasonCardAtlas || material.userData.alphaMode === 'cutout')) {
+        let faces = [];
+        if (texture && position && uv && !node.layers.isEnabled(31) && !node.layers.isEnabled(SOURCE_LAYER)) {
+            const {start, count} = geometry.drawRange;
+            const stop = Math.min(start + count, geometry.index?.count ?? position.count);
+            faces = [...facesBetween(start, stop, seen.get(node))];
+        }
+        if (faces.length) {
             const channel = material.alphaMap ? 1 : 3;
             if (!masks.has(texture)) masks.set(texture, new Map());
             const byChannel = masks.get(texture);
             if (!byChannel.has(channel)) {
                 let index = null;
                 try {
-                    const mask = await readMask(texture, channel);
+                    const mask = await readMask(texture, channel, {renderer, atlas: material.userData.seasonCardAtlas > 0});
                     index = fillMasks.push(mask) - 1;
                 } catch {
                     problems.push({material: material.name, reason: 'Fill caster alpha texture unavailable'});
@@ -458,14 +543,12 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
                 materials.push({name: material.name, rgb: [0, 0, 0], side: 2, glow: [0, 0, 0],
                     fillMask: mask, cutoff: (material.alphaTest || .5) / Math.max(material.opacity, 1e-8),
                     wrap: [wrap(texture.wrapS), wrap(texture.wrapT)]});
-                const {start, count} = geometry.drawRange;
-                const stop = Math.min(start + count, geometry.index?.count ?? position.count);
                 const instanced = node.isInstancedMesh;
                 for (let copy = 0; copy < (instanced ? node.count : 1); copy++) {
                     if (instanced) node.getMatrixAt(copy, instance);
                     matrix.copy(node.matrixWorld);
                     if (instanced) matrix.multiply(instance);
-                    for (const face of facesBetween(start, stop)) {
+                    for (const face of faces) {
                         for (let k = 0; k < 3; k++) {
                             const offset = face * 3 + k;
                             const vertex = geometry.index?.getX(offset) ?? offset;

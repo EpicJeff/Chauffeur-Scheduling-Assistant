@@ -466,7 +466,7 @@ class CyclesBake:
             return rgb, covered
         cycles = self.scene.cycles
         cycles.samples = samples
-        cycles.use_denoising = mode in ('combined', 'fill-contact')
+        cycles.use_denoising = mode == 'combined'
         bpy.context.view_layer.objects.active = obj
         obj.select_set(True)
         passes = {'INDIRECT'} if indirect else {'DIRECT', 'INDIRECT'}
@@ -476,9 +476,12 @@ class CyclesBake:
             passes = set()
         elif mode == 'color':
             passes = {'COLOR'}
-        elif mode in ('combined', 'fill-facing', 'fill-contact'):
+        elif mode in ('fill-contact', 'point-contact'):
+            bake_type = 'AO'
+            passes = set()
+        elif mode in ('combined', 'fill-facing'):
             bake_type = 'COMBINED'
-            passes = {'DIRECT', 'DIFFUSE', 'EMIT'} if mode.startswith('fill-') else passes | {'DIFFUSE'}
+            passes = {'DIRECT', 'DIFFUSE', 'EMIT'} if mode == 'fill-facing' else passes | {'DIFFUSE'}
         started = perf_counter()
         try:
             if bpy.ops.object.bake(type=bake_type, pass_filter=passes) != {'FINISHED'}:
@@ -689,7 +692,6 @@ class CyclesBake:
         return obj
 
     def fill(self):
-        # Keep facing and vertical visibility out of the contact denoiser.
         # Red receives a unit vertical sun and green emits exact normal height.
         receivers = [obj for obj in (self.receivers, self.receiver_only, self.probe) if obj]
         materials = {material for obj in receivers for material in obj.data.materials}
@@ -737,18 +739,21 @@ class CyclesBake:
             facing, coverage = surfaces(1, 'fill-facing')
             point_facing = self._point_pass(1, False, 'fill-facing')
             self.light('none')
-            for tree, surface, _, _ in outputs:
-                nodes, links = tree.nodes, tree.links
-                ao = nodes.new('ShaderNodeAmbientOcclusion')
-                ao.inputs['Distance'].default_value = 1  # High's OCCLUSION_RADIUS in metres.
-                emission = nodes.new('ShaderNodeEmission')
-                links.new(ao.outputs['AO'], emission.inputs['Color'])
-                links.new(emission.outputs[0], surface)
-            contact, _ = surfaces(16, 'fill-contact')
-            if self.point_coverage is not None:
-                started = perf_counter()
-                point_contact = self._fill_point_contact()
-                progress('bake fill points', started)
+            for tree, surface, original, _ in outputs:
+                tree.links.new(original, surface)
+            world = self.scene.world.light_settings
+            distance = world.distance
+            try:
+                world.distance = 1  # High's OCCLUSION_RADIUS in metres.
+                # Cycles only denoises the combined bake. More AO samples
+                # reduce noise without blurring across chart boundaries.
+                contact, _ = surfaces(128, 'fill-contact')
+                if self.point_coverage is not None:
+                    started = perf_counter()
+                    point_contact = self._fill_point_contact()
+                    progress('bake fill points', started)
+            finally:
+                world.distance = distance
         finally:
             if cutouts is not None:
                 mesh = cutouts.data
@@ -770,13 +775,13 @@ class CyclesBake:
 
     def _fill_point_contact(self):
         split = self.planar_edges is not None and len(self.planar_edges[0]) > 0
-        contact = self._point_pass(32 if split else 64, False, 'emit')
+        contact = self._point_pass(32 if split else 64, False, 'point-contact')
         if split:
             cycles = self.scene.cycles
             seed = cycles.seed
             try:
                 cycles.seed = seed ^ 2
-                second = self._point_pass(32, False, 'emit')
+                second = self._point_pass(32, False, 'point-contact')
             finally:
                 cycles.seed = seed
             length = int(self.planar_edges[0].max()) + 1

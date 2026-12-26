@@ -656,6 +656,109 @@ for (const ownerRange of [false, true]) {
     assert.equal(blocks.buffers.pos[(first + 2) * 9 + 1] - blocks.buffers.pos[first * 9 + 1], 2);
 }
 
+for (const charted of [[0, 1], [0]]) {
+    const root = new THREE.Group();
+    const geometry = new THREE.PlaneGeometry();
+    geometry.setAttribute('uv3', geometry.attributes.uv);
+    const material = new THREE.MeshStandardMaterial({map: new THREE.Texture(), alphaTest: .5});
+    const mesh = new THREE.Mesh(geometry, material);
+    root.add(mesh);
+    const chart = {mesh, id: 0, page: 0, faces: charted, rect: {x: 0, y: 0, w: 3, h: 3}};
+    const atlas = {key: 'cutouts', room: {charts: [chart], pages: 1, rooms: []}};
+    let reads = 0;
+    const {scene, buffers} = await exportScene({root, atlas, copies: [], plan: {}, lamps: [],
+        points: placePoints([], {page: 1024}), textureAverage: () => [1, 1, 1],
+        readMask: () => { reads++; return {width: 1, height: 1, alpha: 'fixture'}; }});
+    const fill = scene.groups.find(group => group.name === 'fillBlockers');
+    assert.equal(fill?.count ?? 0, 2 - charted.length);
+    assert.equal(reads, 2 - charted.length);
+    if (fill) assert.deepEqual([...buffers.uv.slice(fill.first * 6)], [0, 0, 1, 0, 1, 1]);
+}
+
+{
+    const root = new THREE.Group();
+    const source = new THREE.WebGLRenderTarget(4, 2);
+    const material = new THREE.MeshStandardMaterial({map: source.texture, alphaTest: .5});
+    material.name = 'fixture card';
+    material.userData.seasonCardAtlas = 1;
+    root.add(new THREE.Mesh(new THREE.PlaneGeometry(), material));
+    const args = {root, atlas: bakedAtlas(root, {}), copies: [], plan: {}, lamps: [],
+        points: placePoints([], {page: 1024})};
+    const reason = 'Fill caster alpha texture unavailable';
+    assert.ok((await exportScene(args)).scene.problems.some(row => row.material === material.name && row.reason === reason));
+
+    const previous = new THREE.WebGLRenderTarget(16, 16);
+    previous.viewport.set(1, 2, 3, 4);
+    let target = previous, layer = 3, level = 1, disposed = false;
+    let activeViewport = new THREE.Vector4(5, 6, 7, 8);
+    let activeScissor = new THREE.Vector4(9, 10, 11, 12);
+    let activeScissorTest = true;
+    const gl = {isEnabled: () => activeScissorTest, getParameter: () => activeScissor.toArray()};
+    const renderer = {
+        autoClear: true, info: {autoReset: true, render: {calls: 17}}, xr: {enabled: true},
+        getContext: () => gl,
+        getRenderTarget: () => target, getActiveCubeFace: () => layer, getActiveMipmapLevel: () => level,
+        getViewport: out => out.set(0, 0, 20, 20), getScissor: out => out.set(0, 0, 20, 20),
+        getCurrentViewport: out => out.copy(activeViewport), getScissorTest: () => false,
+        getClearColor: out => out.setRGB(.1, .2, .3), getClearAlpha: () => .4,
+        setViewport() {}, setScissor() {}, setScissorTest() {}, setClearColor() {},
+        setRenderTarget(next, face = 0, mip = 0) {
+            target = next;
+            layer = face;
+            level = mip;
+            activeViewport = target.viewport.clone();
+            activeScissor = target.scissor.clone();
+            activeScissorTest = target.scissorTest;
+        },
+        render(scene) {
+            const shader = scene.children[0].material;
+            assert.equal(shader.uniforms.source.value, source.texture);
+            assert.equal(shader.uniforms.atlas.value, true);
+            assert.ok(shader.fragmentShader.includes('clamp(texel.x * .5, .002, .498)'));
+            assert.equal(this.xr.enabled, false);
+            this.info.render.calls++;
+        },
+        readRenderTargetPixels(read, x, y, width, height, bytes) {
+            assert.equal(target, read);
+            assert.deepEqual([x, y, width, height], [0, 0, 2, 2]);
+            assert.equal(read.texture.type, THREE.UnsignedByteType);
+            read.addEventListener('dispose', () => { disposed = true; });
+            for (const [i, alpha] of [11, 22, 33, 44].entries()) bytes[4 * i + 3] = alpha;
+        },
+    };
+    const {scene, buffers} = await exportScene({...args, renderer});
+    assert.equal(scene.problems.some(row => row.reason === reason), false);
+    assert.equal(scene.fillMasks.length, 1);
+    const mask = scene.fillMasks[0];
+    const {inflateSync} = await import('node:zlib');
+    assert.deepEqual([...inflateSync(Buffer.from(mask.alpha, 'base64'))], [11, 22, 33, 44]);
+    assert.deepEqual([...buffers.uv.slice(-12)], [0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 1, 1]);
+    assert.equal(target, previous);
+    assert.deepEqual([layer, level, activeScissorTest], [3, 1, true]);
+    assert.deepEqual(activeViewport.toArray(), [5, 6, 7, 8]);
+    assert.deepEqual(activeScissor.toArray(), [9, 10, 11, 12]);
+    assert.deepEqual(previous.viewport.toArray(), [1, 2, 3, 4]);
+    assert.deepEqual([renderer.autoClear, renderer.info.autoReset, renderer.xr.enabled, renderer.info.render.calls],
+        [true, true, true, 17]);
+    assert.equal(disposed, true);
+
+    const offscreenCanvas = globalThis.OffscreenCanvas;
+    let drawAttempts = 0;
+    source.texture.isRenderTargetTexture = false;
+    globalThis.OffscreenCanvas = class {
+        getContext() {
+            return {drawImage() { drawAttempts++; throw new TypeError('No drawable image'); }};
+        }
+    };
+    try {
+        const fallback = await exportScene({...args, renderer});
+        assert.equal(drawAttempts, 1);
+        assert.deepEqual(fallback.scene.fillMasks, [mask]);
+    } finally {
+        globalThis.OffscreenCanvas = offscreenCanvas;
+    }
+}
+
 // The real yard builder draws a proposed piece like a settled one, so it is lit, not a blocker.
 registerHooks({resolve(spec, ctx, next) {
     return spec === '@dgreenheck/ez-tree' ? {url: file('static/vendor/ez-tree/ez-tree.es.js'), shortCircuit: true} : next(spec, ctx);
