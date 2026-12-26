@@ -1,6 +1,21 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1224 (2026-12-26).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1225 (2026-12-26).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1225 (2026-12-26, Python and jsdom tests, demo pictures in Chromium at 390 and 360 px light and dark; NOT live-checked, NOT device-verified): Argyle's reply and its card tell the same story.**
+
+Design `docs/design/argyle-joy-and-character.md` piece 1, contracts in `docs/design/argyle-joy-and-character-plan.md`, pinned by `tests/test_argyle_agree_contract.py`.
+
+- **One read for the day.** The agent's day tool and the day and range cards read the same rows from `services/day_range.py` (`member_days`, `family_days`). Rows carry `start_label` / `end_label` in 12-hour words, `state`, `ref` and `names`. Practice sessions, routines and school tasks appear only for a named signed-in viewer; routines only on a one-day read. The wall and kitchen voice keep their rows.
+- **Scope and past days.** Both reads apply the viewer's scope: an adult limited to the children, or to chosen people, sees only those people's rows, names and drivers, and routines follow the `routines` facet. A person the viewer may not see comes back as `hidden: true` days, and Argyle says their day isn't shared, with no card. A date before today comes from the stored daily schedules first, never a new solve; the rolling cache is only a partial fallback. A date that cannot be read in full, or lies past the rolling window, carries `unavailable: true`; the reply says it could not be read.
+- **Family days.** `GET /api/family/days?start&end`, parents and adults only: one row per real event per day with who it is for and, where the viewer may see it, who drives. The range card with `scope: family` draws it as **Family week**; its day headings open that family day.
+- **Day card.** Facts come from the server; My Day loads underneath to supply what a tap opens and each drive's state and lateness (Completed, Driving, Arriving 12m late), painted into the rows in place when it arrives. A drive row matches only its own leg. A tap while My Day is still loading marks the row busy and waits at most 1.5 s, then opens that same row even if the list changed. A row with no match opens My Day on that date. The card re-reads quietly when My Day changes. Private sessions, family rows, completed drives and routines on other days are not buttons.
+- **Which card.** A whole-day or week ask gets the day or week card even with one event. A single-event card needs the ask or the reply to name that event, and a reply that says the event was not found gets none; one that only lacks a driver or address keeps its card. A family-wide drive ask gets the Plan card unless it names the event.
+- **Chores.** A general chores ask in a personal phone chat gets a one-line count, shown and spoken; group chat, the wall, the kitchen speaker, and asks about a person keep the full list. The card lists chores someone else claimed. `fetchChores` keeps earlier data for each read that fails.
+- **Load states.** Day, week and chores cards separate loading, could not load (with **Try again**) and loaded, so a failed read never says "Nothing scheduled" or "All caught up". In a range, only the unavailable day says it could not load.
+- **Dinner, projects, places.** The dinner photo sits below the text and appears only once loaded. Project times carry AM/PM. Place results give miles and a short address.
+- **Kitchen speaker.** Its allowed tools now include `get_days` and `get_drive_digest`; both results pass the same privacy row checks as its other reads.
+- **Live checks.** `tools/argyle_live.py` understands `reply_not`, `reply_max`, `card_not`, `empty_ok` and `agree`; `agree` compares the reply with the drawn card and needs pictures. 34 asks.
 
 **v2.499.1224 (2026-12-26, node tests incl. batch, bake, wall-coverage, coplanar and template-set gates over every traced template, plus template street bakes; manager look in Chrome on the demo street against the source photos; NOT device-verified): traced neighbours keep the accent colours of their photos.**
 

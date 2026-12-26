@@ -2379,6 +2379,8 @@ print('waiting shots seeded')
         data = demo_seed.household(today)
         self.assertEqual(data['argyle_home_cards']['argyle-home-week'],
                          {'card': 'day', 'params': {'date': 'today', 'through': '2026-12-15'}})
+        self.assertEqual(data['argyle_home_cards']['argyle-home-family-week'],
+                         {'card': 'day', 'params': {'date': 'today', 'through': '2026-12-15', 'scope': 'family'}})
         occupied = {event['start'][:10] for event in data['schedule']['events']}
         self.assertGreaterEqual(len(occupied), 3)
         self.assertNotIn(str(today + dt.timedelta(days=3)), occupied)
@@ -4637,7 +4639,7 @@ try {
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-mode')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-coverage')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mower-equipment-editor')
-        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-family-day', 'argyle-home-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
+        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-family-day', 'argyle-home-week', 'argyle-home-family-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
         inventory.extend(['argyle-home-mission-ask', 'argyle-home-board-ready'])
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                           'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person'])

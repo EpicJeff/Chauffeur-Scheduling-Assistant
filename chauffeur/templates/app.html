@@ -7320,28 +7320,65 @@
 
         async function fetchChores() {
             const owner = selectedMemberId;
-            if (!selectedMemberId) return;
+            if (!selectedMemberId) return false;
+            const setState = status => {
+                if (typeof window !== 'undefined') window.pwaChoresState = { owner, status };
+            };
+            const notify = () => {
+                if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                    window.dispatchEvent(new CustomEvent('pwa-chores-updated'));
+                }
+            };
+            const readList = async url => {
+                try {
+                    const res = await fetch(url);
+                    if (!res || !res.ok) return { ok: false };
+                    const data = await res.json();
+                    return Array.isArray(data) ? { ok: true, data } : { ok: false };
+                } catch (_) {
+                    return { ok: false };
+                }
+            };
+            setState('loading');
             try {
-                const [choresRes, pointsRes, rewardsRes, redRes] = await Promise.all([
-                    fetch(`${apiBase}api/chores`),
-                    fetch(`${apiBase}api/points`),
-                    fetch(`${apiBase}api/rewards`),
-                    fetch(`${apiBase}api/redemptions?state=pending`),
+                const [chores, balances, rewards, redemptions] = await Promise.all([
+                    readList(`${apiBase}api/chores`),
+                    readList(`${apiBase}api/points`),
+                    readList(`${apiBase}api/rewards`),
+                    readList(`${apiBase}api/redemptions?state=pending`),
                 ]);
-                const [chores, rewards, redemptions, balances] = await Promise.all([
-                    choresRes.ok ? choresRes.json() : [], rewardsRes.ok ? rewardsRes.json() : [],
-                    redRes.ok ? redRes.json() : [], pointsRes.ok ? pointsRes.json() : []]);
-                if (owner !== selectedMemberId) return;
-                choresData = chores;
-                rewardsData = rewards;
-                redemptionsData = redemptions;
-                pwaHouseBalances = balances;
-                pwaChoresOwner = owner;
-                renderChores(balances);
-                updateChoresBadge();
-                pwaRefreshOverview();
-                pwaRenderHousehold();
-            } catch (e) { console.error('Failed to fetch chores', e); }
+                if (owner !== selectedMemberId) return false;
+                const sameOwner = pwaChoresOwner === owner;
+                if (chores.ok) choresData = chores.data;
+                else if (!sameOwner) { choresData = []; pwaChoresOwner = null; }
+                if (rewards.ok) rewardsData = rewards.data;
+                else if (!sameOwner) rewardsData = [];
+                if (redemptions.ok) redemptionsData = redemptions.data;
+                else if (!sameOwner) redemptionsData = [];
+                if (balances.ok) pwaHouseBalances = balances.data;
+                else if (!sameOwner) pwaHouseBalances = [];
+                if (chores.ok) {
+                    pwaChoresOwner = owner;
+                    setState('loaded');
+                } else {
+                    setState('error');
+                }
+                if (chores.ok || balances.ok || rewards.ok || redemptions.ok) {
+                    renderChores(pwaHouseBalances);
+                    updateChoresBadge();
+                    pwaRefreshOverview();
+                    pwaRenderHousehold();
+                }
+                notify();
+                return chores.ok;
+            } catch (e) {
+                console.error('Failed to fetch chores', e);
+                if (owner === selectedMemberId) {
+                    setState('error');
+                    notify();
+                }
+                return false;
+            }
         }
 
         function choresMine() {

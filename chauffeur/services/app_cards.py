@@ -172,9 +172,12 @@ def validate(card_id, params=None, today=None):
 def message_card(card_id, params=None, today=None):
     """The card payload for an Argyle reply message (validated)."""
     card_id, clean = validate(card_id, params, today)
-    return {'kind': 'app_card', 'card': card_id, 'params': clean,
-            'title': ('Your week' if clean.get('through') else 'Family day' if clean.get('scope') == 'family'
-                      else 'Your day') if card_id == 'day' else CATALOG[card_id]['title']}
+    title = CATALOG[card_id]['title']
+    if card_id == 'day':
+        owner = 'Family' if clean.get('scope') == 'family' else 'Your'
+        span = 'week' if clean.get('through') else 'day'
+        title = f'{owner} {span}'
+    return {'kind': 'app_card', 'card': card_id, 'params': clean, 'title': title}
 
 
 def tool_description():

@@ -147,7 +147,7 @@ class Turn:
                 self.directions_ready = True
         from services.voice_tools import row_checks_after
         # Phone and house speech both check the digest's source rows.
-        if self.tools and not row_checks_after(self.tools[-1], result):
+        if self.tools and not row_checks_after(self.tools[-1], result, phone_member=self.member):
             self.speech_safe = False
             self.private = True
 

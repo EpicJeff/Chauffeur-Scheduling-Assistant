@@ -755,6 +755,7 @@ RULES = [
     (ANY, '/api/study/*', SIGNED_IN, 'lists.kid_tasks'),
     (ANY, '/api/drive_status/*', SIGNED_IN, 'drives.status_writes'),
     (ANY, '/api/drive_sheet/*', SIGNED_IN, 'drives.sheet'),
+    ('GET', '/api/family/days', SIGNED_IN, 'calendar.events'),
     (ANY, '/api/family/*', SIGNED_IN, 'presence.location'),
     (ANY, '/api/unsplash/*', SIGNED_IN, None),
     (ANY, '/api/push_subscribe/*', SIGNED_IN, None),

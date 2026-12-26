@@ -21,10 +21,33 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 APP = Path(__file__).resolve().parents[1]
 REPO = APP.parent
 sys.path.insert(0, str(APP))
+from services.app_cards import CARD_IDS
+
 ASK_FILE = Path(__file__).with_name('argyle_live_asks.json')
 DEFAULT_BASE = 'http://192.168.68.121:8000/'
-EXPECT_KEYS = {'card_kind', 'card', 'parts', 'device_action', 'skipped_any', 'no_card', 'params', 'audio'}
+EXPECT_KEYS = {'card_kind', 'card', 'parts', 'device_action', 'skipped_any', 'no_card', 'params', 'audio',
+               'reply_not', 'reply_max', 'card_not', 'empty_ok', 'agree'}
+WAIVED_CARD_KEYS = {'card_kind', 'card', 'params', 'parts', 'agree'}
 SAFE_ID = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
+CARD_EMPTY = ('All caught up', 'Nothing scheduled', 'Nothing else scheduled', 'nothing on', 'nothing else on')
+CARD_UNSETTLED = {
+    'Loading family day…', 'Loading your day…', 'Loading family week…', 'Loading your week…',
+    'Loading drives…', 'Loading chores…', 'Could not load family day.', 'Could not load your day.',
+    'Could not load these days.', 'Could not load this day.', 'Could not load chores.',
+}
+REPLY_EMPTY = re.compile(
+    r"\b(?:all caught up|nothing (?:else )?(?:(?:is |to be )?scheduled|planned|on|to do)|"
+    r"(?:no|zero|isn't any|aren't any|don't have any) (?:chores|events|appointments|activities|plans|drives|tasks)|"
+    r"(?:don't have|isn't|aren't) anything (?:scheduled|planned|on)|"
+    r"(?:schedule|calendar|day|week) is (?:clear|empty))\b", re.I)
+REPLY_ITEMS = re.compile(
+    r"\b(?:[1-9]\d*|one|two|three|four|five|six|seven|eight|nine|ten)\s+"
+    r"(?:chores?|events?|appointments?|activities|activity|plans?|drives?|tasks?)\b|"
+    r"(?:^|[.!?]\s+)(?:today,?\s+)?(?:you(?:'ve| have)|we(?:'ve| have)|there (?:is|are)|there's)\s+"
+    r"(?!(?:nothing|no|zero|a clear|an empty)\b)\w|"
+    r"(?:^|\n)\s*(?:[-*•]|\d+\.)\s+\S", re.I)
+CLOCK = re.compile(r'(?<![\w:])(?:(\d{1,2})(?::([0-5]\d))?\s*([ap])\.?m\.?|'
+                   r'([01]?\d|2[0-3]):([0-5]\d)|(noon|midnight))(?![\w:])', re.I)
 
 
 def outside_repo(value):
@@ -79,6 +102,16 @@ def validate_asks(rows):
             if key in expect and (not isinstance(expect[key], list) or not expect[key] or
                     any(not isinstance(x, str) or not x for x in expect[key])):
                 raise ValueError(f'{key} must be a nonempty list of strings.')
+        for key in ('reply_not', 'empty_ok'):
+            if key in expect and (not isinstance(expect[key], list) or not expect[key] or
+                    any(not isinstance(phrase, str) or not phrase.strip() for phrase in expect[key])):
+                raise ValueError(f'{key} must be a nonempty list of phrases.')
+        if 'reply_max' in expect and (type(expect['reply_max']) is not int or expect['reply_max'] < 1):
+            raise ValueError('reply_max must be a positive integer.')
+        if 'card_not' in expect and expect['card_not'] not in CARD_IDS:
+            raise ValueError('card_not must name an app card.')
+        if 'agree' in expect and expect['agree'] is not True:
+            raise ValueError('agree must be true.')
         if 'no_card' in expect and expect['no_card'] is not True:
             raise ValueError('no_card must be true.')
         if 'audio' in expect and expect['audio'] is not True:
@@ -111,15 +144,87 @@ def summarize(payload):
             'tools': names(payload.get('tools'))}
 
 
-def score(payload, expect):
+def contains_phrase(text, phrase):
+    def normalized(value):
+        return ' '.join(value.casefold().replace('’', "'").split())
+    return bool(re.search(r'(?<!\w)' + re.escape(normalized(phrase)) + r'(?!\w)', normalized(text)))
+
+
+def clock_times(text):
+    times = set()
+    for hour, minute, meridiem, hour24, minute24, named in CLOCK.findall(text.casefold()):
+        if meridiem and 1 <= int(hour) <= 12:
+            times.add((int(hour) % 12 + 12 * (meridiem == 'p'), int(minute or 0)))
+        elif hour24:
+            times.add((int(hour24), int(minute24)))
+        elif named:
+            times.add((12 if named == 'noon' else 0, 0))
+    return times
+
+
+def agreement_problem(reply, card_text, *, has_rows=False, partial=False):
+    """Return a reason without echoing the household's text."""
+    if not card_text.strip():
+        return 'no drawn card text was available'
+    if any(line.strip() in CARD_UNSETTLED for line in card_text.splitlines()):
+        return 'card did not finish loading'
+    reply = reply.replace('’', "'")
+    reply_times, card_times = clock_times(reply), clock_times(card_text)
+    card_lists_items = has_rows or bool(card_times)
+    card_empty = not card_lists_items and any(contains_phrase(card_text, phrase) for phrase in CARD_EMPTY)
+    reply_empty = bool(REPLY_EMPTY.search(reply))
+    reply_lists_items = bool(reply_times or REPLY_ITEMS.search(reply))
+    if reply_empty and not reply_lists_items and card_lists_items:
+        return 'reply says nothing is scheduled or open, but the card lists items'
+    if card_empty and reply_lists_items:
+        return 'card says nothing is scheduled or open, but the reply lists items'
+    if not partial and reply_times - card_times:
+        return 'reply gives a clock time missing from the card'
+    return None
+
+
+def score(payload, expect, *, drawn_card=None, no_shots=False, notes=None):
     if not isinstance(payload, dict) or payload.get('error') or not isinstance(payload.get('reply'), dict):
         return 'error', 'Check endpoint failed or returned no reply.'
     try:
         got = summarize(payload)
     except (TypeError, AttributeError):
         return 'error', 'Check endpoint returned an invalid reply.'
+    reply_text = payload['reply'].get('body') or ''
+    if not isinstance(reply_text, str):
+        return 'error', 'Check endpoint returned invalid reply text.'
+    empty = (not payload['reply'].get('card') and not clock_times(reply_text)
+             and any(contains_phrase(reply_text, phrase) for phrase in expect.get('empty_ok', [])))
+    if empty and notes is not None:
+        notes.append('empty day, card waived')
     failures = []
     for key, wanted in expect.items():
+        if key == 'empty_ok' or (empty and key in WAIVED_CARD_KEYS):
+            continue
+        if key == 'agree':
+            if no_shots:
+                if notes is not None:
+                    notes.append('agree unchecked with --no-shots')
+            else:
+                card = drawn_card or {}
+                problem = agreement_problem(reply_text, card.get('card_text', ''),
+                                            has_rows=card.get('has_rows', False), partial=card.get('partial', False))
+                if problem:
+                    failures.append(f'agree: {problem}')
+            continue
+        if key == 'reply_not':
+            matched = [phrase for phrase in wanted if contains_phrase(reply_text, phrase)]
+            if matched:
+                failures.append(f'reply_not: forbidden phrases matched {json.dumps(matched)}')
+            continue
+        if key == 'reply_max':
+            if len(reply_text) > wanted:
+                failures.append(f'reply_max: expected at most {wanted} characters, got {len(reply_text)}')
+            continue
+        if key == 'card_not':
+            if got['card_kind'] == 'app_card' and got['card'] == wanted:
+                failures.append(f'card_not: got forbidden app card {json.dumps(wanted)}')
+            continue
         if key == 'audio':
             voice = payload.get('voice') or {}
             ok = (isinstance(voice, dict) and isinstance(voice.get('audio_type'), str)
@@ -321,9 +426,16 @@ def capture(base, identity, row, payload, out, browser):
             if (payload['reply'].get('card') or {}).get('kind') == 'app_card':
                 fallback = page.locator('#pwa-home .ah-card-host .ah-fallback-card').count() > 0
                 row['got']['fallback'] = fallback
-                if fallback:
-                    row['result'] = 'fail'
-                    row['reason'] = '\n'.join(filter(None, [row['reason'], 'card fell back to Open in the app']))
+            if row['expect'].get('agree'):
+                stage = 'read-card'
+                host = page.locator('#pwa-home .ah-card-host')
+                if host.is_visible():
+                    row['got'].update(host.evaluate('''host => ({
+                        card_text: host.innerText,
+                        has_rows: !!host.querySelector('.ah-day-upcoming [data-kind], .ah-chore-row'),
+                        partial: [...host.querySelectorAll('[data-ah-more], button.ah-day-earlier')]
+                            .some(button => button.getClientRects().length > 0),
+                    })'''))
             filename = row['id'] + '.png'
             stage = 'screenshot'
             page.screenshot(path=str(out / filename), full_page=False, animations='disabled')
@@ -372,6 +484,7 @@ def html_page(title, body):
 
 
 def run_checks(base, identity, asks, out, no_shots=False):
+    out = outside_repo(out)
     out.mkdir(parents=True, exist_ok=True)
     rows = []
     browser, browser_failed = None, False
@@ -382,12 +495,12 @@ def run_checks(base, identity, asks, out, no_shots=False):
                 body['voice'] = True
             payload = redact(request_json(base, 'api/argyle/check', body, identity['token']), identity['token'])
             write_json(out / (ask['id'] + '.json'), payload)
-            result, reason = score(payload, ask['expect'])
             try:
                 got = summarize(payload)
             except (TypeError, AttributeError):
                 got = summarize({})
-            row = dict(ask, got=got, result=result, reason=reason, picture=None, blocked_writes=[], warnings=[])
+            row = dict(ask, got=got, picture=None, blocked_writes=[], warnings=[])
+            capture_error = None
             if not no_shots and isinstance(payload.get('reply'), dict):
                 try:
                     if browser is None:
@@ -399,10 +512,16 @@ def run_checks(base, identity, asks, out, no_shots=False):
                     row['picture'] = capture(base, identity, row, payload, out, browser)
                 except Exception as error:
                     # Only our fixed stage labels may reach an output artifact.
-                    safe = error if isinstance(error, CaptureError) else CaptureError('navigate')
-                    row['result'] = 'error'
-                    row['capture_stage'] = safe.stage
-                    row['reason'] = '\n'.join(filter(None, [reason, str(safe)]))
+                    capture_error = error if isinstance(error, CaptureError) else CaptureError('navigate')
+            result, reason = score(payload, ask['expect'], drawn_card=got, no_shots=no_shots, notes=row['warnings'])
+            if capture_error:
+                result = 'error'
+                row['capture_stage'] = capture_error.stage
+                reason = '\n'.join(filter(None, [reason, str(capture_error)]))
+            elif got.get('fallback') and result != 'error':
+                result = 'fail'
+                reason = '\n'.join(filter(None, [reason, 'card fell back to Open in the app']))
+            row.update(result=result, reason=reason)
             row = redact(row, identity['token'])
             rows.append(row)
             print(f'{row["id"]}: {row["result"]}')
