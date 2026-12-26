@@ -129,6 +129,7 @@ def calibrate(folder):
     fake = Mock(last_readback={}, last_surface_resample={}, resampled=frozenset({0}), data=scene)
     fake.surface_layer.side_effect = lambda *args, **kwargs: CyclesBake.surface_layer(fake, *args, **kwargs)
     fake._resample_surface.return_value = set()
+    fake._resample_dim_surface.return_value = set()
     fake.surface.side_effect = read_surface
     fake.points.return_value = np.full((64 * 64, 3), 4, np.float32)
     fake.fill.return_value = tuple((np.ones((1, 64, 64, 3), np.float32),

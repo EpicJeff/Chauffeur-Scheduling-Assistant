@@ -23,7 +23,8 @@ from pack_layers import (BakeFolder, buried_edges, check_readback_limit, clip_la
 from point_light import LUMA, filter_point_light, noisy_points, planar_point_edges, point_noise
 from point_samples import BOUNDARY_INSET, boundary_inset, legacy_inset, unit
 from surface_samples import (BASE_SAMPLES, DISPLAY_FLOOR, MAX_CHART_TEXELS, MIN_DISPLAY_ERROR, ChartCandidate,
-                             chart_batches, display_error, pack_rects, rect_slice, stabilize_pool, use_pooled)
+                             bounce_batches, bounce_rim, bounce_visibility, chart_batches, display_error,
+                             pack_rects, rect_slice, stabilize_pool, use_pooled)
 
 PROGRESS = sys.stdout
 # Metres. Far above float32 rounding on a lot, far below any real gap.
@@ -285,6 +286,7 @@ class CyclesBake:
         self.surface_coverage = {}
         self.surface_faces = {}, {}
         self.small_charts = None
+        self.large_charts = None
         self.last_readback = {}
         self.resampled = frozenset()
         self.images = self._images('Surface', data.page, data.pages)
@@ -519,7 +521,8 @@ class CyclesBake:
                 lamp_fade(data, source.get('range'))
                 lamp.light_linking.blocker_collection = self._shadow_links(origin, f'fixture:{fixture}' if fixture is not None else None)
 
-    def _bake(self, obj, images, size, samples, mode, indirect=False, *, expected=None, charts=(), factor=1, check_limit=True):
+    def _bake(self, obj, images, size, samples, mode, indirect=False, *, direct=False, expected=None, charts=(),
+              factor=1, check_limit=True):
         rgb = np.zeros((len(images), size, size, 3), np.float32)
         covered = np.zeros(rgb.shape[:-1], bool)
         self.last_readback = dict(operatorSeconds=0., readbackSeconds=0., repaired=0, nonFiniteValues=0)
@@ -530,7 +533,7 @@ class CyclesBake:
         cycles.use_denoising = mode == 'combined'
         bpy.context.view_layer.objects.active = obj
         obj.select_set(True)
-        passes = {'INDIRECT'} if indirect else {'DIRECT', 'INDIRECT'}
+        passes = {'DIRECT'} if direct else {'INDIRECT'} if indirect else {'DIRECT', 'INDIRECT'}
         bake_type = 'DIFFUSE'
         if mode == 'color':
             passes = {'COLOR'}
@@ -628,11 +631,41 @@ class CyclesBake:
             started = perf_counter()
             finished = self._resample_surface(rgb, raw, covered, indirect)
             progress('resample surface', started, layer=layer, **self.last_surface_resample)
+            started = perf_counter()
+            self.last_dim_resample = dict(charts=0, samples=0, failedPasses=0, coverageMismatches=0)
+            finished.update(self._resample_dim_surface(rgb, raw, covered, indirect))
+            progress('resample bounced surface', started, layer=layer, **self.last_dim_resample)
             charts = [chart for chart in charts if chart['id'] not in finished]
         started = perf_counter()
         energy = correct_surface(rgb, raw, covered, factor=2 if high else 1, charts=charts)
         progress('correct energy', started, layer=layer, **energy)
         return rgb, covered
+
+    def _sample_charts(self, covered):
+        if self.small_charts is not None:
+            return
+        self.small_charts, self.large_charts = [], []
+        for chart in self.data.info['charts']:
+            region = rect_slice(chart)
+            count = int(np.count_nonzero(covered[region]))
+            if count:
+                charts = self.small_charts if count <= MAX_CHART_TEXELS else self.large_charts
+                charts.append((chart, region, count))
+
+    def _surface_candidate(self, chart, region, count, error):
+        slots = []
+        for isolated, groups in enumerate(self.surface_faces):
+            faces = groups.get(chart['id'])
+            if faces is not None:
+                expected = self.surface_coverage[False, bool(isolated)][region]
+                if expected.any():
+                    slots.append((faces, expected))
+        if not slots:
+            return None, None
+        _, _, w, h = chart['rect']
+        cost = sum(int(np.count_nonzero(expected)) for _, expected in slots)
+        setup = sum(8 * w * h + 2048 * len(faces) for faces, _ in slots)
+        return ChartCandidate(chart['id'], count, cost, error, setup), (chart, region, slots)
 
     def _resample_surface(self, clean, raw, covered, indirect):
         """Add samples to noisy small charts. Return those whose light is final.
@@ -641,13 +674,7 @@ class CyclesBake:
         holds all the samples taken.
         """
         started = perf_counter()
-        if self.small_charts is None:
-            self.small_charts = []
-            for chart in self.data.info['charts']:
-                region = rect_slice(chart)
-                count = int(np.count_nonzero(covered[region]))
-                if 0 < count <= MAX_CHART_TEXELS:
-                    self.small_charts.append((chart, region, count))
+        self._sample_charts(covered)
         candidates, targets = [], {}
         for chart, region, count in self.small_charts:
             base, denoised = raw[region], clean[region]
@@ -659,20 +686,10 @@ class CyclesBake:
             error = display_error(base[mask], denoised[mask])
             if error <= MIN_DISPLAY_ERROR**2:
                 continue
-            slots = []
-            for isolated, groups in enumerate(self.surface_faces):
-                faces = groups.get(chart['id'])
-                if faces is not None:
-                    expected = self.surface_coverage[False, bool(isolated)][region]
-                    if expected.any():
-                        slots.append((faces, expected))
-            if not slots:
-                continue
-            targets[chart['id']] = (chart, region, slots)
-            _, _, w, h = chart['rect']
-            cost = sum(int(np.count_nonzero(expected)) for _, expected in slots)
-            setup = sum(8 * w * h + 2048 * len(faces) for faces, _ in slots)
-            candidates.append(ChartCandidate(chart['id'], count, cost, error, setup))
+            row, target = self._surface_candidate(chart, region, count, error)
+            if row is not None:
+                candidates.append(row)
+                targets[row.id] = target
 
         used, pooled = set(), set()
         mismatches = failed = 0
@@ -719,7 +736,67 @@ class CyclesBake:
         self.resampled = frozenset(used)
         return pooled
 
-    def _compact_surface(self, selection, samples, indirect):
+    def _resample_dim_surface(self, clean, raw, covered, indirect):
+        self._sample_charts(covered)
+        if not self.scene.cycles.diffuse_bounces:
+            return set()
+        candidates, targets = [], {}
+        for chart, region, count in self.large_charts:
+            error = bounce_visibility(raw[region], clean[region], covered[region])
+            if error:
+                row, target = self._surface_candidate(chart, region, count, error)
+                if row is not None:
+                    candidates.append(row)
+                    targets[row.id] = target
+        samples, ids = bounce_batches(candidates, indirect=indirect)
+        if not ids:
+            return set()
+
+        stats = self.last_dim_resample
+        stats['samples'] = samples
+        selection = [targets[chart_id] for chart_id in ids]
+        try:
+            parts, mask, packed = self._compact_surface(selection, samples, indirect, split=True)
+        except (BakeError, RuntimeError):
+            stats['failedPasses'] += 1
+            return set()
+        if not parts:
+            return set()
+        used = set()
+        index = 0
+        for chart, region, slots in selection:
+            blocks = packed[index:index + len(slots)]
+            index += len(slots)
+            rects = [rect_slice(block) for block in blocks]
+            if any((expected & ~mask[rect]).any() for rect, (_, expected) in zip(rects, slots)):
+                stats['coverageMismatches'] += 1
+                continue
+            mask_here = covered[region]
+
+            def chart_light(clean_part, raw_part):
+                denoised, measured = clean_part[rects[0]], raw_part[rects[0]]
+                if len(rects) == 2:
+                    other = (slots[1][1] & ~slots[0][1])[..., None]
+                    np.copyto(denoised, clean_part[rects[1]], where=other)
+                    np.copyto(measured, raw_part[rects[1]], where=other)
+                return denoised, measured
+
+            bounced, bounce_raw = chart_light(*parts[0])
+            if np.max(bounce_raw, where=mask_here[..., None], initial=0) <= DISPLAY_FLOOR:
+                continue
+            correct_surface(bounced[None], bounce_raw[None], mask_here[None])
+            bounce_rim(bounced, bounce_raw, mask_here)
+            if not indirect:
+                direct, direct_raw = chart_light(*parts[1])
+                correct_surface(direct[None], direct_raw[None], mask_here[None])
+                bounced += direct
+            clean[region][mask_here] = stabilize_pool(bounced[mask_here])
+            used.add(chart['id'])
+        stats['charts'] = len(used)
+        self.resampled = self.resampled.union(used)
+        return used
+
+    def _compact_surface(self, selection, samples, indirect, *, split=False):
         data = self.data
         size, packed = pack_rects([chart for chart, _, slots in selection for _ in slots], data.page)
         pages = max(target['page'] for target in packed) + 1
@@ -747,6 +824,8 @@ class CyclesBake:
             obj = self._mesh('Surface resamples', corners, data.nor[faces], np.concatenate(uv),
                              data.mat[faces], np.asarray(face_pages), images)
             hide_from_rays(obj)
+            if split:
+                return self._compact_bounce(obj, images, size, samples, indirect, expected, packed, seed)
             cycles.seed = seed ^ 8
             rgb, covered = self._bake(obj, images, size, samples, 'raw', indirect,
                                       expected=expected, charts=packed)
@@ -763,6 +842,35 @@ class CyclesBake:
             for image in images:
                 bpy.data.images.remove(image)
         return rgb, covered, packed
+
+    def _compact_bounce(self, obj, images, size, samples, indirect, expected, packed, seed):
+        coverage = expected.copy()
+
+        def read(count, mode, *, direct=False):
+            self.scene.cycles.seed = seed ^ (32 if direct else 16)
+            rgb, covered = self._bake(obj, images, size, count, mode, not direct, direct=direct,
+                                      expected=expected, charts=packed)
+            if self.last_readback['repaired']:
+                raise ReadbackError('The compact bounce target required readback repair.')
+            coverage[:] &= covered
+            return rgb
+
+        bounce_raw = read(samples, 'raw')
+        if np.max(bounce_raw, where=coverage[..., None], initial=0) <= DISPLAY_FLOOR:
+            return [], coverage, packed
+        albedo = read(1, 'color')
+
+        def calibrated(count, direct=False):
+            rgb = read(count, 'combined', direct=direct)
+            np.divide(rgb, albedo, out=rgb, where=albedo > 0)
+            if not np.isfinite(rgb).all():
+                raise ReadbackError('Compact target albedo division produced non-finite light values.')
+            return rgb
+
+        parts = [(calibrated(samples), bounce_raw)]
+        if not indirect:
+            parts.append((calibrated(BASE_SAMPLES, direct=True), read(BASE_SAMPLES, 'raw', direct=True)))
+        return parts, coverage, packed
 
     def points(self, *, indirect=False, cap=math.inf, power=2, surface_max=0.):
         split = self.planar_edges is not None and len(self.planar_edges[0]) > 0

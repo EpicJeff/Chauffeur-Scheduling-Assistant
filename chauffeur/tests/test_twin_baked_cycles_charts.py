@@ -228,10 +228,13 @@ def measure_bounce(folder):
         reads.append(result[0].copy())
         return result
 
-    with patch.object(bake, 'surface', side_effect=capture):
-        new, mask = bake.surface_layer('test-sun', albedo, indirect=True)
-        timing = bake.last_surface_resample
-    again, _ = bake.surface_layer('another-name', albedo, indirect=True)
+    # Isolate the small-chart pass for the large-chart baseline comparison.
+    with patch.object(bake, '_resample_dim_surface', return_value=set()):
+        with patch.object(bake, 'surface', side_effect=capture):
+            new, mask = bake.surface_layer('test-sun', albedo, indirect=True)
+            timing = bake.last_surface_resample
+        again, _ = bake.surface_layer('another-name', albedo, indirect=True)
+        check_fallbacks(bake, albedo, coverage)
     # Compare against today's correction fed the same Cycles buffers. An
     # independent raw GPU invocation can differ in floating-point summation.
     old, raw = reads
@@ -245,7 +248,6 @@ def measure_bounce(folder):
     np.testing.assert_array_equal(baked[3], repeated[3])
     print(json.dumps(dict(check='bounce repeat', maxFloatDifference=float(np.max(np.abs(new - again))),
                           firstScale=baked[0], secondScale=repeated[0])), flush=True)
-    check_fallbacks(bake, albedo, coverage)
     cycles.seed = 73
     reference, _ = bake.surface(8192, indirect=True)
     cycles.seed = 0

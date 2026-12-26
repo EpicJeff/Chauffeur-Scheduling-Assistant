@@ -4,6 +4,8 @@ import math
 
 import numpy as np
 
+from point_light import LUMA
+
 BASE_SAMPLES = 64
 MAX_CHART_TEXELS = 1200
 TINY_CHART_TEXELS = 36
@@ -92,6 +94,87 @@ def chart_batches(candidates):
             samples = min(cap, 64 * ((allowance - overhead) // (64 * texels)))
             yield samples, sorted(chosen)
             budget -= samples * texels + overhead
+
+
+def bounce_visibility(raw, clean, covered):
+    """Estimate spatially widespread grain from the existing 64-sample passes."""
+    if min(covered.shape) < 3 or raw.max(initial=0) <= DISPLAY_FLOOR:
+        return 0.
+    interior = (covered[1:-1, 1:-1] & covered[:-2, 1:-1] & covered[2:, 1:-1]
+                & covered[1:-1, :-2] & covered[1:-1, 2:])
+    if not interior.any():
+        return 0.
+    # Direct gradients and straight shadow edges have little variation in one
+    # of these directions. Trim the strongest changes near corners and edges.
+    residual = display(raw) - display(clean)
+    center = 2 * residual[1:-1, 1:-1]
+    across = residual[1:-1, :-2] + residual[1:-1, 2:] - center
+    down = residual[:-2, 1:-1] + residual[2:, 1:-1] - center
+    grain = np.minimum(np.square(across).mean(axis=-1), np.square(down).mean(axis=-1))[interior]
+    typical = max(1, int(.9 * len(grain)))
+    error = float(np.partition(grain, typical - 1)[:typical].mean()) / 6
+    return error if error > MIN_DISPLAY_ERROR**2 else 0.
+
+
+def bounce_batches(candidates, *, indirect):
+    """Fit the most visible large charts in one compact target."""
+    minimum, cap, step = 256, 512, 64
+    # Eight seconds at the compact raw rate, less 2.75 s for target setup,
+    # operator dispatch and readback. Denoised passes cost about half again.
+    # Reserve the direct pair when needed, and one albedo sample either way.
+    budget = int((8 - 2.75) * 90_000_000)
+    fixed = (0 if indirect else 5 * BASE_SAMPLES // 2) + 1
+
+    def cost(row, samples):
+        return (5 * samples // 2 + fixed) * row.bake_texels + row.setup_cost
+
+    order = sorted((row for row in candidates if row.error > 0 and cost(row, minimum) <= budget),
+                   key=lambda row: (-row.error, row.id))
+    if not order:
+        return 0, []
+    first = order[0]
+    samples = min(cap, step * ((budget - first.setup_cost - fixed * first.bake_texels)
+                               // (step * 5 * first.bake_texels // 2)))
+    chosen = []
+    for row in order:
+        amount = cost(row, samples)
+        if amount <= budget:
+            chosen.append(row.id)
+            budget -= amount
+    return samples, sorted(chosen)
+
+
+def bounce_rim(clean, raw, covered):
+    """Set the denoised bounce level along the chart's two-texel lit rim."""
+    raw_level = raw @ LUMA
+    lit = covered & (raw_level > 0)
+    clean[covered & ~lit] = 0
+    if not lit.any():
+        return
+    h, w = lit.shape
+    horizontal = np.pad(lit, ((0, 0), (2, 2)))
+    deep = np.logical_and.reduce([horizontal[:, x:x+w] for x in range(5)])
+    vertical = np.pad(deep, ((2, 2), (0, 0)))
+    rim = lit & ~np.logical_and.reduce([vertical[y:y+h] for y in range(5)])
+
+    # The same Gaussian weight normalises both lit-only blurs and cancels in
+    # their ratio. Blur luma directly, since luma is linear in RGB.
+    levels = np.stack((raw_level, clean @ LUMA), axis=-1)
+    levels[~lit] = 0
+    radius = 6  # Four standard deviations at sigma 1.5.
+    weights = np.exp(-.5 * (np.arange(-radius, radius + 1) / 1.5)**2).astype(levels.dtype)
+    for axis in (0, 1):
+        padding = [(0, 0)] * levels.ndim
+        padding[axis] = (radius, radius)
+        padded = np.pad(levels, padding)
+        levels.fill(0)
+        for index, weight in enumerate(weights):
+            section = [slice(None)] * levels.ndim
+            section[axis] = slice(index, index + levels.shape[axis])
+            levels += weight * padded[tuple(section)]
+    up, down = levels[rim].T
+    ratio = np.divide(up, down, out=np.full_like(up, 4), where=down > 0)
+    clean[rim] *= np.clip(ratio, .5, 4)[:, None]
 
 
 def use_pooled(clean, raw, extra, samples):
