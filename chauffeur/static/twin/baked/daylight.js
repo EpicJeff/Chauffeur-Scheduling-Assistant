@@ -6,7 +6,7 @@ import {SOURCE_LAYER} from '../fixture_models.js';
 import {sampleRadiance, sampleSkyIrradiance} from '../sky/atmosphere.js';
 import {environmentBindings} from '../sky/stage_haze.js';
 import {TILE} from './format.js';
-import {applyPoints, hasChartAttributes, chartPage, movingReason, pieceId, pointOwner} from './model_points.js';
+import {applyPoints, hasChartAttributes, chartPage, movingReason, pointOwner} from './model_points.js';
 import {viewingWallKind} from './receiver_planes.js';
 import {transientBakeNode, isViewingWallTop} from './scene_membership.js';
 import {BATCH_TILES} from './sum_gpu.js';
@@ -29,6 +29,11 @@ const YARD_LIGHT_TEXEL_M = 0.5 * 0.3048;   // 2 texels/ft blend across patios/la
 const QUAD_NODES = [0.0694318442, 0.3300094782, 0.6699905218, 0.9305681558];
 const QUAD_WEIGHTS = [0.1739274226, 0.3260725774, 0.3260725774, 0.1739274226];
 const ZERO = [0, 0, 0];
+// Max 3D error for normalized Int16 positions (65,534 steps across span):
+// sqrt(3) * (span / 65534) / 2 <= 0.001 m => span <= ~75.67 m (0.79 mm on a 60 m lot).
+const INT16_POS_MAX_SPAN = (0.001 * 2 * 65534) / Math.sqrt(3);
+const THIN_ALTITUDE_TEXELS = 1.5;
+const EDGE_EPS = 1e-4;
 
 const clamp01 = v => Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
 const srgbToLinear = c => {
@@ -63,6 +68,10 @@ function rgbChanged(a, b) {
         }
     }
     return false;
+}
+
+function sunActiveFor(lookState) {
+    return Boolean(lookState?.sun?.direction && lookState.sun.direction[1] > 0 && !rgbZero(lookState.sun.rgb));
 }
 
 // Cosine-weighted horizontal irradiance in the anti-sun hemisphere: avoids the
@@ -152,7 +161,9 @@ export function daylightLook({
     const fillTop = [0, 1, 2].map(i => hemiTop[i] + envTop[i]);
     const fillBottom = [0, 1, 2].map(i => hemiBottom[i] + envBottom[i]);
     const fillSide = [0, 1, 2].map(i => 0.5 * (hemiTop[i] + hemiBottom[i]) + envSide[i]);
-    const fillHorizon = [0, 1, 2].map(i => fillSide[i] - 0.5 * (fillTop[i] + fillBottom[i]));
+    const scaledTop = fillTop.map(c => c * s);
+    const scaledSide = fillSide.map(c => c * s);
+    const scaledBottom = fillBottom.map(c => c * s);
 
     const skyRgb = fillTop.map(c => c * SCALE_FACTORS.sky * (1 - s));
     const result = {
@@ -166,14 +177,14 @@ export function daylightLook({
             top: fillTop,
             bottom: fillBottom,
             side: fillSide,
-            horizon: fillHorizon,
             share: s,
-            scaledTop: fillTop.map(c => c * s),
-            scaledBottom: fillBottom.map(c => c * s),
-            scaledHorizon: fillHorizon.map(c => c * s),
+            scaledTop,
+            scaledSide,
+            scaledBottom,
         },
         apply(sum, daylight) {
             sum?.setSky(skyRgb);
+            sum?.setFill?.({up: scaledTop, side: scaledSide, down: scaledBottom});
             sum?.setSun(dir, bounceRgb);
             return daylight?.update(result);
         },
@@ -281,10 +292,12 @@ precision highp float;
 in vec3 position;
 in vec3 normal;
 in vec2 uv;
+uniform vec3 posCenter;
+uniform vec3 posHalfExtent;
 out vec3 vWorldPos;
 out vec3 vWorldNormal;
 void main() {
-    vWorldPos = position;
+    vWorldPos = position * posHalfExtent + posCenter;
     vWorldNormal = normal;
     gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
     #ifdef POINT_MODE
@@ -309,7 +322,7 @@ uniform float texelWorld;
 uniform float softRadiusUv;
 in vec3 vWorldPos;
 in vec3 vWorldNormal;
-out vec4 outRG;
+out vec4 outR;
 
 const vec2 POISSON[16] = vec2[16](
     vec2(-0.94201624, -0.39906216), vec2( 0.94558609, -0.76890725),
@@ -322,6 +335,11 @@ const vec2 POISSON[16] = vec2[16](
     vec2( 0.19984126,  0.78641367), vec2( 0.14383161, -0.14100790)
 );
 
+// Byte 0 = uncovered; bytes 1..255 = lit amount in [0, 1].
+float encodeCovered(float lit) {
+    return (1.0 + clamp(lit, 0.0, 1.0) * 254.0) / 255.0;
+}
+
 void main() {
     if (passMode == 1 || passMode == 2) {
         bool inHouse = all(greaterThanEqual(vWorldPos, houseMin))
@@ -330,17 +348,9 @@ void main() {
         if (passMode == 2 && inHouse) discard;
     }
     vec3 n = normalize(vWorldNormal);
-    // Byte 0 is reserved for uncovered texels; bytes 1..255 map normal.y in [-1, 1]
-    // with byte 128 landing exactly at 0.5 (vertical wall, normal.y = 0).
-    float t = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-    float gEncoded = (1.0 + t * 254.0) / 255.0;
-    if (passMode == 3) {
-        outRG = vec4(0.0, gEncoded, 0.0, 1.0);
-        return;
-    }
     float ndotl = dot(n, sunDir);
     if (ndotl <= 0.001) {
-        outRG = vec4(0.0, gEncoded, 0.0, 1.0);
+        outR = vec4(encodeCovered(0.0), 0.0, 0.0, 1.0);
         return;
     }
     float sinTheta = sqrt(max(0.0, 1.0 - ndotl * ndotl));
@@ -349,7 +359,7 @@ void main() {
     vec4 clip = shadowMatrix * vec4(biasedPos, 1.0);
     vec3 proj = clip.xyz / clip.w * 0.5 + 0.5;
     if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
-        outRG = vec4(ndotl, gEncoded, 0.0, 1.0);
+        outR = vec4(encodeCovered(ndotl), 0.0, 0.0, 1.0);
         return;
     }
     float invDepth = 1.0 / max(depthRange, 0.1);
@@ -369,7 +379,7 @@ void main() {
         lit += tapZ <= mapDepth ? 1.0 : 0.0;
     }
     lit *= 0.0625;
-    outRG = vec4(clamp(ndotl * lit, 0.0, 1.0), gEncoded, 0.0, 1.0);
+    outR = vec4(encodeCovered(ndotl * lit), 0.0, 0.0, 1.0);
 }
 `;
 
@@ -391,14 +401,14 @@ uniform int inputLayer;
 uniform highp sampler2D inputTexture;
 #endif
 uniform int pageSize;
-out vec4 outRG;
+out vec4 outR;
 
-vec2 sampleAt(ivec2 p) {
+float sampleAt(ivec2 p) {
     ivec2 c = clamp(p, ivec2(0), ivec2(pageSize - 1));
     #ifdef FROM_ARRAY
-        return texelFetch(inputTexture, ivec3(c, inputLayer), 0).rg;
+        return texelFetch(inputTexture, ivec3(c, inputLayer), 0).r;
     #else
-        return texelFetch(inputTexture, c, 0).rg;
+        return texelFetch(inputTexture, c, 0).r;
     #endif
 }
 
@@ -412,34 +422,34 @@ const ivec2 RING4[8] = ivec2[8](
 
 void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
-    vec2 center = sampleAt(p);
-    if (center.g > 0.0) {
-        outRG = vec4(center, 0.0, 1.0);
+    float center = sampleAt(p);
+    if (center > 0.0) {
+        outR = vec4(center, 0.0, 0.0, 1.0);
         return;
     }
-    vec2 acc = vec2(0.0);
+    float acc = 0.0;
     float count = 0.0;
     for (int i = 0; i < 4; i++) {
-        vec2 s = sampleAt(p + RING1[i]);
-        if (s.g > 0.0) { acc += s; count += 1.0; }
+        float s = sampleAt(p + RING1[i]);
+        if (s > 0.0) { acc += s; count += 1.0; }
     }
-    if (count > 0.0) { outRG = vec4(acc / count, 0.0, 1.0); return; }
+    if (count > 0.0) { outR = vec4(acc / count, 0.0, 0.0, 1.0); return; }
     for (int i = 0; i < 4; i++) {
-        vec2 s = sampleAt(p + RING2[i]);
-        if (s.g > 0.0) { acc += s; count += 1.0; }
+        float s = sampleAt(p + RING2[i]);
+        if (s > 0.0) { acc += s; count += 1.0; }
     }
-    if (count > 0.0) { outRG = vec4(acc / count, 0.0, 1.0); return; }
+    if (count > 0.0) { outR = vec4(acc / count, 0.0, 0.0, 1.0); return; }
     for (int i = 0; i < 4; i++) {
-        vec2 s = sampleAt(p + RING3[i]);
-        if (s.g > 0.0) { acc += s; count += 1.0; }
+        float s = sampleAt(p + RING3[i]);
+        if (s > 0.0) { acc += s; count += 1.0; }
     }
-    if (count > 0.0) { outRG = vec4(acc / count, 0.0, 1.0); return; }
+    if (count > 0.0) { outR = vec4(acc / count, 0.0, 0.0, 1.0); return; }
     for (int i = 0; i < 8; i++) {
-        vec2 s = sampleAt(p + RING4[i]);
-        if (s.g > 0.0) { acc += s; count += 1.0; }
+        float s = sampleAt(p + RING4[i]);
+        if (s > 0.0) { acc += s; count += 1.0; }
     }
-    if (count > 0.0) { outRG = vec4(acc / count, 0.0, 1.0); return; }
-    outRG = vec4(0.0);
+    if (count > 0.0) { outR = vec4(acc / count, 0.0, 0.0, 1.0); return; }
+    outR = vec4(0.0);
 }
 `;
 
@@ -447,10 +457,10 @@ const BLIT_FRAGMENT = `
 precision highp float;
 precision highp int;
 uniform highp sampler2D inputTexture;
-out vec4 outRG;
+out vec4 outR;
 void main() {
-    vec2 s = texelFetch(inputTexture, ivec2(gl_FragCoord.xy), 0).rg;
-    outRG = vec4(s, 0.0, 1.0);
+    float s = texelFetch(inputTexture, ivec2(gl_FragCoord.xy), 0).r;
+    outR = vec4(s, 0.0, 0.0, 1.0);
 }
 `;
 
@@ -478,21 +488,18 @@ precision highp int;
 uniform highp sampler2DArray cacheTexture;
 uniform int inputLayer;
 uniform vec3 sunRgb;
-uniform vec3 fillBottom;
-uniform vec3 fillTop;
-uniform vec3 fillHorizon;
 flat in ivec2 source;
 flat in ivec2 origin;
 out vec4 color;
 void main() {
     ivec2 at = ivec2(gl_FragCoord.xy) - origin;
-    vec2 cached = texelFetch(cacheTexture, ivec3(source + at, inputLayer), 0).rg;
-    vec3 light = sunRgb * cached.r;
-    if (cached.g > 0.0) {
-        float t = clamp((cached.g * 255.0 - 1.0) / 254.0, 0.0, 1.0);
-        light += mix(fillBottom, fillTop, t) + fillHorizon * (4.0 * t * (1.0 - t));
+    float cached = texelFetch(cacheTexture, ivec3(source + at, inputLayer), 0).r;
+    if (cached <= 0.0) {
+        color = vec4(0.0);
+        return;
     }
-    color = vec4(light, 0.0);
+    float lit = clamp((cached * 255.0 - 1.0) / 254.0, 0.0, 1.0);
+    color = vec4(sunRgb * lit, 0.0);
 }
 `;
 
@@ -561,9 +568,9 @@ function preserveRenderer(renderer) {
 
 function makeCacheArray(page, depth) {
     return new WebGLArrayRenderTarget(page, page, Math.max(1, depth), {
-        format: THREE.RGFormat,
+        format: THREE.RedFormat,
         type: THREE.UnsignedByteType,
-        internalFormat: 'RG8',
+        internalFormat: 'R8',
         minFilter: THREE.NearestFilter,
         magFilter: THREE.NearestFilter,
         depthBuffer: false,
@@ -573,9 +580,9 @@ function makeCacheArray(page, depth) {
 
 function makePageScratch(page) {
     return new THREE.WebGLRenderTarget(page, page, {
-        format: THREE.RGFormat,
+        format: THREE.RedFormat,
         type: THREE.UnsignedByteType,
-        internalFormat: 'RG8',
+        internalFormat: 'R8',
         minFilter: THREE.NearestFilter,
         magFilter: THREE.NearestFilter,
         depthBuffer: false,
@@ -598,6 +605,32 @@ function makeShadowTarget(size) {
         stencilBuffer: false,
         depthTexture,
     });
+}
+
+// Detach the unused R8 color attachment from the shadow FBO and shrink its
+// backing storage to 1x1 when WebGL2 accepts a depth-only framebuffer.
+function stripShadowColorAttachment(renderer) {
+    const gl = renderer.getContext?.();
+    if (!gl || !gl.getFramebufferAttachmentParameter || !gl.drawBuffers
+        || !gl.framebufferTexture2D || !gl.bindTexture || !gl.texImage2D) {
+        return false;
+    }
+    const colorTex = gl.getFramebufferAttachmentParameter(
+        gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,
+    );
+    if (!colorTex) return false;
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+    gl.drawBuffers([gl.NONE]);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colorTex, 0);
+        gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+        return false;
+    }
+    const prevTex = gl.getParameter(gl.TEXTURE_BINDING_2D);
+    gl.bindTexture(gl.TEXTURE_2D, colorTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 1, 1, 0, gl.RED, gl.UNSIGNED_BYTE, null);
+    gl.bindTexture(gl.TEXTURE_2D, prevTex);
+    return true;
 }
 
 function planShadowRules(plan) {
@@ -833,6 +866,465 @@ function markTileRange(tileSet, pageIndex, uMin, vMin, uMax, vMax, pageSize) {
     }
 }
 
+// Barycentric coordinates (w0, w1, w2) of the closest point on 2D triangle (A, B, C)
+// to point (px, py). Handles degenerate / collinear triangles without NaN.
+function closestPointOnTriangle2D(px, py, ax, ay, bx, by, cx, cy, out) {
+    const abx = bx - ax, aby = by - ay;
+    const acx = cx - ax, acy = cy - ay;
+    const apx = px - ax, apy = py - ay;
+    const d1 = abx * apx + aby * apy;
+    const d2 = acx * apx + acy * apy;
+    if (d1 <= 0 && d2 <= 0) { out[0] = 1; out[1] = 0; out[2] = 0; return; }
+
+    const bpx = px - bx, bpy = py - by;
+    const d3 = abx * bpx + aby * bpy;
+    const d4 = acx * bpx + acy * bpy;
+    if (d3 >= 0 && d4 <= d3) { out[0] = 0; out[1] = 1; out[2] = 0; return; }
+
+    const vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0 && (d1 - d3) > 1e-18) {
+        const v = d1 / (d1 - d3);
+        out[0] = 1 - v; out[1] = v; out[2] = 0;
+        return;
+    }
+
+    const cpx = px - cx, cpy = py - cy;
+    const d5 = abx * cpx + aby * cpy;
+    const d6 = acx * cpx + acy * cpy;
+    if (d6 >= 0 && d5 <= d6) { out[0] = 0; out[1] = 0; out[2] = 1; return; }
+
+    const vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0 && (d2 - d6) > 1e-18) {
+        const w = d2 / (d2 - d6);
+        out[0] = 1 - w; out[1] = 0; out[2] = w;
+        return;
+    }
+
+    const va = d3 * d6 - d5 * d4;
+    const d43 = d4 - d3, d56 = d5 - d6;
+    if (va <= 0 && d43 >= 0 && d56 >= 0 && (d43 + d56) > 1e-18) {
+        const w = d43 / (d43 + d56);
+        out[0] = 0; out[1] = 1 - w; out[2] = w;
+        return;
+    }
+
+    const sum = va + vb + vc;
+    if (sum > 1e-18) {
+        const denom = 1 / sum;
+        const v = vb * denom;
+        const w = vc * denom;
+        out[0] = 1 - v - w; out[1] = v; out[2] = w;
+        return;
+    }
+
+    // Collinear/degenerate fallback: closest point among the 3 segments.
+    const edges = [
+        [ax, ay, bx, by, 0, 1],
+        [bx, by, cx, cy, 1, 2],
+        [cx, cy, ax, ay, 2, 0],
+    ];
+    let bestD = Infinity, b0 = 1, b1 = 0, b2 = 0;
+    for (const [x0, y0, x1, y1, i0, i1] of edges) {
+        const ex = x1 - x0, ey = y1 - y0;
+        const len2 = ex * ex + ey * ey;
+        const t = len2 > 1e-18 ? Math.max(0, Math.min(1, ((px - x0) * ex + (py - y0) * ey) / len2)) : 0;
+        const dx = px - (x0 + t * ex), dy = py - (y0 + t * ey);
+        const dist = dx * dx + dy * dy;
+        if (dist < bestD) {
+            bestD = dist;
+            b0 = b1 = b2 = 0;
+            if (i0 === 0) b0 = 1 - t; else if (i0 === 1) b1 = 1 - t; else b2 = 1 - t;
+            if (i1 === 0) b0 += t; else if (i1 === 1) b1 += t; else b2 += t;
+        }
+    }
+    out[0] = b0; out[1] = b1; out[2] = b2;
+}
+
+function segmentIntersectsBox2D(x0, y0, x1, y1, bx0, by0, bx1, by1) {
+    let t0 = 0, t1 = 1;
+    const dx = x1 - x0, dy = y1 - y0;
+    const clip = (p, q) => {
+        if (Math.abs(p) < 1e-12) return q >= -1e-9;
+        const r = q / p;
+        if (p < 0) {
+            if (r > t1) return false;
+            if (r > t0) t0 = r;
+        } else {
+            if (r < t0) return false;
+            if (r < t1) t1 = r;
+        }
+        return true;
+    };
+    return clip(-dx, x0 - bx0) && clip(dx, bx1 - x0)
+        && clip(-dy, y0 - by0) && clip(dy, by1 - y0)
+        && t0 <= t1 + 1e-9;
+}
+
+const _bary = [0, 0, 0];
+
+// Mark every texel centre strictly inside triangle (ax,ay)-(bx,by)-(cx,cy)
+// in the page's bitset so conservative points are never emitted for pixels
+// the triangle rasterizer will already cover.
+function markTriangleCovered(covered, page, d) {
+    const ax = d[6] * page, ay = d[7] * page;
+    const bx = d[14] * page, by = d[15] * page;
+    const cx = d[22] * page, cy = d[23] * page;
+    const area2 = Math.abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay));
+    if (area2 <= 1e-9) return;
+    const minY = Math.min(ay, by, cy), maxY = Math.max(ay, by, cy);
+    const iy0 = Math.max(0, Math.ceil(minY - 0.5));
+    const iy1 = Math.min(page - 1, Math.floor(maxY - 0.5));
+    if (iy0 > iy1) return;
+    const minX = Math.min(ax, bx, cx), maxX = Math.max(ax, bx, cx);
+    const ixMin = Math.max(0, Math.ceil(minX - 0.5));
+    const ixMax = Math.min(page - 1, Math.floor(maxX - 0.5));
+    if (ixMin > ixMax) return;
+
+    const e0y = by - ay, e1y = cy - by, e2y = ay - cy;
+    const e0x = bx - ax, e1x = cx - bx, e2x = ax - cx;
+    for (let iy = iy0; iy <= iy1; iy++) {
+        const py = iy + 0.5;
+        let xLeft = Infinity, xRight = -Infinity;
+        if ((ay <= py && by > py) || (by <= py && ay > py)) {
+            const x = ax + ((py - ay) / e0y) * e0x;
+            if (x < xLeft) xLeft = x;
+            if (x > xRight) xRight = x;
+        }
+        if ((by <= py && cy > py) || (cy <= py && by > py)) {
+            const x = bx + ((py - by) / e1y) * e1x;
+            if (x < xLeft) xLeft = x;
+            if (x > xRight) xRight = x;
+        }
+        if ((cy <= py && ay > py) || (ay <= py && cy > py)) {
+            const x = cx + ((py - cy) / e2y) * e2x;
+            if (x < xLeft) xLeft = x;
+            if (x > xRight) xRight = x;
+        }
+        if (xLeft > xRight) continue;
+        // Inset slightly so centres sitting on a shared edge (GPU tie-break) stay conservative.
+        let ix0 = Math.ceil(xLeft - 0.5 + 1e-5);
+        let ix1 = Math.floor(xRight - 0.5 - 1e-5);
+        if (ix0 < ixMin) ix0 = ixMin;
+        if (ix1 > ixMax) ix1 = ixMax;
+        const rowOff = iy * page;
+        for (let ix = ix0; ix <= ix1; ix++) {
+            const bit = rowOff + ix;
+            covered[bit >>> 5] |= 1 << (bit & 31);
+        }
+    }
+}
+
+// Emit one conservative point per uncovered texel touched by a thin/small triangle's UV shape,
+// staying strictly inside the triangle's own integer chart bounds.
+function emitThinTrianglePoints(pointMap, covered, page, tier, absArea, d) {
+    const ax = d[6] * page, ay = d[7] * page;
+    const bx = d[14] * page, by = d[15] * page;
+    const cx = d[22] * page, cy = d[23] * page;
+
+    const minX = Math.min(ax, bx, cx), maxX = Math.max(ax, bx, cx);
+    const minY = Math.min(ay, by, cy), maxY = Math.max(ay, by, cy);
+    const spanX = maxX - minX, spanY = maxY - minY;
+    const e0 = Math.hypot(bx - ax, by - ay);
+    const e1 = Math.hypot(cx - bx, cy - by);
+    const e2 = Math.hypot(ax - cx, ay - cy);
+    const maxEdge = Math.max(e0, e1, e2);
+    const signedArea2 = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+    const area2 = Math.abs(signedArea2);
+    const minAlt = maxEdge > 1e-9 ? area2 / maxEdge : 0;
+
+    if (minAlt >= THIN_ALTITUDE_TEXELS && spanX >= THIN_ALTITUDE_TEXELS && spanY >= THIN_ALTITUDE_TEXELS) {
+        return;
+    }
+
+    const wideX = spanX > 2 * EDGE_EPS;
+    const wideY = spanY > 2 * EDGE_EPS;
+    let ix0 = wideX ? Math.floor(minX + EDGE_EPS) : Math.floor(0.5 * (minX + maxX));
+    let ix1 = wideX ? Math.floor(maxX - EDGE_EPS) : ix0;
+    let iy0 = wideY ? Math.floor(minY + EDGE_EPS) : Math.floor(0.5 * (minY + maxY));
+    let iy1 = wideY ? Math.floor(maxY - EDGE_EPS) : iy0;
+    ix0 = Math.max(0, Math.min(page - 1, ix0));
+    ix1 = Math.max(0, Math.min(page - 1, ix1));
+    iy0 = Math.max(0, Math.min(page - 1, iy0));
+    iy1 = Math.max(0, Math.min(page - 1, iy1));
+
+    const epsX = wideX ? EDGE_EPS : 0;
+    const epsY = wideY ? EDGE_EPS : 0;
+
+    // Orient CCW for 2D SAT half-plane tests when non-degenerate.
+    const nonDegenerate = area2 > 1e-10;
+    let sx0 = ax, sy0 = ay, sx1 = bx, sy1 = by, sx2 = cx, sy2 = cy;
+    if (nonDegenerate && signedArea2 < 0) {
+        sx1 = cx; sy1 = cy; sx2 = bx; sy2 = by;
+    }
+    const ex0 = sx1 - sx0, ey0 = sy1 - sy0;
+    const ex1 = sx2 - sx1, ey1 = sy2 - sy1;
+    const ex2 = sx0 - sx2, ey2 = sy0 - sy2;
+
+    // For degenerate/collinear triangles, pick the longest edge as the segment.
+    let segX0 = ax, segY0 = ay, segX1 = bx, segY1 = by;
+    if (!nonDegenerate) {
+        if (e1 >= e0 && e1 >= e2) { segX0 = bx; segY0 = by; segX1 = cx; segY1 = cy; }
+        else if (e2 >= e0 && e2 >= e1) { segX0 = cx; segY0 = cy; segX1 = ax; segY1 = ay; }
+    }
+
+    const triPts = [[ax, ay], [bx, by], [cx, cy]];
+    const triEdges = [[ax, ay, bx, by], [bx, by, cx, cy], [cx, cy, ax, ay]];
+
+    for (let iy = iy0; iy <= iy1; iy++) {
+        const by0 = iy + epsY;
+        const by1 = iy + 1 - epsY;
+
+        // Clip triangle to row band [by0, by1] to get tight x-span in O(1).
+        let rowMinX = Infinity, rowMaxX = -Infinity;
+        for (let k = 0; k < 3; k++) {
+            const vx = triPts[k][0], vy = triPts[k][1];
+            if (vy >= by0 - 1e-7 && vy <= by1 + 1e-7) {
+                if (vx < rowMinX) rowMinX = vx;
+                if (vx > rowMaxX) rowMaxX = vx;
+            }
+        }
+        for (let k = 0; k < 3; k++) {
+            const px = triEdges[k][0], py = triEdges[k][1];
+            const qx = triEdges[k][2], qy = triEdges[k][3];
+            if ((py < by0 && qy < by0) || (py > by1 && qy > by1)) continue;
+            const dy = qy - py;
+            if (Math.abs(dy) > 1e-12) {
+                const t0 = (by0 - py) / dy;
+                if (t0 >= 0 && t0 <= 1) {
+                    const x = px + t0 * (qx - px);
+                    if (x < rowMinX) rowMinX = x;
+                    if (x > rowMaxX) rowMaxX = x;
+                }
+                const t1 = (by1 - py) / dy;
+                if (t1 >= 0 && t1 <= 1) {
+                    const x = px + t1 * (qx - px);
+                    if (x < rowMinX) rowMinX = x;
+                    if (x > rowMaxX) rowMaxX = x;
+                }
+            }
+        }
+        if (rowMinX > rowMaxX) continue;
+
+        let rx0 = rowMaxX - rowMinX > 2 * EDGE_EPS ? Math.floor(rowMinX + EDGE_EPS) : Math.floor(0.5 * (rowMinX + rowMaxX));
+        let rx1 = rowMaxX - rowMinX > 2 * EDGE_EPS ? Math.floor(rowMaxX - EDGE_EPS) : rx0;
+        if (rx0 < ix0) rx0 = ix0;
+        if (rx1 > ix1) rx1 = ix1;
+
+        for (let ix = rx0; ix <= rx1; ix++) {
+            const key = iy * page + ix;
+            if ((covered[key >>> 5] & (1 << (key & 31))) !== 0) continue;
+            const bx0 = ix + epsX;
+            const bx1 = ix + 1 - epsX;
+            let hit;
+            if (nonDegenerate) {
+                const m0x = -ey0 >= 0 ? bx1 : bx0, m0y = ex0 >= 0 ? by1 : by0;
+                const m1x = -ey1 >= 0 ? bx1 : bx0, m1y = ex1 >= 0 ? by1 : by0;
+                const m2x = -ey2 >= 0 ? bx1 : bx0, m2y = ex2 >= 0 ? by1 : by0;
+                hit = (ex0 * (m0y - sy0) - ey0 * (m0x - sx0) >= -1e-7)
+                    && (ex1 * (m1y - sy1) - ey1 * (m1x - sx1) >= -1e-7)
+                    && (ex2 * (m2y - sy2) - ey2 * (m2x - sx2) >= -1e-7);
+            } else {
+                hit = segmentIntersectsBox2D(segX0, segY0, segX1, segY1, bx0, by0, bx1, by1);
+            }
+            if (!hit) continue;
+
+            const tx = ix + 0.5, ty = iy + 0.5;
+            closestPointOnTriangle2D(tx, ty, ax, ay, bx, by, cx, cy, _bary);
+            const w0 = _bary[0], w1 = _bary[1], w2 = _bary[2];
+            const qx = w0 * ax + w1 * bx + w2 * cx;
+            const qy = w0 * ay + w1 * by + w2 * cy;
+            const distSq = (qx - tx) * (qx - tx) + (qy - ty) * (qy - ty);
+
+            const prev = pointMap.get(key);
+            if (prev) {
+                if (tier < prev.tier) continue;
+                if (tier === prev.tier) {
+                    if (distSq > prev.distSq + 1e-9) continue;
+                    if (Math.abs(distSq - prev.distSq) <= 1e-9 && absArea <= prev.absArea) continue;
+                }
+            }
+
+            let nx = w0 * d[3] + w1 * d[11] + w2 * d[19];
+            let ny = w0 * d[4] + w1 * d[12] + w2 * d[20];
+            let nz = w0 * d[5] + w1 * d[13] + w2 * d[21];
+            const nLen = Math.hypot(nx, ny, nz);
+            if (nLen > 1e-8) { nx /= nLen; ny /= nLen; nz /= nLen; }
+            else { nx = d[3]; ny = d[4]; nz = d[5]; }
+
+            pointMap.set(key, {
+                ix, iy, tier, distSq, absArea,
+                px: w0 * d[0] + w1 * d[8] + w2 * d[16],
+                py: w0 * d[1] + w1 * d[9] + w2 * d[17],
+                pz: w0 * d[2] + w1 * d[10] + w2 * d[18],
+                nx, ny, nz,
+            });
+        }
+    }
+}
+
+function pagePositionTransform(pageBox) {
+    if (!pageBox || pageBox.isEmpty()) {
+        return {
+            useInt16Pos: false,
+            posCenter: new THREE.Vector3(0, 0, 0),
+            posHalfExtent: new THREE.Vector3(1, 1, 1),
+        };
+    }
+    const size = pageBox.getSize(new THREE.Vector3());
+    const maxSpan = Math.max(size.x, size.y, size.z);
+    if (Number.isFinite(maxSpan) && maxSpan <= INT16_POS_MAX_SPAN) {
+        const posCenter = pageBox.getCenter(new THREE.Vector3());
+        const posHalfExtent = new THREE.Vector3(
+            Math.max(size.x * 0.5, 1e-6),
+            Math.max(size.y * 0.5, 1e-6),
+            Math.max(size.z * 0.5, 1e-6),
+        );
+        return {useInt16Pos: true, posCenter, posHalfExtent};
+    }
+    return {
+        useInt16Pos: false,
+        posCenter: new THREE.Vector3(0, 0, 0),
+        posHalfExtent: new THREE.Vector3(1, 1, 1),
+    };
+}
+
+function quantizeInt16(value, center, halfExtent) {
+    const n = (value - center) / halfExtent;
+    const c = n < -1 ? -1 : n > 1 ? 1 : n;
+    return Math.round(c * 32767);
+}
+
+function quantizeInt8(value) {
+    const c = value < -1 ? -1 : value > 1 ? 1 : value;
+    return Math.round(c * 127);
+}
+
+function quantizeUint16(value) {
+    const c = value < 0 ? 0 : value > 1 ? 1 : value;
+    return Math.round(c * 65535);
+}
+
+// Pack sorted page triangles with shared-vertex indexing and compact attributes:
+// Int16 normalized positions (or Float32 when span > ~75.7 m), Int8 normalized normals, Uint16 normalized UVs.
+function packSurfaceTriangles(list, transform) {
+    const triCount = list.length;
+    const rawVerts = triCount * 3;
+    const {useInt16Pos, posCenter, posHalfExtent} = transform;
+    const cx = posCenter.x, cy = posCenter.y, cz = posCenter.z;
+    const hx = posHalfExtent.x, hy = posHalfExtent.y, hz = posHalfExtent.z;
+
+    const posBuf = useInt16Pos ? new Int16Array(rawVerts * 3) : new Float32Array(rawVerts * 3);
+    const norBuf = new Int8Array(rawVerts * 3);
+    const uvBuf = new Uint16Array(rawVerts * 2);
+    const indices = new Uint32Array(rawVerts);
+
+    const capacity = 2 ** Math.ceil(Math.log2(Math.max(16, rawVerts * 2)));
+    const mask = capacity - 1;
+    const table = new Uint32Array(capacity); // stores vertexIndex + 1 (0 = empty)
+    const f32View = new Float32Array(3);
+    const u32View = new Uint32Array(f32View.buffer);
+    let uniqueCount = 0;
+
+    for (let t = 0; t < triCount; t++) {
+        const d = list[t].data;
+        for (let k = 0; k < 3; k++) {
+            const s = k * 8;
+            const qnx = quantizeInt8(d[s + 3]);
+            const qny = quantizeInt8(d[s + 4]);
+            const qnz = quantizeInt8(d[s + 5]);
+            const qu = quantizeUint16(d[s + 6]);
+            const qv = quantizeUint16(d[s + 7]);
+
+            let px, py, pz, hx0, hy0, hz0;
+            if (useInt16Pos) {
+                px = quantizeInt16(d[s], cx, hx);
+                py = quantizeInt16(d[s + 1], cy, hy);
+                pz = quantizeInt16(d[s + 2], cz, hz);
+                hx0 = px; hy0 = py; hz0 = pz;
+            } else {
+                px = Math.fround(d[s]);
+                py = Math.fround(d[s + 1]);
+                pz = Math.fround(d[s + 2]);
+                f32View[0] = px; f32View[1] = py; f32View[2] = pz;
+                hx0 = u32View[0]; hy0 = u32View[1]; hz0 = u32View[2];
+            }
+
+            let h = Math.imul(hx0, 73856093) ^ Math.imul(hy0, 19349663) ^ Math.imul(hz0, 83492791)
+                ^ Math.imul(qu, 2654435761) ^ Math.imul(qv, 2246822519)
+                ^ ((qnx & 0xff) | ((qny & 0xff) << 8) | ((qnz & 0xff) << 16));
+            let slot = (h ^ (h >>> 16)) & mask;
+            let found = -1;
+            while (table[slot] !== 0) {
+                const vi = table[slot] - 1;
+                const v3 = vi * 3, v2 = vi * 2;
+                if (posBuf[v3] === px && posBuf[v3 + 1] === py && posBuf[v3 + 2] === pz
+                    && norBuf[v3] === qnx && norBuf[v3 + 1] === qny && norBuf[v3 + 2] === qnz
+                    && uvBuf[v2] === qu && uvBuf[v2 + 1] === qv) {
+                    found = vi;
+                    break;
+                }
+                slot = (slot + 1) & mask;
+            }
+            if (found < 0) {
+                found = uniqueCount++;
+                const v3 = found * 3, v2 = found * 2;
+                posBuf[v3] = px; posBuf[v3 + 1] = py; posBuf[v3 + 2] = pz;
+                norBuf[v3] = qnx; norBuf[v3 + 1] = qny; norBuf[v3 + 2] = qnz;
+                uvBuf[v2] = qu; uvBuf[v2 + 1] = qv;
+                table[slot] = found + 1;
+            }
+            indices[t * 3 + k] = found;
+        }
+    }
+
+    const finalPos = posBuf.slice(0, uniqueCount * 3);
+    const finalNor = norBuf.slice(0, uniqueCount * 3);
+    const finalUv = uvBuf.slice(0, uniqueCount * 2);
+    const finalIndex = uniqueCount <= 65535 ? new Uint16Array(indices) : indices;
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(finalPos, 3, useInt16Pos));
+    geo.setAttribute('normal', new THREE.BufferAttribute(finalNor, 3, true));
+    geo.setAttribute('uv', new THREE.BufferAttribute(finalUv, 2, true));
+    geo.setIndex(new THREE.BufferAttribute(finalIndex, 1));
+    const bytes = finalPos.byteLength + finalNor.byteLength + finalUv.byteLength + finalIndex.byteLength;
+    return {geo, bytes, vertices: uniqueCount, triangles: triCount};
+}
+
+function packPointBuffer(entries, page, transform) {
+    const count = entries.length;
+    if (!count) return {geo: null, bytes: 0};
+    const {useInt16Pos, posCenter, posHalfExtent} = transform;
+    const cx = posCenter.x, cy = posCenter.y, cz = posCenter.z;
+    const hx = posHalfExtent.x, hy = posHalfExtent.y, hz = posHalfExtent.z;
+
+    const posBuf = useInt16Pos ? new Int16Array(count * 3) : new Float32Array(count * 3);
+    const norBuf = new Int8Array(count * 3);
+    const uvBuf = new Uint16Array(count * 2);
+    for (let i = 0; i < count; i++) {
+        const p = entries[i];
+        const v3 = i * 3, v2 = i * 2;
+        if (useInt16Pos) {
+            posBuf[v3] = quantizeInt16(p.px, cx, hx);
+            posBuf[v3 + 1] = quantizeInt16(p.py, cy, hy);
+            posBuf[v3 + 2] = quantizeInt16(p.pz, cz, hz);
+        } else {
+            posBuf[v3] = p.px; posBuf[v3 + 1] = p.py; posBuf[v3 + 2] = p.pz;
+        }
+        norBuf[v3] = quantizeInt8(p.nx);
+        norBuf[v3 + 1] = quantizeInt8(p.ny);
+        norBuf[v3 + 2] = quantizeInt8(p.nz);
+        uvBuf[v2] = quantizeUint16((p.ix + 0.5) / page);
+        uvBuf[v2 + 1] = quantizeUint16((p.iy + 0.5) / page);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(posBuf, 3, useInt16Pos));
+    geo.setAttribute('normal', new THREE.BufferAttribute(norBuf, 3, true));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvBuf, 2, true));
+    const bytes = posBuf.byteLength + norBuf.byteLength + uvBuf.byteLength;
+    return {geo, bytes};
+}
+
 function buildSurfacePages(scene, manifest) {
     const {page, pages} = manifest;
     const buckets = Array.from({length: pages}, () => []);
@@ -848,7 +1340,7 @@ function buildSurfacePages(scene, manifest) {
     function visit(node) {
         const d = node.userData || {};
         if (transientBakeNode(node) || node.name === 'gableCut' || node.name === 'Baked depth pass'
-            || d.ghost || d.pendingImport || d.mobileRobot || d.twinMower
+            || d.ghost || d.pendingImport || d.mobileRobot || d.twinMower || d.noBake
             || node.material?.userData?.bakedFrame) return;
         const geometry = node.geometry;
         if (node.isMesh && hasChartAttributes(geometry)
@@ -876,6 +1368,11 @@ function buildSurfacePages(scene, manifest) {
                     const u0 = uv3Attr.getX(i0), v0 = uv3Attr.getY(i0);
                     const u1 = uv3Attr.getX(i1), v1 = uv3Attr.getY(i1);
                     const u2 = uv3Attr.getX(i2), v2 = uv3Attr.getY(i2);
+                    if (!Number.isFinite(u0) || !Number.isFinite(v0) || !Number.isFinite(u1)
+                        || !Number.isFinite(v1) || !Number.isFinite(u2) || !Number.isFinite(v2)) continue;
+                    const uMin = Math.min(u0, u1, u2), uMax = Math.max(u0, u1, u2);
+                    const vMin = Math.min(v0, v1, v2), vMax = Math.max(v0, v1, v2);
+                    if (uMax < 0 || uMin > 1 || vMax < 0 || vMin > 1) continue;
                     const uvArea = (u1 - u0) * (v2 - v0) - (u2 - u0) * (v1 - v0);
 
                     p0.fromBufferAttribute(posAttr, i0);
@@ -898,12 +1395,7 @@ function buildSurfacePages(scene, manifest) {
 
                     pageBoxes[pageIndex].expandByPoint(p0).expandByPoint(p1).expandByPoint(p2);
                     receiverBox.expandByPoint(p0).expandByPoint(p1).expandByPoint(p2);
-                    markTileRange(
-                        coveredTiles, pageIndex,
-                        Math.min(u0, u1, u2), Math.min(v0, v1, v2),
-                        Math.max(u0, u1, u2), Math.max(v0, v1, v2),
-                        page,
-                    );
+                    markTileRange(coveredTiles, pageIndex, uMin, vMin, uMax, vMax, page);
 
                     // Priority: 0 = UV-backfacing twin (drawn first), 1 = cut wall, 2 = full/host (drawn last).
                     const tier = uvArea < -1e-12 ? 0 : isCut ? 1 : 2;
@@ -926,41 +1418,74 @@ function buildSurfacePages(scene, manifest) {
     visit(scene);
 
     const geometries = [];
+    const pointGeometries = [];
+    const transforms = [];
     let bufferBytes = 0;
+    let totalTriangles = 0;
+    let totalConservativePoints = 0;
+
     for (let p = 0; p < pages; p++) {
         const list = buckets[p];
-        if (!list.length) { geometries.push(null); continue; }
+        const transform = pagePositionTransform(pageBoxes[p]);
+        transforms.push(transform);
+        if (!list.length) {
+            geometries.push(null);
+            pointGeometries.push(null);
+            continue;
+        }
         // Painter's order: lower priority drawn first; within a tier, larger UV area
         // drawn last so broad host charts overwrite small clamped proxy slivers.
         list.sort((a, b) => a.tier - b.tier || a.absArea - b.absArea);
-        const verts = list.length * 3;
-        const positions = new Float32Array(verts * 3);
-        const normals = new Float32Array(verts * 3);
-        const uvs = new Float32Array(verts * 2);
+
+        const covered = new Uint32Array((page * page + 31) >>> 5);
         for (let t = 0; t < list.length; t++) {
-            const d = list[t].data;
-            for (let k = 0; k < 3; k++) {
-                const v = t * 3 + k, s = k * 8;
-                positions[v * 3] = d[s]; positions[v * 3 + 1] = d[s + 1]; positions[v * 3 + 2] = d[s + 2];
-                normals[v * 3] = d[s + 3]; normals[v * 3 + 1] = d[s + 4]; normals[v * 3 + 2] = d[s + 5];
-                uvs[v * 2] = d[s + 6]; uvs[v * 2 + 1] = d[s + 7];
-            }
+            markTriangleCovered(covered, page, list[t].data);
         }
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-        geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-        geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-        bufferBytes += positions.byteLength + normals.byteLength + uvs.byteLength;
-        geometries.push(geo);
+
+        const pointMap = new Map();
+        for (let t = 0; t < list.length; t++) {
+            const item = list[t];
+            emitThinTrianglePoints(pointMap, covered, page, item.tier, item.absArea, item.data);
+        }
+
+        const packedTris = packSurfaceTriangles(list, transform);
+        geometries.push(packedTris.geo);
+        bufferBytes += packedTris.bytes;
+        totalTriangles += packedTris.triangles;
+
+        if (pointMap.size > 0) {
+            const packedPts = packPointBuffer([...pointMap.values()], page, transform);
+            pointGeometries.push(packedPts.geo);
+            bufferBytes += packedPts.bytes;
+            totalConservativePoints += pointMap.size;
+        } else {
+            pointGeometries.push(null);
+        }
     }
-    return {geometries, pageBoxes, receiverBox, coveredTiles, bufferBytes};
+    return {
+        geometries,
+        pointGeometries,
+        transforms,
+        pageBoxes,
+        receiverBox,
+        coveredTiles,
+        bufferBytes,
+        totalTriangles,
+        totalConservativePoints,
+    };
 }
 
 async function buildVertexPages(scene, plan, points, manifest, receiverBox, coveredTiles) {
     const {page, pages, vertexPages = 0} = manifest;
     const pageBoxes = Array.from({length: vertexPages}, () => new THREE.Box3());
     if (!vertexPages || !points || !manifest.models?.length) {
-        return {geometries: new Array(vertexPages).fill(null), pageBoxes, bufferBytes: 0, totalPoints: 0};
+        return {
+            geometries: new Array(vertexPages).fill(null),
+            transforms: Array.from({length: vertexPages}, () => pagePositionTransform(null)),
+            pageBoxes,
+            bufferBytes: 0,
+            totalPoints: 0,
+        };
     }
     const bound = await applyPoints(scene, plan || {}, points, manifest.models, {
         attributes: () => ['position', 'normal'],
@@ -1039,37 +1564,28 @@ async function buildVertexPages(scene, plan, points, manifest, receiverBox, cove
         const vp = Math.floor(id / pageArea);
         if (vp < 0 || vp >= vertexPages) continue;
         const within = id % pageArea;
-        const x = within % page, y = Math.floor(within / page);
-        buckets[vp].push({x, y, ...entry});
+        const ix = within % page, iy = Math.floor(within / page);
+        buckets[vp].push({ix, iy, ...entry});
         ptVec.set(entry.px, entry.py, entry.pz);
         pageBoxes[vp].expandByPoint(ptVec);
         receiverBox.expandByPoint(ptVec);
-        const tile = (pages + vp) * tilesPerPage + Math.floor(y / TILE) * across + Math.floor(x / TILE);
+        const tile = (pages + vp) * tilesPerPage + Math.floor(iy / TILE) * across + Math.floor(ix / TILE);
         coveredTiles.add(tile);
     }
 
     const geometries = [];
+    const transforms = [];
     let bufferBytes = 0;
     for (let vp = 0; vp < vertexPages; vp++) {
         const list = buckets[vp];
+        const transform = pagePositionTransform(pageBoxes[vp]);
+        transforms.push(transform);
         if (!list.length) { geometries.push(null); continue; }
-        const positions = new Float32Array(list.length * 3);
-        const normals = new Float32Array(list.length * 3);
-        const uvs = new Float32Array(list.length * 2);
-        for (let i = 0; i < list.length; i++) {
-            const p = list[i];
-            positions[i * 3] = p.px; positions[i * 3 + 1] = p.py; positions[i * 3 + 2] = p.pz;
-            normals[i * 3] = p.nx; normals[i * 3 + 1] = p.ny; normals[i * 3 + 2] = p.nz;
-            uvs[i * 2] = (p.x + 0.5) / page; uvs[i * 2 + 1] = (p.y + 0.5) / page;
-        }
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-        geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-        geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-        bufferBytes += positions.byteLength + normals.byteLength + uvs.byteLength;
-        geometries.push(geo);
+        const packed = packPointBuffer(list, page, transform);
+        bufferBytes += packed.bytes;
+        geometries.push(packed.geo);
     }
-    return {geometries, pageBoxes, bufferBytes, totalPoints: pointMap.size};
+    return {geometries, transforms, pageBoxes, bufferBytes, totalPoints: pointMap.size};
 }
 
 function fitShadowCamera(camera, targetBox, casterBox, sunDir, shadowSize, margin = 0.5) {
@@ -1151,9 +1667,6 @@ function makeDirectPass(cacheTexture) {
             targetSize: {value: SIDE},
             tileSize: {value: TILE},
             sunRgb: {value: new THREE.Vector3()},
-            fillBottom: {value: new THREE.Vector3()},
-            fillTop: {value: new THREE.Vector3()},
-            fillHorizon: {value: new THREE.Vector3()},
         },
         depthTest: false,
         depthWrite: false,
@@ -1221,6 +1734,8 @@ function makeRasterMaterial(pointMode) {
             shadowUp: {value: new THREE.Vector3(0, 1, 0)},
             houseMin: {value: new THREE.Vector3(-Infinity, -Infinity, -Infinity)},
             houseMax: {value: new THREE.Vector3(Infinity, Infinity, Infinity)},
+            posCenter: {value: new THREE.Vector3(0, 0, 0)},
+            posHalfExtent: {value: new THREE.Vector3(1, 1, 1)},
             passMode: {value: 0},
             depthRange: {value: 100},
             shadowExtent: {value: 10},
@@ -1235,6 +1750,14 @@ function makeRasterMaterial(pointMode) {
         toneMapped: false,
         blending: THREE.NoBlending,
     });
+}
+
+function makeDummyRasterGeometry() {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Int16Array(9), 3, true));
+    geo.setAttribute('normal', new THREE.BufferAttribute(new Int8Array([0, 127, 0, 0, 127, 0, 0, 127, 0]), 3, true));
+    geo.setAttribute('uv', new THREE.BufferAttribute(new Uint16Array(6), 2, true));
+    return geo;
 }
 
 export function createDaylight({
@@ -1276,11 +1799,14 @@ export function createDaylight({
     });
 
     let current = daylightLook({look: null, share});
-    let cacheActive = null, cachePending = null, shadowTarget = null, pageScratch = null;
+    let cacheActive = null, cacheReady = false, shadowTarget = null, shadowInitialized = false;
+    let shadowDepthOnly = true, pageScratch = null;
     let activeSunDir = null;
-    let setupState = null; // null | {ready, promise, error, casters, surface, vertex, houseBox, yardBox, twoPass, pageKinds, coveredTiles}
-    let job = null;        // null | {sunDir, normalOnly, phase, pageIndex, startedAt, totalMs, largestStepMs, pageMs, shadowDraws, shadowTriangles, shadowPasses}
-    let dirtySun = true;
+    let setupState = null;
+    let warmupPromise = null;
+    let needsWarmup = false;
+    let job = null;
+    let dirtySun = false;
     let disposed = false, lost = false;
 
     const metrics = {
@@ -1298,9 +1824,6 @@ export function createDaylight({
     function syncDirectUniforms() {
         const u = directPass.material.uniforms;
         u.sunRgb.value.set(current.sun.rgb[0], current.sun.rgb[1], current.sun.rgb[2]);
-        u.fillBottom.value.set(current.fill.scaledBottom[0], current.fill.scaledBottom[1], current.fill.scaledBottom[2]);
-        u.fillTop.value.set(current.fill.scaledTop[0], current.fill.scaledTop[1], current.fill.scaledTop[2]);
-        u.fillHorizon.value.set(current.fill.scaledHorizon[0], current.fill.scaledHorizon[1], current.fill.scaledHorizon[2]);
         u.cacheTexture.value = cacheActive?.texture ?? null;
     }
     syncDirectUniforms();
@@ -1310,14 +1833,41 @@ export function createDaylight({
             shadowTarget.depthTexture?.dispose();
             shadowTarget.dispose();
             shadowTarget = null;
+            shadowInitialized = false;
         }
         if (pageScratch) {
             pageScratch.dispose();
             pageScratch = null;
         }
-        if (cachePending) {
-            cachePending.dispose();
-            cachePending = null;
+    }
+
+    async function warmShaders(casters) {
+        if (disposed || lost || !renderer.compileAsync) return;
+        const dummyGeo = makeDummyRasterGeometry();
+        const dummySurfaceScene = new THREE.Scene();
+        dummySurfaceScene.add(new THREE.Mesh(dummyGeo, surfaceRasterMat));
+        const dummyPointScene = new THREE.Scene();
+        dummyPointScene.add(new THREE.Points(dummyGeo, pointRasterMat));
+        let promises;
+        try {
+            promises = preserve(() => {
+                const gl = renderer.getContext?.();
+                if (gl?.isContextLost?.()) return [];
+                const list = [];
+                if (casters?.shadowScene?.children?.length) {
+                    list.push(renderer.compileAsync(casters.shadowScene, shadowCam));
+                }
+                list.push(renderer.compileAsync(dummySurfaceScene, orthoCam));
+                list.push(renderer.compileAsync(dummyPointScene, orthoCam));
+                list.push(renderer.compileAsync(dilate2D.scene, orthoCam));
+                list.push(renderer.compileAsync(dilateArray.scene, orthoCam));
+                list.push(renderer.compileAsync(blitPass.scene, orthoCam));
+                list.push(renderer.compileAsync(directPass.scene, orthoCam));
+                return list;
+            });
+            await Promise.all(promises);
+        } finally {
+            dummyGeo.dispose();
         }
     }
 
@@ -1325,12 +1875,14 @@ export function createDaylight({
         const state = {ready: false, error: null, promise: null};
         setupState = state;
         state.promise = (async () => {
+            await Promise.resolve();
+            if (disposed || setupState !== state) return;
             const casters = buildShadowCasters(scene, plan);
             const surface = buildSurfacePages(scene, manifest);
             const vertex = await buildVertexPages(scene, plan, points, manifest, surface.receiverBox, surface.coveredTiles);
             if (disposed || setupState !== state) {
                 casters.dispose();
-                for (const g of [...surface.geometries, ...vertex.geometries]) g?.dispose();
+                for (const g of [...surface.geometries, ...surface.pointGeometries, ...vertex.geometries]) g?.dispose();
                 return;
             }
             const houseBox = casters.houseBox.clone();
@@ -1350,6 +1902,7 @@ export function createDaylight({
             // Classify each page: 0 = empty, 1 = house only, 2 = yard only, 3 = mixed (straddles houseBox).
             const allBoxes = [...surface.pageBoxes, ...vertex.pageBoxes];
             const allGeos = [...surface.geometries, ...vertex.geometries];
+            const pageTransforms = [...surface.transforms, ...vertex.transforms];
             const pageKinds = allBoxes.map((box, idx) => {
                 if (!allGeos[idx] || box.isEmpty()) return 0;
                 if (!twoPass) return 1;
@@ -1359,15 +1912,38 @@ export function createDaylight({
                 return intersectsHouse ? 3 : 2;
             });
 
-            // Wrap each page's static geometry in a tiny reusable Scene for single-draw rasterization.
+            // Wrap each page's static geometry in a reusable Scene.
+            // Conservative thin-triangle points draw BEFORE triangles (renderOrder 0 vs 1)
+            // so a real covered texel always wins.
             const pageScenes = allGeos.map((geo, idx) => {
                 if (!geo) return null;
                 const s = new THREE.Scene();
-                const obj = idx < pages ? new THREE.Mesh(geo, surfaceRasterMat) : new THREE.Points(geo, pointRasterMat);
-                obj.frustumCulled = false;
-                s.add(obj);
+                if (idx < pages) {
+                    const ptGeo = surface.pointGeometries[idx];
+                    if (ptGeo) {
+                        const pts = new THREE.Points(ptGeo, pointRasterMat);
+                        pts.frustumCulled = false;
+                        pts.renderOrder = 0;
+                        s.add(pts);
+                    }
+                    const mesh = new THREE.Mesh(geo, surfaceRasterMat);
+                    mesh.frustumCulled = false;
+                    mesh.renderOrder = 1;
+                    s.add(mesh);
+                } else {
+                    const pts = new THREE.Points(geo, pointRasterMat);
+                    pts.frustumCulled = false;
+                    s.add(pts);
+                }
                 return s;
             });
+
+            await warmShaders(casters);
+            if (disposed || setupState !== state) {
+                casters.dispose();
+                for (const g of [...surface.geometries, ...surface.pointGeometries, ...vertex.geometries]) g?.dispose();
+                return;
+            }
 
             Object.assign(state, {
                 ready: true,
@@ -1375,7 +1951,9 @@ export function createDaylight({
                 surface,
                 vertex,
                 pageScenes,
+                pageTransforms,
                 pageKinds,
+                uploadedPages: new Uint8Array(totalPages),
                 houseBox,
                 yardBox,
                 twoPass,
@@ -1394,17 +1972,16 @@ export function createDaylight({
     }
 
     function startJob() {
-        const normalOnly = !current.sun.direction || current.sun.direction[1] <= 0 || rgbZero(current.sun.rgb);
-        const sunDir = normalOnly ? null : [...current.sun.direction];
+        const sunDir = [...current.sun.direction];
         dirtySun = false;
-        cachePending ??= makeCacheArray(page, totalPages);
-        if (!normalOnly) shadowTarget ??= makeShadowTarget(shadowSize);
+        cacheActive ??= makeCacheArray(page, totalPages);
+        shadowTarget ??= makeShadowTarget(shadowSize);
         if (pages > 0) pageScratch ??= makePageScratch(page);
         job = {
             sunDir,
-            normalOnly,
-            phase: normalOnly ? 'normal' : 'house-shadow',
+            phase: 'house-shadow',
             pageIndex: 0,
+            mixedTouched: false,
             totalMs: 0,
             largestStepMs: 0,
             pageMs: new Array(totalPages).fill(0),
@@ -1418,10 +1995,18 @@ export function createDaylight({
         const {casters} = setupState;
         const fit = fitShadowCamera(shadowCam, targetBox, casters.casterBox, job.sunDir, shadowSize);
         renderer.setRenderTarget(shadowTarget);
-        renderer.state.buffers.color.setMask(true);
+        if (!shadowInitialized) {
+            shadowInitialized = true;
+            shadowDepthOnly = stripShadowColorAttachment(renderer);
+        }
         renderer.state.buffers.depth.setMask(true);
-        renderer.setClearColor(0, 1);
-        renderer.clear(true, true, false);
+        if (shadowDepthOnly) {
+            renderer.clear(false, true, false);
+        } else {
+            renderer.state.buffers.color.setMask(true);
+            renderer.setClearColor(0, 1);
+            renderer.clear(true, true, false);
+        }
         const beforeCalls = renderer.info?.render?.calls ?? 0;
         const beforeTris = renderer.info?.render?.triangles ?? 0;
         renderer.render(casters.shadowScene, shadowCam);
@@ -1459,10 +2044,14 @@ export function createDaylight({
     function rasterPage(idx, passMode, dilateNow) {
         const pageScene = setupState.pageScenes[idx];
         const isSurface = idx < pages;
-        const mat = isSurface ? surfaceRasterMat : pointRasterMat;
-        mat.uniforms.passMode.value = passMode;
+        const xform = setupState.pageTransforms[idx];
+        for (const mat of [surfaceRasterMat, pointRasterMat]) {
+            mat.uniforms.passMode.value = passMode;
+            mat.uniforms.posCenter.value.copy(xform.posCenter);
+            mat.uniforms.posHalfExtent.value.copy(xform.posHalfExtent);
+        }
         if (!pageScene) {
-            clearLayer(cachePending, idx);
+            clearLayer(cacheActive, idx);
             return;
         }
         if (isSurface && dilateNow) {
@@ -1472,60 +2061,70 @@ export function createDaylight({
             renderer.clear(true, false, false);
             renderer.render(pageScene, orthoCam);
             dilate2D.material.uniforms.inputTexture.value = pageScratch.texture;
-            renderer.setRenderTarget(cachePending, idx, 0);
+            renderer.setRenderTarget(cacheActive, idx, 0);
             renderer.render(dilate2D.scene, orthoCam);
         } else {
-            renderer.setRenderTarget(cachePending, idx, 0);
-            if (passMode !== 2 || setupState.pageKinds[idx] === 2) {
+            renderer.setRenderTarget(cacheActive, idx, 0);
+            const shouldClear = isSurface
+                ? (passMode !== 2 || setupState.pageKinds[idx] === 2)
+                : (!cacheReady || passMode !== 2) && (passMode !== 2 || setupState.pageKinds[idx] === 2);
+            if (shouldClear) {
                 renderer.state.buffers.color.setMask(true);
                 renderer.setClearColor(0, 0);
                 renderer.clear(true, false, false);
+            }
+            if (isSurface && passMode === 1 && setupState.pageKinds[idx] === 3) {
+                job.mixedTouched = true;
             }
             renderer.render(pageScene, orthoCam);
         }
     }
 
     function dilateMixedPage(idx) {
-        dilateArray.material.uniforms.inputTexture.value = cachePending.texture;
+        dilateArray.material.uniforms.inputTexture.value = cacheActive.texture;
         dilateArray.material.uniforms.inputLayer.value = idx;
         renderer.setRenderTarget(pageScratch);
         renderer.render(dilateArray.scene, orthoCam);
         blitPass.material.uniforms.inputTexture.value = pageScratch.texture;
-        renderer.setRenderTarget(cachePending, idx, 0);
+        renderer.setRenderTarget(cacheActive, idx, 0);
         renderer.render(blitPass.scene, orthoCam);
     }
 
     function finishJob() {
-        const oldActive = cacheActive;
-        cacheActive = cachePending;
-        cachePending = null;
-        if (oldActive) oldActive.dispose();
-        if (!job.normalOnly) activeSunDir = job.sunDir;
+        cacheReady = true;
+        activeSunDir = job.sunDir;
         releaseTransient();
         syncDirectUniforms();
 
-        metrics.redraws += job.normalOnly ? 0 : 1;
+        metrics.redraws += 1;
         metrics.shadowDraws = job.shadowDraws;
         metrics.shadowTriangles = job.shadowTriangles;
         metrics.shadowPasses = job.shadowPasses;
         metrics.lastRedrawMs = job.totalMs;
         metrics.largestStepMs = job.largestStepMs;
         metrics.pageMs = job.pageMs;
-        const swappedSun = !job.normalOnly;
         job = null;
-        onChange?.({type: 'swapped', swapped: true, sun: swappedSun, tiles: setupState.coveredTiles});
+        onChange?.({type: 'swapped', swapped: true, sun: true, tiles: setupState.coveredTiles});
     }
 
     function step({still = true} = {}) {
         if (disposed) return false;
         if (setupState?.error) throw setupState.error;
         if (lost) return true;
-        if (!still) return Boolean(!setupState?.ready || dirtySun || job);
+        const wantsSun = sunActiveFor(current);
+        if (!wantsSun && !job) return false;
+        if (!still) return Boolean(!setupState?.ready || warmupPromise || dirtySun || job);
         if (!setupState) {
             beginSetup();
             return true;
         }
         if (!setupState.ready) return true;
+        if (needsWarmup) {
+            needsWarmup = false;
+            warmupPromise = warmShaders(setupState.casters).finally(() => { warmupPromise = null; });
+            return true;
+        }
+        if (warmupPromise) return true;
         if (!job) {
             if (!dirtySun) return false;
             startJob();
@@ -1533,17 +2132,7 @@ export function createDaylight({
 
         const stepStart = performance.now();
         preserve(() => {
-            if (job.phase === 'normal') {
-                let done = 0;
-                while (job.pageIndex < totalPages && done < pagesPerStep) {
-                    const p = job.pageIndex++;
-                    const t0 = performance.now();
-                    rasterPage(p, 3, p < pages);
-                    job.pageMs[p] += performance.now() - t0;
-                    done++;
-                }
-                if (job.pageIndex >= totalPages) job.phase = 'finish';
-            } else if (job.phase === 'house-shadow') {
+            if (job.phase === 'house-shadow') {
                 const targetBox = setupState.twoPass ? setupState.houseBox : setupState.yardBox;
                 renderShadowPass(targetBox, HOUSE_LIGHT_TEXEL_M);
                 job.phase = 'house-pages';
@@ -1553,6 +2142,7 @@ export function createDaylight({
                 while (job.pageIndex < totalPages && done < pagesPerStep) {
                     const p = job.pageIndex++;
                     const kind = setupState.pageKinds[p];
+                    const firstUpload = kind !== 2 && kind !== 0 && !setupState.uploadedPages[p];
                     const t0 = performance.now();
                     if (!setupState.twoPass) {
                         rasterPage(p, 0, p < pages);
@@ -1562,10 +2152,17 @@ export function createDaylight({
                         // Mixed page: raw write now; yard pass adds outside pixels before dilation.
                         rasterPage(p, 1, false);
                     } else if (kind === 0) {
-                        clearLayer(cachePending, p);
+                        clearLayer(cacheActive, p);
                     }
                     job.pageMs[p] += performance.now() - t0;
-                    if (kind !== 2) done++;
+                    if (kind !== 2) {
+                        done++;
+                        if (firstUpload) {
+                            setupState.uploadedPages[p] = 1;
+                            // Spread initial buffer uploads to one page per step.
+                            break;
+                        }
+                    }
                 }
                 if (job.pageIndex >= totalPages) {
                     job.phase = setupState.twoPass ? 'yard-shadow' : 'finish';
@@ -1581,11 +2178,16 @@ export function createDaylight({
                     const p = job.pageIndex++;
                     const kind = setupState.pageKinds[p];
                     if (kind === 2 || kind === 3) {
+                        const firstUpload = !setupState.uploadedPages[p];
                         const t0 = performance.now();
                         rasterPage(p, 2, kind === 2 && p < pages);
                         if (kind === 3 && p < pages) dilateMixedPage(p);
                         job.pageMs[p] += performance.now() - t0;
                         done++;
+                        if (firstUpload) {
+                            setupState.uploadedPages[p] = 1;
+                            break;
+                        }
                     }
                 }
                 if (job.pageIndex >= totalPages) job.phase = 'finish';
@@ -1617,28 +2219,35 @@ export function createDaylight({
                 moonDirection: input?.moonDirection,
                 moonFraction: input?.moonFraction ?? 0,
             });
-        const colorChanged = rgbChanged(current.sun.rgb, next.sun.rgb)
-            || rgbChanged(current.fill.scaledTop, next.fill.scaledTop)
-            || rgbChanged(current.fill.scaledBottom, next.fill.scaledBottom)
-            || rgbChanged(current.fill.scaledHorizon, next.fill.scaledHorizon);
-
-        const wantsSun = Boolean(next.sun.direction && next.sun.direction[1] > 0 && !rgbZero(next.sun.rgb));
-        const referenceDir = job && !job.normalOnly ? job.sunDir : activeSunDir;
+        const colorChanged = rgbChanged(current.sun.rgb, next.sun.rgb);
+        const wantsSun = sunActiveFor(next);
+        const referenceDir = job ? job.sunDir : activeSunDir;
         const sunMoved = wantsSun && (!referenceDir || sunMovedBeyondThreshold(next.sun.direction, referenceDir));
 
         current = next;
         syncDirectUniforms();
 
-        if (sunMoved) {
+        if (!wantsSun) {
+            dirtySun = false;
+            if (job) {
+                if (job.mixedTouched) {
+                    activeSunDir = null;
+                    cacheReady = false;
+                }
+                job = null;
+                releaseTransient();
+            }
+        } else if (sunMoved) {
             dirtySun = true;
             if (job) {
-                // Restart in-flight redraw for the new sun direction; keep cacheActive intact.
+                if (job.mixedTouched) activeSunDir = null;
                 job = null;
             }
-        } else if (!cacheActive && !job) {
+        } else if (!cacheReady && !job) {
             dirtySun = true;
         }
-        if (colorChanged && cacheActive) {
+
+        if (colorChanged && cacheReady) {
             onChange?.({type: 'color', colorChanged: true, tiles: setupState?.coveredTiles});
         }
         return {sunMoved, colorChanged};
@@ -1646,12 +2255,8 @@ export function createDaylight({
 
     function direct({renderer: sumRenderer, slots}) {
         metrics.directCalls++;
-        if (disposed || !cacheActive || !slots?.length) return;
-        const hasSun = !rgbZero(current.sun.rgb);
-        const hasFill = !rgbZero(current.fill.scaledTop)
-            || !rgbZero(current.fill.scaledBottom)
-            || !rgbZero(current.fill.scaledHorizon);
-        if (!hasSun && !hasFill) return;
+        if (disposed || !cacheReady || !cacheActive || !slots?.length) return;
+        if (rgbZero(current.sun.rgb)) return;
 
         const data = directPass.data.array;
         const uniforms = directPass.material.uniforms;
@@ -1680,14 +2285,16 @@ export function createDaylight({
         lost = true;
         job = null;
         activeSunDir = null;
-        dirtySun = true;
+        cacheReady = false;
+        needsWarmup = true;
+        if (setupState?.uploadedPages) setupState.uploadedPages.fill(0);
         if (cacheActive) { cacheActive.dispose(); cacheActive = null; }
         releaseTransient();
     }
 
     function contextRestored() {
         lost = false;
-        dirtySun = true;
+        if (sunActiveFor(current)) dirtySun = true;
         onChange?.({type: 'restored'});
     }
 
@@ -1698,18 +2305,23 @@ export function createDaylight({
         direct,
         update,
         step,
-        get ready() { return Boolean(cacheActive && !disposed && !lost); },
-        get settled() { return Boolean(cacheActive && !disposed && !lost && !dirtySun && !job); },
+        get ready() {
+            if (disposed || lost) return false;
+            return sunActiveFor(current) ? cacheReady : true;
+        },
+        get settled() {
+            if (disposed || lost) return false;
+            return sunActiveFor(current) ? Boolean(cacheReady && !dirtySun && !job) : !job;
+        },
         get tiles() { return setupState?.coveredTiles ?? new Uint32Array(0); },
         get current() { return current; },
         stats() {
-            const cacheBytes = page * page * totalPages * 2;
-            const shadowBytes = shadowSize * shadowSize * 5; // 4B Depth24/32 + 1B R8 dummy color
-            const scratchBytes = pages > 0 ? page * page * 2 : 0;
+            const cacheBytes = page * page * totalPages;
+            const shadowBytes = shadowSize * shadowSize * (shadowDepthOnly ? 4 : 5);
+            const scratchBytes = pages > 0 ? page * page : 0;
             const receiverBuffers = setupState?.receiverBytes ?? 0;
             const instanceBuffers = directPass.byteLength;
             const cacheActiveBytes = cacheActive ? cacheBytes : 0;
-            const cachePendingBytes = cachePending ? cacheBytes : 0;
             const shadowMapBytes = shadowTarget ? shadowBytes : 0;
             const pageScratchBytes = pageScratch ? scratchBytes : 0;
             return {
@@ -1718,19 +2330,22 @@ export function createDaylight({
                 pages: {surface: pages, vertex: vertexPages},
                 coveredTiles: setupState?.coveredTiles?.length ?? 0,
                 points: setupState?.vertex?.totalPoints ?? 0,
+                conservativePoints: setupState?.surface?.totalConservativePoints ?? 0,
+                receiverTriangles: setupState?.surface?.totalTriangles ?? 0,
                 casters: setupState?.casters?.casterCount ?? 0,
                 twoPass: Boolean(setupState?.twoPass),
+                shadowDepthOnly,
                 frameTextureUnits: 0,
                 ordinaryFrameDraws: 0,
                 graphicsBytes: {
                     cacheActive: cacheActiveBytes,
-                    cachePending: cachePendingBytes,
+                    cachePending: 0,
                     shadowMap: shadowMapBytes,
                     pageScratch: pageScratchBytes,
                     receiverBuffers,
                     instanceBuffers,
                     totalSteady: cacheBytes + receiverBuffers + instanceBuffers,
-                    totalPeak: cacheBytes * 2 + shadowBytes + scratchBytes + receiverBuffers + instanceBuffers,
+                    totalPeak: cacheBytes + shadowBytes + scratchBytes + receiverBuffers + instanceBuffers,
                 },
             };
         },
@@ -1738,13 +2353,18 @@ export function createDaylight({
             if (disposed) return;
             disposed = true;
             job = null;
+            cacheReady = false;
             renderer.domElement?.removeEventListener?.('webglcontextlost', contextLost);
             renderer.domElement?.removeEventListener?.('webglcontextrestored', contextRestored);
             if (cacheActive) { cacheActive.dispose(); cacheActive = null; }
             releaseTransient();
             if (setupState?.ready) {
                 setupState.casters.dispose();
-                for (const g of [...setupState.surface.geometries, ...setupState.vertex.geometries]) g?.dispose();
+                for (const g of [
+                    ...setupState.surface.geometries,
+                    ...setupState.surface.pointGeometries,
+                    ...setupState.vertex.geometries,
+                ]) g?.dispose();
             }
             setupState = null;
             directPass.dispose();

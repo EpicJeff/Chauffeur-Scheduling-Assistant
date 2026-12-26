@@ -1,4 +1,4 @@
-"""Exercise Baked daylight (direct sun shadow cache, room fill H, model points, and look mapping) in Node and WebGL2."""
+"""Exercise Baked daylight (direct sun shadow cache, baked fill hand-off, thin-surface coverage, compact buffers, and look mapping) in Node and WebGL2."""
 import http.server
 import json
 import socketserver
@@ -13,7 +13,7 @@ const {createDaylight, daylightLook, DEFAULT_SHARE, SCALE_FACTORS} = await baked
 const {createLightSum} = await baked('sum');
 const {lookAt} = await import(file('static/twin/sky/look.js'));
 
-// 1. Scale factors and daylightLook contract
+// 1. Scale factors and daylightLook contract (including setFill hand-off)
 assert.equal(SCALE_FACTORS.sky, 1);
 assert.equal(SCALE_FACTORS.sunDirect, 1 / Math.PI);
 assert.equal(SCALE_FACTORS.sunBounce, 1);
@@ -37,9 +37,33 @@ const dlShare1 = daylightLook({look: dayLook, sunDirection: dir, share: 1});
 for (let c = 0; c < 3; c++) {
     assert.ok(Math.abs(dlShare0.sky[c] - dlShare0.fill.top[c]) < 1e-6);
     assert.equal(dlShare0.fill.scaledTop[c], 0);
+    assert.equal(dlShare0.fill.scaledSide[c], 0);
+    assert.equal(dlShare0.fill.scaledBottom[c], 0);
     assert.equal(dlShare1.sky[c], 0);
     assert.ok(Math.abs(dlShare1.fill.scaledTop[c] - dlShare1.fill.top[c]) < 1e-6);
+    assert.ok(Math.abs(dlShare1.fill.scaledSide[c] - dlShare1.fill.side[c]) < 1e-6);
+    assert.ok(Math.abs(dlShare1.fill.scaledBottom[c] - dlShare1.fill.bottom[c]) < 1e-6);
 }
+
+// Verify apply() calls setSky, setFill({up, side, down}), setSun with exact match to normal heights 1, 0, -1
+const recordedSum = {sky: null, fill: null, sun: null};
+const spySum = {
+    setSky(rgb) { recordedSum.sky = rgb; },
+    setFill(fill) { recordedSum.fill = fill; },
+    setSun(d, rgb) { recordedSum.sun = {d, rgb}; },
+};
+dlClear.apply(spySum, null);
+assert.deepEqual(recordedSum.sky, dlClear.sky);
+assert.deepEqual(recordedSum.sun.d, dir);
+assert.deepEqual(recordedSum.sun.rgb, dlClear.bounce.rgb);
+for (let c = 0; c < 3; c++) {
+    // Old normal height formula at ny = 1, 0, -1:
+    // ny=+1 -> scaledTop; ny=0 -> 0.5*(scaledBottom+scaledTop) + (fillSide - 0.5*(fillTop+fillBottom))*share = fillSide*share; ny=-1 -> scaledBottom
+    assert.ok(Math.abs(recordedSum.fill.up[c] - dlClear.fill.top[c] * 0.5) < 1e-12);
+    assert.ok(Math.abs(recordedSum.fill.side[c] - dlClear.fill.side[c] * 0.5) < 1e-12);
+    assert.ok(Math.abs(recordedSum.fill.down[c] - dlClear.fill.bottom[c] * 0.5) < 1e-12);
+}
+
 const dlNight = daylightLook({
     look: {sun: 0, sunClear: 0, sunColor: [1, 1, 1], ambient: 0, environment: 0, skyFill: [0, 0, 0], groundFill: [0, 0, 0]},
     sunDirection: [0, -0.5, 0.866],
@@ -49,8 +73,11 @@ assert.deepEqual(dlNight.sky, [0, 0, 0]);
 assert.deepEqual(dlNight.sun.rgb, [0, 0, 0]);
 assert.deepEqual(dlNight.bounce.rgb, [0, 0, 0]);
 assert.deepEqual(dlNight.fill.scaledTop, [0, 0, 0]);
+assert.deepEqual(dlNight.fill.scaledSide, [0, 0, 0]);
+assert.deepEqual(dlNight.fill.scaledBottom, [0, 0, 0]);
 
-// 2. CPU renderer test for scheduler, orbit pause, atomic swap, caster filtering, lamp-change zero-redraw
+// 2. CPU renderer test for scheduler, orbit pause, in-place redraw, shader warmup, spread uploads,
+//    fill-only color change isolation, night zero-work, context restore, and memory accounting.
 class CpuRenderer {
     domElement = new EventTarget();
     autoClear = true;
@@ -84,6 +111,7 @@ class CpuRenderer {
         checkFramebufferStatus: () => 6,
     };
     draws = [];
+    compiled = new Set();
     shadowScenes = [];
     getContext() { return this.gl; }
     getRenderTarget() { return this.target; }
@@ -106,7 +134,9 @@ class CpuRenderer {
     getClearAlpha() { return this.alpha; }
     setClearColor(c, a) { this.color.set(c); this.alpha = a; }
     initRenderTarget() {}
-    async compileAsync() {}
+    async compileAsync(scene) {
+        for (const c of scene.children) if (c.material?.name) this.compiled.add(c.material.name);
+    }
     clear() {}
     copyTextureToTexture() {}
     render(scene) {
@@ -136,6 +166,14 @@ roofMesh.castShadow = false; // viewing.js turns castShadow off when faded; dayl
 roofGroup.add(roofMesh);
 scene.add(roofGroup);
 
+// Second page mesh so spread-upload and multi-page in-place redraw are exercised
+const page1Geo = new THREE.PlaneGeometry(4, 4);
+page1Geo.setAttribute('uv3', page1Geo.attributes.uv.clone());
+page1Geo.setAttribute('lmLightPage', new THREE.Float32BufferAttribute([1, 1, 1, 1], 1));
+const page1Mesh = new THREE.Mesh(page1Geo, new THREE.MeshStandardMaterial({name: 'wall'}));
+page1Mesh.position.set(0, 0, -3);
+scene.add(page1Mesh);
+
 // Excluded casters: glass, cut walls, robot, gableCut
 const glassMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshStandardMaterial({name: 'glass', transparent: true, opacity: 0.25}));
 const robotMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
@@ -148,17 +186,30 @@ gableCut.name = 'gableCut';
 gableCut.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
 scene.add(glassMesh, robotMesh, cutGroup, gableCut);
 
+// 2a. Starting at night does zero work and zero draws
+const nightRenderer = new CpuRenderer();
+const manifest = {page: 64, pages: 2, vertexPages: 0, models: [], layers: [
+    {id: 'sky', kind: 'sky', scale: 1, tiles: [0], columns: 1},
+    {id: 'lamp', kind: 'lamp', lamp: 'lamp', scale: 1, tiles: [0, 1], columns: 1},
+]};
+const nightDl = createDaylight({renderer: nightRenderer, scene, plan: {}, manifest, pagesPerStep: 1});
+nightDl.update(dlNight);
+assert.equal(nightDl.ready, true, 'night needs no cache to be ready');
+assert.equal(nightDl.settled, true, 'night is settled immediately');
+assert.equal(nightDl.step({still: true}), false, 'night step does no work');
+assert.equal(nightRenderer.draws.length, 0, 'night produces zero draws');
+nightDl.direct({renderer: nightRenderer, target: {}, slots: [{tile: 0, page: 0, x: 0, y: 0, slotX: 0, slotY: 0}]});
+assert.equal(nightDl.stats().directDraws, 0, 'night direct adds zero draws');
+nightDl.dispose();
+
+// 2b. Daytime lifecycle with pagesPerStep=4 to verify initial buffer upload spreads 1 page/step
 const renderer = new CpuRenderer();
 const savedState = () => [renderer.target, renderer.autoClear, renderer.localClippingEnabled,
     renderer.shadowMap.enabled, renderer.color.toArray(), renderer.alpha, renderer.info.render.calls];
 const beforeState = savedState();
 
-const manifest = {page: 64, pages: 2, vertexPages: 0, models: [], layers: [
-    {id: 'sky', kind: 'sky', scale: 1, tiles: [0], columns: 1},
-    {id: 'lamp', kind: 'lamp', lamp: 'lamp', scale: 1, tiles: [0, 1], columns: 1},
-]};
 const events = [];
-const daylight = createDaylight({renderer, scene, plan: {}, manifest, pagesPerStep: 1, onChange: e => events.push(e)});
+const daylight = createDaylight({renderer, scene, plan: {}, manifest, pagesPerStep: 4, onChange: e => events.push(e)});
 daylight.update(dlClear);
 assert.equal(daylight.ready, false);
 
@@ -167,25 +218,43 @@ const drawsBeforeOrbit = renderer.draws.length;
 assert.equal(daylight.step({still: false}), true);
 assert.equal(renderer.draws.length, drawsBeforeOrbit);
 
-// Drain setup + spread redraw over frames
-for (let i = 0; i < 20 && !daylight.ready; i++) {
+// Drain setup (async) + first redraw, verifying ready stays false until all pages finish
+let sawMidRedrawNotReady = false;
+let pageStepCounts = [];
+for (let i = 0; i < 30 && !daylight.ready; i++) {
+    const beforeDraws = renderer.draws.length;
     daylight.step({still: true});
+    const newDraws = renderer.draws.slice(beforeDraws);
+    const rasterCount = newDraws.filter(n => n === 'daylight-raster-surface').length;
+    if (rasterCount > 0) pageStepCounts.push(rasterCount);
+    if (!daylight.ready && newDraws.length > 0) sawMidRedrawNotReady = true;
     await Promise.resolve();
 }
+assert.equal(sawMidRedrawNotReady, true, 'ready stayed false while first redraw was in progress');
+assert.deepEqual(pageStepCounts, [1, 1], 'first upload spreads to 1 page per step even with pagesPerStep=4');
+assert.ok(renderer.compiled.has('daylight-raster-surface'), 'setup warmed surface raster shader via compileAsync');
+assert.ok(renderer.compiled.has('daylight-dilate-2d'), 'setup warmed dilate shader via compileAsync');
+assert.ok(renderer.compiled.has('daylight-direct'), 'setup warmed direct shader via compileAsync');
 assert.equal(daylight.ready, true);
 assert.equal(daylight.settled, true);
 assert.deepEqual(savedState(), beforeState, 'renderer state preserved');
-assert.equal(daylight.stats().casters, 1, 'only the hidden roof casts; glass, robot, cut wall and gableCut excluded');
+assert.equal(daylight.stats().casters, 2, 'only the hidden roof and wall cast; glass, robot, cut wall and gableCut excluded');
 assert.equal(daylight.stats().redraws, 1);
+assert.equal(daylight.stats().graphicsBytes.cacheActive, 64 * 64 * 2, 'R8 cache is 1 byte per texel');
 assert.equal(daylight.stats().graphicsBytes.shadowMap, 0, 'shadow target released after redraw');
-assert.equal(daylight.stats().graphicsBytes.cachePending, 0, 'pending cache released after swap');
+assert.equal(daylight.stats().graphicsBytes.cachePending, 0, 'no second cache allocated');
 assert.equal(daylight.stats().ordinaryFrameDraws, 0);
 assert.equal(daylight.stats().frameTextureUnits, 0);
+// Receiver buffers: 4 indexed vertices per plane * 13 bytes + 6 Uint16 indices * 2 = 64 bytes per plane = 128 bytes total
+// (old unindexed Float32 was 12 vertices * 32 bytes = 384 bytes)
+assert.ok(daylight.stats().graphicsBytes.receiverBuffers < 200,
+    `expected compact indexed receiver buffers < 200 B, got ${daylight.stats().graphicsBytes.receiverBuffers}`);
 
 // Unmoved sun does no work
 const drawsAfterFirst = renderer.draws.length;
 const resSame = daylight.update(dlClear);
 assert.equal(resSame.sunMoved, false);
+assert.equal(resSame.colorChanged, false);
 assert.equal(daylight.step({still: true}), false);
 assert.equal(renderer.draws.length, drawsAfterFirst);
 
@@ -196,7 +265,23 @@ assert.equal(resTiny.sunMoved, false);
 assert.equal(daylight.step({still: true}), false);
 assert.equal(renderer.draws.length, drawsAfterFirst);
 
-// Lamp change by day adds no sun redraw
+// Fill-only colour change must NOT trigger daylight colorChanged or ask for sun tiles
+const eventsBeforeFill = events.length;
+const fillChangedLook = {...dayLook, skyFill: [0.2, 0.9, 0.1], groundFill: [0.9, 0.1, 0.2], ambient: 2.5};
+const resFillOnly = daylight.update(daylightLook({look: fillChangedLook, sunDirection: dir, cloudTransmittance: 1, share: 0.5}));
+assert.equal(resFillOnly.sunMoved, false);
+assert.equal(resFillOnly.colorChanged, false, 'fill-only change does not set daylight colorChanged');
+assert.equal(events.length, eventsBeforeFill, 'fill-only change emits no daylight onChange');
+
+// Sun colour change (clouds) DOES trigger daylight colorChanged without moving sun
+const resSunColor = daylight.update(dlCloud);
+assert.equal(resSunColor.sunMoved, false);
+assert.equal(resSunColor.colorChanged, true, 'sun color change sets colorChanged');
+assert.equal(events.length, eventsBeforeFill + 1);
+assert.equal(events.at(-1).type, 'color');
+daylight.update(dlClear);
+
+// Lamp change by day adds no sun redraw; manifest without fill layer works with no error
 const store = {
     want() {}, dispose() {}, stats: () => ({}), retry() {},
     async tiles(reqs) {
@@ -215,25 +300,48 @@ for (let i = 0; i < 30 && !sum.settled; i++) { clock += 1000; sum.step({still: t
 assert.equal(daylight.stats().redraws, redrawsBeforeLamp, 'lamp change causes zero sun redraws');
 assert.equal(renderer.draws.filter(d => d.startsWith('daylight-shadow')).length, shadowDrawsBeforeLamp);
 
-// Sun moves enough: spreads redraw, pauses on orbit, keeps old sun until swap
+// Sun moves enough: redraws in place (no cachePending), pauses on orbit, keeps ready true
 const movedDir = [0.5, 0.7, 0.5];
 const resMoved = daylight.update(daylightLook({look: dayLook, sunDirection: movedDir, share: 0.5}));
 assert.equal(resMoved.sunMoved, true);
-assert.equal(daylight.ready, true, 'old sun remains active during redraw');
+assert.equal(daylight.ready, true, 'old sun remains active during in-place redraw');
 assert.equal(daylight.settled, false);
 daylight.step({still: true}); // shadow pass only
+assert.equal(daylight.stats().graphicsBytes.cachePending, 0, 'in-place redraw allocates no second cache');
 assert.equal(daylight.settled, false);
 const midDraws = renderer.draws.length;
 assert.equal(daylight.step({still: false}), true, 'orbit pauses redraw mid-flight');
 assert.equal(renderer.draws.length, midDraws);
-for (let i = 0; i < 20 && !daylight.settled; i++) daylight.step({still: true});
+// After first upload, pagesPerStep=4 processes both pages in 1 step
+const beforePages = renderer.draws.length;
+daylight.step({still: true});
+const secondRasterCount = renderer.draws.slice(beforePages).filter(n => n === 'daylight-raster-surface').length;
+assert.equal(secondRasterCount, 2, 'subsequent redraw batches up to pagesPerStep pages');
+assert.equal(daylight.settled, true);
 assert.equal(daylight.stats().redraws, redrawsBeforeLamp + 1);
 
-// Night adds nothing (zero direct draws)
+// Context lost & restored: ready stays false until all pages of restored redraw complete
+renderer.domElement.dispatchEvent(new Event('webglcontextlost'));
+assert.equal(daylight.ready, false, 'context loss clears ready');
+renderer.domElement.dispatchEvent(new Event('webglcontextrestored'));
+assert.equal(daylight.ready, false, 'ready stays false after restore until full redraw finishes');
+let sawRestoredMid = false;
+for (let i = 0; i < 30 && !daylight.ready; i++) {
+    const before = renderer.draws.length;
+    daylight.step({still: true});
+    if (!daylight.ready && renderer.draws.length > before) sawRestoredMid = true;
+    await Promise.resolve();
+}
+assert.equal(sawRestoredMid, true, 'ready stayed false mid-way through post-restore redraw');
+assert.equal(daylight.ready, true);
+assert.equal(daylight.settled, true);
+
+// Night adds nothing (zero direct draws, zero work)
 daylight.update(dlNight);
 const directDrawsBeforeNight = daylight.stats().directDraws;
 daylight.direct({renderer, target: {}, slots: [{tile: 0, page: 0, x: 0, y: 0, slotX: 0, slotY: 0}]});
 assert.equal(daylight.stats().directDraws, directDrawsBeforeNight, 'night adds zero direct draws');
+assert.equal(daylight.step({still: true}), false, 'night step does zero work');
 
 sum.dispose();
 daylight.dispose();
@@ -315,13 +423,16 @@ function makeConstantStore(valuesByLayer) {
             const pixels = new Uint8Array(Math.ceil(count / 32) * 64 * 2048 * 4);
             let slot = 0;
             for (const {layer, tiles} of reqs) {
-                const byte = valuesByLayer[layer] ?? 0;
-                for (const _ of tiles) {
+                const spec = valuesByLayer[layer] ?? 0;
+                for (const tile of tiles) {
                     const x0 = (slot % 32) * 64, y0 = Math.floor(slot / 32) * 64;
                     for (let y = 0; y < 64; y++) {
                         let off = ((y0 + y) * 2048 + x0) * 4;
                         for (let x = 0; x < 64; x++, off += 4) {
-                            pixels[off] = pixels[off + 1] = pixels[off + 2] = byte;
+                            const rgb = typeof spec === 'function' ? spec(tile, x, y) : [spec, spec, spec];
+                            pixels[off] = rgb[0];
+                            pixels[off + 1] = rgb[1];
+                            pixels[off + 2] = rgb[2];
                             pixels[off + 3] = 255;
                         }
                     }
@@ -362,20 +473,12 @@ window.runGpuTests = async () => {
 
     // =========================================================================
     // TEST A: Box room (4m x 4m x 3m) with window on south (+Z) wall & roof
-    // Floor sits at y=0, x in [-2, 2], z in [-2, 2].
-    // Floor UV3 maps [4..60] / 64 (leaving a 4-texel border to also test 2-texel gutter!).
-    // So 56 texels span 4m => 1 light texel = 4 / 56 = 0.07143 m.
-    // Window on south wall (z = +2): x in [-0.6, +0.6], y in [0.8, 2.0].
-    // Sun from south at 45 deg: sunDir = normalize(0, 1, 1) = (0, 0.7071, 0.7071).
-    // Ray from sun through (x, y, z=+2) hits floor y=0 at:
-    //   z_floor = 2 - y * (sunDir.z / sunDir.y) = 2 - y
-    // So window y in [0.8, 2.0] projects to z_floor in [0.0, 1.2], x in [-0.6, +0.6]!
     // =========================================================================
     const boxScene = new THREE.Scene();
     const solidMat = new THREE.MeshStandardMaterial({color: 0xcccccc, side: THREE.FrontSide});
     const u0 = 4 / 64, u1 = 60 / 64;
     const floorGeo = makePlane(4, 4, u0, u0, u1, u1, 0);
-    floorGeo.rotateX(-Math.PI / 2); // +Z -> +Y normal; uv.y=0 is z=+2, uv.y=1 is z=-2
+    floorGeo.rotateX(-Math.PI / 2);
     const floorMesh = new THREE.Mesh(floorGeo, solidMat);
     boxScene.add(floorMesh);
 
@@ -385,23 +488,17 @@ window.runGpuTests = async () => {
         boxScene.add(m);
         return m;
     };
-    // North, West, East solid walls
     addWall(4.4, 3.0, 0.2, 0, 1.5, -2.1);
     addWall(0.2, 3.0, 4.4, -2.1, 1.5, 0);
     addWall(0.2, 3.0, 4.4, 2.1, 1.5, 0);
-    // South wall (z = +2.0..+2.2) with window hole x in [-0.6, 0.6], y in [0.8, 2.0]
-    // Make wall thin (0.04m centered at z=2.02) so window sill/head thickness doesn't shift projection beyond 1 texel
-    addWall(4.4, 0.8, 0.04, 0, 0.4, 2.0);       // below sill
-    addWall(4.4, 1.0, 0.04, 0, 2.5, 2.0);       // above head
-    addWall(1.6, 1.2, 0.04, -1.4, 1.4, 2.0);    // west of window
-    addWall(1.6, 1.2, 0.04, 1.4, 1.4, 2.0);     // east of window
-    // Glass pane inside window (MUST NOT cast shadow!)
+    addWall(4.4, 0.8, 0.04, 0, 0.4, 2.0);
+    addWall(4.4, 1.0, 0.04, 0, 2.5, 2.0);
+    addWall(1.6, 1.2, 0.04, -1.4, 1.4, 2.0);
+    addWall(1.6, 1.2, 0.04, 1.4, 1.4, 2.0);
     const glass = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.2, 0.02),
         new THREE.MeshStandardMaterial({name: 'glass', transparent: true, opacity: 0.25}));
     glass.position.set(0, 1.4, 2.0);
     boxScene.add(glass);
-
-    // Roof at y = 3.0
     const roof = addWall(4.6, 0.2, 4.6, 0, 3.1, 0);
 
     const sunDir = [0, Math.SQRT1_2, Math.SQRT1_2];
@@ -431,7 +528,6 @@ window.runGpuTests = async () => {
     const withRoof = await runBoxCase(false);
     const hiddenRoof = await runBoxCase(true);
 
-    // Expected direct sun on floor: (sun / PI) * ndotl = 1.0 * 0.707107 = 0.7071
     const expectedSun = Math.SQRT1_2;
     const texelM = 4 / 56;
     let insideCount = 0, insideBad = 0, outsideCount = 0, outsideBad = 0, maxHiddenDiff = 0;
@@ -444,7 +540,6 @@ window.runGpuTests = async () => {
             const valHidden = hiddenRoof.px[(py * 64 + px) * 4];
             maxHiddenDiff = Math.max(maxHiddenDiff, Math.abs(val - valHidden));
 
-            // Strictly inside predicted patch by > 1.0 light texel
             const margin = texelM * 1.0;
             const inPatch = Math.abs(wx) < 0.6 - margin && wz > 0.0 + margin && wz < 1.2 - margin;
             const outPatch = Math.abs(wx) > 0.6 + margin || wz < 0.0 - margin || wz > 1.2 + margin;
@@ -457,27 +552,27 @@ window.runGpuTests = async () => {
             }
         }
     }
-    // Check 2-texel gutter outside [4..60) was dilated (row 2 and row 3 should be non-zero in G / match inside R)
-    // 2-texel gutter dilation is verified below in TEST B on fillScene.
     results.boxRoom = {insideCount, insideBad, outsideCount, outsideBad, maxHiddenDiff, stats: withRoof.stats};
 
     // =========================================================================
-    // TEST B: share=0 exact sky, share=1 exact H, lamp-only tile unchanged, night adds nothing
-    // Page 0: floor (ny=+1), wall (ny=0), ceiling (ny=-1) in separate regions of page 0
-    // Page 1: NO geometry at all (lamp-only tile = tile 1)
+    // TEST B: Baked fill layer via sum.setFill({up, side, down}), share=0 & share=1,
+    //         older manifest without fill layer (no fill, no error), night zero-work/zero-draw.
+    // Invented fill layer encodes weights (1,0,0) in x<20, (0,1,0) in 20<=x<40, (0,0,1) in x>=40.
     // =========================================================================
     const fillScene = new THREE.Scene();
-    const fFloor = makePlane(2, 2, 0.05, 0.05, 0.30, 0.30, 0); fFloor.rotateX(-Math.PI / 2); // ny = +1
-    const fWall = makePlane(2, 2, 0.35, 0.05, 0.60, 0.30, 0);                                // ny = 0 (+Z)
-    const fCeil = makePlane(2, 2, 0.65, 0.05, 0.90, 0.30, 0); fCeil.rotateX(Math.PI / 2);    // ny = -1
-    fillScene.add(new THREE.Mesh(fFloor, solidMat), new THREE.Mesh(fWall, solidMat), new THREE.Mesh(fCeil, solidMat));
+    const fFloor = makePlane(2, 2, 0.05, 0.05, 0.30, 0.30, 0); fFloor.rotateX(-Math.PI / 2);
+    fillScene.add(new THREE.Mesh(fFloor, solidMat));
 
     const manifestB = {page, pages: 2, vertexPages: 0, models: [], layers: [
         {id: 'sky', kind: 'sky', scale: 0.5, tiles: [0], columns: 1},
+        {id: 'fill', kind: 'fill', scale: 1.0, tiles: [0], columns: 1},
         {id: 'lamp', kind: 'lamp', lamp: 'lamp', scale: 0.4, tiles: [1], columns: 1},
     ]};
-    // Constant store: byte=255 => decoded value = (255/255)^2 * scale = scale
-    const storeB = makeConstantStore({sky: 255, lamp: 255});
+    const storeB = makeConstantStore({
+        sky: 255,
+        lamp: 255,
+        fill: (_tile, x) => x < 20 ? [255, 0, 0] : x < 40 ? [0, 255, 0] : [0, 0, 255],
+    });
     const testLook = {
         sun: 0, sunClear: 0, sunColor: [1, 1, 1],
         ambient: Math.PI, environment: 0,
@@ -493,18 +588,14 @@ window.runGpuTests = async () => {
         const lookObj = daylightLook({look: lookOverride, sunDirection: [0, 1, 0], share});
         lookObj.apply(sumB, dlB);
         await drainDaylight(dlB);
-        sumB.touchDirect();
         await drainSum(sumB, clockB);
         const p0 = reader.read(sumB.texture, 0);
         const p1 = reader.read(sumB.texture, 1);
         const sample = (buf, px, py) => [buf[(py * 64 + px) * 4], buf[(py * 64 + px) * 4 + 1], buf[(py * 64 + px) * 4 + 2]];
         return {
-            floor: sample(p0, 11, 11),
-            gutter1: sample(p0, 2, 11),
-            gutter2: sample(p0, 1, 11),
-            outsideGutter: sample(p0, 0, 50),
-            wall: sample(p0, 30, 11),
-            ceil: sample(p0, 50, 11),
+            up: sample(p0, 10, 10),
+            side: sample(p0, 30, 10),
+            down: sample(p0, 50, 10),
             lampOnly: sample(p1, 10, 10),
             lookObj,
         };
@@ -513,14 +604,30 @@ window.runGpuTests = async () => {
     const s0 = await evalShare(0);
     const s1 = await evalShare(1);
     const nightRes = await evalShare(0.5, {sun: 0, sunClear: 0, sunColor: [1,1,1], ambient: 0, environment: 0, skyFill: [0,0,0], groundFill: [0,0,0]});
+    const dlBStats = dlB.stats();
+
+    // Older manifest without a fill layer: no fill, no error
+    const manifestNoFill = {page, pages: 1, vertexPages: 0, models: [], layers: [
+        {id: 'sky', kind: 'sky', scale: 0.5, tiles: [0], columns: 1},
+    ]};
+    const clockNF = {now: 0};
+    const sumNF = createLightSum({renderer, manifest: manifestNoFill, store: makeConstantStore({sky: 255}), direct: dlB.direct, clock: () => clockNF.now});
+    daylightLook({look: testLook, sunDirection: [0, 1, 0], share: 1}).apply(sumNF, dlB);
+    await drainSum(sumNF, clockNF);
+    const pNF = reader.read(sumNF.texture, 0);
+    const noFillPx = [pNF[(10 * 64 + 10) * 4], pNF[(10 * 64 + 10) * 4 + 1], pNF[(10 * 64 + 10) * 4 + 2]];
+    sumNF.dispose();
+
     results.fillCheck = {
-        s0Floor: s0.floor, s0Expected: s0.lookObj.sky.map(v => v * 0.5), // sky layer has value 0.5
-        s1Floor: s1.floor, s1FloorExp: s1.lookObj.fill.top,
-        s1Gutter1: s1.gutter1, s1Gutter2: s1.gutter2, s1OutsideGutter: s1.outsideGutter,
-        s1Wall: s1.wall, s1WallExp: s1.lookObj.fill.side,
-        s1Ceil: s1.ceil, s1CeilExp: s1.lookObj.fill.bottom,
+        s0Up: s0.up, s0Expected: s0.lookObj.sky.map(v => v * 0.5),
+        s1Up: s1.up, s1UpExp: s1.lookObj.fill.top,
+        s1Side: s1.side, s1SideExp: s1.lookObj.fill.side,
+        s1Down: s1.down, s1DownExp: s1.lookObj.fill.bottom,
         lampOnlyS0: s0.lampOnly, lampOnlyS1: s1.lampOnly, lampOnlyNight: nightRes.lampOnly,
-        nightFloor: nightRes.floor,
+        nightUp: nightRes.up,
+        noFillPx,
+        noSunRedraws: dlBStats.redraws,
+        noSunDirectDraws: dlBStats.directDraws,
     };
     sumB.dispose();
     dlB.dispose();
@@ -537,7 +644,6 @@ window.runGpuTests = async () => {
         {id: 'back-skin', kind: 'chair'},
     ]}};
 
-    // Blocker roof over shade-box (sun from -X,+Y at 45 deg casts shadow +2.5m in +X from y=3 to y=0.5)
     const shadeRoof = new THREE.Mesh(new THREE.BoxGeometry(4, 0.2, 4), modelMat);
     shadeRoof.position.set(2.8, 3, 0);
     modelScene.add(shadeRoof);
@@ -552,18 +658,14 @@ window.runGpuTests = async () => {
         return m;
     };
 
-    // 1. sun-box: upward plane at (0, 0.5, 0) in open sun
     const gSun = new THREE.PlaneGeometry(0.5, 0.5); gSun.rotateX(-Math.PI / 2);
     makeModelMesh('sun-box', gSun, [0, 0.5, 0]);
-    // 2. shade-box: upward plane at (5, 0.5, 0) under shadeRoof
     const gShade = new THREE.PlaneGeometry(0.5, 0.5); gShade.rotateX(-Math.PI / 2);
     makeModelMesh('shade-box', gShade, [5, 0.5, 0]);
-    // 3. mirror-card: local normal is +X, mirrored by scale (-1, 1, 1) => world normal is -X!
     const gMirror = new THREE.PlaneGeometry(0.5, 0.5); gMirror.rotateY(Math.PI / 2);
     makeModelMesh('mirror-card', gMirror, [-4, 0.5, 0], [-1, 1, 1]);
-    // 4. back-skin: two opposite skins (+X and -X) at (-8, 0.5, 0)
-    const gFront = new THREE.PlaneGeometry(0.5, 0.5); gFront.rotateY(Math.PI / 2); // +X normal
-    const gBack = new THREE.PlaneGeometry(0.5, 0.5); gBack.rotateY(-Math.PI / 2); // -X normal
+    const gFront = new THREE.PlaneGeometry(0.5, 0.5); gFront.rotateY(Math.PI / 2);
+    const gBack = new THREE.PlaneGeometry(0.5, 0.5); gBack.rotateY(-Math.PI / 2);
     const skinGroup = new THREE.Group();
     skinGroup.userData = {kind: 'furniture', pieceId: 'back-skin'};
     gFront.userData.bakeExcluded = true; gBack.userData.bakeExcluded = true;
@@ -578,8 +680,6 @@ window.runGpuTests = async () => {
     const rawC = packPoints(copiesC, manifestC);
     const pointsC = await readPoints(await compressPoints(rawC), rawC.length);
 
-    // Sun from (-X, +Y): sunDir = normalize(-1, 1, 0) => hits sun-box (+Y), mirror-card (-X), and back-skin's -X face;
-    // shade-box is under shadeRoof; back-skin's +X face faces AWAY from sun (reads 0)!
     const sunDirC = [-Math.SQRT1_2, Math.SQRT1_2, 0];
     const dlC = createDaylight({renderer, scene: modelScene, plan: planC, manifest: manifestC, points: pointsC, shadowSize: 1024, share: 0});
     dlC.update(daylightLook({look: sunOnlyLook, sunDirection: sunDirC, share: 0}));
@@ -587,7 +687,7 @@ window.runGpuTests = async () => {
     const clockC = {now: 0};
     const sumC = createLightSum({renderer, manifest: manifestC, store: makeConstantStore({}), direct: dlC.direct, clock: () => clockC.now});
     await drainSum(sumC, clockC);
-    const vp = reader.read(sumC.texture, 1); // vertex page 0 = layer 1
+    const vp = reader.read(sumC.texture, 1);
 
     const readModel = id => {
         const rec = manifestC.models.find(m => m.id === id);
@@ -603,7 +703,6 @@ window.runGpuTests = async () => {
     const mirrorVals = readModel('furniture:mirror-card');
     const skinVals = readModel('furniture:back-skin');
 
-    // Now test mirror-card when sun is from +X (+1, 1, 0): mirrored normal is -X so it must read 0!
     dlC.update(daylightLook({look: sunOnlyLook, sunDirection: [Math.SQRT1_2, Math.SQRT1_2, 0], share: 0}));
     await drainDaylight(dlC);
     sumC.touchDirect();
@@ -615,18 +714,18 @@ window.runGpuTests = async () => {
         const x = p % page, y = Math.floor(p / page);
         mirrorAway.push(vp2[(y * page + x) * 4]);
     }
-
     results.models = {sunVals, shadeVals, mirrorVals, mirrorAway, skinVals};
+    sumC.dispose();
+    dlC.dispose();
 
     // =========================================================================
     // TEST D: Alpha-tested foliage casts through its alpha; lamp switch by day
-    // causes zero sun redraws on real WebGL2; shared full/cut chart keeps full side
+    // causes zero sun redraws on real WebGL2
     // =========================================================================
     const foliageScene = new THREE.Scene();
     const fGround = makePlane(4, 4, 0.05, 0.05, 0.95, 0.95, 0);
     fGround.rotateX(-Math.PI / 2);
     foliageScene.add(new THREE.Mesh(fGround, solidMat));
-    // 2x2 RGBA texture: left column opaque (alpha=255), right column transparent (alpha=0)
     const leafData = new Uint8Array([
         0, 180, 0, 255,   0, 180, 0, 0,
         0, 180, 0, 255,   0, 180, 0, 0,
@@ -651,8 +750,6 @@ window.runGpuTests = async () => {
     const sumD = createLightSum({renderer, manifest: manifestD, store: makeConstantStore({lamp: 255}), direct: dlD.direct, clock: () => clockD.now});
     await drainSum(sumD, clockD);
     const pxD = reader.read(sumD.texture, 0);
-    // Left half of leafCard (x in [-1, 0]) casts shadow -> pixel near x=-0.5 (u ~ 0.39, px=25) is dark!
-    // Right half of leafCard (x in [0, +1]) is transparent -> pixel near x=+0.5 (u ~ 0.61, px=39) is lit!
     const leafOpaquePx = pxD[(32 * 64 + 25) * 4];
     const leafClearPx = pxD[(32 * 64 + 39) * 4];
     const redrawsBefore = dlD.stats().redraws;
@@ -668,8 +765,133 @@ window.runGpuTests = async () => {
     dlD.dispose();
     leafTex.dispose();
 
-    sumC.dispose();
-    dlC.dispose();
+    // =========================================================================
+    // TEST E: Thin triangles & conservative points + chart boundary isolation + R8 dilation
+    // All shapes on one 64x64 page, open to straight-overhead sun (0, 1, 0) so lit = 1.0:
+    //  1) Strip 0.05 texel wide, 30 long along u: u in [4, 34], v in [2.0, 2.05] (misses v=2.5!)
+    //  2) Strip 0.05 texel wide, 30 long along v: u in [58.0, 58.05], v in [4, 34] (misses u=58.5!)
+    //  3) Strip 0.05 texel wide, 30 long diagonal: from (6, 10) to (27.21, 31.21)
+    //  4) Sub-texel triangle < 1 texel both ways: (44.05, 8.05)-(44.35, 8.05)-(44.05, 8.35) (misses 44.5, 8.5!)
+    //  5) Big lit chart [10..25] x [44..59] (facing +Y, lit = 1.0) with a dark backfacing strip (-Y, lit = 0.0)
+    //     2 texels away at u in [27.0, 27.05], v in [44..59] (pixel column 27, 2-texel gap 25..26).
+    //     Must not change ANY texel of the big lit chart (10..24) or its 1-texel gutter (25)!
+    // =========================================================================
+    function makeChartQuad(uv0, uv1, uv2, uv3, wx0, wy, wz0, wx1, wz1, normalY = 1) {
+        const pos = new Float32Array([
+            wx0, wy, wz0,  wx1, wy, wz0,  wx1, wy, wz1,
+            wx0, wy, wz0,  wx1, wy, wz1,  wx0, wy, wz1,
+        ]);
+        const nor = new Float32Array([
+            0, normalY, 0,  0, normalY, 0,  0, normalY, 0,
+            0, normalY, 0,  0, normalY, 0,  0, normalY, 0,
+        ]);
+        const uvs = new Float32Array([
+            uv0[0]/page, uv0[1]/page,  uv1[0]/page, uv1[1]/page,  uv2[0]/page, uv2[1]/page,
+            uv0[0]/page, uv0[1]/page,  uv2[0]/page, uv2[1]/page,  uv3[0]/page, uv3[1]/page,
+        ]);
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+        geo.setAttribute('uv3', new THREE.BufferAttribute(uvs, 2));
+        geo.setAttribute('lmLightPage', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0], 1));
+        return geo;
+    }
+
+    const thinScene = new THREE.Scene();
+    const unlitMat = new THREE.MeshStandardMaterial({color: 0xffffff});
+    // Place shapes at separate world X/Z so none shadows another
+    // 1) U-strip: 30 texels along u, 0.05 along v
+    thinScene.add(new THREE.Mesh(makeChartQuad([4, 2.0], [34, 2.0], [34, 2.05], [4, 2.05], 0, 0, 0, 3, 0.1), unlitMat));
+    // 2) V-strip: 0.05 along u, 30 along v
+    thinScene.add(new THREE.Mesh(makeChartQuad([58.0, 4], [58.05, 4], [58.05, 34], [58.0, 34], 5, 0, 0, 5.1, 3), unlitMat));
+    // 3) Diagonal strip: 30 texels long at 45 deg, 0.05 texels wide
+    const dLen = 30 * Math.SQRT1_2;
+    const dOff = 0.05 * Math.SQRT1_2;
+    const dx0 = 6, dy0 = 10, dx1 = dx0 + dLen, dy1 = dy0 + dLen;
+    thinScene.add(new THREE.Mesh(makeChartQuad(
+        [dx0, dy0], [dx1, dy1], [dx1 - dOff, dy1 + dOff], [dx0 - dOff, dy0 + dOff],
+        10, 0, 0, 13, 3
+    ), unlitMat));
+    // 4) Sub-texel triangle (< 1 texel in both u and v, misses centre 44.5, 8.5)
+    {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([16,0,0, 16.2,0,0, 16,0,0.2]), 3));
+        geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0,1,0, 0,1,0, 0,1,0]), 3));
+        geo.setAttribute('uv3', new THREE.BufferAttribute(new Float32Array([44.05/page, 8.05/page, 44.35/page, 8.05/page, 44.05/page, 8.35/page]), 2));
+        geo.setAttribute('lmLightPage', new THREE.Float32BufferAttribute([0, 0, 0], 1));
+        thinScene.add(new THREE.Mesh(geo, unlitMat));
+    }
+    // 5) Big lit chart [10..25] x [44..59] (+Y normal, lit = 1.0) + dark strip (-Y normal, lit = 0.0) 2 texels away at u=[27.0, 27.05]
+    thinScene.add(new THREE.Mesh(makeChartQuad([10, 44], [25, 44], [25, 59], [10, 59], 20, 0, 0, 23, 3, 1), unlitMat));
+    thinScene.add(new THREE.Mesh(makeChartQuad([27.0, 44], [27.05, 44], [27.05, 59], [27.0, 59], 25, 0, 0, 25.1, 3, -1), unlitMat));
+    // Also place a thin dark strip directly ON TOP of a covered texel of the big chart (u=[15.0, 15.05], v=[48, 52])
+    // to verify real covered triangles drawn AFTER points still win on covered texels!
+    thinScene.add(new THREE.Mesh(makeChartQuad([15.0, 48], [15.05, 48], [15.05, 52], [15.0, 52], 26, 0, 0, 26.1, 1, -1), unlitMat));
+
+    const manifestE = {page, pages: 1, vertexPages: 0, models: [], layers: []};
+    const dlE = createDaylight({renderer, scene: thinScene, plan: {}, manifest: manifestE, shadowSize: 512, share: 0});
+    dlE.update(daylightLook({look: sunOnlyLook, sunDirection: [0, 1, 0], share: 0}));
+    await drainDaylight(dlE);
+    const clockE = {now: 0};
+    const sumE = createLightSum({renderer, manifest: manifestE, store: makeConstantStore({}), direct: dlE.direct, clock: () => clockE.now});
+    await drainSum(sumE, clockE);
+    const pxE = reader.read(sumE.texture, 0);
+    const rAt = (x, y) => pxE[(y * page + x) * 4];
+
+    let uMin = Infinity, vMin = Infinity, diagMin = Infinity;
+    for (let x = 4; x < 34; x++) uMin = Math.min(uMin, rAt(x, 2));
+    for (let y = 4; y < 34; y++) vMin = Math.min(vMin, rAt(58, y));
+    // Every step along the diagonal (6+k, 10+k) for k=0..20 must be lit
+    for (let k = 0; k <= 20; k++) diagMin = Math.min(diagMin, rAt(6 + k, 10 + k));
+    const diagOffCorner1 = rAt(6, 30);
+    const diagOffCorner2 = rAt(26, 10);
+    const subTexelVal = rAt(44, 8);
+
+    // Big lit chart [10..24] x [44..58] and its 1-texel right gutter (x=25) and 2-texel left gutter (x=8, x=9)
+    let bigMin = Infinity, gutterRight1Min = Infinity, darkStripMax = -Infinity;
+    for (let y = 44; y < 59; y++) {
+        for (let x = 10; x < 25; x++) bigMin = Math.min(bigMin, rAt(x, y));
+        gutterRight1Min = Math.min(gutterRight1Min, rAt(25, y));
+        darkStripMax = Math.max(darkStripMax, rAt(27, y));
+    }
+    const gutterLeft1 = rAt(9, 51);
+    const gutterLeft2 = rAt(8, 51);
+    const outsideGutter = rAt(5, 51);
+
+    results.thinSurfaces = {
+        uMin, vMin, diagMin, diagOffCorner1, diagOffCorner2, subTexelVal,
+        bigMin, gutterRight1Min, darkStripMax,
+        gutterLeft1, gutterLeft2, outsideGutter,
+        conservativePoints: dlE.stats().conservativePoints,
+        shadowDepthOnly: dlE.stats().shadowDepthOnly,
+    };
+    sumE.dispose();
+    dlE.dispose();
+
+    // =========================================================================
+    // TEST F: Oversized 100 m lot automatically falls back to Float32 positions
+    //         while 60 m lot uses Int16 positions (< 1 mm error)
+    // =========================================================================
+    const makeLotScene = span => {
+        const s = new THREE.Scene();
+        const g = makePlane(span, span, 0.1, 0.1, 0.9, 0.9, 0);
+        g.rotateX(-Math.PI / 2);
+        s.add(new THREE.Mesh(g, unlitMat));
+        return s;
+    };
+    const dl60 = createDaylight({renderer, scene: makeLotScene(60), plan: {}, manifest: manifestE, shadowSize: 256, share: 0});
+    dl60.update(daylightLook({look: sunOnlyLook, sunDirection: [0, 1, 0], share: 0}));
+    await drainDaylight(dl60);
+    const dl100 = createDaylight({renderer, scene: makeLotScene(100), plan: {}, manifest: manifestE, shadowSize: 256, share: 0});
+    dl100.update(daylightLook({look: sunOnlyLook, sunDirection: [0, 1, 0], share: 0}));
+    await drainDaylight(dl100);
+    results.lotPacking = {
+        bytes60: dl60.stats().graphicsBytes.receiverBuffers,
+        bytes100: dl100.stats().graphicsBytes.receiverBuffers,
+    };
+    dl60.dispose();
+    dl100.dispose();
+
     reader.dispose();
     renderer.dispose();
     return results;
@@ -716,28 +938,29 @@ def run_gpu():
         finally:
             httpd.shutdown()
 
-    # Verify TEST A: box room sun patch + hidden roof invariance
+    # Verify TEST A: box room sun patch + hidden roof invariance + depth-only shadow target
     box = res['boxRoom']
     assert box['insideCount'] > 50, f'Expected >50 lit floor texels, got {box}'
     assert box['insideBad'] == 0, f'Sun patch missing or wrong brightness: {box}'
     assert box['outsideCount'] > 500, f'Expected >500 shaded floor texels, got {box}'
     assert box['outsideBad'] == 0, f'Light leaked outside window projection: {box}'
     assert box['maxHiddenDiff'] < 1e-4, f'Hidden roof changed floor lighting: {box}'
+    assert box['stats']['shadowDepthOnly'] is True, f'Expected depth-only shadow map on WebGL2: {box}'
 
-    # Verify TEST B: share 0, share 1, lamp-only unchanged, night adds nothing
+    # Verify TEST B: baked fill layer via setFill, older manifest without fill, night zero work/draws
     fc = res['fillCheck']
     for c in range(3):
-        assert abs(fc['s0Floor'][c] - fc['s0Expected'][c]) < 0.02, f'share=0 mismatch: {fc}'
-        assert abs(fc['s1Floor'][c] - fc['s1FloorExp'][c]) < 0.02, f'share=1 floor mismatch: {fc}'
-        assert abs(fc['s1Gutter1'][c] - fc['s1FloorExp'][c]) < 0.02, f'1-texel gutter not dilated: {fc}'
-        assert abs(fc['s1Gutter2'][c] - fc['s1FloorExp'][c]) < 0.02, f'2-texel gutter not dilated: {fc}'
-        assert fc['s1OutsideGutter'][c] < 1e-4, f'uncovered area leaked fill: {fc}'
-        assert abs(fc['s1Wall'][c] - fc['s1WallExp'][c]) < 0.02, f'share=1 wall mismatch: {fc}'
-        assert abs(fc['s1Ceil'][c] - fc['s1CeilExp'][c]) < 0.02, f'share=1 ceil mismatch: {fc}'
+        assert abs(fc['s0Up'][c] - fc['s0Expected'][c]) < 0.02, f'share=0 mismatch: {fc}'
+        assert abs(fc['s1Up'][c] - fc['s1UpExp'][c]) < 0.02, f'share=1 up mismatch: {fc}'
+        assert abs(fc['s1Side'][c] - fc['s1SideExp'][c]) < 0.02, f'share=1 side mismatch: {fc}'
+        assert abs(fc['s1Down'][c] - fc['s1DownExp'][c]) < 0.02, f'share=1 down mismatch: {fc}'
         assert abs(fc['lampOnlyS0'][c] - 0.4) < 0.02, f'lamp-only s0 changed: {fc}'
         assert abs(fc['lampOnlyS1'][c] - 0.4) < 0.02, f'lamp-only s1 changed: {fc}'
         assert abs(fc['lampOnlyNight'][c] - 0.4) < 0.02, f'lamp-only night changed: {fc}'
-        assert fc['nightFloor'][c] < 1e-4, f'night added light: {fc}'
+        assert fc['nightUp'][c] < 1e-4, f'night added light: {fc}'
+        assert fc['noFillPx'][c] < 1e-4, f'manifest without fill layer added fill: {fc}'
+    assert fc['noSunRedraws'] == 0, f'no-sun fill run should do zero sun redraws: {fc}'
+    assert fc['noSunDirectDraws'] == 0, f'no-sun fill run should do zero direct draws: {fc}'
 
     # Verify TEST C: model points in sun/shade, mirrored model, second skin facing away
     mod = res['models']
@@ -750,15 +973,39 @@ def run_gpu():
     dark_skins = [v for v in mod['skinVals'] if v < 0.02]
     assert len(lit_skins) >= 4 and len(dark_skins) >= 4 and len(lit_skins) + len(dark_skins) == len(mod['skinVals']), f'two-skin wrong: {mod}'
 
+    # Verify TEST D: alpha-tested foliage + lamp switch zero sun redraws
     fl = res['foliageAndLamp']
     assert fl['leafOpaquePx'] < 0.02, f'opaque leaf half did not cast shadow: {fl}'
     assert abs(fl['leafClearPx'] - 1.0) < 0.05, f'transparent leaf half blocked sun: {fl}'
     assert abs(fl['leafClearWithLamp'] - 1.25) < 0.06, f'lamp did not add on top of sun: {fl}'
     assert fl['redrawsAfter'] == fl['redrawsBefore'] == 1, f'lamp switch redrew sun: {fl}'
+
+    # Verify TEST E: thin strips (u, v, diagonal), sub-texel triangle, chart boundary isolation, R8 dilation
+    th = res['thinSurfaces']
+    assert th['uMin'] > 0.95, f'0.05x30 U-strip had gaps or missed texels: {th}'
+    assert th['vMin'] > 0.95, f'0.05x30 V-strip had gaps or missed texels: {th}'
+    assert th['diagMin'] > 0.95, f'0.05x30 diagonal strip had gaps or missed texels: {th}'
+    assert th['diagOffCorner1'] < 1e-4 and th['diagOffCorner2'] < 1e-4, f'diagonal strip leaked to AABB corners: {th}'
+    assert th['subTexelVal'] > 0.95, f'sub-texel triangle missed its texel: {th}'
+    assert th['bigMin'] > 0.95, f'big lit chart was damaged by nearby/overlapping dark strip: {th}'
+    assert th['gutterRight1Min'] > 0.95, f'big lit chart 1-texel gutter changed by strip 2 texels away: {th}'
+    assert th['darkStripMax'] < 0.02, f'dark strip leaked light from big chart: {th}'
+    assert th['gutterLeft1'] > 0.95, f'1-texel R8 gutter not dilated: {th}'
+    assert th['gutterLeft2'] > 0.95, f'2-texel R8 gutter not dilated: {th}'
+    assert th['outsideGutter'] < 1e-4, f'uncovered area leaked sun: {th}'
+    assert th['shadowDepthOnly'] is True, f'expected depth-only shadow map: {th}'
+
+    # Verify TEST F: 60 m lot uses Int16 positions (64 B for 4 verts + 6 indices), 100 m falls back to Float32 (88 B)
+    lp = res['lotPacking']
+    assert lp['bytes60'] == 64, f'expected 64 B for 60 m Int16 plane, got {lp}'
+    assert lp['bytes100'] == 88, f'expected 88 B for 100 m Float32 plane, got {lp}'
+
     print('WebGL2 GPU daylight checks passed:', json.dumps({
         'boxInside': box['insideCount'], 'boxOutside': box['outsideCount'],
         'maxHiddenRoofDiff': box['maxHiddenDiff'],
         'models': {k: [round(v, 3) for v in vs[:4]] for k, vs in mod.items()},
+        'thin': {k: round(v, 3) if isinstance(v, float) else v for k, v in th.items()},
+        'lotPacking': lp,
     }))
 
 
