@@ -204,7 +204,7 @@
             "thickness": 0.5,
             "exterior": true,
             "cladding_split": {
-              "height_ft": 3.2,
+              "height_ft": 8.25,
               "material": {
                 "id": "brick_buff"
               }
@@ -243,7 +243,7 @@
             "thickness": 0.5,
             "exterior": true,
             "cladding_split": {
-              "height_ft": 3.2,
+              "height_ft": 8.25,
               "material": {
                 "id": "brick_buff"
               }
@@ -282,7 +282,7 @@
             "thickness": 0.5,
             "exterior": true,
             "cladding_split": {
-              "height_ft": 3.2,
+              "height_ft": 7.75,
               "material": {
                 "id": "brick_buff"
               }
@@ -1534,7 +1534,7 @@
       }
     }
   },
-  "size": 14564,
+  "size": 14567,
   "state": {
     "place": {
       "buildings": [

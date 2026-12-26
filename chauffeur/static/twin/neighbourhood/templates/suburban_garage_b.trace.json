@@ -386,6 +386,20 @@
         "id": "stacked_stone_wall",
         "color": "#b4aa94"
       }
+    },
+    "upper-w0": {
+      "height_ft": 8.5,
+      "material": {
+        "id": "white_plaster_02",
+        "color": "#a19173"
+      }
+    },
+    "upper-w4": {
+      "height_ft": 8.5,
+      "material": {
+        "id": "white_plaster_02",
+        "color": "#a19173"
+      }
     }
   },
   "openings": {
@@ -905,5 +919,26 @@
     "garage-w1": 9.2,
     "main-w1": 9.2,
     "garage-w1-1": 9
+  },
+  "accents": [
+    "#525249",
+    "#b4aa94",
+    "#302929",
+    "#40332c",
+    "#362a24"
+  ],
+  "wall_faces": {
+    "upper-w0": {
+      "right": {
+        "id": "lap_siding_smooth",
+        "color": "#525249"
+      }
+    },
+    "upper-w4": {
+      "right": {
+        "id": "lap_siding_smooth",
+        "color": "#525249"
+      }
+    }
   }
 }

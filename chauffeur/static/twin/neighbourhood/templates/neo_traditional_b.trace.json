@@ -555,5 +555,25 @@
     "upper-w0": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 28.00 ft).",
     "dormer-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 14.00 ft).",
     "dormer-w3": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 14.00 ft)."
+  },
+  "accents": [
+    "#c6b76d"
+  ],
+  "cladding_split": {
+    "dormer-w0": {
+      "height_ft": 8,
+      "material": {
+        "id": "lap_siding_smooth",
+        "color": "#8c4136"
+      }
+    }
+  },
+  "wall_faces": {
+    "dormer-w0": {
+      "right": {
+        "id": "shingle_siding",
+        "color": "#c6b76d"
+      }
+    }
   }
 }

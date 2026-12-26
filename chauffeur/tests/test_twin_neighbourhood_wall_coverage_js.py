@@ -801,7 +801,9 @@ def main():
     # suburban_1990s_b +8, neo_traditional_d -136).
     # The suburban_1990s_e eave adds four lap wall triangles at each
     # traced depth and removes 48 from the fitted demo, a net loss of 36.
-    expected = (4587, 0, 150139, 4106)
+    # The garage B gable finishes add 76 lap-wall triangles per case over
+    # six cases. The dormer cladding break adds two per fit on neo-traditional B.
+    expected = (4587, 0, 150601, 4106)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

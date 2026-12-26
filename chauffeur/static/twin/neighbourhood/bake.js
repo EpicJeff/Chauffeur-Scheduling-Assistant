@@ -130,8 +130,9 @@ export function extractExterior(twin, plan, tier) {
           geometry.userData.openingId=slot==='glass'&&windows.has(openingId)?openingId:undefined;
           const id=material?.userData.materialId||material?.userData.bakeMaterialId||role;
           if(tracedStreet&&['wall_skin','storey_rim'].includes(kind)&&/^lap_siding_/.test(id))alignLapCourses(geometry);
-          geometry.userData.slot={slot,id,role:material?.userData.materialRole||material?.name||role};
-          const key=JSON.stringify([slot,id]);
+          const accent=tracedStreet?material?.userData.neighbourAccent:undefined;
+          geometry.userData.slot={slot,id,role:material?.userData.materialRole||material?.name||role,...(accent?{accent}:{})};
+          const key=JSON.stringify(accent?[slot,id,accent]:[slot,id]);
           if(!pieces.has(key))pieces.set(key,[]);pieces.get(key).push(geometry);
         }
       }

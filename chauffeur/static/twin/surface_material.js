@@ -22,7 +22,10 @@ export function resolveSurfaceMaterial(plan, surface) {
   const ref = {};
   for (const [kind, value] of chain) {
     if (!value) continue;
-    if (ref.color === undefined && value.color !== undefined) ref.color = value.color;
+    if (ref.color === undefined && value.color !== undefined) {
+      ref.color = value.color;
+      if (surface.preserveAccent && value.accent === true) ref.accent = true;
+    }
     if (ref.uv === undefined && value.uv !== undefined) ref.uv = { ...value.uv };
     if (value.id) {
       // Selecting another material uses its own tint/offset defaults; only an

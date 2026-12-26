@@ -2,6 +2,7 @@
 
 Run from chauffeur/: python tests/test_twin_neighbourhood_templates_js.py
 """
+import json
 from pathlib import Path
 import sys
 
@@ -488,6 +489,7 @@ def main():
     exposed_gable_regression()
     service_door_skip_regression()
     unused_trace_overrides_regression()
+    trace_accents_regression()
     templates = {
         'rect': template(RECT, 'rectangle', 'rect_1'),
         'ell': template(ELL, 'L', 'ell_1'),
@@ -591,6 +593,46 @@ def unused_trace_overrides_regression():
         else:
             raise AssertionError(f'{key}: expected ValueError naming {list(entries)}')
     print('ok trace overrides must match derived openings and exterior wall segments', flush=True)
+
+
+def trace_accents_regression():
+    from tools.neighbourhood_template import compile_trace
+
+    directory = ROOT / 'static/twin/neighbourhood/templates'
+    trace = json.loads((directory / 'suburban_garage_c.trace.json').read_text(encoding='utf-8'))
+    trace.pop('accents', None)
+    plain = compile_trace(trace)
+    assert 'accent_finishes' not in plain
+    for accents, expected in (
+        (['#bad'], 'Invalid accent colour'),
+        (['#012345'], 'Unused accent colour #012345'),
+        ([trace['materials']['siding']['color']], 'main siding colour'),
+        ('#795237', 'accents must be a list'),
+    ):
+        try:
+            compile_trace(dict(trace, accents=accents))
+        except ValueError as error:
+            assert expected in str(error), error
+        else:
+            raise AssertionError(f'{accents!r}: expected {expected}')
+    marked = compile_trace(dict(trace, accents=['#795237', '#8E8779']))
+    paths = marked.pop('accent_finishes')
+    assert marked == plain
+    finishes = []
+    for keys in paths:
+        finish = plain['plan']
+        for key in keys:
+            finish = finish[key]
+        finishes.append(finish['color'])
+    assert set(finishes) == {'#795237', '#8e8779'}
+    assert finishes.count('#795237') >= 4
+    print('ok trace accent validation and marked finish paths', flush=True)
+
+    path = directory / 'craftsman_a.json'
+    trace = json.loads((directory / 'craftsman_a.trace.json').read_text(encoding='utf-8'))
+    serialized = json.dumps(compile_trace(trace), indent=2, ensure_ascii=False) + '\n'
+    assert serialized.encode('utf-8') == path.read_bytes().replace(b'\r\n', b'\n')
+    print('ok no-accent compiler byte parity', flush=True)
 
 
 if __name__ == '__main__':
