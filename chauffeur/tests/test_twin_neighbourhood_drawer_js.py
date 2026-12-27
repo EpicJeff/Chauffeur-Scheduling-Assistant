@@ -138,9 +138,8 @@ const racing=mountNeighbourhoodDrawer(view,{api:async(path,init)=>{
 }});
 fire(document,'chf-twin-update');click(node('woods-edit'));click(node('woods-save'));await new Promise(r=>setTimeout(r,0));
 assert.match(node('woods-summary').textContent,/pine 100%/);
-view.neighbourhood.data.woods_mix=savedWoods;
 fire(document,'twinneighbourhoodchange');assert.match(node('woods-summary').textContent,/pine 100%/,'old mounted near arrival cannot undo save');
-resolveRead();await new Promise(r=>setTimeout(r,0));assert.match(node('woods-summary').textContent,/pine 100%/,'old notice cannot undo save');racing.stop();
+resolveRead();await new Promise(r=>setTimeout(r,0));assert.match(node('woods-summary').textContent,/pine 100%/,'old notice cannot undo save');view.neighbourhood.data.woods_mix=savedWoods;view.neighbourhood.woodsMixHand=savedWoods;fire(document,'twinneighbourhoodchange');assert.match(node('woods-summary').textContent,/pine 100%/,'new mounted data adopted');racing.stop();
 // A newer notice wins over an earlier map response.
 const pending=[];const ordered=mountNeighbourhoodDrawer(view,{api:async()=>new Promise(resolve=>{pending.push(data=>resolve({status:200,ok:true,json:async()=>data}));})});
 fire(document,'chf-twin-update');fire(document,'chf-twin-update');
@@ -148,6 +147,40 @@ pending[1]({woods_mix:savedWoods});await new Promise(r=>setTimeout(r,0));pending
 assert.match(node('woods-summary').textContent,/pine 100%/,'newer notice wins');ordered.stop();
 http=200;reply={woods_mix:null};const authWoods=mountNeighbourhoodDrawer(view,{api});
 http=403;click(node('woods-edit'));click(node('woods-save'));await new Promise(r=>setTimeout(r,0));assert.equal(node('woods-save').disabled,true);authWoods.stop();
+const turn=()=>new Promise(r=>setTimeout(r,0));
+const shell=document.createElement('div');shell.setAttribute('data-settings-for','twin');shell.setAttribute('data-open','true');document.body.append(shell);shell.append(node('settings'));
+node('settings').getClientRects=()=>[{width:400,height:600}];
+const W=k=>({oak:0,ash:0,aspen:0,pine:0,brush:0,[k]:100});
+for(const outcome of ['save succeeds','save fails']){
+ const server={status:'ready',missing:[],woods_mix:W('oak'),mix:[{kit:'ranch',weight:1}],mix_source:'hand',read_mix:[{kit:'ranch',weight:1}]};let release;
+ const view={neighbourhood:null};
+ const d=mountNeighbourhoodDrawer(view,{kitsLoader:async()=>({kits,problems:[]}),api:async(path,init)=>{
+  if(init){await new Promise(r=>release=r);return outcome==='save fails'?{status:422,ok:false,json:async()=>({detail:'no'})}:{status:200,ok:true,json:async()=>({woods_mix:server.woods_mix})};}
+  return {status:200,ok:true,json:async()=>structuredClone(server)};}});
+ await d.reload();d.applyStyle(structuredClone(server));await turn();
+ click(node('woods-edit'));click(node('woods-save'));await turn();
+ // Someone else changes the style while this save is in flight.
+ server.mix=[{kit:'colonial',weight:1}];if(outcome==='save fails')server.woods_mix=W('pine');
+ fire(document,'chf-twin-update');await turn();await turn();release();for(let i=0;i<5;i++)await turn();
+ assert.match(node('mix-summary').textContent,/Colonial/);if(outcome==='save fails')assert.match(node('woods-summary').textContent,/pine 100%/);
+ d.stop();
+}
+
+// A style read overtakes the notice; its discarded map answer gets one fresh read.
+{
+ const reads=[],view={neighbourhood:null};let gets=0;
+ const d=mountNeighbourhoodDrawer(view,{kitsLoader:async()=>({kits,problems:[]}),api:async path=>{
+  gets++;return new Promise(resolve=>reads.push({path,answer:data=>resolve({status:200,ok:true,json:async()=>data})}));
+ }});
+ fire(document,'chf-twin-update');fire(window,'chf-settings-opened',{detail:{tab:'twin'}});
+ assert.equal(reads.length,3);
+ reads[0].answer({woods_mix:W('oak')});await turn();assert.doesNotMatch(node('woods-summary').textContent,/oak 100%/);
+ reads[1].answer({status:'ready',missing:[],woods_mix:W('pine')});reads[2].answer({mix:[{kit:'colonial',weight:1}],mix_source:'hand'});
+ await turn();assert.equal(reads.length,4,'one replay after overtaking reads end');
+ reads[3].answer({woods_mix:W('pine'),mix:[{kit:'colonial',weight:1}],mix_source:'hand'});await turn();
+ assert.match(node('woods-summary').textContent,/pine 100%/);assert.equal(reads.filter(r=>!r.path.includes('/style')).length,3,'one extra notice read');assert.equal(gets,5);reads[4].answer({mix:[{kit:'colonial',weight:1}],mix_source:'hand'});await turn();d.stop();
+}
+
 console.log('PASS neighbourhood drawer');
 """
 

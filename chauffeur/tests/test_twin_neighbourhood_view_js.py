@@ -1009,6 +1009,90 @@ await check('disposing synchronously as cards arrive cancels their near builder 
  assert.equal(builds,0);assert.equal(geos,1);assert.equal(mats,1);assert.equal(releases,1);assert.equal(v.group.children.length,0);assert.equal(v.group.parent,null);
 });
 
+
+for(const mode of ['terrace while atlas bakes','lawn arrives while atlas bakes','woods save + terrace','woods save only'])await check('no houses: '+mode,async()=>{
+ const p=structuredClone(plan);let d=fixture(),colour=null,go;d.houses=[];d.missing=['footprints'];
+ const gate=new Promise(r=>go=r),baking=mode.includes('bakes');
+ const v=mount(d,{plan:p,fetchData:async()=>d,getLawnMaterial:()=>colour,acquireWoods:()=>({ready:baking?gate.then(()=>testAtlas):Promise.resolve(testAtlas),release(){}})});
+ try{
+  await v.ready;
+  if(mode.includes('terrace'))p.site.terraces=[{polygon:ring(0,0,5,5),height:3,blend:2}];
+  if(mode.startsWith('lawn'))colour=new THREE.MeshStandardMaterial({color:'#123456'});
+  if(mode.startsWith('woods save')){d={...d,woods_mix:{oak:100,ash:0,aspen:0,pine:0,brush:0}};await v.reload();}
+  else await v.setStage(stage,{plan:p});
+  go();await new Promise(r=>setTimeout(r,60));await v.setStage(stage,{plan:p});await new Promise(r=>setTimeout(r,60));
+  console.log('   children',v.group.children.map(o=>o.name).join(','));
+  assert.equal(v.group.children.filter(o=>o.name==='neighbourhood-woods').length,1,'exactly one woods mesh');
+ }finally{v.dispose();}
+});
+
+
+for(const mode of ['edit and undo inside the 40 ms debounce','reload answers while an edit is debounced'])await check('atlas still baking: '+mode,async()=>{
+ const p=structuredClone(plan);p.site.terraces=[];let d=fixture(),go,slow=0;d.houses=[house(0,-150)];const gate=new Promise(r=>go=r);
+ const v=mountNeighbourhood(scene,{plan:p,tier:'high',stage,edgeHeight:(x,y)=>groundAt(p,x,y),fetchData:async()=>{await new Promise(r=>setTimeout(r,slow));return d;},acquireWoods:()=>({ready:gate.then(()=>testAtlas),release(){}}),onChange(h){h.setStage(stage);}});
+ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+ try{
+  await v.ready;await sleep(80);
+  if(mode.startsWith('edit')){p.site.terraces=[{polygon:ring(0,0,5,5),height:3,blend:2}];v.setStage(stage);p.site.terraces=[];v.setStage(stage);}
+  else {p.site.terraces=[{polygon:ring(0,0,5,5),height:3,blend:2}];v.setStage(stage);v.reload();p.site.terraces=[];}
+  await sleep(200);go();await sleep(200);await v.setStage(stage);await sleep(100);
+  console.log('   children',v.group.children.map(o=>o.name).join(','));assert.equal(v.group.children.filter(o=>o.name==='neighbourhood-woods').length,1,'exactly one woods mesh');
+ }finally{v.dispose();}
+});
+
+
+await check('view disposed by its own subscriber at adoption releases the atlas',async()=>{
+ let asked=0,released=0;
+ const v=mount(fixture(),{acquireWoods:()=>{asked++;return {ready:new Promise(()=>{}),release(){released++;}};},onChange(h){if(h.group.parent)h.dispose();}});
+ await v.ready;await new Promise(r=>setTimeout(r,30));console.log('   asked',asked,'released',released);assert.equal(asked,released);
+});
+
+
+await check('retry due while the second atlas is still baking: rebuilds per idle setStage',async()=>{
+ let now=Date.now(),asks=0,changes=0,go;const clock=Date.now;Date.now=()=>now;const gate=new Promise(r=>go=r);
+ const d=fixture();d.houses=[house(0,-150)];
+ const v=mount(d,{acquireWoods:()=>{const n=++asks;return {ready:n===1?Promise.resolve(null):gate.then(()=>testAtlas),error:n===1?'bad':null,release(){}};},onChange(h){changes++;h.setStage(stage);}});
+ try{
+  await v.ready;now+=31000;await v.setStage(stage);const before=changes;
+  for(let i=0;i<5;i++)await v.setStage(stage);
+  const during=changes-before;await new Promise(r=>setTimeout(r,300));const idle=changes-before-during;
+  go();await new Promise(r=>setTimeout(r,100));const at=changes;for(let i=0;i<3;i++)await v.setStage(stage);
+  console.log('   asks',asks,'rebuilds for 5 idle calls while baking',during,'self-driven',idle,'after arrival',changes-at,'woods',!!v.group.getObjectByName('neighbourhood-woods'));
+  assert.ok(v.group.getObjectByName('neighbourhood-woods'));assert.equal(idle,0);assert.equal(during,0);
+ }finally{v.dispose();Date.now=clock;}
+});
+
+
+await check('unattended atlas failure retries once with the clock, preserving ground',async()=>{
+ const clock=Date.now,timeout=globalThis.setTimeout;let now=clock(),retry,asks=0,paused=false;
+ Date.now=()=>now;globalThis.setTimeout=(fn,ms,...args)=>ms===30000?(retry=fn,987654):timeout(fn,ms,...args);
+ const v=mount(fixture(),{isPaused:()=>paused,acquireWoods:()=>({ready:Promise.resolve(++asks===1?null:testAtlas),error:asks===1?'bad':null,release(){}})});
+ try{await v.ready;await new Promise(r=>timeout(r,30));const ground=v.group.getObjectByName('neighbourhood-terrain');
+ assert.equal(typeof retry,'function');paused=true;now+=30000;retry();await new Promise(r=>timeout(r,70));assert.equal(asks,1);
+ paused=false;await new Promise(r=>timeout(r,180));assert.equal(asks,2);assert.ok(v.group.getObjectByName('neighbourhood-woods'));assert.equal(v.group.getObjectByName('neighbourhood-terrain'),ground);
+ }finally{v.dispose();Date.now=clock;globalThis.setTimeout=timeout;}
+});
+
+
+await check('retry with no placements clears its deadline',async()=>{
+ const clock=Date.now;let now=clock(),asks=0,changes=0,d=fixture();Date.now=()=>now;
+ const v=mount(d,{fetchData:async()=>d,acquireWoods:()=>{asks++;return {ready:Promise.resolve(null),error:'bad',release(){}};},onChange(){changes++;}});
+ try{await v.ready;await new Promise(r=>setTimeout(r,20));now+=31000;d={...d,cover:[],houses:[]};await v.reload();const before=changes;
+ for(let i=0;i<5;i++)await v.setStage(stage);assert.equal(changes,before);assert.equal(asks,1);
+ }finally{v.dispose();Date.now=clock;}
+});
+for(const mode of ['dispose','clear','success','fails again'])await check('automatic retry lifecycle: '+mode,async()=>{
+ const clock=Date.now,timeout=globalThis.setTimeout,clear=globalThis.clearTimeout;let now=clock(),retry,scheduled=0,cancelled=0,asks=0,d=fixture();
+ Date.now=()=>now;globalThis.setTimeout=(fn,ms,...args)=>ms===30000?(scheduled++,retry=fn,987654):timeout(fn,ms,...args);
+ globalThis.clearTimeout=id=>{if(id===987654)cancelled++;else clear(id);};
+ const v=mount(d,{fetchData:async()=>d,acquireWoods:()=>({ready:Promise.resolve(++asks===1||mode==='fails again'?null:testAtlas),error:'bad',release(){}})});
+ try{await v.ready;await new Promise(r=>timeout(r,20));assert.equal(scheduled,1);
+ if(mode==='dispose'){v.dispose();assert.ok(cancelled);}
+ else if(mode==='clear'){d={status:'none'};await v.reload();assert.ok(cancelled);}
+ else {now+=31000;if(mode==='success')await v.setStage(stage);else retry();await new Promise(r=>timeout(r,150));assert.equal(asks,2);assert.equal(scheduled,1);if(mode==='success')assert.ok(cancelled);}
+ }finally{v.dispose();Date.now=clock;globalThis.setTimeout=timeout;globalThis.clearTimeout=clear;}
+});
+
 console.log(`${passed}/${passed+failed} passed`);if(failed)process.exit(1);
 """
 

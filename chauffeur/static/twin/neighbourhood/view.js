@@ -92,7 +92,10 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   const group=tag(new THREE.Group());group.name='neighbourhood';group.scale.setScalar(FT);
   let stopped=false,epoch=0,fetchEpoch=0,timer=null,key=null,hidden=false,payload=null,atlasLease=null;
   let settleStage=null,hiddenDepth=0,captureParent=null,woodsRetryAt=0,building=null;
-  const woodsRetryDue=()=>woodsRetryAt>0&&Date.now()>=woodsRetryAt;
+  let waitingWoods=null,woodsRetryTimer=null,automaticRetryUsed=false;
+  // Only the epoch that requested placements may take an unchanged shortcut.
+  const woodsOwned=()=>waitingWoods===null||waitingWoods===epoch;
+  const woodsRetryDue=()=>!atlasLease&&woodsRetryAt>0&&Date.now()>=woodsRetryAt;
   const materials=new Map();
   let nightGlow=0,typeBatches=null,garageSamples=[],typesComplete=true,nearTreeController=null;
   let kitsPromise=null,loadedKits=null,kitsFailed=false,kitsRetryAt=0;
@@ -183,6 +186,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     }
   }
   function clear(keep=[]) {
+    waitingWoods=null;clearTimeout(woodsRetryTimer);woodsRetryTimer=null;
     if(!keep.some(o=>o.userData.woodNearTrees===nearTreeController))nearTreeController=null;
     if(typeBatches&&!typeBatches.meshes.some(o=>keep.includes(o))){typeBatches.dispose();typeBatches=null;garageSamples=[];}
     const terrain=group.getObjectByName('neighbourhood-terrain')?.geometry;
@@ -220,7 +224,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     if(stopped||!data)return false;
     if(!rect){const attached=!!group.parent;clear();if(attached)onChange(handle);return false;}
     const nextShellsKey=shellKey(),nextKey=buildKey(nextShellsKey),nextGroundKey=groundKey(nextShellsKey);
-    if(key===nextKey&&builtPayload===data&&group.parent&&typesComplete&&!kitsRetryDue()&&!woodsRetryDue())return true;
+    if(key===nextKey&&builtPayload===data&&group.parent&&waitingWoods===null&&typesComplete&&!kitsRetryDue()&&!woodsRetryDue())return true;
     // Planting edits alone are deliberately absent from buildKey. Read the
     // latest household mix only when something else actually rebuilds the view.
     building={version,key:requestKey()};
@@ -323,30 +327,41 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       }
       // A terrain edit can arrive while the shared atlas is still baking.
       // Reusing houses must not orphan the superseded build's pending woods.
-      if(reuse.length&&!reuse.some(o=>o.name==='neighbourhood-woods'))
+      if(reuseHouses&&!reuse.some(o=>o.name==='neighbourhood-woods'))
         pendingPlants=step(()=>woodPlacements(data,h,opts,frontTrees));
       const next=[...local.children,...reuse];clear(next);for(const o of next)group.add(o);
       sweep();
       group.visible=!hidden;if(!hiddenDepth)scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=data;
       measured.shellsMs=performance.now()-started;metrics=measured;
       builtGroundKey=nextGroundKey;builtStyle=styleKey(data);builtFrontTrees=frontTrees;builtWoodMixKey=woodMixKey;
-      typesComplete=!kit||tier==='low'||!!reuse.length||!records.length;
+      typesComplete=!kit||tier==='low'||reuseHouses||!records.length;
+      if(pendingPlants?.count&&Date.now()>=woodsRetryAt)waitingWoods=version;
+      else if(pendingPlants&&!pendingPlants.count)woodsRetryAt=0;
       onChange(handle); // Every house has a shell before any type starts.
+      if(!current())return false;
       if(pendingPlants?.count&&Date.now()>=woodsRetryAt) {
+        clearTimeout(woodsRetryTimer);woodsRetryTimer=null;
         atlasLease??=acquireWoods({wait:()=>later(()=>isGestureActive()||isPaused(),()=>!stopped),canBake:()=>!stopped&&!isPaused()&&!isGestureActive()});
         const plants=pendingPlants,lease=atlasLease;
         lease.ready.then(async atlas=>{
           if(!atlas){
-            if(lease.error){
+            if(waitingWoods===version)waitingWoods=null;
+            if(lease.error&&current()){
               woodsRetryAt=Date.now()+30000;
+              if(!stopped&&!automaticRetryUsed&&woodsRetryTimer===null)woodsRetryTimer=setTimeout(()=>{
+                woodsRetryTimer=null;if(stopped)return;automaticRetryUsed=true;
+                // A timer may fire a moment before the wall clock says so.
+                woodsRetryAt=Math.min(woodsRetryAt,Date.now());build();
+              },30000);
               if(atlasLease===lease){atlasLease=null;lease.release();}
             }
             if(current())measured.woodsError=lease.error||'Woods atlas unavailable';
             return;
           }
           if(!current())return;
-          woodsRetryAt=0;
+          woodsRetryAt=0;clearTimeout(woodsRetryTimer);woodsRetryTimer=null;
           await wait();if(!current())return;
+          if(waitingWoods===version)waitingWoods=null;
           try {
             const trees=tag(woodMesh(plants,atlas));trees.receiveShadow=true;
             group.add(trees);group.updateMatrixWorld(true);measured.woodsBakeMs=atlas.bakeMs;measured.woodsPlants=plants.count;
@@ -361,9 +376,10 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
             // Install the card's owner first so that disposal also cancels it.
             onChange(handle);
           } catch(error) {measured.woodsError=String(error?.message||error);}
-        }).catch(error=>{measured.woodsError=String(error?.message||error);});
+        }).catch(error=>{if(waitingWoods===version)waitingWoods=null;measured.woodsError=String(error?.message||error);});
       }
 
+      if(!current())return false;
       if(!typesComplete) {
         const distance=f=>distanceFromLot(f.position,opts.lotRect,opts.centre);
         let selected,sampledGrades;
@@ -461,7 +477,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       plan=nextPlan;stage=next;
       if(stopped||!payload)return Promise.resolve(false);
       if(building?.version===epoch&&building.key===requestKey())return Promise.resolve(true);
-      if(key===buildKey()&&builtPayload===payload&&!kitsRetryDue()&&!woodsRetryDue())return Promise.resolve(true);
+      if(woodsOwned()&&key===buildKey()&&builtPayload===payload&&!kitsRetryDue()&&!woodsRetryDue())return Promise.resolve(true);
       ++epoch;clearTimeout(timer);settleStage?.(false);
       return new Promise(resolve=>{settleStage=resolve;timer=setTimeout(()=>{settleStage=null;build().then(resolve);},40);});
     },
@@ -476,7 +492,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         ++epoch;clear();payload=null;onChange(handle);return false;
       }
       if(stageFor)stage=stageFor(data);
-      if((group.parent||hiddenDepth)&&builtPayload?.stamp===data.stamp&&key===buildKey(shellKey(),data)&&!kitsRetryDue()&&!woodsRetryDue()) {
+      if(woodsOwned()&&(group.parent||hiddenDepth)&&builtPayload?.stamp===data.stamp&&key===buildKey(shellKey(),data)&&!kitsRetryDue()&&!woodsRetryDue()) {
         payload=data;builtPayload=data;onChange(handle);return true;
       }
       payload=data;
