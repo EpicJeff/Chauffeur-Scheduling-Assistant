@@ -278,3 +278,9 @@ Garage bays are dropped: no grown parts. Each lot takes the best-fitting plan (d
 - Templates `raised_ranch_b` (box with an overhanging upper storey, entry at a landing between floors), then `raised_ranch_a` (projecting bays, pent roof over the garage), traced from the sourced photos and OSM outlines. An angled bay that cannot be roofed cleanly is built square.
 - Tests: batch, templates, and a check that each raised entry has steps reaching it with no gap under the landing.
 - Then the manager: captures with the real maps, cost, bump, capabilities, review, `land --piece "Raised ranch houses"`.
+
+### Task 51: mid-century houses (Codex)
+- Templates `mid_century_a` (one-storey Eichler: flat wings either side of an open front gable over a glazed entry court) and `mid_century_b` (two-storey flat-roofed box, projecting upper storey, window walls on both floors), traced from the sourced photos and OSM outlines into `kits/mid_century.json`.
+- Existing plan features only: exposed beam ends, the outside stair or the pergola are listed as omissions if no feature expresses them.
+- Tests: the usual template gates, plus the open gable and glass wall seen from the street (`a`) and the projecting storey and full-width window walls (`b`).
+- Then the manager: captures with the real maps, cost, bump, capabilities, review, `land --piece "Mid-century houses"`.
