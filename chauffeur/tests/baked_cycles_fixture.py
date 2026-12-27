@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BAKER = ROOT / 'tools' / 'bake_runner' / 'baked'
 
 
-def launch(script, check_cli=None):
+def launch(script, check_cli=None, *, timeout=58):
     blender = os.environ.get('BLENDER')
     if not blender:
         print('SKIP: set BLENDER to the Blender executable to run the Cycles calibration.')
@@ -22,7 +22,7 @@ def launch(script, check_cli=None):
                '--python', str(Path(script).resolve()), '--', folder]
         env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}
         env['OPTIX_CACHE_PATH'] = folder
-        report = subprocess.run(cmd, cwd=ROOT, env=env, timeout=58, capture_output=True, text=True, errors='replace')
+        report = subprocess.run(cmd, cwd=ROOT, env=env, timeout=timeout, capture_output=True, text=True, errors='replace')
         print(report.stdout, end='')
         print(report.stderr, end='', file=sys.stderr)
         assert report.returncode == 0, report.returncode

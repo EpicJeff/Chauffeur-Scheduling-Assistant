@@ -22,6 +22,7 @@ from pack_layers import (BakeFolder, buried_edges, check_readback_limit, clip_la
 from glow_patches import GlowGeometry, lamp_glow, solid_tree, z_up
 from point_light import LUMA, filter_point_light, noisy_points, planar_point_edges, point_noise
 from point_samples import BOUNDARY_INSET, boundary_inset, legacy_inset, unit
+from narrow_charts import trim_narrow_charts
 from surface_samples import (BASE_SAMPLES, DISPLAY_FLOOR, MAX_CHART_TEXELS, MIN_DISPLAY_ERROR, ChartCandidate,
                              bounce_batches, bounce_visibility, chart_batches, display_error, pack_rects,
                              point_batches, rect_slice, rim_level, stabilize_pool, use_pooled)
@@ -307,6 +308,7 @@ class CyclesBake:
         self.links = {}
         self.casters = []
         self.solid = data.areas > 1e-12
+        self.solid[getattr(data, "narrow_original_count", len(data.pos)):] = False
         if 'fillBlockers' in data.groups:
             self.solid[data.groups['fillBlockers']] = False
         self.surface_coverage = {}
@@ -328,8 +330,16 @@ class CyclesBake:
         receivers = np.arange(first, stop)
         receivers = receivers[(data.areas[receivers] > 1e-12) & (data.chart[receivers] >= 0)]
 
+        original_count = getattr(data, "narrow_original_count", len(data.pos))
+
         def surface_mesh(name, faces):
-            return self._mesh(name, data.pos[faces], data.nor[faces], data.uv[faces], data.mat[faces],
+            corners = data.pos[faces].copy()
+            copies = faces >= original_count
+            if copies.any():
+                normal = np.cross(corners[copies, 1]-corners[copies, 0], corners[copies, 2]-corners[copies, 0])
+                normal /= np.linalg.norm(normal, axis=1, keepdims=True)
+                corners[copies] += SURFACE_LIFT * normal[:, None]
+            return self._mesh(name, corners, data.nor[faces], data.uv[faces], data.mat[faces],
                               data.chart[faces], self.images)
 
         primary, secondary = receivers[receivers < stop - isolated], receivers[receivers >= stop - isolated]
@@ -357,8 +367,29 @@ class CyclesBake:
         self.edges = None
         self.planar_edges = None
         self.point_coverage = None
-        solid_faces = data.pos[self.solid] if data.point_pages else None
+        solid_faces = data.pos[self.solid]
         tree = solid_tree(solid_faces) if solid_faces is not None and len(solid_faces) else None
+        narrow_started = perf_counter()
+        looked, trimmed = trim_narrow_charts(data, self.surface_faces, tree)
+        if trimmed:
+            remaining = np.concatenate(list(self.surface_faces[0].values())) if self.surface_faces[0] else np.empty(0, int)
+            isolated_faces = np.concatenate(list(self.surface_faces[1].values()))
+            removed = np.setdiff1d(primary, remaining)
+            for obj in (self.receivers, self.receiver_only):
+                if obj is not None:
+                    mesh = obj.data
+                    bpy.data.objects.remove(obj, do_unlink=True)
+                    bpy.data.meshes.remove(mesh)
+            self.receivers = surface_mesh('Surfaces', remaining)
+            self.casters[0] = (self.receivers, None, True, None)
+            self.receiver_only = surface_mesh('Receiver only', isolated_faces)
+            hide_from_rays(self.receiver_only)
+            if len(removed):
+                blocker = self._mesh('Surface blockers', data.pos[removed], data.nor[removed], None,
+                                     data.mat[removed], -1, [])
+                self.casters.append((blocker, None, True, None))
+            self.solid = np.pad(self.solid, (0, len(data.pos)-len(self.solid)))
+        progress('expose narrow charts', narrow_started, chartsLookedAt=looked, chartsTrimmed=trimmed)
         self.solid_bvh = tree if keep_solid_tree else None
         geometry = data.point_geometry()
         if geometry is not None:

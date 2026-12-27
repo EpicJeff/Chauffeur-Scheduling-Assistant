@@ -38,6 +38,8 @@ class GlowGeometry:
     def __init__(self, data, *, burial_tree=None, burial_mask=None):
         self.owners = data.info.get('owners', ())
         solid = data.areas > 1e-12
+        # Appended receiver strips measure light but never intercept rays.
+        solid[getattr(data, "narrow_original_count", len(data.pos)):] = False
         if 'fillBlockers' in data.groups:
             solid[data.groups['fillBlockers']] = False
         stop = data.groups['covers'].stop
