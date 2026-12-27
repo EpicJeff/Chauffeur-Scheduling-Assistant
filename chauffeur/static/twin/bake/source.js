@@ -8,6 +8,7 @@ import { filterAlphaSource } from './alpha_source.js';
 export const BAKE_SOURCE_TIER = 'high';
 const providers = new WeakMap(), sources = new WeakMap(), canonicalSources = new WeakMap(), madeRoots = new WeakSet();
 const clonedGeometry = new WeakSet(), beforeAtlas = new WeakMap();
+let geometryReplacement;
 // Meshes can move intact between provider roots during building reuse.
 const authoredByMesh = new WeakMap();
 const authoredGlow = new WeakMap();
@@ -57,14 +58,25 @@ export function defaultBuildingFinishes(plan,kit) {
   });
 }
 function cloneAuthoredGeometry(geometry) {
-  const original = beforeAtlas.get(geometry) || geometry;
+  const original = beforeAtlas.get(geometry)?.geometry || geometry;
   clonedGeometry.add(original);
   return original.clone();
 }
 
-export function replaceBakeGeometry(mesh, geometry) {
+export const authoredBakeGeometry = geometry => beforeAtlas.get(geometry);
+
+export function withBakeGeometryReplacement(observer, run) {
+  const previous = geometryReplacement;
+  geometryReplacement = observer;
+  try { return run(); }
+  finally { geometryReplacement = previous; }
+}
+
+export function replaceBakeGeometry(mesh, geometry, ranges = mesh.geometry.userData.snapRanges ?? mesh.userData.snapRanges) {
   const old = mesh.geometry;
-  const original = beforeAtlas.get(old) || old;
+  const authored = beforeAtlas.get(old) ?? {geometry: old, ranges};
+  const original = authored.geometry;
+  geometryReplacement?.(mesh, geometry, authored);
   if (clonedGeometry.has(original)) {
     // Share byte-identical arrays with the drawn mesh. Only buffers changed by
     // atlas preparation need a separate CPU allocation for a future remount.
@@ -73,7 +85,7 @@ export function replaceBakeGeometry(mesh, geometry) {
       if (authored?.constructor === drawn.constructor && authored.length === drawn.length &&
           drawn.every((value, i) => Object.is(value, authored[i]))) attribute.array = authored;
     }
-    beforeAtlas.set(geometry, original);
+    beforeAtlas.set(geometry, authored);
     geometry.addEventListener('dispose', () => beforeAtlas.delete(geometry));
   }
   mesh.geometry = geometry;

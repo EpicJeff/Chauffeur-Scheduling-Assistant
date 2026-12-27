@@ -114,7 +114,8 @@ def test_stale_jobs_and_connected_window():
         job = add()
         queue.claim('pc')
         queue.progress(job['id'], 'pc', 2, 4, 'lights')
-        assert queue.status()['runner'] == {'connected': True, 'name': 'pc', 'last_seen': 100, 'baker': None}
+        assert queue.status()['runner'] == {'connected': True, 'name': 'pc', 'last_seen': 100, 'baker': None,
+                                             'checking_baker': True}
     with patch.object(queue, '_now', return_value=131):
         assert queue.status()['runner']['connected']
         assert queue.status()['active']['state'] == 'running'
@@ -654,19 +655,16 @@ def test_stale_baked_yields_to_lamps_then_stops_after_the_second_run():
 
 
 def test_baked_layout_step_may_be_silent_for_longer():
-    seed()
-    with patch.object(queue, '_now', return_value=100):
-        job = queue.enqueue(ts.current_id(), KEY, False, None, kind='baked')
-        queue.claim('pc', kinds=['baked'])
-        queue.progress(job['id'], 'pc', 0, 0, 'baked:export')
-    with patch.object(queue, '_now', return_value=699):
-        assert queue.status()['active']['state'] == 'running'
-    with patch.object(queue, '_now', return_value=700):
-        assert queue.status()['active']['state'] == 'queued'
-        queue.claim('pc', kinds=['baked'])
-        queue.progress(job['id'], 'pc', 1, 4, 'baked:light')
-    with patch.object(queue, '_now', return_value=820):
-        assert queue.status()['active'] is None and queue.get(job['id'])['state'] == 'failed'
+    for phase, limit in [('house', 120), ('export', 600), ('light', 600), ('upload', 600)]:
+        seed()
+        with patch.object(queue, '_now', return_value=100):
+            job = queue.enqueue(ts.current_id(), KEY, False, None, kind='baked')
+            queue.claim('pc', kinds=['baked'], baker='ready')
+            queue.progress(job['id'], 'pc', 0, 0, f'baked:{phase}')
+        with patch.object(queue, '_now', return_value=99 + limit):
+            assert queue.status()['active']['state'] == 'running', phase
+        with patch.object(queue, '_now', return_value=100 + limit):
+            assert queue.status()['active']['state'] == 'queued', phase
 
 
 def test_same_runner_releases_abandoned_baked_claim_but_keeps_lamp_claim():
@@ -683,12 +681,63 @@ def test_same_runner_releases_abandoned_baked_claim_but_keeps_lamp_claim():
         assert status['runner']['connected'] and status['runner']['name'] == 'pc'
         assert status['active']['id'] == baked['id']
         assert status['queued_publish']['id'] == publish['id']
-        assert queue.claim('pc', kinds=kinds)['id'] == publish['id']
-        assert queue.claim('pc', kinds=kinds) is None
+        assert queue.claim('pc', kinds=kinds, baker='ready')['id'] == publish['id']
+        assert queue.claim('pc', kinds=kinds, baker='ready') is None
         queue.finish(publish['id'], 'pc', False)
-        assert queue.claim('pc', kinds=kinds)['id'] == baked['id']
-        assert queue.claim('pc', kinds=kinds) is None
+        assert queue.claim('pc', kinds=kinds, baker='ready')['id'] == baked['id']
+        assert queue.claim('pc', kinds=kinds, baker='ready') is None
         assert queue.get(baked['id'])['state'] == 'failed'
+
+
+def test_lamp_only_claim_cannot_release_finished_light_without_bridge():
+    seed()
+    with patch.object(queue, '_now', return_value=100):
+        baked = queue.enqueue(ts.current_id(), KEY, False, None, kind='baked')
+        queue.claim('pc', kinds=['baked'], baker='ready')
+        queue.progress(baked['id'], 'pc', 1, 4, 'baked:light')
+        assert queue.begin_commit(baked['id'], 'pc')['commit']
+        lamp = add()
+    with patch.object(queue, '_now', return_value=699):
+        assert queue.claim('pc', kinds=['lightmap']) is None
+        assert queue.get(baked['id'])['state'] == 'running'
+        assert queue.get(baked['id']).get('stale_runs', 0) == 0
+    with patch.object(queue, '_now', return_value=700):
+        assert queue.claim('pc', kinds=['lightmap'])['id'] == lamp['id']
+
+
+def test_second_page_cannot_release_recent_work_for_the_same_runner():
+    seed()
+    with patch.object(queue, '_now', return_value=100):
+        baked = queue.enqueue(ts.current_id(), KEY, False, None, kind='baked')
+        queue.claim('pc', kinds=['baked'], baker='ready', page_id='a' * 32)
+        lamp = add()
+    with patch.object(queue, '_now', return_value=125):
+        queue.progress(baked['id'], 'pc', 0, 0, 'baked:export')
+    importlib.reload(queue)
+    with patch.object(queue, '_now', return_value=154):
+        assert queue.claim('pc', kinds=['lightmap'], baker='ready', page_id='b' * 32) is None
+        assert queue.get(baked['id']).get('stale_runs', 0) == 0
+    with patch.object(queue, '_now', return_value=155):
+        assert queue.claim('pc', kinds=['lightmap'], baker='ready', page_id='b' * 32)['id'] == lamp['id']
+        assert queue.get(baked['id'])['stale_runs'] == 1
+
+
+def test_unknown_baker_remains_checking_during_and_after_recent_work():
+    seed()
+    with patch.object(queue, '_now', return_value=100):
+        baked = queue.enqueue(ts.current_id(), KEY, False, None, kind='baked')
+        queue.claim('pc', kinds=['baked'], baker='ready')
+        queue.progress(baked['id'], 'pc', 0, 4, 'baked:light')
+    importlib.reload(queue)
+    with patch.object(queue, '_now', return_value=250):
+        runner = queue.status()['runner']
+        assert runner['connected'] and runner['baker'] is None and runner['checking_baker']
+        queue.finish(baked['id'], 'pc', False)
+    with patch.object(queue, '_now', return_value=400):
+        runner = queue.status()['runner']
+        assert not runner['connected'] and runner['checking_baker']
+    with patch.object(queue, '_now', return_value=550):
+        assert 'checking_baker' not in queue.status()['runner']
 
 
 def test_uploaded_bake_can_deliver_its_receipt_after_a_five_minute_outage():

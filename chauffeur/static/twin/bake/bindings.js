@@ -385,7 +385,7 @@ export function bindReceivers(atlas, meshes, pageSize) {
     geometry.setAttribute('lmLightPage',new THREE.Float32BufferAttribute(pages,1));
     geometry.userData={...old.userData};
     if(sourceRanges)geometry.userData.snapRanges=mesh.userData.snapRanges=snapRanges;
-    replaceBakeGeometry(mesh, geometry);
+    replaceBakeGeometry(mesh, geometry, sourceRanges);
     for(const [chart,groups] of byChart)for(const [kind,faces] of Object.entries(groups))if(faces.length)
       chart.receivers.push({mesh,faces,proxy:kind==='proxy'});
   }

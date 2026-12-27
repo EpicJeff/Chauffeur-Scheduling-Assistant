@@ -74,11 +74,20 @@ await test('snapshot layout, twin and revision never hit network',async()=>{
 });
 await test('idle claims every ten seconds',async()=>{
  const h=harness({idle:true});await h.runner.step();await h.runner.step();assert.deepEqual(h.delays,[10000,10000]);assert.equal(h.counts.bakes,0);
+ const [first, second] = h.events.map(([, claim]) => claim.page_id);
+ assert.match(first, /^[0-9a-f]{32}$/);
+ assert.equal(second, first);
+ const another = harness({idle:true}); await another.runner.step();
+ assert.notEqual(another.events[0][1].page_id, first);
 });
 await test('claim sends the page version and an update skips every job step',async()=>{
  const h=harness({version:'page-fingerprint',reload:true});
  assert.equal(await h.runner.step(),'reload');
- assert.deepEqual(h.events,[['api/house/bake-queue/claim',{runner:'pc-test',version:'page-fingerprint'}]]);
+ assert.equal(h.events.length, 1);
+ const [[path, {page_id, ...claim}]] = h.events;
+ assert.match(page_id, /^[0-9a-f]{32}$/);
+ assert.equal(path, 'api/house/bake-queue/claim');
+ assert.deepEqual(claim, {runner:'pc-test',version:'page-fingerprint'});
  assert.deepEqual(h.messages,['Updating to the new version']);
  assert.deepEqual(h.delays,[1000]);
  assert.deepEqual(h.counts,{reloads:1,disposed:0,cancelled:0,bakes:0});
@@ -560,7 +569,9 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel','prepar
  }
  if(scenario==='plant cancel'){assert.equal(finished.ok,false);assert.equal(finished.error,undefined);assert.equal(globalThis.bakeMounts,0);return;}
  assert.equal(reloads,1);assert.equal(globalThis.bootDisposals,1);assert.equal(mounts[0].tier,'max');
- assert.deepEqual(claimBody,{runner:'pc-test',version:'rendered-version'});
+ const {page_id, ...claim} = claimBody;
+ assert.match(page_id, /^[0-9a-f]{32}$/);
+ assert.deepEqual(claim, {runner:'pc-test',version:'rendered-version'});
  if(scenario==='normal')assert.equal(items.has('chf.bake-runner.error'),false);
  assert.equal(globalThis.bootHeldAtBake,true);assert.equal(globalThis.bootHeldAtDispose,true);
  assert.equal(globalThis.bootDrawingHeld,false);assert.equal(globalThis.bootOptions.unattended,true);
@@ -706,10 +717,11 @@ function bakedHarness(options = {}) {
  storage.set('chf.bake-runner.bridge', JSON.stringify({port: 8080, secret}));
  storage.set('chf.bake-runner.baked-message:' + id, 'Scene export reported 1 problem.');
  const updateStorage = {getItem: key => storage.get(key), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k)};
- let committed = false, state = options.resume || null, polls = 0, deletes = 0, now = 0;
+ let committed = false, state = options.resume || null, deletes = 0, now = 0;
  let health = 0, commit = 0, pollLoss = options.pollLoss, exportFailures = options.exportFailures;
+ let putLosses = options.putLosses ?? Number(!!options.putLost), received = false, openLost = options.openLost;
  let finishOffline = options.finishOffline;
- const snapshot = () => state && {id, state, done: +['baked','done'].includes(state), total: 1,
+ const snapshot = () => state && {id, state, done: +(state === 'receiving' ? received : ['baked','done'].includes(state)), total: 1,
    bakedKey, error: state === 'failed' ? 'Blender failed to finish.' : null};
  const bridge = localBakeBridge(updateStorage, async (url, init) => {
    const path = new URL(url).pathname;
@@ -727,12 +739,22 @@ function bakedHarness(options = {}) {
      return new Response(null, {status: 204});
    }
    if (init.method === 'PUT') {
-     if (options.putLost && !polls++) throw new TypeError('lost');
+     if (putLosses-- > 0) {
+       if (!putLosses && options.lastPutStored) received = true;
+       throw new TypeError('lost');
+     }
+     received = true;
      return new Response(null, {status: 204});
    }
    if (path.endsWith('/bake')) { state = 'baking'; if (options.bakeLost) throw new TypeError('lost'); return response({}, 202); }
    if (path.endsWith('/upload')) { assert.ok(committed); state = 'uploading'; if (options.uploadLost) throw new TypeError('lost'); return response({}, 202); }
-   if (init.method === 'POST') { state = 'receiving'; return response({}, 201); }
+   if (init.method === 'POST') {
+     if (openLost === 'before') { openLost = false; throw new TypeError('lost'); }
+     state = 'receiving';
+     if (openLost === 'after') { openLost = false; throw new TypeError('lost'); }
+     return response({}, 201);
+   }
+   if (!state) return response({}, 404);
    if (options.gone && state === 'baking') throw new TypeError('gone');
    if (state === 'baking' && pollLoss-- > 0) throw new TypeError('lost');
    const answer = snapshot();
@@ -789,7 +811,7 @@ await test('three unreachable bridge checks allow a lamp claim and the next heal
  for (let i = 0; i < 2; i++) await h.runner.step();
  assert.equal(h.events.some(([event]) => event === 'claim'), false);
  await h.runner.step(); await h.runner.step();
- assert.deepEqual(h.events.filter(([event]) => event === 'claim').map(([, body]) => body), [
+ assert.deepEqual(h.events.filter(([event]) => event === 'claim').map(([, {page_id, ...body}]) => body), [
    {runner:'pc', kinds:['lightmap']}, {runner:'pc', kinds:['lightmap','baked'], baker:'ready'},
  ]);
 });
@@ -832,10 +854,27 @@ await test('finished light retries a lost file receipt and releases the mount be
  assert.deepEqual(h.finish(), {runner:'pc', ok:true, bakedKey:h.bakedKey, message:'Scene export reported 1 problem.'});
  assert.ok(h.statuses.some(text => text.startsWith('Baking finished light')));
 });
+await test('finished light recovers a lost declaration and repeated losses on the same file', async () => {
+ for (const openLost of ['before', 'after']) {
+   const h = bakedHarness({openLost, putLosses:3, lastPutStored:true});
+   await h.runner.step();
+   const calls = h.events.map(([event]) => event), path = '/jobs/' + h.id;
+   assert.equal(calls.filter(call => call === 'POST ' + path).length, openLost === 'before' ? 2 : 1);
+   assert.equal(calls.filter(call => call === 'PUT ' + path + '/scene.json').length, 3);
+   assert.equal(calls.filter(call => call === 'POST ' + path + '/bake').length, 1);
+   assert.equal(h.finish().bakedKey, h.bakedKey);
+   assert.ok(h.now() < 60000);
+ }
+ const offline = bakedHarness({putLosses:100});
+ await offline.runner.step();
+ assert.match(offline.finish().error, /local bake bridge/);
+ assert.ok(offline.now() >= 60000 && offline.now() < 65000);
+ assert.ok(!offline.events.some(([event]) => event.endsWith('/bake')));
+});
 await test('no Blender and mismatched launcher scripts claim only lamp jobs', async () => {
  for (const [options, baker] of [[{baker:'no-blender'},'no-blender'], [{digest:'old'},'old-launcher']]) {
    const h = bakedHarness(options); await h.runner.step();
-   const [, claim] = h.events.find(([e]) => e === 'claim');
+   const [, {page_id, ...claim}] = h.events.find(([e]) => e === 'claim');
    assert.deepEqual(claim, {runner:'pc', baker, kinds:['lightmap']});
  }
 });

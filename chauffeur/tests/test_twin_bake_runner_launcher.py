@@ -407,7 +407,7 @@ class BridgeTests(unittest.TestCase):
         if isinstance(body, dict):
             body = json.dumps(body).encode()
         headers = {'Origin': bridge.origin, 'X-Bridge-Secret': bridge.secret, **headers}
-        with closing(HTTPConnection('127.0.0.1', bridge.port, timeout=5)) as connection:
+        with closing(HTTPConnection('127.0.0.1', bridge.port, timeout=30)) as connection:
             connection.request(method, path, body, headers)
             with connection.getresponse() as response:
                 data = response.read()
@@ -440,7 +440,7 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(self.request(bridge, 'PUT', self.job + '/' + name, data)[0], 204)
         self.assertEqual(self.request(bridge, 'POST', self.job + '/bake')[0], 202)
 
-    def wait_for(self, bridge, state, timeout=10):
+    def wait_for(self, bridge, state, timeout=45):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             status, job, _ = self.request(bridge, 'GET', self.job)
@@ -674,7 +674,9 @@ class BridgeTests(unittest.TestCase):
     def test_blender_failure_silence_cancel_and_chrome_exit(self):
         for mode, error in [('failure', 'A test layer failed.'),
                             ('silence', 'Blender stopped reporting progress. Bake again.')]:
-            with self.subTest(mode=mode), self.fake_bridge(mode, silent_timeout=1) as (bridge, _, files):
+            # The stand-in can need seconds to start on a full PC, and must write its details first.
+            silent = 8 if mode == 'silence' else 40
+            with self.subTest(mode=mode), self.fake_bridge(mode, silent_timeout=silent) as (bridge, _, files):
                 self.begin(bridge, files)
                 self.assertEqual(self.wait_for(bridge, 'failed')['error'], error)
                 self.assertEqual([file.name for file in bridge.directory.iterdir()], ['bake-details.json'])

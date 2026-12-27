@@ -80,6 +80,7 @@ export function beginBake(queue, round) {
 
 export function finishedLightAvailability(runner, known) {
   if (!known) return 'Checking the bake PC.';
+  if (runner?.checking_baker) return 'Checking the bake PC.';
   if (!runner?.connected) return 'Start the bake runner on the bake PC, or run install.ps1 to set it up.';
   if (runner.baker === 'ready') return '';
   if (runner.baker === 'no-blender') return 'Blender 5.3 or newer is needed on the bake PC. Install it, then run install.ps1 again.';
@@ -108,9 +109,10 @@ export function createBakeQueue({keyParts} = {}) {
   const emit = () => {
     if (disposed) return;
     const active = ['queued', 'running'].includes(value.active?.state) ? value.active : null;
-    if (active && !observed.has(active.id)) {
-      if (matchesRound(active.round)) lastResult = null;
-      observed.add(active.id);
+    for (const job of [active, value.queued_publish]) {
+      if (!job || observed.has(job.id)) continue;
+      if (matchesRound(job.round)) lastResult = null;
+      observed.add(job.id);
     }
     // History is a baseline. Only work witnessed by this editor can finish here.
     const jobs = (value.recent || []).filter(job => observed.has(job.id) && !finished.has(job.id)

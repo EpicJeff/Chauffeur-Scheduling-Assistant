@@ -4,6 +4,7 @@ import {inTransientBakeTree, isViewingWallTop} from './scene_membership.js';
 import {joinBakedCharts} from './chart_seams.js';
 import {viewingWallKind} from './receiver_planes.js';
 import {withAuthoredMaterials} from '../bake/source.js';
+import {trackBakedGeometry} from './stored_layout.js';
 export {captureBakedReceivers, loadBakedAtlas, releaseBakedAtlas, saveBakedAtlas} from './stored_layout.js';
 
 export const BAKED_ROOM = Object.freeze({density: 4, page: 1024, gutter: 2});
@@ -49,7 +50,7 @@ function withBakedReceivers(root, run) {
 }
 
 export function bakedAtlas(root, plan) {
-    return withBakedReceivers(root, () => {
+    return withBakedReceivers(root, () => trackBakedGeometry(root, () => {
         const seams = {joined: 0, occluded: 0, pageLimit: 0, areaLimit: 0, overlap: 0};
         const atlas = buildAtlas(root, plan, {room: BAKED_ROOM, independentCharts: true, canonicalSource: true,
             shareCharts: (charts, context) => joinBakedCharts(charts, context, seams),
@@ -57,7 +58,7 @@ export function bakedAtlas(root, plan) {
         const hash = fingerprint();
         hash.add(JSON.stringify([BAKED_LAYOUT_VERSION, atlas.key]));
         return {...atlas, key: hash.key(), seams};
-    });
+    }));
 }
 
 export function layoutReport({room: {pages, charts}}) {

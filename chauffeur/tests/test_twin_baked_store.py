@@ -13,7 +13,7 @@ import zlib
 
 from test_twin_bakes import Ctx
 from test_twin_bake_runner_auth import mint
-from services import twin_baked, twin_store
+from services import twin_baked, twin_bakes, twin_store
 
 BASE = '/api/house/baked'
 KEYS = [f'{index:032x}' for index in range(5)]
@@ -110,6 +110,40 @@ def test_store():
         twin_baked.save_manifest(key, body(key, b'', tiles=(), columns=0))
         assert twin_baked.current() == body(key, b'', tiles=(), columns=0)
 
+
+
+def test_atlas_prune_protects_layouts_for_both_kept_manifests():
+    published, draft, next_bake, *_ = KEYS
+    layouts = [f'{index:032x}' for index in range(100, 104)]
+    data = png()
+    with tempfile.TemporaryDirectory() as folder, patch.object(twin_store, 'DATA_DIR', folder):
+        atlas_root = Path(folder) / 'atlases'
+
+        def store_layout(layout, index):
+            key = 'baked-' + layout
+            twin_bakes.save_atlas(key, bytes([index]))
+            os.utime(atlas_root / key, (100 + index, 100 + index))
+
+        def store_manifest(key, layout):
+            twin_baked.save_layer(key, 'sky', data)
+            twin_baked.save_manifest(key, {**body(key, data), 'layout': layout})
+
+        for index, key in enumerate((published, draft)):
+            store_layout(layouts[index], index)
+            store_manifest(key, layouts[index])
+        for index in (2, 3):
+            store_layout(layouts[index], index)
+        twin_bakes.prune([])
+        for index, key in enumerate((published, draft)):
+            manifest = twin_baked.manifest(key)
+            assert twin_bakes.read_atlas('baked-' + manifest['layout']) == bytes([index])
+        assert twin_bakes.read_atlas('baked-' + layouts[-1]) == b'\x03'
+
+        store_manifest(next_bake, layouts[-1])
+        twin_bakes.prune([])
+        assert twin_baked.manifest(published) is None
+        assert not twin_bakes.has_atlas('baked-' + layouts[0])
+        assert twin_bakes.read_atlas('baked-' + layouts[1]) == b'\x01'
 
 
 def test_manifest_cache():
@@ -241,5 +275,6 @@ if __name__ == '__main__':
     test_examples()
     test_store()
     test_manifest_cache()
+    test_atlas_prune_protects_layouts_for_both_kept_manifests()
     test_routes()
     print('Baked layer storage and routes passed.')

@@ -298,7 +298,7 @@ function prepare(mesh, data) {
     geometry.userData.gutterFaceRanges = ranges;
   }
   geometry.computeBoundingBox(); geometry.computeBoundingSphere();
-  replaceBakeGeometry(mesh, geometry);
+  replaceBakeGeometry(mesh, geometry, sourceRanges);
   const state = { owners, gutterFlags, room: null };
   prepared.set(geometry, state);
   return state;

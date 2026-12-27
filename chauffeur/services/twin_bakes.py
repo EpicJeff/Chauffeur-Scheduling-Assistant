@@ -266,7 +266,7 @@ def check_atlas_key(key):
 
 
 def save_atlas(key, data):
-    """Opaque binary transport, addressed by the worker INPUT fingerprint."""
+    """Opaque layout bytes keyed by the lamp input or finished light layout."""
     path = Path(twin_store.DATA_DIR) / 'atlases' / check_atlas_key(key)
     if len(data) > MAX_ATLAS_BYTES:
         raise ValueError('Atlas exceeds 64 MiB.')
@@ -288,7 +288,8 @@ def has_atlas(key):
 
 
 def _prune_atlases(current=None):
-    # Input keys differ from bake output keys; retain by upload time, not live_keys.
+    from services import twin_baked
+
     root = Path(twin_store.DATA_DIR) / 'atlases'
     if not root.is_dir():
         return
@@ -300,11 +301,13 @@ def _prune_atlases(current=None):
             baked.append(path)
         elif _KEY.fullmatch(path.name):
             lamp.append(path)
-    # Keep the just-written input even if the system clock moved backwards.
+    # Keep the just-written layout even if the system clock moved backwards.
     for paths in (lamp, baked):
         paths.sort(key=lambda p: (p.name == current, p.stat().st_mtime_ns), reverse=True)
-        for path in paths[KEEP_ATLASES:]:
-            path.unlink()
+    for path in lamp[KEEP_ATLASES:]:
+        path.unlink()
+    if len(baked) > KEEP_ATLASES:
+        twin_baked.prune_layouts(baked[KEEP_ATLASES:])
 
 
 def _check_manifest(body):

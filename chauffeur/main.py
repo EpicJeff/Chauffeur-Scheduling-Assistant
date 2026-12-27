@@ -7984,7 +7984,7 @@ def house_bake_queue_claim(request: Request, body: dict = Body(...)):
     reload = not legacy and body['version'] != _bake_runner_version()
     job = _house_queue_call(twin_bake_queue.claim, body.get('runner'),
                             version_matches=not reload and not legacy, legacy=legacy,
-                            kinds=body.get('kinds'), baker=body.get('baker'))
+                            kinds=body.get('kinds'), baker=body.get('baker'), page_id=body.get('page_id'))
     return {'job': None, 'reload': True} if reload else {'job': job}
 
 

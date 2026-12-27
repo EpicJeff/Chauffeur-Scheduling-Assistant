@@ -53,7 +53,7 @@ export async function exportBakedHouse(mounted, house, api, signal) {
     let layoutWarning = '';
     for (let attempt = 0; attempt < 2; attempt++) {
         try {
-            await saveBakedAtlas(plan, atlas, receivers, api, {signal});
+            await saveBakedAtlas(atlas, receivers, api, {signal});
             break;
         } catch (error) {
             signal.throwIfAborted();
@@ -124,22 +124,41 @@ export async function runBakedJob({bridge, job, resumed, report, signal, beginCo
             const {files, message} = await prepare(() => phase('export'));
             signal.throwIfAborted();
             saveMessage(message);
-            await call('', {method: 'POST', json: {
-                files: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, bytes.byteLength])),
-            }});
+            const declaration = Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, bytes.byteLength]));
+            let opening = false;
+            await recover(async () => {
+                if (opening) {
+                    const existing = await call().catch(error => {
+                        if (error.status !== 404) throw error;
+                    });
+                    if (existing?.state === 'receiving' && existing.total === Object.keys(declaration).length) return;
+                    if (existing) throw new Error('The local bake bridge could not open the scene export.');
+                }
+                try { await call('', {method: 'POST', json: {files: declaration}}); }
+                catch (error) {
+                    if (opening && error.status === 409) error.connectionLost = true;
+                    opening = error.connectionLost;
+                    throw error;
+                }
+            });
             receiving = true;
             let sent = 0;
             for (const name of Object.keys(files)) {
-                const put = () => call('/' + name, {method: 'PUT', body: files[name]});
-                try { await put(); }
-                catch (error) {
-                    if (!error.connectionLost) throw error;
-                    // The transfer may have reached disk, even if the response
-                    // was lost. Rewriting this file in receiving is idempotent.
-                    const status = await recover(() => call());
-                    if (status.state !== 'receiving') throw error;
-                    if (status.done <= sent) await put();
-                }
+                let uncertain = false;
+                await recover(async () => {
+                    if (uncertain) {
+                        const status = await call();
+                        if (status.state !== 'receiving') throw new Error('The local bake bridge stopped receiving the scene.');
+                        if (status.done > sent) return;
+                    }
+                    try { await call('/' + name, {method: 'PUT', body: files[name]}); }
+                    catch (error) {
+                        // The old PUT can still be closing while this one arrives.
+                        if (uncertain && error.status === 409) error.connectionLost = true;
+                        uncertain = error.connectionLost;
+                        throw error;
+                    }
+                });
                 delete files[name];
                 sent++;
             }

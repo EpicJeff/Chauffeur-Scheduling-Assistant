@@ -746,9 +746,14 @@ def test_baked_queue_contract_through_runner_routes():
         assert job['kind'] == 'baked'
         claim = current_runner('pc')
         assert c.client.post(f'{QUEUE}/claim', headers=headers, json=claim).json() == {'job': None}
-        claim.update(kinds=['baked'], baker='ready')
+        claim.update(kinds=['baked'], baker='ready', page_id='a' * 32)
+        assert c.client.post(f'{QUEUE}/claim', headers=headers, json={**claim, 'page_id': []}).status_code == 400
         response = c.client.post(f'{QUEUE}/claim', headers=headers, json=claim)
         assert response.json()['job']['id'] == job['id']
+        heartbeat = response.json()['job']['heartbeat']
+        with patch.object(twin_bake_queue, '_now', return_value=heartbeat + 1):
+            duplicate = c.client.post(f'{QUEUE}/claim', headers=headers, json={**claim, 'page_id': 'b' * 32})
+            assert duplicate.json() == {'job': None}
         assert c.client.get(QUEUE, headers=headers).json()['runner']['baker'] == 'ready'
         baked_key = '9' * 32
         with patch.object(twin_bake_queue.twin_baked, 'manifest', return_value={'key': baked_key}):

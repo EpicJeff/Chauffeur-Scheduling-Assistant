@@ -392,6 +392,8 @@ export async function waitForBake(controller, { expectedKey, signal, report, rea
 export function createRunner({ api, runner, version, updateStorage, mount, bake, status, reload, now = Date.now, renderer = () => '',
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), lastError = '', rememberError = () => {},
   lastMessage = '', rememberMessage = () => {}, bridge, bakerScripts, exportBaked = exportBakedHouse }) {
+  const pageId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte =>
+    byte.toString(16).padStart(2, '0')).join('');
   let refused = false, active = null, hardwareRenderer = null;
   let pendingDelete = null, bridgeFailures = 0;
   lastError = errorText(lastError);
@@ -438,7 +440,7 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
         }
         if (gpu) hardwareRenderer = gpu;
       }
-      const claim = job ? {job} : await json(api, 'api/house/bake-queue/claim', { runner, version,
+      const claim = job ? {job} : await json(api, 'api/house/bake-queue/claim', { runner, version, page_id: pageId,
         ...(bridge && {kinds: baker === 'ready' ? ['lightmap', 'baked'] : ['lightmap']}), ...(baker && {baker}) });
       if (claim.reload === true) {
         const attempts = Number(updateStorage?.getItem(UPDATE_RELOADS)) || 0;

@@ -319,6 +319,15 @@ def current():
         return deepcopy(_newest(_directories()))
 
 
+def prune_layouts(candidates):
+    """Keep layouts referenced by manifests still in the baked light store."""
+    with _LOCK:
+        kept = {f"baked-{body['layout']}" for directory in _directories() if (body := _manifest(directory))}
+        for path in candidates:
+            if path.name not in kept:
+                path.unlink()
+
+
 def read_layer(key, layer_id):
     check_key(key)
     check_layer(layer_id)

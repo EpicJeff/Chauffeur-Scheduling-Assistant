@@ -61,20 +61,24 @@ await regression('queued Publish stays visible and cancellable beside a running 
  const publish = {id:'publish', kind:'lightmap', round:1, publish:true, state:'queued'};
  let value = {runner:{connected:true}, active:job, recent:[]};
  const posts = [];
+ let matches = false, refreshes = 0, reads = 0;
  globalThis.fetch = async (url, init={}) => {
-   if (init.method !== 'POST') return Response.json(value);
+   if (init.method !== 'POST') { reads++; return Response.json(value); }
    posts.push(String(url));
    const cancel = String(url).endsWith('/jobs/publish/cancel');
    value = {...value, queued_publish:cancel ? null : publish};
    return Response.json(cancel ? {...publish,state:'cancelled'} : publish);
  };
  const queue = createBakeQueue(), host = document.createElement('div');
- const chip = createStatusChip(host, {queue, getSnapshot:() => ({published:{matches:false},current_round:1}),
+ const chip = createStatusChip(host, {queue, getSnapshot:() => ({published:{matches},current_round:1}),
+   refresh:async () => { refreshes++; matches = true; },
    getRuntime:() => ({state:() => ({}), key:async () => 'key'})});
  try {
    await queue.ready();
-   assert.match(queue.finishedLightReason(), /availability is unknown/);
-   host.querySelectorAll('button').find(b => b.textContent === 'Publish').click(); await flush();
+   const publishButton = host.querySelectorAll('button').find(b => b.textContent === 'Publish');
+   value.runner.checking_baker = true; await poll();
+   assert.equal(queue.finishedLightReason(), 'Checking the bake PC.');
+   publishButton.click(); await flush();
    assert.equal(queue.active().id, job.id);
    await poll();
    assert.match(host.textContent, /Queued on the PC/);
@@ -84,7 +88,23 @@ await regression('queued Publish stays visible and cancellable beside a running 
    assert.match(posts[1], /\/jobs\/publish\/cancel$/);
    assert.equal(queue.active().id, job.id);
    assert.equal(cancel.hidden, true);
- } finally { chip.dispose(); queue.dispose(); }
+   assert.match(host.textContent, /Publish cancelled/);
+   publish.id = 'second-publish';
+   publishButton.click(); await flush();
+   assert.match(host.textContent, /Queued on the PC/);
+   document.hidden = true;
+   const before = reads;
+   value = {...value, active:null, queued_publish:null, recent:[{...publish, state:'done', publish_result:'published'}]};
+   await poll();
+   assert.equal(reads, before);
+   document.hidden = false;
+   await poll();
+   assert.equal(refreshes, 1);
+   assert.match(host.textContent, /Live/);
+   assert.equal(publishButton.hidden, true);
+   await poll();
+   assert.equal(refreshes, 1);
+ } finally { document.hidden = false; chip.dispose(); queue.dispose(); }
 });
 await regression('mismatch names the most specific part, counts peers and logs once',()=>{
  const part=(id,label,key='same')=>({id,label,key});

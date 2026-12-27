@@ -33,7 +33,7 @@ const baked = name => import(file('static/twin/baked/' + name + '.js'));
 
 
 def run(script, payload=None):
-    code, output = run_node(PREFIX + script, {'root': ROOT.as_posix(), **(payload or {})}, timeout=55)
+    code, output = run_node(PREFIX + script, {'root': ROOT.as_posix(), **(payload or {})}, timeout=90)
     print(output, end='')
     assert code == 0
 
@@ -41,6 +41,7 @@ def run(script, payload=None):
 def check_layout_version():
     twin = ROOT / 'static/twin'
     sources = ('baked/chart_seams.js', 'baked/receiver_planes.js', 'baked/scene_membership.js',
+               'baked/layout.js', 'baked/stored_layout.js',
                'bake/atlas.js', 'bake/bindings.js', 'bake/source.js', 'bake/alpha_source.js',
                'bake/geometry_key.js')
     digest = sha256()
@@ -48,7 +49,7 @@ def check_layout_version():
         digest.update(name.encode() + b'\0' + (twin / name).read_text(encoding='utf-8').encode() + b'\0')
     layout = (twin / 'baked/layout.js').read_text(encoding='utf-8')
     version = layout.split("export const BAKED_LAYOUT_VERSION = '", 1)[1].split("'", 1)[0]
-    pinned = {'continuous-receivers-v1': 'ff87040b281a8235188315bdc069bab5316bfc74d84753bb18f7fe4d2696da75'}
+    pinned = {'continuous-receivers-v1': '09348a96be9a19ad22af4fbdaae5cd6d869cf1504335b2ccbfa90b765ea0f220'}
     assert pinned.get(version) == digest.hexdigest(), (
         'Layout inputs changed. If the result can change, raise BAKED_LAYOUT_VERSION in baked/layout.js '
         'and pin the new digest. For a behavior-preserving edit, refresh the digest for the current version.'
@@ -62,7 +63,7 @@ const {exportScene} = await baked('scene_export');
 const {placePoints} = await baked('model_points');
 const {createHash} = await import('node:crypto');
 const {buildTwin} = await import(file('static/twin/twin_generator.js'));
-const {cloneBakeGeometry, registerBakeSource} = await import(file('static/twin/bake/source.js'));
+const {authoredBakeGeometry, cloneBakeGeometry, registerBakeSource} = await import(file('static/twin/bake/source.js'));
 const room = (id, x0, x1) => ({id, level: 'L1', polygon: [[x0, 0], [x1, 0], [x1, 8], [x0, 8]]});
 const plan = {buildings: [{id: 'hall', levels: [{id: 'L1', elevation: 0, ceiling: 8}],
     rooms: [room('left', 0, 8), room('right', 8, 16)]}]};
@@ -135,8 +136,8 @@ assert.ok([...receivers.values()].some(group => group.length === 2));
 const stored = bakedAtlas(storedRoot, plan);
 console.log('Synthetic layout build', Math.round(performance.now() - started), 'ms');
 let cachePath, container;
-await saveBakedAtlas(plan, stored, receivers, async (path, init) => {
-    assert.match(path, /^api\/house\/atlases\/baked-[0-9a-f]{32}$/);
+await saveBakedAtlas(stored, receivers, async (path, init) => {
+    assert.equal(path, 'api/house/atlases/baked-' + stored.key);
     assert.equal(init.method, 'PUT');
     cachePath = path; container = init.body;
     return new Response();
@@ -152,44 +153,85 @@ const api = async path => {
     return new Response(container);
 };
 started = performance.now();
-const hit = await loadBakedAtlas(hitRoot, plan, {api});
+const hit = await loadBakedAtlas(hitRoot, stored.key, {api});
 console.log('Synthetic stored layout load', Math.round(performance.now() - started), 'ms');
 assert.deepEqual(hit, {key: stored.key, pages: stored.room.pages, page: BAKED_ROOM.page, missing:[]});
 assert.deepEqual(geometryOf(hitRoot), geometryOf(storedRoot));
+const secondViewer = storedFixture();
+assert.deepEqual(await loadBakedAtlas(secondViewer, stored.key, {api}), hit);
+for (const [i, mesh] of hitRoot.children.entries()) {
+    const first = mesh.geometry.getAttribute('uv3'), second = secondViewer.children[i].geometry.getAttribute('uv3');
+    assert.notEqual(first, second);
+    assert.equal(first.array, second.array);
+}
+assert.deepEqual(await loadBakedAtlas(hitRoot, stored.key, {api}), hit);
+assert.deepEqual(await loadBakedAtlas(storedRoot, stored.key, {api}), hit);
+const lampRoot = storedFixture();
+registerBakeSource(lampRoot, () => cloneBakeGeometry(lampRoot));
+buildAtlas(lampRoot, plan);
+assert.ok(lampRoot.children.some(mesh => authoredBakeGeometry(mesh.geometry)));
+assert.deepEqual(await loadBakedAtlas(lampRoot, stored.key, {api}), hit);
+assert.deepEqual(geometryOf(lampRoot), geometryOf(storedRoot));
 assert.notDeepEqual(hitRoot.children[0].geometry.getAttribute('uv3').array,
     hitRoot.children.at(-1).geometry.getAttribute('uv3').array);
 const changed = storedFixture(), moved = changed.children[1];
 moved.geometry.attributes.position.setX(0, 0.125);
 const before = moved.geometry;
-const partial = await loadBakedAtlas(changed, plan, {api});
+const partial = await loadBakedAtlas(changed, stored.key, {api});
 assert.equal(reads, 1);
 assert.deepEqual(partial.missing, [{name: moved.name, vertices: before.attributes.position.count}]);
 assert.equal(moved.geometry, before);
 assert.equal(before.getAttribute('uv3'), undefined);
 assert.deepEqual(changed.children[0].geometry.getAttribute('uv3').array,
     storedRoot.children[0].geometry.getAttribute('uv3').array);
-releaseBakedAtlas(plan);
+// The same mesh object can receive a new geometry during a rebuild.
+const changedHit = hitRoot.children[0];
+changedHit.geometry = changedHit.geometry.clone();
+changedHit.geometry.attributes.position.setX(0, 0.125);
+assert.equal((await loadBakedAtlas(hitRoot, stored.key, {api})).missing.length, 1);
+for (const attr of ['uv3', 'lmRoom', 'lmLightPage']) assert.equal(changedHit.geometry.getAttribute(attr), undefined);
+assert.equal(reads, 1);
+releaseBakedAtlas(stored.key);
+assert.deepEqual(await loadBakedAtlas(storedFixture(), stored.key, {api}), hit);
+assert.equal(reads, 2);
+releaseBakedAtlas(stored.key);
 const pristine = storedFixture(), untouched = geometryOf(pristine);
 const warnings = [], originalWarn = console.warn;
 console.warn = (...args) => warnings.push(args);
-const miss = await loadBakedAtlas(pristine, plan, {api: async () => new Response('', {status:404})});
+const miss = await loadBakedAtlas(pristine, stored.key, {api: async () => new Response('', {status:404})});
 assert.equal(miss, null);
 assert.equal(warnings.length, 0);
 const decoded = await decodeAtlas(await new Response(container).arrayBuffer());
 assert.equal(decoded.charts, undefined);
 assert.ok(Object.values(decoded.records).flatMap(group => group.shared === undefined ? group : [group.shared]).some(row => row?.geometry));
+const alternative = {...decoded, key: 'c'.repeat(32), records: {...decoded.records}};
+delete alternative.records[[...receivers.keys()][0]];
+const different = await loadBakedAtlas(secondViewer, alternative.key, {api: async () =>
+    new Response(await encodeAtlas(alternative))});
+assert.equal(different.missing.length, 1);
+for (const attr of ['uv3', 'lmRoom', 'lmLightPage']) {
+    assert.equal(secondViewer.children[0].geometry.getAttribute(attr), undefined);
+    assert.ok(secondViewer.children[1].geometry.getAttribute(attr));
+}
 const wrongVersion = await encodeAtlas({...decoded, version: 0});
-for (const body of [new Uint8Array([65, 84, 76]), wrongVersion]) {
-    releaseBakedAtlas(plan);
-    const count = warnings.length, broken = () => new Response(body);
-    assert.equal(await loadBakedAtlas(pristine, plan, {api: broken}), null);
-    assert.equal(await loadBakedAtlas(pristine, plan, {api: broken}), null);
+const wrongKey = await encodeAtlas({...decoded, key: 'f'.repeat(32)});
+for (const broken of [
+    () => new Response(new Uint8Array([65, 84, 76])),
+    () => new Response(wrongVersion),
+    () => new Response(wrongKey),
+    () => new Response('', {status:503}),
+    () => { throw new TypeError('offline'); },
+]) {
+    releaseBakedAtlas(stored.key);
+    const count = warnings.length;
+    assert.equal(await loadBakedAtlas(pristine, stored.key, {api: broken}), null);
+    assert.equal(await loadBakedAtlas(pristine, stored.key, {api: broken}), null);
     assert.equal(warnings.length, count + 1);
     assert.deepEqual(geometryOf(pristine), untouched);
 }
 console.warn = originalWarn;
 const abort = new AbortController();
-await assert.rejects(loadBakedAtlas(pristine, plan, {signal: abort.signal, api: async () => {
+await assert.rejects(loadBakedAtlas(pristine, stored.key, {signal: abort.signal, api: async () => {
     abort.abort();
     return new Response(container);
 }}), {name:'AbortError'});
@@ -592,7 +634,8 @@ const {readPoints} = await baked('point_reader');
 const {buildTwin} = await import(file('static/twin/twin_generator.js'));
 const {buildAtlas} = await import(file('static/twin/bake/atlas.js'));
 const {BAKED_ROOM, bakedAtlas, captureBakedReceivers, layoutReport, loadBakedAtlas, saveBakedAtlas} = await baked('layout');
-const {registerBakeSource} = await import(file('static/twin/bake/source.js'));
+const {authoredGeometry} = await import(file('static/twin/bake/geometry_key.js'));
+const {authoredBakeGeometry, registerBakeSource} = await import(file('static/twin/bake/source.js'));
 const {geometryData} = await import(file('static/twin/bake/atlas_transport.js'));
 const {modelCopies, placePoints} = await baked('model_points');
 const {exportScene} = await baked('scene_export');
@@ -613,20 +656,23 @@ const receivers = await captureBakedReceivers(demo.root);
 let started = performance.now();
 const atlas = bakedAtlas(demo.root, input.plan);
 console.log('Demo layout build', Math.round(performance.now() - started), 'ms');
-let storedPath, storedBody;
-await saveBakedAtlas(input.plan, atlas, receivers, async (path, {body}) => {
-    storedPath = path; storedBody = body;
+const files = new Map(), seen = [];
+const upload = async (path, {body}) => {
+    files.set(path, body);
     return new Response();
-});
+};
+const download = async path => {
+    seen.push(path);
+    assert.ok(files.has(path), path);
+    return new Response(files.get(path));
+};
+await saveBakedAtlas(atlas, receivers, upload);
 const cachedDemo = buildTwin(input.plan, input.kit, 'low');
 await cachedDemo.ready;
 const unexpectedSource = () => { throw new Error('Viewer called bakeSource'); };
 registerBakeSource(cachedDemo.root, unexpectedSource, {makeCanonical: unexpectedSource});
 started = performance.now();
-const fromStore = await loadBakedAtlas(cachedDemo.root, input.plan, {api: async path => {
-    assert.equal(path, storedPath);
-    return new Response(storedBody);
-}});
+const fromStore = await loadBakedAtlas(cachedDemo.root, atlas.key, {api: download});
 console.log('Demo stored layout load', Math.round(performance.now() - started), 'ms');
 const lightingOf = root => {
     const rows = [];
@@ -641,6 +687,35 @@ const lightingOf = root => {
 assert.equal(fromStore.key, atlas.key);
 assert.deepEqual(fromStore.missing, []);
 assert.deepEqual(lightingOf(cachedDemo.root), lightingOf(demo.root));
+assert.deepEqual(await loadBakedAtlas(cachedDemo.root, atlas.key, {api: download}), fromStore);
+const lampDemo = buildTwin(input.plan, input.kit, 'low');
+await lampDemo.ready;
+const lampReceivers = await captureBakedReceivers(lampDemo.root);
+buildAtlas(lampDemo.root, input.plan);
+const lampAfter = await captureBakedReceivers(lampDemo.root);
+const withoutOriginal = [...lampAfter].filter(([id]) => !lampReceivers.has(id)).flatMap(([, group]) => group);
+assert.ok(withoutOriginal.every(({mesh}) => !authoredBakeGeometry(mesh.geometry)));
+const expectedMissing = withoutOriginal.map(({mesh}) => ({name:mesh.name, vertices:mesh.geometry.attributes.position.count}));
+assert.deepEqual(await loadBakedAtlas(lampDemo.root, atlas.key, {api: download}), {...fromStore, missing:expectedMissing});
+for (const {mesh} of withoutOriginal) for (const attr of attrs) assert.equal(mesh.geometry.attributes[attr], undefined);
+const draft = structuredClone(input.plan);
+draft.buildings[0].fireplaces[0].width_ft += 1;
+assert.deepEqual(authoredGeometry(draft), authoredGeometry(input.plan));
+const draftBake = buildTwin(draft, input.kit, 'low');
+await draftBake.ready;
+const draftReceivers = await captureBakedReceivers(draftBake.root);
+const draftAtlas = bakedAtlas(draftBake.root, draft);
+assert.notEqual(draftAtlas.key, atlas.key);
+await saveBakedAtlas(draftAtlas, draftReceivers, upload);
+assert.equal(files.size, 2);
+const draftViewer = buildTwin(draft, input.kit, 'low');
+await draftViewer.ready;
+assert.deepEqual(await loadBakedAtlas(draftViewer.root, draftAtlas.key, {api: download}),
+    {...fromStore, key:draftAtlas.key, pages:draftAtlas.room.pages});
+assert.deepEqual(lightingOf(draftViewer.root), lightingOf(draftBake.root));
+assert.deepEqual(await loadBakedAtlas(cachedDemo.root, atlas.key, {api: download}), fromStore);
+assert.deepEqual(lightingOf(cachedDemo.root), lightingOf(demo.root));
+assert.deepEqual(seen, [atlas.key, draftAtlas.key, atlas.key].map(key => 'api/house/atlases/baked-' + key));
 const report = layoutReport(atlas);
 const desk = buildTwin(input.plan, input.kit, 'high');
 await desk.ready;
@@ -715,4 +790,9 @@ if __name__ == '__main__':
     furniture = {key: b64encode(data).decode('ascii') for key, (_, _, data) in demo_furniture_glbs().items()}
     test_kit = {**kit('modern_farmhouse'), 'manifest': {}}
     run(SEAMS, {'kit': test_kit})
-    run(SCRIPT, {'plan': demo_plan(), 'kit': test_kit, 'furniture': furniture})
+    plan = demo_plan()
+    living = plan['buildings'][0]
+    next(opening for opening in living['openings'] if opening['id'] == 'win1')['at'] = 31
+    living['fireplaces'] = [{'id': 'fire:0', 'host': {'wall': 'w2', 'side': 'left'}, 'at': 18,
+                             'placement': 'breast', 'width_ft': 6, 'depth_ft': 2}]
+    run(SCRIPT, {'plan': plan, 'kit': test_kit, 'furniture': furniture})
