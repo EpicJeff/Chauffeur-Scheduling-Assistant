@@ -729,5 +729,8 @@
     "upper-w5": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 5.52 ft).",
     "upper-w4": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "derived-front-gable-vent-rear": "No exposed matching gable end: aperture meets an adjacent roof at a permitted fit."
-  }
+  },
+  "accents": [
+    "#9d9a8a"
+  ]
 }

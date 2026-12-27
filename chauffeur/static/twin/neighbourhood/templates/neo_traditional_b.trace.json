@@ -54,6 +54,10 @@
     "offset_ft": 0,
     "thickness_ft": 1
   },
+  "street_slab": {
+    "id": "painted_trim",
+    "color": "#85817a"
+  },
   "materials": {
     "siding": {
       "id": "lap_siding_smooth",
@@ -557,7 +561,8 @@
     "dormer-w3": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 14.00 ft)."
   },
   "accents": [
-    "#c6b76d"
+    "#c6b76d",
+    "#85817a"
   ],
   "cladding_split": {
     "dormer-w0": {

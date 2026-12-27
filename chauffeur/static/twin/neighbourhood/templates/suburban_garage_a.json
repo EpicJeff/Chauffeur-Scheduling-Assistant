@@ -41,6 +41,13 @@
       0,
       "materials",
       "shutter"
+    ],
+    [
+      "buildings",
+      0,
+      "foundation",
+      "materials",
+      "slab"
     ]
   ],
   "plan": {

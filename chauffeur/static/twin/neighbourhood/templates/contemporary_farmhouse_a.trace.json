@@ -958,5 +958,8 @@
   },
   "omit_derived_windows": {
     "derived-upper-w6-1": "Alley view: the attached garage obscures this upper unit."
-  }
+  },
+  "accents": [
+    "#aaa49b"
+  ]
 }

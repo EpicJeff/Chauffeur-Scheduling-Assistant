@@ -46,6 +46,13 @@
       1,
       "materials",
       "siding"
+    ],
+    [
+      "buildings",
+      0,
+      "foundation",
+      "materials",
+      "slab"
     ]
   ],
   "plan": {

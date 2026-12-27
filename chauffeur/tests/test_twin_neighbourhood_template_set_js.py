@@ -127,6 +127,7 @@ const tri=g=>(g?.index?.count||g?.attributes.position.count||0)/3;
 """ + GATES + CHECKS + r"""
 const {gutterPlacement}=await import(file('static/twin/gutters.js'));
 const {typePlan}=await import(file('static/twin/neighbourhood/types.js'));
+const {openingFloor}=await import(file('static/twin/twin_floors.js'));
 const ft=.3048;
 
 function groundSupport(source, body) {
@@ -135,37 +136,104 @@ function groundSupport(source, body) {
  const inside=point=>outlines.some(outline=>contains(outline,point));
  const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
  const height=(body.base||0)+floor;
- const raised=height>.1;
- const supports=horizontalRayMeshes(Object.values(source).filter(g=>{
-  const {slot,id}=g.userData.slot;
-  return ['foundation','porch'].includes(slot)||slot==='trim'&&id==='painted_trim';
- }),material);
- const siding=horizontalRayMeshes(Object.values(source).filter(g=>g.userData.slot.slot==='cladding'),material);
- const y=(raised?height-.1:.05)*ft;
+ const supports=horizontalRayMeshes(Object.values(source).filter(g=>
+  ['foundation','porch','cladding'].includes(g.userData.slot.slot)),material);
+ const heights=height>.1?[.05,height/4,height/2,3*height/4,height-.01]:[.05];
  const misses=[];
  let rays=0;
  try{
   for(const wall of body.walls.filter(w=>w.exterior&&body.levels.some(l=>l.id===w.level&&l.elevation===floor))){
    const length=wallLength(wall), half=wall.thickness/2;
    const [dx,dy]=wall.to.map((v,i)=>(v-wall.from[i])/length);
-   const count=Math.ceil(length/.65);
+   const apertures=body.openings.filter(o=>o.wall===wall.id&&!o.gable).map(o=>{
+    const floor=height+openingFloor(body,wall,o.at).offset;
+    return {low:o.at-o.width/2,high:o.at+o.width/2,sill:floor+o.sill,head:floor+o.head};
+   });
+   const at=u=>[wall.from[0]+u*dx,wall.from[1]+u*dy];
+   const [mx,mz]=at(length/2);
+   const outline=body.levels.find(level=>level.id===wall.level).outline;
+   const sign=contains(outline,[mx+dy*.025,mz-dx*.025])?-1:1;
+   const outward=new THREE.Vector3(sign*dy,0,sign*dx);
+   const edge=(wall.footprint||[]).map(([x,z])=>[x-wall.from[0],z-wall.from[1]])
+    .filter(([x,z])=>Math.abs(sign*(x*dy-z*dx)-half)<1e-5)
+    .map(([x,z])=>x*dx+z*dy).sort((a,b)=>a-b);
+   const start=edge.length===2?Math.max(0,edge[0]):0,end=edge.length===2?Math.min(length,edge[1]):length;
+   const count=Math.ceil((end-start)/.65);
+   const hit=(u,y)=>{
+    const [x,z]=at(u),origin=new THREE.Vector3(x*ft,y,-z*ft).addScaledVector(outward,(half+.4)*ft);
+    const ray=new THREE.Raycaster(origin,outward.clone().negate(),0,(half+.44)*ft);
+    return ray.intersectObjects(supports.at(y),false).length;
+   };
    for(let i=0;i<count;i++){
-    const along=length*(i+.5)/count;
-    const [x,z]=wall.from.map((v,k)=>v+along*[dx,dy][k]);
-    const sides=[1,-1].map(sign=>inside([x+sign*dy*.025,z-sign*dx*.025]));
-    if(sides[0]===sides[1])continue;
-    const sign=sides[0]?-1:1;
-    const outward=new THREE.Vector3(sign*dy,0,sign*dx);
-    const origin=new THREE.Vector3(x*ft,y,-z*ft).addScaledVector(outward,(half+.4)*ft);
-    const ray=new THREE.Raycaster(origin,outward.negate(),0,(half+.44)*ft);
-    rays++;
-    if(ray.intersectObjects(supports.at(y),false).length)continue;
-    ray.ray.origin.y=.05*ft;
-    if(!ray.intersectObjects(siding.at(ray.ray.origin.y),false).length)misses.push(`${wall.id}@${along.toFixed(2)}`);
+    const along=start+(end-start)*(i+.5)/count;
+    const [x,z]=at(along);
+    if(inside([x+dy*.025,z-dx*.025])===inside([x-dy*.025,z+dx*.025]))continue;
+    for(const h of heights){
+     if(apertures.some(o=>along>=o.low-1e-7&&along<=o.high+1e-7&&h>=o.sill-1e-7&&h<=o.head+1e-7))continue;
+     rays++;
+     // The baked vertices are Float32. At a panel seam, require hits on both
+     // sides within .001 ft before treating a single miss as roundoff.
+     const y=h*ft;
+     if(!hit(along,y)&&!(hit(along-.001,y)&&hit(along+.001,y)))
+      misses.push(`${wall.id}@${along.toFixed(2)}:${h.toFixed(2)}`);
+    }
    }
   }
- }finally{supports.dispose();siding.dispose();material.dispose();}
+ }finally{supports.dispose();material.dispose();}
  return {rays,misses};
+}
+
+function foundationClearances(source, body) {
+ const base=body.base||0,level=body.levels.reduce((a,b)=>a.elevation<=b.elevation?a:b);
+ const lowered=body.rooms.filter(r=>r.level===level.id&&r.state!=='ghost'&&r.floor_offset_ft<0);
+ if(!lowered.length)return {garage:0,porch:0};
+ const position=[...bakedTriangles(source,'foundation',['foundation'])].flatMap(t=>
+  t.points.flatMap(([x,y,z])=>[x*ft,z*ft,-y*ft]));
+ assert.ok(position.length,'street foundation is available for clearance probes');
+ const geometry=new THREE.BufferGeometry();
+ geometry.setAttribute('position',new THREE.Float32BufferAttribute(position,3));
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ const slab=new THREE.Mesh(geometry,material),down=new THREE.Vector3(0,-1,0);
+ const high=base+level.elevation+.05;
+ const clear=(x,y,low)=>{
+  const ray=new THREE.Raycaster(new THREE.Vector3(x*ft,high*ft,-y*ft),down,0,(high-low)*ft);
+  return !ray.intersectObject(slab,false).length;
+ };
+ let garage=0,porch=0;
+ try{
+  for(const room of lowered){
+   const probe=(x,y)=>{
+    garage++;
+    assert.ok(clear(x,y,high-.04+room.floor_offset_ft),'slab above the lowered floor '+[room.id,x,y]);
+   };
+   const xs=room.polygon.map(p=>p[0]),ys=room.polygon.map(p=>p[1]);
+   for(let x=Math.min(...xs)+.55;x<Math.max(...xs);x+=1.25)
+    for(let y=Math.min(...ys)+.55;y<Math.max(...ys);y+=1.25)
+     if([[-.3,0],[.3,0],[0,-.3],[0,.3]].every(([dx,dy])=>contains(room.polygon,[x+dx,y+dy])))
+      probe(x,y);
+   for(const o of body.openings.filter(o=>o.kind==='garage')){
+    const w=body.walls.find(w=>w.id===o.wall&&w.level===level.id);
+    if(!w)continue;
+    const [dx,dy]=w.to.map((v,i)=>(v-w.from[i])/wallLength(w));
+    for(const f of [-.4,0,.4]){
+     const station=o.at+f*o.width,[x,y]=w.from.map((v,k)=>v+station*[dx,dy][k]);
+     for(const n of [-1,1]){
+      const distance=n*(w.thickness/2+.05),px=x-dy*distance,py=y+dx*distance;
+      if(contains(room.polygon,[px,py]))probe(px,py);
+     }
+    }
+   }
+  }
+  for(const slot of ['porch','foundation'])for(const {points} of bakedTriangles(source,slot,['porch-floor','stair:tread','stair:riser'])){
+   const [a,b,c]=points;
+   if(Math.max(b[2],c[2],a[2])-Math.min(b[2],c[2],a[2])>1e-5||a[2]>=high-.01)continue;
+   if((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])<=0)continue;
+   const [x,y]=a.map((v,i)=>(v+b[i]+c[i])/3);
+   porch++;
+   assert.ok(clear(x,y,a[2]+.01),'slab above a porch or tread '+[x,y,a[2]]);
+  }
+ }finally{geometry.dispose();material.dispose();}
+ return {garage,porch};
 }
 
 function capeCodProfile(source, body, fit) {
@@ -1097,30 +1165,36 @@ for(const template of input.templates){
    }finally{disposeBuiltTwin(out);}
   });
   if(sx===sy)await test(label+' bake quality / walls / roofs '+[sx,sy],async()=>{
-   const traced=evidence.entry||/^(cape_cod|dutch_colonial|mid_century|colonial|ranch|shingle_cottage)_/.test(label);
-   const paintedSlab=['cape_cod_a','dutch_colonial_a'].includes(label);
-   const street=paintedSlab?typePlan({id:label,own:true,template,spec:{template:label,delta,
-    optional:template.optional.map(o=>o.id),colours:{wall:'#998067',trim:'#e3dac1',door:'#298190',roof:'#42464c'}}}):
-    traced?{...p,neighbourhoodType:{id:label,own:true}}:p;
-   const bake=await bakeType(street,input.kit,'high');
-   try{const world=structuredClone(p),body=world.buildings[0],base=body.base||0;
-    // Bake stores world metres as Float32. Probe a floor on that same plane,
-    // rather than a fraction of a micrometre below an upward-rounded floor.
-    for(const l of body.levels)l.elevation=Math.fround((l.elevation+base)*.3048)/.3048;
-    for(const s of body.roof.sections)s.plate+=base;body.base=0;
-    console.log('METRICS '+JSON.stringify({id:label,fit:[sx,sy],triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0),draws:Object.keys(bake.source).length}));
-    const support=groundSupport(bake.source,c);
+   const street=typePlan({id:label,own:true,template,spec:{template:label,delta,
+    optional:template.optional.map(o=>o.id),colours:{wall:'#998067',trim:'#e3dac1',door:'#298190',roof:'#42464c'}}});
+   const streetBake=await bakeType(street,input.kit,'high');
+   let bake=streetBake;
+   try{
+    const groundBody=street.buildings[0];
+    console.log('METRICS '+JSON.stringify({id:label,fit:[sx,sy],triangles:Object.values(streetBake.source).reduce((n,g)=>n+tri(g),0),draws:Object.keys(streetBake.source).length}));
+    const support=groundSupport(streetBake.source,groundBody);
     console.log('GROUND_SUPPORT '+JSON.stringify({id:label,fit:[sx,sy],...support}));
-    if(label==='dutch_colonial_a'){
-     assert.ok(support.rays>0,'probe ground-floor exterior walls');
-     assert.deepEqual(support.misses,[],'ground-floor walls need support at the floor line');
-    }
-    if(paintedSlab){
-     const colour=label==='cape_cod_a'?'#85817a':'#657480';
-     const slabs=Object.values(bake.slots).filter(s=>s.slot==='foundation');
+    assert.ok(support.rays>0,'probe ground-floor exterior walls');
+    assert.equal(support.misses.length,0,'unsupported stations: '+support.misses.slice(0,12));
+    console.log('FOUNDATION_CLEARANCES '+JSON.stringify({id:label,fit:[sx,sy],...foundationClearances(streetBake.source,groundBody)}));
+    const slab=groundBody.foundation?.materials?.slab;
+    if(groundBody.base>0&&(!slab||slab.id==='painted_trim')){
+     assert.equal(slab?.id,'painted_trim','raised street concrete has a painted slab finish');
+     const colour=slab.color;
+     const slabs=Object.values(streetBake.slots).filter(s=>s.slot==='foundation');
      assert.ok(slabs.some(s=>s.id==='painted_trim'&&s.accent===colour),
       'painted foundation retains its authored asset and colour in the street bake: '+JSON.stringify(slabs));
     }
+    // Retain the original inputs to the wall, porch and roof evidence below.
+    if(!['cape_cod_a','dutch_colonial_a'].includes(label)){
+     streetBake.dispose();
+     const traced=evidence.entry||/^(mid_century|colonial|ranch|shingle_cottage)_/.test(label);
+     bake=await bakeType(traced?{...p,neighbourhoodType:{id:label,own:true}}:p,input.kit,'high');
+    }
+    const world=structuredClone(p),body=world.buildings[0],base=body.base||0;
+    // Bake stores world metres as Float32. Probe a floor on that same plane.
+    for(const l of body.levels)l.elevation=Math.fround((l.elevation+base)*.3048)/.3048;
+    for(const s of body.roof.sections)s.plate+=base;body.base=0;
     const bakedStairs=Object.fromEntries(stairParts.map(part=>[part,0]));
     for(const g of Object.values(bake.source)){
      for(const r of g.userData.partRanges){
@@ -1215,7 +1289,7 @@ for(const template of input.templates){
     if(label==='mid_century_a')eichlerCourt(bake.source,c,[sx,sy]);
     if(label==='raised_ranch_b')raisedRanchFront(bake.source,c,[sx,sy]);
     quality(bake,label);continuity(bake.source,world,label,horizontalRayMeshes);roofContinuity(bake.source,world,label);
-   }finally{bake.dispose();}
+   }finally{streetBake.dispose();bake.dispose();}
   });
   if(sx===sy){
    await photoDetails(p,label,evidence,[sx,sy]);

@@ -1039,5 +1039,8 @@
     "main-w4": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "main-w6": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "upper-w4": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit."
-  }
+  },
+  "accents": [
+    "#8c8985"
+  ]
 }

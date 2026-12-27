@@ -2480,12 +2480,82 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     };
     let porches = [], porchRoom = () => null, supportCap = () => Infinity;
     const pendingStitching = [], ceilingFaces = [];
+    // The slab and its wall strips are prisms. Emit their outside surface:
+    // cut buried faces and give coincident, outward faces to the first cell.
+    // This also leaves a single face at a step or a partially shared edge.
+    const streetSlabGeometry = cells => {
+      const positions = [], epsilon = 2e-6;
+      const rectangle = (x, y, X, Y) => [[x, y], [X, y], [X, Y], [x, Y]];
+      const exposed = (face, cutters) => cutters.reduce((pieces, cutter) => {
+        const edges = cutter.flatMap((a, i) => {
+          const b = cutter[(i + 1) % cutter.length], length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          return length > epsilon ? [[a, a.map((v, k) => v + (b[k] - v) / length)]] : [];
+        });
+        if (edges.length < 3) return pieces;
+        return pieces.flatMap(piece => {
+          let rest = piece;
+          const outside = [];
+          for (const [a, b] of edges) {
+            const part = clipHalf(rest, a, b, -1);
+            if (part.length) outside.push(part);
+            rest = clipHalf(rest, a, b);
+            if (!rest.length) return [piece];
+          }
+          return outside;
+        });
+      }, [face]);
+      const emit = (face, cutters, toPosition, reverse = false) => {
+        for (const ring of exposed(face, cutters))
+          for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(ring.map(p => new THREE.Vector2(...p)), []))
+            for (const i of reverse ? [a, c, b] : [a, b, c]) positions.push(...toPosition(ring[i]));
+      };
+      const prisms = cells.flatMap(({polygon, bottom, top}, order) => {
+        const points = polygon.map(p => new THREE.Vector2(...p));
+        const area = THREE.ShapeUtils.area(points);
+        return Math.abs(area) > 1e-8 ? [{polygon: area < 0 ? [...polygon].reverse() : polygon,
+          bottom, top, order, bounds: new THREE.Box2().setFromPoints(points).expandByScalar(epsilon)}] : [];
+      });
+      for (const cell of prisms) {
+        const {polygon: ring, bottom, top, order, bounds} = cell;
+        const neighbours = prisms.filter(other => other !== cell && bounds.intersectsBox(other.bounds) &&
+          other.bottom <= top + epsilon && other.top >= bottom - epsilon);
+        for (const down of [false, true]) {
+          const z = down ? bottom : top;
+          const cutters = neighbours.filter(other => other.bottom <= z + epsilon && other.top >= z - epsilon &&
+            ((down ? other.bottom < z - epsilon : other.top > z + epsilon) ||
+              (other.order < order && Math.abs(z - (down ? other.bottom : other.top)) <= epsilon)));
+          emit(ring, cutters.map(other => other.polygon), ([x, y]) => [x, y, z], down);
+        }
+        for (let i = 0; i < ring.length; i++) {
+          const a = ring[i], b = ring[(i + 1) % ring.length], length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          if (length <= epsilon) continue;
+          const dx = (b[0] - a[0]) / length, dy = (b[1] - a[1]) / length;
+          const station = p => (p[0] - a[0]) * dx + (p[1] - a[1]) * dy;
+          const cutters = [];
+          for (const other of neighbours) {
+            const lo = Math.max(bottom, other.bottom), hi = Math.min(top, other.top);
+            if (hi - lo <= epsilon) continue;
+            for (const side of other.order < order ? [1, -1] : [1]) {
+              const shift = ([x, y]) => [x + side * epsilon * dy, y - side * epsilon * dx];
+              for (const [p, q] of clipBoundarySegment(shift(a), shift(b), [other.polygon]))
+                cutters.push(rectangle(station(p), lo, station(q), hi));
+            }
+          }
+          emit(rectangle(0, bottom, length, top), cutters, ([u, z]) => [a[0] + u * dx, a[1] + u * dy, z]);
+        }
+      }
+      const geometry = roofGeometry(positions, true);
+      delete geometry.userData.bakePlaneSurface;
+      return geometry;
+    };
     if (!childrenOnly) {
     if ((!openingWalls || patch?.foundation) && foundation.polygon.length >= 3 && foundation.top > foundation.bottom) {
       use({id: 'foundation'}, 'foundation', 'foundation');
       const triangles = THREE.ShapeUtils.triangulateShape(foundation.polygon.map(p => new THREE.Vector2(...p)), [])
         .map(indices => indices.map(i => foundation.polygon[i]));
-      const parts = lowered.length ? foundationPieces(b, first, triangles) : [{polygon: foundation.polygon, top: 0}];
+      const streetFloor = tracedStreet && lowered.length;
+      const parts = lowered.length ? foundationPieces(b, first, triangles, streetFloor ? {} : null)
+        : [{polygon: foundation.polygon, top: 0}];
       const slab = b.foundation?.materials?.slab;
       const paintedStreetSlab = tracedStreet && slab?.accent && slab.id === 'painted_trim';
       const finish = paintedStreetSlab
@@ -2499,19 +2569,26 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           else offsetSurfaceUvs(geometry, finish, seed);
         }
         mesh(local[first.id], geometry, finish, addMesh(local[first.id], geometry, finish),
-          null, null, paintedStreetSlab ? 'foundation' : '');
+          null, null, paintedStreetSlab || streetFloor ? 'foundation' : '');
       };
-      // The slab stops just under the floor finish, like every upper slab, so the two never share a plane.
-      for (const {polygon: area, top} of parts)
-        add(polygon(area, Math.min(foundation.bottom - base, top - (b.foundation?.thickness_ft ?? 1)), top - FLOOR_GAP_FT));
+      // The slab stops just under the floor finish, like every upper slab.
+      const slabCells = parts.map(({polygon, top}) => ({polygon,
+        bottom: Math.min(foundation.bottom - base, top - (b.foundation?.thickness_ft ?? 1)), top: top - FLOOR_GAP_FT}));
+      if (!streetFloor) for (const cell of slabCells) add(polygon(cell.polygon, cell.bottom, cell.top));
       // Exterior walls stand on the slab itself: their mitred footprints carry it up to the floor line.
+      const rimCells = [];
       for (const wall of b.walls.filter(w => w.level === first.id && w.exterior
         && w.kind !== 'separator' && w.state !== 'ghost' && w.footprint?.length === 4)) {
         const strip = THREE.ShapeUtils.triangulateShape(wall.footprint.map(p => new THREE.Vector2(...p)), [])
           .map(indices => indices.map(i => wall.footprint[i]));
-        for (const {polygon: area, top} of lowered.length ? foundationPieces(b, first, strip) : [{polygon: wall.footprint, top: 0}])
-          add(polygon(area, top - FLOOR_GAP_FT, top));
+        const rim = lowered.length ? foundationPieces(b, first, strip, streetFloor ? {wall} : null)
+          : [{polygon: wall.footprint, top: 0}];
+        for (const {polygon: area, top} of rim) {
+          if (streetFloor) rimCells.push({polygon: area, bottom: top - FLOOR_GAP_FT, top});
+          else add(polygon(area, top - FLOOR_GAP_FT, top));
+        }
       }
+      if (streetFloor) add(streetSlabGeometry([...slabCells, ...rimCells]));
     }
     const center = b.walls.length ? b.walls.reduce((a, w) => [a[0] + w.from[0] / b.walls.length, a[1] + w.from[1] / b.walls.length], [0, 0]) : [0, 0];
     const wallNormal = w => {
