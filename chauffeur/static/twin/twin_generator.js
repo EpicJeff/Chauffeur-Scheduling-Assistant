@@ -6142,6 +6142,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const ref = foundationBody ? surfaceRef('base', null, foundation.materials.solid)
             : slabPart ? surfaceRef('patio_concrete', slabLevel, room?.floor_material) : surfaceRef(role, null, stairSlot);
           const finish = foundationBody ? slot('solid', 'base') : slabPart ? mat('patio_concrete', slabLevel, room?.floor_material)
+            : ref.accent && (part === 'tread' || part === 'riser') ? mat(role, null, stairSlot)
             : material(() => materialSlot(stairSlot, role, materialKit, tier, materials, mat));
           tagPart(mesh(local[first.id], geometry, finish, null, `${b.id}:${porchPiece.pieceId}`,
             ref, `stair:${part}`), 'stair');

@@ -7,6 +7,7 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, ROOT, template_kit
 
 DRIVER = DRIVER_SETUP + r"""
 const {ROOF_THICKNESS}=await import(file('static/twin/trim_dims.js'));
+const {createTypeBatches}=await import(file('static/twin/neighbourhood/batch.js'));
 const ft=.3048;
 const section=(body,id)=>body.roof.sections.find(s=>s.id===id);
 const partAt=hit=>hit?.object.geometry.userData.partRanges.find(
@@ -255,9 +256,55 @@ for(const template of input.templates){
     await test(id+' '+fit+' deck and bridge wood floor',()=>deckFloor(body,cast));
     await test(id+' '+fit+' deck guards',()=>deckGuards(body,cast));
     await test(id+' '+fit+' stair landings',()=>stairLandings(body,cast));
-    await test(id+' '+fit+' stair riser finish',()=>{
-     const risers=Object.values(source).filter(g=>g.userData.partRanges.some(r=>r.kind==='stair:riser'));
-     assert.deepEqual(risers.map(g=>g.userData.slot.id),['concrete_floor_02']);
+    await test(id+' '+fit+' cedar deck and stair slot',()=>{
+     const deck=body.porches[0],stair=deck.stairs[0];
+     const [a,b,c,d,e]=deck.polygon;
+     const [x,y]=stair.at;
+     const steps=Math.ceil(deck.floor/(stair.riser_in/12));
+     const run=(steps-1)*stair.tread_in/12;
+     const rise=deck.floor/steps;
+     const samples=[
+      ['porch-floor',cast((a[0]+b[0])/2,(b[1]+c[1])/2,30,0,0,-1)],
+      ['porch-floor',cast((d[0]+a[0])/2,(d[1]+e[1])/2,30,0,0,-1)],
+      ['stair:tread',cast(x,y-run+stair.tread_in/24,rise+.1,0,0,-1)],
+      ['stair:riser',cast(x,y-run-.5,rise/2,0,1,0)],
+     ];
+     const slots=samples.map(([kind,hit])=>{
+      assert.equal(partAt(hit),kind);
+      return hit.object.geometry.userData.slot;
+     });
+     for(const slot of slots){
+      assert.equal(slot.id,'lap_siding_cedar');
+      assert.equal(slot.accent,'#bea17e');
+      assert.equal(slot,slots[0]);
+     }
+     assert.ok(meshes.length<=15,'cedar parts share one draw');
+     const [key]=Object.entries(bake.slots).find(([,slot])=>
+      slot.id===slots[0].id&&slot.accent===slots[0].accent);
+     const material=new THREE.MeshStandardMaterial();
+     const palette=input.midCenturyPalette;
+     const batches=createTypeBatches({
+      assign:{lot:{type:id,position:[0,0],rotation:0,scale:[1,1],mirror:false,palette}},
+      records:[{id:'lot',outline:[[0,0],[1,0],[1,1],[0,1]]}],
+      height:()=>0,materialFor:()=>({material,colour:'#ffffff'}),
+     });
+     try{
+      batches.add({id,accentJitter:palette.jitter},
+       {source:{[key]:source[key]},slots:{[key]:bake.slots[key]},dispose(){}});
+      const [batch]=batches.meshes;
+      const [{id:instance}]=batch.userData.instances;
+      const tint=batch.getColorAt(instance,new THREE.Color()).toArray();
+      const linearByte=b=>new THREE.Color().setRGB(b/255,b/255,b/255,THREE.SRGBColorSpace).r;
+      tint.forEach((value,i)=>{
+       const byte=[190,161,126][i];
+       assert.ok(value>=linearByte(Math.round(byte*(1-palette.jitter)))-1e-6
+        &&value<=linearByte(Math.round(byte*(1+palette.jitter)))+1e-6,
+        'cedar channel '+i+' is within lot jitter');
+      });
+     }finally{
+      batches.dispose();
+      material.dispose();
+     }
     });
     await test(id+' '+fit+' stair opening clearance',()=>stairOpeningClearance(body,source));
     await test(id+' '+fit+' stair-facing storage and open ground',()=>{
@@ -368,6 +415,8 @@ if __name__ == '__main__':
     directory = ROOT / 'static/twin/neighbourhood/templates'
     templates = [json.loads((directory / f'mid_century_{letter}.json').read_text(encoding='utf-8'))
                  for letter in 'ab']
-    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), templates=templates, kit=template_kit()))
+    mid_century = json.loads((directory.parent / 'kits/mid_century.json').read_text(encoding='utf-8'))
+    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), templates=templates, kit=template_kit(),
+                                         midCenturyPalette=mid_century['palette']))
     print(output)
     raise SystemExit(code if code is not None else 1)

@@ -908,7 +908,8 @@
                 },
                 "materials": {
                   "riser": {
-                    "id": "patio_concrete"
+                    "id": "lap_siding_cedar",
+                    "color": "#bea17e"
                   },
                   "tread": {
                     "id": "lap_siding_cedar",
@@ -1122,7 +1123,7 @@
       }
     }
   },
-  "size": 11589,
+  "size": 11611,
   "state": {
     "place": {
       "buildings": [

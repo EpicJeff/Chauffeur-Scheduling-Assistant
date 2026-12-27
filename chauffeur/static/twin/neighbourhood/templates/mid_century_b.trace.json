@@ -359,6 +359,7 @@
     }
   },
   "accents": [
+    "#bea17e",
     "#282d32",
     "#32383e",
     "#efefeb"
@@ -734,7 +735,8 @@
           },
           "materials": {
             "riser": {
-              "id": "patio_concrete"
+              "id": "lap_siding_cedar",
+              "color": "#bea17e"
             },
             "tread": {
               "id": "lap_siding_cedar",
