@@ -27,6 +27,8 @@ const cornerExceptions={
  "raised_ranch_a|upper-w10|right-bay-east-transom|start": 0.87,
  "raised_ranch_a|upper-w10|right-bay-east-transom|end": 0.8726407,
  "raised_ranch_b|main-w0-1|front-entry|start": .75,
+ // The photo shows about 1.4 ft beside the right garage.
+ "raised_ranch_b|main-w0-1|garage-right|end": 1.3,
  // The full-width porch entry sits tight to the projecting bay. The
  // Pleasant Street garage has two 9 ft doors on a 22.6 ft carrier.
  "contemporary_farmhouse_a|main-w0|yellow-entry|end": 0.75,
@@ -73,7 +75,6 @@ const cornerExceptions={
  "craftsman_c|upper-w2|upper-porch-right|end": 1.45
 };
 const gapExceptions={
- "raised_ranch_b|main-w0-1|front-entry|garage-left": .65,
  "raised_ranch_b|main-w0-1|garage-left|garage-right": .75,
  "suburban_1990s_a|main-w2|bay-window-left|bay-window-right": 0.8,
  "suburban_1990s_b|main-w0|sidelight-left|front-door": 0.25,

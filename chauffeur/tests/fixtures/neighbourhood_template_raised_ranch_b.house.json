@@ -530,7 +530,7 @@
           {
             "id": "garage-left",
             "kind": "garage",
-            "at": 10.9,
+            "at": 11.75,
             "width": 8,
             "sill": 0,
             "head": 7,
@@ -541,7 +541,7 @@
           {
             "id": "garage-right",
             "kind": "garage",
-            "at": 19.65,
+            "at": 20.5,
             "width": 8,
             "sill": 0,
             "head": 7,
@@ -642,7 +642,7 @@
             "at": 15.5,
             "width": 6,
             "sill": 3.7,
-            "head": 7.05,
+            "head": 7,
             "window_type": "slider",
             "why": "Estimated from the front window units.",
             "wall": "upper-w3"
@@ -664,7 +664,7 @@
             "at": 15,
             "width": 6,
             "sill": 3.7,
-            "head": 7.05,
+            "head": 7,
             "window_type": "slider",
             "why": "Estimated from the front window units.",
             "wall": "upper-w5"
@@ -696,16 +696,18 @@
             "foundation": {
               "type": "solid",
               "lip_in": 0,
+              "materials": {
+                "solid": {
+                  "id": "concrete_floor_02"
+                },
+                "posts": null,
+                "beams": null,
+                "skirt": null
+              },
               "post_in": 6,
               "post_shape": "square",
               "spacing_ft": 8,
-              "skirt_inset_in": 0,
-              "materials": {
-                "posts": null,
-                "beams": null,
-                "skirt": null,
-                "solid": null
-              }
+              "skirt_inset_in": 0
             },
             "stairs": [
               {
@@ -865,7 +867,7 @@
       }
     }
   },
-  "size": 8267,
+  "size": 8284,
   "state": {
     "place": {
       "buildings": [

@@ -163,6 +163,32 @@ function entryFromStreet(source, body, entry, wall, sill, label, fit) {
  assert.deepEqual(misses,[],'street entry must be visible below its canopy');
 }
 
+function raisedRanchGarageClearance(root, landing) {
+ root.updateMatrixWorld(true);
+ const edges={'front-entry':-Infinity,'garage-left':Infinity};
+ const world=new THREE.Vector3();
+ root.traverse(mesh=>{
+  if(!mesh.isMesh||mesh.layers.isEnabled(31))return;
+  const {index,attributes:{position}}=mesh.geometry;
+  const ranges=mesh.userData.snapRanges||mesh.geometry.userData.snapRanges||
+    [{...mesh.userData,start:0,count:index?.count||position.count}];
+  for(const {pieceId,part,start,count} of ranges){
+   if(part!=='casing'||!Object.hasOwn(edges,pieceId))continue;
+   const edge=pieceId==='front-entry'?Math.max:Math.min;
+   for(let i=start;i<start+count;i++){
+    world.fromBufferAttribute(position,index?index.getX(i):i).applyMatrix4(mesh.matrixWorld);
+    edges[pieceId]=edge(edges[pieceId],world.x/ft);
+   }
+  }
+ });
+ assert.ok(Object.values(edges).every(Number.isFinite),'both door casings are built');
+ const landingEdge=Math.max(...landing.polygon.map(([x])=>x));
+ const overlaps=[];
+ if(edges['front-entry']>edges['garage-left']+1e-5)overlaps.push('entry and garage casings overlap');
+ if(landingEdge>edges['garage-left']+1e-5)overlaps.push('landing covers the garage casing');
+ assert.deepEqual(overlaps,[],'clearance at left garage casing');
+}
+
 function raisedRanchFront(source, body, fit) {
  const [lower,upper]=body.levels;
  const x0=Math.min(...lower.outline.map(([x])=>x));
@@ -597,6 +623,7 @@ for(const template of input.templates){
    const out=buildTwin(p,input.kit,'high',{viewing:true});
    try{await out.ready;assert.deepEqual(out.errors||[],[]);const rows=[];out.root.traverse(o=>{if(!o.isMesh||o.layers.isEnabled(31))return;for(let p=o;p;p=p.parent)if(p.visible===false)return;rows.push(...(o.userData.snapRanges||o.geometry.userData.snapRanges||[o.userData]));});
     for(const o of c.openings)assert.ok(rows.some(r=>r.pieceId===o.id),o.id+' actual geometry');
+    if(label==='raised_ranch_b')raisedRanchGarageClearance(out.root,c.porches[0]);
     const doors=c.openings.filter(o=>o.kind==='garage');assert.deepEqual(doors.map(o=>o.width).sort((a,b)=>a-b),evidence.garage);
     if(evidence.door_style)assert.deepEqual(c.openings.filter(o=>o.door_style && (!evidence.entry || o.id==='front-entry')).map(o=>o.door_style),[evidence.door_style]);
     if(evidence.storeys)assert.equal(new Set(c.levels.map(l=>l.elevation)).size,evidence.storeys);
@@ -644,8 +671,16 @@ for(const template of input.templates){
       return Math.min(...heights)<=0&&Math.abs(Math.max(...heights)-slabBottom)<1e-5;
      });
      assert.ok(plinth.length,'landing support meets the underside of the slab');
+     const plinthPoints=plinth.flatMap(t=>t.points);
+     if(label==='raised_ranch_a'){
+      const garageReturn=c.walls.find(w=>w.id==='main-w1');
+      const wallFace=Math.max(...garageReturn.footprint.map(([x])=>x));
+      const plinthEdge=Math.min(...plinthPoints.map(([x])=>x));
+      assert.ok(Math.abs(plinthEdge-wallFace)<1e-5,
+        'landing plinth must meet garage return: '+plinthEdge+' vs '+wallFace+' ft');
+     }
      if(label==='raised_ranch_b')
-      close(Math.max(...plinth.flatMap(t=>t.points.map(v=>v[1]))),wall.from[1]-wall.thickness/2);
+      close(Math.max(...plinthPoints.map(v=>v[1])),wall.from[1]-wall.thickness/2);
     }
     if(label==='raised_ranch_b')raisedRanchFront(bake.source,c,[sx,sy]);
     quality(bake,label);continuity(bake.source,world,label,horizontalRayMeshes);roofContinuity(bake.source,world,label);

@@ -228,7 +228,7 @@
       {
         "id": "garage-left",
         "kind": "garage",
-        "at": 10.9,
+        "at": 11.75,
         "width": 8,
         "sill": 0,
         "head": 7,
@@ -238,7 +238,7 @@
       {
         "id": "garage-right",
         "kind": "garage",
-        "at": 19.65,
+        "at": 20.5,
         "width": 8,
         "sill": 0,
         "head": 7,
@@ -342,7 +342,7 @@
         "at": 15.5,
         "width": 6,
         "sill": 3.7,
-        "head": 7.05,
+        "head": 7.0,
         "window_type": "slider",
         "why": "Estimated from the front window units."
       }
@@ -366,7 +366,7 @@
         "at": 15,
         "width": 6,
         "sill": 3.7,
-        "head": 7.05,
+        "head": 7.0,
         "window_type": "slider",
         "why": "Estimated from the front window units."
       }
@@ -425,7 +425,12 @@
       ],
       "foundation": {
         "type": "solid",
-        "lip_in": 0
+        "lip_in": 0,
+        "materials": {
+          "solid": {
+            "id": "concrete_floor_02"
+          }
+        }
       },
       "stairs": [
         {

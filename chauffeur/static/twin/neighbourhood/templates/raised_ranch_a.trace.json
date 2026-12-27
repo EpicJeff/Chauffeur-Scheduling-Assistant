@@ -806,6 +806,7 @@
       ],
       "foundation": {
         "type": "solid",
+        "lip_in": 0,
         "materials": {
           "solid": {
             "id": "brick_brown",

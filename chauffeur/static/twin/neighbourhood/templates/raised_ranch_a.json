@@ -1391,6 +1391,7 @@
             ],
             "foundation": {
               "type": "solid",
+              "lip_in": 0,
               "materials": {
                 "solid": {
                   "id": "brick_brown",
@@ -1400,7 +1401,6 @@
                 "beams": null,
                 "skirt": null
               },
-              "lip_in": 1,
               "post_in": 6,
               "post_shape": "square",
               "spacing_ft": 8,

@@ -459,6 +459,29 @@ const measurements=[];
   }finally{baked.dispose();}
  }
  console.log('ok real porch slab and steps retain their material colours');
+
+ const body=plan.buildings[0], [porch]=body.porches, [level]=body.levels;
+ porch.stairs=[];
+ body.rooms=[
+  {id:porch.id,kind:'porch',level:porch.level,polygon:porch.polygon},
+  {id:'interior-floor',kind:'room',level:level.id,polygon:level.outline},
+ ];
+ const roomBake=await bakeType(plan,kit,'high');
+ try{
+  const porchFloors=[];
+  for(const g of Object.values(roomBake.source)){
+   const {slot,partRanges}=g.userData;
+   for(const range of partRanges){
+    if(range.kind==='porch-floor'){
+     assert.ok(slot.naturalFloor,'the porch room uses its material colour');
+     porchFloors.push(range);
+    }
+    if(slot.naturalFloor)assert.equal(range.kind,'porch-floor','no interior floor is flagged');
+   }
+  }
+  assert.equal(porchFloors.length,2,'one porch room slab and one finish, with no standalone slab');
+ }finally{roomBake.dispose();}
+ console.log('ok porch room slab and finish bake once with their material colour');
 }
 
 {
