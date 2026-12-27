@@ -1015,10 +1015,15 @@ def _tombstone(kind, piece, building):
                         for key, distance in (('from', piece[field] - piece['width'] / 2),
                                               ('to', piece[field] + piece['width'] / 2))}
             level = section.get('level')
-    return {'kind': kind, 'level': level, 'geometry': geometry,
-            'building': building['id'],
-            'read_geometry': deepcopy(piece.get('read_geometry') or geometry),
-            'src': deepcopy(piece.get('src') or {})}
+    record = {'kind': kind, 'level': level, 'geometry': geometry,
+              'building': building['id'],
+              'read_geometry': deepcopy(piece.get('read_geometry') or geometry),
+              'src': deepcopy(piece.get('src') or {})}
+    if kind == 'wall':
+        base, suffix, _ = piece['id'].partition('~')
+        if suffix or any(w['level'] == level and w['id'].startswith(base + '~') for w in building['walls']):
+            record.update(wall_run=base, read_geometry=twin_joints.read_wall_part(piece))
+    return record
 
 
 # Caches the model derives from walls and joints (a person never edits them),
