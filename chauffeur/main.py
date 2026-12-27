@@ -22438,14 +22438,15 @@ def _run_argyle_mention(channel: dict, sender: dict, body: str, message_id: str 
     except Exception as e:
         logger.error(f"Argyle mention handling failed: {e}")
         reply, _ = _argyle_reply({}, personal_dm=True, failed=True)
-        res = {'status': 'error', 'message': reply}
+        res = {'status': 'error', 'message': reply, 'argyle_outcome': 'couldnt'}
     # Bind any proposed action to this channel so its Approve/Dismiss follow-up
     # posts back here.
     if card and card.get("proposal_id"):
         storage.update_action_proposal(card["proposal_id"], {"channel_id": channel["id"]})
     try:
         argyle = storage.ensure_argyle_member()
-        metadata = {'argyle_pending_question': bool(res.get('needs_clarification'))}
+        metadata = {'argyle_pending_question': bool(res.get('needs_clarification')),
+                    'argyle_outcome': res.get('argyle_outcome')}
         if phone_turn is not None:
             metadata['phone_speech_safe'] = phone_turn.audible(res) and not phone_turn.directions_ready
             try:

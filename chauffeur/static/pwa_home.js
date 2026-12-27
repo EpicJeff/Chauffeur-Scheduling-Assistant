@@ -57,11 +57,60 @@
     let timer = null;
     let activeSendTurn = null;
     let dmTurn = null;
+    let awaitingReply = false;
     let streamPending = false;
     let speechNote = '';
     let voiceLive = false;
     let talkPending = false;
     let voiceState = 'idle';
+    let answerWaiting = null;
+    let repaintingReply = false;
+    let reaction = null, heldReaction = null, reactionTimer = null;
+    const reactedMessages = new Set();
+    const offerTapContexts = new Map();
+
+    function cancelReaction() {
+        clearTimeout(reactionTimer); reactionTimer = null;
+        reaction = null; heldReaction = null;
+    }
+
+    function restingState() {
+        if (!opened) return 'idle';
+        if ((voiceLive || talkPending) && ['starting', 'listening', 'thinking', 'speaking'].includes(voiceState)) {
+            return voiceState === 'starting' ? 'listening' : voiceState;
+        }
+        if (awaitingReply) return 'thinking';
+        return mode === 'answer' && answerWaiting ? 'asking' : 'idle';
+    }
+
+    function react(state, id = null, fromTap = false) {
+        if (!opened || !['done', 'couldnt'].includes(state)) return;
+        if (id !== null) {
+            if (reactedMessages.has(String(id))) return;
+            reactedMessages.add(String(id));
+        }
+        cancelReaction();
+        if (['starting', 'listening'].includes(voiceState) && voiceLive) return;
+        const pending = {state, turn, epoch, rec: voiceRec, id: replyId, at: performance.now(), fromTap};
+        if (voiceState === 'speaking' && voiceLive) { heldReaction = pending; return; }
+        reaction = pending;
+        syncOrbs();
+        reactionTimer = setTimeout(() => {
+            if (reaction !== pending) return;
+            reaction = null; reactionTimer = null;
+            syncOrbs();
+        }, state === 'done' ? 1600 : 2600);
+    }
+
+    function reactionContext() { return opened ? `${epoch}:${turn}:${voiceRec}` : null; }
+
+    window.addEventListener('argyle-home-action', event => {
+        const data = event.detail || {};
+        if (!opened || !data.context || data.context !== reactionContext()) return;
+        if (data.status !== 'error' && data.status !== 'pending') answerWaiting = null;
+        syncOrbs();
+        if (data.positive && data.status !== 'pending') react(data.status === 'error' ? 'couldnt' : 'done', null, true);
+    });
     let inlineListening = false;
     let inlineHeardTranscript = false;
     let activeRestore = null;
@@ -770,6 +819,7 @@
         syncSheetWhy(sourceHost);
         overlay.hidden = false;
         root.classList.add('has-sheet');
+        syncCharacterCoverage();
         const hideTitle = cardStartsWithSheetTitle(sheetBody, sheetTitle);
         if (titleEl) titleEl.classList.toggle('ah-sr-only', hideTitle);
         if (sheet) sheet.classList.toggle('has-sr-title', hideTitle);
@@ -824,6 +874,7 @@
         }
         if (overlay) overlay.hidden = true;
         root.classList.remove('has-sheet');
+        syncCharacterCoverage();
         scheduleCardFrame();
         if (restoreFocus && st.opener && st.opener !== document.body && st.opener.isConnected
             && !st.opener.hidden && !st.opener.closest('[hidden]') && typeof st.opener.focus === 'function') {
@@ -988,7 +1039,14 @@
 
     if (typeof pwaOnCardOfferOutcome === 'function') {
         pwaOnCardOfferOutcome((msgId, data, resolvedOffer) => {
-            applyOfferOutcome(msgId, data, resolvedOffer);
+            if (!data?.retryable) applyOfferOutcome(msgId, data, resolvedOffer);
+            const fromThisTap = offerTapContexts.get(String(msgId)) === reactionContext();
+            offerTapContexts.delete(String(msgId));
+            if (fromThisTap && opened && mode === 'answer' && activeCard && String(activeCard.messageId) === String(msgId)) {
+                const status = (resolvedOffer && resolvedOffer.outcome && resolvedOffer.outcome.status)
+                    || (data && data.status);
+                if (status && status !== 'pending') react(status === 'error' || data?.clientError ? 'couldnt' : 'done', null, true);
+            }
             if (!(data && data.clientError)) window.refreshTodaySurfaces?.(true);
         });
     }
@@ -1597,7 +1655,8 @@
         syncTray();
     }
 
-    function syncOrbs(state, level) {
+    function syncOrbs(level) {
+        const state = reaction ? reaction.state : restingState();
         if (!root || !window.ArgyleOrb || typeof window.ArgyleOrb.setState !== 'function') return;
         const orbs = [q('.ah-orb-hero'), q('.ah-orb-compact'), q('.ah-orb-listening')];
         for (const orb of orbs) {
@@ -1626,6 +1685,8 @@
     function setMode(next) {
         if (!root) return;
         const normalized = next === 'recent' ? 'greeting' : next;
+        if (mode !== normalized) cancelReaction();
+        if (normalized !== 'answer') answerWaiting = null;
         mode = normalized;
         root.dataset.mode = normalized;
         if (normalized !== 'answer') {
@@ -1642,16 +1703,10 @@
         q('.ah-view-listening').hidden = normalized !== 'listening';
         q('.ah-listen-actions').hidden = normalized !== 'listening';
         q('.ah-dock').hidden = normalized === 'listening';
-        if (normalized === 'listening') {
-            syncOrbs(voiceState === 'thinking' ? 'thinking' : 'listening');
-        } else if (normalized === 'answer') {
-            syncOrbs(inlineListening
-                ? (voiceState === 'thinking' ? 'thinking' : 'listening')
-                : (voiceState === 'speaking' ? 'speaking'
-                    : (dmTurn === turn && replyId === null ? 'thinking' : 'idle')));
-        } else {
-            syncOrbs('idle');
-        }
+        const activeOrb = normalized === 'listening' ? q('.ah-orb-listening')
+            : (normalized === 'answer' ? q('.ah-orb-compact') : q('.ah-orb-hero'));
+        window.ArgyleCharacter?.setActiveSlot?.(activeOrb);
+        syncOrbs();
         syncInlineListen();
         syncAboutLine();
         renderRecentStrips();
@@ -1711,6 +1766,7 @@
         q('.ah-greeting-line').textContent = 'Ask anything.';
         syncAboutLine();
         scheduleScrollFades();
+        window.ArgyleCharacter?.onGreetingReady?.();
     }
 
     function renderGreeting({ preserveCard = false, preferredKey = null } = {}) {
@@ -1893,6 +1949,7 @@
         syncOfferSuggestionLayout();
         syncAboutLine();
         scheduleCardFrame();
+        window.ArgyleCharacter?.onGreetingReady?.();
     }
 
     function pushRecent(entry) {
@@ -1909,6 +1966,9 @@
     }
 
     function retireDmTurn() {
+        awaitingReply = false;
+        cancelReaction();
+        answerWaiting = null;
         clearTimeout(timer);
         timer = null;
         activeSendTurn = null;
@@ -1932,6 +1992,8 @@
     }
 
     function clearAnswerArea() {
+        if (!repaintingReply) cancelReaction();
+        answerWaiting = null;
         unmountCard();
         activeCard = null;
         if (root) delete root.dataset.activeCard;
@@ -2136,6 +2198,10 @@
             host.innerHTML = typeof window.renderCard === 'function' ? window.renderCard(card) : '';
         }
         activeCard = null;
+        if (card && (card.proposal_id || card.ask_id) && (card.actions || []).length) {
+            answerWaiting = {kind: card.proposal_id ? 'proposal' : 'ask', id: card.proposal_id || card.ask_id};
+        }
+        syncOrbs();
         delete root.dataset.activeCard;
         renderRecentStrips();
         scheduleCardFrame();
@@ -2157,7 +2223,7 @@
         });
         activeCard = null;
         delete root.dataset.activeCard;
-        syncOrbs(voiceState === 'speaking' ? 'speaking' : 'idle');
+        syncOrbs();
         renderRecentStrips();
     }
 
@@ -2205,7 +2271,19 @@
 
     function setVoiceUi(name, label, { preserveAnswer = false, inline = false, silentInline = false } = {}) {
         if (!root) return;
+        const previous = voiceState;
+        const held = heldReaction;
+        // Speech that starts at once would cut a reaction off unseen: play it after.
+        const unseen = name === 'speaking' && reaction && performance.now() - reaction.at < 900 ? reaction : null;
+        if (name !== previous) cancelReaction();
+        if (unseen) heldReaction = unseen;
         voiceState = name;
+        if (name === 'idle' && previous === 'speaking' && held) {
+            queueMicrotask(() => {
+                if (opened && epoch === held.epoch && turn === held.turn && voiceRec === held.rec
+                    && replyId === held.id && mode === 'answer' && voiceState === 'idle') react(held.state, null, held.fromTap);
+            });
+        }
         root.dataset.voice = name;
         const defaults = {
             idle: '',
@@ -2220,7 +2298,7 @@
             if (inline && mode === 'answer') {
                 inlineListening = true;
                 syncInlineListen(text);
-                syncOrbs('listening');
+                syncOrbs();
                 return;
             }
             inlineListening = false;
@@ -2239,13 +2317,13 @@
             } else if (inlineListening) {
                 syncInlineListen(text);
             }
-            syncOrbs('thinking');
+            syncOrbs();
         } else if (name === 'speaking') {
             inlineListening = false;
             inlineHeardTranscript = false;
             syncInlineListen();
             if (mode === 'listening') setMode('answer');
-            syncOrbs('speaking');
+            syncOrbs();
         } else if (name === 'error') {
             const dropInlineQuietly = silentInline || (inlineListening && !inlineHeardTranscript);
             inlineListening = false;
@@ -2260,8 +2338,14 @@
             } else {
                 clearSpeechStatus();
                 showBubbleAnswer({ prompt: q('.ah-caption').textContent || '', kicker: 'Argyle', body: text || OFFLINE_TEXT, showOpenLink: false });
+                // These are the voice service's input failures, not an Argyle
+                // turn failing. In particular Done on silence can already be
+                // in the recognizing/thinking state when this label arrives.
+                const quietInput = previous === 'starting'
+                    || /^(No usable speech|No speech result|Microphone access was denied|Microphone was still starting|Microphone unavailable)/.test(text);
+                if (!quietInput) react('couldnt');
             }
-            syncOrbs('idle');
+            syncOrbs();
         } else if (name === 'idle' && mode === 'listening') {
             inlineListening = false;
             inlineHeardTranscript = false;
@@ -2272,12 +2356,12 @@
                 setMode('greeting');
                 if (!flushGreetingRedraw()) renderGreeting();
             }
-            syncOrbs('idle');
+            syncOrbs();
         } else if (name === 'idle') {
             inlineListening = false;
             inlineHeardTranscript = false;
             syncInlineListen();
-            syncOrbs('idle');
+            syncOrbs();
         }
         flushGreetingRedraw();
     }
@@ -2317,6 +2401,7 @@
             if (live(gen) && (reqTurn === null || reqTurn === turn)) {
                 const text = err && err.refused ? err.message : OFFLINE_TEXT;
                 showBubbleAnswer({ prompt: q('.ah-you').textContent, kicker: 'Argyle', body: text, showOpenLink: false });
+                react('couldnt');
             }
             return null;
         }
@@ -2345,15 +2430,16 @@
         timer = null;
         activeSendTurn = reqTurn;
         dmTurn = reqTurn;
+        awaitingReply = true;
         streamPending = false;
         replyId = null;
         replyCardJson = null;
         recordingReplySeen = false;
-        syncOrbs('thinking');
+        syncOrbs();
         const ch = channelId || await ensureChannel(reqTurn);
         if (!ch || !live(gen) || reqTurn !== turn) {
             if (activeSendTurn === reqTurn) activeSendTurn = null;
-            if (dmTurn === reqTurn) { dmTurn = null; syncOrbs('idle'); }
+            if (dmTurn === reqTurn) { awaitingReply = false; dmTurn = null; syncOrbs(); }
             return;
         }
         try {
@@ -2375,6 +2461,7 @@
             afterId = msg.id;
             timer = setTimeout(() => {
                 if (live(gen) && reqTurn === turn && dmTurn === reqTurn && activeSendTurn === null && replyId === null) {
+                    awaitingReply = false;
                     showBubbleAnswer({
                         prompt: body,
                         kicker: 'Argyle',
@@ -2385,6 +2472,7 @@
             }, 45000);
         } catch (err) {
             if (live(gen) && reqTurn === turn) {
+                awaitingReply = false;
                 streamPending = false;
                 if (dmTurn === reqTurn) dmTurn = null;
                 showBubbleAnswer({
@@ -2393,6 +2481,7 @@
                     body: (err && err.detail) || OFFLINE_TEXT,
                     showOpenLink: false,
                 });
+                react('couldnt');
             }
         } finally {
             if (activeSendTurn === reqTurn) activeSendTurn = null;
@@ -2424,6 +2513,7 @@
             const cardJson = JSON.stringify(msg.card || null);
             const actionJson = JSON.stringify(msg.device_action || null);
             const sameReply = msg.id === replyId;
+            awaitingReply = false;
             if (sameReply && cardJson === replyCardJson && actionJson === replyDeviceActionJson) return;
             replyId = msg.id;
             replyCardJson = cardJson;
@@ -2433,6 +2523,11 @@
             timer = null;
             const prompt = q('.ah-you').textContent || '';
             const routeCard = typeof pwaBuiltRouteCard === 'function' ? pwaBuiltRouteCard(msg.card, msg.device_action) : null;
+            const tapReaction = reaction || heldReaction;
+            const keepTapReaction = !msg.argyle_outcome && tapReaction?.fromTap
+                && tapReaction.epoch === epoch && tapReaction.turn === turn && tapReaction.rec === voiceRec;
+            repaintingReply = sameReply || keepTapReaction;
+            if (keepTapReaction) tapReaction.id = msg.id;
             if (msg.card && msg.card.kind === 'app_card' && msg.card.card) {
                 showCatalogAnswer({
                     card: msg.card.card,
@@ -2458,15 +2553,22 @@
                 showBubbleAnswer({ prompt, kicker: 'Argyle', body: msg.body || '', showOpenLink: !msg.device_action });
             }
             q('.ah-device-action').innerHTML = msg.device_action && !routeCard ? pwaDeviceActionHtml(msg.device_action) : '';
+            repaintingReply = false;
+            if (msg.argyle_pending_question) answerWaiting = {kind: 'question', id: msg.id};
+            syncOrbs();
+            if (!sameReply) react(msg.argyle_outcome, msg.id);
             const refreshKey = msg.id + '|' + cardJson;
             if (!refreshedReplies.has(refreshKey)) {
                 refreshedReplies.add(refreshKey);
                 window.refreshTodaySurfaces?.(true);
             }
         } catch (_) {
+            repaintingReply = false;
             if (live(gen) && reqTurn === turn && dmTurn === reqTurn && voiceRec === reqRec
                 && !sendPending && activeSendTurn === null && !voicePending()) {
+                awaitingReply = false;
                 showBubbleAnswer({ prompt: q('.ah-you').textContent || '', kicker: 'Argyle', body: OFFLINE_TEXT, showOpenLink: false });
+                react('couldnt');
             }
         }
     }
@@ -2591,7 +2693,7 @@
                     q('.ah-beat').hidden = false;
                     q('.ah-beat-label').textContent = 'Argyle';
                     q('.ah-beat-text').textContent = 'Thinking…';
-                    syncOrbs('thinking');
+                    setVoiceUi('thinking');
                 }
                 q('.ah-caption').textContent = text;
                 q('.ah-caption').hidden = !text;
@@ -2610,7 +2712,7 @@
             },
             level(lvl) {
                 if (!currentVoice()) return;
-                if (voiceState === 'listening') syncOrbs('listening', lvl);
+                if (voiceState === 'listening' || voiceState === 'speaking') syncOrbs(lvl);
             },
             channelId: () => ch,
             context: currentAskContext,
@@ -2650,7 +2752,7 @@
         if (quiet) {
             voiceState = 'idle';
             if (root) root.dataset.voice = 'idle';
-            syncOrbs('idle');
+            syncOrbs();
             return;
         }
         setVoiceUi('idle');
@@ -2702,6 +2804,11 @@
     function build() {
         if (root) return;
         root = document.createElement('section');
+        root.addEventListener('click', event => {
+            const button = event.target?.closest?.('.ah-offer-btn');
+            const slot = button?.closest?.('[data-offer-slot]');
+            if (opened && slot?.dataset.offerMsgId) offerTapContexts.set(String(slot.dataset.offerMsgId), reactionContext());
+        }, true);
         root.id = 'pwa-home';
         root.className = 'ah-shell';
         root.setAttribute('aria-label', 'Argyle home');
@@ -3190,6 +3297,7 @@
         const bar = document.getElementById('pwa-tab-bar');
         if (bar) bar.hidden = true;
         root.hidden = false;
+        window.ArgyleCharacter?.onHomeOpened?.(root);
         bindVisualViewport();
         syncHeader();
         renderChips();
@@ -3216,6 +3324,9 @@
     function close(reason) {
         if (!opened) return;
         opened = false;
+        offerTapContexts.clear();
+        cancelReaction();
+        answerWaiting = null;
         epoch++;
         turn++;
         unbindVisualViewport();
@@ -3231,7 +3342,7 @@
         if (voiceLive) window.ChauffeurPhoneVoice?.stop?.(false);
         voiceLive = false;
         voiceState = 'idle';
-        syncOrbs('idle');
+        syncOrbs();
         // Leaving home for a destination: a queued history.back() for the
         // sheet would race the destination's own push, so the sheet entry
         // becomes the full app's root entry instead (as openFullApp does).
@@ -3258,6 +3369,7 @@
         const bar = document.getElementById('pwa-tab-bar');
         if (bar) bar.hidden = false;
         if (root) root.hidden = true;
+        window.ArgyleCharacter?.onHomeClosed?.();
         if (reason === 'signout') {
             member = null;
             channelId = null;
@@ -3341,7 +3453,13 @@
         else pendingGreetingRedraw = true;
     }
 
+    function syncCharacterCoverage() {
+        window.ArgyleCharacter?.setCovered?.(!!sheetState || (window.PwaNav?.depth?.() || 0) > 0);
+    }
+
     window.PwaHome = {
+        syncCharacterCoverage,
+        reactionContext,
         open,
         close,
         sync,

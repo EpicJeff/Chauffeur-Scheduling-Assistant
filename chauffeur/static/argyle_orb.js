@@ -113,6 +113,15 @@ void main(){
         thinking:  { swirl: 1,    ripple: 0.15, glow: 0.6 },
         speaking:  { swirl: 0.3,  ripple: 0.35, glow: 1   },
     };
+    const KNOWN_STATES = new Set(['idle', 'listening', 'thinking', 'speaking', 'done', 'couldnt', 'asking']);
+    function isGlassActive(state) {
+        return state === 'listening' || state === 'thinking' || state === 'speaking';
+    }
+    function charOwns(el) {
+        return !!(el && typeof window !== 'undefined' && window.ArgyleCharacter
+            && typeof window.ArgyleCharacter.owns === 'function'
+            && window.ArgyleCharacter.owns(el));
+    }
     const SMALL_IDLE_PX = 56;
     const ACTIVE_FRAME_MS = (1000 / 60) - 2; // ~60 fps cap with 2 ms slack
     const IDLE_FRAME_MS = 32; // ~30 fps
@@ -453,7 +462,7 @@ void main(){
                     for (const entry of entries.values()) {
                         entry.lastTick = 0;
                         if (invalidateIfChanged(entry) || !entry.drawnIdleSmall
-                            || entry.state !== 'idle' || isEasing(entry)) {
+                            || isGlassActive(entry.state) || isEasing(entry)) {
                             needsWake = true;
                         }
                     }
@@ -502,7 +511,7 @@ void main(){
                     if (vis) {
                         entry.lastTick = 0;
                         if (invalidateIfChanged(entry) || !entry.drawnIdleSmall
-                            || entry.state !== 'idle' || isEasing(entry)) {
+                            || isGlassActive(entry.state) || isEasing(entry)) {
                             woke = true;
                         }
                     }
@@ -581,6 +590,10 @@ void main(){
 
     function detach(el) {
         if (!el) return;
+        if (charOwns(el)) {
+            window.ArgyleCharacter.detach(el);
+            return;
+        }
         const entry = entries.get(el);
         unobserveEl(el);
         unmarkOrb(el);
@@ -853,7 +866,7 @@ void main(){
                 ? Math.min(darkTarget, entry.dark + step)
                 : Math.max(darkTarget, entry.dark - step);
         }
-        if (entry.state === 'idle' && !isEasing(entry)) {
+        if (!isGlassActive(entry.state) && !isEasing(entry)) {
             entry.swirl = 0;
             entry.ripple = 0;
             entry.glow = 0;
@@ -912,7 +925,7 @@ void main(){
             const orbCss = measureOrbCss(entry.el);
             if (orbCss <= 0) continue;
 
-            const active = entry.state !== 'idle' || isEasing(entry);
+            const active = isGlassActive(entry.state) || isEasing(entry);
             const smallIdle = !active && orbCss < SMALL_IDLE_PX;
 
             // Detect resize/DPR change on small idle orbs so they redraw once at the new size
@@ -938,7 +951,7 @@ void main(){
                 entry.lastDpr = dpr;
             }
 
-            const stillActive = entry.state !== 'idle' || isEasing(entry);
+            const stillActive = isGlassActive(entry.state) || isEasing(entry);
             if (!stillActive && orbCss < SMALL_IDLE_PX) {
                 entry.drawnIdleSmall = true;
             } else {
@@ -975,7 +988,7 @@ void main(){
     }
 
     function normalizeState(state) {
-        return Object.prototype.hasOwnProperty.call(TARGETS, state) ? state : 'idle';
+        return KNOWN_STATES.has(state) ? state : 'idle';
     }
 
     function normalizeLevel(level) {
@@ -993,6 +1006,16 @@ void main(){
 
     function attach(el) {
         if (!el) return el;
+        if (charOwns(el)) {
+            if (entries.has(el)) {
+                const old = entries.get(el);
+                unobserveEl(el);
+                if (old && old.canvas) { old.canvas.width = 0; old.canvas.height = 0; }
+                entries.delete(el);
+                el.classList?.remove?.('argyle-orb-live');
+            }
+            return window.ArgyleCharacter.attach(el);
+        }
         pruneDisconnected();
         bindGlobalListeners();
         markOrb(el);
@@ -1079,6 +1102,17 @@ void main(){
 
     function setState(el, state, level) {
         if (!el) return;
+        if (charOwns(el)) {
+            if (entries.has(el)) {
+                const old = entries.get(el);
+                unobserveEl(el);
+                if (old && old.canvas) { old.canvas.width = 0; old.canvas.height = 0; }
+                entries.delete(el);
+                el.classList?.remove?.('argyle-orb-live');
+            }
+            window.ArgyleCharacter.setState(el, state, level);
+            return;
+        }
         pruneDisconnected();
         bindGlobalListeners();
         markOrb(el);
@@ -1104,7 +1138,7 @@ void main(){
             entry.drawnIdleSmall = false;
             entry.lastTick = 0;
         }
-        if (norm !== 'idle' || isEasing(entry)) {
+        if (isGlassActive(norm) || isEasing(entry)) {
             entry.drawnIdleSmall = false;
             schedule();
         } else if (!entry.drawnIdleSmall) {
@@ -1113,6 +1147,7 @@ void main(){
     }
 
     function getState(el) {
+        if (charOwns(el)) return window.ArgyleCharacter.getState(el);
         const entry = entries.get(el);
         if (!entry) return readStoredState(el);
         return { state: entry.state, level: entry.targetLevel };
@@ -1134,7 +1169,7 @@ void main(){
         let active = 0;
         for (const e of entries.values()) {
             if (e.visible && measureOrbCss(e.el) > 0) visible++;
-            if (e.state !== 'idle' || isEasing(e)) active++;
+            if (isGlassActive(e.state) || isEasing(e)) active++;
         }
         const ts = stats.frameTimestamps;
         let fps = 0;

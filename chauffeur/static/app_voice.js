@@ -11,6 +11,64 @@
         timings: [], started: 0, ended: 0, anchor: '', host: null,
         PAUSE_MS: 1200, NO_SPEECH_MS: 8000, SPEECH_RMS: 0.02,
         audioContext: null, analyser: null, source: null, silenceTimer: null,
+        levelRun: 0, levelTimer: null,
+        // A pure envelope calculation. Yield between small batches so decoding
+        // a long reply never turns the phone's main thread into an audio loop.
+        async loudnessLevels(buffer) {
+            const step = buffer.sampleRate / 50;
+            const channels = Array.from({length: buffer.numberOfChannels}, (_, c) => buffer.getChannelData(c));
+            const levels = new Float32Array(Math.ceil(buffer.length / step));
+            let sliceStart = performance.now();
+            for (let i = 0; i < levels.length; i++) {
+                const start = Math.floor(i * step);
+                const end = Math.min(buffer.length, Math.floor((i + 1) * step));
+                let sum = 0;
+                for (const channel of channels) {
+                    for (let j = start; j < end; j++) sum += channel[j] * channel[j];
+                }
+                levels[i] = Math.sqrt(sum / ((end - start) * channels.length));
+                if (performance.now() - sliceStart >= 4) {
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                    sliceStart = performance.now();
+                }
+            }
+            const sorted = Array.from(levels).sort((a, b) => a - b);
+            const loud = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * .95))] || sorted[sorted.length - 1] || 0;
+            for (let i = 0; i < levels.length; i++) {
+                levels[i] = loud > 1e-6 ? Math.min(1, levels[i] / loud) : 0;
+            }
+            return levels;
+        },
+        observeLoudness(blob, buffer, clock) {
+            if (typeof this.host?.level !== 'function') return;
+            const host = this.host, generation = this.generation, run = ++this.levelRun;
+            clearInterval(this.levelTimer); this.levelTimer = null;
+            const active = () => run === this.levelRun && this.valid(generation) && this.host === host;
+            const prepare = async () => {
+                if (!buffer) {
+                    const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+                    if (!Offline) return;
+                    const copy = await blob.arrayBuffer();
+                    if (!active()) return;
+                    buffer = await new Offline(1, 1, 44100).decodeAudioData(copy);
+                }
+                if (!active()) return;
+                const levels = await this.loudnessLevels(buffer);
+                buffer = null; // Only the envelope survives for playback.
+                if (!active()) return;
+                const timer = setInterval(() => {
+                    if (!active()) {
+                        clearInterval(timer);
+                        if (this.levelTimer === timer) this.levelTimer = null;
+                        return;
+                    }
+                    const index = Math.floor((clock() + .06) * 50);
+                    try { host.level(levels[index] || 0); } catch (_) { /* observer only */ }
+                }, 1000 / 30);
+                this.levelTimer = timer;
+            };
+            void prepare().catch(() => {}); // A still-working player needs no observer error.
+        },
         unlockAudio() {
             // Prime the same media element in the tap. Follow-ups have no tap.
             if (!this.player) {
@@ -105,6 +163,8 @@
             if (stream || r || recognition) this.setAudioSession('playback');
         },
         releaseAudio() {
+            this.levelRun++;
+            clearInterval(this.levelTimer); this.levelTimer = null;
             const cancel = this.cancelPlayback; this.cancelPlayback = null;
             if (cancel) cancel();
             clearTimeout(this.playbackTimer); this.playbackTimer = null;
@@ -411,6 +471,7 @@
             const generation = this.generation;
             this.releaseAudio();
             let firstAudioMs = null, path = null, fallbackError = null;
+            let levelBlob = null, levelBuffer = null, contextStart = 0;
             const playing = () => {
                 if (!this.valid(generation)) return;
                 if (firstAudioMs === null) {
@@ -421,6 +482,11 @@
                     }
                 }
                 this.status('Speaking…', 'speaking');
+                if (!this.valid(generation)) return;
+                this.observeLoudness(levelBlob, levelBuffer, levelBuffer
+                    ? () => this.audioContext.currentTime - contextStart
+                    : () => this.audio?.currentTime || 0);
+                levelBuffer = null;
             };
             try {
                 this.controller = new AbortController();
@@ -429,6 +495,7 @@
                 if (!res.ok) throw new DOMException('Speech unavailable', 'SpeechUnavailable');
                 const blob = await res.blob();
                 if (!this.valid(generation)) return;
+                levelBlob = blob;
                 this.setAudioSession('playback');
                 this.audioUrl = URL.createObjectURL(blob);
                 try {
@@ -465,6 +532,8 @@
                             source.buffer = buffer; source.connect(context.destination);
                             source.onended = resolve;
                             this.cancelPlayback = () => reject(new DOMException('Stopped', 'AbortError'));
+                            levelBuffer = buffer;
+                            contextStart = context.currentTime;
                             source.start(); playing();
                         });
                         path = 'context';

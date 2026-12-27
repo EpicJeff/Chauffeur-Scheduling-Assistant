@@ -109,7 +109,7 @@ def remember(text='', kind='preference', phrase='', entity_ids=None, acting_memb
         return {'status': 'error', 'message': 'What should I remember?'}
     for row in list_memories():
         if row.get('kind') == kind and row.get('text') == text and (row.get('phrase') or '') == phrase:
-            return {'status': 'success', 'memory': row, 'message': 'I already had that.'}
+            return {'status': 'success', 'changed': False, 'memory': row, 'message': 'I already had that.'}
     row = {'id': uuid.uuid4().hex, 'kind': kind, 'text': text, 'phrase': phrase, 'entity_ids': entity_ids,
            'by': acting_member.get('id'), 'by_name': acting_member.get('name') or acting_member.get('id'),
            'source': source or 'chat', 'ts': time.time()}

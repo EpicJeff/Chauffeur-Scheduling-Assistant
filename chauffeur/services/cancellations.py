@@ -167,7 +167,7 @@ def cancel_occurrence(ev, reason: str = '', canceled_by: str = None,
     if not date or not ids:
         return {'status': 'error', 'message': 'Event has no usable id or date.'}
     if storage.get_event_cancellation(ids, date):
-        return {'status': 'success',
+        return {'status': 'success', 'changed': False,
                 'message': f"{strip_cancel_prefix(_title_of(ev))} on {date} "
                            f"is already canceled."}
     title = _title_of(ev)

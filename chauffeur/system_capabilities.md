@@ -1,8 +1,8 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1238 (2026-12-27).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1239 (2026-12-27).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
-**v2.499.1238 (2026-12-27, node tests in the woods, near-trees, neighbourhood view, geometry, drawer, mode-key, season and weather-surface gates, python tests of the storage and API; manager look in Chrome on the demo street in summer, autumn, winter and snow on High, summer on Low, and at the settings at desktop and phone width; NOT device-verified): neighbourhood woods are real trees.**
+**v2.499.1239 (2026-12-27, node tests in the woods, near-trees, neighbourhood view, geometry, drawer, mode-key, season and weather-surface gates, python tests of the storage and API; manager look in Chrome on the demo street in summer, autumn, winter and snow on High, summer on Low, and at the settings at desktop and phone width; NOT device-verified): neighbourhood woods are real trees.**
 
 - **Far trees** (`static/twin/neighbourhood/plants.js`). Oaks, ash, aspens, pines and two bushes, pictured once per page from the yard's own tree generator into one shared 2304 x 1088 texture (about 13 MB on the GPU), in idle time and never during a gesture. One draw on every tier. They replace the flat code-drawn canopies. Until the texture is ready there are houses and no woods; if it fails, the next rebuild after 30 seconds tries again.
 - **Layout.** Species grow in patches with uneven spacing, tall trees inside, smaller trees and brush at the edge, darker leaf litter underneath fading out over 10 ft. Roads, houses, water and the yard stay clear. Same map, same woods. Limits are unchanged: 6,000 plants on High and Max, 1,500 on Low. Low has brush at the edge only.
@@ -12,6 +12,17 @@
 - **Settings.** Neighbourhood is its own section of the 3D house page's settings, no longer inside Scenery. The drawer has jump buttons for each section, and the "?" legend has a **Neighbourhood settings** button for people who can edit. Labels in that drawer are light on dark; the weather ones were nearly black.
 - **Cost.** Demo street: 856 plants in one draw, plus at most 6 draws for the real trees, with up to 150,000 triangles on High and 246,000 on Max. Heaviest program 8 texture units and 15 of 16 vertex attributes. Frame time on the dev PC (1600 x 900, shared PC, about 1 ms of noise): in the default view 0.2 to 0.5 ms more than the old cards; from the yard looking straight at a wood, or from above it, 1.5 to 2.5 ms more.
 - **Unchanged.** The household's yard, its trees and its bake, and the lighting.
+
+**v2.499.1238 (2026-12-27, Python, node and jsdom tests, checked on the demo app in Chrome at 390 and 360 px light and dark with a known test sound; NOT checked with a real voice, NOT device-verified): Argyle has a character.**
+
+Design `docs/design/argyle-joy-and-character.md` piece 4, contracts in `docs/design/argyle-joy-and-character-plan.md` ("Drop on Argyle home").
+
+- **Drop on Argyle home.** A small glass character replaces the glass orb on the phone's Argyle home (greeting, answer and listening). Hold to talk and tap to type work as before. The tab bar and the More tile show a still. The wall panel keeps the glass orb.
+- **What it shows.** Listening leans in with your voice, thinking, speaking, `asking` while a yes or no or a question waits for the person, `done` once when something really changed, `couldnt` once when the ask failed.
+- **Where done comes from.** `services/argyle_outcome.py` classifies the turn's tool results, never the words; Argyle's message carries `argyle_outcome`. A new tool counts as nothing until it is added to the list there.
+- **Mouth.** `static/app_voice.js` measures a decoded copy of the reply while it plays and passes the loudness on; how speech is fetched and played is unchanged. Without a copy the mouth moves in its own rhythm.
+- **Loading and cost.** A still is there at first paint; three.js and the character load after the greeting is drawn and the page is idle. 4 draws, 13,110 triangles, 2 programs, 2 texture units, one canvas; 30 frames a second at rest, none when hidden or covered.
+- **Falling back.** No WebGL 2 or a failed load gives the glass orb until the next app version. Reduced motion shows stills and downloads no three.js.
 
 **v2.499.1237 (2026-12-27, node tests in the template-set, wall-coverage, roof-drainage, coplanar, gable-detail, template-geometry, types, bake and room-floor gates; manager look in Chrome on the demo street at both new houses beside their photos and at four landed houses; NOT device-verified): a Cape Cod and a Dutch Colonial traced from real houses, and every traced neighbour stands on its foundation.**
 

@@ -28,6 +28,7 @@
             if (depth()) root.setAttribute('aria-hidden', 'true');
             else root.removeAttribute('aria-hidden');
         }
+        window.PwaHome?.syncCharacterCoverage?.();
     }
 
     function restoreFocus(opener) {
