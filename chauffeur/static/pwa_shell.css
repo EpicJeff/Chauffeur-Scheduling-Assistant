@@ -3682,14 +3682,143 @@ html[data-audience="adult"] #pwa-fun-overlay .pwa-sheet[data-pwa-skin] {
   width: 100%;
 }
 .ah-fun-ask-status,
-.ah-fun-own-status {
+.ah-fun-own-status,
+.ah-fun-settings-status {
   margin: 0;
   font-size: 13px;
   font-weight: 600;
   color: var(--fun-muted);
 }
+.ah-fun-settings-status.is-error {
+  color: var(--fun-danger);
+}
 .ah-fun-ask-status[hidden],
 .ah-fun-own-status[hidden],
+.ah-fun-settings-status[hidden],
 .ah-fun-error[hidden] {
   display: none;
+}
+
+/* Argyle home note surface (memory, celebration, follow-up) */
+.ah-fun-note-card {
+  gap: 10px;
+}
+.ah-fun-memory-media {
+  width: 100%;
+  overflow: hidden;
+  border-radius: 14px;
+}
+.ah-fun-memory-media[hidden] {
+  display: none;
+}
+.ah-fun-memory-photo {
+  width: 100%;
+  height: auto;
+  max-height: 260px;
+  object-fit: cover;
+  display: block;
+  border-radius: 14px;
+}
+.ah-fun-note-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.ah-fun-celebration-body {
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: #fdf6ec;
+}
+:root[data-theme="dark"] .ah-fun-celebration-body {
+  background: #2f2a24;
+}
+.ah-fun-note-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.28;
+  color: var(--fun-ink);
+  overflow-wrap: anywhere;
+}
+.ah-fun-note-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--fun-muted);
+  overflow-wrap: anywhere;
+}
+.ah-fun-celebration-body .ah-fun-note-text {
+  color: var(--fun-ink);
+}
+.ah-fun-note-reply {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--fun-ink);
+  padding: 6px 2px;
+}
+.ah-fun-followup-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+:is(.ah-summary-fun, .ah-fun-full) button.ah-fun-choice-btn {
+  flex: 1 1 auto;
+  min-height: 44px;
+  padding: 10px 14px;
+}
+
+/* Parent settings at the foot of the Something fun screen */
+.ah-fun-settings-section {
+  padding-top: 6px;
+  border-top: 1px solid var(--fun-line);
+}
+.ah-fun-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ah-fun-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--fun-soft);
+  color: var(--fun-ink);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ah-fun-toggle > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ah-fun-toggle input[type="checkbox"] {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--pwa-accent);
+  cursor: pointer;
+}
+.ah-fun-settings-number {
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--fun-soft);
+}
+:is(.ah-fun-full, #pwa-fun-overlay .pwa-sheet) .ah-fun-settings-number input[type="number"] {
+  background: var(--fun-raised);
+}
+.ah-fun-settings-help {
+  margin: -4px 2px 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--fun-muted);
 }

@@ -141,6 +141,7 @@ INVENTED_TEXT = frozenset((
     'Moonbeam Conservatory', 'Demo Town Winter Lights',
     'Origami glider contest', 'Sketchbooks at Cloud Pond', 'Cloud Pond Overlook',
     'Moonkite meadow picnic',
+    'Autumn kite festival', 'Finished the moonkite glider', 'Loved it', 'Fine', 'Not again',
     '10:30 AM to 11:15 AM', '10:30 AM to 11:30 AM', '5:30 PM to 7:30 PM', '1:00 PM to 2:30 PM'))
 
 
@@ -4828,6 +4829,104 @@ def argyle_home_built_demo(today=None):
         'prompt': 'What is left before the moonkite trip?',
         'beat': 'Here is your check before the moonkite trip.',
     }
+
+
+def seed_argyle_ideas_settings():
+    from services import storage
+    _require_demo_storage('Argyle ideas settings seed')
+    storage.update_settings({**storage.get_settings(), 'fun_offers_enabled': True,
+                             'fun_offers_per_week': 3, 'fun_memories_enabled': True})
+
+
+DEMO_MEMORY_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="780" height="480" viewBox="0 0 780 480">'
+    '<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">'
+    '<stop offset="0%" stop-color="#cfe2f2"/><stop offset="65%" stop-color="#f5e6cf"/>'
+    '<stop offset="100%" stop-color="#f7d8b5"/></linearGradient></defs>'
+    '<rect width="780" height="480" fill="url(#sky)"/>'
+    '<circle cx="620" cy="108" r="44" fill="#fbe094"/>'
+    '<path d="M0 320 Q180 250 380 300 T780 280 L780 480 L0 480 Z" fill="#89ad78"/>'
+    '<path d="M0 370 Q240 310 520 355 T780 340 L780 480 L0 480 Z" fill="#6d945f"/>'
+    '<path d="M230 160 L272 118 L314 160 L272 214 Z" fill="#d96b43"/>'
+    '<path d="M272 118 L272 214 M230 160 L314 160" stroke="#fff6e8" stroke-width="3"/>'
+    '<path d="M272 214 Q256 265 292 315 T248 405" fill="none" stroke="#5a4b3c" stroke-width="2.5" stroke-dasharray="6 5"/>'
+    '<path d="M445 190 L476 160 L507 190 L476 230 Z" fill="#3b7d8c"/>'
+    '<path d="M476 160 L476 230 M445 190 L507 190" stroke="#eef7f9" stroke-width="2.5"/>'
+    '<path d="M476 230 Q494 275 466 320 T500 390" fill="none" stroke="#5a4b3c" stroke-width="2" stroke-dasharray="5 5"/>'
+    '</svg>'
+)
+
+
+def argyle_home_suggestions_demo(today=None):
+    """Invented Argyle home suggestion fixtures (idea offer, memory, celebration, follow-up)."""
+    today = today or demo_morning().date()
+    samples = {
+        'argyle-home-offer': {
+            'suggestion': {
+                'id': 'demo-offer-1', 'kind': 'idea', 'lead': True,
+                'line': 'Saturday looks open from 10:30 AM. How about Fly kites at Pretend Meadow?',
+                'title': '', 'text': '',
+                'card': {'card': 'fun', 'params': {'batch': 'demo-offer-batch', 'idea': 'demo-offer-idea-1'}},
+                'image': None, 'open': None, 'choices': [],
+            },
+            'fun': {
+                'ideas': [{
+                    'id': 'demo-offer-idea-1', 'batch': 'demo-offer-batch',
+                    'title': 'Fly kites at Pretend Meadow', 'kind': 'nearby',
+                    'minutes': 60, 'minutes_label': '1 h',
+                    'why': 'Breezy open lawn with room to run.',
+                    'fits': "Dry until 2:00 PM. You're all free from 10:30 AM.",
+                    'place': {'name': 'Pretend Meadow', 'short_address': '12 Cloudway, Demo Town',
+                              'distance': '1.4 mi', 'address': '12 Cloudway, Demo Town'},
+                    'window': {'date': today.isoformat(), 'start': '10:30', 'end': '11:30',
+                               'label': '10:30 AM to 11:30 AM'},
+                    'people': [{'id': 'avery', 'name': 'Avery'}, {'id': 'jordan', 'name': 'Jordan'},
+                               {'id': 'pip', 'name': 'Pip'}, {'id': 'milo', 'name': 'Milo'}],
+                    'source': None, 'check': 'Check opening hours before you go.',
+                    'state': 'offered', 'mine': False, 'can_plan': 'add',
+                }],
+                'saved': [], 'planned': [], 'web': True,
+            },
+        },
+        'argyle-home-memory': {
+            'suggestion': {
+                'id': 'demo-memory-1', 'kind': 'memory', 'lead': True,
+                'line': '2 years ago this week: Autumn kite festival.',
+                'title': 'Autumn kite festival',
+                'text': 'Clear afternoon at Pretend Meadow with paper comets.',
+                'card': None,
+                'image': 'api/moments/demo-memory-1/media',
+                'open': {'channel_id': 'demo-memory-ch', 'message_id': 'demo-memory-1'},
+                'choices': [],
+            },
+            'image_svg': DEMO_MEMORY_SVG,
+        },
+        'argyle-home-celebration': {
+            'suggestion': {
+                'id': 'demo-celebration-1', 'kind': 'celebration', 'lead': True,
+                'line': 'Well done, Pip.',
+                'title': 'Finished the moonkite glider',
+                'text': 'Pip reached a milestone.',
+                'card': None, 'image': None, 'open': None, 'choices': [],
+            },
+        },
+        'argyle-home-followup': {
+            'suggestion': {
+                'id': 'after:demo-fun-p1', 'kind': 'followup', 'lead': True,
+                'line': 'How was Moonkite meadow picnic?',
+                'title': '', 'text': '',
+                'card': None, 'image': None, 'open': None,
+                'choices': [
+                    {'id': 'loved', 'label': 'Loved it'},
+                    {'id': 'fine', 'label': 'Fine'},
+                    {'id': 'not_again', 'label': 'Not again'},
+                ],
+            },
+        },
+    }
+    if not visible_strings(samples) <= INVENTED_TEXT:
+        raise RuntimeError('argyle home suggestions demo text is outside the invented vocabulary')
+    return samples
 
 
 def seed_argyle_home_built(today=None):

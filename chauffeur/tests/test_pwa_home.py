@@ -167,8 +167,32 @@ function makeFetch(ctx) {
     }
     if (method === 'POST' && call.url === 'ingress/api/me/argyle_home/open') {
       if (ctx.deferHome) await new Promise(resolve => ctx.homeWaiters.push(resolve));
+      if (ctx.homeStatus && ctx.homeStatus >= 400) return res(ctx.homeStatus, { detail: 'home failed' });
       const ready = ctx.readyBoards || []; ctx.readyBoards = [];
-      return res(200, { cards: ctx.keptCards || [], ready_boards: ready });
+      return res(200, {
+        cards: ctx.keptCards || [],
+        ready_boards: ready,
+        suggestion: ctx.suggestion === undefined ? null : ctx.suggestion,
+      });
+    }
+    if (method === 'POST' && /^ingress\/api\/fun\/offers\/[^/]+\/dismiss$/.test(call.url)) {
+      if (ctx.dismissError) throw new TypeError('Failed to fetch');
+      return res(ctx.dismissStatus || 200, { status: 'success' });
+    }
+    if (method === 'GET' && /^ingress\/api\/fun(\?|$)/.test(call.url)) {
+      return res(200, ctx.funListing || { ideas: [], saved: [], planned: [], web: true });
+    }
+    if (method === 'POST' && /^ingress\/api\/fun\/[^/]+\/(after|save|decline|plan)$/.test(call.url)) {
+      const action = call.url.split('/').pop();
+      const result = ctx.funAction?.[action];
+      if (result && (action !== 'plan' || call.body?.confirm)) return res(...result);
+    }
+    if (method === 'POST' && /^ingress\/api\/fun\/[^/]+\/plan$/.test(call.url)) {
+      return res(200, ctx.funPlanResp || {
+        status: 'confirm', action: ctx.funPlanAction || 'add',
+        event: { title: 'Build a fort', date: '2026-12-19', start: '10:00', end: '11:00',
+          label: '10:00 AM to 11:00 AM', place: null, people: [{ id: 'parent', name: 'Avery Morgan' }] },
+      });
     }
     if (method === 'POST' && /^ingress\/api\/me\/kept_cards\/[^/]+\/refresh$/.test(call.url)) {
       const id = decodeURIComponent(call.url.split('/').slice(-2)[0]);
@@ -215,6 +239,12 @@ function fresh(opts = {}) {
     deferOffer: false, offerWaiters: [], offerMode: 'done', offerCard: null, offerResponder: null,
     keptCards: opts.keptCards || [],
     readyBoards: opts.readyBoards || [],
+    suggestion: opts.suggestion !== undefined ? opts.suggestion : null,
+    homeStatus: 200,
+    dismissError: false,
+    dismissStatus: 200,
+    funListing: opts.funListing || null,
+    funPlanResp: opts.funPlanResp || null,
     deferHome: false, homeWaiters: [],
   };
   current = ctx;
@@ -323,6 +353,15 @@ function fresh(opts = {}) {
     ).runInContext(vmc);
     new vm.Script(navSrc, { filename: 'pwa_nav.js' }).runInContext(vmc);
     new vm.Script(houseSrc, { filename: 'pwa_household.js' }).runInContext(vmc);
+  }
+  if (opts.realFun) {
+    w.todayStr = () => '2026-12-19';
+    w.pwaNow = () => new Date('2026-12-19T09:00:00');
+    new vm.Script(fs.readFileSync(homePath.replace('pwa_home.js', 'pwa_fun.js'), 'utf8'), { filename: 'pwa_fun.js' }).runInContext(vmc);
+    w.PwaCards.register('fun', {
+      summary: (host, params) => w.PwaFun.summary(host, params),
+      mount: (host, params) => w.PwaFun.mount(host, params),
+    });
   }
   if (homeSrc === null) throw new Error('static/pwa_home.js is missing, window.PwaHome undefined');
   try { new vm.Script(homeSrc, { filename: 'pwa_home.js' }).runInContext(vmc); }
@@ -3589,6 +3628,273 @@ const RUN = {
       errors: [].concat(a.ctx.errors, b.ctx.errors, c.ctx.errors, d.ctx.errors, e.ctx.errors, f.ctx.errors, g.ctx.errors),
     };
   },
+
+  async suggestion_actions_stay_visible_then_leave_home() {
+    const followup = {
+      id: 'after:idea-demo', kind: 'followup', lead: true, line: 'How was the demo plan?',
+      choices: [{ id: 'loved', label: 'Loved it' }],
+    };
+    const { w, ctx } = fresh({ realFun: true, suggestion: followup });
+    const q = selector => w.document.querySelector(selector);
+    const active = () => q('#pwa-home').dataset.activeCard;
+    const button = () => q('[data-fun-choice="loved"]');
+    w.PwaHome.open(); await flush();
+    ctx.funAction = { after: [409, { detail: 'Please try again.' }] };
+    button().click(); await flush();
+    const failedStillThere = !!button() && q('.ah-fun-error')?.textContent === 'Please try again.';
+    ctx.deferHome = true;
+    const late = w.PwaHome.recheckWaiting({ force: true }); await flush();
+    ctx.funAction.after = [200, { status: 'success' }];
+    button().click(); await flush();
+    const thanks = q('.ah-fun-note-reply')?.textContent;
+    q('.ah-runner-hint').click(); await flush();
+    const movedToDay = active() === 'day';
+    ctx.deferHome = false;
+    ctx.homeWaiters.shift()(); await late;
+    q('.ah-runner-hint').click(); await flush();
+    const lateDidNotRestore = active() === 'day' && !button();
+    ctx.suggestion = { ...followup, id: 'after:another-demo', line: 'How was the other plan?' };
+    await w.PwaHome.recheckWaiting({ force: true });
+    const freshResponseWins = active() === 'suggestion' && !!button();
+    button().click(); await flush();
+    w.PwaHome.onBriefUpdated();
+    const redrawRemovesAnswered = active() === 'day' && !button();
+
+    const idea = {
+      id: 'idea-home', batch: 'offer-demo', title: 'Build a fort', kind: 'home', minutes: 60,
+      people: [{ id: 'parent', name: 'Demo Parent' }], state: 'offered', mine: false, can_plan: 'add',
+    };
+    const offer = {
+      id: 'offer-demo', kind: 'idea', lead: true, line: 'How about a fort?',
+      card: { card: 'fun', params: { batch: idea.batch, idea: idea.id } },
+    };
+    const actions = [];
+    for (const [action, state] of [['save', 'saved'], ['decline', 'declined'], ['plan', 'planned'], ['plan', 'asked']]) {
+      const starting = action !== 'plan' ? idea : { ...idea, state: 'saved', can_plan: state === 'asked' ? 'ask' : 'add' };
+      const env = fresh({ realFun: true, suggestion: offer, funListing: { ideas: [starting] } });
+      const $ = selector => env.w.document.querySelector(selector);
+      env.ctx.funPlanAction = state === 'asked' ? 'ask' : 'add';
+      env.ctx.funAction = { [action]: [200, { status: 'success', idea: { ...starting, state } }] };
+      env.w.PwaHome.open(); await flush();
+      const noAutoPlan = !env.ctx.calls.some(call => call.url.endsWith('/plan'));
+      let stillOfferedAfterFailure = true;
+      if (action === 'save') {
+        const success = env.ctx.funAction.save;
+        env.ctx.funAction.save = [409, { detail: 'Demo save failed.' }];
+        $('[data-fun-action="save"]').click(); await flush();
+        env.w.PwaHome.onBriefUpdated();
+        stillOfferedAfterFailure = !!$('[data-fun-action="save"]') && $('.ah-fun-error')?.textContent === 'Demo save failed.';
+        env.ctx.funAction.save = success;
+      }
+      $(`[data-fun-action="${action}"]`)?.click(); await flush();
+      if (action === 'plan') {
+        $('[data-fun-plan-confirm]').click(); await flush();
+      }
+      const result = $('.ah-summary-fun')?.textContent;
+      $('.ah-runner-hint').click(); await flush();
+      $('.ah-runner-hint').click(); await flush();
+      actions.push({ state, noAutoPlan, result, stillOfferedAfterFailure, gone: !$('.ah-summary-fun') });
+    }
+    const sheetActions = [];
+    for (const saveAt of ['before', 'sheet', 'after', 'ordinary']) {
+      const ordinary = saveAt === 'ordinary';
+      const saved = { ...idea, state: 'saved' };
+      const env = fresh({ realFun: true, suggestion: ordinary ? null : offer,
+        funListing: { ideas: [ordinary ? saved : idea] } });
+      const $ = selector => env.w.document.querySelector(selector);
+      const save = async host => {
+        $(host + ' [data-fun-action="save"]').click();
+        env.ctx.funListing = { ideas: [saved], saved: [saved] };
+        await flush();
+      };
+      env.ctx.funAction = { save: [200, { status: 'success', idea: saved }] };
+      env.w.PwaHome.open(); await flush();
+      const cardHost = ordinary ? '.ah-card-host' : '.ah-greeting-card-host';
+      if (ordinary) {
+        env.w.PwaHome.showCard('fun', offer.card.params); await flush();
+      }
+      if (saveAt === 'before') await save(cardHost);
+      $(cardHost).closest('.ah-card-frame').querySelector('.ah-card-expand').click(); await flush();
+      const opened = !$('.ah-sheet-overlay').hidden;
+      if (saveAt === 'sheet') await save('.ah-sheet-body');
+      $('.ah-sheet-close').click(); await flush();
+      if (saveAt === 'after') await save(cardHost);
+      const planCalls = env.ctx.calls.filter(call => call.url.endsWith('/plan')).length;
+      if (!ordinary) {
+        $('.ah-runner-hint').click(); await flush();
+        $('.ah-runner-hint').click(); await flush();
+      }
+      sheetActions.push({ saveAt, opened, planCalls, gone: !$('.ah-summary-fun'), errors: env.ctx.errors });
+    }
+    return { failedStillThere, thanks, movedToDay, lateDidNotRestore, freshResponseWins, redrawRemovesAnswered,
+      actions, sheetActions, errors: ctx.errors };
+  },
+
+  async suggestion_rest_lead_remount_plan_dismiss_and_member_switch() {
+    // 1. Lead suggestion comes forward only at rest (one window for all 4 busy states)
+    const restResults = [];
+    const restEnv = fresh({ realFun: true });
+    {
+      const { w, ctx } = restEnv;
+      w.PwaCards.register('day', {
+        summary(host) { const el = w.document.createElement('div'); el.textContent = 'Day summary'; host.append(el); return () => el.remove(); },
+        mount(host) { const el = w.document.createElement('div'); el.textContent = 'Day details'; host.append(el); return () => el.remove(); },
+      });
+      w.PwaHome.open(); await flush();
+      const root = w.document.getElementById('pwa-home');
+      const host = root.querySelector('.ah-greeting-card-host');
+      for (const busy of ['answer', 'typing', 'sheet', 'listening']) {
+        ctx.suggestion = null;
+        await w.PwaHome.recheckWaiting({ force: true });
+        if (busy === 'answer') w.PwaHome.showCard('lists', {});
+        if (busy === 'typing') root.querySelector('.ah-input').focus();
+        if (busy === 'sheet') { host.firstElementChild.click(); await flush(); }
+        if (busy === 'listening') { root.querySelector('.ah-mic-btn').click(); await flush(); }
+        const beforeMode = root.dataset.mode;
+        const beforeLine = root.querySelector('.ah-greeting-line').textContent;
+        ctx.suggestion = {
+          id: 'cel-' + busy, kind: 'celebration', lead: true,
+          line: 'Pip reached a milestone: Demo ' + busy,
+          title: 'Demo ' + busy, text: 'Pip reached a milestone.',
+          card: null, image: null, open: null, choices: [],
+        };
+        await w.PwaHome.recheckWaiting({ force: true });
+        const untouchedWhileBusy = root.dataset.mode === beforeMode
+          && root.querySelector('.ah-greeting-line').textContent === beforeLine;
+        if (busy === 'answer') w.PwaHome.dismissCard();
+        if (busy === 'typing') { root.querySelector('.ah-input').blur(); await flush(30); }
+        if (busy === 'sheet') root.querySelector('.ah-sheet-close').click();
+        if (busy === 'listening') root.querySelector('.ah-listen-cancel').click();
+        await flush();
+        restResults.push({
+          busy, untouchedWhileBusy,
+          afterRestLine: root.querySelector('.ah-greeting-line').textContent,
+          afterRestWhy: root.querySelector('.ah-why-text').textContent,
+          errors: ctx.errors.slice(),
+        });
+      }
+    }
+
+    // 2. Non-lead suggestion never moves the person off day; sideways swipe does not dismiss; note dismiss posts once & omits from Recent
+    const nonLead = fresh({ realFun: true });
+    nonLead.w.PwaHome.open(); await flush();
+    const beforeNonLeadCard = nonLead.w.document.getElementById('pwa-home').dataset.activeCard;
+    nonLead.ctx.suggestion = {
+      id: 'mem-nonlead', kind: 'memory', lead: false,
+      line: '2 years ago this week: Autumn recital.',
+      title: 'Autumn recital', text: '', card: null,
+      image: 'api/moments/m1/media', open: { channel_id: 'ch1', message_id: 'm1' }, choices: [],
+    };
+    await nonLead.w.PwaHome.recheckWaiting({ force: true });
+    const afterNonLeadCard = nonLead.w.document.getElementById('pwa-home').dataset.activeCard;
+    nonLead.w.document.querySelector('.ah-runner-hint').click();
+    await flush();
+    const afterSwipeSideways = {
+      activeCard: nonLead.w.document.getElementById('pwa-home').dataset.activeCard,
+      line: nonLead.w.document.querySelector('.ah-greeting-line').textContent,
+      why: nonLead.w.document.querySelector('.ah-why-text').textContent,
+      dismissPosts: nonLead.ctx.calls.filter(c => /\/offers\/.*\/dismiss$/.test(c.url)).length,
+    };
+    // Follow-up dismiss posts once without waiting; failure is silent; stays away; no-card note omitted from Recent
+    nonLead.ctx.dismissError = true;
+    nonLead.ctx.suggestion = {
+      id: 'after:idea-7', kind: 'followup', lead: true,
+      line: 'How was Paper boat race?', title: '', text: '',
+      card: null, image: null, open: null,
+      choices: [{ id: 'loved', label: 'Loved it' }, { id: 'fine', label: 'Fine' }, { id: 'not_again', label: 'Not again' }],
+    };
+    await nonLead.w.PwaHome.recheckWaiting({ force: true });
+    const whyFollowup = nonLead.w.document.querySelector('#pwa-home .ah-why-text').textContent;
+    nonLead.w.PwaHome.dismissCard();
+    await nonLead.w.PwaHome.recheckWaiting({ force: true });
+    const dismissPosts = nonLead.ctx.calls.filter(c => c.url === 'ingress/api/fun/offers/after%3Aidea-7/dismiss' && c.method === 'POST').length;
+    const recentCardsAfterNoteDismiss = nonLead.w.PwaHome.recent().map(e => e.card);
+    const trayTilesAfterNoteDismiss = [...nonLead.w.document.querySelectorAll('#pwa-home .ah-tray-tiles .ah-recent-tile')].map(el => el.dataset.card);
+    const staysAwayUntilReopen = nonLead.w.document.getElementById('pwa-home').dataset.activeCard !== 'suggestion';
+
+    // 3. Same suggestion does not remount; open plan survives null; failed open changes nothing; catalog dismiss -> Recent
+    const idea = {
+      id: 'idea-1', batch: 'offer-b1', title: 'Build a fort', kind: 'home',
+      minutes: 45, minutes_label: '45 min', why: 'Cozy.', fits: 'Free at 10 AM.',
+      place: null, window: { date: '2026-12-19', start: '10:00', end: '10:45', label: '10:00 AM to 10:45 AM' },
+      people: [{ id: 'parent', name: 'Avery Morgan' }], source: null, check: '',
+      state: 'offered', mine: false, can_plan: 'add',
+    };
+    const ideaSugg = {
+      id: 'offer-id-1', kind: 'idea', lead: true,
+      line: 'Saturday looks open from 10 AM. How about Build a fort?',
+      title: '', text: '', card: { card: 'fun', params: { batch: 'offer-b1', idea: 'idea-1' } },
+      image: null, open: null, choices: [],
+    };
+    const planEnv = fresh({ realFun: true, suggestion: ideaSugg, funListing: { ideas: [idea], saved: [], planned: [], web: true } });
+    planEnv.w.PwaHome.open(); await flush();
+    const funHost = planEnv.w.document.querySelector('#pwa-home .ah-greeting-card-host');
+    const initialNode = funHost.querySelector('.ah-summary-fun');
+    const whyIdea = planEnv.w.document.querySelector('#pwa-home .ah-why-text').textContent;
+    funHost.querySelector('[data-fun-action="plan"]').click(); await flush();
+    const timeEl = funHost.querySelector('[data-fun-plan-time]');
+    timeEl.value = '14:15';
+    timeEl.dispatchEvent(new planEnv.w.Event('input', { bubbles: true }));
+    await planEnv.w.PwaHome.recheckWaiting({ force: true });
+    const sameAfterRepeat = funHost.querySelector('.ah-summary-fun') === initialNode
+      && funHost.querySelector('[data-fun-plan-time]')?.value === '14:15';
+    planEnv.ctx.suggestion = null;
+    await planEnv.w.PwaHome.recheckWaiting({ force: true });
+    const survivedNullWhileOpen = funHost.querySelector('.ah-summary-fun') === initialNode
+      && funHost.querySelector('[data-fun-plan-time]')?.value === '14:15';
+    funHost.querySelector('[data-fun-plan-cancel]').click(); await flush();
+    planEnv.ctx.homeStatus = 500;
+    await planEnv.w.PwaHome.recheckWaiting({ force: true });
+    const survivedFailedOpen = planEnv.w.document.getElementById('pwa-home').dataset.activeCard === 'fun';
+    planEnv.ctx.homeStatus = 200;
+    planEnv.ctx.suggestion = null;
+    await planEnv.w.PwaHome.recheckWaiting({ force: true });
+    const clearedAfterNullAtRest = planEnv.w.document.getElementById('pwa-home').dataset.activeCard === 'day';
+    // Bring catalog suggestion back and dismiss it -> appears in Recent and posts dismiss once
+    planEnv.ctx.suggestion = ideaSugg;
+    await planEnv.w.PwaHome.recheckWaiting({ force: true });
+    planEnv.w.PwaHome.dismissCard();
+    const recentAfterCatalogDismiss = planEnv.w.PwaHome.recent().map(e => e.card);
+    const catalogDismissPosts = planEnv.ctx.calls.filter(c => c.url === 'ingress/api/fun/offers/offer-id-1/dismiss').length;
+    const planCallsBeforeRecent = planEnv.ctx.calls.filter(c => c.url.endsWith('/plan')).length;
+    planEnv.ctx.funListing.ideas = [{ ...idea, state: 'saved' }];
+    planEnv.w.document.querySelector('.ah-recent-tile[data-card="fun"]').click(); await flush();
+    const planStayedClosedInRecent = planEnv.ctx.calls.filter(c => c.url.endsWith('/plan')).length === planCallsBeforeRecent;
+
+    // 4. Member switch clears suggestion at once, and late reply for old member is dropped
+    const swEnv = fresh();
+    new vm.Script(
+      `membersData.push({ id: 'parent2', name: 'Jordan Morgan', role: 'parent', color_code: '#cf7c44', argyle_home: true });`
+    ).runInContext(swEnv.vmc);
+    swEnv.ctx.suggestion = {
+      id: 's-old-member', kind: 'celebration', lead: true,
+      line: 'Old member celebration', title: 'Old', text: 'For Avery.',
+      card: null, image: null, open: null, choices: [],
+    };
+    swEnv.ctx.deferHome = true;
+    swEnv.w.PwaHome.open(); await flush();
+    new vm.Script(`selectedMemberId = 'parent2';`).runInContext(swEnv.vmc);
+    const oldWaiter = swEnv.ctx.homeWaiters.shift();
+    swEnv.ctx.suggestion = null;
+    swEnv.ctx.deferHome = false;
+    swEnv.w.PwaHome.sync(); await flush();
+    const switchedImmediately = swEnv.w.document.getElementById('pwa-home').dataset.activeCard;
+    oldWaiter(); await flush();
+    const afterLateOldReply = {
+      activeCard: swEnv.w.document.getElementById('pwa-home').dataset.activeCard,
+      line: swEnv.w.document.querySelector('#pwa-home .ah-greeting-line').textContent,
+    };
+
+    return {
+      restResults,
+      beforeNonLeadCard, afterNonLeadCard, afterSwipeSideways,
+      whyIdea, sameAfterRepeat, survivedNullWhileOpen, survivedFailedOpen, clearedAfterNullAtRest,
+      whyFollowup, dismissPosts, recentCardsAfterNoteDismiss, trayTilesAfterNoteDismiss, staysAwayUntilReopen,
+      recentAfterCatalogDismiss, catalogDismissPosts, planStayedClosedInRecent,
+      switchedImmediately, afterLateOldReply,
+      errors: [].concat(restEnv.ctx.errors, nonLead.ctx.errors, planEnv.ctx.errors, swEnv.ctx.errors),
+    };
+  },
 };
 
 (async () => {
@@ -3658,6 +3964,8 @@ CASES = [
     'greeting_why_reachable_in_sheet_even_when_unclipped',
     'sheet_then_destination_back_matches_surface',
     'continuation_keeps_card_on_screen',
+    'suggestion_rest_lead_remount_plan_dismiss_and_member_switch',
+    'suggestion_actions_stay_visible_then_leave_home',
 ]
 
 _RESULT = {}
@@ -4667,6 +4975,64 @@ def scenario_continuation_keeps_card_on_screen():
     check(sf['mode'] == 'answer' and sf['hostHidden'] is False and 'Groceries list' in sf['hostText']
           and sf['stripHidden'] is True and sf['bubbleHidden'] is True and sf['speechHidden'] is True,
           f"stop-then-fail continuation error did not keep card: {sf}")
+
+
+def scenario_suggestion_actions_stay_visible_then_leave_home():
+    r = _case('suggestion_actions_stay_visible_then_leave_home')
+    if r is None:
+        return
+    check(r['failedStillThere'], 'a failed answer removed the follow-up')
+    check(r['thanks'] == "Glad you liked it. I'll remember.", 'the thank-you did not stay visible')
+    check(r['movedToDay'] and r['lateDidNotRestore'], 'a late open put the answered follow-up back')
+    check(r['freshResponseWins'], 'a new successful open did not supply the replacement follow-up')
+    check(r['redrawRemovesAnswered'], 'a greeting redraw kept the answered follow-up')
+    for action, label in zip(r['actions'], ('Saved', 'Not for us.', 'Planned', 'Waiting for a yes')):
+        check(action['noAutoPlan'], f"a suggested idea opened its plan on load: {action}")
+        check(action['stillOfferedAfterFailure'], f"a failed action removed its suggestion: {action}")
+        check(label in action.get('result', ''), f"the action result did not stay visible: {action}")
+        check(action['gone'], f"the acted-on idea came back: {action}")
+    for action in r['sheetActions']:
+        check(action['opened'] and not action['errors'], f"the raised sheet did not open cleanly: {action}")
+        if action['saveAt'] == 'ordinary':
+            check(action['planCalls'] == 3, f"an ordinary idea lost its plan step: {action}")
+        else:
+            check(action['planCalls'] == 0 and action['gone'], f"the sheet lost the suggestion context: {action}")
+
+
+def scenario_suggestion_rest_lead_remount_plan_dismiss_and_member_switch():
+    r = _case('suggestion_rest_lead_remount_plan_dismiss_and_member_switch')
+    if r is None:
+        return
+    for item in r['restResults']:
+        check(item['untouchedWhileBusy'] is True, f"lead suggestion interrupted {item['busy']}: {item}")
+        check(item['afterRestLine'] == f"Pip reached a milestone: Demo {item['busy']}",
+              f"lead suggestion did not come forward after {item['busy']}: {item}")
+        check(item['afterRestWhy'] == 'Why: worth celebrating', f"celebration why wrong: {item}")
+    check(r['beforeNonLeadCard'] == 'day' and r['afterNonLeadCard'] == 'day',
+          f"non-lead suggestion moved the person: {r['beforeNonLeadCard']} -> {r['afterNonLeadCard']}")
+    check(r['afterSwipeSideways'] == {
+        'activeCard': 'suggestion',
+        'line': '2 years ago this week: Autumn recital.',
+        'why': 'Why: from your photos',
+        'dismissPosts': 0,
+    }, f"sideways swipe to non-lead memory wrong: {r['afterSwipeSideways']}")
+    check(r['whyIdea'] == 'Why: an idea for you all', f"idea why wrong: {r['whyIdea']}")
+    check(r['sameAfterRepeat'] is True, "same suggestion remounted its card")
+    check(r['survivedNullWhileOpen'] is True, "open plan did not survive suggestion: null")
+    check(r['survivedFailedOpen'] is True, "failed open changed held suggestion")
+    check(r['clearedAfterNullAtRest'] is True, "suggestion: null at rest did not clear suggestion")
+    check(r['whyFollowup'] == 'Why: after your plan', f"followup why wrong: {r['whyFollowup']}")
+    check(r['dismissPosts'] == 1, f"dismiss must post once: {r['dismissPosts']}")
+    check(r['recentCardsAfterNoteDismiss'] == [] and r['trayTilesAfterNoteDismiss'] == [],
+          f"dismissed note without catalog card appeared in Recent: {r['recentCardsAfterNoteDismiss']} / {r['trayTilesAfterNoteDismiss']}")
+    check(r['staysAwayUntilReopen'] is True, "dismissed note did not stay away")
+    check(r['recentAfterCatalogDismiss'] == ['fun'] and r['catalogDismissPosts'] == 1,
+          f"catalog suggestion dismiss/Recent wrong: {r['recentAfterCatalogDismiss']} / {r['catalogDismissPosts']}")
+    check(r['planStayedClosedInRecent'], 'a suggested idea opened its plan when reopened from Recent')
+    check(r['switchedImmediately'] == 'day', f"member switch did not clear suggestion: {r['switchedImmediately']}")
+    check(r['afterLateOldReply']['activeCard'] == 'day'
+          and 'Old member celebration' not in r['afterLateOldReply']['line'],
+          f"late old-member suggestion leaked into new member: {r['afterLateOldReply']}")
 
 
 if __name__ == '__main__':

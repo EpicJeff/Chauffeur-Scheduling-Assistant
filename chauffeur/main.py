@@ -148,6 +148,11 @@ async def poll_schedule():
             await asyncio.to_thread(_study_gen.run_daily)
         except Exception as e:
             print(f"Study generation sweep error: {e}")
+        try:
+            from services import fun_offers
+            await asyncio.to_thread(fun_offers.daily)
+        except Exception:
+            logging.getLogger(__name__).exception('Fun offer sweep failed')
         await asyncio.sleep(300)
 
 
@@ -10825,6 +10830,28 @@ def _fun_visible(idea_id, request):
     return viewer
 
 
+@app.post('/api/fun/{idea_id}/after')
+def answer_fun_after(idea_id: str, request: Request, body: dict = Body(default={})):
+    from services import fun
+    viewer = _fun_visible(idea_id, request)
+    if not fun.grown_up(viewer):
+        raise HTTPException(status_code=403, detail='Follow-ups are for grown-ups.')
+    result = fun.after(idea_id, viewer, body.get('answer'))
+    if result['status'] == 'error':
+        status = 404 if result['message'] == fun._MISSING else 400
+        raise HTTPException(status_code=status, detail=result['message'])
+    return result
+
+
+@app.post('/api/fun/offers/{offer_id}/dismiss')
+def dismiss_fun_offer(offer_id: str, request: Request):
+    from services import fun_offers
+    result = fun_offers.dismiss(offer_id, _fun_viewer(request))
+    if result['status'] == 'error':
+        raise HTTPException(status_code=result['code'], detail=result['message'])
+    return result
+
+
 @app.post("/api/fun/{idea_id}/{action}")
 def change_fun(idea_id: str, action: str, request: Request, background_tasks: BackgroundTasks,
                body: dict = Body(default={})):
@@ -14199,10 +14226,15 @@ def list_kept_cards(request: Request):
 
 @app.post('/api/me/argyle_home/open')
 def open_argyle_home(request: Request):
-    from services import argyle_waiting
+    from services import argyle_waiting, fun_offers
     actor = _built_card_actor(request)
+    try:
+        suggestion = fun_offers.suggestion(actor)
+    except Exception:
+        suggestion = None
+        logging.getLogger(__name__).exception('Argyle home suggestion failed')
     # Replaces the home's existing kept-card read; opening adds no request.
-    return {**list_kept_cards(request), 'ready_boards': argyle_waiting.home_open(actor)}
+    return {**list_kept_cards(request), 'ready_boards': argyle_waiting.home_open(actor), 'suggestion': suggestion}
 
 
 @app.post('/api/me/kept_cards')
@@ -22121,22 +22153,8 @@ def get_messages(channel_id: str, after_ts: Optional[float] = None, limit: int =
         raise HTTPException(status_code=404, detail="Channel not found")
     viewer_id = _acting_id(request, None)
     viewer = storage.get_member(viewer_id) if viewer_id else None
-    if viewer:
-        if channel.get('kind') in ('dm', 'group') \
-                and viewer_id not in (channel.get('member_ids') or []):
-            raise HTTPException(status_code=403, detail="Not a member of this chat")
-        # Family-network S11: the read asks the same facets the channel list
-        # answers (S6), and an EXPLICIT membership is honoured over a 'none'
-        # class — a helper or guest let into one event thread reads that
-        # thread and no other. An event thread is family memory; outside
-        # hands reach it by invitation, never by default.
-        from services import scope as _scope
-        from services.storage import _CHANNEL_KIND_FACET
-        if not _scope.can_see(viewer,
-                              _CHANNEL_KIND_FACET.get(channel.get('kind') or '',
-                                                      'chat.groups'),
-                              instance_member_ids=channel.get('member_ids') or []):
-            raise HTTPException(status_code=403, detail="Not yours to read")
+    if viewer and (denial := storage.channel_read_denial(channel, viewer)):
+        raise HTTPException(status_code=403, detail=denial)
     from services.built_cards import message_for_viewer
     return [message_for_viewer(m, viewer) for m in
             storage.get_channel_messages(channel_id, after_ts=after_ts, limit=limit)]
@@ -22839,7 +22857,8 @@ def serve_moment_media_by_message(message_id: str):
     This is what lets the gallery page lazily and cache."""
     import base64
     msg = storage.get_chat_message(message_id) or {}
-    att = msg.get('attachment') or {}
+    items = storage.attachment_items(msg.get('attachment'))
+    att = items[0] if items else {}
     if str(att.get('url', '')).startswith('/api/media/'):
         return RedirectResponse(att['url'])
     data_url = str(att.get('data_url') or '')

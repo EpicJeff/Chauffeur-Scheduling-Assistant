@@ -4,6 +4,7 @@ import logging
 import uuid
 import datetime
 import time
+import unicodedata
 from collections import deque
 from typing import List, Optional, Dict, Any, Literal
 from pydantic import BaseModel, Field
@@ -155,7 +156,7 @@ def _get_target_element_id(entity_type: str, entity_id: str) -> str:
 # ==============================================================================
 
 def get_calendar_events(start_date: str, end_date: str, spoken: bool = False,
-                        member_name: str = '') -> Dict[str, Any]:
+                        member_name: str = '', *, title: str = '') -> Dict[str, Any]:
     """
     Retrieves a slimmed-down JSON of calendar events for a specific date range.
 
@@ -166,7 +167,7 @@ def get_calendar_events(start_date: str, end_date: str, spoken: bool = False,
     this tool offered no way to ask for one person's drives.
     """
     from services.storage import get_all_drivers, get_all_members
-    from services.day_range import time_label_for
+    from services.day_range import calendar_event_state, time_label_for
     import re
     from dateutil.parser import parse
     import datetime
@@ -203,8 +204,22 @@ def get_calendar_events(start_date: str, end_date: str, spoken: bool = False,
     except Exception:
         return {"status": "error", "message": f"Could not parse dates: {start_date}, {end_date}"}
     
-    slim_events = []
+    title_query = unicodedata.normalize('NFC', title or '').strip()
+    title_words = set(re.findall(r'[^\W_]+', title_query))
+    slim_events, inactive = [], []
     for ev in events:
+        state = calendar_event_state(ev)
+        if title_query:
+            event_title = unicodedata.normalize('NFC', ev.get('title') or '').casefold()
+            if title_words:
+                event_words = set(re.findall(r'[^\W_]+', event_title))
+                if any(word.casefold() not in (event_words if word.isascii() else event_title)
+                       for word in title_words):
+                    continue
+            elif title_query.casefold() not in event_title:
+                continue
+        elif state:
+            continue
         ev_start = ev.get("start", "")
         if len(ev_start) >= 10:
             try:
@@ -224,11 +239,15 @@ def get_calendar_events(start_date: str, end_date: str, spoken: bool = False,
                         "end_label": time_label_for(ev.get("end"), ev.get("all_day")),
                     }, sched, drv_id, start)
                     row["assigned_driver"] = driver_names.get(drv_id, drv_id)
-                    slim_events.append(row)
+                    if state:
+                        row['state'] = state
+                        inactive.append(row)
+                    else:
+                        slim_events.append(row)
             except ValueError:
                 pass
         
-    return {"status": "success", "events": slim_events}
+    return {"status": "success", "events": slim_events or inactive}
 
 
 def _find_event_fuzzy(event_name: str, target_date: str, spoken: bool = False):
@@ -5462,13 +5481,14 @@ def get_available_tools() -> List[Dict]:
         _flat_tool("add_occasion_gift_list"),
         {
             "name": "get_calendar_events",
-            "description": "Retrieves calendar events for a date range, each with its assigned_driver (null = unassigned). This is the CORRECT tool for family day-schedule asks ('what does today look like', 'what's on Friday'; no member_name) and multi-day driver ranges only: fetch the range, then filter by assigned_driver. 'my drives Friday' / 'show my drives tomorrow' / any single-day drives ask use get_drive_digest (member_name for 'my'), never this tool.",
+            "description": "Retrieves scheduled calendar events for a date range, each with its assigned_driver (null = unassigned). Use for family day or week asks (omit member_name and title). For multi-day driver ranges only: fetch the range, then filter by assigned_driver. 'my drives Friday' / 'show my drives tomorrow' / any single-day drives ask use get_drive_digest (member_name for 'my'), never this tool. For a named event, pass title to find it even if it is ignored, and mention any state returned.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "start_date": {"type": "string", "description": "The start date as YYYY-MM-DD, resolved from the CURRENT DATE in your context."},
                     "end_date": {"type": "string", "description": "The end date as YYYY-MM-DD (inclusive), resolved from the CURRENT DATE in your context."},
-                    "member_name": {"type": "string", "description": "Limit to one person's drives ('when do I leave', 'Avery's drives'). For a voice speaker asking about their own day, pass the Named lens. Omit for the whole household. Use get_days for a personal day schedule."}
+                    "member_name": {"type": "string", "description": "Limit to one person's drives ('when do I leave', 'Avery's drives'). For a voice speaker asking about their own day, pass the Named lens. Omit for the whole household. Use get_days for a personal day schedule."},
+                    "title": {"type": "string", "description": "Optional event title or distinctive part of it. Use only for a named event lookup."}
                 },
                 "required": ["start_date", "end_date"]
             }
@@ -7368,7 +7388,8 @@ class DeleteErrandRuleTool(BaseModel):
 class SearchPlacesTool(BaseModel):
     """
     Searches for Points of Interest (POIs) or addresses (e.g. 'gas station', 'Target', '123 Main St') near an optional proximity location.
-    Use this to find a location before creating an errand if you don't know the exact address.
+    Use this to find a named kind of place, shop, or restaurant, including nearby pizza places,
+    or to find a location before creating an errand. Open-ended activity ideas use fun.
     """
     query: str = Field(..., description="The name, category, or address to search for (e.g., 'gas station', 'Starbucks').")
     proximity_location: str = Field(default="", description="A known location (address or name) to search near. Empty means near home.")
@@ -7627,14 +7648,16 @@ class ListChoresTool(BaseModel):
     pass
 
 class FunTool(BaseModel):
-    """Find activities that fit the available time, manage saved ideas, or open an idea to plan it on the phone."""
+    """For "we're bored", "what should we do", or "something fun", find activities that fit the available time.
+    Also manages saved ideas and opens an idea to plan it. Use search_places to find a named kind of shop,
+    restaurant, or place."""
 
     action: Literal['ideas', 'list', 'add', 'save', 'not_for_us', 'done', 'plan'] = 'ideas'
     when: str = Field('now', description='Now, today, tonight, tomorrow, week, weekend, a weekday, or an ISO date.')
     minutes: Optional[int] = Field(None, description='Activity length in minutes.')
     who: Optional[str | list[str]] = Field(None, description='Everyone, me, kids, or household names.')
     setting: Literal['any', 'home', 'nearby', 'bigger'] = 'any'
-    about: str = Field('', description='What kind of activity the asker wants.')
+    about: str = Field('', description='Preferences for something fun to do or a saved idea. Use search_places for a named kind of shop, restaurant, or place.')
     idea: Optional[str] = Field(None, description='An idea id, title, or position in the last set, such as second.')
     title: Optional[str] = Field(None, description='Title of an idea to add.')
     kind: Literal['home', 'nearby', 'bigger'] = 'home'
@@ -11022,7 +11045,7 @@ def handle_report_gap(args: dict, actor=None) -> dict:
 
 
 def handle_get_calendar_events(args: dict, actor=None) -> dict:
-    return get_calendar_events(args.get('start_date'), args.get('end_date'))
+    return get_calendar_events(args.get('start_date'), args.get('end_date'), title=args.get('title') or '')
 
 
 def handle_get_household_tasks(args: dict, actor=None) -> dict:

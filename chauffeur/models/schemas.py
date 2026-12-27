@@ -4,6 +4,14 @@ from datetime import datetime
 import uuid
 import time
 
+
+def clamp_fun_offers_per_week(value):
+    try:
+        return max(1, min(7, int(value)))
+    except (TypeError, ValueError, OverflowError):
+        return 2
+
+
 class Message(BaseModel):
     id: str = Field(default_factory=lambda: uuid.uuid4().hex)
     role: str
@@ -1605,6 +1613,15 @@ class Settings(BaseModel):
     # --- The Mind (whole-family noticing loop) ---
     # Off means completely off: no reads, no LLM calls.
     mind_enabled: Optional[bool] = False
+    fun_offers_enabled: bool = True
+    fun_offers_per_week: int = 2
+    fun_memories_enabled: bool = True
+
+    @field_validator('fun_offers_per_week')
+    @classmethod
+    def _clamp_fun_offers_per_week(cls, value):
+        return clamp_fun_offers_per_week(value)
+
     # HH:MM. The Mind only thinks between wake_start and wake_end.
     mind_wake_start: Optional[str] = '06:00'
     mind_wake_end: Optional[str] = '22:00'

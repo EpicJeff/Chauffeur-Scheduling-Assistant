@@ -721,6 +721,12 @@ ENTRIES: List[dict] = [
        page='chores', anchor='petxp'),
 
     # --- The Mind ---
+    _e('fun_offers_enabled', 'mind', 'Bring up ideas',
+       'Let Argyle bring up a shared idea on home.', page='work?tab=mind', anchor='fun-offers'),
+    _e('fun_offers_per_week', 'mind', 'How many a week',
+       'At most this many a week. Nothing on packed or hard days.', page='work?tab=mind', anchor='fun-offers'),
+    _e('fun_memories_enabled', 'mind', 'Photo memories',
+       'Let Argyle bring up a photo from this week in an earlier year.', page='work?tab=mind', anchor='fun-offers'),
     _e('mind_enabled', 'mind', 'The Mind',
        'Argyle watches whole-family state and keeps a small set of noticed '
        'insights. Off means completely off — no reads, no LLM calls.', page='work?tab=mind', anchor='mind-general'),
