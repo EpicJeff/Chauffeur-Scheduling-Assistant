@@ -188,6 +188,7 @@
     "jitter": 0.06
   },
   "id": "mid_century",
+  "templates": ["mid_century_a", "mid_century_b"],
   "name": "Mid-century modern",
   "compositions": [
     {

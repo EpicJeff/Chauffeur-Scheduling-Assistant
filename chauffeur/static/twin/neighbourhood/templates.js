@@ -308,7 +308,7 @@ export function stretchPlan(plan, stretch, delta) {
   // Explicit field vocabulary. Unknown data is inspected even for [0,0]: an
   // identity request must not hide a coordinate which a later fit would lose.
   // Non-coordinate metadata is opaque; dimensions/vectors keep their units.
-  const opaque = new Set(['src','materials','material','faces','plane_materials','cladding_split',
+  const opaque = new Set(['src','materials','material','floor_material','faces','plane_materials','cladding_split',
     'foundation','shutters','style','styles','gambrel','pitches','ends','gutters','downspouts',
     'gutter_ack','plane_edges','flags','choices','confidence','why','name','id','state',
     'kind','level','wall','section','roof','roof_group','device','entity','room','gable',

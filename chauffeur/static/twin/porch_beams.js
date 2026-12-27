@@ -5,6 +5,10 @@ import { isSupported, roofPoint } from './roof_supports.js';
 
 export const BEAM_WIDTH = .5, BEAM_DEPTH = .75;
 const EPS = 1e-5;
+const closedRake = (section, side, tracedStreet) => {
+  const fill = section.gable_ends?.[side];
+  return !!(fill && rakeSides(section).includes(side) && !(tracedStreet && fill === 'open'));
+};
 const active = p => !['ghost', 'proposal'].includes(p.state);
 export function endPorches(building) {
   // Flat plans carry porches; canonical models carry porches_detail. An
@@ -118,7 +122,7 @@ function resolvePorchCorners(rows, buildingWalls, fitPosts) {
   const half = BEAM_WIDTH / 2;
   for (const r of rows) {
     r.sign = r.side[1] === '0' ? -1 : 1;
-    r.closed = !!(r.section.gable_ends?.[r.side] && rakeSides(r.section).includes(r.side));
+    r.closed = closedRake(r.section, r.side, fitPosts);
     r.beamLow = r.low;
     r.beamHigh = r.high;
     r.fillLow = r.low;
@@ -260,7 +264,7 @@ export function porchRoofEdges(building, sections, { fitPosts = false } = {}) {
         const spanSign=spanChoices[0].choice.side[1]==='0'?-1:1;
         const postLine = edgePostLine(porch, bWalls, axis, other, line, lo, hi, spanSign, fitPosts);
         for(const {segLow,segHigh,choice} of spanChoices){
-          const {section,side}=choice,closed=section.gable_ends?.[side] && rakeSides(section).includes(side);
+          const {section,side}=choice,closed=closedRake(section,side,fitPosts);
           const wall=closed?alignedEndWall(building,level,axis,line,segLow,segHigh):null;
           const frameLine = postLine?.line ?? line;
           rows.push({porch,owner,level,axis,other,side,section,edgeIndex:i,low:segLow,high:segHigh,edgeLow:low,edgeHigh:high,edgeLine:line,
