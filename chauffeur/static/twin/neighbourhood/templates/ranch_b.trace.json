@@ -1,0 +1,580 @@
+{
+  "id": "ranch_b",
+  "source": {
+    "kind": "osm",
+    "url": "https://www.openstreetmap.org/way/709805796",
+    "licence": "ODbL 1.0",
+    "attribution": "© OpenStreetMap contributors",
+    "era": 1965,
+    "note": "Same house. Collin Central Appraisal District (Collin CAD) records list year built 1965 (Lot 627B, McKinney Outlots). OSM outline simplified and squared.",
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/File:McKinney_April_2017_090_(403_N._College).jpg",
+      "licence": "CC BY-SA 4.0",
+      "author": "Michael Barera"
+    }
+  },
+  "class": "L",
+  "footprint": [
+    [
+      0,
+      0
+    ],
+    [
+      24,
+      0
+    ],
+    [
+      24,
+      3.5
+    ],
+    [
+      57.1,
+      3.5
+    ],
+    [
+      57.1,
+      41
+    ],
+    [
+      30.6,
+      41
+    ],
+    [
+      30.6,
+      75.2
+    ],
+    [
+      0,
+      75.2
+    ]
+  ],
+  "fit_outline": [
+    [
+      0,
+      0
+    ],
+    [
+      57.1,
+      0
+    ],
+    [
+      57.1,
+      41
+    ],
+    [
+      30.6,
+      41
+    ],
+    [
+      30.6,
+      75.2
+    ],
+    [
+      0,
+      75.2
+    ]
+  ],
+  "wall_footprints": true,
+  "base": 0.5,
+  "foundation": {
+    "mode": "fixed",
+    "offset_ft": 0,
+    "thickness_ft": 0.75
+  },
+  "elastic": {
+    "x": [
+      [
+        41.5,
+        47.5
+      ]
+    ],
+    "y": [
+      [
+        52,
+        71
+      ]
+    ]
+  },
+  "max_stretch": 0.10507,
+  "materials": {
+    "siding": {
+      "id": "brick_buff",
+      "color": "#b99870"
+    },
+    "roof": {
+      "id": "architectural_shingle",
+      "color": "#696058"
+    },
+    "trim": {
+      "id": "painted_trim",
+      "color": "#657985"
+    },
+    "fascia": {
+      "id": "painted_trim",
+      "color": "#657985"
+    },
+    "door": {
+      "id": "painted_trim",
+      "color": "#2e2c28"
+    }
+  },
+  "accents": [
+    "#657985",
+    "#2e2c28"
+  ],
+  "levels": [
+    {
+      "id": "main",
+      "outline": [
+        [
+          0,
+          0
+        ],
+        [
+          24,
+          0
+        ],
+        [
+          24,
+          3.5
+        ],
+        [
+          57.1,
+          3.5
+        ],
+        [
+          57.1,
+          41
+        ],
+        [
+          30.6,
+          41
+        ],
+        [
+          30.6,
+          75.2
+        ],
+        [
+          0,
+          75.2
+        ]
+      ],
+      "elevation": 0,
+      "ceiling": 8.5
+    }
+  ],
+  "wall_segments": {
+    "main-w2": [
+      {
+        "from": [
+          24,
+          3.5
+        ],
+        "to": [
+          39.8,
+          3.5
+        ],
+        "exterior": true
+      },
+      {
+        "from": [
+          39.8,
+          3.5
+        ],
+        "to": [
+          49.15,
+          3.5
+        ],
+        "exterior": true
+      },
+      {
+        "from": [
+          49.15,
+          3.5
+        ],
+        "to": [
+          57.1,
+          3.5
+        ],
+        "exterior": true
+      }
+    ]
+  },
+  "observed_blank_fronts": [
+    "main-w2-1"
+  ],
+  "roof_sections": [
+    {
+      "id": "main-hip",
+      "level": "main",
+      "rect": [
+        0,
+        3.5,
+        57.1,
+        41
+      ],
+      "plate": 8.5,
+      "pitch": 4,
+      "ridge": "x",
+      "overhang": 2,
+      "kind": "hip",
+      "pitch_source": "photos",
+      "ends": {
+        "x0": "gable",
+        "x1": "hip"
+      },
+      "edges": [
+        {
+          "overhang_ft": 4.4
+        },
+        {},
+        {},
+        {}
+      ]
+    },
+    {
+      "id": "front-cross",
+      "level": "main",
+      "rect": [
+        0,
+        0,
+        24,
+        22.25
+      ],
+      "plate": 8.5,
+      "pitch": 4,
+      "ridge": "y",
+      "overhang": 2,
+      "kind": "gable",
+      "pitch_source": "photos"
+    },
+    {
+      "id": "rear-gable",
+      "level": "main",
+      "rect": [
+        0,
+        22.25,
+        30.6,
+        75.2
+      ],
+      "plate": 8.5,
+      "pitch": 4,
+      "ridge": "y",
+      "overhang": 2,
+      "kind": "gable"
+    }
+  ],
+  "openings": {
+    "main-w0": [
+      {
+        "id": "gable-pair",
+        "kind": "window",
+        "at": 12,
+        "width": 8,
+        "sill": 2.2,
+        "head": 7.1,
+        "window_type": "slider",
+        "grille": "colonial",
+        "grille_cols": 2,
+        "grille_rows": 3
+      }
+    ],
+    "main-w2": [
+      {
+        "id": "front-entry",
+        "kind": "door",
+        "at": 2.35,
+        "width": 3,
+        "sill": 0,
+        "head": 6.8,
+        "door_style": "flush"
+      },
+      {
+        "id": "picture-window",
+        "kind": "window",
+        "at": 9.45,
+        "width": 7.9,
+        "sill": 2.1,
+        "head": 7.2,
+        "window_type": "fixed",
+        "grille": "colonial",
+        "grille_cols": 4,
+        "grille_rows": 4
+      }
+    ],
+    "main-w2-2": [
+      {
+        "id": "right-window",
+        "kind": "window",
+        "at": 3.75,
+        "width": 2.8,
+        "sill": 2.25,
+        "head": 6.75,
+        "window_type": "double_hung",
+        "grille": "colonial",
+        "grille_cols": 2,
+        "grille_rows": 2
+      }
+    ],
+    "main-w6": [
+      {
+        "kind": "slider",
+        "at": 10.25,
+        "width": 6,
+        "sill": 0,
+        "head": 6.666666666666667,
+        "panels": 2,
+        "id": "derived-patio-main-w6",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.8,
+        "sill": 2.25,
+        "head": 6.75,
+        "window_type": "double_hung",
+        "grille": "colonial",
+        "grille_cols": 2,
+        "grille_rows": 2,
+        "at": 4.800000000000001,
+        "id": "derived-main-w6-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.8,
+        "sill": 2.25,
+        "head": 6.75,
+        "window_type": "double_hung",
+        "grille": "colonial",
+        "grille_cols": 2,
+        "grille_rows": 2,
+        "at": 16.2,
+        "id": "derived-main-w6-2",
+        "derived": "rule"
+      }
+    ],
+    "main-w3": [
+      {
+        "kind": "window",
+        "width": 2.8,
+        "sill": 2.25,
+        "head": 6.75,
+        "window_type": "double_hung",
+        "grille": "colonial",
+        "grille_cols": 2,
+        "grille_rows": 2,
+        "at": 7.350000000000001,
+        "id": "derived-main-w3-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.8,
+        "sill": 2.25,
+        "head": 6.75,
+        "window_type": "double_hung",
+        "grille": "colonial",
+        "grille_cols": 2,
+        "grille_rows": 2,
+        "at": 18.75,
+        "id": "derived-main-w3-2",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.8,
+        "sill": 2.25,
+        "head": 6.75,
+        "window_type": "double_hung",
+        "grille": "colonial",
+        "grille_cols": 2,
+        "grille_rows": 2,
+        "at": 30.15,
+        "id": "derived-main-w3-3",
+        "derived": "rule"
+      }
+    ],
+    "main-w4": [
+      {
+        "kind": "window",
+        "width": 2.8,
+        "sill": 2.25,
+        "head": 6.75,
+        "window_type": "double_hung",
+        "grille": "colonial",
+        "grille_cols": 2,
+        "grille_rows": 2,
+        "at": 7.550000000000001,
+        "id": "derived-main-w4-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.8,
+        "sill": 2.25,
+        "head": 6.75,
+        "window_type": "double_hung",
+        "grille": "colonial",
+        "grille_cols": 2,
+        "grille_rows": 2,
+        "at": 18.95,
+        "id": "derived-main-w4-2",
+        "derived": "rule"
+      }
+    ],
+    "main-w5": [
+      {
+        "kind": "window",
+        "width": 2.8,
+        "sill": 2.25,
+        "head": 6.75,
+        "window_type": "double_hung",
+        "grille": "colonial",
+        "grille_cols": 2,
+        "grille_rows": 2,
+        "at": 11.3,
+        "id": "derived-main-w5-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.8,
+        "sill": 2.25,
+        "head": 6.75,
+        "window_type": "double_hung",
+        "grille": "colonial",
+        "grille_cols": 2,
+        "grille_rows": 2,
+        "at": 22.7,
+        "id": "derived-main-w5-2",
+        "derived": "rule"
+      }
+    ],
+    "main-w7": [
+      {
+        "kind": "window",
+        "width": 2.8,
+        "sill": 2.25,
+        "head": 6.75,
+        "window_type": "double_hung",
+        "grille": "colonial",
+        "grille_cols": 2,
+        "grille_rows": 2,
+        "at": 9.000000000000004,
+        "id": "derived-main-w7-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.8,
+        "sill": 2.25,
+        "head": 6.75,
+        "window_type": "double_hung",
+        "grille": "colonial",
+        "grille_cols": 2,
+        "grille_rows": 2,
+        "at": 20.400000000000002,
+        "id": "derived-main-w7-2",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.8,
+        "sill": 2.25,
+        "head": 6.75,
+        "window_type": "double_hung",
+        "grille": "colonial",
+        "grille_cols": 2,
+        "grille_rows": 2,
+        "at": 31.8,
+        "id": "derived-main-w7-3",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.8,
+        "sill": 2.25,
+        "head": 6.75,
+        "window_type": "double_hung",
+        "grille": "colonial",
+        "grille_cols": 2,
+        "grille_rows": 2,
+        "at": 43.2,
+        "id": "derived-main-w7-4",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.8,
+        "sill": 2.25,
+        "head": 6.75,
+        "window_type": "double_hung",
+        "grille": "colonial",
+        "grille_cols": 2,
+        "grille_rows": 2,
+        "at": 54.599999999999994,
+        "id": "derived-main-w7-5",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.8,
+        "sill": 2.25,
+        "head": 6.75,
+        "window_type": "double_hung",
+        "grille": "colonial",
+        "grille_cols": 2,
+        "grille_rows": 2,
+        "at": 66.0,
+        "id": "derived-main-w7-6",
+        "derived": "rule"
+      }
+    ]
+  },
+  "gable_openings": [
+    {
+      "id": "gable-vent",
+      "section": "front-cross",
+      "gable": "front",
+      "kind": "window",
+      "x": 12,
+      "width": 1.35,
+      "sill": 1.4,
+      "head": 2.65,
+      "window_type": "fixed",
+      "grille": "colonial",
+      "grille_rows": 4,
+      "grille_cols": 1
+    }
+  ],
+  "porches": [],
+  "estimates": [
+    "The front right wall steps back an estimated 3.5 ft from the front gable. A deeper eave retains the mapped front roof line.",
+    "The photo shows a diagonal hip from the right end of the main ridge to the outer right eave. The obscured left end is estimated as a gable.",
+    "The unphotographed rear ell is estimated as a 4/12 gable extending under the main roof. Side and rear openings are derived.",
+    "Brick, roof and blue-grey trim colours, pitches, floor and plate heights, and opening dimensions are estimated from the photo.",
+    "Derived opening derived-patio-main-w6 on main-w6: rule, not photo evidence.",
+    "Derived opening derived-main-w3-1 on main-w3: rule, not photo evidence.",
+    "Derived opening derived-main-w3-2 on main-w3: rule, not photo evidence.",
+    "Derived opening derived-main-w3-3 on main-w3: rule, not photo evidence.",
+    "Derived opening derived-main-w4-1 on main-w4: rule, not photo evidence.",
+    "Derived opening derived-main-w4-2 on main-w4: rule, not photo evidence.",
+    "Derived opening derived-main-w5-1 on main-w5: rule, not photo evidence.",
+    "Derived opening derived-main-w5-2 on main-w5: rule, not photo evidence.",
+    "Derived opening derived-main-w6-1 on main-w6: rule, not photo evidence.",
+    "Derived opening derived-main-w6-2 on main-w6: rule, not photo evidence.",
+    "Derived opening derived-main-w7-1 on main-w7: rule, not photo evidence.",
+    "Derived opening derived-main-w7-2 on main-w7: rule, not photo evidence.",
+    "Derived opening derived-main-w7-3 on main-w7: rule, not photo evidence.",
+    "Derived opening derived-main-w7-4 on main-w7: rule, not photo evidence.",
+    "Derived opening derived-main-w7-5 on main-w7: rule, not photo evidence.",
+    "Derived opening derived-main-w7-6 on main-w7: rule, not photo evidence."
+  ],
+  "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
+  "derived_openings_skipped": {
+    "main-w2-1": "Photo evidence: this street-facing wall is blank.",
+    "main-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
+    "derived-gable-vent-rear": "No exposed matching gable end: aperture meets an adjacent roof at a permitted fit."
+  }
+}

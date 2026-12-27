@@ -5,6 +5,8 @@ const {porchStairFootprint}=await import(file('static/twin/porch_stairs.js'));
 // Photo-evidenced dimensions already below the derive rule at HEAD. These
 // exact named exceptions stay fixed; a newly undersized authored gap fails.
 const cornerExceptions={
+ // The photographed door sits immediately beside the projecting gable.
+ "ranch_b|main-w2|front-entry|start": .85,
  // Hollin Hills carries its glazing to the outer posts of the window walls.
  "mid_century_b|main-w0|lower-seven-tall|start": .33,
  "mid_century_b|main-w0|lower-seven-short|start": .33,
