@@ -290,3 +290,8 @@ Garage bays are dropped: no grown parts. Each lot takes the best-fitting plan (d
 - `types.js`: a pure helper beside `fitHouse`, and `houseTypes(records, {height})`; `view.js` passes the ground sampler. An edited slope must refresh the choice.
 - Tests in types, batch and view: both slope directions, rotated and clockwise lots, a shared type on opposite slopes, a kit volume house with a garage.
 - Then the manager: before and after on the same slope, bump, capabilities, review, `land --piece "Garages on the downhill side"`.
+
+### Task 53: ranch and colonial houses (Codex)
+- Templates `colonial_c` (1984 two-storey builder colonial: six shuttered bays, columned portico with a roof rail, garage wing 7 ft forward) and `ranch_b` (1965 one-storey brick L: front gable, long side gable, corner entry), traced from the sourced photos and OSM outlines into their kits. One piece, two kits.
+- Tests: the usual template gates, plus window and shutter alignment, the portico and garage step (`colonial_c`), and the corner entry and roof joins (`ranch_b`).
+- Then the manager: captures with the real maps, cost, bump, capabilities (with the two wording fixes left from task 52's review), review, `land --piece "Ranch and colonial houses"`.
