@@ -13,13 +13,6 @@ const {kitColours}=await import(file('static/twin/neighbourhood/kit.js'));
 const {ROOF_THICKNESS,FASCIA}=await import(file('static/twin/trim_dims.js'));
 const {isSupported,roofPoint}=await import(file('static/twin/roof_supports.js'));
 
-// Existing openings exposed by the new survey. Keep the cottage strict and
-// report the measured misses on these two traces until their own retraces.
-const existingFrontGableGaps={
- split_level_b:{'rear-gable':18},
- suburban_garage_a:{'garage-gable':4},
-};
-
 function frontGableGaps(body, source) {
  const material=new THREE.MeshBasicMaterial();
  const mesh=horizontalRayMeshes(Object.values(source),material);
@@ -495,8 +488,7 @@ for(const template of input.templates){
    await test(id+' '+fit+' exposed front gables are solid',()=>{
     const gaps=frontGableGaps(body,source);
     if(gaps.length)console.log('FRONT_GABLE_GAPS '+JSON.stringify({id,fit,gaps}));
-    const existing=existingFrontGableGaps[id]||{};
-    assert.ok(gaps.every(({section,missed})=>missed<=(existing[section]||0)),JSON.stringify(gaps));
+    assert.deepEqual(gaps,[]);
    });
    if(id==='shingle_cottage_b')await test(id+' '+fit+' balcony edge is solid from the street',
     ()=>assert.deepEqual(balconyEdgeGaps(body,source),{}));

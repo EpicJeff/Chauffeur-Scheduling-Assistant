@@ -136,7 +136,7 @@
   "fixed_axes": [
     "x"
   ],
-  "max_stretch": 0.025,
+  "max_stretch": 0.10058,
   "materials": {
     "siding": {
       "id": "shingle_siding",
@@ -491,20 +491,20 @@
   "wall_heights": {
     "main-w2": 19.2,
     "main-w0": 9.8,
-    "upper-w6": 16.5,
     "upper-w8": 8.4,
-    "upper-w12": 8.4
+    "upper-w12": 8.4,
+    "upper-w10": 12.3
   },
   "wall_segments": {
     "upper-w6": [
       {
-        "exterior": true,
-        "from": [
-          32.4,
+        "exterior": false,
+        "to": [
+          28.9,
           5.4
         ],
-        "to": [
-          29,
+        "from": [
+          21.9,
           5.4
         ]
       }
@@ -659,6 +659,18 @@
         "sill": 1.25,
         "head": 7.6,
         "window_type": "double_hung"
+      },
+      {
+        "id": "bay-vent",
+        "kind": "window",
+        "width": 1.03,
+        "sill": 10.05,
+        "head": 11.45,
+        "window_type": "fixed",
+        "grille": "colonial",
+        "grille_cols": 1,
+        "grille_rows": 6,
+        "at": 2.8
       }
     ],
     "upper-w11": [
@@ -783,36 +795,22 @@
         "window_type": "double_hung",
         "why": "Estimated from the front units. Side and rear openings are outside the photo."
       }
-    ],
-    "upper-w6": [
-      {
-        "id": "entry-vent",
-        "kind": "window",
-        "width": 1.03,
-        "sill": 14.75,
-        "head": 16.24,
-        "window_type": "fixed",
-        "grille": "colonial",
-        "grille_cols": 1,
-        "grille_rows": 6,
-        "at": 1.7
-      }
     ]
   },
   "gable_openings": [
     {
-      "id": "bay-vent",
-      "section": "bay-cross",
-      "gable": "front",
+      "id": "entry-vent",
       "kind": "window",
-      "x": 34.3,
       "width": 1.03,
-      "sill": 1.73,
-      "head": 2.98,
+      "sill": 6.35,
+      "head": 7.84,
       "window_type": "fixed",
       "grille": "colonial",
       "grille_cols": 1,
-      "grille_rows": 6
+      "grille_rows": 6,
+      "section": "entry-cross",
+      "gable": "front",
+      "x": 30.7
     }
   ],
   "roof_sections": [
@@ -828,7 +826,7 @@
       ],
       "ridge": "x",
       "plate": 18.2,
-      "pitch": 6,
+      "pitch": 5.58,
       "overhang": 1,
       "pitch_source": "photos",
       "gutters": {
@@ -945,8 +943,8 @@
         28.7
       ],
       "ridge": "x",
-      "plate": 21.85,
-      "pitch": 6,
+      "plate": 21.5945,
+      "pitch": 5.58,
       "overhang": 0,
       "pitch_source": "photos",
       "gutters": {
@@ -1087,7 +1085,7 @@
         2.5
       ],
       "top_ft": 1.9,
-      "height": 21,
+      "height": 22,
       "material": {
         "id": "shingle_siding",
         "color": "#515d6b"
@@ -1117,21 +1115,26 @@
         "id": "painted_trim",
         "color": "#e4e2dc"
       }
-    },
+    }
+  },
+  "cladding_split": {
     "upper-w9": {
-      "right": {
+      "height_ft": 8.4,
+      "material": {
         "id": "painted_trim",
         "color": "#e4e2dc"
       }
     },
     "upper-w10": {
-      "right": {
+      "height_ft": 8.4,
+      "material": {
         "id": "painted_trim",
         "color": "#e4e2dc"
       }
     },
     "upper-w11": {
-      "right": {
+      "height_ft": 8.4,
+      "material": {
         "id": "painted_trim",
         "color": "#e4e2dc"
       }

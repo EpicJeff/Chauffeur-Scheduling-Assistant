@@ -750,12 +750,13 @@ def main():
     # From main, rim finish rays fall by 245: neo_traditional_b -132,
     # suburban_garage_a -105, and neo_traditional_d -8.
     # Six raised-ranch fits add 3,417 rim finish rays and no fitted skirts.
-    # The four cottage fits contribute 2,067 rim finish rays, down from 4,299.
-    assert (rims, rim_drops) == (47139, 57)
+    # The four cottage fits contribute 2,031 rim finish rays, down from 2,067.
+    assert (rims, rim_drops) == (47103, 57)
     print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
     # Neo-traditional C's saddle starts at the outer face, so it no longer
     # covers the shared-rake samples taken just past the wall centreline.
-    assert shared_rakes == 3152
+    # The cottage pediment adds 60 samples along its shared entry rake.
+    assert shared_rakes == 3212
     traced = {}
     for row in rows:
         if 'template' in row:
@@ -779,7 +780,8 @@ def main():
     # From main, exposed wall rays fall by 83: split_level_b -160,
     # suburban_garage_a -57, suburban_1990s_b +186, and neo_traditional_d -52.
     # Raised-ranch A contributes 496 exposed-wall rays at each fit.
-    assert exposed == 37037
+    # The split-level rear gable fills the corner and removes 40 exposed-wall rays.
+    assert exposed == 36997
     print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
     # The retraced B perimeter removes 114 band rays across the three fits.
     # The porch roofs screen 60 Denver and 90 Boulder band rays. Across
@@ -800,9 +802,9 @@ def main():
     # the five B cases by -60 wall rays and -22 band rays in each roster.
     # Both rosters probe the same three ranch depth fits. Its right gable
     # adds 63 gable and full-storey gable rays per fit, with zero misses.
-    # The cottage retrace contributes (2388, 340, 340, 1872) across both
-    # rosters, replacing (4941, 864, 864, 4227) from the previous nine fits.
-    assert totals == ((176082, 38515, 36427, 34748) if args.full else (74529, 17659, 16834, 34748))
+    # The cottage retrace contributes (2316, 252, 252, 1832) across both
+    # rosters, replacing (2388, 340, 340, 1872) from its previous trace.
+    assert totals == ((176010, 38427, 36339, 34708) if args.full else (74457, 17571, 16746, 34708))
     # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
     # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
     # from its shorter cross roof. They lose 220 lap-rim triangles: -244 from

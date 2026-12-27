@@ -1112,7 +1112,8 @@ def main():
     assert totals['contacts'] > 0, 'the drainage gate must sample built lower roofs'
     # The full-width split-level rear gable removes 359 contacts. Extending
     # the 1990s B garage-wall roof adds 30 at its new front junction.
-    assert totals['sharedContacts'] == 6125, 'shared-wall contact count'
+    # The cottage's entry rake shares the wall line at four samples per fit.
+    assert totals['sharedContacts'] == 6137, 'shared-wall contact count'
     assert totals['halfStations'] > 0 and totals['eaveStations'] > 0, 'the joint gate must sample overhangs and eaves'
     assert totals['valleyStations'] > 0, 'the joint gate must sample intersecting roof planes'
     print('DRAINAGE_TOTALS', totals)

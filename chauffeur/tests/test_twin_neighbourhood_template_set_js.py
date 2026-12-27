@@ -112,7 +112,7 @@ STRETCH_EXCEPTIONS = {
     'suburban_1990s_c': (.1777231092, 'main-w0 / wing-front: 2 ft start corner; both brick piers and walled dormer rigid'),
     'suburban_1990s_d': (.1138059894, 'main-w0 / wing-pair: 2 ft start corner; entry and nested gable depths rigid'),
     'suburban_1990s_e': (.1548207010, 'upper-w0 / upper-small-left: 2 ft start corner; upper-cross, portico and side step rigid'),
-    'shingle_cottage_b': (.025, 'The hip ridge must stay below the tall gable with a 0.0125 ft joining allowance.'),
+    'shingle_cottage_b': (.10058966, 'The fitted hip ridge stays between the tall ridge and 3 ft above the bay ridge.'),
 }
 
 DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + r"""
@@ -291,7 +291,7 @@ function shingleCottageRoof(body) {
  const garage=byId('garage-hip'), tall=byId('entry-cross'), bridge=byId('hip-ridge-return');
  assert.equal(tall.pitches?.x0??tall.pitch,tall.pitches?.x1??tall.pitch,'symmetric tall gable');
  const hip=ridge(garage), entry=ridge(tall), bay=ridge(byId('bay-cross'));
- assert.ok(entry-hip>=.0125-1e-8&&entry-hip<=.5,'the tall gable meets the hip ridge');
+ assert.ok(entry-hip>=-1e-8&&entry-hip<=3,'the tall gable meets the hip ridge');
  assert.ok(Math.min(entry,hip)-bay>=3,'both main ridges clear the lower gable');
  for(const y of [bridge.rect[1],(bridge.rect[1]+bridge.rect[3])/2,bridge.rect[3]]){
   assert.ok(Math.abs(R.sectionHeight(bridge,garage.rect[2],y)-R.sectionHeight(garage,garage.rect[2],y))<.0001,
@@ -302,10 +302,15 @@ function shingleCottageRoof(body) {
 function shingleCottageFront(source, body) {
  const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
  const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
- const cast=(x,y,z,direction)=>new THREE.Raycaster(new THREE.Vector3(x*ft,z*ft,-y*ft),direction).intersectObjects(meshes,false);
+ const bands=horizontalRayMeshes(Object.values(source),material);
+ const cast=(x,y,z,direction)=>new THREE.Raycaster(new THREE.Vector3(x*ft,z*ft,-y*ft),direction)
+  .intersectObjects(direction.y===0?bands.at(z*ft):meshes,false);
  const street=Math.min(...body.footprint.map(p=>p[1]))-20;
  const forward=new THREE.Vector3(0,0,-1), down=new THREE.Vector3(0,-1,0), up=new THREE.Vector3(0,1,0);
- const part=hit=>hit?.object.geometry.userData.partRanges.find(r=>hit.faceIndex*3>=r.start&&hit.faceIndex*3<r.start+r.count);
+ const part=hit=>{
+  const start=hit?.object.userData.faceStarts?.[hit.faceIndex]??hit?.faceIndex*3;
+  return hit?.object.geometry.userData.partRanges.find(r=>start>=r.start&&start<r.start+r.count);
+ };
  const point=id=>{
   const opening=body.openings.find(o=>o.id===id), wall=body.walls.find(w=>w.id===opening.wall);
   const f=opening.at/wallLength(wall), elevation=body.levels.find(l=>l.id===wall.level).elevation;
@@ -324,9 +329,45 @@ function shingleCottageFront(source, body) {
   const arch=point('entry-arch');
   assert.equal(part(cast(arch.x-.4,street,arch.elevation+arch.opening.head-.3,forward)[0])?.openingId,
    'entry-arch','garage eave clears the head of the entry window');
-  const vent=point('entry-vent');
-  assert.equal(part(cast(vent.x+.12,street,vent.elevation+vent.opening.sill+.68,forward)[0])?.openingId,
-   'entry-vent','vent is in the tall pediment skin');
+  const siding=cast(body.footprint[0][0]+2,street,3,forward)[0].object.geometry.userData.slot;
+  assert.equal(siding.id,'shingle_siding','front wall shingle');
+  for(const [sectionId,ventId] of [['entry-cross','entry-vent'],['bay-cross','bay-vent']]){
+   const roof=body.roof.sections.find(s=>s.id===sectionId), [left,y,right]=roof.rect;
+   const vent=body.openings.find(o=>o.id===ventId), carrier=vent.wall?point(ventId):null;
+   const ventX=carrier?.x??vent.x, ventZ=(carrier?.elevation??roof.plate)+(vent.sill+vent.head)/2;
+   assert.ok(Math.abs(ventX-(left+right)/2)<.05,`${ventId} is centred`);
+   if(ventId==='bay-vent')assert.ok(Math.abs(ventZ-20)<.75,'lower vent is near z 20 ft');
+   assert.ok([-.27,-.16,.16,.27].some(dx=>part(cast(ventX+dx,street,ventZ+.06,forward)[0])?.openingId===ventId),
+    `${ventId} is visible in its pediment`);
+   const depths=[];
+   for(let x=left+.125;x<right;x+=.25){
+    const top=R.sectionHeight(roof,x,y)-.28;
+    for(let z=roof.plate+.12;z<top;z+=.2){
+     const hit=cast(x,street,z,forward)[0], slot=hit?.object.geometry.userData.slot;
+     const depth=-hit?.point.z/ft;
+     if(slot?.slot==='roof'&&depth<y-.26)continue;
+     // The projecting bay and the stepped right shoulder screen the tall
+     // triangle. Only skip hits on those surfaces in front of its plane.
+     if(sectionId==='entry-cross'&&depth<y-.3){
+      const bay=body.roof.sections.find(s=>s.id==='bay-cross');
+      const [bx,by,ex,ey]=R.roofBounds(bay);
+      if(x>=bx&&x<=ex&&depth>=by-.25&&depth<=ey&&z<=R.sectionHeight(bay,x,depth))continue;
+      const shoulder=body.walls.find(w=>w.id==='upper-w14');
+      if(x>=shoulder.from[0]-.25&&x<=shoulder.to[0]+.25&&
+        Math.abs(depth-(shoulder.from[1]-.25))<=.26&&z<=R.sectionHeight(roof,x,depth))continue;
+     }
+     if(['trim','fascia'].includes(slot?.slot)||part(hit)?.openingId===ventId)continue;
+     assert.deepEqual([slot?.slot,slot?.id],[siding.slot,siding.id],`${sectionId} at ${x}, ${z}, depth ${depth}`);
+     depths.push(depth);
+    }
+   }
+   assert.ok(depths.length>50,`${sectionId} has exposed shingle probes`);
+   if(sectionId==='entry-cross')assert.ok(depths.every(depth=>Math.abs(depth-(y-.25))<=.025),
+    `${sectionId} shingle depths ${Math.min(...depths)} to ${Math.max(...depths)}`);
+   else assert.ok(depths.every(depth=>depth<=y+.3),`${sectionId} shingle closes the rake`);
+   console.log('COTTAGE_GABLE '+JSON.stringify({section:sectionId,probes:depths.length,
+    depths:[Math.min(...depths),Math.max(...depths)]}));
+  }
   const garage=body.roof.sections.find(s=>s.id==='garage-hip');
   const front=R.roofBounds(garage)[1];
   const frontTrim=[...bakedTriangles(source,'trim',['fascia'])].flatMap(t=>t.points)
@@ -347,7 +388,7 @@ function shingleCottageFront(source, body) {
   }
   const cap=[...bakedTriangles(source,'cladding',['chimney'])].flatMap(t=>t.points);
   const chimneyTop=Math.max(...cap.map(p=>p[2]))-(body.base||0);
-  assert.ok(chimneyTop>=20.5&&chimneyTop<=22,`chimney cap at ${chimneyTop} ft`);
+  assert.ok(Math.abs(chimneyTop-22.25)<.002,`chimney cap at ${chimneyTop} ft`);
   const {opening,wall,x,elevation}=point('front-entry');
   const landing=body.porches.find(p=>p.id==='entry-landing'), stair=landing.stairs[0];
   const sill=elevation+opening.sill, face=wall.from[1]-wall.thickness/2;
@@ -368,7 +409,7 @@ function shingleCottageFront(source, body) {
   assert.ok(!cast(balconyX,balconyY,balcony.floor-.75,down).some(h=>part(h)?.kind.startsWith('foundation')),
    'balcony has no foundation supports inside the garage');
   shingleCottageRoof(body);
- }finally{material.dispose();}
+ }finally{bands.dispose();material.dispose();}
 }
 
 function raisedRanchFront(source, body, fit) {

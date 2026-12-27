@@ -12,9 +12,6 @@ const cornerExceptions={
  "shingle_cottage_b|main-w2|entry-arch|start": .84,
  "shingle_cottage_b|main-w2|entry-arch|end": .74,
  "shingle_cottage_b|upper-w2|balcony-left|start": 1.625,
- // The vent carrier is a short piece within the continuous entry pediment.
- "shingle_cottage_b|upper-w6|entry-vent|start": 1.185,
- "shingle_cottage_b|upper-w6|entry-vent|end": 1.185,
  "shingle_cottage_b|main-w5|bay-left-low|start": .52,
  "shingle_cottage_b|main-w5|bay-left-low|end": .53182845,
  "shingle_cottage_b|main-w6|bay-main-low|start": .825,
