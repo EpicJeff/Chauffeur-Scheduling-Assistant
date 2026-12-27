@@ -58,7 +58,7 @@ def shutters(piece):
 
 
 def chimney(record, building):
-    if (not isinstance(record, dict) or set(record) - set(CHIMNEY_FIELDS) - {'id', 'src', 'state'}
+    if (not isinstance(record, dict) or set(record) - set(CHIMNEY_FIELDS) - {'id', 'src', 'state', 'height'}
             or not isinstance(record.get('id'), str) or not re.fullmatch(r'[A-Za-z0-9_.:~-]{1,120}', record['id'])):
         raise ValueError('Choose a unique chimney id.')
     at, size = record.get('at'), record.get('size_ft', [3, 3])
@@ -68,6 +68,8 @@ def chimney(record, building):
         raise ValueError('Chimney Width and Depth must be from 1.5 to 8 ft.')
     if not number(record.get('top_ft', 3)) or not 1 <= record.get('top_ft', 3) <= 10:
         raise ValueError('Height above roof must be from 1 to 10 ft.')
+    if 'height' in record and (not number(record['height']) or record['height'] <= 0):
+        raise ValueError('An authored chimney height must be positive.')
     if type(record.get('cap', True)) is not bool:
         raise ValueError('Chimney Cap must be on or off.')
     from services.twin_terrain import footprint, inside

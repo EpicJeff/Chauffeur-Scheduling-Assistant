@@ -12,6 +12,9 @@ const cornerExceptions={
  "shingle_cottage_b|main-w2|entry-arch|start": .84,
  "shingle_cottage_b|main-w2|entry-arch|end": .74,
  "shingle_cottage_b|upper-w2|balcony-left|start": 1.625,
+ // The vent carrier is a short piece within the continuous entry pediment.
+ "shingle_cottage_b|upper-w6|entry-vent|start": 1.185,
+ "shingle_cottage_b|upper-w6|entry-vent|end": 1.185,
  "shingle_cottage_b|main-w5|bay-left-low|start": .52,
  "shingle_cottage_b|main-w5|bay-left-low|end": .53182845,
  "shingle_cottage_b|main-w6|bay-main-low|start": .825,
@@ -319,13 +322,17 @@ const apertureClearances=(before,body,id)=>{
 };
 // Aperture positions are affine in the fit delta. Bisection locates the first
 // binding gap of the authored zones; derived records participate too.
-const elasticOptimum=template=>{
+const elasticOptimum=(template,checkFit=()=>{})=>{
  const before=template.plan.buildings[0];let lo=0,hi=.25;
  for(let i=0;i<40;i++){
   const s=(lo+hi)/2;
   try{
    for(const [axis,size]of [['x',template.frontage_ft],['y',template.depth_ft]])if(T.axisLimit(template,axis)>0)assert.ok(s*size<(template.elastic[axis]||[]).reduce((n,[a,b])=>n+b-a,0));
-   for(const x of [-1,0,1])for(const y of [-1,0,1])openingClearances(before,T.stretchPlan(template.plan,template,[x*(template.fixed_axes?.includes('x')?0:s)*template.frontage_ft,y*(template.fixed_axes?.includes('y')?0:s)*template.depth_ft]).buildings[0],template.id);
+   for(const x of [-1,0,1])for(const y of [-1,0,1]){
+    const body=T.stretchPlan(template.plan,template,[x*(template.fixed_axes?.includes('x')?0:s)*template.frontage_ft,y*(template.fixed_axes?.includes('y')?0:s)*template.depth_ft]).buildings[0];
+    openingClearances(before,body,template.id);
+    checkFit(body);
+   }
    lo=s;
   }catch{hi=s;}
  }

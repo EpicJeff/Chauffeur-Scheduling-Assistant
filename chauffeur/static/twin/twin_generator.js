@@ -6914,7 +6914,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const x=chimney.at[0]+sx*w/2,y=chimney.at[1]+sy*d/2;
         return groundAt(plan, position[0]+x*Math.cos(a)-y*Math.sin(a), position[1]+x*Math.sin(a)+y*Math.cos(a));
       })))-base;
-      for (const geometry of chimneyGeometry(chimney, allSections, bottom, b))
+      // A traced street chimney can carry its measured height above the plan datum.
+      const top = tracedStreet ? chimney.height : undefined;
+      for (const geometry of chimneyGeometry(chimney, allSections, bottom, b, top))
         tagPart(mesh(local.roof, geometry, mat(role, null, ref), null, null, ref, 'chimney'), 'chimney');
     }
     for (const opening of b.openings || []) {

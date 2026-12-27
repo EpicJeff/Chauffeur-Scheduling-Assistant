@@ -129,14 +129,14 @@
       ],
       [
         27.7,
-        34.5
+        28.6
       ]
     ]
   },
   "fixed_axes": [
     "x"
   ],
-  "max_stretch": 0.25,
+  "max_stretch": 0.025,
   "materials": {
     "siding": {
       "id": "shingle_siding",
@@ -325,7 +325,7 @@
         ]
       ],
       "elevation": 9.8,
-      "ceiling": 8.5
+      "ceiling": 10.1
     }
   ],
   "rooms": [
@@ -489,10 +489,26 @@
     }
   ],
   "wall_heights": {
-    "main-w2": 18.2
+    "main-w2": 19.2,
+    "main-w0": 9.8,
+    "upper-w6": 16.5,
+    "upper-w8": 8.4,
+    "upper-w12": 8.4
   },
   "wall_segments": {
-    "upper-w6": []
+    "upper-w6": [
+      {
+        "exterior": true,
+        "from": [
+          32.4,
+          5.4
+        ],
+        "to": [
+          29,
+          5.4
+        ]
+      }
+    ]
   },
   "openings": {
     "main-w0": [
@@ -560,7 +576,13 @@
         "width": 3,
         "sill": 0,
         "head": 6.85,
-        "door_style": "half_lite"
+        "door_style": "full_lite",
+        "materials": {
+          "door": {
+            "id": "painted_trim",
+            "color": "#e4e2dc"
+          }
+        }
       },
       {
         "id": "balcony-right",
@@ -573,6 +595,15 @@
         "grille": "colonial",
         "grille_cols": 2,
         "grille_rows": 3
+      },
+      {
+        "id": "balcony-transom",
+        "kind": "window",
+        "at": 7.1,
+        "width": 3,
+        "sill": 7.16,
+        "head": 7.92,
+        "window_type": "fixed"
       }
     ],
     "main-w5": [
@@ -581,8 +612,8 @@
         "kind": "window",
         "at": 1.02,
         "width": 1.0,
-        "sill": 1.45,
-        "head": 5.15,
+        "sill": 2.8,
+        "head": 7.4,
         "window_type": "double_hung"
       }
     ],
@@ -592,8 +623,8 @@
         "kind": "window",
         "at": 2.7,
         "width": 3.75,
-        "sill": 1.45,
-        "head": 5.15,
+        "sill": 2.8,
+        "head": 7.4,
         "window_type": "double_hung"
       }
     ],
@@ -603,8 +634,8 @@
         "kind": "window",
         "at": 1.02,
         "width": 1.0,
-        "sill": 1.45,
-        "head": 5.15,
+        "sill": 2.8,
+        "head": 7.4,
         "window_type": "double_hung"
       }
     ],
@@ -752,60 +783,23 @@
         "window_type": "double_hung",
         "why": "Estimated from the front units. Side and rear openings are outside the photo."
       }
+    ],
+    "upper-w6": [
+      {
+        "id": "entry-vent",
+        "kind": "window",
+        "width": 1.03,
+        "sill": 14.75,
+        "head": 16.24,
+        "window_type": "fixed",
+        "grille": "colonial",
+        "grille_cols": 1,
+        "grille_rows": 6,
+        "at": 1.7
+      }
     ]
   },
-  "cladding_split": {
-    "upper-w0": {
-      "height_ft": 0.65,
-      "material": {
-        "id": "painted_trim",
-        "color": "#e4e2dc"
-      }
-    },
-    "upper-w4": {
-      "height_ft": 0.65,
-      "material": {
-        "id": "painted_trim",
-        "color": "#e4e2dc"
-      }
-    },
-    "upper-w9": {
-      "height_ft": 1.1,
-      "material": {
-        "id": "painted_trim",
-        "color": "#e4e2dc"
-      }
-    },
-    "upper-w10": {
-      "height_ft": 1.1,
-      "material": {
-        "id": "painted_trim",
-        "color": "#e4e2dc"
-      }
-    },
-    "upper-w11": {
-      "height_ft": 1.1,
-      "material": {
-        "id": "painted_trim",
-        "color": "#e4e2dc"
-      }
-    }
-  },
   "gable_openings": [
-    {
-      "id": "entry-vent",
-      "section": "entry-cross",
-      "gable": "front",
-      "kind": "window",
-      "x": 26.5,
-      "width": 1.03,
-      "sill": 4.9,
-      "head": 6.45,
-      "window_type": "fixed",
-      "grille": "colonial",
-      "grille_cols": 1,
-      "grille_rows": 6
-    },
     {
       "id": "bay-vent",
       "section": "bay-cross",
@@ -813,8 +807,8 @@
       "kind": "window",
       "x": 34.3,
       "width": 1.03,
-      "sill": 1.55,
-      "head": 2.8,
+      "sill": 1.73,
+      "head": 2.98,
       "window_type": "fixed",
       "grille": "colonial",
       "grille_cols": 1,
@@ -829,12 +823,12 @@
       "rect": [
         0,
         0,
-        26.5,
+        22.9,
         36
       ],
       "ridge": "x",
       "plate": 18.2,
-      "pitch": 3.9,
+      "pitch": 6,
       "overhang": 1,
       "pitch_source": "photos",
       "gutters": {
@@ -845,11 +839,6 @@
       },
       "ends": {
         "x1": "gable"
-      },
-      "pitches": {
-        "x0": 8.5,
-        "y0": 3.9,
-        "y1": 3.9
       },
       "edges": [
         {},
@@ -865,14 +854,14 @@
       "level": "upper",
       "kind": "gable",
       "rect": [
-        13.9,
-        4,
+        17.8,
+        5.4,
         43.6,
         36
       ],
       "ridge": "y",
       "plate": 18.2,
-      "pitch": 8,
+      "pitch": 8.6,
       "overhang": 1,
       "pitch_source": "photos",
       "gutters": {
@@ -881,13 +870,9 @@
         "y0": false,
         "y1": false
       },
-      "pitches": {
-        "x0": 8,
-        "x1": 5.95
-      },
       "edges": [
         {
-          "overhang_ft": 0.5
+          "overhang_ft": 1.7
         },
         {},
         {},
@@ -899,14 +884,14 @@
       "level": "upper",
       "kind": "gable",
       "rect": [
-        28.65,
-        -1.2,
-        39.95,
-        21.2
+        28.9,
+        0.2,
+        39.7,
+        7
       ],
       "ridge": "y",
       "plate": 18.2,
-      "pitch": 9,
+      "pitch": 10,
       "overhang": 1,
       "pitch_source": "photos",
       "gutters": {
@@ -917,7 +902,7 @@
       },
       "edges": [
         {
-          "overhang_ft": 0.8
+          "overhang_ft": 1.7
         },
         {},
         {
@@ -948,6 +933,28 @@
         "y1": false
       },
       "thickness_ft": 0.15
+    },
+    {
+      "id": "hip-ridge-return",
+      "level": "upper",
+      "kind": "gable",
+      "rect": [
+        22.9,
+        7.3,
+        30.7,
+        28.7
+      ],
+      "ridge": "x",
+      "plate": 21.85,
+      "pitch": 6,
+      "overhang": 0,
+      "pitch_source": "photos",
+      "gutters": {
+        "x0": false,
+        "x1": false,
+        "y0": false,
+        "y1": false
+      }
     }
   ],
   "porches": [
@@ -1079,7 +1086,8 @@
         2.65,
         2.5
       ],
-      "top_ft": 6.4,
+      "top_ft": 1.9,
+      "height": 21,
       "material": {
         "id": "shingle_siding",
         "color": "#515d6b"
@@ -1088,6 +1096,45 @@
   ],
   "estimates": [
     "Wall and roof heights, pitches, opening sizes and colours are estimated from the street photo. The rear corner and unpictured return roof are simplified.",
-    "The entry arch and oval attic vents use rectangular units. The privacy louvers, divided subpanes on the garage lites, lights and landscaping are omitted. The far-side window layout is estimated."
-  ]
+    "The entry arch and oval attic vents use rectangular units. The privacy louvers, divided subpanes on the garage lites, lights and landscaping are omitted. The far-side window layout is estimated.",
+    "The hip ridge continues on matching planes behind the entry rake."
+  ],
+  "wall_faces": {
+    "main-w5": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#e4e2dc"
+      }
+    },
+    "main-w6": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#e4e2dc"
+      }
+    },
+    "main-w7": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#e4e2dc"
+      }
+    },
+    "upper-w9": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#e4e2dc"
+      }
+    },
+    "upper-w10": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#e4e2dc"
+      }
+    },
+    "upper-w11": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#e4e2dc"
+      }
+    }
+  }
 }

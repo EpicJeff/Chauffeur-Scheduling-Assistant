@@ -112,6 +112,7 @@ STRETCH_EXCEPTIONS = {
     'suburban_1990s_c': (.1777231092, 'main-w0 / wing-front: 2 ft start corner; both brick piers and walled dormer rigid'),
     'suburban_1990s_d': (.1138059894, 'main-w0 / wing-pair: 2 ft start corner; entry and nested gable depths rigid'),
     'suburban_1990s_e': (.1548207010, 'upper-w0 / upper-small-left: 2 ft start corner; upper-cross, portico and side step rigid'),
+    'shingle_cottage_b': (.025, 'The hip ridge must stay below the tall gable with a 0.0125 ft joining allowance.'),
 }
 
 DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + r"""
@@ -281,6 +282,23 @@ function raisedRanchGarageClearance(root, landing) {
  assert.deepEqual(overlaps,[],'clearance at left garage casing');
 }
 
+function shingleCottageRoof(body) {
+ const byId=id=>body.roof.sections.find(s=>s.id===id);
+ const ridge=roof=>{
+  const [x0,y0,x1,y1]=roof.rect;
+  return R.sectionHeight(roof,roof.ridge==='y'?(x0+x1)/2:x1,(y0+y1)/2);
+ };
+ const garage=byId('garage-hip'), tall=byId('entry-cross'), bridge=byId('hip-ridge-return');
+ assert.equal(tall.pitches?.x0??tall.pitch,tall.pitches?.x1??tall.pitch,'symmetric tall gable');
+ const hip=ridge(garage), entry=ridge(tall), bay=ridge(byId('bay-cross'));
+ assert.ok(entry-hip>=.0125-1e-8&&entry-hip<=.5,'the tall gable meets the hip ridge');
+ assert.ok(Math.min(entry,hip)-bay>=3,'both main ridges clear the lower gable');
+ for(const y of [bridge.rect[1],(bridge.rect[1]+bridge.rect[3])/2,bridge.rect[3]]){
+  assert.ok(Math.abs(R.sectionHeight(bridge,garage.rect[2],y)-R.sectionHeight(garage,garage.rect[2],y))<.0001,
+   'hip planes continue across their seam');
+ }
+}
+
 function shingleCottageFront(source, body) {
  const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
  const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
@@ -294,14 +312,42 @@ function shingleCottageFront(source, body) {
   return {opening,wall,x:wall.from[0]+f*(wall.to[0]-wall.from[0]),elevation};
  };
  try{
-  for(const id of ['balcony-door','balcony-left','balcony-right','entry-arch','bay-main-low','bay-main-high']){
-   const {opening,x,elevation}=point(id);
+  for(const id of ['balcony-door','balcony-transom','balcony-left','balcony-right','entry-arch','bay-main-low','bay-main-high']){
+   const {opening,wall,x,elevation}=point(id);
    const hits=[.28,.42,.62,.8].map(f=>cast(x+.12,street,elevation+opening.sill+f*(opening.head-opening.sill),forward)[0]);
    assert.ok(hits.some(h=>id==='balcony-door'
-    ? h?.object.geometry.userData.slot.slot==='door'&&Math.abs(-h.point.z/ft-body.walls.find(w=>w.id===opening.wall).from[1])<.5
+    ? ['door','glass'].includes(h?.object.geometry.userData.slot.slot)
+      &&Math.abs(-h.point.z/ft-wall.from[1])<.5
     : part(h)?.openingId===id&&h.object.geometry.userData.slot.slot==='glass'),
     `${id} visible from street: ${hits.map(h=>part(h)?.openingId||part(h)?.kind)}`);
   }
+  const arch=point('entry-arch');
+  assert.equal(part(cast(arch.x-.4,street,arch.elevation+arch.opening.head-.3,forward)[0])?.openingId,
+   'entry-arch','garage eave clears the head of the entry window');
+  const vent=point('entry-vent');
+  assert.equal(part(cast(vent.x+.12,street,vent.elevation+vent.opening.sill+.68,forward)[0])?.openingId,
+   'entry-vent','vent is in the tall pediment skin');
+  const garage=body.roof.sections.find(s=>s.id==='garage-hip');
+  const front=R.roofBounds(garage)[1];
+  const frontTrim=[...bakedTriangles(source,'trim',['fascia'])].flatMap(t=>t.points)
+   .filter(([,y,z])=>Math.abs(y-front)<.025&&z>garage.plate-1.25&&z<garage.plate);
+  const rightEnd=Math.max(...frontTrim.map(([x])=>x));
+  assert.ok(Math.abs(rightEnd-garage.rect[0]-22.9)<.16,'front fascia ends beside the entry');
+  const white='#e4e2dc';
+  assert.equal(point('balcony-door').opening.materials.door.color,white);
+  assert.equal(point('balcony-door').opening.door_style,'full_lite');
+  assert.equal(body.materials.door.color,'#282925');
+  for(const position of ['left','main','right'])for(const level of ['low','high']){
+   const {opening,wall,x,elevation}=point(`bay-${position}-${level}`);
+   if(level==='low')assert.deepEqual([opening.sill,opening.head],[2.8,7.4]);
+   const glass=cast(x,street,elevation+opening.sill+.3*(opening.head-opening.sill),forward)[0];
+   assert.equal(part(glass)?.openingId,opening.id,`${opening.id} glass visible from the street`);
+   const panel=cast(x,street,elevation+opening.sill-.45,forward)[0]?.object.geometry.userData.slot;
+   assert.equal(panel?.id,'painted_trim',`${opening.id} apron finish`);
+  }
+  const cap=[...bakedTriangles(source,'cladding',['chimney'])].flatMap(t=>t.points);
+  const chimneyTop=Math.max(...cap.map(p=>p[2]))-(body.base||0);
+  assert.ok(chimneyTop>=20.5&&chimneyTop<=22,`chimney cap at ${chimneyTop} ft`);
   const {opening,wall,x,elevation}=point('front-entry');
   const landing=body.porches.find(p=>p.id==='entry-landing'), stair=landing.stairs[0];
   const sill=elevation+opening.sill, face=wall.from[1]-wall.thickness/2;
@@ -321,12 +367,7 @@ function shingleCottageFront(source, body) {
   assert.equal(part(cast(balconyX,balconyY,balcony.floor+7,up)[0])?.kind,'porch_ceiling','balcony ceiling');
   assert.ok(!cast(balconyX,balconyY,balcony.floor-.75,down).some(h=>part(h)?.kind.startsWith('foundation')),
    'balcony has no foundation supports inside the garage');
-  const ridge=id=>{
-   const roof=body.roof.sections.find(s=>s.id===id), [x0,y0,x1,y1]=roof.rect;
-   const x=roof.ridge==='y'?(x0+(x1-x0)*(roof.pitches?.x1??roof.pitch)/((roof.pitches?.x0??roof.pitch)+(roof.pitches?.x1??roof.pitch))):(x0+x1)/2;
-   return R.sectionHeight(roof,x,(y0+y1)/2);
-  };
-  assert.ok(ridge('entry-cross')>ridge('garage-hip')&&ridge('garage-hip')>ridge('bay-cross'),'three distinct ridges');
+  shingleCottageRoof(body);
  }finally{material.dispose();}
 }
 
@@ -596,7 +637,7 @@ if(input.standalone)await test('downspout clearance detects a trim-only overlap'
  assert.deepEqual(downspoutOverlaps(plan),{spouts:1,hits:[]});
 });
 const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
-const stretchOptimum=template=>elasticOptimum(template);
+const stretchOptimum=template=>elasticOptimum(template,template.id==='shingle_cottage_b'?shingleCottageRoof:undefined);
 const donorUnit=(template,wall)=>{
  const body=template.plan.buildings[0],level=id=>body.levels.find(l=>l.id===id).elevation;
  const garages=new Set(body.openings.filter(o=>o.kind==='garage').map(o=>o.wall.replace(/-w.*/,'')));

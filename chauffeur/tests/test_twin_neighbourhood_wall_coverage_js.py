@@ -642,7 +642,7 @@ const expectedCoverage={
  tudor_revival:[0,15,0],minimal_traditional:[0,15,0],mid_century:[2,16,2],
  contemporary_farmhouse:[3,15,0],farmhouse:[0,16,0],neo_traditional:[4,14,1],
  suburban_1990s:[5,15,1],spanish_revival:[0,16,0],prairie:[0,15,0],
- shingle_cottage:[1,16,6],modern_box:[2,15,0],pueblo:[0,15,0],
+ shingle_cottage:[1,16,1],modern_box:[2,15,0],pueblo:[0,15,0],
 };
 // Keep a representative of each kit in the default sweep. Pin the seven
 // porch regressions and the three procedural cases with repaired gables.
@@ -711,7 +711,7 @@ for(const [kitId,kit] of kits) {
  }
 }
 
-assert.equal(cases.length,input.full?551:210,'wall probe case count');
+assert.equal(cases.length,input.full?546:205,'wall probe case count');
 console.log('STREET_WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
 for(const [i,{type,kitId,label,caseId}] of cases.entries()) {
  if(i%input.shards!==input.shard)continue;
@@ -750,8 +750,8 @@ def main():
     # From main, rim finish rays fall by 245: neo_traditional_b -132,
     # suburban_garage_a -105, and neo_traditional_d -8.
     # Six raised-ranch fits add 3,417 rim finish rays and no fitted skirts.
-    # The nine cottage fits add 4,299 rim finish rays and no fitted skirts.
-    assert (rims, rim_drops) == (49371, 57)
+    # The four cottage fits contribute 2,067 rim finish rays, down from 4,299.
+    assert (rims, rim_drops) == (47139, 57)
     print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
     # Neo-traditional C's saddle starts at the outer face, so it no longer
     # covers the shared-rake samples taken just past the wall centreline.
@@ -800,8 +800,9 @@ def main():
     # the five B cases by -60 wall rays and -22 band rays in each roster.
     # Both rosters probe the same three ranch depth fits. Its right gable
     # adds 63 gable and full-storey gable rays per fit, with zero misses.
-    # Nine cottage fits add (4941, 864, 864, 4227) once in each roster.
-    assert totals == ((178635, 39039, 36951, 37103) if args.full else (77082, 18183, 17358, 37103))
+    # The cottage retrace contributes (2388, 340, 340, 1872) across both
+    # rosters, replacing (4941, 864, 864, 4227) from the previous nine fits.
+    assert totals == ((176082, 38515, 36427, 34748) if args.full else (74529, 17659, 16834, 34748))
     # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
     # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
     # from its shorter cross roof. They lose 220 lap-rim triangles: -244 from
@@ -824,8 +825,8 @@ def main():
     # six cases. The dormer cladding break adds two per fit on neo-traditional B.
     # Raised-ranch fits add (360, 0, 16900, 432).
     # Raised-ranch B adds 18 corner rays, 600 lap-wall and 48 lap-rim triangles.
-    # The shingle cottage adds 216 corner rays at each of its nine fits.
-    expected = (7137, 0, 174296, 4778)
+    # The shingle cottage still adds 216 corner rays per fit, now four fits.
+    expected = (6057, 0, 174296, 4778)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

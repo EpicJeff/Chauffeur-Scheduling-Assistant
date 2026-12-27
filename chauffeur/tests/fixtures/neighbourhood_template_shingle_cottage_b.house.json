@@ -191,7 +191,7 @@
           {
             "id": "upper",
             "elevation": 9.8,
-            "ceiling": 8.5,
+            "ceiling": 10.1,
             "outline": [
               [
                 -21.8,
@@ -288,7 +288,7 @@
               0.1,
               -17.4
             ],
-            "height": 9,
+            "height": 9.8,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -354,7 +354,7 @@
               7.1,
               -12
             ],
-            "height": 18.2,
+            "height": 19.2,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -456,6 +456,12 @@
             "height": 9,
             "thickness": 0.5,
             "exterior": true,
+            "faces": {
+              "right": {
+                "id": "painted_trim",
+                "color": "#e4e2dc"
+              }
+            },
             "footprint": [
               [
                 8.298540795155057,
@@ -489,6 +495,12 @@
             "height": 9,
             "thickness": 0.5,
             "exterior": true,
+            "faces": {
+              "right": {
+                "id": "painted_trim",
+                "color": "#e4e2dc"
+              }
+            },
             "footprint": [
               [
                 9.798540795155057,
@@ -522,6 +534,12 @@
             "height": 9,
             "thickness": 0.5,
             "exterior": true,
+            "faces": {
+              "right": {
+                "id": "painted_trim",
+                "color": "#e4e2dc"
+              }
+            },
             "footprint": [
               [
                 15.001459204844942,
@@ -816,16 +834,9 @@
               -18.05,
               -17.4
             ],
-            "height": 8.5,
+            "height": 10.1,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 0.65,
-              "material": {
-                "id": "painted_trim",
-                "color": "#e4e2dc"
-              }
-            },
             "footprint": [
               [
                 -21.55,
@@ -856,7 +867,7 @@
               -18.05,
               -13.3
             ],
-            "height": 8.5,
+            "height": 10.1,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -889,7 +900,7 @@
               -3.1,
               -13.3
             ],
-            "height": 8.5,
+            "height": 10.1,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -922,7 +933,7 @@
               -3.1,
               -17.4
             ],
-            "height": 8.5,
+            "height": 10.1,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -955,16 +966,9 @@
               0.1,
               -17.4
             ],
-            "height": 8.5,
+            "height": 10.1,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 0.65,
-              "material": {
-                "id": "painted_trim",
-                "color": "#e4e2dc"
-              }
-            },
             "footprint": [
               [
                 -2.85,
@@ -995,7 +999,7 @@
               0.1,
               -11.4
             ],
-            "height": 8.5,
+            "height": 10.1,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -1018,6 +1022,39 @@
             ]
           },
           {
+            "id": "upper-w6",
+            "level": "upper",
+            "from": [
+              10.6,
+              -12
+            ],
+            "to": [
+              7.2,
+              -12
+            ],
+            "height": 16.5,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                10.6,
+                -12.25
+              ],
+              [
+                7.2,
+                -12.25
+              ],
+              [
+                7.2,
+                -11.75
+              ],
+              [
+                10.6,
+                -11.75
+              ]
+            ]
+          },
+          {
             "id": "upper-w7",
             "level": "upper",
             "from": [
@@ -1028,7 +1065,7 @@
               7.1,
               -17.2
             ],
-            "height": 8.5,
+            "height": 10.1,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -1061,7 +1098,7 @@
               8.2,
               -17.2
             ],
-            "height": 8.5,
+            "height": 8.4,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -1094,12 +1131,11 @@
               9.7,
               -18.6
             ],
-            "height": 8.5,
+            "height": 10.1,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 1.1,
-              "material": {
+            "faces": {
+              "right": {
                 "id": "painted_trim",
                 "color": "#e4e2dc"
               }
@@ -1134,12 +1170,11 @@
               15.1,
               -18.6
             ],
-            "height": 8.5,
+            "height": 10.1,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 1.1,
-              "material": {
+            "faces": {
+              "right": {
                 "id": "painted_trim",
                 "color": "#e4e2dc"
               }
@@ -1174,12 +1209,11 @@
               16.6,
               -17.2
             ],
-            "height": 8.5,
+            "height": 10.1,
             "thickness": 0.5,
             "exterior": true,
-            "cladding_split": {
-              "height_ft": 1.1,
-              "material": {
+            "faces": {
+              "right": {
                 "id": "painted_trim",
                 "color": "#e4e2dc"
               }
@@ -1214,7 +1248,7 @@
               17.9,
               -17.2
             ],
-            "height": 8.5,
+            "height": 8.4,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -1247,7 +1281,7 @@
               17.9,
               -13.4
             ],
-            "height": 8.5,
+            "height": 10.1,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -1280,7 +1314,7 @@
               21.8,
               -13.4
             ],
-            "height": 8.5,
+            "height": 10.1,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -1313,7 +1347,7 @@
               21.8,
               9.3
             ],
-            "height": 8.5,
+            "height": 10.1,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -1346,7 +1380,7 @@
               18.1,
               9.3
             ],
-            "height": 8.5,
+            "height": 10.1,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -1379,7 +1413,7 @@
               18.1,
               18.6
             ],
-            "height": 8.5,
+            "height": 10.1,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -1412,7 +1446,7 @@
               -21.8,
               18.6
             ],
-            "height": 8.5,
+            "height": 10.1,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -1445,7 +1479,7 @@
               -21.8,
               -17.4
             ],
-            "height": 8.5,
+            "height": 10.1,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -1534,7 +1568,13 @@
             "width": 3,
             "sill": 0,
             "head": 6.85,
-            "door_style": "half_lite",
+            "door_style": "full_lite",
+            "materials": {
+              "door": {
+                "id": "painted_trim",
+                "color": "#e4e2dc"
+              }
+            },
             "wall": "upper-w2"
           },
           {
@@ -1551,12 +1591,22 @@
             "wall": "upper-w2"
           },
           {
+            "id": "balcony-transom",
+            "kind": "window",
+            "at": 7.1,
+            "width": 3,
+            "sill": 7.16,
+            "head": 7.92,
+            "window_type": "fixed",
+            "wall": "upper-w2"
+          },
+          {
             "id": "bay-left-low",
             "kind": "window",
             "at": 1.02,
             "width": 1,
-            "sill": 1.45,
-            "head": 5.15,
+            "sill": 2.8,
+            "head": 7.4,
             "window_type": "double_hung",
             "wall": "main-w5"
           },
@@ -1565,8 +1615,8 @@
             "kind": "window",
             "at": 2.7,
             "width": 3.75,
-            "sill": 1.45,
-            "head": 5.15,
+            "sill": 2.8,
+            "head": 7.4,
             "window_type": "double_hung",
             "wall": "main-w6"
           },
@@ -1575,8 +1625,8 @@
             "kind": "window",
             "at": 1.02,
             "width": 1,
-            "sill": 1.45,
-            "head": 5.15,
+            "sill": 2.8,
+            "head": 7.4,
             "window_type": "double_hung",
             "wall": "main-w7"
           },
@@ -1722,17 +1772,16 @@
           },
           {
             "id": "entry-vent",
-            "section": "entry-cross",
-            "gable": "front",
             "kind": "window",
-            "x": 4.7,
             "width": 1.03,
-            "sill": 4.9,
-            "head": 6.45,
+            "sill": 14.75,
+            "head": 16.24,
             "window_type": "fixed",
             "grille": "colonial",
             "grille_cols": 1,
-            "grille_rows": 6
+            "grille_rows": 6,
+            "at": 1.7,
+            "wall": "upper-w6"
           },
           {
             "id": "bay-vent",
@@ -1741,8 +1790,8 @@
             "kind": "window",
             "x": 12.5,
             "width": 1.03,
-            "sill": 1.55,
-            "head": 2.8,
+            "sill": 1.73,
+            "head": 2.98,
             "window_type": "fixed",
             "grille": "colonial",
             "grille_cols": 1,
@@ -1884,12 +1933,12 @@
               "rect": [
                 -21.8,
                 -17.4,
-                4.7,
+                1.1,
                 18.6
               ],
               "ridge": "x",
               "plate": 18.2,
-              "pitch": 3.9,
+              "pitch": 6,
               "overhang": 1,
               "pitch_source": "photos",
               "edges": [
@@ -1902,11 +1951,6 @@
               ],
               "ends": {
                 "x1": "gable"
-              },
-              "pitches": {
-                "x0": 8.5,
-                "y0": 3.9,
-                "y1": 3.9
               }
             },
             {
@@ -1914,47 +1958,43 @@
               "level": "upper",
               "kind": "gable",
               "rect": [
-                -7.9,
-                -13.4,
+                -4,
+                -12,
                 21.8,
                 18.6
               ],
               "ridge": "y",
               "plate": 18.2,
-              "pitch": 8,
+              "pitch": 8.6,
               "overhang": 1,
               "pitch_source": "photos",
               "edges": [
                 {
-                  "overhang_ft": 0.5
+                  "overhang_ft": 1.7
                 },
                 {},
                 {},
                 {}
-              ],
-              "pitches": {
-                "x0": 8,
-                "x1": 5.95
-              }
+              ]
             },
             {
               "id": "bay-cross",
               "level": "upper",
               "kind": "gable",
               "rect": [
-                6.85,
-                -18.6,
-                18.15,
-                3.8
+                7.1,
+                -17.2,
+                17.9,
+                -10.4
               ],
               "ridge": "y",
               "plate": 18.2,
-              "pitch": 9,
+              "pitch": 10,
               "overhang": 1,
               "pitch_source": "photos",
               "edges": [
                 {
-                  "overhang_ft": 0.8
+                  "overhang_ft": 1.7
                 },
                 {},
                 {
@@ -1979,6 +2019,22 @@
               "overhang": 0,
               "pitch_source": "photos",
               "thickness_ft": 0.15
+            },
+            {
+              "id": "hip-ridge-return",
+              "level": "upper",
+              "kind": "gable",
+              "rect": [
+                1.1,
+                -10.1,
+                8.9,
+                11.3
+              ],
+              "ridge": "x",
+              "plate": 21.85,
+              "pitch": 6,
+              "overhang": 0,
+              "pitch_source": "photos"
             }
           ],
           "extensions": []
@@ -2156,7 +2212,8 @@
               2.65,
               2.5
             ],
-            "top_ft": 6.4,
+            "top_ft": 1.9,
+            "height": 21,
             "material": {
               "id": "shingle_siding",
               "color": "#515d6b"
@@ -2191,7 +2248,7 @@
       }
     }
   },
-  "size": 18496,
+  "size": 18924,
   "state": {
     "place": {
       "buildings": [
@@ -2203,7 +2260,7 @@
             "storeys": 2,
             "wall_height": 9,
             "roof": "hip",
-            "pitch": 3.9,
+            "pitch": 6,
             "door_side": "front"
           }
         }
