@@ -10,6 +10,9 @@ const FLAT_PROBE = .05;
 const MIN_EXPOSED = .1;
 const CELL = 2;
 const EPS = 1e-7;
+// Mesh positions are 32 bit, so a border on a wall's face can round to either
+// side of it. Well above that rounding and well below the probe.
+const WALL_SLACK = 1e-4;
 
 function spatialIndex() {
     const cells = new Map(), all = [], large = [];
@@ -76,7 +79,7 @@ function partitionIndex(root) {
 function exposedShare(index, normal, from, to) {
     const probe = Math.abs(normal.y) > .5 ? FLAT_PROBE : PROBE;
     const [start, end] = [from, to].map(p => p.clone().addScaledVector(normal, probe));
-    const box = new Box3().setFromPoints([start, end]).expandByScalar(EPS);
+    const box = new Box3().setFromPoints([start, end]).expandByScalar(WALL_SLACK);
     const covered = [];
     for (const wall of index.near(box)) {
         if (!box.intersectsBox(wall.box)) continue;
@@ -84,15 +87,16 @@ function exposedShare(index, normal, from, to) {
         const range = [0, 1];
         if (!wall.footprint.every(([x, z], i) => {
             const [nx, nz] = wall.footprint[(i + 1) % wall.footprint.length];
-            const side = p => (nx - x) * (p.z - z) - (nz - z) * (p.x - x) + EPS;
+            const side = p => (nx - x) * (p.z - z) - (nz - z) * (p.x - x) + WALL_SLACK * Math.hypot(nx - x, nz - z);
             return clip(range, side(a), side(b));
         })) continue;
         for (const [from, to, bottom, left, right] of wall.spans) {
             const interval = [...range];
             const top = x => left + (right - left) * (x - from) / (to - from);
-            if (clip(interval, a.x - from + EPS, b.x - from + EPS) && clip(interval, to - a.x + EPS, to - b.x + EPS)
-                && clip(interval, a.y - bottom + EPS, b.y - bottom + EPS)
-                && clip(interval, top(a.x) - a.y + EPS, top(b.x) - b.y + EPS)) covered.push(interval);
+            if (clip(interval, a.x - from + WALL_SLACK, b.x - from + WALL_SLACK)
+                && clip(interval, to - a.x + WALL_SLACK, to - b.x + WALL_SLACK)
+                && clip(interval, a.y - bottom + WALL_SLACK, b.y - bottom + WALL_SLACK)
+                && clip(interval, top(a.x) - a.y + WALL_SLACK, top(b.x) - b.y + WALL_SLACK)) covered.push(interval);
         }
     }
     let endCovered = 0, open = 0;
@@ -103,8 +107,9 @@ function exposedShare(index, normal, from, to) {
     return open + Math.max(0, 1 - endCovered - EPS);
 }
 
-// The strips of a surface inside a wall are never seen. Room borders cut them
-// into slivers, which may join each other but not the visible surface.
+// Strips of a surface inside a wall. Room borders cut them into slivers, which
+// may join each other but not the visible surface. The tops of cut walls count
+// too: the cut view shows them, as one flat top.
 function buried(info, partitions) {
     return info.buried ??= info.chart.faces.every(face => {
         const {geometry: {attributes: {position}}, matrixWorld} = info.chart.mesh;
