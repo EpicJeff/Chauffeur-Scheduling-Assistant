@@ -19,7 +19,55 @@ function segmentDistance(x,y,a,b){const dx=b[0]-a[0],dy=b[1]-a[1],d=dx*dx+dy*dy,
 const edgeDistance=(x,y,c)=>Math.min(...c.rings.flatMap(r=>r.map((a,i)=>segmentDistance(x,y,a,r[(i+1)%r.length]))));
 function noise(x,y){x/=100;y/=100;const i=Math.floor(x),j=Math.floor(y),smooth=t=>t*t*(3-2*t),u=smooth(x-i),v=smooth(y-j),at=(a,b)=>rand(hash(`${a}:${b}`));return (at(i,j)*(1-u)+at(i+1,j)*u)*(1-v)+(at(i,j+1)*(1-u)+at(i+1,j+1)*u)*v;}
 
-export function woodPlacements(data,height,{radiusFt=450,tier='high',rect=height.rect,centre}={},extraTrees=[]){
+const TREE_FAMILIES=['oak','ash','aspen','pine'];
+const MIX_ROWS=[
+  [25,.55,.30,0,.05,.10],[33,.45,.20,0,.25,.10],
+  [41,.35,.20,.10,.25,.10],[50,.20,.10,.25,.35,.10],[60,.05,0,.30,.55,.10],
+];
+// Inputs are resolved planting records (custom species supply their base), not
+// a live catalogue. Computing a mix neither reads nor changes household state.
+export function woodMix({latitude,plants=[]}={}){
+  const lat=typeof latitude==='number'&&Number.isFinite(latitude)?Math.abs(latitude):41;
+  let a=MIX_ROWS[0],b=a;
+  for(const row of MIX_ROWS){b=row;if(lat<=row[0])break;a=row;}
+  const blend=a===b?0:Math.max(0,Math.min(1,(lat-a[0])/(b[0]-a[0])));
+  const mix=Object.fromEntries([...TREE_FAMILIES,'brush'].map((key,i)=>[key,a[i+1]+(b[i+1]-a[i+1])*blend]));
+  const counts={oak:0,ash:0,aspen:0,pine:0};let total=0;
+  for(const p of plants){
+    if(p.kind==='bush'||p.kind==='shrub'||p.asset)continue;
+    const family=/^(Oak|Ash|Aspen|Pine)(?:\s|$)/.exec(p.base||p.preset||'')?.[1].toLowerCase();
+    if(family){counts[family]++;total++;}
+  }
+  if(total>=3)for(const key of TREE_FAMILIES)mix[key]=.4*mix[key]+.6*(1-mix.brush)*counts[key]/total;
+  return mix;
+}
+
+function applyWoodMix(candidates,mix){
+  // Rank the low-frequency field over the actual planted area. Raw noise is
+  // concentrated around .5; raw cutoffs would starve the end species. Empirical
+  // quantiles change patch area without turning patches into white noise.
+  const brush=Math.max(0,Number(mix.brush)||0);
+  for(let i=candidates.length-1;i>=0;i--)if(WOOD_LOOKS[candidates[i].look].role==='under'&&(!brush||rand(candidates[i].id^0x183)>Math.min(1,brush/.1)))candidates.splice(i,1);
+  const trees=candidates.filter(p=>WOOD_LOOKS[p.look].role!=='under');
+  trees.sort((a,b)=>noise(a.x+1307,a.y-419)-noise(b.x+1307,b.y-419)||a.id-b.id);
+  const shares=TREE_FAMILIES.map(k=>Math.max(0,Number(mix[k])||0)),total=shares.reduce((a,b)=>a+b,0);
+  if(!total){
+    for(let i=candidates.length-1;i>=0;i--)if(WOOD_LOOKS[candidates[i].look].role!=='under'){
+      if(!brush)candidates.splice(i,1);
+      else {const p=candidates[i];p.look=rand(p.id)>.5?6:7;const range=WOOD_LOOKS[p.look].height_ft;p.h=range[0]+(range[1]-range[0])*rand(p.id^0x383);}
+    }
+    return;
+  }
+  let end=0,index=0;
+  for(let k=0;k<shares.length;k++){
+    end+=shares[k]/total;
+    const stop=Math.round(end*trees.length);
+    while(index<stop){const p=trees[index++];p.look=k===0?(p.edge<30?1:0):k===1?2:k===2?3:p.edge<30?5:4;
+      const range=WOOD_LOOKS[p.look].height_ft;p.h=range[0]+(range[1]-range[0])*rand(p.id^0x383);}
+  }
+}
+
+export function woodPlacements(data,height,{radiusFt=450,tier='high',rect=height.rect,centre,mix}={},extraTrees=[]){
   if(!rect)throw Error('Woods require rect');
   if(height.rect&&height.rect.some((v,i)=>v!==rect[i]))throw Error('rect option must match height.rect');
   centre??=[(rect[0]+rect[2])/2,(rect[1]+rect[3])/2];
@@ -56,6 +104,7 @@ export function woodPlacements(data,height,{radiusFt=450,tier='high',rect=height
     }
   }
   for(let i=candidates.length-1;i>=0;i--)if(!allowed(candidates[i].x,candidates[i].y))candidates.splice(i,1);
+  if(mix)applyWoodMix(candidates,mix);
   candidates.sort((a,b)=>a.id-b.id||a.x-b.x||a.y-b.y);
   // Front trees reserve their places within the same cap and keep authored data.
   const front=extraTrees.filter(([x,y,h])=>Math.hypot(x-centre[0],y-centre[1])+h*.375<=radius&&allowed(x,y)).map(([x,y,h,seed])=>({x,y,h,seed,id:hash(seed),look:h>42?0:1,edge:0}));
@@ -153,5 +202,8 @@ export function woodMesh(plants,atlas){
     dummy.position.fromArray(plants.offsets,i*3);dummy.rotation.y=plants.rotations[i];dummy.scale.set(plants.heights[i]*atlas.aspects[k],plants.heights[i],plants.heights[i]*atlas.aspects[k]);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);
   }
   geo.setAttribute('woodTile',new THREE.InstancedBufferAttribute(tiles,4));geo.setAttribute('plantSeason',new THREE.InstancedBufferAttribute(season,3));
+  // The near controller must address the filtered card instance, not the input
+  // placement index: whole silhouettes at the stage rim were removed above.
+  Object.defineProperty(mesh.userData,'woodPlants',{value:plants});
   mesh.userData.textureUnits=WOOD_TEXTURE_UNITS;mesh.computeBoundingSphere();return mesh;
 }

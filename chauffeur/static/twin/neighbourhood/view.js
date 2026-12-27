@@ -1,4 +1,5 @@
-import { woodPlacements, woodAtlas, woodMesh } from './plants.js';
+import { woodPlacements, woodAtlas, woodMesh, woodMix } from './plants.js';
+import { mountNearTrees, buildWoodModel } from './near_trees.js';
 import * as THREE from 'three';
 import { base, copyMaterialParams } from '../twin_library.js';
 import { yardRect, lotRect, distanceFromLot } from '../yard_bounds.js';
@@ -86,12 +87,13 @@ function shrubGeometry() {
 
 export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,nearFt=NEAR_FT,
   fetchData=()=>fetch(base()+withDraft('api/house/twin/neighbourhood')).then(r=>r.json()),fetchKitJson,onChange=()=>{},
-  stageFor=null,isGestureActive=()=>false,isPaused=()=>false,acquireWoods=woodAtlas,getLawnMaterial=()=>null,materialFor=()=>({material:null,colour:null})}) {
+  stageFor=null,isGestureActive=()=>false,isPaused=()=>false,acquireWoods=woodAtlas,getLawnMaterial=()=>null,materialFor=()=>({material:null,colour:null}),
+  getWoodContext=()=>({plants:plan.site?.planting||[]}),buildNearTree=buildWoodModel}) {
   const group=tag(new THREE.Group());group.name='neighbourhood';group.scale.setScalar(FT);
   let stopped=false,epoch=0,fetchEpoch=0,timer=null,key=null,hidden=false,payload=null,atlasLease=null;
   let settleStage=null,hiddenDepth=0,captureParent=null;
   const materials=new Map();
-  let nightGlow=0,typeBatches=null,garageSamples=[],typesComplete=true;
+  let nightGlow=0,typeBatches=null,garageSamples=[],typesComplete=true,nearTreeController=null;
   let kitsPromise=null,loadedKits=null,kitsFailed=false,kitsRetryAt=0;
   const kitsRetryDue=()=>kitsFailed&&Date.now()>=kitsRetryAt;
   let metrics={longestStepMs:0,firstViewMs:0,shellsMs:0};
@@ -166,10 +168,12 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       d.activeShells=visible.map(r=>r.house);
     }
   }
-  let shellsKey=null,builtPayload=null,builtStyle=null,builtFrontTrees=[];
+  let shellsKey=null,builtPayload=null,builtStyle=null,builtFrontTrees=[],builtWoodMixKey=null;
   function release(objects,keep=[]) {
     const geometries=new Set(keep.map(o=>o.geometry)),keptMaterials=new Set([...keep.map(o=>o.material),...[...materials.values()].map(v=>v.material)]);
     for(const o of objects) {
+      if(o.userData.woodNear)continue; // Its card controller owns these resources.
+      if(!keep.includes(o))o.userData.woodNearTrees?.dispose();
       if(o.isBatchedMesh){if(!keep.includes(o))continue;}
       if(!keep.includes(o))o.userData.unwatchTint?.();
       if(!geometries.has(o.geometry)){o.geometry.dispose();geometries.add(o.geometry);}
@@ -178,6 +182,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     }
   }
   function clear(keep=[]) {
+    if(!keep.some(o=>o.userData.woodNearTrees===nearTreeController))nearTreeController=null;
     if(typeBatches&&!typeBatches.meshes.some(o=>keep.includes(o))){typeBatches.dispose();typeBatches=null;garageSamples=[];}
     const terrain=group.getObjectByName('neighbourhood-terrain')?.geometry;
     if(terrain&&!keep.some(o=>o.geometry===terrain))forgetTerrain(builtPayload,terrain);
@@ -210,6 +215,9 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     if(!rect){const attached=!!group.parent;clear();if(attached)onChange(handle);return false;}
     const nextShellsKey=shellKey(),nextKey=buildKey(nextShellsKey);
     if(key===nextKey&&builtPayload===data&&group.parent&&typesComplete&&!kitsRetryDue())return true;
+    // Planting edits alone are deliberately absent from buildKey. Read the
+    // latest household mix only when something else actually rebuilds the view.
+    const mix=woodMix(getWoodContext()),woodMixKey=JSON.stringify(mix);
     const local=tag(new THREE.Group());
     const measured={longestStepMs:0,firstViewMs:0,shellsMs:0};
     const step=fn=>{const start=performance.now();try{return fn();}finally{measured.longestStepMs=Math.max(measured.longestStepMs,performance.now()-start);}};
@@ -217,13 +225,13 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     const current=()=>!stopped&&version===epoch&&data.stamp===payload?.stamp;
     const lot=lotRect(buildPlan);
     // Match opts.centre / house positions: plan y becomes neighbourhood -y.
-    const opts={rect,lotRect:lot&&[lot[0],-lot[3],lot[2],-lot[1]],centre:[buildStage.centre[0],-buildStage.centre[1]],radiusFt:buildStage.radius,tier,lawnColour:lawnColour(getLawnMaterial())};
+    const opts={rect,lotRect:lot&&[lot[0],-lot[3],lot[2],-lot[1]],centre:[buildStage.centre[0],-buildStage.centre[1]],radiusFt:buildStage.radius,tier,lawnColour:lawnColour(getLawnMaterial()),mix};
     // A new callable invalidates terrain's cache when authored grade changes.
     const h=neighbourhoodHeight(data,rect,edgeHeight);
     // Garage samples may fall between the quantised perimeter samples.
     const reuse=typesComplete&&!kitsRetryDue()&&builtPayload===data&&shellsKey===nextShellsKey&&builtStyle===styleKey(data)
       &&garageSamples.every(([x,y,grade])=>garageHeight(h,x,y)===grade)
-      ? group.children.filter(o=>o.name.startsWith('neighbourhood-house-')||['neighbourhood-shrubs','neighbourhood-woods'].includes(o.name)) : [];
+      ? group.children.filter(o=>o.name.startsWith('neighbourhood-house-')||o.name==='neighbourhood-shrubs'||woodMixKey===builtWoodMixKey&&(o.name==='neighbourhood-woods'||o.userData.woodNear)) : [];
     function add(geo,name) {const m=material(name==='roofs'?'roof':'neighbourhood-'+name),o=tag(new THREE.Mesh(geo,m));o.name='neighbourhood-'+name;local.add(o);return o;}
     // Cache results are read-only. Protect a shared live geometry on cancellation,
     // and retire replaced terrain at adoption rather than retaining old surfaces.
@@ -307,7 +315,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       sweep();
       group.visible=!hidden;if(!hiddenDepth)scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=data;
       measured.shellsMs=performance.now()-started;metrics=measured;
-      builtStyle=styleKey(data);builtFrontTrees=frontTrees;
+      builtStyle=styleKey(data);builtFrontTrees=frontTrees;builtWoodMixKey=woodMixKey;
       typesComplete=!kit||tier==='low'||!!reuse.length||!records.length;
       onChange(handle); // Every house has a shell before any type starts.
       if(pendingPlants?.count) {
@@ -319,7 +327,17 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           await wait();if(!current())return;
           try {
             const trees=tag(woodMesh(plants,atlas));trees.receiveShadow=true;
-            group.add(trees);group.updateMatrixWorld(true);measured.woodsBakeMs=atlas.bakeMs;measured.woodsPlants=plants.count;onChange(handle);
+            group.add(trees);group.updateMatrixWorld(true);measured.woodsBakeMs=atlas.bakeMs;measured.woodsPlants=plants.count;
+            const nearTrees=mountNearTrees(trees,{tier,rect:opts.lotRect,tag,buildModel:buildNearTree,
+              wait:()=>later(()=>isGestureActive()||isPaused(),()=>!stopped&&trees.parent===group),
+              canBuild:()=>!isGestureActive()&&!isPaused(),
+              onChange(controller){if(stopped||trees.parent!==group)return;group.updateMatrixWorld(true);measured.nearTrees=controller.stats;onChange(handle);}});
+            Object.defineProperty(trees.userData,'woodNearTrees',{value:nearTrees});
+            nearTreeController=nearTrees;
+            measured.nearTrees=nearTrees.stats;
+            // A subscriber may synchronously dispose the view on this event.
+            // Install the card's owner first so that disposal also cancels it.
+            onChange(handle);
           } catch(error) {measured.woodsError=String(error?.message||error);}
         }).catch(error=>{measured.woodsError=String(error?.message||error);});
       }
@@ -382,7 +400,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           }
           // Nine fixed type slots (trim, door, garage, two glass and porch
           // finishes), plus the existing terrain/road/shell/plant draws.
-          const existing=Number(!!pendingPlants?.count&&!group.getObjectByName('neighbourhood-woods'))+group.children.filter(o=>o.isMesh&&(o.isInstancedMesh?o.count>0:o.geometry.drawRange.count>0)).length;
+          const existing=Number(!!pendingPlants?.count&&!group.getObjectByName('neighbourhood-woods'))+group.children.filter(o=>o.isMesh&&!o.userData.woodNear&&(o.isInstancedMesh?o.count>0:o.geometry.drawRange.count>0)).length;
           const aliases=materialAliases(finishes,22-existing-9);
           controller=createTypeBatches({assign,records,height:h,materialFor:typeMaterial,aliases,tag});typeBatches=controller;garageSamples=[];
           for(const type of planned) {
@@ -447,8 +465,9 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     },
     setWireframe(value){hidden=!!value;group.visible=!hidden;},
     setNightGlow(value){nightGlow=Math.max(0,Number.isFinite(value)?value:0);const m=materials.get('opening-lit')?.material;if(m)m.emissiveIntensity=nightGlow;for(const value of materials.values())if(value.glow)value.material.emissiveIntensity=nightGlow;},
+    update(camera){nearTreeController?.update(camera);},
     counts(){let draws=0,triangles=0;const programs=new Set();group.traverse(o=>{
-      if(!o.isMesh)return;if(o.isBatchedMesh)o.userData.textureUnits=textureUnits(o.material);const count=o.isInstancedMesh?o.count:1;
+      if(!o.isMesh||o.userData.woodNear&&!o.visible)return;if(o.isBatchedMesh)o.userData.textureUnits=textureUnits(o.material);const count=o.userData.woodNear?o.userData.activeNearTrees:o.isInstancedMesh?o.count:1;
       const n=o.isBatchedMesh?o.userData.triangles*3:Math.min(o.geometry.drawRange.count,o.geometry.index?.count??o.geometry.attributes.position.count);
       if(count&&n){draws++;programs.add(o.material);triangles+=n/3*count;}
     });return {draws,triangles,programs:programs.size};},

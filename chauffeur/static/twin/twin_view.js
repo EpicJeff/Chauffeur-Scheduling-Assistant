@@ -1203,6 +1203,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     cloudShadow.frame(performance.now()/1000);
     if(timeLook)timeLook.sun=timeLook.sunClear*cloudShadow.centre();
     viewing?.update(performance.now());
+    neighbourhood?.update(camera);
     applyIndoorSky();
     view.levels?.draw();
     view.cars?.draw();
@@ -4402,6 +4403,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           return neighbourMaterials.get(key);
         };
         neighbourhood = mountNeighbourhood(scene, {plan,kit,tier,stage:stageForPlan(plan),
+          getWoodContext:()=>({latitude:site?.source==='default'?undefined:site?.lat,plants:(plan.site?.planting||[]).map(p=>{
+            const species=plantSpeciesMap()[p.species];
+            return species?{...p,base:species.base,kind:species.kind}:p;
+          })}),
           materialFor(id,role) {
             const m=materialSlot({id},role,kit,tier,neighbourMaterials,neighbourRole);
             // Swept neighbourhood materials must also leave the provider cache so

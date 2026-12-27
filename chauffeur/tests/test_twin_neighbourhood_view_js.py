@@ -295,7 +295,10 @@ await check('same stamp reload adopts refresh envelope without builders or dispo
  globalThis.requestIdleCallback=fn=>{idleTasks++;setTimeout(fn,0);};
  const v=mount(null,{fetchData:async()=>next,onChange:()=>changes++});
  try{
-  await v.ready;const old=v.group.children.slice(),tasks=idleTasks;let disposed=0;
+  await v.ready;
+  // Observe reload after the initial idle near-model work has settled too.
+  await v.group.getObjectByName('neighbourhood-woods')?.userData.woodNearTrees?.ready;
+  const old=v.group.children.slice(),tasks=idleTasks;let disposed=0;
   for(const o of old){o.geometry.addEventListener('dispose',()=>disposed++);o.material.addEventListener('dispose',()=>disposed++);}
   next={...structuredClone(next),refresh:{running:true,error:null,at:'2026-12-11T01:00:00Z'}};
   assert.equal(await v.reload(),true);assert.equal(v.data,next);assert.equal(changes,3,'shells, idle woods, then refresh envelope notify consumers');
@@ -891,6 +894,39 @@ await check('dense typed budgets measured at every candidate distance on high an
  assert.equal(NEAR_FT,100,'lot-edge reach stays 100 ft; NEAR_MAX now bounds density');
  console.log('CHOSEN_NEAR_FT '+NEAR_FT);
  for(const fixture of ['small','mixed']){const chosen=results.find(r=>r.fixture===fixture&&r.tier==='high'&&r.nearFt===NEAR_FT);assert.ok(chosen.houseTriangles<350000&&chosen.totalTriangles<450000&&chosen.draws<30);assert.equal(chosen.twinHouses,NEAR_MAX);}
+});
+
+await check('near woods mount after cards, keep house counts separate, and dispose on rebuild; planting alone waits',async()=>{
+ let plants=Array.from({length:3},()=>({preset:'Oak Large'})),calls=0;
+ const v=mount(fixture(),{getWoodContext:()=>({latitude:41,plants}),buildNearTree:async look=>{
+  calls++;return {triangles:12,parts:[{geometry:new THREE.BoxGeometry(),material:new THREE.MeshStandardMaterial({name:look.id})}]};
+ }});
+ await v.ready;
+ let card=v.group.getObjectByName('neighbourhood-woods');await card.userData.woodNearTrees.ready;
+ const controller=card.userData.woodNearTrees;assert.ok(calls>0&&calls<=3);assert.ok(controller.candidates.length<=24);
+ const houses=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-')),houseCount=houses.length;
+ const camera=new THREE.PerspectiveCamera(38);camera.position.set(0,10,0);camera.updateMatrixWorld(true);v.group.updateMatrixWorld(true);v.update(camera);
+ assert.ok(controller.stats.swaps>0);assert.equal(v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-')).length,houseCount);
+ const before=v.counts();assert.equal(before.draws,6+controller.meshes.filter(m=>m.visible).length);
+ console.log('NEAR_VIEW',JSON.stringify({total:before,nearDraws:controller.meshes.filter(m=>m.visible).length,modelTriangles:controller.stats.triangles}));
+ let geos=0,mats=0,instances=0;const count=controller.meshes.length;
+ for(const mesh of controller.meshes){mesh.geometry.addEventListener('dispose',()=>geos++);mesh.material.addEventListener('dispose',()=>mats++);mesh.addEventListener('dispose',()=>instances++);}
+ plants=Array.from({length:3},()=>({base:'Pine Large',kind:'tree'}));
+ assert.equal(await v.setStage(stage,{plan:structuredClone(plan)}),true);assert.equal(v.group.getObjectByName('neighbourhood-woods'),card);assert.equal(geos,0);
+ assert.equal(await v.setStage({...stage,radius:440}),true);const next=v.group.getObjectByName('neighbourhood-woods');assert.notEqual(next,card);
+ assert.equal(geos,count);assert.equal(mats,count);assert.equal(instances,count);assert.equal(card.parent,null);
+ await next.userData.woodNearTrees.ready;v.dispose();assert.equal(next.userData.woodNearTrees.meshes.length,0);assert.equal(v.group.children.length,0);
+});
+
+await check('disposing synchronously as cards arrive cancels their near builder before it allocates',async()=>{
+ let builds=0,geos=0,mats=0,releases=0;
+ const v=mount(fixture(),{buildNearTree:async()=>{builds++;throw Error('disposed view built a tree');},
+  acquireWoods:()=>({ready:Promise.resolve(testAtlas),release(){releases++;}}),
+  onChange(handle){const card=handle.group.getObjectByName('neighbourhood-woods');if(!card)return;
+   card.geometry.addEventListener('dispose',()=>geos++);card.material.addEventListener('dispose',()=>mats++);handle.dispose();
+  }});
+ await v.ready;await new Promise(r=>setTimeout(r,20));
+ assert.equal(builds,0);assert.equal(geos,1);assert.equal(mats,1);assert.equal(releases,1);assert.equal(v.group.children.length,0);assert.equal(v.group.parent,null);
 });
 
 console.log(`${passed}/${passed+failed} passed`);if(failed)process.exit(1);
