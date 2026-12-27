@@ -241,7 +241,7 @@ const apertureClearances=(before,body,id)=>{
  const roofExceptions={
   'mid_century_b|upper-left-tall|house-flat': .65,
   'mid_century_b|upper-right-tall|house-flat': .65,
-  'mid_century_a|clerestory|left-flat': .12,
+  'mid_century_a|clerestory|left-flat': .615,
   'suburban_1990s_c|dormer-triple|front-dormer':.5,
   'suburban_1990s_e|upper-small-left|body-main':0,
   'suburban_1990s_e|upper-small-right|body-main':0

@@ -71,6 +71,14 @@
     [
       "buildings",
       0,
+      "levels",
+      2,
+      "materials",
+      "siding"
+    ],
+    [
+      "buildings",
+      0,
       "walls",
       4,
       "faces",
@@ -242,16 +250,8 @@
                 -15.85
               ],
               [
-                23.8,
-                -15.85
-              ],
-              [
-                23.8,
-                0.15
-              ],
-              [
                 11.4,
-                0.15
+                -15.85
               ],
               [
                 11.4,
@@ -260,6 +260,35 @@
               [
                 -23.8,
                 17.35
+              ]
+            ]
+          },
+          {
+            "id": "storage",
+            "elevation": 0,
+            "ceiling": 8.4,
+            "materials": {
+              "siding": {
+                "id": "brick_painted",
+                "color": "#32383e"
+              }
+            },
+            "outline": [
+              [
+                15.55,
+                -15.85
+              ],
+              [
+                23.8,
+                -15.85
+              ],
+              [
+                23.8,
+                0.15
+              ],
+              [
+                15.55,
+                0.15
               ]
             ]
           },
@@ -428,7 +457,7 @@
           },
           {
             "id": "storage-w0",
-            "level": "main",
+            "level": "storage",
             "from": [
               15.55,
               -15.85
@@ -467,7 +496,7 @@
           },
           {
             "id": "storage-w1",
-            "level": "main",
+            "level": "storage",
             "from": [
               23.8,
               -15.85
@@ -506,7 +535,7 @@
           },
           {
             "id": "storage-w2",
-            "level": "main",
+            "level": "storage",
             "from": [
               23.8,
               0.15
@@ -545,7 +574,7 @@
           },
           {
             "id": "storage-w3",
-            "level": "main",
+            "level": "storage",
             "from": [
               15.55,
               0.15
@@ -983,20 +1012,6 @@
             "grille": "none",
             "grille_rows": 1,
             "grille_cols": 1,
-            "at": 6.805,
-            "id": "main-w1-1-estimate",
-            "why": "Estimated single bay at the original side or rear window station.",
-            "wall": "main-w1"
-          },
-          {
-            "kind": "window",
-            "width": 3.5,
-            "sill": 2.9,
-            "head": 6.7,
-            "window_type": "picture",
-            "grille": "none",
-            "grille_rows": 1,
-            "grille_cols": 1,
             "at": 26.195,
             "id": "main-w1-2-estimate",
             "why": "Estimated single bay at the original side or rear window station.",
@@ -1109,7 +1124,7 @@
             },
             {
               "id": "storage-flat",
-              "level": "main",
+              "level": "storage",
               "kind": "flat",
               "rect": [
                 15.55,
@@ -1177,7 +1192,7 @@
           {
             "id": "storage-floor",
             "name": "Storage",
-            "level": "main",
+            "level": "storage",
             "polygon": [
               [
                 15.55,

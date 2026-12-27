@@ -204,7 +204,8 @@ function eichlerCourt(source, body, fit) {
 }
 
 function hollinHillsFront(source, body, fit) {
- const [lower,upper]=body.levels;
+ const lower=body.levels.find(level=>level.id==='main');
+ const upper=body.levels.find(level=>level.id==='upper');
  const street=Math.min(...upper.outline.map(([,y])=>y))-20;
  const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
  const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));

@@ -792,7 +792,9 @@ def main():
     # Raised-ranch B adds 27 wall rays and removes 14 band rays across its fits.
     # Mid-century B removes 39 wall rays per case across three depth fits
     # and two demo lots. Mid-century A contributes the same rays as before.
-    assert totals == ((171630, 37104, 35016, 31776) if args.full else (70077, 16248, 15423, 31776))
+    # Splitting B's storage level and dropping its stair-side window changes
+    # the five B cases by -60 wall rays and -22 band rays in each roster.
+    assert totals == ((171570, 37104, 35016, 31754) if args.full else (70017, 16248, 15423, 31754))
     # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
     # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
     # from its shorter cross roof. They lose 220 lap-rim triangles: -244 from

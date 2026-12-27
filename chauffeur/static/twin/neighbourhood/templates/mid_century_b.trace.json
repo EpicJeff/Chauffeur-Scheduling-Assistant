@@ -51,16 +51,8 @@
           1.5
         ],
         [
-          47.6,
-          1.5
-        ],
-        [
-          47.6,
-          17.5
-        ],
-        [
           35.2,
-          17.5
+          1.5
         ],
         [
           35.2,
@@ -73,6 +65,35 @@
       ],
       "elevation": 0,
       "ceiling": 8.6,
+      "materials": {
+        "siding": {
+          "id": "brick_painted",
+          "color": "#32383e"
+        }
+      }
+    },
+    {
+      "id": "storage",
+      "outline": [
+        [
+          39.35,
+          1.5
+        ],
+        [
+          47.6,
+          1.5
+        ],
+        [
+          47.6,
+          17.5
+        ],
+        [
+          39.35,
+          17.5
+        ]
+      ],
+      "elevation": 0,
+      "ceiling": 8.4,
       "materials": {
         "siding": {
           "id": "brick_painted",
@@ -136,7 +157,7 @@
     },
     {
       "id": "storage",
-      "level": "main",
+      "level": "storage",
       "outline": [
         [
           39.35,
@@ -231,7 +252,7 @@
     {
       "id": "storage-floor",
       "name": "Storage",
-      "level": "main",
+      "level": "storage",
       "polygon": [
         [
           39.35,
@@ -580,19 +601,6 @@
         "grille": "none",
         "grille_rows": 1,
         "grille_cols": 1,
-        "at": 6.805,
-        "id": "main-w1-1-estimate",
-        "why": "Estimated single bay at the original side or rear window station."
-      },
-      {
-        "kind": "window",
-        "width": 3.5,
-        "sill": 2.9,
-        "head": 6.7,
-        "window_type": "picture",
-        "grille": "none",
-        "grille_rows": 1,
-        "grille_cols": 1,
         "at": 26.195,
         "id": "main-w1-2-estimate",
         "why": "Estimated single bay at the original side or rear window station."
@@ -624,7 +632,7 @@
     },
     {
       "id": "storage-flat",
-      "level": "main",
+      "level": "storage",
       "kind": "flat",
       "rect": [
         39.35,
@@ -723,7 +731,7 @@
     "Window proportions, frame thickness and plate datums are photo estimates. The lower front has nine bays with the entry in bay eight. The two upper banks each have three bays and a wider centre joint.",
     "The storage block is estimated at 8.25 by 16 ft. Its deck and bridge land on the side stair and keep the outer rail. The pergola is omitted because no open slat roof is supported.",
     "Dark grey painted running-bond brick approximates painted block; charcoal board-and-batten approximates grooved plywood. The source does not show the roof covering or the unphotographed windows.",
-    "Four lower side and rear windows are estimated at the previous stations, matching the size of the other side windows. The stair-facing storage wall is blank.",
+    "Three lower side and rear windows are estimated at the previous stations, matching the size of the other side windows. The walls beside the stair are blank up to the bridge.",
     "Derived opening derived-patio-main-w2 on main-w2: rule, not photo evidence."
   ],
   "class": "L",

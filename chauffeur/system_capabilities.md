@@ -4,11 +4,11 @@
 
 **v2.499.1230 (2026-12-26, node tests incl. a new mid-century gate, template-set, wall-coverage, roof-drainage, coplanar and gable-detail gates over every traced template, plus template street bakes; manager look in Chrome on the demo street against the source photos; NOT device-verified): two mid-century neighbours traced from real houses.**
 
-- **`mid_century_a`** (Eichler, 13,166 triangles): one storey, flat-roofed wings either side of an open front gable over a glazed entry court, a clerestory strip under the left eave, an orange door and a garage. **`mid_century_b`** (Hollin Hills, 14,906 triangles): a two-storey flat-roofed box with a projecting upper storey, window walls on both floors, and a storage block with a railed deck and an outside stair. Lots given the mid-century kit pick one of the two and stretch it to the map outline, as with the other traced styles.
+- **`mid_century_a`** (Eichler, 13,166 triangles): one storey, flat-roofed wings either side of an open front gable over a glazed entry court, a clerestory strip under the left eave, an orange door and a garage. **`mid_century_b`** (Hollin Hills, 15,448 triangles): a two-storey flat-roofed box with a projecting upper storey, window walls on both floors, and a storage block with a railed deck and an outside stair. Lots given the mid-century kit pick one of the two and stretch it to the map outline, as with the other traced styles.
 - **Open gable over a porch.** In the street bake a roof section with an explicit `gable_ends: open` over a porch stays open, so the court is seen through the gable. The household's own house does not change.
-- **Derived windows.** The compiler measures window spacing between distinct stations, so stacked panes no longer count as separate windows.
-- **Estimates, not photo evidence:** b's side and rear windows, a's rear wall, and both roof coverings.
-- **Known gaps.** Omitted because no plan feature expresses them: a's exposed beam tails and the open sky over the front of its court; b's pergola and soffit lights. A traced house without a garage, such as b, gets no drive or parking pad.
+- **Derived windows.** The compiler measures window spacing between distinct stations (to 0.01 ft), so stacked panes no longer count as separate windows.
+- **Estimates, not photo evidence:** for both houses, heights, opening sizes and roof covering. For a: the rear wall, both side clerestories behind the front bays and the garage's right side window. For b: the side and rear windows, the storage block's size and rear window, and the run of the outside stair. b's wall beside the stair is blank, as in the photo.
+- **Known gaps.** Omitted because no plan feature expresses them: a's exposed beam tails and the open sky over its court beyond the roofed front bay; b's pergola and soffit lights. A traced house without a garage, such as b, gets no drive or parking pad.
 
 **v2.499.1229 (2026-12-26, Python tests and free replays of four saved rebuilds of the owner's house, NOT device-verified): the interior wall check accepts a neighbour read slightly off square, and flags the right wall at a doorway.**
 

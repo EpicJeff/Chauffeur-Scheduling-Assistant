@@ -283,8 +283,13 @@ def derive_openings(trace):
         # between the panes would collapse the side and rear spacing.
         gaps = []
         for wall in walls:
-            stations = sorted({o['at'] for w, o in front if w['id'] == wall['id']})
-            gaps.extend(b - a for a, b in zip(stations, stations[1:]))
+            # Quantize the station key only so distinct panes do not change
+            # the spacing measured from their authored coordinates.
+            stations = {}
+            for station in sorted(o['at'] for w, o in front if w['id'] == wall['id']):
+                stations.setdefault(round(station, 2), station)
+            positions = list(stations.values())
+            gaps.extend(b - a for a, b in zip(positions, positions[1:]))
         rhythms[level] = median(gaps) if gaps else original['width']+1
 
     def unit(w):

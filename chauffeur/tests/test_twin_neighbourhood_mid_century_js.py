@@ -75,7 +75,7 @@ function deckRim(body,cast) {
    const y=wall.from[1]+(wall.to[1]-wall.from[1])*u/length;
    for(const depth of [.08,.16,.24]){
     // The stair guard can occlude the finish on the passage side.
-    const h=cast(x-dx,y-dy,flat.plate-depth,dx,dy,0,i===3?'stair:rail':null);
+    const h=cast(x-dx,y-dy,flat.plate-depth,dx,dy,0,hit=>i!==3||partAt(hit)!=='stair:rail');
     const finish=h?.object.geometry.userData.slot;
     if(partAt(h)!=='fascia'||finish?.accent!=='#efefeb')
      misses.push({i,u,depth,part:partAt(h),finish});
@@ -85,9 +85,113 @@ function deckRim(body,cast) {
  assert.equal(misses.length,0,JSON.stringify(misses.slice(0,5)));
 }
 
+
+// The trace loops run counterclockwise. Check the authored right face without
+// consulting the level outline that the generator uses to select that face.
+function exteriorFinishes(body,cast) {
+ const misses=[];
+ for(const wall of body.walls.filter(w=>w.exterior)){
+  const length=wallLength(wall);
+  const axis=wall.to.map((v,k)=>(v-wall.from[k])/length);
+  const out=[axis[1],-axis[0]];
+  const level=body.levels.find(l=>l.id===wall.level);
+  const openings=body.openings.filter(o=>o.wall===wall.id);
+  const finish=wall.faces?.right||wall.materials?.siding||level.materials?.siding||body.materials.siding;
+  const probe=(at,z,filter)=>{
+   const point=wall.from.map((v,k)=>v+axis[k]*at+out[k]*(wall.thickness/2+.3));
+   return cast(...point,z+level.elevation,-out[0],-out[1],0,h=>h.distance/ft<.38&&filter(h));
+  };
+  // Use exposed wall between apertures, or a low/high patch above or below them.
+  const stations=[.27,length-.27,length/2,...openings.map(o=>o.at)];
+  const heights=[.04,1.35,2.35,4.45,7.75,8.2,8.45];
+  const hasFinish=heights.some(z=>stations.some(at=>{
+    const h=probe(at,z,h=>['wall_skin','batten'].includes(partAt(h)));
+    const slot=h?.object.geometry.userData.slot;
+    return slot?.id===finish.id&&(!finish.accent||slot.accent===finish.color);
+   }));
+  if(!hasFinish)misses.push(wall.id+' '+finish.id);
+  for(const o of openings){
+   const casing=[.045,.1,.18,.25].some(d=>probe(o.at,o.head+d,h=>partAt(h)==='casing'));
+   if(!casing)misses.push(o.id+' casing');
+  }
+ }
+ assert.deepEqual(misses,[]);
+}
+
+function* bakedTriangles(source,accept) {
+ for(const g of Object.values(source)){
+  const p=g.attributes.position;
+  for(const range of g.userData.partRanges){
+   if(!accept(range.kind))continue;
+   for(let i=range.start;i<range.start+range.count;i+=3){
+    yield [i,i+1,i+2].map(j=>{
+     const k=g.index.getX(j);
+     return [p.getX(k)/ft,-p.getZ(k)/ft,p.getY(k)/ft];
+    });
+   }
+  }
+ }
+}
+
+const bounds=points=>[0,1,2].map(k=>{
+ const values=points.map(p=>p[k]);
+ return [Math.min(...values),Math.max(...values)];
+});
+const overlaps=(a,b)=>a.every(([lo,hi],k)=>hi>b[k][0]+1e-4&&lo<b[k][1]-1e-4);
+const guard=kind=>kind==='porch-sides-frame'||kind==='porch-sides-lower';
+const stairPart=kind=>kind?.startsWith('stair:');
+
+function deckGuards(body,cast) {
+ const deck=body.porches[0];
+ // Edges 0, 1, 2 and 5 are exposed. Edge 3 abuts the house and 4 is
+ // the stair entry; hard-code their roles so deleting a guard cannot exempt it.
+ for(const index of [0,1,2,5]){
+  const a=deck.polygon[index],b=deck.polygon[(index+1)%deck.polygon.length];
+  const length=Math.hypot(b[0]-a[0],b[1]-a[1]);
+  const dx=(b[1]-a[1])/length,dy=(a[0]-b[0])/length;
+  for(const f of [.2,.4,.6,.8]){
+   const x=a[0]+f*(b[0]-a[0]),y=a[1]+f*(b[1]-a[1]);
+   assert.ok([2.85,2.95,3,3.05].some(z=>cast(x+dx*.5,y+dy*.5,deck.floor+z,-dx,-dy,0,
+    h=>h.distance/ft<.8&&guard(partAt(h)))), 'missing deck guard on edge '+index+' at '+f);
+  }
+ }
+}
+
+function stairLandings(body,cast) {
+ const deck=body.porches[0],stair=deck.stairs[0];
+ const [x,y]=stair.at;
+ const rise=deck.floor/Math.ceil(deck.floor/(stair.riser_in/12));
+ const tread=stair.tread_in/12;
+ const run=(Math.ceil(deck.floor/(stair.riser_in/12))-1)*tread;
+ for(const fraction of [-.499,-.25,0,.25,.499]){
+  const across=x+stair.width_ft*fraction;
+  for(const [station,height] of [[y-run+tread/2,rise],[y+tread/2,deck.floor]]){
+   const hit=cast(across,station,height+1,0,0,-1,h=>partAt(h)==='stair:tread');
+   assert.ok(hit&&Math.abs(hit.point.y/ft-body.base-height)<.1,
+    'stair tread at '+station+' across '+fraction+' should be '+height);
+  }
+  const bridge=cast(across,y+tread/2,deck.floor+1,0,0,-1,h=>partAt(h)==='porch-floor');
+  assert.ok(bridge&&Math.abs(bridge.point.y/ft-body.base-deck.floor)<.1,'bridge meets the top tread');
+ }
+}
+
+function stairOpeningClearance(body,source) {
+ const stairBounds=bounds([...bakedTriangles(source,stairPart)].flat());
+ stairBounds[2][0]=body.base;
+ const openingParts=new Set(['casing','window_frame','pane','glass','door','door_frame','slider']);
+ const deck=body.porches[0];
+ const [a,b]=[deck.polygon[3],deck.polygon[4]];
+ const bridgeBounds=[[a[0],deck.polygon[5][0]],[b[1],a[1]],
+  [body.base+deck.floor-.5,body.base+deck.floor]];
+ const railBounds=[...bakedTriangles(source,guard)].map(bounds);
+ const collisions=[...bakedTriangles(source,kind=>openingParts.has(kind))]
+  .map(bounds).filter(box=>[stairBounds,bridgeBounds,...railBounds].some(volume=>overlaps(box,volume)));
+ assert.equal(collisions.length,0,'opening geometry in the stair or bridge volume');
+}
+
 for(const template of input.templates){
  const id=template.id;
- for(const fit of [0,-1,1]){
+ for(const fit of [0,-1,-.5,-.15,1]){
   const plan=T.stretchPlan(template.plan,template.elastic,[0,fit*T.axisLimit(template,'y')*template.depth_ft]);
   for(const path of template.accent_finishes||[]){
    path.reduce((record,key)=>record[key],plan).accent=true;
@@ -96,12 +200,59 @@ for(const template of input.templates){
   const bake=await bakeType({...plan,neighbourhoodType:{id,own:true}},input.kit,'high');
   const source=bake.source,material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
   const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
-  const cast=(x,y,z,dx,dy,dz,ignore=null)=>new THREE.Raycaster(
+  const cast=(x,y,z,dx,dy,dz,accept=()=>true)=>new THREE.Raycaster(
    new THREE.Vector3(x*ft,(z+body.base)*ft,-y*ft),
    new THREE.Vector3(dx,dz,-dy).normalize()
-  ).intersectObjects(meshes,false).find(hit=>partAt(hit)!==ignore);
+  ).intersectObjects(meshes,false).find(accept);
   console.log(id,fit,'triangles',meshes.reduce((n,m)=>n+m.geometry.index.count/3,0),'draws',meshes.length);
   try{
+   await test(id+' '+fit+' exterior finishes and casings',()=>exteriorFinishes(body,cast));
+   if(fit===-.5||fit===-.15)continue;
+   if(id==='mid_century_b'){
+    await test(id+' '+fit+' deck guards',()=>deckGuards(body,cast));
+    await test(id+' '+fit+' stair landings',()=>stairLandings(body,cast));
+    await test(id+' '+fit+' stair opening clearance',()=>stairOpeningClearance(body,source));
+    await test(id+' '+fit+' stair-facing storage and open ground',()=>{
+     const storage=body.levels.find(l=>l.id==='storage');
+     assert.equal(storage.elevation,0);
+     const main=body.walls.find(w=>w.id==='main-w1');
+     const storageWall=body.walls.find(w=>w.id==='storage-w3');
+     const deck=body.porches[0], [x,y]=deck.stairs[0].at;
+     assert.ok(main.from[0]<x&&x<storageWall.from[0]);
+     assert.ok(y>storageWall.to[1]&&y<storageWall.from[1]);
+     for(const f of [.15,.4,.7,.9]){
+      const station=main.from[1]+(y-main.from[1])*f;
+      const ground=cast(x,station,.4,0,0,-1,h=>!stairPart(partAt(h)));
+      const cover=cast(x,station,.4,0,0,1,h=>!stairPart(partAt(h)));
+      assert.ok(!ground,'passage floor or slab');
+      assert.ok(!cover||cover.point.y/ft-body.base>deck.floor,'passage ceiling or deck extension');
+     }
+    });
+    await test(id+' '+fit+' missing guard control',()=>{
+     const withoutFront=(x,y,z,dx,dy,dz,accept)=>cast(x,y,z,dx,dy,dz,
+      h=>accept(h)&&Math.abs(-h.point.z/ft-body.porches[0].polygon[0][1])>.3);
+     assert.throws(()=>deckGuards(body,withoutFront),/missing deck guard on edge 0/);
+    });
+    await test(id+' '+fit+' lifted stair control',()=>{
+     const lifted=(x,y,z,dx,dy,dz,accept)=>{
+      const original=cast(x,y,z-.4,dx,dy,dz,h=>partAt(h)==='stair:tread'&&accept(h));
+      if(original)original.point.y+=.4*ft;
+      return original;
+     };
+     assert.throws(()=>stairLandings(body,lifted),/stair tread/);
+    });
+    await test(id+' '+fit+' restored window control',async()=>{
+     const retained=body.openings.find(o=>o.id==='main-w1-2-estimate');
+     const withWindow=structuredClone(plan);
+     withWindow.buildings[0].openings.push({...retained,id:'main-w1-1-estimate',at:6.805});
+     const control=await bakeType({...withWindow,neighbourhoodType:{id,own:true}},input.kit,'high');
+     try{
+      assert.throws(()=>stairOpeningClearance(body,control.source),/opening geometry/);
+     }finally{
+      for(const g of Object.values(control.source))g.dispose();
+     }
+    });
+   }
    await test(id+' '+fit+' flat roof clearance',()=>flatRoofClearance(source,body));
    await test(id+' '+fit+' derived opening heads',()=>{
     assert.deepEqual(body.openings.filter(o=>o.id.startsWith('derived-')&&o.head<6).map(o=>o.id),[]);
@@ -109,7 +260,9 @@ for(const template of input.templates){
      assert.ok(!body.openings.some(o=>o.wall==='storage-w3'),'storage return is blank');
      for(const wall of ['main-w1','main-w2']){
       const windows=body.openings.filter(o=>o.wall===wall&&o.kind==='window');
-      assert.deepEqual(windows.map(o=>[o.width,o.sill,o.head]),[[3.5,2.9,6.7],[3.5,2.9,6.7]]);
+      assert.deepEqual(windows.map(o=>[o.width,o.sill,o.head]),
+       Array.from({length:wall==='main-w1'?1:2},()=>[3.5,2.9,6.7]));
+      if(wall==='main-w1')assert.equal(windows[0].id,'main-w1-2-estimate');
      }
     }
    });
