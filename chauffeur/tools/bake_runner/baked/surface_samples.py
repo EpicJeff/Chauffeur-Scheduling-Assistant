@@ -70,31 +70,30 @@ def display_error(a, b):
 
 
 def chart_batches(candidates):
-    """Allocate deterministic sample counts from the measured house profile."""
-    groups = (
-        (640, 1536, [row for row in candidates if row.texels <= TINY_CHART_TEXELS]),
-        (128, 512, [row for row in candidates if row.texels > TINY_CHART_TEXELS]),
-    )
-    groups = [(minimum, cap, rows) for minimum, cap, rows in groups if rows]
-    # 7.1M texels * (1024 - 64) samples / (81 - 13) s, discounted
-    # for compact targets. Reserve CPU time and setup for each invocation.
-    # A constant, not this scene's own timings, as those would change the
-    # sample counts and so the baked bytes from run to run.
-    budget = int((6 - .75 - 1.75 * len(groups)) * 90_000_000)
-    for index, (minimum, cap, rows) in enumerate(groups):
-        allowance = int(.7 * budget) if index + 1 < len(groups) else budget
-        # Keep the most visible differences if the group's minimum will not fit.
-        chosen = []
-        texels = overhead = 0
-        for row in sorted(rows, key=lambda row: -row.error):
-            if minimum * (texels + row.bake_texels) + overhead + row.setup_cost <= allowance:
-                chosen.append(row.id)
-                texels += row.bake_texels
-                overhead += row.setup_cost
-        if chosen:
-            samples = min(cap, 64 * ((allowance - overhead) // (64 * texels)))
-            yield samples, sorted(chosen)
-            budget -= samples * texels + overhead
+    """Return sample passes and the count of charts that missed their target tier."""
+    tiers = (512, 2048, 8192)
+    target = 3 / 255
+    # Keep the setup and dispatch allowances in texel samples. Fixed costs
+    # keep the same scene on the same tiers regardless of wall-clock timing.
+    budget = int((24 - .75) * 90_000_000)
+    per_pass = int(1.75 * 90_000_000)
+    groups = {samples: [] for samples in tiers}
+    over_budget = 0
+    for row in sorted(candidates, key=lambda row: (-row.error * row.texels, row.id)):
+        need = BASE_SAMPLES * row.error / target**2
+        desired = next((i for i, samples in enumerate(tiers) if need <= samples), len(tiers) - 1)
+        for samples in reversed(tiers[:desired + 1]):
+            cost = samples * row.bake_texels + row.setup_cost
+            if not groups[samples]:
+                cost += per_pass
+            if cost <= budget:
+                groups[samples].append(row.id)
+                budget -= cost
+                over_budget += samples != tiers[desired]
+                break
+        else:
+            over_budget += 1
+    return [(samples, sorted(ids)) for samples, ids in groups.items() if ids], over_budget
 
 
 def bounce_visibility(raw, clean, covered):

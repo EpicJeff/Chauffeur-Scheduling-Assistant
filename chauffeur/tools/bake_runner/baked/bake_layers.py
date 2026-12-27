@@ -721,7 +721,8 @@ class CyclesBake:
         used, pooled = set(), set()
         mismatches = failed = 0
         passes = []
-        for samples, ids in chart_batches(candidates):
+        batches, over_budget = chart_batches(candidates)
+        for samples, ids in batches:
             selection = [targets[i] for i in ids]
             try:
                 extra, mask, packed = self._compact_surface(selection, samples, indirect)
@@ -759,6 +760,7 @@ class CyclesBake:
             passes.append(dict(samples=samples, charts=len(ids)))
         self.last_surface_resample = dict(resampledCharts=len(used), pooledCharts=len(pooled),
                                           coverageMismatches=mismatches, failedPasses=failed, passes=passes,
+                                          overBudget=over_budget,
                                           resampleSeconds=round(perf_counter() - started, 3))
         self.resampled = frozenset(used)
         return pooled

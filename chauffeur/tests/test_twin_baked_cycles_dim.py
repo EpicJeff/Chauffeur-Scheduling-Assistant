@@ -102,6 +102,58 @@ def check_cpu():
     print('Dim chart budget, visibility and rim checks passed.')
 
 
+def measure_shelf(folder):
+    import numpy as np
+    from bake_layers import CyclesBake, SceneExport
+    from pack_layers import pack_layer
+    from surface_samples import display, rect_slice
+
+    shelf = panel(0, 0, 0, .6, down=True)
+    shelf[..., 2] *= 2 / 3
+    reflector = panel(0, -2.2, 0, .2)
+    data = SceneExport(fixture(folder, 'shelf underside', shelf, [(0, 4, 4, 30)], blockers=reflector))
+    data.uv[:2, :, 1] = (data.uv[:2, :, 1] - 4 / 64) * (2 / 3) + 4 / 64
+    chart = data.info['charts'][0]
+    chart['rect'][3] = 24
+    bake = CyclesBake(data)
+    albedo, covered = bake.surface(1, 'color')
+    region = rect_slice(chart)
+    lit = covered[region]
+    assert 570 <= np.count_nonzero(lit) <= 660
+    spot = source([0, -.5, 0], 100, axis=[0, -1, 0], inner=.975, outer=.88)
+    bake.light('lamp', dict(samples=[spot]))
+
+    cycles = bake.scene.cycles
+    seed = cycles.seed
+    cycles.seed = seed ^ 128
+    reference, _ = bake.surface(4096, indirect=True)
+    cycles.seed = seed
+    level = float(reference[region][lit].mean())
+    assert .02 <= level <= .1, level
+    # With one chart of this size, the previous sampler always used 512.
+    with patch('bake_layers.chart_batches', return_value=([(512, [0])], 0)):
+        before, _ = bake.surface_layer('shelf at 512 samples', albedo, indirect=True)
+    after, _ = bake.surface_layer('shelf', albedo, indirect=True)
+    stats = bake.last_surface_resample
+    repeat, _ = bake.surface_layer('shelf repeat', albedo, indirect=True)
+    packed, repeated = pack_layer(after), pack_layer(repeat)
+    assert packed[:3] == repeated[:3] and packed[3].tobytes() == repeated[3].tobytes()
+
+    def blotch(values):
+        error = 255 * (display(values[region]) - display(reference[region])).mean(axis=-1)
+        # Average overlapping patches wholly inside the chart. This keeps
+        # spatially coherent error and suppresses single-texel sampling grain.
+        windows = np.lib.stride_tricks.sliding_window_view(error, (7, 7))
+        inside = np.lib.stride_tricks.sliding_window_view(lit, (7, 7)).all(axis=(-2, -1))
+        return float(np.sqrt(np.mean(windows[inside].mean(axis=(-2, -1))**2)))
+
+    old, new = blotch(before), blotch(after)
+    print(json.dumps(dict(check='lamp bounce shelf blotch', texels=int(lit.sum()), level=level, before=old, after=new,
+                          **stats)), flush=True)
+    assert stats['passes'] and stats['passes'][0]['samples'] > 512, stats
+    assert new <= .5 * old, (old, new)
+
+
 def calibrate(folder):
     import numpy as np
     from bake_layers import CyclesBake, ReadbackError, SceneExport
@@ -286,7 +338,9 @@ def calibrate(folder):
 
 if __name__ == '__main__':
     if '--' in sys.argv:
-        calibrate(Path(sys.argv[-1]))
+        folder = Path(sys.argv[-1])
+        measure_shelf(folder)
+        calibrate(folder)
     else:
         check_cpu()
         launch(__file__)

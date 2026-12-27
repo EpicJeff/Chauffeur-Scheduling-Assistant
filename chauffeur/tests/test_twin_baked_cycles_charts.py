@@ -11,6 +11,39 @@ from baked_cycles_fixture import BAKER, fixture, launch, panel, source
 sys.path.insert(0, str(BAKER))
 
 
+def sample_budget():
+    from itertools import permutations
+    from surface_samples import ChartCandidate, chart_batches
+
+    def row(chart_id, need, texels=20, *, bake_texels=None, setup=0):
+        return ChartCandidate(chart_id, texels, texels if bake_texels is None else bake_texels,
+                              need * (3 / 255)**2 / 64, setup)
+
+    candidates = [row(1, 512), row(2, 513), row(3, 2048), row(4, 2049), row(0, 512, 600), row(5, 20_000)]
+    assert chart_batches(candidates) == ([(512, [0, 1]), (2048, [2, 3]), (8192, [4, 5])], 0)
+    assert chart_batches([]) == ([], 0)
+
+    # The first chart wins on error times area, even with lower error per texel.
+    # Equal gains are decided by id. After those two picks, chart 3 can only fit
+    # at 512 and chart 4 cannot fit at all. Charge both target setup and bake area.
+    candidates = [row(1, 4096, 100, bake_texels=130_000, setup=20_000_000),
+                  row(2, 8192, 40, bake_texels=190_000, setup=20_000_000),
+                  row(3, 8192, 40, bake_texels=190_000, setup=20_000_000),
+                  row(4, 8192, 30, bake_texels=190_000, setup=20_000_000)]
+    for order in permutations(candidates):
+        passes, over_budget = chart_batches(order)
+        assert (passes, over_budget) == ([(512, [3]), (2048, [2]), (8192, [1])], 3)
+        cost = sum(samples * candidates[i-1].bake_texels + candidates[i-1].setup_cost
+                   for samples, ids in passes for i in ids)
+        assert cost <= (24 - .75 - 1.75 * len(passes)) * 90_000_000
+
+    # A new pass that looks cheap on rays alone must still pay dispatch.
+    first = row(0, 4096, 100, bake_texels=200_000)
+    costly = row(1, 512, bake_texels=1, setup=150_000_000)
+    assert chart_batches([first, costly]) == ([(8192, [0])], 1)
+    print('Small chart sample tiers, priority, demotion and budget checks passed.')
+
+
 def packing():
     import numpy as np
     from surface_samples import pack_rects, rect_slice, use_pooled
@@ -330,6 +363,12 @@ def measure_shadow(folder):
     np.testing.assert_allclose(new[0, 4:8, 20:24], reference[0, 4:8, 20:24], rtol=.02)
     assert not new[0, 4:8, 36:40].any()
 
+    bake.light('sky')
+    bake.surface_layer('sky under cover', albedo)
+    stats = bake.last_surface_resample
+    print(json.dumps(dict(check='sky samples', **stats)), flush=True)
+    assert stats['resampledCharts'] > 0, stats
+
 
 def measure_fade(folder):
     import numpy as np
@@ -392,5 +431,6 @@ if __name__ == '__main__':
         measure_bounce(folder)
         measure_shadow(folder)
     else:
+        sample_budget()
         packing()
         launch(__file__)
