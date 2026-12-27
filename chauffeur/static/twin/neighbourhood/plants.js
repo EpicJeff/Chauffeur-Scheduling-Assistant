@@ -50,7 +50,7 @@ export function woodPlacements(data,height,{radiusFt=450,tier='high',rect=height
       const id=hash(`${seed}:brush:${n}`),x=x0+(x1-x0)*rand(id),y=y0+(y1-y0)*rand(id^0xa721);
       if(Math.hypot(x-centre[0],y-centre[1])>radius||!contains(x,y,c))continue;
       const edge=edgeDistance(x,y,c),keep=rand(id^0x8223);
-      if(keep>(edge<30?.35+.65*noise(x,y):.12))continue;
+      if(keep>(edge<30?.35+.65*noise(x,y):tier==='low'?0:.12))continue;
       const look=noise(x-733,y+211)*.7+rand(id^0x83)*.3<.5?6:7,range=WOOD_LOOKS[look].height_ft;
       add({x,y,id,look,h:range[0]+(range[1]-range[0])*rand(id^0x383),edge,seed:rand(id^0x777)});
     }
