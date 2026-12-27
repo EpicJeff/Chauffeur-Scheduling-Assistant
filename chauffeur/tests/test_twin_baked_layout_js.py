@@ -129,12 +129,15 @@ const bound = bakedAtlas(boundRoot, plan);
 const boundWall = bound.room.charts.find(chart => chart.mesh.name === west.name);
 assert.deepEqual(boundWall.receivers.map(part => [part.mesh.name, !!part.proxy]), [[west.name, false], [east.name, false]]);
 
-for (const [variant, wallCount, ceilingCount] of [['solid', 2, 2], ['door', 1, 2], ['short', 1, 1]]) {
+const footprint = [[7.75, 0], [8.25, 0], [8.25, 8.25], [7.75, 8.25]];
+for (const [variant, wallCount, ceilingCount, fields] of [['solid', 2, 2], ['buried', 3, 2], ['door', 1, 2], ['short', 1, 1, {height: 7}],
+    ['exterior', 2, 2, {exterior: true}], ['hairline', 2, 2, {height: 7.99}], ['roof gap', 2, 2, {height: 7.92}],
+    ['footprint', 2, 2, {footprint}], ['reversed footprint', 2, 2, {footprint: [...footprint].reverse()}]]) {
     const withWall = structuredClone(plan), b = withWall.buildings[0];
     b.position = [0, 0];
     b.levels[0].outline = [[0, 0], [16, 0], [16, 8], [0, 8]];
     b.walls = [{id: 'partition', level: 'L1', from: [8, 0], to: [8, 8.25], thickness: .5,
-        height: variant === 'short' ? 7 : 8, exterior: false}];
+        height: 8, exterior: false, ...fields}];
     // The notch reaches the adjoining wall so the vertical border includes
     // exposed space below the door head and solid above it.
     if (variant === 'door') b.openings = [{id: 'door', wall: 'partition', kind: 'door', at: 7.25, width: 2,
@@ -142,6 +145,21 @@ for (const [variant, wallCount, ceilingCount] of [['solid', 2, 2], ['door', 1, 2
     const twin = buildTwin(withWall, input.kit, 'high', {viewing: true});
     await twin.ready;
     const f = openPlan();
+    if (variant === 'buried') {
+        // A diagonal cuts the strip inside the partition into two slivers.
+        // They become one chart, apart from the walls on either side.
+        const [left, right] = f.children;
+        left.geometry = new THREE.PlaneGeometry(7.75, 8).translate(3.875, 4, -8);
+        right.geometry = new THREE.PlaneGeometry(7.75, 8).translate(12.125, 4, -8);
+        for (const points of [[7.75, 0, -8, 8.25, 0, -8, 7.75, 8, -8], [8.25, 0, -8, 8.25, 8, -8, 7.75, 8, -8]]) {
+            const sliver = left.clone();
+            sliver.name = 'sliver';
+            sliver.geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(points, 3))
+                .setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
+            sliver.geometry.computeVertexNormals();
+            f.add(sliver);
+        }
+    }
     twin.root.updateMatrixWorld(true);
     twin.root.traverse(node => {
         if (!node.userData.bakePartitions) return;
@@ -155,6 +173,42 @@ for (const [variant, wallCount, ceilingCount] of [['solid', 2, 2], ['door', 1, 2
     const {room: {charts}} = bakedAtlas(f, withWall);
     assert.equal(charts.filter(c => c.mesh.name !== 'ceiling').length, wallCount, variant);
     assert.equal(charts.filter(c => c.mesh.name === 'ceiling').length, ceilingCount, variant);
+}
+
+{
+    // Generated houses: a garage behind an exterior wall, and two buildings
+    // that touch. Neither ceiling nor floor may be one chart across the wall.
+    const box = (id, x0, x1) => [[[x0, 0], [x1, 0]], [[x1, 0], [x1, 10]], [[x1, 10], [x0, 10]], [[x0, 10], [x0, 0]]]
+        .map(([from, to], i) => ({id: id + i, level: 'L1', from, to, thickness: .5, exterior: true}));
+    const poly = (x0, x1) => [[x0, 0], [x1, 0], [x1, 10], [x0, 10]];
+    const house = (id, x0, x1, rooms) => ({id, position: [0, 0], walls: box(id, x0, x1),
+        levels: [{id: 'L1', elevation: 0, ceiling: 9, outline: poly(x0, x1)}],
+        rooms: rooms.map(([a, b]) => ({id: `${id}-${a}`, level: 'L1', polygon: poly(a, b)}))});
+    const garage = house('house', 0, 20, [[0, 10], [10, 20]]);
+    garage.walls.push({id: 'between', level: 'L1', from: [10, 0], to: [10, 10], thickness: .5, exterior: true});
+    for (const [name, built] of Object.entries({garage: {buildings: [garage]},
+        touching: {buildings: [house('a', 0, 10, [[0, 10]]), house('b', 10, 20, [[10, 20]])]}})) {
+        const twin = buildTwin(built, input.kit, 'high', {viewing: true});
+        await twin.ready;
+        const {room: {charts}} = bakedAtlas(twin.root, built), sides = {};
+        for (const chart of charts) {
+            const reach = new Map(), v = new THREE.Vector3();
+            for (const part of [chart, ...(chart.proxies || []).filter(p => p.receiver)]) {
+                const kind = part.mesh.material.name;
+                if (kind !== 'ceiling' && kind !== 'floor') continue;
+                const {position} = part.mesh.geometry.attributes;
+                for (const face of part.faces) for (let k = 0; k < 3; k++) {
+                    v.fromBufferAttribute(position, 3 * face + k).applyMatrix4(part.mesh.matrixWorld).multiplyScalar(1 / .3048);
+                    if (Math.abs(v.x - 10) > 1) (reach.get(kind) || reach.set(kind, new Set()).get(kind)).add(v.x > 10);
+                }
+            }
+            for (const [kind, set] of reach) {
+                assert.equal(set.size, 1, `${name}: one ${kind} chart lies on both sides of the wall`);
+                (sides[kind] ||= new Set()).add([...set][0]);
+            }
+        }
+        assert.deepEqual(Object.values(sides).map(s => s.size), [2, 2], `${name}: ${Object.keys(sides)}`);
+    }
 }
 
 {

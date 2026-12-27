@@ -2551,7 +2551,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       holes = holes.filter(h => h.state !== 'ghost');
       const start = profile.footprint ? Math.min(...profile.footprint.map(p => p[0])) : -(profile.extendStart || 0);
       const end = profile.footprint ? Math.max(...profile.footprint.map(p => p[0])) : length + (profile.extendEnd || 0), offset = profile.offset || 0;
-      // Keep the generated partition volume for testing whether chart edges
+      // Keep the generated wall volume for testing whether chart edges
       // are exposed, including the height limits and holes cut below.
       const solid = profile.partition && !profile.cutaway ? {matrix: matrix.toArray(), footprint: profile.footprint ||
         [[start, offset - thickness / 2], [end, offset - thickness / 2],
@@ -3673,7 +3673,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         for (const [u0, u1] of spans) holes.push({ ...opening({ ...o, sill: o.sill + section.plate - l.elevation,
           head: o.head + section.plate - l.elevation }, at), u0, u1 });
       }
-      profile.partition = !w.exterior;
+      profile.partition = true;
       wall(wallFull[w.level] || local[w.level], w.from, w.to, l.elevation, w.thickness, top, holes, w.exterior, null, true, profile);
       if (viewing) {
         // Closed plain slabs, including opening notches. Built once;

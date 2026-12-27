@@ -4,6 +4,10 @@ import {DISTANCE, SAME_NORMAL, shareViewingCharts, viewingWallKind} from './rece
 const MIN_BORDER = .01; // metres
 const EDGE_DISTANCE = .0001;
 const PROBE = .001;
+// Walls stop up to an inch below a roof. A slot that low, or a sliver of open
+// border, does not show the two rooms' surfaces as one.
+const FLAT_PROBE = .05;
+const MIN_EXPOSED = .1;
 const CELL = 2;
 const EPS = 1e-7;
 
@@ -58,15 +62,21 @@ function partitionIndex(root) {
             const high = Math.max(...spans.map(span => Math.max(span[3], span[4])));
             const box = new Box3().setFromPoints(footprint.flatMap(([x, z]) =>
                 [low, high].map(y => new Vector3(x, y, z).applyMatrix4(world))));
-            index.add({box, into: world.invert(), footprint, spans});
+            const turn = footprint.reduce((sum, [x, z], i) => {
+                const [nx, nz] = footprint[(i + 1) % footprint.length];
+                return sum + x * nz - nx * z;
+            }, 0);
+            index.add({box, into: world.invert(), footprint: turn < 0 ? [...footprint].reverse() : footprint, spans});
         }
     });
     return index;
 }
 
-function exposedLength(index, edge, lo, hi) {
-    const point = t => edge.a.clone().addScaledVector(edge.direction, t).addScaledVector(edge.info.normal, PROBE);
-    const start = point(lo), end = point(hi), box = new Box3().setFromPoints([start, end]).expandByScalar(EPS);
+// The share of a segment on a surface that no wall stands in front of.
+function exposedShare(index, normal, from, to) {
+    const probe = Math.abs(normal.y) > .5 ? FLAT_PROBE : PROBE;
+    const [start, end] = [from, to].map(p => p.clone().addScaledVector(normal, probe));
+    const box = new Box3().setFromPoints([start, end]).expandByScalar(EPS);
     const covered = [];
     for (const wall of index.near(box)) {
         if (!box.intersectsBox(wall.box)) continue;
@@ -90,7 +100,19 @@ function exposedLength(index, edge, lo, hi) {
         if (from > endCovered + EPS) open += from - endCovered;
         endCovered = Math.max(endCovered, to);
     }
-    return (open + Math.max(0, 1 - endCovered - EPS)) * (hi - lo);
+    return open + Math.max(0, 1 - endCovered - EPS);
+}
+
+// The strips of a surface inside a wall are never seen. Room borders cut them
+// into slivers, which may join each other but not the visible surface.
+function buried(info, partitions) {
+    return info.buried ??= info.chart.faces.every(face => {
+        const {geometry: {attributes: {position}}, matrixWorld} = info.chart.mesh;
+        const corners = [0, 1, 2].map(k => new Vector3().fromBufferAttribute(position, 3 * face + k).applyMatrix4(matrixWorld));
+        const centre = corners[0].clone().add(corners[1]).add(corners[2]).divideScalar(3);
+        return [centre, ...corners.map(p => p.clone().lerp(centre, .1))]
+            .every(p => !exposedShare(partitions, info.normal, p, p));
+    });
 }
 
 function chartEdges(chart, density) {
@@ -142,12 +164,31 @@ function compatible(a, b) {
         && Math.abs(a.offset - b.offset) <= DISTANCE;
 }
 
+// One edge index per facing and plane. Dense walls hold many edges in a cell,
+// and nearly all of them lie on planes that can never join.
+function planeIndexes() {
+    const planes = new Map(), NORMAL = 100, OFFSET = 100;
+    const near = (value, reach) => [...new Set([Math.round(value - reach), Math.round(value + reach)])];
+    return {
+        near({normal, offset}) {
+            const [xs, ys, zs] = normal.toArray().map(n => near(n * NORMAL, .02));
+            const offsets = near(offset * OFFSET, DISTANCE * OFFSET + .001);
+            return xs.flatMap(x => ys.flatMap(y => zs.flatMap(z => offsets.flatMap(d => planes.get(`${x},${y},${z},${d}`) || []))));
+        },
+        add({normal, offset, edges}) {
+            const key = [...normal.toArray().map(n => Math.round(n * NORMAL)), Math.round(offset * OFFSET)].join(',');
+            if (!planes.has(key)) planes.set(key, spatialIndex());
+            for (const edge of edges) planes.get(key).add(edge);
+        },
+    };
+}
+
 function contacts(infos, partitions, stats) {
-    const index = spatialIndex(), result = [];
+    const planes = planeIndexes(), result = [];
     const scratch = new Vector3();
     for (const info of infos) {
-        const neighbors = new Map();
-        for (const edge of info.edges) for (const other of index.near(edge.box)) {
+        const neighbors = new Map(), indexes = planes.near(info);
+        for (const edge of info.edges) for (const index of indexes) for (const other of index.near(edge.box)) {
             if (!edge.box.intersectsBox(other.box) || !compatible(info, other.info)
                 || edge.direction.dot(other.direction) > -SAME_NORMAL) continue;
             const project = p => {
@@ -159,13 +200,15 @@ function contacts(infos, partitions, stats) {
             let contact = neighbors.get(other.info);
             if (!contact) neighbors.set(other.info, contact = {a: info, b: other.info, length: 0, exposed: 0});
             contact.length += hi - lo;
-            contact.exposed += exposedLength(partitions, edge, lo, hi);
+            const [from, to] = [lo, hi].map(t => edge.a.clone().addScaledVector(edge.direction, t));
+            contact.exposed += exposedShare(partitions, info.normal, from, to) * (hi - lo);
         }
         for (const contact of neighbors.values()) if (contact.length + EPS >= MIN_BORDER) {
-            if (contact.exposed) result.push(contact);
+            if (contact.exposed + EPS >= Math.min(MIN_EXPOSED, contact.length)
+                || buried(contact.a, partitions) && buried(contact.b, partitions)) result.push(contact);
             else stats.occluded++;
         }
-        for (const edge of info.edges) index.add(edge);
+        planes.add(info);
     }
     // Keep the longer visible joins first when a page or area limit forces a split.
     return result.sort((a, b) => b.exposed - a.exposed || a.b.chart.order - b.b.chart.order || a.a.chart.order - b.a.chart.order);
