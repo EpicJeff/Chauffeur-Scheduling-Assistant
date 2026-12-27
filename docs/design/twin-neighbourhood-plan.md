@@ -272,3 +272,9 @@ Garage bays are dropped: no grown parts. Each lot takes the best-fitting plan (d
 - `manifest.json` gains `mean_color` per Poly Haven material; `materialFor`, `houses.js`, `batch.js` and `view.js` use it as the tint reference while the map is attached, and correct colours when a map arrives late. Household looks and all bake keys stay as they are.
 - Also: validate `accent_finishes` paths at template load. Tests in houses, batch, view and templates.
 - Then the manager: captures with the real maps, bump, review, `land --piece`.
+
+### Task 50: raised ranches, and floors that keep their own colour (Codex)
+- `batch.js`: porch floors, decks and steps show their material's own colour instead of the lot's wall colour, as the same material does on a household house. Columns, bases and accents keep today's rule. Household bake keys stay as they are; no extra draw where the material already has a batch.
+- Templates `raised_ranch_b` (box with an overhanging upper storey, entry at a landing between floors), then `raised_ranch_a` (projecting bays, pent roof over the garage), traced from the sourced photos and OSM outlines. An angled bay that cannot be roofed cleanly is built square.
+- Tests: batch, templates, and a check that each raised entry has steps reaching it with no gap under the landing.
+- Then the manager: captures with the real maps, cost, bump, capabilities, review, `land --piece "Raised ranch houses"`.
