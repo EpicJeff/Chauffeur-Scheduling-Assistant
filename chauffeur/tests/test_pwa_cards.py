@@ -42,7 +42,8 @@ for (const q of ['My day', 'show me my day please', "What's on today?", 'tomorro
                  'projects', 'rewards', 'household tasks', 'plan dinner for friday', "what's for dinner",
                  '', 'move that to 4', 'Schedule for Thursday', 'thursday', "what's on friday",
                  'drives on monday', 'dinner', 'dinner tomorrow', 'dinner thursday', 'menu',
-                 'chores thursday', 'monday please']) out.match[q] = pwaCardMatch(q, NOW);
+                 'chores thursday', 'monday please', 'something fun', 'fun ideas', 'saved ideas',
+                 "We're bored", 'something fun today', 'Something fun tonight, 30 minutes']) out.match[q] = pwaCardMatch(q, NOW);
 out.wd = ['monday', 'Thursday', 'sunday', 'nope'].map(n => pwaCardWeekday(n, NOW));
 out.weeks = {};
 for (const q of ['week', 'this week', 'week ahead', 'the week ahead', 'my week', 'the week',
@@ -90,7 +91,8 @@ out.cap = cap.map(e => e.key);
 out.q = {};
 for (const s of ['?card=drive&card_event_id=ev1&card_leg_id=l%3A2', '?view=chores&card=chores&card_segment=check',
                  '?card=weather', '?view=family', '', '?card=lists&card_list_id=%3Cscript%3E&card_x=1',
-                 'card=day&card_date=tomorrow', '?card=projects&card_project_id=p1&card_board_id=b1']) out.q[s] = pwaCardFromQuery(s);
+                 'card=day&card_date=tomorrow', '?card=projects&card_project_id=p1&card_board_id=b1',
+                 '?card=fun&card_batch=batch-1&card_idea=idea-1']) out.q[s] = pwaCardFromQuery(s);
 console.log(JSON.stringify(out));
 """
 
@@ -121,6 +123,8 @@ def main():
        {'card': 'day', 'params': {'date': '2026-12-14', 'through': '2026-12-20'}})
     eq('projects ids', out['q']['?card=projects&card_project_id=p1&card_board_id=b1'],
        {'card': 'projects', 'params': {'project_id': 'p1', 'board_id': 'b1'}})
+    eq('fun ids', out['q']['?card=fun&card_batch=batch-1&card_idea=idea-1'],
+       {'card': 'fun', 'params': {'batch': 'batch-1', 'idea': 'idea-1'}})
     m = out['match']
     day = lambda d: {'card': 'day', 'params': {'date': d}}  # noqa: E731
     plan = lambda d: {'card': 'plan_day', 'params': {'date': d}}  # noqa: E731
@@ -142,6 +146,10 @@ def main():
     eq('projects', m['projects'], {'card': 'projects', 'params': {}})
     eq('rewards', m['rewards'], {'card': 'rewards', 'params': {}})
     eq('household tasks', m['household tasks'], {'card': 'tasks', 'params': {}})
+    for q in ['something fun', 'fun ideas', 'saved ideas']:
+        eq(q, m[q], {'card': 'fun', 'params': {}})
+    for q in ["We're bored", 'something fun today', 'Something fun tonight, 30 minutes']:
+        eq(q, m[q], None)
     for q in ['plan dinner for friday', '', 'move that to 4', 'chores thursday']:
         eq(repr(q), m[q], None)
     # now is Monday 2026-12-07: a weekday is its next date, today counting

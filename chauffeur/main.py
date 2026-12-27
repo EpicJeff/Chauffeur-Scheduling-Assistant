@@ -10733,6 +10733,8 @@ def list_requests(member_id: str):
 @app.post("/api/requests")
 def create_request(req: RequestCreate, background_tasks: BackgroundTasks):
     from services import requests as _req
+    if req.kind == 'fun_plan':
+        raise HTTPException(status_code=400, detail='Use Plan it on the idea to ask a grown-up.')
     if not storage.get_member(req.from_member):
         raise HTTPException(status_code=404, detail="Member not found")
     if not (req.body or '').strip():
@@ -10746,9 +10748,18 @@ def create_request(req: RequestCreate, background_tasks: BackgroundTasks):
     return {"status": "success", "id": row['id']}
 
 @app.post("/api/requests/{request_id}/decide")
-def decide_request(request_id: str, req: RequestDecide, background_tasks: BackgroundTasks):
+def decide_request(request_id: str, req: RequestDecide, background_tasks: BackgroundTasks,
+                   request: Request):
     from services import requests as _req
-    res = _req.decide(request_id, bool(req.accept), req.member_id, req.reason or "")
+    decider_id = req.member_id
+    row = storage.get_request(request_id)
+    if row and row.get('kind') == 'fun_plan':
+        from services import fun
+        viewer = _piece_viewer(request)
+        if not fun.audience(viewer) or viewer.get('role') not in ('parent', 'adult'):
+            raise HTTPException(status_code=403, detail='A parent or adult must answer this request.')
+        decider_id = viewer['id']
+    res = _req.decide(request_id, bool(req.accept), decider_id, req.reason or "")
     if res.get('status') != 'success':
         raise HTTPException(status_code=400, detail=res.get('message'))
     if res.get('schedule_dirty'):
@@ -10756,12 +10767,101 @@ def decide_request(request_id: str, req: RequestDecide, background_tasks: Backgr
     return res
 
 @app.post("/api/requests/{request_id}/cancel")
-def cancel_request(request_id: str, body: dict = Body(...)):
+def cancel_request(request_id: str, request: Request, body: dict = Body(...)):
     from services import requests as _req
-    res = _req.cancel(request_id, body.get('member_id'))
+    row = storage.get_request(request_id)
+    member_id = _fun_viewer(request)['id'] if row and row.get('kind') == 'fun_plan' else body.get('member_id')
+    res = _req.cancel(request_id, member_id)
     if res.get('status') != 'success':
         raise HTTPException(status_code=400, detail=res.get('message'))
     return res
+
+
+# --- Something fun ---
+
+def _fun_viewer(request):
+    from services import fun
+    viewer = _piece_viewer(request)
+    if not fun.audience(viewer):
+        raise HTTPException(status_code=403, detail='Sign in as a family member to use fun ideas.')
+    return viewer
+
+
+@app.get("/api/fun")
+def list_fun(request: Request, batch: Optional[str] = None):
+    from services import fun
+    return fun.listing(_fun_viewer(request), batch=batch)
+
+
+@app.post("/api/fun/ideas")
+def suggest_fun(request: Request, body: dict = Body(default={})):
+    from services import fun
+    viewer = _fun_viewer(request)
+    try:
+        args = {key: body[key] for key in ('when', 'minutes', 'who', 'setting', 'about') if key in body}
+        return fun.suggest(viewer, **args)
+    except fun.AskInProgress as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/fun")
+def add_fun(request: Request, body: dict = Body(default={})):
+    from services import fun
+    viewer = _fun_viewer(request)
+    try:
+        return fun.add_own(viewer, title=body.get('title'), kind=body.get('kind', 'home'),
+                           minutes=body.get('minutes', 60))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _fun_visible(idea_id, request):
+    from services import fun
+    viewer = _fun_viewer(request)
+    if not fun.get_visible(idea_id, viewer):
+        raise HTTPException(status_code=404, detail='That idea could not be found.')
+    return viewer
+
+
+@app.post("/api/fun/{idea_id}/{action}")
+def change_fun(idea_id: str, action: str, request: Request, background_tasks: BackgroundTasks,
+               body: dict = Body(default={})):
+    from services import fun
+    viewer = _fun_visible(idea_id, request)
+    actions = {'another': fun.another, 'save': fun.save, 'decline': fun.decline, 'done': fun.mark_done}
+    try:
+        if action == 'plan':
+            confirm = body.get('confirm', False)
+            if not isinstance(confirm, bool):
+                raise ValueError('Choose whether to confirm the plan.')
+            result = fun.plan(idea_id, viewer, start=body.get('start'), minutes=body.get('minutes'),
+                              people=body.get('people'), confirm=confirm)
+        elif action in actions:
+            result = actions[action](idea_id, viewer)
+        else:
+            raise HTTPException(status_code=404, detail='That idea action could not be found.')
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if result.get('status') == 'error':
+        if not fun.get_visible(idea_id, viewer):
+            raise HTTPException(status_code=404, detail='That idea could not be found.')
+        raise HTTPException(status_code=400, detail=result.get('message') or result.get('note'))
+    if result.get('schedule_dirty'):
+        background_tasks.add_task(trigger_background_refresh, None, None, True)
+    return result
+
+
+@app.delete("/api/fun/{idea_id}")
+def remove_fun(idea_id: str, request: Request):
+    from services import fun
+    viewer = _fun_visible(idea_id, request)
+    result = fun.remove(idea_id, viewer)
+    if result.get('status') == 'error':
+        status = 403 if fun.get_visible(idea_id, viewer) else 404
+        raise HTTPException(status_code=status, detail=result.get('message'))
+    return result
 
 # --- Household tasks (load arc A2 — the keystone) ---
 # Work with a deadline and no destination. Task = do something, errand = go

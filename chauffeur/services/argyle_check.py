@@ -15,8 +15,13 @@ from services import agent_tools_v2, missions
 CHAT_TOOLS = frozenset({'open_on_phone', 'show_card', 'compose_card'})
 CHECK_TOOLS = (missions.READ_TOOLS | CHAT_TOOLS | {
     'get_weather', 'get_drive_digest', 'get_eating_plan', 'get_week_dinners',
-    'get_household_status', 'get_tonights_plate',
+    'get_household_status', 'get_tonights_plate', 'fun',
 }) & (agent_tools_v2.TOOL_HANDLERS.keys() | CHAT_TOOLS)
+
+
+def allows_tool(name, args):
+    return name in CHECK_TOOLS and (name != 'fun' or (
+        isinstance(args, dict) and args.get('action', 'ideas') in ('ideas', 'list')))
 
 
 @dataclass

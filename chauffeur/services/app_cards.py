@@ -48,6 +48,7 @@ CATALOG = {
                                                'board_id': {'type': 'id'}}},
     'rewards': {'title': 'Rewards', 'params': {}},
     'meal': {'title': 'Dinner', 'params': {'date': {'type': 'date'}}},
+    'fun': {'title': 'Something fun', 'params': {'batch': {'type': 'id'}, 'idea': {'type': 'id'}}},
 }
 
 CARD_IDS = list(CATALOG)

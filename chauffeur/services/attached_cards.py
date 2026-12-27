@@ -19,6 +19,7 @@ _CLOCK_TIME = re.compile(r"(?<![\w:])(?:(?:1[0-2]|0?[1-9])(?::[0-5]\d)?\s*[ap]\.
 
 def _is_drive_ask(text):
     text = ' '.join((text or '').casefold().replace('’', "'").split())
+    text = re.sub(r'\b(?:food|toy|blood|book|clothing|charity) drives?\b', 'event', text)
     if re.search(r'\b(?:navigate|directions|(?:google|hard|test) drive|drive[- ](?:thru|through))\b'
                  r'|^(?:please )?(?:(?:can|could|will|would) you )?drive (?:me|to)\b', text):
         return False
@@ -62,33 +63,52 @@ def _title_in_reply(title, reply):
     return bool(distinctive) and 2 * len(distinctive.intersection(reply_words)) >= len(distinctive)
 
 
-def _event_read_failed(title, reply):
+def _event_read_failed(title, reply, ask):
     if not isinstance(reply, str):
         return False
     text = ' '.join(reply.casefold().replace('’', "'").split())
-    if _CLOCK_TIME.search(text):
-        return False
-
     # Match the thing the lookup failed to find. An event mentioned as context
     # for a missing driver or location does not make the event itself missing.
-    event_words = r"(?:it|that|anything|(?:any )?(?:matching )?events?|calendar|schedule)"
+    event_words = r"(?:(?:matching )?events?(?: matching [\w' ]+)?|calendar|schedule)"
     title_words = re.findall(r"[^\W_]+", title.casefold()) if isinstance(title, str) else []
     if title_words:
         title_pattern = r"[\W_]+".join(map(re.escape, title_words))
         event_words = rf"(?:{event_words}|{title_pattern})"
-    subject = rf"(?:a |an |the |your |my |our )?{event_words}"
     day = (r"(?:today|tomorrow|yesterday|tonight|(?:this |next |last )?"
            r"(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|week|weekend|month|year))")
     end_of_subject = (rf"(?=[,.!?;]|$| (?:yet|scheduled|right now|(?:(?:on|for) )?{day}|"
                       r"(?:on|in) (?:the |your |my |our )?(?:calendar|schedule))\b)")
     failed = r"(?:couldn't|can't|could not|cannot|unable to|didn't|did not|don't|do not)"
     lookup = r"(?:find|see|look up|check|read|load|access|pull up|retrieve|have)"
-    return bool(re.search(
-        rf"\b{failed} {lookup} {subject}{end_of_subject}"
-        rf"|\b(?:there (?:is|are|were)|there's) no {event_words}{end_of_subject}"
-        rf"|\bno {event_words} (?:was |were )?(?:found|scheduled)\b"
-        rf"|\b(?:found nothing|nothing (?:was found|(?:is )?scheduled)){end_of_subject}",
-        text))
+    locations = []
+    start = 0
+    for boundary in re.finditer(r'[.!?;]|\bbut\b|$', text):
+        end = boundary.start()
+        clause = text[start:end]
+        if (not re.search(rf'\b{failed}\b', clause)
+                and (_title_in_reply(title, clause)
+                     or re.search(r"\b(?:it|that)(?:'s| is| starts| takes place)\b", clause))
+                and (_CLOCK_TIME.search(clause) or re.search(rf'\b{day}\b|\b\d{{4}}-\d{{2}}-\d{{2}}\b'
+                                                            r'|\b(?:at|in) (?!the calendar|the schedule)\w+', clause))):
+            locations.append((start, end))
+        start = boundary.end()
+    for missing in re.finditer(
+            rf"\b(?:{failed} {lookup} (?:a |an |the |that |your |my |our |any )?|"
+            rf"(?:there (?:is|are|were)|there's) no )(?P<subject>[\w' -]+?){end_of_subject}", text):
+        subject = missing['subject']
+        if re.fullmatch(event_words, subject):
+            return True
+        located = any(not start <= missing.start() < end for start, end in locations)
+        if subject in ('it', 'that', 'anything'):
+            if not located:
+                return True
+        elif not located and not re.search(r"\b(?:drivers?|address(?:es)?|places?|locations?|people|person|who)\b", subject):
+            words = re.findall(r"[^\W_]+", subject)
+            ask_words = re.findall(r"[^\W_]+", (ask or '').casefold())
+            if f" {' '.join(words)} " in f" {' '.join(ask_words)} ":
+                return True
+    return bool(re.search(rf"\bno {event_words} (?:was |were )?(?:found|scheduled)\b"
+                          rf"|\b(?:found nothing|nothing (?:was found|(?:is )?scheduled)){end_of_subject}", text))
 
 
 def _from_record(name, args, result, viewer):
@@ -336,13 +356,15 @@ def settle_day_card(card, results, viewer):
     """Apply day-read visibility and scope to cards selected by the model."""
     if not card:
         return None
+    if card.get('card') != 'day':
+        return card
     from services.day_range import HIDDEN_DAY_MESSAGE
 
     if any(signature.startswith('get_days:') and isinstance(result, dict)
            and result.get('status') == 'error' and result.get('message') == HIDDEN_DAY_MESSAGE
            for signature, result in results.items()):
         return None
-    if card.get('card') != 'day' or card.get('params', {}).get('scope') != 'family' or not viewer:
+    if card.get('params', {}).get('scope') != 'family' or not viewer:
         return card
     own_days = False
     for signature, result in results.items():
@@ -425,7 +447,7 @@ def from_results(results, viewer, *, ask=None, reply=None):
             elif len(rows) == 1 and rows[0].get('id'):
                 drive_ask = _is_drive_ask(ask)
                 title = rows[0].get('title')
-                if _event_read_failed(title, reply):
+                if _event_read_failed(title, reply, ask):
                     return None
                 named_in_ask = _title_in_reply(title, ask)
                 family_read = _family_calendar(args)

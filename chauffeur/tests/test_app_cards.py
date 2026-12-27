@@ -25,7 +25,7 @@ sys.path.insert(0, ROOT)
 from services import app_cards  # noqa: E402
 
 EXPECTED = ['next_thing', 'needs_you', 'day', 'plan_day', 'drive',
-            'chores', 'lists', 'tasks', 'projects', 'rewards', 'meal']
+            'chores', 'lists', 'tasks', 'projects', 'rewards', 'meal', 'fun']
 
 
 def refused(card, params, needle):
@@ -48,6 +48,10 @@ def test_ids_match_the_phone():
 
 
 def test_validate_defaults():
+    assert app_cards.validate('fun') == ('fun', {})
+    assert app_cards.validate('fun', {'batch': 'batch-1', 'idea': 'idea-1'}) == (
+        'fun', {'batch': 'batch-1', 'idea': 'idea-1'})
+    refused('fun', {'batch': 'not an id'}, 'batch')
     assert app_cards.validate('day') == ('day', {'date': 'today'})
     assert app_cards.validate('day', {'scope': 'family'}) == ('day', {'date': 'today', 'scope': 'family'})
     for scope in ('mine', 'all', 'other', '', ' ', False):

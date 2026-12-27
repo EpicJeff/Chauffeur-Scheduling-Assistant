@@ -19,6 +19,7 @@
         projects: { title: 'Projects', icon: '📋', view: 'chores', screen: 'projects' },
         rewards: { title: 'Rewards', icon: '🎁', view: 'chores', screen: 'rewards' },
         meal: { title: 'Dinner', icon: '🍽️', view: 'meals' },
+        fun: { title: 'Something fun', icon: '✨', view: 'myday' },
     };
 
     const CHIPS = [
@@ -354,6 +355,12 @@
     function openCardInApp(card, params) {
         if (card === 'meal') {
             window.location.assign(base() + 'meals?tab=meals');
+            return;
+        }
+        if (card === 'fun') {
+            if (window.PwaFun && typeof window.PwaFun.open === 'function') {
+                window.PwaFun.open(params || {});
+            }
             return;
         }
         const meta = cardMeta(card);

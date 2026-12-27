@@ -551,7 +551,8 @@ def _plain_error(err) -> str:
     return first[:160]
 
 
-def research(question: str, read_pages: int = PAGES_READ, api_key: str = None) -> dict:
+def research(question: str, read_pages: int = PAGES_READ, api_key: str = None, *,
+             can_continue=None) -> dict:
     """Answer a practical question from pages this app actually read.
 
     Returns {status, answer, facts:[{claim,url}], sources:[{title,url}],
@@ -589,6 +590,8 @@ def research(question: str, read_pages: int = PAGES_READ, api_key: str = None) -
 
     if via != 'model' and not (_brave_key() if via == 'brave' else _serpapi_key()):
         return {'status': 'no_key'}
+    if can_continue is not None and not can_continue():
+        return {'status': 'timeout'}
     budget_guard.charge()
 
     # Route 1: the main model does the searching. No second key, no separate
@@ -610,6 +613,8 @@ def research(question: str, read_pages: int = PAGES_READ, api_key: str = None) -
         except Exception as e:
             logger.warning(f"[web] grounding failed: {e}")
             grounded = {'error': str(e)}
+        if can_continue is not None and not can_continue():
+            return {'status': 'timeout'}
         if not grounded.get('answer'):
             provider_name = {'gemini': 'Gemini', 'anthropic': 'Claude', 'openai': 'OpenAI'}[prov]
             return {'status': 'error',
@@ -621,7 +626,8 @@ def research(question: str, read_pages: int = PAGES_READ, api_key: str = None) -
                          for s in sources[:1]],
                'dropped': 0, 'sources': sources, 'via': 'grounding',
                'suggestions_html': grounded.get('suggestions_html') or ''}
-        _cache_put(ck, out)
+        if can_continue is None or can_continue():
+            _cache_put(ck, out)
         return out
 
     # Routes 2 and 3: search the chosen backend ourselves, read the pages,
@@ -635,6 +641,8 @@ def research(question: str, read_pages: int = PAGES_READ, api_key: str = None) -
 
     read = []
     for r in results[:read_pages]:
+        if can_continue is not None and not can_continue():
+            return {'status': 'timeout'}
         text = _fetch(r['url'])
         if text:
             read.append({'title': r['title'], 'url': r['url'], 'text': text})
@@ -642,6 +650,8 @@ def research(question: str, read_pages: int = PAGES_READ, api_key: str = None) -
         return {'status': 'no_results',
                 'message': 'Found pages but none of them could be read.'}
 
+    if can_continue is not None and not can_continue():
+        return {'status': 'timeout'}
     _month_count(bump=True)
     prompt = f"QUESTION: {question}\n\n" + '\n\n'.join(
         f"SOURCE: {p['url']}\nTITLE: {p['title']}\n{p['text']}" for p in read)
@@ -665,5 +675,6 @@ def research(question: str, read_pages: int = PAGES_READ, api_key: str = None) -
     out = {'status': 'ok', 'answer': (res.get('answer') or '').strip(),
            'facts': facts, 'dropped': dropped, 'via': 'pages',
            'sources': [{'title': r['title'], 'url': r['url']} for r in results]}
-    _cache_put(ck, out)
+    if can_continue is None or can_continue():
+        _cache_put(ck, out)
     return out

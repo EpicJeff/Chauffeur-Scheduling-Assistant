@@ -80,7 +80,77 @@ expectations are waived).
 | 18 | 5 | Parts, editor, thumbnails | Gemini |
 | 19 | 5 | Measure, pictures, final review, land | manager |
 
-Contracts for pieces 2 to 5 are added here at the start of each piece.
+Contracts for pieces 3 to 5 are added here at the start of each piece.
+
+## Contracts for piece 2
+
+`chauffeur/tests/test_fun_contract.py` pins these. It is red until task 6 (service, routes) and task 7
+(tool, card, router) are done.
+
+**Idea record** (`fun_ideas` table, owned by `services/fun.py`): `id, batch, title, kind, minutes, outdoor,
+why, fits, window, people, place, source, state, by, origin, plan, event_id, request_id, reactions,
+created_ts, updated_ts`.
+- `kind`: `home`, `nearby`, `bigger`. `origin`: `ask`, `own` (piece 3 adds `argyle`).
+- `state`: `offered, spare, passed, saved, asked, planned, done, declined`. `asked` is a child's plan waiting
+  on a parent; when its request is no longer open it reads as `saved`.
+- Offered, spare and passed rows are purged after 30 days. Declined titles are avoided for 90 days.
+
+**View** (what every route and the tool return): `id, batch, title, kind, minutes, minutes_label, why, fits,
+place, window, people, source, check, state, mine, can_plan`.
+- `place`: `None` or `{name, short_address, distance, address}`. `window`: `None` or
+  `{date, start, end, label}` with `HH:MM` times. `people`: `[{id, name}]`. `source`: `None` or `{title, url}`.
+- `check`: "Check opening hours before you go." for a place with no source; otherwise `''`.
+- `can_plan`: `add` (parent, adult), `ask` (child whose stage may request), or `''`.
+- `offered`, `spare`, `passed` and `declined` are visible only to their author. Saved, planned and done are visible to the
+  household's parents, adults and children; for anyone but the author `why` and `fits` are `''`.
+- An asked, planned or done idea says where people will be, so it follows the calendar's rules: it is visible (in lists and by id) only
+  to its author, to the people in it, and to a viewer who may read calendar events and may see at least one person in it.
+- `drafts`: `{member id: {start, minutes, people, fits, batch, position}}`, details proposed to one person and not yet confirmed. A person
+  only ever sees and uses their own. `plan` and the view use the idea's own details once the draft start passes.
+  The draft still identifies the idea's batch and position. Confirming a plan clears the planner's draft.
+
+**Functions** (`viewer` is the member dict; naive local time throughout):
+- `windows(people, start, end, viewer, *, now=None, minutes=60)`: free spans shared by everyone, from
+  `day_range.member_days`. Waking hours 08:00 to 21:00. Timed rows block; a row with a place blocks 30
+  minutes either side; all-day rows do not block. A child is busy 08:00 to 15:30 on a day
+  `school.school_in_session` is true. A day a read marks `unavailable`, `hidden` or `no_calendar` gives no window.
+- `suggest(viewer, *, when='now', minutes=None, who=None, setting='any', about='', now=None)` returns
+  `{status, batch, ideas, message, summary, note}`. At most three ideas, one of each kind first.
+- `another(idea_id, viewer)` returns `{status, idea, note}`; it uses a spare and never calls the model.
+- `add_own`, `save`, `decline`, `mark_done`, `remove`, `listing(viewer, batch=None)`.
+- `plan(idea_id, viewer, *, start=None, minutes=None, people=None, confirm=False)`: without `confirm` it
+  writes nothing and returns `{status: 'confirm', event: {title, date, start, end, label, place, people}, action}`.
+  With it, a parent or adult adds the event once (a second tap returns the same one); a child raises a request.
+
+**Model and look-ups.** One `model_pools.call_pool_json('interactive', ...)` per ask, asking for up to eight candidates
+`{title, kind, minutes, outdoor, why, place_query, event}`. No names go to the model: ages and roles only.
+At most one `web.research`, only when `web_research_enabled` is on, the ask is not for home and the window is two
+hours or more; it names the town, never the home address. The whole ask finishes inside 20 seconds: a late
+look-up is dropped, not waited for.
+
+**Validation** (server, after the model):
+- `nearby` and `bigger` need a place from `maps.search_places`, within 15 and 90 miles, whose name shares a
+  distinctive word with the query. Otherwise the idea is dropped.
+- A dated event needs a source URL that the research returned, and that page, read with `web.read_page`, must
+  contain the event's distinctive title words and its date. Otherwise it is dropped.
+- `why` is dropped when it states a price, opening hours or a clock time.
+- An idea longer than the free time, outdoors when rain is forecast, or already declined, is dropped.
+- `fits` is written by the server from the free window and the forecast, never by the model.
+
+**Without a model** `suggest` returns saved ideas that fit, with a `note` saying so, and a `batch` id: each idea gets a draft for the
+asker carrying that batch, so the card and "the first one" find the same ideas. A live check writes no drafts and returns `batch: None`. Without a forecast, `fits` says nothing about weather.
+
+**Routes** (signed-in parent, adult or child; helpers, guests and the wall get 403):
+`GET /api/fun?batch=` returns `{ideas, saved, planned, web}`; `POST /api/fun/ideas`; `POST /api/fun` (own idea);
+`POST /api/fun/{id}/another|save|decline|done|plan`; `DELETE /api/fun/{id}` (author, parent or adult).
+
+**Requests.** Kind `fun_plan`, `subject_ref` the idea id. Only a parent or adult may accept; accepting adds the event. If the
+calendar refuses, the request stays open and says why.
+
+**Argyle.** Tool `fun(action, ...)`: `ideas` (default), `list`, `add`, `save`, `not_for_us`, `done`, `plan`. `idea`
+takes an id, a title or a position in the last set. `plan` never adds the event; it returns the card to confirm.
+Card `fun`, params `batch` and `idea` (both optional ids), title `Something fun`. With the card delivered the
+reply is `summary`; without it (kitchen voice, wall, group chat) it is `message`.
 
 ## Tests for piece 1
 
