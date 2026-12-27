@@ -2,19 +2,30 @@ import {Box3, Matrix4, Vector3} from 'three';
 import {DISTANCE, SAME_NORMAL, shareViewingCharts, viewingWallKind} from './receiver_planes.js';
 
 const MIN_BORDER = .01; // metres
-const EDGE_DISTANCE = .0001;
+// Joints between walls leave cracks of a millimetre or so. A texel is 76.
+const EDGE_DISTANCE = .005;
 const PROBE = .001;
 // Walls stop up to an inch below a roof. A slot that low, or a sliver of open
 // border, does not show the two rooms' surfaces as one.
 const FLAT_PROBE = .05;
 const MIN_EXPOSED = .1;
+const EDGE_CELL = .5;
+// A joined chart may waste this much of its rectangle. An L-shaped ceiling needs
+// more than a straight wall, and a seam across it costs more than the texels.
+const MAX_AREA = 1.8;
 const CELL = 2;
+// Walls drawn one after another are often a fraction of a degree out of line.
+// They read as one flat wall. The chart maps them by projection, which at this
+// angle changes a length by less than .1%.
+const BEND = 2 * Math.PI / 180;
+const STRAIGHT = Math.cos(BEND);
 const EPS = 1e-7;
 // Mesh positions are 32 bit, so a border on a wall's face can round to either
-// side of it. Well above that rounding and well below the probe.
+// side of it. Well above that rounding, up to about 2,000 ft
+// from the plan's origin, and well below the probe.
 const WALL_SLACK = 1e-4;
 
-function spatialIndex() {
+function spatialIndex(size = CELL) {
     const cells = new Map(), all = [], large = [];
     function* keys(lo, hi) {
         for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) {
@@ -22,9 +33,9 @@ function spatialIndex() {
         }
     }
     function bins(box) {
-        const lo = box.min.toArray().map(n => Math.floor(n / CELL));
-        const hi = box.max.toArray().map(n => Math.floor(n / CELL));
-        return lo.reduce((size, n, i) => size * (hi[i] - n + 1), 1) > 64 ? null : keys(lo, hi);
+        const lo = box.min.toArray().map(n => Math.floor(n / size));
+        const hi = box.max.toArray().map(n => Math.floor(n / size));
+        return lo.reduce((cells, n, i) => cells * (hi[i] - n + 1), 1) > 512 ? null : keys(lo, hi);
     }
     return {
         add(entry) {
@@ -129,12 +140,11 @@ function chartEdges(chart, density) {
     if (Math.abs(scaleU - scaleV) > EPS || Math.abs(axisU.dot(axisV)) > EPS) return null;
     const normal = axisU.cross(axisV).normalize();
     const localNormal = u.clone().cross(v), local = new Vector3(), points = new Map(), borders = new Map();
-    const first = new Vector3().fromBufferAttribute(position, 3 * chart.faces[0]).applyMatrix4(mesh.matrixWorld);
     for (const face of chart.faces) {
         const ids = [];
         for (let k = 0; k < 3; k++) {
             const i = 3 * face + k;
-            if (normals && local.fromBufferAttribute(normals, i).normalize().dot(localNormal) < SAME_NORMAL) return null;
+            if (normals && local.fromBufferAttribute(normals, i).normalize().dot(localNormal) < STRAIGHT) return null;
             local.fromBufferAttribute(position, i);
             const key = `${Math.round(local.x * 1e5)},${Math.round(local.y * 1e5)},${Math.round(local.z * 1e5)}`;
             if (!points.has(key)) points.set(key, {id: points.size, point: local.clone().applyMatrix4(mesh.matrixWorld)});
@@ -147,7 +157,7 @@ function chartEdges(chart, density) {
             else borders.set(key, [a.point, b.point]);
         }
     }
-    const info = {chart, density, metresPerFoot: scaleU, normal, offset: first.dot(normal), kind: viewingWallKind(mesh),
+    const info = {chart, density, metresPerFoot: scaleU, normal, kind: viewingWallKind(mesh),
         members: [], parent: null, bounds: [chart.minU, chart.minV, chart.minU + chart.width, chart.minV + chart.height],
         originalArea: texelArea(chart.width, chart.height, density, chart.seeded)};
     info.members.push(info);
@@ -156,49 +166,47 @@ function chartEdges(chart, density) {
         if (length <= EPS) return [];
         direction.multiplyScalar(1 / length);
         return [{a, b, direction, across: normal.clone().cross(direction), length, info,
-            box: new Box3().setFromPoints([a, b]).expandByScalar(DISTANCE)}];
+            box: new Box3().setFromPoints([a, b]).expandByScalar(EDGE_DISTANCE)}];
     });
-    // Retain the actual plane at every extreme when a later union changes frame.
+    // Keep the real corners: a later union may measure them in another frame.
     info.footprint = [...new Set([...borders.values()].flat())];
     return info;
 }
 
 function compatible(a, b) {
     return a.kind === b.kind && a.chart.outdoor === b.chart.outdoor && Math.abs(a.density - b.density) < EPS
-        && Math.abs(a.metresPerFoot - b.metresPerFoot) < EPS && a.normal.dot(b.normal) > SAME_NORMAL
-        && Math.abs(a.offset - b.offset) <= DISTANCE;
+        && Math.abs(a.metresPerFoot - b.metresPerFoot) < EPS && a.normal.dot(b.normal) > STRAIGHT;
 }
 
-// One edge index per facing and plane. Dense walls hold many edges in a cell,
-// and nearly all of them lie on planes that can never join.
-function planeIndexes() {
-    const planes = new Map(), NORMAL = 100, OFFSET = 100;
-    const near = (value, reach) => [...new Set([Math.round(value - reach), Math.round(value + reach)])];
+// One edge index per facing: most edges in a cell face another way. A facing's
+// bins are wider than the largest bend, so its two rounded ends cover them all.
+function facingIndexes() {
+    const facings = new Map(), BINS = 10;
+    const near = n => [...new Set([Math.round((n - BEND) * BINS), Math.round((n + BEND) * BINS)])];
     return {
-        near({normal, offset}) {
-            const [xs, ys, zs] = normal.toArray().map(n => near(n * NORMAL, .02));
-            const offsets = near(offset * OFFSET, DISTANCE * OFFSET + .001);
-            return xs.flatMap(x => ys.flatMap(y => zs.flatMap(z => offsets.flatMap(d => planes.get(`${x},${y},${z},${d}`) || []))));
+        near({normal}) {
+            const [xs, ys, zs] = normal.toArray().map(near);
+            return xs.flatMap(x => ys.flatMap(y => zs.flatMap(z => facings.get(`${x},${y},${z}`) || [])));
         },
-        add({normal, offset, edges}) {
-            const key = [...normal.toArray().map(n => Math.round(n * NORMAL)), Math.round(offset * OFFSET)].join(',');
-            if (!planes.has(key)) planes.set(key, spatialIndex());
-            for (const edge of edges) planes.get(key).add(edge);
+        add({normal, edges}) {
+            const key = normal.toArray().map(n => Math.round(n * BINS)).join(',');
+            if (!facings.has(key)) facings.set(key, spatialIndex(EDGE_CELL));
+            for (const edge of edges) facings.get(key).add(edge);
         },
     };
 }
 
 function contacts(infos, partitions, stats) {
-    const planes = planeIndexes(), result = [];
+    const facings = facingIndexes(), result = [];
     const scratch = new Vector3();
     for (const info of infos) {
-        const neighbors = new Map(), indexes = planes.near(info);
+        const neighbors = new Map(), indexes = facings.near(info);
         for (const edge of info.edges) for (const index of indexes) for (const other of index.near(edge.box)) {
             if (!edge.box.intersectsBox(other.box) || !compatible(info, other.info)
                 || edge.direction.dot(other.direction) > -SAME_NORMAL) continue;
             const project = p => {
                 scratch.copy(p).sub(edge.a);
-                return Math.abs(scratch.dot(edge.across)) <= EDGE_DISTANCE ? scratch.dot(edge.direction) : NaN;
+                return Math.abs(scratch.dot(edge.across)) <= EDGE_DISTANCE && Math.abs(scratch.dot(info.normal)) <= DISTANCE ? scratch.dot(edge.direction) : NaN;
             };
             const lo = Math.max(0, project(other.b)), hi = Math.min(edge.length, project(other.a));
             if (!(hi - lo > EPS)) continue;
@@ -213,7 +221,7 @@ function contacts(infos, partitions, stats) {
                 || buried(contact.a, partitions) && buried(contact.b, partitions)) result.push(contact);
             else stats.occluded++;
         }
-        planes.add(info);
+        facings.add(info);
     }
     // Keep the longer visible joins first when a page or area limit forces a split.
     return result.sort((a, b) => b.exposed - a.exposed || a.b.chart.order - b.b.chart.order || a.a.chart.order - b.a.chart.order);
@@ -238,7 +246,6 @@ function join(a, b, options, stats) {
     for (const part of b.members) {
         if (!compatible(a, part)) return;
         for (const world of part.footprint) {
-            if (Math.abs(world.dot(a.normal) - a.offset) > DISTANCE + EPS) return;
             point.copy(world).applyMatrix4(into);
             const x = point.dot(u), y = point.dot(v);
             bounds[0] = Math.min(bounds[0], x); bounds[1] = Math.min(bounds[1], y);
@@ -247,7 +254,7 @@ function join(a, b, options, stats) {
     }
     const w = texels(bounds[2] - bounds[0], a.density, seeded), h = texels(bounds[3] - bounds[1], a.density, seeded);
     if (Math.max(w, h) + 2 * options.gutter > options.page) { stats.pageLimit++; return; }
-    if (w * h > 1.15 * (a.originalArea + b.originalArea)) { stats.areaLimit++; return; }
+    if (w * h > MAX_AREA * (a.originalArea + b.originalArea)) { stats.areaLimit++; return; }
     a.bounds = bounds;
     a.originalArea += b.originalArea;
     a.members.push(...b.members);

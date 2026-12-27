@@ -220,12 +220,40 @@ for (const [variant, wallCount, ceilingCount, fields] of [['solid', 2, 2], ['bur
 {
     const f = fixture(), oneRoom = {buildings: [{...plan.buildings[0], rooms: [room('hall', 0, 32)]}]};
     f.panel('long edge', 1, 5, 0, 8, -4);
-    f.panel('T edge', 5, 9, 2, 8, -4);
+    f.panel('T edge', 5.01, 9, 2, 8, -4); // 3 mm away
     f.panel('gap', 10, 12, 0, 8, -4);
     f.panel('opposite', 12, 14, 0, 8, -4, f.root, true);
     const {room: {charts}} = bakedAtlas(f.root, oneRoom);
     assert.equal(charts.length, 3);
     assert.equal(charts.find(c => c.mesh.name === 'long edge').proxies[0].mesh.name, 'T edge');
+}
+
+{
+    // Hand-drawn walls a little out of line are one flat wall; a real corner
+    // or a step is not. The texels run on across the bend.
+    for (const [name, degrees, step, count] of [['slight bend', .3, 0, 1], ['one degree back', -1, 0, 1], ['hairline step', .3, .001, 1],
+        ['corner', 4, 0, 2], ['step', .3, .02, 2]]) {
+        const f = fixture();
+        f.panel('left', 0, 8, 0, 8, -4);
+        const right = f.surface('right', new THREE.PlaneGeometry(8, 8).translate(4, 4, 0)
+            .rotateY(degrees * Math.PI / 180).translate(8, 0, step - 4));
+        const {room: {charts}} = bakedAtlas(f.root, {buildings: [{...plan.buildings[0], rooms: [room('hall', 0, 32)]}]});
+        assert.equal(charts.length, count, name);
+        if (count > 1) continue;
+        const left = f.root.children.find(m => m.name === 'left'), turn = degrees * Math.PI / 180;
+        const a = uvAt(left, new THREE.Vector3(7, 4, -4)), b = uvAt(right, new THREE.Vector3(8 + Math.cos(turn), 4, step - 4 - Math.sin(turn)));
+        assert.ok(Math.abs(a.distanceTo(b) * BAKED_ROOM.page - 2 * BAKED_ROOM.density) < .01, name);
+    }
+}
+
+{
+    // The ceiling of an L-shaped room is one chart.
+    const f = fixture();
+    for (const [x, z, w, d] of [[0, 0, 16, 4], [0, -4, 8, 4]]) {
+        f.surface('ceiling', new THREE.PlaneGeometry(w, d).rotateX(Math.PI / 2).translate(x + w / 2, 8, z - d / 2));
+    }
+    const {room: {charts}} = bakedAtlas(f.root, {buildings: [{...plan.buildings[0], rooms: [room('hall', 0, 32)]}]});
+    assert.equal(charts.length, 1);
 }
 
 {
@@ -319,7 +347,7 @@ for (const [variant, wallCount, ceilingCount, fields] of [['solid', 2, 2], ['bur
 {
     const f = fixture();
     f.panel('leg', 0, 2, 0, 8, -4);
-    f.panel('foot', 2, 16, 0, 2, -4);
+    f.panel('foot', 2, 16, 0, 1, -4);
     const atlas = bakedAtlas(f.root, plan);
     assert.equal(atlas.room.charts.length, 2);
     assert.equal(atlas.seams.areaLimit, 1);
