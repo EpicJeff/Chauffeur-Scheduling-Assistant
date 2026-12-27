@@ -2,6 +2,15 @@
 
 **Living specification. Current through v2.499.1233 (2026-12-27).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
+**v2.499.1234 (2026-12-27, node tests in the template-set, wall-coverage, roof-drainage, coplanar, gable-detail, materials, neighbourhood view and porch foundation gates; manager look in Chrome on the demo street against the source photos, and at two landed houses before and after; NOT device-verified): a ranch and a colonial traced from real houses, and true roof and wall colours on every neighbour.**
+
+- **`colonial_c`** (26,089 triangles): two storeys, six shuttered windows over four, a flat-roofed portico with two pairs of square posts and a balcony rail, and a two-car garage wing standing 7 ft forward. It stretches under 5 percent, so it fits few outlines.
+- **`ranch_b`** (9,746 triangles): one storey in buff brick, a front cross gable, the door in the corner beside it, a hip at the right end and a deep rear wing. An L-shaped lot whose rear wing is too short for it keeps the procedural ranch.
+- **From the photos.** Heights, pitches and opening sizes are estimates. The ranch's rear wing and both houses' sides and backs cannot be seen, so they follow the usual rule. Left out: the ranch's raised brick corners and round vent (drawn square), and the colonial's panelled entry wall.
+- **True colours on built-in textures.** The nine tintable built-in roof and siding textures now carry their average colour, so a neighbour's finish is divided by it as downloaded textures already were. Dark shingle roofs used to come out nearly white, and siding a little dark and grey. Applies to traced and kit houses, near and far. Until a texture has loaded, a dark roof still shows too light. The household's own house is unchanged, and so is the lighting.
+- **A deck on a flat roof needs no legs.** A porch whose whole floor lies on one flat roof, within 1 ft of it, gets no posts, beams, skirt or base down to the ground. This applies in the house editor too. A deck partly off the roof, higher above it, or over a pitched roof keeps its supports.
+- **Cost.** 15 draws for the colonial and 9 for the ranch on the demo street. The colour fix adds no draws, texture units or shader variants.
+
 **v2.499.1233 (2026-12-27, Python and jsdom tests, demo pictures in Chromium at 390 and 360 px light and dark; NOT live-checked with a real model, NOT device-verified): Argyle brings it up, and day answers match their card.**
 
 Design `docs/design/argyle-joy-and-character.md` piece 3, contracts in `docs/design/argyle-joy-and-character-plan.md`, pinned by `tests/test_fun_offers_contract.py`.
@@ -19,8 +28,8 @@ Design `docs/design/argyle-joy-and-character.md` piece 3, contracts in `docs/des
 - **What keeps the old choice.** An outline that clearly fits one way, no garage, a garage within 2 ft of the house's centre, less than 1 ft between the two ends, or a flip that would push a wall more than 2 ft further past the map outline. A house whose outline forces the garage uphill can still have a partly buried door.
 - **Unchanged.** A house still sits at the lowest ground under its outline, and which style and plan it gets does not change.
 - **Editing the ground.** A ground edit rebuilds the detailed houses only when it moves the ground at one of the garage spots compared (to .05 ft) or at the yard's edge. An edit inside the yard keeps them as they are.
-- **A plan that cannot be stretched** leaves only its own house as a plain shell; the other neighbours keep their detail.
-- **Cost.** At most two ground samples per lot. No added draws; a plan used both ways round keeps a second copy of its geometry.
+- **A plan that cannot be stretched** leaves only the houses using it as plain shells; the other neighbours keep their detail.
+- **Cost.** At most two ground samples per lot, and the same points are checked again on each ground edit. No added draws; a plan used both ways round keeps a second copy of its geometry.
 
 **v2.499.1231 (2026-12-27, node tests incl. a new mid-century gate, template-set, wall-coverage, roof-drainage, coplanar and gable-detail gates over every traced template, plus template street bakes; manager look in Chrome on the demo street against the source photos; NOT device-verified): two mid-century neighbours traced from real houses.**
 
