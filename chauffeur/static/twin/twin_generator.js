@@ -5484,7 +5484,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const fLo = row.fillLow ?? bLo, fHi = row.fillHigh ?? bHi;
       const sign = row.side[1] === '0' ? -1 : 1;
       const isRake = rakeSides(plainSection).includes(row.side);
-      const isClosed = !!(section.gable_ends?.[row.side] && isRake);
+      const endFill = section.gable_ends?.[row.side];
+      const isClosed = !!(endFill && isRake && !(tracedStreet && endFill === 'open'));
       const framePoint = (u, face, height, fill = false) => {
         const offset = face - line;
         if (fill) {
@@ -6141,6 +6142,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const ref = foundationBody ? surfaceRef('base', null, foundation.materials.solid)
             : slabPart ? surfaceRef('patio_concrete', slabLevel, room?.floor_material) : surfaceRef(role, null, stairSlot);
           const finish = foundationBody ? slot('solid', 'base') : slabPart ? mat('patio_concrete', slabLevel, room?.floor_material)
+            : ref.accent && (part === 'tread' || part === 'riser') ? mat(role, null, stairSlot)
             : material(() => materialSlot(stairSlot, role, materialKit, tier, materials, mat));
           tagPart(mesh(local[first.id], geometry, finish, null, `${b.id}:${porchPiece.pieceId}`,
             ref, `stair:${part}`), 'stair');

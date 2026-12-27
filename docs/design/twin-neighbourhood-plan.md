@@ -278,3 +278,15 @@ Garage bays are dropped: no grown parts. Each lot takes the best-fitting plan (d
 - Templates `raised_ranch_b` (box with an overhanging upper storey, entry at a landing between floors), then `raised_ranch_a` (projecting bays, pent roof over the garage), traced from the sourced photos and OSM outlines. An angled bay that cannot be roofed cleanly is built square.
 - Tests: batch, templates, and a check that each raised entry has steps reaching it with no gap under the landing.
 - Then the manager: captures with the real maps, cost, bump, capabilities, review, `land --piece "Raised ranch houses"`.
+
+### Task 51: mid-century houses (Codex)
+- Templates `mid_century_a` (one-storey Eichler: flat wings either side of an open front gable over a glazed entry court) and `mid_century_b` (two-storey flat-roofed box, projecting upper storey, window walls on both floors), traced from the sourced photos and OSM outlines into `kits/mid_century.json`.
+- Existing plan features only: exposed beam ends, the outside stair or the pergola are listed as omissions if no feature expresses them.
+- Tests: the usual template gates, plus the open gable and glass wall seen from the street (`a`) and the projecting storey and full-width window walls (`b`).
+- Then the manager: captures with the real maps, cost, bump, capabilities, review, `land --piece "Mid-century houses"`.
+
+### Task 52: garage on the downhill side (Codex)
+- On a sloping lot, a house whose map outline fits about equally plain or mirrored (errors within .05) takes the orientation that puts its garage door on the lower ground. An outline that clearly fits one way keeps it. Flat ground, no garage or less than 1 ft of difference changes nothing.
+- `types.js`: a pure helper beside `fitHouse`, and `houseTypes(records, {height})`; `view.js` passes the ground sampler. An edited slope must refresh the choice.
+- Tests in types, batch and view: both slope directions, rotated and clockwise lots, a shared type on opposite slopes, a kit volume house with a garage.
+- Then the manager: before and after on the same slope, bump, capabilities, review, `land --piece "Garages on the downhill side"`.

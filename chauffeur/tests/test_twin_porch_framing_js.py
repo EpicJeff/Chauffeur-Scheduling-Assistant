@@ -906,7 +906,7 @@ if __name__ == '__main__':
         ('post-line', 'static/twin/porch_beams.js', beams_src,
          'const postLine = edgePostLine(', 'const postLine = null; const _unusedPostLine = edgePostLine('),
         ('corner-butt', 'static/twin/porch_beams.js', beams_src,
-         'resolvePorchCorners(rows, [...levelWalls.values()].flat());',
+         'resolvePorchCorners(rows, [...levelWalls.values()].flat(), fitPosts);',
          '/* corner butt disabled */'),
         ('boxed-soffit', 'static/twin/twin_generator.js', gen_src,
          "if (!isSupported(section) && overhangDepth > 1e-4 && (section.kind === 'shed' || section.gable_ends?.[row.side] !== 'pent') && sHi - sLo > 1e-5) {",

@@ -279,9 +279,15 @@ def derive_openings(trace):
         units[level] = front
         original = (common(front) if front else common(house_windows) if house_windows else
                     dict(kind='window', width=3, sill=3, head=7.5, panels=1))
-        gaps = [abs(a['at']-b['at']) for w in walls
-                for a, b in zip(sorted([o for fw, o in front if fw['id'] == w['id']], key=lambda o: o['at']),
-                                sorted([o for fw, o in front if fw['id'] == w['id']], key=lambda o: o['at'])[1:])]
+        # Stacked panes belong to one frontage station. A zero interval
+        # between the panes would collapse the side and rear spacing.
+        gaps = []
+        for wall in walls:
+            positions = []
+            for station in sorted(o['at'] for w, o in front if w['id'] == wall['id']):
+                if not positions or station - positions[-1] > .01:
+                    positions.append(station)
+            gaps.extend(b - a for a, b in zip(positions, positions[1:]))
         rhythms[level] = median(gaps) if gaps else original['width']+1
 
     def unit(w):

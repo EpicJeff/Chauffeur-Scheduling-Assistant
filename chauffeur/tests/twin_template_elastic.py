@@ -5,6 +5,20 @@ const {porchStairFootprint}=await import(file('static/twin/porch_stairs.js'));
 // Photo-evidenced dimensions already below the derive rule at HEAD. These
 // exact named exceptions stay fixed; a newly undersized authored gap fails.
 const cornerExceptions={
+ // Hollin Hills carries its glazing to the outer posts of the window walls.
+ "mid_century_b|main-w0|lower-seven-tall|start": .33,
+ "mid_century_b|main-w0|lower-seven-short|start": .33,
+ "mid_century_b|main-w0|lower-right-tall|end": .33,
+ "mid_century_b|main-w0|lower-right-short|end": .33,
+ "mid_century_b|upper-w0|upper-right-tall|end": .33,
+ "mid_century_b|upper-w0|upper-right-short|end": .33,
+ // The Eichler has narrow garage jambs and a nearly continuous court screen.
+ "mid_century_a|garage-w0|garage|start": 1.1,
+ "mid_century_a|garage-w0|garage|end": 1.1,
+ "mid_century_a|main-w0|clerestory|start": 1.3,
+ "mid_century_a|main-w0|clerestory|end": 1.3,
+ "mid_century_a|main-w2|court-entry|start": .425,
+ "mid_century_a|main-w2|court-glass|end": .425,
  // The photographed bay glazing occupies most of each short facet.
  "raised_ranch_a|upper-w2|small-bay-west|start": 0.77,
  "raised_ranch_a|upper-w2|small-bay-west|end": 0.7655339,
@@ -75,6 +89,13 @@ const cornerExceptions={
  "craftsman_c|upper-w2|upper-porch-right|end": 1.45
 };
 const gapExceptions={
+ "mid_century_b|main-w0|lower-seven-tall|glass-entry": .205,
+ "mid_century_b|main-w0|lower-seven-short|glass-entry": .205,
+ "mid_century_b|main-w0|glass-entry|lower-right-tall": .185,
+ "mid_century_b|main-w0|glass-entry|lower-right-short": .185,
+ "mid_century_b|upper-w0|upper-left-tall|upper-right-tall": .38,
+ "mid_century_b|upper-w0|upper-left-short|upper-right-short": .38,
+ "mid_century_a|main-w2|court-entry|court-glass": .15,
  "raised_ranch_b|main-w0-1|garage-left|garage-right": .75,
  "suburban_1990s_a|main-w2|bay-window-left|bay-window-right": 0.8,
  "suburban_1990s_b|main-w0|sidelight-left|front-door": 0.25,
@@ -218,6 +239,9 @@ const rigidClearances=(before,after,id)=>{
 // clearance is checked, while derived side/rear units also clear its projection.
 const apertureClearances=(before,body,id)=>{
  const roofExceptions={
+  'mid_century_b|upper-left-tall|house-flat': .65,
+  'mid_century_b|upper-right-tall|house-flat': .65,
+  'mid_century_a|clerestory|left-flat': .615,
   'suburban_1990s_c|dormer-triple|front-dormer':.5,
   'suburban_1990s_e|upper-small-left|body-main':0,
   'suburban_1990s_e|upper-small-right|body-main':0

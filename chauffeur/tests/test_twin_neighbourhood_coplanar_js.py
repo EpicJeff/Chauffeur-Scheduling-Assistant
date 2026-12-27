@@ -443,7 +443,7 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} coplanar checks passed; {failed} failed')
-    assert passed + failed == 177, 'coplanar check count'
+    assert passed + failed == 189, 'coplanar check count'
     return code
 
 

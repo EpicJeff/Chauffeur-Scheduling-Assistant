@@ -1,0 +1,798 @@
+{
+  "id": "mid_century_b",
+  "source": {
+    "kind": "osm",
+    "url": "https://www.openstreetmap.org/way/1092955657",
+    "licence": "ODbL 1.0",
+    "licence_url": "https://www.openstreetmap.org/copyright",
+    "attribution": "© OpenStreetMap contributors",
+    "era": 1954,
+    "era_source": "Hollin Hills Historic District National Register of Historic Places nomination (NRIS #13000784) and Fairfax County property records list year built 1954; Commons description confirms 1954 build (remodeled 2024)",
+    "note": "The photo and outline show the same house. The build year comes from the cited records. The outline was simplified and squared.",
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/File:Hollin-Hills_Home_2024-June_djharrity.jpg",
+      "licence": "CC BY-SA 4.0",
+      "author": "Djharrity (Wikimedia Commons)"
+    }
+  },
+  "footprint": [
+    [
+      0,
+      0
+    ],
+    [
+      47.6,
+      0
+    ],
+    [
+      47.6,
+      17.5
+    ],
+    [
+      35.2,
+      17.5
+    ],
+    [
+      35.2,
+      34.7
+    ],
+    [
+      0,
+      34.7
+    ]
+  ],
+  "wall_footprints": true,
+  "levels": [
+    {
+      "id": "main",
+      "outline": [
+        [
+          0,
+          1.5
+        ],
+        [
+          35.2,
+          1.5
+        ],
+        [
+          35.2,
+          34.7
+        ],
+        [
+          0,
+          34.7
+        ]
+      ],
+      "elevation": 0,
+      "ceiling": 8.6,
+      "materials": {
+        "siding": {
+          "id": "brick_painted",
+          "color": "#32383e"
+        }
+      }
+    },
+    {
+      "id": "storage",
+      "outline": [
+        [
+          39.35,
+          1.5
+        ],
+        [
+          47.6,
+          1.5
+        ],
+        [
+          47.6,
+          17.5
+        ],
+        [
+          39.35,
+          17.5
+        ]
+      ],
+      "elevation": 0,
+      "ceiling": 8.4,
+      "materials": {
+        "siding": {
+          "id": "brick_painted",
+          "color": "#32383e"
+        }
+      }
+    },
+    {
+      "id": "upper",
+      "outline": [
+        [
+          0,
+          0
+        ],
+        [
+          35.2,
+          0
+        ],
+        [
+          35.2,
+          34.7
+        ],
+        [
+          0,
+          34.7
+        ]
+      ],
+      "elevation": 9.4,
+      "ceiling": 9.2,
+      "materials": {
+        "siding": {
+          "id": "board_and_batten",
+          "color": "#282d32"
+        }
+      }
+    }
+  ],
+  "wall_loops": [
+    {
+      "id": "main",
+      "level": "main",
+      "outline": [
+        [
+          0,
+          1.5
+        ],
+        [
+          35.2,
+          1.5
+        ],
+        [
+          35.2,
+          34.7
+        ],
+        [
+          0,
+          34.7
+        ]
+      ],
+      "height": 8.6
+    },
+    {
+      "id": "storage",
+      "level": "storage",
+      "outline": [
+        [
+          39.35,
+          1.5
+        ],
+        [
+          47.6,
+          1.5
+        ],
+        [
+          47.6,
+          17.5
+        ],
+        [
+          39.35,
+          17.5
+        ]
+      ],
+      "height": 8.4
+    },
+    {
+      "id": "upper",
+      "level": "upper",
+      "outline": [
+        [
+          0,
+          0
+        ],
+        [
+          35.2,
+          0
+        ],
+        [
+          35.2,
+          34.7
+        ],
+        [
+          0,
+          34.7
+        ]
+      ],
+      "height": 9.2
+    }
+  ],
+  "rooms": [
+    {
+      "id": "lower-floor",
+      "name": "Lower floor",
+      "level": "main",
+      "polygon": [
+        [
+          0,
+          1.5
+        ],
+        [
+          35.2,
+          1.5
+        ],
+        [
+          35.2,
+          34.7
+        ],
+        [
+          0,
+          34.7
+        ]
+      ]
+    },
+    {
+      "id": "upper-floor",
+      "name": "Upper floor",
+      "level": "upper",
+      "polygon": [
+        [
+          0,
+          0
+        ],
+        [
+          35.2,
+          0
+        ],
+        [
+          35.2,
+          34.7
+        ],
+        [
+          0,
+          34.7
+        ]
+      ]
+    },
+    {
+      "id": "storage-floor",
+      "name": "Storage",
+      "level": "storage",
+      "polygon": [
+        [
+          39.35,
+          1.5
+        ],
+        [
+          47.6,
+          1.5
+        ],
+        [
+          47.6,
+          17.5
+        ],
+        [
+          39.35,
+          17.5
+        ]
+      ]
+    },
+    {
+      "id": "side-deck",
+      "name": "Side deck",
+      "kind": "porch",
+      "level": "main",
+      "polygon": [
+        [
+          39.1,
+          1.25
+        ],
+        [
+          47.85,
+          1.25
+        ],
+        [
+          47.85,
+          17.75
+        ],
+        [
+          35.45,
+          17.75
+        ],
+        [
+          35.45,
+          14.8
+        ],
+        [
+          39.1,
+          14.8
+        ]
+      ],
+      "flat_ceiling": false,
+      "floor_material": {
+        "id": "lap_siding_cedar",
+        "color": "#bea17e"
+      }
+    }
+  ],
+  "materials": {
+    "siding": {
+      "id": "board_and_batten",
+      "color": "#36383a"
+    },
+    "trim": {
+      "id": "painted_trim",
+      "color": "#efefeb"
+    },
+    "fascia": {
+      "id": "painted_trim",
+      "color": "#efefeb"
+    },
+    "roof": {
+      "id": "standing_seam",
+      "color": "#393b3c"
+    },
+    "door": {
+      "id": "painted_trim",
+      "color": "#efefeb"
+    }
+  },
+  "wall_faces": {
+    "storage-w0": {
+      "right": {
+        "id": "board_and_batten",
+        "color": "#282d32"
+      }
+    },
+    "storage-w1": {
+      "right": {
+        "id": "board_and_batten",
+        "color": "#282d32"
+      }
+    },
+    "storage-w2": {
+      "right": {
+        "id": "board_and_batten",
+        "color": "#282d32"
+      }
+    },
+    "storage-w3": {
+      "right": {
+        "id": "board_and_batten",
+        "color": "#282d32"
+      }
+    }
+  },
+  "accents": [
+    "#bea17e",
+    "#282d32",
+    "#32383e",
+    "#efefeb"
+  ],
+  "fixed_axes": [
+    "x"
+  ],
+  "elastic": {
+    "y": [
+      [
+        19,
+        29
+      ]
+    ]
+  },
+  "max_stretch": 0.25,
+  "observed_blank_fronts": [
+    "storage-w0"
+  ],
+  "openings": {
+    "main-w0": [
+      {
+        "id": "lower-seven-tall",
+        "kind": "window",
+        "at": 13.674999999999999,
+        "width": 26.69,
+        "sill": 2.23,
+        "head": 8.05,
+        "window_type": "picture",
+        "grille": "colonial",
+        "grille_rows": 1,
+        "grille_cols": 7
+      },
+      {
+        "id": "lower-seven-short",
+        "kind": "window",
+        "at": 13.674999999999999,
+        "width": 26.69,
+        "sill": 0.1,
+        "head": 2.14,
+        "window_type": "picture",
+        "grille": "colonial",
+        "grille_rows": 1,
+        "grille_cols": 7
+      },
+      {
+        "id": "glass-entry",
+        "kind": "door",
+        "at": 29.15,
+        "width": 3.85,
+        "sill": 0,
+        "head": 8.05,
+        "door_style": "full_lite"
+      },
+      {
+        "id": "lower-right-tall",
+        "kind": "window",
+        "at": 33.065,
+        "width": 3.609999999999996,
+        "sill": 2.23,
+        "head": 8.05,
+        "window_type": "picture",
+        "grille": "none",
+        "grille_rows": 1,
+        "grille_cols": 1
+      },
+      {
+        "id": "lower-right-short",
+        "kind": "window",
+        "at": 33.065,
+        "width": 3.609999999999996,
+        "sill": 0.1,
+        "head": 2.14,
+        "window_type": "picture",
+        "grille": "none",
+        "grille_rows": 1,
+        "grille_cols": 1
+      }
+    ],
+    "upper-w0": [
+      {
+        "id": "upper-left-tall",
+        "kind": "window",
+        "at": 15.915,
+        "width": 11.93,
+        "sill": 2.42,
+        "head": 8.55,
+        "window_type": "picture",
+        "grille": "colonial",
+        "grille_rows": 1,
+        "grille_cols": 3
+      },
+      {
+        "id": "upper-left-short",
+        "kind": "window",
+        "at": 15.915,
+        "width": 11.93,
+        "sill": 0.22,
+        "head": 2.33,
+        "window_type": "picture",
+        "grille": "colonial",
+        "grille_rows": 1,
+        "grille_cols": 3
+      },
+      {
+        "id": "upper-right-tall",
+        "kind": "window",
+        "at": 28.564999999999998,
+        "width": 12.609999999999996,
+        "sill": 2.42,
+        "head": 8.55,
+        "window_type": "picture",
+        "grille": "colonial",
+        "grille_rows": 1,
+        "grille_cols": 3
+      },
+      {
+        "id": "upper-right-short",
+        "kind": "window",
+        "at": 28.564999999999998,
+        "width": 12.609999999999996,
+        "sill": 0.22,
+        "head": 2.33,
+        "window_type": "picture",
+        "grille": "colonial",
+        "grille_rows": 1,
+        "grille_cols": 3
+      }
+    ],
+    "main-w3": [
+      {
+        "id": "lower-side",
+        "kind": "window",
+        "at": 8,
+        "width": 3.5,
+        "sill": 2.9,
+        "head": 6.7,
+        "window_type": "picture",
+        "why": "Estimated single bay from the photographed front window wall."
+      }
+    ],
+    "upper-w1": [
+      {
+        "id": "upper-side",
+        "kind": "window",
+        "at": 26,
+        "width": 3.5,
+        "sill": 2.9,
+        "head": 6.7,
+        "window_type": "picture",
+        "why": "Estimated single bay from the photographed front window wall."
+      }
+    ],
+    "upper-w2": [
+      {
+        "id": "upper-back",
+        "kind": "window",
+        "at": 10,
+        "width": 3.5,
+        "sill": 2.9,
+        "head": 6.7,
+        "window_type": "picture",
+        "why": "Estimated single bay from the photographed front window wall."
+      },
+      {
+        "id": "upper-back-right",
+        "kind": "window",
+        "at": 24,
+        "width": 3.5,
+        "sill": 2.9,
+        "head": 6.7,
+        "window_type": "picture",
+        "why": "Estimated single bay from the photographed front window wall."
+      }
+    ],
+    "upper-w3": [
+      {
+        "id": "upper-left",
+        "kind": "window",
+        "at": 10,
+        "width": 3.5,
+        "sill": 2.9,
+        "head": 6.7,
+        "window_type": "picture",
+        "why": "Estimated single bay from the photographed front window wall."
+      }
+    ],
+    "storage-w1": [
+      {
+        "id": "storage-front-door",
+        "kind": "door",
+        "at": 4.2,
+        "width": 3.2,
+        "sill": 0,
+        "head": 7.1,
+        "door_style": "flush",
+        "materials": {
+          "door": {
+            "id": "painted_trim",
+            "color": "#282d32"
+          }
+        }
+      },
+      {
+        "id": "storage-back-door",
+        "kind": "door",
+        "at": 11.4,
+        "width": 3.2,
+        "sill": 0,
+        "head": 7.1,
+        "door_style": "flush",
+        "materials": {
+          "door": {
+            "id": "painted_trim",
+            "color": "#282d32"
+          }
+        }
+      }
+    ],
+    "storage-w2": [
+      {
+        "id": "storage-end-window",
+        "kind": "window",
+        "at": 4.125,
+        "width": 3.5,
+        "sill": 2.9,
+        "head": 6.7,
+        "window_type": "picture",
+        "why": "Estimated single bay from the photographed front window wall."
+      }
+    ],
+    "main-w2": [
+      {
+        "kind": "window",
+        "width": 3.5,
+        "sill": 2.9,
+        "head": 6.7,
+        "window_type": "picture",
+        "grille": "none",
+        "grille_rows": 1,
+        "grille_cols": 1,
+        "at": 5.805,
+        "id": "main-w2-1-estimate",
+        "why": "Estimated single bay at the original side or rear window station."
+      },
+      {
+        "kind": "window",
+        "width": 3.5,
+        "sill": 2.9,
+        "head": 6.7,
+        "window_type": "picture",
+        "grille": "none",
+        "grille_rows": 1,
+        "grille_cols": 1,
+        "at": 25.195,
+        "id": "main-w2-2-estimate",
+        "why": "Estimated single bay at the original side or rear window station."
+      },
+      {
+        "kind": "slider",
+        "at": 11.75,
+        "width": 6,
+        "sill": 0,
+        "head": 6.666666666666667,
+        "panels": 2,
+        "id": "derived-patio-main-w2",
+        "derived": "rule"
+      }
+    ],
+    "main-w1": [
+      {
+        "kind": "window",
+        "width": 3.5,
+        "sill": 2.9,
+        "head": 6.7,
+        "window_type": "picture",
+        "grille": "none",
+        "grille_rows": 1,
+        "grille_cols": 1,
+        "at": 26.195,
+        "id": "main-w1-2-estimate",
+        "why": "Estimated single bay at the original side or rear window station."
+      }
+    ],
+    "storage-w3": []
+  },
+  "roof_sections": [
+    {
+      "id": "house-flat",
+      "level": "upper",
+      "kind": "flat",
+      "rect": [
+        0,
+        0,
+        35.2,
+        34.7
+      ],
+      "plate": 18.6,
+      "pitch": 0,
+      "overhang": 1.1,
+      "pitch_source": "photos",
+      "materials": {
+        "soffit": {
+          "id": "painted_trim",
+          "color": "#efefeb"
+        }
+      }
+    },
+    {
+      "id": "storage-flat",
+      "level": "storage",
+      "kind": "flat",
+      "rect": [
+        39.35,
+        1.5,
+        47.6,
+        17.5
+      ],
+      "plate": 8.57,
+      "pitch": 0,
+      "overhang": 0.4,
+      "pitch_source": "photos"
+    }
+  ],
+    "porches": [
+    {
+      "id": "side-deck",
+      "level": "main",
+      "floor": 8.9,
+      "polygon": [
+        [
+          39.1,
+          1.25
+        ],
+        [
+          47.85,
+          1.25
+        ],
+        [
+          47.85,
+          17.75
+        ],
+        [
+          35.45,
+          17.75
+        ],
+        [
+          35.45,
+          14.8
+        ],
+        [
+          39.1,
+          14.8
+        ]
+      ],
+      "stairs": [
+        {
+          "at": [
+            37.275,
+            14.8
+          ],
+          "width_ft": 3.5,
+          "riser_in": 8,
+          "tread_in": 10,
+          "rail": {
+            "style": "pickets",
+            "materials": {
+              "rail": {
+                "id": "painted_trim",
+                "color": "#efefeb"
+              }
+            }
+          },
+          "materials": {
+            "riser": {
+              "id": "lap_siding_cedar",
+              "color": "#bea17e"
+            },
+            "tread": {
+              "id": "lap_siding_cedar",
+              "color": "#bea17e"
+            }
+          }
+        }
+      ],
+      "sides": {
+        "type": "railing",
+        "lower": "cable",
+        "rail_in": 36,
+        "skip": [
+          [
+            35.45,
+            16.3
+          ]
+        ],
+        "materials": {
+          "frame": {
+            "id": "painted_trim",
+            "color": "#efefeb"
+          },
+          "lower": {
+            "id": "painted_trim",
+            "color": "#efefeb"
+          }
+        }
+      }
+    }
+  ],
+  "estimates": [
+    "The squared primary house measures 35.2 by 34.7 ft. The upper wall starts 1.5 ft forward of the lower wall.",
+    "Window proportions, frame thickness and plate datums are photo estimates. The lower front has nine bays with the entry in bay eight. The two upper banks each have three bays and a wider centre joint.",
+    "The storage block is estimated at 8.25 by 16 ft. Its deck and bridge land on the side stair and keep the outer rail. The pergola is omitted because no open slat roof is supported.",
+    "Dark grey painted running-bond brick approximates painted block; charcoal board-and-batten approximates grooved plywood. The source does not show the roof covering or the unphotographed windows.",
+    "Three lower side and rear windows are estimated at the previous stations, matching the size of the other side windows. The walls beside the stair are blank up to the bridge.",
+    "Derived opening derived-patio-main-w2 on main-w2: rule, not photo evidence."
+  ],
+  "class": "L",
+  "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
+  "gable_openings": [],
+  "derived_openings_skipped": {
+    "storage-w0": "Photo evidence: this street-facing wall is blank.",
+    "derived-storage-w3-1": "The storage return faces the narrow stair passage and is blank."
+  },
+  "cladding_split": {
+    "upper-w0": {
+      "height_ft": 0.5,
+      "material": {
+        "id": "painted_trim",
+        "color": "#efefeb"
+      }
+    }
+  },
+  "omit_derived_windows": {
+    "derived-storage-w3-1": "The storage return faces the narrow stair passage and is blank."
+  }
+}
