@@ -1752,6 +1752,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (!editor) return;
       pieceVisibility.set(ids, kinds);
       pieceVisibility.apply(scene);
+      bakedViewer?.viewChanged();
       invalidateSelectionBounds();
       sun.shadow.needsUpdate = true; reflections.request(); render();
     },
@@ -2153,6 +2154,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       visibleLevels = keys === null ? null : new Set(keys);
       pieceVisibility?.setLevels(visibleLevels);
       pieceVisibility?.apply(scene);
+      bakedViewer?.viewChanged();
       for (const [key, group] of Object.entries(twin.groups.levels)) group.visible = !visibleLevels || visibleLevels.has(key);
       for (const key of faint) twin.groups.levels[key]?.traverse(object => {
         if (!object.material || object.layers.isEnabled(PICK_LAYER)) return;
@@ -3821,7 +3823,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       }
       if (!editor) {
         view.levels?.stop();
-        view.levels = createLevels(view, {host: el, visibility: key => {viewing.select(key); applyLights();}});
+        view.levels = createLevels(view, {host: el, visibility: key => {
+          viewing.select(key); bakedViewer?.viewChanged(); applyLights();
+        }});
         if (savedView) {
           const nav = savedView.navigation.state;
           const building = plan.buildings.find(b => b.id === nav.building);

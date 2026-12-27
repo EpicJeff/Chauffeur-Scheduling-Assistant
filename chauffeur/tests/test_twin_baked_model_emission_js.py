@@ -2,7 +2,7 @@
 from test_twin_baked_layout_js import run
 
 SCRIPT = r"""
-const {modelCopies, placePoints, applyPoints, materialSkip} = await baked('model_points');
+const {modelCopies, placePoints, applyPoints, materialSkip, expectsModelPoints} = await baked('model_points');
 const {packPoints, compressPoints} = await baked('point_map');
 const {readPoints} = await baked('point_reader');
 const {createBakedFrame} = await baked('frame');
@@ -60,6 +60,25 @@ assert(addedGlow.changedNodes.includes(glowing),'new rule flags an all-glowing a
 owner.add(plain);
 const layout=placePoints(current,{page:64}), raw=packPoints(current,layout);
 const points=await readPoints(await compressPoints(raw),raw.length);
+// N1: transitional unmarked bakes already contain authored glow points.
+const regressions = [];
+if (!expectsModelPoints(root,glowing,{models:layout.models}))
+    regressions.push('N1: a known glowing owner in an unmarked bake still needs points after a late failure');
+assert(!expectsModelPoints(root,glowing,{models:[]}), 'unknown legacy glow remains live');
+// N3: an old bake never covered the glow of an unknown mixed model.
+const unknown = await applyPoints(root,plan,new Map(),[]);
+if (unknown.changedNodes.length !== 1 || unknown.changedNodes[0] !== plain)
+    regressions.push('N3: legacy mixed fallback tracks only the plain part');
+assert.deepEqual(regressions, []);
+const originalGeometry=plain.geometry;plain.geometry=new THREE.PlaneGeometry(.3,.3);
+const mismatched=await applyPoints(root,plan,oldPoints,oldLayout.models);
+assert.deepEqual(mismatched.changedNodes,[plain],'N3: legacy shape mismatch also ignores uncovered glow');
+plain.geometry.dispose();plain.geometry=originalGeometry;
+const legacyUnknown=frameFor(new Map(),{models:[]});await legacyUnknown.apply();
+assert(legacyUnknown.hasChangedModels(),'unknown plain part enables fallback');
+owner.remove(plain);
+assert(!legacyUnknown.hasChangedModels(),'N3: leftover legacy glow does not hold fallback on');
+legacyUnknown.dispose();owner.add(plain);
 const frame=frameFor(points,layout);
 await frame.apply(); frame.beforeRender();
 assert(!glowing.layers.isEnabled(0));

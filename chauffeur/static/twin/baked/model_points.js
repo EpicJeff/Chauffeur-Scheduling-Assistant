@@ -366,12 +366,10 @@ export function pointOwner(node) {
 
 // A late frame can fail before its point binding is available. Check for a
 // drawn model there without counting overlays, moving pieces or live effects.
-export function expectsModelPoints(root, node, {pointRule} = {}) {
+export function expectsModelPoints(root, node, {pointRule, models = []} = {}) {
     if (inTransientBakeTree(node) || node.layers.isEnabled(31) || node.layers.isEnabled(SOURCE_LAYER) ||
         node.userData.solarConduit || node.userData.solarConduitHalo || frameFallback(node, null, {pointWalk: true}) ||
         materialSkip(bakeAuthoredMaterial(root, node) || node.material, node)) return false;
-    // Unmarked bakes may deliberately leave steady authored glow live.
-    if (pointRule !== 1 && bakeAuthoredGlow(bakeAuthoredMaterial(root, node) || node.material).some(value => value > 0)) return false;
     const expected = id => id && !id.startsWith('planting:');
     let owner, attached = false;
     for (let ancestor = node; ancestor; ancestor = ancestor.parent) {
@@ -380,6 +378,10 @@ export function expectsModelPoints(root, node, {pointRule} = {}) {
         if (ancestor === root) { attached = true; break; }
     }
     if (!attached) return false;
+    // Unmarked bakes may leave steady glow live, but transitional bakes
+    // already included it for owners recorded in the manifest.
+    if (pointRule !== 1 && !models.some(model => model.id === owner)
+        && bakeAuthoredGlow(bakeAuthoredMaterial(root, node) || node.material).some(value => value > 0)) return false;
     for (const range of node.userData.snapRanges || node.geometry.userData.snapRanges || []) {
         if (!range.ghost && (range.fixtureModel != null || expected(pieceId(range)))) return true;
     }
@@ -1031,14 +1033,14 @@ export async function applyPoints(root, plan, file, models, {pause, attributes, 
             || model.first + model.count > 2 ** 31 || parts.length !== saved.parts.length) {
             unlit.push({id, reason: parts ? 'Baked points are missing or do not cover every drawn part'
                 : 'Model missing from the scene'});
-            changed(parts);
+            changed(pointRule !== 1 && legacy?.length ? legacy : parts);
             continue;
         }
         const shapes = await indexRows(saved.parts, clock);
         const pairing = await pairRows(parts, saved.parts, shapes, clock);
         if (!pairing) {
             unlit.push({id, reason: 'A drawn part differs from the baked model'});
-            changed(parts);
+            changed(pointRule !== 1 && legacy?.length ? legacy : parts);
             continue;
         }
         // A cutaway may show a second copy of an opening. Its exact matching

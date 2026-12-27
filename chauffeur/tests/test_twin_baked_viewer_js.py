@@ -353,7 +353,7 @@ const model = id => {
     return group;
 };
 const failures = [];
-for (const kind of ['new glow', 'new glow part', 'main removed', 'late mixed', 'late old glow', 'new', 'old glow', 'more parts', 'late missing', 'late rejection', 'late retry', 'vehicle', 'robot', 'sensor', 'effect']) {
+for (const kind of ['new glow', 'new glow part', 'main removed', 'late mixed', 'late old glow', 'late known glow', 'new', 'old glow', 'more parts', 'late missing', 'late rejection', 'late retry', 'vehicle', 'robot', 'sensor', 'effect']) {
     const runtimeOnly = ['vehicle', 'robot', 'sensor', 'effect'].includes(kind);
     const oldGlow = kind === 'old glow' || kind === 'late old glow';
     const scene = new THREE.Scene(), root = new THREE.Group();
@@ -361,6 +361,7 @@ for (const kind of ['new glow', 'new glow part', 'main removed', 'late mixed', '
     const receiver = model('receiver').children[0];
     root.add(receiver);
     const chair = model('chair'), steady = model('steady');
+    if (kind === 'late known glow') chair.children[0].material = new THREE.MeshStandardMaterial({emissive:0x223344});
     steady.position.x = 1;
     root.add(chair, steady);
     const plan = {buildings:[], site:{furniture:[{id:'chair', kind:'chair', at:[0, 0]},
@@ -379,7 +380,7 @@ for (const kind of ['new glow', 'new glow part', 'main removed', 'late mixed', '
         if (kind !== 'new glow part') root.add(onlyGlow);
     }
     if (kind === 'new' || kind === 'main removed') root.add(model('new'));
-    if (kind === 'late retry' || kind === 'late mixed') root.remove(chair);
+    if (['late retry','late mixed','late known glow'].includes(kind)) root.remove(chair);
     let lateAttempts = 0;
     const renderer = {domElement:new EventTarget(), compileAsync: async () => {}, getContext: () => null};
     const sum = {texture:new THREE.DataArrayTexture(), settled:true, problems:[], step(){}, dispose(){}};
@@ -410,7 +411,7 @@ for (const kind of ['new glow', 'new glow part', 'main removed', 'late mixed', '
         assert(viewer.displayed);
         if (runtimeOnly || kind.startsWith('late')) {
             assert(!viewer.needsLowLight, 'the healthy chair is baked');
-            const overlay = kind === 'late retry' ? chair : model('late');
+            const overlay = ['late retry','late known glow'].includes(kind) ? chair : model('late');
             if (kind === 'late retry' || kind === 'late mixed') root.remove(chair);
             if (kind === 'vehicle') markLiveOverlay(overlay).userData.twinCars = true;
             if (kind === 'sensor') markLiveOverlay(overlay);
@@ -422,7 +423,7 @@ for (const kind of ['new glow', 'new glow part', 'main removed', 'late mixed', '
             viewer.modelsChanged();
             viewer.step({still:true});
             await new Promise(resolve => setTimeout(resolve, 10));
-            if (kind !== 'late retry') assert(!chair.children[0].layers.isEnabled(0), 'the healthy chair remains drawn by Baked alone');
+            if (!['late retry','late known glow'].includes(kind)) assert(!chair.children[0].layers.isEnabled(0), 'the healthy chair remains drawn by Baked alone');
             assert(overlay.children[0].layers.isEnabled(0), 'the late mesh still uses its live material');
         }
         assert(viewer.displayed && viewer.needsLowLight === !(runtimeOnly || oldGlow), kind);
@@ -431,12 +432,22 @@ for (const kind of ['new glow', 'new glow part', 'main removed', 'late mixed', '
             assert.equal(lateAttempts,2);
             assert(!viewer.needsLowLight,'old glow stays live after two failed frames');
         }
+        if (kind === 'late known glow') {
+            viewer.step({still:true});await new Promise(resolve=>setTimeout(resolve,10));
+            assert.equal(lateAttempts,2);
+            assert(viewer.needsLowLight,'N1: known legacy glow keeps Low after two failed frames');
+        }
         if (kind === 'late mixed' || kind === 'main removed') {
-            root.remove(root.children.find(n=>n.userData.pieceId===(kind==='late mixed'?'late':'new')));
+            const removed = root.children.find(n=>n.userData.pieceId===(kind==='late mixed'?'late':'new'));
+            root.remove(removed);
             viewer.modelsChanged(); viewer.step({still:true});
             await new Promise(resolve=>setTimeout(resolve,10));
             assert(!viewer.needsLowLight,'removed unknown clears fallback while chair remains');
             assert.equal(viewer.status().state,'ready');
+            root.add(removed);
+            viewer.modelsChanged(); viewer.step({still:true});
+            await new Promise(resolve=>setTimeout(resolve,10));
+            assert(viewer.needsLowLight,'N2: reattached unknown model must regain fallback');
         }
         if (kind === 'late retry') {
             viewer.step({still:true});
@@ -456,10 +467,15 @@ for (const kind of ['new glow', 'new glow part', 'main removed', 'late mixed', '
             viewer.step({still:true}); await new Promise(resolve=>setTimeout(resolve,10));
             assert.equal(lateAttempts,2,'persistent failure retries only once');
             assert(viewer.needsLowLight);
-            root.remove(root.children.find(n=>n.userData.pieceId==='late'));
+            const removed = root.children.find(n=>n.userData.pieceId==='late');
+            root.remove(removed);
             viewer.modelsChanged(); viewer.step({still:true});
             await new Promise(resolve=>setTimeout(resolve,10));
             assert(!viewer.needsLowLight,'removed failed frame clears fallback');
+            root.add(removed);
+            viewer.modelsChanged(); viewer.step({still:true});
+            await new Promise(resolve=>setTimeout(resolve,10));
+            assert(viewer.needsLowLight,'N2: reattached failed model must regain fallback');
         }
         assert(!steady.children[0].layers.isEnabled(0), 'Low never draws the unchanged model a second time');
         if (kind === 'new' || kind === 'more parts')
@@ -474,6 +490,92 @@ for (const kind of ['new glow', 'new glow part', 'main removed', 'late mixed', '
 assert.deepEqual(failures, []);
 """
 
+
+# Use the existing CPU renderer with the real reflection scheduler (no browser).
+from test_twin_baked_reflections_js import NODE_SCRIPT as REFLECTION_SCRIPT
+
+ARRIVAL = (
+    REFLECTION_SCRIPT[REFLECTION_SCRIPT.index('    class MockRenderer'):REFLECTION_SCRIPT.index('    const plan =')]
+    + r"""
+const {createBakedViewer} = await baked('viewer');
+const {createReflections} = await baked('reflections');
+let now = 1000, reflectionSteps = 0, requests = 0, shown = true, preparing = false;
+Object.defineProperty(globalThis,'performance',{value:{now:()=>now},configurable:true});
+const scene = new THREE.Scene(), root = new THREE.Group(); scene.add(root);
+const receiver = new THREE.Mesh(new THREE.PlaneGeometry(),new THREE.MeshStandardMaterial()); root.add(receiver);
+const room=(id,x,y=0)=>({id,level:y?'upper':'lower',polygon:[[x,0],[x+10,0],[x+10,10],[x,10]]});
+const plan={buildings:[{id:'b',position:[0,0],levels:[
+    {id:'lower',elevation:0,wall_height:9},{id:'upper',elevation:12,wall_height:9}],
+    rooms:[room('main',0),room('lounge',30),room('upper',30,12)]}],site:{lot:[[-10,-10],[50,-10],[50,20],[-10,20]]}};
+const camera=new THREE.PerspectiveCamera(40,1,.1,100);
+const pose=(x,y=1.5,dx=-1)=>{camera.position.set(x,y,-1.5);camera.lookAt(x+dx,y,-1.5);camera.updateMatrixWorld(true);};
+pose(1.5);
+const renderer=new MockRenderer(), sum={settled:true,problems:[],step(){return false;},dispose(){}};
+let reflections;
+const viewer=createBakedViewer({renderer,scene,camera:()=>camera,events:null,visibility:null,status(){},wake(){},showBaked:()=>shown,
+    api:async()=>({ok:true,json:async()=>({key:preparing?'replacement':'arrival',layout:'layout',models:[],layers:[]}),arrayBuffer:async()=>new ArrayBuffer()}),
+    modules:{validateBaked:x=>x,drawnBakedReceivers:()=>[receiver],lightSumSupported:()=>true,
+        loadBakedAtlas:async()=>({source:'source',matchedVertices:1,missing:[]}),releaseBakedAtlas(){},sourceKey:()=> 'source',
+        loadPoints:async()=>new Map(),createTileStore:()=>({}),
+        createLightSum:()=>preparing?{...sum,settled:false,step(){return true;}}:sum,
+        createDaylight:()=>({ready:true,settled:true,dispose(){}}),createBakedGlow:()=>({setLamps(){},dispose(){}}),
+        daylightLook:()=>({apply(){}}),
+        createBakedFrame:()=>({apply:async()=>{},hasState:()=>true,sourceNodes:()=>[receiver],setPresented(){},setLight(){},beforeRender(){},dispose(){}}),
+        createReflections(options){
+            const store=createReflections({...options,size:128,clock:()=>now});reflections=store;
+            return {apply(){store.apply();},request(){requests++;store.request();},
+                step(args){reflectionSteps++;return store.step(args);},dispose(){store.dispose();}};
+        }}});
+const step=(still=true)=>{now+=16;return viewer.step({still});};
+const quiet=()=>{for(let i=0;i<300;i++)step();};
+const idle=()=>{const before=reflectionSteps;for(let i=0;i<100;i++){
+        const work=step();if(!preparing)assert.equal(work,false);
+    }
+    assert.equal(reflectionSteps,before,'no reflection calls or frustum walks while resting');};
+viewer.light({look:{}});await viewer.rebuild({root,plan});quiet();idle();
+const lounge=reflections.places.find(p=>p.roomId==='lounge');
+assert(!lounge.fresh,'lounge starts stale and out of view');
+const arrive=(label,move,place)=>{
+    const before=reflectionSteps, beforeRequests=requests;
+    move(); for(let i=0;i<20;i++)step(false);
+    assert.equal(reflectionSteps,before,'moving takes no capture steps');
+    const arrived=now; let steps=0;
+    while(!place.fresh&&steps<200){step();steps++;}
+    assert(place.fresh,`${label}: stale place captured after arrival without a light change`);
+    assert.equal(requests,beforeRequests,'camera arrival does not invalidate fresh places or restart light debounce');
+    console.log('Reflection arrival cost',JSON.stringify({label,steps,ms:now-arrived,reflectionSteps:reflectionSteps-before}));
+    quiet();idle();
+};
+arrive('walk into lounge',()=>pose(10.5),lounge);
+const upper=reflections.places.find(p=>p.roomId==='upper');
+arrive('up a floor',()=>pose(10.5,12*.3048+1.5),upper);
+// Turning in place reveals a previously out-of-view stale place.
+pose(20,1.5,1);step(false);quiet();
+reflections.request();quiet();
+assert(!lounge.fresh,'lounge stays stale while behind the camera');
+arrive('turn on the spot',()=>pose(20,1.5,-1),lounge);
+// No stale visible place: a move triggers only a single empty probe.
+const beforeEmpty=reflectionSteps;step(false);step();idle();
+assert.equal(reflectionSteps,beforeEmpty+1,'one empty probe after movement');
+// Hidden presentation restored at rest must resume stale work once.
+shown=false;viewer.beforeRender();viewer.light({look:{}});quiet();
+assert(!lounge.fresh,'hidden presentation has stale reflections');
+shown=true;viewer.beforeRender();viewer.modelsChanged();quiet();
+assert(lounge.fresh,'pieces shown again resume stale reflection work');idle();
+pose(20,1.5,1);step(false);quiet();viewer.light({look:{}});quiet();
+assert(!lounge.fresh);
+pose(10.5);viewer.viewChanged();quiet();
+assert(lounge.fresh,'visibility notice alone resumes stale places without a moving callback');idle();
+// The displayed job must still service arrival while a replacement computes.
+pose(20,1.5,1);step(false);quiet();viewer.light({look:{}});quiet();
+assert(!lounge.fresh);
+preparing=true;await viewer.rebuild({root,plan,key:'replacement'});
+assert(viewer.status().updating,'a distinct replacement is actually preparing');
+arrive('arrival during replacement',()=>pose(10.5),lounge);
+viewer.dispose();
+"""
+)
+
 CPU_RENDERER = (
     "const THREE = await import('three'); const {Color, Vector4} = THREE;\n"
     + SUM_SCRIPT[SUM_SCRIPT.index('function packedStep'):SUM_SCRIPT.index('const shape')]
@@ -481,6 +583,7 @@ CPU_RENDERER = (
 
 MOUNT = CPU_RENDERER + r"""
 const loaded = [];
+Renderer.prototype.setAnimationLoop = function(loop) { this.animationLoop = loop; };
 let flashForTest, weatherSamples;
 const weatherModules = {'./sky/cloud_pass.js': ['createCloudPass', 'flash'],
     './sky/precipitation.js': ['createPrecipitation', 'update'],
@@ -569,6 +672,36 @@ assert.equal(viewer.bakedViewer.status().state, 'low', 'mountTwin provides the l
 assert.equal(viewer.lightingStatus().step, 'empty');
 assert(importedBaked());
 assert(fetchPaths.includes('/test-ingress/api/house/baked'));
+{
+    // Exercise the real animation-loop driver, including synchronous level jumps.
+    const baked=viewer.bakedViewer, original=baked.step, update=viewer.controls.update, changed=baked.viewChanged;
+    let visibilityNotices=0;
+    baked.viewChanged=()=>{visibilityNotices++;changed();};
+    const observed=[];
+    baked.step=args=>{observed.push(args.still);return original(args);};
+    viewer.controls.update=()=>{};
+    const frame=()=>viewer.renderer3.animationLoop();
+    const arrival=(label,move)=>{
+        observed.length=0;move();frame();frame();frame();frame();
+        assert.equal(observed[0],false,`${label}: movement is detected`);
+        assert.deepEqual(observed.slice(-2),[true,true],`${label}: driver continues through rest`);
+    };
+    try {
+        frame();frame();
+        arrival('translation',()=>{viewer.camera.position.x+=1;});
+        arrival('turn',()=>{viewer.camera.rotateY(.2);});
+        arrival('projection',()=>{viewer.camera.fov+=1;viewer.camera.updateProjectionMatrix();});
+        const b=input.plan.buildings[0];
+        viewer.showLevels([]);viewer.showLevels(null);
+        assert.equal(visibilityNotices,2,'level visibility changes notify Baked without camera movement');
+        arrival('immediate level jump',()=>{
+            assert(viewer.levels.go({building:b.id,floor:b.levels[0].id},{immediate:true}));
+        });
+        assert(visibilityNotices>2,'level navigation also notifies Baked');
+        observed.length=0;viewer.cameraTransition=true;frame();viewer.cameraTransition=null;frame();
+        assert.deepEqual(observed,[false,true],'animated movement ending gets a resting callback');
+    } finally {baked.step=original;baked.viewChanged=changed;viewer.controls.update=update;viewer.cameraTransition=null;}
+}
 {
     // Baked light has shadows, so its sun and fill are High's. The live scene
     // keeps Low's brighter fill until Baked is on screen.
@@ -929,8 +1062,13 @@ try {
 
 
 if __name__ == '__main__':
-    run(SCRIPT)
-    run(MODELS)
+    failures = []
+    for name, script in [('lifecycle', SCRIPT), ('models', MODELS), ('arrival', ARRIVAL)]:
+        try:
+            run(script)
+        except AssertionError:
+            failures.append(name)
+    assert not failures, failures
     sys.path.insert(0, str(ROOT))
     from services.twin_library import kit
     from tools.demo_seed import demo_furniture_glbs, demo_plan

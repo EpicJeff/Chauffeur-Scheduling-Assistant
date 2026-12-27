@@ -419,7 +419,10 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         for (const node of job.failedModels) {
             let attached = false;
             for (let owner = node; owner; owner = owner.parent) if (owner === scene) attached = true;
-            if (!attached) job.failedModels.delete(node);
+            if (!attached) {
+                job.failedModels.delete(node);
+                job.known.delete(node);
+            }
         }
         const changed = job.frame.hasChangedModels?.() || job.added.some(frame => frame.hasChangedModels?.())
             || job.failedModels.size > 0;
@@ -586,6 +589,13 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
                 changed = true;
             }
             if (job === active) syncPresentation(job);
+            // A new resting view may expose stale places left outside the old
+            // frustum. Probe once, without invalidating already fresh captures
+            // or restarting the light debounce/deadline.
+            if (still && job.displayed && job.reflectionViewDirty) {
+                job.reflectionViewDirty = false;
+                job.reflectionWork = true;
+            }
             const due = now >= job.reflectionAt && (job.sum.settled || now >= job.reflectionDeadline);
             if (still && job.displayed && (job.reflectionWork || due)) {
                 if (due) {
@@ -605,19 +615,27 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     }
 
     function step({still}) {
+        if (!still) viewChanged();
         if (!active || active === current) return stepJob(current, still);
         if (!current?.frameReady) return stepJob(active, still);
         const visibleWork = active.sumWork || active.dayWork || active.skyState !== skyState || active.modelsDirty || active.lampSetDirty;
         // A moving frame gets one compute slice. A still frame can spend its
         // larger slice on the replacement once the displayed light is current.
-        if (!visibleWork) return stepJob(current, still);
+        const visibleReflections = still && active.displayed && (active.reflectionViewDirty || active.reflectionWork
+            || performance.now() >= active.reflectionAt);
+        if (!visibleWork && !visibleReflections) return stepJob(current, still);
         replacementTurn = !replacementTurn;
-        return stepJob(replacementTurn ? current : active, false);
+        return stepJob(replacementTurn ? current : active, still && !replacementTurn);
     }
 
     const options = {signal: lifetime.signal};
+    function viewChanged() {
+        if (current) current.reflectionViewDirty = true;
+        if (active) active.reflectionViewDirty = true;
+    }
     const modelsChanged = () => {
         topologyDirty = true;
+        viewChanged();
         if (current) current.modelsDirty = current.lampSetDirty = true;
         if (active) active.modelsDirty = active.lampSetDirty = true;
     };
@@ -654,7 +672,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     }, options);
 
     return {
-        rebuild, step, modelsChanged,
+        rebuild, step, modelsChanged, viewChanged,
         light(next) { skyState = next; },
         evening(lamps) {
             eveningLamps = lamps;
