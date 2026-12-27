@@ -6,12 +6,12 @@ const {porchStairFootprint}=await import(file('static/twin/porch_stairs.js'));
 // exact named exceptions stay fixed; a newly undersized authored gap fails.
 const cornerExceptions={
  // The shallow Cape Cod entry and dormer windows have narrow photographed jambs.
- "cape_cod_a|main-w2|front-entry|start": 1.75,
- "cape_cod_a|main-w2|front-entry|end": 1.25,
- "cape_cod_a|left-dormer-w0|left-dormer-window|start": 1.25,
- "cape_cod_a|left-dormer-w0|left-dormer-window|end": 1.25,
- "cape_cod_a|right-dormer-w0|right-dormer-window|start": 1.175,
- "cape_cod_a|right-dormer-w0|right-dormer-window|end": 1.175,
+ "cape_cod_a|main-w3|front-entry|start": .75,
+ "cape_cod_a|main-w3|front-entry|end": .25,
+ "cape_cod_a|left-dormer-w0|left-dormer-window|start": 1.22,
+ "cape_cod_a|left-dormer-w0|left-dormer-window|end": 1.22,
+ "cape_cod_a|right-dormer-w0|right-dormer-window|start": 1.145,
+ "cape_cod_a|right-dormer-w0|right-dormer-window|end": 1.145,
  "dutch_colonial_a|main-w1|side-front|start": 1.83,
  "dutch_colonial_a|front-dormer-w0|dormer-left|start": 1.88,
  "dutch_colonial_a|front-dormer-w0|dormer-right|end": 1.73,

@@ -30,6 +30,10 @@ function exposedWallSide(body, w, level, lower, sides) {
  if(inside.every(Boolean)) {
   const roofSide=lowerRoofSide(lower,sides);
   if(roofSide!==null)return roofSide;
+  // A full foundation outline can include an attached wing. At their join
+  // both roofs end at the wall, and the roof on the other level is outside.
+  const wingSide=lowerRoofSide(lower.filter(roof=>roof.level!==level.id),sides);
+  if(wingSide!==null)return wingSide;
   const rooms=sides.map(p=>body.rooms.some(r=>r.level===w.level&&contains(r.polygon,p)));
   if(rooms[0]!==rooms[1])return rooms[0]?1:0;
   return null;
@@ -816,7 +820,8 @@ def main():
     # Removing the two cottage left-side windows removes 96 wall samples
     # across the four cottage fits shared by both rosters.
     # The seven new template cases contribute (2553, 623, 407, 0).
-    assert totals == ((178467, 39050, 36746, 34708) if args.full else (76914, 18194, 17153, 34708))
+    # Cape Cod's split entry facade and resized dormer openings add 72 wall samples.
+    assert totals == ((178539, 39050, 36746, 34708) if args.full else (76986, 18194, 17153, 34708))
     # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
     # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
     # from its shorter cross roof. They lose 220 lap-rim triangles: -244 from
@@ -841,7 +846,8 @@ def main():
     # Raised-ranch B adds 18 corner rays, 600 lap-wall and 48 lap-rim triangles.
     # The shingle cottage still adds 216 corner rays per fit, now four fits.
     # The seven Cape Cod and Dutch Colonial cases add (0, 0, 16653, 400).
-    expected = (6057, 0, 190949, 5178)
+    # The entry segments, dormer apertures and frieze cuts add 610 lap-wall triangles.
+    expected = (6057, 0, 191559, 5178)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

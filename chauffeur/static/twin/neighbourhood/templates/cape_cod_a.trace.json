@@ -93,12 +93,20 @@
           0
         ],
         [
-          12.4,
+          13.4,
+          0
+        ],
+        [
+          13.4,
           1.5
         ],
         [
-          18.15,
+          17.15,
           1.5
+        ],
+        [
+          17.15,
+          0
         ],
         [
           18.15,
@@ -175,9 +183,9 @@
         "id": "left-dormer-window",
         "kind": "window",
         "at": 2.1000000000000005,
-        "width": 1.7,
-        "sill": 0.95,
-        "head": 3.25,
+        "width": 1.76,
+        "sill": 1.12,
+        "head": 3.79,
         "window_type": "double_hung",
         "split": "double_hung",
         "grille": "colonial",
@@ -190,9 +198,9 @@
         "id": "right-dormer-window",
         "kind": "window",
         "at": 2.0250000000000004,
-        "width": 1.7,
-        "sill": 0.95,
-        "head": 3.25,
+        "width": 1.76,
+        "sill": 1.12,
+        "head": 3.74,
         "window_type": "double_hung",
         "split": "double_hung",
         "grille": "colonial",
@@ -215,18 +223,18 @@
         "grille_rows": 3
       }
     ],
-    "main-w2": [
+    "main-w3": [
       {
         "id": "front-entry",
         "kind": "door",
-        "at": 3.125,
+        "at": 2.125,
         "width": 2.75,
         "sill": 0,
         "head": 6.8,
         "door_style": "six_panel"
       }
     ],
-    "main-w4": [
+    "main-w6": [
       {
         "id": "front-right",
         "kind": "window",
@@ -241,7 +249,7 @@
         "grille_rows": 3
       }
     ],
-    "main-w5": [
+    "main-w7": [
       {
         "id": "right-upper-1",
         "kind": "window",
@@ -313,7 +321,7 @@
         "why": "Estimated main-floor right window from the front unit."
       }
     ],
-    "main-w6": [
+    "main-w8": [
       {
         "id": "rear-upper-1",
         "kind": "window",
@@ -371,7 +379,7 @@
         "why": "Estimated rear main-floor window from the front unit."
       }
     ],
-    "main-w7": [
+    "main-w9": [
       {
         "id": "side-front",
         "kind": "window",
@@ -721,7 +729,9 @@
   ],
   "accents": [
     "#38929f",
-    "#a39b89"
+    "#a39b89",
+    "#85817a",
+    "#eee9dd"
   ],
   "foundation": {
     "mode": "fixed",
@@ -729,20 +739,22 @@
     "thickness_ft": 1.8,
     "materials": {
       "slab": {
-        "id": "patio_concrete",
-        "color": "#a39b89"
+        "id": "painted_trim",
+        "color": "#85817a"
       }
     }
   },
   "wall_heights": {
     "main-w0": 9.15,
     "main-w1": 9.15,
-    "main-w2": 10,
-    "main-w3": 9.15,
+    "main-w2": 9.15,
+    "main-w3": 10,
     "main-w4": 9.15,
-    "main-w5": 16.2,
-    "main-w6": 16.75,
+    "main-w5": 9.15,
+    "main-w6": 9.15,
     "main-w7": 16.2,
+    "main-w8": 16.75,
+    "main-w9": 16.2,
     "left-dormer-w0": 5.7,
     "right-dormer-w0": 5.7
   },
@@ -750,7 +762,7 @@
     "main-w1": {
       "right": {
         "id": "painted_trim",
-        "color": "#e9e4d5"
+        "color": "#eee9dd"
       }
     },
     "main-w2": {
@@ -763,6 +775,18 @@
       "right": {
         "id": "painted_trim",
         "color": "#e9e4d5"
+      }
+    },
+    "main-w4": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#e9e4d5"
+      }
+    },
+    "main-w5": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#eee9dd"
       }
     }
   },

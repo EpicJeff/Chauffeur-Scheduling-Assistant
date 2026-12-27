@@ -126,7 +126,47 @@ DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + r"""
 const tri=g=>(g?.index?.count||g?.attributes.position.count||0)/3;
 """ + GATES + CHECKS + r"""
 const {gutterPlacement}=await import(file('static/twin/gutters.js'));
+const {typePlan}=await import(file('static/twin/neighbourhood/types.js'));
 const ft=.3048;
+
+function groundSupport(source, body) {
+ const floor=Math.min(...body.levels.map(level=>level.elevation));
+ const outlines=body.levels.filter(level=>level.elevation===floor).map(level=>level.outline);
+ const inside=point=>outlines.some(outline=>contains(outline,point));
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ const height=(body.base||0)+floor;
+ const raised=height>.1;
+ const supports=horizontalRayMeshes(Object.values(source).filter(g=>{
+  const {slot,id}=g.userData.slot;
+  return ['foundation','porch'].includes(slot)||slot==='trim'&&id==='painted_trim';
+ }),material);
+ const siding=horizontalRayMeshes(Object.values(source).filter(g=>g.userData.slot.slot==='cladding'),material);
+ const y=(raised?height-.1:.05)*ft;
+ const misses=[];
+ let rays=0;
+ try{
+  for(const wall of body.walls.filter(w=>w.exterior&&body.levels.some(l=>l.id===w.level&&l.elevation===floor))){
+   const length=wallLength(wall), half=wall.thickness/2;
+   const [dx,dy]=wall.to.map((v,i)=>(v-wall.from[i])/length);
+   const count=Math.ceil(length/.65);
+   for(let i=0;i<count;i++){
+    const along=length*(i+.5)/count;
+    const [x,z]=wall.from.map((v,k)=>v+along*[dx,dy][k]);
+    const sides=[1,-1].map(sign=>inside([x+sign*dy*.025,z-sign*dx*.025]));
+    if(sides[0]===sides[1])continue;
+    const sign=sides[0]?-1:1;
+    const outward=new THREE.Vector3(sign*dy,0,sign*dx);
+    const origin=new THREE.Vector3(x*ft,y,-z*ft).addScaledVector(outward,(half+.4)*ft);
+    const ray=new THREE.Raycaster(origin,outward.negate(),0,(half+.44)*ft);
+    rays++;
+    if(ray.intersectObjects(supports.at(y),false).length)continue;
+    ray.ray.origin.y=.05*ft;
+    if(!ray.intersectObjects(siding.at(ray.ray.origin.y),false).length)misses.push(`${wall.id}@${along.toFixed(2)}`);
+   }
+  }
+ }finally{supports.dispose();siding.dispose();material.dispose();}
+ return {rays,misses};
+}
 
 function capeCodProfile(source, body, fit) {
  const [front,rear]=['front-slope','rear-slope'].map(id=>body.roof.sections.find(s=>s.id===id));
@@ -167,6 +207,13 @@ function capeCodProfile(source, body, fit) {
   entryFromStreet(source,body,entry,wall,entry.sill,'cape_cod_a',fit);
   const x=wall.from[0]+entry.at,y=(street+wall.from[1])/2;
   assert.ok(wall.from[1]-street>=1.4,'entry is set back from the front wall');
+  assert.ok(Math.abs(wallLength(wall)-3.75)<.00001,'pilasters leave a 3.75 ft recess');
+  for(const edge of [wall.from[0]-.5,wall.to[0]+.5]){
+   for(const z of [.1,8]){
+    assert.ok(cast([edge,street-1,z],[edge,street+.1,z]).some(hit=>
+     hit.object.geometry.userData.slot.accent==='#eee9dd'),'painted pilaster reaches the eave');
+   }
+  }
   for(const edge of [wall.from[0],wall.to[0]])
    assert.ok(cast([x,y,4],[edge,y,4]).length,'recess return closes at '+edge);
   assert.ok(cast([x,y,7.4],[x,y,10.6]).length,'existing eave closes the top of the recess');
@@ -211,6 +258,13 @@ function dutchColonialProfile(source,body) {
   return new THREE.Raycaster(origin,delta.clone().normalize(),0,delta.length()).intersectObjects(meshes);
  };
  try{
+  for(const [wallId, below, band] of [['main-w0',7.55,8.1],['front-dormer-w0',17.15,17.7]]){
+   const wall=body.walls.find(w=>w.id===wallId),[x,y]=wall.from;
+   const finish=z=>cast([x+.75,y-1,z],[x+.75,y+.1,z]).find(hit=>
+    hit.object.geometry.userData.slot.slot==='cladding')?.object.geometry.userData.slot;
+   assert.equal(finish(below)?.id,'lap_siding_smooth','palette siding below the frieze');
+   assert.equal(finish(band)?.accent,'#e2d9c0','cream frieze above the siding');
+  }
   for(const x of [left,right]){
    const outward=x===left?-1:1;
    for(let y=street+.5;y<back-.4;y+=.35){
@@ -1044,13 +1098,29 @@ for(const template of input.templates){
   });
   if(sx===sy)await test(label+' bake quality / walls / roofs '+[sx,sy],async()=>{
    const traced=evidence.entry||/^(cape_cod|dutch_colonial|mid_century|colonial|ranch|shingle_cottage)_/.test(label);
-   const bake=await bakeType(traced?{...p,neighbourhoodType:{id:label,own:true}}:p,input.kit,'high');
+   const paintedSlab=['cape_cod_a','dutch_colonial_a'].includes(label);
+   const street=paintedSlab?typePlan({id:label,own:true,template,spec:{template:label,delta,
+    optional:template.optional.map(o=>o.id),colours:{wall:'#998067',trim:'#e3dac1',door:'#298190',roof:'#42464c'}}}):
+    traced?{...p,neighbourhoodType:{id:label,own:true}}:p;
+   const bake=await bakeType(street,input.kit,'high');
    try{const world=structuredClone(p),body=world.buildings[0],base=body.base||0;
     // Bake stores world metres as Float32. Probe a floor on that same plane,
     // rather than a fraction of a micrometre below an upward-rounded floor.
     for(const l of body.levels)l.elevation=Math.fround((l.elevation+base)*.3048)/.3048;
     for(const s of body.roof.sections)s.plate+=base;body.base=0;
     console.log('METRICS '+JSON.stringify({id:label,fit:[sx,sy],triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0),draws:Object.keys(bake.source).length}));
+    const support=groundSupport(bake.source,c);
+    console.log('GROUND_SUPPORT '+JSON.stringify({id:label,fit:[sx,sy],...support}));
+    if(label==='dutch_colonial_a'){
+     assert.ok(support.rays>0,'probe ground-floor exterior walls');
+     assert.deepEqual(support.misses,[],'ground-floor walls need support at the floor line');
+    }
+    if(paintedSlab){
+     const colour=label==='cape_cod_a'?'#85817a':'#657480';
+     const slabs=Object.values(bake.slots).filter(s=>s.slot==='foundation');
+     assert.ok(slabs.some(s=>s.id==='painted_trim'&&s.accent===colour),
+      'painted foundation retains its authored asset and colour in the street bake: '+JSON.stringify(slabs));
+    }
     const bakedStairs=Object.fromEntries(stairParts.map(part=>[part,0]));
     for(const g of Object.values(bake.source)){
      for(const r of g.userData.partRanges){

@@ -212,7 +212,11 @@ regression('Dutch Colonial outline picks the traced gambrel and wing',()=>{
  assert.equal(fitted.spec.template,id);
  const [body]=typePlan(fitted).buildings;
  assert.equal(body.roof.sections.find(s=>s.id==='main-gambrel').gambrel.lower_pitch,30);
- assert.equal(body.levels[0].materials.siding.color,'#657e99');
+ assert.equal(template.plan.buildings[0].materials.siding.color,'#7086a0','photo swatch');
+ assert.equal(body.materials.siding.color,fitted.spec.colours.wall,'lot palette');
+ assert.equal(body.materials.siding.accent,undefined);
+ assert.ok(body.levels.every(level=>!level.materials?.siding));
+ assert.equal(body.roof.sections.find(s=>s.id==='main-gambrel').materials?.siding,undefined);
  const small=templateLot('small-dutch',[[-14,-9],[14,-9],[14,9],[-14,9]]);
  assert.deepEqual(houseTypes([small],options),houseTypes([small],{...options,templates:new Map()}));
 });

@@ -2487,7 +2487,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         .map(indices => indices.map(i => foundation.polygon[i]));
       const parts = lowered.length ? foundationPieces(b, first, triangles) : [{polygon: foundation.polygon, top: 0}];
       const slab = b.foundation?.materials?.slab;
-      const finish = material(() => materialSlot(slab, 'patio_concrete', materialKit, tier, materials, mat));
+      const paintedStreetSlab = tracedStreet && slab?.accent && slab.id === 'painted_trim';
+      const finish = paintedStreetSlab
+        ? mat('trim', null, slab)
+        : material(() => materialSlot(slab, 'patio_concrete', materialKit, tier, materials, mat));
       const add = geometry => {
         const uv = surfaceRef('patio_concrete', null, slab).uv;
         if (slab || uv) {
@@ -2495,7 +2498,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           if (uv) uvParts.push({geometry,material:finish,seed,offset:uv,key:seed});
           else offsetSurfaceUvs(geometry, finish, seed);
         }
-        mesh(local[first.id], geometry, finish, addMesh(local[first.id], geometry, finish));
+        mesh(local[first.id], geometry, finish, addMesh(local[first.id], geometry, finish),
+          null, null, paintedStreetSlab ? 'foundation' : '');
       };
       // The slab stops just under the floor finish, like every upper slab, so the two never share a plane.
       for (const {polygon: area, top} of parts)

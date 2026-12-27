@@ -115,16 +115,26 @@
         [
           11.35,
           26.6
+        ],
+        [
+          11.35,
+          22.6
+        ],
+        [
+          0,
+          22.6
+        ],
+        [
+          0,
+          3.7
+        ],
+        [
+          11.35,
+          3.7
         ]
       ],
       "elevation": 0,
-      "ceiling": 8,
-      "materials": {
-        "siding": {
-          "id": "lap_siding_smooth",
-          "color": "#657e99"
-        }
-      }
+      "ceiling": 8
     },
     {
       "id": "wing-floor",
@@ -147,13 +157,7 @@
         ]
       ],
       "elevation": 0,
-      "ceiling": 8.85,
-      "materials": {
-        "siding": {
-          "id": "lap_siding_smooth",
-          "color": "#657e99"
-        }
-      }
+      "ceiling": 8.85
     },
     {
       "id": "front-dormer",
@@ -177,13 +181,7 @@
       ],
       "elevation": 11.45,
       "ceiling": 6.745,
-      "half": true,
-      "materials": {
-        "siding": {
-          "id": "lap_siding_smooth",
-          "color": "#657e99"
-        }
-      }
+      "half": true
     }
   ],
   "openings": {
@@ -262,7 +260,7 @@
       {
         "id": "left-upper",
         "kind": "window",
-        "at": 4.2,
+        "at": 14.7,
         "width": 2.94,
         "sill": 12.13,
         "head": 16.87,
@@ -532,12 +530,6 @@
       "gambrel": {
         "break_ft": 10.425,
         "lower_pitch": 30
-      },
-      "materials": {
-        "siding": {
-          "id": "lap_siding_smooth",
-          "color": "#657e99"
-        }
       },
       "gutters": {
         "y0": true,
@@ -833,11 +825,11 @@
     "Derived opening derived-wing-w3-1 on wing-w3: rule, not photo evidence."
   ],
   "accents": [
-    "#657e99",
     "#292f35",
     "#25292d",
     "#657480",
-    "#9a9890"
+    "#9a9890",
+    "#e2d9c0"
   ],
   "foundation": {
     "mode": "fixed",
@@ -845,7 +837,7 @@
     "thickness_ft": 3,
     "materials": {
       "slab": {
-        "id": "patio_concrete",
+        "id": "painted_trim",
         "color": "#657480"
       }
     }
@@ -942,11 +934,11 @@
       {
         "from": [
           11.35,
-          22.6
+          3.7
         ],
         "to": [
           11.35,
-          3.7
+          22.6
         ],
         "exterior": true
       },
@@ -1005,5 +997,33 @@
     "main-w3-2": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "front-dormer-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "front-dormer-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit."
+  },
+  "wall_faces": {
+    "main-w0": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#e2d9c0"
+      }
+    },
+    "front-dormer-w0": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#e2d9c0"
+      }
+    }
+  },
+  "cladding_split": {
+    "main-w0": {
+      "height_ft": 7.8,
+      "material": {
+        "id": "lap_siding_smooth"
+      }
+    },
+    "front-dormer-w0": {
+      "height_ft": 5.9,
+      "material": {
+        "id": "lap_siding_smooth"
+      }
+    }
   }
 }
