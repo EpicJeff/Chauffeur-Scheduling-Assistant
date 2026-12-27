@@ -16,6 +16,32 @@ const assign={a:{type:'one',position:[30,70],rotation:.7,scale:[1.1,.9],mirror:f
 assign.c={...assign.a,position:[40,80]};
 assign.d={...assign.a,type:'two',position:[5000,0]};
 const records=Object.keys(assign).map(id=>({id,outline:[[1,2],[2,2],[2,3],[1,3]]}));
+
+for(const attachedFirst of [true,false]){
+ const flat='#f4f1ea',mean='#8e887b',texture=new THREE.Texture();
+ const material=new THREE.MeshStandardMaterial({color:flat});
+ const change=(map,colour)=>{material.map=map;material.color.set(colour);material.dispatchEvent({type:'texturesattached'});};
+ if(attachedFirst)change(texture,'#ffffff');
+ const batches=createTypeBatches({assign,records,height:()=>0,materialFor:()=>({material,colour:flat,meanColor:mean})});
+ const key='cladding:plaster';
+ batches.add({id:'one'},{source:{[key]:source[key]},slots:{[key]:slots[key]},dispose(){}});
+ const [mesh]=batches.meshes,count=mesh.instanceCount;
+ const check=(reference,mapped)=>{
+  assert.equal(batches.meshes[0],mesh);assert.equal(mesh.instanceCount,count);
+  const actual=new THREE.Color();mesh.getColorAt(0,actual);
+  const expected=tint(assign.a.palette.wall,reference,mapped,mapped?material.color.toArray():null);
+  assert.ok(actual.toArray().every((v,i)=>Math.abs(v-expected[i])<1e-6));
+ };
+ check(attachedFirst?mean:flat,attachedFirst);
+ change(texture,'#ffffff');check(mean,true);
+ material.color.set(flat);material.dispatchEvent({type:'materialparamschange'});check(mean,true);
+ change(texture,'#ffffff');check(mean,true);
+ change(null,flat);check(flat,false);
+ batches.dispose();
+ assert.equal(material._listeners?.texturesattached?.length||0,0);
+ assert.equal(material._listeners?.materialparamschange?.length||0,0);
+ texture.dispose();material.dispose();
+}
 const mats=new Map();let sourceDisposals=0;
 for(const g of Object.values(source))g.addEventListener('dispose',()=>sourceDisposals++);
 let released=false;const baked={source,slots,dispose(){if(released)return;released=true;Object.values(source).forEach(g=>g.dispose());}};

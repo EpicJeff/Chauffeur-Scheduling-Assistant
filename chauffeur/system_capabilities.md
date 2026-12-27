@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1225 (2026-12-26).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1226 (2026-12-26).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1226 (2026-12-26, node tests on tint, batch, shell and template load; manager look in Chrome with the real downloaded maps on two traced houses, before and after; NOT device-verified): neighbour walls and roofs show their intended colour on downloaded textures.**
+
+Plan task 49 in `docs/design/twin-neighbourhood-plan.md`.
+
+- **What changes on screen.** White and cream plaster neighbours were mottled brown-beige, and dark plaster or stone accents were nearly black. They now average the lot palette or photo colour; the texture's own mottling stays. Shaded sides of those houses read lighter for the same reason. No light level changed.
+- **Cause.** A downloaded base-colour map replaces the material's flat colour, but the instance tint still divided by the pale catalogue swatch.
+- **How.** Every Poly Haven material with a base-colour map carries `mean_color` in `twin_library/manifest.json`, the sRGB hex of the map's linear average. While the map is attached, the tint reference is its linear mean multiplied by the material's own linear tint. If the largest finish-to-mean ratio falls outside 0.1..6, the palette tint scales as a whole to preserve hue before compensating for the material tint. Swatch references keep the per-channel 0.6..1.4 clamp, and accents remain unclamped. When a map arrives late or fails, batch instance colours and shell vertex colours are rewritten in place. A new Poly Haven material needs its `mean_color`; a test fails without it.
+- **Template load.** A template whose `accent_finishes` path does not reach a coloured finish is rejected.
+- **Scope and cost.** Neighbourhood only: household surfaces, bake keys and stamps do not change. Draws and triangles are identical.
+- **Known gaps.** The demo has no downloaded maps, so its captures do not show this fault or its fix. The 6x limit holds back pale colours on the darkest maps: a light lot colour on `stacked_stone_wall` averages a mid grey-beige, and the palest clay roof is slightly darker than its palette colour. Porch and step floors still take the lot's wall colour, so concrete beside white walls reads almost white.
 
 **v2.499.1225 (2026-12-26, Python and jsdom tests, demo pictures in Chromium at 390 and 360 px light and dark; NOT live-checked, NOT device-verified): Argyle's reply and its card tell the same story.**
 
@@ -24,7 +35,7 @@ Design `docs/design/twin-neighbourhood.md` piece 4 "Houses from real plans", pla
 - **What changes on screen.** The main wall colour still varies from lot to lot, but a second finish now holds the photo's colour with the kit's usual small variation. Before, every wall finish took the lot's wall colour and every trim or garage finish took the lot's trim colour.
 - **Houses.** `modern_box_b` (charcoal wing, cedar panel and porch posts), `craftsman_c` (blue upper storey with its gables), `neo_traditional_b` (shingled dormer gable), `suburban_garage_a` and `suburban_1990s_a` (shutters), `suburban_garage_b` (dark gables, stone base, shutters, garage and front door), `suburban_garage_c` (stone bases, wood doors, porch posts and beam). `modern_box_a` has no accent; its buff brick now rises to about the porch roof on the front block, as in the photo.
 - **How.** A trace lists `accents`; the compiler marks every finish record of that colour by path (`accent_finishes`) and rejects a malformed or unused colour and one equal to the main siding. The mark goes through `typePlan`, the generator (street plans only) and the bake's piece key, so an accent is one more geometry and one more instance in the same material batch. Its tint skips the 0.6..1.4 clamp of the lot palette and survives material aliasing. Far shells keep one wall colour.
-- **Generator and plan.** Gable infill on a traced street house can carry its own accent finish. The plan normaliser now keeps a `trim` finish on a porch, which the beam already read. Household geometry, bake keys and stamps do not change, and no lighting rebake is needed.
+- **Generator and plan.** Gable infill on a traced street house can carry its own accent finish. The flat plan normaliser keeps the porch `trim` finish for the beam. The saved household model drops the finish. Household geometry, bake keys and stamps do not change, and no lighting rebake is needed.
 - **Cost.** Draws: +1 on `neo_traditional_b` and `suburban_garage_b` when no other near house uses that gable material, none elsewhere. Triangles at authored size: `modern_box_a` +36, `neo_traditional_b` +40, `suburban_garage_b` +80, others unchanged.
 - **Known gaps.** Accents are photo colours used as surface colours, so in full sun wood reads lighter and more orange than in the photo. A dark accent in shade is almost black, like other shaded neighbour walls.
 

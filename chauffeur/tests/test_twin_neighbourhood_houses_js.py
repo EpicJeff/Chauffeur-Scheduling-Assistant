@@ -6,7 +6,7 @@ from test_twin_neighbourhood_geometry_js import DRIVER as GEOMETRY
 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = GEOMETRY.split('const data=fixture();')[0] + r"""
-const {houseParts,tint}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js').href);
+const {houseParts,tint,accentTint}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js').href);
 const {sectionHeight,planes}=await import(pathToFileURL(input.root+'/static/twin/twin_roof.js').href);
 const {lotRect,yardRect,distanceFromLot}=await import(pathToFileURL(input.root+'/static/twin/yard_bounds.js').href);
 function build(h,opts={},height=()=>3){const gen=houseParts({...fixture(),houses:h},height,{rect:[-10,-10,10,10],...opts});let step,yields=0;do{step=gen.next();if(!step.done)yields++;}while(!step.done);return {...step.value,yields};}
@@ -14,6 +14,26 @@ const points=p=>Array.from({length:p.positions.length/3},(_,i)=>p.positions.slic
 const triangles=out=>[...out.parts.values()].reduce((n,p)=>n+p.indices.length/3,0);
 const shell=out=>({...out,parts:new Map([...out.parts].filter(([k])=>!k.startsWith('opening')))});
 const openingTriangles=out=>['opening','opening-lit'].reduce((n,key)=>n+(out.parts.get(key)?.indices.length||0)/3,0);
+
+test('plaster mean reaches white and charcoal in sRGB',()=>{
+ const mean='#8e887b',white='#f4f1ea',charcoal='#303235';
+ const srgb=v=>v<=.0031308?12.92*v:1.055*v**(1/2.4)-.055;
+ const check=(finish,rgb)=>rgb.forEach((v,i)=>assert.ok(Math.abs(srgb(v*tint(mean)[i])-srgb(tint(finish)[i]))<=1/255));
+ check(white,tint(white,mean,true));
+ check(charcoal,accentTint(charcoal,mean,'white_plaster_02','house',0));
+ assert.deepEqual(tint('#ffffff','#363636'),[1.4,1.4,1.4]);
+ assert.deepEqual(tint('#000000','#f4f1ea'),[.6,.6,.6]);
+});
+test('mapped limits scale the whole tint in linear light',()=>{
+ const mean='#604631';
+ for(const [finish,limit] of [['#e0d9c8',6],['#120906',.1]]){
+  const raw=tint(finish).map((value,i)=>value/tint(mean)[i]);
+  const actual=tint(finish,mean,true);
+  assert.ok(Math.abs(Math.max(...actual)-limit)<1e-9);
+  actual.forEach((value,i)=>assert.ok(Math.abs(value-raw[i]*limit/Math.max(...raw))<1e-9));
+ }
+ assert.deepEqual(tint('#000000',mean,true),[0,0,0]);
+});
 const distanceCentre=[40,-30];
 test('shared lot bounds omit grade reach; rectangle distance handles interior, corners and missing lot',()=>{
  const p={site:{lot:ring(-50,20,100,150),grade_marks:[{blends:[120]}]}};

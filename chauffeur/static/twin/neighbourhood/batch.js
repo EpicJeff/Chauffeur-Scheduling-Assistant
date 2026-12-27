@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { accentTint, finishTint, houseGround, litWindows } from './houses.js';
+import { accentTint, finishTint, houseGround, litWindows, watchTintReference } from './houses.js';
 
 const FT=.3048;
 // Count near-ring usage, then fold the rarest finish into its slot's most
@@ -86,7 +86,12 @@ export function createTypeBatches({assign,records,height,materialFor,aliases=new
             mesh.name='neighbourhood-house-batch:'+batchKey;mesh.receiveShadow=true;mesh.castShadow=false;
             mesh.userData.slot=descriptor.slot;mesh.userData.materialId=descriptor.id;
             Object.assign(mesh.userData,{instances:[],geometryCount:0,triangles:0,textureUnits:textureUnits(mesh.material)});
-            entry={mesh,colour:supplied.colour,vertices:0,indices:0};batches.set(batchKey,entry);meshes.push(mesh);
+            entry={mesh,colour:supplied.colour,mapped:false,recolour:[],vertices:0,indices:0};
+            batches.set(batchKey,entry);meshes.push(mesh);
+            if(!glass)entry.unwatch=watchTintReference(supplied,(colour,mapped,materialTint)=>{
+              Object.assign(entry,{colour,mapped,materialTint});
+              for(const paint of entry.recolour)paint();
+            });
           }
           const {mesh}=entry,geometryIds=new Map();
           // Collapsing finishes can put several pieces of one house into the
@@ -110,11 +115,20 @@ export function createTypeBatches({assign,records,height,materialFor,aliases=new
             const geometryId=geometryIds.get(f.mirror),id=mesh.addInstance(geometryId);
             mesh.setMatrixAt(id,matrix);
             const paletteKey=descriptor.slot==='roof'?'roof':descriptor.slot==='door'&&f.palette.door?'door':['trim','door','garage'].includes(descriptor.slot)?'trim':'wall';
-            const rgb=glass?[1,1,1]:descriptor.accent
-              ?accentTint(descriptor.accent,entry.colour,baked.slots[key].id,house,type.accentJitter??0)
-              :finishTint(f.palette[paletteKey],entry.colour,descriptor.id,house);
-            const lit=lighting.get(house),mask=lit.reduce((mask,window,i)=>mask+(window+1)*128**i,0);
-            mesh.setColorAt(id,glass?new THREE.Vector4(...rgb,mask):new THREE.Color().fromArray(rgb));
+            const lit=lighting.get(house);
+            if(glass){
+              const mask=lit.reduce((mask,window,i)=>mask+(window+1)*128**i,0);
+              mesh.setColorAt(id,new THREE.Vector4(1,1,1,mask));
+            }else{
+              const paint=()=>{
+                const rgb=descriptor.accent
+                  ?accentTint(descriptor.accent,entry.colour,baked.slots[key].id,house,type.accentJitter??0,entry.materialTint)
+                  :finishTint(f.palette[paletteKey],entry.colour,descriptor.id,house,entry.mapped,entry.materialTint);
+                mesh.setColorAt(id,new THREE.Color().fromArray(rgb));
+              };
+              paint();
+              if(entry.unwatch)entry.recolour.push(paint);
+            }
             mesh.userData.instances.push({house,type:type.id,id,geometryId,...(glass?{litWindows:lit}: {})});mesh.userData.triangles+=source.index.count/3;
           }
           mesh.computeBoundingSphere(); // New types may lie outside the previous live bounds.
@@ -125,7 +139,9 @@ export function createTypeBatches({assign,records,height,materialFor,aliases=new
   }
   return {meshes,add,dispose(){
     if(disposed)return;disposed=true;
-    for(const mesh of meshes){mesh.removeFromParent();mesh.dispose();}
+    for(const {mesh,unwatch,recolour} of batches.values()){
+      unwatch?.();recolour.length=0;mesh.removeFromParent();mesh.dispose();
+    }
     for(const baked of bakes)baked.dispose();bakes.clear();
   }};
 }

@@ -3,6 +3,7 @@
     "kind": "material",
     "source": "polyhaven",
     "source_id": "stone_tiles",
+    "mean_color": "#525749",
     "licence": "CC0",
     "page": "https://polyhaven.com/a/stone_tiles",
     "files": {
@@ -18,6 +19,7 @@
     "kind": "material",
     "source": "polyhaven",
     "source_id": "stacked_stone_wall",
+    "mean_color": "#604631",
     "licence": "CC0",
     "page": "https://polyhaven.com/a/stacked_stone_wall",
     "files": {
@@ -33,6 +35,7 @@
     "kind": "material",
     "source": "polyhaven",
     "source_id": "granite_tile",
+    "mean_color": "#4e4e4f",
     "licence": "CC0",
     "page": "https://polyhaven.com/a/granite_tile",
     "files": {
@@ -48,6 +51,7 @@
     "kind": "material",
     "source": "polyhaven",
     "source_id": "yellow_flower_mulch",
+    "mean_color": "#654b34",
     "licence": "CC0",
     "page": "https://polyhaven.com/a/yellow_flower_mulch",
     "files": {
@@ -63,6 +67,7 @@
     "kind": "material",
     "source": "polyhaven",
     "source_id": "leafy_grass",
+    "mean_color": "#98845a",
     "licence": "CC0",
     "page": "https://polyhaven.com/a/leafy_grass",
     "files": {
@@ -78,6 +83,7 @@
     "kind": "material",
     "source": "polyhaven",
     "source_id": "wood_floor",
+    "mean_color": "#806042",
     "licence": "CC0",
     "page": "https://polyhaven.com/a/wood_floor",
     "files": {
@@ -93,6 +99,7 @@
     "kind": "material",
     "source": "polyhaven",
     "source_id": "white_plaster_02",
+    "mean_color": "#8e887b",
     "licence": "CC0",
     "page": "https://polyhaven.com/a/white_plaster_02",
     "files": {
@@ -108,6 +115,7 @@
     "kind": "material",
     "source": "polyhaven",
     "source_id": "mocha_oak_veneer",
+    "mean_color": "#a39889",
     "licence": "CC0",
     "page": "https://polyhaven.com/a/mocha_oak_veneer",
     "files": {
@@ -123,6 +131,7 @@
     "kind": "material",
     "source": "polyhaven",
     "source_id": "metal_plate",
+    "mean_color": "#3e331d",
     "licence": "CC0",
     "page": "https://polyhaven.com/a/metal_plate",
     "files": {
@@ -138,6 +147,7 @@
     "kind": "material",
     "source": "polyhaven",
     "source_id": "wood_planks",
+    "mean_color": "#795939",
     "licence": "CC0",
     "page": "https://polyhaven.com/a/wood_planks",
     "files": {
@@ -153,6 +163,7 @@
     "kind": "material",
     "source": "polyhaven",
     "source_id": "concrete_floor_02",
+    "mean_color": "#796f5c",
     "licence": "CC0",
     "page": "https://polyhaven.com/a/concrete_floor_02",
     "files": {
@@ -168,6 +179,7 @@
     "kind": "material",
     "source": "polyhaven",
     "source_id": "red_brick_03",
+    "mean_color": "#6c574f",
     "licence": "CC0",
     "page": "https://polyhaven.com/a/red_brick_03",
     "files": {
@@ -379,6 +391,7 @@
     "kind": "material",
     "source": "polyhaven",
     "source_id": "bitumen",
+    "mean_color": "#3b3734",
     "licence": "CC0",
     "page": "https://polyhaven.com/a/bitumen",
     "files": {
@@ -394,6 +407,7 @@
     "kind": "material",
     "source": "polyhaven",
     "source_id": "clay_roof_tiles",
+    "mean_color": "#5d351d",
     "licence": "CC0",
     "page": "https://polyhaven.com/a/clay_roof_tiles",
     "files": {
@@ -409,6 +423,7 @@
     "kind": "material",
     "source": "polyhaven",
     "source_id": "brown_planks_05",
+    "mean_color": "#9b9589",
     "licence": "CC0",
     "page": "https://polyhaven.com/a/brown_planks_05",
     "files": {

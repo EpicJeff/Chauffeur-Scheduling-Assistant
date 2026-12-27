@@ -168,7 +168,84 @@ console.log('ok 12 authored Library previews, real tile dimensions, three maps H
     print(out.strip())
 
 
+def scenario_neighbour_finishes_follow_real_material_slots():
+    from twin_editor_dom import PRELUDE, run_node
+    code, out = run_node(PRELUDE + r"""
+const THREE=await import('three'),loads=new Map();
+THREE.TextureLoader.prototype.load=function(url,done,progress,fail){
+ loads.set(url,{done,fail});return new THREE.Texture();
+};
+const {kitMaterial,materialSlot}=await import(file('static/twin/twin_library.js'));
+const {finishTint,accentTint,watchTintReference}=await import(file('static/twin/neighbourhood/houses.js'));
+const channels=hex=>new THREE.Color(hex).toArray();
+const srgb=value=>value<=.0031308?12.92*value:1.055*value**(1/2.4)-.055;
+const kit=input.kit,roles=new Map();
+function roleMaterial(role){
+ if(!roles.has(role))roles.set(role,kitMaterial(role,kit,'high'));
+ return roles.get(role);
+}
+let tested=0;
+for(const [id,entry] of Object.entries(kit.manifest)){
+ if(!entry.mean_color)continue;
+ loads.clear();
+ const material=materialSlot({id},id==='clay_roof_tiles'?'roof':'siding',kit,'high',new Map(),roleMaterial);
+ const flat='#'+material.color.getHexString(),mean=channels(entry.mean_color);
+ const finishes=id==='clay_roof_tiles'?[entry.mean_color,'#ad6a49','#3d4143']:[entry.mean_color];
+ let reference,mapped,materialTint,updates=0;
+ const unwatch=watchTintReference({material,colour:flat,meanColor:entry.mean_color},(...args)=>{
+  [reference,mapped,materialTint]=args;updates++;
+ });
+ function check(stage,attached){
+  assert.equal(!!material.map,attached,id+' '+stage);
+  assert.equal(mapped,attached,id+' '+stage+' reference');
+  const base=material.color.toArray().map((value,i)=>value*(attached?mean[i]:1));
+  for(const finish of finishes){
+   const target=channels(finish),ratios=target.map((value,i)=>value/(attached?mean[i]:base[i]));
+   const expect=(rgb,label)=>rgb.forEach((value,i)=>assert.ok(
+    Math.abs(srgb(value*base[i])-srgb(target[i]))<=1/255,
+    [id,stage,finish,label,i,srgb(value*base[i]),srgb(target[i])].join(' ')));
+   expect(accentTint(finish,reference,id,'house',0,materialTint),'accent');
+   if(attached||ratios.every(value=>value>=.6&&value<=1.4)){
+    if(attached)assert.ok(Math.max(...ratios)>=.1&&Math.max(...ratios)<=6);
+    expect(finishTint(finish,reference,id,'house',mapped,materialTint),'palette');
+   }
+  }
+  if(!attached)expectFlat(base);
+ }
+ function expectFlat(base){
+  const rgb=finishTint(flat,reference,id,'house',mapped,materialTint);
+  rgb.forEach((value,i)=>assert.ok(Math.abs(srgb(value*base[i])-srgb(channels(flat)[i]))<=1/255));
+ }
+ check('before attach',false);
+ const requests=[...loads],diffuse=requests.find(([url])=>url.includes('_diff_'));
+ assert.ok(diffuse,id);diffuse[1].done(new THREE.Texture());
+ await new Promise(resolve=>setImmediate(resolve));
+ if(['clay_roof_tiles','bitumen','brown_planks_05'].includes(id))assert.equal(material.color.getHexString(),'b8b0a4');
+ check('after attach',true);
+ const current=updates;
+ material.color.set('#8b9aac');material.dispatchEvent({type:'materialparamschange'});
+ assert.equal(updates,current+1,id+' mapped tint changed');
+ check('after material tint change',true);
+ material.dispatchEvent({type:'materialparamschange'});
+ assert.equal(updates,current+1,id+' identical reference');
+ const remaining=requests.filter(([url])=>url!==diffuse[0]);
+ assert.ok(remaining.length,id+' has a second map to fail');
+ remaining.forEach(([,request])=>request.fail(new Error('test map failure')));
+ await material.userData.ready;
+ assert.equal(material.userData.assetFailed,true,id);
+ check('after failure',false);
+ unwatch();material.dispose();tested++;
+}
+assert.equal(tested,Object.values(kit.manifest).filter(entry=>entry.mean_color).length);
+assert.ok(tested>=15);
+console.log('ok '+tested+' mapped material slots, flat fallback, tint edits and two clay roof finishes');
+""", {'root': ROOT.replace('\\', '/'), 'kit': {**tl.kit('modern_farmhouse'), 'manifest': tl.manifest()}})
+    check(code == 0, out)
+    print(out.strip())
+
+
 SCENARIOS = (
+    scenario_neighbour_finishes_follow_real_material_slots,
     scenario_authored_maps_scale_and_manual_tint,
     scenario_later_plan_finish_reaches_unanswered_building_role,
     scenario_plan_finishes_alone_reach_every_building,
