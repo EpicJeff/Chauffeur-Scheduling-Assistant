@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1231 (2026-12-27).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1232 (2026-12-27).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1232 (2026-12-27, node tests in the neighbourhood types and view gates, seen failing on the old code first; manager look in Chrome at `raised_ranch_b` on the demo slope before and after; NOT device-verified): neighbour garages take the downhill side.**
+
+- **What changed.** A neighbour with a garage off to one side is drawn plain or mirrored to match its map outline. When both ways fit about equally well (outline errors within .05), the garage now goes to the end with the lower ground, so rising ground no longer buries its door. Applies to traced houses and to kit houses with a garage part.
+- **What keeps the old choice.** An outline that clearly fits one way, no garage, a garage within 2 ft of the house's centre, less than 1 ft between the two ends, or a flip that would push a wall more than 2 ft further past the map outline. A house whose outline forces the garage uphill can still have a partly buried door.
+- **Unchanged.** A house still sits at the lowest ground under its outline, and which style and plan it gets does not change.
+- **Editing the ground.** A ground edit rebuilds the detailed houses only when it moves the ground at one of the garage spots compared (to .05 ft) or at the yard's edge. An edit inside the yard keeps them as they are.
+- **A plan that cannot be stretched** leaves only its own house as a plain shell; the other neighbours keep their detail.
+- **Cost.** At most two ground samples per lot. No added draws; a plan used both ways round keeps a second copy of its geometry.
 
 **v2.499.1231 (2026-12-27, node tests incl. a new mid-century gate, template-set, wall-coverage, roof-drainage, coplanar and gable-detail gates over every traced template, plus template street bakes; manager look in Chrome on the demo street against the source photos; NOT device-verified): two mid-century neighbours traced from real houses.**
 
