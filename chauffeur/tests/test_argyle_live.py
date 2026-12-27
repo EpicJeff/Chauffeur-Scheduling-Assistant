@@ -46,7 +46,10 @@ class LiveTests(unittest.TestCase):
             self.assertEqual(by_id[ask]['expect'], {'card_kind': 'built_card', 'parts': [part]})
         for identifier in ('pizza', 'same-name-places'):
             self.assertEqual(by_id[identifier]['expect'], {
-                'card_kind': 'built_card', 'parts': ['list'], 'reply_not': ['km', 'kilometers']})
+                'card_kind': 'built_card', 'parts': ['list'], 'reply_not': ['km', 'kilometers'],
+                **({'card_not': 'fun'} if identifier == 'pizza' else {})})
+        self.assertEqual(by_id['fun-nearby']['ask'], 'Find something fun to do nearby')
+        self.assertEqual(by_id['fun-nearby']['expect']['card'], 'fun')
         for identifier in ('today', 'my-day', 'family-today', 'thursday', 'family-week', 'chores'):
             self.assertIs(by_id[identifier]['expect']['agree'], True)
         for identifier in ('chores', 'voice-chores'):

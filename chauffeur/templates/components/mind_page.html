@@ -14,7 +14,7 @@
             </p>
 
             {{ settings_off('The Mind is off — nothing is being noticed.', 'mind', 'mind-general', 'loaded && !s.mind_enabled') }}
-            {% call settings_drawer('mind', 'Mind', sections=[('mind-general', 'The Mind'), ('negotiation', 'Negotiation'), ('heads-ups', 'Heads-ups')]) %}
+            {% call settings_drawer('mind', 'Mind', sections=[('mind-general', 'The Mind'), ('fun-offers', "Argyle's ideas"), ('negotiation', 'Negotiation'), ('heads-ups', 'Heads-ups')]) %}
             {% call settings_section('mind-general', 'The Mind') %}
             <div class="bg-gray-900 rounded-xl p-4 space-y-4">
                 <label class="flex items-center justify-between bg-gray-800 rounded-xl border border-gray-700 px-4 py-3">
@@ -122,6 +122,29 @@
                         show here once you graduate one from this page.
                     </p>
                 </div>
+            </div>
+            {% endcall %}
+            {% call settings_section('fun-offers', "Argyle's ideas") %}
+            <div class="bg-gray-900 rounded-xl p-4 space-y-4">
+                <label class="flex items-center justify-between bg-gray-800 rounded-xl border border-gray-700 px-4 py-3">
+                    <span class="text-sm font-semibold text-gray-200">Bring up ideas</span>
+                    <input type="checkbox" x-model="s.fun_offers_enabled" @change="save()"
+                        class="h-5 w-5 accent-pink-400">
+                </label>
+                <label class="block bg-gray-800 rounded-xl border border-gray-700 px-4 py-3">
+                    <span class="text-xs font-semibold text-gray-400 mb-1">How many a week</span>
+                    <input type="number" min="1" max="7" x-model.number="s.fun_offers_per_week" @change="save()"
+                        aria-describedby="fun-offers-help"
+                        class="w-full bg-gray-900 border border-gray-700 rounded-lg px-2 py-1.5 text-white">
+                </label>
+                <p id="fun-offers-help" class="text-[11px] text-gray-500 -mt-2 px-1">
+                    At most this many a week. Nothing on packed or hard days.
+                </p>
+                <label class="flex items-center justify-between bg-gray-800 rounded-xl border border-gray-700 px-4 py-3">
+                    <span class="text-sm font-semibold text-gray-200">Photo memories</span>
+                    <input type="checkbox" x-model="s.fun_memories_enabled" @change="save()"
+                        class="h-5 w-5 accent-pink-400">
+                </label>
             </div>
             {% endcall %}
             {% call settings_section('negotiation', 'Negotiation') %}
@@ -297,6 +320,7 @@
                 apiBase: (window.chfBase !== undefined ? window.chfBase : ''),
                 s: {
                     mind_enabled: false, mind_wake_start: '06:00', mind_wake_end: '22:00',
+                    fun_offers_enabled: true, fun_offers_per_week: 2, fun_memories_enabled: true,
                     mind_think_cadence_min: 60, mind_sentinel_cadence_s: 120,
                     mind_max_insights: 7, mind_cap_think: 20, mind_cap_sentinel: 400,
                     mind_cap_promote: 50, mind_cap_handle: 30, mind_direct_categories: [],
@@ -325,6 +349,7 @@
                         for (const k of Object.keys(this.s)) {
                             if (d[k] !== undefined && d[k] !== null) this.s[k] = d[k];
                         }
+                        this.s.fun_offers_per_week = this.weeklyOffers();
                         this.proactiveWatchersEnabled = d.proactive_watchers_enabled !== false;
                         if (r.ok) this.loaded = true;
                     } catch (e) { /* defaults already in place */ }
@@ -417,13 +442,22 @@
 
                 // Sends only the keys this page owns — /api/settings merges
                 // with exclude_unset, so no other surface's settings are at risk.
+                weeklyOffers() {
+                    const count = parseInt(this.s.fun_offers_per_week, 10);
+                    return Number.isNaN(count) ? 2 : Math.max(1, Math.min(7, count));
+                },
+
                 async save() {
+                    this.s.fun_offers_per_week = this.weeklyOffers();
                     window.chfSettingsSaving();
                     try {
                         const r = await fetch(this.apiBase + 'api/settings', {
                             method: 'POST', headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({
                                 mind_enabled: !!this.s.mind_enabled,
+                                fun_offers_enabled: !!this.s.fun_offers_enabled,
+                                fun_offers_per_week: this.s.fun_offers_per_week,
+                                fun_memories_enabled: !!this.s.fun_memories_enabled,
                                 mind_wake_start: this.s.mind_wake_start,
                                 mind_wake_end: this.s.mind_wake_end,
                                 mind_think_cadence_min: Math.max(1, parseInt(this.s.mind_think_cadence_min, 10) || 60),

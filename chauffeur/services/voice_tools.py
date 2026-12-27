@@ -253,8 +253,9 @@ def dispatch(name, args, ctx: VoiceContext, focus_key=None):
     elif name in ('board_find_more', 'board_keep', 'board_buy', 'board_combine'):
         result = tools.execute_tool(name,args,actor=principal or ctx.member(),focus_key=focus_key)
     elif name == 'get_calendar_events':
+        title_filter = {'title': args['title']} if args.get('title') else {}
         result = tools.get_calendar_events(args.get('start_date'), args.get('end_date'), spoken=True,
-                                           member_name=args.get('member_name') or '')
+                                           member_name=args.get('member_name') or '', **title_filter)
     elif name in ('get_days', 'get_drive_digest'):
         if name == 'get_days':
             result = tools.get_days(args.get('start_date') or '', args.get('end_date') or '',

@@ -216,6 +216,68 @@ class FunToolTests(Base):
         return agent_router.process_agent_request("What's the weather and what should we do?",
                                                   source='family', personal_dm=True, acting_member=self.adult)
 
+    def test_different_item_success_keeps_earlier_failure(self):
+        self.model.return_value = {'ideas': [candidate('Build a fort')]}
+        milk = {'name': 'add_shopping_items', 'arguments': {'items': 'milk'}}
+        bread = {'name': 'add_shopping_items', 'arguments': {'items': 'bread'}}
+        with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=[
+            {'tool_calls': [milk]}, {'tool_calls': [bread, FUN_CALL]},
+        ]), patch.object(tools, 'add_shopping_items', side_effect=[
+            {'status': 'error', 'message': 'Could not add milk.'},
+            {'status': 'success', 'message': 'Added bread.'},
+        ]):
+            result = self.mixed_request()
+        self.assertTrue(result['message'].startswith('Could not add milk. Added bread.'))
+
+    def test_board_lookup_still_gets_an_answer_when_fun_runs_alone(self):
+        self.model.return_value = {'ideas': [candidate('Build a fort')]}
+        board = {'name': 'board_view', 'arguments': {}}
+        execute = agent_router.execute_tool
+        with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=[
+            {'tool_calls': [board]}, {'tool_calls': [FUN_CALL]}, {'message': 'The blue one is ready.'},
+        ]) as model, patch.object(agent_router, 'execute_tool', side_effect=lambda name, args, **kwargs: (
+            {'status': 'success', 'message': 'Board options'} if name == 'board_view'
+            else execute(name, args, **kwargs))):
+            result = self.mixed_request()
+        self.assertEqual(model.call_count, 3)
+        self.assertIn('The blue one is ready.', result['message'])
+        self.assertNotIn('Board options', result['message'])
+
+    def test_third_round_fun_and_new_lookup_get_a_conclusion(self):
+        self.model.return_value = {'ideas': [candidate('Build a fort')]}
+        lookup = {**WEATHER_CALL, 'arguments': {'days': 2}}
+        with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=[
+            {'tool_calls': [WEATHER_CALL]}, {'tool_calls': [WEATHER_CALL]},
+            {'tool_calls': [FUN_CALL, lookup]}, {'message': 'It will be sunny.'},
+        ]) as model, patch.object(tools, 'get_weather', return_value={'status': 'success'}):
+            result = self.mixed_request()
+        self.assertEqual(model.call_count, 4)
+        self.assertIn('It will be sunny.', result['message'])
+
+    def test_mail_heading_does_not_become_a_confirmation(self):
+        self.model.return_value = {'ideas': [candidate('Build a fort')]}
+        mail = {'name': 'search_mail', 'arguments': {'query': 'Exampleton'}}
+        with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=[
+            {'tool_calls': [mail]}, {'tool_calls': [FUN_CALL]}, {'tool_calls': []},
+        ]) as model, patch.object(tools, 'search_mail', return_value={
+            'status': 'success', 'message': 'Search results for Exampleton',
+        }) as search:
+            result = self.mixed_request()
+        search.assert_called_once()
+        self.assertEqual(model.call_count, 3)
+        self.assertIn('I found 1 idea', result['message'])
+        self.assertNotIn('Search results', result['message'])
+
+    def test_failed_fun_leaves_out_success_hint_and_keeps_final_message(self):
+        unknown = {'name': 'fun', 'arguments': {'when': 'today', 'who': ['Exampleton']}}
+        with patch.object(agent_router, 'call_gemma_with_fallback', side_effect=[
+            {'tool_calls': [unknown, WEATHER_CALL]},
+            {'message': 'It will be sunny.', 'tool_calls': [unknown]},
+        ]) as model, patch.object(tools, 'get_weather', return_value={'status': 'success'}):
+            result = self.mixed_request()
+        self.assertNotIn(CONCLUSION_HINT, model.call_args.args[0])
+        self.assertIn('It will be sunny.', result['message'])
+
     def test_child_can_ask_and_plan_without_a_calendar_write(self):
         self.model.return_value = {'ideas': [candidate('Build a fort')]}
         result = self.tool(actor=self.child, who='me')
@@ -245,15 +307,57 @@ class FunToolTests(Base):
                 self.assertIsNone(result['card'])
         self.model.assert_not_called()
 
-    def route(self, *, calls=None, **options):
+    def route(self, *, calls=None, ask="We're bored", **options):
         if calls is None:
             calls = [{'name': 'fun', 'arguments': {'when': 'today'}}]
         with patch.object(agent_router, 'call_gemma_with_fallback', return_value={'tool_calls': calls}) as model:
-            result = agent_router.process_agent_request("We're bored", **{
+            result = agent_router.process_agent_request(ask, **{
                 'source': 'family', 'acting_member': self.adult, **options})
         model.assert_called_once()
         self.assertIn('fun', {tool['name'] for tool in model.call_args.args[1]})
         return result
+
+    def test_open_ended_nearby_and_kids_asks_still_use_fun(self):
+        self.model.return_value = {'ideas': [candidate('Build a demo fort')]}
+        calls = [{'name': 'fun', 'arguments': {'when': 'today', 'who': 'me'}}]
+        cases = {
+            'Find something fun to do nearby': True,
+            'Where can we take the kids Saturday?': True,
+            'Find something nearby for the kids': True,
+            'Find something for the kids at the park': True,
+            'Find an adventure at the park Saturday': True,
+            'Find something for us at the museum Saturday': True,
+            'Find anything near the bakery': True,
+            'Find an adventure near the bakery': True,
+            'Find a fun place nearby': True,
+            "Show me what's happening nearby": True,
+            'Find us an adventure nearby': True,
+            'Find events near me': True,
+            'Find something nearby we can do Saturday': True,
+            'Find something to do nearby': True,
+            'Find a place for us to go nearby': True,
+            'Show me activities near me': True,
+            'Find a good place nearby': True,
+            'Show me some place nearby': True,
+            'Find a pizza place nearby and show the choices on a card': False,
+            'Find sushi places nearby': False,
+            'Find a taco place nearby': False,
+            'Find a good ice cream place near me': False,
+            'Find Vietnamese places nearby': False,
+            'Where is the nearest pharmacy?': False,
+            'Show me coffee shops near me': False,
+            'Find a hardware store': False,
+            'Find what we can do near the bakery': True,
+        }
+        for ask, uses_fun in cases.items():
+            with self.subTest(ask=ask):
+                before = self.model.call_count
+                with patch.object(agent_router, 'call_gemma_with_fallback',
+                                  side_effect=[{'tool_calls': calls}, {'message': 'Demo reply.'}]):
+                    reply = agent_router.process_agent_request(
+                        ask, source='family', acting_member=self.adult, personal_dm=True)
+                self.assertEqual((reply.get('card') or {}).get('card') == 'fun', uses_fun)
+                self.assertEqual(self.model.call_count - before, int(uses_fun))
 
     def test_router_uses_the_card_summary_only_for_a_phone_dm(self):
         self.model.return_value = {'ideas': [candidate('Build a fort')]}

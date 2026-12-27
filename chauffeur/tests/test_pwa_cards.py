@@ -59,6 +59,7 @@ const event = (h, m, h2, m2, title) => ({kind: 'event', start: at(h, m), end: at
     allDay: false});
 out.g = {
   empty: pwaGreetingCandidates({}, NOW),
+  empty_null_sugg: pwaGreetingCandidates({suggestion: null}, NOW),
   live_leg: pwaGreetingCandidates({rows: [{...drive(14, 40, 15, 20, 'ev1', 'Practice'),
       legId: 'leg-return'}]}, NOW),
   soon_leg: pwaGreetingCandidates({rows: [{...drive(15, 40, 16, 0, 'ev2', 'Swim'),
@@ -78,7 +79,28 @@ out.g = {
       {kind: 'event', start: at(0, 0), end: at(23, 59), title: 'Birthday', allDay: true, state: ''}]}, NOW),
   tomorrow_only: pwaGreetingCandidates({rows: [{kind: 'event', start: new Date(2026, 11, 8, 9).toISOString(),
       end: new Date(2026, 11, 8, 10).toISOString(), title: 'Tomorrow', state: '', allDay: false}]}, NOW),
+  sugg_lead_full: pwaGreetingCandidates({
+      rows: [drive(14, 40, 15, 20, 'ev1', 'Practice'), drive(15, 40, 16, 0, 'ev2', 'Swim'), event(16, 30, 17, 0, 'Dentist')],
+      needs: [{kind: 'review', title: 'Review chore'}],
+      readyBoards: [{project_id: 'p1', board_id: 'b1', title: 'Dinner options'}],
+      suggestion: {id: 's1', kind: 'idea', lead: true, line: 'Saturday looks open. How about Build a fort?',
+          card: {card: 'fun', params: {batch: 'bf1', idea: 'if1'}}},
+  }, NOW),
+  sugg_lead_before_next: pwaGreetingCandidates({
+      rows: [event(16, 0, 17, 0, 'Dentist')],
+      suggestion: {id: 's2', kind: 'memory', lead: true, line: '2 years ago this week: Autumn recital.', card: null},
+  }, NOW),
+  sugg_non_lead: pwaGreetingCandidates({
+      rows: [event(16, 0, 17, 0, 'Dentist')],
+      suggestion: {id: 's3', kind: 'celebration', lead: false, line: 'Pip reached a milestone.', card: null},
+  }, NOW),
+  sugg_non_lead_card: pwaGreetingCandidates({
+      rows: [event(16, 0, 17, 0, 'Dentist')],
+      suggestion: {id: 's4', kind: 'celebration', lead: false, line: 'Movie night is fully funded.',
+          card: {card: 'rewards', params: {}}},
+  }, NOW),
 };
+out.hasSuggestionInCatalog = PWA_CARD_IDS.includes('suggestion') || Object.prototype.hasOwnProperty.call(PWA_CARD_PARAMS, 'suggestion');
 let r = [];
 r = pwaRecentPush(r, {card: 'day', params: {date: 'today'}});
 r = pwaRecentPush(r, {card: 'chores', params: {segment: 'mine'}});
@@ -185,6 +207,37 @@ def main():
     eq('no_id', cards('no_id'), [['next_thing', {}], ['day', {'date': 'today'}]])
     eq('event_next', g['event_next'][0], {'card': 'next_thing', 'params': {}, 'why': 'Next: Dentist'})
     eq('tomorrow_only', cards('tomorrow_only'), [['day', {'date': 'today'}]])
+    eq('null suggestion unchanged', g['empty_null_sugg'], g['empty'])
+    eq('suggestion not in catalog', out['hasSuggestionInCatalog'], False)
+    eq('sugg_lead_full order', cards('sugg_lead_full'), [
+        ['drive', {'event_id': 'ev1'}],
+        ['projects', {'project_id': 'p1', 'board_id': 'b1'}],
+        ['needs_you', {}],
+        ['drive', {'event_id': 'ev2'}],
+        ['fun', {'batch': 'bf1', 'idea': 'if1'}],
+        ['day', {'date': 'today'}],
+    ])
+    eq('sugg_lead_full why', g['sugg_lead_full'][4]['why'], 'Saturday looks open. How about Build a fort?')
+    eq('sugg_lead_full carries suggestion', g['sugg_lead_full'][4]['suggestion']['id'], 's1')
+    eq('sugg_lead_before_next order', cards('sugg_lead_before_next'), [
+        ['suggestion', {'id': 's2'}],
+        ['next_thing', {}],
+        ['day', {'date': 'today'}],
+    ])
+    eq('sugg_lead_before_next why', g['sugg_lead_before_next'][0]['why'], '2 years ago this week: Autumn recital.')
+    eq('sugg_lead_before_next carries suggestion', g['sugg_lead_before_next'][0]['suggestion']['kind'], 'memory')
+    eq('sugg_non_lead order', cards('sugg_non_lead'), [
+        ['next_thing', {}],
+        ['suggestion', {'id': 's3'}],
+        ['day', {'date': 'today'}],
+    ])
+    eq('sugg_non_lead why', g['sugg_non_lead'][1]['why'], 'Pip reached a milestone.')
+    eq('sugg_non_lead_card order', cards('sugg_non_lead_card'), [
+        ['next_thing', {}],
+        ['rewards', {}],
+        ['day', {'date': 'today'}],
+    ])
+    eq('sugg_non_lead_card carries suggestion', g['sugg_non_lead_card'][1]['suggestion']['id'], 's4')
 
     eq('recent', out['recent'], ['msg:1', 'day|date=today', 'chores|segment=mine'])
     eq('cap', out['cap'], ['k8', 'k7', 'k6', 'k5', 'k4', 'k3'])

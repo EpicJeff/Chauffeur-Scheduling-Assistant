@@ -818,7 +818,375 @@ async function switchWithSheetOpen() {
   w.close();
 }
 
-(process.argv[3] === 'switch' ? switchWithSheetOpen() : process.argv[3] ? regression(process.argv[3]) : run())
+async function offeredNotMine() {
+  role = 'parent';
+  w.selectedMemberId = 'avery';
+  const argyleIdea = mkIdea({
+    id: 'offer-1', batch: 'offer-batch', title: 'Lantern walk',
+    mine: false, state: 'offered', can_plan: 'add',
+  });
+  let planCalls = 0;
+  let declineCalls = 0;
+  w.fetch = async (url, init) => {
+    if (url === 'ingress/api/fun?batch=offer-batch') {
+      return response({ideas: [argyleIdea], saved: [], planned: [], web: true});
+    }
+    if (url === 'ingress/api/fun/offer-1/plan') {
+      planCalls++;
+      return response({
+        status: 'confirm', action: 'add',
+        event: {title: 'Lantern walk', date: '2026-12-19', start: '17:00', end: '18:00',
+          label: '5:00 PM to 6:00 PM', place: null, people: argyleIdea.people},
+      });
+    }
+    if (url === 'ingress/api/fun/offer-1/decline') {
+      declineCalls++;
+      return response({status: 'success', idea: {...argyleIdea, state: 'declined'}});
+    }
+    if (url === 'ingress/api/fun/offer-1/save') {
+      return response({status: 'success', idea: {...argyleIdea, state: 'saved'}});
+    }
+    throw new Error('Unexpected fetch: ' + url);
+  };
+
+  let undo = w.PwaCards.summary('fun', host, {batch: 'offer-batch', idea: 'offer-1'});
+  await tick();
+  assert.equal(host.querySelector('.ah-summary-head').textContent.trim(), 'Something fun');
+  assert.equal(planCalls, 0, 'offered idea not mine must NOT auto-open plan step');
+  assert.equal(host.querySelector('[data-fun-plan]'), null, 'plan panel must stay closed on load');
+  assert.deepEqual(
+    [...host.querySelectorAll('[data-fun-idea="offer-1"] .ah-fun-actions button')].map(b => b.textContent.trim()),
+    ['Plan it', 'Not for us', 'Save'],
+    'offered idea not mine must show Plan it, Not for us, Save and NO Another'
+  );
+  // Manual Plan it still works
+  host.querySelector('[data-fun-idea="offer-1"] [data-fun-action="plan"]').click();
+  await tick();
+  assert.equal(planCalls, 1);
+  assert(host.querySelector('[data-fun-plan]'));
+  host.querySelector('[data-fun-plan-cancel]').click();
+  // Save works in place
+  host.querySelector('[data-fun-idea="offer-1"] [data-fun-action="save"]').click();
+  await tick();
+  assert.equal(host.querySelector('[data-fun-idea="offer-1"] .ah-fun-state').textContent.trim(), 'Saved');
+  // Not for us works in place
+  host.querySelector('[data-fun-idea="offer-1"] [data-fun-action="decline"]').click();
+  await tick();
+  assert.equal(declineCalls, 1);
+  assert(host.textContent.includes("Not for us. You won't see it again for a while."));
+  undo();
+
+  // Ended offer: "That idea is gone." and nothing throws
+  w.fetch = async () => response({ideas: [], saved: [], planned: [], web: true});
+  undo = w.PwaCards.summary('fun', host, {batch: 'offer-batch', idea: 'offer-1'});
+  await tick();
+  assert(host.textContent.includes('That idea is gone.'));
+  undo();
+
+  // Mine offered idea still auto-opens plan step
+  const mineIdea = mkIdea({id: 'mine-1', batch: 'mine-batch', mine: true, state: 'offered', can_plan: 'add'});
+  planCalls = 0;
+  w.fetch = async (url) => {
+    if (url.startsWith('ingress/api/fun?')) return response({ideas: [mineIdea], saved: [], planned: [], web: true});
+    if (url === 'ingress/api/fun/mine-1/plan') {
+      planCalls++;
+      return response({
+        status: 'confirm', action: 'add',
+        event: {title: mineIdea.title, date: '2026-12-19', start: '10:00', end: '10:45',
+          label: '10:00 AM to 10:45 AM', place: null, people: mineIdea.people},
+      });
+    }
+    throw new Error('Unexpected fetch: ' + url);
+  };
+  undo = w.PwaCards.summary('fun', host, {batch: 'mine-batch', idea: 'mine-1'});
+  await tick();
+  assert.equal(planCalls, 1, 'mine offered idea keeps auto-plan behavior');
+  assert(host.querySelector('[data-fun-plan]'));
+  undo();
+  w.close();
+}
+
+async function noteKinds() {
+  role = 'parent';
+  w.selectedMemberId = 'avery';
+  assert.equal(typeof w.PwaFun.note, 'function', 'PwaFun.note must exist');
+
+  // 1. Memory: image hidden until load, disappears on error, Open the chat calls openChannel, line not printed, XSS safe
+  const opened = [];
+  w.openChannel = (cid, obj, mid) => opened.push({cid, obj, mid});
+  w.chfAuthUrl = url => url + '?member_token=demo';
+  const mem = {
+    id: 'mem-1', kind: 'memory', lead: true,
+    line: '2 years ago this week: Autumn recital.',
+    title: 'Autumn recital <img src=x onerror=alert(1)>',
+    text: 'Clear afternoon at Pretend Meadow.',
+    card: null,
+    image: 'api/moments/m1/media',
+    open: {channel_id: 'ch-event-1', message_id: 'm1'},
+    choices: [],
+  };
+  let undo = w.PwaFun.note(host, mem);
+  assert.equal(typeof undo, 'function');
+  const noteRoot = host.firstElementChild;
+  assert.equal(noteRoot.dataset.noShowAll, '1', 'note must carry data-no-show-all');
+  assert(!host.textContent.includes(mem.line), 'line must not be printed inside note');
+  const media = host.querySelector('.ah-fun-memory-media');
+  const img = host.querySelector('.ah-fun-memory-photo');
+  assert(media && media.hidden === true, 'picture area must take no space before load');
+  assert.equal(img.getAttribute('src'), 'ingress/api/moments/m1/media?member_token=demo');
+  assert.equal(img.alt, mem.title);
+  assert.equal(host.querySelectorAll('img').length, 1, 'XSS img in title must stay text');
+  img.dispatchEvent(new w.Event('load'));
+  assert.equal(media.hidden, false, 'picture area appears after load');
+  const openBtn = [...host.querySelectorAll('button')].find(b => b.textContent.trim() === 'Open the chat');
+  assert(openBtn, 'Memory must have Open the chat button');
+  openBtn.click();
+  assert.deepEqual(opened, [{cid: 'ch-event-1', obj: null, mid: 'm1'}]);
+  undo();
+  assert.equal(host.children.length, 0, 'cleanup removes note');
+
+  for (const image of ['http://example.org/photo', 'https://example.org/photo', 'data:image/png;base64,AAAA']) {
+    undo = w.PwaFun.note(host, {...mem, image});
+    assert.equal(host.querySelector('img').getAttribute('src'), image);
+    undo();
+  }
+
+  // Memory image fails -> media disappears (no blank box), title and button remain
+  undo = w.PwaFun.note(host, mem);
+  const badImg = host.querySelector('.ah-fun-memory-photo');
+  badImg.dispatchEvent(new w.Event('error'));
+  assert.equal(host.querySelector('.ah-fun-memory-media'), null, 'failed picture area must disappear');
+  assert.equal(host.querySelector('img'), null, 'failed img removed');
+  assert(host.textContent.includes('Autumn recital'));
+  assert([...host.querySelectorAll('button')].some(b => b.textContent.trim() === 'Open the chat'));
+  undo();
+
+  // 2. Celebration: title & text, no line, no confetti/badges/counts
+  const celeb = {
+    id: 'cel-1', kind: 'celebration', lead: true,
+    line: 'Pip reached a milestone: Finished the glider.',
+    title: 'Finished the glider',
+    text: 'Pip reached a milestone.',
+    card: null, image: null, open: null, choices: [],
+  };
+  undo = w.PwaFun.note(host, celeb);
+  assert.equal(host.firstElementChild.dataset.noShowAll, '1');
+  assert(!host.textContent.includes(celeb.line), 'celebration must not repeat line');
+  assert(host.textContent.includes('Finished the glider'));
+  assert(host.textContent.includes('Pip reached a milestone.'));
+  assert.equal(host.querySelectorAll('button').length, 0);
+  undo();
+
+  // 3. Follow-up: choices as buttons, strips after: prefix, disables while running, exact status lines, failure restores buttons
+  const choices = [
+    {id: 'loved', label: 'Loved it'},
+    {id: 'fine', label: 'Fine'},
+    {id: 'not_again', label: 'Not again'},
+  ];
+  const expectedReplies = {
+    loved: "Glad you liked it. I'll remember.",
+    fine: 'Thanks.',
+    not_again: "Got it. I won't bring that one up for a while.",
+  };
+  for (const [ans, expectedText] of Object.entries(expectedReplies)) {
+    const reqs = [];
+    let finish;
+    w.fetch = async (url, init) => {
+      reqs.push({url, method: init?.method, body: JSON.parse(init?.body || '{}')});
+      return new Promise(r => { finish = r; });
+    };
+    const fu = {
+      id: 'after:idea-42', kind: 'followup', lead: true,
+      line: 'How was Paper boat race?', title: '', text: '',
+      card: null, image: null, open: null, choices,
+    };
+    undo = w.PwaFun.note(host, fu);
+    assert(!host.textContent.includes(fu.line), 'followup must not repeat line');
+    const btns = [...host.querySelectorAll('button')];
+    assert.deepEqual(btns.map(b => b.textContent.trim()), ['Loved it', 'Fine', 'Not again']);
+    btns.find(b => b.dataset.funChoice === ans).click();
+    assert([...host.querySelectorAll('button')].every(b => b.disabled), 'buttons disabled while running');
+    assert.deepEqual(reqs, [{url: 'ingress/api/fun/idea-42/after', method: 'POST', body: {answer: ans}}]);
+    finish(response({status: 'success'}));
+    await tick();
+    const status = host.querySelector('[role="status"]');
+    assert(status && status.textContent.trim() === expectedText, `reply for ${ans}: got ${status?.textContent}`);
+    assert.equal(host.querySelectorAll('button').length, 0, 'buttons replaced in place after answer');
+    undo();
+  }
+
+  // Follow-up failure: shows error and buttons come back enabled
+  w.fetch = async () => response({detail: 'Could not save right now.'}, 500);
+  undo = w.PwaFun.note(host, {
+    id: 'after:idea-99', kind: 'followup', lead: true,
+    line: 'How was Kite flying?', title: '', text: '',
+    card: null, image: null, open: null, choices,
+  });
+  host.querySelector('[data-fun-choice="loved"]').click();
+  await tick();
+  assert(host.querySelector('[role="alert"]').textContent.includes('Could not save right now.'));
+  const backBtns = [...host.querySelectorAll('button')];
+  assert.equal(backBtns.length, 3, 'buttons must come back on failure');
+  assert(backBtns.every(b => !b.disabled), 'buttons must be enabled again after failure');
+  undo();
+
+  // 4. Idea kind fallback (no card) renders title/text cleanly without throwing
+  undo = w.PwaFun.note(host, {
+    id: 'idea-note-1', kind: 'idea', lead: false,
+    line: 'Saturday looks open.', title: 'Paper crafts', text: 'Quiet indoor afternoon.',
+    card: null, image: null, open: null, choices: [],
+  });
+  assert(host.textContent.includes('Paper crafts'));
+  assert(host.textContent.includes('Quiet indoor afternoon.'));
+  undo();
+  w.close();
+}
+
+async function funSettings() {
+  // 1. Summary card NEVER reads GET api/settings even for a parent
+  role = 'parent';
+  w.selectedMemberId = 'avery';
+  const cardUrls = [];
+  w.fetch = async (url) => {
+    cardUrls.push(url);
+    return response({ideas: [], saved: [mkIdea({state: 'saved'})], planned: [], web: true});
+  };
+  let undo = w.PwaCards.summary('fun', host, {});
+  await tick();
+  assert(!cardUrls.some(u => u.includes('api/settings')), 'card must never fetch api/settings');
+  assert.equal(host.querySelector('[data-fun-section="settings"]'), null);
+  undo();
+
+  // 2. Adult and child full screen NEVER read api/settings and show no settings section
+  for (const [r, mid] of [['adult', 'jordan'], ['child', 'pip']]) {
+    role = r; w.selectedMemberId = mid;
+    const urls = [];
+    w.fetch = async (url) => {
+      urls.push(url);
+      return response({ideas: [], saved: [], planned: [], web: true});
+    };
+    undo = w.PwaFun.mount(host, {});
+    await tick();
+    assert(!urls.some(u => u.includes('api/settings')), `${r} must never fetch api/settings`);
+    assert.equal(host.querySelector('[data-fun-section="settings"]'), null, `${r} must not see settings`);
+    undo();
+  }
+
+  // 3. Parent full screen reads api/settings, renders controls, sends ONLY changed key, failure restores old value, repaint keeps focus & draft
+  role = 'parent'; w.selectedMemberId = 'avery';
+  const posts = [];
+  let failNextPost = false;
+  w.fetch = async (url, init) => {
+    const method = init?.method || 'GET';
+    if (url === 'ingress/api/fun' && method === 'GET') {
+      return response({ideas: [], saved: [mkIdea({id: 'sv-keep', state: 'saved'})], planned: [], web: true});
+    }
+    if (url === 'ingress/api/settings' && method === 'GET') {
+      return response({fun_offers_enabled: true, fun_offers_per_week: 3, fun_memories_enabled: false, unrelated: 'keep'});
+    }
+    if (url === 'ingress/api/settings' && method === 'POST') {
+      const body = JSON.parse(init.body);
+      posts.push(body);
+      if (failNextPost) {
+        failNextPost = false;
+        return response({detail: 'Settings write failed'}, 500);
+      }
+      return response({status: 'success'});
+    }
+    throw new Error('Unexpected fetch: ' + method + ' ' + url);
+  };
+  undo = w.PwaFun.mount(host, {});
+  await tick();
+  const sec = host.querySelector('[data-fun-section="settings"]');
+  assert(sec, 'parent full screen must show settings section');
+  assert(sec.textContent.includes("Argyle's ideas"));
+  assert(sec.textContent.includes('Bring up ideas'));
+  assert(sec.textContent.includes('How many a week'));
+  assert(sec.textContent.includes('Photo memories'));
+  assert(sec.textContent.includes('At most this many a week. Nothing on packed or hard days.'));
+
+  const offersToggle = () => host.querySelector('[data-fun-setting-key="fun_offers_enabled"]');
+  const perWeekInput = () => host.querySelector('[data-fun-setting-key="fun_offers_per_week"]');
+  const memoriesToggle = () => host.querySelector('[data-fun-setting-key="fun_memories_enabled"]');
+  const statusEl = () => host.querySelector('[data-fun-settings-status]');
+  assert.equal(offersToggle().checked, true);
+  assert.equal(perWeekInput().value, '3');
+  assert.equal(memoriesToggle().checked, false);
+
+  // Toggle Bring up ideas -> sends ONLY fun_offers_enabled
+  offersToggle().checked = false;
+  offersToggle().dispatchEvent(new w.Event('change', {bubbles: true}));
+  await tick();
+  assert.deepEqual(posts[0], {fun_offers_enabled: false}, 'must send only the changed key');
+  assert.equal(offersToggle().checked, false);
+  assert(statusEl().textContent.toLowerCase().includes('saved'));
+
+  // Failure on Photo memories -> puts old value (false) back
+  failNextPost = true;
+  memoriesToggle().checked = true;
+  memoriesToggle().dispatchEvent(new w.Event('change', {bubbles: true}));
+  await tick();
+  assert.deepEqual(posts[1], {fun_memories_enabled: true});
+  assert.equal(memoriesToggle().checked, false, 'failed save must put old switch value back');
+  assert(statusEl().textContent.includes('Settings write failed'));
+
+  // Change How many a week -> sends ONLY fun_offers_per_week; failure puts old value (3) back
+  failNextPost = true;
+  edit(perWeekInput(), '5', 'input');
+  perWeekInput().dispatchEvent(new w.Event('change', {bubbles: true}));
+  await tick();
+  assert.deepEqual(posts[2], {fun_offers_per_week: 5});
+  assert.equal(perWeekInput().value, '3', 'failed number save must put old value back');
+
+  // Repaint keeps settings controls, focus, and typed draft
+  let resolveDone;
+  const baseFetch = w.fetch;
+  w.fetch = async (url, init) => {
+    if (url.endsWith('/done')) return new Promise(r => { resolveDone = r; });
+    return baseFetch(url, init);
+  };
+  host.querySelector('[data-fun-idea="sv-keep"] [data-fun-action="done"]').click();
+  const num = perWeekInput();
+  num.focus();
+  edit(num, '6', 'input');
+  resolveDone(response({status: 'success', idea: mkIdea({id: 'sv-keep', state: 'done'})}));
+  await tick();
+  assert.equal(perWeekInput().value, '6', 'repaint must keep typed draft');
+  assert.strictEqual(d.activeElement, perWeekInput(), 'repaint must keep focus on settings control');
+  undo();
+
+  // 4. Read failure -> "Couldn't load these settings" + Try again; rest of screen still works
+  let settingsTries = 0;
+  w.fetch = async (url, init) => {
+    if (url === 'ingress/api/fun') {
+      return response({ideas: [], saved: [mkIdea({id: 'sv-ok', title: 'Stargaze', state: 'saved'})], planned: [], web: true});
+    }
+    if (url === 'ingress/api/settings') {
+      settingsTries++;
+      if (settingsTries === 1) return response({detail: 'down'}, 500);
+      return response({fun_offers_enabled: true, fun_offers_per_week: 4, fun_memories_enabled: true});
+    }
+    throw new Error('Unexpected fetch: ' + url);
+  };
+  undo = w.PwaFun.mount(host, {});
+  await tick();
+  assert(host.textContent.includes('Stargaze'), 'rest of screen works when settings read fails');
+  assert(host.querySelector('[data-fun-section="settings"]').textContent.includes("Couldn't load these settings"));
+  const retry = host.querySelector('[data-fun-settings-retry]');
+  assert(retry && retry.textContent.trim() === 'Try again');
+  retry.click();
+  await tick();
+  assert.equal(host.querySelector('[data-fun-setting-key="fun_offers_per_week"]').value, '4');
+  undo();
+  w.close();
+}
+
+(process.argv[3] === 'switch' ? switchWithSheetOpen()
+  : process.argv[3] === 'offered-not-mine' ? offeredNotMine()
+  : process.argv[3] === 'note-kinds' ? noteKinds()
+  : process.argv[3] === 'fun-settings' ? funSettings()
+  : process.argv[3] ? regression(process.argv[3])
+  : run())
   .catch(e => { console.error(e); w.close(); process.exitCode = 1; });
 """
 
@@ -860,6 +1228,15 @@ class FunCardTests(unittest.TestCase):
 
     def test_open_sheet_cannot_mutate_after_person_switch_and_closes_on_signout(self):
         self.run_harness('switch')
+
+    def test_offered_idea_not_mine_buttons_and_no_auto_plan(self):
+        self.run_harness('offered-not-mine')
+
+    def test_note_surface_kinds_memory_celebration_followup(self):
+        self.run_harness('note-kinds')
+
+    def test_parent_settings_on_full_screen(self):
+        self.run_harness('fun-settings')
 
 
 if __name__ == '__main__':

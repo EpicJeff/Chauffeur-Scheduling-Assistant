@@ -42,6 +42,11 @@
         [240, 'Half a day'],
     ];
     const AUDIENCE_ROLES = ['parent', 'adult', 'child'];
+    const AFTER_REPLIES = {
+        loved: "Glad you liked it. I'll remember.",
+        fine: 'Thanks.',
+        not_again: "Got it. I won't bring that one up for a while.",
+    };
 
     let activeSheet = null;
 
@@ -65,10 +70,25 @@
         return ['parent', 'adult'].includes(memberRole());
     }
 
+    function isParent() {
+        return memberRole() === 'parent';
+    }
+
     function safeHttpUrl(value) {
         if (typeof value !== 'string') return '';
         const trimmed = value.trim();
         return /^https?:\/\/\S+$/i.test(trimmed) ? trimmed : '';
+    }
+
+    function safeNoteImageUrl(value) {
+        if (typeof value !== 'string') return '';
+        const trimmed = value.trim();
+        if (!trimmed || /^(javascript|vbscript):/i.test(trimmed)) return '';
+        if (/^(https?:\/\/|data:image\/)/i.test(trimmed)) return trimmed;
+        if (trimmed.startsWith('/') || trimmed.startsWith('\\') || trimmed.includes('\\')
+            || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return '';
+        const url = apiPrefix() + trimmed;
+        return typeof window.chfAuthUrl === 'function' ? window.chfAuthUrl(url) : url;
     }
 
     function format12h(hhmm) {
@@ -165,12 +185,14 @@
         return typeof msg === 'string' && msg.trim() ? msg.trim() : fallback;
     }
 
-    function buildFunSurface(host, params = {}, mode = 'summary') {
+    function buildFunSurface(host, params = {}, mode = 'summary', opts = {}) {
         if (!isAudienceAllowed()) return null;
         const owner = memberId();
         let restored = false;
         let loadSeq = 0;
+        let settingsSeq = 0;
         let disabledFocus = null;
+        let wasBusy = false;
 
         const wrap = document.createElement('section');
         wrap.className = mode === 'summary' ? 'ah-summary ah-summary-fun' : 'ah-fun-full';
@@ -214,7 +236,36 @@
             ui: new Map(),
             hasHadOffered: false,
             autoPlanTriggered: false,
+            settings: {
+                loading: false,
+                loaded: false,
+                error: false,
+                values: {
+                    fun_offers_enabled: true,
+                    fun_offers_per_week: 2,
+                    fun_memories_enabled: true,
+                },
+                perWeekDraft: '2',
+                perWeekDirty: false,
+                saving: {
+                    fun_offers_enabled: false,
+                    fun_offers_per_week: false,
+                    fun_memories_enabled: false,
+                },
+                status: '',
+                isError: false,
+            },
         };
+
+        function syncBusyFlag() {
+            const busy = [...state.ui.values()].some(u => u && (u.busy || u.planOpen || u.planLoading || u.planSubmitting));
+            if (busy) wrap.dataset.funBusy = '1';
+            else delete wrap.dataset.funBusy;
+            if (wasBusy && !busy && isCurrent()) {
+                wrap.dispatchEvent(new CustomEvent('pwa-fun-idle', { bubbles: true }));
+            }
+            wasBusy = busy;
+        }
 
         function uiOf(id) {
             let entry = state.ui.get(id);
@@ -318,6 +369,10 @@
             return !!(idea && (idea.mine || isParentOrAdult()));
         }
 
+        function notifyActed(idea, res, data) {
+            if (res.ok && data?.status === 'success' && idea.id === params.idea) opts?.onActed?.();
+        }
+
         async function runSave(idea) {
             if (!isCurrent()) return;
             const u = uiOf(idea.id);
@@ -333,6 +388,7 @@
                     body: '{}',
                 });
                 const data = await readJsonSafe(res);
+                notifyActed(idea, res, data);
                 if (!isCurrent()) return;
                 if (!res.ok) throw new Error(errorDetail(data, "Couldn't save that idea."));
                 if (data.idea) {
@@ -403,6 +459,7 @@
                     body: '{}',
                 });
                 const data = await readJsonSafe(res);
+                notifyActed(idea, res, data);
                 if (!isCurrent()) return;
                 if (!res.ok) throw new Error(errorDetail(data, "Couldn't hide that idea."));
                 u.declined = true;
@@ -569,6 +626,7 @@
                     body: JSON.stringify(payload),
                 });
                 const data = await readJsonSafe(res);
+                notifyActed(idea, res, data);
                 if (!isCurrent()) return;
                 if (!res.ok) throw new Error(errorDetail(data, "Couldn't finish planning that idea."));
                 // A successful request only submitted the fields captured above.
@@ -1001,7 +1059,7 @@
             const actions = document.createElement('div');
             actions.className = 'ah-fun-actions';
 
-            const offered = context !== 'plan-draft' && idea.mine && idea.state === 'offered';
+            const offered = context !== 'plan-draft' && idea.state === 'offered';
             const saved = idea.state === 'saved';
             if ((offered || saved) && idea.can_plan && !u.planOpen) {
                 const planText = idea.can_plan === 'ask' ? 'Ask to plan it' : 'Plan it';
@@ -1015,7 +1073,7 @@
                 planBtn.addEventListener('click', () => startPlan(idea));
                 actions.append(planBtn);
             }
-            if (offered) {
+            if (offered && idea.mine) {
                 const anotherBtn = document.createElement('button');
                 anotherBtn.type = 'button';
                 anotherBtn.className = 'ah-fun-btn ah-fun-btn-secondary';
@@ -1311,6 +1369,197 @@
             return sec;
         }
 
+        async function loadSettings() {
+            if (!isCurrent() || mode !== 'full' || !isParent()) return;
+            const seq = ++settingsSeq;
+            const s = state.settings;
+            s.loading = true;
+            s.error = false;
+            paint();
+            try {
+                const res = await fetch(`${apiPrefix()}api/settings`);
+                if (!res || !res.ok) throw new Error('settings read failed');
+                const data = await res.json();
+                if (seq !== settingsSeq || !isCurrent()) return;
+                if (!data || typeof data !== 'object') throw new Error('invalid settings payload');
+                const rawCount = parseInt(data.fun_offers_per_week, 10);
+                const perWeek = Number.isNaN(rawCount) ? 2 : Math.max(1, Math.min(7, rawCount));
+                s.values = {
+                    fun_offers_enabled: data.fun_offers_enabled !== false,
+                    fun_offers_per_week: perWeek,
+                    fun_memories_enabled: data.fun_memories_enabled !== false,
+                };
+                if (!s.perWeekDirty) s.perWeekDraft = String(perWeek);
+                s.loaded = true;
+                s.loading = false;
+                s.error = false;
+                paint();
+            } catch (_) {
+                if (seq !== settingsSeq || !isCurrent()) return;
+                s.loading = false;
+                s.error = true;
+                paint();
+            }
+        }
+
+        async function saveSetting(key, nextValue) {
+            if (!isCurrent() || mode !== 'full' || !isParent()) return;
+            const s = state.settings;
+            if (s.saving[key]) return;
+            const prevValue = s.values[key];
+            s.values[key] = nextValue;
+            if (key === 'fun_offers_per_week') {
+                s.perWeekDraft = String(nextValue);
+                s.perWeekDirty = false;
+            }
+            s.saving[key] = true;
+            s.status = 'Saving…';
+            s.isError = false;
+            paint();
+            try {
+                const res = await fetch(`${apiPrefix()}api/settings`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ [key]: nextValue }),
+                });
+                const data = await readJsonSafe(res);
+                if (!isCurrent()) return;
+                if (!res.ok) throw new Error(errorDetail(data, "Couldn't save that setting."));
+                s.status = 'Saved.';
+                s.isError = false;
+            } catch (err) {
+                if (!isCurrent()) return;
+                s.values[key] = prevValue;
+                if (key === 'fun_offers_per_week') {
+                    s.perWeekDraft = String(prevValue);
+                    s.perWeekDirty = false;
+                }
+                s.status = err?.message || "Couldn't save that setting.";
+                s.isError = true;
+            } finally {
+                if (!isCurrent()) return;
+                s.saving[key] = false;
+                paint();
+            }
+        }
+
+        function renderSettingsSection() {
+            const s = state.settings;
+            const sec = document.createElement('section');
+            sec.className = 'ah-fun-section ah-fun-settings-section';
+            sec.dataset.funSection = 'settings';
+
+            const head = document.createElement('h3');
+            head.className = 'ah-fun-section-head';
+            head.textContent = "Argyle's ideas";
+            sec.append(head);
+
+            if (s.loading && !s.loaded) {
+                const p = document.createElement('p');
+                p.className = 'ah-fun-section-empty';
+                p.setAttribute('role', 'status');
+                p.textContent = 'Loading settings…';
+                sec.append(p);
+                return sec;
+            }
+
+            if (s.error && !s.loaded) {
+                const errBox = document.createElement('div');
+                errBox.className = 'ah-fun-empty';
+                const p = document.createElement('p');
+                p.className = 'ah-fun-section-empty';
+                p.setAttribute('role', 'status');
+                p.textContent = "Couldn't load these settings";
+                const retry = document.createElement('button');
+                retry.type = 'button';
+                retry.className = 'ah-fun-btn ah-fun-btn-secondary';
+                retry.dataset.funSettingsRetry = '1';
+                retry.textContent = 'Try again';
+                retry.addEventListener('click', () => loadSettings());
+                errBox.append(p, retry);
+                sec.append(errBox);
+                return sec;
+            }
+
+            const box = document.createElement('div');
+            box.className = 'ah-fun-settings';
+
+            const makeSwitch = (labelText, key) => {
+                const lbl = document.createElement('label');
+                lbl.className = 'ah-fun-toggle pwa-pencil-toggle';
+                const span = document.createElement('span');
+                span.textContent = labelText;
+                const input = document.createElement('input');
+                input.type = 'checkbox';
+                input.setAttribute('role', 'switch');
+                input.dataset.funSettingKey = key;
+                input.checked = !!s.values[key];
+                input.disabled = !!s.saving[key];
+                input.addEventListener('change', () => saveSetting(key, input.checked));
+                lbl.append(span, input);
+                return lbl;
+            };
+
+            box.append(makeSwitch('Bring up ideas', 'fun_offers_enabled'));
+
+            const numLabel = document.createElement('label');
+            numLabel.className = 'ah-fun-field ah-fun-settings-number';
+            const numSpan = document.createElement('span');
+            numSpan.textContent = 'How many a week';
+            const numInput = document.createElement('input');
+            numInput.type = 'number';
+            numInput.min = '1';
+            numInput.max = '7';
+            numInput.step = '1';
+            numInput.inputMode = 'numeric';
+            numInput.dataset.funSettingKey = 'fun_offers_per_week';
+            numInput.setAttribute('aria-describedby', 'ah-fun-offers-help');
+            numInput.value = s.perWeekDraft;
+            numInput.disabled = !!s.saving.fun_offers_per_week;
+            numInput.addEventListener('input', () => {
+                s.perWeekDraft = numInput.value;
+                s.perWeekDirty = true;
+            });
+            numInput.addEventListener('change', () => {
+                const parsed = parseInt(numInput.value, 10);
+                if (Number.isNaN(parsed)) {
+                    s.perWeekDraft = String(s.values.fun_offers_per_week);
+                    s.perWeekDirty = false;
+                    paint();
+                    return;
+                }
+                const clamped = Math.max(1, Math.min(7, parsed));
+                if (clamped === s.values.fun_offers_per_week) {
+                    s.perWeekDraft = String(clamped);
+                    s.perWeekDirty = false;
+                    paint();
+                    return;
+                }
+                void saveSetting('fun_offers_per_week', clamped);
+            });
+            numLabel.append(numSpan, numInput);
+            box.append(numLabel);
+
+            const help = document.createElement('p');
+            help.id = 'ah-fun-offers-help';
+            help.className = 'ah-fun-settings-help';
+            help.textContent = 'At most this many a week. Nothing on packed or hard days.';
+            box.append(help);
+
+            box.append(makeSwitch('Photo memories', 'fun_memories_enabled'));
+
+            const statusEl = document.createElement('p');
+            statusEl.className = 'ah-fun-settings-status' + (s.isError ? ' is-error' : '');
+            statusEl.dataset.funSettingsStatus = '1';
+            statusEl.setAttribute('role', 'status');
+            statusEl.textContent = s.status || '';
+            statusEl.hidden = !s.status;
+            box.append(statusEl);
+
+            sec.append(box);
+            return sec;
+        }
+
         function paint() {
             if (!isCurrent()) return;
             const active = document.activeElement;
@@ -1318,12 +1567,20 @@
             if (wrap.contains(active)) {
                 const attr = active.getAttributeNames().find(name => name.startsWith('data-fun-'));
                 if (attr) {
+                    let selection = null;
+                    if (active.tagName === 'TEXTAREA' || (active.tagName === 'INPUT'
+                        && !['checkbox', 'radio', 'number', 'date', 'time'].includes(active.type))) {
+                        try {
+                            if (Number.isInteger(active.selectionStart)) {
+                                selection = [active.selectionStart, active.selectionEnd, active.selectionDirection];
+                            }
+                        } catch (_) { selection = null; }
+                    }
                     focus = {
                         attr,
                         value: active.getAttribute(attr),
                         id: active.closest('[data-fun-idea]')?.dataset.funIdea,
-                        selection: Number.isInteger(active.selectionStart)
-                            ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null,
+                        selection,
                     };
                 }
             }
@@ -1338,7 +1595,9 @@
                 disabledFocus = focus;
             } else if (target) {
                 target.focus({ preventScroll: true });
-                if (focus.selection) target.setSelectionRange(...focus.selection);
+                if (focus.selection) {
+                    try { target.setSelectionRange(...focus.selection); } catch (_) { /* ignore */ }
+                }
             } else if (focus.id) {
                 focusIdeaById(focus.id);
             }
@@ -1346,6 +1605,7 @@
 
         function render() {
             wrap.replaceChildren();
+            syncBusyFlag();
 
             if (state.loading && !state.loaded) {
                 if (mode === 'summary') wrap.dataset.noShowAll = '1';
@@ -1511,6 +1771,7 @@
             wrap.append(plannedSec);
 
             wrap.append(renderOwnSection());
+            if (isParent()) wrap.append(renderSettingsSection());
         }
 
         async function load() {
@@ -1544,7 +1805,9 @@
                     if (!targetIdea) state.missingIdeaNotice = 'That idea is gone.';
                 }
                 paint();
-                if (targetIdea && !state.autoPlanTriggered) {
+                const autoPlan = !opts?.fromSuggestion && targetIdea
+                    && !(targetIdea.state === 'offered' && !targetIdea.mine);
+                if (autoPlan && !state.autoPlanTriggered) {
                     state.autoPlanTriggered = true;
                     void startPlan(targetIdea);
                 }
@@ -1557,6 +1820,200 @@
         }
 
         void load();
+        if (mode === 'full' && isParent()) void loadSettings();
+
+        return () => {
+            if (restored) return;
+            restored = true;
+            wrap.remove();
+        };
+    }
+
+    function buildNoteSurface(host, suggestion, opts = {}) {
+        if (!host || !suggestion || typeof suggestion !== 'object') return null;
+        const owner = memberId();
+        let restored = false;
+        let submitting = false;
+        let reply = '';
+        let error = '';
+
+        const wrap = document.createElement('section');
+        wrap.className = 'ah-summary ah-summary-fun ah-fun-note-card';
+        wrap.dataset.noShowAll = '1';
+        wrap.dataset.funNote = suggestion.kind || '';
+        if (suggestion.id) wrap.dataset.suggestionId = String(suggestion.id);
+        host.append(wrap);
+
+        const isCurrent = () => !restored && owner === memberId() && host.isConnected;
+        const kind = String(suggestion.kind || '');
+
+        function renderMemory() {
+            const imgUrl = safeNoteImageUrl(suggestion.image);
+            if (imgUrl) {
+                const media = document.createElement('div');
+                media.className = 'ah-fun-memory-media';
+                media.hidden = true;
+                const img = document.createElement('img');
+                img.className = 'ah-fun-memory-photo';
+                img.alt = suggestion.title ? String(suggestion.title) : '';
+                img.addEventListener('load', () => {
+                    if (isCurrent() && img.parentNode === media) media.hidden = false;
+                });
+                img.addEventListener('error', () => {
+                    if (media.parentNode) media.remove();
+                });
+                media.append(img);
+                wrap.append(media);
+                img.src = imgUrl;
+                if (img.complete && img.naturalWidth > 0) media.hidden = false;
+            }
+            const body = document.createElement('div');
+            body.className = 'ah-fun-note-body';
+            if (suggestion.title) {
+                const title = document.createElement('h3');
+                title.className = 'ah-fun-note-title';
+                title.textContent = String(suggestion.title);
+                body.append(title);
+            }
+            const text = typeof suggestion.text === 'string' ? suggestion.text.trim() : '';
+            if (text) {
+                const p = document.createElement('p');
+                p.className = 'ah-fun-note-text';
+                p.textContent = text;
+                body.append(p);
+            }
+            const open = suggestion.open && typeof suggestion.open === 'object' ? suggestion.open : null;
+            if (open && open.channel_id) {
+                const actions = document.createElement('div');
+                actions.className = 'ah-fun-actions';
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'ah-fun-btn ah-fun-btn-secondary ah-fun-note-action';
+                btn.dataset.funNoteOpen = '1';
+                btn.textContent = 'Open the chat';
+                btn.addEventListener('click', () => {
+                    if (!isCurrent()) return;
+                    const chId = open.channel_id;
+                    const msgId = open.message_id || null;
+                    if (typeof opts?.openChannel === 'function') {
+                        opts.openChannel(chId, null, msgId);
+                        return;
+                    }
+                    if (window.PwaHome?.isOpen?.()) window.PwaHome.openFullApp('messages');
+                    if (typeof openChannel === 'function') openChannel(chId, null, msgId);
+                });
+                actions.append(btn);
+                body.append(actions);
+            }
+            if (body.childElementCount) wrap.append(body);
+        }
+
+        function renderCelebration() {
+            const body = document.createElement('div');
+            body.className = 'ah-fun-note-body ah-fun-celebration-body';
+            if (suggestion.title) {
+                const title = document.createElement('h3');
+                title.className = 'ah-fun-note-title';
+                title.textContent = String(suggestion.title);
+                body.append(title);
+            }
+            const text = typeof suggestion.text === 'string' ? suggestion.text.trim() : '';
+            if (text) {
+                const p = document.createElement('p');
+                p.className = 'ah-fun-note-text';
+                p.textContent = text;
+                body.append(p);
+            }
+            if (body.childElementCount) wrap.append(body);
+        }
+
+        async function submitAnswer(choiceId) {
+            if (!isCurrent() || submitting || reply) return;
+            const rawId = String(suggestion.id || '');
+            const ideaId = rawId.startsWith('after:') ? rawId.slice(6) : rawId;
+            submitting = true;
+            error = '';
+            wrap.dataset.funBusy = '1';
+            renderFollowup();
+            try {
+                const res = await fetch(`${apiPrefix()}api/fun/${encodeURIComponent(ideaId)}/after`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ answer: choiceId }),
+                });
+                const data = await readJsonSafe(res);
+                if (res.ok && typeof opts?.onAnswered === 'function') opts.onAnswered(suggestion, choiceId);
+                if (!isCurrent()) return;
+                if (!res.ok) throw new Error(errorDetail(data, "Couldn't save your answer."));
+                reply = AFTER_REPLIES[choiceId] || 'Thanks.';
+                error = '';
+            } catch (err) {
+                if (!isCurrent()) return;
+                error = err?.message || "Couldn't save your answer.";
+            } finally {
+                submitting = false;
+                delete wrap.dataset.funBusy;
+                if (isCurrent()) {
+                    renderFollowup();
+                    wrap.dispatchEvent(new CustomEvent('pwa-fun-idle', { bubbles: true }));
+                }
+            }
+        }
+
+        function renderFollowup() {
+            wrap.replaceChildren();
+            const body = document.createElement('div');
+            body.className = 'ah-fun-note-body ah-fun-followup-body';
+            if (reply) {
+                const status = document.createElement('p');
+                status.className = 'ah-fun-note-reply';
+                status.setAttribute('role', 'status');
+                status.textContent = reply;
+                body.append(status);
+                wrap.append(body);
+                return;
+            }
+            const text = typeof suggestion.text === 'string' ? suggestion.text.trim() : '';
+            if (text) {
+                const p = document.createElement('p');
+                p.className = 'ah-fun-note-text';
+                p.textContent = text;
+                body.append(p);
+            }
+            if (error) {
+                const errEl = document.createElement('p');
+                errEl.className = 'ah-fun-error';
+                errEl.setAttribute('role', 'alert');
+                errEl.textContent = error;
+                body.append(errEl);
+            }
+            const choices = Array.isArray(suggestion.choices) ? suggestion.choices : [];
+            if (choices.length) {
+                const row = document.createElement('div');
+                row.className = 'ah-fun-followup-choices';
+                for (const choice of choices) {
+                    if (!choice || !choice.id) continue;
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'ah-fun-btn ah-fun-btn-secondary ah-fun-choice-btn';
+                    btn.dataset.funChoice = String(choice.id);
+                    btn.textContent = String(choice.label || choice.id);
+                    btn.disabled = submitting;
+                    btn.addEventListener('click', () => submitAnswer(String(choice.id)));
+                    row.append(btn);
+                }
+                body.append(row);
+            }
+            wrap.append(body);
+        }
+
+        if (kind === 'memory') {
+            renderMemory();
+        } else if (kind === 'followup') {
+            renderFollowup();
+        } else {
+            renderCelebration();
+        }
 
         return () => {
             if (restored) return;
@@ -1640,8 +2097,9 @@
     }
 
     window.PwaFun = {
-        summary: (host, params) => buildFunSurface(host, params || {}, 'summary'),
-        mount: (host, params) => buildFunSurface(host, params || {}, 'full'),
+        summary: (host, params, opts) => buildFunSurface(host, params || {}, 'summary', opts),
+        mount: (host, params, opts) => buildFunSurface(host, params || {}, 'full', opts),
+        note: buildNoteSurface,
         open: openSheet,
         close: closeSheet,
     };

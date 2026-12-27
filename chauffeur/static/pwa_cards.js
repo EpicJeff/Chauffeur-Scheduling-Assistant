@@ -139,12 +139,21 @@ function pwaGreetingCandidates(inputs, now) {
     const clock = new Date(now).getTime();
     const rows = Array.isArray(inputs && inputs.rows) ? inputs.rows : [];
     const needs = Array.isArray(inputs && inputs.needs) ? inputs.needs : [];
+    const suggestion = inputs && inputs.suggestion && typeof inputs.suggestion === 'object' && inputs.suggestion.id
+        ? inputs.suggestion : null;
     const out = [], seen = new Set(), shown = new Set();
-    const add = (card, params, why) => {
+    const add = (card, params, why, extra) => {
         const key = pwaCardKey(card, params);
         if (seen.has(key)) return;
         seen.add(key);
-        out.push({card, params, why});
+        out.push(extra ? {card, params, why, ...extra} : {card, params, why});
+    };
+    const addSuggestion = () => {
+        if (!suggestion) return;
+        const hasCard = !!(suggestion.card && suggestion.card.card);
+        const card = hasCard ? suggestion.card.card : 'suggestion';
+        const params = hasCard ? (suggestion.card.params || {}) : {id: suggestion.id};
+        add(card, params, suggestion.line || '', {suggestion});
     };
     const timed = rows.filter(r => !r.allDay && Number.isFinite(new Date(r.start).getTime())
         && Number.isFinite(new Date(r.end).getTime())
@@ -177,6 +186,7 @@ function pwaGreetingCandidates(inputs, now) {
         shown.add(soon[0]);
         add(c, p, `Leave in ${pwaGreetingMinutes(mins)} for ${soon[0].title}`);
     }
+    if (suggestion && suggestion.lead) addSuggestion();
     const today = new Date(clock);
     const sameDay = d => d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth()
         && d.getDate() === today.getDate();
@@ -184,6 +194,7 @@ function pwaGreetingCandidates(inputs, now) {
         .sort((a, b) => new Date(a.start) - new Date(b.start))[0];
     // The next thing is not offered again when a drive card above already shows it.
     if (next && !shown.has(next)) add('next_thing', {}, `Next: ${next.title}`);
+    if (suggestion && !suggestion.lead) addSuggestion();
     add('day', {date: 'today'}, 'Your day');
     return out;
 }

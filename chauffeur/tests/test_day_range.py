@@ -482,6 +482,53 @@ class DayRangeTests(unittest.TestCase):
         rows = tools.get_calendar_events(str(DAY), str(DAY))['events']
         self.assertEqual([(r['start_label'], r['end_label']) for r in rows], [('', ''), ('9:00 AM', '')])
 
+    def test_calendar_listing_and_family_days_skip_hidden_event_states(self):
+        from services.day_range import family_days
+
+        flags = [{'ignored': True}, {'suppressed': True}, {'trip_suppressed': True},
+                 {'cancelled': True}, {'canceled': True}, {'status': 'cancelled'}]
+        storage.set_cached_schedule({'events': [
+            event('demo-visible', title='Demo swim'),
+            event('demo-soccer', title='Soccer - practice'),
+            event('demo-substring', title='Soccer practices'),
+            *(event(f'demo-hidden-{n}', title=f'Demo practice {n}', **state)
+              for n, state in enumerate(flags)),
+        ]})
+        rows = tools.get_calendar_events(str(DAY), str(DAY))['events']
+        self.assertCountEqual([row['title'] for row in rows], ['Demo swim', 'Soccer - practice', 'Soccer practices'])
+        family = family_days(DAY, DAY, viewer=self.adult)['days'][0]['rows']
+        self.assertCountEqual([row['title'] for row in family], ['Demo swim', 'Soccer - practice', 'Soccer practices'])
+        match = tools.handle_get_calendar_events({
+            'start_date': str(DAY), 'end_date': str(DAY), 'title': 'practice 0'})
+        self.assertEqual([(row['title'], row['state']) for row in match['events']],
+                         [('Demo practice 0', 'ignored')])
+        for title in ('soccer practice', 'PRACTICE, Soccer!'):
+            with self.subTest(title=title):
+                match = tools.handle_get_calendar_events({
+                    'start_date': str(DAY), 'end_date': str(DAY), 'title': title})
+                self.assertEqual([row['title'] for row in match['events']], ['Soccer - practice'])
+
+    def test_calendar_title_search_handles_symbols_and_unicode(self):
+        storage.set_cached_schedule({'events': [
+            event('demo-party', title='Demo party 🎂', ignored=True),
+            event('demo-school', title='学校行事'),
+            event('demo-cafe', title='Demo café'),
+            event('demo-cafe-decomposed', title='Cafe\u0301 demo'),
+            event('demo-swim', title='Demo swim'),
+        ]})
+        cases = {
+            '!!!': [],
+            '🎂': ['Demo party 🎂'],
+            '学校': ['学校行事'],
+            'cafe\u0301': ['Demo café', 'Cafe\u0301 demo'],
+            'café': ['Demo café', 'Cafe\u0301 demo'],
+        }
+        for title, expected in cases.items():
+            with self.subTest(title=title):
+                match = tools.handle_get_calendar_events({
+                    'start_date': str(DAY), 'end_date': str(DAY), 'title': title})
+                self.assertCountEqual([row['title'] for row in match['events']], expected)
+
     def test_own_phone_can_speak_extra_rows_but_house_and_other_phone_cannot(self):
         storage.set_cached_schedule({'events': []})
         window = {'program_id': 'program', 'title': 'Practice', 'date': str(DAY), 'member_id': 'child',

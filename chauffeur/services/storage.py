@@ -1679,15 +1679,25 @@ def _remap_fun_member(old_id: str, new_id: str = None) -> None:
         return list(dict.fromkeys(new_id if mid == old_id else mid for mid in people
                                   if mid is not None and (mid != old_id or new_id is not None)))
 
+    def remap_person(values):
+        if old_id not in values:
+            return values
+        result = dict(values)
+        entry = result.pop(old_id)
+        if new_id is not None:
+            result.setdefault(new_id, entry)
+        return result
+
     for row in get_fun_ideas():
-        if row.get('by') == old_id and new_id is None:
+        authored = row.get('by') == old_id and row.get('origin') != 'argyle'
+        if authored and new_id is None:
             remove_fun_idea(row['id'])
             request = get_request(row.get('request_id')) if row.get('request_id') else None
             if request and request.get('status') == 'open':
                 update_request(request['id'], {'status': 'cancelled'})
             continue
         changes = {}
-        if row.get('by') == old_id:
+        if authored:
             changes['by'] = new_id
             if row.get('request_id'):
                 update_request(row['request_id'], {'from_member': new_id})
@@ -1707,14 +1717,16 @@ def _remap_fun_member(old_id: str, new_id: str = None) -> None:
                 drafts[member_id] = {**draft, 'people': remap_people(draft['people'])}
         if drafts != previous_drafts:
             changes['drafts'] = drafts
-        reactions = dict(row.get('reactions') or {})
-        if old_id in reactions:
-            reaction = reactions.pop(old_id)
-            if new_id is not None:
-                reactions.setdefault(new_id, reaction)
-            changes['reactions'] = reactions
+        for field in ('reactions', 'reaction_ts'):
+            values = row.get(field) or {}
+            if old_id in values:
+                changes[field] = remap_person(values)
         if changes:
             update_fun_idea(row['id'], changes)
+    state = get_app_state('fun_offers') or {}
+    seen = state.get('seen') or {}
+    if any(old_id in viewers for viewers in seen.values()):
+        set_app_state('fun_offers', {**state, 'seen': {offer: remap_person(viewers) for offer, viewers in seen.items()}})
 
 def split_member(member_id: str, link: str) -> Optional[dict]:
     """Detach 'driver' or 'passenger' link into a fresh member (undo for a
@@ -6881,6 +6893,19 @@ _CHANNEL_KIND_FACET = {'family': 'chat.family', 'dm': 'chat.dms',
                        'group': 'chat.groups', 'event': 'chat.event_threads'}
 
 
+def channel_read_denial(channel, viewer):
+    """Return the chat read refusal, if any, for an identified viewer."""
+    from services import scope
+    members = channel.get('member_ids') or []
+    kind = channel.get('kind') or ''
+    if kind in ('dm', 'group') and viewer['id'] not in members:
+        return 'Not a member of this chat'
+    # Explicit membership grants access to a particular event thread.
+    if not scope.can_see(viewer, _CHANNEL_KIND_FACET.get(kind, 'chat.groups'), instance_member_ids=members):
+        return 'Not yours to read'
+    return None
+
+
 def add_channel_member(channel_id: str, member_id: str) -> Optional[dict]:
     """Family-network S11: let somebody into ONE channel. On event threads
     member_ids stays ADDITIVE — [] is still household-visible, and a
@@ -7542,7 +7567,7 @@ def get_channel_moments(channel_id: str) -> List[dict]:
     return msgs
 
 
-def get_recent_event_moments(since_ts: float, limit: int = 20) -> List[dict]:
+def get_recent_event_moments(since_ts: float, limit: Optional[int] = 20) -> List[dict]:
     """Photo moments (messages with an attachment) from event channels, newest
     first — the kiosk hearth feed. Each row is the message plus its channel's
     event_id/title."""

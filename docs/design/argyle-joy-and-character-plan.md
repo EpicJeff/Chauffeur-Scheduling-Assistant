@@ -80,7 +80,7 @@ expectations are waived).
 | 18 | 5 | Parts, editor, thumbnails | Gemini |
 | 19 | 5 | Measure, pictures, final review, land | manager |
 
-Contracts for pieces 3 to 5 are added here at the start of each piece.
+Contracts for pieces 4 and 5 are added here at the start of each piece.
 
 ## Contracts for piece 2
 
@@ -151,6 +151,84 @@ calendar refuses, the request stays open and says why.
 takes an id, a title or a position in the last set. `plan` never adds the event; it returns the card to confirm.
 Card `fun`, params `batch` and `idea` (both optional ids), title `Something fun`. With the card delivered the
 reply is `summary`; without it (kitchen voice, wall, group chat) it is `message`.
+
+## Contracts for piece 3
+
+`chauffeur/tests/test_fun_offers_contract.py` pins these. It is red until task 10 is done.
+
+**One offer for the household.** `services/fun_offers.py` owns it. State lives in one `app_state` row, `fun_offers`: the day last
+looked, the offers made (id, kind, subject, time), the current offer, the last offered activity kind, and per person what was shown, led and dismissed.
+Naive local time throughout. No storage lock is held across a model or network call.
+
+`daily(now=None)` runs from the 300 second loop. It does nothing before 07:00 or after 21:00, or when it already looked today
+(the day is marked first, so a failure is not retried until tomorrow). Then it makes at most one offer, unless:
+- ideas are switched off, an offer is still current, or this week's limit (offers made in the last 7 days) is reached;
+- any household status is active today;
+- today is packed: six or more timed calendar rows across the household, one per event;
+- someone said "Not for us" in the last three days.
+It returns the new offer's kind or `None`, and logs no reason.
+
+Kinds: `celebration`, `idea`, `memory`. The kind shown longest ago goes first (never shown counts as longest; ties in that order). When a
+kind has nothing, the next is tried. At most one model call a day.
+- **Idea.** A shared free window of two hours or more in the next seven days, at least two hours from now, for at least two people
+  including a grown-up. The biggest group wins, then the earliest day. The window's own day must also not be packed or have a status.
+  The offer prompt asks for the best fit first and a mix of activity kinds. The server tries model order, deferring candidates of the last
+  offered activity kind. Look-ups and validation follow piece 2, with no calendar titles sent to the model. The idea row has
+  `origin: 'argyle'`, `by: 'argyle'`, state `offered`. One idea, no spares.
+- **Memory.** One photo from an event chat, posted within three days either side of today's date in an earlier year. Photos only, no clips,
+  never the same photo twice.
+- **Celebration**, from the last seven days, each once: a household project marked done (never a body goal, never a narrower audience);
+  a milestone `programs.celebrations` already clears for shared screens; a family goal now fully funded and not yet
+  granted. The goal must be offered in the rewards store. A goal's words never name a child or an amount.
+
+An offer ends when its window starts, when it is acted on, or after three days. An idea nobody took becomes `passed`.
+
+**Who sees it.** Parents and adults, on Argyle home only. An idea is visible while offered only to a grown-up who may read
+calendar events and may see everyone in it; the view gives them `why` and `fits`, and `mine` is false. Once saved it is an ordinary
+shared idea: `why` stays, `fits` goes. A memory needs both chat access and the photo route's scope, checked at each read. A celebration's
+record is checked again at each read, and funded goals also require the viewer's `rewards` scope. Anyone who may see an offered idea may
+plan, save or decline it. A decline ends it for the household.
+
+`suggestion(viewer, now=None)` returns `None` or exactly
+`{id, kind, line, lead, title, text, card, image, open, choices}`:
+- `kind`: `idea`, `memory`, `celebration`, `followup`;
+- `line`: the sentence for the greeting. An idea names its window's day as Today or Tomorrow when applicable, and uses Next plus the weekday
+  from seven days ahead. `title` and `text` are what the card says ('' when `card` draws itself).
+- `card`: `None` or `{card, params}` (`fun` with `batch` and `idea`; `projects`; `rewards`);
+- `image`: `None` or a relative media address. `open`: `None` or `{channel_id, message_id}`;
+- `choices`: `[]`, or for a follow-up `[{id: 'loved', label: 'Loved it'}, {id: 'fine', label: 'Fine'}, {id: 'not_again', label: 'Not again'}]`;
+- `lead`: true for the first ten minutes after this person first sees this offer, then false.
+Nothing is returned while ideas are off or a status is active today; a memory also needs memories on.
+`POST /api/me/argyle_home/open` returns it as `suggestion`, so opening adds no request. A failure there gives `None`, never an error.
+`dismiss(offer_id, viewer)`, `POST /api/fun/offers/{id}/dismiss`, hides it for that person only.
+
+**Afterwards.** Once a planned idea's end has passed (and its event is still on the calendar when that day can be read), its author and the
+people in it are asked, grown-ups only, on the first day they open home within three days. It takes the slot before any
+offer and does not count toward the limit. After that day it is not asked again. Plans whose stored end is more than 14 days past
+are skipped before reading the calendar. `fun.after(idea_id, viewer, answer)`,
+`POST /api/fun/{id}/after` with `{answer}`: stores the reaction and marks the idea done, which ends the question for everyone.
+`loved` counts as liked, `not_again` as a title to avoid for 90 days, and neither starts the three quiet days.
+
+**Settings.** `fun_offers_enabled` (true), `fun_offers_per_week` (2, from 1 to 7), `fun_memories_enabled` (true). On the Mind settings page, and for a
+parent at the foot of the phone's Something fun screen.
+
+**Home.** The suggestion comes behind a live drive, anything that needs you, ready boards and a drive leaving soon. While `lead` is true it sits
+before the next thing and its `line` replaces the day summary; afterwards it sits after the next thing, before the day.
+Memory, celebration and follow-up are drawn by one small surface in `pwa_fun.js`; an idea uses the `fun` card.
+The app authenticates relative photo URLs. A suggested idea opens its plan only on request, including in the raised sheet and after returning
+to the summary. An answered follow-up or a saved, declined
+or planned idea (including a plan request) keeps its result in the mounted card and leaves the next greeting candidate list.
+Successful home opens determine the held suggestion, with responses from before the action ignored for that purpose.
+
+**Calendar answers.** In a range, the sentence leads with the first row the card draws and names its day before its time, using today or
+tomorrow when applicable. The time is included only when the row starts on the day it is drawn on. A single day still leads with a timed row.
+The sentence stays under 160 characters. Asks about tonight keep the model's text and the card. A title search in `get_calendar_events`
+normalizes both strings to NFC and ignores case. ASCII words match whole words, non-ASCII words match substrings, and a title search
+with no letters or digits matches as a plain substring.
+
+**Activity routing.** The place lookup guard looks for a named kind of place, including food words before “place” or “places”.
+Open activity asks, including “can do”, “something”, “anything” and “adventure”, can use `fun`.
+Mentioning a library, museum, park, playground or cinema by itself leaves the activity route available.
 
 ## Tests for piece 1
 
