@@ -8,7 +8,7 @@ TOOLS = frozenset({'board_view', 'board_find_more', 'board_keep', 'board_buy', '
                    'remove_override_for_event_fuzzy', 'get_shopping_list_items',
                    'add_shopping_items', 'check_off_shopping_item', 'send_family_message', 'send_direct_message',
                    'find_in_chauffeur', 'start_project', 'prepare_voice_approval', 'house', 'music', 'memory',
-                   'report_gap', 'style'})
+                   'report_gap', 'style', 'fun'})
 MUTATIONS = frozenset({'assign_driver_to_event_fuzzy', 'remove_override_for_event_fuzzy',
                        'add_shopping_items', 'check_off_shopping_item', 'style'})
 
@@ -47,7 +47,7 @@ SPEAKABLE = frozenset({
     'answer_occasion_question', 'stamp_occasion_template', 'add_occasion_dishes',
     'set_occasion_menu',
     'adjust_points', 'research_question', 'list_projects', 'get_project',
-    'list_chores', 'get_routine_status', 'get_drive_digest', 'get_days', 'get_household_status',
+    'list_chores', 'fun', 'get_routine_status', 'get_drive_digest', 'get_days', 'get_household_status',
     'get_household_load', 'get_household_tasks', 'get_kid_tasks',
     'get_family_goals', 'get_point_balances', 'get_errands', 'get_errand_habits',
     'get_errand_preferences', 'get_eating_plan', 'get_meal_rules', 'get_tonights_plate',
@@ -245,6 +245,9 @@ def dispatch(name, args, ctx: VoiceContext, focus_key=None):
     if name == 'prepare_voice_approval':
         from services.voice_approval import prepare
         return prepare(ctx, args.get('mission_ref') or '', args.get('kind') or 'submit')
+    if name == 'fun':
+        result = tools.execute_tool(name, args, actor=ctx.actor())
+        return {'status': result['status'], 'message': result['message']}
     if name == 'board_view':
         result = tools.board_view(args.get('board_id'), acting_member=principal or ctx.member(), focus_key=focus_key)
     elif name in ('board_find_more', 'board_keep', 'board_buy', 'board_combine'):

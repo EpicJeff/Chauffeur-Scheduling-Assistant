@@ -490,6 +490,7 @@ with db_lock:
     event_cancellations_table = db.table('event_cancellations')
     # What the family taught Argyle (services/argyle_memory.py): rows, not a blob.
     argyle_memories_table = db.table('argyle_memories')
+    fun_ideas_table = db.table('fun_ideas')
     # Where Argyle fell short (services/argyle_gaps.py): recorded, not noticed.
     argyle_gaps_table = db.table('argyle_gaps')
     # Ride groups: occurrences the family grouped by hand to ride together
@@ -1631,6 +1632,7 @@ def update_member(member_id: str, member_data: dict) -> bool:
 def delete_member(member_id: str) -> None:
     with db_lock:
         deletion.check()
+        _remap_fun_member(member_id)
         members_table.remove(Query().id == member_id)
 
 def merge_members(keep_id: str, absorb_id: str) -> Optional[dict]:
@@ -1639,7 +1641,7 @@ def merge_members(keep_id: str, absorb_id: str) -> Optional[dict]:
     with db_lock:
         keep = members_table.search(Query().id == keep_id)
         absorb = members_table.search(Query().id == absorb_id)
-        if not keep or not absorb:
+        if not keep or not absorb or keep_id == absorb_id:
             return None
         keep, absorb = dict(keep[0]), dict(absorb[0])
         updates = {}
@@ -1664,10 +1666,55 @@ def merge_members(keep_id: str, absorb_id: str) -> Optional[dict]:
             deletion.check()
             members_table.update(updates, Query().id == keep_id)
         deletion.check()
+        _remap_fun_member(absorb_id, keep_id)
         members_table.remove(Query().id == absorb_id)
         keep.update(updates)
         ensure_member_calendars()
         return keep
+
+
+def _remap_fun_member(old_id: str, new_id: str = None) -> None:
+    """Rewrite stored participants and reactions while the member lock is held."""
+    def remap_people(people):
+        return list(dict.fromkeys(new_id if mid == old_id else mid for mid in people
+                                  if mid is not None and (mid != old_id or new_id is not None)))
+
+    for row in get_fun_ideas():
+        if row.get('by') == old_id and new_id is None:
+            remove_fun_idea(row['id'])
+            request = get_request(row.get('request_id')) if row.get('request_id') else None
+            if request and request.get('status') == 'open':
+                update_request(request['id'], {'status': 'cancelled'})
+            continue
+        changes = {}
+        if row.get('by') == old_id:
+            changes['by'] = new_id
+            if row.get('request_id'):
+                update_request(row['request_id'], {'from_member': new_id})
+        for field, entry in (('people', row), ('plan', row.get('plan') or {})):
+            people = entry.get('people') or []
+            if old_id in people:
+                people = remap_people(people)
+                changes[field] = people if field == 'people' else {**entry, 'people': people}
+        previous_drafts = row.get('drafts') or {}
+        drafts = dict(previous_drafts)
+        if old_id in drafts:
+            draft = drafts.pop(old_id)
+            if new_id is not None:
+                drafts.setdefault(new_id, draft)
+        for member_id, draft in drafts.items():
+            if old_id in (draft.get('people') or []):
+                drafts[member_id] = {**draft, 'people': remap_people(draft['people'])}
+        if drafts != previous_drafts:
+            changes['drafts'] = drafts
+        reactions = dict(row.get('reactions') or {})
+        if old_id in reactions:
+            reaction = reactions.pop(old_id)
+            if new_id is not None:
+                reactions.setdefault(new_id, reaction)
+            changes['reactions'] = reactions
+        if changes:
+            update_fun_idea(row['id'], changes)
 
 def split_member(member_id: str, link: str) -> Optional[dict]:
     """Detach 'driver' or 'passenger' link into a fresh member (undo for a
@@ -2821,6 +2868,44 @@ def add_event_cancellation(rec: dict) -> dict:
 def get_argyle_memories() -> List[dict]:
     with db_lock:
         return [dict(r) for r in argyle_memories_table.all()]
+
+
+def get_fun_ideas() -> List[dict]:
+    with db_lock:
+        return [dict(row) for row in fun_ideas_table.all()]
+
+
+def get_fun_idea(idea_id: str) -> Optional[dict]:
+    with db_lock:
+        row = fun_ideas_table.get(Query().id == idea_id)
+        return dict(row) if row else None
+
+
+def add_fun_idea(row: dict) -> None:
+    with db_lock:
+        deletion.check()
+        fun_ideas_table.insert(dict(row))
+
+
+def update_fun_idea(idea_id: str, changes: dict) -> None:
+    with db_lock:
+        deletion.check()
+        fun_ideas_table.update(changes, Query().id == idea_id)
+
+
+def remove_fun_idea(idea_id: str) -> None:
+    with db_lock:
+        deletion.check()
+        fun_ideas_table.remove(Query().id == idea_id)
+
+
+def purge_fun_ideas(before_ts: float, check_before_ts: float, *, check_only=False) -> None:
+    with db_lock:
+        deletion.check()
+        q = Query()
+        expired_checks = (q.origin == 'check') & (q.created_ts < check_before_ts)
+        expired_offers = q.state.one_of(('offered', 'spare', 'passed')) & (q.created_ts < before_ts)
+        fun_ideas_table.remove(expired_checks if check_only else expired_checks | expired_offers)
 
 def add_argyle_memory(rec: dict) -> dict:
     with db_lock:

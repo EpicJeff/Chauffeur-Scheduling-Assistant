@@ -251,6 +251,28 @@ class CardChoice(Base):
                 card = self.read(self.day, lesson, ask, "I couldn't find a driver for the piano lesson.")
                 self.assertEqual(card['card'], kind)
 
+    def test_a_failed_search_never_shows_another_event(self):
+        for title, ask, reply in (
+                ('Swim lesson', 'When is the piano lesson?', "I couldn't find a piano lesson this week."),
+                ('Baseball practice', 'When is soccer practice?', "I couldn't find soccer practice on the calendar."),
+                ('Piano lesson', 'When is the piano lesson?', "I couldn't find that event."),
+                ('Piano lesson', 'When is the piano lesson?', "I couldn't find any piano lesson this week."),
+                ('Piano lesson', 'When is the piano lesson?', "I couldn't find any events matching that.")):
+            with self.subTest(title=title, reply=reply):
+                self.assertIsNone(self.read(self.day, [{'id': 'lesson', 'title': title}], ask, reply))
+
+    def test_missing_driver_pronoun_keeps_the_event(self):
+        for reply in ("Your piano lesson is Friday at Elm Hall. I looked for a driver but couldn't find it.",
+                      "Your piano lesson is Friday. You don't have anything on Thursday."):
+            with self.subTest(reply=reply):
+                card = self.read(self.day, [{'id': 'lesson', 'title': 'Piano lesson'}], 'When is the piano lesson?', reply)
+                self.assertEqual(card['parts'][0]['type'], 'event')
+
+    def test_a_toy_drive_is_not_a_drive_ask(self):
+        for ask in ('Does the toy drive start Friday?', 'Do I have a food drive on Friday?'):
+            with self.subTest(ask=ask):
+                self.assertFalse(attached_cards._is_drive_ask(ask))
+
     def test_my_day_never_keeps_the_family_scope(self):
         family = app_cards.message_card('day', {'date': 'today', 'scope': 'family'})
         own = {'get_days:' + json.dumps({'start_date': 'today', 'end_date': 'today'}): {'status': 'success', 'days': []}}

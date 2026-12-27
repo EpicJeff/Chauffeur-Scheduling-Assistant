@@ -2371,6 +2371,25 @@ print('waiting shots seeded')
             self.assertIn(name, demo_capture.SURFACE_LABELS)
             self.assertEqual(demo_capture._still_names([name]), [name])
 
+    def test_fun_demo_seed_and_shots(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        import datetime as dt
+        from tools import demo_seed, demo_capture
+        data = demo_seed.household(dt.date(2026, 12, 8))
+        self.assertEqual(data['argyle_home_cards']['argyle-home-fun'],
+                         {'card': 'fun', 'params': {'batch': 'demo-batch'}})
+        fun = data['fun']
+        self.assertEqual([i['kind'] for i in fun['ideas']], ['home', 'nearby', 'bigger'])
+        self.assertTrue(fun['ideas'][1]['place'] and fun['ideas'][1]['place']['distance'] and fun['ideas'][1]['check'])
+        self.assertTrue(fun['ideas'][2]['source'] and fun['ideas'][2]['source']['url'])
+        self.assertEqual(len(fun['saved']), 2)
+        self.assertEqual(len(fun['planned']), 1)
+        self.assertTrue(demo_seed.visible_strings(data) <= demo_seed.INVENTED_TEXT)
+        for shot in ('argyle-home-fun', 'argyle-fun-screen'):
+            self.assertIn(shot, demo_capture.OPT_IN_SHOTS)
+            self.assertIn(shot, demo_capture.SURFACE_LABELS)
+            self.assertEqual(demo_capture._still_names([shot]), [shot])
+
     def test_week_card_demo_has_populated_days_and_a_quiet_run(self):
         sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
         import datetime as dt
@@ -4639,7 +4658,7 @@ try {
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-mode')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-coverage')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mower-equipment-editor')
-        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-family-day', 'argyle-home-week', 'argyle-home-family-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
+        inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-family-day', 'argyle-home-week', 'argyle-home-family-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-fun', 'argyle-fun-screen', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
         inventory.extend(['argyle-home-mission-ask', 'argyle-home-board-ready'])
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                           'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person'])

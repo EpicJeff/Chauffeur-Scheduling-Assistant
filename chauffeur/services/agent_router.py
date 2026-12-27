@@ -229,7 +229,7 @@ def _escalation_read(name, args):
     args = args if isinstance(args, dict) else {}
     return name in ESCALATION_SAFE_READS or args.get('action') in {
         'house': ('find', 'read', 'history', 'locate'),
-        'music': ('now',), 'memory': ('list',), 'style': ('show',),
+        'music': ('now',), 'memory': ('list',), 'style': ('show',), 'fun': ('list',),
     }.get(name, ())
 
 
@@ -277,7 +277,7 @@ def process_agent_request(user_prompt: str, context: Optional[Dict] = None, hist
     them at dispatch and never shown to the model as a parameter.
     """
     from services import access, argyle_style, usage_log
-    from services.argyle_check import active as check_active, CHECK_TOOLS
+    from services.argyle_check import active as check_active, allows_tool as check_allows_tool
     check_recorder = check_active.get()
     if not propose_only:
         channel = ('voice' if source == 'voice' else 'panel' if at_panel else
@@ -692,6 +692,14 @@ sending or claiming, and never pass from_member/member_name for them.
             "neither fits this step, say so plainly in your message; an "
             "honest 'I can't do this without acting' is a real answer.\n")
 
+    if not propose_only:
+        system_prompt += (
+            "\nFor \"we're bored\", \"what should we do Saturday\", \"something fun tonight, 30 minutes\", "
+            'or "ideas for the weekend", call fun once. It reads the calendar and weather itself. '
+            '"What\'s on Saturday?" is a calendar ask. Dinner ideas use the meal tools. '
+            'For "not that one", "save the second", or "plan the first", call fun with the matching action. '
+            'Use its answer as given. Never add your own ideas.\n')
+
     system_prompt += (
         "\nIn calendar and day answers, use the rows' start_label and end_label for times. Never use 24-hour times.\n"
         "For places, give distance as returned in miles and use short_address to tell places with the same name apart. "
@@ -814,11 +822,15 @@ sending or claiming, and never pass from_member/member_name for them.
         return (func_name in TERMINAL_ACTION_TOOLS and isinstance(res, dict)
                 and res.get("status") == "success" and bool(res.get("message")))
 
+    def _is_query(func_name, args):
+        return (func_name in PROPOSE_ONLY_READS or _escalation_read(func_name, args)
+                or (func_name or '').startswith(('get_', 'list_')))
+
     # The person in the chat is who a message is from when the model leaves it out
     # (the eval saw the lite model ask "who is this from?" of a signed-in parent).
     _speaker_name = ((acting_member or {}).get('name') if (acting_member or {}).get('id') and not driver
                      and not access.is_house(acting_member) else None)
-    from services.app_voice import current as phone_voice
+    from services.app_voice import Stopped, current as phone_voice
     escalation_allowed = not propose_only and source not in ('voice', 'house_editor') and phone_voice.get() is None
     claim_check_fired = False
 
@@ -847,6 +859,14 @@ sending or claiming, and never pass from_member/member_name for them.
         agent_message = DEFAULT_AGENT_MESSAGE
         agent_spoken = None
         spoken_for = None
+        fun_answered = False
+        fun_lines = []
+        fun_card = None
+        confirmation_lines = []
+        query_unanswered = False
+        fun_conclusion_pending = False
+        fun_conclusion_taken = False
+        fun_remainder_failure = "I couldn't answer the rest. Please ask me that part again."
         from services.claim_check import needs_retry
         claim_retry_pending = False
 
@@ -865,9 +885,11 @@ sending or claiming, and never pass from_member/member_name for them.
             return True
 
         iteration = 0
-        while iteration < max_iterations or claim_retry_pending:
+        while iteration < max_iterations or claim_retry_pending or fun_conclusion_pending:
             claim_retry_round = claim_retry_pending
             claim_retry_pending = False
+            fun_conclusion_round = fun_conclusion_pending
+            fun_conclusion_pending = False
             pre_retry_message, pre_retry_card = agent_message, card
             iteration += 1
             current_system_prompt = system_prompt
@@ -881,6 +903,9 @@ sending or claiming, and never pass from_member/member_name for them.
                     turn_prompt += ("\n\nAnswer the original request from these results now. "
                                     "Return the answer in message and an empty tool_calls list unless "
                                     "a DIFFERENT lookup or action is essential. Do not repeat completed calls.")
+                if fun_lines:
+                    turn_prompt += ("\nThe ideas and any confirmations are already in the reply. "
+                                    "Answer only what is left and do not mention them again.")
             
             call_start = _time.time()
             try:
@@ -889,17 +914,25 @@ sending or claiming, and never pass from_member/member_name for them.
                     llm_response = call_gemma_with_fallback(turn_prompt, tools, current_system_prompt)
                 else:
                     llm_response = call_gemma_with_fallback(turn_prompt, tools, current_system_prompt, tier=tier)
+                if fun_lines and phone_voice.get() is not None:
+                    llm_response = _phone_answer(llm_response)
             except CheckpointReached as exc:
                 if source == 'house_editor':
                     exc.house_design_summary = list(house_design_summary)
                 raise
-            except Exception:
+            except Exception as exc:
+                if fun_lines:
+                    if isinstance(exc, Stopped):
+                        raise
+                    logger.warning('[agent] model failed after fun', exc_info=True)
+                    agent_message, agent_spoken = fun_remainder_failure, None
+                    break
                 if not claim_retry_round:
                     raise
                 logger.warning('[claim-check] retry failed, kept original reply', exc_info=True)
                 break
             llm_calls += 1
-            if phone_voice.get() is not None:
+            if not fun_lines and phone_voice.get() is not None:
                 llm_response = _phone_answer(llm_response)
             logger.info(f"[agent-timing] LLM call {llm_calls} ({llm_response.get('_model', 'unknown-model')}) "
                         f"took {_time.time() - call_start:.1f}s")
@@ -907,6 +940,10 @@ sending or claiming, and never pass from_member/member_name for them.
             # An LLM failure must never masquerade as success ("I have processed
             # your request") — tell the user what actually happened.
             if llm_response.get("error"):
+                if fun_lines:
+                    logger.warning('[agent] model returned an error after fun')
+                    agent_message, agent_spoken = fun_remainder_failure, None
+                    break
                 if claim_retry_round:
                     # The correction has not changed the message or card yet.
                     # Finalize the reply we already had if the service fails.
@@ -970,6 +1007,7 @@ sending or claiming, and never pass from_member/member_name for them.
                 agent_message = llm_response['message']
                 agent_spoken = llm_response.get('spoken')
                 spoken_for = agent_message
+                query_unanswered = False
                 logger.info('[agent-timing] completed answer reused known tool results')
                 if _retry_claim():
                     continue
@@ -981,6 +1019,7 @@ sending or claiming, and never pass from_member/member_name for them.
                     agent_message = llm_response["message"]
                     agent_spoken = llm_response.get('spoken')
                     spoken_for = agent_message
+                    query_unanswered = False
                 if _retry_claim():
                     continue
                 break
@@ -991,6 +1030,9 @@ sending or claiming, and never pass from_member/member_name for them.
 
             round_all_terminal = True
             round_has_terminal = False
+            round_has_query = False
+            round_has_fun = False
+            round_has_new_call = False
             for tool_call in tool_calls:
                 func_name = tool_call.get("name")
                 args = tool_call.get("arguments", {})
@@ -1008,6 +1050,7 @@ sending or claiming, and never pass from_member/member_name for them.
                         res = {'status': 'refused', 'message': 'That action is not available to this account.'}
                         phone_turn.tool_result(res)
                         agent_scratchpad += f"\nTool Result: {json.dumps(res)}\n"
+                        confirmation_lines.append((func_name, iteration, True, res['message']))
                         round_all_terminal = False
                         continue
                 agent_scratchpad += f"\nTool Call: {func_name}({json.dumps(args)})"
@@ -1020,18 +1063,23 @@ sending or claiming, and never pass from_member/member_name for them.
                     if check_recorder is not None:
                         # Trace repeated model calls even when the DM reuses
                         # their result without running a second handler.
-                        if func_name not in CHECK_TOOLS:
+                        if not check_allows_tool(func_name, check_args):
                             check_recorder.skip(func_name, check_args)
                         else:
                             check_recorder.record(func_name, check_args, False, res)
                     logger.info(f"[agent-timing] tool {func_name} repeated verbatim — reused previous result")
                     agent_scratchpad += f"\nTool Result (already executed, NOT re-run — do not call again): {json.dumps(res)}\n"
+                    if isinstance(res, dict):
+                        round_has_fun |= func_name == 'fun' and bool(res.get('message'))
+                        round_has_query |= func_name != 'fun' and _is_query(func_name, args) and not (
+                            res.get('error') or res.get('status') in ('error', 'refused'))
                     if not _is_terminal_success(func_name, res):
                         round_all_terminal = False
                     else:
                         round_has_terminal = True
                     continue
 
+                round_has_new_call = True
                 if propose_only and func_name not in PROPOSE_ONLY_TOOLS:
                     # The invariant, and the reason it is HERE: the tool is never
                     # reached, whatever the model asked for and whatever a future
@@ -1043,6 +1091,7 @@ sending or claiming, and never pass from_member/member_name for them.
                     refused_tools.append(func_name)
                     agent_scratchpad += f"\nTool Result: {json.dumps(res)}\n"
                     executed_results[sig] = res
+                    confirmation_lines.append((func_name, iteration, True, res['message']))
                     round_all_terminal = False
                     continue
 
@@ -1068,10 +1117,12 @@ sending or claiming, and never pass from_member/member_name for them.
                             args = scope_to_speaker(func_name, args, asked, _lens.get('name'),
                                                     [m.get('name') for m in _st.get_all_members()
                                                      if not m.get('system') and m.get('id') != _lens.get('id')])
-                    if check_recorder is not None and func_name not in CHECK_TOOLS:
+                    if check_recorder is not None and not check_allows_tool(func_name, check_args):
                         # Most DM tools dispatch directly below, not through the
                         # registry. Deny before any of those handlers can run.
                         res = check_recorder.skip(func_name, check_args)
+                    elif func_name == 'fun':
+                        res = execute_tool('fun', args, actor=acting_member)
                     elif source == 'voice' and (voice_actor is None or func_name in MUTATIONS
                             or func_name in ('send_family_message', 'send_direct_message', 'prepare_voice_approval')):
                         res = dispatch(func_name, args, voice_context, focus_key)
@@ -1931,7 +1982,7 @@ sending or claiming, and never pass from_member/member_name for them.
                     device_action = res['device_action']
                     if func_name == 'open_on_phone' and res.get('card') and _is_admin_member(acting_member):
                         card = res['card']
-                if voice_actor and isinstance(res, dict) and res.get('card'):
+                if voice_actor and func_name != 'fun' and isinstance(res, dict) and res.get('card'):
                     card = res['card']
                 if isinstance(res, dict) and res.get('control_held'):
                     control_held = res['control_held']
@@ -1944,6 +1995,35 @@ sending or claiming, and never pass from_member/member_name for them.
                 logger.info(f"[agent-timing] tool {func_name} took {_time.time() - tool_start:.1f}s (status={tool_status})")
                 agent_scratchpad += f"\nTool Result: {json.dumps(res)}\n"
                 executed_results[sig] = res
+                result = res if isinstance(res, dict) else {}
+                failed = result.get('error') or result.get('status') in ('error', 'refused')
+                succeeded = result and not failed and result.get('status', 'success') == 'success'
+                if func_name == 'fun' and result.get('message'):
+                    offered_card = result.get('card') if (personal_dm and source in ('family', 'pwa') and not at_panel
+                                                          and _may_show_card(acting_member)) else None
+                    if offered_card and (fun_card is None or offered_card.get('params')):
+                        fun_card = offered_card
+                    if succeeded:
+                        fun_lines = [entry for entry in fun_lines if entry[0] == iteration or not entry[1]]
+                    summary = (result.get('summary') if offered_card else None) or result['message']
+                    fun_lines.append((iteration, bool(failed), summary))
+                    round_has_fun = True
+                    continue
+                line = result.get('message') or result.get('error')
+                is_query = _is_query(func_name, args)
+                if succeeded:
+                    query_unanswered |= is_query and func_name != 'fun'
+                    confirmation_lines = [
+                        entry for entry in confirmation_lines
+                        if not (entry[0] == func_name and entry[1] < iteration and entry[2])
+                    ]
+                action_confirmed = not is_query and (
+                    _is_terminal_success(func_name, res) or (result.get('status') == 'success' and line))
+                if failed or action_confirmed:
+                    if isinstance(line, str) and line.strip():
+                        confirmation_lines.append((func_name, iteration, bool(failed), line.strip().splitlines()[0]))
+                else:
+                    round_has_query = True
                 if not _is_terminal_success(func_name, res):
                     round_all_terminal = False
                 else:
@@ -1952,6 +2032,18 @@ sending or claiming, and never pass from_member/member_name for them.
                     # including when an earlier round already set a message.
                     agent_message = res['message']
                     agent_spoken = None
+
+            if fun_conclusion_round and not round_has_new_call:
+                fun_answered = True
+                break
+            if round_has_fun and not round_has_query:
+                if query_unanswered and not fun_conclusion_taken:
+                    fun_conclusion_pending = fun_conclusion_taken = True
+                    continue
+                fun_answered = True
+                break
+            if round_has_fun:
+                round_all_terminal = False
 
             if (claim_retry_round and iteration > max_iterations and not round_has_terminal
                     and not llm_response.get('message')):
@@ -1969,7 +2061,16 @@ sending or claiming, and never pass from_member/member_name for them.
                     continue
                 break
 
-        if not propose_only and needs_retry(agent_message, executed_results):
+        if fun_lines:
+            if fun_card:
+                card = fun_card
+            lines = [line for _, _, _, line in confirmation_lines] + [line for _, _, line in fun_lines]
+            conclusion = agent_message if not fun_answered and agent_message != DEFAULT_AGENT_MESSAGE else ''
+            spoken = agent_spoken if conclusion and agent_message == spoken_for else conclusion
+            agent_message = ' '.join(dict.fromkeys(lines + ([conclusion] if conclusion else [])))
+            agent_spoken = ' '.join(dict.fromkeys(lines + ([spoken] if spoken else [])))
+            spoken_for = agent_message
+        if not propose_only and not fun_answered and needs_retry(agent_message, executed_results):
             logger.warning('[claim-check] reply still claims work without the required successful project or board tool')
         logger.info(f"[agent-timing] process_agent_request total {_time.time() - request_start:.1f}s "
                     f"({llm_calls} LLM call(s))")
@@ -1983,7 +2084,7 @@ sending or claiming, and never pass from_member/member_name for them.
                              "so I did nothing. It needs a person, or a differently "
                              "worded step.")
         from services import attached_cards
-        if (card is None and not ui_action and not device_action and source != 'voice'
+        if (not fun_answered and card is None and not ui_action and not device_action and source != 'voice'
                 and not at_panel and _may_show_card(acting_member)
                 and agent_message != DEFAULT_AGENT_MESSAGE and not schedule_dirty and not control_held):
             card = attached_cards.from_results(executed_results, acting_member, ask=asked, reply=agent_message)

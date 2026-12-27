@@ -5,7 +5,7 @@
 
 // The catalog ids. Pinned equal to services/app_cards.py CARD_IDS.
 const PWA_CARD_IDS = ['next_thing', 'needs_you', 'day', 'plan_day', 'drive',
-    'chores', 'lists', 'tasks', 'projects', 'rewards', 'meal'];
+    'chores', 'lists', 'tasks', 'projects', 'rewards', 'meal', 'fun'];
 
 // Cards whose `date` parameter an instant question may set.
 const PWA_DATED_CARDS = ['day', 'plan_day', 'meal'];
@@ -38,6 +38,7 @@ const PWA_CARD_PHRASES = {
     'dinner': ['meal'], "what's for dinner": ['meal'], 'whats for dinner': ['meal'],
     'for dinner': ['meal'], 'meal': ['meal'], 'dinner tonight': ['meal'],
     'meals': ['meal'], 'menu': ['meal'],
+    'something fun': ['fun'], 'fun ideas': ['fun'], 'saved ideas': ['fun'],
 };
 
 const PWA_CARD_LEADING_FILLERS = ['show me ', 'show ', 'open ', 'can i see ', 'let me see ',
@@ -117,7 +118,7 @@ function pwaCardMatch(text, now) {
     const [card, fixedDate, segment] = hit;
     const params = {};
     if (PWA_DATED_CARDS.includes(card)) params.date = date || fixedDate || 'today';
-    else if (date && date !== 'today') return null;  // "chores tomorrow" is a question for Argyle
+    else if (date && (card === 'fun' || date !== 'today')) return null;
     if (card === 'chores') params.segment = segment || 'mine';
     return {card, params};
 }
@@ -191,7 +192,7 @@ function pwaGreetingCandidates(inputs, now) {
 const PWA_CARD_PARAMS = {
     next_thing: [], needs_you: [], day: ['date', 'through', 'scope'], plan_day: ['date'],
     drive: ['event_id', 'leg_id'], chores: ['segment'], lists: ['list_id'],
-    tasks: [], projects: ['project_id', 'board_id'], rewards: [], meal: ['date'],
+    tasks: [], projects: ['project_id', 'board_id'], rewards: [], meal: ['date'], fun: ['batch', 'idea'],
 };
 
 // A notification's card link (services/card_talk.py deep_link):

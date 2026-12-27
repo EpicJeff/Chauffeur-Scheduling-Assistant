@@ -991,6 +991,45 @@ run().catch(err => { console.error(err); process.exitCode = 1; });
 """
         self._run_day_summary_probe(body, 'waiting day tap survived quiet reads')
 
+    def test_waiting_day_tap_still_runs_when_pushed_under_more(self):
+        body = r"""
+  const day = '2026-12-08';
+  d.getElementById('myday-content').innerHTML = '';
+  const event = (id, title, hour) => ({
+    kind: 'event', event_id: id, title, start: day + 'T' + String(hour).padStart(2, '0') + ':00:00',
+  });
+  const target = event('piano', 'Maple piano', 16);
+  let rows = [event('a', 'Choir', 13), event('b', 'Art', 14), event('c', 'Run', 15), target];
+  let resolveMyDay;
+  const opened = [];
+  w.openEventThread = id => opened.push(id);
+  w.PwaHome = { openCardInApp: () => opened.push('myday') };
+  w.pwaBriefSelectDate = () => new Promise(resolve => { resolveMyDay = resolve; });
+  w.fetch = async () => ({ ok: true, json: async () => ({ days: [{ date: day, rows }] }) });
+
+  const undo = w.PwaCards.summary('day', host, { date: 'today' });
+  await settle();
+  const original = [...host.querySelectorAll('.pwa-agenda-row')]
+    .find(row => row.textContent.includes(target.title));
+  assert(original, 'fourth row must be drawn initially');
+  original.querySelector('.pwa-row-main').click();
+  assert.equal(original.getAttribute('aria-busy'), 'true');
+
+  // Quiet repaint inserts an earlier event, pushing the tapped row to 5th (under "1 more").
+  rows = [event('early', 'Morning walk', 12), ...rows];
+  host.querySelector('.ah-summary-day').dispatchEvent(new w.CustomEvent('pwa-day-refresh'));
+  await settle();
+  assert(!host.textContent.includes(target.title), 'tapped row is now hidden under more');
+  assert.equal(host.querySelector('[data-ah-more]')?.textContent, '1 more');
+  assert.equal(host.querySelector('[aria-busy="true"]'), null, 'hidden row clears busy attribute');
+
+  resolveMyDay(true);
+  await settle();
+  assert.deepEqual(opened, ['piano'], 'waiting tap must still run even after being pushed under more');
+  undo();
+"""
+        self._run_day_summary_probe(body, 'waiting day tap survived push under more')
+
     def test_day_summary_drive_state_lateness_and_leg_matching(self):
         body = r"""
   nowIso = '2026-12-08T09:30:00';

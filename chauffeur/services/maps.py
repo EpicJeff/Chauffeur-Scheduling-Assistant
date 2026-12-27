@@ -1224,9 +1224,18 @@ def _usable_cached(cached, want_address: str):
     return (lat, lon), False
 
 
-def geocode_address(address: str) -> Optional[tuple[float, float]]:
+def geocode_address(address: str, *, can_continue=None) -> Optional[tuple[float, float]]:
     if not address or not address.strip():
         return None
+
+    def lookup(value):
+        if can_continue is None or can_continue():
+            return _geocode_address_api_lookup(value)
+        return None
+
+    def cache(*args, **kwargs):
+        if can_continue is None or can_continue():
+            storage.set_cached_geocode(*args, **kwargs)
 
     # Link-only locations are not places. Settle here rather than burning an
     # API call, a cache row and the city/state fallback on a URL.
@@ -1244,12 +1253,12 @@ def geocode_address(address: str) -> Optional[tuple[float, float]]:
     last_resort = coords  # a stale city-level hit: retry now, but never lose it
 
     # Street-level lookup for the cleaned address
-    res = _geocode_address_api_lookup(cleaned_address)
+    res = lookup(cleaned_address)
     if res:
         lat, lon, display_name = res
-        storage.set_cached_geocode(cleaned_address, lat, lon, display_name)
+        cache(cleaned_address, lat, lon, display_name)
         if cleaned_address != address:
-            storage.set_cached_geocode(address, lat, lon, display_name)
+            cache(address, lat, lon, display_name)
         return lat, lon
 
     # If the cleaned address lookup failed, fallback to the original detailed address
@@ -1259,10 +1268,10 @@ def geocode_address(address: str) -> Optional[tuple[float, float]]:
             return coords
         last_resort = last_resort or coords
         print(f"Geocoding failed for cleaned address '{cleaned_address}'. Retrying with original: '{address}'")
-        res_orig = _geocode_address_api_lookup(address)
+        res_orig = lookup(address)
         if res_orig:
             lat, lon, display_name = res_orig
-            storage.set_cached_geocode(address, lat, lon, display_name)
+            cache(address, lat, lon, display_name)
             return lat, lon
 
     # Street-level failed: city/state fallback (last 3 address components).
@@ -1274,25 +1283,23 @@ def geocode_address(address: str) -> Optional[tuple[float, float]]:
         coords, retry = _usable_cached(storage.get_cached_geocode(city_state), city_state)
         if not coords or retry:
             print(f"Geocoding failed for full address. Retrying with city/state: '{city_state}'")
-            res = _geocode_address_api_lookup(city_state)
+            res = lookup(city_state)
             if res:
                 lat, lon, display_name = res
-                storage.set_cached_geocode(city_state, lat, lon, display_name)
+                cache(city_state, lat, lon, display_name)
                 coords = (lat, lon)
         if coords:
             row = storage.get_cached_geocode(city_state) or {}
-            storage.set_cached_geocode(address, coords[0], coords[1],
-                                       row.get('display_name') or city_state,
-                                       precision='city')
+            cache(address, coords[0], coords[1], row.get('display_name') or city_state, precision='city')
             return coords
 
     if last_resort:
         return last_resort  # stale city coords beat nothing — retry again tomorrow
 
     # Cache the failure (daily retry via ts) so we don't spam the API
-    storage.set_cached_geocode(cleaned_address, 0.0, 0.0, "FAILED_GEOCODE", precision='failed')
+    cache(cleaned_address, 0.0, 0.0, "FAILED_GEOCODE", precision='failed')
     if cleaned_address != address:
-        storage.set_cached_geocode(address, 0.0, 0.0, "FAILED_GEOCODE", precision='failed')
+        cache(address, 0.0, 0.0, "FAILED_GEOCODE", precision='failed')
     return None
 
 
@@ -1488,7 +1495,8 @@ def get_apple_maps_url(locations: list[str]) -> str:
     destination = urllib.parse.quote(cleaned_locs[-1])
     return f"http://maps.apple.com/?saddr={origin}&daddr={destination}"
 
-def search_places(query: str, proximity_location: str = None) -> list[dict]:
+def search_places(query: str, proximity_location: str = None, *,
+                  require_distance=False, can_continue=None) -> list[dict]:
     import datetime
     import urllib.parse
     import time
@@ -1503,9 +1511,13 @@ def search_places(query: str, proximity_location: str = None) -> list[dict]:
         if cached and float(cached.get('lat', 0)) != 0.0:
             center_lat, center_lon = float(cached.get('lat')), float(cached.get('lon'))
         else:
-            coords = geocode_address(proximity_location)
+            coords = (geocode_address(proximity_location, can_continue=can_continue) if can_continue
+                      else geocode_address(proximity_location))
             if coords:
                 center_lat, center_lon = coords
+
+    if require_distance and (center_lat is None or center_lon is None):
+        return []
 
     import math
 
@@ -1536,14 +1548,18 @@ def search_places(query: str, proximity_location: str = None) -> list[dict]:
     #    but poor relevance for landmark names — so it enriches, it doesn't decide.
     nominatim_results = []
     with api_rate_lock:
+        if can_continue is not None and not can_continue():
+            return []
         if not hasattr(geocode_address, "last_nominatim_time"):
             geocode_address.last_nominatim_time = 0
         now = time.time()
         elapsed = now - geocode_address.last_nominatim_time
         if elapsed < 1.1:
             time.sleep(1.1 - elapsed)
+        if can_continue is not None and not can_continue():
+            return []
 
-        headers = {'User-Agent': 'ChauffeurScheduleAssistant/1.0 (https://github.com/EpicJeff/Chauffeur-Scheduling-Assistant)'}
+        headers = {'User-Agent': 'ChauffeurScheduleAssistant/1.0'}
         nom_url = f"https://nominatim.openstreetmap.org/search?q={urllib.parse.quote(query)}&format=json&limit=5&extratags=1"
         if center_lat is not None and center_lon is not None:
             viewbox = f"{center_lon - 0.5},{center_lat + 0.5},{center_lon + 0.5},{center_lat - 0.5}"
@@ -1552,21 +1568,27 @@ def search_places(query: str, proximity_location: str = None) -> list[dict]:
         try:
             resp = requests.get(nom_url, headers=headers, timeout=10)
             geocode_address.last_nominatim_time = time.time()
+            if can_continue is not None and not can_continue():
+                return []
             if resp.status_code == 200:
                 data = resp.json()
                 for item in data:
                     lat = float(item.get("lat", 0))
                     lon = float(item.get("lon", 0))
+                    if require_distance and not item.get("name"):
+                        continue
                     name = item.get("name", query)
                     if _looks_like_rental_listing(name, item.get("type")):
                         continue  # drop vacation-rental listing junk
                     address = item.get("display_name", "")
                     extratags = item.get("extratags", {}) or {}
+                    if can_continue is not None and not can_continue():
+                        return []
                     storage.set_cached_geocode(address, lat, lon, address)
                     nominatim_results.append({
                         "name": name,
                         "address": address,
-                        "distance_meters": 0,
+                        "distance_meters": _dist_m(center_lat, center_lon, lat, lon) if require_distance else 0,
                         "lat": lat,
                         "lon": lon,
                         "source": "nominatim",
@@ -1586,12 +1608,16 @@ def search_places(query: str, proximity_location: str = None) -> list[dict]:
     mapbox_results = []
     if mapbox_key and not disable_mapbox:
         try:
+            if can_continue is not None and not can_continue():
+                return []
             check_usage_limits_and_spikes('searchbox', 1)
             url_fwd = "https://api.mapbox.com/search/searchbox/v1/forward"
             params_fwd = {"access_token": mapbox_key, "q": query, "limit": 5, "language": "en"}
             if center_lon is not None and center_lat is not None:
                 params_fwd['proximity'] = f"{center_lon},{center_lat}"
             resp = requests.get(url_fwd, params=params_fwd, timeout=5)
+            if can_continue is not None and not can_continue():
+                return []
             if resp.status_code == 200:
                 for f in resp.json().get("features", []):
                     props = f.get("properties", {})
@@ -1600,12 +1626,15 @@ def search_places(query: str, proximity_location: str = None) -> list[dict]:
                     full_address = f"{name}, {place}".strip(", ")
                     coords = f.get("geometry", {}).get("coordinates", [])
                     if name and coords and len(coords) == 2:
+                        if can_continue is not None and not can_continue():
+                            return []
                         lon, lat = coords[0], coords[1]
                         storage.set_cached_geocode(full_address, float(lat), float(lon), full_address)
                         mapbox_results.append({
                             "name": name,
                             "address": full_address,
-                            "distance_meters": props.get("distance", 0),
+                            "distance_meters": (_dist_m(center_lat, center_lon, float(lat), float(lon))
+                                                if require_distance else props.get("distance", 0)),
                             "lat": lat,
                             "lon": lon,
                             "source": "mapbox_forward",
