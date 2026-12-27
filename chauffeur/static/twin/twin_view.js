@@ -4419,7 +4419,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             const ref=kit.materials?.[id]||Object.values(kit.materials||{}).find(r=>(r.id||r.asset)===id);
             const catalogue=manifest(kit),entry=catalogue[m.userData.bakeMaterialId];
             return {material:m,colour:catalogue[id]?.color||catalogue[ref?.id||ref?.asset]?.color||ref?.color||null,
-              meanColor:entry?.source==='polyhaven'&&!entry.household?entry.mean_color:null};
+              meanColor:entry?.household?null:entry?.mean_color,
+              authoredMap:entry?.source==='authored'};
           },
           edgeHeight:(x,y)=>groundAt(plan,x,y),
           getLawnMaterial:()=>[...(yardGroup?.userData.materials?.values()||[])].find(m=>m.name==='lawn'&&!m.userData.grassUniforms),
