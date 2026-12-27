@@ -108,6 +108,13 @@ def _stale(state, now):
                     job.update(state='failed', error='The PC stopped while saving the lighting. Bake again.')
                 else:
                     job['state'] = 'cancelled'
+            elif job['kind'] == 'baked':
+                job['stale_runs'] = job.get('stale_runs', 0) + 1
+                if job['stale_runs'] >= 2:
+                    job.update(state='failed', error=(
+                        'The bake stopped twice before it finished. Check the bake PC, then bake again.'))
+                else:
+                    job['state'] = 'queued'
             else:
                 job['state'] = 'queued'
                 if job.get('committing') or job.get('manifest_saved'):
@@ -129,6 +136,11 @@ def _claimed(state, job_id, runner):
 def _public(job):
     """A job as the editor sees it: the lamp count, not the ids behind it."""
     return deepcopy({k: v for k, v in job.items() if k != 'baked_ids'})
+
+
+def _claim_order(job):
+    # Retrying a Baked job gives the lamp jobs already waiting a turn.
+    return bool(job.get('stale_runs')), job['created']
 
 
 def enqueue(round_id, key, publish, asked_by, force=False, kind='lightmap'):
@@ -197,7 +209,7 @@ def claim(runner, *, version_matches=True, legacy=False, kinds=None, baker=None)
                 # An older page reloads when the offered job answers 409.
                 job = {'id': _RUNNER_UPDATE_ID, 'round': 0, 'key': '', 'force': False, 'kind': 'lightmap'}
             elif queued:
-                job = min(reversed(queued), key=lambda j: j['created'])
+                job = min(reversed(queued), key=_claim_order)
                 job.pop('committing', None)
                 job.pop('manifest_saved', None)
                 job.update(state='running', claimed_by=runner, heartbeat=now, updated=now)
@@ -323,10 +335,10 @@ def _saved_job_result(job, manifest):
         isinstance(entry, dict) and entry.get('forceRound') == job['id'] for entry in lights.values()))
 
 
-def _finish_baked(job, ok, error, baked_key):
+def _finish_baked(job, ok, error, baked_key, message):
     manifest = None
-    # A failed upload still belongs in the result after a late Cancel.
-    commit_failed = job.pop('committing', False) and not ok and bool(error)
+    # A failed upload or readback still belongs in the result after a late Cancel.
+    commit_failed = job.pop('committing', False) and (ok or bool(error))
     if ok:
         try:
             manifest = twin_baked.manifest(baked_key)
@@ -334,6 +346,8 @@ def _finish_baked(job, ok, error, baked_key):
             pass
     if manifest is not None:
         job.update(state='done', error=None, bakedKey=baked_key)
+        if message:
+            job['message'] = message[:300]
     elif job['cancel_requested'] and not commit_failed:
         job['state'] = 'cancelled'
     else:
@@ -351,7 +365,7 @@ def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=
         state, now = _load(), _now()
         job = _claimed(state, job_id, runner)
         if job['kind'] == 'baked':
-            _finish_baked(job, ok, error, baked_key)
+            _finish_baked(job, ok, error, baked_key, message)
             _seen(runner, now)
             job.update(updated=now, heartbeat=now)
             _save(state)
@@ -425,7 +439,7 @@ def status():
         active = next((j for j in state['jobs'] if j['state'] == 'running'), None)
         if active is None:
             queued = [j for j in state['jobs'] if j['state'] == 'queued']
-            active = min(reversed(queued), key=lambda j: j['created']) if queued else None
+            active = min(reversed(queued), key=_claim_order, default=None)
         recent = sorted((j for j in state['jobs'] if j['state'] not in _UNFINISHED),
                         key=lambda j: j['updated'], reverse=True)[:10]
         return {'runner': {**runner, 'connected': connected}, 'active': _public(active) if active else None,

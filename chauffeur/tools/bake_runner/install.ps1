@@ -8,10 +8,46 @@ if (-not [Uri]::TryCreate($url, [UriKind]::Absolute, [ref]$parsed) -or $parsed.S
 $secureToken = Read-Host 'Bake runner token' -AsSecureString
 if ($secureToken.Length -eq 0) { throw 'A runner token is required.' }
 $python = (Get-Command python -ErrorAction Stop).Source
+$configPath = Join-Path $runnerHome 'config.json'
+$chrome = ''
 $blender = ''
-& $python (Join-Path $PSScriptRoot 'bake_runner.py') --find-blender
-if ($LASTEXITCODE -ne 0) {
-    $blender = (Read-Host 'Path to Blender 5.3 or newer (Enter to skip)').Trim().Trim('"')
+$launcherSource = Join-Path $PSScriptRoot 'bake_runner.py'
+
+function Test-RunnerBlender([string]$candidate) {
+    & $python $launcherSource "--find-blender=$candidate" | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+if (Test-Path -LiteralPath $configPath -PathType Leaf) {
+    $previous = $null
+    try {
+        $previous = [IO.File]::ReadAllText($configPath) | ConvertFrom-Json
+    } catch {
+        Write-Host 'The previous bake runner settings could not be reused.'
+    }
+    if ($previous.chrome -is [string] -and $previous.chrome -and
+        (Test-Path -LiteralPath $previous.chrome -PathType Leaf -ErrorAction SilentlyContinue)) {
+        $chrome = $previous.chrome
+    }
+    if ($previous.blender -is [string] -and $previous.blender -and (Test-RunnerBlender $previous.blender)) {
+        $blender = $previous.blender
+    }
+    $previous = $null
+}
+
+if (-not $blender) {
+    & $python $launcherSource --find-blender
+    if ($LASTEXITCODE -ne 0) {
+        while ($true) {
+            $candidate = (Read-Host 'Path to Blender 5.3 or newer (Enter to skip)').Trim().Trim('"')
+            if (-not $candidate) { break }
+            if (Test-RunnerBlender $candidate) {
+                $blender = $candidate
+                break
+            }
+            Write-Host 'Blender 5.3 or newer could not be verified.'
+        }
+    }
 }
 $pythonw = Join-Path (Split-Path $python) 'pythonw.exe'
 if (-not (Test-Path -LiteralPath $pythonw)) { $pythonw = $python }
@@ -27,10 +63,10 @@ $acl.SetAccessRuleProtection($true, $false)
 $rule = New-Object Security.AccessControl.FileSystemAccessRule($user, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
 $acl.AddAccessRule($rule)
 Set-Acl -LiteralPath $runnerHome -AclObject $acl
-$configPath = Join-Path $runnerHome 'config.json'
 $address = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureToken)
 try {
     $config = @{ url = $url; token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($address) }
+    if ($chrome) { $config.chrome = $chrome }
     if ($blender) { $config.blender = $blender }
     [IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
 } finally {

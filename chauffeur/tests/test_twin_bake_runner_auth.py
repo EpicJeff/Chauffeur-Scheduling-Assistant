@@ -60,6 +60,18 @@ def test_runner_page_version_tracks_sorted_object_schema():
     assert first != version_for({'a': True, 'z': {'a': 1, 'b': 3}})
 
 
+def test_runner_page_version_tracks_baker_scripts():
+    import main
+    from services import twin_bake_queue
+
+    def version_for(digest):
+        with patch.object(twin_bake_queue, 'baker_scripts', return_value=digest), \
+                patch.object(main, '_BAKE_RUNNER_VERSION', None):
+            return main._bake_runner_version()
+
+    assert version_for('a' * 64) != version_for('b' * 64)
+
+
 def test_claim_version_gates_queue_and_legacy_runner():
     import main
     from services import twin_bake_queue as queue

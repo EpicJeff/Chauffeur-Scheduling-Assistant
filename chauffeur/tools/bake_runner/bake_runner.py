@@ -28,8 +28,12 @@ SCENE_FILES = frozenset({'scene.json', 'pos.f32', 'nor.f32', 'uv.f32', 'mat.u16'
 MAX_SCENE_BYTES = 1024**3
 MAX_UPLOAD_BYTES = 64 * 1024**2
 CHUNK = 256 * 1024
+UPLOAD_CONNECT_TIMEOUT = 3
+# Seconds. A launch code lives for 60, and looking for Blender on a busy PC can take that long.
+CODE_REFRESH = 20
 # The app checks and stores a whole layer before it answers, on a PC that may be busy.
 UPLOAD_TIMEOUT = 60
+CLEANUP_WARNING = 'The PC could not remove temporary bake files.'
 
 
 def home():
@@ -71,12 +75,15 @@ def chrome_args(chrome, config, profile, hostname, code, bridge=None):
     # This profile belongs only to the runner. Never reuse a person's Chrome
     # profile: its device identity could hide a revoked runner credential.
     query = {'runner_code': code, 'runner': hostname}
+    bridge_flags = []
     if bridge is not None:
         query.update(bridge=bridge.port, bridge_secret=bridge.secret)
+        # This dedicated runner profile opens only the app.
+        bridge_flags.append('--disable-features=LocalNetworkAccessChecks')
     return [str(chrome), '--headless=new', '--use-angle=d3d11', '--enable-gpu-rasterization',
             '--ignore-gpu-blocklist', '--disable-background-timer-throttling',
             '--disable-renderer-backgrounding', '--no-first-run', '--disk-cache-size=805306368',
-            '--user-data-dir=' + str(profile),
+            '--user-data-dir=' + str(profile), *bridge_flags,
             urljoin(config['url'], 'house/twin/bake-runner') + '?' + urlencode(query)]
 
 
@@ -94,7 +101,7 @@ def find_blender(config, environ=None):
         if not path.is_file():
             continue
         try:
-            result = subprocess.run([str(path.resolve()), '--version'], capture_output=True, timeout=10,
+            result = subprocess.run([str(path.resolve()), '--version'], capture_output=True, timeout=60,
                                     creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         except (OSError, subprocess.SubprocessError):
             continue
@@ -219,7 +226,7 @@ class BridgeJob:
         self.folder = folder
         self.files = files
         self.received = set()
-        self.receiving = {}
+        self.receiving = set()
         self.cancelled = threading.Event()
         self.worker = None
         self.upload = None
@@ -235,15 +242,21 @@ class BridgeJob:
         return self.folder / 'output'
 
 
-def job_id(value):
-    return re.fullmatch(r'[0-9a-f]{16}', value)
-
-
-def prepare_work(directory):
-    directory.mkdir(parents=True, exist_ok=True)
-    for path in directory.iterdir():
-        if job_id(path.name):
-            shutil.rmtree(path)
+def prepare_work(directory, logger=None):
+    logger = logger if logger is not None else logging.getLogger(__name__)
+    failed = False
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        for path in directory.iterdir():
+            if re.fullmatch(r'[0-9a-f]{16}(?:-[0-9a-f]{16})?', path.name):
+                try:
+                    shutil.rmtree(path)
+                except OSError:
+                    failed = True
+    except OSError:
+        failed = True
+    if failed:
+        logger.warning(CLEANUP_WARNING)
 
 
 def app_origin(url):
@@ -265,7 +278,8 @@ def stop_socket(connection):
 
 
 class BakeBridge:
-    def __init__(self, config, directory, blender, scripts=BAKER, silent_timeout=20 * 60):
+    def __init__(self, config, directory, blender, scripts=BAKER, silent_timeout=20 * 60,
+                 retry_pauses=(10, 60), page_idle_timeout=10 * 60, logger=None):
         self.config = config
         self.directory = directory
         self.blender = blender
@@ -274,9 +288,23 @@ class BakeBridge:
         self.origin = app_origin(config['url'])
         self.secret = secrets.token_urlsafe(32)
         self.silent_timeout = silent_timeout
+        self.retry_pauses = retry_pauses
+        self.page_idle_timeout = page_idle_timeout
+        self.last_activity = time.monotonic()
+        self.logger = logger if logger is not None else logging.getLogger(__name__)
         self.lock = threading.Condition()
         self.job = None
+        self.put_connections = {}
         self.closed = False
+
+    def activity(self):
+        with self.lock:
+            self.last_activity = time.monotonic()
+
+    def page_is_idle(self):
+        with self.lock:
+            return (self.job is not None and self.job.status['state'] in ('receiving', 'baking', 'baked', 'uploading')
+                    and time.monotonic() - self.last_activity >= self.page_idle_timeout)
 
     def status(self):
         with self.lock:
@@ -296,27 +324,36 @@ class BakeBridge:
                 raise BridgeError(409, 'The bridge is already handling a bake job.')
             if not self.blender:
                 raise BridgeError(409, 'Blender 5.3 or newer is required for a Baked bake.')
-            job = BridgeJob(ident, self.directory / ident, files)
             if shutil.disk_usage(self.directory).free < sum(files.values()):
                 raise BridgeError(507, 'The PC is out of room for the scene export.')
+            folder = self.directory / ident
+            try:
+                folder.mkdir()
+            except FileExistsError:
+                # A previous run can leave files locked by another process.
+                folder = self.directory / f'{ident}-{secrets.token_hex(8)}'
+                folder.mkdir()
+            job = BridgeJob(ident, folder, files)
             job.scene.mkdir(parents=True)
             self.job = job
+            self.last_activity = time.monotonic()
 
     def lookup(self, ident):
         if not self.job or self.job.status['id'] != ident:
             raise BridgeError(404, 'That bake job is gone.')
         return self.job
 
-    def receive(self, ident, name, length, stream, connection):
+    def receive(self, ident, name, length, read, connection):
         with self.lock:
             job = self.lookup(ident)
             if name not in job.files:
                 raise BridgeError(400, 'That is not a declared scene export file.')
-            if job.status['state'] != 'receiving' or job.cancelled.is_set() or name in job.receiving:
+            if (job.status['state'] != 'receiving' or job.cancelled.is_set()
+                    or name in job.receiving or connection not in self.put_connections):
                 raise BridgeError(409, 'The bridge cannot receive that file now.')
             if length != job.files[name]:
                 raise BridgeError(400, 'The file size must match the scene declaration.')
-            job.receiving[name] = connection
+            job.receiving.add(name)
         # Keep any previously received copy intact if this request stops early.
         file = job.scene / name
         pending = file.with_suffix(file.suffix + '.tmp')
@@ -324,7 +361,7 @@ class BakeBridge:
             with pending.open('wb') as output:
                 while length:
                     try:
-                        chunk = stream.read(min(length, CHUNK))
+                        chunk = read(min(length, CHUNK))
                     except OSError:
                         chunk = b''
                     if not chunk or job.cancelled.is_set():
@@ -340,7 +377,7 @@ class BakeBridge:
                 pending.unlink(missing_ok=True)
             finally:
                 with self.lock:
-                    del job.receiving[name]
+                    job.receiving.remove(name)
                     self.lock.notify_all()
 
     def launch(self, ident, action):
@@ -370,12 +407,14 @@ class BakeBridge:
 
     def delete(self, ident):
         with self.lock:
+            for connection, target in list(self.put_connections.items()):
+                if target == ident:
+                    self.put_connections.pop(connection)
+                    stop_socket(connection)
             job = self.job
             if job is None or job.status['id'] != ident:
                 return
             job.cancelled.set()
-            for connection in job.receiving.values():
-                stop_socket(connection)
             if job.upload:
                 stop_socket(job.upload.sock)
             self.lock.wait_for(lambda: not job.receiving)
@@ -387,6 +426,7 @@ class BakeBridge:
                 self.job = None
 
     def clean(self, job, failed=False):
+        incomplete = False
         try:
             if failed:
                 detail = self.directory / 'bake-details.json'
@@ -395,9 +435,15 @@ class BakeBridge:
                     source.replace(detail)
                 else:
                     detail.unlink(missing_ok=True)
-        finally:
+        except OSError:
+            incomplete = True
+        try:
             if job.folder.exists():
                 shutil.rmtree(job.folder)
+        except OSError:
+            incomplete = True
+        if incomplete:
+            self.logger.warning(CLEANUP_WARNING)
 
     def run(self, job, target):
         error = None
@@ -413,10 +459,7 @@ class BakeBridge:
             if job.cancelled.is_set():
                 return  # DELETE or Chrome shutdown owns cleanup.
             if error or result is None:
-                try:
-                    self.clean(job, failed=bool(error))
-                except OSError:
-                    error = error or 'The PC could not remove the temporary bake files.'
+                self.clean(job, failed=bool(error))
             if error:
                 job.status.update(state='failed', error=error)
             elif result is not None:
@@ -501,27 +544,39 @@ class BakeBridge:
         name = '' if file.name == 'baked.json' else '/' + file.name
         url = urlsplit(urljoin(self.config['url'], f'api/house/baked/{key}{name}'))
         lost_answer = False
-        for _ in range(3):
+        for pause in (0, *self.retry_pauses):
+            if pause and job.cancelled.wait(pause):
+                return
             connection_class = HTTPSConnection if url.scheme == 'https' else HTTPConnection
-            connection = connection_class(url.hostname, url.port, timeout=UPLOAD_TIMEOUT)
+            connection = connection_class(url.hostname, url.port, timeout=UPLOAD_CONNECT_TIMEOUT)
             sent = False
             with self.lock:
                 if job.cancelled.is_set():
                     return
                 job.upload = connection
             try:
+                connection.connect()
+                if job.cancelled.is_set():
+                    return
+                connection.sock.settimeout(UPLOAD_TIMEOUT)
                 connection.putrequest('PUT', url.path)
                 connection.putheader('X-Runner-Token', self.config['token'])
                 connection.putheader('User-Agent', 'ChauffeurBakeRunner/1.0')
                 connection.putheader('Content-Length', str(file.stat().st_size))
                 connection.putheader('Content-Type', 'application/json' if not name else 'application/octet-stream')
-                connection.endheaders()
                 with file.open('rb') as source:
-                    while chunk := source.read(CHUNK):
+                    try:
+                        connection.endheaders()
+                        while chunk := source.read(CHUNK):
+                            if job.cancelled.is_set():
+                                return
+                            connection.send(chunk)
+                            self.activity()
+                        sent = True
+                    except OSError:
+                        # The app may already have sent a refusal before closing its read side.
                         if job.cancelled.is_set():
                             return
-                        connection.send(chunk)
-                sent = True
                 with connection.getresponse() as response:
                     status = response.status
                 if 200 <= status < 300 or (status == 409 and lost_answer):
@@ -601,6 +656,22 @@ class BridgeHandler(BaseHTTPRequestHandler):
             raise BridgeError(400, 'Send one valid Content-Length.')
         return int(values[0])
 
+    def read_put(self, size, *, active=True):
+        chunk = self.rfile.read1(min(size, self.put_remaining))
+        self.put_remaining -= len(chunk)
+        if chunk and active:
+            self.server.bridge.activity()
+        return chunk
+
+    def drain_put(self):
+        try:
+            if self.put_remaining is None:
+                self.put_remaining = min(self.length(), MAX_SCENE_BYTES)
+            while self.put_remaining and self.read_put(CHUNK, active=False):
+                pass
+        except (BridgeError, OSError, ValueError):
+            pass
+
     def dispatch(self):
         bridge = self.server.bridge
         if self.headers.get_all('Origin') != [bridge.origin]:
@@ -610,6 +681,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         proof = self.headers.get_all('X-Bridge-Secret', [])
         if len(proof) != 1 or not secrets.compare_digest(proof[0].encode('utf-8'), bridge.secret.encode('ascii')):
             raise BridgeError(403, 'The bake bridge secret was refused.')
+        bridge.activity()
         if self.path == '/' and self.command == 'GET':
             return 200, bridge.status()
         match = re.fullmatch(r'/jobs/([0-9a-f]{16})(?:/([^/]+))?', self.path)
@@ -623,7 +695,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
             bridge.delete(ident)
             return 204, None
         if self.command == 'PUT' and tail:
-            bridge.receive(ident, tail, self.length(), self.rfile, self.connection)
+            length = self.length()
+            self.put_remaining = min(length, MAX_SCENE_BYTES)
+            bridge.receive(ident, tail, length, self.read_put, self.connection)
             return 204, None
         if self.command == 'POST' and tail is None:
             length = self.length()
@@ -644,6 +718,15 @@ class BridgeHandler(BaseHTTPRequestHandler):
         raise BridgeError(404, 'That bake bridge route does not exist.')
 
     def handle_bridge(self):
+        bridge = self.server.bridge
+        is_put = self.command == 'PUT'
+        if is_put:
+            self.put_remaining = None
+            match = re.match(r'/jobs/([0-9a-f]{16})(?:/|$)', self.path)
+            with bridge.lock:
+                if bridge.closed:
+                    return
+                bridge.put_connections[self.connection] = match[1] if match else None
         try:
             try:
                 status, body = self.dispatch()
@@ -651,14 +734,22 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 status, body = exc.status, {'error': str(exc)}
             except OSError:
                 status, body = 507, {'error': 'The PC could not store the temporary bake files.'}
+            if is_put and status >= 400:
+                self.drain_put()
             self.reply(status, body)
         except OSError:
             pass  # The browser can close a request during cancel or restart.
+        finally:
+            if is_put:
+                with bridge.lock:
+                    bridge.put_connections.pop(self.connection, None)
 
     do_OPTIONS = do_GET = do_POST = do_PUT = do_DELETE = handle_bridge
 
 
 class BridgeServer(ThreadingHTTPServer):
+    allow_reuse_address = False
+
     def handle_error(self, *_):
         pass  # Tracebacks from HTTP handlers may contain local details.
 
@@ -677,10 +768,25 @@ def serve_bridge(config, directory, blender, **options):
             with bridge.lock:
                 bridge.closed = True
                 current = bridge.job
-            server.shutdown()
-            thread.join()
+                for connection in bridge.put_connections:
+                    stop_socket(connection)
             if current:
                 bridge.delete(current.status['id'])
+            server.shutdown()
+            thread.join()
+
+
+def wait_for_chrome(process, bridge, logger):
+    if bridge is None:
+        return process.wait()
+    while True:
+        try:
+            return process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            if bridge.page_is_idle():
+                logger.info('The bake runner page stopped responding. Restarting Chrome.')
+                process.terminate()
+                return process.wait()
 
 
 def supervise(args, logger, config, once=False, bridge_factory=None):
@@ -710,6 +816,10 @@ def supervise(args, logger, config, once=False, bridge_factory=None):
                     bridge = bridge_stack.enter_context(bridge_factory())
                 except OSError:
                     logger.error('Could not start the local bake bridge. Lightmap baking is still available.')
+            if time.monotonic() - started > CODE_REFRESH:
+                code, _, _ = launch_code(config)
+                if not code:
+                    raise OSError('The app went away while the bridge started.')
             command = args(code, bridge) if bridge else args(code)
             logger.info('Starting Chrome bake runner')
             # Chrome can print its startup URL on stderr; never retain it.
@@ -717,7 +827,7 @@ def supervise(args, logger, config, once=False, bridge_factory=None):
             containing = True
             close_job = chrome_job(process)
             containing = False
-            code = process.wait()
+            code = wait_for_chrome(process, bridge, logger)
             logger.info('Chrome exited with status %s', code)
         except OSError:
             if process is not None:
@@ -789,12 +899,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--once', action='store_true', help='Run one foreground Chrome session without restarting.')
     parser.add_argument('--check', action='store_true', help='Check the app URL and credential without starting Chrome.')
-    parser.add_argument('--find-blender', action='store_true', help='Check for Blender 5.3 or newer in Program Files.')
+    parser.add_argument('--find-blender', nargs='?', const='', metavar='PATH',
+                        help='Check an explicit path or Program Files for Blender 5.3 or newer.')
     parser.add_argument('--stop-profile', action='store_true', help='Stop only Chrome using the runner profile, without reading config.')
     args = parser.parse_args(argv)
     try:
-        if args.find_blender:
-            return 0 if find_blender({}) else 1
+        if args.find_blender is not None:
+            return 0 if find_blender({'blender': args.find_blender}) else 1
         directory = home()
         if args.stop_profile:
             stop_profile(directory / 'profile')
@@ -809,13 +920,13 @@ def main(argv=None):
             logger.error('Could not clean up an old runner Chrome')
         chrome = find_chrome(config)
         work = directory / 'work'
-        prepare_work(work)
-        blender = find_blender(config)
+        prepare_work(work, logger=logger)
+
         def command(code, bridge=None):
             return chrome_args(chrome, config, directory / 'profile', socket.gethostname(), code, bridge)
 
         return supervise(command, logger, config, once=args.once,
-                         bridge_factory=lambda: serve_bridge(config, work, blender))
+                         bridge_factory=lambda: serve_bridge(config, work, find_blender(config), logger=logger))
     except (ValueError, OSError, KeyError, subprocess.SubprocessError):
         # Do not print raw JSON/OS errors: they may contain config contents.
         print('Bake runner could not load its config or find Chrome. Check config.json and README.md.')

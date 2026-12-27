@@ -1,6 +1,6 @@
 """Launcher checks use only temporary config and a loopback HTTP stub."""
 import importlib.util
-from contextlib import closing, contextmanager, redirect_stderr
+from contextlib import ExitStack, closing, contextmanager, nullcontext, redirect_stderr, suppress
 from http.client import HTTPConnection
 import io
 import json
@@ -56,6 +56,77 @@ class LauncherTests(unittest.TestCase):
             '--disable-renderer-backgrounding', '--no-first-run', '--disk-cache-size=805306368',
             '--user-data-dir=' + str(profile),
             'https://host/prefix/house/twin/bake-runner?runner_code=once-code&runner=desktop'])
+
+    def test_blender_probe_checks_the_explicit_path_with_a_long_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            blender = Path(tmp) / 'blender.exe'
+            blender.touch()
+            with patch.object(runner.subprocess, 'run', return_value=Mock(stdout=b'Blender 5.2', returncode=0)) as probe:
+                self.assertEqual(runner.main(['--find-blender=' + str(blender)]), 1)
+                probe.return_value.stdout = b'Blender 5.3'
+                self.assertEqual(runner.main(['--find-blender=' + str(blender)]), 0)
+            self.assertEqual(probe.call_args.args[0], [str(blender.resolve()), '--version'])
+            self.assertEqual(probe.call_args.kwargs['timeout'], 60)
+
+    def test_installer_reuses_saved_paths_and_validates_candidates(self):
+        script = Path('tools/bake_runner/install.ps1').read_text(encoding='utf-8')
+        save = script.index('[IO.File]::WriteAllText($configPath')
+        self.assertLess(script.index('$previous.blender'), script.index("Read-Host 'Path to Blender"))
+        self.assertLess(script.index('$previous.chrome'), save)
+        self.assertLess(script.index('$config.chrome = $chrome'), save)
+        self.assertIn('"--find-blender=$candidate"', script)
+        self.assertIn('Blender 5.3 or newer could not be verified.', script)
+
+    def test_blender_is_probed_for_each_bridge_start(self):
+        config = {'url': 'http://host/', 'token': 'synthetic'}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'home', return_value=Path(tmp)), \
+                patch.object(runner, 'load_config', return_value=config), patch.object(runner, 'stop_profile'), \
+                patch.object(runner, 'find_chrome', return_value='chrome'), patch.object(runner, 'make_logger'), \
+                patch.object(runner, 'find_blender', side_effect=[None, 'blender']) as probe, \
+                patch.object(runner, 'serve_bridge') as serve, patch.object(runner, 'supervise', return_value=0) as supervise:
+            self.assertEqual(runner.main(['--once']), 0)
+            probe.assert_not_called()
+            factory = supervise.call_args.kwargs['bridge_factory']
+            factory()
+            factory()
+            self.assertEqual([call.args[2] for call in serve.call_args_list], [None, 'blender'])
+
+    def test_idle_bridge_restarts_chrome(self):
+        bridge = Mock()
+        bridge.page_is_idle.return_value = True
+        first, second = Mock(), Mock()
+        first.wait.side_effect = [runner.subprocess.TimeoutExpired('chrome', 1), 0]
+        second.wait.side_effect = [KeyboardInterrupt, 0]
+        with patch.object(runner, 'launch_code', return_value=('code', 200, True)) as launch, \
+                patch.object(runner.subprocess, 'Popen', side_effect=[first, second]), \
+                patch.object(runner, 'chrome_job'), patch.object(runner.time, 'sleep') as sleep:
+            runner.supervise(Mock(), Mock(), {}, bridge_factory=lambda: nullcontext(bridge))
+        first.terminate.assert_called_once()
+        self.assertEqual(launch.call_count, 2)
+        sleep.assert_called_once_with(10)
+
+    def test_slow_bridge_start_gets_a_fresh_launch_code(self):
+        clock = [0]
+
+        @contextmanager
+        def factory():
+            clock[0] += 45
+            yield bridge
+
+        bridge = Mock()
+        process = Mock()
+        process.wait.return_value = 0
+        command = Mock(return_value=['chrome'])
+        with patch.object(runner.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(runner.subprocess, 'Popen', return_value=process) as start, \
+                patch.object(runner, 'chrome_job'), \
+                patch.object(runner, 'launch_code', side_effect=[
+                    ('old', 200, True), ('fresh', 200, True), ('old', 200, True), (None, None, False)]):
+            self.assertEqual(runner.supervise(command, Mock(), {}, once=True, bridge_factory=factory), 0)
+            command.assert_called_once_with('fresh', bridge)
+            # The app went away meanwhile: Chrome must not start with a dead code.
+            self.assertEqual(runner.supervise(command, Mock(), {}, once=True, bridge_factory=factory), 1)
+            start.assert_called_once()
 
     def test_redacts_token(self):
         stream = io.StringIO()
@@ -149,7 +220,7 @@ class LauncherTests(unittest.TestCase):
 
         command = Mock(return_value=['chrome'])
         process = Mock()
-        process.wait.side_effect = lambda: events.append('exit') or 0
+        process.wait.side_effect = lambda **_: events.append('exit') or 0
         with patch.object(runner, 'launch_code', side_effect=[('old', 200, False), ('new', 200, True)]), \
                 patch.object(runner.subprocess, 'Popen', return_value=process), patch.object(runner, 'chrome_job'):
             runner.supervise(command, Mock(), {}, once=True, bridge_factory=factory)
@@ -348,6 +419,7 @@ class BridgeTests(unittest.TestCase):
             def spawn(command, **kwargs):
                 return popen([sys.executable, str(script), command[-3], command[-1]], **kwargs)
 
+            options.setdefault('retry_pauses', (0, 0))
             with patch.object(runner.subprocess, 'Popen', side_effect=spawn), \
                     runner.serve_bridge(config, work, sys.executable, **options) as bridge:
                 files = dict.fromkeys(runner.SCENE_FILES, b'fixture')
@@ -382,6 +454,8 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(len(bridge.secret), 43)
             args = runner.chrome_args('chrome', bridge.config, 'profile', 'pc', 'code', bridge)
             self.assertIn(f'&bridge={bridge.port}&bridge_secret={bridge.secret}', args[-1])
+            self.assertTrue('--disable-features=LocalNetworkAccessChecks' in args)
+            self.assertFalse(runner.BridgeServer.allow_reuse_address)
             self.assertEqual(self.request(bridge, 'GET', '/', **{'X-Bridge-Secret': 'wrong'})[0], 403)
             status, _, headers = self.request(bridge, 'GET', '/', Origin='https://other.invalid')
             self.assertEqual(status, 403)
@@ -389,6 +463,7 @@ class BridgeTests(unittest.TestCase):
             status, _, headers = self.request(bridge, 'OPTIONS', self.job, **{'X-Bridge-Secret': ''})
             self.assertEqual(status, 204)
             self.assertEqual(headers.get('Access-Control-Allow-Origin'), bridge.origin)
+            self.assertEqual(headers.get('Access-Control-Allow-Private-Network'), 'true')
             self.assertEqual(self.request(bridge, 'OPTIONS', '/', Origin='null')[0], 403)
             size = {name: len(data) for name, data in files.items()}
             self.assertEqual(self.request(bridge, 'POST', self.job, {'files': {**size, '../other': 1}})[0], 400)
@@ -402,6 +477,155 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(self.request(bridge, 'DELETE', self.job)[0], 204)
             self.assertEqual(self.request(bridge, 'DELETE', self.job)[0], 204)
             self.assertEqual(self.request(bridge, 'GET', self.job)[0], 404)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows holds open files against deletion')
+    def test_locked_files_do_not_block_done_delete_reuse_or_startup(self):
+        ident = self.job.rsplit('/', 1)[-1]
+        logger = Mock()
+        size = {name: 7 for name in runner.SCENE_FILES}
+        with self.fake_bridge(logger=logger) as (bridge, _, files):
+            self.begin(bridge, files)
+            self.wait_for(bridge, 'baked')
+            leftover = bridge.job.folder
+            with (bridge.job.scene / 'pos.f32').open('rb'):
+                self.request(bridge, 'POST', self.job + '/upload')
+                self.assertEqual(self.wait_for(bridge, 'done')['state'], 'done')
+                self.assertEqual(self.request(bridge, 'DELETE', self.job)[0], 204)
+                self.assertEqual(self.request(bridge, 'POST', self.job, {'files': size})[0], 201)
+                self.assertNotEqual(bridge.job.folder, leftover)
+            self.assertEqual(self.request(bridge, 'PUT', self.job + '/pos.f32', b'fixture')[0], 204)
+            with (bridge.job.scene / 'pos.f32').open('rb'):
+                self.assertEqual(self.request(bridge, 'DELETE', self.job)[0], 204)
+                self.assertIsNone(bridge.job)
+            runner.prepare_work(bridge.directory, logger=logger)
+            self.assertEqual(list(bridge.directory.iterdir()), [])
+
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as held:
+            work = Path(tmp)
+            logger.reset_mock()
+            with runner.serve_bridge({'url': 'http://host/', 'token': 'test'}, work, 'blender', logger=logger) as bridge:
+                bridge.start(ident, {'files': size})
+                locked = bridge.job.scene / 'pos.f32'
+                locked.touch()
+                held.enter_context(locked.open('rb'))
+            logger.warning.assert_called_once_with('The PC could not remove temporary bake files.')
+            logger.reset_mock()
+            runner.prepare_work(work, logger=logger)
+            logger.warning.assert_called_once_with('The PC could not remove temporary bake files.')
+            self.assertTrue(locked.exists())
+            held.close()
+            runner.prepare_work(work, logger=logger)
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_refused_put_waits_for_the_declared_body(self):
+        with self.fake_bridge() as (bridge, _, _), closing(HTTPConnection('127.0.0.1', bridge.port, timeout=5)) as conn:
+            conn.request('PUT', self.job + '/pos.f32', headers={
+                'Origin': bridge.origin, 'X-Bridge-Secret': bridge.secret, 'Content-Length': '2097152',
+            })
+            conn.sock.settimeout(.2)
+            with self.assertRaises(TimeoutError):
+                conn.sock.recv(1, socket.MSG_PEEK)
+            conn.sock.settimeout(5)
+            conn.send(b'x' * 2097152)
+            with conn.getresponse() as response:
+                self.assertEqual(response.status, 404)
+                self.assertEqual(json.loads(response.read())['error'], 'That bake job is gone.')
+
+    def test_cancel_and_shutdown_interrupt_refused_puts(self):
+        for cancel in (True, False):
+            with self.subTest(cancel=cancel), closing(HTTPConnection('127.0.0.1', 0, timeout=2)) as conn:
+                draining = threading.Event()
+                original_drain = runner.BridgeHandler.drain_put
+
+                def drain(handler):
+                    draining.set()
+                    original_drain(handler)
+
+                with patch.object(runner.BridgeHandler, 'drain_put', drain), self.fake_bridge() as (bridge, _, _):
+                    conn.port = bridge.port
+                    conn.request('PUT', self.job + '/pos.f32', headers={
+                        'Origin': bridge.origin, 'X-Bridge-Secret': bridge.secret, 'Content-Length': '2097152',
+                    })
+                    self.assertTrue(draining.wait(2))
+                    if cancel:
+                        self.assertEqual(self.request(bridge, 'DELETE', self.job)[0], 204)
+                        with suppress(ConnectionResetError):
+                            self.assertEqual(conn.sock.recv(1), b'')
+                if not cancel:
+                    with suppress(ConnectionResetError):
+                        self.assertEqual(conn.sock.recv(1), b'')
+
+    def test_upload_pauses_are_cancellable_and_errors_keep_their_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            file = directory / 'test.png'
+            file.write_bytes(b'png')
+            bridge = runner.BakeBridge({'url': 'http://host/', 'token': 'test'}, directory, None)
+            job = runner.BridgeJob('a' * 16, directory, {})
+            job.status['bakedKey'] = 'd' * 32
+            connection = Mock()
+            with patch.object(runner, 'HTTPConnection', return_value=connection) as connect, \
+                    patch.object(job.cancelled, 'wait', side_effect=[False, True]) as wait:
+                connection.connect.side_effect = TimeoutError
+                bridge.upload_file(job, file)
+                self.assertEqual([call.args for call in wait.call_args_list], [(10,), (60,)])
+                self.assertEqual(connect.call_count, 2)
+                self.assertLess(connect.call_args.kwargs['timeout'], 60)
+
+            connection.reset_mock(side_effect=True)
+            connection.send.side_effect = ConnectionResetError
+            connection.getresponse.return_value = nullcontext(Mock(status=413))
+            with patch.object(runner, 'HTTPConnection', return_value=connection) as connect:
+                with self.assertRaisesRegex(runner.BridgeError, 'HTTP 413'):
+                    bridge.upload_file(job, file)
+                connect.assert_called_once()
+                connection.sock.settimeout.assert_called_once_with(60)
+
+    def test_idle_limit_counts_authorised_requests(self):
+        with self.fake_bridge(page_idle_timeout=10) as (bridge, _, files):
+            size = {name: len(data) for name, data in files.items()}
+            with patch.object(runner.time, 'monotonic', return_value=100) as now:
+                self.assertFalse(bridge.page_is_idle())
+                self.assertEqual(self.request(bridge, 'POST', self.job, {'files': size})[0], 201)
+                now.return_value = 109
+                self.assertEqual(self.request(bridge, 'GET', '/')[0], 200)
+                now.return_value = 111
+                self.assertFalse(bridge.page_is_idle())
+                now.return_value = 118
+                self.assertEqual(self.request(bridge, 'GET', '/', **{'X-Bridge-Secret': 'wrong'})[0], 403)
+                now.return_value = 119
+                self.assertTrue(bridge.page_is_idle())
+
+    def test_upload_bytes_keep_the_page_alive_without_another_request(self):
+        with self.fake_bridge(page_idle_timeout=10) as (bridge, _, files), \
+                closing(HTTPConnection('127.0.0.1', bridge.port, timeout=2)) as conn, \
+                patch.object(runner.time, 'monotonic', return_value=100) as now:
+            size = {name: len(data) for name, data in files.items()}
+            self.assertEqual(self.request(bridge, 'POST', self.job, {'files': size})[0], 201)
+            headers_seen = threading.Event()
+            bytes_seen = threading.Event()
+            activity = bridge.activity
+
+            def record_activity():
+                activity()
+                if headers_seen.is_set():
+                    bytes_seen.set()
+                else:
+                    headers_seen.set()
+
+            with patch.object(bridge, 'activity', side_effect=record_activity):
+                conn.request('PUT', self.job + '/pos.f32', headers={
+                    'Origin': bridge.origin, 'X-Bridge-Secret': bridge.secret, 'Content-Length': '7',
+                })
+                self.assertTrue(headers_seen.wait(2))
+                now.return_value = 109
+                conn.send(b'f')
+                self.assertTrue(bytes_seen.wait(2))
+                now.return_value = 111
+                self.assertFalse(bridge.page_is_idle())
+                conn.send(b'ixture')
+                with conn.getresponse() as response:
+                    self.assertEqual(response.status, 204)
 
     def test_missing_blender_and_fresh_chrome_secret(self):
         with tempfile.TemporaryDirectory() as tmp, receiver() as (_, config):

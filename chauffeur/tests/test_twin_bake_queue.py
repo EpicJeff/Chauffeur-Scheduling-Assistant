@@ -621,10 +621,32 @@ def test_baked_jobs_are_independent_and_require_a_complete_baked_manifest():
         assert result['state'] == 'failed' and result['error'].endswith('.')
         baked = queue.enqueue(round_id, KEY, False, None, kind='baked')
         queue.claim('pc', kinds=['baked'], baker='ready')
+        message = 'Baked without shadows: ' + 'a' * 400
         with patch.object(queue.twin_baked, 'manifest', return_value={'key': baked_key}) as read:
-            result = queue.finish(baked['id'], 'pc', True, baked_key=baked_key)
+            result = queue.finish(baked['id'], 'pc', True, message=message, baked_key=baked_key)
             read.assert_called_once_with(baked_key)
         assert result['state'] == 'done' and result['bakedKey'] == baked_key
+        assert queue.get(baked['id'])['message'] == message[:300]
+
+
+def test_stale_baked_yields_to_lamps_then_stops_after_the_second_run():
+    seed()
+    kinds = ['baked', 'lightmap']
+    with patch.object(queue, '_now', return_value=100):
+        baked = queue.enqueue(ts.current_id(), KEY, False, None, kind='baked')
+        assert queue.claim('pc', kinds=kinds)['id'] == baked['id']
+    with patch.object(queue, '_now', return_value=101):
+        lamp = add()
+    with patch.object(queue, '_now', return_value=220):
+        assert queue.status()['active']['id'] == lamp['id']
+        assert queue.claim('pc', kinds=kinds)['id'] == lamp['id']
+        queue.finish(lamp['id'], 'pc', False)
+        assert queue.claim('pc', kinds=kinds)['id'] == baked['id']
+    with patch.object(queue, '_now', return_value=340):
+        assert queue.claim('pc', kinds=kinds) is None
+        result = queue.get(baked['id'])
+        assert result['state'] == 'failed'
+        assert result['error'] == 'The bake stopped twice before it finished. Check the bake PC, then bake again.'
 
 
 def test_baked_upload_orders_with_cancel():
@@ -652,6 +674,14 @@ def test_baked_upload_orders_with_cancel():
     queue.cancel(job_id)
     with patch.object(queue.twin_baked, 'manifest', return_value={'key': '9' * 32}):
         assert queue.finish(job_id, 'pc', True, baked_key='9' * 32)['state'] == 'done'
+
+    job_id = started()
+    queue.begin_commit(job_id, 'pc')
+    queue.cancel(job_id)
+    with patch.object(queue.twin_baked, 'manifest', return_value=None):
+        result = queue.finish(job_id, 'pc', True, baked_key='9' * 32)
+    assert result['state'] == 'failed'
+    assert result['error'] == 'The baked lighting is missing or incomplete. Bake again.'
 
 
 def run():
