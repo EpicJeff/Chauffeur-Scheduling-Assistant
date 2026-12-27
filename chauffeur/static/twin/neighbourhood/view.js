@@ -186,7 +186,9 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     }
   }
   function clear(keep=[]) {
-    waitingWoods=null;clearTimeout(woodsRetryTimer);woodsRetryTimer=null;
+    waitingWoods=null;
+    // A rebuild swaps meshes through here too; it must not cancel the one retry.
+    if(!keep.length){clearTimeout(woodsRetryTimer);woodsRetryTimer=null;}
     if(!keep.some(o=>o.userData.woodNearTrees===nearTreeController))nearTreeController=null;
     if(typeBatches&&!typeBatches.meshes.some(o=>keep.includes(o))){typeBatches.dispose();typeBatches=null;garageSamples=[];}
     const terrain=group.getObjectByName('neighbourhood-terrain')?.geometry;
@@ -336,7 +338,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       builtGroundKey=nextGroundKey;builtStyle=styleKey(data);builtFrontTrees=frontTrees;builtWoodMixKey=woodMixKey;
       typesComplete=!kit||tier==='low'||reuseHouses||!records.length;
       if(pendingPlants?.count&&Date.now()>=woodsRetryAt)waitingWoods=version;
-      else if(pendingPlants&&!pendingPlants.count)woodsRetryAt=0;
+      else if(pendingPlants&&!pendingPlants.count){woodsRetryAt=0;clearTimeout(woodsRetryTimer);woodsRetryTimer=null;}
       onChange(handle); // Every house has a shell before any type starts.
       if(!current())return false;
       if(pendingPlants?.count&&Date.now()>=woodsRetryAt) {
@@ -346,9 +348,10 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         lease.ready.then(async atlas=>{
           if(!atlas){
             if(waitingWoods===version)waitingWoods=null;
-            if(lease.error&&current()){
+            // Release a failed lease even when a newer build has superseded this one.
+            if(lease.error&&!stopped){
               woodsRetryAt=Date.now()+30000;
-              if(!stopped&&!automaticRetryUsed&&woodsRetryTimer===null)woodsRetryTimer=setTimeout(()=>{
+              if(!automaticRetryUsed&&woodsRetryTimer===null)woodsRetryTimer=setTimeout(()=>{
                 woodsRetryTimer=null;if(stopped)return;automaticRetryUsed=true;
                 // A timer may fire a moment before the wall clock says so.
                 woodsRetryAt=Math.min(woodsRetryAt,Date.now());build();

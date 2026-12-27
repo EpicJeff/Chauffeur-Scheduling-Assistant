@@ -1081,6 +1081,39 @@ await check('retry with no placements clears its deadline',async()=>{
  for(let i=0;i<5;i++)await v.setStage(stage);assert.equal(changes,before);assert.equal(asks,1);
  }finally{v.dispose();Date.now=clock;}
 });
+// Fake wall clock; the 30 s timers are held and fired by hand.
+function heldRetry(){
+ const clock=Date.now,timeout=globalThis.setTimeout,clear=globalThis.clearTimeout,f={now:clock(),armed:new Map(),id:1e6};
+ Date.now=()=>f.now;
+ globalThis.setTimeout=(fn,ms,...a)=>{if(ms===30000){f.armed.set(++f.id,fn);return f.id;}return timeout(fn,ms,...a);};
+ globalThis.clearTimeout=id=>{if(!f.armed.delete(id))clear(id);};
+ f.sleep=ms=>new Promise(r=>timeout(r,ms));
+ f.fire=()=>{f.now+=30001;const list=[...f.armed.values()];f.armed.clear();list.forEach(fn=>fn());return list.length;};
+ f.woods=async v=>{const count=()=>v.group.children.filter(o=>o.name==='neighbourhood-woods').length;for(let i=0;i<60&&!count();i++)await f.sleep(50);return count();};
+ f.restore=()=>{Date.now=clock;globalThis.setTimeout=timeout;globalThis.clearTimeout=clear;};return f;
+}
+await check('a rebuild inside the 30 seconds keeps the automatic retry',async()=>{
+ const f=heldRetry();let asks=0,colour=null;const d=fixture();d.houses=[house(0,-150)];
+ const v=mount(d,{getLawnMaterial:()=>colour,acquireWoods:()=>{const n=++asks;return {ready:Promise.resolve(n===1?null:testAtlas),error:n===1?'bad':null,release(){}};}});
+ try{await v.ready;await f.sleep(50);assert.equal(f.armed.size,1);
+  f.now+=5000;colour=new THREE.MeshStandardMaterial({color:'#123456'});await v.setStage(stage);await f.sleep(50);
+  assert.equal(f.armed.size,1,'retry still armed');assert.equal(asks,1);
+  assert.equal(f.fire(),1);assert.equal(await f.woods(v),1);assert.equal(asks,2);assert.equal(f.armed.size,0);
+ }finally{v.dispose();f.restore();}
+});
+for(const mode of ['debounce','reload'])await check('atlas fails while superseded, edit undone: '+mode,async()=>{
+ const f=heldRetry();let asks=0,released=0,slow=0,fail;const p=structuredClone(plan);p.site.terraces=[];const d=fixture();d.houses=[house(0,-150)];
+ const gate=new Promise(r=>fail=r);
+ const v=mountNeighbourhood(scene,{plan:p,tier:'high',stage,edgeHeight:(x,y)=>groundAt(p,x,y),fetchData:async()=>{await f.sleep(slow);return d;},
+  acquireWoods:()=>{const n=++asks,l={error:null,release(){released++;}};l.ready=n===1?gate.then(()=>{l.error='bad';return null;}):Promise.resolve(testAtlas);return l;}});
+ try{await v.ready;await f.sleep(80);
+  p.site.terraces=[{polygon:ring(0,0,5,5),height:3,blend:2}];v.setStage(stage);
+  if(mode==='reload'){slow=60;v.reload();}
+  fail();await f.sleep(5);p.site.terraces=[];if(mode==='debounce')v.setStage(stage);
+  await f.sleep(300);assert.equal(released,1,'failed lease released');assert.equal(asks,1);
+  assert.equal(f.fire(),1);assert.equal(await f.woods(v),1);assert.equal(asks,2);
+ }finally{v.dispose();f.restore();}
+});
 for(const mode of ['dispose','clear','success','fails again'])await check('automatic retry lifecycle: '+mode,async()=>{
  const clock=Date.now,timeout=globalThis.setTimeout,clear=globalThis.clearTimeout;let now=clock(),retry,scheduled=0,cancelled=0,asks=0,d=fixture();
  Date.now=()=>now;globalThis.setTimeout=(fn,ms,...args)=>ms===30000?(scheduled++,retry=fn,987654):timeout(fn,ms,...args);
