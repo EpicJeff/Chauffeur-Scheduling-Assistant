@@ -21,6 +21,11 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
+    'cape_cod_a': dict(garage=[], dormers=['left-dormer', 'right-dormer'], cross=[],
+                       columns=0, storeys=2, photo_author='Ian Poellet', estimated_openings=9),
+    'dutch_colonial_a': dict(garage=[], dormers=['front-dormer'], cross=[],
+                             columns=0, storeys=2, photo_author='Ian Poellet',
+                             roofs=['flat', 'gable', 'gable', 'shed'], front_rail=['wing-rail']),
     'shingle_cottage_b': dict(garage=[16], dormers=[], cross=['bay-cross', 'entry-cross'],
                               columns=0, storeys=2, front_rail=['garage-balcony'],
                               photo_author='Carl Nurmi / Cascade Painting and Restoration',
@@ -104,6 +109,8 @@ EVIDENCE = {
 # Evidenced limits of the authored elastic zones: garage runs and tight front
 # units stay fixed. The independent optimizer below recomputes the safe range.
 STRETCH_EXCEPTIONS = {
+    'cape_cod_a': (.1328903322, 'Two 2 ft cuts flank the rigid entry and both dormer/window stacks.'),
+    'dutch_colonial_a': (.0357142857, 'A short depth cut keeps the rear shoulder beyond the wing at least 3 ft deep.'),
     'colonial_c': (.0467075345, 'The equal front banks and fixed portico leave two short cuts between shuttered windows.'),
     'neo_traditional_a': (.0617854986, 'main-w0 / left-front: 2 ft start corner; recessed entry porch and front cross stay rigid'),
     'neo_traditional_b': (.0094644409, 'side-attic: 1 ft parent-roof clearance on compression; fixed porch/dormer frontage and 11.5 ft knee plate'),
@@ -120,6 +127,115 @@ const tri=g=>(g?.index?.count||g?.attributes.position.count||0)/3;
 """ + GATES + CHECKS + r"""
 const {gutterPlacement}=await import(file('static/twin/gutters.js'));
 const ft=.3048;
+
+function capeCodProfile(source, body, fit) {
+ const [front,rear]=['front-slope','rear-slope'].map(id=>body.roof.sections.find(s=>s.id===id));
+ const [left,street,right,ridge]=front.rect, back=rear.rect[3], mid=(left+right)/2;
+ const peak=R.sectionHeight(front,mid,ridge);
+ assert.ok(rear.plate-front.plate>=6,'rear eave is well above front eave');
+ assert.ok(ridge<(street+back)/2,'ridge is ahead of mid-depth');
+ assert.ok(Math.abs(peak-R.sectionHeight(rear,mid,ridge))<.00001,'the slope planes meet at the ridge');
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
+ const point=(x,y,z)=>new THREE.Vector3(x*ft,(z+body.base)*ft,-y*ft);
+ const cast=(a,b)=>{
+  const origin=point(...a), delta=point(...b).sub(origin);
+  return new THREE.Raycaster(origin,delta.clone().normalize(),0,delta.length()).intersectObjects(meshes);
+ };
+ try{
+  for(const x of [left+.7,mid,right-.7]){
+   const hits=cast([x,ridge,peak+1],[x,ridge,peak-.03]);
+   assert.ok(hits.some(hit=>hit.object.geometry.userData.slot.slot==='roof'),'ridge is covered at '+x);
+  }
+  for(const x of [left,right]){
+   const outside=x===left?-1:1;
+   for(let y=street+.4;y<back-.4;y+=.4){
+    const limit=R.sectionHeight(y<ridge?front:rear,x,y)-.28;
+    for(const z of [limit,limit-.25,limit-.6]){
+     assert.ok(cast([x+2*outside,y,z],[x-.04*outside,y,z]).length,
+      'end wall stays closed below the rake '+[x,y,z,fit]);
+    }
+   }
+  }
+  for(const id of ['left-dormer','right-dormer']){
+   const s=body.roof.sections.find(roof=>roof.id===id), x=(s.rect[0]+s.rect[2])/2;
+   assert.ok(R.sectionHeight(s,x,s.rect[1])<peak-.8,id+' remains below ridge');
+   windowFromStreet(cast,body,id+'-window',street);
+  }
+  const entry=body.openings.find(o=>o.id==='front-entry');
+  const wall=body.walls.find(w=>w.id===entry.wall);
+  entryFromStreet(source,body,entry,wall,entry.sill,'cape_cod_a',fit);
+  const x=wall.from[0]+entry.at,y=(street+wall.from[1])/2;
+  assert.ok(wall.from[1]-street>=1.4,'entry is set back from the front wall');
+  for(const edge of [wall.from[0],wall.to[0]])
+   assert.ok(cast([x,y,4],[edge,y,4]).length,'recess return closes at '+edge);
+  assert.ok(cast([x,y,7.4],[x,y,10.6]).length,'existing eave closes the top of the recess');
+  assert.ok(cast([x,y,.3],[x,y,-.1]).length,'stoop closes the floor of the recess');
+ }finally{material.dispose();}
+}
+
+function windowFromStreet(cast,body,id,street) {
+ const o=body.openings.find(o=>o.id===id);
+ const w=body.walls.find(w=>w.id===o.wall);
+ const x=w.from[0]+o.at, y=w.from[1], eye=5.5-body.base;
+ const panels=o.panels??1,floor=body.levels.find(l=>l.id===w.level).elevation;
+ for(let panel=0;panel<panels;panel++){
+  const found=[.27,.43,.68].some(u=>[.33,.49,.64,.79].some(v=>{
+   const station=x+((panel+u)/panels-.5)*o.width,z=floor+o.sill+v*(o.head-o.sill);
+   const [hit]=cast([station,street-18,eye],[station,y+.12,z+(z-eye)*.12/(y-street+18)]);
+   const g=hit?.object.geometry;
+   return g?.userData.slot.slot==='glass'&&g.userData.partRanges.some(range=>
+    range.openingId===id&&hit.faceIndex*3>=range.start&&hit.faceIndex*3<range.start+range.count);
+  }));
+  assert.ok(found,id+' panel '+(panel+1)+' has exposed glass from standing eye height');
+ }
+}
+
+function dutchColonialProfile(source,body) {
+ const main=body.roof.sections.find(s=>s.id==='main-gambrel');
+ const [left,street,right,back]=main.rect, middle=(left+right)/2;
+ const breakRun=main.gambrel.break_ft*12/main.gambrel.lower_pitch;
+ assert.ok(breakRun>4&&breakRun<5&&street+breakRun<back-breakRun);
+ const height=y=>R.sectionHeight(main,middle,y);
+ for(const side of [-1,1]){
+  const eave=side===1?street:back, shoulder=eave+side*breakRun;
+  const lower=(height(shoulder)-height(eave))/breakRun;
+  const upper=(height(shoulder+side)-height(shoulder));
+  assert.ok(lower>2&&upper>.25&&upper<.7,'steep lower and shallow upper slope at both breaks');
+ }
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
+ const point=(x,y,z)=>new THREE.Vector3(x*ft,(z+body.base)*ft,-y*ft);
+ const cast=(a,b)=>{
+  const origin=point(...a),delta=point(...b).sub(origin);
+  return new THREE.Raycaster(origin,delta.clone().normalize(),0,delta.length()).intersectObjects(meshes);
+ };
+ try{
+  for(const x of [left,right]){
+   const outward=x===left?-1:1;
+   for(let y=street+.5;y<back-.4;y+=.35){
+    const h=height(y);
+    for(const z of [h-.28,h-.55,h-.8]){
+     assert.ok(cast([x+2*outward,y,z],[x-.06*outward,y,z]).length,
+      'gambrel wall reaches the rake '+[x,y,z]);
+    }
+   }
+  }
+  for(const o of body.openings.filter(o=>o.kind==='window'&&
+   (o.wall==='main-w0'||o.wall==='front-dormer-w0'||o.wall==='wing-w0'))){
+   windowFromStreet(cast,body,o.id,street);
+  }
+  const deck=body.porches.find(p=>p.id==='wing-rail'),wing=body.roof.sections.find(s=>s.id==='wing-roof');
+  assert.ok(height((street+back)/2)>wing.plate+15,'left gambrel rake rises above the flat wing');
+  assert.ok(Math.abs(deck.floor-wing.plate)<.3,'rail deck bears directly on the flat roof');
+  const rail=['trim','porch'].flatMap(slot=>[...bakedTriangles(source,slot,['porch-sides-frame','porch-sides-lower'])])
+   .flatMap(t=>t.points)
+   .filter(([x])=>x<left-.2);
+  const [low,high]=[Math.min,Math.max].map(fn=>fn(...rail.map(p=>p[2])));
+  assert.ok(rail.length&&low>=wing.plate+body.base-.01
+   &&high>deck.floor+body.base+1.5,'wing rail stands above its roof '+[low,high,deck.floor+body.base]);
+ }finally{material.dispose();}
+}
 
 function* bakedTriangles(source, slot, kinds) {
  for(const g of Object.values(source)){
@@ -883,6 +999,13 @@ for(const template of input.templates){
     for(const s of c.roof.sections.filter(s=>isDormer(s,evidence)||evidence.cross.includes(s.id)))assert.ok(rows.some(r=>r.pieceId===s.id),s.id+' actual roof geometry');
     assert.equal(c.porches.reduce((n,p)=>n+p.columns.length,0),evidence.columns);
     assert.equal(new Set(rows.filter(r=>r.kind==='porch_post'&&r.part==='column').map(r=>r.pieceId)).size,evidence.columns,'built column geometry');
+    if(label==='dutch_colonial_a'){
+     assert.ok(rows.some(r=>r.pieceId==='wing-rail'&&r.bakePart==='porch-sides-frame'));
+     assert.ok(!rows.some(r=>r.pieceId==='wing-rail'&&r.bakePart?.startsWith('foundation')),
+      'the wing roof carries the rail without supports below');
+     assert.equal(new Set(rows.filter(r=>r.pieceId==='entry-hood'&&r.bakePart?.startsWith('support:'))
+      .map(r=>r.bakePart)).size,2,'two wall brackets carry the entry hood');
+    }
     if(label==='colonial_c'){
      const portico=c.porches.find(p=>p.id==='portico');
      const wall=c.walls.find(w=>w.id==='main-w0'),entry=c.openings.find(o=>o.id==='front-entry');
@@ -920,7 +1043,8 @@ for(const template of input.templates){
    }finally{disposeBuiltTwin(out);}
   });
   if(sx===sy)await test(label+' bake quality / walls / roofs '+[sx,sy],async()=>{
-   const bake=await bakeType(evidence.entry||/^(mid_century|colonial|ranch|shingle_cottage)_/.test(label)?{...p,neighbourhoodType:{id:label,own:true}}:p,input.kit,'high');
+   const traced=evidence.entry||/^(cape_cod|dutch_colonial|mid_century|colonial|ranch|shingle_cottage)_/.test(label);
+   const bake=await bakeType(traced?{...p,neighbourhoodType:{id:label,own:true}}:p,input.kit,'high');
    try{const world=structuredClone(p),body=world.buildings[0],base=body.base||0;
     // Bake stores world metres as Float32. Probe a floor on that same plane,
     // rather than a fraction of a micrometre below an upward-rounded floor.
@@ -1014,6 +1138,8 @@ for(const template of input.templates){
       assert.ok(parts.some(t=>t.points.every(v=>v[0]>x+o.width/2-1e-4)),o.id+' right shutter');
      }
     }
+    if(label==='cape_cod_a')capeCodProfile(bake.source,c,[sx,sy]);
+    if(label==='dutch_colonial_a')dutchColonialProfile(bake.source,c);
     if(label==='mid_century_b')hollinHillsFront(bake.source,c,[sx,sy]);
     if(label==='shingle_cottage_b')shingleCottageFront(bake.source,c);
     if(label==='mid_century_a')eichlerCourt(bake.source,c,[sx,sy]);
@@ -1218,9 +1344,9 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} template-set checks passed; {failed} failed')
-    assert passed + failed == 1206, 'template-set check count'
+    assert passed + failed == 1281, 'template-set check count'
     plans = [plan for report in reports for plan in report['plans']]
-    assert len(plans) == 279, 'stretched plan count'
+    assert len(plans) == 297, 'stretched plan count'
     for p in plans:
         assert normalize(p) == (p, []), p['buildings'][0]['id']
     print(f'ok {len(templates)} authored and {len(plans)} stretched plans preserve all normalized records and ids')

@@ -1,0 +1,1327 @@
+{
+  "format": "chauffeur-house",
+  "format_version": 1,
+  "id": "de595b8601a2549aba57b992e539a0a8",
+  "name": "Demo template dutch_colonial_a 100.000%",
+  "created_at": "2026-12-14T00:00:00Z",
+  "created_by": null,
+  "thumbnail": null,
+  "summary": {
+    "building_count": 1,
+    "room_count": 0
+  },
+  "model": {
+    "schema": "chauffeur.twin.plan/2",
+    "units": "ft",
+    "materials": {},
+    "buildings": [
+      {
+        "id": "house",
+        "name": "Demo suburban house",
+        "position": [
+          0,
+          0
+        ],
+        "rotation": 0,
+        "base": 3,
+        "footprint": [
+          [
+            -14.05,
+            -13.3
+          ],
+          [
+            25.4,
+            -13.3
+          ],
+          [
+            25.4,
+            13.3
+          ],
+          [
+            -14.05,
+            13.3
+          ],
+          [
+            -14.05,
+            9.3
+          ],
+          [
+            -25.4,
+            9.3
+          ],
+          [
+            -25.4,
+            -9.6
+          ],
+          [
+            -14.05,
+            -9.6
+          ]
+        ],
+        "materials": {
+          "siding": {
+            "id": "lap_siding_smooth",
+            "color": "#7086a0"
+          },
+          "trim": {
+            "id": "painted_trim",
+            "color": "#e3dac1"
+          },
+          "fascia": {
+            "id": "painted_trim",
+            "color": "#e3dac1"
+          },
+          "soffit": {
+            "id": "painted_trim",
+            "color": "#e3dac1"
+          },
+          "door": {
+            "id": "painted_trim",
+            "color": "#292f35"
+          },
+          "shutter": {
+            "id": "painted_trim",
+            "color": "#292f35"
+          },
+          "roof": {
+            "id": "architectural_shingle",
+            "color": "#42464c"
+          }
+        },
+        "levels": [
+          {
+            "id": "main",
+            "elevation": 0,
+            "ceiling": 8,
+            "materials": {
+              "siding": {
+                "id": "lap_siding_smooth",
+                "color": "#657e99"
+              }
+            },
+            "outline": [
+              [
+                -14.05,
+                -13.3
+              ],
+              [
+                25.4,
+                -13.3
+              ],
+              [
+                25.4,
+                13.3
+              ],
+              [
+                -14.05,
+                13.3
+              ]
+            ]
+          },
+          {
+            "id": "wing-floor",
+            "elevation": 0,
+            "ceiling": 8.85,
+            "materials": {
+              "siding": {
+                "id": "lap_siding_smooth",
+                "color": "#657e99"
+              }
+            },
+            "outline": [
+              [
+                -25.4,
+                -9.6
+              ],
+              [
+                -14.05,
+                -9.6
+              ],
+              [
+                -14.05,
+                9.3
+              ],
+              [
+                -25.4,
+                9.3
+              ]
+            ]
+          },
+          {
+            "id": "front-dormer",
+            "elevation": 11.45,
+            "ceiling": 6.745,
+            "half": true,
+            "materials": {
+              "siding": {
+                "id": "lap_siding_smooth",
+                "color": "#657e99"
+              }
+            },
+            "outline": [
+              [
+                -11.95,
+                -12.17
+              ],
+              [
+                22.1,
+                -12.17
+              ],
+              [
+                22.1,
+                -9.13
+              ],
+              [
+                -11.95,
+                -9.13
+              ]
+            ]
+          }
+        ],
+        "walls": [
+          {
+            "id": "main-w0",
+            "level": "main",
+            "from": [
+              -14.05,
+              -13.3
+            ],
+            "to": [
+              25.4,
+              -13.3
+            ],
+            "height": 8.8,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                -13.8,
+                -13.05
+              ],
+              [
+                25.15,
+                -13.05
+              ],
+              [
+                25.65,
+                -13.55
+              ],
+              [
+                -14.3,
+                -13.55
+              ]
+            ]
+          },
+          {
+            "id": "main-w1",
+            "level": "main",
+            "from": [
+              25.4,
+              -13.3
+            ],
+            "to": [
+              25.4,
+              13.3
+            ],
+            "height": 22.2,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                25.15,
+                -13.05
+              ],
+              [
+                25.15,
+                13.05
+              ],
+              [
+                25.65,
+                13.55
+              ],
+              [
+                25.65,
+                -13.55
+              ]
+            ]
+          },
+          {
+            "id": "main-w2",
+            "level": "main",
+            "from": [
+              25.4,
+              13.3
+            ],
+            "to": [
+              -14.05,
+              13.3
+            ],
+            "height": 8.8,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                25.15,
+                13.05
+              ],
+              [
+                -13.8,
+                13.05
+              ],
+              [
+                -14.3,
+                13.55
+              ],
+              [
+                25.65,
+                13.55
+              ]
+            ]
+          },
+          {
+            "id": "main-w3",
+            "level": "main",
+            "from": [
+              -14.05,
+              13.3
+            ],
+            "to": [
+              -14.05,
+              9.3
+            ],
+            "height": 8.8,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                -13.8,
+                13.05
+              ],
+              [
+                -13.8,
+                9.3
+              ],
+              [
+                -14.3,
+                9.3
+              ],
+              [
+                -14.3,
+                13.55
+              ]
+            ]
+          },
+          {
+            "id": "main-w3-1",
+            "level": "main",
+            "from": [
+              -14.05,
+              9.3
+            ],
+            "to": [
+              -14.05,
+              -9.6
+            ],
+            "height": 17,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                -13.8,
+                9.3
+              ],
+              [
+                -13.8,
+                -9.6
+              ],
+              [
+                -14.3,
+                -9.6
+              ],
+              [
+                -14.3,
+                9.3
+              ]
+            ]
+          },
+          {
+            "id": "main-w3-2",
+            "level": "main",
+            "from": [
+              -14.05,
+              -9.6
+            ],
+            "to": [
+              -14.05,
+              -13.3
+            ],
+            "height": 8.8,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                -13.8,
+                -9.6
+              ],
+              [
+                -13.8,
+                -13.05
+              ],
+              [
+                -14.3,
+                -13.55
+              ],
+              [
+                -14.3,
+                -9.6
+              ]
+            ]
+          },
+          {
+            "id": "wing-w0",
+            "level": "wing-floor",
+            "from": [
+              -25.4,
+              -9.6
+            ],
+            "to": [
+              -14.05,
+              -9.6
+            ],
+            "height": 8.85,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                -25.15,
+                -9.35
+              ],
+              [
+                -14.05,
+                -9.35
+              ],
+              [
+                -14.05,
+                -9.85
+              ],
+              [
+                -25.65,
+                -9.85
+              ]
+            ]
+          },
+          {
+            "id": "wing-w2",
+            "level": "wing-floor",
+            "from": [
+              -14.05,
+              9.3
+            ],
+            "to": [
+              -25.4,
+              9.3
+            ],
+            "height": 8.85,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                -14.05,
+                9.05
+              ],
+              [
+                -25.15,
+                9.05
+              ],
+              [
+                -25.65,
+                9.55
+              ],
+              [
+                -14.05,
+                9.55
+              ]
+            ]
+          },
+          {
+            "id": "wing-w3",
+            "level": "wing-floor",
+            "from": [
+              -25.4,
+              9.3
+            ],
+            "to": [
+              -25.4,
+              -9.6
+            ],
+            "height": 8.85,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                -25.15,
+                9.05
+              ],
+              [
+                -25.15,
+                -9.35
+              ],
+              [
+                -25.65,
+                -9.85
+              ],
+              [
+                -25.65,
+                9.55
+              ]
+            ]
+          },
+          {
+            "id": "front-dormer-w0",
+            "level": "front-dormer",
+            "from": [
+              -11.95,
+              -12.17
+            ],
+            "to": [
+              22.1,
+              -12.17
+            ],
+            "height": 6.745,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                -11.7,
+                -11.92
+              ],
+              [
+                21.85,
+                -11.92
+              ],
+              [
+                22.35,
+                -12.42
+              ],
+              [
+                -12.2,
+                -12.42
+              ]
+            ]
+          },
+          {
+            "id": "front-dormer-w1",
+            "level": "front-dormer",
+            "from": [
+              22.1,
+              -12.17
+            ],
+            "to": [
+              22.1,
+              -9.13
+            ],
+            "height": 6.745,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                21.85,
+                -11.92
+              ],
+              [
+                21.85,
+                -9.38
+              ],
+              [
+                22.35,
+                -8.88
+              ],
+              [
+                22.35,
+                -12.42
+              ]
+            ]
+          },
+          {
+            "id": "front-dormer-w2",
+            "level": "front-dormer",
+            "from": [
+              22.1,
+              -9.13
+            ],
+            "to": [
+              -11.95,
+              -9.13
+            ],
+            "height": 6.745,
+            "thickness": 0.5,
+            "exterior": false,
+            "footprint": [
+              [
+                21.85,
+                -9.38
+              ],
+              [
+                -11.7,
+                -9.38
+              ],
+              [
+                -12.2,
+                -8.88
+              ],
+              [
+                22.35,
+                -8.88
+              ]
+            ]
+          },
+          {
+            "id": "front-dormer-w3",
+            "level": "front-dormer",
+            "from": [
+              -11.95,
+              -9.13
+            ],
+            "to": [
+              -11.95,
+              -12.17
+            ],
+            "height": 6.745,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                -11.7,
+                -9.38
+              ],
+              [
+                -11.7,
+                -11.92
+              ],
+              [
+                -12.2,
+                -12.42
+              ],
+              [
+                -12.2,
+                -8.88
+              ]
+            ]
+          }
+        ],
+        "openings": [
+          {
+            "id": "front-left",
+            "kind": "window",
+            "at": 7.799999999999999,
+            "width": 6.44,
+            "sill": 2.18,
+            "head": 6.47,
+            "window_type": "double_hung",
+            "split": "double_hung",
+            "grille": "top_only",
+            "grille_cols": 3,
+            "grille_rows": 2,
+            "panels": 2,
+            "shutters": {
+              "style": "louvred",
+              "width_ft": 1.02
+            },
+            "wall": "main-w0"
+          },
+          {
+            "id": "entry-sidelight-left",
+            "kind": "window",
+            "at": 17.35,
+            "width": 0.78,
+            "sill": 0.48,
+            "head": 6.48,
+            "window_type": "fixed",
+            "grille": "colonial",
+            "grille_cols": 1,
+            "grille_rows": 4,
+            "wall": "main-w0"
+          },
+          {
+            "id": "front-entry",
+            "kind": "door",
+            "at": 19.700000000000003,
+            "width": 2.8,
+            "sill": 0,
+            "head": 6.8,
+            "door_style": "six_panel",
+            "wall": "main-w0"
+          },
+          {
+            "id": "entry-sidelight-right",
+            "kind": "window",
+            "at": 22.049999999999997,
+            "width": 0.78,
+            "sill": 0.48,
+            "head": 6.48,
+            "window_type": "fixed",
+            "grille": "colonial",
+            "grille_cols": 1,
+            "grille_rows": 4,
+            "wall": "main-w0"
+          },
+          {
+            "id": "front-right",
+            "kind": "window",
+            "at": 31.6,
+            "width": 6.44,
+            "sill": 2.18,
+            "head": 6.47,
+            "window_type": "double_hung",
+            "split": "double_hung",
+            "grille": "top_only",
+            "grille_cols": 3,
+            "grille_rows": 2,
+            "panels": 2,
+            "shutters": {
+              "style": "louvred",
+              "width_ft": 1.02
+            },
+            "wall": "main-w0"
+          },
+          {
+            "id": "left-upper",
+            "kind": "window",
+            "at": 4.2,
+            "width": 2.94,
+            "sill": 12.13,
+            "head": 16.87,
+            "window_type": "double_hung",
+            "split": "double_hung",
+            "grille": "top_only",
+            "grille_cols": 3,
+            "grille_rows": 2,
+            "why": "Estimated left upper window from the right gable unit.",
+            "wall": "main-w3-1"
+          },
+          {
+            "id": "right-gable-vent",
+            "kind": "window",
+            "at": 13.6,
+            "width": 1.45,
+            "sill": 20.33,
+            "head": 22.18,
+            "window_type": "fixed",
+            "grille": "colonial",
+            "grille_cols": 1,
+            "grille_rows": 7,
+            "wall": "main-w1"
+          },
+          {
+            "id": "side-front",
+            "kind": "window",
+            "at": 3.35,
+            "width": 3.04,
+            "sill": 2.18,
+            "head": 7.12,
+            "window_type": "double_hung",
+            "split": "double_hung",
+            "grille": "top_only",
+            "grille_cols": 3,
+            "grille_rows": 2,
+            "shutters": {
+              "style": "louvred",
+              "width_ft": 0.75
+            },
+            "wall": "main-w1"
+          },
+          {
+            "id": "side-middle",
+            "kind": "window",
+            "at": 10.65,
+            "width": 3.04,
+            "sill": 2.18,
+            "head": 7.12,
+            "window_type": "double_hung",
+            "split": "double_hung",
+            "grille": "top_only",
+            "grille_cols": 3,
+            "grille_rows": 2,
+            "shutters": {
+              "style": "louvred",
+              "width_ft": 0.75
+            },
+            "wall": "main-w1"
+          },
+          {
+            "id": "side-rear",
+            "kind": "window",
+            "at": 17.15,
+            "width": 4.04,
+            "sill": 2.78,
+            "head": 7.12,
+            "window_type": "double_hung",
+            "split": "double_hung",
+            "grille": "top_only",
+            "grille_cols": 3,
+            "grille_rows": 2,
+            "wall": "main-w1"
+          },
+          {
+            "id": "side-upper-front",
+            "kind": "window",
+            "at": 7.5,
+            "width": 2.94,
+            "sill": 12.13,
+            "head": 16.87,
+            "window_type": "double_hung",
+            "split": "double_hung",
+            "grille": "top_only",
+            "grille_cols": 3,
+            "grille_rows": 2,
+            "shutters": {
+              "style": "louvred",
+              "width_ft": 0.75
+            },
+            "wall": "main-w1"
+          },
+          {
+            "id": "side-upper-rear",
+            "kind": "window",
+            "at": 19.5,
+            "width": 2.94,
+            "sill": 12.13,
+            "head": 16.87,
+            "window_type": "double_hung",
+            "split": "double_hung",
+            "grille": "top_only",
+            "grille_cols": 3,
+            "grille_rows": 2,
+            "shutters": {
+              "style": "louvred",
+              "width_ft": 0.75
+            },
+            "wall": "main-w1"
+          },
+          {
+            "id": "wing-casement",
+            "kind": "window",
+            "at": 4.9,
+            "width": 2.65,
+            "sill": 1.8,
+            "head": 6.65,
+            "window_type": "casement",
+            "grille": "colonial",
+            "grille_cols": 2,
+            "grille_rows": 3,
+            "wall": "wing-w0"
+          },
+          {
+            "id": "dormer-left",
+            "kind": "window",
+            "at": 5.25,
+            "width": 6.74,
+            "sill": 0.6,
+            "head": 5.52,
+            "window_type": "double_hung",
+            "split": "double_hung",
+            "grille": "top_only",
+            "grille_cols": 3,
+            "grille_rows": 2,
+            "panels": 2,
+            "shutters": {
+              "style": "louvred",
+              "width_ft": 1.02
+            },
+            "wall": "front-dormer-w0"
+          },
+          {
+            "id": "dormer-centre",
+            "kind": "window",
+            "at": 17.05,
+            "width": 2.74,
+            "sill": 1.93,
+            "head": 5.02,
+            "window_type": "double_hung",
+            "split": "double_hung",
+            "grille": "top_only",
+            "grille_cols": 3,
+            "grille_rows": 2,
+            "shutters": {
+              "style": "louvred",
+              "width_ft": 0.78
+            },
+            "wall": "front-dormer-w0"
+          },
+          {
+            "id": "dormer-right",
+            "kind": "window",
+            "at": 28.95,
+            "width": 6.74,
+            "sill": 0.6,
+            "head": 5.52,
+            "window_type": "double_hung",
+            "split": "double_hung",
+            "grille": "top_only",
+            "grille_cols": 3,
+            "grille_rows": 2,
+            "panels": 2,
+            "shutters": {
+              "style": "louvred",
+              "width_ft": 1.02
+            },
+            "wall": "front-dormer-w0"
+          },
+          {
+            "kind": "slider",
+            "at": 13.25,
+            "width": 6,
+            "sill": 0,
+            "head": 6.666666666666667,
+            "panels": 2,
+            "id": "derived-patio-main-w2",
+            "wall": "main-w2",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 6.44,
+            "sill": 2.18,
+            "head": 6.47,
+            "window_type": "double_hung",
+            "split": "double_hung",
+            "grille": "top_only",
+            "grille_cols": 3,
+            "grille_rows": 2,
+            "panels": 2,
+            "at": 5.849999999999998,
+            "id": "derived-main-w2-1",
+            "wall": "main-w2",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 6.44,
+            "sill": 2.18,
+            "head": 6.47,
+            "window_type": "double_hung",
+            "split": "double_hung",
+            "grille": "top_only",
+            "grille_cols": 3,
+            "grille_rows": 2,
+            "panels": 2,
+            "at": 29.650000000000002,
+            "id": "derived-main-w2-2",
+            "wall": "main-w2",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 2.65,
+            "sill": 1.8,
+            "head": 6.65,
+            "window_type": "casement",
+            "grille": "colonial",
+            "grille_cols": 2,
+            "grille_rows": 3,
+            "at": 5.75,
+            "id": "derived-wing-w2-1",
+            "wall": "wing-w2",
+            "why": "Derived by rule from front units; not photographic evidence."
+          },
+          {
+            "kind": "window",
+            "width": 6.44,
+            "sill": 2.18,
+            "head": 6.47,
+            "window_type": "double_hung",
+            "split": "double_hung",
+            "grille": "top_only",
+            "grille_cols": 3,
+            "grille_rows": 2,
+            "panels": 2,
+            "at": 9.5,
+            "id": "derived-wing-w3-1",
+            "wall": "wing-w3",
+            "why": "Derived by rule from front units; not photographic evidence."
+          }
+        ],
+        "porches": [
+          {
+            "id": "entry-stoop",
+            "level": "main",
+            "polygon": [
+              [
+                2.55,
+                -16.7
+              ],
+              [
+                8.75,
+                -16.7
+              ],
+              [
+                8.75,
+                -13.55
+              ],
+              [
+                2.55,
+                -13.55
+              ]
+            ],
+            "floor": 0,
+            "columns": [],
+            "stairs": [
+              {
+                "at": [
+                  5.65,
+                  -16.7
+                ],
+                "width_ft": 4.7,
+                "riser_in": 7.2,
+                "tread_in": 11,
+                "materials": {
+                  "tread": {
+                    "id": "patio_concrete",
+                    "color": "#9a9890"
+                  },
+                  "riser": {
+                    "id": "patio_concrete",
+                    "color": "#9a9890"
+                  }
+                },
+                "rail": {
+                  "style": "pickets",
+                  "materials": {
+                    "rail": {
+                      "id": "painted_trim",
+                      "color": "#25292d"
+                    }
+                  }
+                }
+              }
+            ],
+            "foundation": {
+              "type": "solid",
+              "lip_in": 0,
+              "materials": {
+                "solid": {
+                  "id": "patio_concrete",
+                  "color": "#9a9890"
+                },
+                "posts": null,
+                "beams": null,
+                "skirt": null
+              },
+              "post_in": 6,
+              "post_shape": "square",
+              "spacing_ft": 8,
+              "skirt_inset_in": 0
+            }
+          },
+          {
+            "id": "wing-rail",
+            "level": "wing-floor",
+            "floor": 9.03,
+            "polygon": [
+              [
+                -25.15,
+                -9.38
+              ],
+              [
+                -14.3,
+                -9.38
+              ],
+              [
+                -14.3,
+                9.05
+              ],
+              [
+                -25.15,
+                9.05
+              ]
+            ],
+            "columns": [],
+            "stairs": [],
+            "sides": {
+              "type": "railing",
+              "lower": "pickets",
+              "rail_in": 23,
+              "skip": [
+                [
+                  -14.3,
+                  -0.165
+                ]
+              ],
+              "materials": {
+                "frame": {
+                  "id": "painted_trim",
+                  "color": "#25292d"
+                },
+                "lower": {
+                  "id": "painted_trim",
+                  "color": "#25292d"
+                }
+              }
+            }
+          }
+        ],
+        "roof": {
+          "sections": [
+            {
+              "id": "main-gambrel",
+              "level": "main",
+              "kind": "gable",
+              "rect": [
+                -14.05,
+                -13.3,
+                25.4,
+                13.3
+              ],
+              "plate": 9.425,
+              "pitch": 6.111719605695507,
+              "ridge": "x",
+              "overhang": 0,
+              "pitch_source": "photos",
+              "gambrel": {
+                "break_ft": 10.425,
+                "lower_pitch": 30
+              },
+              "materials": {
+                "siding": {
+                  "id": "lap_siding_smooth",
+                  "color": "#657e99"
+                }
+              },
+              "edges": [
+                {
+                  "overhang_ft": 0.25
+                },
+                {
+                  "overhang_ft": 0.3
+                },
+                {
+                  "overhang_ft": 0.25
+                },
+                {
+                  "overhang_ft": 0.3
+                }
+              ],
+              "gutters": {
+                "y0": true,
+                "y1": true
+              }
+            },
+            {
+              "id": "front-dormer",
+              "level": "front-dormer",
+              "kind": "shed",
+              "rect": [
+                -11.95,
+                -12.17,
+                22.1,
+                -9.13
+              ],
+              "plate": 18.33,
+              "pitch": 6,
+              "ridge": "x",
+              "overhang": 0,
+              "pitch_source": "photos",
+              "low_side": "y0",
+              "roof_group": "front-dormer",
+              "dormer_of": [
+                -14.05,
+                -13.3,
+                25.4,
+                13.3
+              ],
+              "edges": [
+                {
+                  "overhang_ft": 0.72
+                },
+                {
+                  "overhang_ft": 0.3
+                },
+                {
+                  "overhang_ft": 0
+                },
+                {
+                  "overhang_ft": 0.3
+                }
+              ],
+              "gutters": {
+                "y0": true
+              }
+            },
+            {
+              "id": "wing-roof",
+              "level": "wing-floor",
+              "kind": "flat",
+              "rect": [
+                -25.4,
+                -9.6,
+                -14.05,
+                9.3
+              ],
+              "plate": 8.85,
+              "pitch": 0,
+              "ridge": "x",
+              "overhang": 0,
+              "pitch_source": "photos",
+              "edges": [
+                {
+                  "overhang_ft": 0.35
+                },
+                {
+                  "overhang_ft": 0
+                },
+                {
+                  "overhang_ft": 0.3
+                },
+                {
+                  "overhang_ft": 0.35
+                }
+              ]
+            },
+            {
+              "id": "entry-hood",
+              "level": "main",
+              "kind": "gable",
+              "rect": [
+                0.6,
+                -16.3,
+                11.3,
+                -12.455
+              ],
+              "plate": 8.35,
+              "pitch": 7.065420560747665,
+              "ridge": "y",
+              "overhang": 0,
+              "pitch_source": "photos",
+              "support": {
+                "kind": "corbel",
+                "count": 2,
+                "inset_ft": 0.65,
+                "size_ft": 0.48
+              },
+              "underside": {
+                "kind": "flat",
+                "drop_ft": 0.15
+              },
+              "materials": {
+                "siding": {
+                  "id": "painted_trim",
+                  "color": "#e3dac1"
+                },
+                "fascia": {
+                  "id": "painted_trim",
+                  "color": "#e3dac1"
+                },
+                "soffit": {
+                  "id": "painted_trim",
+                  "color": "#e3dac1"
+                },
+                "support": {
+                  "id": "painted_trim",
+                  "color": "#e3dac1"
+                }
+              },
+              "edges": [
+                {
+                  "overhang_ft": 0.13,
+                  "setting": "gable"
+                },
+                {
+                  "overhang_ft": 0.15
+                },
+                {
+                  "overhang_ft": 0,
+                  "setting": "gable"
+                },
+                {
+                  "overhang_ft": 0.15
+                }
+              ],
+              "ends": {
+                "0": "closed",
+                "2": "closed"
+              }
+            }
+          ],
+          "extensions": []
+        },
+        "foundation": {
+          "mode": "fixed",
+          "offset_ft": 0,
+          "thickness_ft": 3,
+          "materials": {
+            "slab": {
+              "id": "patio_concrete",
+              "color": "#657480"
+            }
+          }
+        },
+        "rooms": [],
+        "chimneys": [
+          {
+            "id": "brick-chimney",
+            "at": [
+              -13.15,
+              0
+            ],
+            "size_ft": [
+              2.25,
+              2.05
+            ],
+            "top_ft": 3,
+            "height": 30.5,
+            "material": {
+              "id": "brick_red",
+              "color": "#874c3e"
+            }
+          }
+        ],
+        "stairs": [],
+        "fixtures": [],
+        "lights": []
+      }
+    ],
+    "site": {
+      "fire_pit": null,
+      "fence": null,
+      "beds": [],
+      "planting": [],
+      "furniture": [],
+      "edges": [],
+      "hardscape": [],
+      "terraces": [],
+      "yard_rooms": [],
+      "mow_zones": [],
+      "devices": [],
+      "compose_overrides": {
+        "removed": [],
+        "moved": {}
+      }
+    }
+  },
+  "size": 14016,
+  "state": {
+    "place": {
+      "buildings": [
+        {
+          "id": "house",
+          "name": "Demo suburban house",
+          "kind": "main_house",
+          "shell": {
+            "storeys": 2,
+            "wall_height": 8,
+            "roof": "gable",
+            "pitch": 6.111719605695507,
+            "door_side": "front"
+          }
+        }
+      ],
+      "lot": {
+        "front_bearing_deg": 180
+      },
+      "photo_tags": {}
+    },
+    "sources": [],
+    "page_roles": [],
+    "registrations": []
+  }
+}

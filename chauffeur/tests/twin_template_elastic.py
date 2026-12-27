@@ -5,6 +5,16 @@ const {porchStairFootprint}=await import(file('static/twin/porch_stairs.js'));
 // Photo-evidenced dimensions already below the derive rule at HEAD. These
 // exact named exceptions stay fixed; a newly undersized authored gap fails.
 const cornerExceptions={
+ // The shallow Cape Cod entry and dormer windows have narrow photographed jambs.
+ "cape_cod_a|main-w2|front-entry|start": 1.75,
+ "cape_cod_a|main-w2|front-entry|end": 1.25,
+ "cape_cod_a|left-dormer-w0|left-dormer-window|start": 1.25,
+ "cape_cod_a|left-dormer-w0|left-dormer-window|end": 1.25,
+ "cape_cod_a|right-dormer-w0|right-dormer-window|start": 1.175,
+ "cape_cod_a|right-dormer-w0|right-dormer-window|end": 1.175,
+ "dutch_colonial_a|main-w1|side-front|start": 1.83,
+ "dutch_colonial_a|front-dormer-w0|dormer-left|start": 1.88,
+ "dutch_colonial_a|front-dormer-w0|dormer-right|end": 1.73,
  // The shingle cottage wraps glazing around two short bay facets. Its
  // recessed entry and balcony retain the narrow jambs in the photo.
  "shingle_cottage_b|main-w2|front-entry|start": 1.05,
@@ -110,6 +120,9 @@ const cornerExceptions={
  "craftsman_c|upper-w2|upper-porch-right|end": 1.45
 };
 const gapExceptions={
+ // The centre entry has a shared casing and narrow sidelights.
+ "dutch_colonial_a|main-w0|entry-sidelight-left|front-entry": .56,
+ "dutch_colonial_a|main-w0|front-entry|entry-sidelight-right": .56,
  "shingle_cottage_b|main-w2|front-entry|entry-sidelight": .28,
  "mid_century_b|main-w0|lower-seven-tall|glass-entry": .205,
  "mid_century_b|main-w0|lower-seven-short|glass-entry": .205,
