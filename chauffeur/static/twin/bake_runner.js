@@ -280,9 +280,11 @@ export function snapshotAPI(api, house) {
 }
 
 export function progressReporter(send, now = Date.now) {
-  let last = -Infinity, tail = Promise.resolve();
+  let last = -Infinity, lastPhase, tail = Promise.resolve();
   return (state, lightFinished = false) => {
-    if (!lightFinished && now() - last < 2000) return tail;
+    const phase = state.phase?.replace(/^loading:\d+$/, 'loading');
+    if (!lightFinished && phase === lastPhase && now() - last < 2000) return tail;
+    lastPhase = phase;
     last = now();
     tail = tail.catch(() => {}).then(() => send(state));
     return tail;
@@ -391,7 +393,7 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), lastError = '', rememberError = () => {},
   lastMessage = '', rememberMessage = () => {}, bridge, bakerScripts, exportBaked = exportBakedHouse }) {
   let refused = false, active = null, hardwareRenderer = null;
-  let pendingDelete = null;
+  let pendingDelete = null, bridgeFailures = 0;
   lastError = errorText(lastError);
   const saveError = error => { lastError = errorText(error).slice(0, 300); rememberError(lastError); return lastError; };
   function refuse() { refused = true; active?.abort(); status('Runner token refused'); }
@@ -404,17 +406,22 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
   }
   async function step() {
     let mounted = null, timer = null, fault = null, job = null, lostJob = false;
-    let resumed, isBaked = false;
+    let resumed, isBaked = false, uploaded = false;
     const release = () => { const scene = mounted; mounted = null; scene?.dispose(); };
     refused = false;
     try {
       let baker, gpu;
       if (bridge) {
-        if (pendingDelete) await removeBridgeJob(pendingDelete);
-        const health = await bridge('/');
-        baker = health?.baker === 'no-blender' ? 'no-blender'
-          : health?.baker === 'ready' && bakerScripts && health.scripts === bakerScripts ? 'ready' : 'old-launcher';
-        if (health?.job) {
+        let health;
+        try { health = await bridge('/'); bridgeFailures = 0; }
+        catch (error) { if (!error.connectionLost || ++bridgeFailures < 3) throw error; }
+        const deleting = pendingDelete;
+        if (health) {
+          if (deleting) await removeBridgeJob(deleting);
+          baker = health.baker === 'no-blender' ? 'no-blender'
+            : health.baker === 'ready' && bakerScripts && health.scripts === bakerScripts ? 'ready' : 'old-launcher';
+        }
+        if (health?.job && health.job.id !== deleting) {
           const bridgeJob = health.job;
           const {active: queued} = await json(api, 'api/house/bake-queue');
           if (queued?.id === bridgeJob.id && queued.kind === 'baked' && queued.state === 'running' && queued.claimed_by === runner) {
@@ -432,7 +439,7 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
         if (gpu) hardwareRenderer = gpu;
       }
       const claim = job ? {job} : await json(api, 'api/house/bake-queue/claim', { runner, version,
-        ...(bridge && {baker, kinds: baker === 'ready' ? ['lightmap', 'baked'] : ['lightmap']}) });
+        ...(bridge && {kinds: baker === 'ready' ? ['lightmap', 'baked'] : ['lightmap']}), ...(baker && {baker}) });
       if (claim.reload === true) {
         const attempts = Number(updateStorage?.getItem(UPDATE_RELOADS)) || 0;
         status('Updating to the new version');
@@ -445,6 +452,7 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
       ({ job } = claim);
       if (!job) { status('idle' + (gpu ? `; ${gpu}` : '') + (lastError ? `; last error: ${lastError}` : '') + (lastMessage ? `; ${lastMessage}` : '')); await sleep(10000); return; }
       isBaked = job.kind === 'baked';
+      uploaded = resumed?.state === 'done';
       lastMessage = ''; rememberMessage(lastMessage);
       active = new AbortController();
       const controller = active, { signal } = controller;
@@ -456,6 +464,7 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
       }
       let lastHeartbeat = now();
       let committed = resumed && ['uploading', 'done'].includes(resumed.state);
+      let confirmedPhase;
       const progress = progressReporter(async state => {
         assertAuth();
         if (fault) throw fault;
@@ -463,6 +472,7 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
         try {
           const answer = await json(api, path + '/progress', { runner, ...state });
           lastHeartbeat = now();
+          confirmedPhase = state.phase;
           if (answer.cancel && !(isBaked && committed)) active.abort();
         } catch (error) {
           if (error.status === 401) { refuse(); throw error; }
@@ -478,6 +488,8 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
       const report = (state, finished = false) => { current = state; return progress(state, finished); };
       const beginCommit = async () => {
         const delays = [1000, 3000];
+        const started = now();
+        let waited = 0;
         for (let attempt = 0; !signal.aborted; attempt++) {
           try {
             const answer = await json(api, path + '/begin-commit', { runner });
@@ -489,9 +501,11 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
             if (error.status === 401) { refuse(); throw error; }
             if (error.status === 409) { lostJob = true; fault = error; controller.abort(); throw error; }
             if (signal.aborted) return false;
-            if (attempt >= delays.length || !(error.retryable || error.status >= 500 && error.status < 600))
-              throw error;
-            await sleep(delays[attempt]);
+            if (!(error.retryable || error.status >= 500 && error.status < 600)) throw error;
+            const remaining = 300000 - Math.max(waited, now() - started);
+            if (isBaked ? remaining <= 0 : attempt >= delays.length) throw error;
+            const delay = isBaked ? Math.min(delays[attempt] ?? 5000, remaining) : delays[attempt];
+            await sleep(delay); waited += delay;
           }
         }
         return false;
@@ -524,7 +538,7 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
         }, 2000);
         if (isBaked && !signal.aborted) {
           if (!bridge) throw new Error('Run install.ps1 again on the bake PC.');
-          bakedKey = await runBakedJob({bridge, job, resumed, report, signal, beginCommit, release, sleep,
+          bakedKey = await runBakedJob({bridge, job, resumed, report, signal, beginCommit, release, sleep, now,
             saveMessage: message => {
               bakedMessage = message;
               try { updateStorage?.setItem(BAKED_MESSAGE + job.id, message); } catch { /* Optional message on reload. */ }
@@ -534,10 +548,19 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
               const snapshot = await mountHouse(house);
               await waitForHouse(mounted.view, undefined, signal);
               mounted.check?.();
-              await exporting();
+              let waited = 0;
+              do {
+                signal.throwIfAborted();
+                await exporting();
+                if (confirmedPhase === 'baked:export') break;
+                if (waited >= 300000) throw new Error('The app did not answer for 5 minutes.');
+                await sleep(2000); waited += 2000;
+              } while (true);
+              signal.throwIfAborted();
               return exportBaked(mounted, house, snapshot, signal);
             },
           });
+          uploaded = !!bakedKey;
           assertAuth(); if (fault) throw fault;
           ok = !signal.aborted && !!bakedKey;
         } else if (!signal.aborted) {
@@ -559,19 +582,21 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
         if (failure.message?.startsWith('key-mismatch: ') && Array.isArray(failure.parts))
           mismatch = {key: failure.key, parts: failure.parts};
       }
-      if (isBaked && bridge && !ok) {
+      if (isBaked && bridge && !ok && !uploaded) {
         try { await removeBridgeJob(job.id); } catch (failure) { status(errorText(failure)); }
       }
       clearInterval(timer); timer = null;
       try { await progress(current); } // Drain any in-flight heartbeat before finishing.
       catch (failure) {
         if (failure.status === 401 || lostJob) throw failure;
-        ok = false; error = saveError(failure); mismatch = null;
+        if (!uploaded) { ok = false; error = saveError(failure); mismatch = null; }
       }
       assertAuth();
-      if (fault) { ok = false; error = saveError(fault); mismatch = null; }
+      if (fault && !uploaded) { ok = false; error = saveError(fault); mismatch = null; }
+      if (uploaded) { ok = true; error = null; }
       const message = isBaked ? bakedMessage : mounted?.message?.();
       let waited = 0, finishStarted = now();
+      let receipt = false;
       for (;;) {
         try {
           const result = await json(api, path + '/finish', { runner, ok, baked: bakedIds?.length, baked_ids: bakedIds,
@@ -582,11 +607,12 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
             rememberMessage(lastMessage);
             status(lastMessage);
           }
+          receipt = true;
           break;
         }
         catch (failure) {
           if (failure.status === 401) throw failure;
-          if (failure.status === 409) break; // The job no longer belongs to this runner.
+          if (failure.status === 409) { receipt = true; break; } // No longer assigned here.
           status(errorText(failure));
           const remaining = 300000 - Math.max(waited, now() - finishStarted);
           if (remaining <= 0) { saveError(failure); break; }
@@ -595,7 +621,7 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
         }
       }
       if (error) status(`Job ${job.id}, round ${job.round}: ${error}`);
-      if (isBaked && bridge && ok) {
+      if (isBaked && bridge && uploaded && receipt) {
         try { await removeBridgeJob(job.id); } catch (failure) { status(errorText(failure)); }
       }
       release(); active = null;
@@ -605,7 +631,7 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
     } catch (error) {
       active?.abort();
       clearInterval(timer); timer = null; release();
-      if (isBaked && bridge && job) {
+      if (isBaked && bridge && job && (!uploaded || lostJob)) {
         try { await removeBridgeJob(job.id); } catch (failure) { status(errorText(failure)); }
       }
       if (error.status === 401 || refused) { refuse(); await sleep(60000); }

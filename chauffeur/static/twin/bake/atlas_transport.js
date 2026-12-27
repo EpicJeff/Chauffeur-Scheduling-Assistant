@@ -33,13 +33,13 @@ export function buffers(data) {
   };
   visit(data); return list;
 }
-export function atlasJob(root, plan, layout, {copyGeometry = true, exactTerrain = false} = {}) {
+export function atlasJob(root, plan, layout) {
   const source=bakeSource(root),neutral=source!==root;root=source;
   root.updateMatrixWorld(true);
   const meshes = covered(root).map(m => {
     let buildingId;
     for (let p = m; p && !buildingId; p = p.parent) buildingId = p.userData.buildingId;
-    return { geometry: geometryData(m.geometry, copyGeometry), matrix: m.matrixWorld.toArray(), name: m.material.name, buildingId, atlasPart: receiverPart(m) };
+    return { geometry: geometryData(m.geometry), matrix: m.matrixWorld.toArray(), name: m.material.name, buildingId, atlasPart: receiverPart(m) };
   });
   const hash = fingerprint(), uvs = fingerprint();
   // Geometry and room outlines drive the cache. Device movement does not.
@@ -47,7 +47,7 @@ export function atlasJob(root, plan, layout, {copyGeometry = true, exactTerrain 
   for (const m of meshes) {
     hash.add(JSON.stringify([m.matrix, m.name, m.buildingId]));
     // Graded terrain's grid is tiered; its shape is authored (lot, terraces): one key per house.
-    if (m.geometry.userData?.bakeHeightfield && !exactTerrain) { hash.add(JSON.stringify(['heightfield', heightfieldExtent(geometryFrom(m.geometry))])); continue; }
+    if (m.geometry.userData?.bakeHeightfield) { hash.add(JSON.stringify(['heightfield', heightfieldExtent(geometryFrom(m.geometry))])); continue; }
     // Base uv is hashed once, into uvKey, which the input key then folds in.
     for (const [name, a] of Object.entries(m.geometry.attributes)) { hash.add(name); if (name !== 'uv') hash.add(a.array); }
     if (m.geometry.index) hash.add(m.geometry.index);
@@ -68,13 +68,13 @@ export function atlasJob(root, plan, layout, {copyGeometry = true, exactTerrain 
   const plantMixes = Object.fromEntries(Object.keys(revisions.plant_mixes || {}).filter(id => plantMixMap()[id]).map(id => [id, plantMixMap()[id]]));
   return { meshes, plan, layout, plantSpecies, plantMixes, plantRevisions: revisions, terrainStep, cacheKey: hash.key(), uvKey };
 }
-export function packAtlas(atlas, meshes, {copyGeometry = true} = {}) {
+export function packAtlas(atlas, meshes) {
   if (atlas.sourceRoot) meshes=atlas.transportMeshes || covered(atlas.sourceRoot);
   const charts = list => list.map(c => ({ ...c, mesh: meshes.indexOf(c.mesh),
     ...(c.proxies ? { proxies: c.proxies.map(p => ({ ...p, mesh: meshes.indexOf(p.mesh) })) } : {}) }));
   return { key: atlas.key, parts: atlas.parts,
     room: { pages: atlas.room.pages, rooms: atlas.room.rooms, plan: atlas.room.plan, charts: charts(atlas.room.charts) },
-    geometries: meshes.map(m => geometryData(m.geometry, copyGeometry)) };
+    geometries: meshes.map(m => geometryData(m.geometry)) };
 }
 export function applyAtlas(data, root, layout, {source = bakeSource(root), meshes = covered(source)} = {}) {
   const charts = data.room.charts.map(c => ({ ...c, mesh: meshes[c.mesh],
@@ -121,7 +121,7 @@ export const MAX_ATLAS_BYTES = 64 * 1024 * 1024;
 const MAX_EXPANDED_BYTES = 256 * 1024 * 1024;
 const cancelled = signal => { if (signal?.aborted) throw new Error('Atlas cancelled.'); };
 
-async function streamBytes(stream, signal, limit = MAX_EXPANDED_BYTES) {
+async function streamBytes(stream, signal, limit = MAX_EXPANDED_BYTES, pause) {
   const reader = stream.getReader(), parts = [];
   let length = 0;
   const abort = () => { reader.cancel().catch(() => {}); };
@@ -137,7 +137,11 @@ async function streamBytes(stream, signal, limit = MAX_EXPANDED_BYTES) {
       parts.push(value);
     }
     const bytes = new Uint8Array(length); let offset = 0;
-    for (const part of parts) { bytes.set(part, offset); offset += part.byteLength; }
+    for (const part of parts) {
+      if (pause) await pause();
+      bytes.set(part, offset);
+      offset += part.byteLength;
+    }
     return bytes;
   } finally { abort(); signal?.removeEventListener('abort', abort); }
 }
@@ -173,12 +177,13 @@ export async function encodeAtlas(data, { signal, compress = true } = {}) {
   return bytes;
 }
 
-export async function decodeAtlas(input, { signal } = {}) {
+export async function decodeAtlas(input, { signal, pause } = {}) {
   cancelled(signal);
   let bytes = new Uint8Array(input);
   if (bytes.length > MAX_ATLAS_BYTES) throw new Error('Atlas exceeds 64 MiB.');
   if (bytes[0] === 31 && bytes[1] === 139) {
-    bytes = await streamBytes(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')), signal);
+    bytes = await streamBytes(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')),
+      signal, MAX_EXPANDED_BYTES, pause);
   }
   if (bytes.length < 8 || bytes.length > MAX_EXPANDED_BYTES ||
       bytes[0] !== 65 || bytes[1] !== 84 || bytes[2] !== 76 || bytes[3] !== 49) throw new Error('Invalid atlas container.');
@@ -187,6 +192,7 @@ export async function decodeAtlas(input, { signal } = {}) {
   if (start > bytes.length) throw new Error('Truncated atlas header.');
   const { data, arrays } = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + length)));
   for (const { path, type, offset, length: count } of arrays) {
+    if (pause) await pause();
     const Type = Object.hasOwn(arrayTypes, type) && arrayTypes[type];
     if (!Type || !Number.isSafeInteger(offset) || offset < 0 || offset % 8 ||
         !Number.isSafeInteger(count) || count < 0 || start + offset + count * Type.BYTES_PER_ELEMENT > bytes.length ||

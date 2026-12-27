@@ -29,20 +29,40 @@ export function localBakeBridge(storage, fetch) {
             throw Object.assign(new Error(detail?.error || `The local bake bridge returned HTTP ${response.status}.`),
                 {status: response.status});
         }
-        return method === 'GET' ? response.json() : undefined;
+        if (method === 'GET') {
+            try { return await response.json(); }
+            catch (error) {
+                signal?.throwIfAborted();
+                if (error instanceof TypeError || timeout.aborted || error instanceof SyntaxError)
+                    throw Object.assign(new Error(GONE), {connectionLost: true});
+                throw error;
+            }
+        }
     };
 }
 
 export async function exportBakedHouse(mounted, house, api, signal) {
-    const [{bakedAtlas, saveBakedAtlas, BAKED_ROOM}, {modelCopies, placePoints}, {exportScene}, {bakeLights}] =
+    const [{bakedAtlas, captureBakedReceivers, saveBakedAtlas, BAKED_ROOM}, {modelCopies, placePoints}, {exportScene}, {bakeLights}] =
         await Promise.all([import('./layout.js'), import('./model_points.js'), import('./scene_export.js'), import('../bake/runtime.js')]);
     const {view} = mounted, {plan} = house, root = mounted.root();
     const pause = async () => { await wait(0); signal.throwIfAborted(); };
     signal.throwIfAborted();
     view.holdDrawing();
-    const atlas = bakedAtlas(root, plan, {store: true});
-    await saveBakedAtlas(atlas, api, {signal});
-    delete atlas.storage;
+    const receivers = await captureBakedReceivers(root, {signal});
+    const atlas = bakedAtlas(root, plan);
+    let layoutWarning = '';
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            await saveBakedAtlas(plan, atlas, receivers, api, {signal});
+            break;
+        } catch (error) {
+            signal.throwIfAborted();
+            if (error.status === 401) throw error;
+            if (attempt) layoutWarning = 'The light layout could not be stored, so viewers cannot show this bake yet.';
+            else await pause();
+        }
+    }
+    receivers.clear();
     const copies = await modelCopies(root, plan, {pause});
     const points = placePoints(copies, BAKED_ROOM);
     const {scene, buffers, pointFile} = await exportScene({root, atlas, copies, points, plan, site: house.site,
@@ -55,16 +75,42 @@ export async function exportBakedHouse(mounted, house, api, signal) {
     };
     const problems = scene.problems.length;
     const warning = problems ? `Scene export reported ${problems} ${problems === 1 ? 'problem' : 'problems'}.` : '';
-    return {files, message: [warning, mounted.message()].filter(Boolean).join(' ')};
+    return {files, message: [layoutWarning, warning, mounted.message()].filter(Boolean).join(' ')};
 }
 
 export async function runBakedJob({bridge, job, resumed, report, signal, beginCommit, prepare, release,
-    saveMessage, sleep = wait}) {
+    saveMessage, sleep = wait, now = Date.now}) {
     const path = jobPath(job.id);
     const call = (suffix = '', init) => bridge(path + suffix, {signal, ...init});
     const phase = (name, state = {}) => report({
         phase: 'baked:' + name, done: state.done ?? 0, total: state.total ?? 0,
     });
+    async function recover(request) {
+        const started = now();
+        let waited = 0;
+        for (;;) {
+            signal.throwIfAborted();
+            try { return await request(); }
+            catch (error) {
+                const remaining = 60000 - Math.max(waited, now() - started);
+                if (!error.connectionLost || remaining <= 0) throw error;
+                const delay = Math.min(2000, remaining);
+                await sleep(delay); waited += delay;
+            }
+        }
+    }
+    async function advance(suffix, before) {
+        let uncertain = false;
+        await recover(async () => {
+            if (uncertain && (await call()).state !== before) return;
+            try { await call(suffix, {method: 'POST'}); }
+            catch (error) {
+                if (uncertain && error.status === 409 && (await call()).state !== before) return;
+                uncertain = true;
+                throw error;
+            }
+        });
+    }
     let state = resumed;
     if (!state) {
         let receiving = false;
@@ -90,7 +136,7 @@ export async function runBakedJob({bridge, job, resumed, report, signal, beginCo
                     if (!error.connectionLost) throw error;
                     // The transfer may have reached disk, even if the response
                     // was lost. Rewriting this file in receiving is idempotent.
-                    const status = await call();
+                    const status = await recover(() => call());
                     if (status.state !== 'receiving') throw error;
                     if (status.done <= sent) await put();
                 }
@@ -99,8 +145,8 @@ export async function runBakedJob({bridge, job, resumed, report, signal, beginCo
             }
         } finally { clearInterval(heartbeat); release(); }
         signal.throwIfAborted();
-        await call('/bake', {method: 'POST'});
-        state = await call();
+        await advance('/bake', 'receiving');
+        state = await recover(() => call());
     }
     for (;;) {
         signal.throwIfAborted();
@@ -111,14 +157,13 @@ export async function runBakedJob({bridge, job, resumed, report, signal, beginCo
             case 'baked':
                 await phase('light', state);
                 if (!await beginCommit()) return;
-                await call('/upload', {method: 'POST'});
+                await advance('/upload', 'baked');
                 await phase('upload');
                 break;
             case 'uploading':
                 await phase('upload', state);
                 break;
             case 'done':
-                await phase('upload', state);
                 return state.bakedKey;
             case 'failed':
                 throw new Error(state.error || 'Finished light could not be baked.');
@@ -127,6 +172,6 @@ export async function runBakedJob({bridge, job, resumed, report, signal, beginCo
         }
         await sleep(2000);
         signal.throwIfAborted();
-        state = await call();
+        state = await recover(() => call());
     }
 }

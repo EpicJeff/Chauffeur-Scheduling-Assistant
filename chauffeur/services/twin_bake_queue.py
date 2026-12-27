@@ -19,8 +19,9 @@ from services import twin_baked, twin_bakes, twin_publish, twin_store
 _LOCK = threading.RLock()
 _UNFINISHED = {'queued', 'running'}
 _SILENT = 120  # Seconds without a heartbeat before a running job counts as lost.
-# Working out the finished light layout blocks the runner page: a minute on a busy PC.
-_SILENT_EXPORT = 600
+# Export can block the page. A committed upload also needs time for the page to
+# retry its receipt and reload with the completed bridge job still in hand.
+_SILENT_BAKED = 600
 _RUNNER = {'name': None, 'last_seen': None, 'baker': None}
 _KINDS = ('lightmap', 'baked')
 _BAKER_STATES = ('ready', 'no-blender', 'old-launcher')
@@ -99,16 +100,19 @@ def _seen(runner, now):
 
 
 def _silent_limit(job):
-    exporting = job['kind'] == 'baked' and (job.get('progress') or {}).get('phase') == 'baked:export'
-    return _SILENT_EXPORT if exporting else _SILENT
+    phase = (job.get('progress') or {}).get('phase')
+    if job['kind'] == 'baked' and (job.get('committing') or phase == 'baked:export'):
+        return _SILENT_BAKED
+    return _SILENT
 
 
-def _stale(state, now):
+def _stale(state, now, reclaiming=None):
     # Callers hold the store and queue locks so a cancelled job's receipt can be checked.
     changed = False
     for job in state['jobs']:
         heartbeat = job['heartbeat']
-        if job['state'] == 'running' and (heartbeat is None or now - heartbeat >= _silent_limit(job)):
+        same_page_gone = job['kind'] == 'baked' and reclaiming is not None and job['claimed_by'] == reclaiming
+        if job['state'] == 'running' and (same_page_gone or heartbeat is None or now - heartbeat >= _silent_limit(job)):
             if job['cancel_requested']:
                 if job.get('manifest_saved') or _saved_job_result(job, _ready_manifest(job)):
                     job.update(state='done', error=None)
@@ -209,7 +213,7 @@ def claim(runner, *, version_matches=True, legacy=False, kinds=None, baker=None)
         state, now = _load(), _now()
         _seen(runner, now)
         _RUNNER['baker'] = baker
-        changed = _stale(state, now)
+        changed = _stale(state, now, reclaiming=runner)
         job = None
         if (version_matches or legacy) and not any(j['state'] == 'running' for j in state['jobs']):
             queued = [j for j in state['jobs'] if j['state'] == 'queued' and j['kind'] in kinds]
@@ -442,13 +446,18 @@ def status():
         state, now = _load(), _now()
         if _stale(state, now):
             _save(state)
+        running = next((j for j in state['jobs'] if j['state'] == 'running'), None)
         runner = _RUNNER
-        connected = runner['last_seen'] is not None and now - runner['last_seen'] <= 30
-        active = next((j for j in state['jobs'] if j['state'] == 'running'), None)
+        if running and running['claimed_by'] != runner['name']:
+            runner = {'name': running['claimed_by'], 'last_seen': running['heartbeat'], 'baker': None}
+        connected = bool(running) or runner['last_seen'] is not None and now - runner['last_seen'] <= 30
+        queued = [j for j in state['jobs'] if j['state'] == 'queued']
+        active = running
         if active is None:
-            queued = [j for j in state['jobs'] if j['state'] == 'queued']
             active = min(reversed(queued), key=_claim_order, default=None)
+        queued_publish = next((j for j in queued if j['publish']), None)
         recent = sorted((j for j in state['jobs'] if j['state'] not in _UNFINISHED),
                         key=lambda j: j['updated'], reverse=True)[:10]
         return {'runner': {**runner, 'connected': connected}, 'active': _public(active) if active else None,
+                'queued_publish': _public(queued_publish) if queued_publish else None,
                 'recent': [_public(job) for job in recent], 'draft_round': twin_store.current_id()}

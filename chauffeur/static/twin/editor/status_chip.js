@@ -57,7 +57,7 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
     looking = running; lookMessage = message;
   }
   let pending = null, posting = false, timer = null, noticeTimer = null, disposed = false;
-  const remote = () => { const job = queue?.active(); return job?.publish ? job : null; };
+  const remote = () => { const job = queue?.publishJob?.() ?? queue?.active(); return job?.publish ? job : null; };
   const runtimeState = () => getRuntime?.()?.state?.() || {};
   const fresh = bake => bake.complete === true && !!bake.key && !bake.baking && !bake.paused
     && !bake.error && !bake.blocked && !(bake.stale?.length) && !(bake.staleGrids?.length);

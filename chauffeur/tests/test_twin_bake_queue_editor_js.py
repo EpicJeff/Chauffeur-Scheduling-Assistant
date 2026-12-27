@@ -40,6 +40,52 @@ await regression('finished light availability, enqueue, cancel and reported resu
    assert.equal(q.result().text,'Finished light bake complete. Scene export reported 2 problems.');
  }finally{q.dispose();}
 });
+await regression('offline lamp bake leaves queued finished light and a failed Cancel names finished light', async () => {
+ const job = {id:'finished', kind:'baked', round:1, state:'queued'};
+ const posts = [];
+ globalThis.fetch = async (url, init={}) => {
+   if (init.method !== 'POST') return Response.json({runner:{connected:false}, active:job, recent:[]});
+   posts.push(url); return Response.json({detail:'No answer.'}, {status:503});
+ };
+ const queue = createBakeQueue(); let starts = 0;
+ try {
+   await startEditorBake(queue, {start:() => starts++}, () => 1);
+   assert.equal(starts, 1);
+   assert.deepEqual(posts, []);
+   await assert.rejects(queue.cancel(job.id), /No answer/);
+   assert.equal(queue.result().text, 'Finished light bake failed: No answer.');
+ } finally { queue.dispose(); }
+});
+await regression('queued Publish stays visible and cancellable beside a running finished light job', async () => {
+ const job = {id:'finished', kind:'baked', round:1, state:'running'};
+ const publish = {id:'publish', kind:'lightmap', round:1, publish:true, state:'queued'};
+ let value = {runner:{connected:true}, active:job, recent:[]};
+ const posts = [];
+ globalThis.fetch = async (url, init={}) => {
+   if (init.method !== 'POST') return Response.json(value);
+   posts.push(String(url));
+   const cancel = String(url).endsWith('/jobs/publish/cancel');
+   value = {...value, queued_publish:cancel ? null : publish};
+   return Response.json(cancel ? {...publish,state:'cancelled'} : publish);
+ };
+ const queue = createBakeQueue(), host = document.createElement('div');
+ const chip = createStatusChip(host, {queue, getSnapshot:() => ({published:{matches:false},current_round:1}),
+   getRuntime:() => ({state:() => ({}), key:async () => 'key'})});
+ try {
+   await queue.ready();
+   assert.match(queue.finishedLightReason(), /availability is unknown/);
+   host.querySelectorAll('button').find(b => b.textContent === 'Publish').click(); await flush();
+   assert.equal(queue.active().id, job.id);
+   await poll();
+   assert.match(host.textContent, /Queued on the PC/);
+   const cancel = host.querySelectorAll('button').find(b => b.textContent === 'Cancel');
+   assert.equal(cancel.hidden, false);
+   cancel.click(); await flush();
+   assert.match(posts[1], /\/jobs\/publish\/cancel$/);
+   assert.equal(queue.active().id, job.id);
+   assert.equal(cancel.hidden, true);
+ } finally { chip.dispose(); queue.dispose(); }
+});
 await regression('mismatch names the most specific part, counts peers and logs once',()=>{
  const part=(id,label,key='same')=>({id,label,key});
  const own=[part('plan','Authored plan'),part('building:b','Home'),part('building:b/level:L1','Ground'),

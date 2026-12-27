@@ -853,13 +853,12 @@ export function packAssignedBanks(layout, o, assigned, physical) {
 export function buildAtlas(group, plan, settings = {}) {
   return withAuthoredMaterials(group, () => buildAuthoredAtlas(group, plan, settings));
 }
-function buildAuthoredAtlas(group, plan, { room, diagnostics = true, generator, shareCharts, canProxy, independentCharts, canonicalSource, beforeBind } = {}) {
+function buildAuthoredAtlas(group, plan, { room, diagnostics = true, generator, shareCharts, canProxy, independentCharts, canonicalSource } = {}) {
   const source = bakeSource(group, canonicalSource);
   if (source !== group) {
     const atlas = buildAtlas(source, plan, {room, diagnostics, generator, shareCharts, canProxy, independentCharts, canonicalSource});
     const meshes=bakeReceiverRoots(group).flatMap(root=>prepareReceivers(root,plan));
     atlas.sourceRoot=source;
-    beforeBind?.(atlas);
     return bindReceivers(atlas,meshes,options(room,'room').page);
   }
   const ro = options(room, 'room'), data = roomData(plan);

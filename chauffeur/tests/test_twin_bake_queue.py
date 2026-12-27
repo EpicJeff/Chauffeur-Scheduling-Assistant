@@ -116,11 +116,12 @@ def test_stale_jobs_and_connected_window():
         queue.progress(job['id'], 'pc', 2, 4, 'lights')
         assert queue.status()['runner'] == {'connected': True, 'name': 'pc', 'last_seen': 100, 'baker': None}
     with patch.object(queue, '_now', return_value=131):
-        assert not queue.status()['runner']['connected']
+        assert queue.status()['runner']['connected']
         assert queue.status()['active']['state'] == 'running'
     with patch.object(queue, '_now', return_value=219):
         assert queue.status()['active']['claimed_by'] == 'pc'
     with patch.object(queue, '_now', return_value=220):
+        assert not queue.status()['runner']['connected']
         current = queue.status()['active']
         assert current['state'] == 'queued' and current['claimed_by'] is None
         assert current['progress']['done'] == 2
@@ -515,7 +516,10 @@ def test_persistence_and_history():
     queue.claim('pc')
     importlib.reload(queue)
     assert queue.status()['active']['id'] == job['id']
-    assert queue.status()['runner']['name'] is None  # Presence intentionally resets on restart.
+    # The persisted running job supplies presence until its lease expires.
+    assert queue.status()['runner']['name'] == 'pc'
+    assert queue.status()['runner']['connected']
+    assert queue.status()['runner']['baker'] is None
     queue.finish(job['id'], 'pc', False, 'test')
     for i in range(15):
         with patch.object(queue, '_now', return_value=2000000000 + i):
@@ -663,6 +667,41 @@ def test_baked_layout_step_may_be_silent_for_longer():
         queue.progress(job['id'], 'pc', 1, 4, 'baked:light')
     with patch.object(queue, '_now', return_value=820):
         assert queue.status()['active'] is None and queue.get(job['id'])['state'] == 'failed'
+
+
+def test_same_runner_releases_abandoned_baked_claim_but_keeps_lamp_claim():
+    seed()
+    kinds = ['lightmap', 'baked']
+    with patch.object(queue, '_now', return_value=100):
+        baked = queue.enqueue(ts.current_id(), KEY, False, None, kind='baked')
+        queue.claim('pc', kinds=kinds)
+        queue.progress(baked['id'], 'pc', 0, 0, 'baked:export')
+        publish = add(publish=True)
+    with patch.object(queue, '_now', return_value=155):
+        assert queue.claim('other', kinds=kinds) is None
+        status = queue.status()
+        assert status['runner']['connected'] and status['runner']['name'] == 'pc'
+        assert status['active']['id'] == baked['id']
+        assert status['queued_publish']['id'] == publish['id']
+        assert queue.claim('pc', kinds=kinds)['id'] == publish['id']
+        assert queue.claim('pc', kinds=kinds) is None
+        queue.finish(publish['id'], 'pc', False)
+        assert queue.claim('pc', kinds=kinds)['id'] == baked['id']
+        assert queue.claim('pc', kinds=kinds) is None
+        assert queue.get(baked['id'])['state'] == 'failed'
+
+
+def test_uploaded_bake_can_deliver_its_receipt_after_a_five_minute_outage():
+    seed()
+    with patch.object(queue, '_now', return_value=100):
+        job = queue.enqueue(ts.current_id(), KEY, False, None, kind='baked')
+        queue.claim('pc', kinds=['baked'])
+        assert queue.begin_commit(job['id'], 'pc')['commit']
+    with patch.object(queue, '_now', return_value=401):
+        assert queue.status()['active']['id'] == job['id']
+        assert queue.status()['runner']['connected']
+        with patch.object(queue.twin_baked, 'manifest', return_value={}):
+            assert queue.finish(job['id'], 'pc', True, baked_key=KEY)['state'] == 'done'
 
 
 def test_baked_upload_orders_with_cancel():
