@@ -163,6 +163,42 @@ function entryFromStreet(source, body, entry, wall, sill, label, fit) {
  assert.deepEqual(misses,[],'street entry must be visible below its canopy');
 }
 
+function raisedRanchFront(source, body, fit) {
+ const [lower,upper]=body.levels;
+ const x0=Math.min(...lower.outline.map(([x])=>x));
+ const street=Math.min(...upper.outline.map(([,y])=>y))-20;
+ const material=new THREE.MeshBasicMaterial();
+ const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
+ const cast=(x,y,z,direction)=>{
+  const ray=new THREE.Raycaster(new THREE.Vector3((x0+x)*ft,(z+(body.base||0))*ft,-y*ft),direction);
+  return ray.intersectObjects(meshes,false)[0];
+ };
+ try{
+  const front=(x,z)=>-cast(x,street,z,new THREE.Vector3(0,0,-1))?.point.z/ft;
+  const upperLeft=front(12,upper.elevation+2), upperRight=front(33,upper.elevation+2);
+  const lowerLeft=front(12,lower.elevation+5), besideEntry=front(33,lower.elevation+8);
+  const hit=cast(12,lowerLeft-.15,upper.elevation-1.3,new THREE.Vector3(0,1,0));
+  const soffit=hit?hit.point.y/ft-(body.base||0):null;
+  console.log('RAISED_RANCH_FRONT '+JSON.stringify({fit,upperLeft,upperRight,lowerLeft,besideEntry,soffit}));
+  assert.ok(Math.abs(upperRight-upperLeft-1.5)<.1,'upper left projects 1.5 ft');
+  assert.ok(Math.max(upperRight,lowerLeft,besideEntry)-Math.min(upperRight,lowerLeft,besideEntry)<.1,
+    'lower left, entry wall and upper right share a plane');
+  assert.ok(soffit!==null&&Math.abs(soffit-(upper.elevation-.8))<.1,'cantilever underside closes the projecting box');
+  const frontLine=street+20, roof=body.roof.sections[0];
+  const up=new THREE.Vector3(0,1,0);
+  const soffits=[12,40].map(x=>cast(x,frontLine-1.9,roof.plate-2,up));
+  assert.ok(soffits.every(h=>h?.object.geometry.userData.slot.slot==='porch'),'straight eave has a soffit across both halves');
+  assert.ok(Math.abs(soffits[0].point.y-soffits[1].point.y)<.01*ft,'both halves share one eave height');
+  assert.equal(cast(40,frontLine-2.15,roof.plate-2,up),undefined,'front eave ends about 2 ft past the box');
+  const slope=roof.pitch/12, underside=y=>roof.plate+(y-(roof.rect[1]-frontLine))*slope-.25;
+  const right=new THREE.Vector3(-1,0,0);
+  const underRake=cast(52,frontLine+1.1,underside(1.1)-.08,right);
+  assert.ok(!underRake||underRake.point.x/ft-x0<49,'no hanging gable triangle ahead of the recessed wall');
+  const atWall=cast(52,frontLine+2.5,underside(2.5)-.05,right);
+  assert.ok(atWall&&Math.abs(atWall.point.x/ft-x0-51.05)<.1,'right gable closes to the recessed wall under the roof');
+ }finally{material.dispose();}
+}
+
 function frontGableFinishes(source,body,expected) {
  const counts=Object.fromEntries(Object.keys(expected).map(id=>[id,{}]));
  if(!Object.keys(expected).length)return counts;
@@ -593,17 +629,25 @@ for(const template of input.templates){
        'entry sill above grade at the photographed level');
      const floor=[...bakedTriangles(bake.source,'porch',['porch-floor'])];
      assert.ok(floor.some(triangle=>triangle.points.every(v=>Math.abs(v[2]-sill)<1e-5)),'baked landing top meets sill');
+     if(label==='raised_ranch_b'){
+      const face=wall.from[1]-wall.thickness/2;
+      close(Math.max(...floor.flatMap(t=>t.points.map(v=>v[1]))),face);
+     }
      const treads=[...bakedTriangles(bake.source,'porch',['stair:tread'])];
      const heights=treads.flatMap(triangle=>triangle.points.map(v=>v[2]));
      assert.ok(Math.min(...heights)<=stair.riser_in/12+.025&&Math.max(...heights)>=sill-stair.riser_in/12-1e-5,
        'baked steps reach from grade to the landing: '+[Math.min(...heights),Math.max(...heights)]);
      const slabBottom=Math.min(...floor.flatMap(triangle=>triangle.points.map(v=>v[2])));
      const supports=[...bakedTriangles(bake.source,'foundation',['foundation'])];
-     assert.ok(supports.some(triangle=>{
+     const plinth=supports.filter(triangle=>{
       const heights=triangle.points.map(v=>v[2]);
       return Math.min(...heights)<=0&&Math.abs(Math.max(...heights)-slabBottom)<1e-5;
-     }),'landing support meets the underside of the slab');
+     });
+     assert.ok(plinth.length,'landing support meets the underside of the slab');
+     if(label==='raised_ranch_b')
+      close(Math.max(...plinth.flatMap(t=>t.points.map(v=>v[1]))),wall.from[1]-wall.thickness/2);
     }
+    if(label==='raised_ranch_b')raisedRanchFront(bake.source,c,[sx,sy]);
     quality(bake,label);continuity(bake.source,world,label,horizontalRayMeshes);roofContinuity(bake.source,world,label);
    }finally{bake.dispose();}
   });

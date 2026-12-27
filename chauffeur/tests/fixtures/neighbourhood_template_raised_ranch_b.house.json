@@ -79,16 +79,8 @@
                 -14
               ],
               [
-                -0.4,
-                -14
-              ],
-              [
-                -0.4,
-                -15.5
-              ],
-              [
                 25.4,
-                -15.5
+                -14
               ],
               [
                 25.4,
@@ -110,8 +102,16 @@
                 -15.5
               ],
               [
-                25.4,
+                -0.4,
                 -15.5
+              ],
+              [
+                -0.4,
+                -14
+              ],
+              [
+                25.4,
+                -14
               ],
               [
                 25.4,
@@ -151,11 +151,11 @@
                 -13.75
               ],
               [
-                -0.15000000000000002,
+                -0.4,
                 -13.75
               ],
               [
-                -0.65,
+                -0.4,
                 -14.25
               ],
               [
@@ -165,83 +165,44 @@
             ]
           },
           {
-            "id": "main-w1",
+            "id": "main-w0-1",
             "level": "main",
             "from": [
               -0.4,
               -14
             ],
             "to": [
-              -0.4,
-              -15.5
+              25.4,
+              -14
             ],
             "height": 9.95,
             "thickness": 0.5,
             "exterior": true,
-            "faces": {
-              "right": {
-                "id": "board_and_batten",
-                "color": "#3c5894"
-              }
-            },
             "footprint": [
               [
-                -0.15000000000000002,
+                -0.4,
                 -13.75
               ],
               [
-                -0.15000000000000002,
-                -15.25
+                25.15,
+                -13.75
               ],
               [
-                -0.65,
-                -15.75
+                25.65,
+                -14.25
               ],
               [
-                -0.65,
+                -0.4,
                 -14.25
               ]
             ]
           },
           {
-            "id": "main-w2",
-            "level": "main",
-            "from": [
-              -0.4,
-              -15.5
-            ],
-            "to": [
-              25.4,
-              -15.5
-            ],
-            "height": 9.95,
-            "thickness": 0.5,
-            "exterior": true,
-            "footprint": [
-              [
-                -0.15000000000000002,
-                -15.25
-              ],
-              [
-                25.15,
-                -15.25
-              ],
-              [
-                25.65,
-                -15.75
-              ],
-              [
-                -0.65,
-                -15.75
-              ]
-            ]
-          },
-          {
-            "id": "main-w3",
+            "id": "main-w1",
             "level": "main",
             "from": [
               25.4,
-              -15.5
+              -14
             ],
             "to": [
               25.4,
@@ -253,7 +214,7 @@
             "footprint": [
               [
                 25.15,
-                -15.25
+                -13.75
               ],
               [
                 25.15,
@@ -265,12 +226,12 @@
               ],
               [
                 25.65,
-                -15.75
+                -14.25
               ]
             ]
           },
           {
-            "id": "main-w4",
+            "id": "main-w2",
             "level": "main",
             "from": [
               25.4,
@@ -303,7 +264,7 @@
             ]
           },
           {
-            "id": "main-w5",
+            "id": "main-w3",
             "level": "main",
             "from": [
               -25.4,
@@ -343,7 +304,7 @@
               -15.5
             ],
             "to": [
-              25.4,
+              -0.4,
               -15.5
             ],
             "height": 8,
@@ -355,11 +316,11 @@
                 -15.25
               ],
               [
-                25.15,
+                -0.65,
                 -15.25
               ],
               [
-                25.65,
+                -0.15000000000000002,
                 -15.75
               ],
               [
@@ -372,8 +333,74 @@
             "id": "upper-w1",
             "level": "upper",
             "from": [
-              25.4,
+              -0.4,
               -15.5
+            ],
+            "to": [
+              -0.4,
+              -14
+            ],
+            "height": 8,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                -0.65,
+                -15.25
+              ],
+              [
+                -0.65,
+                -13.75
+              ],
+              [
+                -0.15000000000000002,
+                -14.25
+              ],
+              [
+                -0.15000000000000002,
+                -15.75
+              ]
+            ]
+          },
+          {
+            "id": "upper-w2",
+            "level": "upper",
+            "from": [
+              -0.4,
+              -14
+            ],
+            "to": [
+              25.4,
+              -14
+            ],
+            "height": 8,
+            "thickness": 0.5,
+            "exterior": true,
+            "footprint": [
+              [
+                -0.65,
+                -13.75
+              ],
+              [
+                25.15,
+                -13.75
+              ],
+              [
+                25.65,
+                -14.25
+              ],
+              [
+                -0.15000000000000002,
+                -14.25
+              ]
+            ]
+          },
+          {
+            "id": "upper-w3",
+            "level": "upper",
+            "from": [
+              25.4,
+              -14
             ],
             "to": [
               25.4,
@@ -385,7 +412,7 @@
             "footprint": [
               [
                 25.15,
-                -15.25
+                -13.75
               ],
               [
                 25.15,
@@ -397,12 +424,12 @@
               ],
               [
                 25.65,
-                -15.75
+                -14.25
               ]
             ]
           },
           {
-            "id": "upper-w2",
+            "id": "upper-w4",
             "level": "upper",
             "from": [
               25.4,
@@ -435,7 +462,7 @@
             ]
           },
           {
-            "id": "upper-w3",
+            "id": "upper-w5",
             "level": "upper",
             "from": [
               -25.4,
@@ -498,7 +525,7 @@
             "head": 9.9,
             "panels": 2,
             "door_style": "six_panel",
-            "wall": "main-w2"
+            "wall": "main-w0-1"
           },
           {
             "id": "garage-left",
@@ -509,7 +536,7 @@
             "head": 7,
             "style": "raised",
             "lites": "top",
-            "wall": "main-w2"
+            "wall": "main-w0-1"
           },
           {
             "id": "garage-right",
@@ -520,7 +547,7 @@
             "head": 7,
             "style": "raised",
             "lites": "top",
-            "wall": "main-w2"
+            "wall": "main-w0-1"
           },
           {
             "id": "upper-left-slider",
@@ -545,36 +572,36 @@
           {
             "id": "front-picture",
             "kind": "window",
-            "at": 41,
+            "at": 16,
             "width": 9,
             "sill": 2.25,
             "head": 7,
             "window_type": "fixed",
             "panels": 3,
-            "wall": "upper-w0"
+            "wall": "upper-w2"
           },
           {
             "id": "estimate-main-w3",
             "kind": "window",
-            "at": 17,
+            "at": 15.5,
             "width": 6,
             "sill": 1.25,
             "head": 4.55,
             "window_type": "slider",
             "why": "Estimated from the front window units.",
-            "wall": "main-w3"
+            "wall": "main-w1"
           },
           {
             "id": "garage-service",
             "kind": "door",
-            "at": 5,
+            "at": 3.5,
             "width": 3,
             "sill": 0,
             "head": 7,
             "panels": 1,
             "door_style": "flush",
             "why": "Estimated non-street garage access.",
-            "wall": "main-w3"
+            "wall": "main-w1"
           },
           {
             "id": "estimate-main-w4",
@@ -585,7 +612,7 @@
             "head": 4.55,
             "window_type": "slider",
             "why": "Estimated from the front window units.",
-            "wall": "main-w4"
+            "wall": "main-w2"
           },
           {
             "id": "rear-patio",
@@ -596,7 +623,7 @@
             "head": 6.667,
             "panels": 2,
             "why": "Estimated rear patio access.",
-            "wall": "main-w4"
+            "wall": "main-w2"
           },
           {
             "id": "estimate-main-w5",
@@ -607,18 +634,18 @@
             "head": 4.55,
             "window_type": "slider",
             "why": "Estimated from the front window units.",
-            "wall": "main-w5"
+            "wall": "main-w3"
           },
           {
             "id": "estimate-upper-w1",
             "kind": "window",
-            "at": 17,
+            "at": 15.5,
             "width": 6,
             "sill": 3.7,
             "head": 7.05,
             "window_type": "slider",
             "why": "Estimated from the front window units.",
-            "wall": "upper-w1"
+            "wall": "upper-w3"
           },
           {
             "id": "estimate-upper-w2",
@@ -629,7 +656,7 @@
             "head": 7,
             "window_type": "slider",
             "why": "Estimated from the front window units.",
-            "wall": "upper-w2"
+            "wall": "upper-w4"
           },
           {
             "id": "estimate-upper-w3",
@@ -640,7 +667,7 @@
             "head": 7.05,
             "window_type": "slider",
             "why": "Estimated from the front window units.",
-            "wall": "upper-w3"
+            "wall": "upper-w5"
           }
         ],
         "porches": [
@@ -651,24 +678,24 @@
             "polygon": [
               [
                 -0.4,
-                -19
+                -17.5
               ],
               [
                 6.4,
-                -19
+                -17.5
               ],
               [
                 6.4,
-                -15.38
+                -14.25
               ],
               [
                 -0.4,
-                -15.38
+                -14.25
               ]
             ],
             "foundation": {
               "type": "solid",
-              "lip_in": 1,
+              "lip_in": 0,
               "post_in": 6,
               "post_shape": "square",
               "spacing_ft": 8,
@@ -684,7 +711,7 @@
               {
                 "at": [
                   3.1,
-                  -19
+                  -17.5
                 ],
                 "width_ft": 5.5,
                 "riser_in": 8,
@@ -711,14 +738,24 @@
               "kind": "gable",
               "rect": [
                 -25.4,
-                -15.5,
+                -14,
                 25.4,
-                15.5
+                14
               ],
               "ridge": "x",
-              "plate": 18.75,
+              "plate": 19.25,
               "pitch": 4,
               "overhang": 2,
+              "edges": [
+                {
+                  "overhang_ft": 3.5
+                },
+                {},
+                {
+                  "overhang_ft": 3.5
+                },
+                {}
+              ],
               "pitch_source": "photos"
             }
           ],
@@ -735,16 +772,8 @@
                 -14
               ],
               [
-                -0.4,
-                -14
-              ],
-              [
-                -0.4,
-                -15.5
-              ],
-              [
                 25.4,
-                -15.5
+                -14
               ],
               [
                 25.4,
@@ -767,8 +796,16 @@
                 -15.5
               ],
               [
-                25.4,
+                -0.4,
                 -15.5
+              ],
+              [
+                -0.4,
+                -14
+              ],
+              [
+                25.4,
+                -14
               ],
               [
                 25.4,
@@ -828,7 +865,7 @@
       }
     }
   },
-  "size": 8067,
+  "size": 8267,
   "state": {
     "place": {
       "buildings": [

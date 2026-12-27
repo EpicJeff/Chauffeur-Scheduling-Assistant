@@ -738,6 +738,7 @@ def main():
     rims = sum(row['rims'] for row in rows)
     rim_drops = sum(row['rimDrops'] for row in rows)
     print('STREET_WALL_TOTALS (rim finish rays, fitted skirt faces)', rims, rim_drops)
+    # The raised-ranch B front correction removes six rim stations across its fits.
     # B's shallower step and shorter west wall remove 111 rim stations.
     # Its split front carrier still adds two fitted skirt faces at each depth.
     # The raised porch roofs leave 2,315 Denver and 1,962 Boulder rim
@@ -748,7 +749,7 @@ def main():
     # From main, rim finish rays fall by 245: neo_traditional_b -132,
     # suburban_garage_a -105, and neo_traditional_d -8.
     # Six raised-ranch fits add 3,417 rim finish rays and no fitted skirts.
-    assert (rims, rim_drops) == (41656, 57)
+    assert (rims, rim_drops) == (41650, 57)
     print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
     # Neo-traditional C's saddle starts at the outer face, so it no longer
     # covers the shared-rake samples taken just past the wall centreline.
@@ -786,7 +787,8 @@ def main():
     # Band rays change by -112 (suburban_garage_a -45, suburban_1990s_b -3,
     # neo_traditional_d -64). Both rosters include the updated traced cases.
     # Raised-ranch fits add (2178, 162, 162, 2990) in both rosters.
-    assert totals == ((169221, 37104, 35016, 30308) if args.full else (67668, 16248, 15423, 30308))
+    # Raised-ranch B adds 27 wall rays and removes 14 band rays across its fits.
+    assert totals == ((169248, 37104, 35016, 30294) if args.full else (67695, 16248, 15423, 30294))
     # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
     # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
     # from its shorter cross roof. They lose 220 lap-rim triangles: -244 from
@@ -808,7 +810,8 @@ def main():
     # The garage B gable finishes add 76 lap-wall triangles per case over
     # six cases. The dormer cladding break adds two per fit on neo-traditional B.
     # Raised-ranch fits add (360, 0, 16900, 432).
-    expected = (4947, 0, 167501, 4538)
+    # Raised-ranch B adds 18 corner rays, 600 lap-wall and 48 lap-rim triangles.
+    expected = (4965, 0, 168101, 4586)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

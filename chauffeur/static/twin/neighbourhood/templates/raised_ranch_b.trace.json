@@ -82,16 +82,8 @@
           1.5
         ],
         [
-          25,
-          1.5
-        ],
-        [
-          25,
-          0
-        ],
-        [
           50.8,
-          0
+          1.5
         ],
         [
           50.8,
@@ -113,8 +105,16 @@
           0
         ],
         [
-          50.8,
+          25,
           0
+        ],
+        [
+          25,
+          1.5
+        ],
+        [
+          50.8,
+          1.5
         ],
         [
           50.8,
@@ -140,16 +140,8 @@
           1.5
         ],
         [
-          25,
-          1.5
-        ],
-        [
-          25,
-          0
-        ],
-        [
           50.8,
-          0
+          1.5
         ],
         [
           50.8,
@@ -171,8 +163,16 @@
           0
         ],
         [
-          50.8,
+          25,
           0
+        ],
+        [
+          25,
+          1.5
+        ],
+        [
+          50.8,
+          1.5
         ],
         [
           50.8,
@@ -187,12 +187,6 @@
   ],
   "wall_faces": {
     "main-w0": {
-      "right": {
-        "id": "board_and_batten",
-        "color": "#3c5894"
-      }
-    },
-    "main-w1": {
       "right": {
         "id": "board_and_batten",
         "color": "#3c5894"
@@ -220,7 +214,7 @@
         "window_type": "slider"
       }
     ],
-    "main-w2": [
+    "main-w0-1": [
       {
         "id": "front-entry",
         "kind": "door",
@@ -270,11 +264,13 @@
         "sill": 3.7,
         "head": 7,
         "window_type": "slider"
-      },
+      }
+    ],
+    "upper-w2": [
       {
         "id": "front-picture",
         "kind": "window",
-        "at": 41,
+        "at": 16,
         "width": 9,
         "sill": 2.25,
         "head": 7,
@@ -282,11 +278,11 @@
         "panels": 3
       }
     ],
-    "main-w3": [
+    "main-w1": [
       {
         "id": "estimate-main-w3",
         "kind": "window",
-        "at": 17,
+        "at": 15.5,
         "width": 6,
         "sill": 1.25,
         "head": 4.55,
@@ -296,7 +292,7 @@
       {
         "id": "garage-service",
         "kind": "door",
-        "at": 5,
+        "at": 3.5,
         "width": 3,
         "sill": 0,
         "head": 7,
@@ -305,7 +301,7 @@
         "why": "Estimated non-street garage access."
       }
     ],
-    "main-w4": [
+    "main-w2": [
       {
         "id": "estimate-main-w4",
         "kind": "window",
@@ -327,7 +323,7 @@
         "why": "Estimated rear patio access."
       }
     ],
-    "main-w5": [
+    "main-w3": [
       {
         "id": "estimate-main-w5",
         "kind": "window",
@@ -339,11 +335,11 @@
         "why": "Estimated from the front window units."
       }
     ],
-    "upper-w1": [
+    "upper-w3": [
       {
         "id": "estimate-upper-w1",
         "kind": "window",
-        "at": 17,
+        "at": 15.5,
         "width": 6,
         "sill": 3.7,
         "head": 7.05,
@@ -351,7 +347,7 @@
         "why": "Estimated from the front window units."
       }
     ],
-    "upper-w2": [
+    "upper-w4": [
       {
         "id": "estimate-upper-w2",
         "kind": "window",
@@ -363,7 +359,7 @@
         "why": "Estimated from the front window units."
       }
     ],
-    "upper-w3": [
+    "upper-w5": [
       {
         "id": "estimate-upper-w3",
         "kind": "window",
@@ -383,14 +379,24 @@
       "kind": "gable",
       "rect": [
         0,
-        0,
+        1.5,
         50.8,
-        31
+        29.5
       ],
       "ridge": "x",
-      "plate": 18.75,
+      "plate": 19.25,
       "pitch": 4,
       "overhang": 2,
+      "edges": [
+        {
+          "overhang_ft": 3.5
+        },
+        {},
+        {
+          "overhang_ft": 3.5
+        },
+        {}
+      ],
       "pitch_source": "photos"
     }
   ],
@@ -402,29 +408,30 @@
       "polygon": [
         [
           25,
-          -3.5
+          -2.0
         ],
         [
           31.8,
-          -3.5
+          -2.0
         ],
         [
           31.8,
-          0.12
+          1.25
         ],
         [
           25,
-          0.12
+          1.25
         ]
       ],
       "foundation": {
-        "type": "solid"
+        "type": "solid",
+        "lip_in": 0
       },
       "stairs": [
         {
           "at": [
             28.5,
-            -3.5
+            -2.0
           ],
           "width_ft": 5.5,
           "riser_in": 8,
@@ -461,6 +468,33 @@
     }
   ],
   "estimates": [
-    "The connected lower loop carries both garage doors and the living walls, so the generic derivation would classify the whole floor as garage. Side and rear windows reuse the front slider units by hand, with estimated patio and garage access."
-  ]
+    "The connected lower loop carries both garage doors and the living walls, so the generic derivation would classify the whole floor as garage. Side and rear windows reuse the front slider units by hand, with estimated patio and garage access.",
+    "Both roof plate lines move inward 1.5 ft and rise 0.5 ft at a 4/12 slope. Deeper eave overhangs keep both roof planes and fascia lines in place while the right gable starts at the recessed wall."
+  ],
+  "wall_segments": {
+    "main-w0": [
+      {
+        "from": [
+          0,
+          1.5
+        ],
+        "to": [
+          25,
+          1.5
+        ],
+        "exterior": true
+      },
+      {
+        "from": [
+          25,
+          1.5
+        ],
+        "to": [
+          50.8,
+          1.5
+        ],
+        "exterior": true
+      }
+    ]
+  }
 }
