@@ -14,7 +14,7 @@ os.environ['CHAUFFEUR_DATA_DIR'] = tempfile.mkdtemp(prefix='chauffeur_wall_check
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from services import twin_build as tb, twin_drawn_walls as drawn, twin_edit, twin_model, twin_model_ops, twin_store as ts
-from services.twin_wall_check import BREAK_JOINT, RESTORE_DELETED
+from services.twin_wall_check import BREAK_JOINT, FLAG_SOURCE, RESTORE_DELETED
 from test_twin_build import Reader, _Crash, _fresh, _pdf
 from test_twin_wall_check import floor, row, wall
 
@@ -526,6 +526,111 @@ def test_refused_step_keeps_three_rooms_closed_on_reread():
                            for f in house['flags']), house['flags']
 
 
+def test_off_square_branch_keeps_three_rooms_closed_on_reread():
+    for start, offset, target, at_start, stepped in (
+        (0, .03, 9.8, False, True),
+        (24, .03, 9.8, False, True),
+        (24, .03, 12.2, True, True),
+        (0, .47, 12.2, False, False),
+    ):
+        _, pixel = _sheet()
+        read = wall('read', (0, 11), (30, 11))
+        branch = wall('branch', (17 + offset, start), (17, 11))
+        left, right = (target, 11) if at_start else (11, target)
+        ink = _ink(pixel, ((0, left), (17, left)), ((17, right), (30, right)),
+                   (branch['from'], branch['to']))
+
+        with patch.object(drawn, 'find', return_value=ink):
+            for repeat in range(3):
+                _start(FloorReader(pixel, [read, branch]))
+                house = _house()
+                case = (start, offset, target, repeat)
+                assert len(house['rooms']) == 3, (case, house['rooms'], house['flags'])
+                parts = _run_portions()
+                levels = sorted({(w['from'][1], w['to'][1]) for w in parts})
+                assert levels == (sorted([(left, left), (right, right)]) if stepped else [(11, 11)]), (
+                    case, parts)
+                assert not any(f['text'] == twin_model.NOT_CLOSED for f in house['flags']), (
+                    case, house['flags'])
+                flags = [f['text'] for f in house['flags'] if f.get('source') == FLAG_SOURCE]
+                assert flags == ([] if stepped else [BREAK_JOINT]), (case, flags)
+
+
+def test_two_branches_share_one_step_without_publishing_a_sliver():
+    cases = [(17, 11, target, upper, lower, 3)
+             for target in (9.8, 12.2)
+             for upper, lower in ((.03, .03), (.03, 0), (0, .03), (.03, -.03))]
+    # The longer drawn part can pull the whole run over before it gets split.
+    cases.append((18, 9.7, 11, -.06, -.13, 1))
+    for cut, left, right, upper_lean, lower_lean, reads in cases:
+        for reverse in (False, True):
+            _, pixel = _sheet()
+            walls = [wall('read', (0, 11), (30, 11)),
+                     wall('upper', (cut + upper_lean, 24), (cut, 11)),
+                     wall('lower', (cut + lower_lean, 0), (cut, 11))]
+            ink = _ink(pixel, ((0, left), (cut, left)), ((cut, right), (30, right)),
+                       *((w['from'], w['to']) for w in walls[1:]))
+            with patch.object(drawn, 'find', return_value=ink):
+                for repeat in range(reads):
+                    _start(FloorReader(pixel, walls[::-1] if reverse else walls))
+                    house = _house()
+                    case = (cut, left, right, upper_lean, lower_lean, reverse, repeat)
+                    parts = _run_portions()
+                    levels = {(round(w['from'][1], 7), round(w['to'][1], 7)) for w in parts}
+                    assert levels == {(left, left), (right, right)}, (case, parts)
+                    assert len(house['rooms']) == 4, (case, house['rooms'])
+                    flags = [f for f in house['flags']
+                             if f.get('source') == FLAG_SOURCE or f['text'] == twin_model.NOT_CLOSED]
+                    assert not flags, (case, flags)
+
+
+def test_two_steps_survive_a_nearby_branch_tip():
+    for levels in ((9.8, 10.4, 11), (12.2, 11.6, 11)):
+        for offset_side in (0, 24):
+            for reverse in (False, True):
+                _, pixel = _sheet()
+                walls = [wall('read', (0, 11), (30, 11))]
+                for cut in (12, 21):
+                    for side in (0, 24):
+                        tip = cut + .03 if cut == 12 and side == offset_side else cut
+                        walls.append(wall(f'branch-{cut}-{side}', (cut, side), (tip, 11)))
+                spans = list(zip((0, 12, 21), (12, 21, 30), levels))
+                ink = _ink(pixel, *[((lo, y), (hi, y)) for lo, hi, y in spans],
+                           *((w['from'], w['to']) for w in walls[1:]))
+                with patch.object(drawn, 'find', return_value=ink):
+                    _start(FloorReader(pixel, walls[::-1] if reverse else walls))
+                house = _house()
+                case = (levels, offset_side, reverse)
+                parts = [w for w in _run_portions() if abs(w['from'][0] - w['to'][0]) > 1]
+                assert [(round(w['from'][1], 7), round(w['to'][1], 7)) for w in parts] == [
+                    (y, y) for y in levels], (case, parts)
+                flags = [f for f in house['flags']
+                         if f.get('source') == FLAG_SOURCE or f['text'] == twin_model.NOT_CLOSED]
+                assert len(house['rooms']) == 6 and not flags, (case, house['rooms'], flags)
+
+
+def test_step_adds_the_missing_half_of_a_crossing_wall():
+    for offset, lean in ((.02, .03), (.02, 0), (0, .03), (0, -.03), (.001, .03), (.001, -.03)):
+        for reverse in (False, True):
+            _, pixel = _sheet()
+            x = 17
+            read_x = x + offset
+            walls = [wall('read', (0, 11), (30, 11)),
+                     wall('upper', (read_x + lean, 24), (read_x, 11))]
+            ink = _ink(pixel, ((0, 11), (x, 11)), ((x, 9.8), (30, 9.8)),
+                       ((x, 24), (x, 11)), ((x, 0), (x, 11)))
+            with patch.object(drawn, 'find', return_value=ink):
+                _start(FloorReader(pixel, walls[::-1] if reverse else walls))
+            house = _house()
+            case = (offset, lean, reverse)
+            flags = [f for f in house['flags']
+                     if f.get('source') == FLAG_SOURCE or f['text'] == twin_model.NOT_CLOSED]
+            assert len(house['rooms']) == 4 and not flags, (case, house['rooms'], flags)
+            parts = [w for w in _run_portions() if abs(w['from'][0] - w['to'][0]) > 1]
+            assert [(round(w['from'][1], 7), round(w['to'][1], 7)) for w in parts] == [
+                (11, 11), (9.8, 9.8)], (case, parts)
+
+
 def test_reread_does_not_move_a_crossing_wall_through_a_persons_door():
     _, pixel = _sheet()
     host = wall('host', (15, 0), (15, 24))
@@ -887,6 +992,10 @@ def test_changed_registration_does_not_duplicate_the_step_connection():
 
 TESTS = (
     test_refused_step_keeps_three_rooms_closed_on_reread,
+    test_off_square_branch_keeps_three_rooms_closed_on_reread,
+    test_two_branches_share_one_step_without_publishing_a_sliver,
+    test_two_steps_survive_a_nearby_branch_tip,
+    test_step_adds_the_missing_half_of_a_crossing_wall,
     test_reread_does_not_move_a_crossing_wall_through_a_persons_door,
     test_reread_does_not_move_a_wall_through_a_door_in_its_branch,
     test_deleted_wall_protects_a_neighbour_only_where_the_read_covers_it,

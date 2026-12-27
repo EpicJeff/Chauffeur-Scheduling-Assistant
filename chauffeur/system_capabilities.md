@@ -1,6 +1,13 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1228 (2026-12-26).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1229 (2026-12-26).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1229 (2026-12-26, Python tests and free replays of four saved rebuilds of the owner's house, NOT device-verified): the interior wall check accepts a neighbour read slightly off square, and flags the right wall at a doorway.**
+
+- **Steps:** where a drawn wall steps at a T junction, the wall closing the gap may miss either end of the step by up to 0.05 ft, the same tolerance the joint pass uses. Before, a branch a hair off square refused a correct step. Rooms stay closed. Where two branches meet the step, one closes the gap and the other stops at its near end, so two slightly leaning branches do not leave a sliver of a room between them.
+- **Missing half:** when the read holds only one half of the wall crossing at a step and the drawing shows both, the other half is added even when the drawn line misses the step by up to 0.05 ft. Before, two rooms could merge.
+- **Doorways:** when a wall's opening would move onto another wall that also moves, the wall whose move causes the overlap by itself is the one held back and flagged. Before, the other wall could lose a correct move and get the flag.
+- **Existing houses do not change.** Generate the house again to have its walls checked.
 
 **v2.499.1228 (2026-12-26, node tests incl. template-set, wall-coverage, roof-drainage, coplanar and gable-detail gates over every traced template, plus template street bakes; manager look in Chrome with the real downloaded maps against the source photos; NOT device-verified): two raised ranch neighbours traced from real houses, and porch floors keep their own colour.**
 
