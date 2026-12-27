@@ -189,7 +189,7 @@ function eichlerCourt(source, body, fit) {
   const carrier=body.walls.find(w=>w.id===clerestory.wall);
   for(const u of [-.4,0,.4]){
    const x=carrier.from[0]+clerestory.at+clerestory.width*u;
-   assert.equal(hit(x,front-20,7.9,1,0)?.object.geometry.userData.slot.slot,'glass','clerestory is visible below its eave');
+   assert.equal(hit(x,front-20,(clerestory.sill+clerestory.head)/2,1,0)?.object.geometry.userData.slot.slot,'glass','clerestory is visible below its eave');
    assert.equal(hit(x,front-20,4,1,0)?.object.geometry.userData.slot.slot,'cladding','siding below the clerestory is blank');
   }
   const ridge=section.plate+(right-left)*section.pitch/24;

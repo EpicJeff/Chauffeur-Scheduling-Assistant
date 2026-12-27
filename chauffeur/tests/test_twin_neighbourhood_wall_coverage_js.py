@@ -790,7 +790,9 @@ def main():
     # neo_traditional_d -64). Both rosters include the updated traced cases.
     # Raised-ranch fits add (2178, 162, 162, 2990) in both rosters.
     # Raised-ranch B adds 27 wall rays and removes 14 band rays across its fits.
-    assert totals == ((171825, 37104, 35016, 31776) if args.full else (70272, 16248, 15423, 31776))
+    # Mid-century B removes 39 wall rays per case across three depth fits
+    # and two demo lots. Mid-century A contributes the same rays as before.
+    assert totals == ((171630, 37104, 35016, 31776) if args.full else (70077, 16248, 15423, 31776))
     # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
     # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
     # from its shorter cross roof. They lose 220 lap-rim triangles: -244 from

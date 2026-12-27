@@ -366,9 +366,19 @@
         "kind": "window",
         "at": 13.1,
         "width": 23.6,
-        "sill": 7.32,
-        "head": 8.48,
-        "window_type": "fixed"
+        "sill": 6.82,
+        "head": 7.98,
+        "window_type": "fixed",
+        "materials": {
+          "window_frame": {
+            "id": "painted_trim",
+            "color": "#64686b"
+          },
+          "casing": {
+            "id": "painted_trim",
+            "color": "#64686b"
+          }
+        }
       }
     ],
     "main-w2": [
@@ -579,11 +589,11 @@
       "edges": [
         {},
         {
-          "overhang_ft": 0.8
+          "overhang_ft": 1.48
         },
         {},
         {
-          "overhang_ft": 0.8
+          "overhang_ft": 1.48
         }
       ],
       "materials": {
@@ -651,6 +661,7 @@
     "The roof over the court continues over the hall. The sky opening beyond the front bay and the isolated white beam tails are omitted.",
     "The observed left wall is blank below its clerestory; the existing front opening excludes the wall from derivation.",
     "Board-and-batten approximates vertical grooves. Dark standing seam approximates the unseen flat covering. The court uses a low slab on the flat lot.",
+    "The gable side eaves extend over the flat roofs so the fascia closes the junction on both sides.",
     "Derived opening derived-patio-main-w5 on main-w5: rule, not photo evidence."
   ],
   "class": "L",

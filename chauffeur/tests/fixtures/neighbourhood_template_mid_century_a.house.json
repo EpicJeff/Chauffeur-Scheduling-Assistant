@@ -617,9 +617,19 @@
             "kind": "window",
             "at": 13.1,
             "width": 23.6,
-            "sill": 7.32,
-            "head": 8.48,
+            "sill": 6.82,
+            "head": 7.98,
             "window_type": "fixed",
+            "materials": {
+              "window_frame": {
+                "id": "painted_trim",
+                "color": "#64686b"
+              },
+              "casing": {
+                "id": "painted_trim",
+                "color": "#64686b"
+              }
+            },
             "wall": "main-w0"
           },
           {
@@ -880,11 +890,11 @@
               "edges": [
                 {},
                 {
-                  "overhang_ft": 0.8
+                  "overhang_ft": 1.48
                 },
                 {},
                 {
-                  "overhang_ft": 0.8
+                  "overhang_ft": 1.48
                 }
               ],
               "materials": {
@@ -1002,7 +1012,7 @@
       }
     }
   },
-  "size": 8715,
+  "size": 8846,
   "state": {
     "place": {
       "buildings": [
