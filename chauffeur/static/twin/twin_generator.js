@@ -7001,8 +7001,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const light = new THREE.RectAreaLight('#ffc98a', l.kind === 'recessed' ? 9 : 6, size, size);
       if (l.device) light.userData.bakedLampId = l.device;
       light.position.set(l.at[0], y, -l.at[1]); light.lookAt(l.at[0], y - 1, -l.at[1]);
-      light.userData.level = levelKey(l.level); light.userData.elevation = base + level.elevation; light.visible = false;
+      light.userData.level = levelKey(level.id); light.userData.elevation = base + level.elevation; light.visible = false;
       Object.assign(light.userData, activePiece);
+      light.userData.levelId = level.id;
+      light.userData.room = roomAt(b, level.id, l.at)?.id ?? l.room;
       local.lights.add(light); roomLights.push(light);
       const geometry = boxRect(-size / 2, -size / 2, size / 2, size / 2, 0, .05);
       const object = applyObject(new THREE.Mesh(geometry, fixture), l, { units: 1, id: `${b.id}:${l.id}` }); drafted(l);

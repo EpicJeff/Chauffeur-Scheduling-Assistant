@@ -27,7 +27,6 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mountEditorCamera } from './editor/camera_controls.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { buildTwin, buildingKey, buildOpeningPatch, buildStructurePatch, FT, PICK_LAYER, polygon, stairFloorGeometry, mergeStatic, contains, stairHoles, allPorches, boxGeometry } from './twin_generator.js';
-import { CANDELA } from './twin_light_math.js';
 import { installOpeningPatch } from './opening_patch.js';
 import { structurePatch, groundStructureScope, structurePreview, unionStructureScopes, installPatchCover, structureGuttersCovered, structurePorchesCovered } from './structure_patch.js';
 import { unseatedLamps, yardLampsMoved, equal as samePlacing } from './lamp_records.js';
@@ -553,7 +552,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   }
   let viewing = null;
   let shadowAutoUpdate;
-  let clock = null, previewIdle = null, timeTimer = null, timeLook = null, lastShadowUpdate = -Infinity;
+  let clock = null, previewIdle = null, timeTimer = null, timeLook = null, tierLook, shadowedLook, lastShadowUpdate = -Infinity;
   const ORTHO_HORIZON_DIRS = { front: [0, 0, -1], back: [0, 0, 1], left: [1, 0, 0], right: [-1, 0, 0] };
   const orthoBackgrounds = {
     front: new THREE.Color(), back: new THREE.Color(), left: new THREE.Color(), right: new THREE.Color(),
@@ -1216,7 +1215,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     ambient.intensity=state.unlit?0:(timeLook?.ambient ?? 1.8)+1.5*flash;
     cloudShadow.frame(performance.now()/1000);
     if(timeLook)timeLook.sun=timeLook.sunClear*cloudShadow.centre();
-    viewing?.update(performance.now());
+    if (viewing?.update(performance.now())) applyEveningLights();
     applyIndoorSky();
     view.levels?.draw();
     view.cars?.draw();
@@ -1283,8 +1282,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       date:clockNow(),sunAltDeg,enabled:touchEnabled,lawn:yardGroup?.userData.grass?.growsGrass ?? false,bearing:site.front_bearing_deg ?? 180,
       light:leafLight()});
     post?.setSun({sunDir,sunAltDeg,enabled:touchEnabled,transmittance:1-weatherHaze(view.weather)});
-    view.live?.draw();
     bakedViewer?.beforeRender();
+    view.live?.draw();
     twin?.updateGhosts();
     // Viewer level masks are static buffer ranges: apply them on visibility
     // changes/rebuilds. Only editor helpers need discovery after each draw.
@@ -3991,6 +3990,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           restoreSelection();
           group.userData.adoptParts?.({exposure: false});
           twin.groups.site.add(group); twin.yardGroup = group; yardGroup = group;
+          bakedViewer?.modelsChanged();
           applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan);
           syncStage(plan);
           freezeViewerMatrices(twin, {editor});
@@ -4097,6 +4097,18 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // Materials with no geometry (e.g. an empty polygon) still own requests.
     model.materials.forEach(m => { if (!keep.has(m) && !disposed.has(m)) { disposed.add(m); m.dispose(); } });
   }
+  // What the live meshes beside the baked ones are lit with.
+  function applyLookLights() {
+    if (!tierLook || state.unlit) return;
+    timeLook = shadowedLook && bakedViewer?.displayed && !bakedViewer.needsLowLight ? shadowedLook : tierLook;
+    scene.environmentIntensity = timeLook.environment;
+    sun.intensity = timeLook.sunClear; moon.intensity = timeLook.moon;
+    sun.color.setRGB(...timeLook.sunColor, THREE.SRGBColorSpace);
+    moon.color.setRGB(...timeLook.moonColor, THREE.SRGBColorSpace);
+    ambient.intensity = timeLook.ambient;
+    ambient.color.setRGB(...timeLook.skyFill); ambient.groundColor.setRGB(...timeLook.groundFill);
+    renderer3.toneMappingExposure = timeLook.exposure;
+  }
   function applyTimeLook(moved = false, forceSky = false, cheap = false) {
     if (drawingHeld) return;
     view.weather=currentWeather();lastWeather=weatherLightingKey(view.weather);
@@ -4132,19 +4144,16 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       moonDistanceKm:lunar.distance, siderealTime:localSiderealTime(date,located.lon),
       frontBearingDeg:located.front_bearing_deg, overcast, fog, extinction, latitude:located.lat, force:moved || forceSky});
     if (skyChanged) stageHaze.refresh();
-    timeLook = lookAt(solar.altitude * 180 / Math.PI, { altitude: lunar.altitude, fraction: illumination.fraction },
-      { shadows: settings.shadows, overcast, sunTransmittance:cloudShadow.centre(), zenith:cloudIrradiance.top, ground:sky.horizon([0,-1,0]).toArray(), nightBrightness });
+    const lookFor = shadows => lookAt(solar.altitude * 180 / Math.PI, { altitude: lunar.altitude, fraction: illumination.fraction },
+      { shadows, overcast, sunTransmittance:cloudShadow.centre(), zenith:cloudIrradiance.top, ground:sky.horizon([0,-1,0]).toArray(), nightBrightness });
+    tierLook = lookFor(settings.shadows);
+    // Baked light has its own shadows, so its day is High's, not Low's brighter fill.
+    shadowedLook = wantsBaked ? lookFor(true) : null;
     scene.background = sky.clearCube; scene.backgroundIntensity = 1;
     scene.environment = environment;
-    scene.environmentIntensity = timeLook.environment;
-    sun.intensity = timeLook.sunClear; moon.intensity = timeLook.moon;
-    sun.color.setRGB(...timeLook.sunColor, THREE.SRGBColorSpace);
-    moon.color.setRGB(...timeLook.moonColor, THREE.SRGBColorSpace);
-    ambient.intensity = timeLook.ambient;
-    ambient.color.setRGB(...timeLook.skyFill); ambient.groundColor.setRGB(...timeLook.groundFill);
-    renderer3.toneMappingExposure = timeLook.exposure;
+    applyLookLights();
     if (wantsBaked) {
-      bakedSky = {look: timeLook, sunDirection: sunDir, cloudTransmittance: cloudShadow.centre(),
+      bakedSky = {look: shadowedLook, sunDirection: sunDir, cloudTransmittance: cloudShadow.centre(),
         skyIrradiance: cloudIrradiance, overcast, fog, moonDirection: moonDir, moonFraction: illumination.fraction};
       bakedViewer?.light(bakedSky);
     }
@@ -4227,11 +4236,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         base: base(),
         status: bakedStatus || (() => {}), wake: () => { if (!view.looping) render(); },
         restoreContext: () => updateTime(false, true),
-        onPresentation(presented) {
-          view.bake?.setLightingVisible?.(!presented);
-          applyLights();
-        },
+        onPresentation: syncLowLighting,
+        onLowFallback: syncLowLighting,
         showBaked: () => !state.unlit,
+        canRebind: () => !plantsPending && !view.yardSettling,
       });
       if (bakedSky) bakedViewer.light(bakedSky);
       applyLights();
@@ -4347,34 +4355,47 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       disabledReason: editor && state.unlit ? 'Switch from Unlit to bake lighting' : '', parent: host?.dataset.bakeParent === 'true' });
     if (lightingHandover) bakeStarts++;
   }
+  function syncLowLighting() {
+    view.bake?.setLightingVisible?.(!bakedViewer?.displayed || bakedViewer.needsLowLight);
+    applyLookLights();
+    applyLights();
+  }
+  function roomLampIntensity(light) {
+    light.userData.intensity ??= light.intensity;
+    return state.unlit || liveLamps || !timeLook?.lamps ? 0 : light.userData.intensity;
+  }
+  function applyEveningLights() {
+    if (!bakedViewer || !twin) return;
+    const evening = [];
+    for (const light of twin.roomLights) {
+      const {level, levelId, room, buildingId, bakedLampId} = light.userData;
+      const intensity = roomLampIntensity(light) * (viewing?.levelLampAlpha(level) ?? 1);
+      if (intensity <= 0) continue;
+      const rgb = light.color.getRGB(new THREE.Color(), THREE.SRGBColorSpace).toArray().map(channel => channel * 255);
+      evening.push({ids: bakedLampId ? [bakedLampId] : [], rgb, room, level: levelId, building: buildingId,
+        position: light.getWorldPosition(new THREE.Vector3()), candela: intensity * light.width * light.height});
+    }
+    bakedViewer.evening(evening);
+  }
   function applyLights() {
     neighbourhood?.setNightGlow(state.unlit?0:(timeLook?.windowGlow??0)*view.emitterGain);
     if (!twin) return;
     const night = !!timeLook?.lamps;
-    const evening = bakedViewer ? [] : null;
+    const useLow = !bakedViewer?.displayed || bakedViewer.needsLowLight;
     twin.roomLights.forEach(l => {
       // Each lamp keeps its own intensity, so leaving Lights mode (even after a
       // rebuild in it) lights it again; visibility follows the shown levels.
-      l.userData.intensity ??= l.intensity;
-      const intensity = state.unlit || liveLamps || !night ? 0 : l.userData.intensity;
+      const intensity = roomLampIntensity(l);
       const shownIntensity = intensity * (viewing?.levelAlpha(l.userData.level) ?? 1);
-      if (evening && shownIntensity > 0) {
-        // Three's area-light intensity is luminance. Convert its on-axis
-        // output to the full-output legacy bake's candela units.
-        const rgb = l.color.getRGB(new THREE.Color(), THREE.SRGBColorSpace).toArray().map(channel => channel * 255);
-        evening.push({ids: l.userData.bakedLampId ? [l.userData.bakedLampId] : [], rgb,
-          position: l.getWorldPosition(new THREE.Vector3()), building: l.userData.buildingId, level: l.userData.levelId,
-          intensity: shownIntensity * l.width * l.height / CANDELA});
-      }
-      const realtime = bakedViewer?.displayed ? 0 : shownIntensity;
-      l.userData.viewingIntensity = bakedViewer?.displayed ? 0 : intensity;
+      const realtime = useLow ? shownIntensity : 0;
+      l.userData.viewingIntensity = useLow ? intensity : 0;
       if (pieceVisibility) pieceVisibility.setLightIntensity(l, realtime);
       else l.intensity = realtime;
       // Live lamps zero the intensity but keep visibility, so the shader's light
       // count never changes and the first tap on Lights recompiles nothing.
       l.visible = !editor || !!twin.groups.levels[l.userData.level]?.visible;
     });
-    if (evening) bakedViewer.evening(evening);
+    applyEveningLights();
     twin.root.traverse(o => { for (const m of o.material ? [].concat(o.material) : []) if (m.name === 'fixture' && !m.userData.fixtureModelGlow) m.emissiveIntensity = !liveLamps && night ? 2 : 0; });
   }
   if (new URLSearchParams(location.search).get('test') === '1') Object.assign(view, {

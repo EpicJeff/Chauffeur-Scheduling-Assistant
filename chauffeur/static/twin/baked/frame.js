@@ -823,7 +823,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         try {
             if (clock.due()) await clock.yield();
             const bound = await applyPoints(scene, plan, points, manifest.models || [], {
-                pause, positionReader,
+                pause, positionReader, receivers,
                 attributes: (node, material) => {
                     const nodeRich = targetReflections ? richKind(material, node.geometry) : null;
                     const names = attributes(node.geometry, 'model', material, nodeRich);

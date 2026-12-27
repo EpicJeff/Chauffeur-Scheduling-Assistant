@@ -15,7 +15,7 @@ for(const Type of [THREE.MeshStandardMaterial,THREE.MeshPhysicalMaterial]){
  const shader={uniforms:{},vertexShader:'#include <project_vertex>',fragmentShader:'#include <lights_fragment_end>'};
  m.onBeforeCompile(shader,{});assert.equal(hooks,1);assert.equal(shader.uniforms.mvBricks,shared.mvBricks);
  assert.equal((shader.fragmentShader.match(/uniform highp sampler3D mvBricks;/g)||[]).length,1);
- assert.ok(shader.fragmentShader.includes('if (vMvBrick > 0.5)'));assert.deepEqual(m.defaultAttributeValues.mvBrick,[0]);
+ assert.ok(shader.fragmentShader.includes('if (mvEnabled && vMvBrick > 0.5)'));assert.deepEqual(m.defaultAttributeValues.mvBrick,[0]);
  const c=m.clone();c.onBeforeCompile=m.onBeforeCompile;c.customProgramCacheKey=m.customProgramCacheKey;
  assert.equal(isModelLightMaterial(c),false,'clone ownership is not inherited from a copied key/hook');
  patchModelLighting(c,shared);const out={uniforms:{},vertexShader:'#include <project_vertex>',fragmentShader:'#include <lights_fragment_end>'};

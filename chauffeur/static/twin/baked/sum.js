@@ -35,7 +35,8 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
     const corrections = new Map();
     const tileRevisions = new Float64Array(index.length);
     const quickPasses = new Uint8Array(index.length);
-    const forced = new Set(), failed = new Set();
+    const forced = new Set(), failed = new Set(), recovering = new Set();
+    let progress = 0;
     // Undefined means unbuilt. A snapshot records the layers actually rendered.
     const snapshots = new Array(index.length);
     const counts = {tilesRebuilt: 0, steps: 0, batches: 0, restarts: 0,
@@ -222,9 +223,11 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         work.transfer = transfer;
         function received(pixels, failures) {
             if (signal.aborted) return;
+            progress++;
             const missing = new Set(failures);
             const currentAttempt = epoch === failureEpoch;
             if (currentAttempt) {
+                for (const {layer} of requests) if (!missing.has(layer)) recovering.delete(layer);
                 for (const id of missing) {
                     if (failed.has(id)) continue;
                     failed.add(id);
@@ -300,6 +303,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
                 gpu.compile().then(() => {
                     if (compilation !== compiling) return;
                     compiling.ready = true;
+                    progress++;
                     notify();
                 }, compileFailed);
             } catch (error) {
@@ -342,6 +346,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
                     offset < fillEnd && offset + count > fillStart);
             });
             counts.steps++;
+            progress++;
             work.transfer.offset += count;
             if (work.transfer.offset === contributions.length) {
                 work.transfer = null;
@@ -370,6 +375,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             if (changed || forced.has(tile)) queue(tile, direct?.busy);
         }
         counts.steps++;
+        progress++;
         counts.batches++;
         counts.tilesRebuilt += work.tiles.length;
         if (work.quick) {
@@ -444,11 +450,14 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         get ready() { return remaining === 0 && !disposed; },
         get settled() { return remaining === 0 && !disposed && !lost && !pending(); },
         get problems() { return [...failed]; },
+        get progress() { return progress; },
+        layerRecovered(id) { return !failed.has(id) && !recovering.has(id); },
         retry() {
             if (disposed) return;
             failureEpoch++;
             store.retry();
             for (const id of failed) {
+                recovering.add(id);
                 for (const tile of layerById.get(id)?.tiles ?? []) {
                     forced.add(tile);
                     queue(tile);

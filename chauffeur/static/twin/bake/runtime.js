@@ -178,7 +178,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   expectedKey = null, allowEmpty = false, onLight = null, background = null, forceRound = null, unattended = false, jobId = null, beginCommit, modelSource = null,
   api: request = (path, init) => fetch(base() + path, init) } = {}) {
   let retained = view.bake?.snapshot?.();
-  const lightingVisible = {value: !view.bakedViewer?.displayed};
+  const lightingVisible = {value: !view.bakedViewer?.displayed || !!view.bakedViewer.needsLowLight};
   // A fetch that rejects is the network being away, which the poll rides out in silence.
   const offline = new WeakSet();
   let networkOffline = false;

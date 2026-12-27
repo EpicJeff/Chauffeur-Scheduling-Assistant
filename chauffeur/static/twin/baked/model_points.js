@@ -530,7 +530,7 @@ function meshHash(geometryHash, matrix) {
     return hash.key();
 }
 
-export async function walkModelParts(root, plan, {pause, clock = budget(pause), positionReader} = {}) {
+export async function walkModelParts(root, plan, {pause, clock = budget(pause), positionReader, receivers} = {}) {
     const placed = new Set(placedCopies(plan).map(copy => copy.id));
     const robots = new Set();
     const proposed = new Set();
@@ -583,18 +583,21 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause), 
             }
             return;
         }
-        const geometry = node.geometry;
+        // In the viewer the drawn mesh carries Low's charts. Which triangles
+        // are model parts follows the baked layout's own charts.
+        const receiver = receivers?.get(node), geometry = receiver ?? node.geometry;
         if (node.isMesh && geometry?.attributes.position && !node.layers.isEnabled(31) && !node.layers.isEnabled(SOURCE_LAYER)
             && !d.solarConduit && !d.solarConduitHalo) {
             const total = countOf(geometry);
             const first = geometry.drawRange.start, last = Math.min(total, first + geometry.drawRange.count);
-            const entries = d.snapRanges || geometry.userData.snapRanges || [];
+            const entries = (receiver ? null : d.snapRanges) || geometry.userData.snapRanges || [];
             const material = bakeAuthoredMaterial(root, node) || node.material;
             const fallback = moving || frameFallback(node, null, {pointWalk: true});
             const reason = materialSkip(material, node) || fallback;
             const mirrored = node.matrixWorld.determinant() < 0;
             const readPosition = positionReader?.(node, geometry.attributes.position);
-            const area = hasChartAttributes(geometry) ? triangleArea(geometry, node.matrixWorld, readPosition) : null;
+            const area = (!receivers || receiver) && hasChartAttributes(geometry)
+                ? triangleArea(geometry, node.matrixWorld, readPosition) : null;
             let rangeIndex = 0;
             for (let start = first; start < last;) {
                 while (entries[rangeIndex]?.start + entries[rangeIndex]?.count <= start) rangeIndex++;
@@ -976,9 +979,9 @@ async function litGeometry(part, saved, first, clock, attributeNames) {
 
 // Split and ranged parts own their positions. The caller drawing them applies
 // row visibility and can supply a reader for source buffers masked in place.
-export async function applyPoints(root, plan, file, models, {pause, attributes, positionReader} = {}) {
+export async function applyPoints(root, plan, file, models, {pause, attributes, positionReader, receivers} = {}) {
     const clock = budget(pause);
-    const {copies, alternates, unowned, malformed, problems} = await walkModelParts(root, plan, {clock, positionReader});
+    const {copies, alternates, unowned, malformed, problems} = await walkModelParts(root, plan, {clock, positionReader, receivers});
     const lit = [], unlit = problems.map(({copy, reason}) => ({id: copy, reason}));
     const byId = new Map(models.map(model => [model.id, model]));
     const ids = new Set([...byId.keys(), ...copies.keys()]);

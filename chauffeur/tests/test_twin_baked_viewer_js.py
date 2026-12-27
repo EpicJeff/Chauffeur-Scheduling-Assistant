@@ -3,11 +3,13 @@ import sys
 from base64 import b64encode
 
 from test_twin_baked_layout_js import ROOT, run
+from test_twin_baked_sum_js import SCRIPT as SUM_SCRIPT
 from twin_editor_dom import PRELUDE, run_node
 
 
 SCRIPT = r"""
 const {createBakedViewer, bakedStatus} = await baked('viewer');
+const {Vector3} = await import(file('static/vendor/three-r187/three.module.js'));
 const {viewerQuality, pickTier} = await import(file('static/twin/twin_tiers.js'));
 const search = value => new URLSearchParams(value);
 assert.equal(viewerQuality(search('tier=low'), 'baked'), 'low');
@@ -17,6 +19,8 @@ assert.equal(viewerQuality(search(''), 'bogus'), null);
 assert.notEqual(pickTier(search('tier=baked')), 'baked');
 
 const calls = [], messages = [], events = new EventTarget(), root = {name: 'house'};
+const receiver = () => ({geometry:{attributes:{position:{}}}});
+let meshes = [receiver()], layoutReads = 0, steps = 0, advancing = false, recovered = false;
 const faults = {};
 let hidden = true, complete = false, allowBaked = true, lampRGB, outstanding = 0, clock = 0, manifestKey = 'key';
 Object.defineProperty(globalThis, 'performance', {value: {now: () => clock}, configurable: true});
@@ -51,6 +55,7 @@ const loader = createBakedViewer({
     api: async (path, {signal}) => {
         assert(!signal.aborted);
         calls.push(path);
+        if (faults.hold) await faults.hold;
         if (faults.wait) await new Promise((_, reject) =>
             signal.addEventListener('abort', () => reject(signal.reason), {once: true}));
         if (faults.fetch) throw Error('offline');
@@ -59,24 +64,30 @@ const loader = createBakedViewer({
             arrayBuffer: async () => new ArrayBuffer(1)};
     },
     modules: {
+        drawnBakedReceivers: () => meshes,
         validateBaked: manifest => manifest, lightSumSupported: () => !faults.gpu,
-        async loadBakedAtlas(node, key, {withPieces}) {
+        async loadBakedAtlas(node, key, {withPieces, layoutData}) {
             assert.equal(node, root);
             assert.equal(key, 'layout');
             withPieces(() => assert.equal(hidden, false));
             calls.push('layout');
+            if (!layoutData) layoutReads++;
             return faults.absent ? null : {missing: faults.missing ? [{vertices: 2}] : [],
-                matchedVertices: 100, source: 'current'};
+                matchedVertices: 100, source: 'current', layoutData: layoutData ?? {key}};
         },
         releaseBakedAtlas() { calls.push('release'); },
         async loadPoints(bytes, {signal}) { assert(!signal.aborted); calls.push('points'); return new Map(); },
         createTileStore: () => own('store', {}),
         createDaylight: () => own('day', {ready: true, settled: true, step() { calls.push('day'); }}),
-        createLightSum({store}) {
+        createLightSum({store, manifest}) {
+            let progress = 0;
             const sum = own('sum', {
-                get settled() { return complete; }, get problems() { return faults.tile ? [faults.tile] : []; },
+                get settled() { return complete; }, get problems() {
+                    return faults.oldSky === manifest.key ? ['sky'] : faults.tile ? [faults.tile] : [];
+                },
+                get progress() { return progress; }, layerRecovered: () => recovered,
                 retry() { calls.push('retry lamp'); if (!faults.offline) delete faults.tile; },
-                step({moving}) { calls.push(moving ? 'moving sum' : 'sum'); return !complete; },
+                step({moving}) { steps++; if (advancing) progress++; calls.push(moving ? 'moving sum' : 'sum'); return !complete; },
                 setLamp(id, rgb) { (lampRGB ??= new Map()).set(id, rgb); },
             });
             const dispose = sum.dispose;
@@ -140,6 +151,100 @@ loader.step({still:false});
 assert.equal(loader.status().key, 'replacement');
 assert.equal(outstanding, 6);
 
+// A broken replacement must leave the displayed job and its source masks alone.
+for (const failure of ['noBake', 'absent', 'gpu', 'fetch', 'wait']) {
+    manifestKey = 'broken-' + failure;
+    faults[failure] = true;
+    const updating = loader.rebuild({root, plan: {}, key: failure === 'noBake' ? undefined : manifestKey});
+    if (failure === 'wait') [...retryTimers.values()].find(timer => timer.delay === 120000).run();
+    await updating;
+    assert.equal(loader.status().key, 'replacement', failure);
+    assert.equal(loader.displayed, true, failure);
+    assert.equal(outstanding, 6, failure);
+    delete faults[failure];
+}
+manifestKey = 'replacement';
+
+// The yard was replaced under the same root. Reuse the decoded layout and
+// keep the old frame displayed while Low lights the replacement mesh.
+const beforeMeshes = layoutReads;
+meshes = [meshes[0], receiver()];
+const scopedPlan = {site:{}, buildings:[{id:'b', levels:[{id:'l', elevation:0, ceiling:8}], rooms:[
+    {id:'hall', level:'l', polygon:[[-1,-1],[1,-1],[1,1],[-1,1]]},
+    {id:'bedroom', level:'l', polygon:[[1,-1],[4,-1],[4,1],[1,1]]},
+]}]};
+complete = false;
+await loader.rebuild({root, plan: scopedPlan, key: manifestKey});
+assert(loader.displayed && loader.needsLowLight && loader.status().updating);
+assert.equal(layoutReads, beforeMeshes);
+advancing = true;
+for (let i = 0; i < 1300; i++) {
+    clock += 100;
+    if (i % 20 === 0) loader.light({clock: `replacement-${i}`});
+    const before = steps;
+    loader.step({still:false});
+    assert(steps - before <= 1, 'a moving frame has one sum slice');
+}
+assert(loader.displayed && loader.status().updating, 'progress avoids the timeout at 10 fps');
+advancing = false;
+complete = true;
+loader.step({still:true});
+loader.step({still:true});
+assert(loader.displayed && !loader.needsLowLight);
+
+// An anonymous hall light cannot reach a marker in the next room.
+const fixture = {...lamp('media_player.tv', [255,255,255], 0), position:new Vector3(.8, 1, 0),
+    marker:{device_id:'media_player.tv', building:'b', level:'l', room:'bedroom'},
+    emitter:{shape:'point', entity_id:'media_player.tv', output_lm:400 * Math.PI, output_fraction:1,
+        position:[.8,1,0], range:18}};
+loader.lamps([fixture], () => false);
+const evening = {ids:[], rgb:[255,255,255], candela:9 * .6 * .6, position:new Vector3(0,1,0),
+    building:'b', level:'l', room:'hall'};
+loader.evening([evening]);
+assert.deepEqual(lampRGB.get('media_player.tv'), [0,0,0]);
+loader.evening([{...evening, room:'bedroom'}]);
+assert(Math.abs(lampRGB.get('media_player.tv')[0] - .0324) < 1e-12,
+    'a 100 cd authored layer at .0324 matches 3.24 cd from the High recessed lamp');
+layers[0].glow = {bulbs:[{position:[.8,1,0]}]};
+loader.lamps([], () => false);
+loader.evening([evening]);
+assert.deepEqual(lampRGB.get('media_player.tv'), [0,0,0], 'a stored bulb cannot light an adjoining room');
+loader.evening([{...evening, room:'bedroom'}]);
+assert(Math.abs(lampRGB.get('media_player.tv')[0] - .081) < 1e-12, 'a stored bulb in the same room can match');
+delete layers[0].glow;
+loader.evening([]);
+
+// An error belonging to the shown bake can restore Low while its successor runs.
+manifestKey = 'after-missing-sky';
+await loader.rebuild({root, plan: {}, key: manifestKey});
+faults.oldSky = 'replacement';
+complete = false;
+loader.light({clock:'read another sky'});
+for (let i = 0; i < 4 && loader.displayed; i++) loader.step({still:false});
+assert.equal(loader.displayed, false);
+assert.equal(loader.status().state, 'loading');
+assert.equal(outstanding, 6, 'the successor still owns its resources');
+delete faults.oldSky;
+complete = true;
+loader.step({still:false});
+assert.equal(loader.status().key, 'after-missing-sky');
+
+let releaseRead;
+faults.hold = new Promise(resolve => { releaseRead = resolve; });
+manifestKey = 'after-context-loss';
+const preparing = loader.rebuild({root, plan: {}, key: manifestKey});
+events.dispatchEvent(new Event('webglcontextlost', {cancelable:true}));
+assert.equal(outstanding, 0);
+delete faults.hold;
+releaseRead();
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.equal(outstanding, 0, 'the replacement waits to allocate GPU resources');
+events.dispatchEvent(new Event('webglcontextrestored'));
+await preparing;
+loader.step({still:false});
+assert.equal(loader.status().key, manifestKey);
+assert.equal(calls.filter(path => path === 'api/house/baked/' + manifestKey).length, 1);
+
 // Thirty frames a second through ten minutes of an idle orbit.
 const reflects = calls.filter(call => call === 'reflection').length;
 for (let i = 0; i < 18000; i++) {
@@ -166,11 +271,17 @@ assert.equal(retryRows()[0].delay, 10000);
 delete faults.offline;
 visibility.hidden = false;
 visibility.dispatchEvent(new Event('visibilitychange'));
+complete = false;
+loader.step({still:false});
+assert.equal(loader.status().state, 'partial', 'retry alone has not read the lamp');
+recovered = true;
 loader.step({still:false});
 assert.equal(loader.status().state, 'ready');
+complete = true;
 assert(calls.includes('retry lamp'));
 assert.equal(retryRows().length, 0);
 
+loader.clear();
 for (const failure of ['noBake', 'absent', 'gpu', 'fetch']) {
     faults[failure] = true;
     await loader.rebuild({root, plan: {}});
@@ -214,7 +325,12 @@ console.log('Baked viewer lifecycle passed');
 """
 
 
-MOUNT = r"""
+CPU_RENDERER = (
+    "const THREE = await import('three'); const {Color, Vector4} = THREE;\n"
+    + SUM_SCRIPT[SUM_SCRIPT.index('function packedStep'):SUM_SCRIPT.index('const shape')]
+)
+
+MOUNT = CPU_RENDERER + r"""
 const loaded = [];
 registerHooks({load(url, ctx, next) {
     if (url.includes('/static/twin/')) loaded.push(url);
@@ -271,6 +387,20 @@ assert.equal(viewer.bakedViewer.status().state, 'low', 'mountTwin provides the l
 assert.equal(viewer.lightingStatus().step, 'empty');
 assert(importedBaked());
 assert(fetchPaths.includes('/test-ingress/api/house/baked'));
+{
+    // Baked light has shadows, so its sun and fill are High's. The live scene
+    // keeps Low's brighter fill until Baked is on screen.
+    const given = [], real = viewer.bakedViewer.light;
+    viewer.bakedViewer.light = sky => { given.push(sky); real(sky); };
+    viewer.setTime('day');
+    const {look} = given.at(-1);
+    assert.equal(look.sunClear, 7);
+    const fill = () => viewer.scene.children.flatMap(node => node.isHemisphereLight ? [node.intensity] : [])[0];
+    const lowFill = fill();
+    assert(look.ambient < lowFill / 2, `${look.ambient} against ${lowFill}`);
+    viewer.setTime('now');
+    viewer.bakedViewer.light = real;
+}
 location.search = '?test=1&tier=low';
 const low = await mount({viewer:true, bake:false});
 const {bakedAtlas, captureBakedReceivers, loadBakedAtlas, saveBakedAtlas, storedLayoutKey} =
@@ -413,6 +543,7 @@ console.log('Demo layout keys and pages', JSON.stringify({
 const {mountModes} = await import(file('static/twin/live/modes.js'));
 const {bakeLights} = await import(file('static/twin/bake/runtime.js'));
 const {createBakedViewer} = await import(file('static/twin/baked/viewer.js'));
+const {createLightSum} = await import(file('static/twin/baked/sum.js'));
 const room = input.plan.buildings[0].rooms[0], house = input.plan.buildings[0];
 const controlsHost = document.createElement('div');
 controlsHost.id = 'twin-controls';
@@ -427,6 +558,18 @@ viewer.plan.site.fire_pit = [
     {id:'pit-1', at:[12, 4], radius:2, entity:'switch.fire'},
     {id:'pit-2', at:[16, 4], radius:2, entity:'switch.fire'},
 ];
+const {buildFirePit, fireFlameMaterial} = await import(file('static/twin/fire_pits.js'));
+const fireGroup = new THREE.Group();
+fireGroup.scale.setScalar(.3048);
+viewer.scene.add(fireGroup);
+const fireMaterials = new Map();
+const firePlain = (name, color, extra = {}) => {
+    if (!fireMaterials.has(name)) fireMaterials.set(name, extra.fireShader ? fireFlameMaterial() :
+        new THREE.MeshStandardMaterial({name,color,...extra}));
+    return fireMaterials.get(name);
+};
+for (const pit of viewer.plan.site.fire_pit) buildFirePit(fireGroup, pit, 0,
+    {id:'fire_pit:' + pit.id, plain:firePlain, mat:() => new THREE.MeshStandardMaterial(), tier:'low'});
 const states = Object.fromEntries([...markers.map(marker => [marker.entity_id,{state:'on',attributes:{}}]),
     ['light.trim',{state:'on',attributes:{}}], ['switch.fire',{state:'on',attributes:{}}]]);
 const lights = bakeLights(liveLayout, viewer.houseRoot, viewer.plan);
@@ -434,26 +577,36 @@ const shared = lights.find(lamp => lamp.members?.includes('d0'));
 assert.deepEqual(shared.members, ['d0', 'd0|light.trim']);
 assert.equal(lights.find(lamp => lamp.device === 'switch.fire').emitters.length, 2);
 const sumRGB = new Map(), visibleLow = [];
-let requests = 0, stable = false;
+let requests = 0, reads = 0, lampUpdates = 0, modeUpdates = 0;
+const sumRenderer = new CpuRenderer();
 const actual = createBakedViewer({
-    renderer: viewer.renderer3, scene: viewer.scene, camera: () => viewer.camera, status() {}, wake() {},
+    renderer: sumRenderer, scene: viewer.scene, camera: () => viewer.camera, status() {}, wake() {},
     onPresentation: shown => visibleLow.push(!shown),
-    api: async () => Response.json({key:'mode-check', layout:'layout',
-        layers:lights.map((lamp,i) => ({id:`lamp-${i}`, lamp:lamp.device, kind:'lamp'}))}),
+    api: async () => Response.json({key:'mode-check', layout:'layout', pages:1, page:64,
+        layers:lights.map((lamp,i) => ({id:`lamp-${i}`, lamp:lamp.device, kind:'lamp', scale:1, tiles:[0]}))}),
     modules: {
         validateBaked: manifest => manifest, lightSumSupported: () => true,
-        loadBakedAtlas: async () => ({source, matchedVertices:1, missing:[]}), releaseBakedAtlas() {},
-        sourceKey: () => source, createTileStore: () => ({dispose() {}}),
-        createLightSum: () => ({get settled() { return stable; }, problems:[], step() { return !stable; },
-            setLamp: (id, rgb) => sumRGB.set(id, rgb), dispose() {}}),
-        createDaylight: () => ({ready:true, settled:true, dispose() {}}),
+        loadBakedAtlas: async () => ({source, matchedVertices:1, missing:[], pages:1, page:64}), releaseBakedAtlas() {},
+        sourceKey: () => source,
+        createTileStore: () => ({want() {}, dispose() {}, stats:() => ({reads}), async tiles() {
+            reads++;
+            return {pixels:new Uint8Array(64 * 2048 * 4).fill(200), failed:[]};
+        }}),
+        createLightSum(options) {
+            const sum = createLightSum(options), setLamp = sum.setLamp;
+            sum.setLamp = (id, rgb) => {lampUpdates++; sumRGB.set(id, rgb); setLamp(id, rgb);};
+            return sum;
+        },
+        createDaylight: () => ({ready:true, settled:true, dispose() {}, stats() {}}),
         createBakedGlow: () => ({setLamps() {}, update() {}, dispose() {}}),
-        createReflections: () => ({apply() {}, request() { requests++; }, step() { return false; }, dispose() {}}),
-        createBakedFrame: () => ({apply:async () => {}, setLight() {}, hasState:() => true,
-            beforeRender() {}, setPresented() {}, dispose() {}}),
+        createReflections: () => ({apply() {}, request() { requests++; }, step() { return false; }, dispose() {}, stats() {}}),
+        createBakedFrame: () => ({apply:async () => {}, setLight() {}, hasState:() => true, hasChangedModels:() => false, sourceNodes:() => [],
+            beforeRender() {}, setPresented() {}, dispose() {}, stats() {}}),
         daylightLook: () => ({apply() {}}),
     },
 });
+const sendLamps = actual.lamps;
+actual.lamps = (...args) => {modeUpdates++; return sendLamps(...args);};
 Object.defineProperty(viewer, 'bakedViewer', {configurable:true, value:actual});
 const live = {layout: () => liveLayout, peek: () => states, stale: () => false, looks: () => ({}),
     subscribe: () => () => {}};
@@ -466,13 +619,33 @@ viewer.scene.traverse(node => { if (node.userData.lightWash) wash = node; });
 assert(wash.parent.visible && wash.material.opacity > 0, 'Low still washes overflow lamps while loading');
 assert.equal(sumRGB.get(shared.device)[0], 2);
 assert.equal(sumRGB.get('switch.fire')[0], 1, 'multi-source fire uses the normalized level');
-stable = true;
-actual.step({still:false});
+for (let i = 0; i < 40 && !actual.displayed; i++) {
+    actual.step({still:false});
+    await Promise.resolve();
+}
+assert(actual.displayed);
 mode.draw();
 assert.equal(wash.material.opacity, 0, 'Baked lamp membership clears the wash on presentation');
 assert.deepEqual(visibleLow, [false]);
 const beforeFlicker = requests;
-for (let i = 0; i < 60; i++) mode.draw();
+const beforeUpdates = [lampUpdates, modeUpdates];
+const beforeSum = actual.stats().sum;
+const originalClock = performance.now;
+let fireClock = originalClock.call(performance), flame;
+viewer.scene.traverse(node => {if (node.userData.fireFlame && node.visible) flame ??= node;});
+assert(flame, 'the running fire has its own animated material');
+const beforeTime = flame.material.uniforms.time.value;
+try {
+    Object.defineProperty(performance, 'now', {configurable:true, value:() => fireClock});
+    for (let i = 0; i < 600; i++) {
+        fireClock += 100;
+        mode.draw();
+        actual.step({still:false});
+    }
+} finally {delete performance.now;}
+assert.notEqual(flame.material.uniforms.time.value, beforeTime);
+assert.deepEqual([lampUpdates, modeUpdates], beforeUpdates, 'no sum mutations or lamp sync after the fire settles');
+assert.deepEqual(actual.stats().sum, beforeSum, '60 seconds at 10 fps adds no batch, restart or read');
 assert.equal(requests, beforeFlicker, 'fire flicker does not invalidate reflection captures');
 mode.setModes([]);
 actual.evening([{ids:['d0'], rgb:[255,201,138], intensity:.25}]);

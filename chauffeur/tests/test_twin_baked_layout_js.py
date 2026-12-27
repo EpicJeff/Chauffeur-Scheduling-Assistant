@@ -49,7 +49,7 @@ def check_layout_version():
         digest.update(name.encode() + b'\0' + (twin / name).read_text(encoding='utf-8').encode() + b'\0')
     layout = (twin / 'baked/layout.js').read_text(encoding='utf-8')
     version = layout.split("export const BAKED_LAYOUT_VERSION = '", 1)[1].split("'", 1)[0]
-    pinned = {'continuous-receivers-v1': '9e0ff425769a1cf8e526a7151a6ac7a66f9f24e05a2737d0821a4088ee156ab0'}
+    pinned = {'continuous-receivers-v1': '3875972d14b5bec77dcc6206b2fe69434399d88c3a98639d1d5815290ed23bfe'}
     assert pinned.get(version) == digest.hexdigest(), (
         'Layout inputs changed. If the result can change, raise BAKED_LAYOUT_VERSION in baked/layout.js '
         'and pin the new digest. For a behavior-preserving edit, refresh the digest for the current version.'
@@ -203,7 +203,14 @@ assert.equal(reads, 1);
 releaseBakedAtlas(stored.key);
 assert.deepEqual(await loadBakedAtlas(storedFixture(), stored.key, {api}), hit);
 assert.equal(reads, 2);
+const isolated = await loadBakedAtlas(storedFixture(), stored.key, {api, isolated:true});
 releaseBakedAtlas(stored.key);
+const newRoot = storedFixture();
+const liveGeometry = newRoot.children[0].geometry;
+const rebound = await loadBakedAtlas(newRoot, stored.key, {api, isolated:true, layoutData:isolated.layoutData});
+assert.equal(reads, 2, 'a retained decoded layout answers after the shared cache was cleared');
+assert.equal(newRoot.children[0].geometry, liveGeometry, 'the Low receiver stays installed');
+assert(rebound.receivers.get(newRoot.children[0]).getAttribute('uv3'));
 const pristine = storedFixture(), untouched = geometryOf(pristine);
 const warnings = [], originalWarn = console.warn;
 console.warn = (...args) => warnings.push(args);

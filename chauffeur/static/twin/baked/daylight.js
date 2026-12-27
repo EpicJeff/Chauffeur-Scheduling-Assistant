@@ -1710,7 +1710,7 @@ function buildSurfacePages(scene, manifest, receivers, positionReader) {
     };
 }
 
-async function buildVertexPages(scene, plan, points, manifest, receiverBox, coveredTiles) {
+async function buildVertexPages(scene, plan, points, manifest, receiverBox, coveredTiles, receivers) {
     const {page, pages, vertexPages = 0} = manifest;
     const pageBoxes = Array.from({length: vertexPages}, () => new THREE.Box3());
     if (!vertexPages || !points || !manifest.models?.length) {
@@ -1723,7 +1723,7 @@ async function buildVertexPages(scene, plan, points, manifest, receiverBox, cove
         };
     }
     const bound = await applyPoints(scene, plan || {}, points, manifest.models, {
-        attributes: () => ['position', 'normal'],
+        attributes: () => ['position', 'normal'], receivers,
     });
     const pageArea = page * page;
     const across = page / TILE;
@@ -2742,7 +2742,7 @@ export function createDaylight({
             const casters = buildShadowCasters(scene, plan, plantTrisPerStep, shadowSize);
             collectYardNodes();
             const surface = buildSurfacePages(scene, manifest, receivers, positionReader);
-            const vertex = await buildVertexPages(scene, plan, points, manifest, surface.receiverBox, surface.coveredTiles);
+            const vertex = await buildVertexPages(scene, plan, points, manifest, surface.receiverBox, surface.coveredTiles, receivers);
             if (disposed || setupState !== state) {
                 casters.dispose();
                 for (const g of [...surface.geometries, ...surface.pointGeometries, ...vertex.geometries.flat()]) g?.dispose();
@@ -3097,6 +3097,7 @@ export function createDaylight({
         onChange?.({type: 'swapped', swapped: true, sun: true, tiles: setupState.coveredTiles});
     }
 
+    let progress = 0;
     function step({still = true} = {}) {
         if (disposed) return false;
         if (setupState?.error) throw setupState.error;
@@ -3145,12 +3146,14 @@ export function createDaylight({
                 job.crownSunBytes = null;
                 job.phase = 'finish';
                 finishJob();
+                progress++;
                 return !isSettled();
             }
             const pollStart = performance.now();
             const res = crownSamplePass.poll(renderer);
             const pollMs = performance.now() - pollStart;
             if (!res.done) return true;
+            progress++;
             job.totalMs += pollMs;
             if (pollMs > job.largestStepMs) job.largestStepMs = pollMs;
             job.crownPending = false;
@@ -3161,6 +3164,7 @@ export function createDaylight({
             return !isSettled();
         }
 
+        progress++;
         const stepStart = performance.now();
         preserve(() => {
             if (job.phase === 'crowns-only-shadow') {
@@ -3392,6 +3396,7 @@ export function createDaylight({
             }
         },
         get busy() { return direct.busy; },
+        get progress() { return progress; },
         get ready() {
             if (disposed || lost) return false;
             return sunActiveFor(current) ? cacheReady : true;

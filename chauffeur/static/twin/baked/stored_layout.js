@@ -222,10 +222,11 @@ export function releaseBakedAtlas(layoutKey) {
     else warned.delete(address(layoutKey));
 }
 
-export async function loadBakedAtlas(root, layoutKey, {signal, withPieces, strict = false, isolated = false, api = (path, init) =>
+export async function loadBakedAtlas(root, layoutKey, {signal, withPieces, strict = false, isolated = false, layoutData, api = (path, init) =>
     fetch((globalThis.window?.chfBase ?? '../') + path, init)} = {}) {
     signal?.throwIfAborted();
-    const path = address(layoutKey), pause = makePause(signal), data = await readLayout(layoutKey, path, api, signal, pause, strict);
+    const path = address(layoutKey), pause = makePause(signal);
+    const data = layoutData?.key === layoutKey ? layoutData : await readLayout(layoutKey, path, api, signal, pause, strict);
     signal?.throwIfAborted();
     if (!data) return null;
     const groups = await captureBakedReceivers(root, {signal, withPieces}), missing = [], edits = [];
@@ -309,6 +310,6 @@ export async function loadBakedAtlas(root, layoutKey, {signal, withPieces, stric
     else commit();
     warned.delete(path);
     return {key: data.key, pages: data.pages, page: data.page, missing,
-        ...(receivers && {receivers}),
+        ...(receivers && {receivers, layoutData: data}),
         ...(data.source ? {matchedVertices, source: data.source} : {})};
 }
