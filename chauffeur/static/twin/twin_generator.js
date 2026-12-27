@@ -4914,7 +4914,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           // A porch slab's edges show, so they wear the floor's own finish.
           if (selected) mesh(local[l.id], slab, porch ? mat('patio_concrete', l, room.floor_material)
             : mat(l.id === first.id ? 'patio_concrete' : 'interior_wall'), null, floorSeed,
-            porch ? surfaceRef('patio_concrete', l, room.floor_material) : null);
+            porch ? surfaceRef('patio_concrete', l, room.floor_material) : null,
+            porch && exteriorBake && tier !== 'low' ? 'porch-floor' : '');
           // The street bake drops ordinary floor bodies. Keep just the slab
           // bottom outside the storey below and between the existing rim strips.
           const exposeSoffit = selected && !porch && soffitMasks.length;
@@ -4937,7 +4938,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
         const role = porch ? 'patio_concrete' : 'floor';
         if (selected) mesh(local[l.id], stairFloorGeometry(poly, elevation, elevation, holes), mat(role, l, room.floor_material), null, floorSeed,
-          surfaceRef(role, l, room.floor_material));
+          surfaceRef(role, l, room.floor_material),
+          porch && exteriorBake && tier !== 'low' ? 'porch-floor' : '');
       }
       // Room boundaries stop at the wall lines. Their slab plus these mitred
       // wall footprints fills the level through to its exterior faces.
@@ -5876,7 +5878,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const framingBottom = solid || onGrade ? slabBottom : slabBottom - PORCH_BEAM_FT;
       const slot = (name, role) => material(() => materialSlot(foundation.materials[name], role, materialKit, tier, materials, mat));
       if (!room) {
-        mesh(local[first.id], polygon(po.polygon, slabBottom, floor), mat('patio_concrete'));
+        mesh(local[first.id], polygon(po.polygon, slabBottom, floor), mat('patio_concrete'),
+          null, null, null, exteriorBake && tier !== 'low' ? 'porch-floor' : '');
         if (po.polygon.length >= 3 && flatCeilingOn(po)) {
           const porchLevel = levels[po.level || first.id] || first;
           drawFlatCeiling(po, 'porch', porchId, porchLevel, po.floor ?? porchLevel.elevation, true);
