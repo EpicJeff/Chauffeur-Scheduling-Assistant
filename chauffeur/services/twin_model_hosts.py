@@ -209,15 +209,35 @@ def _available(geometry, host, gable=False):
     return True
 
 
-def _at(host, old_line, new_line, width, clearance=MIN_CLEAR):
+def _edge_translated(old_line, new_line):
+    old_a, old_b = old_line
+    a, b = new_line
+    return math.dist([a[i] - old_a[i] for i in (0, 1)],
+                     [b[i] - old_b[i] for i in (0, 1)]) <= _EPS
+
+
+def _at(host, old_line, new_line, width, clearance=MIN_CLEAR, *, fixed=False):
     a, b = new_line
     length = math.dist(a, b)
     at = host['at']
     if old_line is not None:
         old_a, old_b = old_line
         old_length = math.dist(old_a, old_b)
-        da, db = [a[i] - old_a[i] for i in (0, 1)], [b[i] - old_b[i] for i in (0, 1)]
-        if math.dist(da, db) <= _EPS or math.dist(a, old_a) <= _EPS:
+        if fixed:
+            if _edge_translated(old_line, new_line):
+                return at
+            # Keep the old building position when the edge changes shape.
+            point = [old_a[i] + (old_b[i] - old_a[i]) * at / old_length for i in (0, 1)]
+            projected = sum((point[i] - a[i]) * (b[i] - a[i]) / length for i in (0, 1))
+            if not -_EPS <= projected <= length + _EPS:
+                raise ValueError('The centre is outside the roof edge.')
+            half = width / 2
+            # Only preserve full containment when both edges can support it
+            # and the piece did not already overhang the old edge.
+            if width <= length and half - _EPS <= at <= old_length - half + _EPS:
+                return max(half, min(length - half, projected))
+            return max(0, min(length, projected))
+        elif _edge_translated(old_line, new_line) or math.dist(a, old_a) <= _EPS:
             pass
         elif math.dist(b, old_b) <= _EPS:
             at += length - old_length

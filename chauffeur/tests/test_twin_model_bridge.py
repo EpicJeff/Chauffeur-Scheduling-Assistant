@@ -656,6 +656,20 @@ def test_person_opening_and_roof_survive_a_new_read():
           f"the person's slopes stay at 6: {kept['edges']}")
 
 
+def test_adjacent_roof_stays_until_the_persons_roof_covers_it():
+    b = _b()
+    front = dict(id='front', kind='gable', ridge='y', pitch=6, plate=9, overhang=1,
+                 block=[0, 0, 30, 6], src={'person': True})
+    strip = {**front, 'id': 'strip', 'rect': [0, 6, 30, 10], 'block': [0, 6, 30, 10], 'src': {}}
+    for depth, expected in ((9, {'front', 'strip'}), (10, {'front'})):
+        authored = dict(front, rect=[0, 0, 30, depth])
+        previous, _ = b.assemble(_flat(_box_walls(30), [], [], [authored]), None)
+        rebuilt, _ = b.assemble(_flat(_box_walls(30), [], [], [authored, strip]), previous)
+        live = _by_id(_live(rebuilt['buildings'][0]['roofs']))
+        check(set(live) == expected, (depth, list(live)))
+        check(live['front']['area'] == _rect_poly(0, 0, 30, depth), live['front'])
+
+
 # ---------------------------------------------------------------- migration separators
 
 def test_migration_separator_is_flagged_with_the_exact_copy():
@@ -1203,6 +1217,7 @@ TESTS = (
     test_flatten_normalizes_and_keeps_extras,
     test_person_wall_survives_a_new_read_and_a_disagreement_is_a_proposal,
     test_person_opening_and_roof_survive_a_new_read,
+    test_adjacent_roof_stays_until_the_persons_roof_covers_it,
     test_migration_separator_is_flagged_with_the_exact_copy,
     test_moved_person_wall_and_door_keep_identity,
     test_person_split_wall_and_opening_do_not_duplicate_on_household_read,

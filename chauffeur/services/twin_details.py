@@ -415,7 +415,7 @@ def stitch(level, tiles, *, building=None, perimeter_walls=(), notes=None):
     return {'walls': walls, 'openings': kept, 'perimeter': perimeter, 'held_back': held_back}
 
 
-def stair_orientation(stair, answer, lower, upper, *, transform=None, notes=None):
+def stair_orientation(stair, answer, lower, upper, *, transform=None, notes=None, direction=None):
     """Translate crop evidence into the standard arrow and arrival inputs."""
     views = answer.get('views', [])
     def end(point):
@@ -463,9 +463,9 @@ def stair_orientation(stair, answer, lower, upper, *, transform=None, notes=None
     if arrival is None:
         arrival, landing = best('open_landing', 'landing_confidence',
                           lambda v: v.get('role') == 'above' and v.get('same_aperture'))
-    if arrival is None:
-        return None
     top = end(arrival)
+    if direction is not None and top is not None:
+        direction[top] = score(landing, 'landing_confidence')
     entry, arrow = best('arrow_start', 'arrow_confidence', lambda v: v.get('level') == lower)
     if entry is not None:
         bottom = end(entry)
@@ -473,9 +473,11 @@ def stair_orientation(stair, answer, lower, upper, *, transform=None, notes=None
         advances = True
         if 'arrow_tip' in arrow:
             tip = feet(arrow['arrow_tip'])
-            direction = [b - a for a, b in zip(stair[bottom], stair[opposite])]
-            advances = sum(d * (b - a) for d, a, b in zip(direction, entry, tip)) >= 0
-        if bottom == top or not advances:
+            run = [b - a for a, b in zip(stair[bottom], stair[opposite])]
+            advances = sum(d * (b - a) for d, a, b in zip(run, entry, tip)) >= 0
+        if advances and direction is not None:
+            direction[opposite] = max(direction.get(opposite, 0), score(arrow, 'arrow_confidence'))
+        if top is not None and (bottom == top or not advances):
             confidence = score(landing, 'landing_confidence')
             if (landing.get('level') != upper or confidence < .7
                     or confidence - score(arrow, 'arrow_confidence') < .1 - 1e-9):
@@ -486,4 +488,4 @@ def stair_orientation(stair, answer, lower, upper, *, transform=None, notes=None
                 note = f"Review stair {stair['id']}: upper landing overruled arrow."
                 if note not in notes:
                     notes.append(note)
-    return {'up_end': top, 'arrives_at': arrival}
+    return {'up_end': top, 'arrives_at': arrival} if top is not None else None

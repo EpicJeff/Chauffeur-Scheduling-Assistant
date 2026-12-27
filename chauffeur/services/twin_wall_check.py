@@ -39,6 +39,13 @@ BREAK_JOINT = 'Moving this wall onto the drawing would break a wall joint.'
 EPS = 1e-7
 
 
+def drawn_flag(level, text, point, piece=None):
+    record = {'level': level, 'at': [round(v, 9) for v in point], 'text': text, 'source': FLAG_SOURCE}
+    if piece is not None:
+        record['piece'] = piece
+    return record
+
+
 @dataclass
 class _Line:
     axis: int  # Coordinate perpendicular to the line.
@@ -1078,9 +1085,7 @@ def check(house, level, rows, clear, *, step_id, source=None, deleted=None, addi
     flags = [f for f in previous if f.get('source') != FLAG_SOURCE or f.get('level') != level]
 
     def flag(text, point, piece=None):
-        record = {'level': level, 'at': [round(v, 9) for v in point], 'text': text, 'source': FLAG_SOURCE}
-        if piece is not None:
-            record['piece'] = piece
+        record = drawn_flag(level, text, point, piece)
         if record not in flags:
             flags.append(record)
             result['flagged'] += record not in previous

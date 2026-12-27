@@ -396,13 +396,22 @@ def _meeting(a, b):
 
 
 def _roof(building, counts, pinned):
+    from services.twin_model_roofs import valley_edges
+
     sections = [s for s in building.get('roof', {}).get('sections', [])
                 if s.get('state') != 'ghost' and not is_supported(s)]
     for section in sections:
         if _person(section, pinned):
             continue
-        rect = [_inch(v) for v in section['rect']] if _roundable(section) else list(section['rect'])
-        for i, edge in enumerate(_edges(section)):
+        shape = section['rect']
+        derived = valley_edges(section)
+        bearing = section['block'] if derived else shape
+        rect = [_inch(v) for v in bearing] if _roundable(section) else list(bearing)
+        moved = []
+        for i, edge in enumerate(_edges({'rect': bearing})):
+            if i in derived:
+                rect[i] = shape[i]
+                continue
             axis, line, _, _ = edge
             candidates = [w for w in _bearing(building, section, edge)
                           if abs(w['from'][axis] - line) <= 1.5 + _EPS]
@@ -410,15 +419,29 @@ def _roof(building, counts, pinned):
                 support = min(candidates, key=lambda w: abs(w['from'][axis] - line))
                 rect[i] = support['from'][axis]
                 if abs(rect[i] - line) > _EPS:
-                    counts['edges'].add((id(section), i))
+                    moved.append(i)
         if rect[0] < rect[2] and rect[1] < rect[3]:
+            # A wall can catch one edge of a porch roof while moving it off
+            # the porch footprint that supports the rest of the section.
+            if (rect != section['rect'] and section_on_porch(building, section)
+                    and not section_on_porch(building, {**section, 'rect': rect})):
+                continue
             section['rect'] = rect
+            if derived:
+                section['valley_rect'] = list(rect)
+                section['valley_edges'] = list(derived)
+            counts['edges'].update((id(section), i) for i in moved)
     # Solve plate joints together, so wall-top snapping and equalising neighbours
     # cannot undo one another on the next pass.
     groups = _Groups(len(sections), {i: s['plate'] for i, s in enumerate(sections) if _person(s, pinned)})
     for i, a in enumerate(sections):
         for j, b in enumerate(sections[:i]):
             if abs(a['plate'] - b['plate']) <= .5 + _EPS and _meeting(a, b):
+                # An independently supported porch plate must not set the
+                # plate of a roof derived from the house's wall blocks.
+                if ((a.get('block') and section_on_porch(building, b))
+                        or (b.get('block') and section_on_porch(building, a))):
+                    continue
                 members = groups.members[groups.owner[i]] | groups.members[groups.owner[j]]
                 if max(sections[k]['plate'] for k in members) - min(sections[k]['plate'] for k in members) <= .5 + _EPS:
                     groups.join(i, j)
@@ -757,8 +780,7 @@ def report(building: dict) -> list[str]:
 
     for section in sections:
         tops = []
-        porch_supported = (bool(twin_plan.porches(building)) and section_outside_outline(building, section)
-                           and porch_supports_section(building, section))
+        porch_supported = section_on_porch(building, section)
         for edge in _edges(section):
             axis, line, start, end = edge
             candidates = _bearing(building, section, edge)
@@ -795,6 +817,11 @@ def report(building: dict) -> list[str]:
                 f'{{count}} awnings {location} have no wall to hang from.')
     return [singular if count == 1 else plural.replace('{count}', str(count))
             for (singular, plural), count in messages.items()]
+
+
+def section_on_porch(building, section):
+    return (bool(twin_plan.porches(building)) and section_outside_outline(building, section)
+            and porch_supports_section(building, section))
 
 
 def section_outside_outline(building, section):

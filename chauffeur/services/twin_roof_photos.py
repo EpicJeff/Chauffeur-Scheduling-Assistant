@@ -9,11 +9,12 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from services import twin_photo_metrology as metrology, twin_porch_photos
-from services.twin_roof_derive import _SIDES, _pitch, _place, _shared_edge, pitch_from_evidence
+from services.twin_roof_derive import _SIDES, _pitch, _place, _ridge as section_ridge, _shared_edge, pitch_from_evidence
 from services.twin_roof_issues import _planes
 
 
 ROOF_CONTRACT = 2
+UNRESOLVED_SPAN = 'the photos do not resolve both the shared ridge and the lower eave'
 MAX_ERROR = 2.5
 MAX_RAKE = 1.5
 MAX_EAVE_OVERHANG = 1.5
@@ -475,7 +476,7 @@ def _partial_span_conflict(ids, block, observed, views):
     return False
 
 
-def _drawings_conflict(block, members, measured):
+def _drawings_conflict(block, members, measured=None):
     explicit_pitches = set()
     outer_ends = defaultdict(set)
     for member in members:
@@ -497,15 +498,19 @@ def _drawings_conflict(block, members, measured):
             style = member.get('plan_ends', {}).get(end)
             if style and abs(member['rect'][axis + 2 * slot] - block['rect'][axis + 2 * slot]) <= 1.5:
                 outer_ends[end].add(style)
-    return (any(abs(value - measured['pitch']) > measured['pitch_error'] for value in explicit_pitches)
-            or explicit_pitches and max(explicit_pitches) - min(explicit_pitches) > measured['pitch_error']
-            or any(len(styles) > 1 or end in measured['ends'] and measured['ends'][end] not in styles
-                   for end, styles in outer_ends.items()))
+    if any(len(styles) > 1 for styles in outer_ends.values()):
+        return True
+    return measured is not None and (
+        any(abs(value - measured['pitch']) > measured['pitch_error'] for value in explicit_pitches)
+        or explicit_pitches and max(explicit_pitches) - min(explicit_pitches) > measured['pitch_error']
+        or any(end in measured['ends'] and measured['ends'][end] not in styles
+               for end, styles in outer_ends.items()))
 
 
 def recommendations(context, reply, *, photo_sizes, photo_numbers, extra_openings=None, check_live=None):
     """Return JSON decisions and camera diagnostics, with porch marks keyed by photo index."""
-    result = {'version': ROOF_CONTRACT, 'blocks': {}, 'merges': [], 'flags': [], 'notes': [], 'contrary_spans': []}
+    result = {'version': ROOF_CONTRACT, 'blocks': {}, 'merges': [], 'flags': [], 'notes': [],
+              'contrary_spans': [], 'unmeasured_spans': [], 'span_heights': [], 'breaks': []}
     blocks = {b['id']: b for b in context['blocks']}
     refs = {r['id']: r for r in context['openings']}
     unsupported = {(item['photo'], item['block']) for item in reply.get('unsupported', [])}
@@ -552,7 +557,7 @@ def recommendations(context, reply, *, photo_sizes, photo_numbers, extra_opening
     if check_live:
         check_live()
 
-    merged, merged_spans = set(), []
+    merged, merged_spans, unmeasured = set(), [], []
     unclear = 'the photos do not clearly show one roof here'
     shared = 'the photos show one slope across these blocks'
     for ids in sorted(claims, key=lambda ids: (-len(ids), sorted(ids))):
@@ -577,12 +582,18 @@ def recommendations(context, reply, *, photo_sizes, photo_numbers, extra_opening
                  and abs(member['rect'][axis + 2 * int(end[1])] - block['rect'][axis + 2 * int(end[1])]) <= 1.5}}
         rake_ends = set()
         observed = _measure(block, views[ids], issues, result['notes'], rake_ends=rake_ends)
+        heights = [{k: diag[k] for k in ('ridge', 'eaves') if k in diag} for _, _, _, diag in views[ids]]
+        result['span_heights'].extend({'members': sorted(ids), 'axis': block['ridge'], **h}
+                                      for h in heights if h)
+        if len(claims[ids]) >= 2 and not views[ids] and not _drawings_conflict(block, members):
+            unmeasured.append(block)
+            continue
         upper_plate = min(b['plate'] for b in members if b['plate'] > block['plate'])
         if not observed or not any(
                 abs(_eave_offset(e['height'], block['plate'], observed['pitch'])) + e['error']
                 < abs(_eave_offset(e['height'], upper_plate, observed['pitch']))
                 for e in observed['eaves'].values()):
-            issues.append('the photos do not resolve both the shared ridge and the lower eave')
+            issues.append(UNRESOLVED_SPAN)
             continue
         if _partial_span_conflict(ids, block, observed, views):
             contrary_spans.add(ids)
@@ -630,6 +641,25 @@ def recommendations(context, reply, *, photo_sizes, photo_numbers, extra_opening
         if item := _measure_single(block, views[ids], messages[key], result['notes']):
             result['blocks'][key] = item
             contrary_spans.add(ids)
+        for _, _, _, diag in views[ids]:
+            heights = {k: diag[k] for k in ('ridge', 'eaves') if k in diag}
+            if heights:
+                result['span_heights'].append({'members': [key], 'axis': _direction(block), **heights})
+
+    result['breaks'] = sorted(sorted(pair) for pair in breaks)
+    for block in unmeasured:
+        ids = set(block['members'])
+        members = [blocks[key] for key in block['members']]
+        largest = max(members, key=lambda b: _area(b['rect']))
+        if ids & merged or any(other <= ids for other in contrary_spans):
+            messages[largest['id']].append(UNRESOLVED_SPAN)
+            continue
+        # A permitted partial claim can still carry a measured height. A
+        # ridge or eave at that height must not imply another roof.
+        if contradicts_span(block, members, result, context['floors']):
+            messages[largest['id']].append(UNRESOLVED_SPAN)
+            continue
+        result['unmeasured_spans'].append(block)
 
     for key, issues in messages.items():
         issues = list(dict.fromkeys(issue for issue in issues if issue != unclear or shared not in issues))
@@ -640,3 +670,45 @@ def recommendations(context, reply, *, photo_sizes, photo_numbers, extra_opening
             result['flags'].append({'block': key, 'text': ' '.join(sentences)})
     result['contrary_spans'] = sorted(sorted(ids) for ids in contrary_spans)
     return result, diagnostics
+
+
+def unresolved_spans(measurements, original, selected):
+    """Retain the photo review line when a candidate fails the build's geometry checks."""
+    flags = []
+    for span in measurements.get('unmeasured_spans', []):
+        ids = set(span['members'])
+        largest = max((b for b in original if b['id'] in ids), key=lambda b: _area(b['rect']), default=None)
+        if largest is None or any(ids == set(b.get('members', ())) for b in selected):
+            continue
+        carrier = next((b for b in selected if largest['id'] == b['id']
+                        or largest['id'] in b.get('members', ())), None)
+        if carrier is not None:
+            place = _place(carrier, selected).lower()
+            flags.append({'block': carrier['id'], 'text': f'For {place}, {UNRESOLVED_SPAN}.'})
+    return flags
+
+
+def contradicts_span(span, members, measurements, floors, *, section=None):
+    """Test calibrated heights independently of whether both ridge and eave resolved."""
+    ids = set(span['members'])
+    upper = [b for b in members if b['level'] != span['level']]
+    for mark in measurements.get('span_heights', []):
+        marked = set(mark['members'])
+        if not marked <= ids:
+            continue
+        pitch = section['pitch'] if section else max(b.get('pitch', 8) for b in members)
+        for eave in mark.get('eaves', {}).values():
+            offset = abs(_eave_offset(eave['height'], span['plate'], pitch))
+            if any(b['id'] in marked
+                   and abs(_eave_offset(eave['height'], b['plate'], pitch)) + eave['error'] < offset
+                   for b in upper):
+                return True
+        if ridge := mark.get('ridge'):
+            high = ridge['height'] + ridge['error']
+            if any(b['id'] in marked and high < floors.get(b['level'], -math.inf) + 4 - pitch / 12
+                   for b in upper):
+                return True
+            if section and marked == ids and mark['axis'] == section['ridge']:
+                if abs(section_ridge(section)[1] - ridge['height']) > ridge['error']:
+                    return True
+    return False
