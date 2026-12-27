@@ -4418,6 +4418,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           edgeHeight:(x,y)=>groundAt(plan,x,y),
           getLawnMaterial:()=>[...(yardGroup?.userData.materials?.values()||[])].find(m=>m.name==='lawn'&&!m.userData.grassUniforms),
           isGestureActive:()=>!!view.isGestureActive?.(),
+          isPaused:()=>renderingPaused||drawingHeld||document.hidden,
           stageFor(data) {return stageForPlan(plan,data,true);},
           onChange:neighbourhoodChanged});
         materialCaches.set(neighbourhood,neighbourMaterials);

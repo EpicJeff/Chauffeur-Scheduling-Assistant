@@ -824,7 +824,7 @@ function checkoutCardSurfaceMaterial(pool, src, isLeaf, sharedUniforms, slot) {
   return m;
 }
 
-async function bakePreset(preset, seed, renderer, options, season, { seasonKind, useRenderTarget = false, samples = 4, compileAsync = null, sourceVariant = null, draw = () => true, captureSurface = false } = {}) {
+export async function bakePreset(preset, seed, renderer, options, season, { seasonKind, useRenderTarget = false, samples = 4, compileAsync = null, sourceVariant = null, draw = () => true, captureSurface = false } = {}) {
   let tree, bounds, size, leaves, cleanup, cpuMs = 0;
   let cpuStart = performance.now();
   if (sourceVariant?.meshes?.length) {

@@ -1,8 +1,9 @@
+import { woodPlacements, woodAtlas, woodMesh } from './plants.js';
 import * as THREE from 'three';
 import { base, copyMaterialParams } from '../twin_library.js';
 import { yardRect, lotRect, distanceFromLot } from '../yard_bounds.js';
 import { validateNeighbourhood } from './contract.js';
-import { neighbourhoodHeight, terrainGeometry, forgetTerrain, roadGeometry, woodCards, TIER_LIMITS, COVER_COLOURS } from './geometry.js';
+import { neighbourhoodHeight, terrainGeometry, forgetTerrain, roadGeometry, TIER_LIMITS, COVER_COLOURS } from './geometry.js';
 
 import { finishTint, houseParts, watchTintReference } from './houses.js';
 import { houseTypes, typePlan, housePosition } from './types.js';
@@ -17,34 +18,6 @@ export const NEAR_FT=100;
 export const NEAR_MAX=12;
 
 const FT = .3048;
-// One small canopy per page, shared by mounted views. Retire its GPU reference
-// when the final view releases it; the canvas pixels remain reusable.
-let canopyImage = null, canopyTexture = null, canopyRefs = 0;
-function acquireCanopy() {
-  if (!canopyImage) {
-    const size=64, pixels=new Uint8Array(size*size*4);
-    for(let y=0;y<size;y++) for(let x=0;x<size;x++) {
-      const u=(x-32)/29,v=(y-34)/27,angle=Math.atan2(v,u);
-      const leaf=Math.hypot(u,v)<.82+.1*Math.sin(7*angle)+.06*Math.cos(11*angle);
-      const i=4*(y*size+x),tone=.8+.2*((x*13+y*7)%17)/16;
-      const twig=Math.abs(u)<.055||Math.abs(Math.sin(7*angle+Math.hypot(u,v)*3))<.22;
-      const alpha=leaf?(twig?255:Math.round(134+44*((x*37+y*19)%23)/22)):0;
-      pixels.set([Math.round(88*tone),Math.round(131*tone),Math.round(61*tone),alpha],i);
-    }
-    const canvas=globalThis.document?.createElement('canvas'),ctx=canvas?.getContext?.('2d');
-    const image=ctx?.createImageData?.(size,size);
-    if(image?.data) {
-      canvas.width=canvas.height=size;
-      image.data.set(pixels);ctx.putImageData(image,0,0);canopyImage=canvas;
-    } else canopyImage={data:pixels,width:size,height:size}; // CPU-only tests.
-  }
-  if(!canopyTexture) {
-    canopyTexture=canopyImage.data ? new THREE.DataTexture(canopyImage.data,64,64) : new THREE.CanvasTexture(canopyImage);
-    canopyTexture.colorSpace=THREE.SRGBColorSpace;canopyTexture.needsUpdate=true;
-  }
-  canopyRefs++;return canopyTexture;
-}
-function releaseCanopy() { if(!--canopyRefs) {canopyTexture.dispose();canopyTexture=null;} }
 const later = (paused, current) => new Promise(resolve => {
   // Each expensive builder gets its own task, outside revision polling/render.
   const run=()=>{
@@ -90,37 +63,6 @@ function lawnColour(material) {
   }
   const tint=material.color.toArray();return cached.mean.map((v,i)=>v*tint[i]);
 }
-function cardMesh(cards,texture,stage) {
-  // A whole card fits or is culled; never squeeze its canopy into a rim sliver.
-  const indices=Array.from({length:cards.count},(_,i)=>i).filter(i=>
-    Math.hypot(cards.offsets[i*3]-stage.centre[0],cards.offsets[i*3+2]-stage.centre[1])+12*cards.scales[i]<=stage.radius);
-  cards={count:indices.length,...Object.fromEntries([['offsets',3],['scales',1],['rotations',1],['seeds',1]].map(([key,size])=>
-    [key,new Float32Array(indices.flatMap(i=>Array.from(cards[key].slice(i*size,(i+1)*size))))]))};
-  const geo=new THREE.BufferGeometry(),positions=[],uvs=[],colours=[];
-  for(const axis of [0,2]) {
-    for(const [u,v] of [[0,0],[1,0],[1,1],[0,0],[1,1],[0,1]]) {
-      positions.push(axis===0?(u-.5)*24:0,v*32,axis===2?(u-.5)*24:0);
-      uvs.push(u,v);colours.push(1,1,1);
-    }
-  }
-  geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
-  geo.setAttribute('normal',new THREE.Float32BufferAttribute(Array.from({length:12},(_,i)=>i<6?[0,0,1]:[1,0,0]).flat(),3));
-  geo.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));
-  geo.setAttribute('color',new THREE.Float32BufferAttribute(colours,3));
-  geo.setAttribute('seasonLeaf',new THREE.InstancedBufferAttribute(new Float32Array(cards.count*2).map((_,i)=>
-    i%2?cards.seeds[Math.floor(i/2)]*.999:(cards.seeds[Math.floor(i/2)]<.3?1:0)),2));
-  // Keep the placement attributes available for inspection, alongside the matrix.
-  for(const [key,array,size] of [['offset',cards.offsets,3],['scale',cards.scales,1],['rotation',cards.rotations,1],['seed',cards.seeds,1]])
-    geo.setAttribute(key,new THREE.InstancedBufferAttribute(array,size));
-  const m=material('neighbourhood-canopy');m.map=texture;m.alphaTest=.5;m.side=THREE.DoubleSide;m.userData.seasonFoliage='bare';
-  const mesh=new THREE.InstancedMesh(geo,m,cards.count),dummy=new THREE.Object3D();
-  for(let i=0;i<cards.count;i++) {
-    dummy.position.fromArray(cards.offsets,i*3);dummy.rotation.y=cards.rotations[i];
-    dummy.scale.setScalar(cards.scales[i]);
-    dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);
-  }
-  mesh.instanceMatrix.needsUpdate=true;return mesh;
-}
 function tag(object) {
   object.castShadow=object.receiveShadow=false;
   Object.assign(object.userData,{neighbourhood:true,distantGround:true,noBake:true,reflectionExclude:true});return object;
@@ -144,9 +86,9 @@ function shrubGeometry() {
 
 export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,nearFt=NEAR_FT,
   fetchData=()=>fetch(base()+withDraft('api/house/twin/neighbourhood')).then(r=>r.json()),fetchKitJson,onChange=()=>{},
-  stageFor=null,isGestureActive=()=>false,getLawnMaterial=()=>null,materialFor=()=>({material:null,colour:null})}) {
+  stageFor=null,isGestureActive=()=>false,isPaused=()=>false,acquireWoods=woodAtlas,getLawnMaterial=()=>null,materialFor=()=>({material:null,colour:null})}) {
   const group=tag(new THREE.Group());group.name='neighbourhood';group.scale.setScalar(FT);
-  let stopped=false,epoch=0,fetchEpoch=0,timer=null,key=null,hidden=false,payload=null,texture=null;
+  let stopped=false,epoch=0,fetchEpoch=0,timer=null,key=null,hidden=false,payload=null,atlasLease=null;
   let settleStage=null,hiddenDepth=0,captureParent=null;
   const materials=new Map();
   let nightGlow=0,typeBatches=null,garageSamples=[],typesComplete=true;
@@ -224,7 +166,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       d.activeShells=visible.map(r=>r.house);
     }
   }
-  let shellsKey=null,builtPayload=null,builtStyle=null;
+  let shellsKey=null,builtPayload=null,builtStyle=null,builtFrontTrees=[];
   function release(objects,keep=[]) {
     const geometries=new Set(keep.map(o=>o.geometry)),keptMaterials=new Set([...keep.map(o=>o.material),...[...materials.values()].map(v=>v.material)]);
     for(const o of objects) {
@@ -290,7 +232,8 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       if(terrain&&!group.children.some(o=>o.geometry===terrain))forgetTerrain(data,terrain);
       release(local.children,group.children);
     }
-    const wait=()=>later(isGestureActive,current);
+    const wait=()=>later(()=>isGestureActive()||isPaused(),current);
+    let pendingPlants=null,frontTrees=builtFrontTrees;
     try {
       await wait();if(!current())return false;
       const terrain=step(()=>terrainGeometry(data,{...opts,height:h}));add(terrain,'terrain').material.userData.seasonLawn=true;
@@ -352,17 +295,35 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           shrubs.name='neighbourhood-shrubs';shrubs.receiveShadow=true;local.add(shrubs);
         }
         await wait();if(!current()){discard();return false;}
-        const cards=woodCards(data,h,opts,houses.trees);
-        await wait();if(!current()){discard();return false;}
-        texture??=acquireCanopy();const trees=tag(cardMesh(cards,texture,buildStage));trees.name='neighbourhood-woods';local.add(trees);
+        frontTrees=houses.trees;
+        pendingPlants=woodPlacements(data,h,opts,frontTrees);
+
       }
+      // A terrain edit can arrive while the shared atlas is still baking.
+      // Reusing houses must not orphan the superseded build's pending woods.
+      if(reuse.length&&!reuse.some(o=>o.name==='neighbourhood-woods'))
+        pendingPlants=woodPlacements(data,h,opts,frontTrees);
       const next=[...local.children,...reuse];clear(next);for(const o of next)group.add(o);
       sweep();
       group.visible=!hidden;if(!hiddenDepth)scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=data;
       measured.shellsMs=performance.now()-started;metrics=measured;
-      builtStyle=styleKey(data);
+      builtStyle=styleKey(data);builtFrontTrees=frontTrees;
       typesComplete=!kit||tier==='low'||!!reuse.length||!records.length;
       onChange(handle); // Every house has a shell before any type starts.
+      if(pendingPlants?.count) {
+        atlasLease??=acquireWoods({wait:()=>later(()=>isGestureActive()||isPaused(),()=>!stopped),canBake:()=>!stopped&&!isPaused()&&!isGestureActive()});
+        const plants=pendingPlants;
+        atlasLease.ready.then(async atlas=>{
+          if(!current())return;
+          if(!atlas){measured.woodsError=atlasLease?.error||'Woods atlas unavailable';return;}
+          await wait();if(!current())return;
+          try {
+            const trees=tag(woodMesh(plants,atlas));trees.receiveShadow=true;
+            group.add(trees);group.updateMatrixWorld(true);measured.woodsBakeMs=atlas.bakeMs;measured.woodsPlants=plants.count;onChange(handle);
+          } catch(error) {measured.woodsError=String(error?.message||error);}
+        }).catch(error=>{measured.woodsError=String(error?.message||error);});
+      }
+
       if(!typesComplete) {
         const distance=f=>distanceFromLot(f.position,opts.lotRect,opts.centre);
         let selected,sampledGrades;
@@ -421,7 +382,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           }
           // Nine fixed type slots (trim, door, garage, two glass and porch
           // finishes), plus the existing terrain/road/shell/plant draws.
-          const existing=group.children.filter(o=>o.isMesh&&(o.isInstancedMesh?o.count>0:o.geometry.drawRange.count>0)).length;
+          const existing=Number(!!pendingPlants?.count&&!group.getObjectByName('neighbourhood-woods'))+group.children.filter(o=>o.isMesh&&(o.isInstancedMesh?o.count>0:o.geometry.drawRange.count>0)).length;
           const aliases=materialAliases(finishes,22-existing-9);
           controller=createTypeBatches({assign,records,height:h,materialFor:typeMaterial,aliases,tag});typeBatches=controller;garageSamples=[];
           for(const type of planned) {
@@ -491,7 +452,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       const n=o.isBatchedMesh?o.userData.triangles*3:Math.min(o.geometry.drawRange.count,o.geometry.index?.count??o.geometry.attributes.position.count);
       if(count&&n){draws++;programs.add(o.material);triangles+=n/3*count;}
     });return {draws,triangles,programs:programs.size};},
-    dispose(){if(stopped)return;stopped=true;++epoch;++fetchEpoch;clearTimeout(timer);settleStage?.(false);settleStage=null;clear();payload=null;for(const m of new Set([...materials.values()].map(v=>v.material)))m.dispose();materials.clear();if(texture){releaseCanopy();texture=null;}}
+    dispose(){if(stopped)return;stopped=true;++epoch;++fetchEpoch;clearTimeout(timer);settleStage?.(false);settleStage=null;clear();payload=null;for(const m of new Set([...materials.values()].map(v=>v.material)))m.dispose();materials.clear();atlasLease?.release();atlasLease=null;}
   };
   handle.ready=handle.reload();return handle;
 }

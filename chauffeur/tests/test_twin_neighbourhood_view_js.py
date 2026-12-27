@@ -40,6 +40,9 @@ globalThis.requestIdleCallback=fn=>{
  setTimeout(()=>{if(t?.active&&t.paused){t.start=performance.now();t.paused=false;}fn();},0);
 };
 
+const {woodAtlasLayout,WOOD_LOOKS}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/plants.js').href);
+const testAtlas={texture:new THREE.Texture(),layout:woodAtlasLayout(),aspects:WOOD_LOOKS.map(()=>.75)};
+const acquireWoods=()=>({ready:Promise.resolve(testAtlas),release(){}});
 const {mountNeighbourhood}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/view.js').href);
 const {yardRect}=await import(pathToFileURL(input.root+'/static/twin/yard_bounds.js').href);
 const {groundAt}=await import(pathToFileURL(input.root+'/static/twin/twin_ground.js').href);
@@ -47,7 +50,7 @@ const plan={buildings:[],site:{lot:ring(-30,-10,60,20),grade_marks:[]}};
 const scene=new THREE.Scene(),stage={centre:[0,0],radius:450};
 const {materialSlot,kitMaterial}=await import(pathToFileURL(input.root+'/static/twin/twin_library.js').href);
 function catalogueFor(){const cache=new Map(),role=r=>{const key='role:'+r;if(!cache.has(key))cache.set(key,kitMaterial(r,input.kit,'high'));return cache.get(key);};return (id,r)=>({material:materialSlot({id},r,input.kit,'high',cache,role),colour:input.kit.manifest[id]?.color||null});}
-const mount=(data=fixture(),options={})=>mountNeighbourhood(scene,{fetchKitJson:async url=>JSON.parse(readFileSync(url,'utf8')),plan,tier:'high',stage,edgeHeight:(x,y)=>groundAt(plan,x,y),fetchData:async()=>data,...(options.kit?{materialFor:catalogueFor()}:{}),...options});
+const mount=(data=fixture(),options={})=>{const v=mountNeighbourhood(scene,{fetchKitJson:async url=>JSON.parse(readFileSync(url,'utf8')),plan,tier:'high',stage,edgeHeight:(x,y)=>groundAt(plan,x,y),acquireWoods,fetchData:async()=>data,...(options.kit?{materialFor:catalogueFor()}:{}),...options});const ready=v.ready;v.ready=ready.then(async result=>{await new Promise(r=>setTimeout(r,10));return result;});for(const name of ['reload','setStage']){const original=v[name].bind(v);v[name]=async(...args)=>{const result=await original(...args);await new Promise(r=>setTimeout(r,10));return result;};}return v;};
 async function check(name,fn){try{await fn();passed++;console.log('ok',name);}catch(e){failed++;console.log('FAIL',name,e.stack);}}
 await check('template loader reaches real view selection and metrics; errors retain the kit',async()=>{
  const t=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/suburban_1990s_a.json'));
@@ -67,16 +70,16 @@ await check('template loader reaches real view selection and metrics; errors ret
 await check('ready mount, merged indexed houses, lighting flags, tags and disposal',async()=>{
  const v=mount();assert.equal(v.group.parent,null,'mount returns before fetch/build');
  assert.equal(await v.ready,true);assert.equal(v.group.parent,scene);assert.equal(v.group.children.length,6);
- const cards=v.group.children.find(o=>o.isInstancedMesh);assert.ok(cards);assert.equal(cards.material.alphaTest,.5);assert.equal(cards.material.transparent,false);
- assert.equal(cards.material.userData.seasonFoliage,'bare');assert.ok(cards.geometry.attributes.seasonLeaf);
+ const cards=v.group.getObjectByName('neighbourhood-woods');assert.ok(cards);assert.equal(cards.material.alphaTest,.45);assert.equal(cards.material.transparent,false);
+ assert.equal(cards.material.userData.seasonFoliage,'card');assert.ok(cards.geometry.attributes.seasonLeaf);
  for(const value of cards.geometry.attributes.seasonLeaf.array)assert.ok(value>=0&&value<=1,'season leaf drop and hue both use 0..1');
  const matrix=new THREE.Matrix4(),position=new THREE.Vector3(),scale=new THREE.Vector3(),rotation=new THREE.Quaternion();
  for(let i=0;i<cards.count;i++){
   cards.getMatrixAt(i,matrix);matrix.decompose(position,rotation,scale);
-  assert.ok(Math.abs(scale.x-scale.y)<1e-6&&Math.abs(scale.z-scale.y)<1e-6,'edge cards keep their full width');
-  assert.ok(Math.hypot(position.x,position.z)+12*scale.y<=stage.radius+1e-4,'edge crossing cards are culled');
+  assert.ok(Math.abs(scale.x/scale.y-.75)<1e-6&&Math.abs(scale.z-scale.x)<1e-6,'cards retain baked aspect');
+  assert.ok(Math.hypot(position.x,position.z)<=stage.radius+1e-4,'placements stay within radius');
  }
- for(const o of [v.group,...v.group.children]){assert.equal(o.castShadow,false);assert.equal(o.receiveShadow,o.name.startsWith('neighbourhood-house-')||o.name==='neighbourhood-shrubs');assert.equal(o.userData.distantGround,true);assert.equal(o.userData.noBake,true);assert.equal(o.userData.reflectionExclude,true);}
+ for(const o of [v.group,...v.group.children]){assert.equal(o.castShadow,false);assert.equal(o.receiveShadow,o.name.startsWith('neighbourhood-house-')||o.name==='neighbourhood-shrubs'||o.name==='neighbourhood-woods');assert.equal(o.userData.distantGround,true);assert.equal(o.userData.noBake,true);assert.equal(o.userData.reflectionExclude,true);}
  const houseMeshes=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
  assert.equal(houseMeshes.length,3);assert.equal(new Set(houseMeshes.map(o=>o.name)).size,3);
  for(const mesh of houseMeshes){assert.ok(mesh.geometry.index);assert.ok(mesh.geometry.boundingSphere);assert.equal(mesh.material.vertexColors,true);}
@@ -106,28 +109,30 @@ await check('only an in-range real-time house lamp can light the neighbourhood t
   assert.equal(terrain.userData.noBake,true);assert.equal(terrain.geometry.attributes.uv3,undefined);
  }finally{pool.stop();v.dispose();}
 });
-await check('winter canopy retains branches, stable evergreens, and the shared season uniform',async()=>{
+await check('winter woods use real bare tiles and shared seasons; evergreens keep summer',async()=>{
  const {installSeasons,seasonState}=await import(pathToFileURL(input.root+'/static/twin/sky/seasons.js').href);
- const v=mount();assert.equal(await v.ready,true);
- const cards=v.group.getObjectByName('neighbourhood-woods'),seasons=installSeasons(scene);
- const yardMaterial=new THREE.MeshStandardMaterial({alphaTest:.5});yardMaterial.userData.seasonFoliage=true;
- const yard=new THREE.Mesh(new THREE.PlaneGeometry(),yardMaterial);scene.add(yard);
- const compile=m=>{const s={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};m.onBeforeCompile(s);return s;};
+ const v=mount();await v.ready;const cards=v.group.getObjectByName('neighbourhood-woods'),seasons=installSeasons(scene);
  seasons.update(seasonState(new Date('2026-01-15'),40));
- const shader=compile(cards.material),ys=compile(yardMaterial);
+ const shader={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};cards.material.onBeforeCompile(shader);
  assert.equal(shader.uniforms.seasonFoliage,seasons.uniforms.seasonFoliage);assert.equal(shader.uniforms.seasonFoliage.value.x,0);
- assert.doesNotMatch(shader.fragmentShader,/vSeasonLeaf.x>=seasonFoliage.x/);
- assert.match(shader.fragmentShader,/mix\(0.72,0.5,seasonLeafy\)/);assert.match(shader.fragmentShader,/vec3\(.16,.13,.10\)/);
- assert.match(shader.fragmentShader,/seasonEvergreen/);assert.match(cards.material.customProgramCacheKey(),/season-foliage-bare-1/);
- assert.match(ys.fragmentShader,/if\(vSeasonLeaf.x>=seasonFoliage.x\)discard/);assert.doesNotMatch(ys.fragmentShader,/seasonEvergreen/);
- const leaves=cards.geometry.attributes.seasonLeaf,seeds=cards.geometry.attributes.seed;
- let evergreen=0;for(let i=0;i<leaves.count;i++){assert.equal(leaves.getX(i),seeds.getX(i)<.3?1:0);evergreen+=leaves.getX(i);}
- assert.ok(evergreen/leaves.count>.23&&evergreen/leaves.count<.37,'about 30 percent evergreen');
- const image=cards.material.map.image;assert.ok(image.data,'CPU canopy pixels available');
- let leafy=0,bare=0;for(let i=3;i<image.data.length;i+=4){leafy+=image.data[i]>=128;bare+=image.data[i]>=184;}
- assert.ok(bare>0&&bare<leafy*.7,'winter alpha cut actually thins the branch mass');
+ assert.match(shader.fragmentShader,/if \(seasonCardBare\) atlasUv.x/);assert.match(shader.fragmentShader,/diffuseColor.a < 0.20/);
+ assert.match(shader.fragmentShader,/step\(0.0,vSeasonLeaf.x\)/);assert.match(cards.material.customProgramCacheKey(),/plant-card-wood-atlas-1/);
  const key=cards.material.customProgramCacheKey();seasons.update(seasonState(new Date('2026-07-15'),40));assert.equal(cards.material.customProgramCacheKey(),key);
- yard.removeFromParent();yard.geometry.dispose();yardMaterial.dispose();seasons.dispose();v.dispose();
+ seasons.dispose();v.dispose();
+});
+await check('failed woods bake leaves houses and no woods',async()=>{
+ const v=mount(fixture(),{acquireWoods:()=>({ready:Promise.resolve(null),release(){}})});assert.equal(await v.ready,true);
+ assert.ok(v.group.children.some(o=>o.name.startsWith('neighbourhood-house-')));assert.equal(v.group.getObjectByName('neighbourhood-woods'),undefined);v.dispose();
+});
+await check('terrain adoption during atlas bake keeps pending woods and pauses their arrival',async()=>{
+ let resolve,paused=false;const ready=new Promise(r=>resolve=r),p=structuredClone(plan);
+ const v=mount(fixture(),{plan:p,isPaused:()=>paused,acquireWoods:()=>({ready,release(){}})});
+ try{
+  assert.equal(await v.ready,true);assert.equal(v.group.getObjectByName('neighbourhood-woods'),undefined);
+  p.site.terraces=[{polygon:ring(0,0,5,5),height:2,blend:2}];assert.equal(await v.setStage(stage,{plan:p}),true);
+  paused=true;resolve(testAtlas);await new Promise(r=>setTimeout(r,80));assert.equal(v.group.getObjectByName('neighbourhood-woods'),undefined);
+  paused=false;await new Promise(r=>setTimeout(r,80));assert.equal(v.group.children.filter(o=>o.name==='neighbourhood-woods').length,1);
+ }finally{v.dispose();}
 });
 await check('terrain takes linear yard lawn albedo and binds dormancy without a map',async()=>{
  const {installSeasons}=await import(pathToFileURL(input.root+'/static/twin/sky/seasons.js').href);
@@ -197,9 +202,9 @@ await check('gesture pauses builders and reload retains the old group until adop
  let active=false,builds=0,next=fixture();const v=mount(null,{fetchData:async()=>next,isGestureActive:()=>active,onChange:()=>builds++});await v.ready;
  const old=v.group.children.slice();active=true;next=fixture();next.stamp='shifted';
  let finished=false;const pending=v.reload().then(r=>{finished=true;return r;});
- await new Promise(r=>setTimeout(r,120));assert.equal(finished,false);assert.equal(builds,1);
+ await new Promise(r=>setTimeout(r,120));assert.equal(finished,false);assert.equal(builds,2);
  assert.deepEqual(v.group.children,old);assert.equal(v.group.parent,scene);
- active=false;assert.equal(await pending,true);assert.equal(builds,2);assert.notEqual(v.group.children[0],old[0]);v.dispose();
+ active=false;assert.equal(await pending,true);assert.equal(builds,4);assert.notEqual(v.group.children[0],old[0]);v.dispose();
 });
 
 await check('an interior terrace edit keeps detailed house batches',async()=>{
@@ -271,7 +276,7 @@ await check('grade crossing the rectangle edge rebuilds shells on the new terrai
   const p=structuredClone(plan),d=fixture();d.cover=[];d.roads=[];
   d.ground.heights_b64=Buffer.alloc(201*201*2).toString('base64');d.houses=[house(0,-65,'flat',0,8,4)];
   const v=mount(d,{plan:p,tier,edgeHeight:(x,y)=>groundAt(p,x,y)});await v.ready;
-  const rect=yardRect(p),names=['house-wall:siding','house-roof:roof','woods'],old=names.map(n=>v.group.getObjectByName('neighbourhood-'+n));
+  const rect=yardRect(p),names=['house-wall:siding','house-roof:roof'],old=names.map(n=>v.group.getObjectByName('neighbourhood-'+n));
   let retired=0;for(const o of old)o.geometry.addEventListener('dispose',()=>retired++);
   p.site.grade_marks=[{id:'curb',kind:'line',points:[[-120,-60],[120,-60]],heights:[-8,-8],blends:[40,40]}];
   assert.deepEqual(yardRect(p),rect,'only perimeter grade changes, not rectangle bounds');
@@ -293,7 +298,7 @@ await check('same stamp reload adopts refresh envelope without builders or dispo
   await v.ready;const old=v.group.children.slice(),tasks=idleTasks;let disposed=0;
   for(const o of old){o.geometry.addEventListener('dispose',()=>disposed++);o.material.addEventListener('dispose',()=>disposed++);}
   next={...structuredClone(next),refresh:{running:true,error:null,at:'2026-12-11T01:00:00Z'}};
-  assert.equal(await v.reload(),true);assert.equal(v.data,next);assert.equal(changes,2,'new envelope notifies consumers');
+  assert.equal(await v.reload(),true);assert.equal(v.data,next);assert.equal(changes,3,'shells, idle woods, then refresh envelope notify consumers');
   assert.ok(v.group.children.every((o,i)=>o===old[i]),'same render objects retained');assert.equal(idleTasks,tasks,'no builder tasks scheduled');assert.equal(disposed,0);
   assert.equal(await v.setStage(stage),true);assert.equal(idleTasks,tasks,'built payload also adopts the envelope');
   assert.equal(await v.setStage({...stage,radius:400}),true);assert.notEqual(v.group.children[0],old[0],'same stamp with a changed key still builds');
@@ -304,11 +309,11 @@ await check('losing the lot clears an attached group and notifies readiness',asy
  const v=mount(fixture(),{plan:p,onChange:h=>attached.push(!!h.group.parent)});await v.ready;
  const old=v.group.children.slice();let retired=0;for(const o of old)o.geometry.addEventListener('dispose',()=>retired++);
  p.site.lot=[];assert.equal(await v.setStage(stage,{plan:p}),false);
- assert.ok(v.group.parent===null,'lot removal detaches the group');assert.equal(v.group.children.length,0);assert.equal(retired,old.length);assert.deepEqual(attached,[true,false]);v.dispose();
+ assert.ok(v.group.parent===null,'lot removal detaches the group');assert.equal(v.group.children.length,0);assert.equal(retired,old.length);assert.deepEqual(attached,[true,true,false]);v.dispose();
 });
 await check('stage callback resolves the final radius before the single ready build',async()=>{
  let builds=0;const v=mount(fixture(),{stage:{centre:[0,0],radius:150},stageFor:data=>({...stage,radius:Math.min(450,data.radius_ft)}),onChange:()=>builds++});
- await v.ready;assert.equal(builds,1);const p=v.group.children[0].geometry.attributes.position;
+ await v.ready;assert.equal(builds,2);const p=v.group.children[0].geometry.attributes.position;
  assert.ok([...p.array].some((_,i)=>i%3===0&&Math.abs(p.array[i])>400),'first terrain has the final radius');v.dispose();
 });
 await check('roads in rectangle outside lot follow full yard grade and hardscape wins offset',async()=>{
@@ -373,7 +378,7 @@ await check('first build completing inside nested capture mounts afterwards and 
   await v.hiddenFor(async()=>{assert.equal(await v.ready,true);assert.equal(v.group.parent,null);assert.equal(v.capturing,true);});
   assert.equal(v.group.parent,null,'nested capture cannot remount early');
  });
- assert.deepEqual(readiness,[true]);assert.equal(v.group.parent,scene);assert.equal(v.capturing,false);
+ assert.deepEqual(readiness,[true,true]);assert.equal(v.group.parent,scene);assert.equal(v.capturing,false);
  v.dispose();
 });
 await check('successful adoption retires only unused neighbourhood material instances',async()=>{
@@ -436,7 +441,7 @@ await check('shrubs are one coloured instanced dome; house trees join woods and 
   assert.ok(shader.uniforms.stageRing);assert.equal(shader.uniforms.cloudShadowBounds,cloud.uniforms.cloudShadowBounds);assert.equal(shader.uniforms.weatherSurface,weather.uniforms.weatherSurface);
   assert.match(mesh.material.customProgramCacheKey(),key.startsWith('roof')?/weather-surface-roof-1/:/weather-surface-solid-1/);
  }
- assert.equal(v.group.getObjectByName('neighbourhood-woods').material.userData.seasonFoliage,'bare');
+ assert.equal(v.group.getObjectByName('neighbourhood-woods').material.userData.seasonFoliage,'card');
  cloud.dispose();haze.dispose();weather.dispose();seasons.dispose();v.dispose();
 });
 await check('three claddings, two roofs and openings merge across houses by material key',async()=>{
