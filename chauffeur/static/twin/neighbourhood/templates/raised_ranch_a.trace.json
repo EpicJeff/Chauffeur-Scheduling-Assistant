@@ -438,7 +438,6 @@
         "sill": 2,
         "head": 6,
         "window_type": "slider",
-        "panels": 2,
         "why": "Estimated from front window units."
       }
     ],
@@ -451,7 +450,6 @@
         "sill": 2,
         "head": 6,
         "window_type": "slider",
-        "panels": 2,
         "why": "Estimated from front window units."
       }
     ],
@@ -464,7 +462,6 @@
         "sill": 2,
         "head": 6,
         "window_type": "slider",
-        "panels": 2,
         "why": "Estimated from front window units."
       }
     ],
@@ -512,8 +509,7 @@
         "width": 5,
         "sill": 2,
         "head": 6.5,
-        "window_type": "slider",
-        "panels": 2
+        "window_type": "slider"
       },
       {
         "id": "entry-left-sidelight",
@@ -631,7 +627,6 @@
         "sill": 2,
         "head": 6.5,
         "window_type": "slider",
-        "panels": 2,
         "why": "Estimated from front window units."
       }
     ],
@@ -644,7 +639,6 @@
         "sill": 2,
         "head": 6.5,
         "window_type": "slider",
-        "panels": 2,
         "why": "Estimated from front window units."
       },
       {
@@ -655,7 +649,6 @@
         "sill": 2,
         "head": 6.5,
         "window_type": "slider",
-        "panels": 2,
         "why": "Estimated from front window units."
       }
     ],
@@ -668,7 +661,6 @@
         "sill": 2,
         "head": 6.5,
         "window_type": "slider",
-        "panels": 2,
         "why": "Estimated from front window units."
       }
     ]
@@ -718,7 +710,7 @@
       ],
       "plate": 18.35,
       "pitch": 4,
-      "overhang": 1.2,
+      "overhang": 1.4,
       "pitch_source": "photos",
       "ridge": "y"
     },
@@ -739,7 +731,9 @@
       "low_side": "y0",
       "edges": [
         {},
-        {},
+        {
+          "overhang_ft": 0.2
+        },
         {
           "overhang_ft": 0
         },
@@ -785,7 +779,7 @@
       "floor": 9,
       "polygon": [
         [
-          34,
+          34.25,
           3
         ],
         [
@@ -797,14 +791,14 @@
           8.12
         ],
         [
-          34,
+          34.25,
           8.12
         ]
       ],
       "columns": [
         {
           "at": [
-            34.4,
+            34.45,
             3.4
           ],
           "size": 0.35

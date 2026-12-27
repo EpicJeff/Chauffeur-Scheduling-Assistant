@@ -122,6 +122,47 @@ function* bakedTriangles(source, slot, kinds) {
  }
 }
 
+function entryFromStreet(source, body, entry, wall, sill, label, fit) {
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
+ assert.ok(wall.to[0]>wall.from[0]&&Math.abs(wall.to[1]-wall.from[1])<1e-6,'entry faces the street');
+ const front=Math.min(...body.walls.flatMap(w=>[w.from[1],w.to[1]]))-20;
+ const misses=[],allowed=[];
+ const openings=[entry,...body.openings.filter(o=>o.wall===wall.id&&o.id.startsWith('entry-')&&o.kind==='window')];
+ try{
+  for(const o of openings){
+   const level=sill-entry.sill+(body.base||0),expected=o===entry?'door':'glass';
+   // Aim inside the glazing and below the canopy beam at the transom.
+   const widths=o===entry?[-.39,-.21,.13,.29]:[-.27,-.1,.1,.27];
+   const heights=o.id==='entry-transom'?[.18,.28,.38,.48,.58]:[.08,.28,.52,.76,.91];
+   for(const u of widths)for(const v of heights){
+    const x=wall.from[0]+o.at+o.width*u,z=level+o.sill+(o.head-o.sill)*v;
+    const ray=new THREE.Raycaster(new THREE.Vector3(x*ft,z*ft,-front*ft),new THREE.Vector3(0,0,-1),0,(wall.from[1]-front+.3)*ft);
+    const hits=ray.intersectObjects(meshes,false);
+    for(const hit of hits){
+     const g=hit.object.geometry,slot=g.userData.slot.slot;
+     const range=g.userData.partRanges.find(r=>hit.faceIndex*3>=r.start&&hit.faceIndex*3<r.start+r.count);
+     if(!['column','stair:rail','railing'].includes(range?.kind))continue;
+     const xs=Array.from({length:range.count},(_,i)=>g.attributes.position.getX(g.index.getX(range.start+i)));
+     if(Math.max(...xs)-Math.min(...xs)<entry.width*ft){hit.narrow=true;allowed.push(range.kind);}
+    }
+    const hit=hits.find(h=>!h.narrow),g=hit?.object.geometry;
+    const range=g?.userData.partRanges.find(r=>hit.faceIndex*3>=r.start&&hit.faceIndex*3<r.start+r.count);
+    if(g?.userData.slot.slot!==expected||(expected==='glass'&&range?.openingId!==o.id))
+     misses.push(`${o.id} x=${x.toFixed(2)} z=${z.toFixed(2)}: ${g?.userData.slot.slot||'no hit'}/${range?.kind||'-'} y=${hit?(-hit.point.z/ft).toFixed(2):'-'}`);
+   }
+  }
+ }finally{material.dispose();}
+ const canopy=body.roof.sections.find(s=>s.id==='entry-shed');
+ const beamHeights=canopy?['trim','porch'].flatMap(slot=>[...bakedTriangles(source,slot,['porch-beam'])]
+  .flatMap(t=>t.points.map(p=>p[2]-(body.base||0)))):[];
+ console.log('ENTRY '+JSON.stringify({id:label,fit,rays:20*openings.length,misses,allowed:[...new Set(allowed)],
+  beam:beamHeights.length?[Math.min(...beamHeights),Math.max(...beamHeights)]:null}));
+ if(canopy&&(!beamHeights.length||Math.min(...beamHeights)<canopy.plate-1.5||Math.max(...beamHeights)>canopy.plate+.5))
+  misses.push('baked landing beam must sit within 1.5 ft below the canopy plate');
+ assert.deepEqual(misses,[],'street entry must be visible below its canopy');
+}
+
 function frontGableFinishes(source,body,expected) {
  const counts=Object.fromEntries(Object.keys(expected).map(id=>[id,{}]));
  if(!Object.keys(expected).length)return counts;
@@ -545,6 +586,7 @@ for(const template of input.templates){
     if(evidence.entry){
      const entry=c.openings.find(o=>o.id==='front-entry'),wall=c.walls.find(w=>w.id===entry.wall);
      const sill=c.levels.find(l=>l.id===wall.level).elevation+entry.sill;
+     entryFromStreet(bake.source,c,entry,wall,sill,label,[sx,sy]);
      const [lower,upper]=c.levels,porch=c.porches[0],[stair]=porch.stairs;
      assert.equal(porch.floor,sill,'landing meets threshold');
      assert.ok(evidence.entry==='split'?sill>lower.elevation+2&&sill<upper.elevation-2:sill===upper.elevation,
@@ -685,6 +727,11 @@ def batch_clearance_regression():
     print('ok same-batch openings retain 1 ft separation at compression and expansion', flush=True)
 
 
+def check_authored_sliders(template_id, openings):
+    doubled = [o['id'] for o in openings if o.get('window_type') == 'slider' and 'panels' in o]
+    assert not doubled, (template_id, 'one two-sash unit per slider window', doubled)
+
+
 def main():
     batch_clearance_regression()
     window_unit_regressions()
@@ -707,6 +754,7 @@ def main():
             # the derivation rule. These traces record side and rear by hand.
             assert not trace.get('derived_openings_rule'), t['id']
             authored = [o for rows in trace['openings'].values() for o in rows]
+            check_authored_sliders(t['id'], authored)
             assert sum(o.get('why', '').startswith('Estimated') for o in authored) == 8, t['id']
             assert not any(o.get('derived') for o in authored), t['id']
             continue

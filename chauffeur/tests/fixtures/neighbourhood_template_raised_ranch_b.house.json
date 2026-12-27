@@ -477,7 +477,6 @@
             "sill": 1.25,
             "head": 4.55,
             "window_type": "slider",
-            "panels": 2,
             "wall": "main-w0"
           },
           {
@@ -488,7 +487,6 @@
             "sill": 1.25,
             "head": 4.55,
             "window_type": "slider",
-            "panels": 2,
             "wall": "main-w0"
           },
           {
@@ -532,7 +530,6 @@
             "sill": 3.7,
             "head": 7,
             "window_type": "slider",
-            "panels": 2,
             "wall": "upper-w0"
           },
           {
@@ -543,7 +540,6 @@
             "sill": 3.7,
             "head": 7,
             "window_type": "slider",
-            "panels": 2,
             "wall": "upper-w0"
           },
           {
@@ -565,7 +561,6 @@
             "sill": 1.25,
             "head": 4.55,
             "window_type": "slider",
-            "panels": 2,
             "why": "Estimated from the front window units.",
             "wall": "main-w3"
           },
@@ -589,7 +584,6 @@
             "sill": 1.25,
             "head": 4.55,
             "window_type": "slider",
-            "panels": 2,
             "why": "Estimated from the front window units.",
             "wall": "main-w4"
           },
@@ -612,7 +606,6 @@
             "sill": 1.25,
             "head": 4.55,
             "window_type": "slider",
-            "panels": 2,
             "why": "Estimated from the front window units.",
             "wall": "main-w5"
           },
@@ -624,7 +617,6 @@
             "sill": 3.7,
             "head": 7.05,
             "window_type": "slider",
-            "panels": 2,
             "why": "Estimated from the front window units.",
             "wall": "upper-w1"
           },
@@ -636,7 +628,6 @@
             "sill": 3.7,
             "head": 7,
             "window_type": "slider",
-            "panels": 2,
             "why": "Estimated from the front window units.",
             "wall": "upper-w2"
           },
@@ -648,7 +639,6 @@
             "sill": 3.7,
             "head": 7.05,
             "window_type": "slider",
-            "panels": 2,
             "why": "Estimated from the front window units.",
             "wall": "upper-w3"
           }
@@ -838,7 +828,7 @@
       }
     }
   },
-  "size": 8197,
+  "size": 8067,
   "state": {
     "place": {
       "buildings": [

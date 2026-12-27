@@ -1134,7 +1134,6 @@
             "sill": 2,
             "head": 6,
             "window_type": "slider",
-            "panels": 2,
             "why": "Estimated from front window units.",
             "wall": "main-w8"
           },
@@ -1146,7 +1145,6 @@
             "sill": 2,
             "head": 6,
             "window_type": "slider",
-            "panels": 2,
             "why": "Estimated from front window units.",
             "wall": "main-w7"
           },
@@ -1158,7 +1156,6 @@
             "sill": 2,
             "head": 6,
             "window_type": "slider",
-            "panels": 2,
             "why": "Estimated from front window units.",
             "wall": "main-w9"
           },
@@ -1203,7 +1200,6 @@
             "sill": 2,
             "head": 6.5,
             "window_type": "slider",
-            "panels": 2,
             "wall": "upper-w6"
           },
           {
@@ -1324,7 +1320,6 @@
             "sill": 2,
             "head": 6.5,
             "window_type": "slider",
-            "panels": 2,
             "why": "Estimated from front window units.",
             "wall": "upper-w11"
           },
@@ -1336,7 +1331,6 @@
             "sill": 2,
             "head": 6.5,
             "window_type": "slider",
-            "panels": 2,
             "why": "Estimated from front window units.",
             "wall": "upper-w12"
           },
@@ -1348,7 +1342,6 @@
             "sill": 2,
             "head": 6.5,
             "window_type": "slider",
-            "panels": 2,
             "why": "Estimated from front window units.",
             "wall": "upper-w12"
           },
@@ -1360,7 +1353,6 @@
             "sill": 2,
             "head": 6.5,
             "window_type": "slider",
-            "panels": 2,
             "why": "Estimated from front window units.",
             "wall": "upper-w13"
           }
@@ -1372,7 +1364,7 @@
             "floor": 9,
             "polygon": [
               [
-                3.25,
+                3.5,
                 -21.8
               ],
               [
@@ -1384,14 +1376,14 @@
                 -16.68
               ],
               [
-                3.25,
+                3.5,
                 -16.68
               ]
             ],
             "columns": [
               {
                 "at": [
-                  3.65,
+                  3.7,
                   -21.4
                 ],
                 "size": 0.35
@@ -1494,7 +1486,7 @@
               ],
               "plate": 18.35,
               "pitch": 4,
-              "overhang": 1.2,
+              "overhang": 1.4,
               "pitch_source": "photos",
               "ridge": "y"
             },
@@ -1515,7 +1507,9 @@
               "low_side": "y0",
               "edges": [
                 {},
-                {},
+                {
+                  "overhang_ft": 0.2
+                },
                 {
                   "overhang_ft": 0
                 },

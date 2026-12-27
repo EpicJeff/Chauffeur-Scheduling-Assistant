@@ -785,8 +785,8 @@ def main():
     # Full-storey gable rays change by +72 (neo_traditional_d +72).
     # Band rays change by -112 (suburban_garage_a -45, suburban_1990s_b -3,
     # neo_traditional_d -64). Both rosters include the updated traced cases.
-    # Raised-ranch fits add (2178, 162, 162, 2978) in both rosters.
-    assert totals == ((169221, 37104, 35016, 30296) if args.full else (67668, 16248, 15423, 30296))
+    # Raised-ranch fits add (2178, 162, 162, 2990) in both rosters.
+    assert totals == ((169221, 37104, 35016, 30308) if args.full else (67668, 16248, 15423, 30308))
     # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
     # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
     # from its shorter cross roof. They lose 220 lap-rim triangles: -244 from
@@ -807,8 +807,8 @@ def main():
     # traced depth and removes 48 from the fitted demo, a net loss of 36.
     # The garage B gable finishes add 76 lap-wall triangles per case over
     # six cases. The dormer cladding break adds two per fit on neo-traditional B.
-    # Raised-ranch fits add (360, 0, 16888, 432).
-    expected = (4947, 0, 167489, 4538)
+    # Raised-ranch fits add (360, 0, 16900, 432).
+    expected = (4947, 0, 167501, 4538)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 
