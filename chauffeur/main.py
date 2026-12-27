@@ -7861,12 +7861,13 @@ def _house_fixture_response(payload):
 def _house_twin_revision(settings, round_id, *, draft=False):
     import hashlib
     import json
-    from services import twin_store, twin_site, twin_stage, twin_neighbourhood, twin_looks, storage
+    from services import twin_store, twin_site, twin_stage, twin_neighbourhood, twin_looks, twin_baked, storage
     def fingerprint(value):
         return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()[:20]
     row = twin_store._state(settings)
     site = twin_site.site(lot=(row.get('place') or {}).get('lot', {}), settings=settings)
     return {'round': round_id, 'bake': None if draft else twin_store.published_bake_key(),
+            'baked': None if draft else twin_baked.current_key(),
             'kit_id': 'modern_farmhouse',
             'site': fingerprint([row['generation'], row.get('place'), site]),
             'neighbourhood': twin_neighbourhood.revision(),

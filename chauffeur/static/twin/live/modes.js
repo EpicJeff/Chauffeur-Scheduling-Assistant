@@ -12,6 +12,7 @@ import { resolveEmitters, emission, fireEffectEmitters } from './emitters.js';
 import { createFixtureGlow } from './fixture_glow.js';
 import { screenColour } from '../own_glow.js';
 import { fireFlicker, firePhase } from '../effects/fire_flicker.js';
+import { bakeEmitterCounts, lampBakeId, pickBakeTint } from '../bake/lamp_tints.js';
 import { registerClimate, resolveClimateZones, climateRoomKey, climateColors } from './climate.js';
 import { registerEnergy } from './energy.js';
 import { registerSecurity } from './security.js';
@@ -530,7 +531,8 @@ export function mountModes(view, live) {
     if (climateLabels.hidden !== hideLabels) climateLabels.hidden = hideLabels;
     for (const effect of effects.values()) effect.draw?.(enabled, rect);
     const target = view.controls?.target;
-    const key = [revision, effects.get('cleaning')?.revision, target?.x, target?.y, target?.z,
+    const bakedFresh = view.bakedViewer?.fresh();
+    const key = [revision, view.bakedViewer?.presentationRevision(), effects.get('cleaning')?.revision, target?.x, target?.y, target?.z,
       ...floors.map(floor => floor.parent.visible),
       ...lamps.map(lamp => view.groups.levels[`${lamp.marker.building}:${lamp.marker.level}`]?.visible !== false)].join('|');
     // The parent live draw can share its canvas measurement and camera update.
@@ -568,27 +570,23 @@ export function mountModes(view, live) {
     lastKey = key;
     const candidates = lamps.filter(lampShown)
       .map(lamp => ({ device: lamp.key, at: lamp.marker.at, ...lamp }));
-    const fresh = new Set(view.bake?.fresh() || []);
-    for (const id of paletteLineEntities(lamps)) fresh.delete(id);
+    const lowFresh = new Set(view.bake?.fresh() || []);
+    for (const id of paletteLineEntities(lamps)) lowFresh.delete(id);
+    const fresh = new Set(bakedFresh ?? lowFresh);
     const selected = rig.update(realLighting ? candidates : [], target ? [target.x / FT, -target.z / FT, target.y / FT] : [0, 0, 0], fresh);
     poolWarmup?.intent(enabled.has('lights') && live.lightingReady?.() !== false);
     modeKey.update();
     const bakeTints = new Map();
+    const counts = bakeEmitterCounts(lamps);
     const fireEffects = new Map((view.effects?.fixtures || []).map(row => [row.fixture.id,row]));
     fireLights.length = 0; fireTints.clear();
     for (const lamp of lamps) {
-      const bakeId = lamp.emitter && !lamp.emitter.legacy ? lamp.emitter.entity_id : lamp.marker.device_id;
-      const baked = fresh.has(bakeId);
+      const bakeId = lampBakeId(lamp);
+      const baked = lowFresh.has(bakeId);
       const shown = candidates.some(row => row.device === lamp.key);
       // Clear a former bake too: losing freshness must never leave its tint on.
       if (baked || lamp.baked) {
-        // Sum slots carry each pit's half output in their samples. One tint
-        // cannot also carry the pit's flame colour beside arbitrary HA colours.
-        const sum = lamp.emitter && !lamp.emitter.legacy && lamps.some(other =>
-          other !== lamp && other.emitter?.entity_id === lamp.emitter.entity_id);
-        const intensity = baked && shown ? (sum ? lamp.emitter.brightness : lamp.intensity) : 0, previous = bakeTints.get(bakeId);
-        if (!previous || intensity > previous.intensity || intensity === previous.intensity && lamp.intensity > 0 && !lamp.emitter?.fire_pit)
-          bakeTints.set(bakeId, {rgb: lamp.rgb, intensity, lamp});
+        pickBakeTint(bakeTints, bakeId, lamp, baked && shown, counts);
       }
       lamp.baked = baked;
       lamp.real = selected.has(lamp.key);

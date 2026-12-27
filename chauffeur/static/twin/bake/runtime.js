@@ -18,8 +18,9 @@ import { mayBake, bakeHTTPError } from './bake_lock.js';
 import { workerCodec } from './worker_codec.js';
 import { covered } from './atlas_transport.js';
 import { sameSlots } from './slots.js';
-import { releaseBakeSource, bakeReceiverRoots, bakeModelRoot, prepareBakeModels } from './source.js';
+import { releaseBakeSource, bakeReceiverRoots, bakeModelRoot, prepareBakeModels, rememberLightingMaterial } from './source.js';
 import { matchesEntry, pageDamage, cheapSignatures, realtimeCurrent, lightFreshness, lightOccluders } from './freshness.js';
+import { SHARED_PREFIX, sharedLightMembers } from './lamp_tints.js';
 import { keyInputs, sameKeyInputs } from './key_inputs.js';
 import { plantRevisions, samePlantRevisions, usesPlantCatalogue } from './geometry_key.js';
 import { gridLayout, GRID_MASK_RULE } from './grid_layout.js';
@@ -110,7 +111,7 @@ export function objectLightsOf(root, layout, plan = null) {
 // and colour are per pixel. They share one channel and the slot's tint is their sum (owner
 // 2026-11-21), so a trim ring no longer takes channels from its main. A lone light keeps its
 // own id, so a house without co-located lights keeps every manifest entry it has.
-export const SHARED_PREFIX = 'shared:';
+export { SHARED_PREFIX } from './lamp_tints.js';
 export function shareColocated(lights) {
   const spot = l => !l.emitters && !l.absolute && Array.isArray(l.at)
     ? JSON.stringify([l.building, l.level, l.room, !!l.yard, ...l.at.map(v => Math.round(v * 1000))]) : null;
@@ -177,6 +178,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   expectedKey = null, allowEmpty = false, onLight = null, background = null, forceRound = null, unattended = false, jobId = null, beginCommit, modelSource = null,
   api: request = (path, init) => fetch(base() + path, init) } = {}) {
   let retained = view.bake?.snapshot?.();
+  const lightingVisible = {value: !view.bakedViewer?.displayed};
   // A fetch that rejects is the network being away, which the poll rides out in silence.
   const offline = new WeakSet();
   let networkOffline = false;
@@ -557,7 +559,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (paused()) return idle();
   }
   // A member of a shared channel (shareColocated) is driven by its own id; its slot is the group's.
-  const groupOf = id => lights.find(l => l.members?.includes(id));
+  const groupOf = id => lights.find(l => l.members && sharedLightMembers(l.device).includes(id));
   // Animation writes only the existing tint/fill metadata texels. Keep persisted
   // steady tints and reflection capture scheduling out of the per-frame path.
   const frameTints = new Map();
@@ -577,7 +579,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (!s || !uniforms) return;
     const on = fresh.has(slotId);
     // The slot carries the sum of its members' linear colours.
-    const tint = group ? tintSum(group.members.map(id => frameTints.get(id) || tints.get(id)).filter(Boolean), on)
+    const tint = group ? tintSum(sharedLightMembers(group.device).map(id => frameTints.get(id) || tints.get(id)).filter(Boolean), on)
       : tintSum([{ rgb, intensity }], on);
     models?.setTint(slotId, tint, {frame});
     if (uniforms.lmChartMode) setLightTintColor(uniforms, 0, lights.findIndex(l => l.device === slotId), tint);
@@ -606,6 +608,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     // materials; props sharing a kit material must not sample uninitialised UVs.
     for (const m of covered(root)) {
       const original = m.material, material = original.clone();
+      rememberLightingMaterial(material, original);
       if (original.userData.fireEmbers) {
         material.userData.fireEmbers = original.userData.fireEmbers;
         material.onBeforeCompile = original.onBeforeCompile;
@@ -740,6 +743,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       mesh.geometry.setAttribute('glowRoom', new THREE.BufferAttribute(owners, 1));
       mesh.geometry.setAttribute('glowUV', new THREE.BufferAttribute(glowUV, 2));
       const original = mesh.material, material = original.clone(); mesh.material = material;
+      rememberLightingMaterial(material, original);
       view.prepareViewingMaterial?.(original, material);
       clones.push({ mesh, original, material });
       patchWindowGlow(material, pages, uniforms);
@@ -747,7 +751,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   }
   function setSources(manifest = null) {
     // Each slot's light, where its shadowmask was rendered from (the shader's falloff and N.L).
-    const exact = exactRects(lights, view.tier);
+    const exact = exactRects(lights, view.renderTier ?? view.tier);
     lights.forEach((input, index) => {
       const l = packed.lights[index], s = packed.slots[l.device]; if (!s) return;
       const { source, range } = bakedLightSource(view.plan, input);
@@ -803,6 +807,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       ? chartLightmapUniforms(atlas.room.charts.length, packed, lights, layout.room.page, layers)
       : lightmapUniforms(atlas.room.rooms.length, Math.max(2, packed.banks.length * 2), {fixtures: needsFixtureShader(lights)});
     if (!uniforms.lmRegions) uniforms.lmRegions = { value: regions() };
+    uniforms.lmEnabled = lightingVisible;
     const roomFormat = pickTranscode(view.renderer3.extensions, 2);
     // Keep the texture-list hook shape, now with exactly one physical array.
     // Empty banks cost no layers; an entirely empty bake needs one tiny placeholder.
@@ -1129,7 +1134,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (display) {
       const manifest = {...m, key:atlas.key};
       if (!models) {
-        models = mountModelLighting(view, {manifest, layout:gridLayout(round), fresh, tints, api, lights});
+        models = mountModelLighting(view, {manifest, layout:gridLayout(round), fresh, tints, api, lights, enabled: lightingVisible});
         view.gridDebug?.attach?.(models);
       }
       models.update(fresh, manifest, lights).catch(reportError);
@@ -1480,6 +1485,13 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     },
     keyParts: () => keyAtlas || atlas || pending,
     get models() { return models; },
+    setLightingVisible(visible) { lightingVisible.value = visible; },
+    heldTextureBytes() {
+      return (pages?.banks || []).reduce((bytes, texture) =>
+        bytes + texture.mipmaps.reduce((total, mip) => total + mip.data.byteLength, 0), 0)
+        + (uniforms?.lmTints.value.image.data.byteLength ?? 0) + (uniforms?.lmRegions.value.image.data.byteLength ?? 0)
+        + (models?.stats().bytes ?? 0);
+    },
     flushFrame: () => models?.flushFrame(),
     isFresh: device => valid() && !patchInstalling && (fresh.has(device) || fresh.has(groupOf(device)?.device)),
     showStatus: () => { if (valid()) showControls(); },
@@ -1519,7 +1531,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       ...progress, grid: {...(progress.grid || {points: 0, bytes: 0, ms: 0, maskMs: 0})}, baked: [...baked], stale: [...stale], error: errorReason || (!unattended ? pageReason() : null),
       ...(mismatch ? {mismatch} : {}) }),
     // Members of a fresh shared channel are fresh: the live layer asks by its own lamp ids.
-    fresh: () => valid() && !patchInstalling ? [...fresh].flatMap(id => [id, ...(lights.find(l => l.device === id)?.members || [])]) : [], light, idle, refresh,
+    fresh: () => valid() && !patchInstalling ? [...fresh].flatMap(id => [...new Set([id, ...sharedLightMembers(id)])]) : [], light, idle, refresh,
     occlusionRoot: () => atlas?.sourceRoot || root,
     modelRoot: () => bakeModelRoot(root) || modelSource?.root() || null,
     modelReady: modelSource ? async () => {

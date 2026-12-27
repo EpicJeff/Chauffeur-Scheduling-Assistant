@@ -56,7 +56,8 @@ const lamps = [{device: 'lamp', absolute: true, at: [0, 0, 5], on: false, color:
     ]}};
     let held = false, uploaded = false;
     const {files, message} = await exportBakedHouse({
-        view:{holdDrawing:() => {held = true;}}, root:() => room, message:() => 'Model warning.',
+        view:{holdDrawing:() => {held = true;}, kitMaterials:{}, materialManifest:{}},
+        root:() => room, message:() => 'Model warning.',
     }, house, async (path, init) => {
         assert.ok(held);
         assert.match(path, /^api\/house\/atlases\/baked-/);

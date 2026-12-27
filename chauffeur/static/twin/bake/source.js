@@ -12,6 +12,11 @@ let geometryReplacement;
 // Meshes can move intact between provider roots during building reuse.
 const authoredByMesh = new WeakMap();
 const authoredGlow = new WeakMap();
+const lightingMaterials = new WeakMap();
+export const lightingMaterialSource = material => lightingMaterials.get(material) ?? material;
+export function rememberLightingMaterial(material, source) {
+  lightingMaterials.set(material, lightingMaterialSource(source));
+}
 export function bakeAuthoredGlow(material) {
   if (!authoredGlow.has(material)) {
     const rgb = material.emissive?.toArray().map(value => value * (material.emissiveIntensity ?? 1));

@@ -107,6 +107,21 @@ await check('stored_layout_all_tiers_and_high_bytes',async()=>{
     await read({tier,run:c=>{if(tier==='high') assert.deepEqual(pixels(c),exact);}});
   assert.ok(server.calls.slice(before).every(c=>c.method==='GET'),'viewers never write bake receipts or pages');
 });
+await check('low_handoff_keeps_textures', async () => {
+  await read({tier:'low', run:c => {
+    const uniformsBefore = uniforms(c);
+    const reads = c.server.calls.length;
+    const bytes = c.controller.heldTextureBytes();
+    assert(bytes > 0);
+    c.controller.setLightingVisible(false);
+    assert.equal(uniformsBefore.lmEnabled.value, false);
+    assert.equal(c.controller.heldTextureBytes(), bytes);
+    c.controller.setLightingVisible(true);
+    assert.equal(uniformsBefore.lmEnabled.value, true);
+    assert.equal(c.server.calls.length, reads);
+    console.log('Resident Low textures for the two-lamp fixture:', bytes, 'bytes');
+  }});
+});
 await check('global_proof_falls_back_exactly',async()=>{
   await read({manifest:{...saved,key:'0000000000000000'},reach:true});
   await read({view:{lighting:'other'},reach:true});

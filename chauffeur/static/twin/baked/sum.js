@@ -16,7 +16,8 @@ function delta(before, after) {
 const channels = rgb => Array.from(rgb, value => Number.isFinite(value) ? Math.max(0, value) : 0);
 const palette = ({up, side, down}) => ({up: channels(up), side: channels(side), down: channels(down)});
 
-export function createLightSum({renderer, manifest, store, direct = null, tilesPerStep = 256, clock = () => performance.now(), onChange}) {
+export function createLightSum({renderer, manifest, store, direct = null, tilesPerStep = 256,
+    darkFailedLamps = false, clock = () => performance.now(), onChange}) {
     if (!Number.isSafeInteger(tilesPerStep) || tilesPerStep < WIDE || tilesPerStep > BATCH_TILES || tilesPerStep % WIDE !== 0) {
         throw new Error(`tilesPerStep must be a multiple of ${WIDE} between ${WIDE} and ${BATCH_TILES}.`);
     }
@@ -148,11 +149,11 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         }
     }
 
-    function prepareBatch(source, isQuick) {
+    function prepareBatch(source, isQuick, maxTiles) {
         const selected = [];
         for (const tile of source) {
             selected.push(tile);
-            if (selected.length === BATCH_TILES) break;
+            if (selected.length === maxTiles) break;
         }
         const tiles = Uint32Array.from(selected).sort();
         const grouped = new Map(), requestedExact = [];
@@ -224,7 +225,19 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             const missing = new Set(failures);
             const currentAttempt = epoch === failureEpoch;
             if (currentAttempt) {
-                for (const id of missing) failed.add(id);
+                for (const id of missing) {
+                    if (failed.has(id)) continue;
+                    failed.add(id);
+                    // Remove previously drawn contributions from this whole layer.
+                    const layer = layerById.get(id);
+                    if (darkFailedLamps && layer?.kind === 'lamp') {
+                        for (const tile of layer.tiles) {
+                            if (!snapshots[tile]?.has(id) && !work.snapshot.has(id)) continue;
+                            forced.add(tile);
+                            queue(tile);
+                        }
+                    }
+                }
             }
             for (const {slot, layer} of contributions) {
                 if (!missing.has(layer)) continue;
@@ -268,10 +281,13 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         return snapshot;
     }
 
-    function step({still}) {
+    function step({still, moving = false}) {
         if (disposed) return false;
         if (compilation?.error) throw compilation.error;
         if (lost || !still) return Boolean(lost || !compilation?.ready || pending());
+        // Two staging rows and a similarly small commit while orbiting.
+        const budget = moving ? Math.min(tilesPerStep, WIDE * 2) : tilesPerStep;
+        const batchSize = moving ? budget : BATCH_TILES;
         if (!compilation) {
             const compiling = {ready: false, error: null};
             compilation = compiling;
@@ -303,10 +319,10 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             // if another slider change arrives before the quick batch finishes.
             if (quick.size && (direct?.busy || !exact.size || (!quickOverExact && drops < 2))) {
                 quickOverExact = Boolean(exact.size);
-                batch = prepareBatch(quick, true);
+                batch = prepareBatch(quick, true, batchSize);
             } else if (exact.size) {
                 quickOverExact = false;
-                batch = prepareBatch(exact, false);
+                batch = prepareBatch(exact, false, batchSize);
             } else return pending();
         }
 
@@ -318,7 +334,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             }
             const {pixels, contributions, offset} = work.transfer;
             if (!pixels) return true;
-            const count = Math.min(tilesPerStep, contributions.length - offset);
+            const count = Math.min(budget, contributions.length - offset);
             const {fillStart, fillEnd} = work.fills[work.nextFill];
             gpu.preserve(() => {
                 start(work);

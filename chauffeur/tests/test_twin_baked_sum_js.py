@@ -390,6 +390,13 @@ assert.equal(big.step({still: true}), false);
 assert.equal(big.stats().tilesRebuilt, 1280);
 assert.equal(big.ready, true);
 big.dispose();
+const orbit = createLightSum({renderer:new CpuRenderer(), manifest:{...manifest, layers:[]}, store});
+for (let i = 0; i < 30 && orbit.stats().batches === 0; i++) {
+    orbit.step({still:true, moving:true});
+    await Promise.resolve();
+}
+assert.equal(orbit.stats().tilesRebuilt, 64, 'an orbit commits only two staging rows at a time');
+orbit.dispose();
 
 async function measureDrift() {
     const results = {};
@@ -595,7 +602,7 @@ assert.equal(oneSum.stats().quickTiles, firstFill.quickTiles + 1);
 assert.deepEqual(oneFill.output.get('0:0:0,64'), [1.5, 1, 1.5]);
 oneSum.dispose();
 
-function twoRooms({missing = [], hold = false} = {}) {
+function twoRooms({missing = [], hold = false, darkFailedLamps = false} = {}) {
     const renderer = new CpuRenderer();
     const layers = [
         layer('sky', 'sky', [0, 1], 1, 255),
@@ -626,7 +633,7 @@ function twoRooms({missing = [], hold = false} = {}) {
             return Promise.resolve(result);
         },
     };
-    const sum = createLightSum({renderer, manifest: {page: 64, pages: 2, layers}, store, clock: () => time});
+    const sum = createLightSum({renderer, manifest: {page: 64, pages: 2, layers}, store, clock: () => time, darkFailedLamps});
     const lamp = (id, gain) => sum.setLamp(id, [gain, gain, gain]);
     sum.setSky([0.75, 0.75, 0.75]);
     lamp('east', 0.25);
@@ -728,7 +735,17 @@ scratch.sum.touchDirect();
 await scratch.draw();
 await quickFailure.draw();
 assert.deepEqual(quickFailure.read(0), scratch.read(0));
-for (const {sum} of [missingSky, stale, quickFailure, scratch]) sum.dispose();
+const dark = twoRooms({darkFailedLamps:true});
+await dark.draw();
+dark.failures.add('west');
+dark.lamp('west', 0.4);
+await dark.draw();
+assert.ok(Math.abs(dark.read(0)[0] - 1.25) < 0.04, 'remove earlier output when a lamp layer fails');
+assert.ok(Math.abs(dark.read(1)[0] - 1.5) < 0.04, 'leave the other room lit');
+dark.sum.retry();
+await dark.draw();
+assert.ok(Math.abs(dark.read(0)[0] - 1.65) < 0.04);
+for (const {sum} of [missingSky, stale, quickFailure, scratch, dark]) sum.dispose();
 
 // preserveRenderer with queryScissor: false derives active scissor from Three state with zero GL queries.
 {

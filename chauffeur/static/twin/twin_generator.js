@@ -6999,6 +6999,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
       const size = l.kind === 'recessed' ? 0.6 : 1.4;
       const light = new THREE.RectAreaLight('#ffc98a', l.kind === 'recessed' ? 9 : 6, size, size);
+      if (l.device) light.userData.bakedLampId = l.device;
       light.position.set(l.at[0], y, -l.at[1]); light.lookAt(l.at[0], y - 1, -l.at[1]);
       light.userData.level = levelKey(l.level); light.userData.elevation = base + level.elevation; light.visible = false;
       Object.assign(light.userData, activePiece);

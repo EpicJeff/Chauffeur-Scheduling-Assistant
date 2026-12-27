@@ -55,7 +55,7 @@ function placedMesh(mesh) {
 
 // lights are the runtime's already-resolved bakeLights records (including shared
 // channels and object lamps); don't resolve them a second, subtly different way.
-export function mountModelLighting(view, { manifest, layout, fresh, tints, api = (path, init) => fetch(base() + path, init), lights = null }) {
+export function mountModelLighting(view, { manifest, layout, fresh, tints, api = (path, init) => fetch(base() + path, init), lights = null, enabled }) {
   let stopped = false, serial = 0, textures = null, copies = [], table = [], builds = 0, buildMs = 0, loadedSignature = '';
   let initialized = false, copiesDirty = true, indicesInstalled = false, collections = 0, collectMs = 0, pendingCollectMs = 0, installedPalette = '', installedFills = '';
   let freshIds = new Set(fresh), active = new Set(), paletteKey = '', palette = new Set();
@@ -64,7 +64,7 @@ export function mountModelLighting(view, { manifest, layout, fresh, tints, api =
   const geometries = new Set(), ownGeometry = saved.ownGeometry, materialCopies = new WeakMap(), ownMaterials = new WeakSet();
   const copyIndices = new WeakMap(), fixtureBindings = new Map();
   let surfaceMaterials = new Set();
-  const shared = { mvBricks: {value:null}, mvLamps: {value:null}, mvSize: {value:null} };
+  const shared = { mvBricks: {value:null}, mvLamps: {value:null}, mvSize: {value:null}, mvEnabled: enabled };
   // Real r187 renderers always expose compileAsync. CPU-only callers without a
   // compiler retain their synchronous, non-GPU material ownership contract.
   const programs = view.renderer3.compileAsync ? createModelWarmup(view, shared) : null;

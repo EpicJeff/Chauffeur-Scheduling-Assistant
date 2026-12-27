@@ -319,6 +319,12 @@ def current():
         return deepcopy(_newest(_directories()))
 
 
+def current_key():
+    with _LOCK:
+        body = _newest(_directories())
+        return body['key'] if body is not None else None
+
+
 def prune_layouts(candidates):
     """Keep layouts referenced by manifests still in the baked light store."""
     with _LOCK:

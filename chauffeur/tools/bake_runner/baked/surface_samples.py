@@ -141,7 +141,9 @@ def point_batches(luma, noise):
     per_pass = int(1.5 * 90_000_000)
     # The viewer's display response is about a square root.
     level = np.sqrt(np.maximum(luma, DISPLAY_FLOOR))
-    error = np.square(np.sqrt(level**2 + noise) - level)
+    # Three significant digits, as summation order on the GPU changes the last bits.
+    digits, scale = np.frexp(noise)
+    error = np.square(np.sqrt(level**2 + np.ldexp(np.round(digits, 3), scale)) - level)
     need = 256 * (error / (.75 * MIN_DISPLAY_ERROR)**2 - 1)
     order = np.argsort(-error, kind='stable')
     # If even the first tier does not fit, the noisiest points take it.

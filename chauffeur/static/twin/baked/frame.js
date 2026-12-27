@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import {SOURCE_LAYER} from '../fixture_models.js';
-import {bakeAuthoredGlow} from '../bake/source.js';
+import {authoredBakeGeometry, bakeAuthoredGlow, lightingMaterialSource} from '../bake/source.js';
 import {programReady, waitForLinks} from '../program_links.js';
 import {taskYielder} from '../task_yielder.js';
 import {bakedMaterial, frameBindings, richKind} from './frame_material.js';
@@ -21,10 +21,10 @@ const isVisible = mesh => {
 };
 const isShown = mesh => !!(mesh.layers.mask & 1) && isVisible(mesh);
 
-function* spans(mesh, parts, pages, area) {
-    const geometry = mesh.geometry;
+function* spans(mesh, parts, pages, area, geometry = mesh.geometry) {
     const first = geometry.drawRange.start, last = Math.min(countOf(geometry), first + geometry.drawRange.count);
-    const owners = mesh.userData.snapRanges || geometry.userData.snapRanges || [];
+    const owners = geometry === mesh.geometry ? mesh.userData.snapRanges || geometry.userData.snapRanges || []
+        : geometry.userData.snapRanges || [];
     const classify = i => {
         if (!area) return 'low';
         const page = chartPage(geometry, i);
@@ -622,7 +622,7 @@ async function warmPrograms(renderer, scene, camera, batches, clock, cancelled, 
 
 export function createBakedFrame({renderer, scene, plan, manifest, sum, points, detail = null,
     pieceVisibility = null, camera = new THREE.PerspectiveCamera(), depthFirst: useDepth = true, depthArea = .05,
-    daylight = null, reflections = null, glow = null, presented = true, modelNodes = null}) {
+    daylight = null, reflections = null, glow = null, presented = true, modelNodes = null, sourceMasks = new Map(), receivers = null}) {
     let state = null, pending = null, revision = 0, disposed = false;
     let pendingReflections = reflections || null;
     let captureActive = false;
@@ -659,7 +659,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             : fn => fn();
         // Restore departing source layer masks first so a later disposal error cannot leave them hidden.
         for (const record of targetState.records) {
-            if (!preserveNodes?.has(record.node)) {
+            if ((presented || !sourceMasks.has(record.node)) && !preserveNodes?.has(record.node)) {
                 guard(() => { record.node.layers.mask = record.mask; });
             }
         }
@@ -696,17 +696,22 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
     // Shared display & capture eligibility predicate: true when the Baked frame draws this
     // record's own batch geometry rather than letting the live source mesh draw on Low.
     function recordUsesBaked(record) {
-        const {node, source, optical} = record;
+        const {node, optical} = record;
         const material = node.material;
-        if (!optical && material === source && (record.compile !== source.onBeforeCompile || record.programKey !== source.customProgramCacheKey)) {
-            record.compile = source.onBeforeCompile;
-            record.programKey = source.customProgramCacheKey;
+        if (receivers) {
+            if (lightingMaterialSource(material) !== record.materialSource) return false;
+            const sourceGeometry = authoredBakeGeometry(node.geometry)?.geometry ?? node.geometry;
+            if (sourceGeometry !== record.sourceGeometry
+                && sourceGeometry?.attributes.position !== record.sourceGeometry.attributes.position) return false;
+        } else if (material !== record.source || node.geometry !== record.geometry) return false;
+        record.source = material;
+        if (!optical && (record.compile !== material.onBeforeCompile || record.programKey !== material.customProgramCacheKey)) {
+            record.compile = material.onBeforeCompile;
+            record.programKey = material.customProgramCacheKey;
             record.liveFallback = frameFallback(node, detail);
         }
-        const colorChanged = !source.color.equals(record.color);
-        return !record.liveFallback && node.parent === record.parent && material === source && node.geometry === record.geometry
-            && source.map === record.map && source.alphaMap === record.alphaMap
-            && (optical || !colorChanged);
+        return !record.liveFallback && node.parent === record.parent && material.map === record.map
+            && material.alphaMap === record.alphaMap && (optical || material.color.equals(record.color));
     }
 
     function rowDrawnByBaked(row, {checkAncestors = false} = {}) {
@@ -722,8 +727,8 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         plants.beforeRender();
         glow?.beforeRender?.();
         for (const record of state.records) {
-            const {node, source, cutout, optical} = record;
             const usesBaked = recordUsesBaked(record);
+            const {node, source, cutout, optical} = record;
             const colorChanged = !source.color.equals(record.color);
             const clipChanged = optical && source.clippingPlanes !== record.clippingPlanes;
             const original = !usesBaked;
@@ -851,7 +856,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 }
                 if (!node.material || node.material.userData?.bakedFrame || node.material.userData?.bakedGlow || node.layers.isEnabled(pickLayer) || node.layers.isEnabled(SOURCE_LAYER)) continue;
                 if (modelNodes && (!modelNodes.has(node) || !byNode.has(node))) continue;
-                const effectiveMask = oldRecordsByNode.get(node)?.mask ?? node.layers.mask;
+                const effectiveMask = oldRecordsByNode.get(node)?.mask ?? sourceMasks.get(node) ?? node.layers.mask;
                 nodes.push(node);
                 if (Boolean(effectiveMask & 1) && isVisible(node)) add(before, drawCounts(node));
                 if (isBakedPlantCard(node)) { plantNodes.push(node); continue; }
@@ -859,8 +864,9 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                     || (bound.malformed.has(node) ? 'model range does not align with whole triangles' : null);
                 const parts = byNode.get(node) || [];
                 byNode.delete(node);
-                const geometry = node.geometry;
-                const chart = hasChartAttributes(geometry);
+                const receiver = receivers?.get(node);
+                const geometry = receiver ?? node.geometry;
+                const chart = (!receivers || receiver) && hasChartAttributes(geometry);
                 const nodeRich = targetReflections ? richKind(node.material, geometry) : null;
                 const isSkinnedOptical = Boolean(targetReflections && node.isSkinnedMesh
                     && (nodeRich === 'glass' || nodeRich === 'water')
@@ -884,7 +890,9 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 const eligible = !takeOptical && !cutout && !source.polygonOffset && source.depthTest;
                 const readPosition = positionReader?.(node, geometry.attributes.position);
                 const area = (!takeOptical && chart) ? triangleArea(geometry, node.matrixWorld, readPosition) : null;
-                const record = {node, parent: node.parent, source, geometry, readPosition, mask: effectiveMask, cutout, optical: takeOptical,
+                const record = {node, parent: node.parent, source, geometry, materialSource: lightingMaterialSource(source),
+                    sourceGeometry: authoredBakeGeometry(node.geometry)?.geometry ?? node.geometry,
+                    readPosition, mask: effectiveMask, cutout, optical: takeOptical,
                     castShadow: node.castShadow, receiveShadow: node.receiveShadow,
                     batches: new Set(), colorBatches: [], rayRows: [], map: source.map, alphaMap: source.alphaMap,
                     color: source.color.clone(), clippingPlanes: source.clippingPlanes, glow: bakeAuthoredGlow(source),
@@ -906,7 +914,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                         if (clock.due()) await clock.yield();
                     }
                 } else {
-                    for (const span of spans(node, parts, manifest.pages, area)) {
+                    for (const span of spans(node, parts, manifest.pages, area, geometry)) {
                         transformed ||= span.kind !== 'low';
                         hasLow ||= span.kind === 'low';
                         if (span.kind === 'omitted') omittedUnchartedTriangles += span.count / 3;
@@ -1466,6 +1474,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             return state?.missing.some(({reason}) => reason === 'A drawn part differs from the baked model') ?? false;
         },
         sourceNodes() { return state?.nodes ?? []; },
+        sourceMasks() { return (state?.records ?? []).map(({node, mask}) => [node, mask]); },
         setPresented(value) {
             if (value === presented) return;
             presented = value;

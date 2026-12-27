@@ -27,6 +27,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mountEditorCamera } from './editor/camera_controls.js';
 import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { buildTwin, buildingKey, buildOpeningPatch, buildStructurePatch, FT, PICK_LAYER, polygon, stairFloorGeometry, mergeStatic, contains, stairHoles, allPorches, boxGeometry } from './twin_generator.js';
+import { CANDELA } from './twin_light_math.js';
 import { installOpeningPatch } from './opening_patch.js';
 import { structurePatch, groundStructureScope, structurePreview, unionStructureScopes, installPatchCover, structureGuttersCovered, structurePorchesCovered } from './structure_patch.js';
 import { unseatedLamps, yardLampsMoved, equal as samePlacing } from './lamp_records.js';
@@ -173,6 +174,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const settings = TIERS[tier];
   const renderer3 = new THREE.WebGLRenderer({ antialias: bakedHouse || settings.antialias });
   let bakedViewer = null;
+  if (wantsBaked) bakedStatus?.('Loading baked lighting…');
   renderer3.setPixelRatio(settings.pixelRatio);
   renderer3.shadowMap.enabled = settings.shadows;
   renderer3.shadowMap.type = THREE.PCFShadowMap;
@@ -1488,14 +1490,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const current = viewing, look = programLook();
     if (await current?.warm() && current === viewing && look === programLook()) firstHiddenLook = {viewing, look};
   }
-  const lightingHandover = !editor && !kit.bakeOnly ? createBakeExpectation(bakes && bakedLightExpected && !wantsBaked, {
+  const lightingHandover = !editor && !kit.bakeOnly ? createBakeExpectation(bakes && bakedLightExpected, {
     lampsWhileLoading: tier === 'low',
     hold: programQueue ? holdShaderPicture : undefined,
     restoreHidden() {
       if (programQueue && firstPictureReady && !initialHiddenReady()) return warmViewing();
     },
     status(waiting) {
-      loadingStatus(waiting);
+      if (!wantsBaked) loadingStatus(waiting);
       if (!waiting) view.bake?.showStatus?.();
     },
   }) : null;
@@ -1503,9 +1505,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     bakedLighting: bakes ? lightingHandover : null,
     ...(wantsBaked && {
       renderTier: tier,
-      get bakedViewer() { return bakedViewer; },
-      refreshBaked() { return loadBakedViewer(); },
+      refreshBaked(key) { return loadBakedViewer(key); },
+      async bakedSourceKey() {
+        const {viewSourceKey} = await import('./baked/source_key.js');
+        return viewSourceKey(view);
+      },
     }),
+    get bakedViewer() { return bakedViewer; },
+    lightingStatus,
     get houseRoot() { return twin?.root; },
     // The unattended bake owns the renderer until this view is disposed.
     holdDrawing() {
@@ -2475,7 +2482,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         camera.aspect = previous.aspect; camera.updateProjectionMatrix(); render();
       }
     },
-    stats() { return { ...lastStats, ...(bakedViewer && {baked: bakedViewer.stats()}) }; },
+    stats() { return { ...lastStats, ...(bakedViewer && {
+      baked: bakedViewer.stats(), heldLowTextureBytes: view.bake?.heldTextureBytes?.() ?? 0,
+    }) }; },
     afterNextRender() { return new Promise(resolve => editFrames.add(resolve)); },
     async runProbe(seconds = 20) {
       if (disposed || !view.ready) throw new Error('The twin is not ready.');
@@ -4186,6 +4195,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   }
   function lightingStatus() {
     if (bakedViewer) return bakedViewer.status();
+    if (wantsBaked) return bakedStartFailure ? {state:'low', step:'unsupported'} : {state:'loading', step:'layout'};
     let status;
     if (state.unlit) status = {state:'off (Unlit)'};
     else if (!bakes) status = {state:'off'};
@@ -4194,8 +4204,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     else status = view.bake?.status?.() || {state:'loading', step:'layout'};
     return {...status, starts:bakeStarts};
   }
-  let bakedImport, bakedSky;
-  async function loadBakedViewer() {
+  let bakedImport, bakedSky, bakedStartFailure;
+  async function loadBakedViewer(key) {
     if (disposed || !twin) return;
     if (plantsPending || view.yardSettling) { bakeWaiting = true; return; }
     const root = twin.root;
@@ -4217,15 +4227,20 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         base: base(),
         status: bakedStatus || (() => {}), wake: () => { if (!view.looping) render(); },
         restoreContext: () => updateTime(false, true),
-        // Preserve Low's synthetic night lamps when the live mode leaves
-        // them in charge. The prepared sum can return on the same frame.
-        showBaked: () => !state.unlit && !(timeLook?.lamps && !liveLamps && twin?.roomLights.length),
+        onPresentation(presented) {
+          view.bake?.setLightingVisible?.(!presented);
+          applyLights();
+        },
+        showBaked: () => !state.unlit,
       });
       if (bakedSky) bakedViewer.light(bakedSky);
-      await bakedViewer.rebuild({root, plan, site, kit});
+      applyLights();
+      await bakedViewer.rebuild({root, plan, site, key,
+        kit: {materials: view.kitMaterials, manifest: view.materialManifest}});
     } catch (error) {
       bakedImport = null;
       if (!disposed && root === twin?.root) {
+        bakedStartFailure = true;
         console.warn('Baked lighting could not start:', error);
         bakedStatus?.('This browser cannot draw baked lighting.');
       }
@@ -4234,10 +4249,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   function startBake() {
     if (plantsPending || !editor && view.yardSettling) { bakeWaiting = true; return; }
     bakeWaiting = false;
-    if (wantsBaked) {
-      void loadBakedViewer();
-      return;
-    }
+    if (wantsBaked) void loadBakedViewer();
     const replacing = bakes && (editor || !state.unlit);
     view.bake?.stop({replacing});
     if (!replacing) { view.bakedLighting?.fallback(); return; }
@@ -4339,19 +4351,30 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     neighbourhood?.setNightGlow(state.unlit?0:(timeLook?.windowGlow??0)*view.emitterGain);
     if (!twin) return;
     const night = !!timeLook?.lamps;
+    const evening = bakedViewer ? [] : null;
     twin.roomLights.forEach(l => {
       // Each lamp keeps its own intensity, so leaving Lights mode (even after a
       // rebuild in it) lights it again; visibility follows the shown levels.
       l.userData.intensity ??= l.intensity;
       const intensity = state.unlit || liveLamps || !night ? 0 : l.userData.intensity;
-      l.userData.viewingIntensity = intensity;
       const shownIntensity = intensity * (viewing?.levelAlpha(l.userData.level) ?? 1);
-      if (pieceVisibility) pieceVisibility.setLightIntensity(l, shownIntensity);
-      else l.intensity = shownIntensity;
+      if (evening && shownIntensity > 0) {
+        // Three's area-light intensity is luminance. Convert its on-axis
+        // output to the full-output legacy bake's candela units.
+        const rgb = l.color.getRGB(new THREE.Color(), THREE.SRGBColorSpace).toArray().map(channel => channel * 255);
+        evening.push({ids: l.userData.bakedLampId ? [l.userData.bakedLampId] : [], rgb,
+          position: l.getWorldPosition(new THREE.Vector3()), building: l.userData.buildingId, level: l.userData.levelId,
+          intensity: shownIntensity * l.width * l.height / CANDELA});
+      }
+      const realtime = bakedViewer?.displayed ? 0 : shownIntensity;
+      l.userData.viewingIntensity = bakedViewer?.displayed ? 0 : intensity;
+      if (pieceVisibility) pieceVisibility.setLightIntensity(l, realtime);
+      else l.intensity = realtime;
       // Live lamps zero the intensity but keep visibility, so the shader's light
       // count never changes and the first tap on Lights recompiles nothing.
       l.visible = !editor || !!twin.groups.levels[l.userData.level]?.visible;
     });
+    if (evening) bakedViewer.evening(evening);
     twin.root.traverse(o => { for (const m of o.material ? [].concat(o.material) : []) if (m.name === 'fixture' && !m.userData.fixtureModelGlow) m.emissiveIntensity = !liveLamps && night ? 2 : 0; });
   }
   if (new URLSearchParams(location.search).get('test') === '1') Object.assign(view, {
@@ -4699,10 +4722,11 @@ async function boot() {
     const kit = await kitResponse.json();
     let qualityStorage;
     try { qualityStorage = localStorage.getItem(QUALITY_STORAGE); } catch {}
-    status.hidden = true;
-    const showBakedStatus = text => { status.textContent = text; status.hidden = !text; };
+    let bakedStatusWritten = false;
+    const showBakedStatus = text => { bakedStatusWritten = true; status.textContent = text; status.hidden = !text; };
     const view = await mountTwin(host, { viewer: true, qualityStorage, bakedStatus: showBakedStatus, plan: snapshot.plan, kit, round: snapshot.round ?? null, lighting: snapshot.lighting ?? null,
       bakedLightExpected: !snapshot.draft && !!snapshot.bake_key, site: snapshot.site, stage:snapshot.stage });
+    if (!bakedStatusWritten) status.hidden = true;
     view.planWatcher = watchTwinPlan(view, { revision: snapshot.revision ?? { round: snapshot.round ?? null, kit_id: snapshot.kit_id } });
     const tierMenu = mountTierMenu(view.tier, qualityStorage);
     const sync = () => {

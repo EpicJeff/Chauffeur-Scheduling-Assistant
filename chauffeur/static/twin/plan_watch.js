@@ -48,11 +48,13 @@ export function watchTwinPlan(view, {
     }
     const roundChanged = !known || next.round !== known.round;
     const bakeChanged = !known || next.bake !== known.bake;
+    const bakedChanged = next.baked !== known?.baked;
     const kitChanged = !known || next.kit_id !== known.kit_id;
     const looksChanged = !!known && next.looks !== known.looks;
     if (!roundChanged && !bakeChanged && !kitChanged && next.site === known.site && next.stage === known.stage) {
       if(neighbourhoodChanged)view.reloadNeighbourhood?.();
       if (looksChanged || view.lookReadIncomplete) await view.refreshLooks?.({refresh:looksChanged,retry:!looksChanged});
+      if (bakedChanged) void view.refreshBaked?.(next.baked);
       known=next;return;
     }
     const snapshot = await read(withDraft('api/house/twin'));
@@ -70,9 +72,10 @@ export function watchTwinPlan(view, {
         const rebuild = roundChanged || kitChanged || !getPlan() || !view.setSite || !view.setStage;
         await view.setStage?.(snapshot.stage, { rebuild: !rebuild });
         if (rebuild) await view.rebuild(snapshot.plan || { buildings: [], site: {} }, { yardLater: true });
-        else if (view.refreshBaked) {
-          if (bakeChanged || next.site !== known?.site) void view.refreshBaked();
-        } else if (bakeChanged) await view.bake?.refresh?.();
+        else {
+          if (bakeChanged) await view.bake?.refresh?.();
+          if (bakedChanged || next.site !== known?.site) void view.refreshBaked?.(next.baked);
+        }
       }
       if (looksChanged || view.lookReadIncomplete) await view.refreshLooks?.({refresh:looksChanged,retry:!looksChanged});
     } catch (error) {

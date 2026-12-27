@@ -31,6 +31,7 @@ vMvBrick = mvCopy > 0.5 ? mvCopy : mvBrick;`;
 const FRAGMENT_DECL = `${INJECT_GUARD}
 uniform sampler2D mvLamps;
 uniform vec4 mvSize;
+uniform bool mvEnabled;
 flat varying float vMvBrick;
 varying vec3 vMvWorldPos;
 ivec2 mvEmitterCoord(int row, int offset, int w) {
@@ -41,7 +42,7 @@ ivec2 mvBrickCoord(int brick, int offset, int w, int firstRow) {
 }`;
 
 const FRAGMENT_BODY = `#include <lights_fragment_end>
-if (vMvBrick > 0.5) {
+if (mvEnabled && vMvBrick > 0.5) {
 #if defined( STANDARD ) && !( NUM_SUN_LIGHTS > 0 || NUM_DIR_LIGHTS > 0 || NUM_POINT_LIGHTS > 0 || NUM_SPOT_LIGHTS > 0 )
   material.multiScatteringCompensation = 1.0 + material.specularColorBlended * ( 1.0 / ( material.dfg.x + material.dfg.y ) - 1.0 );
 #endif
@@ -157,6 +158,7 @@ export function patchModelLighting(material, shared) {
     mvLamps: wrapUniform(shared.mvLamps),
     mvSize: wrapUniform(shared.mvSize),
     mvCopy: wrapUniform(shared.mvCopy ?? 0),
+    mvEnabled: wrapUniform(shared.mvEnabled ?? true),
   };
 
   // Always ensure mvBrick defaults to 0 on every patched material.

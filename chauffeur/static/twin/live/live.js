@@ -709,6 +709,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
       // its placements; this layer still applies only what it draws.
       const url = base() + withDraft('api/ha/stream');
       stream = new EventSource(window.chfAuthUrl ? window.chfAuthUrl(url) : url);
+      stream.onopen = () => { if (!stopped) view.bakedViewer?.recover(); };
       stream.onmessage = event => {
         if (stopped) return;
         let change;

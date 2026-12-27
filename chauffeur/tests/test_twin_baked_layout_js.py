@@ -49,7 +49,7 @@ def check_layout_version():
         digest.update(name.encode() + b'\0' + (twin / name).read_text(encoding='utf-8').encode() + b'\0')
     layout = (twin / 'baked/layout.js').read_text(encoding='utf-8')
     version = layout.split("export const BAKED_LAYOUT_VERSION = '", 1)[1].split("'", 1)[0]
-    pinned = {'continuous-receivers-v1': 'a344ad0a1d387572429584afdbd60af4c556d8edac94c7267d6107f752cf7d08'}
+    pinned = {'continuous-receivers-v1': '9e0ff425769a1cf8e526a7151a6ac7a66f9f24e05a2737d0821a4088ee156ab0'}
     assert pinned.get(version) == digest.hexdigest(), (
         'Layout inputs changed. If the result can change, raise BAKED_LAYOUT_VERSION in baked/layout.js '
         'and pin the new digest. For a behavior-preserving edit, refresh the digest for the current version.'
@@ -249,7 +249,7 @@ const {exportBakedHouse} = await baked('bake_job');
 const saveWarning = 'The light layout could not be stored, so viewers cannot show this bake yet.';
 for (const [statuses, expected] of [[[503, 200], ''], [[413, 503], saveWarning], [[401], 401], [[0], 'AbortError']]) {
     const root = openPlan(), control = new AbortController();
-    const mounted = {root: () => root, view: {holdDrawing() {}}, message: () => ''};
+    const mounted = {root: () => root, view: {holdDrawing() {}, kitMaterials: {}, materialManifest: {}}, message: () => ''};
     const paths = [];
     let attempts = 0;
     const run = exportBakedHouse(mounted, {plan, live: {}}, async (path, {method}) => {

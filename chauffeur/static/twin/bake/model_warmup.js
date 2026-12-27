@@ -2,6 +2,7 @@
 // references survive visibility/uniform changes; linking programs are never freed.
 import * as THREE from '../../vendor/three-r187/three.module.js';
 import { patchModelLighting } from './model_light_material.js';
+import {rememberLightingMaterial} from './source.js';
 import { programsReady, submittedPrograms, waitForLinks } from '../program_links.js';
 
 // Only program-affecting features, never vertex contents/counts or transforms.
@@ -118,6 +119,7 @@ export function createModelWarmup(view, uniforms) {
   }
   function clone(source, r) {
     const material = source.clone();
+    rememberLightingMaterial(material, source);
     material.defaultAttributeValues = source.defaultAttributeValues;
     if (source.userData.fixtureWeatherOpen) material.userData.fixtureWeatherOpen = source.userData.fixtureWeatherOpen;
     material.addEventListener('dispose', () => {
