@@ -24,7 +24,7 @@ EVIDENCE = {
     'shingle_cottage_b': dict(garage=[16], dormers=[], cross=['bay-cross', 'entry-cross'],
                               columns=0, storeys=2, front_rail=['garage-balcony'],
                               photo_author='Carl Nurmi / Cascade Painting and Restoration',
-                              estimated_openings=10),
+                              estimated_openings=8),
     'ranch_b': dict(garage=[], dormers=[], cross=['front-cross'], columns=0, storeys=1,
                     roofs=['gable', 'gable', 'gable'], photo_author='Michael Barera'),
     'colonial_c': dict(garage=[16], dormers=[], cross=[], columns=4, storeys=2,

@@ -1721,17 +1721,6 @@
             "wall": "main-w14"
           },
           {
-            "id": "left-side",
-            "kind": "window",
-            "at": 27,
-            "width": 3.2,
-            "sill": 2.5,
-            "head": 6.9,
-            "window_type": "double_hung",
-            "why": "Estimated from the front units. Side and rear openings are outside the photo.",
-            "wall": "main-w15"
-          },
-          {
             "id": "upper-right-side",
             "kind": "window",
             "at": 8.1,
@@ -1774,17 +1763,6 @@
             "window_type": "double_hung",
             "why": "Estimated from the front units. Side and rear openings are outside the photo.",
             "wall": "upper-w18"
-          },
-          {
-            "id": "upper-left-side",
-            "kind": "window",
-            "at": 27,
-            "width": 3.2,
-            "sill": 2.05,
-            "head": 6.85,
-            "window_type": "double_hung",
-            "why": "Estimated from the front units. Side and rear openings are outside the photo.",
-            "wall": "upper-w19"
           },
           {
             "id": "entry-vent",
@@ -2251,7 +2229,7 @@
       }
     }
   },
-  "size": 19025,
+  "size": 18562,
   "state": {
     "place": {
       "buildings": [

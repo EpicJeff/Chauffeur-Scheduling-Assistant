@@ -728,18 +728,6 @@
         "why": "Estimated from the front units. Side and rear openings are outside the photo."
       }
     ],
-    "main-w15": [
-      {
-        "id": "left-side",
-        "kind": "window",
-        "at": 27,
-        "width": 3.2,
-        "sill": 2.5,
-        "head": 6.9,
-        "window_type": "double_hung",
-        "why": "Estimated from the front units. Side and rear openings are outside the photo."
-      }
-    ],
     "upper-w15": [
       {
         "id": "upper-right-side",
@@ -777,18 +765,6 @@
         "id": "upper-back-left",
         "kind": "window",
         "at": 28,
-        "width": 3.2,
-        "sill": 2.05,
-        "head": 6.85,
-        "window_type": "double_hung",
-        "why": "Estimated from the front units. Side and rear openings are outside the photo."
-      }
-    ],
-    "upper-w19": [
-      {
-        "id": "upper-left-side",
-        "kind": "window",
-        "at": 27,
         "width": 3.2,
         "sill": 2.05,
         "head": 6.85,

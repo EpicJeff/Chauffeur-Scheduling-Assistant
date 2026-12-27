@@ -804,7 +804,9 @@ def main():
     # adds 63 gable and full-storey gable rays per fit, with zero misses.
     # The cottage retrace contributes (2316, 252, 252, 1832) across both
     # rosters, replacing (2388, 340, 340, 1872) from its previous trace.
-    assert totals == ((176010, 38427, 36339, 34708) if args.full else (74457, 17571, 16746, 34708))
+    # Removing the two cottage left-side windows removes 96 wall samples
+    # across the four cottage fits shared by both rosters.
+    assert totals == ((175914, 38427, 36339, 34708) if args.full else (74361, 17571, 16746, 34708))
     # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
     # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
     # from its shorter cross roof. They lose 220 lap-rim triangles: -244 from

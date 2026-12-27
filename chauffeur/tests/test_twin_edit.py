@@ -856,9 +856,23 @@ def scenario_house_details_validation_and_edits():
     expect_value_error(lambda: details.gambrel({**roof, 'ends': {roof['ridge']+'0': 'hip'}, 'gambrel': {'break_ft': 3, 'lower_pitch': 24}}))
     at = b['walls'][0]['from']
     add = dict(op='add_chimney', building=b['id'], id='chimney:test', at=at, size_ft=[3, 3], top_ft=3)
+    authored = {key: add[key] for key in ('id', 'at', 'size_ft', 'top_ft')}
+    for height in (22, 60):
+        record = dict(authored, height=height)
+        details.chimney(record, b)
+        check(record['height'] == height, f'authored chimney height {height} retained')
+    for height in (0, -1, None, '22', True, float('nan'), 60.1):
+        try:
+            details.chimney(dict(authored, height=height), b)
+        except ValueError as exc:
+            check('at most 60 ft' in str(exc), f'authored chimney height error for {height!r}')
+        else:
+            check(False, f'accepted invalid authored chimney height {height!r}')
     added, _ = twin_edit.apply(before, add)
     check(added['buildings'][0]['chimneys'][0]['id'] == add['id'], 'add')
+    added['buildings'][0]['chimneys'][0]['height'] = 22
     edited, _ = twin_edit.apply(added, dict(op='update_chimney', building=b['id'], chimney=add['id'], cap=False, top_ft=5))
+    check(edited['buildings'][0]['chimneys'][0]['height'] == 22, 'ordinary edit keeps authored chimney height')
     check(edited['buildings'][0]['chimneys'][0]['top_ft'] == 5, 'edit')
     deleted, _ = twin_edit.apply(edited, dict(op='delete_chimney', building=b['id'], chimney=add['id']))
     check(not deleted['buildings'][0]['chimneys'], 'delete')

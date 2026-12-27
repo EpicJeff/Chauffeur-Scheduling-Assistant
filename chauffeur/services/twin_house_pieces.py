@@ -68,8 +68,8 @@ def chimney(record, building):
         raise ValueError('Chimney Width and Depth must be from 1.5 to 8 ft.')
     if not number(record.get('top_ft', 3)) or not 1 <= record.get('top_ft', 3) <= 10:
         raise ValueError('Height above roof must be from 1 to 10 ft.')
-    if 'height' in record and (not number(record['height']) or record['height'] <= 0):
-        raise ValueError('An authored chimney height must be positive.')
+    if 'height' in record and (not number(record['height']) or not 0 < record['height'] <= 60):
+        raise ValueError('An authored chimney height must be greater than 0 ft and at most 60 ft.')
     if type(record.get('cap', True)) is not bool:
         raise ValueError('Chimney Cap must be on or off.')
     from services.twin_terrain import footprint, inside
