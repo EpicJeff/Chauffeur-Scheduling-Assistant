@@ -65,6 +65,19 @@ await test('nearest candidates, tier caps, three common looks, no brush or out-o
  const c=near.mountNearTrees(mesh,{tier:'max',rect:[-10,-10,10,10],wait:async()=>{},buildModel:async()=>fakeModel()});await c.ready;
  assert.ok(c.candidates.every(i=>![5,6,7].includes(mesh.userData.woodPlants.looks[i])),'rare fourth look and brush stay cards');c.dispose();releaseCard(mesh);
 });
+await test('named near materials shade leaves and bark through instance colours only',async()=>{
+ const {mesh}=cards(placements(1,()=>0));
+ const parts=['leaves','branches'].map(name=>{const material=new THREE.MeshStandardMaterial({color:'#aabbcc'});material.name=name;return {geometry:new THREE.BoxGeometry(1,1,1),material};});
+ const originals=parts.map(p=>p.material.color.clone());
+ const c=near.mountNearTrees(mesh,{tier:'high',rect:[-10,-10,10,10],wait:async()=>{},buildModel:async()=>({parts,triangles:24})});await c.ready;
+ assert.equal(c.meshes.length,2);
+ for(let i=0;i<2;i++){
+  assert.deepEqual(parts[i].material.color,originals[i]);
+  const expected=mesh.userData.woodPlants.tints[0]*(i===0?.38:.75);
+  for(const key of ['getX','getY','getZ'])assert.ok(Math.abs(c.meshes[i].instanceColor[key](0)-expected)<1e-6);
+ }
+ c.dispose();releaseCard(mesh);
+});
 await test('screen-size swap, hysteresis, no gaps/double drawing, still camera and matching transforms/hue',async()=>{
  const {mesh,root}=cards(placements(1,()=>3)),original=mesh.instanceMatrix.array.slice();
  const c=near.mountNearTrees(mesh,{tier:'high',rect:[-10,-10,10,10],wait:async()=>{},buildModel:async()=>fakeModel()});await c.ready;root.updateMatrixWorld(true);

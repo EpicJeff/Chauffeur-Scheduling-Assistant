@@ -91,7 +91,8 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   getWoodContext=()=>({plants:plan.site?.planting||[]}),buildNearTree=buildWoodModel}) {
   const group=tag(new THREE.Group());group.name='neighbourhood';group.scale.setScalar(FT);
   let stopped=false,epoch=0,fetchEpoch=0,timer=null,key=null,hidden=false,payload=null,atlasLease=null;
-  let settleStage=null,hiddenDepth=0,captureParent=null;
+  let settleStage=null,hiddenDepth=0,captureParent=null,woodsRetryAt=0,building=null;
+  const woodsRetryDue=()=>woodsRetryAt>0&&Date.now()>=woodsRetryAt;
   const materials=new Map();
   let nightGlow=0,typeBatches=null,garageSamples=[],typesComplete=true,nearTreeController=null;
   let kitsPromise=null,loadedKits=null,kitsFailed=false,kitsRetryAt=0;
@@ -168,7 +169,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       d.activeShells=visible.map(r=>r.house);
     }
   }
-  let shellsKey=null,builtPayload=null,builtStyle=null,builtFrontTrees=[],builtWoodMixKey=null;
+  let shellsKey=null,builtPayload=null,builtStyle=null,builtFrontTrees=[],builtWoodMixKey=null,builtGroundKey=null;
   function release(objects,keep=[]) {
     const geometries=new Set(keep.map(o=>o.geometry)),keptMaterials=new Set([...keep.map(o=>o.material),...[...materials.values()].map(v=>v.material)]);
     for(const o of objects) {
@@ -208,17 +209,22 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     const value=height(x,y);
     return Number.isFinite(value)?Math.round(value*20):null;
   };
-  function buildKey(shells=shellKey(),data=payload) {return JSON.stringify([shells,plan.site?.terraces,plan.site?.grade_marks,lawnColour(getLawnMaterial()),styleKey(data),data?.woods_mix??null]);}
+  // Payload stamp covers map elevation, roads, cover and footprints. Roads also
+  // clip against the full authored lot, not just its bounding rectangle.
+  function groundKey(shells=shellKey(),data=payload) {return JSON.stringify([data?.stamp,shells,plan.site?.lot,plan.site?.terraces,plan.site?.grade_marks,lawnColour(getLawnMaterial())]);}
+  function buildKey(shells=shellKey(),data=payload) {return JSON.stringify([groundKey(shells,data),styleKey(data),data?.woods_mix??null]);}
+  // Kit arrival changes the final cache key, but is part of the active build.
+  const requestKey=()=>JSON.stringify([groundKey(),payload?.mix??null,payload?.seed??0,payload?.woods_mix??null]);
   async function build() {
     const started=performance.now(),version=++epoch,buildPlan=plan,buildStage={centre:[...stage.centre],radius:stage.radius},data=payload,rect=yardRect(buildPlan);
     if(stopped||!data)return false;
     if(!rect){const attached=!!group.parent;clear();if(attached)onChange(handle);return false;}
-    const nextShellsKey=shellKey(),nextKey=buildKey(nextShellsKey);
-    if(key===nextKey&&builtPayload===data&&group.parent&&typesComplete&&!kitsRetryDue())return true;
+    const nextShellsKey=shellKey(),nextKey=buildKey(nextShellsKey),nextGroundKey=groundKey(nextShellsKey);
+    if(key===nextKey&&builtPayload===data&&group.parent&&typesComplete&&!kitsRetryDue()&&!woodsRetryDue())return true;
     // Planting edits alone are deliberately absent from buildKey. Read the
     // latest household mix only when something else actually rebuilds the view.
+    building={version,key:requestKey()};
     const mix=woodMix({...getWoodContext(),hand:data.woods_mix}),woodMixKey=JSON.stringify(mix);
-    const woodsOnly=typesComplete&&builtPayload?.stamp===data.stamp&&shellsKey===nextShellsKey&&builtStyle===styleKey(data)&&JSON.stringify(builtPayload?.woods_mix??null)!==JSON.stringify(data.woods_mix??null);
     const local=tag(new THREE.Group());
     const measured={longestStepMs:0,firstViewMs:0,shellsMs:0};
     const step=fn=>{const start=performance.now();try{return fn();}finally{measured.longestStepMs=Math.max(measured.longestStepMs,performance.now()-start);}};
@@ -230,9 +236,14 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     // A new callable invalidates terrain's cache when authored grade changes.
     const h=neighbourhoodHeight(data,rect,edgeHeight);
     // Garage samples may fall between the quantised perimeter samples.
-    const reuse=typesComplete&&!kitsRetryDue()&&(builtPayload===data||woodsOnly)&&shellsKey===nextShellsKey&&builtStyle===styleKey(data)
-      &&garageSamples.every(([x,y,grade])=>garageHeight(h,x,y)===grade)
-      ? group.children.filter(o=>woodsOnly?o.name!=='neighbourhood-woods'&&!o.userData.woodNear:o.name.startsWith('neighbourhood-house-')||o.name==='neighbourhood-shrubs'||woodMixKey===builtWoodMixKey&&(o.name==='neighbourhood-woods'||o.userData.woodNear)) : [];
+    const reuseHouses=typesComplete&&!kitsRetryDue()&&builtPayload?.stamp===data.stamp&&shellsKey===nextShellsKey&&builtStyle===styleKey(data)
+      &&garageSamples.every(([x,y,grade])=>garageHeight(h,x,y)===grade);
+    const reuseGround=reuseHouses&&builtGroundKey===nextGroundKey
+      &&!!group.getObjectByName('neighbourhood-terrain')&&!!group.getObjectByName('neighbourhood-roads');
+    const reuseWoods=reuseHouses&&woodMixKey===builtWoodMixKey&&(reuseGround||builtPayload===data);
+    const reuse=reuseHouses?group.children.filter(o=>o.name.startsWith('neighbourhood-house-')||o.isBatchedMesh||o.name==='neighbourhood-shrubs'
+      ||reuseGround&&(o.name==='neighbourhood-terrain'||o.name==='neighbourhood-roads')
+      ||reuseWoods&&(o.name==='neighbourhood-woods'||o.userData.woodNear)):[];
     function add(geo,name) {const m=material(name==='roofs'?'roof':'neighbourhood-'+name),o=tag(new THREE.Mesh(geo,m));o.name='neighbourhood-'+name;local.add(o);return o;}
     // Cache results are read-only. Protect a shared live geometry on cancellation,
     // and retire replaced terrain at adoption rather than retaining old surfaces.
@@ -245,31 +256,31 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     let pendingPlants=null,frontTrees=builtFrontTrees;
     try {
       await wait();if(!current())return false;
-      if(!woodsOnly){
+      if(!reuseGround){
         const terrain=step(()=>terrainGeometry(data,{...opts,height:h}));add(terrain,'terrain').material.userData.seasonLawn=true;
         await wait();if(!current()){discard();return false;}
         const roads=add(step(()=>roadGeometry(data,h,{...opts,lot:buildPlan.site.lot})),'roads');
         Object.assign(roads.material,{polygonOffset:true,polygonOffsetFactor:0,polygonOffsetUnits:2});
       }
-      if(!reuse.length) {
+      if(!reuseHouses) {
         await wait();if(!current()){discard();return false;}
         const generator=houseParts(data,h,{...opts,colourFor:(id,role)=>houseMaterial((role==='walls'?'wall:':'roof:')+id).colour});
-        let step,slice=performance.now(),longestHouse=2.5;
+        let houseStep,slice=performance.now(),longestHouse=2.5;
         do {
           const start=performance.now();
-          step=generator.next();
+          houseStep=generator.next();
           const now=performance.now();measured.longestStepMs=Math.max(measured.longestStepMs,now-start);
           // Decay and cap the estimate: a GC pause must not leave the rest of
           // a dense build yielding after every house for several seconds.
           longestHouse=Math.max(2.5,Math.min(3,Math.max(longestHouse*.9,now-start)));
           // A house is atomic. Reserve its observed cost before starting the
           // next one, as well as yielding whenever the 4 ms budget is spent.
-          if(!step.done&&(now-slice>=4||now-slice+longestHouse>=4)) {
+          if(!houseStep.done&&(now-slice>=4||now-slice+longestHouse>=4)) {
             await wait();if(!current()){generator.return();discard();return false;}
             slice=performance.now();
           }
-        } while(!step.done);
-        const houses=step.value;records=houses.records;
+        } while(!houseStep.done);
+        const houses=houseStep.value;records=houses.records;
         const byId=new Map(records.map(h=>[h.id,h]));
         for(const [key,part] of houses.parts) {
           if(!part.indices.length)continue;
@@ -307,26 +318,34 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         }
         await wait();if(!current()){discard();return false;}
         frontTrees=houses.trees;
-        pendingPlants=woodPlacements(data,h,opts,frontTrees);
+        pendingPlants=step(()=>woodPlacements(data,h,opts,frontTrees));
 
       }
       // A terrain edit can arrive while the shared atlas is still baking.
       // Reusing houses must not orphan the superseded build's pending woods.
       if(reuse.length&&!reuse.some(o=>o.name==='neighbourhood-woods'))
-        pendingPlants=woodPlacements(data,h,opts,frontTrees);
+        pendingPlants=step(()=>woodPlacements(data,h,opts,frontTrees));
       const next=[...local.children,...reuse];clear(next);for(const o of next)group.add(o);
       sweep();
       group.visible=!hidden;if(!hiddenDepth)scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=data;
       measured.shellsMs=performance.now()-started;metrics=measured;
-      builtStyle=styleKey(data);builtFrontTrees=frontTrees;builtWoodMixKey=woodMixKey;
+      builtGroundKey=nextGroundKey;builtStyle=styleKey(data);builtFrontTrees=frontTrees;builtWoodMixKey=woodMixKey;
       typesComplete=!kit||tier==='low'||!!reuse.length||!records.length;
       onChange(handle); // Every house has a shell before any type starts.
-      if(pendingPlants?.count) {
+      if(pendingPlants?.count&&Date.now()>=woodsRetryAt) {
         atlasLease??=acquireWoods({wait:()=>later(()=>isGestureActive()||isPaused(),()=>!stopped),canBake:()=>!stopped&&!isPaused()&&!isGestureActive()});
-        const plants=pendingPlants;
-        atlasLease.ready.then(async atlas=>{
+        const plants=pendingPlants,lease=atlasLease;
+        lease.ready.then(async atlas=>{
+          if(!atlas){
+            if(lease.error){
+              woodsRetryAt=Date.now()+30000;
+              if(atlasLease===lease){atlasLease=null;lease.release();}
+            }
+            if(current())measured.woodsError=lease.error||'Woods atlas unavailable';
+            return;
+          }
           if(!current())return;
-          if(!atlas){measured.woodsError=atlasLease?.error||'Woods atlas unavailable';return;}
+          woodsRetryAt=0;
           await wait();if(!current())return;
           try {
             const trees=tag(woodMesh(plants,atlas));trees.receiveShadow=true;
@@ -435,12 +454,14 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       }
       measured.firstViewMs=performance.now()-started;metrics=measured;sweep();return current();
     } catch(error) {discard();if(current()){clear();payload=null;onChange(handle);}return false;}
+    finally {if(building?.version===version)building=null;}
   }
-  const handle={group,ready:null,get metrics(){return metrics;},get data(){return payload;},get woodsMix(){return group.parent&&builtWoodMixKey?JSON.parse(builtWoodMixKey):null;},get capturing(){return hiddenDepth>0&&!!builtPayload;},
+  const handle={group,ready:null,get metrics(){return metrics;},get data(){return payload;},get woodsMixHand(){return builtPayload?.woods_mix??null;},get woodsMix(){return group.parent&&builtWoodMixKey?JSON.parse(builtWoodMixKey):null;},get capturing(){return hiddenDepth>0&&!!builtPayload;},
     setStage(next,{plan:nextPlan=plan}={}) {
       plan=nextPlan;stage=next;
       if(stopped||!payload)return Promise.resolve(false);
-      if(key===buildKey()&&builtPayload===payload&&!kitsRetryDue())return Promise.resolve(true);
+      if(building?.version===epoch&&building.key===requestKey())return Promise.resolve(true);
+      if(key===buildKey()&&builtPayload===payload&&!kitsRetryDue()&&!woodsRetryDue())return Promise.resolve(true);
       ++epoch;clearTimeout(timer);settleStage?.(false);
       return new Promise(resolve=>{settleStage=resolve;timer=setTimeout(()=>{settleStage=null;build().then(resolve);},40);});
     },
@@ -455,7 +476,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         ++epoch;clear();payload=null;onChange(handle);return false;
       }
       if(stageFor)stage=stageFor(data);
-      if((group.parent||hiddenDepth)&&builtPayload?.stamp===data.stamp&&key===buildKey(shellKey(),data)&&!kitsRetryDue()) {
+      if((group.parent||hiddenDepth)&&builtPayload?.stamp===data.stamp&&key===buildKey(shellKey(),data)&&!kitsRetryDue()&&!woodsRetryDue()) {
         payload=data;builtPayload=data;onChange(handle);return true;
       }
       payload=data;

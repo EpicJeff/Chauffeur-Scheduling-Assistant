@@ -44,9 +44,10 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   const summary=mixNode('summary'),edit=mixNode('edit'),editor=mixNode('editor'),rows=mixNode('rows'),add=mixNode('add');
   const mixSave=mixNode('save'),cancel=mixNode('cancel'),suggestion=mixNode('suggestion'),use=mixNode('use');
   const woodNode=id=>document.getElementById('twin-neighbourhood-woods-'+id);
-  let handWoods=null,woodsEditing=false,noticeWoodsKey="null";
+  let handWoods=null,woodsEditing=false,noticeWoodsKey="null",noticeVersion=0,savedWoodsKey;
+  const mountedWoodsCurrent=()=>savedWoodsKey===undefined||JSON.stringify(view.neighbourhood&&'woodsMixHand' in view.neighbourhood?view.neighbourhood.woodsMixHand:view.neighbourhood?.data?.woods_mix??null)===savedWoodsKey;
   function renderWoods(){
-    setText(woodNode('summary'),woodsText(handWoods,view.neighbourhood?.woodsMix));
+    setText(woodNode('summary'),woodsText(handWoods,mountedWoodsCurrent()?view.neighbourhood?.woodsMix:null));
     if(woodNode('editor'))woodNode('editor').hidden=!woodsEditing;
     if(woodNode('edit'))woodNode('edit').hidden=woodsEditing;
   }
@@ -55,7 +56,7 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
     busy=true;++version;controls();if(message)message.textContent='';
     try{
       const data=await read('/woods',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({mix})});
-      if(data&&!stopped){handWoods=data.woods_mix;woodsEditing=false;renderWoods();}
+      if(data&&!stopped){handWoods=data.woods_mix??null;savedWoodsKey=noticeWoodsKey=JSON.stringify(handWoods);woodsEditing=false;renderWoods();}
     }catch(error){if(!stopped&&message)message.textContent=error.message;}
     finally{busy=false;if(!stopped)controls();}
   }
@@ -121,7 +122,7 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
     if(mix&&(!mix.length||mix.some(r=>!Number.isInteger(r.weight)||r.weight<1||r.weight>100))){
       if(message)message.textContent='Choose styles with whole percentages between 1 and 100.';return;
     }
-    busy=true;++styleVersion;controls();if(message)message.textContent='';
+    busy=true;++styleVersion;++noticeVersion;controls();if(message)message.textContent='';
     try {
       const data=await read('/style/mix',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({mix})});
       if(data&&!stopped){editing=null;applyStyle(data);}
@@ -145,7 +146,7 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   }
   const errorText=data=>typeof data?.detail==='string'?data.detail:Array.isArray(data?.detail)?data.detail.map(e=>e.msg).join('; '):'Could not update the map.';
   function apply(data) {
-    handWoods=data.woods_mix??null;noticeWoodsKey=JSON.stringify(handWoods);renderWoods();
+    handWoods=data.woods_mix??null;noticeWoodsKey=JSON.stringify(handWoods);if(savedWoodsKey!==undefined)savedWoodsKey=noticeWoodsKey;renderWoods();
     const refresh=refreshState(data);
     const keptMap=hasMap&&data.status==='fetching';
     hasMap=data.status==='ready'||keptMap;fetching=data.status==='fetching'||refresh.running;
@@ -187,7 +188,7 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   }
   listen(woodNode('edit'),'click',()=>{
     if(stopped||busy||styleCapturing||fetching||!allowed)return;
-    const shares=woodsShares(handWoods||view.neighbourhood?.woodsMix)||{oak:0,ash:0,aspen:0,pine:0,brush:0};
+    const shares=woodsShares(handWoods||(mountedWoodsCurrent()?view.neighbourhood?.woodsMix:null))||{oak:0,ash:0,aspen:0,pine:0,brush:0};
     for(const k of woodKeys)if(woodNode(k))woodNode(k).value=String(shares[k]);
     woodsEditing=true;renderWoods();
   });
@@ -228,10 +229,17 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
     if(fetching)reload();
     const drawer=section?.closest('[data-settings-for][data-open]');
     if(allowed&&drawer&&!section.closest('[hidden]')&&section.getClientRects().length){
-      const before=noticeWoodsKey;
-      read('').then(data=>{if(data&&!stopped){handWoods=data.woods_mix??null;noticeWoodsKey=JSON.stringify(handWoods);renderWoods();if(before===noticeWoodsKey)reloadStyle();}}).catch(()=>{});
+      if(busy)return;
+      const request=++noticeVersion,mapVersion=version,readStyleVersion=styleVersion;
+      const current=()=>!stopped&&request===noticeVersion&&mapVersion===version&&readStyleVersion===styleVersion;
+      read('').then(data=>{
+        if(!data||!current())return;
+        const before=noticeWoodsKey,styleChanged=mixKey(data.mix)!==mixKey(styleData?.mix)||data.mix_source!==styleData?.mix_source;
+        handWoods=data.woods_mix??null;noticeWoodsKey=JSON.stringify(handWoods);if(savedWoodsKey!==undefined)savedWoodsKey=noticeWoodsKey;renderWoods();
+        if(styleChanged||before===noticeWoodsKey)reloadStyle();
+      }).catch(()=>{if(current())reloadStyle();});
     }
   });
-  listen(document,'twinneighbourhoodchange',()=>{if(view.neighbourhood?.data)handWoods=view.neighbourhood.data.woods_mix??null;controls();});
+  listen(document,'twinneighbourhoodchange',()=>{if(view.neighbourhood?.data&&mountedWoodsCurrent())handWoods=view.neighbourhood.data.woods_mix??null;controls();});
   controls();return {reload,applyStyle,setStyleBusy,stop(){stopped=true;++version;++styleVersion;clearTimeout(poll);clearTimeout(stylePoll);events.abort();}};
 }

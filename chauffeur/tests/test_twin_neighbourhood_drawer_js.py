@@ -124,7 +124,30 @@ http=422;reply={detail:'Choose whole shares.'};click(node('woods-edit'));click(n
 assert.match(node('message').textContent,/whole shares/);
 http=200;reply={woods_mix:null};click(node('woods-automatic'));await new Promise(r=>setTimeout(r,0));
 assert.equal(JSON.parse(calls.at(-1)[1].body).mix,null);
-http=403;click(node('woods-edit'));click(node('woods-save'));await new Promise(r=>setTimeout(r,0));assert.equal(node('woods-save').disabled,true);wd.stop();
+// A visible revision can change both domains; a failed read still refreshes style.
+reply={woods_mix:{oak:100,ash:0,aspen:0,pine:0,brush:0},mix:[{kit:'ranch',weight:1}],mix_source:'hand'};
+const bothBefore=countStyle();fire(document,'chf-twin-update');await new Promise(r=>setTimeout(r,0));assert.equal(countStyle(),bothBefore+1,'both changed reads style');
+http=500;reply={detail:'read failed'};const failedBefore=countStyle();fire(document,'chf-twin-update');await new Promise(r=>setTimeout(r,0));assert.equal(countStyle(),failedBefore+1,'failed map read falls back to style');
+wd.stop();
+// A read begun before a save cannot overwrite either the saved mix or its notice key.
+let resolveRead;const oldWoods={oak:100,ash:0,aspen:0,pine:0,brush:0},savedWoods={oak:0,ash:0,aspen:0,pine:100,brush:0};
+view.neighbourhood={data:{woods_mix:oldWoods},woodsMix:oldWoods,woodsMixHand:oldWoods};
+const racing=mountNeighbourhoodDrawer(view,{api:async(path,init)=>{
+ if(init)return {status:200,ok:true,json:async()=>({woods_mix:savedWoods})};
+ return new Promise(resolve=>resolveRead=()=>resolve({status:200,ok:true,json:async()=>({woods_mix:oldWoods})}));
+}});
+fire(document,'chf-twin-update');click(node('woods-edit'));click(node('woods-save'));await new Promise(r=>setTimeout(r,0));
+assert.match(node('woods-summary').textContent,/pine 100%/);
+view.neighbourhood.data.woods_mix=savedWoods;
+fire(document,'twinneighbourhoodchange');assert.match(node('woods-summary').textContent,/pine 100%/,'old mounted near arrival cannot undo save');
+resolveRead();await new Promise(r=>setTimeout(r,0));assert.match(node('woods-summary').textContent,/pine 100%/,'old notice cannot undo save');racing.stop();
+// A newer notice wins over an earlier map response.
+const pending=[];const ordered=mountNeighbourhoodDrawer(view,{api:async()=>new Promise(resolve=>{pending.push(data=>resolve({status:200,ok:true,json:async()=>data}));})});
+fire(document,'chf-twin-update');fire(document,'chf-twin-update');
+pending[1]({woods_mix:savedWoods});await new Promise(r=>setTimeout(r,0));pending[0]({woods_mix:oldWoods});await new Promise(r=>setTimeout(r,0));
+assert.match(node('woods-summary').textContent,/pine 100%/,'newer notice wins');ordered.stop();
+http=200;reply={woods_mix:null};const authWoods=mountNeighbourhoodDrawer(view,{api});
+http=403;click(node('woods-edit'));click(node('woods-save'));await new Promise(r=>setTimeout(r,0));assert.equal(node('woods-save').disabled,true);authWoods.stop();
 console.log('PASS neighbourhood drawer');
 """
 

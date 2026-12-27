@@ -296,21 +296,6 @@ if (seasonCardSurface.y > 0.0) diffuseColor.rgb /= max(plantCardCoverage, 0.0001
   #include <alphatest_fragment>
 #endif`);
 };
-// Distant canopy cards keep twig mass rather than dropping whole crowns.
-// seasonLeaf.x marks stable evergreens; y retains the existing autumn hue.
-const bareFoliagePatch=shader=>{
-  foliagePatch(shader);
-  shader.fragmentShader=shader.fragmentShader
-    .replace('float leafLuminance=',`float seasonEvergreen=step(.5,vSeasonLeaf.x);
-float seasonLeafy=mix(seasonFoliage.x,1.0,seasonEvergreen);
-vec3 seasonSummer=diffuseColor.rgb;
-float leafLuminance=`)
-    .replace('leafAutumn,seasonFoliage.y)', 'leafAutumn,seasonFoliage.y*(1.0-seasonEvergreen))')
-    .replace('vec3(1.12,1.18,.85),seasonFoliage.z)', 'vec3(1.12,1.18,.85),seasonFoliage.z*(1.0-seasonEvergreen))')
-    .replace('if(vSeasonLeaf.x>=seasonFoliage.x)discard;',`if(diffuseColor.a<mix(0.72,0.5,seasonLeafy))discard;
-diffuseColor.rgb=mix(vec3(.16,.13,.10),diffuseColor.rgb,seasonLeafy);
-diffuseColor.rgb=mix(diffuseColor.rgb,seasonSummer*vec3(.65,.82,.95),seasonEvergreen);`);
-};
 const lawnPatch=blades=>shader=>{
   shader.vertexShader='varying vec2 vSeasonWorld;\n'+shader.vertexShader;
   // Root coordinates for blades keep every clump on the same patch as its
@@ -336,12 +321,10 @@ export function installSeasons(scene) {
   const woodCards = ['plant-card-wood-atlas-1', {...foliage, seasonCardAtlas:{value:2},
     seasonCardSurface:{value:new THREE.Vector2(1,0)},woodTileSize:{value:woodTileSize}}, shader=>cardSurfacePatch(shader,true)];
   const leaves = ['season-foliage-2', foliage, foliagePatch];
-  const bareCards = ['season-foliage-bare-2', foliage, bareFoliagePatch];
   const lawnSurface=lawnPatch(false),lawnBlades=lawnPatch(true);
   const foliageBindings = material => {
     switch (material.userData.seasonFoliage) {
       case 'card': return cards[material.userData.seasonCardAtlas] || cards[0];
-      case 'bare': return bareCards;
       default: return leaves;
     }
   };

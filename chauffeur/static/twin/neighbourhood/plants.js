@@ -16,7 +16,11 @@ const ringContains=(x,y,r)=>{let hit=false;for(let i=0,j=r.length-1;i<r.length;j
 const contains=(x,y,c)=>ringContains(x,y,c.rings[0])&&!c.rings.slice(1).some(r=>ringContains(x,y,r));
 const inRect=(x,y,r)=>r&&x>r[0]&&x<r[2]&&y>r[1]&&y<r[3];
 function segmentDistance(x,y,a,b){const dx=b[0]-a[0],dy=b[1]-a[1],d=dx*dx+dy*dy,t=d?Math.max(0,Math.min(1,((x-a[0])*dx+(y-a[1])*dy)/d)):0;return Math.hypot(x-a[0]-dx*t,y-a[1]-dy*t);}
-const edgeDistance=(x,y,c)=>Math.min(...c.rings.flatMap(r=>r.map((a,i)=>segmentDistance(x,y,a,r[(i+1)%r.length]))));
+function edgeDistance(x,y,c){
+  let distance=Infinity;
+  for(const ring of c.rings)for(let i=0;i<ring.length;i++)distance=Math.min(distance,segmentDistance(x,y,ring[i],ring[(i+1)%ring.length]));
+  return distance;
+}
 function noise(x,y){x/=100;y/=100;const i=Math.floor(x),j=Math.floor(y),smooth=t=>t*t*(3-2*t),u=smooth(x-i),v=smooth(y-j),at=(a,b)=>rand(hash(`${a}:${b}`));return (at(i,j)*(1-u)+at(i+1,j)*u)*(1-v)+(at(i,j+1)*(1-u)+at(i+1,j+1)*u)*v;}
 
 const TREE_FAMILIES=['oak','ash','aspen','pine'];
@@ -49,6 +53,12 @@ function applyWoodMix(candidates,mix){
   // quantiles change patch area without turning patches into white noise.
   const brush=Math.max(0,Number(mix.brush)||0);
   for(let i=candidates.length-1;i>=0;i--)if(WOOD_LOOKS[candidates[i].look].role==='under'&&(!brush||rand(candidates[i].id^0x183)>Math.min(1,brush/.1)))candidates.splice(i,1);
+  if(brush>.1){
+    const keep=(1-brush)/.9;
+    for(const p of candidates)if(WOOD_LOOKS[p.look].role!=='under'&&rand(p.id^0x981)>keep){
+      p.look=rand(p.id)>.5?6:7;const range=WOOD_LOOKS[p.look].height_ft;p.h=range[0]+(range[1]-range[0])*rand(p.id^0x383);
+    }
+  }
   const trees=candidates.filter(p=>WOOD_LOOKS[p.look].role!=='under');
   trees.sort((a,b)=>noise(a.x+1307,a.y-419)-noise(b.x+1307,b.y-419)||a.id-b.id);
   const shares=TREE_FAMILIES.map(k=>Math.max(0,Number(mix[k])||0)),total=shares.reduce((a,b)=>a+b,0);
@@ -116,10 +126,23 @@ export function woodPlacements(data,height,{radiusFt=450,tier='high',rect=height
   return {count,offsets,heights,rotations,seeds,looks,tints,edges,radius,centre:[...centre]};
 }
 
+const woodBounds=new WeakMap();
 export function woodGroundColour(data,x,y,old,rect){
   if(inRect(x,y,rect))return old;
   let strength=0;
-  for(const c of data.cover||[])if(c.kind==='wood'){const d=edgeDistance(x,y,c);strength=Math.max(strength,contains(x,y,c)?1:Math.max(0,1-d/10));}
+  let woods=woodBounds.get(data);
+  if(!woods){
+    woods=(data.cover||[]).filter(c=>c.kind==='wood').map(c=>{
+      let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+      for(const [x,y] of c.rings[0]){x0=Math.min(x0,x);y0=Math.min(y0,y);x1=Math.max(x1,x);y1=Math.max(y1,y);}
+      return {c,x0,y0,x1,y1};
+    });woodBounds.set(data,woods);
+  }
+  for(const {c,x0,y0,x1,y1} of woods){
+    if(x<x0-10||x>x1+10||y<y0-10||y>y1+10)continue;
+    if(contains(x,y,c)){strength=1;break;}
+    strength=Math.max(strength,Math.max(0,1-edgeDistance(x,y,c)/10));
+  }
   const litter=[.047,.061,.025];return old.map((v,i)=>v+(litter[i]-v)*strength);
 }
 
@@ -162,7 +185,7 @@ export function woodAtlas({bake=defaultBake,pack=packAtlas,wait=()=>new Promise(
       if(owner.cancelled)return null;
       owner.atlas={...pack(cards),layout:woodAtlasLayout(),bakeMs:cards.map(c=>c.bakeMs)};
       return owner.atlas;
-    }catch(error){owner.error=String(error?.message||error);return null;}finally{
+    }catch(error){if(!owner.cancelled){owner.error=String(error?.message||error);if(shared===owner)shared=null;}return null;}finally{
       for(const c of cards){c.texture?.dispose();c.surfaceTexture?.dispose();c.plantCaster?.dispose();c.material?.dispose();}
       owner.renderer?.dispose();owner.renderer?.forceContextLoss();owner.renderer=null;
     }});

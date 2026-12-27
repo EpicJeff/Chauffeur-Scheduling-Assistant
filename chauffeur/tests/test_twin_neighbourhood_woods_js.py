@@ -35,6 +35,31 @@ await test('deterministic clumps, exclusions, edge heights, variety and caps',()
  assert.ok(new Set(interiorOnly.looks).size>=4,'large woods retain four species even with no edge in the stage');
  console.log('FULL_WOOD',a.count,'LOW',1500,'TRIANGLES',a.count*4);
 });
+await test('brush shares convert nested sets of trees without moving plants',()=>{
+ const sets=[.1,.3,.6,.9,1].map(brush=>p.woodPlacements(data,height,{radiusFt:900,mix:{oak:1-brush,ash:0,aspen:0,pine:0,brush}}));
+ const brushSet=a=>new Set(Array.from(a.looks, (k,i)=>k>=6?i:-1).filter(i=>i>=0));
+ for(let i=1;i<sets.length;i++){
+  assert.equal(sets[i].count,sets[0].count);assert.deepEqual(sets[i].offsets,sets[0].offsets);
+  const before=brushSet(sets[i-1]),after=brushSet(sets[i]);assert.ok(after.size>before.size);for(const k of before)assert.ok(after.has(k));
+ }
+ assert.ok([...sets.at(-1).looks].every(k=>k>=6));
+});
+await test('low brush is edge only and high includes interior brush',()=>{
+ const low=p.woodPlacements(data,height,{radiusFt:1100,tier:'low'}),high=p.woodPlacements(data,height,{radiusFt:1100});
+ for(let i=0;i<low.count;i++)if(low.looks[i]>=6)assert.ok(low.edges[i]<30);
+ assert.ok([...high.looks].some((k,i)=>k>=6&&high.edges[i]>=30));
+});
+await test('failed shared atlas permits later owner while old leases release safely',async()=>{
+ let now=Date.now(),disposed=0,calls=0;const clock=Date.now;Date.now=()=>now;
+ const options={wait:async()=>{},bake:async()=>{calls++;throw Error('broken atlas');}};
+ const a=p.woodAtlas(options),b=p.woodAtlas(options);
+ try{
+  assert.equal(await a.ready,null);assert.equal(await b.ready,null);assert.equal(calls,1);
+  now+=31000;
+  const c=p.woodAtlas({wait:async()=>{},bake:async()=>({texture:new THREE.Texture(),material:new THREE.MeshStandardMaterial(),aspect:.7}),pack:cards=>({texture:new THREE.Texture(),aspects:cards.map(()=>.7),dispose(){disposed++;}})});
+  assert.ok(await c.ready);a.release();b.release();a.release();assert.equal(disposed,0);c.release();c.release();assert.equal(disposed,1);
+ }finally{a.release();b.release();Date.now=clock;}
+});
 await test('atlas padded tile pairs never overlap and have both seasons',()=>{
  const layout=p.woodAtlasLayout();const tiles=layout.tiles.flatMap(t=>[t.summer,t.bare]);
  for(const t of tiles){assert.ok(t.x>=layout.padding&&t.y>=layout.padding&&t.x+t.width+layout.padding<=layout.width&&t.y+t.height+layout.padding<=layout.height);}
@@ -65,6 +90,13 @@ await test('autumn woods are mostly gold and rust, aspens gold, few reds',()=>{
  assert.ok(seeds.every(v=>p.woodAutumnHue(aspen,v)<=.12));
  const oak=seeds.map(v=>p.woodAutumnHue(0,v));assert.ok(oak.every(v=>v>=0&&v<=1));
  const red=oak.filter(v=>v>.5).length/1000;assert.ok(red>.04&&red<.12,'red share '+red);
+});
+await test('leaf litter equals original for holes, overlapping woods and hundreds of points',()=>{
+ const containsRing=(x,y,r)=>{let hit=false;for(let i=0,j=r.length-1;i<r.length;j=i++){const a=r[i],b=r[j];if((a[1]>y)!==(b[1]>y)&&x<(b[0]-a[0])*(y-a[1])/(b[1]-a[1])+a[0])hit=!hit;}return hit;};
+ const segment=(x,y,a,b)=>{const dx=b[0]-a[0],dy=b[1]-a[1],d=dx*dx+dy*dy,t=d?Math.max(0,Math.min(1,((x-a[0])*dx+(y-a[1])*dy)/d)):0;return Math.hypot(x-a[0]-dx*t,y-a[1]-dy*t);};
+ const original=(data,x,y,old)=>{let strength=0;for(const c of data.cover)if(c.kind==='wood'){const distance=Math.min(...c.rings.flatMap(r=>r.map((a,i)=>segment(x,y,a,r[(i+1)%r.length]))));const inside=containsRing(x,y,c.rings[0])&&!c.rings.slice(1).some(r=>containsRing(x,y,r));strength=Math.max(strength,inside?1:Math.max(0,1-distance/10));}return old.map((v,i)=>v+([.047,.061,.025][i]-v)*strength);};
+ const d={cover:[{kind:'wood',rings:[ring(-100,-100,200,200),ring(-30,-30,60,60)]},{kind:'wood',rings:[ring(20,-120,200,180),ring(70,-50,30,40)]}]},old=[.13,.19,.075];
+ for(let i=0;i<700;i++){const x=(i*79%400)-150,y=(i*137%340)-160;const expected=original(d,x,y,old),actual=p.woodGroundColour(d,x,y,old);for(let k=0;k<3;k++)assert.ok(Math.abs(actual[k]-expected[k])<=1e-9);}
 });
 await test('leaf litter darkest inside, old colour ten feet outside and no yard changes',()=>{
  const wood={cover:[{kind:'wood',rings:[ring(0,0,200,200)]}]},old=[.13,.19,.075];
@@ -113,6 +145,13 @@ await test('real r187 heaviest woods programs count all sampler units on every t
   let slots=0;for(const m of preprocess(source[1]).matchAll(/^\s*(?:attribute|in)\s+(?:highp\s+|mediump\s+)?(\w+)\s+([^;]+);/gm))slots+=m[2].split(',').length*({mat4:4,mat3:3}[m[1]]||1);
   console.log('WOOD_ATTRIBUTES',tier,caster,slots);assert.ok(slots>=10&&slots<=16,'vertex attributes '+slots);
   for(const s of [1,2]){const text=preprocess(source[s]);assert.equal(text.split('{').length,text.split('}').length,'braces balance in stage '+s);}
+  assert.match(preprocess(source[2]),/weatherS\*=\.12\+\.78\*smoothstep/,'wood define reaches snow clumps');
+  const ordinary=new THREE.Mesh(new THREE.PlaneGeometry(),new THREE.MeshStandardMaterial({map:new THREE.Texture()}));
+  ordinary.material.userData.seasonFoliage='card';ordinary.material.userData.seasonCardAtlas=2;ordinary.material.defines={PLANT_CARD_INSTANCING:1};scene.add(ordinary);
+  installWeatherSurface(scene).prepare();
+  const ordinarySource=programSource(renderer,programs(renderer),scene,ordinary,lights);
+  assert.doesNotMatch(preprocess(ordinarySource[2]),/weatherS\*=\.12\+\.78\*smoothstep/,'ordinary card excludes wood snow');
+  ordinary.geometry.dispose();ordinary.material.dispose();
   assert.match(source[1],/woodTile/);assert.match(source[2],/atlasUv/);assert.equal(mesh.geometry.groups.length,0);
   mesh.geometry.dispose();mesh.material.dispose();
  }

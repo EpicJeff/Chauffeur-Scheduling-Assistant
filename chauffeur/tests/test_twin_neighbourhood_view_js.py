@@ -16,6 +16,10 @@ const libraryMix=libraryIds.map(kit=>({kit,weight:1})),kitLoads=libraryIds.lengt
 const THREE=await import('three');
 // Observe the real mount's house slices without adding production telemetry.
 registerHooks({resolve(spec,ctx,next){
+ if(spec==='./kits.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
+ export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/kits.js').href}';
+ import {loadKits as load} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/kits.js').href}';
+ export async function loadKits(...args){const result=await load(...args);globalThis.afterKitsLoaded?.();return result;}`),shortCircuit:true};
  if(spec==='./types.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
   export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
   import {houseTypes as build,typePlan as plan} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
@@ -67,6 +71,46 @@ await check('template loader reaches real view selection and metrics; errors ret
  try{assert.equal(await bad.ready,true);assert.match(bad.metrics.error,/suburban_1990s\/suburban_1990s_a: missing template/);assert.ok(bad.group.children.some(o=>o.isBatchedMesh));}
  finally{bad.dispose();}
 });
+await check('woods arrival during kit adoption does not restart the active build',async()=>{
+ let resolveAtlas,arrivals=0;const ready=new Promise(r=>resolveAtlas=r);
+ const data=fixture();data.houses=[house(0,-100)];
+ const v=mount(data,{kit:input.kit,acquireWoods:()=>({ready,release(){}}),onChange:handle=>{if(handle.group.getObjectByName('neighbourhood-woods'))arrivals++;handle.setStage(stage);}});
+ globalThis.afterKitsLoaded=()=>resolveAtlas(testAtlas);
+ try{assert.equal(await v.ready,true,'arrival must not cancel the original build');assert.ok(arrivals);assert.ok(v.group.children.some(o=>o.isBatchedMesh));}
+ finally{v.dispose();delete globalThis.afterKitsLoaded;}
+});
+// Combined revisions must adopt current ground, even when houses cannot be reused.
+for(const change of ['terraces','grade_marks','lawn','lot','retry'])await check('woods save with '+change+' adopts current ground',async()=>{
+ const p=structuredClone(plan);let data=fixture(),colour=null,now=Date.now();
+ const clock=Date.now;Date.now=()=>now;
+ const v=mount(data,{plan:p,fetchData:async()=>data,getLawnMaterial:()=>colour,
+  ...(change==='retry'?{kit:input.kit,fetchKitJson:async()=>{throw Error('retry kit');}}:{})});
+ try{
+  await v.ready;const oldTerrain=v.group.getObjectByName('neighbourhood-terrain'),oldRoad=v.group.getObjectByName('neighbourhood-roads');
+  const houses=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
+  if(change==='terraces')p.site.terraces=[{polygon:ring(0,0,5,5),height:3,blend:2}];
+  if(change==='grade_marks')p.site.grade_marks=[{kind:'line',points:[[0,0],[5,0]],heights:[3,3],blends:[2,2]}];
+  if(change==='lawn')colour=new THREE.MeshStandardMaterial({color:'#123456'});
+  if(change==='lot')p.site.lot=[[ -30,-10],[30,-10],[30,10],[0,8],[-30,10]];
+  if(change==='retry')now+=31000;
+  data={...data,woods_mix:{oak:100,ash:0,aspen:0,pine:0,brush:0}};await v.reload();
+  const terrain=v.group.getObjectByName('neighbourhood-terrain'),road=v.group.getObjectByName('neighbourhood-roads');
+  assert.ok(terrain&&road);assert.notEqual(terrain,oldTerrain);assert.notEqual(road,oldRoad);
+  if(change!=='retry')for(const o of houses)assert.ok(v.group.children.includes(o),'houses retained');
+  await v.setStage(stage,{plan:p});
+  assert.equal(v.group.getObjectByName('neighbourhood-terrain'),terrain);assert.equal(v.group.getObjectByName('neighbourhood-roads'),road);
+  for(const name of ['neighbourhood-terrain','neighbourhood-roads'])assert.equal(v.group.children.filter(o=>o.name===name).length,1);
+ }finally{v.dispose();Date.now=clock;colour?.dispose();}
+});
+await check('failed atlas retries only after thirty seconds and releases once',async()=>{
+ let now=Date.now(),asks=0,releases=0;const clock=Date.now;Date.now=()=>now;
+ const p=structuredClone(plan),v=mount(fixture(),{plan:p,acquireWoods:()=>{const failed=++asks===1;return {ready:Promise.resolve(failed?null:testAtlas),error:failed?'failed atlas':null,release(){releases++;}};}});
+ try{
+  await v.ready;assert.equal(asks,1);assert.equal(releases,1);
+  p.site.terraces=[{polygon:ring(0,0,5,5),height:1,blend:2}];await v.setStage(stage,{plan:p});assert.equal(asks,1);
+  now+=31000;await v.setStage(stage,{plan:p});assert.equal(asks,2);assert.ok(v.group.getObjectByName('neighbourhood-woods'));
+ }finally{v.dispose();Date.now=clock;}assert.equal(releases,2);
+});
 await check('hand woods preserve all non-woods meshes across reload',async()=>{
  let data=fixture();const v=mount(data,{fetchData:async()=>data});await v.ready;
  const keep=v.group.children.filter(o=>o.name!=='neighbourhood-woods'&&!o.userData.woodNear);
@@ -87,7 +131,7 @@ await check('ready mount, merged indexed houses, lighting flags, tags and dispos
  for(let i=0;i<cards.count;i++){
   cards.getMatrixAt(i,matrix);matrix.decompose(position,rotation,scale);
   assert.ok(Math.abs(scale.x/scale.y-.75)<1e-6&&Math.abs(scale.z-scale.x)<1e-6,'cards retain baked aspect');
-  assert.ok(Math.hypot(position.x,position.z)<=stage.radius+1e-4,'placements stay within radius');
+  assert.ok(Math.hypot(position.x,position.z)+scale.x/2<=stage.radius+1e-4,'placements stay within radius');
  }
  for(const o of [v.group,...v.group.children]){assert.equal(o.castShadow,false);assert.equal(o.receiveShadow,o.name.startsWith('neighbourhood-house-')||o.name==='neighbourhood-shrubs'||o.name==='neighbourhood-woods');assert.equal(o.userData.distantGround,true);assert.equal(o.userData.noBake,true);assert.equal(o.userData.reflectionExclude,true);}
  const houseMeshes=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
@@ -277,6 +321,32 @@ await check('a grade edit between perimeter samples refreshes the garage orienta
   p.site.grade_marks=[{kind:'line',points:[[-30,-60],[30,-60]],heights:[8,8],blends:[40,40]}];
   assert.deepEqual(perimeterKey(),before,'edit is invisible to the sampled shell key');
   assert.equal(await v.setStage(stage,{plan:p}),true);
+  assert.deepEqual(fits,[false,true]);
+  assert.ok(batches.every(o=>!v.group.children.includes(o)),'changed garage samples replaced the batches');
+ }finally{v.dispose();delete globalThis.observeHouseTypes;}
+});
+await check('woods save with a garage grade between samples keeps current ground',async()=>{
+ const p=structuredClone(plan);let d=fixture();
+ const t=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/raised_ranch_b.json'));
+ d.mix=[{kit:'raised_ranch',weight:1}];d.cover=[];d.roads=[];
+ d.ground.heights_b64=Buffer.alloc(201*201*2).toString('base64');
+ const lot=house(0,-48,'gable',0,t.frontage_ft,t.depth_ft);
+ lot.outline=t.plan.buildings[0].footprint.map(([x,y])=>[x,y-48]);d.houses=[lot];
+ const rect=yardRect(p),step=(rect[2]-rect[0])/Math.ceil((rect[2]-rect[0])/6);
+ const edgeHeight=(x,y)=>y===rect[1]&&x>0?(p.site.grade_marks[0]?.heights[0]??0)*Math.sin(Math.PI*(x-rect[0])/step)**2:0;
+ const fits=[];globalThis.observeHouseTypes=(_,result)=>fits.push(result.assign[lot.id].mirror);
+ const heights=Array.from({length:Math.ceil((rect[2]-rect[0])/6)},(_,i)=>rect[0]+step*i);
+ const perimeterKey=()=>heights.map(x=>Math.round(edgeHeight(x,rect[1])*20));
+ const before=perimeterKey(),v=mount(d,{kit:input.kit,plan:p,edgeHeight,fetchData:async()=>d});
+ try{
+  assert.equal(await v.ready,true);
+  const batches=v.group.children.filter(o=>o.isBatchedMesh);
+  assert.ok(batches.length);
+  p.site.grade_marks=[{kind:'line',points:[[-30,-60],[30,-60]],heights:[8,8],blends:[40,40]}];
+  assert.deepEqual(perimeterKey(),before,'edit is invisible to the sampled shell key');
+  d={...d,woods_mix:{oak:100,ash:0,aspen:0,pine:0,brush:0}};await v.reload();
+  assert.ok(v.group.getObjectByName('neighbourhood-terrain'));assert.ok(v.group.getObjectByName('neighbourhood-roads'));
+  await v.setStage(stage,{plan:p});assert.equal(v.group.children.filter(o=>o.name==='neighbourhood-terrain').length,1);
   assert.deepEqual(fits,[false,true]);
   assert.ok(batches.every(o=>!v.group.children.includes(o)),'changed garage samples replaced the batches');
  }finally{v.dispose();delete globalThis.observeHouseTypes;}
