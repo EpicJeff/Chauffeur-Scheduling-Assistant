@@ -461,6 +461,38 @@ const measurements=[];
  console.log('ok real porch slab and steps retain their material colours');
 
  const body=plan.buildings[0], [porch]=body.porches, [level]=body.levels;
+ const stairParts=['stair:tread','stair:riser'];
+ for(const id of ['brick_red','concrete_floor_02']){
+  porch.foundation={type:'solid',materials:{solid:{id}}};
+  // The riser inherits the solid finish, and the tread explicitly uses it.
+  for(const stair of porch.stairs)stair.materials={tread:{id}};
+  for(const tier of ['high','low']){
+   const emitted=Object.fromEntries(stairParts.map(part=>[part,0]));
+   const baked=await bakeType(plan,kit,tier,{beforeExtract(){
+    globalThis.bakedTwin.root.traverse(o=>{
+     if(!o.isMesh||o.layers.isEnabled(31))return;
+     for(const range of o.userData.snapRanges||o.geometry.userData.snapRanges||[]){
+      if(range.kind!=='porch_stair'||!stairParts.includes(range.bakePart))continue;
+      assert.ok(!Object.hasOwn(SLOTS[tier],o.material.name),o.material.name+' must exercise the fallback');
+      emitted[range.bakePart]+=range.count/3;
+     }
+    });
+   }});
+   try{
+    const slot=SLOTS[tier].foundation,key=JSON.stringify([slot,id]);
+    const geometry=baked.source[key];
+    assert.ok(geometry?.userData.partRanges.some(r=>r.kind==='foundation'),id+' foundation retains its key');
+    assert.equal(baked.slots[key].naturalFloor,undefined,id+' keeps the foundation tint rule');
+    for(const part of stairParts){
+     assert.ok(emitted[part]>0,id+' emits '+part);
+     const count=geometry.userData.partRanges.filter(r=>r.kind===part).reduce((sum,r)=>sum+r.count/3,0);
+     verify(()=>assert.equal(count,emitted[part],id+' '+tier+' '+part+' triangles in '+slot+': '+count+' / '+emitted[part]));
+    }
+   }finally{baked.dispose();}
+  }
+ }
+ console.log('checked solid porch stairs on both tiers');
+
  porch.stairs=[];
  body.rooms=[
   {id:porch.id,kind:'porch',level:porch.level,polygon:porch.polygon},

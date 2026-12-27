@@ -441,6 +441,11 @@
           "width_ft": 5.5,
           "riser_in": 8,
           "tread_in": 11,
+          "materials": {
+            "riser": {
+              "id": "patio_concrete"
+            }
+          },
           "rail": {
             "style": "pickets",
             "materials": {

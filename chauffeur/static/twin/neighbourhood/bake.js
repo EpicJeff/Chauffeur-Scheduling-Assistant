@@ -115,7 +115,11 @@ export function extractExterior(twin, plan, tier) {
           if(part==='floor'&&material?.name!=='siding')continue;
           const bakePart=range.bakePart||o.userData.bakePart;
           const role=Object.hasOwn(roles,part)?part:Object.hasOwn(roles,bakePart)?bakePart:material?.name;
-          const slot=roles[role];if(!slot)continue;
+          // Solid porch steps can inherit a finish whose name has no street role.
+          const foundationStair=!roles[role]&&range.kind==='porch_stair'&&
+            (bakePart==='stair:tread'||bakePart==='stair:riser');
+          const slot=foundationStair?roles.foundation:roles[role];
+          if(!slot)continue;
           const start=Math.max(range.start,group.start,o.geometry.drawRange.start),end=Math.min(range.start+range.count,group.start+group.count,total,o.geometry.drawRange.start+o.geometry.drawRange.count);
           if(end-start<3)continue;
           const semantic=range.bakePart||o.userData.bakePart||part;
@@ -126,7 +130,7 @@ export function extractExterior(twin, plan, tier) {
           // Keep those panels so the street bake cannot open a hole at the rake.
           const structural=range.kind==='wall'&&kind==='wall_skin'||
             tracedStreet&&(kind==='storey_rim'||semantic==='roof-step'||semantic==='gable-skin');
-          if(!structural&&Math.max(size.x,size.y,size.z)<.3-1e-7){geometry.dispose();continue;}
+          if(!structural&&!foundationStair&&Math.max(size.x,size.y,size.z)<.3-1e-7){geometry.dispose();continue;}
           geometry.userData.partKind=kind;
           const openingId=range.pieceId||o.userData.pieceId;
           geometry.userData.openingId=slot==='glass'&&windows.has(openingId)?openingId:undefined;

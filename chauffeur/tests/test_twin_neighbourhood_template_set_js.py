@@ -614,6 +614,8 @@ for(const template of input.templates){
     openingClearances(b,c,label);
 
   });
+  const stairParts=['stair:tread','stair:riser'];
+  const emittedStairs=Object.fromEntries(stairParts.map(part=>[part,0]));
   await test(label+' real build / rigid parts '+[sx,sy],async()=>{
    assert.equal(T.outlineClass(template.fit_outline?T.stretchPoints(template.fit_outline,template,delta):T.templateFootprint({...template,plan:p})),template.class,'class preserved at every fit');
    for(const o of b.openings){const n=c.openings.find(n=>n.id===o.id);assert.deepEqual([n.kind,n.width,n.sill,n.head],[o.kind,o.width,o.sill,o.head]);if(n.wall){const w=c.walls.find(w=>w.id===n.wall),l=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);assert.ok(n.at-n.width/2>=-1e-6&&n.at+n.width/2<=l+1e-6,n.id+' within wall');}}
@@ -634,7 +636,12 @@ for(const template of input.templates){
     assert.equal(c.porches.reduce((n,p)=>n+p.columns.length,0),evidence.columns);
     assert.equal(new Set(rows.filter(r=>r.kind==='porch_post'&&r.part==='column').map(r=>r.pieceId)).size,evidence.columns,'built column geometry');
      for(const id of evidence.piers||[]){assert.ok(rows.some(r=>r.pieceId===id),id+' built brick pier');assert.equal(c.walls.find(w=>w.id===id).cladding_split.material.id,'brick_red');close(wallLength(c.walls.find(w=>w.id===id)),2);}
-    if(c.porches.some(p=>p.stairs?.length))assert.ok(rows.some(r=>/stair/.test(r.kind||'')||/stair/.test(r.part||r.bakePart||'')),'built stair geometry');
+    for(const r of rows){
+     if(r.kind==='porch_stair'&&stairParts.includes(r.bakePart))emittedStairs[r.bakePart]+=r.count/3;
+    }
+    if(c.porches.some(p=>p.stairs?.length)){
+     for(const part of stairParts)assert.ok(emittedStairs[part]>0,'built '+part+' geometry');
+    }
    }finally{disposeBuiltTwin(out);}
   });
   if(sx===sy)await test(label+' bake quality / walls / roofs '+[sx,sy],async()=>{
@@ -645,6 +652,15 @@ for(const template of input.templates){
     for(const l of body.levels)l.elevation=Math.fround((l.elevation+base)*.3048)/.3048;
     for(const s of body.roof.sections)s.plate+=base;body.base=0;
     console.log('METRICS '+JSON.stringify({id:label,fit:[sx,sy],triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0),draws:Object.keys(bake.source).length}));
+    const bakedStairs=Object.fromEntries(stairParts.map(part=>[part,0]));
+    for(const g of Object.values(bake.source)){
+     for(const r of g.userData.partRanges){
+      if(stairParts.includes(r.kind))bakedStairs[r.kind]+=r.count/3;
+     }
+    }
+    for(const part of stairParts){
+     assert.equal(bakedStairs[part],emittedStairs[part],part+' baked triangles: '+bakedStairs[part]+' / '+emittedStairs[part]);
+    }
     if(label==='raised_ranch_b'||/^(contemporary_farmhouse|craftsman|modern_box|split_level|suburban_garage)_/.test(label))cantileverContinuity(bake.source,c,[sx,sy],label);
     if(evidence.entry){
      const entry=c.openings.find(o=>o.id==='front-entry'),wall=c.walls.find(w=>w.id===entry.wall);
@@ -657,6 +673,11 @@ for(const template of input.templates){
      const floor=[...bakedTriangles(bake.source,'porch',['porch-floor'])];
      assert.ok(floor.some(triangle=>triangle.points.every(v=>Math.abs(v[2]-sill)<1e-5)),'baked landing top meets sill');
      if(label==='raised_ranch_b'){
+      const concrete=Object.values(bake.source).find(g=>g.userData.slot.naturalFloor
+       &&g.userData.partRanges.some(r=>r.kind==='stair:tread'));
+      const risers=concrete?.userData.partRanges.filter(r=>r.kind==='stair:riser');
+      assert.equal(risers?.reduce((count,r)=>count+r.count/3,0),emittedStairs['stair:riser'],
+       'all B risers use the plain concrete finish and keep its colour');
       const face=wall.from[1]-wall.thickness/2;
       close(Math.max(...floor.flatMap(t=>t.points.map(v=>v[1]))),face);
      }
