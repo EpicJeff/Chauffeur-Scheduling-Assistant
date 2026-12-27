@@ -68,6 +68,10 @@ assert(!expectsModelPoints(root,glowing,{models:[]}), 'unknown legacy glow remai
 for(const data of [glowing.userData,glowing.geometry.userData]) {
     data.snapRanges=[{kind:'furniture',pieceId:'range-owner'}];
     assert(expectsModelPoints(root,glowing,{models:[{id:'furniture:range-owner'}]}),'legacy glow accepts known snap-range owner');
+    data.snapRanges=[{fixtureModel:'range-lamp'}];
+    assert(expectsModelPoints(root,glowing,{models:[{id:'fixture:range-lamp'}]}),'legacy glow accepts a known fixture range');
+    data.snapRanges=[{kind:'furniture',pieceId:'range-owner',ghost:true}];
+    assert(!expectsModelPoints(root,glowing,{models:[{id:'furniture:range-owner'}]}),'a ghost range covers nothing');
     delete data.snapRanges;
 }
 

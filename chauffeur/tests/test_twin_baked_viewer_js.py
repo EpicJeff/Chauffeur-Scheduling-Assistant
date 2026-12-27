@@ -558,6 +558,21 @@ for (const waiting of [1,10]) {
     pose(20,1.5,1);step(false);reflections.request('immediate');quiet();
     assert(!lounge.fresh);
 }
+// The light becomes unfinished part-way through a capture, without a light request.
+for (const drawn of [1,3,8,12]) {
+    reflections.request('immediate');quiet();
+    assert(!lounge.fresh);
+    const before=lounge.captures, beforeRequests=requests;
+    pose(10.5);step(false);
+    for(let i=0;i<drawn;i++)step();
+    assert.equal(lounge.captures,before,'the capture is still in progress');
+    sum.settled=false;for(let i=0;i<5;i++)step();
+    sum.settled=true;quiet();
+    assert(lounge.fresh,`a capture interrupted after ${drawn} steps is finished`);
+    assert.equal(lounge.captures,before+1);assert.equal(requests,beforeRequests);idle();
+    pose(20,1.5,1);step(false);reflections.request('immediate');quiet();
+    assert(!lounge.fresh);
+}
 arrive('walk into lounge',()=>pose(10.5),lounge);
 const upper=reflections.places.find(p=>p.roomId==='upper');
 arrive('up a floor',()=>pose(10.5,12*.3048+1.5),upper);
@@ -586,6 +601,9 @@ assert(lounge.captures>beforeOverdue,'continuous unfinished light gets an overdu
 quiet();const overdueCaptures=lounge.captures;
 quiet();assert.equal(lounge.captures,overdueCaptures,'no repeated capture while the same sum stays unfinished');
 assert(!lounge.fresh,'unfinished light picture still needs repair');
+// The repair itself is interrupted once more before it is done.
+sum.settled=true;step();sum.settled=false;for(let i=0;i<5;i++)step();
+assert.equal(lounge.captures,overdueCaptures);
 sum.settled=true;quiet();
 assert.equal(lounge.captures,overdueCaptures+1,'viewer services exactly one settled repair');
 assert(lounge.fresh);idle();

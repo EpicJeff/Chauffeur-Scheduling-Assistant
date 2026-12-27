@@ -2380,7 +2380,11 @@ export function createReflections({
         }
         const overdue = firstRequestAt !== null && (now - firstRequestAt) >= MAX_LIGHT_WAIT_MS;
         // Once the 5 s deadline has passed, do not return early only because the light sum is unsettled.
-        if (sum && sum.settled === false && !overdue && !activeJob?.overdueCapture) return settledRepairs.size > 0;
+        if (sum && sum.settled === false && !overdue && !activeJob?.overdueCapture) {
+            // The light is changing: faces drawn so far must not share a cube with later ones.
+            if (activeJob?.stage === 'face' && activeJob.index > 0) cancelActiveJob(true);
+            return settledRepairs.size > 0;
+        }
 
         ensureTargets();
         if (growthDeferred || (!arrayTarget && !pendingGrowth)) return false;
@@ -2439,7 +2443,8 @@ export function createReflections({
 
         const t0 = performance.now();
         const job = activeJob;
-        job.needsSettledCapture ||= sum?.settled === false;
+        // Only the faces see the light; the later stages work on what they drew.
+        if (job.stage === 'face') job.needsSettledCapture ||= sum?.settled === false;
         if (job.stage === 'face') {
             renderCubeFace(job.place, job.index);
             if (jobStillLive(job)) {

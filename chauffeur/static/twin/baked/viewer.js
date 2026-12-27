@@ -604,6 +604,8 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
                 }
                 const more = job.reflections.step({still});
                 job.reflectionWork = Boolean(more);
+                // Unfinished light can stop a capture part-way. Look again once it settles.
+                if (!more && !job.sum.settled) job.reflectionViewDirty = true;
                 changed ||= Boolean(more);
             }
             return changed || job.sumWork;
