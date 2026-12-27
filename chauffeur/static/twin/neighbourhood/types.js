@@ -69,16 +69,21 @@ function fitOrientation(target, type, rotation, mirror, best=null) {
   return best;
 }
 
-export function fitHouse(record, types) {
-  const f=frame(record),p=f.outline,target=fitTarget(p);
+function fitInFrame(target, rotation, types) {
+  const p=target.outline;
   const exact=types.find(t=>t.record.outline.length===p.length&&t.record.outline.every((v,i)=>v.every((n,k)=>Math.abs(n-p[i][k])<1e-6)));
-  if(exact)return {type:exact.id,rotation:f.angle,scale:[1,1],mirror:false,error:0};
+  if(exact)return {type:exact.id,rotation,scale:[1,1],mirror:false,error:0};
   let best=null;
-  for(const type of types)for(const mirror of [false,true])best=fitOrientation(target,type,f.angle,mirror,best);
+  for(const type of types)for(const mirror of [false,true])best=fitOrientation(target,type,rotation,mirror,best);
   return best;
 }
 
-function garageFront(type) {
+export function fitHouse(record, types) {
+  const f=frame(record);
+  return fitInFrame(fitTarget(f.outline),f.angle,types);
+}
+
+function garagePoint(type) {
   if(!type.spec.template){
     const garage=type.spec.garage;
     if(!garage)return null;
@@ -101,18 +106,37 @@ function garageFront(type) {
   return [x/doors.length,y/doors.length];
 }
 
-function downhillFit(fit, type, lotFrame, garage, height) {
+function overhang(target, footprint, {scale:[sx,sy],mirror}) {
+  let furthest=0;
+  for(const [x,y] of footprint){
+    const point=[x*sx*(mirror?-1:1),y*sy];
+    if(target.triangles.some(([a,b,c])=>cross(a,b,point)>=-1e-9&&cross(b,c,point)>=-1e-9&&cross(c,a,point)>=-1e-9))continue;
+    let nearest=Infinity;
+    for(const [i,[ax,ay]] of target.outline.entries()){
+      const [bx,by]=target.outline[(i+1)%target.outline.length],dx=bx-ax,dy=by-ay;
+      const px=point[0]-ax,py=point[1]-ay,lengthSquared=dx*dx+dy*dy;
+      const t=lengthSquared?Math.max(0,Math.min(1,(px*dx+py*dy)/lengthSquared)):0;
+      nearest=Math.min(nearest,Math.hypot(px-t*dx,py-t*dy));
+    }
+    furthest=Math.max(furthest,nearest);
+  }
+  return furthest;
+}
+
+function downhillFit(fit, type, target, origin, garage, height) {
   if(!garage||Math.abs(garage[0])<=2)return fit;
-  const other=fitOrientation(fitTarget(lotFrame.outline),type,fit.rotation,!fit.mirror);
+  const other=fitOrientation(target,type,fit.rotation,!fit.mirror);
   if(Math.abs(fit.error-other.error)>.05)return fit.error>other.error?other:fit;
-  const c=Math.cos(fit.rotation),s=Math.sin(fit.rotation),[ox,oy]=lotFrame.origin;
+  const c=Math.cos(fit.rotation),s=Math.sin(fit.rotation),[ox,oy]=origin;
   const sample=({scale,mirror})=>{
     const x=garage[0]*scale[0]*(mirror?-1:1),y=garage[1]*scale[1];
     // Batch rotates (x, height, -y) around Three's positive Y axis.
     return height(ox+c*x-s*y,oy+s*x+c*y);
   };
   const current=sample(fit),alternate=sample(other);
-  return Number.isFinite(current)&&Number.isFinite(alternate)&&current-alternate>=1?other:fit;
+  if(!Number.isFinite(current)||!Number.isFinite(alternate)||current-alternate<1)return fit;
+  const footprint=type.record.outline;
+  return overhang(target,footprint,other)-overhang(target,footprint,fit)<=2?other:fit;
 }
 
 export function palette(record, spec) {
@@ -189,7 +213,10 @@ export function houseTypes(records,{kits=new Map(),templates=new Map(),mix=[],ti
   distance??=r=>Math.hypot(...frame(r).origin);
   let dropped_specs=0;
   let template_lots=0,fallback_lots=0;
-  if(!mix.length||!kits.size)return {types:[],assign:{},dropped_specs,template_lots,fallback_lots};
+  const sampledPoints=[];
+  const samples=height?{sampledPoints}:{};
+  if(!mix.length||!kits.size)return {types:[],assign:{},dropped_specs,template_lots,fallback_lots,...samples};
+  const sampleHeight=(x,y)=>{sampledPoints.push([x,y]);return height(x,y);};
   const rows=[...records].sort((a,b)=>a.id.localeCompare(b.id)).flatMap(original=>{
     const f=frame(original),kit=kits.get(kitForLot(mix,`${seed}|${original.id}`));
     if(!kit)return [];
@@ -244,12 +271,17 @@ export function houseTypes(records,{kits=new Map(),templates=new Map(),mix=[],ti
       :types.filter(t=>!t.own&&t.spec.kit===row.spec.kit);
     const matching=candidates.filter(t=>t.spec.template===row.spec.template);
     const sameClass=candidates.filter(t=>!!t.spec.template===!!row.spec.template);
-    let fit=fitHouse(row.original,matching.length?matching:sameClass.length?sameClass:candidates.length?candidates:types.filter(t=>!t.own));if(!fit)continue;
-    const f=frame(row.original);
+    const f=frame(row.original),target=fitTarget(f.outline);
+    let fit=fitInFrame(target,f.angle,matching.length?matching:sameClass.length?sameClass:candidates.length?candidates:types.filter(t=>!t.own));if(!fit)continue;
     if(height){
       const type=typeById.get(fit.type);
-      if(!garages.has(type))garages.set(type,garageFront(type));
-      fit=downhillFit(fit,type,f,garages.get(type),height);
+      if(!garages.has(type)){
+        let point=null;
+        try {point=garagePoint(type);}
+        catch { /* The outline fit still works without a garage point. */ }
+        garages.set(type,point);
+      }
+      fit=downhillFit(fit,type,target,f.origin,garages.get(type),sampleHeight);
     }
     const colors=palette(row.original,row.spec);
     const taken=used.get(fit.type)||new Set(),base=parseInt(colors.wall.slice(1),16);let nonce=0;
@@ -259,7 +291,7 @@ export function houseTypes(records,{kits=new Map(),templates=new Map(),mix=[],ti
     // Lot counters describe the assigned type, including fits after eviction.
     if(typeById.get(fit.type).spec.template)template_lots++;else fallback_lots++;
   }
-  return {types,assign,dropped_specs,template_lots,fallback_lots};
+  return {types,assign,dropped_specs,template_lots,fallback_lots,...samples};
 }
 
 function blocksFromSpec(spec) {

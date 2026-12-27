@@ -202,6 +202,46 @@ await check('gesture pauses builders and reload retains the old group until adop
  active=false;assert.equal(await pending,true);assert.equal(builds,2);assert.notEqual(v.group.children[0],old[0]);v.dispose();
 });
 
+await check('an interior terrace edit keeps detailed house batches',async()=>{
+ const p=structuredClone(plan),d=fixture(),rect=yardRect(p);
+ const {neighbourhoodHeight}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/geometry.js').href);
+ const t=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/raised_ranch_b.json'));
+ d.mix=[{kit:'raised_ranch',weight:1}];
+ d.houses=Array.from({length:6},(_,i)=>{
+  const x=(i-2.5)*65,y=-100,lot=house(x,y,'gable',0,t.frontage_ft,t.depth_ft);
+  lot.outline=t.plan.buildings[0].footprint.map(([u,v])=>[u+x,v+y]);return lot;
+ });
+ const edgeHeight=(x,y)=>groundAt(p,x,y),height=neighbourhoodHeight(d,rect,edgeHeight);
+ const outside=[];
+ for(let x=rect[0]-60;x<=rect[2]+60;x+=5)for(let y=rect[1]-60;y<=rect[3]+60;y+=5)
+  if(x<rect[0]||x>rect[2]||y<rect[1]||y>rect[3])outside.push([x,y,height(x,y)]);
+ let builds=0;globalThis.observeHouseTypes=()=>builds++;
+ const v=mount(d,{kit:input.kit,plan:p,edgeHeight});
+ try{
+  assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);assert.equal(builds,1);
+  const batches=v.group.children.filter(o=>o.isBatchedMesh);
+  const shells=v.group.children.filter(o=>o.userData.shellRanges);
+  assert.ok(batches.length&&shells.length);
+  const edits=[];
+  for(const heightFt of [5,7]){
+   const x=(rect[0]+rect[2])/2,y=(rect[1]+rect[3])/2;
+   p.site.terraces=[{polygon:ring(x-5,y-5,10,10),height:heightFt,blend:2}];
+   assert.equal(edgeHeight(x,y),heightFt);
+   for(const [u,v,before] of outside)assert.equal(height(u,v),before);
+   const start=performance.now(),before=builds;
+   assert.equal(await v.setStage(stage,{plan:p}),true);
+   edits.push({ms:Math.round(performance.now()-start),builds:builds-before,
+    kept:batches.filter(o=>v.group.children.includes(o)).length,total:batches.length,
+    shellsKept:shells.every(o=>v.group.children.includes(o))});
+  }
+  console.log('INTERIOR_TERRACE',JSON.stringify(edits));
+  for(const edit of edits){
+   assert.equal(edit.kept,edit.total,'same batch objects');
+   assert.equal(edit.builds,0,'no type selection');
+   assert.ok(edit.shellsKept);
+  }
+ }finally{v.dispose();delete globalThis.observeHouseTypes;}
+});
 await check('a grade edit between perimeter samples refreshes the garage orientation',async()=>{
  const p=structuredClone(plan),d=fixture();
  const t=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/raised_ranch_b.json'));
@@ -217,10 +257,13 @@ await check('a grade edit between perimeter samples refreshes the garage orienta
  const before=perimeterKey(),v=mount(d,{kit:input.kit,plan:p,edgeHeight});
  try{
   assert.equal(await v.ready,true);
+  const batches=v.group.children.filter(o=>o.isBatchedMesh);
+  assert.ok(batches.length);
   p.site.grade_marks=[{kind:'line',points:[[-30,-60],[30,-60]],heights:[8,8],blends:[40,40]}];
   assert.deepEqual(perimeterKey(),before,'edit is invisible to the sampled shell key');
   assert.equal(await v.setStage(stage,{plan:p}),true);
   assert.deepEqual(fits,[false,true]);
+  assert.ok(batches.every(o=>!v.group.children.includes(o)),'changed garage samples replaced the batches');
  }finally{v.dispose();delete globalThis.observeHouseTypes;}
 });
 await check('grade crossing the rectangle edge rebuilds shells on the new terrain',async()=>{
@@ -677,6 +720,31 @@ await check('one failing type retains only its shells while good types still bat
   for(const [id,fit]of Object.entries(selected.assign))assert.equal(batched.has(id),fit.type!==failedType,id+' isolated failure');
   assert.ok(v.group.children.some(o=>o.userData.shellRanges?.length),'failed house shell retained');
  }finally{delete globalThis.throwTypePlan;delete globalThis.observeHouseTypes;v.dispose();}
+});
+await check('an unstretchable template leaves only its own house as a shell',async()=>{
+ const d=fixture(),ids=['raised_ranch','suburban_1990s'];
+ const {kitForLot}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/kit.js').href);
+ d.mix=ids.map(kit=>({kit,weight:1}));
+ d.houses=ids.map((kit,i)=>{
+  const t=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+(i?'suburban_1990s_a':'raised_ranch_b')+'.json'));
+  const x=i*65,y=-100,lot=house(x,y,'gable',0,t.frontage_ft,t.depth_ft);
+  lot.outline=t.plan.buildings[0].footprint.map(([u,v])=>[u+x,v+y]);return lot;
+ });
+ d.seed=0;
+ while(!d.houses.every((lot,i)=>kitForLot(d.mix,`${d.seed}|${lot.id}`)===ids[i]))d.seed++;
+ const v=mount(d,{kit:input.kit,fetchKitJson:async url=>{
+  const value=JSON.parse(readFileSync(url,'utf8'));
+  if(/\/templates\/raised_ranch_[^/]+\.json$/.test(url.pathname))
+   value.plan.buildings[0].walls[0].unstretchable=[1,2];
+  return value;
+ }});
+ try{
+  assert.equal(await v.ready,true);assert.match(v.metrics.error,/stretchPlan: unknown field.*unstretchable/);
+  const batched=new Set(v.group.children.filter(o=>o.isBatchedMesh).flatMap(o=>o.userData.instances.map(i=>i.house)));
+  assert.deepEqual([...batched],[d.houses[1].id]);
+  const shells=new Set(v.group.children.flatMap(o=>o.userData.activeShells||[]));
+  assert.deepEqual([...shells],[d.houses[0].id]);
+ }finally{v.dispose();}
 });
 await check('server mix preserves known weights and defaults only without valid entries',async()=>{
  const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];

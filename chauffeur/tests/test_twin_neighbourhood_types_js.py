@@ -132,11 +132,12 @@ for(const angle of [0,.51,Math.PI/2])for(const clockwise of [false,true])for(con
   if(clockwise)foot.reverse().push(foot.shift(),foot.shift());
   const lot=templateLot('slope',foot.map(([x,y])=>[origin[0]+c*x-s*y,origin[1]+s*x+c*y]));
   const localX=(x,y)=>c*(x-origin[0])+s*(y-origin[1]),samples=[];
-  const {types,assign}=houseTypes([lot],{...ranchOptions,height:(x,y)=>{samples.push([x,y]);return -sign*localX(x,y);}});
+  const {types,assign,sampledPoints}=houseTypes([lot],{...ranchOptions,height:(x,y)=>{samples.push([x,y]);return -sign*localX(x,y);}});
   assert.equal(types[0].spec.template,ranchTemplate.id);
   const door=worldDoor(types[0],assign[lot.id]);
   assert.ok(sign*localX(...door)>10,'garage door world position is on the downhill end');
   assert.equal(samples.length,2);
+  assert.deepEqual(sampledPoints,samples);
   assert.ok(samples.some(p=>Math.hypot(p[0]-door[0],p[1]-door[1])<1e-6),'sample reaches the stretched door');
  });
 }
@@ -145,18 +146,38 @@ regression('clear asymmetric outline takes precedence over ground',()=>{
  const base=houseTypes([lot],templateOptions);
  assert.equal(base.types[0].spec.template,templateA.id);
  assert.ok(Math.abs(garageDoor(base.types[0])[0])>2);
- for(const sign of [-1,1])assert.deepEqual(houseTypes([lot],{...templateOptions,height:x=>sign*x}),base);
+ for(const sign of [-1,1]){
+  const {sampledPoints,...result}=houseTypes([lot],{...templateOptions,height:x=>sign*x});
+  assert.deepEqual(result,base);assert.deepEqual(sampledPoints,[]);
+ }
+});
+regression('downhill fit limits overhang and still flips a raised ranch',()=>{
+ const mid=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/mid_century_a.json'));
+ const midOptions={kits,mix:[{kit:'mid_century',weight:1}],templates:new Map([['mid_century',[mid]]]),seed:39};
+ for(const [template,options,foot,flips] of [
+  [mid,midOptions,T.templateFootprint(mid).map(([x,y])=>[1.6*x,1.1*y]),false],
+  [ranchTemplate,ranchOptions,ranchFoot,true],
+  [ranchTemplate,ranchOptions,T.stretchPoints(ranchFoot,ranchTemplate,[0,2]),true],
+ ]){
+  const lot=templateLot(template.id,foot),base=houseTypes([lot],options),fit=base.assign[lot.id];
+  const x=worldDoor(base.types[0],fit)[0]-fit.position[0];
+  const actual=houseTypes([lot],{...options,height:xPos=>Math.sign(x)*.2*xPos}).assign[lot.id];
+  if(flips)assert.equal(actual.mirror,!fit.mirror,template.id);
+  else assert.deepEqual(actual,fit,template.id);
+ }
 });
 regression('unusable slope or no height preserves the original fit',()=>{
  const lot=templateLot('fallback-slope',ranchFoot),base=houseTypes([lot],ranchOptions),x=garageDoor(base.types[0])[0];
- for(const height of [undefined,null,()=>0,xPos=>xPos*.5/(2*x),xPos=>xPos<0?NaN:xPos])
-  assert.deepEqual(houseTypes([lot],{...ranchOptions,height}),base);
+ for(const height of [undefined,null,()=>0,xPos=>xPos*.5/(2*x),xPos=>xPos<0?NaN:xPos]){
+  const {sampledPoints,...result}=houseTypes([lot],{...ranchOptions,height});
+  assert.deepEqual(result,base);assert.equal(sampledPoints?.length,height?2:undefined);
+ }
  for(const centred of [false,true]){
   const t=structuredClone(ranchTemplate),b=t.plan.buildings[0],g=b.openings.find(o=>o.kind==='garage'),w=b.walls.find(w=>w.id===g.wall);
   b.openings=b.openings.filter(o=>o.kind!=='garage');
   if(centred){g.at=1-w.from[0];b.openings.push(g);}
   const opts={...ranchOptions,templates:new Map([['raised_ranch',[t]]])};
-  assert.deepEqual(houseTypes([lot],{...opts,height:()=>assert.fail('ineligible garage sampled')}),houseTypes([lot],opts));
+  assert.deepEqual(houseTypes([lot],{...opts,height:()=>assert.fail('ineligible garage sampled')}),{...houseTypes([lot],opts),sampledPoints:[]});
  }
 });
 const THREE=await import('three');
