@@ -55,7 +55,7 @@ These are engineering budgets that the build is held to. They are not limits on 
 
 ## Light
 
-1. **Baked on the PC, as separate layers.** Each lamp with its bounce; the sky with its bounce; bounce from the sun for a set of sun positions along its yearly path (start with 12, tune in the proof). Contact shadow is its own layer. Everything is path traced and denoised.
+1. **Baked on the PC, as separate layers.** Each lamp with half of its bounce (owner, 2026-12-27); the sky with its bounce; bounce from the sun for a set of sun positions along its yearly path (start with 12, tune in the proof). Contact shadow is its own layer. Everything is path traced and denoised.
 2. **The panel adds the layers into one light texture**, only when a lamp, the sun or the weather changes. Each layer is multiplied by its live brightness and colour. Every frame then reads that one texture.
 3. **The sum is always rebuilt from its layers**, never adjusted by adding and subtracting, so it cannot drift.
 4. **Direct sun** needs a sharp shadow that moves. The panel draws it into the light texture when the sun has moved enough, a page at a time, never during an orbit.
