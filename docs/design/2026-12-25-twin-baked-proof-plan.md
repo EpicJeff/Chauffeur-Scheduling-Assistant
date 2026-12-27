@@ -30,7 +30,7 @@ What follows from it:
 
 | Layer | Count | Holds |
 |---|---|---|
-| Lamp | one a lamp | direct and bounced light of a white lamp at full output |
+| Lamp | one a lamp | direct light and half of the bounced light of a white lamp at full output (owner, 2026-12-27; sky and sun keep all of theirs) |
 | Sky | 1 | light and bounce from an even white sky |
 | Sun bounce | 12 to start | bounce only, from a white sun: 3 times of year by 4 times of day; more if the pictures show a jump between them |
 | Detail | 1 | sky at 8 a foot divided by sky at 4 a foot |

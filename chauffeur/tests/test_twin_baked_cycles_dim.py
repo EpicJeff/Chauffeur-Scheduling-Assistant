@@ -205,7 +205,7 @@ def calibrate(folder):
         return filtered(values * lit) / np.maximum(filtered(lit), 1e-10)
 
     bake = scene('dim room', False)
-    spot = lamp(25)
+    spot = lamp(50)  # Lamps keep half of their bounced light.
     bake.light('lamp', dict(id='bounce', samples=[spot]))
     albedo, _ = bake.surface(1, 'color')
     wall = rect_slice(bake.data.info['charts'][0])

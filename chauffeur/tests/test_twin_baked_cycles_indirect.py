@@ -256,7 +256,7 @@ def calibrate(folder):
         return origin, ray.normalized(), 0, 0
 
     tree.ray_cast.side_effect = skip_sheet
-    with patch('bake_layers.BVHTree') as bvh:
+    with patch('glow_patches.BVHTree') as bvh:
         bvh.FromPolygons.return_value = tree
         assert not point_burial(np.array([[0, 0, 0]]), np.array([[0, 1, 0]]), sheet, np.array([2, 2]))[0]
     light = np.array([[0, 0, 0], [1, 1, 1], [3, 3, 3]], np.float32)

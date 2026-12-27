@@ -29,6 +29,8 @@ from surface_samples import (BASE_SAMPLES, DISPLAY_FLOOR, MAX_CHART_TEXELS, MIN_
 PROGRESS = sys.stdout
 # Metres. Far above float32 rounding on a lot, far below any real gap.
 SURFACE_LIFT = 1e-4
+# The share of a lamp's bounced light that is kept. Sun and sky keep all of it.
+LAMP_BOUNCE = .5
 
 
 class BakeError(ValueError):
@@ -196,6 +198,37 @@ def lamp_fade(light, reach):
     links.new(emission.outputs[0], nodes.new('ShaderNodeOutputLight').inputs['Surface'])
 
 
+def bounce_share():
+    """Return a colour group and the node holding the share of bounced light it keeps.
+
+    A path's first bounce surface scales all light the path then brings back,
+    so every bounce order gets the same share. Direct light and the baked
+    surface's own albedo (ray depth 0) are untouched.
+    """
+    tree = bpy.data.node_groups.new('Bounced light', 'ShaderNodeTree')
+    for name, side in (('Color', 'INPUT'), ('Color', 'OUTPUT')):
+        tree.interface.new_socket(name, in_out=side, socket_type='NodeSocketColor')
+    nodes, links = tree.nodes, tree.links
+    share = nodes.new('ShaderNodeValue')
+    share.outputs[0].default_value = 1
+    first = nodes.new('ShaderNodeMath')
+    first.operation = 'COMPARE'
+    first.inputs[1].default_value = 1
+    first.inputs[2].default_value = .5
+    links.new(nodes.new('ShaderNodeLightPath').outputs['Ray Depth'], first.inputs[0])
+    factor = nodes.new('ShaderNodeMix')
+    factor.data_type = 'FLOAT'
+    factor.inputs[2].default_value = 1
+    links.new(first.outputs[0], factor.inputs[0])
+    links.new(share.outputs[0], factor.inputs[3])
+    scale = nodes.new('ShaderNodeVectorMath')
+    scale.operation = 'SCALE'
+    links.new(nodes.new('NodeGroupInput').outputs[0], scale.inputs[0])
+    links.new(factor.outputs[0], scale.inputs['Scale'])
+    links.new(scale.outputs[0], nodes.new('NodeGroupOutput').inputs[0])
+    return tree, share.outputs[0]
+
+
 def hide_from_rays(obj):
     for ray in ('camera', 'diffuse', 'glossy', 'transmission', 'volume_scatter', 'shadow'):
         setattr(obj, f'visible_{ray}', False)
@@ -279,6 +312,7 @@ class CyclesBake:
         self.images = self._images('Surface', data.page, data.pages)
         self.high_images = None
         self.materials = {}
+        self.bounce_group, self.bounce = bounce_share()
         self.targets = []
         first = data.groups['receivers'].start
         stop = data.groups['covers'].stop
@@ -373,14 +407,17 @@ class CyclesBake:
         nodes.clear()
         out = nodes.new('ShaderNodeOutputMaterial')
         diffuse = nodes.new('ShaderNodeBsdfDiffuse')
-        diffuse.inputs['Color'].default_value = (*rgb, 1)
+        bounce = nodes.new('ShaderNodeGroup')
+        bounce.node_tree = self.bounce_group
+        bounce.inputs[0].default_value = (*rgb, 1)
+        links.new(bounce.outputs[0], diffuse.inputs['Color'])
         if row['side'] != 2:
             geometry = nodes.new('ShaderNodeNewGeometry')
             color = nodes.new('ShaderNodeMixRGB')
             color.inputs[1 if row['side'] == 0 else 2].default_value = (*rgb, 1)
             color.inputs[2 if row['side'] == 0 else 1].default_value = (0, 0, 0, 1)
             links.new(geometry.outputs['Backfacing'], color.inputs[0])
-            links.new(color.outputs[0], diffuse.inputs['Color'])
+            links.new(color.outputs[0], bounce.inputs[0])
         links.new(diffuse.outputs[0], out.inputs['Surface'])
         if image is not None:
             target = nodes.new('ShaderNodeTexImage')
@@ -475,6 +512,7 @@ class CyclesBake:
             bpy.data.lights.remove(data)
         self.lights.clear()
         self.sky.inputs[1].default_value = 1 if kind == 'sky' else 0
+        self.bounce.default_value = LAMP_BOUNCE if kind == 'lamp' else 1
         if kind == 'sun' and value[1] >= 0:
             lamp, data = self._bulb('SUN')
             lamp.rotation_euler = Vector(-z_up(value)).to_track_quat('-Z', 'Y').to_euler()
