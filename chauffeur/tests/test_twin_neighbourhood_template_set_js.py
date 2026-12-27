@@ -21,6 +21,11 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
+    'ranch_b': dict(garage=[], dormers=[], cross=['front-cross'], columns=0, storeys=1,
+                    roofs=['gable', 'gable', 'gable'], photo_author='Michael Barera'),
+    'colonial_c': dict(garage=[16], dormers=[], cross=[], columns=4, storeys=2,
+                       roofs=['flat', 'gable', 'gable'], front_rail=['portico-balustrade'],
+                       photo_author='Brookeln (Wikimedia Commons)', public_domain=True),
     'mid_century_b': dict(door_styles=['full_lite', 'flush', 'flush'], garage=[], dormers=[], cross=[], columns=0, storeys=2,
                          roofs=['flat', 'flat'], photo_author='Djharrity (Wikimedia Commons)'),
     'mid_century_a': dict(door_style='flush', garage=[15], dormers=[], cross=[], columns=1, storeys=1,
@@ -95,6 +100,7 @@ EVIDENCE = {
 # Evidenced limits of the authored elastic zones: garage runs and tight front
 # units stay fixed. The independent optimizer below recomputes the safe range.
 STRETCH_EXCEPTIONS = {
+    'colonial_c': (.0467075345, 'The equal front banks and fixed portico leave two short cuts between shuttered windows.'),
     'neo_traditional_a': (.0617854986, 'main-w0 / left-front: 2 ft start corner; recessed entry porch and front cross stay rigid'),
     'neo_traditional_b': (.0094644409, 'side-attic: 1 ft parent-roof clearance on compression; fixed porch/dormer frontage and 11.5 ft knee plate'),
     'suburban_1990s_a': (.0785340445, 'garage-w0 / garage-double: 2 ft start corner; body-cross and wrap porch rigid'),
@@ -343,7 +349,7 @@ function frontGableFinishes(source,body,expected) {
 function frontRails(source,body,porchId) {
  const porch=body.porches.find(p=>p.id===porchId);
  const front=Math.min(...porch.polygon.map(p=>p[1]));
- const stairs=porch.stairs.filter(s=>Math.abs(s.at[1]-front)<.05);
+ const stairs=(porch.stairs??[]).filter(s=>Math.abs(s.at[1]-front)<.05);
  const [lo,hi]=[Math.min,Math.max].map(fn=>fn(...porch.polygon.filter(p=>p[1]===front).map(p=>p[0])));
  let triangles=0,blocked=0;
  for(const {points} of [...bakedTriangles(source,'trim',['porch-sides-frame','porch-sides-lower']),
@@ -614,7 +620,7 @@ for(const template of input.templates){
   }
   if(evidence.photo_author){
    assert.equal(s.photo.author,evidence.photo_author);
-   assert.match(s.photo.licence,/^CC BY(?:-SA)? /);
+   assert.match(s.photo.licence,evidence.public_domain?/^Public domain/:/^CC BY(?:-SA)? /);
    assert.equal(s.photo.reference_only,undefined);
    assert.ok(b.openings.filter(o=>o.kind==='window').every(o=>o.window_type));
   }
@@ -623,7 +629,7 @@ for(const template of input.templates){
  await test(label+' stretch range and derived window size',()=>{
   const exception=input.stretchExceptions[label],limit=template.max_stretch??.25,optimum=stretchOptimum(template,evidence);
   console.log('ELASTIC LIMIT '+label+' '+JSON.stringify({limit,optimum,zones:template.elastic}));
-  const minimum=/^(contemporary_farmhouse|craftsman|modern_box|neo_traditional|split_level|suburban_garage)_/.test(label)?.10:.20;
+  const minimum=/^(contemporary_farmhouse|craftsman|modern_box|neo_traditional|ranch|split_level|suburban_garage)_/.test(label)?.10:.20;
   assert.ok(limit>=minimum||exception,label+' must reach its style minimum or name its evidenced constraint');
   assert.ok(limit<=optimum+1e-8);assert.ok(limit>=optimum-.00002,'use the best safe range');
   if(exception){
@@ -644,6 +650,31 @@ for(const template of input.templates){
  for(const [sx,sy]of [[0,0],[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,1],[-1,1],[1,-1]]){
   const delta=[sx*T.axisLimit(template,'x')*template.frontage_ft,sy*T.axisLimit(template,'y')*template.depth_ft],p=T.stretchPlan(plan,(template.elastic??template.stretch),delta),c=p.buildings[0];
   variants.push(p);
+  if(label==='colonial_c')await test(label+' window banks and portico '+[sx,sy],()=>{
+   const windows=id=>c.openings.filter(o=>o.wall===id&&o.kind==='window').sort((a,b)=>a.at-b.at);
+   const upper=windows('upper-w0'),lower=windows('main-w0');
+   const entry=c.openings.find(o=>o.id==='front-entry'),garage=c.walls.find(w=>w.id==='garage-w0');
+   const wall=c.walls.find(w=>w.id==='main-w0');
+   const roof=c.roof.sections.find(s=>s.id==='portico-roof');
+   assert.equal(upper.length,6);
+   assert.equal(lower.length,4);
+   for(const [i,o] of lower.entries())close(o.at,upper[[0,1,4,5][i]].at);
+   close(entry.at,(upper[2].at+upper[3].at)/2);
+   for(const bank of [upper,lower]){
+    for(const o of bank){
+     assert.equal(o.window_type,'double_hung');
+     assert.equal(o.shutters.style,'louvred');
+    }
+    for(const [i,o] of bank.slice(1).entries()){
+     const prev=bank[i];
+     assert.ok(o.at-prev.at>(o.width+prev.width)/2+o.shutters.width_ft+prev.shutters.width_ft);
+    }
+   }
+   close(wall.from[1]-garage.from[1],7);
+   close(roof.rect[3],wall.from[1]);
+   assert.ok(roof.plate<c.levels.find(l=>l.id==='upper').elevation+upper[0].sill-1);
+   assert.ok(!c.openings.some(o=>o.wall==='upper-w0'&&o.kind!=='window'));
+  });
   if(evidence.stagger&&sx===sy)await test(label+' street-facing stagger '+[sx,sy],()=>{
    const {high,low,lower,bank_span,eaves}=evidence.stagger;
    const sill=id=>{
@@ -717,6 +748,33 @@ for(const template of input.templates){
     for(const s of c.roof.sections.filter(s=>isDormer(s,evidence)||evidence.cross.includes(s.id)))assert.ok(rows.some(r=>r.pieceId===s.id),s.id+' actual roof geometry');
     assert.equal(c.porches.reduce((n,p)=>n+p.columns.length,0),evidence.columns);
     assert.equal(new Set(rows.filter(r=>r.kind==='porch_post'&&r.part==='column').map(r=>r.pieceId)).size,evidence.columns,'built column geometry');
+    if(label==='colonial_c'){
+     const portico=c.porches.find(p=>p.id==='portico');
+     const wall=c.walls.find(w=>w.id==='main-w0'),entry=c.openings.find(o=>o.id==='front-entry');
+     const entryX=wall.from[0]+entry.at, front=Math.min(...portico.polygon.map(p=>p[1]));
+     const columns=new Map();
+     out.root.traverse(mesh=>{
+      if(!mesh.isMesh||mesh.layers.isEnabled(31))return;
+      const pos=mesh.geometry.attributes.position,indices=mesh.geometry.index;
+      for(const r of mesh.userData.snapRanges||mesh.geometry.userData.snapRanges||[]){
+       assert.ok(!(r.pieceId==='portico-balustrade'&&r.bakePart?.startsWith('foundation')),
+        'no balustrade supports under the portico roof');
+       if(r.kind!=='porch_post'||r.part!=='column')continue;
+       const box=columns.get(r.pieceId)??new THREE.Box3();
+       columns.set(r.pieceId,box);
+       for(let i=r.start;i<r.start+r.count;i++){
+        const v=new THREE.Vector3().fromBufferAttribute(pos,indices?indices.getX(i):i);
+        box.expandByPoint(v);
+       }
+      }
+     });
+     assert.equal(columns.size,4);
+     for(const box of columns.values()){
+      assert.ok(box.min.y>=portico.floor-.01&&box.max.y>portico.floor+6,'column spans the portico');
+      assert.ok(-box.max.z>=front-.01&&-box.min.z<front+1,'all four columns are on the front line');
+      assert.ok(box.max.x<=entryX-3||box.min.x>=entryX+3,'clear entry centre');
+     }
+    }
      for(const id of evidence.piers||[]){assert.ok(rows.some(r=>r.pieceId===id),id+' built brick pier');assert.equal(c.walls.find(w=>w.id===id).cladding_split.material.id,'brick_red');close(wallLength(c.walls.find(w=>w.id===id)),2);}
     for(const r of rows){
      if(r.kind==='porch_stair'&&stairParts.includes(r.bakePart))emittedStairs[r.bakePart]+=r.count/3;
@@ -727,7 +785,7 @@ for(const template of input.templates){
    }finally{disposeBuiltTwin(out);}
   });
   if(sx===sy)await test(label+' bake quality / walls / roofs '+[sx,sy],async()=>{
-   const bake=await bakeType(evidence.entry||label.startsWith('mid_century_')?{...p,neighbourhoodType:{id:label,own:true}}:p,input.kit,'high');
+   const bake=await bakeType(evidence.entry||/^(mid_century|colonial|ranch)_/.test(label)?{...p,neighbourhoodType:{id:label,own:true}}:p,input.kit,'high');
    try{const world=structuredClone(p),body=world.buildings[0],base=body.base||0;
     // Bake stores world metres as Float32. Probe a floor on that same plane,
     // rather than a fraction of a micrometre below an upward-rounded floor.
@@ -784,6 +842,42 @@ for(const template of input.templates){
      }
      if(label==='raised_ranch_b')
       close(Math.max(...plinthPoints.map(v=>v[1])),wall.from[1]-wall.thickness/2);
+    }
+    if(label==='ranch_b'){
+     const door=c.openings.find(o=>o.id==='front-entry');
+     assert.equal(c.materials.fascia.color,'#465966');
+     assert.equal(c.materials.trim.color,'#465966');
+     for(const [id,cols,rows] of [['gable-pair',3,4],['picture-window',5,5]]){
+      const {materials,grille_cols,grille_rows}=c.openings.find(o=>o.id===id);
+      assert.deepEqual([grille_cols,grille_rows],[cols,rows],id+' pane grid');
+      assert.equal(materials.window_frame.color,'#d5d3c8');
+      assert.equal(materials.casing.color,'#d5d3c8');
+     }
+     const wall=c.walls.find(w=>w.id===door.wall);
+     entryFromStreet(bake.source,c,door,wall,door.sill,label,[sx,sy]);
+     const main=c.roof.sections.find(s=>s.id==='main-gable');
+     assert.equal(R.endKind(main,'x1'),'gable');
+     assert.ok(!c.openings.some(o=>o.section===main.id && o.gable==='rear'),'right gable has no evidenced vent to mirror');
+     const front=c.roof.sections.find(s=>s.id==='front-cross');
+     const rear=c.roof.sections.find(s=>s.id==='rear-gable');
+     const peak=s=>R.heightAt([s],(s.rect[0]+s.rect[2])/2,(s.rect[1]+s.rect[3])/2);
+     assert.ok(peak(main)>peak(front)+1,'main ridge clears the front ridge');
+     const x=(rear.rect[0]+rear.rect[2])/2;
+     const joint=rear.rect[1];
+     assert.ok(R.heightAt([main],x,joint)>peak(rear),'rear gable starts inside the main roof');
+     assert.ok(peak(rear)>R.heightAt([main],x,main.rect[3]),'rear gable rises through the back roof plane');
+     assert.ok(!c.openings.some(o=>o.wall==='main-w2-1'),'blank brick run stays blank');
+    }
+    if(label==='colonial_c'){
+     assert.equal(c.materials.shutter.color,'#3f2026');
+     const shutters=[...bakedTriangles(bake.source,'trim',['shutter'])];
+     for(const o of c.openings.filter(o=>o.shutters)){
+      const wall=c.walls.find(w=>w.id===o.wall),x=wall.from[0]+o.at;
+      const parts=shutters.filter(t=>t.points.every(v=>Math.abs(v[0]-x)<o.width/2+o.shutters.width_ft+.1 &&
+       Math.abs(v[2]-(c.levels.find(l=>l.id===wall.level).elevation+c.base+(o.sill+o.head)/2))<(o.head-o.sill)/2+.1));
+      assert.ok(parts.some(t=>t.points.every(v=>v[0]<x-o.width/2+1e-4)),o.id+' left shutter');
+      assert.ok(parts.some(t=>t.points.every(v=>v[0]>x+o.width/2-1e-4)),o.id+' right shutter');
+     }
     }
     if(label==='mid_century_b')hollinHillsFront(bake.source,c,[sx,sy]);
     if(label==='mid_century_a')eichlerCourt(bake.source,c,[sx,sy]);
@@ -986,9 +1080,9 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} template-set checks passed; {failed} failed')
-    assert passed + failed == 1083, 'template-set check count'
+    assert passed + failed == 1167, 'template-set check count'
     plans = [plan for report in reports for plan in report['plans']]
-    assert len(plans) == 252, 'stretched plan count'
+    assert len(plans) == 270, 'stretched plan count'
     for p in plans:
         assert normalize(p) == (p, []), p['buildings'][0]['id']
     print(f'ok {len(templates)} authored and {len(plans)} stretched plans preserve all normalized records and ids')

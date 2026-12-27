@@ -151,6 +151,31 @@ regression('clear asymmetric outline takes precedence over ground',()=>{
   assert.deepEqual(result,base);assert.deepEqual(sampledPoints,[]);
  }
 });
+regression('colonial fits a trace and preserves procedural fallback',()=>{
+ const kit='colonial',id='colonial_c';
+ const template=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json'));
+ assert.deepEqual(kits.get(kit).templates,[id]);
+ const options={kits,mix:[{kit,weight:1}],templates:new Map([[kit,[template]]]),seed:39};
+ const fitting=templateLot(id,template.fit_outline??T.templateFootprint(template));
+ assert.equal(houseTypes([fitting],options).types[0].spec.template,id);
+ const rectangle=templateLot('colonial-rectangle',[[-15,-12],[15,-12],[15,12],[-15,12]]);
+ const fallback=houseTypes([rectangle],options);
+ assert.equal(fallback.types[0].spec.template,undefined);
+ assert.deepEqual(fallback,houseTypes([rectangle],{...options,templates:new Map()}));
+});
+regression('ranch fits the deep ell and falls back for a short ell',()=>{
+ const kit='ranch',id='ranch_b';
+ const template=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json'));
+ assert.deepEqual(kits.get(kit).templates,[id]);
+ const options={kits,mix:[{kit,weight:1}],templates:new Map([[kit,[template]]]),seed:39};
+ const fitting=templateLot(id,template.fit_outline);
+ assert.equal(houseTypes([fitting],options).types[0].spec.template,id);
+ const short=templateLot('ranch-short-ell',template.fit_outline.map(([x,y])=>[x,Math.min(y,10)]));
+ assert.equal(T.outlineClass(short.outline),'L');
+ const fallback=houseTypes([short],options);
+ assert.equal(fallback.types[0].spec.template,undefined);
+ assert.deepEqual(fallback,houseTypes([short],{...options,templates:new Map()}));
+});
 regression('downhill fit limits overhang and still flips a raised ranch',()=>{
  const mid=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/mid_century_a.json'));
  const midOptions={kits,mix:[{kit:'mid_century',weight:1}],templates:new Map([['mid_century',[mid]]]),seed:39};
@@ -844,7 +869,7 @@ for(const mirror of [0,1]){
  const p=specPlan(s);assert.ok(p.buildings[0].porches.every(p=>p.polygon.every(v=>v[0]>=-30)), 'wrap returns along the open right side');
  assert.ok(p.buildings[0].porches.some(p=>p.polygon.some(v=>v[0]>50)), 'right return built');plans.push(p);
 }
-const urls=[];const bad=await loadKits(async url=>{urls.push(url.href);if(url.pathname.endsWith('index.json'))return {version:1,kits:['second','bad','first']};if(url.pathname.endsWith('bad.json'))return {};return {...structuredClone(kits.values().next().value),id:url.pathname.endsWith('first.json')?'first':'second'};});
+const urls=[];const bad=await loadKits(async url=>{urls.push(url.href);if(url.pathname.endsWith('index.json'))return {version:1,kits:['second','bad','first']};if(url.pathname.endsWith('bad.json'))return {};return {...structuredClone(kits.get('dutch_colonial')),id:url.pathname.endsWith('first.json')?'first':'second'};});
 assert.deepEqual([...bad.kits.keys()],['second','first']);assert.equal(bad.problems.length,1);assert.ok(urls.every(u=>u.startsWith(file('static/twin/neighbourhood/kits/'))));
 const records=input.fixtures.plan.records,opts={kits,mix,seed:39,near:8,distance:r=>r.id===records.at(-1).id?-100:Math.hypot(...r.local.origin)};
 for(const tier of ['high','low']){

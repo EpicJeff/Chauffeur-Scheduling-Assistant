@@ -602,6 +602,44 @@ await check('wall and roof shell ranges follow maps across neighbourhood switche
  }finally{await sw.stop();delete globalThis.assertNoGesture;delete globalThis.observeHouseTypes;map.dispose();}
  released(source,roof);
 });
+await check('authored roof and siding reach the finish in batches and far shells when their maps attach',async()=>{
+ const map=new THREE.Texture();
+ for(const finish of ['#454544','#655d53','#3d4143','#dedbd4']){
+  const d=fixture(),cladding='lap_siding_smooth',roof_material='architectural_shingle';
+  d.houses=[house(0,-100,'gable',0,40,32),house(0,300,'gable',0,40,32)];
+  for(const h of d.houses)Object.assign(h.finish,{cladding,roof_material,wall:finish,roof:finish});
+  const wall=new THREE.MeshStandardMaterial(),roof=new THREE.MeshStandardMaterial();
+  const reference=(material,id)=>({material,colour:'#ffffff',meanColor:input.kit.manifest[id].mean_color,authoredMap:true});
+  globalThis.observeHouseTypes=(_,result)=>{
+   for(const row of Object.values(result.assign))Object.assign(row.palette,{wall:finish,roof:finish});
+  };
+  const v=mount(d,{kit:input.kit,nearFt:150,materialFor:(_,role)=>
+   ['siding','walls'].includes(role)?reference(wall,cladding):role==='roof'?reference(roof,roof_material):
+    {material:new THREE.MeshStandardMaterial(),colour:null}});
+  try{
+   assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);
+   const target=new THREE.Color(finish).toArray(),draws=v.counts().draws;
+   for(const [attached,expected] of [[false,target.map(c=>Math.max(.6,c))],[true,target]]){
+    for(const material of [wall,roof]){material.map=attached?map:null;material.dispatchEvent({type:'texturesattached'});}
+    for(const [name,slot] of [['wall:'+cladding,'cladding'],['roof:'+roof_material,'roof']]){
+     const shell=v.group.getObjectByName('neighbourhood-house-'+name);
+     const range=shell.userData.shellRanges.find(r=>r.house===d.houses[1].id);
+     const vertex=shell.userData.shellIndices[range.start],colour=shell.geometry.attributes.color;
+     const far=[colour.getX(vertex),colour.getY(vertex),colour.getZ(vertex)];
+     const batch=v.group.children.find(o=>o.isBatchedMesh&&o.userData.slot===slot);
+     const instance=batch.userData.instances.find(i=>i.house===d.houses[0].id);
+     const near=batch.getColorAt(instance.id,new THREE.Color()).toArray();
+     for(const values of [far,near])values.forEach((value,i)=>{
+      const effective=value*(attached?.8:1);
+      assert.ok(Math.abs(effective-expected[i])<=expected[i]*.02,[name,slot,finish,attached,effective,expected[i]].join(' '));
+     });
+    }
+    assert.equal(v.counts().draws,draws);
+   }
+  }finally{v.dispose();delete globalThis.observeHouseTypes;}
+ }
+ map.dispose();
+});
 await check('batched library clones keep late maps, independent night glow, and exact material disposal',async()=>{
  const d=fixture();d.houses=Array.from({length:20},(_,i)=>{const a=i*Math.PI/10;return house(95*Math.cos(a),95*Math.sin(a),'gable',i*18,20,14);});
  const provider=catalogueFor(),sources=new Set();let payload=d;
@@ -667,6 +705,9 @@ await check('rejected kit index retries on a later refresh with the same stamp',
  }finally{v.dispose();Date.now=now;}
 });
 await check('empty, partial and invalid kit files retry with 30-second back-off',async()=>{
+ const failingKit='dutch_colonial';
+ const kit=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/kits/'+failingKit+'.json','utf8'));
+ assert.deepEqual(kit.templates??[],[],'the failing kit must have no templates to skip');
  const now=Date.now;let clock=now();Date.now=()=>clock;
  try{for(const mode of ['empty','all','partial','invalid']){
   const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];let calls=0,recovered=false;
@@ -674,7 +715,7 @@ await check('empty, partial and invalid kit files retry with 30-second back-off'
    calls++;const path=url.pathname;
    if(!recovered){
     if(mode==='empty'&&path.endsWith('index.json'))return {version:1,kits:[]};
-    if(!path.endsWith('index.json')&&(mode==='all'||path.endsWith('/ranch.json'))){
+    if(!path.endsWith('index.json')&&(mode==='all'||path.endsWith('/'+failingKit+'.json'))){
      if(mode==='invalid')return {};throw Error('kit file offline');
     }
    }
@@ -855,7 +896,8 @@ if __name__ == '__main__':
     kit = json.loads((ROOT / 'twin_kits/modern_farmhouse.json').read_text(encoding='utf-8'))
     manifest = json.loads((ROOT / 'twin_library/manifest.json').read_text(encoding='utf-8'))
     for material_id, entry in manifest.items():
-        mapped = (entry.get('source') == 'polyhaven' and entry.get('kind') == 'material'
+        mapped = (entry.get('source') in {'polyhaven', 'authored'} and entry.get('kind') == 'material'
+                  and not (entry.get('source') == 'authored' and material_id in {'brick_red', 'brick_brown', 'brick_buff'})
                   and any('_diff_' in name for name in entry.get('files', {})))
         assert ('mean_color' in entry) == mapped, material_id
         if mapped:

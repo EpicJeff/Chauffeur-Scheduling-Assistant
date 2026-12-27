@@ -17,13 +17,14 @@ export function tint(finishHex,materialHex=null,mapped=false,materialTint=null) 
   // Limit the map correction as a whole, then compensate for the material's
   // own tint. Black stays black because it has no hue to scale.
   const peak=Math.max(...ratios);
-  const scale=peak?Math.max(.1,Math.min(6,peak))/peak:1;
+  // Neutral authored maps can need a ratio below .1 for ordinary roof colours.
+  const scale=peak?Math.max(mapped==='authored'?0:.1,Math.min(6,peak))/peak:1;
   return ratios.map((v,i)=>v*scale/Math.max(1e-9,materialTint?.[i]??1));
 }
 
 // The texture loader emits the same event when it attaches a map or falls
 // back to flat colour. Refresh only when the effective reference changes.
-export function watchTintReference({material,colour,meanColor},update,{skipInitialUnmapped=false}={}) {
+export function watchTintReference({material,colour,meanColor,authoredMap},update,{skipInitialUnmapped=false}={}) {
   if(!meanColor)return;
   let previous;
   function refresh() {
@@ -32,7 +33,7 @@ export function watchTintReference({material,colour,meanColor},update,{skipIniti
     if(materialTint?previous&&materialTint.every((v,i)=>v===previous[i]):previous===null)return;
     const skip=previous===undefined&&materialTint===null&&skipInitialUnmapped;
     previous=materialTint;
-    if(!skip)update(materialTint?meanColor:colour,!!materialTint,materialTint);
+    if(!skip)update(materialTint?meanColor:colour,materialTint?(authoredMap?'authored':true):false,materialTint);
   }
   material.addEventListener('texturesattached',refresh);
   material.addEventListener('materialparamschange',refresh);

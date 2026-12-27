@@ -179,6 +179,7 @@
     "jitter": 0.06
   },
   "id": "colonial",
+  "templates": ["colonial_c"],
   "name": "Colonial",
   "compositions": [
     {

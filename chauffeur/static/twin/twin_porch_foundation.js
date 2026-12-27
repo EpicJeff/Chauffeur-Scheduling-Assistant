@@ -3,6 +3,36 @@ import { groundAt, buildingBase, segmentIntersection } from './twin_ground.js';
 import { terrainGeometry } from './twin_terrain_mesh.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
+import { sectionHeight } from './twin_roof.js';
+
+// Include edges: a wall on the next floor's outline supports its slab too.
+export function contains(poly, [x, y]) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [ax, ay] = poly[j], [bx, by] = poly[i], dx = bx - ax, dy = by - ay;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+    if (Math.hypot(x - ax - t * dx, y - ay - t * dy) < 1e-7) return true;
+    if ((ay > y) !== (by > y) && x < ax + dx * (y - ay) / dy) inside = !inside;
+  }
+  return inside;
+}
+
+export function matchingPorchRoom(building, porch, firstLevel) {
+  return (building.rooms || []).find(room => room.kind === 'porch' && room.polygon?.length >= 3
+    && room.level === (porch.level || firstLevel) && (room.id === porch.id
+      || room.polygon.every(p => contains(porch.polygon, p)) && porch.polygon.every(p => contains(room.polygon, p))));
+}
+
+// A deck can omit its foundation when one built flat roof supports its footprint.
+export function porchRestsOnRoof(porch, slabBottom, sections) {
+  return porch.polygon?.length >= 3 && sections.some(section => section.kind === 'flat'
+    && section.state !== 'ghost' && section.state !== 'proposal'
+    && porch.polygon.every(([x, y]) => {
+      const top = sectionHeight(section, x, y);
+      return top !== null && Math.abs(slabBottom - top) <= .5;
+    }));
+}
+
 export const PORCH_SLAB_FT = .25;
 export const porchFoundationRole = material => ({ stone: 'base', brick: 'porch_brick', concrete: 'patio_concrete' }[material] || 'base');
 

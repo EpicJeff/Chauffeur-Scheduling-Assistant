@@ -198,6 +198,7 @@
     "jitter": 0.06
   },
   "id": "ranch",
+  "templates": ["ranch_b"],
   "name": "Ranch",
   "compositions": [
     {
