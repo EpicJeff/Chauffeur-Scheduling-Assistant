@@ -4,6 +4,7 @@ import copy
 from itertools import permutations
 import os
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -654,6 +655,22 @@ def test_step_can_keep_contact_on_the_part_that_stays():
     assert any(w['id'] == 'moving~2' and w['to'] == [30, 12.2] for w in house['walls'])
 
 
+def test_step_keeps_gap_to_a_nearby_protected_branch():
+    for reverse in (False, True):
+        moving = wall('moving', (0, 11), (30, 11))
+        bridge = wall('bridge', (17, 0), (17, 11))
+        person = wall('person', (16.97, 24), (16.97, 11.02), src={'person': True})
+        walls = [moving, bridge, person]
+        house, rows = floor(*(walls[::-1] if reverse else walls))
+        rows.extend([row((0, 11), (17, 11)), row((17, 9.8), (30, 9.8)),
+                     row(bridge['from'], bridge['to']), row(person['from'], person['to'])])
+        original = copy.deepcopy(person)
+        report = check(house, rows)
+        assert report['moved'] == 1 and not report['flagged'], (reverse, report, house.get('flags'))
+        assert moving['to'] == [17, 11] and person == original, (moving, person)
+        assert any(w['id'] == 'moving~2' and w['from'] == [17, 9.8] for w in house['walls'])
+
+
 def test_whole_move_cannot_turn_a_persons_tee_into_a_crossing():
     for target in (9.8, 10.7):
         branch = wall('branch', (15, 0), (15, 11), src={'person': True})
@@ -742,16 +759,100 @@ def test_step_keeps_the_offset_filled_by_a_real_branch():
 
 
 def test_step_refuses_a_branch_that_only_reaches_within_snap_tolerance():
-    for fields in ({'role': 'roof_bounded'}, {}):
+    for base, target, fields, stepped in (
+        ((17, 0), 11.4, {'role': 'roof_bounded'}, False),
+        ((16.6, 0), 12.2, {}, True),
+        ((17.47, 0), 12.2, {}, False),
+    ):
         moving = wall('moving', (0, 11), (30, 11))
-        branch = wall('branch', (17, 0) if fields else (16.6, 0), (17, 11), **fields)
+        branch = wall('branch', base, (17, 11), **fields)
         house, rows = floor(moving, branch)
         rows.append(row(branch['from'], branch['to']))
-        target = 11.4 if fields else 12.2
         report = check(house, rows + [row((0, 11), (17, 11)), row((17, target), (30, target))])
-        assert report['moved'] == 0 and moving['to'] == [30, 11], (fields, report)
-        if not fields:
+        assert report['moved'] == int(stepped), (base, target, report)
+        if stepped:
+            assert moving['to'] == [17, 11] and not report['flagged'], (moving, report)
+        else:
+            assert moving['to'] == [30, 11], moving
+        if not stepped and not fields:
             assert [(f['piece'], f['text']) for f in house['flags']] == [('moving', wc.BREAK_JOINT)]
+
+
+def test_off_square_branch_carries_a_step():
+    for start, target, at_start in ((0, 9.8, False), (24, 9.8, False), (24, 12.2, True)):
+        moving = wall('moving', (0, 11), (30, 11))
+        branch = wall('branch', (17.03, start), (17, 11))
+        house, rows = floor(moving, branch)
+        left, right = (target, 11) if at_start else (11, target)
+        rows.extend([row((0, left), (17, left)), row((17, right), (30, right)),
+                     row(branch['from'], branch['to'])])
+        report = check(house, rows)
+        assert report['moved'] == 1 and not report['flagged'], (start, target, report)
+        child, = [w for w in house['walls'] if w['id'] == 'moving~2']
+        assert moving['to'] == [17, left] and child['from'] == [17, right], (moving, child)
+
+
+def test_step_selects_one_branch_when_neither_already_spans():
+    for target in (9.8, 12.2):
+        for reverse in (False, True):
+            moving = wall('moving', (0, 11), (30, 11))
+            lower = wall('lower', (17.03, 0), (17, 10.9))
+            upper = wall('upper', (16.97, 24), (17, 11.1))
+            walls = [moving, lower, upper]
+            house, rows = floor(*(walls[::-1] if reverse else walls))
+            rows.extend([row((0, 11), (17, 11)), row((17, target), (30, target)),
+                         row(lower['from'], lower['to']), row(upper['from'], upper['to'])])
+            report = check(house, rows)
+            assert report['moved'] == 1 and not report['flagged'], (target, reverse, report)
+            assert (lower['to'][1], upper['to'][1]) == (11, 11), (target, reverse, walls)
+
+
+def test_missing_step_branch_still_needs_clearance_and_sheet_evidence():
+    for veto in (None, 'deleted', 'opening', 'stair', 'sheet', 'distance'):
+        x = 17.06 if veto == 'distance' else 17.02
+        run = wall('run', (0, 11), (30, 11))
+        upper = wall('upper', (x, 24), (x, 11))
+        house, rows = floor(run, upper)
+        rows.extend([row((0, 11), (17, 11)), row((17, 9.8), (30, 9.8)),
+                     row((17, 11), (17, 24))])
+        options = {}
+        if veto == 'deleted':
+            options['deleted'] = lambda piece: (piece['from'] == [17, 0], 0, 0, False)
+        elif veto == 'opening':
+            house['openings'] = [{'wall': '0', 'at': 17, 'width': 2}]
+        elif veto == 'stair':
+            house['stairs'] = [{'level': 'L1', 'from': [17, 3], 'to': [17, 6], 'width': 2}]
+        elif veto == 'sheet':
+            options['additional_sheets'] = [(rows[:], lambda a, b: True)]
+        report = check(house, rows + [row((17, 0), (17, 11))], **options)
+        assert report['moved'] == 1 and report['added'] == int(veto is None), (veto, report)
+        if veto is None:
+            added, = [w for w in house['walls'] if w['id'].startswith('wall:')]
+            assert added['to'] == upper['to'] == [x, 9.8], (added, upper)
+
+
+def test_blank_sheet_keeps_an_undrawn_step_branch_and_flags_it():
+    moving = wall('moving', (0, 11), (30, 11))
+    branch = wall('branch', (17, 0), (17, 11))
+    house, rows = floor(moving, branch)
+    house['rooms'] = [{'level': 'L1', 'polygon': house['levels'][0]['outline']}]
+    rows.extend([row((0, 11), (17, 11)), row((17, 9.8), (30, 9.8))])
+    report = check(house, rows, clear=True)
+    assert report['moved'] == 1 and not report['removed'], report
+    assert branch in house['walls'], house['walls']
+    assert [(f['piece'], f['text']) for f in house['flags']] == [('branch', wc.EMPTY_WALL)]
+
+
+def test_blank_sheet_keeps_a_step_part_with_little_ink():
+    moving = wall('moving', (0, 11), (30, 11))
+    branch = wall('branch', (17, 0), (17, 11))
+    house, rows = floor(moving, branch)
+    house['rooms'] = [{'level': 'L1', 'polygon': house['levels'][0]['outline']}]
+    rows.extend([row((0, 11), (2, 11)), row((17, 9.8), (30, 9.8)), row((17, 0), (17, 11))])
+    report = check(house, rows, clear=True)
+    assert report['moved'] == 1 and not report['removed'], report
+    assert moving in house['walls'] and moving['to'] == [17, 11], house['walls']
+    assert [(f['piece'], f['text']) for f in house['flags']] == [('moving', wc.EMPTY_WALL)]
 
 
 def test_short_tip_cannot_overrun_a_persons_host():
@@ -938,6 +1039,50 @@ def test_stretched_branch_cannot_cross_an_opening():
                    for f in house['flags']), house['flags']
 
 
+def test_moving_the_opening_does_not_blame_the_wall_stretching_its_neighbour():
+    for reverse in (False, True):
+        host = wall('host', (13, 0), (13, 24))
+        crossing = wall('crossing', (14, 9.2), (25, 9.2))
+        carrier = wall('carrier', (25, 0), (25, 24))
+        walls = [host, crossing, carrier]
+        house, rows = floor(*(walls[::-1] if reverse else walls))
+        house['openings'].append({'wall': 'host', 'kind': 'door', 'at': 9.2, 'width': 2.5})
+        rows.extend([row((14.2, 0), (14.2, 24)), row((14, 9.2), (25.9, 9.2)),
+                     row((25.9, 0), (25.9, 24))])
+        report = check(house, rows)
+        assert report['moved'] == 1 and report['flagged'] == 1, (reverse, report, house['flags'])
+        assert carrier['from'] == [25.9, 0] and crossing['to'] == [25.9, 9.2], house['walls']
+        assert host['from'] == [13, 0], host
+        flag, = house['flags']
+        assert flag['piece'] == 'host' and 'inside an opening' in flag['text'], flag
+
+
+def test_crossing_wall_is_flagged_first_when_either_move_reaches_the_opening():
+    for reverse in (False, True):
+        host = wall('host', (13, 0), (13, 24))
+        # The slope crosses just below the old doorway and inside it after the host shifts.
+        crossing = wall('crossing', (2, 8.75), (27, 9.75))
+        walls = [host, crossing]
+        house, rows = floor(*(walls[::-1] if reverse else walls))
+        house['openings'].append({'wall': 'host', 'kind': 'door', 'at': 10.2, 'width': 2})
+        rows.extend([row((13.4, 0), (13.4, 24)), row((2, 10.2), (27, 10.2))])
+        conflicts = []
+        find_conflict = wc._tip_enters_opening
+
+        def record_conflict(*args, **kwargs):
+            conflict = find_conflict(*args, **kwargs)
+            conflicts.append(conflict)
+            return conflict
+
+        with patch.object(wc, '_tip_enters_opening', record_conflict):
+            report = check(house, rows)
+        # The host's shorter shift is below the flagging threshold.
+        assert conflicts[:2] == ['crossing', 'host'], (reverse, conflicts)
+        assert report['moved'] == 0 and report['flagged'] == 1, (reverse, report)
+        flag, = house['flags']
+        assert flag['piece'] == 'crossing' and 'inside an opening' in flag['text'], flag
+
+
 def test_attached_pieces_prevent_removal():
     for collection in ('anchors', 'items', 'devices', 'lights', 'fixtures', 'fireplaces', 'runs'):
         for attached in (False, True):
@@ -971,9 +1116,15 @@ TESTS = (
     test_step_refuses_a_gap_beyond_a_persons_branch,
     test_step_keeps_the_offset_filled_by_a_real_branch,
     test_step_refuses_a_branch_that_only_reaches_within_snap_tolerance,
+    test_off_square_branch_carries_a_step,
+    test_step_selects_one_branch_when_neither_already_spans,
+    test_missing_step_branch_still_needs_clearance_and_sheet_evidence,
+    test_blank_sheet_keeps_an_undrawn_step_branch_and_flags_it,
+    test_blank_sheet_keeps_a_step_part_with_little_ink,
     test_moves_preserve_a_crossing_with_a_persons_branch,
     test_move_and_step_keep_a_read_wall_crossing_a_persons_diagonal,
     test_step_can_keep_contact_on_the_part_that_stays,
+    test_step_keeps_gap_to_a_nearby_protected_branch,
     test_moved_wall_is_removed_only_for_a_close_deleted_target,
     test_tip_can_slide_along_a_persons_host_without_widening_the_gap,
     test_move_and_step_do_not_widen_a_persons_branch_gap,
@@ -993,6 +1144,8 @@ TESTS = (
     test_wall_crossing_can_move_clear_of_an_opening,
     test_co_moving_walls_use_the_openings_final_position,
     test_stretched_branch_cannot_cross_an_opening,
+    test_moving_the_opening_does_not_blame_the_wall_stretching_its_neighbour,
+    test_crossing_wall_is_flagged_first_when_either_move_reaches_the_opening,
     test_attached_pieces_prevent_removal,
     test_edge_ink_and_edge_absence_use_the_same_span,
     test_offset_and_joined_door_gap_move_openings_and_joints,

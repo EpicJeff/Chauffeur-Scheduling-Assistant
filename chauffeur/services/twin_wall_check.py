@@ -10,6 +10,7 @@ import uuid
 from shapely.geometry import LineString, Point, Polygon
 
 from services import twin_stairs
+from services.twin_joints import _MEETING_TOLERANCE
 
 
 CONFIRM = .6
@@ -489,6 +490,13 @@ def _tip_enters_opening(old_walls, old_hits, walls, hits, split_parent=None):
         for host, span, old_span, host_changed in spans:
             if (key != host and (changed or host_changed) and touches(segment, span)
                     and not touches(before, old_span)):
+                if changed and host_changed:
+                    wall_alone = touches(segment, old_span)
+                    host_alone = touches(before, span)
+                    # If responsibility is shared or neither move suffices on its own,
+                    # keep the same preference for the wall crossing the opening.
+                    if host_alone and not wall_alone:
+                        return host
                 return key if changed else host
     return None
 
@@ -732,7 +740,8 @@ def _stepped_ends(wall, line, walls, tracks):
         for key in ('from', 'to'):
             tip = branch[key]
             cut = tip[1 - axis]
-            if line.lo + EPS < cut < line.hi - EPS and Point(tip).distance(trace) <= END_SNAP + EPS:
+            if (line.lo + _MEETING_TOLERANCE + EPS < cut < line.hi - _MEETING_TOLERANCE - EPS
+                    and Point(tip).distance(trace) <= END_SNAP + EPS):
                 cuts[cut].append((branch, key))
     if not cuts:
         return
@@ -747,7 +756,11 @@ def _stepped_ends(wall, line, walls, tracks):
                    and _overlap(r, part) + EPS >= CONFIRM * part.length]
         if options:
             target = min(options, key=lambda r: (abs(r.at - line.at), -_overlap(r, part), r.at))
-            yield cut, at_start, round(target.at, 9), cuts[cut]
+            # Sliding leaning branches with the run can put their tips at
+            # slightly different stations even when they share the cut.
+            branches = [branch for station, ends in cuts.items()
+                        if abs(station - cut) <= _MEETING_TOLERANCE + EPS for branch in ends]
+            yield cut, at_start, round(target.at, 9), branches
 
 
 def _step_widens_person_joint(before, after, parts, person, distance):
@@ -767,7 +780,7 @@ def _step_gap(left, right):
 
 
 def _spans_step(segment, gap):
-    return all(point.distance(segment) <= EPS for point in gap)
+    return all(point.distance(segment) <= _MEETING_TOLERANCE + EPS for point in gap)
 
 
 def _split_step(wall, line, step, walls, rooms, openings, protected, outline, stairs, deleted, step_joins):
@@ -793,23 +806,60 @@ def _split_step(wall, line, step, walls, rooms, openings, protected, outline, st
             return 'Splitting this wall at the drawing would cut through an opening.'
         hit_lists[int(centre >= station)].append(hit)
 
-    changes = []
     targets = [point, replace(line, at=at).point(cut)]
+    gap = tuple(map(Point, targets))
+    retained_end = wall['from' if at_start == (start > end) else 'to']
+    retained = LineString((point, retained_end))
+    branch_ids = {branch['id'] for branch, _ in branches}
+    # A whole-run move can leave a bridge's tip at the other end of the
+    # eventual step, outside the cut search on the shifted run.
+    existing_bridges = {piece['id'] for piece in walls
+                        if piece is not wall and piece['id'] not in branch_ids
+                        and _live(piece) and piece.get('kind') != 'separator'
+                        and _spans_step(segments[piece['id']], gap)}
+    editable = []
+    fixed_bridge = bool(existing_bridges)
     for branch, key in branches:
         opposite = branch['to' if key == 'from' else 'from']
-        far = max(targets, key=lambda point: abs(point[axis] - opposite[axis]))
         if (min(point[axis] for point in targets) - EPS < opposite[axis]
                 < max(point[axis] for point in targets) + EPS):
             return BREAK_JOINT
+        segment = segments[branch['id']]
         if branch['id'] in contacts.get(wall['id'], ()):
-            continue
-        if branch['id'] in protected:
-            segment = _segment(branch)
-            slack = _joint_slack(branch['id'] in people, Point(targets[0]).distance(segment))
-            if any(Point(p).distance(segment) > slack for p in targets):
+            fixed_bridge |= _spans_step(segment, gap)
+        elif branch['id'] in protected:
+            slack = _joint_slack(branch['id'] in people, gap[0].distance(segment))
+            tip = Point(branch[key])
+            # A branch beside the cut can keep its joint on the stationary part.
+            stays = (abs(branch[key][along] - cut) > EPS
+                     and tip.distance(retained) <= tip.distance(before) + EPS)
+            if not stays and any(end.distance(segment) > slack for end in gap):
                 return BREAK_JOINT
-            continue
-        changed, reason = _shift_tip(branch, key, axis, far[axis], targets, outline, stairs)
+            fixed_bridge |= _spans_step(segment, gap)
+        else:
+            near, far = sorted(targets, key=lambda point: abs(point[axis] - opposite[axis]))
+            editable.append((branch, key, near, far))
+
+    # Choose the bridge before moving any tips. Prefer a branch already spanning
+    # the gap, then the smallest tip move. Ties keep the geometric trial order.
+    far_shifts = {}
+    bridges = []
+    if not fixed_bridge:
+        for branch, key, _, far in editable:
+            wid = branch['id']
+            changed, reason = _shift_tip(branch, key, axis, far[axis], targets, outline, stairs)
+            far_shifts[wid] = changed, reason
+            if changed is not None and _spans_step(_segment(changed), gap):
+                bridges.append((not _spans_step(segments[wid], gap),
+                                abs(far[axis] - branch[key][axis]), wid))
+    bridge_id = min(bridges, key=lambda bridge: bridge[:2])[2] if bridges else None
+    changes = []
+    for branch, key, near, _ in editable:
+        wid = branch['id']
+        if fixed_bridge or (bridge_id is not None and wid != bridge_id):
+            changed, reason = _shift_tip(branch, key, axis, near[axis], (near,), outline, stairs)
+        else:
+            changed, reason = far_shifts[wid]
         if reason:
             return reason
         changes.append((branch, changed))
@@ -840,7 +890,7 @@ def _split_step(wall, line, step, walls, rooms, openings, protected, outline, st
     tip_joints = []
     reason = _move(moving, _line(moving), at, walls, rooms, openings, protected, outline, stairs,
                    tip_joints=tip_joints, person_contacts={moving['id']: people},
-                   skip={branch['id'] for branch, _ in branches},
+                   skip=branch_ids | existing_bridges,
                    joint_tips=('to' if index else 'from',))
     if reason:
         return reason
@@ -915,7 +965,7 @@ def _uncovered(line, walls):
         yield start, line.hi
 
 
-def _landing(line, along, walls):
+def _landing(line, along, walls, step_ends):
     axis = line.axis
     candidates = []
     for wall in walls:
@@ -928,7 +978,21 @@ def _landing(line, along, walls):
             coordinate = a[1 - axis] + fraction * (b[1 - axis] - a[1 - axis])
             if abs(coordinate - along) <= 1 + EPS:
                 candidates.append((abs(coordinate - along), coordinate))
-    return min(candidates)[1] if candidates else None
+
+    # Landing just beside a bridge tip lets the joint pass pull the bridge
+    # off the other end of the step. Prefer the tip when distances nearly tie.
+    nearby = []
+    for end, tip in step_ends.items():
+        gap = abs(tip[axis] - line.at)
+        distance = abs(tip[1 - axis] - along)
+        if (max(gap, abs(end[axis] - line.at)) <= _MEETING_TOLERANCE + EPS
+                and distance <= 1 + EPS):
+            nearby.append((distance, gap, tuple(tip)))
+    candidate = min(candidates, default=None)
+    tip = min(nearby, default=None)
+    if tip is not None and (candidate is None or tip[0] <= candidate[0] + _MEETING_TOLERANCE + EPS):
+        return list(tip[2])
+    return line.point(candidate[1]) if candidate is not None else None
 
 
 def _missing_part(line, sheets):
@@ -1180,6 +1244,17 @@ def check(house, level, rows, clear, *, step_id, source=None, deleted=None, addi
     remaining = [w for w in walls if w['id'] not in removed]
     supports = [w for w in remaining if w.get('state') not in ('ghost', 'proposal')
                 and w.get('kind') != 'separator']
+    step_ends = {}
+    if step_gaps:
+        segments = [_segment(wall) for wall in supports]
+        for gap in step_gaps:
+            bridges = [segment for segment in segments if _spans_step(segment, gap)]
+            for end in gap:
+                # Weld to the bridge tip when present, so the joint pass keeps
+                # the bridge's bearing instead of pulling it off the other run.
+                tips = [(end.distance(Point(p)), p) for bridge in bridges for p in bridge.coords]
+                distance, tip = min(tips, default=(math.inf, tuple(end.coords[0])))
+                step_ends[tuple(end.coords[0])] = tip if distance <= _MEETING_TOLERANCE + EPS else end.coords[0]
     opening_gaps = [span for host in remaining if _live(host) for hit in openings.get(host['id'], ())
                     if (span := _opening_span(_segment(host), hit)) is not None]
     # A moved hand wall still owns its original trace. Do not recover a
@@ -1197,9 +1272,9 @@ def check(house, level, rows, clear, *, step_id, source=None, deleted=None, addi
             if part is None or _beside_wall(part, remaining):
                 continue
             lo, hi = part.lo, part.hi
-            a, b = _landing(line, lo, supports), _landing(line, hi, supports)
+            a, b = _landing(line, lo, supports, step_ends), _landing(line, hi, supports, step_ends)
             ends = [[round(v, 9) for v in p] for p in
-                    (line.point(lo if a is None else a), line.point(hi if b is None else b))]
+                    (a if a is not None else line.point(lo), b if b is not None else line.point(hi))]
             identity = uuid.uuid5(uuid.NAMESPACE_URL, repr((house.get('id'), level, step_id, ends))).hex
             piece = {'id': f'wall:{identity}', 'level': level, 'from': ends[0], 'to': ends[1],
                      'height': floor.get('ceiling', 9), 'thickness': min(1.2, max(.3, line.thickness)),
@@ -1211,7 +1286,7 @@ def check(house, level, rows, clear, *, step_id, source=None, deleted=None, addi
             segment = _segment(piece)
             if _beside_wall(_line(piece) or part, remaining):
                 continue
-            if (a is None or b is None or b <= a or not footprint.covers(segment)
+            if (a is None or b is None or b[1 - line.axis] <= a[1 - line.axis] or not footprint.covers(segment)
                     or any(segment.intersects(stair) for stair in stair_areas)
                     or any(segment.intersects(gap) for gap in opening_gaps)):
                 flag(MISSING_WALL, line.point((lo + hi) / 2))
