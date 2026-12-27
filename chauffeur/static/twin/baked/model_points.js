@@ -380,9 +380,13 @@ export function expectsModelPoints(root, node, {pointRule, models = []} = {}) {
     if (!attached) return false;
     // Unmarked bakes may leave steady glow live, but transitional bakes
     // already included it for owners recorded in the manifest.
-    if (pointRule !== 1 && !models.some(model => model.id === owner)
+    // A mixed model may be listed for its plain parts on a pre-glow bake, so
+    // treating its glow as expected errs on the safe side (Low fallback).
+    const ranges = node.userData.snapRanges || node.geometry.userData.snapRanges || [];
+    if (pointRule !== 1 && !models.some(model => model.id === owner || ranges.some(range =>
+        !range.ghost && model.id === (range.fixtureModel != null ? `fixture:${range.fixtureModel}` : pieceId(range))))
         && bakeAuthoredGlow(bakeAuthoredMaterial(root, node) || node.material).some(value => value > 0)) return false;
-    for (const range of node.userData.snapRanges || node.geometry.userData.snapRanges || []) {
+    for (const range of ranges) {
         if (!range.ghost && (range.fixtureModel != null || expected(pieceId(range)))) return true;
     }
     return !!expected(owner);

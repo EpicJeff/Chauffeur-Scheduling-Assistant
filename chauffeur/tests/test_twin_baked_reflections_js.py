@@ -383,6 +383,26 @@ function makeDataTexture(width, height, fill) {
     assert.equal(kitchenPlace.captures, 0, 'out-of-view kitchen not captured');
     assert.equal(refl.settled, false, 'unsettled while out-of-view kitchen is stale');
 
+    // S2: an out-of-view stale place must not spend the next light's deadline.
+    {
+        let t = 1000;
+        const light = {settled:true}, mock = new MockRenderer();
+        const r = createReflections({renderer:mock,scene:new THREE.Scene(),plan,sum:light,camera:cam,size:128,clock:()=>t});
+        r.apply(); r.request('light');t+=500;
+        for(let i=0;i<200;i++)r.step({still:true});
+        const kitchen = r.places.find(p=>p.roomId==='kitchen');
+        assert(!kitchen.fresh);
+        t+=6000; light.settled=false; r.request('light');
+        cam.position.set(8*.3048,1.5,-6*.3048);cam.lookAt(2*.3048,1.5,-6*.3048);cam.updateMatrixWorld(true);
+        const renders=mock.renderLog.length;
+        for(let i=0;i<20;i++){t+=50;r.step({still:true});}
+        assert.equal(mock.renderLog.length,renders,'new light gets its own wait for settled sum');
+        light.settled=true;
+        for(let i=0;i<200;i++)r.step({still:true});
+        assert(kitchen.fresh);assert.equal(kitchen.captures,1);
+        r.dispose();
+    }
+
     // Turn camera to look at kitchen -> now kitchen captures and everything settles!
     cam.position.set(8 * 0.3048, 1.5, -6 * 0.3048);
     cam.lookAt(2 * 0.3048, 1.5, -6 * 0.3048);
@@ -1098,6 +1118,22 @@ function makeDataTexture(width, height, fill) {
         assert.ok(warmSubmits > submitsBeforeLoss + 1, 'context loss must drop old program refs and re-warm');
         fD.dispose();
         rD.dispose();
+    }
+
+    // S2: one overdue picture, then one repair after the sum settles; no spin captures.
+    {
+        let t=1000;const light={settled:false};
+        const r=createReflections({renderer:makeSimpleMockRenderer(),scene:new THREE.Scene(),plan:{buildings:[]},sum:light,size:64,clock:()=>t});
+        r.apply();r.request('light');
+        for(let i=0;i<100;i++){t+=50;r.request('light');r.step({still:true});}
+        for(let i=0;i<200;i++){t+=16;r.step({still:true});}
+        assert.equal(r.stats().captures,1,'one overdue capture while light never settles');
+        assert.equal(r.settled,false,'overdue picture still owes a settled repair');
+        light.settled=true;
+        for(let i=0;i<200;i++){t+=16;r.step({still:true});}
+        assert.equal(r.stats().captures,2,'exactly one settled repair');
+        assert(r.places.every(p=>!p.needed||p.fresh));assert(r.settled);
+        assert.equal(r.step({still:true}),false);r.dispose();
     }
 
     // Should 6: Unsettled sum + constant light changes -> after 5 s a place finishes with <= 1 face per step!

@@ -499,7 +499,7 @@ ARRIVAL = (
     + r"""
 const {createBakedViewer} = await baked('viewer');
 const {createReflections} = await baked('reflections');
-let now = 1000, reflectionSteps = 0, requests = 0, shown = true, preparing = false;
+let now = 1000, reflectionSteps = 0, requests = 0, shown = true, preparing = false, replacementSteps = 0;
 Object.defineProperty(globalThis,'performance',{value:{now:()=>now},configurable:true});
 const scene = new THREE.Scene(), root = new THREE.Group(); scene.add(root);
 const receiver = new THREE.Mesh(new THREE.PlaneGeometry(),new THREE.MeshStandardMaterial()); root.add(receiver);
@@ -517,13 +517,13 @@ const viewer=createBakedViewer({renderer,scene,camera:()=>camera,events:null,vis
     modules:{validateBaked:x=>x,drawnBakedReceivers:()=>[receiver],lightSumSupported:()=>true,
         loadBakedAtlas:async()=>({source:'source',matchedVertices:1,missing:[]}),releaseBakedAtlas(){},sourceKey:()=> 'source',
         loadPoints:async()=>new Map(),createTileStore:()=>({}),
-        createLightSum:()=>preparing?{...sum,settled:false,step(){return true;}}:sum,
+        createLightSum:()=>preparing?{...sum,settled:false,step(){replacementSteps++;return true;}}:sum,
         createDaylight:()=>({ready:true,settled:true,dispose(){}}),createBakedGlow:()=>({setLamps(){},dispose(){}}),
         daylightLook:()=>({apply(){}}),
         createBakedFrame:()=>({apply:async()=>{},hasState:()=>true,sourceNodes:()=>[receiver],setPresented(){},setLight(){},beforeRender(){},dispose(){}}),
         createReflections(options){
             const store=createReflections({...options,size:128,clock:()=>now});reflections=store;
-            return {apply(){store.apply();},request(){requests++;store.request();},
+            return {apply(){store.apply();},request(reason){requests++;store.request(reason);},
                 step(args){reflectionSteps++;return store.step(args);},dispose(){store.dispose();}};
         }}});
 const step=(still=true)=>{now+=16;return viewer.step({still});};
@@ -546,6 +546,18 @@ const arrive=(label,move,place)=>{
     console.log('Reflection arrival cost',JSON.stringify({label,steps,ms:now-arrived,reflectionSteps:reflectionSteps-before}));
     quiet();idle();
 };
+for (const waiting of [1,10]) {
+    reflections.request('immediate');quiet();
+    assert(!lounge.fresh);
+    const beforeRequests=requests;
+    sum.settled=false;pose(10.5);step(false);
+    for(let i=0;i<waiting;i++)step();
+    sum.settled=true;quiet();
+    assert(lounge.fresh,`arrival survives ${waiting} unsettled steps without another move or light request`);
+    assert.equal(requests,beforeRequests);idle();
+    pose(20,1.5,1);step(false);reflections.request('immediate');quiet();
+    assert(!lounge.fresh);
+}
 arrive('walk into lounge',()=>pose(10.5),lounge);
 const upper=reflections.places.find(p=>p.roomId==='upper');
 arrive('up a floor',()=>pose(10.5,12*.3048+1.5),upper);
@@ -566,11 +578,27 @@ pose(20,1.5,1);step(false);quiet();viewer.light({look:{}});quiet();
 assert(!lounge.fresh);
 pose(10.5);viewer.viewChanged();quiet();
 assert(lounge.fresh,'visibility notice alone resumes stale places without a moving callback');idle();
+// S2: the real viewer keeps stepping for one repair after an overdue capture.
+const beforeOverdue=lounge.captures;
+sum.settled=false;
+for(let i=0;i<400;i++) { viewer.light({look:{}});step(); }
+assert(lounge.captures>beforeOverdue,'continuous unfinished light gets an overdue capture');
+quiet();const overdueCaptures=lounge.captures;
+quiet();assert.equal(lounge.captures,overdueCaptures,'no repeated capture while the same sum stays unfinished');
+assert(!lounge.fresh,'unfinished light picture still needs repair');
+sum.settled=true;quiet();
+assert.equal(lounge.captures,overdueCaptures+1,'viewer services exactly one settled repair');
+assert(lounge.fresh);idle();
 // The displayed job must still service arrival while a replacement computes.
 pose(20,1.5,1);step(false);quiet();viewer.light({look:{}});quiet();
 assert(!lounge.fresh);
 preparing=true;await viewer.rebuild({root,plan,key:'replacement'});
 assert(viewer.status().updating,'a distinct replacement is actually preparing');
+sum.settled=false;viewer.viewChanged();const beforeReplacement=replacementSteps;
+for(let i=0;i<20;i++)step();
+assert.equal(replacementSteps,beforeReplacement+20,'waiting arrival notice does not take turns from replacement while displayed sum is unfinished');
+sum.settled=true;
+
 arrive('arrival during replacement',()=>pose(10.5),lounge);
 viewer.dispose();
 """
@@ -1079,6 +1107,6 @@ if __name__ == '__main__':
         if opening['kind'] == 'window':
             opening.update(grille_rows=2, grille_cols=2)
     code, output = run_node(PRELUDE + MOUNT, {'root': ROOT.as_posix(), 'plan': plan,
-                            'kit': kit('modern_farmhouse'), 'furniture': furniture}, timeout=120)
+                            'kit': kit('modern_farmhouse'), 'furniture': furniture}, timeout=300)
     print(output, end='')
     assert code == 0

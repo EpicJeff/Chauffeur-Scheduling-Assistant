@@ -65,6 +65,12 @@ const regressions = [];
 if (!expectsModelPoints(root,glowing,{models:layout.models}))
     regressions.push('N1: a known glowing owner in an unmarked bake still needs points after a late failure');
 assert(!expectsModelPoints(root,glowing,{models:[]}), 'unknown legacy glow remains live');
+for(const data of [glowing.userData,glowing.geometry.userData]) {
+    data.snapRanges=[{kind:'furniture',pieceId:'range-owner'}];
+    assert(expectsModelPoints(root,glowing,{models:[{id:'furniture:range-owner'}]}),'legacy glow accepts known snap-range owner');
+    delete data.snapRanges;
+}
+
 // N3: an old bake never covered the glow of an unknown mixed model.
 const unknown = await applyPoints(root,plan,new Map(),[]);
 if (unknown.changedNodes.length !== 1 || unknown.changedNodes[0] !== plain)

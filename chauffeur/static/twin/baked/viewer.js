@@ -592,7 +592,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             // A new resting view may expose stale places left outside the old
             // frustum. Probe once, without invalidating already fresh captures
             // or restarting the light debounce/deadline.
-            if (still && job.displayed && job.reflectionViewDirty) {
+            if (still && job.displayed && job.reflectionViewDirty && job.sum.settled) {
                 job.reflectionViewDirty = false;
                 job.reflectionWork = true;
             }
@@ -620,8 +620,8 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         if (!current?.frameReady) return stepJob(active, still);
         const visibleWork = active.sumWork || active.dayWork || active.skyState !== skyState || active.modelsDirty || active.lampSetDirty;
         // A moving frame gets one compute slice. A still frame can spend its
-        // larger slice on the replacement once the displayed light is current.
-        const visibleReflections = still && active.displayed && (active.reflectionViewDirty || active.reflectionWork
+        // larger slice on either job on its own turn.
+        const visibleReflections = still && active.displayed && ((active.reflectionViewDirty && active.sum.settled) || active.reflectionWork
             || performance.now() >= active.reflectionAt);
         if (!visibleWork && !visibleReflections) return stepJob(current, still);
         replacementTurn = !replacementTurn;
