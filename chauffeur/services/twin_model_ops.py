@@ -1078,6 +1078,7 @@ def _delete(building, pid, before, fixtures=()):
 
 def _mark_touched(building, previous, op):
     old_geometry, geometry = hosts.snapshot(previous), hosts.snapshot(building)
+    moved_walls = set()
     for name in ('joints', 'walls', 'rooms', 'openings', 'anchors', 'items', 'roofs', 'dormers', 'levels', 'solar_zones', 'stairs', 'fireplaces', 'runs'):
         old = {p['id']: p for p in previous.get(name, [])}
         for piece in building.get(name, []):
@@ -1094,9 +1095,15 @@ def _mark_touched(building, previous, op):
                 changed = (piece['id'] == op.get('id') or
                            hosts.surface_changed(old_geometry, geometry, host, prior_host))
             if prior is not None and name == 'walls':
-                changed |= geometry['walls'].get(piece['id']) != old_geometry['walls'].get(piece['id'])
+                if geometry['walls'].get(piece['id']) != old_geometry['walls'].get(piece['id']):
+                    changed = True
+                    moved_walls.add(piece['id'])
             if changed:
                 _person(piece)
+    if moved_walls and building.get('flags'):
+        from services.twin_wall_check import FLAG_SOURCE
+        building['flags'] = [flag for flag in building['flags']
+                             if flag.get('source') != FLAG_SOURCE or flag.get('piece') not in moved_walls]
 
 
 MORE_OPS = twin_runs.OPS + twin_room_fireplaces.OPS + twin_house_pieces.OPS + twin_porch_posts.OPS + twin_porch_doors.OPS + twin_porch_fireplaces.OPS + twin_porch_stairs.OPS + twin_porch_sides.OPS + ('set_roof_support', 'move_roof', 'add_porch', 'set_room_kind', 'add_stair', 'update_stair', 'set_object', 'pin_cleaner_map', 'clear_cleaner_map', 'pin_mower_gps', 'clear_mower_gps', 'add_solar_zone', 'update_solar_zone', 'set_solar_source', 'add_equipment', 'add_opening', 'move_hosted', 'resize_opening', 'add_anchor', 'add_item',
