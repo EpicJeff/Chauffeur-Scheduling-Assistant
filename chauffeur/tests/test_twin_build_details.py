@@ -1080,11 +1080,14 @@ class DetailTests(unittest.TestCase):
                 baseline, state = build(writer, floors=('Main', 'Main', 'Upper'))
                 self.assertEqual(state['state'], 'done')
                 self.assertEqual([v['page'] for v in writer.stair_views], [1 if legacy else 2, 3])
+                path = Path(root) / 'house-stair_detail-1.json'
+                old = json.loads(path.read_text(encoding='utf-8'))
                 if legacy:
-                    path = Path(root) / 'house-stair_detail-1.json'
-                    old = json.loads(path.read_text(encoding='utf-8'))
                     old.pop('stair_pages')
-                    path.write_text(json.dumps(old), encoding='utf-8')
+                else:
+                    for page in old['stair_pages']:
+                        page['source'] = 'source-from-original-ingest'
+                path.write_text(json.dumps(old), encoding='utf-8')
                 offline = twin_live._BuildReader(**options, record_dir=None, replay_dir=root,
                                                  reader=lambda *a, **kw: self.fail('stair replay requested a model'))
                 reader = StairReader(offline, first_page=2 if legacy else 1)
@@ -1095,6 +1098,29 @@ class DetailTests(unittest.TestCase):
                     self.assertEqual(got['page'], sent['page'])
                     self.assertEqual(got['pixel_to_feet'], sent['pixel_to_feet'])
                 self.assertEqual(actual['buildings'][0]['stairs'], baseline['buildings'][0]['stairs'])
+
+    def test_recorded_stair_pages_require_a_unique_match(self):
+        with tempfile.TemporaryDirectory() as root:
+            reader = twin_live._BuildReader(
+                reads=twin_reads, costs=twin_cost, pools=None, storage=storage,
+                budget=1, model=self.model, secrets=[], record_dir=None, replay_dir=root)
+            step = {'id': 'stair_detail-1', 'pages': []}
+            original = {'source': 'old', 'page': 1, 'view_level': 'L1', 'box': [0, 0, .5, .5]}
+            path = Path(root) / 'house-stair_detail-1.json'
+            path.write_text(json.dumps({'kind': 'stair_detail', 'step': step['id'], 'answer': {},
+                                        'stair_pages': [original]}), encoding='utf-8')
+            match = {**original, 'source': 'new'}
+            other_box = {**match, 'source': 'other', 'box': [.5, .5, 1, 1]}
+            wrong_page = {**match, 'page': 2}
+            wrong_level = {**match, 'view_level': 'L2'}
+            for pages, expected in (
+                    ([match, wrong_page, wrong_level], [match]),
+                    ([other_box, match], [match]),
+                    ([match, {**match, 'source': 'duplicate'}], []),
+                    ([wrong_page, wrong_level], []),
+                    ([original, match], [original])):
+                with self.subTest(pages=pages):
+                    self.assertEqual(reader.recorded_stair_pages('house', {**step, 'pages': pages}), expected)
 
     def test_failed_recording_keeps_raw_and_is_reread_on_resume(self):
         reader_options = {'reads': twin_reads, 'costs': twin_cost, 'pools': model_pools, 'storage': storage,

@@ -136,6 +136,41 @@ def _metadata(piece, excluded):
     return {key: deepcopy(value) for key, value in piece.items() if key not in excluded}
 
 
+def valley_extended(piece, rect):
+    """An end derived from the wing remains movable while its rectangle is unchanged."""
+    derived = piece.get('valley_rect')
+    return (bool(piece.get('block')) and isinstance(derived, (list, tuple)) and len(derived) == 4
+            and all(isinstance(b, (int, float)) and abs(a - b) <= 1e-6 for a, b in zip(rect, derived)))
+
+
+def valley_edges(section):
+    """Indices of solved valley ends on a section with an intact mark."""
+    rect = section['rect']
+    if not valley_extended(section, rect):
+        return ()
+    along = int(section.get('ridge') == 'y')
+    ends = (along, along + 2)
+    recorded = section.get('valley_edges')
+    if isinstance(recorded, (list, tuple)):
+        return tuple(i for i in ends if i in recorded)
+    block = section['block']
+    return tuple(i for i in ends if (rect[i] - block[i]) * (-1 if i == along else 1) > _EPS)
+
+
+def ownership_rect(section):
+    return section['block'] if valley_extended(section, section['rect']) else section['rect']
+
+
+def choice_block(section):
+    block = section.get('block')
+    rect = ownership_rect(section)
+    if (block and not section.get('dormer_of')
+            and ('valley_rect' not in section or valley_extended(section, section['rect']))
+            and max(abs(a - b) for a, b in zip(rect, block)) <= 1):
+        return block
+    return None
+
+
 def from_section(section: dict) -> dict:
     """Convert a rectangular section without changing its drawn roof planes."""
     # gambrel remains section metadata in both directions, as do material and

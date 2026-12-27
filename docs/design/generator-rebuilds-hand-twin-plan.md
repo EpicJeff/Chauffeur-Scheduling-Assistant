@@ -12,6 +12,9 @@ with `--key-dir`; never printed, never copied.
 | 2 | `tools/twin_score.py`: feature-by-feature scorer with alignment, scorecard, `--json` | Codex |
 | 3 | Baseline: one recorded paid rebuild of the household, first scorecard | EM |
 | 4+ | Fix loop: one task per miss family (filed as found), code fixes on replay, prompt fixes with a recorded re-read | Codex |
+| 22 | Stacked stairs keep headroom; a porch roof on posts is kept (`services/twin_stairs.py`, `twin_build.py`) | Codex |
+| 23 | A garage door goes on the wall where the drawing shows it (`services/twin_garage_wall.py`) | Codex |
+| 24 | A storey-and-a-half wing gets one roof from the ground floor eave (`services/twin_wing_roofs.py`) | Codex |
 | last | Capabilities entry, version bump, final review, land | EM + review |
 
 ## Task 1: rebuild tool

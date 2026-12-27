@@ -7,6 +7,7 @@ import re
 from services.twin_timing import timed as _edit_timed
 from services import twin_joints, twin_place, twin_plan, twin_register
 from services.twin_model_supports import CHOICE_FIELDS, carry_fields, edge_pairs
+from services.twin_model_roofs import choice_block, valley_extended
 
 
 EDITABLE = {
@@ -548,9 +549,8 @@ def _value_words(field, value):
 
 
 def _choose_roof(building, piece):
-    block = piece.get('block')
-    if (not block or piece.get('dormer_of')
-            or max(abs(a - b) for a, b in zip(piece['rect'], block)) > 1
+    block = choice_block(piece)
+    if (not block
             or not (piece.get('src', {}).get('step') == 'roof_blocks'
                     or piece.get('src', {}).get('person'))):
         return False
@@ -1019,6 +1019,10 @@ def _tombstone(kind, piece, building):
               'building': building['id'],
               'read_geometry': deepcopy(piece.get('read_geometry') or geometry),
               'src': deepcopy(piece.get('src') or {})}
+    if kind == 'roof' and valley_extended(piece, piece['rect']):
+        record['read_geometry'] = {'rect': deepcopy(piece['block'])}
+    if kind == 'opening':
+        record['opening_kind'] = piece.get('kind')
     if kind == 'wall':
         base, suffix, _ = piece['id'].partition('~')
         if suffix or any(w['level'] == level and w['id'].startswith(base + '~') for w in building['walls']):
