@@ -731,7 +731,7 @@ export async function bootRunner() {
         const baked = kind === 'baked';
         const view = await mountTwin(host, { plan, kit: {...kit, ...(!baked && {bakeOnly: true, bakeFullLods}),
           bakeSignal: downloads.signal, bakeModels: downloads}, round: house.round, site: house.site, stage: house.stage,
-          tier: baked ? 'low' : 'max',
+          tier: baked ? 'low' : 'max', bakedSource: baked,
           liveUpdates: false, requiredPlants: signal, bake: { mount: (v, r) => { root = r; rootVersion++; } } });
         view.lighting = house.lighting;
         return {view, root: () => root, check: downloads.check, message: downloads.message, dispose() {

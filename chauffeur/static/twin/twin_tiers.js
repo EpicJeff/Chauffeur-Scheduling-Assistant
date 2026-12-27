@@ -17,3 +17,12 @@ export function pickTier(search, gl) {
   if (Object.hasOwn(TIERS, forced)) return forced;
   return /videocore|v3d/i.test(rendererName(gl)) || (globalThis.navigator?.hardwareConcurrency || 8) <= 4 ? 'low' : 'high';
 }
+
+export const QUALITY_STORAGE = 'chauffeur_twin_quality';
+export const QUALITY_CHOICES = ['automatic', 'baked', 'high', 'medium', 'low'];
+
+export function viewerQuality(search, stored) {
+  const address = search.get('tier');
+  if (address === 'baked' || Object.hasOwn(TIERS, address)) return address;
+  return QUALITY_CHOICES.includes(stored) && stored !== 'automatic' ? stored : null;
+}

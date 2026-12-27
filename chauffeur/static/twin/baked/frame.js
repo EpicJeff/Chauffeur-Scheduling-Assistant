@@ -622,13 +622,13 @@ async function warmPrograms(renderer, scene, camera, batches, clock, cancelled, 
 
 export function createBakedFrame({renderer, scene, plan, manifest, sum, points, detail = null,
     pieceVisibility = null, camera = new THREE.PerspectiveCamera(), depthFirst: useDepth = true, depthArea = .05,
-    daylight = null, reflections = null, glow = null}) {
+    daylight = null, reflections = null, glow = null, presented = true, modelNodes = null}) {
     let state = null, pending = null, revision = 0, disposed = false;
     let pendingReflections = reflections || null;
     let captureActive = false;
     glow?.setSuspended?.(true); // no halo over a scene this frame has not published yet
     const linkStops = new Set();
-    const plants = createBakedPlants({renderer, scene});
+    const plants = createBakedPlants({renderer, scene, presented});
     // Kept for the life of the frame object so retained plant cards reuse their proxy & VAO across rebuilds.
     const plantProxies = new Map();
     const roomExpandScratch = new THREE.Box3();
@@ -704,7 +704,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             record.liveFallback = frameFallback(node, detail);
         }
         const colorChanged = !source.color.equals(record.color);
-        return !record.liveFallback && material === source && node.geometry === record.geometry
+        return !record.liveFallback && node.parent === record.parent && material === source && node.geometry === record.geometry
             && source.map === record.map && source.alphaMap === record.alphaMap
             && (optical || !colorChanged);
     }
@@ -718,7 +718,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
 
     function beforeRender() {
         // Never mutate displayed batches while a reflection capture is drawing.
-        if (!state || captureActive) return;
+        if (!state || captureActive || !presented) return;
         plants.beforeRender();
         glow?.beforeRender?.();
         for (const record of state.records) {
@@ -850,6 +850,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                     if (i % batchSize === 0 && clock.due()) await clock.yield();
                 }
                 if (!node.material || node.material.userData?.bakedFrame || node.material.userData?.bakedGlow || node.layers.isEnabled(pickLayer) || node.layers.isEnabled(SOURCE_LAYER)) continue;
+                if (modelNodes && (!modelNodes.has(node) || !byNode.has(node))) continue;
                 const effectiveMask = oldRecordsByNode.get(node)?.mask ?? node.layers.mask;
                 nodes.push(node);
                 if (Boolean(effectiveMask & 1) && isVisible(node)) add(before, drawCounts(node));
@@ -883,7 +884,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 const eligible = !takeOptical && !cutout && !source.polygonOffset && source.depthTest;
                 const readPosition = positionReader?.(node, geometry.attributes.position);
                 const area = (!takeOptical && chart) ? triangleArea(geometry, node.matrixWorld, readPosition) : null;
-                const record = {node, source, geometry, readPosition, mask: effectiveMask, cutout, optical: takeOptical,
+                const record = {node, parent: node.parent, source, geometry, readPosition, mask: effectiveMask, cutout, optical: takeOptical,
                     castShadow: node.castShadow, receiveShadow: node.receiveShadow,
                     batches: new Set(), colorBatches: [], rayRows: [], map: source.map, alphaMap: source.alphaMap,
                     color: source.color.clone(), clippingPlanes: source.clippingPlanes, glow: bakeAuthoredGlow(source),
@@ -1149,9 +1150,11 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 }
                 for (const batch of color) batch.parent.add(batch.mesh);
                 for (const [parent, group] of depthParents) parent.add(group);
-                plants.apply();
-                plantsApplied = true;
-                daylight?.setPlants?.(plants);
+                if (!modelNodes) {
+                    plants.apply();
+                    plantsApplied = true;
+                    daylight?.setPlants?.(plants);
+                }
                 pieceVisibility?.apply(scene);
                 visChanged = true;
                 if (targetReflections && draftTable) {
@@ -1175,7 +1178,8 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 reflections: targetReflections, table: draftTable?.places ?? null,
                 placeUboHandle, lostStore: false};
             published = true;
-            glow?.setSuspended?.(false);
+            glow?.setSuspended?.(!presented);
+            if (!presented) for (const batch of [...color, ...depth]) batch.mesh.visible = false;
 
             syncPlantProxies(plantNodes, {retireMissing: true, bestEffort: true});
             if (liveOld) {
@@ -1425,7 +1429,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 || state.reflections !== pendingReflections
                 || Boolean(pendingReflections?.needsFrameRebuild?.(state.table));
             if (state && !needsRebuild) {
-                glow?.setSuspended?.(false);
+                glow?.setSuspended?.(!presented);
                 if (plants.apply()) {
                     state.plantNodes.length = 0;
                     scene.traverse(n => { if (isBakedPlantCard(n)) state.plantNodes.push(n); });
@@ -1458,6 +1462,24 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         },
         beforeRender, restore,
         hasState() { return Boolean(state); },
+        hasChangedModels() {
+            return state?.missing.some(({reason}) => reason === 'A drawn part differs from the baked model') ?? false;
+        },
+        sourceNodes() { return state?.nodes ?? []; },
+        setPresented(value) {
+            if (value === presented) return;
+            presented = value;
+            if (!state) return;
+            plants.setPresented(value);
+            glow?.setSuspended?.(!value);
+            if (value) {
+                for (const batch of [...state.color, ...state.depth]) batch.dirty = true;
+                beforeRender();
+            } else {
+                for (const record of state.records) record.node.layers.mask = record.mask;
+                for (const batch of [...state.color, ...state.depth]) batch.mesh.visible = false;
+            }
+        },
         captureWarmupTargets,
         populateCaptureScene,
         setLight(look) {

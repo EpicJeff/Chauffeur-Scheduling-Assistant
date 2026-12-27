@@ -451,6 +451,15 @@ def seed_view_modes():
     twin_store.update_model(lambda before: twin_model_bridge.assemble(plan)[0], 'edit', note='demo view modes')
 
 
+def seed_render_quality():
+    """Publish the invented cottage without a bake for the quality menu shot."""
+    _require_demo_storage('demo render quality seed')
+    from services import twin_model_bridge, twin_store
+    seeded = twin_store.update_model(lambda _: twin_model_bridge.assemble(demo_plan())[0],
+                                     'edit', note='demo render quality')
+    twin_store.publish(seeded)
+
+
 def seed_porch_corners():
     _require_demo_storage('demo porch corners seed')
     from services import twin_store

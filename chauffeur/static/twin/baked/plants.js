@@ -530,7 +530,7 @@ function extractCrownsFromMesh(mesh, shadeAttr) {
     return crowns;
 }
 
-export function createBakedPlants({renderer = null, scene} = {}) {
+export function createBakedPlants({renderer = null, scene, presented = true} = {}) {
     if (!scene) throw new Error('createBakedPlants requires scene.');
 
     const lightUniforms = {
@@ -707,7 +707,7 @@ export function createBakedPlants({renderer = null, scene} = {}) {
             if (!prevRec) continue;
             const expectedCount = node.isInstancedMesh ? node.count : sourceGeometry.attributes.position.count;
             const sharedConflict = !prevRec.isWrapper && (geoCounts.get(sourceGeometry) || 0) > 1;
-            if (node.material === prevRec.baked
+            if (node.material === (presented ? prevRec.baked : prevRec.source)
                 && node.geometry === prevRec.activeGeometry
                 && prevRec.isInstanced === Boolean(node.isInstancedMesh)
                 && prevRec.shadeAttr.count === expectedCount
@@ -820,7 +820,7 @@ export function createBakedPlants({renderer = null, scene} = {}) {
                     activeGeometry = sourceGeometry;
                 }
                 const prevMat = node.material;
-                node.material = baked;
+                node.material = presented ? baked : sourceMaterial;
                 undos.push(() => { node.material = prevMat; });
 
                 const extracted = extractCrownsFromMesh(node, shadeAttr);
@@ -980,9 +980,18 @@ export function createBakedPlants({renderer = null, scene} = {}) {
         };
     }
 
+    function setPresented(value) {
+        presented = value;
+        for (const {mesh, source, baked} of records) {
+            if (presented && mesh.material === source) mesh.material = baked;
+            if (!presented && mesh.material === baked) mesh.material = source;
+        }
+    }
+
     return {
         apply,
         restore,
+        setPresented,
         setLight,
         beforeRender,
         crowns: () => crownList,

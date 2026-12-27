@@ -414,6 +414,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             notify();
         },
         touchDirect(tiles = index.keys()) {
+            if (!direct?.busy) wasSunBusy = false;
             for (const tile of tiles) {
                 if (!Number.isSafeInteger(tile) || tile < 0 || tile >= index.length) continue;
                 forced.add(tile);
@@ -423,6 +424,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             notify();
         },
         step,
+        get exactWaiting() { return Boolean(exact.size || batch && !batch.quick); },
         get ready() { return remaining === 0 && !disposed; },
         get settled() { return remaining === 0 && !disposed && !lost && !pending(); },
         get problems() { return [...failed]; },

@@ -63,6 +63,7 @@ SHOTS = ('my-day', 'plan', 'wall-board', 'twin-overview', 'twin-editor', 'twin-g
 # twin-bath-mirror / twin-bath-vanities are High-only shots and need --timeout 240
 # for a fresh bake and a new room probe after it.
 OPT_IN_SHOTS = (
+    'twin-render-quality',
     'twin-eave-streams', 'twin-lit-models', 'twin-awning-garden', 'twin-downspout-hand', 'twin-room-focus',
     'library-models', 'twin-post-card', 'board', 'board_search_only', 'board_photo_viewer',
     'board_mixed_shapes', 'board_tray_partial', 'board_tray_complete', 'board_tray_complete_child',
@@ -1585,6 +1586,7 @@ def capture(out, shots, timeout=82, clip=False):
         isolated = ('twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-grade-marks-close', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-dormer-interior', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras', 'twin-speaker')
         isolated += REFERENCE_SLOPE_SHOTS + ('twin-publish-draft', 'twin-editor-pc-bake', 'twin-low-model-status')
         isolated += ('config-bake-runner',)
+        isolated += ('twin-render-quality',)
         isolated += PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS
         isolated += ('twin-bake-runner',)
         isolated += ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-vanity-lights', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-window-types', 'twin-shutters', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-lamp', 'twin-room-fireplace-lamp-close', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-oven-models', 'twin-kitchen-oven-models-close', 'twin-kitchen-appliance-models', 'twin-kitchen-appliance-models-close', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single')
@@ -4983,6 +4985,12 @@ def _capture_pages(served, data, token, out, shots):
                     fake.states[eid]['state'] = state
         if 'twin-robot-mower' in shots:
             _capture_robot_mower(desktop, save, goto_surface, out, now.replace(hour=12, tzinfo=timezone.utc).isoformat())
+        if 'twin-render-quality' in shots:
+            goto_surface(desktop, 'twin-render-quality', 'house/twin?tier=baked&test=1')
+            desktop.wait_for_function("document.getElementById('twin-status').textContent.includes('There is no baked lighting')")
+            desktop.locator('#twin-tier').click()
+            desktop.locator('#twin-quality-menu').wait_for()
+            save(desktop, 'twin-render-quality', True)
         if 'twin-neighbourhood' in shots:
             from tools.demo_seed import neighbourhood_demo
             pattern = '**/api/house/twin/neighbourhood'
@@ -5141,6 +5149,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-view-modes' in shots:
             from tools.demo_seed import seed_view_modes
             seed_view_modes()
+        if 'twin-render-quality' in shots:
+            from tools.demo_seed import seed_render_quality
+            seed_render_quality()
         if 'twin-gizmo' in shots:
             from tools.demo_seed import seed_gizmo
             seed_gizmo()

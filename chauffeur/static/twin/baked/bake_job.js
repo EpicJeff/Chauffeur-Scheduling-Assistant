@@ -42,18 +42,20 @@ export function localBakeBridge(storage, fetch) {
 }
 
 export async function exportBakedHouse(mounted, house, api, signal) {
-    const [{bakedAtlas, captureBakedReceivers, saveBakedAtlas, storedLayoutKey, BAKED_ROOM}, {modelCopies, placePoints}, {exportScene}, {bakeLights}] =
-        await Promise.all([import('./layout.js'), import('./model_points.js'), import('./scene_export.js'), import('../bake/runtime.js')]);
+    const [{bakedAtlas, captureBakedReceivers, saveBakedAtlas, storedLayoutKey, BAKED_ROOM}, {modelCopies, placePoints}, {exportScene}, {bakeLights}, {sourceKey}] =
+        await Promise.all([import('./layout.js'), import('./model_points.js'), import('./scene_export.js'),
+            import('../bake/runtime.js'), import('./source_key.js')]);
     const {view} = mounted, {plan} = house, root = mounted.root();
     const pause = async () => { await wait(0); signal.throwIfAborted(); };
     signal.throwIfAborted();
     view.holdDrawing();
     const receivers = await captureBakedReceivers(root, {signal});
-    const atlas = bakedAtlas(root, plan), layout = storedLayoutKey(atlas, receivers);
+    const source = sourceKey(plan, house.site, view.kit);
+    const atlas = bakedAtlas(root, plan), layout = storedLayoutKey(atlas, receivers, source);
     let layoutWarning = '';
     for (let attempt = 0; attempt < 2; attempt++) {
         try {
-            await saveBakedAtlas(atlas, receivers, api, {signal});
+            await saveBakedAtlas(atlas, receivers, api, {signal, source});
             break;
         } catch (error) {
             signal.throwIfAborted();

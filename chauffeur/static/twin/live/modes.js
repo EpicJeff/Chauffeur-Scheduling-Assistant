@@ -170,7 +170,8 @@ export function mountModes(view, live) {
   let poolWarmup = null;
   let legacyRooms = [];
   const layout = live.layout(), emitters = resolveEmitters(layout, {}, view.plan);
-  const fixtures = emitters.some(e => !e.legacy && !e.fire_pit), rig = createRealLights(view, {fixtures, deferCaster:!!behind});
+  const renderTier = view.renderTier ?? view.tier;
+  const fixtures = emitters.some(e => !e.legacy && !e.fire_pit), rig = createRealLights(view, {tier: renderTier || 'low', fixtures, deferCaster:!!behind});
   const hasEmitters = fixtures || emitters.some(e => e.fire_pit);
   const effects = new Map();
   const overlays = new THREE.Group(); overlays.userData.twinMode = 'modes'; view.scene.add(markLiveOverlay(overlays));
@@ -188,7 +189,7 @@ export function mountModes(view, live) {
   for (const id of enabled) registry.get(id)?.enter?.(context);
   context.lighting(enabled.has('lights'));
   const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-  const lowTier = view.tier?.id === 'low' || view.tier === 'low';
+  const lowTier = renderTier?.id === 'low' || renderTier === 'low';
   const washOpacity = () => lowTier || reducedMotion?.matches
     ? .72 : .65 + .15 * Math.sin(performance.now() * 2 * Math.PI / 3000);
   const breathing = [];
@@ -367,7 +368,7 @@ export function mountModes(view, live) {
         : view.renderer3.compileAsync(view.scene, view.camera).catch(() => {});
       if (ready) pending.push(ready);
     };
-    const extras = [...flames, ...(view.tier === 'low' ? [] : smoke), ...lamps.map(lamp => lamp.bulb).filter(Boolean), ...floors.map(floor => floor.group),
+    const extras = [...flames, ...(renderTier === 'low' ? [] : smoke), ...lamps.map(lamp => lamp.bulb).filter(Boolean), ...floors.map(floor => floor.group),
       ...garageDoors.map(door => door.group),
       ...[...effects.values()].flatMap(effect => effect.warmObjects?.() || [])];
     const shown = extras.map(object => object.visible), poolShown = rig.shown?.();
@@ -436,7 +437,7 @@ export function mountModes(view, live) {
     else view.frameSteps?.delete(stepGarageDoors);
     const resolved = new Map((hasEmitters ? resolveEmitters(layout, stale ? {} : states, view.plan, {looks: live.looks?.() || {}}) : []).map(e => [e.fixture_id, e]));
     for (const flame of flames) flame.visible = !stale && states[flame.material.userData.objectLight.entity]?.state === 'on';
-    for (const mesh of smoke) mesh.visible = view.tier !== 'low' && !stale && states[mesh.userData.entity]?.state === 'on';
+    for (const mesh of smoke) mesh.visible = renderTier !== 'low' && !stale && states[mesh.userData.entity]?.state === 'on';
     for (const material of emberMaterials) {
       const data = material.userData.fireEmbers;
       data.entities.forEach((entity,i) => { data.levels.value[i] = !stale && states[entity]?.state === 'on' ? 1 : 0; });
@@ -480,15 +481,23 @@ export function mountModes(view, live) {
   const fireLights = [], fireTints = new Map();
   const fireId = lamp => lamp.emitter?.fire_effect || lamp.objectSource?.id
     || lamp.emitter?.device_id?.replace(/^object:/,'');
+  const lampShown = lamp => enabled.has('lights') && lamp.intensity > 0 &&
+    view.groups.levels[`${lamp.marker.building}:${lamp.marker.level}`]?.visible !== false;
+  const fireFactor = (lamp, seconds) => {
+    const time = lamp.fireEffect?.group?.children?.[0]?.material?.uniforms?.time?.value ?? seconds;
+    return fireFlicker(time, lamp.firePhase);
+  };
+  let lastBakedViewer;
+  function syncBaked(seconds, changed) {
+    const baked = view.bakedViewer;
+    if (!baked || !changed && baked === lastBakedViewer && !fireLights.length) return;
+    lastBakedViewer = baked;
+    baked.lamps(lamps, lampShown, lamp => !live.stale() && lamp.firePhase != null ? fireFactor(lamp, seconds) : 1);
+  }
   function flickerFires(seconds) {
     // Low retains the resolved steady light and baked tint from selection.
     if (lowTier || !enabled.has('lights') || live.stale() || !fireLights.length) return;
-    const factor = lamp => {
-      // Read the effect flame's actual driver time when available.
-      const effect = lamp.fireEffect;
-      const time = effect?.group?.children?.[0]?.material?.uniforms?.time?.value ?? seconds;
-      return fireFlicker(time,lamp.firePhase);
-    };
+    const factor = lamp => fireFactor(lamp, seconds);
     for (const lamp of fireLights) if (lamp.real && lamp.intensity > 0) rig.scale(lamp.key,factor(lamp));
     // Current membership still gates stale channels before the next selection.
     const fresh = view.bake?.isFresh ? null : view.bake?.fresh() || [];
@@ -555,10 +564,9 @@ export function mountModes(view, live) {
       const opacity = washOpacity();
       for (const floor of breathing) if (floor.group.visible && floor.parent.visible) floor.mesh.material.opacity = opacity;
     }
-    if (key === lastKey) { flickerFires(seconds); return; }
+    if (key === lastKey) { flickerFires(seconds); syncBaked(seconds, false); return; }
     lastKey = key;
-    const candidates = lamps.filter(lamp => enabled.has('lights') && lamp.intensity > 0 &&
-      view.groups.levels[`${lamp.marker.building}:${lamp.marker.level}`]?.visible !== false)
+    const candidates = lamps.filter(lampShown)
       .map(lamp => ({ device: lamp.key, at: lamp.marker.at, ...lamp }));
     const fresh = new Set(view.bake?.fresh() || []);
     for (const id of paletteLineEntities(lamps)) fresh.delete(id);
@@ -600,6 +608,7 @@ export function mountModes(view, live) {
       if (fresh.has(id) && fireLights.includes(tint.lamp)) fireTints.set(id,tint);
     }
     flickerFires(seconds);
+    syncBaked(seconds, true);
     breathing.length = 0;
     for (const floor of floors) {
       const { room, mesh, group, parent } = floor;
@@ -677,6 +686,7 @@ export function mountModes(view, live) {
         material.userData.fireEmbers.levels.value.fill(0); material.emissiveIntensity = 0;
       }
       for (const lamp of lamps) if (lamp.baked) view.bake?.light(lamp.emitter && !lamp.emitter.legacy ? lamp.emitter.entity_id : lamp.marker.device_id, lamp.rgb, 0);
+      view.bakedViewer?.lamps([], () => false);
       unsubscribe();
       if (controls.visualSections === visualSections) controls.visualSections = null;
       if (controls.controls.size) modeKey.update();

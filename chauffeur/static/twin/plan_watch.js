@@ -70,7 +70,9 @@ export function watchTwinPlan(view, {
         const rebuild = roundChanged || kitChanged || !getPlan() || !view.setSite || !view.setStage;
         await view.setStage?.(snapshot.stage, { rebuild: !rebuild });
         if (rebuild) await view.rebuild(snapshot.plan || { buildings: [], site: {} }, { yardLater: true });
-        else if (bakeChanged) await view.bake?.refresh?.();
+        else if (view.refreshBaked) {
+          if (bakeChanged || next.site !== known?.site) void view.refreshBaked();
+        } else if (bakeChanged) await view.bake?.refresh?.();
       }
       if (looksChanged || view.lookReadIncomplete) await view.refreshLooks?.({refresh:looksChanged,retry:!looksChanged});
     } catch (error) {

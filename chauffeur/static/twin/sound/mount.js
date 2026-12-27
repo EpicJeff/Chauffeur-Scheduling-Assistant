@@ -26,7 +26,7 @@ export function mountSound(view) {
       musicStatus.textContent = text; musicStatus.hidden = !text; control?.update();
       if (wasHidden && text) musicStatus.scrollIntoView?.({block: 'nearest'});
     }});
-  const engine = createSoundEngine({tier: view.tier, getPlan: () => view.plan, music});
+  const engine = createSoundEngine({tier: view.renderTier ?? view.tier, getPlan: () => view.plan, music});
   let stopped = false, active = false, generation = 0;
   let listening = false, keepOnClick = false, gestureEvent = null, toggleAttempted = false;
   const forward = new Vector3(), up = new Vector3();

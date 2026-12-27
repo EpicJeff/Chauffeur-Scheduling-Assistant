@@ -451,7 +451,8 @@ function householdTexture(path, tier, onLate, onFailure) {
 
 // Also used by the Library preview. Returns immediately; ready is bounded by
 // the same optional-asset budget as built-ins and late maps still attach.
-export function applyMaterialParams(material, entry, ref, role, tier, lookNormals) {
+export function applyMaterialParams(material, entry, ref, role, tier, lookNormals, richMaps = material.userData.bakedRichMaps === true) {
+  if (richMaps) material.userData.bakedRichMaps = true;
   // A preview may apply another revision to the same material while maps load.
   material.userData.releaseMaterialParams?.();
   material.userData.assetFailed = false;
@@ -525,6 +526,9 @@ export function applyMaterialParams(material, entry, ref, role, tier, lookNormal
       slots.push(['roughness', ['roughnessMap']], ['metalness', ['metalnessMap']]);
       if (lookNormals === undefined) slots.push(['ao', ['aoMap']]);
     }
+  } else if (richMaps) {
+    if (lookNormals !== false) slots.push(['normal', ['normalMap']]);
+    slots.push([maps.orm ? 'orm' : 'roughness', ['roughnessMap']]);
   }
   // Ingested base-colour JPEGs have their alpha stored in the separate opacity
   // texture. Retain older alpha-bearing base maps as well as explicit opacity.
@@ -549,14 +553,15 @@ export function applyMaterialParams(material, entry, ref, role, tier, lookNormal
 
 const lookKitRefs = new WeakMap();
 
-export function kitMaterial(role, kit, tier, lookNormals) {
+export function kitMaterial(role, kit, tier, lookNormals, bakedHouse = false) {
+  const richMaps = bakedHouse && ['floor', 'counter', 'granite'].includes(role);
   const ref = kit.materials?.[role] || {};
   const id = ref.id || ref.asset;
   const asset = manifest(kit)[id];
   if (asset?.household) {
     const material = new THREE.MeshStandardMaterial({ side: THREE.FrontSide });
     if (kit.bakeOnly) material.userData.bakeOnly = true;
-    return applyMaterialParams(material, asset, ref, role, tier, lookNormals);
+    return applyMaterialParams(material, asset, ref, role, tier, lookNormals, richMaps);
   }
   const material = new THREE.MeshStandardMaterial({
     name: role, color: ref.color || '#c3c6c2', roughness: ref.roughness ?? (role === 'stainless' ? 0.3 : role === 'roof' ? 0.45 : 0.85),
@@ -599,7 +604,7 @@ export function kitMaterial(role, kit, tier, lookNormals) {
     if (!disposed) material.dispatchEvent({ type: 'texturesattached' });
   };
   for (const [property, pattern] of [['map', /_diff_/], ['normalMap', /_nor_gl_/], ['roughnessMap', /_rough_/]]) {
-    if (tier === 'low' && property !== 'map' || lookNormals === false && property === 'normalMap') continue;
+    if (tier === 'low' && !richMaps && property !== 'map' || lookNormals === false && property === 'normalMap') continue;
     const name = Object.keys(asset.files || {}).find(n => pattern.test(n));
     if (!name) continue;
     if (lookNormals !== undefined) (material.userData.lookMaps ||= []).push(property);
@@ -608,6 +613,11 @@ export function kitMaterial(role, kit, tier, lookNormals) {
       const url = libUrl(id, name, asset.recipe_revision);
       loadTexture(url).then(source => {
         if (!source) {
+          if (tier === 'low' && richMaps && property !== 'map') {
+            completions.delete(resolve);
+            resolve();
+            return;
+          }
           if (!disposed) material.userData.assetFailed = true;
           clear();
         }

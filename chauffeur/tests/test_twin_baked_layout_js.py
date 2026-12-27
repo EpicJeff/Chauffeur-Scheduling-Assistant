@@ -49,7 +49,7 @@ def check_layout_version():
         digest.update(name.encode() + b'\0' + (twin / name).read_text(encoding='utf-8').encode() + b'\0')
     layout = (twin / 'baked/layout.js').read_text(encoding='utf-8')
     version = layout.split("export const BAKED_LAYOUT_VERSION = '", 1)[1].split("'", 1)[0]
-    pinned = {'continuous-receivers-v1': 'ea3b94922d16452965b62fa37cb4e81e26421e4536b7cdf62820a61b4b7ffb5d'}
+    pinned = {'continuous-receivers-v1': 'a344ad0a1d387572429584afdbd60af4c556d8edac94c7267d6107f752cf7d08'}
     assert pinned.get(version) == digest.hexdigest(), (
         'Layout inputs changed. If the result can change, raise BAKED_LAYOUT_VERSION in baked/layout.js '
         'and pin the new digest. For a behavior-preserving edit, refresh the digest for the current version.'

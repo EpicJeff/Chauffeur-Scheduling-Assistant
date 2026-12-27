@@ -69,10 +69,9 @@ function identity(mesh, root, shape) {
     return hash.key();
 }
 
-export async function captureBakedReceivers(root, {signal} = {}) {
+export async function captureBakedReceivers(root, {signal, withPieces} = {}) {
     const groups = new Map(), pause = makePause(signal);
-    for (const mesh of drawnBakedReceivers(root)) {
-        await pause();
+    const capture = mesh => {
         const {geometry} = mesh;
         const authored = authoredBakeGeometry(geometry);
         const remembered = rememberedShape(mesh);
@@ -80,7 +79,18 @@ export async function captureBakedReceivers(root, {signal} = {}) {
             {geometry, ranges: geometry.userData.snapRanges ?? mesh.userData.snapRanges});
         const id = identity(mesh, root, shape);
         if (!groups.has(id)) groups.set(id, []);
-        groups.get(id).push({mesh, geometry, authored, remembered, shape});
+        const unmaskedShape = withPieces && (remembered || authored)
+            ? receiverShape({geometry, ranges: geometry.userData.snapRanges ?? mesh.userData.snapRanges})
+            : null;
+        groups.get(id).push({mesh, geometry, authored, remembered, shape, unmaskedShape});
+    };
+    if (withPieces) {
+        // The hide masks can replace the geometry as well as collapsing
+        // positions. Never leave the cutaway restored across a yield.
+        withPieces(() => { for (const mesh of drawnBakedReceivers(root)) capture(mesh); });
+    } else for (const mesh of drawnBakedReceivers(root)) {
+        await pause();
+        capture(mesh);
     }
     return groups;
 }
@@ -109,14 +119,15 @@ function sameGeometry(before, after) {
 
 /** Name a stored layout after its charts and the meshes it was made for. A finish
  *  can change how walls are batched without changing the charts. */
-export function storedLayoutKey(atlas, receivers) {
+export function storedLayoutKey(atlas, receivers, source) {
     const hash = fingerprint();
-    hash.add(JSON.stringify([VERSION, atlas.key, [...receivers].map(([id, group]) => [id, group.length]).sort()]));
+    hash.add(JSON.stringify([VERSION, atlas.key, [...receivers].map(([id, group]) => [id, group.length]).sort(),
+        ...(source ? [source] : [])]));
     return hash.key();
 }
 
-export async function saveBakedAtlas(atlas, receivers, api, {signal} = {}) {
-    const records = {}, key = storedLayoutKey(atlas, receivers), pause = makePause(signal);
+export async function saveBakedAtlas(atlas, receivers, api, {signal, source} = {}) {
+    const records = {}, key = storedLayoutKey(atlas, receivers, source), pause = makePause(signal);
     for (const [id, group] of receivers) {
         const rows = [];
         for (const {mesh, geometry: before, authored, remembered} of group) {
@@ -134,7 +145,8 @@ export async function saveBakedAtlas(atlas, receivers, api, {signal} = {}) {
         }
         records[id] = rows.every(row => sameRecord(row, rows[0])) ? {shared: rows[0]} : rows;
     }
-    const body = await encodeAtlas({version: VERSION, key, pages: atlas.room.pages, page: BAKED_ROOM.page, records}, {signal});
+    const body = await encodeAtlas({version: VERSION, key, pages: atlas.room.pages, page: BAKED_ROOM.page, records,
+        ...(source ? {source} : {})}, {signal});
     const response = await api(address(key), {method: 'PUT', body, signal,
         headers: {'Content-Type': 'application/octet-stream'}});
     if (!response.ok) throw Object.assign(new Error(`Could not save the finished light layout (HTTP ${response.status}).`),
@@ -176,7 +188,7 @@ function warnLayout(path, error) {
     if (warned.size > 8) warned.delete(warned.values().next().value);
 }
 
-async function readLayout(key, path, api, signal, pause) {
+async function readLayout(key, path, api, signal, pause, strict) {
     if (cached?.key === key && cached.data) return cached.data;
     const entry = {key, data: null};
     cached = entry;
@@ -198,6 +210,7 @@ async function readLayout(key, path, api, signal, pause) {
         return data;
     } catch (error) {
         signal?.throwIfAborted();
+        if (strict) throw error;
         warnLayout(path, error);
         return null;
     }
@@ -209,18 +222,19 @@ export function releaseBakedAtlas(layoutKey) {
     else warned.delete(address(layoutKey));
 }
 
-export async function loadBakedAtlas(root, layoutKey, {signal, api = (path, init) =>
+export async function loadBakedAtlas(root, layoutKey, {signal, withPieces, strict = false, api = (path, init) =>
     fetch((globalThis.window?.chfBase ?? '../') + path, init)} = {}) {
     signal?.throwIfAborted();
-    const path = address(layoutKey), pause = makePause(signal), data = await readLayout(layoutKey, path, api, signal, pause);
+    const path = address(layoutKey), pause = makePause(signal), data = await readLayout(layoutKey, path, api, signal, pause, strict);
     signal?.throwIfAborted();
     if (!data) return null;
-    const groups = await captureBakedReceivers(root, {signal}), missing = [], edits = [];
+    const groups = await captureBakedReceivers(root, {signal, withPieces}), missing = [], edits = [];
+    let matchedVertices = 0;
     for (const [id, group] of groups) {
         const rows = data.records[id];
         // Equal identities use their occurrence in the traversal. If the group
         // changed size, there is no way to pair the remaining occurrences safely.
-        for (const [index, {mesh, geometry, authored, remembered, shape}] of group.entries()) {
+        for (const [index, {mesh, geometry, authored, remembered, shape, unmaskedShape}] of group.entries()) {
             await pause();
             const row = Array.isArray(rows) ? rows.length === group.length ? rows[index] : null : rows?.shared;
             const markMissing = () => {
@@ -238,6 +252,7 @@ export async function loadBakedAtlas(root, layoutKey, {signal, api = (path, init
             if (!row) {
                 apply = markMissing;
             } else if (row.geometry) {
+                matchedVertices += shape.vertices;
                 // Dragging and hiding pieces write into a mesh's arrays, so
                 // the kept layout must not share them.
                 const replacement = geometryFrom(structuredClone(row.geometry));
@@ -245,6 +260,7 @@ export async function loadBakedAtlas(root, layoutKey, {signal, api = (path, init
                 const ranges = row.meshRanges === true ? replacement.userData.snapRanges : structuredClone(row.meshRanges);
                 apply = () => replace(replacement, ranges);
             } else {
+                matchedVertices += shape.vertices;
                 if (row.attributes.lmRoom.length !== shape.vertices) {
                     if (cached?.data === data) cached = undefined;
                     warnLayout(path, new Error('Finished light vertex count does not match its receiver.'));
@@ -254,7 +270,7 @@ export async function loadBakedAtlas(root, layoutKey, {signal, api = (path, init
                     [name, new BufferAttribute(row.attributes[name].slice(), size)]);
                 const ranges = geometry.userData.snapRanges ?? mesh.userData.snapRanges;
                 if (remembered || authored) {
-                    if (receiverShape({geometry, ranges}).key === shape.key) {
+                    if ((unmaskedShape ?? receiverShape({geometry, ranges})).key === shape.key) {
                         apply = () => { for (const [name, attr] of attrs) geometry.setAttribute(name, attr); };
                     } else if (authored) {
                         const raw = geometryData(authored.geometry);
@@ -269,7 +285,10 @@ export async function loadBakedAtlas(root, layoutKey, {signal, api = (path, init
         }
     }
     signal?.throwIfAborted();
-    for (const apply of edits) apply();
+    const commit = () => { for (const apply of edits) apply(); };
+    if (withPieces) withPieces(commit);
+    else commit();
     warned.delete(path);
-    return {key: data.key, pages: data.pages, page: data.page, missing};
+    return {key: data.key, pages: data.pages, page: data.page, missing,
+        ...(data.source ? {matchedVertices, source: data.source} : {})};
 }
