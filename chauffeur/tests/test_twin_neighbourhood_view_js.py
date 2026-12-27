@@ -609,7 +609,7 @@ await check('empty, partial and invalid kit files retry with 30-second back-off'
    calls++;const path=url.pathname;
    if(!recovered){
     if(mode==='empty'&&path.endsWith('index.json'))return {version:1,kits:[]};
-    if(!path.endsWith('index.json')&&(mode==='all'||path.endsWith('ranch.json'))){
+    if(!path.endsWith('index.json')&&(mode==='all'||path.endsWith('/ranch.json'))){
      if(mode==='invalid')return {};throw Error('kit file offline');
     }
    }

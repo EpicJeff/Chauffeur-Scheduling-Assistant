@@ -23,6 +23,7 @@ function excluded(object) {
   for(let o=object;o;o=o.parent){
     const d=o.userData;
     if(o.visible===false||['site','lights','gableCut'].includes(o.name)||d.viewingWalls==='cut'||d.ghost||d.effectFixture||d.fixtureModel||d.fixtureModelBatch||d.fireFlame||d.fireSmoke)return true;
+    if(d.kind==='room'&&d.bakePart==='porch-floor')continue;
     if(['room','furniture','light','fixture','effect','yard'].includes(d.kind))return true;
   }
   return false;
@@ -99,7 +100,8 @@ export function extractExterior(twin, plan, tier) {
       const ranges=o.userData.snapRanges||o.geometry.userData.snapRanges||[{...o.userData,start:0,count:total}];
       const groups=Array.isArray(o.material)?o.geometry.groups:[{start:0,count:total,materialIndex:0}];
       for(const range of ranges){
-        if(range.ghost||['room','furniture','light','fixture','effect','yard'].includes(range.kind)||['ceiling','gutter'].includes(range.part||range.bakePart))continue;
+        if(range.ghost||range.kind==='room'&&range.bakePart!=='porch-floor'||
+          ['furniture','light','fixture','effect','yard'].includes(range.kind)||['ceiling','gutter'].includes(range.part||range.bakePart))continue;
         if(interior.has(`${range.buildingId}:${range.pieceId}`)||(!range.buildingId&&insideIds.has(range.pieceId)))continue;
         for(const group of groups){
           const material=Array.isArray(o.material)?o.material[group.materialIndex]:o.material;
@@ -113,7 +115,11 @@ export function extractExterior(twin, plan, tier) {
           if(part==='floor'&&material?.name!=='siding')continue;
           const bakePart=range.bakePart||o.userData.bakePart;
           const role=Object.hasOwn(roles,part)?part:Object.hasOwn(roles,bakePart)?bakePart:material?.name;
-          const slot=roles[role];if(!slot)continue;
+          // Solid porch steps can inherit a finish whose name has no street role.
+          const foundationStair=!roles[role]&&range.kind==='porch_stair'&&
+            (bakePart==='stair:tread'||bakePart==='stair:riser');
+          const slot=foundationStair?roles.foundation:roles[role];
+          if(!slot)continue;
           const start=Math.max(range.start,group.start,o.geometry.drawRange.start),end=Math.min(range.start+range.count,group.start+group.count,total,o.geometry.drawRange.start+o.geometry.drawRange.count);
           if(end-start<3)continue;
           const semantic=range.bakePart||o.userData.bakePart||part;
@@ -124,15 +130,21 @@ export function extractExterior(twin, plan, tier) {
           // Keep those panels so the street bake cannot open a hole at the rake.
           const structural=range.kind==='wall'&&kind==='wall_skin'||
             tracedStreet&&(kind==='storey_rim'||semantic==='roof-step'||semantic==='gable-skin');
-          if(!structural&&Math.max(size.x,size.y,size.z)<.3-1e-7){geometry.dispose();continue;}
+          if(!structural&&!foundationStair&&Math.max(size.x,size.y,size.z)<.3-1e-7){geometry.dispose();continue;}
           geometry.userData.partKind=kind;
           const openingId=range.pieceId||o.userData.pieceId;
           geometry.userData.openingId=slot==='glass'&&windows.has(openingId)?openingId:undefined;
           const id=material?.userData.materialId||material?.userData.bakeMaterialId||role;
           if(tracedStreet&&['wall_skin','storey_rim'].includes(kind)&&/^lap_siding_/.test(id))alignLapCourses(geometry);
           const accent=tracedStreet?material?.userData.neighbourAccent:undefined;
-          geometry.userData.slot={slot,id,role:material?.userData.materialRole||material?.name||role,...(accent?{accent}:{})};
-          const key=JSON.stringify(accent?[slot,id,accent]:[slot,id]);
+          // Stair bodies that share the solid foundation resolve to the
+          // foundation slot. The porch slot also contains posts and beams.
+          const naturalFloor=!accent&&slot==='porch'&&
+            (semantic==='porch-floor'||role==='porch_floor'||role==='stair_tread'||
+              range.kind==='porch_stair'&&['stair:tread','stair:riser'].includes(semantic));
+          geometry.userData.slot={slot,id,role:material?.userData.materialRole||material?.name||role,
+            ...(accent?{accent}:naturalFloor?{naturalFloor}: {})};
+          const key=JSON.stringify(accent?[slot,id,accent]:naturalFloor?[slot,id,'natural-floor']:[slot,id]);
           if(!pieces.has(key))pieces.set(key,[]);pieces.get(key).push(geometry);
         }
       }

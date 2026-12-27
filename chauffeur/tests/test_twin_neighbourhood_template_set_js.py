@@ -21,6 +21,11 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
+    'raised_ranch_a': dict(door_style='six_panel', garage=[8, 16], dormers=[], cross=[], columns=1, storeys=2,
+                           roofs=['hip', 'hip', 'hip', 'shed', 'shed'],
+                           photo_author='Carl Nurmi / Cascade Painting and Restoration', entry='upper'),
+    'raised_ranch_b': dict(door_style='six_panel', garage=[8, 8], dormers=[], cross=[], columns=0, storeys=2,
+                           roofs=['gable'], photo_author='Rick Obst', entry='split'),
     'split_level_a': dict(door_style='six_panel', garage=[16], dormers=[], cross=[], columns=4, storeys=1,
                           roofs=['gable', 'gable', 'gable', 'shed'], photo_author='Carl Nurmi / Cascade Painting and Restoration',
                           stagger=dict(high=['upper-left-slider', 'upper-right-slider'], low=['loggia-picture'],
@@ -115,6 +120,109 @@ function* bakedTriangles(source, slot, kinds) {
    }
   }
  }
+}
+
+function entryFromStreet(source, body, entry, wall, sill, label, fit) {
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
+ assert.ok(wall.to[0]>wall.from[0]&&Math.abs(wall.to[1]-wall.from[1])<1e-6,'entry faces the street');
+ const front=Math.min(...body.walls.flatMap(w=>[w.from[1],w.to[1]]))-20;
+ const misses=[],allowed=[];
+ const openings=[entry,...body.openings.filter(o=>o.wall===wall.id&&o.id.startsWith('entry-')&&o.kind==='window')];
+ try{
+  for(const o of openings){
+   const level=sill-entry.sill+(body.base||0),expected=o===entry?'door':'glass';
+   // Aim inside the glazing and below the canopy beam at the transom.
+   const widths=o===entry?[-.39,-.21,.13,.29]:[-.27,-.1,.1,.27];
+   const heights=o.id==='entry-transom'?[.18,.28,.38,.48,.58]:[.08,.28,.52,.76,.91];
+   for(const u of widths)for(const v of heights){
+    const x=wall.from[0]+o.at+o.width*u,z=level+o.sill+(o.head-o.sill)*v;
+    const ray=new THREE.Raycaster(new THREE.Vector3(x*ft,z*ft,-front*ft),new THREE.Vector3(0,0,-1),0,(wall.from[1]-front+.3)*ft);
+    const hits=ray.intersectObjects(meshes,false);
+    for(const hit of hits){
+     const g=hit.object.geometry,slot=g.userData.slot.slot;
+     const range=g.userData.partRanges.find(r=>hit.faceIndex*3>=r.start&&hit.faceIndex*3<r.start+r.count);
+     if(!['column','stair:rail','railing'].includes(range?.kind))continue;
+     const xs=Array.from({length:range.count},(_,i)=>g.attributes.position.getX(g.index.getX(range.start+i)));
+     if(Math.max(...xs)-Math.min(...xs)<entry.width*ft){hit.narrow=true;allowed.push(range.kind);}
+    }
+    const hit=hits.find(h=>!h.narrow),g=hit?.object.geometry;
+    const range=g?.userData.partRanges.find(r=>hit.faceIndex*3>=r.start&&hit.faceIndex*3<r.start+r.count);
+    if(g?.userData.slot.slot!==expected||(expected==='glass'&&range?.openingId!==o.id))
+     misses.push(`${o.id} x=${x.toFixed(2)} z=${z.toFixed(2)}: ${g?.userData.slot.slot||'no hit'}/${range?.kind||'-'} y=${hit?(-hit.point.z/ft).toFixed(2):'-'}`);
+   }
+  }
+ }finally{material.dispose();}
+ const canopy=body.roof.sections.find(s=>s.id==='entry-shed');
+ const beamHeights=canopy?['trim','porch'].flatMap(slot=>[...bakedTriangles(source,slot,['porch-beam'])]
+  .flatMap(t=>t.points.map(p=>p[2]-(body.base||0)))):[];
+ console.log('ENTRY '+JSON.stringify({id:label,fit,rays:20*openings.length,misses,allowed:[...new Set(allowed)],
+  beam:beamHeights.length?[Math.min(...beamHeights),Math.max(...beamHeights)]:null}));
+ if(canopy&&(!beamHeights.length||Math.min(...beamHeights)<canopy.plate-1.5||Math.max(...beamHeights)>canopy.plate+.5))
+  misses.push('baked landing beam must sit within 1.5 ft below the canopy plate');
+ assert.deepEqual(misses,[],'street entry must be visible below its canopy');
+}
+
+function raisedRanchGarageClearance(root, landing) {
+ root.updateMatrixWorld(true);
+ const edges={'front-entry':-Infinity,'garage-left':Infinity};
+ const world=new THREE.Vector3();
+ root.traverse(mesh=>{
+  if(!mesh.isMesh||mesh.layers.isEnabled(31))return;
+  const {index,attributes:{position}}=mesh.geometry;
+  const ranges=mesh.userData.snapRanges||mesh.geometry.userData.snapRanges||
+    [{...mesh.userData,start:0,count:index?.count||position.count}];
+  for(const {pieceId,part,start,count} of ranges){
+   if(part!=='casing'||!Object.hasOwn(edges,pieceId))continue;
+   const edge=pieceId==='front-entry'?Math.max:Math.min;
+   for(let i=start;i<start+count;i++){
+    world.fromBufferAttribute(position,index?index.getX(i):i).applyMatrix4(mesh.matrixWorld);
+    edges[pieceId]=edge(edges[pieceId],world.x/ft);
+   }
+  }
+ });
+ assert.ok(Object.values(edges).every(Number.isFinite),'both door casings are built');
+ const landingEdge=Math.max(...landing.polygon.map(([x])=>x));
+ const overlaps=[];
+ if(edges['front-entry']>edges['garage-left']+1e-5)overlaps.push('entry and garage casings overlap');
+ if(landingEdge>edges['garage-left']+1e-5)overlaps.push('landing covers the garage casing');
+ assert.deepEqual(overlaps,[],'clearance at left garage casing');
+}
+
+function raisedRanchFront(source, body, fit) {
+ const [lower,upper]=body.levels;
+ const x0=Math.min(...lower.outline.map(([x])=>x));
+ const street=Math.min(...upper.outline.map(([,y])=>y))-20;
+ const material=new THREE.MeshBasicMaterial();
+ const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
+ const cast=(x,y,z,direction)=>{
+  const ray=new THREE.Raycaster(new THREE.Vector3((x0+x)*ft,(z+(body.base||0))*ft,-y*ft),direction);
+  return ray.intersectObjects(meshes,false)[0];
+ };
+ try{
+  const front=(x,z)=>-cast(x,street,z,new THREE.Vector3(0,0,-1))?.point.z/ft;
+  const upperLeft=front(12,upper.elevation+2), upperRight=front(33,upper.elevation+2);
+  const lowerLeft=front(12,lower.elevation+5), besideEntry=front(33,lower.elevation+8);
+  const hit=cast(12,lowerLeft-.15,upper.elevation-1.3,new THREE.Vector3(0,1,0));
+  const soffit=hit?hit.point.y/ft-(body.base||0):null;
+  console.log('RAISED_RANCH_FRONT '+JSON.stringify({fit,upperLeft,upperRight,lowerLeft,besideEntry,soffit}));
+  assert.ok(Math.abs(upperRight-upperLeft-1.5)<.1,'upper left projects 1.5 ft');
+  assert.ok(Math.max(upperRight,lowerLeft,besideEntry)-Math.min(upperRight,lowerLeft,besideEntry)<.1,
+    'lower left, entry wall and upper right share a plane');
+  assert.ok(soffit!==null&&Math.abs(soffit-(upper.elevation-.8))<.1,'cantilever underside closes the projecting box');
+  const frontLine=street+20, roof=body.roof.sections[0];
+  const up=new THREE.Vector3(0,1,0);
+  const soffits=[12,40].map(x=>cast(x,frontLine-1.9,roof.plate-2,up));
+  assert.ok(soffits.every(h=>h?.object.geometry.userData.slot.slot==='porch'),'straight eave has a soffit across both halves');
+  assert.ok(Math.abs(soffits[0].point.y-soffits[1].point.y)<.01*ft,'both halves share one eave height');
+  assert.equal(cast(40,frontLine-2.15,roof.plate-2,up),undefined,'front eave ends about 2 ft past the box');
+  const slope=roof.pitch/12, underside=y=>roof.plate+(y-(roof.rect[1]-frontLine))*slope-.25;
+  const right=new THREE.Vector3(-1,0,0);
+  const underRake=cast(52,frontLine+1.1,underside(1.1)-.08,right);
+  assert.ok(!underRake||underRake.point.x/ft-x0<49,'no hanging gable triangle ahead of the recessed wall');
+  const atWall=cast(52,frontLine+2.5,underside(2.5)-.05,right);
+  assert.ok(atWall&&Math.abs(atWall.point.x/ft-x0-51.05)<.1,'right gable closes to the recessed wall under the roof');
+ }finally{material.dispose();}
 }
 
 function frontGableFinishes(source,body,expected) {
@@ -481,7 +589,7 @@ for(const template of input.templates){
    const buried=[];
    for(const o of c.openings){
     const derived=o.id.startsWith('derived-');
-    if(!derived&&!/^(contemporary_farmhouse|craftsman|modern_box|split_level)_/.test(label))continue;
+    if(!derived&&!/^(contemporary_farmhouse|craftsman|modern_box|raised_ranch|split_level)_/.test(label))continue;
     const w=c.walls.find(w=>w.id===o.wall),host=c.roof.sections.find(s=>s.id===o.section);
     const level=c.levels.find(l=>l.id===(w||host).level),sill=(w?level.elevation:host.plate)+o.sill;
     const ends=w?[-1,1].map(sign=>w.from.map((v,k)=>v+(w.to[k]-v)*(o.at+sign*o.width/2)/wallLength(w)))
@@ -506,6 +614,8 @@ for(const template of input.templates){
     openingClearances(b,c,label);
 
   });
+  const stairParts=['stair:tread','stair:riser'];
+  const emittedStairs=Object.fromEntries(stairParts.map(part=>[part,0]));
   await test(label+' real build / rigid parts '+[sx,sy],async()=>{
    assert.equal(T.outlineClass(template.fit_outline?T.stretchPoints(template.fit_outline,template,delta):T.templateFootprint({...template,plan:p})),template.class,'class preserved at every fit');
    for(const o of b.openings){const n=c.openings.find(n=>n.id===o.id);assert.deepEqual([n.kind,n.width,n.sill,n.head],[o.kind,o.width,o.sill,o.head]);if(n.wall){const w=c.walls.find(w=>w.id===n.wall),l=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);assert.ok(n.at-n.width/2>=-1e-6&&n.at+n.width/2<=l+1e-6,n.id+' within wall');}}
@@ -515,8 +625,9 @@ for(const template of input.templates){
    const out=buildTwin(p,input.kit,'high',{viewing:true});
    try{await out.ready;assert.deepEqual(out.errors||[],[]);const rows=[];out.root.traverse(o=>{if(!o.isMesh||o.layers.isEnabled(31))return;for(let p=o;p;p=p.parent)if(p.visible===false)return;rows.push(...(o.userData.snapRanges||o.geometry.userData.snapRanges||[o.userData]));});
     for(const o of c.openings)assert.ok(rows.some(r=>r.pieceId===o.id),o.id+' actual geometry');
+    if(label==='raised_ranch_b')raisedRanchGarageClearance(out.root,c.porches[0]);
     const doors=c.openings.filter(o=>o.kind==='garage');assert.deepEqual(doors.map(o=>o.width).sort((a,b)=>a-b),evidence.garage);
-    if(evidence.door_style)assert.deepEqual(c.openings.filter(o=>o.door_style).map(o=>o.door_style),[evidence.door_style]);
+    if(evidence.door_style)assert.deepEqual(c.openings.filter(o=>o.door_style && (!evidence.entry || o.id==='front-entry')).map(o=>o.door_style),[evidence.door_style]);
     if(evidence.storeys)assert.equal(new Set(c.levels.map(l=>l.elevation)).size,evidence.storeys);
     if(evidence.roofs)assert.deepEqual(c.roof.sections.map(s=>s.kind).sort(),evidence.roofs);
     assert.deepEqual([...new Set(c.roof.sections.filter(s=>isDormer(s,evidence)).map(s=>s.roof_group||s.id))].sort(),[...evidence.dormers].sort());
@@ -525,18 +636,74 @@ for(const template of input.templates){
     assert.equal(c.porches.reduce((n,p)=>n+p.columns.length,0),evidence.columns);
     assert.equal(new Set(rows.filter(r=>r.kind==='porch_post'&&r.part==='column').map(r=>r.pieceId)).size,evidence.columns,'built column geometry');
      for(const id of evidence.piers||[]){assert.ok(rows.some(r=>r.pieceId===id),id+' built brick pier');assert.equal(c.walls.find(w=>w.id===id).cladding_split.material.id,'brick_red');close(wallLength(c.walls.find(w=>w.id===id)),2);}
-    if(c.porches.some(p=>p.stairs?.length))assert.ok(rows.some(r=>/stair/.test(r.kind||'')||/stair/.test(r.part||r.bakePart||'')),'built stair geometry');
+    for(const r of rows){
+     if(r.kind==='porch_stair'&&stairParts.includes(r.bakePart))emittedStairs[r.bakePart]+=r.count/3;
+    }
+    if(c.porches.some(p=>p.stairs?.length)){
+     for(const part of stairParts)assert.ok(emittedStairs[part]>0,'built '+part+' geometry');
+    }
    }finally{disposeBuiltTwin(out);}
   });
   if(sx===sy)await test(label+' bake quality / walls / roofs '+[sx,sy],async()=>{
-   const bake=await bakeType(p,input.kit,'high');
+   const bake=await bakeType(evidence.entry?{...p,neighbourhoodType:{id:label,own:true}}:p,input.kit,'high');
    try{const world=structuredClone(p),body=world.buildings[0],base=body.base||0;
     // Bake stores world metres as Float32. Probe a floor on that same plane,
     // rather than a fraction of a micrometre below an upward-rounded floor.
     for(const l of body.levels)l.elevation=Math.fround((l.elevation+base)*.3048)/.3048;
     for(const s of body.roof.sections)s.plate+=base;body.base=0;
     console.log('METRICS '+JSON.stringify({id:label,fit:[sx,sy],triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0),draws:Object.keys(bake.source).length}));
-    if(/^(contemporary_farmhouse|craftsman|modern_box|split_level|suburban_garage)_/.test(label))cantileverContinuity(bake.source,c,[sx,sy],label);
+    const bakedStairs=Object.fromEntries(stairParts.map(part=>[part,0]));
+    for(const g of Object.values(bake.source)){
+     for(const r of g.userData.partRanges){
+      if(stairParts.includes(r.kind))bakedStairs[r.kind]+=r.count/3;
+     }
+    }
+    for(const part of stairParts){
+     assert.equal(bakedStairs[part],emittedStairs[part],part+' baked triangles: '+bakedStairs[part]+' / '+emittedStairs[part]);
+    }
+    if(label==='raised_ranch_b'||/^(contemporary_farmhouse|craftsman|modern_box|split_level|suburban_garage)_/.test(label))cantileverContinuity(bake.source,c,[sx,sy],label);
+    if(evidence.entry){
+     const entry=c.openings.find(o=>o.id==='front-entry'),wall=c.walls.find(w=>w.id===entry.wall);
+     const sill=c.levels.find(l=>l.id===wall.level).elevation+entry.sill;
+     entryFromStreet(bake.source,c,entry,wall,sill,label,[sx,sy]);
+     const [lower,upper]=c.levels,porch=c.porches[0],[stair]=porch.stairs;
+     assert.equal(porch.floor,sill,'landing meets threshold');
+     assert.ok(evidence.entry==='split'?sill>lower.elevation+2&&sill<upper.elevation-2:sill===upper.elevation,
+       'entry sill above grade at the photographed level');
+     const floor=[...bakedTriangles(bake.source,'porch',['porch-floor'])];
+     assert.ok(floor.some(triangle=>triangle.points.every(v=>Math.abs(v[2]-sill)<1e-5)),'baked landing top meets sill');
+     if(label==='raised_ranch_b'){
+      const concrete=Object.values(bake.source).find(g=>g.userData.slot.naturalFloor
+       &&g.userData.partRanges.some(r=>r.kind==='stair:tread'));
+      const risers=concrete?.userData.partRanges.filter(r=>r.kind==='stair:riser');
+      assert.equal(risers?.reduce((count,r)=>count+r.count/3,0),emittedStairs['stair:riser'],
+       'all B risers use the plain concrete finish and keep its colour');
+      const face=wall.from[1]-wall.thickness/2;
+      close(Math.max(...floor.flatMap(t=>t.points.map(v=>v[1]))),face);
+     }
+     const treads=[...bakedTriangles(bake.source,'porch',['stair:tread'])];
+     const heights=treads.flatMap(triangle=>triangle.points.map(v=>v[2]));
+     assert.ok(Math.min(...heights)<=stair.riser_in/12+.025&&Math.max(...heights)>=sill-stair.riser_in/12-1e-5,
+       'baked steps reach from grade to the landing: '+[Math.min(...heights),Math.max(...heights)]);
+     const slabBottom=Math.min(...floor.flatMap(triangle=>triangle.points.map(v=>v[2])));
+     const supports=[...bakedTriangles(bake.source,'foundation',['foundation'])];
+     const plinth=supports.filter(triangle=>{
+      const heights=triangle.points.map(v=>v[2]);
+      return Math.min(...heights)<=0&&Math.abs(Math.max(...heights)-slabBottom)<1e-5;
+     });
+     assert.ok(plinth.length,'landing support meets the underside of the slab');
+     const plinthPoints=plinth.flatMap(t=>t.points);
+     if(label==='raised_ranch_a'){
+      const garageReturn=c.walls.find(w=>w.id==='main-w1');
+      const wallFace=Math.max(...garageReturn.footprint.map(([x])=>x));
+      const plinthEdge=Math.min(...plinthPoints.map(([x])=>x));
+      assert.ok(Math.abs(plinthEdge-wallFace)<1e-5,
+        'landing plinth must meet garage return: '+plinthEdge+' vs '+wallFace+' ft');
+     }
+     if(label==='raised_ranch_b')
+      close(Math.max(...plinthPoints.map(v=>v[1])),wall.from[1]-wall.thickness/2);
+    }
+    if(label==='raised_ranch_b')raisedRanchFront(bake.source,c,[sx,sy]);
     quality(bake,label);continuity(bake.source,world,label,horizontalRayMeshes);roofContinuity(bake.source,world,label);
    }finally{bake.dispose();}
   });
@@ -660,6 +827,11 @@ def batch_clearance_regression():
     print('ok same-batch openings retain 1 ft separation at compression and expansion', flush=True)
 
 
+def check_authored_sliders(template_id, openings):
+    doubled = [o['id'] for o in openings if o.get('window_type') == 'slider' and 'panels' in o]
+    assert not doubled, (template_id, 'one two-sash unit per slider window', doubled)
+
+
 def main():
     batch_clearance_regression()
     window_unit_regressions()
@@ -677,6 +849,15 @@ def main():
         trace = json.loads(trace_path.read_text(encoding='utf-8'))
         compiled[t['id']] = compile_trace(trace)
         assert compiled[t['id']] == t, f'{t["id"]}: offline compiler must reproduce the template'
+        if EVIDENCE[t['id']].get('entry'):
+            # A connected ground loop with garage cuts is all garage to
+            # the derivation rule. These traces record side and rear by hand.
+            assert not trace.get('derived_openings_rule'), t['id']
+            authored = [o for rows in trace['openings'].values() for o in rows]
+            check_authored_sliders(t['id'], authored)
+            assert sum(o.get('why', '').startswith('Estimated') for o in authored) == 8, t['id']
+            assert not any(o.get('derived') for o in authored), t['id']
+            continue
         derived = derive_openings(trace)
         assert derived == trace, f'{t["id"]}: persisted derived trace must be current'
         if t['id'] == 'craftsman_c':
@@ -721,9 +902,9 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} template-set checks passed; {failed} failed')
-    assert passed + failed == 939, 'template-set check count'
+    assert passed + failed == 1011, 'template-set check count'
     plans = [plan for report in reports for plan in report['plans']]
-    assert len(plans) == 216, 'stretched plan count'
+    assert len(plans) == 234, 'stretched plan count'
     for p in plans:
         assert normalize(p) == (p, []), p['buildings'][0]['id']
     print(f'ok {len(templates)} authored and {len(plans)} stretched plans preserve all normalized records and ids')

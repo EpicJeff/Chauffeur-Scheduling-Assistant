@@ -306,6 +306,26 @@ for(const g of Object.values(ids))g.dispose();idsRoot.traverse(o=>{o.geometry?.d
 console.log('ok library identities retained within cladding slot');
 
 // Coincident authored and palette colours still require separate geometry.
+const porchRoot=new THREE.Group();
+for(const bakePart of ['porch-floor','stair:tread','stair:riser','porch-beam','foundation']){
+ const material=new THREE.MeshBasicMaterial({name:'patio_concrete'});
+ material.userData.materialId='concrete_floor_02';
+ const mesh=new THREE.Mesh(new THREE.BoxGeometry(),material);
+ Object.assign(mesh.userData,{kind:bakePart.startsWith('stair:')?'porch_stair':'porch',bakePart});
+ porchRoot.add(mesh);
+}
+for(const tier of ['high','low']){
+ const pieces=extractExterior({root:porchRoot},{},tier);
+ const floor=Object.values(pieces).find(g=>g.userData.slot.naturalFloor);
+ if(tier==='high'){
+  assert.deepEqual(floor?.userData.partRanges.map(r=>r.kind),['porch-floor','stair:tread','stair:riser']);
+  assert.equal(tri(floor),36);
+ }else assert.equal(floor,undefined,'low keeps folded wall finish');
+ assert.equal(sum(pieces),60);
+ for(const g of Object.values(pieces))g.dispose();
+}
+porchRoot.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});
+
 const accentRoot=new THREE.Group(),traced={neighbourhoodType:{id:'accent'}};
 for(const accent of [null,'#363638']){
  const mat=new THREE.MeshBasicMaterial({name:'siding',color:'#363638'});
@@ -419,6 +439,82 @@ const {disposeBuiltTwin}=await import(file('static/twin/neighbourhood/bake.js'))
 assert.equal(gDisposed,gs.size);assert.equal(mDisposed,ms.size);disposeBuiltTwin(t);assert.equal(gDisposed,gs.size);assert.equal(mDisposed,ms.size);
 console.log('ok built twin disposed exactly once',gs.size,'geometries',ms.size,'materials');
 const measurements=[];
+
+{
+ const type=kitFixtures()[0],spec=type.spec;
+ spec.parts=[{...spec.parts[0],rect:[-24,-16,24,16],floor_ft:2,storeys:1}];
+ spec.garage=null;spec.chimney=null;spec.dormers=null;spec.porch={kind:'stoop',depth_ft:4};
+ const plan=typePlan(type);
+ assert.ok(plan.buildings[0].porches[0].stairs.length,'the fixture has porch steps');
+ for(const tier of ['high','low']){
+  const baked=await bakeType(plan,kit,tier);
+  try{
+   const surfaces=Object.values(baked.source).filter(g=>g.userData.slot.naturalFloor);
+   const kinds=surfaces.flatMap(g=>g.userData.partRanges.map(r=>r.kind));
+   if(tier==='high'){
+    assert.ok(kinds.includes('porch-floor'),'porch slab uses its material colour');
+    assert.ok(kinds.some(kind=>kind==='stair:tread'||kind==='stair:riser'),'steps use their material colour');
+    assert.ok(!kinds.includes('foundation'),'foundation retains the lot finish');
+   }else assert.deepEqual(kinds,[],'low tier uses the existing wall finish');
+  }finally{baked.dispose();}
+ }
+ console.log('ok real porch slab and steps retain their material colours');
+
+ const body=plan.buildings[0], [porch]=body.porches, [level]=body.levels;
+ const stairParts=['stair:tread','stair:riser'];
+ for(const id of ['brick_red','concrete_floor_02']){
+  porch.foundation={type:'solid',materials:{solid:{id}}};
+  // The riser inherits the solid finish, and the tread explicitly uses it.
+  for(const stair of porch.stairs)stair.materials={tread:{id}};
+  for(const tier of ['high','low']){
+   const emitted=Object.fromEntries(stairParts.map(part=>[part,0]));
+   const baked=await bakeType(plan,kit,tier,{beforeExtract(){
+    globalThis.bakedTwin.root.traverse(o=>{
+     if(!o.isMesh||o.layers.isEnabled(31))return;
+     for(const range of o.userData.snapRanges||o.geometry.userData.snapRanges||[]){
+      if(range.kind!=='porch_stair'||!stairParts.includes(range.bakePart))continue;
+      assert.ok(!Object.hasOwn(SLOTS[tier],o.material.name),o.material.name+' must exercise the fallback');
+      emitted[range.bakePart]+=range.count/3;
+     }
+    });
+   }});
+   try{
+    const slot=SLOTS[tier].foundation,key=JSON.stringify([slot,id]);
+    const geometry=baked.source[key];
+    assert.ok(geometry?.userData.partRanges.some(r=>r.kind==='foundation'),id+' foundation retains its key');
+    assert.equal(baked.slots[key].naturalFloor,undefined,id+' keeps the foundation tint rule');
+    for(const part of stairParts){
+     assert.ok(emitted[part]>0,id+' emits '+part);
+     const count=geometry.userData.partRanges.filter(r=>r.kind===part).reduce((sum,r)=>sum+r.count/3,0);
+     verify(()=>assert.equal(count,emitted[part],id+' '+tier+' '+part+' triangles in '+slot+': '+count+' / '+emitted[part]));
+    }
+   }finally{baked.dispose();}
+  }
+ }
+ console.log('checked solid porch stairs on both tiers');
+
+ porch.stairs=[];
+ body.rooms=[
+  {id:porch.id,kind:'porch',level:porch.level,polygon:porch.polygon},
+  {id:'interior-floor',kind:'room',level:level.id,polygon:level.outline},
+ ];
+ const roomBake=await bakeType(plan,kit,'high');
+ try{
+  const porchFloors=[];
+  for(const g of Object.values(roomBake.source)){
+   const {slot,partRanges}=g.userData;
+   for(const range of partRanges){
+    if(range.kind==='porch-floor'){
+     assert.ok(slot.naturalFloor,'the porch room uses its material colour');
+     porchFloors.push(range);
+    }
+    if(slot.naturalFloor)assert.equal(range.kind,'porch-floor','no interior floor is flagged');
+   }
+  }
+  assert.equal(porchFloors.length,2,'one porch room slab and one finish, with no standalone slab');
+ }finally{roomBake.dispose();}
+ console.log('ok porch room slab and finish bake once with their material colour');
+}
 
 {
  const type=kitFixtures()[0],spec=type.spec;spec.width_ft=60;spec.depth_ft=40;

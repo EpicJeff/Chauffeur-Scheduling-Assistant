@@ -42,6 +42,35 @@ for(const attachedFirst of [true,false]){
  assert.equal(material._listeners?.materialparamschange?.length||0,0);
  texture.dispose();material.dispose();
 }
+{
+ const swatch='#817a70',mean='#aa8f77',tileTint='#ccbbaa';
+ const material=new THREE.MeshStandardMaterial({color:swatch});
+ const texture=new THREE.Texture(),geometry=new THREE.BoxGeometry();
+ const slot={slot:'porch',id:'concrete_floor_02',role:'patio_concrete'};
+ const batches=createTypeBatches({assign,records,height:()=>0,
+  materialFor:()=>({material,colour:swatch,meanColor:mean})});
+ batches.add({id:'one'},{source:{floor:geometry,post:geometry},slots:{floor:{...slot,naturalFloor:true},post:slot},dispose(){}});
+ assert.equal(batches.meshes.length,1,'floor and post use the same draw batch');
+ const [mesh]=batches.meshes;
+ const count=mesh.instanceCount/2;
+ const close=(actual,expected)=>assert.ok(actual.every((v,i)=>Math.abs(v-expected[i])<1e-6));
+ const check=(base,mapped)=>{
+  for(let i=0;i<count;i++){
+   const floor=mesh.getColorAt(i,new THREE.Color());
+   const post=mesh.getColorAt(i+count,new THREE.Color());
+   const lot=assign[mesh.userData.instances[i].house].palette.wall;
+   close(floor.toArray(),[1,1,1]);
+   close(floor.multiply(material.color).toArray(),tint(base));
+   close(post.toArray(),tint(lot,mapped?mean:swatch,mapped,mapped?material.color.toArray():null));
+  }
+ };
+ check(swatch,false);
+ material.map=texture;material.color.set(tileTint);material.dispatchEvent({type:'texturesattached'});
+ check(tileTint,true);
+ material.map=null;material.color.set(swatch);material.dispatchEvent({type:'texturesattached'});
+ check(swatch,false);
+ batches.dispose();geometry.dispose();texture.dispose();material.dispose();
+}
 const mats=new Map();let sourceDisposals=0;
 for(const g of Object.values(source))g.addEventListener('dispose',()=>sourceDisposals++);
 let released=false;const baked={source,slots,dispose(){if(released)return;released=true;Object.values(source).forEach(g=>g.dispose());}};
