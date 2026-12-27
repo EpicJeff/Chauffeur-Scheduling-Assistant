@@ -8237,6 +8237,16 @@ def mix_house_twin_neighbourhood_style(request: Request, body: dict = Body(...),
         raise HTTPException(status_code=422, detail=str(error))
 
 
+@app.put('/api/house/twin/neighbourhood/woods')
+def woods_house_twin_neighbourhood(request: Request, body: object = Body(None), draft: bool = False):
+    from services import twin_neighbourhood_style
+    _house_twin_check_preview(request, draft)
+    try:
+        return twin_neighbourhood_style.save_woods(body, draft=draft)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+
+
 @app.put('/api/house/twin/neighbourhood/shift')
 def shift_house_twin_neighbourhood(body: dict = Body(...)):
     from services import twin_neighbourhood

@@ -510,11 +510,24 @@ class FetchTests(unittest.TestCase):
             tn.revision()
             self.assertEqual(lookup.call_count,1)
 
+    def test_woods_survive_refresh_shift_and_style_replacement(self):
+        from services import twin_neighbourhood_style as style
+        mix=dict(oak=40,ash=20,aspen=10,pine=20,brush=10)
+        before=tn.revision()
+        style.save_woods({'mix':mix})
+        self.assertNotEqual(before,tn.revision())
+        tn.refresh();self.wait()
+        tn.save_shift({'shift_ft':[10,20]})
+        tn._write(tn._path('style'),style.plan_profile({}))
+        self.assertEqual(tn.read()['woods_mix'],mix)
+        self.assertEqual(tn.read(draft=True)['woods_mix'],mix)
+        style.save_woods({'mix':None})
+
     def test_revision_uses_state_stamp_and_falls_back_for_old_state(self):
         tn.refresh(); self.wait()
         with patch.object(tn,'_load',wraps=tn._load) as load:
             before=tn.revision()
-            self.assertEqual([call.args[0] for call in load.call_args_list],[tn._path('state'),tn._path('style')])
+            self.assertEqual([call.args[0] for call in load.call_args_list],[tn._path('state'),tn._path('woods'),tn._path('style')])
         state=tn._load(tn._path('state')); state['raw_stamp']='new-stamp'
         tn._write(tn._path('state'),state)
         self.assertNotEqual(tn.revision(),before)

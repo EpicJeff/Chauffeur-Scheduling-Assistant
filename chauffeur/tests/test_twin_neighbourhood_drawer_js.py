@@ -104,6 +104,27 @@ try{
  assert.equal([...a.templates.values()].reduce((n,ts)=>n+ts.length,0),templateCount);
  await loadKits();assert.equal(kitGets,kitCount+templateCount+1,'view and drawer share one index and catalogue load');
 }finally{globalThis.fetch=previousFetch;}
+const {woodsShares,woodsText}=await import(file('static/twin/neighbourhood/drawer.js'));
+assert.equal(Object.values(woodsShares({oak:1,ash:1,aspen:1,pine:1,brush:2})).reduce((a,b)=>a+b),100);
+assert.equal(woodsText(null,null),'Woods: Automatic');
+http=200;reply={status:'ready',woods_mix:{oak:50,ash:20,aspen:10,pine:10,brush:10}};
+const wd=mountNeighbourhoodDrawer(view,{api});await wd.reload();
+assert.match(node('woods-summary').textContent,/your mix/);
+const countStyle=()=>calls.filter(c=>Array.isArray(c)&&c[0].includes('/style')).length;
+const priorStyle=countStyle();reply={...reply,woods_mix:{oak:10,ash:20,aspen:30,pine:40,brush:0}};
+fire(document,'chf-twin-update');await new Promise(r=>setTimeout(r,0));
+assert.equal(countStyle(),priorStyle,'woods-only notice never reads style');
+reply={...reply,woods_mix:{oak:50,ash:20,aspen:10,pine:10,brush:10}};await wd.reload();
+click(node('woods-edit'));assert.equal(node('woods-oak').value,'50');
+click(node('woods-cancel'));assert.equal(node('woods-editor').hidden,true);
+click(node('woods-edit'));node('woods-oak').value='60';click(node('woods-save'));
+assert.equal(node('woods-save').disabled,true);await new Promise(r=>setTimeout(r,0));
+assert.equal(JSON.parse(calls.at(-1)[1].body).mix.oak,60);
+http=422;reply={detail:'Choose whole shares.'};click(node('woods-edit'));click(node('woods-save'));await new Promise(r=>setTimeout(r,0));
+assert.match(node('message').textContent,/whole shares/);
+http=200;reply={woods_mix:null};click(node('woods-automatic'));await new Promise(r=>setTimeout(r,0));
+assert.equal(JSON.parse(calls.at(-1)[1].body).mix,null);
+http=403;click(node('woods-edit'));click(node('woods-save'));await new Promise(r=>setTimeout(r,0));assert.equal(node('woods-save').disabled,true);wd.stop();
 console.log('PASS neighbourhood drawer');
 """
 

@@ -11,6 +11,17 @@ const {FLOW_COLORS,energyKey}=await import(file('static/twin/live/energy.js'));
 const {alarmSummary,mountSecurity,SECURITY_COLOR}=await import(file('static/twin/live/security.js'));
 const sections=()=>[...document.querySelectorAll('[data-mode-key]')].map(n=>n.dataset.modeKey);
 const click=node=>node.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));
+check('neighbourhood settings follows gear availability',()=>{
+ const strip=document.createElement('div'),host=document.createElement('div');host.append(strip);document.body.append(host);
+ const gear=document.createElement('button');gear.id='twin-settings-gear';document.body.append(gear);
+ const section=document.createElement('section');section.id='twin-neighbourhood-settings';document.body.append(section);
+ let opened=null;const previous=window.chfOpenSettings;window.chfOpenSettings=(...args)=>opened=args;
+ const k=mountModeKey(strip,{storage:null,getSections:()=>[{id:'neighbourhood',name:'Neighbourhood',key:{note:'Woods'}}]});
+ const find=()=>[...k.card.querySelectorAll('button')].find(b=>b.textContent==='Neighbourhood settings');
+ try{assert.ok(find());click(find());assert.deepEqual(opened,['twin','twin-neighbourhood-settings']);
+ gear.hidden=true;k.update();assert.equal(find(),undefined);
+ }finally{k.stop();host.remove();gear.remove();section.remove();window.chfOpenSettings=previous;}
+});
 check('saved pre-mowing All includes mowing; partial selections stay partial',async()=>{
  const {readModes}=await import(file('static/twin/live/mode_state.js'));
  const ids=['lights','climate','energy','security','mowing'],previous=window.localStorage;

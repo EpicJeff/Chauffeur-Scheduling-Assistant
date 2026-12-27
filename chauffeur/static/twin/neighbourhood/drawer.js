@@ -18,6 +18,20 @@ export function styleText(data) {
   return `Style: ${p.style} \u00b7 ${p.source==='vision'?'from the house':`from the plan (${p.reason||'using the plan'})`}`;
 }
 
+const woodKeys=['oak','ash','aspen','pine','brush'];
+export function woodsShares(mix){
+  if(!mix)return null;
+  const total=woodKeys.reduce((n,k)=>n+mix[k],0);if(!total)return null;
+  const raw=woodKeys.map(k=>mix[k]*100/total),shares=raw.map(Math.floor);
+  const order=raw.map((n,i)=>i).sort((a,b)=>(raw[b]-shares[b])-(raw[a]-shares[a])||a-b);
+  for(let i=0,left=100-shares.reduce((a,b)=>a+b,0);i<left;i++)shares[order[i]]++;
+  return Object.fromEntries(woodKeys.map((k,i)=>[k,shares[i]]));
+}
+export function woodsText(hand,mounted){
+  const shares=woodsShares(hand||mounted);
+  return 'Woods: '+(hand?'your mix':'Automatic')+(shares?' ('+woodKeys.map(k=>k+' '+shares[k]+'%').join(', ')+')':'');
+}
+
 // Parent drawer only; wall mounts have no section and make no requests here.
 export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+path,init),kitsLoader=loadKits}={}) {
   const section=document.getElementById('twin-neighbourhood-settings');
@@ -29,6 +43,22 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   const mixNode=id=>document.getElementById('twin-neighbourhood-mix-'+id);
   const summary=mixNode('summary'),edit=mixNode('edit'),editor=mixNode('editor'),rows=mixNode('rows'),add=mixNode('add');
   const mixSave=mixNode('save'),cancel=mixNode('cancel'),suggestion=mixNode('suggestion'),use=mixNode('use');
+  const woodNode=id=>document.getElementById('twin-neighbourhood-woods-'+id);
+  let handWoods=null,woodsEditing=false,noticeWoodsKey="null";
+  function renderWoods(){
+    setText(woodNode('summary'),woodsText(handWoods,view.neighbourhood?.woodsMix));
+    if(woodNode('editor'))woodNode('editor').hidden=!woodsEditing;
+    if(woodNode('edit'))woodNode('edit').hidden=woodsEditing;
+  }
+  async function storeWoods(mix){
+    if(stopped||busy||styleCapturing||fetching||!allowed||!section)return;
+    busy=true;++version;controls();if(message)message.textContent='';
+    try{
+      const data=await read('/woods',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({mix})});
+      if(data&&!stopped){handWoods=data.woods_mix;woodsEditing=false;renderWoods();}
+    }catch(error){if(!stopped&&message)message.textContent=error.message;}
+    finally{busy=false;if(!stopped)controls();}
+  }
   const events=new AbortController();let stopped=false,allowed=true,busy=false,fetching=false,hasMap=false,version=0,poll=null;
   let stylePoll=null,styleRunning=false,styleCapturing=false,styleVersion=0,styleData=null;
   let kits=new Map(),kitsPromise=null,editing=null;
@@ -40,6 +70,8 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
     if(restyle)restyle.disabled=busy||styleRunning||styleCapturing||fetching||!allowed||!hasMap||!view.neighbourhood?.group.parent;
     const disabled=busy||styleCapturing||fetching||!allowed;
     for(const node of [edit,mixSave,cancel,use,...(rows?.querySelectorAll('input,button')||[])])if(node)node.disabled=disabled;
+    for(const k of [...woodKeys,'edit','save','cancel','automatic'])if(woodNode(k))woodNode(k).disabled=disabled;
+    renderWoods();
     if(add)add.disabled=disabled||!editing||editing.length>=8;
   }
   function renderMix() {
@@ -113,6 +145,7 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   }
   const errorText=data=>typeof data?.detail==='string'?data.detail:Array.isArray(data?.detail)?data.detail.map(e=>e.msg).join('; '):'Could not update the map.';
   function apply(data) {
+    handWoods=data.woods_mix??null;noticeWoodsKey=JSON.stringify(handWoods);renderWoods();
     const refresh=refreshState(data);
     const keptMap=hasMap&&data.status==='fetching';
     hasMap=data.status==='ready'||keptMap;fetching=data.status==='fetching'||refresh.running;
@@ -152,6 +185,15 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
       if(!stopped){if(message)message.textContent=error.message;if(error.status===409&&path==='/refresh')apply({status:'fetching'});}
     } finally {busy=false;if(!stopped)controls();}
   }
+  listen(woodNode('edit'),'click',()=>{
+    if(stopped||busy||styleCapturing||fetching||!allowed)return;
+    const shares=woodsShares(handWoods||view.neighbourhood?.woodsMix)||{oak:0,ash:0,aspen:0,pine:0,brush:0};
+    for(const k of woodKeys)if(woodNode(k))woodNode(k).value=String(shares[k]);
+    woodsEditing=true;renderWoods();
+  });
+  listen(woodNode('cancel'),'click',()=>{if(!busy&&!styleCapturing){woodsEditing=false;renderWoods();}});
+  listen(woodNode('save'),'click',()=>storeWoods(Object.fromEntries(woodKeys.map(k=>[k,woodNode(k)?.value.trim()?Number(woodNode(k).value):null]))));
+  listen(woodNode('automatic'),'click',()=>storeWoods(null));
   listen(refresh,'click',()=>store('/refresh'));
   listen(edit,'click',async()=>{
     if(!section||stopped||busy||styleCapturing||fetching||!allowed)return;
@@ -185,8 +227,11 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   listen(document,'chf-twin-update',()=>{
     if(fetching)reload();
     const drawer=section?.closest('[data-settings-for][data-open]');
-    if(allowed&&drawer&&!section.closest('[hidden]')&&section.getClientRects().length)reloadStyle();
+    if(allowed&&drawer&&!section.closest('[hidden]')&&section.getClientRects().length){
+      const before=noticeWoodsKey;
+      read('').then(data=>{if(data&&!stopped){handWoods=data.woods_mix??null;noticeWoodsKey=JSON.stringify(handWoods);renderWoods();if(before===noticeWoodsKey)reloadStyle();}}).catch(()=>{});
+    }
   });
-  listen(document,'twinneighbourhoodchange',controls);
+  listen(document,'twinneighbourhoodchange',()=>{if(view.neighbourhood?.data)handWoods=view.neighbourhood.data.woods_mix??null;controls();});
   controls();return {reload,applyStyle,setStyleBusy,stop(){stopped=true;++version;++styleVersion;clearTimeout(poll);clearTimeout(stylePoll);events.abort();}};
 }

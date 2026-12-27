@@ -26,7 +26,8 @@ const MIX_ROWS=[
 ];
 // Inputs are resolved planting records (custom species supply their base), not
 // a live catalogue. Computing a mix neither reads nor changes household state.
-export function woodMix({latitude,plants=[]}={}){
+export function woodMix({latitude,plants=[],hand=null}={}){
+  if(hand){const total=Object.values(hand).reduce((a,b)=>a+b,0);if(total>0)return Object.fromEntries([...TREE_FAMILIES,'brush'].map(k=>[k,hand[k]/total]));}
   const lat=typeof latitude==='number'&&Number.isFinite(latitude)?Math.abs(latitude):41;
   let a=MIX_ROWS[0],b=a;
   for(const row of MIX_ROWS){b=row;if(lat<=row[0])break;a=row;}

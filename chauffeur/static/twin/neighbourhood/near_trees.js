@@ -178,6 +178,8 @@ export function mountNearTrees(cards,{tier,rect,wait=()=>new Promise(r=>setTimeo
           mesh.name='neighbourhood-near-tree-'+WOOD_LOOKS[k].id+'-'+part.material.name;
           mesh.userData.woodNear=true;mesh.userData.activeNearTrees=0;mesh.userData.woodLook=k;
           mesh.castShadow=false;mesh.receiveShadow=true;mesh.visible=false;
+          // Draw before the cards behind them: halves the models' cost from the yard.
+          mesh.renderOrder=-1;
           const shade=NEAR_TREE_SHADE[part.material.name]??1;
           entries.forEach((e,slot)=>{mesh.setMatrixAt(slot,hidden);colour.setScalar(plants.tints[e.i]*shade);mesh.setColorAt(slot,colour);});
           // Hidden instances have no volume. Bound the entire possible draw once,

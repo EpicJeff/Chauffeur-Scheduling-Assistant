@@ -333,6 +333,31 @@ def save_mix(body, *, draft=False):
     return read(draft=draft)
 
 
+WOODS_KEYS = ('oak', 'ash', 'aspen', 'pine', 'brush')
+
+
+def woods_mix():
+    from services import twin_neighbourhood as tn
+    with tn._lock:
+        return tn._load(tn._path('woods')).get('mix')
+
+
+def save_woods(body, *, draft=False):
+    from services import twin_neighbourhood as tn
+    message = 'Give oak, ash, aspen, pine and brush whole shares from 0 to 100, with at least one tree above zero, or null for automatic.'
+    if not isinstance(body, dict) or set(body) != {'mix'}:
+        raise ValueError(message)
+    mix = body['mix']
+    if mix is not None and (not isinstance(mix, dict) or set(mix) != set(WOODS_KEYS)
+            or any(type(v) is not int or not 0 <= v <= 100 for v in mix.values())
+            or not any(mix[k] > 0 for k in WOODS_KEYS[:4])):
+        raise ValueError(message)
+    with tn._lock:
+        tn._write(tn._path('woods'), {'mix': mix})
+    twin_store.notify_change()
+    return {'woods_mix': mix}
+
+
 def validate(run, renders, cameras):
     from services.twin_director import _validate
     _validate(run,renders,cameras,None)

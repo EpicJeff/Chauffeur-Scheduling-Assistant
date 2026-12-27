@@ -67,6 +67,16 @@ await check('template loader reaches real view selection and metrics; errors ret
  try{assert.equal(await bad.ready,true);assert.match(bad.metrics.error,/suburban_1990s\/suburban_1990s_a: missing template/);assert.ok(bad.group.children.some(o=>o.isBatchedMesh));}
  finally{bad.dispose();}
 });
+await check('hand woods preserve all non-woods meshes across reload',async()=>{
+ let data=fixture();const v=mount(data,{fetchData:async()=>data});await v.ready;
+ const keep=v.group.children.filter(o=>o.name!=='neighbourhood-woods'&&!o.userData.woodNear);
+ data={...data,woods_mix:{oak:100,ash:0,aspen:0,pine:0,brush:0}};
+ await v.reload();
+ for(const o of keep)assert.ok(v.group.children.includes(o),o.name+' keeps identity');
+ assert.deepEqual(v.woodsMix,{oak:1,ash:0,aspen:0,pine:0,brush:0});
+ await v.reload();for(const o of keep)assert.ok(v.group.children.includes(o));
+ v.dispose();
+});
 await check('ready mount, merged indexed houses, lighting flags, tags and disposal',async()=>{
  const v=mount();assert.equal(v.group.parent,null,'mount returns before fetch/build');
  assert.equal(await v.ready,true);assert.equal(v.group.parent,scene);assert.equal(v.group.children.length,6);
