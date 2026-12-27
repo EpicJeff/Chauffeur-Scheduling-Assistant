@@ -1,10 +1,10 @@
 """Check gable joins and farmhouse finishes in the traced street mesh."""
 import sys
 
-from twin_neighbourhood_template_gate import DRIVER_SETUP, run_template_shards
+from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_template_shards
 
 
-DRIVER = DRIVER_SETUP + r"""
+DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + r"""
 const ft=.3048;
 const lap='lap_siding_smooth', battens='board_and_batten';
 const {typePlan}=await import(file('static/twin/neighbourhood/types.js'));
@@ -12,6 +12,61 @@ const {loadKits}=await import(file('static/twin/neighbourhood/kits.js'));
 const {kitColours}=await import(file('static/twin/neighbourhood/kit.js'));
 const {ROOF_THICKNESS,FASCIA}=await import(file('static/twin/trim_dims.js'));
 const {isSupported,roofPoint}=await import(file('static/twin/roof_supports.js'));
+
+function frontGableGaps(body, source) {
+ const material=new THREE.MeshBasicMaterial();
+ const mesh=horizontalRayMeshes(Object.values(source),material);
+ const gaps=[];
+ try {
+  for(const section of body.roof.sections) {
+   if(section.ridge!=='y'||!['gable','clip'].includes(R.endKind(section,'y0'))
+    ||section.gable_ends?.y0==='open')continue;
+   const [left,front,right]=section.rect;
+   const misses=[];
+   let tested=0;
+   for(let u=left+.25;u<right;u+=.5) {
+    const [x,y]=roofPoint(section,[u,front]);
+    const eave=roofPoint(section,[u,R.roofBounds({...section,roof_frame:null})[1]]);
+    const ceiling=R.sectionHeight(section,x,y)-ROOF_THICKNESS;
+    for(let z=section.plate+.12;z<ceiling-.025;z+=.3) {
+     const h=((body.base||0)+z)*ft;
+     const street=Math.min(y,...body.footprint.map(p=>p[1]))-10;
+     const ray=new THREE.Raycaster(new THREE.Vector3(x*ft,h,-street*ft),
+      new THREE.Vector3(0,0,-1),0,(y+.3-street)*ft);
+     const [hit]=ray.intersectObjects(mesh.at(h),false);
+     const slot=hit?.object.geometry.userData.slot.slot;
+     // A projecting roof can screen the gable at this height.
+     if(slot==='roof'&&-hit.point.z/ft<Math.min(y,eave[1])+.02)continue;
+     tested++;
+     if(!['cladding','trim','glass','roof','gable','fascia'].includes(slot))
+      misses.push([+x.toFixed(2),+y.toFixed(2),+z.toFixed(2)]);
+    }
+   }
+   if(misses.length)gaps.push({section:section.id,missed:misses.length,tested,first:misses[0]});
+  }
+ }finally{mesh.dispose();material.dispose();}
+ return gaps;
+}
+
+function balconyEdgeGaps(body, source) {
+ const balcony=body.porches.find(p=>p.id==='garage-balcony');
+ const [left,right]=[Math.min,Math.max].map(extreme=>extreme(...balcony.polygon.map(p=>p[0])));
+ const front=Math.min(...balcony.polygon.map(p=>p[1]));
+ const material=new THREE.MeshBasicMaterial();
+ const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
+ const gaps=[];
+ try {
+  for(let x=left+.04;x<right;x+=.23)for(const rise of [0,.1]) {
+   for(const drop of [.72,.61,.5]) {
+    const z=(body.base||0)+balcony.floor-drop;
+    const ray=new THREE.Raycaster(new THREE.Vector3(x*ft,(z-rise*2)*ft,-(front-2)*ft),
+     new THREE.Vector3(0,rise,-1).normalize(),0,2.04*ft);
+    if(!ray.intersectObjects(meshes,false).length)gaps.push([+x.toFixed(2),drop,rise]);
+   }
+  }
+ }finally{material.dispose();}
+ return gaps.length?{missed:gaps.length,first:gaps[0]}:{};
+}
 
 // The garage roof end is fully covered by portico-roof and upper-cross.
 const flushBearingEaves={suburban_1990s_e:['garage-roof/x0/garage-w3-1']};
@@ -430,6 +485,13 @@ for(const template of input.templates){
    const slots=Object.values(source);
    const triangles=slots.reduce((n,g)=>n+g.index.count/3,0);
    console.log('DETAIL '+JSON.stringify({id,fit,triangles,draws:slots.length}));
+   await test(id+' '+fit+' exposed front gables are solid',()=>{
+    const gaps=frontGableGaps(body,source);
+    if(gaps.length)console.log('FRONT_GABLE_GAPS '+JSON.stringify({id,fit,gaps}));
+    assert.deepEqual(gaps,[]);
+   });
+   if(id==='shingle_cottage_b')await test(id+' '+fit+' balcony edge is solid from the street',
+    ()=>assert.deepEqual(balconyEdgeGaps(body,source),{}));
    await test(id+' '+fit+' buried trim legs',()=>assert.deepEqual(exposedLegs(body,ends,source),[]));
    await test(id+' '+fit+' buried rake clearance',()=>{
     assert.deepEqual(farSlope(body,ends),input.farSlopePins[id]?.[fit]||{});
@@ -501,6 +563,8 @@ FAR_SLOPE_PINS = {
     'suburban_1990s_a': dict.fromkeys(('authored', 'min', 'max'), {'garage-double-roof/0': 1.75}),
     # The full-width split-level rear roof stands above the bedroom roof.
     'split_level_b': dict.fromkeys(('authored', 'min', 'max'), {'rear-gable/0': 6.6771}),
+    # The exposed entry pediment rises above the lower bay roof in front of it.
+    'shingle_cottage_b': dict.fromkeys(('authored', 'min', 'max'), {'entry-cross/0': 7.745}),
     'suburban_1990s_c': dict.fromkeys(('authored', 'min', 'max'), {'rear-wall-saddle/1': 1.0875}),
     'suburban_1990s_d': dict.fromkeys(('authored', 'min', 'max'),
                                      {'main-gable/0': 2.9167, 'main-gable/1': 1.75}),
@@ -519,7 +583,7 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} gable detail checks passed; {failed} failed')
-    assert passed + failed == 497, 'gable detail check count'
+    assert passed + failed == 608, 'gable detail check count'
     return code
 
 

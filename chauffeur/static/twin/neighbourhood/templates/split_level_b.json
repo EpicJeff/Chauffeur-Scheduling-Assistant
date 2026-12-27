@@ -22,7 +22,7 @@
   "derived_openings_skipped": {
     "service-door": "No clear non-street garage wall for a service door; derived convenience opening omitted.",
     "garage-w1-1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
-    "upper-right-w0": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 14.00 ft)."
+    "upper-right-w0": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 13.75 ft)."
   },
   "max_stretch": 0.14322264,
   "frontage_ft": 42,
@@ -777,7 +777,7 @@
             "id": "upper-right-w0",
             "level": "upper",
             "from": [
-              7.0,
+              7.25,
               4.45
             ],
             "to": [

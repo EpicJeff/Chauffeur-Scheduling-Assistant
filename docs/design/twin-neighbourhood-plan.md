@@ -295,3 +295,9 @@ Garage bays are dropped: no grown parts. Each lot takes the best-fitting plan (d
 - Templates `colonial_c` (1984 two-storey builder colonial: six shuttered bays, columned portico with a roof rail, garage wing 7 ft forward) and `ranch_b` (1965 one-storey brick L: front gable, long side gable, corner entry), traced from the sourced photos and OSM outlines into their kits. One piece, two kits.
 - Tests: the usual template gates, plus window and shutter alignment, the portico and garage step (`colonial_c`), and the corner entry and roof joins (`ranch_b`).
 - Then the manager: captures with the real maps, cost, bump, capabilities (with the two wording fixes left from task 52's review), review, `land --piece "Ranch and colonial houses"`.
+
+### Task 54: shingle cottage and pueblo houses (Codex)
+- Templates `shingle_cottage_b` (2001 two-storey: garage under a recessed balcony, entry between floors, two nested front gables, bay on both floors) and `pueblo_a` (2003 one-storey: flat roofs behind parapets at three heights, timber lintels, faceted curved bay), traced from the sourced photos and OSM outlines into their kits. One piece, two kits.
+- `pueblo_a` first proves a parapet with existing plan features (flat section inset to the wall's inner face, wall taller than the roof). If that fails, the shingle cottage lands alone and the parapet comes back as its own design question.
+- Tests: the usual template gates, plus balcony, stair and roof order (`shingle_cottage_b`), and parapet height, roof closure and lintel openings (`pueblo_a`).
+- Then the manager: captures with the real maps, cost, bump, capabilities, review, `land --piece "Shingle cottage and pueblo houses"`.

@@ -170,6 +170,7 @@
     ],
     "jitter": 0.06
   },
+  "templates": ["shingle_cottage_b"],
   "id": "shingle_cottage",
   "name": "Shingle cottage",
   "compositions": [

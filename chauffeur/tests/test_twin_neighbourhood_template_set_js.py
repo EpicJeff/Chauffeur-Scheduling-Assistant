@@ -21,6 +21,10 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
+    'shingle_cottage_b': dict(garage=[16], dormers=[], cross=['bay-cross', 'entry-cross'],
+                              columns=0, storeys=2, front_rail=['garage-balcony'],
+                              photo_author='Carl Nurmi / Cascade Painting and Restoration',
+                              estimated_openings=8),
     'ranch_b': dict(garage=[], dormers=[], cross=['front-cross'], columns=0, storeys=1,
                     roofs=['gable', 'gable', 'gable'], photo_author='Michael Barera'),
     'colonial_c': dict(garage=[16], dormers=[], cross=[], columns=4, storeys=2,
@@ -108,6 +112,7 @@ STRETCH_EXCEPTIONS = {
     'suburban_1990s_c': (.1777231092, 'main-w0 / wing-front: 2 ft start corner; both brick piers and walled dormer rigid'),
     'suburban_1990s_d': (.1138059894, 'main-w0 / wing-pair: 2 ft start corner; entry and nested gable depths rigid'),
     'suburban_1990s_e': (.1548207010, 'upper-w0 / upper-small-left: 2 ft start corner; upper-cross, portico and side step rigid'),
+    'shingle_cottage_b': (.10058966, 'The fitted hip ridge stays between the tall ridge and 3 ft above the bay ridge.'),
 }
 
 DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + r"""
@@ -275,6 +280,136 @@ function raisedRanchGarageClearance(root, landing) {
  if(edges['front-entry']>edges['garage-left']+1e-5)overlaps.push('entry and garage casings overlap');
  if(landingEdge>edges['garage-left']+1e-5)overlaps.push('landing covers the garage casing');
  assert.deepEqual(overlaps,[],'clearance at left garage casing');
+}
+
+function shingleCottageRoof(body) {
+ const byId=id=>body.roof.sections.find(s=>s.id===id);
+ const ridge=roof=>{
+  const [x0,y0,x1,y1]=roof.rect;
+  return R.sectionHeight(roof,roof.ridge==='y'?(x0+x1)/2:x1,(y0+y1)/2);
+ };
+ const garage=byId('garage-hip'), tall=byId('entry-cross'), bridge=byId('hip-ridge-return');
+ assert.equal(tall.pitches?.x0??tall.pitch,tall.pitches?.x1??tall.pitch,'symmetric tall gable');
+ const hip=ridge(garage), entry=ridge(tall), bay=ridge(byId('bay-cross'));
+ assert.ok(entry-hip>=-1e-8&&entry-hip<=3,'the tall gable meets the hip ridge');
+ assert.ok(Math.min(entry,hip)-bay>=3,'both main ridges clear the lower gable');
+ for(const y of [bridge.rect[1],(bridge.rect[1]+bridge.rect[3])/2,bridge.rect[3]]){
+  assert.ok(Math.abs(R.sectionHeight(bridge,garage.rect[2],y)-R.sectionHeight(garage,garage.rect[2],y))<.0001,
+   'hip planes continue across their seam');
+ }
+}
+
+function shingleCottageFront(source, body) {
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
+ const bands=horizontalRayMeshes(Object.values(source),material);
+ const cast=(x,y,z,direction)=>new THREE.Raycaster(new THREE.Vector3(x*ft,z*ft,-y*ft),direction)
+  .intersectObjects(direction.y===0?bands.at(z*ft):meshes,false);
+ const street=Math.min(...body.footprint.map(p=>p[1]))-20;
+ const forward=new THREE.Vector3(0,0,-1), down=new THREE.Vector3(0,-1,0), up=new THREE.Vector3(0,1,0);
+ const part=hit=>{
+  const start=hit?.object.userData.faceStarts?.[hit.faceIndex]??hit?.faceIndex*3;
+  return hit?.object.geometry.userData.partRanges.find(r=>start>=r.start&&start<r.start+r.count);
+ };
+ const point=id=>{
+  const opening=body.openings.find(o=>o.id===id), wall=body.walls.find(w=>w.id===opening.wall);
+  const f=opening.at/wallLength(wall), elevation=body.levels.find(l=>l.id===wall.level).elevation;
+  return {opening,wall,x:wall.from[0]+f*(wall.to[0]-wall.from[0]),elevation};
+ };
+ try{
+  for(const id of ['balcony-door','balcony-transom','balcony-left','balcony-right','entry-arch','bay-main-low','bay-main-high']){
+   const {opening,wall,x,elevation}=point(id);
+   const hits=[.28,.42,.62,.8].map(f=>cast(x+.12,street,elevation+opening.sill+f*(opening.head-opening.sill),forward)[0]);
+   assert.ok(hits.some(h=>id==='balcony-door'
+    ? ['door','glass'].includes(h?.object.geometry.userData.slot.slot)
+      &&Math.abs(-h.point.z/ft-wall.from[1])<.5
+    : part(h)?.openingId===id&&h.object.geometry.userData.slot.slot==='glass'),
+    `${id} visible from street: ${hits.map(h=>part(h)?.openingId||part(h)?.kind)}`);
+  }
+  const arch=point('entry-arch');
+  assert.equal(part(cast(arch.x-.4,street,arch.elevation+arch.opening.head-.3,forward)[0])?.openingId,
+   'entry-arch','garage eave clears the head of the entry window');
+  const siding=cast(body.footprint[0][0]+2,street,3,forward)[0].object.geometry.userData.slot;
+  assert.equal(siding.id,'shingle_siding','front wall shingle');
+  for(const [sectionId,ventId] of [['entry-cross','entry-vent'],['bay-cross','bay-vent']]){
+   const roof=body.roof.sections.find(s=>s.id===sectionId), [left,y,right]=roof.rect;
+   const vent=body.openings.find(o=>o.id===ventId), carrier=vent.wall?point(ventId):null;
+   const ventX=carrier?.x??vent.x, ventZ=(carrier?.elevation??roof.plate)+(vent.sill+vent.head)/2;
+   assert.ok(Math.abs(ventX-(left+right)/2)<.05,`${ventId} is centred`);
+   if(ventId==='bay-vent')assert.ok(Math.abs(ventZ-20)<.75,'lower vent is near z 20 ft');
+   assert.ok([-.27,-.16,.16,.27].some(dx=>part(cast(ventX+dx,street,ventZ+.06,forward)[0])?.openingId===ventId),
+    `${ventId} is visible in its pediment`);
+   const depths=[];
+   for(let x=left+.125;x<right;x+=.25){
+    const top=R.sectionHeight(roof,x,y)-.28;
+    for(let z=roof.plate+.12;z<top;z+=.2){
+     const hit=cast(x,street,z,forward)[0], slot=hit?.object.geometry.userData.slot;
+     const depth=-hit?.point.z/ft;
+     if(slot?.slot==='roof'&&depth<y-.26)continue;
+     // The projecting bay and the stepped right shoulder screen the tall
+     // triangle. Only skip hits on those surfaces in front of its plane.
+     if(sectionId==='entry-cross'&&depth<y-.3){
+      const bay=body.roof.sections.find(s=>s.id==='bay-cross');
+      const [bx,by,ex,ey]=R.roofBounds(bay);
+      if(x>=bx&&x<=ex&&depth>=by-.25&&depth<=ey&&z<=R.sectionHeight(bay,x,depth))continue;
+      const shoulder=body.walls.find(w=>w.id==='upper-w14');
+      if(x>=shoulder.from[0]-.25&&x<=shoulder.to[0]+.25&&
+        Math.abs(depth-(shoulder.from[1]-.25))<=.26&&z<=R.sectionHeight(roof,x,depth))continue;
+     }
+     if(['trim','fascia'].includes(slot?.slot)||part(hit)?.openingId===ventId)continue;
+     assert.deepEqual([slot?.slot,slot?.id],[siding.slot,siding.id],`${sectionId} at ${x}, ${z}, depth ${depth}`);
+     depths.push(depth);
+    }
+   }
+   assert.ok(depths.length>50,`${sectionId} has exposed shingle probes`);
+   if(sectionId==='entry-cross')assert.ok(depths.every(depth=>Math.abs(depth-(y-.25))<=.025),
+    `${sectionId} shingle depths ${Math.min(...depths)} to ${Math.max(...depths)}`);
+   else assert.ok(depths.every(depth=>depth<=y+.3),`${sectionId} shingle closes the rake`);
+   console.log('COTTAGE_GABLE '+JSON.stringify({section:sectionId,probes:depths.length,
+    depths:[Math.min(...depths),Math.max(...depths)]}));
+  }
+  const garage=body.roof.sections.find(s=>s.id==='garage-hip');
+  const front=R.roofBounds(garage)[1];
+  const frontTrim=[...bakedTriangles(source,'trim',['fascia'])].flatMap(t=>t.points)
+   .filter(([,y,z])=>Math.abs(y-front)<.025&&z>garage.plate-1.25&&z<garage.plate);
+  const rightEnd=Math.max(...frontTrim.map(([x])=>x));
+  assert.ok(Math.abs(rightEnd-garage.rect[0]-22.9)<.16,'front fascia ends beside the entry');
+  const white='#e4e2dc';
+  assert.equal(point('balcony-door').opening.materials.door.color,white);
+  assert.equal(point('balcony-door').opening.door_style,'full_lite');
+  assert.equal(body.materials.door.color,'#282925');
+  for(const position of ['left','main','right'])for(const level of ['low','high']){
+   const {opening,wall,x,elevation}=point(`bay-${position}-${level}`);
+   if(level==='low')assert.deepEqual([opening.sill,opening.head],[2.8,7.4]);
+   const glass=cast(x,street,elevation+opening.sill+.3*(opening.head-opening.sill),forward)[0];
+   assert.equal(part(glass)?.openingId,opening.id,`${opening.id} glass visible from the street`);
+   const panel=cast(x,street,elevation+opening.sill-.45,forward)[0]?.object.geometry.userData.slot;
+   assert.equal(panel?.id,'painted_trim',`${opening.id} apron finish`);
+  }
+  const cap=[...bakedTriangles(source,'cladding',['chimney'])].flatMap(t=>t.points);
+  const chimneyTop=Math.max(...cap.map(p=>p[2]))-(body.base||0);
+  assert.ok(Math.abs(chimneyTop-22.25)<.002,`chimney cap at ${chimneyTop} ft`);
+  const {opening,wall,x,elevation}=point('front-entry');
+  const landing=body.porches.find(p=>p.id==='entry-landing'), stair=landing.stairs[0];
+  const sill=elevation+opening.sill, face=wall.from[1]-wall.thickness/2;
+  assert.equal(landing.floor,sill,'landing meets the threshold');
+  assert.ok(sill>4&&sill<5,'entry is between storeys');
+  const floor=cast(x,face-.05,sill+.05,down)[0];
+  assert.ok(Math.abs(floor?.point.y/ft-sill)<.01,'landing touches the wall at threshold height');
+  const steps=cast(stair.at[0],stair.at[1]-.2,sill+.05,down);
+  assert.ok(steps.some(h=>part(h)?.kind==='stair:tread'&&sill-h.point.y/ft<.7),'top tread touches landing');
+  assert.ok(cast(x,street,sill-.85,forward).some(h=>part(h)?.kind==='foundation'&&-h.point.z/ft<=stair.at[1]+.1),
+   'solid support under the landing');
+  const balcony=body.porches.find(p=>p.id==='garage-balcony');
+  const {x:balconyX,wall:back,opening:balconyDoor,elevation:upper}=point('balcony-door');
+  const balconyY=(Math.min(...balcony.polygon.map(p=>p[1]))+back.from[1])/2;
+  assert.equal(balcony.floor,upper+balconyDoor.sill);
+  assert.ok(Math.abs(cast(balconyX,balconyY,balcony.floor+.1,down)[0]?.point.y/ft-balcony.floor)<.01,'balcony floor');
+  assert.equal(part(cast(balconyX,balconyY,balcony.floor+7,up)[0])?.kind,'porch_ceiling','balcony ceiling');
+  assert.ok(!cast(balconyX,balconyY,balcony.floor-.75,down).some(h=>part(h)?.kind.startsWith('foundation')),
+   'balcony has no foundation supports inside the garage');
+  shingleCottageRoof(body);
+ }finally{bands.dispose();material.dispose();}
 }
 
 function raisedRanchFront(source, body, fit) {
@@ -543,7 +678,7 @@ if(input.standalone)await test('downspout clearance detects a trim-only overlap'
  assert.deepEqual(downspoutOverlaps(plan),{spouts:1,hits:[]});
 });
 const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,`${a} != ${b}`);
-const stretchOptimum=template=>elasticOptimum(template);
+const stretchOptimum=template=>elasticOptimum(template,template.id==='shingle_cottage_b'?shingleCottageRoof:undefined);
 const donorUnit=(template,wall)=>{
  const body=template.plan.buildings[0],level=id=>body.levels.find(l=>l.id===id).elevation;
  const garages=new Set(body.openings.filter(o=>o.kind==='garage').map(o=>o.wall.replace(/-w.*/,'')));
@@ -785,7 +920,7 @@ for(const template of input.templates){
    }finally{disposeBuiltTwin(out);}
   });
   if(sx===sy)await test(label+' bake quality / walls / roofs '+[sx,sy],async()=>{
-   const bake=await bakeType(evidence.entry||/^(mid_century|colonial|ranch)_/.test(label)?{...p,neighbourhoodType:{id:label,own:true}}:p,input.kit,'high');
+   const bake=await bakeType(evidence.entry||/^(mid_century|colonial|ranch|shingle_cottage)_/.test(label)?{...p,neighbourhoodType:{id:label,own:true}}:p,input.kit,'high');
    try{const world=structuredClone(p),body=world.buildings[0],base=body.base||0;
     // Bake stores world metres as Float32. Probe a floor on that same plane,
     // rather than a fraction of a micrometre below an upward-rounded floor.
@@ -880,6 +1015,7 @@ for(const template of input.templates){
      }
     }
     if(label==='mid_century_b')hollinHillsFront(bake.source,c,[sx,sy]);
+    if(label==='shingle_cottage_b')shingleCottageFront(bake.source,c);
     if(label==='mid_century_a')eichlerCourt(bake.source,c,[sx,sy]);
     if(label==='raised_ranch_b')raisedRanchFront(bake.source,c,[sx,sy]);
     quality(bake,label);continuity(bake.source,world,label,horizontalRayMeshes);roofContinuity(bake.source,world,label);
@@ -1027,13 +1163,15 @@ def main():
         trace = json.loads(trace_path.read_text(encoding='utf-8'))
         compiled[t['id']] = compile_trace(trace)
         assert compiled[t['id']] == t, f'{t["id"]}: offline compiler must reproduce the template'
-        if EVIDENCE[t['id']].get('entry'):
+        evidence = EVIDENCE[t['id']]
+        estimated = evidence.get('estimated_openings', 8 if evidence.get('entry') else None)
+        if estimated is not None:
             # A connected ground loop with garage cuts is all garage to
             # the derivation rule. These traces record side and rear by hand.
             assert not trace.get('derived_openings_rule'), t['id']
             authored = [o for rows in trace['openings'].values() for o in rows]
             check_authored_sliders(t['id'], authored)
-            assert sum(o.get('why', '').startswith('Estimated') for o in authored) == 8, t['id']
+            assert sum(o.get('why', '').startswith('Estimated') for o in authored) == estimated, t['id']
             assert not any(o.get('derived') for o in authored), t['id']
             continue
         derived = derive_openings(trace)
@@ -1080,9 +1218,9 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} template-set checks passed; {failed} failed')
-    assert passed + failed == 1167, 'template-set check count'
+    assert passed + failed == 1206, 'template-set check count'
     plans = [plan for report in reports for plan in report['plans']]
-    assert len(plans) == 270, 'stretched plan count'
+    assert len(plans) == 279, 'stretched plan count'
     for p in plans:
         assert normalize(p) == (p, []), p['buildings'][0]['id']
     print(f'ok {len(templates)} authored and {len(plans)} stretched plans preserve all normalized records and ids')

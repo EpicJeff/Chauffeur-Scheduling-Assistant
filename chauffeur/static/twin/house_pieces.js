@@ -93,8 +93,7 @@ export function chimneyTop(record, sections, building = {}) {
   return Math.max(highest,nearby??-Infinity)+(record.top_ft ?? 3);
 }
 
-export function chimneyGeometry(record, sections, bottom = 0, building = {}) {
-  const top=chimneyTop(record,sections,building);
+export function chimneyGeometry(record, sections, bottom = 0, building = {}, top = chimneyTop(record,sections,building)) {
   if (top===null || top<=bottom) return [];
   const [x,y]=record.at,[w,d]=record.size_ft || [3,3];
   const box=(w,h,d,z)=>worldFeetUVs(new THREE.BoxGeometry(w,h,d).translate(x,z+h/2,-y));
