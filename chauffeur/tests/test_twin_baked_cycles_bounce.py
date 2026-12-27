@@ -1,4 +1,4 @@
-"""Opt-in Cycles test: lamps keep half of their bounced light, sun and sky all of it."""
+"""Opt-in Cycles test: lamps keep half of their bounced light, within a limit; sun and sky keep all of it."""
 import json
 from pathlib import Path
 import sys
@@ -13,7 +13,7 @@ def calibrate(folder):
 
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(BAKER))
-    from bake_layers import CyclesBake, LAMP_BOUNCE, SceneExport
+    from bake_layers import CyclesBake, LAMP_BOUNCE, LAMP_BOUNCE_LIMIT, SceneExport
 
     assert LAMP_BOUNCE == .5
     # A closed room of .8 grey, where higher bounce orders carry much of the light.
@@ -45,6 +45,21 @@ def calibrate(folder):
     colour, _ = room.surface(1, 'color')
     np.testing.assert_allclose(colour[mask], .8, rtol=.01)
 
+    # A lamp 4 cm under the ceiling: the limit takes the blotches off the floor.
+    hot = dict(id='hot', samples=[source([0, .96, 0], 7)])
+
+    def grain(limit=None):
+        room.light('lamp', hot)
+        if limit is not None:
+            room.scene.cycles.sample_clamp_indirect = limit
+        rgb, mask = room.surface(64, indirect=True)
+        values = rgb[mask].mean(axis=-1)
+        return float(values.std() / values.mean())
+
+    limited, free = grain(), grain(0)
+    print(json.dumps(dict(check='hot spot', limited=limited, free=free)), flush=True)
+    assert limited < .5 * free, 'the bounce limit must remove most of the grain'
+
     # An open floor beside a wall: the sky and the sun after a lamp keep their whole bounce.
     court = CyclesBake(SceneExport(fixture(folder, 'court', floor, [(0, 4, 4, 16)],
                                            blockers=panel(0, -1, 0, 1)[..., [1, 2, 0]], colors=[1] * 4)))
@@ -52,9 +67,10 @@ def calibrate(folder):
         court.light(kind, value)
         first, mask = court.surface(256, indirect=True)
         court.light('lamp', lamp)
+        assert court.scene.cycles.sample_clamp_indirect == LAMP_BOUNCE_LIMIT
         court.surface(16)
         court.light(kind, value)
-        assert court.bounce.default_value == 1
+        assert court.bounce.default_value == 1 and court.scene.cycles.sample_clamp_indirect == 0
         again, _ = court.surface(256, indirect=True)
         court.bounce.default_value = .5
         less, _ = court.surface(256, indirect=True)

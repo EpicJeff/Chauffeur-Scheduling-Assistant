@@ -31,6 +31,11 @@ PROGRESS = sys.stdout
 SURFACE_LIFT = 1e-4
 # The share of a lamp's bounced light that is kept. Sun and sky keep all of it.
 LAMP_BOUNCE = .5
+# The most a single bounced ray of a lamp may bring back. A lamp close to a ceiling
+# makes a tiny, very hot spot that few rays hit, and each hit left a blotch. A stored
+# lamp value ends at 16, and a white (.9) surface lit that brightly sends back
+# 16 * .9 / pi = 4.6, so only light beyond the stored range is cut.
+LAMP_BOUNCE_LIMIT = 5
 
 
 class BakeError(ValueError):
@@ -513,6 +518,7 @@ class CyclesBake:
         self.lights.clear()
         self.sky.inputs[1].default_value = 1 if kind == 'sky' else 0
         self.bounce.default_value = LAMP_BOUNCE if kind == 'lamp' else 1
+        self.scene.cycles.sample_clamp_indirect = LAMP_BOUNCE_LIMIT if kind == 'lamp' else 0
         if kind == 'sun' and value[1] >= 0:
             lamp, data = self._bulb('SUN')
             lamp.rotation_euler = Vector(-z_up(value)).to_track_quat('-Z', 'Y').to_euler()
