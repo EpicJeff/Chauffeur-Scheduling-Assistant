@@ -567,6 +567,7 @@ for (const drawn of [1,3,8,12]) {
     for(let i=0;i<drawn;i++)step();
     assert.equal(lounge.captures,before,'the capture is still in progress');
     sum.settled=false;for(let i=0;i<5;i++)step();
+    assert.equal(Boolean(reflections.stats().activeCapture),drawn>=8,'a half-drawn cube is dropped, a drawn one waits');
     sum.settled=true;quiet();
     assert(lounge.fresh,`a capture interrupted after ${drawn} steps is finished`);
     assert.equal(lounge.captures,before+1);assert.equal(requests,beforeRequests);idle();
