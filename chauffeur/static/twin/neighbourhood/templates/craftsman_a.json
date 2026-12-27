@@ -90,6 +90,15 @@
       "reference_only": true
     }
   },
+  "accent_finishes": [
+    [
+      "buildings",
+      0,
+      "foundation",
+      "materials",
+      "slab"
+    ]
+  ],
   "plan": {
     "schema": "chauffeur.twin.plan/2",
     "units": "ft",

@@ -121,7 +121,8 @@ function continuity(slots,plan,label,makeRayMeshes=(geometries,material)=>{
       }
      }
     }
-    return tangentSlab&&height>=tangentSlab[0]&&height<=tangentSlab[1];
+    // The baked roof margin moves a sloping top by a few Float32 ulps.
+    return tangentSlab&&height>=tangentSlab[0]&&height<=tangentSlab[1]+1e-6;
    };
    const closesAtPorchSlab=ray=>porchSlabCloses(ray,porchCeilings,hit=>{
     const normal=hit.face.normal;

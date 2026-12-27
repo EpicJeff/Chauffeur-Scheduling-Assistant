@@ -63,6 +63,10 @@
     "offset_ft": 0,
     "thickness_ft": 1
   },
+  "street_slab": {
+    "id": "painted_trim",
+    "color": "#85817a"
+  },
   "materials": {
     "siding": {
       "id": "lap_siding_smooth",
@@ -943,5 +947,8 @@
     "garage-w3-1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 7.30 ft).",
     "upper-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 7.30 ft).",
     "upper-w4": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit."
-  }
+  },
+  "accents": [
+    "#85817a"
+  ]
 }

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { buildTwin, PICK_LAYER } from '../twin_generator.js';
 import { disposeObject } from '../twin_library.js';
+import { endKind } from '../twin_roof.js';
 
 // Closed role allowlist, shared with task 13.
 const high = {
@@ -81,6 +82,33 @@ function alignLapCourses(geometry) {
   }
 }
 
+function gableWindowIds(building) {
+  const walls=new Map(building.walls?.filter(w=>w.exterior).map(w=>[w.id,w]));
+  const levels=new Map(building.levels?.map(l=>[l.id,l]));
+  return (building.openings||[]).filter(o=>{
+    if(o.kind!=='window')return false;
+    if(o.section)return !!o.gable;
+    const w=walls.get(o.wall);
+    const l=levels.get(w?.level);
+    if(!l?.outline?.length)return false;
+    const winding=Math.sign(l.outline.reduce((area,p,i)=>{
+      const q=l.outline[(i+1)%l.outline.length];
+      return area+p[0]*q[1]-p[1]*q[0];
+    },0));
+    return building.roof?.sections?.some(s=>{
+      if(!['gable','hip'].includes(s.kind)||l.elevation+o.head<=s.plate)return false;
+      const ridge=s.ridge??'x',axis=ridge==='x'?0:1,along=1-axis;
+      if(Math.min(w.from[along],w.to[along])>=s.rect[along+2]||
+         Math.max(w.from[along],w.to[along])<=s.rect[along])return false;
+      // A wall can share the rake's station and face away from that roof.
+      const end=Number((w.to[along]-w.from[along])*winding*(axis===0?1:-1)>0);
+      const station=s.rect[axis+2*end];
+      return endKind(s,ridge+end)==='gable'&&Math.abs(w.from[axis]-station)<.001&&
+        Math.abs(w.to[axis]-station)<.001;
+    });
+  }).map(o=>`${building.id}:${o.id}`);
+}
+
 // Exported for focused filter tests; bakeType is the ownership boundary.
 export function extractExterior(twin, plan, tier) {
   const roles=SLOTS[tier==='low'?'low':'high'],pieces=new Map();
@@ -91,6 +119,7 @@ export function extractExterior(twin, plan, tier) {
   }));
   // Synthetic callers may have a single unnamed building.
   const windows=new Set((plan.buildings||[]).flatMap(b=>(b.openings||[]).filter(o=>o.kind==='window').map(o=>o.id)));
+  const gableWindows=new Set(tracedStreet?(plan.buildings||[]).flatMap(gableWindowIds):[]);
   const insideIds=new Set((plan.buildings||[]).flatMap(b=>(b.walls||[]).filter(w=>!w.exterior).map(w=>w.id)));
   twin.root.updateMatrixWorld(true);
   try{
@@ -126,13 +155,17 @@ export function extractExterior(twin, plan, tier) {
           const kind=part==='floor'?'storey_rim':semantic==='batten'?'batten':
             ['siding','cladding'].includes(role)?'wall_skin':semantic||role;
           const geometry=sliceGeometry(o,start,end-start),size=geometry.boundingBox.getSize(new THREE.Vector3());
+          const openingId=range.pieceId||o.userData.pieceId;
           // Roof and opening cuts can leave structural siding in tiny panels.
           // Keep those panels so the street bake cannot open a hole at the rake.
           const structural=range.kind==='wall'&&kind==='wall_skin'||
             tracedStreet&&(kind==='storey_rim'||semantic==='roof-step'||semantic==='gable-skin');
-          if(!structural&&!foundationStair&&Math.max(size.x,size.y,size.z)<.3-1e-7){geometry.dispose();continue;}
+          // A narrow gable aperture can lose its glass or perimeter trim to the
+          // small-detail cutoff. Those pieces close the same cut in the wall.
+          const closesGable=range.kind==='opening'&&gableWindows.has(`${range.buildingId}:${openingId}`)&&
+            (slot==='glass'||part==='window_frame'||part==='casing');
+          if(!structural&&!foundationStair&&!closesGable&&Math.max(size.x,size.y,size.z)<.3-1e-7){geometry.dispose();continue;}
           geometry.userData.partKind=kind;
-          const openingId=range.pieceId||o.userData.pieceId;
           geometry.userData.openingId=slot==='glass'&&windows.has(openingId)?openingId:undefined;
           const id=material?.userData.materialId||material?.userData.bakeMaterialId||role;
           if(tracedStreet&&['wall_skin','storey_rim'].includes(kind)&&/^lap_siding_/.test(id))alignLapCourses(geometry);

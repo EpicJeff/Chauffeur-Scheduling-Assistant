@@ -47,6 +47,10 @@
     "offset_ft": 0,
     "thickness_ft": 1
   },
+  "street_slab": {
+    "id": "painted_trim",
+    "color": "#85817a"
+  },
   "elastic": {
     "x": [
       [
@@ -99,7 +103,8 @@
   "accents": [
     "#3f2026",
     "#281e1c",
-    "#f2eee6"
+    "#f2eee6",
+    "#85817a"
   ],
   "levels": [
     {

@@ -114,6 +114,13 @@
       0,
       "materials",
       "trim"
+    ],
+    [
+      "buildings",
+      0,
+      "foundation",
+      "materials",
+      "slab"
     ]
   ],
   "plan": {

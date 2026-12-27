@@ -13,6 +13,59 @@ const {kitColours}=await import(file('static/twin/neighbourhood/kit.js'));
 const {ROOF_THICKNESS,FASCIA}=await import(file('static/twin/trim_dims.js'));
 const {isSupported,roofPoint}=await import(file('static/twin/roof_supports.js'));
 
+function gableApertureGaps(body, source) {
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ const meshes=horizontalRayMeshes(Object.values(source),material);
+ const gaps=[];
+ let openings=0,rays=0;
+ try{
+  for(const o of body.openings.filter(o=>o.kind==='window')){
+   const wall=body.walls.find(w=>w.id===o.wall);
+   const level=body.levels.find(l=>l.id===wall?.level);
+   const area=level?.outline.reduce((sum,p,i,a)=>{
+    const q=a[(i+1)%a.length];
+    return sum+p[0]*q[1]-p[1]*q[0];
+   },0);
+   const section=body.roof.sections.find(s=>{
+    if(o.section)return s.id===o.section;
+    if(!wall?.exterior||!['gable','hip'].includes(s.kind))return false;
+    const axis=s.ridge==='y'?1:0;
+    if(level.elevation+o.head<=s.plate)return false;
+    const along=1-axis;
+    const end=(wall.to[along]-wall.from[along])*area*(axis===0?1:-1)>0?1:0;
+    return R.endKind(s,(s.ridge??'x')+end)==='gable'&&
+     Math.abs(wall.from[axis]-s.rect[axis+2*end])<.001&&
+     Math.abs(wall.to[axis]-s.rect[axis+2*end])<.001&&
+     Math.min(wall.from[along],wall.to[along])<s.rect[along+2]&&
+     Math.max(wall.from[along],wall.to[along])>s.rect[along];
+   });
+   if(!section)continue;
+   const axis=section.ridge==='y'?1:0, along=1-axis;
+   const end=wall?Number(Math.abs(wall.from[axis]-section.rect[axis+2])<.001):Number(o.gable==='rear');
+   const outward=end?1:-1, station=section.rect[axis+2*end];
+   const centre=wall?wall.from[along]+Math.sign(wall.to[along]-wall.from[along])*o.at:o[axis===0?'y':'x'];
+   const floor=level?.elevation??section.plate;
+   const toWorld=(a,b,z)=>{
+    const [x,y]=roofPoint(section,axis===0?[a,b]:[b,a]);
+    return new THREE.Vector3(x*ft,z*ft,-y*ft);
+   };
+   const misses=[];
+   openings++;
+   // A 0.035 ft vertical step puts at least two rays through a 0.08 ft slit.
+   for(let z=o.sill+.0175;z<o.head;z+=.035)for(let u=-o.width/2+.03;u<o.width/2;u+=.06){
+    const h=body.base+floor+z;
+    const start=toWorld(station+1.5*outward,centre+u,h);
+    const delta=toWorld(station-.45*outward,centre+u,h).sub(start);
+    const ray=new THREE.Raycaster(start,delta.clone().normalize(),0,delta.length());
+    rays++;
+    if(!ray.intersectObjects(meshes.at(start.y),false).length)misses.push([+(centre+u).toFixed(3),+(floor+z).toFixed(3)]);
+   }
+   if(misses.length)gaps.push({id:o.id,section:section.id,misses:misses.length,first:misses[0],last:misses.at(-1)});
+  }
+ }finally{meshes.dispose();material.dispose();}
+ return {openings,rays,gaps};
+}
+
 function frontGableGaps(body, source) {
  const material=new THREE.MeshBasicMaterial();
  const mesh=horizontalRayMeshes(Object.values(source),material);
@@ -463,11 +516,13 @@ async function farmhouseDetails(id, body, source, fit) {
 const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
 assert.deepEqual(problems,[]);
 for(const template of input.templates){
- const {id}=template, limit=T.axisLimit(template,'y')*template.depth_ft;
+ const {id}=template;
+ const depth=T.axisLimit(template,'y')*template.depth_ft;
+ const width=depth===0?T.axisLimit(template,'x')*template.frontage_ft:0;
  const [kitId]=[...kitTemplates].find(([,rows])=>rows.some(row=>row.id===id));
  const colours=kitColours(kits.get(kitId),id);
- for(const [fit,dy] of [['authored',0],['min',-limit],['max',limit]]){
-  const plan=typePlan({id,own:true,template,spec:{template:id,delta:[0,dy],
+ for(const [fit,direction] of [['authored',0],['min',-1],['max',1]]){
+  const plan=typePlan({id,own:true,template,spec:{template:id,delta:[direction*width,direction*depth],
     colours,optional:template.optional.map(o=>o.id)}});
   const body=plan.buildings[0], ends=buriedEnds(body);
   await test(id+' '+fit+' roof eaves cover their bearing walls',()=>{
@@ -485,6 +540,12 @@ for(const template of input.templates){
    const slots=Object.values(source);
    const triangles=slots.reduce((n,g)=>n+g.index.count/3,0);
    console.log('DETAIL '+JSON.stringify({id,fit,triangles,draws:slots.length}));
+   if(fit==='authored')await test(id+' gable apertures have no frame slits',()=>{
+    const result=gableApertureGaps(body,source);
+    console.log('GABLE_APERTURES '+JSON.stringify({id,...result}));
+    if(id==='craftsman_c')assert.ok(result.openings>0,'the Stanley gable vent is covered by the fine grid');
+    assert.deepEqual(result.gaps,[]);
+   });
    await test(id+' '+fit+' exposed front gables are solid',()=>{
     const gaps=frontGableGaps(body,source);
     if(gaps.length)console.log('FRONT_GABLE_GAPS '+JSON.stringify({id,fit,gaps}));
@@ -583,7 +644,7 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} gable detail checks passed; {failed} failed')
-    assert passed + failed == 608, 'gable detail check count'
+    assert passed + failed == 677, 'gable detail check count'
     return code
 
 

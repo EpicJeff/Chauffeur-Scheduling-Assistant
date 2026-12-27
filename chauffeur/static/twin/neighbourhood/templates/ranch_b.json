@@ -111,6 +111,10 @@
       "casing"
     ]
   ],
+  "street_slab": {
+    "id": "painted_trim",
+    "color": "#85817a"
+  },
   "plan": {
     "schema": "chauffeur.twin.plan/2",
     "units": "ft",

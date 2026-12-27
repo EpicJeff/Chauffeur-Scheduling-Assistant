@@ -944,5 +944,8 @@
     "garage-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "garage-w5": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 5.55 ft).",
     "garage-w7": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 3.49 ft)."
-  }
+  },
+  "accents": [
+    "#8c8880"
+  ]
 }
