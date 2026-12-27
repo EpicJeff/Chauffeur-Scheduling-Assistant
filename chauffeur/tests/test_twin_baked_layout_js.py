@@ -49,7 +49,7 @@ def check_layout_version():
         digest.update(name.encode() + b'\0' + (twin / name).read_text(encoding='utf-8').encode() + b'\0')
     layout = (twin / 'baked/layout.js').read_text(encoding='utf-8')
     version = layout.split("export const BAKED_LAYOUT_VERSION = '", 1)[1].split("'", 1)[0]
-    pinned = {'continuous-receivers-v1': '3875972d14b5bec77dcc6206b2fe69434399d88c3a98639d1d5815290ed23bfe'}
+    pinned = {'indoor-own-rect-v2': '329f4ff6981c92a4ac048b3b52f40eeeb421e9064aaf033299857108c7ec7e1b'}
     assert pinned.get(version) == digest.hexdigest(), (
         'Layout inputs changed. If the result can change, raise BAKED_LAYOUT_VERSION in baked/layout.js '
         'and pin the new digest. For a behavior-preserving edit, refresh the digest for the current version.'
@@ -568,14 +568,15 @@ const hall = {buildings: [{...plan.buildings[0], rooms: [room('hall', -8, 32)]}]
     gutter.geometry.userData.snapRanges = [{surfaceKind: 'gutter', start: 0, count: 12}];
     f.panel('right batten', 12, 12.2, 1, 7, -3.95);
     const {room: {charts}} = bakedAtlas(f.root, plan);
-    assert.equal(charts.length, 1);
-    const receivers = charts[0].proxies.filter(p => p.receiver), covers = charts[0].proxies.filter(p => !p.receiver);
+    assert.equal(charts.length, 3);
+    const wall = charts.find(c => c.mesh.name === 'left wall');
+    const receivers = wall.proxies.filter(p => p.receiver), covers = wall.proxies.filter(p => !p.receiver);
     assert.equal(receivers.length, 1);
-    assert.deepEqual(covers.map(p => p.mesh.name).sort(), ['gutter', 'left batten', 'right batten']);
+    assert.deepEqual(covers.map(p => p.mesh.name).sort(), ['gutter']);
     const mesh = name => f.root.children.find(m => m.name === name);
     const at = (name, x, y, z) => uvAt(mesh(name), new THREE.Vector3(x, y, z)).multiplyScalar(BAKED_ROOM.page);
     const origin = at('left wall', 1, 4, -4);
-    for (const [name, x, z] of [['left wall', 7, -4], ['left batten', 3.1, -3.95], ['gutter', 9, -4], ['gutter', 15.9, -4], ['right batten', 12.1, -3.95]]) {
+    for (const [name, x, z] of [['left wall', 7, -4], ['gutter', 9, -4], ['gutter', 15.9, -4]]) {
         const distance = at(name, x, 4, z).distanceTo(origin);
         assert.ok(Math.abs(distance - (x - 1) * BAKED_ROOM.density) < 1e-3, `${name} at ${x}: ${distance}`);
     }
@@ -584,6 +585,49 @@ const hall = {buildings: [{...plan.buildings[0], rooms: [room('hall', -8, 32)]}]
     for (let i = 0; i < points.count; i++) {
         const key = `${points.getX(i)},${points.getY(i)}`, uv = [uv3.getX(i), uv3.getY(i)];
         assert.deepEqual(seen.get(key) ?? uv, uv); seen.set(key, uv);
+    }
+}
+
+for (const outdoor of [false, true]) {
+    const f = fixture();
+    f.panel('buried cabinet side', 1, 7, 0, 8, -4.2);
+    const thin = f.panel('door frame', 3, 3 + .019/.3048, 1, 7, -4);
+    const layoutPlan = outdoor ? {buildings: []} : plan;
+    const {room: {charts}} = bakedAtlas(f.root, layoutPlan);
+    const own = charts.find(c => c.mesh.name === 'door frame');
+    const host = charts.find(c => c.mesh.name === 'buried cabinet side');
+    if (outdoor) {
+        assert.equal(own, undefined, 'outdoor battens still borrow');
+        assert.ok(host.proxies.some(p => p.mesh === thin));
+    } else {
+        assert.ok(own && !own.outdoor, 'indoor thin face owns its rect');
+        // Public chart rects exclude the packing gutter.
+        assert.equal(Math.min(own.rect.w, own.rect.h), 2);
+        assert.ok(!host.proxies?.some(p => p.mesh === thin));
+        const uv = thin.geometry.attributes.uv3;
+        const pages = thin.geometry.attributes.lmLightPage;
+        for (let i = 0; i < uv.count; i++) {
+            const x = uv.getX(i)*BAKED_ROOM.page, y = uv.getY(i)*BAKED_ROOM.page;
+            assert.ok(x >= own.rect.x-1e-4 && x <= own.rect.x+own.rect.w+1e-4);
+            assert.ok(y >= own.rect.y-1e-4 && y <= own.rect.y+own.rect.h+1e-4);
+            assert.equal(pages.getX(i), own.page);
+        }
+        // Stored layouts from the previous proxy policy still install their
+        // own attributes, without regenerating them under the new policy.
+        const legacy = fixture();
+        legacy.panel('buried cabinet side', 1, 7, 0, 8, -4.2);
+        legacy.panel('door frame', 3, 3 + .019/.3048, 1, 7, -4);
+        const before = await captureBakedReceivers(legacy.root);
+        const oldAtlas = buildAtlas(legacy.root, plan, {room: BAKED_ROOM, independentCharts: true,
+            canProxy: () => true});
+        const key = storedLayoutKey(oldAtlas, before);
+        let bytes;
+        await saveBakedAtlas(oldAtlas, before, async (_, {body}) => {bytes = body; return new Response();});
+        const viewer = fixture();
+        viewer.panel('buried cabinet side', 1, 7, 0, 8, -4.2);
+        viewer.panel('door frame', 3, 3 + .019/.3048, 1, 7, -4);
+        assert.deepEqual((await loadBakedAtlas(viewer.root, key, {api: async () => new Response(bytes)})).missing, []);
+        assert.deepEqual(geometryOf(viewer.root), geometryOf(legacy.root));
     }
 }
 

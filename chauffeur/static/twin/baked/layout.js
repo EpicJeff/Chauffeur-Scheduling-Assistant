@@ -9,7 +9,7 @@ export {captureBakedReceivers, loadBakedAtlas, releaseBakedAtlas, saveBakedAtlas
 
 export const BAKED_ROOM = Object.freeze({density: 4, page: 1024, gutter: 2});
 
-export const BAKED_LAYOUT_VERSION = 'continuous-receivers-v1';
+export const BAKED_LAYOUT_VERSION = 'indoor-own-rect-v2';
 
 function bakedReceiver(mesh) {
     if (inTransientBakeTree(mesh) || isViewingWallTop(mesh.material)) return false;
@@ -54,7 +54,7 @@ export function bakedAtlas(root, plan) {
         const seams = {joined: 0, occluded: 0, pageLimit: 0, areaLimit: 0, overlap: 0};
         const atlas = buildAtlas(root, plan, {room: BAKED_ROOM, independentCharts: true, canonicalSource: true,
             shareCharts: (charts, context) => joinBakedCharts(charts, context, seams),
-            canProxy: chart => viewingWallKind(chart.mesh) !== 'cut'});
+            canProxy: chart => chart.outdoor && viewingWallKind(chart.mesh) !== 'cut'});
         const hash = fingerprint();
         hash.add(JSON.stringify([BAKED_LAYOUT_VERSION, atlas.key]));
         return {...atlas, key: hash.key(), seams};

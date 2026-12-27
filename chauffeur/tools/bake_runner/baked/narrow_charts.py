@@ -7,23 +7,52 @@ DEPTHS = np.linspace(.05, .95, 9)
 
 def choose_strip(openness):
     values = {i: openness(float(DEPTHS[i])) for i in (4, 0, 8)}
-    best = max(values.values())
-    if best <= 0 or min(values.values()) >= .25 * best:
+    known = [v for v in values.values() if v is not None]
+    best = max(known, default=0.)
+    if len(known) == 3 and (best <= 0 or min(known) >= .25 * best):
         return 0., 1.
     for i in range(9):
         if i not in values:
             values[i] = openness(float(DEPTHS[i]))
-    peak = max(range(9), key=values.get)
+    known = [i for i in range(9) if values[i] is not None]
+    if not known:
+        return 0., 1.
+    peak = max(known, key=values.get)
     best = values[peak]
     if best <= 0:
         return 0., 1.
     lo = hi = peak
-    while lo > 0 and values[lo-1] >= .25 * best:
+    while lo > 0 and (values[lo-1] is None or values[lo-1] >= .25 * best):
         lo -= 1
-    while hi < 8 and values[hi+1] >= .25 * best:
+    while hi < 8 and (values[hi+1] is None or values[hi+1] >= .25 * best):
         hi += 1
     return (0. if lo == 0 else float((DEPTHS[lo-1]+DEPTHS[lo])/2),
             1. if hi == 8 else float((DEPTHS[hi]+DEPTHS[hi+1])/2))
+
+
+def keeps_centres(original, candidate):
+    """Keep the original if clipping a taper would lose centre-texel coverage."""
+    def contains(triangles, points):
+        covered = np.zeros(len(points), bool)
+        for triangle in triangles:
+            a, b = triangle[1:] - triangle[0]
+            determinant = a[0]*b[1] - a[1]*b[0]
+            if abs(determinant) < 1e-12:
+                continue
+            d = points - triangle[0]
+            u = (d[:, 0]*b[1] - d[:, 1]*b[0])/determinant
+            v = (a[0]*d[:, 1] - a[1]*d[:, 0])/determinant
+            covered |= (u >= -1e-6) & (v >= -1e-6) & (u+v <= 1+1e-6)
+        return covered
+
+    for factor in (1, 2):
+        low = np.ceil(original.min(axis=(0, 1))*factor - .5).astype(int)
+        high = np.floor(original.max(axis=(0, 1))*factor - .5).astype(int)
+        x, y = np.meshgrid(np.arange(low[0], high[0]+1), np.arange(low[1], high[1]+1))
+        points = (np.column_stack((x.ravel(), y.ravel()))+.5)/factor
+        if len(points) and np.any(contains(original, points) & ~contains(candidate, points)):
+            return False
+    return True
 
 
 def clip_strip(positions, normals, uv, materials, axis, lower, upper):
@@ -102,6 +131,8 @@ def trim_narrow_charts(data, groups, tree):
         materials = data.mat[faces]
         trimmed = False
         for axis in axes:
+            low, high = uv.min(axis=(0, 1)), uv.max(axis=(0, 1))
+            span = high - low
             a = uv[:, 0]
             matrices = np.stack((uv[:, 1]-a, uv[:, 2]-a), axis=-1)
             determinant = matrices[:,0,0]*matrices[:,1,1]-matrices[:,0,1]*matrices[:,1,0]
@@ -175,9 +206,10 @@ def trim_narrow_charts(data, groups, tree):
                         for ray in frames[frame_ids[station]]:
                             # Black backs on one-sided Cycles materials remain
                             # opaque, just as two-sided materials do.
-                            total += cast(origins[station], ray, .05)[0] is None
+                            hit = cast(origins[station], ray, 2.)
+                            total += min(hit[3], 2.) / 2. if hit[0] is not None else 1.
                         count += 8
-                return total / count if count else 0.
+                return total / count if count else None
 
             lower, upper = choose_strip(score)
             if lower > 0 or upper < 1:
@@ -185,6 +217,18 @@ def trim_narrow_charts(data, groups, tree):
                     positions, normals, uv, materials, axis, lower, upper)
                 trimmed = True
         if trimmed:
+            # Rounding to the scene's float32 positions can collapse border
+            # slivers even when their interpolated UV area was nonzero.
+            positions = positions.astype(data.pos.dtype)
+            area = np.linalg.norm(np.cross(positions[:, 1]-positions[:, 0],
+                                           positions[:, 2]-positions[:, 0]), axis=1)
+            valid = area > 1e-12
+            if not valid.any():
+                continue
+            positions, normals, uv, materials = positions[valid], normals[valid], uv[valid], materials[valid]
+            uv = (uv/data.page).astype(data.uv.dtype)*float(data.page)
+            if not keeps_centres(data.uv[faces].astype(float)*data.page, uv):
+                continue
             size = len(positions)
             new_faces = np.arange(next_face, next_face+size)
             next_face += size

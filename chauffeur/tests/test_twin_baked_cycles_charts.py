@@ -391,7 +391,7 @@ def measure_bounce(folder):
     assert all(1 <= count <= 36 for count in counts), counts
     assert all(count < counts[23] for count in holes)
     for region in regions[:62]:
-        np.testing.assert_allclose(new[region], again[region], atol=1e-3)
+        np.testing.assert_allclose(new[region], again[region], atol=2e-4)
     np.testing.assert_array_equal(new[regions[62]], old[regions[62]])
     assert not new[regions[60]].any()
     assert reference[regions[61]][mask[regions[61]]].mean() > .02
