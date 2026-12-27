@@ -175,11 +175,19 @@ const THREE=await import('three'),loads=new Map();
 THREE.TextureLoader.prototype.load=function(url,done,progress,fail){
  loads.set(url,{done,fail});return new THREE.Texture();
 };
-const {kitMaterial,materialSlot}=await import(file('static/twin/twin_library.js'));
+const {kitMaterial,materialKey,materialSlot}=await import(file('static/twin/twin_library.js'));
 const {finishTint,accentTint,watchTintReference}=await import(file('static/twin/neighbourhood/houses.js'));
+const {keyInputs}=await import(file('static/twin/bake/key_inputs.js'));
 const channels=hex=>new THREE.Color(hex).toArray();
 const srgb=value=>value<=.0031308?12.92*value:1.055*value**(1/2.4)-.055;
 const kit=input.kit,roles=new Map();
+const oldCatalogue=Object.fromEntries(Object.entries(kit.manifest).map(([id,entry])=>{
+ const {mean_color,...rest}=entry;
+ return [id,entry.source==='authored'?rest:entry];
+}));
+const householdView={plan:{buildings:[]}};
+assert.deepEqual(keyInputs({...householdView,materialManifest:kit.manifest}),
+ keyInputs({...householdView,materialManifest:oldCatalogue}),'household bake key inputs');
 function roleMaterial(role){
  if(!roles.has(role))roles.set(role,kitMaterial(role,kit,'high'));
  return roles.get(role);
@@ -190,14 +198,19 @@ for(const [id,entry] of Object.entries(kit.manifest)){
  loads.clear();
  const material=materialSlot({id},id==='clay_roof_tiles'?'roof':'siding',kit,'high',new Map(),roleMaterial);
  const flat='#'+material.color.getHexString(),mean=channels(entry.mean_color);
- const finishes=id==='clay_roof_tiles'?[entry.mean_color,'#ad6a49','#3d4143']:[entry.mean_color];
+ const authoredMap=entry.source==='authored';
+ if(authoredMap)for(const tier of ['high','low'])
+  assert.equal(materialKey({id},'siding',tier,kit.manifest),materialKey({id},'siding',tier,oldCatalogue),id);
+ const finishes=['architectural_shingle','lap_siding_smooth'].includes(id)
+  ?['#454544','#655d53','#3d4143','#dedbd4']
+  :id==='clay_roof_tiles'?[entry.mean_color,'#ad6a49','#3d4143']:[entry.mean_color];
  let reference,mapped,materialTint,updates=0;
- const unwatch=watchTintReference({material,colour:flat,meanColor:entry.mean_color},(...args)=>{
+ const unwatch=watchTintReference({material,colour:flat,meanColor:entry.mean_color,authoredMap},(...args)=>{
   [reference,mapped,materialTint]=args;updates++;
  });
  function check(stage,attached){
   assert.equal(!!material.map,attached,id+' '+stage);
-  assert.equal(mapped,attached,id+' '+stage+' reference');
+  assert.equal(mapped,attached?(authoredMap?'authored':true):false,id+' '+stage+' reference');
   const base=material.color.toArray().map((value,i)=>value*(attached?mean[i]:1));
   for(const finish of finishes){
    const target=channels(finish),ratios=target.map((value,i)=>value/(attached?mean[i]:base[i]));
@@ -206,7 +219,7 @@ for(const [id,entry] of Object.entries(kit.manifest)){
     [id,stage,finish,label,i,srgb(value*base[i]),srgb(target[i])].join(' ')));
    expect(accentTint(finish,reference,id,'house',0,materialTint),'accent');
    if(attached||ratios.every(value=>value>=.6&&value<=1.4)){
-    if(attached)assert.ok(Math.max(...ratios)>=.1&&Math.max(...ratios)<=6);
+    if(attached)assert.ok(Math.max(...ratios)>=(authoredMap?0:.1)&&Math.max(...ratios)<=6);
     expect(finishTint(finish,reference,id,'house',mapped,materialTint),'palette');
    }
   }
@@ -244,7 +257,40 @@ console.log('ok '+tested+' mapped material slots, flat fallback, tint edits and 
     print(out.strip())
 
 
+def scenario_authored_neighbour_means_match_encoded_maps():
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+
+    import numpy as np
+    from PIL import Image
+    from services import twin_texture_recipes as recipes
+    from services.twin_materials import builtin_rows
+
+    manifest = tl.manifest()
+    previous = {key: {field: value for field, value in entry.items()
+                      if field != 'mean_color' or entry.get('source') != 'authored'}
+                for key, entry in manifest.items()}
+    catalogue = builtin_rows()
+    with patch.object(tl, 'manifest', return_value=previous):
+        check(builtin_rows() == catalogue, 'household editor catalogue rows')
+    with TemporaryDirectory() as scratch:
+        for material, (_, _, tintable, _) in recipes.RECIPES.items():
+            entry = manifest[material]
+            if not tintable:
+                check('mean_color' not in entry, material)
+                continue
+            recipes.generate(material, Path(scratch))
+            with Image.open(Path(scratch) / f'{material}_diff_1k.jpg') as image:
+                pixels = np.asarray(image.convert('RGB')) / 255
+            mean = recipes._linear(pixels).mean(axis=(0, 1))
+            encoded = np.rint(recipes._srgb(mean) * 255).astype(int)
+            expected = '#' + ''.join(f'{channel:02x}' for channel in encoded)
+            check(entry.get('mean_color') == expected, f'{material} mean should be {expected}')
+
+
 SCENARIOS = (
+    scenario_authored_neighbour_means_match_encoded_maps,
     scenario_neighbour_finishes_follow_real_material_slots,
     scenario_authored_maps_scale_and_manual_tint,
     scenario_later_plan_finish_reaches_unanswered_building_role,

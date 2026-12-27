@@ -748,6 +748,33 @@ for(const template of input.templates){
     for(const s of c.roof.sections.filter(s=>isDormer(s,evidence)||evidence.cross.includes(s.id)))assert.ok(rows.some(r=>r.pieceId===s.id),s.id+' actual roof geometry');
     assert.equal(c.porches.reduce((n,p)=>n+p.columns.length,0),evidence.columns);
     assert.equal(new Set(rows.filter(r=>r.kind==='porch_post'&&r.part==='column').map(r=>r.pieceId)).size,evidence.columns,'built column geometry');
+    if(label==='colonial_c'){
+     const portico=c.porches.find(p=>p.id==='portico');
+     const wall=c.walls.find(w=>w.id==='main-w0'),entry=c.openings.find(o=>o.id==='front-entry');
+     const entryX=wall.from[0]+entry.at, front=Math.min(...portico.polygon.map(p=>p[1]));
+     const columns=new Map();
+     out.root.traverse(mesh=>{
+      if(!mesh.isMesh||mesh.layers.isEnabled(31))return;
+      const pos=mesh.geometry.attributes.position,indices=mesh.geometry.index;
+      for(const r of mesh.userData.snapRanges||mesh.geometry.userData.snapRanges||[]){
+       assert.ok(!(r.pieceId==='portico-balustrade'&&r.bakePart?.startsWith('foundation')),
+        'no balustrade supports under the portico roof');
+       if(r.kind!=='porch_post'||r.part!=='column')continue;
+       const box=columns.get(r.pieceId)??new THREE.Box3();
+       columns.set(r.pieceId,box);
+       for(let i=r.start;i<r.start+r.count;i++){
+        const v=new THREE.Vector3().fromBufferAttribute(pos,indices?indices.getX(i):i);
+        box.expandByPoint(v);
+       }
+      }
+     });
+     assert.equal(columns.size,4);
+     for(const box of columns.values()){
+      assert.ok(box.min.y>=portico.floor-.01&&box.max.y>portico.floor+6,'column spans the portico');
+      assert.ok(-box.max.z>=front-.01&&-box.min.z<front+1,'all four columns are on the front line');
+      assert.ok(box.max.x<=entryX-3||box.min.x>=entryX+3,'clear entry centre');
+     }
+    }
      for(const id of evidence.piers||[]){assert.ok(rows.some(r=>r.pieceId===id),id+' built brick pier');assert.equal(c.walls.find(w=>w.id===id).cladding_split.material.id,'brick_red');close(wallLength(c.walls.find(w=>w.id===id)),2);}
     for(const r of rows){
      if(r.kind==='porch_stair'&&stairParts.includes(r.bakePart))emittedStairs[r.bakePart]+=r.count/3;
@@ -818,6 +845,13 @@ for(const template of input.templates){
     }
     if(label==='ranch_b'){
      const door=c.openings.find(o=>o.id==='front-entry');
+     assert.equal(c.materials.fascia.color,'#465966');
+     assert.equal(c.materials.trim.color,'#465966');
+     for(const id of ['gable-pair','picture-window']){
+      const materials=c.openings.find(o=>o.id===id).materials;
+      assert.equal(materials.window_frame.color,'#d5d3c8');
+      assert.equal(materials.casing.color,'#d5d3c8');
+     }
      const wall=c.walls.find(w=>w.id===door.wall);
      entryFromStreet(bake.source,c,door,wall,door.sill,label,[sx,sy]);
      const main=c.roof.sections.find(s=>s.id==='main-hip');
@@ -832,6 +866,7 @@ for(const template of input.templates){
      assert.ok(!c.openings.some(o=>o.wall==='main-w2-1'),'blank brick run stays blank');
     }
     if(label==='colonial_c'){
+     assert.equal(c.materials.shutter.color,'#3f2026');
      const shutters=[...bakedTriangles(bake.source,'trim',['shutter'])];
      for(const o of c.openings.filter(o=>o.shutters)){
       const wall=c.walls.find(w=>w.id===o.wall),x=wall.from[0]+o.at;

@@ -114,6 +114,21 @@ const defaultParts=before.pieces.get('b:porch').filter(o=>o.isMesh&&!o.layers.is
 const batchFor=part=>defaultParts.find(o=>o.userData.snapRanges?.some(r=>r.bakePart===part));
 assert.ok(batchFor('foundation-posts'));assert.equal(batchFor('foundation-posts'),batchFor('foundation-beams'),'same trim merges back into one draw');
 const baselineDigest=geometryDigest(before);
+for(const [label,kind,rect,clearance,foundation,expected] of [
+ ['resting','flat',[0,-6,10,0],.2,{type:'enclosed'},[]],
+ ['resting solid','flat',[0,-6,10,0],.2,{type:'solid'},[]],
+ ['partial','flat',[0,-6,9,0],.2,{type:'enclosed'},['foundation-beams','foundation-posts','foundation-skirt']],
+ ['elevated','flat',[0,-6,10,0],1.5,{type:'posts'},['foundation-beams','foundation-posts']],
+ ['pitched','shed',[0,-6,10,0],.2,{type:'posts'},['foundation-beams','foundation-posts']],
+]){
+ const p=structuredClone(plan),building=p.buildings[0],porch=building.porches[0];
+ building.roof.sections=[{id:'test-roof',kind,rect,plate:8,pitch:kind==='flat'?0:2,overhang:0,low_side:'y0'}];
+ Object.assign(porch,{floor:8+clearance+(foundation.type==='solid'?PORCH_SLAB_FT:POST_SLAB_FT),foundation,columns:[]});
+ const scene=build(p);await scene.ready;
+ const parts=scene.pieces.get('b:porch').filter(o=>o.isMesh&&!o.layers.isEnabled(31))
+  .flatMap(o=>(o.userData.snapRanges||[o.userData]).map(r=>r.bakePart));
+ assert.deepEqual([...new Set(parts.filter(part=>part?.startsWith('foundation')))].sort(),expected,label);
+}
 console.log('Posts fixture digest:',baselineDigest);
 // The split foundation uses world-feet UVs and a new mesh order; preserve a
 // complete scene digest alongside physical layout, normals and UV checks.

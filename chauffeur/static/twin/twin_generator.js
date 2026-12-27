@@ -5876,7 +5876,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const floor = po.floor + (room?.floor_offset_ft || 0);
       const slabBottom = floor - (solid ? PORCH_SLAB_FT : POST_SLAB_FT);
       const onGrade = porchOnGrade(plan, b, po, floor, base);
-      const framingBottom = solid || onGrade ? slabBottom : slabBottom - PORCH_BEAM_FT;
+      const restsOnRoof = po.polygon.length >= 3 && allSections.some(section => section.kind === 'flat' &&
+        po.polygon.every(([x, y]) => {
+          const top = sectionHeight(section, x, y);
+          return top !== null && Math.abs(slabBottom - top) <= 1;
+        }));
+      const framingBottom = solid || onGrade || restsOnRoof ? slabBottom : slabBottom - PORCH_BEAM_FT;
       const slot = (name, role) => material(() => materialSlot(foundation.materials[name], role, materialKit, tier, materials, mat));
       if (!room) {
         mesh(local[first.id], polygon(po.polygon, slabBottom, floor), mat('patio_concrete'),
@@ -5886,11 +5891,11 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           drawFlatCeiling(po, 'porch', porchId, porchLevel, po.floor ?? porchLevel.elevation, true);
         }
       }
-      if (solid || onGrade) {
+      if (!restsOnRoof && (solid || onGrade)) {
         mesh(local[first.id], porchPlinthGeometry(plan, b, po, slabBottom, base),
           solid ? slot('solid', 'base') : mat('patio_concrete'), null, null,
           solid ? surfaceRef('base', null, foundation.materials.solid) : null, 'foundation');
-      } else {
+      } else if (!restsOnRoof) {
         const geometry = porchSupportGeometry(plan, b, po, floor, base);
         if (geometry.posts) mesh(local[first.id], geometry.posts, slot('posts', 'trim'), null, null,
           surfaceRef('trim', null, foundation.materials.posts), 'foundation-posts');

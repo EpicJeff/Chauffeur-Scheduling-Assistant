@@ -167,7 +167,8 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       }
       // An absent catalogue swatch is still a coloured library material.
       // Use its actual tint as the reference, so dark finishes are not squared.
-      materials.set(key,{material:m,meanColor:supplied?.meanColor,colour:supplied?.colour??(supplied?.material?'#'+m.color.getHexString():null)});
+      materials.set(key,{material:m,meanColor:supplied?.meanColor,authoredMap:supplied?.authoredMap,
+        colour:supplied?.colour??(supplied?.material?'#'+m.color.getHexString():null)});
     }
     return materials.get(key);
   }
@@ -201,7 +202,8 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         materials.set('source:'+key,{material:source,colour:supplied.colour});
       }
       configure();if(glass)installGlassWindows(m,descriptor.slot==='glass-lit');
-      materials.set(key,{material:m,source,meanColor,colour:supplied?.colour??(source?'#'+source.color.getHexString():null),glow:descriptor.slot==='glass-lit'});
+      materials.set(key,{material:m,source,meanColor,authoredMap:supplied?.authoredMap,
+        colour:supplied?.colour??(source?'#'+source.color.getHexString():null),glow:descriptor.slot==='glass-lit'});
     }
     return materials.get(key);
   }

@@ -107,11 +107,11 @@
     },
     "trim": {
       "id": "painted_trim",
-      "color": "#657985"
+      "color": "#465966"
     },
     "fascia": {
       "id": "painted_trim",
-      "color": "#657985"
+      "color": "#465966"
     },
     "door": {
       "id": "painted_trim",
@@ -119,7 +119,8 @@
     }
   },
   "accents": [
-    "#657985",
+    "#465966",
+    "#d5d3c8",
     "#2e2c28"
   ],
   "levels": [
@@ -276,7 +277,17 @@
         "window_type": "slider",
         "grille": "colonial",
         "grille_cols": 2,
-        "grille_rows": 3
+        "grille_rows": 3,
+        "materials": {
+          "window_frame": {
+            "id": "painted_trim",
+            "color": "#d5d3c8"
+          },
+          "casing": {
+            "id": "painted_trim",
+            "color": "#d5d3c8"
+          }
+        }
       }
     ],
     "main-w2": [
@@ -299,7 +310,17 @@
         "window_type": "fixed",
         "grille": "colonial",
         "grille_cols": 4,
-        "grille_rows": 4
+        "grille_rows": 4,
+        "materials": {
+          "window_frame": {
+            "id": "painted_trim",
+            "color": "#d5d3c8"
+          },
+          "casing": {
+            "id": "painted_trim",
+            "color": "#d5d3c8"
+          }
+        }
       }
     ],
     "main-w2-2": [

@@ -77,6 +77,38 @@
       0,
       "materials",
       "door"
+    ],
+    [
+      "buildings",
+      0,
+      "openings",
+      0,
+      "materials",
+      "window_frame"
+    ],
+    [
+      "buildings",
+      0,
+      "openings",
+      0,
+      "materials",
+      "casing"
+    ],
+    [
+      "buildings",
+      0,
+      "openings",
+      2,
+      "materials",
+      "window_frame"
+    ],
+    [
+      "buildings",
+      0,
+      "openings",
+      2,
+      "materials",
+      "casing"
     ]
   ],
   "plan": {
@@ -138,11 +170,11 @@
           },
           "trim": {
             "id": "painted_trim",
-            "color": "#657985"
+            "color": "#465966"
           },
           "fascia": {
             "id": "painted_trim",
-            "color": "#657985"
+            "color": "#465966"
           },
           "door": {
             "id": "painted_trim",
@@ -534,6 +566,16 @@
             "grille": "colonial",
             "grille_cols": 2,
             "grille_rows": 3,
+            "materials": {
+              "window_frame": {
+                "id": "painted_trim",
+                "color": "#d5d3c8"
+              },
+              "casing": {
+                "id": "painted_trim",
+                "color": "#d5d3c8"
+              }
+            },
             "wall": "main-w0"
           },
           {
@@ -557,6 +599,16 @@
             "grille": "colonial",
             "grille_cols": 4,
             "grille_rows": 4,
+            "materials": {
+              "window_frame": {
+                "id": "painted_trim",
+                "color": "#d5d3c8"
+              },
+              "casing": {
+                "id": "painted_trim",
+                "color": "#d5d3c8"
+              }
+            },
             "wall": "main-w2"
           },
           {

@@ -438,6 +438,7 @@
   "lap_siding_smooth": {
     "kind": "material",
     "source": "authored",
+    "mean_color": "#e7e7e7",
     "recipe_revision": 2,
     "source_id": "lap_siding_smooth",
     "licence": "MIT",
@@ -462,6 +463,7 @@
   "lap_siding_cedar": {
     "kind": "material",
     "source": "authored",
+    "mean_color": "#e7e7e7",
     "recipe_revision": 2,
     "source_id": "lap_siding_cedar",
     "licence": "MIT",
@@ -486,6 +488,7 @@
   "dutch_lap_vinyl": {
     "kind": "material",
     "source": "authored",
+    "mean_color": "#e7e7e7",
     "recipe_revision": 2,
     "source_id": "dutch_lap_vinyl",
     "licence": "MIT",
@@ -510,6 +513,7 @@
   "shingle_siding": {
     "kind": "material",
     "source": "authored",
+    "mean_color": "#e7e7e7",
     "recipe_revision": 2,
     "source_id": "shingle_siding",
     "licence": "MIT",
@@ -606,6 +610,7 @@
   "brick_painted": {
     "kind": "material",
     "source": "authored",
+    "mean_color": "#e7e7e7",
     "recipe_revision": 2,
     "source_id": "brick_painted",
     "licence": "MIT",
@@ -630,6 +635,7 @@
   "architectural_shingle": {
     "kind": "material",
     "source": "authored",
+    "mean_color": "#e7e7e7",
     "recipe_revision": 2,
     "source_id": "architectural_shingle",
     "licence": "MIT",
@@ -654,6 +660,7 @@
   "three_tab_shingle": {
     "kind": "material",
     "source": "authored",
+    "mean_color": "#e7e7e7",
     "recipe_revision": 2,
     "source_id": "three_tab_shingle",
     "licence": "MIT",
@@ -678,6 +685,7 @@
   "slate_roof": {
     "kind": "material",
     "source": "authored",
+    "mean_color": "#cecfd0",
     "recipe_revision": 2,
     "source_id": "slate_roof",
     "licence": "MIT",
@@ -702,6 +710,7 @@
   "cedar_shake_roof": {
     "kind": "material",
     "source": "authored",
+    "mean_color": "#e7e7e7",
     "recipe_revision": 2,
     "source_id": "cedar_shake_roof",
     "licence": "MIT",
