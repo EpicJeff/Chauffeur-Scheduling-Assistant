@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1236 (2026-12-27).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1237 (2026-12-27).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1237 (2026-12-27, node tests in the template-set, wall-coverage, roof-drainage, coplanar, gable-detail, template-geometry, types, bake and room-floor gates; manager look in Chrome on the demo street at both new houses beside their photos and at four landed houses; NOT device-verified): a Cape Cod and a Dutch Colonial traced from real houses, and every traced neighbour stands on its foundation.**
+
+- **`cape_cod_a`** (16,648 triangles): a storey and a half to the street under one steep front slope with two gabled dormers, a central brick chimney, a door set back between white pilasters, and a full two storeys at the back under a much shallower rear slope. Its depth is fixed and its width stretches up to 13 percent.
+- **`dutch_colonial_a`** (22,896 triangles): a gambrel roof with a wide front dormer, shuttered windows, a gabled hood over the door, and a one-storey wing with a railed flat roof. Its width is fixed and its depth stretches under 4 percent, so it fits few outlines. Lots too small for either keep the procedural house of that style.
+- **From the photos.** Heights, slopes and opening sizes are measured from the photo's perspective. Walls the photo does not show get the usual derived windows. The Dutch gambrel's lower slope is the steepest the generator allows (30/12); the real one is steeper. Left out: the Cape Cod's arched dormer lights and side-door hood, and the curved ceiling of the Dutch entry hood. The Dutch stoop and wing rails show white; they are dark in the photo. Wall and roof colours come from the lot's palette, as on every traced house.
+- **Houses with a garage no longer stand on nothing.** Where a trace listed a lowered garage floor, the whole foundation used to drop with it and left open space under the main walls. Now only the garage's part drops; the rest reaches the main floor, with a closed step between them. A test sends level rays under every ground floor wall of every traced house, at its smallest, traced and largest size.
+- **Foundations are concrete grey** on 18 landed traced houses that showed nearly white or bare concrete. Brick foundations stay brick.
+- **Small parts of gable openings stay.** The street version of a house keeps the glass, casing and frame pieces that close a window or vent in a gable. This also closed gaps on `neo_traditional_a` and `suburban_1990s_a`.
+- **Cost.** 12 draws for each new house on its own, 13 with lit windows. The grey foundation adds one draw to 14 landed houses.
+- **Unchanged.** The household's own house, in both quality tiers, and the lighting. A household plan that lists only a lowered garage room still drops its whole foundation.
 
 **v2.499.1236 (2026-12-27, node tests in the template-set, wall-coverage, roof-drainage, coplanar, gable-detail, template-geometry, types and chimney gates; manager look in Chrome on the demo street against the source photo; NOT device-verified): a shingle cottage traced from a real house, and front gables checked for holes on every traced neighbour.**
 
