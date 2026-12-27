@@ -72,8 +72,10 @@ OPT_IN_SHOTS = (
     'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'study-test-eve', 'study-standards', 'usage-privacy', 'twin-ortho-views', 'twin-scene-search', 'twin-view-modes', 'twin-gizmo', 'twin-slow-frame-guard', 'argyle-home', 'argyle-home-day', 'argyle-home-chores', 'argyle_home_built', 'argyle_home_offer',
 )
 OPT_IN_SHOTS += ('argyle-phone-action', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-fun', 'argyle-fun-screen', 'argyle-home-project-board')
+OPT_IN_SHOTS += ('argyle-home-offer', 'argyle-home-memory', 'argyle-home-celebration', 'argyle-home-followup', 'argyle-fun-settings')
 OPT_IN_SHOTS += ('argyle-home-mission-ask', 'argyle-home-board-ready')
 OPT_IN_SHOTS += ('argyle-home-week', 'argyle-home-family-day', 'argyle-home-family-week')
+OPT_IN_SHOTS += ('argyle-ideas-settings',)
 OPT_IN_SHOTS += ('twin-line-corner',)
 # House-piece shots sit after the original positional labels (first 44).
 # Their explicit SURFACE_LABELS entries below keep later shots in this list safe.
@@ -281,6 +283,12 @@ SURFACE_LABELS['argyle-home-chores'] = 'Chores in Argyle home'
 SURFACE_LABELS['argyle-home-drives'] = 'Drives in Argyle home'
 SURFACE_LABELS['argyle-home-dinner'] = 'Dinner in Argyle home'
 SURFACE_LABELS['argyle-home-fun'] = 'Something fun in Argyle home'
+SURFACE_LABELS['argyle-home-offer'] = "Argyle's idea leading home"
+SURFACE_LABELS['argyle-home-memory'] = 'Photo memory in Argyle home'
+SURFACE_LABELS['argyle-home-celebration'] = 'Celebration in Argyle home'
+SURFACE_LABELS['argyle-home-followup'] = 'Follow-up after a plan in Argyle home'
+SURFACE_LABELS['argyle-fun-settings'] = "Argyle's ideas settings on the Something fun screen"
+SURFACE_LABELS['argyle-ideas-settings'] = "Argyle's ideas in Mind settings"
 SURFACE_LABELS['argyle-fun-screen'] = 'Something fun full screen'
 SURFACE_LABELS['argyle-home-project-board'] = 'Selected project board in Argyle home'
 SURFACE_LABELS['argyle_home_built'] = 'Built card in Argyle home'
@@ -539,7 +547,14 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'argyle-home-drives') ready = seen('#pwa-home .ah-card-host .ah-drive-row');
   if (shot === 'argyle-home-dinner') ready = seen('#pwa-home .ah-card-host .ah-meal-title');
   if (shot === 'argyle-home-fun') ready = seen('#pwa-home .ah-card-host .ah-summary-fun .ah-fun-title');
+  if (shot === 'argyle-home-offer') ready = seen('#pwa-home .ah-greeting-card-host .ah-summary-fun .ah-fun-title')
+    && !seen('#pwa-home .ah-greeting-card-host [data-fun-plan]');
+  if (shot === 'argyle-home-memory') ready = seen('#pwa-home .ah-greeting-card-host .ah-fun-note-card[data-fun-note="memory"] .ah-fun-memory-photo')
+    && document.querySelector('#pwa-home .ah-greeting-card-host .ah-fun-memory-photo')?.complete;
+  if (shot === 'argyle-home-celebration') ready = seen('#pwa-home .ah-greeting-card-host .ah-fun-note-card[data-fun-note="celebration"] .ah-fun-note-title');
+  if (shot === 'argyle-home-followup') ready = seen('#pwa-home .ah-greeting-card-host .ah-fun-note-card[data-fun-note="followup"] [data-fun-choice]');
   if (shot === 'argyle-fun-screen') ready = seen('#pwa-fun-overlay .ah-fun-full [data-fun-ask]');
+  if (shot === 'argyle-fun-settings') ready = seen('#pwa-fun-overlay .ah-fun-full [data-fun-section="settings"] [data-fun-setting-key="fun_offers_per_week"]');
   if (shot === 'argyle-home-project-board') ready = seen('#pwa-home .ah-card-host [data-board-sheet][data-open="true"] [data-board-body]');
   if (shot === 'argyle-home-mission-ask') ready = seen('#pwa-home .ah-greeting-card-host [data-mission-primary]')
     && document.querySelector('#pwa-home .ah-greeting-line')?.textContent === 'Approve the plan for Demo dinner out';
@@ -1305,6 +1320,10 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'usage-privacy') {
     const toggle = document.querySelector('#privacy input[type="checkbox"]');
     ready = path.endsWith('/settings') && visible(toggle) && !toggle.disabled;
+  }
+  if (shot === 'argyle-ideas-settings') {
+    const weekly = document.querySelector('#fun-offers input[type="number"]');
+    ready = path.endsWith('/work') && visible(weekly) && weekly.value === '3';
   }
   if (shot === 'study-standards') {
     const card = document.querySelector('[data-child="pip"] [data-standards-card]');
@@ -3116,7 +3135,8 @@ def _capture_pages(served, data, token, out, shots):
                     '(shot) => (' + SURFACE_STATE + ')({shot, final:true}).ready',
                     arg=camera_shot, timeout=READY_TIMEOUT)
                 save(desktop, camera_shot, True)
-        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-family-day', 'argyle-home-week', 'argyle-home-family-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-fun', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action', 'argyle-home-mission-ask', 'argyle-home-board-ready', *RICH_PART_SHOTS) if name in shots]
+        SUGGESTION_SHOTS = ('argyle-home-offer', 'argyle-home-memory', 'argyle-home-celebration', 'argyle-home-followup')
+        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-family-day', 'argyle-home-week', 'argyle-home-family-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-fun', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action', 'argyle-home-mission-ask', 'argyle-home-board-ready', *SUGGESTION_SHOTS, *RICH_PART_SHOTS) if name in shots]
         if home_shots:
             with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
                     device_scale_factor=2, is_mobile=True, has_touch=True,
@@ -3132,6 +3152,30 @@ def _capture_pages(served, data, token, out, shots):
                 if data.get('fun'):
                     page.route('**/api/fun*', lambda route: route.fulfill(json=data['fun']))
                 for home_shot in home_shots:
+                    if home_shot in SUGGESTION_SHOTS:
+                        sample = data['argyle_suggestions'][home_shot]
+                        quiet_morning = copy.deepcopy(data['schedule'])
+                        quiet_morning['events'] = [e for e in quiet_morning['events'] if e.get('id') != 'demo-0-0']
+                        quiet_morning.get('assignments', {}).pop('demo-0-0', None)
+                        quiet_morning.get('initial_edges', {}).get('d0', {}).pop('demo-0-0', None)
+                        quiet_morning.get('route_edges', {}).get('d0', {}).pop('demo-0-0', None)
+                        sugg_page = phone.new_page()
+                        try:
+                            setup_page(sugg_page, restrict=False)
+                            sugg_page.route('**/api/schedule*', lambda r: r.fulfill(json=quiet_morning))
+                            sugg_page.route('**/api/me/argyle_home/open', lambda r: r.fulfill(json={
+                                'cards': [], 'ready_boards': [], 'suggestion': sample['suggestion']}))
+                            if sample.get('fun'):
+                                sugg_page.route('**/api/fun*', lambda r: r.fulfill(json=sample['fun']))
+                            if sample.get('image_svg'):
+                                sugg_page.route('**/api/moments/demo-memory-1/media',
+                                                lambda r: r.fulfill(body=sample['image_svg'], content_type='image/svg+xml'))
+                            goto_surface(sugg_page, 'argyle-home', 'app')
+                            _wait_surface(sugg_page, home_shot)
+                            save(sugg_page, home_shot)
+                        finally:
+                            sugg_page.close()
+                        continue
                     if home_shot in ('argyle-home-mission-ask', 'argyle-home-board-ready'):
                         sample = data['argyle_waiting'][home_shot]
                         waiting_page = phone.new_page()
@@ -3207,7 +3251,7 @@ def _capture_pages(served, data, token, out, shots):
                 page.wait_for_selector('#pwa-profile [data-feature="argyle-home"]', state='visible', timeout=READY_TIMEOUT)
                 page.locator('#pwa-profile [data-feature="argyle-home"]').click()
                 page.wait_for_selector('#pwa-home', state='hidden', timeout=READY_TIMEOUT)
-        if 'argyle-fun-screen' in shots:
+        if 'argyle-fun-screen' in shots or 'argyle-fun-settings' in shots:
             with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
                     device_scale_factor=2, is_mobile=True, has_touch=True,
                     reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as phone:
@@ -3219,9 +3263,18 @@ def _capture_pages(served, data, token, out, shots):
                 page.locator('#tab-more').click()
                 page.wait_for_selector('#pwa-feature-list [data-feature="fun"]', state='visible', timeout=READY_TIMEOUT)
                 page.locator('#pwa-feature-list [data-feature="fun"]').click()
-                _wait_surface(page, 'argyle-fun-screen')
-                save(page, 'argyle-fun-screen')
+                if 'argyle-fun-screen' in shots:
+                    _wait_surface(page, 'argyle-fun-screen')
+                    save(page, 'argyle-fun-screen')
+                if 'argyle-fun-settings' in shots:
+                    _wait_surface(page, 'argyle-fun-settings')
+                    page.locator('#pwa-fun-overlay [data-fun-section="settings"]').scroll_into_view_if_needed()
+                    save(page, 'argyle-fun-settings')
         setup_page(desktop, 'family')
+        if 'argyle-ideas-settings' in shots:
+            goto_surface(desktop, 'argyle-ideas-settings', 'work?tab=mind#fun-offers')
+            desktop.locator('#fun-offers').scroll_into_view_if_needed()
+            save(desktop, 'argyle-ideas-settings')
         if 'twin-bake-runner' in shots:
             _capture_bake_runner(desktop.context.browser, served, setup_page, goto_surface, save)
         if 'config-bake-runner' in shots:
@@ -5281,6 +5334,12 @@ def _run_worker(out, shots, now, guard):
         if 'argyle_home_built' in shots:
             from tools.demo_seed import seed_argyle_home_built
             data['argyle_home_built'] = seed_argyle_home_built(now.date())
+        if 'argyle-ideas-settings' in shots or 'argyle-fun-settings' in shots:
+            from tools.demo_seed import seed_argyle_ideas_settings
+            seed_argyle_ideas_settings()
+        if any(s in shots for s in ('argyle-home-offer', 'argyle-home-memory', 'argyle-home-celebration', 'argyle-home-followup')):
+            from tools.demo_seed import argyle_home_suggestions_demo
+            data['argyle_suggestions'] = argyle_home_suggestions_demo(now.date())
         if 'argyle-home-project-board' in shots:
             from tools.demo_seed import seed_argyle_project_card
             data['argyle_project_card'] = seed_argyle_project_card()

@@ -342,6 +342,13 @@ def _family_people(members, passengers, drivers):
     ]
 
 
+def calendar_event_state(event):
+    """State that excludes an event from schedule listings."""
+    if event.get('canceled') or event.get('cancelled') or event.get('status') in ('canceled', 'cancelled'):
+        return 'cancelled'
+    return next((state for state in ('suppressed', 'trip_suppressed', 'ignored') if event.get(state)), '')
+
+
 def family_days(start: date, end: date, viewer=None) -> dict:
     """Fold the viewer's calendar projection by event and by visible day."""
     days = _days(start, end)
@@ -375,8 +382,7 @@ def _add_family_schedule_rows(days, schedule, viewer):
     for ev in schedule.get('events') or []:
         if own_calendar and not (scope.calendar_event_subjects(ev, members, passengers, rules) & allowed):
             continue
-        if any(ev.get(key) for key in ('canceled', 'cancelled', 'suppressed', 'trip_suppressed', 'ignored')) \
-                or ev.get('status') in ('canceled', 'cancelled'):
+        if calendar_event_state(ev):
             continue
         begins, finishes = _local_stamp(ev.get('start')), _local_stamp(ev.get('end'))
         if not begins:

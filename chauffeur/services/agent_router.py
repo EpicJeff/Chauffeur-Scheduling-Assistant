@@ -154,6 +154,31 @@ def _may_show_card(member) -> bool:
             and not member.get('system') and member.get('role') != 'child')
 
 
+_PLACE_KINDS = (
+    'restaurant', 'restaurants', 'shop', 'shops', 'store', 'stores', 'cafe', 'cafes', 'café', 'cafés',
+    'coffee shop', 'coffee shops', 'bakery', 'bakeries', 'pizzeria', 'pizzerias',
+    'pharmacy', 'pharmacies', 'gas station', 'gas stations', 'supermarket', 'supermarkets',
+    'grocery store', 'grocery stores', 'bank', 'banks', 'hotel', 'hotels',
+    'hardware store', 'hardware stores', 'bookstore', 'bookstores',
+)
+_FOOD_PLACE = (
+    r'(?:pizza|sushi|burger|taco|ice cream|sandwich|noodle|ramen|barbecue|bbq|'
+    r'breakfast|brunch|lunch|dinner|dessert|donut|doughnut|bagel|coffee|tea|'
+    r'chicken|seafood|steak|mexican|italian|chinese|thai|indian|japanese|korean|'
+    r'greek|vietnamese) places?'
+)
+
+
+def _place_lookup_ask(ask):
+    text = ' '.join(ask.casefold().split())
+    if re.search(r'\b(?:fun|bored|boring|ideas?|activit(?:y|ies)|outings?|to do|to go|'
+                 r'should we do|can do|something|anything|adventure)\b', text):
+        return False
+    return bool(re.search(
+        r'\b(?:find|show|where (?:is|are)|look for)\b[^?.!]*\b(?:'
+        + '|'.join((*_PLACE_KINDS, _FOOD_PLACE)) + r')\b', text))
+
+
 def _names_household_member(ask):
     from services.storage import get_all_members
     from services.voice_identity import voice_names
@@ -285,6 +310,7 @@ def process_agent_request(user_prompt: str, context: Optional[Dict] = None, hist
                    'editor' if source == 'house_editor' else 'other')
         usage_log.log('argyle_request', channel)
     asked = user_prompt   # the person's words, before history is folded in; used by gaps and cards
+    place_lookup = _place_lookup_ask(asked)
     voice_actor = None
     if source == 'voice':
         from services.voice_identity import VoiceContext
@@ -320,6 +346,11 @@ CRITICAL INSTRUCTIONS FOR TRIP PLANNING:
     from services import argyle_memory
     system_prompt += argyle_memory.prompt_block()
     from services.app_voice import current as phone_voice
+    # Typed Home and Messages share the private DM route. The Home setting is
+    # the server's signal for typed turns. Phone voice and checks have their own.
+    day_card_home = (personal_dm and source in ('family', 'pwa') and not at_panel
+                     and (phone_voice.get() is not None or check_recorder is not None
+                          or (acting_member or {}).get('argyle_home')))
     if phone_voice.get() is not None:
         system_prompt += (
             '\nPHONE VOICE: Lead with the takeaway and talk like a person. No lists or headings. '
@@ -697,6 +728,7 @@ sending or claiming, and never pass from_member/member_name for them.
             "\nFor \"we're bored\", \"what should we do Saturday\", \"something fun tonight, 30 minutes\", "
             'or "ideas for the weekend", call fun once. It reads the calendar and weather itself. '
             '"What\'s on Saturday?" is a calendar ask. Dinner ideas use the meal tools. '
+            'To find a named kind of shop, restaurant, or place, use search_places. '
             'For "not that one", "save the second", or "plan the first", call fun with the matching action. '
             'Use its answer as given. Never add your own ideas.\n')
 
@@ -826,6 +858,24 @@ sending or claiming, and never pass from_member/member_name for them.
         return (func_name in PROPOSE_ONLY_READS or _escalation_read(func_name, args)
                 or (func_name or '').startswith(('get_', 'list_')))
 
+    fun_read_tools = {'search_places', 'search_mail', 'read_mail', 'board_view'}
+
+    def _fun_query(name, args):
+        return name in fun_read_tools or _is_query(name, args)
+
+    def _same_target(previous, current):
+        if not isinstance(previous, dict) or not isinstance(current, dict) or previous.keys() != current.keys():
+            return False
+        different = [(previous[key], value) for key, value in current.items() if previous[key] != value]
+        if len(different) != 1:
+            return not different
+        first, second = different[0]
+        if not all(isinstance(value, str) and value.isalpha() and len(value) >= 3 for value in (first, second)):
+            return False
+        first, second = sorted((first.casefold(), second.casefold()), key=len)
+        return first == second or (len(second) == len(first) + 1 and any(
+            first == second[:i] + second[i + 1:] for i in range(len(second))))
+
     # The person in the chat is who a message is from when the model leaves it out
     # (the eval saw the lite model ask "who is this from?" of a signed-in parent).
     _speaker_name = ((acting_member or {}).get('name') if (acting_member or {}).get('id') and not driver
@@ -863,6 +913,7 @@ sending or claiming, and never pass from_member/member_name for them.
         fun_lines = []
         fun_card = None
         confirmation_lines = []
+        fun_read_headings = set()
         query_unanswered = False
         fun_conclusion_pending = False
         fun_conclusion_taken = False
@@ -903,7 +954,7 @@ sending or claiming, and never pass from_member/member_name for them.
                     turn_prompt += ("\n\nAnswer the original request from these results now. "
                                     "Return the answer in message and an empty tool_calls list unless "
                                     "a DIFFERENT lookup or action is essential. Do not repeat completed calls.")
-                if fun_lines:
+                if any(not failed for _, failed, _ in fun_lines):
                     turn_prompt += ("\nThe ideas and any confirmations are already in the reply. "
                                     "Answer only what is left and do not mention them again.")
             
@@ -1050,10 +1101,22 @@ sending or claiming, and never pass from_member/member_name for them.
                         res = {'status': 'refused', 'message': 'That action is not available to this account.'}
                         phone_turn.tool_result(res)
                         agent_scratchpad += f"\nTool Result: {json.dumps(res)}\n"
-                        confirmation_lines.append((func_name, iteration, True, res['message']))
+                        confirmation_lines.append((func_name, iteration, True, res['message'], args))
                         round_all_terminal = False
                         continue
                 agent_scratchpad += f"\nTool Call: {func_name}({json.dumps(args)})"
+
+                if func_name == 'fun' and place_lookup and args.get('action', 'ideas') == 'ideas':
+                    res = {'status': 'refused', 'message': 'Use search_places to find the requested place.'}
+                    if check_recorder is not None:
+                        check_recorder.record(func_name, check_args, False, res)
+                    if phone_turn is not None:
+                        phone_turn.tool_result(res)
+                    if satellite_turn is not None:
+                        satellite_turn.tool_result(res)
+                    agent_scratchpad += f"\nTool Result: {json.dumps(res)}\n"
+                    round_all_terminal = False
+                    continue
 
                 sig = f"{func_name}:{json.dumps(args, sort_keys=True, default=str)}"
                 if sig in executed_results:
@@ -1071,7 +1134,7 @@ sending or claiming, and never pass from_member/member_name for them.
                     agent_scratchpad += f"\nTool Result (already executed, NOT re-run — do not call again): {json.dumps(res)}\n"
                     if isinstance(res, dict):
                         round_has_fun |= func_name == 'fun' and bool(res.get('message'))
-                        round_has_query |= func_name != 'fun' and _is_query(func_name, args) and not (
+                        round_has_query |= func_name != 'fun' and _fun_query(func_name, args) and not (
                             res.get('error') or res.get('status') in ('error', 'refused'))
                     if not _is_terminal_success(func_name, res):
                         round_all_terminal = False
@@ -1091,7 +1154,7 @@ sending or claiming, and never pass from_member/member_name for them.
                     refused_tools.append(func_name)
                     agent_scratchpad += f"\nTool Result: {json.dumps(res)}\n"
                     executed_results[sig] = res
-                    confirmation_lines.append((func_name, iteration, True, res['message']))
+                    confirmation_lines.append((func_name, iteration, True, res['message'], args))
                     round_all_terminal = False
                     continue
 
@@ -1142,12 +1205,14 @@ sending or claiming, and never pass from_member/member_name for them.
                         res = get_weather(days=args.get('days', 7))
                         if res.get('message'): agent_message = res['message']
                     elif func_name == "get_calendar_events":
+                        title_filter = {'title': args['title']} if args.get('title') else {}
                         if voice_actor:
                             from services import agent_tools_v2 as _atv2
                             res = _atv2.get_calendar_events(args.get('start_date'), args.get('end_date'),
-                                                           spoken=True, member_name=args.get('member_name') or '')
+                                                           spoken=True, member_name=args.get('member_name') or '',
+                                                           **title_filter)
                         else:
-                            res = get_calendar_events(args.get('start_date'), args.get('end_date'))
+                            res = get_calendar_events(args.get('start_date'), args.get('end_date'), **title_filter)
                     elif func_name == "assign_driver_to_event_fuzzy":
                         from services.agent_tools_v2 import assign_driver_to_event_fuzzy
                         res = assign_driver_to_event_fuzzy(args.get("event_name"), args.get("driver_name"), args.get("target_date"))
@@ -2010,18 +2075,23 @@ sending or claiming, and never pass from_member/member_name for them.
                     round_has_fun = True
                     continue
                 line = result.get('message') or result.get('error')
-                is_query = _is_query(func_name, args)
+                is_query = _fun_query(func_name, args)
                 if succeeded:
                     query_unanswered |= is_query and func_name != 'fun'
+                    if func_name in fun_read_tools and isinstance(line, str):
+                        fun_read_headings.add(line)
+                    prior_args = json.loads(sig.split(':', 1)[1])
                     confirmation_lines = [
                         entry for entry in confirmation_lines
-                        if not (entry[0] == func_name and entry[1] < iteration and entry[2])
+                        if not (entry[0] == func_name and entry[1] < iteration and entry[2]
+                                and _same_target(entry[4], prior_args))
                     ]
                 action_confirmed = not is_query and (
                     _is_terminal_success(func_name, res) or (result.get('status') == 'success' and line))
                 if failed or action_confirmed:
                     if isinstance(line, str) and line.strip():
-                        confirmation_lines.append((func_name, iteration, bool(failed), line.strip().splitlines()[0]))
+                        confirmation_lines.append((func_name, iteration, bool(failed), line.strip().splitlines()[0],
+                                                   json.loads(sig.split(':', 1)[1])))
                 else:
                     round_has_query = True
                 if not _is_terminal_success(func_name, res):
@@ -2033,9 +2103,18 @@ sending or claiming, and never pass from_member/member_name for them.
                     agent_message = res['message']
                     agent_spoken = None
 
+            if fun_lines and not round_has_new_call and llm_response.get('message'):
+                agent_message = llm_response['message']
+                agent_spoken = llm_response.get('spoken')
+                spoken_for = agent_message
+                break
             if fun_conclusion_round and not round_has_new_call:
                 fun_answered = True
                 break
+            if (fun_lines and round_has_query and iteration == max_iterations
+                    and not fun_conclusion_taken):
+                fun_conclusion_pending = fun_conclusion_taken = True
+                continue
             if round_has_fun and not round_has_query:
                 if query_unanswered and not fun_conclusion_taken:
                     fun_conclusion_pending = fun_conclusion_taken = True
@@ -2064,8 +2143,10 @@ sending or claiming, and never pass from_member/member_name for them.
         if fun_lines:
             if fun_card:
                 card = fun_card
-            lines = [line for _, _, _, line in confirmation_lines] + [line for _, _, line in fun_lines]
+            lines = [line for _, _, _, line, _ in confirmation_lines] + [line for _, _, line in fun_lines]
             conclusion = agent_message if not fun_answered and agent_message != DEFAULT_AGENT_MESSAGE else ''
+            if conclusion != spoken_for and conclusion in fun_read_headings:
+                conclusion = ''
             spoken = agent_spoken if conclusion and agent_message == spoken_for else conclusion
             agent_message = ' '.join(dict.fromkeys(lines + ([conclusion] if conclusion else [])))
             agent_spoken = ' '.join(dict.fromkeys(lines + ([spoken] if spoken else [])))
@@ -2087,8 +2168,15 @@ sending or claiming, and never pass from_member/member_name for them.
         if (not fun_answered and card is None and not ui_action and not device_action and source != 'voice'
                 and not at_panel and _may_show_card(acting_member)
                 and agent_message != DEFAULT_AGENT_MESSAGE and not schedule_dirty and not control_held):
-            card = attached_cards.from_results(executed_results, acting_member, ask=asked, reply=agent_message)
-        card = attached_cards.settle_day_card(card, executed_results, acting_member)
+            day_options = {'allow_empty_day': True} if day_card_home else {}
+            card = attached_cards.from_results(executed_results, acting_member, ask=asked, reply=agent_message,
+                                               **day_options)
+        card = attached_cards.settle_day_card(card, executed_results, acting_member, ask=asked)
+        if day_card_home and card:
+            summary = attached_cards.day_summary(card, asked, acting_member)
+            if summary:
+                agent_message = summary
+                agent_spoken = None
         if personal_dm and source == 'family' and not at_panel and card and card.get('card') == 'chores':
             for signature, result in executed_results.items():
                 if (signature.startswith('list_chores:') and isinstance(result, dict)

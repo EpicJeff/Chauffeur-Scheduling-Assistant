@@ -15,6 +15,24 @@ _SEARCH_PLACES = maps.search_places
 
 
 class FunRegressions(Base):
+    def test_nighttime_now_uses_the_next_waking_time(self):
+        for hour, shift in ((6, 0), (21, 1), (23, 1)):
+            with self.subTest(hour=hour):
+                result = self.suggest(candidate('Paint demo mugs'), when='now', who='me',
+                                      now=NOW.replace(hour=hour))
+                self.assertEqual(self.titles(result), ['Paint demo mugs'])
+                self.assertEqual(result['ideas'][0]['window']['date'], str(SATURDAY + timedelta(days=shift)))
+                self.assertEqual(result['ideas'][0]['window']['start'], '08:00')
+
+    def test_why_discards_demographics_but_keeps_direct_address(self):
+        for why in ('Great for a large multi-generational group of 9 people.',
+                    'It suits children of ages 3, 5, 7 and 10.', 'An age-appropriate outing.',
+                    'The whole group, aged 3 to 10, can join.', 'Room for four kids.',
+                    'The two of you can make something together.'):
+            with self.subTest(why=why):
+                result = self.suggest({**candidate('Paint demo mugs'), 'why': why}, who='me')
+                self.assertEqual(result['ideas'][0]['why'], why if why.startswith('The two') else '')
+
     def event_from_source(self, url):
         self.settings(web_research_enabled=True)
         self.research.return_value = {'status': 'ok', 'sources': [{'title': 'Lantern Walk', 'url': url}]}
@@ -117,7 +135,7 @@ class FunRegressions(Base):
         self.start('services.fun._read_days', return_value={'adult': [{'date': str(SATURDAY), 'rows': [], 'hidden': True}]})
         no_window = self.fun.suggest(self.adult, when='today', who='me')
         self.assertIsNone(no_window['batch'])
-        self.assertEqual(no_window['message'], 'I could not find a free window for that time.')
+        self.assertEqual(no_window['message'], 'I could not find a free window on Saturday, December 19.')
 
     def test_everyone_and_named_driver_only_adult_share_a_window(self):
         from services import agent_tools_v2

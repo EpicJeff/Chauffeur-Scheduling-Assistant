@@ -2,7 +2,7 @@
 import json
 import logging
 import re
-from datetime import date
+from datetime import date, datetime
 from functools import partial
 from services import app_cards, built_cards, rich_parts
 
@@ -35,14 +35,15 @@ def _is_drive_ask(text):
         r"|\b(?:leave by|departure time|prep[- ]kit)\b", text))
 
 
-def _whole_day_ask(ask):
-    week = r'(?:(?:this |next |our |the (?:family )?|family )?week)'
-    day = (rf'(?:today|tomorrow|tonight|{week}|(?:the |our |family )?day'
+def _whole_day_ask(ask, *, personal=False):
+    my = 'my |' if personal else ''
+    week = rf'(?:(?:{my}this |next |our |the (?:family )?|family )?week)'
+    day = (rf'(?:today|tomorrow|tonight|{week}|(?:{my}the |our |family )?day'
            r'|(?:(?:this|next) )?(?:mon|tues|wednes|thurs|fri|satur|sun)day)')
     schedule = r'(?:the |our |family |the family )?(?:schedule|calendar|agenda)'
     text = ' '.join((ask or '').casefold().replace('’', "'").split()).rstrip('?!.,')
     return bool(re.fullmatch(
-        rf"(?:what(?:'s| is) (?:on |happening |planned )*|what do we have (?:on |planned )?){day}"
+        rf"(?:what(?:'s| is) (?:on |happening |planned )*|what do (?:we|i) have (?:on |planned )?){day}"
         rf"|(?:what does {day} look like|how does {day} look)"
         rf"|show (?:me |us )?{week}"
         rf"|(?:what(?:'s| is) (?:on )?|show (?:me |us )?){schedule}(?:(?: for| on)? {day})?",
@@ -80,25 +81,28 @@ def _event_read_failed(title, reply, ask):
                       r"(?:on|in) (?:the |your |my |our )?(?:calendar|schedule))\b)")
     failed = r"(?:couldn't|can't|could not|cannot|unable to|didn't|did not|don't|do not)"
     lookup = r"(?:find|see|look up|check|read|load|access|pull up|retrieve|have)"
-    locations = []
+    denials = list(re.finditer(
+        rf"\b(?:{failed} {lookup} (?:a |an |the |that |your |my |our |any )?|"
+        rf"(?:there (?:is|are|were)|there's) no )(?P<subject>[\w' -]+?){end_of_subject}", text))
+    located = False
     start = 0
     for boundary in re.finditer(r'[.!?;]|\bbut\b|$', text):
         end = boundary.start()
         clause = text[start:end]
+        for denial in reversed(denials):
+            if start <= denial.start() < end:
+                clause = clause[:denial.start() - start] + ' ' + clause[denial.end() - start:]
         if (not re.search(rf'\b{failed}\b', clause)
                 and (_title_in_reply(title, clause)
                      or re.search(r"\b(?:it|that)(?:'s| is| starts| takes place)\b", clause))
                 and (_CLOCK_TIME.search(clause) or re.search(rf'\b{day}\b|\b\d{{4}}-\d{{2}}-\d{{2}}\b'
                                                             r'|\b(?:at|in) (?!the calendar|the schedule)\w+', clause))):
-            locations.append((start, end))
+            located = True
         start = boundary.end()
-    for missing in re.finditer(
-            rf"\b(?:{failed} {lookup} (?:a |an |the |that |your |my |our |any )?|"
-            rf"(?:there (?:is|are|were)|there's) no )(?P<subject>[\w' -]+?){end_of_subject}", text):
+    for missing in denials:
         subject = missing['subject']
         if re.fullmatch(event_words, subject):
             return True
-        located = any(not start <= missing.start() < end for start, end in locations)
         if subject in ('it', 'that', 'anything'):
             if not located:
                 return True
@@ -352,7 +356,13 @@ def _calendar_plan(args, viewer):
         return app_cards.message_card('plan_day', {'date': params['date']})
 
 
-def settle_day_card(card, results, viewer):
+def _can_read_family_days(viewer):
+    from services import scope
+    from services.agent_router import _is_admin_member
+    return _is_admin_member(viewer) and scope.can_see(viewer, 'calendar.events')
+
+
+def settle_day_card(card, results, viewer, *, ask=None):
     """Apply day-read visibility and scope to cards selected by the model."""
     if not card:
         return None
@@ -364,6 +374,13 @@ def settle_day_card(card, results, viewer):
            and result.get('status') == 'error' and result.get('message') == HIDDEN_DAY_MESSAGE
            for signature, result in results.items()):
         return None
+    params = card['params']
+    if viewer and _whole_day_ask(ask, personal=True) and re.search(r'\bweek\b', ask, re.I):
+        words = (ask or '').casefold()
+        if re.search(r'\b(?:our|the family|family week)\b', words) and _can_read_family_days(viewer):
+            return {**card, **app_cards.message_card('day', {**params, 'scope': 'family'})}
+        if re.search(r'\bmy\b', words) or not _can_read_family_days(viewer):
+            return {**card, **app_cards.message_card('day', {k: v for k, v in params.items() if k != 'scope'})}
     if card.get('params', {}).get('scope') != 'family' or not viewer:
         return card
     own_days = False
@@ -389,7 +406,85 @@ def settle_day_card(card, results, viewer):
     return card
 
 
-def from_results(results, viewer, *, ask=None, reply=None):
+def day_summary(card, ask, viewer):
+    """Describe a whole day or week from the calendar projection its card reads."""
+    from services import day_range
+
+    if not card or card.get('card') != 'day' or not _whole_day_ask(ask, personal=True):
+        return None
+    if re.search(r'\btonight\b', ask, re.I):
+        return None
+    today = date.today()
+    params = card['params']
+    through = params.get('through')
+    family = params.get('scope') == 'family'
+    if family and not _can_read_family_days(viewer):
+        return None
+    try:
+        start = app_cards._day(params['date'], today)
+        end = date.fromisoformat(through) if through else start
+        if family:
+            days = day_range.family_days(start, end, viewer=viewer)['days']
+        else:
+            days = day_range.member_days(viewer['id'], start, end, viewer=viewer)['days']
+    except Exception:
+        _log.warning('Could not summarize the attached day card.', exc_info=True)
+        return None
+    if len(days) != (end - start).days + 1 or any(
+            day.get('unavailable') or day.get('hidden') or day.get('no_calendar') for day in days):
+        return None
+
+    rows = []
+    lead_date = None
+    now = datetime.now()
+    for day in days:
+        for row in day['rows']:
+            # The week card leaves today's earlier timed rows out of its list.
+            if through and day['date'] == str(today) and not row['all_day'] and row['state'] != 'active':
+                finish = day_range._local_stamp(row.get('end') or row.get('start'))
+                if row['state'] in ('past', 'completed', 'done') or (finish and finish < now):
+                    continue
+            if not rows:
+                lead_date = day['date']
+            rows.append(row)
+    label = start.strftime('%A')
+    if through:
+        label = 'next week' if re.search(r'\bnext week\b', ask, re.I) else 'this week'
+    elif start == today:
+        label = 'today'
+    elif (start - today).days == 1 and re.search(r'\btomorrow\b', ask, re.I):
+        label = 'tomorrow'
+    if not rows:
+        return f'Nothing scheduled {label}.'
+    noun = 'thing' if len(rows) == 1 else 'things'
+    if through:
+        prefix = (f'The family has {len(rows)} {noun} {label}' if family
+                  else f'Your week has {len(rows)} {noun}')
+        lead = rows[0]
+        drawn_day = date.fromisoformat(lead_date)
+        offset = (drawn_day - today).days
+        lead_day = {0: ' today', 1: ' tomorrow'}.get(offset)
+        if lead_day is None:
+            lead_day = f" on {drawn_day:%A}"
+    else:
+        prefix = f'{len(rows)} {noun} {label}'
+        lead = next((row for row in rows if not row.get('all_day') and row.get('start_label')), rows[0])
+        lead_day = ''
+    beginning = f'{prefix}, starting with '
+    time_label = f" at {lead['start_label']}" if lead.get('start_label') and not lead.get('all_day') else ''
+    if through and time_label:
+        lead_start = day_range._local_stamp(lead.get('start'))
+        if not lead_start or lead_start.date() != drawn_day:
+            time_label = ''
+    ending = f'{lead_day}{time_label}.'
+    title = ' '.join(lead['title'].split())
+    available = 159 - len(beginning) - len(ending)
+    if len(title) > available:
+        title = title[:available - 1].rstrip() + '…'
+    return beginning + title + ending
+
+
+def from_results(results, viewer, *, ask=None, reply=None, allow_empty_day=False):
     from services.agent_router import _is_admin_member, _may_show_card
     if not _may_show_card(viewer):
         return None
@@ -430,7 +525,9 @@ def from_results(results, viewer, *, ask=None, reply=None):
     field = _ROWS.get(name)
     if field:
         rows = result.get(field)
-        if not isinstance(rows, list) or not rows or not all(isinstance(row, dict) for row in rows):
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            return None
+        if not rows and not (allow_empty_day and name == 'get_calendar_events' and _whole_day_ask(ask)):
             return None
     if name == 'get_shopping_list_items' and (not isinstance(result.get('items'), list)
             or not all(isinstance(row, dict) for row in result['items'])):

@@ -22,6 +22,13 @@
         fun: { title: 'Something fun', icon: '✨', view: 'myday' },
     };
 
+    const SUGGESTION_WHY = {
+        idea: 'an idea for you all',
+        memory: 'from your photos',
+        celebration: 'worth celebrating',
+        followup: 'after your plan',
+    };
+
     const CHIPS = [
         { label: 'My day', ask: 'My day' },
         { label: "Who's driving", ask: "Who's driving" },
@@ -72,8 +79,13 @@
     let recent = [];
     let keptCards = [];
     let readyBoards = [];
+    let homeSuggestion = null;
+    let suggestionOpenSeq = 0;
+    let lastSuggestionOpen = 0;
+    let dismissedSuggestionIds = new Set();
     let pendingGreetingRedraw = false;
     let pendingGreetingLead = false;
+    let pendingGreetingPreserve = false;
     let waitingRecheck = null;
     let waitingRecheckAgain = false;
     let lastWaitingRecheck = -Infinity;
@@ -307,7 +319,21 @@
         host.replaceChildren(wrap);
     }
 
-    function attachCatalogInto(host, card, params, explicitTitle, note, { preferSummary = true } = {}) {
+    function funSuggestionOptions(card, suggestion) {
+        if (card === 'fun' && suggestion) {
+            return { fromSuggestion: true, onActed: suggestionActed(suggestion) };
+        }
+    }
+
+    function mountCatalogDetails(card, host, params, suggestion) {
+        const opts = funSuggestionOptions(card, suggestion);
+        if (opts && typeof window.PwaFun?.mount === 'function') {
+            return window.PwaFun.mount(host, params, opts);
+        }
+        return window.PwaCards?.mount?.(card, host, params);
+    }
+
+    function attachCatalogInto(host, card, params, explicitTitle, note, { preferSummary = true, suggestion } = {}) {
         const empty = () => {
             unmountCard();
             renderFallbackCard(host, card, params, explicitTitle, note);
@@ -315,19 +341,25 @@
         host.addEventListener('pwa-card-empty', empty);
         let restore = null;
         let usedSummary = false;
-        if (preferSummary && window.PwaCards && typeof window.PwaCards.summary === 'function') {
-            try { restore = window.PwaCards.summary(card, host, params || {}); }
-            catch (e) { console.error('PwaHome summary failed', e); restore = null; }
+        if (preferSummary) {
+            try {
+                const opts = funSuggestionOptions(card, suggestion);
+                if (opts && typeof window.PwaFun?.summary === 'function') {
+                    restore = window.PwaFun.summary(host, params || {}, opts);
+                } else if (typeof window.PwaCards?.summary === 'function') {
+                    restore = window.PwaCards.summary(card, host, params || {});
+                }
+            } catch (e) { console.error('PwaHome summary failed', e); restore = null; }
             if (typeof restore === 'function') usedSummary = true;
         }
-        if (typeof restore !== 'function' && window.PwaCards && typeof window.PwaCards.mount === 'function') {
-            try { restore = window.PwaCards.mount(card, host, params || {}); }
+        if (typeof restore !== 'function') {
+            try { restore = mountCatalogDetails(card, host, params || {}, suggestion); }
             catch (e) { console.error('PwaHome mount failed', e); restore = null; }
             usedSummary = false;
         }
         if (typeof restore === 'function') {
             activeIsSummary = usedSummary;
-            activeMountMeta = { host, card, params: params || {}, explicitTitle, note };
+            activeMountMeta = { host, card, params: params || {}, explicitTitle, note, suggestion };
             activeRestore = () => {
                 host.removeEventListener('pwa-card-empty', empty);
                 activeIsSummary = false;
@@ -341,9 +373,9 @@
         return false;
     }
 
-    function mountCatalogCard(host, card, params, explicitTitle, note) {
+    function mountCatalogCard(host, card, params, explicitTitle, note, suggestion) {
         unmountCard();
-        return attachCatalogInto(host, card, params, explicitTitle, note, { preferSummary: true });
+        return attachCatalogInto(host, card, params, explicitTitle, note, { suggestion });
     }
 
     function houseSegmentFor(card, params) {
@@ -385,6 +417,9 @@
         if (activeCard.card === 'built_card') {
             return (activeCard.builtCard && activeCard.builtCard.header && activeCard.builtCard.header.title)
                 || activeCard.title || 'Card';
+        }
+        if (activeCard.card === 'suggestion') {
+            return activeCard.title || 'From Argyle';
         }
         return cardMeta(activeCard.card).title;
     }
@@ -707,10 +742,9 @@
             };
             sheetBody.addEventListener('pwa-card-empty', onEmpty);
             let fullRestore = null;
-            if (window.PwaCards && typeof window.PwaCards.mount === 'function') {
-                try { fullRestore = window.PwaCards.mount(summaryMeta.card, sheetBody, summaryMeta.params || {}); }
-                catch (e) { console.error('PwaHome full mount failed', e); fullRestore = null; }
-            }
+            try {
+                fullRestore = mountCatalogDetails(summaryMeta.card, sheetBody, summaryMeta.params, summaryMeta.suggestion);
+            } catch (e) { console.error('PwaHome full mount failed', e); fullRestore = null; }
             if (typeof fullRestore === 'function') {
                 sheetRestore = () => {
                     sheetBody.removeEventListener('pwa-card-empty', onEmpty);
@@ -768,7 +802,7 @@
             if (sheetBody) sheetBody.replaceChildren();
             if (remountSummary && st.sourceHost && opened) {
                 attachCatalogInto(st.sourceHost, st.summaryMeta.card, st.summaryMeta.params,
-                    st.summaryMeta.explicitTitle, st.summaryMeta.note, { preferSummary: true });
+                    st.summaryMeta.explicitTitle, st.summaryMeta.note, { suggestion: st.summaryMeta.suggestion });
             }
         } else {
             window.PwaCardMounts?.retarget?.(sheetBody, st.sourceHost);
@@ -854,7 +888,7 @@
         if (activeCard.card === 'built_card' && activeCard.builtCard) {
             return { kind: 'built_card', card: activeCard.builtCard };
         }
-        if (activeCard.card && activeCard.card !== 'built_card') {
+        if (activeCard.card && activeCard.card !== 'built_card' && activeCard.card !== 'suggestion') {
             return { kind: 'card', card: activeCard.card, params: activeCard.params || {} };
         }
         return null;
@@ -892,7 +926,7 @@
 
     function syncAboutLine() {
         if (!root) return;
-        const show = mode !== 'listening' && !contextCleared && !!activeCard;
+        const show = mode !== 'listening' && !contextCleared && !!activeCard && activeCard.card !== 'suggestion';
         const bar = q('.ah-about');
         if (bar) bar.hidden = true;
         const aboutText = q('.ah-about-text');
@@ -1214,6 +1248,7 @@
     async function loadKeptCards(homeOpen = false) {
         if (!isAdultAllowed()) return [];
         const gen = epoch, owner = currentId();
+        const openSeq = homeOpen ? ++suggestionOpenSeq : 0;
         try {
             const res = await fetch(base() + (homeOpen ? 'api/me/argyle_home/open' : 'api/me/kept_cards'),
                 homeOpen ? {method:'POST'} : undefined);
@@ -1225,6 +1260,7 @@
                 const incoming = Array.isArray(data?.ready_boards) ? data.ready_boards : [];
                 if (incoming.some(board => !readyBoards.some(ready => ready.board_id === board.board_id))) {
                     pendingGreetingLead = true;
+                    pendingGreetingPreserve = false;
                 }
                 // The server announces each finish once. Keep unseen finishes,
                 // with this (newest-first) batch ahead of earlier batches.
@@ -1234,7 +1270,32 @@
                     seen.add(board.board_id);
                     return true;
                 });
-                if (incoming.length) {
+                let needRedraw = incoming.length > 0;
+                const incomingSuggestion = data && data.suggestion && typeof data.suggestion === 'object' && data.suggestion.id
+                    ? data.suggestion : null;
+                if (openSeq > lastSuggestionOpen && (incomingSuggestion || !suggestionBusy())) {
+                    lastSuggestionOpen = openSeq;
+                    const prev = homeSuggestion;
+                    const prevId = prev ? prev.id : null;
+                    const nextId = incomingSuggestion ? incomingSuggestion.id : null;
+                    const isSame = !!prevId && prevId === nextId;
+                    const wasDismissed = !!(nextId && dismissedSuggestionIds.has(nextId));
+                    const isNewLead = !!(incomingSuggestion && incomingSuggestion.lead && !wasDismissed
+                        && (!isSame || !prev.lead));
+                    const changed = prevId !== nextId
+                        || Boolean(prev && prev.lead) !== Boolean(incomingSuggestion && incomingSuggestion.lead)
+                        || JSON.stringify(prev) !== JSON.stringify(incomingSuggestion);
+                    homeSuggestion = incomingSuggestion;
+                    if (isNewLead) {
+                        pendingGreetingLead = true;
+                        pendingGreetingPreserve = false;
+                        needRedraw = true;
+                    } else if (changed) {
+                        if (!pendingGreetingLead) pendingGreetingPreserve = true;
+                        needRedraw = true;
+                    }
+                }
+                if (needRedraw) {
                     pendingGreetingRedraw = true;
                     flushGreetingRedraw();
                 }
@@ -1243,6 +1304,17 @@
             renderRecentStrips();
         } catch (_) { /* offline keeps existing list */ }
         return keptCards;
+    }
+
+    function suggestionActed(suggestion) {
+        const gen = epoch;
+        return () => {
+            if (!live(gen)) return;
+            // Keep the mounted result, but retire it from the next candidate list.
+            // An open already in flight could still carry the previous suggestion.
+            lastSuggestionOpen = suggestionOpenSeq;
+            if (homeSuggestion?.id === suggestion.id) homeSuggestion = null;
+        };
     }
 
     function recheckWaiting({ force = false } = {}) {
@@ -1268,20 +1340,30 @@
         return waitingRecheck;
     }
 
+    function suggestionBusy() {
+        if (!root || !activeCard?.suggestion) return false;
+        const greetingHost = q('.ah-greeting-card-host');
+        const liveHost = (sheetState && sheetState.sourceHost === greetingHost) ? q('.ah-sheet-body') : greetingHost;
+        return !!(liveHost && liveHost.querySelector('[data-fun-plan], [data-fun-busy="1"]'));
+    }
+
     function atRest() {
         return opened && mode === 'greeting' && !sheetState && !inputFocused
-            && !(inlineListening || voiceLive || talkPending);
+            && !(inlineListening || voiceLive || talkPending)
+            && !suggestionBusy();
     }
 
     function flushGreetingRedraw() {
         if (!pendingGreetingRedraw || !atRest()) return false;
+        const preserve = pendingGreetingPreserve && !pendingGreetingLead;
         if (pendingGreetingLead) {
             greetingBare = false;
             greetingIdx = 0;
         }
         pendingGreetingRedraw = false;
         pendingGreetingLead = false;
-        renderGreeting();
+        pendingGreetingPreserve = false;
+        renderGreeting({ preserveCard: preserve });
         return true;
     }
 
@@ -1426,6 +1508,7 @@
             beatText: entry.beatText || instantBeatText(entry.card, entry.params),
             offer: entry.offer || null,
             messageId: entry.messageId || null,
+            suggestion: entry.suggestion,
         });
     }
 
@@ -1476,7 +1559,7 @@
         for (const entry of recent) ordered.push(entry);
 
         for (const entry of ordered) {
-            if (!entry) continue;
+            if (!entry || entry.card === 'suggestion') continue;
             if (entry.keptId && seenKept.has(entry.keptId)) continue;
             const key = entry.key || candidateKey(entry);
             if (seenKeys.has(key)) continue;
@@ -1578,6 +1661,9 @@
 
     function greetingWhyReason(candidate) {
         if (!candidate) return 'your day';
+        if (candidate.suggestion && SUGGESTION_WHY[candidate.suggestion.kind]) {
+            return SUGGESTION_WHY[candidate.suggestion.kind];
+        }
         if (candidate.card === 'built_card') return String(candidate.why || 'Argyle noticed something');
         const why = String(candidate.why || '');
         if (why.startsWith("You're on the road to ")) return 'drive underway';
@@ -1627,7 +1713,7 @@
         scheduleScrollFades();
     }
 
-    function renderGreeting() {
+    function renderGreeting({ preserveCard = false, preferredKey = null } = {}) {
         if (!root) return;
         if (greetingBare) {
             renderBareGreeting();
@@ -1636,7 +1722,7 @@
         const { rows, needs, clockOpts } = collectBriefInputs();
         const now = new Date();
         let allCandidates = typeof pwaGreetingCandidates === 'function'
-            ? pwaGreetingCandidates({ rows, needs, readyBoards }, now)
+            ? pwaGreetingCandidates({ rows, needs, readyBoards, suggestion: homeSuggestion }, now)
             : [{ card: 'day', params: { date: 'today' }, why: 'Your day' }];
         if (!allCandidates.length) {
             allCandidates = [{ card: 'day', params: { date: 'today' }, why: 'Your day' }];
@@ -1650,13 +1736,20 @@
             renderBareGreeting();
             return;
         }
+        const prevKey = activeCard ? candidateKey(activeCard) : null;
+        const wantedKey = preferredKey || (preserveCard ? prevKey : null);
+        if (wantedKey) {
+            const keptIdx = greetingCandidates.findIndex(c => candidateKey(c) === wantedKey);
+            if (keptIdx >= 0) greetingIdx = keptIdx;
+        }
         if (greetingIdx >= greetingCandidates.length) greetingIdx = 0;
         const active = greetingCandidates[greetingIdx];
         const nextIdx = greetingCandidates.length > 1 ? (greetingIdx + 1) % greetingCandidates.length : -1;
         const runner = nextIdx >= 0 ? greetingCandidates[nextIdx] : null;
 
         const waitingLead = (active.card === 'needs_you' && needs.some(n => n.kind === 'mission_ask'))
-            || (active.card === 'projects' && readyBoards.some(b => b.board_id === active.params?.board_id));
+            || (active.card === 'projects' && readyBoards.some(b => b.board_id === active.params?.board_id))
+            || !!active.suggestion;
         const summary = !waitingLead && greetingIdx === 0 && dismissedGreetingKeys.size === 0 ? briefLine(rows, needs, clockOpts) : '';
         const me = currentMember();
         const greet = typeof pwaGreeting === 'function'
@@ -1678,7 +1771,9 @@
             const isBuiltRunner = runner.card === 'built_card';
             const rMeta = isBuiltRunner
                 ? { title: (runner.builtCard && runner.builtCard.header && runner.builtCard.header.title) || 'Insight', icon: '✨' }
-                : cardMeta(runner.card);
+                : runner.card === 'suggestion'
+                    ? { title: runner.suggestion?.title || (runner.suggestion?.kind === 'followup' ? 'After your plan' : 'From Argyle'), icon: '✨' }
+                    : cardMeta(runner.card);
             hint.hidden = false;
             hint.textContent = `${rMeta.title} ›`;
         } else {
@@ -1695,7 +1790,6 @@
         dots.hidden = true;
 
         const greetingHost = q('.ah-greeting-card-host');
-        const prevKey = activeCard ? candidateKey(activeCard) : null;
         const nextKey = candidateKey(active);
         const sheetOpenForGreeting = !!(sheetState && sheetState.sourceHost === greetingHost);
         const liveHost = sheetOpenForGreeting ? q('.ah-sheet-body') : greetingHost;
@@ -1731,9 +1825,44 @@
                     redrawActiveBuiltCard();
                 }
             }
+        } else if (active.card === 'suggestion' && active.suggestion) {
+            const title = active.suggestion.title
+                || (active.suggestion.kind === 'followup' ? 'After your plan' : 'From Argyle');
+            if (!sameMounted) {
+                unmountCard();
+                let cleanup = null;
+                if (window.PwaFun && typeof window.PwaFun.note === 'function') {
+                    try {
+                        cleanup = window.PwaFun.note(greetingHost, active.suggestion, {
+                            onAnswered: suggestionActed(active.suggestion),
+                            openChannel: (chId, chObj, msgId) => {
+                                openFullApp('messages');
+                                if (typeof window.openChannel === 'function') {
+                                    return window.openChannel(chId, chObj || null, msgId || null);
+                                }
+                            },
+                        });
+                    } catch (e) { console.error('PwaHome suggestion note failed', e); cleanup = null; }
+                }
+                if (typeof cleanup === 'function') {
+                    activeRestore = cleanup;
+                }
+            }
+            activeCard = {
+                key: nextKey,
+                card: 'suggestion',
+                params: active.params || {},
+                title,
+                tileTitle: title,
+                why: active.why,
+                whyReason,
+                suggestion: active.suggestion,
+                offer: null,
+            };
         } else {
             if (!sameMounted) {
-                mountCatalogCard(greetingHost, active.card, active.params, cardLabel(active.card, active.params), active.why);
+                mountCatalogCard(greetingHost, active.card, active.params, cardLabel(active.card, active.params),
+                    active.why, active.suggestion);
             }
             activeCard = {
                 key: nextKey,
@@ -1743,6 +1872,7 @@
                 tileTitle: cardTileTitle(active.card, active.params),
                 why: active.why,
                 whyReason,
+                suggestion: active.suggestion || null,
                 offer: active.offer || null,
             };
         }
@@ -1766,6 +1896,7 @@
     }
 
     function pushRecent(entry) {
+        if (!entry || entry.card === 'suggestion') return;
         const key = entry.key || (typeof pwaCardKey === 'function'
             ? pwaCardKey(entry.card, entry.params)
             : `${entry.card}|${JSON.stringify(entry.params || {})}`);
@@ -1838,7 +1969,7 @@
 
     function showCatalogAnswer({
         card, params, title, prompt, beatLabel = '', beatText,
-        offer = null, messageId = null, preserveContextCleared = false,
+        offer = null, messageId = null, preserveContextCleared = false, suggestion = null,
     }) {
         clearAnswerArea();
         setMode('answer');
@@ -1849,7 +1980,7 @@
         q('.ah-card-dismiss').hidden = false;
         const host = q('.ah-card-host');
         host.hidden = false;
-        mountCatalogCard(host, card, params, title || cardLabel(card, params));
+        mountCatalogCard(host, card, params, title || cardLabel(card, params), undefined, suggestion);
         const key = typeof pwaCardKey === 'function' ? pwaCardKey(card, params) : card;
         activeCard = {
             key,
@@ -1860,6 +1991,7 @@
             beatText,
             offer: offer || null,
             messageId: messageId || null,
+            ...(suggestion && { suggestion }),
         };
         if (!preserveContextCleared) {
             contextCleared = false;
@@ -2036,10 +2168,22 @@
         const dismissed = activeCard;
         if (dismissed) {
             if (!dismissed.key) dismissed.key = candidateKey(dismissed);
-            lastDismissed = dismissed;
+            if (dismissed.suggestion && dismissed.suggestion.id && !dismissedSuggestionIds.has(dismissed.suggestion.id)) {
+                dismissedSuggestionIds.add(dismissed.suggestion.id);
+                try {
+                    fetch(base() + 'api/fun/offers/' + encodeURIComponent(dismissed.suggestion.id) + '/dismiss', {
+                        method: 'POST',
+                    }).catch(() => {});
+                } catch (_) { /* silent */ }
+            }
+            if (dismissed.card !== 'suggestion') {
+                lastDismissed = dismissed;
+                if (wasGreeting) {
+                    pushRecent(dismissed);
+                }
+            }
             if (wasGreeting) {
                 dismissedGreetingKeys.add(candidateKey(dismissed));
-                pushRecent(dismissed);
             }
         }
         retireDmTurn();
@@ -2791,6 +2935,7 @@
             openCardSheet(host);
         };
         q('.ah-greeting-card-host').addEventListener('click', event => onCardHostClick(q('.ah-greeting-card-host'), event));
+        q('.ah-greeting-card-host').addEventListener('pwa-fun-idle', () => queueMicrotask(flushGreetingRedraw));
         q('.ah-card-host').addEventListener('click', event => {
             if (!activeCard && event.target && event.target.closest('button')) {
                 const gen = epoch, reqTurn = turn;
@@ -2869,7 +3014,7 @@
         const advanceGreeting = step => {
             if (greetingCandidates.length < 2) return;
             greetingIdx = (greetingIdx + step + greetingCandidates.length) % greetingCandidates.length;
-            renderGreeting();
+            renderGreeting({ preferredKey: candidateKey(greetingCandidates[greetingIdx]) });
         };
         q('.ah-runner-hint').addEventListener('click', () => advanceGreeting(1));
         q('.ah-carousel-peek').addEventListener('click', () => advanceGreeting(1));
@@ -3015,9 +3160,14 @@
         turn++;
         greetingIdx = 0;
         dismissedGreetingKeys.clear();
+        dismissedSuggestionIds.clear();
         readyBoards = [];
+        homeSuggestion = null;
+        suggestionOpenSeq = 0;
+        lastSuggestionOpen = 0;
         pendingGreetingRedraw = false;
         pendingGreetingLead = false;
+        pendingGreetingPreserve = false;
         lastWaitingRecheck = -Infinity;
         greetingBare = false;
         preListenMode = 'greeting';
@@ -3099,6 +3249,9 @@
         contextCleared = false;
         queryLanded = false;
         dismissedGreetingKeys.clear();
+        dismissedSuggestionIds.clear();
+        homeSuggestion = null;
+        pendingGreetingPreserve = false;
         greetingBare = false;
         syncAboutLine();
         delete document.documentElement.dataset.pwaHome;

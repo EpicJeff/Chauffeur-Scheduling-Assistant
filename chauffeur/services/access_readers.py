@@ -9,6 +9,10 @@ CLASSES = ('4.1-signed-in', '4.2-conversation', '4.3-channel', '4.4-engine', '4.
 R, P, T, F = 'route', 'route-prefix', 'tool', 'reader'
 
 READERS = [
+    ((R, 'POST', '/api/me/argyle_home/open'), '4.1-signed-in', ('project', 'program'),
+     'grown-ups; channel read and message visibility; household projects and shared-screen milestones'),
+    ((R, 'POST', '/api/fun/{idea_id}/after'), '4.1-signed-in', (), 'grown-up author or participant'),
+    ((R, 'POST', '/api/fun/offers/{offer_id}/dismiss'), '4.1-signed-in', (), 'grown-up viewer only'),
     *[((R, method, path), 'NONE', (), 'local map geometry; auth PARENTS like stage preferences; no piece words')
       for method,path in [('GET','/api/house/twin/neighbourhood'),
                           ('POST','/api/house/twin/neighbourhood/refresh'),

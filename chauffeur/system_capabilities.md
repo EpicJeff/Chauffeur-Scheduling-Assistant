@@ -1,6 +1,26 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1231 (2026-12-27).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1233 (2026-12-27).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1233 (2026-12-27, Python and jsdom tests, demo pictures in Chromium at 390 and 360 px light and dark; NOT live-checked with a real model, NOT device-verified): Argyle brings it up, and day answers match their card.**
+
+Design `docs/design/argyle-joy-and-character.md` piece 3, contracts in `docs/design/argyle-joy-and-character-plan.md`, pinned by `tests/test_fun_offers_contract.py`.
+
+- **One suggestion for the household.** `services/fun_offers.py` looks once a day, between 07:00 and 21:00, and may bring up one thing on Argyle home for parents and adults: an idea for an open stretch, a photo from this week in an earlier year, something worth celebrating, or "How was it?" after a planned idea. Nothing on packed or hard days. It ends after three days, when its time starts, or when someone acts on it.
+- **Where it sits.** First seen, it leads home for ten minutes; after that it sits behind the next thing. It comes forward only at rest, never while someone types, talks, reads or has a sheet open. Swiping it away dismisses it for that person only.
+- **What it opens.** An idea is the fun card with Plan it, Not for us and Save. A memory shows the photo and opens its chat, only for people who can read that chat. A follow-up takes Loved it, Fine or Not again.
+- **Settings.** Bring up ideas, how many a week (1 to 7) and Photo memories, for parents, in Mind and at the foot of Something fun.
+- **Day and week answers.** In Argyle's private chat a whole-day or whole-week ask gets one short sentence built from the rows its card draws. "Tonight" keeps Argyle's own answer. Members without Argyle home keep the full typed reply. Ignored, suppressed and cancelled events stay out of `get_calendar_events`; a title search still finds one and says its state. "Our week" draws the family week, "my week" the personal one.
+- **Fun or a place.** Asking to find a kind of shop, restaurant or place uses `search_places`; open activity asks use `fun`. "We're bored" before 08:00 or from 21:00 looks at the next morning. Reasons that mention ages, head counts or roles are dropped.
+
+**v2.499.1232 (2026-12-27, node tests in the neighbourhood types and view gates, seen failing on the old code first; manager look in Chrome at `raised_ranch_b` on the demo slope before and after; NOT device-verified): neighbour garages take the downhill side.**
+
+- **What changed.** A neighbour with a garage off to one side is drawn plain or mirrored to match its map outline. When both ways fit about equally well (outline errors within .05), the garage now goes to the end with the lower ground, so rising ground no longer buries its door. Applies to traced houses and to kit houses with a garage part.
+- **What keeps the old choice.** An outline that clearly fits one way, no garage, a garage within 2 ft of the house's centre, less than 1 ft between the two ends, or a flip that would push a wall more than 2 ft further past the map outline. A house whose outline forces the garage uphill can still have a partly buried door.
+- **Unchanged.** A house still sits at the lowest ground under its outline, and which style and plan it gets does not change.
+- **Editing the ground.** A ground edit rebuilds the detailed houses only when it moves the ground at one of the garage spots compared (to .05 ft) or at the yard's edge. An edit inside the yard keeps them as they are.
+- **A plan that cannot be stretched** leaves only its own house as a plain shell; the other neighbours keep their detail.
+- **Cost.** At most two ground samples per lot. No added draws; a plan used both ways round keeps a second copy of its geometry.
 
 **v2.499.1231 (2026-12-27, node tests incl. a new mid-century gate, template-set, wall-coverage, roof-drainage, coplanar and gable-detail gates over every traced template, plus template street bakes; manager look in Chrome on the demo street against the source photos; NOT device-verified): two mid-century neighbours traced from real houses.**
 

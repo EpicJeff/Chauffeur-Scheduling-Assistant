@@ -259,7 +259,12 @@ def set_state(project_id, state, actor):
             return _error('You cannot change this project')
         if state not in STATES:
             return _error('Choose active, paused, done or dropped')
-        storage.update_project(project_id, {'state': state})
+        changes = {'state': state}
+        if state == 'done' and project.get('state') != 'done':
+            changes['finished_at'] = time.time()
+        elif state != 'done' and project.get('finished_at') is not None:
+            changes['finished_at'] = None
+        storage.update_project(project_id, changes)
         if state in ('paused', 'done', 'dropped'):
             stop_work(project_id)
         elif state == 'active':

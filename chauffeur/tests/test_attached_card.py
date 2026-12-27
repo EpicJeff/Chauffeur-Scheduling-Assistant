@@ -57,14 +57,15 @@ class AttachedCardTests(unittest.TestCase):
         self.assertEqual(legacy['parts'][0]['items'][0]['text'], 'Old Cafe (0.5 mi)')
 
     def run_read(self, result, *, name='get_calendar_events', source='family', at_panel=False, actor=None, calls=None,
-                 message='Swimming is at 5:00 PM.', args=None, results=None, ask='Tell me about this.', history=None):
+                 message='Swimming is at 5:00 PM.', args=None, results=None, ask='Tell me about this.', history=None,
+                 personal_dm=False, model=None):
         replies = [{'tool_calls': calls or [{'name': name, 'arguments': args if args is not None else {
             'start_date': '2026-12-10', 'end_date': '2026-12-10'}}]}, {'message': message}]
         handlers = ('get_calendar_events', 'get_drive_digest', 'get_tonights_plate', 'suggest_dinner',
                     'board_view', 'get_days', 'list_chores', 'get_shopping_list_items', 'list_open_findings',
                     'get_weather', 'get_week_dinners', 'get_household_status', 'list_projects')
         with ExitStack() as stack:
-            stack.enter_context(patch.object(router, 'call_gemma_with_fallback', side_effect=replies))
+            stack.enter_context(patch.object(router, 'call_gemma_with_fallback', side_effect=model or replies))
             # Keep the real execute_tool -> handle_search_places envelope.
             stack.enter_context(patch('services.maps.search_places',
                                       return_value=(results or {}).get('search_places', result).get('results', [])))
@@ -73,7 +74,111 @@ class AttachedCardTests(unittest.TestCase):
                 stack.enter_context(patch.object(tools, handler, return_value=value))
                 stack.enter_context(patch.object(router, handler, return_value=value, create=True))
             return router.process_agent_request(ask, source=source, history=history,
-                acting_member=actor or self.actor, at_panel=at_panel)
+                acting_member=actor or self.actor, at_panel=at_panel, personal_dm=personal_dm)
+
+    def test_place_lookup_recovers_from_fun_and_draws_the_list(self):
+        replies = iter([
+            {'tool_calls': [{'name': 'fun', 'arguments': {'about': 'pizza'}}]},
+            {'tool_calls': [{'name': 'search_places', 'arguments': {'query': 'pizza'}}]},
+            {'message': 'I found Invented Pizza.'},
+        ])
+        with patch('services.fun.suggest') as suggest:
+            answer = self.run_read(self.built_reads()['search_places'], model=replies, personal_dm=True,
+                                   ask='Find a pizza place nearby and show the choices on a card')
+        suggest.assert_not_called()
+        self.assertEqual(answer['card']['parts'][0]['type'], 'list')
+
+    def test_day_summary_uses_the_card_rows_on_home(self):
+        day = datetime.date.today().isoformat()
+        actor = {**self.actor, 'argyle_home': True}
+        args = {'start_date': day, 'end_date': day}
+        result = {'status': 'success', 'events': [{'title': 'Extra demo event'}]}
+        card_rows = [{'date': day, 'rows': [
+            {'title': 'Demo holiday', 'all_day': True, 'start_label': ''},
+            {'title': 'Demo swim', 'start_label': '9:30 AM'},
+        ]}]
+        model_text = 'Demo swim ends at 10:30 AM. Extra demo event is at noon.'
+        with patch('services.day_range.family_days', return_value={'days': card_rows}):
+            answer = self.run_read(result, args=args, ask="What's on today?", actor=actor,
+                                   personal_dm=True, message=model_text)
+            self.assertEqual(answer['card']['params']['scope'], 'family')
+            self.assertEqual(answer['message'], '2 things today, starting with Demo swim at 9:30 AM.')
+            for ask, personal_dm, at_panel in (
+                    ("What's on today? Where is it?", True, False),
+                    ("What's on tonight?", True, False),
+                    ("What do we have tonight?", True, False),
+                    ("What's planned tonight?", True, False),
+                    ("What's on today?", False, False), ("What's on today?", True, True)):
+                with self.subTest(ask=ask, personal_dm=personal_dm, at_panel=at_panel):
+                    answer = self.run_read(result, args=args, ask=ask, actor=actor, personal_dm=personal_dm,
+                                           at_panel=at_panel, message=model_text)
+                    self.assertEqual(answer['message'], model_text)
+                    if 'tonight' in ask:
+                        self.assertEqual(answer['card']['card'], 'day')
+        for flags, expected in (({}, 'Nothing scheduled today.'), ({'hidden': True}, model_text),
+                                ({'unavailable': True}, model_text)):
+            with patch('services.day_range.family_days', return_value={
+                    'days': [{'date': day, 'rows': [], **flags}]}):
+                answer = self.run_read(result, args=args, ask="What's on today?", actor=actor,
+                                       personal_dm=True, message=model_text)
+                self.assertEqual(answer['message'], expected)
+
+    def test_family_week_ask_sets_scope_even_after_an_own_read(self):
+        start = datetime.date.today() + datetime.timedelta(days=1)
+        end = start + datetime.timedelta(days=6)
+        args = {'start_date': str(start), 'end_date': str(end)}
+        calls = [{'name': 'get_days', 'arguments': args},
+                 {'name': 'show_card', 'arguments': {'card': 'day', 'line': 'Here is the week.',
+                  'params': {'date': str(start), 'through': str(end)}}}]
+        rows = [{'date': str(start + datetime.timedelta(days=n)), 'rows': []} for n in range(7)]
+        rows[0]['rows'] = [{'title': 'Demo swim', 'start_label': '9:30 AM', 'start': f'{start}T09:30:00'}]
+        actor = {**self.actor, 'argyle_home': True}
+        with patch('services.day_range.family_days', return_value={'days': rows}) as family_read:
+            answer = self.run_read({'days': rows}, calls=calls, actor=actor, personal_dm=True,
+                                   ask='What does our week look like?')
+        self.assertEqual(answer['card']['params']['scope'], 'family')
+        self.assertEqual(answer['message'], 'The family has 1 thing this week, starting with Demo swim tomorrow at 9:30 AM.')
+        family_read.assert_called_once_with(start, end, viewer=actor)
+        for ask in ('What does the family week look like?', 'Show family week'):
+            card = attached_cards.settle_day_card(message_card('day', calls[1]['arguments']['params']),
+                                                 {}, actor, ask=ask)
+            self.assertEqual(card['params']['scope'], 'family')
+        with patch('services.scope.can_see', return_value=False):
+            card = attached_cards.settle_day_card(message_card('day', calls[1]['arguments']['params']),
+                                                 {}, actor, ask='What does our week look like?')
+            self.assertNotIn('scope', card['params'])
+
+    def test_week_summary_uses_first_drawn_row_and_its_day(self):
+        start = datetime.date(2026, 12, 27)
+        end = start + datetime.timedelta(days=6)
+        card = message_card('day', {'date': str(start), 'through': str(end), 'scope': 'family'})
+        rows = [{'date': str(start + datetime.timedelta(days=n)), 'rows': []} for n in range(7)]
+        dentist = {'title': 'Dentist', 'all_day': False, 'start_label': '9:00 AM', 'state': 'upcoming',
+                   'start': f"{rows[4]['date']}T09:00:00"}
+        rows[4]['rows'] = [dentist]
+        holiday = {'title': 'Teacher day', 'all_day': True, 'state': 'upcoming'}
+        with patch('services.attached_cards.date', wraps=datetime.date) as clock, \
+                patch('services.day_range.family_days', return_value={'days': rows}):
+            clock.today.return_value = start
+            rows[1]['rows'] = [holiday]
+            self.assertEqual(attached_cards.day_summary(card, 'Show our week', self.actor),
+                             'The family has 2 things this week, starting with Teacher day tomorrow.')
+            rows[1]['rows'] = []
+            rows[2]['rows'] = [holiday]
+            self.assertEqual(attached_cards.day_summary(card, 'Show our week', self.actor),
+                             'The family has 2 things this week, starting with Teacher day on Tuesday.')
+            rows[2]['rows'] = []
+            self.assertEqual(attached_cards.day_summary(card, 'Show our week', self.actor),
+                             'The family has 1 thing this week, starting with Dentist on Thursday at 9:00 AM.')
+            rows[0]['rows'] = [{'title': 'Earlier', 'all_day': False, 'state': 'past'}, holiday]
+            self.assertIn('starting with Teacher day today.', attached_cards.day_summary(card, 'Show our week', self.actor))
+            rows[4]['rows'] = []
+            rows[0]['rows'] = [
+                {'title': 'Sleepover', 'start': '2026-12-26T21:00:00', 'end': '2026-12-27T09:00:00',
+                 'start_label': '9:00 PM', 'all_day': False, 'state': 'active'}
+            ]
+            self.assertEqual(attached_cards.day_summary(card, 'Show our week', self.actor),
+                             'The family has 1 thing this week, starting with Sleepover today.')
 
     def built_reads(self):
         return {
@@ -673,9 +778,11 @@ class AttachedCardTests(unittest.TestCase):
         event = {**self.event, 'title': 'Piano lesson'}
         for subject, reply in (
             ('conflicts', 'There are no conflicts. The piano lesson is Friday at 5:00 PM.'),
+            ('conflicts', 'There are no conflicts, and the piano lesson is Friday at 5:00 PM.'),
+            ('conflicts', 'The piano lesson is Friday at 5:00 PM, and there are no conflicts.'),
             ('homework', "I don't see any homework. The piano lesson is at 5:00 PM on Friday."),
         ):
-            with self.subTest(subject=subject):
+            with self.subTest(reply=reply):
                 card = attached_cards.from_results(
                     {'get_calendar_events:{}': {'events': [event]}}, self.actor,
                     ask=f'Is there any {subject} with the piano lesson on Friday?', reply=reply)
@@ -872,7 +979,7 @@ class AttachedCardTests(unittest.TestCase):
         days = {'status': 'success', 'days': [{}]}
         for calls, title, scope in (([own, show], 'Your week', None),
                                     ([own], 'Your week', None),
-                                    ([own, family, show], 'Family week', 'family')):
+                                    ([own, family, show], 'Your week', None)):
             with self.subTest(calls=calls):
                 answer = self.run_read(days, calls=calls, ask='What does my week look like?',
                                        results={'get_calendar_events': {'events': [self.event]}})
