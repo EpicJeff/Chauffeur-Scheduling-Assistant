@@ -154,6 +154,19 @@ def _may_show_card(member) -> bool:
             and not member.get('system') and member.get('role') != 'child')
 
 
+def _names_household_member(ask):
+    from services.storage import get_all_members
+    from services.voice_identity import voice_names
+
+    text = ' '.join(ask.casefold().split())
+    for member in get_all_members():
+        first = (member.get('name') or '').strip().partition(' ')[0].casefold()
+        if any(name and re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', text)
+               for name in voice_names(member) | {first}):
+            return True
+    return False
+
+
 DEFAULT_AGENT_MESSAGE = "I have processed your request."
 
 
@@ -240,7 +253,8 @@ def process_agent_request(user_prompt: str, context: Optional[Dict] = None, hist
                           focus_key: Optional[str] = None, voice_context=None,
                           proven: bool = False, device_id: Optional[str] = None,
                           at_panel: bool = False,
-                          style_member: Optional[Dict] = None, screen_context=None) -> Dict[str, Any]:
+                          style_member: Optional[Dict] = None, screen_context=None,
+                          personal_dm: bool = False) -> Dict[str, Any]:
     """
     Main entrypoint for the Agent Orchestrator.
     Decides whether to route to Gemma (tools) or Gemini (heavy lifting).
@@ -251,6 +265,8 @@ def process_agent_request(user_prompt: str, context: Optional[Dict] = None, hist
     the admin scheduling tools to parents/adults.
     style_member is chosen by the caller for personal conversations; None uses
     the household style, independently of acting_member.
+    personal_dm allows a short reply when a personal Argyle DM carries the card
+    with the details.
     propose_only=True runs the SAME rail with its acting tools switched off
     (see PROPOSE_ONLY_TOOLS): reads still run and propose_family_action still
     posts a card, everything else is refused before dispatch. Only the Mind's
@@ -474,8 +490,8 @@ CRITICAL INSTRUCTIONS FOR TRIP PLANNING:
         system_prompt += (f"\nSHARED SPEAKER. Identity level: {voice_context.level}. "
                           f"Named lens: {(lens or {}).get('name') or 'unknown'}. "
                           "For shared-schedule questions, resolve 'me/my' to that lens when present: "
-                          "'when do I leave', 'my drives', 'my day' call get_calendar_events or get_drive_digest "
-                          "with member_name set to the lens, never the whole household; "
+                          "'when do I leave' and 'my drives' use get_calendar_events or get_drive_digest; "
+                          "'my day' uses get_days. For each, set member_name to the lens, never the whole household; "
                           "it never supplies a sender identity or approval permission. "
                           "A spoken name or voice match is a lens, never authentication. "
                           "The server handles recognition greetings; answer without adding a greeting. "
@@ -676,13 +692,21 @@ sending or claiming, and never pass from_member/member_name for them.
             "neither fits this step, say so plainly in your message; an "
             "honest 'I can't do this without acting' is a real answer.\n")
 
+    system_prompt += (
+        "\nIn calendar and day answers, use the rows' start_label and end_label for times. Never use 24-hour times.\n"
+        "For places, give distance as returned in miles and use short_address to tell places with the same name apart. "
+        "Use these same labels in any composed card.\n")
+    if check_recorder is not None:
+        system_prompt += ("If check mode skipped a tool, say the check skipped it. "
+                          "Do not say it failed or that its work was done.\n")
     if source in ('family', 'pwa') and not at_panel and _may_show_card(acting_member):
         system_prompt += ("When you answer from one calendar, days, drives, chores, tonight's dinner, shopping or needs-you read, "
                           'say it in one sentence; the app shows its card with the rows.\n'
                           'Navigate / directions / take me to / drive to a place or event always ends with open_on_phone (target = matching event id, else address).\n')
         if _is_admin_member(acting_member):
             system_prompt += (
-                'My day / my schedule / what do I have: use get_days (member_name omitted or the asker); answer with only their items.\n'
+                'My day / my schedule / what do I have: use get_days (member_name omitted or the asker). '
+                'Mention only rows returned by get_days, in the reply and any composed card.\n'
                 "Today / Thursday / tomorrow without 'my', including 'what does today look like': use get_calendar_events with no member_name for the whole family; say whose each item is.\n"
                 "Who's driving today? For drive/driver asks only, use get_drive_digest and plan_day; drives and drivers belong on the Plan card. 'show my drives Friday' -> get_drive_digest with target_date Friday and member_name = the asker.\n")
 
@@ -1958,11 +1982,23 @@ sending or claiming, and never pass from_member/member_name for them.
             agent_message = ("I couldn't line this step up without doing it myself, "
                              "so I did nothing. It needs a person, or a differently "
                              "worded step.")
+        from services import attached_cards
         if (card is None and not ui_action and not device_action and source != 'voice'
                 and not at_panel and _may_show_card(acting_member)
                 and agent_message != DEFAULT_AGENT_MESSAGE and not schedule_dirty and not control_held):
-            from services import attached_cards
-            card = attached_cards.from_results(executed_results, acting_member, ask=asked)
+            card = attached_cards.from_results(executed_results, acting_member, ask=asked, reply=agent_message)
+        card = attached_cards.settle_day_card(card, executed_results, acting_member)
+        if personal_dm and source == 'family' and not at_panel and card and card.get('card') == 'chores':
+            for signature, result in executed_results.items():
+                if (signature.startswith('list_chores:') and isinstance(result, dict)
+                        and result.get('status') == 'success' and not result.get('error')
+                        and agent_message == result.get('message') and result.get('summary')
+                        and not re.search(r'\b(?:i|me|my|mine|he|she|they|his|her|hers|their|theirs|him|them)\b',
+                                          asked, re.IGNORECASE)
+                        and not _names_household_member(asked)):
+                    agent_message = result['summary']
+                    agent_spoken = None
+                    break
         return _finish({
             "status": "error" if agent_message == DEFAULT_AGENT_MESSAGE else "success",
             "message": ("I couldn't finish an answer to that request. Please try again."

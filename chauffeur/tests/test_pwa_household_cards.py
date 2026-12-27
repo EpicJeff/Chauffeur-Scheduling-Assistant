@@ -31,7 +31,7 @@ CARD: {id, icon, title, line, pills: [{text, tone}], faces: [memberId],
 
 RULINGS PINNED HERE
   - weekday names are FULL names ('Thursday'), from `today`, never the clock;
-    times are 12-hour h:mm with no AM/PM ('4:30').
+    times are 12-hour h:mm AM/PM ('4:30 PM') unless `use24h` is true.
   - tasks: "N due this week" counts open tasks dated tomorrow..today+6 AND
     today, never the overdue ones (those are named by "<title> is overdue");
     score = 3*past_due + 2*due_today + 1*(dated within the week, not overdue,
@@ -113,6 +113,7 @@ const OWN_PROGRAM = [{id: 'pgL', title: 'Learn piano', state: 'active', member_i
                       project_id: 'prL'}];
 const WIN_THU = {pg1: {start: '2026-11-05T16:30:00'}, pg2: {start: '2026-11-06T09:00:00'}};
 const WIN_TODAY = {pg1: {start: '2026-11-04T16:30:00'}};
+const WIN_NINE_PM = {pg1: {start: '2026-11-04T21:00:00'}};
 const winFor = (m) => (id) => m[id] || null;
 
 function inp(over) {
@@ -178,9 +179,10 @@ const CASES = {
   projects_window_raw_24h: () => cards(inp({projects: PROJECTS, programs: PROGRAMS, use24h: true,
     nextWindowFor: winFor({pg1: {date: '2026-11-05', time_start: '09:05', time_end: '10:00'}})})),
   projects_window_today: () => cards(inp({projects: PROJECTS, programs: PROGRAMS, nextWindowFor: winFor(WIN_TODAY)})),
+  projects_window_nine_pm: () => cards(inp({projects: PROJECTS, programs: PROGRAMS, nextWindowFor: winFor(WIN_NINE_PM)})),
   projects_window_raw: () => cards(inp({projects: PROJECTS, programs: PROGRAMS,
     nextWindowFor: winFor({pg1: {date: '2026-11-05', time_start: '16:30', time_end: '17:00'}})})),
-  chores_you_claimed: () => cards(inp({chores: [{id: 'c9', title: 'Unload the dishwasher', state: 'claimed', claimed_by: 'p1', claimed_by_name: 'Alex', eligible_member_ids: []}]})),
+  chores_you_claimed: () => cards(inp({chores: [{id: 'c9', title: 'Unload the dishwasher', state: 'claimed', claimed_by: 'p1', claimed_by_name: 'Robin', eligible_member_ids: []}]})),
   lead_two_with_shop_day: () => lead(inp({chores: DONE1, redemptions: [RD1], lists: LISTS,
     runs: {next: '2026-11-05'}, householdTasks: [T_OVERDUE]})),
   lead_two_with_overdue: () => lead(inp({chores: DONE1, redemptions: [RD1], lists: LISTS,
@@ -191,6 +193,7 @@ const CASES = {
   lead_one_thing: () => lead(inp({chores: DONE1})),
   lead_three_things: () => lead(inp({chores: [CHORES[4], CHORES[5]], redemptions: [RD1]})),
   lead_program_only: () => lead(inp({programs: [PROGRAMS[0]], nextWindowFor: winFor(WIN_TODAY)})),
+  lead_program_nine_pm: () => lead(inp({programs: [PROGRAMS[0]], nextWindowFor: winFor(WIN_NINE_PM)})),
   lead_program_tomorrow: () => lead(inp({projects: PROJECTS, programs: [PROGRAMS[0]], nextWindowFor: winFor(WIN_THU)})),
   lead_shop_today_only: () => lead(ADULT({lists: LISTS, runs: {next: TODAY}})),
   lead_overdue_adult: () => lead(ADULT({householdTasks: [T_OVERDUE]})),
@@ -343,7 +346,7 @@ def scenario_chores_line_and_pills():
     check(not any('to check' in t for t in _texts(a)) and all(p['tone'] != 'hot' for p in a['pills']),
           f"an adult gets no check pill: {_texts(a)!r}")
     you = _by_id(_cards('chores_you_claimed'))['chores']
-    check('you have 1 claimed' in you['line'] and 'Alex has' not in you['line'],
+    check('you have 1 claimed' in you['line'] and 'Robin has' not in you['line'],
           f"the viewer's own claims read as 'you', never their name: {you['line']!r}")
     anyone = _by_id(_cards('chores_adult_anyone'))['chores']
     check(anyone['score'] == 1,
@@ -422,16 +425,18 @@ def scenario_projects_faces_and_next_window():
     c = _by_id(got)['projects']
     check(c['line'] == 'Deck rebuild · Garage · Piano (lesson 3 of 12)',
           f"needs_you first, three titles, program with its lesson: {c['line']!r}")
-    check(_texts(c) == ['Piano · ' + WD('2026-11-05') + ' 4:30', '4 running'],
+    check(_texts(c) == ['Piano · ' + WD('2026-11-05') + ' 4:30 PM', '4 running'],
           f"soonest window then the running count (done work excluded): {_texts(c)!r}")
     check([p['tone'] for p in c['pills']] == ['hot', 'plain'], f"tones {[p['tone'] for p in c['pills']]!r}")
     check(c['faces'] == ['p1', 'k2', 'k3'], f"owners deduplicated in order: {c['faces']!r}")
     check(c['score'] == 3, f"one needs_you project = 3, got {c['score']!r}")
     today = _by_id(_cards('projects_window_today'))['projects']
     check(today['score'] == 4, f"a window today adds 1, got {today['score']!r}")
-    check(_texts(today)[0] == 'Piano · ' + WD(TODAY) + ' 4:30', f"today's window pill {_texts(today)!r}")
+    check(_texts(today)[0] == 'Piano · ' + WD(TODAY) + ' 4:30 PM', f"today's window pill {_texts(today)!r}")
+    nine = _by_id(_cards('projects_window_nine_pm'))['projects']
+    check(_texts(nine)[0] == 'Piano · ' + WD(TODAY) + ' 9:00 PM', f"9 PM window pill {_texts(nine)!r}")
     raw = _by_id(_cards('projects_window_raw'))['projects']
-    check(_texts(raw)[0] == 'Piano · ' + WD('2026-11-05') + ' 4:30',
+    check(_texts(raw)[0] == 'Piano · ' + WD('2026-11-05') + ' 4:30 PM',
           f"a raw practice-window row (date + time_start, the GET api/practice-windows shape) names the same window: {_texts(raw)!r}")
 
 
@@ -456,7 +461,8 @@ def scenario_lead_sentences():
         'lead_only_two_sentences': 'Two things want your yes. Shop day is tomorrow.',
         'lead_one_thing': 'One thing wants your yes.',
         'lead_three_things': 'Three things want your yes.',
-        'lead_program_only': 'Piano is at 4:30.',
+        'lead_program_only': 'Piano is at 4:30 PM.',
+        'lead_program_nine_pm': 'Piano is at 9:00 PM.',
         'lead_shop_today_only': 'Shop day is today.',
         'lead_overdue_adult': 'Pay water bill is overdue.',
         'lead_quiet': 'All quiet in the house.',

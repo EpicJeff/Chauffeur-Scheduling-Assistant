@@ -11,7 +11,7 @@ function pwaHouseholdCards(inputs) {
     const today = inputs.today;
     const dayNumber = iso => Date.parse(String(iso).slice(0, 10) + 'T00:00:00Z') / 86400000;
     const daysAway = iso => dayNumber(iso) - dayNumber(today);
-    const time = iso => pwaClock(iso, {use24h:inputs.use24h});
+    const time = iso => pwaClockSuffix(iso, {use24h:inputs.use24h});
     const card = (id, icon, title) => ({id, icon, title, line:'', pills:[], faces:[], progress:null, score:0, open:{screen:id},
         lead:{reviews:0, overdueTitle:null, shopDay:null, windowProgram:null, windowTime:null}});
     const pill = (text, tone = 'plain') => ({text, tone});

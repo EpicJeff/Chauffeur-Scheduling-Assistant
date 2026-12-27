@@ -73,7 +73,7 @@ OPT_IN_SHOTS = (
 )
 OPT_IN_SHOTS += ('argyle-phone-action', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board')
 OPT_IN_SHOTS += ('argyle-home-mission-ask', 'argyle-home-board-ready')
-OPT_IN_SHOTS += ('argyle-home-week', 'argyle-home-family-day')
+OPT_IN_SHOTS += ('argyle-home-week', 'argyle-home-family-day', 'argyle-home-family-week')
 OPT_IN_SHOTS += ('twin-line-corner',)
 # House-piece shots sit after the original positional labels (first 44).
 # Their explicit SURFACE_LABELS entries below keep later shots in this list safe.
@@ -276,6 +276,7 @@ SURFACE_LABELS['argyle-home'] = 'Argyle home'
 SURFACE_LABELS['argyle-home-day'] = 'Your day in Argyle home'
 SURFACE_LABELS['argyle-home-family-day'] = 'Family day in Argyle home'
 SURFACE_LABELS['argyle-home-week'] = 'Your week in Argyle home'
+SURFACE_LABELS['argyle-home-family-week'] = 'Family week in Argyle home'
 SURFACE_LABELS['argyle-home-chores'] = 'Chores in Argyle home'
 SURFACE_LABELS['argyle-home-drives'] = 'Drives in Argyle home'
 SURFACE_LABELS['argyle-home-dinner'] = 'Dinner in Argyle home'
@@ -540,6 +541,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     && document.querySelector('#pwa-home .ah-greeting-line')?.textContent === 'Approve the plan for Demo dinner out';
   if (shot === 'argyle-home-board-ready') ready = seen('#pwa-home .ah-greeting-card-host [data-board-sheet][data-open="true"] [data-board-body]')
     && document.querySelector('#pwa-home .ah-greeting-line')?.textContent === 'Your Demo dinner out options are ready';
+  if (shot === 'argyle-home-family-week') ready = seen('#pwa-home .ah-card-host .ah-summary-days[data-scope="family"] .ah-days-block');
   if (shot === 'argyle-home-chores') ready = seen('#pwa-home .ah-card-host .ah-summary-chores');
   if (shot === 'argyle-phone-action') ready = seen('#pwa-home .pwa-phone-action');
   if (shot.startsWith('argyle-rich-')) ready = seen('#pwa-home .ah-card-host .ah-built-card');
@@ -3110,7 +3112,7 @@ def _capture_pages(served, data, token, out, shots):
                     '(shot) => (' + SURFACE_STATE + ')({shot, final:true}).ready',
                     arg=camera_shot, timeout=READY_TIMEOUT)
                 save(desktop, camera_shot, True)
-        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-family-day', 'argyle-home-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action', 'argyle-home-mission-ask', 'argyle-home-board-ready', *RICH_PART_SHOTS) if name in shots]
+        home_shots = [name for name in ('argyle-home', 'argyle-home-day', 'argyle-home-family-day', 'argyle-home-week', 'argyle-home-family-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action', 'argyle-home-mission-ask', 'argyle-home-board-ready', *RICH_PART_SHOTS) if name in shots]
         if home_shots:
             with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
                     device_scale_factor=2, is_mobile=True, has_touch=True,

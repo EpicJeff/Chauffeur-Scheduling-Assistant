@@ -282,6 +282,1182 @@ console.log('projects card regressions passed');
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('compact summaries passed', result.stdout)
 
+    def test_chores_summary_states_and_claimed(self):
+        template = (ROOT / 'templates/app.html').read_text(encoding='utf-8')
+        chores_fns = '\n'.join(function_body(template, name) for name in (
+            'fetchChores', 'choresMine', 'choresAvailable', 'choresToCheck'))
+        prefix = SUMMARY_HARNESS[:SUMMARY_HARNESS.index('  // All 4 cards')]
+        body = r"""
+  w.eval(`var rewardsData = [], redemptionsData = [], pwaHouseBalances = [], membersData = [{id:'pip',name:'Pip'}];`);
+  w.renderChores = () => {}; w.updateChoresBadge = () => {};
+  w.pwaRefreshOverview = () => {}; w.pwaRenderHousehold = () => {};
+  w.eval(__CHORES_FNS__);
+
+  // 1. Cold load failure must NOT say "All caught up on chores."; shows loading -> error + Try again -> loaded
+  w.pwaChoresOwner = null;
+  w.choresData = [];
+  let pendingChores = null;
+  w.fetch = url => {
+    if (String(url).endsWith('/chores')) return new Promise(resolve => { pendingChores = resolve; });
+    return Promise.resolve({ ok: true, json: async () => [] });
+  };
+  let undo = w.PwaCards.summary('chores', host, {});
+  assert(host.querySelector('[role="status"]').textContent.includes('Loading'), 'must show loading while pending: ' + host.textContent);
+  assert(!host.textContent.includes('All caught up'), 'loading must never say All caught up');
+  pendingChores({ ok: false, status: 500, json: async () => ({ detail: 'boom' }) });
+  await settle();
+  assert(host.textContent.includes('Could not load'), 'failed read must show error: ' + host.textContent);
+  assert(!host.textContent.includes('All caught up'), 'failed read must NEVER say All caught up');
+  const retryBtn = [...host.querySelectorAll('button')].find(b => b.textContent.trim() === 'Try again');
+  assert(retryBtn, 'failed chores card must have Try again button');
+
+  // Retry succeeds with empty list -> now shows "All caught up on chores."
+  w.fetch = async () => ({ ok: true, json: async () => [] });
+  retryBtn.click();
+  await settle();
+  assert(host.textContent.includes('All caught up on chores.'), 'loaded empty must show All caught up: ' + host.textContent);
+  assert(!host.textContent.includes('Could not load'));
+  undo();
+
+  // 2. Each of the four reads that fails keeps its earlier data
+  w.fetch = async url => {
+    const u = String(url);
+    if (u.endsWith('/chores')) return { ok: true, json: async () => [{ id: 'c1', title: 'Seed chore', state: 'open', points: 5 }] };
+    if (u.endsWith('/points')) return { ok: true, json: async () => [{ member_id: 'pip', name: 'Pip', balance: 12 }] };
+    if (u.endsWith('/rewards')) return { ok: true, json: async () => [{ id: 'r1', title: 'Seed reward' }] };
+    return { ok: true, json: async () => [{ id: 'rd1', reward_title: 'Seed redemption' }] };
+  };
+  assert.equal(await w.fetchChores(), true);
+  assert.equal(w.choresData.length, 1);
+  assert.equal(w.pwaHouseBalances.length, 1);
+  assert.equal(w.rewardsData.length, 1);
+  assert.equal(w.redemptionsData.length, 1);
+
+  for (const failing of ['/chores', '/points', '/rewards', '/redemptions?state=pending']) {
+    w.fetch = async url => {
+      const u = String(url);
+      if (u.endsWith(failing)) return { ok: false, status: 500 };
+      if (u.endsWith('/chores')) return { ok: true, json: async () => [{ id: 'c2', title: 'Fresh chore', state: 'open', points: 5 }] };
+      if (u.endsWith('/points')) return { ok: true, json: async () => [{ member_id: 'pip', name: 'Pip', balance: 99 }] };
+      if (u.endsWith('/rewards')) return { ok: true, json: async () => [{ id: 'r2', title: 'Fresh reward' }] };
+      return { ok: true, json: async () => [{ id: 'rd2', reward_title: 'Fresh redemption' }] };
+    };
+    const ok = await w.fetchChores();
+    if (failing === '/chores') {
+      assert.equal(ok, false);
+      assert.equal(w.choresData[0].id, 'c1', 'failed /chores must keep earlier choresData');
+      assert.equal(w.pwaHouseBalances[0].balance, 99, 'other reads still update');
+    } else if (failing === '/points') {
+      assert.equal(w.pwaHouseBalances[0].balance, 99, 'failed /points must keep earlier balances');
+      assert.equal(w.choresData[0].id, 'c2');
+    } else if (failing === '/rewards') {
+      assert.equal(w.rewardsData[0].id, 'r2', 'failed /rewards must keep earlier rewardsData');
+    } else {
+      assert.equal(w.redemptionsData[0].id, 'rd2', 'failed /redemptions must keep earlier redemptionsData');
+    }
+  }
+  // Verify card knows chores failed to load even if earlier choresData was empty
+  w.fetch = async url => String(url).endsWith('/chores') ? { ok: true, json: async () => [] } : { ok: true, json: async () => [] };
+  await w.fetchChores();
+  w.fetch = async url => String(url).endsWith('/chores') ? Promise.reject(new Error('offline')) : { ok: true, json: async () => [] };
+  await w.fetchChores();
+  undo = w.PwaCards.summary('chores', host, {});
+  await settle();
+  assert(host.textContent.includes('Could not load'), 'card must show error when chores failed: ' + host.textContent);
+  assert(!host.textContent.includes('All caught up'), 'errored card must not claim All caught up');
+  undo();
+
+  // 3. Chores claimed by someone else: "Claimed by <name>", no button, after open ones
+  w.fetch = async url => String(url).endsWith('/chores')
+    ? { ok: true, json: async () => [{ id: 'c-other', title: 'Feed fish', state: 'claimed', claimed_by: 'pip', claimed_by_name: 'Pip', points: 5 }] }
+    : { ok: true, json: async () => [] };
+  await w.fetchChores();
+  undo = w.PwaCards.summary('chores', host, {});
+  assert(!host.textContent.includes('All caught up'), 'claimed-by-other chore must prevent All caught up');
+  const rows = [...host.querySelectorAll('.ah-chore-row')];
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].querySelector('.ah-chore-title').textContent.trim(), 'Feed fish');
+  assert(rows[0].querySelector('.ah-chore-meta').textContent.includes('Claimed by Pip'), rows[0].textContent);
+  assert.equal(rows[0].querySelector('button'), null, 'claimed-by-other row must have no button');
+  undo();
+
+  // Ordering: open comes before claimed-by-other
+  w.choresData = [
+    { id: 'c-other', title: 'Feed fish', state: 'claimed', claimed_by: 'pip', claimed_by_name: 'Pip', points: 5 },
+    { id: 'c-open', title: 'Take out trash', state: 'open', points: 10 },
+  ];
+  undo = w.PwaCards.summary('chores', host, {});
+  const orderedTitles = [...host.querySelectorAll('.ah-chore-row .ah-chore-title')].map(el => el.textContent.trim());
+  assert.deepEqual(orderedTitles, ['Take out trash', 'Feed fish']);
+  assert.equal(host.querySelectorAll('.ah-chore-row')[1].querySelector('button'), null);
+  undo();
+
+  dom.window.close();
+  console.log('chores states and claimed passed');
+}
+run().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        with tempfile.TemporaryDirectory(prefix='chores_states_') as scratch:
+            script = Path(scratch, 'chores.js')
+            script.write_text(prefix + body.replace('__CHORES_FNS__', json.dumps(chores_fns)), encoding='utf-8')
+            result = subprocess.run(['node', str(script), str(ROOT / 'static')],
+                                    cwd=scratch, capture_output=True, text=True, encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('chores states and claimed passed', result.stdout)
+
+    def test_day_summary_actions_states_and_escaping(self):
+        source = (ROOT / 'static/pwa_card_mounts.js').read_text(encoding='utf-8')
+        self.assertNotIn('familyDayRows', source, 'familyDayRows should be deleted')
+        prefix = SUMMARY_HARNESS[:SUMMARY_HARNESS.index('  // All 4 cards')]
+        body = r"""
+  let threadCalls = [], routineCalls = [], sessionCalls = [], taskCalls = [], driveCalls = [];
+  w.openEventThread = (...args) => threadCalls.push(args);
+  w.toggleRoutine = async (id, checked) => { routineCalls.push([id, checked]); };
+  w.openSessionSheet = key => sessionCalls.push(key);
+  w.openKidTaskDetail = id => taskCalls.push(id);
+  w.openActionSheet = (...args) => driveCalls.push(args);
+  w.sessionKey = win => 'sk_' + win.id;
+  w.eval(`var practiceWindows = [{ id: 'w-fallback', program_id: 'prog-fallback', date: '2026-12-08', time_start: '19:00', title: 'Fallback session' }];
+  var pwaSchoolTasks = { 'task-1': { id: 'task-1', title: 'Maths sheet' } };`);
+
+  // Seed My Day DOM rows for drive and session (the two kinds that cannot open from row fields alone)
+  d.getElementById('myday-content').innerHTML = `<section class="pwa-brief-schedule" data-date="2026-12-08"><div class="pwa-brief-day">
+    <div data-kind="drive" data-event-id="ev-drive" data-leg-id="init_ev-drive" data-state="upcoming" data-primary="openActionSheet('Home','Pool','Drive to Pool','ev-drive','init_ev-drive')"></div>
+    <div data-kind="session" data-myday-program="prog-1" data-start="2026-12-08T18:00:00" data-primary="openSessionSheet('s-myday-1')"></div>
+  </div></section>`;
+
+  // 1. Loading -> error -> Try again -> loaded (never "Nothing scheduled." on error)
+  let resolveDay, calls = [];
+  w.fetch = url => { calls.push(String(url)); return new Promise(r => { resolveDay = r; }); };
+  let undo = w.PwaCards.summary('day', host, { date: 'today' });
+  assert.equal(host.querySelector('[role="status"]').textContent, 'Loading your day…');
+  assert(!host.textContent.includes('Nothing scheduled'));
+  resolveDay({ ok: false, status: 500 });
+  await settle();
+  assert.equal(host.querySelector('[role="status"]').textContent, 'Could not load your day.');
+  assert(!host.textContent.includes('Nothing scheduled'), 'failed day read must never say Nothing scheduled');
+  let retry = [...host.querySelectorAll('button')].find(b => b.textContent.trim() === 'Try again');
+  assert(retry, 'failed day read must have Try again');
+
+  // Network reject also shows error + Try again
+  w.fetch = async url => { calls.push(String(url)); throw new Error('offline'); };
+  retry.click();
+  await settle();
+  assert.equal(host.querySelector('[role="status"]').textContent, 'Could not load your day.');
+  assert(!host.textContent.includes('Nothing scheduled'));
+  retry = [...host.querySelectorAll('button')].find(b => b.textContent.trim() === 'Try again');
+  assert(retry);
+
+  // Retry succeeds with empty rows -> now shows "Nothing scheduled."
+  w.fetch = async url => { calls.push(String(url)); return { ok: true, json: async () => ({ days: [{ date: '2026-12-08', rows: [] }] }) }; };
+  retry.click();
+  await settle();
+  assert(host.textContent.includes('Nothing scheduled.'), host.textContent);
+  assert.equal(calls[0], 'ingress/api/members/avery/days?start=2026-12-08&end=2026-12-08');
+  undo();
+
+  // 2. Every row action on today's personal day, plus state:done, session meta, private session, 12-hour times, hostile title escaping, and post-routine refresh
+  const hostile = `Mom's "big" </script><img src=x onerror=bad()>`;
+  let routineDone = false;
+  let dayReads = 0;
+  w.fetch = async url => {
+    dayReads++;
+    assert.equal(String(url), 'ingress/api/members/avery/days?start=2026-12-08&end=2026-12-08');
+    return {
+      ok: true,
+      json: async () => ({
+        days: [{
+          date: '2026-12-08',
+          rows: [
+            { kind: 'drive', start: '2026-12-08T10:00:00', end: '2026-12-08T10:20:00', all_day: false, title: 'Swim drive', place: 'Pool', meta: 'Driving', event_id: 'ev-drive', leg_id: 'ev-drive', time_label: 'Leave at 10:00 AM', start_label: '10:00 AM', end_label: '10:20 AM', state: '', ref: null, names: [] },
+            { kind: 'event', start: '2026-12-08T11:00:00', end: '2026-12-08T12:00:00', all_day: false, title: hostile, place: 'Hall', meta: '', event_id: 'ev-hostile', leg_id: null, time_label: '', start_label: '11:00 AM', end_label: '12:00 PM', state: '', ref: null, names: [] },
+            { kind: 'ride', start: '2026-12-08T13:00:00', end: '2026-12-08T14:00:00', all_day: false, title: 'Club ride', place: 'Field', meta: 'Riding with Sam', event_id: 'ev-ride', leg_id: null, time_label: '', start_label: '1:00 PM', end_label: '2:00 PM', state: '', ref: null, names: [] },
+            { kind: 'routine', start: null, end: null, all_day: true, title: 'Stretch', place: '', meta: '', event_id: null, leg_id: null, time_label: '', start_label: '', end_label: '', state: routineDone ? 'done' : '', ref: { type: 'routine', id: 'rt-1' }, names: [] },
+            { kind: 'session', start: '2026-12-08T18:00:00', end: '2026-12-08T18:30:00', all_day: false, title: 'Guitar', place: '', meta: 'Open chords', event_id: 'w-1', leg_id: null, time_label: '', start_label: '6:00 PM', end_label: '6:30 PM', state: '', ref: { type: 'program', id: 'prog-1' }, names: [] },
+            { kind: 'session', start: '2026-12-08T19:00:00', end: '2026-12-08T19:30:00', all_day: false, title: 'Fallback session', place: '', meta: 'Unit 2', event_id: 'w-fallback', leg_id: null, time_label: '', start_label: '7:00 PM', end_label: '7:30 PM', state: '', ref: { type: 'program', id: 'prog-fallback' }, names: [] },
+            { kind: 'session', start: '2026-12-08T20:00:00', end: '2026-12-08T20:30:00', all_day: false, title: 'Private session', place: '', meta: 'Hidden unit', event_id: null, leg_id: null, time_label: '', start_label: '8:00 PM', end_label: '8:30 PM', state: '', ref: null, names: [] },
+            { kind: 'task', start: '2026-12-08T21:00:00', end: '2026-12-08T21:00:00', all_day: false, title: 'Maths sheet', place: '', meta: '', event_id: null, leg_id: null, time_label: '', start_label: '9:00 PM', end_label: '9:00 PM', state: '', ref: { type: 'task', id: 'task-1' }, names: [] },
+          ],
+        }],
+      }),
+    };
+  };
+  w.toggleRoutine = async (id, checked) => { routineCalls.push([id, checked]); routineDone = checked; };
+  // Use mount-equivalent full flag via summaryDay directly? No: summaryDay caps at 4 unless full; test all 8 by checking cap + also checking each row via separate reads or expanding.
+  // Actually let's test the first 4 rows first, then test the remaining 4 rows!
+  undo = w.PwaCards.summary('day', host, { date: 'today' });
+  await settle();
+  assert.equal(host.querySelectorAll('img').length, 0, 'hostile title must not inject HTML');
+  assert(!host.innerHTML.includes('</script>'), 'generated action must escape </script>');
+  const rowByTitle = t => [...host.querySelectorAll('.pwa-agenda-row')].find(el => el.textContent.includes(t));
+  // Drive
+  rowByTitle('Swim drive').querySelector('.pwa-row-main').click();
+  assert.deepEqual(driveCalls[0], ['Home', 'Pool', 'Drive to Pool', 'ev-drive', 'init_ev-drive']);
+  // Event with hostile quotes and </script>
+  rowByTitle(`Mom's "big"`).querySelector('.pwa-row-main').click();
+  assert.deepEqual(threadCalls[0], ['ev-hostile', hostile, '2026-12-08T12:00:00']);
+  // Ride
+  rowByTitle('Club ride').querySelector('.pwa-row-main').click();
+  assert.deepEqual(threadCalls[1], ['ev-ride', 'Club ride', '2026-12-08T14:00:00']);
+  // Routine: ticks and re-reads to show Done!
+  const readsBeforeToggle = dayReads;
+  rowByTitle('Stretch').querySelector('.pwa-row-main').click();
+  await settle();
+  assert.deepEqual(routineCalls[0], ['rt-1', true]);
+  assert.equal(dayReads, readsBeforeToggle + 1, 'ticking routine must re-read day card');
+  assert(rowByTitle('Stretch').textContent.includes('Done'), 're-read must show Done: ' + rowByTitle('Stretch').textContent);
+  undo();
+
+  // Now test session (My Day match), session (practiceWindows fallback), private session (ref:null), and task + 9:00 PM
+  w.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      days: [{
+        date: '2026-12-08',
+        rows: [
+          { kind: 'session', start: '2026-12-08T18:00:00', end: '2026-12-08T18:30:00', all_day: false, title: 'Guitar', place: '', meta: 'Open chords', event_id: 'w-1', leg_id: null, time_label: '', start_label: '6:00 PM', end_label: '6:30 PM', state: '', ref: { type: 'program', id: 'prog-1' }, names: [] },
+          { kind: 'session', start: '2026-12-08T19:00:00', end: '2026-12-08T19:30:00', all_day: false, title: 'Fallback session', place: '', meta: 'Unit 2', event_id: 'w-fallback', leg_id: null, time_label: '', start_label: '7:00 PM', end_label: '7:30 PM', state: '', ref: { type: 'program', id: 'prog-fallback' }, names: [] },
+          { kind: 'session', start: '2026-12-08T20:00:00', end: '2026-12-08T20:30:00', all_day: false, title: 'Private session', place: '', meta: 'Hidden unit', event_id: null, leg_id: null, time_label: '', start_label: '8:00 PM', end_label: '8:30 PM', state: '', ref: null, names: [] },
+          { kind: 'task', start: '2026-12-08T21:00:00', end: '2026-12-08T21:00:00', all_day: false, title: 'Maths sheet', place: '', meta: '', event_id: null, leg_id: null, time_label: '', start_label: '9:00 PM', end_label: '9:00 PM', state: '', ref: { type: 'task', id: 'task-1' }, names: [] },
+        ],
+      }],
+    }),
+  });
+  undo = w.PwaCards.summary('day', host, { date: 'today' });
+  await settle();
+  const guitarRow = rowByTitle('Guitar');
+  assert(guitarRow.textContent.includes('Open chords'), 'session must show its meta');
+  assert(guitarRow.textContent.includes('6:00 PM'), '12-hour start time');
+  guitarRow.querySelector('.pwa-row-main').click();
+  assert.equal(sessionCalls[0], 's-myday-1');
+  rowByTitle('Fallback session').querySelector('.pwa-row-main').click();
+  assert.equal(sessionCalls[1], 'sk_w-fallback');
+  const privRow = rowByTitle('Private session');
+  assert.equal(privRow.querySelector('button, [onclick]'), null, 'private session (ref:null) must have no action');
+  const taskRow = rowByTitle('Maths sheet');
+  assert(taskRow.textContent.includes('9:00 PM'), 'task 9:00 PM time');
+  taskRow.querySelector('.pwa-row-main').click();
+  assert.deepEqual(taskCalls, ['task-1']);
+  undo();
+
+  // 3. Family day: loading -> error + Try again -> loaded (inert rows)
+  let famUrls = [];
+  w.fetch = async url => { famUrls.push(String(url)); return { ok: false, status: 500 }; };
+  undo = w.PwaCards.summary('day', host, { date: 'today', scope: 'family' });
+  await settle();
+  assert.equal(host.querySelector('[role="status"]').textContent, 'Could not load family day.');
+  assert(!host.textContent.includes('Nothing scheduled'));
+  const famRetry = [...host.querySelectorAll('button')].find(b => b.textContent.trim() === 'Try again');
+  assert(famRetry);
+  w.fetch = async url => {
+    famUrls.push(String(url));
+    return { ok: true, json: async () => ({ scope: 'family', days: [{ date: '2026-12-08', rows: [
+      { kind: 'event', start: '2026-12-08T15:00:00', end: '2026-12-08T16:00:00', all_day: false, title: 'Soccer', place: 'Field', meta: 'Casey · Avery driving', event_id: 'e1', leg_id: null, time_label: '', state: '', ref: null, names: ['Casey'] },
+    ] }] }) };
+  };
+  famRetry.click();
+  await settle();
+  assert.deepEqual(famUrls, [
+    'ingress/api/family/days?start=2026-12-08&end=2026-12-08',
+    'ingress/api/family/days?start=2026-12-08&end=2026-12-08',
+  ]);
+  assert(host.textContent.includes('Casey · Avery driving'));
+  assert.equal(host.querySelector('.pwa-agenda-row button, .pwa-agenda-row [onclick]'), null, 'family rows must stay inert');
+  undo();
+
+  dom.window.close();
+  console.log('day summary actions, states and escaping passed');
+}
+run().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        with tempfile.TemporaryDirectory(prefix='day_summary_') as scratch:
+            script = Path(scratch, 'day.js')
+            script.write_text(prefix + body, encoding='utf-8')
+            result = subprocess.run(['node', str(script), str(ROOT / 'static')],
+                                    cwd=scratch, capture_output=True, text=True, encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('day summary actions, states and escaping passed', result.stdout)
+
+    def _run_day_summary_probe(self, body, marker):
+        prefix = SUMMARY_HARNESS[:SUMMARY_HARNESS.index('  // All 4 cards')]
+        with tempfile.TemporaryDirectory(prefix='day_summary_fix_') as scratch:
+            script = Path(scratch, 'probe.js')
+            script.write_text(prefix + body + f"\n  dom.window.close();\n  console.log({json.dumps(marker)});\n}}\nrun().catch(err => {{ console.error(err); process.exitCode = 1; }});\n", encoding='utf-8')
+            result = subprocess.run(['node', str(script), str(ROOT / 'static')],
+                                    cwd=scratch, capture_output=True, text=True, encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(marker, result.stdout)
+
+    def test_day_summary_cold_tap_before_and_after_myday_load(self):
+        body = r"""
+  let driveCalls = [], sessionCalls = [], modalCalls = [], threadCalls = [], openedInApp = [];
+  let selectCalls = [], serverReads = 0;
+  w.openActionSheet = (...args) => driveCalls.push(args);
+  w.openSessionSheet = key => sessionCalls.push(key);
+  w.openEventModal = key => modalCalls.push(key);
+  w.openEventThread = (...args) => threadCalls.push(args);
+  w.PwaHome = { openCardInApp: (card, params) => openedInApp.push([card, params]) };
+  w.eval(`var practiceWindows = [];`);
+
+  const todayRows = [
+    { kind: 'drive', start: '2026-12-08T10:00:00', end: '2026-12-08T10:20:00', all_day: false, title: 'Pool drive', place: 'Pool', meta: 'Driving', event_id: 'ev-drive', leg_id: 'ev-drive_dropoff', time_label: 'Leave at 10:00 AM', state: '', ref: null, names: [] },
+    { kind: 'session', start: '2026-12-08T11:00:00', end: '2026-12-08T11:30:00', all_day: false, title: 'Violin', place: '', meta: 'Scales', event_id: 'win-1', leg_id: null, time_label: '', state: '', ref: { type: 'program', id: 'prog-v' }, names: [] },
+    { kind: 'event', start: '2026-12-08T13:00:00', end: '2026-12-08T14:00:00', all_day: false, title: 'Music rehearsal', place: 'Hall', meta: '', event_id: 'ev-music', leg_id: null, time_label: '', state: '', ref: null, names: [] },
+    { kind: 'ride', start: '2026-12-08T15:00:00', end: '2026-12-08T16:00:00', all_day: false, title: 'Club ride', place: 'Field', meta: 'Riding with Jordan', event_id: 'ev-ride', leg_id: null, time_label: '', state: '', ref: null, names: [] },
+  ];
+  const myDayHtmlToday = `<section class="pwa-brief-schedule" data-date="2026-12-08"><div class="pwa-brief-day">
+    <div data-kind="drive" data-event-id="ev-drive_dropoff" data-leg-id="init_ev-drive_dropoff" data-start="2026-12-08T10:00:00" data-state="upcoming" data-primary="openActionSheet('Home','Pool','Pool drive','ev-drive_dropoff','init_ev-drive_dropoff')"></div>
+    <div data-kind="session" data-myday-program="prog-v" data-event-id="win-1" data-start="2026-12-08T11:00:00" data-primary="openSessionSheet('sk-violin')"></div>
+    <div data-kind="event" data-event-id="ev-music_dropoff" data-start="2026-12-08T13:00:00" data-primary="openEventModal('modal-music')"></div>
+    <div data-kind="ride" data-event-id="ev-ride_pickup" data-start="2026-12-08T15:00:00" data-primary="openEventThread('ev-ride_pickup','Club ride','2026-12-08T16:00:00')"></div>
+  </div></section>`;
+
+  const rowByTitle = t => [...host.querySelectorAll('.pwa-agenda-row')].find(el => el.textContent.includes(t));
+
+  // Verify tapping each kind BEFORE My Day finishes loading waits for load, ignores a second tap, and acts once.
+  for (const kind of ['drive', 'session', 'event']) {
+    driveCalls = []; sessionCalls = []; modalCalls = []; threadCalls = []; openedInApp = [];
+    selectCalls = []; serverReads = 0;
+    d.getElementById('myday-content').innerHTML = '';
+    w.currentView = 'messages';
+    w.activeDateIndex = 1; // planDate = '2026-12-09'
+    w.setView = v => { w.currentView = v; w.activeDateIndex = 0; };
+    let resolveMyDay;
+    w.pwaBriefSelectDate = (dateStr, opts) => {
+      selectCalls.push([dateStr, opts]);
+      return new Promise(r => { resolveMyDay = r; });
+    };
+    w.fetch = async () => {
+      serverReads++;
+      return { ok: true, json: async () => ({ days: [{ date: '2026-12-08', rows: todayRows }] }) };
+    };
+
+    const undo = w.PwaCards.summary('day', host, { date: 'today' });
+    await settle();
+    assert.equal(selectCalls.length, 1, kind + ': must call pwaBriefSelectDate on mount');
+    assert.equal(selectCalls[0][0], '2026-12-08');
+    assert.equal(selectCalls[0][1].forCard, true);
+    assert.strictEqual(selectCalls[0][1].cardHost, host);
+    assert.equal(selectCalls[0][1].planDate, '2026-12-09', 'must capture planDate before prepare');
+
+    const title = kind === 'drive' ? 'Pool drive' : kind === 'session' ? 'Violin' : 'Music rehearsal';
+    const btn = rowByTitle(title).querySelector('.pwa-row-main');
+    assert(btn, kind + ': row must have a button even while #myday-content is empty');
+    btn.click();
+    // Second tap while waiting (same row and another row) must do nothing extra.
+    btn.click();
+    rowByTitle('Club ride').querySelector('.pwa-row-main').click();
+    assert.equal(driveCalls.length + sessionCalls.length + modalCalls.length + threadCalls.length + openedInApp.length, 0,
+      kind + ': tap before load must wait for My Day');
+
+    d.getElementById('myday-content').innerHTML = myDayHtmlToday;
+    resolveMyDay(true);
+    await settle();
+    assert.equal(serverReads, 1, kind + ': own prepare must not cause an extra server read');
+    if (kind === 'drive') {
+      assert.deepEqual(driveCalls, [['Home', 'Pool', 'Pool drive', 'ev-drive_dropoff', 'init_ev-drive_dropoff']]);
+      assert.equal(threadCalls.length, 0);
+    } else if (kind === 'session') {
+      assert.deepEqual(sessionCalls, ['sk-violin']);
+      assert.equal(threadCalls.length, 0);
+    } else {
+      assert.deepEqual(modalCalls, ['modal-music']);
+      assert.equal(threadCalls.length, 0, 'event tap must open modal, not chat');
+    }
+
+    // Tapping AFTER My Day finishes loading calls the right function with right args immediately.
+    driveCalls = []; sessionCalls = []; modalCalls = []; threadCalls = []; openedInApp = [];
+    rowByTitle('Pool drive').querySelector('.pwa-row-main').click();
+    assert.deepEqual(driveCalls, [['Home', 'Pool', 'Pool drive', 'ev-drive_dropoff', 'init_ev-drive_dropoff']]);
+    rowByTitle('Violin').querySelector('.pwa-row-main').click();
+    assert.deepEqual(sessionCalls, ['sk-violin']);
+    rowByTitle('Music rehearsal').querySelector('.pwa-row-main').click();
+    assert.deepEqual(modalCalls, ['modal-music']);
+    assert.equal(threadCalls.length, 0);
+    rowByTitle('Club ride').querySelector('.pwa-row-main').click();
+    assert.deepEqual(threadCalls, [['ev-ride_pickup', 'Club ride', '2026-12-08T16:00:00']]);
+    undo();
+  }
+
+  // Event with NO My Day row falls back to openEventThread.
+  modalCalls = []; threadCalls = []; openedInApp = [];
+  d.getElementById('myday-content').innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><div class="pwa-brief-day"></div></section>';
+  w.pwaBriefSelectDate = async () => true;
+  w.fetch = async () => ({ ok: true, json: async () => ({ days: [{ date: '2026-12-08', rows: [
+    { kind: 'event', start: '2026-12-08T13:00:00', end: '2026-12-08T14:00:00', all_day: false, title: 'Solo event', place: '', meta: '', event_id: 'ev-solo', leg_id: null, time_label: '', state: '', ref: null, names: [] },
+  ] }] }) });
+  let undo = w.PwaCards.summary('day', host, { date: 'today' });
+  await settle();
+  rowByTitle('Solo event').querySelector('.pwa-row-main').click();
+  assert.deepEqual(threadCalls, [['ev-solo', 'Solo event', '2026-12-08T14:00:00']]);
+  assert.equal(modalCalls.length, 0);
+  undo();
+
+  // If card is gone or person changed while waiting on a tap, do nothing.
+  for (const cancel of ['restored', 'person']) {
+    driveCalls = []; openedInApp = [];
+    d.getElementById('myday-content').innerHTML = '';
+    w.selectedMemberId = 'avery';
+    let resolveMyDay;
+    w.pwaBriefSelectDate = () => new Promise(r => { resolveMyDay = r; });
+    w.fetch = async () => ({ ok: true, json: async () => ({ days: [{ date: '2026-12-08', rows: [todayRows[0]] }] }) });
+    undo = w.PwaCards.summary('day', host, { date: 'today' });
+    await settle();
+    rowByTitle('Pool drive').querySelector('.pwa-row-main').click();
+    if (cancel === 'restored') undo();
+    else w.selectedMemberId = 'jordan';
+    d.getElementById('myday-content').innerHTML = myDayHtmlToday;
+    resolveMyDay(true);
+    await settle();
+    assert.equal(driveCalls.length, 0, cancel + ': must not open drive');
+    assert.equal(openedInApp.length, 0, cancel + ': must not open My Day');
+    undo();
+    w.selectedMemberId = 'avery';
+  }
+"""
+        self._run_day_summary_probe(body, 'cold tap before and after myday load passed')
+
+    def test_day_summary_other_date_taps_and_inert_rows(self):
+        body = r"""
+  let driveCalls = [], sessionCalls = [], modalCalls = [], threadCalls = [], openedInApp = [];
+  let selectDates = [];
+  w.openActionSheet = (...args) => driveCalls.push(args);
+  w.openSessionSheet = key => sessionCalls.push(key);
+  w.openEventModal = key => modalCalls.push(key);
+  w.openEventThread = (...args) => threadCalls.push(args);
+  w.PwaHome = { openCardInApp: (card, params) => openedInApp.push([card, params]) };
+  w.eval(`var practiceWindows = [];`);
+
+  // #myday-content currently shows TODAY (2026-12-08) with a colliding base event id.
+  d.getElementById('myday-content').innerHTML = `<section class="pwa-brief-schedule" data-date="2026-12-08"><div class="pwa-brief-day">
+    <div data-kind="event" data-event-id="ev-swim" data-start="2026-12-08T15:00:00" data-primary="openEventModal('stale-today-modal')"></div>
+  </div></section>`;
+
+  let resolveThu;
+  w.pwaBriefSelectDate = (dateStr, opts) => {
+    selectDates.push(dateStr);
+    return new Promise(r => { resolveThu = r; });
+  };
+  w.fetch = async url => {
+    assert.equal(String(url), 'ingress/api/members/avery/days?start=2026-12-10&end=2026-12-10');
+    return { ok: true, json: async () => ({ days: [{ date: '2026-12-10', rows: [
+      { kind: 'drive', start: '2026-12-10T09:00:00', end: '2026-12-10T09:20:00', all_day: false, title: 'Thu drive', place: 'Pool', meta: 'Driving', event_id: 'ev-thu-d', leg_id: 'ev-thu-d', time_label: 'Leave at 9:00 AM', state: '', ref: null, names: [] },
+      { kind: 'event', start: '2026-12-10T15:00:00', end: '2026-12-10T16:00:00', all_day: false, title: 'Thu swim', place: 'Pool', meta: '', event_id: 'ev-swim', leg_id: null, time_label: '', state: '', ref: null, names: [] },
+      { kind: 'session', start: '2026-12-10T17:00:00', end: '2026-12-10T17:30:00', all_day: false, title: 'Thu guitar', place: '', meta: 'Chords', event_id: 'w-thu', leg_id: null, time_label: '', state: '', ref: { type: 'program', id: 'prog-thu' }, names: [] },
+      { kind: 'routine', start: '2026-12-10T08:00:00', end: null, all_day: false, title: 'Thu routine', place: '', meta: '', event_id: null, leg_id: null, time_label: '', state: '', ref: { type: 'routine', id: 'rt-thu' }, names: [] },
+    ] }] }) };
+  };
+
+  const rowByTitle = t => [...host.querySelectorAll('.pwa-agenda-row')].find(el => el.textContent.includes(t));
+  let undo = w.PwaCards.summary('day', host, { date: '2026-12-10' });
+  await settle();
+  assert.deepEqual(selectDates, ['2026-12-10']);
+
+  // Routine on another day must stay inert, not a button.
+  assert.equal(rowByTitle('Thu routine').querySelector('button, [onclick]'), null, 'routine on another day must be inert');
+
+  // Tap Thursday event before Thursday My Day loads: must wait and NOT fire stale today modal.
+  rowByTitle('Thu swim').querySelector('.pwa-row-main').click();
+  assert.equal(modalCalls.length, 0);
+
+  d.getElementById('myday-content').innerHTML = `<section class="pwa-brief-schedule" data-date="2026-12-10"><div class="pwa-brief-day">
+    <div data-kind="drive" data-event-id="ev-thu-d" data-leg-id="init_ev-thu-d" data-start="2026-12-10T09:00:00" data-state="upcoming" data-primary="openActionSheet('Home','Pool','Thu drive','ev-thu-d','init_ev-thu-d')"></div>
+    <div data-kind="event" data-event-id="ev-swim_pickup" data-start="2026-12-10T15:00:00" data-primary="openEventModal('modal-thu-swim')"></div>
+    <div data-kind="session" data-myday-program="prog-thu" data-event-id="w-thu" data-start="2026-12-10T17:00:00" data-primary="openSessionSheet('sk-thu')"></div>
+  </div></section>`;
+  resolveThu(true);
+  await settle();
+  assert.deepEqual(modalCalls, ['modal-thu-swim']);
+  assert.equal(threadCalls.length, 0);
+
+  rowByTitle('Thu drive').querySelector('.pwa-row-main').click();
+  assert.deepEqual(driveCalls, [['Home', 'Pool', 'Thu drive', 'ev-thu-d', 'init_ev-thu-d']]);
+  rowByTitle('Thu guitar').querySelector('.pwa-row-main').click();
+  assert.deepEqual(sessionCalls, ['sk-thu']);
+  undo();
+
+  // Private session (ref: null) and completed drive must have no buttons.
+  w.pwaBriefSelectDate = async () => true;
+  w.fetch = async () => ({ ok: true, json: async () => ({ days: [{ date: '2026-12-10', rows: [
+    { kind: 'session', start: '2026-12-10T18:00:00', end: '2026-12-10T18:30:00', all_day: false, title: 'Private practice', place: '', meta: '', event_id: null, leg_id: null, time_label: '', state: '', ref: null, names: [] },
+    { kind: 'drive', start: '2026-12-10T19:00:00', end: '2026-12-10T19:20:00', all_day: false, title: 'Finished drive', place: 'Gym', meta: 'Driving', event_id: 'ev-done', leg_id: 'ev-done', time_label: 'Leave at 7:00 PM', state: 'completed', ref: null, names: [] },
+  ] }] }) });
+  undo = w.PwaCards.summary('day', host, { date: '2026-12-10' });
+  await settle();
+  assert.equal(rowByTitle('Private practice').querySelector('button, [onclick]'), null, 'private session must have no button');
+  assert.equal(rowByTitle('Finished drive').querySelector('button, [onclick]'), null, 'completed drive must have no button');
+  undo();
+"""
+        self._run_day_summary_probe(body, 'other date taps and inert rows passed')
+
+    def test_day_summary_failed_myday_and_unknown_task_open_myday(self):
+        body = r"""
+  let taskCalls = [], openedInApp = [], emptyEvents = 0;
+  w.openKidTaskDetail = id => taskCalls.push(id);
+  w.PwaHome = { openCardInApp: (card, params) => openedInApp.push([card, params]) };
+  w.eval(`var practiceWindows = []; var pwaSchoolTasks = { 'task-known': { id: 'task-known', title: 'Known sheet' } };`);
+  host.addEventListener('pwa-card-empty', () => emptyEvents++);
+
+  const rowByTitle = t => [...host.querySelectorAll('.pwa-agenda-row')].find(el => el.textContent.includes(t));
+
+  // Both rejected promise and false result from pwaBriefSelectDate: server rows still render, taps open My Day.
+  for (const mode of ['reject', 'false']) {
+    openedInApp = []; taskCalls = []; emptyEvents = 0;
+    d.getElementById('myday-content').innerHTML = '';
+    w.pwaBriefSelectDate = () => mode === 'reject' ? Promise.reject(new Error('myday failed')) : Promise.resolve(false);
+    w.fetch = async () => ({ ok: true, json: async () => ({ days: [{ date: '2026-12-10', rows: [
+      { kind: 'drive', start: '2026-12-10T10:00:00', end: '2026-12-10T10:20:00', all_day: false, title: 'Pool drive', place: 'Pool', meta: 'Driving', event_id: 'ev-d', leg_id: 'ev-d', time_label: 'Leave at 10:00 AM', state: '', ref: null, names: [] },
+      { kind: 'session', start: '2026-12-10T11:00:00', end: '2026-12-10T11:30:00', all_day: false, title: 'Piano', place: '', meta: '', event_id: 'w-miss', leg_id: null, time_label: '', state: '', ref: { type: 'program', id: 'prog-miss' }, names: [] },
+      { kind: 'task', start: '2026-12-10T12:00:00', end: '2026-12-10T12:00:00', all_day: false, title: 'Unknown sheet', place: '', meta: '', event_id: null, leg_id: null, time_label: '', state: '', ref: { type: 'task', id: 'task-unknown' }, names: [] },
+      { kind: 'task', start: '2026-12-10T13:00:00', end: '2026-12-10T13:00:00', all_day: false, title: 'Known sheet', place: '', meta: '', event_id: null, leg_id: null, time_label: '', state: '', ref: { type: 'task', id: 'task-known' }, names: [] },
+    ] }] }) });
+
+    const undo = w.PwaCards.summary('day', host, { date: '2026-12-10' });
+    await settle();
+    assert.equal(emptyEvents, 0, mode + ': failed My Day must not dispatch pwa-card-empty');
+    assert(host.textContent.includes('Pool drive'), mode + ': server rows must still show');
+
+    rowByTitle('Pool drive').querySelector('.pwa-row-main').click();
+    assert.deepEqual(openedInApp.pop(), ['day', { date: '2026-12-10' }], mode + ': unmatched drive must open My Day');
+
+    rowByTitle('Piano').querySelector('.pwa-row-main').click();
+    assert.deepEqual(openedInApp.pop(), ['day', { date: '2026-12-10' }], mode + ': unmatched session must open My Day');
+
+    rowByTitle('Unknown sheet').querySelector('.pwa-row-main').click();
+    assert.equal(taskCalls.length, 0, mode + ': unknown task must not call openKidTaskDetail');
+    assert.deepEqual(openedInApp.pop(), ['day', { date: '2026-12-10' }], mode + ': unknown task must open My Day');
+
+    rowByTitle('Known sheet').querySelector('.pwa-row-main').click();
+    assert.deepEqual(taskCalls, ['task-known'], mode + ': known task calls openKidTaskDetail');
+    assert.equal(openedInApp.length, 0);
+    undo();
+  }
+"""
+        self._run_day_summary_probe(body, 'failed myday and unknown task open myday passed')
+
+    def test_day_summary_myday_mutation_quiet_refresh(self):
+        body = r"""
+  nowIso = '2026-12-08T16:30:00';
+  let reads = 0, version = 1, failNext = false, sawLoadingFlash = false;
+  d.getElementById('myday-content').innerHTML = '';
+
+  let resolveMyDay;
+  w.pwaBriefSelectDate = () => new Promise(r => { resolveMyDay = r; });
+  w.fetch = async () => {
+    reads++;
+    if (failNext) return { ok: false, status: 500 };
+    return {
+      ok: true,
+      json: async () => ({
+        days: [{
+          date: '2026-12-08',
+          rows: [
+            { kind: 'drive', start: '2026-12-08T08:30:00', end: '2026-12-08T09:00:00', all_day: false, title: 'Morning dropoff', place: 'School', meta: 'Driving', event_id: 'ev-early', leg_id: 'ev-early', time_label: 'Leave at 8:30 AM', state: 'past', ref: null, names: [] },
+            { kind: 'event', start: '2026-12-08T18:00:00', end: '2026-12-08T19:00:00', all_day: false, title: version === 1 ? 'Band v1' : 'Band v2', place: 'Hall', meta: '', event_id: 'ev-band', leg_id: null, time_label: '', state: '', ref: null, names: [] },
+          ],
+        }],
+      }),
+    };
+  };
+
+  const undo = w.PwaCards.summary('day', host, { date: 'today' });
+  await settle();
+  assert.equal(reads, 1, 'initial mount makes 1 server read');
+  assert(host.textContent.includes('Band v1'));
+
+  // Card's own initial My Day fill + resolve must NOT trigger an extra server read.
+  d.getElementById('myday-content').innerHTML = '<section class="pwa-brief-schedule" data-date="2026-12-08"><div class="pwa-brief-day"><div id="m1"></div></div></section>';
+  resolveMyDay(true);
+  await settle();
+  assert.equal(reads, 1, 'initial My Day load must not trigger a loop/extra read');
+
+  // Open the "earlier" section and verify it stays open across a quiet repaint.
+  const earlierBtn = host.querySelector('.ah-day-earlier');
+  earlierBtn.click();
+  assert.equal(earlierBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(host.querySelector('.ah-day-earlier-list').hidden, false);
+
+  // Watch host for any "Loading" flash during quiet refresh.
+  const flashObserver = new w.MutationObserver(() => {
+    if (host.textContent.includes('Loading your day')) sawLoadingFlash = true;
+  });
+  flashObserver.observe(host, { childList: true, subtree: true, characterData: true });
+
+  // Multiple synchronous mutations in #myday-content coalesce to exactly ONE more server read.
+  version = 2;
+  const dayNode = d.querySelector('#myday-content .pwa-brief-day');
+  dayNode.append(d.createElement('span'));
+  dayNode.append(d.createElement('span'));
+  await settle();
+  assert.equal(reads, 2, 'My Day change must cause exactly one more server read');
+  assert.equal(sawLoadingFlash, false, 'quiet refresh must not flash Loading');
+  assert(host.textContent.includes('Band v2'), 'quiet refresh must paint fresh rows');
+  assert.equal(host.querySelector('.ah-day-earlier').getAttribute('aria-expanded'), 'true', 'earlier section must stay open');
+  assert.equal(host.querySelector('.ah-day-earlier-list').hidden, false, 'earlier list must stay visible');
+
+  // A failed quiet read keeps the currently shown rows (never replaces them with an error).
+  failNext = true;
+  dayNode.append(d.createElement('span'));
+  await settle();
+  assert.equal(reads, 3, 'failed quiet read was attempted');
+  assert(host.textContent.includes('Band v2'), 'failed quiet read must keep existing rows');
+  assert(!host.textContent.includes('Could not load'), 'failed quiet read must not show error screen');
+  assert.equal(host.querySelector('.ah-day-earlier-list').hidden, false);
+
+  // Restoring disconnects the observer so later My Day changes cause zero reads.
+  flashObserver.disconnect();
+  undo();
+  failNext = false;
+  dayNode.append(d.createElement('span'));
+  await settle();
+  assert.equal(reads, 3, 'restored card must disconnect its observer');
+"""
+        self._run_day_summary_probe(body, 'myday mutation quiet refresh passed')
+
+    def test_day_summary_failed_quiet_read_before_first_rows_shows_error(self):
+        body = r"""
+  let reads = 0;
+  d.getElementById('myday-content').innerHTML = '';
+  w.pwaBriefSelectDate = async () => true;
+  // The first read hangs; the quiet read that overtakes it fails.
+  w.fetch = () => (++reads === 1 ? new Promise(() => {}) : Promise.resolve({ ok: false, status: 500 }));
+  const undo = w.PwaCards.summary('day', host, { date: 'today' });
+  await settle();
+  assert(host.textContent.includes('Loading your day'));
+  d.getElementById('myday-content').append(d.createElement('span'));
+  await settle();
+  assert.equal(reads, 2, 'My Day change starts the quiet read');
+  assert(host.textContent.includes('Could not load your day.'), 'must not stay on Loading');
+  assert(host.textContent.includes('Try again'));
+  undo();
+"""
+        self._run_day_summary_probe(body, 'failed overtaking quiet read passed')
+
+    def test_waiting_day_tap_follows_the_row_across_a_quiet_read(self):
+        body = r"""
+  const day = '2026-12-08';
+  d.getElementById('myday-content').innerHTML = '';
+  const event = (id, title, hour) => ({
+    kind: 'event', event_id: id, title, start: day + 'T' + hour + ':00:00',
+  });
+  const dentist = event('dentist', 'Juniper dentist', 15);
+  const choir = event('choir', 'Harbor choir', 13);
+  const later = [event('band', 'Band', 16), event('art', 'Art', 17), event('run', 'Run', 18)];
+  const drive = { ...event('practice', 'Practice ride', 14), kind: 'drive', leg_id: 'practice_pickup' };
+  let rows, resolveMyDay;
+  const opened = [];
+  w.openEventThread = id => opened.push(id);
+  w.PwaHome = { openCardInApp: () => opened.push('myday') };
+  w.pwaBriefSelectDate = () => new Promise(resolve => { resolveMyDay = resolve; });
+  w.fetch = async () => ({ ok: true, json: async () => ({ days: [{ date: day, rows }] }) });
+
+  const rowByTitle = title => [...host.querySelectorAll('.pwa-agenda-row')]
+    .find(row => row.textContent.includes(title));
+  const scenarios = [
+    { before: [choir, dentist, ...later], after: [event('shop', 'Art shop', 12), choir, dentist, ...later],
+      title: dentist.title, opens: ['dentist'] },
+    { before: [choir, dentist], after: [choir], title: dentist.title, opens: [] },
+    { before: [choir, drive], after: [choir, { ...drive, state: 'done' }], title: drive.title, opens: [] },
+  ];
+  for (const { before, after, title, opens } of scenarios) {
+    opened.length = 0;
+    rows = before;
+    const undo = w.PwaCards.summary('day', host, { date: 'today' });
+    await settle();
+    const original = rowByTitle(title);
+    original.querySelector('.pwa-row-main').click();
+    assert.equal(original.getAttribute('aria-busy'), 'true');
+
+    rows = after;
+    host.querySelector('.ah-summary-day').dispatchEvent(new w.CustomEvent('pwa-day-refresh'));
+    await settle();
+    const replacement = rowByTitle(title);
+    const busy = [...host.querySelectorAll('[aria-busy="true"]')];
+    const more = host.querySelector('[data-ah-more]');
+    more?.focus();
+    resolveMyDay(true);
+    await settle();
+
+    assert.deepEqual(opened, opens, 'a waiting tap can only open the original interactive row');
+    assert(!original.hasAttribute('aria-busy'), 'the old node clears its busy state');
+    assert.deepEqual(busy, opens.length ? [replacement] : [], 'busy follows only the interactive row');
+    assert.equal(host.querySelector('[aria-busy]'), null, 'the new node clears its busy state');
+    if (more) {
+      assert.equal(host.querySelector('[data-ah-more]'), more, 'in-place repaint reuses More');
+      assert.equal(d.activeElement, more, 'More keeps keyboard focus');
+    }
+    undo();
+  }
+"""
+        self._run_day_summary_probe(body, 'waiting day tap survived quiet reads')
+
+    def test_day_summary_drive_state_lateness_and_leg_matching(self):
+        body = r"""
+  nowIso = '2026-12-08T09:30:00';
+  let driveCalls = [], openedInApp = [];
+  w.openActionSheet = (...args) => driveCalls.push(args);
+  w.PwaHome = { openCardInApp: (card, params) => openedInApp.push([card, params]) };
+  w.eval(shellSrc.match(/function pwaDriveRow\([\s\S]*?\n\}/)[0]);
+  w.formatDuration = mins => `${mins}m`;
+
+  // Build real My Day drive rows via pwaDriveRow using real init_/route_/final_ leg ids and _dropoff/_pickup event ids.
+  const origDateNow = w.Date.now;
+  w.Date.now = () => new Date(nowIso).getTime();
+  function realMyDayDrives({ includeDropoff = true, dropoffCompleted = true, studioActive = true, studioLate = 12 } = {}) {
+    const parts = [];
+    if (includeDropoff) {
+      parts.push(w.pwaDriveRow({
+        timeStr: '9:45 AM', title: 'Drive to Tidal Pool', mins: 15, delayMins: 0,
+        actionArgs: "'Home','Tidal Pool','Drive to Tidal Pool','ev-swim_dropoff','init_ev-swim_dropoff'",
+        colorTheme: 'blue', subtitleHtml: '', legId: 'init_ev-swim_dropoff',
+        isPast: false, lateMins: 0, isCompleted: dropoffCompleted, isInProgress: false,
+        start: '2026-12-08T09:45:00', end: '2026-12-08T10:00:00',
+        eventId: 'ev-swim_dropoff', location: 'Tidal Pool', eventKey: '',
+      }));
+      // Outgoing return-home final_ leg for the same _dropoff event must not mask the completed incoming dropoff leg.
+      parts.push(w.pwaDriveRow({
+        timeStr: '10:35 AM', title: 'Drive Home', mins: 15, delayMins: 0,
+        actionArgs: "'Tidal Pool','Home','Drive Home','ev-swim_dropoff','final_ev-swim_dropoff'",
+        colorTheme: 'green', subtitleHtml: '', legId: 'final_ev-swim_dropoff',
+        isPast: false, lateMins: 0, isCompleted: false, isInProgress: false,
+        start: '2026-12-08T10:20:00', end: '2026-12-08T10:35:00',
+        eventId: 'ev-swim_dropoff', location: 'Home', eventKey: '',
+      }));
+    }
+    // Active + late route_ leg whose clock end is already past (9:20 < 9:30): must stay upcoming as Driving + Arriving 12m late.
+    parts.push(w.pwaDriveRow({
+      timeStr: '9:00 AM', title: 'Drive to Lantern Studio', mins: 20, delayMins: 0,
+      actionArgs: "'Tidal Pool','Lantern Studio','Drive to Lantern Studio','ev-craft','route_ev-prev_ev-craft'",
+      colorTheme: 'blue', subtitleHtml: '', legId: 'route_ev-prev_ev-craft',
+      isPast: true, lateMins: studioLate, isCompleted: false, isInProgress: studioActive,
+      start: '2026-12-08T09:00:00', end: '2026-12-08T09:20:00',
+      eventId: 'ev-craft', location: 'Lantern Studio', eventKey: '',
+    }));
+    // Upcoming pickup leg for the same base event ev-swim.
+    parts.push(w.pwaDriveRow({
+      timeStr: '11:15 AM', title: 'Drive to Tidal Pool', mins: 15, delayMins: 0,
+      actionArgs: "'Home','Tidal Pool','Drive to Tidal Pool','ev-swim_pickup','init_ev-swim_pickup'",
+      colorTheme: 'blue', subtitleHtml: '', legId: 'init_ev-swim_pickup',
+      isPast: false, lateMins: 0, isCompleted: false, isInProgress: false,
+      start: '2026-12-08T11:15:00', end: '2026-12-08T11:30:00',
+      eventId: 'ev-swim_pickup', location: 'Tidal Pool', eventKey: '',
+    }));
+    return `<section class="pwa-brief-schedule" data-date="2026-12-08"><div class="pwa-brief-day">${parts.join('')}</div></section>`;
+  }
+
+  // Server sends NO drive state or lateness, by design.
+  const serverDriveRows = [
+    { kind: 'drive', start: '2026-12-08T09:00:00', end: '2026-12-08T09:20:00', all_day: false, title: 'Lantern Studio', place: 'Lantern Studio', meta: 'Driving', event_id: 'ev-craft', leg_id: 'ev-craft', time_label: 'Leave at 9:00 AM', state: '', ref: null, names: [] },
+    { kind: 'drive', start: '2026-12-08T10:00:00', end: '2026-12-08T10:20:00', all_day: false, title: 'Swim drop-off', place: 'Tidal Pool', meta: 'Driving', event_id: 'ev-swim', leg_id: 'ev-swim_dropoff', time_label: 'Leave at 9:45 AM', state: '', ref: null, names: [] },
+    { kind: 'drive', start: '2026-12-08T11:30:00', end: '2026-12-08T11:50:00', all_day: false, title: 'Swim pickup', place: 'Tidal Pool', meta: 'Driving', event_id: 'ev-swim', leg_id: 'ev-swim_pickup', time_label: 'Leave at 11:15 AM', state: '', ref: null, names: [] },
+  ];
+  const rowByTitle = t => [...host.querySelectorAll('.pwa-agenda-row')].find(el => el.textContent.includes(t));
+
+  // 1. Warm My Day: finished drop-off with upcoming pickup, plus active & late drive.
+  d.getElementById('myday-content').innerHTML = realMyDayDrives();
+  w.pwaBriefSelectDate = async () => true;
+  w.fetch = async () => ({ ok: true, json: async () => ({ days: [{ date: '2026-12-08', rows: serverDriveRows }] }) });
+  let undo = w.PwaCards.summary('day', host, { date: 'today' });
+  await settle();
+
+  const earlierList = host.querySelector('.ah-day-earlier-list');
+  const upcomingList = host.querySelector('.ah-day-upcoming');
+  assert(earlierList, 'finished drive must create earlier section even before its clock end');
+  const dropoffRow = [...earlierList.querySelectorAll('.pwa-agenda-row')].find(el => el.textContent.includes('Swim drop-off'));
+  assert(dropoffRow, 'finished drop-off must sit with the earlier rows');
+  assert.equal(dropoffRow.dataset.state, 'completed');
+  assert.equal(dropoffRow.querySelector('time small').textContent, 'Completed', 'finished drive must show Completed: ' + dropoffRow.textContent);
+  assert.equal(dropoffRow.querySelector('button, .pwa-row-main, [onclick]'), null, 'finished drive must not be a button');
+  // Even clicking the finished row must never open the pickup's sheet.
+  dropoffRow.click();
+  assert.equal(driveCalls.length, 0, 'tapping finished drop-off must never open pickup sheet');
+
+  const craftRow = [...upcomingList.querySelectorAll('.pwa-agenda-row')].find(el => el.textContent.includes('Lantern Studio'));
+  assert(craftRow, 'active drive must stay in upcoming rows');
+  assert.equal(craftRow.dataset.state, 'active');
+  assert.equal(craftRow.querySelector('time small').textContent, 'Driving', 'active drive must show Driving: ' + craftRow.textContent);
+  assert(craftRow.textContent.includes('Arriving 12m late'), 'late drive must show Arriving 12m late: ' + craftRow.textContent);
+  craftRow.querySelector('.pwa-row-main').click();
+  assert.deepEqual(driveCalls.pop(), ['Tidal Pool', 'Lantern Studio', 'Drive to Lantern Studio', 'ev-craft', 'route_ev-prev_ev-craft']);
+
+  const pickupRow = [...upcomingList.querySelectorAll('.pwa-agenda-row')].find(el => el.textContent.includes('Swim pickup'));
+  assert(pickupRow, 'upcoming pickup must sit in upcoming rows');
+  pickupRow.querySelector('.pwa-row-main').click();
+  assert.deepEqual(driveCalls.pop(), ['Home', 'Tidal Pool', 'Drive to Tidal Pool', 'ev-swim_pickup', 'init_ev-swim_pickup']);
+  undo();
+
+  // 2. Missing drop-off leg with pickup still present: drop-off must NEVER open pickup's sheet; opens full My Day instead.
+  driveCalls = []; openedInApp = [];
+  d.getElementById('myday-content').innerHTML = realMyDayDrives({ includeDropoff: false });
+  undo = w.PwaCards.summary('day', host, { date: 'today' });
+  await settle();
+  const missingDropoff = rowByTitle('Swim drop-off');
+  assert(missingDropoff.querySelector('.pwa-row-main'), 'unmatched drive row stays tappable to open My Day');
+  missingDropoff.querySelector('.pwa-row-main').click();
+  assert.equal(driveCalls.length, 0, 'missing drop-off leg must NEVER open pickup sheet');
+  assert.deepEqual(openedInApp.pop(), ['day', { date: '2026-12-08' }], 'missing leg must open full My Day');
+  undo();
+
+  // 3. Base event id fallback still works ONLY when row has no leg_id.
+  driveCalls = []; openedInApp = [];
+  d.getElementById('myday-content').innerHTML = realMyDayDrives({ includeDropoff: false });
+  w.fetch = async () => ({ ok: true, json: async () => ({ days: [{ date: '2026-12-08', rows: [
+    { kind: 'drive', start: '2026-12-08T11:30:00', end: '2026-12-08T11:50:00', all_day: false, title: 'Swim base-only', place: 'Tidal Pool', meta: 'Driving', event_id: 'ev-swim', leg_id: null, time_label: 'Leave at 11:15 AM', state: '', ref: null, names: [] },
+  ] }] }) });
+  undo = w.PwaCards.summary('day', host, { date: 'today' });
+  await settle();
+  rowByTitle('Swim base-only').querySelector('.pwa-row-main').click();
+  assert.deepEqual(driveCalls.pop(), ['Home', 'Tidal Pool', 'Drive to Tidal Pool', 'ev-swim_pickup', 'init_ev-swim_pickup']);
+  undo();
+
+  // 4. My Day arriving late (after first paint): updates rows in place without a jump or extra server read.
+  driveCalls = []; openedInApp = [];
+  let serverReads = 0, resolveMyDay;
+  d.getElementById('myday-content').innerHTML = '';
+  w.pwaBriefSelectDate = () => new Promise(r => { resolveMyDay = r; });
+  w.fetch = async () => {
+    serverReads++;
+    return { ok: true, json: async () => ({ days: [{ date: '2026-12-08', rows: serverDriveRows }] }) };
+  };
+  undo = w.PwaCards.summary('day', host, { date: 'today' });
+  await settle();
+  assert.equal(serverReads, 1);
+  // Before My Day arrives: craft is in earlier (9:20 < 9:30), drop-off & pickup are upcoming.
+  const pickupElBefore = rowByTitle('Swim pickup');
+  const headElBefore = host.querySelector('.ah-summary-head');
+  assert.notEqual(rowByTitle('Swim drop-off').querySelector('time small').textContent, 'Completed');
+  assert.notEqual(rowByTitle('Lantern Studio').querySelector('time small').textContent, 'Driving');
+  assert(!rowByTitle('Lantern Studio').textContent.includes('Arriving 12m late'));
+
+  // Now My Day arrives late.
+  d.getElementById('myday-content').innerHTML = realMyDayDrives();
+  resolveMyDay(true);
+  await settle();
+  assert.equal(serverReads, 1, 'late My Day arrival must update in place without extra server fetch');
+  assert.strictEqual(host.querySelector('.ah-summary-head'), headElBefore, 'heading must update in place without tearing down card');
+  assert.strictEqual(rowByTitle('Swim pickup'), pickupElBefore, 'unchanged upcoming row must stay the same DOM node');
+  const lateDropoff = [...host.querySelectorAll('.ah-day-earlier-list .pwa-agenda-row')].find(el => el.textContent.includes('Swim drop-off'));
+  assert(lateDropoff, 'completed drop-off must move to earlier after My Day arrives');
+  assert.equal(lateDropoff.querySelector('time small').textContent, 'Completed');
+  assert.equal(lateDropoff.querySelector('button, .pwa-row-main'), null, 'completed drop-off must stop being a button');
+  const lateCraft = [...host.querySelectorAll('.ah-day-upcoming .pwa-agenda-row')].find(el => el.textContent.includes('Lantern Studio'));
+  assert(lateCraft, 'active drive must move to upcoming after My Day arrives');
+  assert.equal(lateCraft.querySelector('time small').textContent, 'Driving');
+  assert(lateCraft.textContent.includes('Arriving 12m late'));
+  assert(lateCraft.querySelector('.pwa-row-main'));
+  undo();
+  w.Date.now = origDateNow;
+"""
+        self._run_day_summary_probe(body, 'drive state lateness and leg matching passed')
+
+    def test_day_summary_slow_myday_tap_timeout_and_aria_busy(self):
+        body = r"""
+  const styleEl = d.createElement('style');
+  styleEl.textContent = fs.readFileSync(staticDir + '/pwa_shell.css', 'utf8');
+  d.head.append(styleEl);
+
+  let threadCalls = [], openedInApp = [], driveCalls = [];
+  w.openEventThread = (...args) => threadCalls.push(args);
+  w.openActionSheet = (...args) => driveCalls.push(args);
+  w.PwaHome = { openCardInApp: (card, params) => openedInApp.push([card, params]) };
+
+  const timers = [];
+  let nextTimerId = 1, clearedIds = [];
+  const origSetTimeout = w.setTimeout, origClearTimeout = w.clearTimeout;
+  w.setTimeout = (fn, ms) => { const id = nextTimerId++; timers.push({ id, fn, ms, cleared: false }); return id; };
+  w.clearTimeout = id => { clearedIds.push(id); const t = timers.find(x => x.id === id); if (t) t.cleared = true; };
+
+  // My Day read that NEVER ends.
+  d.getElementById('myday-content').innerHTML = '';
+  w.pwaBriefSelectDate = () => new Promise(() => {});
+  w.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      days: [{
+        date: '2026-12-08',
+        rows: [
+          { kind: 'event', start: '2026-12-08T13:00:00', end: '2026-12-08T14:00:00', all_day: false, title: 'Harbor choir', place: 'Hall', meta: '', event_id: 'ev-choir', leg_id: null, time_label: '', state: '', ref: null, names: [] },
+          { kind: 'drive', start: '2026-12-08T15:00:00', end: '2026-12-08T15:20:00', all_day: false, title: 'Harbor drive', place: 'Hall', meta: 'Driving', event_id: 'ev-choir', leg_id: 'ev-choir', time_label: 'Leave at 2:45 PM', state: '', ref: null, names: [] },
+        ],
+      }],
+    }),
+  });
+
+  const rowByTitle = t => [...host.querySelectorAll('.pwa-agenda-row')].find(el => el.textContent.includes(t));
+  let undo = w.PwaCards.summary('day', host, { date: 'today' });
+  await settle();
+
+  // 1. Tap event while My Day never ends: aria-busy="true" at once, capped at 1500ms, then opens event thread.
+  const evRow = rowByTitle('Harbor choir');
+  evRow.querySelector('.pwa-row-main').click();
+  assert.equal(evRow.getAttribute('aria-busy'), 'true', 'tapped row must be marked aria-busy=true immediately');
+  assert.equal(w.getComputedStyle(evRow).cursor, 'progress', 'busy row must carry quiet visual styling');
+  assert.equal(threadCalls.length + openedInApp.length, 0, 'must wait before cap expires');
+  assert.equal(timers.length, 1, 'must schedule cap timer');
+  assert.equal(timers[0].ms, 1500, 'cap wait must be 1500ms');
+
+  // Second tap while busy is ignored.
+  rowByTitle('Harbor drive').querySelector('.pwa-row-main').click();
+  assert.equal(timers.length, 1, 'second tap during wait must not schedule another timer');
+
+  // Fire the 1.5 s cap: clears aria-busy and runs event fallback (openEventThread).
+  timers[0].fn();
+  assert.equal(evRow.hasAttribute('aria-busy'), false, 'aria-busy must clear after cap fires');
+  assert.deepEqual(threadCalls, [['ev-choir', 'Harbor choir', '2026-12-08T14:00:00']], 'event fallback opens thread');
+  assert.equal(openedInApp.length, 0);
+
+  // 2. Tap drive while My Day still never ends: aria-busy="true" at once, capped at 1500ms, then opens full My Day.
+  const drRow = rowByTitle('Harbor drive');
+  drRow.querySelector('.pwa-row-main').click();
+  assert.equal(drRow.getAttribute('aria-busy'), 'true');
+  assert.equal(timers.length, 2);
+  assert.equal(timers[1].ms, 1500);
+  timers[1].fn();
+  assert.equal(drRow.hasAttribute('aria-busy'), false);
+  assert.deepEqual(openedInApp, [['day', { date: '2026-12-08' }]], 'drive fallback opens full My Day');
+  undo();
+
+  // 3. When My Day resolves before 1.5 s, timer is cleared and aria-busy is cleared.
+  let resolveFast;
+  timers.length = 0; clearedIds.length = 0; driveCalls = [];
+  w.pwaBriefSelectDate = () => new Promise(r => { resolveFast = r; });
+  undo = w.PwaCards.summary('day', host, { date: 'today' });
+  await settle();
+  const fastRow = rowByTitle('Harbor drive');
+  fastRow.querySelector('.pwa-row-main').click();
+  assert.equal(fastRow.getAttribute('aria-busy'), 'true');
+  assert.equal(timers.length, 1);
+  d.getElementById('myday-content').innerHTML = `<section class="pwa-brief-schedule" data-date="2026-12-08"><div class="pwa-brief-day">
+    <div data-kind="drive" data-event-id="ev-choir" data-leg-id="init_ev-choir" data-start="2026-12-08T14:45:00" data-state="upcoming" data-primary="openActionSheet('Home','Hall','Harbor drive','ev-choir','init_ev-choir')"></div>
+  </div></section>`;
+  resolveFast(true);
+  await settle();
+  assert.equal(fastRow.hasAttribute('aria-busy'), false, 'aria-busy must clear when My Day resolves');
+  assert(clearedIds.includes(timers[0].id), 'timer must be cleared when My Day resolves early');
+  assert.deepEqual(driveCalls, [['Home', 'Hall', 'Harbor drive', 'ev-choir', 'init_ev-choir']]);
+  undo();
+
+  w.setTimeout = origSetTimeout;
+  w.clearTimeout = origClearTimeout;
+"""
+        self._run_day_summary_probe(body, 'slow myday tap timeout and aria-busy passed')
+
+    def test_chores_after_other_member_failed_read(self):
+        template = (ROOT / 'templates/app.html').read_text(encoding='utf-8')
+        chores_fns = '\n'.join(function_body(template, name) for name in (
+            'fetchChores', 'choresMine', 'choresAvailable', 'choresToCheck'))
+        prefix = SUMMARY_HARNESS[:SUMMARY_HARNESS.index('  // All 4 cards')]
+        body = r"""
+  w.eval(`var rewardsData = [], redemptionsData = [], pwaHouseBalances = [], membersData = [{id:'avery',name:'Avery'},{id:'jordan',name:'Jordan'}];`);
+  w.renderChores = () => {}; w.updateChoresBadge = () => {};
+  w.pwaRefreshOverview = () => {}; w.pwaRenderHousehold = () => {};
+  w.eval(__CHORES_FNS__);
+
+  // 1. Member A (avery) loads chores successfully.
+  w.selectedMemberId = 'avery';
+  w.pwaChoresOwner = null;
+  w.choresData = [];
+  w.fetch = async url => String(url).endsWith('/chores')
+    ? { ok: true, json: async () => [{ id: 'c1', title: 'Sweep porch', state: 'open', points: 5 }] }
+    : { ok: true, json: async () => [] };
+  assert.equal(await w.fetchChores(), true);
+  assert.equal(w.pwaChoresOwner, 'avery');
+  assert.equal(w.choresData.length, 1);
+
+  // 2. Switch to Member B (jordan), and B's read fails: list is cleared AND pwaChoresOwner must become null.
+  w.selectedMemberId = 'jordan';
+  w.fetch = async url => String(url).endsWith('/chores')
+    ? { ok: false, status: 500 }
+    : { ok: true, json: async () => [] };
+  assert.equal(await w.fetchChores(), false);
+  assert.equal(w.choresData.length, 0, 'list cleared for new owner');
+  assert.equal(w.pwaChoresOwner, null, 'clearing list for new owner must reset pwaChoresOwner to null');
+
+  // 3. Switch back to Member A (avery) while A's read is still pending: NEVER show "All caught up".
+  w.selectedMemberId = 'avery';
+  let resolveA;
+  w.fetch = url => String(url).endsWith('/chores')
+    ? new Promise(r => { resolveA = r; })
+    : Promise.resolve({ ok: true, json: async () => [] });
+  const undo = w.PwaCards.summary('chores', host, {});
+  assert(host.querySelector('[role="status"]').textContent.includes('Loading'), 'must load A instead of trusting cleared cache: ' + host.textContent);
+  assert(!host.textContent.includes('All caught up'), 'must NEVER say All caught up before A read succeeds');
+
+  // If A's read fails too, show error, still never "All caught up".
+  resolveA({ ok: false, status: 503 });
+  await settle();
+  assert(host.textContent.includes('Could not load'), host.textContent);
+  assert(!host.textContent.includes('All caught up'));
+
+  // Retry succeeds for A with empty list: only now show "All caught up on chores.".
+  const retryBtn = [...host.querySelectorAll('button')].find(b => b.textContent.trim() === 'Try again');
+  assert(retryBtn);
+  assert.equal(retryBtn.hasAttribute('data-ah-more'), false, 'Try again must never have data-ah-more');
+  w.fetch = async () => ({ ok: true, json: async () => [] });
+  retryBtn.click();
+  await settle();
+  assert(host.textContent.includes('All caught up on chores.'), host.textContent);
+  assert.equal(w.pwaChoresOwner, 'avery');
+  undo();
+
+  dom.window.close();
+  console.log('chores after other member failed read passed');
+}
+run().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        with tempfile.TemporaryDirectory(prefix='chores_owner_') as scratch:
+            script = Path(scratch, 'chores_owner.js')
+            script.write_text(prefix + body.replace('__CHORES_FNS__', json.dumps(chores_fns)), encoding='utf-8')
+            result = subprocess.run(['node', str(script), str(ROOT / 'static')],
+                                    cwd=scratch, capture_output=True, text=True, encoding='utf-8', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('chores after other member failed read passed', result.stdout)
+
+    def test_unavailable_day_and_data_ah_more_contracts(self):
+        body = r"""
+  w.openEventThread = () => {};
+  w.pwaBriefSelectDate = async () => true;
+  const ev = (date, title, hour = 15) => ({
+    kind: 'event', start: `${date}T${String(hour).padStart(2, '0')}:00:00`,
+    end: `${date}T${String(hour + 1).padStart(2, '0')}:00:00`, all_day: false,
+    title, place: 'Meadow Hall', meta: '', event_id: title, leg_id: null,
+    time_label: '', state: '', ref: null, names: [],
+  });
+
+  // 1. Personal day with unavailable: true and no rows -> "Could not load" + Try again, never "Nothing scheduled".
+  let calls = 0;
+  w.fetch = async () => {
+    calls++;
+    return {
+      ok: true,
+      json: async () => ({ days: [{ date: '2026-12-08', rows: calls === 1 ? [] : [ev('2026-12-08', 'Recovered talk')], unavailable: calls === 1 }] }),
+    };
+  };
+  let undo = w.PwaCards.summary('day', host, { date: 'today' });
+  await settle();
+  assert(host.querySelector('[role="status"]').textContent.includes('Could not load'), host.textContent);
+  assert(!host.textContent.includes('Nothing scheduled'), 'unavailable day must never say Nothing scheduled');
+  let retry = [...host.querySelectorAll('button')].find(b => b.textContent.trim() === 'Try again');
+  assert(retry, 'unavailable day must offer Try again');
+  assert.equal(retry.hasAttribute('data-ah-more'), false, 'day Try again must never get data-ah-more');
+  retry.click();
+  await settle();
+  assert(host.textContent.includes('Recovered talk'), 'Try again must reload unavailable day');
+  assert(!host.textContent.includes('Could not load'));
+  undo();
+
+  // 2. Personal day with unavailable: true AND rows (>4 so Show more appears): rows shown + Could not load + Try again, Show more gets data-ah-more.
+  w.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      days: [{
+        date: '2026-12-08',
+        unavailable: true,
+        rows: [
+          ev('2026-12-08', 'Morning club', 10),
+          ev('2026-12-08', 'Noon club', 12),
+          ev('2026-12-08', 'Crafts', 14),
+          ev('2026-12-08', 'Music', 16),
+          ev('2026-12-08', 'Evening reading', 18),
+        ],
+      }],
+    }),
+  });
+  undo = w.PwaCards.summary('day', host, { date: 'today' });
+  await settle();
+  assert(host.textContent.includes('Morning club'), 'partial unavailable day must still show its rows');
+  assert(host.querySelector('[role="status"]').textContent.includes('Could not load'), host.textContent);
+  assert(!host.textContent.includes('Nothing scheduled'));
+  const dayMore = [...host.querySelectorAll('button')].find(b => b.textContent.trim() === '1 more');
+  assert(dayMore, 'day Show more button must exist');
+  assert.equal(dayMore.hasAttribute('data-ah-more'), true, 'day Show more must carry data-ah-more');
+  retry = [...host.querySelectorAll('button')].find(b => b.textContent.trim() === 'Try again');
+  assert(retry && !retry.hasAttribute('data-ah-more'), 'Try again must not carry data-ah-more');
+  undo();
+
+  // 3. Family day with unavailable: true (empty AND with rows).
+  for (const withRows of [false, true]) {
+    w.fetch = async () => ({
+      ok: true,
+      json: async () => ({
+        scope: 'family',
+        days: [{ date: '2026-12-08', unavailable: true, rows: withRows ? [ev('2026-12-08', 'Family picnic', 15)] : [] }],
+      }),
+    });
+    undo = w.PwaCards.summary('day', host, { date: 'today', scope: 'family' });
+    await settle();
+    assert(host.querySelector('[role="status"]').textContent.includes('Could not load'), 'family unavailable: ' + host.textContent);
+    assert(!host.textContent.includes('Nothing scheduled'), 'family unavailable must never say Nothing scheduled');
+    if (withRows) assert(host.textContent.includes('Family picnic'), 'family unavailable with rows must keep rows');
+    retry = [...host.querySelectorAll('button')].find(b => b.textContent.trim() === 'Try again');
+    assert(retry && !retry.hasAttribute('data-ah-more'));
+    undo();
+  }
+
+  // 4. Week card (personal and family) with ONE day unavailable in a range: only that day says Could not load.
+  for (const scope of [undefined, 'family']) {
+    let weekCalls = 0;
+    w.fetch = async () => {
+      weekCalls++;
+      return {
+        ok: true,
+        json: async () => ({
+          ...(scope ? { scope } : {}),
+          days: [
+            { date: '2026-12-08', rows: [ev('2026-12-08', 'Tue A', 10), ev('2026-12-08', 'Tue B', 12), ev('2026-12-08', 'Tue C', 14), ev('2026-12-08', 'Tue D', 16)] },
+            { date: '2026-12-09', rows: [], unavailable: weekCalls === 1 },
+            { date: '2026-12-10', rows: [ev('2026-12-10', 'Thu session', 15)], unavailable: true },
+            { date: '2026-12-11', rows: [] },
+          ],
+        }),
+      };
+    };
+    undo = w.PwaCards.summary('day', host, { date: '2026-12-08', through: '2026-12-11', ...(scope ? { scope } : {}) });
+    await settle();
+    const tueBlock = host.querySelector('.ah-days-block[data-date="2026-12-08"]');
+    const wedBlock = host.querySelector('.ah-days-block[data-date="2026-12-09"]');
+    const thuBlock = host.querySelector('.ah-days-block[data-date="2026-12-10"]');
+    assert(tueBlock && !tueBlock.textContent.includes('Could not load'), 'healthy day must not say Could not load');
+    const weekMore = tueBlock.querySelector('[data-ah-more]');
+    assert(weekMore && weekMore.textContent.trim() === '+1 more', 'week +N more must carry data-ah-more');
+    assert(wedBlock && wedBlock.textContent.includes('Could not load'), 'empty unavailable day in range must show Could not load');
+    assert(!wedBlock.textContent.includes('nothing on') && !wedBlock.textContent.includes('Nothing scheduled'));
+    const wedRetry = [...wedBlock.querySelectorAll('button')].find(b => b.textContent.trim() === 'Try again');
+    assert(wedRetry && !wedRetry.hasAttribute('data-ah-more'), 'week Try again must never carry data-ah-more');
+    assert(thuBlock && thuBlock.textContent.includes('Thu session') && thuBlock.textContent.includes('Could not load'),
+      'unavailable day with rows in range must show both rows and Could not load');
+    assert(host.textContent.includes('Fri: nothing on'), 'healthy empty day in range still shows nothing on');
+    assert(!host.textContent.includes('Wed: nothing on'), 'unavailable day must not be folded into nothing on');
+
+    // Clicking Try again reloads the range.
+    wedRetry.click();
+    await settle();
+    assert.equal(weekCalls, 2);
+    assert(host.textContent.includes('Wed: nothing on'), 'recovered day now renders normally');
+    undo();
+  }
+
+  // 5. Chores Show more gets data-ah-more; Retry on chores and meal never get data-ah-more.
+  w.choresData = Array.from({ length: 6 }, (_, i) => ({ id: 'c' + i, title: 'Task ' + i, state: 'open', points: 5 }));
+  w.choresMine = () => [];
+  w.choresToCheck = () => [];
+  w.choresAvailable = () => w.choresData;
+  w.pwaChoresOwner = 'avery';
+  undo = w.PwaCards.summary('chores', host, {});
+  const choresMore = host.querySelector('[data-ah-more]');
+  assert(choresMore && choresMore.textContent.trim() === '1 more', 'chores Show more must carry data-ah-more');
+  undo();
+
+  w.fetch = async () => ({ ok: false, status: 500 });
+  undo = w.PwaCards.summary('meal', host, { date: 'today' });
+  await settle();
+  const mealRetry = [...host.querySelectorAll('button')].find(b => b.textContent.trim() === 'Try again');
+  assert(mealRetry && !mealRetry.hasAttribute('data-ah-more'), 'meal Try again must never carry data-ah-more');
+  undo();
+"""
+        self._run_day_summary_probe(body, 'unavailable day and data-ah-more contracts passed')
+
+
 
 HARNESS = r"""
 const fs = require('fs'), assert = require('assert');
@@ -1008,36 +2184,45 @@ async function run() {
   }
 
   // --- 1. day summary: today 9 AM, today 8 PM (folding + empty remaining), Thursday (from top) ---
-  function seedDay(dateStr, rowsHtml) {
-    d.getElementById('myday-content').innerHTML =
-      `<section class="pwa-brief-schedule" data-date="${dateStr}"><h3>Your day</h3><div class="pwa-brief-day">${rowsHtml}</div></section>`;
+  w.openEventThread = () => {};
+  const makeRow = (kind, start, end, title, place, state, extra = {}) => ({
+    kind, start, end, all_day: false, title, place, meta: place, state,
+    event_id: kind === 'event' || kind === 'ride' ? title : null,
+    leg_id: null, time_label: '', ref: null, names: [], ...extra,
+  });
+  function seedDay(dateStr, rows) {
+    w.fetch = async url => {
+      fetchedUrls.push(String(url));
+      return { ok: true, json: async () => ({ days: [{ date: dateStr, rows }] }) };
+    };
   }
-  const makeRow = (kind, start, end, title, place, state) =>
-    `<div class="pwa-agenda-row" data-kind="${kind}" data-start="${start}" data-end="${end}" data-title="${title}" data-place="${place}" data-meta="${place}" data-state="${state}" data-primary="void(0)">${title}</div>`;
 
   // 1a. Today at 9:00 AM -> all 3 rows upcoming, no "earlier" fold, uses pwaAgendaRow
   nowIso = '2026-12-08T08:30:00';
-  seedDay('2026-12-08',
-    makeRow('drive', '2026-12-08T08:43:00', '2026-12-08T09:00:00', 'Moonkite practice', 'Pretend Meadow', 'upcoming')
-    + makeRow('event', '2026-12-08T14:00:00', '2026-12-08T15:00:00', 'Cloud orchestra', 'Music loft', 'upcoming')
-    + makeRow('event', '2026-12-08T17:00:00', '2026-12-08T18:00:00', 'Comet workshop', 'Craft studio', 'upcoming'));
+  seedDay('2026-12-08', [
+    makeRow('drive', '2026-12-08T08:43:00', '2026-12-08T09:00:00', 'Moonkite practice', 'Pretend Meadow', 'upcoming'),
+    makeRow('event', '2026-12-08T14:00:00', '2026-12-08T15:00:00', 'Cloud orchestra', 'Music loft', 'upcoming'),
+    makeRow('event', '2026-12-08T17:00:00', '2026-12-08T18:00:00', 'Comet workshop', 'Craft studio', 'upcoming'),
+  ]);
   agendaCalls = 0;
   let undo = w.PwaCards.summary('day', host, { date: 'today' });
+  await settle();
   assert.equal(typeof undo, 'function');
   assert(agendaCalls >= 3, 'day summary must reuse pwaAgendaRow');
   assert.equal(host.querySelector('.ah-day-earlier'), null, 'no earlier fold at 8:30 AM');
   assert.equal(host.querySelectorAll('.ah-day-upcoming .pwa-agenda-row').length, 3);
-  assert.equal(d.querySelectorAll('#myday-content .pwa-brief-schedule').length, 1, 'must leave My Day intact');
   undo();
   assert.equal(host.childElementCount, 0);
 
   // 1b. Today at 4:30 PM -> 2 earlier folded into "2 earlier", 1 upcoming shown; clicking toggles earlier
   nowIso = '2026-12-08T16:30:00';
-  seedDay('2026-12-08',
-    makeRow('drive', '2026-12-08T08:43:00', '2026-12-08T09:00:00', 'Moonkite practice', 'Pretend Meadow', 'past')
-    + makeRow('event', '2026-12-08T14:00:00', '2026-12-08T15:00:00', 'Cloud orchestra', 'Music loft', 'past')
-    + makeRow('event', '2026-12-08T17:00:00', '2026-12-08T18:00:00', 'Comet workshop', 'Craft studio', 'upcoming'));
+  seedDay('2026-12-08', [
+    makeRow('drive', '2026-12-08T08:43:00', '2026-12-08T09:00:00', 'Moonkite practice', 'Pretend Meadow', 'past'),
+    makeRow('event', '2026-12-08T14:00:00', '2026-12-08T15:00:00', 'Cloud orchestra', 'Music loft', 'past'),
+    makeRow('event', '2026-12-08T17:00:00', '2026-12-08T18:00:00', 'Comet workshop', 'Craft studio', 'upcoming'),
+  ]);
   undo = w.PwaCards.summary('day', host, { date: 'today' });
+  await settle();
   const earlierBtn = host.querySelector('.ah-day-earlier');
   assert(earlierBtn, 'missing N earlier button');
   assert(earlierBtn.textContent.includes('2 earlier'), 'wrong earlier label: ' + earlierBtn.textContent);
@@ -1054,16 +2239,19 @@ async function run() {
   // 1c. Today at 8:00 PM -> all 3 earlier folded + calm empty remaining line
   nowIso = '2026-12-08T20:00:00';
   undo = w.PwaCards.summary('day', host, { date: 'today' });
+  await settle();
   assert(host.querySelector('.ah-day-earlier').textContent.includes('3 earlier'));
   assert.equal(host.querySelectorAll('.ah-day-upcoming .pwa-agenda-row').length, 0);
   assert(host.querySelector('.ah-summary-empty'), '8 PM with 0 remaining needs a calm status line');
   undo();
 
   // 1d. Thursday (non-today) -> from the top, NEVER folded into "N earlier"
-  seedDay('2026-12-10',
-    makeRow('event', '2026-12-10T09:00:00', '2026-12-10T10:00:00', 'Thursday swim', 'Pool', 'upcoming')
-    + makeRow('event', '2026-12-10T15:00:00', '2026-12-10T16:00:00', 'Piano lesson', 'Studio', 'upcoming'));
+  seedDay('2026-12-10', [
+    makeRow('event', '2026-12-10T09:00:00', '2026-12-10T10:00:00', 'Thursday swim', 'Pool', 'upcoming'),
+    makeRow('event', '2026-12-10T15:00:00', '2026-12-10T16:00:00', 'Piano lesson', 'Studio', 'upcoming'),
+  ]);
   undo = w.PwaCards.summary('day', host, { date: '2026-12-10' });
+  await settle();
   assert.equal(host.querySelector('.ah-day-earlier'), null, 'non-today must show from top');
   assert.equal(host.querySelectorAll('.ah-day-upcoming .pwa-agenda-row').length, 2);
   assert(host.textContent.includes('Thursday swim'));
@@ -1075,18 +2263,20 @@ async function run() {
   styleEl.textContent = shellCss;
   d.head.append(styleEl);
   nowIso = '2026-12-08T09:00:00';
-  seedDay('2026-12-08',
-    makeRow('drive', '2026-12-08T08:00:00', '2026-12-08T08:30:00', 'Early dropoff', 'School', 'past')
-    + makeRow('event', '2026-12-08T09:00:00', '2026-12-08T10:00:00', 'Moonkite team practice with extra long title', 'Pretend Meadow', 'upcoming')
-    + makeRow('drive', '2026-12-08T10:12:00', '2026-12-08T10:24:00', 'Drive home', 'Demo home', 'upcoming')
-    + makeRow('event', '2026-12-08T12:00:00', '2026-12-08T13:00:00', 'Lunch club', 'Cafe', 'upcoming')
-    + makeRow('drive', '2026-12-08T16:38:00', '2026-12-08T16:50:00', 'Drive to Make-believe craft studio', 'Make-believe craft studio', 'upcoming')
-    + makeRow('event', '2026-12-08T17:00:00', '2026-12-08T18:00:00', 'Paper comet workshop', 'Make-believe craft studio', 'upcoming')
-    + makeRow('drive', '2026-12-08T18:12:00', '2026-12-08T18:24:00', 'Drive home', 'Demo home', 'upcoming'));
+  seedDay('2026-12-08', [
+    makeRow('drive', '2026-12-08T08:00:00', '2026-12-08T08:30:00', 'Early dropoff', 'School', 'past'),
+    makeRow('event', '2026-12-08T09:00:00', '2026-12-08T10:00:00', 'Moonkite team practice with extra long title', 'Pretend Meadow', 'upcoming'),
+    makeRow('drive', '2026-12-08T10:12:00', '2026-12-08T10:24:00', 'Drive home', 'Demo home', 'upcoming'),
+    makeRow('event', '2026-12-08T12:00:00', '2026-12-08T13:00:00', 'Lunch club', 'Cafe', 'upcoming'),
+    makeRow('drive', '2026-12-08T16:38:00', '2026-12-08T16:50:00', 'Drive to Make-believe craft studio', 'Make-believe craft studio', 'upcoming'),
+    makeRow('event', '2026-12-08T17:00:00', '2026-12-08T18:00:00', 'Paper comet workshop', 'Make-believe craft studio', 'upcoming'),
+    makeRow('drive', '2026-12-08T18:12:00', '2026-12-08T18:24:00', 'Drive home', 'Demo home', 'upcoming'),
+  ]);
   let showAllEvents = 0;
   const onShowAll = () => { showAllEvents++; };
   host.addEventListener('pwa-card-show-all', onShowAll);
   undo = w.PwaCards.summary('day', host, { date: 'today' });
+  await settle();
   assert(host.querySelector('.ah-summary-head').textContent.includes('6 things left'), 'heading should show total upcoming');
   assert(host.querySelector('.ah-day-earlier').textContent.includes('1 earlier'), 'earlier fold must stay');
   assert.equal(host.querySelectorAll('.ah-day-upcoming .pwa-agenda-row').length, 4, 'day summary must cap at 4 upcoming rows');
@@ -1107,12 +2297,14 @@ async function run() {
   host.removeEventListener('pwa-card-show-all', onShowAll);
 
   // Exact 4 upcoming rows -> no "N more" button
-  seedDay('2026-12-10',
-    makeRow('event', '2026-12-10T09:00:00', '2026-12-10T10:00:00', 'Row 1', 'Place 1', 'upcoming')
-    + makeRow('event', '2026-12-10T11:00:00', '2026-12-10T12:00:00', 'Row 2', 'Place 2', 'upcoming')
-    + makeRow('event', '2026-12-10T13:00:00', '2026-12-10T14:00:00', 'Row 3', 'Place 3', 'upcoming')
-    + makeRow('event', '2026-12-10T15:00:00', '2026-12-10T16:00:00', 'Row 4', 'Place 4', 'upcoming'));
+  seedDay('2026-12-10', [
+    makeRow('event', '2026-12-10T09:00:00', '2026-12-10T10:00:00', 'Row 1', 'Place 1', 'upcoming'),
+    makeRow('event', '2026-12-10T11:00:00', '2026-12-10T12:00:00', 'Row 2', 'Place 2', 'upcoming'),
+    makeRow('event', '2026-12-10T13:00:00', '2026-12-10T14:00:00', 'Row 3', 'Place 3', 'upcoming'),
+    makeRow('event', '2026-12-10T15:00:00', '2026-12-10T16:00:00', 'Row 4', 'Place 4', 'upcoming'),
+  ]);
   undo = w.PwaCards.summary('day', host, { date: '2026-12-10' });
+  await settle();
   assert.equal(host.querySelectorAll('.ah-day-upcoming .pwa-agenda-row').length, 4);
   assert.equal(host.querySelector('.ah-summary-more'), null, 'exact 4 rows should not show N more');
   undo();
@@ -1277,7 +2469,9 @@ async function run() {
   assert(fetchedUrls[fetchedUrls.length - 1] === 'ingress/api/argyle/meal?date=2026-12-08',
     'meal URL wrong: ' + fetchedUrls[fetchedUrls.length - 1]);
   const img = host.querySelector('.ah-meal-photo');
+  const media = host.querySelector('.ah-meal-media');
   assert(img && img.getAttribute('src') === 'ingress/static/demo/chicken.jpg', 'leading photo wrong');
+  assert.equal(media.hidden, true, 'photo area must stay hidden until image loads');
   assert.equal(host.querySelector('.ah-meal-title').textContent.trim(), 'Lemon Herb Chicken');
   assert(host.querySelector('.ah-meal-time').textContent.includes('25 min'), 'missing hands-on time');
   const sidesText = host.querySelector('.ah-meal-sides').textContent.trim();
@@ -1285,13 +2479,17 @@ async function run() {
   const recipeLink = host.querySelector('.ah-meal-recipe');
   assert(recipeLink && recipeLink.getAttribute('href') === 'https://example.com/chicken', 'recipe link wrong');
   assert.equal(host.querySelector('[data-no-show-all="1"]'), null, 'planned dinner must allow Show all');
-  // Broken photo swaps to placeholder without leaving broken img
+  // Photo reveals once loaded
+  img.dispatchEvent(new w.Event('load'));
+  assert.equal(media.hidden, false, 'photo area must reveal after image load');
+  // Broken photo removes the photo area cleanly without placeholder
   img.dispatchEvent(new w.Event('error'));
   assert.equal(host.querySelector('.ah-meal-photo'), null, 'broken img not removed on error');
-  assert(host.querySelector('.ah-meal-placeholder'), 'placeholder missing after img error');
+  assert.equal(host.querySelector('.ah-meal-media'), null, 'media wrapper must be removed on error');
+  assert.equal(host.querySelector('.ah-meal-placeholder'), null, 'must not show blank placeholder on error');
   undo();
 
-  // 4b. Planned without photo -> calm placeholder, NO img element
+  // 4b. Planned without photo -> no photo area and NO img element
   mealPayload = {
     date: '2026-12-09',
     planned: true,
@@ -1304,7 +2502,8 @@ async function run() {
   undo = w.PwaCards.summary('meal', host, { date: 'tomorrow' });
   await settle();
   assert.equal(host.querySelectorAll('img').length, 0, 'no-photo dish must render zero img elements');
-  assert(host.querySelector('.ah-meal-placeholder'), 'no-photo dish must render calm placeholder');
+  assert.equal(host.querySelector('.ah-meal-media'), null, 'no-photo dish must omit media area');
+  assert.equal(host.querySelector('.ah-meal-placeholder'), null, 'no-photo dish must not render placeholder');
   assert.equal(host.querySelector('.ah-meal-title').textContent.trim(), '<img src=x onerror=bad()> Pasta');
   assert.equal(host.querySelector('.ah-meal-recipe'), null, 'javascript: recipe URL must be rejected');
   undo();
@@ -1368,7 +2567,7 @@ w.pwaBriefHeader=()=>'';w.myDayProgramItems=()=>({timed:[],rest:''});
 for (const name of ['renderRoutineSection','renderDueSoonSection','renderStatusBanner','pwaBriefSentence']) w[name]=()=>'';
 w.pwaNeedsYouInputs=w.pwaBriefFacts=()=>({});w.pwaNeedsYou=()=>[];
 w.pwaRefreshBriefSheet=()=>{};w.kidCan=()=>false;w.myRequests={mine:[]};
-w.myDayTimelineHtml=data=>`<div data-kind="event" data-title="${data.title}" data-start="2026-12-10T15:00:00" data-end="2026-12-10T16:00:00"></div>`;
+w.myDayTimelineHtml=data=>`<div data-kind="event" data-title="${data.title}" data-start="2026-12-10T15:00:00" data-end="2026-12-10T16:00:00">${data.title}</div>`;
 w.currentDates=['2026-12-08','2026-12-09','2026-12-10'];
 """
 
@@ -1414,14 +2613,15 @@ w.localStorage.clear();reset();w.currentDates=[];
 let arrivals=[];w.fetch=()=>new Promise(resolve=>arrivals.push(resolve));
 ready=w.pwaScheduleReady();settled=false;ready.then(()=>settled=true);
 let empty=0;host.addEventListener('pwa-card-empty',()=>empty++);
-const undo=w.PwaCards.summary('day',host,{date:'today',scope:'family'});
+const undo=w.PwaCards.summary('plan_day',host,{date:'today'});
 const first=w.fetchSchedule(), second=w.fetchSchedule();
 arrivals[0]({ok:false});await first;await settle();
 assert(!settled,'a failed concurrent read must not settle readiness early');
 assert(host.querySelector('[role="status"]'));assert.equal(empty,0);
 // A manual retry while the good read is in flight must not discard that read.
 const retry=w.fetchSchedule();
-arrivals[1](response({events:[{id:'demo',title:'Demo appointment',start:'2026-12-08T15:00:00',end:'2026-12-08T16:00:00'}]}));
+arrivals[1](response({drivers:[{id:'d0',name:'Demo Driver'}],events:[{id:'demo',title:'Demo appointment',start:'2026-12-08T15:00:00',end:'2026-12-08T16:00:00'}],
+  initial_edges:{d0:{demo:{legs:[{depart:'2026-12-08T14:45:00',mins:15,from:'home',to:'event'}]}}}}));
 await second;await settle();assert.equal(await ready,true);
 assert(host.textContent.includes('Demo appointment'));assert.equal(empty,0);undo();
 arrivals[2]({ok:false});await retry;
@@ -1449,7 +2649,7 @@ for (const cached of [true,false]) {
 }
 """,
     'first_schedule_waits_and_cancels': r"""
-for (const card of ['day','plan_day']) for (const mode of ['summary','mount']) {
+for (const card of ['plan_day']) for (const mode of ['summary','mount']) {
  for (const ending of ['loaded','paged','failed','timeout','owner','view','closed','detached']) {
   w.selectedMemberId='demo-one';w.currentView='messages';w.currentDates=[];w.scheduleData=null;
   w.selectedDriverId=null;w.isKeepingUpAdult=()=>false;
@@ -1503,34 +2703,34 @@ for (const card of ['day','plan_day']) for (const mode of ['summary','mount']) {
 }
 """,
     'family_day_loaded_and_permissions': r"""
-w.scheduleData={passengers:[{id:'p1',name:'Demo One',calendar_ids:['cal1']},
-  {id:'p2',name:'Sample Two',calendar_ids:['cal2']}],drivers:[{id:'d1',name:'Quill Adult',calendar_ids:['adult-cal']}],events:[
-  {id:'early',title:'Earlier class',start:'2026-12-08T07:00:00',end:'2026-12-08T08:00:00',passengers:['p1']},
-  {id:'one',title:'Swimming <class>',start:'2026-12-08T15:00:00',end:'2026-12-08T16:00:00',passengers:['p1']},
-  {id:'two',title:'Music lesson',start:'2026-12-08T17:00:00',end:'2026-12-08T18:00:00',calendar_ids:['cal2','adult-cal']},
-  ...['cancelled','canceled','suppressed','trip_suppressed','ignored'].map((flag,i)=>({id:flag,title:'Hidden '+flag,
-    start:'2026-12-08T15:00:00',end:'2026-12-08T16:00:00',[flag]:true})),
-  {id:'status',title:'Hidden status',start:'2026-12-08T15:00:00',status:'cancelled'},
-  {id:'tomorrow',title:'Tomorrow only',start:'2026-12-09T15:00:00',end:'2026-12-09T16:00:00'}]};
+const familyRows = [
+  {kind:'event',title:'Earlier class',start:'2026-12-08T07:00:00',end:'2026-12-08T08:00:00',all_day:false,place:'',meta:'Demo',names:['Demo'],event_id:'early',leg_id:null,time_label:'',state:'',ref:null},
+  {kind:'event',title:'Swimming <class>',start:'2026-12-08T15:00:00',end:'2026-12-08T16:00:00',all_day:false,place:'',meta:'Demo · Quill driving',names:['Demo'],event_id:'one',leg_id:null,time_label:'',state:'',ref:null},
+  {kind:'event',title:'Music lesson',start:'2026-12-08T17:00:00',end:'2026-12-08T18:00:00',all_day:false,place:'',meta:'Sample, Quill',names:['Sample','Quill'],event_id:'two',leg_id:null,time_label:'',state:'',ref:null},
+];
+const ownRows = [
+  {kind:'event',title:'Own appointment',start:'2026-12-08T15:00:00',end:'2026-12-08T16:00:00',all_day:false,place:'',meta:'',names:[],event_id:'own',leg_id:null,time_label:'',state:'',ref:null},
+];
+w.fetch = async url => ({
+  ok: true,
+  json: async () => ({ days: [{ date: '2026-12-08', rows: String(url).includes('/family/days') ? familyRows : ownRows }] }),
+});
 for (const mode of ['summary','mount']) {
   const undo=w.PwaCards[mode]('day',host,{date:'today',scope:'family'});
   assert.equal(typeof undo,'function');await settle();
   assert(host.querySelector('h3').textContent.includes('Today · 2 things left'),host.textContent);
   assert(host.textContent.includes('Demo'));assert(host.textContent.includes('Sample'));assert(host.textContent.includes('Quill'));
   assert(host.textContent.includes('Swimming <class>'));assert.equal(host.querySelector('class'),null);
-  assert(!host.textContent.includes('Hidden'));assert(!host.textContent.includes('Tomorrow only'));
   const earlier=host.querySelector('.ah-day-earlier-list');assert(earlier.hidden);
   host.querySelector('.ah-day-earlier').click();assert(!earlier.hidden);assert(host.textContent.includes('1 earlier'));
   undo();
 }
-d.getElementById('myday-content').replaceChildren();
-w.scheduleData.events.push(...Array.from({length:3},(_,i)=>({id:'extra'+i,title:'Extra '+i,
-  start:'2026-12-08T19:00:00',end:'2026-12-08T20:00:00'})));
+familyRows.push(...Array.from({length:3},(_,i)=>({kind:'event',title:'Extra '+i,
+  start:'2026-12-08T19:00:00',end:'2026-12-08T20:00:00',all_day:false,place:'',meta:'',names:[],event_id:'extra'+i,leg_id:null,time_label:'',state:'',ref:null})));
 let full=w.PwaCards.summary('day',host,{date:'today',scope:'family'});await settle();
 assert.equal(host.querySelectorAll('.ah-day-upcoming .pwa-agenda-row').length,4);assert(host.textContent.includes('1 more'));full();
 full=w.PwaCards.mount('day',host,{date:'today',scope:'family'});await settle();
 assert.equal(host.querySelectorAll('.ah-day-upcoming .pwa-agenda-row').length,5);full();
-d.getElementById('myday-content').innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-08"><div class="pwa-brief-day"><div data-kind="event" data-title="Own appointment" data-start="2026-12-08T15:00:00" data-end="2026-12-08T16:00:00"></div></div></section>';
 for (const scope of [undefined,'family']) {
   w.pwaAllowed=view=>view!=='family';
   const undo=w.PwaCards.summary('day',host,{date:'today',scope});await settle();
@@ -1538,31 +2738,34 @@ for (const scope of [undefined,'family']) {
 }
 """,
     'family_day_cold_card_path_and_guards': r"""
-w.currentView='messages';w.selectedDriverId=null;w.currentDates=[];w.scheduleData={events:[]};
-let resolve, calls=0, empty=0;
-host.addEventListener('pwa-card-empty',()=>empty++);
+let resolve, calls=0;
 w.pwaBriefSelectDate=()=>{throw Error('family card must not select My Day');};
-w.pwaBriefEnsureDate=(date,opts)=>{
-  calls++;assert.equal(date,'2026-12-10');assert.equal(opts.forCard,true);assert.equal(opts.cardHost,host);
-  return new Promise(r=>resolve=()=>{if(opts.isCurrent()) {
-    w.currentDates=[date];w.scheduleData={passengers:[{id:'p',name:'Demo Person'}],events:[
-      {id:'new',title:'Loaded family event',start:date+'T15:00:00',end:date+'T16:00:00',passengers:['p']}]};
-  }r(true);});
+w.fetch = url => {
+  calls++;
+  assert.equal(String(url), 'ingress/api/family/days?start=2026-12-10&end=2026-12-10');
+  return new Promise(r => {
+    resolve = () => r({
+      ok: true,
+      json: async () => ({
+        scope: 'family',
+        days: [{ date: '2026-12-10', rows: [{ kind: 'event', title: 'Loaded family event', start: '2026-12-10T15:00:00', end: '2026-12-10T16:00:00', all_day: false, place: '', meta: 'Demo', names: ['Demo'], event_id: 'new', leg_id: null, time_label: '', state: '', ref: null }] }],
+      }),
+    });
+  });
 };
-for (const cancel of ['none','owner','view','closed','detached']) {
-  w.currentDates=[];w.currentView='messages';w.selectedMemberId='avery';
+for (const cancel of ['none','owner','closed','detached']) {
+  w.selectedMemberId='avery';
   const undo=w.PwaCards.summary('day',host,{date:'2026-12-10',scope:'family'});
   assert(host.querySelector('[role="status"]').textContent.includes('Loading'));
   if(cancel==='owner')w.selectedMemberId='other';
-  if(cancel==='view')w.currentView='family';
   if(cancel==='closed')undo();
   if(cancel==='detached')host.remove();
   resolve();await settle();
   if(cancel==='none'){assert(host.textContent.includes('Loaded family event'));assert(host.textContent.includes('Demo'));}
-  else assert.deepEqual([...w.currentDates],[]);
+  else assert(!host.textContent.includes('Loaded family event'));
   undo();d.getElementById('pwa-home').append(host);
 }
-assert.equal(calls,5);assert.equal(empty,0);
+assert.equal(calls,4);
 """,
     'plan_empty_dates_reads_through_card_path': r"""
 w.selectedDriverId=null;w.isKeepingUpAdult=()=>false;w.currentView='messages';
@@ -1603,7 +2806,7 @@ w.fetchProposals=()=>{};w.fetchMind=()=>{};w.fetchHouseThreads=()=>{};
 w.reanchorIfDayChanged=()=>false;
 const shellSource=fs.readFileSync(staticDir+'/pwa_shell.js','utf8');
 w.eval(shellSource.match(/function pwaSelectDay\([\s\S]*?\n\}/)[0]);
-for (const card of ['plan_day','day']) for (const kind of ['summary','mount']) {
+for (const card of ['plan_day']) for (const kind of ['summary','mount']) {
   for (const date of ['2026-12-07','2026-12-08','2026-12-09','2026-12-10','2026-12-11','2026-12-22']) {
     w.currentView='messages';
     w.currentDates=[];delete w.globalStartDate;delete w.globalDaysToShow;
@@ -1673,6 +2876,7 @@ const tab = d.createElement('button'); tab.id='tab-myday'; tab.style.display='no
 w.pwaAllowed = view => view !== 'myday';
 w.currentView='messages'; w.setView=()=>{};
 w.pwaBriefSelectDate=async()=>{};
+w.fetch = async () => ({ ok: true, json: async () => ({ days: [{ date: '2026-12-08', rows: [{ kind: 'event', title: 'Today appointment', start: '2026-12-08T15:00:00', end: '2026-12-08T16:00:00', all_day: false, place: '', meta: '', event_id: 'e1', leg_id: null, time_label: '', state: '', ref: null, names: [] }] }] }) });
 d.getElementById('myday-content').innerHTML='<section class="pwa-brief-schedule" data-date="2026-12-08"><div class="pwa-brief-day"><div data-kind="event" data-title="Today appointment" data-start="2026-12-08T15:00:00" data-end="2026-12-08T16:00:00"></div></div></section><article class="pwa-hero">Next appointment</article><section class="pwa-brief-needs">Needs attention</section>';
 for (const adultRole of ['parent','adult']) {
   role=adultRole;
@@ -1693,7 +2897,7 @@ assert.equal(tab.style.display,'none','card reads must not unhide the tab');
     'dated_day_read_uses_normal_view_and_restores_plan_selection': CARD_DAY_READER_SETUP + r"""
 w.activeDateIndex=1;
 w.setView=view=>{w.currentView=view;w.activeDateIndex=0;}; // A cached My Day paint can select today on entry.
-const undo=w.PwaCards.summary('day',host,{date:'2026-12-10'});
+const undo=w.PwaCards.mount('day',host,{date:'2026-12-10'});
 assert.equal(typeof undo,'function'); await settle(); await settle();
 assert(fetchedUrls.includes('ingress/api/members/avery/day?date=2026-12-10'),fetchedUrls);
 assert(host.textContent.includes('Requested date appointment'),host.textContent);
@@ -1704,11 +2908,19 @@ assert.equal(w.activeDateIndex,1,'loaded day card preserves Plan selection'); un
     'member_day_card_outside_plan_window_reads_member_day': CARD_DAY_READER_SETUP + r"""
 w.setView=view=>{w.currentView=view;};
 let empty=0;host.addEventListener('pwa-card-empty',()=>empty++);
+w.fetch=async url=>{
+  fetchedUrls.push(String(url));
+  if (String(url).includes('/days?')) {
+    const d0 = new URL(url, 'http://localhost/').searchParams.get('start');
+    return { ok: true, json: async () => ({ days: [{ date: d0, rows: [{ kind: 'event', title: 'Requested date appointment', start: d0 + 'T15:00:00', end: d0 + 'T16:00:00', all_day: false, place: '', meta: '', event_id: 'e1', leg_id: null, time_label: '', state: '', ref: null, names: [] }] }] }) };
+  }
+  return { ok: true, json: async () => ({ title: 'Requested date appointment' }) };
+};
 // Past the horizon and inside it: a member day never pages Plan first.
 for (const date of ['2026-12-30','2026-12-14']) {
   const undo=w.PwaCards.summary('day',host,{date});
   assert.equal(typeof undo,'function'); await settle(); await settle();
-  assert(fetchedUrls.includes('ingress/api/members/avery/day?date='+date),fetchedUrls);
+  assert(fetchedUrls.includes('ingress/api/members/avery/days?start='+date+'&end='+date),fetchedUrls);
   assert(!fetchedUrls.some(u=>String(u).includes('api/schedule')),'member day must not page Plan');
   assert.equal(empty,0,'member-day card must not fall back');
   assert(host.textContent.includes('Requested date appointment'),host.textContent); undo();
@@ -1722,15 +2934,15 @@ for (const leave of ['view','host']) {
   const deferred=w.fetch;
   w.fetch=url=>String(url).includes('/members/') ? deferred(url) : Promise.resolve({ok:true,json:async()=>({})});
   let builds=0;w.buildTimeline=()=>{builds++;};
-  const pane=d.getElementById('pane-0');
-  const undo=w.PwaCards.summary('day',host,{date:'2026-12-10'});
+  const pane=d.getElementById('pane-0'), mydayEl=d.getElementById('myday-content');
+  const undo=w.PwaCards.mount('day',host,{date:'2026-12-10'});
   assert.equal(typeof finish,'function');
   if(leave==='view') w.currentView='family'; else host.remove();
-  const before=d.getElementById('myday-content').innerHTML;
+  const before=mydayEl.innerHTML;
   finish(); await settle(); await settle();
   assert.equal(builds,0,'cancelled read must not rebuild or adopt Plan panes');
   assert(d.getElementById('days-container').contains(pane),'Plan keeps its pane');
-  assert.equal(d.getElementById('myday-content').innerHTML,before,'nothing painted');
+  assert.equal(mydayEl.innerHTML,before,'nothing painted');
   assert(!host.textContent.includes('Stale appointment'));
   undo();d.getElementById('pwa-home').append(host);
 }
@@ -1773,17 +2985,15 @@ undo=w.PwaCards.summary('plan_day',host,{date:'2027-02-06'});
 assert.equal(typeof undo,'function');await settle();await settle();
 assert.equal(empty,1,'outside horizon must request fallback');assert.equal(reads,3,'60 days out must fetch zero pages');
 assert.equal(w.currentDates[w.activeDateIndex],'2026-12-08');undo();
-// A driver's or keeping-up adult's brief draws from Plan's pane, so it needs the date loaded.
+// A driver's or keeping-up adult's mounted brief draws from Plan's pane, so it needs the date loaded.
 for (const [driver,keepingUp] of [['driver',false],[null,true]]) {
   w.selectedDriverId=driver;w.isKeepingUpAdult=()=>keepingUp;
-  for (const kind of ['summary','mount']) {
-    undo=w.PwaCards[kind]('day',host,{date:'2027-02-06'});
-    assert.equal(typeof undo,'function');await settle();
-    assert.equal(reads,3,'far day card must not fetch');undo();
-  }
+  undo=w.PwaCards.mount('day',host,{date:'2027-02-06'});
+  assert.equal(typeof undo,'function');await settle();
+  assert.equal(reads,3,'far day card must not fetch');undo();
 }
 w.selectedDriverId=null;w.isKeepingUpAdult=()=>false;
-assert.equal(empty,5,'both pane-backed day presentations fall back outside the horizon');
+assert.equal(empty,3,'pane-backed day mount falls back outside the horizon');
 """,
     'card_pager_horizon_and_overlapping_extensions': r"""
 w.selectedDriverId=null;w.isKeepingUpAdult=()=>false;w.currentView='messages';
@@ -1846,7 +3056,7 @@ w.buildTimeline=()=>{
     days.append(pane);
   });
 };
-let undo=w.PwaCards.summary('day',host,{date:'2026-12-10'});
+let undo=w.PwaCards.mount('day',host,{date:'2026-12-10'});
 await settle();await settle();assert(host.textContent.includes('My Day rows'));undo();
 undo=w.PwaCards.summary('plan_day',host,{date:'2026-12-11'});
 await settle();await settle();await settle();
@@ -1859,24 +3069,22 @@ assert.equal(w.pwaBriefIsBuilding(),false);undo();
     'dated_routines': r"""
 let toggles = 0;
 w.toggleRoutine = () => { toggles++; };
-w.kidGlyph = () => '';
-w.statusBadge = () => '';
-w.formatClock = v => v;
 for (const [date, offset] of [['2026-12-09', 1], ['2026-12-07', -1], ['2026-12-08', 0]]) {
-  const html = w.renderRoutineSection({items:[{id:'demo-routine',title:'Routine',time_of_day:'08:00',checked:false}]}, offset);
-  d.getElementById('myday-content').innerHTML = `<section class="pwa-brief-schedule" data-date="${date}"><div class="pwa-brief-day">${html}</div></section>`;
-  assert.equal(d.querySelector('#myday-content input').disabled, offset !== 0);
-  const restore = w.PwaCards.summary('day', host, {date});
+  w.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      days: [{
+        date,
+        rows: [{ kind: 'routine', title: 'Routine', start: date + 'T08:00:00', end: null, all_day: false, place: '', meta: '', event_id: null, leg_id: null, time_label: '', state: '', ref: { type: 'routine', id: 'demo-routine' }, names: [] }],
+      }],
+    }),
+  });
+  const restore = w.PwaCards.summary('day', host, { date });
+  await settle();
   for (const button of host.querySelectorAll('.pwa-agenda-row button')) button.click();
-  assert.equal(toggles, offset === 0 ? 1 : 0, 'dated routine must preserve disabled control');
+  assert.equal(toggles, offset === 0 ? 1 : 0, 'dated routine must only toggle on today');
   restore(); restore();
 }
-// Other disabled source controls also stay non-interactive on today.
-d.querySelector('#myday-content input').disabled = true;
-const restore = w.PwaCards.summary('day', host, {date:'today'});
-for (const button of host.querySelectorAll('.pwa-agenda-row button')) button.click();
-assert.equal(toggles, 1);
-restore();
 """,
     'real_drive_legs': r"""
 const leg = (depart, mins, from, to) => ({depart:'2026-12-08T'+depart,mins,from,to});

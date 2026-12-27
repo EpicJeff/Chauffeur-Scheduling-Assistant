@@ -357,16 +357,23 @@ class CheckTests(unittest.TestCase):
         try:
             with patch.dict(tools.TOOL_HANDLERS, {
                     'claim_chore': lambda args: self.fail('write'),
+                    'research_question': lambda args: self.fail('lookup'),
                     'get_weather': lambda args: {'status': 'success'}}):
-                result = tools.execute_tool('claim_chore', {'title': 'Test'})
-                self.assertEqual(result['message'], 'Not run in check mode: claim_chore would change the house.')
+                for name, args in (('claim_chore', {'title': 'Test'}),
+                                   ('research_question', {'question': 'When do swallows migrate?'})):
+                    with self.subTest(tool=name):
+                        result = tools.execute_tool(name, args)
+                        self.assertEqual(result['status'], 'error')
+                        self.assertIn('skipped', result['message'])
+                        self.assertIn('not tried', result['message'])
+                        self.assertIn('did not fail', result['message'])
                 tools.execute_tool('get_weather', {})
             with patch.dict(tools.TOOL_HANDLERS, {'get_weather': lambda args: 1 / 0}):
                 tools.execute_tool('get_weather', {})
         finally:
             argyle_check.active.reset(token)
-        self.assertEqual([r['ran'] for r in recorder.tools], [False, True, True])
-        self.assertEqual([r['status'] for r in recorder.tools], ['error', 'success', 'error'])
+        self.assertEqual([r['ran'] for r in recorder.tools], [False, False, True, True])
+        self.assertEqual([r['status'] for r in recorder.tools], ['error', 'error', 'success', 'error'])
 
     def test_read_side_effects_stay_in_the_check(self):
         from services import argyle_check, argyle_memory, meals, triage

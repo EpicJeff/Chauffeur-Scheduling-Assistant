@@ -770,6 +770,8 @@ if __name__ == '__main__':
         assert ('mean_color' in entry) == mapped, material_id
         if mapped:
             assert re.fullmatch(r'#[0-9a-fA-F]{6}', entry['mean_color']), material_id
+            # The shared tint limit divides by every channel; a zero would black out the others.
+            assert all(int(entry['mean_color'][i:i + 2], 16) for i in (1, 3, 5)), material_id
     kit['manifest'] = {key: {**value, 'files': {}} for key, value in manifest.items()}
     code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'kit': kit}, timeout=900)
     print(out)

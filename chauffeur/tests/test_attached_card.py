@@ -5,7 +5,7 @@ import json
 from unittest.mock import patch
 from contextlib import ExitStack
 from harness import check  # noqa: F401
-from services import agent_router as router, agent_tools_v2 as tools, storage
+from services import agent_router as router, agent_tools_v2 as tools, attached_cards, storage
 
 LONG_EVENT_ID = ('0123456789abcdef' * 4
                  + '@group.calendar.google.com::abcdefghij0123456789klmnop_20261209T220000Z')
@@ -18,11 +18,35 @@ class AttachedCardTests(unittest.TestCase):
         self.actor = storage.get_member('card-reader')
         self.event = {'id': 'event-one', 'title': 'Swimming', 'start': '2026-12-10T17:00:00',
                       'end': '2026-12-10T18:00:00', 'location': 'Pool'}
+        zone = patch('services.tz.zone_name', return_value='America/New_York')
+        zone.start()
+        self.addCleanup(zone.stop)
         p = patch.object(storage, 'get_cached_schedule', return_value={'events': [self.event]})
         p.start(); self.addCleanup(p.stop)
 
+    def test_duplicate_places_get_short_addresses_without_changing_the_cached_results(self):
+        found = [
+            {'name': 'Demo Cafe', 'address': 'Demo Cafe, 8, Example St, Sampleville, KS, United States', 'distance_meters': 800},
+            {'name': 'Demo Cafe', 'address': 'Demo Cafe, 9 Sample St, Exampleton, KS 00000, United States'},
+            {'name': 'Other Cafe', 'address': 'Other Cafe, 1 Invented St, Sampleville, KS, United States'},
+            {'name': 'Nowhere Cafe', 'address': 'Nowhere Cafe, Kansas, United States'},
+        ]
+        originals = [dict(place) for place in found]
+        with patch('services.maps.search_places', return_value=found), \
+                patch('services.maps.get_home_location', return_value=''):
+            result = tools.handle_search_places({'query': 'cafe'})
+        self.assertEqual(found, originals)
+        self.assertEqual(result['results'][-1]['short_address'], '')
+        card = attached_cards._places({}, result, self.actor)
+        self.assertEqual([item['text'] for item in card['parts'][0]['items']],
+                         ['Demo Cafe · 8 Example St, Sampleville (0.5 mi)', 'Demo Cafe · 9 Sample St, Exampleton',
+                          'Other Cafe', 'Nowhere Cafe'])
+        legacy = attached_cards._places({}, {'results': [{'name': 'Old Cafe', 'distance_meters': 800}]},
+                                        self.actor)
+        self.assertEqual(legacy['parts'][0]['items'][0]['text'], 'Old Cafe (0.5 mi)')
+
     def run_read(self, result, *, name='get_calendar_events', source='family', at_panel=False, actor=None, calls=None,
-                 message='Here is the answer.', args=None, results=None, ask='Tell me about this.', history=None):
+                 message='Swimming is at 5:00 PM.', args=None, results=None, ask='Tell me about this.', history=None):
         replies = [{'tool_calls': calls or [{'name': name, 'arguments': args if args is not None else {
             'start_date': '2026-12-10', 'end_date': '2026-12-10'}}]}, {'message': message}]
         handlers = ('get_calendar_events', 'get_drive_digest', 'get_tonights_plate', 'suggest_dinner',
@@ -379,8 +403,12 @@ class AttachedCardTests(unittest.TestCase):
                         {**self.actor, 'role': role}, ask='my drives'))
             for args in ({'member_name': 'Other adult'}, {'driver_id': 'other-driver'}):
                 with self.subTest(tool=name, args=args, result=result):
-                    self.assertIsNone(attached_cards.from_results(
-                        {name + ':' + json.dumps(args): result}, self.actor, ask='my drives'))
+                    card = attached_cards.from_results(
+                        {name + ':' + json.dumps(args): result}, self.actor, ask="Who's driving to Swimming?")
+                    if name == 'get_calendar_events' and result['events'] == [self.event]:
+                        self.assertEqual(card['parts'][0]['id'], self.event['id'])
+                    else:
+                        self.assertIsNone(card)
 
     def test_router_passes_drive_ask_to_attachment(self):
         from services import attached_cards
@@ -389,7 +417,7 @@ class AttachedCardTests(unittest.TestCase):
             card = self.run_read({'events': [self.event]},
                 args={'start_date': '2026-12-11', 'end_date': '2026-12-11',
                       'member_name': self.actor['name']}, ask=ask)['card']
-        self.assertEqual(attach.call_args.kwargs, {'ask': ask})
+        self.assertEqual(attach.call_args.kwargs, {'ask': ask, 'reply': 'Swimming is at 5:00 PM.'})
         self.assertEqual(card['card'], 'plan_day')
         self.assertEqual(card['params'], {'date': '2026-12-11'})
 
@@ -400,7 +428,7 @@ class AttachedCardTests(unittest.TestCase):
         with patch.object(attached_cards, 'from_results', wraps=attached_cards.from_results) as attach:
             card = self.run_read({'events': [{}, {}]}, ask=ask, history=history,
                 args={'start_date': '2026-12-11', 'end_date': '2026-12-11'})['card']
-        self.assertEqual(attach.call_args.kwargs, {'ask': ask})
+        self.assertEqual(attach.call_args.kwargs, {'ask': ask, 'reply': 'Swimming is at 5:00 PM.'})
         self.assertEqual(card['card'], 'day')
         self.assertEqual(card['params'], {'date': '2026-12-11', 'scope': 'family'})
 
@@ -411,7 +439,7 @@ class AttachedCardTests(unittest.TestCase):
         with patch.object(attached_cards, 'from_results', wraps=attached_cards.from_results) as attach:
             card = self.run_read({'events': [{}, {}]}, ask=ask, history=history,
                 args={'start_date': '2026-12-11', 'end_date': '2026-12-11'})['card']
-        self.assertEqual(attach.call_args.kwargs, {'ask': ask})
+        self.assertEqual(attach.call_args.kwargs, {'ask': ask, 'reply': 'Swimming is at 5:00 PM.'})
         self.assertEqual(card['card'], 'plan_day')
         self.assertEqual(card['params'], {'date': '2026-12-11'})
 
@@ -464,7 +492,8 @@ class AttachedCardTests(unittest.TestCase):
                         'Navigate / directions / take me to / drive to a place or event always ends with open_on_phone (target = matching event id, else address).' in call.args[2],
                         expected)
                     for nudge in (
-                            'My day / my schedule / what do I have: use get_days (member_name omitted or the asker); answer with only their items.',
+                            'My day / my schedule / what do I have: use get_days (member_name omitted or the asker). '
+                            'Mention only rows returned by get_days, in the reply and any composed card.',
                             "Today / Thursday / tomorrow without 'my', including 'what does today look like': use get_calendar_events with no member_name for the whole family; say whose each item is.",
                             "Who's driving today? For drive/driver asks only, use get_drive_digest and plan_day; drives and drivers belong on the Plan card. 'show my drives Friday' -> get_drive_digest with target_date Friday and member_name = the asker."):
                         self.assertEqual(nudge in call.args[2], expected and actor['role'] in ('parent', 'adult'))
@@ -627,12 +656,58 @@ class AttachedCardTests(unittest.TestCase):
         self.assertIsNone(self.run_read({'status': 'success', 'events': []})['card'])
         self.assertEqual(self.run_read({'events': [self.event, {**self.event, 'id': 'two'}]})['card']['card'], 'day')
 
+    def test_router_uses_the_reply_to_choose_a_single_event_card(self):
+        self.event['title'] = '📌 Saturday: Junior Pool Relay'
+        result = {'status': 'success', 'events': [self.event]}
+        for reply in ('The junior relay is at 5 PM.', 'SATURDAY junior pool relay starts at 5 PM.'):
+            with self.subTest(reply=reply):
+                card = self.run_read(result, ask='When is the relay?', message=reply)['card']
+                self.assertEqual(card['parts'][0]['id'], self.event['id'])
+        self.assertIsNone(self.run_read(result, ask='When is the concert?',
+                                       message="I couldn't find the concert.")['card'])
+        for ask in ("What's on today?", 'Show me the family schedule for Thursday'):
+            with self.subTest(ask=ask):
+                day_card = self.run_read(result, ask=ask, message='There is one event.')['card']
+                self.assertEqual(day_card['params']['scope'], 'family')
+
+    def test_router_uses_the_event_for_a_drive_assigned_to_someone_else(self):
+        for name, assignment in (('get_calendar_events', {'assigned_driver': 'Other Driver'}),
+                                 ('get_drive_digest', {'driver_id': 'other-driver'})):
+            with self.subTest(tool=name):
+                result = {'events': [{**self.event, **assignment}]}
+                card = self.run_read(result, name=name, ask='Who can drive to Swimming?',
+                                     message='Other Driver is driving to Swimming.')['card']
+                self.assertEqual(card['parts'][0]['id'], self.event['id'])
+
     def test_single_drive_event_keeps_plan_card(self):
         card = self.run_read({'events': [self.event]}, name='get_drive_digest',
                              args={'target_date': '2026-12-11'})['card']
         self.assertEqual(card['kind'], 'app_card')
         self.assertEqual(card['card'], 'plan_day')
         self.assertEqual(card['params'], {'date': '2026-12-11'})
+
+    def test_family_drive_ask_needs_the_event_title_to_select_the_event(self):
+        for name, args, assignment in (
+                ('get_calendar_events', {'start_date': '2026-12-10', 'end_date': '2026-12-10'},
+                 {'assigned_driver': 'Other Driver'}),
+                ('get_drive_digest', {'target_date': '2026-12-10'}, {'driver_id': 'other-driver'})):
+            with self.subTest(tool=name):
+                result = {'events': [{**self.event, **assignment}]}
+                for reply in ('Other has one drive at 5:00 PM.', 'Other is driving to Swimming.'):
+                    card = self.run_read(result, name=name, args=args, ask="Who's driving today?",
+                                         message=reply)['card']
+                    self.assertEqual((card['card'], card['params']), ('plan_day', {'date': '2026-12-10'}))
+
+    def test_family_week_uses_the_range_card_with_one_event(self):
+        args = {'start_date': '2026-12-10', 'end_date': '2026-12-16'}
+        for ask in ('What does our week look like?', 'What does the week look like?',
+                    'Show the family week', "What's on this week?"):
+            with self.subTest(ask=ask):
+                card = self.run_read({'events': [self.event]}, args=args, ask=ask)['card']
+                self.assertEqual((card['card'], card['params']), ('day', {
+                    'date': '2026-12-10', 'through': '2026-12-16', 'scope': 'family'}))
+        for ask in ('What does my day look like?', 'What does my week look like?', 'Show my week'):
+            self.assertFalse(attached_cards._whole_day_ask(ask))
 
     def test_several_calls_of_same_read_use_last(self):
         calls = [{'name': 'get_calendar_events', 'arguments': {'start_date': d, 'end_date': d}}
@@ -754,6 +829,75 @@ class AttachedCardTests(unittest.TestCase):
         self.assertEqual(answer['card']['parts'][0]['type'], 'dish')
         with patch.object(meals, 'showing_plate', return_value=result):
             self.assertEqual(self.run_read(result, name='suggest_dinner')['card']['card'], 'meal')
+
+    def test_router_settles_shown_and_attached_day_cards(self):
+        args = {'start_date': '2026-12-10', 'end_date': '2026-12-12'}
+        own = {'name': 'get_days', 'arguments': args}
+        show = {'name': 'show_card', 'arguments': {'card': 'day', 'line': 'Here is your schedule.',
+                'params': {'date': args['start_date'], 'through': args['end_date'], 'scope': 'family'}}}
+        family = {'name': 'get_calendar_events', 'arguments': args}
+        days = {'status': 'success', 'days': [{}]}
+        for calls, title, scope in (([own, show], 'Your week', None),
+                                    ([own], 'Your week', None),
+                                    ([own, family, show], 'Family week', 'family')):
+            with self.subTest(calls=calls):
+                answer = self.run_read(days, calls=calls, ask='What does my week look like?',
+                                       results={'get_calendar_events': {'events': [self.event]}})
+                self.assertEqual(answer['card']['title'], title)
+                self.assertEqual(answer['card']['params'].get('scope'), scope)
+                self.assertEqual(answer['card']['params']['through'], args['end_date'])
+
+    def test_chores_reply_on_chat_surfaces(self):
+        import main
+        storage.add_member({'id': 'casey', 'name': 'Casey Example', 'role': 'child'})
+        result = {'status': 'success', 'chores': [{'id': 'c', 'state': 'claimed'}],
+                  'message': 'Chores:\n- Water the plants (Casey)\n- Put away the towels',
+                  'summary': '1 chore open, 1 claimed.'}
+        dm = {'id': 'chores-dm', 'kind': 'dm', 'member_ids': [self.actor['id'], 'argyle']}
+        group = {'id': 'family-chores', 'kind': 'family'}
+        for channel, at_panel, ask, expected in (
+                (dm, False, 'What chores are open?', 'summary'),
+                (group, False, 'What chores are open?', 'message'),
+                (dm, True, 'What chores are open?', 'message'),
+                (dm, False, 'What are my chores?', 'message'),
+                (dm, False, 'What chores do I have?', 'message'),
+                (dm, False, 'Which chores are mine?', 'message'),
+                (dm, False, 'Any chores for me?', 'message'),
+                (dm, False, 'What chore is he on?', 'message'),
+                (dm, False, 'What chore is she on?', 'message'),
+                (dm, False, 'What chores are they doing?', 'message'),
+                (dm, False, 'What are his chores?', 'message'),
+                (dm, False, 'What are her chores?', 'message'),
+                (dm, False, 'Which chores are hers?', 'message'),
+                (dm, False, 'What are their chores?', 'message'),
+                (dm, False, 'Which chores are theirs?', 'message'),
+                (dm, False, 'Are there chores for him?', 'message'),
+                (dm, False, 'Are there chores for them?', 'message'),
+                (dm, False, 'What chore is Casey on?', 'message')):
+            with self.subTest(channel=channel['kind'], at_panel=at_panel, ask=ask):
+                call = {'name': 'list_chores', 'arguments': {}}
+                with patch.object(router, 'call_gemma_with_fallback', return_value={'tool_calls': [call]}), \
+                        patch.object(tools, 'list_chores', return_value=result), \
+                        patch.object(tools, '_post_chat_message') as post:
+                    main._run_argyle_mention(channel, self.actor, ask, at_panel=at_panel)
+                self.assertEqual(post.call_args.args[2], result[expected])
+                if at_panel:
+                    self.assertIsNone(post.call_args.kwargs['card'])
+                elif channel == dm:
+                    self.assertEqual(post.call_args.kwargs['card']['card'], 'chores')
+
+    def test_chores_reply_stays_full_on_kitchen_voice(self):
+        from services.voice_identity import VoiceContext
+        context = VoiceContext('ha', 'assist_satellite.test', 'request', 'run')
+        call = {'name': 'list_chores', 'arguments': {}}
+        result = {'status': 'success', 'chores': [{'id': 'c', 'state': 'open'}],
+                  'message': 'Open chores:\n- Water the plants', 'summary': '1 chore open.'}
+        with patch.object(VoiceContext, 'actor', return_value=self.actor), \
+                patch.object(router, 'call_gemma_with_fallback', return_value={'tool_calls': [call]}), \
+                patch.object(tools, 'list_chores', return_value=result):
+            answer = router.process_agent_request('What chores are open?', source='voice', voice_context=context)
+        self.assertEqual(answer['message'], result['message'])
+        self.assertIsNone(answer['card'])
 
     def test_suggestion_returns_dish_ids_instead_of_legacy_meal_ids(self):
         from services import meals

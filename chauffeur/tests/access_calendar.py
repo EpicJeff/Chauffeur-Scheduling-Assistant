@@ -38,6 +38,10 @@ def run(fx, key, col, rid):
         elif path in ('/api/practice-windows', '/api/packing/day'):
             query = '?start_date=2026-10-16&end_date=2026-10-16' if 'practice' in path else '?date=2026-10-16'
             response = request(fx, col, 'GET', path + query)
+        elif path in ('/api/family/days', '/api/members/{member_id}/days'):
+            if '{member_id}' in path:
+                path = path.replace('{member_id}', storage.get_program(fx.ids[key])['member_id'])
+            response = request(fx, col, 'GET', f'{path}?start={DAY}&end={DAY}')
         elif path == '/api/commitments' and rid[1] == 'GET':
             response = request(fx, col, 'GET', path)
             if col == 'house' and response.status_code != 200:
@@ -55,6 +59,14 @@ def run(fx, key, col, rid):
         # Final I4: scope alone never hides an unrestricted home's practice.
         if key == 'R5p' and col == 'hal' and path in ('/api/practice-windows', '/api/schedule'):
             want = True
+        if path == '/api/family/days':
+            rows = out['days'][0]['rows']
+            check(len(rows) == 1 and rows[0]['kind'] == 'session', text(out))
+            if not want:
+                row = rows[0]
+                check(row['title'] == 'Busy' and row['ref'] is None and row['event_id'].startswith('busy-'),
+                      'restricted practice retains only the Busy reservation')
+                check(fx.ids[key] not in text(row), 'no original program identity')
         # Packing includes the same complete event on the day spine.
         check((fx.title(key) in text(out)) == want, f'{rid} {key} {col}: {text(out)[:1800]}')
         if not want:

@@ -18003,12 +18003,20 @@ async def sendspin_relay(websocket: WebSocket):
 
 # --- Passenger day view API ---
 
+def _day_range_dates(start, end):
+    import datetime as _dt
+    # fromisoformat also accepts compact/week dates.
+    if not start or not end or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', start) \
+            or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', end):
+        raise ValueError('Start and end dates are required as YYYY-MM-DD.')
+    return _dt.date.fromisoformat(start), _dt.date.fromisoformat(end)
+
+
 @app.get("/api/members/{member_id}/days")
 def member_days_api(member_id: str, start: Optional[str] = None, end: Optional[str] = None,
                     request: Request = None):
     """The same member lens as My Day, over one bounded schedule read."""
     from services.day_range import member_days
-    import datetime as _dt
     if not storage.get_member(member_id):
         raise HTTPException(status_code=404, detail="Member not found")
     viewer_id = _acting_id(request, None)
@@ -18017,16 +18025,24 @@ def member_days_api(member_id: str, start: Optional[str] = None, end: Optional[s
         if viewer and viewer.get('role') not in ('parent', 'adult'):
             raise HTTPException(status_code=403, detail="Not your day to read")
     try:
-        # fromisoformat also accepts compact/week dates; the API contract does not.
-        if not start or not end or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', start) \
-                or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', end):
-            raise ValueError('Start and end dates are required as YYYY-MM-DD.')
-        return member_days(member_id, _dt.date.fromisoformat(start), _dt.date.fromisoformat(end),
-                           viewer=_piece_viewer(request))
+        return member_days(member_id, *_day_range_dates(start, end), viewer=_piece_viewer(request))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/family/days")
+def family_days_api(start: Optional[str] = None, end: Optional[str] = None, request: Request = None):
+    from services.day_range import family_days
+
+    viewer = _piece_viewer(request)
+    if not viewer.get('id') or viewer.get('role') not in ('parent', 'adult'):
+        raise HTTPException(status_code=403, detail="Only household adults can read family days")
+    try:
+        return family_days(*_day_range_dates(start, end), viewer=viewer)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/api/members/{member_id}/day")
@@ -22188,7 +22204,7 @@ def _argyle_dm_arguments(channel, sender, *, personal_dm, history=None, screen_c
     """Shared argument construction for a DM worker and a no-history check."""
     return dict(source='family', acting_member=sender,
                 style_member=sender if personal_dm else None,
-                proven=proven, device_id=device_id, at_panel=at_panel,
+                proven=proven, device_id=device_id, at_panel=at_panel, personal_dm=personal_dm,
                 **({'history': history} if history is not None else {}),
                 **({'screen_context': screen_context} if screen_context is not None else {}),
                 focus_key=f"channel:{channel['id']}" if (channel or {}).get('id') else None)
@@ -27369,6 +27385,15 @@ def _leave_by_stamp(blob):
 @app.get("/api/schedule")
 def get_schedule(background_tasks: BackgroundTasks, start_date: str = None, end_date: str = None, force_refresh: bool = False,
                  request: Request = None):
+    return _get_schedule(background_tasks, start_date, end_date, force_refresh, request)
+
+
+def read_past_schedule(start_date, end_date):
+    """Use the schedule route's stored range lookup for a day projection."""
+    return _get_schedule(None, start_date, end_date, read_only=True)
+
+
+def _get_schedule(background_tasks, start_date, end_date, force_refresh=False, request=None, *, read_only=False):
     # Family-network S9 (§8.1): the single largest piece of work in the arc,
     # reduced to its honest core — this ~30-key blob finally takes a viewer.
     # Redaction happens on the way OUT (scope.redact_schedule_blob), so the
@@ -27397,8 +27422,10 @@ def get_schedule(background_tasks: BackgroundTasks, start_date: str = None, end_
     _hold_viewer = storage.get_member(_hold_viewer_id) if _hold_viewer_id else None
     try:
         from services import scope as _scope
-        completed = storage.get_completed_drives()
-        in_progress = storage.get_in_progress_drives()
+        if not read_only:
+            completed = storage.get_completed_drives()
+            in_progress = storage.get_in_progress_drives()
+        unavailable_dates = set()
         
         # Check cache instantly
         if not force_refresh:
@@ -27407,6 +27434,8 @@ def get_schedule(background_tasks: BackgroundTasks, start_date: str = None, end_
             else:
                 cached_custom = storage.get_custom_schedule(start_date, end_date)
                 cached = cached_custom.get('schedule') if cached_custom else None
+                if read_only and (not isinstance(cached, dict) or not isinstance(cached.get('events'), list)):
+                    cached = None
                 
                 if not cached:
                     try:
@@ -27414,7 +27443,6 @@ def get_schedule(background_tasks: BackgroundTasks, start_date: str = None, end_
                         s = datetime.fromisoformat(start_date.replace('Z', '+00:00')).date()
                         e = datetime.fromisoformat(end_date.replace('Z', '+00:00')).date()
                         
-                        all_cached = True
                         combined_assignments = {}
                         combined_car_assignments = {}
                         combined_assist_assignments = {}
@@ -27440,13 +27468,18 @@ def get_schedule(background_tasks: BackgroundTasks, start_date: str = None, end_
                         current = s
                         while current <= e:
                             d_str = str(current)
-                            daily_cache = storage.get_cached_daily_schedule(d_str)
-                            if not daily_cache or 'schedule' not in daily_cache:
-                                all_cached = False
+                            try:
+                                daily_cache = storage.get_cached_daily_schedule(d_str)
+                            except Exception:
+                                if not read_only:
+                                    raise
+                                daily_cache = None
+                            sched = (daily_cache or {}).get('schedule')
+                            if not isinstance(sched, dict) or (read_only and not isinstance(sched.get('events'), list)):
+                                unavailable_dates.add(d_str)
                                 current += timedelta(days=1)
                                 continue
-                                
-                            sched = daily_cache['schedule']
+
                             for e_id, d_id in sched.get('assignments', {}).items():
                                 combined_assignments[e_id] = d_id
 
@@ -27502,7 +27535,7 @@ def get_schedule(background_tasks: BackgroundTasks, start_date: str = None, end_
                                     
                             current += timedelta(days=1)
                             
-                        if all_cached:
+                        if not unavailable_dates or (read_only and len(unavailable_dates) < (e - s).days + 1):
                             global_cache = storage.get_cached_schedule() or {}
                             cached = {
                                 "assignments": combined_assignments,
@@ -27535,13 +27568,16 @@ def get_schedule(background_tasks: BackgroundTasks, start_date: str = None, end_
                                 "cars": [c for c in storage.get_all_cars() if not c.get('is_disabled')],
                                 "no_location": combined_events_to_solve and [e.get('id') for e in combined_events_to_solve if not e.get('location')] or []
                             }
-                            # Hash the combined events list to use as events_hash
-                            combined_hash = hash_events(combined_events_to_solve)
-                            storage.save_custom_schedule(start_date, end_date, cached, combined_hash)
+                            if not read_only:
+                                # Hash the combined events list to use as events_hash
+                                combined_hash = hash_events(combined_events_to_solve)
+                                storage.save_custom_schedule(start_date, end_date, cached, combined_hash)
                     except Exception as ex:
                         logger.error(f"Failed to combine daily caches: {ex}")
                         pass
                 
+            if read_only:
+                return {**cached, '_unavailable_dates': unavailable_dates} if cached else {}
             if cached:
                 cached = access.schedule_view(cached, _piece_viewer(request))
                 cached["completed_drives"] = completed

@@ -37,18 +37,157 @@ class LiveTests(unittest.TestCase):
         for identifier in ('today', 'family-today'):
             self.assertEqual(by_id[identifier]['expect']['params'], {'scope': 'family'})
         self.assertEqual(by_id['my-day']['expect']['params'], {'scope': None})
-        self.assertEqual(by_id['restaurant-board']['expect'], {'skipped_any': ['research_question', 'start_project']})
+        self.assertEqual(by_id['restaurant-board']['expect']['skipped_any'], ['research_question', 'start_project'])
+        self.assertEqual(by_id['restaurant-board']['expect']['reply_not'],
+                         ['could not search', "couldn't search", 'unable to search'])
         self.assertEqual(by_id['needs-you'], {'id': 'needs-you', 'ask': 'What needs me?',
             'expect': {'card_kind': 'app_card', 'card': 'needs_you'}})
-        for ask, part in (('weather', 'facts'), ('week-dinners', 'times'),
-                          ('pizza', 'list'), ('household', 'facts')):
+        for ask, part in (('weather', 'facts'), ('week-dinners', 'times'), ('household', 'facts')):
             self.assertEqual(by_id[ask]['expect'], {'card_kind': 'built_card', 'parts': [part]})
+        for identifier in ('pizza', 'same-name-places'):
+            self.assertEqual(by_id[identifier]['expect'], {
+                'card_kind': 'built_card', 'parts': ['list'], 'reply_not': ['km', 'kilometers']})
+        for identifier in ('today', 'my-day', 'family-today', 'thursday', 'family-week', 'chores'):
+            self.assertIs(by_id[identifier]['expect']['agree'], True)
+        for identifier in ('chores', 'voice-chores'):
+            self.assertEqual(by_id[identifier]['expect']['reply_max'], 120)
+        self.assertEqual(by_id['family-week']['expect']['params'], {'scope': 'family'})
+        no_drives = ['there are no drives', "you don't have any drives", 'you have no drives',
+                     'no drives scheduled', 'no one is driving', 'nobody is driving']
+        for identifier in ('driving-today', 'drives-friday', 'drive-tomorrow', 'leave-today'):
+            expect = by_id[identifier]['expect']
+            self.assertEqual(expect['card'], 'plan_day')
+            self.assertEqual(expect['empty_ok'], no_drives + (["don't have to leave", 'nothing to leave for']
+                             if identifier == 'leave-today' else []))
+        for identifier, card in (('drive-game', 'day'), ('drive-through', 'plan_day'), ('driveway', 'plan_day')):
+            self.assertEqual(by_id[identifier]['expect']['card_not'], card)
         for row in asks:
             self.assertLessEqual(set(row['expect']), live.EXPECT_KEYS)
         with self.assertRaises(ValueError):
             live.validate_asks([dict(asks[0], expect={'typo': True})])
         with self.assertRaises(ValueError):
             live.validate_asks([asks[0], asks[0]])
+
+    def test_validates_each_new_expectation(self):
+        for key, good, bad in (
+                ('reply_not', ['km'], ('km', [], [42], [' '])),
+                ('reply_max', 120, (True, 0, -1, 2.5, '120')),
+                ('card_not', 'plan_day', (None, '', 'made_up', ['day'])),
+                ('empty_ok', ['no drives'], (True, [], [''], [42])),
+                ('agree', True, (False, 'true', 1))):
+            row = {'id': 'example', 'ask': 'Ask', 'expect': {key: good}}
+            self.assertEqual(live.validate_asks([row]), [row])
+            for value in bad:
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    live.validate_asks([dict(row, expect={key: value})])
+
+    def test_reply_and_forbidden_card_checks(self):
+        payload = {'reply': {'body': 'A bookmark is 2 KM away.',
+                             'card': {'kind': 'app_card', 'card': 'day'}}}
+        self.assertEqual(live.score(payload, {'reply_not': ['mark', 'kilometers'],
+                                              'reply_max': len(payload['reply']['body']),
+                                              'card_not': 'plan_day'}), ('pass', ''))
+        status, reason = live.score(payload, {'reply_not': ['km'], 'reply_max': 8, 'card_not': 'day'})
+        self.assertEqual(status, 'fail')
+        self.assertTrue(all(key in reason for key in ('reply_not', 'reply_max', 'card_not')))
+        self.assertEqual(live.score({'reply': {}}, {'card_not': 'day'}), ('pass', ''))
+
+    def test_empty_day_waives_only_positive_card_expectations(self):
+        payload = {'reply': {'body': 'There are NO DRIVES today.'}}
+        ask = {'id': 'empty', 'ask': 'Who is driving?', 'expect': {
+            'empty_ok': ['no drives'], 'card_kind': 'app_card', 'card': 'plan_day',
+            'params': {'date': 'today'}, 'parts': ['event'], 'agree': True}}
+        with patch.object(live, 'request_json', return_value=payload), contextlib.redirect_stdout(io.StringIO()):
+            row = live.run_checks('http://example.invalid/', {'token': 'fake', 'member_id': 'test'},
+                                  [ask], self.root, no_shots=True)[0]
+        self.assertEqual((row['result'], row['warnings']), ('pass', ['empty day, card waived']))
+        expect = dict(ask['expect'], reply_not=['today'], reply_max=4, audio=True)
+        status, reason = live.score(payload, expect)
+        self.assertEqual(status, 'fail')
+        self.assertTrue(all(key in reason for key in ('reply_not', 'reply_max', 'audio')))
+        payload['reply']['card'] = {'kind': 'app_card', 'card': 'day'}
+        self.assertEqual(live.score(payload, ask['expect'])[0], 'fail')
+        self.assertEqual(live.score(payload, dict(ask['expect'], card_not='day'))[0], 'fail')
+
+    def test_empty_waiver_needs_a_clockless_reply_without_a_card(self):
+        expect = next(row['expect'] for row in live.load_asks() if row['id'] == 'drives-friday')
+        for reply in ("I couldn't look up any drives.",
+                      "There are no drives until 5 PM.", 'There are no drives until 17:00.'):
+            with self.subTest(reply=reply):
+                self.assertEqual(live.score({'reply': {'body': reply}}, expect)[0], 'fail')
+        for reply in ('There are no drives on Friday.', "You don’t have any drives Friday."):
+            with self.subTest(reply=reply):
+                self.assertEqual(live.score({'reply': {'body': reply}}, expect), ('pass', ''))
+
+    def test_agreement_compares_empty_states_and_clock_times(self):
+        for text in ('Chores\nAll caught up on chores.', 'Your day\nNothing scheduled.',
+                     'Today\nNothing else scheduled today.', 'Family week\nMon–Fri: nothing on'):
+            with self.subTest(card=text):
+                self.assertIsNone(live.agreement_problem('Nothing is scheduled today.', text))
+                self.assertIsNotNone(live.agreement_problem('Swimming at 5 PM.', text))
+                self.assertIsNotNone(live.agreement_problem('You have swimming today.', text))
+                self.assertIsNone(live.agreement_problem('Here is your card.', text))
+        mixed_week = 'Family week\nMon: nothing on\nTue · 1 thing\n5:00 PM Swimming'
+        self.assertIsNotNone(live.agreement_problem('There is nothing on the schedule.', mixed_week, has_rows=True))
+        self.assertIsNone(live.agreement_problem('Swimming at 5 p.m.', mixed_week, has_rows=True))
+        self.assertIsNone(live.agreement_problem('Swimming at 17:00.', mixed_week, has_rows=True))
+        self.assertIsNotNone(live.agreement_problem('Swimming at 5 AM.', mixed_week, has_rows=True))
+        self.assertIsNone(live.agreement_problem('Swimming at 4 PM.', mixed_week, has_rows=True, partial=True))
+        self.assertIsNotNone(live.agreement_problem('Nothing on today.', mixed_week, has_rows=True, partial=True))
+
+    def test_agreement_rejects_unsettled_cards(self):
+        expect = {'agree': True}
+        payload = {'reply': {'body': 'Here is your day.', 'card': {'kind': 'app_card', 'card': 'day'}}}
+        for label in ('Could not load your day.', 'Could not load family day.', 'Could not load these days.',
+                      'Could not load this day.', 'Could not load chores.', 'Loading your day…',
+                      'Loading family day…', 'Loading your week…', 'Loading family week…',
+                      'Loading drives…', 'Loading chores…'):
+            with self.subTest(label=label):
+                self.assertEqual(live.score(payload, expect, drawn_card={
+                    'card_text': 'Your day\n' + label, 'partial': True})[0], 'fail')
+        self.assertEqual(live.score(payload, expect, drawn_card={
+            'card_text': 'Your day\n9:00 AM Loading the moving truck', 'has_rows': True}), ('pass', ''))
+        self.assertEqual(live.score(payload, expect, drawn_card={
+            'card_text': 'Your day\nLoading dock tour', 'has_rows': True}), ('pass', ''))
+
+    def test_empty_drive_answers_pass_the_live_expectations(self):
+        asks = live.load_asks()
+        for ask in (ask for ask in asks if ask['expect'].get('card') == 'plan_day'):
+            for reply in ('You have no drives today.', 'No drives scheduled.'):
+                with self.subTest(ask=ask['id'], reply=reply):
+                    self.assertEqual(live.score({'reply': {'body': reply}}, ask['expect']), ('pass', ''))
+
+    def test_agreement_without_screenshots_has_an_explicit_note(self):
+        ask = {'id': 'day', 'ask': 'What is on today?', 'expect': {'agree': True}}
+        with patch.object(live, 'request_json', return_value={'reply': {'body': 'Swimming at 5 PM.'}}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            row = live.run_checks('http://example.invalid/', {'token': 'fake', 'member_id': 'test'},
+                                  [ask], self.root, no_shots=True)[0]
+        self.assertEqual(row['result'], 'pass')
+        self.assertTrue(any('agree' in note and '--no-shots' in note for note in row['warnings']))
+
+    def test_capture_scores_drawn_text_and_keeps_it_out_of_stdout(self):
+        ask = {'id': 'day', 'ask': 'What is on today?', 'expect': {'agree': True}}
+        payload = {'reply': {'body': 'Swimming at 5 PM.', 'card': {'kind': 'app_card', 'card': 'day'}}}
+        card_text = 'Your day\n4:00 PM Garden lesson'
+        stdout = io.StringIO()
+        with self.fake_browser() as (_, browser, _):
+            page = browser.new_context.return_value.__enter__.return_value.new_page.return_value
+            host = page.locator.return_value
+            host.count.return_value = 0
+            host.is_visible.return_value = True
+            host.evaluate.return_value = {'card_text': card_text, 'has_rows': True, 'partial': False}
+            with patch.object(live, 'request_json', return_value=payload), contextlib.redirect_stdout(stdout):
+                row = live.run_checks('http://example.invalid/', {'token': 'fake', 'member_id': 'test'},
+                                      [ask], self.root)[0]
+            page.locator.assert_any_call('#pwa-home .ah-card-host')
+            self.assertIn("querySelectorAll('[data-ah-more], button.ah-day-earlier')", host.evaluate.call_args.args[0])
+            self.assertNotIn('ah-summary-more-btn', host.evaluate.call_args.args[0])
+        self.assertEqual(row['result'], 'fail')
+        self.assertIn('agree', row['reason'])
+        self.assertEqual(row['got']['card_text'], card_text)
+        self.assertEqual(json.loads((self.root / 'index.json').read_text())[0]['got']['card_text'], card_text)
+        self.assertNotIn('Garden lesson', stdout.getvalue())
 
     def test_scoring_each_key_pass_and_fail(self):
         payload = {'reply': {'card': {'kind': 'built_card', 'parts': [{'type': 'place'}]},

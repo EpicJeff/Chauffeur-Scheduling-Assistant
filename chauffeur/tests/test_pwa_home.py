@@ -2922,6 +2922,19 @@ const RUN = {
   },
 
   async sheet_keeps_live_brief_refresh_and_greeting_sheet_survives_update() {
+    // The day card's facts come from the server, so serve the same rows My Day shows.
+    const serveDays = (w, src) => {
+      const real = w.fetch;
+      w.fetch = async (url, ...rest) => {
+        if (!/api\/members\/[^/]+\/days\?/.test(String(url))) return real(url, ...rest);
+        const rows = [...src.querySelectorAll('.pwa-brief-day [data-kind]')].map(n => ({
+          kind: n.dataset.kind, start: n.dataset.start || '', end: n.dataset.end || '', title: n.dataset.title,
+          all_day: n.dataset.allDay === '1', place: '', meta: '', event_id: '', leg_id: null, time_label: '',
+          state: '', ref: null, names: [],
+        }));
+        return { ok: true, status: 200, json: async () => ({ days: [{ date: '2026-12-08', rows }] }) };
+      };
+    };
     // Part A: answer day sheet open -> real PwaCardMounts.render('brief', paint) -> sheet shows new rows
     const a = fresh({ realHousehold: true });
     const srcA = a.w.document.getElementById('myday-content');
@@ -2935,6 +2948,7 @@ const RUN = {
       kind: n.dataset.kind, start: n.dataset.start, end: n.dataset.end, title: n.dataset.title,
       place: '', meta: '', state: '', primary: '', allDay: false,
     }));
+    serveDays(a.w, srcA);
     new vm.Script(fs.readFileSync(homePath.replace('pwa_home.js', 'pwa_card_mounts.js'), 'utf8')).runInContext(a.vmc);
     a.w.PwaHome.open();
     await flush();
@@ -2996,6 +3010,7 @@ const RUN = {
       kind: n.dataset.kind, start: n.dataset.start || '', end: n.dataset.end || '', title: n.dataset.title,
       place: '', meta: '', state: '', primary: '', allDay: n.dataset.allDay === '1',
     }));
+    serveDays(b.w, srcB);
     new vm.Script(fs.readFileSync(homePath.replace('pwa_home.js', 'pwa_card_mounts.js'), 'utf8')).runInContext(b.vmc);
     b.w.PwaHome.open();
     await flush();
