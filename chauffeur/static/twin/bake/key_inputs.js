@@ -5,7 +5,8 @@ import { hasMultipleLineRuns } from '../live/fixture_geometry.js';
 import { porchFireplace, porchFireplaceFrame } from '../porch_fireplaces.js';
 import { fireplaceRoles } from '../fireplace_body.js';
 import { porchFireplaceObstacles, hasCutFireplaceEnds } from '../porch_fireplace_obstacles.js';
-import { dormerParentsMap } from '../twin_roof.js';
+import { dormerParentsMap, joinedSections, mitredSections, tuckedSections } from '../twin_roof.js';
+import { matchingPorchRoom, porchRestsOnRoof, PORCH_SLAB_FT, POST_SLAB_FT } from '../twin_porch_foundation.js';
 import { flatCeilingOn } from '../ceiling_slots.js';
 import { bakeStage } from '../stage_settings.js';
 import { flatCeilingRoofChanges } from '../ceiling_roof_changes.js';
@@ -26,6 +27,23 @@ export { ATLAS_VERSION, ATLAS_WORKER_VERSION };
 // Continuous exterior wall/slab contacts, below-plate gable clipping, door leaves
 // leaving the atlas and real window panes change receiving/occluding geometry; rebake once.
 export const BAKE_GENERATOR_VERSION = 'windows-wall-cap-1';
+
+function hasRoofDeck(building) {
+  const authored = building.roof?.sections || [];
+  if (!authored.some(s => s.kind === 'flat' && s.state !== 'ghost' && s.state !== 'proposal')) return false;
+  const porches = allPorches(building).filter(p => p.state !== 'ghost' && p.polygon?.length >= 3);
+  if (!porches.length) return false;
+  const levels = building.levels || [];
+  const first = levels.reduce((first, level) => !first || level.elevation < first.elevation ? level : first, null);
+  if (!first) return false;
+  // Check the clipped surfaces the generator uses, including joined roofs.
+  const sections = tuckedSections(mitredSections(joinedSections(authored)), levels, authored);
+  return porches.some(porch => {
+    const room = matchingPorchRoom(building, porch, first.id);
+    const thickness = porch.foundation?.type === 'solid' ? PORCH_SLAB_FT : POST_SLAB_FT;
+    return porchRestsOnRoof(porch, porch.floor + (room?.floor_offset_ft || 0) - thickness, sections);
+  });
+}
 
 // The freshness fast path can reuse a persisted bake before hashing geometry.
 // Keep the current stamp for open porches; only screened/railed houses
@@ -67,6 +85,7 @@ const generatorStamp = (plan, modelMirror = false) => {
     + (porches.some(p => porchSides(p).type !== 'open') ? '+porch-sides-1' : '')
     + (porches.some(p => p?.foundation?.type === 'enclosed') ? '+porch-skirt-2' : '')
     + (porches.some(p => p && p.state !== 'ghost' && p.foundation?.type !== 'solid') ? '+porch-posts-1' : '')
+    + ((plan?.buildings || []).some(hasRoofDeck) ? '+roof-deck-supports-1' : '')
     + (porches.some(p => p?.state !== 'ghost' && p?.state !== 'proposal' && (p?.doors || []).length > 0) ? '+porch-doors-1' : '')
     + (fireplaces.length ? (fireplaces.some(fp => !porchFireplace(fp).model) ? '+porch-fireplaces-4' : '+porch-fireplaces-3') : '')
     + (roomFireplaces.length ? '+room-fireplaces-1' : '')

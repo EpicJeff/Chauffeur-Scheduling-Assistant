@@ -51,7 +51,7 @@ import { allPorches } from './gutter_presence.js';
 export { allPorches } from './gutter_presence.js';
 import { solarZones, solarPoint, solarRect } from './twin_solar.js';
 import { groundAt, buildingBase, foundationShape } from './twin_ground.js';
-import { PORCH_SLAB_FT, POST_SLAB_FT, PORCH_BEAM_FT, porchFoundation, porchOnGrade, porchSupportGeometry, porchPlinthGeometry, panelPrism } from './twin_porch_foundation.js';
+import { PORCH_SLAB_FT, POST_SLAB_FT, PORCH_BEAM_FT, porchFoundation, porchOnGrade, porchSupportGeometry, porchPlinthGeometry, panelPrism, contains, matchingPorchRoom, porchRestsOnRoof } from './twin_porch_foundation.js';
 import { stairGeometry, doorwaySteps } from './twin_stairs.js';
 import { roomFloor, roomAt, openingFloor, wallFloorProfile, foundationPieces, cutHeight } from './twin_floors.js';
 import { flatCeilingOn, vaultedCeilingSlot, roomCeilingZ, roofLowersCeiling } from './ceiling_slots.js';
@@ -603,17 +603,7 @@ function splitRoofEdges(edges, edgeKey) {
   }
 }
 
-// Include edges: a wall on the next floor's outline supports its slab too.
-export function contains(poly, [x, y]) {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [ax, ay] = poly[j], [bx, by] = poly[i], dx = bx - ax, dy = by - ay;
-    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
-    if (Math.hypot(x - ax - t * dx, y - ay - t * dy) < 1e-7) return true;
-    if ((ay > y) !== (by > y) && x < ax + dx * (y - ay) / dy) inside = !inside;
-  }
-  return inside;
-}
+export { contains } from './twin_porch_foundation.js';
 
 // Porch gutters inherit a roof material/owner by midpoint, across storeys.
 // Scope validation shares these candidates with the cold generator.
@@ -3928,9 +3918,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
       return grouped;
     };
-    porchRoom = po => (b.rooms || []).find(r => r.kind === 'porch' && r.polygon?.length >= 3
-      && (r.level === (po.level || first.id)) && (r.id === po.id
-        || r.polygon.every(p => contains(po.polygon, p)) && po.polygon.every(p => contains(r.polygon, p))));
+    porchRoom = po => matchingPorchRoom(b, po, first.id);
     // Hoisted for opening-only kitchens; shared with both fireplace builders.
     // boxFit selects a uniform floor-based fit without changing fireplace fit.
     function buildFireplaceModel({ body, parsed, fp, frame, floor, fpSeed, fpGroup, bakePrefix, fireboxMat, boxFit=null, boxFitFrontMin=null, boxFitTopMin=null, boxFitRestOn=null, modelPart='fireplace', modelId='', routeModelGeometry=null, partFinish=null }) {
@@ -5876,11 +5864,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const floor = po.floor + (room?.floor_offset_ft || 0);
       const slabBottom = floor - (solid ? PORCH_SLAB_FT : POST_SLAB_FT);
       const onGrade = porchOnGrade(plan, b, po, floor, base);
-      const restsOnRoof = po.polygon.length >= 3 && allSections.some(section => section.kind === 'flat' &&
-        po.polygon.every(([x, y]) => {
-          const top = sectionHeight(section, x, y);
-          return top !== null && Math.abs(slabBottom - top) <= 1;
-        }));
+      const restsOnRoof = porchRestsOnRoof(po, slabBottom, allSections);
       const framingBottom = solid || onGrade || restsOnRoof ? slabBottom : slabBottom - PORCH_BEAM_FT;
       const slot = (name, role) => material(() => materialSlot(foundation.materials[name], role, materialKit, tier, materials, mat));
       if (!room) {

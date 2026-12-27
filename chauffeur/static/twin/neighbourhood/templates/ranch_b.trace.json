@@ -206,7 +206,7 @@
   ],
   "roof_sections": [
     {
-      "id": "main-hip",
+      "id": "main-gable",
       "level": "main",
       "rect": [
         0,
@@ -218,17 +218,19 @@
       "pitch": 4,
       "ridge": "x",
       "overhang": 2,
-      "kind": "hip",
+      "kind": "gable",
       "pitch_source": "photos",
       "ends": {
         "x0": "gable",
-        "x1": "hip"
+        "x1": "gable"
       },
       "edges": [
         {
           "overhang_ft": 4.4
         },
-        {},
+        {
+          "overhang_ft": 0.3
+        },
         {},
         {}
       ]
@@ -276,8 +278,8 @@
         "head": 7.1,
         "window_type": "slider",
         "grille": "colonial",
-        "grille_cols": 2,
-        "grille_rows": 3,
+        "grille_cols": 3,
+        "grille_rows": 4,
         "materials": {
           "window_frame": {
             "id": "painted_trim",
@@ -309,8 +311,8 @@
         "head": 7.2,
         "window_type": "fixed",
         "grille": "colonial",
-        "grille_cols": 4,
-        "grille_rows": 4,
+        "grille_cols": 5,
+        "grille_rows": 5,
         "materials": {
           "window_frame": {
             "id": "painted_trim",
@@ -572,7 +574,7 @@
   "porches": [],
   "estimates": [
     "The front right wall steps back an estimated 3.5 ft from the front gable. A deeper eave retains the mapped front roof line.",
-    "The photo shows a diagonal hip from the right end of the main ridge to the outer right eave. The obscured left end is estimated as a gable.",
+    "The roughly 790 px ridge against the nearer 917 px front wall and the camera fit put the right ridge end at x 55 to 57 ft. A gable fits this station and the uncapped diagonal rake, while a hip would end around x 38 ft. The 0.3 ft right rake covers the brick at the mapped edge; the obscured left end is estimated as a gable.",
     "The unphotographed rear ell is estimated as a 4/12 gable extending under the main roof. Side and rear openings are derived.",
     "Brick, roof and blue-grey trim colours, pitches, floor and plate heights, and opening dimensions are estimated from the photo.",
     "Derived opening derived-patio-main-w6 on main-w6: rule, not photo evidence.",

@@ -705,6 +705,9 @@ await check('rejected kit index retries on a later refresh with the same stamp',
  }finally{v.dispose();Date.now=now;}
 });
 await check('empty, partial and invalid kit files retry with 30-second back-off',async()=>{
+ const failingKit='dutch_colonial';
+ const kit=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/kits/'+failingKit+'.json','utf8'));
+ assert.deepEqual(kit.templates??[],[],'the failing kit must have no templates to skip');
  const now=Date.now;let clock=now();Date.now=()=>clock;
  try{for(const mode of ['empty','all','partial','invalid']){
   const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];let calls=0,recovered=false;
@@ -712,7 +715,7 @@ await check('empty, partial and invalid kit files retry with 30-second back-off'
    calls++;const path=url.pathname;
    if(!recovered){
     if(mode==='empty'&&path.endsWith('index.json'))return {version:1,kits:[]};
-    if(!path.endsWith('index.json')&&(mode==='all'||path.endsWith('/ranch.json'))){
+    if(!path.endsWith('index.json')&&(mode==='all'||path.endsWith('/'+failingKit+'.json'))){
      if(mode==='invalid')return {};throw Error('kit file offline');
     }
    }

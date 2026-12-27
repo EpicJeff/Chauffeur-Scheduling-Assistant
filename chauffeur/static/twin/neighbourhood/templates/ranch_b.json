@@ -564,8 +564,8 @@
             "head": 7.1,
             "window_type": "slider",
             "grille": "colonial",
-            "grille_cols": 2,
-            "grille_rows": 3,
+            "grille_cols": 3,
+            "grille_rows": 4,
             "materials": {
               "window_frame": {
                 "id": "painted_trim",
@@ -597,8 +597,8 @@
             "head": 7.2,
             "window_type": "fixed",
             "grille": "colonial",
-            "grille_cols": 4,
-            "grille_rows": 4,
+            "grille_cols": 5,
+            "grille_rows": 5,
             "materials": {
               "window_frame": {
                 "id": "painted_trim",
@@ -864,7 +864,7 @@
         "roof": {
           "sections": [
             {
-              "id": "main-hip",
+              "id": "main-gable",
               "level": "main",
               "rect": [
                 -28.55,
@@ -876,19 +876,21 @@
               "pitch": 4,
               "ridge": "x",
               "overhang": 2,
-              "kind": "hip",
+              "kind": "gable",
               "pitch_source": "photos",
               "edges": [
                 {
                   "overhang_ft": 4.4
                 },
-                {},
+                {
+                  "overhang_ft": 0.3
+                },
                 {},
                 {}
               ],
               "ends": {
                 "x0": "gable",
-                "x1": "hip"
+                "x1": "gable"
               }
             },
             {

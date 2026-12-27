@@ -22,7 +22,7 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
     'ranch_b': dict(garage=[], dormers=[], cross=['front-cross'], columns=0, storeys=1,
-                    roofs=['gable', 'gable', 'hip'], photo_author='Michael Barera'),
+                    roofs=['gable', 'gable', 'gable'], photo_author='Michael Barera'),
     'colonial_c': dict(garage=[16], dormers=[], cross=[], columns=4, storeys=2,
                        roofs=['flat', 'gable', 'gable'], front_rail=['portico-balustrade'],
                        photo_author='Brookeln (Wikimedia Commons)', public_domain=True),
@@ -847,14 +847,17 @@ for(const template of input.templates){
      const door=c.openings.find(o=>o.id==='front-entry');
      assert.equal(c.materials.fascia.color,'#465966');
      assert.equal(c.materials.trim.color,'#465966');
-     for(const id of ['gable-pair','picture-window']){
-      const materials=c.openings.find(o=>o.id===id).materials;
+     for(const [id,cols,rows] of [['gable-pair',3,4],['picture-window',5,5]]){
+      const {materials,grille_cols,grille_rows}=c.openings.find(o=>o.id===id);
+      assert.deepEqual([grille_cols,grille_rows],[cols,rows],id+' pane grid');
       assert.equal(materials.window_frame.color,'#d5d3c8');
       assert.equal(materials.casing.color,'#d5d3c8');
      }
      const wall=c.walls.find(w=>w.id===door.wall);
      entryFromStreet(bake.source,c,door,wall,door.sill,label,[sx,sy]);
-     const main=c.roof.sections.find(s=>s.id==='main-hip');
+     const main=c.roof.sections.find(s=>s.id==='main-gable');
+     assert.equal(R.endKind(main,'x1'),'gable');
+     assert.ok(!c.openings.some(o=>o.section===main.id && o.gable==='rear'),'right gable has no evidenced vent to mirror');
      const front=c.roof.sections.find(s=>s.id==='front-cross');
      const rear=c.roof.sections.find(s=>s.id==='rear-gable');
      const peak=s=>R.heightAt([s],(s.rect[0]+s.rect[2])/2,(s.rect[1]+s.rect[3])/2);
