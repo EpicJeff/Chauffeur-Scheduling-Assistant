@@ -66,7 +66,7 @@ export function mountModeKey(strip, {getSections, storage} = {}) {
         const node = document.createElement('section'); node.dataset.modeKey = id;
         sections.set(id, section = {node});
       }
-      const signature = JSON.stringify([icon, name, key.items, key.note, key.status]);
+      const signature = JSON.stringify([icon, name, key.items, key.note, key.status, !!document.getElementById('twin-settings-gear')&&!document.getElementById('twin-settings-gear').hidden]);
       const content = key.content || [];
       if (signature !== section.signature || content.length !== section.content?.length || content.some((node, i) => node !== section.content[i])) {
         const header = document.createElement('h2');
@@ -85,6 +85,11 @@ export function mountModeKey(strip, {getSections, storage} = {}) {
         }
         if (key.note) {
           const note = document.createElement('p'); note.className = 'twin-key-note'; note.textContent = key.note; nodes.push(note);
+        }
+        const gear=document.getElementById('twin-settings-gear');
+        if(id==='neighbourhood'&&gear&&!gear.hidden&&document.getElementById('twin-neighbourhood-settings')){
+          const settings=document.createElement('button');settings.type='button';settings.textContent='Neighbourhood settings';settings.style.minHeight='44px';
+          settings.addEventListener('click',()=>window.chfOpenSettings?.('twin','twin-neighbourhood-settings'),options);nodes.push(settings);
         }
         // Adopt the original controls so their listeners and expanded state survive.
         const scroll = card.scrollTop, focused = document.activeElement;

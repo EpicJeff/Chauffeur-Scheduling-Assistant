@@ -17,14 +17,14 @@ export function windVector(weather, frontBearing=180, {grass=false}={}) {
 // still. Bind once; time, weather, rebuild and viewing clones share uniforms.
 export function installPlantWind(scene,{tier='high'}={}) {
   const uniforms={plantWind:{value:new THREE.Vector3()}};
-  const patch=leaf=>shader=>{
+  const patch=(leaf,card=false)=>shader=>{
     Object.assign(shader.uniforms,uniforms);
-    shader.vertexShader='uniform vec3 plantWind;\n'+(leaf?'':'attribute float plantBranch;\n')+shader.vertexShader;
+    shader.vertexShader='uniform vec3 plantWind;\n'+(leaf||card?'':'attribute float plantBranch;\n')+shader.vertexShader;
     shader.vertexShader=shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
 // The woody mesh's generated trunk mask stays fixed. Branch displacement
 // is .15% of height, leaves .8%, bounded by the 15 m/s full-strength wind.
 float plantHeight=max(position.y,0.0);
-float plantWeight=${leaf?'1.0':'plantBranch'};
+float plantWeight=${leaf?'1.0':card?'uv.y':'plantBranch'};
 float plantWave=sin(plantWind.z*.8+position.y*.7)+.35*sin(plantWind.z*1.3+position.x*.9);
 vec2 plantWorldWind=plantWind.xy;
 // Inverse model yaw/scale, including the yard's feet-to-metres transform.
@@ -52,11 +52,13 @@ transformed.xz+=vec2(dot(plantX,plantWorldWind)/max(dot(plantX,plantX),1e-6),
     }
   };
   const leafPatch=patch(true),branchPatch=patch(false);
+  // Atlas trees have no attribute to spare: their mask is the card's own height.
+  const cardPatch=patch(false,true);
   function prepare(root) {
-    if(tier==='low')return;
     for (const [material] of environmentMaterials(scene, root)) {
+      if(tier==='low'&&!material.userData.woodAtlas)continue;
       const wind = material.userData.plantWind;
-      if (wind) bindEnvironmentMaterial(material, 'plant-wind-'+wind+'-2', uniforms, wind==='leaves'?leafPatch:branchPatch);
+      if (wind) bindEnvironmentMaterial(material, 'plant-wind-'+wind+'-2', uniforms, wind==='leaves'?leafPatch:wind==='card'?cardPatch:branchPatch);
     }
   }
   return {prepare,uniforms,update(seconds,weather,bearing){

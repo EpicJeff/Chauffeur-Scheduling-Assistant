@@ -20,6 +20,7 @@ const input = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 registerHooks({
   resolve(spec, ctx, next) {
     if (spec === 'three') return {url: pathToFileURL(input.root + '/static/vendor/three-r187/three.module.js').href, shortCircuit: true};
+    if(spec.startsWith('three/addons/'))return {url:pathToFileURL(input.root+'/static/vendor/three-r187/addons/'+spec.slice(13)).href,shortCircuit:true};
     return next(spec, ctx);
   },
   load(url, ctx, next) {
@@ -28,6 +29,7 @@ registerHooks({
   },
 });
 const g = await import(pathToFileURL(input.root + '/static/twin/neighbourhood/geometry.js').href);
+const {woodPlacements,woodGroundColour}=await import(pathToFileURL(input.root + '/static/twin/neighbourhood/plants.js').href);
 const c = await import(pathToFileURL(input.root + '/static/twin/neighbourhood/contract.js').href);
 let failed = 0, passed = 0;
 function test(name, fn) {
@@ -125,7 +127,7 @@ function build(d,tier='high',r=450,box=rect,lot) {
   const terrain=g.terrainGeometry(d,{rect:box,radiusFt:r,tier,height});
   const roads=g.roadGeometry(d,height,{radiusFt:r,tier,lot});
   const {walls,roofs}=testHouseGeometry(d,height,{radiusFt:r,tier});
-  return {height,terrain,roads,walls,roofs,cards:g.woodCards(d,height,{radiusFt:r,tier})};
+  return {height,terrain,roads,walls,roofs,cards:woodPlacements(d,height,{radiusFt:r,tier})};
 }
 const geometries=b=>['terrain','roads','walls','roofs'].map(k=>b[k]);
 const tris=geo=>(geo.index?geo.index.count:geo.attributes.position.count)/3;
@@ -253,23 +255,23 @@ test('S2 bumpy DEM roads share terrain chords on both tiers, vertices and centro
     });assert.ok(checked>100);
   }
 });
-test('S3 card filtering avoids roads/houses without changing surviving seeds; N6 dedupes cells',()=>{
+test('S3 plant filtering avoids roads/houses without changing surviving seeds; N6 avoids overlapping plants',()=>{
   const d={...data,houses:[],cover:[{kind:'wood',rings:[ring(-350,-350,700,700)]}]},h=g.neighbourhoodHeight(d,rect,edge);
-  const before=g.woodCards(d,h),seedMap=new Map();
+  const before=woodPlacements(d,h),seedMap=new Map();
   for(let i=0;i<before.count;i++) seedMap.set(`${before.offsets[3*i]}:${before.offsets[3*i+2]}`,before.seeds[i]);
-  const block=house(-220,-220,'hip',0,100,100),after=g.woodCards({...d,houses:[block]},h);
+  const block=house(-220,-220,'hip',0,100,100),after=woodPlacements({...d,houses:[block]},h);
   assert.ok(after.count<before.count);
   for(let i=0;i<after.count;i++) {
     const x=after.offsets[3*i],y=-after.offsets[3*i+2];assert.ok(!(Math.abs(x+220)<50&&Math.abs(y+220)<50));
     assert.equal(after.seeds[i],seedMap.get(`${x}:${-y}`));
     assert.ok(Math.abs(y+100)>=16&&Math.abs(x)>=15,'card lies on road');
   }
-  const overlap={...d,cover:[...d.cover,{kind:'wood',rings:[ring(-300,-300,600,600)]}]},cards=g.woodCards(overlap,h),cells=new Set();
-  for(let i=0;i<cards.count;i++) {const key=`${Math.floor(cards.offsets[3*i]/Math.sqrt(450))}:${Math.floor(-cards.offsets[3*i+2]/Math.sqrt(450))}`;assert.ok(!cells.has(key));cells.add(key);}
+  const overlap={...d,cover:[...d.cover,{kind:'wood',rings:[ring(-300,-300,600,600)]}]},cards=woodPlacements(overlap,h),cells=new Set();
+  for(let i=0;i<cards.count;i++) {const key=`${cards.offsets[3*i]}:${cards.offsets[3*i+2]}`;assert.ok(!cells.has(key));cells.add(key);}
 });
 test('S4 explicit frame is mandatory, consistent, and supports off-centre stages',()=>{
   const plain=(x,y)=>edge(x,y),h=g.neighbourhoodHeight(data,rect,edge);
-  for(const fn of [opts=>g.terrainGeometry(data,{height:plain,...opts}),opts=>g.roadGeometry(data,plain,opts),opts=>testHouseGeometry(data,plain,opts),opts=>g.woodCards(data,plain,opts)]) assert.throws(()=>fn({}),/rect/i);
+  for(const fn of [opts=>g.terrainGeometry(data,{height:plain,...opts}),opts=>g.roadGeometry(data,plain,opts),opts=>testHouseGeometry(data,plain,opts),opts=>woodPlacements(data,plain,opts)]) assert.throws(()=>fn({}),/rect/i);
   for(const centre of [[55,25],[110,20]]) {
     const opts={rect,centre,radiusFt:100,tier:'low'},d={...data,houses:[house(centre[0]+40,centre[1],'hip',0,10,8)],roads:[{cls:'street',width_ft:12,points:[[centre[0]-200,centre[1]+20],[centre[0]+200,centre[1]+20]]}]};
     const b={terrain:g.terrainGeometry(d,{...opts,height:plain}),roads:g.roadGeometry(d,plain,opts),...testHouseGeometry(d,plain,opts)};
@@ -278,11 +280,11 @@ test('S4 explicit frame is mandatory, consistent, and supports off-centre stages
     for(const [x,z,y] of vertices(b.terrain)) if(Math.min(Math.abs(x+80),Math.abs(x-80),Math.abs(y+60),Math.abs(y-60))<1e-4) {seam++;assert.ok(Math.min(Math.abs(z-edge(x,y)),Math.abs(z-edge(x,y)+1.5))<1e-4);}
     assert.ok(seam>10);
     triangles(b.terrain,ts=>assert.ok(!inside(ts.reduce((n,p)=>n+p[0],0)/3,ts.reduce((n,p)=>n+p[2],0)/3)));
-    const cards=g.woodCards(d,plain,opts);assert.ok(cards.count>0);
+    const cards=woodPlacements(d,plain,opts);assert.ok(cards.count>0);
     for(let i=0;i<cards.count;i++) assert.ok(Math.hypot(cards.offsets[3*i]-centre[0],-cards.offsets[3*i+2]-centre[1])<=100+1e-4);
   }
   assert.ok(!Object.hasOwn(h,'centre'));
-  for(const fn of [opts=>g.terrainGeometry(data,{height:h,...opts}),opts=>g.roadGeometry(data,h,opts),opts=>testHouseGeometry(data,h,opts),opts=>g.woodCards(data,h,opts)]) assert.throws(()=>fn({rect:[-81,-60,80,60]}),/rect/i);
+  for(const fn of [opts=>g.terrainGeometry(data,{height:h,...opts}),opts=>g.roadGeometry(data,h,opts),opts=>testHouseGeometry(data,h,opts),opts=>woodPlacements(data,h,opts)]) assert.throws(()=>fn({rect:[-81,-60,80,60]}),/rect/i);
 });
 test('lot-only road cutout keeps the front street on yard ground, including concave lots',()=>{
   const lot=[[-25,-25],[25,-25],[25,25],[0,25],[0,0],[-25,0]],d={...data,cover:[],roads:[{cls:'street',width_ft:12,points:[[-200,-10],[200,-10]]},{cls:'street',width_ft:12,points:[[-200,10],[200,10]]}]};
@@ -354,7 +356,7 @@ test('water is flat at the minimum polygon ground height; cover holes use lawn',
     const x=p.getX(i),y=-p.getZ(i), colour=[colours.getX(i),colours.getY(i),colours.getZ(i)];
     if(x>180&&x<300&&y>-250&&y<-170) {water++;assert.ok(Math.abs(p.getY(i)-waterMin)<1e-4);}
     if(x>-155&&x<-120&&y>-35&&y<35) {
-      hole++; for(let j=0;j<3;j++) assert.ok(Math.abs(colour[j]/g.COVER_COLOURS.ground[j]-1)<=.06001);
+      hole++; const expected=woodGroundColour(data,x,y,g.COVER_COLOURS.ground,rect);for(let j=0;j<3;j++)assert.ok(Math.abs(colour[j]/expected[j]-1)<=.06001,'hole litter fades to lawn within ten feet');
     }
   }
   assert.ok(hole>0);assert.ok(water>0);
@@ -402,7 +404,7 @@ test('roads drape on terrain cells, fill junctions, colour classes, and handle s
 test('wood cards respect holes, yard, radius, density, deterministic seeds and both caps',()=>{
   for(const [i,tier] of ['high','low'].entries()) {
     const wood={...data,cover:[{kind:'wood',rings:[ring(-1100,-1100,2200,2200),ring(-200,-200,400,400)]}]};
-    const h=g.neighbourhoodHeight(wood,rect,edge), cards=g.woodCards(wood,h,{radiusFt:1100,tier});
+    const h=g.neighbourhoodHeight(wood,rect,edge), cards=woodPlacements(wood,h,{radiusFt:1100,tier});
     assert.equal(cards.count,g.TIER_LIMITS[tier].cards);
     assert.equal(cards.offsets.length,cards.count*3);
     const quadrants=[0,0,0,0];
@@ -411,12 +413,12 @@ test('wood cards respect holes, yard, radius, density, deterministic seeds and b
       assert.ok(Math.hypot(x,y)<=1100+1e-4); assert.ok(!inside(x,y));
       assert.ok(!(x>-200&&x<200&&y>-200&&y<200));
       assert.ok(Math.abs(z-h(x,y))<1e-4);
-      assert.ok(cards.scales[j]>=.8-1e-6&&cards.scales[j]<=1.25);
+      assert.ok(cards.heights[j]>=4&&cards.heights[j]<=72);
       assert.ok(cards.rotations[j]>=0&&cards.rotations[j]<=2*Math.PI);
       quadrants[(x>0?1:0)+(y>0?2:0)]++;
     }
     for(const n of quadrants) assert.ok(n>cards.count*.15,'thinning retains every quadrant');
-    assert.deepEqual(cards,g.woodCards(wood,h,{radiusFt:1100,tier}));
+    assert.deepEqual(cards,woodPlacements(wood,h,{radiusFt:1100,tier}));
   }
 });
 test('nonzero rectangle centre, tiny stages, empty data and degenerate features stay finite',()=>{
@@ -448,10 +450,10 @@ test('dense fixture budgets and Node build timings, high and low',()=>{
   }
   for(const [tier,b] of [['high',high],['low',low]]) console.log('FIXTURE',tier,JSON.stringify(counts(b)),`total=${total(b)}`);
 });
-test('house trees append cards at h/32 with their supplied seeds and normal culls',()=>{
+test('house trees retain height with their supplied seeds and normal culls',()=>{
  const d={...data,houses:[],roads:[],cover:[]},h=g.neighbourhoodHeight(d,rect,edge);
- const cards=g.woodCards(d,h,{radiusFt:450},[[200,0,16,.25],[0,0,32,.5],[449,0,32,.7]]);
- assert.equal(cards.count,1);assert.equal(cards.offsets[0],200);assert.equal(cards.scales[0],.5);assert.equal(cards.seeds[0],.25);
+ const cards=woodPlacements(d,h,{radiusFt:450},[[200,0,16,.25],[0,0,32,.5],[449,0,32,.7]]);
+ assert.equal(cards.count,1);assert.equal(cards.offsets[0],200);assert.equal(cards.heights[0],16);assert.equal(cards.seeds[0],.25);
 });
 test('tight corners and cul-de-sac inner edges never fold outside the ribbon',()=>{
   const distanceToSegment=(p,a,b)=>{const dx=b[0]-a[0],dy=b[1]-a[1],t=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy)));return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy);};

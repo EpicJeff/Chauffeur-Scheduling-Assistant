@@ -18,6 +18,20 @@ export function styleText(data) {
   return `Style: ${p.style} \u00b7 ${p.source==='vision'?'from the house':`from the plan (${p.reason||'using the plan'})`}`;
 }
 
+const woodKeys=['oak','ash','aspen','pine','brush'];
+export function woodsShares(mix){
+  if(!mix)return null;
+  const total=woodKeys.reduce((n,k)=>n+mix[k],0);if(!total)return null;
+  const raw=woodKeys.map(k=>mix[k]*100/total),shares=raw.map(Math.floor);
+  const order=raw.map((n,i)=>i).sort((a,b)=>(raw[b]-shares[b])-(raw[a]-shares[a])||a-b);
+  for(let i=0,left=100-shares.reduce((a,b)=>a+b,0);i<left;i++)shares[order[i]]++;
+  return Object.fromEntries(woodKeys.map((k,i)=>[k,shares[i]]));
+}
+export function woodsText(hand,mounted){
+  const shares=woodsShares(hand||mounted);
+  return 'Woods: '+(hand?'your mix':'Automatic')+(shares?' ('+woodKeys.map(k=>k+' '+shares[k]+'%').join(', ')+')':'');
+}
+
 // Parent drawer only; wall mounts have no section and make no requests here.
 export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+path,init),kitsLoader=loadKits}={}) {
   const section=document.getElementById('twin-neighbourhood-settings');
@@ -29,8 +43,26 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   const mixNode=id=>document.getElementById('twin-neighbourhood-mix-'+id);
   const summary=mixNode('summary'),edit=mixNode('edit'),editor=mixNode('editor'),rows=mixNode('rows'),add=mixNode('add');
   const mixSave=mixNode('save'),cancel=mixNode('cancel'),suggestion=mixNode('suggestion'),use=mixNode('use');
+  const woodNode=id=>document.getElementById('twin-neighbourhood-woods-'+id);
+  let handWoods=null,woodsEditing=false,noticeWoodsKey="null",noticeVersion=0,savedWoodsKey;
+  const mountedWoodsCurrent=()=>savedWoodsKey===undefined||JSON.stringify(view.neighbourhood&&'woodsMixHand' in view.neighbourhood?view.neighbourhood.woodsMixHand:view.neighbourhood?.data?.woods_mix??null)===savedWoodsKey;
+  function renderWoods(){
+    setText(woodNode('summary'),woodsText(handWoods,mountedWoodsCurrent()?view.neighbourhood?.woodsMix:null));
+    if(woodNode('editor'))woodNode('editor').hidden=!woodsEditing;
+    if(woodNode('edit'))woodNode('edit').hidden=woodsEditing;
+  }
+  async function storeWoods(mix){
+    if(stopped||busy||styleCapturing||fetching||!allowed||!section)return;
+    busy=true;++version;controls();if(message)message.textContent='';
+    try{
+      const data=await read('/woods',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({mix})});
+      if(data&&!stopped){handWoods=data.woods_mix??null;savedWoodsKey=noticeWoodsKey=JSON.stringify(handWoods);woodsEditing=false;renderWoods();}
+    }catch(error){if(!stopped&&message)message.textContent=error.message;}
+    finally{busy=false;if(!stopped)controls();flushNotice();}
+  }
   const events=new AbortController();let stopped=false,allowed=true,busy=false,fetching=false,hasMap=false,version=0,poll=null;
   let stylePoll=null,styleRunning=false,styleCapturing=false,styleVersion=0,styleData=null;
+  let pendingNotice=false,noticeReads=0,domainReads=0;
   let kits=new Map(),kitsPromise=null,editing=null;
   const listen=(node,event,fn)=>node?.addEventListener(event,fn,{signal:events.signal});
   function controls() {
@@ -40,6 +72,8 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
     if(restyle)restyle.disabled=busy||styleRunning||styleCapturing||fetching||!allowed||!hasMap||!view.neighbourhood?.group.parent;
     const disabled=busy||styleCapturing||fetching||!allowed;
     for(const node of [edit,mixSave,cancel,use,...(rows?.querySelectorAll('input,button')||[])])if(node)node.disabled=disabled;
+    for(const k of [...woodKeys,'edit','save','cancel','automatic'])if(woodNode(k))woodNode(k).disabled=disabled;
+    renderWoods();
     if(add)add.disabled=disabled||!editing||editing.length>=8;
   }
   function renderMix() {
@@ -89,12 +123,12 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
     if(mix&&(!mix.length||mix.some(r=>!Number.isInteger(r.weight)||r.weight<1||r.weight>100))){
       if(message)message.textContent='Choose styles with whole percentages between 1 and 100.';return;
     }
-    busy=true;++styleVersion;controls();if(message)message.textContent='';
+    busy=true;++styleVersion;++noticeVersion;controls();if(message)message.textContent='';
     try {
       const data=await read('/style/mix',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({mix})});
       if(data&&!stopped){editing=null;applyStyle(data);}
     } catch(error){if(!stopped&&message)message.textContent=error.message;}
-    finally{busy=false;if(!stopped)controls();}
+    finally{busy=false;if(!stopped)controls();flushNotice();}
   }
   function applyStyle(data) {
     if(stopped)return;
@@ -107,12 +141,14 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   function setStyleBusy(value) {styleCapturing=!!value;applyStyle(styleData);}
   async function reloadStyle() {
     if(!section||stopped||!allowed)return;
-    const request=++styleVersion;
+    const request=++styleVersion;++domainReads;
     try {const data=await read('/style');if(data&&!stopped&&request===styleVersion)applyStyle(data);}
     catch(error){if(!stopped&&request===styleVersion){styleRunning=false;controls();if(message)message.textContent=error.message;}}
+    finally{--domainReads;flushNotice();}
   }
   const errorText=data=>typeof data?.detail==='string'?data.detail:Array.isArray(data?.detail)?data.detail.map(e=>e.msg).join('; '):'Could not update the map.';
   function apply(data) {
+    handWoods=data.woods_mix??null;noticeWoodsKey=JSON.stringify(handWoods);if(savedWoodsKey!==undefined)savedWoodsKey=noticeWoodsKey;renderWoods();
     const refresh=refreshState(data);
     const keptMap=hasMap&&data.status==='fetching';
     hasMap=data.status==='ready'||keptMap;fetching=data.status==='fetching'||refresh.running;
@@ -132,9 +168,10 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   }
   async function reload() {
     if(!section||stopped||busy||!allowed)return;
-    const request=++version;
+    const request=++version;++domainReads;
     try{const data=await read('');if(data&&!stopped&&version===request)apply(data);}
     catch(error){if(!stopped&&version===request){if(status)status.textContent=`Failed: ${error.message}`;}}
+    finally{--domainReads;flushNotice();}
   }
   async function store(path,body) {
     if(stopped||busy||styleCapturing||!allowed||fetching||!section)return;
@@ -150,8 +187,17 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
       }
     } catch(error) {
       if(!stopped){if(message)message.textContent=error.message;if(error.status===409&&path==='/refresh')apply({status:'fetching'});}
-    } finally {busy=false;if(!stopped)controls();}
+    } finally {busy=false;if(!stopped)controls();flushNotice();}
   }
+  listen(woodNode('edit'),'click',()=>{
+    if(stopped||busy||styleCapturing||fetching||!allowed)return;
+    const shares=woodsShares(handWoods||(mountedWoodsCurrent()?view.neighbourhood?.woodsMix:null))||{oak:0,ash:0,aspen:0,pine:0,brush:0};
+    for(const k of woodKeys)if(woodNode(k))woodNode(k).value=String(shares[k]);
+    woodsEditing=true;renderWoods();
+  });
+  listen(woodNode('cancel'),'click',()=>{if(!busy&&!styleCapturing){woodsEditing=false;renderWoods();}});
+  listen(woodNode('save'),'click',()=>storeWoods(Object.fromEntries(woodKeys.map(k=>[k,woodNode(k)?.value.trim()?Number(woodNode(k).value):null]))));
+  listen(woodNode('automatic'),'click',()=>storeWoods(null));
   listen(refresh,'click',()=>store('/refresh'));
   listen(edit,'click',async()=>{
     if(!section||stopped||busy||styleCapturing||fetching||!allowed)return;
@@ -175,18 +221,37 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
       else if(!stopped&&message)message.textContent=error.message;
       // A conflicting read is already in flight; join its status poll.
       if(error.status===409)applyStyle({running:true});
-    } finally {busy=false;setStyleBusy(false);}
+    } finally {busy=false;setStyleBusy(false);flushNotice();}
   });
   // Server save_shift accepts shift_ft:[plan x, plan y], ±200 ft. +y is
   // into the lot, away from the street; +x follows the drawn street axis.
   listen(save,'click',()=>store('/shift',{shift_ft:[x?.value?.trim()?Number(x.value):null,y?.value?.trim()?Number(y.value):null]}));
   listen(reset,'click',()=>store('/shift',{shift_ft:[0,0]}));
   listen(window,'chf-settings-opened',event=>{if(event.detail?.tab==='twin'){reload();reloadStyle();}});
+  // Coalesce blocked notices; a discarded replay cannot feed another replay.
+  function flushNotice(){
+    if(!pendingNotice||stopped||busy||domainReads||noticeReads||!allowed)return;
+    pendingNotice=false;readNotice(true);
+  }
+  function readNotice(replayed=false){
+    if(busy||domainReads){pendingNotice=true;return;}
+    const request=++noticeVersion,mapVersion=version,readStyleVersion=styleVersion;
+    const current=()=>!stopped&&request===noticeVersion&&mapVersion===version&&readStyleVersion===styleVersion;
+    ++noticeReads;
+    read('').then(data=>{
+      if(!current()){if(!replayed)pendingNotice=true;return;}
+      if(!data)return;
+      const before=noticeWoodsKey,styleChanged=mixKey(data.mix)!==mixKey(styleData?.mix)||data.mix_source!==styleData?.mix_source;
+      handWoods=data.woods_mix??null;noticeWoodsKey=JSON.stringify(handWoods);if(savedWoodsKey!==undefined)savedWoodsKey=noticeWoodsKey;renderWoods();
+      if(styleChanged||before===noticeWoodsKey)reloadStyle();
+    }).catch(()=>{if(current())reloadStyle();else if(!replayed)pendingNotice=true;})
+      .finally(()=>{--noticeReads;flushNotice();});
+  }
   listen(document,'chf-twin-update',()=>{
     if(fetching)reload();
     const drawer=section?.closest('[data-settings-for][data-open]');
-    if(allowed&&drawer&&!section.closest('[hidden]')&&section.getClientRects().length)reloadStyle();
+    if(allowed&&drawer&&!section.closest('[hidden]')&&section.getClientRects().length)readNotice();
   });
-  listen(document,'twinneighbourhoodchange',controls);
+  listen(document,'twinneighbourhoodchange',()=>{if(view.neighbourhood?.data&&mountedWoodsCurrent())handWoods=view.neighbourhood.data.woods_mix??null;controls();});
   controls();return {reload,applyStyle,setStyleBusy,stop(){stopped=true;++version;++styleVersion;clearTimeout(poll);clearTimeout(stylePoll);events.abort();}};
 }

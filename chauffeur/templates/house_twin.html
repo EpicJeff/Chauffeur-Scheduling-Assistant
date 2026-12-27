@@ -387,12 +387,26 @@
     #twin-stage-settings button { min-height:44px; padding:8px 12px; border:1px solid var(--twinBorder); border-radius:8px; color:var(--twinText); background:var(--twinHover); }
     #twin-stage-settings button:disabled { opacity:.4; }
     #twin-stage-settings p { color:var(--twinTextDim); font-size:12px; }
-    #twin-stage-settings #twin-neighbourhood-mix-rows > div { display:flex; align-items:center; gap:8px; padding:4px 0; }
-    #twin-stage-settings #twin-neighbourhood-mix-rows img { flex:none; border-radius:6px; }
-    #twin-stage-settings #twin-neighbourhood-mix-rows label { flex:1; min-width:0; display:flex; align-items:center; gap:6px; }
-    #twin-stage-settings #twin-neighbourhood-mix-rows label > span:first-child { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
-    #twin-stage-settings #twin-neighbourhood-mix-rows input { flex:none; width:4.5em; padding:6px 8px; }
     #twin-stage-settings :focus-visible { outline:2px solid var(--twinText); outline-offset:2px; }
+    #twin-neighbourhood-settings label { display:block; margin:12px 0; }
+    #twin-neighbourhood-settings input, #twin-neighbourhood-settings select { min-height:44px; display:block; box-sizing:border-box; width:100%; padding:10px; border:1px solid var(--twinBorder); border-radius:8px; background:var(--twinGlassStrong); backdrop-filter:blur(16px); color:var(--twinText); }
+    #twin-neighbourhood-settings button { min-height:44px; padding:8px 12px; border:1px solid var(--twinBorder); border-radius:8px; color:var(--twinText); background:var(--twinHover); }
+    #twin-neighbourhood-settings button:disabled { opacity:.4; }
+    #twin-neighbourhood-settings p { color:var(--twinTextDim); font-size:12px; }
+    #twin-neighbourhood-settings #twin-neighbourhood-mix-rows > div { display:flex; align-items:center; gap:8px; padding:4px 0; }
+    #twin-neighbourhood-settings #twin-neighbourhood-mix-rows img { flex:none; border-radius:6px; }
+    #twin-neighbourhood-settings #twin-neighbourhood-mix-rows label { flex:1; min-width:0; display:flex; align-items:center; gap:6px; }
+    #twin-neighbourhood-settings #twin-neighbourhood-mix-rows label > span:first-child { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+    #twin-neighbourhood-settings #twin-neighbourhood-mix-rows input { flex:none; width:4.5em; padding:6px 8px; }
+    #twin-neighbourhood-settings :focus-visible { outline:2px solid var(--twinText); outline-offset:2px; }
+    /* The page's own text is dark; labels and headings here sit on the dark drawer. */
+    [data-settings-for=twin] label, [data-settings-for=twin] h4 { color:var(--twinText); }
+    #twin-neighbourhood-settings h4 { margin:20px 0 4px; font-weight:700; }
+    #twin-neighbourhood-settings p { margin:10px 0 4px; }
+    #twin-neighbourhood-settings button { margin:4px 6px 4px 0; }
+    #twin-neighbourhood-woods-editor { max-width:20rem; }
+    #twin-neighbourhood-settings #twin-neighbourhood-woods-editor label { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:6px 0; }
+    #twin-neighbourhood-settings #twin-neighbourhood-woods-editor input { flex:none; width:6em; }
     /* Energy uses the glance drawer's captioned pickers and 44px buttons. */
     #twin-energy-settings label { display:block; margin:12px 0; }
     #twin-energy-settings select, #twin-energy-settings input:not([type=checkbox]) { display:block; width:100%; padding:10px; border:1px solid var(--twinBorder); border-radius:8px; background:var(--twinGlassStrong); backdrop-filter:blur(16px); color:var(--twinText); }
@@ -437,7 +451,8 @@
     <div id="twin-idle-next" class="glance-corner-next" hidden></div>
   </section>
   {% from 'components/settings_drawer.html' import settings_drawer, settings_section with context %}
-  {% call settings_drawer('twin', 'House', preview=true) %}
+  {% set twin_sections = [('twin-time-preview','Time preview'),('twin-glance-settings','Live readings'),('twin-energy-settings','Energy'),('twin-stage-settings','Scenery'),('twin-neighbourhood-settings','Neighbourhood'),('twin-weather-settings','Weather')] if request.query_params.get('panel') != 'true' and request.query_params.get('kiosk') != 'true' and request.query_params.get('tabs') is none else [] %}
+  {% call settings_drawer('twin', 'House', sections=twin_sections, preview=true) %}
     {% call settings_section('twin-time-preview', 'Time preview') %}
       <button type="button" data-time="now" aria-pressed="true">Now</button><button type="button" data-time="day" aria-pressed="false">Day</button><button type="button" data-time="night" aria-pressed="false">Night</button>
       {% for mode, label in [('clear', 'Clear'), ('rain', 'Rain'), ('pouring', 'Pouring'), ('rain-stopping', 'Rain stopping'), ('snow', 'Snow'), ('fog', 'Fog'), ('thunderstorm', 'Thunderstorm')] %}
@@ -485,8 +500,8 @@
       </select></label>
       <p id="twin-probe-cloud-help">How often drifting clouds refresh what glass, water and shiny surfaces reflect. Time of day, weather and edits always refresh at once. Medium and High have probes; Low has none.</p>
       <button id="twin-probe-cloud-save" type="button" disabled>Save cloud reflection interval</button>
-      <div id="twin-neighbourhood-settings">
-        <h3>Neighbourhood</h3>
+    {% endcall %}
+    {% call settings_section('twin-neighbourhood-settings', 'Neighbourhood') %}
         <p id="twin-neighbourhood-status" role="status" aria-live="polite">Open settings to read the map status.</p>
         <p id="twin-neighbourhood-missing"></p>
         <p id="twin-neighbourhood-style" role="status" aria-live="polite"></p>
@@ -501,6 +516,18 @@
           </div>
           <p id="twin-neighbourhood-mix-suggestion" hidden></p>
           <button id="twin-neighbourhood-mix-use" type="button" hidden>Use it</button>
+          <p id="twin-neighbourhood-woods-summary" role="status" aria-live="polite">Woods: Automatic</p>
+          <button id="twin-neighbourhood-woods-edit" type="button">Edit woods</button>
+          <div id="twin-neighbourhood-woods-editor" hidden>
+            <label for="twin-neighbourhood-woods-oak">Oak<input id="twin-neighbourhood-woods-oak" type="number" min="0" max="100" step="1"></label>
+            <label for="twin-neighbourhood-woods-ash">Ash<input id="twin-neighbourhood-woods-ash" type="number" min="0" max="100" step="1"></label>
+            <label for="twin-neighbourhood-woods-aspen">Aspen<input id="twin-neighbourhood-woods-aspen" type="number" min="0" max="100" step="1"></label>
+            <label for="twin-neighbourhood-woods-pine">Pine<input id="twin-neighbourhood-woods-pine" type="number" min="0" max="100" step="1"></label>
+            <label for="twin-neighbourhood-woods-brush">Brush<input id="twin-neighbourhood-woods-brush" type="number" min="0" max="100" step="1"></label>
+            <button id="twin-neighbourhood-woods-save" type="button">Save</button>
+            <button id="twin-neighbourhood-woods-cancel" type="button">Cancel</button>
+            <button id="twin-neighbourhood-woods-automatic" type="button">Use automatic</button>
+          </div>
           <button id="twin-neighbourhood-refresh" type="button">Refresh map</button>
           <button id="twin-neighbourhood-restyle" type="button" disabled>Re-read style</button>
           <h4>Shift surroundings</h4>
@@ -510,7 +537,6 @@
           <button id="twin-neighbourhood-reset" type="button" disabled>Reset</button>
         </div>
         <p id="twin-neighbourhood-message" role="status" aria-live="polite"></p>
-      </div>
     {% endcall %}
     {% call settings_section('twin-weather-settings', 'Weather sources') %}
       <label>Weather entity <select id="weather_entity" disabled aria-describedby="twin-weather-report"><option value="">Automatic: first weather entity</option></select></label>

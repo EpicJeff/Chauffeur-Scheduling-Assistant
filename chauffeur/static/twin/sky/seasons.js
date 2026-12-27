@@ -130,7 +130,9 @@ leafAutumn*=leafLuminance/max(dot(leafAutumn,vec3(.2126,.7152,.0722)),.0001);
 diffuseColor.rgb=mix(diffuseColor.rgb,leafAutumn,seasonFoliage.y);
 diffuseColor.rgb*=mix(vec3(1.0),vec3(1.12,1.18,.85),seasonFoliage.z);`);
 };
-export const cardFoliagePatch = (shader, surface = false) => {
+// Neighbourhood tree atlas: tile width and height, then the step to the bare tile, in UV.
+export const woodTileSize = new THREE.Vector3(256/2304, 512/1088, 288/2304);
+export const cardFoliagePatch = (shader, surface = false, tiled = false) => {
   foliagePatch(shader);
   shader.fragmentShader = 'uniform float seasonCardAtlas;\n' + shader.fragmentShader;
   shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `
@@ -153,6 +155,24 @@ if (seasonCardAtlas > 0.0) {
   #include <map_fragment>
 }
 #endif`);
+  if (tiled) {
+    // woodTile: tile corner, tint, spare. Every tile has one size, so the size is a
+    // uniform: WebGL 2 guarantees only 16 vertex attributes and this program is near it.
+    shader.vertexShader = 'attribute vec4 woodTile; varying vec4 vWoodTile;\n' + shader.vertexShader;
+    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvWoodTile=woodTile;');
+    shader.fragmentShader = 'uniform vec3 woodTileSize; varying vec4 vWoodTile;\n' + shader.fragmentShader;
+    const start = shader.fragmentShader.indexOf('if (seasonCardAtlas > 0.0) {');
+    const end = shader.fragmentShader.indexOf('\n#endif', start);
+    shader.fragmentShader = shader.fragmentShader.slice(0, start) + `
+    // Padding is sixteen texels on each side: cap the footprint at mip four
+    // and inset by that mip's half texel before choosing the seasonal image.
+    plantCardLod = min(plantMipLod(vMapUv, vec2(256.0,512.0)), 4.0);
+    vec2 inset = vec2(exp2(ceil(plantCardLod)) * 0.5) / vec2(textureSize(map,0));
+    vec2 atlasUv = vWoodTile.xy + clamp(vMapUv*woodTileSize.xy,inset,woodTileSize.xy-inset);
+    if (seasonCardBare) atlasUv.x += woodTileSize.z;
+    diffuseColor *= textureLod(map,atlasUv,plantCardLod);
+    diffuseColor.rgb *= vWoodTile.z;` + shader.fragmentShader.slice(end);
+  }
   shader.fragmentShader = shader.fragmentShader
     .replace('#include <alphatest_fragment>', `if (seasonCardBare) {
   // Keep sparse branch coverage from disappearing as the card shrinks.
@@ -163,6 +183,11 @@ if (seasonCardAtlas > 0.0) {
     .replace('if(vSeasonLeaf.x>=seasonFoliage.x)discard;', 'if(seasonCardAtlas<2.0 && vSeasonLeaf.x>=seasonFoliage.x)discard;')
     .replace('float leafLuminance=', 'if (!seasonCardBare) {\nfloat leafLuminance=')
     .replace('vec3(1.12,1.18,.85),seasonFoliage.z);', 'vec3(1.12,1.18,.85),seasonFoliage.z);\n}');
+  // Autumn and spring tint only leaves: never evergreens, and not a pale trunk, which has no
+  // more green than red. Last: the replacements above match these lines.
+  if (tiled)
+    shader.fragmentShader = shader.fragmentShader.replace('float leafLuminance=', 'float woodLeaf=step(0.0,vSeasonLeaf.x)*smoothstep(.02,.12,(diffuseColor.g-diffuseColor.r)/max(diffuseColor.g,.001));\nfloat leafLuminance=')
+      .replace('seasonFoliage.y);', 'seasonFoliage.y * woodLeaf);').replace('seasonFoliage.z);', 'seasonFoliage.z * woodLeaf);');
 };
 export const PLANT_CARD_EXIT_GLSL = `
 float plantCardExitDistance(vec2 p, float radiusSquared, float y, float halfHeight, vec2 d, float dy) {
@@ -223,8 +248,8 @@ const float PLANT_CARD_LEAF_SUN = 0.55;
 const float PLANT_CARD_BARE_SUN = 0.8;
 `;
 
-export const cardSurfacePatch = shader => {
-  cardFoliagePatch(shader, true);
+export const cardSurfacePatch = (shader, tiled = false) => {
+  cardFoliagePatch(shader, true, tiled);
   shader.vertexShader = 'attribute vec3 plantCardNormal; varying vec3 vPlantCardNormal;\n' + shader.vertexShader;
   shader.vertexShader = shader.vertexShader.replace('#include <defaultnormal_vertex>', `
 {
@@ -271,21 +296,6 @@ if (seasonCardSurface.y > 0.0) diffuseColor.rgb /= max(plantCardCoverage, 0.0001
   #include <alphatest_fragment>
 #endif`);
 };
-// Distant canopy cards keep twig mass rather than dropping whole crowns.
-// seasonLeaf.x marks stable evergreens; y retains the existing autumn hue.
-const bareFoliagePatch=shader=>{
-  foliagePatch(shader);
-  shader.fragmentShader=shader.fragmentShader
-    .replace('float leafLuminance=',`float seasonEvergreen=step(.5,vSeasonLeaf.x);
-float seasonLeafy=mix(seasonFoliage.x,1.0,seasonEvergreen);
-vec3 seasonSummer=diffuseColor.rgb;
-float leafLuminance=`)
-    .replace('leafAutumn,seasonFoliage.y)', 'leafAutumn,seasonFoliage.y*(1.0-seasonEvergreen))')
-    .replace('vec3(1.12,1.18,.85),seasonFoliage.z)', 'vec3(1.12,1.18,.85),seasonFoliage.z*(1.0-seasonEvergreen))')
-    .replace('if(vSeasonLeaf.x>=seasonFoliage.x)discard;',`if(diffuseColor.a<mix(0.72,0.5,seasonLeafy))discard;
-diffuseColor.rgb=mix(vec3(.16,.13,.10),diffuseColor.rgb,seasonLeafy);
-diffuseColor.rgb=mix(diffuseColor.rgb,seasonSummer*vec3(.65,.82,.95),seasonEvergreen);`);
-};
 const lawnPatch=blades=>shader=>{
   shader.vertexShader='varying vec2 vSeasonWorld;\n'+shader.vertexShader;
   // Root coordinates for blades keep every clump on the same patch as its
@@ -308,13 +318,13 @@ export function installSeasons(scene) {
   const cardSurfaces = [0, 1, 2].map(value => [0, 1, 2, 3].map(options =>
     ['plant-card-surface-1', {...foliage, seasonCardAtlas:{value},
       seasonCardSurface:{value:new THREE.Vector2(options & 1, options >> 1)}}, cardSurfacePatch]));
+  const woodCards = ['plant-card-wood-atlas-1', {...foliage, seasonCardAtlas:{value:2},
+    seasonCardSurface:{value:new THREE.Vector2(1,0)},woodTileSize:{value:woodTileSize}}, shader=>cardSurfacePatch(shader,true)];
   const leaves = ['season-foliage-2', foliage, foliagePatch];
-  const bareCards = ['season-foliage-bare-2', foliage, bareFoliagePatch];
   const lawnSurface=lawnPatch(false),lawnBlades=lawnPatch(true);
   const foliageBindings = material => {
     switch (material.userData.seasonFoliage) {
       case 'card': return cards[material.userData.seasonCardAtlas] || cards[0];
-      case 'bare': return bareCards;
       default: return leaves;
     }
   };
@@ -360,7 +370,7 @@ export function installSeasons(scene) {
       const cardAtlas = material.userData.seasonCardAtlas;
       if (cardAtlas !== undefined || material.userData.seasonFoliage === 'card') {
         const options = Number(material.userData.seasonFoliage === 'card') + 2 * Number(!!material.map?.isRenderTargetTexture);
-        bindEnvironmentMaterial(material, ...(cardSurfaces[cardAtlas] || cardSurfaces[0])[options]);
+        bindEnvironmentMaterial(material, ...(material.userData.woodAtlas ? woodCards : (cardSurfaces[cardAtlas] || cardSurfaces[0])[options]));
       }
       if (material.userData.seasonFoliage) {
         const bindings = foliageBindings(material);

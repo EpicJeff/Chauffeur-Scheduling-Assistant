@@ -2192,6 +2192,11 @@ def seed(today=None):
     return data, fake
 
 
+def neighbourhood_woods_demo():
+    """Invented woods shares for the woods editor capture."""
+    return dict(oak=35, ash=20, aspen=10, pine=25, brush=10)
+
+
 def neighbourhood_mix_demo():
     """Invented kept style and hand mix for the drawer capture."""
     from services import twin_neighbourhood_style as styles
