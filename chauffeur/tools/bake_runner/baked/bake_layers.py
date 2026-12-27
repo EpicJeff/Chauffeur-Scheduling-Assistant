@@ -24,7 +24,7 @@ from point_light import LUMA, filter_point_light, noisy_points, planar_point_edg
 from point_samples import BOUNDARY_INSET, boundary_inset, legacy_inset, unit
 from surface_samples import (BASE_SAMPLES, DISPLAY_FLOOR, MAX_CHART_TEXELS, MIN_DISPLAY_ERROR, ChartCandidate,
                              bounce_batches, bounce_visibility, chart_batches, display_error, pack_rects,
-                             rect_slice, rim_level, stabilize_pool, use_pooled)
+                             point_batches, rect_slice, rim_level, stabilize_pool, use_pooled)
 
 PROGRESS = sys.stdout
 # Metres. Far above float32 rounding on a lot, far below any real gap.
@@ -923,17 +923,19 @@ class CyclesBake:
             pixels *= .5
             del second
             started = perf_counter()
-            noisy_count = extra_samples = 0
+            noisy_count = 0
+            passes = []
             scale = min(cap, max(surface_max, float(pixels.max(initial=0))))
             noise = None
             if scale > 0 and half_difference.any():
                 luma = pixels[:size] @ LUMA
                 noise = point_noise(luma, self.planar_edges, half_difference)
                 ids = noisy_points(luma, self.planar_edges, noise, scale, power)
-                if len(ids):
-                    extra_samples = self._resample_points(pixels, noise, ids, indirect)
-                    noisy_count = len(ids) if extra_samples else 0
-            self.last_readback.update(resampledPoints=noisy_count, extraSamples=extra_samples,
+                for samples, chosen in point_batches(luma[ids], noise[ids, 3]):
+                    self._resample_points(pixels, noise, ids[chosen], samples, indirect)
+                    noisy_count += len(chosen)
+                    passes.append(dict(samples=samples, points=len(chosen)))
+            self.last_readback.update(resampledPoints=noisy_count, passes=passes,
                                       resampleSeconds=round(perf_counter() - started, 3))
         if self.buried is not None:
             started = perf_counter()
@@ -943,16 +945,8 @@ class CyclesBake:
             self.last_readback['filterSeconds'] = round(perf_counter() - started, 3)
         return pixels
 
-    def _resample_points(self, pixels, noise, ids, indirect):
+    def _resample_points(self, pixels, noise, ids, samples, indirect):
         base = self.last_readback
-        # Price the extra rays using the two passes on this scene. Reserve
-        # two seconds for selection, a compact target and Cycles setup.
-        # For tiny fixtures the operator is dominated by launch time, so
-        # avoid treating the few hundred extra rays as another full launch.
-        rays_per_second = 256 * max(256, len(self.point_ids)) / max(.001, base['operatorSeconds'])
-        samples = min(1792, 128 * int(4 * rays_per_second / (128 * len(ids))))
-        if samples == 0:
-            return 0
         packed = np.arange(len(ids))
         size = min(1024, 64 * math.ceil(math.sqrt(len(ids)) / 64))
         pages = math.ceil(len(ids) / size**2)
@@ -978,7 +972,6 @@ class CyclesBake:
         pixels[ids] += (samples / total) * (extra.reshape(-1, 3)[:len(ids)] - pixels[ids])
         noise[ids] *= math.sqrt(256 / total)
         self.last_readback = {key: base[key] + amount for key, amount in self.last_readback.items()}
-        return samples
 
     def _point_pass(self, samples, indirect, mode='raw'):
         rgb, covered = self._bake(self.probe, self.probe_images, self.data.page, samples, mode, indirect,

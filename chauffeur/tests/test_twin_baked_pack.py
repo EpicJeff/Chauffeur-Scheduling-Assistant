@@ -160,6 +160,10 @@ console.log(JSON.stringify(rows.sort((a, b) => a.rect[1] - b.rect[1])));
     assert status == 0, output
     charts = json.loads(output)
     assert len(charts) == 2 and charts[0]['page'] == charts[1]['page'] == 0, charts
+    if charts[0]['rect'][1] == charts[1]['rect'][1]:
+        # Packed side by side. Turn the page so that the gap lies between rows.
+        charts = sorted((dict(page=0, rect=[y, x, h, w]) for x, y, w, h in (row['rect'] for row in charts)),
+                        key=lambda row: row['rect'][1])
     x, y, _, h = charts[0]['rect']
     other_x, below, *_ = charts[1]['rect']
     assert x == other_x and below - (y + h) == 2, charts
@@ -885,6 +889,47 @@ def test_resample_noisy_points():
     assert abs(np.mean(means) - 1) <= .05, means
 
 
+def test_point_batches():
+    # Blender runs the baker as scripts, which import each other by bare name.
+    baker = str(ROOT / 'tools/bake_runner/baked')
+    with patch.object(sys, 'path', [baker, *sys.path]):
+        from surface_samples import MIN_DISPLAY_ERROR, point_batches
+
+    def noise(light, levels):
+        # The noise that moves this light by so many display levels.
+        return (np.sqrt(light) + levels / 255)**2 - light
+
+    target = .75 * MIN_DISPLAY_ERROR * 255
+    light = np.full(6, .1)
+    # From 256 samples a point needs its squared error over the target's.
+    levels = target * np.sqrt([1., 4.9, 5.1, 16.9, 17.1, 200.])
+    passes = point_batches(light, noise(light, levels))
+    assert [(samples, ids.tolist()) for samples, ids in passes] == [(1024, [0, 1]), (4096, [2, 3]), (16384, [4, 5])]
+    # The same error in display levels asks for the same samples in any light.
+    bright = np.linspace(.01, 4, 50)
+    assert [(samples, len(ids)) for samples, ids in point_batches(bright, noise(bright, 3 * target))] == [(4096, 50)]
+    assert point_batches(np.zeros(0), np.zeros(0)) == []
+
+    rng = np.random.default_rng(3)
+    for count in (20_000, 200_000, 1_200_000, 1_600_000):
+        light = rng.uniform(.001, .3, count)
+        wild = noise(light, rng.uniform(0, 12, count) * target)
+        passes = point_batches(light, wild)
+        ids = np.concatenate([ids for _, ids in passes])
+        assert len(np.unique(ids)) == len(ids)
+        cost = sum(samples * len(ids) for samples, ids in passes)
+        assert cost <= (16 - 1.5 * len(passes)) * 90_000_000, (count, cost)
+        if count <= 1_200_000:
+            assert len(ids) == count
+        # A point only stays behind a quieter one if it needs no more itself.
+        error = np.sqrt(light + wild) - np.sqrt(light)
+        if count == 200_000:
+            assert error[passes[-1][1]].min() > np.median(error)
+        order = rng.permutation(count)
+        shuffled = point_batches(light[order], wild[order])
+        assert [(s, np.sort(order[i]).tolist()) for s, i in shuffled] == [(s, i.tolist()) for s, i in passes]
+
+
 def test_filter_points():
     from tools.bake_runner.baked.point_light import planar_point_edges, filter_point_light
 
@@ -991,6 +1036,7 @@ if __name__ == '__main__':
     test_lamp_dither()
     test_measured_point_noise()
     test_resample_noisy_points()
+    test_point_batches()
     test_filter_points()
     test_flat_point_inset()
     test_boundary_corners()

@@ -127,6 +127,32 @@ def chart_batches(candidates):
     return [(samples, sorted(ids)) for samples, ids in groups.items() if ids], over_budget
 
 
+def point_batches(luma, noise):
+    """Choose sample passes for noisy points: (samples, positions in the input).
+
+    Every point gets the first tier. Then points rise to the tier their own
+    noise needs, noisiest first, while a fixed budget lasts. The same scene
+    must get the same samples, so no measured time enters here.
+    """
+    tiers = (1024, 4096, 16384)
+    # In texel samples: 16 seconds at the compact rate, with an allowance for
+    # setup and dispatch of each pass.
+    budget = 16 * 90_000_000
+    per_pass = int(1.5 * 90_000_000)
+    # The viewer's display response is about a square root.
+    level = np.sqrt(np.maximum(luma, DISPLAY_FLOOR))
+    error = np.square(np.sqrt(level**2 + noise) - level)
+    need = 256 * (error / (.75 * MIN_DISPLAY_ERROR)**2 - 1)
+    order = np.argsort(-error, kind='stable')
+    # If even the first tier does not fit, the noisiest points take it.
+    order = order[:(budget - per_pass) // tiers[0]]
+    wanted = np.searchsorted(tiers[:-1], need[order])
+    budget -= per_pass + tiers[0] * len(order) + per_pass * len(np.unique(wanted[wanted > 0]))
+    cost = np.cumsum(np.take(tiers, wanted) - tiers[0])
+    wanted[cost > budget] = 0
+    return [(samples, np.sort(order[wanted == i])) for i, samples in enumerate(tiers) if (wanted == i).any()]
+
+
 def bounce_visibility(raw, clean, covered):
     """Estimate spatially widespread grain from the existing 64-sample passes."""
     if min(covered.shape) < 3 or raw.max(initial=0) <= DISPLAY_FLOOR:
