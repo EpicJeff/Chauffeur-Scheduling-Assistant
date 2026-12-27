@@ -8,7 +8,7 @@
   "thumbnail": null,
   "summary": {
     "building_count": 1,
-    "room_count": 3
+    "room_count": 4
   },
   "model": {
     "schema": "chauffeur.twin.plan/2",
@@ -907,6 +907,9 @@
                   }
                 },
                 "materials": {
+                  "riser": {
+                    "id": "patio_concrete"
+                  },
                   "tread": {
                     "id": "lap_siding_cedar",
                     "color": "#bea17e"
@@ -1051,6 +1054,44 @@
               ]
             ],
             "floor_offset_ft": 0
+          },
+          {
+            "id": "side-deck",
+            "name": "Side deck",
+            "kind": "porch",
+            "level": "main",
+            "polygon": [
+              [
+                15.3,
+                -16.1
+              ],
+              [
+                24.05,
+                -16.1
+              ],
+              [
+                24.05,
+                0.4
+              ],
+              [
+                11.65,
+                0.4
+              ],
+              [
+                11.65,
+                -2.55
+              ],
+              [
+                15.3,
+                -2.55
+              ]
+            ],
+            "flat_ceiling": false,
+            "floor_material": {
+              "id": "lap_siding_cedar",
+              "color": "#bea17e"
+            },
+            "floor_offset_ft": 0
           }
         ],
         "foundation": {
@@ -1081,7 +1122,7 @@
       }
     }
   },
-  "size": 11264,
+  "size": 11589,
   "state": {
     "place": {
       "buildings": [

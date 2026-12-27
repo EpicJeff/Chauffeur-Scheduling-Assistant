@@ -88,7 +88,8 @@ function deckRim(body,cast) {
 
 // The trace loops run counterclockwise. Check the authored right face without
 // consulting the level outline that the generator uses to select that face.
-function exteriorFinishes(body,cast) {
+const courtWalls=['main-w1','main-w8'];
+function exteriorFinishes(body,cast,court=false) {
  const misses=[];
  for(const wall of body.walls.filter(w=>w.exterior)){
   const length=wallLength(wall);
@@ -104,11 +105,17 @@ function exteriorFinishes(body,cast) {
   // Use exposed wall between apertures, or a low/high patch above or below them.
   const stations=[.27,length-.27,length/2,...openings.map(o=>o.at)];
   const heights=[.04,1.35,2.35,4.45,7.75,8.2,8.45];
-  const hasFinish=heights.some(z=>stations.some(at=>{
+  const matchesFinish=(at,z,cladding=false)=>{
     const h=probe(at,z,h=>['wall_skin','batten'].includes(partAt(h)));
     const slot=h?.object.geometry.userData.slot;
-    return slot?.id===finish.id&&(!finish.accent||slot.accent===finish.color);
-   }));
+    return slot?.id===finish.id&&(!finish.accent||slot.accent===finish.color)
+     &&(!cladding||slot.slot==='cladding');
+  };
+  // At the blank court walls, end caps can carry the correct finish even
+  // after the main cladding face has flipped. Sample away from the returns.
+  const hasFinish=court&&courtWalls.includes(wall.id)
+   ?[1.35,2.35,4.45].every(z=>matchesFinish(length/2,z,true))
+   :heights.some(z=>stations.some(at=>matchesFinish(at,z)));
   if(!hasFinish)misses.push(wall.id+' '+finish.id);
   for(const o of openings){
    const casing=[.045,.1,.18,.25].some(d=>probe(o.at,o.head+d,h=>partAt(h)==='casing'));
@@ -141,6 +148,37 @@ const overlaps=(a,b)=>a.every(([lo,hi],k)=>hi>b[k][0]+1e-4&&lo<b[k][1]-1e-4);
 const guard=kind=>kind==='porch-sides-frame'||kind==='porch-sides-lower';
 const stairPart=kind=>kind?.startsWith('stair:');
 
+function deckFloor(body,cast) {
+ const deck=body.porches[0];
+ const [a,b,c,d,e]=deck.polygon;
+ const tread=deck.stairs[0].materials.tread;
+ const [sx,sy]=deck.stairs[0].at;
+ const step=cast(sx,sy+deck.stairs[0].tread_in/24,deck.floor+1,0,0,-1,h=>partAt(h)==='stair:tread');
+ const stairSlot=step?.object.geometry.userData.slot;
+ assert.equal(stairSlot?.id,tread.id);
+ const wood=hit=>partAt(hit)==='porch-floor'
+  &&hit.object.geometry.userData.slot.id===tread.id
+  &&hit.object.geometry.userData.slot.accent===stairSlot.accent;
+ const samples=[[(a[0]+b[0])/2,(b[1]+c[1])/2],[(d[0]+a[0])/2,(d[1]+e[1])/2]];
+ for(const [x,y] of samples){
+  const top=cast(x,y,30,0,0,-1);
+  assert.ok(top&&Math.abs(top.point.y/ft-body.base-8.9)<1e-4,'deck or bridge floor height');
+  assert.ok(wood(top),'deck or bridge finish '+JSON.stringify(top.object.geometry.userData.slot));
+ }
+ for(const index of [0,1,2,4,5]){
+  const a=deck.polygon[index],b=deck.polygon[(index+1)%deck.polygon.length];
+  const length=Math.hypot(b[0]-a[0],b[1]-a[1]);
+  const dx=(b[1]-a[1])/length,dy=(a[0]-b[0])/length;
+  const x=(a[0]+b[0])/2,y=(a[1]+b[1])/2;
+  const top=cast(x-dx*.02,y-dy*.02,deck.floor+.1,0,0,-1,h=>partAt(h)==='porch-floor');
+  assert.ok(wood(top)&&Math.abs(top.point.y/ft-body.base-8.9)<1e-4,'deck top at edge '+index);
+  for(const height of [8.85,8.73]){
+   const edge=cast(x+dx*.3,y+dy*.3,height,-dx,-dy,0,h=>partAt(h)==='porch-floor');
+   assert.ok(wood(edge)&&Math.abs(edge.distance/ft-.3)<1e-4,'deck edge finish on edge '+index);
+  }
+ }
+}
+
 function deckGuards(body,cast) {
  const deck=body.porches[0];
  // Edges 0, 1, 2 and 5 are exposed. Edge 3 abuts the house and 4 is
@@ -149,10 +187,14 @@ function deckGuards(body,cast) {
   const a=deck.polygon[index],b=deck.polygon[(index+1)%deck.polygon.length];
   const length=Math.hypot(b[0]-a[0],b[1]-a[1]);
   const dx=(b[1]-a[1])/length,dy=(a[0]-b[0])/length;
-  for(const f of [.2,.4,.6,.8]){
+  for(const f of [.4/length,.2,.4,.6,.8,1-.4/length]){
    const x=a[0]+f*(b[0]-a[0]),y=a[1]+f*(b[1]-a[1]);
-   assert.ok([2.85,2.95,3,3.05].some(z=>cast(x+dx*.5,y+dy*.5,deck.floor+z,-dx,-dy,0,
-    h=>h.distance/ft<.8&&guard(partAt(h)))), 'missing deck guard on edge '+index+' at '+f);
+   const hits=(z,kind)=>cast(x+dx*.5,y+dy*.5,deck.floor+z,-dx,-dy,0,
+    h=>h.distance/ft<.8&&partAt(h)===kind);
+   assert.ok([2.85,2.95,3,3.05].some(z=>hits(z,'porch-sides-frame')),
+    'missing deck guard on edge '+index+' at '+f);
+   // A central cable sits halfway between the deck and the bottom of the 3.5 in rail.
+   assert.ok(hits((3-3.5/12)/2,'porch-sides-lower'),'missing deck infill on edge '+index+' at '+f);
   }
  }
 }
@@ -199,18 +241,24 @@ for(const template of input.templates){
   const body=plan.buildings[0];
   const bake=await bakeType({...plan,neighbourhoodType:{id,own:true}},input.kit,'high');
   const source=bake.source,material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
-  const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
-  const cast=(x,y,z,dx,dy,dz,accept=()=>true)=>new THREE.Raycaster(
-   new THREE.Vector3(x*ft,(z+body.base)*ft,-y*ft),
-   new THREE.Vector3(dx,dz,-dy).normalize()
-  ).intersectObjects(meshes,false).find(accept);
+  const meshesFor=source=>Object.values(source).map(g=>new THREE.Mesh(g,material));
+  const caster=meshes=>(x,y,z,dx,dy,dz,accept=()=>true)=>new THREE.Raycaster(
+    new THREE.Vector3(x*ft,(z+body.base)*ft,-y*ft),
+    new THREE.Vector3(dx,dz,-dy).normalize()
+   ).intersectObjects(meshes,false).find(accept);
+  const meshes=meshesFor(source),cast=caster(meshes);
   console.log(id,fit,'triangles',meshes.reduce((n,m)=>n+m.geometry.index.count/3,0),'draws',meshes.length);
   try{
-   await test(id+' '+fit+' exterior finishes and casings',()=>exteriorFinishes(body,cast));
+   await test(id+' '+fit+' exterior finishes and casings',()=>exteriorFinishes(body,cast,id==='mid_century_a'));
    if(fit===-.5||fit===-.15)continue;
    if(id==='mid_century_b'){
+    await test(id+' '+fit+' deck and bridge wood floor',()=>deckFloor(body,cast));
     await test(id+' '+fit+' deck guards',()=>deckGuards(body,cast));
     await test(id+' '+fit+' stair landings',()=>stairLandings(body,cast));
+    await test(id+' '+fit+' stair riser finish',()=>{
+     const risers=Object.values(source).filter(g=>g.userData.partRanges.some(r=>r.kind==='stair:riser'));
+     assert.deepEqual(risers.map(g=>g.userData.slot.id),['concrete_floor_02']);
+    });
     await test(id+' '+fit+' stair opening clearance',()=>stairOpeningClearance(body,source));
     await test(id+' '+fit+' stair-facing storage and open ground',()=>{
      const storage=body.levels.find(l=>l.id==='storage');
@@ -232,6 +280,13 @@ for(const template of input.templates){
      const withoutFront=(x,y,z,dx,dy,dz,accept)=>cast(x,y,z,dx,dy,dz,
       h=>accept(h)&&Math.abs(-h.point.z/ft-body.porches[0].polygon[0][1])>.3);
      assert.throws(()=>deckGuards(body,withoutFront),/missing deck guard on edge 0/);
+     const withoutCables=(x,y,z,dx,dy,dz,accept)=>cast(x,y,z,dx,dy,dz,
+      h=>accept(h)&&partAt(h)!=='porch-sides-lower');
+     assert.throws(()=>deckGuards(body,withoutCables),/missing deck infill/);
+     const [cornerX,cornerY]=body.porches[0].polygon[0];
+     const withCornerGap=(x,y,z,dx,dy,dz,accept)=>cast(x,y,z,dx,dy,dz,
+      h=>accept(h)&&Math.hypot(h.point.x/ft-cornerX,-h.point.z/ft-cornerY)>.6);
+     assert.throws(()=>deckGuards(body,withCornerGap),/missing deck guard on edge 0/);
     });
     await test(id+' '+fit+' lifted stair control',()=>{
      const lifted=(x,y,z,dx,dy,dz,accept)=>{
@@ -267,6 +322,25 @@ for(const template of input.templates){
     }
    });
    if(id==='mid_century_a'){
+    if(fit===0)for(const wallId of courtWalls){
+     await test(id+' flipped '+wallId+' control',async()=>{
+      const wall=body.walls.find(w=>w.id===wallId);
+      const length=wallLength(wall);
+      const out=[(wall.to[1]-wall.from[1])/length,(wall.from[0]-wall.to[0])/length];
+      const changed=structuredClone(plan);
+      const {outline}=changed.buildings[0].levels.find(l=>l.id===wall.level);
+      const start=outline.findIndex((p,i)=>p.every((v,k)=>v===wall.from[k])
+       &&outline[(i+1)%outline.length].every((v,k)=>v===wall.to[k]));
+      assert.ok(start>=0,'court wall lies on the authored outline');
+      outline.splice(start+1,0,...[wall.from,wall.to].map(p=>p.map((v,k)=>v+out[k]*.4)));
+      const control=await bakeType({...changed,neighbourhoodType:{id,own:true}},input.kit,'high');
+      try{
+       assert.throws(()=>exteriorFinishes(body,caster(meshesFor(control.source)),true),new RegExp(wallId+' '));
+      }finally{
+       for(const g of Object.values(control.source))g.dispose();
+      }
+     });
+    }
     await test(id+' '+fit+' wing joins',()=>eichlerJoins(body,cast));
     await test(id+' '+fit+' grey clerestory',()=>{
      const opening=body.openings.find(o=>o.id==='clerestory');

@@ -271,6 +271,43 @@
           17.5
         ]
       ]
+    },
+    {
+      "id": "side-deck",
+      "name": "Side deck",
+      "kind": "porch",
+      "level": "main",
+      "polygon": [
+        [
+          39.1,
+          1.25
+        ],
+        [
+          47.85,
+          1.25
+        ],
+        [
+          47.85,
+          17.75
+        ],
+        [
+          35.45,
+          17.75
+        ],
+        [
+          35.45,
+          14.8
+        ],
+        [
+          39.1,
+          14.8
+        ]
+      ],
+      "flat_ceiling": false,
+      "floor_material": {
+        "id": "lap_siding_cedar",
+        "color": "#bea17e"
+      }
     }
   ],
   "materials": {
@@ -646,7 +683,7 @@
       "pitch_source": "photos"
     }
   ],
-  "porches": [
+    "porches": [
     {
       "id": "side-deck",
       "level": "main",
@@ -696,6 +733,9 @@
             }
           },
           "materials": {
+            "riser": {
+              "id": "patio_concrete"
+            },
             "tread": {
               "id": "lap_siding_cedar",
               "color": "#bea17e"
