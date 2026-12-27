@@ -1,6 +1,19 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1226 (2026-12-26).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1227 (2026-12-26).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1227 (2026-12-26, node tests incl. template-set, wall-coverage, roof-drainage, coplanar and gable-detail gates over every traced template, plus template street bakes; manager look in Chrome with the real downloaded maps against the source photos; NOT device-verified): two raised ranch neighbours traced from real houses, and porch floors keep their own colour.**
+
+Design `docs/design/twin-neighbourhood.md` piece 4 "Houses from real plans", plan task 50.
+
+- **Raised ranch A** (`raised_ranch_a`, 1989). Double and single garage at grade between brick piers under a shingled pent roof, an angled window bay above, a recessed upper-floor entry with sidelights and transom reached by a long timber stair, and a large faceted bay with its own hip roof on a brick base.
+- **Raised ranch B** (`raised_ranch_b`, 1970). One low side gable. The upper left projects 1.5 ft over a board-and-batten lower wall; the double doors sit at a landing between the floors beside two single garage doors, with a three-part picture window above and a brick chimney.
+- **Kit.** Both are in `kits/raised_ranch.json`. House, roof and door colours come from the lot palette, not the photo. Both plans keep their width and stretch in depth only.
+- **Porch and step floors.** On traced and procedural neighbours above Low, a porch slab, deck, tread or riser no longer takes the lot's wall colour: it shows the material's own colour, or its catalogue swatch until the texture arrives or if it fails. Solid stairs that share the foundation finish, foundation walls, posts and beams keep their rule. On Low the porch still folds into the wall finish.
+- **How.** The street generator marks `porch-floor`, the bake flags the slot `naturalFloor`, and the batch gives that instance a neutral colour. It is one more instance in the same material batch, so no draw is added where the material already has one. Household geometry, bake keys and stamps do not change, and no lighting rebake is needed.
+- **Gates.** The template-set gate casts level rays from the street at the front door, sidelights and transom of the split and raised entries, at authored, minimum and maximum depth, and fails if trim, roof or wall hides them. It also checks B's projecting box, its soffit and the closed right gable.
+- **Cost.** Triangles / draws at authored size: A 16,633 / 13, B 9,578 / 13.
+- **Known gaps.** Garage top lites are rectangular where B's photo shows arched ones, B's steps have two rails instead of one and its chimney has no flashing, A has shingles for wood shakes, and side and rear windows are estimated. Neighbour lots are flat, so neither house sits in its hillside. A porch `trim` finish is kept by the flat plan normaliser only; the saved household model drops it.
 
 **v2.499.1226 (2026-12-26, node tests on tint, batch, shell and template load; manager look in Chrome with the real downloaded maps on two traced houses, before and after; NOT device-verified): neighbour walls and roofs show their intended colour on downloaded textures.**
 
@@ -11,7 +24,7 @@ Plan task 49 in `docs/design/twin-neighbourhood-plan.md`.
 - **How.** Every Poly Haven material with a base-colour map carries `mean_color` in `twin_library/manifest.json`, the sRGB hex of the map's linear average. While the map is attached, the tint reference is its linear mean multiplied by the material's own linear tint. If the largest finish-to-mean ratio falls outside 0.1..6, the palette tint scales as a whole to preserve hue before compensating for the material tint. Swatch references keep the per-channel 0.6..1.4 clamp, and accents remain unclamped. When a map arrives late or fails, batch instance colours and shell vertex colours are rewritten in place. A new Poly Haven material needs its `mean_color`; a test fails without it.
 - **Template load.** A template whose `accent_finishes` path does not reach a coloured finish is rejected.
 - **Scope and cost.** Neighbourhood only: household surfaces, bake keys and stamps do not change. Draws and triangles are identical.
-- **Known gaps.** The demo has no downloaded maps, so its captures do not show this fault or its fix. The 6x limit holds back pale colours on the darkest maps: a light lot colour on `stacked_stone_wall` averages a mid grey-beige, and the palest clay roof is slightly darker than its palette colour. Porch and step floors still take the lot's wall colour, so concrete beside white walls reads almost white.
+- **Known gaps.** The demo has no downloaded maps, so its captures do not show this fault or its fix. The 6x limit holds back pale colours on the darkest maps: a light lot colour on `stacked_stone_wall` averages a mid grey-beige, and the palest clay roof is slightly darker than its palette colour. Porch and step floors still take the lot's wall colour, so concrete beside white walls reads almost white (fixed in v2.499.1227).
 
 **v2.499.1225 (2026-12-26, Python and jsdom tests, demo pictures in Chromium at 390 and 360 px light and dark; NOT live-checked, NOT device-verified): Argyle's reply and its card tell the same story.**
 
