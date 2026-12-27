@@ -639,7 +639,7 @@ const expectedCoverage={
  ranch:[0,16,0],dutch_colonial:[0,15,0],craftsman:[4,14,1],suburban_garage:[3,13,3],
  raised_ranch:[2,16,0],split_level:[3,16,1],cape_cod:[0,16,0],colonial:[0,16,0],
  georgian_brick:[0,15,0],saltbox:[0,16,0],bungalow:[0,15,0],foursquare:[0,15,0],
- tudor_revival:[0,15,0],minimal_traditional:[0,15,0],mid_century:[0,16,0],
+ tudor_revival:[0,15,0],minimal_traditional:[0,15,0],mid_century:[2,16,2],
  contemporary_farmhouse:[3,15,0],farmhouse:[0,16,0],neo_traditional:[4,14,1],
  suburban_1990s:[5,15,1],spanish_revival:[0,16,0],prairie:[0,15,0],
  shingle_cottage:[0,16,0],modern_box:[2,15,0],pueblo:[0,15,0],
@@ -660,7 +660,7 @@ const outline=[[-26,-18],[26,-18],[26,0],[0,0],[0,18],[-26,18]];
 for(const [kitId,kit] of kits) {
  const templates=kitTemplates.get(kitId)||[],selected=demoTypes(kitId);
  // Keep procedural probes for both split-level styles alongside their traced templates.
- const procedural=['split_level','raised_ranch'].includes(kitId)?demoTypes(kitId,new Map()).types:selected.types.filter(t=>!t.spec.template);
+ const procedural=['split_level','raised_ranch','mid_century'].includes(kitId)?demoTypes(kitId,new Map()).types:selected.types.filter(t=>!t.spec.template);
  const fitted=selected.types.filter(t=>t.spec.template);
  assert.deepEqual([templates.length,procedural.length,fitted.length],expectedCoverage[kitId],kitId+' wall gate coverage');
  const representative=regressionTypes[kitId]?procedural.find(t=>t.id===regressionTypes[kitId]):procedural[0];
@@ -684,7 +684,7 @@ for(const [kitId,kit] of kits) {
    add(type,kitId,label);
   }
  }
- const fullTypes=['split_level','raised_ranch'].includes(kitId)?[...procedural,...fitted]:selected.types;
+ const fullTypes=['split_level','raised_ranch','mid_century'].includes(kitId)?[...procedural,...fitted]:selected.types;
  for(const type of input.full?fullTypes:[representative,...extraProcedural,...fitted]) {
   const label=type.spec.template?type.spec.template+' demo '+type.record.id+' delta '+JSON.stringify(type.spec.delta)
     :kitId+' '+type.id;
@@ -710,7 +710,7 @@ for(const [kitId,kit] of kits) {
  }
 }
 
-assert.equal(cases.length,input.full?528:187,'wall probe case count');
+assert.equal(cases.length,input.full?536:195,'wall probe case count');
 console.log('STREET_WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
 for(const [i,{type,kitId,label,caseId}] of cases.entries()) {
  if(i%input.shards!==input.shard)continue;
@@ -749,7 +749,7 @@ def main():
     # From main, rim finish rays fall by 245: neo_traditional_b -132,
     # suburban_garage_a -105, and neo_traditional_d -8.
     # Six raised-ranch fits add 3,417 rim finish rays and no fitted skirts.
-    assert (rims, rim_drops) == (41650, 57)
+    assert (rims, rim_drops) == (43636, 57)
     print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
     # Neo-traditional C's saddle starts at the outer face, so it no longer
     # covers the shared-rake samples taken just past the wall centreline.
@@ -762,6 +762,8 @@ def main():
         fits = [cases[f'{template} {fit}'] for fit in ('min depth', 'authored', 'max depth')]
         print(f'EXPOSED_WALL_RAYS {template} min/authored/max={fits} all_cases={sum(cases.values())}')
     assert {template for template, cases in traced.items() if not any(cases.values())} == {
+        'mid_century_a',  # Its wings sit under flat roofs.
+        'mid_century_b',  # The storage roof is across the stair gap.
         'raised_ranch_b',  # Its side gable has no attached lower roof.
         'craftsman_d',  # The two roof heights meet on a shared interior rake.
         'suburban_garage_b',  # Its only low roof covers the porch, outside this survey.
@@ -788,7 +790,7 @@ def main():
     # neo_traditional_d -64). Both rosters include the updated traced cases.
     # Raised-ranch fits add (2178, 162, 162, 2990) in both rosters.
     # Raised-ranch B adds 27 wall rays and removes 14 band rays across its fits.
-    assert totals == ((169248, 37104, 35016, 30294) if args.full else (67695, 16248, 15423, 30294))
+    assert totals == ((171825, 37104, 35016, 31776) if args.full else (70272, 16248, 15423, 31776))
     # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
     # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
     # from its shorter cross roof. They lose 220 lap-rim triangles: -244 from
@@ -811,7 +813,7 @@ def main():
     # six cases. The dormer cladding break adds two per fit on neo-traditional B.
     # Raised-ranch fits add (360, 0, 16900, 432).
     # Raised-ranch B adds 18 corner rays, 600 lap-wall and 48 lap-rim triangles.
-    expected = (4965, 0, 168101, 4586)
+    expected = (5085, 0, 168101, 4586)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

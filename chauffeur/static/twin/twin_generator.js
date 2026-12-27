@@ -5484,7 +5484,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const fLo = row.fillLow ?? bLo, fHi = row.fillHigh ?? bHi;
       const sign = row.side[1] === '0' ? -1 : 1;
       const isRake = rakeSides(plainSection).includes(row.side);
-      const isClosed = !!(section.gable_ends?.[row.side] && isRake);
+      const endFill = section.gable_ends?.[row.side];
+      const isClosed = !!(endFill && isRake && !(tracedStreet && endFill === 'open'));
       const framePoint = (u, face, height, fill = false) => {
         const offset = face - line;
         if (fill) {

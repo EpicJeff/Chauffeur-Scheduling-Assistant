@@ -1049,7 +1049,13 @@ for(const template of input.templates) {
     valleyStations+=joints.valleyStations;
     console.log('DRAINAGE '+JSON.stringify({id:template.id,fit,checked,shared,triangles,draws:slots.length,falls,rawFalls,sills,overlaps,joints,splitDetails}));
     assert.deepEqual(splitDetails,[],'split-level roof details');
-    if(template.id!=='craftsman_d')assert.ok(checked>0,'multi-storey template must have visible lower roof contacts');
+    if(template.id==='mid_century_b'){
+     const house=body.roof.sections.find(s=>s.id==='house-flat');
+     const storage=body.roof.sections.find(s=>s.id==='storage-flat');
+     assert.equal(checked,0,'the storage roof is across the stair from the house');
+     assert.equal(storage.kind,'flat');
+     assert.ok(R.roofBounds(storage)[0]-R.roofBounds(house)[2]>2,'the two roofs keep the side stair gap');
+    }else if(template.id!=='craftsman_d')assert.ok(checked>0,'multi-storey template must have visible lower roof contacts');
     if(templatesWithSharedContacts.has(template.id))assert.ok(shared>0,'template must retain shared-wall coverage');
     assert.deepEqual(falls,[],'lower roofs must drain away from taller walls');
     if(template.id==='neo_traditional_c'){
@@ -1102,11 +1108,11 @@ def main():
     totals = {key: sum(report[key] for report in reports) for key in
               ('passed', 'failed', 'contacts', 'sharedContacts', 'halfStations', 'eaveStations', 'valleyStations')}
     print(f"{totals['passed']} drainage checks passed; {totals['failed']} failed")
-    assert totals['passed'] + totals['failed'] == 82, 'drainage check count'
+    assert totals['passed'] + totals['failed'] == 88, 'drainage check count'
     assert totals['contacts'] > 0, 'the drainage gate must sample built lower roofs'
     # The full-width split-level rear gable removes 359 contacts. Extending
     # the 1990s B garage-wall roof adds 30 at its new front junction.
-    assert totals['sharedContacts'] == 5441, 'shared-wall contact count'
+    assert totals['sharedContacts'] == 5447, 'shared-wall contact count'
     assert totals['halfStations'] > 0 and totals['eaveStations'] > 0, 'the joint gate must sample overhangs and eaves'
     assert totals['valleyStations'] > 0, 'the joint gate must sample intersecting roof planes'
     print('DRAINAGE_TOTALS', totals)

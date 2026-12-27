@@ -21,6 +21,10 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
+    'mid_century_b': dict(door_styles=['full_lite', 'flush', 'flush'], garage=[], dormers=[], cross=[], columns=0, storeys=2,
+                         roofs=['flat', 'flat'], photo_author='Djharrity (Wikimedia Commons)'),
+    'mid_century_a': dict(door_style='flush', garage=[15], dormers=[], cross=[], columns=1, storeys=1,
+                         roofs=['flat', 'flat', 'flat', 'gable'], photo_author='User:Los Angeles (Wikimedia Commons)'),
     'raised_ranch_a': dict(door_style='six_panel', garage=[8, 16], dormers=[], cross=[], columns=1, storeys=2,
                            roofs=['hip', 'hip', 'hip', 'shed', 'shed'],
                            photo_author='Carl Nurmi / Cascade Painting and Restoration', entry='upper'),
@@ -161,6 +165,83 @@ function entryFromStreet(source, body, entry, wall, sill, label, fit) {
  if(canopy&&(!beamHeights.length||Math.min(...beamHeights)<canopy.plate-1.5||Math.max(...beamHeights)>canopy.plate+.5))
   misses.push('baked landing beam must sit within 1.5 ft below the canopy plate');
  assert.deepEqual(misses,[],'street entry must be visible below its canopy');
+}
+
+function eichlerCourt(source, body, fit) {
+ const section=body.roof.sections.find(s=>s.id==='court-gable');
+ const [left,front,right]=section.rect, center=(left+right)/2;
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
+ const hit=(x,y,z,dy,dz)=>new THREE.Raycaster(
+  new THREE.Vector3(x*ft,(z+body.base)*ft,-y*ft),new THREE.Vector3(0,dz,-dy).normalize()
+ ).intersectObjects(meshes,false)[0];
+ try{
+  for(const id of ['court-entry','court-glass']){
+   const opening=body.openings.find(o=>o.id===id),wall=body.walls.find(w=>w.id===opening.wall);
+   const glazed=id==='court-glass';
+   for(const u of glazed?[-.375,-.125,.125,.375]:[-.25,0,.25]){
+    const h=hit(wall.from[0]+opening.at+opening.width*u,front-20,4,1,0);
+    assert.equal(h?.object.geometry.userData.slot.slot,glazed?'glass':'door',id+' '+fit);
+    assert.ok(Math.abs(-h.point.z/ft-wall.from[1])<.5,id+' is at the back of the court');
+   }
+  }
+  const clerestory=body.openings.find(o=>o.id==='clerestory');
+  const carrier=body.walls.find(w=>w.id===clerestory.wall);
+  for(const u of [-.4,0,.4]){
+   const x=carrier.from[0]+clerestory.at+clerestory.width*u;
+   assert.equal(hit(x,front-20,7.9,1,0)?.object.geometry.userData.slot.slot,'glass','clerestory is visible below its eave');
+   assert.equal(hit(x,front-20,4,1,0)?.object.geometry.userData.slot.slot,'cladding','siding below the clerestory is blank');
+  }
+  const ridge=section.plate+(right-left)*section.pitch/24;
+  assert.ok(body.roof.sections.filter(s=>s.kind==='flat').every(s=>ridge-s.plate>4));
+  for(const fraction of [.3,.5,.7]){
+   const h=hit(left+(right-left)*fraction,front-5,section.plate+.5,1,.35);
+   const range=h?.object.geometry.userData.partRanges.find(r=>h.faceIndex*3>=r.start&&h.faceIndex*3<r.start+r.count);
+   assert.ok(h&&-h.point.z/ft>=front&&-h.point.z/ft<front+10&&range?.kind==='porch_ceiling',JSON.stringify({fit,fraction,kind:range?.kind,y:h&&-h.point.z/ft}));
+  }
+  assert.ok(Object.values(source).some(g=>g.userData.partRanges.some(r=>r.kind==='porch-beam')));
+ }finally{material.dispose();}
+}
+
+function hollinHillsFront(source, body, fit) {
+ const [lower,upper]=body.levels;
+ const street=Math.min(...upper.outline.map(([,y])=>y))-20;
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
+ const cast=(x,y,z,direction)=>new THREE.Raycaster(
+  new THREE.Vector3(x*ft,(z+body.base)*ft,-y*ft),direction
+ ).intersectObjects(meshes,false)[0];
+ const forward=new THREE.Vector3(0,0,-1);
+ try{
+  const frontDepth=[];
+  for(const [level,wallId,stations] of [
+   [lower,'main-w0',[2,5.9,9.8,13.7,17.6,21.5,25.4,29.3,33.2]],
+   [upper,'upper-w0',[11.65,15.55,19.45,23.6,27.5,31.4]]
+  ]){
+   const wall=body.walls.find(w=>w.id===wallId);
+   for(const station of stations)for(const z of [1,4.5]){
+    const h=cast(wall.from[0]+station,street,level.elevation+z,forward);
+    assert.equal(h?.object.geometry.userData.slot.slot,'glass',JSON.stringify({fit,wallId,station,z}));
+    if(station===stations[0]&&z===4.5)frontDepth.push(-h.point.z/ft);
+   }
+  }
+  const [lowerFront,upperFront]=frontDepth;
+  assert.ok(Math.abs(lowerFront-upperFront-1.5)<.1,'upper face projects 1.5 feet');
+  const x=body.walls.find(w=>w.id==='main-w0').from[0]+16;
+  const h=cast(x,(lowerFront+upperFront)/2,upper.elevation-2,new THREE.Vector3(0,1,0));
+  assert.ok(h&&Math.abs(h.point.y/ft-body.base-upper.elevation+.8)<.1,'soffit closes the projection');
+  const [deck]=body.porches,[stair]=deck.stairs;
+  const floor=[...bakedTriangles(source,'porch',['porch-floor'])].flatMap(t=>t.points);
+  const stairSlots=[...new Set(Object.values(source).map(g=>g.userData.slot.slot))];
+  const treads=stairSlots.flatMap(slot=>[...bakedTriangles(source,slot,['stair:tread','stair:riser'])]).flatMap(t=>t.points);
+  const rails=['trim','porch'].flatMap(slot=>[...bakedTriangles(source,slot,
+   ['porch-sides-frame','porch-sides-lower'])]).flatMap(t=>t.points);
+  assert.ok(floor.some(p=>Math.abs(p[2]-body.base-deck.floor)<1e-5),'deck floor survives the street bake');
+  assert.ok(treads.some(p=>Math.abs(p[1]-stair.at[1])<.1),'upper stair meets the deck '+JSON.stringify({at:stair.at,treads:treads.length,range:[Math.min(...treads.map(p=>p[1])),Math.max(...treads.map(p=>p[1]))]}));
+  assert.ok(rails.some(p=>p[2]>body.base+deck.floor+2),'deck has guards above its walking surface');
+  const glass=Object.values(source).filter(g=>g.userData.slot.slot==='glass').reduce((n,g)=>n+tri(g),0);
+  console.log('HOLLIN_HILLS_GLASS '+JSON.stringify({fit,triangles:glass}));
+ }finally{material.dispose();}
 }
 
 function raisedRanchGarageClearance(root, landing) {
@@ -532,7 +613,7 @@ for(const template of input.templates){
   }
   if(evidence.photo_author){
    assert.equal(s.photo.author,evidence.photo_author);
-   assert.match(s.photo.licence,/^CC BY /);
+   assert.match(s.photo.licence,/^CC BY(?:-SA)? /);
    assert.equal(s.photo.reference_only,undefined);
    assert.ok(b.openings.filter(o=>o.kind==='window').every(o=>o.window_type));
   }
@@ -627,7 +708,7 @@ for(const template of input.templates){
     for(const o of c.openings)assert.ok(rows.some(r=>r.pieceId===o.id),o.id+' actual geometry');
     if(label==='raised_ranch_b')raisedRanchGarageClearance(out.root,c.porches[0]);
     const doors=c.openings.filter(o=>o.kind==='garage');assert.deepEqual(doors.map(o=>o.width).sort((a,b)=>a-b),evidence.garage);
-    if(evidence.door_style)assert.deepEqual(c.openings.filter(o=>o.door_style && (!evidence.entry || o.id==='front-entry')).map(o=>o.door_style),[evidence.door_style]);
+    if(evidence.door_style||evidence.door_styles)assert.deepEqual(c.openings.filter(o=>o.door_style && (!evidence.entry || o.id==='front-entry')).map(o=>o.door_style),evidence.door_styles??[evidence.door_style]);
     if(evidence.storeys)assert.equal(new Set(c.levels.map(l=>l.elevation)).size,evidence.storeys);
     if(evidence.roofs)assert.deepEqual(c.roof.sections.map(s=>s.kind).sort(),evidence.roofs);
     assert.deepEqual([...new Set(c.roof.sections.filter(s=>isDormer(s,evidence)).map(s=>s.roof_group||s.id))].sort(),[...evidence.dormers].sort());
@@ -645,7 +726,7 @@ for(const template of input.templates){
    }finally{disposeBuiltTwin(out);}
   });
   if(sx===sy)await test(label+' bake quality / walls / roofs '+[sx,sy],async()=>{
-   const bake=await bakeType(evidence.entry?{...p,neighbourhoodType:{id:label,own:true}}:p,input.kit,'high');
+   const bake=await bakeType(evidence.entry||label.startsWith('mid_century_')?{...p,neighbourhoodType:{id:label,own:true}}:p,input.kit,'high');
    try{const world=structuredClone(p),body=world.buildings[0],base=body.base||0;
     // Bake stores world metres as Float32. Probe a floor on that same plane,
     // rather than a fraction of a micrometre below an upward-rounded floor.
@@ -661,7 +742,7 @@ for(const template of input.templates){
     for(const part of stairParts){
      assert.equal(bakedStairs[part],emittedStairs[part],part+' baked triangles: '+bakedStairs[part]+' / '+emittedStairs[part]);
     }
-    if(label==='raised_ranch_b'||/^(contemporary_farmhouse|craftsman|modern_box|split_level|suburban_garage)_/.test(label))cantileverContinuity(bake.source,c,[sx,sy],label);
+    if(label==='mid_century_b'||label==='raised_ranch_b'||/^(contemporary_farmhouse|craftsman|modern_box|split_level|suburban_garage)_/.test(label))cantileverContinuity(bake.source,c,[sx,sy],label);
     if(evidence.entry){
      const entry=c.openings.find(o=>o.id==='front-entry'),wall=c.walls.find(w=>w.id===entry.wall);
      const sill=c.levels.find(l=>l.id===wall.level).elevation+entry.sill;
@@ -703,6 +784,8 @@ for(const template of input.templates){
      if(label==='raised_ranch_b')
       close(Math.max(...plinthPoints.map(v=>v[1])),wall.from[1]-wall.thickness/2);
     }
+    if(label==='mid_century_b')hollinHillsFront(bake.source,c,[sx,sy]);
+    if(label==='mid_century_a')eichlerCourt(bake.source,c,[sx,sy]);
     if(label==='raised_ranch_b')raisedRanchFront(bake.source,c,[sx,sy]);
     quality(bake,label);continuity(bake.source,world,label,horizontalRayMeshes);roofContinuity(bake.source,world,label);
    }finally{bake.dispose();}
@@ -902,9 +985,9 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} template-set checks passed; {failed} failed')
-    assert passed + failed == 1011, 'template-set check count'
+    assert passed + failed == 1083, 'template-set check count'
     plans = [plan for report in reports for plan in report['plans']]
-    assert len(plans) == 234, 'stretched plan count'
+    assert len(plans) == 252, 'stretched plan count'
     for p in plans:
         assert normalize(p) == (p, []), p['buildings'][0]['id']
     print(f'ok {len(templates)} authored and {len(plans)} stretched plans preserve all normalized records and ids')
