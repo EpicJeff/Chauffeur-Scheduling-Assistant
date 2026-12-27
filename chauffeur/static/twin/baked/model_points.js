@@ -274,10 +274,14 @@ export function materialSkip(material, node) {
         || material.userData.grassUniforms) return 'plant';
     if (material.name === 'glass' || material.transmission > 0) return 'glass';
     if (material.alphaTest > 0 || material.userData.alphaMode === 'cutout') return 'cut-out';
+    // Runtime emission has an explicit binding (also when currently off).
+    // Untagged imported emission is authored radiance, added after the point
+    // light in the frame's vertex-glow path. Custom effects are also rejected
+    // by frameFallback, shared by the exporter and viewer point walks.
     if (material.name === 'fixture' || material.userData.fixtureModelGlow
         || material.userData.fixtureModelGlowIds?.length || material.userData.objectLight
         || node?.userData.objectLight || node?.userData.fixtureModelGlow || node?.userData.fixtureModelGlowIds?.length
-        || material.emissiveMap || bakeAuthoredGlow(material).some(value => value > 0)) return 'glow';
+        || material.userData.ownGlow || node?.userData.ownGlow || material.emissiveMap) return 'glow';
     if (material.transparent && !material.userData.viewingOpaque) return 'transparent';
     return opaque(material) ? null : 'non-shadowing material';
 }
@@ -1008,7 +1012,16 @@ export async function applyPoints(root, plan, file, models, {pause, attributes, 
     const ids = new Set([...byId.keys(), ...copies.keys()]);
     for (const {copy} of problems) ids.delete(copy);
     for (const id of ids) {
-        const parts = copies.get(id), model = byId.get(id), saved = file?.get(id);
+        let parts = copies.get(id);
+        const model = byId.get(id), saved = file?.get(id);
+        // Before steady emission received points these parts were intentionally
+        // live. Preserve that subset on old bakes, including mixed-material
+        // copies. The source key, not this eligibility expansion, marks edits.
+        const legacy = parts?.filter(part => !bakeAuthoredGlow(part.material).some(value => value > 0));
+        if (parts && legacy.length !== parts.length) {
+            if (!model && !saved && !legacy.length) continue;
+            if (saved && legacy.length === saved.parts.length && parts.length !== saved.parts.length) parts = legacy;
+        }
         if (!parts || !model || !saved || model.count !== saved.count
             || model.first + model.count > 2 ** 31 || parts.length !== saved.parts.length) {
             unlit.push({id, reason: parts ? 'Baked points are missing or do not cover every drawn part'

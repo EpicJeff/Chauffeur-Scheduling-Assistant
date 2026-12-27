@@ -329,7 +329,8 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         const {root, plan, site, kit, key} = next;
         const job = current = {root, plan, controller: new AbortController(), lampColors: new Map(),
             missingLamps: new Map(), lampNames: new Map(), failedLamps: new Set(), lampAttempts: 0,
-            added: [], known: new WeakSet(), sumWork: true, reflectionWork: true, modelsDirty: true};
+            added: [], known: new WeakSet(), failedModels: new Set(), retriedModels: new WeakSet(),
+            sumWork: true, reflectionWork: true, modelsDirty: true};
         const {signal} = job.controller;
         armLoadTimeout(job);
         let failure = 'failed';
@@ -369,6 +370,8 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             job.source = use.sourceKey(plan, site, kit);
             job.incomplete = missing > 0;
             job.stale = job.incomplete || atlas.source !== job.source;
+            job.baseIncomplete = job.incomplete;
+            job.baseStale = job.stale;
             const lamps = manifest.layers.filter(layer => layer.kind === 'lamp');
             job.layersById = new Map(lamps.map(layer => [layer.id, layer]));
             job.lampFiles = new Map(lamps.map(layer => [layer.lamp, layer.id]));
@@ -412,10 +415,18 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         }
     }
 
-    function markModelFallback(job) {
-        job.incomplete = job.stale = true;
+    function refreshModelFallback(job) {
+        for (const node of job.failedModels) {
+            let attached = false;
+            for (let owner = node; owner; owner = owner.parent) if (owner === scene) attached = true;
+            if (!attached) job.failedModels.delete(node);
+        }
+        const changed = job.frame.hasChangedModels?.() || job.added.some(frame => frame.hasChangedModels?.())
+            || job.failedModels.size > 0;
+        job.incomplete = job.baseIncomplete || changed;
+        job.stale = job.baseStale || changed;
         if (job === active) {
-            setLowFallback(true);
+            setLowFallback(job.incomplete || !sameReceivers(job, receiverSnapshot(job.root)));
             publishStatus(job);
         }
     }
@@ -433,6 +444,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             job.added.splice(i, 1);
         }
         job.frame.refreshPlants?.();
+        refreshModelFallback(job);
         job.dayWork = !job.day.settled;
         const nodes = new Set();
         scene.traverse?.(node => {
@@ -452,7 +464,10 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             await frame.apply();
             if (job.controller.signal.aborted) return;
             frame.setPresented(!!job.displayed);
-            if (frame.hasChangedModels?.()) markModelFallback(job);
+            for (const node of nodes) job.failedModels.delete(node);
+            if (frame.hasChangedModels?.()) {
+                for (const node of nodes) if (expectsModelPoints(scene, node)) job.failedModels.add(node);
+            }
             if (!frame.sourceNodes().length) {
                 frame.dispose();
                 job.added.splice(job.added.indexOf(frame), 1);
@@ -463,10 +478,18 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
                 frame.dispose();
                 job.added.splice(job.added.indexOf(frame), 1);
             }
-            if ([...nodes].some(node => expectsModelPoints(scene, node))) markModelFallback(job);
+            for (const node of nodes) {
+                if (expectsModelPoints(scene, node)) job.failedModels.add(node);
+                if (!job.retriedModels.has(node)) {
+                    job.retriedModels.add(node);
+                    job.known.delete(node);
+                    job.modelsDirty = true;
+                }
+            }
             console.warn('Baked model lighting:', error);
         } finally {
             job.loadingModels = false;
+            if (!job.controller.signal.aborted) refreshModelFallback(job);
             if (!job.controller.signal.aborted) wake();
         }
     }
@@ -530,6 +553,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         try {
             const now = performance.now();
             applyLate(job);
+            if (job.lampSetDirty) applyLamps(job);
             applyLight(job);
             if (job.dayWork && (!job.day.ready || job.day.busy || !job.sum.exactWaiting)) {
                 // The sun cache's page work is already one page per frame and
@@ -583,7 +607,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     function step({still}) {
         if (!active || active === current) return stepJob(current, still);
         if (!current?.frameReady) return stepJob(active, still);
-        const visibleWork = active.sumWork || active.dayWork || active.skyState !== skyState || active.modelsDirty;
+        const visibleWork = active.sumWork || active.dayWork || active.skyState !== skyState || active.modelsDirty || active.lampSetDirty;
         // A moving frame gets one compute slice. A still frame can spend its
         // larger slice on the replacement once the displayed light is current.
         if (!visibleWork) return stepJob(current, still);

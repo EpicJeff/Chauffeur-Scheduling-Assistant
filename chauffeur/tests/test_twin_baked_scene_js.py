@@ -490,7 +490,10 @@ const authoredGlow = await bake();
 fixed.material.emissiveIntensity = 0;
 captureBakeMaterials(root);
 assert.equal((await bake()).scene.inputs, authoredGlow.scene.inputs);
-assert.ok(!authoredGlow.scene.models.some(model => model.id === 'furniture:authored-glow'));
+assert.ok(authoredGlow.scene.models.some(model => model.id === 'furniture:authored-glow'));
+const authoredGlowRows = authoredGlow.scene.materials.filter(m => m.glow.some(v => v > 0));
+assert.equal(authoredGlowRows.length, 1, 'steady emission exports exactly once');
+assert.deepEqual(authoredGlowRows[0].glow, fixed.material.emissive.toArray());
 assert.ok(!authoredGlow.scene.problems.some(problem => problem.copy === 'furniture:authored-glow'));
 // Use the real lamp builder and visibility hook on two batched copies.
 const {buildFixtureModels, SOURCE_LAYER} = await import(file('static/twin/fixture_models.js'));

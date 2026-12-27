@@ -94,7 +94,7 @@ const loader = createBakedViewer({
             sum.dispose = () => { dispose(); store.dispose(); };
             return sum;
         },
-        createBakedGlow: () => own('glow', {setLamps() {}, update() {}}),
+        createBakedGlow: () => own('glow', {setLamps() { calls.push('glow list'); }, update() {}}),
         createReflections: () => own('reflections', {apply() {}, step() { calls.push('reflection'); return false; }}),
         createBakedFrame: () => own('frame', {
             async apply() { calls.push('frame'); }, hasState() { return true; },
@@ -191,6 +191,11 @@ complete = true;
 loader.step({still:true});
 loader.step({still:true});
 assert(loader.displayed && !loader.needsLowLight);
+
+const glowLists = calls.filter(call => call === 'glow list').length;
+loader.modelsChanged(); loader.step({still:true});
+assert.equal(calls.filter(call => call === 'glow list').length, glowLists + 1,
+    'late fixture lamp list is rebuilt on the next step');
 
 // An anonymous hall light cannot reach a marker in the next room.
 const fixture = {...lamp('media_player.tv', [255,255,255], 0), position:new Vector3(.8, 1, 0),
@@ -348,8 +353,9 @@ const model = id => {
     return group;
 };
 const failures = [];
-for (const kind of ['new', 'more parts', 'late missing', 'late rejection', 'vehicle', 'robot', 'sensor', 'effect']) {
+for (const kind of ['new', 'old glow', 'more parts', 'late missing', 'late rejection', 'late retry', 'vehicle', 'robot', 'sensor', 'effect']) {
     const runtimeOnly = ['vehicle', 'robot', 'sensor', 'effect'].includes(kind);
+    const oldGlow = kind === 'old glow';
     const scene = new THREE.Scene(), root = new THREE.Group();
     scene.add(root);
     const receiver = model('receiver').children[0];
@@ -364,7 +370,17 @@ for (const kind of ['new', 'more parts', 'late missing', 'late rejection', 'vehi
     const raw = packPoints(copies, layout);
     const points = await readPoints(await compressPoints(raw), raw.byteLength);
     if (kind === 'more parts') chair.add(model('chair').children[0].clone());
+    if (oldGlow) {
+        const glowing = model('chair').children[0].clone();
+        glowing.material = new THREE.MeshStandardMaterial({emissive:0x223344,emissiveIntensity:.2});
+        chair.add(glowing);
+        const onlyGlow = model('only-glow');
+        onlyGlow.children[0].material = glowing.material;
+        root.add(onlyGlow);
+    }
     if (kind === 'new') root.add(model('new'));
+    if (kind === 'late retry') root.remove(chair);
+    let lateAttempts = 0;
     const renderer = {domElement:new EventTarget(), compileAsync: async () => {}, getContext: () => null};
     const sum = {texture:new THREE.DataArrayTexture(), settled:true, problems:[], step(){}, dispose(){}};
     const manifest = {key:'test', layout:'layout', layers:[], page:64, pages:1, points:{raw:raw.byteLength}, ...layout};
@@ -379,8 +395,11 @@ for (const kind of ['new', 'more parts', 'late missing', 'late rejection', 'vehi
             createReflections:() => ({apply(){},step(){},dispose(){}}), daylightLook:() => ({apply(){}}),
             createBakedFrame(options) {
                 const frame = createBakedFrame({...options, reflections:null, daylight:null, glow:null});
-                if (options.modelNodes && kind !== 'late missing')
-                    frame.apply = async () => { throw Error('test late build failure'); };
+                if (options.modelNodes && kind !== 'late missing') {
+                    lateAttempts++;
+                    if (kind !== 'late retry' || lateAttempts === 1)
+                        frame.apply = async () => { throw Error('test late build failure'); };
+                }
                 return frame;
             },
         }});
@@ -391,7 +410,8 @@ for (const kind of ['new', 'more parts', 'late missing', 'late rejection', 'vehi
         assert(viewer.displayed);
         if (runtimeOnly || kind.startsWith('late')) {
             assert(!viewer.needsLowLight, 'the healthy chair is baked');
-            const overlay = model('late');
+            const overlay = kind === 'late retry' ? chair : model('late');
+            if (kind === 'late retry') root.remove(chair);
             if (kind === 'vehicle') markLiveOverlay(overlay).userData.twinCars = true;
             if (kind === 'sensor') markLiveOverlay(overlay);
             if (kind === 'robot') overlay.userData.mobileRobot = true;
@@ -400,10 +420,33 @@ for (const kind of ['new', 'more parts', 'late missing', 'late rejection', 'vehi
             viewer.modelsChanged();
             viewer.step({still:true});
             await new Promise(resolve => setTimeout(resolve, 10));
-            assert(!chair.children[0].layers.isEnabled(0), 'the healthy chair remains drawn by Baked alone');
+            if (kind !== 'late retry') assert(!chair.children[0].layers.isEnabled(0), 'the healthy chair remains drawn by Baked alone');
             assert(overlay.children[0].layers.isEnabled(0), 'the late mesh still uses its live material');
         }
-        assert(viewer.displayed && viewer.needsLowLight === !runtimeOnly, kind);
+        assert(viewer.displayed && viewer.needsLowLight === !(runtimeOnly || oldGlow), kind);
+        if (kind === 'late retry') {
+            viewer.step({still:true});
+            await new Promise(resolve => setTimeout(resolve, 10));
+            assert.equal(lateAttempts, 2, 'failed late model retries once');
+            assert(!viewer.needsLowLight, 'Low fallback clears after successful retry');
+            assert.equal(viewer.status().state, 'ready');
+            assert(!chair.children[0].layers.isEnabled(0));
+        }
+        if (oldGlow) {
+            assert.equal(viewer.status().state,'ready','source key, not expanded eligibility, decides stale');
+            assert(!chair.children[0].layers.isEnabled(0));
+            assert(chair.children[1].layers.isEnabled(0),'old glow part remains live');
+        }
+        if (kind === 'late rejection') {
+            viewer.step({still:true}); await new Promise(resolve=>setTimeout(resolve,10));
+            viewer.step({still:true}); await new Promise(resolve=>setTimeout(resolve,10));
+            assert.equal(lateAttempts,2,'persistent failure retries only once');
+            assert(viewer.needsLowLight);
+            root.remove(root.children.find(n=>n.userData.pieceId==='late'));
+            viewer.modelsChanged(); viewer.step({still:true});
+            await new Promise(resolve=>setTimeout(resolve,10));
+            assert(!viewer.needsLowLight,'removed failed frame clears fallback');
+        }
         assert(!steady.children[0].layers.isEnabled(0), 'Low never draws the unchanged model a second time');
         if (kind === 'new' || kind === 'more parts')
             assert(chair.children[0].layers.isEnabled(0) === (kind === 'more parts'), 'only the unmatched chair uses Low');
