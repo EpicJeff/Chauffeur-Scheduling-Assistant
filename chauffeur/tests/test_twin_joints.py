@@ -270,6 +270,21 @@ def test_roof_edge_onto_wall():
     no_raw_ids(b, lines)
 
 
+def test_valley_end_stays_while_the_other_end_follows_its_wall():
+    marked = section([0.2, .3, 29.3, 20.73], ridge='y')
+    marked['block'] = [.2, .3, 29.3, 20]
+    marked['valley_rect'] = marked['rect'][:]
+    b = building(rect_walls(0, 0, 30, 20), [marked])
+    tj().snap(b)
+    roof = by_id(b, marked['id'])
+    check(roof['rect'] == roof['valley_rect'] == [0, 0, 30, 20.73], roof)
+    front = next(w for w in b['walls'] if w['from'][1] == w['to'][1] == 0)
+    front['src'] = {'person': True}
+    front['from'][1] = front['to'][1] = -.2
+    tj().snap(b)
+    check(roof['rect'] == roof['valley_rect'] == [0, -.2, 30, 20.73], roof)
+
+
 def test_plate_onto_wall_top():
     near = section([0, 0, 30, 20], plate=10.9)      # L1 walls top out at 0 + 10
     b = building(rect_walls(0, 0, 30, 20), [near])
@@ -557,6 +572,7 @@ SCENARIOS = (
     test_round_to_inch,
     test_upper_wall_onto_lower_line,
     test_roof_edge_onto_wall,
+    test_valley_end_stays_while_the_other_end_follows_its_wall,
     test_plate_onto_wall_top,
     test_meeting_plates_equal,
     test_awning_gets_wall,

@@ -521,6 +521,14 @@ def derive_roof(blocks, observations, evidence, choices, measurements=None):
                 section['drawn_gable'] = plan['drawn_gable']
         if source == 'drawn' and plan.get('pitches') and (kind == 'shed' or ridge == plan.get('ridge')):
             section['pitches'] = deepcopy(plan['pitches'])
+        if block.get('wing_profile'):
+            # Use the same planes that passed the upper-floor clearance test.
+            for field in ('low_side', 'ends', 'pitches'):
+                section.pop(field, None)
+            section.update(deepcopy(block['wing_profile']))
+            known_forms.add(len(sections))
+        if block.get('wing_flag'):
+            photo_flags.append({'block': key, 'text': block['wing_flag']})
         if chosen:
             _, choice_index, choice = match
             used_choices.add(choice_index)
@@ -584,7 +592,8 @@ def derive_roof(blocks, observations, evidence, choices, measurements=None):
     # slope can still correct those numbers when the photo gives a pitch.
     legacy_pitches = {i for i, section in enumerate(sections)
                       if section['pitch_source'] == 'drawn' and i not in printed_pitches and i not in fixed
-                      and blocks[i]['id'] not in measured_blocks and not blocks[i].get('carried_pitch')}
+                      and blocks[i]['id'] not in measured_blocks
+                      and not (blocks[i].get('carried_pitch') or blocks[i].get('wing_profile'))}
     photo_pitches = set()
     for i, block in enumerate(blocks):
         obs = observations.get(block['id'], {})
@@ -610,7 +619,8 @@ def derive_roof(blocks, observations, evidence, choices, measurements=None):
         sections[i]['pitch_source'] = 'photos'
 
     _share_measured_heights(blocks, sections, measured_pitches)
-    locked_slopes = set(measured_pitches) | {i for i, block in enumerate(blocks) if block.get('carried_pitch')}
+    locked_slopes = set(measured_pitches) | {i for i, block in enumerate(blocks)
+                                            if block.get('carried_pitch') or block.get('wing_profile')}
     _inherit_unseen(blocks, sections, observations, fixed | known_forms | locked_slopes)
     wholly_unseen = set()
     for i, (block, section) in enumerate(zip(blocks, sections)):
@@ -677,7 +687,9 @@ def derive_roof(blocks, observations, evidence, choices, measurements=None):
             flags.append(flag)
             continue
         previous['text'] += ' ' + flag['text']
-    for block in blocks if measurements else ():
+    for block in blocks:
+        if not measurements and not block.get('wing_flag'):
+            continue
         key = block['id']
         mine = [f for f in flags if f['block'] == key]
         if mine:

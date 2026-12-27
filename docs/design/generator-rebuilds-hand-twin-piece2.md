@@ -45,3 +45,7 @@ interior walls that sit on the printed dimensions.
 Item 3 is usable by itself, so it lands before items 4 and 5: porch posts come from the photos.
 
 Proposed replacement for item 4: `generator-rebuilds-hand-twin-interior.md` (a free check against the drawn wall lines).
+
+**Added after the wall check (2026-12-26, owner's go-ahead, no paid reads):** three faults left on the main house, fixed for
+any house: stacked stairs with no headroom, a garage door on the wrong wall, and wings whose roof starts at the ground floor
+eave. Plan tasks 22 to 24.

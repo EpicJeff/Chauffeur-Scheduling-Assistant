@@ -139,10 +139,10 @@ def move_stair_path(stair, a, b):
              a[1] + s*(p[0]-old_a[0]) + c*(p[1]-old_a[1])] for p in stair['path']]
 
 
-def _path_overlap(a, b):
-    """Area of two clockwise convex footprints, mirrored without THREE in JS."""
+def _clip_footprint(a, b):
+    """Intersection of two clockwise convex footprints."""
     if len(a) < 3 or len(b) < 3:
-        return 0
+        return []
     poly = b
     for i, p in enumerate(a):
         q = a[(i+1) % len(a)]
@@ -157,8 +157,74 @@ def _path_overlap(a, b):
             if (dx >= 0) != (dy >= 0):
                 out.append([x[k] + (y[k]-x[k])*dx/(dx-dy) for k in (0, 1)])
         poly = out
+    return poly
+
+
+def _path_overlap(a, b):
+    """Area of two clockwise convex footprints, mirrored without THREE in JS."""
+    poly = _clip_footprint(a, b)
     return abs(sum(p[0]*poly[(i+1) % len(poly)][1] - p[1]*poly[(i+1) % len(poly)][0]
                    for i, p in enumerate(poly))) / 2
+
+
+def _flight_axis(stair):
+    a, b = stair['from'], stair['to']
+    length = math.dist(a, b)
+    u, v = ((q - p) / length for p, q in zip(a, b))
+
+    def chart(point):
+        x, y = (q - p for p, q in zip(a, point))
+        return x * u + y * v, y * u - x * v
+
+    return length, (u, v), chart
+
+
+def stacked_overlap(lower, upper):
+    """Shared footprint spanning at least 3 ft along and 1 ft across each run."""
+    overlap = _clip_footprint(stair_opening(lower), stair_opening(upper))
+    if not overlap:
+        return []
+    for stair in (lower, upper):
+        _, _, chart = _flight_axis(stair)
+        along, across = zip(*(chart(p) for p in overlap))
+        if max(along) - min(along) < 3 - 1e-9 or max(across) - min(across) < 1 - 1e-9:
+            return []
+    return overlap
+
+
+def stacked_headroom(lower, upper, lower_base, upper_base, overlap):
+    """Minimum upper underside clearance across the lower treads in the overlap."""
+    length, (ux, uy), lower_chart = _flight_axis(lower)
+    upper_length, _, upper_chart = _flight_axis(upper)
+    count, upper_count = (max(1, round(s['risers'])) for s in (lower, upper))
+    rise, upper_rise = lower['rise_to'] - lower_base, upper['rise_to'] - upper_base
+    pitch, upper_step = upper_rise / upper_length, upper_rise / upper_count
+    half = lower['width'] / 2 + 1e-9
+    # A closed underside slopes between treads. Its lowest point on each
+    # clipped tread is the point nearest the upper flight's foot.
+    overlap = [lower_chart(p) for p in overlap]
+    a = lower['from']
+    headroom = math.inf
+    nosing = 1 / 12 if lower.get('style') == 'closed' else 0
+    for i in range(count):
+        start = i * length / count - nosing
+        end = length if i == count - 1 else (i + 1) * length / count - nosing
+        clipped = _clip_footprint([(start, half), (end, half), (end, -half), (start, -half)], overlap)
+        if not clipped or max(p[0] for p in clipped) - min(p[0] for p in clipped) <= 1e-9:
+            continue
+        along = min(upper_chart((a[0] + ux*x - uy*y, a[1] + uy*x + ux*y))[0] for x, y in clipped)
+        if upper.get('style') == 'open':
+            index = max(0, min(upper_count - 1, math.floor(along * upper_count / upper_length + 1e-9)))
+            underside = (index + 1) * upper_step - min(.15, upper_step / 3)
+        elif (upper.get('style') == 'solid'
+              or ('style' not in upper and upper.get('src', {}).get('person'))):
+            underside = 0
+        else:
+            # Match the closed flight's clipped soffit in twin_stairs.js.
+            underside = max(0, upper_step + pitch * (along + 1/12) - 11/12 * math.hypot(1, pitch))
+        tread = lower_base + rise * (i + 1) / count
+        headroom = min(headroom, upper_base + underside - tread)
+    return headroom
 
 
 def _stair_path(stair, start, check_pitch=True):

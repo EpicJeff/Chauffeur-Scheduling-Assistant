@@ -160,9 +160,12 @@ def roof_issues(building, *, covered=()) -> list[dict]:
             continue
         x0, y0, x1, y1 = rect
         outer = section['rect']
+        allowance = section['pitch'] / 12 if any(
+            l['elevation'] == ground and abs(section['plate'] - ground - l['ceiling']) <= 1
+            for l in levels) else 0
         if (outer[0] > x0 or outer[1] > y0 or outer[2] < x1 or outer[3] < y1
                 or min(a * x + b * y + c for a, b, c in _planes(section)
-                       for x in (x0, x1) for y in (y0, y1)) < level['elevation'] + 4 - _EPS):
+                       for x in (x0, x1) for y in (y0, y1)) < level['elevation'] + 4 - allowance - _EPS):
             continue
         supported.setdefault((sid, level_id), []).append(rect)
     for section in sections:

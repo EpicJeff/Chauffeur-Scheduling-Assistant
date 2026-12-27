@@ -531,7 +531,24 @@ class _BuildReader:
             answer = recorded['answer']
             if self.resume_dir is not None and isinstance(answer, dict) and answer.get('error'):
                 return None  # A failed resume read takes fresh crops.
-            return recorded.get('stair_pages', [])
+        # Ingest assigns new source IDs. Keep the recorded crop and resolve its
+        # sheet against this step's pages so registration uses the new ID.
+        pages = step.get('pages', ())
+        sources = {page['source'] for page in pages}
+        restored = []
+        for page in recorded.get('stair_pages', []):
+            if page['source'] not in sources:
+                matches = [candidate for candidate in pages if candidate['page'] == page['page']
+                           and candidate['view_level'] == page['view_level']]
+                if len(matches) > 1:
+                    full = [0, 0, 1, 1]
+                    box = page.get('box') or full
+                    matches = [candidate for candidate in matches if (candidate.get('box') or full) == box]
+                if len(matches) != 1:
+                    return []
+                page = {**page, 'source': matches[0]['source']}
+            restored.append(page)
+        return restored
 
     def _ceiling(self, kind, images, context, step):
         if self.ceiling is not None:

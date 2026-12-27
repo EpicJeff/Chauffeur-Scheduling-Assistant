@@ -7,7 +7,9 @@ import math
 from services import twin_joints, twin_model, twin_model_graph as graph
 from services import twin_model_hosts as hosts, twin_model_roofs as roofs, twin_plan
 from services import twin_porches, twin_terrain
-from services.twin_model_supports import ROOF_FIELDS, CHOICE_FIELDS, carry_fields, edge_pairs, is_supported
+from services.twin_model_supports import (
+    ROOF_FIELDS, CHOICE_FIELDS, carry_fields, edge_pairs, is_supported, _edge_rows, _matching_edge,
+)
 
 
 _EPS = 1e-6
@@ -881,6 +883,31 @@ def _roof_form(roof):
              [e.get('overhang_ft') for e in s.get('edges', [{} for _ in range(4)])]) for s in roofs.to_sections(roof)]
 
 
+def _roof_ownership_area(roof):
+    if roofs.valley_extended(roof, twin_model._bounds(roof['area'])) and len(roof['area']) == 4:
+        return _roof_block_area(roof['block'])
+    return roof['area']
+
+
+def _roof_block_area(rect):
+    x0, y0, x1, y1 = rect
+    return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+
+def _roof_replaces(pinned, roof, area):
+    if pinned['id'] == roof['id']:
+        return True
+    if is_supported(pinned) or is_supported(roof):
+        return False
+    own, other = pinned.get('block'), roof.get('block')
+    if own and other and twin_model._overlap(_roof_block_area(own), _roof_block_area(other)) <= _EPS:
+        # An edge dragged onto a neighbouring block only replaces that
+        # block's roof if the authored area covers the whole block roof.
+        actual = roof['area']
+        return twin_model._overlap(pinned['area'], actual) >= twin_model._area(actual) - _EPS
+    return twin_model._overlap(_roof_ownership_area(pinned), area) >= twin_model._area(area) * .5
+
+
 def _dormer_sections(dormer, parent):
     edge = dormer.get('edge')
     if (parent is None or type(edge) is not int or not 0 <= edge < len(parent['area'])
@@ -912,6 +939,51 @@ def _split_dormer_block(dormer, old_roof, new_roofs):
     return block if overlap(block) > 0 else None
 
 
+def _rebuilt_roof_edge(old, new, index):
+    """Find the corresponding oriented edge when a saved roof is rebuilt."""
+    if (old is None or new is None or old['area'] == new['area']
+            or type(index) is not int or not 0 <= index < len(old['area'])):
+        return None
+    try:
+        target = _matching_edge(_edge_rows(old)[index], _edge_rows(new))
+    except ValueError:
+        return None
+    if target is None:
+        return None
+    before = roofs._segments(old['area'])[index]
+    after = roofs._segments(new['area'])[target]
+    if min(math.dist(*before), math.dist(*after)) <= _EPS:
+        return None
+    return target, before, after
+
+
+def _carry_downspouts(old, new):
+    # Explicit overrides on a person-owned roof carry their old fractions
+    # through the flat build. Implicit automatic outlets have no saved list.
+    if not _person(old) or old['area'] == new['area']:
+        return
+    for index, edge in enumerate(old['edges']):
+        entries = edge.get('downspouts')
+        if not entries or not (matched := _rebuilt_roof_edge(old, new, index)):
+            continue
+        target, before, after = matched
+        current = new['edges'][target]
+        if current.get('downspouts') != entries or hosts._edge_translated(before, after):
+            continue
+        old_length, length = math.dist(*before), math.dist(*after)
+        moved = []
+        for entry in entries:
+            fraction = entry['at'] if isinstance(entry, dict) else entry
+            try:
+                at = hosts._at({'at': fraction * old_length}, before, after, 0, clearance=0, fixed=True)
+            except ValueError:
+                # Keep the stored override when its former spot is off the eave.
+                moved.append(deepcopy(entry))
+            else:
+                moved.append({**entry, 'at': at / length} if isinstance(entry, dict) else at / length)
+        current['downspouts'] = moved
+
+
 def _roofs(building, flat_roof, previous, cached_dormers, notes, *, migration=False):
     pinned = [deepcopy(r) for r in previous.get('roofs', []) if _person(r)]
     building['roofs'] = list(pinned)
@@ -931,7 +1003,7 @@ def _roofs(building, flat_roof, previous, cached_dormers, notes, *, migration=Fa
         supported = is_supported(old_roofs.get(section['id'], section))
         choice = next((c for c in flat_roof.get('choices', [])
                        if is_supported(c) == supported
-                       and all(abs(a - b) <= 1 for a, b in zip(section['rect'], c['rect']))), None)
+                       and all(abs(a - b) <= 1 for a, b in zip(roofs.ownership_rect(section), c['rect']))), None)
         if choice is not None and not migration:
             # A person's block choice that arrives in the flat plan is applied
             # to its section. On migration the section already holds it (R14).
@@ -959,9 +1031,8 @@ def _roofs(building, flat_roof, previous, cached_dormers, notes, *, migration=Fa
                              else _bearing_level(building, roof['plate']))
         if choice is not None:
             roof['src'] = {**roof.get('src', {}), 'person': True}
-        against = next((p for p in pinned if p['id'] == roof['id'] or
-                        (not is_supported(p) and not is_supported(roof)
-                         and twin_model._overlap(p['area'], roof['area']) >= twin_model._area(roof['area']) * .5)), None)
+        area = _roof_ownership_area(roof)
+        against = next((p for p in pinned if _roof_replaces(p, roof, area)), None)
         if against is not None:
             if choice is None or migration or _roof_form(roof) == _roof_form(against):
                 if _roof_form(roof) != _roof_form(against):
@@ -1011,16 +1082,31 @@ def _roofs(building, flat_roof, previous, cached_dormers, notes, *, migration=Fa
         # Retain the complete failed read so placing it again loses no data.
         building['dormers'].append(dict(deepcopy(section), state='ghost'))
     by_id = {r['id']: r for r in building['roofs']}
+    for roof_id in old_roofs.keys() & by_id.keys():
+        _carry_downspouts(old_roofs[roof_id], by_id[roof_id])
     for dormer in building['dormers']:
         parent = by_id.get(dormer.get('roof'))
-        if _dormer_sections(dormer, parent):
+        old_parent = old_roofs.get(dormer.get('roof'))
+        original = old_dormers.get(dormer['id'])
+        fits = True
+        if original and _person(original) and dormer.get('state') != 'ghost':
+            matched = _rebuilt_roof_edge(old_parent, parent, dormer.get('edge'))
+            if matched and twin_plan._number(dormer.get('at')) and twin_plan._number(dormer.get('width')):
+                edge, before, after = matched
+                try:
+                    at = hosts._at(dormer, before, after, dormer['width'], clearance=0, fixed=True)
+                except ValueError:
+                    fits = False
+                else:
+                    dormer.update(edge=edge, at=at)
+        if fits and _dormer_sections(dormer, parent):
             if dormer.get('state') != 'ghost':
                 roofs.clear_dormer_loss(building, dormer['id'])
             continue
         if previous_loss := roofs.dormer_loss(building, dormer['id']):
             dormer['state'], dormer['why'] = 'ghost', previous_loss['text']
             continue
-        block = _split_dormer_block(dormer, old_roofs.get(dormer.get('roof')), building['roofs'])
+        block = _split_dormer_block(original or dormer, old_parent, building['roofs'])
         text = roofs.DORMER_SPLIT if block else roofs.DORMER_LOST
         dormer['state'], dormer['why'] = 'ghost', text
         at = twin_model._centroid(parent['area']) if parent else [0, 0]
@@ -1590,7 +1676,7 @@ def assemble(flat: dict, previous: dict | None = None, *, preserve_read_rooms=Fa
         if preserve_read_lines:
             building['walls'] = graph.dedupe_separators(building['walls'])
         _separator_flags(building)
-        live_ids = {p['id'] for name in ('walls', 'rooms', 'roofs', 'dormers', 'openings', 'anchors', 'items', 'devices')
+        live_ids = {p['id'] for name in ('walls', 'rooms', 'roofs', 'dormers', 'openings', 'anchors', 'items', 'devices', 'stairs')
                     for p in building.get(name, [])}
         building['flags'] = [f for f in building['flags'] if not isinstance(f.get('piece'), str)
                              or f['piece'] in live_ids]
@@ -1653,10 +1739,8 @@ def flatten(model: dict) -> dict:
                                       for f in building.get('flags', []) if 'block_rect' in f]}
         choices = [{**{k: deepcopy(s[k]) for k in ('kind', 'ridge', 'ends', 'pitch', 'plate',
                                                     'overhang', 'low_side', *CHOICE_FIELDS) if k in s},
-                    'rect': deepcopy(s['block']), 'src': {'person': True}}
-                   for s in sections if s.get('src', {}).get('person') and s.get('block')
-                   and not s.get('dormer_of')
-                   and max(abs(a - b) for a, b in zip(s['rect'], s['block'])) <= 1]
+                    'rect': deepcopy(block), 'src': {'person': True}}
+                   for s in sections if s.get('src', {}).get('person') and (block := roofs.choice_block(s))]
         if choices:
             # Legacy cards read choices; ownership remains the schema-3 truth.
             building['roof']['choices'] = choices

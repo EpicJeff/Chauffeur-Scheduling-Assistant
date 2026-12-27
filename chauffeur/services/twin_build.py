@@ -8,6 +8,7 @@ import base64
 import hashlib
 import inspect
 from io import BytesIO
+from itertools import chain
 import json
 import logging
 import math
@@ -24,13 +25,14 @@ import uuid
 from PIL import Image
 
 from services import (llm, llm_stream, twin_blocks, twin_compose, twin_cost, twin_details, twin_draft, twin_library,
-                      twin_joints, twin_place, twin_plan, twin_porch_photos, twin_reads, twin_register,
+                      twin_garage_wall, twin_joints, twin_place, twin_plan, twin_porch_photos, twin_reads, twin_register,
                       twin_model, twin_model_bridge, twin_model_graph, twin_roof_derive, twin_roof_issues,
-                      twin_roof_photos, twin_store,
+                      twin_roof_photos, twin_stairs, twin_store, twin_wing_roofs,
                       twin_stream)
 from services.twin_site_shapes import pieces as site_pieces
 from services.twin_floors import opening_reference
 from services.twin_model_supports import CHOICE_FIELDS, carry_fields, frame_point, is_supported, normalize_host
+from services.twin_model_roofs import choice_block, ownership_rect, valley_extended
 
 _LOCK = threading.RLock()
 _BUILDS = {}
@@ -919,8 +921,11 @@ def _deleted(piece, kind, house, build, tombstones=None, *, matched_tombstones=N
                and ((t['src'].get('sheet') == src.get('sheet') and t['src'].get('page') == src.get('page'))
                     or (kind == 'opening' and src.get('step', '').startswith('draft_tiles-')
                         and (t['src'].get('step') or '').startswith('draft')))
-               and _near_geometry(_match_geometry(piece, kind, house),
-                                  t.get('read_geometry') or t['geometry'], kind)
+               and (_near_geometry(_match_geometry(piece, kind, house),
+                                   t.get('read_geometry') or t['geometry'], kind)
+                    or (kind == 'opening' and piece.get('kind') == 'garage'
+                        and t.get('opening_kind') == 'garage'
+                        and _near_geometry(_geometry(piece, kind, house), t['geometry'], kind)))
                or (kind == 'wall' and t['kind'] == kind and t['level'] == level
                    and t.get('building') in (None, house.get('id'))
                    and _near_geometry(_geometry(piece, kind, house), t['geometry'], kind))))
@@ -980,7 +985,7 @@ def _matches(a, b, kind, house, *, original=False):
     ga = _match_geometry(a, kind, house)
     gb = (_geometry(b, kind, house) if kind == 'wall' and not original
           else _match_geometry(b, kind, house))
-    if original:
+    if original and not (kind == 'roof' and valley_extended(b, b['rect'])):
         gb = b.get('read_geometry') or gb
     if kind == 'wall':
         return any(math.dist(ga['from'], x) <= _WALL_TOLERANCE
@@ -1022,6 +1027,8 @@ def _matches(a, b, kind, house, *, original=False):
 
 
 def _match_geometry(piece, kind, house):
+    if kind == 'roof' and valley_extended(piece, piece['rect']):
+        return {'rect': piece['block']}
     if (piece.get('src', {}).get('person') or piece.get('survey_depth') or piece.get('photo_depth')) and piece.get('read_geometry'):
         return piece['read_geometry']
     if kind == 'porch' and piece.get('src', {}).get('person'):
@@ -1190,9 +1197,16 @@ def _merge_list(existing, incoming, kind, house, build, step=None, *, tombstones
                 merged = [p for p in merged if not (p['id'].startswith(old['id'] + '~')
                           and p.get('level') == old.get('level')
                           and p.get('read_geometry') == old['read_geometry'])]
+        if old is None and kind == 'opening' and piece['kind'] == 'garage' and step and step.get('kind') == 'draft':
+            # A drawing correction changes the host, while the next whole-sheet
+            # read may still describe the door at the original location.
+            old = next((p for p in candidates if p['kind'] == 'garage' and p['id'] not in kept
+                        and p.get('src', {}).get('step') == step['id']
+                        and _matches(piece, p, kind, house, original=True)), None)
         # Keep the extraction geometry when a later hand edit moves a piece.
         # A reread must not duplicate it back at its former location.
-        piece['read_geometry'] = _geometry(piece, kind, house)
+        piece['read_geometry'] = ({'rect': ownership_rect(piece)} if kind == 'roof'
+                                  else _geometry(piece, kind, house))
         if old:
             piece['id'] = old['id']
             kept.add(old['id'])
@@ -1200,6 +1214,17 @@ def _merge_list(existing, incoming, kind, house, build, step=None, *, tombstones
                 keep_run(old)
             if old.get('src', {}).get('person') and not old.get('read_geometry'):
                 old['read_geometry'] = deepcopy(piece['read_geometry'])
+            # A roof choice owns its form. The valley end follows the rebuilt carrier.
+            if (kind == 'roof' and protected(old) and piece.get('src', {}).get('step') == 'roof_blocks'
+                    and choice_block(old) and choice_block(piece)
+                    and (valley_extended(old, old['rect']) or (old['rect'] == old['block']
+                         and valley_extended(piece, piece['rect'])))
+                    and _near_geometry({'rect': old['block']}, {'rect': piece['block']}, 'roof')):
+                old['rect'] = deepcopy(piece['rect'])
+                for key in ('valley_rect', 'valley_edges'):
+                    old.pop(key, None)
+                    if key in piece:
+                        old[key] = deepcopy(piece[key])
             if not protected(old):
                 if kind == 'roof':
                     carry_fields(old, piece, overwrite=True)
@@ -2200,9 +2225,15 @@ def _merge_tile_graph(build, step, graph, house, notes):
         interior, incoming, 'wall', house, build, step)
     _reattach(house, original, [], notes=notes)
 
+    openings = _tile_openings(step, graph['openings'], house, notes, traces, perimeter_hosts, remap)
+    house['openings'] = _merge_list(house['openings'], openings, 'opening', house, build, step)
+
+
+def _tile_openings(step, reads, house, notes, traces, perimeter_hosts, remap):
+    level = step['level']
     walls = {w['id']: w for w in house['walls'] if w['level'] == level and w.get('state') != 'ghost'}
     openings = []
-    for read in graph['openings']:
+    for read in reads:
         host = read.get('wall')
         source = traces.get(host) or walls.get(host)
         preferred = {p['id'] for p in remap.get(host, [])} or {host}
@@ -2237,7 +2268,7 @@ def _merge_tile_graph(build, step, graph, house, notes):
             openings.append(piece)
         else:
             notes.append(f"Review {read['kind']} on {level} at {read['centre']} ft: the read size does not fit.")
-    house['openings'] = _merge_list(house['openings'], openings, 'opening', house, build, step)
+    return openings
 
 
 def _parallel_opening_walls(a, b):
@@ -2346,7 +2377,8 @@ def _apply_stair_elevations(stairs, levels, drawn, notes):
 
 
 def _orient_read_stair(stair, up_end, arrival, notes, index):
-    if up_end not in ('from', 'to') or arrival is None:
+    if (up_end not in ('from', 'to') or arrival is None or stair.get('src', {}).get('person')
+            or len(stair.get('path') or ()) > 2):
         return
     opposite = 'to' if up_end == 'from' else 'from'
     arrow_distance = math.dist(arrival, stair[up_end])
@@ -2721,20 +2753,117 @@ def _apply_photo_heights(fragment, photo_read):
                 break
 
 
-def _review_stacked_stairs(house, notes):
-    stairs = [s for s in house['stairs'] if s.get('state') != 'ghost']
-    levels = sorted(house['levels'], key=lambda l: l['elevation'])
-    for below, above in zip(levels, levels[1:]):
-        lower = [s for s in stairs if s['level'] == below['id'] and
-                 (s.get('to_level') == above['id'] or
-                  (not s.get('to_level') and s.get('rise_to') is not None
-                   and abs(s['rise_to'] - above['elevation']) <= _WALL_TOLERANCE))]
-        for upper in (s for s in stairs if s['level'] == above['id']):
-            geometry = _geometry(upper, 'stair', house)
-            paths = [(_geometry(s, 'stair', house), s) for s in lower]
-            stacked = [s for path, s in paths if _near_geometry(geometry, path) or _near_geometry(path, geometry)]
-            if stacked and all(math.dist(s['to'], upper['from']) > _WALL_TOLERANCE for s in stacked):
-                notes.append(f"Review stair {upper['id']}: the upper flight starts away from the lower flight's landing.")
+# Stair ends read from drawings can be off by about half a foot. Allow 8 in
+# of headroom uncertainty from the resulting shift along the stair pitch.
+_STAIR_HEADROOM_READ_TOLERANCE_FT = 8 / 12
+_STAIR_HEADROOM_FLAG = 'I turned this stair round so there is headroom under it. Check it.'
+
+
+def _reverse_flight(stair):
+    stair['from'], stair['to'] = stair['to'], stair['from']
+
+
+def _read_flight_direction(stair):
+    if stair.get('direction_read', {}).get('top') == stair['from']:
+        _reverse_flight(stair)
+
+
+def _check_stair_headroom(house, notes):
+    levels = {l['id']: l['elevation'] for l in house['levels'] if l.get('state') != 'ghost'}
+    stairs = sorted((s for s in house['stairs'] if s.get('state') not in ('ghost', 'proposal')
+                     and len(s.get('path') or ()) <= 2 and s['level'] in levels
+                     and s['rise_to'] > levels[s['level']]), key=lambda s: (levels[s['level']], s['id']))
+    editable = {s['id'] for s in stairs if not s.get('src', {}).get('person')}
+    # Start from the read directions every time, so detail order and rereads
+    # of either flight give the same choice and the same flag.
+    for stair in house['stairs']:
+        repair_style = stair.pop('headroom_repair_style', None)
+        if repair_style and not stair.get('src', {}).get('person') and stair.get('style') == repair_style:
+            stair.pop('style')
+        if stair['id'] in editable:
+            _read_flight_direction(stair)
+    tops = {s['id']: s['to'] for s in stairs}
+    pairs = [(a, b, overlap) for a in stairs for b in stairs
+             if levels[a['level']] < levels[b['level']]
+             and (a.get('to_level') == b['level'] or (not a.get('to_level')
+                  and abs(a['rise_to'] - levels[b['level']]) <= .01))
+             and (overlap := twin_stairs.stacked_overlap(a, b))]
+
+    read_minimum = twin_stairs.HEADROOM_FT - _STAIR_HEADROOM_READ_TOLERANCE_FT
+
+    def headroom(pair):
+        a, b, overlap = pair
+        return twin_stairs.stacked_headroom(a, b, levels[a['level']], levels[b['level']], overlap)
+
+    def clear(pair):
+        return headroom(pair) >= read_minimum - 1e-9
+
+    def resistance(stair):
+        read = stair.get('direction_read', {})
+        score = read.get('top_score', 0) - read.get('bottom_score', 0)
+        return score if stair['to'] == tops[stair['id']] else -score
+
+    def confident(stair):
+        read = stair.get('direction_read', {})
+        side = 'top_score' if stair['to'] == tops[stair['id']] else 'bottom_score'
+        return resistance(stair) > 0 and read.get(side, 0) >= .6
+
+    for pair in pairs:
+        if clear(pair):
+            continue
+        lower, upper, _ = pair
+        both_uncertain = not (confident(lower) or confident(upper))
+        for stair in sorted((upper, lower), key=resistance):
+            other = lower if stair is upper else upper
+            if stair['id'] not in editable or (confident(stair) and resistance(other) < resistance(stair)):
+                continue
+            # A drawing read has no style. Give the overhead flight a soffit
+            # when repairing the stack, since the renderer's default fills
+            # the flight down to its foot elevation.
+            close_upper = upper['id'] in editable and 'style' not in upper
+            already_clear = [p for p in pairs if any(s is stair or (close_upper and s is upper)
+                                                    for s in p[:2]) and clear(p)]
+            if close_upper:
+                upper['style'] = 'closed'
+            _reverse_flight(stair)
+            near_clear = (stair is upper and both_uncertain
+                          and headroom(pair) >= read_minimum - 8 / 12 - 1e-9)
+            if (clear(pair) or near_clear) and all(map(clear, already_clear)):
+                if close_upper:
+                    upper['headroom_repair_style'] = upper['style']
+                break
+            _reverse_flight(stair)
+            if close_upper:
+                upper.pop('style')
+    reviewed = set()
+    for pair in pairs:
+        measured = headroom(pair)
+        if measured < twin_stairs.HEADROOM_FT - 1e-9:
+            lower, upper, _ = pair
+            reviewed.add(upper['id'])
+            notes.append(f"Review stairs {lower['id']} and {upper['id']}: measured headroom is "
+                         f"{measured:.2f} ft, below 6 ft 8 in.")
+
+    # Keep the landing check for clear, unchanged stacks. A headroom repair
+    # or an unresolved collision already carries its own review message.
+    for upper in stairs:
+        if upper['id'] in reviewed or upper['to'] != tops[upper['id']]:
+            continue
+        aligned = [a for a, b, _ in pairs if b is upper and a['to'] == tops[a['id']]
+                   and (_near_geometry(_geometry(a, 'stair', house), _geometry(b, 'stair', house))
+                        or _near_geometry(_geometry(b, 'stair', house), _geometry(a, 'stair', house)))]
+        if aligned and all(math.dist(s['to'], upper['from']) > _WALL_TOLERANCE for s in aligned):
+            notes.append(f"Review stair {upper['id']}: the upper flight starts away from the lower flight's landing.")
+
+    flags = [f for f in house.get('flags', []) if f.get('text') != _STAIR_HEADROOM_FLAG]
+    for stair in stairs:
+        sid = stair['id']
+        if stair['to'] != tops[sid]:
+            stair.setdefault('direction_read', {'top': tops[sid]})
+            flags.append({'level': stair['level'], 'at': _centroid([stair['from'], stair['to']]),
+                          'piece': sid, 'text': _STAIR_HEADROOM_FLAG})
+    if flags or 'flags' in house:
+        house['flags'] = flags
 
 
 def _dedupe_draft_openings(house, notes=None):
@@ -2818,6 +2947,10 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
     draft = deepcopy(fragment.get('building', {}) if step['kind'] == 'draft' else fragment)
     # Keep scale-selection metadata in the cached fragment, outside house pieces.
     for opening in draft.get('openings', []):
+        if step['kind'] == 'draft' and opening.get('kind') == 'garage' and opening.get('size_source') == 'tag':
+            # The rooms step can adjust a garage width later. Keep the fact
+            # that this width came from the drawing after discarding the tag.
+            opening['printed_width'] = True
         for field in ('head_defaulted', 'size_source', 'size_tag', 'height', 'height_read_original_inches'):
             opening.pop(field, None)
     if step['kind'] == 'draft_rooms':
@@ -3135,8 +3268,10 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
             tombstones=tombstones)
     if not partial:
         _drop_empty_levels(house, notes)
-        if step['kind'] == 'draft' and notes is not None:
-            _review_stacked_stairs(house, notes)
+
+
+_PORCH_ROOF_NO_SUPPORT = 'This porch roof has no porch or columns beneath it.'
+_ROOF_NO_BEARING = 'This roof section does not meet its bearing walls within 3 ft.'
 
 
 def _check_draft(house):
@@ -3209,17 +3344,22 @@ def _check_draft(house):
     for section in house['roof']['sections']:
         if is_supported(section):
             continue
+        if twin_joints.section_on_porch(house, section):
+            if (not section.get('src', {}).get('person') and section.get('state') == 'ghost'
+                    and section.get('why') in (_PORCH_ROOF_NO_SUPPORT, _ROOF_NO_BEARING)):
+                section['state'] = 'settled'
+                section.pop('why')
+            continue
         bearing = [l for l in levels if l['elevation'] + .5 < section['plate']
                    <= l['elevation'] + l['ceiling'] + 2]
-        corners = _corners(section['rect'])
+        corners = _corners(ownership_rect(section))
         # Inner edges can join other roof sections over the house interior.
         if any(all(within(p, l.get('outline', []), 3) for p in boundary(corners)) for l in bearing):
             continue
         if twin_joints.section_outside_outline(house, section):
-            if not twin_joints.porch_supports_section(house, section):
-                ghost(section, 'This porch roof has no porch or columns beneath it.')
+            ghost(section, _PORCH_ROOF_NO_SUPPORT)
         else:
-            ghost(section, 'This roof section does not meet its bearing walls within 3 ft.')
+            ghost(section, _ROOF_NO_BEARING)
     walls = {w['id']: w for w in house['walls']}
     sections = {s['id']: s for s in house['roof']['sections']}
     for opening in house['openings']:
@@ -4065,6 +4205,7 @@ def _roof_photo_selection(mapped, limit=PHOTO_BATCH_LIMIT):
 def _roof_evidence(block, sections, porch_roof, *, photos):
     rect = block['rect']
     candidates = [s for s in sections if not is_supported(s) and not porch_roof(s)
+                  and twin_roof_derive._number(s.get('plate'), None) is not None
                   and not isinstance(s.get('dormer_of'), str)
                   and _roof_overlap(rect, s['rect']) > 0]
     # A neighbouring roof can overlap this block in plan, particularly
@@ -4088,6 +4229,7 @@ def _roof_evidence(block, sections, porch_roof, *, photos):
     if source and source.get('ridge') in ('x', 'y'):
         for section in sections:
             if (section is source or section.get('kind') != 'gable' or is_supported(section)
+                    or twin_roof_derive._number(section.get('plate'), None) is None
                     or section.get('ridge') == source['ridge'] or porch_roof(section)):
                 continue
             parent_id = section.get('dormer_of')
@@ -4122,10 +4264,10 @@ def _block_roof_evidence(blocks, sections, porch_roof, *, photos):
     return {block['id']: _roof_evidence(block, sections, porch_roof, photos=photos) for block in blocks}
 
 
-def _roof_section_blocks_merge(section, rect):
+def _roof_section_blocks_merge(section, rect, *, use_block=False):
     if section.get('dormer_of'):
         return False
-    own = section['rect']
+    own = (section.get('block') if use_block else None) or ownership_rect(section)
     return all(min(own[i + 2], rect[i + 2]) - max(own[i], rect[i]) >= .5 for i in (0, 1))
 
 
@@ -4170,8 +4312,102 @@ def _outer_roof_members(block, members, side):
                   key=lambda item: item['rect'][3 - axis] - item['rect'][1 - axis], reverse=True)
 
 
+def _span_observation(span, members, observations):
+    sides = {}
+    for side in twin_roof_derive._SIDES:
+        for member in _outer_roof_members(span, members, side):
+            observed = observations.get(member['id'], {}).get('sides', {}).get(side)
+            if observed and observed['kind'] != 'hidden':
+                sides[side] = observed
+                break
+    return {'sides': sides}
+
+
+def _estimated_roof_spans(blocks, observations, evidence, choices, protected, measurements,
+                          source_sections, house, floors, occupied):
+    by_id = {b['id']: b for b in blocks}
+    contrary = [set(ids) for ids in measurements.get('contrary_spans', [])]
+    if 'contrary_spans' not in measurements:
+        contrary.extend({key} for key in measurements.get('blocks', {})
+                        if key not in {s['id'] for s in measurements.get('merges', [])})
+    breaks = [set(ids) for ids in measurements.get('breaks', [])]
+
+    def obstructed(rect, owner=None, core=None):
+        def owns(block):
+            return (owner is not None and block
+                    and max(abs(a - b) for a, b in zip(block, owner.get('block') or owner['rect'])) <= 1)
+
+        # Block owners share the widened strips with the wing. A freehand
+        # roof can claim that space itself, so test its full drawn footprint.
+        return (any(not owns(c['rect']) and _roof_overlap(c['rect'], core or rect) > 0 for c in choices)
+                or any(not owns(s.get('block')) and _roof_section_blocks_merge(
+                    s, core if core is not None and s.get('block') else rect, use_block=core is not None)
+                       for s in protected))
+
+    for span in measurements.get('unmeasured_spans', []):
+        if (occupied.intersection(span['members']) or obstructed(span['rect'])
+                or not all(key in by_id for key in span['members'])):
+            continue
+        members = [by_id[key] for key in span['members']]
+        upper = [b for b in members if b['storey'] == 'upper']
+        if any((plate := twin_roof_derive._number(s.get('plate'), None)) is not None
+               and abs(plate - b['plate']) <= 1 and twin_wing_roofs.covers(s, b, .8)
+               for b in upper for s in source_sections):
+            continue
+        plans = _merged_roof_evidence(
+            [span], blocks, evidence, source_sections, lambda _: False, True, {span['id']})
+        # Guessed hips on the separate blocks do not establish the ends of
+        # the shared roof. Observed and explicitly drawn ends still apply.
+        plan = plans[span['id']]
+        if not twin_roof_derive.has_drawn_roof_form(plan):
+            plan.pop('kind', None)
+        obs = {span['id']: _span_observation(span, members, observations)}
+        roofs, _ = twin_roof_derive.derive_roof([span], obs, plans, [])
+        section = roofs[0]
+        if (section['kind'] in ('gable', 'hip') and twin_wing_roofs.clears(section, members, floors)
+                and not any(twin_wing_roofs.opening_above(section, b, house, floors) for b in upper)):
+            yield {**span, 'wing_profile': twin_wing_roofs.profile(section),
+                   'wing_flag': twin_wing_roofs.PHOTO_FLAG}
+
+    neighbours = None
+    for span, members, source in twin_wing_roofs.draft_spans(blocks, source_sections):
+        ids = set(span['members'])
+        if occupied & ids:
+            continue
+        source_pitch = source.get('pitch_source')
+        pitch = twin_roof_derive._number(source.get('pitch'), None)
+        if source_pitch is None and pitch is not None:
+            pitch, provenance = twin_roof_derive._pitch(pitch), 'drawn'
+        else:
+            seen = observations.get(span['id'], {}).get('pitch')
+            pitch, provenance = twin_roof_derive.pitch_from_evidence(
+                source['kind'], drawn=pitch if source_pitch == 'drawn' else None,
+                elevation=pitch if source_pitch == 'elevation' else None,
+                photos=seen or (pitch if source_pitch == 'photos' else None))
+        section = {**span, **twin_wing_roofs.profile(source), 'pitch': pitch, 'pitch_source': provenance}
+        if twin_wing_roofs.clears(section, members, floors):
+            if (not obstructed(span['rect']) and not any(ids >= other for other in contrary)
+                    and not any(twin_wing_roofs.opening_above(section, b, house, floors)
+                                for b in members if b['storey'] == 'upper')
+                    and not twin_roof_photos.contradicts_span(span, members, measurements, floors, section=section)):
+                yield {**span, 'wing_profile': twin_wing_roofs.profile(section),
+                       'wing_flag': twin_wing_roofs.DRAFT_FLAG}
+            continue
+        if neighbours is None:
+            roofs, _ = twin_roof_derive.derive_roof(blocks, observations, evidence, choices, measurements)
+            neighbours = dict(zip(by_id, roofs))
+        sides = _span_observation(span, members, observations)['sides']
+        widened = twin_wing_roofs.widen(span, members, section, blocks, neighbours, house, floors, measurements, sides,
+                                       [*(s for s in protected if s.get('block') and not s.get('dormer_of')), *choices])
+        if widened:
+            owner = widened.pop('wing_owner', None)
+            if (not obstructed(widened['rect'], owner, core=span['rect'])
+                    and (owner or not any(ids >= other for other in contrary + breaks))):
+                yield widened
+
+
 def _merge_photo_roofs(blocks, observations, choices, protected, measurements, evidence, *, floors,
-                       dormer_parents=()):
+                       dormer_parents=(), source_sections=(), house=None):
     by_id = {block['id']: block for block in blocks}
     photo_spans = (measurements or {}).get('merges', [])
     spans = [(span, True) for span in photo_spans]
@@ -4237,27 +4473,24 @@ def _merge_photo_roofs(blocks, observations, choices, protected, measurements, e
                 spans.insert(index, (span, clears))
             else:
                 spans.append((span, clears))
-    if not spans:
-        return blocks, observations, []
     replaced, merged, covered = set(), {}, []
-    observations = deepcopy(observations)
-    for span, clears in spans:
+    estimated = _estimated_roof_spans(blocks, observations, evidence, choices, protected,
+                                     measurements or {}, source_sections, house or {}, floors, replaced)
+    original_observations = observations
+    for span, clears in chain(spans, ((span, span.get('wing_clears', True)) for span in estimated)):
         if replaced.intersection(span['members']):
             continue
         members = [by_id[key] for key in span['members']]
-        sides = {}
-        for side in twin_roof_derive._SIDES:
-            for member in _outer_roof_members(span, members, side):
-                observed = observations.get(member['id'], {}).get('sides', {}).get(side)
-                if observed and observed['kind'] != 'hidden':
-                    sides[side] = observed
-                    break
-        observations[span['id']] = {'sides': sides}
+        if observations is original_observations:
+            observations = deepcopy(observations)
+        observations[span['id']] = _span_observation(span, members, original_observations)
         replaced.update(span['members'])
         merged[span['id']] = span
         if clears:
             covered.extend((f"roof-{span['id']}", member['level'], member['rect']) for member in members
                            if member['level'] != span['level'])
+    if not merged:
+        return blocks, observations, covered
     return [merged.get(b['id'], b) for b in blocks if b['id'] not in replaced or b['id'] in merged], observations, covered
 
 
@@ -4546,7 +4779,8 @@ def _read_roof_blocks(build, step, reader, ticket, result):
         def porch_roof(section):
             r = section['rect']
             centre = [(r[0] + r[2]) / 2, (r[1] + r[3]) / 2]
-            return any(_inside(centre, p['polygon']) and section['plate'] <= p.get('floor', 0) + 12
+            plate = twin_roof_derive._number(section.get('plate'), math.inf)
+            return any(_inside(centre, p['polygon']) and plate <= p.get('floor', 0) + 12
                        for p in twin_plan.porches(draft))
 
         preliminary_evidence = {}
@@ -4633,16 +4867,22 @@ def _read_roof_blocks(build, step, reader, ticket, result):
             if _cache_result(build, step, ticket, result) is None:
                 return None
 
-        if not preliminary_evidence and (choices or dormer_parents or any(s.get('block') for s in protected)):
-            preliminary_evidence = {
-                b['id']: _roof_evidence(b, sections, porch_roof, photos=bool(photos)) for b in blocks}
+        if not preliminary_evidence:
+            preliminary_evidence = _block_roof_evidence(blocks, sections, porch_roof, photos=bool(photos))
         blocks, observations, covered = _merge_photo_roofs(
             blocks, observations, choices, protected, measurements, preliminary_evidence, floors=floors,
-            dormer_parents=dormer_parents)
+            dormer_parents=dormer_parents, house=house,
+            source_sections=[s for s in sections if twin_roof_derive._number(s.get('plate'), None) is not None
+                             and not porch_roof(s)
+                             and not twin_joints.section_on_porch(house, s)])
+        if measurements:
+            unresolved = twin_roof_photos.unresolved_spans(measurements, original_blocks, blocks)
+            if unresolved:
+                measurements = {**measurements, 'flags': [*measurements['flags'], *unresolved]}
         draft_levels = {new: old for old, new in reversed(list(remap.items()))}
         covered = [(sid, draft_levels.get(level, level), rect) for sid, level, rect in covered]
         if blocks is original_blocks:
-            evidence = _block_roof_evidence(blocks, sections, porch_roof, photos=bool(photos))
+            evidence = preliminary_evidence
         else:
             evidence = _merged_roof_evidence(
                 blocks, original_blocks, preliminary_evidence, sections, porch_roof, bool(photos),
@@ -4650,8 +4890,7 @@ def _read_roof_blocks(build, step, reader, ticket, result):
         legacy_coverage = []
         for section in protected:
             block_rect = section.get('block')
-            if (section.get('dormer_of') or (block_rect and
-                    max(abs(a - b) for a, b in zip(section['rect'], block_rect)) > 1)):
+            if section.get('dormer_of') or (block_rect and not choice_block(section)):
                 continue
             if not block_rect and not section.get('read_geometry'):
                 continue  # Only a legacy read section can migrate to a choice.
@@ -4678,26 +4917,30 @@ def _read_roof_blocks(build, step, reader, ticket, result):
             derived, flags = twin_roof_derive.derive_roof(blocks, observations, evidence, choices)
         else:
             derived, flags = twin_roof_derive.derive_roof(blocks, observations, evidence, choices, measurements)
+        twin_wing_roofs.extend_valleys(blocks, derived, measurements or {}, protected, choices)
         if sections and not derived:
             raise ValueError('No roof sections could be derived from the wall blocks.')
 
         protected_sources = [s for s in sections if not is_supported(s) and any(
+            not valley_extended(p, p['rect']) and
             _near_geometry({'rect': s['rect']}, p.get('read_geometry') or {'rect': p['rect']}, 'roof')
             for p in protected)]
+        porch_sections = [s for s in sections if not is_supported(s) and twin_joints.section_on_porch(house, s)]
         # Invalid read pieces remain visible as diagnostic ghosts. They must
         # not supply a footprint for new, apparently settled roofs.
         failed_sources = [s for s in sections if not is_supported(s) and any(
             not is_supported(p) and p.get('state') == 'ghost' and _near_geometry(
                 {'rect': s['rect']}, p.get('read_geometry') or {'rect': p['rect']}, 'roof')
-            for p in house['roof']['sections'])]
+            for p in house['roof']['sections']) and s not in porch_sections]
         for source in failed_sources:
-            source.update(state='ghost', why='This roof section does not meet its bearing walls within 3 ft.')
+            why = _PORCH_ROOF_NO_SUPPORT if twin_joints.section_outside_outline(house, source) else _ROOF_NO_BEARING
+            source.update(state='ghost', why=why)
         kept = [s for s in sections if is_supported(s) or s.get('src', {}).get('person') or s in protected_sources
-                or s in failed_sources or porch_roof(s)]
+                or s in failed_sources or s in porch_sections or porch_roof(s)]
         # Use the person's carrier, including its level and form. Keeping the
         # raw draft carrier here can create a second roof beside a block roof
         # whose level was assigned during derivation.
-        kept = [deepcopy(next(p for p in protected if _near_geometry(
+        kept = [deepcopy(next(p for p in protected if not valley_extended(p, p['rect']) and _near_geometry(
                     {'rect': s['rect']}, p.get('read_geometry') or {'rect': p['rect']}, 'roof')))
                 if s in protected_sources else s for s in kept]
         carriers = derived[:len(blocks)]
@@ -4850,19 +5093,20 @@ def _obtain_details(build, step, reader, ticket, progress=None):
 
             value = read(step['id'], images, context, views, legacy_views)
             fragment = value['fragment']
-            usable = bool(_stair_detail_evidence(step, stair, fragment, value, review_notes))
+            direction = {}
+            usable = bool(_stair_detail_evidence(step, stair, fragment, value, review_notes, direction) or direction)
     problems = [problem for value in replies.values() for problem in value['problems']]
     return {'fragment': fragment, 'problems': problems, 'detail_reads': replies, 'skip_detail': not usable,
             'detail_failures': failures, 'detail_notes': review_notes}
 
 
-def _stair_detail_evidence(step, stair, fragment, value, notes):
+def _stair_detail_evidence(step, stair, fragment, value, notes, direction=None):
     transform = (value['provenance'][0]['pixel_to_feet'] if value.get('coordinates') == 'pixels' else None)
     return twin_details.stair_orientation(stair, fragment, step['level'], step['upper'],
-                                         transform=transform, notes=notes)
+                                         transform=transform, notes=notes, direction=direction)
 
 
-def _drawn_walls(sheets, level):
+def _drawn_walls(sheets, level, cache_dir):
     from services import twin_drawn_walls
 
     records = []
@@ -4873,14 +5117,22 @@ def _drawn_walls(sheets, level):
         reg = twin_store.registration(source, page, level)
         if reg is None:
             continue
+        crop = sheet.get('box') or _FULL
+        key = hashlib.sha256(json.dumps((source, page, level, crop, reg), sort_keys=True).encode()).hexdigest()
+        path = cache_dir / (key + '.json')
+        if path.is_file():
+            records.append(json.loads(path.read_text(encoding='utf-8')))
+            continue
         with twin_store.master_image(source, page) as image:
-            x0, y0, x1, y1 = sheet.get('box') or _FULL
+            x0, y0, x1, y1 = crop
             box = (math.floor(x0 * image.width), math.floor(y0 * image.height),
                    math.ceil(x1 * image.width), math.ceil(y1 * image.height))
             scale = 1 / reg['scale']
-            records.append({'source': source, 'page': page, 'level': level,
-                            'rows': twin_drawn_walls.find(image, scale, box=box),
-                            'ink': twin_drawn_walls.ink_map(image, scale, box=box)})
+            record = {'source': source, 'page': page, 'level': level,
+                      'rows': twin_drawn_walls.find(image, scale, box=box),
+                      'ink': twin_drawn_walls.ink_map(image, scale, box=box)}
+        _atomic(path, record)
+        records.append(record)
     return records
 
 
@@ -4981,7 +5233,7 @@ def _obtain(build, step, reader, ticket):
             result['context'] = context
         if step['kind'] == 'draft_rooms' and step.get('level') and not result.get('error'):
             try:
-                records = _drawn_walls(sheets, step['level'])
+                records = _drawn_walls(sheets, step['level'], _root(build['id']) / 'wall-ink')
                 if records:
                     result['drawn_walls'] = records
             except Exception:
@@ -5385,6 +5637,8 @@ def _apply_drawn_walls(house, build, step, records, *, matched_wall_tombstones=(
 
     candidate = deepcopy(house)
     stones = twin_store.tombstones()
+    garage_flags = [f for f in candidate.get('flags', []) if f.get('level') == level
+                    and f.get('source') == twin_wall_check.FLAG_SOURCE and f.get('text') == twin_garage_wall.MOVED]
 
     read_traces = []
     for stone, observed in matched_wall_tombstones:
@@ -5433,10 +5687,73 @@ def _apply_drawn_walls(house, build, step, records, *, matched_wall_tombstones=(
     rows, clear = pages[0]
     report = twin_wall_check.check(candidate, level, rows, clear, step_id=step['id'],
                                    source=source, deleted=deleted, additional_sheets=pages[1:])
+    walls = {w['id']: w for w in candidate['walls']}
+
+    def deleted_garage(door, line, portion, *, original):
+        if original and _deleted(door, 'opening', candidate, build, stones):
+            return True
+        return any(stone['kind'] == 'opening' and stone['level'] == level
+                   and stone.get('building') in (None, candidate['id'])
+                   and stone.get('opening_kind') in (None, 'garage')
+                   and any({'from', 'to'} <= trace.keys()
+                           and (run := line.project(trace, .5))
+                           and (stone.get('opening_kind') == 'garage' or twin_garage_wall.size_class(run.length))
+                           and twin_garage_wall.overlap(portion, (run.lo, run.hi)) + 1e-7 >= run.length / 2
+                           for trace in (stone['geometry'], stone.get('read_geometry') or {}))
+                   for stone in stones)
+
+    def valid_garage(door):
+        floor, _ = opening_reference(candidate, walls[door['wall']], door['at'])
+        return twin_plan._opening_error(door, walls, {}, floor) is None
+
+    active_doors = {o['id']: o for o in candidate['openings'] if o['kind'] == 'garage'
+                    and not o.get('src', {}).get('person') and o.get('state') not in ('ghost', 'proposal')}
+    restored_flags = []
+    for flag in garage_flags:
+        door = active_doors.get(flag.get('piece'))
+        if door and door.get('wall') in walls:
+            trace = _geometry(door, 'opening', candidate)
+            point = [(a + b) / 2 for a, b in zip(trace['from'], trace['to'])]
+            if math.dist(point, flag['at']) <= twin_wall_check.EPS:
+                restored_flags.append(flag)
+    if restored_flags:
+        flags = candidate.setdefault('flags', [])
+        flags.extend(f for f in restored_flags if f not in flags)
+    sheets = [page_rows for page_rows, _ in pages]
+    vacated_garages = []
+    # A move can free a differently sized run for another door. Resolve
+    # those moves now so a replay cannot pick up an extra correction.
+    while vacated := twin_garage_wall.relocate(
+            candidate, level, sheets, deleted=deleted_garage, valid=valid_garage,
+            geometry=lambda door: _geometry(door, 'opening', candidate)):
+        vacated_garages.extend(vacated)
+    report['vacated_garages'] = vacated_garages
     old_ids = {wall['id'] for wall in house['walls']}
     report['split'] = any('~' in wall['id'] and wall['id'] not in old_ids for wall in candidate['walls'])
     house.update(candidate)
     return report
+
+
+def _recover_garage_windows(build, level, house, vacated):
+    """Retry only saved tile windows on the wall spans the doors left."""
+    for step in build['steps']:
+        if step['kind'] != 'draft_tiles' or step['level'] != level:
+            continue
+        path = _cache_path(build, step)
+        if not path.is_file():
+            continue
+        graph = json.loads(path.read_text(encoding='utf-8')).get('fragment', {})
+        reads = [o for o in graph.get('openings', []) if o['kind'] == 'window']
+        if not reads:
+            continue
+        perimeter = graph.get('perimeter', [])
+        traces = {w['id']: w for w in graph.get('walls', []) + perimeter}
+        openings = _tile_openings(step, reads, house, [], traces, {w['id'] for w in perimeter}, {})
+        recovered = [o for o in openings if any(twin_garage_wall.openings_overlap(o, door) for door in vacated)
+                     and not any(p.get('state') != 'ghost' and twin_garage_wall.openings_overlap(o, p)
+                                 for p in house['openings'])]
+        if recovered:
+            house['openings'] = _merge_list(house['openings'], recovered, 'opening', house, build)
 
 
 def _wall_check_receipts(build, step, result):
@@ -5467,11 +5784,25 @@ def _published_wall_check(step, receipt, read):
     return None
 
 
+def _publish_stair_headroom(build, round_step, notes):
+    current = twin_store.current()
+    house = _house(current, build)
+    if not house or not house.get('stairs'):
+        return
+    before = deepcopy((house['stairs'], house.get('flags', [])))
+    _check_stair_headroom(house, notes)
+    if before != (house['stairs'], house.get('flags', [])):
+        twin_store.update_current(lambda _: current, kind='build', step=round_step,
+                                  generation=build['generation'], cost=build['cost'])
+
+
 def _settle(build, step, result, decision=None):
     """Merge against the latest round while LIFECYCLE and the module lock are held."""
     fragment, crop = result['fragment'], result.get('crop')
     kind = step['kind']
     round_step = {'id': step['id'], 'label': step['label']}
+    pending_stairs = any(s is not step and s['kind'] == 'stair_detail' and s['status'] != 'done'
+                         for s in build['steps'])
     wall_check_receipt = None
     if kind == 'draft_rooms' and result.get('drawn_walls'):
         previous_check = None
@@ -5502,6 +5833,12 @@ def _settle(build, step, result, decision=None):
             r.get('skipped') for r in result['detail_reads'].values())
         for note in result.get('detail_notes', []):
             _event(build, 'log', step=step['id'], text=note)
+        if kind == 'stair_detail' and not pending_stairs:
+            notes = []
+            _publish_stair_headroom(build, round_step, notes)
+            for note in notes:
+                if not any(e.get('text') == note for e in build['events']):
+                    _event(build, 'log', step=step['id'], text=note)
         _event(build, 'log', step=step['id'], text=(
             'Skipped missing optional detail recordings.' if missing else
             'The detail crops supplied no usable changes.'))
@@ -5617,15 +5954,22 @@ def _settle(build, step, result, decision=None):
             _merge_tile_graph(build, step, fragment, house, notes)
         elif kind == 'stair_detail':
             stair = next((s for s in house['stairs'] if s['id'] == step['stair']), None)
-            if stair and not stair.get('src', {}).get('person'):
+            if stair and not stair.get('src', {}).get('person') and len(stair.get('path') or ()) <= 2:
+                _read_flight_direction(stair)
                 value = result['detail_reads'].get(step['id'], {})
-                evidence = _stair_detail_evidence(step, stair, fragment, value, notes)
+                direction = {}
+                evidence = _stair_detail_evidence(step, stair, fragment, value, None, direction)
+                before = stair['from']
                 if evidence:
-                    before = stair['from']
                     _orient_read_stair(stair, evidence['up_end'], evidence['arrives_at'], notes, step['id'])
                     if stair['from'] != before:
                         x, y = evidence['arrives_at']
                         notes.append(f"Stair detail reversed stair {stair['id']} (upper landing at {x:g}, {y:g} ft).")
+                if direction:
+                    top, bottom = ('to', 'from') if stair['from'] == before else ('from', 'to')
+                    stair['direction_read'] = {'top': stair['to'], 'top_score': direction.get(top, 0),
+                                               'bottom_score': direction.get(bottom, 0)}
+                if evidence:
                     settled.append(stair)
         elif kind == 'shell':
             shell = deepcopy(fragment)
@@ -5882,6 +6226,10 @@ def _settle(build, step, result, decision=None):
         merged_walls = set()
         wall_check_removed = set()
         if target is not None:
+            if kind == 'stair_detail' and not pending_stairs:
+                _check_stair_headroom(target, notes)
+                if settled:
+                    settled[:] = [s for s in target['stairs'] if s['id'] == step['stair']]
             if kind == 'draft_tiles':
                 notes.extend(twin_joints.snap(target, fixed_walls=[
                     w['id'] for w in target['walls'] if w.get('src', {}).get('step') != step['id']],
@@ -5899,6 +6247,8 @@ def _settle(build, step, result, decision=None):
                         logger.info('Could not check the walls drawn for %s', step['label'], exc_info=True)
                     else:
                         if report:
+                            if report['vacated_garages']:
+                                _recover_garage_windows(build, step['level'], target, report['vacated_garages'])
                             if report['split'] and wall_check_receipt:
                                 round_step.update(wall_check_receipt=wall_check_receipt,
                                                   wall_check_read=wall_check_read,
@@ -6011,6 +6361,8 @@ def _settle(build, step, result, decision=None):
         if kind == 'draft':
             floor_plans = _register_draft(result, published)
             _sync_detail_steps(build, published, floor_plans, notes)
+            if not any(s['kind'] == 'stair_detail' and s['status'] != 'done' for s in build['steps']):
+                _publish_stair_headroom(build, round_step, notes)
     if kind in ('outline', 'registration', 'plot') and not is_lot:
         reg = decision.get('registration', build['pause']['registration']) if kind != 'plot' else build['pause']['registration']
         if 'registration' in decision:
@@ -6023,7 +6375,8 @@ def _settle(build, step, result, decision=None):
     step.pop('replay', None)
     step.pop('removed_steps', None)
     for note in notes:
-        _event(build, 'log', step=step['id'], text=note)
+        if not note.startswith('Review stairs ') or not any(e.get('text') == note for e in build['events']):
+            _event(build, 'log', step=step['id'], text=note)
     for ghost in {p['id']: p for p in ghosts}.values():
         _ghost(build, step, ghost, ghost.get('why', ''))
     _event(build, 'settled', step=step['id'], pieces=settled)
