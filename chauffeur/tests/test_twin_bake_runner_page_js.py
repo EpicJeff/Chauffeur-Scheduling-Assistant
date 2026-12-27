@@ -740,6 +740,7 @@ function bakedHarness(options = {}) {
    }
    if (init.method === 'PUT') {
      if (putLosses-- > 0) {
+       now += options.putTime ?? 0;
        if (!putLosses && options.lastPutStored) received = true;
        throw new TypeError('lost');
      }
@@ -865,6 +866,9 @@ await test('finished light recovers a lost declaration and repeated losses on th
    assert.equal(h.finish().bakedKey, h.bakedKey);
    assert.ok(h.now() < 60000);
  }
+ const slow = bakedHarness({putLosses:1, putTime:100000});
+ await slow.runner.step();
+ assert.equal(slow.finish().bakedKey, slow.bakedKey);
  const offline = bakedHarness({putLosses:100});
  await offline.runner.step();
  assert.match(offline.finish().error, /local bake bridge/);

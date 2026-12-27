@@ -49,7 +49,7 @@ def check_layout_version():
         digest.update(name.encode() + b'\0' + (twin / name).read_text(encoding='utf-8').encode() + b'\0')
     layout = (twin / 'baked/layout.js').read_text(encoding='utf-8')
     version = layout.split("export const BAKED_LAYOUT_VERSION = '", 1)[1].split("'", 1)[0]
-    pinned = {'continuous-receivers-v1': '09348a96be9a19ad22af4fbdaae5cd6d869cf1504335b2ccbfa90b765ea0f220'}
+    pinned = {'continuous-receivers-v1': 'ea3b94922d16452965b62fa37cb4e81e26421e4536b7cdf62820a61b4b7ffb5d'}
     assert pinned.get(version) == digest.hexdigest(), (
         'Layout inputs changed. If the result can change, raise BAKED_LAYOUT_VERSION in baked/layout.js '
         'and pin the new digest. For a behavior-preserving edit, refresh the digest for the current version.'
@@ -116,7 +116,7 @@ assert.notEqual(atlas.key, old.key());
 const repeat = bakedAtlas(openPlan(), plan);
 assert.equal(repeat.key, atlas.key);
 assert.deepEqual(repeat.room.charts.map(c => [c.key, c.rect]), atlas.room.charts.map(c => [c.key, c.rect]));
-const {captureBakedReceivers, loadBakedAtlas, releaseBakedAtlas, saveBakedAtlas} = await baked('layout');
+const {captureBakedReceivers, loadBakedAtlas, releaseBakedAtlas, saveBakedAtlas, storedLayoutKey} = await baked('layout');
 const {decodeAtlas, encodeAtlas, geometryData} = await import(file('static/twin/bake/atlas_transport.js'));
 function storedFixture() {
     const root = openPlan(), first = root.children[0], second = first.clone();
@@ -133,10 +133,11 @@ function storedFixture() {
 const storedRoot = storedFixture(), receivers = await captureBakedReceivers(storedRoot);
 let started = performance.now();
 assert.ok([...receivers.values()].some(group => group.length === 2));
-const stored = bakedAtlas(storedRoot, plan);
+const storedAtlas = bakedAtlas(storedRoot, plan);
+const stored = {key: storedLayoutKey(storedAtlas, receivers), room: storedAtlas.room};
 console.log('Synthetic layout build', Math.round(performance.now() - started), 'ms');
 let cachePath, container;
-await saveBakedAtlas(stored, receivers, async (path, init) => {
+await saveBakedAtlas(storedAtlas, receivers, async (path, init) => {
     assert.equal(path, 'api/house/atlases/baked-' + stored.key);
     assert.equal(init.method, 'PUT');
     cachePath = path; container = init.body;
@@ -162,8 +163,16 @@ assert.deepEqual(await loadBakedAtlas(secondViewer, stored.key, {api}), hit);
 for (const [i, mesh] of hitRoot.children.entries()) {
     const first = mesh.geometry.getAttribute('uv3'), second = secondViewer.children[i].geometry.getAttribute('uv3');
     assert.notEqual(first, second);
-    assert.equal(first.array, second.array);
+    assert.notEqual(first.array, second.array);
 }
+// A drag writes into the drawn arrays. The kept layout stays as it was stored.
+const dragged = storedFixture();
+await loadBakedAtlas(dragged, stored.key, {api});
+for (const {geometry} of dragged.children) for (const attr of [...Object.values(geometry.attributes), geometry.index])
+    attr?.array.fill(0);
+const afterDrag = storedFixture();
+assert.deepEqual(await loadBakedAtlas(afterDrag, stored.key, {api}), hit);
+assert.deepEqual(geometryOf(afterDrag), geometryOf(storedRoot));
 assert.deepEqual(await loadBakedAtlas(hitRoot, stored.key, {api}), hit);
 assert.deepEqual(await loadBakedAtlas(storedRoot, stored.key, {api}), hit);
 const lampRoot = storedFixture();
@@ -241,9 +250,11 @@ const saveWarning = 'The light layout could not be stored, so viewers cannot sho
 for (const [statuses, expected] of [[[503, 200], ''], [[413, 503], saveWarning], [[401], 401], [[0], 'AbortError']]) {
     const root = openPlan(), control = new AbortController();
     const mounted = {root: () => root, view: {holdDrawing() {}}, message: () => ''};
+    const paths = [];
     let attempts = 0;
     const run = exportBakedHouse(mounted, {plan, live: {}}, async (path, {method}) => {
         assert.match(path, /\/baked-/);
+        paths.push(path);
         assert.equal(method, 'PUT');
         const status = statuses[attempts++];
         assert.ok(status !== undefined);
@@ -254,7 +265,8 @@ for (const [statuses, expected] of [[[503, 200], ''], [[413, 503], saveWarning],
     else if (expected === 'AbortError') await assert.rejects(run, {name: 'AbortError'});
     else {
         const {files, message} = await run;
-        assert.ok(files['scene.json'].length);
+        const {layout} = JSON.parse(new TextDecoder().decode(files['scene.json']));
+        assert.deepEqual(new Set(paths), new Set(['api/house/atlases/baked-' + layout]));
         assert.equal(message, expected);
     }
     assert.equal(attempts, statuses.length);
@@ -633,7 +645,7 @@ SCRIPT = r"""
 const {readPoints} = await baked('point_reader');
 const {buildTwin} = await import(file('static/twin/twin_generator.js'));
 const {buildAtlas} = await import(file('static/twin/bake/atlas.js'));
-const {BAKED_ROOM, bakedAtlas, captureBakedReceivers, layoutReport, loadBakedAtlas, saveBakedAtlas} = await baked('layout');
+const {BAKED_ROOM, bakedAtlas, captureBakedReceivers, layoutReport, loadBakedAtlas, releaseBakedAtlas, saveBakedAtlas, storedLayoutKey} = await baked('layout');
 const {authoredGeometry} = await import(file('static/twin/bake/geometry_key.js'));
 const {authoredBakeGeometry, registerBakeSource} = await import(file('static/twin/bake/source.js'));
 const {geometryData} = await import(file('static/twin/bake/atlas_transport.js'));
@@ -655,6 +667,7 @@ assert.ok(saved.size);
 const receivers = await captureBakedReceivers(demo.root);
 let started = performance.now();
 const atlas = bakedAtlas(demo.root, input.plan);
+const layoutKey = storedLayoutKey(atlas, receivers);
 console.log('Demo layout build', Math.round(performance.now() - started), 'ms');
 const files = new Map(), seen = [];
 const upload = async (path, {body}) => {
@@ -672,7 +685,7 @@ await cachedDemo.ready;
 const unexpectedSource = () => { throw new Error('Viewer called bakeSource'); };
 registerBakeSource(cachedDemo.root, unexpectedSource, {makeCanonical: unexpectedSource});
 started = performance.now();
-const fromStore = await loadBakedAtlas(cachedDemo.root, atlas.key, {api: download});
+const fromStore = await loadBakedAtlas(cachedDemo.root, layoutKey, {api: download});
 console.log('Demo stored layout load', Math.round(performance.now() - started), 'ms');
 const lightingOf = root => {
     const rows = [];
@@ -684,10 +697,10 @@ const lightingOf = root => {
     });
     return rows;
 };
-assert.equal(fromStore.key, atlas.key);
+assert.equal(fromStore.key, layoutKey);
 assert.deepEqual(fromStore.missing, []);
 assert.deepEqual(lightingOf(cachedDemo.root), lightingOf(demo.root));
-assert.deepEqual(await loadBakedAtlas(cachedDemo.root, atlas.key, {api: download}), fromStore);
+assert.deepEqual(await loadBakedAtlas(cachedDemo.root, layoutKey, {api: download}), fromStore);
 const lampDemo = buildTwin(input.plan, input.kit, 'low');
 await lampDemo.ready;
 const lampReceivers = await captureBakedReceivers(lampDemo.root);
@@ -696,7 +709,7 @@ const lampAfter = await captureBakedReceivers(lampDemo.root);
 const withoutOriginal = [...lampAfter].filter(([id]) => !lampReceivers.has(id)).flatMap(([, group]) => group);
 assert.ok(withoutOriginal.every(({mesh}) => !authoredBakeGeometry(mesh.geometry)));
 const expectedMissing = withoutOriginal.map(({mesh}) => ({name:mesh.name, vertices:mesh.geometry.attributes.position.count}));
-assert.deepEqual(await loadBakedAtlas(lampDemo.root, atlas.key, {api: download}), {...fromStore, missing:expectedMissing});
+assert.deepEqual(await loadBakedAtlas(lampDemo.root, layoutKey, {api: download}), {...fromStore, missing:expectedMissing});
 for (const {mesh} of withoutOriginal) for (const attr of attrs) assert.equal(mesh.geometry.attributes[attr], undefined);
 const draft = structuredClone(input.plan);
 draft.buildings[0].fireplaces[0].width_ft += 1;
@@ -706,16 +719,34 @@ await draftBake.ready;
 const draftReceivers = await captureBakedReceivers(draftBake.root);
 const draftAtlas = bakedAtlas(draftBake.root, draft);
 assert.notEqual(draftAtlas.key, atlas.key);
+const draftKey = storedLayoutKey(draftAtlas, draftReceivers);
 await saveBakedAtlas(draftAtlas, draftReceivers, upload);
 assert.equal(files.size, 2);
 const draftViewer = buildTwin(draft, input.kit, 'low');
 await draftViewer.ready;
-assert.deepEqual(await loadBakedAtlas(draftViewer.root, draftAtlas.key, {api: download}),
-    {...fromStore, key:draftAtlas.key, pages:draftAtlas.room.pages});
+assert.deepEqual(await loadBakedAtlas(draftViewer.root, draftKey, {api: download}),
+    {...fromStore, key:draftKey, pages:draftAtlas.room.pages});
 assert.deepEqual(lightingOf(draftViewer.root), lightingOf(draftBake.root));
-assert.deepEqual(await loadBakedAtlas(cachedDemo.root, atlas.key, {api: download}), fromStore);
+assert.deepEqual(await loadBakedAtlas(cachedDemo.root, layoutKey, {api: download}), fromStore);
 assert.deepEqual(lightingOf(cachedDemo.root), lightingOf(demo.root));
-assert.deepEqual(seen, [atlas.key, draftAtlas.key, atlas.key].map(key => 'api/house/atlases/baked-' + key));
+assert.deepEqual(seen, [layoutKey, draftKey, layoutKey].map(key => 'api/house/atlases/baked-' + key));
+// A brick wall in one room keeps the charts but batches the walls differently.
+const finish = structuredClone(input.plan);
+finish.buildings[0].rooms[0].wall_material = {id: 'brick'};
+const finishBake = buildTwin(finish, input.kit, 'low');
+await finishBake.ready;
+const finishReceivers = await captureBakedReceivers(finishBake.root);
+const finishAtlas = bakedAtlas(finishBake.root, finish), finishKey = storedLayoutKey(finishAtlas, finishReceivers);
+assert.equal(finishAtlas.key, atlas.key);
+assert.notEqual(finishKey, layoutKey);
+await saveBakedAtlas(finishAtlas, finishReceivers, upload);
+assert.equal(files.size, 3);
+for (const [plan, key] of [[input.plan, layoutKey], [finish, finishKey]]) {
+    releaseBakedAtlas();
+    const viewer = buildTwin(plan, input.kit, 'low');
+    await viewer.ready;
+    assert.deepEqual(await loadBakedAtlas(viewer.root, key, {api: download}), {...fromStore, key});
+}
 const report = layoutReport(atlas);
 const desk = buildTwin(input.plan, input.kit, 'high');
 await desk.ready;

@@ -5,7 +5,7 @@ import {joinBakedCharts} from './chart_seams.js';
 import {viewingWallKind} from './receiver_planes.js';
 import {withAuthoredMaterials} from '../bake/source.js';
 import {trackBakedGeometry} from './stored_layout.js';
-export {captureBakedReceivers, loadBakedAtlas, releaseBakedAtlas, saveBakedAtlas} from './stored_layout.js';
+export {captureBakedReceivers, loadBakedAtlas, releaseBakedAtlas, saveBakedAtlas, storedLayoutKey} from './stored_layout.js';
 
 export const BAKED_ROOM = Object.freeze({density: 4, page: 1024, gutter: 2});
 

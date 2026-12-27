@@ -42,14 +42,14 @@ export function localBakeBridge(storage, fetch) {
 }
 
 export async function exportBakedHouse(mounted, house, api, signal) {
-    const [{bakedAtlas, captureBakedReceivers, saveBakedAtlas, BAKED_ROOM}, {modelCopies, placePoints}, {exportScene}, {bakeLights}] =
+    const [{bakedAtlas, captureBakedReceivers, saveBakedAtlas, storedLayoutKey, BAKED_ROOM}, {modelCopies, placePoints}, {exportScene}, {bakeLights}] =
         await Promise.all([import('./layout.js'), import('./model_points.js'), import('./scene_export.js'), import('../bake/runtime.js')]);
     const {view} = mounted, {plan} = house, root = mounted.root();
     const pause = async () => { await wait(0); signal.throwIfAborted(); };
     signal.throwIfAborted();
     view.holdDrawing();
     const receivers = await captureBakedReceivers(root, {signal});
-    const atlas = bakedAtlas(root, plan);
+    const atlas = bakedAtlas(root, plan), layout = storedLayoutKey(atlas, receivers);
     let layoutWarning = '';
     for (let attempt = 0; attempt < 2; attempt++) {
         try {
@@ -65,7 +65,7 @@ export async function exportBakedHouse(mounted, house, api, signal) {
     receivers.clear();
     const copies = await modelCopies(root, plan, {pause});
     const points = placePoints(copies, BAKED_ROOM);
-    const {scene, buffers, pointFile} = await exportScene({root, atlas, copies, points, plan, site: house.site,
+    const {scene, buffers, pointFile} = await exportScene({root, atlas, layout, copies, points, plan, site: house.site,
         lamps: bakeLights(house.live, root, plan), renderer: view.renderer3, pause});
     const files = {
         'scene.json': new TextEncoder().encode(JSON.stringify(scene)),
@@ -86,12 +86,14 @@ export async function runBakedJob({bridge, job, resumed, report, signal, beginCo
         phase: 'baked:' + name, done: state.done ?? 0, total: state.total ?? 0,
     });
     async function recover(request) {
-        const started = now();
-        let waited = 0;
+        // A large file may take longer than this by itself, so the time counts
+        // from the first loss.
+        let started, waited = 0;
         for (;;) {
             signal.throwIfAborted();
             try { return await request(); }
             catch (error) {
+                started ??= now();
                 const remaining = 60000 - Math.max(waited, now() - started);
                 if (!error.connectionLost || remaining <= 0) throw error;
                 const delay = Math.min(2000, remaining);

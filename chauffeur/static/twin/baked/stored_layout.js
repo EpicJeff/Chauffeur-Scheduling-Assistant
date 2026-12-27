@@ -107,8 +107,16 @@ function sameGeometry(before, after) {
         });
 }
 
+/** Name a stored layout after its charts and the meshes it was made for. A finish
+ *  can change how walls are batched without changing the charts. */
+export function storedLayoutKey(atlas, receivers) {
+    const hash = fingerprint();
+    hash.add(JSON.stringify([VERSION, atlas.key, [...receivers].map(([id, group]) => [id, group.length]).sort()]));
+    return hash.key();
+}
+
 export async function saveBakedAtlas(atlas, receivers, api, {signal} = {}) {
-    const records = {}, pause = makePause(signal);
+    const records = {}, key = storedLayoutKey(atlas, receivers), pause = makePause(signal);
     for (const [id, group] of receivers) {
         const rows = [];
         for (const {mesh, geometry: before, authored, remembered} of group) {
@@ -126,8 +134,8 @@ export async function saveBakedAtlas(atlas, receivers, api, {signal} = {}) {
         }
         records[id] = rows.every(row => sameRecord(row, rows[0])) ? {shared: rows[0]} : rows;
     }
-    const body = await encodeAtlas({version: VERSION, key: atlas.key, pages: atlas.room.pages, page: BAKED_ROOM.page, records}, {signal});
-    const response = await api(address(atlas.key), {method: 'PUT', body, signal,
+    const body = await encodeAtlas({version: VERSION, key, pages: atlas.room.pages, page: BAKED_ROOM.page, records}, {signal});
+    const response = await api(address(key), {method: 'PUT', body, signal,
         headers: {'Content-Type': 'application/octet-stream'}});
     if (!response.ok) throw Object.assign(new Error(`Could not save the finished light layout (HTTP ${response.status}).`),
         {status: response.status});
@@ -230,9 +238,9 @@ export async function loadBakedAtlas(root, layoutKey, {signal, api = (path, init
             if (!row) {
                 apply = markMissing;
             } else if (row.geometry) {
-                // Geometry wrappers own their own metadata. Layout buffers are
-                // read-only and can be used directly by each wrapper.
-                const replacement = geometryFrom({...row.geometry, userData: structuredClone(row.geometry.userData)});
+                // Dragging and hiding pieces write into a mesh's arrays, so
+                // the kept layout must not share them.
+                const replacement = geometryFrom(structuredClone(row.geometry));
                 replacement.name = row.name;
                 const ranges = row.meshRanges === true ? replacement.userData.snapRanges : structuredClone(row.meshRanges);
                 apply = () => replace(replacement, ranges);
@@ -243,13 +251,13 @@ export async function loadBakedAtlas(root, layoutKey, {signal, api = (path, init
                     return null;
                 }
                 const attrs = Object.entries(fields).map(([name, size]) =>
-                    [name, new BufferAttribute(row.attributes[name], size)]);
+                    [name, new BufferAttribute(row.attributes[name].slice(), size)]);
                 const ranges = geometry.userData.snapRanges ?? mesh.userData.snapRanges;
                 if (remembered || authored) {
                     if (receiverShape({geometry, ranges}).key === shape.key) {
                         apply = () => { for (const [name, attr] of attrs) geometry.setAttribute(name, attr); };
                     } else if (authored) {
-                        const raw = geometryData(authored.geometry, false);
+                        const raw = geometryData(authored.geometry);
                         const replacement = geometryFrom({...raw, userData: structuredClone(raw.userData)});
                         replacement.name = authored.geometry.name;
                         for (const [name, attr] of attrs) replacement.setAttribute(name, attr);

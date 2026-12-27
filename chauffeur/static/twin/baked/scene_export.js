@@ -345,7 +345,7 @@ export async function coincidentCutouts(earlier, candidates, pause) {
 
 // Build bakedAtlas first, then modelCopies and placePoints. The atlas marks
 // charted faces so modelCopies only assigns points to the remaining faces.
-export async function exportScene({root, atlas, copies, points, lamps, plan, site = plan.site,
+export async function exportScene({root, atlas, layout = atlas.key, copies, points, lamps, plan, site = plan.site,
     renderer, textureAverage: readAverage = textureAverage, readMask = textureMask, pause = async () => {}}) {
     root.updateWorldMatrix(true, true);
     atlas.sourceRoot?.updateWorldMatrix(true, true);
@@ -730,7 +730,6 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
     if (mats.length > fillBlockers.first) groups.push(fillBlockers);
     groups.forEach((group, i) => { group.count = (groups[i + 1]?.first ?? mats.length) - group.first; });
 
-    const layout = atlas.key;
     const sortedLamps = lampRows(plan, lamps);
     const suns = sunDirections(site);
     const hash = fingerprint();
