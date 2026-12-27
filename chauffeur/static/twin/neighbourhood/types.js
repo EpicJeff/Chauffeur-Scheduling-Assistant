@@ -48,28 +48,71 @@ function intersection(subject,clip) {
   }
   return p.length>=3?area(p):0;
 }
+function fitTarget(outline) {
+  return {outline, box:bounds(outline), triangles:triangles(outline), area:area(outline)};
+}
+
+function fitOrientation(target, type, rotation, mirror, best=null) {
+  const {outline:p,box}=target,q=type.record.outline,b=bounds(q);
+  const initial=[clamp((box[2]-box[0])/(b[2]-b[0])),clamp((box[3]-box[1])/(b[3]-b[1]))];
+  // Overlap of orthogonal outlines is piecewise bilinear between these
+  // alignments. Own templates have already stretched their elastic zones.
+  const flip=mirror?-1:1;
+  const candidates=axis=>type.own&&type.spec?.template?[1]:[...new Set([initial[axis],.9,1,1.1,
+    ...p.flatMap(v=>q.map(w=>v[axis]/(w[axis]*(axis===0?flip:1))))].filter(v=>Number.isFinite(v)&&v>=.9&&v<=1.1))];
+  for(const sx of candidates(0))for(const sy of candidates(1)){
+    const shape=q.map(([x,y])=>[x*sx*flip,y*sy]),ts=triangles(shape);
+    const overlap=target.triangles.reduce((sum,a)=>sum+ts.reduce((n,b)=>n+intersection(a,b),0),0);
+    const error=Math.max(0,(target.area+area(shape)-2*overlap)/target.area);
+    if(!best||error<best.error-1e-9)best={type:type.id,rotation,scale:[sx,sy],mirror,error};
+  }
+  return best;
+}
+
 export function fitHouse(record, types) {
-  const f=frame(record),p=f.outline,box=bounds(p),target=triangles(p),targetArea=area(p);
+  const f=frame(record),p=f.outline,target=fitTarget(p);
   const exact=types.find(t=>t.record.outline.length===p.length&&t.record.outline.every((v,i)=>v.every((n,k)=>Math.abs(n-p[i][k])<1e-6)));
   if(exact)return {type:exact.id,rotation:f.angle,scale:[1,1],mirror:false,error:0};
   let best=null;
-  for(const type of types){
-    const q=type.record.outline,b=bounds(q),initial=[clamp((box[2]-box[0])/(b[2]-b[0])),clamp((box[3]-box[1])/(b[3]-b[1]))];
-    for(const mirror of [false,true]){
-      // For front-aligned orthogonal outlines, overlap is piecewise bilinear
-      // between vertex alignments, so an optimum lies on these scale breaks.
-      // Own template plans have already stretched; keep their rigid details unscaled.
-      const candidates=axis=>type.own&&type.spec?.template?[1]:[...new Set([initial[axis],.9,1,1.1,...p.flatMap(v=>q.map(w=>v[axis]/(w[axis]*(axis===0&&mirror?-1:1)))).filter(v=>Number.isFinite(v)&&v>=.9&&v<=1.1)])];
-      for(const sx of candidates(0))for(const sy of candidates(1)){
-      const scale=[sx,sy];
-      const shape=q.map(([x,y])=>[x*scale[0]*(mirror?-1:1),y*scale[1]]),ts=triangles(shape);
-      const overlap=target.reduce((sum,a)=>sum+ts.reduce((n,b)=>n+intersection(a,b),0),0);
-      const error=Math.max(0,(targetArea+area(shape)-2*overlap)/targetArea);
-      if(!best||error<best.error-1e-9)best={type:type.id,rotation:f.angle,scale,mirror,error};
-      }
-    }
-  }
+  for(const type of types)for(const mirror of [false,true])best=fitOrientation(target,type,f.angle,mirror,best);
   return best;
+}
+
+function garageFront(type) {
+  if(!type.spec.template){
+    const garage=type.spec.garage;
+    if(!garage)return null;
+    const [left,front,right]=type.spec.parts[garage.part??0].rect;
+    return [(left+right)/2,front];
+  }
+  if(!type.template.plan.buildings[0].openings?.some(o=>o.kind==='garage'))return null;
+  // Use the same stretched, option-pruned openings that are sent to the baker.
+  const {walls,openings}=typePlan(type).buildings[0];
+  const doors=openings.filter(o=>o.kind==='garage');
+  if(!doors.length)return null;
+  let x=0,y=0;
+  for(const door of doors){
+    const wall=walls.find(w=>w.id===door.wall);
+    if(!wall)return null;
+    const dx=wall.to[0]-wall.from[0],dy=wall.to[1]-wall.from[1],t=door.at/Math.hypot(dx,dy);
+    x+=wall.from[0]+t*dx;
+    y+=wall.from[1]+t*dy;
+  }
+  return [x/doors.length,y/doors.length];
+}
+
+function downhillFit(fit, type, lotFrame, garage, height) {
+  if(!garage||Math.abs(garage[0])<=2)return fit;
+  const other=fitOrientation(fitTarget(lotFrame.outline),type,fit.rotation,!fit.mirror);
+  if(Math.abs(fit.error-other.error)>.05)return fit.error>other.error?other:fit;
+  const c=Math.cos(fit.rotation),s=Math.sin(fit.rotation),[ox,oy]=lotFrame.origin;
+  const sample=({scale,mirror})=>{
+    const x=garage[0]*scale[0]*(mirror?-1:1),y=garage[1]*scale[1];
+    // Batch rotates (x, height, -y) around Three's positive Y axis.
+    return height(ox+c*x-s*y,oy+s*x+c*y);
+  };
+  const current=sample(fit),alternate=sample(other);
+  return Number.isFinite(current)&&Number.isFinite(alternate)&&current-alternate>=1?other:fit;
 }
 
 export function palette(record, spec) {
@@ -141,7 +184,7 @@ function signature(r,s) {
 }
 const median=rows=>[...rows].sort((a,b)=>area(a.record.outline)-area(b.record.outline)||a.record.id.localeCompare(b.record.id))[Math.floor(rows.length/2)];
 
-export function houseTypes(records,{kits=new Map(),templates=new Map(),mix=[],tier='high',distance=null,seed=0,near=12}={}) {
+export function houseTypes(records,{kits=new Map(),templates=new Map(),mix=[],tier='high',distance=null,seed=0,near=12,height=null}={}) {
   const cap=tier==='low'?8:16;
   distance??=r=>Math.hypot(...frame(r).origin);
   let dropped_specs=0;
@@ -195,17 +238,24 @@ export function houseTypes(records,{kits=new Map(),templates=new Map(),mix=[],ti
     }
     return type;};
   const types=[...nearest.map(r=>make([r],true)),...clusters.map(rs=>make(rs,false))],assign={},used=new Map(),typeById=new Map(types.map(t=>[t.id,t]));
+  const garages=new Map();
   for(const row of rows){
     const candidates=own.has(row.record.id)?types.filter(t=>t.own&&t.record.id===row.record.id)
       :types.filter(t=>!t.own&&t.spec.kit===row.spec.kit);
     const matching=candidates.filter(t=>t.spec.template===row.spec.template);
     const sameClass=candidates.filter(t=>!!t.spec.template===!!row.spec.template);
-    const fit=fitHouse(row.original,matching.length?matching:sameClass.length?sameClass:candidates.length?candidates:types.filter(t=>!t.own));if(!fit)continue;
+    let fit=fitHouse(row.original,matching.length?matching:sameClass.length?sameClass:candidates.length?candidates:types.filter(t=>!t.own));if(!fit)continue;
+    const f=frame(row.original);
+    if(height){
+      const type=typeById.get(fit.type);
+      if(!garages.has(type))garages.set(type,garageFront(type));
+      fit=downhillFit(fit,type,f,garages.get(type),height);
+    }
     const colors=palette(row.original,row.spec);
     const taken=used.get(fit.type)||new Set(),base=parseInt(colors.wall.slice(1),16);let nonce=0;
     while(taken.has(JSON.stringify(colors)))colors.wall='#'+((base+(++nonce))&0xffffff).toString(16).padStart(6,'0');
     taken.add(JSON.stringify(colors));used.set(fit.type,taken);
-    assign[row.record.id]={...fit,position:frame(row.original).origin,palette:colors};
+    assign[row.record.id]={...fit,position:f.origin,palette:colors};
     // Lot counters describe the assigned type, including fits after eviction.
     if(typeById.get(fit.type).spec.template)template_lots++;else fallback_lots++;
   }

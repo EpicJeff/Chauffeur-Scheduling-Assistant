@@ -222,7 +222,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       d.activeShells=visible.map(r=>r.house);
     }
   }
-  let shellsKey=null,builtPayload=null,builtStyle=null;
+  let shellsKey=null,builtPayload=null,builtStyle=null,builtGrade=null;
   function release(objects,keep=[]) {
     const geometries=new Set(keep.map(o=>o.geometry)),keptMaterials=new Set([...keep.map(o=>o.material),...[...materials.values()].map(v=>v.material)]);
     for(const o of objects) {
@@ -255,6 +255,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     return JSON.stringify([stage.centre,stage.radius,tier,rect,perimeter]);
   }
   const styleKey=data=>JSON.stringify([[...(loadedKits?.kits.keys()||[])],data?.mix??null,data?.seed??0]);
+  const gradeKey=()=>JSON.stringify([plan.site?.terraces,plan.site?.grade_marks]);
   function buildKey(shells=shellKey(),data=payload) {return JSON.stringify([shells,plan.site?.terraces,plan.site?.grade_marks,lawnColour(getLawnMaterial()),styleKey(data)]);}
   async function build() {
     const started=performance.now(),version=++epoch,buildPlan=plan,buildStage={centre:[...stage.centre],radius:stage.radius},data=payload,rect=yardRect(buildPlan);
@@ -262,7 +263,9 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     if(!rect){const attached=!!group.parent;clear();if(attached)onChange(handle);return false;}
     const nextShellsKey=shellKey(),nextKey=buildKey(nextShellsKey);
     if(key===nextKey&&builtPayload===data&&group.parent&&typesComplete&&!kitsRetryDue())return true;
-    const reuse=typesComplete&&!kitsRetryDue()&&builtPayload===data&&shellsKey===nextShellsKey&&builtStyle===styleKey(data)
+    // Garage samples may fall between the quantised perimeter samples.
+    const nextGrade=gradeKey();
+    const reuse=(!typeBatches||builtGrade===nextGrade)&&typesComplete&&!kitsRetryDue()&&builtPayload===data&&shellsKey===nextShellsKey&&builtStyle===styleKey(data)
       ? group.children.filter(o=>o.name.startsWith('neighbourhood-house-')||['neighbourhood-shrubs','neighbourhood-woods'].includes(o.name)) : [];
     const local=tag(new THREE.Group());
     const measured={longestStepMs:0,firstViewMs:0,shellsMs:0};
@@ -352,7 +355,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       sweep();
       group.visible=!hidden;if(!hiddenDepth)scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=data;
       measured.shellsMs=performance.now()-started;metrics=measured;
-      builtStyle=styleKey(data);
+      builtStyle=styleKey(data);builtGrade=nextGrade;
       typesComplete=!kit||tier==='low'||!!reuse.length||!records.length;
       onChange(handle); // Every house has a shell before any type starts.
       if(!typesComplete) {
@@ -377,7 +380,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           const mix=validMix.length?validMix:defaultMix(loadedKits.kits);
           await wait();if(!current())return false;
           const recordDistance=r=>distance({position:housePosition(r)});
-          selected=step(()=>houseTypes(records,{kits:loadedKits.kits,templates:loadedKits.templates,mix,tier,distance:recordDistance,seed:data.seed??0,near:NEAR_MAX}));
+          selected=step(()=>houseTypes(records,{kits:loadedKits.kits,templates:loadedKits.templates,mix,tier,distance:recordDistance,seed:data.seed??0,near:NEAR_MAX,height:h}));
           measured.dropped_specs=selected.dropped_specs;
           measured.template_lots=selected.template_lots;
           measured.fallback_lots=selected.fallback_lots;

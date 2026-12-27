@@ -201,6 +201,28 @@ await check('gesture pauses builders and reload retains the old group until adop
  assert.deepEqual(v.group.children,old);assert.equal(v.group.parent,scene);
  active=false;assert.equal(await pending,true);assert.equal(builds,2);assert.notEqual(v.group.children[0],old[0]);v.dispose();
 });
+
+await check('a grade edit between perimeter samples refreshes the garage orientation',async()=>{
+ const p=structuredClone(plan),d=fixture();
+ const t=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/raised_ranch_b.json'));
+ d.mix=[{kit:'raised_ranch',weight:1}];d.cover=[];d.roads=[];
+ d.ground.heights_b64=Buffer.alloc(201*201*2).toString('base64');
+ const lot=house(0,-48,'gable',0,t.frontage_ft,t.depth_ft);
+ lot.outline=t.plan.buildings[0].footprint.map(([x,y])=>[x,y-48]);d.houses=[lot];
+ const rect=yardRect(p),step=(rect[2]-rect[0])/Math.ceil((rect[2]-rect[0])/6);
+ const edgeHeight=(x,y)=>y===rect[1]&&x>0?(p.site.grade_marks[0]?.heights[0]??0)*Math.sin(Math.PI*(x-rect[0])/step)**2:0;
+ const fits=[];globalThis.observeHouseTypes=(_,result)=>fits.push(result.assign[lot.id].mirror);
+ const heights=Array.from({length:Math.ceil((rect[2]-rect[0])/6)},(_,i)=>rect[0]+step*i);
+ const perimeterKey=()=>heights.map(x=>Math.round(edgeHeight(x,rect[1])*20));
+ const before=perimeterKey(),v=mount(d,{kit:input.kit,plan:p,edgeHeight});
+ try{
+  assert.equal(await v.ready,true);
+  p.site.grade_marks=[{kind:'line',points:[[-30,-60],[30,-60]],heights:[8,8],blends:[40,40]}];
+  assert.deepEqual(perimeterKey(),before,'edit is invisible to the sampled shell key');
+  assert.equal(await v.setStage(stage,{plan:p}),true);
+  assert.deepEqual(fits,[false,true]);
+ }finally{v.dispose();delete globalThis.observeHouseTypes;}
+});
 await check('grade crossing the rectangle edge rebuilds shells on the new terrain',async()=>{
  for(const tier of ['high','low']){
   const p=structuredClone(plan),d=fixture();d.cover=[];d.roads=[];

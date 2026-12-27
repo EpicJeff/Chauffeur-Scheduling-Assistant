@@ -108,6 +108,95 @@ const templateA=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/t
 const suburban=kits.get('suburban_1990s'),templateMap=new Map([[suburban.id,[templateA]]]);
 const templateOptions={kits,mix:[{kit:suburban.id,weight:1}],templates:templateMap,seed:39,near:0};
 const templateLot=(id,p=T.templateFootprint(templateA))=>({...structuredClone(input.fixtures.plan.records[0]),id,outline:structuredClone(p),front:0});
+
+const ranchTemplate=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/raised_ranch_b.json'));
+const ranchOptions={kits,mix:[{kit:'raised_ranch',weight:1}],templates:new Map([['raised_ranch',[ranchTemplate]]]),seed:39};
+const ranchFoot=T.templateFootprint(ranchTemplate);
+function garageDoor(type){
+ const b=typePlan(type).buildings[0],doors=b.openings.filter(o=>o.kind==='garage');
+ assert.ok(doors.length,'fixture draws a garage');
+ return doors.reduce((centre,o)=>{
+  const w=b.walls.find(w=>w.id===o.wall),dx=w.to[0]-w.from[0],dy=w.to[1]-w.from[1],length=Math.hypot(dx,dy);
+  return [centre[0]+(w.from[0]+o.at*dx/length)/doors.length,centre[1]+(w.from[1]+o.at*dy/length)/doors.length];
+ },[0,0]);
+}
+function worldDoor(type,fit){
+ const [x,y]=garageDoor(type),c=Math.cos(fit.rotation),s=Math.sin(fit.rotation);
+ const lx=x*fit.scale[0]*(fit.mirror?-1:1),ly=y*fit.scale[1];
+ return [fit.position[0]+c*lx-s*ly,fit.position[1]+s*lx+c*ly];
+}
+for(const angle of [0,.51,Math.PI/2])for(const clockwise of [false,true])for(const sign of [1,-1]){
+ regression('raised ranch '+angle+' clockwise='+clockwise+' downhill='+sign,()=>{
+  const c=Math.cos(angle),s=Math.sin(angle),origin=[85,-110];
+  const foot=T.stretchPoints(ranchFoot,ranchTemplate,[0,2]);
+  if(clockwise)foot.reverse().push(foot.shift(),foot.shift());
+  const lot=templateLot('slope',foot.map(([x,y])=>[origin[0]+c*x-s*y,origin[1]+s*x+c*y]));
+  const localX=(x,y)=>c*(x-origin[0])+s*(y-origin[1]),samples=[];
+  const {types,assign}=houseTypes([lot],{...ranchOptions,height:(x,y)=>{samples.push([x,y]);return -sign*localX(x,y);}});
+  assert.equal(types[0].spec.template,ranchTemplate.id);
+  const door=worldDoor(types[0],assign[lot.id]);
+  assert.ok(sign*localX(...door)>10,'garage door world position is on the downhill end');
+  assert.equal(samples.length,2);
+  assert.ok(samples.some(p=>Math.hypot(p[0]-door[0],p[1]-door[1])<1e-6),'sample reaches the stretched door');
+ });
+}
+regression('clear asymmetric outline takes precedence over ground',()=>{
+ const lot=templateLot('clear-L',T.templateFootprint(templateA));
+ const base=houseTypes([lot],templateOptions);
+ assert.equal(base.types[0].spec.template,templateA.id);
+ assert.ok(Math.abs(garageDoor(base.types[0])[0])>2);
+ for(const sign of [-1,1])assert.deepEqual(houseTypes([lot],{...templateOptions,height:x=>sign*x}),base);
+});
+regression('unusable slope or no height preserves the original fit',()=>{
+ const lot=templateLot('fallback-slope',ranchFoot),base=houseTypes([lot],ranchOptions),x=garageDoor(base.types[0])[0];
+ for(const height of [undefined,null,()=>0,xPos=>xPos*.5/(2*x),xPos=>xPos<0?NaN:xPos])
+  assert.deepEqual(houseTypes([lot],{...ranchOptions,height}),base);
+ for(const centred of [false,true]){
+  const t=structuredClone(ranchTemplate),b=t.plan.buildings[0],g=b.openings.find(o=>o.kind==='garage'),w=b.walls.find(w=>w.id===g.wall);
+  b.openings=b.openings.filter(o=>o.kind!=='garage');
+  if(centred){g.at=1-w.from[0];b.openings.push(g);}
+  const opts={...ranchOptions,templates:new Map([['raised_ranch',[t]]])};
+  assert.deepEqual(houseTypes([lot],{...opts,height:()=>assert.fail('ineligible garage sampled')}),houseTypes([lot],opts));
+ }
+});
+const THREE=await import('three');
+const {createTypeBatches}=await import(file('static/twin/neighbourhood/batch.js'));
+regression('opposite slopes share a type and batch outward garage faces',()=>{
+ const lots=[templateLot('plain',ranchFoot),templateLot('opposite',ranchFoot.map(([x,y])=>[x+80,y]))];
+ const height=x=>x<40?-x:x-80,opts={...ranchOptions,near:0,height};
+ const result=houseTypes(lots,opts),{types,assign}=result;
+ assert.deepEqual(result,houseTypes([...lots].reverse(),opts));
+ assert.equal(types.length,1);assert.equal(types[0].own,false);
+ assert.ok(worldDoor(types[0],assign.plain)[0]>10);
+ assert.ok(worldDoor(types[0],assign.opposite)[0]<70);
+ const [x,y]=garageDoor(types[0]),material=new THREE.MeshBasicMaterial({side:THREE.FrontSide});
+ const door=new THREE.BoxGeometry(8*.3048,7*.3048,.1).translate(x*.3048,3.5*.3048,-y*.3048);
+ const batch=createTypeBatches({assign,records:lots,height,materialFor:()=>({material,colour:'#ffffff'})});
+ try{
+  batch.add(types[0],{source:{door},slots:{door:{slot:'garage',id:'door'}},dispose(){door.dispose();}});
+  assert.equal(batch.meshes.length,1);
+  const [mesh]=batch.meshes;
+  assert.equal(mesh.instanceCount,2);
+  assert.equal(mesh.userData.geometryCount,2);
+  mesh.updateMatrixWorld(true);
+  for(const lot of lots){
+   const [wx,wy]=worldDoor(types[0],assign[lot.id]),instance=mesh.userData.instances.find(i=>i.house===lot.id);
+   const matrix=new THREE.Matrix4();mesh.getMatrixAt(instance.id,matrix);
+   const ray=new THREE.Raycaster(new THREE.Vector3(wx,matrix.elements[13]+3.5,-wy+10),new THREE.Vector3(0,0,-1));
+   assert.ok(ray.intersectObject(mesh).some(hit=>hit.batchId===instance.id),'front garage face is outward');
+  }
+ }finally{batch.dispose();material.dispose();}
+});
+regression('kit garage volume follows the downhill end',()=>{
+ const opts={kits,mix:[{kit:'suburban_garage',weight:1}],seed:39};
+ const lot=templateLot('volume',[[-34,-20],[34,-20],[34,20],[-34,20]]);
+ for(const sign of [1,-1]){
+  const {types,assign}=houseTypes([lot],{...opts,height:x=>-sign*x});
+  assert.equal(types[0].spec.template,undefined);
+  assert.ok(types[0].spec.garage,'fixture includes a garage part');
+  assert.ok(sign*worldDoor(types[0],assign[lot.id])[0]>2,'volume garage is downhill');
+ }
+});
 regression('template selection, stretched plan, optional records and material ids',()=>{
  const t=structuredClone(templateA),b=t.plan.buildings[0];
  // Synthetic options exercise top-level and nested roof records, even though the
