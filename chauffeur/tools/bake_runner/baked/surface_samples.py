@@ -72,27 +72,50 @@ def display_error(a, b):
 def chart_batches(candidates):
     """Return sample passes and the count of charts that missed their target tier."""
     tiers = (512, 2048, 8192)
-    target = 3 / 255
+    floor = tiers[0]
+    # Aim below use_pooled's RMS limit so ordinary peaks also have room under
+    # its per-texel grain limit (three times the RMS limit).
+    target = (.75 * MIN_DISPLAY_ERROR)**2
     # Keep the setup and dispatch allowances in texel samples. Fixed costs
     # keep the same scene on the same tiers regardless of wall-clock timing.
     budget = int((24 - .75) * 90_000_000)
     per_pass = int(1.75 * 90_000_000)
-    groups = {samples: [] for samples in tiers}
-    over_budget = 0
-    for row in sorted(candidates, key=lambda row: (-row.error * row.texels, row.id)):
-        need = BASE_SAMPLES * row.error / target**2
-        desired = next((i for i, samples in enumerate(tiers) if need <= samples), len(tiers) - 1)
-        for samples in reversed(tiers[:desired + 1]):
-            cost = samples * row.bake_texels + row.setup_cost
+    groups = {samples: set() for samples in tiers}
+    floor_ids = groups[floor]
+    order = sorted(candidates, key=lambda row: (-row.error * row.texels, row.id))
+    for row in order:
+        cost = floor * row.bake_texels + row.setup_cost
+        if not floor_ids:
+            cost += per_pass
+        if cost <= budget:
+            floor_ids.add(row.id)
+            budget -= cost
+
+    over_budget = len(order) - len(floor_ids)
+    for row in order:
+        if row.id not in floor_ids:
+            continue
+        # Independent samples reduce the variance of the pooled mean in
+        # proportion to the total sample count, including the base pass.
+        desired = next((samples for samples in tiers
+                        if row.error * BASE_SAMPLES / (BASE_SAMPLES + samples) <= target), tiers[-1])
+        assigned = floor
+        for samples in reversed(tiers[1:]):
+            if samples > desired:
+                continue
+            # Moving the chart replaces its floor work and reuses its setup.
+            cost = (samples - floor) * row.bake_texels
             if not groups[samples]:
                 cost += per_pass
+            if len(floor_ids) == 1:
+                cost -= per_pass
             if cost <= budget:
-                groups[samples].append(row.id)
+                floor_ids.remove(row.id)
+                groups[samples].add(row.id)
                 budget -= cost
-                over_budget += samples != tiers[desired]
+                assigned = samples
                 break
-        else:
-            over_budget += 1
+        over_budget += assigned != desired
     return [(samples, sorted(ids)) for samples, ids in groups.items() if ids], over_budget
 
 

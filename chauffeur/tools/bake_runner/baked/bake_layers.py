@@ -713,7 +713,8 @@ class CyclesBake:
             error = display_error(base[mask], denoised[mask])
             if error <= MIN_DISPLAY_ERROR**2:
                 continue
-            row, target = self._surface_candidate(chart, region, count, error)
+            # Match bounce_visibility's precision for stable tiers and priority.
+            row, target = self._surface_candidate(chart, region, count, float(f'{error:.3g}'))
             if row is not None:
                 candidates.append(row)
                 targets[row.id] = target
@@ -726,7 +727,7 @@ class CyclesBake:
             selection = [targets[i] for i in ids]
             try:
                 extra, mask, packed = self._compact_surface(selection, samples, indirect)
-            except ReadbackError:
+            except (BakeError, RuntimeError):
                 extra = None
             # This pass is optional. Repairing a texel could borrow another
             # chart's light, so leave all its charts to the usual correction.

@@ -11,37 +11,117 @@ from baked_cycles_fixture import BAKER, fixture, launch, panel, source
 sys.path.insert(0, str(BAKER))
 
 
+def chart_error(need):
+    from surface_samples import BASE_SAMPLES, MIN_DISPLAY_ERROR
+
+    return (BASE_SAMPLES + need) / BASE_SAMPLES * (.75 * MIN_DISPLAY_ERROR)**2
+
+
 def sample_budget():
     from itertools import permutations
     from surface_samples import ChartCandidate, chart_batches
 
     def row(chart_id, need, texels=20, *, bake_texels=None, setup=0):
         return ChartCandidate(chart_id, texels, texels if bake_texels is None else bake_texels,
-                              need * (3 / 255)**2 / 64, setup)
+                              chart_error(need), setup)
 
-    candidates = [row(1, 512), row(2, 513), row(3, 2048), row(4, 2049), row(0, 512, 600), row(5, 20_000)]
+    candidates = [row(1, 511), row(2, 513), row(3, 2047), row(4, 2049), row(0, 511, 600), row(5, 20_000)]
     assert chart_batches(candidates) == ([(512, [0, 1]), (2048, [2, 3]), (8192, [4, 5])], 0)
     assert chart_batches([]) == ([], 0)
 
     # The first chart wins on error times area, even with lower error per texel.
-    # Equal gains are decided by id. After those two picks, chart 3 can only fit
-    # at 512 and chart 4 cannot fit at all. Charge both target setup and bake area.
+    # Equal gains are decided by id. Chart 2 can only rise partway, and charts
+    # 3 and 4 keep their floors. Charge both target setup and bake area.
     candidates = [row(1, 4096, 100, bake_texels=130_000, setup=20_000_000),
-                  row(2, 8192, 40, bake_texels=190_000, setup=20_000_000),
-                  row(3, 8192, 40, bake_texels=190_000, setup=20_000_000),
-                  row(4, 8192, 30, bake_texels=190_000, setup=20_000_000)]
+                  row(2, 8192, 40, bake_texels=150_000, setup=20_000_000),
+                  row(3, 8192, 40, bake_texels=150_000, setup=20_000_000),
+                  row(4, 8192, 30, bake_texels=150_000, setup=20_000_000)]
+
+    def allocation(candidates, passes):
+        rows = {row.id: row for row in candidates}
+        ids = [i for _, batch in passes for i in batch]
+        assert len(ids) == len(set(ids))
+        assert [tier for tier, _ in passes] == sorted({tier for tier, _ in passes})
+        assert all(batch == sorted(batch) for _, batch in passes)
+        cost = sum(samples * rows[i].bake_texels + rows[i].setup_cost for samples, batch in passes for i in batch)
+        assert cost <= (24 - .75 - 1.75 * len(passes)) * 90_000_000
+        return len(candidates) - len(ids)
+
     for order in permutations(candidates):
         passes, over_budget = chart_batches(order)
-        assert (passes, over_budget) == ([(512, [3]), (2048, [2]), (8192, [1])], 3)
-        cost = sum(samples * candidates[i-1].bake_texels + candidates[i-1].setup_cost
-                   for samples, ids in passes for i in ids)
-        assert cost <= (24 - .75 - 1.75 * len(passes)) * 90_000_000
+        assert (passes, over_budget) == ([(512, [3, 4]), (2048, [2]), (8192, [1])], 3)
+        assert allocation(candidates, passes) == 0
 
     # A new pass that looks cheap on rays alone must still pay dispatch.
     first = row(0, 4096, 100, bake_texels=200_000)
     costly = row(1, 512, bake_texels=1, setup=150_000_000)
-    assert chart_batches([first, costly]) == ([(8192, [0])], 1)
-    print('Small chart sample tiers, priority, demotion and budget checks passed.')
+    assert chart_batches([first, costly]) == ([(512, [1]), (2048, [0])], 1)
+    # The last promotion closes the floor, refunding its dispatch and the
+    # chart's lower-tier work. Here the top tier fits by less than either cost.
+    assert chart_batches([row(0, 4096, bake_texels=236_000)]) == ([(8192, [0])], 0)
+    # A floor that does not fit leaves room for a cheaper one later in the order.
+    costly = row(1, 500, 100, bake_texels=1, setup=1_940_000_000)
+    assert chart_batches([row(0, 500, bake_texels=1), costly]) == ([(512, [0])], 1)
+    # When either floor can fit by itself, the higher gain wins even when
+    # its id is higher, and equal gains favor the lower id.
+    floor_limited = [row(i, 500, texels, setup=1_000_000_000)
+                     for i, texels in enumerate((10, 20, 20))]
+    for order in permutations(floor_limited):
+        assert chart_batches(order) == ([(512, [1])], 2)
+
+    def review_row(chart_id, old_need, texels, *, bake_texels=None, setup=0):
+        return ChartCandidate(chart_id, texels, texels if bake_texels is None else bake_texels,
+                              old_need * (3 / 255)**2 / 64, setup)
+
+    large = [review_row(i, 9000, 1000) for i in range(300)]
+    mixed = []
+    for i in range(1500):
+        texels = 30 + 73 * i % 1171
+        slots = 2 if i % 7 == 0 else 1
+        mixed.append(review_row(i, 500 + 251 * i % 8501, texels, bake_texels=slots * texels, setup=4096))
+    cases = [
+        ('300 at 1000 texels', large),
+        ('300 at 1000 plus 200 at 30', large + [review_row(i, 9000, 30) for i in range(300, 500)]),
+        ('600 at 500 texels', [review_row(i, 3000, 500) for i in range(600)]),
+        ('1500 mixed', mixed),
+    ]
+    for name, candidates in cases:
+        passes, over_budget = chart_batches(candidates)
+        left_out = allocation(candidates, passes)
+        counts = {samples: len(ids) for samples, ids in passes}
+        assert left_out == 0 and counts[8192] > 0 and over_budget > 0, (name, counts, over_budget)
+        assert chart_batches(candidates[::-1]) == (passes, over_budget)
+        print(f'{name}: by tier {counts}, left out {left_out}, below target {over_budget}')
+    print('Small chart sample tiers, priority, floor and budget checks passed.')
+
+
+def pooled_tiers():
+    import numpy as np
+    from surface_samples import (BASE_SAMPLES, DISPLAY_FLOOR, GRAIN_LIMIT, MIN_DISPLAY_ERROR,
+                                 ChartCandidate, chart_batches, use_pooled)
+
+    rng = np.random.default_rng(50)
+    texels, draws = 640, 300
+    pattern = np.sin(np.arange(texels) * (2 * np.pi / texels)) * (3 * np.sqrt(2) / 255)
+
+    def linear(level):
+        return np.repeat(np.square(level + np.sqrt(DISPLAY_FLOOR))[:, None], 3, axis=1)
+
+    clean = linear(.5 + pattern)
+    for need in (500, 520, 2000, 2100, 5000, 8000):
+        error = chart_error(need)
+        (samples, _), = chart_batches([ChartCandidate(0, texels, texels, error, 0)])[0]
+        shown = grain_only = 0
+        for _ in range(draws):
+            base = rng.normal(.5, np.sqrt(error), texels)
+            extra = rng.normal(.5, np.sqrt(error * BASE_SAMPLES / samples), texels)
+            pooled = use_pooled(clean, linear(base), linear(extra), samples)
+            shown += pooled
+            grain = np.square(base - extra) * BASE_SAMPLES * samples / (BASE_SAMPLES + samples)**2
+            grain_only += (not pooled and grain.mean() <= MIN_DISPLAY_ERROR**2
+                           and grain.max() > GRAIN_LIMIT * MIN_DISPLAY_ERROR**2)
+        print(f'Gaussian need {need}: tier {samples}, shown {shown}/{draws}, grain-only rejection {grain_only}')
+        assert shown >= .94 * draws, (need, samples, shown)
 
 
 def packing():
@@ -189,7 +269,7 @@ def bounce_scene(folder):
 
 
 def check_fallbacks(bake, albedo, coverage):
-    """Charts that keep the denoised light, and an extra pass with a bad texel."""
+    """Charts that keep the denoised light, and optional passes that fail."""
     import numpy as np
     import bake_layers
     from pack_layers import correct_surface
@@ -238,6 +318,14 @@ def check_fallbacks(bake, albedo, coverage):
         assert stats['resampledCharts'] == 0 and stats['failedPasses'] >= 1, stats
         assert bool(bake.last_readback['repaired']) == (not limit)
         np.testing.assert_allclose(spoiled, corrected(reads[1]), rtol=1e-5, atol=1e-6)
+
+    for error in (RuntimeError('Operator failed.'), bake_layers.BakeError('Optional bake failed.')):
+        with patch.object(bake, '_compact_surface', side_effect=error) as compact:
+            fallback = finished()
+        stats = bake.last_surface_resample
+        assert compact.call_count and stats['failedPasses'] == compact.call_count, stats
+        assert stats['resampledCharts'] == stats['pooledCharts'] == 0, stats
+        np.testing.assert_allclose(fallback, corrected(reads[1]), rtol=1e-5, atol=1e-6)
 
 
 def measure_bounce(folder):
@@ -432,5 +520,6 @@ if __name__ == '__main__':
         measure_shadow(folder)
     else:
         sample_budget()
+        pooled_tiers()
         packing()
         launch(__file__)
