@@ -1113,12 +1113,24 @@ html[data-audience="adult"] #pwa-home .ah-orb-hero {
   margin-bottom: 0;
   flex-shrink: 0;
 }
+html[data-audience="adult"] #pwa-home .ah-view-greeting:has(.ah-orb-hero.argyle-char-owned) {
+  padding-top: calc(24px + env(safe-area-inset-top, 0px));
+}
+html[data-audience="adult"] #pwa-home .ah-orb-hero.argyle-char-owned {
+  --argyle-orb-size: 96px;
+}
+html[data-audience="adult"] #pwa-home .ah-orb-hero.argyle-char-owned + .ah-greeting-line {
+  margin-top: 20px;
+}
+html[data-audience="adult"] #pwa-home .ah-view-greeting:has(.ah-orb-hero.argyle-char-owned) .ah-carousel {
+  margin-top: 10px;
+}
 html[data-audience="adult"] #pwa-home .ah-orb-hero svg { width: 30px; height: 30px; }
 html[data-audience="adult"] #pwa-home .ah-orb-compact-wrap {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 0;
+  padding: 6px 0 4px;
   margin: 0;
   flex-shrink: 0;
 }
@@ -2108,8 +2120,26 @@ html[data-audience="adult"] #pwa-home .ah-ring {
   border: 2px solid rgba(99, 102, 241, .28);
   background: radial-gradient(circle, rgba(138, 124, 255, .14), transparent 72%);
 }
-html[data-audience="adult"] #pwa-home .ah-ring-1 { width: 130px; height: 130px; }
-html[data-audience="adult"] #pwa-home .ah-ring-2 { width: 164px; height: 164px; border-color: rgba(138, 124, 255, .16); }
+html[data-audience="adult"] #pwa-home .ah-ring-1 {
+  width: 130px;
+  height: 130px;
+}
+html[data-audience="adult"] #pwa-home .ah-ring-2 {
+  width: 164px;
+  height: 164px;
+  border-color: rgba(138, 124, 255, .16);
+}
+html[data-audience="adult"] #pwa-home .ah-orb-rings:has(.argyle-char-owned) .ah-ring {
+  transition: transform 0.08s linear, opacity 0.12s ease;
+}
+html[data-audience="adult"] #pwa-home .ah-orb-rings:has(.argyle-char-owned) .ah-ring-1 {
+  transform: scale(calc(1 + var(--ah-listen-level, 0) * 0.18));
+  opacity: calc(0.45 + var(--ah-listen-level, 0) * 0.55);
+}
+html[data-audience="adult"] #pwa-home .ah-orb-rings:has(.argyle-char-owned) .ah-ring-2 {
+  transform: scale(calc(1 + var(--ah-listen-level, 0) * 0.28));
+  opacity: calc(0.32 + var(--ah-listen-level, 0) * 0.58);
+}
 html[data-audience="adult"] #pwa-home .ah-orb-listening {
   --argyle-orb-size: 96px;
   position: relative;
@@ -3190,6 +3220,90 @@ html[data-audience="adult"] #pwa-home.ah-kb-open .ah-view-answer {
 }
 html[data-audience="adult"] #pwa-home.ah-kb-open .ah-orb-hero {
   --argyle-orb-size: 52px;
+}
+html[data-audience="adult"] #pwa-home.ah-kb-open .ah-orb-hero.argyle-char-owned {
+  --argyle-orb-size: 56px;
+}
+/* Argyle character (Drop) on Argyle home and small phone still slots.
+   No lightning glyph, no round glow shadow, canvas larger than button and never takes taps. */
+html[data-audience="adult"] .argyle-char-owned,
+html[data-audience="adult"] #pwa-home .argyle-char-owned,
+html[data-audience="adult"] .argyle-char-still-slot {
+  background-image: none !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
+  overflow: visible;
+}
+html[data-audience="adult"] .argyle-char-owned > svg,
+html[data-audience="adult"] .argyle-char-still-slot > svg {
+  display: none !important;
+}
+html[data-audience="adult"] .argyle-char-owned:focus-visible,
+html[data-audience="adult"] #tab-argyle.argyle-char-still-slot:focus-visible {
+  outline: 2px solid var(--pwa-accent, #7a58c4);
+  outline-offset: 4px;
+}
+html[data-audience="adult"] .argyle-char-stage {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 192%;
+  height: 192%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 0;
+}
+html[data-audience="adult"] .argyle-char-still-img,
+html[data-audience="adult"] .argyle-char-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+html[data-audience="adult"] .argyle-char-still-img {
+  object-fit: contain;
+  opacity: 1;
+  transition: opacity 0.22s ease;
+}
+html[data-audience="adult"] .argyle-char-canvas {
+  opacity: 0;
+  transition: opacity 0.22s ease;
+}
+html[data-audience="adult"] .argyle-char-owned.argyle-char-live .argyle-char-canvas {
+  opacity: 1;
+}
+html[data-audience="adult"] .argyle-char-owned.argyle-char-live .argyle-char-still-img {
+  opacity: 0;
+}
+html[data-audience="adult"] .argyle-char-still-slot {
+  position: relative;
+}
+html[data-audience="adult"] .argyle-char-still-slot .argyle-char-still-img {
+  position: absolute;
+  inset: auto;
+  left: 50%;
+  top: 50%;
+  width: 108%;
+  height: 108%;
+  transform: translate(-50%, -50%);
+  object-fit: contain;
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-audience="adult"] .argyle-char-still-img,
+  html[data-audience="adult"] .argyle-char-canvas,
+  html[data-audience="adult"] #pwa-home .ah-ring {
+    transition: none !important;
+  }
+  html[data-audience="adult"] .argyle-char-canvas {
+    display: none !important;
+  }
+  html[data-audience="adult"] #pwa-home .ah-ring {
+    transform: none !important;
+  }
 }
 html[data-audience="adult"] #pwa-home.ah-kb-open .ah-orb-hero svg {
   width: 22px;

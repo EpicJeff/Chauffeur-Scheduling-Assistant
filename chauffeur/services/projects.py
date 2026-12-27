@@ -645,7 +645,7 @@ def set_step_state(project_id, step_id, state, actor, override=False):
         if state not in STEP_STATES:
             return _error('Choose todo, doing, done, skipped or blocked')
         if step.get('state') == state:
-            return {'status': 'success', 'step': step, 'advanced': []}
+            return {'status': 'success', 'changed': False, 'step': step, 'advanced': []}
         if not override and not _parent(actor) and not _needs_satisfied(step, steps):
             return _error('Finish or skip this step\'s needs first')
         if (step.get('owner') == 'argyle' and step.get('state') not in ('todo', 'doing')
@@ -807,7 +807,8 @@ def _change_piece(project_id, kind, sid, actor, removing=False):
         elif existing is None:
             pieces.append({'kind': kind, 'id': sid, 'added_by': actor['id'], 'added_at': time.time()})
             storage.update_project(project_id, {'pieces': pieces})
-        return {'status': 'success', 'piece': {'kind': kind, 'id': sid}}
+        return {'status': 'success', 'changed': (existing is not None) if removing else (existing is None),
+                'piece': {'kind': kind, 'id': sid}}
 
 
 def add_piece(project_id, kind, sid, actor):

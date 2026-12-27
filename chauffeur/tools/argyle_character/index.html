@@ -1,0 +1,903 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="data:," />
+<title>Argyle Character — Drop (v2) & Directions</title>
+<style>
+  :root {
+    --sky-top: #fff4e8;
+    --sky-mid: #f1f2fa;
+    --sky-bottom: #e6effb;
+    --ink: #1f1d2b;
+    --muted: #5f5c73;
+    --panel: rgba(255, 255, 255, 0.72);
+    --line: rgba(31, 29, 43, 0.10);
+    --accent: #7a58c4;
+  }
+  html[data-theme="dark"] {
+    --sky-top: #2d2a2c;
+    --sky-mid: #242c3a;
+    --sky-bottom: #222c3e;
+    --ink: #f3f2f7;
+    --muted: #b7b4c9;
+    --panel: rgba(30, 33, 46, 0.76);
+    --line: rgba(243, 242, 247, 0.12);
+    --accent: #a688f0;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    min-height: 100%;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    color: var(--ink);
+    background: linear-gradient(180deg, var(--sky-top) 0%, var(--sky-mid) 42%, var(--sky-bottom) 100%) fixed;
+  }
+  body.capture-mode {
+    overflow: hidden;
+    width: 100vw;
+    height: 100vh;
+  }
+  body.capture-mode .chrome {
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    width: 100vw;
+    height: 100vh;
+  }
+  body.capture-mode .chrome > header,
+  body.capture-mode .side { display: none !important; }
+  body.capture-mode .layout {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+  }
+  body.capture-mode #stage-wrap {
+    width: 100vw;
+    height: 100vh;
+    max-height: none;
+    padding: 0;
+    margin: 0;
+    border-radius: 0;
+    background: transparent;
+    border: 0;
+  }
+  body.capture-mode #stage-canvas {
+    width: 100vw;
+    height: 100vh;
+    display: block;
+  }
+  .chrome {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 18px 20px 28px;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .sub {
+    margin: 2px 0 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+  .group {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 999px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+  }
+  button {
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: 600 12px/1 'Segoe UI', system-ui, sans-serif;
+    padding: 7px 11px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  button[aria-pressed="true"] {
+    background: var(--accent);
+    color: #fff;
+  }
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 280px;
+    gap: 16px;
+    align-items: start;
+  }
+  @media (max-width: 860px) {
+    .layout { grid-template-columns: 1fr; }
+  }
+  #stage-wrap {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    max-height: 76vh;
+    border-radius: 24px;
+    background: transparent;
+    border: 1px solid var(--line);
+    overflow: hidden;
+    touch-action: none;
+    cursor: grab;
+  }
+  #stage-wrap:active { cursor: grabbing; }
+  #stage-canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .side {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 14px 16px;
+  }
+  .card h2 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+  }
+  .preview-96-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .preview-box {
+    width: 96px;
+    height: 96px;
+    border-radius: 20px;
+    background: linear-gradient(180deg, var(--sky-top) 0%, var(--sky-mid) 42%, var(--sky-bottom) 100%);
+    border: 1px solid var(--line);
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+  #preview-96 {
+    width: 96px;
+    height: 96px;
+    display: block;
+  }
+  .orb-ref {
+    width: 96px;
+    height: 96px;
+    object-fit: contain;
+  }
+  .stats {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 5px 10px;
+    font-size: 13px;
+  }
+  .stats dt { color: var(--muted); }
+  .stats dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .hint {
+    margin: 8px 0 0;
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.4;
+  }
+</style>
+</head>
+<body>
+<div class="chrome">
+  <header>
+    <div>
+      <h1>Argyle Character — Drop</h1>
+      <p class="sub">Drag to orbit, scroll to zoom. Baked mesh, seven states, look uniforms &amp; accessory anchors.</p>
+    </div>
+    <div class="controls">
+      <div class="group" id="state-btns">
+        <button data-state="idle" aria-pressed="true">Idle</button>
+        <button data-state="listening" aria-pressed="false">Listening</button>
+        <button data-state="thinking" aria-pressed="false">Thinking</button>
+        <button data-state="speaking" aria-pressed="false">Speaking</button>
+        <button data-state="done" aria-pressed="false">Done</button>
+        <button data-state="couldnt" aria-pressed="false">Couldnt</button>
+        <button data-state="asking" aria-pressed="false">Asking</button>
+      </div>
+      <div class="group" id="view-btns">
+        <button data-view="threequarter" aria-pressed="true">3/4</button>
+        <button data-view="front" aria-pressed="false">Front</button>
+        <button data-view="close" aria-pressed="false">Close</button>
+      </div>
+      <div class="group" id="theme-btns">
+        <button data-theme-btn="light" aria-pressed="true">Light</button>
+        <button data-theme-btn="dark" aria-pressed="false">Dark</button>
+      </div>
+    </div>
+  </header>
+  <div class="layout">
+    <div id="stage-wrap">
+      <canvas id="stage-canvas"></canvas>
+    </div>
+    <div class="side">
+      <div class="card">
+        <h2>96 px Phone Home Check</h2>
+        <div class="preview-96-row">
+          <div class="preview-box"><canvas id="preview-96" width="288" height="288"></canvas></div>
+          <div class="preview-box"><img id="orb-ref-img" class="orb-ref" src="../../static/argyle_orb_still.png" alt="Current orb" /></div>
+        </div>
+        <p class="hint">Left: live Drop at 96 CSS px (3x DPR). Right: current Argyle glass orb.</p>
+      </div>
+      <div class="card">
+        <h2>Test Looks (Zero Recompile)</h2>
+        <div class="group" id="look-btns" style="border-radius:14px;display:flex;flex-wrap:wrap;">
+          <button data-look="default" aria-pressed="true">Default</button>
+          <button data-look="mint" aria-pressed="false">Mint</button>
+          <button data-look="peach" aria-pressed="false">Peach</button>
+          <button data-look="sky" aria-pressed="false">Sky</button>
+          <button data-look="clear" aria-pressed="false">Clear</button>
+          <button data-look="milky" aria-pressed="false">Milky</button>
+          <button data-look="almond" aria-pressed="false">Almond</button>
+          <button data-look="hat" aria-pressed="false">Test Hat</button>
+          <button data-look="dressed" aria-pressed="false">All Anchors</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Budgets (Single Character)</h2>
+        <dl class="stats" id="stats-list">
+          <dt>Draws</dt><dd id="st-draws">—</dd>
+          <dt>Triangles</dt><dd id="st-tris">—</dd>
+          <dt>Programs</dt><dd id="st-progs">—</dd>
+          <dt>Texture units</dt><dd id="st-tex">—</dd>
+          <dt>Frame time</dt><dd id="st-frame">—</dd>
+        </dl>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from '../../static/vendor/three-r187/three.module.js';
+import { build as buildDrop, DEFAULT_LOOK, HOME_CAMERA, loadMesh as loadDropMesh } from '../../static/argyle_character.js';
+import { build as buildMochi } from './mochi.js';
+import { build as buildLantern } from './lantern.js';
+
+// Camera framing presets per view
+const VIEW_PRESETS = {
+  threequarter: { az: 12, el: 7,  dist: 2.65, targetY: 0.54,  fov: 30 },
+  front:        { az: 0,  el: 6,  dist: 2.62, targetY: 0.54,  fov: 30 },
+  side:         { az: 62, el: 7,  dist: 2.62, targetY: 0.54,  fov: 30 },
+  close:        { az: 4,  el: 3,  dist: 1.24, targetY: 0.46,  fov: 28 },
+  small96:      { ...HOME_CAMERA },
+};
+
+// Look presets for interactive preview & Section C proof sheet
+const LOOK_PRESETS = {
+  default: { ...DEFAULT_LOOK },
+  mint:    { ...DEFAULT_LOOK, tint: '#3aa89d', milk: '#dcfff8', iris: '#167f78' },
+  peach:   { ...DEFAULT_LOOK, tint: '#d87a56', milk: '#fff0dc', iris: '#c04e28' },
+  sky:     { ...DEFAULT_LOOK, tint: '#4b86d8', milk: '#e4f2ff', iris: '#2758d4' },
+  clear:   { ...DEFAULT_LOOK, finish: 0.0 },
+  milky:   { ...DEFAULT_LOOK, finish: 1.0 },
+  round:   { ...DEFAULT_LOOK, eyeShape: 'round' },
+  almond:  { ...DEFAULT_LOOK, eyeShape: 'almond' },
+  hat:     { ...DEFAULT_LOOK, tip: false },
+  dressed: { ...DEFAULT_LOOK, tip: false },
+};
+
+// ---------------------------------------------------------------------------
+// Plain Test Accessory Shapes (live in index.html ONLY — never in drop.js!)
+// ---------------------------------------------------------------------------
+
+function makeTestAccessoryMat(colorHex) {
+  return new THREE.MeshBasicMaterial({ color: colorHex });
+}
+
+function makeSimpleShadedMat(colorHex, accentHex) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uBase: { value: new THREE.Color(colorHex) },
+      uShade: { value: new THREE.Color(accentHex) },
+    },
+    vertexShader: `
+      varying vec3 vN;
+      void main() {
+        vN = normalize(normalMatrix * normal);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      precision highp float;
+      uniform vec3 uBase;
+      uniform vec3 uShade;
+      varying vec3 vN;
+      void main() {
+        float l = clamp(dot(normalize(vN), normalize(vec3(-0.4, 0.7, 0.6))) * 0.5 + 0.5, 0.0, 1.0);
+        gl_FragColor = vec4(mix(uShade, uBase, l), 1.0);
+      }
+    `,
+  });
+}
+
+function attachTestAccessories(anchors, { hat = false, glasses = false, scarf = false } = {}) {
+  clearTestAccessories(anchors);
+  if (!anchors) return;
+
+  if (hat && anchors.hat) {
+    const g = new THREE.Group();
+    g.name = 'test_hat';
+    const matBody = makeSimpleShadedMat('#483868', '#2a1e42');
+    const matBand = makeSimpleShadedMat('#f0b65c', '#b57b2a');
+    // Plain cute brimmed cap / bowler test hat sitting cleanly on anchors.hat
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.255, 0.024, 32), matBody);
+    brim.position.y = 0.012;
+    const crown = new THREE.Mesh(new THREE.SphereGeometry(0.165, 28, 16, 0, Math.PI * 2, 0, Math.PI * 0.54), matBody);
+    crown.scale.set(1.0, 0.85, 1.0);
+    crown.position.y = 0.016;
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(0.167, 0.169, 0.032, 32), matBand);
+    band.position.y = 0.036;
+    const pom = new THREE.Mesh(new THREE.SphereGeometry(0.032, 16, 12), matBand);
+    pom.position.y = 0.164;
+    g.add(brim, crown, band, pom);
+    g.position.set(0, -0.024, 0);
+    g.rotation.z = -0.06;
+    anchors.hat.add(g);
+  }
+
+  if (glasses && anchors.glasses) {
+    const g = new THREE.Group();
+    g.name = 'test_glasses';
+    const matFrame = makeSimpleShadedMat('#3c2d5c', '#1f1535');
+    const ringGeo = new THREE.TorusGeometry(0.098, 0.011, 10, 28);
+    const leftR = new THREE.Mesh(ringGeo, matFrame);
+    leftR.position.set(-0.128, 0.0, -0.008);
+    leftR.rotation.y = -0.26;
+    const rightR = new THREE.Mesh(ringGeo, matFrame);
+    rightR.position.set(0.128, 0.0, -0.008);
+    rightR.rotation.y = 0.26;
+    const bridge = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.066, 10), matFrame);
+    bridge.rotation.z = Math.PI * 0.5;
+    bridge.position.set(0, 0.010, 0.012);
+    g.add(leftR, rightR, bridge);
+    anchors.glasses.add(g);
+  }
+
+  if (scarf && anchors.scarf) {
+    const g = new THREE.Group();
+    g.name = 'test_scarf';
+    const matScarf = makeSimpleShadedMat('#e06478', '#963248');
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.305, 0.036, 12, 36), matScarf);
+    ring.rotation.x = Math.PI * 0.5;
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.064, 0.14, 0.026), matScarf);
+    tail.position.set(0.16, -0.06, 0.27);
+    tail.rotation.set(-0.2, 0.35, 0.22);
+    g.add(ring, tail);
+    anchors.scarf.add(g);
+  }
+}
+
+function clearTestAccessories(anchors) {
+  if (!anchors) return;
+  for (const key of ['hat', 'glasses', 'scarf']) {
+    const a = anchors[key];
+    if (!a) continue;
+    while (a.children.length > 0) {
+      const child = a.children[0];
+      a.remove(child);
+      child.traverse((o) => {
+        if (o.geometry) o.geometry.dispose();
+        if (o.material) {
+          if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose());
+          else o.material.dispose();
+        }
+      });
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Renderer & Scene Setup
+// ---------------------------------------------------------------------------
+
+const params = new URLSearchParams(location.search);
+const isCapture = params.get('capture') === '1';
+if (isCapture) {
+  document.body.classList.add('capture-mode');
+}
+
+const canvas = document.getElementById('stage-canvas');
+if (isCapture) {
+  canvas.width = window.innerWidth || 900;
+  canvas.height = window.innerHeight || 900;
+}
+const gl = canvas.getContext('webgl2', {
+  alpha: true,
+  antialias: true,
+  depth: true,
+  stencil: false,
+  premultipliedAlpha: true,
+  preserveDrawingBuffer: isCapture,
+});
+if (!gl) {
+  throw new Error('Could not create WebGL2 context');
+}
+
+// Track GL program creations & shader sources for budget / zero-recompile verification
+let glProgramCreateCount = 0;
+const origCreateProgram = gl.createProgram.bind(gl);
+gl.createProgram = (...args) => {
+  glProgramCreateCount++;
+  return origCreateProgram(...args);
+};
+
+const shaderStats = [];
+const dbgShaders = gl.getExtension('WEBGL_debug_shaders');
+const origCompileShader = gl.compileShader.bind(gl);
+gl.compileShader = (sh) => {
+  const res = origCompileShader(sh);
+  const kind = gl.getShaderParameter(sh, gl.SHADER_TYPE) === gl.VERTEX_SHADER ? 'vert' : 'frag';
+  const glsl = gl.getShaderSource(sh) || '';
+  const tr = dbgShaders ? (dbgShaders.getTranslatedShaderSource(sh) || '') : '';
+  shaderStats.push({ kind, glsl_chars: glsl.length, translated_chars: tr.length });
+  return res;
+};
+
+const renderer = new THREE.WebGLRenderer({
+  canvas,
+  context: gl,
+  alpha: true,
+  antialias: true,
+  stencil: false,
+  premultipliedAlpha: true,
+});
+renderer.setClearColor(0x000000, 0);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(30, 1, 0.05, 50);
+
+const orbit = {
+  az: (VIEW_PRESETS.threequarter.az * Math.PI) / 180,
+  el: (VIEW_PRESETS.threequarter.el * Math.PI) / 180,
+  dist: VIEW_PRESETS.threequarter.dist,
+  targetY: VIEW_PRESETS.threequarter.targetY,
+};
+
+let currentDark = false;
+let currentView = 'threequarter';
+let activeChar = null;
+let cachedDropMesh = null;
+let paused = isCapture;
+let interactiveState = 'idle';
+
+function applyCamera() {
+  const x = Math.sin(orbit.az) * Math.cos(orbit.el) * orbit.dist;
+  const y = orbit.targetY + Math.sin(orbit.el) * orbit.dist;
+  const z = Math.cos(orbit.az) * Math.cos(orbit.el) * orbit.dist;
+  camera.position.set(x, y, z);
+  camera.lookAt(0, orbit.targetY, 0);
+  camera.updateMatrixWorld();
+}
+
+function setViewPreset(name) {
+  currentView = name;
+  const p = VIEW_PRESETS[name] || VIEW_PRESETS.threequarter;
+  orbit.az = (p.az * Math.PI) / 180;
+  orbit.el = (p.el * Math.PI) / 180;
+  orbit.dist = p.dist;
+  orbit.targetY = p.targetY;
+  camera.fov = p.fov;
+  camera.updateProjectionMatrix();
+  applyCamera();
+}
+
+function setTheme(dark) {
+  currentDark = !!dark;
+  document.documentElement.dataset.theme = currentDark ? 'dark' : 'light';
+  const orbImg = document.getElementById('orb-ref-img');
+  if (orbImg) {
+    orbImg.src = currentDark ? '../../static/argyle_orb_still_dark.png' : '../../static/argyle_orb_still.png';
+  }
+  if (activeChar) activeChar.setDark(currentDark);
+}
+
+function clearCharacter() {
+  if (!activeChar) return;
+  if (activeChar.anchors) clearTestAccessories(activeChar.anchors);
+  scene.remove(activeChar.root);
+  activeChar.dispose();
+  activeChar = null;
+}
+
+function checkGlAndShaders() {
+  if (gl.isContextLost()) throw new Error('WebGL context was lost');
+  const err = gl.getError();
+  if (err !== gl.NO_ERROR) throw new Error(`WebGL error code: 0x${err.toString(16)}`);
+  const programs = renderer.info.programs || [];
+  let maxTexUnits = 0;
+  for (const p of programs) {
+    if (!p || !p.program) continue;
+    if (!gl.getProgramParameter(p.program, gl.LINK_STATUS)) {
+      throw new Error(`Shader link error: ${gl.getProgramInfoLog(p.program)}`);
+    }
+    const uCount = gl.getProgramParameter(p.program, gl.ACTIVE_UNIFORMS);
+    let progTex = 0;
+    for (let i = 0; i < uCount; i++) {
+      const info = gl.getActiveUniform(p.program, i);
+      if (info && (info.type === gl.SAMPLER_2D || info.type === gl.SAMPLER_CUBE || info.type === gl.SAMPLER_3D)) {
+        progTex += info.size;
+      }
+    }
+    if (progTex > maxTexUnits) maxTexUnits = progTex;
+  }
+  return { programs: programs.length, textureUnits: maxTexUnits };
+}
+
+function speechLevelCurve(t) {
+  // Natural invented multi-syllable speech loudness envelope in [0, 1]
+  const phrase = Math.sin(t * 2.1) * 0.5 + 0.5;
+  const pause = Math.sin(t * 1.15 - 0.8) > -0.62 ? 1.0 : 0.08;
+  const syl = Math.max(0, Math.sin(t * 9.6) * 0.55 + Math.sin(t * 15.3 + 0.9) * 0.35 + 0.25);
+  return Math.max(0, Math.min(1, syl * (0.45 + 0.55 * phrase) * pause));
+}
+
+// ---------------------------------------------------------------------------
+// Capture & Benchmarking API used by capture.py
+// ---------------------------------------------------------------------------
+
+window.__argyleCapture = {
+  async setupDrop({ dark = false, view = 'threequarter', cssSize = 900, dpr = 1, look = {}, pose = 'idle', t = 0, level = 0, accessories = null } = {}) {
+    paused = true;
+    clearCharacter();
+    shaderStats.length = 0;
+    setTheme(dark);
+
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(cssSize, cssSize, false);
+    camera.aspect = 1;
+    setViewPreset(view);
+
+    const fetch0 = performance.now();
+    const res = await fetch('../../static/argyle_character.mesh.bin');
+    if (!res.ok) throw new Error(`HTTP ${res.status} fetching argyle_character.mesh.bin`);
+    const buf = await res.arrayBuffer();
+    const fetchMs = performance.now() - fetch0;
+
+    // Measure synchronous main-thread geometry decode + build block
+    const g0 = performance.now();
+    const ch = buildDrop(THREE, { dark, look, mesh: buf });
+    cachedDropMesh = buf;
+    ch.pose(pose, t, level);
+    scene.add(ch.root);
+    activeChar = ch;
+    const geoBlockMs = performance.now() - g0;
+
+    if (accessories) attachTestAccessories(ch.anchors, accessories);
+
+    // Warm shaders & chunked decode/textures via warm() while timing EVERY individual main-thread slice
+    const sliceTimes = [];
+    const origRaf = window.requestAnimationFrame.bind(window);
+    const origSetTimeout = window.setTimeout.bind(window);
+    window.requestAnimationFrame = (cb) => origRaf((ts) => {
+      const s0 = performance.now();
+      cb(ts);
+      sliceTimes.push(performance.now() - s0);
+    });
+    window.setTimeout = (cb, ms, ...rest) => origSetTimeout((...a) => {
+      const s0 = performance.now();
+      if (typeof cb === 'function') cb(...a);
+      sliceTimes.push(performance.now() - s0);
+    }, ms, ...rest);
+
+    const c0 = performance.now();
+    const warmStartSync = performance.now();
+    const warmPromise = ch.warm(renderer, camera);
+    const warmSyncBlockMs = performance.now() - warmStartSync;
+    try {
+      await warmPromise;
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.setTimeout = origSetTimeout;
+    }
+    const warmMaxSliceMs = sliceTimes.length ? Math.max(...sliceTimes) : 0;
+    const r0 = performance.now();
+    renderer.render(scene, camera);
+    const firstRenderSyncMs = performance.now() - r0;
+    gl.finish();
+    const firstRenderMs = performance.now() - r0;
+    const compileTotalMs = performance.now() - c0;
+
+    const glCheck = checkGlAndShaders();
+    const draws = renderer.info.render.calls;
+    const triangles = renderer.info.render.triangles;
+
+    // Verify changing look colours & finish triggers ZERO new shader program compiles
+    const progsBeforeLook = glProgramCreateCount;
+    ch.setLook({ tint: '#3aa89d', milk: '#dcfff8', iris: '#167f78', finish: 0.9, eyeShape: 'almond', tip: false });
+    renderer.render(scene, camera);
+    const progsAfterLook = glProgramCreateCount;
+    // Restore requested look
+    ch.setLook({ ...DEFAULT_LOOK, ...look });
+    ch.pose(pose, t, level);
+
+    // Measure steady-state frame times while speaking
+    const speakTimes = [];
+    for (let i = 0; i < 30; i++) {
+      const f0 = performance.now();
+      const tt = i / 30;
+      ch.pose('speaking', tt, speechLevelCurve(tt));
+      renderer.render(scene, camera);
+      gl.finish();
+      speakTimes.push(performance.now() - f0);
+    }
+    speakTimes.sort((a, b) => a - b);
+    const speakingMedianMs = speakTimes[Math.floor(speakTimes.length / 2)];
+    const speakingP95Ms = speakTimes[Math.floor(speakTimes.length * 0.95)];
+
+    // Restore requested pose & render inside compositor frame
+    ch.pose(pose, t, level);
+    await new Promise((resolve) => requestAnimationFrame(() => {
+      renderer.render(scene, camera);
+      gl.finish();
+      resolve();
+    }));
+
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    const gpu = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+
+    return {
+      draws,
+      triangles,
+      programs: glCheck.programs,
+      texture_units: glCheck.textureUnits,
+      fetch_ms: +fetchMs.toFixed(2),
+      geo_block_ms: +geoBlockMs.toFixed(2),
+      warm_sync_block_ms: +warmSyncBlockMs.toFixed(2),
+      warm_max_slice_ms: +warmMaxSliceMs.toFixed(2),
+      warm_slices_ms: sliceTimes.map((x) => +x.toFixed(2)),
+      first_render_sync_ms: +firstRenderSyncMs.toFixed(2),
+      first_render_ms: +firstRenderMs.toFixed(2),
+      compile_ms: +compileTotalMs.toFixed(2),
+      longest_block_ms: +Math.max(geoBlockMs, warmSyncBlockMs, warmMaxSliceMs, firstRenderSyncMs).toFixed(2),
+      longest_block_with_finish_ms: +Math.max(geoBlockMs, warmSyncBlockMs, warmMaxSliceMs, firstRenderMs).toFixed(2),
+      speaking_median_ms: +speakingMedianMs.toFixed(3),
+      speaking_p95_ms: +speakingP95Ms.toFixed(3),
+      look_compiled_programs: progsAfterLook - progsBeforeLook,
+      shaders: shaderStats.slice(),
+      renderer: String(gpu),
+    };
+  },
+
+  async setupOldDrop({ dark = false, view = 'threequarter', cssSize = 900, dpr = 1 } = {}) {
+    paused = true;
+    clearCharacter();
+    setTheme(dark);
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(cssSize, cssSize, false);
+    camera.aspect = 1;
+    setViewPreset(view);
+
+    const oldMod = await import('./_old_drop.js');
+    const oldRes = await fetch('./_old_drop.mesh.bin');
+    const oldBuf = oldRes.ok ? await oldRes.arrayBuffer() : null;
+    const ch = oldBuf ? oldMod.build(THREE, { dark, mesh: oldBuf }) : oldMod.build(THREE, { dark });
+    ch.pose('idle', 0, 0);
+    scene.add(ch.root);
+    activeChar = ch;
+    if (typeof ch.warm === 'function') await ch.warm(renderer, camera);
+    else renderer.compile(scene, camera);
+    await new Promise((resolve) => requestAnimationFrame(() => {
+      renderer.render(scene, camera);
+      gl.finish();
+      resolve();
+    }));
+    return { ok: true };
+  },
+
+  async renderPose({ dark = false, view = 'threequarter', cssSize = 900, dpr = 1, pose = 'idle', t = 0, level = 0, look = null, accessories = null, hideGround = false } = {}) {
+    setTheme(dark);
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(cssSize, cssSize, false);
+    camera.aspect = 1;
+    setViewPreset(view);
+    if (activeChar) {
+      if (look && activeChar.setLook) activeChar.setLook({ ...DEFAULT_LOOK, ...look });
+      if (activeChar.anchors) {
+        if (accessories) attachTestAccessories(activeChar.anchors, accessories);
+        else clearTestAccessories(activeChar.anchors);
+      }
+      const gMesh = activeChar.root.getObjectByName('ground_contact');
+      if (gMesh) gMesh.visible = !hideGround;
+      activeChar.pose(pose, t, level);
+    }
+    await new Promise((resolve) => requestAnimationFrame(() => {
+      renderer.render(scene, camera);
+      gl.finish();
+      checkGlAndShaders();
+      resolve();
+    }));
+  },
+
+  // Returns base64 PNG directly from the transparent WebGL canvas (used for exact silhouettes)
+  readCanvasPng() {
+    return canvas.toDataURL('image/png');
+  },
+
+  // Stateful live stepping API for smooth fixed-timestep WebM clip rendering
+  beginClip({ dark = false, view = 'threequarter', cssSize = 400, dpr = 1 } = {}) {
+    setTheme(dark);
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(cssSize, cssSize, false);
+    camera.aspect = 1;
+    setViewPreset(view);
+    if (activeChar) {
+      if (activeChar.anchors) clearTestAccessories(activeChar.anchors);
+      if (activeChar.setLook) activeChar.setLook(DEFAULT_LOOK);
+      const gMesh = activeChar.root.getObjectByName('ground_contact');
+      if (gMesh) gMesh.visible = true;
+      activeChar.pose('idle', 0, 0);
+    }
+  },
+
+  stepClip({ state, level = 0, dt = 1 / 30, dark = null } = {}) {
+    if (dark !== null && dark !== currentDark) setTheme(dark);
+    if (!activeChar) return null;
+    if (state) activeChar.setState(state);
+    activeChar.setLevel(level);
+    activeChar.update(dt);
+    // Render large view into main canvas, then render 96px view into same canvas?
+    // Caller controls viewport via renderClipViews() below.
+    return true;
+  },
+
+  renderClipView({ view = 'threequarter', cssSize = 400, dpr = 1 } = {}) {
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(cssSize, cssSize, false);
+    camera.aspect = 1;
+    setViewPreset(view);
+    renderer.render(scene, camera);
+    return canvas.toDataURL('image/png');
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Interactive Browser Mode
+// ---------------------------------------------------------------------------
+
+function resizeInteractive() {
+  if (isCapture) return;
+  const wrap = document.getElementById('stage-wrap');
+  const rect = wrap.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  renderer.setPixelRatio(dpr);
+  renderer.setSize(Math.max(1, Math.round(rect.width)), Math.max(1, Math.round(rect.height)), false);
+  camera.aspect = rect.width / Math.max(rect.height, 1);
+  camera.updateProjectionMatrix();
+}
+
+const wrap = document.getElementById('stage-wrap');
+let dragging = false, lastX = 0, lastY = 0;
+wrap.addEventListener('pointerdown', (e) => {
+  if (isCapture) return;
+  dragging = true; lastX = e.clientX; lastY = e.clientY;
+  wrap.setPointerCapture(e.pointerId);
+});
+wrap.addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  const dx = e.clientX - lastX;
+  const dy = e.clientY - lastY;
+  lastX = e.clientX; lastY = e.clientY;
+  orbit.az -= dx * 0.008;
+  orbit.el = Math.max(-0.35, Math.min(1.1, orbit.el + dy * 0.007));
+  applyCamera();
+});
+wrap.addEventListener('pointerup', () => { dragging = false; });
+wrap.addEventListener('wheel', (e) => {
+  if (isCapture) return;
+  e.preventDefault();
+  orbit.dist = Math.max(0.85, Math.min(6.0, orbit.dist * (1 + e.deltaY * 0.001)));
+  applyCamera();
+}, { passive: false });
+
+function bindGroup(id, attr, fn) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    for (const b of el.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b === btn));
+    fn(btn.getAttribute(attr));
+  });
+}
+
+bindGroup('state-btns', 'data-state', (s) => {
+  interactiveState = s;
+  if (activeChar) activeChar.setState(s);
+});
+bindGroup('view-btns', 'data-view', (v) => setViewPreset(v));
+bindGroup('theme-btns', 'data-theme-btn', (t) => setTheme(t === 'dark'));
+bindGroup('look-btns', 'data-look', (k) => {
+  if (!activeChar) return;
+  const preset = LOOK_PRESETS[k] || DEFAULT_LOOK;
+  activeChar.setLook(preset);
+  if (k === 'hat') attachTestAccessories(activeChar.anchors, { hat: true });
+  else if (k === 'dressed') attachTestAccessories(activeChar.anchors, { hat: true, glasses: true, scarf: true });
+  else clearTestAccessories(activeChar.anchors);
+});
+
+if (!isCapture) {
+  resizeInteractive();
+  window.addEventListener('resize', resizeInteractive);
+
+  loadDropMesh().then(async (mesh) => {
+    cachedDropMesh = mesh;
+    const ch = buildDrop(THREE, { dark: currentDark, mesh });
+    scene.add(ch.root);
+    activeChar = ch;
+    setViewPreset('threequarter');
+    await ch.warm(renderer, camera);
+
+    const p96 = document.getElementById('preview-96');
+    const p96Ctx = p96 ? p96.getContext('2d') : null;
+    let lastT = performance.now();
+    let elapsed = 0;
+    let statAccum = 0;
+
+    function tick(now) {
+      const dt = Math.min((now - lastT) / 1000, 0.05);
+      lastT = now;
+      elapsed += dt;
+      if (!paused && activeChar) {
+        if (interactiveState === 'speaking') activeChar.setLevel(speechLevelCurve(elapsed));
+        else if (interactiveState === 'listening') activeChar.setLevel(0.25 + 0.20 * Math.sin(elapsed * 3.2));
+        else activeChar.setLevel(0);
+        activeChar.update(dt);
+        const f0 = performance.now();
+        renderer.render(scene, camera);
+        const fMs = performance.now() - f0;
+
+        if (p96Ctx) {
+          p96Ctx.clearRect(0, 0, p96.width, p96.height);
+          p96Ctx.drawImage(canvas, 0, 0, p96.width, p96.height);
+        }
+
+        statAccum += dt;
+        if (statAccum > 0.35) {
+          statAccum = 0;
+          const g = checkGlAndShaders();
+          document.getElementById('st-draws').textContent = `${renderer.info.render.calls} / 6`;
+          document.getElementById('st-tris').textContent = `${renderer.info.render.triangles.toLocaleString()} / 15,000`;
+          document.getElementById('st-progs').textContent = `${g.programs} / 2`;
+          document.getElementById('st-tex').textContent = `${g.textureUnits} / 4`;
+          document.getElementById('st-frame').textContent = `${fMs.toFixed(2)} ms`;
+        }
+      }
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  });
+}
+</script>
+</body>
+</html>

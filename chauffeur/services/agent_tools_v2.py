@@ -407,7 +407,7 @@ def remove_override_for_event_fuzzy(event_name: str, target_date: str, spoken: b
         delete_override_by_event(c)
 
     if not removed:
-        return {"status": "success",
+        return {"changed": False, "status": "success",
                 "message": f"'{target_event['title']}' has no manual overrides — it is already solver-controlled."}
 
     return {"status": "success",
@@ -671,7 +671,7 @@ def adjust_points(member_name: str, delta: int = None, set_to: int = None,
         delta = int(delta)
     if delta == 0:
         balance = storage.get_points_balance(member['id'])
-        return {"status": "success",
+        return {"changed": False, "status": "success",
                 "message": f"{member['name']} already has {balance} points — nothing to change."}
     balance = storage.adjust_points(member['id'], delta, note or '', by_member_id)
     change = f"+{delta}" if delta > 0 else str(delta)
@@ -735,12 +735,12 @@ def award_pet_xp(member_name: str, amount: int) -> Dict[str, Any]:
     from services import storage
     m = _find_member_fuzzy(member_name)
     if not m:
-        return {"message": f"I don't know who {member_name} is."}
+        return {"status": "error", "message": f"I don't know who {member_name} is."}
     res = storage.adjust_pet_xp(m['id'], int(amount or 0))
     if res.get('error'):
-        return {"message": res['error']}
+        return {"status": "error", "message": res['error']}
     verb = "gave" if int(amount or 0) > 0 else "took back"
-    return {"message": f"{verb} {abs(int(amount))} pet XP "
+    return {"status": "success", "changed": bool(int(amount or 0)), "message": f"{verb} {abs(int(amount))} pet XP "
                        f"{'to' if int(amount) > 0 else 'from'} {m.get('name')}. "
                        f"They're level {res['level']} with {res['balance']} to spend."}
 
@@ -789,7 +789,7 @@ def reopen_chore(chore_title: str) -> Dict[str, Any]:
     if not reopenable:
         c = matches[0]
         if c.get('state') == 'open':
-            return {"status": "success", "message": f"'{c['title']}' is already open and up for grabs."}
+            return {"changed": False, "status": "success", "message": f"'{c['title']}' is already open and up for grabs."}
         return {"status": "error",
                 "message": f"'{c['title']}' is finished and waiting for a parent to verify it — "
                            "verify or reject it in the app instead of reopening."}
@@ -938,7 +938,7 @@ def _post_chat_message(channel: dict, sender: dict, body: str, card: dict = None
                        context: dict = None, phone_request_id: str = None,
                        phone_speech_safe: bool = None, argyle_pending_question: bool = None,
                        refs: list = None, device_action: dict = None,
-                       shown_live_to: str = None) -> dict:
+                       shown_live_to: str = None, argyle_outcome: str = None) -> dict:
     """Store a chat message and fire the same SSE + push fan-out as the
     /api/channels POST endpoint. main is lazily imported (it is the running
     app module); in tests it is absent and fan-out is skipped silently.
@@ -958,6 +958,8 @@ def _post_chat_message(channel: dict, sender: dict, body: str, card: dict = None
         message['phone_speech_safe'] = phone_speech_safe
     if argyle_pending_question is not None:
         message['argyle_pending_question'] = argyle_pending_question
+    if argyle_outcome is not None:
+        message['argyle_outcome'] = argyle_outcome
     if not storage.add_chat_message(message):
         return None
     storage.set_last_read(channel['id'], sender['id'], message['ts'])
@@ -1098,7 +1100,7 @@ def answer_request(accept: bool, which: str = None, reason: str = None,
         return {"status": "error", "message": "Who's answering?"}
     open_for_me = [r for r in _req.summary_for(who['id'])['waiting_on_me']]
     if not open_for_me:
-        return {"status": "success", "message": "Nothing is waiting on you."}
+        return {"changed": False, "status": "success", "message": "Nothing is waiting on you."}
     target = None
     if which:
         q = which.strip().lower()
@@ -1165,7 +1167,7 @@ def add_household_task(title: str, due: str = None, assign_to: str = None,
         existing = next((t for t in storage.get_household_tasks(include_done=True)
                          if idem and t.get('idem') == idem), None)
         if existing:
-            return {'status': 'success', 'message': f"Already added '{existing['title']}'.",
+            return {"changed": False, 'status': 'success', 'message': f"Already added '{existing['title']}'.",
                     'created': [{'kind': 'task', 'id': existing['id']}]}
         storage.add_household_task(task)
     who = f" for {owner['name']}" if owner else ""
@@ -2254,7 +2256,7 @@ def start_mission_for(goal: str, title: str = None, acting_member: dict = None, 
             matches = words and all(w in hay for w in words)
         if t and t.get('state') not in ('done', 'dropped') and matches:
             _tri.set_focus(focus_key, 'thread', t['id'], t.get('title') or '')
-            return {"status": "success", "thread_id": t['id'], "mission_id": m['id'],
+            return {"changed": False, "status": "success", "thread_id": t['id'], "mission_id": m['id'],
                     "message": f"That's already under way: \"{t.get('title')}\". I'll come back when I have something or need you."}
     # A new goal said while a thread is the thing we are talking about, with
     # no live mission on it, is a new mission ON THAT THREAD ("get available
@@ -2418,7 +2420,7 @@ def start_project(goal: str, title: str = None, for_member_name: str = None, act
         focused = None
     if focused and child_actor and focused.get('state') == 'active' and projects.can_act(focused, actor):
         # A child's follow-up adds no paid work they cannot answer (front door §1).
-        return {"status": "success", "project_id": focused['id'], "mission_id": None,
+        return {"changed": False, "status": "success", "project_id": focused['id'], "mission_id": None,
                 "message": f"A parent will plan \"{focused['title']}\" with Argyle."}
     if focused:
         if focused.get('state') == 'active' and projects.can_act(focused, actor) \
@@ -2454,7 +2456,7 @@ def start_project(goal: str, title: str = None, for_member_name: str = None, act
     if len(matches) == 1:
         p = matches[0]
         _tri.set_focus(focus_key, 'project', p['id'], p.get('title') or '')
-        return {"status": "success", "project_id": p['id'], "mission_id": None,
+        return {"changed": False, "status": "success", "project_id": p['id'], "mission_id": None,
                 "message": f"That's already under way: \"{p['title']}\". Tell me what to add to it."}
     if len(matches) > 1:
         return {"status": "ambiguous", "message": "Which one: " + '; '.join(p['title'] for p in matches) + "?"}
@@ -3322,7 +3324,7 @@ def set_household_status(protocol_name: str, target_date: str = "today",
             start=day.isoformat(), end=day.isoformat())
             if d.get('protocol_id') == proto['id']), None)
         if not existing:
-            return {"status": "success",
+            return {"changed": False, "status": "success",
                     "message": f"{proto.get('name')} wasn't set for {when} — nothing to clear."}
         row = storage.delete_status_day(existing['id'])
         if row:
@@ -3865,7 +3867,7 @@ def complete_kid_task(task_title: str, member_name: str = "",
         return {"status": "error", "message": err}
     tasks = storage.get_kid_tasks(child['id'])
     if not tasks:
-        return {"status": "success", "message": "The list is already clear! 🎉"}
+        return {"changed": False, "status": "success", "message": "The list is already clear! 🎉"}
     low = (task_title or '').strip().lower()
     hits = [t for t in tasks if low == (t.get('title') or '').lower()] \
         or [t for t in tasks if low and low in (t.get('title') or '').lower()]
@@ -4045,7 +4047,7 @@ def check_off_shopping_item(item_name: str, list_name: str = "",
         return {"status": "error", "message": err}
     items = storage.get_shopping_items(lst['id'], include_checked=False)
     if not items:
-        return {"status": "success", "message": f"{lst.get('name')} is already clear!"}
+        return {"changed": False, "status": "success", "message": f"{lst.get('name')} is already clear!"}
     low = (item_name or '').strip().lower()
     hits = [i for i in items if low == (i.get('name') or '').lower()] \
         or [i for i in items if low and low in (i.get('name') or '').lower()]
@@ -4170,7 +4172,7 @@ def add_meal_to_repertoire(name: str, acting_member: dict = None) -> Dict[str, A
         return {"status": "error", "message": "What's the meal called?"}
     existing = storage.find_meal_by_name(name)
     if existing:
-        return {"status": "success",
+        return {"changed": False, "status": "success",
                 "message": f"{existing['name']} is already in the repertoire."}
     meal = meals.create_meal_from_dishes(name)
     from services import storage as _st
@@ -4219,10 +4221,10 @@ def add_meal_ingredients_to_list(meal_name: str, list_name: str = "",
                                         added_by=(acting_member or {}).get('id'))
     _bump_stream()
     if res.get('reason'):
-        return {"status": "success",
+        return {"changed": False, "status": "success",
                 "message": f"{meal['name']} is takeout — nothing to buy for it."}
     if not res['added']:
-        return {"status": "success",
+        return {"changed": False, "status": "success",
                 "message": f"Everything {meal['name']} needs is either a staple "
                            "or already on the list."}
     return {"status": "success",
@@ -5120,7 +5122,7 @@ def unpair_dishes(dish_name: str, partner_name: str = "",
         total += meals.clear_pairing(dish['id'], pid, mode).get('removed', 0)
     nm = dish.get('short_name') or dish['name']
     if not total:
-        return {"status": "success", "message": f"{nm} wasn't paired with that anyway."}
+        return {"changed": False, "status": "success", "message": f"{nm} wasn't paired with that anyway."}
     return {"status": "success", "message": f"Done — {nm} isn't tied to that now."}
 
 
@@ -5155,7 +5157,7 @@ def clear_dish_prep(dish_name: str, action: str = "",
     res = meals.remove_prep_step(dish['id'], (action or '').strip() or None)
     nm = dish.get('short_name') or dish['name']
     if not res.get('removed'):
-        return {"status": "success", "message": f"{nm} didn't have that set anyway."}
+        return {"changed": False, "status": "success", "message": f"{nm} didn't have that set anyway."}
     return {"status": "success", "message": f"Done — no more {action or 'prep'} for {nm}."}
 
 
@@ -5216,7 +5218,7 @@ def approve_week_dinners(acting_member: dict = None) -> Dict[str, Any]:
     res = meals.approve_week(win['start'], win['days'],
                              added_by=(acting_member or {}).get('id'))
     if not res['day_count']:
-        return {"status": "success", "message": "There's nothing planned to approve yet."}
+        return {"changed": False, "status": "success", "message": "There's nothing planned to approve yet."}
     n = len(res['added'])
     if not n:
         return {"status": "success",
@@ -5244,7 +5246,7 @@ def change_tonights_plate(dish_name: str, action: str = "add",
     if str(action or 'add').lower().startswith('rem') or str(action).lower() in ('drop', 'no'):
         res = meals.remove_from_plate(day.isoformat(), dish['id'])
         if res.get('unchanged'):
-            return {"status": "success",
+            return {"changed": False, "status": "success",
                     "message": f"{dish['name']} wasn't on {when}'s plate anyway."}
         left = [d.get('short_name') or d['name'] for d in res['dishes']]
         return {"status": "success",
@@ -5270,7 +5272,7 @@ def add_dishes(description: str, acting_member: dict = None) -> Dict[str, Any]:
         return {"status": "error", "message": "I couldn't work that out."}
     added = [d.get('short_name') or d['name'] for d in res['added']]
     if not added:
-        return {"status": "success", "message": "I already had all of those."}
+        return {"changed": False, "status": "success", "message": "I already had all of those."}
     return {"status": "success",
             "message": "Added " + ", ".join(added) + " to what you cook."}
 
@@ -5338,13 +5340,13 @@ def clear_leftovers(target_date: str = "today", what: str = "",
                     "message": f"OK — {dish.get('short_name') or dish['name']} "
                                "still needs making, then."}
         if dish:
-            return {"status": "success",
+            return {"changed": False, "status": "success",
                     "message": f"{dish.get('short_name') or dish['name']} "
                                "wasn't marked as already made."}
         return {"status": "error", "message": f"I don't have a dish called '{what}'."}
     n = storage.clear_leftovers(day.isoformat())
     if not n:
-        return {"status": "success", "message": "There were no leftovers marked."}
+        return {"changed": False, "status": "success", "message": "There were no leftovers marked."}
     return {"status": "success", "message": "Cleared — back to cooking, then."}
 
 
@@ -8966,7 +8968,7 @@ def handle_update_errand(args: dict) -> dict:
     if args.get('home_bound') is not None:
         update_data['home_bound'] = bool(args.get('home_bound'))
     if not update_data:
-        return {"status": "success", "message": "Nothing to change."}
+        return {"changed": False, "status": "success", "message": "Nothing to change."}
     merged = dict(errand)
     merged.pop('doc_id', None)
     merged.update(update_data)
@@ -9425,7 +9427,7 @@ def handle_add_trip_accommodation(args: dict) -> dict:
         existing = next((a for a in metadata.get('accommodations', [])
                          if a.get('idem') == args['idem']), None)
         if existing:
-            return {'status': 'success', 'message': f"Already added '{existing['name']}'.",
+            return {"changed": False, 'status': 'success', 'message': f"Already added '{existing['name']}'.",
                     'created': [{'kind': 'accommodation', 'id': existing['id']}]}
     import uuid
 
@@ -9443,7 +9445,7 @@ def handle_add_trip_accommodation(args: dict) -> dict:
         existing = next((a for a in metadata.get('accommodations', [])
                          if args.get('idem') and a.get('idem') == args['idem']), None)
         if existing:
-            return {'status': 'success', 'message': f"Already added '{existing['name']}'.",
+            return {"changed": False, 'status': 'success', 'message': f"Already added '{existing['name']}'.",
                     'created': [{'kind': 'accommodation', 'id': existing['id']}]}
         check_in_date, check_out_date = _resolve_stay_dates(args, metadata)
         err = _validate_stay(check_in_date, check_out_date, metadata)

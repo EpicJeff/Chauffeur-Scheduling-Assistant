@@ -230,6 +230,74 @@ with no letters or digits matches as a plain substring.
 Open activity asks, including “can do”, “something”, “anything” and “adventure”, can use `fun`.
 Mentioning a library, museum, park, playground or cinema by itself leaves the activity route available.
 
+## Contracts for piece 4
+
+**Where.** The proof lives in `chauffeur/tools/argyle_character/` and the app never loads it. On go, the chosen look moves to
+`chauffeur/static/argyle_character.js`. On no-go the folder is removed and an artist spec is written instead.
+
+**One module per direction**, an ES module on the vendored three.js r187, no other library, no image or model files:
+`export function build(THREE, { dark }) -> { root, setDark(bool), pose(name, t, level), update(dt), dispose() }`.
+- `root` is a `THREE.Group`: feet or lowest point at y = 0, about 1 unit tall, facing +Z, everything the character needs except the camera and renderer.
+- `pose` is a pure function of its arguments: the same name, time and level give the same picture. Names: `idle`, `listening`,
+  `thinking`, `speaking`, `done`, `couldnt`, `asking`. `level` is the reply loudness, 0 to 1, and opens the mouth.
+  The app sets `idle`, `listening`, `thinking` and `speaking` today, so those four keep their exact names.
+- Transparent canvas: it must sit on the app's light and dark pages with no box, plate or halo edge.
+
+**Budgets**, read from `renderer.info` and the GL program list with one character on screen: 6 draws, 15k triangles, 2 programs,
+4 texture units, no extra render pass (so no `transmission`), no more than 250 KB of extra download, one frame under 4 ms on this PC.
+
+**Order.** Task 13 gives three directions as stills in the idle pose. The owner picks one. Task 14 gives that one all seven poses and
+the clip. The owner says go or no-go. Nothing in the app changes before go.
+
+**Owner's choice, 2026-12-27: Drop only for now.** Mochi and Lantern stay as stills and get no further work.
+
+**Drop's interface for task 14** adds to the module contract above:
+- `build(THREE, { dark, look, mesh })`. `mesh` is the baked geometry, fetched by the caller. `look` is
+  `{ tint, milk, finish, iris, eyeShape, tip }`, every key optional, with today's Drop as the default. `setLook(look)` changes it live.
+  `tint`, `milk` and `iris` are colours and `finish` is 0 (clear) to 1 (milky): all uniforms, so no recompile. `tip` is its own mesh part, so a hat can replace it.
+- `anchors`: `{ hat, glasses, scarf }`, `Object3D`s that follow the body through every pose.
+- `setState(name)` eases from the current pose to the next in about 250 ms inside `update(dt)`. `setLevel(0..1)` drives the mouth.
+  `pose(name, t, level)` stays pure, for stills and tests.
+- `warm(renderer, camera) -> Promise` compiles without blocking the page (`compileAsync`).
+
+**Startup budget on this PC:** no main-thread block over 50 ms for geometry, baked file at most 150 KB, first shader compile under 500 ms and off the main path.
+
+### Drop on Argyle home (task 15, owner's go 2026-12-27)
+
+**The seam is today's call:** `ArgyleOrb.setState(el, state, level)`, with the same callers. `state` may now also be `done`, `couldnt` or `asking`;
+the glass orb draws those as `idle`, as it already does for unknown names. `ArgyleOrb.getState(el).state` returns the name that was set.
+The three home orbs (`.ah-orb-hero`, `.ah-orb-compact`, `.ah-orb-listening`) show the character. The wall panel keeps the glass orb: its orb shows
+listening and thinking, and the shared-screen look belongs to piece 5. The tab bar orb and the grid tile show a still of the character.
+
+**Files.** `static/argyle_character.js` (module: Drop only, no mesher), `static/argyle_character.mesh.bin`, `static/argyle_character_home.js` (classic script: loading,
+canvas, loop, fallback) and stills. The home script gets its versioned addresses from the template and imports three.js itself, at the earliest one idle moment after the
+first greeting is on screen. Page JS uses relative addresses only.
+
+**One picture at a time.** One renderer and one canvas, moved to the home orb that is visible. The canvas is larger than the button and never takes a tap.
+The still is there from the first paint, and the live character fades in over it in the same pose. No layout moves.
+
+**Falling back.** No WebGL 2, or a real compile or build failure while the page is visible and the context is alive: the glass orb takes over,
+and that phone starts with the orb next time until the app's version changes. A failed download, or any failure while hidden or offline,
+disposes the character and shows the still; the next visible open or return to the app tries again. Three failed downloads in one page session
+give the glass orb for that session only. A second context loss also gives the orb for that session only; five minutes of drawing forgets a loss.
+One loss during warm-up counts once: dispose and load once more. While a context is lost, the still follows the state. If it is still lost at the
+next visible open or return, dispose and load again, with only one live context. Reduced motion: a still per state, no WebGL and no three.js download.
+
+**Cost.** Module and mesh at most 250 KB beyond three.js (427 KB gzipped, cached after the first open). 30 frames a second at rest, 60 while something happens, none when hidden,
+covered or off screen. If frames run slow the pixel ratio steps down (3, 2, 1.5).
+
+**Mouth.** The reply's loudness is measured from a decoded copy of the audio, read at the player's current time. The playing path itself is not touched:
+phone speech was proven on a device and must stay as it is. If the copy cannot be decoded, a gentle invented rhythm moves the mouth.
+
+**When.** `asking`: a yes or no from the person is on screen. `done`: something the person asked for was carried out, once, then `idle`.
+`couldnt`: the ask failed or Argyle could not do it, once, then `idle`. Reading out an answer is `speaking`. A newer state always wins.
+
+**Where the reaction comes from (task 15b).** The server decides, never the words of the reply. Argyle's reply message carries `argyle_outcome`: `done` when a tool that changes something
+succeeded in this turn, `couldnt` when the turn failed or gave up, otherwise the field is absent. A read, a card on screen or a proposal waiting for approval is not `done`.
+`asking` is a card on screen still waiting for a yes or no (a proposal or an ask), or a reply with `argyle_pending_question`. An offer button under a card is not `asking`.
+A tap that approves or answers yes gives `done` or, if it failed, `couldnt`; dismissing gives neither. Each reaction plays once per message. One that arrives during speech waits for
+the end of the speech and is dropped if a new turn or listening starts first.
+
 ## Tests for piece 1
 
 New: `test_argyle_agree_contract.py`. Neighbours: `test_day_range.py`, `test_attached_card.py`,
