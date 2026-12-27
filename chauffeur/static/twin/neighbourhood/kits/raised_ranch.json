@@ -301,5 +301,9 @@
       ],
       "back": []
     }
+  ],
+  "templates": [
+    "raised_ranch_b",
+    "raised_ranch_a"
   ]
 }
