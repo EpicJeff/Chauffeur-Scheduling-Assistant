@@ -87,28 +87,30 @@ function partitionIndex(root) {
     return index;
 }
 
-// The share of a segment on a surface that no wall stands in front of.
-function exposedShare(index, normal, from, to) {
-    const probe = Math.abs(normal.y) > .5 ? FLAT_PROBE : PROBE;
-    const [start, end] = [from, to].map(p => p.clone().addScaledVector(normal, probe));
-    const box = new Box3().setFromPoints([start, end]).expandByScalar(WALL_SLACK);
-    const covered = [];
-    for (const wall of index.near(box)) {
-        if (!box.intersectsBox(wall.box)) continue;
-        const a = start.clone().applyMatrix4(wall.into), b = end.clone().applyMatrix4(wall.into);
-        const range = [0, 1];
-        if (!wall.footprint.every(([x, z], i) => {
-            const [nx, nz] = wall.footprint[(i + 1) % wall.footprint.length];
-            const side = p => (nx - x) * (p.z - z) - (nz - z) * (p.x - x) + WALL_SLACK * Math.hypot(nx - x, nz - z);
-            return clip(range, side(a), side(b));
-        })) continue;
-        for (const [from, to, bottom, left, right] of wall.spans) {
-            const interval = [...range];
-            const top = x => left + (right - left) * (x - from) / (to - from);
-            if (clip(interval, a.x - from + WALL_SLACK, b.x - from + WALL_SLACK)
-                && clip(interval, to - a.x + WALL_SLACK, to - b.x + WALL_SLACK)
-                && clip(interval, a.y - bottom + WALL_SLACK, b.y - bottom + WALL_SLACK)
-                && clip(interval, top(a.x) - a.y + WALL_SLACK, top(b.x) - b.y + WALL_SLACK)) covered.push(interval);
+// The share of a segment on a surface that no wall stands in front of. With
+// shifts, a stretch counts as covered when a wall hides it at any of them.
+function exposedShare(index, normal, from, to, shifts = [new Vector3()]) {
+    const probe = Math.abs(normal.y) > .5 ? FLAT_PROBE : PROBE, covered = [];
+    for (const shift of shifts) {
+        const [start, end] = [from, to].map(p => p.clone().addScaledVector(normal, probe).add(shift));
+        const box = new Box3().setFromPoints([start, end]).expandByScalar(WALL_SLACK);
+        for (const wall of index.near(box)) {
+            if (!box.intersectsBox(wall.box)) continue;
+            const a = start.clone().applyMatrix4(wall.into), b = end.clone().applyMatrix4(wall.into);
+            const range = [0, 1];
+            if (!wall.footprint.every(([x, z], i) => {
+                const [nx, nz] = wall.footprint[(i + 1) % wall.footprint.length];
+                const side = p => (nx - x) * (p.z - z) - (nz - z) * (p.x - x) + WALL_SLACK * Math.hypot(nx - x, nz - z);
+                return clip(range, side(a), side(b));
+            })) continue;
+            for (const [from, to, bottom, left, right] of wall.spans) {
+                const interval = [...range];
+                const top = x => left + (right - left) * (x - from) / (to - from);
+                if (clip(interval, a.x - from + WALL_SLACK, b.x - from + WALL_SLACK)
+                    && clip(interval, to - a.x + WALL_SLACK, to - b.x + WALL_SLACK)
+                    && clip(interval, a.y - bottom + WALL_SLACK, b.y - bottom + WALL_SLACK)
+                    && clip(interval, top(a.x) - a.y + WALL_SLACK, top(b.x) - b.y + WALL_SLACK)) covered.push(interval);
+            }
         }
     }
     let endCovered = 0, open = 0;
@@ -215,13 +217,12 @@ function contacts(infos, partitions, stats) {
             if (!contact) neighbors.set(other.info, contact = {a: info, b: other.info, length: 0, exposed: 0});
             contact.length += hi - lo;
             const [from, to] = [lo, hi].map(t => edge.a.clone().addScaledVector(edge.direction, t));
-            // The other side of a crack may stand clear of a wall that hides this one.
-            let share = 1;
-            for (const side of [0, EDGE_DISTANCE, -EDGE_DISTANCE]) if (share) {
-                share = Math.min(share, exposedShare(partitions, info.normal,
-                    ...[from, to].map(p => p.clone().addScaledVector(edge.across, side))));
-            }
-            contact.exposed += share * (hi - lo);
+            // Either side of a crack may stand clear of a wall that hides the
+            // border, so look beside both edges.
+            const crack = scratch.copy(other.a).sub(edge.a).dot(edge.across);
+            const shifts = [...new Set([0, crack])].flatMap(at => [at, at - EDGE_DISTANCE, at + EDGE_DISTANCE])
+                .map(d => edge.across.clone().multiplyScalar(d));
+            contact.exposed += exposedShare(partitions, info.normal, from, to, shifts) * (hi - lo);
         }
         for (const contact of neighbors.values()) if (contact.length + EPS >= MIN_BORDER) {
             if (contact.exposed + EPS >= Math.min(MIN_EXPOSED, contact.length)
@@ -267,6 +268,8 @@ const boxesMeet = (a, b) => Math.min(a[1], b[1]) - Math.max(a[0], b[0]) > EDGE_D
     && Math.min(a[3], b[3]) - Math.max(a[2], b[2]) > EDGE_DISTANCE;
 
 // Whether two triangles share texels, by more than a crack, at different heights.
+// Surfaces that meet side by side at different depths may still share the texel
+// on their border. Triangles thinner than a crack are not tested.
 function collide(a, b) {
     for (const {corners} of [a, b]) for (let i = 0; i < 3; i++) {
         const [p, q] = [corners[i], corners[(i + 1) % 3]], x = q[1] - p[1], y = p[0] - q[0], length = Math.hypot(x, y);

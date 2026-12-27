@@ -259,7 +259,7 @@ const hall = {buildings: [{...plan.buildings[0], rooms: [room('hall', -8, 32)]}]
     const twin = buildTwin(withWall, input.kit, 'high', {viewing: true});
     await twin.ready;
     twin.root.updateMatrixWorld(true);
-    for (const [reach, crack] of [[0, .003], [0, .01], [.003, .003], [.003, 0]]) {
+    for (const [reach, crack] of [[0, .003], [0, .01], [.003, .003], [.003, 0], [.01, .01], [.013, .003]]) {
         const parts = [['left', 0, 7.75 - reach - crack], ['strip', 7.75 - reach, 8.25 + reach], ['right', 8.25 + reach + crack, 16]];
         for (const order of orders(parts)) {
             const f = fixture();
@@ -275,6 +275,56 @@ const hall = {buildings: [{...plan.buildings[0], rooms: [room('hall', -8, 32)]}]
             const {room: {charts}} = bakedAtlas(f.root, withWall);
             const home = name => charts.findIndex(c => [c, ...c.proxies || []].some(p => p.mesh.name === name));
             assert.notEqual(home('left'), home('right'), `${reach} ${crack} ${order.map(p => p[0])}`);
+        }
+    }
+}
+
+{
+    // A wall that jogs along the border hides one half of it from each side.
+    const withWalls = structuredClone(plan), b = withWalls.buildings[0], polygon = (x0, x1) => [[x0, 0], [x1, 0], [x1, 16], [x0, 16]];
+    b.position = [0, 0];
+    b.levels[0].outline = polygon(0, 16);
+    b.rooms = [[0, 8], [8, 16]].map(([x0, x1]) => ({id: `from ${x0}`, level: 'L1', polygon: polygon(x0, x1)}));
+    for (const [off, crack] of [[.003, 0], [-.01, 0], [0, .006]]) for (const flip of [false, true]) {
+        const f = fixture(), group = new THREE.Group(), box = (x0, x1, z0, z1) => ({matrix: new THREE.Matrix4().toArray(),
+            footprint: [[x0, z0], [x1, z0], [x1, z1], [x0, z1]], spans: [[x0, x1, 0, 8, 8]]});
+        group.userData.bakePartitions = [box(7.5, 8, -8, 0), box(8, 8.5, -16, -8)];
+        f.root.add(group);
+        for (const [x0, x1] of flip ? [[8 + off + crack, 16], [0, 8 + off]] : [[0, 8 + off], [8 + off + crack, 16]]) {
+            f.surface('floor', new THREE.PlaneGeometry(x1 - x0, 16).rotateX(-Math.PI / 2).translate((x0 + x1) / 2, 0, -8));
+        }
+        // The layout may cut a sliver off at the rooms' border.
+        const {room: {charts}} = bakedAtlas(f.root, withWalls);
+        assert.equal(charts.filter(c => c.rect.w > 2).length, 2, `${off} ${crack}`);
+    }
+}
+
+{
+    // A doubled surface in one plane is no overlap.
+    for (const z of [0, .006]) for (const order of orders([[0, 8, 0], [8, 16, 0], [0, 8, z]])) {
+        const f = fixture();
+        order.forEach(([x0, x1, z], i) => f.panel(`panel ${i}`, x0, x1, 0, 8, z - 4));
+        const {room: {charts}, seams} = bakedAtlas(f.root, hall);
+        assert.deepEqual([charts.length, seams.overlap], [1, 0]);
+    }
+}
+
+{
+    // The fork again, each arm in two pieces with a position of its own: the
+    // texel plane follows the host as the pieces join.
+    const turn = 1.9 * Math.PI / 180, pieces = [['near', -8, 0], ['front 1', 0, 0], ['front 2', 8, 0], ['behind 1', 0, turn], ['behind 2', 8, turn]];
+    for (const order of orders(pieces)) {
+        const f = fixture();
+        for (const [name, along, angle] of order) {
+            const shift = 40 * pieces.findIndex(p => p[0] === name);
+            f.surface(name, new THREE.PlaneGeometry(8, 8).translate(4 + along, 4, 0).rotateY(angle).translate(-shift, 0, -4))
+                .position.x = shift;
+        }
+        const {room: {charts}, seams} = bakedAtlas(f.root, {buildings: [{...plan.buildings[0], rooms: [room('hall', -300, 300)]}]});
+        assert.ok(seams.overlap > 0);
+        for (const c of charts) {
+            const names = [c, ...c.proxies || []].map(p => p.mesh.name.split(' ')[0]);
+            assert.ok(!(names.includes('front') && names.includes('behind')), order.map(p => p[0]).join());
         }
     }
 }
