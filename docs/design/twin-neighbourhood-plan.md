@@ -266,3 +266,9 @@ Garage bays are dropped: no grown parts. Each lot takes the best-fitting plan (d
 ### Task 46: Neighbourhood switch (Codex, ships first)
 - Off by default, per device (`chf.twin.neighbourhood`); viewer strip button and editor view-panel row; off never mounts or fetches; on/off repeatable; `?neighbourhood=1|0` test override. Test `tests/test_twin_neighbourhood_switch_js.py`.
 - Then the manager: live look on/off in viewer, editor and wall panel; capabilities entry and bump; review; `land --piece "Neighbourhood switch"` (carries the reviewed template work, tasks 36-37).
+
+### Task 49: neighbour finishes keep their colour on downloaded maps (Codex)
+- Fault: tints divide by the catalogue swatch, but a downloaded base-colour map shows its own, darker average. White plaster reads mottled brown-beige and dark accents nearly black.
+- `manifest.json` gains `mean_color` per Poly Haven material; `materialFor`, `houses.js`, `batch.js` and `view.js` use it as the tint reference while the map is attached, and correct colours when a map arrives late. Household looks and all bake keys stay as they are.
+- Also: validate `accent_finishes` paths at template load. Tests in houses, batch, view and templates.
+- Then the manager: captures with the real maps, bump, review, `land --piece`.

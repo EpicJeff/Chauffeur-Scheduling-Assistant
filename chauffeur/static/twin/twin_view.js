@@ -4410,7 +4410,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
               for(const [key,value] of neighbourMaterials)if(value===m)neighbourMaterials.delete(key);
             });
             const ref=kit.materials?.[id]||Object.values(kit.materials||{}).find(r=>(r.id||r.asset)===id);
-            return {material:m,colour:manifest(kit)[id]?.color||manifest(kit)[ref?.id||ref?.asset]?.color||ref?.color||null};
+            const catalogue=manifest(kit),entry=catalogue[m.userData.bakeMaterialId];
+            return {material:m,colour:catalogue[id]?.color||catalogue[ref?.id||ref?.asset]?.color||ref?.color||null,
+              meanColor:entry?.source==='polyhaven'&&!entry.household?entry.mean_color:null};
           },
           edgeHeight:(x,y)=>groundAt(plan,x,y),
           getLawnMaterial:()=>[...(yardGroup?.userData.materials?.values()||[])].find(m=>m.name==='lawn'&&!m.userData.grassUniforms),
