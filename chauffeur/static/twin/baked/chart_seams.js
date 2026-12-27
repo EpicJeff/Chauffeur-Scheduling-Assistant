@@ -218,7 +218,7 @@ function contacts(infos, partitions, stats) {
             contact.length += hi - lo;
             const [from, to] = [lo, hi].map(t => edge.a.clone().addScaledVector(edge.direction, t));
             // Either side of a crack may stand clear of a wall that hides the
-            // border, so look beside both edges.
+            // border by up to the crack allowance, so look beside both edges.
             const crack = scratch.copy(other.a).sub(edge.a).dot(edge.across);
             const shifts = [...new Set([0, crack])].flatMap(at => [at, at - EDGE_DISTANCE, at + EDGE_DISTANCE])
                 .map(d => edge.across.clone().multiplyScalar(d));

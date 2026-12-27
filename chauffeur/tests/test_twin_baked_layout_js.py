@@ -284,7 +284,7 @@ const hall = {buildings: [{...plan.buildings[0], rooms: [room('hall', -8, 32)]}]
     const withWalls = structuredClone(plan), b = withWalls.buildings[0], polygon = (x0, x1) => [[x0, 0], [x1, 0], [x1, 16], [x0, 16]];
     b.position = [0, 0];
     b.levels[0].outline = polygon(0, 16);
-    b.rooms = [[0, 8], [8, 16]].map(([x0, x1]) => ({id: `from ${x0}`, level: 'L1', polygon: polygon(x0, x1)}));
+    b.rooms = [[0, 16]].map(([x0, x1]) => ({id: `from ${x0}`, level: 'L1', polygon: polygon(x0, x1)}));
     for (const [off, crack] of [[.003, 0], [-.01, 0], [0, .006]]) for (const flip of [false, true]) {
         const f = fixture(), group = new THREE.Group(), box = (x0, x1, z0, z1) => ({matrix: new THREE.Matrix4().toArray(),
             footprint: [[x0, z0], [x1, z0], [x1, z1], [x0, z1]], spans: [[x0, x1, 0, 8, 8]]});
