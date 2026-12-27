@@ -1472,7 +1472,7 @@ def _separator_flags(building):
 
 
 def assemble(flat: dict, previous: dict | None = None, *, preserve_read_rooms=False,
-             preserve_read_lines=False) -> tuple[dict, list[str]]:
+             preserve_read_lines=False, preserve_joint_order=False) -> tuple[dict, list[str]]:
     """Migrate a flat read, preserving person-owned pieces from the last model."""
     flat, migration_notes = _migrate_extensions(flat)
     flat = deepcopy(flat)
@@ -1594,6 +1594,12 @@ def assemble(flat: dict, previous: dict | None = None, *, preserve_read_rooms=Fa
                     for p in building.get(name, [])}
         building['flags'] = [f for f in building['flags'] if not isinstance(f.get('piece'), str)
                              or f['piece'] in live_ids]
+        if preserve_joint_order:
+            old = old_buildings.get(building['id'], {}).get('joints', [])
+            # Reconstructing the same T joints from a whole-wall read can
+            # discover them in a different order. Preserve the saved order.
+            if {j['id']: j for j in old} == {j['id']: j for j in building['joints']}:
+                building['joints'] = deepcopy(old)
     # The bridge must not rewrite site facts while changing the building schema.
     normalized['site'] = deepcopy(flat.get('site', {}))
     fire = normalized['site'].get('fire_pit')

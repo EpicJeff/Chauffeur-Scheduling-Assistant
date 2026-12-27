@@ -65,6 +65,14 @@ def _project(point, wall, segment=False):
     return list(point) if math.dist(point, projected) <= _EPS else projected
 
 
+def read_wall_part(wall):
+    """Project a connected wall part back onto its observed trace."""
+    read = wall.get('read_geometry') or wall
+    if not {'from', 'to'} <= read.keys() or math.dist(read['from'], read['to']) <= _EPS:
+        read = wall
+    return {key: _project(wall[key], read, segment=True) for key in ('from', 'to')}
+
+
 def keeps_direction(wall, ends):
     before = graph._delta(wall['from'], wall['to'])
     after = graph._delta(*ends)

@@ -950,7 +950,8 @@ def push_round(plan: dict, kind: str, note: str = '', cost: float | None = None,
         return _append_round(row, model, kind, note, cost, run, base, step=step)
 
 
-def update_current(mutator, kind, note='', step=None, cost=None, generation=None, *, state_mutator=None, partial=False) -> int:
+def update_current(mutator, kind, note='', step=None, cost=None, generation=None, *, state_mutator=None,
+                   partial=False, preserve_joint_order=False) -> int:
     """Publish a latest-plan mutation and any paired state changes in one save."""
     with LIFECYCLE, _LOCK:
         row = _state()
@@ -962,7 +963,8 @@ def update_current(mutator, kind, note='', step=None, cost=None, generation=None
         flat = twin_model_bridge.flatten(before) if before is not None else None
         plan, _ = twin_plan.normalize(mutator(flat))
         model, _ = twin_model_bridge.assemble(plan, previous=before, preserve_read_rooms=kind == 'build',
-                                              preserve_read_lines=kind == 'build')
+                                              preserve_read_lines=kind == 'build',
+                                              preserve_joint_order=preserve_joint_order)
         if state_mutator is not None:
             state_mutator(row)
         return _append_round(row, model, kind, note=note, cost=cost, step=step, partial=partial)
@@ -1503,6 +1505,11 @@ def _master_image(source_id, page) -> Image.Image:
             image.close()
             raise
         return image
+
+
+def master_image(source_id, page) -> Image.Image:
+    """Open a full-resolution drawing page. The caller closes the image."""
+    return _master_image(source_id, page)
 
 
 def crop(source_id, page, box, max_side=2048) -> dict:

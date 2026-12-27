@@ -1,8 +1,8 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1227 (2026-12-26).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1228 (2026-12-26).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
-**v2.499.1227 (2026-12-26, node tests incl. template-set, wall-coverage, roof-drainage, coplanar and gable-detail gates over every traced template, plus template street bakes; manager look in Chrome with the real downloaded maps against the source photos; NOT device-verified): two raised ranch neighbours traced from real houses, and porch floors keep their own colour.**
+**v2.499.1228 (2026-12-26, node tests incl. template-set, wall-coverage, roof-drainage, coplanar and gable-detail gates over every traced template, plus template street bakes; manager look in Chrome with the real downloaded maps against the source photos; NOT device-verified): two raised ranch neighbours traced from real houses, and porch floors keep their own colour.**
 
 Design `docs/design/twin-neighbourhood.md` piece 4 "Houses from real plans", plan task 50.
 
@@ -15,6 +15,19 @@ Design `docs/design/twin-neighbourhood.md` piece 4 "Houses from real plans", pla
 - **Cost.** Triangles / draws at authored size: A 16,633 / 13, B 9,578 / 13.
 - **Known gaps.** Garage top lites are rectangular where B's photo shows arched ones, B's steps have two rails instead of one and its chimney has no flashing, A has shingles for wood shakes, and side and rear windows are estimated. Neighbour lots are flat, so neither house sits in its hillside. A porch `trim` finish is kept by the flat plan normaliser only; the saved household model drops it.
 
+**v2.499.1227 (2026-12-26, Python tests and free replays of four saved rebuilds of the owner's house, NOT device-verified): a generated house's interior walls are checked against the walls drawn on the plan.**
+
+- **The fault:** the model that reads a plan puts some interior walls a foot off, leaves some out, and invents others.
+- **Now** each floor's interior walls are compared with the plan image itself, once its rooms are read (`services/twin_drawn_walls.py` finds the drawn walls, `services/twin_wall_check.py` applies them). No model call and no extra read.
+- **Moved:** a wall up to 1.5 ft off a drawn one moves onto it with its doors, windows and rooms. Where the drawing steps at a T junction, the wall is split there and the stepped part moves, but only when a real wall closes the gap between the two parts.
+- **Added:** a clearly drawn wall of 8 ft or more that was not built is added when both ends meet other walls and every clear sheet of that floor shows it. When its ends do not meet, it is flagged.
+- **Questioned:** a wall with nothing drawn under it gets the flag "The drawing shows no wall here. Check it." It is removed only when it has no openings, lies inside one room, is away from stairs, and the sheet is blank there. A wall that belongs on a line where a person deleted that wall is removed too, unless it has openings or something attached, or the same read also held the deleted wall along at least 80% of the stretch this wall would move onto: then it is a different wall, so it stays where it was read and is flagged.
+- **Left alone:** exterior walls, and every wall a person edited, placed or deleted. A move that would break a joint, cross a stair, distort a room, push an opening off its wall or put a wall across another wall's opening is not made; it is flagged when it was more than 0.5 ft. A wall stays where it was read, and is always flagged, when it would move onto a line a person deleted along only part of its length, or land within a foot of a deleted line that is not the one it moves to.
+- **Unclear sheets** change nothing, and the build log says so.
+- **Measured** against walls traced from the owner's sheets (matched length within 0.75 ft, first two floors): 0.809 before, 0.828 after on the latest rebuild; walls within 0.3 ft of a drawn one went from 66% to 83%. No floor got worse on any of the four rebuilds.
+- **Limits:** diagonal walls are not checked, and a floor without a plan sheet has nothing to check against. Short missing walls (closet fronts) are not added.
+- **Existing houses do not change.** Generate the house again to have its walls checked.
+
 **v2.499.1226 (2026-12-26, node tests on tint, batch, shell and template load; manager look in Chrome with the real downloaded maps on two traced houses, before and after; NOT device-verified): neighbour walls and roofs show their intended colour on downloaded textures.**
 
 Plan task 49 in `docs/design/twin-neighbourhood-plan.md`.
@@ -24,7 +37,7 @@ Plan task 49 in `docs/design/twin-neighbourhood-plan.md`.
 - **How.** Every Poly Haven material with a base-colour map carries `mean_color` in `twin_library/manifest.json`, the sRGB hex of the map's linear average. While the map is attached, the tint reference is its linear mean multiplied by the material's own linear tint. If the largest finish-to-mean ratio falls outside 0.1..6, the palette tint scales as a whole to preserve hue before compensating for the material tint. Swatch references keep the per-channel 0.6..1.4 clamp, and accents remain unclamped. When a map arrives late or fails, batch instance colours and shell vertex colours are rewritten in place. A new Poly Haven material needs its `mean_color`; a test fails without it.
 - **Template load.** A template whose `accent_finishes` path does not reach a coloured finish is rejected.
 - **Scope and cost.** Neighbourhood only: household surfaces, bake keys and stamps do not change. Draws and triangles are identical.
-- **Known gaps.** The demo has no downloaded maps, so its captures do not show this fault or its fix. The 6x limit holds back pale colours on the darkest maps: a light lot colour on `stacked_stone_wall` averages a mid grey-beige, and the palest clay roof is slightly darker than its palette colour. Porch and step floors still take the lot's wall colour, so concrete beside white walls reads almost white (fixed in v2.499.1227).
+- **Known gaps.** The demo has no downloaded maps, so its captures do not show this fault or its fix. The 6x limit holds back pale colours on the darkest maps: a light lot colour on `stacked_stone_wall` averages a mid grey-beige, and the palest clay roof is slightly darker than its palette colour. Porch and step floors still take the lot's wall colour, so concrete beside white walls reads almost white (fixed in v2.499.1228).
 
 **v2.499.1225 (2026-12-26, Python and jsdom tests, demo pictures in Chromium at 390 and 360 px light and dark; NOT live-checked, NOT device-verified): Argyle's reply and its card tell the same story.**
 
@@ -186,7 +199,7 @@ Design `docs/design/twin-neighbourhood.md` piece 4 "Houses from real plans", pla
 - **Fault.** One photo read decided every storey height. It sometimes refused a front door for looking taller than 80 inches, and one out-of-order storey row threw the whole photo away. Roofs and stairs then followed the wrong height.
 - **Fix.** The read accepts an entry or garage door of any height as the scale, because its real height is worked out from its plan width. An out-of-order storey drops only its own rows (`twin_reads._parse_heights`).
 - **Up to three reads.** `twin_build._read_roof_blocks` reads the photos twice, and a third time when either of the first two misses the ground storey or when they measure different storeys or differ by more than 0.6 ft. Each storey uses the largest group of best-scaled reads within 0.6 ft of each other. When reads disagree the draft height stays, and when only one read measured a storey its height is used; both are flagged for checking. Printed and drawn heights still win. If all reads fail and the build stops before the drawing step finishes, resuming tries again.
-- **Cost.** Estimates allow for three reads. The live check cost $0.23 for three reads of six photos. Each finished read is saved, so a resumed build does not pay for it again. Builds saved with one read are not read again.
+- **Cost.** Estimates allow for three reads. The live check cost $0.23 for three reads of six photos. Finished reads are saved, so a resumed build does not pay for them again unless all of them failed. Builds saved with one read are not read again.
 - **Checked.** Three recordings with one read replay to the same scores as before. With live reads on the third, the ground ceiling came out right (it was 1 ft low). Tests in `test_twin_build_heights_read.py` and `test_twin_build_levels_heights.py`.
 - **Gaps.** A storey no photo can measure keeps the draft height. Reads that agree on a wrong height are not caught.
 
