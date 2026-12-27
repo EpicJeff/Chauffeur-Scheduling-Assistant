@@ -698,6 +698,122 @@ await test('both plant watchers log one invalid catalogue error until a good rea
   }
  } finally { console.error=log; }
 });
+const {localBakeBridge} = await import('./static/twin/baked/bake_job.js');
+function bakedHarness(options = {}) {
+ const id = 'a'.repeat(16), bakedKey = 'b'.repeat(32), events = [], statuses = [], storage = new Map();
+ const job = {id, round: 7, kind: 'baked', state: 'running', claimed_by: 'pc'};
+ const secret = 'S'.repeat(43);
+ storage.set('chf.bake-runner.bridge', JSON.stringify({port: 8080, secret}));
+ storage.set('chf.bake-runner.baked-message:' + id, 'Scene export reported 1 problem.');
+ const updateStorage = {getItem: key => storage.get(key), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k)};
+ let committed = false, state = options.resume || null, polls = 0, deletes = 0, now = 0;
+ const snapshot = () => state && {id, state, done: +['baked','done'].includes(state), total: 1,
+   bakedKey, error: state === 'failed' ? 'Blender failed to finish.' : null};
+ const bridge = localBakeBridge(updateStorage, async (url, init) => {
+   const path = new URL(url).pathname;
+   assert.equal(init.headers['X-Bridge-Secret'], secret);
+   assert.equal(init.credentials, 'omit');
+   assert.equal(new URL(url).hostname, '127.0.0.1');
+   events.push([init.method + ' ' + path]);
+   if (path === '/') return response({baker: options.baker || 'ready', scripts: options.digest || 'current', job: snapshot()});
+   if (init.method === 'DELETE') {
+     if (++deletes <= (options.deleteFailures || 0)) throw new TypeError('lost');
+     state = null;
+     return new Response(null, {status: 204});
+   }
+   if (init.method === 'PUT') {
+     if (options.putLost && !polls++) throw new TypeError('lost');
+     return new Response(null, {status: 204});
+   }
+   if (path.endsWith('/bake')) { state = 'baking'; return response({}, 202); }
+   if (path.endsWith('/upload')) { assert.ok(committed); state = 'uploading'; return response({}, 202); }
+   if (init.method === 'POST') { state = 'receiving'; return response({}, 201); }
+   if (options.gone && state === 'baking') throw new TypeError('gone');
+   const answer = snapshot();
+   if (state === 'baking') state = options.failed ? 'failed' : 'baked';
+   if (state === 'uploading') state = 'done';
+   return response(answer);
+ });
+ const api = async (path, init) => {
+   const tail = path.split('/').at(-1), body = init.body && JSON.parse(init.body);
+   events.push([tail, body]);
+   if (tail === 'bake-queue') return response({active: options.unowned ? null : job});
+   if (tail === 'claim') return response({job: options.idle || options.unowned || options.baker || options.digest ? null : job});
+   if (tail === 'house') return response(house);
+   if (tail === 'progress') {
+     if (options.lostClaim && body.phase === 'baked:light') return response({}, 409);
+     return response({cancel: options.cancelAfter && committed});
+   }
+   if (tail === 'begin-commit') {
+     committed = !options.cancelBefore;
+     return response({commit: committed});
+   }
+   if (tail === 'finish') return response({state: body.ok ? 'done' : 'failed', message: body.message});
+   assert.fail(path);
+ };
+ const runner = createRunner({api, runner:'pc', bridge, bakerScripts:'current', updateStorage,
+   sleep: async ms => {now += ms;}, now: () => now, status: text => statuses.push(text), reload() {},
+   mount: async (_h, _api, _files, _signal, kind) => {
+     assert.equal(kind, 'baked'); events.push(['mount']);
+     return {view: {ready:true}, dispose: () => events.push(['dispose'])};
+   },
+   exportBaked: async () => ({files: {'scene.json': new Uint8Array(8)}, message:'Scene export reported 1 problem.'}),
+   bake: () => assert.fail('Tried a lamp bake for finished light'),
+ });
+ return {runner, events, statuses, id, bakedKey, finish: () => events.find(([e]) => e === 'finish')?.[1]};
+}
+await test('finished light retries a lost file receipt and releases the mount before Blender', async () => {
+ const h = bakedHarness({putLost:true});
+ await h.runner.step();
+ const events = h.events.map(([e]) => e), path = '/jobs/' + h.id;
+ assert.equal(events.filter(e => e === 'PUT ' + path + '/scene.json').length, 2);
+ assert.ok(events.indexOf('GET ' + path) < events.lastIndexOf('PUT ' + path + '/scene.json'));
+ assert.ok(events.indexOf('dispose') < events.indexOf('POST ' + path + '/bake'));
+ assert.ok(events.indexOf('begin-commit') < events.indexOf('POST ' + path + '/upload'));
+ assert.deepEqual(h.finish(), {runner:'pc', ok:true, bakedKey:h.bakedKey, message:'Scene export reported 1 problem.'});
+ assert.ok(h.statuses.some(text => text.startsWith('Baking finished light')));
+});
+await test('no Blender and mismatched launcher scripts claim only lamp jobs', async () => {
+ for (const [options, baker] of [[{baker:'no-blender'},'no-blender'], [{digest:'old'},'old-launcher']]) {
+   const h = bakedHarness(options); await h.runner.step();
+   const [, claim] = h.events.find(([e]) => e === 'claim');
+   assert.deepEqual(claim, {runner:'pc', baker, kinds:['lightmap']});
+ }
+});
+await test('bridge gone and Blender failure finish with a plain error', async () => {
+ for (const [options, error] of [[{gone:true},/local bake bridge/], [{failed:true},/Blender failed/]]) {
+   const h = bakedHarness(options); await h.runner.step();
+   assert.equal(h.finish().ok, false);
+   assert.match(h.finish().error, error);
+ }
+});
+await test('Cancel before saving deletes the Blender job and late Cancel finishes it', async () => {
+ const early = bakedHarness({cancelBefore:true}); await early.runner.step();
+ assert.equal(early.finish().ok, false);
+ assert.equal(early.events.some(([e]) => e.endsWith('/upload')), false);
+ assert.ok(early.events.findIndex(([e]) => e.startsWith('DELETE ')) < early.events.findIndex(([e]) => e === 'finish'));
+ const late = bakedHarness({cancelAfter:true}); await late.runner.step();
+ assert.equal(late.finish().ok, true);
+});
+await test('reloading resumes a baking, baked, uploading or done job without mounting or claiming', async () => {
+ for (const resume of ['baking', 'baked', 'uploading', 'done']) {
+   const h = bakedHarness({resume});
+   await h.runner.step();
+   assert.ok(h.finish().ok, resume);
+   assert.match(h.finish().message, /1 problem/);
+   assert.equal(h.events.some(([e]) => ['claim','mount','house'].includes(e)), false, resume);
+ }
+});
+await test('an orphan and a lost claim retry deletion before another claim', async () => {
+ for (const options of [{resume:'baking',unowned:true}, {lostClaim:true}]) {
+   const h = bakedHarness({...options, deleteFailures:2});
+   const deletes = () => h.events.filter(([e]) => e.startsWith('DELETE ')).length;
+   const claims = () => h.events.filter(([e]) => e === 'claim').length;
+   await h.runner.step(); const initial = claims();
+   await h.runner.step(); assert.equal(claims(), initial); assert.equal(deletes(), 2);
+   await h.runner.step(); assert.equal(claims(), initial + 1); assert.ok(deletes() >= 3);
+ }
+});
 console.log(`${passed}/${ran} passed`);process.exitCode=passed===ran?0:1;
 '''
 

@@ -204,6 +204,9 @@ def test_routes():
                 env_layer = f'{manifest}/fill-env.png'
                 assert c.client.put(env_layer, headers=actor, content=data).status_code == 200
                 payload['layers'].append({**payload['layers'][0], 'id': 'fill-env', 'kind': 'fill-env'})
+                atlas = '/api/house/atlases/baked-' + key
+                assert c.client.put(atlas, headers=runner, content=b'baked layout').status_code == 200
+                assert c.client.head(atlas, headers=c.panel).status_code == 200
             response = c.client.put(layer, headers=actor, content=data)
             assert response.status_code == 200, response.text
             assert c.client.get(layer, headers=c.panel).status_code == 404
@@ -225,6 +228,7 @@ def test_routes():
                 assert response.headers['cache-control'] == 'private, max-age=31536000, immutable'
                 if actor is runner:
                     assert c.client.get(env_layer, headers=reader).content == data
+                    assert c.client.get(atlas, headers=reader).content == b'baked layout'
             assert c.client.put(layer, headers=actor, content=data).status_code == 409
         with patch.object(twin_baked, 'MAX_UPLOAD_BYTES', len(data) - 1):
             response = c.client.put(f'{BASE}/{KEYS[2]}/{LAYER}', headers=c.mum, content=data)

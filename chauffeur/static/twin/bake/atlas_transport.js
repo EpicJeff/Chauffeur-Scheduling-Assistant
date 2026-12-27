@@ -13,10 +13,10 @@ export function covered(root) {
   root.traverse(m => { if (atlasMesh(m)) meshes.push(m); });
   return meshes;
 }
-export function geometryData(g) {
+export function geometryData(g, copy = true) {
   return { attributes: Object.fromEntries(Object.entries(g.attributes).map(([name, a]) =>
-    [name, { array: a.array.slice(), itemSize: a.itemSize, normalized: a.normalized }])),
-    index: g.index?.array.slice() || null, userData: g.userData };
+    [name, { array: copy ? a.array.slice() : a.array, itemSize: a.itemSize, normalized: a.normalized }])),
+    index: g.index ? (copy ? g.index.array.slice() : g.index.array) : null, userData: g.userData };
 }
 export function geometryFrom(data) {
   const g = new THREE.BufferGeometry();
@@ -33,13 +33,13 @@ export function buffers(data) {
   };
   visit(data); return list;
 }
-export function atlasJob(root, plan, layout) {
+export function atlasJob(root, plan, layout, {copyGeometry = true, exactTerrain = false} = {}) {
   const source=bakeSource(root),neutral=source!==root;root=source;
   root.updateMatrixWorld(true);
   const meshes = covered(root).map(m => {
     let buildingId;
     for (let p = m; p && !buildingId; p = p.parent) buildingId = p.userData.buildingId;
-    return { geometry: geometryData(m.geometry), matrix: m.matrixWorld.toArray(), name: m.material.name, buildingId, atlasPart: receiverPart(m) };
+    return { geometry: geometryData(m.geometry, copyGeometry), matrix: m.matrixWorld.toArray(), name: m.material.name, buildingId, atlasPart: receiverPart(m) };
   });
   const hash = fingerprint(), uvs = fingerprint();
   // Geometry and room outlines drive the cache. Device movement does not.
@@ -47,7 +47,7 @@ export function atlasJob(root, plan, layout) {
   for (const m of meshes) {
     hash.add(JSON.stringify([m.matrix, m.name, m.buildingId]));
     // Graded terrain's grid is tiered; its shape is authored (lot, terraces): one key per house.
-    if (m.geometry.userData?.bakeHeightfield) { hash.add(JSON.stringify(['heightfield', heightfieldExtent(geometryFrom(m.geometry))])); continue; }
+    if (m.geometry.userData?.bakeHeightfield && !exactTerrain) { hash.add(JSON.stringify(['heightfield', heightfieldExtent(geometryFrom(m.geometry))])); continue; }
     // Base uv is hashed once, into uvKey, which the input key then folds in.
     for (const [name, a] of Object.entries(m.geometry.attributes)) { hash.add(name); if (name !== 'uv') hash.add(a.array); }
     if (m.geometry.index) hash.add(m.geometry.index);
@@ -68,20 +68,22 @@ export function atlasJob(root, plan, layout) {
   const plantMixes = Object.fromEntries(Object.keys(revisions.plant_mixes || {}).filter(id => plantMixMap()[id]).map(id => [id, plantMixMap()[id]]));
   return { meshes, plan, layout, plantSpecies, plantMixes, plantRevisions: revisions, terrainStep, cacheKey: hash.key(), uvKey };
 }
-export function packAtlas(atlas, meshes) {
+export function packAtlas(atlas, meshes, {copyGeometry = true} = {}) {
   if (atlas.sourceRoot) meshes=atlas.transportMeshes || covered(atlas.sourceRoot);
   const charts = list => list.map(c => ({ ...c, mesh: meshes.indexOf(c.mesh),
-    ...(c.proxies ? { proxies: c.proxies.map(p => ({ mesh: meshes.indexOf(p.mesh), faces: p.faces })) } : {}) }));
+    ...(c.proxies ? { proxies: c.proxies.map(p => ({ ...p, mesh: meshes.indexOf(p.mesh) })) } : {}) }));
   return { key: atlas.key, parts: atlas.parts,
     room: { pages: atlas.room.pages, rooms: atlas.room.rooms, plan: atlas.room.plan, charts: charts(atlas.room.charts) },
-    geometries: meshes.map(m => geometryData(m.geometry)) };
+    geometries: meshes.map(m => geometryData(m.geometry, copyGeometry)) };
 }
-export function applyAtlas(data, root, layout) {
-  const source=bakeSource(root),meshes = covered(source);
-  data.geometries.forEach((g, i) => { const old = meshes[i].geometry; meshes[i].geometry = geometryFrom(g); old.dispose(); });
-  const charts = list => list.map(c => ({ ...c, mesh: meshes[c.mesh],
-    ...(c.proxies ? { proxies: c.proxies.map(p => ({ mesh: meshes[p.mesh], faces: p.faces })) } : {}) }));
-  const room = { ...data.room, charts: charts(data.room.charts) };
+export function applyAtlas(data, root, layout, {source = bakeSource(root), meshes = covered(source)} = {}) {
+  const charts = data.room.charts.map(c => ({ ...c, mesh: meshes[c.mesh],
+    ...(c.proxies ? { proxies: c.proxies.map(p => ({ ...p, mesh: meshes[p.mesh] })) } : {}) }));
+  if (data.geometries.length !== meshes.length || charts.some(c => !c.mesh || c.proxies?.some(p => !p.mesh)))
+    throw new Error('Atlas meshes do not match the house.');
+  const geometries = data.geometries.map(geometryFrom);
+  geometries.forEach((g, i) => { const old = meshes[i].geometry; meshes[i].geometry = g; old.dispose(); });
+  const room = { ...data.room, charts };
   room.packBanks = (lights, slots) => packBanks(room, lights, layout.room, slots);
   const atlas={key:data.key,parts:data.parts,room};
   if(source!==root){atlas.sourceRoot=source;bindReceivers(atlas,bakeReceiverRoots(root).flatMap(node=>prepareReceivers(node,room.plan)),layout.room?.page ?? 2048);}

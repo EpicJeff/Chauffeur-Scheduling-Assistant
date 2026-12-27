@@ -29,8 +29,12 @@ if (Test-Path -LiteralPath $configPath -PathType Leaf) {
         (Test-Path -LiteralPath $previous.chrome -PathType Leaf -ErrorAction SilentlyContinue)) {
         $chrome = $previous.chrome
     }
-    if ($previous.blender -is [string] -and $previous.blender -and (Test-RunnerBlender $previous.blender)) {
-        $blender = $previous.blender
+    if ($previous.blender -is [string] -and $previous.blender) {
+        if (Test-RunnerBlender $previous.blender) {
+            $blender = $previous.blender
+        } else {
+            Write-Host 'The saved Blender could not be verified.'
+        }
     }
     $previous = $null
 }
@@ -42,7 +46,7 @@ if (-not $blender) {
             $candidate = (Read-Host 'Path to Blender 5.3 or newer (Enter to skip)').Trim().Trim('"')
             if (-not $candidate) { break }
             if (Test-RunnerBlender $candidate) {
-                $blender = $candidate
+                $blender = (Resolve-Path -LiteralPath $candidate).ProviderPath
                 break
             }
             Write-Host 'Blender 5.3 or newer could not be verified.'

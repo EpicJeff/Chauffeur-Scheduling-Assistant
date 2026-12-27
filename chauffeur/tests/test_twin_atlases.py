@@ -71,8 +71,22 @@ def test_prune():
             check({p.name for p in root.iterdir()} == set(keys[-2:]), 'bake cleanup bounds atlases')
 
 
+def test_prune_keeps_baked_and_lamp_layouts():
+    root = Path(twin_store.DATA_DIR) / 'atlases'
+    with Ctx() as c:
+        lamp = [key_of(n) for n in (201, 202, 203)]
+        baked = [f'baked-{n:032x}' for n in (301, 302, 303)]
+        for i, key in enumerate([*baked, *lamp]):
+            assert c.client.put(URL + key, headers=c.mum, content=b'layout').status_code == 200
+            os.utime(root / key, (2_000_000_000 + i, 2_000_000_000 + i))
+        twin_bakes.prune([])
+        assert c.client.get(URL + baked[-1], headers=c.panel).content == b'layout'
+        assert c.client.get(URL + lamp[-1], headers=c.panel).content == b'layout'
+        assert {p.name for p in root.iterdir()} == set(baked[-2:] + lamp[-2:])
+
+
 if __name__ == '__main__':
-    for test in (test_routes, test_prune):
+    for test in (test_routes, test_prune, test_prune_keeps_baked_and_lamp_layouts):
         test()
         print('  ok ', test.__name__)
-    print('2/2 passed')
+    print('3/3 passed')

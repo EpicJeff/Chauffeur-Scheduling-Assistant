@@ -177,10 +177,11 @@ def test_runner_scope_including_audit_and_page_query():
         for method in ('get', 'delete'):
             assert getattr(c.client, method)(TOKEN, headers=headers).status_code == 403
         assert auth.check_request('GET', '/unclassified', {'x-runner-token': token}, {})['status'] == 403
-        for method in ('get', 'put'):
-            for path in ('/api/house/looks', '/api/house/looks/' + 'a' * 64 + '.glb'):
-                result = getattr(c.client, method)(path, headers=headers)
-                assert result.status_code == 403, (method, path, result.text)
+        assert c.client.get('/api/house/looks', headers=headers).status_code == 200
+        look = '/api/house/looks/' + 'a' * 32 + '.glb'
+        assert c.client.get(look, headers=headers).status_code == 404
+        for path in ('/api/house/looks', look):
+            assert c.client.put(path, headers=headers).status_code == 403
         expected = {
             ('GET', '/house/twin/bake-runner'),
             ('GET', '/api/house/bake-queue'),
@@ -216,6 +217,8 @@ def test_runner_scope_including_audit_and_page_query():
             ('GET', '/api/house/facades'),
             ('GET', '/api/house/neighborhood'),
             ('GET', '/api/house/atlases/{key}'),
+            ('GET', '/api/house/looks'),
+            ('GET', '/api/house/looks/{key}.glb'),
             ('HEAD', '/api/house/atlases/{key}'),
             ('PUT', '/api/house/atlases/{key}'),
             ('GET', '/api/house/bakes'),

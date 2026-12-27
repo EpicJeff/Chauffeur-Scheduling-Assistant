@@ -381,12 +381,18 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   controls.addEventListener('start', moved); controls.addEventListener('change', moved); controls.addEventListener('end', moved);
   let strip = null, status = null, button = null, resumeButton = null, legend = null, startButton = null, meter = null;
   let remoteCancel = null, remoteNote = null, fallbackNote = null, queuePosting = false;
+  let finishedLightButton = null, finishedLightNote = null;
+  // The PC builds its own Low house, so a parent may ask for it from any quality.
+  let finishedLightAllowed = false;
   let stopQueue = null, stopFinished = null, drawnRound = null;
-  async function manualBake(force = false) {
+  async function manualBake(force = false, finishedLight = false) {
     if (queuePosting) return;
     if (!background) return force ? controller.now() : controller.start();
     queuePosting = true; showProgress();
-    try { await background.bake(controller, force); }
+    try {
+      if (finishedLight) await background.bakeFinishedLight(controller);
+      else await background.bake(controller, force);
+    }
     catch { /* The editor queue has reported the failed press. */ }
     finally { queuePosting = false; if (valid()) showProgress(); }
   }
@@ -422,6 +428,16 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         button.addEventListener('click', () => manualBake(true));
         strip.append(status, meter, startButton, resumeButton, button); host.append(strip);
         if (background) {
+          if (background.bakeFinishedLight) {
+            finishedLightButton = document.createElement('button');
+            finishedLightButton.type = 'button';
+            finishedLightButton.textContent = 'Bake finished light';
+            finishedLightButton.addEventListener('click', () => manualBake(false, true));
+            finishedLightNote = document.createElement('span');
+            finishedLightNote.setAttribute('role', 'status');
+            finishedLightNote.className = 'editor-bake-fallback';
+            strip.append(finishedLightButton, finishedLightNote);
+          }
           remoteCancel = document.createElement('button'); remoteCancel.type = 'button'; remoteCancel.textContent = 'Cancel';
           remoteCancel.addEventListener('click', async () => {
             const job = background.active(); if (!job) return;
@@ -476,7 +492,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       if (!message && !running) {
         const gridNote = formatBakeGridStatus(progress.grid);
         const upToDate = gridNote ? `Lighting is up to date · ${gridNote}` : 'Lighting is up to date';
-        status.textContent = !['high', 'max'].includes(view.tier) ? 'Baking needs High or Max quality'
+        status.textContent = !['high', 'max'].includes(view.tier) ? `${finishedLightAllowed ? 'Bake lighting' : 'Baking'} needs High or Max quality`
           : disabledReason ? disabledReason
           : !permissionChecked ? 'Checking baked lighting…' : !allowed ? 'Only a parent can bake lighting'
           : !manifestRead || checkingPlants ? 'Checking baked lighting…'
@@ -501,9 +517,9 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       drawnRound = background.round();
       if (job && !running) {
         status.textContent = job.cancel_requested ? cancelStatus(job)
-          : job.state === 'queued' ? background.connected() ? 'Queued on the PC' : 'PC runner offline'
-          : !job.progress?.total ? loadingBakeStatus(job.progress?.phase) || 'Starting on the PC'
-          : `${job.progress.phase === 'Saving' ? 'Saving lighting on the PC' : 'Baking on the PC'}: ${job.progress.done || 0} of ${job.progress.total || 0}`;
+          : job.state === 'queued' ? background.connected() ? job.kind === 'baked' ? 'Finished light queued on the PC' : 'Queued on the PC' : 'PC runner offline'
+          : loadingBakeStatus(job.progress?.phase, job.progress) || (!job.progress?.total ? 'Starting on the PC'
+          : `${job.progress.phase === 'Saving' ? 'Saving lighting on the PC' : 'Baking on the PC'}: ${job.progress.done || 0} of ${job.progress.total || 0}`);
         meter.hidden = job.state !== 'running' || !job.progress?.total;
         meter.max = job.progress?.total || 1; meter.value = job.progress?.done || 0;
         resumeButton.hidden = true;
@@ -515,6 +531,15 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       remoteNote.hidden = !remoteNote.textContent;
       fallbackNote.hidden = background.known?.() === false || background.connected() || !!job || !allowed || !!blockReason
         || !(stale.length || staleGrids.length || inspectOnly && lights.length && editorManifest?.complete !== true);
+      if (finishedLightButton) {
+        // The page falls silent while it works out the layout; its running job says enough.
+        const reason = job?.kind === 'baked' && job.state === 'running' ? '' : background.finishedLightReason();
+        finishedLightButton.hidden = !finishedLightAllowed;
+        finishedLightButton.disabled = !!reason || running || queuePosting || !!blockReason ||
+          (job?.kind === 'baked' && job.round === drawnRound);
+        finishedLightNote.textContent = reason;
+        finishedLightNote.hidden = !finishedLightAllowed || !reason;
+      }
       startButton.disabled ||= queuePosting; button.disabled ||= queuePosting;
     }
   }
@@ -1489,6 +1514,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         && (!inspectOnly || (atlas?.key || pending?.key || keyAtlas?.key) === editorKey),
       blocked: blockReason || disabledReason || (!['high', 'max'].includes(view.tier) ? 'Baking needs High or Max quality'
         : !permissionChecked ? (stopped ? '' : 'Checking baked lighting...') : !allowed ? 'Only a parent can bake lighting' : lightsReason),
+      editing: blockReason,
       staleGrids: [...staleGrids], key: atlas?.key || pending?.key || editorKey, baking: running, paused: authPaused || manualWait || running && paused(), retryAt, retryAttempts,
       ...progress, grid: {...(progress.grid || {points: 0, bytes: 0, ms: 0, maskMs: 0})}, baked: [...baked], stale: [...stale], error: errorReason || (!unattended ? pageReason() : null),
       ...(mismatch ? {mismatch} : {}) }),
@@ -1623,7 +1649,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       if (mode === 'manual') {
         // Permission does not depend on geometry. Check before any atlas work;
         // the real key's lease is acquired only by the explicitly started run.
-        allowed = canBake && await mayBake(api, 'api/house/bakes/0000000000000000', owner);
+        const onPC = interactive && !!background?.bakeFinishedLight;
+        const parentHere = (canBake || onPC) && await mayBake(api, 'api/house/bakes/0000000000000000', owner);
+        allowed = canBake && parentHere;
+        finishedLightAllowed = onPC && parentHere;
         permissionChecked = true;
         if (!allowed) { initialized = true; showProgress(); return; }
         showProgress();

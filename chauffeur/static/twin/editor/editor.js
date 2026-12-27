@@ -27,7 +27,7 @@ import { createFlags } from './flags.js';
 import { createDevicePlacement } from './device_placement.js';
 import { createBuildGhosts } from './build_ghosts.js';
 import { createStatusChip } from './status_chip.js';
-import { createBakeQueue, startEditorBake } from './bake_queue.js';
+import { createBakeQueue, startEditorBake, startFinishedLightBake } from './bake_queue.js';
 import { createLookQueue } from './look_queue.js';
 import { createSteps } from './steps.js';
 import { createChecks } from './checks.js';
@@ -65,6 +65,7 @@ export async function boot() {
   let buildGhosts = null, checks = null, houses = null, drawingStarted = false;
   const bakeQueue = createBakeQueue({keyParts: () => view?.bake?.keyParts?.()});
   const backgroundBake = {...bakeQueue, round: () => snapshot.current_round,
+    bakeFinishedLight: runtime => startFinishedLightBake(bakeQueue, runtime, () => snapshot.current_round),
     bake: (runtime, force) => startEditorBake(bakeQueue, runtime, () => snapshot.current_round, force, start => statusChip.publishInTab(start))};
   const statusChip = createStatusChip(el('editor-chip'), {
     queue: bakeQueue,

@@ -649,6 +649,22 @@ def test_stale_baked_yields_to_lamps_then_stops_after_the_second_run():
         assert result['error'] == 'The bake stopped twice before it finished. Check the bake PC, then bake again.'
 
 
+def test_baked_layout_step_may_be_silent_for_longer():
+    seed()
+    with patch.object(queue, '_now', return_value=100):
+        job = queue.enqueue(ts.current_id(), KEY, False, None, kind='baked')
+        queue.claim('pc', kinds=['baked'])
+        queue.progress(job['id'], 'pc', 0, 0, 'baked:export')
+    with patch.object(queue, '_now', return_value=699):
+        assert queue.status()['active']['state'] == 'running'
+    with patch.object(queue, '_now', return_value=700):
+        assert queue.status()['active']['state'] == 'queued'
+        queue.claim('pc', kinds=['baked'])
+        queue.progress(job['id'], 'pc', 1, 4, 'baked:light')
+    with patch.object(queue, '_now', return_value=820):
+        assert queue.status()['active'] is None and queue.get(job['id'])['state'] == 'failed'
+
+
 def test_baked_upload_orders_with_cancel():
     seed()
 

@@ -9046,7 +9046,7 @@ def house_atlas_head(key: str):
 async def house_atlas_put(key: str, request: Request):
     from services import twin_bakes
     try:
-        twin_bakes.check_key(key)
+        twin_bakes.check_atlas_key(key)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     data = bytearray()

@@ -819,16 +819,19 @@ def supervise(args, logger, config, once=False, bridge_factory=None):
             if time.monotonic() - started > CODE_REFRESH:
                 code, _, _ = launch_code(config)
                 if not code:
-                    raise OSError('The app went away while the bridge started.')
-            command = args(code, bridge) if bridge else args(code)
-            logger.info('Starting Chrome bake runner')
-            # Chrome can print its startup URL on stderr; never retain it.
-            process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            containing = True
-            close_job = chrome_job(process)
-            containing = False
-            code = wait_for_chrome(process, bridge, logger)
-            logger.info('Chrome exited with status %s', code)
+                    logger.error('The app stopped answering while the bake bridge started.')
+            if code:
+                command = args(code, bridge) if bridge else args(code)
+                logger.info('Starting Chrome bake runner')
+                # Chrome can print its startup URL on stderr; never retain it.
+                process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                containing = True
+                close_job = chrome_job(process)
+                containing = False
+                code = wait_for_chrome(process, bridge, logger)
+                logger.info('Chrome exited with status %s', code)
+            else:
+                code = 1
         except OSError:
             if process is not None:
                 process.terminate()
@@ -925,8 +928,12 @@ def main(argv=None):
         def command(code, bridge=None):
             return chrome_args(chrome, config, directory / 'profile', socket.gethostname(), code, bridge)
 
+        def bridge_factory():
+            prepare_work(work, logger=logger)
+            return serve_bridge(config, work, find_blender(config), logger=logger)
+
         return supervise(command, logger, config, once=args.once,
-                         bridge_factory=lambda: serve_bridge(config, work, find_blender(config), logger=logger))
+                         bridge_factory=bridge_factory)
     except (ValueError, OSError, KeyError, subprocess.SubprocessError):
         # Do not print raw JSON/OS errors: they may contain config contents.
         print('Bake runner could not load its config or find Chrome. Check config.json and README.md.')

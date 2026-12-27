@@ -3,12 +3,43 @@ from pathlib import Path
 from twin_editor_dom import PRELUDE, run_node
 
 REGRESSIONS = r"""
-const {createBakeQueue,startEditorBake,jobMessage}=await import(file('static/twin/editor/bake_queue.js'));
+const {createBakeQueue,startEditorBake,startFinishedLightBake,jobMessage}=await import(file('static/twin/editor/bake_queue.js'));
 const {createStatusChip}=await import(file('static/twin/editor/status_chip.js'));
 const flush=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));};
 const poll=async()=>{document.dispatchEvent(new Event('visibilitychange'));await flush();};
 let failures=0;
 async function regression(name,fn){try{await fn();console.log('PASS '+name);}catch(e){failures++;console.error('FAIL '+name,e);}}
+await regression('finished light availability, enqueue, cancel and reported result',async()=>{
+ let value={runner:{connected:false},active:null,recent:[]},posts=[];
+ const job={id:'finished',kind:'baked',round:1,state:'queued'};
+ globalThis.fetch=async(url,init={})=>{
+   if(init.method!=='POST')return Response.json(value);
+   posts.push(JSON.parse(init.body));
+   return Response.json(String(url).endsWith('/cancel') ? {...job,state:'cancelled'} : job);
+ };
+ const q=createBakeQueue(), rt={state:()=>({}),start:()=>assert.fail('Started an in-tab bake')};
+ try{
+   await q.ready();
+   assert.match(q.finishedLightReason(),/Start the bake runner/);
+   value.runner={connected:true,baker:null};await poll();
+   assert.match(q.finishedLightReason(),/unknown/);
+   value.runner.baker='no-blender';await poll();
+   assert.match(q.finishedLightReason(),/Blender 5.3 or newer/);
+   await assert.rejects(startFinishedLightBake(q,rt,()=>1),/Blender 5.3/);
+   value.runner.baker='old-launcher';await poll();
+   assert.equal(q.finishedLightReason(),'Run install.ps1 again on the bake PC.');
+   assert.deepEqual(posts,[]);
+   value.runner.baker='ready';await poll();
+   assert.equal(q.finishedLightReason(),'');
+   await startFinishedLightBake(q,rt,()=>1);
+   assert.deepEqual(posts[0],{round:1,key:'0'.repeat(32),publish:false,force:false,kind:'baked'});
+   await q.cancel(job.id);
+   assert.equal(q.result().text,'Finished light bake cancelled.');
+   value={...value,active:{...job,id:'second',state:'running'}};await poll();
+   value={...value,active:null,recent:[{...job,id:'second',state:'done',message:'Scene export reported 2 problems.'}]};await poll();
+   assert.equal(q.result().text,'Finished light bake complete. Scene export reported 2 problems.');
+ }finally{q.dispose();}
+});
 await regression('mismatch names the most specific part, counts peers and logs once',()=>{
  const part=(id,label,key='same')=>({id,label,key});
  const own=[part('plan','Authored plan'),part('building:b','Home'),part('building:b/level:L1','Ground'),
@@ -292,13 +323,28 @@ chip.dispose();assert.equal(listener,null);console.log('PASS PC Publish, progres
 STRIP = r"""
 await check('offline_queue_strip_and_tab_progress', async () => {
  let connected=false,listener,result=null,job={id:'offline',round:1,state:'queued',progress:{done:0,total:4}};
+ let finishedReason='Run install.ps1 again on the bake PC.', finishedPresses=0;
  const background={connected:()=>connected,active:()=>job,round:()=>1,
-   result:()=>result,
+   result:()=>result, finishedLightReason:()=>finishedReason, bakeFinishedLight:async()=>{finishedPresses++;},
    subscribe:fn=>{listener=fn;return()=>{};},onFinished:()=>()=>{},cancel:async()=>{},bake:async()=>{}};
  const desk=await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),runtime:{background}});
  try{
   await until(()=>desk.controller.state().stale.length===4,'editor ready');
   const output=desk.host.querySelectorAll('output')[0];
+  const finished=desk.host.querySelectorAll('button').find(b=>b.textContent==='Bake finished light');
+  assert.equal(finished.hidden,false);assert.equal(finished.disabled,true);
+  assert.match(desk.host.textContent,/Run install.ps1 again/);
+  finishedReason='';listener({});
+  assert.equal(finished.disabled,false);
+  finished.dispatchEvent(new Event('click'));
+  await until(()=>finishedPresses===1,'finished light action');
+  const lampJob=job;
+  job={...job,kind:'baked',state:'running',progress:{phase:'baked:light',done:2,total:4}};
+  finishedReason='Start the bake runner on the bake PC.';
+  listener({});assert.equal(output.textContent,'Baking finished light on the PC (2 of 4)');
+  assert.doesNotMatch(desk.host.textContent,/Start the bake runner/,'no setup hint while the PC works');
+  finishedReason='';
+  job=lampJob;
   listener({});assert.equal(output.textContent,'PC runner offline');
   connected=true;listener({});assert.equal(output.textContent,'Queued on the PC');
   job={...job,state:'running',cancel_requested:true};listener({});
@@ -322,6 +368,18 @@ await check('offline_queue_strip_and_tab_progress', async () => {
    result={state:'cancelled',text:'Bake cancelled',round:1};listener({});
    assert.match(desk.host.textContent,/Bake cancelled/);
   desk.controller.cancel();release();await baking;
+ }finally{desk.controller.stop();}
+});
+await check('finished_light_works_from_any_quality', async () => {
+ const background={connected:()=>true,active:()=>null,round:()=>1,result:()=>null,finishedLightReason:()=>'',
+   bakeFinishedLight:async()=>{},subscribe:()=>()=>{},onFinished:()=>()=>{},cancel:async()=>{},bake:async()=>{}};
+ const desk=await context('low',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),runtime:{background}});
+ try{
+  const button=label=>desk.host.querySelectorAll('button').find(b=>b.textContent===label);
+  await until(()=>button('Bake finished light')?.hidden===false,'finished light on Low');
+  assert.equal(button('Bake finished light').disabled,false);
+  assert.equal(button('Bake lighting').hidden,true);assert.equal(button('Re-bake all lighting').hidden,true);
+  assert.match(desk.controller.state().blocked,/High or Max/);assert.equal(desk.controller.state().editing,'');
  }finally{desk.controller.stop();}
 });
 console.log(`${passed}/${ran} passed`);process.exit(passed===ran?0:1);

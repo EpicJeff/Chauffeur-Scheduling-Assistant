@@ -48,7 +48,14 @@ export function cancelStatus(job) {
   return job.committing ? 'Finishing the save on the PC' : 'Cancelling on the PC';
 }
 
-function resultText({state, baked, error, message, force, cancel_requested, manifest_saved, partial_manifest_saved, interrupted_save}) {
+function resultText({state, kind, baked, error, message, force, cancel_requested, manifest_saved, partial_manifest_saved, interrupted_save}) {
+  if (kind === 'baked') {
+    if (state === 'cancelled') return 'Finished light bake cancelled.';
+    if (state === 'failed') return 'Finished light bake failed: ' + error;
+    const text = cancel_requested ? 'Saving had already started, so the finished light bake was completed.'
+      : 'Finished light bake complete.';
+    return message ? text + ' ' + message : text;
+  }
   const kept = baked === 1 ? '1 finished lamp is' : `${baked} finished lamps are`;
   const resume = !force && !manifest_saved && !partial_manifest_saved && baked > 0
     ? `. ${kept} kept for the next bake, but not on the house yet.` : '';
@@ -69,6 +76,15 @@ export function beginBake(queue, round) {
   const press = queue?.begin?.(round);
   return (outcome, resultRound = round) => queue?.report?.(
     {state: outcome.state, text: resultText(outcome), round: resultRound}, press);
+}
+
+export function finishedLightAvailability(runner, known) {
+  if (!known) return 'Checking the bake PC.';
+  if (!runner?.connected) return 'Start the bake runner on the bake PC, or run install.ps1 to set it up.';
+  if (runner.baker === 'ready') return '';
+  if (runner.baker === 'no-blender') return 'Blender 5.3 or newer is needed on the bake PC. Install it, then run install.ps1 again.';
+  if (runner.baker === 'old-launcher') return 'Run install.ps1 again on the bake PC.';
+  return 'Finished light availability is unknown. If this persists, run install.ps1 again on the bake PC.';
 }
 
 // One queue per editor, shared by lighting controls and Publish.
@@ -192,8 +208,10 @@ export function createBakeQueue({keyParts} = {}) {
     },
     disposed: () => disposed,
     connected: () => value.runner?.connected === true,
+    finishedLightReason: () => finishedLightAvailability(value.runner, known),
     active: () => value.active,
-    enqueue: (round, key, publish, force = false) => mutate('', {round, key, publish, force}),
+    enqueue: (round, key, publish, force = false, kind = 'lightmap') =>
+      mutate('', {round, key, publish, force, ...(kind !== 'lightmap' && {kind})}),
     async cancel(id, {fallback = false} = {}) {
       const round = value.active?.round, press = currentPress;
       if (fallback) fallbackCancellations.add(id); // Before mutate emits completion.
@@ -210,6 +228,24 @@ export function createBakeQueue({keyParts} = {}) {
     onFinished(fn) { completions.add(fn); return () => completions.delete(fn); },
     dispose() { disposed = true; clearTimeout(timer); clearTimeout(readyTimer); settleReady(); halt.abort(); listeners.clear(); completions.clear(); document.removeEventListener('visibilitychange', visible); },
   };
+}
+
+export async function startFinishedLightBake(queue, runtime, getRound) {
+  const round = getRound(), report = beginBake(queue, round);
+  try {
+    await queue.ready();
+    if (queue.disposed()) return;
+    if (getRound() !== round || runtime.active?.() === false || runtime.state?.().editing)
+      throw new Error('Edit made: press Bake again when the edits are saved.');
+    const reason = queue.finishedLightReason();
+    if (reason) throw new Error(reason);
+    // The queue deduplicates requests for this immutable round. Blender works
+    // out its own lighting key from the Low scene it receives.
+    return await queue.enqueue(round, '0'.repeat(32), false, false, 'baked');
+  } catch (error) {
+    report({state: 'failed', kind: 'baked', error: error.message}, getRound());
+    throw error;
+  }
 }
 
 export async function startEditorBake(queue, runtime, getRound, force = false, publishInTab) {

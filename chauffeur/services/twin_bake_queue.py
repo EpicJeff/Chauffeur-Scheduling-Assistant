@@ -18,6 +18,9 @@ from services import twin_baked, twin_bakes, twin_publish, twin_store
 
 _LOCK = threading.RLock()
 _UNFINISHED = {'queued', 'running'}
+_SILENT = 120  # Seconds without a heartbeat before a running job counts as lost.
+# Working out the finished light layout blocks the runner page: a minute on a busy PC.
+_SILENT_EXPORT = 600
 _RUNNER = {'name': None, 'last_seen': None, 'baker': None}
 _KINDS = ('lightmap', 'baked')
 _BAKER_STATES = ('ready', 'no-blender', 'old-launcher')
@@ -95,12 +98,17 @@ def _seen(runner, now):
     _RUNNER.update(name=runner, last_seen=now)
 
 
+def _silent_limit(job):
+    exporting = job['kind'] == 'baked' and (job.get('progress') or {}).get('phase') == 'baked:export'
+    return _SILENT_EXPORT if exporting else _SILENT
+
+
 def _stale(state, now):
     # Callers hold the store and queue locks so a cancelled job's receipt can be checked.
     changed = False
     for job in state['jobs']:
         heartbeat = job['heartbeat']
-        if job['state'] == 'running' and (heartbeat is None or now - heartbeat >= 120):
+        if job['state'] == 'running' and (heartbeat is None or now - heartbeat >= _silent_limit(job)):
             if job['cancel_requested']:
                 if job.get('manifest_saved') or _saved_job_result(job, _ready_manifest(job)):
                     job.update(state='done', error=None)

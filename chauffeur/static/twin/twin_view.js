@@ -439,13 +439,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   function requestLooks(nextPlan, {refresh = false, retry = false} = {}) {
     if (!usesLooks || !nextPlan || disposed) return Promise.resolve();
     lookRead?.abort();
-    const request = new AbortController();
-    lookRead = request; lookPlan = nextPlan;
+    lookRead = new AbortController();
+    const signal = kit.bakeSignal ? AbortSignal.any([lookRead.signal, kit.bakeSignal]) : lookRead.signal;
+    lookPlan = nextPlan;
     lookRefreshPending ||= refresh;
     retry &&= !lookRefreshPending;
-    const ready = readLookStore(nextPlan, lookKit(), {signal:request.signal,refresh:lookRefreshPending,
+    const ready = readLookStore(nextPlan, lookKit(), {signal,refresh:lookRefreshPending,
       retry,readList:!retry || lookListFailed || !lookStore,previous:lookStore}).then(async store => {
-      if (request.signal.aborted) return;
+      if (signal.aborted) return;
       lookListFailed = !store;
       lookReadIncomplete = !store || store.incomplete;
       if (!store) return;
@@ -453,9 +454,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       lookStore = store;
       if (twin) await updateDisplayedLooks();
     }).catch(error => {
-      if (!request.signal.aborted) lookReadIncomplete = true;
+      if (!signal.aborted) lookReadIncomplete = true;
       console.warn('Model look refresh failed:', error);
     });
+    if (kit.bakeModels) return ready;
     // The file list and record reads can finish after the first picture.
     let deadline;
     return Promise.race([ready, new Promise(resolve => { deadline = setTimeout(resolve, 3000); })])
@@ -4357,7 +4359,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     view.plantWatcher = watchPlantSpecies(view, { stream: liveUpdates, required: requiredPlants });
     view.plantMixWatcher = watchPlantMixes(view, { stream: liveUpdates, required: requiredPlants });
     const firstMixes = usesLooks ? plantMixMap() : null;
-    const firstLooks = usesLooks ? requestLooks(plan) : null;
+    const firstLooks = usesLooks && !kit.bakeModels ? requestLooks(plan) : null;
     if (plantsPending) {
       // Draw after the short initial reads. Lighting can wait for the first
       // answers and, if they changed the yard, for its replacement to attach.
@@ -4373,7 +4375,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     await Promise.all([view.plantWatcher.ready, view.plantMixWatcher.ready, firstLooks]);
     requiredPlants?.throwIfAborted();
     if (disposed) return view;
-    if (usesLooks && firstMixes !== plantMixMap() && plan.site?.beds?.some(bed => bed.plants?.mix)) lookPlan = null;
+    if (usesLooks && kit.bakeModels) {
+      await requestLooks(plan);
+      if (lookReadIncomplete && !kit.bakeSignal.aborted) await requestLooks(plan, {retry: true});
+      if (lookReadIncomplete && !kit.bakeSignal.aborted) throw new Error('Could not finish reading the merged models.');
+    } else if (usesLooks && firstMixes !== plantMixMap() && plan.site?.beds?.some(bed => bed.plants?.mix)) lookPlan = null;
+    requiredPlants?.throwIfAborted();
     await view.rebuild(plan);
     // Independent of the house root: full rebuilds and bake copies cannot
     // adopt, merge, or dispose this distant scenery.

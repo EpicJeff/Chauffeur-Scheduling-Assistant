@@ -29,6 +29,7 @@ KTX2_SIGNATURE = b'\xabKTX 20\xbb\r\n\x1a\n'
 GRID_SIGNATURE = b'MVG1'
 RAW_SIGNATURE = b'RLS1'
 _KEY = re.compile(r'[0-9a-f]{16,64}')
+_BAKED_ATLAS_KEY = re.compile(r'baked-[0-9a-f]{32}')
 _GRID_NAME = re.compile(r'[0-9a-f]{16,64}')
 _LOCK = threading.RLock()
 _LEASES = {}                        # key -> (owner, until); the add-on runs one worker
@@ -258,9 +259,15 @@ def read_page(key, page):
     return data, _etag(data)
 
 
+def check_atlas_key(key):
+    if isinstance(key, str) and _BAKED_ATLAS_KEY.fullmatch(key):
+        return key
+    return check_key(key)
+
+
 def save_atlas(key, data):
     """Opaque binary transport, addressed by the worker INPUT fingerprint."""
-    path = Path(twin_store.DATA_DIR) / 'atlases' / check_key(key)
+    path = Path(twin_store.DATA_DIR) / 'atlases' / check_atlas_key(key)
     if len(data) > MAX_ATLAS_BYTES:
         raise ValueError('Atlas exceeds 64 MiB.')
     with _LOCK:
@@ -270,13 +277,13 @@ def save_atlas(key, data):
 
 
 def read_atlas(key):
-    path = Path(twin_store.DATA_DIR) / 'atlases' / check_key(key)
+    path = Path(twin_store.DATA_DIR) / 'atlases' / check_atlas_key(key)
     with _LOCK:
         return path.read_bytes()
 
 
 def has_atlas(key):
-    path = Path(twin_store.DATA_DIR) / 'atlases' / check_key(key)
+    path = Path(twin_store.DATA_DIR) / 'atlases' / check_atlas_key(key)
     return path.is_file()
 
 
@@ -285,11 +292,19 @@ def _prune_atlases(current=None):
     root = Path(twin_store.DATA_DIR) / 'atlases'
     if not root.is_dir():
         return
-    paths = [p for p in root.iterdir() if _KEY.fullmatch(p.name) and p.is_file() and not p.is_symlink()]
+    lamp, baked = [], []
+    for path in root.iterdir():
+        if not path.is_file() or path.is_symlink():
+            continue
+        if _BAKED_ATLAS_KEY.fullmatch(path.name):
+            baked.append(path)
+        elif _KEY.fullmatch(path.name):
+            lamp.append(path)
     # Keep the just-written input even if the system clock moved backwards.
-    paths.sort(key=lambda p: (p.name == current, p.stat().st_mtime_ns), reverse=True)
-    for path in paths[KEEP_ATLASES:]:
-        path.unlink()
+    for paths in (lamp, baked):
+        paths.sort(key=lambda p: (p.name == current, p.stat().st_mtime_ns), reverse=True)
+        for path in paths[KEEP_ATLASES:]:
+            path.unlink()
 
 
 def _check_manifest(body):

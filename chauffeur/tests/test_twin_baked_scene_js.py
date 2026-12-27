@@ -47,6 +47,32 @@ const lamps = [{device: 'lamp', absolute: true, at: [0, 0, 5], on: false, color:
         range: 10, output_lm: 250, output_fraction: 1}]}];
 
 {
+    const {exportBakedHouse} = await baked('bake_job');
+    const room = new THREE.Group(), surface = floor.clone();
+    surface.geometry = floor.geometry.clone();
+    room.add(surface);
+    const house = {plan:{buildings:[],site:{}}, site:{lat:40,lon:-75}, live:{markers:[
+        {kind:'light', placed:true, device_id:'runner-light', entity_id:'light.test', room:'yard', yard:true, at:[0,0,5]},
+    ]}};
+    let held = false, uploaded = false;
+    const {files, message} = await exportBakedHouse({
+        view:{holdDrawing:() => {held = true;}}, root:() => room, message:() => 'Model warning.',
+    }, house, async (path, init) => {
+        assert.ok(held);
+        assert.match(path, /^api\/house\/atlases\/baked-/);
+        assert.equal(init.method, 'PUT');
+        uploaded = true;
+        return new Response();
+    }, new AbortController().signal);
+    const scene = JSON.parse(new TextDecoder().decode(files['scene.json']));
+    assert.ok(uploaded);
+    assert.deepEqual(Object.keys(files).sort(), ['chart.i32','mat.u16','nor.f32','point.i32','pos.f32','scene.json','uv.f32']);
+    assert.equal(files['pos.f32'].byteLength, scene.triangles * 9 * 4);
+    assert.deepEqual(scene.lamps.map(lamp => lamp.id), ['runner-light']);
+    assert.match(message, /Model warning\./);
+}
+
+{
     const root = new THREE.Group(), level = new THREE.Group();
     Object.assign(level.userData, {buildingId: 'house', levelId: 'L1'});
     root.add(level);

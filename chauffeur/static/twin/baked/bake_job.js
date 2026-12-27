@@ -1,0 +1,132 @@
+const BRIDGE_STORAGE = 'chf.bake-runner.bridge';
+const GONE = 'Could not reach the local bake bridge. Check the bake PC.';
+const jobPath = id => '/jobs/' + encodeURIComponent(id);
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+export function localBakeBridge(storage, fetch) {
+    let config;
+    try { config = JSON.parse(storage.getItem(BRIDGE_STORAGE)); } catch { return null; }
+    if (!Number.isInteger(config?.port) || config.port < 1 || config.port > 65535 ||
+        typeof config.secret !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(config.secret)) return null;
+    return async (path, {method = 'GET', json, body, signal} = {}) => {
+        const headers = {'X-Bridge-Secret': config.secret};
+        if (json) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(json); }
+        // A large local file may take longer than a health check. Cancellation
+        // and the receiving lease also cover an interrupted transfer.
+        const timeout = AbortSignal.timeout(method === 'PUT' ? 180000 : 15000);
+        let response;
+        try {
+            response = await fetch(`http://127.0.0.1:${config.port}${path}`, {
+                method, headers, body, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+                credentials: 'omit', cache: 'no-store', redirect: 'error',
+            });
+        } catch {
+            signal?.throwIfAborted();
+            throw Object.assign(new Error(GONE), {connectionLost: true});
+        }
+        if (!response.ok) {
+            const detail = await response.json().catch(() => null);
+            throw Object.assign(new Error(detail?.error || `The local bake bridge returned HTTP ${response.status}.`),
+                {status: response.status});
+        }
+        return method === 'GET' ? response.json() : undefined;
+    };
+}
+
+export async function exportBakedHouse(mounted, house, api, signal) {
+    const [{bakedAtlas, saveBakedAtlas, BAKED_ROOM}, {modelCopies, placePoints}, {exportScene}, {bakeLights}] =
+        await Promise.all([import('./layout.js'), import('./model_points.js'), import('./scene_export.js'), import('../bake/runtime.js')]);
+    const {view} = mounted, {plan} = house, root = mounted.root();
+    const pause = async () => { await wait(0); signal.throwIfAborted(); };
+    signal.throwIfAborted();
+    view.holdDrawing();
+    const atlas = bakedAtlas(root, plan, {store: true});
+    await saveBakedAtlas(atlas, api, {signal});
+    delete atlas.storage;
+    const copies = await modelCopies(root, plan, {pause});
+    const points = placePoints(copies, BAKED_ROOM);
+    const {scene, buffers, pointFile} = await exportScene({root, atlas, copies, points, plan, site: house.site,
+        lamps: bakeLights(house.live, root, plan), renderer: view.renderer3, pause});
+    const files = {
+        'scene.json': new TextEncoder().encode(JSON.stringify(scene)),
+        'pos.f32': buffers.pos, 'nor.f32': buffers.nor, 'uv.f32': buffers.uv,
+        'mat.u16': buffers.mat, 'chart.i32': buffers.chart, 'point.i32': buffers.point,
+        ...(pointFile && {'points.bin': pointFile}),
+    };
+    const problems = scene.problems.length;
+    const warning = problems ? `Scene export reported ${problems} ${problems === 1 ? 'problem' : 'problems'}.` : '';
+    return {files, message: [warning, mounted.message()].filter(Boolean).join(' ')};
+}
+
+export async function runBakedJob({bridge, job, resumed, report, signal, beginCommit, prepare, release,
+    saveMessage, sleep = wait}) {
+    const path = jobPath(job.id);
+    const call = (suffix = '', init) => bridge(path + suffix, {signal, ...init});
+    const phase = (name, state = {}) => report({
+        phase: 'baked:' + name, done: state.done ?? 0, total: state.total ?? 0,
+    });
+    let state = resumed;
+    if (!state) {
+        let receiving = false;
+        const heartbeat = setInterval(() => {
+            const poll = receiving ? call() : bridge('/', {signal});
+            poll.catch(() => {}); // Requests that advance the job handle failures.
+        }, 2000);
+        try {
+            await phase('house');
+            signal.throwIfAborted();
+            const {files, message} = await prepare(() => phase('export'));
+            signal.throwIfAborted();
+            saveMessage(message);
+            await call('', {method: 'POST', json: {
+                files: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, bytes.byteLength])),
+            }});
+            receiving = true;
+            let sent = 0;
+            for (const name of Object.keys(files)) {
+                const put = () => call('/' + name, {method: 'PUT', body: files[name]});
+                try { await put(); }
+                catch (error) {
+                    if (!error.connectionLost) throw error;
+                    // The transfer may have reached disk, even if the response
+                    // was lost. Rewriting this file in receiving is idempotent.
+                    const status = await call();
+                    if (status.state !== 'receiving') throw error;
+                    if (status.done <= sent) await put();
+                }
+                delete files[name];
+                sent++;
+            }
+        } finally { clearInterval(heartbeat); release(); }
+        signal.throwIfAborted();
+        await call('/bake', {method: 'POST'});
+        state = await call();
+    }
+    for (;;) {
+        signal.throwIfAborted();
+        switch (state.state) {
+            case 'baking':
+                await phase('light', state);
+                break;
+            case 'baked':
+                await phase('light', state);
+                if (!await beginCommit()) return;
+                await call('/upload', {method: 'POST'});
+                await phase('upload');
+                break;
+            case 'uploading':
+                await phase('upload', state);
+                break;
+            case 'done':
+                await phase('upload', state);
+                return state.bakedKey;
+            case 'failed':
+                throw new Error(state.error || 'Finished light could not be baked.');
+            default:
+                throw new Error('The local bake bridge did not start baking.');
+        }
+        await sleep(2000);
+        signal.throwIfAborted();
+        state = await call();
+    }
+}

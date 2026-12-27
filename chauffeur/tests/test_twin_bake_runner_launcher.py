@@ -76,6 +76,8 @@ class LauncherTests(unittest.TestCase):
         self.assertLess(script.index('$config.chrome = $chrome'), save)
         self.assertIn('"--find-blender=$candidate"', script)
         self.assertIn('Blender 5.3 or newer could not be verified.', script)
+        self.assertIn('The saved Blender could not be verified.', script)
+        self.assertIn('(Resolve-Path -LiteralPath $candidate).ProviderPath', script)
 
     def test_blender_is_probed_for_each_bridge_start(self):
         config = {'url': 'http://host/', 'token': 'synthetic'}
@@ -87,8 +89,10 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(runner.main(['--once']), 0)
             probe.assert_not_called()
             factory = supervise.call_args.kwargs['bridge_factory']
-            factory()
-            factory()
+            with patch.object(runner, 'prepare_work') as prepare:
+                factory()
+                factory()
+                self.assertEqual(prepare.call_count, 2)
             self.assertEqual([call.args[2] for call in serve.call_args_list], [None, 'blender'])
 
     def test_idle_bridge_restarts_chrome(self):
@@ -125,7 +129,9 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(runner.supervise(command, Mock(), {}, once=True, bridge_factory=factory), 0)
             command.assert_called_once_with('fresh', bridge)
             # The app went away meanwhile: Chrome must not start with a dead code.
-            self.assertEqual(runner.supervise(command, Mock(), {}, once=True, bridge_factory=factory), 1)
+            log = Mock()
+            self.assertEqual(runner.supervise(command, log, {}, once=True, bridge_factory=factory), 1)
+            log.error.assert_called_once_with('The app stopped answering while the bake bridge started.')
             start.assert_called_once()
 
     def test_redacts_token(self):
