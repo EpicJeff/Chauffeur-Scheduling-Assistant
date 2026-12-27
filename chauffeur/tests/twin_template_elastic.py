@@ -5,6 +5,25 @@ const {porchStairFootprint}=await import(file('static/twin/porch_stairs.js'));
 // Photo-evidenced dimensions already below the derive rule at HEAD. These
 // exact named exceptions stay fixed; a newly undersized authored gap fails.
 const cornerExceptions={
+ // The shingle cottage wraps glazing around two short bay facets. Its
+ // recessed entry and balcony retain the narrow jambs in the photo.
+ "shingle_cottage_b|main-w2|front-entry|start": 1.05,
+ "shingle_cottage_b|main-w2|entry-sidelight|end": 1.63,
+ "shingle_cottage_b|main-w2|entry-arch|start": .84,
+ "shingle_cottage_b|main-w2|entry-arch|end": .74,
+ "shingle_cottage_b|upper-w2|balcony-left|start": 1.625,
+ "shingle_cottage_b|main-w5|bay-left-low|start": .52,
+ "shingle_cottage_b|main-w5|bay-left-low|end": .53182845,
+ "shingle_cottage_b|main-w6|bay-main-low|start": .825,
+ "shingle_cottage_b|main-w6|bay-main-low|end": .825,
+ "shingle_cottage_b|main-w7|bay-right-low|start": .52,
+ "shingle_cottage_b|main-w7|bay-right-low|end": .53182845,
+ "shingle_cottage_b|upper-w9|bay-left-high|start": .52,
+ "shingle_cottage_b|upper-w9|bay-left-high|end": .53182845,
+ "shingle_cottage_b|upper-w10|bay-main-high|start": .825,
+ "shingle_cottage_b|upper-w10|bay-main-high|end": .825,
+ "shingle_cottage_b|upper-w11|bay-right-high|start": .52,
+ "shingle_cottage_b|upper-w11|bay-right-high|end": .53182845,
  // The photographed door sits immediately beside the projecting gable.
  "ranch_b|main-w2|front-entry|start": .85,
  // Hollin Hills carries its glazing to the outer posts of the window walls.
@@ -91,6 +110,7 @@ const cornerExceptions={
  "craftsman_c|upper-w2|upper-porch-right|end": 1.45
 };
 const gapExceptions={
+ "shingle_cottage_b|main-w2|front-entry|entry-sidelight": .28,
  "mid_century_b|main-w0|lower-seven-tall|glass-entry": .205,
  "mid_century_b|main-w0|lower-seven-short|glass-entry": .205,
  "mid_century_b|main-w0|glass-entry|lower-right-tall": .185,
