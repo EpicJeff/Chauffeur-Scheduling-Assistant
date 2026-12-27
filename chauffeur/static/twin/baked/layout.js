@@ -27,7 +27,7 @@ export function bakedAtlas(root, plan) {
         }
     });
     try {
-        const seams = {joined: 0, occluded: 0, pageLimit: 0, areaLimit: 0};
+        const seams = {joined: 0, occluded: 0, pageLimit: 0, areaLimit: 0, overlap: 0};
         const atlas = buildAtlas(root, plan, {room: BAKED_ROOM, independentCharts: true, canonicalSource: true,
             shareCharts: (charts, context) => joinBakedCharts(charts, context, seams),
             canProxy: chart => viewingWallKind(chart.mesh) !== 'cut'});

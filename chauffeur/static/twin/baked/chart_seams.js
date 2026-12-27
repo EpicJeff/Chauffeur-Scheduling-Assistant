@@ -10,8 +10,9 @@ const PROBE = .001;
 const FLAT_PROBE = .05;
 const MIN_EXPOSED = .1;
 const EDGE_CELL = .5;
-// A joined chart may waste this much of its rectangle. An L-shaped ceiling needs
-// more than a straight wall, and a seam across it costs more than the texels.
+// A joined chart's rectangle against the rectangles of its charts apart. An
+// L-shaped ceiling needs more than a straight wall, and a seam across it costs
+// more than the texels.
 const MAX_AREA = 1.8;
 const CELL = 2;
 // Walls drawn one after another are often a fraction of a degree out of line.
@@ -214,7 +215,13 @@ function contacts(infos, partitions, stats) {
             if (!contact) neighbors.set(other.info, contact = {a: info, b: other.info, length: 0, exposed: 0});
             contact.length += hi - lo;
             const [from, to] = [lo, hi].map(t => edge.a.clone().addScaledVector(edge.direction, t));
-            contact.exposed += exposedShare(partitions, info.normal, from, to) * (hi - lo);
+            // The other side of a crack may stand clear of a wall that hides this one.
+            let share = 1;
+            for (const side of [0, EDGE_DISTANCE, -EDGE_DISTANCE]) if (share) {
+                share = Math.min(share, exposedShare(partitions, info.normal,
+                    ...[from, to].map(p => p.clone().addScaledVector(edge.across, side))));
+            }
+            contact.exposed += share * (hi - lo);
         }
         for (const contact of neighbors.values()) if (contact.length + EPS >= MIN_BORDER) {
             if (contact.exposed + EPS >= Math.min(MIN_EXPOSED, contact.length)
@@ -238,6 +245,70 @@ function find(info) {
     return info;
 }
 
+// A part's triangles in the host's frame: texel plane first, then height.
+function placed(part, host) {
+    if (part.placedOn === host) return part.placed;
+    const {geometry: {attributes: {position}}, matrixWorld} = part.chart.mesh, {u, v, mesh} = host.chart;
+    const into = mesh.matrixWorld.clone().invert(), point = new Vector3();
+    part.placedOn = host;
+    return part.placed = part.chart.faces.map(face => {
+        const corners = [0, 1, 2].map(k => {
+            point.fromBufferAttribute(position, 3 * face + k).applyMatrix4(matrixWorld);
+            const height = point.dot(host.normal);
+            point.applyMatrix4(into);
+            return [point.dot(u) * host.metresPerFoot, point.dot(v) * host.metresPerFoot, height];
+        });
+        return {corners, box: boxOf(corners)};
+    });
+}
+
+const boxOf = points => [0, 1].flatMap(k => [Math.min(...points.map(p => p[k])), Math.max(...points.map(p => p[k]))]);
+const boxesMeet = (a, b) => Math.min(a[1], b[1]) - Math.max(a[0], b[0]) > EDGE_DISTANCE
+    && Math.min(a[3], b[3]) - Math.max(a[2], b[2]) > EDGE_DISTANCE;
+
+// Whether two triangles share texels, by more than a crack, at different heights.
+function collide(a, b) {
+    for (const {corners} of [a, b]) for (let i = 0; i < 3; i++) {
+        const [p, q] = [corners[i], corners[(i + 1) % 3]], x = q[1] - p[1], y = p[0] - q[0], length = Math.hypot(x, y);
+        if (length <= EPS) return false;
+        const [low, high] = [a, b].map(t => t.corners.map(c => (c[0] * x + c[1] * y) / length))
+            .reduce(([lo, hi], along) => [Math.max(lo, Math.min(...along)), Math.min(hi, Math.max(...along))], [-Infinity, Infinity]);
+        if (high - low <= EDGE_DISTANCE) return false;
+    }
+    // Clip one triangle by the other. Both are flat, so the corners of what is
+    // left hold the largest difference in height.
+    const [p, q, r] = b.corners, area = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+    if (!area) return false;
+    const weights = c => {
+        const s = ((c[0] - p[0]) * (r[1] - p[1]) - (c[1] - p[1]) * (r[0] - p[0])) / area;
+        const t = ((q[0] - p[0]) * (c[1] - p[1]) - (q[1] - p[1]) * (c[0] - p[0])) / area;
+        return [1 - s - t, s, t];
+    };
+    let polygon = a.corners;
+    for (let side = 0; side < 3; side++) polygon = polygon.flatMap((c, i) => {
+        const next = polygon[(i + 1) % polygon.length], from = weights(c)[side], to = weights(next)[side];
+        const cut = from < 0 !== to < 0 ? [c.map((n, k) => n + (next[k] - n) * from / (from - to))] : [];
+        return from < 0 ? cut : [c, ...cut];
+    });
+    return polygon.some(c => {
+        const [w, s, t] = weights(c);
+        return Math.abs(c[2] - w * p[2] - s * q[2] - t * r[2]) > DISTANCE;
+    });
+}
+
+// A chain of joints can lead back over the chart, on a surface behind it. The
+// two would then share texels.
+function overlaps(a, b) {
+    const boxes = part => placed(part, a).reduce((sum, {box}) => sum.map((n, i) => (i % 2 ? Math.max : Math.min)(n, box[i])),
+        [Infinity, -Infinity, Infinity, -Infinity]);
+    const hosts = a.members.map(part => [part, boxes(part)]);
+    return b.members.some(part => {
+        const box = boxes(part);
+        return hosts.some(([other, around]) => boxesMeet(box, around) && placed(part, a).some(face =>
+            boxesMeet(face.box, around) && placed(other, a).some(own => boxesMeet(face.box, own.box) && collide(face, own))));
+    });
+}
+
 function join(a, b, options, stats) {
     if (a === b) return;
     if (a.members.length < b.members.length || a.members.length === b.members.length && a.chart.order > b.chart.order) [a, b] = [b, a];
@@ -255,6 +326,7 @@ function join(a, b, options, stats) {
     const w = texels(bounds[2] - bounds[0], a.density, seeded), h = texels(bounds[3] - bounds[1], a.density, seeded);
     if (Math.max(w, h) + 2 * options.gutter > options.page) { stats.pageLimit++; return; }
     if (w * h > MAX_AREA * (a.originalArea + b.originalArea)) { stats.areaLimit++; return; }
+    if (overlaps(a, b)) { stats.overlap++; return; }
     a.bounds = bounds;
     a.originalArea += b.originalArea;
     a.members.push(...b.members);

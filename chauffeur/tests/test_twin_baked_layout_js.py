@@ -246,6 +246,69 @@ for (const [variant, wallCount, ceilingCount, fields] of [['solid', 2, 2], ['bur
     }
 }
 
+// Every order of the parts gives the same number of charts.
+const orders = list => list.length < 2 ? [list] : list.flatMap((x, i) => orders(list.filter((_, k) => k !== i)).map(o => [x, ...o]));
+const hall = {buildings: [{...plan.buildings[0], rooms: [room('hall', -8, 32)]}]};
+{
+    // Cracks beside a partition: neither the strip inside the wall nor one that
+    // reaches out past it may join the rooms.
+    const withWall = structuredClone(plan), b = withWall.buildings[0];
+    b.position = [0, 0];
+    b.levels[0].outline = [[0, 0], [16, 0], [16, 8], [0, 8]];
+    b.walls = [{id: 'partition', level: 'L1', from: [8, 0], to: [8, 8.25], thickness: .5, height: 8, exterior: false}];
+    const twin = buildTwin(withWall, input.kit, 'high', {viewing: true});
+    await twin.ready;
+    twin.root.updateMatrixWorld(true);
+    for (const [reach, crack] of [[0, .003], [0, .01], [.003, .003], [.003, 0]]) {
+        const parts = [['left', 0, 7.75 - reach - crack], ['strip', 7.75 - reach, 8.25 + reach], ['right', 8.25 + reach + crack, 16]];
+        for (const order of orders(parts)) {
+            const f = fixture();
+            for (const [name, x0, x1] of order) f.panel(name, x0, x1, 0, 8, -8);
+            twin.root.traverse(node => {
+                if (!node.userData.bakePartitions) return;
+                const group = new THREE.Group();
+                group.matrixAutoUpdate = false;
+                group.matrix.makeScale(1 / .3048, 1 / .3048, 1 / .3048).multiply(node.matrixWorld);
+                group.userData.bakePartitions = node.userData.bakePartitions;
+                f.root.add(group);
+            });
+            const {room: {charts}} = bakedAtlas(f.root, withWall);
+            const home = name => charts.findIndex(c => [c, ...c.proxies || []].some(p => p.mesh.name === name));
+            assert.notEqual(home('left'), home('right'), `${reach} ${crack} ${order.map(p => p[0])}`);
+        }
+    }
+}
+
+{
+    // Surfaces that a chain of joints connects may not land on the same texels.
+    const turned = degrees => f => f.surface('behind', new THREE.PlaneGeometry(16, 8).translate(8, 4, 0)
+        .rotateY(degrees * Math.PI / 180).translate(0, 0, -4));
+    const fork = degrees => [f => f.panel('near', -8, 0, 0, 8, -4), f => f.panel('front', 0, 16, 0, 8, -4), turned(degrees)];
+    const stack = [[0, 8, 0], [8, 24, .005], [0, 8, .01]].map(([x0, x1, z], i) => f => f.panel(`layer ${i}`, x0, x1, 0, 8, z - 4));
+    for (const [name, parts] of [['fork .1', fork(.1)], ['fork 1.9', fork(1.9)], ['stack', stack]]) for (const order of orders(parts)) {
+        const f = fixture();
+        for (const add of order) add(f);
+        const {room: {charts}, seams} = bakedAtlas(f.root, hall);
+        assert.equal(charts.length, 2, name);
+        assert.ok(seams.overlap > 0, name);
+    }
+}
+
+{
+    // A cut wall on the bent half reads the texels of the full wall behind it.
+    const f = fixture(), full = f.walls('full'), cut = f.walls('cut'), turn = 1.5 * Math.PI / 180;
+    f.panel('full left', 0, 8, 0, 8, -4, full);
+    const bent = (name, height, parent) => f.surface(name, new THREE.PlaneGeometry(8, height).translate(4, height / 2, 0)
+        .rotateY(turn).translate(8, 0, -4), parent);
+    const right = bent('full right', 8, full), low = bent('cut', 3, cut);
+    const {room: {charts}} = bakedAtlas(f.root, hall);
+    assert.equal(charts.length, 1);
+    for (const u of [.5, 4, 7.5]) {
+        const point = new THREE.Vector3(8 + u * Math.cos(turn), 2, -4 - u * Math.sin(turn));
+        assert.ok(uvAt(right, point).distanceTo(uvAt(low, point)) * BAKED_ROOM.page < 1e-3);
+    }
+}
+
 {
     // The ceiling of an L-shaped room is one chart.
     const f = fixture();
