@@ -466,7 +466,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             frame.setPresented(!!job.displayed);
             for (const node of nodes) job.failedModels.delete(node);
             if (frame.hasChangedModels?.()) {
-                for (const node of nodes) if (expectsModelPoints(scene, node)) job.failedModels.add(node);
+                for (const node of frame.changedModelNodes?.() || []) job.failedModels.add(node);
             }
             if (!frame.sourceNodes().length) {
                 frame.dispose();
@@ -479,7 +479,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
                 job.added.splice(job.added.indexOf(frame), 1);
             }
             for (const node of nodes) {
-                if (expectsModelPoints(scene, node)) job.failedModels.add(node);
+                if (expectsModelPoints(scene, node, job.manifest)) job.failedModels.add(node);
                 if (!job.retriedModels.has(node)) {
                     job.retriedModels.add(node);
                     job.known.delete(node);

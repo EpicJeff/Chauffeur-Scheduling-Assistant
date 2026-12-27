@@ -105,7 +105,8 @@ def _valid_glow(glow):
 
 
 def validate_baked(body):
-    if (not isinstance(body, dict) or body.keys() != _FIELDS
+    if (not isinstance(body, dict) or body.keys() not in (_FIELDS, _FIELDS | {'pointRule'})
+            or ('pointRule' in body and (type(body['pointRule']) is not int or body['pointRule'] != 1))
             or not _whole(body['version'], 1) or body['version'] != VERSION):
         raise ValueError('Upload a version 1 baked light manifest with the required fields.')
     check_key(body['key'])

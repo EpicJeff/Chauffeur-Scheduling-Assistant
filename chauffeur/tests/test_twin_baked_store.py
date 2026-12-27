@@ -23,7 +23,7 @@ CHECK = TestCase()
 
 def test_examples():
     examples = json.loads(Path('tests/twin_baked_examples.json').read_text(encoding='utf-8'))
-    for valid, changes in ((True, [{}, *examples['good']]), (False, examples['bad'])):
+    for valid, changes in ((True, [{}, {'pointRule':1}, *examples['good']]), (False, [{'pointRule':0}, {'pointRule':True}, {'pointRule':2}, *examples['bad']])):
         for change in changes:
             body = deepcopy(examples['base'])
             if 'layer' in change:

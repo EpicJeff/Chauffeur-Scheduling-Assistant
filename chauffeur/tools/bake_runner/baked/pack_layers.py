@@ -153,6 +153,8 @@ class BakeFolder:
             raise ValueError('The bake output folder must be empty. It may contain a failed bake.')
         self.manifest = {name: scene[name] for name in
                          ('inputs', 'layout', 'page', 'pages', 'vertexPages', 'models', 'points')}
+        if 'pointRule' in scene:
+            self.manifest['pointRule'] = scene['pointRule']
         self.manifest.update(version=1, key=uuid4().hex, layers=[])
         if scene['points'] is not None:
             source_points = Path(source) / 'points.bin'

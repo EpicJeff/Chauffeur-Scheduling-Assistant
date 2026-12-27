@@ -32,9 +32,10 @@ SURFACE_LIFT = 1e-4
 # The share of a lamp's bounced light that is kept. Sun and sky keep all of it.
 LAMP_BOUNCE = .5
 # The most a single bounced ray of a lamp may bring back. A lamp close to a ceiling
-# makes a tiny, very hot spot that few rays hit, and each hit left a blotch. A stored
-# lamp value ends at 16, and a white (.9) surface lit that brightly sends back
-# 16 * .9 / pi = 4.6, so only light beyond the stored range is cut.
+# makes a tiny, very hot spot that few rays hit, and each hit left a blotch. This
+# gives up real light for a clean picture: with a lamp 4 to 30 cm from a surface
+# about a quarter to a third of its bounce is lost, further away nothing. A limit
+# of 20 loses a little less and leaves faint blotches.
 LAMP_BOUNCE_LIMIT = 5
 
 

@@ -738,7 +738,7 @@ export async function exportScene({root, atlas, layout = atlas.key, copies, poin
     const lampKeys = sortedLamps.map(({samples, ...lamp}) => [lamp, JSON.stringify(samples,
         (_, value) => typeof value === 'number' && Number.isFinite(value) ? rounded(value) / 1e4 : value)]);
     const ownerKeys = owners.map(owner => ({...owner, box: owner.box?.map(rounded) ?? null}));
-    hash.add(JSON.stringify([layout, lampKeys, points.models, ownerKeys, suns,
+    hash.add(JSON.stringify([1, layout, lampKeys, points.models, ownerKeys, suns,
         [...copies].sort((a, b) => valueOrder(a.id, b.id)).map(copy => copy.hash)]));
     const colors = materials.map(({rgb, side, glow, envShare}) =>
         JSON.stringify([...rgb.map(quantizeColor), side, ...glow.map(quantizeColor), ...(envShare === undefined ? [] : [envShare])]));
@@ -761,7 +761,7 @@ export async function exportScene({root, atlas, layout = atlas.key, copies, poin
     const rawPoints = points.models.length ? packPoints(copies, points) : null;
     const pointFile = rawPoints ? await compressPoints(rawPoints) : null;
     const scene = {
-        page: BAKED_ROOM.page, pages: atlas.room.pages, vertexPages: points.vertexPages,
+        pointRule: 1, page: BAKED_ROOM.page, pages: atlas.room.pages, vertexPages: points.vertexPages,
         layout, models: points.models, points: pointFile ? {bytes: pointFile.byteLength, raw: rawPoints.byteLength} : null,
         inputs: hash.key(), triangles: mats.length,
         groups, owners, materials, lamps: sortedLamps, suns, skipped, problems, figures, receiverOnly, receiverCopies,

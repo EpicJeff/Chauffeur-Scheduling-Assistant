@@ -45,7 +45,8 @@ def calibrate(folder):
     colour, _ = room.surface(1, 'color')
     np.testing.assert_allclose(colour[mask], .8, rtol=.01)
 
-    # A lamp 4 cm under the ceiling: the limit takes the blotches off the floor.
+    # A lamp 4 cm under the ceiling: the limit takes the blotches off the floor
+    # and costs about .3 of the bounced light there.
     hot = dict(id='hot', samples=[source([0, .96, 0], 7)])
 
     def grain(limit=None):
@@ -54,11 +55,12 @@ def calibrate(folder):
             room.scene.cycles.sample_clamp_indirect = limit
         rgb, mask = room.surface(64, indirect=True)
         values = rgb[mask].mean(axis=-1)
-        return float(values.std() / values.mean())
+        return float(values.std() / values.mean()), float(values.mean())
 
-    limited, free = grain(), grain(0)
-    print(json.dumps(dict(check='hot spot', limited=limited, free=free)), flush=True)
+    (limited, dim), (free, bright) = grain(), grain(0)
+    print(json.dumps(dict(check='hot spot', limited=limited, free=free, kept=dim / bright)), flush=True)
     assert limited < .5 * free, 'the bounce limit must remove most of the grain'
+    assert dim > .6 * bright, 'the bounce limit must keep most of the light'
 
     # An open floor beside a wall: the sky and the sun after a lamp keep their whole bounce.
     court = CyclesBake(SceneExport(fixture(folder, 'court', floor, [(0, 4, 4, 16)],

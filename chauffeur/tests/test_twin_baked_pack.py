@@ -41,7 +41,7 @@ def test_folder():
         scene.mkdir()
         point_bytes = zlib.compress(b'BPT1' + bytes(20))
         (scene / 'points.bin').write_bytes(point_bytes)
-        info = dict(page=64, pages=1, vertexPages=1, layout='fixture', inputs='a' * 32,
+        info = dict(pointRule=1, page=64, pages=1, vertexPages=1, layout='fixture', inputs='a' * 32,
                     models=[dict(id='model', first=0, count=1)], points=dict(bytes=len(point_bytes), raw=24))
         out = root / 'out'
         bake = BakeFolder(scene, out, info)
@@ -60,6 +60,7 @@ def test_folder():
         bake.add('sun-00', 'sun', np.zeros_like(rgb), direction=[0, 1, 0])
         assert not (out / 'baked.json').exists()
         manifest = bake.finish()
+        assert manifest['pointRule'] == 1
         assert json.loads((out / 'baked.json').read_text()) == twin_baked.validate_baked(manifest)
         key = manifest['key']
         assert not (out / 'sun-00.png').exists()
@@ -131,6 +132,7 @@ def test_dim_lamp_tiles():
             assert (out / f'{layer}.png').read_bytes() == rgb_png(baseline[3])
 
         manifest = bake.finish()
+        assert 'pointRule' not in manifest
         mixed, dark = manifest['layers'][:2]
         assert (mixed['scale'], mixed['tiles'], mixed['columns']) == (scale, [1, 3], 2)
         np.testing.assert_array_equal(pixels(out / 'lamp-mixed.png').reshape(64, 128, 3),

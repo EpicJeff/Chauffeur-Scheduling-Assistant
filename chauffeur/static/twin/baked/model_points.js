@@ -366,10 +366,12 @@ export function pointOwner(node) {
 
 // A late frame can fail before its point binding is available. Check for a
 // drawn model there without counting overlays, moving pieces or live effects.
-export function expectsModelPoints(root, node) {
+export function expectsModelPoints(root, node, {pointRule} = {}) {
     if (inTransientBakeTree(node) || node.layers.isEnabled(31) || node.layers.isEnabled(SOURCE_LAYER) ||
         node.userData.solarConduit || node.userData.solarConduitHalo || frameFallback(node, null, {pointWalk: true}) ||
         materialSkip(bakeAuthoredMaterial(root, node) || node.material, node)) return false;
+    // Unmarked bakes may deliberately leave steady authored glow live.
+    if (pointRule !== 1 && bakeAuthoredGlow(bakeAuthoredMaterial(root, node) || node.material).some(value => value > 0)) return false;
     const expected = id => id && !id.startsWith('planting:');
     let owner, attached = false;
     for (let ancestor = node; ancestor; ancestor = ancestor.parent) {
@@ -1003,11 +1005,14 @@ async function litGeometry(part, saved, first, clock, attributeNames) {
 
 // Split and ranged parts own their positions. The caller drawing them applies
 // row visibility and can supply a reader for source buffers masked in place.
-export async function applyPoints(root, plan, file, models, {pause, attributes, positionReader, receivers, modelNodes} = {}) {
+export async function applyPoints(root, plan, file, models, {pause, attributes, positionReader, receivers, modelNodes, pointRule} = {}) {
     const clock = budget(pause);
     const {copies, alternates, unowned, malformed, problems} = await walkModelParts(root, plan, {clock, positionReader, receivers});
     const lit = [], unlit = problems.map(({copy, reason}) => ({id: copy, reason}));
-    let needsModelFallback = false;
+    const changedNodes = new Set();
+    const changed = parts => {
+        for (const part of parts || []) if (!modelNodes || modelNodes.has(part.node)) changedNodes.add(part.node);
+    };
     const byId = new Map(models.map(model => [model.id, model]));
     const ids = new Set([...byId.keys(), ...copies.keys()]);
     for (const {copy} of problems) ids.delete(copy);
@@ -1018,7 +1023,7 @@ export async function applyPoints(root, plan, file, models, {pause, attributes, 
         // live. Preserve that subset on old bakes, including mixed-material
         // copies. The source key, not this eligibility expansion, marks edits.
         const legacy = parts?.filter(part => !bakeAuthoredGlow(part.material).some(value => value > 0));
-        if (parts && legacy.length !== parts.length) {
+        if (pointRule !== 1 && parts && legacy.length !== parts.length) {
             if (!model && !saved && !legacy.length) continue;
             if (saved && legacy.length === saved.parts.length && parts.length !== saved.parts.length) parts = legacy;
         }
@@ -1026,14 +1031,14 @@ export async function applyPoints(root, plan, file, models, {pause, attributes, 
             || model.first + model.count > 2 ** 31 || parts.length !== saved.parts.length) {
             unlit.push({id, reason: parts ? 'Baked points are missing or do not cover every drawn part'
                 : 'Model missing from the scene'});
-            needsModelFallback ||= !!parts && (!modelNodes || parts.some(part => modelNodes.has(part.node)));
+            changed(parts);
             continue;
         }
         const shapes = await indexRows(saved.parts, clock);
         const pairing = await pairRows(parts, saved.parts, shapes, clock);
         if (!pairing) {
             unlit.push({id, reason: 'A drawn part differs from the baked model'});
-            needsModelFallback ||= !modelNodes || parts.some(part => modelNodes.has(part.node));
+            changed(parts);
             continue;
         }
         // A cutaway may show a second copy of an opening. Its exact matching
@@ -1053,5 +1058,5 @@ export async function applyPoints(root, plan, file, models, {pause, attributes, 
         lit.push({id, parts: bound});
         if (clock.due()) await clock.yield();
     }
-    return {lit, unlit, unowned, malformed, needsModelFallback};
+    return {lit, unlit, unowned, malformed, changedNodes: [...changedNodes], needsModelFallback: changedNodes.size > 0};
 }

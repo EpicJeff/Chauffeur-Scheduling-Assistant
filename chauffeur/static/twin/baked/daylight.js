@@ -1723,7 +1723,7 @@ async function buildVertexPages(scene, plan, points, manifest, receiverBox, cove
         };
     }
     const bound = await applyPoints(scene, plan || {}, points, manifest.models, {
-        attributes: () => ['position', 'normal'], receivers,
+        attributes: () => ['position', 'normal'], receivers, pointRule: manifest.pointRule,
     });
     const pageArea = page * page;
     const across = page / TILE;
