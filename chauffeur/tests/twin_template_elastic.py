@@ -5,6 +5,28 @@ const {porchStairFootprint}=await import(file('static/twin/porch_stairs.js'));
 // Photo-evidenced dimensions already below the derive rule at HEAD. These
 // exact named exceptions stay fixed; a newly undersized authored gap fails.
 const cornerExceptions={
+ // The photographed bay glazing occupies most of each short facet.
+ "raised_ranch_a|upper-w2|small-bay-west|start": 0.77,
+ "raised_ranch_a|upper-w2|small-bay-west|end": 0.7655339,
+ "raised_ranch_a|upper-w3|small-bay-centre|start": 1.25,
+ "raised_ranch_a|upper-w3|small-bay-centre|end": 1.25,
+ "raised_ranch_a|upper-w4|small-bay-east|start": 0.77,
+ "raised_ranch_a|upper-w4|small-bay-east|end": 0.7655339,
+ "raised_ranch_a|upper-w6|entry-right-sidelight|end": 1.9,
+ "raised_ranch_a|upper-w6|entry-transom|end": 1.9,
+ "raised_ranch_a|upper-w8|right-bay-west|start": 0.87,
+ "raised_ranch_a|upper-w8|right-bay-west|end": 0.8726407,
+ "raised_ranch_a|upper-w8|right-bay-west-transom|start": 0.87,
+ "raised_ranch_a|upper-w8|right-bay-west-transom|end": 0.8726407,
+ "raised_ranch_a|upper-w9|right-bay-centre|start": 1.75,
+ "raised_ranch_a|upper-w9|right-bay-centre|end": 1.75,
+ "raised_ranch_a|upper-w9|right-bay-centre-transom|start": 1.75,
+ "raised_ranch_a|upper-w9|right-bay-centre-transom|end": 1.75,
+ "raised_ranch_a|upper-w10|right-bay-east|start": 0.87,
+ "raised_ranch_a|upper-w10|right-bay-east|end": 0.8726407,
+ "raised_ranch_a|upper-w10|right-bay-east-transom|start": 0.87,
+ "raised_ranch_a|upper-w10|right-bay-east-transom|end": 0.8726407,
+ "raised_ranch_b|main-w2|front-entry|start": .75,
  // The full-width porch entry sits tight to the projecting bay. The
  // Pleasant Street garage has two 9 ft doors on a 22.6 ft carrier.
  "contemporary_farmhouse_a|main-w0|yellow-entry|end": 0.75,
@@ -51,6 +73,8 @@ const cornerExceptions={
  "craftsman_c|upper-w2|upper-porch-right|end": 1.45
 };
 const gapExceptions={
+ "raised_ranch_b|main-w2|front-entry|garage-left": .65,
+ "raised_ranch_b|main-w2|garage-left|garage-right": .75,
  "suburban_1990s_a|main-w2|bay-window-left|bay-window-right": 0.8,
  "suburban_1990s_b|main-w0|sidelight-left|front-door": 0.25,
  "suburban_1990s_b|main-w0|front-door|sidelight-right": 0.25,

@@ -1,0 +1,476 @@
+{
+  "id": "raised_ranch_b",
+  "class": "rectangle",
+  "source": {
+    "kind": "osm",
+    "url": "https://www.openstreetmap.org/way/908252041",
+    "licence": "ODbL 1.0",
+    "licence_url": "https://opendatacommons.org/licenses/odbl/1-0/",
+    "attribution": "© OpenStreetMap contributors",
+    "era": 1970,
+    "era_source": "Lane County Assessment & Taxation property records list year built 1970 (https://www.lanecounty.org/government/county_departments/assessment_and_taxation)",
+    "note": "The photo and outline show the same house. The build year is from the cited property records. The OpenStreetMap roof-edge outline was simplified and squared.",
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/File:2115_Brittany_Street_in_Eugene,_Oregon.jpg",
+      "licence": "CC BY 4.0",
+      "author": "Rick Obst"
+    }
+  },
+  "wall_footprints": true,
+  "footprint": [
+    [
+      0,
+      0
+    ],
+    [
+      50.8,
+      0
+    ],
+    [
+      50.8,
+      31
+    ],
+    [
+      0,
+      31
+    ]
+  ],
+  "elastic": {
+    "y": [
+      [
+        9,
+        28
+      ]
+    ]
+  },
+  "fixed_axes": [
+    "x"
+  ],
+  "max_stretch": 0.25,
+  "materials": {
+    "siding": {
+      "id": "lap_siding_smooth",
+      "color": "#3c5894"
+    },
+    "trim": {
+      "id": "painted_trim",
+      "color": "#eeeee9"
+    },
+    "fascia": {
+      "id": "painted_trim",
+      "color": "#eeeee9"
+    },
+    "roof": {
+      "id": "architectural_shingle",
+      "color": "#64605b"
+    },
+    "door": {
+      "id": "painted_trim",
+      "color": "#4c352c"
+    },
+    "garage_door": {
+      "id": "painted_trim",
+      "color": "#eeeee9"
+    }
+  },
+  "levels": [
+    {
+      "id": "main",
+      "outline": [
+        [
+          0,
+          1.5
+        ],
+        [
+          25,
+          1.5
+        ],
+        [
+          25,
+          0
+        ],
+        [
+          50.8,
+          0
+        ],
+        [
+          50.8,
+          31
+        ],
+        [
+          0,
+          31
+        ]
+      ],
+      "elevation": 0,
+      "ceiling": 9.95
+    },
+    {
+      "id": "upper",
+      "outline": [
+        [
+          0,
+          0
+        ],
+        [
+          50.8,
+          0
+        ],
+        [
+          50.8,
+          31
+        ],
+        [
+          0,
+          31
+        ]
+      ],
+      "elevation": 10.75,
+      "ceiling": 8
+    }
+  ],
+  "rooms": [
+    {
+      "id": "main-floor",
+      "name": "Ground floor",
+      "level": "main",
+      "polygon": [
+        [
+          0,
+          1.5
+        ],
+        [
+          25,
+          1.5
+        ],
+        [
+          25,
+          0
+        ],
+        [
+          50.8,
+          0
+        ],
+        [
+          50.8,
+          31
+        ],
+        [
+          0,
+          31
+        ]
+      ]
+    },
+    {
+      "id": "upper-floor",
+      "name": "Upper floor",
+      "level": "upper",
+      "polygon": [
+        [
+          0,
+          0
+        ],
+        [
+          50.8,
+          0
+        ],
+        [
+          50.8,
+          31
+        ],
+        [
+          0,
+          31
+        ]
+      ]
+    }
+  ],
+  "wall_faces": {
+    "main-w0": {
+      "right": {
+        "id": "board_and_batten",
+        "color": "#3c5894"
+      }
+    },
+    "main-w1": {
+      "right": {
+        "id": "board_and_batten",
+        "color": "#3c5894"
+      }
+    }
+  },
+  "openings": {
+    "main-w0": [
+      {
+        "id": "lower-left-slider",
+        "kind": "window",
+        "at": 7,
+        "width": 6,
+        "sill": 1.25,
+        "head": 4.55,
+        "window_type": "slider",
+        "panels": 2
+      },
+      {
+        "id": "lower-right-slider",
+        "kind": "window",
+        "at": 19.5,
+        "width": 6,
+        "sill": 1.25,
+        "head": 4.55,
+        "window_type": "slider",
+        "panels": 2
+      }
+    ],
+    "main-w2": [
+      {
+        "id": "front-entry",
+        "kind": "door",
+        "at": 3.5,
+        "width": 5.5,
+        "sill": 3.25,
+        "head": 9.9,
+        "panels": 2,
+        "door_style": "six_panel"
+      },
+      {
+        "id": "garage-left",
+        "kind": "garage",
+        "at": 10.9,
+        "width": 8,
+        "sill": 0,
+        "head": 7,
+        "style": "raised",
+        "lites": "top"
+      },
+      {
+        "id": "garage-right",
+        "kind": "garage",
+        "at": 19.65,
+        "width": 8,
+        "sill": 0,
+        "head": 7,
+        "style": "raised",
+        "lites": "top"
+      }
+    ],
+    "upper-w0": [
+      {
+        "id": "upper-left-slider",
+        "kind": "window",
+        "at": 7,
+        "width": 6,
+        "sill": 3.7,
+        "head": 7,
+        "window_type": "slider",
+        "panels": 2
+      },
+      {
+        "id": "upper-right-slider",
+        "kind": "window",
+        "at": 19.5,
+        "width": 6,
+        "sill": 3.7,
+        "head": 7,
+        "window_type": "slider",
+        "panels": 2
+      },
+      {
+        "id": "front-picture",
+        "kind": "window",
+        "at": 41,
+        "width": 9,
+        "sill": 2.25,
+        "head": 7,
+        "window_type": "fixed",
+        "panels": 3
+      }
+    ],
+    "main-w3": [
+      {
+        "id": "estimate-main-w3",
+        "kind": "window",
+        "at": 17,
+        "width": 6,
+        "sill": 1.25,
+        "head": 4.55,
+        "window_type": "slider",
+        "panels": 2,
+        "why": "Estimated from the front window units."
+      },
+      {
+        "id": "garage-service",
+        "kind": "door",
+        "at": 5,
+        "width": 3,
+        "sill": 0,
+        "head": 7,
+        "panels": 1,
+        "door_style": "flush",
+        "why": "Estimated non-street garage access."
+      }
+    ],
+    "main-w4": [
+      {
+        "id": "estimate-main-w4",
+        "kind": "window",
+        "at": 32,
+        "width": 6,
+        "sill": 1.25,
+        "head": 4.55,
+        "window_type": "slider",
+        "panels": 2,
+        "why": "Estimated from the front window units."
+      },
+      {
+        "id": "rear-patio",
+        "kind": "slider",
+        "at": 16,
+        "width": 6,
+        "sill": 0,
+        "head": 6.667,
+        "panels": 2,
+        "why": "Estimated rear patio access."
+      }
+    ],
+    "main-w5": [
+      {
+        "id": "estimate-main-w5",
+        "kind": "window",
+        "at": 15,
+        "width": 6,
+        "sill": 1.25,
+        "head": 4.55,
+        "window_type": "slider",
+        "panels": 2,
+        "why": "Estimated from the front window units."
+      }
+    ],
+    "upper-w1": [
+      {
+        "id": "estimate-upper-w1",
+        "kind": "window",
+        "at": 17,
+        "width": 6,
+        "sill": 3.7,
+        "head": 7.05,
+        "window_type": "slider",
+        "panels": 2,
+        "why": "Estimated from the front window units."
+      }
+    ],
+    "upper-w2": [
+      {
+        "id": "estimate-upper-w2",
+        "kind": "window",
+        "at": 25,
+        "width": 6,
+        "sill": 3.7,
+        "head": 7,
+        "window_type": "slider",
+        "panels": 2,
+        "why": "Estimated from the front window units."
+      }
+    ],
+    "upper-w3": [
+      {
+        "id": "estimate-upper-w3",
+        "kind": "window",
+        "at": 15,
+        "width": 6,
+        "sill": 3.7,
+        "head": 7.05,
+        "window_type": "slider",
+        "panels": 2,
+        "why": "Estimated from the front window units."
+      }
+    ]
+  },
+  "roof_sections": [
+    {
+      "id": "side-gable",
+      "level": "upper",
+      "kind": "gable",
+      "rect": [
+        0,
+        0,
+        50.8,
+        31
+      ],
+      "ridge": "x",
+      "plate": 18.75,
+      "pitch": 4,
+      "overhang": 2,
+      "pitch_source": "photos"
+    }
+  ],
+  "porches": [
+    {
+      "id": "entry-landing",
+      "level": "main",
+      "floor": 3.25,
+      "polygon": [
+        [
+          25,
+          -3.5
+        ],
+        [
+          31.8,
+          -3.5
+        ],
+        [
+          31.8,
+          0.12
+        ],
+        [
+          25,
+          0.12
+        ]
+      ],
+      "foundation": {
+        "type": "solid"
+      },
+      "stairs": [
+        {
+          "at": [
+            28.5,
+            -3.5
+          ],
+          "width_ft": 5.5,
+          "riser_in": 8,
+          "tread_in": 11,
+          "rail": {
+            "style": "pickets",
+            "materials": {
+              "rail": {
+                "id": "painted_trim",
+                "color": "#292624"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "chimneys": [
+    {
+      "id": "brick-stack",
+      "at": [
+        46,
+        7
+      ],
+      "size_ft": [
+        2,
+        2.6
+      ],
+      "top_ft": 3.75,
+      "material": {
+        "id": "brick_red",
+        "color": "#ffffff"
+      }
+    }
+  ],
+  "estimates": [
+    "The connected lower loop carries both garage doors and the living walls, so the generic derivation would classify the whole floor as garage. Side and rear windows reuse the front slider units by hand, with estimated patio and garage access."
+  ]
+}

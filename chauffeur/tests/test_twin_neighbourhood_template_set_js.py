@@ -21,6 +21,11 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
+    'raised_ranch_a': dict(door_style='six_panel', garage=[8, 16], dormers=[], cross=[], columns=1, storeys=2,
+                           roofs=['hip', 'hip', 'hip', 'shed', 'shed'],
+                           photo_author='Carl Nurmi / Cascade Painting and Restoration', entry='upper'),
+    'raised_ranch_b': dict(door_style='six_panel', garage=[8, 8], dormers=[], cross=[], columns=0, storeys=2,
+                           roofs=['gable'], photo_author='Rick Obst', entry='split'),
     'split_level_a': dict(door_style='six_panel', garage=[16], dormers=[], cross=[], columns=4, storeys=1,
                           roofs=['gable', 'gable', 'gable', 'shed'], photo_author='Carl Nurmi / Cascade Painting and Restoration',
                           stagger=dict(high=['upper-left-slider', 'upper-right-slider'], low=['loggia-picture'],
@@ -481,7 +486,7 @@ for(const template of input.templates){
    const buried=[];
    for(const o of c.openings){
     const derived=o.id.startsWith('derived-');
-    if(!derived&&!/^(contemporary_farmhouse|craftsman|modern_box|split_level)_/.test(label))continue;
+    if(!derived&&!/^(contemporary_farmhouse|craftsman|modern_box|raised_ranch|split_level)_/.test(label))continue;
     const w=c.walls.find(w=>w.id===o.wall),host=c.roof.sections.find(s=>s.id===o.section);
     const level=c.levels.find(l=>l.id===(w||host).level),sill=(w?level.elevation:host.plate)+o.sill;
     const ends=w?[-1,1].map(sign=>w.from.map((v,k)=>v+(w.to[k]-v)*(o.at+sign*o.width/2)/wallLength(w)))
@@ -516,7 +521,7 @@ for(const template of input.templates){
    try{await out.ready;assert.deepEqual(out.errors||[],[]);const rows=[];out.root.traverse(o=>{if(!o.isMesh||o.layers.isEnabled(31))return;for(let p=o;p;p=p.parent)if(p.visible===false)return;rows.push(...(o.userData.snapRanges||o.geometry.userData.snapRanges||[o.userData]));});
     for(const o of c.openings)assert.ok(rows.some(r=>r.pieceId===o.id),o.id+' actual geometry');
     const doors=c.openings.filter(o=>o.kind==='garage');assert.deepEqual(doors.map(o=>o.width).sort((a,b)=>a-b),evidence.garage);
-    if(evidence.door_style)assert.deepEqual(c.openings.filter(o=>o.door_style).map(o=>o.door_style),[evidence.door_style]);
+    if(evidence.door_style)assert.deepEqual(c.openings.filter(o=>o.door_style && (!evidence.entry || o.id==='front-entry')).map(o=>o.door_style),[evidence.door_style]);
     if(evidence.storeys)assert.equal(new Set(c.levels.map(l=>l.elevation)).size,evidence.storeys);
     if(evidence.roofs)assert.deepEqual(c.roof.sections.map(s=>s.kind).sort(),evidence.roofs);
     assert.deepEqual([...new Set(c.roof.sections.filter(s=>isDormer(s,evidence)).map(s=>s.roof_group||s.id))].sort(),[...evidence.dormers].sort());
@@ -529,14 +534,34 @@ for(const template of input.templates){
    }finally{disposeBuiltTwin(out);}
   });
   if(sx===sy)await test(label+' bake quality / walls / roofs '+[sx,sy],async()=>{
-   const bake=await bakeType(p,input.kit,'high');
+   const bake=await bakeType(evidence.entry?{...p,neighbourhoodType:{id:label,own:true}}:p,input.kit,'high');
    try{const world=structuredClone(p),body=world.buildings[0],base=body.base||0;
     // Bake stores world metres as Float32. Probe a floor on that same plane,
     // rather than a fraction of a micrometre below an upward-rounded floor.
     for(const l of body.levels)l.elevation=Math.fround((l.elevation+base)*.3048)/.3048;
     for(const s of body.roof.sections)s.plate+=base;body.base=0;
     console.log('METRICS '+JSON.stringify({id:label,fit:[sx,sy],triangles:Object.values(bake.source).reduce((n,g)=>n+tri(g),0),draws:Object.keys(bake.source).length}));
-    if(/^(contemporary_farmhouse|craftsman|modern_box|split_level|suburban_garage)_/.test(label))cantileverContinuity(bake.source,c,[sx,sy],label);
+    if(label==='raised_ranch_b'||/^(contemporary_farmhouse|craftsman|modern_box|split_level|suburban_garage)_/.test(label))cantileverContinuity(bake.source,c,[sx,sy],label);
+    if(evidence.entry){
+     const entry=c.openings.find(o=>o.id==='front-entry'),wall=c.walls.find(w=>w.id===entry.wall);
+     const sill=c.levels.find(l=>l.id===wall.level).elevation+entry.sill;
+     const [lower,upper]=c.levels,porch=c.porches[0],[stair]=porch.stairs;
+     assert.equal(porch.floor,sill,'landing meets threshold');
+     assert.ok(evidence.entry==='split'?sill>lower.elevation+2&&sill<upper.elevation-2:sill===upper.elevation,
+       'entry sill above grade at the photographed level');
+     const floor=[...bakedTriangles(bake.source,'porch',['porch-floor'])];
+     assert.ok(floor.some(triangle=>triangle.points.every(v=>Math.abs(v[2]-sill)<1e-5)),'baked landing top meets sill');
+     const treads=[...bakedTriangles(bake.source,'porch',['stair:tread'])];
+     const heights=treads.flatMap(triangle=>triangle.points.map(v=>v[2]));
+     assert.ok(Math.min(...heights)<=stair.riser_in/12+.025&&Math.max(...heights)>=sill-stair.riser_in/12-1e-5,
+       'baked steps reach from grade to the landing: '+[Math.min(...heights),Math.max(...heights)]);
+     const slabBottom=Math.min(...floor.flatMap(triangle=>triangle.points.map(v=>v[2])));
+     const supports=[...bakedTriangles(bake.source,'foundation',['foundation'])];
+     assert.ok(supports.some(triangle=>{
+      const heights=triangle.points.map(v=>v[2]);
+      return Math.min(...heights)<=0&&Math.abs(Math.max(...heights)-slabBottom)<1e-5;
+     }),'landing support meets the underside of the slab');
+    }
     quality(bake,label);continuity(bake.source,world,label,horizontalRayMeshes);roofContinuity(bake.source,world,label);
    }finally{bake.dispose();}
   });
@@ -677,6 +702,14 @@ def main():
         trace = json.loads(trace_path.read_text(encoding='utf-8'))
         compiled[t['id']] = compile_trace(trace)
         assert compiled[t['id']] == t, f'{t["id"]}: offline compiler must reproduce the template'
+        if EVIDENCE[t['id']].get('entry'):
+            # A connected ground loop with garage cuts is all garage to
+            # the derivation rule. These traces record side and rear by hand.
+            assert not trace.get('derived_openings_rule'), t['id']
+            authored = [o for rows in trace['openings'].values() for o in rows]
+            assert sum(o.get('why', '').startswith('Estimated') for o in authored) == 8, t['id']
+            assert not any(o.get('derived') for o in authored), t['id']
+            continue
         derived = derive_openings(trace)
         assert derived == trace, f'{t["id"]}: persisted derived trace must be current'
         if t['id'] == 'craftsman_c':
@@ -721,9 +754,9 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} template-set checks passed; {failed} failed')
-    assert passed + failed == 939, 'template-set check count'
+    assert passed + failed == 1011, 'template-set check count'
     plans = [plan for report in reports for plan in report['plans']]
-    assert len(plans) == 216, 'stretched plan count'
+    assert len(plans) == 234, 'stretched plan count'
     for p in plans:
         assert normalize(p) == (p, []), p['buildings'][0]['id']
     print(f'ok {len(templates)} authored and {len(plans)} stretched plans preserve all normalized records and ids')
