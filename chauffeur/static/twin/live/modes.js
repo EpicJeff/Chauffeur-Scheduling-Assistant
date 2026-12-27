@@ -445,7 +445,11 @@ export function mountModes(view, live) {
       if (!data.levels.value.some(Boolean)) material.emissiveIntensity = 0;
     }
     legacyRooms = !realLighting && !stale ? live.rooms() : [];
+    let bakedChanged = false;
     for (const lamp of lamps) {
+      const oldIntensity = lamp.steadyFire?.intensity ?? lamp.intensity;
+      const oldBrightness = (lamp.steadyFire?.emitter ?? lamp.emitter)?.brightness;
+      const oldRGB = lamp.rgb;
       const state = states[lamp.marker.entity_id];
       const object = lamp.objectSource;
       const emitted = emission(stale ? null : state, lamp.marker.entity_id?.split('.')[0], live.looks?.()[lamp.marker.entity_id]);
@@ -464,6 +468,8 @@ export function mountModes(view, live) {
         if (lamp.screenMaterial) lamp.rgb = screenColour(lamp.screenMaterial, lamp.screenGeometry);
       }
       lamp.palette = (object && (!object.entity || object.fire)) || lamp.emitter?.fire_pit ? undefined : emitted.palette;
+      bakedChanged ||= oldIntensity !== lamp.intensity || oldBrightness !== lamp.emitter?.brightness ||
+        oldRGB.some((channel, i) => channel !== lamp.rgb[i]);
       for (const material of lamp.objectMaterials || []) {
         if (!material.emissive) continue; // Flame shaders carry the lamp tag too.
         const rgb = material.userData.ownGlow && !emitted.explicitColour ? [255, 255, 255] : lamp.rgb;
@@ -473,7 +479,7 @@ export function mountModes(view, live) {
       }
     }
     revision++;
-    bakedRevision++;
+    if (bakedChanged) bakedRevision++;
     const zones = resolveClimateZones(layout, states, stale);
     for (const floor of floors) floor.climate = zones.get(climateRoomKey(floor.room));
     for (const effect of effects.values()) effect.update?.(enabled);
@@ -490,13 +496,17 @@ export function mountModes(view, live) {
     const time = lamp.fireEffect?.group?.children?.[0]?.material?.uniforms?.time?.value ?? seconds;
     return fireFlicker(time, lamp.firePhase);
   };
-  let lastBakedViewer, lastBakedRevision, lastBakedVisibility, bakedLamps;
+  const bakedLamps = lamps.slice();
+  let lastBakedViewer, lastBakedRevision, lastBakedVisibility;
   function syncBaked(visibility) {
     const baked = view.bakedViewer;
     if (!baked || (baked === lastBakedViewer && bakedRevision === lastBakedRevision && visibility === lastBakedVisibility)) return;
     lastBakedViewer = baked;
     if (bakedRevision !== lastBakedRevision) {
-      bakedLamps = lamps.map(lamp => lamp.steadyFire ? {...lamp, ...lamp.steadyFire} : lamp);
+      for (let i = 0; i < lamps.length; i++) {
+        const lamp = lamps[i];
+        if (lamp.steadyFire) bakedLamps[i] = {...lamp, ...lamp.steadyFire};
+      }
     }
     lastBakedRevision = bakedRevision;
     lastBakedVisibility = visibility;
@@ -542,7 +552,7 @@ export function mountModes(view, live) {
     const lampVisibility = lamps.map(lamp => view.groups.levels[`${lamp.marker.building}:${lamp.marker.level}`]?.visible !== false).join('|');
     const key = [revision, view.bakedViewer?.presentationRevision(), effects.get('cleaning')?.revision, target?.x, target?.y, target?.z,
       ...floors.map(floor => floor.parent.visible), lampVisibility].join('|');
-    syncBaked(lampVisibility);
+    syncBaked(`${enabled.has('lights')}|${lampVisibility}`);
     // The parent live draw can share its canvas measurement and camera update.
     // Standalone mode updates still sample the current layout at entry.
     const allModes = isAllModes(enabled, ids);

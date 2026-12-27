@@ -7,7 +7,7 @@ import {bakeAuthoredGlow, bakeAuthoredMaterial} from '../bake/source.js';
 import {MODEL_LIGHT_CACHE_SUFFIX} from '../bake/model_light_material.js';
 import {environmentBindings} from '../sky/stage_haze.js';
 import {FT} from '../twin_light_math.js';
-import {isViewingWallTop, transientBakeNode} from './scene_membership.js';
+import {inTransientBakeTree, isViewingWallTop, transientBakeNode} from './scene_membership.js';
 
 const countOf = geometry => geometry.index?.count ?? geometry.attributes.position.count;
 const vertexAt = (geometry, offset) => geometry.index?.getX(offset) ?? offset;
@@ -358,6 +358,26 @@ export function pointOwner(node) {
     if (data.solarConduitMetal != null) return `solar_conduit:${data.solarConduitMetal}`;
     if (node.geometry?.userData.bakeHeightfield && data.terrain) return 'terrain:lawn';
     return pieceId(data);
+}
+
+// A late frame can fail before its point binding is available. Check for a
+// drawn model there without counting overlays, moving pieces or live effects.
+export function expectsModelPoints(root, node) {
+    if (inTransientBakeTree(node) || node.layers.isEnabled(31) || node.layers.isEnabled(SOURCE_LAYER) ||
+        node.userData.solarConduit || node.userData.solarConduitHalo || frameFallback(node, null, {pointWalk: true}) ||
+        materialSkip(bakeAuthoredMaterial(root, node) || node.material, node)) return false;
+    const expected = id => id && !id.startsWith('planting:');
+    let owner, attached = false;
+    for (let ancestor = node; ancestor; ancestor = ancestor.parent) {
+        if (ancestor.userData.ghost || ancestor.userData.pendingImport || ancestor.userData.bakeOnlyReceiver) return false;
+        owner ||= pointOwner(ancestor);
+        if (ancestor === root) { attached = true; break; }
+    }
+    if (!attached) return false;
+    for (const range of node.userData.snapRanges || node.geometry.userData.snapRanges || []) {
+        if (!range.ghost && (range.fixtureModel != null || expected(pieceId(range)))) return true;
+    }
+    return !!expected(owner);
 }
 
 function unownedLabel(node, material) {
@@ -979,10 +999,11 @@ async function litGeometry(part, saved, first, clock, attributeNames) {
 
 // Split and ranged parts own their positions. The caller drawing them applies
 // row visibility and can supply a reader for source buffers masked in place.
-export async function applyPoints(root, plan, file, models, {pause, attributes, positionReader, receivers} = {}) {
+export async function applyPoints(root, plan, file, models, {pause, attributes, positionReader, receivers, modelNodes} = {}) {
     const clock = budget(pause);
     const {copies, alternates, unowned, malformed, problems} = await walkModelParts(root, plan, {clock, positionReader, receivers});
     const lit = [], unlit = problems.map(({copy, reason}) => ({id: copy, reason}));
+    let needsModelFallback = false;
     const byId = new Map(models.map(model => [model.id, model]));
     const ids = new Set([...byId.keys(), ...copies.keys()]);
     for (const {copy} of problems) ids.delete(copy);
@@ -992,12 +1013,14 @@ export async function applyPoints(root, plan, file, models, {pause, attributes, 
             || model.first + model.count > 2 ** 31 || parts.length !== saved.parts.length) {
             unlit.push({id, reason: parts ? 'Baked points are missing or do not cover every drawn part'
                 : 'Model missing from the scene'});
+            needsModelFallback ||= !!parts && (!modelNodes || parts.some(part => modelNodes.has(part.node)));
             continue;
         }
         const shapes = await indexRows(saved.parts, clock);
         const pairing = await pairRows(parts, saved.parts, shapes, clock);
         if (!pairing) {
             unlit.push({id, reason: 'A drawn part differs from the baked model'});
+            needsModelFallback ||= !modelNodes || parts.some(part => modelNodes.has(part.node));
             continue;
         }
         // A cutaway may show a second copy of an opening. Its exact matching
@@ -1017,5 +1040,5 @@ export async function applyPoints(root, plan, file, models, {pause, attributes, 
         lit.push({id, parts: bound});
         if (clock.due()) await clock.yield();
     }
-    return {lit, unlit, unowned, malformed};
+    return {lit, unlit, unowned, malformed, needsModelFallback};
 }

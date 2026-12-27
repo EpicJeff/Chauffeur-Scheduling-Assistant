@@ -281,6 +281,15 @@ complete = true;
 assert(calls.includes('retry lamp'));
 assert.equal(retryRows().length, 0);
 
+recovered = false;
+faults.tile = 'tv';
+loader.step({still:false});
+assert.equal(loader.status().state, 'partial');
+loader.lamps([lamp('media_player.tv', [255, 255, 255], 0)], () => false);
+retryRows()[0].run();
+loader.step({still:false});
+assert.equal(loader.status().state, 'ready', 'the lamp can settle while off without reading its tiles');
+
 loader.clear();
 for (const failure of ['noBake', 'absent', 'gpu', 'fetch']) {
     faults[failure] = true;
@@ -325,6 +334,89 @@ console.log('Baked viewer lifecycle passed');
 """
 
 
+MODELS = r"""
+const {createBakedViewer} = await baked('viewer');
+const {createBakedFrame} = await baked('frame');
+const {modelCopies, placePoints} = await baked('model_points');
+const {packPoints, compressPoints} = await baked('point_map');
+const {readPoints} = await baked('point_reader');
+const {markLiveOverlay} = await baked('scene_membership');
+const model = id => {
+    const group = new THREE.Group();
+    group.userData = {kind:'furniture', pieceId:id};
+    group.add(new THREE.Mesh(new THREE.PlaneGeometry(.25, .25), new THREE.MeshStandardMaterial()));
+    return group;
+};
+const failures = [];
+for (const kind of ['new', 'more parts', 'late missing', 'late rejection', 'vehicle', 'robot', 'sensor', 'effect']) {
+    const runtimeOnly = ['vehicle', 'robot', 'sensor', 'effect'].includes(kind);
+    const scene = new THREE.Scene(), root = new THREE.Group();
+    scene.add(root);
+    const receiver = model('receiver').children[0];
+    root.add(receiver);
+    const chair = model('chair'), steady = model('steady');
+    steady.position.x = 1;
+    root.add(chair, steady);
+    const plan = {buildings:[], site:{furniture:[{id:'chair', kind:'chair', at:[0, 0]},
+        {id:'steady', kind:'chair', at:[1, 0]}]}};
+    const copies = await modelCopies(root, plan);
+    const layout = placePoints(copies, {page:64, pages:1});
+    const raw = packPoints(copies, layout);
+    const points = await readPoints(await compressPoints(raw), raw.byteLength);
+    if (kind === 'more parts') chair.add(model('chair').children[0].clone());
+    if (kind === 'new') root.add(model('new'));
+    const renderer = {domElement:new EventTarget(), compileAsync: async () => {}, getContext: () => null};
+    const sum = {texture:new THREE.DataArrayTexture(), settled:true, problems:[], step(){}, dispose(){}};
+    const manifest = {key:'test', layout:'layout', layers:[], page:64, pages:1, points:{raw:raw.byteLength}, ...layout};
+    const viewer = createBakedViewer({renderer, scene, camera:() => new THREE.PerspectiveCamera(), events:null, status(){}, wake(){},
+        api:async() => ({ok:true, json:async() => manifest, arrayBuffer:async() => new ArrayBuffer(0)}),
+        modules:{
+            drawnBakedReceivers:() => [receiver], validateBaked:body => body, lightSumSupported:() => true,
+            loadBakedAtlas:async() => ({source:'source',matchedVertices:1,missing:[],pages:1,page:64,receivers:new Map()}),
+            releaseBakedAtlas(){}, sourceKey:() => 'source', loadPoints:async() => points,
+            createTileStore:() => ({}), createDaylight:() => ({ready:true,settled:true,dispose(){}}),
+            createLightSum:() => sum, createBakedGlow:() => ({setLamps(){},dispose(){}}),
+            createReflections:() => ({apply(){},step(){},dispose(){}}), daylightLook:() => ({apply(){}}),
+            createBakedFrame(options) {
+                const frame = createBakedFrame({...options, reflections:null, daylight:null, glow:null});
+                if (options.modelNodes && kind !== 'late missing')
+                    frame.apply = async () => { throw Error('test late build failure'); };
+                return frame;
+            },
+        }});
+    try {
+        viewer.light({look:{}});
+        await viewer.rebuild({root, plan});
+        viewer.step({still:true});
+        assert(viewer.displayed);
+        if (runtimeOnly || kind.startsWith('late')) {
+            assert(!viewer.needsLowLight, 'the healthy chair is baked');
+            const overlay = model('late');
+            if (kind === 'vehicle') markLiveOverlay(overlay).userData.twinCars = true;
+            if (kind === 'sensor') markLiveOverlay(overlay);
+            if (kind === 'robot') overlay.userData.mobileRobot = true;
+            if (kind === 'effect') overlay.children[0].userData.effectFixture = true;
+            root.add(overlay);
+            viewer.modelsChanged();
+            viewer.step({still:true});
+            await new Promise(resolve => setTimeout(resolve, 10));
+            assert(!chair.children[0].layers.isEnabled(0), 'the healthy chair remains drawn by Baked alone');
+            assert(overlay.children[0].layers.isEnabled(0), 'the late mesh still uses its live material');
+        }
+        assert(viewer.displayed && viewer.needsLowLight === !runtimeOnly, kind);
+        assert(!steady.children[0].layers.isEnabled(0), 'Low never draws the unchanged model a second time');
+        if (kind === 'new' || kind === 'more parts')
+            assert(chair.children[0].layers.isEnabled(0) === (kind === 'more parts'), 'only the unmatched chair uses Low');
+    } catch (error) {
+        failures.push(error.message);
+    } finally {
+        viewer.dispose();
+        sum.texture.dispose();
+    }
+}
+assert.deepEqual(failures, []);
+"""
+
 CPU_RENDERER = (
     "const THREE = await import('three'); const {Color, Vector4} = THREE;\n"
     + SUM_SCRIPT[SUM_SCRIPT.index('function packedStep'):SUM_SCRIPT.index('const shape')]
@@ -332,6 +424,39 @@ CPU_RENDERER = (
 
 MOUNT = CPU_RENDERER + r"""
 const loaded = [];
+let flashForTest, weatherSamples;
+const weatherModules = {'./sky/cloud_pass.js': ['createCloudPass', 'flash'],
+    './sky/precipitation.js': ['createPrecipitation', 'update'],
+    './sky/eave_streams.js': ['createEaveStreams', 'update']};
+globalThis.bakedWeatherProbe = (spec, original, args) => {
+    if (spec === './sky/cloud_pass.js') return flashForTest ?? original(...args);
+    weatherSamples?.push({spec, light:[...args.at(-1).light]});
+    return original(...args);
+};
+registerHooks({resolve(spec, ctx, next) {
+    if (spec === './baked/viewer.js') {
+        const url = next(spec, ctx).url;
+        return {url:data(`import {createBakedViewer as real} from '${url}';
+            export function createBakedViewer(options) {
+                const baked = real(options);
+                globalThis.switchBakedLook = displayed => {
+                    Object.defineProperty(baked, 'displayed', {configurable:true, value:displayed});
+                    options.onPresentation(displayed);
+                };
+                return baked;
+            }`), shortCircuit:true};
+    }
+    if (!weatherModules[spec] || !ctx.parentURL?.endsWith('/twin_view.js')) return next(spec, ctx);
+    const [name, method] = weatherModules[spec];
+    const url = next(spec, ctx).url;
+    return {url:data(`import {${name} as real} from '${url}'; export * from '${url}'; export const ${name} = (...args) => {
+        const controller = real(...args), original = controller.${method};
+        return new Proxy(controller, {get(target, key) {
+            return key === '${method}' ? (...args) => globalThis.bakedWeatherProbe('${spec}', original, args)
+                : Reflect.get(target, key);
+        }});
+    };`), shortCircuit:true};
+}});
 registerHooks({load(url, ctx, next) {
     if (url.includes('/static/twin/')) loaded.push(url);
     return next(url, ctx);
@@ -398,6 +523,32 @@ assert(fetchPaths.includes('/test-ingress/api/house/baked'));
     const fill = () => viewer.scene.children.flatMap(node => node.isHemisphereLight ? [node.intensity] : [])[0];
     const lowFill = fill();
     assert(look.ambient < lowFill / 2, `${look.ambient} against ${lowFill}`);
+    const baked = viewer.bakedViewer, before = baked.beforeRender;
+    const water = viewer.scene.getObjectByName('test-yard');
+    let waterSun, atRain, atEaves;
+    water.userData.water = {update(_fixtures, _now, {sun}) { waterSun = sun; }};
+    weatherSamples = [];
+    flashForTest = 1;
+    baked.beforeRender = () => { before(); globalThis.switchBakedLook(true); };
+    try {
+        viewer.render();
+        atRain = weatherSamples.find(sample => sample.spec.endsWith('/precipitation.js'));
+        atEaves = weatherSamples.find(sample => sample.spec.endsWith('/eave_streams.js'));
+        assert.deepEqual([waterSun, fill()], [7, look.ambient + 1.5], 'water and the rendered picture switch before the flash');
+        const ambient = viewer.scene.children.find(node => node.isHemisphereLight);
+        const sun = viewer.scene.children.find(node => node.isDirectionalLight && node.intensity > 1);
+        const moon = viewer.scene.children.find(node => node.isDirectionalLight && node !== sun);
+        const expected = (ambient.color.r * ambient.intensity + (sun.color.r * sun.intensity + moon.color.r * moon.intensity) * .6) / Math.PI;
+        assert(Math.abs(atRain.light[0] - expected) < 1e-12);
+        assert(Math.abs(atEaves.light[0] - expected) < 1e-12);
+    } finally {
+        baked.beforeRender = before;
+        delete baked.displayed;
+        globalThis.switchBakedLook(false);
+        delete baked.displayed;
+        delete water.userData.water;
+        weatherSamples = flashForTest = undefined;
+    }
     viewer.setTime('now');
     viewer.bakedViewer.light = real;
 }
@@ -577,7 +728,7 @@ const shared = lights.find(lamp => lamp.members?.includes('d0'));
 assert.deepEqual(shared.members, ['d0', 'd0|light.trim']);
 assert.equal(lights.find(lamp => lamp.device === 'switch.fire').emitters.length, 2);
 const sumRGB = new Map(), visibleLow = [];
-let requests = 0, reads = 0, lampUpdates = 0, modeUpdates = 0;
+let requests = 0, reads = 0, lampUpdates = 0, modeUpdates = 0, glowLists = 0;
 const sumRenderer = new CpuRenderer();
 const actual = createBakedViewer({
     renderer: sumRenderer, scene: viewer.scene, camera: () => viewer.camera, status() {}, wake() {},
@@ -598,7 +749,7 @@ const actual = createBakedViewer({
             return sum;
         },
         createDaylight: () => ({ready:true, settled:true, dispose() {}, stats() {}}),
-        createBakedGlow: () => ({setLamps() {}, update() {}, dispose() {}}),
+        createBakedGlow: () => ({setLamps() {glowLists++;}, update() {}, dispose() {}}),
         createReflections: () => ({apply() {}, request() { requests++; }, step() { return false; }, dispose() {}, stats() {}}),
         createBakedFrame: () => ({apply:async () => {}, setLight() {}, hasState:() => true, hasChangedModels:() => false, sourceNodes:() => [],
             beforeRender() {}, setPresented() {}, dispose() {}, stats() {}}),
@@ -606,7 +757,15 @@ const actual = createBakedViewer({
     },
 });
 const sendLamps = actual.lamps;
-actual.lamps = (...args) => {modeUpdates++; return sendLamps(...args);};
+let sentLampList;
+actual.lamps = (...args) => {
+    modeUpdates++;
+    if (args[0].length) {
+        sentLampList ??= args[0];
+        assert.equal(args[0], sentLampList, 'live pushes and changes to lamp levels keep the mounted lamp array');
+    }
+    return sendLamps(...args);
+};
 Object.defineProperty(viewer, 'bakedViewer', {configurable:true, value:actual});
 const live = {layout: () => liveLayout, peek: () => states, stale: () => false, looks: () => ({}),
     subscribe: () => () => {}};
@@ -627,6 +786,16 @@ assert(actual.displayed);
 mode.draw();
 assert.equal(wash.material.opacity, 0, 'Baked lamp membership clears the wash on presentation');
 assert.deepEqual(visibleLow, [false]);
+const beforePush = [modeUpdates, glowLists];
+mode.update();
+assert.deepEqual([modeUpdates, glowLists], beforePush, 'an identical live update leaves the Baked lamp and glow lists cached');
+states['switch.fire'].state = 'off';
+mode.update();
+assert.deepEqual(sumRGB.get('switch.fire'), [0,0,0]);
+states['switch.fire'].state = 'on';
+mode.update();
+assert.equal(sumRGB.get('switch.fire')[0], 1);
+assert.equal(glowLists, beforePush[1], 'lamp levels can change without rebuilding the glow list');
 const beforeFlicker = requests;
 const beforeUpdates = [lampUpdates, modeUpdates];
 const beforeSum = actual.stats().sum;
@@ -704,6 +873,7 @@ try {
 
 if __name__ == '__main__':
     run(SCRIPT)
+    run(MODELS)
     sys.path.insert(0, str(ROOT))
     from services.twin_library import kit
     from tools.demo_seed import demo_furniture_glbs, demo_plan

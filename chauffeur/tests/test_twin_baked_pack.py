@@ -17,7 +17,7 @@ from test_twin_baked_layout_js import PREFIX, run
 from twin_editor_dom import run_node
 from tools.bake_runner.baked.pack_layers import (
     BakeFolder, LUMA, boundary_batches, box_sum, clip_layer, copy_receivers, correct_surface,
-    detail_ratio, with_copies, fill_gutter, pack_layer, receiver_copy_map, repair_points,
+    detail_ratio, with_copies, fill_gutter, pack_layer, receiver_copy_map, repair_points, rgb_png,
 )
 
 
@@ -104,6 +104,50 @@ assert.throws(() => validateBaked({...input.manifest, layers: input.manifest.lay
       'pixels': b64encode(pixels(out / 'sky.png').tobytes()).decode(),
       'fillPixels': b64encode(pixels(out / 'fill.png').tobytes()).decode(),
       'envPixels': b64encode(pixels(out / 'fill-env.png').tobytes()).decode()})
+
+
+def test_dim_lamp_tiles():
+    with TemporaryDirectory() as directory, patch.object(twin_store, 'DATA_DIR', directory):
+        root = Path(directory)
+        points = zlib.compress(b'BPT1' + bytes(20))
+        (root / 'points.bin').write_bytes(points)
+        info = dict(page=64, pages=2, vertexPages=2, layout='fixture', inputs='a' * 32,
+                    models=[dict(id='model', first=0, count=1)], points=dict(bytes=len(points), raw=24))
+        out = root / 'out'
+        bake = BakeFolder(root, out, info)
+        rgb = np.zeros((4, 64, 64, 3), np.float64)
+        rgb[:, 0, 0, 2] = [9.99e-5, .1, 9.99e-5, 1e-4]
+        scale, tiles, columns, image = pack_layer(rgb, 5, dither=True)
+        assert (scale, tiles, columns) == (.1, [0, 1, 2, 3], 4)
+        bake.add('lamp-mixed', 'lamp', rgb, power=5, lamp='light.mixed')
+        bake.add('lamp-dark', 'lamp', np.minimum(rgb, 9.99e-5), power=5, lamp='light.dark')
+
+        for kind, layer, fields in [('sky', 'sky', {}), ('fill', 'fill', {}),
+                                    ('fill-env', 'fill-env', {}), ('sun', 'sun-00', {'direction': [0, 1, 0]}),
+                                    ('detail', 'detail', {})]:
+            values = rgb if kind != 'detail' else np.tile(rgb[:2], (1, 2, 2, 1))
+            baseline = pack_layer(values, dither=False)
+            bake.add(layer, kind, values, **fields)
+            assert (out / f'{layer}.png').read_bytes() == rgb_png(baseline[3])
+
+        manifest = bake.finish()
+        mixed, dark = manifest['layers'][:2]
+        assert (mixed['scale'], mixed['tiles'], mixed['columns']) == (scale, [1, 3], 2)
+        np.testing.assert_array_equal(pixels(out / 'lamp-mixed.png').reshape(64, 128, 3),
+                                      np.concatenate([image[:, 64:128], image[:, 192:256]], axis=1))
+        assert (dark['scale'], dark['tiles'], dark['columns'], dark['bytes']) == (0, [], 0, 0)
+        assert not (out / 'lamp-dark.png').exists()
+        key = manifest['key']
+        for layer in manifest['layers']:
+            if layer['bytes']:
+                twin_baked.save_layer(key, layer['id'], (out / (layer['id'] + '.png')).read_bytes())
+        twin_baked.save_points(key, points)
+        twin_baked.save_manifest(key, manifest)
+        run("""
+const {validateBaked} = await baked('format');
+const lamp = validateBaked(input.manifest).layers.find(layer => layer.id === 'lamp-dark');
+assert.deepEqual([lamp.scale, lamp.tiles, lamp.columns, lamp.bytes], [0, [], 0, 0]);
+""", {'manifest': twin_baked.current()})
 
 
 def test_receiver_copy_hairline():
@@ -1032,6 +1076,7 @@ def test_flat_point_inset():
 
 if __name__ == '__main__':
     test_folder()
+    test_dim_lamp_tiles()
     test_degenerate_receiver_copies()
     test_lamp_dither()
     test_measured_point_noise()

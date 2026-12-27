@@ -1291,7 +1291,7 @@ def bake_layers(data, folder):
         else:
             folder.add(layer, kind, rgb, **fields)
         warning = {}
-        if strength > 0 and folder.manifest['layers'][-1]['scale'] == 0:
+        if strength > 0 and folder.manifest['layers'][-1]['scale'] == 0 and (rgb is None or rgb.max(initial=0) == 0):
             warning['warning'] = 'A lamp with positive strength lit no texels.'
         progress('pack layer', started, layer=layer, cap=cap, clipped=clipped, **warning)
 

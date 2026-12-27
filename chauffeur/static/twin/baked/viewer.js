@@ -15,6 +15,8 @@ import {createTileStore} from './tile_store.js';
 import {createLightSum, lightSumSupported} from './sum.js';
 import {createDaylight, daylightLook} from './daylight.js';
 import {createBakedFrame} from './frame.js';
+import {expectsModelPoints} from './model_points.js';
+import {inTransientBakeTree} from './scene_membership.js';
 import {createReflections, LIGHT_DEBOUNCE_MS, MAX_LIGHT_WAIT_MS} from './reflections.js';
 import {createBakedGlow, glowItems, wallsFor} from './glow.js';
 import {sourceKey} from './source_key.js';
@@ -121,7 +123,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         return new Map(use.drawnBakedReceivers(root).map(mesh => {
             const material = lightingMaterialSource(mesh.material);
             const color = material?.color;
-            return [mesh, [receiverGeometry(mesh), material, material?.map, material?.alphaMap, color?.r, color?.g, color?.b]];
+            return [mesh, [mesh.parent, receiverGeometry(mesh), material, material?.map, material?.alphaMap, color?.r, color?.g, color?.b]];
         }));
     }
 
@@ -410,6 +412,14 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         }
     }
 
+    function markModelFallback(job) {
+        job.incomplete = job.stale = true;
+        if (job === active) {
+            setLowFallback(true);
+            publishStatus(job);
+        }
+    }
+
     function applyLate(job) {
         if (!job.modelsDirty || job.loadingModels) return;
         job.modelsDirty = false;
@@ -426,35 +436,39 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         job.dayWork = !job.day.settled;
         const nodes = new Set();
         scene.traverse?.(node => {
-            if (!node.isMesh || node.material?.userData?.bakedFrame || job.known.has(node)) return;
+            if (!node.isMesh || node.material?.userData?.bakedFrame || job.known.has(node) || inTransientBakeTree(node)) return;
             job.known.add(node);
             nodes.add(node);
         });
-        if (!nodes.size) return;
-        const frame = use.createBakedFrame({...job.frameOptions, modelNodes: nodes, presented: !!job.displayed});
-        job.added.push(frame);
+        if (nodes.size) void addLateFrame(job, nodes);
+    }
+
+    async function addLateFrame(job, nodes) {
+        let frame;
         job.loadingModels = true;
-        frame.apply().then(() => {
+        try {
+            frame = use.createBakedFrame({...job.frameOptions, modelNodes: nodes, presented: !!job.displayed});
+            job.added.push(frame);
+            await frame.apply();
             if (job.controller.signal.aborted) return;
             frame.setPresented(!!job.displayed);
-            if (frame.hasChangedModels()) {
-                job.incomplete = job.stale = true;
-                if (job === active) {
-                    setLowFallback(true);
-                    publishStatus(job);
-                }
-            }
+            if (frame.hasChangedModels?.()) markModelFallback(job);
             if (!frame.sourceNodes().length) {
                 frame.dispose();
                 job.added.splice(job.added.indexOf(frame), 1);
             } else requestReflections(job);
-            wake();
-        }).catch(error => {
+        } catch (error) {
             if (job.controller.signal.aborted) return;
-            frame.dispose();
-            job.added.splice(job.added.indexOf(frame), 1);
+            if (frame) {
+                frame.dispose();
+                job.added.splice(job.added.indexOf(frame), 1);
+            }
+            if ([...nodes].some(node => expectsModelPoints(scene, node))) markModelFallback(job);
             console.warn('Baked model lighting:', error);
-        }).finally(() => { job.loadingModels = false; });
+        } finally {
+            job.loadingModels = false;
+            if (!job.controller.signal.aborted) wake();
+        }
     }
 
     function syncPresentation(job) {
@@ -476,7 +490,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         }
         let changed = false;
         for (const id of job.failedLamps) {
-            const recovered = job.sum.layerRecovered?.(id) ?? (job.sum.settled && !failures.includes(id));
+            const recovered = job.sum.layerRecovered?.(id) || (job.sum.settled && !failures.includes(id));
             if (recovered) changed = job.failedLamps.delete(id) || changed;
         }
         if (failures.length) {

@@ -823,7 +823,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         try {
             if (clock.due()) await clock.yield();
             const bound = await applyPoints(scene, plan, points, manifest.models || [], {
-                pause, positionReader, receivers,
+                pause, positionReader, receivers, modelNodes,
                 attributes: (node, material) => {
                     const nodeRich = targetReflections ? richKind(material, node.geometry) : null;
                     const names = attributes(node.geometry, 'model', material, nodeRich);
@@ -1182,7 +1182,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             // Publication has succeeded: commit state first; retiring the old frame is best effort
             // and must never tear down the published frame.
             state = {before, color, depth, capture, depthParents, records, nodes, plantNodes,
-                low, missing, materials, programs, omittedUnchartedTriangles,
+                low, missing, needsModelFallback: bound.needsModelFallback, materials, programs, omittedUnchartedTriangles,
                 reflections: targetReflections, table: draftTable?.places ?? null,
                 placeUboHandle, lostStore: false};
             published = true;
@@ -1470,9 +1470,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         },
         beforeRender, restore,
         hasState() { return Boolean(state); },
-        hasChangedModels() {
-            return state?.missing.some(({reason}) => reason === 'A drawn part differs from the baked model') ?? false;
-        },
+        hasChangedModels() { return state?.needsModelFallback ?? false; },
         sourceNodes() { return state?.nodes ?? []; },
         sourceMasks() { return (state?.records ?? []).map(({node, mask}) => [node, mask]); },
         setPresented(value) {

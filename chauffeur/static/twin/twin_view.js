@@ -1208,6 +1208,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const isWireframe = mode === 'wireframe', isClay = mode === 'clay', isLitWire = mode === 'litwire';
     const noPost = state.unlit || isWireframe;
     const hideWeatherFx = state.unlit || isWireframe || isClay;
+    if (viewing?.update(performance.now())) applyEveningLights();
+    bakedViewer?.beforeRender();
     const flash=clouds.flash(performance.now()/1000,{enabled:(!editor||state.liveWeather||!!state.weatherPreview)&&!hideWeatherFx,
       centre:cloudCentre});
     // Reuse the one existing hemisphere light. No lit-material uniform, light
@@ -1215,7 +1217,6 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     ambient.intensity=state.unlit?0:(timeLook?.ambient ?? 1.8)+1.5*flash;
     cloudShadow.frame(performance.now()/1000);
     if(timeLook)timeLook.sun=timeLook.sunClear*cloudShadow.centre();
-    if (viewing?.update(performance.now())) applyEveningLights();
     applyIndoorSky();
     view.levels?.draw();
     view.cars?.draw();
@@ -1282,7 +1283,6 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       date:clockNow(),sunAltDeg,enabled:touchEnabled,lawn:yardGroup?.userData.grass?.growsGrass ?? false,bearing:site.front_bearing_deg ?? 180,
       light:leafLight()});
     post?.setSun({sunDir,sunAltDeg,enabled:touchEnabled,transmittance:1-weatherHaze(view.weather)});
-    bakedViewer?.beforeRender();
     view.live?.draw();
     twin?.updateGhosts();
     // Viewer level masks are static buffer ranges: apply them on visibility
