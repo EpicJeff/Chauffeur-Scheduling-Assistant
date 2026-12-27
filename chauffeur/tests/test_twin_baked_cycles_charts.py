@@ -69,6 +69,16 @@ def sample_budget():
     for order in permutations(floor_limited):
         assert chart_batches(order) == ([(512, [1])], 2)
 
+    # Too noisy to show its samples even at the top tier, a chart rises after
+    # those that can, whatever its gain. A tiny chart shows them at any noise.
+    hopeless = [row(i, 40_000, 1000, bake_texels=100_000) for i in range(2)]
+    passing = [row(i, 6000, 100, bake_texels=100_000) for i in range(2, 4)]
+    assert chart_batches(hopeless + passing) == ([(512, [0, 1]), (8192, [2, 3])], 2)
+    tiny = [row(i, 40_000, 36, bake_texels=100_000) for i in range(2, 4)]
+    assert chart_batches(hopeless + tiny) == ([(512, [0, 1]), (8192, [2, 3])], 2)
+    larger = [row(i, 40_000, 37, bake_texels=100_000) for i in range(2, 4)]
+    assert chart_batches(hopeless + larger) == ([(512, [2, 3]), (8192, [0, 1])], 2)
+
     def review_row(chart_id, old_need, texels, *, bake_texels=None, setup=0):
         return ChartCandidate(chart_id, texels, texels if bake_texels is None else bake_texels,
                               old_need * (3 / 255)**2 / 64, setup)

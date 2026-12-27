@@ -92,7 +92,15 @@ def chart_batches(candidates):
             budget -= cost
 
     over_budget = len(order) - len(floor_ids)
-    for row in order:
+
+    def can_show(row):
+        # use_pooled takes the samples of the smallest charts at any noise.
+        return (row.texels <= TINY_CHART_TEXELS
+                or row.error * BASE_SAMPLES / (BASE_SAMPLES + tiers[-1]) <= MIN_DISPLAY_ERROR**2)
+
+    # The others keep their denoised light even at the top tier. More samples
+    # only improve its level, so they rise with what is left.
+    for row in sorted(order, key=can_show, reverse=True):
         if row.id not in floor_ids:
             continue
         # Independent samples reduce the variance of the pooled mean in
