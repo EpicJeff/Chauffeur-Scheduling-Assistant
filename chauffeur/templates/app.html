@@ -127,7 +127,42 @@
     <script defer src="{{ 'static/pwa_card_mounts.js'|ver }}"></script>
     <script defer src="{{ 'static/pwa_home.js'|ver }}"></script>
     <link rel="stylesheet" href="{{ 'static/argyle_orb.css'|ver }}">
+    <script type="importmap">
+        {
+            "imports": {
+                "./static/vendor/three-r187/three.core.js": "./{{ 'static/vendor/three-r187/three.core.js'|ver }}"
+            }
+        }
+    </script>
+    <script>
+        window.ArgyleCharacterConfig = {
+            version: {{ ('static/argyle_character.js'|ver ~ '|' ~ 'static/argyle_character.mesh.bin'|ver ~ '|' ~ 'static/argyle_character_home.js'|ver ~ '|' ~ 'static/vendor/three-r187/three.module.js'|ver)|tojson }},
+            threeCoreUrl: {{ 'static/vendor/three-r187/three.core.js'|ver|tojson }},
+            threeUrl: {{ 'static/vendor/three-r187/three.module.js'|ver|tojson }},
+            moduleUrl: {{ 'static/argyle_character.js'|ver|tojson }},
+            meshUrl: {{ 'static/argyle_character.mesh.bin'|ver|tojson }},
+            stills: {
+                idle_light: {{ 'static/argyle_stills/idle_light.webp'|ver|tojson }},
+                idle_dark: {{ 'static/argyle_stills/idle_dark.webp'|ver|tojson }},
+                listening_light: {{ 'static/argyle_stills/listening_light.webp'|ver|tojson }},
+                listening_dark: {{ 'static/argyle_stills/listening_dark.webp'|ver|tojson }},
+                thinking_light: {{ 'static/argyle_stills/thinking_light.webp'|ver|tojson }},
+                thinking_dark: {{ 'static/argyle_stills/thinking_dark.webp'|ver|tojson }},
+                speaking_light: {{ 'static/argyle_stills/speaking_light.webp'|ver|tojson }},
+                speaking_dark: {{ 'static/argyle_stills/speaking_dark.webp'|ver|tojson }},
+                done_light: {{ 'static/argyle_stills/done_light.webp'|ver|tojson }},
+                done_dark: {{ 'static/argyle_stills/done_dark.webp'|ver|tojson }},
+                couldnt_light: {{ 'static/argyle_stills/couldnt_light.webp'|ver|tojson }},
+                couldnt_dark: {{ 'static/argyle_stills/couldnt_dark.webp'|ver|tojson }},
+                asking_light: {{ 'static/argyle_stills/asking_light.webp'|ver|tojson }},
+                asking_dark: {{ 'static/argyle_stills/asking_dark.webp'|ver|tojson }},
+                small_light: {{ 'static/argyle_stills/small_light.webp'|ver|tojson }},
+                small_dark: {{ 'static/argyle_stills/small_dark.webp'|ver|tojson }}
+            }
+        };
+    </script>
     <script defer src="{{ 'static/argyle_orb.js'|ver }}"></script>
+    <script defer src="{{ 'static/argyle_character_home.js'|ver }}"></script>
     {% include 'components/hero_card.html' %}
     {% include 'components/agenda_row.html' %}
     <script defer src="{{ 'static/situations.js'|ver }}"></script>
@@ -6102,6 +6137,7 @@
             if (_messagesOfferOutcomeBound || typeof pwaOnCardOfferOutcome !== 'function') return;
             _messagesOfferOutcomeBound = true;
             pwaOnCardOfferOutcome((msgId, data, resolvedOffer) => {
+                if (data?.retryable) return;
                 const key = String(msgId);
                 if (Array.isArray(threadMessages)) {
                     for (const m of threadMessages) {
@@ -6407,6 +6443,10 @@
 
         async function answerAsk(askId, act) {
             if (!selectedMemberId) return;
+            const homeContext = window.PwaHome?.reactionContext?.();
+            const announce = status => window.dispatchEvent(new CustomEvent('argyle-home-action', {
+                detail: {context: homeContext, kind: 'ask', id: askId, positive: act === 'yes', status}
+            }));
             try {
                 const res = await fetch(`${apiBase}api/asks/${askId}/answer`, {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -6415,7 +6455,8 @@
                 if (!res.ok) showGlobalAlert(data.detail || "Couldn't answer that.");
                 else if (data.message) showGlobalAlert(data.message);
                 await refreshThread();
-            } catch (e) { showGlobalAlert("Couldn't answer that."); }
+                announce(!res.ok || ['error', 'refused'].includes(data.status) ? 'error' : data.status || 'done');
+            } catch (e) { showGlobalAlert("Couldn't answer that."); announce('error'); }
         }
 
         document.addEventListener('change', (ev) => {
@@ -6484,6 +6525,10 @@
 
         async function actOnProposal(proposalId, act) {
             if (!selectedMemberId) return null;
+            const homeContext = window.PwaHome?.reactionContext?.();
+            const announce = status => window.dispatchEvent(new CustomEvent('argyle-home-action', {
+                detail: {context: homeContext, kind: 'proposal', id: proposalId, positive: act === 'approve', status}
+            }));
             try {
                 const res = await fetch(`${apiBase}api/action-proposals/${proposalId}/act`, {
                     method: 'POST',
@@ -6499,12 +6544,14 @@
                     pwaBuiltUpdateProposalSlots(proposalId, data);
                 }
                 if (typeof refreshThread === 'function') await refreshThread();
+                announce(!res.ok || ['error', 'refused'].includes(data?.status) ? 'error' : data?.status || 'done');
                 return data;
             } catch (e) {
                 showGlobalAlert('Action failed');
                 if (typeof pwaBuiltUpdateProposalSlots === 'function') {
                     pwaBuiltUpdateProposalSlots(proposalId, null);
                 }
+                announce('error');
                 return null;
             }
         }

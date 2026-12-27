@@ -251,11 +251,9 @@ ESCALATION_SAFE_READS = frozenset((PROPOSE_ONLY_READS - {'research_question'}) |
 
 
 def _escalation_read(name, args):
+    from services.argyle_outcome import READ_ACTIONS
     args = args if isinstance(args, dict) else {}
-    return name in ESCALATION_SAFE_READS or args.get('action') in {
-        'house': ('find', 'read', 'history', 'locate'),
-        'music': ('now',), 'memory': ('list',), 'style': ('show',), 'fun': ('list',),
-    }.get(name, ())
+    return name in ESCALATION_SAFE_READS or args.get('action') in READ_ACTIONS.get(name, ())
 
 
 def _gap_kind(kind):
@@ -2275,4 +2273,8 @@ sending or claiming, and never pass from_member/member_name for them.
                               agent_message=reply.get('message', ''))
         except Exception:
             logger.exception('[gaps] could not record the turn')
+    from services.argyle_outcome import outcome as turn_outcome
+    reaction = turn_outcome(reply, executed_results, _gave_up(reply, executed_results, completed))
+    if reaction is not None:
+        reply['argyle_outcome'] = reaction
     return reply

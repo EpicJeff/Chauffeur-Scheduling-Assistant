@@ -923,6 +923,17 @@ async function pwaRunCardOffer(messageId, offer, slot, opts) {
                 b.textContent = b.dataset.offerLabel || label;
             }
         }
+        // A transport failure leaves the offer retryable. Notify observers of
+        // this tap without turning it into a stored/resolved offer outcome.
+        const error = {status: 'error', message: "Couldn't do that."};
+        const data = {clientError: true, retryable: true, outcome: error};
+        const failedOffer = Object.assign({}, offer || {}, {outcome: error});
+        if (typeof options.onOutcome === 'function') {
+            try { options.onOutcome(data, failedOffer); } catch (_) { /* ignore */ }
+        }
+        for (const fn of _pwaOfferListeners.slice()) {
+            try { fn(id, data, failedOffer); } catch (_) { /* ignore */ }
+        }
         return null;
     }
 

@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1237 (2026-12-27).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1238 (2026-12-27).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1238 (2026-12-27, Python, node and jsdom tests, checked on the demo app in Chrome at 390 and 360 px light and dark with a known test sound; NOT checked with a real voice, NOT device-verified): Argyle has a character.**
+
+Design `docs/design/argyle-joy-and-character.md` piece 4, contracts in `docs/design/argyle-joy-and-character-plan.md` ("Drop on Argyle home").
+
+- **Drop on Argyle home.** A small glass character replaces the glass orb on the phone's Argyle home (greeting, answer and listening). Hold to talk and tap to type work as before. The tab bar and the More tile show a still. The wall panel keeps the glass orb.
+- **What it shows.** Listening leans in with your voice, thinking, speaking, `asking` while a yes or no or a question waits for the person, `done` once when something really changed, `couldnt` once when the ask failed.
+- **Where done comes from.** `services/argyle_outcome.py` classifies the turn's tool results, never the words; Argyle's message carries `argyle_outcome`. A new tool counts as nothing until it is added to the list there.
+- **Mouth.** `static/app_voice.js` measures a decoded copy of the reply while it plays and passes the loudness on; how speech is fetched and played is unchanged. Without a copy the mouth moves in its own rhythm.
+- **Loading and cost.** A still is there at first paint; three.js and the character load after the greeting is drawn and the page is idle. 4 draws, 13,110 triangles, 2 programs, 2 texture units, one canvas; 30 frames a second at rest, none when hidden or covered.
+- **Falling back.** No WebGL 2 or a failed load gives the glass orb until the next app version. Reduced motion shows stills and downloads no three.js.
 
 **v2.499.1237 (2026-12-27, node tests in the template-set, wall-coverage, roof-drainage, coplanar, gable-detail, template-geometry, types, bake and room-floor gates; manager look in Chrome on the demo street at both new houses beside their photos and at four landed houses; NOT device-verified): a Cape Cod and a Dutch Colonial traced from real houses, and every traced neighbour stands on its foundation.**
 
