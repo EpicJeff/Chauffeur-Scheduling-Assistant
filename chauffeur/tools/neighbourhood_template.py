@@ -433,7 +433,7 @@ def derive_openings(trace):
     return trace
 
 
-def accent_finishes(trace, plan):
+def accent_finishes(trace, plan, street_slab=None):
     """Mark compiled plan refs by path so ordinary house exports keep their schema."""
     accents = trace.get('accents', [])
     if not isinstance(accents, list):
@@ -443,7 +443,7 @@ def accent_finishes(trace, plan):
         if not isinstance(accent, str) or not re.fullmatch(r'#[0-9a-fA-F]{6}', accent):
             raise ValueError(f'Invalid accent colour {accent!r}; expected #rrggbb.')
         colours.add(accent.lower())
-    if not colours:
+    if not colours and street_slab is None:
         return []
     main = plan['buildings'][0]['materials'].get('siding', {}).get('color', '').lower()
     if main in colours:
@@ -472,6 +472,13 @@ def accent_finishes(trace, plan):
                 walk(item, child)
 
     walk(plan, [])
+    if street_slab is not None:
+        if not isinstance(street_slab, dict) or street_slab.get('id') != 'painted_trim':
+            raise ValueError('The street slab must use painted_trim and a listed accent colour.')
+        colour = street_slab.get('color')
+        if not isinstance(colour, str) or colour.lower() not in colours:
+            raise ValueError('The street slab must use painted_trim and a listed accent colour.')
+        used.add(colour.lower())
     if unused := colours - used:
         raise ValueError('Unused accent colour ' + ', '.join(sorted(unused)) + '; no finish uses it.')
     return paths
@@ -596,7 +603,8 @@ def compile_trace(trace):
     plan, notes = normalize(dict(schema='chauffeur.twin.plan/2', units='ft', materials={}, site={}, buildings=[b]))
     if notes:
         raise ValueError('Trace was repaired instead of accepted: ' + '; '.join(notes))
-    accents = accent_finishes(trace, plan)
+    street_slab = trace.get('street_slab')
+    accents = accent_finishes(trace, plan, street_slab)
     mapping = ({'elastic': {k: [[round(a-offset, 6), round(b-offset, 6)] for a, b in trace['elastic'].get(k, [])]
                            for k, offset in [('x', cx), ('y', cy)]}} if 'elastic' in trace else {})
     return dict(version=1, id=trace['id'], **{'class': trace['class']}, **mapping,
@@ -609,7 +617,8 @@ def compile_trace(trace):
                 **({'stretch': {k: [round(v-offset, 6) for v in trace['stretch'].get(k, [])]
                                 for k, offset in [('x', cx), ('y', cy)]}} if 'stretch' in trace else {}),
                 optional=[], source=deepcopy(trace['source']),
-                **({'accent_finishes': accents} if accents else {}), plan=plan)
+                **({'accent_finishes': accents} if accents else {}),
+                **({'street_slab': deepcopy(street_slab)} if street_slab else {}), plan=plan)
 
 
 def refresh_house_exports(template, directory):

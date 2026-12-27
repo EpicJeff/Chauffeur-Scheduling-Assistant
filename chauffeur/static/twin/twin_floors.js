@@ -42,15 +42,12 @@ export function wallFloorProfile(building, wall) {
     return rooms.length ? Math.min(...rooms.map(r => r.floor_offset_ft || 0)) : 0;
   } };
 }
-// Partition foundation triangles at changed room boundaries. Outside the room
-// lines (the wall footprint), the nearest room owns the concrete too, so a
-// sunken garage cannot retain a narrow plinth along its exterior wall.
-export function foundationPieces(building, level, triangles) {
+// Household slabs retain their nearest-room rule. On the street the room
+// outline owns its slab, and a wall strip follows the rooms at that wall.
+export function foundationPieces(building, level, triangles, street = null) {
   const rooms = (building.rooms || []).filter(r => r.level === level.id && r.state !== 'ghost' && r.polygon?.length >= 3);
   let parts = triangles;
-  for (const room of rooms.filter(r => r.floor_offset_ft)) room.polygon.forEach((a, i) => {
-    const b = room.polygon[(i + 1) % room.polygon.length];
-    const distance = p => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+  const split = distance => {
     parts = parts.flatMap(poly => {
       const values = poly.map(distance);
       if (Math.min(...values) >= -1e-8 || Math.max(...values) <= 1e-8) return [poly];
@@ -61,7 +58,18 @@ export function foundationPieces(building, level, triangles) {
         return out;
       })).filter(p => p.length >= 3);
     });
+  };
+  const changed = rooms.filter(r => r.floor_offset_ft);
+  for (const room of changed) room.polygon.forEach((a, i) => {
+    const b = room.polygon[(i + 1) % room.polygon.length];
+    split(p => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]));
   });
+  const wall = street?.wall;
+  const profile = wall && wallFloorProfile(building, wall);
+  const run = wall?.to.map((v, i) => v - wall.from[i]);
+  const length = run ? Math.hypot(...run) : 0;
+  const station = p => ((p[0] - wall.from[0]) * run[0] + (p[1] - wall.from[1]) * run[1]) / length;
+  if (length) for (const cut of profile.cuts) if (cut > 0 && cut < length) split(p => station(p) - cut);
   const edgeDistance = (p, a, b) => {
     const dx = b[0] - a[0], dy = b[1] - a[1], length = dx * dx + dy * dy;
     const t = length ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length)) : 0;
@@ -69,6 +77,10 @@ export function foundationPieces(building, level, triangles) {
   };
   return parts.map(polygon => {
     const p = [0, 1].map(k => polygon.reduce((sum, q) => sum + q[k], 0) / polygon.length);
+    if (street) {
+      const top = length ? level.elevation + profile.bottom(station(p)) : roomFloor(level, roomAt(building, level.id, p));
+      return { polygon, top };
+    }
     const room = roomAt(building, level.id, p) || rooms.map(r => ({ r, d: Math.min(...r.polygon.map((a, i) => edgeDistance(p, a, r.polygon[(i + 1) % r.polygon.length]))) }))
       .sort((a, b) => a.d - b.d)[0]?.r;
     return { polygon, top: roomFloor(level, room) };

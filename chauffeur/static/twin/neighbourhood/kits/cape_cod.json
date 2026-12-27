@@ -187,6 +187,7 @@
     "jitter": 0.06
   },
   "id": "cape_cod",
+  "templates": ["cape_cod_a"],
   "name": "Cape Cod",
   "compositions": [
     {

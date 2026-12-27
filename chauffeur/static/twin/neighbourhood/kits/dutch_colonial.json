@@ -190,6 +190,7 @@
     "jitter": 0.06
   },
   "id": "dutch_colonial",
+  "templates": ["dutch_colonial_a"],
   "name": "Dutch colonial",
   "compositions": [
     {

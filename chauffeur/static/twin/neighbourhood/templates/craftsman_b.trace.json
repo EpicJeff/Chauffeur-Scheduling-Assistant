@@ -1019,5 +1019,8 @@
     "main-w6": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 17.40 ft).",
     "upper-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "upper-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit."
-  }
+  },
+  "accents": [
+    "#8c8880"
+  ]
 }

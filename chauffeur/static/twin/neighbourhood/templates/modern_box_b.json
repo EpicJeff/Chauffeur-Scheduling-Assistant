@@ -123,6 +123,13 @@
       0,
       "materials",
       "column"
+    ],
+    [
+      "buildings",
+      0,
+      "foundation",
+      "materials",
+      "slab"
     ]
   ],
   "plan": {

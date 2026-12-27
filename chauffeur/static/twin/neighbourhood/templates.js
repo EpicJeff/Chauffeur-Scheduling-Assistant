@@ -164,6 +164,9 @@ export function templateProblems(t) {
     || !Number.isInteger(s.era) || s.era < 1880 || s.era > 2035) bad('source');
   const plan = t.plan;
   if (plan?.schema !== 'chauffeur.twin.plan/2' || plan.units !== 'ft' || plan.buildings?.length !== 1) bad('plan');
+  if ('street_slab' in t && (t.street_slab?.id !== 'painted_trim' ||
+      typeof t.street_slab.color !== 'string' || !/^#[\da-f]{6}$/i.test(t.street_slab.color) ||
+      !plan?.buildings?.[0]?.foundation)) bad('street_slab');
   if ('accent_finishes' in t) {
     if (!Array.isArray(t.accent_finishes)) bad('accent_finishes must be an array of finish paths');
     else for (const [i, path] of t.accent_finishes.entries()) {

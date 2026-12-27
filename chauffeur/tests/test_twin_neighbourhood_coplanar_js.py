@@ -1,4 +1,4 @@
-"""Check overlapping, same-facing surfaces on the generated traced street."""
+"""Check overlapping surfaces on the generated traced street."""
 import sys
 
 from twin_neighbourhood_template_gate import DRIVER_SETUP, run_template_shards
@@ -200,6 +200,7 @@ function exposedCapEdges(roof, edges) {
 
 function faceKind(range, material) {
  const part=range.bakePart||range.part;
+ if(range.kind==='foundation'&&range.pieceId==='foundation')return 'foundation';
  if(part==='porch-beam')return 'beam';
  if(range.kind==='porch_stair')return 'stairs';
  if(range.part==='floor'&&material.name==='siding')return 'rim';
@@ -211,7 +212,7 @@ function faceKind(range, material) {
 }
 
 function collectFaces(twin) {
- const faces={roof:[],wall:[],wallSide:[],rim:[],beam:[],post:[],stairs:[]};
+ const faces={roof:[],wall:[],wallSide:[],rim:[],beam:[],post:[],stairs:[],foundation:[]};
  twin.root.updateMatrixWorld(true);
  twin.root.traverseVisible(mesh=>{
   if(!mesh.isMesh||mesh.layers.isEnabled(PICK_LAYER))return;
@@ -311,6 +312,7 @@ function proudWallCaps({roof,wall}) {
 
 function overlaps(first,second,{probes=[],distinctMaterials=true}={}) {
  const found=new Map();
+ const sameMesh=first===second, planeTolerance=sameMesh?2e-5:tolerance;
  for(const a of first) {
   const {x,y,z}=a.normal;
   // Drop the dominant axis. Divide the projected area by the corresponding
@@ -318,13 +320,15 @@ function overlaps(first,second,{probes=[],distinctMaterials=true}={}) {
   const scale=Math.max(Math.abs(x),Math.abs(y),Math.abs(z));
   const project=p=>scale===Math.abs(y)?[p.x,-p.z]:scale===Math.abs(x)?[-p.z,p.y]:[p.x,p.y];
   const subject=a.points.map(project);
-  const bounds=a.box.clone().expandByScalar(tolerance);
+  const bounds=a.box.clone().expandByScalar(planeTolerance);
   for(const b of second) {
-   if((distinctMaterials&&a.material===b.material)||!bounds.intersectsBox(b.box)||a.normal.dot(b.normal)<1-1e-7)continue;
-   if(b.points.some(p=>Math.abs(a.normal.dot(p.clone().sub(a.points[0])))>tolerance))continue;
+   const facing=a.normal.dot(b.normal);
+   if(a===b||(distinctMaterials&&a.material===b.material)||!bounds.intersectsBox(b.box)||
+      (sameMesh?Math.abs(facing):facing)<1-1e-7)continue;
+   if(b.points.some(p=>Math.abs(a.normal.dot(p.clone().sub(a.points[0])))>planeTolerance))continue;
    const polygon=intersection(subject,b.points.map(project));
    const area=Math.abs(area2(polygon))/2/scale;
-   if(area<1e-8)continue;
+   if(area<(sameMesh ? .00005 : 1e-8))continue;
    const key=JSON.stringify([a.id,b.id,a.material,b.material]);
    if(!found.has(key))found.set(key,{parts:[a.id,b.id],materials:[a.material,b.material],area:0,probes:new Set()});
    const row=found.get(key);
@@ -335,7 +339,8 @@ function overlaps(first,second,{probes=[],distinctMaterials=true}={}) {
    }
   }
  }
- return [...found.values()].filter(row=>row.area>minArea).map(row=>({...row,area:+row.area.toFixed(4),probes:[...row.probes]}));
+ return [...found.values()].filter(row=>row.area>(sameMesh ? .0001 : minArea))
+  .map(row=>({...row,area:+row.area.toFixed(4),probes:[...row.probes]}));
 }
 
 const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
@@ -354,8 +359,13 @@ for(const template of input.templates) {
    let slots=[];
    try {
     await twin.ready;
-    const faces=collectFaces(twin), {roof,wall,wallSide,rim,beam,post}=faces;
+    const faces=collectFaces(twin), {roof,wall,wallSide,rim,beam,post,foundation}=faces;
     assert.ok(roof.length&&wall.length,'the generated roof and wall faces must be surveyed');
+    if(plan.buildings[0].rooms.some(r=>r.floor_offset_ft<0)){
+     assert.ok(foundation.length,'the garage and house foundation must be surveyed');
+     assert.deepEqual(overlaps(foundation,foundation,{distinctMaterials:false}),[],
+      'the stepped foundation has coincident faces');
+    }
     const probes=template.id==='suburban_garage_c'&&fit==='authored'?garageProbes:[];
     if(probes.length)assert.ok(beam.length&&post.length,'the reported porch framing must be surveyed');
     const roofContacts=overlaps(wall,roof,{probes});
@@ -416,7 +426,10 @@ for(const template of input.templates) {
      if(template.id==='modern_box_b')await test(`${template.id} ${fit} porch steps`,()=>boulderSteps(plan.buildings[0],faces.stairs));
      if(template.id==='modern_box_a')await test(template.id+' '+fit+' buff brick slot',()=>{
       assert.ok(slots.some(g=>g.userData.slot.slot==='cladding'&&g.userData.slot.id==='brick_buff'));
-      assert.equal(slots.length,13);
+      const slabs=slots.filter(g=>g.userData.slot.slot==='foundation'&&g.userData.slot.id==='painted_trim'
+       &&g.userData.slot.accent==='#8c8985');
+      assert.equal(slabs.length,1,'the authored slab grey has its own foundation draw');
+      assert.equal(slots.length,14);
      });
      if(template.id==='modern_box_a')await test(`${template.id} ${fit} cladding meets at the inside corner`,()=>denverCorner(plan.buildings[0],slots));
     }
@@ -443,7 +456,7 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} coplanar checks passed; {failed} failed')
-    assert passed + failed == 207, 'coplanar check count'
+    assert passed + failed == 219, 'coplanar check count'
     return code
 
 

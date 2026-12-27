@@ -640,7 +640,13 @@ export function typePlan(type) {
       ref.accent=true;
     }
     plan=prune(plan);
-    const materials=plan.buildings[0].materials||{};
+    const building=plan.buildings[0];
+    // A trace can supply a street finish for the default household concrete.
+    if(template.street_slab){
+      const foundation=building.foundation;
+      foundation.materials={...foundation.materials,slab:{...template.street_slab,accent:true}};
+    }
+    const materials=building.materials||{};
     for(const [role,colour]of Object.entries({siding:'wall',trim:'trim',door:'door',roof:'roof'})){
       const ref=materials[role];if(ref&&!ref.accent)ref.color=UNTINTED_MATERIALS.includes(ref.id)?'#ffffff':type.spec.colours[colour];
     }

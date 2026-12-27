@@ -301,3 +301,15 @@ Garage bays are dropped: no grown parts. Each lot takes the best-fitting plan (d
 - `pueblo_a` first proves a parapet with existing plan features (flat section inset to the wall's inner face, wall taller than the roof). If that fails, the shingle cottage lands alone and the parapet comes back as its own design question.
 - Tests: the usual template gates, plus balcony, stair and roof order (`shingle_cottage_b`), and parapet height, roof closure and lintel openings (`pueblo_a`).
 - Then the manager: captures with the real maps, cost, bump, capabilities, review, `land --piece "Shingle cottage and pueblo houses"`.
+
+### Task 55: Cape Cod and Dutch Colonial houses (Codex)
+- Templates `cape_cod_a` (1937, one and a half storeys: steep side gable, two gabled front dormers, recessed centre entry, ridge chimney) and `dutch_colonial_a` (1925: side gambrel with a wide shed dormer, bracketed entry hood, one-storey side wing with a roof deck), traced from the sourced photos and OSM outlines into their kits. One piece, two kits. First traced house with a gambrel.
+- The street bake keeps the head-frame strip of a window it draws, so the vent in `craftsman_c`'s left cross gable has no slit at its head.
+- Tests: the usual template gates, plus dormers clear of the ridge and closed to the roof (`cape_cod_a`), gambrel break, dormer and roof rail (`dutch_colonial_a`), and a street ray across the vent's head (`craftsman_c`).
+- Then the manager: captures with the real maps, cost, bump, capabilities, review, `land --piece "Cape Cod and Dutch Colonial houses"`.
+
+### Task 56: Tudor and bungalow houses (Codex)
+- Templates `tudor_revival_a` (1931: steep side gable, tall front cross gable, projecting brick entry gable, tall end chimney) and `bungalow_a` (1922: low side gable, wide shed dormer, open gabled porch on two round columns). Same tests and landing as task 55.
+
+### Task 57: farmhouse and foursquare houses (Codex)
+- Templates `farmhouse_a` (1895: upright front gable over cut-away corners, side wing sweeping down over the entry porch) and `foursquare_a` (1900: brick cube, hip roof with a hipped dormer, full-width front porch). Same tests and landing as task 55.

@@ -301,7 +301,9 @@ def main():
             model, _, notes = twin_house_saves._normalize(document)  # load() repeats this validation.
             assert not notes, notes
             houses.append(dict(id=label, plan=flatten(model)))
-        for style in ('neo_traditional', 'suburban_garage', 'craftsman', 'contemporary_farmhouse', 'modern_box', 'split_level', 'raised_ranch', 'mid_century', 'colonial', 'ranch', 'shingle_cottage'):
+        for style in ('neo_traditional', 'suburban_garage', 'craftsman', 'contemporary_farmhouse',
+                      'modern_box', 'split_level', 'raised_ranch', 'mid_century', 'colonial',
+                      'ranch', 'shingle_cottage', 'cape_cod', 'dutch_colonial'):
             kit_path = ROOT / f'static/twin/neighbourhood/kits/{style}.json'
             kit = json.loads(kit_path.read_text(encoding='utf-8'))
             for tid in kit['templates']:

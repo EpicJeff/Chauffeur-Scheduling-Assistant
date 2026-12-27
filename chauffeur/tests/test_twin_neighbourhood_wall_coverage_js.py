@@ -30,6 +30,10 @@ function exposedWallSide(body, w, level, lower, sides) {
  if(inside.every(Boolean)) {
   const roofSide=lowerRoofSide(lower,sides);
   if(roofSide!==null)return roofSide;
+  // A full foundation outline can include an attached wing. At their join
+  // both roofs end at the wall, and the roof on the other level is outside.
+  const wingSide=lowerRoofSide(lower.filter(roof=>roof.level!==level.id),sides);
+  if(wingSide!==null)return wingSide;
   const rooms=sides.map(p=>body.rooms.some(r=>r.level===w.level&&contains(r.polygon,p)));
   if(rooms[0]!==rooms[1])return rooms[0]?1:0;
   return null;
@@ -113,8 +117,8 @@ async function checkReversedExposedWall(plan, wall, level, roofs, ft, floor, ope
 function wallGables(body, w, normal) {
  const gables=[];
  for(const s of body.roof.sections) {
-  // Roof-only dormers have their own projecting faces, not a storey wall.
-  if(s.level!==w.level||s.porch||s.dormer_of||isSupported(s))continue;
+  // A walled dormer carries a roof group; procedural roof-only dormers do not.
+  if(s.level!==w.level||s.porch||s.dormer_of&&!s.roof_group||isSupported(s))continue;
   const axis=s.ridge==='y'?1:0,across=1-axis;
   const from=roofPoint(s,w.from,true),to=roofPoint(s,w.to,true);
   const outer=roofPoint(s,w.from.map((v,i)=>v+normal[i]*(w.footprint?w.thickness/2:0)),true);
@@ -436,6 +440,12 @@ async function streetWallRays(type, kitId, label, caseId) {
    const normal=[sign*dy,-sign*dx],outward=new THREE.Vector3(normal[0],0,-normal[1]);
    const gables=wallGables(body,w,normal);
    const floor=wallFloorProfile(body,w);
+   const profiled=['cape_cod_a','dutch_colonial_a'].includes(type.spec.template);
+   // These traces have full-height wall carriers cut by their bearing roof.
+   // A walled dormer also has its own roof, distinct from its lower host.
+   const wallRoofs=profiled
+    ?body.roof.sections.filter(s=>s.level===level.id&&!s.porch&&!isSupported(s))
+    :level.half?bearingRoofs:[];
    const openings=body.openings.filter(o=>o.wall===w.id).map(o=>{
     const {offset,step_down_ft}=openingFloor(body,w,o.at);
     return [o.at-o.width/2,o.at+o.width/2,o.sill+offset-step_down_ft,o.head+offset];
@@ -485,7 +495,7 @@ async function streetWallRays(type, kitId, label, caseId) {
     // A half storey follows its bearing roof; a porch roof must never
     // lower the expected wall height in this probe.
     const half=w.footprint?w.thickness/2:0;
-    const roof=level.half?R.heightAt(bearingRoofs,x+sign*dy*half,y-sign*dx*half):null;
+    const roof=R.heightAt(wallRoofs,x+sign*dy*half,y-sign*dx*half);
     const top=Math.min(w.height??level.ceiling,roof===null?Infinity:roof-level.elevation);
     for(const z of fractions.map(f=>bottom+f*(top-bottom))) {
      if(openings.some(([a,b,lo,hi])=>along>a&&along<b&&z>=lo&&z<=hi))continue;
@@ -636,8 +646,8 @@ const demoTypes=(kit,templates=kitTemplates)=>houseTypes(records,{kits,templates
  tier:'high',distance,seed:input.demo.seed??0,near:NEAR_MAX});
 // Expected [authored templates, procedural demo types, fitted demo template types].
 const expectedCoverage={
- ranch:[1,16,0],dutch_colonial:[0,15,0],craftsman:[4,14,1],suburban_garage:[3,13,3],
- raised_ranch:[2,16,0],split_level:[3,16,1],cape_cod:[0,16,0],colonial:[1,16,0],
+ ranch:[1,16,0],dutch_colonial:[1,15,0],craftsman:[4,14,1],suburban_garage:[3,13,3],
+ raised_ranch:[2,16,0],split_level:[3,16,1],cape_cod:[1,16,1],colonial:[1,16,0],
  georgian_brick:[0,15,0],saltbox:[0,16,0],bungalow:[0,15,0],foursquare:[0,15,0],
  tudor_revival:[0,15,0],minimal_traditional:[0,15,0],mid_century:[2,16,2],
  contemporary_farmhouse:[3,15,0],farmhouse:[0,16,0],neo_traditional:[4,14,1],
@@ -660,7 +670,7 @@ const outline=[[-26,-18],[26,-18],[26,0],[0,0],[0,18],[-26,18]];
 for(const [kitId,kit] of kits) {
  const templates=kitTemplates.get(kitId)||[],selected=demoTypes(kitId);
  // Keep procedural probes for these kits alongside their traced templates.
- const keepProcedural=['split_level','raised_ranch','mid_century','colonial','ranch','shingle_cottage'].includes(kitId);
+ const keepProcedural=['split_level','raised_ranch','mid_century','colonial','ranch','shingle_cottage','cape_cod','dutch_colonial'].includes(kitId);
  const procedural=keepProcedural?demoTypes(kitId,new Map()).types:selected.types.filter(t=>!t.spec.template);
  const fitted=selected.types.filter(t=>t.spec.template);
  assert.deepEqual([templates.length,procedural.length,fitted.length],expectedCoverage[kitId],kitId+' wall gate coverage');
@@ -711,7 +721,7 @@ for(const [kitId,kit] of kits) {
  }
 }
 
-assert.equal(cases.length,input.full?546:205,'wall probe case count');
+assert.equal(cases.length,input.full?553:212,'wall probe case count');
 console.log('STREET_WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
 for(const [i,{type,kitId,label,caseId}] of cases.entries()) {
  if(i%input.shards!==input.shard)continue;
@@ -751,7 +761,8 @@ def main():
     # suburban_garage_a -105, and neo_traditional_d -8.
     # Six raised-ranch fits add 3,417 rim finish rays and no fitted skirts.
     # The four cottage fits contribute 2,031 rim finish rays, down from 2,067.
-    assert (rims, rim_drops) == (47103, 57)
+    # Four Cape Cod fits and three Dutch Colonial fits add 630 rim rays.
+    assert (rims, rim_drops) == (47733, 57)
     print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
     # Neo-traditional C's saddle starts at the outer face, so it no longer
     # covers the shared-rake samples taken just past the wall centreline.
@@ -770,6 +781,7 @@ def main():
         'ranch_b',  # The intersecting roofs share one wall plate.
         'raised_ranch_b',  # Its side gable has no attached lower roof.
         'shingle_cottage_b',  # The flat bearing roof is under the balcony slab.
+        'cape_cod_a',  # Its explicit dormer hosts are covered by the roof-detail probes.
         'craftsman_d',  # The two roof heights meet on a shared interior rake.
         'suburban_garage_b',  # Its only low roof covers the porch, outside this survey.
     }
@@ -781,7 +793,8 @@ def main():
     # suburban_garage_a -57, suburban_1990s_b +186, and neo_traditional_d -52.
     # Raised-ranch A contributes 496 exposed-wall rays at each fit.
     # The split-level rear gable fills the corner and removes 40 exposed-wall rays.
-    assert exposed == 36997
+    # Three Dutch Colonial fits add 1,011 exposed-wall rays above the wing.
+    assert exposed == 38008
     print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
     # The retraced B perimeter removes 114 band rays across the three fits.
     # The porch roofs screen 60 Denver and 90 Boulder band rays. Across
@@ -806,7 +819,9 @@ def main():
     # rosters, replacing (2388, 340, 340, 1872) from its previous trace.
     # Removing the two cottage left-side windows removes 96 wall samples
     # across the four cottage fits shared by both rosters.
-    assert totals == ((175914, 38427, 36339, 34708) if args.full else (74361, 17571, 16746, 34708))
+    # The seven new template cases contribute (2553, 623, 407, 0).
+    # Cape Cod's split entry facade and resized dormer openings add 72 wall samples.
+    assert totals == ((178539, 39050, 36746, 34708) if args.full else (76986, 18194, 17153, 34708))
     # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
     # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
     # from its shorter cross roof. They lose 220 lap-rim triangles: -244 from
@@ -830,7 +845,9 @@ def main():
     # Raised-ranch fits add (360, 0, 16900, 432).
     # Raised-ranch B adds 18 corner rays, 600 lap-wall and 48 lap-rim triangles.
     # The shingle cottage still adds 216 corner rays per fit, now four fits.
-    expected = (6057, 0, 174296, 4778)
+    # The seven Cape Cod and Dutch Colonial cases add (0, 0, 16653, 400).
+    # The entry segments, dormer apertures and frieze cuts add 610 lap-wall triangles.
+    expected = (6057, 0, 191559, 5178)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 
