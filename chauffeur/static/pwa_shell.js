@@ -390,6 +390,10 @@ function pwaFeatures() {
         items.push({id: 'school', title: 'School', description: pwaChildStage()
             ? 'Assignments, classes and what is due' : 'Each child’s assignments, tests and what is due',
             run: () => pwaSchoolOpen()});
+    if (selectedMemberId && ['parent', 'adult', 'child'].includes(currentMemberRole()))
+        items.push({id: 'fun', title: 'Something fun',
+            description: 'Ideas for the time you have, and the ones you saved',
+            run: event => window.PwaFun?.open?.({}, event?.currentTarget || document.activeElement)});
     if (critters) items.push({id: 'critter', title: 'My critter', description: 'Visit and customize your companion', run: () => openPetEditor(selectedMemberId)});
     items.push({id: 'profile', title: 'Profile & appearance', description: 'Avatar, theme, notifications and sign out', run: pwaOpenProfile});
     return items;
@@ -665,6 +669,7 @@ function pwaIcon(name) {
         arrow: '<path d="m9 5 7 7-7 7"/>',
         assistant: '<path d="m12 2 3 7 7 3-7 3-3 7-3-7-7-3 7-3 3-7Z"/>',
         school: '<path d="m2 9 10-5 10 5-10 5L2 9Z"/><path d="M6 11v5c3 2 9 2 12 0v-5M22 9v6"/>',
+        fun: '<path d="M12 3l2.2 4.8L19 10l-4.8 2.2L12 17l-2.2-4.8L5 10l4.8-2.2L12 3Z"/><path d="M19 16v4m-2-2h4M5 4v3M3.5 5.5h3"/>',
     };
     return `<svg class="pwa-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.profile}</svg>`;
 }

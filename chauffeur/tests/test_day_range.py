@@ -57,6 +57,81 @@ class DayRangeTests(unittest.TestCase):
         from services.day_range import member_days
         return member_days('adult', DAY, DAY + timedelta(days=6), **kwargs)
 
+    def test_driver_only_member_shares_only_drives_to_visible_events(self):
+        from services.day_range import HIDDEN_DAY_MESSAGE, member_days
+
+        storage.add_member({'id': 'driver-only', 'name': 'River Example', 'role': 'adult', 'driver_id': 'other'})
+        storage.add_member({'id': 'unlinked', 'name': 'Sky Example', 'role': 'adult',
+                            'driver_id': 'missing-driver'})
+        viewer = {**self.adult, 'scope': {'sees_people': {'kind': 'chosen', 'ids': ['driver-only', 'unlinked']}}}
+        storage.set_cached_schedule({'events': [event('shared-drive'),
+                                                {**event('unshared-drive'), 'calendar_ids': ['different-cal']},
+                                                event('shared-event')],
+                                     'assignments': {'shared-drive': 'other', 'unshared-drive': 'other'}})
+        day, = member_days('driver-only', DAY, DAY, viewer=viewer)['days']
+        self.assertTrue(day['hidden'])
+        self.assertEqual([(row['event_id'], row['kind']) for row in day['rows']], [('shared-drive', 'drive')])
+        args = {'start_date': str(DAY), 'end_date': str(DAY), 'member_name': 'River Example'}
+        result = tools.execute_tool('get_days', args, actor=viewer)
+        self.assertEqual((result['status'], result['message'], result['days']), ('error', HIDDEN_DAY_MESSAGE, [day]))
+        self.assertEqual(member_days('unlinked', DAY, DAY, viewer=viewer)['days'],
+                         [{'date': str(DAY), 'rows': [], 'hidden': True}])
+
+    def test_direct_calendar_without_records_has_an_event_day_and_a_free_day(self):
+        storage.add_member({'id': 'jordan', 'name': 'Jordan', 'role': 'adult', 'calendar_ids': ['direct-cal']})
+        storage.set_cached_schedule({'events': [{**event('Dentist'), 'calendar_ids': ['direct-cal']}]})
+        free_day = str(DAY + timedelta(days=1))
+        args = {'start_date': str(DAY), 'end_date': free_day, 'member_name': 'Jordan'}
+        result = tools.execute_tool('get_days', args, actor=self.adult)
+        self.assertEqual(result['status'], 'success')
+        busy, free = result['days']
+        self.assertEqual([row['title'] for row in busy['rows']], ['Dentist'])
+        self.assertEqual(free, {'date': free_day, 'rows': [], 'count': 0})
+        narrowed = {**self.adult, 'scope': {'sees_people': {'kind': 'chosen', 'ids': ['jordan']}}}
+        self.assertEqual(tools.execute_tool('get_days', args, actor=narrowed)['status'], 'error')
+
+    def test_member_with_a_direct_calendar_can_read_their_own_free_day(self):
+        storage.add_member({'id': 'jordan', 'name': 'Jordan', 'role': 'adult', 'calendar_ids': ['direct-cal']})
+        jordan = storage.get_member('jordan')
+        result = tools.execute_tool('get_days', {'start_date': str(DAY), 'end_date': str(DAY)}, actor=jordan)
+        self.assertEqual(result['status'], 'success')
+        self.assertEqual(result['days'], [{'date': str(DAY), 'rows': [], 'count': 0}])
+
+    def test_no_calendar_member_keeps_their_routine_on_a_day_read(self):
+        storage.add_member({'id': 'pip', 'name': 'Pip', 'role': 'child'})
+        pip = storage.get_member('pip')
+        args = {'start_date': str(DAY), 'end_date': str(DAY), 'member_name': 'Pip'}
+        with patch.object(storage, 'routines_for_day', return_value=[{'id': 'feed', 'title': 'Feed the cat'}]):
+            for viewer in (pip, self.adult):
+                with self.subTest(viewer=viewer['id']):
+                    result = tools.execute_tool('get_days', args, actor=viewer)
+                    self.assertEqual(result['status'], 'success')
+                    day, = result['days']
+                    self.assertNotIn('hidden', day)
+                    self.assertTrue(day['no_calendar'])
+                    self.assertEqual([(row['kind'], row['title']) for row in day['rows']],
+                                     [('routine', 'Feed the cat')])
+
+    def test_unrestricted_viewer_reads_driver_and_direct_calendars(self):
+        from services.day_range import member_days
+
+        storage.add_driver({'id': 'jordan-drive', 'name': 'Jordan', 'color_code': '#000',
+                            'calendar_ids': ['driver-cal']})
+        storage.add_member({'id': 'jordan', 'name': 'Jordan', 'role': 'adult', 'driver_id': 'jordan-drive'})
+        storage.add_member({'id': 'pip', 'name': 'Pip', 'role': 'child', 'calendar_ids': ['direct-cal']})
+        storage.add_member({'id': 'avery', 'name': 'Avery', 'role': 'adult'})
+        storage.set_cached_schedule({'events': [
+            {**event('driver-event'), 'calendar_ids': ['driver-cal']},
+            {**event('direct-event'), 'calendar_ids': ['direct-cal']},
+        ]})
+        for member, eid in (('jordan', 'driver-event'), ('pip', 'direct-event')):
+            day, = member_days(member, DAY, DAY, viewer=self.adult)['days']
+            self.assertFalse(day.get('hidden'))
+            self.assertEqual([row['event_id'] for row in day['rows']], [eid])
+        day, = member_days('avery', DAY, DAY, viewer=self.adult)['days']
+        self.assertNotIn('hidden', day)
+        self.assertTrue(day['no_calendar'])
+
     def test_shape_kinds_sort_empty_days_and_single_read(self):
         with patch('services.day_range.date', wraps=date) as local_date, \
                 patch.object(access, 'cached_schedule', wraps=access.cached_schedule) as read:

@@ -6,6 +6,8 @@ from unittest.mock import patch
 from contextlib import ExitStack
 from harness import check  # noqa: F401
 from services import agent_router as router, agent_tools_v2 as tools, attached_cards, storage
+from services.app_cards import message_card
+from services.day_range import HIDDEN_DAY_MESSAGE
 
 LONG_EVENT_ID = ('0123456789abcdef' * 4
                  + '@group.calendar.google.com::abcdefghij0123456789klmnop_20261209T220000Z')
@@ -23,6 +25,15 @@ class AttachedCardTests(unittest.TestCase):
         self.addCleanup(zone.stop)
         p = patch.object(storage, 'get_cached_schedule', return_value={'events': [self.event]})
         p.start(); self.addCleanup(p.stop)
+
+    def test_hidden_day_read_clears_only_a_day_card(self):
+        results = {'get_days:{}': {'status': 'error', 'message': HIDDEN_DAY_MESSAGE}}
+        self.assertIsNone(attached_cards.settle_day_card(message_card('day'), results, self.actor))
+        for card in (message_card('meal'), message_card('fun'), message_card('chores')):
+            self.assertEqual(attached_cards.settle_day_card(card, results, self.actor), card)
+
+    def test_driving_to_a_collection_drive_is_still_a_drive_ask(self):
+        self.assertTrue(attached_cards._is_drive_ask("Who's driving to the toy drive?"))
 
     def test_duplicate_places_get_short_addresses_without_changing_the_cached_results(self):
         found = [
@@ -655,6 +666,28 @@ class AttachedCardTests(unittest.TestCase):
         self.assertEqual(answer['card']['parts'][0]['data']['title'], 'Swimming')
         self.assertIsNone(self.run_read({'status': 'success', 'events': []})['card'])
         self.assertEqual(self.run_read({'events': [self.event, {**self.event, 'id': 'two'}]})['card']['card'], 'day')
+
+    def test_unrelated_missing_subject_keeps_located_event_card(self):
+        from services import attached_cards
+
+        event = {**self.event, 'title': 'Piano lesson'}
+        for subject, reply in (
+            ('conflicts', 'There are no conflicts. The piano lesson is Friday at 5:00 PM.'),
+            ('homework', "I don't see any homework. The piano lesson is at 5:00 PM on Friday."),
+        ):
+            with self.subTest(subject=subject):
+                card = attached_cards.from_results(
+                    {'get_calendar_events:{}': {'events': [event]}}, self.actor,
+                    ask=f'Is there any {subject} with the piano lesson on Friday?', reply=reply)
+                self.assertIsNotNone(card)
+                self.assertEqual(card['parts'][0]['id'], event['id'])
+
+    def test_event_denial_with_a_date_does_not_locate_the_event(self):
+        event = {**self.event, 'title': 'Soccer game'}
+        card = attached_cards.from_results(
+            {'get_calendar_events:{}': {'events': [event]}}, self.actor,
+            ask='Are there any soccer games on Friday?', reply='There are no soccer games on Friday.')
+        self.assertIsNone(card)
 
     def test_router_uses_the_reply_to_choose_a_single_event_card(self):
         self.event['title'] = '📌 Saturday: Junior Pool Relay'

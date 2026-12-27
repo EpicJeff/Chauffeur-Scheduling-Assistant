@@ -481,6 +481,7 @@
         let quietInFlight = false;
         let quietPending = false;
         let renderedRows = [];
+        let allLoadedRows = [];
         let rowsShown = false;
         let lastServerRows = null;
         let lastUnavailable = false;
@@ -662,12 +663,23 @@
             paintLoaded(lastServerRows, { unavailable: lastUnavailable, inPlace: true });
         }
 
-        function pendingRowIndex() {
-            if (!pendingTap) return -1;
-            return renderedRows.findIndex(row => row.interactive !== false
+        function matchesPending(row) {
+            return !!pendingTap && !!row && row.interactive !== false
                 && row.kind === pendingTap.kind && row.eventId === pendingTap.eventId
                 && row.legId === pendingTap.legId && row.start === pendingTap.start
-                && row.ref?.type === pendingTap.ref?.type && row.ref?.id === pendingTap.ref?.id);
+                && row.ref?.type === pendingTap.ref?.type && row.ref?.id === pendingTap.ref?.id;
+        }
+
+        function pendingRowIndex() {
+            if (!pendingTap) return -1;
+            return renderedRows.findIndex(matchesPending);
+        }
+
+        function pendingTargetRow() {
+            if (!pendingTap) return null;
+            const drawnIndex = pendingRowIndex();
+            if (drawnIndex >= 0) return renderedRows[drawnIndex];
+            return allLoadedRows.find(matchesPending) || null;
         }
 
         function syncBusyRow() {
@@ -681,6 +693,7 @@
 
         function paintLoading() {
             renderedRows = [];
+            allLoadedRows = [];
             wrap.replaceChildren();
             syncBusyRow();
             wrap.dataset.noShowAll = '1';
@@ -693,6 +706,7 @@
 
         function paintError() {
             renderedRows = [];
+            allLoadedRows = [];
             wrap.replaceChildren();
             syncBusyRow();
             wrap.dataset.noShowAll = '1';
@@ -815,6 +829,7 @@
             lastServerRows = Array.isArray(serverRows) ? serverRows : [];
             lastUnavailable = !!unavailable;
             const rows = lastServerRows.map((r, sIdx) => ({ ...mapDayRow(r, { family, isToday, date }), _sIdx: sIdx }));
+            allLoadedRows = rows;
             if (unavailable && !rows.length) wrap.dataset.noShowAll = '1';
             else delete wrap.dataset.noShowAll;
             const clock = nowDate().getTime();
@@ -1039,7 +1054,7 @@
                     const finishTap = () => {
                         if (settled) return;
                         settled = true;
-                        const latest = renderedRows[pendingRowIndex()];
+                        const latest = pendingTargetRow();
                         clearBusy();
                         if (latest && current()) runRowAction(latest);
                     };
@@ -2197,6 +2212,12 @@
     PwaCards.register('meal', {
         mount:(host, params) => buildMealSurface(host, params, 'full'),
         summary:(host, params) => buildMealSurface(host, params, 'summary'),
+    });
+    PwaCards.register('fun', {
+        mount:(host, params) => (window.PwaFun && typeof window.PwaFun.mount === 'function'
+            ? window.PwaFun.mount(host, params) : null),
+        summary:(host, params) => (window.PwaFun && typeof window.PwaFun.summary === 'function'
+            ? window.PwaFun.summary(host, params) : null),
     });
     function driveRow(params) {
         if (!allowed('myday') || !params?.event_id || typeof pwaRowsFromDom !== 'function') return null;

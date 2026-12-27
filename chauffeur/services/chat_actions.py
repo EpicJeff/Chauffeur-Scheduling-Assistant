@@ -199,7 +199,7 @@ def _create_event(payload: dict) -> dict:
         return {"status": "error",
                 "message": f"The calendar rejected the event — check that '{calendar_id}' "
                            "is writable (the server log has Google's exact error)."}
-    return {"status": "success", "message": f"Added '{title}' to the calendar."}
+    return {"status": "success", "message": f"Added '{title}' to the calendar.", "event_id": gid}
 
 
 def _add_car_stop(payload: dict) -> dict:

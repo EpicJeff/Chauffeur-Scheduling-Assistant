@@ -1,6 +1,26 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1228 (2026-12-26).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1230 (2026-12-26).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1230 (2026-12-26, Python and jsdom tests, demo pictures in Chromium at 390 px light and dark, adult and child; NOT live-checked with a real model or real place search, NOT device-verified): Something fun, when you ask.**
+
+Design `docs/design/argyle-joy-and-character.md` piece 2, contracts in `docs/design/argyle-joy-and-character-plan.md`, pinned by `tests/test_fun_contract.py`.
+
+- **Ask.** "We're bored" or "what should we do Saturday?" to Argyle, or **More > Something fun**, gives up to three ideas: at home, nearby, bigger. Parents, adults and children only; helpers, guests and the wall get 403.
+- **What an idea rests on.** `services/fun.py` finds the free time everyone shares from `day_range.member_days` and adds the forecast. One model call suggests activities; the server finds each place with `maps.search_places` (15 miles nearby, 90 bigger) and writes the "fits" line itself. A dated event is kept only if its own page carries the title words and the date. A reason that states a price, hours or a clock time is dropped. The whole ask is capped at 20 seconds; a late look-up is left out.
+- **Private.** Names and the home address never go to the model or the web look-up; ages, roles and the town do. Offered ideas belong to whoever asked. Saved ideas are shared with the household without the reason or fit. Asked, planned and done ideas say where people will be, so they show only to the author, the people in them, and viewers who may read calendar events and see someone in them.
+- **Local events need web research switched on** in settings. Parents and adults see a line saying so when it is off. Without a model, saved ideas that fit are shown and the reply says why; the proposed time and people are kept as a private draft for the asker, so the card and Plan it open with them.
+- **Plan it.** Opens the event in place with day, start, length and people to change; one confirming tap adds it to the calendar, once. A child's confirm raises a `fun_plan` request; only a parent or adult can accept, and accepting adds the event. Argyle's `fun` tool can open the plan step, with the time, length and people it was given, but never adds the event. Other requests in the same ask are carried out and confirmed in the same reply. Nothing is booked or bought.
+- **Another, Not for us, Save, Done, Remove, Add your own.** Another uses a spare and calls no model. A declined title is avoided for 90 days; unused offers are purged after 30. Remove is for the author, a parent or an adult; on a planned idea it asks first and says the calendar event stays.
+- **Surfaces.** `static/pwa_fun.js` builds both the Argyle card (id `fun`, params `batch`, `idea`) and the full screen. Children use the screen; Argyle home still draws them no cards.
+- **Day card.** A tap waiting for My Day still opens its row when a repaint pushes that row under "n more".
+
+**v2.499.1229 (2026-12-26, Python tests and free replays of four saved rebuilds of the owner's house, NOT device-verified): the interior wall check accepts a neighbour read slightly off square, and flags the right wall at a doorway.**
+
+- **Steps:** where a drawn wall steps at a T junction, the wall closing the gap may miss either end of the step by up to 0.05 ft, the same tolerance the joint pass uses. Before, a branch a hair off square refused a correct step. Rooms stay closed. Where two branches meet the step, one closes the gap and the other stops at its near end, so two slightly leaning branches do not leave a sliver of a room between them.
+- **Missing half:** when the read holds only one half of the wall crossing at a step and the drawing shows both, the other half is added even when the drawn line misses the step by up to 0.05 ft. Before, two rooms could merge.
+- **Doorways:** when a wall's opening would move onto another wall that also moves, the wall whose move causes the overlap by itself is the one held back and flagged. Before, the other wall could lose a correct move and get the flag.
+- **Existing houses do not change.** Generate the house again to have its walls checked.
 
 **v2.499.1228 (2026-12-26, node tests incl. template-set, wall-coverage, roof-drainage, coplanar and gable-detail gates over every traced template, plus template street bakes; manager look in Chrome with the real downloaded maps against the source photos; NOT device-verified): two raised ranch neighbours traced from real houses, and porch floors keep their own colour.**
 

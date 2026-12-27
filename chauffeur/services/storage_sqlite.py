@@ -64,6 +64,7 @@ INDEX_SPEC = {
     "redemptions": [["id"], ["member_id"], ["state"]],
     "pool_contributions": [["reward_id"], ["member_id"]],
     "agent_action_proposals": [["id"], ["status"]],
+    "fun_ideas": [["id"], ["batch"], ["by"], ["state"]],
     "prep_status": [["event_id"]],
     "packing_claims": [["date_str"], ["outing_key"]],
     "shopping_lists": [["id"]],

@@ -1032,6 +1032,8 @@ def make_request(body: str, to_member: str = None, kind: str = None,
             return {"status": "error",
                     "message": f"I couldn't find '{to_member}'. Family members: {_member_names()}."}
     k = (kind or 'other').strip().lower()
+    if k == 'fun_plan':
+        return {'status': 'error', 'message': 'Open Something fun to ask a parent to add an idea.'}
     if k not in _req.KINDS:
         k = 'other'
     # A named subject makes accepting DO the thing rather than just agree to
@@ -3383,7 +3385,9 @@ def get_days(start_date: str, end_date: str, member_name: str = '',
         viewer = _calendar_viewer.get()
         result = member_days(target['id'], start, end, viewer=viewer)
         if any(day.get('hidden') for day in result['days']):
-            return {'status': 'error', 'message': HIDDEN_DAY_MESSAGE}
+            visible_days = [day for day in result['days'] if day['rows']]
+            return {'status': 'error', 'message': HIDDEN_DAY_MESSAGE,
+                    **({'days': visible_days} if visible_days else {})}
         unavailable = [day['date'] for day in result['days'] if day.get('unavailable')]
         payload = {'status': 'success', 'days': [day if day.get('unavailable') else {**day, 'count': len(day['rows'])}
                                                 for day in result['days']]}
@@ -5964,6 +5968,11 @@ def get_available_tools() -> List[Dict]:
             "parameters": {"type": "object", "properties": {}, "required": []}
         },
         {
+            "name": "fun",
+            "description": FunTool.__doc__,
+            "parameters": FunTool.model_json_schema(),
+        },
+        {
             "name": "list_open_findings",
             "description": "Lists what still needs a parent — drives with no driver, things waiting on an approval, decisions nobody has made ('what needs me?', 'anything outstanding?', 'what's still open?').",
             "parameters": {"type": "object", "properties": {}, "required": []}
@@ -7617,6 +7626,20 @@ class ListChoresTool(BaseModel):
     """
     pass
 
+class FunTool(BaseModel):
+    """Find activities that fit the available time, manage saved ideas, or open an idea to plan it on the phone."""
+
+    action: Literal['ideas', 'list', 'add', 'save', 'not_for_us', 'done', 'plan'] = 'ideas'
+    when: str = Field('now', description='Now, today, tonight, tomorrow, week, weekend, a weekday, or an ISO date.')
+    minutes: Optional[int] = Field(None, description='Activity length in minutes.')
+    who: Optional[str | list[str]] = Field(None, description='Everyone, me, kids, or household names.')
+    setting: Literal['any', 'home', 'nearby', 'bigger'] = 'any'
+    about: str = Field('', description='What kind of activity the asker wants.')
+    idea: Optional[str] = Field(None, description='An idea id, title, or position in the last set, such as second.')
+    title: Optional[str] = Field(None, description='Title of an idea to add.')
+    kind: Literal['home', 'nearby', 'bigger'] = 'home'
+    start: Optional[str] = Field(None, description='Proposed local start date and time for a plan, in ISO format.')
+
 class ListOpenFindingsTool(BaseModel):
     """
     Lists what still needs a parent: drives with nobody assigned, things waiting on an approval, and decisions nobody has made yet.
@@ -8259,7 +8282,11 @@ class GetTravelTimeTool(BaseModel):
 
 
 class GetDaysTool(BaseModel):
-    """Read a member's day range with events, drives and per-day counts before showing its card. For any day marked unavailable, say its schedule could not be read. Defaults to the acting member; at most 14 days."""
+    """Read a member's day range with events, drives and per-day counts before showing its card.
+
+    For an unavailable day, say its schedule could not be read. If the day isn't shared, say so and name any drives returned.
+    Defaults to the acting member. At most 14 days.
+    """
     start_date: str = Field(..., description="today, tomorrow, a weekday name or YYYY-MM-DD.")
     end_date: str = Field(..., description="Inclusive end; a weekday counts forward from start_date.")
     member_name: Optional[str] = Field(None, description="Omit for the acting member.")
@@ -8507,6 +8534,7 @@ TOOL_SCHEMAS = {
     "send_direct_message": SendDirectMessageTool.model_json_schema(),
     "get_family_messages": GetFamilyMessagesTool.model_json_schema(),
     "list_chores": ListChoresTool.model_json_schema(),
+    "fun": FunTool.model_json_schema(),
     "list_open_findings": ListOpenFindingsTool.model_json_schema(),
     "list_insights": ListInsightsTool.model_json_schema(),
     "dismiss_insight": DismissInsightTool.model_json_schema(),
@@ -9911,6 +9939,89 @@ def handle_get_family_messages(args: dict) -> dict:
 def handle_list_chores(args: dict) -> dict:
     return list_chores()
 
+
+def _fun_people(viewer, who):
+    from services.fun import _people
+
+    if isinstance(who, str):
+        who = who.strip()
+        if who.casefold() in ('everyone', 'me', 'kids'):
+            return None if who.casefold() == 'everyone' else who.casefold()
+        who = re.split(r'\s*,\s*|\s+and\s+', who, flags=re.I)
+    if who is None:
+        return None
+    roster = {mid: ' '.join((member.get('name') or '').split()).casefold()
+              for mid, member in _people(viewer).items()}
+    resolved = []
+    for person in who:
+        name = ' '.join(person.split()).casefold()
+        matches = [mid for mid, label in roster.items() if label and name == label]
+        matches = matches or [mid for mid, label in roster.items() if label and name == label.split()[0]]
+        if len(matches) != 1:
+            raise ValueError('Choose a household member you can see. Use their full name if names are alike.')
+        resolved.append(matches[0])
+    return list(dict.fromkeys(resolved))
+
+
+def handle_fun(args: dict, actor=None) -> dict:
+    from pydantic import ValidationError
+    from services import fun
+
+    if not (actor or {}).get('id') or access.is_house(actor):
+        return {'status': 'error', 'message': 'I need to know who is asking. Ask me from your phone.'}
+    if not fun.audience(actor):
+        return {'status': 'error', 'message': 'Fun ideas are available to parents, adults, and children in the household.'}
+    try:
+        request = FunTool.model_validate(args)
+        action = request.action
+        if action == 'ideas':
+            result = fun.suggest(actor, when=request.when, minutes=request.minutes,
+                                 who=_fun_people(actor, request.who), setting=request.setting, about=request.about)
+            if result.get('ideas'):
+                result['card'] = app_cards.message_card('fun', {'batch': result.get('batch')})
+            return result
+        if action == 'list':
+            saved = fun.listing(actor)['saved']
+            message = 'Here are your saved ideas. ' + fun.speak_ideas(saved) if saved else 'There are no saved ideas yet.'
+            summary = f"You have {len(saved)} saved {'idea' if len(saved) == 1 else 'ideas'}."
+            return {'status': 'success', 'message': message, 'summary': summary, 'card': app_cards.message_card('fun')}
+        if action == 'add':
+            result = fun.add_own(actor, title=request.title, kind=request.kind,
+                                 minutes=60 if request.minutes is None else request.minutes)
+            return {**result, 'message': f"I saved {result['idea']['title']}."}
+
+        row = fun.resolve_idea(actor, request.idea)
+        if action == 'plan':
+            people = list(fun._people(actor, _fun_people(actor, request.who))) if request.who is not None else None
+            proposed = ''
+            if actor['role'] != 'child' or fun._action(actor):
+                preview = fun.plan(row['id'], actor, start=request.start, minutes=request.minutes,
+                                   people=people, store_draft=True)
+                if preview['status'] == 'error':
+                    return preview
+                if preview.get('event'):
+                    proposed = f" for {fun.plan_time_label(preview['event'])}"
+            instruction = ('ask a parent to add it' if actor['role'] == 'child' else 'tap to add it to the calendar')
+            line = f"Check the time for {row['title']}{proposed}."
+            card = app_cards.message_card('fun', {'batch': fun._draft(row, actor).get('batch') or row.get('batch'),
+                                                  'idea': row['id']})
+            return {'status': 'success', 'summary': f"{line} Then {instruction}.",
+                    'message': f"{line} Open More, then Something fun, on your phone to "
+                               f"{'ask a parent' if actor['role'] == 'child' else 'add it to the calendar'}.",
+                    'card': card}
+
+        update, line = {'save': (fun.save, 'I saved {title}.'),
+                        'not_for_us': (fun.decline, 'I marked {title} as not for you.'),
+                        'done': (fun.mark_done, 'I marked {title} as done.')}[action]
+        result = update(row['id'], actor)
+        if result['status'] == 'success':
+            result['message'] = line.format(title=result['idea']['title'])
+        return result
+    except ValidationError:
+        return {'status': 'error', 'message': 'Check the action, names, time, and length for the fun idea.'}
+    except (fun.AskInProgress, ValueError) as exc:
+        return {'status': 'error', 'message': str(exc)}
+
 def handle_list_open_findings(args: dict, actor=None, focus_key=None) -> dict:
     return list_open_findings(acting_member=actor or access.HOUSE, focus_key=focus_key)
 
@@ -11141,6 +11252,7 @@ TOOL_HANDLERS = {
     "send_family_message": handle_send_family_message,
     "get_family_messages": handle_get_family_messages,
     "list_chores": handle_list_chores,
+    "fun": handle_fun,
     "list_open_findings": handle_list_open_findings,
     "list_insights": handle_list_insights,
     "dismiss_insight": handle_dismiss_insight,
@@ -11244,10 +11356,10 @@ for _tool in get_available_tools():
 
 
 def execute_tool(name: str, args: dict, actor=None, focus_key=None, mission_id=None) -> dict:
-    from services.argyle_check import active, CHECK_TOOLS
+    from services.argyle_check import active, allows_tool
     recorder = active.get()
     if recorder is not None:
-        if name not in CHECK_TOOLS:
+        if not allows_tool(name, args):
             return recorder.skip(name, args)
         from copy import deepcopy
         recorded_args = deepcopy(args)

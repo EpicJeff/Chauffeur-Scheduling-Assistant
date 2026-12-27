@@ -146,6 +146,10 @@ def _add_personal_rows(days, member_id, start, end, viewer):
                     ref={'type': 'task', 'id': str(task['id'])}))
 
 
+def may_read_other_calendar(viewer):
+    return scope.reach(viewer, 'calendar.events') == scope.ALL
+
+
 def member_days(member_id, start: date, end: date, viewer=None) -> dict:
     """Read an inclusive range, preserving source stamps and viewer scope."""
     days = _days(start, end)
@@ -158,20 +162,36 @@ def member_days(member_id, start: date, end: date, viewer=None) -> dict:
     other_person = personal and viewer['id'] != member_id
     allowed = scope.sees_people(viewer, storage.get_all_members()) if other_person else None
     result = {'member_id': member_id, 'name': member.get('name'), 'start': str(start), 'end': str(end)}
-    # A narrowed schedule's shared redactor binds events by passenger.
-    driver_only = member.get('driver_id') and not member.get('passenger_id')
-    outside_scope = allowed is not None and (member_id not in allowed or driver_only)
-    if other_person and (outside_scope or scope.reach(viewer, 'calendar.events') != scope.ALL):
+    outside_scope = allowed is not None and member_id not in allowed
+    if other_person and (outside_scope or not may_read_other_calendar(viewer)):
         return {**result, 'days': [{'date': day, 'rows': [], 'hidden': True} for day in days]}
+
+    passenger_id, driver_id = member.get('passenger_id'), member.get('driver_id')
+    passenger = next((p for p in storage.get_all_passengers() if p.get('id') == passenger_id), {}) if passenger_id else {}
+    drivers = storage.get_all_drivers()
+    driver = next((d for d in drivers if d.get('id') == driver_id), {}) if driver_id else {}
+    linked = bool(passenger or driver)
+    if not linked and allowed is not None:
+        return {**result, 'days': [{'date': day, 'rows': [], 'hidden': True} for day in days]}
+    # A driver's assignments can be shared even when we cannot read their personal calendar.
+    drives_only = allowed is not None and not passenger
     sources, unavailable = _schedule_sources(days, viewer)
     for dated, schedule in sources:
-        _add_member_schedule_rows(dated, schedule, member, viewer, scoped=other_person)
-    if personal:
+        _add_member_schedule_rows(dated, schedule, member, viewer, scoped=other_person,
+                                  drives_only=drives_only, passenger=passenger, driver=driver, drivers=drivers)
+    if personal and not drives_only:
         _add_personal_rows(days, member_id, start, end, viewer)
-    return {**result, 'days': _dated_rows(days, unavailable)}
+    result_days = _dated_rows(days, unavailable)
+    if drives_only:
+        for day in result_days:
+            day['hidden'] = True
+    elif not linked and not member.get('calendar_ids'):
+        for day in result_days:
+            day['no_calendar'] = True
+    return {**result, 'days': result_days}
 
 
-def _add_member_schedule_rows(days, schedule, member, viewer, *, scoped):
+def _add_member_schedule_rows(days, schedule, member, viewer, *, scoped, drives_only, passenger, driver, drivers):
     matched_rules = schedule.get('matched_rules') or {}
     contacts_reach = scope.reach(viewer, 'schedule.carpool_contacts')
     # My Day can show an outside contact when the contact facet permits it.
@@ -183,10 +203,7 @@ def _add_member_schedule_rows(days, schedule, member, viewer, *, scoped):
 
     assignment_reach = scope.reach(viewer, 'schedule.assignment')
     can_assign = assignment_reach != scope.NONE
-    passenger_id, driver_id = member.get('passenger_id'), member.get('driver_id')
-    passenger = next((p for p in storage.get_all_passengers() if p.get('id') == passenger_id), {}) if passenger_id else {}
-    drivers = storage.get_all_drivers()
-    driver = next((d for d in drivers if d.get('id') == driver_id), {}) if driver_id else {}
+    passenger_id, driver_id = passenger.get('id'), driver.get('id')
     passenger_calendars = {str(c) for c in (passenger.get('calendar_ids') or [])}
     if passenger_id:
         passenger_calendars.add(str(passenger_id))
@@ -273,6 +290,8 @@ def _add_member_schedule_rows(days, schedule, member, viewer, *, scoped):
         own_drives = [ev for ev in sources if driver_id and assignments.get(ev.get('id')) == driver_id]
         for ev in own_drives:
             add(ev, driver_id)
+        if drives_only:
+            continue
         variants = sorted((ev for ev in sources if ev.get('id') != parent_id),
                           key=lambda ev: ev.get('start') or '')
         other_legs = [ev for ev in variants if not driver_id or assignments.get(ev.get('id')) != driver_id]
@@ -288,6 +307,8 @@ def _add_member_schedule_rows(days, schedule, member, viewer, *, scoped):
         else:
             ride_legs = other_legs if own_drives else variants
             add(base, assignments.get(parent_id), ride_sources=[*ride_legs, base] if ride_legs else None)
+    if drives_only:
+        return
     # Errands live outside events, just as they do in build_drive_digests.
     for errand in schedule.get('scheduled_errands') or []:
         assigned = (errand.get('driver') or {}).get('id')

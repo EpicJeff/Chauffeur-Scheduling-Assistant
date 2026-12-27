@@ -33,8 +33,10 @@ KINDS = {
     'permission':   "permission",
     'other':        "something",
     'deal_part':    "one part of a deal that makes a day work",
+    'fun_plan':     "a plan for something fun",
 }
 
+_FUN_DECISIONS = set()  # guarded by storage.db_lock
 
 def _member(mid):
     return storage.get_member(mid) if mid else None
@@ -66,11 +68,13 @@ def _dm(member_id: str, body: str):
 
 def create(from_member_id: str, body: str, kind: str = 'other',
            to_member_id: str = None, subject_ref: str = None,
-           subject_label: str = "", ttl_hours: int = None) -> dict:
+           subject_label: str = "", ttl_hours: int = None, *, on_created=None) -> dict:
     """Raise an ask and tell whoever owes the answer.
 
     An unaddressed request goes to every adult: "somebody please take this" is
     a real ask and must not require picking a victim.
+    on_created links the stored request to its subject under the storage lock,
+    before notifications are sent.
     """
     # Stages (load arc A4): asking is a granted capability. A Sprout's wants
     # go through a parent in person — the gate lives HERE, not only in the
@@ -89,7 +93,10 @@ def create(from_member_id: str, body: str, kind: str = 'other',
                   body=(body or '').strip(),
                   expires_at=time.time() + (ttl_hours or DEFAULT_TTL_HOURS) * 3600
                   ).model_dump()
-    storage.add_request(req)
+    with storage.db_lock:
+        storage.add_request(req)
+        if on_created is not None:
+            on_created(req)
 
     asker = _name(from_member_id)
     about = f" about {subject_label}" if subject_label else ""
@@ -140,6 +147,22 @@ def _perform(req: dict, decider: dict) -> str:
 def decide(request_id: str, accept: bool, decider_id: str,
            reason: str = "") -> dict:
     """Answer an ask. Returns {'status', 'message', 'schedule_dirty'}."""
+    with storage.db_lock:
+        row = storage.get_request(request_id)
+        is_fun = bool(row and row.get('kind') == 'fun_plan')
+        if is_fun:
+            if request_id in _FUN_DECISIONS:
+                return {'status': 'error', 'message': 'Someone is already answering this request.'}
+            _FUN_DECISIONS.add(request_id)
+    try:
+        return _decide(request_id, accept, decider_id, reason)
+    finally:
+        if is_fun:
+            with storage.db_lock:
+                _FUN_DECISIONS.discard(request_id)
+
+
+def _decide(request_id, accept, decider_id, reason):
     req = storage.get_request(request_id)
     if not req:
         return {"status": "error", "message": "That request is gone."}
@@ -150,7 +173,19 @@ def decide(request_id: str, accept: bool, decider_id: str,
     if not decider:
         return {"status": "error", "message": "I don't know who's answering."}
 
-    suffix = _perform(req, decider) if accept else ''
+    is_fun = req.get('kind') == 'fun_plan'
+    if is_fun:
+        from services import fun
+        if not fun.audience(decider) or decider.get('role') not in ('parent', 'adult'):
+            return {'status': 'error', 'message': 'A parent or adult must answer this request.'}
+        if req.get('to_member') and req['to_member'] != decider_id:
+            return {'status': 'error', 'message': 'This request was sent to another grown-up.'}
+        result = fun.answer_request(req, decider, accept)
+        if result.get('status') != 'success':
+            return result
+        suffix = " It's on the calendar." if accept else ''
+    else:
+        suffix = _perform(req, decider) if accept else ''
     if not accept and req.get('kind') == 'deal_part' and req.get('subject_ref'):
         # A deal's parts are answered one at a time, but a single no ends the
         # whole deal -- so the decline has to reach the deal, not just sit on
@@ -175,7 +210,7 @@ def decide(request_id: str, accept: bool, decider_id: str,
     # `_perform` already refused to apply anything early -- so this asks the
     # deal itself whether it landed rather than assuming yes on every accept,
     # which would send the whole app off to re-solve for nothing.
-    dirty = bool(accept and req.get('subject_ref') and req.get('kind') == 'swap_drive')
+    dirty = bool(accept and req.get('subject_ref') and req.get('kind') in ('swap_drive', 'fun_plan'))
     if accept and req.get('kind') == 'deal_part' and req.get('subject_ref'):
         deal = storage.get_deal_by_part(req['subject_ref'])
         dirty = bool(deal and deal.get('state') == 'applied')
@@ -184,12 +219,18 @@ def decide(request_id: str, accept: bool, decider_id: str,
 
 
 def cancel(request_id: str, member_id: str) -> dict:
-    req = storage.get_request(request_id)
-    if not req:
-        return {"status": "error", "message": "That request is gone."}
-    if req.get('from_member') != member_id:
-        return {"status": "error", "message": "Only the asker can take it back."}
-    storage.update_request(request_id, {'status': 'cancelled'})
+    with storage.db_lock:
+        req = storage.get_request(request_id)
+        if not req:
+            return {"status": "error", "message": "That request is gone."}
+        if req.get('from_member') != member_id:
+            return {"status": "error", "message": "Only the asker can take it back."}
+        if req.get('kind') == 'fun_plan':
+            if request_id in _FUN_DECISIONS:
+                return {"status": "error", "message": "Someone is already answering this request."}
+            if req.get('status') != 'open':
+                return {"status": "error", "message": "That request has already been answered."}
+        storage.update_request(request_id, {'status': 'cancelled'})
     return {"status": "success", "message": "Withdrawn."}
 
 

@@ -123,6 +123,7 @@
     <script defer src="{{ 'static/pwa_argyle.js'|ver }}"></script>
     <script defer src="{{ 'static/pwa_cards.js'|ver }}"></script>
     <script defer src="{{ 'static/pwa_built_card.js'|ver }}"></script>
+    <script defer src="{{ 'static/pwa_fun.js'|ver }}"></script>
     <script defer src="{{ 'static/pwa_card_mounts.js'|ver }}"></script>
     <script defer src="{{ 'static/pwa_home.js'|ver }}"></script>
     <link rel="stylesheet" href="{{ 'static/argyle_orb.css'|ver }}">
@@ -1222,6 +1223,7 @@
             const previousMemberId = selectedMemberId;
             if (previousMemberId !== memberId) {
                 window.PwaHome?.close('member');
+                window.PwaFun?.close();
                 if (routeContext || window.PwaNav?.current()?.id === 'drive') closeActionSheet();
                 stopDriveLive(true);
                 forgetDriveSheet();
@@ -4529,7 +4531,10 @@
             const previous = selectedMemberId;
             const m = membersData.find(m => m.driver_id === driverId);
             if (m) {
-                if (selectedMemberId !== m.id) window.PwaHome?.close('member');
+                if (selectedMemberId !== m.id) {
+                    window.PwaHome?.close('member');
+                    window.PwaFun?.close();
+                }
                 selectedMemberId = m.id;
                 localStorage.setItem('chauffeur_member_id', m.id);
             }
@@ -8842,6 +8847,7 @@
             }
             if (member && member.id !== selectedMemberId) {
                 window.PwaHome?.close('member');
+                window.PwaFun?.close();
                 if (routeContext || window.PwaNav?.current()?.id === 'drive') closeActionSheet();
                 stopDriveLive(true);
                 forgetDriveSheet();
@@ -8932,6 +8938,7 @@
 
         function clearDriver() {
             window.PwaHome?.close?.('signout');
+            window.PwaFun?.close();
             if (routeContext || window.PwaNav?.current()?.id === 'drive') closeActionSheet();
             stopDriveLive(true);
             forgetDriveSheet();
