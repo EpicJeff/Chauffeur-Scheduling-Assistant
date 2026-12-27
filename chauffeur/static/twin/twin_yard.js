@@ -129,7 +129,7 @@ function random(seed) {
   return () => { n = n + 0x6d2b79f5 | 0; let t = Math.imul(n ^ n >>> 15, n | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 }
 
-function standardTree(tree, cache = null, seasonKind = tree.userData.seasonKind, lookKey = null) {
+export function standardTree(tree, cache = null, seasonKind = tree.userData.seasonKind, lookKey = null) {
   const converted = new Map();
   tree.traverse(o => {
     if (!o.isMesh) return;
@@ -824,7 +824,7 @@ function checkoutCardSurfaceMaterial(pool, src, isLeaf, sharedUniforms, slot) {
   return m;
 }
 
-async function bakePreset(preset, seed, renderer, options, season, { seasonKind, useRenderTarget = false, samples = 4, compileAsync = null, sourceVariant = null, draw = () => true, captureSurface = false } = {}) {
+export async function bakePreset(preset, seed, renderer, options, season, { seasonKind, useRenderTarget = false, samples = 4, compileAsync = null, sourceVariant = null, draw = () => true, captureSurface = false } = {}) {
   let tree, bounds, size, leaves, cleanup, cpuMs = 0;
   let cpuStart = performance.now();
   if (sourceVariant?.meshes?.length) {

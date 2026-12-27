@@ -1,3 +1,4 @@
+import { woodGroundColour } from './plants.js';
 // Pure, batched geometry in feet: plan (x,y,h) becomes THREE (x,h,-y).
 import * as THREE from 'three';
 import { groundSampler, blendedHeight, BLEND_FT } from './contract.js';
@@ -5,7 +6,7 @@ import { groundSampler, blendedHeight, BLEND_FT } from './contract.js';
 // Linear colours, ready for a vertex-colour material (no sRGB conversion here).
 export const COVER_COLOURS = Object.freeze(Object.fromEntries(Object.entries({
   ground: [.13, .19, .075], grass: [.13, .19, .075], park: [.16, .26, .095],
-  scrub: [.20, .235, .12], crop: [.28, .29, .12], wood: [.075, .15, .065],
+  scrub: [.20, .235, .12], crop: [.28, .29, .12], wood: [.047, .061, .025],
   water: [.065, .14, .17],
 }).map(([k,v]) => [k, Object.freeze(v)])));
 export const TIER_LIMITS = Object.freeze({
@@ -186,7 +187,8 @@ function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height,
     const h=c?.kind==='water'?height(x,y)*(1-s)+c.waterHeight*s:height(x,y);
     const index=positions.length/3;positions.push(Math.fround(x),Math.fround(h),Math.fround(-y));
     plans.push(p);
-    const coverColour=!c||c.kind==='ground'||c.kind==='grass'?lawnColour:(COVER_COLOURS[c.kind]||lawnColour);
+    const oldColour=!c||['ground','grass','wood'].includes(c.kind)?lawnColour:(COVER_COLOURS[c.kind]||lawnColour);
+    const coverColour=c?.kind==='water'?oldColour:woodGroundColour(data,x,y,oldColour,rect);
     // Fade variation too: the exact seam must match the yard's lawn mean.
     const colour=mix(lawnColour,coverColour,s),gain=1+.06*groundVariation(x,y)*s;
     colours.push(...colour.map(v=>v*gain));lookup.set(key,index);return index;
@@ -406,46 +408,4 @@ function random(seed) {
   let t=(seed+0x6D2B79F5)>>>0;
   t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);
   return ((t^(t>>>14))>>>0)/4294967296;
-}
-export function woodCards(data, height, { radiusFt=450, tier='high', rect, centre }={}, extraTrees=[]) {
-  const f=frame(data,height,radiusFt,rect,centre),step=Math.sqrt(450),candidates=[],seen=new Set();
-  const roadSegments=(data.roads||[]).flatMap(r=>r.points.slice(1).map((p,i)=>({a:r.points[i],b:p,clearance:r.width_ft/2+3})));
-  const houses=(data.houses||[]).map(h=>h.outline);
-  function onRoad(x,y) {
-    return roadSegments.some(({a,b,clearance})=>{
-      const dx=b[0]-a[0],dy=b[1]-a[1],len=dx*dx+dy*dy;
-      const t=len?Math.max(0,Math.min(1,((x-a[0])*dx+(y-a[1])*dy)/len)):0;
-      return Math.hypot(x-a[0]-dx*t,y-a[1]-dy*t)<=clearance;
-    });
-  }
-  for(const cover of data.cover||[]) {
-    if(cover.kind!=='wood') continue;
-    const seed=hash(JSON.stringify(cover.rings)),box=bounds(cover.rings[0]);
-    const minX=Math.max(box[0],f.centre[0]-f.radius),maxX=Math.min(box[2],f.centre[0]+f.radius);
-    const minY=Math.max(box[1],f.centre[1]-f.radius),maxY=Math.min(box[3],f.centre[1]+f.radius);
-    for(let j=Math.floor(minY/step);j<=Math.floor(maxY/step);j++) for(let i=Math.floor(minX/step);i<=Math.floor(maxX/step);i++) {
-      const cell=`${i}:${j}`;if(seen.has(cell)) continue;
-      const id=hash(`${seed}:${i}:${j}`),x=(i+.2+.6*random(id))*step,y=(j+.2+.6*random(id^0xAE87))*step;
-      if(distance([x,y],f.centre)>f.radius || inRect(x,y,f.rect) || !inCover(x,y,cover)) continue;
-      seen.add(cell);
-      if(onRoad(x,y)||houses.some(r=>inRing(x,y,r))) continue;
-      candidates.push({x,y,id});
-    }
-  }
-  for(const [x,y,h,seed] of extraTrees) {
-    const scale=h/32;
-    if(distance([x,y],f.centre)+12*scale>f.radius || inRect(x,y,f.rect) || onRoad(x,y))continue;
-    candidates.push({x,y,id:hash(String(seed)),scale,seed});
-  }
-  const cap=limits(tier).cards;
-  // Hash order decorrelates selection from both polygon order and distance.
-  // An evenly spaced stride across that order retains the whole wood's spread.
-  candidates.sort((a,b)=>a.id-b.id||a.x-b.x||a.y-b.y);
-  const count=Math.min(cap,candidates.length),offsets=new Float32Array(count*3),scales=new Float32Array(count),rotations=new Float32Array(count),seeds=new Float32Array(count);
-  for(let i=0;i<count;i++) {
-    const p=candidates[Math.floor(i*candidates.length/count)],r=random(p.id^0x45D9);
-    offsets.set([p.x,height(p.x,p.y),-p.y],i*3);scales[i]=p.scale??(.8+.45*r);
-    rotations[i]=TAU*random(p.id^0x71EA);seeds[i]=p.seed??random(p.id^0xF7A3);
-  }
-  return {count,offsets,scales,rotations,seeds};
 }

@@ -34,6 +34,32 @@ CHOICES = [{'id':'wall','name':'Wall','color':'#dddddd','roles':['siding']},
 
 
 class StyleTests(unittest.TestCase):
+    def test_woods_mix_http_validation_storage_and_permission(self):
+        storage.add_member({'id':'woods-parent','name':'Parent','role':'parent'})
+        headers={'X-Member-Token':storage.create_member_token('woods-parent',proof='password')}
+        client=TestClient(main.app); url='/api/house/twin/neighbourhood/woods'
+        self.assertEqual(auth.resolve('PUT',url),auth.PARENTS)
+        with patch.object(auth,'enforcing',return_value=True):
+            self.assertIn(client.put(url,json={'mix':None}).status_code,(401,403))
+        mix=dict(oak=100,ash=20,aspen=0,pine=0,brush=0)
+        for body in (None,{},[],{'mix':{}},{'mix':dict(mix,oak=True)}, {'mix':dict(mix,other=1)},
+                     {'mix':dict(mix,oak=101)}, {'mix':dict(mix,oak=1.5)},
+                     {'mix':dict.fromkeys(mix,0)}, {'mix':None,'other':1}):
+            response=client.put(url,headers=headers,json=body)
+            self.assertEqual(response.status_code,422,body)
+            self.assertIsInstance(response.json()['detail'],str)
+        with patch.object(twin_store,'notify_change') as notify:
+            response=client.put(url,headers=headers,json={'mix':mix})
+            self.assertEqual(response.status_code,200);notify.assert_called_once()
+        self.assertEqual(response.json()['woods_mix'],mix)
+        tn._write(tn._path('style'),style.plan_profile(PLAN))
+        self.assertEqual(style.woods_mix(),mix)
+        self.assertEqual(tn.read()['woods_mix'],mix)
+        with patch.object(main,'_house_twin_check_preview') as preview:
+            self.assertEqual(client.put(url+'?draft=true',headers=headers,json={'mix':None}).status_code,200)
+            self.assertTrue(preview.call_args.args[1])
+        self.assertIsNone(style.woods_mix())
+
     def test_mix_rounding_preserves_every_chosen_kit(self):
         ids=[r['id'] for r in style.kit_catalogue()][:8]
         rng=random.Random(15414)

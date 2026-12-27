@@ -20,6 +20,7 @@ const {
 const {createBakedFrame} = await baked('frame');
 const {daylightLook} = await baked('daylight');
 const {plantCardPlane} = await import(file('static/twin/plant_card_geometry.js'));
+const {woodMesh, woodAtlasLayout} = await import(file('static/twin/neighbourhood/plants.js'));
 const {handCardGeometry} = await import(file('static/twin/hand_plant_scene.js'));
 const {installSeasons} = await import(file('static/twin/sky/seasons.js'));
 const {installStageHaze} = await import(file('static/twin/sky/stage_haze.js'));
@@ -212,6 +213,12 @@ const approx = (a, b, tol = 1e-5, msg = '') => {
     assert.equal(isBakedPlantCard(instMesh), true);
     assert.equal(isBakedPlantCard(bedMesh), true);
     assert.equal(isBakedPlantCard(rock), false);
+    const woods = woodMesh({count: 1, centre: [0, 0], radius: 100, offsets: new Float32Array(3), heights: new Float32Array([40]),
+        rotations: new Float32Array(1), seeds: new Float32Array(1), looks: new Uint8Array(1), tints: new Float32Array([1]), edges: new Float32Array(1)},
+    {texture: colorMap, aspects: [.5], layout: woodAtlasLayout()});
+    assert.equal(woods.count, 1);
+    assert.ok(woods.geometry.attributes.plantCardCrown && woods.geometry.attributes.woodTile);
+    assert.equal(isBakedPlantCard(woods), false, 'woods keep the shader that reads their atlas tile');
 
     // Snapshot every material, geometry, attribute list, layer, and flag before apply()
     const snapshot = () => [instMesh, bedMesh, rock].map(m => ({

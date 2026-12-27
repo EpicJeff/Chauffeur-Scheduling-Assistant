@@ -151,6 +151,8 @@ export function isBakedPlantCard(mesh) {
     if (!material || Array.isArray(material) || !material.map) return false;
     if (material.userData?.bakedPlant) return true;
     const flags = material.userData || {};
+    // Woods trees pick their picture from a shared atlas; only their own shader knows the tile.
+    if (flags.woodAtlas) return false;
     return Boolean(
         flags.seasonCardAtlas !== undefined
         || flags.seasonFoliage === 'card'

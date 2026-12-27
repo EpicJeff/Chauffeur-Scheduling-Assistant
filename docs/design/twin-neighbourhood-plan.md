@@ -313,3 +313,19 @@ Garage bays are dropped: no grown parts. Each lot takes the best-fitting plan (d
 
 ### Task 57: farmhouse and foursquare houses (Codex)
 - Templates `farmhouse_a` (1895: upright front gable over cut-away corners, side wing sweeping down over the entry porch) and `foursquare_a` (1900: brick cube, hip roof with a hipped dormer, full-width front porch). Same tests and landing as task 55.
+
+## Revision 8 (owner, 2026-12-27): woods and plants first
+
+Design: revision 8 of `twin-neighbourhood.md`, approved by the owner in the chat. Order: 58, 59, 60, then 56, 57 and the other library houses, 61, 39, 31 to 33. Task 15 is replaced by 58 to 61.
+
+### Task 58: woods look check (Codex, then manager)
+New `static/twin/neighbourhood/plants.js`: looks, placement, one shared atlas baked from the yard's own preset trees, one instanced card draw. Replaces the code-drawn canopy in `view.js` and `woodCards` in `geometry.js`. Tests: `tests/test_twin_neighbourhood_woods_js.py`. The manager captures old beside new and the owner judges it before task 59.
+
+### Task 59: woods, full (Codex)
+Real trees near the lot on High and Max with the size-on-screen swap, wood floor tint, mix from the household's trees or latitude, the Woods row in the Neighbourhood settings, budgets and frame time. Lands as piece "Woods".
+
+### Task 60: front yards (Codex)
+Front trees from the same looks, foundation shrubs as models near and cards beyond, clear of doors, steps and garage doors. Lands as piece "Front yards".
+
+### Task 61: birds (Codex)
+As first designed, after the library houses.

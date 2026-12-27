@@ -104,7 +104,7 @@ OPT_IN_SHOTS += FIRE_SHOTS
 OPT_IN_SHOTS += ('library-plants', 'twin-plant-species')
 OPT_IN_SHOTS += ('twin-bed-mix', 'library-mixes', 'twin-bed-card', 'twin-plant-costs')
 OPT_IN_SHOTS += ('twin-sound',)
-OPT_IN_SHOTS += ('twin-neighbourhood', 'twin-neighbourhood-mix')
+OPT_IN_SHOTS += ('twin-neighbourhood', 'twin-neighbourhood-mix', 'twin-neighbourhood-woods')
 FIREPLACE_MODEL_SHOTS = ('twin-fireplace-model-turn0', 'twin-fireplace-model-turn90', 'twin-fireplace-model-mount')
 OPT_IN_SHOTS += FIREPLACE_MODEL_SHOTS
 ALPHA_STONE_STILLS = ('twin-alpha-stone', 'twin-alpha-stone-focus', 'twin-alpha-stone-close')
@@ -343,6 +343,7 @@ BED_MIX_CLOSE_CAMERA = dict(position=[5.3, 6, 17], target=[5.3, .4, 9.4])
 SURFACE_LABELS.update({name: 'Sound control on, yard water and fire pit playing'
                        for name in ('twin-sound', 'twin-sound-wall')})
 SURFACE_LABELS['twin-neighbourhood'] = 'Invented neighbourhood with sloped ground, street, house shells and woods'
+SURFACE_LABELS['twin-neighbourhood-woods'] = 'Neighbourhood woods editor, invented shares'
 SURFACE_LABELS['twin-neighbourhood-mix'] = 'Neighbourhood hand mix editor and style-read suggestion, invented data'
 SURFACE_LABELS.update(dict(zip(FIREPLACE_MODEL_SHOTS, (
     'Side-authored firebox at library turn 0', 'Side-authored firebox turned to face the porch',
@@ -595,6 +596,8 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   }
   if (shot === 'twin-neighbourhood') ready = path.endsWith('/house/twin') && twin
     && (!final || !!view.neighbourhood?.group?.parent && view.neighbourhood.counts().draws > 0);
+  if (shot === 'twin-neighbourhood-woods') ready = path.endsWith('/house/twin') && twin
+    && (!final || seen('#twin-neighbourhood-woods-editor'));
   if (shot === 'twin-neighbourhood-mix') ready = path.endsWith('/house/twin') && twin
     && (!final || seen('#twin-neighbourhood-mix-editor')
       && document.querySelectorAll('#twin-neighbourhood-mix-rows input').length === 3
@@ -5026,6 +5029,29 @@ def _capture_pages(served, data, token, out, shots):
                 mix_page.locator('#twin-neighbourhood-mix-rows input').first.wait_for()
                 mix_page.locator('#twin-neighbourhood-settings').scroll_into_view_if_needed()
                 save(mix_page,'twin-neighbourhood-mix',True)
+        if 'twin-neighbourhood-woods' in shots:
+            from tools.demo_seed import neighbourhood_demo, neighbourhood_mix_demo, neighbourhood_woods_demo
+            pattern = '**/api/house/twin/neighbourhood'
+            style_pattern = '**/api/house/twin/neighbourhood/style'
+            def mix_map_route(route):
+                route.fulfill(json={**neighbourhood_demo(), 'mix':neighbourhood_mix_demo()['mix'], 'mix_source':'hand', 'woods_mix':neighbourhood_woods_demo()})
+            def mix_style_route(route):
+                route.fulfill(json=neighbourhood_mix_demo())
+            # A separate parent context avoids the kiosk flags latched by other shots.
+            with desktop.context.browser.new_context(viewport=dict(width=1600, height=900),
+                    device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
+                    service_workers='block') as mix_context:
+                mix_page=mix_context.new_page()
+                mix_page.route(pattern,mix_map_route)
+                mix_page.route(style_pattern,mix_style_route)
+                setup_page(mix_page,'family')
+                goto_surface(mix_page,'twin-neighbourhood-woods','house/twin?tier=low&test=1&neighbourhood=1')
+                mix_page.evaluate("() => window.chfOpenSettings('twin','twin-neighbourhood-settings')")
+                mix_page.wait_for_function("() => document.querySelector('#twin-neighbourhood-mix-summary')?.textContent.includes('(your mix)')")
+                mix_page.locator('#twin-neighbourhood-woods-edit').click()
+                mix_page.locator('#twin-neighbourhood-woods-oak').wait_for()
+                mix_page.locator('#twin-neighbourhood-settings').scroll_into_view_if_needed()
+                save(mix_page,'twin-neighbourhood-woods',True)
         if 'twin-sound' in shots:
             try:
                 _capture_sound(desktop, save, goto_surface, out)

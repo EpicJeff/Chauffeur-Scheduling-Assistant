@@ -115,7 +115,13 @@ class StageTests(unittest.TestCase):
             self.assertEqual(len(scrub), 1, query)
             self.assertEqual((scrub[0]['min'], scrub[0]['max']), ('0', '24'))
             self.assertAlmostEqual(float(scrub[0]['step']), 1 / 12)
+            sections=[(a,ps) for a,ps in rows if a.get('id')=='twin-neighbourhood-settings']
+            chips=[a.get('data-settings-chip') for a,_ in rows if a.get('data-settings-chip')]
+            self.assertEqual(len(sections),0 if query else 1)
+            self.assertEqual(len(chips),0 if query else 6)
             if not query:
+                self.assertFalse(any(a.get('id')=='twin-stage-settings' for a in sections[0][1]))
+                self.assertIn('twin-neighbourhood-settings',chips)
                 attrs, parents = field[0]
                 self.assertEqual((attrs['min'], attrs['max']), ('30', '1000'))
                 self.assertTrue(any(a.get('data-settings-for') == 'twin' for a in parents))

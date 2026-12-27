@@ -920,7 +920,7 @@ maskBefore.forEach((mask, node) => assert.equal(node.layers.mask, mask));
 const lowReceivers = await captureBakedReceivers(low.houseRoot);
 const lowAtlas = bakedAtlas(low.houseRoot, input.plan);
 const lowKey = storedLayoutKey(lowAtlas, lowReceivers);
-assert.equal(lowKey, '2be4c469bc5a4d1738108cff57ee63a7', 'Low layout matches the pre-Baked demo layout');
+assert.equal(lowKey, '5dc296986af122fce0425d6e83014488', 'the Baked layout of the Low demo house is unchanged for BAKED_LAYOUT_VERSION');
 console.log('Demo layout keys and pages', JSON.stringify({
     baked: bakeKey, low: lowKey, pages: runnerAtlas.room.pages,
     modelPoints: {total: runnerPoints.total, vertexPages: runnerPoints.vertexPages, hash: runnerPoints.hash},

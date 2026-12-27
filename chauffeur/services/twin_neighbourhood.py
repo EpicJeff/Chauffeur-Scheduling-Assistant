@@ -485,6 +485,11 @@ def refresh():
 
 
 def read(*, draft=False):
+    from services import twin_neighbourhood_style
+    return {**_read(draft=draft), 'woods_mix': twin_neighbourhood_style.woods_mix()}
+
+
+def _read(*, draft=False):
     home,token,key,reason = _context()
     if reason: return {'status':'none','reason':reason}
     if not _exact(home): return {'status':'none','reason':'The home address needs an exact map match.'}
@@ -545,5 +550,5 @@ def revision():
         if raw_stamp is None:
             raw = _load(_path('raw'))
             raw_stamp = raw.get('stamp') if raw.get('key')==key else None
-        return _hash([key,raw_stamp,_load(_path('style')).get('stamp'),
+        return _hash([_load(_path('woods')),key,raw_stamp,_load(_path('style')).get('stamp'),
                       state.get('shift_ft',[0,0]),state.get('attempted_at'),state.get('status'),_active])[:20]
