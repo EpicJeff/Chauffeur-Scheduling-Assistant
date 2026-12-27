@@ -176,6 +176,20 @@ regression('ranch fits the deep ell and falls back for a short ell',()=>{
  assert.equal(fallback.types[0].spec.template,undefined);
  assert.deepEqual(fallback,houseTypes([short],{...options,templates:new Map()}));
 });
+regression('shingle cottage keeps its shake roof and falls back for a rectangle',()=>{
+ const kit='shingle_cottage',id='shingle_cottage_b';
+ const template=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json'));
+ assert.deepEqual(kits.get(kit).templates,[id]);
+ const options={kits,mix:[{kit,weight:1}],templates:new Map([[kit,[template]]]),seed:39};
+ const fitting=templateLot(id,template.fit_outline);
+ const fitted=houseTypes([fitting],options).types[0];
+ assert.equal(fitted.spec.template,id);
+ assert.equal(typePlan(fitted).buildings[0].materials.roof.id,'cedar_shake_roof');
+ const rectangle=templateLot('cottage-rectangle',[[-15,-12],[15,-12],[15,12],[-15,12]]);
+ const fallback=houseTypes([rectangle],options);
+ assert.equal(fallback.types[0].spec.template,undefined);
+ assert.deepEqual(fallback,houseTypes([rectangle],{...options,templates:new Map()}));
+});
 regression('downhill fit limits overhang and still flips a raised ranch',()=>{
  const mid=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/mid_century_a.json'));
  const midOptions={kits,mix:[{kit:'mid_century',weight:1}],templates:new Map([['mid_century',[mid]]]),seed:39};

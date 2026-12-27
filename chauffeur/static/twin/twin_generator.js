@@ -2333,7 +2333,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           clipToRoofs(geometry,candidates,{baseZ,forceSupport});
           // Ordinary walls already use the all-section envelope in limits(),
           // including gable carry/contact ownership. Keep those fitted buffers.
-          const unfitted=wallRoofContext?.fitted
+          // A shared windowed rake rises over any adjoining lower roof.
+          // Capping its front face with that lower roof exposes the back face
+          // in the gap. Only this gable's own rake caps the extrusion.
+          const unfitted=wallRoofContext?.gableRake ? [wallRoofContext.gableRake] : wallRoofContext?.fitted
             ? (parents ? candidates.filter(isSupported) : supportedCoverSections) : candidates;
           if (!parents) clipToRoofs(geometry,unfitted,{keep:'below',baseZ,
             thickness:wall?.08:ROOF_THICKNESS,tuck:wall?0:.05,
@@ -2532,6 +2535,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       if (!length) return;
       const previousRoofContext=wallRoofContext;
       wallRoofContext={surface:activeSurface,baseZ:elevation,fitted:clipRoof&&!!profile.limits,
+        gableRake:profile.gableRake,
         span:{from:[from[0]+(profile.offset||0)*(to[1]-from[1])/length,
           from[1]-(profile.offset||0)*(to[0]-from[0])/length],
           normal:[-(to[1]-from[1])/length,(to[0]-from[0])/length],half:thickness/2},
@@ -3827,7 +3831,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const holes = openings.filter(o => o.u1 > start && o.u0 < finish)
               .map(o => ({ ...o, u0: Math.max(o.u0, start) - start, u1: Math.min(o.u1, finish) - start }));
             wall(local.gableFull, point(start), point(finish), section.plate, .5, u => top(u + start), holes, true,
-              null, true, {...(sharedRake ? {bakePart:'gable-skin'} : {}),
+              null, true, {...(sharedRake ? {bakePart:'gable-skin',gableRake:section} : {}),
                 ...(accentSiding?.accent ? {wallMaterial:gableSiding()} : {})});
             wall(local.gableCut, point(start), point(finish), section.plate, .5, u => Math.min(8, top(u + start)), holes.filter(o => o.v1 <= 8), true);
           }
@@ -6914,7 +6918,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const x=chimney.at[0]+sx*w/2,y=chimney.at[1]+sy*d/2;
         return groundAt(plan, position[0]+x*Math.cos(a)-y*Math.sin(a), position[1]+x*Math.sin(a)+y*Math.cos(a));
       })))-base;
-      for (const geometry of chimneyGeometry(chimney, allSections, bottom, b))
+      // Absolute height is a traced street override. Household chimneys
+      // deliberately use top_ft and the roof search, including demo imports.
+      const top = tracedStreet ? chimney.height : undefined;
+      for (const geometry of chimneyGeometry(chimney, allSections, bottom, b, top))
         tagPart(mesh(local.roof, geometry, mat(role, null, ref), null, null, ref, 'chimney'), 'chimney');
     }
     for (const opening of b.openings || []) {

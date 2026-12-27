@@ -1,6 +1,14 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1235 (2026-12-27).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1236 (2026-12-27).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1236 (2026-12-27, node tests in the template-set, wall-coverage, roof-drainage, coplanar, gable-detail, template-geometry, types and chimney gates; manager look in Chrome on the demo street against the source photo; NOT device-verified): a shingle cottage traced from a real house, and front gables checked for holes on every traced neighbour.**
+
+- **`shingle_cottage_b`** (19,531 triangles, 14 draws): two storeys in shingles, a two-car garage under a recessed balcony, a front door between the two floors with its own stair, a tall and a low front gable, a white bay down both floors and a shingled chimney. Its width is fixed at 43.6 ft and its depth stretches 10 percent (33.5 to 40.9 ft). Lots too small for it keep the procedural cottage.
+- **From the photo.** Roof slopes, heights and opening sizes are estimates taken from the photo's perspective. The right side and back cannot be seen, so their windows are estimates. Left out: the arch over the entry window and the oval vents (both drawn square), the balcony's louvred screens, the thin white band across the garage front, the divided panes of the garage door lites and the outside lights.
+- **Holes in front gables.** A new test sends level rays from the street into every traced house's front gables and detects holes more than about half a foot wide and a third of a foot high. It found two small holes in landed houses, now closed: a strip beside the rear gable of `split_level_b`, and the garage gable vent of `suburban_garage_a`.
+- **Traced chimneys can carry a measured height** (`height`, feet above the plan's ground). Only a traced neighbour uses it. A household chimney always takes its height from the roof beside it, even when a saved plan carries the field.
+- **Not possible yet:** a parapet, a wall rising above a flat roof. The pueblo style therefore has no traced house.
 
 **v2.499.1235 (2026-12-27, node tests in the template-set, wall-coverage, roof-drainage, coplanar, gable-detail, materials, neighbourhood view and roof-deck gates; manager look in Chrome on the demo street against the source photos, and at two landed houses before and after; NOT device-verified): a ranch and a colonial traced from real houses, and true roof and wall colours on every neighbour.**
 

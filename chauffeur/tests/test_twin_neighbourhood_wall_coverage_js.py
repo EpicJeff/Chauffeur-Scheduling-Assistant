@@ -642,7 +642,7 @@ const expectedCoverage={
  tudor_revival:[0,15,0],minimal_traditional:[0,15,0],mid_century:[2,16,2],
  contemporary_farmhouse:[3,15,0],farmhouse:[0,16,0],neo_traditional:[4,14,1],
  suburban_1990s:[5,15,1],spanish_revival:[0,16,0],prairie:[0,15,0],
- shingle_cottage:[0,16,0],modern_box:[2,15,0],pueblo:[0,15,0],
+ shingle_cottage:[1,16,1],modern_box:[2,15,0],pueblo:[0,15,0],
 };
 // Keep a representative of each kit in the default sweep. Pin the seven
 // porch regressions and the three procedural cases with repaired gables.
@@ -660,7 +660,8 @@ const outline=[[-26,-18],[26,-18],[26,0],[0,0],[0,18],[-26,18]];
 for(const [kitId,kit] of kits) {
  const templates=kitTemplates.get(kitId)||[],selected=demoTypes(kitId);
  // Keep procedural probes for these kits alongside their traced templates.
- const procedural=['split_level','raised_ranch','mid_century','colonial','ranch'].includes(kitId)?demoTypes(kitId,new Map()).types:selected.types.filter(t=>!t.spec.template);
+ const keepProcedural=['split_level','raised_ranch','mid_century','colonial','ranch','shingle_cottage'].includes(kitId);
+ const procedural=keepProcedural?demoTypes(kitId,new Map()).types:selected.types.filter(t=>!t.spec.template);
  const fitted=selected.types.filter(t=>t.spec.template);
  assert.deepEqual([templates.length,procedural.length,fitted.length],expectedCoverage[kitId],kitId+' wall gate coverage');
  const representative=regressionTypes[kitId]?procedural.find(t=>t.id===regressionTypes[kitId]):procedural[0];
@@ -684,7 +685,7 @@ for(const [kitId,kit] of kits) {
    add(type,kitId,label);
   }
  }
- const fullTypes=['split_level','raised_ranch','mid_century','colonial','ranch'].includes(kitId)?[...procedural,...fitted]:selected.types;
+ const fullTypes=keepProcedural?[...procedural,...fitted]:selected.types;
  for(const type of input.full?fullTypes:[representative,...extraProcedural,...fitted]) {
   const label=type.spec.template?type.spec.template+' demo '+type.record.id+' delta '+JSON.stringify(type.spec.delta)
     :kitId+' '+type.id;
@@ -710,7 +711,7 @@ for(const [kitId,kit] of kits) {
  }
 }
 
-assert.equal(cases.length,input.full?542:201,'wall probe case count');
+assert.equal(cases.length,input.full?546:205,'wall probe case count');
 console.log('STREET_WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
 for(const [i,{type,kitId,label,caseId}] of cases.entries()) {
  if(i%input.shards!==input.shard)continue;
@@ -749,11 +750,13 @@ def main():
     # From main, rim finish rays fall by 245: neo_traditional_b -132,
     # suburban_garage_a -105, and neo_traditional_d -8.
     # Six raised-ranch fits add 3,417 rim finish rays and no fitted skirts.
-    assert (rims, rim_drops) == (45072, 57)
+    # The four cottage fits contribute 2,031 rim finish rays, down from 2,067.
+    assert (rims, rim_drops) == (47103, 57)
     print('STREET_WALL_TOTALS (shared rake)', shared_rakes)
     # Neo-traditional C's saddle starts at the outer face, so it no longer
     # covers the shared-rake samples taken just past the wall centreline.
-    assert shared_rakes == 3152
+    # The cottage pediment adds 60 samples along its shared entry rake.
+    assert shared_rakes == 3212
     traced = {}
     for row in rows:
         if 'template' in row:
@@ -766,6 +769,7 @@ def main():
         'mid_century_b',  # The storage roof is across the stair gap.
         'ranch_b',  # The intersecting roofs share one wall plate.
         'raised_ranch_b',  # Its side gable has no attached lower roof.
+        'shingle_cottage_b',  # The flat bearing roof is under the balcony slab.
         'craftsman_d',  # The two roof heights meet on a shared interior rake.
         'suburban_garage_b',  # Its only low roof covers the porch, outside this survey.
     }
@@ -776,7 +780,8 @@ def main():
     # From main, exposed wall rays fall by 83: split_level_b -160,
     # suburban_garage_a -57, suburban_1990s_b +186, and neo_traditional_d -52.
     # Raised-ranch A contributes 496 exposed-wall rays at each fit.
-    assert exposed == 37037
+    # The split-level rear gable fills the corner and removes 40 exposed-wall rays.
+    assert exposed == 36997
     print('STREET_WALL_TOTALS (corner, roof joint, lap wall, lap rim)', extra_totals)
     # The retraced B perimeter removes 114 band rays across the three fits.
     # The porch roofs screen 60 Denver and 90 Boulder band rays. Across
@@ -797,7 +802,11 @@ def main():
     # the five B cases by -60 wall rays and -22 band rays in each roster.
     # Both rosters probe the same three ranch depth fits. Its right gable
     # adds 63 gable and full-storey gable rays per fit, with zero misses.
-    assert totals == ((173694, 38175, 36087, 32876) if args.full else (72141, 17319, 16494, 32876))
+    # The cottage retrace contributes (2316, 252, 252, 1832) across both
+    # rosters, replacing (2388, 340, 340, 1872) from its previous trace.
+    # Removing the two cottage left-side windows removes 96 wall samples
+    # across the four cottage fits shared by both rosters.
+    assert totals == ((175914, 38427, 36339, 34708) if args.full else (74361, 17571, 16746, 34708))
     # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
     # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
     # from its shorter cross roof. They lose 220 lap-rim triangles: -244 from
@@ -820,7 +829,8 @@ def main():
     # six cases. The dormer cladding break adds two per fit on neo-traditional B.
     # Raised-ranch fits add (360, 0, 16900, 432).
     # Raised-ranch B adds 18 corner rays, 600 lap-wall and 48 lap-rim triangles.
-    expected = (5193, 0, 174296, 4778)
+    # The shingle cottage still adds 216 corner rays per fit, now four fits.
+    expected = (6057, 0, 174296, 4778)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

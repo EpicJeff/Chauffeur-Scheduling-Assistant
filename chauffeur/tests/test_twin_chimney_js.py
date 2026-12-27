@@ -55,6 +55,20 @@ assert.equal(stampFor([{...stack,state:'ghost'},{...stack,state:'proposal'}]),ba
 assert.equal(stampFor([stack]),baseStamp+'+chimney-feet-1');
 assert.equal(stampFor(b.chimneys),baseStamp+'+chimney-feet-1','suffix is applied once');
 const t=await build(p);
+const absolute=structuredClone(p);
+absolute.buildings[0].chimneys[0].height=22;
+const withHeight=await build(absolute);
+const geometryBuffers=root=>{
+  const buffers=[];
+  root.traverse(o=>{
+    if(!o.isMesh)return;
+    const {index,attributes}=o.geometry;
+    buffers.push([index?.array,Object.values(attributes).map(a=>a.array)]);
+  });
+  return buffers;
+};
+assert.deepEqual(geometryBuffers(withHeight.root),geometryBuffers(t.root),
+  'household geometry is byte-identical when the street-only height is present');
 const {atlasJob}=await import(file('static/twin/bake/atlas_transport.js'));
 assert.equal(atlasJob(t.root,p,{}).uvKey,'neutral-surface-topology+chimney-feet-1',
   'the neutral atlas cannot restore pre-feet chimney geometry');

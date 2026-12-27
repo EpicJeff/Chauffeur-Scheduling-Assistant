@@ -539,7 +539,20 @@
         "exterior": false
       }
     ],
-    "upper-right-w3": []
+    "upper-right-w3": [],
+    "upper-right-w0": [
+      {
+        "from": [
+          28.25,
+          24
+        ],
+        "to": [
+          42,
+          24
+        ],
+        "exterior": true
+      }
+    ]
   },
   "openings": {
     "garage-w0": [
@@ -925,7 +938,7 @@
   "derived_openings_skipped": {
     "service-door": "No clear non-street garage wall for a service door; derived convenience opening omitted.",
     "garage-w1-1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
-    "upper-right-w0": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 14.00 ft)."
+    "upper-right-w0": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 13.75 ft)."
   },
   "wall_heights": {
     "garage-w1-1": 10.5
