@@ -8,6 +8,11 @@ if (-not [Uri]::TryCreate($url, [UriKind]::Absolute, [ref]$parsed) -or $parsed.S
 $secureToken = Read-Host 'Bake runner token' -AsSecureString
 if ($secureToken.Length -eq 0) { throw 'A runner token is required.' }
 $python = (Get-Command python -ErrorAction Stop).Source
+$blender = ''
+& $python (Join-Path $PSScriptRoot 'bake_runner.py') --find-blender
+if ($LASTEXITCODE -ne 0) {
+    $blender = (Read-Host 'Path to Blender 5.3 or newer (Enter to skip)').Trim().Trim('"')
+}
 $pythonw = Join-Path (Split-Path $python) 'pythonw.exe'
 if (-not (Test-Path -LiteralPath $pythonw)) { $pythonw = $python }
 $launcher = Join-Path $runnerHome 'bake_runner.py'
@@ -26,6 +31,7 @@ $configPath = Join-Path $runnerHome 'config.json'
 $address = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureToken)
 try {
     $config = @{ url = $url; token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($address) }
+    if ($blender) { $config.blender = $blender }
     [IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
 } finally {
     [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($address)
@@ -37,6 +43,13 @@ $fileAcl.SetAccessRuleProtection($true, $false)
 $fileAcl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($user, 'FullControl', 'Allow')))
 Set-Acl -LiteralPath $configPath -AclObject $fileAcl
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'bake_runner.py') -Destination $launcher -Force
+$baked = Join-Path $runnerHome 'baked'
+New-Item -ItemType Directory -Path $baked -Force | Out-Null
+# The installed script set must match the add-on after a reinstall as well.
+Get-ChildItem -LiteralPath $baked -File -Filter '*.py' | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
+Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'baked') -File -Filter '*.py' | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination $baked -Force
+}
 & $python $launcher --check
 if ($LASTEXITCODE -ne 0) { throw 'The connection check failed. Check the URL and token.' }
 $action = New-ScheduledTaskAction -Execute $pythonw -Argument ('"' + $launcher + '"')

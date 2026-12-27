@@ -94,13 +94,14 @@ def test_claim_version_gates_queue_and_legacy_runner():
         with patch.object(queue, '_now', return_value=900):
             assert claim(outdated) == {'job': None, 'reload': True}
             assert queue.get(job['id']) == job
-            assert queue.status()['runner'] == {'name': 'pc-outdated', 'last_seen': 900, 'connected': True}
+            assert queue.status()['runner'] == {'name': 'pc-outdated', 'last_seen': 900, 'baker': None, 'connected': True}
             assert claim({**legacy, 'version': None}) == {'job': None, 'reload': True}
-            assert claim(legacy) == {'job': {'id': 'runner-update', 'round': 0, 'key': '', 'force': False}}
+            assert claim(legacy) == {'job': {'id': 'runner-update', 'round': 0, 'key': '', 'force': False,
+                                             'kind': 'lightmap'}}
             assert queue.get(job['id']) == job
             state = c.client.get(QUEUE, headers=c.mum).json()
             assert state['active']['id'] == job['id'] and state['recent'] == []
-            assert state['runner'] == {'name': 'pc-legacy', 'last_seen': 900, 'connected': True}
+            assert state['runner'] == {'name': 'pc-legacy', 'last_seen': 900, 'baker': None, 'connected': True}
 
         stand_in = QUEUE + '/jobs/runner-update'
         for method, suffix in [('GET', 'house'), ('POST', 'progress'),
@@ -584,7 +585,7 @@ def test_runner_cookie_secure_and_access_log_redaction():
             cookie = main.house_twin_bake_runner_page(request).headers['set-cookie']
             assert ('; Secure' in cookie) is secure, cookie
             assert 'Path=/' in cookie
-        for key in ('runner_token', 'runner_code'):
+        for key in ('runner_token', 'runner_code', 'bridge', 'bridge_secret'):
             url = f'GET /house/twin/bake-runner?{key}=synthetic&runner=pc'
             for message, args in [(url, ()), ('%s', (url,))]:
                 record = logging.LogRecord('test', logging.INFO, '', 1, message, args, None)
@@ -711,6 +712,34 @@ const app = {runnerToken: '', runnerTokenSet: false, runnerBusy: false, METHODS}
     with Ctx() as c:
         response = c.client.get('/config', headers=c.mum)
         assert response.status_code == 200 and 'id="bake-runner"' in response.text
+
+
+def test_baked_queue_contract_through_runner_routes():
+    from services import twin_bake_queue
+
+    seed()
+    with Ctx() as c:
+        headers = {'X-Runner-Token': mint(c)}
+        code = c.client.post(f'{QUEUE}/launch-code', headers=headers)
+        assert code.status_code == 200 and code.json()['bridge'] is True
+        page = c.client.get('/house/twin/bake-runner', headers=headers)
+        assert page.status_code == 200
+        assert f'window.chfBakerScripts = "{twin_bake_queue.baker_scripts()}"' in page.text
+        body = {'round': ts.current_id(), 'key': KEY, 'kind': 'baked'}
+        assert c.client.post(QUEUE, headers=c.mum, json={**body, 'force': True}).status_code == 400
+        job = c.client.post(QUEUE, headers=c.mum, json=body).json()
+        assert job['kind'] == 'baked'
+        claim = current_runner('pc')
+        assert c.client.post(f'{QUEUE}/claim', headers=headers, json=claim).json() == {'job': None}
+        claim.update(kinds=['baked'], baker='ready')
+        response = c.client.post(f'{QUEUE}/claim', headers=headers, json=claim)
+        assert response.json()['job']['id'] == job['id']
+        assert c.client.get(QUEUE, headers=headers).json()['runner']['baker'] == 'ready'
+        baked_key = '9' * 32
+        with patch.object(twin_bake_queue.twin_baked, 'manifest', return_value={'key': baked_key}):
+            result = c.client.post(f'{QUEUE}/jobs/{job["id"]}/finish', headers=headers,
+                                   json={'runner': 'pc', 'ok': True, 'bakedKey': baked_key}).json()
+        assert result['state'] == 'done' and result['bakedKey'] == baked_key
 
 
 def run():

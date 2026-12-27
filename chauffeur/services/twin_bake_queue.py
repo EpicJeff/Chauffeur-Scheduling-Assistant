@@ -4,24 +4,39 @@ Read jobs on every operation; runner presence is transient and stays in memory.
 Lock order is lifecycle -> store -> queue -> bakes, matching publish/store reads.
 """
 from copy import deepcopy
+from functools import lru_cache
+from hashlib import sha256
 import json
 import logging
+from pathlib import Path
 import re
 import secrets
 import threading
 import time
 
-from services import twin_bakes, twin_publish, twin_store
+from services import twin_baked, twin_bakes, twin_publish, twin_store
 
 _LOCK = threading.RLock()
 _UNFINISHED = {'queued', 'running'}
-_RUNNER = {'name': None, 'last_seen': None}
+_RUNNER = {'name': None, 'last_seen': None, 'baker': None}
+_KINDS = ('lightmap', 'baked')
+_BAKER_STATES = ('ready', 'no-blender', 'old-launcher')
 _LOG = logging.getLogger(__name__)
 _RUNNER_UPDATE_ID = 'runner-update'
 
 
 def _now():
     return time.time()
+
+
+@lru_cache(maxsize=1)
+def baker_scripts():
+    folder = Path(__file__).resolve().parents[1] / 'tools' / 'bake_runner' / 'baked'
+    digest = sha256()
+    for file in sorted(folder.glob('*.py'), key=lambda file: file.name):
+        digest.update(file.name.encode('utf-8') + b'\0')
+        digest.update(file.read_bytes().replace(b'\r\n', b'\n') + b'\0')
+    return digest.hexdigest()
 
 
 def _path():
@@ -38,6 +53,7 @@ def _load():
             raise ValueError('Bake queue jobs must be objects with all required fields.')
         for job in state['jobs']:
             job.setdefault('force', False)
+            job.setdefault('kind', 'lightmap')
         return {'jobs': state['jobs']}
     except FileNotFoundError:
         return {'jobs': []}
@@ -74,6 +90,8 @@ def _check_runner_update(job_id):
 
 
 def _seen(runner, now):
+    if _RUNNER['name'] != runner:
+        _RUNNER['baker'] = None
     _RUNNER.update(name=runner, last_seen=now)
 
 
@@ -113,7 +131,7 @@ def _public(job):
     return deepcopy({k: v for k, v in job.items() if k != 'baked_ids'})
 
 
-def enqueue(round_id, key, publish, asked_by, force=False):
+def enqueue(round_id, key, publish, asked_by, force=False, kind='lightmap'):
     twin_bakes.check_key(key)
     if type(round_id) is not int:
         raise ValueError('Choose a house round.')
@@ -121,13 +139,17 @@ def enqueue(round_id, key, publish, asked_by, force=False):
         raise ValueError('Publish must be a boolean.')
     if type(force) is not bool:
         raise ValueError('Force must be a boolean.')
+    if kind not in _KINDS:
+        raise ValueError('Choose a valid bake kind.')
+    if kind == 'baked' and (publish or force):
+        raise ValueError('Baked lighting does not support publish or force.')
     with twin_store.LIFECYCLE, twin_store._LOCK, _LOCK:
         if not any(r['id'] == round_id for r in twin_store.rounds()):
             raise LookupError('House round not found.')
         state, now = _load(), _now()
         for job in state['jobs']:
             if (job['state'] in _UNFINISHED and not job['cancel_requested']
-                    and job['round'] == round_id and job['key'] == key):
+                    and job['round'] == round_id and job['key'] == key and job['kind'] == kind):
                 # The runner reads force at claim: a running job cannot take it,
                 # so its successor carries the publish it was asked for.
                 if force and not job['force'] and job['state'] == 'running':
@@ -138,11 +160,13 @@ def enqueue(round_id, key, publish, asked_by, force=False):
                     _save(state)
                 return _public(job)
         for job in state['jobs']:
+            if job['kind'] != kind:
+                continue
             if job['state'] == 'queued':
                 job.update(state='cancelled', error='replaced', updated=now)
             elif job['state'] == 'running':
                 job.update(cancel_requested=True, error='replaced', updated=now)
-        job = {'id': secrets.token_hex(8), 'round': round_id, 'key': key,
+        job = {'id': secrets.token_hex(8), 'round': round_id, 'key': key, 'kind': kind,
                'publish': publish, 'force': force, 'state': 'queued',
                'progress': {'done': 0, 'total': 0, 'phase': 'queued'},
                'asked_by': asked_by, 'created': now, 'updated': now,
@@ -153,20 +177,27 @@ def enqueue(round_id, key, publish, asked_by, force=False):
         return _public(job)
 
 
-def claim(runner, *, version_matches=True, legacy=False):
+def claim(runner, *, version_matches=True, legacy=False, kinds=None, baker=None):
     check_runner(runner)
+    if kinds is None:
+        kinds = ['lightmap']
+    if not isinstance(kinds, list) or any(kind not in _KINDS for kind in kinds):
+        raise ValueError('Choose valid runner bake kinds.')
+    if baker is not None and baker not in _BAKER_STATES:
+        raise ValueError('Choose a valid baker status.')
     with twin_store._LOCK, _LOCK:
         state, now = _load(), _now()
         _seen(runner, now)
+        _RUNNER['baker'] = baker
         changed = _stale(state, now)
         job = None
         if (version_matches or legacy) and not any(j['state'] == 'running' for j in state['jobs']):
-            queued = [j for j in state['jobs'] if j['state'] == 'queued']
+            queued = [j for j in state['jobs'] if j['state'] == 'queued' and j['kind'] in kinds]
             if queued and legacy:
                 # An older page reloads when the offered job answers 409.
-                job = {'id': _RUNNER_UPDATE_ID, 'round': 0, 'key': '', 'force': False}
+                job = {'id': _RUNNER_UPDATE_ID, 'round': 0, 'key': '', 'force': False, 'kind': 'lightmap'}
             elif queued:
-                job = min(queued, key=lambda j: j['created'])
+                job = min(reversed(queued), key=lambda j: j['created'])
                 job.pop('committing', None)
                 job.pop('manifest_saved', None)
                 job.update(state='running', claimed_by=runner, heartbeat=now, updated=now)
@@ -199,7 +230,8 @@ def progress(job_id, runner, done, total, phase, baked=None, baked_ids=None):
     with _LOCK:
         state, now = _load(), _now()
         job = _claimed(state, job_id, runner)
-        _record_baked(job, baked, baked_ids)
+        if job['kind'] == 'lightmap':
+            _record_baked(job, baked, baked_ids)
         _seen(runner, now)
         job.update(heartbeat=now, updated=now, progress={'done': done, 'total': total, 'phase': phase})
         # Progress always persists the heartbeat that stale detection reads.
@@ -208,7 +240,7 @@ def progress(job_id, runner, done, total, phase, baked=None, baked_ids=None):
 
 
 def begin_commit(job_id, runner):
-    """Order the first page upload with Cancel and replacement."""
+    """Order the first page or Baked layer upload with Cancel and replacement."""
     _check_runner_update(job_id)
     with _LOCK:
         state, now = _load(), _now()
@@ -248,7 +280,8 @@ def save_manifest(key, body, owner):
             job = _job(state, job_id)
         except LookupError as exc:
             raise twin_bakes.BakeLeaseConflict('The PC bake job has ended.') from exc
-        if (job['state'] != 'running' or (job['cancel_requested'] and not job.get('committing'))
+        if (job['kind'] != 'lightmap' or job['state'] != 'running'
+                or (job['cancel_requested'] and not job.get('committing'))
                 or job['key'] != key or job['round'] != body.get('round')):
             raise twin_bakes.BakeLeaseConflict('The PC bake job has ended or changed.')
         saved = twin_bakes.save_manifest(key, body, owner)
@@ -268,6 +301,8 @@ def save_manifest(key, body, owner):
 
 
 def _ready_manifest(job):
+    if job['kind'] == 'baked':
+        return None
     try:
         manifest = twin_bakes.read_manifest(job['key'])
     except (OSError, ValueError):
@@ -288,7 +323,26 @@ def _saved_job_result(job, manifest):
         isinstance(entry, dict) and entry.get('forceRound') == job['id'] for entry in lights.values()))
 
 
-def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=None, message=None):
+def _finish_baked(job, ok, error, baked_key):
+    manifest = None
+    # A failed upload still belongs in the result after a late Cancel.
+    commit_failed = job.pop('committing', False) and not ok and bool(error)
+    if ok:
+        try:
+            manifest = twin_baked.manifest(baked_key)
+        except (ValueError, OSError):
+            pass
+    if manifest is not None:
+        job.update(state='done', error=None, bakedKey=baked_key)
+    elif job['cancel_requested'] and not commit_failed:
+        job['state'] = 'cancelled'
+    else:
+        job.update(state='failed', error=(error[:300] if not ok and error else
+                                         'The baked lighting is missing or incomplete. Bake again.'))
+
+
+def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=None, message=None,
+           baked_key=None):
     _check_runner_update(job_id)
     if (type(ok) is not bool or (error is not None and not isinstance(error, str))
             or (message is not None and not isinstance(message, str))):
@@ -296,6 +350,12 @@ def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=
     with twin_store.LIFECYCLE, twin_store._LOCK, _LOCK:
         state, now = _load(), _now()
         job = _claimed(state, job_id, runner)
+        if job['kind'] == 'baked':
+            _finish_baked(job, ok, error, baked_key)
+            _seen(runner, now)
+            job.update(updated=now, heartbeat=now)
+            _save(state)
+            return deepcopy(job)
         _record_baked(job, baked, baked_ids)
         _seen(runner, now)
         job.update(updated=now, heartbeat=now)
@@ -365,7 +425,7 @@ def status():
         active = next((j for j in state['jobs'] if j['state'] == 'running'), None)
         if active is None:
             queued = [j for j in state['jobs'] if j['state'] == 'queued']
-            active = min(queued, key=lambda j: j['created']) if queued else None
+            active = min(reversed(queued), key=lambda j: j['created']) if queued else None
         recent = sorted((j for j in state['jobs'] if j['state'] not in _UNFINISHED),
                         key=lambda j: j['updated'], reverse=True)[:10]
         return {'runner': {**runner, 'connected': connected}, 'active': _public(active) if active else None,

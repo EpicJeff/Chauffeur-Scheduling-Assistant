@@ -7,13 +7,26 @@
   <title>Chauffeur bake runner</title>
   <script>
     window.chfBase = location.pathname.endsWith('/') ? '../../../' : '../../';
-    // Strip the one-time code before loading any modules or dependent resources.
+    // Save the bridge connection across reloads and strip secrets before loading assets.
     const runnerURL = new URL(location.href);
+    if (runnerURL.searchParams.has('bridge') || runnerURL.searchParams.has('bridge_secret')) {
+      const port = runnerURL.searchParams.get('bridge');
+      const secret = runnerURL.searchParams.get('bridge_secret');
+      try {
+        sessionStorage.removeItem('chf.bake-runner.bridge');
+        if (/^[0-9]{1,5}$/.test(port) && Number(port) > 0 && Number(port) <= 65535 && /^[A-Za-z0-9_-]{43}$/.test(secret)) {
+          sessionStorage.setItem('chf.bake-runner.bridge', JSON.stringify({port: Number(port), secret}));
+        }
+      } catch (_) { /* Lamp baking can run without storage. */ }
+    }
     runnerURL.searchParams.delete('runner_code');
+    runnerURL.searchParams.delete('bridge');
+    runnerURL.searchParams.delete('bridge_secret');
     history.replaceState(null, '', runnerURL.href);
     window.twinManifest = {{ twin_manifest | tojson }};
     window.twinObjectSchema = {{ twin_object_schema | tojson }};
     window.chfRunnerVersion = {{ runner_version | tojson }};
+    window.chfBakerScripts = {{ baker_scripts | tojson }};
     const twinBase = window.chfBase;
     const twinImports = {
       'three': twinBase + {{ runner_vendor.three | ver | tojson }},
