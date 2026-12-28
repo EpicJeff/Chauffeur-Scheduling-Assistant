@@ -1192,6 +1192,12 @@ def _merge_list(existing, incoming, kind, house, build, step=None, *, tombstones
         return (kind == 'wall' and step and step['kind'] == 'draft_rooms'
                 and _draft_interior(wall) and not protected(wall))
 
+    def refused_read(wall):
+        # A rooms wall that was refused says nothing about the drawn wall:
+        # it must not take that wall's place when the drawings are read again.
+        return (kind == 'wall' and step and step['kind'] == 'draft' and wall.get('state') == 'ghost'
+                and wall.get('src', {}).get('step', '').startswith('draft_rooms') and not protected(wall))
+
     facade_pairs = {}
     facade_pairing = kind == 'opening' and any(_facade_measured(p) for p in (*existing,*active))
     if facade_pairing:
@@ -1240,7 +1246,7 @@ def _merge_list(existing, incoming, kind, house, build, step=None, *, tombstones
             # Retain the longer carrier and its provenance, so openings, hand
             # edits and later rereads still refer to the same wall.
             covering = next((p for p in merged if p.get('level') == piece.get('level')
-                             and not separate_draft(p)
+                             and not separate_draft(p) and not refused_read(p)
                              and p.get('src', {}).get('step') != piece.get('src', {}).get('step')
                              and (not step or step['kind'] != 'draft_tiles' or protected(p)
                                   or not _matches(piece, p, kind, house))
@@ -1262,7 +1268,7 @@ def _merge_list(existing, incoming, kind, house, build, step=None, *, tombstones
                     covering['state'] = 'settled'
                     covering.pop('why', None)
                 continue
-        candidates = [p for p in merged if not separate_draft(p) and (p is correction or p not in tentative)]
+        candidates = [p for p in merged if not separate_draft(p) and not refused_read(p) and (p is correction or p not in tentative)]
         if correcting:
             # The endpoint identity tolerance can mistake adjacent short
             # pieces for each other. Require reciprocal span coverage here.

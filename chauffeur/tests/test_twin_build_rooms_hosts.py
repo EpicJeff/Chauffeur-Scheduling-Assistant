@@ -110,16 +110,13 @@ def test_known_limit_read_past_the_floor_loses_its_extension():
         ('door', 5, 'settled', before['id']), ('passage', 20, 'settled', before['id'])], house['openings']
 
 
-def test_known_limit_second_build_loses_a_wall_without_doors():
-    # Known fault: when the same house is built again, a refused read past the
-    # floor edge takes the place of a drawn wall without doors, and nothing is flagged.
-    for builds, live in ((1, 1), (2, 0)):
-        house, _ = run_rooms([10, 32], [10, -1], doors=False, builds=builds)
-        interior = [w for w in house['walls'] if not w['exterior']]
-        assert sum(w['state'] != 'ghost' for w in interior) == live, (builds, interior)
-        assert any(w['state'] == 'ghost' for w in interior), (builds, interior)
-        if not live:
-            assert not any('wall' in f.get('text', '').lower() for f in house.get('flags', [])), house['flags']
+def test_later_builds_keep_a_wall_whose_read_was_refused():
+    for doors in (False, True):
+        for builds in (1, 2, 3):
+            house, _ = run_rooms([10, 32], [10, -1], doors=doors, builds=builds)
+            live = [w for w in house['walls'] if not w['exterior'] and w['state'] != 'ghost']
+            assert [(w['from'], w['to']) for w in live] == [([10, 0], [10, 30])], (doors, builds, live)
+            assert [o['state'] for o in house['openings']] == ['settled'] * (2 if doors else 0), house['openings']
 
 
 def test_new_doors_at_a_joined_from_end_stay():
@@ -392,7 +389,7 @@ if __name__ == '__main__':
                  for pair in noisy)
     tests.extend((t.__name__, t) for t in (
         test_known_limit_read_past_the_floor_loses_its_extension, test_known_limit_joined_wall_end_moves_its_doors,
-        test_known_limit_second_build_loses_a_wall_without_doors, test_new_doors_at_a_joined_from_end_stay,
+        test_later_builds_keep_a_wall_whose_read_was_refused, test_new_doors_at_a_joined_from_end_stay,
         test_retrace_settles_three_times, test_seam_openings_survive, test_short_end_reaches_cross_wall))
     tests.append(('parallel_wall_two_feet_away_stays_whole', test_parallel_wall_two_feet_away_stays_whole))
     tests.append(('person_wall_and_opening_keep_their_carrier', test_person_wall_and_opening_keep_their_carrier))
