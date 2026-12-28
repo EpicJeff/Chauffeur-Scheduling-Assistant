@@ -80,6 +80,7 @@ function applyWoodMix(candidates,mix){
   }
 }
 
+const placementCandidates=new WeakMap();
 export function woodPlacements(data,height,{radiusFt=450,tier='high',rect=height.rect,centre,mix}={},extraTrees=[]){
   if(!rect)throw Error('Woods require rect');
   if(height.rect&&height.rect.some((v,i)=>v!==rect[i]))throw Error('rect option must match height.rect');
@@ -119,6 +120,14 @@ export function woodPlacements(data,height,{radiusFt=450,tier='high',rect=height
   for(let i=candidates.length-1;i>=0;i--)if(!allowed(candidates[i].x,candidates[i].y))candidates.splice(i,1);
   if(mix)applyWoodMix(candidates,mix);
   candidates.sort((a,b)=>a.id-b.id||a.x-b.x||a.y-b.y);
+  const result=selectPlants(candidates,height,{radius,centre,cap},extraTrees,allowed);
+  placementCandidates.set(result,candidates);return result;
+}
+// Keep the candidate stream so cap resampling matches a single original pass.
+export function appendYardPlants(first,height,{tier='high'}={},yards=[]){
+  return selectPlants(placementCandidates.get(first),height,{radius:first.radius,centre:first.centre,cap:tier==='low'?1500:6000},yards);
+}
+function selectPlants(candidates,height,{radius,centre,cap},extraTrees,allowed=()=>true){
   // Front trees reserve their places within the same cap and keep authored data.
   const authored=extraTrees.filter(p=>Array.isArray(p)),yards=extraTrees.filter(p=>!Array.isArray(p));
   const front=authored.filter(([x,y,h])=>Math.hypot(x-centre[0],y-centre[1])+h*.375<=radius&&allowed(x,y)).map(([x,y,h,seed])=>({x,y,h,seed,id:hash(seed),look:h>42?0:1,edge:0}));

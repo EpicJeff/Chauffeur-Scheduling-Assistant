@@ -6,13 +6,14 @@
 
 Design `docs/design/twin-neighbourhood.md` revision 8, piece B, plan task 60.
 
-- **Shrubs along the front** (`static/twin/neighbourhood/yards.js`). Groups of 2 to 4 with gaps, along front-facing walls and porch fronts: 1.5 to 3 ft under windows, 3.5 to 5.5 ft at blank wall. They replace the flat green domes. Two thirds keep their leaves in winter. Same map, same yards.
+- **Shrubs along the front** (`static/twin/neighbourhood/yards.js`). Groups of 2 to 4 with gaps, along front-facing walls and porch fronts: 1.5 to 3 ft under windows, 3.5 to 5.5 ft at blank wall. On sloping ground a shrub under a window still tops out no more than 3 inches above the sill, or is left out. They replace the flat green domes. Two thirds keep their leaves in winter. Same map, same yards.
 - **They fit the house that is drawn.** A house with a traced or built plan uses that plan's own doors, porch, steps and garage; a plain shell uses the map record's. Doors keep a 4 ft walk for 20 ft and garage doors their full width for 25 ft. Walls, porches, chimneys, other houses, roads, water and the household lot stay clear.
-- **How many.** The style's shrub setting still decides: a house with no shrubs in its record gets none. Nearest the lot first, at most 600 on High and Max, 400 on Medium and 160 on Low.
-- **Front trees** are oak, ash, aspen or pine in the woods mix, no longer always oak. One that would stand in a porch, walk or drive moves aside.
+- **How many.** The style's shrub setting still decides: a house with no shrubs in its record gets none, and any other house fills 35% to 100% of its beds, more as the setting rises. Nearest the lot first, at most 600 on High and Max, 400 on Medium and 160 on Low.
+- **Front trees** are oak, ash, aspen or pine in the woods mix, no longer always oak. One that would stand in a porch, walk or drive, too near a wall or a road, or in a neighbour's yard is made shorter (never under 16 ft), then moved up to 24 ft within its own front yard and never across a road, and left out if nothing fits.
 - **Real shrubs near the lot**, High and Max only: up to 24 on High and 40 on Max within 120 ft, of the two commonest kinds, real when closer than about 60 ft.
 - **When they appear.** Plants arrive once their pictures are ready and the houses are built; until then there are houses only.
 - **Cost.** Pictures share the woods' one draw and the domes' draw is gone; real shrubs add at most 4 draws and 57,000 triangles on High. The shared texture is now 2304 x 1632, about 19 MB on the GPU.
+- **Known gap.** With the sun behind the house, a shrub's far picture is paler than its close model, so the change at about 60 ft shows.
 
 **v2.499.1239 (2026-12-27, node tests in the woods, near-trees, neighbourhood view, geometry, drawer, mode-key, season and weather-surface gates, python tests of the storage and API; manager look in Chrome on the demo street in summer, autumn, winter and snow on High, summer on Low, and at the settings at desktop and phone width; NOT device-verified): neighbourhood woods are real trees.**
 

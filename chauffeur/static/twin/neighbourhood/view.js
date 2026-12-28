@@ -1,5 +1,5 @@
-import { yardPlantSteps, YARD_SHRUB_LIMITS } from './yards.js';
-import { woodPlacements, woodAtlas, woodMesh, woodMix } from './plants.js';
+import { yardLayout, yardPlantSteps, YARD_SHRUB_LIMITS } from './yards.js';
+import { appendYardPlants, woodPlacements, woodAtlas, woodMesh, woodMix } from './plants.js';
 import { mountNearTrees, buildWoodModel } from './near_trees.js';
 import * as THREE from 'three';
 import { base, copyMaterialParams } from '../twin_library.js';
@@ -249,22 +249,31 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     const yardRecords=reuseHouses?builtRecords:null;
     async function placeYards(atlas){
       const all=[],start=performance.now();let slice=start,cpu=0,longest=0;
+      const layouts=new Map(),failed=new Set();measured.yardErrors=[];
+      const report=(record,error)=>{failed.add(record.id);measured.yardErrors.push({id:record.id,message:String(error?.message||error)});};
       for(const record of (yardRecords||records)){
-        const assignment=yardFits.get(record.id),steps=yardPlantSteps({record,...assignment,aspects:atlas.aspects,mix,latitude:woodContext.latitude,data,rect:opts.lotRect,radiusFt:Math.min(opts.radiusFt,data.radius_ft),centre:opts.centre});
+        try{const assignment=yardFits.get(record.id);layouts.set(record.id,step(()=>yardLayout(record,assignment?.fit,assignment?.type,assignment?.plan?.buildings?.[0])));}catch(error){report(record,error);}
+        if(performance.now()-slice>=3){await wait();if(!current())return null;slice=performance.now();}
+      }
+      for(const record of (yardRecords||records)){
+        if(failed.has(record.id))continue;
+        try{
+        const assignment=yardFits.get(record.id),steps=yardPlantSteps({record,...assignment,layouts,height:h,aspects:atlas.aspects,mix,latitude:woodContext.latitude,data,rect:opts.lotRect,radiusFt:Math.min(opts.radiusFt,data.radius_ft),centre:opts.centre});
         let placed,houseCpu=0;
         do{
-          const began=performance.now();placed=steps.next();const elapsed=performance.now()-began;houseCpu+=elapsed;
+          const began=performance.now();placed=step(()=>steps.next());const elapsed=performance.now()-began;houseCpu+=elapsed;
           measured.yardLongestStepMs=Math.max(measured.yardLongestStepMs||0,elapsed);
           if(!placed.done&&performance.now()-slice>=3){await wait();if(!current()){steps.return();return null;}slice=performance.now();}
         }while(!placed.done);
         cpu+=houseCpu;longest=Math.max(longest,houseCpu);const yards=placed.value;
         all.push(...yards.shrubs,...yards.trees);
+        }catch(error){report(record,error);}
         if(performance.now()-slice>=3){await wait();if(!current())return null;slice=performance.now();}
       }
       const distance=p=>distanceFromLot([p.x,p.y],opts.lotRect,opts.centre);
       const shrubs=all.filter(p=>p.shrub).sort((a,b)=>distance(a)-distance(b)||a.id-b.id).slice(0,YARD_SHRUB_LIMITS[tier]||600);
       measured.yardShrubs=shrubs.length;measured.yardTrees=all.filter(p=>!p.shrub).length;measured.yardPlacementMs=performance.now()-start;measured.yardPlacementCpuMs=cpu;measured.yardLongestHouseMs=longest;
-      return woodPlacements(data,h,opts,[...all.filter(p=>!p.shrub),...shrubs]);
+      return step(()=>appendYardPlants(pendingPlants,h,opts,[...all.filter(p=>!p.shrub),...shrubs]));
     }
     try {
       await wait();if(!current())return false;
@@ -332,11 +341,12 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       measured.shellsMs=performance.now()-started;metrics=measured;
       builtGroundKey=nextGroundKey;builtStyle=styleKey(data);builtRecords=yardRecords||records;builtYardFits=yardFits;builtWoodMixKey=woodMixKey;
       typesComplete=!kit||tier==='low'||reuseHouses||!records.length;
-      if(pendingPlants&&(pendingPlants.count||(yardRecords||records).some(r=>r.shrubs?.length||r.trees?.length))&&Date.now()>=woodsRetryAt)waitingWoods=version;
-      else if(pendingPlants&&!pendingPlants.count&&!(yardRecords||records).some(r=>r.shrubs?.length||r.trees?.length)){woodsRetryAt=0;clearTimeout(woodsRetryTimer);woodsRetryTimer=null;}
+      const hasPlanting=!!pendingPlants&&!!(pendingPlants.count||(yardRecords||records).some(r=>r.shrubs?.length||r.trees?.length));
+      if(hasPlanting&&Date.now()>=woodsRetryAt)waitingWoods=version;
+      else if(pendingPlants&&!hasPlanting){woodsRetryAt=0;clearTimeout(woodsRetryTimer);woodsRetryTimer=null;}
       onChange(handle); // Every house has a shell before any type starts.
       if(!current())return false;
-      if(pendingPlants&&(pendingPlants.count||(yardRecords||records).some(r=>r.shrubs?.length||r.trees?.length))&&Date.now()>=woodsRetryAt) {
+      if(hasPlanting&&Date.now()>=woodsRetryAt) {
         clearTimeout(woodsRetryTimer);woodsRetryTimer=null;
         if(!atlasLease&&(retryRequested||woodsRetryDue())){automaticRetryUsed=true;retryRequested=false;}
         atlasLease??=acquireWoods({wait:()=>later(()=>isGestureActive()||isPaused(),()=>!stopped),canBake:()=>!stopped&&!isPaused()&&!isGestureActive()});
@@ -439,7 +449,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           }
           // Nine fixed type slots (trim, door, garage, two glass and porch
           // finishes), plus the existing terrain/road/shell/plant draws.
-          const existing=Number(!!pendingPlants&&(pendingPlants.count||(yardRecords||records).some(r=>r.shrubs?.length||r.trees?.length))&&!group.getObjectByName('neighbourhood-woods'))+group.children.filter(o=>o.isMesh&&!o.userData.woodNear&&(o.isInstancedMesh?o.count>0:o.geometry.drawRange.count>0)).length;
+          const existing=Number(hasPlanting&&!group.getObjectByName('neighbourhood-woods'))+group.children.filter(o=>o.isMesh&&!o.userData.woodNear&&(o.isInstancedMesh?o.count>0:o.geometry.drawRange.count>0)).length;
           const aliases=materialAliases(finishes,21-existing-9);
           controller=createTypeBatches({assign,records,height:h,materialFor:typeMaterial,aliases,tag});typeBatches=controller;garageSamples=[];
           for(const type of planned) {
