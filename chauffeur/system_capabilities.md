@@ -1,6 +1,17 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1242 (2026-12-27).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1243 (2026-12-28).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1243 (2026-12-28, node tests in the template-set, wall-coverage, roof-drainage, coplanar, gable-detail, template-geometry, types and yards gates; manager look in Chrome on the demo street at both houses beside their photos, High only; NOT device-verified): a brick-entry Tudor and a bungalow traced from real houses.**
+
+- **`tudor_revival_a`** (about 9,200 triangles): one storey under a steep side gable, a large front cross gable, a steep brick entry gable that stands forward, a side chimney and a rear wing. Width fixed at 39 ft; depth stretches up to 10 percent, in the rear wing only.
+- **`bungalow_a`** (about 7,000 triangles): a low front gable, a gabled porch on two square columns and a shed dormer. Width fixed; depth stretches up to 11 percent, at the rear only. Lots too small for either keep the procedural house of that style.
+- **From the photos.** Front heights, slopes and opening sizes are measured from the photo's perspective. Side, rear and rear-wing details are estimates.
+- **Left out, Tudor:** the brick arch over the door, its half-foot recess and the peak vent. Its front eave is flush where the photo shows about 1 ft, because a main roof reaching over the entry would cut the entry roof open. The wide shingle courses are drawn as lap siding.
+- **Left out, bungalow:** round columns (drawn square), knee braces, rafter tails, chimney pots, a second vent and the door's nine panes.
+- **Front trees** in one yard stand at least 8 ft apart.
+- **Shrubs under stacked windows.** A shrub now stays under the lowest window above it when a wall is recorded in several pieces or storeys, not only under its own piece's windows.
+- **Unchanged.** The household's own house and the lighting.
 
 **v2.499.1242 (2026-12-27, Python tests on invented houses, one paid check on photos of the owner's house and free replays of its saved rebuilds, NOT device-verified): a generated house measures its upper storey heights and outside windows from the photos.** Generator piece 3.
 

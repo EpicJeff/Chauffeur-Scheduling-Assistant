@@ -649,7 +649,7 @@ const expectedCoverage={
  ranch:[1,16,0],dutch_colonial:[1,15,0],craftsman:[4,14,1],suburban_garage:[3,13,3],
  raised_ranch:[2,16,0],split_level:[3,16,1],cape_cod:[1,16,1],colonial:[1,16,0],
  georgian_brick:[0,15,0],saltbox:[0,16,0],bungalow:[1,15,0],foursquare:[0,15,0],
- tudor_revival:[0,15,0],minimal_traditional:[0,15,0],mid_century:[2,16,2],
+ tudor_revival:[1,15,0],minimal_traditional:[0,15,0],mid_century:[2,16,2],
  contemporary_farmhouse:[3,15,0],farmhouse:[0,16,0],neo_traditional:[4,14,1],
  suburban_1990s:[5,15,1],spanish_revival:[0,16,0],prairie:[0,15,0],
  shingle_cottage:[1,16,1],modern_box:[2,15,0],pueblo:[0,15,0],
@@ -670,7 +670,7 @@ const outline=[[-26,-18],[26,-18],[26,0],[0,0],[0,18],[-26,18]];
 for(const [kitId,kit] of kits) {
  const templates=kitTemplates.get(kitId)||[],selected=demoTypes(kitId);
  // Keep procedural probes for these kits alongside their traced templates.
- const keepProcedural=['split_level','raised_ranch','mid_century','colonial','ranch','shingle_cottage','cape_cod','dutch_colonial','bungalow'].includes(kitId);
+ const keepProcedural=['split_level','raised_ranch','mid_century','colonial','ranch','shingle_cottage','cape_cod','dutch_colonial','bungalow','tudor_revival'].includes(kitId);
  const procedural=keepProcedural?demoTypes(kitId,new Map()).types:selected.types.filter(t=>!t.spec.template);
  const fitted=selected.types.filter(t=>t.spec.template);
  assert.deepEqual([templates.length,procedural.length,fitted.length],expectedCoverage[kitId],kitId+' wall gate coverage');
@@ -722,7 +722,7 @@ for(const [kitId,kit] of kits) {
 }
 
 // Bungalow contributes its three authored/min/max fits; procedural cases stay.
-assert.equal(cases.length,input.full?556:215,'wall probe case count');
+assert.equal(cases.length,input.full?559:218,'wall probe case count');
 console.log('STREET_WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
 for(const [i,{type,kitId,label,caseId}] of cases.entries()) {
  if(i%input.shards!==input.shard)continue;
@@ -740,6 +740,19 @@ def main():
     code, rows = run_wall_shards(DRIVER, dict(root=ROOT.as_posix(), kit=template_kit(),
                                  demo=neighbourhood_demo('plan'), demoPlan=demo_plan(), full=args.full),
                                  'STREET_WALL_CASES ', 'STREET_WALL_RAYS ', 1800 if args.full else 900, count=6)
+    # Keep every landed-house pin independently: adding the Tudor must not
+    # conceal a change in an older house. Its own measured contribution is
+    # reported separately, including all ray categories and triangle counts.
+    tudor_rows = [row for row in rows if row.get('template') == 'tudor_revival_a']
+    assert len(tudor_rows) == 3, 'Tudor authored/min/max roster'
+    print('TUDOR_WALL_CONTRIBUTION', tudor_rows)
+    assert tuple(sum(row[key] for row in tudor_rows) for key in
+                 ('wall', 'gable', 'fullStoreyGable', 'band')) == (819, 849, 849, 0)
+    assert sum(row['lap']['wall_skin'] for row in tudor_rows) == 6348
+    assert all(row[key] == 0 for row in tudor_rows for key in
+               ('missedWall', 'missedGable', 'missedBand', 'cornerRays', 'roofRays',
+                'sharedRakes', 'rims', 'rimDrops', 'exposedRays'))
+    rows = [row for row in rows if row.get('template') != 'tudor_revival_a']
     totals = tuple(sum(row[key] for row in rows) for key in ('wall', 'gable', 'fullStoreyGable', 'band'))
     print('STREET_WALL_TOTALS (wall, gable, full-storey gable, band)', totals)
     corners, roof_joints = (sum(row[key] for row in rows) for key in ('cornerRays', 'roofRays'))

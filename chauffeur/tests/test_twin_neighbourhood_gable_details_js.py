@@ -511,6 +511,19 @@ async function farmhouseDetails(id, body, source, fit) {
  }
 }
 
+if(input.firstShard)await test('a removed projecting porch ceiling exposes the gable hole',()=>{
+ const body={base:0,footprint:[[0,0],[8,0],[8,8],[0,8]],roof:{sections:[
+  {id:'control',kind:'gable',ridge:'y',rect:[0,0,8,8],plate:1,pitch:12,overhang:0}]}};
+ const screen=new THREE.BoxGeometry(8*ft,6*ft,.1*ft);
+ screen.translate(4*ft,3*ft,3*ft);
+ screen.userData={slot:{slot:'porch',role:'porch_ceiling'}};
+ try{
+  assert.deepEqual(frontGableGaps(body,{screen}),[],'projecting opaque ceiling screens the hole');
+  const gaps=frontGableGaps(body,{});
+  assert.ok(gaps.some(g=>g.section==='control'&&g.missed>0),'without ceiling the missing gable wall must fail');
+ }finally{screen.dispose();}
+});
+
 const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
 assert.deepEqual(problems,[]);
 for(const template of input.templates){
@@ -643,7 +656,7 @@ def main():
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} gable detail checks passed; {failed} failed')
     # Bungalow: six checks per fit plus the authored aperture survey.
-    assert passed + failed == 696, 'gable detail check count'
+    assert passed + failed == 716, 'gable detail check count'
     return code
 
 

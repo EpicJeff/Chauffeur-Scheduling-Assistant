@@ -457,7 +457,7 @@ def main():
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} coplanar checks passed; {failed} failed')
     # Bungalow: two checks at each of three fits.
-    assert passed + failed == 225, 'coplanar check count'
+    assert passed + failed == 231, 'coplanar check count'
     return code
 
 
