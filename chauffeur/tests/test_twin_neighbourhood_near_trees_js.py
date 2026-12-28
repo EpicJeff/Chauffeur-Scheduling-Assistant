@@ -107,11 +107,11 @@ await test('paused/failed builds keep cards; cancellation releases every owned r
  const source=fakeModel();let released=0;source.parts[0].geometry.addEventListener('dispose',()=>released++);source.parts[0].material.addEventListener('dispose',()=>released++);resolve(source);await pending.ready;assert.equal(released,2);assert.equal(pending.meshes.length,0);releaseCard(mesh);
 });
 await test('real yard models, all look triangles and assembled high/max sampler/attribute/brace limits',async()=>{
- for(let look=0;look<6;look++){
+ for(let look=0;look<9;look++){
   const start=performance.now(),source=await near.buildWoodModel(woods.WOOD_LOOKS[look]);
   console.log('NEAR_LOOK',woods.WOOD_LOOKS[look].id,source.triangles,'triangles',Math.round(performance.now()-start),'ms',JSON.stringify(source.options));assert.ok(source.triangles<=6250);assert.equal(source.parts.length,2);
   for(const tier of ['high','max'])for(const caster of ['point','spot']){
-   const {mesh,root}=cards(placements(near.NEAR_TREE_LIMITS[tier],()=>look));
+   const plants=placements(near.NEAR_TREE_LIMITS[tier],()=>look);if(look>=6)plants.shrubs=new Uint8Array(plants.count).fill(1);const {mesh,root}=cards(plants);
    // Each controller owns its geometry/materials; do not reuse disposed sources.
    const c=near.mountNearTrees(mesh,{tier,rect:[-10,-10,10,10],wait:async()=>{},buildModel:async()=>({parts:source.parts.map(p=>({geometry:p.geometry.clone(),material:p.material.clone()})),triangles:source.triangles})});await c.ready;
    const scene=new THREE.Scene(),renderer=new Renderer();scene.add(root);scene.environment=new THREE.Texture();renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFShadowMap;
@@ -130,6 +130,27 @@ await test('real yard models, all look triangles and assembled high/max sampler/
    c.dispose();releaseCard(mesh);
   }
   for(const p of source.parts){p.geometry.dispose();p.material.dispose();}
+ }
+});
+
+await test('shrubs have independent caps, two looks, swaps and release',async()=>{
+ for(const tier of ['low','medium','high','max']){
+  const plants=placements(120,i=>i<50?0:6+(i%3));plants.shrubs=Uint8Array.from({length:120},(_,i)=>i>=50?1:0);plants.offsets.forEach((v,i)=>{if(i%3===0)plants.offsets[i]=30+(i/3)%60;});
+  for(let i=50;i<120;i++)plants.heights[i]=3;
+  const {mesh,root}=cards(plants),original=mesh.instanceMatrix.array.slice(),c=near.mountNearTrees(mesh,{tier,rect:[-10,-10,10,10],wait:async()=>{},buildModel:async()=>fakeModel()});await c.ready;
+  const shrubIndices=c.candidates.filter(i=>mesh.userData.woodPlants.shrubs[i]),trees=c.candidates.filter(i=>!mesh.userData.woodPlants.shrubs[i]);
+  assert.ok(shrubIndices.length<=near.NEAR_SHRUB_LIMITS[tier]);assert.equal(trees.length,near.NEAR_TREE_LIMITS[tier]);
+  assert.ok(new Set(shrubIndices.map(i=>plants.looks[i])).size<=2);assert.ok(c.meshes.length<=3);
+  root.updateMatrixWorld(true);const camera=new THREE.PerspectiveCamera(38);camera.position.set(10,2,0);c.update(camera);const work=c.stats.checks;for(let i=0;i<20;i++)c.update(camera);assert.equal(c.stats.checks,work);
+  camera.position.set(1000,1000,1000);c.update(camera);if(shrubIndices.length)assert.ok(c.stats.swaps>0);
+  c.dispose();assert.deepEqual(mesh.instanceMatrix.array,original);releaseCard(mesh);
+ }
+});
+await test('all real near shrubs stay within 3000 triangles and four draws',async()=>{
+ for(const k of [6,7,8]){
+  const model=await near.buildWoodModel(woods.WOOD_LOOKS[k]);console.log('NEAR_SHRUB',woods.WOOD_LOOKS[k].id,model.triangles);
+  assert.ok(model.triangles<=3000);assert.ok(model.triangles*24<=72000);assert.ok(model.parts.length<=2);
+  for(const p of model.parts){p.geometry.dispose();p.material.dispose();}
  }
 });
 finish();

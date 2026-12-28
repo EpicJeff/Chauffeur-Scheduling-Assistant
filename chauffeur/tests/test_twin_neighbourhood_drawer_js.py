@@ -181,6 +181,30 @@ for(const outcome of ['save succeeds','save fails']){
  assert.match(node('woods-summary').textContent,/pine 100%/);assert.equal(reads.filter(r=>!r.path.includes('/style')).length,3,'one extra notice read');assert.equal(gets,5);reads[4].answer({mix:[{kit:'colonial',weight:1}],mix_source:'hand'});await turn();d.stop();
 }
 
+
+// Closing while a domain read overtakes a notice never starts a replay.
+{
+ const reads=[],d=mountNeighbourhoodDrawer({neighbourhood:null},{kitsLoader:async()=>({kits,problems:[]}),api:async path=>new Promise(resolve=>reads.push({path,answer:data=>resolve({ok:true,status:200,json:async()=>data})}))});
+ fire(document,'chf-twin-update');fire(window,'chf-settings-opened',{detail:{tab:'twin'}});assert.equal(reads.length,3);
+ shell.removeAttribute('data-open');reads[0].answer({woods_mix:W('oak')});reads[1].answer({status:'ready',missing:[]});reads[2].answer({mix:[]});for(let i=0;i<4;i++)await turn();assert.equal(reads.length,3,'closed drawer makes no replay read');d.stop();shell.setAttribute('data-open','true');
+}
+// Ten overlapping notices cost ten map reads and one style read, with no replay.
+{
+ const pending=[],d=mountNeighbourhoodDrawer({neighbourhood:null},{api:async path=>new Promise(resolve=>pending.push({path,answer:data=>resolve({ok:true,status:200,json:async()=>data})}))});
+ for(let i=0;i<10;i++)fire(document,'chf-twin-update');assert.equal(pending.length,10);
+ pending[9].answer({woods_mix:W('pine'),mix:[{kit:'ranch',weight:1}],mix_source:'hand'});await turn();assert.equal(pending.length,11);
+ for(let i=0;i<9;i++)pending[i].answer({woods_mix:W('oak')});pending[10].answer({mix:[]});for(let i=0;i<4;i++)await turn();assert.equal(pending.length,11,'newer notice already covers older answers');d.stop();
+}
+// A replay overtaken by a second save remains pending once more.
+{
+ const gets=[],puts=[],server={status:'ready',missing:[],woods_mix:W('pine')};
+ const d=mountNeighbourhoodDrawer({neighbourhood:null},{api:async(path,init)=>new Promise(resolve=>(init?puts:gets).push(data=>resolve({ok:true,status:200,json:async()=>data}))) });
+ fire(document,'chf-twin-update');click(node('woods-edit'));click(node('woods-save'));assert.equal(puts.length,1);
+ gets[0]({woods_mix:W('oak')});puts[0](server);for(let i=0;i<3;i++)await turn();assert.equal(gets.length,2,'first replay');
+ click(node('woods-edit'));click(node('woods-save'));assert.equal(puts.length,2);
+ gets[1]({woods_mix:W('oak')});puts[1](server);for(let i=0;i<3;i++)await turn();assert.equal(gets.length,3,'second save keeps replay pending');
+ gets[2]({...server,mix:[]});for(let i=0;i<3;i++)await turn();assert.equal(gets.length,4);gets[3]({mix:[]});await turn();d.stop();
+}
 console.log('PASS neighbourhood drawer');
 """
 

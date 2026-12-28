@@ -493,25 +493,16 @@ await check('colour lookup from a cancelled build is retired on the next success
  assert.equal(await replacement,true);assert.equal(disposed,1);
  assert.ok(v.group.children.every(o=>o.material!==unused));v.dispose();assert.equal(disposed,1);
 });
-await check('shrubs are one coloured instanced dome; house trees join woods and environment bindings reach library materials',async()=>{
+await check('shrubs and front trees share one woods draw; environment bindings reach library materials',async()=>{
  const d=fixture(),h=d.houses[7];h.shrubs=[[0,280,2],[5,280,1]];h.trees=[[0,300,16]];
  const v=mount(d);await v.ready;
- const shrubs=v.group.getObjectByName('neighbourhood-shrubs');assert.ok(shrubs.isInstancedMesh);assert.equal(shrubs.count,2);assert.ok(shrubs.instanceColor);
- const gp=shrubs.geometry.attributes.position,gn=shrubs.geometry.attributes.normal,gc=shrubs.geometry.attributes.color;
- assert.ok((shrubs.geometry.index?.count??gp.count)/3<=24);assert.ok(gp.count>=13);
- const heights=new Set();for(let i=0;i<gp.count;i++){
-  heights.add(gp.getY(i).toFixed(3));assert.ok(gp.getY(i)>=0&&gp.getY(i)<=.75001);
-  const expected=new THREE.Vector3(gp.getX(i),gp.getY(i)/(.75*.75),gp.getZ(i)).normalize();
-  assert.ok(expected.dot(new THREE.Vector3().fromBufferAttribute(gn,i))>.999);
-  for(let k=0;k<3;k++)assert.ok(Math.abs(gc.array[3*i+k]-(gp.getY(i)<.001?.75:1))<1e-6);
- }assert.equal(heights.size,3,'two rings and a cap');
- const mat=new THREE.Matrix4(),pos=new THREE.Vector3(),rot=new THREE.Quaternion(),sc=new THREE.Vector3();
- for(let i=0;i<shrubs.count;i++){
-  shrubs.getMatrixAt(i,mat);mat.decompose(pos,rot,sc);const r=i===0?2:1;
-  assert.ok(sc.x>=r*.85&&sc.x<=r*1.15&&sc.z>=r*.85&&sc.z<=r*1.15&&sc.y>=r*.9&&sc.y<=r*1.1);
-  assert.ok(Math.abs(rot.y)>.001,'seeded yaw');
- }
- assert.equal(shrubs.receiveShadow,true);assert.equal(shrubs.castShadow,false);
+ for(let i=0;i<500&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,10));
+ assert.equal(v.group.getObjectByName('neighbourhood-shrubs'),undefined);
+ const cards=v.group.getObjectByName('neighbourhood-woods');assert.ok(cards.isInstancedMesh);
+ const plants=cards.userData.woodPlants;assert.ok([...plants.shrubs].some(Boolean));
+ assert.equal(v.group.children.filter(o=>o.name==='neighbourhood-woods').length,1);
+ assert.ok(v.metrics.yardShrubs>0);assert.ok(v.metrics.yardTrees>0);
+ assert.equal(cards.geometry.index.count/3,4);
  const {installStageHaze}=await import(pathToFileURL(input.root+'/static/twin/sky/stage_haze.js').href);
  const {installCloudShadow}=await import(pathToFileURL(input.root+'/static/twin/sky/cloud_shadow.js').href);
  const {installWeatherSurface}=await import(pathToFileURL(input.root+'/static/twin/sky/weather_surface.js').href);
@@ -771,6 +762,8 @@ await check('a type-selection error recovers without leaving a kit retry pending
   assert.equal(await v.ready,true);assert.match(v.metrics.error,/transient type selection/);assert.equal(calls,kitLoads);
   assert.equal(await v.setStage({...stage,radius:451}),true);assert.equal(v.metrics.error,undefined);
   assert.ok(v.group.children.some(o=>o.isBatchedMesh));assert.equal(attempts,2);
+  for(let i=0;i<500&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,10));
+  assert.ok(v.group.getObjectByName('neighbourhood-woods'));
   const meshes=[...v.group.children];clock+=30001;
   assert.equal(await v.reload(),true);assert.equal(await v.setStage({...stage,radius:451}),true);
   assert.equal(calls,kitLoads);assert.equal(attempts,2,'successful type selection clears retry state');
@@ -1069,7 +1062,7 @@ await check('unattended atlas failure retries once with the clock, preserving gr
  const v=mount(fixture(),{isPaused:()=>paused,acquireWoods:()=>({ready:Promise.resolve(++asks===1?null:testAtlas),error:asks===1?'bad':null,release(){}})});
  try{await v.ready;await new Promise(r=>timeout(r,30));const ground=v.group.getObjectByName('neighbourhood-terrain');
  assert.equal(typeof retry,'function');paused=true;now+=30000;retry();await new Promise(r=>timeout(r,70));assert.equal(asks,1);
- paused=false;await new Promise(r=>timeout(r,180));assert.equal(asks,2);assert.ok(v.group.getObjectByName('neighbourhood-woods'));assert.equal(v.group.getObjectByName('neighbourhood-terrain'),ground);
+ paused=false;for(let i=0;i<500&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>timeout(r,10));assert.equal(asks,2);assert.ok(v.group.getObjectByName('neighbourhood-woods'));assert.equal(v.group.getObjectByName('neighbourhood-terrain'),ground);
  }finally{v.dispose();Date.now=clock;globalThis.setTimeout=timeout;}
 });
 
@@ -1126,6 +1119,35 @@ for(const mode of ['dispose','clear','success','fails again'])await check('autom
  }finally{v.dispose();Date.now=clock;globalThis.setTimeout=timeout;globalThis.clearTimeout=clear;}
 });
 
+
+// Non-empty yards exercise the same async ownership paths as woods, with the
+// actual fitted plan rather than the old shell's front-wall arrangement.
+for(const mode of ['typed','reuse woods edit','kits fail and retry','atlas held then superseded'])await check('yards follow displayed houses: '+mode,async()=>{
+ const p=structuredClone(plan);let d=fixture(),selected,failKit=mode==='kits fail and retry',resolveAtlas;
+ const h=house(0,-80,'gable',0,50,36);d.roads=[];h.shrubs=Array(8).fill([0,0,2]);h.trees=[[0,-165,20]];d.houses=[h];
+ globalThis.observeHouseTypes=(options,result)=>selected=result;
+ const v=mount(d,{plan:p,kit:input.kit,fetchData:async()=>d,fetchKitJson:async url=>{if(failKit)throw Error('yard kit offline');return JSON.parse(readFileSync(url,'utf8'));},...(mode==='atlas held then superseded'?{acquireWoods:()=>({ready:new Promise(r=>resolveAtlas=r),release(){}})}:{})});
+ const waitCards=async()=>{for(let i=0;i<1000&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,10));assert.ok(v.group.getObjectByName('neighbourhood-woods'));};
+ try{
+  assert.equal(await v.ready,true);
+  if(mode==='atlas held then superseded'){p.site.terraces=[{polygon:ring(0,0,4,4),height:2,blend:1}];await v.setStage(stage,{plan:p});resolveAtlas(testAtlas);}
+  await waitCards();
+  if(mode==='reuse woods edit'){const houses=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));d={...d,woods_mix:{pine:1,oak:0,ash:0,aspen:0,brush:0}};await v.reload();await waitCards();for(const o of houses)assert.ok(v.group.children.includes(o));}
+  if(mode==='kits fail and retry'){const clock=Date.now;Date.now=()=>clock()+31000;failKit=false;try{await v.reload();}finally{Date.now=clock;}await waitCards();}
+  const cards=v.group.getObjectByName('neighbourhood-woods'),plants=cards.userData.woodPlants;
+  const indices=Array.from({length:plants.count},(_,i)=>i).filter(i=>plants.shrubs[i]);assert.ok(indices.length);
+  const isTyped=v.group.children.some(o=>o.isBatchedMesh&&o.userData.instances.some(i=>i.house===h.id));assert.ok(isTyped);
+  const {yardPlants}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/yards.js').href);
+  const fit=selected.assign[h.id],type=selected.types.find(t=>t.id===fit.type),mix=v.woodsMix;
+  const expected=yardPlants({record:h,fit,type,aspects:testAtlas.aspects,mix,data:d,rect:[-30,-10,30,10],radiusFt:450,centre:[0,0]}).shrubs;
+  assert.equal(indices.length,expected.length);
+  for(const plant of expected)assert.ok(indices.some(i=>Math.hypot(plants.offsets[i*3]-plant.x,-plants.offsets[i*3+2]-plant.y)<1e-4),'cards use fitted yard coordinates');
+ }finally{v.dispose();delete globalThis.observeHouseTypes;}
+});
+await check('failed atlas clears its deadline when map disappears and returns within thirty seconds',async()=>{
+ let d=fixture(),asks=0;const v=mount(d,{fetchData:async()=>d,acquireWoods:()=>({ready:Promise.resolve(++asks===1?null:testAtlas),error:'offline',release(){}})});
+ try{await v.ready;await new Promise(r=>setTimeout(r,20));d={status:'none'};await v.reload();d=fixture();await v.reload();for(let i=0;i<500&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,10));assert.equal(asks,2);assert.ok(v.group.getObjectByName('neighbourhood-woods'));}finally{v.dispose();}
+});
 console.log(`${passed}/${passed+failed} passed`);if(failed)process.exit(1);
 """
 

@@ -8,6 +8,11 @@ import { TIERS } from '../twin_tiers.js';
 export const NEAR_TREE_FT=120;
 export const NEAR_TREE_LIMITS=Object.freeze({low:0,medium:0,high:24,max:40});
 export const NEAR_TREE_LOOKS=3;
+export const NEAR_SHRUB_LIMITS=Object.freeze({low:0,medium:0,high:24,max:40});
+export const NEAR_SHRUB_TRIANGLES=3000;
+// A shrub is shallow, so far less of it lies in its own shade than of a crown.
+export const NEAR_SHRUB_SHADE=Object.freeze({leaves:1,branches:.75});
+export const NEAR_SHRUB_LOOKS=2;
 export const NEAR_TREE_TRIANGLES=150000;
 // These models cast no shadows, so a crown never shades itself and renders about
 // three times brighter than its card. Measured in Chrome from above, the yard and
@@ -18,6 +23,12 @@ const MIN_FRAME_HEIGHT=2*120*FT*Math.tan(DEFAULT_FOV*Math.PI/360);
 // Model-only cost reductions. The atlas always uses WOOD_LOOKS unchanged.
 // Keep every branch/leaf type, seed and colour; reduce sections and leaf count.
 export function nearTreeOptions(look){
+  // Shrubs keep every branch level: dropping one leaves a bare sapling beside
+  // its full card. Fewer, larger leaves hold the same cover.
+  if(look.role==='yard'||look.role==='under'){
+    const [count,size]=look.id==='brush-2'?[7,look.options.leaves.size]:[3,4.2];
+    return {...look.options,branch:{...look.options?.branch,sections:{0:1,1:look.id==='brush-2'?2:1,2:1,3:1},segments:{0:3,1:3,2:3,3:3}},leaves:{...look.options?.leaves,count,size}};
+  }
   const count={'oak-large':2,'oak-medium':4,ash:3,aspen:5,'pine-large':6,'pine-medium':9}[look.id];
   return {...look.options,
     ...(look.id==='aspen'?{}:{branch:{sections:look.id==='oak-large'?{0:4,1:2,2:1,3:1}:{0:6,1:3,2:2,3:1}}}),
@@ -57,7 +68,7 @@ export async function buildWoodModel(look){
       await new Promise(r=>setTimeout(r,50));
     }
     const triangles=parts.reduce((n,p)=>n+(p.geometry.index?.count??p.geometry.attributes.position.count)/3,0);
-    if(parts.length>2||triangles>NEAR_TREE_TRIANGLES/NEAR_TREE_LIMITS.high)throw Error('Near tree exceeds model budget');
+    if(parts.length>2||triangles>(['under','yard'].includes(look.role)?NEAR_SHRUB_TRIANGLES:NEAR_TREE_TRIANGLES/NEAR_TREE_LIMITS.high))throw Error('Near tree exceeds model budget');
     return {parts,triangles,options};
   }catch(error){
     if(!parts.length)tree?.traverse(o=>{if(o.isMesh)parts.push({geometry:o.geometry,material:o.material});});
@@ -65,12 +76,12 @@ export async function buildWoodModel(look){
   }
 }
 
-export function nearTreeCandidates(plants,rect,tier){
-  const limit=NEAR_TREE_LIMITS[tier]||0;
+export function nearTreeCandidates(plants,rect,tier,shrubs=false){
+  const limit=(shrubs?NEAR_SHRUB_LIMITS:NEAR_TREE_LIMITS)[tier]||0;
   if(!limit||!rect)return [];
   const candidates=[];
   for(let i=0;i<plants.count;i++){
-    if(WOOD_LOOKS[plants.looks[i]].role==='under')continue;
+    if(shrubs?!plants.shrubs?.[i]:plants.shrubs?.[i]||['under','yard'].includes(WOOD_LOOKS[plants.looks[i]].role))continue;
     const x=plants.offsets[3*i],z=plants.offsets[3*i+2];
     const distance=Math.hypot(Math.max(rect[0]-x,0,x-rect[2]),Math.max(rect[1]-z,0,z-rect[3]));
     if(distance<=NEAR_TREE_FT)candidates.push({i,distance});
@@ -79,12 +90,12 @@ export function nearTreeCandidates(plants,rect,tier){
   const frequencies=new Map();
   for(const {i} of candidates){const k=plants.looks[i];frequencies.set(k,(frequencies.get(k)||0)+1);}
   // Stable sort preserves the nearest occurrence as the tie break.
-  const common=new Set([...frequencies].sort((a,b)=>b[1]-a[1]).slice(0,NEAR_TREE_LOOKS).map(([k])=>k));
+  const common=new Set([...frequencies].sort((a,b)=>b[1]-a[1]).slice(0,shrubs?NEAR_SHRUB_LOOKS:NEAR_TREE_LOOKS).map(([k])=>k));
   return candidates.filter(({i})=>common.has(plants.looks[i])).map(({i})=>i);
 }
 
 export function mountNearTrees(cards,{tier,rect,wait=()=>new Promise(r=>setTimeout(r,50)),canBuild=()=>true,buildModel=buildWoodModel,onChange=()=>{},tag=o=>o}={}){
-  const plants=cards.userData.woodPlants,candidates=nearTreeCandidates(plants,rect,tier),meshes=[],batches=[];
+  const plants=cards.userData.woodPlants,candidates=[...nearTreeCandidates(plants,rect,tier),...nearTreeCandidates(plants,rect,tier,true)],meshes=[],batches=[];
   const stats={checks:0,swaps:0,triangles:0,looks:[],errors:[]};
   const cardMatrices=cards.instanceMatrix.array.slice(),cameraMatrix=new Float64Array(16).fill(NaN),rootMatrix=new Float64Array(16).fill(NaN),cameraPose=new Float64Array(10).fill(NaN);
   const world=new Float64Array(candidates.length*3),heights=new Float64Array(candidates.length);
@@ -135,11 +146,13 @@ export function mountNearTrees(cards,{tier,rect,wait=()=>new Promise(r=>setTimeo
       for(const batch of batches)for(const entry of batch.entries){
         stats.checks++;const j=entry.j,height=heights[j];let want;
         if(camera.isOrthographicCamera){
-          const limit=Math.max(MIN_FRAME_HEIGHT,height/share)*(entry.near?1:1-HYSTERESIS);
+          const floor=plants.shrubs?.[entry.i]?60:120;
+          const limit=Math.max(MIN_FRAME_HEIGHT*floor/120,height/share)*(entry.near?1:1-HYSTERESIS);
           want=frame<limit;
         }else {
           const distance=Math.hypot(cm[12]-world[3*j],cm[13]-world[3*j+1],cm[14]-world[3*j+2])/zoom;
-          const limit=Math.max(120*FT,plantCardDistance(height,share,fov))*(entry.near?1:1-HYSTERESIS);
+          const floor=plants.shrubs?.[entry.i]?60:120;
+          const limit=Math.max(floor*FT,plantCardDistance(height,share,fov))*(entry.near?1:1-HYSTERESIS);
           want=distance<limit;
         }
         if(want!==entry.near)setNear(batch,entry,want);
@@ -180,7 +193,7 @@ export function mountNearTrees(cards,{tier,rect,wait=()=>new Promise(r=>setTimeo
           mesh.castShadow=false;mesh.receiveShadow=true;mesh.visible=false;
           // Draw before the cards behind them: halves the models' cost from the yard.
           mesh.renderOrder=-1;
-          const shade=NEAR_TREE_SHADE[part.material.name]??1;
+          const shade=(plants.shrubs?.[entries[0].i]?NEAR_SHRUB_SHADE:NEAR_TREE_SHADE)[part.material.name]??1;
           entries.forEach((e,slot)=>{mesh.setMatrixAt(slot,hidden);colour.setScalar(plants.tints[e.i]*shade);mesh.setColorAt(slot,colour);});
           // Hidden instances have no volume. Bound the entire possible draw once,
           // then restore the initial hidden matrices without recomputing per move.
