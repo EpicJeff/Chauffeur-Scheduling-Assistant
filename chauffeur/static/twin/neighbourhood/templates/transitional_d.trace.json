@@ -182,7 +182,7 @@
       "id": "upper",
       "outline": [
         [
-          14.4,
+          15.6,
           2
         ],
         [
@@ -212,6 +212,14 @@
         [
           14.4,
           16
+        ],
+        [
+          14.4,
+          2.5
+        ],
+        [
+          15.6,
+          2.5
         ]
       ],
       "elevation": 11.8,
@@ -239,6 +247,35 @@
       ],
       "elevation": 11.8,
       "ceiling": 12.5
+    },
+    {
+      "id": "upper-step",
+      "outline": [
+        [
+          14.4,
+          2
+        ],
+        [
+          15.6,
+          2
+        ],
+        [
+          15.6,
+          2.5
+        ],
+        [
+          14.4,
+          2.5
+        ]
+      ],
+      "elevation": 11.8,
+      "ceiling": 12.5,
+      "materials": {
+        "siding": {
+          "id": "board_and_batten",
+          "color": "#b2b2a8"
+        }
+      }
     }
   ],
   "wall_loops": [
@@ -372,6 +409,29 @@
         ]
       ],
       "height": 12.5
+    },
+    {
+      "id": "step",
+      "level": "upper-step",
+      "outline": [
+        [
+          14.4,
+          2
+        ],
+        [
+          15.6,
+          2
+        ],
+        [
+          15.6,
+          2.5
+        ],
+        [
+          14.4,
+          2.5
+        ]
+      ],
+      "height": 12.5
     }
   ],
   "wall_segments": {
@@ -477,7 +537,23 @@
         ],
         "exterior": true
       }
-    ]
+    ],
+    "upper-w2": [
+      {
+        "from": [
+          15.6,
+          2
+        ],
+        "to": [
+          24.5,
+          2
+        ],
+        "exterior": true
+      }
+    ],
+    "step-w1": [],
+    "step-w2": [],
+    "step-w3": []
   },
   "wall_heights": {},
   "wall_faces": {
@@ -552,6 +628,12 @@
         "id": "board_and_batten",
         "color": "#b2b2a8"
       }
+    },
+    "step-w0": {
+      "right": {
+        "id": "board_and_batten",
+        "color": "#b2b2a8"
+      }
     }
   },
   "porches": [
@@ -565,11 +647,11 @@
           -5.5
         ],
         [
-          14.8,
+          14.6,
           -5.5
         ],
         [
-          14.8,
+          14.6,
           3
         ],
         [
@@ -730,24 +812,35 @@
         -0.1,
         -4.3,
         14.3,
-        9.7
+        -0.25
       ],
       "plate": 11.9,
       "pitch": 4,
       "overhang": 1.2,
       "pitch_source": "photos",
-      "ridge": "x",
-      "porch": true
+      "ridge": "y",
+      "porch": true,
+      "ends": {
+        "y1": "gable"
+      },
+      "edges": [
+        {},
+        {},
+        {
+          "overhang_ft": 0
+        },
+        {}
+      ]
     },
     {
       "id": "garage-skirt",
       "level": "main",
       "kind": "hip",
       "rect": [
-        15.5,
+        14.65,
         0,
         34.8,
-        8.8
+        5.3
       ],
       "plate": 11.1125,
       "pitch": 4.5,
@@ -763,7 +856,13 @@
           "overhang_ft": 0
         }
       ],
-      "ridge": "x"
+      "ridge": "y",
+      "ends": {
+        "y1": "gable"
+      },
+      "pitches": {
+        "x0": 24
+      }
     }
   ],
   "openings": {
@@ -794,14 +893,14 @@
         "at": 10,
         "width": 16,
         "sill": 0,
-        "head": 7.5
+        "head": 8.6
       }
     ],
     "upper-w2": [
       {
         "id": "upper-middle",
         "kind": "window",
-        "at": 5.025,
+        "at": 3.825,
         "width": 3.29,
         "sill": 3.48,
         "head": 8.82,
@@ -1031,11 +1130,13 @@
     "Upper lap below sill bands uses split heights4.5 left,3.3 middle/right; band itself is existing storey split edge, no extra trim band field. Light upper boards are an accent.",
     "Unseen side and rear units derived by rule; garage corner ledger stone carrier turns1.6ft along right side.",
     "The tall bay has its own upper-level wall carrier back to y16, at the SAME 11.8ft floor elevation. It closes the attic side above the rising main roof; a combined perimeter alone left that attic side unsupported. The two upper outlines partition the floor without overlap.",
-    "Deck and garage floor0 on a1.2ft smooth concrete base, a two-riser landing at the authored7.2in riser; ground-1.2 replaces measured garage ground-.3 (lowered.9 for stairs). The16x7.5ft garage opening keeps its photo aspect; its casing head7.78 replaces measured8.4 (-.62ft), with no artificial sill above the garage floor.",
-    "Garage skirt is a4.5/12 hip, bearing x14.4..34.8, y0..8.8, plate11.1125 and overhang1.1: front eave10.7, right end35.9 versus36.1 measured. The front slope is one plane meeting middle wall y2 at11.8625 and right wall y4.4 at12.7625 except near the hipped end.",
+    "Garage skirt is a 4.5/12 hip, bearing x14.65..34.8, y0..5.3, plate 11.1125 and overhang 1.1: front eave 10.7, right end 35.9 versus 36.1 measured. The front slope is one plane meeting middle wall y2 at 11.8625 and right wall y4.4 at 12.7625 except near the hipped right end. A closed gable end at y5.3 stops the side return .9 ft behind the right upper wall.",
     "Main ceiling and entry-wall carrier11.0, upper floor11.8: a.8ft floor band closes the recessed wall under the cantilever. The door transom casing top10.98 just clears this ceiling.",
-    "The garage skirt bearing starts atx15.5 with zero left overhang, where the porch eave ends, so it cannot remove the roof over the garage left pier. The porch coversx14.4..15.5. Garage wall carriers14.5 reach the surviving roofs; all visible tops are roof-clipped.",
+    "The garage skirt runs behind the porch eave to the outer face of the tall bay wall at x14.65, as in the photo; a steep 24/12 end within 1 ft of that wall closes it. Garage wall carriers 14.5 reach the surviving roofs; all visible tops are roof-clipped. The porch deck ends at x14.6, clear of the skirt, so the porch beams take their height from the porch roof alone.",
     "The two main hips share the tall roof carrier; upper wall carriers24.3 reach the surviving high roof at the front step rather than stopping below the removed low slab. Their actual eaves remain22.0 and23.9 as measured.",
+    "Garage floor lowered1.1 ft within the existing room, leaving0.1ft above flat grade; opening head8.6 above lowered floor preserves measured world z7.5 and width16. Porch stays on its1.2ft base.",
+    "Porch rear boundary shortened with a closed gable end: original front and side planes, front eave and wall contact retained; the side return stops within1.25ft of its front wall.",
+    "The middle bay wall under the tall eave (x14.4..15.6) is its own short carrier with the pale board and batten as body finish, so its cut end matches the faces beside it.",
     "Derived opening derived-service-garage-w1-1 on garage-w1-1: rule, not photo evidence.",
     "Derived opening derived-patio-rear-w2 on rear-w2: rule, not photo evidence.",
     "Derived opening derived-main-w3-1 on main-w3: rule, not photo evidence.",
@@ -1057,7 +1158,8 @@
   "omissions": [
     "Garage right-column frosted lites: existing garage styles offer top-row lites only.",
     "Exterior lamps, address numerals, street slope, neighbouring buildings and planting.",
-    "Porch and stair rails use the existing pickets with photo charcoal accent; small decorative rings are omitted."
+    "Porch and stair rails use the existing pickets with photo charcoal accent; small decorative rings are omitted.",
+    "Black porch rails are authored and listed accents, but the existing porch-sides materialSlot path does not carry accent metadata into street batches; no generator feature added."
   ],
   "class": "L",
   "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
@@ -1066,7 +1168,8 @@
     "garage-w0-1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "garage-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "garage-w3-1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
-    "upper-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit."
+    "upper-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
+    "step-w0": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit."
   },
   "rooms": [
     {
@@ -1090,7 +1193,8 @@
           14.4,
           22
         ]
-      ]
+      ],
+      "floor_offset_ft": -1.1
     }
   ],
   "cladding_split": {
@@ -1159,6 +1263,13 @@
     },
     "tall-w3": {
       "height_ft": 4.5,
+      "material": {
+        "id": "lap_siding_smooth",
+        "color": "#76857e"
+      }
+    },
+    "step-w0": {
+      "height_ft": 3.3,
       "material": {
         "id": "lap_siding_smooth",
         "color": "#76857e"

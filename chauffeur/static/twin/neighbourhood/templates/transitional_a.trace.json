@@ -138,6 +138,10 @@
     "door": {
       "id": "painted_trim",
       "color": "#d4b82e"
+    },
+    "garage_door": {
+      "id": "painted_trim",
+      "color": "#e8e9e4"
     }
   },
   "foundation": {
@@ -241,6 +245,29 @@
       ],
       "elevation": 10,
       "ceiling": 9.3
+    },
+    {
+      "id": "upper-middle",
+      "elevation": 10,
+      "ceiling": 11.6,
+      "outline": [
+        [
+          12.3,
+          -0.7
+        ],
+        [
+          29.5,
+          -0.7
+        ],
+        [
+          29.5,
+          34
+        ],
+        [
+          12.3,
+          34
+        ]
+      ]
     }
   ],
   "wall_loops": [
@@ -344,6 +371,29 @@
         ]
       ],
       "height": 8.5
+    },
+    {
+      "id": "upper-middle",
+      "level": "upper-middle",
+      "outline": [
+        [
+          12.3,
+          -0.7
+        ],
+        [
+          29.5,
+          -0.7
+        ],
+        [
+          29.5,
+          34
+        ],
+        [
+          12.3,
+          34
+        ]
+      ],
+      "height": 11.291667
     }
   ],
   "wall_segments": {
@@ -371,12 +421,38 @@
         "exterior": true
       }
     ],
-    "garage-w0": []
+    "garage-w0": [],
+    "upper-w1": [],
+    "upper-w2": [],
+    "upper-w3": [],
+    "upper-middle-w2": [],
+    "upper-middle-w1": [
+      {
+        "from": [
+          29.5,
+          -0.7
+        ],
+        "to": [
+          29.5,
+          17
+        ],
+        "exterior": true
+      },
+      {
+        "from": [
+          29.5,
+          17
+        ],
+        "to": [
+          29.5,
+          34
+        ],
+        "exterior": true
+      }
+    ]
   },
   "wall_heights": {
-    "upper-w1": 11.291667,
-    "upper-w2": 11.6,
-    "upper-w3": 11.291667
+    "upper-middle-w0": 11.6
   },
   "wall_faces": {
     "main-w1": {
@@ -397,19 +473,25 @@
         "color": "#26384f"
       }
     },
-    "upper-w1": {
+    "upper-middle-w1": {
       "right": {
         "id": "board_and_batten",
         "color": "#26384f"
       }
     },
-    "upper-w2": {
+    "upper-middle-w3": {
       "right": {
         "id": "board_and_batten",
         "color": "#26384f"
       }
     },
-    "upper-w3": {
+    "upper-middle-w0": {
+      "right": {
+        "id": "board_and_batten",
+        "color": "#26384f"
+      }
+    },
+    "upper-middle-w1-1": {
       "right": {
         "id": "board_and_batten",
         "color": "#26384f"
@@ -515,7 +597,7 @@
   "roof_sections": [
     {
       "id": "main-gable",
-      "level": "upper",
+      "level": "upper-middle",
       "kind": "gable",
       "rect": [
         0,
@@ -531,7 +613,7 @@
     },
     {
       "id": "middle-cross",
-      "level": "upper",
+      "level": "upper-middle",
       "kind": "gable",
       "rect": [
         12.3,
@@ -559,14 +641,25 @@
         -0.8,
         -6.7,
         42.1,
-        6.7
+        0.9
       ],
-      "plate": 10.75,
+      "plate": 11.65,
       "pitch": 2.8,
       "overhang": 1.5,
       "pitch_source": "photos",
-      "ridge": "x",
-      "porch": true
+      "ridge": "y",
+      "porch": true,
+      "ends": {
+        "y1": "gable"
+      },
+      "edges": [
+        {},
+        {},
+        {
+          "overhang_ft": 0
+        },
+        {}
+      ]
     },
     {
       "id": "rear-shed",
@@ -676,17 +769,6 @@
         "window_type": "double_hung"
       }
     ],
-    "upper-w2": [
-      {
-        "id": "upper-middle",
-        "kind": "window",
-        "at": 8.3,
-        "width": 4.04,
-        "sill": 3.63,
-        "head": 11.47,
-        "window_type": "double_hung"
-      }
-    ],
     "upper-w4": [
       {
         "id": "upper-right",
@@ -762,7 +844,7 @@
         "sill": 5.13,
         "head": 8.12,
         "window_type": "double_hung",
-        "at": 11.037500000000001,
+        "at": 5.075000000000001,
         "id": "derived-main-w5-1",
         "derived": "rule"
       },
@@ -772,8 +854,18 @@
         "sill": 5.13,
         "head": 8.12,
         "window_type": "double_hung",
-        "at": 22.9625,
+        "at": 17.0,
         "id": "derived-main-w5-2",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.05,
+        "sill": 5.13,
+        "head": 8.12,
+        "window_type": "double_hung",
+        "at": 28.924999999999997,
+        "id": "derived-main-w5-3",
         "derived": "rule"
       }
     ],
@@ -784,7 +876,7 @@
         "sill": 4.03,
         "head": 7.02,
         "window_type": "double_hung",
-        "at": 11.037500000000001,
+        "at": 5.075000000000001,
         "id": "derived-upper-w5-1",
         "derived": "rule"
       },
@@ -794,8 +886,18 @@
         "sill": 4.03,
         "head": 7.02,
         "window_type": "double_hung",
-        "at": 22.9625,
+        "at": 17.0,
         "id": "derived-upper-w5-2",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.05,
+        "sill": 4.03,
+        "head": 7.02,
+        "window_type": "double_hung",
+        "at": 28.924999999999997,
+        "id": "derived-upper-w5-3",
         "derived": "rule"
       }
     ],
@@ -806,7 +908,7 @@
         "sill": 5.13,
         "head": 8.12,
         "window_type": "double_hung",
-        "at": 11.037500000000001,
+        "at": 5.075000000000001,
         "id": "derived-main-w7-1",
         "derived": "rule"
       },
@@ -816,8 +918,18 @@
         "sill": 5.13,
         "head": 8.12,
         "window_type": "double_hung",
-        "at": 22.9625,
+        "at": 17.0,
         "id": "derived-main-w7-2",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.05,
+        "sill": 5.13,
+        "head": 8.12,
+        "window_type": "double_hung",
+        "at": 28.924999999999997,
+        "id": "derived-main-w7-3",
         "derived": "rule"
       }
     ],
@@ -828,7 +940,7 @@
         "sill": 4.03,
         "head": 7.02,
         "window_type": "double_hung",
-        "at": 11.037500000000001,
+        "at": 5.075000000000001,
         "id": "derived-upper-w7-1",
         "derived": "rule"
       },
@@ -838,8 +950,18 @@
         "sill": 4.03,
         "head": 7.02,
         "window_type": "double_hung",
-        "at": 22.9625,
+        "at": 17.0,
         "id": "derived-upper-w7-2",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.05,
+        "sill": 4.03,
+        "head": 7.02,
+        "window_type": "double_hung",
+        "at": 28.924999999999997,
+        "id": "derived-upper-w7-3",
         "derived": "rule"
       }
     ],
@@ -864,26 +986,45 @@
         "id": "derived-upper-w6-2",
         "derived": "rule"
       }
+    ],
+    "cheek-w1": [],
+    "cheek-w3": [],
+    "upper-middle-w0": [
+      {
+        "id": "upper-middle",
+        "kind": "window",
+        "at": 8.3,
+        "width": 4.04,
+        "sill": 3.63,
+        "head": 11.47,
+        "window_type": "double_hung"
+      }
     ]
   },
   "estimates": [
     "Photo width40.8 versus matched outline44.1; fixed width preserves rigid full-width porch. Right recess omitted as permitted.",
     "Main plate19.3 pitch4.023529 ridge y17 z25.0 and front edge18.8976; middle bearing x12.3..29.5 plate21.291667 pitch9.5 ridge x20.9 z28.1 (measured x20.55); runs through to rear y34.",
-    "Porch plate10.75 pitch2.8 edge10.4 (measured11.3), wall contact12.3133 (measured13.3): lowered .9 ft to retain a foot under upper-middle glazing. Middle bank casing head9.55 versus10 measured clears the generated ceiling.",
     "Main floor0 upper10 grade-1.5. Rear x18..40.8 y34..57, rearward shed plate8 pitch2 and 16x7 door estimated from alley outline.",
     "Sides and rear derived by rule. Smooth lap flanks, board-and-batten centre both storeys; transoms approximated by double-hung bars; quarter-lite door is nearest style.",
     "Depth elastic41..50; max_stretch .1559 retains positive rear elastic zone and rigid front.",
     "Small left units use 2.05 ft apertures (casing2.61 versus measured2.45/2.50) so the side-window rule has a single unit at least2 ft wide; +.11 to .16 ft outer-width estimate.",
+    "The middle block has its own ring of upper-storey wall carriers at x12.3 and 29.5 and y-.7, on the level its roof bears on, clipped by the roof envelope; roof ridges, pitches and eaves stay measured. The right side is split at y17, inside the attic, so that no batten straddles the rear valley.",
+    "Porch restored .9ft: plate11.65, front edge11.3, middle wall contact13.05 and flank contact13.2133; minimum casing sill13.35 leaves .30ft exposed wall. Closed rear gable at y.9, zero rear overhang, retains front plane and45-degree street hips.",
+    "Porch rear boundary shortened with a closed gable end: original front and side planes, front eave and wall contact retained; the side return stops within1.25ft of its front wall.",
     "Derived opening derived-service-garage-w1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-patio-main-w6-1 on main-w6-1: rule, not photo evidence.",
     "Derived opening derived-main-w5-1 on main-w5: rule, not photo evidence.",
     "Derived opening derived-main-w5-2 on main-w5: rule, not photo evidence.",
+    "Derived opening derived-main-w5-3 on main-w5: rule, not photo evidence.",
     "Derived opening derived-upper-w5-1 on upper-w5: rule, not photo evidence.",
     "Derived opening derived-upper-w5-2 on upper-w5: rule, not photo evidence.",
+    "Derived opening derived-upper-w5-3 on upper-w5: rule, not photo evidence.",
     "Derived opening derived-main-w7-1 on main-w7: rule, not photo evidence.",
     "Derived opening derived-main-w7-2 on main-w7: rule, not photo evidence.",
+    "Derived opening derived-main-w7-3 on main-w7: rule, not photo evidence.",
     "Derived opening derived-upper-w7-1 on upper-w7: rule, not photo evidence.",
     "Derived opening derived-upper-w7-2 on upper-w7: rule, not photo evidence.",
+    "Derived opening derived-upper-w7-3 on upper-w7: rule, not photo evidence.",
     "Derived opening derived-upper-w6-1 on upper-w6: rule, not photo evidence.",
     "Derived opening derived-upper-w6-2 on upper-w6: rule, not photo evidence.",
     "Derived opening derived-garage-w1-1 on garage-w1: rule, not photo evidence.",
@@ -902,7 +1043,17 @@
     "main-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "main-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "main-w6-1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 18.00 ft).",
-    "upper-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
-    "upper-w3": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit."
+    "derived-upper-middle-w1-1": "This wall lies inside the main upper floor; only the short joint above the main roof is exposed, without photographed openings.",
+    "derived-upper-middle-w1-1-1": "This wall lies inside the main upper floor; only the short joint above the main roof is exposed, without photographed openings.",
+    "derived-upper-middle-w3-1": "This wall lies inside the main upper floor; only the short joint above the main roof is exposed, without photographed openings.",
+    "derived-upper-middle-w3-2": "This wall lies inside the main upper floor; only the short joint above the main roof is exposed, without photographed openings.",
+    "derived-upper-middle-w3-3": "This wall lies inside the main upper floor; only the short joint above the main roof is exposed, without photographed openings."
+  },
+  "omit_derived_windows": {
+    "derived-upper-middle-w3-1": "This wall lies inside the main upper floor; only the short joint above the main roof is exposed, without photographed openings.",
+    "derived-upper-middle-w3-2": "This wall lies inside the main upper floor; only the short joint above the main roof is exposed, without photographed openings.",
+    "derived-upper-middle-w3-3": "This wall lies inside the main upper floor; only the short joint above the main roof is exposed, without photographed openings.",
+    "derived-upper-middle-w1-1": "This wall lies inside the main upper floor; only the short joint above the main roof is exposed, without photographed openings.",
+    "derived-upper-middle-w1-1-1": "This wall lies inside the main upper floor; only the short joint above the main roof is exposed, without photographed openings."
   }
 }

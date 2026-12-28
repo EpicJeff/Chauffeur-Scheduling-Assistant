@@ -8,6 +8,24 @@ DRIVER = LOADER + r"""
 const THREE=await import('three');
 const {createTypeBatches,textureUnits,materialAliases}=await import(file('static/twin/neighbourhood/batch.js'));
 const {tint}=await import(file('static/twin/neighbourhood/houses.js'));
+
+// Detailed, unmapped finishes use the requested linear colour, including
+// a pending map and the flat fallback after a failed texture load.
+for(const [id,slot,finish] of [['board_and_batten','cladding','#26384f'],['painted_trim','door','#303536']]){
+ const material=new THREE.MeshStandardMaterial({color:'#e8e9e4'}),g=new THREE.BoxGeometry();
+ const row={type:'flat',position:[0,0],rotation:0,scale:[1,1],mirror:false,palette:{wall:finish,door:finish}};
+ const b=createTypeBatches({assign:{flat:row},records:[{id:'flat',outline:[[0,0],[1,0],[1,1]]}],height:()=>0,
+  materialFor:()=>({material,colour:'#e8e9e4',meanColor:'#aaaaaa'})});
+ b.add({id:'flat'},{source:{flat:g},slots:{flat:{id,slot}},dispose(){g.dispose();}});
+ const [mesh]=b.meshes,draws=b.meshes.length;
+ for(const event of [null,'texturesattached']){
+  if(event)material.dispatchEvent({type:event});
+  const effective=mesh.getColorAt(0,new THREE.Color()).multiply(material.color).toArray(),target=new THREE.Color(finish).toArray();
+  assert.ok(effective.every((v,i)=>Math.abs(v-target[i])<1e-6),id+' exact flat finish');
+  assert.equal(b.meshes.length,draws);assert.equal(textureUnits(material),3);
+ }
+ b.dispose();material.dispose();
+}
 const source={},slots={};
 for(const id of ['brick','plaster']){
  const key='cladding:'+id;source[key]=new THREE.BoxGeometry(4,3,2).translate(.75,0,0);slots[key]={slot:'cladding',id,role:'siding'};
@@ -29,7 +47,7 @@ for(const attachedFirst of [true,false]){
  const check=(reference,mapped)=>{
   assert.equal(batches.meshes[0],mesh);assert.equal(mesh.instanceCount,count);
   const actual=new THREE.Color();mesh.getColorAt(0,actual);
-  const expected=tint(assign.a.palette.wall,reference,mapped,mapped?material.color.toArray():null);
+  const expected=tint(assign.a.palette.wall,reference,mapped,mapped?material.color.toArray():null,true);
   assert.ok(actual.toArray().every((v,i)=>Math.abs(v-expected[i])<1e-6));
  };
  check(attachedFirst?mean:flat,attachedFirst);
@@ -61,7 +79,7 @@ for(const attachedFirst of [true,false]){
    const lot=assign[mesh.userData.instances[i].house].palette.wall;
    close(floor.toArray(),[1,1,1]);
    close(floor.multiply(material.color).toArray(),tint(base));
-   close(post.toArray(),tint(lot,mapped?mean:swatch,mapped,mapped?material.color.toArray():null));
+   close(post.toArray(),tint(lot,mapped?mean:swatch,mapped,mapped?material.color.toArray():null,true));
   }
  };
  check(swatch,false);
@@ -84,7 +102,7 @@ for(const mesh of batches.meshes){
   const f=assign[house],m=new THREE.Matrix4();mesh.getMatrixAt(id,m);
   const expected=new THREE.Matrix4().compose(new THREE.Vector3(f.position[0],3,-f.position[1]),new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),f.rotation),new THREE.Vector3(f.scale[0]/.3048,1/.3048,f.scale[1]/.3048));
   assert.ok(m.elements.every((v,i)=>Math.abs(v-expected.elements[i])<1e-4));assert.ok(m.determinant()>0,'reflection is baked so all instance windings agree');
-  const colour=new THREE.Color();mesh.getColorAt(id,colour);const c=tint(f.palette.wall,'#aabbcc');assert.ok(colour.toArray().every((v,i)=>Math.abs(v-c[i])<1e-5));
+  const colour=new THREE.Color();mesh.getColorAt(id,colour);const c=tint(f.palette.wall,'#aabbcc',false,null,true);assert.ok(colour.toArray().every((v,i)=>Math.abs(v-c[i])<1e-5));
   // Ray from the outside toward the transformed +X face; FrontSide must hit,
   // including the reflected geometry (whose +X face came from source -X).
   const centre=new THREE.Vector3().applyMatrix4(m),direction=new THREE.Vector3(1,0,0).transformDirection(m);
@@ -130,7 +148,7 @@ console.log('ok authored brick actual batch colours and unchanged three-map text
 const accent='#363638',reference='#eeeeee',accentSlots=['cladding','trim','door','garage','porch'];
 const accentAssign={a:assign.a,b:assign.b};
 for(const aliased of [false,true]){
- const source={},slots={};let released=0;
+const source={},slots={};let released=0;
  const add=(key,slot,id,accent)=> {
   source[key]=new THREE.BoxGeometry(4,3,2).translate(accent?.75:0,0,0);
   source[key].addEventListener('dispose',()=>released++);

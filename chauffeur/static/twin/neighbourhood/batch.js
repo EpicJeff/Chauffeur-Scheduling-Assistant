@@ -127,7 +127,7 @@ export function createTypeBatches({assign,records,height,materialFor,aliases=new
               const paint=()=>{
                 const rgb=descriptor.accent
                   ?accentTint(descriptor.accent,entry.colour,baked.slots[key].id,house,type.accentJitter??0,entry.materialTint)
-                  :finishTint(f.palette[paletteKey],entry.colour,descriptor.id,house,entry.mapped,entry.materialTint);
+                  :finishTint(f.palette[paletteKey],entry.colour,descriptor.id,house,entry.mapped,entry.materialTint,true);
                 mesh.setColorAt(id,new THREE.Color().fromArray(rgb));
               };
               paint();

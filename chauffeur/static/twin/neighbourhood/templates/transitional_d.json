@@ -79,6 +79,14 @@
     [
       "buildings",
       0,
+      "levels",
+      3,
+      "materials",
+      "siding"
+    ],
+    [
+      "buildings",
+      0,
       "walls",
       4,
       "faces",
@@ -169,6 +177,14 @@
       0,
       "walls",
       21,
+      "faces",
+      "right"
+    ],
+    [
+      "buildings",
+      0,
+      "walls",
+      22,
       "faces",
       "right"
     ],
@@ -362,7 +378,7 @@
             "ceiling": 12.5,
             "outline": [
               [
-                -3.0,
+                -1.8,
                 -21.25
               ],
               [
@@ -392,6 +408,14 @@
               [
                 -3.0,
                 -7.25
+              ],
+              [
+                -3.0,
+                -20.75
+              ],
+              [
+                -1.8,
+                -20.75
               ]
             ]
           },
@@ -415,6 +439,35 @@
               [
                 -17.4,
                 -7.25
+              ]
+            ]
+          },
+          {
+            "id": "upper-step",
+            "elevation": 11.8,
+            "ceiling": 12.5,
+            "materials": {
+              "siding": {
+                "id": "board_and_batten",
+                "color": "#b2b2a8"
+              }
+            },
+            "outline": [
+              [
+                -3.0,
+                -21.25
+              ],
+              [
+                -1.8,
+                -21.25
+              ],
+              [
+                -1.8,
+                -20.75
+              ],
+              [
+                -3.0,
+                -20.75
               ]
             ]
           }
@@ -832,7 +885,7 @@
             "id": "upper-w2",
             "level": "upper",
             "from": [
-              -3.0,
+              -1.8,
               -21.25
             ],
             "to": [
@@ -857,7 +910,7 @@
             },
             "footprint": [
               [
-                -3.0,
+                -1.8,
                 -21.0
               ],
               [
@@ -869,7 +922,7 @@
                 -21.5
               ],
               [
-                -3.0,
+                -1.8,
                 -21.5
               ]
             ]
@@ -1287,6 +1340,52 @@
                 -7.0
               ]
             ]
+          },
+          {
+            "id": "step-w0",
+            "level": "upper-step",
+            "from": [
+              -3.0,
+              -21.25
+            ],
+            "to": [
+              -1.8,
+              -21.25
+            ],
+            "height": 12.5,
+            "thickness": 0.5,
+            "exterior": true,
+            "cladding_split": {
+              "height_ft": 3.3,
+              "material": {
+                "id": "lap_siding_smooth",
+                "color": "#76857e"
+              }
+            },
+            "faces": {
+              "right": {
+                "id": "board_and_batten",
+                "color": "#b2b2a8"
+              }
+            },
+            "footprint": [
+              [
+                -3.0,
+                -21.0
+              ],
+              [
+                -1.8,
+                -21.0
+              ],
+              [
+                -1.8,
+                -21.5
+              ],
+              [
+                -3.0,
+                -21.5
+              ]
+            ]
           }
         ],
         "openings": [
@@ -1316,13 +1415,13 @@
             "at": 10,
             "width": 16,
             "sill": 0,
-            "head": 7.5,
+            "head": 8.6,
             "wall": "garage-w0"
           },
           {
             "id": "upper-middle",
             "kind": "window",
-            "at": 5.025,
+            "at": 3.825,
             "width": 3.29,
             "sill": 3.48,
             "head": 8.82,
@@ -1549,11 +1648,11 @@
                 -28.75
               ],
               [
-                -2.6,
+                -2.8,
                 -28.75
               ],
               [
-                -2.6,
+                -2.8,
                 -20.25
               ],
               [
@@ -1718,24 +1817,35 @@
                 -17.5,
                 -27.55,
                 -3.1,
-                -13.55
+                -23.5
               ],
               "plate": 11.9,
               "pitch": 4,
               "overhang": 1.2,
               "pitch_source": "photos",
-              "ridge": "x",
-              "porch": true
+              "ridge": "y",
+              "porch": true,
+              "edges": [
+                {},
+                {},
+                {
+                  "overhang_ft": 0
+                },
+                {}
+              ],
+              "ends": {
+                "y1": "gable"
+              }
             },
             {
               "id": "garage-skirt",
               "level": "main",
               "kind": "hip",
               "rect": [
-                -1.9,
+                -2.75,
                 -23.25,
                 17.4,
-                -14.45
+                -17.95
               ],
               "plate": 11.1125,
               "pitch": 4.5,
@@ -1751,7 +1861,13 @@
                   "overhang_ft": 0
                 }
               ],
-              "ridge": "x"
+              "ridge": "y",
+              "ends": {
+                "y1": "gable"
+              },
+              "pitches": {
+                "x0": 24
+              }
             }
           ],
           "extensions": []
@@ -1790,7 +1906,7 @@
                 -1.25
               ]
             ],
-            "floor_offset_ft": 0
+            "floor_offset_ft": -1.1
           }
         ],
         "stairs": [],

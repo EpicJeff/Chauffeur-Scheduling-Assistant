@@ -8,12 +8,14 @@ import { jitter } from './kit.js';
 const EPS=1e-7;
 const linear=n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4;
 const colour=hex=>[1,3,5].map(i=>linear(parseInt(hex.slice(i,i+2),16)/255));
-export function tint(finishHex,materialHex=null,mapped=false,materialTint=null) {
+export function tint(finishHex,materialHex=null,mapped=false,materialTint=null,detailed=false) {
   const finish=colour(finishHex);
   if(!materialHex)return finish;
   const base=colour(materialHex);
   const ratios=finish.map((v,i)=>v/Math.max(1e-9,base[i]));
-  if(!mapped)return ratios.map(v=>Math.max(.6,Math.min(1.4,v)));
+  // Detailed batches paint flat swatches directly; shell callers retain their
+  // bounded correction. The mapped path below is shared and unchanged.
+  if(!mapped)return detailed?ratios:ratios.map(v=>Math.max(.6,Math.min(1.4,v)));
   // Limit the map correction as a whole, then compensate for the material's
   // own tint. Black stays black because it has no hue to scale.
   const peak=Math.max(...ratios);
@@ -65,9 +67,9 @@ function hash(text){let h=2166136261;for(const c of text){h^=c.charCodeAt(0);h=M
 function random(seed){let h=hash(seed);h=Math.imul(h^(h>>>16),0x85ebca6b);h=Math.imul(h^(h>>>13),0xc2b2ae35);return ((h^(h>>>16))>>>0)/4294967296;}
 // Unpainted brick keeps its authored hue, including in the instance colour
 // texture. A seeded, linear value multiply is bounded to +/-6% per house.
-export function finishTint(finish,reference,id,seed,mapped=false,materialTint=null) {
+export function finishTint(finish,reference,id,seed,mapped=false,materialTint=null,detailed=false) {
   if(UNTINTED_MATERIALS.includes(id))return Array(3).fill(.94+.12*random(seed+':material-value'));
-  return tint(finish,reference,mapped,materialTint);
+  return tint(finish,reference,mapped,materialTint,detailed);
 }
 export function accentTint(finish,reference,id,seed,amount,materialTint=null) {
   if(UNTINTED_MATERIALS.includes(id))return finishTint(finish,reference,id,seed);
