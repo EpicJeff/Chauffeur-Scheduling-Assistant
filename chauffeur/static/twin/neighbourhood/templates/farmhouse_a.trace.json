@@ -423,24 +423,24 @@
       "kind": "gable",
       "rect": [
         7.2,
-        4.618,
+        5.128,
         23.05,
-        15.382
+        14.872
       ],
-      "plate": 14.933,
+      "plate": 15.4005,
       "pitch": 11,
       "ridge": "x",
       "overhang": 1.1,
       "pitch_source": "photos",
       "edges": [
         {
-          "overhang_ft": 0.3
+          "overhang_ft": 0.81
         },
         {
           "overhang_ft": 1
         },
         {
-          "overhang_ft": 0.3
+          "overhang_ft": 0.81
         },
         {
           "overhang_ft": 0
@@ -610,7 +610,7 @@
     "Right upper side window sized by eye, mostly hidden by a tree in the photo; unseen left/rear openings derived by rule.",
     "Red-brick foundation retained at full 3.05 ft; below-floor siding and the white board omitted.",
     "Rear one-storey roof is estimated at plate8.8/ridge13.341667. White storey band is retained on the photographed front and side faces; the unseen rear rim uses the rear wing yellow siding so its opposing wall end cap and rim have the same finish. No exposed differently-finished faces share a plane.",
-    "Wing roof in two parts on one ridge, y10 z19.867, pitch 11: the left part sweeps from the front eave (y-1.1 z9.69) over the porch and stops at x7.2 as in the photo; the right part is a gable standing on the tall block eave height, since its front rake is hidden by a tree.",
+    "Wing roof in two parts on one ridge, y10 z19.867, pitch 11: the left part sweeps from the front eave (y-1.1 z9.69) over the porch and stops at x7.2 as in the photo; the right part is a gable whose bearing lines sit where it meets the tall roof, since its front rake is hidden by a tree. Its siding runs unbroken from the storey band to the peak, with no eave strip across the foot: an estimate, not visible in the photo.",
     "White storey band: .8 ft rim z8.5 to 9.3 plus .5 ft of trim cladding, z8.5 to 9.8 (measured 8.35 to 8.8); diagonal corner soffits at z8.5.",
     "Derived opening derived-patio-main-w5 on main-w5: rule, not photo evidence.",
     "Derived opening derived-main-w4-1 on main-w4: rule, not photo evidence.",

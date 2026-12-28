@@ -991,24 +991,24 @@
               "kind": "gable",
               "rect": [
                 -4.325,
-                -20.832,
+                -20.322,
                 11.525,
-                -10.068
+                -10.578
               ],
-              "plate": 14.933,
+              "plate": 15.4005,
               "pitch": 11,
               "ridge": "x",
               "overhang": 1.1,
               "pitch_source": "photos",
               "edges": [
                 {
-                  "overhang_ft": 0.3
+                  "overhang_ft": 0.81
                 },
                 {
                   "overhang_ft": 1
                 },
                 {
-                  "overhang_ft": 0.3
+                  "overhang_ft": 0.81
                 },
                 {
                   "overhang_ft": 0
@@ -1077,7 +1077,7 @@
       }
     }
   },
-  "size": 10403,
+  "size": 10406,
   "state": {
     "place": {
       "buildings": [

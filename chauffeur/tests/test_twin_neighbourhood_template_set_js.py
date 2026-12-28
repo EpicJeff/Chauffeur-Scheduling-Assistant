@@ -445,12 +445,16 @@ function farmhouseProfile(source,body,fit) {
   // Sample outside both upper wall faces, relative to the stretched block.
   const xs=upper.outline.map(p=>p[0]),left=Math.min(...xs),rightWall=Math.max(...xs);
   for(const y of [front.rect[1],front.rect[3]])for(const [edge,sign] of [[left,-1],[rightWall,1]]){
-   for(let offset=.3;offset<=1.4;offset+=.1)for(let z=11;z<=14.5;z+=.25){
-    const x=edge+sign*offset;
+   for(let offset=.3;offset<=1.4;offset+=.1)for(let x=edge+sign*offset,top=R.sectionHeight(front,x,(front.rect[1]+front.rect[3])/2)-.4,z=11;z<=top;z+=.15){
     const hits=cast([x,y-2,z],[x,y+.04,z]);
     assert.ok(!hits.some(h=>h.object.geometry.userData.slot.slot==='cladding'&&Math.abs(-h.point.z/ft-y)<.02),
      'no loose siding outside upper wall '+[x,y,z,fit]);
    }
+  }
+  // Looking up from the right: the wall top must reach the roof where the two roofs meet.
+  for(const edge of [right.rect[1],right.rect[3]])for(const from of [5,20])for(let y=edge-.7;y<=edge+.7;y+=.04)for(let z=14.7;z<15.15;z+=.04){
+   const a=[rightWall+12,y0+from,5.5-body.base],c=[rightWall+.25,y,z],far=c.map((v,i)=>v+(v-a[i])*.5),[h]=cast(a,far);
+   assert.ok(h&&h.point.x/ft>rightWall-.3,'right wall top closed under the roofs '+[y,z,fit]);
   }
   // Close the triangular left porch end above its beam and below the rake.
   const wb=R.roofBounds(wing),midY=(wing.rect[1]+wing.rect[3])/2;
