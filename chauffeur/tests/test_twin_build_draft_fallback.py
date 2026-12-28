@@ -574,16 +574,19 @@ def test_rooms_read_settles_rooms_and_interior_walls():
         house = _house(ts.current())
         rooms = {r['name']: r for r in house['rooms'] if r.get('src', {}).get('step', '').startswith('draft_rooms')}
         check(set(rooms) == {'Kitchen', 'Study'}, (name, 'both rooms are in the plan', list(rooms)))
-        for room, given, partition in ((rooms['Kitchen'], KITCHEN, PARTITION_L1), (rooms['Study'], STUDY, PARTITION_L2)):
-            # A room is the region its walls enclose (spec 4.2, R36): where the
-            # read partition runs through the read room, it keeps the part on
-            # its side, still in the read's feet.
-            x0, y0, x1, y1 = (f(p[i] for p in given['polygon']) for f, i in ((min, 0), (min, 1), (max, 0), (max, 1)))
-            cut = all(x0 < p[0] < x1 and y0 <= p[1] <= y1 for p in (partition['from'], partition['to']))
-            inside = all(x0 <= p[0] <= x1 and y0 <= p[1] <= y1 for p in room['polygon'])
+        expected = {'Kitchen': [[0, 43 / 3], [10, 43 / 3], [10, 25], [0, 25]],
+                    'Study': [[23, 16], [23, 30], [16, 30], [16, 16]]}
+        for room, given in ((rooms['Kitchen'], KITCHEN), (rooms['Study'], STUDY)):
+            # The Kitchen closes on the exterior walls; the Study keeps the
+            # face on its side of the partition. Both keep their read geometry.
             check(room.get('state') == 'settled' and room['level'] == given['level']
-                  and (room['polygon'] == given['polygon'] or (cut and inside)),
-                  (name, 'each room settles in feet as is', room))
+                  and room['polygon'] == expected[room['name']]
+                  and room['read_geometry']['polygon'] == given['polygon'],
+                  (name, 'each room settles on its walls in feet', room))
+        for a, b in (([0, 43 / 3], [0, 25]), ([0, 43 / 3], [10, 43 / 3])):
+            check(not tb.twin_model_bridge._coverage(a, b,
+                  [w for w in house['walls'] if w['exterior']], 'L1', tolerance=1e-6, min_gap=1e-6),
+                  (name, 'Kitchen closes on the exterior walls', a, b))
         walls = [w for w in house['walls'] if w.get('src', {}).get('step', '').startswith('draft_rooms')]
         check(len(walls) == 2 and all(w.get('state') == 'settled' and not w.get('exterior') for w in walls),
               (name, 'both interior walls settle', walls))

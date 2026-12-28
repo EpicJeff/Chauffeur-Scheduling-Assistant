@@ -1,6 +1,11 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1244 (2026-12-28).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1245 (2026-12-28).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1245 (2026-12-28, Python tests on invented houses, NOT device-verified): eight generator test scripts match the generator again.** The generator itself does not change.
+
+- **Tests.** The scripts had fallen behind releases v2.499.1192 to v2.499.1242 and failed. New cases cover doors across the seam of two drawn walls, a wall end that is short by under 1 ft, the same room read settled again, walls and doors a person moved, and resuming a complete saved build, which pays for no read, also when a photo read found nothing.
+- **Known limits of the room read, now written down.** A read that runs past the floor edge is refused as a whole. On a first build the drawn wall and its doors stay, but a part of the read that was longer than the drawing is lost, and new doors in that read are flagged to be placed again. On a later build or re-read, an inside wall without doors can be lost, with only the refused read left as a ghost and no flag. When the wall end that door positions are measured from is joined to another wall, the doors move with it by the same distance (0.05 ft in the test, up to 0.95 ft measured); joining the other end does not move them. A door right at an end that is pulled in can stop fitting and is then flagged; on a later read it can be removed with only a note in the build log.
 
 **v2.499.1244 (2026-12-28, Python, node and jsdom tests, checked on the demo app in Chrome on phone and wall sizes, light and dark; the cost on the Pi panel is unmeasured, NOT device-verified): everyone dresses their own Argyle, and the household's Argyle is live on the wall.**
 

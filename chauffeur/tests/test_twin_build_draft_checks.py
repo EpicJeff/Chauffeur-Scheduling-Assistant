@@ -186,7 +186,13 @@ def test_rooms_in_feet_and_settled_context():
     house = _house(ts.current())
     room = next(r for r in house['rooms'] if r['name'] == 'Kitchen')
     wall = next(w for w in house['walls'] if w.get('src', {}).get('step', '').startswith('draft_rooms'))
-    check(room['polygon'] == reader.rooms['rooms'][0]['polygon'], room)
+    check(room['polygon'] == [[0, 43 / 3], [10, 43 / 3], [10, 25], [0, 25]], room)
+    check(room['read_geometry']['polygon'] == reader.rooms['rooms'][0]['polygon'], room)
+    # The one-foot closure lands on real exterior walls, not a free shift.
+    for a, b in (([0, 43 / 3], [0, 25]), ([0, 43 / 3], [10, 43 / 3])):
+        check(not tb.twin_model_bridge._coverage(a, b,
+              [w for w in house['walls'] if w['exterior']], 'L1', tolerance=1e-6, min_gap=1e-6),
+              ('Kitchen closes on the exterior walls', a, b))
     check(wall['from'] == [10, 15] and wall['to'] == [10, 25], wall)
     check(room['src']['step'] == wall['src']['step'] == 'draft_rooms-1', (room, wall))
 

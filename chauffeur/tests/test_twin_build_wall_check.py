@@ -990,7 +990,33 @@ def test_changed_registration_does_not_duplicate_the_step_connection():
     assert _house() == before
 
 
+def test_draft_carrier_replay_after_wall_check():
+    for start, end, y in ((3, 27, 9.25), (0, 30, 8.5)):
+        _, pixel = _sheet()
+        read = wall('run', (start, y), (end, y))
+        door = dict(wall='run', kind='door', at=10, width=3, sill=0, head=7)
+        with patch.object(drawn, 'find', return_value=_ink(pixel, ((start, 8), (end, 8)))):
+            class DraftDoorReader(FloorReader):
+                def __call__(self, kind, images, context, *, run, step):
+                    result = super().__call__(kind, images, context, run=run, step=step)
+                    if kind == 'draft':
+                        result['building']['openings'].append(dict(door, id='draft-door'))
+                    return result
+            bid = _start(DraftDoorReader(pixel, [read], openings=[door], draft_walls=[read]))
+        before = _house()
+        assert all(o['state'] == 'settled' for o in before['openings']), before['openings']
+        host = next(w for w in before['walls'] if w['id'] == before['openings'][0]['wall'])
+        assert abs(host['from'][1] - 8) < .01, host
+        build, step, path = _rooms(bid)
+        data = json.loads(path.read_text(encoding='utf-8'))
+        with ts.LIFECYCLE, tb._LOCK, patch.object(tb, '_published_wall_check', return_value=None):
+            tb._settle(build, step, data)
+        assert _house() == before, [key for key in before if before[key] != _house().get(key)]
+        assert all(o['state'] == 'settled' for o in _house()['openings'])
+
+
 TESTS = (
+    test_draft_carrier_replay_after_wall_check,
     test_refused_step_keeps_three_rooms_closed_on_reread,
     test_off_square_branch_keeps_three_rooms_closed_on_reread,
     test_two_branches_share_one_step_without_publishing_a_sliver,
