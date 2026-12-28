@@ -37,7 +37,7 @@ Cycles OptiX. The installer checks Program Files and asks for the Blender path
 if it cannot find a supported version. Press Enter to skip and keep baking
 lightmaps. You can also set the optional `blender` path in `config.json`.
 The PC runs Blender in the background and sends the packed lighting to the app.
-A full house bake can take 45 to 80 minutes, and lightmap jobs wait while it runs.
+A full house bake can take 45 to 90 minutes, and lightmap jobs wait while it runs.
 Temporary bake files live in `work`. After a failure the most recent
 `work\bake-details.json` can help diagnose the bake and stays on the PC.
 
