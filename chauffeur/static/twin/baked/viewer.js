@@ -767,7 +767,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
                 if (job.firstLightMs > loadTimeout) { fallback(job, 'failed'); return true; }
             }
             if (!job.presented && job.skyState && job.day.ready && job.day.settled && job.sum.settled &&
-                (!(job.loadingModels || job.modelsDirty) || now - job.modelWaitAt >= 10000)) {
+                (!(job.loadingModels || job.modelsDirty || job.root.userData?.pendingOpeningModels) || now - job.modelWaitAt >= 10000)) {
                 // Retire the previous source masks before the new frame takes over.
                 if (active !== job) release(active);
                 active = job;
@@ -810,7 +810,8 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
                 if (!more && !job.sum.settled) job.reflectionViewDirty = true;
                 changed ||= Boolean(more);
             }
-            return changed || job.sumWork || job.dayWork || job.loadingModels || job.modelsDirty || lightCoverAt !== undefined;
+            return changed || job.sumWork || job.dayWork || job.loadingModels || job.modelsDirty || lightCoverAt !== undefined ||
+                (!job.presented && job.root.userData?.pendingOpeningModels && now - job.modelWaitAt < 10000);
         } catch (error) {
             console.warn('Baked frame:', error);
             fallback(job, 'start');
@@ -943,14 +944,15 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
                     active.missingLamps.size ? 'lamps-missing' : active.stale ? 'source-changed' : null;
                 return {state: reason ? 'partial' : 'ready', key: active.manifest.key,
                     ...active.details, ...(reason && {reason}),
-                    tryingAgain: !!(topologyDirty || current !== active || retryTimer || active.lampTimer),
+                    tryingAgain: !!(topologyDirty || current !== active || retryTimer || active.lampTimer || active.root.userData?.pendingOpeningModels),
                     ...(current !== active || lightCoverAt !== undefined || active.loadingModels || active.modelsDirty || active.modelInputsChanged ? {updating: true} : {}),
                     ...(lightCoverAt !== undefined && {lightCover:true})};
             }
             if (rejectedBinding) return {state:'partial', reason:'receivers-missing',
-                ...rejectedBinding.details, tryingAgain:!!(topologyDirty || current || retryTimer), ...(current && {updating:true})};
+                ...rejectedBinding.details, tryingAgain:!!(topologyDirty || current || retryTimer || rejectedBinding.root.userData?.pendingOpeningModels), ...(current && {updating:true})};
             if (fallbackReason) return {state: 'low', step: fallbackReason};
-            return {state: 'loading', step: current?.frameReady ? 'first light' : 'layout'};
+            return {state: 'loading', step: current?.frameReady ? 'first light' : 'layout',
+                tryingAgain: !!current?.root.userData?.pendingOpeningModels};
         },
         clear() { target = null; clearTimeout(retryTimer); releaseAll(); writeStatus(''); },
         dispose() {

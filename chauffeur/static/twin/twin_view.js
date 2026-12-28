@@ -435,8 +435,54 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     bakedViewer?.modelsChanged();
     if (!disposed) { sun.shadow.needsUpdate = true; render(); }
   }
-  function wakeHeldModels() { if (heldModels.length) heldTimer ??= setTimeout(installHeldModels, 50); }
+  function wakeHeldModels() {
+    if (heldModels.length) heldTimer ??= setTimeout(installHeldModels, 50);
+    if (lateOpenings.size) lateOpeningTimer ??= setTimeout(installLateOpenings, 200);
+  }
   const holdModel = install => { heldModels.push(install); installHeldModels(); };
+  const lateOpenings = new Map();
+  let lateOpeningTimer = null, lateOpeningWork = null;
+  function queueLateOpenings(id, model) {
+    if (disposed || model.root.userData.disposed) return;
+    if (![...model.pendingOpenings.values()].some(p => p.arrived)) return;
+    lateOpenings.set(id, model);
+    clearTimeout(lateOpeningTimer);
+    lateOpeningTimer = setTimeout(installLateOpenings, 200);
+  }
+  async function installLateOpenings() {
+    lateOpeningTimer = null;
+    if (disposed) { lateOpenings.clear(); return; }
+    if (lateOpeningWork || rebuildWork || !view.ready) {
+      if (lateOpenings.size) lateOpeningTimer = setTimeout(installLateOpenings, 100);
+      return;
+    }
+    if (view.isGestureActive?.() || planText(plan) !== planText(acceptedPlan)) {
+      if (view.isGestureActive?.() || plan !== heldSeats && view.hasPendingPreview())
+        lateOpeningTimer = setTimeout(installLateOpenings, 100);
+      return;
+    }
+    const [id, model] = lateOpenings.entries().next().value || [];
+    if (!model) return;
+    lateOpenings.delete(id);
+    const building = plan.buildings.find(b => b.id === id);
+    for (const pending of model.pendingOpenings.values())
+      if (!building?.openings?.some(o => o.id === pending.id && o.model === pending.asset)) pending.cancel();
+    const wanted = twin?.buildings.get(id)?.model === model && !model.root.userData.disposed &&
+      [...model.pendingOpenings.values()].some(p => p.arrived);
+    if (wanted) {
+      model.stale = true;
+      try {
+        const shown = plan;
+        lateOpeningWork = view.rebuild(shown, {preserveYard: true, previewCurrent: () =>
+          !view.isGestureActive?.() && plan === shown && planText(plan) === planText(acceptedPlan)});
+        const result = await lateOpeningWork;
+        if (result?.adopted) bakedViewer?.modelsChanged();
+        else if (!disposed && twin?.buildings.get(id)?.model === model) lateOpenings.set(id, model);
+      } catch (error) { console.error('Late opening rebuild failed', error); }
+      finally { lateOpeningWork = null; }
+    }
+    if (lateOpenings.size) lateOpeningTimer ??= setTimeout(installLateOpenings, 200);
+  }
   const lampsOf = id => twin?.buildings.get(id)?.model.lamps;
   const pendingStructurePlans = new Map();
   const pendingStructureScopes = new Map();
@@ -3805,6 +3851,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       twin = next; plan = acceptedPlan = nextPlan; scene.add(twin.root); wakeHeldModels();
       // A model that is still loading is placed in the building as it stands when it arrives.
       for (const [id, { model }] of twin.buildings || []) if (model.pendingItems) Object.assign(model.pendingItems, { building: () => plan.buildings.find(b => b.id === id), hold: holdModel });
+      for (const [id, {model}] of twin.buildings || []) if (model.pendingOpenings) {
+        model.pendingOpenings.changed = () => queueLateOpenings(id, model);
+        queueLateOpenings(id, model);
+      }
       if (reuseYard ? !preserveYard : !yardLater) yardPlan = nextPlan;
       applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan);
       generatedPorches = new Map(nextPlan.buildings.map(b => [b.id,porchGeometry(b)]));
@@ -3910,6 +3960,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return work.finally(() => { if (rebuildWork === work) rebuildWork = null; });
     },
     dispose() {
+      clearTimeout(lateOpeningTimer); lateOpenings.clear();
       recovery.dispose();
       renderer3.domElement.removeEventListener('webglcontextlost', contextLost);
       renderer3.domElement.removeEventListener('webglcontextrestored', contextRestored);

@@ -184,6 +184,9 @@ export function createSky(renderer, {tier='low',clouds=null} = {}) {
   target.texture.name='twin-sky';
   const clearTarget=clouds?.screen ? target.clone() : null;
   if(clearTarget)clearTarget.texture.name='twin-clear-sky';
+  const backgroundTarget=clearTarget ? null : target.clone();
+  if(backgroundTarget)backgroundTarget.texture.name='twin-background-sky';
+  let enabled=true;
   const cloudUniforms=createCloudUniforms();
   function snapshotClouds() {
     if(!clouds)return;
@@ -211,6 +214,17 @@ export function createSky(renderer, {tier='low',clouds=null} = {}) {
   let environmentTarget=null, previous=null, disposed=false;
   let pendingFace=null,pendingDrift=false,lastCloudRefresh=-Infinity,frameSeconds=0;
   let moonTexture=null, assetPromise=null;
+  function drawBackground(face=null) {
+    if(!backgroundTarget||!enabled)return;
+    const visible=[cubeBodies.object.visible,cubeStars.object.visible];
+    try {
+      cubeBodies.object.visible=false;cubeStars.object.visible=false;
+      if(face===null){camera.renderTarget=backgroundTarget;camera.update(renderer,scene);}
+      else {renderer.setRenderTarget(backgroundTarget,face);renderer.render(scene,camera.children[face]);}
+    } finally {
+      [cubeBodies.object.visible,cubeStars.object.visible]=visible;camera.renderTarget=target;
+    }
+  }
   function update(input={}) {
     if (disposed) return false;
     const next={...input,sunDir:unit(input.sunDir),moonDir:unit(input.moonDir || [0,-1,0]),moonFraction:clamp(input.moonFraction || 0),overcast:clamp(input.overcast || 0),fog:clamp(input.fog || 0)};
@@ -253,7 +267,7 @@ export function createSky(renderer, {tier='low',clouds=null} = {}) {
       // Later cloudy refreshes submit one face per animation frame.
       pendingDrift=false; // Time, look and asset updates always refresh probes promptly.
       if(previous&&clouds?.active){pendingFace=0;lastCloudRefresh=frameSeconds;}
-      else {pendingFace=null;camera.update(renderer,scene);}
+      else {pendingFace=null;drawBackground();camera.update(renderer,scene);}
       // r187 keys envMapSize/MaxLod/PMREM: retain this target and its mip layout forever.
       if(pendingFace===null)environmentTarget=pmrem.fromCubemap(target.texture,environmentTarget);
       previous=next;
@@ -268,7 +282,7 @@ export function createSky(renderer, {tier='low',clouds=null} = {}) {
   catch (error) { dispose();throw error; }
   function dispose() {
     if (disposed) return;
-    disposed=true;target.dispose();clearTarget?.dispose();environmentTarget?.dispose();pmrem.dispose();mesh.geometry.dispose();material.dispose();
+    disposed=true;target.dispose();clearTarget?.dispose();backgroundTarget?.dispose();environmentTarget?.dispose();pmrem.dispose();mesh.geometry.dispose();material.dispose();
     for (const layer of [bodies,stars,cubeBodies,cubeStars]) layer.dispose();
     moonTexture?.dispose();object.removeFromParent();
   }
@@ -304,8 +318,13 @@ export function createSky(renderer, {tier='low',clouds=null} = {}) {
     assetPromise=Promise.allSettled([moon,catalogue]);
     return assetPromise;
   }
-  return {cube:target.texture,clearCube:clearTarget?.texture || target.texture,object,get environment(){return environmentTarget.texture;},update,setAssets,loadAssets,
-    setEnabled(on) { bodies.setEnabled(on);stars.setEnabled(on); },
+  return {cube:target.texture,get clearCube(){return clearTarget?.texture || (enabled ? backgroundTarget.texture : target.texture);},object,get environment(){return environmentTarget.texture;},update,setAssets,loadAssets,
+    setEnabled(on) {
+      // A plain view may have skipped background faces. Refresh both cubes on
+      // the next ordinary sky update when the direct layers return.
+      if(on&&!enabled&&backgroundTarget)previous=null;
+      enabled=!!on;bodies.setEnabled(on);stars.setEnabled(on);
+    },
     frame(seconds) {
       stars.frame(seconds);
       if(disposed||!clouds)return false;
@@ -323,7 +342,7 @@ export function createSky(renderer, {tier='low',clouds=null} = {}) {
         xr=renderer.xr.enabled,auto=renderer.autoClear,info={...renderer.info.render};
       try {
         renderer.xr.enabled=false;renderer.autoClear=true;
-        camera.updateMatrixWorld();renderer.setRenderTarget(target,pendingFace);renderer.render(scene,camera.children[pendingFace]);
+        camera.updateMatrixWorld();drawBackground(pendingFace);renderer.setRenderTarget(target,pendingFace);renderer.render(scene,camera.children[pendingFace]);
         if(++pendingFace===6) {
           pendingFace=null;target.texture.needsPMREMUpdate=true;
           // false: unfinished; true: time/weather/fade; 'drift': periodic clouds only.

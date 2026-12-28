@@ -146,6 +146,35 @@ await test('vendored r187 program keys stay fixed across all clock/weather unifo
   meshes.forEach((o,i)=>assert.equal(key(o),keys[i],'asset arrivals keep keys'));
   bodies.dispose();stars.dispose();texture.dispose();
 });
+await test('cloudy background excludes live bodies while reflection and High keep their paths',async()=>{
+  const {createCloudUniforms}=await import(file('static/twin/sky/clouds.js'));
+  for(const screen of [false,true]) {
+    const renderer=new Renderer(),draws=[];
+    const clouds={screen,active:false,uniforms:createCloudUniforms()};
+    renderer.render=function(scene){scene.updateMatrixWorld(true);if(scene.name==='twin-atmosphere')draws.push({
+      texture:this.getRenderTarget().texture,face:this.getActiveCubeFace(),
+      bodies:scene.children.slice(1).map(o=>o.visible),cloud:scene.children[0].material.uniforms.cloudViewEnabled.value,
+      sun:scene.children[0].material.uniforms.sunDir.value.toArray()});};
+    const sky=createSky(renderer,{tier:screen?'high':'low',clouds});
+    assert.notEqual(sky.clearCube,sky.cube);const background=sky.clearCube;
+    const check=()=>{
+      const bg=draws.filter(d=>d.texture===background),env=draws.filter(d=>d.texture===sky.cube);
+      assert.equal(bg.length,6);assert.equal(env.length,6);
+      assert(bg.every(d=>d.bodies.every(v=>!v)&&d.cloud===(screen?0:1)));
+      assert(env.every(d=>d.bodies.every(Boolean)&&d.cloud===1));
+      assert.deepEqual(bg.map(d=>d.sun),env.map(d=>d.sun));draws.length=0;
+    };
+    check();sky.update({sunDir:[1,1,0],force:true});check();
+    clouds.active=true;sky.update({sunDir:[0,1,1],force:true});
+    for(let face=0;face<6;face++)sky.frame(face/60);
+    check();
+    for(let face=0;face<6;face++)sky.frame(5+face/60);
+    if(!screen)check();else {assert.equal(draws.filter(d=>d.texture===background).length,0,'High clear capture remains unchanged');draws.length=0;}
+    sky.setEnabled(false);if(!screen)assert.equal(sky.clearCube,sky.cube,'plain view retains its original background');
+    sky.setEnabled(true);assert.equal(sky.clearCube,background);
+    sky.dispose();
+  }
+});
 await test('cube draws the same bodies/stars and refreshes on catalogue arrival',()=>{
   const renderer=new Renderer(),draws=[],render=renderer.render;
   renderer.render=function(s,c){draws.push(s);return render.call(this,s,c);};

@@ -689,6 +689,18 @@ export function materialSlot(value, defaultRole, kit, tier, cache, roleMaterial)
 
 const imported = new Map();
 const modelRecords = new Map(), modelReads = new Map(), failedModelReads = new Map(), modelSizes = new Map();
+const recoveringRecords = new Map();
+function recoverModelRecord(assetId, onLate, onFailure, signal) {
+  return optionalAsset(recoveringRecords, assetId, async () => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try { return await modelRecord(assetId, {refresh: attempt > 0}); }
+      catch (error) {
+        if (!['TimeoutError', 'AbortError'].includes(error.name) || attempt === 4) throw error;
+        await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** attempt));
+      }
+    }
+  }, record => record, onLate, onFailure, signal);
+}
 export function cachedModelRecord(assetId, kit = null) {
   if (!assetId) return null;
   if (cleanerKind(assetId)) return cleanerRecord(assetId);
@@ -774,7 +786,7 @@ export function forgetImport(assetId) {
   for (const [key, cached] of modelCache) if (key.includes(encodeURIComponent(assetId) + '/')) {
     modelCache.delete(key); cached.complete.then(model => { if (model) disposeObject(model); });
   }
-  modelRecords.delete(assetId); modelReads.delete(assetId); failedModelReads.delete(assetId); modelSizes.delete(assetId); imported.delete(assetId); importRead = null;
+  modelRecords.delete(assetId); modelReads.delete(assetId); failedModelReads.delete(assetId); recoveringRecords.delete(assetId); modelSizes.delete(assetId); imported.delete(assetId); importRead = null;
 }
 export async function importedModels(refresh = false) {
   if (refresh) importRead = null;
@@ -842,8 +854,22 @@ async function loadModelImpl(assetId, kit, onLate, { tier = 'high', kind, editor
     try { await importedModels(); }
     catch { onFailure?.(); return null; }
   }
-  let record;
-  try { record = lookSource?.record || await modelRecord(assetId, {bakeSignal:kit?.bakeSignal}); }
+  let record, recordFailed = false;
+  try {
+    if (lookSource?.record) record = lookSource.record;
+    else if (onLate && !kit?.bakeModels && !kit?.bakeOnly && !kit?.bakeSignal && !modelRecords.has(assetId)) {
+      record = await recoverModelRecord(assetId, async () => {
+        if (signal?.aborted) return;
+        const model = await loadModelImpl(assetId, kit, onLate, {tier, kind, editor, shared, lodName, source, onFailure, signal, sourceDecision, look, lookSource});
+        if (model) { if (signal?.aborted) disposeObject(model); else onLate(model); }
+      }, () => {
+        if (!(isImport ? imported.get(assetId) : manifest(kit)[assetId])) { recordFailed = true; onFailure?.(); }
+      }, signal);
+      if (recordFailed) return null;
+      if (!record && recoveringRecords.has(assetId)) return null;
+      record ||= isImport ? imported.get(assetId) : manifest(kit)[assetId];
+    } else record = await modelRecord(assetId, {bakeSignal:kit?.bakeSignal});
+  }
   catch (error) {
     if (kit?.bakeModels) throw error;
     record = isImport ? imported.get(assetId) : manifest(kit)[assetId];
@@ -1086,8 +1112,10 @@ function modelRead({ assetId, asset, name, lodName, revision, directory, manager
           bakeSignal.throwIfAborted();
           await texturesSettled;
         }
+        // Missing/slow images must never discard an already parsed receiver.
+        // Texture clones share their Source, so a later image still reaches it.
         else await colladaTexturesReady(result.scene, kit.bakeSignal
-          ? {signal:kit.bakeSignal, tolerateMissing:true} : undefined);
+          ? {signal:kit.bakeSignal, tolerateMissing:true} : {tolerateMissing:true});
       }
     } catch (error) {
       if (result?.scene) disposeObject(result.scene);
@@ -1172,8 +1200,15 @@ function modelRead({ assetId, asset, name, lodName, revision, directory, manager
         // ordinary generated files take the metadata-only path above.
         let origin;
         try {
-          origin = await loadModelImpl(assetId, kit, undefined, { editor:true, shared:true,
-            lookSource:lookSource && {...lookSource,geometryOnly:true} });
+          const options = {editor:true, shared:true, lookSource:lookSource && {...lookSource,geometryOnly:true}};
+          if (kit.bakeModels || lookSource) origin = await loadModelImpl(assetId, kit, undefined, options);
+          else origin = await new Promise((resolve, reject) => {
+            // This is cache work under the outer level's readiness deadline.
+            // A late origin must still align that level, never freeze a guessed
+            // offset into its cached receiver geometry after the first picture.
+            loadModelImpl(assetId, kit, resolve, {...options, onFailure: () => resolve(null)})
+              .then(model => { if (model) resolve(model); }, reject);
+          });
         } catch (error) {
           disposeObject(result.scene);
           throw error;

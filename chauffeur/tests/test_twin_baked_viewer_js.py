@@ -483,6 +483,32 @@ viewer.dispose();
 console.log('Baked healing, bounded checks, full-Low presentation and atomic sky transition passed');
 """
 
+OPENING_PENDING = r"""
+const {createBakedViewer}=await baked('viewer');
+let clock=0;Object.defineProperty(globalThis,'performance',{value:{now:()=>clock},configurable:true});
+for(const beforeFirst of [true,false]) {
+ const root={userData:{pendingOpeningModels:true}},scene=new EventTarget();let incomplete=true,loads=0;
+ const mesh={name:'invented opening wall',parent:root,geometry:{attributes:{position:{count:24}}},material:{}};
+ const viewer=createBakedViewer({renderer:{domElement:new EventTarget()},scene,camera:()=>null,
+  events:null,visibility:null,status(){},wake(){},api:async()=>({ok:true,json:async()=>({key:'unchanged',layout:'layout',layers:[]})}),
+  modules:{drawnBakedReceivers:()=>[mesh],validateBaked:x=>x,sourceKey:()=> 'source',releaseBakedAtlas(){},lightSumSupported:()=>true,
+   async loadBakedAtlas(){loads++;return {source:'source',matchedVertices:100,missing:incomplete?[{name:mesh.name,vertices:24}]:[]};},
+   createTileStore:()=>({dispose(){}}),createLightSum:()=>({settled:true,problems:[],step(){},dispose(){}}),
+   createDaylight:()=>({ready:true,settled:true,dispose(){}}),createBakedGlow:()=>({setLamps(){},dispose(){}}),
+   createReflections:()=>({apply(){},step(){return false;},dispose(){}}),daylightLook:()=>({apply(){}}),
+   createBakedFrame:()=>({apply:async()=>{},hasState:()=>true,sourceNodes:()=>[mesh],setPresented(){},setLight(){},beforeRender(){},dispose(){}})}});
+ const tick=async(ms=16)=>{clock+=ms;viewer.step({still:true});viewer.beforeRender();for(let i=0;i<30;i++)await Promise.resolve();};
+ viewer.light({look:{exposure:1}});await viewer.rebuild({root,plan:{}});await tick();
+ assert(!viewer.displayed,'known opening holds the first picture');assert(viewer.status().tryingAgain);
+ if(!beforeFirst){await tick(10001);assert(viewer.displayed,'the opening wait is bounded');assert(viewer.status().tryingAgain);}
+ root.userData.pendingOpeningModels=false;incomplete=false;mesh.geometry={attributes:{position:{count:36}}};viewer.modelsChanged();
+ for(let i=0;i<20;i++)await tick(1000);
+ assert.equal(viewer.status().state,'ready');assert.equal(viewer.status().pieces,0);assert.equal(loads,2,'one receiver rebuild heals the opening');
+ viewer.dispose();
+}
+console.log('Pending opening before/after first presentation waits, reports recovery and heals with one receiver rebuild');
+"""
+
 MODEL_INPUTS = r"""
 const {createBakedViewer} = await baked('viewer');
 const {createBakedFrame} = await baked('frame');
@@ -1356,7 +1382,7 @@ try {
 
 if __name__ == '__main__':
     failures = []
-    for name, script in [('light changes', LIGHT_CHANGES), ('model inputs', MODEL_INPUTS), ('healing', HEALING), ('lifecycle', SCRIPT), ('models', MODELS), ('arrival', ARRIVAL)]:
+    for name, script in [('pending opening', OPENING_PENDING), ('light changes', LIGHT_CHANGES), ('model inputs', MODEL_INPUTS), ('healing', HEALING), ('lifecycle', SCRIPT), ('models', MODELS), ('arrival', ARRIVAL)]:
         try:
             run(script)
         except AssertionError:

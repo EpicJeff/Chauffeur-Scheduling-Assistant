@@ -49,7 +49,9 @@ await test('real cube and fixed PMREM target update contents without changing ke
     const renderer=new Renderer();renderer.xr={enabled:true};renderer.coordinateSystem=THREE.WebGLCoordinateSystem;
     const target=new THREE.WebGLRenderTarget(4,4);renderer.setRenderTarget(target,3,2);renderer.autoClear=false;
     const calls=[],render=renderer.render;renderer.render=function(s,c){calls.push([s,this.target,this.face,this.mip]);return render.call(this,s,c);};
-    const sky=createSky(renderer,{tier}),cube=sky.cube,env=sky.environment;
+    const sky=createSky(renderer,{tier}),cube=sky.cube,env=sky.environment,background=sky.clearCube;
+    assert.notEqual(background,cube,'without a screen pass the live bodies need a separate background');
+    assert.equal(background.type,cube.type);assert.equal(background.image[0].width,cube.image[0].width);
     renderer.state={buffers:{depth:{getReversed:()=>false}}};
     const cache=WebGLPrograms(renderer,{get:t=>t},{has:()=>false},{precision:'highp',getMaxPrecision:()=> 'highp'},{},{numPlanes:0,numIntersection:0});
     const lights=Object.fromEntries(['sun','directional','point','spot','spotLightMap','rectArea','hemi','sunShadowMap','directionalShadowMap','pointShadowMap','spotShadowMap'].map(k=>[k,[]]));
@@ -88,7 +90,7 @@ await test('real cube and fixed PMREM target update contents without changing ke
     assert.equal(sky.update({...input,force:true}),true,'a failed draw can retry');
     const disposed=[],release=THREE.WebGLCubeRenderTarget.prototype.dispose;
     THREE.WebGLCubeRenderTarget.prototype.dispose=function(){disposed.push(this.texture);return release.call(this);};
-    try {sky.dispose();sky.dispose();assert.equal(disposed.filter(t=>t===cube).length,1);assert.equal(disposed.filter(t=>t===env).length,1);}
+    try {sky.dispose();sky.dispose();assert.equal(disposed.filter(t=>t===cube).length,1);assert.equal(disposed.filter(t=>t===env).length,1);assert.equal(disposed.filter(t=>t===background).length,1);}
     finally {THREE.WebGLCubeRenderTarget.prototype.dispose=release;target.dispose();litMesh.geometry.dispose();litMesh.material.dispose();}
   }
 });

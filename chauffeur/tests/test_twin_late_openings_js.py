@@ -1,0 +1,129 @@
+"""Late hosted models rebuild through the mounted view, using invented houses."""
+from pathlib import Path
+import sys
+from twin_editor_dom import PRELUDE, run_node
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = PRELUDE + r"""
+const T=await import('three');
+const {mountTwin}=await import(file('static/twin/twin_view.js'));
+const {rememberImport}=await import(file('static/twin/twin_library.js'));
+const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
+window.location={href:'http://house.test/house/editor'};
+globalThis.fetch=async()=>new Response('',{status:404});
+const nativeSet=globalThis.setTimeout;
+globalThis.setTimeout=(fn,ms,...args)=>nativeSet(fn,ms===15000?5:ms,...args);
+const wait=ms=>new Promise(r=>nativeSet(r,ms));
+const held=new Map();
+GLTFLoader.prototype.loadAsync=url=>new Promise(resolve=>held.set(decodeURIComponent(url),()=>resolve({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry(1,2,.1),new T.MeshStandardMaterial({name:'invented-frame'})))})));
+const release=()=>{for(const finish of held.values())finish();held.clear();};
+const square=[[0,0],[12,0],[12,12],[0,12]];
+let serial=0;
+const house=(id,asset)=>({id,position:[id==='a'?0:30,0],base:0,levels:[{id:'L1',elevation:0,ceiling:8,outline:square}],
+ walls:square.map((from,i)=>({id:'w'+i,level:'L1',from,to:square[(i+1)%4],height:8,thickness:.5,exterior:true,state:'settled'})),
+ rooms:[{id:'r',level:'L1',polygon:square,state:'settled'}],
+ openings:['window','door'].map((kind,i)=>({id:'o'+i,model:asset+i,kind,wall:'w0',level:'L1',at:2+i*5,width:3,sill:kind==='door'?0:2,head:7,state:'settled'})),
+ items:[],anchors:[],roof:{sections:[],flags:[]}});
+const snapshot=view=>{const rows=[];view.groups.levels['a:L1'].traverse(o=>{if(o.isMesh&&!o.layers.isEnabled(1))rows.push({name:o.name,
+ position:Array.from(o.geometry.attributes.position.array),index:o.geometry.index?Array.from(o.geometry.index.array):null,
+ ranges:o.geometry.userData,owners:o.userData,material:[].concat(o.material).map(m=>[m.name,m.color?.getHex(),m.roughness,m.side])});});return JSON.parse(JSON.stringify(rows));};
+async function mount(p,editor,tier){const host=new Element();if(editor){const shell=new Element();shell.className='editor-shell';shell.append(host);}return {host,view:await mountTwin(host,{plan:p,kit:{materials:{},manifest:{}},tier,bake:false})};}
+for(const tier of ['low','medium','high'])for(const editor of [false,true])await test(`late_window_and_door_${tier}_${editor?'editor':'viewer'}`,async()=>{
+ const asset='import-invented-late-'+serial+++'-';for(let i=0;i<2;i++)rememberImport({id:asset+i,model:'original.glb',files:{'original.glb':true},parts:[]});
+ const p={buildings:[house('a',asset)],materials:{},site:{}};
+ const {view,host}=await mount(p,editor,tier);let rebuilds=0;host.addEventListener('twinrebuilt',()=>rebuilds++);
+ try{const before=snapshot(view);assert(before.some(o=>o.owners.pendingImport),'slabs survive the readiness deadline');
+ release();await wait(600);assert.equal(rebuilds,1,'the two models share one quiet-period rebuild');
+ const after=snapshot(view);assert(!after.some(o=>o.owners.pendingImport),'late models replace both slabs');
+ const normal=await mount(structuredClone(p),editor,tier);try{assert.deepEqual(after,snapshot(normal.view),'same mesh order, positions, index, owners, ranges and materials as a normal build');}finally{normal.view.dispose();}
+ }finally{view.dispose();}
+});
+for(const change of ['dispose','delete','model','gesture','preview','replace'])await test('late_lifetime_'+change,async()=>{
+ const asset='import-invented-life-'+serial+++'-';for(let i=0;i<2;i++)rememberImport({id:asset+i,model:'original.glb',files:{'original.glb':true},parts:[]});
+ const p={buildings:[house('a',asset)],materials:{},site:{}};const {view,host}=await mount(p,true,'low');let rebuilds=0;host.addEventListener('twinrebuilt',()=>rebuilds++);
+ let gesture=false;view.isGestureActive=()=>gesture;
+ try{
+ if(change==='dispose')view.dispose();
+ if(change==='delete')p.buildings[0].openings=[];
+ if(change==='model')for(const o of p.buildings[0].openings)o.model='different';
+ if(change==='gesture')gesture=true;
+ if(change==='preview')view.rebuildLevel('a','L1',{...p,buildings:[{...p.buildings[0],openings:[]}]});
+ if(change==='replace')await view.rebuild({...p,buildings:[]});
+ rebuilds=0;release();await wait(400);
+ assert.equal(rebuilds,0,'stale/disposed/held models never rebuild');
+ if(change==='gesture'){gesture=false;await wait(400);assert.equal(rebuilds,1,'gesture release installs the queued models');}
+ }finally{view.dispose();}
+});
+await test('editor_live_patch_transfers_pending_opening_ownership',async()=>{
+ const asset='import-invented-patch-'+serial+++'-';
+ for(let i=0;i<2;i++)rememberImport({id:asset+i,model:'original.glb',files:{'original.glb':true},parts:[]});
+ const p={buildings:[house('a',asset)],materials:{},site:{}};for(const o of p.buildings[0].openings)delete o.model;
+ const {view,host}=await mount(p,true,'low');let rebuilds=0;host.addEventListener('twinrebuilt',()=>rebuilds++);
+ try{const next=structuredClone(p);next.buildings[0].openings.forEach((o,i)=>{o.model=asset+i;o.width+=.25;});
+ view.rebuildLevel('a','L1',next);await view.openingsSettled();assert(view.acceptPlan(next));
+ assert.equal(rebuilds,0,'the live opening patch did not rebuild the building');assert(view.groups.levels['a:L1'].parent.userData.pendingOpeningModels);
+ release();await wait(700);assert.equal(rebuilds,1);assert(!view.groups.levels['a:L1'].parent.userData.pendingOpeningModels);
+ const normal=await mount(structuredClone(next),true,'low');try{assert.deepEqual(snapshot(view),snapshot(normal.view));}finally{normal.view.dispose();}
+ }finally{view.dispose();}
+});
+await test('two_buildings_rebuild_serially_and_retain_the_other_building',async()=>{
+ const base='import-invented-pair-'+serial+++'-';
+ for(const id of ['a','b'])for(let i=0;i<2;i++)rememberImport({id:base+id+i,model:'original.glb',files:{'original.glb':true},parts:[]});
+ const p={buildings:['a','b'].map(id=>house(id,base+id)),materials:{},site:{}};
+ const {view}=await mount(p,false,'low'),rebuild=view.rebuild;let running=0,max=0,calls=0;
+ view.rebuild=async(...args)=>{running++;calls++;max=Math.max(max,running);try{return await rebuild(...args);}finally{running--;}};
+ try{release();await wait(1000);assert.equal(calls,2);assert.equal(max,1);for(const id of ['a','b']){
+  let pending=false;view.groups.levels[id+':L1'].traverse(o=>pending ||= !!o.userData.pendingImport);assert(!pending);
+ }}finally{view.dispose();}
+});
+await test('record_timeout_then_success_and_404_and_five_attempt_bound',async()=>{
+ const {loadModel}=await import(file('static/twin/twin_library.js'));
+ const originalFetch=globalThis.fetch,oldLoad=GLTFLoader.prototype.loadAsync,pauses=[];
+ GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry(),new T.MeshStandardMaterial()))});
+ globalThis.setTimeout=(fn,ms,...args)=>{if([1000,2000,4000,8000].includes(ms))pauses.push(ms);return nativeSet(fn,ms===15000?5:[1000,2000,4000,8000].includes(ms)?20:ms,...args);};
+ try{for(const mode of ['success','404','bounded']){
+  pauses.length=0;let reads=0,late=0,failures=0;const id='invented-record-'+mode;
+  const record={id,model:'original.glb',files:{'original.glb':true}};
+  globalThis.fetch=async()=>{reads++;if(mode==='404')return {ok:false,status:404};
+   if(mode==='bounded'||reads===1){await wait(15);throw new DOMException('invented timeout','TimeoutError');}
+   return {ok:true,json:async()=>record};};
+  const first=await loadModel(id,{manifest:{}},model=>{late++;model.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});},{onFailure:()=>failures++});
+  assert.equal(first,null);for(let i=0;i<100&&!late&&!failures;i++)await wait(30);
+  assert.equal(reads,mode==='404'?1:mode==='bounded'?5:2);assert.equal(late,mode==='success'?1:0);
+  assert.equal(failures,mode==='success'?0:1);
+  assert.deepEqual(pauses,mode==='404'?[]:mode==='bounded'?[1000,2000,4000,8000]:[1000]);
+ }}finally{globalThis.fetch=originalFetch;GLTFLoader.prototype.loadAsync=oldLoad;globalThis.setTimeout=(fn,ms,...args)=>nativeSet(fn,ms===15000?5:ms,...args);}
+});
+await test('late_original_still_aligns_a_level_without_an_embedded_anchor',async()=>{
+ const {loadModel,disposeObject}=await import(file('static/twin/twin_library.js'));
+ const oldLoad=GLTFLoader.prototype.loadAsync;let finish,late;
+ const id='import-invented-late-origin';rememberImport({id,model:'original.glb',files:{'original.glb':true,'lod2.glb':true},lods:[{name:'lod2.glb',revision:1}],parts:[]});
+ const result=x=>({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry().translate(x,0,0),new T.MeshStandardMaterial()))});
+ GLTFLoader.prototype.loadAsync=url=>String(url).includes('lod2.glb')?Promise.resolve(result(20)):new Promise(resolve=>finish=()=>resolve(result(5)));
+ try{assert.equal(await loadModel(id,{manifest:{}},model=>late=model,{tier:'low'}),null);
+ for(let i=0;i<80&&!finish;i++)await wait(25);
+ assert(!late);assert(finish);finish();for(let i=0;i<80&&!late;i++)await wait(25);
+ assert(late);assert.equal(late.userData.modelOffset[0],5,'the original defines the copy origin even after its deadline');
+ }finally{GLTFLoader.prototype.loadAsync=oldLoad;if(late)disposeObject(late);}
+});
+await test('slow_collada_texture_keeps_its_parsed_receiver_and_late_image_source',async()=>{
+ const {ColladaLoader}=await import('three/addons/loaders/ColladaLoader.js');
+ const {loadModel,disposeObject}=await import(file('static/twin/twin_library.js'));
+ const oldLoad=ColladaLoader.prototype.loadAsync,oldNow=Date.now;let offset=0,late;
+ const texture=new T.Texture(),id='import-invented-slow-collada';
+ rememberImport({id,model:'original.dae',files:{'original.dae':true},parts:[]});
+ ColladaLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry(),new T.MeshStandardMaterial({map:texture})))});
+ Date.now=()=>oldNow()+offset;
+ try{assert.equal(await loadModel(id,{manifest:{}},model=>late=model,{editor:true}),null);
+ offset=20000;for(let i=0;i<40&&!late;i++)await wait(25);
+ assert(late,'the parsed geometry survives the included-texture deadline');
+ const image={width:2,height:2};texture.image=image;texture.needsUpdate=true;
+ let seen=false;late.traverse(o=>{if(o.isMesh){assert.equal(o.material.map.image,image);seen=true;}});assert(seen);
+ }finally{Date.now=oldNow;ColladaLoader.prototype.loadAsync=oldLoad;if(late)disposeObject(late);}
+});
+finish();
+"""
+if __name__ == '__main__':
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix()}, timeout=120)
+    print(output)
+    sys.exit(code)
