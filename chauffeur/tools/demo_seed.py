@@ -5175,3 +5175,28 @@ def argyle_rich_parts_demo():
     if not visible_strings(samples) <= INVENTED_TEXT:
         raise RuntimeError('rich part demo text is outside the invented vocabulary')
     return samples
+
+
+def seed_argyle_look():
+    """Invented household appearance for the settings shot."""
+    import base64
+    import io
+    from pathlib import Path
+    from PIL import Image
+    from services import argyle_look
+
+    look = argyle_look.clean({})
+    argyle_look.set_household(look)
+    values = {}
+    for name in argyle_look.NAMES:
+        side = 128 if name.startswith('small') else 256
+        image = Image.new('RGBA', (side, side))
+        # Use shipped character art; demo seeding never renders a second character.
+        source = Path(__file__).resolve().parents[1] / 'static' / 'argyle_stills' / (name + '.webp')
+        with Image.open(source) as still:
+            image = still.convert('RGBA').resize((side, side))
+        buffer = io.BytesIO()
+        image.save(buffer, 'PNG')
+        values[name] = 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode()
+    argyle_look.save_pictures(argyle_look.key(look), values, household=True, member_id='avery')
+    argyle_look.set_own('avery', {'tint': '#2fa79a', 'hat': {'id': 'crown', 'color': '#d9ab42'}, 'scarf': {'id': 'knitted', 'color': '#d65f86'}})

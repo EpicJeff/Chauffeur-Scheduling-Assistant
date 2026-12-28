@@ -77,7 +77,8 @@ expectations are waived).
 | 15 | 4 | Replace the orb on Argyle home, mouth from audio, fallbacks | Gemini, Codex tests |
 | 16 | 4 | Measure, clips, review, land | manager |
 | 17 | 5 | Look storage, routes, Argyle tool | Codex |
-| 18 | 5 | Parts, editor, thumbnails | Gemini |
+| 18 | 5 | Parts: colours, finishes, eyes, hats, glasses, scarves | Gemini |
+| 20 | 5 | Editor with live preview and thumbnails, own look on home, household look on the wall | Gemini |
 | 19 | 5 | Measure, pictures, final review, land | manager |
 
 Contracts for pieces 4 and 5 are added here at the start of each piece.
@@ -297,6 +298,34 @@ succeeded in this turn, `couldnt` when the turn failed or gave up, otherwise the
 `asking` is a card on screen still waiting for a yes or no (a proposal or an ask), or a reply with `argyle_pending_question`. An offer button under a card is not `asking`.
 A tap that approves or answers yes gives `done` or, if it failed, `couldnt`; dismissing gives neither. Each reaction plays once per message. One that arrives during speech waits for
 the end of the speech and is dropped if a new turn or listening starts first.
+
+## Contracts for piece 5
+
+**Order.** Task 18 first (the parts, as art, seen by the owner), then 17 (server and Argyle tool), then 20 (editor, own look on home, household look on the wall), then 19.
+
+**The look.** `{ tint, iris, finish, eyes, hat, glasses, scarf }`. `tint` and `iris` are `#rrggbb`, any colour. `finish` is `clear`, `milky` or `pearl`. `eyes` is `round` or `almond`.
+`hat`, `glasses` and `scarf` are `null` or `{ id, color }`. The choices, labels, default colours and swatches live only in `static/argyle_parts.json`, read by the server and the phone.
+A swatch is a shortcut, never a limit. An unknown id, or a bad colour in a saved record, falls back to the default for that key and never breaks a page.
+
+**Parts module** `static/argyle_parts.js`, loaded only when something is worn or the editor is open, so a bare Drop costs nothing more than today:
+`export async function loadParts(THREE, { hat, glasses, scarf }, meta, { url }) -> { mesh, setDark(bool), triangles, dispose() }`, with each part sculpted offline like the body and kept in `static/argyle_parts/<kind>_<id>.bin`.
+One mesh for everything worn, one draw, colours per vertex; only the worn files are fetched. `argyle_character.js` gains `setParts(parts | null)`, which hangs the mesh on the
+body so it follows every pose, hides the tip under a hat that covers it and keeps the default look unchanged to the pixel. `setLook` also takes the catalogue names for `finish` and `eyes`.
+`milk` is worked out from `tint` unless it is given. The ground shadow takes the tint. The body keeps the picked hue; its outer edge is at least 3:1 against the light and dark page.
+
+**Budget with the most worn:** 6 draws, 35k triangles (raised from 15k on 2026-12-27: the first pass was too coarse), 4 texture units, 24 KB for the loader, 120 KB per part. Aim for the present 2 programs by sharing the character's; a third is allowed only
+while something is worn, compiled off the main path in under 500 ms cold, and reported.
+
+**Saving.** `services/argyle_look.py`, modelled on `services/argyle_style.py`: `member.argyle_look` (absent means the household's) and the household setting `argyle_look` (absent means the default).
+Each person sets their own, a parent sets the household's. Family avatars are not touched. Argyle can change it when asked, for the asker, or for the household when a parent asks.
+
+**Pictures of a look.** The still at first paint, the tab bar, the grid tile and reduced motion must show the person's own Argyle, never a flash of the default. The phone draws the same set as
+`static/argyle_stills/` (7 states and `small`, light and dark) from the live character after a look changes, and sends it with the look's key. The server decodes, checks size and shape, re-encodes to
+WebP and serves it by key. When a look has no pictures yet (Argyle changed it), the next phone that shows it draws them; until then the default pictures stand in only where no live character can run.
+
+**Wall panel and shared screens** show the household's Argyle live, the same character as on the phone (owner, 2026-12-27: "No avatar on a panel?"). It replaces the glass orb there, the default
+Drop included, so no household choice is needed first. It draws only while it is on screen, at most 30 frames a second at rest, and stops while the house twin is on screen, the screen is asleep or the page is hidden;
+the still picture for the state stands in then, and wherever WebGL fails. No second live context is kept beside the twin's. The cost on the Pi is unmeasured until the owner reads it on the panel.
 
 ## Tests for piece 1
 

@@ -8,9 +8,9 @@ TOOLS = frozenset({'board_view', 'board_find_more', 'board_keep', 'board_buy', '
                    'remove_override_for_event_fuzzy', 'get_shopping_list_items',
                    'add_shopping_items', 'check_off_shopping_item', 'send_family_message', 'send_direct_message',
                    'find_in_chauffeur', 'start_project', 'prepare_voice_approval', 'house', 'music', 'memory',
-                   'report_gap', 'style', 'fun'})
+                   'report_gap', 'style', 'look', 'fun'})
 MUTATIONS = frozenset({'assign_driver_to_event_fuzzy', 'remove_override_for_event_fuzzy',
-                       'add_shopping_items', 'check_off_shopping_item', 'style'})
+                       'add_shopping_items', 'check_off_shopping_item', 'style', 'look'})
 
 # Privacy follows the data: shared household reads and changes are speakable,
 # as are confirmations that only repeat the speaker's request. Sensitive stores
@@ -22,7 +22,7 @@ SPEAKABLE = frozenset({
     'board_view', 'board_find_more', 'board_keep', 'board_buy', 'board_combine',
     'get_calendar_events', 'get_travel_time', 'get_weather', 'get_shopping_list_items',
     'assign_driver_to_event_fuzzy', 'remove_override_for_event_fuzzy',
-    'house', 'music', 'memory', 'style', 'report_gap', 'prepare_voice_approval',
+    'house', 'music', 'memory', 'style', 'look', 'report_gap', 'prepare_voice_approval',
     'add_household_task', 'complete_household_task', 'claim_household_task',
     'add_kid_task', 'complete_kid_task', 'claim_chore', 'reopen_chore',
     'add_shopping_items', 'check_off_shopping_item', 'remove_shopping_item_by_name',
@@ -223,7 +223,7 @@ def dispatch(name, args, ctx: VoiceContext, focus_key=None):
         return {'status': 'refused', 'message': 'The satellite service token changed. Please try again.'}
     # Style is person-owned: never delegate an unknown speaker to a parent.
     # It changes no household logistics and needs no satellite service metadata.
-    delegated_mutation = name in MUTATIONS and name != 'style'
+    delegated_mutation = name in MUTATIONS and name not in ('style', 'look')
     if not ctx.ha_instance_id and (delegated_mutation or name in ('send_family_message', 'send_direct_message')):
         return {'status': 'refused', 'message': 'This household action needs the configured satellite service token and metadata.'}
     # Without per-turn evidence, retain the verified household rail.
@@ -299,6 +299,11 @@ def dispatch(name, args, ctx: VoiceContext, focus_key=None):
         if args.get('action') in ('remember', 'forget') and result.get('status') == 'success':
             record_action(ctx, 'memory', principal,
                           {'action': args.get('action'), 'text': (result.get('memory') or {}).get('text')}, provenance)
+    elif name == 'look':
+        principal = getattr(ctx, 'actor', lambda: None)()
+        result = tools.handle_look(args, actor=principal)
+        if args.get('action', 'show') in ('set', 'reset') and result.get('status') == 'success':
+            record_action(ctx, 'look', principal, {'action': args.get('action')}, provenance)
     elif name == 'style':
         # The speaker's own choice: a PIN unlock is not proof of who is talking now.
         principal = getattr(ctx, 'actor', lambda: None)()

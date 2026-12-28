@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Schedule Config</title>
+    <title>{{ 'People' if people_page|default(false) else 'Schedule Config' }}</title>
     {# The only page that never included this. It therefore had no Home
        Assistant theming either — an omission, not a decision. #}
     {% include 'ha_theme.html' %}
@@ -79,7 +79,7 @@
             <nav class="flex-none md:flex-1 overflow-x-auto md:overflow-y-auto py-2 md:py-4 no-scrollbar">
                 <ul class="flex md:flex-col space-x-2 md:space-x-0 md:space-y-2 px-2 md:px-4">
                     <li>
-                        <button @click="activeTab = 'general'"
+                        <button @click="{% if people_page|default(false) %}window.location.href = 'config#general'{% else %}activeTab = 'general'{% endif %}"
                             :class="activeTab === 'general' ? 'bg-blue-600 text-white' : 'text-gray-400 hover:bg-gray-700 hover:text-white'"
                             class="whitespace-nowrap w-full text-left px-4 py-2 md:py-3 rounded-lg font-bold transition-colors flex items-center text-sm md:text-base">
                             <svg class="w-5 h-5 mr-2 md:mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -113,7 +113,7 @@
                              grows by a line rather than by a thousand — which
                              is the part of config-decentralisation that was
                              ever about size. -->
-                        <button @click="activeTab = 'boards'"
+                        <button @click="{% if people_page|default(false) %}window.location.href = 'config#boards'{% else %}activeTab = 'boards'{% endif %}"
                             :class="activeTab === 'boards' ? 'bg-blue-600 text-white' : 'text-gray-400 hover:bg-gray-700 hover:text-white'"
                             class="whitespace-nowrap w-full text-left px-4 py-2 md:py-3 rounded-lg font-bold transition-colors flex items-center text-sm md:text-base">
                             <svg class="w-5 h-5 mr-2 md:mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1412,7 +1412,7 @@
                          every gap Argyle hit, marks one fixed by version, dismisses one, copies the note. -->
                     <details id="argyle-gaps" class="mb-6 bg-gray-900/50 rounded-xl border border-gray-700"
                         x-data="{ rows: [], which: 'open', copied: false, problem: '', text: '',
-                                  base() { return window.location.pathname.endsWith('/') ? '../' : ''; },
+                                  base() { return window.chfBase || ''; },
                                   async load() {
                                       this.problem = '';
                                       try { const r = await fetch(this.base() + 'api/argyle/gaps?status=' + this.which);
@@ -1495,7 +1495,7 @@
                     <details id="argyle-memory" class="mb-6 bg-gray-900/50 rounded-xl border border-gray-700"
                         x-data="{ rows: [], text: '',
                                   problem: '',
-                                  base() { return window.location.pathname.endsWith('/') ? '../' : ''; },
+                                  base() { return window.chfBase || ''; },
                                   async load() {
                                       this.problem = '';
                                       try { const r = await fetch(this.base() + 'api/argyle/memories');
@@ -1554,7 +1554,7 @@
                         x-data="{ people: [], argyle_style: 'warm', argyle_style_custom: '',
                                   labels: {plain: 'Plain and brief', warm: 'Warm', playful: 'Playful', custom: 'Custom'},
                                   problem: '', loaded: false, busy: false,
-                                  base() { return window.location.pathname.endsWith('/') ? '../' : ''; },
+                                  base() { return window.chfBase || ''; },
                                   async load() {
                                       this.problem = ''; this.loaded = false;
                                       try { const r = await fetch(this.base() + 'api/argyle/style');
@@ -1640,6 +1640,11 @@
                             </div>
                         </div>
                     </details>
+                    {% if people_page|default(false) %}
+                    {% include 'components/people_argyle_look.html' %}
+                    {% else %}
+                    <a href="people#argyle-look" class="text-blue-400 hover:text-blue-300 font-semibold">How Argyle looks</a>
+                    {% endif %}
                     <details id="people" class="mb-6 bg-gray-900/50 rounded-xl border border-gray-700">
                         <summary class="cursor-pointer px-4 py-3 font-semibold text-blue-200">
                             ✉️ Invite email &mdash; how invites and password resets are sent
@@ -2621,13 +2626,14 @@
             const MOVED = { 'rules': 'rules', 'cars': 'cars', 'car-alerts': 'car-alerts',
                             'protected-time': 'protected-time', 'outside-hands': 'outside-hands' };
             const id = (window.location.hash || '').slice(1);
+            if (id === 'argyle-look' && !{{ (people_page|default(false))|tojson }}) { window.location.replace('people' + window.location.search + '#argyle-look'); return; }
             if (MOVED[id]) window.location.replace('dashboard_v2' + window.location.search + '#' + MOVED[id]);
         })();
 
         function configApp() {
             return {
-                activeTab: 'general',
-                apiBase: window.location.pathname.endsWith('/') ? '../' : '',
+                activeTab: {{ ('family' if people_page|default(false) else 'general')|tojson }},
+                apiBase: window.chfBase || '',
                 saving: false,
                 showMapboxSyncModal: false,
                 syncMatrix: 0,
@@ -2827,6 +2833,7 @@
                 // it, rather than landing on General with the target hidden.
                 openHashTab() {
                     const id = (window.location.hash || '').slice(1);
+                    if (['general', 'family', 'boards'].includes(id)) { this.activeTab = id; return; }
                     const el = id && document.getElementById(id);
                     if (!el) return;
                     const block = el.closest('[x-show^="activeTab === "]');
@@ -3176,7 +3183,7 @@
                     if (await promptConfirm('Clear all caches?',
                             'Map and schedule caches will be rebuilt from scratch, which spends new Google/Mapbox API calls.',
                             'Clear caches')) {
-                        const apiBase = window.location.pathname.endsWith('/') ? '../' : '';
+                        const apiBase = window.chfBase || '';
                         fetch(`${apiBase}api/cache`, { method: 'DELETE' })
                             .then(r => {
                                 if (r.ok) {

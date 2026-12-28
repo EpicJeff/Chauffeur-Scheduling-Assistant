@@ -37,5 +37,6 @@
   {"id": "leave-today", "ask": "When do I leave today?", "expect": {"card_kind": "app_card", "card": "plan_day", "empty_ok": ["there are no drives", "you don't have any drives", "you have no drives", "no drives scheduled", "no one is driving", "nobody is driving", "don't have to leave", "nothing to leave for"]}},
   {"id": "drive-through", "ask": "Is there a drive-through coffee place nearby?", "expect": {"card_not": "plan_day"}},
   {"id": "driveway", "ask": "Who is shovelling the driveway?", "expect": {"card_not": "plan_day"}},
-  {"id": "same-name-places", "ask": "Find a Starbucks nearby and show the choices on a card", "expect": {"card_kind": "built_card", "parts": ["list"], "reply_not": ["km", "kilometers"]}}
+  {"id": "same-name-places", "ask": "Find a Starbucks nearby and show the choices on a card", "expect": {"card_kind": "built_card", "parts": ["list"], "reply_not": ["km", "kilometers"]}},
+  {"id":"argyle-wearing","ask":"What are you wearing?","expect":{"tool":"look","action":"show"}}
 ]

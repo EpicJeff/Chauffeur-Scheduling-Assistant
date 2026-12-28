@@ -445,6 +445,35 @@ function pwaSearch() {
     document.getElementById('pwa-feature-search').focus();
 }
 
+async function pwaOpenArgyleEditor(opts) {
+    if (window.ArgyleCharacter && typeof window.ArgyleCharacter.canEditLook === 'function'
+        && !window.ArgyleCharacter.canEditLook()) {
+        return false;
+    }
+    try {
+        if (!window.ArgyleEditor) {
+            const cfg = (typeof window !== 'undefined' && window.ArgyleCharacterConfig) || {};
+            const editorUrl = cfg.editorUrl || 'static/argyle_editor.js';
+            const fullUrl = (typeof URL === 'function' && typeof document !== 'undefined' && document.baseURI)
+                ? new URL(editorUrl, document.baseURI).href : editorUrl;
+            const resp = await fetch(fullUrl);
+            if (!resp || !resp.ok) throw new Error('download failed');
+            if (typeof resp.text === 'function') await resp.text();
+            const mod = typeof cfg._import === 'function' ? await cfg._import(editorUrl) : await import(fullUrl);
+            if (!window.ArgyleEditor && mod && mod.default) window.ArgyleEditor = mod.default;
+        }
+        if (!window.ArgyleEditor || typeof window.ArgyleEditor.open !== 'function') {
+            throw new Error('editor unavailable');
+        }
+        return await window.ArgyleEditor.open(opts || {});
+    } catch (e) {
+        if (typeof showGlobalAlert === 'function') {
+            showGlobalAlert('Could not open the Argyle dressing screen.');
+        }
+        return false;
+    }
+}
+
 async function pwaChooseArgyleStyle() {
     try {
         const response = await fetch(apiBase + 'api/argyle/style/me');
@@ -541,6 +570,13 @@ function pwaOpenProfile() {
                 },
             };
         })()] : []),
+        ...(window.ArgyleCharacter?.canEditLook?.() !== false
+            ? [action('argyle-look', 'Your Argyle', 'Dress Argyle with colours, eyes, hats and more', () => {
+                const homeAvatar = document.querySelector('#pwa-home .ah-avatar-btn');
+                const fallbackOpener = (window.PwaHome?.isOpen?.() && homeAvatar)
+                    ? homeAvatar : document.getElementById('pwa-identity');
+                return pwaOpenArgyleEditor({ fallbackOpener });
+            })] : []),
         action('style', 'How Argyle talks to you', 'Choose the household style or your own', () => pwaChooseArgyleStyle()),
         action('navigation', 'Navigation app',
             {google: 'Google Maps', apple: 'Apple Maps', waze: 'Waze'}[pwaNavApp(membersData.find(m => m.id === selectedMemberId))],
@@ -661,6 +697,7 @@ function pwaIcon(name) {
         programs: '<path d="M12 5v16M3 3c4 0 6 0 9 2 3-2 5-2 9-2v16c-4 0-6 0-9 2-3-2-5-2-9-2V3Z"/>',
         library: '<path d="M4 4h4v16H4zM10 4h4v16h-4zM16 5l3.5-1 3 15.5-3.5 1z"/>',
         profile: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',
+        'argyle-look': '<path d="M12 3c3.5 0 6.5 2.7 6.5 6.4 0 2.9-2.2 4.6-4.2 4.6h-1.1c-.9 0-1.5.7-1.5 1.5 0 .4.1.8.4 1.1.3.3.5.7.5 1.2 0 .9-.7 1.7-1.6 1.7C6.8 19.5 3.5 16 3.5 11.4 3.5 6.8 7.3 3 12 3Z"/><circle cx="7.8" cy="10.2" r="1"/><circle cx="10.6" cy="7.4" r="1"/><circle cx="14.4" cy="7.8" r="1"/>',
         style: '<path d="M4 4h16v13H9l-5 4V4Z"/><path d="M8 8h8M8 12h5"/>',
         theme: '<path d="M20.5 13a8.5 8.5 0 0 1-9.5-9.5A8.5 8.5 0 1 0 20.5 13Z"/>',
         refresh: '<path d="M20 4v6h-6M4 20v-6h6M20 10a8 8 0 0 0-14-5M4 14a8 8 0 0 0 14 5"/>',

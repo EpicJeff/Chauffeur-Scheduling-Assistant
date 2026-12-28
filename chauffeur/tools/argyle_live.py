@@ -26,7 +26,7 @@ from services.app_cards import CARD_IDS
 ASK_FILE = Path(__file__).with_name('argyle_live_asks.json')
 DEFAULT_BASE = 'http://192.168.68.121:8000/'
 EXPECT_KEYS = {'card_kind', 'card', 'parts', 'device_action', 'skipped_any', 'no_card', 'params', 'audio',
-               'reply_not', 'reply_max', 'card_not', 'empty_ok', 'agree'}
+               'reply_not', 'reply_max', 'card_not', 'empty_ok', 'agree', 'tool', 'action'}
 WAIVED_CARD_KEYS = {'card_kind', 'card', 'params', 'parts', 'agree'}
 SAFE_ID = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
 CARD_EMPTY = ('All caught up', 'Nothing scheduled', 'Nothing else scheduled', 'nothing on', 'nothing else on')
@@ -199,6 +199,12 @@ def score(payload, expect, *, drawn_card=None, no_shots=False, notes=None):
         notes.append('empty day, card waived')
     failures = []
     for key, wanted in expect.items():
+        if key in ('tool', 'action'):
+            calls = payload.get('tools') or []
+            if not any(isinstance(c, dict) and c.get('name') == expect.get('tool') and
+                       (c.get('args') or c.get('arguments') or {}).get('action') == expect.get('action') for c in calls):
+                failures.append(key + ': expected tool action was not called')
+            continue
         if key == 'empty_ok' or (empty and key in WAIVED_CARD_KEYS):
             continue
         if key == 'agree':

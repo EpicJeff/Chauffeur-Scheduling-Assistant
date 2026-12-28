@@ -15,7 +15,8 @@ def _argyle_check_recorder():
     # Consult an already loaded context; never import the registry from storage.
     import sys
     module = sys.modules.get('services.argyle_check')
-    return module.active.get() if module is not None else None
+    active = getattr(module, 'active', None)
+    return active.get() if active is not None else None
 
 
 def _admit_child(kind, rid, visiting=frozenset()):

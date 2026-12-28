@@ -1005,9 +1005,42 @@ html[data-audience="adult"] #pwa-home .ah-topbar {
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  gap: 2px;
   padding: 0;
   min-height: 0;
   pointer-events: none;
+}
+html[data-audience="adult"] #pwa-home .ah-dress-btn {
+  pointer-events: auto;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--pwa-ink, #1f1d2b);
+  cursor: pointer;
+}
+html[data-audience="adult"] #pwa-home .ah-dress-btn[hidden] { display: none; }
+html[data-audience="adult"] #pwa-home .ah-dress-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--pwa-card, rgba(255, 255, 255, 0.62));
+  border: 1px solid rgba(31, 29, 43, 0.10);
+  box-shadow: 0 2px 8px rgba(31, 29, 43, .10);
+}
+html[data-audience="adult"][data-theme="dark"] #pwa-home .ah-dress-icon {
+  background: rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+html[data-audience="adult"] #pwa-home .ah-dress-btn:focus-visible {
+  outline: 2px solid var(--pwa-accent, #7a58c4);
+  outline-offset: 2px;
 }
 html[data-audience="adult"] #pwa-home[data-mode="listening"] .ah-topbar { display: none; }
 html[data-audience="adult"] #pwa-home .ah-date {
@@ -3224,26 +3257,29 @@ html[data-audience="adult"] #pwa-home.ah-kb-open .ah-orb-hero {
 html[data-audience="adult"] #pwa-home.ah-kb-open .ah-orb-hero.argyle-char-owned {
   --argyle-orb-size: 56px;
 }
-/* Argyle character (Drop) on Argyle home and small phone still slots.
-   No lightning glyph, no round glow shadow, canvas larger than button and never takes taps. */
-html[data-audience="adult"] .argyle-char-owned,
-html[data-audience="adult"] #pwa-home .argyle-char-owned,
-html[data-audience="adult"] .argyle-char-still-slot {
+/* Argyle character (Drop) on Argyle home and phone still slots (adults and children).
+   Calm slots keep the glass orb until pictures or live Drop arrive, never an empty button. */
+.argyle-char-owned:not(.argyle-char-calm),
+.argyle-char-owned.argyle-char-live,
+#pwa-home .argyle-char-owned:not(.argyle-char-calm),
+#pwa-home .argyle-char-owned.argyle-char-live,
+.argyle-char-still-slot:not(.argyle-char-calm) {
   background-image: none !important;
   background-color: transparent !important;
   box-shadow: none !important;
   overflow: visible;
 }
-html[data-audience="adult"] .argyle-char-owned > svg,
-html[data-audience="adult"] .argyle-char-still-slot > svg {
+.argyle-char-owned:not(.argyle-char-calm) > svg,
+.argyle-char-owned.argyle-char-live > svg,
+.argyle-char-still-slot:not(.argyle-char-calm) > svg {
   display: none !important;
 }
-html[data-audience="adult"] .argyle-char-owned:focus-visible,
-html[data-audience="adult"] #tab-argyle.argyle-char-still-slot:focus-visible {
+.argyle-char-owned:focus-visible,
+#tab-argyle.argyle-char-still-slot:focus-visible {
   outline: 2px solid var(--pwa-accent, #7a58c4);
   outline-offset: 4px;
 }
-html[data-audience="adult"] .argyle-char-stage {
+.argyle-char-stage {
   position: absolute;
   left: 50%;
   top: 50%;
@@ -3253,8 +3289,8 @@ html[data-audience="adult"] .argyle-char-stage {
   pointer-events: none;
   z-index: 0;
 }
-html[data-audience="adult"] .argyle-char-still-img,
-html[data-audience="adult"] .argyle-char-canvas {
+.argyle-char-still-img,
+.argyle-char-canvas {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -3264,25 +3300,26 @@ html[data-audience="adult"] .argyle-char-canvas {
   user-select: none;
   -webkit-user-select: none;
 }
-html[data-audience="adult"] .argyle-char-still-img {
+.argyle-char-still-img {
   object-fit: contain;
   opacity: 1;
   transition: opacity 0.22s ease;
 }
-html[data-audience="adult"] .argyle-char-canvas {
+.argyle-char-canvas {
   opacity: 0;
   transition: opacity 0.22s ease;
 }
-html[data-audience="adult"] .argyle-char-owned.argyle-char-live .argyle-char-canvas {
+.argyle-char-owned.argyle-char-live .argyle-char-canvas {
   opacity: 1;
 }
-html[data-audience="adult"] .argyle-char-owned.argyle-char-live .argyle-char-still-img {
+.argyle-char-owned.argyle-char-live .argyle-char-still-img,
+.argyle-char-calm .argyle-char-still-img {
   opacity: 0;
 }
-html[data-audience="adult"] .argyle-char-still-slot {
+.argyle-char-still-slot {
   position: relative;
 }
-html[data-audience="adult"] .argyle-char-still-slot .argyle-char-still-img {
+.argyle-char-still-slot .argyle-char-still-img {
   position: absolute;
   inset: auto;
   left: 50%;
@@ -3293,12 +3330,12 @@ html[data-audience="adult"] .argyle-char-still-slot .argyle-char-still-img {
   object-fit: contain;
 }
 @media (prefers-reduced-motion: reduce) {
-  html[data-audience="adult"] .argyle-char-still-img,
-  html[data-audience="adult"] .argyle-char-canvas,
+  .argyle-char-still-img,
+  .argyle-char-canvas,
   html[data-audience="adult"] #pwa-home .ah-ring {
     transition: none !important;
   }
-  html[data-audience="adult"] .argyle-char-canvas {
+  .argyle-char-owned .argyle-char-canvas {
     display: none !important;
   }
   html[data-audience="adult"] #pwa-home .ah-ring {
