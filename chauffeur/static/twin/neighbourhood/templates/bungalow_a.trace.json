@@ -171,95 +171,108 @@
     ],
     "main-w2": [
       {
+        "id": "rear-slider",
         "kind": "slider",
         "at": 9.25,
         "width": 6,
         "sill": 0,
         "head": 6.666666666666667,
         "panels": 2,
-        "id": "derived-patio-main-w2",
-        "derived": "rule"
+        "why": "Estimated rear patio slider."
       },
       {
+        "id": "rear-single",
         "kind": "window",
-        "width": 10.06,
-        "sill": 2.62,
+        "at": 20,
+        "width": 3,
+        "sill": 2.43,
         "head": 6.93,
-        "window_type": "fixed",
-        "split": "fixed",
-        "at": 18.5,
-        "id": "derived-main-w2-1",
-        "derived": "rule"
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear single unit, not photo evidence."
       }
     ],
     "main-w1": [
       {
+        "id": "main-w1-single-0",
         "kind": "window",
-        "width": 10.06,
-        "sill": 2.62,
+        "at": 7.6,
+        "width": 3,
+        "sill": 2.43,
         "head": 6.93,
-        "window_type": "fixed",
-        "split": "fixed",
-        "at": 15.69,
-        "id": "derived-main-w1-1",
-        "derived": "rule"
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear single unit, not photo evidence."
       },
       {
+        "id": "main-w1-single-1",
         "kind": "window",
-        "width": 10.06,
-        "sill": 2.62,
+        "at": 18.6,
+        "width": 3,
+        "sill": 2.43,
         "head": 6.93,
-        "window_type": "fixed",
-        "split": "fixed",
-        "at": 26.75,
-        "id": "derived-main-w1-2",
-        "derived": "rule"
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear single unit, not photo evidence."
       },
       {
+        "id": "main-w1-single-2",
         "kind": "window",
-        "width": 10.06,
-        "sill": 2.62,
+        "at": 28.6,
+        "width": 3,
+        "sill": 2.43,
         "head": 6.93,
-        "window_type": "fixed",
-        "split": "fixed",
-        "at": 37.81,
-        "id": "derived-main-w1-3",
-        "derived": "rule"
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear single unit, not photo evidence."
+      },
+      {
+        "id": "main-w1-single-3",
+        "kind": "window",
+        "at": 48.6,
+        "width": 3,
+        "sill": 2.43,
+        "head": 6.93,
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear single unit, not photo evidence."
       }
     ],
     "main-w3": [
       {
+        "id": "main-w3-single-0",
         "kind": "window",
-        "width": 10.06,
-        "sill": 2.62,
+        "at": 46,
+        "width": 3,
+        "sill": 2.43,
         "head": 6.93,
-        "window_type": "fixed",
-        "split": "fixed",
-        "at": 15.69,
-        "id": "derived-main-w3-1",
-        "derived": "rule"
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear single unit, not photo evidence."
       },
       {
+        "id": "main-w3-single-1",
         "kind": "window",
-        "width": 10.06,
-        "sill": 2.62,
+        "at": 35,
+        "width": 3,
+        "sill": 2.43,
         "head": 6.93,
-        "window_type": "fixed",
-        "split": "fixed",
-        "at": 26.75,
-        "id": "derived-main-w3-2",
-        "derived": "rule"
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear single unit, not photo evidence."
       },
       {
+        "id": "main-w3-single-2",
         "kind": "window",
-        "width": 10.06,
-        "sill": 2.62,
+        "at": 25,
+        "width": 3,
+        "sill": 2.43,
         "head": 6.93,
-        "window_type": "fixed",
-        "split": "fixed",
-        "at": 37.81,
-        "id": "derived-main-w3-3",
-        "derived": "rule"
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear single unit, not photo evidence."
+      },
+      {
+        "id": "main-w3-single-3",
+        "kind": "window",
+        "at": 5,
+        "width": 3,
+        "sill": 2.43,
+        "head": 6.93,
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear single unit, not photo evidence."
       }
     ]
   },
@@ -317,7 +330,7 @@
       "plate": 10.9,
       "pitch": 6.1,
       "ridge": "y",
-      "overhang": 2.55,
+      "overhang": 2.0,
       "pitch_source": "photos",
       "porch": true,
       "gable_ends": {
@@ -327,7 +340,9 @@
         {
           "overhang_ft": 1.8
         },
-        {},
+        {
+          "overhang_ft": 2.55
+        },
         {
           "overhang_ft": 0
         },
@@ -380,19 +395,19 @@
       "floor": 0,
       "polygon": [
         [
-          1,
-          0
+          2.1,
+          0.4
         ],
         [
-          15.5,
-          0
+          14.5,
+          0.4
         ],
         [
-          15.5,
+          14.5,
           4.4
         ],
         [
-          1,
+          2.1,
           4.4
         ]
       ],
@@ -416,7 +431,7 @@
         {
           "at": [
             8.05,
-            0
+            0.4
           ],
           "width_ft": 4.5,
           "riser_in": 8,
@@ -459,7 +474,32 @@
       }
     }
   ],
-  "gable_openings": [],
+  "gable_openings": [
+    {
+      "id": "upper-front",
+      "kind": "window",
+      "gable": "front",
+      "section": "main-gable",
+      "y": 20.8,
+      "width": 2.5,
+      "sill": 2.8,
+      "head": 5.8,
+      "window_type": "double_hung",
+      "why": "Estimated small upper gable unit."
+    },
+    {
+      "id": "upper-rear",
+      "kind": "window",
+      "gable": "rear",
+      "section": "main-gable",
+      "y": 20.8,
+      "width": 2.5,
+      "sill": 2.8,
+      "head": 5.8,
+      "window_type": "double_hung",
+      "why": "Estimated small upper gable unit."
+    }
+  ],
   "chimneys": [
     {
       "id": "ridge-chimney",
@@ -496,16 +536,10 @@
     "#85817a"
   ],
   "estimates": [
-    "Unseen rear block and its lower gable; rear and side windows derived by rule.",
-    "Straight concrete steps centred on door; hidden by photo planting.",
-    "Derived opening derived-patio-main-w2 on main-w2: rule, not photo evidence.",
-    "Derived opening derived-main-w1-1 on main-w1: rule, not photo evidence.",
-    "Derived opening derived-main-w1-2 on main-w1: rule, not photo evidence.",
-    "Derived opening derived-main-w1-3 on main-w1: rule, not photo evidence.",
-    "Derived opening derived-main-w2-1 on main-w2: rule, not photo evidence.",
-    "Derived opening derived-main-w3-1 on main-w3: rule, not photo evidence.",
-    "Derived opening derived-main-w3-2 on main-w3: rule, not photo evidence.",
-    "Derived opening derived-main-w3-3 on main-w3: rule, not photo evidence."
+    "Unseen rear block and its lower gable.",
+    "Sides: three3 by4.5 ft double-hung windows per main side, one per rear-wing side, plus two small upper gable units. Rear slider and single window; all hand-authored estimates.",
+    "Straight concrete steps centred on door, hidden in photograph.",
+    "Porch polygon follows column outer faces x2.1..14.5,y.4..4.4. Left overhang2 ft (reduced.55); right2.55 ft retained; both stay inside main walls behind y4.4."
   ],
   "omissions": [
     "Invisible 1.2 ft side bump omitted.",
@@ -519,11 +553,5 @@
     "main-w1": 10.025,
     "main-w2": 8,
     "main-w3": 10.025
-  },
-  "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
-  "derived_openings_skipped": {
-    "front-dormer-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 11.10 ft).",
-    "front-dormer-w2": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 9.40 ft).",
-    "front-dormer-w3": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 11.10 ft)."
   }
 }

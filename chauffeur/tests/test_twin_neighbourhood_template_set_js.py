@@ -22,7 +22,7 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
     'bungalow_a': dict(garage=[], dormers=['front-dormer'], cross=['porch-cross'],
-                       columns=2, storeys=2, photo_author='Ian Poellet',
+                       columns=2, storeys=2, photo_author='Ian Poellet', estimated_openings=10,
                        roofs=['gable', 'gable', 'gable', 'shed']),
     'cape_cod_a': dict(garage=[], dormers=['left-dormer', 'right-dormer'], cross=[],
                        columns=0, storeys=2, photo_author='Ian Poellet', estimated_openings=9),
@@ -127,6 +127,19 @@ STRETCH_EXCEPTIONS = {
 }
 
 DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + r"""
+const {createTypeBatches}=await import(file('static/twin/neighbourhood/batch.js'));
+function streetBatchDraws(source,body){
+ const palette={wall:'#949088',trim:'#e6e4dd',roof:'#424449',door:'#343a40'};
+ const material=new THREE.MeshStandardMaterial();
+ const batch=createTypeBatches({assign:{probe:{type:'probe',position:[0,0],rotation:0,scale:[1,1],mirror:false,palette}},
+  records:[{id:'probe',outline:body.footprint}],height:()=>0,
+  materialFor:()=>({material,colour:'#ffffff'})});
+ try{
+  batch.add({id:'probe'},{source,slots:Object.fromEntries(Object.entries(source).map(([k,g])=>[k,g.userData.slot])),dispose(){}});
+  return batch.meshes.length;
+ }finally{batch.dispose();material.dispose();}
+}
+
 const tri=g=>(g?.index?.count||g?.attributes.position.count||0)/3;
 """ + GATES + CHECKS + r"""
 const {gutterPlacement}=await import(file('static/twin/gutters.js'));
@@ -250,7 +263,34 @@ function foundationClearances(source, body) {
  return {garage,porch};
 }
 
+const {porchRoofEdges}=await import(file('static/twin/porch_beams.js'));
+function bungalowFaults(body) {
+ const checks=[
+  ['A1 single side/rear windows',()=>{
+   for(const o of body.openings.filter(o=>o.kind==='window'&&o.wall!=='main-w0'&&!o.wall?.startsWith('front-dormer')))
+    assert.ok(o.width<=4,o.id+' is wider than 4 ft');
+  }],
+  ['A2 supported side beams',()=>{
+   const rows=porchRoofEdges(body,body.roof.sections,{fitPosts:true}).filter(r=>r.axis===0);
+   assert.equal(rows.length,2,'both return beams exist');
+   for(const row of rows)assert.ok(body.porches[0].columns.some(p=>
+    Math.abs(row.line-p.at[0])<=p.size/2&&Math.abs(row.beamLow-p.at[1])<=p.size/2+.001),
+    'free end over post '+[row.line,row.beamLow]);
+  }],
+  ['A3 porch roof inside side walls behind front',()=>{
+   const porch=body.roof.sections.find(s=>s.id==='porch-cross');
+   for(const [side,x]of [[3,porch.rect[0]],[1,porch.rect[2]]]){
+    const over=porch.edges?.[side]?.overhang_ft??porch.overhang;
+    const main=body.roof.sections.find(s=>s.id==='main-gable');
+    assert.ok(side===3?x-over>=main.rect[0]:x+over<=main.rect[2],'porch side eave crosses main wall');
+   }
+  }]
+ ];
+ return checks;
+}
 function bungalowProfile(source,body,fit) {
+ console.log('BUNGALOW_BATCH '+JSON.stringify({fit,draws:streetBatchDraws(source,body)}));
+ for(const [,check]of bungalowFaults(body))check();
  const main=body.roof.sections.find(s=>s.id==='main-gable');
  const dormer=body.roof.sections.find(s=>s.id==='front-dormer');
  const porch=body.roof.sections.find(s=>s.id==='porch-cross');

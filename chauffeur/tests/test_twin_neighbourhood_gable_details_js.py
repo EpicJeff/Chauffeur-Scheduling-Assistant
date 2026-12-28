@@ -85,6 +85,9 @@ function frontGableGaps(body, source) {
      const slot=hit?.object.geometry.userData.slot.slot;
      // A projecting roof can screen the gable at this height.
      if(slot==='roof'&&-hit.point.z/ft<Math.min(y,eave[1])+.02)continue;
+     // So can the solid ceiling of a porch that stands in front of it.
+     if(slot==='porch'&&hit.object.geometry.userData.slot.role==='porch_ceiling'&&
+      -hit.point.z/ft<Math.min(y,eave[1])-1)continue;
      tested++;
      if(!['cladding','trim','glass','roof','gable','fascia'].includes(slot))
       misses.push([+x.toFixed(2),+y.toFixed(2),+z.toFixed(2)]);

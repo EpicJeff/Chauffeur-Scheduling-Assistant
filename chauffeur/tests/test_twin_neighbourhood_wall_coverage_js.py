@@ -825,7 +825,7 @@ def main():
     # The seven new template cases contribute (2553, 623, 407, 0).
     # Cape Cod's split entry facade and resized dormer openings add 72 wall samples.
     # Bungalow alone adds (738, 405, 405, 0), preserving every old case.
-    assert totals == ((179277, 39455, 37151, 34708) if args.full else (77724, 18599, 17558, 34708))
+    assert totals == ((179295, 39635, 37331, 34708) if args.full else (77742, 18779, 17738, 34708))
     # Since v2.499.1204, older houses add 199 lap-wall triangles: +236 from
     # suburban_1990s_d's cut wall tops and -37 at craftsman_c's minimum depth
     # from its shorter cross roof. They lose 220 lap-rim triangles: -244 from
@@ -852,7 +852,9 @@ def main():
     # The seven Cape Cod and Dutch Colonial cases add (0, 0, 16653, 400).
     # The entry segments, dormer apertures and frieze cuts add 610 lap-wall triangles.
     # Bungalow adds 5,826 lap-wall and 96 lap-rim triangles over its three fits.
-    expected = (6057, 0, 197385, 5274)
+    # Hand-authored bungalow side/upper units: +18 wall, +180 gable rays,
+    # and -304 lap-wall triangles across the same three traced fits.
+    expected = (6057, 0, 197081, 5274)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

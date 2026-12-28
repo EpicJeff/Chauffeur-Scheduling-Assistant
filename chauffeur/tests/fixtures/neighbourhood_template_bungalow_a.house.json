@@ -428,99 +428,138 @@
             "wall": "front-dormer-w0"
           },
           {
+            "id": "rear-slider",
             "kind": "slider",
             "at": 9.25,
             "width": 6,
             "sill": 0,
             "head": 6.666666666666667,
             "panels": 2,
-            "id": "derived-patio-main-w2",
-            "wall": "main-w2",
-            "why": "Derived by rule from front units; not photographic evidence."
+            "why": "Estimated rear patio slider.",
+            "wall": "main-w2"
           },
           {
+            "id": "rear-single",
             "kind": "window",
-            "width": 10.06,
-            "sill": 2.62,
+            "at": 20,
+            "width": 3,
+            "sill": 2.43,
             "head": 6.93,
-            "window_type": "fixed",
-            "split": "fixed",
-            "at": 18.5,
-            "id": "derived-main-w2-1",
-            "wall": "main-w2",
-            "why": "Derived by rule from front units; not photographic evidence."
+            "window_type": "double_hung",
+            "why": "Estimated unseen side/rear single unit, not photo evidence.",
+            "wall": "main-w2"
           },
           {
+            "id": "main-w1-single-0",
             "kind": "window",
-            "width": 10.06,
-            "sill": 2.62,
+            "at": 7.6,
+            "width": 3,
+            "sill": 2.43,
             "head": 6.93,
-            "window_type": "fixed",
-            "split": "fixed",
-            "at": 15.69,
-            "id": "derived-main-w1-1",
-            "wall": "main-w1",
-            "why": "Derived by rule from front units; not photographic evidence."
+            "window_type": "double_hung",
+            "why": "Estimated unseen side/rear single unit, not photo evidence.",
+            "wall": "main-w1"
           },
           {
+            "id": "main-w1-single-1",
             "kind": "window",
-            "width": 10.06,
-            "sill": 2.62,
+            "at": 18.6,
+            "width": 3,
+            "sill": 2.43,
             "head": 6.93,
-            "window_type": "fixed",
-            "split": "fixed",
-            "at": 26.75,
-            "id": "derived-main-w1-2",
-            "wall": "main-w1",
-            "why": "Derived by rule from front units; not photographic evidence."
+            "window_type": "double_hung",
+            "why": "Estimated unseen side/rear single unit, not photo evidence.",
+            "wall": "main-w1"
           },
           {
+            "id": "main-w1-single-2",
             "kind": "window",
-            "width": 10.06,
-            "sill": 2.62,
+            "at": 28.6,
+            "width": 3,
+            "sill": 2.43,
             "head": 6.93,
-            "window_type": "fixed",
-            "split": "fixed",
-            "at": 37.81,
-            "id": "derived-main-w1-3",
-            "wall": "main-w1",
-            "why": "Derived by rule from front units; not photographic evidence."
+            "window_type": "double_hung",
+            "why": "Estimated unseen side/rear single unit, not photo evidence.",
+            "wall": "main-w1"
           },
           {
+            "id": "main-w1-single-3",
             "kind": "window",
-            "width": 10.06,
-            "sill": 2.62,
+            "at": 48.6,
+            "width": 3,
+            "sill": 2.43,
             "head": 6.93,
-            "window_type": "fixed",
-            "split": "fixed",
-            "at": 15.69,
-            "id": "derived-main-w3-1",
-            "wall": "main-w3",
-            "why": "Derived by rule from front units; not photographic evidence."
+            "window_type": "double_hung",
+            "why": "Estimated unseen side/rear single unit, not photo evidence.",
+            "wall": "main-w1"
           },
           {
+            "id": "main-w3-single-0",
             "kind": "window",
-            "width": 10.06,
-            "sill": 2.62,
+            "at": 46,
+            "width": 3,
+            "sill": 2.43,
             "head": 6.93,
-            "window_type": "fixed",
-            "split": "fixed",
-            "at": 26.75,
-            "id": "derived-main-w3-2",
-            "wall": "main-w3",
-            "why": "Derived by rule from front units; not photographic evidence."
+            "window_type": "double_hung",
+            "why": "Estimated unseen side/rear single unit, not photo evidence.",
+            "wall": "main-w3"
           },
           {
+            "id": "main-w3-single-1",
             "kind": "window",
-            "width": 10.06,
-            "sill": 2.62,
+            "at": 35,
+            "width": 3,
+            "sill": 2.43,
             "head": 6.93,
-            "window_type": "fixed",
-            "split": "fixed",
-            "at": 37.81,
-            "id": "derived-main-w3-3",
-            "wall": "main-w3",
-            "why": "Derived by rule from front units; not photographic evidence."
+            "window_type": "double_hung",
+            "why": "Estimated unseen side/rear single unit, not photo evidence.",
+            "wall": "main-w3"
+          },
+          {
+            "id": "main-w3-single-2",
+            "kind": "window",
+            "at": 25,
+            "width": 3,
+            "sill": 2.43,
+            "head": 6.93,
+            "window_type": "double_hung",
+            "why": "Estimated unseen side/rear single unit, not photo evidence.",
+            "wall": "main-w3"
+          },
+          {
+            "id": "main-w3-single-3",
+            "kind": "window",
+            "at": 5,
+            "width": 3,
+            "sill": 2.43,
+            "head": 6.93,
+            "window_type": "double_hung",
+            "why": "Estimated unseen side/rear single unit, not photo evidence.",
+            "wall": "main-w3"
+          },
+          {
+            "id": "upper-front",
+            "kind": "window",
+            "gable": "front",
+            "section": "main-gable",
+            "y": -10.4,
+            "width": 2.5,
+            "sill": 2.8,
+            "head": 5.8,
+            "window_type": "double_hung",
+            "why": "Estimated small upper gable unit."
+          },
+          {
+            "id": "upper-rear",
+            "kind": "window",
+            "gable": "rear",
+            "section": "main-gable",
+            "y": -10.4,
+            "width": 2.5,
+            "sill": 2.8,
+            "head": 5.8,
+            "window_type": "double_hung",
+            "why": "Estimated small upper gable unit."
           }
         ],
         "porches": [
@@ -530,19 +569,19 @@
             "floor": 0,
             "polygon": [
               [
-                -12.95,
-                -31.2
+                -11.85,
+                -30.8
               ],
               [
-                1.55,
-                -31.2
+                0.55,
+                -30.8
               ],
               [
-                1.55,
+                0.55,
                 -26.8
               ],
               [
-                -12.95,
+                -11.85,
                 -26.8
               ]
             ],
@@ -566,7 +605,7 @@
               {
                 "at": [
                   -5.9,
-                  -31.2
+                  -30.8
                 ],
                 "width_ft": 4.5,
                 "riser_in": 8,
@@ -667,7 +706,7 @@
               "plate": 10.9,
               "pitch": 6.1,
               "ridge": "y",
-              "overhang": 2.55,
+              "overhang": 2,
               "pitch_source": "photos",
               "porch": true,
               "gable_ends": {
@@ -677,7 +716,9 @@
                 {
                   "overhang_ft": 1.8
                 },
-                {},
+                {
+                  "overhang_ft": 2.55
+                },
                 {
                   "overhang_ft": 0
                 },
@@ -779,7 +820,7 @@
       }
     }
   },
-  "size": 8313,
+  "size": 8990,
   "state": {
     "place": {
       "buildings": [
