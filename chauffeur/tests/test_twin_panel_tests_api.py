@@ -50,7 +50,7 @@ def test_twenty_newest_update_and_atomic_write():
         assert len(runs) == 20 and [r['id'] for r in runs] == [f'{i:032x}' for i in range(22, 2, -1)]
         first = runs[0]
         update = {**body(22), 'state': 'finished', 'stages': [{'stage': 'rest', 'state': 'completed',
-                  'frames': 5, 'mean_ms': 5000, 'gpu_ms': None, 'memory': None}]}
+                  'mixed_hidden_triangles': 2, 'mixed_kept_triangles': 3, 'room_content': 4, 'frames': 5, 'mean_ms': 5000, 'gpu_ms': None, 'memory': None}]}
         r = c.client.post(URL, headers=c.panel, json=update)
         assert r.status_code == 200 and r.json()['created_at'] == first['created_at']
         assert len(c.client.get(URL, headers=c.mum).json()) == 20

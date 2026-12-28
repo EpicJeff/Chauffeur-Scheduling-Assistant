@@ -30,6 +30,7 @@ export const bakedStatus = {
     empty: 'There is no baked lighting for this house yet.',
     stale: 'The house has changed since its lighting was baked.',
     unsupported: 'This browser cannot draw baked lighting.',
+    start: 'Baked lighting could not start, so this screen shows Low.',
     failed: 'The baked lighting files could not be loaded. The viewer will retry.',
     loading: 'Loading baked lighting…',
 };
@@ -382,7 +383,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             if (lost) await waitForContext(signal);
             signal.throwIfAborted();
             job.store = use.createTileStore({key: manifest.key, layers: manifest.layers, base});
-            failure = 'unsupported';
+            failure = 'start';
             job.day = use.createDaylight({renderer, scene, plan, manifest, points, receivers: atlas.receivers,
                 positionReader: pieceVisibility?.positionReader, onChange(event) {
                 if (event.tiles?.length) job.sum?.touchDirect(event.tiles);
@@ -613,7 +614,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             return changed || job.sumWork;
         } catch (error) {
             console.warn('Baked frame:', error);
-            fallback(job, 'unsupported');
+            fallback(job, 'start');
             return true;
         }
     }
@@ -677,6 +678,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
 
     return {
         rebuild, step, modelsChanged, viewChanged,
+        fail(error) { console.warn('Baked frame:', error); fallback(active ?? current, 'start'); },
         light(next) { skyState = next; },
         evening(lamps) {
             eveningLamps = lamps;
@@ -689,6 +691,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             if (current !== active) applyLamps(current);
         },
         beforeRender() {
+            try {
             if (topologyDirty) {
                 topologyDirty = false;
                 if (active) {
@@ -701,6 +704,10 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             if (!active?.displayed) return;
             active.frame.beforeRender();
             for (const frame of active.added) frame.beforeRender();
+            } catch (error) {
+                console.warn('Baked frame:', error);
+                fallback(active ?? current, 'start');
+            }
         },
         get displayed() { return displayed; },
         get needsLowLight() { return displayed && lowFallback; },

@@ -17,7 +17,7 @@ STATES = ('waiting', 'running', 'finished', 'failed', 'context-lost', 'stopped')
 LIGHTING = ('ready', 'partial', 'baked', 'missing', 'failed', 'offline', 'low', 'off',
             'off (Unlit)', 'loading', 'waiting for plants', 'waiting for sign-in', 'waiting for the yard')
 NUMBERS = {'frames', 'median_ms', 'mean_ms', 'worst_ms', 'script_ms', 'draws', 'triangles',
-           'width', 'height', 'gpu_ms', 'gpu_samples', 'warmup_ms', 'measure_ms', 'elapsed_ms'}
+           'width', 'height', 'gpu_ms', 'gpu_samples', 'warmup_ms', 'measure_ms', 'elapsed_ms', 'mixed_hidden_triangles', 'mixed_kept_triangles', 'room_content'}
 WORK = {'reflections': {'steps', 'captures', 'swaps'},
         'sum': {'steps', 'tilesRebuilt', 'batches', 'restarts'},
         'sun': {'redraws', 'directCalls', 'directDraws', 'shadowDraws', 'shadowTriangles', 'shadowPasses'}}
@@ -47,7 +47,7 @@ def validate(body):
         raise ValueError('Invalid start reason.')
     if body.get('lighting_state') is not None and body['lighting_state'] not in LIGHTING:
         raise ValueError('Invalid lighting state.')
-    if body.get('failure_code') not in (None, 'stage-error', 'context-lost', 'stopped', 'visibility-conflict'):
+    if body.get('failure_code') not in (None, 'stage-error', 'context-lost', 'stopped'):
         raise ValueError('Invalid failure code.')
     gpu = body.get('gpu')
     if gpu is not None and (not isinstance(gpu, str) or len(gpu) > 512 or any(ord(c) < 32 for c in gpu)):

@@ -97,9 +97,9 @@ const loader = createBakedViewer({
         createBakedGlow: () => own('glow', {setLamps() { calls.push('glow list'); }, update() {}}),
         createReflections: () => own('reflections', {apply() {}, step() { calls.push('reflection'); return false; }}),
         createBakedFrame: () => own('frame', {
-            async apply() { calls.push('frame'); }, hasState() { return true; },
+            async apply() { if(faults.build)throw Error('build'); calls.push('frame'); }, hasState() { return true; },
             setPresented(value) { calls.push(value ? 'Baked' : 'Low'); },
-            setLight(look) { calls.push(look.clock ?? 'sky'); }, beforeRender() {},
+            setLight(look) { calls.push(look.clock ?? 'sky'); }, beforeRender() { if(faults.draw)throw Error('draw'); },
         }),
         daylightLook: ({clock}) => ({clock, apply() { calls.push('light'); }}),
         sourceKey: () => 'current',
@@ -327,6 +327,13 @@ loader.step({still: true});
 assert.equal(outstanding, 0);
 assert.equal(messages.at(-1), bakedStatus.failed);
 delete faults.tile;
+for(const fault of ['build','draw']) {
+  faults[fault]=true;
+  await loader.rebuild({root,plan:{}});
+  if(fault==='draw'){loader.step({still:true});loader.beforeRender();}
+  assert.equal(messages.at(-1),bakedStatus.start);assert.equal(outstanding,0);
+  delete faults[fault];
+}
 faults.wait = true;
 const pending = loader.rebuild({root, plan: {}});
 loader.dispose();

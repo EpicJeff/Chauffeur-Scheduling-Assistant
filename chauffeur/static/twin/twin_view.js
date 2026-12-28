@@ -1,3 +1,4 @@
+import {createBakedRecovery, clearBakedCrash, stoppedMessage} from './baked_recovery.js';
 import { createPieceOwnerKey } from './piece_owner.js';
 import { pieceRenderMeshIndex } from './piece_host_reseat.js';
 import { floorPiece } from './kitchen_runs.js';
@@ -151,7 +152,7 @@ function openingPatchHasGhost(before, after, walls, gableSections = null, gableI
     || (b.anchors || []).some(a => walls.has(a.host?.wall) && a.state === 'ghost'));
 }
 
-export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, lighting = null, bake = true, bakedLightExpected = false, site = {}, stage = null, liveUpdates = true, requiredPlants, viewer = false, bakedSource = false, qualityStorage, bakedStatus } = {}) {
+export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, lighting = null, bake = true, bakedLightExpected = false, site = {}, stage = null, liveUpdates = true, requiredPlants, viewer = false, bakedSource = false, qualityStorage, bakedStatus, standalone = false } = {}) {
   kit = kit || {};
   kit.manifest ||= manifest(kit);
   // Owner decision 2026-11-21 supersedes B15: the editor bakes on request;
@@ -160,20 +161,44 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const pieceVisibility = createPieceVisibility({levelRoot: () => twin?.groups.roof});
   let runDrag=null;
   const bakes = bake !== false;
-  const probe = document.createElement('canvas').getContext('webgl2');
-  if (!probe) throw new Error('This screen needs WebGL 2 to show the house.');
   const search = new URLSearchParams(location.search);
   const choice = viewer && !editor ? viewerQuality(search, qualityStorage) : search.get('tier');
-  const wantsBaked = viewer && !editor && choice === 'baked';
+  const recovery = createBakedRecovery({enabled:viewer && !editor, choice,
+    standalone, status:bakedStatus});
+  const probe = document.createElement('canvas').getContext('webgl2');
+  if (!probe) {
+    if (recovery.refused()) return {graphicsRefused:true};
+    throw new Error('This screen needs WebGL 2 to show the house.');
+  }
+  let wantsBaked = viewer && !editor && choice === 'baked' && !recovery.blocked;
   const bakedHouse = wantsBaked || bakedSource;
-  tier = bakedHouse ? 'low' : choice && choice !== 'baked' ? choice : tier;
+  tier = recovery.blocked || bakedHouse ? 'low' : choice && choice !== 'baked' ? choice : tier;
   if (!Object.hasOwn(TIERS, tier)) tier = pickTier(search, probe);
-  const reportedTier = wantsBaked ? 'baked' : tier;
+  let reportedTier = wantsBaked ? 'baked' : tier;
   probe.getExtension('WEBGL_lose_context')?.loseContext();
   const settings = TIERS[tier];
-  const renderer3 = new THREE.WebGLRenderer({ antialias: bakedHouse || settings.antialias });
+  let renderer3;
+  try { renderer3 = new THREE.WebGLRenderer({ antialias: bakedHouse || settings.antialias }); }
+  catch (error) { if (recovery.refused()) return {graphicsRefused:true}; throw error; }
   let bakedViewer = null;
   if (wantsBaked) bakedStatus?.('Loading baked lighting…');
+  recovery.announce();
+  let awaitingCrashRestore = false;
+  const contextLost = event => {
+    if (!wantsBaked) return;
+    event.preventDefault();
+    awaitingCrashRestore = true;
+    recovery.lost({baked:true, panel:!!view.panelTest,
+      save:() => view.panelTest?.saved,
+      release() {
+        wantsBaked = false; reportedTier = view.tier = 'low';
+        bakedViewer?.dispose(); bakedViewer = null;
+        el.dispatchEvent(new CustomEvent('twintierchange'));
+      }});
+  };
+  const contextRestored = () => { if (awaitingCrashRestore) { awaitingCrashRestore = false; updateTime(false, true); syncLowLighting(); render(); } };
+  renderer3.domElement.addEventListener('webglcontextlost', contextLost);
+  renderer3.domElement.addEventListener('webglcontextrestored', contextRestored);
   renderer3.setPixelRatio(settings.pixelRatio);
   renderer3.shadowMap.enabled = settings.shadows;
   renderer3.shadowMap.type = THREE.PCFShadowMap;
@@ -1432,6 +1457,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           renderer3.setRenderTarget(...savedTarget);
         }
       }
+    } catch (error) {
+      if (bakedViewer?.displayed) bakedViewer.fail(error);
+      throw error;
     } finally {
       view.panelTest?.afterDraw();
       scene.matrixWorldAutoUpdate = matrixAuto;
@@ -3882,6 +3910,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return work.finally(() => { if (rebuildWork === work) rebuildWork = null; });
     },
     dispose() {
+      recovery.dispose();
+      renderer3.domElement.removeEventListener('webglcontextlost', contextLost);
+      renderer3.domElement.removeEventListener('webglcontextrestored', contextRestored);
       void view.panelTest?.stop();
       bakedViewer?.dispose();
       runDrag?.live.dispose();runDrag=null;
@@ -4229,13 +4260,13 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   }
   let bakedImport, bakedSky, bakedStartFailure;
   async function loadBakedViewer(key) {
-    if (disposed || !twin) return;
+    if (disposed || !twin || !wantsBaked || recovery.blocked) return;
     if (plantsPending || view.yardSettling) { bakeWaiting = true; return; }
     const root = twin.root;
     try {
       bakedImport ??= import('./baked/viewer.js');
       const {createBakedViewer} = await bakedImport;
-      if (disposed || root !== twin?.root) return;
+      if (disposed || root !== twin?.root || !wantsBaked || recovery.blocked) return;
       bakedViewer ??= createBakedViewer({
         renderer: renderer3, scene, camera: () => camera, sky: () => sky.cube ?? scene.background,
         uncut: options => viewing?.uncut(options), pieceVisibility,
@@ -4261,10 +4292,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         kit: {materials: view.kitMaterials, manifest: view.materialManifest}});
     } catch (error) {
       bakedImport = null;
-      if (!disposed && root === twin?.root) {
+      if (!disposed && root === twin?.root && wantsBaked && !recovery.blocked) {
         bakedStartFailure = true;
         console.warn('Baked lighting could not start:', error);
-        bakedStatus?.('This browser cannot draw baked lighting.');
+        bakedStatus?.('Baked lighting could not start, so this screen shows Low.');
       }
     }
   }
@@ -4371,6 +4402,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   }
   function syncLowLighting() {
     view.bake?.setLightingVisible?.(!bakedViewer?.displayed || bakedViewer.needsLowLight);
+    view.bake?.showStatus?.();
     applyLookLights();
     applyLights();
   }
@@ -4485,7 +4517,11 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   if (editor) view.editorCamera = mountEditorCamera(view, el);
   resize();
   try {
-    if (viewer && !editor && search.get('paneltest') === '1') {
+    if (viewer && !editor && recovery.panelStopped) {
+      const {panelTestNotice} = await import('./panel_test.js');
+      panelTestNotice(el, stoppedMessage);
+    }
+    if (viewer && !editor && !recovery.panelStopped && search.get('paneltest') === '1') {
       const {mountPanelTest} = await import('./panel_test.js');
       view.panelTest = mountPanelTest(el, view, async data => {
         const halt = new AbortController(), timer = setTimeout(() => halt.abort(), 8000);
@@ -4731,15 +4767,18 @@ function mountTierMenu(tier, stored) {
     button.setAttribute('aria-pressed', String(active === value));
     button.addEventListener('click', () => {
       if (value === 'max') { open(false); toggle.focus(); return; }
+      if (value === 'baked') clearBakedCrash();
       try { localStorage.setItem(QUALITY_STORAGE, value); }
       catch {
         const url = new URL(location.href);
+        url.searchParams.delete('twincrash'); url.searchParams.delete('panelcrash');
         if (value === 'automatic') url.searchParams.delete('tier');
         else url.searchParams.set('tier', value);
         location.assign(url);
         return;
       }
       const url = new URL(location.href);
+      url.searchParams.delete('twincrash'); url.searchParams.delete('panelcrash');
       url.searchParams.delete('tier');
       if (url.href === location.href) location.reload();
       else location.assign(url);
@@ -4778,11 +4817,16 @@ async function boot() {
     try { qualityStorage = localStorage.getItem(QUALITY_STORAGE); } catch {}
     let bakedStatusWritten = false;
     const showBakedStatus = text => { bakedStatusWritten = true; status.textContent = text; status.hidden = !text; };
-    const view = await mountTwin(host, { viewer: true, qualityStorage, bakedStatus: showBakedStatus, plan: snapshot.plan, kit, round: snapshot.round ?? null, lighting: snapshot.lighting ?? null,
+    const view = await mountTwin(host, { viewer: true, standalone:location.pathname.replace(/\/$/, '').endsWith('/house/twin'), qualityStorage, bakedStatus: showBakedStatus, plan: snapshot.plan, kit, round: snapshot.round ?? null, lighting: snapshot.lighting ?? null,
       bakedLightExpected: !snapshot.draft && !!snapshot.bake_key, site: snapshot.site, stage:snapshot.stage });
+    if (view.graphicsRefused) return;
     if (!bakedStatusWritten) status.hidden = true;
     view.planWatcher = watchTwinPlan(view, { revision: snapshot.revision ?? { round: snapshot.round ?? null, kit_id: snapshot.kit_id } });
     const tierMenu = mountTierMenu(view.tier, qualityStorage);
+    host.addEventListener('twintierchange', () => {
+      const toggle = document.getElementById('twin-tier');
+      if (toggle) { toggle.textContent = 'Low'; toggle.setAttribute('aria-label', 'Render quality, Low'); }
+    });
     const sync = () => {
       document.querySelectorAll('[data-time]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.time === view.state.time)));
       document.querySelectorAll('[data-weather-preview]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.weatherPreview === view.state.weatherPreview)));

@@ -7,10 +7,13 @@ import sys
 SCRIPT = r"""
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
-const {createPanelTest, STAGES, createViewerStages, createGpuTimer} = await import(pathToFileURL(process.argv[2]));
+import {registerHooks} from 'node:module';
+const rootUrl = new URL('../', pathToFileURL(process.argv[2]));
+registerHooks({resolve(spec,ctx,next){if(spec==='three')return {url:new URL('vendor/three-r187/three.module.js',rootUrl).href,shortCircuit:true};if(spec.startsWith('three/addons/'))return {url:new URL('vendor/three-r187/addons/'+spec.slice(13),rootUrl).href,shortCircuit:true};return next(spec,ctx);}});
+const {createPanelTest, STAGES, createViewerStages, createGpuTimer, contentRoom} = await import(pathToFileURL(process.argv[2]));
 assert.deepEqual(STAGES, ['rest','orbit','orbit-half','empty','no-models','no-plants','room','room-orbit','lamp','rest-again']);
 const flush = async () => { for(let i=0;i<30;i++) await Promise.resolve(); };
-function harness({gap=1000, failStage=null, failures=0, settle=true, lampSettled=true}={}) {
+function harness({gap=1000, failStage=null, failures=0, settle=true, lampSettled=true, restoreFails=false}={}) {
   let clock=0, entered=[], restored=[], saves=[], calls=0, draws=0, changed=false;
   const timers=new Map(); let seq=0;
   const canvas={width:1920,height:1080,listeners:{},addEventListener(n,f){this.listeners[n]=f;},removeEventListener(n){delete this.listeners[n];}};
@@ -21,7 +24,7 @@ function harness({gap=1000, failStage=null, failures=0, settle=true, lampSettled
     memory:()=>null, timer:null,
     setTimer:(f,ms)=>{const id=++seq;timers.set(id,{at:clock+ms,f});return id;},clearTimer:id=>timers.delete(id),
     save:async data=>{calls++;if(calls<=failures)throw Error('offline');saves.push(structuredClone(data));},
-    enter:(stage,scope)=>{entered.push(stage);changed=true;scope.defer(()=>{changed=false;restored.push(stage);});
+    enter:(stage,scope)=>{entered.push(stage);changed=true;scope.defer(()=>{changed=false;restored.push(stage);if(restoreFails)throw Error('restore');});
       if(stage===failStage) throw Error('synthetic');
       return {frame(){draws++;},settled:()=>stage!=='lamp'||lampSettled};}
   });
@@ -36,7 +39,8 @@ assert.equal(h.saves.at(-1).state,'finished');assert.match(h.text.textContent,/F
 for(const s of h.saves.at(-1).stages){assert.ok(s.frames>=5);assert.ok(s.measure_ms>=5000);assert.equal(s.mean_ms,1000);assert.equal(s.script_ms,7);assert.equal(s.gpu_ms,null);assert.equal(s.memory,null);assert.ok(s.work.reflections.steps>0);}
 assert.equal(h.saves.filter(s=>s.stages.at(-1)?.state==='started').length,10);
 console.log('PASS stage order, measurements, counters and success restore');
-h=harness({failStage:'empty'});await finish(h);assert.equal(h.saves.at(-1).state,'failed');assert.equal(h.changed,false);assert.equal(h.restored.at(-1),'empty');
+h=harness({failStage:'empty'});await finish(h);assert.equal(h.saves.at(-1).state,'finished');assert.equal(h.changed,false);assert.deepEqual(h.entered,STAGES);assert.equal(h.saves.at(-1).stages.find(s=>s.stage==='empty').state,'failed');
+h=harness({restoreFails:true});await finish(h);assert.equal(h.saves.at(-1).state,'failed');assert.deepEqual(h.entered,['rest']);
 console.log('PASS restore after throw');
 h=harness({gap:5000});await finish(h);for(const s of h.saves.at(-1).stages){assert.ok(s.elapsed_ms<=60000);assert.ok(s.frames>=5);assert.equal(s.mean_ms,5000);}
 console.log('PASS five-second frames are bounded');
@@ -51,6 +55,8 @@ assert.equal(h.test.done,true);assert.equal(h.saves.at(-1).state,'context-lost')
 console.log('PASS lost context is saved with active stage');
 h=harness({settle:false,gap:5000});while(!h.entered.length)await h.tick();assert.equal(h.saves.at(-1).start_reason,'timeout');assert.ok(h.saves.at(-1).load_ms>=600000);h.test.stop();await flush();
 console.log('PASS ten-minute load deadline');
+const rooms={buildings:[{id:'b',items:[{room:'small'},{room:'small'}],lights:[{room:'large'}],rooms:[{id:'small',polygon:[[0,0],[1,0],[1,1]]},{id:'large',polygon:[[0,0],[5,0],[5,5]]}]}]};
+assert.equal(contentRoom(rooms).room,'small');rooms.buildings[0].items.pop();assert.equal(contentRoom(rooms).room,'large');rooms.buildings[0].rooms[0].polygon=rooms.buildings[0].rooms[1].polygon;assert.equal(contentRoom(rooms).room,'large');rooms.buildings[0].rooms.reverse();assert.equal(contentRoom(rooms).room,'large');
 // Exercise the real stage adapter, including ephemeral hiding and local lamp restoration.
 class V {constructor(x=0,y=0,z=0){Object.assign(this,{x,y,z});}clone(){return new V(this.x,this.y,this.z);}sub(v){this.x-=v.x;this.y-=v.y;this.z-=v.z;return this;}set(x,y,z){Object.assign(this,{x,y,z});return this;}}
 let ratio=1, nav=[], lampRestored=0, localLamps=0, restores=0;
@@ -75,16 +81,23 @@ for(const name of STAGES){const clean=[];const s=stages(name,{defer:f=>clean.pus
 }
 assert.equal(localLamps,1);assert.equal(lampRestored,1);assert.ok(nav.some(n=>n.room==='large'));assert.equal(restores,10);
 // A combined Baked batch must not silently hide unrelated house geometry.
-const mixed=mesh({snapRanges:[{frameRow:{kind:'model',record:{node:imported}}},{frameRow:{kind:'surface',record:{node:wall}}}]});
+const mixed=mesh({snapRanges:[{count:6,frameRow:{kind:'model',record:{node:imported}}},{count:3,frameRow:{kind:'surface',record:{node:wall}}}]});
 const traverse=view.scene.traverse;view.scene.traverse=fn=>fn(mixed);
 const undo=[];const mixedStage=stages('no-models',{defer:f=>undo.push(f)});
-assert.throws(()=>mixedStage.beforeDraw(),e=>e.code==='visibility-conflict');mixedStage.afterDraw();for(const f of undo.reverse())f();view.scene.traverse=traverse;
+mixedStage.beforeDraw();assert.equal(mixed.visible,false);assert.equal(mixedStage.metrics.mixed_hidden_triangles,1);mixedStage.afterDraw();
+let walks=0;view.scene.traverse=fn=>{walks++;fn(mixed);};mixedStage.beforeDraw();mixedStage.afterDraw();mixedStage.beforeDraw();mixedStage.afterDraw();assert.equal(walks,0);
+for(const f of undo.reverse())f();view.scene.traverse=traverse;
+view.scene.traverse=fn=>fn(mixed);mixed.userData.snapRanges[0].count=1;const kept=stages('no-models',{defer(){}});kept.beforeDraw();assert.equal(mixed.visible,true);assert.equal(kept.metrics.mixed_kept_triangles,1/3);kept.afterDraw();
 console.log('PASS real adapter room area, render scale, hiding and local lamp');
 // A graphics query reports real nanoseconds only when available and never while disjoint.
 assert.equal(createGpuTimer({getExtension:()=>null}),null);
 let deleted=0,disjoint=false;const gl={QUERY_RESULT_AVAILABLE:1,QUERY_RESULT:2,getExtension:()=>({TIME_ELAPSED_EXT:3,GPU_DISJOINT_EXT:4}),
  createQuery:()=>({}),beginQuery(){},endQuery(){},getParameter:()=>disjoint,getQueryParameter:(q,k)=>k===1?true:7000000,deleteQuery(){deleted++;}};
 const timer=createGpuTimer(gl);timer.begin();timer.end();assert.deepEqual(timer.read(),[7]);disjoint=true;timer.begin();timer.end();assert.deepEqual(timer.read(),[]);timer.stop();assert.equal(deleted,2);
+// Real scene events refresh the cache once when a late object attaches.
+const {Group,Mesh,BoxGeometry,MeshBasicMaterial}=await import(new URL('vendor/three-r187/three.module.js',rootUrl));
+const scene=view.scene;view.scene=new Group();let visited=0;const original=view.scene.traverse.bind(view.scene);view.scene.traverse=fn=>{visited++;original(fn);};
+const clean=[],cached=stages('no-models',{defer:f=>clean.push(f)});const late=new Mesh(new BoxGeometry(),new MeshBasicMaterial());late.userData.modelLod=true;view.scene.add(late);cached.beforeDraw();assert.equal(late.visible,false);cached.afterDraw();cached.beforeDraw();cached.afterDraw();assert.equal(visited,2);for(const f of clean.reverse())f();view.scene=scene;
 console.log('PASS optional graphics timer and disjoint rejection');
 """
 
