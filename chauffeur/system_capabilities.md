@@ -1,6 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1245 (2026-12-28).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1246 (2026-12-28).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1246 (2026-12-28, node tests in the template-set, wall-coverage, roof-drainage, coplanar, gable-detail, template-geometry, bake, types and yards gates; manager look in Chrome on the demo street at both houses beside their photos, High only; NOT device-verified): a folk farmhouse and a brick foursquare traced from real houses.**
+
+- **`farmhouse_a`** (about 10,000 triangles): a tall front-gabled block with its ground-floor corners cut away at an angle under the overhanging upper storey, a side wing whose roof sweeps down over the entry porch, a small gable on the right side and a one-storey rear wing. Width fixed at 23 ft; depth stretches up to 15.7 percent, in the rear wing only.
+- **`foursquare_a`** (about 18,500 triangles): two storeys of buff brick under an 8 in 12 hip roof, a hipped front dormer, a full-width porch with seven columns and a concrete base, a shallow side bay under the main eave and a brick chimney. Width fixed at 36.7 ft; depth stretches up to 13.6 percent, at the rear only. Lots too small for either keep the procedural house of that style.
+- **From the photos.** Front heights, slopes and opening sizes are measured from the photo's perspective. Side, rear and rear-wing details are estimates.
+- **Left out, farmhouse:** the porch fretwork, the turned post details, the stained glass, the white board above the foundation and the siding below the main floor. The hipped left end of the wing is drawn as a plain gable. The white band between the storeys is about 1.3 ft deep, against 0.45 ft in the photo.
+- **Left out, foursquare:** round columns on boxed pedestals (drawn square, down to the deck), the arched heads of the two tall upper windows, the stone trim between the windows and the brackets under the eaves. The painted rail caps are drawn in cream. The curved side bow is an angled bay 1.7 ft deep, and the porch eaves stop at the side walls.
+- **Foundations in the street bake.** A traced house's foundation in a material the street has no slot for, such as red brick, is kept in the foundation slot. It was dropped before. The household's own bake is unchanged.
+- **Shrubs** look 2.5 ft past each end of their wall piece for windows on the same straight line. They do not consider a window round a step or a corner.
 
 **v2.499.1245 (2026-12-28, Python tests on invented houses, NOT device-verified): eight generator test scripts match the generator again.** The generator itself does not change.
 

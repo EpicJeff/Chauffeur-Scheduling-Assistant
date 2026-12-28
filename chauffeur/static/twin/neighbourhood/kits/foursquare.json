@@ -284,5 +284,8 @@
         }
       ]
     }
+  ],
+  "templates": [
+    "foursquare_a"
   ]
 }

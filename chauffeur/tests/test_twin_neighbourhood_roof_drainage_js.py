@@ -1108,8 +1108,8 @@ def main():
     totals = {key: sum(report[key] for report in reports) for key in
               ('passed', 'failed', 'contacts', 'sharedContacts', 'halfStations', 'eaveStations', 'valleyStations')}
     print(f"{totals['passed']} drainage checks passed; {totals['failed']} failed")
-    # Bungalow and Tudor each contribute three fits and no shared-wall contacts.
-    assert totals['passed'] + totals['failed'] == 109, 'drainage check count'
+    # Foursquare and farmhouse each add three fits and zero shared-wall contacts: 109 + 6.
+    assert totals['passed'] + totals['failed'] == 115, 'drainage check count'
     assert totals['contacts'] > 0, 'the drainage gate must sample built lower roofs'
     # The full-width split-level rear gable removes 359 contacts. Extending
     # the 1990s B garage-wall roof adds 30 at its new front junction.

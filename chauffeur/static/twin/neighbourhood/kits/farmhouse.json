@@ -284,5 +284,8 @@
         }
       ]
     }
+  ],
+  "templates": [
+    "farmhouse_a"
   ]
 }

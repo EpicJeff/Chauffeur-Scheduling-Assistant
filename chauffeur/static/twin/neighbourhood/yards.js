@@ -80,7 +80,8 @@ export function yardLayout(record,fit,type,building=null){
    if(!original||!len)continue;
    for(const o of b.openings||[])if(o.wall===w.id&&o.kind==='window'){
     const at=along(a)+(along(c)-along(a))*o.at/original,width=o.width*len/original;
-    if(at+width/2<0||at-width/2>e.length)continue;
+    // A full shrub can reach a window beyond this wall piece.
+    if(at+width/2 < -2.5||at-width/2 > e.length+2.5)continue;
     e.windows.push({shared:true,at,width,sill:(b.base||0)+(levels.find(l=>l.id===w.level)?.elevation||0)+(o.sill||0)});
    }
   }
