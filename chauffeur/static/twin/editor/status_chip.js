@@ -57,7 +57,7 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
     looking = running; lookMessage = message;
   }
   let pending = null, posting = false, timer = null, noticeTimer = null, disposed = false;
-  const remote = () => { const job = queue?.active(); return job?.publish ? job : null; };
+  const remote = () => { const job = queue?.publishJob?.() ?? queue?.active(); return job?.publish ? job : null; };
   const runtimeState = () => getRuntime?.()?.state?.() || {};
   const fresh = bake => bake.complete === true && !!bake.key && !bake.baking && !bake.paused
     && !bake.error && !bake.blocked && !(bake.stale?.length) && !(bake.staleGrids?.length);
@@ -194,7 +194,9 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
     if (disposed) return;
     if (job.publish && job.error !== 'replaced' && !(job.state === 'cancelled' && queue.cancelledForFallback?.(job.id))) {
       if (job.state === 'done' && job.publish_result === 'published') {
-        Promise.resolve().then(() => refresh()).catch(error => { if (!disposed) { tell(error.message); drawPublish(); } });
+        Promise.resolve().then(() => refresh()).then(() => {
+          if (!disposed) drawPublish();
+        }).catch(error => { if (!disposed) { tell(error.message); drawPublish(); } });
       } else if (job.state === 'done' && job.publish_result) tell(jobMessage({publish_result: job.publish_result}));
       else if (job.state === 'failed') tell('Publish failed');
       else if (job.state === 'cancelled') tell('Publish cancelled');

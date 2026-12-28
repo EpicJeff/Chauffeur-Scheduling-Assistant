@@ -74,11 +74,20 @@ await test('snapshot layout, twin and revision never hit network',async()=>{
 });
 await test('idle claims every ten seconds',async()=>{
  const h=harness({idle:true});await h.runner.step();await h.runner.step();assert.deepEqual(h.delays,[10000,10000]);assert.equal(h.counts.bakes,0);
+ const [first, second] = h.events.map(([, claim]) => claim.page_id);
+ assert.match(first, /^[0-9a-f]{32}$/);
+ assert.equal(second, first);
+ const another = harness({idle:true}); await another.runner.step();
+ assert.notEqual(another.events[0][1].page_id, first);
 });
 await test('claim sends the page version and an update skips every job step',async()=>{
  const h=harness({version:'page-fingerprint',reload:true});
  assert.equal(await h.runner.step(),'reload');
- assert.deepEqual(h.events,[['api/house/bake-queue/claim',{runner:'pc-test',version:'page-fingerprint'}]]);
+ assert.equal(h.events.length, 1);
+ const [[path, {page_id, ...claim}]] = h.events;
+ assert.match(page_id, /^[0-9a-f]{32}$/);
+ assert.equal(path, 'api/house/bake-queue/claim');
+ assert.deepEqual(claim, {runner:'pc-test',version:'page-fingerprint'});
  assert.deepEqual(h.messages,['Updating to the new version']);
  assert.deepEqual(h.delays,[1000]);
  assert.deepEqual(h.counts,{reloads:1,disposed:0,cancelled:0,bakes:0});
@@ -290,7 +299,7 @@ await test('long stall attempts heartbeat before faulting; only a failed send fa
      await Promise.resolve();
     }aborted=signal.aborted;
    }});
-  try{await r.step();assert.equal(attempts,5);assert.equal(aborted,fails);assert.equal(finished.ok,!fails);if(fails)assert.equal(finished.error,'The app did not answer for 5 minutes.');}
+  try{await r.step();assert.equal(attempts,6);assert.equal(aborted,fails);assert.equal(finished.ok,!fails);if(fails)assert.equal(finished.error,'The app did not answer for 5 minutes.');}
   finally{globalThis.setInterval=native;globalThis.clearInterval=clear;}
  }
 });
@@ -560,7 +569,9 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel','prepar
  }
  if(scenario==='plant cancel'){assert.equal(finished.ok,false);assert.equal(finished.error,undefined);assert.equal(globalThis.bakeMounts,0);return;}
  assert.equal(reloads,1);assert.equal(globalThis.bootDisposals,1);assert.equal(mounts[0].tier,'max');
- assert.deepEqual(claimBody,{runner:'pc-test',version:'rendered-version'});
+ const {page_id, ...claim} = claimBody;
+ assert.match(page_id, /^[0-9a-f]{32}$/);
+ assert.deepEqual(claim, {runner:'pc-test',version:'rendered-version'});
  if(scenario==='normal')assert.equal(items.has('chf.bake-runner.error'),false);
  assert.equal(globalThis.bootHeldAtBake,true);assert.equal(globalThis.bootHeldAtDispose,true);
  assert.equal(globalThis.bootDrawingHeld,false);assert.equal(globalThis.bootOptions.unattended,true);
@@ -625,9 +636,10 @@ await test('required plant reads retry, reject after three tries and cancel duri
  const nativeTimeout=AbortSignal.timeout,nativeTimer=globalThis.setTimeout;
  const keepAlive=nativeTimer(()=>{},10000);
  const deadlines=[],delays=[];
- AbortSignal.timeout=ms=>{deadlines.push(ms);return nativeTimeout(20);};
+ let releaseDeadline,releaseDelay;
+ AbortSignal.timeout=ms=>{deadlines.push(ms);const c=new AbortController();releaseDeadline=()=>c.abort(new DOMException("Timed out","TimeoutError"));return c.signal;};
  globalThis.setTimeout=(fn,ms,...args)=>{
-  if(ms===2000){delays.push(ms);return nativeTimer(fn,10,...args);}
+  if(ms===2000){delays.push(ms);if(releaseDelay){queueMicrotask(releaseDelay);return 0;}return nativeTimer(fn,0,...args);}
   return nativeTimer(fn,ms,...args);
  };
  globalThis.window=new EventTarget();globalThis.document=new EventTarget();
@@ -637,13 +649,15 @@ await test('required plant reads retry, reject after three tries and cancel duri
   for(const [watch,key] of [[watchPlantSpecies,'species'],[watchPlantMixes,'mixes']]){
    for(const variant of ['success','failure','cancel','cancel delay','401','403']){
     let calls=0;deadlines.length=delays.length=0;const controller=new AbortController();
+    releaseDelay=variant==='cancel delay'?()=>controller.abort():null;
     const data={[key]:{},revision:1},view={refreshPlants:()=>assert.fail('must finish before building')};
     const watcher=watch(view,{stream:false,required:controller.signal,api:async()=>{
      calls++;
      if(variant==='success'&&calls===3)return response(data);
      if(variant==='401'||variant==='403')return response({},Number(variant));
-     if(variant==='cancel delay'){nativeTimer(()=>controller.abort(),2);return response({},503);}
-     if(variant==='cancel')nativeTimer(()=>controller.abort(),2);
+     if(variant==='cancel delay')return response({},503);
+     if(variant==='cancel')queueMicrotask(()=>controller.abort());
+     else if(calls===1)queueMicrotask(()=>releaseDeadline());
      if(calls===1)return new Promise(()=>{});
      return response({},503);
     }});
@@ -664,6 +678,7 @@ await test('required plant reads retry, reject after three tries and cancel duri
     }finally{watcher.stop();}
    }
    deadlines.length=0;let calls=0;
+   queueMicrotask(()=>releaseDeadline());
    const ordinary=watch({refreshPlants:()=>assert.fail('must finish before building')},
     {stream:false,api:()=>{calls++;return new Promise(()=>{});}});
    try{await ordinary.ready;assert.equal(calls,1);assert.deepEqual(deadlines,[3000]);}
@@ -697,6 +712,220 @@ await test('both plant watchers log one invalid catalogue error until a good rea
    } finally { watcher.stop(); }
   }
  } finally { console.error=log; }
+});
+const {localBakeBridge} = await import('./static/twin/baked/bake_job.js');
+function bakedHarness(options = {}) {
+ const id = 'a'.repeat(16), bakedKey = 'b'.repeat(32), events = [], statuses = [], storage = new Map();
+ const job = {id, round: 7, kind: 'baked', state: 'running', claimed_by: 'pc'};
+ const secret = 'S'.repeat(43);
+ storage.set('chf.bake-runner.bridge', JSON.stringify({port: 8080, secret}));
+ storage.set('chf.bake-runner.baked-message:' + id, 'Scene export reported 1 problem.');
+ const updateStorage = {getItem: key => storage.get(key), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k)};
+ let committed = false, state = options.resume || null, deletes = 0, now = 0;
+ let health = 0, commit = 0, pollLoss = options.pollLoss, exportFailures = options.exportFailures;
+ let putLosses = options.putLosses ?? Number(!!options.putLost), received = false, openLost = options.openLost;
+ let finishOffline = options.finishOffline;
+ const snapshot = () => state && {id, state, done: +(state === 'receiving' ? received : ['baked','done'].includes(state)), total: 1,
+   bakedKey, error: state === 'failed' ? 'Blender failed to finish.' : null};
+ const bridge = localBakeBridge(updateStorage, async (url, init) => {
+   const path = new URL(url).pathname;
+   assert.equal(init.headers['X-Bridge-Secret'], secret);
+   assert.equal(init.credentials, 'omit');
+   assert.equal(new URL(url).hostname, '127.0.0.1');
+   events.push([init.method + ' ' + path]);
+   if (path === '/') {
+     if (++health <= (options.healthFailures || 0)) throw new TypeError('lost');
+     return response({baker: options.baker || 'ready', scripts: options.digest || 'current', job: snapshot()});
+   }
+   if (init.method === 'DELETE') {
+     if (++deletes <= (options.deleteFailures || 0)) throw new TypeError('lost');
+     state = null;
+     return new Response(null, {status: 204});
+   }
+   if (init.method === 'PUT') {
+     if (putLosses-- > 0) {
+       now += options.putTime ?? 0;
+       if (!putLosses && options.lastPutStored) received = true;
+       throw new TypeError('lost');
+     }
+     received = true;
+     return new Response(null, {status: 204});
+   }
+   if (path.endsWith('/bake')) { state = 'baking'; if (options.bakeLost) throw new TypeError('lost'); return response({}, 202); }
+   if (path.endsWith('/upload')) { assert.ok(committed); state = 'uploading'; if (options.uploadLost) throw new TypeError('lost'); return response({}, 202); }
+   if (init.method === 'POST') {
+     if (openLost === 'before') { openLost = false; throw new TypeError('lost'); }
+     state = 'receiving';
+     if (openLost === 'after') { openLost = false; throw new TypeError('lost'); }
+     return response({}, 201);
+   }
+   if (!state) return response({}, 404);
+   if (options.gone && state === 'baking') throw new TypeError('gone');
+   if (state === 'baking' && pollLoss-- > 0) throw new TypeError('lost');
+   const answer = snapshot();
+   if (state === 'baking') state = options.failed ? 'failed' : 'baked';
+   if (state === 'uploading') state = 'done';
+   return response(answer);
+ });
+ const api = async (path, init) => {
+   const tail = path.split('/').at(-1), body = init.body && JSON.parse(init.body);
+   events.push([tail, body]);
+   if (tail === 'bake-queue') return response({active: options.unowned ? null : job});
+   if (tail === 'claim') return response({job: options.idle || options.unowned || options.baker || options.digest ? null : job});
+   if (tail === 'house') return response(house);
+   if (tail === 'progress') {
+     if (body.phase === 'baked:export' && exportFailures-- > 0) return response({}, 503);
+     if (options.lostClaim && body.phase === 'baked:light') return response({}, 409);
+     events.push(['confirmed', body.phase]);
+     return response({cancel: options.cancelAfter && committed});
+   }
+   if (tail === 'begin-commit') {
+     if (++commit <= (options.commitFailures || 0)) return response({}, 503);
+     if (options.commitLost) return response({}, 409);
+     committed = !options.cancelBefore;
+     return response({commit: committed});
+   }
+   if (tail === 'finish') return finishOffline ? response({}, 503) : response({state: body.ok ? 'done' : 'failed', message: body.message});
+   assert.fail(path);
+ };
+ const newPage = () => createRunner({api, runner:'pc', bridge, bakerScripts:'current', updateStorage,
+   sleep: async ms => {now += ms;}, now: () => now, status: text => statuses.push(text), reload() {},
+   mount: async (_h, _api, _files, _signal, kind) => {
+     assert.equal(kind, 'baked'); events.push(['mount']);
+     return {view: {ready:true}, dispose: () => events.push(['dispose'])};
+   },
+   exportBaked: async () => {
+     assert.equal(events.filter(([event]) => event === 'confirmed').at(-1)?.[1], 'baked:export');
+     events.push(['export']);
+     return {files: {'scene.json': new Uint8Array(8)}, message:'Scene export reported 1 problem.'};
+   },
+   bake: () => assert.fail('Tried a lamp bake for finished light'),
+ });
+ return {runner:newPage(), newPage, events, statuses, id, bakedKey, reconnect: () => { finishOffline = false; },
+   now: () => now, finish: () => events.find(([e]) => e === 'finish')?.[1]};
+}
+await test('export waits for the app to acknowledge its phase even after a recent heartbeat', async () => {
+ const h = bakedHarness({exportFailures: 2}); await h.runner.step();
+ assert.equal(h.events.filter(([event, state]) => event === 'progress' && state.phase === 'baked:export').length, 3);
+ assert.ok(h.events.findIndex(([event, phase]) => event === 'confirmed' && phase === 'baked:export') <
+   h.events.findIndex(([event]) => event === 'export'));
+ assert.ok(h.finish().ok);
+});
+await test('three unreachable bridge checks allow a lamp claim and the next healthy check restores finished light', async () => {
+ const h = bakedHarness({healthFailures: 3, idle: true});
+ for (let i = 0; i < 2; i++) await h.runner.step();
+ assert.equal(h.events.some(([event]) => event === 'claim'), false);
+ await h.runner.step(); await h.runner.step();
+ assert.deepEqual(h.events.filter(([event]) => event === 'claim').map(([, {page_id, ...body}]) => body), [
+   {runner:'pc', kinds:['lightmap']}, {runner:'pc', kinds:['lightmap','baked'], baker:'ready'},
+ ]);
+});
+await test('finished light retries commit through an app outage, and honours Cancel and a lost claim', async () => {
+ for (const [end, ok] of [[{}, true], [{cancelBefore:true}, false], [{commitLost:true}, undefined]]) {
+   const h = bakedHarness({commitFailures: 8, ...end}); await h.runner.step();
+   assert.equal(h.events.filter(([event]) => event === 'begin-commit').length, 9);
+   assert.equal(h.finish()?.ok, ok);
+ }
+});
+await test('lost bridge POST replies and polls recover by reading state without sending the POST twice', async () => {
+ const h = bakedHarness({bakeLost:true, uploadLost:true, pollLoss: 3}); await h.runner.step();
+ const path = '/jobs/' + h.id;
+ for (const suffix of ['/bake', '/upload']) {
+   const posts = h.events.filter(([event]) => event === 'POST ' + path + suffix);
+   assert.equal(posts.length, 1);
+   assert.equal(h.events[h.events.indexOf(posts[0]) + 1][0], 'GET ' + path);
+ }
+ assert.ok(h.finish().ok);
+});
+await test('uploaded bridge job survives an undelivered finish and reports after reload with no second bake', async () => {
+ const h = bakedHarness({finishOffline:true});
+ assert.equal(await h.runner.step(), 'reload');
+ assert.ok(h.now() >= 300000);
+ assert.equal(h.events.some(([event]) => event.startsWith('DELETE ')), false);
+ h.reconnect(); await h.newPage().step();
+ assert.equal(h.events.filter(([event]) => event === 'claim').length, 1);
+ assert.equal(h.events.filter(([event]) => event === 'export').length, 1);
+ assert.equal(h.events.filter(([event]) => event === 'finish').at(-1)[1].bakedKey, h.bakedKey);
+ assert.ok(h.events.some(([event]) => event.startsWith('DELETE ')));
+});
+await test('finished light retries a lost file receipt and releases the mount before Blender', async () => {
+ const h = bakedHarness({putLost:true});
+ await h.runner.step();
+ const events = h.events.map(([e]) => e), path = '/jobs/' + h.id;
+ assert.equal(events.filter(e => e === 'PUT ' + path + '/scene.json').length, 2);
+ assert.ok(events.indexOf('GET ' + path) < events.lastIndexOf('PUT ' + path + '/scene.json'));
+ assert.ok(events.indexOf('dispose') < events.indexOf('POST ' + path + '/bake'));
+ assert.ok(events.indexOf('begin-commit') < events.indexOf('POST ' + path + '/upload'));
+ assert.deepEqual(h.finish(), {runner:'pc', ok:true, bakedKey:h.bakedKey, message:'Scene export reported 1 problem.'});
+ assert.ok(h.statuses.some(text => text.startsWith('Baking finished light')));
+});
+await test('finished light recovers a lost declaration and repeated losses on the same file', async () => {
+ for (const openLost of ['before', 'after']) {
+   const h = bakedHarness({openLost, putLosses:3, lastPutStored:true});
+   await h.runner.step();
+   const calls = h.events.map(([event]) => event), path = '/jobs/' + h.id;
+   assert.equal(calls.filter(call => call === 'POST ' + path).length, openLost === 'before' ? 2 : 1);
+   assert.equal(calls.filter(call => call === 'PUT ' + path + '/scene.json').length, 3);
+   assert.equal(calls.filter(call => call === 'POST ' + path + '/bake').length, 1);
+   assert.equal(h.finish().bakedKey, h.bakedKey);
+   assert.ok(h.now() < 60000);
+ }
+ const slow = bakedHarness({putLosses:1, putTime:100000});
+ await slow.runner.step();
+ assert.equal(slow.finish().bakedKey, slow.bakedKey);
+ const offline = bakedHarness({putLosses:100});
+ await offline.runner.step();
+ assert.match(offline.finish().error, /local bake bridge/);
+ assert.ok(offline.now() >= 60000 && offline.now() < 65000);
+ assert.ok(!offline.events.some(([event]) => event.endsWith('/bake')));
+});
+await test('no Blender and mismatched launcher scripts claim only lamp jobs', async () => {
+ for (const [options, baker] of [[{baker:'no-blender'},'no-blender'], [{digest:'old'},'old-launcher']]) {
+   const h = bakedHarness(options); await h.runner.step();
+   const [, {page_id, ...claim}] = h.events.find(([e]) => e === 'claim');
+   assert.deepEqual(claim, {runner:'pc', baker, kinds:['lightmap']});
+ }
+});
+await test('bridge gone and Blender failure finish with a plain error', async () => {
+ for (const [options, error] of [[{gone:true},/local bake bridge/], [{failed:true},/Blender failed/]]) {
+   const h = bakedHarness(options); await h.runner.step();
+   assert.equal(h.finish().ok, false);
+   assert.match(h.finish().error, error);
+   if (options.gone) assert.ok(h.now() >= 60000);
+ }
+});
+await test('Cancel before saving deletes the Blender job and late Cancel finishes it', async () => {
+ const early = bakedHarness({cancelBefore:true}); await early.runner.step();
+ assert.equal(early.finish().ok, false);
+ assert.equal(early.events.some(([e]) => e.endsWith('/upload')), false);
+ assert.ok(early.events.findIndex(([e]) => e.startsWith('DELETE ')) < early.events.findIndex(([e]) => e === 'finish'));
+ const late = bakedHarness({cancelAfter:true}); await late.runner.step();
+ assert.equal(late.finish().ok, true);
+});
+await test('reloading resumes a baking, baked, uploading or done job without mounting or claiming', async () => {
+ for (const resume of ['baking', 'baked', 'uploading', 'done']) {
+   const h = bakedHarness({resume});
+   await h.runner.step();
+   assert.ok(h.finish().ok, resume);
+   assert.match(h.finish().message, /1 problem/);
+   assert.equal(h.events.some(([e]) => ['claim','mount','house'].includes(e)), false, resume);
+ }
+});
+await test('reloading reports an existing failed bridge job without claiming it again', async () => {
+ const h = bakedHarness({resume:'failed'}); await h.runner.step();
+ assert.equal(h.finish().ok, false);
+ assert.equal(h.finish().error, 'Blender failed to finish.');
+ assert.equal(h.events.some(([event]) => ['claim','mount','house'].includes(event)), false);
+});
+await test('an orphan and a lost claim retry deletion before another claim', async () => {
+ for (const options of [{resume:'baking',unowned:true}, {lostClaim:true}]) {
+   const h = bakedHarness({...options, deleteFailures:2});
+   const deletes = () => h.events.filter(([e]) => e.startsWith('DELETE ')).length;
+   const claims = () => h.events.filter(([e]) => e === 'claim').length;
+   await h.runner.step(); const initial = claims();
+   await h.runner.step(); assert.equal(claims(), initial); assert.equal(deletes(), 2);
+   await h.runner.step(); assert.equal(claims(), initial + 1); assert.ok(deletes() >= 3);
+ }
 });
 console.log(`${passed}/${ran} passed`);process.exitCode=passed===ran?0:1;
 '''

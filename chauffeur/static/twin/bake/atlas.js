@@ -298,7 +298,7 @@ function prepare(mesh, data) {
     geometry.userData.gutterFaceRanges = ranges;
   }
   geometry.computeBoundingBox(); geometry.computeBoundingSphere();
-  replaceBakeGeometry(mesh, geometry);
+  replaceBakeGeometry(mesh, geometry, sourceRanges);
   const state = { owners, gutterFlags, room: null };
   prepared.set(geometry, state);
   return state;
@@ -503,10 +503,13 @@ function baseDensity(c, o) {
   if (c.heightfield) return Math.min(o.density, YARD_DENSITY);
   return Math.min(o.density, c.building ? BUILDING_OUTDOOR_DENSITY : YARD_SURFACE_DENSITY);
 }
+function chartDensity(c, o) {
+  const density = baseDensity(c, o);
+  return c.outdoor ? Math.min(density, (o.page - 4) / Math.max(c.width, c.height)) : density;
+}
 function scaled(charts, o) {
   return charts.map((c, id) => {
-    let density = baseDensity(c, o);
-    if (c.outdoor) density = Math.min(density, (o.page - 4) / Math.max(c.width, c.height));
+    const density = chartDensity(c, o);
     const ew = c.width * density, eh = c.height * density;
     // A thin chart nothing could host keeps its density but takes at least two texels across,
     // centred on the first texel centre: the raster always writes that line, and dilation
@@ -850,10 +853,10 @@ export function packAssignedBanks(layout, o, assigned, physical) {
 export function buildAtlas(group, plan, settings = {}) {
   return withAuthoredMaterials(group, () => buildAuthoredAtlas(group, plan, settings));
 }
-function buildAuthoredAtlas(group, plan, { room, diagnostics = true, generator, shareCharts, canProxy } = {}) {
-  const source = bakeSource(group);
+function buildAuthoredAtlas(group, plan, { room, diagnostics = true, generator, shareCharts, canProxy, independentCharts, canonicalSource } = {}) {
+  const source = bakeSource(group, canonicalSource);
   if (source !== group) {
-    const atlas = buildAtlas(source, plan, {room, diagnostics, generator, shareCharts, canProxy});
+    const atlas = buildAtlas(source, plan, {room, diagnostics, generator, shareCharts, canProxy, independentCharts, canonicalSource});
     const meshes=bakeReceiverRoots(group).flatMap(root=>prepareReceivers(root,plan));
     atlas.sourceRoot=source;
     return bindReceivers(atlas,meshes,options(room,'room').page);
@@ -890,7 +893,7 @@ function buildAuthoredAtlas(group, plan, { room, diagnostics = true, generator, 
   });
   // Thin charts become proxies of the surface they sit on; only hosts take atlas space.
   const { hosts: unshared, proxies } = assignProxies(raw, ro, canProxy);
-  const hosts = shareCharts ? shareCharts(unshared) : unshared;
+  const hosts = shareCharts ? shareCharts(unshared, {group, options: ro, density: c => chartDensity(c, ro)}) : unshared;
   // Outdoor charts group by tile. A tile whose charts would not fit one page (big faces land
   // by their centre, so a tile can hold a whole roof plane) continues in a next room.
   const outdoors = new Map(), sizes = scaled(hosts, ro), budget = OUTDOOR_FILL * ro.page * ro.page;
@@ -920,21 +923,26 @@ function buildAuthoredAtlas(group, plan, { room, diagnostics = true, generator, 
   }
   for (const [mesh, owner] of owners) mesh.geometry.setAttribute('lmRoom', new THREE.BufferAttribute(owner, 1));
   const rc = scaled(roomCharts, ro);
-  const roomPages = roomLayout(rc, data.rooms, ro);
+  const roomPages = independentCharts ? shelves(rc, ro.page, ro.page, ro.gutter) : roomLayout(rc, data.rooms, ro);
   writeUV(rc, ro, 'uv3', 'lmLightPage');
   const matrices=new WeakMap(), xyz=new Float32Array(3);
   const publicChart = c => {
-    const identity=fingerprint(),pos=c.mesh.geometry.attributes.position;
-    if (!matrices.has(c.mesh)) {
-      const h=fingerprint(); h.add(new Float64Array(c.mesh.matrixWorld.elements)); matrices.set(c.mesh,h.key());
-    }
-    identity.add(matrices.get(c.mesh));
-    if (c.heightfield) identity.add(JSON.stringify(['heightfield', c.tile, c.field]));
-    else for (const f of c.faces) for (let k=0;k<3;k++) {
-      const i=f*3+k; xyz[0]=pos.getX(i);xyz[1]=pos.getY(i);xyz[2]=pos.getZ(i);identity.add(xyz);
-    }
+    const identity = fingerprint();
+    const addPart = ({mesh, faces, heightfield, tile, field}) => {
+      if (!matrices.has(mesh)) {
+        const h = fingerprint(); h.add(new Float64Array(mesh.matrixWorld.elements)); matrices.set(mesh, h.key());
+      }
+      identity.add(matrices.get(mesh));
+      const pos = mesh.geometry.attributes.position;
+      if (heightfield) identity.add(JSON.stringify(['heightfield', tile, field]));
+      else for (const f of faces) for (let k = 0; k < 3; k++) {
+        const i = f * 3 + k; xyz[0] = pos.getX(i); xyz[1] = pos.getY(i); xyz[2] = pos.getZ(i); identity.add(xyz);
+      }
+    };
+    addPart(c);
+    for (const part of c.proxies || []) if (part.receiver) addPart(part);
     return { id:c.id, key:identity.key(), mesh: c.mesh, faces: c.faces, page: c.page, rect: c.rect, outdoor: !!c.outdoor, density: c.density,
-      ...(c.proxies ? { proxies: c.proxies.map(p => ({ mesh: p.mesh, faces: p.faces })) } : {}),
+      ...(c.proxies ? { proxies: c.proxies.map(p => ({ mesh: p.mesh, faces: p.faces, ...(p.receiver ? {receiver: true} : {}) })) } : {}),
       ...(c.heightfield ? { heightfield: true, field: c.field } : {}) };
   };
   const lightLayout = { pages: roomPages, rooms: data.rooms, plan,

@@ -13,7 +13,7 @@ import zlib
 
 from test_twin_bakes import Ctx
 from test_twin_bake_runner_auth import mint
-from services import twin_baked, twin_store
+from services import twin_baked, twin_bakes, twin_store
 
 BASE = '/api/house/baked'
 KEYS = [f'{index:032x}' for index in range(5)]
@@ -23,7 +23,7 @@ CHECK = TestCase()
 
 def test_examples():
     examples = json.loads(Path('tests/twin_baked_examples.json').read_text(encoding='utf-8'))
-    for valid, changes in ((True, [{}, *examples['good']]), (False, examples['bad'])):
+    for valid, changes in ((True, [{}, {'pointRule':1}, *examples['good']]), (False, [{'pointRule':0}, {'pointRule':True}, {'pointRule':2}, *examples['bad']])):
         for change in changes:
             body = deepcopy(examples['base'])
             if 'layer' in change:
@@ -32,6 +32,10 @@ def test_examples():
                 body['models'][change['model']].update(change['set'])
             else:
                 body.update(change)
+            if 'repeatGlow' in change:
+                field = change['repeatGlow']['field']
+                glow = body['layers'][change['layer']]['glow']
+                glow[field] *= change['repeatGlow']['count']
             if change.get('reverse'):
                 body['models'].reverse()
             if valid:
@@ -57,6 +61,43 @@ def body(key, data, tiles=(0,), columns=1):
                         'columns': columns, 'bytes': len(data)}]}
 
 
+def test_current_key_cheap_checks():
+    import shutil
+    data = png()
+    with tempfile.TemporaryDirectory() as folder, patch.object(twin_store, 'DATA_DIR', folder):
+        root = Path(folder) / 'baked'
+        first, second = KEYS[:2]
+        twin_baked.save_layer(first, 'sky', data)
+        twin_baked.save_manifest(first, body(first, data))
+        assert twin_baked.current_key() == first
+        original = Path.open
+        opened = []
+        def counted(path, *args, **kwargs):
+            opened.append(path)
+            return original(path, *args, **kwargs)
+        with patch.object(Path, 'open', counted):
+            assert twin_baked.current_key() == first
+        assert not opened, opened
+        twin_baked.save_layer(second, 'sky', data)
+        assert twin_baked.current_key() == first  # New folder without a manifest.
+        (root / second / 'baked.json').write_text(json.dumps(body(second, data)))
+        stamp = time.time() + 10
+        os.utime(root / second / 'baked.json', (stamp, stamp))
+        assert twin_baked.current_key() == second
+        (root / second / 'baked.json').write_text('{}')
+        assert twin_baked.current_key() == first
+        (root / second / 'baked.json').write_text(json.dumps(body(second, data)))
+        os.utime(root / second / 'baked.json', (stamp + 10, stamp + 10))
+        assert twin_baked.current_key() == second
+        shutil.rmtree(root / second)
+        assert twin_baked.current_key() == first
+        (root / first / 'sky.png').unlink()
+        assert twin_baked.current_key() == first
+        assert twin_baked.manifest(first) is None
+        assert twin_baked.current_key() is None
+        assert twin_baked.current() is None
+
+
 def test_store():
     key, second, third, fresh, stale = KEYS
     data = png()
@@ -77,6 +118,7 @@ def test_store():
                 twin_baked.save_layer(key, 'sky', wrong)
         twin_baked.save_layer(key, 'sky', data)
         assert twin_baked.current() is None
+        assert twin_baked.current_key() is None
         for wrong in (body(second, data), body(key, data + b'x'), body(key, data, columns=2),
                       body(key, b'', tiles=(), columns=0)):
             with CHECK.assertRaises(ValueError):
@@ -92,6 +134,7 @@ def test_store():
                 twin_baked.save_layer(item, 'sky', data)
             twin_baked.save_manifest(item, body(item, data))
             assert twin_baked.current() == body(item, data)
+            assert twin_baked.current_key() == item
         twin_baked.save_manifest(third, body(third, data))
         assert {p.name for p in root.iterdir()} == {second, third, fresh}
         assert twin_baked.read_layer(second, 'sky') == data
@@ -99,6 +142,7 @@ def test_store():
         with CHECK.assertLogs(twin_baked.__name__, logging.WARNING) as logged:
             assert twin_baked.manifest(third) is None
             assert twin_baked.current() == body(second, data)
+            assert twin_baked.current_key() == second
             assert twin_baked.manifest(third) is None
         assert len(logged.records) == 1
         (root / second / LAYER).unlink()
@@ -106,6 +150,40 @@ def test_store():
         twin_baked.save_manifest(key, body(key, b'', tiles=(), columns=0))
         assert twin_baked.current() == body(key, b'', tiles=(), columns=0)
 
+
+
+def test_atlas_prune_protects_layouts_for_both_kept_manifests():
+    published, draft, next_bake, *_ = KEYS
+    layouts = [f'{index:032x}' for index in range(100, 104)]
+    data = png()
+    with tempfile.TemporaryDirectory() as folder, patch.object(twin_store, 'DATA_DIR', folder):
+        atlas_root = Path(folder) / 'atlases'
+
+        def store_layout(layout, index):
+            key = 'baked-' + layout
+            twin_bakes.save_atlas(key, bytes([index]))
+            os.utime(atlas_root / key, (100 + index, 100 + index))
+
+        def store_manifest(key, layout):
+            twin_baked.save_layer(key, 'sky', data)
+            twin_baked.save_manifest(key, {**body(key, data), 'layout': layout})
+
+        for index, key in enumerate((published, draft)):
+            store_layout(layouts[index], index)
+            store_manifest(key, layouts[index])
+        for index in (2, 3):
+            store_layout(layouts[index], index)
+        twin_bakes.prune([])
+        for index, key in enumerate((published, draft)):
+            manifest = twin_baked.manifest(key)
+            assert twin_bakes.read_atlas('baked-' + manifest['layout']) == bytes([index])
+        assert twin_bakes.read_atlas('baked-' + layouts[-1]) == b'\x03'
+
+        store_manifest(next_bake, layouts[-1])
+        twin_bakes.prune([])
+        assert twin_baked.manifest(published) is None
+        assert not twin_bakes.has_atlas('baked-' + layouts[0])
+        assert twin_bakes.read_atlas('baked-' + layouts[1]) == b'\x01'
 
 
 def test_manifest_cache():
@@ -192,6 +270,8 @@ def test_routes():
     with tempfile.TemporaryDirectory() as folder, patch.object(twin_store, 'DATA_DIR', folder), Ctx() as c:
         runner = {'X-Runner-Token': mint(c)}
         assert c.client.get(BASE, headers=c.panel).status_code == 404
+        revision = '/api/house/twin/revision'
+        current = None
         for item, actor in ((key, c.mum), (second, runner)):
             manifest = f'{BASE}/{item}'
             layer = f'{manifest}/{LAYER}'
@@ -200,15 +280,23 @@ def test_routes():
                 env_layer = f'{manifest}/fill-env.png'
                 assert c.client.put(env_layer, headers=actor, content=data).status_code == 200
                 payload['layers'].append({**payload['layers'][0], 'id': 'fill-env', 'kind': 'fill-env'})
+                atlas = '/api/house/atlases/baked-' + key
+                assert c.client.put(atlas, headers=runner, content=b'baked layout').status_code == 200
+                assert c.client.head(atlas, headers=c.panel).status_code == 200
             response = c.client.put(layer, headers=actor, content=data)
             assert response.status_code == 200, response.text
             assert c.client.get(layer, headers=c.panel).status_code == 404
+            response = c.client.get(revision, headers=c.panel)
+            assert response.status_code == 200, response.text
+            assert response.json()['baked'] == current
             for method, url, kwargs in (
                     ('PUT', layer, {'content': data}),
                     ('PUT', manifest, {'json': payload})):
                 assert c.client.request(method, url, headers=c.panel, **kwargs).status_code == 403
                 response = c.client.request(method, url, headers=actor, **kwargs)
                 assert response.status_code == 200, response.text
+            current = item
+            assert c.client.get(revision, headers=c.panel).json()['baked'] == current
             for reader in (c.panel, c.mum, runner):
                 for url in (BASE, manifest):
                     response = c.client.get(url, headers=reader)
@@ -221,6 +309,7 @@ def test_routes():
                 assert response.headers['cache-control'] == 'private, max-age=31536000, immutable'
                 if actor is runner:
                     assert c.client.get(env_layer, headers=reader).content == data
+                    assert c.client.get(atlas, headers=reader).content == b'baked layout'
             assert c.client.put(layer, headers=actor, content=data).status_code == 409
         with patch.object(twin_baked, 'MAX_UPLOAD_BYTES', len(data) - 1):
             response = c.client.put(f'{BASE}/{KEYS[2]}/{LAYER}', headers=c.mum, content=data)
@@ -229,9 +318,11 @@ def test_routes():
 
 
 if __name__ == '__main__':
+    test_current_key_cheap_checks()
     test_points()
     test_examples()
     test_store()
     test_manifest_cache()
+    test_atlas_prune_protects_layouts_for_both_kept_manifests()
     test_routes()
     print('Baked layer storage and routes passed.')

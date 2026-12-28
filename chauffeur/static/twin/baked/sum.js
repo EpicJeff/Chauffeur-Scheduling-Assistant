@@ -16,7 +16,8 @@ function delta(before, after) {
 const channels = rgb => Array.from(rgb, value => Number.isFinite(value) ? Math.max(0, value) : 0);
 const palette = ({up, side, down}) => ({up: channels(up), side: channels(side), down: channels(down)});
 
-export function createLightSum({renderer, manifest, store, direct = null, tilesPerStep = 256, clock = () => performance.now(), onChange}) {
+export function createLightSum({renderer, manifest, store, direct = null, tilesPerStep = 256,
+    darkFailedLamps = false, clock = () => performance.now(), onChange}) {
     if (!Number.isSafeInteger(tilesPerStep) || tilesPerStep < WIDE || tilesPerStep > BATCH_TILES || tilesPerStep % WIDE !== 0) {
         throw new Error(`tilesPerStep must be a multiple of ${WIDE} between ${WIDE} and ${BATCH_TILES}.`);
     }
@@ -34,7 +35,8 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
     const corrections = new Map();
     const tileRevisions = new Float64Array(index.length);
     const quickPasses = new Uint8Array(index.length);
-    const forced = new Set(), failed = new Set();
+    const forced = new Set(), failed = new Set(), recovering = new Set();
+    let progress = 0;
     // Undefined means unbuilt. A snapshot records the layers actually rendered.
     const snapshots = new Array(index.length);
     const counts = {tilesRebuilt: 0, steps: 0, batches: 0, restarts: 0,
@@ -148,11 +150,11 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         }
     }
 
-    function prepareBatch(source, isQuick) {
+    function prepareBatch(source, isQuick, maxTiles) {
         const selected = [];
         for (const tile of source) {
             selected.push(tile);
-            if (selected.length === BATCH_TILES) break;
+            if (selected.length === maxTiles) break;
         }
         const tiles = Uint32Array.from(selected).sort();
         const grouped = new Map(), requestedExact = [];
@@ -221,10 +223,24 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         work.transfer = transfer;
         function received(pixels, failures) {
             if (signal.aborted) return;
+            progress++;
             const missing = new Set(failures);
             const currentAttempt = epoch === failureEpoch;
             if (currentAttempt) {
-                for (const id of missing) failed.add(id);
+                for (const {layer} of requests) if (!missing.has(layer)) recovering.delete(layer);
+                for (const id of missing) {
+                    if (failed.has(id)) continue;
+                    failed.add(id);
+                    // Remove previously drawn contributions from this whole layer.
+                    const layer = layerById.get(id);
+                    if (darkFailedLamps && layer?.kind === 'lamp') {
+                        for (const tile of layer.tiles) {
+                            if (!snapshots[tile]?.has(id) && !work.snapshot.has(id)) continue;
+                            forced.add(tile);
+                            queue(tile);
+                        }
+                    }
+                }
             }
             for (const {slot, layer} of contributions) {
                 if (!missing.has(layer)) continue;
@@ -268,10 +284,13 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
         return snapshot;
     }
 
-    function step({still}) {
+    function step({still, moving = false}) {
         if (disposed) return false;
         if (compilation?.error) throw compilation.error;
         if (lost || !still) return Boolean(lost || !compilation?.ready || pending());
+        // Two staging rows and a similarly small commit while orbiting.
+        const budget = moving ? Math.min(tilesPerStep, WIDE * 2) : tilesPerStep;
+        const batchSize = moving ? budget : BATCH_TILES;
         if (!compilation) {
             const compiling = {ready: false, error: null};
             compilation = compiling;
@@ -284,6 +303,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
                 gpu.compile().then(() => {
                     if (compilation !== compiling) return;
                     compiling.ready = true;
+                    progress++;
                     notify();
                 }, compileFailed);
             } catch (error) {
@@ -303,10 +323,10 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             // if another slider change arrives before the quick batch finishes.
             if (quick.size && (direct?.busy || !exact.size || (!quickOverExact && drops < 2))) {
                 quickOverExact = Boolean(exact.size);
-                batch = prepareBatch(quick, true);
+                batch = prepareBatch(quick, true, batchSize);
             } else if (exact.size) {
                 quickOverExact = false;
-                batch = prepareBatch(exact, false);
+                batch = prepareBatch(exact, false, batchSize);
             } else return pending();
         }
 
@@ -318,7 +338,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             }
             const {pixels, contributions, offset} = work.transfer;
             if (!pixels) return true;
-            const count = Math.min(tilesPerStep, contributions.length - offset);
+            const count = Math.min(budget, contributions.length - offset);
             const {fillStart, fillEnd} = work.fills[work.nextFill];
             gpu.preserve(() => {
                 start(work);
@@ -326,6 +346,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
                     offset < fillEnd && offset + count > fillStart);
             });
             counts.steps++;
+            progress++;
             work.transfer.offset += count;
             if (work.transfer.offset === contributions.length) {
                 work.transfer = null;
@@ -354,6 +375,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             if (changed || forced.has(tile)) queue(tile, direct?.busy);
         }
         counts.steps++;
+        progress++;
         counts.batches++;
         counts.tilesRebuilt += work.tiles.length;
         if (work.quick) {
@@ -414,6 +436,7 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             notify();
         },
         touchDirect(tiles = index.keys()) {
+            if (!direct?.busy) wasSunBusy = false;
             for (const tile of tiles) {
                 if (!Number.isSafeInteger(tile) || tile < 0 || tile >= index.length) continue;
                 forced.add(tile);
@@ -423,14 +446,18 @@ export function createLightSum({renderer, manifest, store, direct = null, tilesP
             notify();
         },
         step,
+        get exactWaiting() { return Boolean(exact.size || batch && !batch.quick); },
         get ready() { return remaining === 0 && !disposed; },
         get settled() { return remaining === 0 && !disposed && !lost && !pending(); },
         get problems() { return [...failed]; },
+        get progress() { return progress; },
+        layerRecovered(id) { return !failed.has(id) && !recovering.has(id); },
         retry() {
             if (disposed) return;
             failureEpoch++;
             store.retry();
             for (const id of failed) {
+                recovering.add(id);
                 for (const tile of layerById.get(id)?.tiles ?? []) {
                     forced.add(tile);
                     queue(tile);

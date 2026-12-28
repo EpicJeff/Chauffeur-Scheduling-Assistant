@@ -251,12 +251,20 @@ export function createViewing(view, model, ground, changed, {explicit = false} =
       transition = now;
     }
     const step = 1 - Math.exp(-Math.max(0, now - previous) / 60); previous = now;
+    let lampsChanged = false;
     for (const c of channels) {
       const alpha = now - transition >= 250 ? c.to : c.alpha + (c.to - c.alpha) * step;
       if (alpha === c.alpha && c.group.visible === (alpha > .001)) continue;
+      const lampStep = c.group.visible !== (alpha > .001) || (alpha === c.to && alpha !== c.alpha);
       c.alpha = alpha; c.group.visible = alpha > .001;
-      if (c.group.userData.levelId) for (const light of view.roomLights)
-        if (light.userData.level === c.group.name) light.intensity = (light.userData.viewingIntensity || 0) * alpha;
+      if (c.group.userData.levelId) for (const light of view.roomLights) {
+        if (light.userData.level !== c.group.name) continue;
+        light.intensity = (light.userData.viewingIntensity || 0) * alpha;
+        if (lampStep) {
+          c.lampAlpha = c.group.visible ? alpha : 0;
+          lampsChanged = true;
+        }
+      }
       for (const binding of c.materials) {
         binding.alpha = alpha;
         binding.m.opacity = binding.opacity * alpha; binding.m.depthWrite = binding.depth && alpha > .999;
@@ -269,11 +277,13 @@ export function createViewing(view, model, ground, changed, {explicit = false} =
     for (const domain of [model.groups.roof, model.groups.gableFull])
       domain.visible = domain.children.some(group => group.visible);
     model.groups.gableCut.visible = buildings.some(b => b.floors.slice(1).some(f => f.cut.some(c => c.group.visible)));
+    return lampsChanged;
   }
   return {
     update,
     castsShadow: object => shadowCasters.has(object),
     levelAlpha(key) { return buildings.flatMap(b => b.floors).find(f => f.key === key)?.body.alpha ?? 1; },
+    levelLampAlpha(key) { return buildings.flatMap(b => b.floors).find(f => f.key === key)?.body.lampAlpha ?? 1; },
     roofAlpha(id) { const b = buildings.find(b => b.b.id === id); return b?.roofs.length ? Math.max(...b.roofs.map(c => c.alpha)) : 1; },
     select(key) {
       pinned = key === 'ext' ? null : key; pinnedDistance = distanceToTarget();

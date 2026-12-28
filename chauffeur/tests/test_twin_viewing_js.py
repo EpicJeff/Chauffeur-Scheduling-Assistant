@@ -80,6 +80,22 @@ function settle(v){fakeNow+=300;v.render();}
 function zoom(v,d,h=1,x=15,y=10){step(v,d,h,x,y);settle(v);}
 const roof=(v,id='main')=>v.groups.roof.children.find(g=>g.userData.buildingId===id);
 function opacity(group){let value=null;group.traverse(o=>{if(o.isMesh&&!o.layers.isEnabled(31))value??=o.material.opacity;});return value;}
+await test('evening lamps follow level visibility and the end of each fade',async()=>{
+ const p=plan(),model=buildTwin(p,{materials:{}},'low',{viewing:true});await model.ready;
+ const view={plan:p,camera:new THREE.PerspectiveCamera(),controls:{target:new THREE.Vector3()},
+    roomLights:model.roomLights,renderer3:{domElement:{},shadowMap:{}}};
+ const v=M.createViewing(view,model,()=>0,()=>{},{explicit:true});
+ const key='main:L2', lamp=view.roomLights.find(l=>l.userData.level===key);
+ lamp.userData.viewingIntensity=6;
+ v.select('main:L1');v.update(1000);assert.equal(v.update(1300),true);
+ assert.equal(v.levelLampAlpha(key),0);assert.equal(lamp.intensity,0);
+ v.select('ext');v.update(1300);
+ assert.equal(v.update(1320),true);assert(v.levelLampAlpha(key)>0);
+ const alpha=v.levelLampAlpha(key);
+ assert.equal(v.update(1380),false);assert.equal(v.levelLampAlpha(key),alpha);
+ assert.equal(v.update(1610),true);assert.equal(v.levelLampAlpha(key),1);assert.equal(lamp.intensity,6);
+ v.dispose();
+});
 await test('interior_uncut_rolls_back_when_a_later_read_throws',async()=>{
  const p=plan(),model=buildTwin(p,{materials:{}},'low',{viewing:true});await model.ready;
  const view={plan:p,camera:new THREE.PerspectiveCamera(),controls:{target:new THREE.Vector3()},roomLights:[],renderer3:{domElement:{},shadowMap:{}}};

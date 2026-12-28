@@ -13,10 +13,10 @@ export function covered(root) {
   root.traverse(m => { if (atlasMesh(m)) meshes.push(m); });
   return meshes;
 }
-export function geometryData(g) {
+export function geometryData(g, copy = true) {
   return { attributes: Object.fromEntries(Object.entries(g.attributes).map(([name, a]) =>
-    [name, { array: a.array.slice(), itemSize: a.itemSize, normalized: a.normalized }])),
-    index: g.index?.array.slice() || null, userData: g.userData };
+    [name, { array: copy ? a.array.slice() : a.array, itemSize: a.itemSize, normalized: a.normalized }])),
+    index: g.index ? (copy ? g.index.array.slice() : g.index.array) : null, userData: g.userData };
 }
 export function geometryFrom(data) {
   const g = new THREE.BufferGeometry();
@@ -71,17 +71,19 @@ export function atlasJob(root, plan, layout) {
 export function packAtlas(atlas, meshes) {
   if (atlas.sourceRoot) meshes=atlas.transportMeshes || covered(atlas.sourceRoot);
   const charts = list => list.map(c => ({ ...c, mesh: meshes.indexOf(c.mesh),
-    ...(c.proxies ? { proxies: c.proxies.map(p => ({ mesh: meshes.indexOf(p.mesh), faces: p.faces })) } : {}) }));
+    ...(c.proxies ? { proxies: c.proxies.map(p => ({ ...p, mesh: meshes.indexOf(p.mesh) })) } : {}) }));
   return { key: atlas.key, parts: atlas.parts,
     room: { pages: atlas.room.pages, rooms: atlas.room.rooms, plan: atlas.room.plan, charts: charts(atlas.room.charts) },
     geometries: meshes.map(m => geometryData(m.geometry)) };
 }
-export function applyAtlas(data, root, layout) {
-  const source=bakeSource(root),meshes = covered(source);
-  data.geometries.forEach((g, i) => { const old = meshes[i].geometry; meshes[i].geometry = geometryFrom(g); old.dispose(); });
-  const charts = list => list.map(c => ({ ...c, mesh: meshes[c.mesh],
-    ...(c.proxies ? { proxies: c.proxies.map(p => ({ mesh: meshes[p.mesh], faces: p.faces })) } : {}) }));
-  const room = { ...data.room, charts: charts(data.room.charts) };
+export function applyAtlas(data, root, layout, {source = bakeSource(root), meshes = covered(source)} = {}) {
+  const charts = data.room.charts.map(c => ({ ...c, mesh: meshes[c.mesh],
+    ...(c.proxies ? { proxies: c.proxies.map(p => ({ ...p, mesh: meshes[p.mesh] })) } : {}) }));
+  if (data.geometries.length !== meshes.length || charts.some(c => !c.mesh || c.proxies?.some(p => !p.mesh)))
+    throw new Error('Atlas meshes do not match the house.');
+  const geometries = data.geometries.map(geometryFrom);
+  geometries.forEach((g, i) => { const old = meshes[i].geometry; meshes[i].geometry = g; old.dispose(); });
+  const room = { ...data.room, charts };
   room.packBanks = (lights, slots) => packBanks(room, lights, layout.room, slots);
   const atlas={key:data.key,parts:data.parts,room};
   if(source!==root){atlas.sourceRoot=source;bindReceivers(atlas,bakeReceiverRoots(root).flatMap(node=>prepareReceivers(node,room.plan)),layout.room?.page ?? 2048);}
@@ -119,7 +121,7 @@ export const MAX_ATLAS_BYTES = 64 * 1024 * 1024;
 const MAX_EXPANDED_BYTES = 256 * 1024 * 1024;
 const cancelled = signal => { if (signal?.aborted) throw new Error('Atlas cancelled.'); };
 
-async function streamBytes(stream, signal, limit = MAX_EXPANDED_BYTES) {
+async function streamBytes(stream, signal, limit = MAX_EXPANDED_BYTES, pause) {
   const reader = stream.getReader(), parts = [];
   let length = 0;
   const abort = () => { reader.cancel().catch(() => {}); };
@@ -135,7 +137,11 @@ async function streamBytes(stream, signal, limit = MAX_EXPANDED_BYTES) {
       parts.push(value);
     }
     const bytes = new Uint8Array(length); let offset = 0;
-    for (const part of parts) { bytes.set(part, offset); offset += part.byteLength; }
+    for (const part of parts) {
+      if (pause) await pause();
+      bytes.set(part, offset);
+      offset += part.byteLength;
+    }
     return bytes;
   } finally { abort(); signal?.removeEventListener('abort', abort); }
 }
@@ -171,12 +177,13 @@ export async function encodeAtlas(data, { signal, compress = true } = {}) {
   return bytes;
 }
 
-export async function decodeAtlas(input, { signal } = {}) {
+export async function decodeAtlas(input, { signal, pause } = {}) {
   cancelled(signal);
   let bytes = new Uint8Array(input);
   if (bytes.length > MAX_ATLAS_BYTES) throw new Error('Atlas exceeds 64 MiB.');
   if (bytes[0] === 31 && bytes[1] === 139) {
-    bytes = await streamBytes(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')), signal);
+    bytes = await streamBytes(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')),
+      signal, MAX_EXPANDED_BYTES, pause);
   }
   if (bytes.length < 8 || bytes.length > MAX_EXPANDED_BYTES ||
       bytes[0] !== 65 || bytes[1] !== 84 || bytes[2] !== 76 || bytes[3] !== 49) throw new Error('Invalid atlas container.');
@@ -185,6 +192,7 @@ export async function decodeAtlas(input, { signal } = {}) {
   if (start > bytes.length) throw new Error('Truncated atlas header.');
   const { data, arrays } = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + length)));
   for (const { path, type, offset, length: count } of arrays) {
+    if (pause) await pause();
     const Type = Object.hasOwn(arrayTypes, type) && arrayTypes[type];
     if (!Type || !Number.isSafeInteger(offset) || offset < 0 || offset % 8 ||
         !Number.isSafeInteger(count) || count < 0 || start + offset + count * Type.BYTES_PER_ELEMENT > bytes.length ||

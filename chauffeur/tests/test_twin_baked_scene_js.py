@@ -47,6 +47,33 @@ const lamps = [{device: 'lamp', absolute: true, at: [0, 0, 5], on: false, color:
         range: 10, output_lm: 250, output_fraction: 1}]}];
 
 {
+    const {exportBakedHouse} = await baked('bake_job');
+    const room = new THREE.Group(), surface = floor.clone();
+    surface.geometry = floor.geometry.clone();
+    room.add(surface);
+    const house = {plan:{buildings:[],site:{}}, site:{lat:40,lon:-75}, live:{markers:[
+        {kind:'light', placed:true, device_id:'runner-light', entity_id:'light.test', room:'yard', yard:true, at:[0,0,5]},
+    ]}};
+    let held = false, uploaded = false;
+    const {files, message} = await exportBakedHouse({
+        view:{holdDrawing:() => {held = true;}, kitMaterials:{}, materialManifest:{}},
+        root:() => room, message:() => 'Model warning.',
+    }, house, async (path, init) => {
+        assert.ok(held);
+        assert.match(path, /^api\/house\/atlases\/baked-/);
+        assert.equal(init.method, 'PUT');
+        uploaded = true;
+        return new Response();
+    }, new AbortController().signal);
+    const scene = JSON.parse(new TextDecoder().decode(files['scene.json']));
+    assert.ok(uploaded);
+    assert.deepEqual(Object.keys(files).sort(), ['chart.i32','mat.u16','nor.f32','point.i32','pos.f32','scene.json','uv.f32']);
+    assert.equal(files['pos.f32'].byteLength, scene.triangles * 9 * 4);
+    assert.deepEqual(scene.lamps.map(lamp => lamp.id), ['runner-light']);
+    assert.match(message, /Model warning\./);
+}
+
+{
     const root = new THREE.Group(), level = new THREE.Group();
     Object.assign(level.userData, {buildingId: 'house', levelId: 'L1'});
     root.add(level);
@@ -463,7 +490,10 @@ const authoredGlow = await bake();
 fixed.material.emissiveIntensity = 0;
 captureBakeMaterials(root);
 assert.equal((await bake()).scene.inputs, authoredGlow.scene.inputs);
-assert.ok(!authoredGlow.scene.models.some(model => model.id === 'furniture:authored-glow'));
+assert.ok(authoredGlow.scene.models.some(model => model.id === 'furniture:authored-glow'));
+const authoredGlowRows = authoredGlow.scene.materials.filter(m => m.glow.some(v => v > 0));
+assert.equal(authoredGlowRows.length, 1, 'steady emission exports exactly once');
+assert.deepEqual(authoredGlowRows[0].glow, fixed.material.emissive.toArray());
 assert.ok(!authoredGlow.scene.problems.some(problem => problem.copy === 'furniture:authored-glow'));
 // Use the real lamp builder and visibility hook on two batched copies.
 const {buildFixtureModels, SOURCE_LAYER} = await import(file('static/twin/fixture_models.js'));
@@ -632,6 +662,7 @@ for (const ownerRange of [false, true]) {
     const args = {root, atlas, copies, plan, lamps: [], points: placePoints(copies, {page: 1024})};
     const site = {lat: 38, lon: -117, front_bearing_deg: 90};
     const base = (await exportScene({...args, site})).scene;
+    assert.equal(base.pointRule,1);
     const rotated = (await exportScene({...args, site: {...site, front_bearing_deg: 180}})).scene;
     assert.notEqual(base.inputs, rotated.inputs);
     assert.ok(rotated.suns.every(([x, y, z], i) => Math.abs(x - base.suns[i][2]) < 1e-12

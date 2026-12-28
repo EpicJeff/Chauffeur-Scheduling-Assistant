@@ -728,7 +728,7 @@ function footprintPanel(footprint, a, c, lo, ta, tc, roofCaps = null) {
 // Imported opening/item metadata/LODs, tier, viewing, showAnchors, the building's
 // editableLevel and global edit-mode object visibility also participate.
 // Keep the mutation guard alongside these inputs.
-function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = false, editableLevel = null, gutters = null, modelTier = tier, glowPartsByHost = hostedGlowPartsByHost(plan), looks, bakeSource, modelSource, hostFaces } = {}) {
+function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = false, editableLevel = null, gutters = null, modelTier = tier, glowPartsByHost = hostedGlowPartsByHost(plan), looks, bakeSource, modelSource, hostFaces, bakedHouse = false } = {}) {
   const known = manifest(kit), refs = { ...plan.materials, ...b.materials };
   const materialKit = materialKitWithRefs(kit, refs, known);
   const roles = new Set(['floor', 'patio_concrete', 'base']);
@@ -736,7 +736,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
   if (b.walls?.length) { roles.add('siding'); roles.add('interior_wall'); }
   if (b.roof?.sections?.length) for (const r of ['roof', 'siding', 'trim', 'porch_ceiling']) roles.add(r);
   if (b.openings?.length) for (const r of ['window_frame', 'trim', 'door']) roles.add(r);
-  if (tier !== 'low' && b.openings?.some(o => o.kind === 'door' && !o.model)) roles.add('door_hardware');
+  if ((bakedHouse || tier !== 'low') && b.openings?.some(o => o.kind === 'door' && !o.model)) roles.add('door_hardware');
   if (b.chimneys?.length) roles.add('porch_brick');
   if (b.stairs?.length) roles.add('porch_ceiling');
   if (b.stairs?.some(s => s.style === 'closed')) { roles.add('trim'); roles.add('ceiling'); }
@@ -926,6 +926,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
     || porchFireplacesList.some(f => f.model);
   const fixedParts = [b, finishes, grade, tier, viewing, showAnchors,
     editableLevel?.startsWith(b.id + ':') ? editableLevel : null, editorObjects && !!editableLevel];
+  if (bakedHouse) fixedParts.push('baked-house-openings');
   if (plan.neighbourhoodType) fixedParts.push('neighbour-roof-contact');
   if (plan.neighbourhoodType?.volume) fixedParts.push('neighbour-volume');
   const glowParts = [...(b.items || []).map(i => [i.id, hostedGlowParts(plan,{kind:'item',id:i.id,building:b.id},glowPartsByHost)])].filter(([,g])=>g.length);
@@ -1007,7 +1008,7 @@ export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSourc
       const r = cachedModelRecord(id, kit);
       return [id, r?.size ?? null, r?.fix ?? null, r?.anchors ?? null];
     })));
-  let bakeOwned, makeBakeSource;
+  let bakeOwned, makeBakeSource, makeCanonical;
   const copy = (entry, source = entry.model) => {
     for (const name of registries) for (const [key, value] of source[name])
       if (name === 'roofSurfaces' ? key === entry.id : key.startsWith(entry.id + ':')) next[name].set(key, value);
@@ -1120,7 +1121,7 @@ export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSourc
       bakeOwned.splice(0,bakeOwned.length,...root.children,...[...next.buildings.values()].map(e=>e.model.root),...Object.values(groups.levels));
       // Registration snapshots owned children; replace it after adopting fresh
       // groups so the bake does not clone those groups again as scene extras.
-      registerBakeSource(root, makeBakeSource, {children:bakeOwned});
+      registerBakeSource(root, makeBakeSource, {children:bakeOwned, makeCanonical});
     }
   });
   next.updateGhosts = () => { for (const entry of next.buildings.values()) entry.model.updateGhosts(); };
@@ -1131,10 +1132,11 @@ export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSourc
     const owned=bakeOwned=[...root.children,...[...next.buildings.values()].map(entry=>entry.model.root),...Object.values(groups.levels)];
     // Keep the neutral source and clone eligibility independent of display
     // detail so one atlas serves the editor, runner and every viewer.
-    makeBakeSource = () => (tier === 'high' || tier === 'max') && !opts.editableLevel && defaultBuildingFinishes(plan,kit) ? cloneBakeGeometry(root,owned)
-      : buildTwin(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, BAKE_SOURCE_TIER,
+    const generateNeutral = () => buildTwin(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, BAKE_SOURCE_TIER,
         {viewing: !!opts.viewing, bakeSource: true, gutters: placement, weatherSampleSource: root}).root;
-    registerBakeSource(root, makeBakeSource, {children:owned});
+    if ((tier === 'high' || tier === 'max') && !opts.editableLevel) makeCanonical = generateNeutral;
+    makeBakeSource = () => makeCanonical && defaultBuildingFinishes(plan,kit) ? cloneBakeGeometry(root,owned) : generateNeutral();
+    registerBakeSource(root, makeBakeSource, {children:owned, makeCanonical});
   }
   return next;
 }
@@ -1690,7 +1692,8 @@ function generateTwin(...args) {
   return step.value;
 }
 
-function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostMeshes = null, exteriorBake = false, bakeSource = false, hostFaces = null, modelSource = false, looks = null } = {}) {
+function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostMeshes = null, exteriorBake = false, bakeSource = false, hostFaces = null, modelSource = false, looks = null, bakedHouse = false } = {}) {
+  const openingTier = bakedHouse && tier === 'low' ? 'medium' : tier;
   const lookSet = modelTier === 'low' ? viewerLooks(looks, kit, tier, {viewing,bakeSource,modelSource,hostFaces}) : null;
   const tracedStreet = exteriorBake && plan.neighbourhoodType && !plan.neighbourhoodType.volume;
   const heightAt = createRoofHeightQuery();
@@ -1773,7 +1776,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const alias = Object.hasOwn(b.materials || {}, role) ? JSON.stringify([b.id, role]) : role;
       if (!materials.has(key) && defaultRequest && materials.has(alias)) materials.set(key, materials.get(alias));
       if (!materials.has(key)) {
-        const finish = builtin ? builtinMaterial(look.id, role) : kitMaterial(role, resolvedKit, tier);
+        const finish = builtin ? builtinMaterial(look.id, role) : kitMaterial(role, resolvedKit, tier, undefined, bakedHouse);
         if (ref.accent) {
           if (builtin) finish.color.set(look.color);
           finish.userData.neighbourAccent = look.color;
@@ -2625,6 +2628,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       holes = holes.filter(h => h.state !== 'ghost');
       const start = profile.footprint ? Math.min(...profile.footprint.map(p => p[0])) : -(profile.extendStart || 0);
       const end = profile.footprint ? Math.max(...profile.footprint.map(p => p[0])) : length + (profile.extendEnd || 0), offset = profile.offset || 0;
+      // Keep the generated wall volume for testing whether chart edges
+      // are exposed, including the height limits and holes cut below.
+      const solid = profile.partition && !profile.cutaway ? {matrix: matrix.toArray(), footprint: profile.footprint ||
+        [[start, offset - thickness / 2], [end, offset - thickness / 2],
+          [end, offset + thickness / 2], [start, offset + thickness / 2]], spans: []} : null;
+      if (solid) (group.userData.bakePartitions ||= []).push(solid);
       const samples = Array.from({ length: 17 }, (_, i) => start + (end - start) * i / 16);
       // Include every envelope face boundary crossed by this wall. Uniform
       // samples alone can bridge a narrow valley and put siding above it.
@@ -2831,6 +2840,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           // single shared height at a step would interpolate siding across it.
           const ta = Math.min(hi, top(a, mid)), tc = Math.min(hi, top(c, mid));
           if (ta <= lo && tc <= lo) continue;
+          if (solid) solid.spans.push([a, c, lo, ta, tc]);
           if (profile.footprint && !role) {
             for (const [side, geo] of footprintPanel(profile.footprint, a, c, lo, ta, tc, Number.isFinite(hi) ? null : roofCaps)) {
               separateRoofContact(geo, a, c, top(a, mid), top(c, mid), 0, true);
@@ -2983,14 +2993,14 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const centre = cu - (width - fw) / 2 + (i + .5) * leafWidth;
             const door = buildDoorLeaf({ width: leafWidth, height: leafHeight,
               style: h.door_style || (h.glass === 'half' ? 'half_lite' : 'six_panel'),
-              exterior, tier, hingeLeft: hinges[i] === 'left', material: part => kindMat(part, h) });
+              exterior, tier: openingTier, hingeLeft: hinges[i] === 'left', material: part => kindMat(part, h) });
             const placement = matrix.clone().multiply(new THREE.Matrix4().makeTranslation(centre, h.v0, offset));
             for (const object of door.children) {
               const part = object.userData.part;
               tagPart(mesh(group, bakeMatrix(object.geometry, placement), kindMat(part, h), null, null,
                 kindRef(part, h), part), part);
             }
-            if (tier !== 'low' && hinges[i] === 'left' && hinges[i + 1] === 'right') {
+            if (openingTier !== 'low' && hinges[i] === 'left' && hinges[i + 1] === 'right') {
               const depth = (exterior ? 1.75 : 1.375) / 12;
               const astragal = openingBox('door', centre + leafWidth / 2, h.v0 + leafHeight / 2,
                 1.5 / 12, leafHeight, depth + 2 * .25 / 12);
@@ -3026,7 +3036,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             const type = h.unit_types?.[i] || h.window_type || 'double_hung';
             const unit = buildWindowUnit({ width: unitWidth, height: unitHeight,
               type, grille: h.grille,
-              grilleRows: h.grille_rows, grilleCols: h.grille_cols, tier,
+              grilleRows: h.grille_rows, grilleCols: h.grille_cols, tier: openingTier,
               material: part => kindMat(part, h) });
             const placement = matrix.clone().multiply(new THREE.Matrix4().makeTranslation(centre, h.v0 + fw / 2, offset))
               .multiply(new THREE.Matrix4().makeScale(1, 1, sign));
@@ -3041,7 +3051,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               const light = buildWindowUnit({type:'fixed',width:unitWidth,height:transomHeight-fw,
                 grille:colonial?'colonial':'none',grilleRows:1,
                 grilleCols:match && colonial ? windowGrilleColumns({width:unitWidth,height:unitHeight,type,grilleCols:h.grille_cols}) : null,
-                tier,material:part=>kindMat(part,h)});
+                tier:openingTier,material:part=>kindMat(part,h)});
               const lightPlacement = matrix.clone().multiply(new THREE.Matrix4().makeTranslation(centre,h.v1-transomHeight+fw/2,offset))
                 .multiply(new THREE.Matrix4().makeScale(1,1,sign));
               for (const object of light.children) {
@@ -3740,6 +3750,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         for (const [u0, u1] of spans) holes.push({ ...opening({ ...o, sill: o.sill + section.plate - l.elevation,
           head: o.head + section.plate - l.elevation }, at), u0, u1 });
       }
+      profile.partition = true;
       wall(wallFull[w.level] || local[w.level], w.from, w.to, l.elevation, w.thickness, top, holes, w.exterior, null, true, profile);
       if (viewing) {
         // Closed plain slabs, including opening notches. Built once;
@@ -7069,9 +7080,12 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       }
       const size = l.kind === 'recessed' ? 0.6 : 1.4;
       const light = new THREE.RectAreaLight('#ffc98a', l.kind === 'recessed' ? 9 : 6, size, size);
+      if (l.device) light.userData.bakedLampId = l.device;
       light.position.set(l.at[0], y, -l.at[1]); light.lookAt(l.at[0], y - 1, -l.at[1]);
-      light.userData.level = levelKey(l.level); light.userData.elevation = base + level.elevation; light.visible = false;
+      light.userData.level = levelKey(level.id); light.userData.elevation = base + level.elevation; light.visible = false;
       Object.assign(light.userData, activePiece);
+      light.userData.levelId = level.id;
+      light.userData.room = roomAt(b, level.id, l.at)?.id ?? l.room;
       local.lights.add(light); roomLights.push(light);
       const geometry = boxRect(-size / 2, -size / 2, size / 2, size / 2, 0, .05);
       const object = applyObject(new THREE.Mesh(geometry, fixture), l, { units: 1, id: `${b.id}:${l.id}` }); drafted(l);
@@ -7582,7 +7596,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   const updateGhosts = () => ghostBatches.forEach(update => update());
   updateGhosts();
   // The view's supplementary room meshes still use the plan's floor role.
-  if (plan.buildings?.length && !materials.has('floor')) material(() => materials.set('floor', kitMaterial('floor', materialKitFor(plan.materials), tier)));
+  if (plan.buildings?.length && !materials.has('floor')) material(() => materials.set('floor', kitMaterial('floor', materialKitFor(plan.materials), tier, undefined, bakedHouse)));
   const ready = Promise.all(pendingModels).then(() => Promise.all([...materials.values()].map(m => m.userData.ready)));
   // These two shared materials may have no objects in a settled-only plan.
   materials.set('ghostEdges', ghostEdges); materials.set('pick', pickMaterial);

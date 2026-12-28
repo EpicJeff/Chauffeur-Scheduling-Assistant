@@ -81,6 +81,29 @@ function yard(loadedLate, split = false) {
     return root;
 }
 
+{
+    // The viewer keeps Low's charts on the drawn mesh. The baked layout's own
+    // charts say which triangles are model parts.
+    const {walkModelParts} = await baked('model_points');
+    const charted = pages => {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute([0,0,0, 1,0,0, 0,1,0, 0,0,1, 1,0,1, 0,1,1], 3));
+        geometry.setAttribute('uv3', new THREE.Float32BufferAttribute(new Array(12).fill(.5), 2));
+        geometry.setAttribute('lmLightPage', new THREE.Float32BufferAttribute(pages, 1));
+        return geometry;
+    };
+    const low = charted([0, 0, 0, -1, -1, -1]), own = charted([-1, -1, -1, -1, -1, -1]);
+    const root = new THREE.Group(), mesh = new THREE.Mesh(low, new THREE.MeshStandardMaterial({name: 'steel'}));
+    mesh.userData = {kind: 'furniture', pieceId: 'fridge'};
+    root.add(mesh);
+    const plan = {site: {furniture: [{id: 'fridge', kind: 'chair'}]}};
+    const corners = async receivers => ((await walkModelParts(root, plan, {receivers})).copies.get('furniture:fridge') || [])
+        .reduce((sum, part) => sum + part.count, 0);
+    assert.equal(await corners(), 3, 'the bake page reads the mesh itself');
+    assert.equal(await corners(new Map([[mesh, own]])), 6, 'the viewer reads the baked receiver');
+    assert.equal(await corners(new Map()), 6, 'without a receiver every triangle is a model part');
+}
+
 const {walkModelParts} = await baked('model_points');
 const yardPlan = {site: {furniture: yardPieces.map(piece => ({kind: 'chair', ...piece}))}};
 async function worldParts(root) {

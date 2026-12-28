@@ -56,7 +56,7 @@ export function mountCars({view, live = () => view.live, modelLoader = loadModel
   const events=new AbortController(),textures=new Map(),rows=new Map();let selected=null,stopped=false;
   const models=new Map();
   const keyFor=(id,tier,asset)=>JSON.stringify([id,tier,asset]);
-  const keepsLoad=(load,id,asset)=>load.pending && load.id===id && load.tier===view.tier &&
+  const keepsLoad=(load,id,asset)=>load.pending && load.id===id && load.tier===(view.renderTier ?? view.tier) &&
     (!load.asset || asset && asset.revision<=load.asset.revision);
   function prune(load) {
     const used=new Set([...rows.values()].map(row=>row.load));
@@ -70,7 +70,7 @@ export function mountCars({view, live = () => view.live, modelLoader = loadModel
     prune(load);
   }
   function modelFor(row, spot) {
-    const id=row.car.twin_model, asset=id ? modelAssetKey(id,view.kit || {}) : undefined, key=id ? keyFor(id,view.tier,asset) : null;
+    const id=row.car.twin_model, asset=id ? modelAssetKey(id,view.kit || {}) : undefined, key=id ? keyFor(id,(view.renderTier ?? view.tier),asset) : null;
     if(row.modelKey!==key){
       // A cold load fills the shared record cache before its decode completes.
       // Keep that load; a later revision, model or tier still supersedes it.
@@ -83,7 +83,7 @@ export function mountCars({view, live = () => view.live, modelLoader = loadModel
     let load=models.get(key) || [...models.values()].find(load=>keepsLoad(load,id,asset));
     if(load && load.key!==key)promote(load,asset);
     if(!load){
-      load={id,tier:view.tier,key,asset,pending:true};models.set(key,load);
+      load={id,tier:(view.renderTier ?? view.tier),key,asset,pending:true};models.set(key,load);
       let resolve;load.ready=new Promise(done=>{resolve=done;});
       const fail=()=>{
         if(!load.pending)return;

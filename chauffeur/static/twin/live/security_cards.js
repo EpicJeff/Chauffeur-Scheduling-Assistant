@@ -139,7 +139,7 @@ export function mountSecurityCards({view, live, cameras}) {
     }
     if (row.media.childNodes.length) row.media.replaceChildren();
     row.still = current.still;
-    row.openTier = view.tier; row.stillOnly = view.tier === 'low' || !row.liveSlot;
+    row.openTier = view.tier; row.stillOnly = (view.renderTier ?? view.tier) === 'low' || !row.liveSlot;
     row.feed = openFeed({entityId:marker.entity_id, name:marker.name, host:row.media, still:row.still,
       stillOnly:row.stillOnly, onState:(state, copy) => {
         assign(row.card.dataset, 'state', state);
@@ -270,7 +270,7 @@ export function mountSecurityCards({view, live, cameras}) {
         row.textHeight = (row.header.offsetHeight || 34) + (row.copy.hidden ? 0 : row.copy.offsetHeight || 26) + 2;
         row.metricsDirty = false;
       }
-      dirty = false; assign(layer.dataset, 'tier', view.tier);
+      dirty = false; assign(layer.dataset, 'tier', view.renderTier ?? view.tier);
       const visible = [], boxes = [];
       for (const row of rows) {
         const spec = row.entry.spec; if (!spec) continue;
@@ -289,7 +289,7 @@ export function mountSecurityCards({view, live, cameras}) {
       }
       if (rankDirty) rank();
       // Downgrades happen before upgrades, so the page never exceeds the live budget.
-      for (const row of rows) if (row.feed && row.stillOnly !== (view.tier === 'low' || !row.liveSlot)) close(row);
+      for (const row of rows) if (row.feed && row.stillOnly !== ((view.renderTier ?? view.tier) === 'low' || !row.liveSlot)) close(row);
       for (const row of visible) open(row);
       if (ringBox?.width) boxes.push(ringBox);
       const placed = relaxCards(boxes,safe);

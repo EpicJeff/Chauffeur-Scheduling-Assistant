@@ -4,6 +4,9 @@ import math
 
 import numpy as np
 
+from pack_layers import box_sum
+from point_light import LUMA
+
 BASE_SAMPLES = 64
 MAX_CHART_TEXELS = 1200
 TINY_CHART_TEXELS = 36
@@ -67,31 +70,204 @@ def display_error(a, b):
 
 
 def chart_batches(candidates):
-    """Allocate deterministic sample counts from the measured house profile."""
-    groups = (
-        (640, 1536, [row for row in candidates if row.texels <= TINY_CHART_TEXELS]),
-        (128, 512, [row for row in candidates if row.texels > TINY_CHART_TEXELS]),
-    )
-    groups = [(minimum, cap, rows) for minimum, cap, rows in groups if rows]
-    # 7.1M texels * (1024 - 64) samples / (81 - 13) s, discounted
-    # for compact targets. Reserve CPU time and setup for each invocation.
-    # A constant, not this scene's own timings, as those would change the
-    # sample counts and so the baked bytes from run to run.
-    budget = int((6 - .75 - 1.75 * len(groups)) * 90_000_000)
-    for index, (minimum, cap, rows) in enumerate(groups):
-        allowance = int(.7 * budget) if index + 1 < len(groups) else budget
-        # Keep the most visible differences if the group's minimum will not fit.
-        chosen = []
-        texels = overhead = 0
-        for row in sorted(rows, key=lambda row: -row.error):
-            if minimum * (texels + row.bake_texels) + overhead + row.setup_cost <= allowance:
+    """Return sample passes and the count of charts that missed their target tier."""
+    tiers = (512, 2048, 8192)
+    floor = tiers[0]
+    # Aim below use_pooled's RMS limit so ordinary peaks also have room under
+    # its per-texel grain limit (three times the RMS limit).
+    target = (.75 * MIN_DISPLAY_ERROR)**2
+    # Keep the setup and dispatch allowances in texel samples. Fixed costs
+    # keep the same scene on the same tiers regardless of wall-clock timing.
+    budget = int((24 - .75) * 90_000_000)
+    per_pass = int(1.75 * 90_000_000)
+    groups = {samples: set() for samples in tiers}
+    floor_ids = groups[floor]
+    order = sorted(candidates, key=lambda row: (-row.error * row.texels, row.id))
+    for row in order:
+        cost = floor * row.bake_texels + row.setup_cost
+        if not floor_ids:
+            cost += per_pass
+        if cost <= budget:
+            floor_ids.add(row.id)
+            budget -= cost
+
+    over_budget = len(order) - len(floor_ids)
+
+    def can_show(row):
+        # use_pooled takes the samples of the smallest charts at any noise.
+        return (row.texels <= TINY_CHART_TEXELS
+                or row.error * BASE_SAMPLES / (BASE_SAMPLES + tiers[-1]) <= MIN_DISPLAY_ERROR**2)
+
+    # The others keep their denoised light even at the top tier. More samples
+    # only improve its level, so they rise with what is left.
+    for row in sorted(order, key=can_show, reverse=True):
+        if row.id not in floor_ids:
+            continue
+        # Independent samples reduce the variance of the pooled mean in
+        # proportion to the total sample count, including the base pass.
+        desired = next((samples for samples in tiers
+                        if row.error * BASE_SAMPLES / (BASE_SAMPLES + samples) <= target), tiers[-1])
+        assigned = floor
+        for samples in reversed(tiers[1:]):
+            if samples > desired:
+                continue
+            # Moving the chart replaces its floor work and reuses its setup.
+            cost = (samples - floor) * row.bake_texels
+            if not groups[samples]:
+                cost += per_pass
+            if len(floor_ids) == 1:
+                cost -= per_pass
+            if cost <= budget:
+                floor_ids.remove(row.id)
+                groups[samples].add(row.id)
+                budget -= cost
+                assigned = samples
+                break
+        over_budget += assigned != desired
+    return [(samples, sorted(ids)) for samples, ids in groups.items() if ids], over_budget
+
+
+def point_batches(luma, noise):
+    """Choose sample passes for noisy points: (samples, positions in the input).
+
+    Every point gets the first tier. Then points rise to the tier their own
+    noise needs, noisiest first, while a fixed budget lasts. The same scene
+    must get the same samples, so no measured time enters here.
+    """
+    tiers = (1024, 4096, 16384)
+    # In texel samples: 16 seconds at the compact rate, with an allowance for
+    # setup and dispatch of each pass.
+    budget = 16 * 90_000_000
+    per_pass = int(1.5 * 90_000_000)
+    # The viewer's display response is about a square root.
+    level = np.sqrt(np.maximum(luma, DISPLAY_FLOOR))
+    error = np.square(np.sqrt(level**2 + noise) - level)
+    need = 256 * (error / (.75 * MIN_DISPLAY_ERROR)**2 - 1)
+    order = np.argsort(-error, kind='stable')
+    # If even the first tier does not fit, the noisiest points take it.
+    order = order[:(budget - per_pass) // tiers[0]]
+    wanted = np.searchsorted(tiers[:-1], need[order])
+    budget -= per_pass + tiers[0] * len(order) + per_pass * len(np.unique(wanted[wanted > 0]))
+    cost = np.cumsum(np.take(tiers, wanted) - tiers[0])
+    wanted[cost > budget] = 0
+    return [(samples, np.sort(order[wanted == i])) for i, samples in enumerate(tiers) if (wanted == i).any()]
+
+
+def bounce_visibility(raw, clean, covered):
+    """Estimate spatially widespread grain from the existing 64-sample passes."""
+    if min(covered.shape) < 3 or raw.max(initial=0) <= DISPLAY_FLOOR:
+        return 0.
+    interior = (covered[1:-1, 1:-1] & covered[:-2, 1:-1] & covered[2:, 1:-1]
+                & covered[1:-1, :-2] & covered[1:-1, 2:])
+    if not interior.any():
+        return 0.
+    # Direct gradients and straight shadow edges have little variation in one
+    # of these directions. Trim the strongest changes near corners and edges.
+    residual = display(raw) - display(clean)
+    center = 2 * residual[1:-1, 1:-1]
+    across = residual[1:-1, :-2] + residual[1:-1, 2:] - center
+    down = residual[:-2, 1:-1] + residual[2:, 1:-1] - center
+    grain = np.minimum(np.square(across).mean(axis=-1), np.square(down).mean(axis=-1))[interior]
+    typical = max(1, int(.9 * len(grain)))
+    error = float(np.partition(grain, typical - 1)[:typical].mean()) / 6
+    # Light from few paths leaves single bright texels, which the trim drops,
+    # among texels that got nothing although the denoiser puts light there.
+    bright = interior & (clean[1:-1, 1:-1] @ LUMA > DISPLAY_FLOOR)
+    missed = bright & (raw[1:-1, 1:-1].max(axis=-1) <= 0)
+    if np.count_nonzero(missed) > .2 * np.count_nonzero(bright):
+        error = max(error, float(np.square(residual[1:-1, 1:-1][interior]).mean()))
+    # Rounded, as summation order on the GPU changes the last bits.
+    return float(f'{error:.3g}') if error > MIN_DISPLAY_ERROR**2 else 0.
+
+
+def bounce_batches(candidates, *, indirect):
+    """Choose the sample count and charts that remove the most visible noise from one target."""
+    minimum, cap, step = 256, 512, 64
+    # Eight seconds at the compact raw rate, less 2.75 s for target setup,
+    # operator dispatch and readback. Denoised passes cost about half again.
+    # Reserve the direct pair when needed, and one albedo sample either way.
+    budget = int((8 - 2.75) * 90_000_000)
+    fixed = (0 if indirect else 5 * BASE_SAMPLES // 2) + 1
+    order = sorted((row for row in candidates if row.error > 0), key=lambda row: (-row.error, row.id))
+    best, result = 0, (0, [])
+    for samples in range(cap, minimum - 1, -step):
+        left, gain, chosen = budget, 0, []
+        for row in order:
+            cost = (5 * samples // 2 + fixed) * row.bake_texels + row.setup_cost
+            if cost <= left:
                 chosen.append(row.id)
-                texels += row.bake_texels
-                overhead += row.setup_cost
-        if chosen:
-            samples = min(cap, 64 * ((allowance - overhead) // (64 * texels)))
-            yield samples, sorted(chosen)
-            budget -= samples * texels + overhead
+                left -= cost
+                # The variance the extra samples take away, over the chart's area.
+                gain += row.error * row.texels * (1 - BASE_SAMPLES / samples)
+        if gain > best:
+            best, result = gain, (samples, sorted(chosen))
+    return result
+
+
+def unlit_area(lit, covered):
+    """Covered texels in areas too empty to be chance.
+
+    `lit` texels got light from the samples. Where only some texels did, nearby
+    empty ones may have had no luck: the fewer were lit, the larger an empty
+    square must be before it counts as unlit.
+    """
+    reach, size = 8, box_sum(covered, 1)
+    lit = lit.astype(np.float64)
+    near = covered & (box_sum(lit, 2) > 0)
+    share = lit * box_sum(lit, reach) / np.maximum(box_sum(near, reach), 1)
+    count = box_sum(lit, reach)
+    # The mean share around the lit texels in reach. With none, nothing is lit here.
+    share = np.divide(box_sum(share, reach), count, out=np.ones_like(count), where=count > .5)
+    surprise = -np.log1p(-np.clip(share, 0, .99))
+    unlit = np.zeros_like(covered)
+    for radius in range(1, reach):
+        if radius > 1:
+            size = box_sum(covered, radius)
+        # Fewer than one false area in 100,000 texels.
+        empty = (box_sum(lit, radius) < .5) & (size * surprise > 11.5)
+        if empty.any():
+            unlit |= box_sum(empty, radius) > .5
+    return covered & unlit
+
+
+def rim_level(clean, raw, covered):
+    """Set the denoised level along the chart's two-texel lit rim from the samples.
+
+    The denoiser mixes in the black beside a rim. A texel without light in an
+    otherwise lit area only had no luck with its samples, so it counts as lit.
+    """
+    clean_level = clean @ LUMA
+    raw_level = raw @ LUMA
+    unlit = unlit_area(covered & (raw_level > 0), covered)
+    lit = covered & ~unlit
+    clean[unlit] = 0
+    if not lit.any():
+        return
+    h, w = lit.shape
+    horizontal = np.pad(lit, ((0, 0), (2, 2)))
+    deep = np.logical_and.reduce([horizontal[:, x:x+w] for x in range(5)])
+    vertical = np.pad(deep, ((2, 2), (0, 0)))
+    rim = lit & ~np.logical_and.reduce([vertical[y:y+h] for y in range(5)])
+
+    # The same Gaussian weight normalises both lit-only blurs and cancels in
+    # their ratio. Blur luma directly, since luma is linear in RGB. One stray
+    # path must not lift its surroundings: the cap is that of correct_color.
+    levels = np.stack((np.minimum(raw_level, 8 * clean_level), clean_level), axis=-1)
+    levels[~lit] = 0
+    radius = 6  # Four standard deviations at sigma 1.5.
+    weights = np.exp(-.5 * (np.arange(-radius, radius + 1) / 1.5)**2).astype(levels.dtype)
+    for axis in (0, 1):
+        padding = [(0, 0)] * levels.ndim
+        padding[axis] = (radius, radius)
+        padded = np.pad(levels, padding)
+        levels.fill(0)
+        for index, weight in enumerate(weights):
+            section = [slice(None)] * levels.ndim
+            section[axis] = slice(index, index + levels.shape[axis])
+            levels += weight * padded[tuple(section)]
+    up, down = levels[rim].T
+    ratio = np.divide(up, down, out=np.ones_like(up), where=down > 0)
+    clean[rim] *= np.clip(ratio, .5, 4)[:, None]
 
 
 def use_pooled(clean, raw, extra, samples):

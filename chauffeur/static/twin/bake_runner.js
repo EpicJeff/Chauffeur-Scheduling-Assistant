@@ -1,8 +1,10 @@
 import { loadingBakeStatus } from './bake/progress.js';
+import { exportBakedHouse, localBakeBridge, runBakedJob } from './baked/bake_job.js';
 
 const UPDATE_RELOADS = 'chf.bake-runner.update-reloads';
+const BAKED_MESSAGE = 'chf.bake-runner.baked-message:';
 const HOUSE_ASSET = /^api\/house\/twin\/(imports|library|kit|materials)\/.+/;
-const HOUSE_BAKE = /^api\/house\/(atlases\/.+|bakes(?:\/.*)?)$/;
+const HOUSE_BAKE = /^api\/house\/(atlases\/.+|(?:bakes|looks)(?:\/.*)?)$/;
 const MODEL_ASSET = /^api\/house\/(?:models\/([^/]+)$|twin\/(?:imports|library)\/([^/]+)\/)/;
 const START_DEADLINE = Symbol('start house download deadline');
 
@@ -278,9 +280,11 @@ export function snapshotAPI(api, house) {
 }
 
 export function progressReporter(send, now = Date.now) {
-  let last = -Infinity, tail = Promise.resolve();
+  let last = -Infinity, lastPhase, tail = Promise.resolve();
   return (state, lightFinished = false) => {
-    if (!lightFinished && now() - last < 2000) return tail;
+    const phase = state.phase?.replace(/^loading:\d+$/, 'loading');
+    if (!lightFinished && phase === lastPhase && now() - last < 2000) return tail;
+    lastPhase = phase;
     last = now();
     tail = tail.catch(() => {}).then(() => send(state));
     return tail;
@@ -387,22 +391,57 @@ export async function waitForBake(controller, { expectedKey, signal, report, rea
 
 export function createRunner({ api, runner, version, updateStorage, mount, bake, status, reload, now = Date.now, renderer = () => '',
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), lastError = '', rememberError = () => {},
-  lastMessage = '', rememberMessage = () => {} }) {
+  lastMessage = '', rememberMessage = () => {}, bridge, bakerScripts, exportBaked = exportBakedHouse }) {
+  const pageId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte =>
+    byte.toString(16).padStart(2, '0')).join('');
   let refused = false, active = null, hardwareRenderer = null;
+  let pendingDelete = null, bridgeFailures = 0;
   lastError = errorText(lastError);
   const saveError = error => { lastError = errorText(error).slice(0, 300); rememberError(lastError); return lastError; };
   function refuse() { refused = true; active?.abort(); status('Runner token refused'); }
   const assertAuth = () => { if (refused) throw Object.assign(new Error('Runner token refused'), { status: 401 }); };
+  async function removeBridgeJob(id) {
+    pendingDelete = id;
+    await bridge('/jobs/' + encodeURIComponent(id), {method: 'DELETE'});
+    pendingDelete = null;
+    try { updateStorage?.removeItem(BAKED_MESSAGE + id); } catch { /* Optional message on reload. */ }
+  }
   async function step() {
     let mounted = null, timer = null, fault = null, job = null, lostJob = false;
+    let resumed, isBaked = false, uploaded = false;
+    const release = () => { const scene = mounted; mounted = null; scene?.dispose(); };
     refused = false;
     try {
-      const gpu = hardwareRenderer ?? renderer();
-      if (gpu === null || /SwiftShader|llvmpipe|Microsoft Basic Render|WARP/i.test(gpu)) {
-        status(`No GPU: ${gpu === null ? 'WebGL2 unavailable' : gpu}`); await sleep(60000); return;
+      let baker, gpu;
+      if (bridge) {
+        let health;
+        try { health = await bridge('/'); bridgeFailures = 0; }
+        catch (error) { if (!error.connectionLost || ++bridgeFailures < 3) throw error; }
+        const deleting = pendingDelete;
+        if (health) {
+          if (deleting) await removeBridgeJob(deleting);
+          baker = health.baker === 'no-blender' ? 'no-blender'
+            : health.baker === 'ready' && bakerScripts && health.scripts === bakerScripts ? 'ready' : 'old-launcher';
+        }
+        if (health?.job && health.job.id !== deleting) {
+          const bridgeJob = health.job;
+          const {active: queued} = await json(api, 'api/house/bake-queue');
+          if (queued?.id === bridgeJob.id && queued.kind === 'baked' && queued.state === 'running' && queued.claimed_by === runner) {
+            if (bridgeJob.state === 'receiving') await removeBridgeJob(bridgeJob.id);
+            else resumed = bridgeJob;
+            job = queued;
+          } else await removeBridgeJob(bridgeJob.id);
+        }
       }
-      if (gpu) hardwareRenderer = gpu;
-      const claim = await json(api, 'api/house/bake-queue/claim', { runner, version });
+      if (!resumed) {
+        gpu = hardwareRenderer ?? renderer();
+        if (gpu === null || /SwiftShader|llvmpipe|Microsoft Basic Render|WARP/i.test(gpu)) {
+          status(`No GPU: ${gpu === null ? 'WebGL2 unavailable' : gpu}`); await sleep(60000); return;
+        }
+        if (gpu) hardwareRenderer = gpu;
+      }
+      const claim = job ? {job} : await json(api, 'api/house/bake-queue/claim', { runner, version, page_id: pageId,
+        ...(bridge && {kinds: baker === 'ready' ? ['lightmap', 'baked'] : ['lightmap']}), ...(baker && {baker}) });
       if (claim.reload === true) {
         const attempts = Number(updateStorage?.getItem(UPDATE_RELOADS)) || 0;
         status('Updating to the new version');
@@ -414,20 +453,29 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
       updateStorage?.removeItem(UPDATE_RELOADS);
       ({ job } = claim);
       if (!job) { status('idle' + (gpu ? `; ${gpu}` : '') + (lastError ? `; last error: ${lastError}` : '') + (lastMessage ? `; ${lastMessage}` : '')); await sleep(10000); return; }
+      isBaked = job.kind === 'baked';
+      uploaded = resumed?.state === 'done';
       lastMessage = ''; rememberMessage(lastMessage);
       active = new AbortController();
       const controller = active, { signal } = controller;
       const path = `api/house/bake-queue/jobs/${encodeURIComponent(job.id)}`;
-      let current = { done: 0, total: 0, phase: 'loading' };
+      let current = { done: 0, total: 0, phase: isBaked ? 'baked:house' : 'loading' };
+      if (resumed) {
+        current = {done: resumed.done, total: resumed.total,
+          phase: ['uploading', 'done'].includes(resumed.state) ? 'baked:upload' : 'baked:light'};
+      }
       let lastHeartbeat = now();
+      let committed = resumed && ['uploading', 'done'].includes(resumed.state);
+      let confirmedPhase;
       const progress = progressReporter(async state => {
         assertAuth();
         if (fault) throw fault;
-        status(loadingBakeStatus(state.phase) || `Job ${job.id}, round ${job.round}: ${state.done}/${state.total} ${state.phase}`);
+        status(loadingBakeStatus(state.phase, state) || `Job ${job.id}, round ${job.round}: ${state.done}/${state.total} ${state.phase}`);
         try {
           const answer = await json(api, path + '/progress', { runner, ...state });
           lastHeartbeat = now();
-          if (answer.cancel) active.abort();
+          confirmedPhase = state.phase;
+          if (answer.cancel && !(isBaked && committed)) active.abort();
         } catch (error) {
           if (error.status === 401) { refuse(); throw error; }
           if (error.status === 409) {
@@ -442,44 +490,83 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
       const report = (state, finished = false) => { current = state; return progress(state, finished); };
       const beginCommit = async () => {
         const delays = [1000, 3000];
+        const started = now();
+        let waited = 0;
         for (let attempt = 0; !signal.aborted; attempt++) {
           try {
             const answer = await json(api, path + '/begin-commit', { runner });
             if (answer.commit === false) controller.abort();
             if (typeof answer.commit !== 'boolean') throw new Error('The app did not confirm the lighting save.');
-            if (answer.commit) lastHeartbeat = now();
+            if (answer.commit) { committed = true; lastHeartbeat = now(); }
             return answer.commit && !signal.aborted;
           } catch (error) {
             if (error.status === 401) { refuse(); throw error; }
             if (error.status === 409) { lostJob = true; fault = error; controller.abort(); throw error; }
             if (signal.aborted) return false;
-            if (attempt >= delays.length || !(error.retryable || error.status >= 500 && error.status < 600))
-              throw error;
-            await sleep(delays[attempt]);
+            if (!(error.retryable || error.status >= 500 && error.status < 600)) throw error;
+            const remaining = 300000 - Math.max(waited, now() - started);
+            if (isBaked ? remaining <= 0 : attempt >= delays.length) throw error;
+            const delay = isBaked ? Math.min(delays[attempt] ?? 5000, remaining) : delays[attempt];
+            await sleep(delay); waited += delay;
           }
         }
         return false;
       };
-      let error = null, ok = false, mismatch = null, bakedIds;
+      let error = null, ok = false, mismatch = null, bakedIds, bakedKey, bakedMessage;
+      try { if (resumed) bakedMessage = updateStorage?.getItem(BAKED_MESSAGE + job.id); }
+      catch { /* The result can be saved without the warning after a reload. */ }
+      const readHouse = () => json(api, path + '/house').catch(error => {
+        if (error.status === 409) lostJob = true;
+        throw error;
+      });
+      const mountHouse = async house => {
+        signal.throwIfAborted();
+        const snapshot = snapshotAPI(api, house);
+        mounted = await mount(house, snapshot, count => {
+          if (signal.aborted || isBaked) return;
+          current = {done: 0, total: 0, phase: `loading:${count}`};
+          progress(current).catch(() => {});
+        }, signal, job.kind);
+        assertAuth(); if (fault) throw fault;
+        return snapshot;
+      };
       try {
-        const house = await json(api, path + '/house').catch(error => {
-          if (error.status === 409) lostJob = true;
-          throw error;
-        });
+        const lamp = isBaked ? null : await readHouse();
         await report(current);
         // Heartbeats cover kit/model/atlas loading too, not just the GPU loop.
         timer = setInterval(() => {
           // A stalled main thread is not a failed heartbeat: try sending first.
           progress(current).catch(() => {}); // Terminal replies already abort in progress().
         }, 2000);
-        if (!active.signal.aborted) {
-          const snapshot = snapshotAPI(api, house);
-          mounted = await mount(house, snapshot, count => {
-            if (signal.aborted) return;
-            current = {done: 0, total: 0, phase: `loading:${count}`};
-            progress(current).catch(() => {});
-          }, signal);
+        if (isBaked && !signal.aborted) {
+          if (!bridge) throw new Error('Run install.ps1 again on the bake PC.');
+          bakedKey = await runBakedJob({bridge, job, resumed, report, signal, beginCommit, release, sleep, now,
+            saveMessage: message => {
+              bakedMessage = message;
+              try { updateStorage?.setItem(BAKED_MESSAGE + job.id, message); } catch { /* Optional message on reload. */ }
+            },
+            prepare: async exporting => {
+              const house = await readHouse();
+              const snapshot = await mountHouse(house);
+              await waitForHouse(mounted.view, undefined, signal);
+              mounted.check?.();
+              let waited = 0;
+              do {
+                signal.throwIfAborted();
+                await exporting();
+                if (confirmedPhase === 'baked:export') break;
+                if (waited >= 300000) throw new Error('The app did not answer for 5 minutes.');
+                await sleep(2000); waited += 2000;
+              } while (true);
+              signal.throwIfAborted();
+              return exportBaked(mounted, house, snapshot, signal);
+            },
+          });
+          uploaded = !!bakedKey;
           assertAuth(); if (fault) throw fault;
+          ok = !signal.aborted && !!bakedKey;
+        } else if (!signal.aborted) {
+          const snapshot = await mountHouse(lamp);
           if (!active.signal.aborted) {
             current = { ...current, phase: 'preparing' };
             status(loadingBakeStatus(current.phase));
@@ -497,30 +584,37 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
         if (failure.message?.startsWith('key-mismatch: ') && Array.isArray(failure.parts))
           mismatch = {key: failure.key, parts: failure.parts};
       }
+      if (isBaked && bridge && !ok && !uploaded) {
+        try { await removeBridgeJob(job.id); } catch (failure) { status(errorText(failure)); }
+      }
       clearInterval(timer); timer = null;
       try { await progress(current); } // Drain any in-flight heartbeat before finishing.
       catch (failure) {
         if (failure.status === 401 || lostJob) throw failure;
-        ok = false; error = saveError(failure); mismatch = null;
+        if (!uploaded) { ok = false; error = saveError(failure); mismatch = null; }
       }
       assertAuth();
-      if (fault) { ok = false; error = saveError(fault); mismatch = null; }
-      const message = mounted?.message?.();
+      if (fault && !uploaded) { ok = false; error = saveError(fault); mismatch = null; }
+      if (uploaded) { ok = true; error = null; }
+      const message = isBaked ? bakedMessage : mounted?.message?.();
       let waited = 0, finishStarted = now();
+      let receipt = false;
       for (;;) {
         try {
           const result = await json(api, path + '/finish', { runner, ok, baked: bakedIds?.length, baked_ids: bakedIds,
+            ...(bakedKey ? {bakedKey} : {}),
             ...(error ? {error} : {}), ...(mismatch ? {mismatch} : {}), ...(message ? {message} : {}) });
           if (result.state === 'done' && result.baked !== 0 && result.message) {
             lastMessage = result.message;
             rememberMessage(lastMessage);
             status(lastMessage);
           }
+          receipt = true;
           break;
         }
         catch (failure) {
           if (failure.status === 401) throw failure;
-          if (failure.status === 409) break; // The job no longer belongs to this runner.
+          if (failure.status === 409) { receipt = true; break; } // No longer assigned here.
           status(errorText(failure));
           const remaining = 300000 - Math.max(waited, now() - finishStarted);
           if (remaining <= 0) { saveError(failure); break; }
@@ -529,19 +623,26 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
         }
       }
       if (error) status(`Job ${job.id}, round ${job.round}: ${error}`);
-      mounted?.dispose(); mounted = null; active = null;
+      if (isBaked && bridge && uploaded && receipt) {
+        try { await removeBridgeJob(job.id); } catch (failure) { status(errorText(failure)); }
+      }
+      release(); active = null;
+      if (pendingDelete) { await sleep(2000); return; }
       await reload();
       return 'reload';
     } catch (error) {
       active?.abort();
-      clearInterval(timer); timer = null; mounted?.dispose(); mounted = null;
+      clearInterval(timer); timer = null; release();
+      if (isBaked && bridge && job && (!uploaded || lostJob)) {
+        try { await removeBridgeJob(job.id); } catch (failure) { status(errorText(failure)); }
+      }
       if (error.status === 401 || refused) { refuse(); await sleep(60000); }
       else {
         status(lostJob ? 'This bake job is no longer assigned to this PC.' : saveError(error));
-        if (job) { await reload(); return 'reload'; }
+        if (job && !isBaked) { await reload(); return 'reload'; }
         await sleep(10000);
       }
-    } finally { clearInterval(timer); mounted?.dispose(); active = null; }
+    } finally { clearInterval(timer); release(); active = null; }
   }
   return { step, refuse };
 }
@@ -576,6 +677,7 @@ export async function bootRunner() {
   const { runner: name } = credentials(location, history);
   let runner;
   const nativeFetch = globalThis.fetch.bind(globalThis), app = new URL(window.chfBase, location.href);
+  const bridge = localBakeBridge(sessionStorage, nativeFetch);
   let houseFiles, models;
   const request = limitHouseDownloads(
     runnerFetch({ base: window.chfBase, href: location.href, fetch: nativeFetch, on401: () => runner?.refuse() }),
@@ -603,6 +705,7 @@ export async function bootRunner() {
     sessionStorage.removeItem(errorKey);
   let root, rootVersion = 0;
   runner = createRunner({ api, runner: name, version: window.chfRunnerVersion, updateStorage: sessionStorage,
+    bridge, bakerScripts: window.chfBakerScripts,
     status: text => { output.textContent = text; },
     lastError: sessionStorage.getItem(errorKey) || '',
     rememberError: text => sessionStorage.setItem(errorKey, text),
@@ -610,7 +713,7 @@ export async function bootRunner() {
     rememberMessage: text => sessionStorage.setItem(messageKey, text),
     renderer: () => gpuRenderer(),
     reload: () => probeThenReload({ fetch: nativeFetch, status: text => { output.textContent = text; } }),
-    mount: async (house, snapshot, reportFiles, signal) => {
+    mount: async (house, snapshot, reportFiles, signal, kind) => {
       const requests = new Set();
       const downloads = models = bakeModelDownloads(signal);
       houseFiles = url => {
@@ -625,11 +728,14 @@ export async function bootRunner() {
           ...(site.furniture || []), ...(site.planting || [])];
         const bakeFullLods = new Set(pieces.filter(piece => piece.object_kind === 'lamp')
           .map(piece => (piece.asset || kit.furniture?.[piece.kind] || '').replace(/^polyhaven:/, '')));
-        const view = await mountTwin(host, { plan, kit: {...kit, bakeOnly: true, bakeFullLods, bakeSignal: downloads.signal, bakeModels: downloads}, round: house.round, site: house.site, stage: house.stage, tier: 'max',
+        const baked = kind === 'baked';
+        const view = await mountTwin(host, { plan, kit: {...kit, ...(!baked && {bakeOnly: true, bakeFullLods}),
+          bakeSignal: downloads.signal, bakeModels: downloads}, round: house.round, site: house.site, stage: house.stage,
+          tier: baked ? 'low' : 'max', bakedSource: baked,
           liveUpdates: false, requiredPlants: signal, bake: { mount: (v, r) => { root = r; rootVersion++; } } });
         view.lighting = house.lighting;
-        return {view, message: downloads.message, dispose() {
-          downloads.dispose(); models = null; view.dispose();
+        return {view, root: () => root, check: downloads.check, message: downloads.message, dispose() {
+          downloads.dispose(); models = null; view.dispose(); root = null;
         }};
       } catch (error) {
         downloads.dispose(); models = null;

@@ -30,7 +30,7 @@ What follows from it:
 
 | Layer | Count | Holds |
 |---|---|---|
-| Lamp | one a lamp | direct and bounced light of a white lamp at full output |
+| Lamp | one a lamp | direct light and half of the bounced light of a white lamp at full output (owner, 2026-12-27; sky and sun keep all of theirs) |
 | Sky | 1 | light and bounce from an even white sky |
 | Sun bounce | 12 to start | bounce only, from a white sun: 3 times of year by 4 times of day; more if the pictures show a jump between them |
 | Detail | 1 | sky at 8 a foot divided by sky at 4 a foot |
@@ -107,7 +107,7 @@ The bake key covers the layout, every lamp's place and shape, every placed model
 
 The bake runner starts Blender in the background from a path set on the PC. Without one, the button says Blender is needed. Nothing is installed automatically.
 
-The projected time is 42 layers x 8 s, about 6 minutes, plus model points at 4 to 7 s a layer if they cannot share the same bake. That can pass the 5 minute goal; the first full run measures it.
+The projected time is 42 layers x 8 s, about 6 minutes, plus model points at 4 to 7 s a layer if they cannot share the same bake. That can pass the 5 minute goal; the first full run measures it. Measured on 2026-12-27: 84 minutes.
 
 ## Tasks
 

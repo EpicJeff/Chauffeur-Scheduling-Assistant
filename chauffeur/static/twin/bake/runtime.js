@@ -18,8 +18,9 @@ import { mayBake, bakeHTTPError } from './bake_lock.js';
 import { workerCodec } from './worker_codec.js';
 import { covered } from './atlas_transport.js';
 import { sameSlots } from './slots.js';
-import { releaseBakeSource, bakeReceiverRoots, bakeModelRoot, prepareBakeModels } from './source.js';
+import { releaseBakeSource, bakeReceiverRoots, bakeModelRoot, prepareBakeModels, rememberLightingMaterial } from './source.js';
 import { matchesEntry, pageDamage, cheapSignatures, realtimeCurrent, lightFreshness, lightOccluders } from './freshness.js';
+import { SHARED_PREFIX, sharedLightMembers } from './lamp_tints.js';
 import { keyInputs, sameKeyInputs } from './key_inputs.js';
 import { plantRevisions, samePlantRevisions, usesPlantCatalogue } from './geometry_key.js';
 import { gridLayout, GRID_MASK_RULE } from './grid_layout.js';
@@ -110,7 +111,7 @@ export function objectLightsOf(root, layout, plan = null) {
 // and colour are per pixel. They share one channel and the slot's tint is their sum (owner
 // 2026-11-21), so a trim ring no longer takes channels from its main. A lone light keeps its
 // own id, so a house without co-located lights keeps every manifest entry it has.
-export const SHARED_PREFIX = 'shared:';
+export { SHARED_PREFIX } from './lamp_tints.js';
 export function shareColocated(lights) {
   const spot = l => !l.emitters && !l.absolute && Array.isArray(l.at)
     ? JSON.stringify([l.building, l.level, l.room, !!l.yard, ...l.at.map(v => Math.round(v * 1000))]) : null;
@@ -177,6 +178,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   expectedKey = null, allowEmpty = false, onLight = null, background = null, forceRound = null, unattended = false, jobId = null, beginCommit, modelSource = null,
   api: request = (path, init) => fetch(base() + path, init) } = {}) {
   let retained = view.bake?.snapshot?.();
+  const lightingVisible = {value: !view.bakedViewer?.displayed || !!view.bakedViewer.needsLowLight};
   // A fetch that rejects is the network being away, which the poll rides out in silence.
   const offline = new WeakSet();
   let networkOffline = false;
@@ -381,12 +383,18 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   controls.addEventListener('start', moved); controls.addEventListener('change', moved); controls.addEventListener('end', moved);
   let strip = null, status = null, button = null, resumeButton = null, legend = null, startButton = null, meter = null;
   let remoteCancel = null, remoteNote = null, fallbackNote = null, queuePosting = false;
+  let finishedLightButton = null, finishedLightNote = null;
+  // The PC builds its own Low house, so a parent may ask for it from any quality.
+  let finishedLightAllowed = false;
   let stopQueue = null, stopFinished = null, drawnRound = null;
-  async function manualBake(force = false) {
+  async function manualBake(force = false, finishedLight = false) {
     if (queuePosting) return;
     if (!background) return force ? controller.now() : controller.start();
     queuePosting = true; showProgress();
-    try { await background.bake(controller, force); }
+    try {
+      if (finishedLight) await background.bakeFinishedLight(controller);
+      else await background.bake(controller, force);
+    }
     catch { /* The editor queue has reported the failed press. */ }
     finally { queuePosting = false; if (valid()) showProgress(); }
   }
@@ -422,6 +430,16 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         button.addEventListener('click', () => manualBake(true));
         strip.append(status, meter, startButton, resumeButton, button); host.append(strip);
         if (background) {
+          if (background.bakeFinishedLight) {
+            finishedLightButton = document.createElement('button');
+            finishedLightButton.type = 'button';
+            finishedLightButton.textContent = 'Bake finished light';
+            finishedLightButton.addEventListener('click', () => manualBake(false, true));
+            finishedLightNote = document.createElement('span');
+            finishedLightNote.setAttribute('role', 'status');
+            finishedLightNote.className = 'editor-bake-fallback';
+            strip.append(finishedLightButton, finishedLightNote);
+          }
           remoteCancel = document.createElement('button'); remoteCancel.type = 'button'; remoteCancel.textContent = 'Cancel';
           remoteCancel.addEventListener('click', async () => {
             const job = background.active(); if (!job) return;
@@ -476,7 +494,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       if (!message && !running) {
         const gridNote = formatBakeGridStatus(progress.grid);
         const upToDate = gridNote ? `Lighting is up to date · ${gridNote}` : 'Lighting is up to date';
-        status.textContent = !['high', 'max'].includes(view.tier) ? 'Baking needs High or Max quality'
+        status.textContent = !['high', 'max'].includes(view.tier) ? `${finishedLightAllowed ? 'Bake lighting' : 'Baking'} needs High or Max quality`
           : disabledReason ? disabledReason
           : !permissionChecked ? 'Checking baked lighting…' : !allowed ? 'Only a parent can bake lighting'
           : !manifestRead || checkingPlants ? 'Checking baked lighting…'
@@ -501,9 +519,9 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       drawnRound = background.round();
       if (job && !running) {
         status.textContent = job.cancel_requested ? cancelStatus(job)
-          : job.state === 'queued' ? background.connected() ? 'Queued on the PC' : 'PC runner offline'
-          : !job.progress?.total ? loadingBakeStatus(job.progress?.phase) || 'Starting on the PC'
-          : `${job.progress.phase === 'Saving' ? 'Saving lighting on the PC' : 'Baking on the PC'}: ${job.progress.done || 0} of ${job.progress.total || 0}`;
+          : job.state === 'queued' ? background.connected() ? job.kind === 'baked' ? 'Finished light queued on the PC' : 'Queued on the PC' : 'PC runner offline'
+          : loadingBakeStatus(job.progress?.phase, job.progress) || (!job.progress?.total ? 'Starting on the PC'
+          : `${job.progress.phase === 'Saving' ? 'Saving lighting on the PC' : 'Baking on the PC'}: ${job.progress.done || 0} of ${job.progress.total || 0}`);
         meter.hidden = job.state !== 'running' || !job.progress?.total;
         meter.max = job.progress?.total || 1; meter.value = job.progress?.done || 0;
         resumeButton.hidden = true;
@@ -515,6 +533,15 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       remoteNote.hidden = !remoteNote.textContent;
       fallbackNote.hidden = background.known?.() === false || background.connected() || !!job || !allowed || !!blockReason
         || !(stale.length || staleGrids.length || inspectOnly && lights.length && editorManifest?.complete !== true);
+      if (finishedLightButton) {
+        // The page falls silent while it works out the layout; its running job says enough.
+        const reason = job?.kind === 'baked' && job.state === 'running' ? '' : background.finishedLightReason();
+        finishedLightButton.hidden = !finishedLightAllowed;
+        finishedLightButton.disabled = !!reason || running || queuePosting || !!blockReason ||
+          (job?.kind === 'baked' && job.round === drawnRound);
+        finishedLightNote.textContent = reason;
+        finishedLightNote.hidden = !finishedLightAllowed || !reason;
+      }
       startButton.disabled ||= queuePosting; button.disabled ||= queuePosting;
     }
   }
@@ -532,7 +559,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (paused()) return idle();
   }
   // A member of a shared channel (shareColocated) is driven by its own id; its slot is the group's.
-  const groupOf = id => lights.find(l => l.members?.includes(id));
+  const groupOf = id => lights.find(l => l.members && sharedLightMembers(l.device).includes(id));
   // Animation writes only the existing tint/fill metadata texels. Keep persisted
   // steady tints and reflection capture scheduling out of the per-frame path.
   const frameTints = new Map();
@@ -552,7 +579,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (!s || !uniforms) return;
     const on = fresh.has(slotId);
     // The slot carries the sum of its members' linear colours.
-    const tint = group ? tintSum(group.members.map(id => frameTints.get(id) || tints.get(id)).filter(Boolean), on)
+    const tint = group ? tintSum(sharedLightMembers(group.device).map(id => frameTints.get(id) || tints.get(id)).filter(Boolean), on)
       : tintSum([{ rgb, intensity }], on);
     models?.setTint(slotId, tint, {frame});
     if (uniforms.lmChartMode) setLightTintColor(uniforms, 0, lights.findIndex(l => l.device === slotId), tint);
@@ -581,6 +608,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     // materials; props sharing a kit material must not sample uninitialised UVs.
     for (const m of covered(root)) {
       const original = m.material, material = original.clone();
+      rememberLightingMaterial(material, original);
       if (original.userData.fireEmbers) {
         material.userData.fireEmbers = original.userData.fireEmbers;
         material.onBeforeCompile = original.onBeforeCompile;
@@ -715,6 +743,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       mesh.geometry.setAttribute('glowRoom', new THREE.BufferAttribute(owners, 1));
       mesh.geometry.setAttribute('glowUV', new THREE.BufferAttribute(glowUV, 2));
       const original = mesh.material, material = original.clone(); mesh.material = material;
+      rememberLightingMaterial(material, original);
       view.prepareViewingMaterial?.(original, material);
       clones.push({ mesh, original, material });
       patchWindowGlow(material, pages, uniforms);
@@ -722,7 +751,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   }
   function setSources(manifest = null) {
     // Each slot's light, where its shadowmask was rendered from (the shader's falloff and N.L).
-    const exact = exactRects(lights, view.tier);
+    const exact = exactRects(lights, view.renderTier ?? view.tier);
     lights.forEach((input, index) => {
       const l = packed.lights[index], s = packed.slots[l.device]; if (!s) return;
       const { source, range } = bakedLightSource(view.plan, input);
@@ -778,6 +807,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       ? chartLightmapUniforms(atlas.room.charts.length, packed, lights, layout.room.page, layers)
       : lightmapUniforms(atlas.room.rooms.length, Math.max(2, packed.banks.length * 2), {fixtures: needsFixtureShader(lights)});
     if (!uniforms.lmRegions) uniforms.lmRegions = { value: regions() };
+    uniforms.lmEnabled = lightingVisible;
     const roomFormat = pickTranscode(view.renderer3.extensions, 2);
     // Keep the texture-list hook shape, now with exactly one physical array.
     // Empty banks cost no layers; an entirely empty bake needs one tiny placeholder.
@@ -1104,7 +1134,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (display) {
       const manifest = {...m, key:atlas.key};
       if (!models) {
-        models = mountModelLighting(view, {manifest, layout:gridLayout(round), fresh, tints, api, lights});
+        models = mountModelLighting(view, {manifest, layout:gridLayout(round), fresh, tints, api, lights, enabled: lightingVisible});
         view.gridDebug?.attach?.(models);
       }
       models.update(fresh, manifest, lights).catch(reportError);
@@ -1455,6 +1485,13 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     },
     keyParts: () => keyAtlas || atlas || pending,
     get models() { return models; },
+    setLightingVisible(visible) { lightingVisible.value = visible; },
+    heldTextureBytes() {
+      return (pages?.banks || []).reduce((bytes, texture) =>
+        bytes + texture.mipmaps.reduce((total, mip) => total + mip.data.byteLength, 0), 0)
+        + (uniforms?.lmTints.value.image.data.byteLength ?? 0) + (uniforms?.lmRegions.value.image.data.byteLength ?? 0)
+        + (models?.stats().bytes ?? 0);
+    },
     flushFrame: () => models?.flushFrame(),
     isFresh: device => valid() && !patchInstalling && (fresh.has(device) || fresh.has(groupOf(device)?.device)),
     showStatus: () => { if (valid()) showControls(); },
@@ -1489,11 +1526,12 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         && (!inspectOnly || (atlas?.key || pending?.key || keyAtlas?.key) === editorKey),
       blocked: blockReason || disabledReason || (!['high', 'max'].includes(view.tier) ? 'Baking needs High or Max quality'
         : !permissionChecked ? (stopped ? '' : 'Checking baked lighting...') : !allowed ? 'Only a parent can bake lighting' : lightsReason),
+      editing: blockReason,
       staleGrids: [...staleGrids], key: atlas?.key || pending?.key || editorKey, baking: running, paused: authPaused || manualWait || running && paused(), retryAt, retryAttempts,
       ...progress, grid: {...(progress.grid || {points: 0, bytes: 0, ms: 0, maskMs: 0})}, baked: [...baked], stale: [...stale], error: errorReason || (!unattended ? pageReason() : null),
       ...(mismatch ? {mismatch} : {}) }),
     // Members of a fresh shared channel are fresh: the live layer asks by its own lamp ids.
-    fresh: () => valid() && !patchInstalling ? [...fresh].flatMap(id => [id, ...(lights.find(l => l.device === id)?.members || [])]) : [], light, idle, refresh,
+    fresh: () => valid() && !patchInstalling ? [...fresh].flatMap(id => [...new Set([id, ...sharedLightMembers(id)])]) : [], light, idle, refresh,
     occlusionRoot: () => atlas?.sourceRoot || root,
     modelRoot: () => bakeModelRoot(root) || modelSource?.root() || null,
     modelReady: modelSource ? async () => {
@@ -1510,7 +1548,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         for (const material of [].concat(mesh.material || [])) {
           const id = material.userData.materialId;
           if (ids.includes(id) && known[id] && !currentMaterial(material, known))
-            applyMaterialParams(material, known[id], material.userData.materialRef, material.userData.materialRole || material.name, view.tier);
+            applyMaterialParams(material, known[id], material.userData.materialRef, material.userData.materialRole || material.name, view.renderTier ?? view.tier);
         }
       });
       for (const { original, material } of clones) if (ids.includes(original.userData.materialId || original.userData.sourceMaterialId)) copyMaterialParams(original, material);
@@ -1623,7 +1661,10 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       if (mode === 'manual') {
         // Permission does not depend on geometry. Check before any atlas work;
         // the real key's lease is acquired only by the explicitly started run.
-        allowed = canBake && await mayBake(api, 'api/house/bakes/0000000000000000', owner);
+        const onPC = interactive && !!background?.bakeFinishedLight;
+        const parentHere = (canBake || onPC) && await mayBake(api, 'api/house/bakes/0000000000000000', owner);
+        allowed = canBake && parentHere;
+        finishedLightAllowed = onPC && parentHere;
         permissionChecked = true;
         if (!allowed) { initialized = true; showProgress(); return; }
         showProgress();

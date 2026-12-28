@@ -20,6 +20,8 @@
     ]
   },
   "good": [
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": 0.2, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]]}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [], "bulbs": []}}},
     {"layers": [
       {"id": "fill", "kind": "fill", "scale": 1, "tiles": [0, 2], "columns": 2, "bytes": 200}
     ]},
@@ -30,6 +32,32 @@
     {"layers": []}
   ],
   "bad": [
+    {"layer": 1, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": 0.2, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]]}]}}},
+    {"layer": 0, "set": {"glow": null}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": 0.2, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]]}], "extra": 0}}},
+    {"layer": 0, "set": {"glow": {"patches": []}}},
+    {"layer": 0, "set": {"glow": {"patches": null, "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]]}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": 0.2, "e": [2, 3, 4]}], "bulbs": null}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": 0.2, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]]}]}}, "repeatGlow": {"field": "patches", "count": 33}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": 0.2, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]]}]}}, "repeatGlow": {"field": "bulbs", "count": 65}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [10001, 0, 0], "normal": [0, 1, 0], "h": 0.2, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]]}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [0, 0], "normal": [0, 1, 0], "h": 0.2, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]]}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [0, false, 0], "normal": [0, 1, 0], "h": 0.2, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]]}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 0.998, 0], "h": 0.2, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]]}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1.002, 0], "h": 0.2, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]]}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": 0, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]]}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": "0.2", "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]]}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": -1, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]]}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": 0.2, "e": [-1, 0, 0]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]]}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": 0.2, "e": [0, 0]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]]}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": 0.2, "e": [2, 3, 4], "extra": 1}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]]}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": 0.2, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 0, -10001], "walls": [[0.2, 0, 0]]}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": 0.2, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": null}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": 0.2, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0], [0.2, 0, 0], [0.2, 0, 0]]}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": 0.2, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.8, 0.8, 0]]}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": 0.2, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0, 0]]}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": 0.2, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]], "extra": 1}]}}},
+    {"layer": 0, "set": {"glow": {"patches": [{"position": [1, 2, 3], "normal": [0, 1, 0], "h": 1e309, "e": [2, 3, 4]}], "bulbs": [{"position": [0, 2, 0], "walls": [[0.2, 0, 0]]}]}}},
     {"layers": [
       {"id": "fill", "kind": "fill", "scale": 0, "tiles": [], "columns": 0, "bytes": 0},
       {"id": "fill-other", "kind": "fill", "scale": 0, "tiles": [], "columns": 0, "bytes": 0}

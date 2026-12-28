@@ -7,6 +7,12 @@ PREFIX = MOUNTED_PREFIX.replace(
     "const {mountTwin}=",
     r"""registerHooks({load(url,ctx,next){
   const loaded=next(url,ctx);
+  if(url.endsWith('/ColladaLoader.js'))return {...loaded,source:`
+    export class ColladaLoader {
+      constructor(manager){this.manager=manager;}
+      setResourcePath(){return this;}
+      loadAsync(){return globalThis.loadTestCollada(this.manager);}
+    }`};
   if(!url.endsWith('/bake/runtime.js'))return loaded;
   return {...loaded,source:String(loaded.source).replace('export function mountBake(', 'function mountBakeImpl(')+
     '\nexport function mountBake(view,root,options){\n'+
@@ -20,19 +26,6 @@ const {bootRunner} = await import(file('static/twin/bake_runner.js'));
 const {renderPage} = await import(file('static/twin/bake/bake_pass.js'));
 const {receiverKitRoles} = await import(file('static/twin/bake/key_inputs.js'));
 const {requestDeadline} = await import(file('static/twin/request_deadline.js'));
-const {colladaTexturesReady} = await import(file('static/twin/import_loaders.js'));
-if(!input.fault)await test('runner waits for streamed Collada textures beyond viewer readiness',async()=>{
-  const texture=new THREE.Texture(), scene=new THREE.Group();
-  scene.add(new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial({map:texture})));
-  const now=Date.now, signal=new AbortController().signal;
-  let elapsed=0;
-  Date.now=()=>elapsed+=16000;
-  try {
-    setTimeout(()=>{texture.image={width:1,height:1};texture.needsUpdate=true;},10);
-    await colladaTexturesReady(scene,{signal,streamed:true});
-    assert.equal(texture.version,1);
-  }finally{Date.now=now;}
-});
 await test('requestDeadline fallback passes on abort and disposes its timer and listener',()=>{
   const nativeAny=AbortSignal.any, nativeTimer=setTimeout, nativeClear=clearTimeout;
   const parent=new AbortController(), reason=new Error('cancelled by parent');
@@ -59,6 +52,42 @@ await test('requestDeadline fallback passes on abort and disposes its timer and 
 window.chfBase='/';window.chfRunnerVersion='test-version';
 location.href='http://house.test/house/twin/bake-runner?runner=test';
 window.location=location;
+if(!input.fault)await test('runner modelRead waits for Collada texture success or failure and honours abort',async()=>{
+  const {loadModel} = await import(file('static/twin/twin_library.js'));
+  for (const [index, outcome] of ['good','missing','abort'].entries()) {
+    const controller = new AbortController();
+    const id = 'import-' + String(index + 1).repeat(32);
+    const texture = new THREE.Texture(), scene = new THREE.Group();
+    const geometry = new THREE.BoxGeometry();
+    let disposed = 0, settled = false, manager;
+    geometry.addEventListener('dispose', () => disposed++);
+    scene.add(new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({map:texture})));
+    globalThis.loadTestCollada = async loading => {
+      manager = loading; manager.itemStart('model.dae'); manager.itemStart('texture.png'); manager.itemEnd('model.dae');
+      return {scene};
+    };
+    rememberImport({id, model:'model.dae', files:{'model.dae':true,'texture.png':true}});
+    const pending = loadModel(id, {bakeSignal:controller.signal}, undefined, {editor:true, source:true})
+      .then(model => {settled = true; return model;});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(manager); assert.equal(settled, false, outcome);
+    if (outcome === 'good') {
+      texture.image = {width:1,height:1}; texture.needsUpdate = true;
+    } else if (outcome === 'missing') manager.itemError('texture.png');
+    else controller.abort();
+    if (outcome !== 'abort') manager.itemEnd('texture.png');
+    const model = await pending;
+    if (outcome === 'abort') {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(model, null); assert.equal(disposed, 1);
+      manager.itemEnd('texture.png');
+    } else {
+      assert.ok(model);
+      assert.equal(!!model.userData.modelTextureFailed, outcome === 'missing');
+      assert.equal(texture.version, outcome === 'good' ? 1 : 0);
+    }
+  }
+});
 globalThis.history={replaceState(_state,_title,href){location.href=href;}};
 const storage=new Map();
 globalThis.sessionStorage={getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)};

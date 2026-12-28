@@ -13,6 +13,8 @@ import numpy as np
 TILE = 64
 LUMA = np.array([.2126, .7152, .0722], dtype=np.float32)
 MAX_UPLOAD = 64 * 1024 ** 2
+# Keep imperceptible lamp tails from exhausting the viewer's decoded tile store.
+LAMP_TILE_MIN_PEAK = 1e-4
 
 
 def check_readback_limit(count, coverage):
@@ -84,7 +86,7 @@ def clip_layer(rgb, cap):
     return clipped
 
 
-def pack_layer(rgb, power=2, *, dither=None):
+def pack_layer(rgb, power=2, *, dither=None, min_peak=None):
     if dither is None:
         dither = power != 2
     rng = np.random.default_rng(0) if dither else None
@@ -100,7 +102,8 @@ def pack_layer(rgb, power=2, *, dither=None):
     across, down = width // TILE, height // TILE
     for page, values in enumerate(rgb):
         blocks = values.reshape(down, TILE, across, TILE, 3).transpose(0, 2, 1, 3, 4)
-        positive = blocks.max(axis=(2, 3, 4)) > 0
+        peaks = blocks.max(axis=(2, 3, 4))
+        positive = peaks > 0
         normalized = blocks[positive].astype(np.float64)
         np.clip(normalized, 0, scale, out=normalized)
         normalized /= scale
@@ -114,8 +117,13 @@ def pack_layer(rgb, power=2, *, dither=None):
                 peak = np.unravel_index(codes[block].argmax(), codes[block].shape)[:2]
                 encoded[(block, *peak)] = np.floor(codes[(block, *peak)] + .5)
         lit = encoded.any(axis=(1, 2, 3))
+        if min_peak is not None:
+            # Consume the same dither stream even for tiles we will discard.
+            lit &= peaks[positive] >= min_peak
         tiles.extend((np.flatnonzero(positive)[lit] + page * down * across).tolist())
         kept.extend(encoded[lit])
+    if not tiles:
+        return 0, tiles, 0, None
     columns = min(len(tiles), 32)
     rows = math.ceil(len(tiles) / columns)
     image = np.zeros((rows * TILE, columns * TILE, 3), np.uint8)
@@ -145,6 +153,8 @@ class BakeFolder:
             raise ValueError('The bake output folder must be empty. It may contain a failed bake.')
         self.manifest = {name: scene[name] for name in
                          ('inputs', 'layout', 'page', 'pages', 'vertexPages', 'models', 'points')}
+        if 'pointRule' in scene:
+            self.manifest['pointRule'] = scene['pointRule']
         self.manifest.update(version=1, key=uuid4().hex, layers=[])
         if scene['points'] is not None:
             source_points = Path(source) / 'points.bin'
@@ -159,7 +169,8 @@ class BakeFolder:
         count = pages if kind == 'detail' else pages + self.manifest['vertexPages']
         if rgb.shape != (count, size, size, 3):
             raise ValueError(f'{layer} does not match the declared page layout.')
-        scale, tiles, columns, image = pack_layer(rgb, fields.get('power', 2), dither='power' in fields)
+        scale, tiles, columns, image = pack_layer(rgb, fields.get('power', 2), dither='power' in fields,
+                                                   min_peak=LAMP_TILE_MIN_PEAK if kind == 'lamp' else None)
         byte_count = 0
         if image is not None:
             data = rgb_png(image)

@@ -53,6 +53,18 @@ await w.check();
 assert.equal(lookRefreshes.length,2);
 
 assert.equal(rebuilds.length,n);assert.equal(bakeRefreshes,1);
+const bakedKeys=[];
+view.refreshBaked=key=>bakedKeys.push(key);
+revision.baked='packed-1';
+before=reads.length;
+await w.check();
+assert.deepEqual(bakedKeys,['packed-1']);
+assert.equal(reads.length,before+1);
+revision.bake='low-only';
+await w.check();
+assert.deepEqual(bakedKeys,['packed-1']);
+assert.equal(bakeRefreshes,2);
+delete view.refreshBaked;
 w.stop();location.search='?draft=1';reads=[];
 w=watchTwinPlan(view,{api:async path=>{reads.push(path);return Response.json(path.includes('/revision')?revision:{...revision,plan:{buildings:[]}});},revision:{...revision,round:-1}});
 await flush();assert.ok(reads.includes('api/house/twin/revision?draft=1'));assert.ok(reads.includes('api/house/twin?draft=1'));w.stop();location.search='';

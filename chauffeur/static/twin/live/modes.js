@@ -12,6 +12,7 @@ import { resolveEmitters, emission, fireEffectEmitters } from './emitters.js';
 import { createFixtureGlow } from './fixture_glow.js';
 import { screenColour } from '../own_glow.js';
 import { fireFlicker, firePhase } from '../effects/fire_flicker.js';
+import { bakeEmitterCounts, lampBakeId, pickBakeTint } from '../bake/lamp_tints.js';
 import { registerClimate, resolveClimateZones, climateRoomKey, climateColors } from './climate.js';
 import { registerEnergy } from './energy.js';
 import { registerSecurity } from './security.js';
@@ -161,7 +162,7 @@ export function mountModes(view, live) {
   if (strip.parentElement !== stripHost) stripHost.append(strip);
   const climateLabels = document.createElement('div'); climateLabels.className = 'twin-mode-labels twin-climate-labels';
   document.body.append(climateLabels);
-  let lastKey = '', revision = 0, effectLampKey = '';
+  let lastKey = '', revision = 0, effectLampKey = '', bakedRevision = 0;
   const floors = [], lamps = [];
   // Older embeds do not expose a render tier. Keep their room overview until
   // they mount the current view, whose tier supplies the real-light budget.
@@ -170,7 +171,8 @@ export function mountModes(view, live) {
   let poolWarmup = null;
   let legacyRooms = [];
   const layout = live.layout(), emitters = resolveEmitters(layout, {}, view.plan);
-  const fixtures = emitters.some(e => !e.legacy && !e.fire_pit), rig = createRealLights(view, {fixtures, deferCaster:!!behind});
+  const renderTier = view.renderTier ?? view.tier;
+  const fixtures = emitters.some(e => !e.legacy && !e.fire_pit), rig = createRealLights(view, {tier: renderTier || 'low', fixtures, deferCaster:!!behind});
   const hasEmitters = fixtures || emitters.some(e => e.fire_pit);
   const effects = new Map();
   const overlays = new THREE.Group(); overlays.userData.twinMode = 'modes'; view.scene.add(markLiveOverlay(overlays));
@@ -188,7 +190,7 @@ export function mountModes(view, live) {
   for (const id of enabled) registry.get(id)?.enter?.(context);
   context.lighting(enabled.has('lights'));
   const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-  const lowTier = view.tier?.id === 'low' || view.tier === 'low';
+  const lowTier = renderTier?.id === 'low' || renderTier === 'low';
   const washOpacity = () => lowTier || reducedMotion?.matches
     ? .72 : .65 + .15 * Math.sin(performance.now() * 2 * Math.PI / 3000);
   const breathing = [];
@@ -367,7 +369,7 @@ export function mountModes(view, live) {
         : view.renderer3.compileAsync(view.scene, view.camera).catch(() => {});
       if (ready) pending.push(ready);
     };
-    const extras = [...flames, ...(view.tier === 'low' ? [] : smoke), ...lamps.map(lamp => lamp.bulb).filter(Boolean), ...floors.map(floor => floor.group),
+    const extras = [...flames, ...(renderTier === 'low' ? [] : smoke), ...lamps.map(lamp => lamp.bulb).filter(Boolean), ...floors.map(floor => floor.group),
       ...garageDoors.map(door => door.group),
       ...[...effects.values()].flatMap(effect => effect.warmObjects?.() || [])];
     const shown = extras.map(object => object.visible), poolShown = rig.shown?.();
@@ -436,14 +438,18 @@ export function mountModes(view, live) {
     else view.frameSteps?.delete(stepGarageDoors);
     const resolved = new Map((hasEmitters ? resolveEmitters(layout, stale ? {} : states, view.plan, {looks: live.looks?.() || {}}) : []).map(e => [e.fixture_id, e]));
     for (const flame of flames) flame.visible = !stale && states[flame.material.userData.objectLight.entity]?.state === 'on';
-    for (const mesh of smoke) mesh.visible = view.tier !== 'low' && !stale && states[mesh.userData.entity]?.state === 'on';
+    for (const mesh of smoke) mesh.visible = renderTier !== 'low' && !stale && states[mesh.userData.entity]?.state === 'on';
     for (const material of emberMaterials) {
       const data = material.userData.fireEmbers;
       data.entities.forEach((entity,i) => { data.levels.value[i] = !stale && states[entity]?.state === 'on' ? 1 : 0; });
       if (!data.levels.value.some(Boolean)) material.emissiveIntensity = 0;
     }
     legacyRooms = !realLighting && !stale ? live.rooms() : [];
+    let bakedChanged = false;
     for (const lamp of lamps) {
+      const oldIntensity = lamp.steadyFire?.intensity ?? lamp.intensity;
+      const oldBrightness = (lamp.steadyFire?.emitter ?? lamp.emitter)?.brightness;
+      const oldRGB = lamp.rgb;
       const state = states[lamp.marker.entity_id];
       const object = lamp.objectSource;
       const emitted = emission(stale ? null : state, lamp.marker.entity_id?.split('.')[0], live.looks?.()[lamp.marker.entity_id]);
@@ -451,6 +457,7 @@ export function mountModes(view, live) {
       if (lamp.emitter && !lamp.emitter.legacy) {
         lamp.emitter = resolved.get(lamp.emitter.fixture_id);
         lamp.intensity = lamp.emitter?.on ? lamp.emitter.brightness * (lamp.emitter.intensityScale ?? 1) : 0;
+        if (lamp.emitter?.fire_effect) lamp.steadyFire = {emitter: lamp.emitter, intensity: lamp.intensity};
       }
       if (object?.fire) lamp.intensity *= object.intensityScale ?? .5;
       if (object && (!object.entity || object.fire)) {
@@ -461,6 +468,8 @@ export function mountModes(view, live) {
         if (lamp.screenMaterial) lamp.rgb = screenColour(lamp.screenMaterial, lamp.screenGeometry);
       }
       lamp.palette = (object && (!object.entity || object.fire)) || lamp.emitter?.fire_pit ? undefined : emitted.palette;
+      bakedChanged ||= oldIntensity !== lamp.intensity || oldBrightness !== lamp.emitter?.brightness ||
+        oldRGB.some((channel, i) => channel !== lamp.rgb[i]);
       for (const material of lamp.objectMaterials || []) {
         if (!material.emissive) continue; // Flame shaders carry the lamp tag too.
         const rgb = material.userData.ownGlow && !emitted.explicitColour ? [255, 255, 255] : lamp.rgb;
@@ -470,6 +479,7 @@ export function mountModes(view, live) {
       }
     }
     revision++;
+    if (bakedChanged) bakedRevision++;
     const zones = resolveClimateZones(layout, states, stale);
     for (const floor of floors) floor.climate = zones.get(climateRoomKey(floor.room));
     for (const effect of effects.values()) effect.update?.(enabled);
@@ -480,15 +490,32 @@ export function mountModes(view, live) {
   const fireLights = [], fireTints = new Map();
   const fireId = lamp => lamp.emitter?.fire_effect || lamp.objectSource?.id
     || lamp.emitter?.device_id?.replace(/^object:/,'');
+  const lampShown = lamp => enabled.has('lights') && lamp.intensity > 0 &&
+    view.groups.levels[`${lamp.marker.building}:${lamp.marker.level}`]?.visible !== false;
+  const fireFactor = (lamp, seconds) => {
+    const time = lamp.fireEffect?.group?.children?.[0]?.material?.uniforms?.time?.value ?? seconds;
+    return fireFlicker(time, lamp.firePhase);
+  };
+  const bakedLamps = lamps.slice();
+  let lastBakedViewer, lastBakedRevision, lastBakedVisibility;
+  function syncBaked(visibility) {
+    const baked = view.bakedViewer;
+    if (!baked || (baked === lastBakedViewer && bakedRevision === lastBakedRevision && visibility === lastBakedVisibility)) return;
+    lastBakedViewer = baked;
+    if (bakedRevision !== lastBakedRevision) {
+      for (let i = 0; i < lamps.length; i++) {
+        const lamp = lamps[i];
+        if (lamp.steadyFire) bakedLamps[i] = {...lamp, ...lamp.steadyFire};
+      }
+    }
+    lastBakedRevision = bakedRevision;
+    lastBakedVisibility = visibility;
+    baked.lamps(bakedLamps, lampShown);
+  }
   function flickerFires(seconds) {
     // Low retains the resolved steady light and baked tint from selection.
     if (lowTier || !enabled.has('lights') || live.stale() || !fireLights.length) return;
-    const factor = lamp => {
-      // Read the effect flame's actual driver time when available.
-      const effect = lamp.fireEffect;
-      const time = effect?.group?.children?.[0]?.material?.uniforms?.time?.value ?? seconds;
-      return fireFlicker(time,lamp.firePhase);
-    };
+    const factor = lamp => fireFactor(lamp, seconds);
     for (const lamp of fireLights) if (lamp.real && lamp.intensity > 0) rig.scale(lamp.key,factor(lamp));
     // Current membership still gates stale channels before the next selection.
     const fresh = view.bake?.isFresh ? null : view.bake?.fresh() || [];
@@ -521,9 +548,11 @@ export function mountModes(view, live) {
     if (climateLabels.hidden !== hideLabels) climateLabels.hidden = hideLabels;
     for (const effect of effects.values()) effect.draw?.(enabled, rect);
     const target = view.controls?.target;
-    const key = [revision, effects.get('cleaning')?.revision, target?.x, target?.y, target?.z,
-      ...floors.map(floor => floor.parent.visible),
-      ...lamps.map(lamp => view.groups.levels[`${lamp.marker.building}:${lamp.marker.level}`]?.visible !== false)].join('|');
+    const bakedFresh = view.bakedViewer?.fresh();
+    const lampVisibility = lamps.map(lamp => view.groups.levels[`${lamp.marker.building}:${lamp.marker.level}`]?.visible !== false).join('|');
+    const key = [revision, view.bakedViewer?.presentationRevision(), effects.get('cleaning')?.revision, target?.x, target?.y, target?.z,
+      ...floors.map(floor => floor.parent.visible), lampVisibility].join('|');
+    syncBaked(`${enabled.has('lights')}|${lampVisibility}`);
     // The parent live draw can share its canvas measurement and camera update.
     // Standalone mode updates still sample the current layout at entry.
     const allModes = isAllModes(enabled, ids);
@@ -557,30 +586,26 @@ export function mountModes(view, live) {
     }
     if (key === lastKey) { flickerFires(seconds); return; }
     lastKey = key;
-    const candidates = lamps.filter(lamp => enabled.has('lights') && lamp.intensity > 0 &&
-      view.groups.levels[`${lamp.marker.building}:${lamp.marker.level}`]?.visible !== false)
+    const candidates = lamps.filter(lampShown)
       .map(lamp => ({ device: lamp.key, at: lamp.marker.at, ...lamp }));
-    const fresh = new Set(view.bake?.fresh() || []);
-    for (const id of paletteLineEntities(lamps)) fresh.delete(id);
-    const selected = rig.update(realLighting ? candidates : [], target ? [target.x / FT, -target.z / FT, target.y / FT] : [0, 0, 0], fresh);
+    const lowFresh = new Set(view.bake?.fresh() || []);
+    for (const id of paletteLineEntities(lamps)) lowFresh.delete(id);
+    const fresh = new Set(bakedFresh ?? lowFresh);
+    const rigFresh = view.bakedViewer?.needsLowLight ? lowFresh : fresh;
+    const selected = rig.update(realLighting ? candidates : [], target ? [target.x / FT, -target.z / FT, target.y / FT] : [0, 0, 0], rigFresh);
     poolWarmup?.intent(enabled.has('lights') && live.lightingReady?.() !== false);
     modeKey.update();
     const bakeTints = new Map();
+    const counts = bakeEmitterCounts(lamps);
     const fireEffects = new Map((view.effects?.fixtures || []).map(row => [row.fixture.id,row]));
     fireLights.length = 0; fireTints.clear();
     for (const lamp of lamps) {
-      const bakeId = lamp.emitter && !lamp.emitter.legacy ? lamp.emitter.entity_id : lamp.marker.device_id;
-      const baked = fresh.has(bakeId);
+      const bakeId = lampBakeId(lamp);
+      const baked = lowFresh.has(bakeId);
       const shown = candidates.some(row => row.device === lamp.key);
       // Clear a former bake too: losing freshness must never leave its tint on.
       if (baked || lamp.baked) {
-        // Sum slots carry each pit's half output in their samples. One tint
-        // cannot also carry the pit's flame colour beside arbitrary HA colours.
-        const sum = lamp.emitter && !lamp.emitter.legacy && lamps.some(other =>
-          other !== lamp && other.emitter?.entity_id === lamp.emitter.entity_id);
-        const intensity = baked && shown ? (sum ? lamp.emitter.brightness : lamp.intensity) : 0, previous = bakeTints.get(bakeId);
-        if (!previous || intensity > previous.intensity || intensity === previous.intensity && lamp.intensity > 0 && !lamp.emitter?.fire_pit)
-          bakeTints.set(bakeId, {rgb: lamp.rgb, intensity, lamp});
+        pickBakeTint(bakeTints, bakeId, lamp, baked && shown, counts);
       }
       lamp.baked = baked;
       lamp.real = selected.has(lamp.key);
@@ -677,6 +702,7 @@ export function mountModes(view, live) {
         material.userData.fireEmbers.levels.value.fill(0); material.emissiveIntensity = 0;
       }
       for (const lamp of lamps) if (lamp.baked) view.bake?.light(lamp.emitter && !lamp.emitter.legacy ? lamp.emitter.entity_id : lamp.marker.device_id, lamp.rgb, 0);
+      view.bakedViewer?.lamps([], () => false);
       unsubscribe();
       if (controls.visualSections === visualSections) controls.visualSections = null;
       if (controls.controls.size) modeKey.update();

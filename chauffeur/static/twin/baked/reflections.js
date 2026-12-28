@@ -1065,6 +1065,7 @@ export function createReflections({
         {id: avgMesh, role: 'utility', mesh: avgMesh, material: avgMat, fallbackKey: avgMat.name},
     ];
     let dirtyPlaces = new Set();
+    const settledRepairs = new Set(); // Places captured before the light sum settled.
     let debounceUntil = 0;
     let firstRequestAt = null;
     let captureWarmed = false;
@@ -2032,9 +2033,14 @@ export function createReflections({
         job.dstLayer = -1;
         place.avg.copy(avg);
         place.ready = true;
-        place.fresh = !job.staleDuringPostCube;
+        place.fresh = !job.staleDuringPostCube && !job.needsSettledCapture;
         place.avgRetries = 0;
-        if (job.staleDuringPostCube && place.needed) dirtyPlaces.add(place.index);
+        if (job.needsSettledCapture && place.needed) {
+            // Keep the usable picture, but wait for settlement before repairing it.
+            // Do not requeue here: that would capture repeatedly under the same unfinished sum.
+            settledRepairs.add(place);
+            dirtyPlaces.delete(place.index);
+        } else if (job.staleDuringPostCube && place.needed) dirtyPlaces.add(place.index);
         place.captures++;
         if (place.slot >= 0 && place.slot < tableCap) {
             uniforms.bakedPlaceCentre.value[place.slot].w = place.layer;
@@ -2349,14 +2355,36 @@ export function createReflections({
         }
     }
 
+    function moreCaptureWork() {
+        const next = pickNextPlace();
+        // Out-of-view staleness is not a pending light burst. A later request
+        // must receive its own debounce and deadline; continuous light still
+        // retains its deadline while visible captures are still waiting.
+        if (!activeJob && !next) firstRequestAt = null;
+        return Boolean(next || settledRepairs.size);
+    }
+
     // Capture steps run between frames, never with a renderer scissor override open (see preserveRenderer).
     function step({still = false} = {}) {
         if (disposed || lost || !still || utilityTimedOut) return false;
         if (growthDeferred) return false;
         const now = clock();
+        if (sum?.settled !== false && settledRepairs.size) {
+            for (const place of settledRepairs) {
+                if (place.needed && places[place.index] === place) {
+                    place.fresh = false;
+                    dirtyPlaces.add(place.index);
+                }
+            }
+            settledRepairs.clear();
+        }
         const overdue = firstRequestAt !== null && (now - firstRequestAt) >= MAX_LIGHT_WAIT_MS;
         // Once the 5 s deadline has passed, do not return early only because the light sum is unsettled.
-        if (sum && sum.settled === false && !overdue && !activeJob?.overdueCapture) return false;
+        if (sum && sum.settled === false && !overdue && !activeJob?.overdueCapture) {
+            // The light is changing: faces drawn so far must not share a cube with later ones.
+            if (activeJob?.stage === 'face' && activeJob.index > 0) cancelActiveJob(true);
+            return settledRepairs.size > 0;
+        }
 
         ensureTargets();
         if (growthDeferred || (!arrayTarget && !pendingGrowth)) return false;
@@ -2368,7 +2396,7 @@ export function createReflections({
             metrics.steps++;
             metrics.lastStepMs = performance.now() - t0;
             if (!ok || growthDeferred || !arrayTarget) return false;
-            return Boolean(pendingGrowth || activeJob || pickNextPlace());
+            return Boolean(pendingGrowth || activeJob || moreCaptureWork());
         }
 
         if (!activeJob && now < debounceUntil && !overdue) return false;
@@ -2382,7 +2410,7 @@ export function createReflections({
 
         // Warm up capture programs (async links + budgeted first-draw into scratch targets) before any face draws.
         if (!captureWarmed) {
-            if (!activeJob && !pickNextPlace()) return false;
+            if (!activeJob && !pickNextPlace()) return moreCaptureWork();
             const t0 = performance.now();
             if (stepWarmup(reconciled)) {
                 metrics.steps++;
@@ -2394,7 +2422,7 @@ export function createReflections({
 
         if (!activeJob) {
             const next = pickNextPlace();
-            if (!next) return false;
+            if (!next) return moreCaptureWork();
             dirtyPlaces.delete(next.index);
             activeJob = {
                 place: next,
@@ -2415,6 +2443,8 @@ export function createReflections({
 
         const t0 = performance.now();
         const job = activeJob;
+        // Only the faces see the light; the later stages work on what they drew.
+        if (job.stage === 'face') job.needsSettledCapture ||= sum?.settled === false;
         if (job.stage === 'face') {
             renderCubeFace(job.place, job.index);
             if (jobStillLive(job)) {
@@ -2456,12 +2486,13 @@ export function createReflections({
         metrics.lastStepMs = performance.now() - t0;
         if (disposed || lost) return false;
         if (activeJob) return true;
-        return Boolean(pickNextPlace());
+        return moreCaptureWork();
     }
 
     function contextLost(event) {
         event.preventDefault();
         lost = true;
+        settledRepairs.clear();
         contextGen++;
         targetGen++;
         cancelActiveJob(false);
@@ -2571,7 +2602,7 @@ export function createReflections({
             if (disposed || lost) return false;
             // Nothing more happens without a new request: no program for captures, or a failed array growth.
             if (utilityTimedOut || growthDeferred) return true;
-            return !pendingGrowth && !activeJob && dirtyPlaces.size === 0
+            return settledRepairs.size === 0 && !pendingGrowth && !activeJob && dirtyPlaces.size === 0
                 && places.every(p => !p.needed || p.fresh || isExhausted(p));
         },
         stats() {
@@ -2638,6 +2669,7 @@ export function createReflections({
             cancelPendingGrowth();
             growthDeferred = false;
             dirtyPlaces.clear();
+            settledRepairs.clear();
             resetWarmup({dropAll: true});
             renderer?.domElement?.removeEventListener?.('webglcontextlost', contextLost);
             renderer?.domElement?.removeEventListener?.('webglcontextrestored', contextRestored);
