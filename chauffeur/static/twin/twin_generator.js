@@ -218,7 +218,12 @@ export function mergeStatic(group, { perPiece = false } = {}) {
       const ceiling = o.userData.part === 'ceiling';
       const key = `${o.layers.mask}:${ceiling ? 'ceiling:' : ''}${o.material.uuid}:${!!o.geometry.userData.bakeExcluded}:${perPiece && !ceiling ? owner || '' : ''}`;
       if (!buckets.has(key)) buckets.set(key, []);
-      buckets.get(key).push({ geometry: g, mesh: o });
+      let panelModel = false;
+      for (let parent = o; parent; parent = parent.parent) {
+        const d = parent.userData;
+        if (d.modelLod || d.modelRecord || d.modelMaterialKey || d.fixtureModel || d.fixtureModelBatch) { panelModel = true; break; }
+      }
+      buckets.get(key).push({ geometry: g, mesh: o, panelModel });
     } catch { g?.dispose(); } // An odd optional model stays independently drawn.
   });
   const old = new Set();
@@ -268,8 +273,8 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     let start = 0;
     mesh.userData.snapRanges = entries.flatMap(e => {
       const d = e.mesh.userData, count = e.geometry.attributes.position.count;
-      const ranges = d.snapRanges?.map(r => ({...r, start: r.start + start}))
-        || [{start, count, kind: d.kind, visibilityKind: d.visibilityKind, pieceId: d.pieceId, parentPieceId: d.parentPieceId, buildingId: d.buildingId, segment:d.segment, levelId:d.levelId, levelKey:d.levelKey, part: d.part, partKey: d.partKey, bakePart:d.bakePart, ghost: d.ghost, terrain: d.terrain, ...(d.surfaceKind ? { surfaceKind: d.surfaceKind } : {}), ...(d.surfaceRef ? { surfaceRef: d.surfaceRef } : {})}];
+      const ranges = d.snapRanges?.map(r => ({...r, ...(e.panelModel ? {panelModel:true} : {}), start: r.start + start}))
+        || [{start, count, ...(e.panelModel ? {panelModel:true} : {}), kind: d.kind, visibilityKind: d.visibilityKind, pieceId: d.pieceId, parentPieceId: d.parentPieceId, buildingId: d.buildingId, segment:d.segment, levelId:d.levelId, levelKey:d.levelKey, part: d.part, partKey: d.partKey, bakePart:d.bakePart, ghost: d.ghost, terrain: d.terrain, ...(d.surfaceKind ? { surfaceKind: d.surfaceKind } : {}), ...(d.surfaceRef ? { surfaceRef: d.surfaceRef } : {})}];
       start += count; return ranges;
     });
     geometry.userData.snapRanges = mesh.userData.snapRanges;

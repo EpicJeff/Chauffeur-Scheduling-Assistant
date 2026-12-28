@@ -11,24 +11,24 @@ import {registerHooks} from 'node:module';
 const rootUrl = new URL('../', pathToFileURL(process.argv[2]));
 registerHooks({resolve(spec,ctx,next){if(spec==='three')return {url:new URL('vendor/three-r187/three.module.js',rootUrl).href,shortCircuit:true};if(spec.startsWith('three/addons/'))return {url:new URL('vendor/three-r187/addons/'+spec.slice(13),rootUrl).href,shortCircuit:true};return next(spec,ctx);}});
 const {createPanelTest, STAGES, createViewerStages, createGpuTimer, contentRoom} = await import(pathToFileURL(process.argv[2]));
-assert.deepEqual(STAGES, ['rest','orbit','orbit-half','empty','no-models','no-plants','room','room-orbit','lamp','rest-again']);
+assert.deepEqual(STAGES, ['rest','orbit','orbit-half','empty','no-models','no-plants','room','room-look','room-walk','lamp','home-update','rest-again']);
 const flush = async () => { for(let i=0;i<30;i++) await Promise.resolve(); };
 function harness({gap=1000, failStage=null, failures=0, settle=true, lampSettled=true, restoreFails=false}={}) {
-  let clock=0, entered=[], restored=[], saves=[], calls=0, draws=0, changed=false;
+  let liveCount=0, clock=0, entered=[], restored=[], saves=[], calls=0, draws=0, changed=false;
   const timers=new Map(); let seq=0;
   const canvas={width:1920,height:1080,listeners:{},addEventListener(n,f){this.listeners[n]=f;},removeEventListener(n){delete this.listeners[n];}};
   const text={textContent:''};
   const test=createPanelTest({id:'a'.repeat(32), tier:'baked',gpu:'Test GPU',canvas,text,
     now:()=>clock, ready:()=>true, settled:()=>settle, lightingState:()=> 'ready',
     stats:()=>({drawCalls:12,triangles:100,baked:{reflections:{steps:draws,captures:draws},sum:{steps:draws,tilesRebuilt:draws},daylight:{redraws:draws}}}),
-    memory:()=>null, timer:null,
+    memory:()=>null, timer:null, liveUpdates:()=>({count:liveCount,ms:liveCount*3}),
     setTimer:(f,ms)=>{const id=++seq;timers.set(id,{at:clock+ms,f});return id;},clearTimer:id=>timers.delete(id),
     save:async data=>{calls++;if(calls<=failures)throw Error('offline');saves.push(structuredClone(data));},
     enter:(stage,scope)=>{entered.push(stage);changed=true;scope.defer(()=>{changed=false;restored.push(stage);if(restoreFails)throw Error('restore');});
       if(stage===failStage) throw Error('synthetic');
       return {frame(){draws++;},settled:()=>stage!=='lamp'||lampSettled};}
   });
-  const tick=async()=>{clock+=gap;for(const [id,t]of [...timers])if(t.at<=clock){timers.delete(id);t.f();}
+  const tick=async()=>{clock+=gap;liveCount++;for(const [id,t]of [...timers])if(t.at<=clock){timers.delete(id);t.f();}
     test.beforeFrame(clock);test.beforeDraw();test.afterDraw();test.afterFrame(clock,7);await flush();};
   return {test,canvas,text,tick,entered,restored,saves,get changed(){return changed;},get clock(){return clock;},get calls(){return calls;}};
 }
@@ -36,8 +36,8 @@ async function finish(h){for(let i=0;i<1300&&!h.test.done;i++) await h.tick();as
 let h=harness();await finish(h);
 assert.deepEqual(h.entered,STAGES);assert.deepEqual(h.restored,STAGES);assert.equal(h.changed,false);
 assert.equal(h.saves.at(-1).state,'finished');assert.match(h.text.textContent,/Finished. The numbers are saved/);
-for(const s of h.saves.at(-1).stages){assert.ok(s.frames>=5);assert.ok(s.measure_ms>=5000);assert.equal(s.mean_ms,1000);assert.equal(s.script_ms,7);assert.equal(s.gpu_ms,null);assert.equal(s.memory,null);assert.ok(s.work.reflections.steps>0);}
-assert.equal(h.saves.filter(s=>s.stages.at(-1)?.state==='started').length,10);
+for(const s of h.saves.at(-1).stages){assert.ok(s.frames>=5);assert.ok(s.measure_ms>=5000);assert.equal(s.mean_ms,1000);assert.equal(s.script_ms,7);assert.equal(s.gpu_ms,null);assert.equal(s.memory,null);assert.ok(s.live_updates>0);assert.equal(s.live_update_ms,3);assert.ok(s.work.reflections.steps>0);}
+assert.equal(h.saves.filter(s=>s.stages.at(-1)?.state==='started').length,12);
 console.log('PASS stage order, measurements, counters and success restore');
 h=harness({failStage:'empty'});await finish(h);assert.equal(h.saves.at(-1).state,'finished');assert.equal(h.changed,false);assert.deepEqual(h.entered,STAGES);assert.equal(h.saves.at(-1).stages.find(s=>s.stage==='empty').state,'failed');
 h=harness({restoreFails:true});await finish(h);assert.equal(h.saves.at(-1).state,'failed');assert.deepEqual(h.entered,['rest']);
@@ -79,7 +79,7 @@ for(const name of STAGES){const clean=[];const s=stages(name,{defer:f=>clean.pus
   if(name==='no-plants'){assert.equal(plant.visible,false);assert.equal(wall.visible,true);}
   s.afterDraw?.();for(const f of clean.reverse())f();assert.equal(ratio,1);assert.ok([imported,plant,wall].every(o=>o.visible));assert.equal(view.controls.enabled,true);
 }
-assert.equal(localLamps,1);assert.equal(lampRestored,1);assert.ok(nav.some(n=>n.room==='large'));assert.equal(restores,10);
+assert.equal(localLamps,1);assert.equal(lampRestored,1);assert.ok(nav.some(n=>n.room==='large'));assert.equal(restores,12);
 // A combined Baked batch must not silently hide unrelated house geometry.
 const mixed=mesh({snapRanges:[{count:6,frameRow:{kind:'model',record:{node:imported}}},{count:3,frameRow:{kind:'surface',record:{node:wall}}}]});
 const traverse=view.scene.traverse;view.scene.traverse=fn=>fn(mixed);
@@ -95,9 +95,33 @@ let deleted=0,disjoint=false;const gl={QUERY_RESULT_AVAILABLE:1,QUERY_RESULT:2,g
  createQuery:()=>({}),beginQuery(){},endQuery(){},getParameter:()=>disjoint,getQueryParameter:(q,k)=>k===1?true:7000000,deleteQuery(){deleted++;}};
 const timer=createGpuTimer(gl);timer.begin();timer.end();assert.deepEqual(timer.read(),[7]);disjoint=true;timer.begin();timer.end();assert.deepEqual(timer.read(),[]);timer.stop();assert.equal(deleted,2);
 // Real scene events refresh the cache once when a late object attaches.
-const {Group,Mesh,BoxGeometry,MeshBasicMaterial}=await import(new URL('vendor/three-r187/three.module.js',rootUrl));
+const {Group,Mesh,BoxGeometry,MeshBasicMaterial,PerspectiveCamera,Vector3}=await import(new URL('vendor/three-r187/three.module.js',rootUrl));
 const scene=view.scene;view.scene=new Group();let visited=0;const original=view.scene.traverse.bind(view.scene);view.scene.traverse=fn=>{visited++;original(fn);};
 const clean=[],cached=stages('no-models',{defer:f=>clean.push(f)});const late=new Mesh(new BoxGeometry(),new MeshBasicMaterial());late.userData.modelLod=true;view.scene.add(late);cached.beforeDraw();assert.equal(late.visible,false);cached.afterDraw();cached.beforeDraw();cached.afterDraw();assert.equal(visited,2);for(const f of clean.reverse())f();view.scene=scene;
+// Exercise actual camera poses: a look turns around the eye and walking stays
+// on the inside of a short room even though the requested distance is one metre.
+view.camera=new PerspectiveCamera();view.controls.target=new Vector3(0,1,-1);
+view.levels.go=n=>{view.camera.position.set(0,1,0);return true;};
+view.plan={buildings:[{id:'b',rooms:[{id:'r',polygon:[[-1,-1],[1,-1],[1,1],[-1,1]]}]}]};
+let updates=0;view.live.panelTestUpdate=()=>updates++;
+const adapter=createViewerStages(view);
+const lookStage=adapter('room-look',{defer(){}}), eye=view.camera.position.clone();
+lookStage.frame(2500);lookStage.beforeDraw();assert.ok(view.camera.position.equals(eye));
+const direction=view.camera.getWorldDirection(new Vector3());assert.ok(Math.abs(direction.x)>.1);
+const walkStage=adapter('room-walk',{defer(){}});
+for(let ms=0;ms<=10000;ms+=100){walkStage.frame(ms);walkStage.beforeDraw();assert.ok(Math.abs(view.camera.position.z)<.3048);}
+assert.ok(view.camera.position.distanceTo(eye)>.01);
+const home=adapter('home-update',{defer(){}});
+for(const ms of [0,500,1000,1500,2000,3000]){home.frame(ms);home.beforeDraw();}
+assert.equal(updates,3);assert.equal(home.metrics.updates,3);assert.ok(home.metrics.update_ms>=0);assert.ok(home.metrics.update_worst_ms>=home.metrics.update_ms);
+// Low batching retains provenance even after its model parent is detached.
+const {mergeStatic}=await import(new URL('twin/twin_generator.js',rootUrl));
+const batchRoot=new Group(),modelRoot=new Group(),material=new MeshBasicMaterial();modelRoot.userData.modelMaterialKey=['invented'];
+modelRoot.add(new Mesh(new BoxGeometry(),material));batchRoot.add(modelRoot);batchRoot.add(new Mesh(new BoxGeometry(),material));
+mergeStatic(batchRoot);let batch;batchRoot.traverse(o=>{if(o.userData.merged)batch=o;});
+assert.ok(batch);assert.equal(batch.userData.snapRanges.filter(r=>r.panelModel).length,1);
+view.scene=batchRoot;const low=adapter('no-models',{defer(){}});low.beforeDraw();assert.equal(batch.visible,false);assert.equal(low.metrics.mixed_hidden_triangles,12);low.afterDraw();
+console.log('PASS fixed-eye look, bounded walking, local update cadence and Low model provenance');
 console.log('PASS optional graphics timer and disjoint rejection');
 """
 
@@ -144,7 +168,7 @@ try {
   assert.equal(tested.panelTest.done,true);
   for(let j=0;j<30;j++)await Promise.resolve();
   assert.equal(saved.at(-1).state,'finished');
-  assert.deepEqual(saved.at(-1).stages.map(s=>s.stage),['rest','orbit','orbit-half','empty','no-models','no-plants','room','room-orbit','lamp','rest-again']);
+  assert.deepEqual(saved.at(-1).stages.map(s=>s.stage),['rest','orbit','orbit-half','empty','no-models','no-plants','room','room-look','room-walk','lamp','home-update','rest-again']);
   assert(!fetchPaths.some(path=>/control|turn_on|turn_off|toggle/.test(path)));
 } finally {Object.defineProperty(performance,'now',{configurable:true,value:realNow});tested.dispose();}
 console.log('PASS real viewer entry point, lazy import, editor isolation, imported models and local-only requests');

@@ -216,7 +216,6 @@ if __name__ == '__main__':
     fixture = json.loads((app / 'tests/fixtures/twin_model/household-2026-11-09.json').read_text())
     kit = json.loads((app / 'twin_kits/modern_farmhouse.json').read_text())
     kit['manifest'] = {}
-    tempfile.tempdir = str(app.parent / '.codex-tmp')
     result = run(DRIVER, {'flat': flatten(assemble(fixture)[0]), 'kit': kit,
         'golden': str(app / 'tests/fixtures/twin_model/model-pipeline-untouched.json'),
         'capture': '--capture-golden' in sys.argv}, prefix='.model_pipeline_', timeout=180)

@@ -1,3 +1,4 @@
+import { createArrowOcclusion } from './arrow_occlusion.js';
 import * as THREE from 'three';
 import { floorOutline } from './viewing.js';
 import { roomFloor } from './twin_floors.js';
@@ -98,8 +99,26 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
   const orbitProjection = {fov: view.camera.fov, near: view.camera.near};
   const arrows = [], forward = new THREE.Vector3(), lookEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   const projected = new THREE.Vector3(), projectedDir = new THREE.Vector3(), rayDirection = new THREE.Vector3();
-  const arrowRay = new THREE.Raycaster(), arrowHits = [], lastArrowPosition = new THREE.Vector3();
-  let arrowPoseDirty = true;
+  const arrowRay = new THREE.Raycaster(), lastArrowPosition = new THREE.Vector3();
+  let arrowPoseDirty = true, arrowWorkPending = false;
+  const isOccluded = createArrowOcclusion();
+  const dirtyArrows = () => { arrowPoseDirty = true; };
+  for (const name of ['twinrebuilt', 'twinyardrebuilt', 'twinlevelrebuilt', 'twinviewchange'])
+    host.addEventListener(name, dirtyArrows, {signal:events.signal});
+  view.scene.addEventListener('twinfixturemodelsrebuilt', dirtyArrows);
+  view.scene.addEventListener('twinocclusionchange', dirtyArrows);
+  const watched = new Set();
+  const watchScene = object => object.traverse(node => {
+    if (watched.has(node)) return;
+    watched.add(node); node.addEventListener('childadded', sceneAdded); node.addEventListener('childremoved', sceneRemoved);
+  });
+  function sceneAdded(event) { dirtyArrows(); watchScene(event.child); }
+  function sceneRemoved(event) {
+    dirtyArrows(); event.child.traverse(node => {
+      node.removeEventListener('childadded', sceneAdded); node.removeEventListener('childremoved', sceneRemoved); watched.delete(node);
+    });
+  }
+  watchScene(view.scene);
   const offset = new THREE.Vector3(), spherical = new THREE.Spherical();
   let orbit = new THREE.Vector3(Math.sin(LEVEL_TUNING.orbitYawDefault) * Math.sin(LEVEL_TUNING.orbitPolarDefault),
     Math.cos(LEVEL_TUNING.orbitPolarDefault), Math.cos(LEVEL_TUNING.orbitYawDefault) * Math.sin(LEVEL_TUNING.orbitPolarDefault));
@@ -500,24 +519,33 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
   function drawArrows(rect) {
     const camera = view.camera;
     const moved = arrowPoseDirty || !lastArrowPosition.equals(camera.position);
-    if (moved && arrows.length) {
+    const moving = fpMotion || view.cameraTransition || !lastArrowPosition.equals(camera.position);
+    if (moved) {
+      for (const arrow of arrows) arrow.tested = false;
+      arrowPoseDirty = false;
+    }
+    lastArrowPosition.copy(camera.position);
+    if (moving && !arrowWorkPending) {
+      arrowWorkPending = true; requestAnimationFrame(() => { arrowWorkPending = false; });
+    }
+    if (!moving && !arrowWorkPending && arrows.some(a => !a.tested)) {
+      arrowWorkPending = true; requestAnimationFrame(() => { arrowWorkPending = false; });
       occluders.length = 0;
       for (const group of Object.values(view.groups?.levels || {})) group.traverseVisible(collectOccluder);
       view.groups?.roof?.traverseVisible(collectOccluder);
-      for (const arrow of arrows) {
-        rayDirection.copy(arrow.sprite.position).sub(camera.position);
-        const distance = rayDirection.length(); arrowRay.set(camera.position, rayDirection.normalize());
-        arrowRay.far = Math.max(0, distance - .5 * FT); arrowHits.length = 0;
-        arrowRay.intersectObjects(occluders, false, arrowHits); arrow.occluded = arrowHits.length > 0;
-      }
+      const arrow = arrows.filter(a => !a.tested).sort((a,b) =>
+        a.sprite.position.distanceToSquared(camera.position) - b.sprite.position.distanceToSquared(camera.position))[0];
+      rayDirection.copy(arrow.sprite.position).sub(camera.position);
+      const distance = rayDirection.length(); arrowRay.set(camera.position, rayDirection.normalize());
+      arrowRay.far = Math.max(0, distance - .5 * FT);
+      arrow.occluded = isOccluded(arrowRay, occluders); arrow.tested = true;
     }
-    arrowPoseDirty = false; lastArrowPosition.copy(camera.position);
     for (const arrow of arrows) {
       const {sprite, button, link, ready} = arrow;
       projected.copy(sprite.position).project(camera);
       const visible = (!view.warmViewerObjects || ready) && !view.idle?.active() &&
         Math.abs(projected.z) <= 1 && Math.abs(projected.x) <= 1 && Math.abs(projected.y) <= 1;
-      sprite.visible = visible; button.hidden = fpMotion || !visible || arrow.occluded;
+      sprite.visible = visible; button.hidden = moving || !arrow.tested || !visible || arrow.occluded;
       if (!visible) continue;
       const depth = -projectedDir.copy(sprite.position).applyMatrix4(camera.matrixWorldInverse).z;
       sprite.scale.setScalar(2 * depth * Math.tan(camera.fov * Math.PI / 360) / camera.zoom / rect.height * LEVEL_TUNING.arrowPx);
@@ -689,6 +717,10 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
     stop() {view.cancelCameraMotion?.(true); clearTimeout(wheelTimer); events.abort(); controls.removeEventListener('start', cancelMotion);
       controls.removeEventListener('change', groundLimit);
       clearArrows();
+      view.scene.removeEventListener('twinfixturemodelsrebuilt', dirtyArrows);
+      view.scene.removeEventListener('twinocclusionchange', dirtyArrows);
+      for (const node of watched) { node.removeEventListener('childadded', sceneAdded); node.removeEventListener('childremoved', sceneRemoved); }
+      watched.clear();
       view.camera.fov = orbitProjection.fov; view.camera.near = orbitProjection.near; view.camera.zoom = 1; view.camera.updateProjectionMatrix();
       root.removeFromParent(); icons.forEach(i => i.sprite.material.dispose()); textures.forEach(t => t.dispose()); targets.remove(); chip.remove();},
   };

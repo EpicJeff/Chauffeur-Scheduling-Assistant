@@ -8,7 +8,7 @@ import { litLampPosition } from '../bake/lamp_placement.js';
 export { lightRange, LAMP_HEIGHT } from '../twin_light_math.js';
 import { buildingGround, groundAt } from '../twin_ground.js';
 import { lightColor, createRealLights, paletteLineEntities } from './real_lights.js';
-import { resolveEmitters, emission, fireEffectEmitters } from './emitters.js';
+import { resolveEmitters, createEmitterPlacement, emission, fireEffectEmitters } from './emitters.js';
 import { createFixtureGlow } from './fixture_glow.js';
 import { screenColour } from '../own_glow.js';
 import { fireFlicker, firePhase } from '../effects/fire_flicker.js';
@@ -170,13 +170,13 @@ export function mountModes(view, live) {
   const behind = realLighting && view.bakedLighting && view.compileBehind;
   let poolWarmup = null;
   let legacyRooms = [];
-  const layout = live.layout(), emitters = resolveEmitters(layout, {}, view.plan);
+  let placement = createEmitterPlacement(), placementPlan = view.plan;
+  const layout = live.layout(), emitters = resolveEmitters(layout, {}, view.plan, {placement});
   const renderTier = view.renderTier ?? view.tier;
   const fixtures = emitters.some(e => !e.legacy && !e.fire_pit), rig = createRealLights(view, {tier: renderTier || 'low', fixtures, deferCaster:!!behind});
-  const hasEmitters = fixtures || emitters.some(e => e.fire_pit);
   const effects = new Map();
   const overlays = new THREE.Group(); overlays.userData.twinMode = 'modes'; view.scene.add(markLiveOverlay(overlays));
-  const context = {view, live, warm, overlays, modeIds: ids, lighting(on) { view.setLiveLamps?.(on); if (!behind) rig.show(on); }};
+  const context = {view, live, warm, placement:() => placement, overlays, modeIds: ids, lighting(on) { view.setLiveLamps?.(on); if (!behind) rig.show(on); }};
   for (const definition of availableModes) if (definition.mount) effects.set(definition.id, definition.mount(context));
   const controls = controlState(view);
   controls.ownsStrip ||= !existingStrip;
@@ -206,7 +206,7 @@ export function mountModes(view, live) {
     const bulb = glow ? glow.mesh : (emitter.model_fixture_id ? null : new THREE.Mesh(bulbGeometry, new THREE.MeshBasicMaterial({ color: '#fff1c9', toneMapped: false })));
     if (bulb && !glow) { bulb.position.copy(position); bulb.userData.bulb = marker.device_id; view.scene.add(markLiveOverlay(bulb)); }
     if (bulb) bulb.visible = false;
-    lamps.push({ marker, emitter, key: emitter.legacy ? marker.device_id : emitter.fixture_id,
+    lamps.push({ marker, emitter, placementOwner:placement, key: emitter.legacy ? marker.device_id : emitter.fixture_id,
       bulb, glow, position, distance: emitter.range * FT, intensity: 0, rgb: lightColor(), real: false });
   }
   // Object lamps join the same fixed-budget real-light pool as HA lamps.
@@ -398,9 +398,11 @@ export function mountModes(view, live) {
       door.sound.t = moved ? 1 : 0;
       if (moved) moving = true;
     }
+    if (moving) view.scene.dispatchEvent({type:'twinocclusionchange'});
     if (!moving) view.frameSteps?.delete(stepGarageDoors);
   }
   function onTwinRebuilt() {
+    placement = createEmitterPlacement();
     view.frameSteps?.delete(stepGarageDoors);
     view.scene.updateMatrixWorld(true);
     collectGarageDoors();
@@ -416,28 +418,41 @@ export function mountModes(view, live) {
   }
   const host = view.renderer3?.domElement?.parentElement;
   function onYardRebuilt() {
+    placement = createEmitterPlacement();
     bindFixtureMaterials();
     update();
     if (!view.warmViewerObjects) poolWarmup?.invalidate();
   }
   host?.addEventListener?.('twinrebuilt', onTwinRebuilt);
   host?.addEventListener?.('twinyardrebuilt', onYardRebuilt);
-  let panelLamp = null;
+  host?.addEventListener?.('twinlevelrebuilt', onYardRebuilt);
+  let panelLamp = null, lastLampInputs = null, lastLampPlacement = null;
   function update() {
     // Read without copying the house: this runs on every push (review M3).
+    if (placementPlan !== view.plan) { placementPlan = view.plan; placement = createEmitterPlacement(); }
     const states = live.peek(), stale = live.stale();
     const animateDoors = garageMounted && !stale && !!view.frameSteps;
     let anyGarageMoving = false;
     for (const door of garageDoors) {
       const open = !stale && garageTarget(door.entity, states[door.entity]).open;
+      const previous = door.driver.t;
       door.driver.set(open, { animate: animateDoors });
+      if (previous !== door.driver.t) view.scene.dispatchEvent({type:'twinocclusionchange'});
       if (!animateDoors || door.driver.t === (open ? 1 : 0)) door.sound.t = 0;
       if (animateDoors && door.driver.t !== (open ? 1 : 0)) anyGarageMoving = true;
     }
     garageMounted = !stale;
     if (anyGarageMoving) view.frameSteps.add(stepGarageDoors);
     else view.frameSteps?.delete(stepGarageDoors);
-    const resolved = new Map((hasEmitters ? resolveEmitters(layout, stale ? {} : states, view.plan, {looks: live.looks?.() || {}}) : []).map(e => [e.fixture_id, e]));
+    // Screen image colours and eased effect sensors have independent clocks.
+    // Other lamp inputs are small and explicit: unrelated sensor pushes do not
+    // resolve emitters, photometry or rewrite lamp materials.
+    const lampInputs = lamps.some(l => l.screenMaterial || l.emitter?.fire_effect) ? null : JSON.stringify([
+      stale, live.looks?.(), panelLamp?.intensity,
+      lamps.map(l => [states[l.marker.entity_id], l.objectSource?.on, l.objectSource?.color, l.objectSource?.intensityScale]),
+    ]);
+    const updateLamps = lampInputs === null || lampInputs !== lastLampInputs || placement !== lastLampPlacement;
+    const resolved = new Map((updateLamps ? resolveEmitters(layout, stale ? {} : states, view.plan, {looks: live.looks?.() || {}, placement}) : []).map(e => [e.fixture_id, e]));
     for (const flame of flames) flame.visible = !stale && states[flame.material.userData.objectLight.entity]?.state === 'on';
     for (const mesh of smoke) mesh.visible = renderTier !== 'low' && !stale && states[mesh.userData.entity]?.state === 'on';
     for (const material of emberMaterials) {
@@ -447,7 +462,7 @@ export function mountModes(view, live) {
     }
     legacyRooms = !realLighting && !stale ? live.rooms() : [];
     let bakedChanged = false;
-    for (const lamp of lamps) {
+    if (updateLamps) for (const lamp of lamps) {
       const oldIntensity = lamp.steadyFire?.intensity ?? lamp.intensity;
       const oldBrightness = (lamp.steadyFire?.emitter ?? lamp.emitter)?.brightness;
       const oldRGB = lamp.rgb;
@@ -455,6 +470,17 @@ export function mountModes(view, live) {
       const object = lamp.objectSource;
       const emitted = emission(stale ? null : state, lamp.marker.entity_id?.split('.')[0], live.looks?.()[lamp.marker.entity_id]);
       lamp.intensity = object && !object.entity ? (object.on ? 1 : 0) : emitted.brightness;
+      if (lamp.emitter && !lamp.objectSource && lamp.placementOwner !== placement) {
+        const next = resolved.get(lamp.emitter.fixture_id);
+        if (next) {
+          lamp.position.fromArray(next.position); lamp.distance = next.range * FT;
+          lamp.marker = {...lamp.marker, at:[next.position[0]/FT,-next.position[2]/FT,next.position[1]/FT]};
+          if (lamp.glow) {
+            lamp.glow.stop(); lamp.glow = createFixtureGlow(view.scene,next,gain); lamp.bulb = lamp.glow.mesh;
+          } else lamp.bulb?.position.copy(lamp.position);
+        }
+        lamp.placementOwner = placement;
+      }
       if (lamp.emitter && !lamp.emitter.legacy) {
         lamp.emitter = resolved.get(lamp.emitter.fixture_id);
         lamp.intensity = lamp.emitter?.on ? lamp.emitter.brightness * (lamp.emitter.intensityScale ?? 1) : 0;
@@ -482,6 +508,7 @@ export function mountModes(view, live) {
         material.emissiveIntensity = lamp.intensity * (material.userData.ownGlow ? 1 : gain);
       }
     }
+    lastLampInputs = lampInputs; lastLampPlacement = placement;
     revision++;
     if (bakedChanged) bakedRevision++;
     const zones = resolveClimateZones(layout, states, stale);
@@ -534,7 +561,7 @@ export function mountModes(view, live) {
       view.camera.updateMatrixWorld(true);
     }
     if (lamps.some(lamp => lamp.emitter?.fire_effect)) {
-      const rows = fireEffectEmitters(view.plan, live.peek(), live.stale(), view.effects?.fixtures);
+      const rows = fireEffectEmitters(view.plan, live.peek(), live.stale(), view.effects?.fixtures, placement);
       const key = rows.map(e => `${e.fixture_id}:${e.brightness}`).join('|');
       if (key !== effectLampKey) {
         effectLampKey = key; revision++;
@@ -647,7 +674,7 @@ export function mountModes(view, live) {
       else mesh.material.color.setRGB(...rgb.map(value => value / 255), THREE.SRGBColorSpace);
     }
   }
-  const fixtureRebuilt = () => { bindFixtureMaterials(); update(); view.render?.(); };
+  const fixtureRebuilt = () => { placement = createEmitterPlacement(); bindFixtureMaterials(); update(); view.render?.(); };
   view.scene.addEventListener('twinfixturemodelsrebuilt', fixtureRebuilt);
   const unsubscribe = live.subscribe(update); update();
   if (behind) {
@@ -713,6 +740,7 @@ export function mountModes(view, live) {
       for (const timer of timers) clearTimeout(timer);
       host?.removeEventListener?.('twinrebuilt', onTwinRebuilt);
       host?.removeEventListener?.('twinyardrebuilt', onYardRebuilt);
+      host?.removeEventListener?.('twinlevelrebuilt', onYardRebuilt);
       view.frameSteps?.delete(stepGarageDoors);
       for (const row of garageSoundRows) row.t = 0;
       garageSoundRows.length = 0;

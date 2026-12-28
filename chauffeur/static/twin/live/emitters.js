@@ -177,16 +177,19 @@ export function resolveFixture(fixture, plan) {
 function weight(f) {
   return f.share ?? (f.shape === 'line' ? length(f.path) : f.shape === 'area' ? f.size_ft[0] * f.size_ft[1] : 1);
 }
-function photometry(f, lumens) {
-  if (f.shape === 'point') return {cd: lumens / (4 * Math.PI)};
-  if (f.shape === 'spot') return {cd: lumens / (2 * Math.PI * (1 - Math.cos(f.cone_deg * Math.PI / 360)))};
+function photometricGeometry(f) {
+  if (f.shape === 'point') return {field:'cd', divisor:4 * Math.PI};
+  if (f.shape === 'spot') return {field:'cd', divisor:2 * Math.PI * (1 - Math.cos(f.cone_deg * Math.PI / 360))};
   const area = f.shape === 'line' ? length(f.path) * f.width_in / 12 : f.size_ft[0] * f.size_ft[1];
-  return {luminance: area > 0 ? lumens / (Math.PI * area * FT ** 2) : 0};
+  return {field:'luminance', divisor:area > 0 ? Math.PI * area * FT ** 2 : 0};
 }
-function resolved(f, entity, device, output, fraction, state) {
+function photometry(f, lumens, geometry = photometricGeometry(f)) {
+  return {[geometry.field]:geometry.field === 'luminance' && !geometry.divisor ? 0 : lumens / geometry.divisor};
+}
+function resolved(f, entity, device, output, fraction, state, geometry) {
   const lumens = output * fraction * state.brightness * (f.fire_pit ? .5 : 1);
   return {...f, fixture_id: f.id, entity_id: entity, device_id: device, legacy: false,
-    output_lm: output, output_fraction: fraction, output_lm_share: lumens, ...photometry(f, lumens),
+    output_lm: output, output_fraction: fraction, output_lm_share: lumens, ...photometry(f, lumens, geometry),
     rgb: f.fire_pit ? [255,154,60] : state.rgb, ...(f.glow_part ? {explicitColour: !!state.explicitColour} : {}), ...(f.fire_pit ? {intensityScale: .5} : {}), ...(state.palette && !f.fire_pit ? {palette: state.palette} : {}), brightness: state.brightness, on: state.on && lumens > 0};
 }
 
@@ -254,13 +257,22 @@ export function lightMarkers(layout) {
 // firePits: false leaves derived fire-pit emitters out (live keeps pits on its
 // object-lamp path until the bake slice moves them); their entity's markers
 // then resolve through the legacy rules exactly as before fixtures existed.
-export function resolveEmitters(layout, states = {}, plan = {}, {firePits = true, looks = {}, effectRows} = {}) {
+// Explicit, disposable placement owner. Editors omit this argument and always
+// resolve the current (possibly edited in place) plan. Mounted modes discard it
+// on geometry events; no cache is attached to a plan or shared with a bake.
+export function createEmitterPlacement() {
+  const values = new Map();
+  return {get(key, build) { if (!values.has(key)) values.set(key, build()); return values.get(key); }};
+}
+const placed = (placement, key, build) => placement ? placement.get(key, build) : build();
+
+export function resolveEmitters(layout, states = {}, plan = {}, {firePits = true, looks = {}, effectRows, placement} = {}) {
   // Accept either live.peek()'s map or the HA card-state response envelope.
   const stale = states?.stale || states?.reachable === false;
   const readings = states?.states || states || {};
   const stateOf = entity => emission(stale ? null : readings[entity], domainOf(entity), looks[entity]);
   const fixtures = layout.light_fixtures || {}, devices = layout.devices || layout.markers || [];
-  const groups = new Map(Object.entries(fixtures).filter(([, rows]) => rows.length).map(([entity, rows]) =>
+  const groups = new Map(placed(placement, 'groups', () => Object.entries(fixtures).filter(([, rows]) => rows.length).map(([entity, rows]) =>
     [entity, rows.flatMap(f => {
       const placement = resolveFixture(f, plan);
       if (f.shape !== 'model') return [placement];
@@ -268,56 +280,70 @@ export function resolveEmitters(layout, states = {}, plan = {}, {firePits = true
         ...placement, ...source, share: weight(placement) * source.share, model_fixture_id: f.id,
         ...(source.shape === 'spot' ? {cone_deg: source.cone_deg ?? 90, softness: source.softness ?? .3} : {}),
       }));
-    })]));
+    })])));
   // Pit ids follow twin_yard.js, which names an unnamed pit by its index.
   const pits = firePits ? pieces(plan.site?.fire_pit) : [];
   for (const [index, pit] of pits.entries()) if (pit.entity) {
     const rows = groups.get(pit.entity) || [];
-    rows.push(...firePitEmitters({...pit, id: pit.id || index}, plan)); groups.set(pit.entity, rows);
+    // Copy the cached authored group before adding derived pits.
+    const combined = [...rows, ...placed(placement, `pit:${index}`, () => firePitEmitters({...pit, id: pit.id || index}, plan))]; groups.set(pit.entity, combined);
   }
   const emitters = [];
   for (const [entity, rows] of groups) {
-    const owner = (layout.markers || []).find(d => d.entity_id === entity || d.entities?.includes(entity))
-      || devices.find(d => d.entity_id === entity || d.entities?.includes(entity));
-    const weights = rows.map(weight), total = weights.reduce((a, b) => a + b, 0);
-    const output = layout.light_fixtures_meta?.[entity]?.output_lm ?? DEFAULT_OUTPUT_LM;
-    rows.forEach((f, i) => {
-      const e = resolved(f, entity, f.fire_pit ? f.device_id : owner?.device_id ?? entity, output, total ? weights[i] / total : 0, stateOf(entity));
-      for (const field of ['building', 'level', 'room', 'yard']) e[field] ??= owner?.[field];
-      e.position = world(e.at || e.path.reduce((s, p) => s.map((v, k) => v + p[k] / e.path.length), [0, 0, 0]));
-      e.range ??= 18;
-      emitters.push(e);
+    const sources = placed(placement, `sources:${firePits}:${entity}`, () => {
+      const owner = (layout.markers || []).find(d => d.entity_id === entity || d.entities?.includes(entity))
+        || devices.find(d => d.entity_id === entity || d.entities?.includes(entity));
+      const weights = rows.map(weight), total = weights.reduce((a, b) => a + b, 0);
+      const output = layout.light_fixtures_meta?.[entity]?.output_lm ?? DEFAULT_OUTPUT_LM;
+      return rows.map((f,i) => ({f, output, fraction:total ? weights[i]/total : 0,
+        device:f.fire_pit ? f.device_id : owner?.device_id ?? entity,
+        fields:Object.fromEntries(['building','level','room','yard'].map(field => [field,f[field] ?? owner?.[field]])),
+        position:world(f.at || f.path.reduce((s,p) => s.map((v,k) => v+p[k]/f.path.length),[0,0,0])),
+        range:f.range ?? 18, geometry:photometricGeometry(f)}));
     });
+    for (const source of sources) {
+      const {f,output,fraction,device,geometry,fields,position,range} = source;
+      const e = resolved(f,entity,device,output,fraction,stateOf(entity),geometry);
+      Object.assign(e,fields); e.position = [...position]; e.range = range;
+      emitters.push(e);
+    }
   }
   for (const marker of lightMarkers(layout)) if (marker.at && !groups.has(marker.entity_id))
-    emitters.push(legacyEmitter(marker, plan, stateOf(marker.entity_id)));
-  emitters.push(...fireEffectEmitters(plan, readings, stale, effectRows));
+    {
+      const state = stateOf(marker.entity_id);
+      const base = placed(placement, `legacy:${marker.device_id}`, () => legacyEmitter(marker, plan, emission(null, domainOf(marker.entity_id))));
+      const lumens = DEFAULT_OUTPUT_LM * state.brightness;
+      emitters.push({...base, output_lm_share: lumens, ...photometry({shape:'point'}, lumens),
+        rgb: state.rgb, ...(state.palette ? {palette:state.palette} : {}), brightness:state.brightness, on:state.on});
+    }
+  emitters.push(...fireEffectEmitters(plan, readings, stale, effectRows, placement));
   return emitters;
 }
 
 // Effects own their bake channel: two fires on one switch can have different
 // sensors and eased levels. Transport stays fixed at the full flame envelope.
 export const effectLightLevel = pose => pose.active ? pose.opacity * (1 + 2 * pose.t) / 3 : 0;
-export function fireEffectEmitters(plan, states = {}, stale = false, effectRows) {
+export function fireEffectEmitters(plan, states = {}, stale = false, effectRows, placement) {
   const seen = new Set();
   const list = [];
   for (const r of effectRows || []) {
     const f = r?.fixture;
     if (f && f.type === 'fire' && !f.orphaned && !seen.has(f.id)) { seen.add(f.id); list.push(f); }
   }
-  for (const f of allEffectFixtures(plan)) {
+  for (const f of placed(placement, 'effects', () => allEffectFixtures(plan))) {
     if (f.type === 'fire' && !f.orphaned && !seen.has(f.id)) { seen.add(f.id); list.push(f); }
   }
   return list.flatMap(f => {
     const row = effectRows?.find(r => r.fixture.id === f.id);
     const pose = row || {...effectTarget(f, states, stale), opacity: 1};
-    const placement = resolveFixture(f, plan), path = placement.path;
+    const templates = placed(placement, `fireSources:${f.id}`, () => {
+    const geometry = placed(placement, f, () => resolveFixture(f, plan)), path = geometry.path;
     const span = path ? length(path) : 0, count = path ? Math.min(6, Math.max(1, Math.ceil(span / 4))) : 1;
     const flameHeight = Math.max(f.size_min ?? EFFECT_TYPES.fire.size_min, f.size_max ?? EFFECT_TYPES.fire.size_max);
     const height = flameHeight + .25;
-    const entity = `effect-fire:${f.id}`, level = effectLightLevel(pose);
+    const entity = `effect-fire:${f.id}`;
     return Array.from({length: count}, (_, i) => {
-      let at = placement.at;
+      let at = geometry.at;
       if (path) {
         let distance = span * (i + .5) / count;
         for (let j = 1; j < path.length; j++) {
@@ -334,9 +360,14 @@ export function fireEffectEmitters(plan, states = {}, stale = false, effectRows)
       }
       const source = {id: `${entity}:${i}`, shape: 'point', ref: 'absolute', at: lightAt,
         fire_pit: true, fire_effect: f.id, range: 18};
+      source.position = world(source.at);
+      return {source,count,entity};
+    });
+    });
+    const level = effectLightLevel(pose);
+    return templates.map(({source,count,entity}) => {
       const e = resolved(source, entity, entity, DEFAULT_OUTPUT_LM, count > 1 ? .5 : 1,
         {on: level > 0, brightness: level, rgb: [255,154,60]});
-      e.position = world(e.at);
       // Single-point tint carries the pit's half output; sum samples carry it.
       e.intensityScale *= count > 1 ? .5 : 1;
       return e;

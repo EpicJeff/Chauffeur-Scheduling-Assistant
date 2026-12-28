@@ -162,7 +162,7 @@ export function prepareEnergyCopy(source, material) {
   if (waves.has(source)) solarWave(material);
 }
 
-export function mountEnergy({view, live, warm, overlays = view.scene}) {
+export function mountEnergy({view, live, warm, placement, overlays = view.scene}) {
   const root = new THREE.Group(); root.userData.twinMode = 'energy'; overlays.add(root);
   const labels = document.createElement('div'); labels.className = 'twin-mode-labels twin-energy-labels'; document.body.append(labels);
   let key = '', mapping = {}, ribbons = [], conduits = [], anchors = null, check = null;
@@ -322,7 +322,7 @@ export function mountEnergy({view, live, warm, overlays = view.scene}) {
     update(mode) {
       currentMode = mode;
       const states = live.peek(); mapping = guessEnergy(states, view.energySources?.mapping, view.energySources?.cars, view.plan);
-      anchors = energyAnchors(view, layout, mapping, states);
+      anchors = energyAnchors(view, layout, mapping, states, placement?.());
       const shown = modeShows(mode, 'energy');
       const total = live.stale() ? 0 : Math.max(0, watts(mapping.solar_power, states) ?? energyBalance(mapping, states, anchors?.zoneEntities).totals.solar ?? 0);
       view.scene.traverse(o => {for (const m of o.material ? [].concat(o.material) : []) if (m.name === 'solar_panel') {

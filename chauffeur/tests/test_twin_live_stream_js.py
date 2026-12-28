@@ -311,6 +311,7 @@ check('pushes_in_one_frame_are_one_update', async () => {
   const t = await mount();
   try {
     const es = sources.at(-1);
+    const before=t.live.updateStats();
     let heard = 0, renders = 0, clones = 0;
     t.live.subscribe(() => { heard++; });
     const render = t.view.render.bind(t.view);
@@ -323,12 +324,15 @@ check('pushes_in_one_frame_are_one_update', async () => {
       es.emit({entity_id: 'lock.back_door', state: {entity_id: 'lock.back_door', state: 'unlocked', attributes: {}}});
       await wait(80);
     } finally { globalThis.structuredClone = clone; }
+    assert.equal(t.live.updateStats().count,before.count+1,'one real batched update measured');
+    assert.ok(t.live.updateStats().ms>=before.ms);
     assert.equal(renders, 1, `eleven pushes in one frame are one render: ${renders}`);
     assert.equal(heard, 1, `and one notify of the listeners: ${heard}`);
     assert.equal(clones, 0, `and no copy of the whole house (the ring, the room panel, the modes): ${clones} copies`);
     assert.equal(look(t, 'lamp'), 'on', 'the newest state is drawn');
     assert.equal(t.live.state('light.counter_lamp').attributes.brightness, 200, 'live.state reads it without a copy');
     assert.equal(look(t, 'lock'), 'attention', 'and every device pushed in the frame');
+    const real=t.live.updateStats().count;t.live.panelTestUpdate();assert.equal(t.live.updateStats().count,real,'synthetic updates excluded');
     assert.deepEqual(escaped, [], 'nothing threw');
   } finally { t.cleanup(); }
 });

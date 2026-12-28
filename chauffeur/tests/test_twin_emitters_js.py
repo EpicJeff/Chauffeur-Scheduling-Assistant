@@ -20,15 +20,18 @@ import {readFileSync} from 'node:fs';
 const {root} = JSON.parse(readFileSync(process.argv[2]));
 const file = p => pathToFileURL(root + '/' + p).href;
 registerHooks({resolve(spec, ctx, next) {
+  if (spec.endsWith('/emitters_before_panel_fix.js')) return {url:spec,shortCircuit:true};
   if (spec === 'three') return {url:file('static/vendor/three-r187/three.module.js'),shortCircuit:true};
   if (spec.startsWith('three/addons/')) return {url:file('static/vendor/three-r187/addons/'+spec.slice(13)),shortCircuit:true};
   return next(spec,ctx);
 },load(url,ctx,next) {
+  if (url.endsWith('/emitters_before_panel_fix.js')) return {format:'module',shortCircuit:true,source:readFileSync(root+'/tests/fixtures/emitters_before_panel_fix.txt','utf8')};
   return url.endsWith('.js') ? {...next(url,{...ctx,format:'module'}),format:'module'} : next(url,ctx);
 }});
 let mod = {};
 try { mod = await import(file('static/twin/live/emitters.js')); } catch (e) { console.log(e.message); }
-const {emission,resolveEmitters,firePitEmitters,emitterSignature} = mod;
+const {emission,firePitEmitters,emitterSignature,createEmitterPlacement} = mod;
+const old = await import(file('static/twin/live/emitters_before_panel_fix.js'));
 const {lightColor} = await import(file('static/twin/live/real_lights.js'));
 const {gasTableLayout,firePitLayout,firePitOptions,buildFirePit,fireFlameMaterial} = await import(file('static/twin/fire_pits.js'));
 const THREE=await import(file('static/vendor/three-r187/three.module.js'));
@@ -39,8 +42,39 @@ const fixture = (id,shape,fields={}) => ({id:'fixture:'+id,shape,ref:'absolute',
 const layout = (rows,meta={output_lm:503}) => ({markers:[],light_fixtures:{'light.test':rows},light_fixtures_meta:{'light.test':meta}});
 const states = {'light.test':{state:'on',attributes:{}}};
 const resolve = (rows,meta) => resolveEmitters(layout(rows,meta),states,plan);
+const rawResolve = mod.resolveEmitters;
+const comparedResolve = (...args) => {
+  const actual = rawResolve(...args), before = old.resolveEmitters(...args);
+  assert.deepEqual(actual,before,'all fields agree with resolver before optimization');
+  const cached = rawResolve(args[0],args[1],args[2],{...args[3],placement:createEmitterPlacement()});
+  assert.deepEqual(cached,before,'prepared geometry agrees with old resolver');
+  assert.equal(emitterSignature(cached),old.emitterSignature(before));
+  return actual;
+};
+const resolveEmitters = comparedResolve;
 const checks=[];const check=(name,fn)=>checks.push([name,fn]);
 
+check('model_fixture_sources_of_every_shape_match_the_old_resolver',()=>{
+ const model=fixture('model','model',{at:[2,3,4],model:'invented',model_frame:{anchors:[
+  {id:'p',kind:'light',at:[0,1,0]},
+  {id:'s',kind:'light',at:[1,1,0],dir:[0,-1,0],shape:'spot',cone_deg:60},
+  {id:'a',kind:'light',at:[2,1,0],dir:[0,-1,0],shape:'area',size:[1,2]},
+  {id:'l',kind:'light',at:[3,1,0],dir:[0,-1,0],shape:'line',to:[4,1,0],width_in:1},
+ ]}});
+ assert.deepEqual(resolveEmitters(layout([model]),states,plan).map(e=>e.shape),['point','spot','area','line']);
+});
+check('placement_reused_over_twenty_updates_and_explicitly_discarded',()=>{
+ const f=fixture('ground','point',{ref:'ground',at:[5,5,0]});
+ const l=layout([f]), p={site:{hardscape:[{polygon:[[0,0],[10,0],[10,10],[0,10]]}]},buildings:[]};
+ let reads=0;const at=f.at;Object.defineProperty(f,'at',{get(){reads++;return at;},enumerable:true});
+ let placement=createEmitterPlacement();
+ const first=rawResolve(l,states,p,{placement});const initial=reads;
+ for(let i=0;i<20;i++)rawResolve(l,{'light.test':{state:i%2?'on':'off',attributes:{brightness:i}}},p,{placement});
+ assert.equal(reads,initial,'state changes do not read placement again');
+ p.site.hardscape=[];placement=createEmitterPlacement();
+ const next=rawResolve(l,states,p,{placement});assert.notEqual(first[0].at[2],next[0].at[2]);
+ assert.deepEqual(next,old.resolveEmitters(l,states,p));
+});
 check('room_fireplace_emitters_switches_and_invalid_records',()=>{
  const b={id:'room-house',position:[7,-4],rotation:37,base:2,
   levels:[{id:'L',elevation:3,ceiling:9}],rooms:[{id:'r',level:'L',floor_offset_ft:.5,polygon:[[0,0],[20,0],[20,16],[0,16]]}],

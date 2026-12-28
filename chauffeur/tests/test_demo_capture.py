@@ -4627,7 +4627,7 @@ const {mountTwin}=await import(file('static/twin/twin_view.js'));
 const host=new Element();document.body.append(host);
 const v=await mountTwin(host,{plan:input.plan,kit:{materials:{}},tier:'low',bake:false});
 try {
- v.levels.go({building:'synth-house',room:'rm1'},{immediate:true,face:[1,0]});v.render();
+ v.levels.go({building:'synth-house',room:'rm1'},{immediate:true,face:[1,0]});v.render();tick();v.render();
  assert.equal(v.camera.fov,60);assert.equal(v.camera.near,.05);
  const button=host.querySelector('[data-level-link="fp-storage"]');
  assert.ok(button&&!button.hidden,'passage arrow is visible in the captured pose');

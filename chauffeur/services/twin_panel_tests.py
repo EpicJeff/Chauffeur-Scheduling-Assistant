@@ -12,12 +12,12 @@ from services import twin_store
 
 MAX_BYTES = 64 * 1024
 STAGES = ('rest', 'orbit', 'orbit-half', 'empty', 'no-models', 'no-plants',
-          'room', 'room-orbit', 'lamp', 'rest-again')
+          'room', 'room-look', 'room-walk', 'lamp', 'home-update', 'rest-again')
 STATES = ('waiting', 'running', 'finished', 'failed', 'context-lost', 'stopped')
 LIGHTING = ('ready', 'partial', 'baked', 'missing', 'failed', 'offline', 'low', 'off',
             'off (Unlit)', 'loading', 'waiting for plants', 'waiting for sign-in', 'waiting for the yard')
 NUMBERS = {'frames', 'median_ms', 'mean_ms', 'worst_ms', 'script_ms', 'draws', 'triangles',
-           'width', 'height', 'gpu_ms', 'gpu_samples', 'warmup_ms', 'measure_ms', 'elapsed_ms', 'mixed_hidden_triangles', 'mixed_kept_triangles', 'room_content'}
+           'width', 'height', 'gpu_ms', 'gpu_samples', 'warmup_ms', 'measure_ms', 'elapsed_ms', 'mixed_hidden_triangles', 'mixed_kept_triangles', 'room_content', 'updates', 'update_ms', 'update_worst_ms', 'live_updates', 'live_update_ms'}
 WORK = {'reflections': {'steps', 'captures', 'swaps'},
         'sum': {'steps', 'tilesRebuilt', 'batches', 'restarts'},
         'sun': {'redraws', 'directCalls', 'directDraws', 'shadowDraws', 'shadowTriangles', 'shadowPasses'}}
@@ -55,7 +55,7 @@ def validate(body):
     _number(body.get('load_ms'))
     stages = body.get('stages')
     if not isinstance(stages, list) or len(stages) > len(STAGES):
-        raise ValueError('At most ten panel test stages are allowed.')
+        raise ValueError('At most twelve panel test stages are allowed.')
     seen = set()
     for row in stages:
         _fields(row, NUMBERS | {'stage', 'state', 'memory', 'work', 'settled', 'limited', 'skip_reason'})

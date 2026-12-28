@@ -31,8 +31,11 @@ def test_validation_and_metadata():
                       {**body(), 'name': 'unwanted'}, {**body(), 'load_ms': True},
                       {**body(), 'stages': [{'stage': 'empty', 'state': 'completed', 'mean_ms': '5'}]},
                       {**body(), 'stages': [{'stage': 'empty', 'state': 'completed', 'memory': {'bad': 1}}]},
-                      {**body(), 'stages': [{'stage': 'rest', 'state': 'started'}] * 11}):
+                      {**body(), 'stages': [{'stage': 'rest', 'state': 'started'}] * 13}):
             assert post(value).status_code == 400, value
+        for stage in ('room-look', 'room-walk', 'home-update'):
+            assert post({**body(), 'stage': stage, 'stages': [{'stage': stage, 'state': 'completed', 'updates': 5, 'update_ms': 2, 'update_worst_ms': 3, 'live_updates': 4, 'live_update_ms': 1}]}).status_code == 200
+        assert post({**body(), 'stage': 'room-orbit'}).status_code == 400
         for number in ('NaN', 'Infinity', '-Infinity', '1e999', '1' + '0' * 1000):
             raw = json.dumps(body()).replace('125', number)
             assert c.client.post(URL, headers=c.panel, content=raw).status_code == 400
