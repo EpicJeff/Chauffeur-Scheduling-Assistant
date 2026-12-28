@@ -1,0 +1,983 @@
+{
+  "id": "foursquare_a",
+  "class": "rectangle",
+  "source": {
+    "kind": "osm",
+    "url": "https://www.openstreetmap.org/way/655700152",
+    "licence": "ODbL 1.0",
+    "licence_url": "https://www.openstreetmap.org/copyright (ODbL 1.0 legal text: https://opendatacommons.org/licenses/odbl/1-0/)",
+    "attribution": "© OpenStreetMap contributors",
+    "era": 1900,
+    "era_source": "Hamilton County, OH Auditor parcel 651-0031-0308-00 (Year Built 1900)",
+    "era_url": "https://wedge1.hcauditor.org/view/re/6510031030800/2025/summary",
+    "note": "The photo and outline show the same house. The year comes from the cited county record. The outline was simplified and squared.",
+    "photo": {
+      "url": "https://www.flickr.com/photos/warrenlemay/49624526736/",
+      "licence": "CC0 1.0",
+      "licence_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "author": "Warren LeMay"
+    }
+  },
+  "footprint": [
+    [
+      0,
+      0
+    ],
+    [
+      35,
+      0
+    ],
+    [
+      35,
+      20
+    ],
+    [
+      36.7,
+      21.7
+    ],
+    [
+      36.7,
+      28.3
+    ],
+    [
+      35,
+      30
+    ],
+    [
+      35,
+      44
+    ],
+    [
+      0,
+      44
+    ]
+  ],
+  "base": 3.8,
+  "wall_footprints": true,
+  "fixed_axes": [
+    "x"
+  ],
+  "elastic": {
+    "y": [
+      [
+        33,
+        39
+      ]
+    ]
+  },
+  "max_stretch": 0.13636,
+  "materials": {
+    "siding": {
+      "id": "brick_buff",
+      "color": "#ffffff"
+    },
+    "trim": {
+      "id": "painted_trim",
+      "color": "#ded8bf"
+    },
+    "fascia": {
+      "id": "painted_trim",
+      "color": "#492f40"
+    },
+    "soffit": {
+      "id": "painted_trim",
+      "color": "#ded8bf"
+    },
+    "roof": {
+      "id": "architectural_shingle",
+      "color": "#3e4045"
+    },
+    "door": {
+      "id": "painted_trim",
+      "color": "#802d2b"
+    }
+  },
+  "levels": [
+    {
+      "id": "main",
+      "outline": [
+        [
+          0,
+          0
+        ],
+        [
+          35,
+          0
+        ],
+        [
+          35,
+          20
+        ],
+        [
+          36.7,
+          21.7
+        ],
+        [
+          36.7,
+          28.3
+        ],
+        [
+          35,
+          30
+        ],
+        [
+          35,
+          44
+        ],
+        [
+          0,
+          44
+        ]
+      ],
+      "elevation": 0,
+      "ceiling": 11.2
+    },
+    {
+      "id": "upper",
+      "outline": [
+        [
+          0,
+          0
+        ],
+        [
+          35,
+          0
+        ],
+        [
+          35,
+          20
+        ],
+        [
+          36.7,
+          21.7
+        ],
+        [
+          36.7,
+          28.3
+        ],
+        [
+          35,
+          30
+        ],
+        [
+          35,
+          44
+        ],
+        [
+          0,
+          44
+        ]
+      ],
+      "elevation": 11.2,
+      "ceiling": 14.1
+    },
+    {
+      "id": "front-dormer",
+      "outline": [
+        [
+          11.6,
+          1.6
+        ],
+        [
+          22.25,
+          1.6
+        ],
+        [
+          22.25,
+          13.4
+        ],
+        [
+          11.6,
+          13.4
+        ]
+      ],
+      "elevation": 24.4,
+      "ceiling": 8.333333,
+      "half": true,
+      "materials": {
+        "siding": {
+          "id": "painted_trim",
+          "color": "#ded8bf"
+        }
+      }
+    }
+  ],
+  "openings": {
+    "main-w0": [
+      {
+        "id": "porch-picture",
+        "kind": "window",
+        "at": 9.7,
+        "width": 4.34,
+        "sill": 2.93,
+        "head": 7.42,
+        "window_type": "fixed"
+      },
+      {
+        "id": "porch-transom",
+        "kind": "window",
+        "at": 9.7,
+        "width": 4.34,
+        "sill": 7.92,
+        "head": 8.52,
+        "window_type": "fixed"
+      },
+      {
+        "id": "front-entry",
+        "kind": "door",
+        "at": 25.7,
+        "width": 3,
+        "sill": 0,
+        "head": 7,
+        "door_style": "half_lite"
+      },
+      {
+        "id": "entry-sidelight-left",
+        "kind": "window",
+        "at": 22.9,
+        "width": 1.95,
+        "sill": 0.33,
+        "head": 7,
+        "window_type": "fixed"
+      },
+      {
+        "id": "entry-sidelight-right",
+        "kind": "window",
+        "at": 28.5,
+        "width": 1.95,
+        "sill": 0.33,
+        "head": 7,
+        "window_type": "fixed"
+      },
+      {
+        "id": "entry-transom",
+        "kind": "window",
+        "at": 25.675,
+        "width": 7.59,
+        "sill": 7.5,
+        "head": 8.42,
+        "window_type": "fixed"
+      }
+    ],
+    "upper-w0": [
+      {
+        "id": "upper-0",
+        "kind": "window",
+        "at": 5.5,
+        "width": 1.4399999999999995,
+        "sill": 2.4800000000000004,
+        "head": 6.170000000000002,
+        "window_type": "double_hung"
+      },
+      {
+        "id": "upper-1",
+        "kind": "window",
+        "at": 9.3,
+        "width": 2.4399999999999995,
+        "sill": 2.4800000000000004,
+        "head": 8.070000000000004,
+        "window_type": "double_hung"
+      },
+      {
+        "id": "upper-2",
+        "kind": "window",
+        "at": 12.95,
+        "width": 1.4399999999999995,
+        "sill": 2.4800000000000004,
+        "head": 6.170000000000002,
+        "window_type": "double_hung"
+      },
+      {
+        "id": "upper-3",
+        "kind": "window",
+        "at": 21.8,
+        "width": 1.4400000000000013,
+        "sill": 2.4800000000000004,
+        "head": 6.170000000000002,
+        "window_type": "double_hung"
+      },
+      {
+        "id": "upper-4",
+        "kind": "window",
+        "at": 25.575,
+        "width": 2.4899999999999984,
+        "sill": 2.4800000000000004,
+        "head": 8.070000000000004,
+        "window_type": "double_hung"
+      },
+      {
+        "id": "upper-5",
+        "kind": "window",
+        "at": 29.35,
+        "width": 1.4399999999999977,
+        "sill": 2.4800000000000004,
+        "head": 6.170000000000002,
+        "window_type": "double_hung"
+      }
+    ],
+    "front-dormer-w0": [
+      {
+        "id": "dormer-0",
+        "kind": "window",
+        "at": 2.3000000000000007,
+        "width": 2.24,
+        "sill": 2.9299999999999997,
+        "head": 5.270000000000003,
+        "window_type": "double_hung"
+      },
+      {
+        "id": "dormer-1",
+        "kind": "window",
+        "at": 5.35,
+        "width": 2.24,
+        "sill": 2.9299999999999997,
+        "head": 5.270000000000003,
+        "window_type": "double_hung"
+      },
+      {
+        "id": "dormer-2",
+        "kind": "window",
+        "at": 8.4,
+        "width": 2.24,
+        "sill": 2.9299999999999997,
+        "head": 5.270000000000003,
+        "window_type": "double_hung"
+      }
+    ],
+    "main-w1": [
+      {
+        "kind": "window",
+        "width": 4.34,
+        "sill": 2.93,
+        "head": 7.42,
+        "window_type": "fixed",
+        "at": 12.25,
+        "id": "derived-main-w1-1",
+        "derived": "rule"
+      }
+    ],
+    "upper-w1": [
+      {
+        "kind": "window",
+        "width": 2.4399999999999995,
+        "sill": 2.4800000000000004,
+        "head": 8.070000000000004,
+        "window_type": "double_hung",
+        "at": 12.25,
+        "id": "derived-upper-w1-1",
+        "derived": "rule"
+      }
+    ],
+    "main-w6": [
+      {
+        "kind": "slider",
+        "at": 11.75,
+        "width": 6,
+        "sill": 0,
+        "head": 6.666666666666667,
+        "panels": 2,
+        "id": "derived-patio-main-w6",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 4.34,
+        "sill": 2.93,
+        "head": 7.42,
+        "window_type": "fixed",
+        "at": 18.16,
+        "id": "derived-main-w6-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 4.34,
+        "sill": 2.93,
+        "head": 7.42,
+        "window_type": "fixed",
+        "at": 28.84,
+        "id": "derived-main-w6-2",
+        "derived": "rule"
+      }
+    ],
+    "main-w7": [
+      {
+        "kind": "window",
+        "width": 4.34,
+        "sill": 2.93,
+        "head": 7.42,
+        "window_type": "fixed",
+        "at": 10.32,
+        "id": "derived-main-w7-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 4.34,
+        "sill": 2.93,
+        "head": 7.42,
+        "window_type": "fixed",
+        "at": 21.0,
+        "id": "derived-main-w7-2",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 4.34,
+        "sill": 2.93,
+        "head": 7.42,
+        "window_type": "fixed",
+        "at": 31.68,
+        "id": "derived-main-w7-3",
+        "derived": "rule"
+      }
+    ],
+    "main-w2": [
+      {
+        "id": "main-bay-window",
+        "kind": "window",
+        "at": 1.202081528,
+        "width": 1.3,
+        "sill": 0.8,
+        "head": 7,
+        "window_type": "double_hung"
+      }
+    ],
+    "upper-w6": [
+      {
+        "kind": "window",
+        "width": 2.4399999999999995,
+        "sill": 2.4800000000000004,
+        "head": 8.070000000000004,
+        "window_type": "double_hung",
+        "at": 18.16,
+        "id": "derived-upper-w6-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.4399999999999995,
+        "sill": 2.4800000000000004,
+        "head": 8.070000000000004,
+        "window_type": "double_hung",
+        "at": 28.84,
+        "id": "derived-upper-w6-2",
+        "derived": "rule"
+      }
+    ],
+    "upper-w7": [
+      {
+        "kind": "window",
+        "width": 2.4399999999999995,
+        "sill": 2.4800000000000004,
+        "head": 8.070000000000004,
+        "window_type": "double_hung",
+        "at": 10.32,
+        "id": "derived-upper-w7-1",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.4399999999999995,
+        "sill": 2.4800000000000004,
+        "head": 8.070000000000004,
+        "window_type": "double_hung",
+        "at": 21.0,
+        "id": "derived-upper-w7-2",
+        "derived": "rule"
+      },
+      {
+        "kind": "window",
+        "width": 2.4399999999999995,
+        "sill": 2.4800000000000004,
+        "head": 8.070000000000004,
+        "window_type": "double_hung",
+        "at": 31.68,
+        "id": "derived-upper-w7-3",
+        "derived": "rule"
+      }
+    ],
+    "upper-w2": [
+      {
+        "id": "upper-bay-window",
+        "kind": "window",
+        "at": 1.202081528,
+        "width": 1.3,
+        "sill": 2.48,
+        "head": 7.8,
+        "window_type": "double_hung"
+      }
+    ],
+    "main-w5": [
+      {
+        "kind": "window",
+        "width": 2.24,
+        "sill": 2.9299999999999997,
+        "head": 5.270000000000003,
+        "window_type": "double_hung",
+        "at": 9.25,
+        "id": "derived-main-w5-1",
+        "derived": "rule"
+      }
+    ],
+    "upper-w5": [
+      {
+        "kind": "window",
+        "width": 2.4399999999999995,
+        "sill": 2.4800000000000004,
+        "head": 8.070000000000004,
+        "window_type": "double_hung",
+        "at": 9.25,
+        "id": "derived-upper-w5-1",
+        "derived": "rule"
+      }
+    ],
+    "main-w3": [
+      {
+        "kind": "window",
+        "width": 2.24,
+        "sill": 2.9299999999999997,
+        "head": 5.270000000000003,
+        "window_type": "double_hung",
+        "at": 3.25,
+        "id": "derived-main-w3-1",
+        "derived": "rule"
+      }
+    ],
+    "upper-w3": [
+      {
+        "kind": "window",
+        "width": 2.4399999999999995,
+        "sill": 2.4800000000000004,
+        "head": 8.070000000000004,
+        "window_type": "double_hung",
+        "at": 3.25,
+        "id": "derived-upper-w3-1",
+        "derived": "rule"
+      }
+    ]
+  },
+  "roof_sections": [
+    {
+      "id": "main-hip",
+      "level": "upper",
+      "kind": "hip",
+      "rect": [
+        0,
+        0,
+        35.1,
+        44
+      ],
+      "plate": 25.3,
+      "pitch": 8,
+      "ridge": "y",
+      "overhang": 2.1,
+      "pitch_source": "photos"
+    },
+    {
+      "id": "porch-hip",
+      "level": "main",
+      "kind": "hip",
+      "rect": [
+        0.3,
+        -9,
+        34.4,
+        9
+      ],
+      "plate": 10.4,
+      "pitch": 2.5,
+      "ridge": "x",
+      "overhang": 1.2,
+      "porch": true,
+      "pitch_source": "photos",
+      "edges": [
+        {},
+        {
+          "overhang_ft": 0.6
+        },
+        {},
+        {
+          "overhang_ft": 0.3
+        }
+      ]
+    },
+    {
+      "id": "front-dormer",
+      "level": "front-dormer",
+      "kind": "hip",
+      "rect": [
+        11.6,
+        1.6,
+        22.25,
+        13.4
+      ],
+      "plate": 32.733333,
+      "pitch": 8,
+      "ridge": "y",
+      "overhang": 1.7,
+      "dormer_of": [
+        0,
+        0,
+        35.1,
+        44
+      ],
+      "roof_group": "front-dormer",
+      "pitch_source": "photos",
+      "materials": {
+        "siding": {
+          "id": "painted_trim",
+          "color": "#ded8bf"
+        }
+      }
+    }
+  ],
+  "porches": [
+    {
+      "id": "front-porch",
+      "level": "main",
+      "floor": -0.25,
+      "polygon": [
+        [
+          0.3,
+          -9
+        ],
+        [
+          34.4,
+          -9
+        ],
+        [
+          34.4,
+          -0.25
+        ],
+        [
+          0.3,
+          -0.25
+        ]
+      ],
+      "columns": [
+        {
+          "at": [
+            0.9,
+            -8.4
+          ],
+          "size": 1
+        },
+        {
+          "at": [
+            2,
+            -8.4
+          ],
+          "size": 1
+        },
+        {
+          "at": [
+            12.3,
+            -8.4
+          ],
+          "size": 1
+        },
+        {
+          "at": [
+            22.65,
+            -8.4
+          ],
+          "size": 1
+        },
+        {
+          "at": [
+            28.6,
+            -8.4
+          ],
+          "size": 1
+        },
+        {
+          "at": [
+            32.9,
+            -8.4
+          ],
+          "size": 1
+        },
+        {
+          "at": [
+            34,
+            -8.4
+          ],
+          "size": 1
+        }
+      ],
+      "stairs": [
+        {
+          "at": [
+            25.625,
+            -9
+          ],
+          "width_ft": 4.9,
+          "riser_in": 7.1,
+          "tread_in": 11,
+          "materials": {
+            "tread": {
+              "id": "patio_concrete",
+              "color": "#99958c"
+            },
+            "riser": {
+              "id": "patio_concrete",
+              "color": "#99958c"
+            }
+          },
+          "rail": {
+            "style": "pickets",
+            "materials": {
+              "rail": {
+                "id": "painted_trim",
+                "color": "#ded8bf"
+              }
+            }
+          }
+        }
+      ],
+      "sides": {
+        "type": "railing",
+        "lower": "pickets",
+        "rail_in": 36.6,
+        "skip": [
+          [
+            17,
+            -0.25
+          ]
+        ],
+        "materials": {
+          "frame": {
+            "id": "painted_trim",
+            "color": "#ded8bf"
+          },
+          "lower": {
+            "id": "painted_trim",
+            "color": "#ded8bf"
+          }
+        }
+      },
+      "materials": {
+        "column": {
+          "id": "painted_trim",
+          "color": "#ded8bf"
+        },
+        "floor": {
+          "id": "patio_concrete",
+          "color": "#99958c"
+        }
+      },
+      "foundation": {
+        "type": "solid",
+        "lip_in": 0,
+        "materials": {
+          "solid": {
+            "id": "patio_concrete",
+            "color": "#99958c"
+          }
+        }
+      }
+    }
+  ],
+  "chimneys": [
+    {
+      "id": "left-chimney",
+      "at": [
+        1.95,
+        9.5
+      ],
+      "size_ft": [
+        1.9,
+        3
+      ],
+      "top_ft": 3,
+      "height": 38,
+      "material": {
+        "id": "brick_buff",
+        "color": "#ffffff"
+      }
+    }
+  ],
+  "foundation": {
+    "mode": "fixed",
+    "offset_ft": 0,
+    "thickness_ft": 3.8,
+    "materials": {
+      "slab": {
+        "id": "painted_trim",
+        "color": "#85817a"
+      }
+    }
+  },
+  "accents": [
+    "#ded8bf",
+    "#492f40",
+    "#802d2b",
+    "#85817a",
+    "#99958c"
+  ],
+  "estimates": [
+    "Rear depth squared to 44 ft; left and rear openings derived by rule.",
+    "Main plate 25.3 ft gives edge 23.9 and peak 36.9667 at 8/12. Cream frieze above brick at 22.3.",
+    "Dormer depth 11.8 ft; plate 32.733333 gives edge31.6, peak36.283333. Rear foot moved .2 ft forward to keep the cheek joint closed.",
+    "Porch hip extends into the main footprint to put its front slope against the wall at 12.275. Its side eaves stop at the side walls (0.3 and 0.6 ft overhang, measured 0.8 to 1.5) so no eave shows along the house sides.",
+    "Curved bow squared into 45 degree facets, 1.7 ft projection and 10 ft along the right wall from y20, wholly under the main eave; its street-side windows are 1.3 ft wide to fit the facet.",
+    "Main roof bearing rectangle reaches x35.1, .1 ft beyond the measured wall, to avoid a float seam at the right dormer cheek/main hip junction at the compressed fit. Wall and windows retain measured dimensions.",
+    "Derived opening derived-patio-main-w6 on main-w6: rule, not photo evidence.",
+    "Derived opening derived-main-w1-1 on main-w1: rule, not photo evidence.",
+    "Derived opening derived-upper-w1-1 on upper-w1: rule, not photo evidence.",
+    "Derived opening derived-main-w3-1 on main-w3: rule, not photo evidence.",
+    "Derived opening derived-upper-w3-1 on upper-w3: rule, not photo evidence.",
+    "Derived opening derived-main-w5-1 on main-w5: rule, not photo evidence.",
+    "Derived opening derived-upper-w5-1 on upper-w5: rule, not photo evidence.",
+    "Derived opening derived-main-w6-1 on main-w6: rule, not photo evidence.",
+    "Derived opening derived-main-w6-2 on main-w6: rule, not photo evidence.",
+    "Derived opening derived-upper-w6-1 on upper-w6: rule, not photo evidence.",
+    "Derived opening derived-upper-w6-2 on upper-w6: rule, not photo evidence.",
+    "Derived opening derived-main-w7-1 on main-w7: rule, not photo evidence.",
+    "Derived opening derived-main-w7-2 on main-w7: rule, not photo evidence.",
+    "Derived opening derived-main-w7-3 on main-w7: rule, not photo evidence.",
+    "Derived opening derived-upper-w7-1 on upper-w7: rule, not photo evidence.",
+    "Derived opening derived-upper-w7-2 on upper-w7: rule, not photo evidence.",
+    "Derived opening derived-upper-w7-3 on upper-w7: rule, not photo evidence."
+  ],
+  "omissions": [
+    "Upper Palladian arches are rectangular; stone columns/lintels and eave modillions omitted.",
+    "Round columns and boxed pedestals omitted: the existing above-deck column generator emits a square prism regardless of base_size/base_height; post_shape=round exists only for below-deck foundation posts. Square 1 ft posts run to the deck.",
+    "Lilac/blue rail caps simplified to cream."
+  ],
+  "wall_faces": {
+    "upper-w0": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#ded8bf"
+      }
+    },
+    "upper-w1": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#ded8bf"
+      }
+    },
+    "upper-w2": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#ded8bf"
+      }
+    },
+    "upper-w3": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#ded8bf"
+      }
+    },
+    "upper-w4": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#ded8bf"
+      }
+    },
+    "upper-w5": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#ded8bf"
+      }
+    },
+    "upper-w6": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#ded8bf"
+      }
+    },
+    "upper-w7": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#ded8bf"
+      }
+    }
+  },
+  "cladding_split": {
+    "upper-w0": {
+      "height_ft": 11.1,
+      "material": {
+        "id": "brick_buff",
+        "color": "#ffffff"
+      }
+    },
+    "upper-w1": {
+      "height_ft": 11.1,
+      "material": {
+        "id": "brick_buff",
+        "color": "#ffffff"
+      }
+    },
+    "upper-w2": {
+      "height_ft": 11.1,
+      "material": {
+        "id": "brick_buff",
+        "color": "#ffffff"
+      }
+    },
+    "upper-w3": {
+      "height_ft": 11.1,
+      "material": {
+        "id": "brick_buff",
+        "color": "#ffffff"
+      }
+    },
+    "upper-w4": {
+      "height_ft": 11.1,
+      "material": {
+        "id": "brick_buff",
+        "color": "#ffffff"
+      }
+    },
+    "upper-w5": {
+      "height_ft": 11.1,
+      "material": {
+        "id": "brick_buff",
+        "color": "#ffffff"
+      }
+    },
+    "upper-w6": {
+      "height_ft": 11.1,
+      "material": {
+        "id": "brick_buff",
+        "color": "#ffffff"
+      }
+    },
+    "upper-w7": {
+      "height_ft": 11.1,
+      "material": {
+        "id": "brick_buff",
+        "color": "#ffffff"
+      }
+    }
+  },
+  "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
+  "gable_openings": [],
+  "derived_openings_skipped": {
+    "main-w4": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
+    "upper-w4": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
+    "front-dormer-w1": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 11.80 ft).",
+    "front-dormer-w2": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 10.65 ft).",
+    "front-dormer-w3": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 11.80 ft)."
+  },
+  "fit_outline": [
+    [
+      0,
+      0
+    ],
+    [
+      36.7,
+      0
+    ],
+    [
+      36.7,
+      44
+    ],
+    [
+      0,
+      44
+    ]
+  ]
+}

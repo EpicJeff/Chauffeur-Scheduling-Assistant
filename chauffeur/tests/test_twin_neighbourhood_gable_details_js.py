@@ -631,6 +631,8 @@ if(failed)process.exitCode=1;
 # Existing traced roof junctions that require a separate retrace. Values are
 # the maximum ridge heights above the other same-storey roofs, in feet.
 FAR_SLOPE_PINS = {
+    # The two wing parts share one ridge and meet at x 7.2: this end is buried by its twin.
+    'farmhouse_a': dict.fromkeys(('authored', 'min', 'max'), {'wing-right/0': 2.1665}),
     'craftsman_a': {fit: {'entry-cross/1': .7542, 'front-cross/1': height}
                    for fit, height in zip(('authored', 'min', 'max'), (4.5625, 5.7878, 3.3372))},
     'neo_traditional_a': dict.fromkeys(('authored', 'min', 'max'), {'main-gable/0': 11}),
@@ -660,8 +662,8 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} gable detail checks passed; {failed} failed')
-    # Bungalow and Tudor: six checks per fit plus the authored aperture survey.
-    assert passed + failed == 716, 'gable detail check count'
+    # Foursquare and farmhouse add the same per-template checks as bungalow and Tudor: six checks per fit plus the authored aperture survey.
+    assert passed + failed == 754, 'gable detail check count'
     return code
 
 

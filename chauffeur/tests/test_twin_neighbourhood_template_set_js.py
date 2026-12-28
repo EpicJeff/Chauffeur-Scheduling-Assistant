@@ -21,6 +21,10 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
+    'farmhouse_a': dict(garage=[], dormers=[], cross=['front-cross'], columns=1, storeys=2,
+                        photo_author='Ian Poellet', roofs=['gable', 'gable', 'gable', 'gable']),
+    'foursquare_a': dict(garage=[], dormers=['front-dormer'], cross=[], columns=7, storeys=3,
+                         photo_author='Warren LeMay', cc0=True, roofs=['hip', 'hip', 'hip']),
     'tudor_revival_a': dict(garage=[], dormers=[], cross=['front-cross', 'entry-cross'],
                            columns=0, storeys=1, photo_author='Ian Poellet', estimated_openings=11,
                            roofs=['gable', 'gable', 'gable', 'gable']),
@@ -115,6 +119,8 @@ EVIDENCE = {
 # Evidenced limits of the authored elastic zones: garage runs and tight front
 # units stay fixed. The independent optimizer below recomputes the safe range.
 STRETCH_EXCEPTIONS = {
+    'farmhouse_a': (.157170903733, 'Only the 8 ft rear depth zone stretches; the crossed front roofs and angled corners stay rigid.'),
+    'foursquare_a': (.136363613636, 'The rear-only 6 ft depth zone collapses beyond this fit; dormer and porch stay rigid.'),
     'tudor_revival_a': (.099999983333,  'Only the rear wing depth zone, source y 42 to 48, stretches; the front roof joins stay rigid.'),
     'bungalow_a': (.11194027985, 'The 6 ft rear-wing depth zone collapses beyond this range; measured front and roof joins stay rigid.'),
     'cape_cod_a': (.1328903322, 'Two 2 ft cuts flank the rigid entry and both dormer/window stacks.'),
@@ -414,6 +420,87 @@ function bungalowProfile(source,body,fit) {
    const top=R.sectionHeight(porch,x,porch.rect[1])-.3;
    for(let z=8.7;z<top;z+=.2)assert.ok(cast([x,porch.rect[1]-2,z],[x,porch.rect[1]+.3,z]).length,'closed porch face '+[x,z]);
   }
+ }finally{material.dispose();}
+}
+
+
+
+function farmhouseProfile(source,body,fit) {
+ const front=body.roof.sections.find(s=>s.id==='front-cross'),wing=body.roof.sections.find(s=>s.id==='wing-left'),right=body.roof.sections.find(s=>s.id==='wing-right');
+ const peak=s=>R.sectionHeight(s,(s.rect[0]+s.rect[2])/2,(s.rect[1]+s.rect[3])/2);
+ assert.ok(peak(front)>=peak(wing)+4,'front ridge at least 4 ft above wing');
+ assert.ok(Math.abs(peak(right)-peak(wing))<.01,'both wing parts share one ridge');
+ // Only the porch part of the wing reaches the street: no skirt across the tall front.
+ for(const s of [wing,right])for(let x=7.6;x<24;x+=.4){
+  const bounds=R.roofBounds(s),x1=bounds[2]-(body.footprint[0][0]-9.7),y=bounds[1]-front.rect[1];
+  assert.ok(x>x1||y>.25,s.id+' roof edge stops before the tall front');
+ }
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide}),meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
+ const point=(x,y,z)=>new THREE.Vector3(x*ft,(z+body.base)*ft,-y*ft);
+ const cast=(a,b)=>{const o=point(...a),d=point(...b).sub(o);return new THREE.Raycaster(o,d.clone().normalize(),0,d.length()).intersectObjects(meshes);};
+ const main=body.levels.find(l=>l.id==='main'),upper=body.levels.find(l=>l.id==='upper');
+ const x0=body.footprint[0][0]-9.7,y0=upper.outline[0][1];
+ try{
+  // The diagonal faces and their soffit must be real geometry, not a square footprint.
+  for(const id of ['main-w1','main-w9']){
+   const w=body.walls.find(w=>w.id===id);assert.ok(w&&w.from[0]!==w.to[0]&&w.from[1]!==w.to[1],id+' cut corner');
+   const x=(w.from[0]+w.to[0])/2,y=(w.from[1]+w.to[1])/2;
+   assert.ok(cast([x,y-.25,8.4],[x,y-.25,9.6]).some(h=>Math.abs(h.point.y/ft-body.base-8.5)<.01&&Math.abs(h.face.normal.y)>.9),'closed overhang soffit '+id);
+  }
+  const door=body.openings.find(o=>o.id==='front-entry'),wall=body.walls.find(w=>w.id===door.wall);
+  for(const u of [-.25,0,.25])for(const v of [.25,.4,.7,.85]){
+   const x=wall.from[0]+door.at+u*door.width,z=door.sill+v*(door.head-door.sill);
+   const [h]=cast([x,y0-48,5.5-body.base],[x,wall.from[1]+.3,z]);
+   assert.ok(h&&['door','glass'].includes(h.object.geometry.userData.slot.slot)&&Math.abs(-h.point.z/ft-wall.from[1])<.5,'glazed entry is visible through porch');
+  }
+  let rays=0;const misses=[];
+  // Analytic front silhouette: left porch backs onto y4.5, upper front y0,
+  // lower left facet y2.4..0. Sample across the roof/wall join from five street views.
+  for(const side of [-30,-22,0,22,30])for(let localX=.06;localX<10;localX+=.19)for(let z=5.03;z<16;z+=.17){
+   if(localX<5.9&&z>15.05)continue;
+   const y=localX<5.9?4.5:z>=9.3?0:localX<9.7?2.4*(9.7-localX)/3.8:0;
+   const target=[x0+localX,y0+y+.28,z],eye=Math.abs(side)===30?.8:5.5-body.base;
+   if(!cast([x0+localX+side,y0-48,eye],target).length)misses.push([localX,z,side]);rays++;
+  }
+  assert.deepEqual(misses.slice(0,10),[],'street silhouette has no slit');
+  // The left rear corner, side on: the wing must cover the rear wall's outer face.
+  let inside=0;
+  const corner=body.walls.find(w=>w.id==='upper-w2').from[1];
+  for(const dy of [-10,10])for(let y=-1.9;y<.2;y+=.07)for(let z=9;z<10.2;z+=.12){
+   const a=[x0-40,corner+y+dy,z],c=[x0-.24,corner+y,z],[h]=cast(a,[2*c[0]-a[0],2*c[1]-a[1],z]);
+   const d=point(...c).sub(point(...a)).normalize();if(h&&h.face.normal.dot(d)>.02)inside++;
+  }
+  assert.ok(inside<=2,'left rear corner is closed: '+inside);
+  console.log('FARMHOUSE_PROFILE '+JSON.stringify({fit,rays,draws:streetBatchDraws(source,body)}));
+ }finally{material.dispose();}
+}
+
+function foursquareProfile(source,body,fit) {
+ const main=body.roof.sections.find(s=>s.id==='main-hip'),dormer=body.roof.sections.find(s=>s.id==='front-dormer'),porch=body.roof.sections.find(s=>s.id==='porch-hip');
+ assert.ok(body.levels.filter(l=>l.id!=='front-dormer').every(l=>l.outline.length===8),'two-storey 45 degree side bay');
+ for(const s of [main,dormer,porch])assert.equal(s.kind,'hip');
+ const peak=s=>R.sectionHeight(s,(s.rect[0]+s.rect[2])/2,(s.rect[1]+s.rect[3])/2);
+ assert.ok(peak(dormer)<peak(main)-.3,'dormer peak below main peak');
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide}),meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
+ const point=(x,y,z)=>new THREE.Vector3(x*ft,(z+body.base)*ft,-y*ft);
+ const cast=(a,b)=>{const o=point(...a),d=point(...b).sub(o);return new THREE.Raycaster(o,d.clone().normalize(),0,d.length()).intersectObjects(meshes);};
+ try{
+  const front=body.walls.find(w=>w.id==='main-w0').from[1];
+  assert.ok(R.sectionHeight(porch,(porch.rect[0]+porch.rect[2])/2,front)<13.3,'porch contact under upper sills');
+  // The hidden rear of the porch hip must not show as an eave along the side walls.
+  const b=R.roofBounds(porch),side=body.walls.filter(w=>w.id==='main-w0')[0];
+  assert.ok(b[0]>=side.from[0]-.25&&b[2]<=side.to[0]+.25,'porch eaves stop at the side walls');
+  for(const o of body.openings.filter(o=>o.wall==='upper-w0'||o.wall==='front-dormer-w0'))windowFromStreet(cast,body,o.id,front-42);
+  const deck=body.porches[0],stair=deck.stairs[0];
+  for(const c of deck.columns)assert.ok(Math.abs(c.at[0]-stair.at[0])>=stair.width_ft/2+c.size/2,'stairs clear every column');
+  let rays=0;const misses=[];
+  // Dense oblique street rays at both cheeks and the foot, including the exact parent intersection.
+  for(const side of [-1,0,1])for(let x=dormer.rect[0]+.06;x<dormer.rect[2];x+=.22)for(let z=26.35;z<31.3;z+=.16){
+   const y=dormer.rect[1],origin=[x+side*22,front-42,5.5-body.base];
+   if(!cast(origin,[x,y+.35,z]).length)misses.push([side,x,y,z]);rays++;
+  }
+  assert.deepEqual(misses.slice(0,8),[],'dormer sides and foot are closed');
+  console.log('FOURSQUARE_PROFILE '+JSON.stringify({fit,rays,draws:streetBatchDraws(source,body)}));
  }finally{material.dispose();}
 }
 
@@ -1174,7 +1261,7 @@ for(const template of input.templates){
   }
   if(evidence.photo_author){
    assert.equal(s.photo.author,evidence.photo_author);
-   assert.match(s.photo.licence,evidence.public_domain?/^Public domain/:/^CC BY(?:-SA)? /);
+   assert.match(s.photo.licence,evidence.cc0?/^CC0 /:evidence.public_domain?/^Public domain/:/^CC BY(?:-SA)? /);
    assert.equal(s.photo.reference_only,undefined);
    assert.ok(b.openings.filter(o=>o.kind==='window').every(o=>o.window_type));
   }
@@ -1367,7 +1454,7 @@ for(const template of input.templates){
       'painted foundation retains its authored asset and colour in the street bake: '+JSON.stringify(slabs));
     }
     // Retain the original inputs to the wall, porch and roof evidence below.
-    if(!['cape_cod_a','dutch_colonial_a','bungalow_a','tudor_revival_a'].includes(label)){
+    if(!['cape_cod_a','dutch_colonial_a','bungalow_a','tudor_revival_a','foursquare_a','farmhouse_a'].includes(label)){
      streetBake.dispose();
      const traced=evidence.entry||/^(mid_century|colonial|ranch|shingle_cottage)_/.test(label);
      bake=await bakeType(traced?{...p,neighbourhoodType:{id:label,own:true}}:p,input.kit,'high');
@@ -1467,6 +1554,8 @@ for(const template of input.templates){
      tudorProfile(bake.source,c,[sx,sy]);
      for(const overhang of [.24,.3,1])await tudorOverhangControl(street,overhang);
     }
+    if(label==='farmhouse_a')farmhouseProfile(bake.source,c,[sx,sy]);
+    if(label==='foursquare_a')foursquareProfile(bake.source,c,[sx,sy]);
     if(label==='bungalow_a')bungalowProfile(bake.source,c,[sx,sy]);
     if(label==='cape_cod_a')capeCodProfile(bake.source,c,[sx,sy]);
     if(label==='dutch_colonial_a')dutchColonialProfile(bake.source,c);
@@ -1674,10 +1763,10 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} template-set checks passed; {failed} failed')
-    # The bungalow and the Tudor each add 36 checks and nine stretched plans.
-    assert passed + failed == 1353, 'template-set check count'
+    # Foursquare and farmhouse each add 36 checks and nine plans: 1353 + 72, 315 + 18.
+    assert passed + failed == 1425, 'template-set check count'
     plans = [plan for report in reports for plan in report['plans']]
-    assert len(plans) == 315, 'stretched plan count'
+    assert len(plans) == 333, 'stretched plan count'
     for p in plans:
         assert normalize(p) == (p, []), p['buildings'][0]['id']
     print(f'ok {len(templates)} authored and {len(plans)} stretched plans preserve all normalized records and ids')

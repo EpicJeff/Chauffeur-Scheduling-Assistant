@@ -120,7 +120,37 @@ await test('a window high above a blank wall leaves its bed alone, a lower one c
  const low=plants(0);assert.ok(low.length&&low.every(p=>p.h<=3),'a sill at 5 ft takes low plants');
  // The same high window comes within reach where the ground climbs to it.
  const height=(x,z)=>.3*(x-160),ground=houseGround(record,height),steep=plants(7,height);
- assert.ok(steep.length);for(const p of steep)assert.ok(height(p.x,p.y)+p.h<=ground+12.250001,'high sill still caps');
+ assert.ok(steep.some(p=>p.x<180&&p.h>=3.5),'low end keeps a full-size plant');
+ const top=steep.filter(p=>p.x>=184.5);assert.ok(top.length,'exercise slope top');
+ assert.ok(top.every(p=>p.h<=3),'none over three feet near top');
+ for(const p of steep)assert.ok(height(p.x,p.y)+p.h<=ground+12.250001,'high sill still caps');
+});
+await test('a shared window just past the wall end still caps grazing foliage',()=>{
+ const outline=[[-20,-10],[20,-10],[20,10],[-20,10]],fit={position:[180,-100],rotation:0,scale:[1,1]};
+ const record={id:'end-window',outline:outline.map(p=>y.yardTransform(p,fit,{})),shrubs:Array(12).fill([0,0,2])};
+ const b={base:0,levels:[{id:'ground',elevation:0,outline},{id:'upper',elevation:5,outline}],walls:[
+  {id:'short',level:'ground',from:[-20,-10],to:[0,-10],thickness:.5,exterior:true},
+  {id:'next',level:'upper',from:[0,-10],to:[20,-10],thickness:.5,exterior:true}],
+  openings:[{id:'just-past',wall:'next',kind:'window',at:.8,width:1.4,sill:0}]};
+ for(const mirror of [false,true]){
+  const fitting={...fit,mirror},layout=y.yardLayout(record,fitting,{},b),bed=layout.walls.find(e=>e.wallId==='short');
+  assert.ok(bed.windows.some(w=>w.shared&&w.at-w.width/2>bed.length),'retain window outside piece end');
+  for(const p of y.yardPlants({record,fit:fitting,type:{},plan:{buildings:[b]},aspects,radiusFt:450}).shrubs){
+   const along=(p.x-bed.a[0])*bed.u[0]+(p.y-bed.a[1])*bed.u[1];
+   for(const w of bed.windows)if(Math.abs(w.at-along)<w.width/2+p.h*.9/2)assert.ok(p.h<=3,'grazing foliage stays low');
+  }
+ }
+});
+await test('narrow-bed fallback keeps full-size plants under a high shared window',()=>{
+ const hash=text=>{let n=2166136261;for(const c of text)n=Math.imul(n^c.charCodeAt(0),16777619);return n>>>0;};
+ const record={id:'narrow-control',outline:ring(-10,0,20,20),shrubs:Array(12).fill([0,0,2])};
+ const solids=[ring(-20,0,40,20),ring(-20,-10,19.8,10),ring(3.4,-10,20,10)];
+ const bed={a:[0,0],b:[2.2,0],u:[1,0],n:[0,-1],length:2.2,thickness:.5,windows:[{shared:true,at:1.1,width:2.2,sill:12}]};
+ const layout={walls:[bed],solids,treeSolids:solids,clearances:[],front:[0,-1]};
+ const plants=y.yardPlants({record,layouts:new Map([[record.id,layout]]),aspects,radiusFt:450}).shrubs;
+ assert.equal(plants.length,1,'narrow gap receives a plant');
+ assert.equal(plants[0].id,hash(record.id+':narrow-bed'),'fallback was exercised');
+ assert.equal(plants[0].h,3.5,'high shared window leaves fallback full size');
 });
 await test('split-level stacked wall windows cap shrubs on eight percent slopes',async()=>{
  const {kits}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));

@@ -5,6 +5,23 @@ const {porchStairFootprint}=await import(file('static/twin/porch_stairs.js'));
 // Photo-evidenced dimensions already below the derive rule at HEAD. These
 // exact named exceptions stay fixed; a newly undersized authored gap fails.
 const cornerExceptions={
+ // Photographed farmhouse corner panes and recessed entry jamb.
+ "farmhouse_a|main-w0|front-picture|start": 1.680000000,
+ "farmhouse_a|main-w0|front-picture|end": 1.980000000,
+ "farmhouse_a|main-w0|front-transom|start": 1.680000000,
+ "farmhouse_a|main-w0|front-transom|end": 1.980000000,
+ "farmhouse_a|main-w1|right-cut-window|start": 1.151909500,
+ "farmhouse_a|main-w1|right-cut-window|end": 1.151909535,
+ "farmhouse_a|main-w9|left-cut-window|start": 1.277220500,
+ "farmhouse_a|main-w9|left-cut-window|end": 1.277220511,
+ "farmhouse_a|main-w7|front-entry|end": 0.650000000,
+ "foursquare_a|main-w2|main-bay-window|start": .552081528,
+ "foursquare_a|main-w2|main-bay-window|end": .552081528,
+ "foursquare_a|upper-w2|upper-bay-window|start": .552081528,
+ "foursquare_a|upper-w2|upper-bay-window|end": .552081528,
+ // Measured foursquare jambs; all front units stay rigid.
+ "foursquare_a|front-dormer-w0|dormer-0|start": 1.180000000,
+ "foursquare_a|front-dormer-w0|dormer-2|end": 1.130000000,
  // Photographed entry jambs and front pair; these stay rigid.
  "tudor_revival_a|main-w2|front-entry|start": 1.95000000,
  "tudor_revival_a|main-w2|entry-window|end": 1.57000000,
@@ -125,6 +142,11 @@ const cornerExceptions={
  "craftsman_c|upper-w2|upper-porch-right|end": 1.45
 };
 const gapExceptions={
+ // Shared casing of the photographed entry and dormer bank.
+ "foursquare_a|main-w0|entry-sidelight-left|front-entry": 0.325000000,
+ "foursquare_a|main-w0|front-entry|entry-sidelight-right": 0.325000000,
+ "foursquare_a|front-dormer-w0|dormer-0|dormer-1": 0.810000000,
+ "foursquare_a|front-dormer-w0|dormer-1|dormer-2": 0.810000000,
  "bungalow_a|front-dormer-w0|dormer-left|dormer-right": .6,
  // The centre entry has a shared casing and narrow sidelights.
  "dutch_colonial_a|main-w0|entry-sidelight-left|front-entry": .56,

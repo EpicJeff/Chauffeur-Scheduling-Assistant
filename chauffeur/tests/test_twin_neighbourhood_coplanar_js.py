@@ -456,8 +456,8 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} coplanar checks passed; {failed} failed')
-    # Bungalow and Tudor: two checks at each of three fits.
-    assert passed + failed == 231, 'coplanar check count'
+    # Foursquare and farmhouse add the same per-template checks as bungalow and Tudor: two checks at each of three fits.
+    assert passed + failed == 243, 'coplanar check count'
     return code
 
 

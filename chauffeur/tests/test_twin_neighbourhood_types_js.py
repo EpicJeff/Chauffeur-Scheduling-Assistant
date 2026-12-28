@@ -200,6 +200,12 @@ regression('street slabs without other accents receive stable per-lot variation'
   assert.deepEqual(selected.accentJitter,kits.get(kit).palette.jitter);
  }
 });
+for(const kit of ['foursquare','farmhouse'])regression(kit+' fitting lot picks its installed photo trace',()=>{
+ const id=kit+'_a',template=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json'));
+ const options={kits,mix:[{kit,weight:1}],templates:new Map([[kit,[template]]]),seed:39};
+ assert.deepEqual(kits.get(kit).templates,[id]);
+ assert.equal(houseTypes([templateLot(id,T.templateFootprint(template))],options).types[0].spec.template,id);
+});
 regression('Tudor outline picks the installed trace',()=>{
  const kit='tudor_revival',id='tudor_revival_a';
  const template=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json'));

@@ -419,6 +419,24 @@ for(const [pieceId,kind,part,bakePart]of [['outer','wall','wall','right'],['oute
 const semantic=extractExterior({root:semanticRoot},semanticPlan,'high');
 assert.equal(sum(semantic),0,'unknown wall body/side roles stay excluded, including exterior owners');
 for(const g of Object.values(semantic))g.dispose();semanticRoot.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});
+// A raised, unsunken brick foundation uses a library material name. Its street
+// role is foundation; that exception must not alter the household allowlist.
+{
+ const root=new THREE.Group(),m=new THREE.MeshBasicMaterial({name:'library-brick'});
+ m.userData.materialId='brick_red';const g=new THREE.BoxGeometry(4,2,4),mesh=new THREE.Mesh(g,m);
+ mesh.userData={kind:'foundation',pieceId:'foundation',buildingId:'b'};root.add(mesh);
+ const household=extractExterior({root},{buildings:[]},'high');
+ assert.equal(sum(household),0,'household exterior bytes remain excluded as before');
+ const street=extractExterior({root},{neighbourhoodType:{id:'raised-brick'},buildings:[]},'high');
+ assert.equal(sum(street),12,'all twelve structural foundation triangles survive');
+ assert.deepEqual(Object.values(street).map(g=>g.userData.slot.slot),['foundation']);
+ // A foundation finish that already has a street role keeps its old slot.
+ m.name='trim';m.userData.materialId='painted_trim';
+ const known=extractExterior({root},{neighbourhoodType:{id:'known-role'},buildings:[]},'high');
+ assert.deepEqual(Object.values(known).map(g=>g.userData.slot.slot),['trim']);
+ for(const result of [household,street,known])for(const part of Object.values(result))part.dispose();g.dispose();m.dispose();
+ console.log('ok raised brick foundation survives only the traced street path');
+}
 const panes=new THREE.Group();for(const id of ['window','door']){const o=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial({name:'pane'}));o.userData={kind:'opening',pieceId:id};panes.add(o);}
 const panesSource=extractExterior({root:panes},{buildings:[{id:'b',openings:[{id:'window',kind:'window'},{id:'door',kind:'door'}]}]},'high');
 assert.deepEqual(Object.values(panesSource)[0].userData.partRanges.map(r=>r.openingId),['window',undefined],'only actual windows may glow, never door glazing');
