@@ -1,0 +1,161 @@
+"""Execute the panel controller in node; time and graphics are deterministic doubles."""
+import subprocess
+import tempfile
+from pathlib import Path
+import sys
+
+SCRIPT = r"""
+import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
+const {createPanelTest, STAGES, createViewerStages, createGpuTimer} = await import(pathToFileURL(process.argv[2]));
+assert.deepEqual(STAGES, ['rest','orbit','orbit-half','empty','no-models','no-plants','room','room-orbit','lamp','rest-again']);
+const flush = async () => { for(let i=0;i<30;i++) await Promise.resolve(); };
+function harness({gap=1000, failStage=null, failures=0, settle=true, lampSettled=true}={}) {
+  let clock=0, entered=[], restored=[], saves=[], calls=0, draws=0, changed=false;
+  const timers=new Map(); let seq=0;
+  const canvas={width:1920,height:1080,listeners:{},addEventListener(n,f){this.listeners[n]=f;},removeEventListener(n){delete this.listeners[n];}};
+  const text={textContent:''};
+  const test=createPanelTest({id:'a'.repeat(32), tier:'baked',gpu:'Test GPU',canvas,text,
+    now:()=>clock, ready:()=>true, settled:()=>settle, lightingState:()=> 'ready',
+    stats:()=>({drawCalls:12,triangles:100,baked:{reflections:{steps:draws,captures:draws},sum:{steps:draws,tilesRebuilt:draws},daylight:{redraws:draws}}}),
+    memory:()=>null, timer:null,
+    setTimer:(f,ms)=>{const id=++seq;timers.set(id,{at:clock+ms,f});return id;},clearTimer:id=>timers.delete(id),
+    save:async data=>{calls++;if(calls<=failures)throw Error('offline');saves.push(structuredClone(data));},
+    enter:(stage,scope)=>{entered.push(stage);changed=true;scope.defer(()=>{changed=false;restored.push(stage);});
+      if(stage===failStage) throw Error('synthetic');
+      return {frame(){draws++;},settled:()=>stage!=='lamp'||lampSettled};}
+  });
+  const tick=async()=>{clock+=gap;for(const [id,t]of [...timers])if(t.at<=clock){timers.delete(id);t.f();}
+    test.beforeFrame(clock);test.beforeDraw();test.afterDraw();test.afterFrame(clock,7);await flush();};
+  return {test,canvas,text,tick,entered,restored,saves,get changed(){return changed;},get clock(){return clock;},get calls(){return calls;}};
+}
+async function finish(h){for(let i=0;i<1300&&!h.test.done;i++) await h.tick();assert.equal(h.test.done,true);}
+let h=harness();await finish(h);
+assert.deepEqual(h.entered,STAGES);assert.deepEqual(h.restored,STAGES);assert.equal(h.changed,false);
+assert.equal(h.saves.at(-1).state,'finished');assert.match(h.text.textContent,/Finished. The numbers are saved/);
+for(const s of h.saves.at(-1).stages){assert.ok(s.frames>=5);assert.ok(s.measure_ms>=5000);assert.equal(s.mean_ms,1000);assert.equal(s.script_ms,7);assert.equal(s.gpu_ms,null);assert.equal(s.memory,null);assert.ok(s.work.reflections.steps>0);}
+assert.equal(h.saves.filter(s=>s.stages.at(-1)?.state==='started').length,10);
+console.log('PASS stage order, measurements, counters and success restore');
+h=harness({failStage:'empty'});await finish(h);assert.equal(h.saves.at(-1).state,'failed');assert.equal(h.changed,false);assert.equal(h.restored.at(-1),'empty');
+console.log('PASS restore after throw');
+h=harness({gap:5000});await finish(h);for(const s of h.saves.at(-1).stages){assert.ok(s.elapsed_ms<=60000);assert.ok(s.frames>=5);assert.equal(s.mean_ms,5000);}
+console.log('PASS five-second frames are bounded');
+h=harness({gap:5000,lampSettled:false});await finish(h);
+const lampLimit=h.saves.at(-1).stages.find(s=>s.stage==='lamp');assert.equal(lampLimit.limited,true);assert.equal(lampLimit.elapsed_ms,60000);assert.equal(lampLimit.settled,false);
+console.log('PASS an unsettled lamp hits its sixty-second ceiling');
+h=harness({failures:2});await finish(h);assert.equal(h.calls,h.saves.length+2);assert.equal(h.saves.at(-1).state,'finished');
+h=harness({failures:10000});await finish(h);assert.deepEqual(h.entered,STAGES);assert.match(h.text.textContent,/could not be saved/);
+console.log('PASS two retries and exhausted saves do not stop stages');
+h=harness();await h.tick();await h.tick();h.canvas.listeners.webglcontextlost({});await flush();
+assert.equal(h.test.done,true);assert.equal(h.saves.at(-1).state,'context-lost');assert.equal(h.saves.at(-1).stage,'rest');assert.equal(h.changed,false);
+console.log('PASS lost context is saved with active stage');
+h=harness({settle:false,gap:5000});while(!h.entered.length)await h.tick();assert.equal(h.saves.at(-1).start_reason,'timeout');assert.ok(h.saves.at(-1).load_ms>=600000);h.test.stop();await flush();
+console.log('PASS ten-minute load deadline');
+// Exercise the real stage adapter, including ephemeral hiding and local lamp restoration.
+class V {constructor(x=0,y=0,z=0){Object.assign(this,{x,y,z});}clone(){return new V(this.x,this.y,this.z);}sub(v){this.x-=v.x;this.y-=v.y;this.z-=v.z;return this;}set(x,y,z){Object.assign(this,{x,y,z});return this;}}
+let ratio=1, nav=[], lampRestored=0, localLamps=0, restores=0;
+const mesh=(data)=>({isMesh:true,visible:true,userData:data,material:{name:'test'},parent:null});
+const imported=mesh({modelLod:true}), plant=mesh({kind:'planting'}), wall=mesh({kind:'wall'});
+const view={plan:{buildings:[{id:'b',rooms:[{id:'small',polygon:[[0,0],[1,0],[1,1],[0,1]]},{id:'large',polygon:[[0,0],[5,0],[5,5],[0,5]]}]}]},
+  controls:{enabled:true,autoRotate:false,target:new V()},camera:{position:new V(10,8,10),lookAt(){}},
+  scene:{traverse(fn){[imported,plant,wall].forEach(fn);}},
+  renderer3:{getPixelRatio:()=>ratio,setPixelRatio:v=>{ratio=v;}},
+  saveView:()=>({state:{view:'ext'}}),restoreView(){restores++;},cancelCameraMotion(){},
+  levels:{go(n){nav.push(n);return true;}},
+  live:{panelTestLamp(room){assert.equal(room.room,'large');localLamps++;return ()=>lampRestored++;}},
+  lightingSettled:()=>true};
+const stages=createViewerStages(view);
+for(const name of STAGES){const clean=[];const s=stages(name,{defer:f=>clean.push(f)});s.frame?.(1000);
+  if(name==='orbit-half')assert.equal(ratio,.5);
+  s.beforeDraw?.();
+  if(name==='empty')assert.ok([imported,plant,wall].every(o=>!o.visible));
+  if(name==='no-models'){assert.equal(imported.visible,false);assert.equal(wall.visible,true);}
+  if(name==='no-plants'){assert.equal(plant.visible,false);assert.equal(wall.visible,true);}
+  s.afterDraw?.();for(const f of clean.reverse())f();assert.equal(ratio,1);assert.ok([imported,plant,wall].every(o=>o.visible));assert.equal(view.controls.enabled,true);
+}
+assert.equal(localLamps,1);assert.equal(lampRestored,1);assert.ok(nav.some(n=>n.room==='large'));assert.equal(restores,10);
+// A combined Baked batch must not silently hide unrelated house geometry.
+const mixed=mesh({snapRanges:[{frameRow:{kind:'model',record:{node:imported}}},{frameRow:{kind:'surface',record:{node:wall}}}]});
+const traverse=view.scene.traverse;view.scene.traverse=fn=>fn(mixed);
+const undo=[];const mixedStage=stages('no-models',{defer:f=>undo.push(f)});
+assert.throws(()=>mixedStage.beforeDraw(),e=>e.code==='visibility-conflict');mixedStage.afterDraw();for(const f of undo.reverse())f();view.scene.traverse=traverse;
+console.log('PASS real adapter room area, render scale, hiding and local lamp');
+// A graphics query reports real nanoseconds only when available and never while disjoint.
+assert.equal(createGpuTimer({getExtension:()=>null}),null);
+let deleted=0,disjoint=false;const gl={QUERY_RESULT_AVAILABLE:1,QUERY_RESULT:2,getExtension:()=>({TIME_ELAPSED_EXT:3,GPU_DISJOINT_EXT:4}),
+ createQuery:()=>({}),beginQuery(){},endQuery(){},getParameter:()=>disjoint,getQueryParameter:(q,k)=>k===1?true:7000000,deleteQuery(){deleted++;}};
+const timer=createGpuTimer(gl);timer.begin();timer.end();assert.deepEqual(timer.read(),[7]);disjoint=true;timer.begin();timer.end();assert.deepEqual(timer.read(),[]);timer.stop();assert.equal(deleted,2);
+console.log('PASS optional graphics timer and disjoint rejection');
+"""
+
+MOUNT_CHECK = r"""
+const panelLoaded = () => loaded.some(url => url.endsWith('/panel_test.js'));
+location.search = '?tier=low';
+const plain = await mount({viewer:true, tier:'low', bake:false});
+assert.equal(plain.panelTest,undefined);assert.equal(panelLoaded(),false);plain.dispose();
+location.search = '?tier=low&paneltest=1';
+const editor = await mount({viewer:true, tier:'low', bake:false}, 'editor-shell');
+assert.equal(editor.panelTest,undefined);assert.equal(panelLoaded(),false);editor.dispose();
+const saved = [];
+const otherFetch = globalThis.fetch;
+globalThis.fetch = async (path, init) => {
+  if (String(path).endsWith('/panel-tests')) {saved.push(JSON.parse(init.body));return Response.json({});}
+  return otherFetch(path,init);
+};
+const tested = await mount({viewer:true, tier:'low', bake:false});
+assert(tested.panelTest);assert(panelLoaded());
+assert.equal(document.querySelector('.twin-panel-test').style.cssText.includes('pointer-events:none'),true);
+const {createViewerStages} = await import(file('static/twin/panel_test.js'));
+const {GLTFLoader} = await import('three/addons/loaders/GLTFLoader.js');
+const glb = Object.values(input.furniture)[0];
+const importedScene = (await new GLTFLoader().parseAsync(Uint8Array.from(Buffer.from(glb,'base64')).buffer,'')).scene;
+importedScene.userData.modelMaterialKey = ['invented-demo-glb'];
+tested.houseRoot.add(importedScene);
+// A real imported GLB mesh is hidden only for its draw, never detached or rebound.
+let imported;
+importedScene.traverse(o=>{if(o.isMesh && o.visible)imported??=o;});
+assert(imported, 'invented house has an imported model');
+const undo=[], stage=createViewerStages(tested)('no-models',{defer:fn=>undo.push(fn)});
+const parent=imported.parent, geometry=imported.geometry;
+stage.beforeDraw();assert.equal(imported.visible,false);stage.afterDraw();
+for(const fn of undo.reverse())fn();
+assert.equal(imported.visible,true);assert.equal(imported.parent,parent);assert.equal(imported.geometry,geometry);
+// Run the entry point and actual animation callback; no browser or graphics context is opened.
+let at=performance.now();const realNow=performance.now;
+Object.defineProperty(performance,'now',{configurable:true,value:()=>at});
+try {
+  for(let i=0;i<200&&!tested.panelTest.done;i++){
+    at+=5000;tested.renderer3.animationLoop();
+    for(let j=0;j<30;j++)await Promise.resolve();
+  }
+  assert.equal(tested.panelTest.done,true);
+  for(let j=0;j<30;j++)await Promise.resolve();
+  assert.equal(saved.at(-1).state,'finished');
+  assert.deepEqual(saved.at(-1).stages.map(s=>s.stage),['rest','orbit','orbit-half','empty','no-models','no-plants','room','room-orbit','lamp','rest-again']);
+  assert(!fetchPaths.some(path=>/control|turn_on|turn_off|toggle/.test(path)));
+} finally {Object.defineProperty(performance,'now',{configurable:true,value:realNow});tested.dispose();}
+console.log('PASS real viewer entry point, lazy import, editor isolation, imported models and local-only requests');
+"""
+
+if __name__ == '__main__':
+    root = Path(__file__).resolve().parents[1]
+    with tempfile.TemporaryDirectory() as tmp:
+        script = Path(tmp) / 'panel.mjs'
+        script.write_text(SCRIPT, encoding='utf-8')
+        result = subprocess.run(['node', str(script), str(root / 'static/twin/panel_test.js')],
+                                capture_output=True, text=True, encoding='utf-8')
+    print(result.stdout + result.stderr)
+    if result.returncode:
+        raise SystemExit(result.returncode)
+    from test_twin_baked_viewer_js import MOUNT
+    from twin_editor_dom import PRELUDE, run_node
+    sys.path.insert(0, str(root))
+    from services.twin_library import kit
+    from tools.demo_seed import demo_plan, demo_furniture_glbs
+    from base64 import b64encode
+    prefix = MOUNT[:MOUNT.index('const importedBaked')]
+    code, output = run_node(PRELUDE + prefix + MOUNT_CHECK, {'root':root.as_posix(), 'plan':demo_plan(),
+        'kit':kit('modern_farmhouse'), 'furniture':{k:b64encode(v).decode('ascii')
+            for k, (_, _, v) in demo_furniture_glbs().items()}}, timeout=180)
+    print(output)
+    raise SystemExit(code)

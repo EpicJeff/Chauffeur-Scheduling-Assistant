@@ -37,8 +37,8 @@ export function mountIdle(view, glance, {enabled = false, timeout = 60000,
   const halt = new AbortController();
   window._chfTwinIdleEnabled = enabled;
   let active = false, saved = null, offset = null, previousEnabled = true, start = 0, timer = null;
-  let next = null, fetched = 0, lastSecond = -1, busy = false, stopped = false, weatherEntity = null;
-  const arm = () => { clearTimeout(timer); if (enabled && !document.hidden && !stopped) timer = setTimeout(enter, timeout); };
+  let next = null, fetched = 0, lastSecond = -1, busy = false, stopped = false, weatherEntity = null, suspended = 0;
+  const arm = () => { clearTimeout(timer); if (enabled && !document.hidden && !stopped && !suspended) timer = setTimeout(enter, timeout); };
   async function fetchHero() {
     if (busy || stopped) return;
     busy = true; fetched = Date.now();
@@ -49,7 +49,7 @@ export function mountIdle(view, glance, {enabled = false, timeout = 60000,
     finally { busy = false; }
   }
   function enter() {
-    if (!enabled || active || stopped || !view.ready || document.hidden) { arm(); return; }
+    if (!enabled || active || stopped || suspended || !view.ready || document.hidden) { arm(); return; }
     saved = view.saveView(); previousEnabled = view.controls.enabled;
     active = true; window._chfTwinIdleActive = true;
     view.controls.enabled = false; view.live?.closeRoom();
@@ -95,6 +95,8 @@ export function mountIdle(view, glance, {enabled = false, timeout = 60000,
   document.addEventListener('visibilitychange', () => { wake(); arm(); }, {signal: halt.signal});
   arm();
   return {frame, active: () => active, wake,
+    suspend() { suspended++; clearTimeout(timer); wake(); let held = true;
+      return () => { if (held) { held = false; suspended--; arm(); } }; },
     configure(value, entity = weatherEntity) { weatherEntity = entity; if (enabled === value) return; enabled = value; window._chfTwinIdleEnabled = enabled; if (!enabled) wake(); arm(); },
     stop() { stopped = true; wake(); window._chfTwinIdleEnabled = false; clearTimeout(timer); halt.abort(); },
   };

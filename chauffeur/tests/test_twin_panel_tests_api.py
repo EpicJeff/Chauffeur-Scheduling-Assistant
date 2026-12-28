@@ -1,0 +1,96 @@
+"""Panel measurements use invented data and the real enforced HTTP routes."""
+import json
+import tempfile
+import traceback
+from pathlib import Path
+from unittest.mock import patch
+
+from test_twin_ha_routes import Ctx
+from services import twin_store
+
+URL = '/api/house/panel-tests'
+
+
+def body(i=1):
+    return {'id': f'{i:032x}', 'tier': 'low', 'gpu': 'Test GPU', 'state': 'running',
+            'stage': 'rest', 'start_reason': 'settled', 'load_ms': 125,
+            'lighting_state': 'baked', 'stages': [{'stage': 'rest', 'state': 'started'}]}
+
+
+def test_validation_and_metadata():
+    with tempfile.TemporaryDirectory() as tmp, patch.object(twin_store, 'DATA_DIR', tmp), Ctx() as c:
+        c.extra['service_local_grace'] = False
+        def post(value):
+            return c.client.post(URL, headers={**c.panel, 'User-Agent': 'PanelTest/1'}, json=value)
+        r = post(body())
+        assert r.status_code == 200, r.text
+        saved = r.json()
+        assert saved['ua'] == 'PanelTest/1' and saved['gpu'] == 'Test GPU'
+        assert saved['server_at'] and saved['created_at'] and saved['app_version']
+        for value in ({**body(), 'id': '../bad'}, {**body(), 'stage': 'unknown'},
+                      {**body(), 'name': 'unwanted'}, {**body(), 'load_ms': True},
+                      {**body(), 'stages': [{'stage': 'empty', 'state': 'completed', 'mean_ms': '5'}]},
+                      {**body(), 'stages': [{'stage': 'empty', 'state': 'completed', 'memory': {'bad': 1}}]},
+                      {**body(), 'stages': [{'stage': 'rest', 'state': 'started'}] * 11}):
+            assert post(value).status_code == 400, value
+        for number in ('NaN', 'Infinity', '-Infinity', '1e999', '1' + '0' * 1000):
+            raw = json.dumps(body()).replace('125', number)
+            assert c.client.post(URL, headers=c.panel, content=raw).status_code == 400
+        assert c.client.post(URL, headers=c.panel, content=b'x' * 65537).status_code == 413
+        assert c.client.post(URL, headers=c.panel, content=b'{').status_code == 400
+        assert len(c.client.get(URL, headers=c.mum).json()) == 1
+
+
+def test_twenty_newest_update_and_atomic_write():
+    from services import twin_panel_tests as store
+    with tempfile.TemporaryDirectory() as tmp, patch.object(twin_store, 'DATA_DIR', tmp), Ctx() as c:
+        for i in range(1, 23):
+            assert c.client.post(URL, headers=c.panel, json=body(i)).status_code == 200
+        runs = c.client.get(URL, headers=c.mum).json()
+        assert len(runs) == 20 and [r['id'] for r in runs] == [f'{i:032x}' for i in range(22, 2, -1)]
+        first = runs[0]
+        update = {**body(22), 'state': 'finished', 'stages': [{'stage': 'rest', 'state': 'completed',
+                  'frames': 5, 'mean_ms': 5000, 'gpu_ms': None, 'memory': None}]}
+        r = c.client.post(URL, headers=c.panel, json=update)
+        assert r.status_code == 200 and r.json()['created_at'] == first['created_at']
+        assert len(c.client.get(URL, headers=c.mum).json()) == 20
+        original = store.runs()
+        with patch.object(Path, 'replace', side_effect=OSError('synthetic write failure')):
+            try:
+                store.save(body(23), ua='Test')
+                assert False, 'expected write failure'
+            except OSError:
+                pass
+        assert store.runs() == original
+        assert not list(Path(tmp).glob('*.tmp'))
+
+
+def test_access():
+    from test_twin_bake_runner_auth import mint
+    from services import auth
+    with tempfile.TemporaryDirectory() as tmp, patch.object(twin_store, 'DATA_DIR', tmp), Ctx() as c:
+        c.extra['service_local_grace'] = False
+        runner = {'X-Runner-Token': mint(c)}
+        assert ('GET', URL) in auth.RUNNER_ROUTES and ('POST', URL) not in auth.RUNNER_ROUTES
+        for headers in (c.mum, c.panel, c.kid):
+            assert c.client.post(URL, headers=headers, json=body()).status_code == 200
+        for headers in (runner, {}):
+            assert c.client.post(URL, headers=headers, json=body()).status_code in (401, 403)
+        for headers in (c.mum, runner):
+            assert c.client.get(URL, headers=headers).status_code == 200
+        for headers in (c.panel, c.kid, {}):
+            assert c.client.get(URL, headers=headers).status_code in (401, 403)
+        assert not c.ha.calls, 'the panel test never actuates a device'
+
+
+if __name__ == '__main__':
+    failed = 0
+    for name, fn in list(globals().items()):
+        if name.startswith('test_'):
+            try:
+                fn()
+                print('PASS', name)
+            except Exception:
+                failed += 1
+                traceback.print_exc()
+    raise SystemExit(bool(failed))

@@ -90,6 +90,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     const use = {...defaults, glowItems, ...modules};
     const lifetime = new AbortController();
     let current, active, target, skyState, liveLamps = [], eveningLamps = [], shown = () => false;
+    let panelLamp = null;
     let topologyDirty = false, lowFallback = false, replacementTurn = true;
     let lost = false, resumeLoad, lastStatus, fallbackReason, presentation = 0, displayed = false, retryTimer, retryAttempts = 0;
 
@@ -290,6 +291,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             }
         }
         for (const [id, lamp] of job.evening) levels.set(id, lamp);
+        if (panelLamp) levels.set(panelLamp.id, {rgb:[255, 180, 100], intensity:panelLamp.intensity});
         let changed = false;
         for (const [id, members] of job.layers) {
             const tints = members.map(member => levels.get(member)).filter(tint => tint?.intensity > 0);
@@ -707,6 +709,26 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         recover,
         stats() { return active?.displayed ? {frame: active.frame.stats(), sum: active.sum.stats(),
             daylight: active.day.stats(), reflections: active.reflections.stats()} : null; },
+        settled: () => Boolean(active && !active.sumWork && !active.dayWork && !active.reflectionWork
+            && active.sum.settled && active.day.settled && active.reflections.settled),
+        // Presentation only. The live list and HA's state are never changed.
+        panelTestLamp(id) {
+            if (!active?.memberLayers.has(id) || panelLamp) return null;
+            const before = active.evening.get(id)?.intensity || liveLamps.find(l => lampBakeId(l) === id)?.intensity || 0;
+            panelLamp = {id, intensity:before > .5 ? .25 : 1};
+            const restore = () => {
+                panelLamp = null; applyLamps(active);
+                if (current !== active) applyLamps(current);
+            };
+            try {
+                applyLamps(active);
+                if (current !== active) applyLamps(current);
+            } catch (error) {
+                try { restore(); } catch { /* Keep the activation error. */ }
+                throw error;
+            }
+            return restore;
+        },
         status() {
             if (active) return {state: active.stale || active.failedLamps.size ? 'partial' : 'ready',
                 key: active.manifest.key, ...(current !== active && {updating: true})};

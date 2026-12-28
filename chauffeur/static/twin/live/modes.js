@@ -422,6 +422,7 @@ export function mountModes(view, live) {
   }
   host?.addEventListener?.('twinrebuilt', onTwinRebuilt);
   host?.addEventListener?.('twinyardrebuilt', onYardRebuilt);
+  let panelLamp = null;
   function update() {
     // Read without copying the house: this runs on every push (review M3).
     const states = live.peek(), stale = live.stale();
@@ -468,6 +469,9 @@ export function mountModes(view, live) {
         if (lamp.screenMaterial) lamp.rgb = screenColour(lamp.screenMaterial, lamp.screenGeometry);
       }
       lamp.palette = (object && (!object.entity || object.fire)) || lamp.emitter?.fire_pit ? undefined : emitted.palette;
+      if (panelLamp?.lamp === lamp) {
+        lamp.intensity = panelLamp.intensity; lamp.rgb = [255, 180, 100];
+      }
       bakedChanged ||= oldIntensity !== lamp.intensity || oldBrightness !== lamp.emitter?.brightness ||
         oldRGB.some((channel, i) => channel !== lamp.rgb[i]);
       for (const material of lamp.objectMaterials || []) {
@@ -490,7 +494,7 @@ export function mountModes(view, live) {
   const fireLights = [], fireTints = new Map();
   const fireId = lamp => lamp.emitter?.fire_effect || lamp.objectSource?.id
     || lamp.emitter?.device_id?.replace(/^object:/,'');
-  const lampShown = lamp => enabled.has('lights') && lamp.intensity > 0 &&
+  const lampShown = lamp => (enabled.has('lights') || panelLamp?.lamp === lamp) && lamp.intensity > 0 &&
     view.groups.levels[`${lamp.marker.building}:${lamp.marker.level}`]?.visible !== false;
   const fireFactor = (lamp, seconds) => {
     const time = lamp.fireEffect?.group?.children?.[0]?.material?.uniforms?.time?.value ?? seconds;
@@ -670,6 +674,24 @@ export function mountModes(view, live) {
     return [...enabled];
   }
   return {
+    panelTestLamp(room) {
+      if (panelLamp) return null;
+      const fresh = new Set(view.bakedViewer?.fresh() || view.bake?.fresh() || []);
+      const lamp = lamps.find(l => l.marker.building === room.building && l.marker.room === room.room
+        && !l.emitter?.fire_effect && !l.emitter?.fire_pit && fresh.has(lampBakeId(l)));
+      if (!lamp) return null;
+      const bakedUndo = view.bakedViewer?.panelTestLamp(lampBakeId(lamp));
+      if (view.bakedViewer && !bakedUndo) return null;
+      const intensity = lamp.intensity, rgb = lamp.rgb;
+      panelLamp = {lamp, intensity:intensity > .5 ? .25 : 1};
+      const restore = () => {
+        panelLamp = null; lamp.intensity = intensity; lamp.rgb = rgb;
+        try { bakedUndo?.(); } finally { revision++; bakedRevision++; lastKey = null; draw(); }
+      };
+      try { update(); }
+      catch (error) { try { restore(); } catch { /* Keep the activation error. */ } throw error; }
+      return restore;
+    },
     setMode(value) {
       setModes(ids.includes(value) ? [value] : ids);
       return modeName(enabled, ids);

@@ -32,6 +32,21 @@ to replace the saved config and restart the task.
 
 After updating Chauffeur, run install.ps1 again so the PC uses the new launcher.
 
+To collect the last 20 panel measurements, newest first, using the saved config:
+
+```powershell
+python "$env:LOCALAPPDATA\ChauffeurBakeRunner\bake_runner.py" --panel-tests
+```
+
+This prints JSON and exits. It neither starts Chrome nor stops the running
+runner's Chrome. The runner credential can read these measurements, not write
+them. On the wall open `/house/twin?tier=baked&paneltest=1` (or `tier=low`).
+The viewer saves before and after each stage, including the active stage if its
+graphics context is lost. A missing room or baked lamp is recorded as skipped.
+Heap memory and GPU timings are null when the browser does not expose them.
+An interrupted run remains at its last saved step; this task does not recover a
+crashed viewer. No real lamp is changed.
+
 Baked lighting also needs Blender 5.3 or newer and a GPU available through
 Cycles OptiX. The installer checks Program Files and asks for the Blender path
 if it cannot find a supported version. Press Enter to skip and keep baking

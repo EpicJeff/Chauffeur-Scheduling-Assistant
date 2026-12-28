@@ -27,6 +27,11 @@ await test('desk defaults off and panel opt-in arms the idle timer',async()=>{
   assert.equal(trigger,undefined);assert.equal(idle.active(),false);
   idle.configure(true);assert.equal(typeof trigger,'function');
 });
+await test('panel measurements suspend idle without changing its preference',()=>{
+  const resume=idle.suspend();trigger();assert.equal(idle.active(),false);
+  idle.configure(true);trigger();assert.equal(idle.active(),false);
+  resume();resume();assert.equal(typeof trigger,'function');
+});
 await test('enter captures orthographic floor camera and moves one bar',async()=>{
   view.levels.go({building:input.plan.buildings[0].id,floor:input.plan.buildings[0].levels[0].id},{immediate:true});view.setTime('day');
   saved=view.saveView();trigger();await Promise.resolve();await Promise.resolve();

@@ -1307,7 +1307,6 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // call; a frame makes five or more (mirror, AO, beauty, transparent, shadow
     // faces) and nothing moves between them. Owner trace 2026-11-20: 13% of the
     // frame. Compute once here; the passes reuse it.
-    scene.updateMatrixWorld();
     const matrixAuto = scene.matrixWorldAutoUpdate;
     const background = scene.background, skyVisible = sky.object.visible;
     const shadowEnabled = renderer3.shadowMap.enabled, cameraLayers = camera.layers.mask;
@@ -1315,6 +1314,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const hiddenDistantGround = [];
     let picture;
     try {
+      view.panelTest?.beforeDraw();
+      scene.updateMatrixWorld();
       scene.matrixWorldAutoUpdate = false;
       neighbourhood?.setWireframe(isWireframe || isClay);
       // Cube skyboxes and eye-centred celestial meshes assume perspective.
@@ -1432,6 +1433,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }
       }
     } finally {
+      view.panelTest?.afterDraw();
       scene.matrixWorldAutoUpdate = matrixAuto;
       if (grassMesh) grassMesh.visible = grassVisible;
       for (const child of hiddenDistantGround) child.visible = true;
@@ -1513,6 +1515,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     }),
     get bakedViewer() { return bakedViewer; },
     lightingStatus,
+    lightingSettled() {
+      if (!view.ready || !firstPictureReady || compiling || rebuildWork || plantsPending || view.yardSettling || view.houseSettling || view.exposureSettling) return false;
+      if (wantsBaked) return ['ready', 'partial'].includes(lightingStatus().state) && bakedViewer?.settled();
+      return !lightingHandover?.pending() && view.live?.lightingReady?.() !== false
+        && !['loading', 'waiting for plants', 'waiting for sign-in', 'waiting for the yard'].includes(lightingStatus().state);
+    },
     get houseRoot() { return twin?.root; },
     // The unattended bake owns the renderer until this view is disposed.
     holdDrawing() {
@@ -3874,6 +3882,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return work.finally(() => { if (rebuildWork === work) rebuildWork = null; });
     },
     dispose() {
+      void view.panelTest?.stop();
       bakedViewer?.dispose();
       runDrag?.live.dispose();runDrag=null;
       pieceVisibility?.restore();
@@ -4476,6 +4485,17 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   if (editor) view.editorCamera = mountEditorCamera(view, el);
   resize();
   try {
+    if (viewer && !editor && search.get('paneltest') === '1') {
+      const {mountPanelTest} = await import('./panel_test.js');
+      view.panelTest = mountPanelTest(el, view, async data => {
+        const halt = new AbortController(), timer = setTimeout(() => halt.abort(), 8000);
+        try {
+          const response = await fetch(base() + 'api/house/panel-tests', {method:'POST',
+            headers:{'Content-Type':'application/json'}, body:JSON.stringify(data), signal:halt.signal});
+          if (!response.ok) throw new Error('Panel test save failed.');
+        } finally { clearTimeout(timer); }
+      });
+    }
     view.plantWatcher = watchPlantSpecies(view, { stream: liveUpdates, required: requiredPlants });
     view.plantMixWatcher = watchPlantMixes(view, { stream: liveUpdates, required: requiredPlants });
     const firstMixes = usesLooks ? plantMixMap() : null;
@@ -4625,7 +4645,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         for (const step of [...view.frameSteps]) step(dt);
       }
       lastFrame = now;
-      const drawn = view.meter ? performance.now() : 0;
+      const drawn = view.meter || view.panelTest ? performance.now() : 0, beforeFrames = drawnFrames;
+      view.panelTest?.beforeFrame(now);
       if (bakedViewer && !rebuildWork && view.ready) {
         camera.updateMatrixWorld();
         const still = !view.cameraTransition && lastBakedCamera.equals(camera.matrixWorld)
@@ -4638,6 +4659,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // render/rebuild/apply calls. One cube after 1.5 seconds of quiet.
       if (view.ready && !rebuildWork) reflections.frame();
       view.meter?.frame(now, performance.now() - drawn);
+      view.panelTest?.afterFrame(now, performance.now() - drawn, drawnFrames > beforeFrames);
       ++fpsFrames;
       if (now - fpsSince >= 500) {
         fps = fpsFrames * 1000 / (now - fpsSince); fpsFrames = 0; fpsSince = now;
@@ -4661,6 +4683,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }
       }
       } catch (error) {
+        if (view.panelTest && !view.panelTest.done) { void view.panelTest.fail(error); return; }
         if (!run) throw error;
         probeRun = null;
         run.reject(error); // runProbe's finally restores the camera, view and controls.
