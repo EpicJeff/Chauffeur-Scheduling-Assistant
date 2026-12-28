@@ -588,6 +588,33 @@ class BridgeTests(unittest.TestCase):
                 connect.assert_called_once()
                 connection.sock.settimeout.assert_called_once_with(60)
 
+
+    def test_exhausted_upload_retries_have_final_messages(self):
+        cases = [
+            (True, 'The PC could not reach the app to upload the baked lighting. Bake again.'),
+            (False, 'The app could not accept the baked lighting upload; bake again.'),
+        ]
+        for refused, message in cases:
+            with self.subTest(refused=refused), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                file = directory / 'test.png'
+                file.write_bytes(b'png')
+                bridge = runner.BakeBridge({'url': 'http://host/', 'token': 'test'}, directory, None,
+                                           retry_pauses=(.001, .001))
+                job = runner.BridgeJob('a' * 16, directory, {})
+                job.status['bakedKey'] = 'd' * 32
+                connection = Mock()
+                if refused:
+                    connection.connect.side_effect = ConnectionRefusedError
+                else:
+                    connection.getresponse.return_value = nullcontext(Mock(status=503))
+                with patch.object(runner, 'HTTPConnection', return_value=connection) as connect:
+                    with self.assertRaises(runner.BridgeError) as raised:
+                        bridge.upload_file(job, file)
+                    self.assertEqual(raised.exception.status, 409)
+                    self.assertEqual(str(raised.exception), message)
+                    self.assertEqual(connect.call_count, len(bridge.retry_pauses) + 1)
+
     def test_idle_limit_counts_authorised_requests(self):
         with self.fake_bridge(page_idle_timeout=10) as (bridge, _, files):
             size = {name: len(data) for name, data in files.items()}
