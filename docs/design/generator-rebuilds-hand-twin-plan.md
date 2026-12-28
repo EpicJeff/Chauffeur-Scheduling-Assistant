@@ -15,6 +15,8 @@ with `--key-dir`; never printed, never copied.
 | 22 | Stacked stairs keep headroom; a porch roof on posts is kept (`services/twin_stairs.py`, `twin_build.py`) | Codex |
 | 23 | A garage door goes on the wall where the drawing shows it (`services/twin_garage_wall.py`) | Codex |
 | 24 | A storey-and-a-half wing gets one roof from the ground floor eave (`services/twin_wing_roofs.py`) | Codex |
+| 25 | Piece 3: facade photo read, sketch and joint solve (`services/twin_facade_photos.py`, read kind `facade_measure`; tests `test_twin_facade_read.py`, `test_twin_facade_photos.py`) | Codex |
+| 26 | Piece 3: apply measured storey heights and openings in the draft step (`services/twin_build.py`), record and replay (`tools/twin_live.py`) | Codex |
 | last | Capabilities entry, version bump, final review, land | EM + review |
 
 ## Task 1: rebuild tool

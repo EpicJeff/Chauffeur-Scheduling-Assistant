@@ -123,6 +123,26 @@ class WingBuildCase(unittest.TestCase):
 
 
 class WingBuildReview(WingBuildCase):
+    def test_uncertain_ridge_builds_one_wing_roof(self):
+        from types import SimpleNamespace
+        import numpy as np
+        from services import twin_roof_photos as photos
+        house = house_with_outlines(rectangle(0, 0, 40, 42), rectangle(0, 8, 40, 34))
+        house['roof']['sections'] = [roof([0, 0, 40, 42], pitch=8)]
+        _attic_sources(house, photo=True, second_photo=True)
+        camera = SimpleNamespace(used=[], rejected=[], residual=0, opening_errors={}, params=np.zeros(7))
+        def uncertain(block, views, messages, notes, **kw):
+            messages.append(photos.MEASUREMENT_TOO_UNCERTAIN)
+            for _, _, _, diag in views:
+                diag['eaves'] = {'front': {'height': 9, 'error': .2}}
+            return None
+        with patch.object(photos, '_roof_camera', return_value=camera), patch.object(photos, '_measure', side_effect=uncertain):
+            published, _, cached = self.publish(house)
+        self.assertTrue(cached['roof_measurements']['unmeasured_spans'])
+        settled = [s for s in published['roof']['sections'] if s.get('state') != 'ghost']
+        self.assertEqual(len(settled), 1, settled)
+        self.assertEqual(settled[0]['plate'], 9)
+
     def test_direct_estimates_respect_upper_openings_and_upper_plate(self):
         for evidence, opening in (('draft', 'eave'), ('photos', 'eave'), ('photos', 'upper plate'),
                                   ('draft', 'gable'), ('photos', 'gable')):

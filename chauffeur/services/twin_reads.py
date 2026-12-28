@@ -14,23 +14,25 @@ from services.twin_roof_derive import pitch_from_evidence, ridge_form
 KINDS = ('sheet_roles', 'outline', 'walls', 'openings', 'rooms', 'registration',
          'roof', 'pitch', 'plot', 'site', 'finishes', 'photo_parts',
          'draft', 'draft_level', 'draft_rooms', 'roof_check', 'photo_map', 'roof_observe', 'heights',
-         'draft_tiles', 'stair_detail', 'porch_measure', 'roof_measure')
+         'draft_tiles', 'stair_detail', 'porch_measure', 'roof_measure', 'facade_measure')
 MAX_OUTPUT = {'sheet_roles': 2048, 'outline': 4096, 'walls': 16384,
               'openings': 16384, 'rooms': 16384, 'registration': 4096,
               'roof': 8192, 'pitch': 2048, 'plot': 8192, 'site': 8192,
               'finishes': 8192, 'photo_parts': 2048,
               'draft': 64000, 'draft_level': 32000, 'draft_rooms': 32000, 'roof_check': 16000,
               'photo_map': 4000, 'roof_observe': 16000, 'heights': 3000,
-              'draft_tiles': 12000, 'stair_detail': 1500, 'porch_measure': 10000, 'roof_measure': 10000}
+              'draft_tiles': 12000, 'stair_detail': 1500, 'porch_measure': 10000, 'roof_measure': 10000,
+              'facade_measure': 10000}
 THINKING = {'draft': 'medium', 'draft_level': 'medium', 'draft_rooms': 'medium', 'roof_check': 'medium',
             'photo_map': 'low', 'roof_observe': 'medium', 'heights': 'low', 'porch_measure': 'medium',
-            'roof_measure': 'medium'}
+            'roof_measure': 'medium', 'facade_measure': 'medium'}
 TIMEOUT = {'draft': 600, 'draft_level': 300, 'draft_rooms': 300, 'roof_check': 240,
            'photo_map': 120, 'roof_observe': 240, 'heights': 120,
-           'draft_tiles': 600, 'stair_detail': 120, 'porch_measure': 300, 'roof_measure': 300}
+           'draft_tiles': 600, 'stair_detail': 120, 'porch_measure': 300, 'roof_measure': 300,
+           'facade_measure': 300}
 OUTPUT_CAP = {'anthropic': 64000, 'openai': 64000, 'gemini': 65536}
 DETAIL_KINDS = ('draft_tiles', 'stair_detail')
-PHOTO_MEASURES = ('porch_measure', 'roof_measure')
+PHOTO_MEASURES = ('porch_measure', 'roof_measure', 'facade_measure')
 PHOTO_BATCH_LIMIT = 8
 ROOF_MEASURE_IMAGE_LIMIT = 1 + 2 * PHOTO_BATCH_LIMIT  # Diagram, clean photos, then overlays.
 DIAGNOSTIC_KINDS = (*DETAIL_KINDS, *PHOTO_MEASURES)
@@ -305,6 +307,41 @@ unsupported with the reason. Omit its rows. Leave photos without a reliable refe
 out of photos, but list their visible unsupported storeys in unsupported.
 Use photos:[] if no measurement is supported. Report pixel marks only for
 measured features. Do not calculate heights.'''
+PROMPTS['facade_measure'] = '''Mark one house in a photo so that its size can be worked out later.
+The first image is a sketch of the drawn outside walls seen from about the
+same side as the photo: wall ids (W) in blue, corner ids (c) in red. Ground
+floor walls are blue, upper floor walls are orange. The sketch has no roofs or
+windows, shows only the drawn doors, and its viewpoint is not exact. The
+second image is the photo. It shows this house, seen from the side named in
+context. Roofs, trees and porches may hide parts of walls.
+
+Points are [x,y] pixels from the top left of the photo at photo_size. Place
+every point as exactly as you can.
+
+First match each wall in the sketch to a wall face in the photo, left to right,
+using the steps forward and back, the upper floor and the doors. Then return
+JSON {walls_matched:[{wall,seen}],corners:[{corner,points}],floors:[{wall,points}],
+eaves:[{wall,points}],openings:[{wall,kind,corners,bay?}]}.
+
+corners: each red corner whose vertical wall edge you can see, on both floors.
+Give two well separated points on that edge, top then bottom. Mark the edge
+of the wall itself, not a downspout beside it or a porch post.
+floors: two points along the sill of a door to the house. Not garage doors,
+porch steps or the ground.
+eaves: for each wall with a level eave above it, on both floors, two points
+along the line where the wall or its top trim board meets the underside of
+the eave. Not the gutter, not a sloping gable edge, not a porch, bay or
+dormer roof.
+openings: every outside window and door on a listed wall, on any floor. A row
+of windows joined in one frame is one opening. Give bottom-left, bottom-right,
+top-right and top-left corners of the outer edge of the frame, without
+shutters or flat trim boards. If a corner is hidden, give null for it. kind is
+window, door or garage. A window high in a gable belongs to the wall under
+that gable. For a window on a bay that sticks out from the wall, give the wall
+behind it and bay:true.
+Leave out anything you cannot see. Do not estimate dimensions.
+Reply with the JSON object only, no text before or after it.'''
+
 PROMPTS['porch_measure'] = '''Mark drawn openings and porch posts in each attached photo.
 Use zero-based photo indices and photo_sizes. All points are [x,y] pixels
 from the top left of that image, at the supplied pixel size.
@@ -1540,6 +1577,14 @@ def _photo_openings(raw, out, size, ids, v, path):
         seen.add(opening['id'])
 
 
+def _parse_facade_measure(answer, v, context):
+    from services.twin_facade_photos import parse_marks
+
+    fragment, problems = parse_marks(answer, context)
+    v.problems.extend(problems)
+    return fragment
+
+
 def _parse_roof_measure(answer, v, context):
     sizes = context.get('photo_sizes', [])
     openings = {row['id'] for row in context.get('openings', [])}
@@ -1851,6 +1896,8 @@ def parse(kind, answer, context=None):
         return _parse_porch_measure(answer, v, context or {}) or {}, v.problems
     if kind == 'roof_measure':
         return _parse_roof_measure(answer, v, context or {}), v.problems
+    if kind == 'facade_measure':
+        return _parse_facade_measure(answer, v, context or {}), v.problems
     if kind in ('draft_tiles', 'stair_detail'):
         return _parse_detail(kind, answer, v, context), v.problems
     if kind in ('photo_map', 'roof_observe'):
@@ -2110,6 +2157,8 @@ def parse(kind, answer, context=None):
 
 
 def _usable(kind, fragment, problems):
+    if kind == 'facade_measure':
+        return all(key in fragment for key in ('corners', 'floors', 'eaves', 'openings'))
     if kind in PHOTO_MEASURES:
         return 'photos' in fragment and 'unsupported' in fragment
     if kind in ('draft_tiles', 'stair_detail'):
@@ -2200,6 +2249,8 @@ def read(kind, images, context, *, run, step, checkpoint_checked=False):
     """Meter every request. A paired draft may check the checkpoint once."""
     if not isinstance(kind, str) or kind not in KINDS:
         return {'error': 'Unknown twin read kind.'}
+    if kind == 'facade_measure' and len(images or []) != 2:
+        return {'error': 'Facade measurement requires one sketch and one photo.'}
     if kind == 'stair_detail' and not images:
         return {'error': 'Stair detail requires drawing crop images.'}
     if kind == 'roof_measure' and len(images or []) > ROOF_MEASURE_IMAGE_LIMIT:
@@ -2300,6 +2351,8 @@ def read_stream(kind, context, images, *, cancel, on_text, run, step, on_reset=N
 
     if not isinstance(kind, str) or kind not in KINDS:
         return {'error': 'Unknown twin read kind.'}
+    if kind == 'facade_measure' and len(images or []) != 2:
+        return {'error': 'Facade measurement requires one sketch and one photo.'}
     if kind == 'stair_detail' and not images:
         return {'error': 'Stair detail requires drawing crop images.'}
     if kind == 'roof_measure' and len(images or []) > ROOF_MEASURE_IMAGE_LIMIT:
