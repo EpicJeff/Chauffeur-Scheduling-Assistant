@@ -704,20 +704,24 @@ def test_migration_separator_is_flagged_with_the_exact_copy():
 
 
 def test_moved_person_wall_and_door_keep_identity():
-    door = {'id': 'door', 'wall': 'p', 'at': 3, 'width': 2, 'sill': 0, 'head': 7, 'kind': 'door'}
-    flat = _flat(_box_walls(30) + [_wall('p', (8, 2), (8, 8))], [], [door])
-    previous, _ = _b().assemble(flat)
-    house = previous['buildings'][0]
-    wall = _by_id(house['walls'])['p']
-    wall['src'] = {'person': True}
-    for jid in wall['joints']:
-        _by_id(house['joints'])[jid]['at'][0] = 12
-    model, _ = _b().assemble(flat, previous)
-    house = model['buildings'][0]
-    check(sorted(w['id'] for w in house['walls']) == ['e', 'n', 'p', 's', 'w'], house['walls'])
-    check(_same_segment(*_ends(house, _by_id(house['walls'])['p']), [12, 2], [12, 8]), house)
-    check(house['openings'][0]['wall'] == 'p' and house['openings'][0].get('state') != 'ghost', house['openings'])
-    check(len(house['proposals']) == 1 and house['proposals'][0]['piece']['id'] == 'p:proposal', house['proposals'])
+    for ends in (((12, 2), (12, 22)), ((8, 5), (8, 25)),
+                 ((8, 6), (8, 22)), ((8, 2), (28, 2))):
+        doors = [dict(id=f'door-{at}', wall='p', at=at, width=2, sill=0, head=7, kind='door')
+                 for at in (4, 14)]
+        flat = _flat(_box_walls(40, 40) + [_wall('p', (8, 2), (8, 22))], [], doors)
+        previous, _ = _b().assemble(flat)
+        house = previous['buildings'][0]
+        wall = _by_id(house['walls'])['p']
+        wall['src'] = {'person': True}
+        for jid, point in zip(wall['joints'], ends):
+            _by_id(house['joints'])[jid]['at'] = list(point)
+        model, _ = _b().assemble(flat, previous)
+        house = model['buildings'][0]
+        check(sorted(w['id'] for w in house['walls']) == ['e', 'n', 'p', 's', 'w'], house['walls'])
+        check(_same_segment(*_ends(house, _by_id(house['walls'])['p']), *ends), house)
+        check([(o['wall'], o['at'], o.get('state', 'settled')) for o in house['openings']] ==
+              [('p', 4, 'settled'), ('p', 14, 'settled')], house['openings'])
+        check(len(house['proposals']) == 1 and house['proposals'][0]['piece']['id'] == 'p:proposal', house['proposals'])
 
 
 def test_person_split_wall_and_opening_do_not_duplicate_on_household_read():

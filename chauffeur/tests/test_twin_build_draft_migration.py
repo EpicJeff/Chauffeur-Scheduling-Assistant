@@ -16,14 +16,14 @@ def test_each_person_piece_matches_only_its_read_geometry():
         'roof': {'sections': [{'id': 'gable', 'rect': [0, 0, 20, 10], 'ridge': 'x'}]}}
     shapes = [
         ('wall', {'level': 'L1', 'from': [0, 0], 'to': [20, 0]}),
-        ('opening', {'wall': 'carrier', 'at': 8, 'width': 2}),
-        ('opening', {'section': 'gable', 'gable': 'front', 'y': 3, 'width': 2}),
+        ('opening', {'kind': 'window', 'wall': 'carrier', 'at': 8, 'width': 2}),
+        ('opening', {'kind': 'window', 'section': 'gable', 'gable': 'front', 'y': 3, 'width': 2}),
         ('room', {'level': 'L1', 'polygon': [[0, 0], [10, 0], [10, 10], [0, 10]]}),
         ('roof', {'rect': [0, 0, 20, 10]}),
         ('porch', {'polygon': [[0, 0], [10, 0], [10, 10], [0, 10]]}),
         ('stair', {'level': 'L1', 'from': [0, 0], 'to': [0, 10]}),
     ]
-    step = {'id': 'draft', 'reread': True}
+    step = {'id': 'draft', 'kind': 'draft', 'reread': True}
     for kind, shape in shapes:
         person = dict(copy.deepcopy(shape), id='mine', src={'person': True})
         person['read_geometry'] = copy.deepcopy(tb._geometry(person, kind, house))
@@ -122,7 +122,7 @@ def test_added_wall_remembers_its_first_read_before_a_later_move():
     engine_tests._fresh()
     house = {'id': 'house', 'openings': []}
     mine = {'id': 'added', 'level': 'L1', 'from': [0, 0], 'to': [10, 0], 'src': {'person': True}}
-    step = {'id': 'draft', 'reread': True}
+    step = {'id': 'draft', 'kind': 'draft', 'reread': True}
     incoming = {'id': 'read', 'level': 'L1', 'from': [0, 0], 'to': [10, 0], 'src': {'step': 'draft'}}
     merged = tb._merge_list([mine], [incoming], 'wall', house, {}, step)
     check(merged[0].get('read_geometry') == {'from': [0, 0], 'to': [10, 0]}, merged)

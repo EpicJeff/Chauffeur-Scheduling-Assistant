@@ -55,6 +55,9 @@ class Reader(ReplayReader):
         elif kind == 'roof_measure':
             self.kinds.append(kind)
             result = {'photos': [], 'unsupported': []}
+        elif kind == 'facade_measure':
+            self.kinds.append(kind)
+            result = {'corners': [], 'floors': [], 'eaves': [], 'openings': []}
         else:
             result = super().__call__(kind, images, context, run=run, step=step)
         twin_cost.record('step:' + kind, [{'model': 'anthropic:claude-sonnet-5-5',
@@ -584,10 +587,20 @@ def scenario_resume_partial_recordings():
     check(len(ordered_keys) > 2, ordered_keys)
     cached = {p.stem: p.read_bytes() for p in (root / 'reads').glob('*.json')}
     check(set(ordered_keys) == set(cached), 'all newly read keys are noted')
+    # Valid completed reads with no measurable evidence must be recorded too.
+    # An incomplete facade stub is a failed read and would rightly be retried.
+    heights = [json.loads(raw)['answer'] for raw in cached.values()
+               if json.loads(raw)['kind'] == 'heights']
+    facades = [json.loads(raw)['answer'] for raw in cached.values()
+               if json.loads(raw)['kind'] == 'facade_measure']
+    check(len(heights) == 3 and all(a['photos'] == [] and 'error' not in a for a in heights), heights)
+    check(len(facades) == 1 and all(a[key] == [] for a in facades
+          for key in ('corners', 'floors', 'eaves', 'openings')), facades)
     def forbidden(*args, **kwargs):
         raise AssertionError('cached resume made a paid read or budget reservation')
     check(run(root, resume=root / 'reads', reader=forbidden, ceiling=forbidden, budget=0) == 0,
           'fully cached resume succeeds at zero budget')
+    check(expected == json.loads(target.read_text())['model'], 'zero-budget resume keeps the complete model')
     missing = ordered_keys[-2:]
     for key in missing:
         (root / 'reads' / f'{key}.json').unlink()
