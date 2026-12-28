@@ -160,6 +160,7 @@ if __name__ == '__main__':
         with patch('narrow_charts.choose_strip', return_value=(.75, 1.)):
             assert trim_narrow_charts(data, groups, solid_tree(data.pos)) == (1, 0)
         assert len(data.pos) == 1, 'keep the taper when its centre texels would be lost'
+        assert data.narrow_refused == 1, 'the bake log counts it'
 
         # Cutting the high-x end of a triangle shortens y. The second-axis
         # midpoint must be recomputed on that result, where it has a face.

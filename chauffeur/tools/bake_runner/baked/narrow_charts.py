@@ -17,6 +17,8 @@ def choose_strip(openness):
     known = [i for i in range(9) if values[i] is not None]
     if not known:
         return 0., 1.
+    # Known limit: a face under a texel deep that is open to two rooms keeps
+    # only the side with more free space.
     peak = max(known, key=values.get)
     best = values[peak]
     if best <= 0:
@@ -102,7 +104,7 @@ def trim_narrow_charts(data, groups, tree):
     additions = []
     replacements = {}
     next_face = len(data.pos)
-    looked = moved = 0
+    looked = moved = refused = 0
     # Equal-area disk samples map to a cosine-weighted hemisphere. No RNG.
     rays = []
     for i in range(8):
@@ -224,10 +226,12 @@ def trim_narrow_charts(data, groups, tree):
                                            positions[:, 2]-positions[:, 0]), axis=1)
             valid = area > 1e-12
             if not valid.any():
+                refused += 1
                 continue
             positions, normals, uv, materials = positions[valid], normals[valid], uv[valid], materials[valid]
             uv = (uv/data.page).astype(data.uv.dtype)*float(data.page)
             if not keeps_centres(data.uv[faces].astype(float)*data.page, uv):
+                refused += 1
                 continue
             size = len(positions)
             new_faces = np.arange(next_face, next_face+size)
@@ -252,4 +256,5 @@ def trim_narrow_charts(data, groups, tree):
             groups[1][chart] = faces
     data.narrow_original_count = getattr(data, 'narrow_original_count', len(data.pos) if not additions else len(data.pos)-added)
     data.narrow_replacements = replacements
+    data.narrow_refused = refused  # a strip was chosen, but the whole face stays
     return looked, moved

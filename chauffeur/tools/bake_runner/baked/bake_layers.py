@@ -389,7 +389,8 @@ class CyclesBake:
                                      data.mat[removed], -1, [])
                 self.casters.append((blocker, None, True, None))
             self.solid = np.pad(self.solid, (0, len(data.pos)-len(self.solid)))
-        progress('expose narrow charts', narrow_started, chartsLookedAt=looked, chartsTrimmed=trimmed)
+        progress('expose narrow charts', narrow_started, chartsLookedAt=looked, chartsTrimmed=trimmed,
+                 chartsKept=getattr(data, 'narrow_refused', 0))
         started = perf_counter()
         self.solid_bvh = tree if keep_solid_tree else None
         geometry = data.point_geometry()
