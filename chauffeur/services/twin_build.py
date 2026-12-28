@@ -27,7 +27,7 @@ from PIL import Image
 from services import (llm, llm_stream, twin_blocks, twin_compose, twin_cost, twin_details, twin_draft, twin_library,
                       twin_garage_wall, twin_joints, twin_place, twin_plan, twin_porch_photos, twin_reads, twin_register,
                       twin_model, twin_model_bridge, twin_model_graph, twin_roof_derive, twin_roof_issues,
-                      twin_roof_photos, twin_stairs, twin_store, twin_wing_roofs,
+                      twin_roof_photos, twin_facade_photos, twin_facade_apply, twin_stairs, twin_store, twin_wing_roofs,
                       twin_stream)
 from services.twin_site_shapes import pieces as site_pieces
 from services.twin_floors import opening_reference
@@ -337,6 +337,7 @@ def remaining_estimate(build_id):
                 if kind == 'draft' and photos:
                     estimate += height_read_estimate(photos)
                     estimate += twin_cost.estimate('porch_measure', min(PHOTO_BATCH_LIMIT, photos))
+                    estimate += min(6, photos) * twin_cost.estimate('facade_measure', 2)
                     estimate += twin_cost.estimate_roof_measure(photos)
                 if kind == 'draft_tiles':
                     estimate = sum(_page_tile_count(row) for row in step['pages'][:1]) * twin_cost.estimate(kind, 2)
@@ -915,10 +916,19 @@ def _deleted(piece, kind, house, build, tombstones=None, *, matched_tombstones=N
             level = next((s.get('level') for s in house['roof']['sections']
                           if s['id'] == piece.get('section')), None)
     src = piece.get('src', {})
+    # Most openings end up owned by a detail read, which names another sheet
+    # than the draft. Deleting one must also hold against the draft's copy,
+    # unless the person kept that copy and removed a double of it. A neighbour
+    # they moved to this place is no copy: its own drawn place decides.
+    detail_deletions = (kind == 'opening' and src.get('step') == 'draft' and not any(
+        o.get('state') != 'ghost' and _matches(piece, o, 'opening', house,
+                                               original=bool(o.get('src', {}).get('person')))
+        for o in (house or {}).get('openings', [])))
     matches = (t for t in (twin_store.tombstones() if tombstones is None else tombstones)
                if (t['kind'] == kind and t['level'] == level
                and (t.get('building') is None or t['building'] == (house or {}).get('id'))
                and ((t['src'].get('sheet') == src.get('sheet') and t['src'].get('page') == src.get('page'))
+                    or (detail_deletions and (t['src'].get('step') or '').startswith(('draft_tiles-', 'draft_rooms-')))
                     or (kind == 'opening' and src.get('step', '').startswith('draft_tiles-')
                         and (t['src'].get('step') or '').startswith('draft')))
                and (_near_geometry(_match_geometry(piece, kind, house),
@@ -985,13 +995,17 @@ def _matches(a, b, kind, house, *, original=False):
     ga = _match_geometry(a, kind, house)
     gb = (_geometry(b, kind, house) if kind == 'wall' and not original
           else _match_geometry(b, kind, house))
-    if original and not (kind == 'roof' and valley_extended(b, b['rect'])):
+    if ((original and not (kind == 'roof' and valley_extended(b, b['rect'])))
+            or (kind == 'opening' and a.get('facade_drawn_geometry'))):
         gb = b.get('read_geometry') or gb
     if kind == 'wall':
         return any(math.dist(ga['from'], x) <= _WALL_TOLERANCE
                    and math.dist(ga['to'], y) <= _WALL_TOLERANCE
                    for x, y in ((gb['from'], gb['to']), (gb['to'], gb['from'])))
     if kind == 'opening':
+        if (not original and not any(p.get('src', {}).get('person') for p in (a,b))
+                and (_facade_measured(a) or _facade_measured(b))):
+            return _facade_opening_distance(a, b, house) is not None
         if 'from' not in ga or 'from' not in gb:
             return False
         if 'wall' in a and 'wall' in b and any(
@@ -1026,7 +1040,53 @@ def _matches(a, b, kind, house, *, original=False):
     return _near_geometry(ga, gb)
 
 
+def _facade_measured(opening):
+    return (not opening.get('src', {}).get('person') and any(opening.get(k) for k in
+            ('facade_place_measured', 'facade_width_measured', 'facade_heights_measured', 'facade_size_measured')))
+
+
+def _facade_opening_distance(a, b, house):
+    if any(p.get('src', {}).get('person') for p in (a,b)):
+        return None
+    if a.get('kind') != b.get('kind') or 'wall' not in a or 'wall' not in b:
+        return None
+    walls = {w['id']:w for w in house['walls']}
+    wa, wb = walls.get(a['wall']), walls.get(b['wall'])
+    if (not wa or not wb or wa['level'] != wb['level'] or not _parallel_opening_walls(wa, wb)
+            or not _opening_heights_overlap(a, b)):
+        return None
+    distances = []
+    for p in (a, b):
+        geometries = [_geometry(p, 'opening', house)]
+        drawn = p.get('facade_drawn_geometry') or (p.get('read_geometry') if p.get('facade_place_measured') else None)
+        if drawn:
+            geometries.append(drawn)
+        distances.append(geometries)
+    fits = []
+    for ga in distances[0]:
+        for gb in distances[1]:
+            if not all('from' in g and 'to' in g for g in (ga,gb)):
+                continue
+            x, y = (_centroid([g['from'],g['to']]) for g in (ga,gb))
+            av = [ga['to'][i]-ga['from'][i] for i in (0,1)]
+            length = math.hypot(*av)
+            if length and abs(av[0]*(y[1]-x[1])-av[1]*(y[0]-x[0])) <= .1*length:
+                d = math.dist(x,y)
+                if d <= min(math.dist(ga['from'],ga['to']), math.dist(gb['from'],gb['to']))/2+1e-6:
+                    fits.append(d)
+    # The photos can move a frame by more than its own width. An observation
+    # between the drawn and the measured place is still that same frame.
+    for moved, seen in (distances, distances[::-1]):
+        if len(moved) == 2 and all('from' in g and 'to' in g for g in (*moved, seen[0])):
+            x, y, p = (_centroid([g['from'], g['to']]) for g in (*moved, seen[0]))
+            if math.dist(x,y) <= 3+1e-9 and math.dist(x, p)+math.dist(p, y) <= math.dist(x, y)+.01:
+                fits.append(min(math.dist(x, p), math.dist(p, y)))
+    return min(fits) if fits else None
+
+
 def _match_geometry(piece, kind, house):
+    if kind == 'opening' and not piece.get('src', {}).get('person') and piece.get('facade_drawn_geometry'):
+        return piece['facade_drawn_geometry']
     if kind == 'roof' and valley_extended(piece, piece['rect']):
         return {'rect': piece['block']}
     if (piece.get('src', {}).get('person') or piece.get('survey_depth') or piece.get('photo_depth')) and piece.get('read_geometry'):
@@ -1132,7 +1192,46 @@ def _merge_list(existing, incoming, kind, house, build, step=None, *, tombstones
         return (kind == 'wall' and step and step['kind'] == 'draft_rooms'
                 and _draft_interior(wall) and not protected(wall))
 
-    for piece in active:
+    facade_pairs = {}
+    facade_pairing = kind == 'opening' and any(_facade_measured(p) for p in (*existing,*active))
+    if facade_pairing:
+        pairs = []
+        def station(p):
+            # Published measured pieces retain the drawing in read_geometry;
+            # fresh measured pieces have not yet consumed facade_drawn_geometry.
+            g = ((None if p.get('src', {}).get('person') else p.get('facade_drawn_geometry'))
+                 or p.get('read_geometry') or _geometry(p, 'opening', house))
+            return _centroid([g['from'],g['to']])
+        for i, piece in enumerate(active):
+            for old in existing:
+                person = any(p.get('src', {}).get('person') for p in (piece,old))
+                measured = not person and (_facade_measured(piece) or _facade_measured(old))
+                distance = _facade_opening_distance(piece, old, house) if measured else None
+                # Everything the photos did not measure keeps the ordinary
+                # rules: gable frames, doors named differently, a person's.
+                # So does a draft read of a measured opening, by its drawing.
+                plain = distance is None and (
+                    not measured and _matches(piece,old,kind,house)
+                    or (person or step and step['kind']=='draft') and _matches(piece,old,kind,house,original=True))
+                if plain:
+                    distance = math.dist(station(piece),station(old))
+                if distance is not None and old.get('state') != 'ghost':
+                    drawn_distance = math.dist(station(piece),station(old))
+                    # The drawn place decides. Photos leave a window's drawn
+                    # place empty, so a person may add another there: it was
+                    # never read, so it only takes a read nobody else claims,
+                    # also when a new read lands nearer to it. It is never
+                    # removed for want of a read.
+                    added = bool(protected(old) and not old.get('read_geometry'))
+                    pairs.append((added, round(drawn_distance, 2), not protected(old), plain, distance,
+                                  tuple(station(old)), tuple(station(piece)), i, old))
+        used = set()
+        for *_, i, old in sorted(pairs, key=lambda p:p[:-2]):
+            identity = old['id']
+            if i not in facade_pairs and identity not in used:
+                facade_pairs[i] = old
+                used.add(identity)
+    for piece_index, piece in enumerate(active):
         correcting = [w for w in replacements if _same_wall_type(w, piece)
                       and _wall_span_on_trace(piece, w, _WALL_TOLERANCE, length(piece)) is not None]
         correction = next((w for w in correcting if w in merged and _rooms_tentative_match(w, piece, house)), None)
@@ -1185,6 +1284,8 @@ def _merge_list(existing, incoming, kind, house, build, step=None, *, tombstones
                             and p.get('src', {}).get('step') != piece.get('src', {}).get('step')
                             and _near_geometry(_geometry(p, kind, house), _geometry(piece, kind, house), kind))
                         or (protected(p) and _matches(piece, p, kind, house, original=True)))), None)
+        if facade_pairing:
+            old = facade_pairs.get(piece_index)
         if old is None and kind == 'wall' and match_original_walls:
             # The previous check may have shifted this read or split it at a
             # newly found T joint. Keep its identity when replaying the read.
@@ -1205,8 +1306,9 @@ def _merge_list(existing, incoming, kind, house, build, step=None, *, tombstones
                         and _matches(piece, p, kind, house, original=True)), None)
         # Keep the extraction geometry when a later hand edit moves a piece.
         # A reread must not duplicate it back at its former location.
-        piece['read_geometry'] = ({'rect': ownership_rect(piece)} if kind == 'roof'
-                                  else _geometry(piece, kind, house))
+        piece['read_geometry'] = (piece.pop('facade_drawn_geometry', None) or
+                                 ({'rect': ownership_rect(piece)} if kind == 'roof'
+                                  else _geometry(piece, kind, house)))
         if old:
             piece['id'] = old['id']
             kept.add(old['id'])
@@ -1226,8 +1328,34 @@ def _merge_list(existing, incoming, kind, house, build, step=None, *, tombstones
                     if key in piece:
                         old[key] = deepcopy(piece[key])
             if not protected(old):
+                if kind == 'opening' and _facade_measured(old) and step:
+                    detail_read = step['kind'] in ('draft_tiles','draft_rooms')
+                    keep_place = old.get('facade_place_measured') and (detail_read or not piece.get('facade_place_measured'))
+                    place_fields = ('wall', 'at', 'read_geometry', 'facade_place_measured') if keep_place else ()
+                    for key in (*place_fields, 'facade_added'):
+                        if key in old:
+                            piece[key] = deepcopy(old[key])
+                    printed = _printed_opening(piece) or piece.get('printed_width') or piece.get('facade_printed_size')
+                    for mark, fields in (('facade_width_measured', ('width',)),
+                                         ('facade_heights_measured', ('sill','head'))):
+                        if ((old.get(mark) or old.get('facade_size_measured')) and not printed
+                                and (detail_read or not piece.get(mark))):
+                            piece[mark] = True
+                            for key in fields:
+                                piece[key] = old[key]
+                        elif printed:
+                            piece.pop(mark, None)
+                    piece.pop('facade_size_measured', None)
+                    wall = next(w for w in house['walls'] if w['id']==piece['wall'])
+                    length = math.dist(wall['from'],wall['to'])
+                    at = max(piece['width']/2, min(length-piece['width']/2,piece['at']))
+                    if piece['width'] <= length and abs(at-piece['at']) <= .5+1e-9:
+                        piece['at'] = at
+                    else:
+                        piece['width'] = old['width']
                 if kind == 'roof':
                     carry_fields(old, piece, overwrite=True)
+                piece.pop('facade_printed_size', None)
                 merged[merged.index(old)] = deepcopy(piece)
                 if kind == 'wall':
                     # A wider read can cover several earlier fragments.
@@ -1243,6 +1371,7 @@ def _merge_list(existing, incoming, kind, house, build, step=None, *, tombstones
             while piece['id'] in used:
                 piece['id'] = f'{kind}:{uuid.uuid4().hex}'
             kept.add(piece['id'])
+            piece.pop('facade_printed_size', None)
             merged.append(deepcopy(piece))
     if replacements:
         # A proposed correction can still be absorbed by another carrier.
@@ -1287,6 +1416,9 @@ def _merge_list(existing, incoming, kind, house, build, step=None, *, tombstones
             kept.update(p['id'] for p in merged if p.get('wall') in retained_wall_parts)
         merged = [p for p in merged if protected(p) or (keep_supports and is_supported(p)) or p['id'] in kept
                   or p.get('src', {}).get('step') not in removed]
+    if kind == 'opening':
+        for p in merged:
+            p.pop('facade_printed_size', None)
     return merged
 
 
@@ -2258,6 +2390,20 @@ def _tile_openings(step, reads, house, notes, traces, perimeter_hosts, remap):
         piece.update(wall=wall_id, at=at, src=_detail_source(read, step), state='settled')
         old = next((o for o in house['openings'] if o.get('wall') == wall_id and o['kind'] == piece['kind']
                     and abs(o['at'] - at) <= min(o['width'], piece['width']) / 2), None)
+        measured_candidates = []
+        for o in house['openings']:
+            carrier = walls.get(o.get('wall'))
+            if (not _facade_measured(o) or o['kind']!=piece['kind'] or not carrier
+                    or carrier['level']!=level or not _parallel_opening_walls(carrier,walls[wall_id])):
+                continue
+            g = o.get('facade_drawn_geometry') or o.get('read_geometry') or _geometry(o,'opening',house)
+            drawn_distance = math.dist(_centroid([g['from'],g['to']]),read['centre'])
+            current = _geometry(o,'opening',house)
+            current_distance = math.dist(_centroid([current['from'],current['to']]),read['centre'])
+            if min(drawn_distance,current_distance) <= min(o['width'],piece['width'])/2+1e-6:
+                measured_candidates.append((drawn_distance,current_distance,o['at'],o))
+        if measured_candidates:
+            old = min(measured_candidates,key=lambda p:p[:3])[-1]
         piece.setdefault('sill', old['sill'] if old else min(3, walls[wall_id]['height'] / 2)
                          if piece['kind'] == 'window' else 0)
         if old:
@@ -2586,6 +2732,7 @@ def _move_photo_opening_heads(building, original, openings, sizes, photos_by_rea
         lid = walls.get(opening.get('wall'))
         window = opening['kind'] == 'window'
         if (lid not in original or 'gable' in opening
+                or opening.get('size_source') == 'photo'
                 or (not window and _printed_door_height(opening))
                 or opening.get('src', {}).get('person')):
             continue
@@ -2658,6 +2805,35 @@ def _height_read_group(votes):
     return rank, {index: value for value, index in best}
 
 
+def _photo_level_elevation(levels, i, original, drawn, chosen_levels, *, use_drawn=True):
+    level = levels[i]
+    lid = level['id']
+    new_elevation = drawn.get((lid, 'elevation')) if use_drawn else None
+    if i and new_elevation is None:
+        below = levels[i - 1]
+        bottom, ceiling = original[below['id']]
+        framing = drawn.get((lid, 'framing'), _DEFAULT_FLOOR_FRAMING_FT)
+        if lid in chosen_levels or below['id'] in chosen_levels or (below['elevation'], below['ceiling']) != (bottom, ceiling):
+            new_elevation = round(below['elevation'] + below['ceiling'] + framing, 2)
+    if new_elevation is not None:
+        level['elevation'] = new_elevation
+
+
+def _photo_height_dependents(building, original):
+    by_id = {l['id']: l for l in building['levels']}
+    for wall in building.get('walls', []):
+        lid = wall['level']
+        if lid in original and abs(wall['height'] - original[lid][1]) <= .01 and not wall.get('src', {}).get('person'):
+            wall['height'] = by_id[lid]['ceiling']
+    for stair in building.get('stairs', []):
+        if stair.get('to_level') or stair['level'] not in original or stair.get('src', {}).get('person'):
+            continue
+        for lid, (old_elevation, _) in original.items():
+            if old_elevation > original[stair['level']][0] and abs(stair['rise_to'] - old_elevation) <= .01:
+                stair['rise_to'] = by_id[lid]['elevation']
+                break
+
+
 def _apply_photo_heights(fragment, photo_read):
     photo_reads = [photo_read] if isinstance(photo_read, dict) else photo_read
     photos_by_read = [reply.get('photos', []) for reply in photo_reads]
@@ -2696,15 +2872,7 @@ def _apply_photo_heights(fragment, photo_read):
         rows = measured.get(lid, [])
         best_rank, group = choices.get(lid, (None, {}))
         # Apply drawn elevations whenever any photo read measured a storey.
-        new_elevation = drawn.get((lid, 'elevation')) if measured else None
-        if i and new_elevation is None:
-            below = levels[i - 1]
-            bottom, ceiling = original[below['id']]
-            framing = drawn.get((lid, 'framing'), _DEFAULT_FLOOR_FRAMING_FT)
-            if group or below['id'] in chosen_levels or (below['elevation'], below['ceiling']) != (bottom, ceiling):
-                new_elevation = round(below['elevation'] + below['ceiling'] + framing, 2)
-        if new_elevation is not None:
-            level['elevation'] = new_elevation
+        _photo_level_elevation(levels, i, original, drawn, chosen_levels, use_drawn=bool(measured))
 
         raw = snapped = None
         notes = []
@@ -2739,18 +2907,7 @@ def _apply_photo_heights(fragment, photo_read):
     lowest_group = choices.get(levels[0]['id'], (None, {}))[1] if levels else {}
     label_reads = [photos_by_read[index] for index in lowest_group] if lowest_group else photos_by_read
     _move_photo_opening_heads(building, original, openings, sizes, label_reads)
-    by_id = {l['id']: l for l in levels}
-    for wall in building.get('walls', []):
-        lid = wall['level']
-        if lid in original and abs(wall['height'] - original[lid][1]) <= .01:
-            wall['height'] = by_id[lid]['ceiling']
-    for stair in building.get('stairs', []):
-        if stair.get('to_level') or stair['level'] not in original:
-            continue
-        for lid, (old_elevation, _) in original.items():
-            if old_elevation > original[stair['level']][0] and abs(stair['rise_to'] - old_elevation) <= .01:
-                stair['rise_to'] = by_id[lid]['elevation']
-                break
+    _photo_height_dependents(building, original)
 
 
 # Stair ends read from drawings can be off by about half a foot. Allow 8 in
@@ -2946,7 +3103,10 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
     """The read already uses building feet. Merge identities before references."""
     draft = deepcopy(fragment.get('building', {}) if step['kind'] == 'draft' else fragment)
     # Keep scale-selection metadata in the cached fragment, outside house pieces.
+    facade_active = any(_facade_measured(o) for o in house.get('openings', []))
     for opening in draft.get('openings', []):
+        if facade_active and _printed_opening(opening):
+            opening['facade_printed_size'] = True
         if step['kind'] == 'draft' and opening.get('kind') == 'garage' and opening.get('size_source') == 'tag':
             # The rooms step can adjust a garage width later. Keep the fact
             # that this width came from the drawing after discarding the tag.
@@ -3005,8 +3165,13 @@ def _merge_draft(build, step, fragment, house, *, tombstones=None, notes=None, p
                 notes.append('Height evidence: ' + json.dumps(evidence, ensure_ascii=False, allow_nan=False))
 
     def pieces(key, kind, values=None):
-        return [_piece(build, step, kind, i, **{'state': 'settled', **{k: v for k, v in p.items() if k != 'id'}})
-                for i, p in enumerate(draft.get(key, []) if values is None else values)]
+        result = []
+        for i, p in enumerate(draft.get(key, []) if values is None else values):
+            piece = _piece(build, step, kind, i, **{'state': 'settled', **{k: v for k, v in p.items() if k != 'id'}})
+            if kind == 'opening' and p.get('id', '').startswith('facade-window:'):
+                piece['id'] = p['id']
+            result.append(piece)
+        return result
 
     # A roof-only historical answer can retire this step's old walls below.
     # Their lines still locate its attachment; they never re-enter the house.
@@ -3605,6 +3770,7 @@ def _start_draft_heartbeat(build, step, ticket, context, finished, mode, *, star
                     name = context['building']['name']
                     text = ('Checking the roofs against the photos, ' if mode == 'roof_observe'
                             else 'Measuring storey heights from photos, ' if mode == 'heights'
+                            else 'Measuring storey heights and windows from photos, ' if mode == 'facade_measure'
                             else 'Measuring porches from photos, ' if mode == 'porch_measure'
                             else 'Measuring roofs from photos, ' if mode == 'roof_measure'
                             else f'Reading the rooms of the {name} drawings, ' if step['kind'] == 'draft_rooms'
@@ -4365,7 +4531,8 @@ def _estimated_roof_spans(blocks, observations, evidence, choices, protected, me
         roofs, _ = twin_roof_derive.derive_roof([span], obs, plans, [])
         section = roofs[0]
         if (section['kind'] in ('gable', 'hip') and twin_wing_roofs.clears(section, members, floors)
-                and not any(twin_wing_roofs.opening_above(section, b, house, floors) for b in upper)):
+                and not any(twin_wing_roofs.opening_above(section, b, house, floors) for b in upper)
+                and not twin_roof_photos.contradicts_span(span, members, measurements, floors, section=section)):
             yield {**span, 'wing_profile': twin_wing_roofs.profile(section),
                    'wing_flag': twin_wing_roofs.PHOTO_FLAG}
 
@@ -4538,6 +4705,27 @@ def _roof_measure_images(diagram, photos, overlays, indices):
     return images, indices[:count]
 
 
+def _facade_protected(house, tombstones):
+    """Snapshot hand ownership before the provisional merge assigns read ids."""
+    levels = {l['id']: deepcopy(l) for l in house.get('levels', []) if l.get('src', {}).get('person')}
+    walls = {w['id']: w for w in house.get('walls', [])}
+    openings = []
+    for o in house.get('openings', []):
+        w = walls.get(o.get('wall'))
+        if w and o.get('src', {}).get('person'):
+            geometry = [_geometry(o, 'opening', house)]
+            if o.get('read_geometry'):
+                geometry.append(deepcopy(o['read_geometry']))
+            openings.append({'id': o['id'], 'kind': o['kind'], 'level': w['level'], 'geometry': geometry,
+                             **({'wall_geometry': deepcopy(w['read_geometry'])} if w.get('read_geometry') else {})})
+    for stone in tombstones:
+        if stone['kind']=='opening' and stone.get('building') in (None, house.get('id')):
+            openings.append({'kind': stone.get('opening_kind', 'window'), 'deleted': True,
+                             'level': stone['level'], 'geometry': [deepcopy(stone['geometry']),
+                             deepcopy(stone.get('read_geometry') or stone['geometry'])]})
+    return {'levels': levels, 'openings': openings}
+
+
 def _read_roof_blocks(build, step, reader, ticket, result):
     """Cache paid observations separately; publish only the complete derived roof."""
     context = result['context']
@@ -4552,6 +4740,9 @@ def _read_roof_blocks(build, step, reader, ticket, result):
         draft.update(deepcopy(progress['source_geometry']))
     else:
         progress['source_geometry'] = {key: deepcopy(draft[key]) for key in geometry_fields if key in draft}
+    if 'facade_source' in progress:
+        twin_facade_apply.restore(result['fragment'], progress['facade_source'])
+        result['fragment'].pop('_facade_source', None)
     progress.pop('derive_error', None)
     covered = []
     result['roof_blocks_pending'] = True
@@ -4666,6 +4857,10 @@ def _read_roof_blocks(build, step, reader, ticket, result):
                         progress.pop('roof_contract', None)
                     result['fragment'] = updated
                     draft = updated['building']
+                    if 'facade_source' in progress:
+                        updated.pop('_facade_source', None)
+                        progress['facade_source'] = twin_facade_apply.source(updated)
+                        progress.pop('facade_contract', None)
                     if 'openings' in draft:
                         # Roof retries restore this geometry before remapping gable attachments.
                         progress['source_geometry']['openings'] = deepcopy(draft['openings'])
@@ -4682,22 +4877,39 @@ def _read_roof_blocks(build, step, reader, ticket, result):
             if _cache_result(build, step, ticket, result) is None:
                 return None
 
-        plan = _base(twin_store.current(), build)
-        house = _house(plan, build)
-        previous_roofs = list(house['roof']['sections'])
-        _migrate_crop_draft(house, draft, step, [], [])
-        _merge_draft(build, step, result['fragment'], house, materials=plan.get('materials', {}))
-        normalized, _ = twin_plan.normalize({'units': 'ft', 'buildings': [house]})
-        house = normalized['buildings'][0]
-        twin_joints.snap(house)
-        _check_draft(house)
-        blocks = twin_blocks.blocks(house)
-        _, remap = _draft_levels(result['fragment'], _draft_pages(build))
-        plates = {remap.get(lid, lid): value for (lid, field), value in _drawn_heights(result['fragment']).items()
-                  if field == 'plate'}
-        for block in blocks:
-            if block['level'] in plates:
-                block['plate'] = plates[block['level']]
+        with twin_store.LIFECYCLE, _LOCK:
+            current = deepcopy(twin_store.current())
+            stones = deepcopy(twin_store.tombstones())
+        original_house = _house(_base(current, build), build)
+        protected_house, protected_stones = deepcopy(original_house), deepcopy(stones)
+        _migrate_crop_draft(protected_house, draft, step, protected_stones, [])
+        facade_protected = _facade_protected(protected_house, protected_stones)
+        _, facade_levels = _draft_levels(result['fragment'], _draft_pages(build))
+        inverse_levels = {value:key for key,value in facade_levels.items()}
+        facade_protected['levels'] = {inverse_levels.get(k,k):v for k,v in facade_protected['levels'].items()}
+        for opening in facade_protected['openings']:
+            opening['level'] = inverse_levels.get(opening['level'], opening['level'])
+        previous_roofs = list(protected_house['roof']['sections'])
+
+        def rebuild_geometry():
+            plan = _base(deepcopy(current), build)
+            house = _house(plan, build)
+            _migrate_crop_draft(house, draft, step, [], [])
+            _merge_draft(build, step, result['fragment'], house, tombstones=stones, materials=plan.get('materials', {}))
+            normalized, _ = twin_plan.normalize({'units': 'ft', 'buildings': [house]})
+            house = normalized['buildings'][0]
+            twin_joints.snap(house)
+            _check_draft(house)
+            blocks = twin_blocks.blocks(house)
+            _, remap = _draft_levels(result['fragment'], _draft_pages(build))
+            plates = {remap.get(lid, lid): value for (lid, field), value in _drawn_heights(result['fragment']).items()
+                      if field == 'plate'}
+            for block in blocks:
+                if block['level'] in plates:
+                    block['plate'] = plates[block['level']]
+            return house, blocks, remap
+
+        house, blocks, remap = rebuild_geometry()
         read_context = {'building': deepcopy(context['building']), 'blocks': blocks}
         diagram = ({'mime': 'image/png', 'b64': base64.b64encode(
             twin_blocks.block_diagram(house, blocks)).decode('ascii')} if photos else None)
@@ -4728,6 +4940,98 @@ def _read_roof_blocks(build, step, reader, ticket, result):
         except Exception as exc:
             progress['error'] = str(exc)
             observations = {}
+
+        facade_indices = [j for j in _roof_photo_selection(progress['maps'])
+                          if j < len(photos) and progress['maps'][j]['fragment'].get('from_side') in twin_facade_photos._ANGLES
+                          and progress['maps'][j]['fragment'].get('blocks')][:6]
+        if facade_indices:
+            geometry = twin_facade_photos.contexts(draft)
+            if geometry['walls']:
+                if progress.get('facade_read_contract') != twin_facade_photos.FACADE_CONTRACT:
+                    for key in ('facade_reads', 'facade_solve', 'facade_contract', 'facade_flags'):
+                        progress.pop(key, None)
+                    progress['facade_read_contract'] = twin_facade_photos.FACADE_CONTRACT
+                progress.setdefault('facade_source', twin_facade_apply.source(result['fragment']))
+                replies = progress.setdefault('facade_reads', {})
+                for index in facade_indices:
+                    if str(index) in replies:
+                        continue
+                    side = progress['maps'][index]['fragment']['from_side']
+                    try:
+                        png, visible, corners = twin_facade_photos.sketch(geometry, side)
+                        if not visible:
+                            reply = {'skipped': True}
+                        else:
+                            with Image.open(BytesIO(base64.b64decode(photos[index]['b64']))) as raster:
+                                size = list(raster.size)
+                            reply = read('facade_measure', [{'mime':'image/png', 'b64':base64.b64encode(png).decode('ascii')}, photos[index]], {
+                                'building': read_context['building'], 'photo': index, 'side': side, 'photo_size': size,
+                                'walls': [{k:w[k] for k in ('id','level','from','to')} for w in geometry['walls'] if w['id'] in visible],
+                                'corners': corners})
+                            if reply is None:
+                                return None
+                            if not reply.get('skipped'):
+                                reply.update(photo=index, side=side, size=size)
+                        replies[str(index)] = reply
+                    except (twin_cost.CheckpointReached, twin_reads.Cancelled):
+                        raise
+                    except Exception as exc:
+                        replies[str(index)] = {'error': photo_error(exc)}
+                        log_photo_failure(f'Facade photo {index+1} could not be measured.', exc)
+                    if _cache_result(build, step, ticket, result) is None:
+                        return None
+                usable = [dict(photo=r['photo'], side=r['side'], size=r['size'], marks=r['fragment'])
+                          for _, r in sorted(replies.items()) if 'fragment' in r]
+                failed = any('error' in r for r in replies.values())
+                if not usable and failed:
+                    result['facade_measure_pending'] = True
+                    # Only failed photos are retried. Completed/skipped reads survive.
+                    progress['facade_reads'] = {k:r for k,r in replies.items() if 'error' not in r}
+                else:
+                    result.pop('facade_measure_pending', None)
+                    if usable:
+                        with twin_store.LIFECYCLE, _LOCK:
+                            if not _live(build, ticket):
+                                return None
+                        try:
+                            def check_facade_live():
+                                with twin_store.LIFECYCLE, _LOCK:
+                                    if not _live(build, ticket):
+                                        raise twin_reads.Cancelled('Facade measurement stopped.')
+                                twin_cost.require_clear()
+                            finished = threading.Event()
+                            pulse = _start_draft_heartbeat(build, step, ticket, context, finished, 'facade_measure')
+                            try:
+                                solved = twin_facade_photos.solve(geometry, usable, check_live=check_facade_live)
+                            finally:
+                                finished.set()
+                                pulse.join(timeout=1)
+                            progress['facade_solve'] = solved
+                            solved_with_marks = {**solved, 'reads':usable}
+                            progress['facade_flags'] = twin_facade_apply.apply(result['fragment'], geometry, solved_with_marks,
+                                                                             protected=facade_protected)
+                            result['fragment'].pop('_facade_source', None)
+                            updated_house, updated_blocks, updated_remap = rebuild_geometry()
+                            identity = lambda rows: [(b['id'], b['level'], b['rect']) for b in rows]
+                            if identity(updated_blocks) != identity(blocks):
+                                twin_facade_apply.restore(result['fragment'], progress['facade_source'])
+                                progress['facade_flags'] = []
+                                log_photo_failure('Facade measurements changed roof block footprints; kept draft geometry.', '')
+                            else:
+                                house, blocks = updated_house, updated_blocks
+                                remap = updated_remap
+                                read_context['blocks'] = blocks
+                                progress['source_geometry']['openings'] = deepcopy(draft.get('openings', []))
+                        except (twin_cost.CheckpointReached, twin_reads.Cancelled):
+                            raise
+                        except Exception as exc:
+                            twin_facade_apply.restore(result['fragment'], progress['facade_source'])
+                            progress['facade_flags'] = []
+                            log_photo_failure('Facade measurements could not be applied; kept draft geometry.', exc)
+                    progress['facade_contract'] = twin_facade_photos.FACADE_CONTRACT
+                result['fragment'].pop('_facade_source', None)
+                if _cache_result(build, step, ticket, result) is None:
+                    return None
 
         if photos and progress.get('porch_contract') != twin_porch_photos.PORCH_CONTRACT:
             progress.pop('porch_measurements', None)
@@ -5148,8 +5452,11 @@ def _obtain(build, step, reader, ticket):
         roof_contract = result.get('roof_blocks', {}).get('roof_contract')
         stale_roof = (step['kind'] == 'draft' and build['inputs'].get('photos')
                       and roof_contract is not None and roof_contract != twin_roof_photos.ROOF_CONTRACT)
-        if stale_roof or any(result.get(key) for key in ('roof_blocks_pending', 'roof_check_pending',
-                                                        'porch_measure_pending', 'roof_measure_pending')):
+        facade_contract = result.get('roof_blocks', {}).get('facade_contract')
+        stale_facade = (step['kind'] == 'draft' and build['inputs'].get('photos')
+                        and facade_contract is not None and facade_contract != twin_facade_photos.FACADE_CONTRACT)
+        if stale_roof or stale_facade or any(result.get(key) for key in ('roof_blocks_pending', 'roof_check_pending',
+                                                        'porch_measure_pending', 'facade_measure_pending', 'roof_measure_pending')):
             return _read_roof_blocks(build, step, reader, ticket, result)
         if result.get('fallback_pending'):
             progress = result
@@ -5184,6 +5491,7 @@ def _obtain(build, step, reader, ticket):
                                     + (twin_cost.estimate('roof_observe', 1 + min(PHOTO_BATCH_LIMIT, photos))
                                         + height_read_estimate(photos)
                                         + twin_cost.estimate('porch_measure', min(PHOTO_BATCH_LIMIT, photos))
+                                        + min(6, photos) * twin_cost.estimate('facade_measure', 2)
                                         + twin_cost.estimate_roof_measure(photos)
                                         if photos else 0))
                 _save(build)
@@ -5727,6 +6035,7 @@ def _apply_drawn_walls(house, build, step, records, *, matched_wall_tombstones=(
             candidate, level, sheets, deleted=deleted_garage, valid=valid_garage,
             geometry=lambda door: _geometry(door, 'opening', candidate)):
         vacated_garages.extend(vacated)
+    twin_facade_apply.settle_flags(candidate)
     report['vacated_garages'] = vacated_garages
     old_ids = {wall['id'] for wall in house['walls']}
     report['split'] = any('~' in wall['id'] and wall['id'] not in old_ids for wall in candidate['walls'])
@@ -5934,7 +6243,7 @@ def _settle(build, step, result, decision=None):
         level = next((l for l in (house or {}).get('levels', []) if l['id'] == step['level']), None)
         reg = twin_store.registration(step['source'], step['page'], step['level']) if crop else None
         if kind in ('draft', 'shell'):
-            house['flags'] = [flag for flag in house.get('flags', []) if flag.get('source') != 'porch photos']
+            house['flags'] = [flag for flag in house.get('flags', []) if flag.get('source') not in ('porch photos', 'facade photos')]
         if kind in ('draft', 'draft_rooms'):
             incoming = fragment
             if kind == 'draft':
@@ -5947,6 +6256,11 @@ def _settle(build, step, result, decision=None):
                          materials=plan.get('materials', {}),
                          match_original_walls=matched_wall_tombstones is not None,
                          matched_wall_tombstones=matched_wall_tombstones)
+            if kind == 'draft':
+                _, level_ids = _draft_levels(incoming, _draft_pages(build))
+                house.setdefault('flags', []).extend({**deepcopy(flag), 'level': level_ids.get(flag['level'], flag['level'])}
+                                                     for flag in roof_blocks.get('facade_flags', []))
+            twin_facade_apply.settle_flags(house)
             if (kind == 'draft' and not any(s['kind'] == 'fit' for s in build['steps'])
                     and any(p.get('photo_measure') for p in twin_plan.porches(house))):
                 notes.extend(twin_place.apply_survey(house, {}, {}))

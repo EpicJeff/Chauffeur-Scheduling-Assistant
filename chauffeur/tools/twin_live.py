@@ -3,6 +3,9 @@
 Offline callers can supply a reader and a per-kind ceiling. Build replays
 never call a model. No model request is made at import time.
 """
+import os
+# Small solve matrices: many BLAS threads made solves about three times slower.
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
 import argparse
 import contextlib
 import hashlib
@@ -474,6 +477,8 @@ class _BuildReader:
 
     def _key(self, kind, context, step, *, height_read=None):
         building = (context.get('building') or context.get('part') or {}).get('id', 'lot')
+        if kind == 'facade_measure':
+            return re.sub(r'[^A-Za-z0-9_.-]', '-', f"{building}-{kind}-{context.get('photo', 0)}")
         if kind in self.reads.PHOTO_MEASURES:
             return re.sub(r'[^A-Za-z0-9_.-]', '-', f'{building}-{kind}')
         stem = re.sub(r'[^A-Za-z0-9_.-]', '-', f"{building}-{kind if kind == 'heights' else step}")
@@ -609,6 +614,11 @@ class _BuildReader:
 
     def _call(self, kind, images, context, *, run, step, cancel, on_text, on_reset, height_read=None):
         roof_contract = None
+        facade_contract = None
+        if kind == 'facade_measure':
+            from services.twin_facade_photos import FACADE_CONTRACT
+
+            facade_contract = FACADE_CONTRACT
         if kind == 'roof_measure':
             from services.twin_roof_photos import ROOF_CONTRACT
 
@@ -638,7 +648,7 @@ class _BuildReader:
                     return {'photos': [], 'legacy_heights_end': True} if legacy else {'photos': []}
                 if (kind in self.reads.PHOTO_MEASURES and path is not None and self.resume_dir is None
                         and not path.is_file()):
-                    feature = 'porch' if kind == 'porch_measure' else 'roof'
+                    feature = {'porch_measure': 'porch', 'roof_measure': 'roof', 'facade_measure': 'facade'}[kind]
                     self.notes.append(f'Missing optional recording {key}; skipped {feature} photo measurements.')
                     return {'skipped': True}
                 if (kind in ('draft_tiles', 'stair_detail') and path is not None
@@ -651,6 +661,8 @@ class _BuildReader:
                     replay = self.reads._usable(kind, fragment, problems) and not recorded['answer'].get('error')
                     if roof_contract is not None:
                         replay = replay and recorded.get('roof_contract') == roof_contract
+                    if facade_contract is not None:
+                        replay = replay and recorded.get('facade_contract') == facade_contract
                 if replay and self.resume_dir is not None and kind == 'heights':
                     recorded = self._load_recording(path, key, kind, step)
                     # Retry failed recordings. A valid empty answer still replays.
@@ -719,6 +731,8 @@ class _BuildReader:
                     recorded['height_read'] = height_read
                 if roof_contract is not None:
                     recorded['roof_contract'] = roof_contract
+                if facade_contract is not None:
+                    recorded['facade_contract'] = facade_contract
                 if kind in ('draft_tiles', 'stair_detail'):
                     recorded['detail_coordinates'] = context.get('detail_coordinates', 'feet')
                     views = [context.get('tile', {})] if kind == 'draft_tiles' else context.get('views', [])

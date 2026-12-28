@@ -373,6 +373,40 @@ def scenario_record_place_refuses_dev_data():
     check(imports == [], imports)
 
 
+def scenario_build_facade_records_each_photo_and_replays():
+    from pathlib import Path
+    from services import twin_cost, twin_reads, model_pools, storage
+    from test_twin_build_facade import FacadeReader, setup, tb, cached
+
+    tool = _tool()
+    recorded = Path(tempfile.mkdtemp(prefix='invented-facade-records-'))
+    fake = FacadeReader()
+    setup(fake)
+    options = dict(reads=twin_reads, costs=twin_cost, pools=model_pools, storage=storage,
+                   budget=100, model=next(iter(twin_cost.PRICES)), secrets=[], ceiling=lambda *a:0)
+    reader = tool._BuildReader(**options,record_dir=recorded,replay_dir=None,reader=fake)
+    bid = tb.start({'part':'house'},reader=reader,inline=True)
+    check(tb.status(bid)['state']=='done',tb.status(bid))
+    files = sorted(recorded.glob('*-facade_measure-*.json'))
+    check(len(files)==2,files)
+    check(all(json.loads(f.read_text(encoding='utf-8'))['facade_contract']==
+              tb.twin_facade_photos.FACADE_CONTRACT for f in files),files)
+    # Full engine replay must consume both saved photos without the fake reader.
+    setup(fake)
+    replay = tool._BuildReader(**options,record_dir=None,replay_dir=recorded)
+    bid = tb.start({'part':'house'},reader=replay,inline=True)
+    check(tb.status(bid)['state']=='done',tb.status(bid))
+    check(len(cached(bid)['roof_blocks']['facade_reads'])==2,cached(bid))
+    for f in files:
+        f.unlink()
+    setup(fake)
+    replay = tool._BuildReader(**options,record_dir=None,replay_dir=recorded)
+    bid = tb.start({'part':'house'},reader=replay,inline=True)
+    check(tb.status(bid)['state']=='done',tb.status(bid))
+    check(all(r.get('skipped') for r in cached(bid)['roof_blocks']['facade_reads'].values()),cached(bid))
+    check(sum('skipped facade photo measurements' in n for n in replay.notes)==2,replay.notes)
+
+
 if __name__ == '__main__':
     for fn in (scenario_providers_and_reads_are_pinned,
                scenario_a_tiny_budget_makes_no_request,
@@ -384,6 +418,7 @@ if __name__ == '__main__':
                scenario_record_place_separate_plot,
                scenario_record_place_without_photos,
                scenario_record_place_refuses_dev_data,
-               scenario_record_place_budget):
+               scenario_record_place_budget,
+               scenario_build_facade_records_each_photo_and_replays):
         fn()
         print('  ok ', fn.__name__)
