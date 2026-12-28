@@ -31,6 +31,8 @@ def test_validation_and_metadata():
                    'vertices': 12, 'totalVertices': 24, 'names': ['yard: driveway'],
                    'updating': True, 'tryingAgain': True, 'fullLow': True}
         assert post({**body(), 'lighting_details': details}).json()['lighting_details'] == details
+        cover = {'updating': True, 'lightCover': True, 'fullLow': False, 'pieces': 0, 'totalPieces': 4}
+        assert post({**body(), 'lighting_details': cover}).json()['lighting_details'] == cover
         for bad in ({**details, 'extra': 1}, {**details, 'pieces': True},
                     {**details, 'pieces': 5}, {**details, 'vertices': 1.5},
                     {**details, 'reason': 'unknown'}, {**details, 'names': ['x'] * 9},

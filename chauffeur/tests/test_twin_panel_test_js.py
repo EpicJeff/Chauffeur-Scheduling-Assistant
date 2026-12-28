@@ -45,6 +45,11 @@ for(const value of [h.saves.at(-1),...h.saves.at(-1).stages]) {
   assert.equal(value.lighting_state,'partial');assert.equal(value.lighting_details.reason,'receivers-missing');
   assert.equal(value.lighting_details.vertices,12);assert.deepEqual(value.lighting_details.names,['yard: driveway']);
 }
+h=harness({lighting:{state:'ready',updating:true,lightCover:true,fullLow:false,pieces:0,totalPieces:4}});await finish(h);
+for(const value of [h.saves.at(-1),...h.saves.at(-1).stages]) {
+  assert.equal(value.lighting_state,'ready');assert.equal(value.lighting_details.lightCover,true);
+  assert.equal(value.lighting_details.fullLow,false);assert.equal(value.lighting_details.pieces,0);
+}
 h=harness({failStage:'empty'});await finish(h);assert.equal(h.saves.at(-1).state,'finished');assert.equal(h.changed,false);assert.deepEqual(h.entered,STAGES);assert.equal(h.saves.at(-1).stages.find(s=>s.stage==='empty').state,'failed');
 h=harness({restoreFails:true});await finish(h);assert.equal(h.saves.at(-1).state,'failed');assert.deepEqual(h.entered,['rest']);
 console.log('PASS restore after throw');

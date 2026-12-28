@@ -28,7 +28,7 @@ LIGHTING_REASONS = {'receivers-changed', 'receivers-missing', 'models-missing',
 
 def _lighting_details(value):
     _fields(value, {'reason', 'pieces', 'totalPieces', 'vertices', 'totalVertices',
-                    'names', 'updating', 'tryingAgain', 'fullLow'})
+                    'names', 'updating', 'tryingAgain', 'fullLow', 'lightCover'})
     if value.get('reason') is not None and value['reason'] not in LIGHTING_REASONS:
         raise ValueError('Invalid lighting reason.')
     for key in ('pieces', 'totalPieces', 'vertices', 'totalVertices'):
@@ -37,7 +37,7 @@ def _lighting_details(value):
     for part, total in (('pieces', 'totalPieces'), ('vertices', 'totalVertices')):
         if part in value and (total not in value or value[part] > value[total]):
             raise ValueError('Invalid lighting totals.')
-    for key in ('updating', 'tryingAgain', 'fullLow'):
+    for key in ('updating', 'tryingAgain', 'fullLow', 'lightCover'):
         if key in value and type(value[key]) is not bool:
             raise ValueError('Invalid lighting flag.')
     names = value.get('names', [])

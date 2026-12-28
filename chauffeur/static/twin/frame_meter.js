@@ -4,7 +4,7 @@ const SCALES = [1, .75, .5];
 const SOFTWARE = /swiftshader|llvmpipe|softpipe|software/i;
 
 function lightingLine({state, step, done, total, key, lamps, stale, reason, starts,
-  pieces = 0, totalPieces = 0, names = [], updating, tryingAgain, fullLow}) {
+  pieces = 0, totalPieces = 0, names = [], updating, tryingAgain, fullLow, lightCover}) {
   let text = state;
   if (state === 'loading') text = `loading, ${step === 'pages' ? `pages (${done} of ${total})` : step}`;
   if (state === 'missing') text = `no bake for this house (key ${key})`;
@@ -12,6 +12,7 @@ function lightingLine({state, step, done, total, key, lamps, stale, reason, star
   if (state === 'failed') text = `failed: ${reason}`;
   if (state === 'partial') text = `${fullLow ? 'Low' : 'partly baked'}, ${pieces} of ${totalPieces} pieces on Low` +
     `${names.length ? ` (${names.join(', ')})` : reason ? ` (${reason})` : ''}${tryingAgain ? ', trying again' : ''}`;
+  if (lightCover) text += ', Low light cover';
   if (updating) text += ', updating';
   return `lighting: ${text}${starts > 1 ? `, started ${starts} times` : ''}`;
 }

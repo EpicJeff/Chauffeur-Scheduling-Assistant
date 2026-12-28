@@ -73,7 +73,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     const lighting = lightingState();
     target.lighting_state = typeof lighting === 'string' ? lighting : lighting.state;
     if (typeof lighting === 'object') target.lighting_details = Object.fromEntries(
-      ['reason','pieces','totalPieces','vertices','totalVertices','names','updating','tryingAgain','fullLow']
+      ['reason','pieces','totalPieces','vertices','totalVertices','names','updating','tryingAgain','fullLow','lightCover']
         .filter(key => lighting[key] !== undefined).map(key => [key, lighting[key]]));
   }
   function persist() {

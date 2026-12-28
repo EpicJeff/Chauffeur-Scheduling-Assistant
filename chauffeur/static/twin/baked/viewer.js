@@ -38,7 +38,7 @@ const zero = [0, 0, 0];
 const modelNotice = 'twinfixturemodelsrebuilt';
 const loadTimeout = 120000;
 const retryDelay = attempt => Math.min(300000, 5000 * 2 ** Math.min(attempt, 6));
-const sameValues = (left, right) => left?.every((value, i) => value === right[i]);
+const sameValues = (left, right) => !!left && !!right && left.length === right.length && left.every((value, i) => value === right[i]);
 const sameRoom = (a, b) => a.building === b.building && a.level === b.level && a.room === b.room;
 const receiverGeometry = mesh => (authoredBakeGeometry(mesh.geometry)?.geometry ?? mesh.geometry).attributes.position;
 
@@ -94,7 +94,8 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     let panelLamp = null;
     let topologyDirty = false, lowFallback = false, replacementTurn = true;
     let lost = false, resumeLoad, lastStatus, fallbackReason, presentation = 0, displayed = false, retryTimer, retryAttempts = 0;
-    let checkAt = Infinity, checkAttempts = 0, lastAttempt, rejectedBinding, lightingReplacement = false, topologyObserved = false;
+    let checkAt = Infinity, checkAttempts = 0, lastAttempt, rejectedBinding, topologyObserved = false;
+    let lightCoverAt, lightCoverChangedAt;
     let rebindAt = 0, rebindAttempts = 0, lastCoverage;
 
     function release(old) {
@@ -123,30 +124,40 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         // Full-Low safety path: restore ALL source masks before changing lights
         // or exposure. Baked models and ground must never survive under Low's look.
         syncPresentation(active);
-        onLowFallback(value);
+        onLowFallback(value || lightCoverAt !== undefined);
     }
 
-    function meshSnapshot(nodes) {
+    function coverLight(value) {
+        if (value === (lightCoverAt !== undefined)) return;
+        lightCoverAt = value ? performance.now() : undefined;
+        if (value) lightCoverChangedAt = lightCoverAt;
+        presentation++;
+        syncPresentation(active);
+        onLowFallback(value || lowFallback);
+    }
+
+    function meshSnapshot(nodes, models = false) {
         return new Map(nodes.map(mesh => {
             const material = lightingMaterialSource(mesh.material);
             const color = material?.color;
             const position = receiverGeometry(mesh), map = material?.map, alpha = material?.alphaMap;
-            return [mesh, [mesh.parent, position, position?.array, position?.version, material,
-                map, map?.isVideoTexture ? null : map?.source?.data, map?.isVideoTexture ? null : map?.source?.version,
-                alpha, alpha?.isVideoTexture ? null : alpha?.source?.data, alpha?.isVideoTexture ? null : alpha?.source?.version,
+            // The draw material retains these texture objects, including later
+            // image uploads. Only copied geometry/material inputs need rebinding.
+            return [mesh, [mesh.parent, models ? mesh.geometry : null, position, position?.array, pieceVisibility?.positionVersion?.(position) ?? position?.version, material,
+                map, alpha,
                 color?.r, color?.g, color?.b]];
         }));
     }
 
     function receiverSnapshot(root) { return meshSnapshot(use.drawnBakedReceivers(root)); }
 
-    function modelSnapshot(manifest) {
+    function modelSnapshot(manifest, receivers) {
         const nodes = [];
         scene.traverse?.(node => {
-            if (node.isMesh && !node.material?.userData?.bakedFrame && !node.material?.userData?.bakedGlow &&
+            if (node.isMesh && !receivers?.has(node) && !node.material?.userData?.bakedFrame && !node.material?.userData?.bakedGlow &&
                 expectsModelPoints(scene, node, manifest)) nodes.push(node);
         });
-        return meshSnapshot(nodes);
+        return meshSnapshot(nodes, true);
     }
 
     function sameReceivers(job, snapshot) {
@@ -156,8 +167,17 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         return true;
     }
 
+    function pieceName(node) {
+        for (let owner = node; owner; owner = owner.parent) {
+            const data = owner.userData;
+            const name = owner.name || data?.pieceId || data?.itemId || data?.id || data?.modelFile || data?.asset || data?.model;
+            if (typeof name === 'string' && name.trim()) return name;
+        }
+        return 'unnamed piece';
+    }
+
     function receiverReport(job, snapshot) {
-        const models = modelSnapshot(job.manifest);
+        const models = modelSnapshot(job.manifest, snapshot);
         job.modelInputsChanged = !sameReceivers({meshes:job.modelMeshes}, models);
         const frameNodes = [...(job.frame?.sourceNodes?.() ?? []), ...job.added.flatMap(frame => frame.sourceNodes?.() ?? [])];
         const attached = node => {
@@ -168,15 +188,15 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         const changed = [...snapshot].filter(([node, values]) => !sameValues(job.meshes.get(node), values)).map(([node]) => node);
         const modelNodes = [...(job.frame?.changedModelNodes?.() ?? []), ...job.failedModels,
             ...job.added.flatMap(frame => frame.changedModelNodes?.() ?? [])];
-        const names = [...changed, ...modelNodes].map(node => node.name || node.userData?.pieceId || 'unnamed piece');
+        const names = [...changed, ...modelNodes].map(pieceName);
         names.push(...[...models].filter(([node, values]) => !sameValues(job.modelMeshes?.get(node), values))
-            .map(([node]) => node.name || node.userData?.pieceId || 'unnamed piece'));
+            .map(([node]) => pieceName(node)));
         names.push(...(job.missingReceivers ?? []).map(row => row.name || 'unnamed piece'));
         const totalPieces = Math.max(nodes.size, job.missingReceivers?.length ?? 0);
         const totalVertices = [...nodes].reduce((n, mesh) => n + (receiverGeometry(mesh)?.count || 0), 0)
             || job.receiverVertices || 0;
         job.receiversChanged = !sameReceivers(job, snapshot);
-        const fullLow = job.incomplete || job.receiversChanged || job.modelInputsChanged;
+        const fullLow = job.incomplete || job.receiversChanged;
         job.details = {pieces:fullLow ? totalPieces : 0, totalPieces,
             vertices:fullLow ? totalVertices : 0, totalVertices,
             names:[...new Set(names.map(name => String(name).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 160)))].slice(0, 8), fullLow};
@@ -200,11 +220,11 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         if (!topologyDirty && now < checkAt) return;
         topologyDirty = false;
         const snapshot = receiverSnapshot(binding.root);
-        const models = receiverReport(binding, snapshot);
-        const changedSinceTry = !sameReceivers(lastAttempt, snapshot) ||
-            !sameReceivers({meshes:lastAttempt?.models}, models);
+        receiverReport(binding, snapshot);
+        if (binding.modelInputsChanged) { binding.modelsDirty = true; wake(); }
+        const changedSinceTry = !sameReceivers(lastAttempt, snapshot);
         checkAt = now + retryDelay(checkAttempts++);
-        if ((binding.incomplete || binding.receiversChanged || binding.modelInputsChanged) && changedSinceTry) {
+        if ((binding.baseIncomplete || binding.receiversChanged) && changedSinceTry) {
             if (now >= rebindAt) void rebuild(target, {retrying:true});
             else {
                 topologyDirty = topologyObserved = true;
@@ -227,10 +247,15 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     function skyJump(before, after) {
         const a = before?.look?.exposure, b = after?.look?.exposure;
         if (a > 0 && b > 0 && Math.max(a / b, b / a) > 1.5) return true;
-        const u = before?.sunDirection?.toArray?.() ?? before?.sunDirection;
-        const v = after?.sunDirection?.toArray?.() ?? after?.sunDirection;
-        return u && v && u.reduce((n, x, i) => n + x * v[i], 0) /
-            (Math.hypot(...u) * Math.hypot(...v)) < Math.cos(10 * Math.PI / 180);
+        return ['sun', 'moon'].some(body => {
+            const direction = state => state?.[body + 'Direction']?.toArray?.() ?? state?.[body + 'Direction'];
+            const shines = state => direction(state)?.[1] > 0 && (body === 'sun'
+                ? (state.look?.sunClear ?? state.look?.sun ?? 0) * (state.cloudTransmittance ?? 1)
+                : state.look?.moon ?? 0) > .001;
+            const u = direction(before), v = direction(after);
+            return (shines(before) || shines(after)) && u && v && u.reduce((n, x, i) => n + x * v[i], 0) /
+                (Math.hypot(...u) * Math.hypot(...v)) < Math.cos(10 * Math.PI / 180);
+        });
     }
 
     function releaseAll() {
@@ -243,7 +268,8 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         rebindAt = rebindAttempts = checkAttempts = 0;
         lastCoverage = null;
         topologyObserved = false;
-        topologyDirty = lightingReplacement = false;
+        topologyDirty = false;
+        coverLight(false);
         setDisplayed(false);
         setLowFallback(false);
     }
@@ -254,7 +280,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             const layer = job.layersById.get(id);
             return sharedLightMembers(layer.lamp).map(member => job.lampNames.get(member) ?? member).join(', ');
         });
-        if (job.incomplete || job.receiversChanged || job.modelInputsChanged) return writeStatus('Some pieces do not match the baked lighting, so this screen shows Low.');
+        if (job.incomplete || job.receiversChanged) return writeStatus('Some pieces do not match the baked lighting, so this screen shows Low.');
         writeStatus([job.stale && bakedStatus.stale,
             warning.length && `Baked light is missing for ${warning.join(', ')}.`,
             failed.length && `Baked light could not be loaded for ${failed.join(', ')}. The viewer will retry.`]
@@ -275,6 +301,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             active = null;
             setDisplayed(false);
             setLowFallback(false);
+            coverLight(false);
         }
         if (job === current) current = active;
         if (!active && reason !== 'stale' && reason !== 'failed') rejectedBinding = null;
@@ -308,15 +335,10 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
 
     function applyLight(job) {
         if (!job.frameReady || !skyState || job.skyState === skyState) return;
-        if (job === active && job.presented && !lowFallback &&
-            (lightingReplacement || skyJump(job.skyState, skyState))) {
-            lightingReplacement = true;
-            if (current === active) void rebuild(target, {retrying:true, lighting:true});
-            return;
-        }
         job.skyState = skyState;
         const look = use.daylightLook(skyState);
         job.frame.setLight(look);
+        for (const frame of job.added) frame.setLight(look);
         look.apply(job.sum, job.day);
         requestReflections(job);
         job.dayWork = !job.day.settled;
@@ -432,7 +454,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         return use.loadPoints(await response.arrayBuffer(), {raw: manifest.points.raw, signal});
     }
 
-    async function rebuild(next = target, {retrying = false, lighting = false} = {}) {
+    async function rebuild(next = target, {retrying = false} = {}) {
         clearTimeout(retryTimer);
         retryTimer = null;
         if (!retrying) retryAttempts = 0;
@@ -462,9 +484,10 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             if (!response.ok) throw new Error('The bake manifest could not be loaded.');
             const manifest = job.manifest = use.validateBaked(await response.json());
             signal.throwIfAborted();
-            if (active?.manifest.key === manifest.key && active.root === root && sameReceivers(active, receiverSnapshot(root)) &&
-                sameReceivers({meshes:active.modelMeshes}, modelSnapshot(manifest)) &&
-                !active.incomplete && !lighting && !lightingReplacement && active.source === use.sourceKey(plan, site, kit)) {
+            const receivers = receiverSnapshot(root);
+            if (active?.manifest.key === manifest.key && active.manifest.layout === manifest.layout && active.root === root && sameReceivers(active, receivers) &&
+                sameReceivers({meshes:active.modelMeshes}, modelSnapshot(manifest, receivers)) &&
+                !active.incomplete && active.source === use.sourceKey(plan, site, kit)) {
                 release(job);
                 current = active;
                 publishStatus(active);
@@ -476,8 +499,8 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             await next.settled?.(signal);
             signal.throwIfAborted();
             job.meshes = receiverSnapshot(root);
-            job.modelMeshes = modelSnapshot(manifest);
-            lastAttempt = {meshes: job.meshes, models:job.modelMeshes};
+            job.modelMeshes = modelSnapshot(manifest, job.meshes);
+            lastAttempt = {meshes: job.meshes};
             const [atlas, points] = await Promise.all([
                 use.loadBakedAtlas(root, manifest.layout, {signal, api, withPieces, strict: true, isolated: true,
                     layoutData: active?.layoutData}),
@@ -533,6 +556,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             job.frame = use.createBakedFrame({...job.frameOptions, presented: false, daylight: job.day,
                 reflections: job.reflections, glow: job.glow});
             job.reflections.apply(job.frame);
+            job.modelMeshes = modelSnapshot(manifest, job.meshes);
             await job.frame.apply();
             signal.throwIfAborted();
             if (!job.frame.hasState()) throw new Error('The baked frame was not prepared.');
@@ -540,6 +564,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             clearTimeout(job.timer);
             for (const node of job.frame.sourceNodes?.() || []) job.known.add(node);
             job.frameReady = true;
+            job.modelWaitAt = performance.now();
             receiverReport(job, receiverSnapshot(root));
             applyLamps(job);
             applyLight(job);
@@ -578,6 +603,22 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     function applyLate(job) {
         if (!job.modelsDirty || job.loadingModels) return;
         job.modelsDirty = false;
+        const snapshot = modelSnapshot(job.manifest, job.meshes);
+        const retiring = new Set([...job.modelMeshes].filter(([node, values]) =>
+            !sameValues(values, snapshot.get(node))).map(([node]) => node));
+        // A replacement can arrive during the asynchronous first frame build.
+        // Its new identity may already be in sourceNodes, but has no accepted inputs.
+        for (const node of snapshot.keys()) if (job.known.has(node) && !job.modelMeshes.has(node)) retiring.add(node);
+        if (retiring.size) {
+            for (const frame of [job.frame, ...job.added]) frame.removeModels?.(retiring);
+            for (const node of retiring) {
+                job.modelMeshes.delete(node);
+                job.known.delete(node);
+                job.failedModels.delete(node);
+                job.retriedModels.delete(node);
+            }
+            requestReflections(job);
+        }
         for (let i = job.added.length - 1; i >= 0; i--) {
             const frame = job.added[i];
             if (frame.sourceNodes().some(node => {
@@ -592,7 +633,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         job.dayWork = !job.day.settled;
         const nodes = new Set();
         scene.traverse?.(node => {
-            if (!node.isMesh || node.material?.userData?.bakedFrame || job.known.has(node) || inTransientBakeTree(node)) return;
+            if (!node.isMesh || node.material?.userData?.bakedFrame || node.material?.userData?.bakedGlow || job.known.has(node) || inTransientBakeTree(node)) return;
             job.known.add(node);
             nodes.add(node);
         });
@@ -601,7 +642,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
 
     async function addLateFrame(job, nodes) {
         let frame;
-        const inputs = meshSnapshot([...nodes]);
+        const inputs = meshSnapshot([...nodes], true);
         job.loadingModels = true;
         try {
             frame = use.createBakedFrame({...job.frameOptions, modelNodes: nodes, presented: !!job.drawBaked});
@@ -613,9 +654,6 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             if (frame.hasChangedModels?.()) {
                 for (const node of frame.changedModelNodes?.() || []) job.failedModels.add(node);
             }
-            const changedNodes = new Set(frame.changedModelNodes?.() ?? []);
-            const snapshot = modelSnapshot(job.manifest);
-            for (const node of nodes) if (snapshot.has(node) && !changedNodes.has(node)) job.modelMeshes.set(node, inputs.get(node));
             if (!frame.sourceNodes().length) {
                 frame.dispose();
                 job.added.splice(job.added.indexOf(frame), 1);
@@ -637,6 +675,13 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             console.warn('Baked model lighting:', error);
         } finally {
             job.loadingModels = false;
+            if (!job.controller.signal.aborted) {
+                // Remember failed attempts too: unchanged failures retry once,
+                // rather than being mistaken for a newly arrived model forever.
+                const snapshot = modelSnapshot(job.manifest, job.meshes);
+                for (const node of nodes) if (snapshot.has(node)) job.modelMeshes.set(node, inputs.get(node));
+                if (!sameReceivers({meshes:job.modelMeshes}, snapshot)) job.modelsDirty = true;
+            }
             if (!job.controller.signal.aborted) refreshModelFallback(job);
             if (!job.controller.signal.aborted) wake();
         }
@@ -645,7 +690,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     function syncPresentation(job) {
         if (!job?.presented) return;
         const displayed = showBaked();
-        const drawBaked = displayed && !lowFallback;
+        const drawBaked = displayed && !lowFallback && lightCoverAt === undefined;
         if (displayed === job.displayed && drawBaked === job.drawBaked) return;
         job.displayed = displayed;
         job.drawBaked = drawBaked;
@@ -721,7 +766,8 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
                 job.progress = progress;
                 if (job.firstLightMs > loadTimeout) { fallback(job, 'failed'); return true; }
             }
-            if (!job.presented && job.skyState && job.day.ready && job.day.settled && job.sum.settled) {
+            if (!job.presented && job.skyState && job.day.ready && job.day.settled && job.sum.settled &&
+                (!(job.loadingModels || job.modelsDirty) || now - job.modelWaitAt >= 10000)) {
                 // Retire the previous source masks before the new frame takes over.
                 if (active !== job) release(active);
                 active = job;
@@ -731,13 +777,17 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
                 topologyDirty = true;
                 receiverReport(job, receiverSnapshot(job.root));
                 bindingTried(job);
-                lightingReplacement = false;
                 retryAttempts = 0;
                 clearTimeout(job.timer);
                 publishStatus(job);
                 changed = true;
             }
             if (job === active) {
+                const lightReady = job.day.ready && job.day.settled && job.sum.settled;
+                if (lightCoverAt !== undefined && (lightReady && now - lightCoverChangedAt >= LIGHT_DEBOUNCE_MS || now - lightCoverAt >= 10000)) {
+                    coverLight(false);
+                    changed = true;
+                }
                 syncPresentation(job);
                 if (changed) onLightPresentation();
             }
@@ -760,7 +810,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
                 if (!more && !job.sum.settled) job.reflectionViewDirty = true;
                 changed ||= Boolean(more);
             }
-            return changed || job.sumWork;
+            return changed || job.sumWork || job.dayWork || job.loadingModels || job.modelsDirty || lightCoverAt !== undefined;
         } catch (error) {
             console.warn('Baked frame:', error);
             fallback(job, 'start');
@@ -829,7 +879,11 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     return {
         rebuild, step, modelsChanged, viewChanged,
         fail(error) { console.warn('Baked frame:', error); fallback(active ?? current, 'start'); },
-        light(next) { skyState = next; },
+        light(next) {
+            skyState = next;
+            if (active?.presented && skyJump(active.skyState, next)) coverLight(true);
+            if (lightCoverAt !== undefined) lightCoverChangedAt = performance.now();
+        },
         evening(lamps) {
             eveningLamps = lamps;
             applyLamps(active);
@@ -853,15 +907,15 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             }
         },
         get displayed() { return displayed; },
-        get needsLowLight() { return displayed && lowFallback; },
-        get shownLook() { return displayed && !lowFallback ? active.skyState?.look : null; },
-        get shownSky() { return displayed && !lowFallback ? active.skyState : null; },
-        fresh: () => displayed && !lowFallback ? active.memberLayers.keys() : null,
+        get needsLowLight() { return displayed && (lowFallback || lightCoverAt !== undefined); },
+        get shownLook() { return active?.drawBaked ? active.skyState?.look : null; },
+        get shownSky() { return active?.drawBaked ? active.skyState : null; },
+        fresh: () => active?.drawBaked ? active.memberLayers.keys() : null,
         presentationRevision: () => presentation,
         recover,
         stats() { return active?.displayed ? {frame: active.frame.stats(), sum: active.sum.stats(),
             daylight: active.day.stats(), reflections: active.reflections.stats()} : null; },
-        settled: () => Boolean(active && !active.sumWork && !active.dayWork && !active.loadingModels
+        settled: () => Boolean(active && lightCoverAt === undefined && !active.sumWork && !active.dayWork && !active.loadingModels && !active.modelsDirty
             && active.sum.settled && active.day.settled && (!active.drawBaked || !active.reflectionWork && active.reflections.settled)
             || rejectedBinding && !current),
         // Presentation only. The live list and HA's state are never changed.
@@ -885,12 +939,13 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         status() {
             if (active) {
                 const reason = active.receiversChanged ? 'receivers-changed' : active.baseIncomplete ? 'receivers-missing' :
-                    active.incomplete || active.modelInputsChanged ? 'models-missing' : active.failedLamps.size ? 'lamp-load-failed' :
+                    active.incomplete ? 'models-missing' : active.failedLamps.size ? 'lamp-load-failed' :
                     active.missingLamps.size ? 'lamps-missing' : active.stale ? 'source-changed' : null;
                 return {state: reason ? 'partial' : 'ready', key: active.manifest.key,
                     ...active.details, ...(reason && {reason}),
                     tryingAgain: !!(topologyDirty || current !== active || retryTimer || active.lampTimer),
-                    ...(current !== active && {updating: true})};
+                    ...(current !== active || lightCoverAt !== undefined || active.loadingModels || active.modelsDirty || active.modelInputsChanged ? {updating: true} : {}),
+                    ...(lightCoverAt !== undefined && {lightCover:true})};
             }
             if (rejectedBinding) return {state:'partial', reason:'receivers-missing',
                 ...rejectedBinding.details, tryingAgain:!!(topologyDirty || current || retryTimer), ...(current && {updating:true})};
