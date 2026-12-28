@@ -5,6 +5,14 @@ const {porchStairFootprint}=await import(file('static/twin/porch_stairs.js'));
 // Photo-evidenced dimensions already below the derive rule at HEAD. These
 // exact named exceptions stay fixed; a newly undersized authored gap fails.
 const cornerExceptions={
+ "transitional_d|garage-w0|front-garage|end": 0.800000000,
+ "transitional_d|upper-w4|upper-right|start": 1.980000000,
+ // Photo-measured transitional casing jambs; rigid frontage.
+ "transitional_a|main-w0|lower-left-1|start": 1.600000000,
+ "transitional_a|main-w0|front-entry|end": 0.200000000,
+ "transitional_a|main-w4|lower-right|start": 1.880000000,
+ "transitional_a|upper-w0|upper-left-1|start": 1.600000000,
+ "transitional_a|upper-w0|upper-left-3|end": 0.575000000,
  // Photographed farmhouse corner panes and recessed entry jamb.
  "farmhouse_a|main-w0|front-picture|start": 1.680000000,
  "farmhouse_a|main-w0|front-picture|end": 1.980000000,
@@ -303,6 +311,12 @@ const rigidClearances=(before,after,id)=>{
 // clearance is checked, while derived side/rear units also clear its projection.
 const apertureClearances=(before,body,id)=>{
  const roofExceptions={
+  // Photographed windows: the photo puts the porch roof this close under the sills.
+  'transitional_a|upper-left-1|porch-hip': .8,
+  'transitional_a|upper-left-2|porch-hip': .8,
+  'transitional_a|upper-left-3|porch-hip': .8,
+  'transitional_a|upper-middle|porch-hip': .57,
+  'transitional_a|upper-right|porch-hip': .7,
   'mid_century_b|upper-left-tall|house-flat': .65,
   'mid_century_b|upper-right-tall|house-flat': .65,
   'mid_century_a|clerestory|left-flat': .615,
