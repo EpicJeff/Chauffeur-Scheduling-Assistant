@@ -662,6 +662,21 @@ function closeChatHelpModal() {
         let polling = false;
         window.chfPanelGlow = { tick, start };
 
+        const SAT_MOOD = { listening: 'listening', processing: 'thinking', responding: 'speaking' };
+        let satMood = null;
+        let chatMood = null;
+        function syncWallArgyleMood() {
+            const orb = document.getElementById('panel-chat-orb');
+            if (!orb || !window.ArgyleOrb || typeof window.ArgyleOrb.setState !== 'function') return;
+            window.ArgyleOrb.setState(orb, satMood || chatMood || 'idle');
+        }
+        window._chfSetWallArgyleMood = function (source, state) {
+            const mapped = SAT_MOOD[state] || (state === 'thinking' ? 'thinking' : null);
+            if (source === 'chat') chatMood = mapped;
+            else satMood = mapped;
+            syncWallArgyleMood();
+        };
+
         function render(state) {
             const glow = document.getElementById('panel-talk-glow');
             if (!glow) return;
@@ -681,9 +696,11 @@ function closeChatHelpModal() {
                 if (!response.ok) throw new Error('Panel status unavailable');
                 const data = await response.json();
                 render(data.available && data.glow ? data.state : null);
+                window._chfSetWallArgyleMood('satellite', data.available ? data.state : null);
                 return data.available !== false;
             } catch (e) {
                 render(null);
+                window._chfSetWallArgyleMood('satellite', null);
                 return true; // A dropped poll is quiet and retried next second.
             }
         }
@@ -734,6 +751,9 @@ function closeChatHelpModal() {
 
         function render(state) {
             talk.state = state;
+            if (typeof window._chfSetWallArgyleMood === 'function') {
+                window._chfSetWallArgyleMood('satellite', state);
+            }
             const label = { listening: 'Listening', processing: 'Thinking', responding: 'Answering' }[state] || 'Talk to Argyle';
             buttons().forEach(button => {
                 button.setAttribute('aria-label', label);
@@ -1186,6 +1206,9 @@ function closeChatHelpModal() {
         chatSubmitBtn.innerHTML = `<svg class="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>`;
 
         let keepLoading = false;
+        if (typeof window._chfSetWallArgyleMood === 'function') {
+            window._chfSetWallArgyleMood('chat', 'thinking');
+        }
         try {
             await resolveChatConversation();
             const apiBase = (typeof window !== 'undefined' && window.chfBase !== undefined ? window.chfBase : '');
@@ -1302,6 +1325,9 @@ function closeChatHelpModal() {
                 window.showAnchoredChatBubble('chat-overlay-container', `⚠️ Connection error: ${err.message}`);
             }
         } finally {
+            if (typeof window._chfSetWallArgyleMood === 'function') {
+                window._chfSetWallArgyleMood('chat', null);
+            }
             if (!keepLoading) {
                 chatSubmitBtn.innerHTML = originalBtnHTML;
                 chatSubmitBtn.disabled = false;

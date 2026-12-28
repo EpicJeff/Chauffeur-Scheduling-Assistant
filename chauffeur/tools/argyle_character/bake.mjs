@@ -44,7 +44,7 @@ const ARM_TIP_R = [0.398, 0.270, 0.110];
 
 const TIP_BASE = [0.0, 0.785, -0.004];
 
-function orbOnlySdf(x, y, z) {
+export function orbOnlySdf(x, y, z) {
   return sdEllipsoid(
     x, y, z,
     ORB_CENTER[0], ORB_CENTER[1], ORB_CENTER[2],
@@ -52,7 +52,7 @@ function orbOnlySdf(x, y, z) {
   );
 }
 
-function dropBodySdf(x, y, z) {
+export function dropBodySdf(x, y, z) {
   let body = orbOnlySdf(x, y, z);
 
   // Small, cozy lower arms tucked gently downward/forward along lower orb curve
@@ -750,7 +750,7 @@ function buildRoundEyesPart(eyeL, eyeR) {
 // Quantization + Octahedral Normal + ZigZag VarInt Packing
 // ---------------------------------------------------------------------------
 
-function encodeOctNormal(nx, ny, nz) {
+export function encodeOctNormal(nx, ny, nz) {
   const l1 = Math.abs(nx) + Math.abs(ny) + Math.abs(nz) || 1;
   let ox = nx / l1;
   let oy = ny / l1;
@@ -766,7 +766,7 @@ function encodeOctNormal(nx, ny, nz) {
   ];
 }
 
-function encodeIndicesDeltaVarint(indices) {
+export function encodeIndicesDeltaVarint(indices) {
   const out = [];
   let prev = 0;
   for (let i = 0; i < indices.length; i++) {
@@ -783,10 +783,12 @@ function encodeIndicesDeltaVarint(indices) {
 }
 
 // ---------------------------------------------------------------------------
-// Main Deterministic Baker
+// Exported Body Distance Field (normalized Drop space; zero change to baked mesh)
 // ---------------------------------------------------------------------------
 
-export function bakeDropBinary() {
+let _cachedBodyField = null;
+
+function computeDropPartsAndNorm() {
   const body = buildSmoothSdfPart({
     sdf: dropBodySdf,
     bounds: [-0.47, -0.02, -0.39, 0.47, 0.82, 0.39],
@@ -838,6 +840,83 @@ export function bakeDropBinary() {
       a[i + 2] = (a[i + 2] - cz) * scale;
     }
   }
+
+  return { body, tip, eyes, parts, ex, ey, ezL, ezR, minY, cx, cz, scale, xf };
+}
+
+export function getDropBodyField() {
+  if (_cachedBodyField) return _cachedBodyField;
+  const { body, eyes, ex, ey, ezL, ezR, minY, cx, cz, scale, xf } = computeDropPartsAndNorm();
+  const invScale = 1.0 / scale;
+
+  const toPre = (nx, ny, nz) => [nx * invScale + cx, ny * invScale + minY, nz * invScale + cz];
+  const bodySdf = (nx, ny, nz) => dropBodySdf(nx * invScale + cx, ny * invScale + minY, nz * invScale + cz) * scale;
+  const orbSdf = (nx, ny, nz) => orbOnlySdf(nx * invScale + cx, ny * invScale + minY, nz * invScale + cz) * scale;
+
+  const eyeSpec = [
+    { c: [-ex, ey, ezL], rotY: -0.25, rotX: -0.04 },
+    { c: [ex, ey, ezR], rotY: 0.25, rotX: -0.04 },
+  ];
+  const eyeRx = 0.095, eyeRy = 0.097, eyeRz = 0.056;
+  const eyeSdf = (nx, ny, nz) => {
+    const px = nx * invScale + cx;
+    const py = ny * invScale + minY;
+    const pz = nz * invScale + cz;
+    let best = 1e9;
+    for (let e = 0; e < 2; e++) {
+      const sp = eyeSpec[e];
+      const dx = px - sp.c[0], dy = py - sp.c[1], dz = pz - sp.c[2];
+      // Inverse YXZ rotation: undo Y, then undo X
+      const cy = Math.cos(-sp.rotY), sy = Math.sin(-sp.rotY);
+      const x1 = dx * cy + dz * sy;
+      const z1 = -dx * sy + dz * cy;
+      const cxe = Math.cos(-sp.rotX), sxe = Math.sin(-sp.rotX);
+      const y2 = dy * cxe - z1 * sxe;
+      const z2 = dy * sxe + z1 * cxe;
+      const d = sdEllipsoid(x1, y2, z2, 0, 0, 0, eyeRx, eyeRy, eyeRz);
+      if (d < best) best = d;
+    }
+    return best * scale;
+  };
+  const bodyAndEyesSdf = (nx, ny, nz) => Math.min(bodySdf(nx, ny, nz), eyeSdf(nx, ny, nz));
+
+  const bridgeZ = findSdfFrontZ(dropBodySdf, 0, ey);
+  const mouthY = 0.372;
+  const mouthZ = findSdfFrontZ(dropBodySdf, 0, mouthY);
+  const orbTopY = ORB_CENTER[1] + ORB_RADII[1];
+
+  const meta = {
+    orbCenter: xf(ORB_CENTER),
+    orbRadii: [ORB_RADII[0] * scale, ORB_RADII[1] * scale, ORB_RADII[2] * scale],
+    shoulderL: xf(SHOULDER_L),
+    shoulderR: xf(SHOULDER_R),
+    armTipL: xf(ARM_TIP_L),
+    armTipR: xf(ARM_TIP_R),
+    tipBase: xf(TIP_BASE),
+    mouthCenter: xf([0.0, mouthY, mouthZ]),
+    eyeL: xf([-ex, ey, ezL]),
+    eyeR: xf([ex, ey, ezR]),
+    anchorHat: xf([0.0, orbTopY - 0.008, -0.004]),
+    anchorGlasses: xf([0.0, ey, bridgeZ + 0.012]),
+    anchorScarf: xf([0.0, 0.215, 0.014]),
+  };
+
+  _cachedBodyField = {
+    scale, cx, minY, cz, toNorm: xf, toPre,
+    bodySdf, orbSdf, eyeSdf, bodyAndEyesSdf,
+    meta,
+    bodyVertices: body.pos,
+    eyeVertices: eyes.pos,
+  };
+  return _cachedBodyField;
+}
+
+// ---------------------------------------------------------------------------
+// Main Deterministic Baker
+// ---------------------------------------------------------------------------
+
+export function bakeDropBinary() {
+  const { parts, ey, scale, xf } = computeDropPartsAndNorm();
 
   // Compute exact anchors & shader landmarks in normalized character space
   const bridgeZ = findSdfFrontZ(dropBodySdf, 0, ey);

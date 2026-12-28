@@ -286,6 +286,29 @@ function fresh(opts = {}) {
     : (facts.unusual && facts.unusual[0] ? facts.unusual[0].text : 'Nothing on the road today.');
   w.fetch = makeFetch(ctx);
   const vmc = dom.getInternalVMContext();
+  if (opts.now) {
+    const fixedMs = new Date(opts.now).getTime();
+    new vm.Script(
+      `(function () {
+        const RealDate = Date;
+        const FIXED_MS = ${JSON.stringify(fixedMs)};
+        function FakeDate(...args) {
+          if (!(this instanceof FakeDate)) {
+            return new RealDate(FIXED_MS).toString();
+          }
+          if (args.length === 0) return new RealDate(FIXED_MS);
+          return new RealDate(...args);
+        }
+        FakeDate.prototype = RealDate.prototype;
+        Object.setPrototypeOf(FakeDate, RealDate);
+        FakeDate.now = () => FIXED_MS;
+        FakeDate.parse = RealDate.parse.bind(RealDate);
+        FakeDate.UTC = RealDate.UTC.bind(RealDate);
+        globalThis.Date = FakeDate;
+      })();`,
+      { filename: 'fixed-clock.js' }
+    ).runInContext(vmc);
+  }
   const vmc_set_view = (v) => new vm.Script(`currentView = ${JSON.stringify(v)};`).runInContext(vmc);
   const memberList = [
     { id: 'parent', name: 'Avery Morgan', role, color_code: '#287a72', argyle_home: argyleHome },
@@ -649,9 +672,10 @@ const RUN = {
     return {before,immediateStamps,stamps,landed,overlayEntry,errors:ctx.errors};
   },
   async adopted_day_and_pushed_show() {
-    const {w,ctx} = fresh({realHousehold:true});
+    const fixedNow = '2026-12-08T14:00:00';
+    const {w,ctx} = fresh({realHousehold:true, now: fixedNow});
     const brief = w.document.querySelector('.pwa-brief-day');
-    const now=Date.now();
+    const now=new Date(fixedNow).getTime();
     w.pwaRowsFromDom = node => node === brief ? [{kind:'event',title:'Real day',start:new Date(now).toISOString(),end:new Date(now+60000).toISOString()}] : [];
     w.pwaBriefFacts = ({rows}) => ({count:rows.length});
     w.pwaBriefSentence = facts => facts.count ? 'The real brief sentence.' : 'Missing rows.';
@@ -950,10 +974,12 @@ const RUN = {
   },
 
   async greeting_why_and_swipe_runner_up() {
-    const now = new Date();
+    const fixedNow = '2026-12-08T14:00:00';
+    const now = new Date(fixedNow);
     const soonStart = new Date(now.getTime() + 35 * 60000).toISOString();
     const soonEnd = new Date(now.getTime() + 65 * 60000).toISOString();
     const { w, ctx } = fresh({
+      now: fixedNow,
       needs: [{ kind: 'review', title: 'Pip finished Dishes' }],
       rows: [{ kind: 'drive', start: soonStart, end: soonEnd, title: 'Moonkite practice', eventId: 'ev1', state: '', allDay: false }],
     });
@@ -1696,10 +1722,11 @@ const RUN = {
   },
 
   async greeting_why_rules() {
-    const now = new Date();
+    const fixedNow = '2026-12-08T14:00:00';
+    const now = new Date(fixedNow);
     const rel = mins => new Date(now.getTime() + mins * 60000).toISOString();
     const runWhy = async (opts) => {
-      const { w, ctx } = fresh(opts);
+      const { w, ctx } = fresh({ ...opts, now: fixedNow });
       w.PwaHome.open();
       await flush();
       return {
@@ -2382,10 +2409,12 @@ const RUN = {
   },
 
   async dismiss_swipe_down_next_candidate_and_bare() {
-    const now = new Date();
+    const fixedNow = '2026-12-08T14:00:00';
+    const now = new Date(fixedNow);
     const soonStart = new Date(now.getTime() + 35 * 60000).toISOString();
     const soonEnd = new Date(now.getTime() + 65 * 60000).toISOString();
     const { w, ctx } = fresh({
+      now: fixedNow,
       needs: [{ kind: 'review', title: 'Pip finished Dishes' }],
       rows: [{ kind: 'drive', start: soonStart, end: soonEnd, title: 'Moonkite practice', eventId: 'ev1', state: '', allDay: false }],
     });
@@ -2463,8 +2492,10 @@ const RUN = {
         ['host', 120, 120], ['listener', 120, 120], ['root', 120, 120],
         ['nested', 0, 0], ['view', 120, 120, true],
       ]) {
-        const now = Date.now();
+        const fixedNow = '2026-12-08T14:00:00';
+        const now = new Date(fixedNow).getTime();
         const { w, ctx } = fresh({
+          now: fixedNow,
           needs: [{ kind: 'review', title: 'A chore needs review' }],
           rows: [{ kind: 'drive', start: new Date(now + 35 * 60000).toISOString(),
             end: new Date(now + 65 * 60000).toISOString(), title: 'Practice', eventId: 'ev1', allDay: false }],
@@ -3285,9 +3316,11 @@ const RUN = {
   },
 
   async greeting_why_reachable_in_sheet_even_when_unclipped() {
-    const now = new Date();
+    const fixedNow = '2026-12-08T14:00:00';
+    const now = new Date(fixedNow);
     const rel = mins => new Date(now.getTime() + mins * 60000).toISOString();
     const { w, ctx } = fresh({
+      now: fixedNow,
       rows: [{ kind: 'drive', start: rel(26), end: rel(56), title: 'Moonkite practice', eventId: 'ev1', state: '', allDay: false }],
     });
     let driveEl = null;

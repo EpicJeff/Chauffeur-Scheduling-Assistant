@@ -1,6 +1,18 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1243 (2026-12-28).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1244 (2026-12-28).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1244 (2026-12-28, Python, node and jsdom tests, checked on the demo app in Chrome on phone and wall sizes, light and dark; the cost on the Pi panel is unmeasured, NOT device-verified): everyone dresses their own Argyle, and the household's Argyle is live on the wall.**
+
+Design `docs/design/argyle-joy-and-character.md` piece 5, contracts in `docs/design/argyle-joy-and-character-plan.md` ("Contracts for piece 5").
+
+- **Dressing screen on the phone.** Body colour and eye colour (any colour), clear, milky or pearl finish, round or almond eyes, 8 hats, 5 glasses, 3 scarves, each part in any colour. The live character shows every change; moods, undo, surprise and a way back to the household's look. Opened from Argyle home and the profile sheet. Code: `static/argyle_editor.js`.
+- **Whose look.** Each person saves their own, a child included. A parent also sets the household's, which everyone without their own look inherits and every shared screen wears. Family avatars are separate and untouched. Service `services/argyle_look.py`; the choices, labels and swatches live only in `static/argyle_parts.json`.
+- **By asking.** The `look` tool shows, changes or resets it for the asker, or for the household when a parent asks. The People page (`/people#argyle-look`, linked from Settings, People) shows the household's look with a reset.
+- **Pictures of a look.** Where the character cannot run live, saved pictures stand in. The phone draws 16 of them once after a look changes and sends them; the server checks, re-encodes and serves them by the look's key. The household's pictures live apart from personal ones and only a parent's sign-in can fill them. Until a chosen look has pictures the glass orb stands in, never another look.
+- **Parts.** Baked offline by `tools/argyle_character/bake_parts.mjs` into `static/argyle_parts/`; only what is worn is downloaded. Worst outfit: 33,710 triangles, 5 draws, 3 programs, 2 texture units. Nothing worn costs what it did.
+- **On the wall** (`?panel=true` only) the household's live Argyle replaces the glass orb. A tap opens the chat as before. It starts after the page has settled, draws at most 30 frames a second at rest, and draws nothing while the chat, a menu or the screensaver covers it or the page is hidden. Pages with their own 3D show the picture and get no second context. A changed household look or its first pictures reach every open wall through a `look` message on `/api/stream`, without reloading the board.
+- **A slow panel protects itself:** when frames arrive late it lowers the resolution, then goes to 15 frames a second, then to the picture, and tries again after 15 minutes. `?perf=1` on a wall page shows its frame rate, gaps and cost.
 
 **v2.499.1243 (2026-12-28, node tests in the template-set, wall-coverage, roof-drainage, coplanar, gable-detail, template-geometry, types and yards gates; manager look in Chrome on the demo street at both houses beside their photos, High only; NOT device-verified): a brick-entry Tudor and a bungalow traced from real houses.**
 

@@ -162,6 +162,8 @@
   {% set _bar.key = 'board' %}{% set _bar.label = 'Board' %}
 {% elif _path.endswith('/config') %}
   {% set _bar.key = 'config' %}{% set _bar.label = 'Settings' %}
+{% elif _path.endswith('/people') %}
+  {% set _bar.key = 'people' %}{% set _bar.label = 'People' %}
 {% elif _path.endswith('/settings') %}
   {% set _bar.key = 'settings' %}{% set _bar.label = 'Find a setting' %}
 {% else %}
@@ -382,6 +384,67 @@
     <script src="{{ _up }}{{ 'static/mission_transcript.js'|ver }}"></script>
     <link rel="stylesheet" href="{{ _up }}{{ 'static/argyle_orb.css'|ver }}">
     <script src="{{ _up }}{{ 'static/argyle_orb.js'|ver }}"></script>
+    {% if _qp.get('panel') == 'true' %}
+    {% if '/house/twin' not in _path and '/house/editor' not in _path and '/house/library' not in _path %}
+    <script type="importmap">
+        {
+            "imports": {
+                "{{ (_up or './') }}static/vendor/three-r187/three.core.js": "{{ (_up or './') }}{{ 'static/vendor/three-r187/three.core.js'|ver }}"
+            }
+        }
+    </script>
+    {% endif %}
+    <script>
+        window.ArgyleCharacterConfig = {
+            mode: 'wall',
+            apiBase: {{ _up|tojson }},
+            version: {{ ('static/argyle_character.js'|ver ~ '|' ~ 'static/argyle_character.mesh.bin'|ver ~ '|' ~ 'static/argyle_character_home.js'|ver ~ '|' ~ 'static/vendor/three-r187/three.module.js'|ver)|tojson }},
+            threeCoreUrl: {{ (_up ~ ('static/vendor/three-r187/three.core.js'|ver))|tojson }},
+            threeUrl: {{ (_up ~ ('static/vendor/three-r187/three.module.js'|ver))|tojson }},
+            moduleUrl: {{ (_up ~ ('static/argyle_character.js'|ver))|tojson }},
+            meshUrl: {{ (_up ~ ('static/argyle_character.mesh.bin'|ver))|tojson }},
+            partsUrl: {{ (_up ~ ('static/argyle_parts.js'|ver))|tojson }},
+            partsMetaUrl: {{ (_up ~ ('static/argyle_parts.json'|ver))|tojson }},
+            partFiles: {
+                'hat_beanie.bin': {{ (_up ~ ('static/argyle_parts/hat_beanie.bin'|ver))|tojson }},
+                'hat_cap.bin': {{ (_up ~ ('static/argyle_parts/hat_cap.bin'|ver))|tojson }},
+                'hat_sunhat.bin': {{ (_up ~ ('static/argyle_parts/hat_sunhat.bin'|ver))|tojson }},
+                'hat_party.bin': {{ (_up ~ ('static/argyle_parts/hat_party.bin'|ver))|tojson }},
+                'hat_crown.bin': {{ (_up ~ ('static/argyle_parts/hat_crown.bin'|ver))|tojson }},
+                'hat_wizard.bin': {{ (_up ~ ('static/argyle_parts/hat_wizard.bin'|ver))|tojson }},
+                'hat_flower.bin': {{ (_up ~ ('static/argyle_parts/hat_flower.bin'|ver))|tojson }},
+                'hat_headphones.bin': {{ (_up ~ ('static/argyle_parts/hat_headphones.bin'|ver))|tojson }},
+                'glasses_round.bin': {{ (_up ~ ('static/argyle_parts/glasses_round.bin'|ver))|tojson }},
+                'glasses_square.bin': {{ (_up ~ ('static/argyle_parts/glasses_square.bin'|ver))|tojson }},
+                'glasses_sunglasses.bin': {{ (_up ~ ('static/argyle_parts/glasses_sunglasses.bin'|ver))|tojson }},
+                'glasses_star.bin': {{ (_up ~ ('static/argyle_parts/glasses_star.bin'|ver))|tojson }},
+                'glasses_heart.bin': {{ (_up ~ ('static/argyle_parts/glasses_heart.bin'|ver))|tojson }},
+                'scarf_knitted.bin': {{ (_up ~ ('static/argyle_parts/scarf_knitted.bin'|ver))|tojson }},
+                'scarf_bandana.bin': {{ (_up ~ ('static/argyle_parts/scarf_bandana.bin'|ver))|tojson }},
+                'scarf_bowtie.bin': {{ (_up ~ ('static/argyle_parts/scarf_bowtie.bin'|ver))|tojson }}
+            },
+            stills: {
+                idle_light: {{ (_up ~ ('static/argyle_stills/idle_light.webp'|ver))|tojson }},
+                idle_dark: {{ (_up ~ ('static/argyle_stills/idle_dark.webp'|ver))|tojson }},
+                listening_light: {{ (_up ~ ('static/argyle_stills/listening_light.webp'|ver))|tojson }},
+                listening_dark: {{ (_up ~ ('static/argyle_stills/listening_dark.webp'|ver))|tojson }},
+                thinking_light: {{ (_up ~ ('static/argyle_stills/thinking_light.webp'|ver))|tojson }},
+                thinking_dark: {{ (_up ~ ('static/argyle_stills/thinking_dark.webp'|ver))|tojson }},
+                speaking_light: {{ (_up ~ ('static/argyle_stills/speaking_light.webp'|ver))|tojson }},
+                speaking_dark: {{ (_up ~ ('static/argyle_stills/speaking_dark.webp'|ver))|tojson }},
+                done_light: {{ (_up ~ ('static/argyle_stills/done_light.webp'|ver))|tojson }},
+                done_dark: {{ (_up ~ ('static/argyle_stills/done_dark.webp'|ver))|tojson }},
+                couldnt_light: {{ (_up ~ ('static/argyle_stills/couldnt_light.webp'|ver))|tojson }},
+                couldnt_dark: {{ (_up ~ ('static/argyle_stills/couldnt_dark.webp'|ver))|tojson }},
+                asking_light: {{ (_up ~ ('static/argyle_stills/asking_light.webp'|ver))|tojson }},
+                asking_dark: {{ (_up ~ ('static/argyle_stills/asking_dark.webp'|ver))|tojson }},
+                small_light: {{ (_up ~ ('static/argyle_stills/small_light.webp'|ver))|tojson }},
+                small_dark: {{ (_up ~ ('static/argyle_stills/small_dark.webp'|ver))|tojson }}
+            }
+        };
+    </script>
+    <script defer src="{{ _up }}{{ 'static/argyle_character_home.js'|ver }}"></script>
+    {% endif %}
 
     <!-- Mobile menu, show/hide based on menu state. -->
     <div class="md:hidden hidden absolute top-16 left-0 w-full bg-gray-900 border-b border-gray-800 shadow-2xl z-[70]" id="mobile-menu">
@@ -398,7 +461,7 @@
             </a>
             {% endfor %}{% endfor %}
             <a href="{{ _up }}config" id="mobile-settings-nav-item"
-                class="{% if 'config' in _path %}bg-gray-800 text-white{% else %}text-gray-300 hover:bg-gray-700 hover:text-white{% endif %} block px-3 py-2 rounded-md text-base font-medium flex items-center gap-2">
+                class="{% if 'config' in _path or _path.endswith('/people') %}bg-gray-800 text-white{% else %}text-gray-300 hover:bg-gray-700 hover:text-white{% endif %} block px-3 py-2 rounded-md text-base font-medium flex items-center gap-2">
                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                         d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z">
@@ -1077,7 +1140,10 @@
                     if (d.startsWith('hello:')) {
                         const id = d.slice(6);
                         if (chfBootId && id !== chfBootId) { window.location.reload(); return; }
+                        if (chfBootId) document.dispatchEvent(new CustomEvent('chf-argyle-look'));
                         chfBootId = id;
+                    } else if (d === 'look') {
+                        document.dispatchEvent(new CustomEvent('chf-argyle-look'));
                     } else if (d === 'profile') {
                         window.location.reload();
                     } else if (d === 'twin') {

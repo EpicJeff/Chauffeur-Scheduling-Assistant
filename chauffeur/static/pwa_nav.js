@@ -140,6 +140,7 @@
     }
 
     window.addEventListener('popstate', event => {
+        if (window.ArgyleEditor?.isHandlingPop?.()) return;
         if (pendingWalk) {
             // The DOM was updated synchronously by pop()/clear().
             finishWalk();

@@ -205,6 +205,7 @@ ENTRIES: List[dict] = [
        "What the room's speaker says when someone taps the mic on a wall panel's "
        "Argyle chat, before it listens. Blank uses 'How can I help?'.",
        page='config', anchor='boards'),
+    _e('argyle_look', 'ai', 'Argyle look', 'The household Argyle appearance.', page='people', anchor='argyle-look'),
     _e('argyle_style', 'ai', 'How Argyle talks',
        'The household speaking style: Plain and brief, Warm, Playful or Custom.',
        page='config', anchor='people'),

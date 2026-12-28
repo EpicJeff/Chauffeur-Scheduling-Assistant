@@ -456,6 +456,7 @@ void main() {
 
 // uPal indices: 0:BaseCol 1:RefrBg 2:Absorb 3:MilkNear 4:MilkDeep 5:Creamy
 //               6:CausCol 7:EdgeCol 8:AoDark 9:LashCol 10:IrisMid 11:IrisBright
+//               12:EnvLo 13:EnvHi 14:SpecCol 15:RimCtrl(isCustom, rimStr, pearlTint)
 const DROP_FRAG = /* glsl */ `
 precision highp float;
 uniform vec3 cameraPosition;
@@ -463,7 +464,7 @@ uniform sampler2D uNoiseTex;
 uniform sampler2D uEyeTex;
 uniform vec4 uLookA;
 uniform vec4 uSwirlCS;
-uniform vec3 uPal[12];
+uniform vec3 uPal[16];
 uniform vec3 uOrbCenter;
 uniform vec3 uInvOrbRad;
 uniform vec4 uMouthMeta;
@@ -477,6 +478,7 @@ varying vec2 vUv;
 varying vec4 vExtra;
 void main() {
   float dk = uLookA.x, mk = uLookA.y, es = uLookA.z, gb = uLookA.w;
+  float custom = uPal[15].x;
   float id = vExtra.x, isB = step(id, 0.5), isE = step(0.5, id) * step(id, 1.5);
   vec3 Nr = normalize(vNormalW), N = normalize(mix(Nr, normalize(vOrbNormalW), isE));
   vec3 V = normalize(cameraPosition - vWorldPos);
@@ -490,23 +492,46 @@ void main() {
   vec2 z1 = vec2(s1.x * uSwirlCS.x - s1.z * uSwirlCS.y, s1.x * uSwirlCS.y + s1.z * uSwirlCS.x);
   vec2 z2 = vec2(s1.x * uSwirlCS.z + s1.z * uSwirlCS.w, -s1.x * uSwirlCS.w + s1.z * uSwirlCS.z);
   float swM = clamp((0.92 - length(s1 * uInvOrbRad)) * 2.4, 0.0, 1.0) * clamp((th - 0.16) * 2.6, 0.0, 1.0) * (1.0 - e2 * 0.88);
-  gc = mix(gc, uPal[4], texture2D(uNoiseTex, z2 * 0.62 + vec2(0.31 - s1.y * 0.32, -s1.y * 0.46)).g * swM * mix(0.38, 0.34, dk) * (0.72 + 0.55 * mk));
-  gc = mix(gc, uPal[3], texture2D(uNoiseTex, z1 * 0.74 + vec2(s1.y * 0.36, s1.y * 0.54)).r * swM * mix(0.42, 0.36, dk) * (0.68 + 0.68 * mk));
+  gc = mix(gc, uPal[4], texture2D(uNoiseTex, z2 * 0.62 + vec2(0.31 - s1.y * 0.32, -s1.y * 0.46)).g * swM * mix(0.38, 0.34, dk) * (0.72 + 0.55 * mk) * mix(1.0, 0.92, custom));
+  gc = mix(gc, uPal[3], texture2D(uNoiseTex, z1 * 0.74 + vec2(s1.y * 0.36, s1.y * 0.54)).r * swM * mix(0.42, 0.36, dk) * (0.68 + 0.68 * mk) * mix(1.0, 0.88, custom));
   float fW = clamp((mk - 0.22) * 1.28, 0.0, 1.0);
   gc = mix(gc, uPal[5] * (0.70 + 0.30 * ndv) * (0.88 + 0.12 * ao), fW * 0.78);
-  gc = mix(gc, uPal[7], clamp((ed - 0.44) * 2.15, 0.0, 1.0) * (1.0 - clamp((ed - 0.90) * 10.0, 0.0, 1.0) * dk) * mix(0.62, 0.45, dk) * (1.0 - fW * 0.55));
+  gc = mix(gc, uPal[7], clamp((ed - 0.44) * 2.15, 0.0, 1.0) * (1.0 - clamp((ed - 0.90) * 10.0, 0.0, 1.0) * dk) * mix(0.62, 0.45, dk) * (1.0 - fW * 0.55) * (1.0 - custom));
   gc *= mix(1.0, 0.96 + 0.04 * clamp((0.40 - N.y) * 1.25, 0.0, 1.0), dk * (1.0 - fW * 0.6));
+  vec3 qF = normalize(p0 * uInvOrbRad);
+  if (custom > 0.5) {
+    // Blown-glass inner vertical gradient in the tint's own hue: deeper crown, paler glowing belly
+    float topGrad = smoothstep(-0.04, 0.84, qF.y) * (1.0 - fW * 0.42);
+    float botGrad = smoothstep(0.14, -0.78, qF.y) * (1.0 - fW * 0.36);
+    float edgeDeep = smoothstep(0.38, 0.82, ed) * (1.0 - fW * 0.50);
+    gc *= mix(1.0, mix(0.64, 0.66, dk), topGrad * 0.78);
+    gc *= mix(1.0, mix(0.84, 0.88, dk), edgeDeep * (1.0 - dk * 0.45));
+    vec3 bellyGlow = mix(uPal[6], uPal[3], 0.32) * mix(1.06, 0.92, dk);
+    gc = mix(gc, max(gc, bellyGlow), botGrad * mix(0.56, 0.48, dk));
+  }
   float lA = clamp((-0.13 - N.y) * 1.85, 0.0, 1.0) * clamp((ed - 0.22) * 2.1, 0.0, 1.0) * (1.0 - clamp((ed - 0.86) * 8.0, 0.0, 1.0));
-  gc += uPal[6] * (lA * (0.66 + 0.34 * clamp((0.46 - vLocalPos.y) * 2.4, 0.0, 1.0)) * mix(0.96, 1.02, dk) * (1.0 - fW * 0.32) + gb * 0.18 * clamp((0.84 - ed) * 1.35, 0.0, 1.0));
+  gc += uPal[6] * (lA * (0.66 + 0.34 * clamp((0.46 - vLocalPos.y) * 2.4, 0.0, 1.0)) * mix(0.96, 1.02, dk) * (1.0 - fW * 0.32) * mix(1.0, 0.88, custom) + gb * 0.18 * clamp((0.84 - ed) * 1.35, 0.0, 1.0));
   gc *= mix(uPal[8], vec3(1.0), ao);
   float skyH = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
-  vec3 env = mix(mix(vec3(0.86, 0.80, 0.97), vec3(0.99, 0.97, 1.00), skyH), mix(uPal[0] * 0.60, uPal[3] * 0.80, skyH), dk);
-  vec3 gCol = mix(gc, env, (0.035 + 0.965 * e2 * e2) * mix(0.24, 0.25, dk) * (1.0 - fW * 0.45));
+  vec3 env = mix(uPal[12], uPal[13], skyH);
+  vec3 gCol = mix(gc, env, (0.035 + 0.965 * e2 * e2) * mix(0.24, 0.25, dk) * (1.0 - fW * 0.45) * mix(1.0, 0.82, custom));
   // Subtle inner-lit glow behind the face on dark pages, tinted by the active look.
-  vec3 qF = normalize(p0 * uInvOrbRad);
   float fZone = smoothstep(0.38, 0.80, qF.z) * (1.0 - smoothstep(0.14, 0.78, length((qF.xy - vec2(0.0, -0.02)) * vec2(1.00, 1.16))));
   vec3 faceMilk = uPal[3] * 0.70;
-  gCol = mix(gCol, max(gCol, faceMilk), fZone * dk * 0.24);
+  gCol = mix(gCol, max(gCol, faceMilk), fZone * dk * mix(0.24, 0.20, custom));
+  if (uMouthMeta.w > 0.001) {
+    float prl = uMouthMeta.w;
+    float pPhase = ed * 1.15 + N.x * 0.28 + N.y * 0.32;
+    vec3 irid = 0.64 + 0.36 * cos(6.28318 * (pPhase + vec3(0.04, 0.36, 0.70)));
+    float curveBand = smoothstep(0.06, 0.60, ed) * (1.0 - smoothstep(0.84, 0.97, ed) * 0.45);
+    vec3 nacreBase = mix(uPal[5] * 0.86, vec3(0.90, 0.88, 0.92), 0.34);
+    vec3 nacre = nacreBase * mix(vec3(1.0), irid * 1.32, 0.76) + uPal[3] * 0.14;
+    vec3 pCol = mix(gCol, nacre, curveBand * mix(0.62, 0.68, dk));
+    float pSpec = pow(max(dot(R, vec3(-0.540, 0.720, 0.436)), 0.0), 7.5) * 0.54
+                + pow(max(dot(R, vec3(0.640, 0.685, 0.346)), 0.0), 10.0) * 0.38;
+    pCol += mix(uPal[14], irid * 1.24, 0.66) * pSpec * mix(0.68, 0.84, dk);
+    gCol = mix(gCol, pCol, prl);
+  }
   float iWs = 1.0 / mix(0.028, 0.34, mk);
   float k1 = max(dot(R, vec3(-0.540, 0.720, 0.436)), 0.05);
   vec2 u1 = vec2(dot(R, vec3(0.628, 0.0, 0.778)), dot(R, vec3(0.560, 0.694, -0.452))) / k1;
@@ -514,8 +539,14 @@ void main() {
   float k2 = max(dot(R, vec3(0.640, 0.685, 0.346)), 0.05);
   vec2 u2 = vec2(dot(R, vec3(0.476, 0.0, -0.880)), dot(R, vec3(-0.603, 0.728, -0.326))) / k2;
   float w2 = clamp(0.5 - max(abs(u2.x) - 0.105, abs(u2.y) - 0.28) * iWs, 0.0, 1.0) * clamp((k2 - 0.22) * 5.0, 0.0, 1.0);
-  gCol += mix(vec3(1.00, 0.96, 1.06), vec3(0.98, 0.95, 1.04), dk) * clamp(w1 * 0.92 + w2 * 0.76, 0.0, 1.0) * mix(0.64, 0.66, dk) * (1.0 - fW * 0.62);
-  gCol += mix(uPal[6] * 0.14, uPal[6] * 0.28, dk) * clamp((ed - 0.80) * 6.8, 0.0, 1.0);
+  gCol += uPal[14] * clamp(w1 * 0.92 + w2 * 0.76, 0.0, 1.0) * mix(0.64, 0.66, dk) * (1.0 - fW * 0.62);
+  gCol += mix(uPal[6] * 0.14, uPal[6] * 0.28, dk) * clamp((ed - 0.80) * 6.8, 0.0, 1.0) * (1.0 - custom);
+  if (custom > 0.5) {
+    float rLight = smoothstep(0.73, 0.92, ed);
+    float rDark = smoothstep(0.81, 0.93, ed);
+    float rimBand = mix(rLight * rLight, pow(rDark, 1.5), dk);
+    gCol = mix(gCol, uPal[7], rimBand * uPal[15].y);
+  }
   vec3 col = gCol;
   if (isB > 0.5) {
     if (qF.z > 0.42) {
@@ -870,9 +901,11 @@ function buildDropGroundContact(THREE, { radius = 0.45, y = 0.0005, dark = false
     uniforms: {
       uDark: { value: dark ? 1.0 : 0.0 },
       uPulse: { value: 0.0 },
+      uShadowCol: { value: new THREE.Vector3(dark ? 0.05 : 0.28, dark ? 0.03 : 0.20, dark ? 0.12 : 0.48) },
+      uCausticCol: { value: new THREE.Vector3(dark ? 0.64 : 0.76, dark ? 0.46 : 0.62, dark ? 0.98 : 1.0) },
     },
     vertexShader: `precision highp float;attribute vec3 position;attribute vec2 uv;uniform mat4 modelViewMatrix;uniform mat4 projectionMatrix;varying vec2 vUv;void main(){vUv=uv*2.0-1.0;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
-    fragmentShader: `precision highp float;uniform float uDark;uniform float uPulse;varying vec2 vUv;void main(){vec2 q=vec2(vUv.x*0.96,vUv.y*1.06);float r=length(q);float ef=1.0-smoothstep(0.62,0.96,r);float soft=exp(-r*r*4.4)*ef,core=exp(-r*r*11.0)*ef;vec2 d=q-vec2(0.08,-0.06);float cs=exp(-dot(d,d)*18.0)*ef;float sA=(soft*0.26+core*0.14)*mix(1.0,0.65,uDark),cA=cs*mix(0.26,0.34,uDark)*(1.0+0.12*uPulse);float a=clamp(sA+cA,0.0,0.55);if(a<0.002)discard;vec3 col=mix(mix(vec3(0.28,0.20,0.48),vec3(0.05,0.03,0.12),uDark),mix(vec3(0.76,0.62,1.0),vec3(0.64,0.46,0.98),uDark),clamp(cA/max(a,1e-4)*1.25,0.0,1.0));gl_FragColor=vec4(col,a);}`,
+    fragmentShader: `precision highp float;uniform float uDark;uniform float uPulse;uniform vec3 uShadowCol;uniform vec3 uCausticCol;varying vec2 vUv;void main(){vec2 q=vec2(vUv.x*0.96,vUv.y*1.06);float r=length(q);float ef=1.0-smoothstep(0.62,0.96,r);float soft=exp(-r*r*4.4)*ef,core=exp(-r*r*11.0)*ef;vec2 d=q-vec2(0.08,-0.06);float cs=exp(-dot(d,d)*18.0)*ef;float sA=(soft*0.26+core*0.14)*mix(1.0,0.65,uDark),cA=cs*mix(0.26,0.34,uDark)*(1.0+0.12*uPulse);float a=clamp(sA+cA,0.0,0.55);if(a<0.002)discard;vec3 col=mix(uShadowCol,uCausticCol,clamp(cA/max(a,1e-4)*1.25,0.0,1.0));gl_FragColor=vec4(col,a);}`,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'ground_contact';
@@ -905,6 +938,136 @@ function parseColor(THREE, value, fallbackHex) {
   return c;
 }
 
+function linToSrgb(c) {
+  const x = clamp(c, 0, 1);
+  return x <= 0.0031308 ? x * 12.92 : 1.055 * Math.pow(x, 1 / 2.4) - 0.055;
+}
+
+function srgbToLin(c) {
+  const x = clamp(c, 0, 1);
+  return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+}
+
+function relLum(r, g, b) {
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function colorsClose(a, b) {
+  return Math.abs(a.r - b.r) < 1e-4 && Math.abs(a.g - b.g) < 1e-4 && Math.abs(a.b - b.b) < 1e-4;
+}
+
+function invAces(y) {
+  const yc = clamp(y, 0.002, 0.955);
+  const a = 2.51 - 2.43 * yc;
+  const b = 0.03 - 0.59 * yc;
+  const c = -0.14 * yc;
+  return (-b + Math.sqrt(Math.max(b * b - 4 * a * c, 0))) / (2 * a);
+}
+
+function srgbVecToPreAces(sr, sg, sb, gain = 0.96) {
+  return [invAces(sr) * gain, invAces(sg) * gain, invAces(sb) * gain];
+}
+
+function computeOuterRimPreAces(sr, sg, sb, isDark) {
+  // Thin, natural blown-glass outer edge carrying ~3.5:1 contrast:
+  // warmer amber-tinted thin edge for yellow on light pages, soft thin silver-tinted edge on dark pages.
+  const lr = srgbToLin(sr), lg = srgbToLin(sg), lb = srgbToLin(sb);
+  const lum = relLum(lr, lg, lb);
+  const maxS = Math.max(sr, sg, sb), minS = Math.min(sr, sg, sb);
+  const sat = maxS > 1e-4 ? (maxS - minS) / maxS : 0;
+
+  let rr, rg, rb;
+  if (!isDark) {
+    // Light page (sky lum ~0.89): target edge lum ~0.205 -> ~3.68:1 contrast (clean, never heavy/dirty)
+    const targetLum = 0.205;
+    if (lum <= targetLum) {
+      const sc = lum < 0.015 ? 1.0 : 0.84;
+      rr = linToSrgb(lr * sc); rg = linToSrgb(lg * sc); rb = linToSrgb(lb * sc);
+    } else {
+      // For bright yellows (sr & sg high, sb low), warm the rim slightly toward honey-amber
+      // so darkening does not turn yellow into dirty olive.
+      let wr = lr, wg = lg, wb = lb;
+      const yellowAmt = sat > 0.35 && sr > 0.55 && sg > 0.45 && sb < 0.45
+        ? clamp((Math.min(sr, sg) - sb) * 1.4, 0, 1) * clamp(1.0 - Math.abs(sr - sg) * 2.2, 0, 1)
+        : 0;
+      if (yellowAmt > 0.01) {
+        wg *= mix(1.0, 0.66, yellowAmt);
+        wb *= mix(1.0, 0.55, yellowAmt);
+      }
+      const wLum = Math.max(relLum(wr, wg, wb), 1e-4);
+      const sc = targetLum / wLum;
+      rr = linToSrgb(Math.min(wr * sc, 0.95));
+      rg = linToSrgb(Math.min(wg * sc, 0.95));
+      rb = linToSrgb(Math.min(wb * sc, 0.95));
+    }
+  } else {
+    // Dark page (sky lum ~0.025): target edge lum ~0.225..0.28 -> ~3.6..4.3:1 contrast (never neon 8:1)
+    const targetLum = clamp(lum * 0.42 + 0.225, 0.225, 0.30);
+    if (lum < 0.025) {
+      // Near black -> thin delicate smoked-glass edge of light (~3.7:1, never glaring white)
+      const v = linToSrgb(0.235);
+      rr = v * 0.96; rg = v * 0.98; rb = Math.min(v * 1.04, 0.92);
+    } else if (sat < 0.12) {
+      const sc = targetLum / lum;
+      rr = linToSrgb(Math.min(lr * sc, 0.82));
+      rg = linToSrgb(Math.min(lg * sc, 0.82));
+      rb = linToSrgb(Math.min(lb * sc, 0.82));
+    } else {
+      const sc = targetLum / lum;
+      let tr = lr * sc, tg = lg * sc, tb = lb * sc;
+      const pk = Math.max(tr, tg, tb);
+      if (pk > 0.88) {
+        let lo = 0, hi = 1;
+        const mx = Math.max(lr, lg, lb, 1e-4);
+        for (let it = 0; it < 12; it++) {
+          const m = (lo + hi) * 0.5;
+          const cr = mix((lr / mx) * 0.88, 0.88, m);
+          const cg = mix((lg / mx) * 0.88, 0.88, m);
+          const cb = mix((lb / mx) * 0.88, 0.88, m);
+          if (relLum(cr, cg, cb) < targetLum) lo = m; else hi = m;
+        }
+        tr = mix((lr / mx) * 0.88, 0.88, hi);
+        tg = mix((lg / mx) * 0.88, 0.88, hi);
+        tb = mix((lb / mx) * 0.88, 0.88, hi);
+      }
+      rr = linToSrgb(tr); rg = linToSrgb(tg); rb = linToSrgb(tb);
+    }
+  }
+  return srgbVecToPreAces(rr, rg, rb, 0.96);
+}
+
+function pullIrisForReadability(rawIris, isDark) {
+  let r = clamp(rawIris.r, 0, 1);
+  let g = clamp(rawIris.g, 0, 1);
+  let b = clamp(rawIris.b, 0, 1);
+  const lum = relLum(r, g, b);
+  // Ensure dark irises (Brown #7b4a2f, Grey #5d6b7c, or very dark picker colours)
+  // still show a clear, jewel-like iris ring and lower crescent inside the glossy eye.
+  const minLum = isDark ? 0.14 : 0.17;
+  if (lum < minLum) {
+    if (lum < 0.015) {
+      r = minLum * 0.92; g = minLum * 0.96; b = minLum * 1.10;
+    } else {
+      const sc = minLum / lum;
+      r = clamp(r * sc, 0, 0.95);
+      g = clamp(g * sc, 0, 0.95);
+      b = clamp(b * sc, 0, 0.95);
+    }
+  }
+  return [r, g, b];
+}
+
+function parseFinishSpec(val) {
+  if (val === 'clear') return { finish: DEFAULT_LOOK.finish, pearl: 0.0, name: 'clear' };
+  if (val === 'milky') return { finish: 0.92, pearl: 0.0, name: 'milky' };
+  if (val === 'pearl') return { finish: 0.46, pearl: 1.0, name: 'pearl' };
+  if (typeof val === 'number' || (typeof val === 'string' && val.trim() !== '' && Number.isFinite(Number(val)))) {
+    const n = Number(val);
+    if (Number.isFinite(n)) return { finish: clamp(n, 0, 1), pearl: 0.0, name: null };
+  }
+  return null;
+}
+
 export function build(THREE, { dark = false, look = {}, mesh } = {}) {
   const parsed = parseMeshHeader(mesh);
   const { meta } = parsed;
@@ -924,13 +1087,20 @@ export function build(THREE, { dark = false, look = {}, mesh } = {}) {
 
   const curLook = { ...DEFAULT_LOOK };
   let isDarkMode = Boolean(dark);
+  let pearlAmount = 0.0;
+  let hasExplicitMilk = false;
+  let currentParts = null;
+
+  const defaultTintCol = parseColor(THREE, DEFAULT_LOOK.tint, DEFAULT_LOOK.tint);
+  const defaultMilkCol = parseColor(THREE, DEFAULT_LOOK.milk, DEFAULT_LOOK.milk);
+  const defaultIrisCol = parseColor(THREE, DEFAULT_LOOK.iris, DEFAULT_LOOK.iris);
 
   const cTint = parseColor(THREE, curLook.tint, DEFAULT_LOOK.tint);
   const cMilk = parseColor(THREE, curLook.milk, DEFAULT_LOOK.milk);
   const cIris = parseColor(THREE, curLook.iris, DEFAULT_LOOK.iris);
 
   const mouthLat = (meta.mouthCenter[1] - meta.orbCenter[1]) / Math.max(meta.orbRadii[1], 1e-4);
-  const pal = Array.from({ length: 12 }, () => new THREE.Vector3());
+  const pal = Array.from({ length: 16 }, () => new THREE.Vector3());
 
   const charMat = new THREE.RawShaderMaterial({
     uniforms: {
@@ -959,56 +1129,161 @@ export function build(THREE, { dark = false, look = {}, mesh } = {}) {
     fragmentShader: DROP_FRAG,
   });
 
+  const ground = buildDropGroundContact(THREE, { radius: 0.45, y: 0.0005, dark });
+
   function syncPaletteUniforms() {
     const dk = isDarkMode ? 1.0 : 0.0;
-    const tr = cTint.r, tg = cTint.g, tb = cTint.b;
-    const mr = cMilk.r, mg = cMilk.g, mb = cMilk.b;
-    const ir = cIris.r, ig = cIris.g, ib = cIris.b;
+    const isDefTint = colorsClose(cTint, defaultTintCol);
+    const isDefIris = colorsClose(cIris, defaultIrisCol);
+    const isDefFinish = Math.abs(curLook.finish - DEFAULT_LOOK.finish) < 1e-4 && pearlAmount < 1e-4;
+    const isExactDefault = isDefTint && isDefFinish && (!hasExplicitMilk || colorsClose(cMilk, defaultMilkCol));
 
-    pal[0].set(
-      mix(mix(tr, mr, 0.22) * 1.16, mix(tr, mr, 0.21) * 0.98, dk),
-      mix(mix(tg, mg, 0.22) * 1.16, mix(tg, mg, 0.21) * 0.98, dk),
-      mix(mix(tb, mb, 0.22) * 1.16, mix(tb, mb, 0.21) * 0.98, dk),
-    );
-    pal[1].set(
-      mix(mix(mr, tr * 1.18, 0.26) * 1.04, mix(mr, tr * 1.24, 0.33) * 0.91, dk),
-      mix(mix(mg, tg * 1.18, 0.26) * 1.04, mix(mg, tg * 1.24, 0.33) * 0.91, dk),
-      mix(mix(mb, tb * 1.18, 0.26) * 1.04, mix(mb, tb * 1.24, 0.33) * 0.91, dk),
-    );
-    const aMul = mix(0.96, 1.00, dk);
-    pal[2].set(Math.max(1 - tr, 0.04) * aMul, Math.max(1 - tg, 0.04) * aMul, Math.max(1 - tb, 0.04) * aMul);
-    pal[3].set(
-      mix(mix(mr, tr * 1.32, 0.16) * 1.08, mix(mr, tr * 1.35, 0.23) * 0.96, dk),
-      mix(mix(mg, tg * 1.32, 0.16) * 1.08, mix(mg, tg * 1.35, 0.23) * 0.96, dk),
-      mix(mix(mb, tb * 1.32, 0.16) * 1.08, mix(mb, tb * 1.35, 0.23) * 0.96, dk),
-    );
-    pal[4].set(
-      mix(mix(mr, tr, 0.48), mix(mr, tr, 0.53) * 0.90, dk),
-      mix(mix(mg, tg, 0.48), mix(mg, tg, 0.53) * 0.90, dk),
-      mix(mix(mb, tb, 0.48), mix(mb, tb, 0.53) * 0.90, dk),
-    );
-    pal[5].set(
-      mix(mix(mr, tr * 1.42, 0.30) * 1.05, mix(mr, tr * 1.32, 0.36) * 0.85, dk),
-      mix(mix(mg, tg * 1.42, 0.30) * 1.05, mix(mg, tg * 1.32, 0.36) * 0.85, dk),
-      mix(mix(mb, tb * 1.42, 0.30) * 1.05, mix(mb, tb * 1.32, 0.36) * 0.85, dk),
-    );
-    pal[6].set(
-      mix(mix(mr, tr * 1.45, 0.24) * 1.12, mix(mr, tr * 1.48, 0.31) * 1.00, dk),
-      mix(mix(mg, tg * 1.45, 0.24) * 1.12, mix(mg, tg * 1.48, 0.31) * 1.00, dk),
-      mix(mix(mb, tb * 1.45, 0.24) * 1.12, mix(mb, tb * 1.48, 0.31) * 1.00, dk),
-    );
-    pal[7].set(
-      mix(tr * 0.46, mix(tr, mr, 0.16) * 0.54, dk),
-      mix(tg * 0.46, mix(tg, mg, 0.16) * 0.54, dk),
-      mix(tb * 0.46, mix(tb, mb, 0.16) * 0.54, dk),
-    );
-    pal[8].set(
-      mix(tr * 0.86 + mr * 0.16, tr * 0.80 + mr * 0.19, dk),
-      mix(tg * 0.86 + mg * 0.16, tg * 0.80 + mg * 0.19, dk),
-      mix(tb * 0.86 + mb * 0.16, tb * 0.80 + mb * 0.19, dk),
-    );
-    const lMul = mix(0.18, 0.10, dk);
-    pal[9].set(tr * lMul, tg * lMul, tb * lMul);
+    let ir, ig, ib;
+    if (isDefIris) {
+      ir = cIris.r; ig = cIris.g; ib = cIris.b;
+    } else {
+      [ir, ig, ib] = pullIrisForReadability(cIris, isDarkMode);
+    }
+
+    if (isExactDefault) {
+      // Exact bit-for-bit original equations for Default Lavender (light & dark, pixel-identical)
+      const tr = cTint.r, tg = cTint.g, tb = cTint.b;
+      const mr = defaultMilkCol.r, mg = defaultMilkCol.g, mb = defaultMilkCol.b;
+      pal[0].set(
+        mix(mix(tr, mr, 0.22) * 1.16, mix(tr, mr, 0.21) * 0.98, dk),
+        mix(mix(tg, mg, 0.22) * 1.16, mix(tg, mg, 0.21) * 0.98, dk),
+        mix(mix(tb, mb, 0.22) * 1.16, mix(tb, mb, 0.21) * 0.98, dk),
+      );
+      pal[1].set(
+        mix(mix(mr, tr * 1.18, 0.26) * 1.04, mix(mr, tr * 1.24, 0.33) * 0.91, dk),
+        mix(mix(mg, tg * 1.18, 0.26) * 1.04, mix(mg, tg * 1.24, 0.33) * 0.91, dk),
+        mix(mix(mb, tb * 1.18, 0.26) * 1.04, mix(mb, tb * 1.24, 0.33) * 0.91, dk),
+      );
+      const aMul = mix(0.96, 1.00, dk);
+      pal[2].set(Math.max(1 - tr, 0.04) * aMul, Math.max(1 - tg, 0.04) * aMul, Math.max(1 - tb, 0.04) * aMul);
+      pal[3].set(
+        mix(mix(mr, tr * 1.32, 0.16) * 1.08, mix(mr, tr * 1.35, 0.23) * 0.96, dk),
+        mix(mix(mg, tg * 1.32, 0.16) * 1.08, mix(mg, tg * 1.35, 0.23) * 0.96, dk),
+        mix(mix(mb, tb * 1.32, 0.16) * 1.08, mix(mb, tb * 1.35, 0.23) * 0.96, dk),
+      );
+      pal[4].set(
+        mix(mix(mr, tr, 0.48), mix(mr, tr, 0.53) * 0.90, dk),
+        mix(mix(mg, tg, 0.48), mix(mg, tg, 0.53) * 0.90, dk),
+        mix(mix(mb, tb, 0.48), mix(mb, tb, 0.53) * 0.90, dk),
+      );
+      pal[5].set(
+        mix(mix(mr, tr * 1.42, 0.30) * 1.05, mix(mr, tr * 1.32, 0.36) * 0.85, dk),
+        mix(mix(mg, tg * 1.42, 0.30) * 1.05, mix(mg, tg * 1.32, 0.36) * 0.85, dk),
+        mix(mix(mb, tb * 1.42, 0.30) * 1.05, mix(mb, tb * 1.32, 0.36) * 0.85, dk),
+      );
+      pal[6].set(
+        mix(mix(mr, tr * 1.45, 0.24) * 1.12, mix(mr, tr * 1.48, 0.31) * 1.00, dk),
+        mix(mix(mg, tg * 1.45, 0.24) * 1.12, mix(mg, tg * 1.48, 0.31) * 1.00, dk),
+        mix(mix(mb, tb * 1.45, 0.24) * 1.12, mix(mb, tb * 1.48, 0.31) * 1.00, dk),
+      );
+      pal[7].set(
+        mix(tr * 0.46, mix(tr, mr, 0.16) * 0.54, dk),
+        mix(tg * 0.46, mix(tg, mg, 0.16) * 0.54, dk),
+        mix(tb * 0.46, mix(tb, mb, 0.16) * 0.54, dk),
+      );
+      pal[8].set(
+        mix(tr * 0.86 + mr * 0.16, tr * 0.80 + mr * 0.19, dk),
+        mix(tg * 0.86 + mg * 0.16, tg * 0.80 + mg * 0.19, dk),
+        mix(tb * 0.86 + mb * 0.16, tb * 0.80 + mb * 0.19, dk),
+      );
+      const lMul = mix(0.18, 0.10, dk);
+      pal[9].set(tr * lMul, tg * lMul, tb * lMul);
+      pal[12].set(mix(0.86, pal[0].x * 0.60, dk), mix(0.80, pal[0].y * 0.60, dk), mix(0.97, pal[0].z * 0.60, dk));
+      pal[13].set(mix(0.99, pal[3].x * 0.80, dk), mix(0.97, pal[3].y * 0.80, dk), mix(1.00, pal[3].z * 0.80, dk));
+      pal[14].set(mix(1.00, 0.98, dk), mix(0.96, 0.95, dk), mix(1.06, 1.04, dk));
+      pal[15].set(0.0, 0.0, 0.0);
+    } else {
+      // True-to-swatch body colour (calibrated through inverse ACES) + tint-derived studio env
+      // (zero lavender cast!) + contrast carried in a deeper/brighter same-hue outer rim.
+      const sr0 = linToSrgb(cTint.r), sg0 = linToSrgb(cTint.g), sb0 = linToSrgb(cTint.b);
+      const maxS = Math.max(sr0, sg0, sb0), minS = Math.min(sr0, sg0, sb0);
+      const satS = maxS > 1e-4 ? (maxS - minS) / maxS : 0;
+
+      // Cap extreme near-white slightly so glass inner gradient & specular highlights read on both themes
+      const maxCap = isDarkMode ? 0.895 : 0.920;
+      const capS = maxS > maxCap ? maxCap / maxS : 1.0;
+      const sr = sr0 * capS, sg = sg0 * capS, sb = sb0 * capS;
+
+      const [cr, cg, cb] = srgbVecToPreAces(sr, sg, sb, 0.95);
+
+      // Derive hue-faithful luminous milk swirl & lower-belly glow in sRGB (mixing toward neutral white preserves hue)
+      let msr, msg, msb;
+      if (hasExplicitMilk) {
+        msr = linToSrgb(cMilk.r); msg = linToSrgb(cMilk.g); msb = linToSrgb(cMilk.b);
+      } else {
+        const lift = satS < 0.14 ? (maxS < 0.25 ? 0.26 : 0.44) : 0.50;
+        msr = clamp(mix(sr, 0.98, lift), 0.10, 0.97);
+        msg = clamp(mix(sg, 0.98, lift), 0.10, 0.97);
+        msb = clamp(mix(sb, 0.98, lift), 0.10, 0.97);
+      }
+      const [mr, mg, mb] = srgbVecToPreAces(msr, msg, msb, 0.96);
+
+      // Luminous lower-body caustic glow (paler, glowing same-hue glass like Lavender's belly)
+      const glowLift = satS < 0.14 ? (maxS < 0.25 ? 0.30 : 0.56) : 0.56;
+      const gsr = clamp(mix(sr, 0.98, glowLift), 0.14, 0.96);
+      const gsg = clamp(mix(sg, 0.98, glowLift), 0.14, 0.96);
+      const gsb = clamp(mix(sb, 0.98, glowLift), 0.14, 0.96);
+      const [gr, gg, gb] = srgbVecToPreAces(gsr, gsg, gsb, 0.98);
+
+      // Hue-preserving Beer-Lambert absorption (gives real optical glass depth!)
+      const sMax = Math.max(sr, sg, sb, 0.02);
+      const abR = satS < 0.12 ? 0.28 : (1.0 - sr / sMax) * 0.85 + 0.20;
+      const abG = satS < 0.12 ? 0.28 : (1.0 - sg / sMax) * 0.85 + 0.20;
+      const abB = satS < 0.12 ? 0.28 : (1.0 - sb / sMax) * 0.85 + 0.20;
+
+      // Base body & refracted interior balanced so mid-body renders right on the picked swatch
+      // while thicker/upper areas deepen optically and thinner/lower areas glow softly.
+      pal[0].set(cr * 1.02, cg * 1.02, cb * 1.02);
+      pal[1].set(
+        mix(cr, mr, 0.24) * (1.0 + abR * 0.72) * 1.02,
+        mix(cg, mg, 0.24) * (1.0 + abG * 0.72) * 1.02,
+        mix(cb, mb, 0.24) * (1.0 + abB * 0.72) * 1.02,
+      );
+      pal[2].set(abR, abG, abB);
+      pal[3].set(mr * 1.06, mg * 1.06, mb * 1.06);
+      pal[4].set(mix(cr, mr, 0.42), mix(cg, mg, 0.42), mix(cb, mb, 0.42));
+      // Creamy base for Milky & Pearl finishes: keeps picked hue vivid rather than chalky
+      const creamyMix = pearlAmount > 0.5 ? 0.16 : 0.24;
+      pal[5].set(
+        mix(cr, mr, creamyMix) * 1.12,
+        mix(cg, mg, creamyMix) * 1.12,
+        mix(cb, mb, creamyMix) * 1.12,
+      );
+      pal[6].set(gr * 1.04, gg * 1.04, gb * 1.04);
+
+      // Outer edge contrast rim (thin deeper same-hue on light, thin bright glass edge on dark)
+      const [er, eg, eb] = computeOuterRimPreAces(sr0, sg0, sb0, isDarkMode);
+      pal[7].set(er, eg, eb);
+
+      // Soft neutral-tinted AO & mouth/lash (no purple cast)
+      pal[8].set(
+        clamp(0.76 + (sr - 0.5) * 0.14, 0.62, 0.88),
+        clamp(0.76 + (sg - 0.5) * 0.14, 0.62, 0.88),
+        clamp(0.76 + (sb - 0.5) * 0.14, 0.62, 0.88),
+      );
+      const lMul = mix(0.16, 0.10, dk);
+      pal[9].set(cTint.r * lMul, cTint.g * lMul, cTint.b * lMul);
+
+      // Tint-derived studio environment sky & pure neutral specular highlights (ZERO purple!)
+      if (!isDarkMode) {
+        const envT = satS < 0.14 ? 0.0 : 0.22;
+        const elR = invAces(mix(0.88, msr, envT)), elG = invAces(mix(0.88, msg, envT)), elB = invAces(mix(0.89, msb, envT));
+        pal[12].set(elR, elG, elB);
+        pal[13].set(1.05, 1.05, 1.05);
+        pal[14].set(1.00, 1.00, 1.00);
+      } else {
+        pal[12].set(cr * 0.52, cg * 0.52, cb * 0.52);
+        pal[13].set(mr * 0.78, mg * 0.78, mb * 0.78);
+        pal[14].set(0.98, 0.98, 0.99);
+      }
+      pal[15].set(1.0, isDarkMode ? 0.96 : 0.98, pearlAmount);
+    }
+
     const iMid = mix(0.54, 0.84, dk);
     pal[10].set(ir * iMid, ig * iMid, ib * iMid);
     const iBr = mix(0.84, 1.22, dk);
@@ -1017,6 +1292,35 @@ export function build(THREE, { dark = false, look = {}, mesh } = {}) {
       mix(ig * 1.48, 1, 0.24) * iBr,
       mix(ib * 1.48, 1, 0.24) * iBr,
     );
+
+    // Ground shadow & caustic pool follow the active tint (exact default constants on default lavender)
+    if (isDefTint) {
+      ground.mat.uniforms.uShadowCol.value.set(
+        mix(0.28, 0.05, dk),
+        mix(0.20, 0.03, dk),
+        mix(0.48, 0.12, dk),
+      );
+      ground.mat.uniforms.uCausticCol.value.set(
+        mix(0.76, 0.64, dk),
+        mix(0.62, 0.46, dk),
+        mix(1.00, 0.98, dk),
+      );
+    } else {
+      const sr = linToSrgb(cTint.r), sg = linToSrgb(cTint.g), sb = linToSrgb(cTint.b);
+      const smr = clamp(mix(sr, 0.96, 0.35), 0.1, 0.98);
+      const smg = clamp(mix(sg, 0.96, 0.35), 0.1, 0.98);
+      const smb = clamp(mix(sb, 0.96, 0.35), 0.1, 0.98);
+      ground.mat.uniforms.uShadowCol.value.set(
+        mix(clamp(sr * 0.56, 0.06, 0.48), clamp(sr * 0.14, 0.02, 0.16), dk),
+        mix(clamp(sg * 0.54, 0.06, 0.46), clamp(sg * 0.12, 0.02, 0.15), dk),
+        mix(clamp(sb * 0.56, 0.06, 0.48), clamp(sb * 0.14, 0.02, 0.16), dk),
+      );
+      ground.mat.uniforms.uCausticCol.value.set(
+        mix(clamp(mix(sr, smr, 0.45) * 1.08, 0.22, 1.0), clamp(mix(sr, smr, 0.32) * 1.02, 0.18, 0.98), dk),
+        mix(clamp(mix(sg, smg, 0.45) * 1.08, 0.22, 1.0), clamp(mix(sg, smg, 0.32) * 1.02, 0.18, 0.98), dk),
+        mix(clamp(mix(sb, smb, 0.45) * 1.08, 0.22, 1.0), clamp(mix(sb, smb, 0.32) * 1.02, 0.18, 0.98), dk),
+      );
+    }
   }
   syncPaletteUniforms();
 
@@ -1061,7 +1365,6 @@ export function build(THREE, { dark = false, look = {}, mesh } = {}) {
   const anchors = { hat: anchorHat, glasses: anchorGlasses, scarf: anchorScarf };
   bodyRig.add(bodyMesh, eyesMesh, tipMesh, anchorHat, anchorGlasses, anchorScarf);
 
-  const ground = buildDropGroundContact(THREE, { radius: 0.45, y: 0.0005, dark });
   root.add(ground.mesh, bodyRig);
 
   let currentState = 'idle';
@@ -1093,6 +1396,13 @@ export function build(THREE, { dark = false, look = {}, mesh } = {}) {
     u.uMouthMeta.value.y = rig.mouthWidth;
     u.uMouthMeta.value.z = clamp(rig.mouthWobble, 0, 1);
     ground.mat.uniforms.uPulse.value = rig.glowBoost;
+    if (currentParts && typeof currentParts.setArmPose === 'function') {
+      currentParts.setArmPose(rig.armL, rig.armR, rig.armFwdL, rig.armFwdR);
+    }
+  }
+
+  function syncTipVisibility() {
+    tipMesh.visible = Boolean(curLook.tip) && !(currentParts && currentParts.hidesTip);
   }
 
   function setDark(isDark) {
@@ -1101,6 +1411,30 @@ export function build(THREE, { dark = false, look = {}, mesh } = {}) {
     charMat.uniforms.uLookA.value.x = v;
     ground.mat.uniforms.uDark.value = v;
     syncPaletteUniforms();
+    if (currentParts && typeof currentParts.setDark === 'function') {
+      currentParts.setDark(isDarkMode);
+    }
+  }
+
+  function setParts(parts, { disposePrevious = true } = {}) {
+    if (parts === currentParts) {
+      syncTipVisibility();
+      return;
+    }
+    if (currentParts) {
+      if (currentParts.mesh) bodyRig.remove(currentParts.mesh);
+      if (disposePrevious && typeof currentParts.dispose === 'function') currentParts.dispose();
+      currentParts = null;
+    }
+    if (parts && typeof parts === 'object' && parts.mesh) {
+      currentParts = parts;
+      bodyRig.add(parts.mesh);
+      if (typeof parts.setDark === 'function') parts.setDark(isDarkMode);
+      if (typeof parts.setArmPose === 'function') {
+        parts.setArmPose(curRig.armL, curRig.armR, curRig.armFwdL, curRig.armFwdR);
+      }
+    }
+    syncTipVisibility();
   }
 
   function setLook(patch = {}) {
@@ -1109,11 +1443,24 @@ export function build(THREE, { dark = false, look = {}, mesh } = {}) {
     if (patch.tint !== undefined) {
       curLook.tint = patch.tint;
       cTint.copy(parseColor(THREE, patch.tint, DEFAULT_LOOK.tint));
+      if (patch.milk === undefined) hasExplicitMilk = false;
       colorDirty = true;
     }
     if (patch.milk !== undefined) {
-      curLook.milk = patch.milk;
-      cMilk.copy(parseColor(THREE, patch.milk, DEFAULT_LOOK.milk));
+      if (patch.milk === null) {
+        hasExplicitMilk = false;
+      } else {
+        const parsedM = parseColor(THREE, patch.milk, DEFAULT_LOOK.milk);
+        // Spreading `{ ...DEFAULT_LOOK, tint: newTint }` carries DEFAULT_LOOK.milk ('#ebd4ff');
+        // do not let default lavender milk override tint-derived milk for non-default tints!
+        if (!colorsClose(cTint, defaultTintCol) && colorsClose(parsedM, defaultMilkCol)) {
+          hasExplicitMilk = false;
+        } else {
+          curLook.milk = patch.milk;
+          cMilk.copy(parsedM);
+          hasExplicitMilk = true;
+        }
+      }
       colorDirty = true;
     }
     if (patch.iris !== undefined) {
@@ -1121,18 +1468,25 @@ export function build(THREE, { dark = false, look = {}, mesh } = {}) {
       cIris.copy(parseColor(THREE, patch.iris, DEFAULT_LOOK.iris));
       colorDirty = true;
     }
-    if (colorDirty) syncPaletteUniforms();
-    if (patch.finish !== undefined && Number.isFinite(Number(patch.finish))) {
-      curLook.finish = clamp(Number(patch.finish), 0, 1);
-      charMat.uniforms.uLookA.value.y = curLook.finish;
+    if (patch.finish !== undefined) {
+      const fs = parseFinishSpec(patch.finish);
+      if (fs) {
+        curLook.finish = fs.finish;
+        pearlAmount = fs.pearl;
+        charMat.uniforms.uLookA.value.y = curLook.finish;
+        charMat.uniforms.uMouthMeta.value.w = pearlAmount;
+        colorDirty = true;
+      }
     }
-    if (patch.eyeShape !== undefined) {
-      curLook.eyeShape = patch.eyeShape === 'almond' ? 'almond' : 'round';
+    if (colorDirty) syncPaletteUniforms();
+    const eyeVal = patch.eyes !== undefined ? patch.eyes : patch.eyeShape;
+    if (eyeVal !== undefined) {
+      curLook.eyeShape = eyeVal === 'almond' ? 'almond' : 'round';
       charMat.uniforms.uLookA.value.z = curLook.eyeShape === 'almond' ? 1.0 : 0.0;
     }
     if (patch.tip !== undefined) {
       curLook.tip = Boolean(patch.tip);
-      tipMesh.visible = curLook.tip;
+      syncTipVisibility();
     }
   }
 
@@ -1278,8 +1632,39 @@ export function build(THREE, { dark = false, look = {}, mesh } = {}) {
     }
   }
 
+  function snapshotState() {
+    return {
+      currentState,
+      stateTime,
+      targetLevel,
+      smoothedLevel,
+      swirlPhase,
+      curRig: { ...curRig },
+      fromRig: { ...fromRig },
+      blendElapsed,
+      isDarkMode,
+      groundVisible: ground.mesh.visible,
+    };
+  }
+
+  function restoreState(snap) {
+    if (!snap || disposed) return;
+    currentState = snap.currentState;
+    stateTime = snap.stateTime;
+    targetLevel = snap.targetLevel;
+    smoothedLevel = snap.smoothedLevel;
+    swirlPhase = snap.swirlPhase;
+    curRig = { ...snap.curRig };
+    fromRig = { ...snap.fromRig };
+    blendElapsed = snap.blendElapsed;
+    ground.mesh.visible = snap.groundVisible;
+    if (snap.isDarkMode !== isDarkMode) setDark(snap.isDarkMode);
+    applyRig(curRig, swirlPhase);
+  }
+
   function dispose() {
     disposed = true;
+    setParts(null);
     disposeCharacter(root);
     if (!meshesBuilt) sharedPlaceholderGeo.dispose();
     if (!texturesBuilt) placeholderTex.dispose();
@@ -1288,5 +1673,5 @@ export function build(THREE, { dark = false, look = {}, mesh } = {}) {
   setLook(look);
   pose('idle', 0, 0);
 
-  return { root, anchors, setDark, setLook, setState, setLevel, pose, update, warm, dispose };
+  return { root, anchors, meta, setDark, setLook, setParts, getParts: () => currentParts, setState, setLevel, pose, update, warm, snapshotState, restoreState, dispose };
 }

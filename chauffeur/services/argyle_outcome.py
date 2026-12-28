@@ -8,7 +8,7 @@ import json
 # Shared with the router's escalation policy; keep sub-action reads in one place.
 READ_ACTIONS = {
     'house': ('find', 'read', 'history', 'locate'),
-    'music': ('now',), 'memory': ('list',), 'style': ('show',), 'fun': ('list',),
+    'music': ('now',), 'memory': ('list',), 'look': ('show',), 'style': ('show',), 'fun': ('list',),
 }
 
 # Reviewed against TOOL_SCHEMAS (including the chat declarations it incorporates).
@@ -41,6 +41,7 @@ ACTION_ARGS = {
     'music': ('action', ('play', 'pause', 'resume', 'next', 'previous', 'stop', 'volume')),
     'memory': ('action', ('remember', 'forget')),
     'style': ('action', ('set', 'reset')),
+    'look': ('action', ('set', 'reset')),
     'fun': ('action', ('add', 'save', 'not_for_us', 'done')),
     'manage_car': ('action', ('create', 'update', 'delete', 'set_unavailable', 'clear_unavailable')),
     'manage_trip_rules': ('action', ('create', 'enable', 'disable', 'delete')),

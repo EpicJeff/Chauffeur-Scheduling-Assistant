@@ -116,3 +116,71 @@
         display: none !important;
     }
 }
+
+/* Shared Argyle character (Drop) host styles — used on phone home and wall panel (?panel=true). */
+.argyle-orb.argyle-char-owned:not(.argyle-char-calm),
+.argyle-orb.argyle-char-owned.argyle-char-live {
+    background-image: none !important;
+    background-color: transparent !important;
+    box-shadow: none !important;
+    overflow: visible;
+}
+
+.argyle-orb.argyle-char-owned:not(.argyle-char-calm) > svg,
+.argyle-orb.argyle-char-owned.argyle-char-live > svg {
+    display: none !important;
+}
+
+.argyle-char-stage {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 192%;
+    height: 192%;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    z-index: 0;
+}
+
+.argyle-char-still-img,
+.argyle-char-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.argyle-char-still-img {
+    object-fit: contain;
+    opacity: 1;
+    transition: opacity 0.22s ease;
+}
+
+.argyle-char-canvas {
+    opacity: 0;
+    transition: opacity 0.22s ease;
+}
+
+.argyle-char-owned.argyle-char-live .argyle-char-canvas {
+    opacity: 1;
+}
+
+.argyle-char-owned.argyle-char-live .argyle-char-still-img,
+.argyle-char-calm .argyle-char-still-img {
+    opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .argyle-char-still-img,
+    .argyle-char-canvas {
+        transition: none !important;
+    }
+
+    .argyle-char-owned .argyle-char-canvas {
+        display: none !important;
+    }
+}

@@ -235,7 +235,12 @@
 
         document.addEventListener('DOMContentLoaded', () => {
             poll();
-            setInterval(poll, 60000);
+            setInterval(() => {
+                poll();
+                if (!document.hidden && window.ArgyleCharacter && typeof window.ArgyleCharacter.onWallRefresh === 'function') {
+                    window.ArgyleCharacter.onWallRefresh();
+                }
+            }, 60000);
         });
     })();
 </script>

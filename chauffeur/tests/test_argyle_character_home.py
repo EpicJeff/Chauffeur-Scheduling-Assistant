@@ -1132,10 +1132,15 @@ def scenario_wall_orb_and_small_stills_and_template_contract():
     check("'/static/" not in cfg_m.group(0) and '"/static/' not in cfg_m.group(0),
           'ArgyleCharacterConfig contains root-relative /static/ path (breaks HA ingress)')
 
-    # Wall templates must NOT load argyle_character_home.js
-    for wall_tpl in ('templates/nav.html', 'templates/components/control_center.html'):
-        txt = read(wall_tpl)
-        check('argyle_character' not in txt, f'{wall_tpl} must stay untouched')
+    # Wall panel (?panel=true) loads argyle_character_home.js ONLY inside the ?panel=true guard in nav.html;
+    # control_center.html still stays on the ArgyleOrb seam without referencing argyle_character.
+    nav_txt = read('templates/nav.html')
+    check("if _qp.get('panel') == 'true'" in nav_txt and 'argyle_character_home.js' in nav_txt,
+          'nav.html must gate argyle_character_home.js behind ?panel=true')
+    check(nav_txt.index("if _qp.get('panel') == 'true'") < nav_txt.index('argyle_character_home.js'),
+          'argyle_character_home.js in nav.html must sit inside the ?panel=true block')
+    cc_txt = read('templates/components/control_center.html')
+    check('argyle_character' not in cc_txt, 'templates/components/control_center.html must use the ArgyleOrb seam')
 
 
 def scenario_reopen_during_restore_does_not_dispose_replacement():
@@ -1221,6 +1226,9 @@ def scenario_hidden_offline_failures_are_retryable():
   h.resolveFetches(true);h.resolveWarm(true);await h.flushMicrotasks();
   const before={...window.ArgyleCharacter._stats()};
   if(before.fallbackReason||localStorage.getItem('chauffeur_argyle_char_fallback')) throw Error('transient failure remembered');
+  const callsBefore=h.stats.webgl2Calls;
+  for(let r=0;r<2;r++){window.ArgyleCharacter.onGreetingReady();h.stepFrames(1,17);h.flushIdle();await h.flushMicrotasks();}
+  if(h.stats.webgl2Calls!==callsBefore) throw Error('offline/hidden failure requested new context on onGreetingReady');
   h.fireVisibility(true);Object.defineProperty(global,'navigator',{value:{onLine:true},configurable:true});h.fireVisibility(false);
   h.stepFrames(1,17);h.flushIdle();h.resolveFetches();await h.flushMicrotasks();h.resolveWarm();await h.flushMicrotasks();
   console.log(JSON.stringify({state:window.ArgyleCharacter._stats(),disposals:h.stats.loseContextCalls,contexts:h.stats.webgl2Contexts}));
@@ -1351,6 +1359,20 @@ def scenario_prefetch_retry_gating_and_replacement_context():
 """
     got=run_node_script(NODE_HARNESS+'\nconst h=makeHarness({refuseReplacement:true});\n'+_load_both()+tail)
     check(got['state']['fallbackReason']=='no-webgl2' and not got['stored'],f'replacement refusal remembered: {got}')
+    offline_no_ctx=r"""
+(async()=>{
+ Object.defineProperty(global,'navigator',{value:{onLine:false},configurable:true});
+ const {hero}=h.makeHomeDom();ArgyleOrb.attach(hero);
+ ArgyleCharacter.onGreetingReady();h.stepFrames(1,17);h.flushIdle();await h.flushMicrotasks();
+ const callsBefore=h.stats.webgl2Calls;
+ if(callsBefore!==1 || ArgyleCharacter._stats().fallbackReason || h.storageMap.size) throw Error('offline missing context fell back');
+ for(let r=0;r<2;r++){ArgyleCharacter.onGreetingReady();h.stepFrames(1,17);h.flushIdle();await h.flushMicrotasks();}
+ if(h.stats.webgl2Calls!==callsBefore) throw Error('offline missing context requested new context on onGreetingReady');
+ console.log(JSON.stringify({calls:h.stats.webgl2Calls,state:ArgyleCharacter._stats(),stored:h.storageMap.size}));
+})();
+"""
+    got=run_node_script(NODE_HARNESS+'\nconst h=makeHarness({noWebGL2:true});\n'+_load_both()+offline_no_ctx)
+    check(got['calls'] == 1 and got['state']['fallbackReason'] is None and not got['stored'], f'offline missing-context retried: {got}')
     app=read('templates/app.html')
     check(re.search(r"threeCoreUrl:\s*\{\{ 'static/vendor/three-r187/three.core.js'\|ver\|tojson \}\}",app), 'missing relative versioned core config')
 

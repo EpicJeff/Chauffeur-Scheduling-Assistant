@@ -141,6 +141,28 @@
             threeUrl: {{ 'static/vendor/three-r187/three.module.js'|ver|tojson }},
             moduleUrl: {{ 'static/argyle_character.js'|ver|tojson }},
             meshUrl: {{ 'static/argyle_character.mesh.bin'|ver|tojson }},
+            partsUrl: {{ 'static/argyle_parts.js'|ver|tojson }},
+            partsMetaUrl: {{ 'static/argyle_parts.json'|ver|tojson }},
+            editorUrl: {{ 'static/argyle_editor.js'|ver|tojson }},
+            editorCssUrl: {{ 'static/argyle_editor.css'|ver|tojson }},
+            partFiles: {
+                'hat_beanie.bin': {{ 'static/argyle_parts/hat_beanie.bin'|ver|tojson }},
+                'hat_cap.bin': {{ 'static/argyle_parts/hat_cap.bin'|ver|tojson }},
+                'hat_sunhat.bin': {{ 'static/argyle_parts/hat_sunhat.bin'|ver|tojson }},
+                'hat_party.bin': {{ 'static/argyle_parts/hat_party.bin'|ver|tojson }},
+                'hat_crown.bin': {{ 'static/argyle_parts/hat_crown.bin'|ver|tojson }},
+                'hat_wizard.bin': {{ 'static/argyle_parts/hat_wizard.bin'|ver|tojson }},
+                'hat_flower.bin': {{ 'static/argyle_parts/hat_flower.bin'|ver|tojson }},
+                'hat_headphones.bin': {{ 'static/argyle_parts/hat_headphones.bin'|ver|tojson }},
+                'glasses_round.bin': {{ 'static/argyle_parts/glasses_round.bin'|ver|tojson }},
+                'glasses_square.bin': {{ 'static/argyle_parts/glasses_square.bin'|ver|tojson }},
+                'glasses_sunglasses.bin': {{ 'static/argyle_parts/glasses_sunglasses.bin'|ver|tojson }},
+                'glasses_star.bin': {{ 'static/argyle_parts/glasses_star.bin'|ver|tojson }},
+                'glasses_heart.bin': {{ 'static/argyle_parts/glasses_heart.bin'|ver|tojson }},
+                'scarf_knitted.bin': {{ 'static/argyle_parts/scarf_knitted.bin'|ver|tojson }},
+                'scarf_bandana.bin': {{ 'static/argyle_parts/scarf_bandana.bin'|ver|tojson }},
+                'scarf_bowtie.bin': {{ 'static/argyle_parts/scarf_bowtie.bin'|ver|tojson }}
+            },
             stills: {
                 idle_light: {{ 'static/argyle_stills/idle_light.webp'|ver|tojson }},
                 idle_dark: {{ 'static/argyle_stills/idle_dark.webp'|ver|tojson }},
@@ -1259,6 +1281,7 @@
             if (previousMemberId !== memberId) {
                 window.PwaHome?.close('member');
                 window.PwaFun?.close();
+                window.ArgyleEditor?.forceClose?.();
                 if (routeContext || window.PwaNav?.current()?.id === 'drive') closeActionSheet();
                 stopDriveLive(true);
                 forgetDriveSheet();
@@ -1269,6 +1292,7 @@
             localStorage.removeItem('chauffeur_driver_id');
             selectedMemberId = memberId;
             localStorage.setItem('chauffeur_member_id', memberId);
+            window.ArgyleCharacter?.setMember?.(selectedMemberId, { apiBase });
             if (previousMemberId !== selectedMemberId && typeof mwOnMemberChanged === 'function') {
                 mwOnMemberChanged();
             }
@@ -4898,7 +4922,10 @@
                 return { name: c.title || others.join(', ') || 'Group', color: '#10b981', avatar: '👥' };
             }
             const otherId = (c.member_ids || []).find(id => id !== selectedMemberId);
-            if (otherId === 'argyle') return { name: 'Argyle', color: '#8b5cf6', avatar: '✨' };
+            if (otherId === 'argyle') {
+                const img = window.ArgyleCharacter?.getStillUrl?.('small') || null;
+                return { name: 'Argyle', color: '#8b5cf6', avatar: '✨', image: img };
+            }
             const other = membersData.find(m => m.id === otherId) || {};
             return {
                 name: other.name || 'Chat',
@@ -5028,6 +5055,12 @@
         }
 
         function renderChannelList() {
+            if (window.ArgyleCharacter && !renderChannelList._lookBound && typeof window.ArgyleCharacter.onLookChange === 'function') {
+                renderChannelList._lookBound = true;
+                window.ArgyleCharacter.onLookChange(() => {
+                    if (channelsData && channelsData.length) renderChannelList();
+                });
+            }
             if (pwaIsAdult()) return pwaRenderConversations();
             const list = document.getElementById('channel-list');
             if (!list) return;
@@ -5039,8 +5072,12 @@
                 const d = channelDisplay(c);
                 const last = c.last_message;
                 const sender = last ? (membersData.find(m => m.id === last.sender_member_id) || {}) : {};
+                const senderName = !last ? ''
+                    : last.sender_member_id === selectedMemberId ? 'You'
+                    : last.sender_member_id === 'argyle' ? 'Argyle'
+                    : (sender.name || '?');
                 const preview = last
-                    ? `${last.sender_member_id === selectedMemberId ? 'You' : (sender.name || '?')}: ${last.attachment ? momentPreviewLabel(last) : last.body}`
+                    ? `${senderName}: ${last.attachment ? momentPreviewLabel(last) : last.body}`
                     : 'No messages yet';
                 const t = last ? new Date(last.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
                 return `
@@ -5151,7 +5188,15 @@
                 // Back or another channel can win while this read is in flight.
                 if (activeChannelId !== channelId || helperShareMode) return;
                 renderThread(msgs);
-                if (msgs.length) markRead(channelId, msgs[msgs.length - 1].ts);
+                if (msgs.length) {
+                    markRead(channelId, msgs[msgs.length - 1].ts);
+                    const lastArgyle = [...msgs].reverse().find(m => m && m.sender_member_id === 'argyle');
+                    if (lastArgyle && lastArgyle.id !== refreshThread._lastArgyleId) {
+                        const hadPrev = refreshThread._lastArgyleId !== undefined;
+                        refreshThread._lastArgyleId = lastArgyle.id;
+                        if (hadPrev) window.ArgyleCharacter?.onChatReply?.(lastArgyle);
+                    }
+                }
             } catch (e) { }
         }
 
@@ -8895,6 +8940,7 @@
             if (member && member.id !== selectedMemberId) {
                 window.PwaHome?.close('member');
                 window.PwaFun?.close();
+                window.ArgyleEditor?.forceClose?.();
                 if (routeContext || window.PwaNav?.current()?.id === 'drive') closeActionSheet();
                 stopDriveLive(true);
                 forgetDriveSheet();
@@ -8904,6 +8950,7 @@
             selectedDriverId = id;
             localStorage.setItem('chauffeur_driver_id', id);
             syncMemberIdentity(id);
+            window.ArgyleCharacter?.setMember?.(selectedMemberId, { apiBase });
             if (previousMemberId !== selectedMemberId && typeof mwOnMemberChanged === 'function') {
                 mwOnMemberChanged();
             }
@@ -8986,6 +9033,8 @@
         function clearDriver() {
             window.PwaHome?.close?.('signout');
             window.PwaFun?.close();
+            window.ArgyleEditor?.forceClose?.();
+            window.ArgyleCharacter?.setMember?.(null);
             if (routeContext || window.PwaNav?.current()?.id === 'drive') closeActionSheet();
             stopDriveLive(true);
             forgetDriveSheet();

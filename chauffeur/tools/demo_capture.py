@@ -113,7 +113,7 @@ REFERENCE_SLOPE_SHOTS = ('twin-reference-slope', 'twin-reference-slope-overview'
 OPT_IN_SHOTS += ('twin-grade-marks-close',) + REFERENCE_SLOPE_SHOTS
 OPT_IN_SHOTS += ('twin-publish-draft', 'twin-low-model-status')
 OPT_IN_SHOTS += ('twin-editor-pc-bake',)
-OPT_IN_SHOTS += ('config-bake-runner',)
+OPT_IN_SHOTS += ('config-bake-runner', 'config-argyle-look', 'argyle-dressing-phone')
 OPT_IN_SHOTS += ('twin-bake-runner',)
 OPT_IN_SHOTS += ('twin-window-types', 'twin-shutters')
 OPT_IN_SHOTS += ('twin-stairs-stacked', 'twin-stairs-stacked-before')
@@ -358,6 +358,8 @@ SURFACE_LABELS.update(dict(zip(ALPHA_STONE_STILLS, (
 SURFACE_LABELS['twin-publish-draft'] = 'draft publish, preview and back to published controls'
 SURFACE_LABELS['twin-low-model-status'] = 'Low model preparation notice and model details'
 SURFACE_LABELS['twin-editor-pc-bake'] = 'editor PC bake progress with Publish and Cancel'
+SURFACE_LABELS['argyle-dressing-phone'] = 'Phone dressing screen with an invented outfit'
+SURFACE_LABELS['config-argyle-look'] = 'Household Argyle appearance and reset control'
 SURFACE_LABELS['config-bake-runner'] = 'bake runner token controls with an invented set-token status'
 SURFACE_LABELS['twin-bake-runner'] = 'dedicated PC bake runner idle status with an invented credential'
 SURFACE_LABELS['twin-grade-marks-close'] = 'lawn elevation relief at low sun'
@@ -512,6 +514,11 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'twin-bake-runner') {
     ready = path.endsWith('/house/twin/bake-runner') && seen('#runner-status')
       && document.querySelector('#runner-status').textContent.startsWith('idle');
+  }
+  if (shot === 'argyle-dressing-phone') ready = seen('#argyle-look-editor') && seen('#ale-title') && seen('.ale-save-btn');
+  if (shot === 'config-argyle-look') {
+    ready = path.endsWith('/people') && [...document.querySelectorAll('#argyle-look button')].some(visible)
+      && document.querySelector('#argyle-look p') != null;
   }
   if (shot === 'config-bake-runner') {
     const row = document.querySelector('#bake-runner');
@@ -1589,7 +1596,7 @@ def capture(out, shots, timeout=82, clip=False):
         # opt-in yard changes must not alter another shot's baseline.
         isolated = ('twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-grade-marks-close', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-dormer-interior', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras', 'twin-speaker')
         isolated += REFERENCE_SLOPE_SHOTS + ('twin-publish-draft', 'twin-editor-pc-bake', 'twin-low-model-status')
-        isolated += ('config-bake-runner',)
+        isolated += ('config-bake-runner', 'config-argyle-look', 'argyle-dressing-phone')
         isolated += ('twin-render-quality',)
         isolated += PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS
         isolated += ('twin-bake-runner',)
@@ -3283,6 +3290,21 @@ def _capture_pages(served, data, token, out, shots):
             save(desktop, 'argyle-ideas-settings')
         if 'twin-bake-runner' in shots:
             _capture_bake_runner(desktop.context.browser, served, setup_page, goto_surface, save)
+        if 'config-argyle-look' in shots:
+            goto_surface(desktop, 'config-argyle-look', 'people#argyle-look')
+            desktop.locator('#argyle-look').scroll_into_view_if_needed()
+            desktop.wait_for_function("document.querySelector('#argyle-look img')?.naturalWidth > 0", timeout=READY_TIMEOUT)
+            save(desktop, 'config-argyle-look')
+        if 'argyle-dressing-phone' in shots:
+            with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
+                    device_scale_factor=2, is_mobile=True, has_touch=True,
+                    reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as phone:
+                page = phone.new_page()
+                setup_page(page)
+                goto_surface(page, 'my-day', 'app')
+                page.evaluate('() => window.pwaOpenArgyleEditor()')
+                _wait_surface(page, 'argyle-dressing-phone')
+                save(page, 'argyle-dressing-phone')
         if 'config-bake-runner' in shots:
             goto_surface(desktop, 'config-bake-runner', 'config#bake-runner')
             desktop.locator('#bake-runner summary').click()
@@ -5363,6 +5385,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-editor-pc-bake' in shots:
             from tools.demo_seed import seed_editor_pc_bake
             data['editor_pc_bake'] = seed_editor_pc_bake()
+        if any(s in shots for s in ('config-argyle-look', 'argyle-dressing-phone')):
+            from tools.demo_seed import seed_argyle_look
+            seed_argyle_look()
         if 'config-bake-runner' in shots:
             from tools.demo_seed import seed_bake_runner_token
             seed_bake_runner_token()
