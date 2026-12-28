@@ -140,7 +140,8 @@ export function extractExterior(twin, plan, tier) {
           // (interior_wall) and floor finishes must still be excluded.
           if(part==='floor'&&material?.name!=='siding')continue;
           const bakePart=range.bakePart||o.userData.bakePart;
-          const role=Object.hasOwn(roles,part)?part:Object.hasOwn(roles,bakePart)?bakePart:material?.name;
+          const materialRole=Object.hasOwn(roles,part)?part:Object.hasOwn(roles,bakePart)?bakePart:material?.name;
+          const role=tracedStreet&&range.kind==='foundation'&&!roles[materialRole]?'foundation':materialRole;
           // Solid porch steps can inherit a finish whose name has no street role.
           const foundationStair=!roles[role]&&range.kind==='porch_stair'&&
             (bakePart==='stair:tread'||bakePart==='stair:riser');
