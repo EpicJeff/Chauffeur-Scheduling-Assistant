@@ -916,10 +916,10 @@ await check('dense typed budgets measured at every candidate distance on high an
   const t=templates[i%5],[x,y]=h.local.origin;
   return {...h,outline:(t.plan.buildings[0].footprint||t.plan.buildings[0].levels[0].outline).map(([u,v])=>[x+u,y+v]),front:0};
  })};
- for(const variant of ['default','all24','suburban'])for(const tier of ['high','low']){
-  const candidate=variant==='suburban'?suburban:variant==='all24'?{...mixed,mix:libraryMix}:{...mixed,mix:libraryMix.slice(0,4)};
+ for(const variant of ['default','all25','suburban'])for(const tier of ['high','low']){
+  const candidate=variant==='suburban'?suburban:variant==='all25'?{...mixed,mix:libraryMix}:{...mixed,mix:libraryMix.slice(0,4)};
   const data=tier==='low'?{...candidate,houses:[...candidate.houses].sort((a,b)=>Math.hypot(...a.local.origin)-Math.hypot(...b.local.origin)).slice(0,180)}:candidate;
-  if(variant==='all24'){assert.equal(data.mix.length,24);assert.ok(data.mix.every(e=>e.weight===1));}
+  if(variant==='all25'){assert.equal(data.mix.length,25);assert.ok(data.mix.every(e=>e.weight===1));}
   let selected;globalThis.observeHouseTypes=(options,result)=>selected=result;
   const v=mount(data,{plan:lotPlan,tier,kit:input.kit});assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);
   delete globalThis.observeHouseTypes;

@@ -1,0 +1,341 @@
+{
+  "version": 2,
+  "source": {
+    "kind": "library",
+    "era": "2010-2025",
+    "notes": "Two storeys with a forward bay, low hips, a front garage and a porch mix smooth lap, vertical boards and stone."
+  },
+  "cladding": {
+    "lower": [
+      [
+        "lap_siding_smooth",
+        1
+      ],
+      [
+        "stone",
+        0.15
+      ]
+    ],
+    "upper": [
+      [
+        "board_and_batten",
+        1
+      ]
+    ],
+    "split": [
+      [
+        "storey",
+        1
+      ]
+    ],
+    "front_only": 0.85
+  },
+  "roof_material": [
+    [
+      "asphalt_shingle",
+      1
+    ]
+  ],
+  "openings": {
+    "window": {
+      "width_ft": [
+        2.5,
+        3.25
+      ],
+      "height_ft": [
+        4,
+        5
+      ],
+      "spacing_ft": [
+        7,
+        10
+      ],
+      "grid": [
+        [
+          "none",
+          1
+        ]
+      ],
+      "shutters": 0,
+      "shutter_style": [
+        [
+          "louvred",
+          1
+        ],
+        [
+          "panel",
+          1
+        ]
+      ],
+      "paired": 0.65
+    },
+    "door": {
+      "place": [
+        [
+          "centre",
+          1
+        ]
+      ],
+      "style": [
+        [
+          "panel",
+          1
+        ]
+      ]
+    },
+    "garage": {
+      "chance": 0,
+      "doors": [
+        [
+          1,
+          1
+        ]
+      ],
+      "width_ft": [
+        16,
+        16
+      ],
+      "style": [
+        [
+          "flush",
+          1
+        ]
+      ]
+    }
+  },
+  "features": {
+    "chimney": {
+      "chance": 0,
+      "place": [
+        [
+          "end_wall",
+          1
+        ]
+      ],
+      "material": [
+        [
+          "brick",
+          1
+        ],
+        [
+          "brick_brown",
+          0.5
+        ]
+      ]
+    },
+    "porch": {
+      "chance": 1,
+      "kind": [
+        [
+          "portico",
+          1
+        ],
+        [
+          "full_width",
+          1
+        ]
+      ],
+      "depth_ft": [
+        4,
+        6
+      ]
+    },
+    "dormers": {
+      "chance": 0,
+      "count": [
+        2,
+        2
+      ],
+      "form": [
+        [
+          "gable",
+          1
+        ]
+      ]
+    }
+  },
+  "palette": {
+    "walls": [
+      "#263b54",
+      "#52677c",
+      "#7c8981",
+      "#b7b4ab"
+    ],
+    "trim": [
+      "#eeeede",
+      "#ffffff"
+    ],
+    "door": [
+      "#d6b93e",
+      "#303438",
+      "#79563a"
+    ],
+    "roof": [
+      "#35383b"
+    ],
+    "jitter": 0.06
+  },
+  "id": "transitional",
+  "name": "Transitional",
+  "compositions": [
+    {
+      "weight": 1,
+      "mirror": 0.5,
+      "front": [
+        {
+          "role": "projection",
+          "chance": 1,
+          "width": [
+            0.32,
+            0.32
+          ],
+          "setback_ft": [
+            -4,
+            -3
+          ],
+          "depth": [
+            0.65,
+            0.65
+          ],
+          "storeys": [
+            [
+              2,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                2
+              ],
+              [
+                "hip",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "across",
+                1
+              ]
+            ],
+            "pitch": [
+              8,
+              10
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        },
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            0.28,
+            0.28
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              2,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "hip",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              3,
+              5
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        },
+        {
+          "role": "garage",
+          "chance": 1,
+          "width": [
+            0.4,
+            0.4
+          ],
+          "setback_ft": [
+            -7,
+            -5
+          ],
+          "depth": [
+            0.72,
+            0.72
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "hip",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "across",
+                1
+              ]
+            ],
+            "pitch": [
+              3,
+              5
+            ],
+            "eave_ft": [
+              0.5,
+              1
+            ]
+          }
+        }
+      ],
+      "back": []
+    }
+  ],
+  "templates": [
+    "transitional_a",
+    "transitional_d"
+  ]
+}

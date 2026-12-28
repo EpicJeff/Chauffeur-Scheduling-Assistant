@@ -68,7 +68,7 @@ for(const [key,id]of Object.entries(KIT_MATERIALS)){
  }
 }
 const loaded=await loadKits(async url=>JSON.parse(readFileSync(url,'utf8'))),kits=loaded.kits,mix=defaultMix(kits);
-assert.deepEqual(loaded.problems,[]);assert.equal(kits.size,24);
+assert.deepEqual(loaded.problems,[]);assert.equal(kits.size,25);
 function kitFixtures(){return [...kits.values()].map(k=>{
  const record=structuredClone(input.fixtures.brick.records[0]);record.outline=[[-26,-18],[26,-18],[26,18],[-26,18]];record.front=0;
  return {id:'kit:'+k.id,key:k.id,own:true,record,spec:houseFromKit(k,{width_ft:52,depth_ft:36},'fixture')};
@@ -233,6 +233,20 @@ regression('Cape Cod outline picks the measured roof instead of the procedural k
  const small=templateLot('small-cape',[[-9,-15],[9,-15],[9,15],[-9,15]]);
  assert.deepEqual(houseTypes([small],options),houseTypes([small],{...options,templates:new Map()}));
 });
+
+for(const id of ['transitional_a','transitional_d'])regression(id+' fitting lot selects its photo trace',()=>{
+ const kit='transitional',templates=kits.get(kit).templates.map(name=>JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+name+'.json')));
+ assert.deepEqual(kits.get(kit).templates,['transitional_a','transitional_d']);
+ const template=templates.find(t=>t.id===id),options={kits,mix:[{kit,weight:1}],templates:new Map([[kit,templates]]),seed:39};
+ for(const f of [-1,0,1]){
+  const delta=[0,f*T.axisLimit(template,'y')*template.depth_ft];
+  const fitting=templateLot(id,T.stretchPoints(T.templateFootprint(template),template,delta));
+  const type=houseTypes([fitting],options).types[0];assert.equal(type.spec.template,id,id+' fit '+f);
+ }
+ const small=templateLot('too-small-'+id,[[-8,-10],[8,-10],[8,10],[-8,10]]);
+ assert.deepEqual(houseTypes([small],options),houseTypes([small],{...options,templates:new Map()}));
+});
+
 regression('Dutch Colonial outline picks the traced gambrel and wing',()=>{
  const kit='dutch_colonial',id='dutch_colonial_a';
  const template=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json'));

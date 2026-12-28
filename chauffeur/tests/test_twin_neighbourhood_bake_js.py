@@ -585,7 +585,7 @@ console.log('MEASUREMENTS '+JSON.stringify(measurements));
 const kitTris=Object.fromEntries([...kits.keys()].map(id=>{
  const m=measurements.find(m=>m.kit===id&&m.tier==='high');return [id,{triangles:Object.values(m.triangles.source).reduce((a,b)=>a+b,0),build_ms:m.build_ms}];
 }));
-assert.equal(Object.keys(kitTris).length,24);console.log('KIT_TRIS '+JSON.stringify(kitTris));
+assert.equal(Object.keys(kitTris).length,25);console.log('KIT_TRIS '+JSON.stringify(kitTris));
 console.log('QUALITY_FAILURES '+JSON.stringify([...new Set(failures)]));
 assert.deepEqual([...new Set(failures)],[],'source quality gates');
 """

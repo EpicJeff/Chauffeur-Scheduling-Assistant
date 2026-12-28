@@ -5,6 +5,14 @@ const {porchStairFootprint}=await import(file('static/twin/porch_stairs.js'));
 // Photo-evidenced dimensions already below the derive rule at HEAD. These
 // exact named exceptions stay fixed; a newly undersized authored gap fails.
 const cornerExceptions={
+ "transitional_d|garage-w0|front-garage|end": 0.800000000,
+ "transitional_d|upper-w4|upper-right|start": 1.980000000,
+ // Photo-measured transitional casing jambs; rigid frontage.
+ "transitional_a|main-w0|lower-left-1|start": 1.600000000,
+ "transitional_a|main-w0|front-entry|end": 0.200000000,
+ "transitional_a|main-w4|lower-right|start": 1.880000000,
+ "transitional_a|upper-w0|upper-left-1|start": 1.600000000,
+ "transitional_a|upper-w0|upper-left-3|end": 0.575000000,
  // Photographed farmhouse corner panes and recessed entry jamb.
  "farmhouse_a|main-w0|front-picture|start": 1.680000000,
  "farmhouse_a|main-w0|front-picture|end": 1.980000000,

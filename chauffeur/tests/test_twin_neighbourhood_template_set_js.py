@@ -21,6 +21,11 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
+    'transitional_a': dict(garage=[16], dormers=[], cross=['middle-cross'], columns=4, storeys=2,
+                            roofs=['gable', 'gable', 'hip', 'shed'], reference_author='Thrive Home Builders via U.S. DOE'),
+    'transitional_d': dict(garage=[16], dormers=[], cross=[], columns=3, storeys=2,
+                            roofs=['hip', 'hip', 'hip', 'hip', 'hip'], front_rail=['front-porch'],
+                            reference_author='Noyes Development Co. via U.S. DOE'),
     'farmhouse_a': dict(garage=[], dormers=[], cross=['front-cross'], columns=1, storeys=2,
                         photo_author='Ian Poellet', roofs=['gable', 'gable', 'gable', 'gable']),
     'foursquare_a': dict(garage=[], dormers=['front-dormer'], cross=[], columns=7, storeys=3,
@@ -119,6 +124,7 @@ EVIDENCE = {
 # Evidenced limits of the authored elastic zones: garage runs and tight front
 # units stay fixed. The independent optimizer below recomputes the safe range.
 STRETCH_EXCEPTIONS = {
+    'transitional_a': (.155979185442, 'The rear-only 9 ft depth zone collapses beyond this fit; the full porch and front gable stay rigid.'),
     'farmhouse_a': (.157170903733, 'Only the 8 ft rear depth zone stretches; the crossed front roofs and angled corners stay rigid.'),
     'foursquare_a': (.136363613636, 'The rear-only 6 ft depth zone collapses beyond this fit; dormer and porch stay rigid.'),
     'tudor_revival_a': (.099999983333,  'Only the rear wing depth zone, source y 42 to 48, stretches; the front roof joins stay rigid.'),
@@ -454,7 +460,7 @@ function farmhouseProfile(source,body,fit) {
   // Looking up from the right: the wall top must reach the roof where the two roofs meet.
   for(const edge of [right.rect[1],right.rect[3]])for(const from of [5,20])for(let y=edge-.7;y<=edge+.7;y+=.04)for(let z=14.7;z<15.15;z+=.04){
    const a=[rightWall+12,y0+from,5.5-body.base],c=[rightWall+.25,y,z],far=c.map((v,i)=>v+(v-a[i])*.5),[h]=cast(a,far);
-   assert.ok(h&&h.point.x/ft>rightWall-.3,'right wall top closed under the roofs '+[y,z,fit]);
+   assert.ok(h&&h.point.x/ft>rightWall+.2,'right wall top closed under the roofs '+[y,z,fit]);
   }
   // Close the triangular left porch end above its beam and below the rake.
   const wb=R.roofBounds(wing),midY=(wing.rect[1]+wing.rect[3])/2;
@@ -527,6 +533,75 @@ function foursquareProfile(source,body,fit) {
   assert.deepEqual(misses.slice(0,8),[],'dormer sides and foot are closed');
   console.log('FOURSQUARE_PROFILE '+JSON.stringify({fit,rays,draws:streetBatchDraws(source,body)}));
  }finally{material.dispose();}
+}
+
+
+function transitionalProfile(source,body,fit) {
+ const a=body.roof.sections.some(s=>s.id==='middle-cross'),id=a?'transitional_a':'transitional_d';
+ const roof=id=>body.roof.sections.find(s=>s.id===id);
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
+ const bands=horizontalRayMeshes(Object.values(source),material);
+ const point=(x,y,z)=>new THREE.Vector3(x*ft,(z+body.base)*ft,-y*ft);
+ const cast=(a,b)=>{const origin=point(...a),delta=point(...b).sub(origin);return new THREE.Raycaster(origin,delta.clone().normalize(),0,delta.length()).intersectObjects(Math.abs(a[2]-b[2])<1e-8?bands.at(origin.y):meshes);};
+ const front=body.walls.filter(w=>w.exterior&&Math.abs(w.from[1]-w.to[1])<1e-6).sort((u,v)=>u.from[1]-v.from[1])[0].from[1];
+ try {
+  if(a){
+   const middle=roof('middle-cross'),main=roof('main-gable');
+   assert.ok(R.sectionHeight(middle,(middle.rect[0]+middle.rect[2])/2,middle.rect[1])-R.sectionHeight(main,(main.rect[0]+main.rect[2])/2,(main.rect[1]+main.rect[3])/2)>=2,'middle ridge is at least 2 ft taller');
+   const porch=body.porches[0],stairs=porch.stairs[0];
+   assert.ok(porch.columns.every(c=>Math.abs(c.at[0]-stairs.at[0])>(c.size+stairs.width_ft)/2),'steps clear every column');
+   const gable=middle.rect[1];
+   for(let x=middle.rect[0]+.1;x<middle.rect[2];x+=.25){
+    const top=R.sectionHeight(middle,x,gable);
+    for(const dz of [.2,.45,.8])assert.ok(cast([x,gable-3,top-dz],[x,gable+.3,top-dz]).length,'front gable closes to both rakes '+[x,top-dz,fit]);
+   }
+  }else{
+   assert.ok(roof('tall-hip').plate-roof('middle-hip').plate>=1.5,'tall bay eave is at least 1.5 ft taller');
+  }
+  for(const o of body.openings.filter(o=>!o.id.startsWith('derived-')&&o.kind==='window'))windowFromStreet(cast,body,o.id,front-8);
+  for(const o of body.openings.filter(o=>o.id==='front-entry'||o.id==='front-garage')){
+   const w=body.walls.find(w=>w.id===o.wall),floor=body.levels.find(l=>l.id===w.level).elevation+(o.kind==='garage'?(body.rooms||[]).find(r=>r.id==='garage-floor')?.floor_offset_ft||0:0);
+   const expected=o.kind==='garage'?['garage','glass']:['door','glass'];
+   assert.ok([.22,.4,.65].some(u=>[.2,.45,.7].some(v=>{
+    const x=w.from[0]+o.at+(u-.5)*o.width,z=floor+o.sill+v*(o.head-o.sill),eye=5.5-body.base;
+    const [hit]=cast([x,front-20,eye],[x,w.from[1]+.2,z+(z-eye)*.2/(w.from[1]-front+20)]);
+    return expected.includes(hit?.object.geometry.userData.slot.slot);
+   })),o.id+' is visible from street eye height');
+  }
+  for(const o of body.openings.filter(o=>!o.id.startsWith('derived-')&&(o.wall.startsWith('upper-')||o.wall.startsWith('tall-')))){
+   const w=body.walls.find(w=>w.id===o.wall),x=w.from[0]+o.at,z=body.levels.find(l=>l.id===w.level).elevation+o.sill;
+   for(const s of body.roof.sections.filter(s=>s.porch||s.id==='garage-skirt')){
+    const h=R.heightAt([s],x,w.from[1]);if(h!==null)assert.ok(h<z,'lower roof meets wall below upper sill '+o.id);
+   }
+  }
+  const ox=-Math.min(...body.footprint.map(p=>p[0])),oy=a?-Math.min(...body.footprint.map(p=>p[1]))-.7:-Math.min(...body.footprint.map(p=>p[1]))-1.5;
+  const misses=[];let rays=0;
+  for(let px=a?8:12;px<=(a?33:27);px+=.3)for(let z=a?17:9;z<=26;z+=.3){
+   const x=px-ox,y=(a?(px>=12.3&&px<=29.5?-.7:0):z<11.8?(px<14.4?3:0):px<14.4?-1.5:px<24.5?2:4.4)-oy;
+   // The mass envelope ends at bearing walls; an overhanging roof alone is not a wall.
+   let roofTop=Math.max(...body.roof.sections.filter(s=>x>=s.rect[0]-1e-6&&x<=s.rect[2]+1e-6&&y>=s.rect[1]-1e-6&&y<=s.rect[3]+1e-6).map(s=>R.sectionHeight(s,x,y)));
+   // Ground walls remain part of the mass beneath a neighbouring porch eave.
+   if(!a&&z<11.8){const contact=R.heightAt(body.roof.sections,x,y);if(contact!==null)roofTop=Math.max(roofTop,Math.min(11.8,contact));}
+   if(z>roofTop-.28)continue;
+   for(const side of [-25,0,25]){
+    const target=[x,y+.35,z],origin=[x+side,front-30,z];rays++;
+    if(!cast(origin,target).length)misses.push([px,z,side]);
+   }
+   if(!a){rays++;if(!cast([x,front-10,5.5-body.base],[x,y+.35,z]).length)misses.push([px,z,'up']);}
+  }
+  if(!a){
+   const tall=roof('tall-hip'),middle=roof('middle-hip'),x=tall.rect[2];
+   // The attic side remains exposed behind the facade step until the main roof rises into it.
+   for(let y=tall.rect[1]+.2;y<tall.rect[3]-.2;y+=.25){
+    const low=R.sectionHeight(middle,x+.3,y),high=R.sectionHeight(tall,x-.25,y);
+    if(low===null||high===null)continue;
+    for(let z=low+.35;z<high-.35;z+=.25){rays++;if(!cast([x+12,y,z],[x-.35,y,z]).length)misses.push(['attic-side',y,z]);}
+   }
+  }
+  assert.deepEqual(misses.slice(0,12),[],'dense street envelope has no holes at either step');
+  console.log('TRANSITIONAL_PROFILE '+JSON.stringify({id,fit,rays,draws:streetBatchDraws(source,body)}));
+ }finally{bands.dispose();material.dispose();}
 }
 
 function capeCodProfile(source, body, fit) {
@@ -1479,7 +1554,7 @@ for(const template of input.templates){
       'painted foundation retains its authored asset and colour in the street bake: '+JSON.stringify(slabs));
     }
     // Retain the original inputs to the wall, porch and roof evidence below.
-    if(!['cape_cod_a','dutch_colonial_a','bungalow_a','tudor_revival_a','foursquare_a','farmhouse_a'].includes(label)){
+    if(!['transitional_a','transitional_d','cape_cod_a','dutch_colonial_a','bungalow_a','tudor_revival_a','foursquare_a','farmhouse_a'].includes(label)){
      streetBake.dispose();
      const traced=evidence.entry||/^(mid_century|colonial|ranch|shingle_cottage)_/.test(label);
      bake=await bakeType(traced?{...p,neighbourhoodType:{id:label,own:true}}:p,input.kit,'high');
@@ -1582,6 +1657,7 @@ for(const template of input.templates){
     if(label==='farmhouse_a')farmhouseProfile(bake.source,c,[sx,sy]);
     if(label==='foursquare_a')foursquareProfile(bake.source,c,[sx,sy]);
     if(label==='bungalow_a')bungalowProfile(bake.source,c,[sx,sy]);
+    if(label.startsWith('transitional_'))transitionalProfile(bake.source,c,[sx,sy]);
     if(label==='cape_cod_a')capeCodProfile(bake.source,c,[sx,sy]);
     if(label==='dutch_colonial_a')dutchColonialProfile(bake.source,c);
     if(label==='mid_century_b')hollinHillsFront(bake.source,c,[sx,sy]);
@@ -1788,10 +1864,10 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} template-set checks passed; {failed} failed')
-    # Foursquare and farmhouse each add 36 checks and nine plans: 1353 + 72, 315 + 18.
-    assert passed + failed == 1425, 'template-set check count'
+    # Transitional A adds36 checks and D39 (three rail checks):1425+75; nine plans each:333+18.
+    assert passed + failed == 1500, 'template-set check count'
     plans = [plan for report in reports for plan in report['plans']]
-    assert len(plans) == 333, 'stretched plan count'
+    assert len(plans) == 351, 'stretched plan count'
     for p in plans:
         assert normalize(p) == (p, []), p['buildings'][0]['id']
     print(f'ok {len(templates)} authored and {len(plans)} stretched plans preserve all normalized records and ids')

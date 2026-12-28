@@ -167,10 +167,10 @@ test('map front arms choose the nearest forward volume and mirror their roles',(
  v.compositions[0].mirror=1;const b=k.houseFromKit(v,shapes[3],'arms');
  assert.equal(b.parts.find(p=>p.rect[0]===-30&&p.rect[2]===-15).role,'garage');assert.equal(b.parts.find(p=>p.rect[0]===15).role,'wing');
 });
-test('all 24 library files validate and carry provenance', () => {
+test('all 25 library files validate and carry provenance', () => {
   const directory = pathToFileURL(input.root + '/static/twin/neighbourhood/kits/');
   const index = JSON.parse(readFileSync(new URL('index.json', directory), 'utf8'));
-  assert.equal(index.kits.length, 24); assert.equal(new Set(index.kits).size, 24);
+  assert.equal(index.kits.length, 25); assert.equal(new Set(index.kits).size, 25);
   assert.deepEqual(index.kits.slice(0, 4), ['ranch', 'dutch_colonial', 'craftsman', 'suburban_garage']);
   for (const id of index.kits) {
     const library = JSON.parse(readFileSync(new URL(id + '.json', directory), 'utf8'));
@@ -226,6 +226,7 @@ test('library massing is distinct across 60 resolved seeds and follows the style
  every('suburban_1990s',(s,m)=>m.storeys===2&&s.parts.some(v=>v.role==='garage'&&(forward(v,m)||v.side_entry)));
  some('suburban_1990s',s=>s.garage?.doors===2);
  every('suburban_garage',(s,m)=>s.parts.filter(v=>v.role==='garage').every(v=>forward(v,m)));some('suburban_garage',s=>s.parts.some(v=>v.role==='garage'));
+ every('transitional',(s,m)=>m.storeys===2&&m.roof.form==='hip'&&m.roof.pitch<=5&&s.parts.some(v=>v.role==='projection'&&v.storeys===2&&forward(v,m))&&s.parts.some(v=>v.role==='garage'&&v.storeys===1&&v.roof.form==='hip'&&forward(v,m))&&['lap_siding_smooth','stone'].includes(s.cladding.lower)&&s.cladding.upper==='board_and_batten'&&!s.chimney&&!s.dormers);
  every('pueblo',(s,m)=>s.parts.every(v=>v.roof.form==='flat')&&s.parts.some(v=>v.storeys!==m.storeys)&&s.parts.some(v=>forward(v,m))&&s.parts.some(v=>v.rect[1]>m.rect[1]));
  every('spanish_revival',(s,m)=>m.storeys===1&&s.roof_material==='clay_tile'&&s.parts.some(v=>v.role==='wing'&&forward(v,m)));
  every('shingle_cottage',(s,m)=>['gambrel','gable'].includes(m.roof.form)&&s.parts.some(v=>v.role==='wing'&&v.storeys!==m.storeys));
