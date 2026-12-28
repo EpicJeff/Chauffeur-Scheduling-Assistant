@@ -721,7 +721,7 @@ for(const [kitId,kit] of kits) {
  }
 }
 
-// Foursquare and farmhouse add three fits each: 218 + 6; procedural cases stay.
+// Foursquare and farmhouse add three fits each and one demo lot: 218 + 7; procedural cases stay.
 assert.equal(cases.length,input.full?566:225,'wall probe case count');
 console.log('STREET_WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
 for(const [i,{type,kitId,label,caseId}] of cases.entries()) {
