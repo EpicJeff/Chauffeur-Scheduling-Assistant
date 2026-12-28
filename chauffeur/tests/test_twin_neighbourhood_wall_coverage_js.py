@@ -741,7 +741,7 @@ def main():
                                  demo=neighbourhood_demo('plan'), demoPlan=demo_plan(), full=args.full),
                                  'STREET_WALL_CASES ', 'STREET_WALL_RAYS ', 1800 if args.full else 900, count=6)
     transitional = [row for row in rows if row['kitId'] == 'transitional']
-    assert len(transitional) == 12, 'six authored fits, one fitted demo and five procedural probes'
+    assert len(transitional) == (26 if args.full else 12), 'Transitional contribution in full/default run'
     print('TRANSITIONAL_WALL_CONTRIBUTION', transitional)
     assert all(row[key] == 0 for row in transitional for key in ('missedWall', 'missedGable', 'missedBand'))
     rows = [row for row in rows if row['kitId'] != 'transitional']

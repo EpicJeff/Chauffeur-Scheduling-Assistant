@@ -553,7 +553,20 @@
     ],
     "step-w1": [],
     "step-w2": [],
-    "step-w3": []
+    "step-w3": [],
+    "tall-w2": [
+      {
+        "from": [
+          14.4,
+          16
+        ],
+        "to": [
+          0.125,
+          16
+        ],
+        "exterior": true
+      }
+    ]
   },
   "wall_heights": {},
   "wall_faces": {
@@ -1129,7 +1142,7 @@
     "Porch roof plate11.9 pitch4 front bearing-4.3, eave-5.5 z11.5. Pier front face-5.5; beam generated from roof at pier row. Door half lite approximates small top lites; transom casing head10.98.",
     "Upper lap below sill bands uses split heights4.5 left,3.3 middle/right; band itself is existing storey split edge, no extra trim band field. Light upper boards are an accent.",
     "Unseen side and rear units derived by rule; garage corner ledger stone carrier turns1.6ft along right side.",
-    "The tall bay has its own upper-level wall carrier back to y16, at the SAME 11.8ft floor elevation. It closes the attic side above the rising main roof; a combined perimeter alone left that attic side unsupported. The two upper outlines partition the floor without overlap.",
+    "The tall bay has its own upper-level wall carrier back to y16, at the SAME 11.8ft floor elevation. It closes the attic side above the rising main roof; a combined perimeter alone left that attic side unsupported. The three upper outlines partition the floor without overlap. The rear tall-bay wall ends inside the left side wall, so tall-w3 and upper-w7 have square ends on y16 with no doubled strip.",
     "Garage skirt is a 4.5/12 hip, bearing x14.65..34.8, y0..5.3, plate 11.1125 and overhang 1.1: front eave 10.7, right end 35.9 versus 36.1 measured. The front slope is one plane meeting middle wall y2 at 11.8625 and right wall y4.4 at 12.7625 except near the hipped right end. A closed gable end at y5.3 stops the side return .9 ft behind the right upper wall.",
     "Main ceiling and entry-wall carrier11.0, upper floor11.8: a.8ft floor band closes the recessed wall under the cantilever. The door transom casing top10.98 just clears this ceiling.",
     "The garage skirt runs behind the porch eave to the outer face of the tall bay wall at x14.65, as in the photo; a steep 24/12 end within 1 ft of that wall closes it. Garage wall carriers 14.5 reach the surviving roofs; all visible tops are roof-clipped. The porch deck ends at x14.6, clear of the skirt, so the porch beams take their height from the porch roof alone.",
@@ -1158,8 +1171,7 @@
   "omissions": [
     "Garage right-column frosted lites: existing garage styles offer top-row lites only.",
     "Exterior lamps, address numerals, street slope, neighbouring buildings and planting.",
-    "Porch and stair rails use the existing pickets with photo charcoal accent; small decorative rings are omitted.",
-    "Black porch rails are authored and listed accents, but the existing porch-sides materialSlot path does not carry accent metadata into street batches; no generator feature added."
+    "Small decorative rings on the porch and stair pickets are omitted."
   ],
   "class": "L",
   "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",

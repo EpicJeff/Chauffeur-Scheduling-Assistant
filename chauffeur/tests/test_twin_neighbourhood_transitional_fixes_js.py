@@ -15,6 +15,15 @@ for(const t of input.templates)for(const fit of input.fits){
  for(const path of t.accent_finishes||[])path.reduce((v,k)=>v[k],plan).accent=true;
  plan.neighbourhoodType={template:t.id};
  const body=plan.buildings[0],a=t.id==='transitional_a';
+ if(!a)await test('left upper walls meet on one line '+fit,()=>{
+  const rear=body.walls.find(w=>w.id==='upper-w7'),front=body.walls.find(w=>w.id==='tall-w3');
+  const seam=rear.to[1];
+  assert.equal(front.from[1],seam);
+  assert.ok(rear.footprint.filter(p=>Math.abs(p[1]-seam)<1e-7).length===2,'rear carrier has a square end');
+  assert.ok(front.footprint.filter(p=>Math.abs(p[1]-seam)<1e-7).length===2,'front carrier has a square end');
+  assert.ok(Math.min(...rear.footprint.map(p=>p[1]))>=seam-1e-7);
+  assert.ok(Math.max(...front.footprint.map(p=>p[1]))<=seam+1e-7,'no doubled side-wall strip');
+ });
  const high=body.roof.sections.find(s=>s.id===(a?'middle-cross':'tall-hip'));
  const lower=body.roof.sections.filter(s=>s.id!==high.id&&!s.porch&&s.id!=='garage-skirt'&&s.id!=='rear-shed');
  const baked=await bakeType(plan,input.kit,'high');

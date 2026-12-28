@@ -60,11 +60,11 @@ for(const attachedFirst of [true,false]){
  assert.equal(material._listeners?.materialparamschange?.length||0,0);
  texture.dispose();material.dispose();
 }
-{
+for(const id of ['painted_trim','concrete_floor_02','lap_siding_smooth']){
  const swatch='#817a70',mean='#aa8f77',tileTint='#ccbbaa';
  const material=new THREE.MeshStandardMaterial({color:swatch});
  const texture=new THREE.Texture(),geometry=new THREE.BoxGeometry();
- const slot={slot:'porch',id:'concrete_floor_02',role:'patio_concrete'};
+ const slot={slot:'porch',id,role:'patio_concrete'};
  const batches=createTypeBatches({assign,records,height:()=>0,
   materialFor:()=>({material,colour:swatch,meanColor:mean})});
  batches.add({id:'one'},{source:{floor:geometry,post:geometry},slots:{floor:{...slot,naturalFloor:true},post:slot},dispose(){}});
@@ -76,7 +76,7 @@ for(const attachedFirst of [true,false]){
   for(let i=0;i<count;i++){
    const floor=mesh.getColorAt(i,new THREE.Color());
    const post=mesh.getColorAt(i+count,new THREE.Color());
-   const lot=assign[mesh.userData.instances[i].house].palette.wall;
+   const lot=assign[mesh.userData.instances[i].house].palette[id==='painted_trim'?'trim':'wall'];
    close(floor.toArray(),[1,1,1]);
    close(floor.multiply(material.color).toArray(),tint(base));
    close(post.toArray(),tint(lot,mapped?mean:swatch,mapped,mapped?material.color.toArray():null,true));
@@ -87,6 +87,23 @@ for(const attachedFirst of [true,false]){
  check(tileTint,true);
  material.map=null;material.color.set(swatch);material.dispatchEvent({type:'texturesattached'});
  check(swatch,false);
+ batches.dispose();geometry.dispose();texture.dispose();material.dispose();
+}
+{
+ const swatch='#817a70',mean='#aa8f77',geometry=new THREE.BoxGeometry(),texture=new THREE.Texture();
+ const material=new THREE.MeshStandardMaterial({color:swatch});
+ const batches=createTypeBatches({assign,records,height:()=>0,materialFor:()=>({material,colour:swatch,meanColor:mean})});
+ batches.add({id:'one'},{source:{base:geometry},slots:{base:{slot:'foundation',id:'painted_trim'}},dispose(){}});
+ const [mesh]=batches.meshes;
+ const check=mapped=>{
+  for(const {house,id} of mesh.userData.instances){
+   const finish=mapped?assign[house].palette.wall:'#9d9991';
+   const expected=tint(finish,mapped?mean:swatch,mapped,mapped?material.color.toArray():null,true);
+   assert.ok(mesh.getColorAt(id,new THREE.Color()).toArray().every((v,i)=>Math.abs(v-expected[i])<1e-6),'only flat painted foundations use neutral concrete');
+  }
+ };
+ check(false);material.map=texture;material.color.set('#ccbbaa');material.dispatchEvent({type:'texturesattached'});check(true);
+ material.map=null;material.color.set(swatch);material.dispatchEvent({type:'texturesattached'});check(false);
  batches.dispose();geometry.dispose();texture.dispose();material.dispose();
 }
 const mats=new Map();let sourceDisposals=0;
@@ -148,7 +165,7 @@ console.log('ok authored brick actual batch colours and unchanged three-map text
 const accent='#363638',reference='#eeeeee',accentSlots=['cladding','trim','door','garage','porch'];
 const accentAssign={a:assign.a,b:assign.b};
 for(const aliased of [false,true]){
-const source={},slots={};let released=0;
+ const source={},slots={};let released=0;
  const add=(key,slot,id,accent)=> {
   source[key]=new THREE.BoxGeometry(4,3,2).translate(accent?.75:0,0,0);
   source[key].addEventListener('dispose',()=>released++);
