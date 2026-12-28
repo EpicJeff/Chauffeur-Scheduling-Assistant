@@ -42,6 +42,7 @@ _LOGGER = logging.getLogger(__name__)
 _WARNED = {}
 _MANIFEST_CACHE_SIZE = 8
 _MANIFEST_CACHE = OrderedDict()
+_CURRENT_KEY_CACHE = None
 
 
 class LayerConflict(Exception):
@@ -227,7 +228,7 @@ def _manifest(directory):
     identity = None
     try:
         stat = path.stat()
-        identity = (stat.st_mtime_ns, stat.st_size)
+        identity = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
         cached = _MANIFEST_CACHE.get(path)
         if cached is not None and cached[0] == identity:
             _MANIFEST_CACHE.move_to_end(path)
@@ -287,7 +288,12 @@ def _files_match(directory, body):
 
 def _complete(directory):
     body = _manifest(directory)
-    return body if body is not None and _points_match(directory, body) and _files_match(directory, body) else None
+    global _CURRENT_KEY_CACHE
+    if body is not None and _points_match(directory, body) and _files_match(directory, body):
+        return body
+    if _CURRENT_KEY_CACHE is not None and _CURRENT_KEY_CACHE[1] == directory.name:
+        _CURRENT_KEY_CACHE = None
+    return None
 
 
 def _directories():
@@ -321,9 +327,25 @@ def current():
 
 
 def current_key():
+    global _CURRENT_KEY_CACHE
     with _LOCK:
-        body = _newest(_directories())
-        return body['key'] if body is not None else None
+        directories = _directories()
+        identities = []
+        for directory in directories:
+            try:
+                stat = (directory / 'baked.json').stat()
+                identities.append((str(directory), stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino))
+            except FileNotFoundError:
+                identities.append((str(directory), None))
+        identity = tuple(sorted(identities))
+        # Layer-only deletions may keep this key until a full current()/manifest()
+        # check discovers the broken bake; manifest/folder changes invalidate now.
+        if _CURRENT_KEY_CACHE is not None and _CURRENT_KEY_CACHE[0] == identity:
+            return _CURRENT_KEY_CACHE[1]
+        body = _newest(directories)
+        key = body['key'] if body is not None else None
+        _CURRENT_KEY_CACHE = (identity, key)
+        return key
 
 
 def prune_layouts(candidates):
@@ -354,6 +376,11 @@ def read_layer(key, layer_id):
 def save_layer(key, layer_id, data):
     check_key(key)
     check_layer(layer_id)
+    error = None
+    try:
+        _check_png(data)
+    except ValueError as exc:
+        error = exc
     with _LOCK:
         directory = _root() / key
         path = directory / f'{layer_id}.png'
@@ -361,7 +388,8 @@ def save_layer(key, layer_id, data):
             body = _manifest(directory)
             if path.exists() or (body and any(layer['id'] == layer_id for layer in body['layers'])):
                 raise LayerConflict('A published baked light layer cannot be replaced.')
-        _check_png(data)
+        if error is not None:
+            raise error
         _write(path, data)
 
 
@@ -401,15 +429,22 @@ def _point_raw_size(file):
 
 def save_points(key, data):
     check_key(key)
+    error = None
+    try:
+        _point_raw_size(BytesIO(data))
+    except ValueError as exc:
+        error = exc
     with _LOCK:
         directory = _root() / key
         if (directory / 'baked.json').exists():
             raise LayerConflict('A published baked light points file cannot be replaced.')
-        _point_raw_size(BytesIO(data))
+        if error is not None:
+            raise error
         _write(directory / _POINTS_FILE, data)
 
 
 def save_manifest(key, body):
+    global _CURRENT_KEY_CACHE
     check_key(key)
     validate_baked(body)
     if body['key'] != key:
@@ -430,6 +465,7 @@ def save_manifest(key, body):
         path = directory / 'baked.json'
         _write(path, json.dumps(body, allow_nan=False).encode())
         _MANIFEST_CACHE.pop(path, None)
+        _CURRENT_KEY_CACHE = None
         keep = {key, previous['key'] if previous else None}
         cutoff = time.time() - _UPLOAD_GRACE
         for other in directories:

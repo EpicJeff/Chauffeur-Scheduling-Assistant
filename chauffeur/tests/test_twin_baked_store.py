@@ -61,6 +61,43 @@ def body(key, data, tiles=(0,), columns=1):
                         'columns': columns, 'bytes': len(data)}]}
 
 
+def test_current_key_cheap_checks():
+    import shutil
+    data = png()
+    with tempfile.TemporaryDirectory() as folder, patch.object(twin_store, 'DATA_DIR', folder):
+        root = Path(folder) / 'baked'
+        first, second = KEYS[:2]
+        twin_baked.save_layer(first, 'sky', data)
+        twin_baked.save_manifest(first, body(first, data))
+        assert twin_baked.current_key() == first
+        original = Path.open
+        opened = []
+        def counted(path, *args, **kwargs):
+            opened.append(path)
+            return original(path, *args, **kwargs)
+        with patch.object(Path, 'open', counted):
+            assert twin_baked.current_key() == first
+        assert not opened, opened
+        twin_baked.save_layer(second, 'sky', data)
+        assert twin_baked.current_key() == first  # New folder without a manifest.
+        (root / second / 'baked.json').write_text(json.dumps(body(second, data)))
+        stamp = time.time() + 10
+        os.utime(root / second / 'baked.json', (stamp, stamp))
+        assert twin_baked.current_key() == second
+        (root / second / 'baked.json').write_text('{}')
+        assert twin_baked.current_key() == first
+        (root / second / 'baked.json').write_text(json.dumps(body(second, data)))
+        os.utime(root / second / 'baked.json', (stamp + 10, stamp + 10))
+        assert twin_baked.current_key() == second
+        shutil.rmtree(root / second)
+        assert twin_baked.current_key() == first
+        (root / first / 'sky.png').unlink()
+        assert twin_baked.current_key() == first
+        assert twin_baked.manifest(first) is None
+        assert twin_baked.current_key() is None
+        assert twin_baked.current() is None
+
+
 def test_store():
     key, second, third, fresh, stale = KEYS
     data = png()
@@ -281,6 +318,7 @@ def test_routes():
 
 
 if __name__ == '__main__':
+    test_current_key_cheap_checks()
     test_points()
     test_examples()
     test_store()

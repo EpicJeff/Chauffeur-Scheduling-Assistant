@@ -279,7 +279,7 @@ def stop_socket(connection):
 
 class BakeBridge:
     def __init__(self, config, directory, blender, scripts=BAKER, silent_timeout=20 * 60,
-                 retry_pauses=(10, 60), page_idle_timeout=10 * 60, logger=None):
+                 retry_pauses=(10, 30, 60, 60, 60, 60), page_idle_timeout=10 * 60, logger=None):
         self.config = config
         self.directory = directory
         self.blender = blender
@@ -544,6 +544,7 @@ class BakeBridge:
         name = '' if file.name == 'baked.json' else '/' + file.name
         url = urlsplit(urljoin(self.config['url'], f'api/house/baked/{key}{name}'))
         lost_answer = False
+        all_server_errors = True
         for pause in (0, *self.retry_pauses):
             if pause and job.cancelled.wait(pause):
                 return
@@ -584,12 +585,15 @@ class BakeBridge:
                 if not 500 <= status < 600:
                     raise BridgeError(409, f'The app refused the baked lighting upload (HTTP {status}).')
             except (OSError, HTTPException):
+                all_server_errors = False
                 lost_answer = lost_answer or sent
             finally:
                 with self.lock:
                     connection.close()
                     job.upload = None
-        raise BridgeError(409, 'The PC could not upload the baked lighting after three attempts.')
+        message = ('The app could not accept the baked lighting upload; bake again.' if all_server_errors
+                   else 'The PC could not reach the app to upload the baked lighting. Bake again.')
+        raise BridgeError(409, message)
 
 
 def baked_outputs(directory):

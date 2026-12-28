@@ -636,9 +636,10 @@ await test('required plant reads retry, reject after three tries and cancel duri
  const nativeTimeout=AbortSignal.timeout,nativeTimer=globalThis.setTimeout;
  const keepAlive=nativeTimer(()=>{},10000);
  const deadlines=[],delays=[];
- AbortSignal.timeout=ms=>{deadlines.push(ms);return nativeTimeout(20);};
+ let releaseDeadline,releaseDelay;
+ AbortSignal.timeout=ms=>{deadlines.push(ms);const c=new AbortController();releaseDeadline=()=>c.abort(new DOMException("Timed out","TimeoutError"));return c.signal;};
  globalThis.setTimeout=(fn,ms,...args)=>{
-  if(ms===2000){delays.push(ms);return nativeTimer(fn,10,...args);}
+  if(ms===2000){delays.push(ms);if(releaseDelay){queueMicrotask(releaseDelay);return 0;}return nativeTimer(fn,0,...args);}
   return nativeTimer(fn,ms,...args);
  };
  globalThis.window=new EventTarget();globalThis.document=new EventTarget();
@@ -648,13 +649,15 @@ await test('required plant reads retry, reject after three tries and cancel duri
   for(const [watch,key] of [[watchPlantSpecies,'species'],[watchPlantMixes,'mixes']]){
    for(const variant of ['success','failure','cancel','cancel delay','401','403']){
     let calls=0;deadlines.length=delays.length=0;const controller=new AbortController();
+    releaseDelay=variant==='cancel delay'?()=>controller.abort():null;
     const data={[key]:{},revision:1},view={refreshPlants:()=>assert.fail('must finish before building')};
     const watcher=watch(view,{stream:false,required:controller.signal,api:async()=>{
      calls++;
      if(variant==='success'&&calls===3)return response(data);
      if(variant==='401'||variant==='403')return response({},Number(variant));
-     if(variant==='cancel delay'){nativeTimer(()=>controller.abort(),2);return response({},503);}
-     if(variant==='cancel')nativeTimer(()=>controller.abort(),2);
+     if(variant==='cancel delay')return response({},503);
+     if(variant==='cancel')queueMicrotask(()=>controller.abort());
+     else if(calls===1)queueMicrotask(()=>releaseDeadline());
      if(calls===1)return new Promise(()=>{});
      return response({},503);
     }});
@@ -675,6 +678,7 @@ await test('required plant reads retry, reject after three tries and cancel duri
     }finally{watcher.stop();}
    }
    deadlines.length=0;let calls=0;
+   queueMicrotask(()=>releaseDeadline());
    const ordinary=watch({refreshPlants:()=>assert.fail('must finish before building')},
     {stream:false,api:()=>{calls++;return new Promise(()=>{});}});
    try{await ordinary.ready;assert.equal(calls,1);assert.deepEqual(deadlines,[3000]);}

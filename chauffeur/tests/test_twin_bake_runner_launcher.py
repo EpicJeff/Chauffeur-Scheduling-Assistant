@@ -567,6 +567,7 @@ class BridgeTests(unittest.TestCase):
             file = directory / 'test.png'
             file.write_bytes(b'png')
             bridge = runner.BakeBridge({'url': 'http://host/', 'token': 'test'}, directory, None)
+            self.assertEqual(bridge.retry_pauses, (10, 30, 60, 60, 60, 60))
             job = runner.BridgeJob('a' * 16, directory, {})
             job.status['bakedKey'] = 'd' * 32
             connection = Mock()
@@ -574,7 +575,7 @@ class BridgeTests(unittest.TestCase):
                     patch.object(job.cancelled, 'wait', side_effect=[False, True]) as wait:
                 connection.connect.side_effect = TimeoutError
                 bridge.upload_file(job, file)
-                self.assertEqual([call.args for call in wait.call_args_list], [(10,), (60,)])
+                self.assertEqual([call.args for call in wait.call_args_list], [(10,), (30,)])
                 self.assertEqual(connect.call_count, 2)
                 self.assertLess(connect.call_args.kwargs['timeout'], 60)
 
@@ -641,6 +642,25 @@ class BridgeTests(unittest.TestCase):
                 self.assertEqual(self.request(bridge, 'GET', '/')[1]['baker'], 'no-blender')
             with runner.serve_bridge(config, work, None) as bridge:
                 self.assertNotEqual(bridge.secret, first)
+
+    def test_connection_outage_recovers_after_four_attempts(self):
+        with self.fake_bridge(retry_pauses=(0, 0, 0, 0, 0, 0)) as (bridge, receiver, files):
+            self.begin(bridge, files)
+            self.wait_for(bridge, 'baked')
+            original = runner.HTTPConnection
+            attempts = []
+            def connect(*args, **kwargs):
+                attempts.append(1)
+                connection = original(*args, **kwargs)
+                if len(attempts) <= 4:
+                    connection.connect = lambda: (_ for _ in ()).throw(ConnectionRefusedError())
+                return connection
+            with patch.object(runner, 'HTTPConnection', side_effect=connect):
+                self.assertEqual(self.request(bridge, 'POST', self.job + '/upload')[0], 202)
+                self.wait_for(bridge, 'done')
+            self.assertEqual(len(attempts), 10)
+            self.assertEqual([path.rsplit('/', 1)[-1] for path, _, _ in receiver.calls],
+                             ['sky.png', 'fill.png', 'fill-env.png', 'detail.png', 'points.bin', 'd' * 32])
 
     def test_success_retry_file_order_and_no_private_logs(self):
         logs = io.StringIO()
