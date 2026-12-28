@@ -22,20 +22,15 @@ function gableApertureGaps(body, source) {
   for(const o of body.openings.filter(o=>o.kind==='window')){
    const wall=body.walls.find(w=>w.id===o.wall);
    const level=body.levels.find(l=>l.id===wall?.level);
-   const area=level?.outline.reduce((sum,p,i,a)=>{
-    const q=a[(i+1)%a.length];
-    return sum+p[0]*q[1]-p[1]*q[0];
-   },0);
    const section=body.roof.sections.find(s=>{
     if(o.section)return s.id===o.section;
-    if(!wall?.exterior||!['gable','hip'].includes(s.kind))return false;
+    if(!wall?.exterior||s.level!==wall.level||!['gable','hip'].includes(s.kind))return false;
     const axis=s.ridge==='y'?1:0;
     if(level.elevation+o.head<=s.plate)return false;
     const along=1-axis;
-    const end=(wall.to[along]-wall.from[along])*area*(axis===0?1:-1)>0?1:0;
-    return R.endKind(s,(s.ridge??'x')+end)==='gable'&&
+    return [0,1].some(end=>R.endKind(s,(s.ridge??'x')+end)==='gable'&&
      Math.abs(wall.from[axis]-s.rect[axis+2*end])<.001&&
-     Math.abs(wall.to[axis]-s.rect[axis+2*end])<.001&&
+     Math.abs(wall.to[axis]-s.rect[axis+2*end])<.001)&&
      Math.min(wall.from[along],wall.to[along])<s.rect[along+2]&&
      Math.max(wall.from[along],wall.to[along])>s.rect[along];
    });
@@ -90,6 +85,9 @@ function frontGableGaps(body, source) {
      const slot=hit?.object.geometry.userData.slot.slot;
      // A projecting roof can screen the gable at this height.
      if(slot==='roof'&&-hit.point.z/ft<Math.min(y,eave[1])+.02)continue;
+     // So can the solid ceiling of a porch that stands in front of it.
+     if(slot==='porch'&&hit.object.geometry.userData.slot.role==='porch_ceiling'&&
+      -hit.point.z/ft<Math.min(y,eave[1])-1)continue;
      tested++;
      if(!['cladding','trim','glass','roof','gable','fascia'].includes(slot))
       misses.push([+x.toFixed(2),+y.toFixed(2),+z.toFixed(2)]);
@@ -513,6 +511,24 @@ async function farmhouseDetails(id, body, source, fit) {
  }
 }
 
+if(input.firstShard)await test('a removed projecting porch ceiling exposes the gable hole',()=>{
+ const body={base:0,footprint:[[0,0],[8,0],[8,8],[0,8]],roof:{sections:[
+  {id:'control',kind:'gable',ridge:'y',rect:[0,0,8,8],plate:1,pitch:12,overhang:0}]}};
+ const screen=new THREE.BoxGeometry(8*ft,6*ft,.1*ft);
+ screen.translate(4*ft,3*ft,3*ft);
+ screen.userData={slot:{slot:'porch',role:'porch_ceiling'}};
+ try{
+  assert.deepEqual(frontGableGaps(body,{screen}),[],'projecting opaque ceiling screens the hole');
+  const gaps=frontGableGaps(body,{});
+  assert.ok(gaps.some(g=>g.section==='control'&&g.missed>0),'without ceiling the missing gable wall must fail');
+  screen.userData.slot.role='porch_floor';
+  assert.ok(frontGableGaps(body,{screen}).length,'another porch part is no screen');
+  screen.userData.slot.role='porch_ceiling';
+  screen.translate(0,0,-2.5*ft);
+  assert.ok(frontGableGaps(body,{screen}).length,'a ceiling half a foot ahead is no screen');
+ }finally{screen.dispose();}
+});
+
 const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
 assert.deepEqual(problems,[]);
 for(const template of input.templates){
@@ -640,11 +656,12 @@ FAR_SLOPE_PINS = {
 
 
 def main():
-    code, reports = run_template_shards(DRIVER, 'DETAIL ', 180, farSlopePins=FAR_SLOPE_PINS)
+    code, reports = run_template_shards(DRIVER, 'DETAIL ', 600, farSlopePins=FAR_SLOPE_PINS)
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} gable detail checks passed; {failed} failed')
-    assert passed + failed == 677, 'gable detail check count'
+    # Bungalow and Tudor: six checks per fit plus the authored aperture survey.
+    assert passed + failed == 716, 'gable detail check count'
     return code
 
 

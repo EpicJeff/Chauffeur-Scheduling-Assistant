@@ -261,7 +261,7 @@ export function houseTypes(records,{kits=new Map(),templates=new Map(),mix=[],ti
     key:JSON.stringify([signature(row.record,row.spec),row.spec]),own,record:row.record,spec:row.spec};
     if(row.template){
       Object.defineProperty(type,'template',{value:row.template});
-      if(row.template.accent_finishes)type.accentJitter=kits.get(row.spec.kit).palette.jitter;
+      if(row.template.accent_finishes||row.template.street_slab)type.accentJitter=kits.get(row.spec.kit).palette.jitter;
     }
     return type;};
   const types=[...nearest.map(r=>make([r],true)),...clusters.map(rs=>make(rs,false))],assign={},used=new Map(),typeById=new Map(types.map(t=>[t.id,t]));

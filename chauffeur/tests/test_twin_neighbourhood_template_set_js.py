@@ -21,6 +21,12 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
+    'tudor_revival_a': dict(garage=[], dormers=[], cross=['front-cross', 'entry-cross'],
+                           columns=0, storeys=1, photo_author='Ian Poellet', estimated_openings=11,
+                           roofs=['gable', 'gable', 'gable', 'gable']),
+    'bungalow_a': dict(garage=[], dormers=['front-dormer'], cross=['porch-cross'],
+                       columns=2, storeys=2, photo_author='Ian Poellet', estimated_openings=10,
+                       roofs=['gable', 'gable', 'gable', 'shed']),
     'cape_cod_a': dict(garage=[], dormers=['left-dormer', 'right-dormer'], cross=[],
                        columns=0, storeys=2, photo_author='Ian Poellet', estimated_openings=9),
     'dutch_colonial_a': dict(garage=[], dormers=['front-dormer'], cross=[],
@@ -109,6 +115,8 @@ EVIDENCE = {
 # Evidenced limits of the authored elastic zones: garage runs and tight front
 # units stay fixed. The independent optimizer below recomputes the safe range.
 STRETCH_EXCEPTIONS = {
+    'tudor_revival_a': (.099999983333,  'Only the rear wing depth zone, source y 42 to 48, stretches; the front roof joins stay rigid.'),
+    'bungalow_a': (.11194027985, 'The 6 ft rear-wing depth zone collapses beyond this range; measured front and roof joins stay rigid.'),
     'cape_cod_a': (.1328903322, 'Two 2 ft cuts flank the rigid entry and both dormer/window stacks.'),
     'dutch_colonial_a': (.0357142857, 'A short depth cut keeps the rear shoulder beyond the wing at least 3 ft deep.'),
     'colonial_c': (.0467075345, 'The equal front banks and fixed portico leave two short cuts between shuttered windows.'),
@@ -123,6 +131,19 @@ STRETCH_EXCEPTIONS = {
 }
 
 DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + r"""
+const {createTypeBatches}=await import(file('static/twin/neighbourhood/batch.js'));
+function streetBatchDraws(source,body){
+ const palette={wall:'#949088',trim:'#e6e4dd',roof:'#424449',door:'#343a40'};
+ const material=new THREE.MeshStandardMaterial();
+ const batch=createTypeBatches({assign:{probe:{type:'probe',position:[0,0],rotation:0,scale:[1,1],mirror:false,palette}},
+  records:[{id:'probe',outline:body.footprint}],height:()=>0,
+  materialFor:()=>({material,colour:'#ffffff'})});
+ try{
+  batch.add({id:'probe'},{source,slots:Object.fromEntries(Object.entries(source).map(([k,g])=>[k,g.userData.slot])),dispose(){}});
+  return batch.meshes.length;
+ }finally{batch.dispose();material.dispose();}
+}
+
 const tri=g=>(g?.index?.count||g?.attributes.position.count||0)/3;
 """ + GATES + CHECKS + r"""
 const {gutterPlacement}=await import(file('static/twin/gutters.js'));
@@ -231,9 +252,169 @@ function foundationClearances(source, body) {
    const [x,y]=a.map((v,i)=>(v+b[i]+c[i])/3);
    porch++;
    assert.ok(clear(x,y,a[2]+.01),'slab above a porch or tread '+[x,y,a[2]]);
+   // Scan the face interior as well: two triangle centres alone miss a
+   // raised foundation intruding at the edge of a large rectangular deck.
+   const span=Math.max(...[a,b,c].flatMap(p=>[Math.hypot(p[0]-a[0],p[1]-a[1])])),steps=Math.max(2,Math.ceil(span/.5));
+   for(let i=1;i<steps;i++)for(let j=1;j<steps-i;j++){
+    const u=i/steps,v=j/steps,px=a[0]+u*(b[0]-a[0])+v*(c[0]-a[0]),py=a[1]+u*(b[1]-a[1])+v*(c[1]-a[1]),pz=a[2]+u*(b[2]-a[2])+v*(c[2]-a[2]);
+    // A deck may lap into its bearing wall. That solid wall footprint is
+    // not exposed walking surface (the portico on suburban_1990s_e does so).
+    if(body.walls.some(w=>w.level===level.id&&w.footprint&&contains(w.footprint,[px,py])))continue;
+    porch++;assert.ok(clear(px,py,pz+.01),'slab above porch face grid '+[px,py,pz]);
+   }
   }
  }finally{geometry.dispose();material.dispose();}
  return {garage,porch};
+}
+
+const {porchRoofEdges}=await import(file('static/twin/porch_beams.js'));
+function bungalowFaults(body) {
+ const checks=[
+  ['A1 single side/rear windows',()=>{
+   for(const o of body.openings.filter(o=>o.kind==='window'&&o.wall!=='main-w0'&&!o.wall?.startsWith('front-dormer')))
+    assert.ok(o.width<=4,o.id+' is wider than 4 ft');
+  }],
+  ['A2 supported side beams',()=>{
+   const rows=porchRoofEdges(body,body.roof.sections,{fitPosts:true}).filter(r=>r.axis===0);
+   assert.equal(rows.length,2,'both return beams exist');
+   for(const row of rows)assert.ok(body.porches[0].columns.some(p=>
+    Math.abs(row.line-p.at[0])<=p.size/2&&Math.abs(row.beamLow-p.at[1])<=p.size/2+.001),
+    'free end over post '+[row.line,row.beamLow]);
+  }],
+  ['A3 porch roof inside side walls behind front',()=>{
+   const porch=body.roof.sections.find(s=>s.id==='porch-cross');
+   for(const [side,x]of [[3,porch.rect[0]],[1,porch.rect[2]]]){
+    const over=porch.edges?.[side]?.overhang_ft??porch.overhang;
+    const main=body.roof.sections.find(s=>s.id==='main-gable');
+    assert.ok(side===3?x-over>=main.rect[0]:x+over<=main.rect[2],'porch side eave crosses main wall');
+   }
+  }]
+ ];
+ return checks;
+}
+async function tudorOverhangControl(street,overhang) {
+ const plan=structuredClone(street),body=plan.buildings[0];
+ const main=body.roof.sections.find(s=>s.id==='main-gable');
+ const entry=body.roof.sections.find(s=>s.id==='entry-cross');
+ main.overhang=overhang;
+ main.edges[0]={...main.edges[0],overhang_ft:overhang};
+ const bake=await bakeType(plan,input.kit,'high');
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ const meshes=Object.values(bake.source).map(g=>new THREE.Mesh(g,material));
+ const misses=[];
+ try{
+  for(const side of [0,2])for(const dy of [-.9,-.5,-.1])for(const z of [7,7.3,7.55,7.8]){
+   const x=entry.rect[side],y=main.rect[1]+dy,sign=side===0?-1:1;
+   const start=new THREE.Vector3((x+sign*2)*ft,(z+body.base)*ft,-y*ft);
+   const ray=new THREE.Raycaster(start,new THREE.Vector3(-sign,0,0),0,2.2*ft);
+   if(!ray.intersectObjects(meshes).some(h=>h.object.geometry.userData.slot.slot==='roof'))misses.push({side,y,z});
+  }
+  console.log('TUDOR_OVERHANG_CONTROL '+JSON.stringify({overhang,misses}));
+  assert.ok(misses.length>0,'an overhanging main eave must remove the entry side slab');
+ }finally{material.dispose();bake.dispose();}
+}
+
+function tudorProfile(source,body,fit) {
+ const main=body.roof.sections.find(s=>s.id==='main-gable');
+ const entry=body.roof.sections.find(s=>s.id==='entry-cross');
+ const cross=body.roof.sections.find(s=>s.id==='front-cross');
+ const bounds=R.roofBounds({...entry,roof_frame:null});
+ // Every front overhang tried must be rejected; .24 ft still opened slivers.
+ for(const overhang of [.24,.3,1]){
+  const altered=structuredClone(main);
+  altered.edges[0]={...altered.edges[0],overhang_ft:overhang};
+  const b=R.roofBounds({...altered,roof_frame:null});
+  assert.ok(b[1]<main.rect[1]&&b[2]>bounds[0]&&b[0]<bounds[2], 'negative control covers entry '+overhang);
+ }
+
+ for(const roof of body.roof.sections.filter(s=>s.id.startsWith('main-'))){
+  const b=R.roofBounds({...roof,roof_frame:null});
+  assert.ok(b[1]>=main.rect[1] || b[2]<=bounds[0] || b[0]>=bounds[2], 'main front eave must not cover entry slab');
+ }
+ const peak=s=>R.sectionHeight(s,(s.rect[0]+s.rect[2])/2,(s.rect[1]+s.rect[3])/2);
+ assert.ok(peak(cross)<=peak(main),'cross ridge stays under main ridge');
+ assert.ok(main.rect[1]-entry.rect[1]>=2,'entry projects at least two feet');
+ assert.ok(body.chimneys[0].height-body.base>=peak(main)+2,'chimney clears ridge');
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
+ const cast=(a,b)=>{
+  const v=p=>new THREE.Vector3(p[0]*ft,(p[2]+body.base)*ft,-p[1]*ft);
+  const start=v(a),delta=v(b).sub(start);
+  return new THREE.Raycaster(start,delta.clone().normalize(),0,delta.length()).intersectObjects(meshes);
+ };
+ let rays=0;
+ try{
+  for(const side of [0,2])for(const dy of [-.9,-.5,-.1])for(const z of [7,7.3,7.55,7.8]){
+   const x=entry.rect[side],y=main.rect[1]+dy,sign=side===0?-1:1;
+   assert.ok(cast([x+sign*2,y,z],[x-sign*.2,y,z]).some(h=>h.object.geometry.userData.slot.slot==='roof'),'entry side slab '+[side,dy,z]);
+  }
+  // Source coordinates translated by the compiler's centring offset.
+  for(let x=17;x<=31;x+=.35)for(let z=5;z<=18;z+=.25){
+   const target=[main.rect[0]+x,entry.rect[1]+.2,z];
+   for(const dx of [0,-22,22,-30,30]){
+    const hits=cast([target[0]+dx,entry.rect[1]-60,Math.abs(dx)===30?5.5:z],target);
+    // Above the entry roof the ray continues to the main front face.
+    const end=[target[0],(main.rect[1]+main.rect[3])/2,z];
+    assert.ok(hits.length||cast([target[0]+dx,entry.rect[1]-60,Math.abs(dx)===30?5.5:z],end).length,'street shell '+[x,z,dx]);rays++;
+   }
+  }
+  for(const id of ['entry-window','picture-window','front-pair'])windowFromStreet(cast,body,id,entry.rect[1]-60);
+  const attic=body.openings.find(o=>o.id==='attic-window');
+  const atticVisible=[.27,.43,.68].some(u=>[.33,.49,.64,.79].some(v=>{
+   const x=attic.x+(u-.5)*attic.width,z=cross.plate+attic.sill+v*(attic.head-attic.sill);
+   const [hit]=cast([x,entry.rect[1]-60,5.5-body.base],[x,cross.rect[1]+.12,z]);
+   return hit?.object.geometry.userData.slot.slot==='glass'&&
+    hit.object.geometry.userData.partRanges.some(r=>r.openingId===attic.id&&hit.faceIndex*3>=r.start&&hit.faceIndex*3<r.start+r.count);
+  }));
+  assert.ok(atticVisible,'attic glass visible');
+  const door=body.openings.find(o=>o.id==='front-entry'),wall=body.walls.find(w=>w.id===door.wall);
+  assert.ok(cast([wall.from[0]+door.at,entry.rect[1]-60,4],[wall.from[0]+door.at,wall.from[1]+.2,4]).some(h=>h.object.geometry.userData.slot.slot==='door'),'entry door visible');
+  for(const roof of [cross,entry,body.roof.sections.find(s=>s.id==='rear-gable')]){
+   for(let x=roof.rect[0]+.25;x<roof.rect[2];x+=.4)for(let z=roof.plate+.15;z<R.sectionHeight(roof,x,roof.rect[1])-.3;z+=.3)
+    assert.ok(cast([x,roof.rect[1]-60,z],[x,roof.rect[1]+.3,z]).length,'closed front gable '+[roof.id,x,z]);
+  }
+  const join=(main.rect[1]+main.rect[3])/2,x=(cross.rect[0]+cross.rect[2])/2;
+  assert.ok(Math.abs(cross.rect[3]-join)<1e-6,'cross roof ends at main ridge');
+  for(const dy of [-.1,-.025,0,.025,.1])
+   assert.ok(cast([x,join+dy,peak(main)+1],[x,join+dy,peak(main)-1])
+    .some(h=>h.object.geometry.userData.slot.slot==='roof'),'closed ridge seam '+dy);
+  console.log('TUDOR_PROFILE '+JSON.stringify({fit,rays}));
+ }finally{material.dispose();}
+}
+
+function bungalowProfile(source,body,fit) {
+ console.log('BUNGALOW_BATCH '+JSON.stringify({fit,draws:streetBatchDraws(source,body)}));
+ for(const [,check]of bungalowFaults(body))check();
+ const main=body.roof.sections.find(s=>s.id==='main-gable');
+ const dormer=body.roof.sections.find(s=>s.id==='front-dormer');
+ const porch=body.roof.sections.find(s=>s.id==='porch-cross');
+ const peak=R.sectionHeight(main,0,(main.rect[1]+main.rect[3])/2);
+ assert.ok(R.sectionHeight(dormer,(dormer.rect[0]+dormer.rect[2])/2,dormer.rect[3])<peak-.05,'dormer stays below ridge');
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
+ const cast=(a,b)=>{
+  const v=p=>new THREE.Vector3(p[0]*ft,(p[2]+body.base)*ft,-p[1]*ft);
+  const start=v(a),delta=v(b).sub(start);
+  return new THREE.Raycaster(start,delta.clone().normalize(),0,delta.length()).intersectObjects(meshes);
+ };
+ try{
+  for(const id of ['dormer-left','dormer-right','picture-window'])windowFromStreet(cast,body,id,-42);
+  const door=body.openings.find(o=>o.id==='front-entry'),wall=body.walls.find(w=>w.id===door.wall);
+  const x=wall.from[0]+door.at;
+  for(const z of [1,3,5,6]){
+   const [hit]=cast([x,-60,5.5-body.base],[x,wall.from[1]+.12,z]);
+   const range=hit?.object.geometry.userData.partRanges.find(r=>hit.faceIndex*3>=r.start&&hit.faceIndex*3<r.start+r.count);
+   assert.ok(['door','glass'].includes(hit?.object.geometry.userData.slot.slot)&&
+    Math.abs(-hit.point.z/ft-wall.from[1])<.35,'door or its upper glazing is visible at the entry plane');
+  }
+  const posts=body.porches[0].columns;
+  assert.equal(posts.length,2);
+  for(const post of posts)assert.ok(Math.abs(post.at[0]-(wall.from[0]+door.at))>door.width/2+post.size/2,'post clears door');
+  for(let x=porch.rect[0]+.3;x<porch.rect[2];x+=.3){
+   const top=R.sectionHeight(porch,x,porch.rect[1])-.3;
+   for(let z=8.7;z<top;z+=.2)assert.ok(cast([x,porch.rect[1]-2,z],[x,porch.rect[1]+.3,z]).length,'closed porch face '+[x,z]);
+  }
+ }finally{material.dispose();}
 }
 
 function capeCodProfile(source, body, fit) {
@@ -1186,7 +1367,7 @@ for(const template of input.templates){
       'painted foundation retains its authored asset and colour in the street bake: '+JSON.stringify(slabs));
     }
     // Retain the original inputs to the wall, porch and roof evidence below.
-    if(!['cape_cod_a','dutch_colonial_a'].includes(label)){
+    if(!['cape_cod_a','dutch_colonial_a','bungalow_a','tudor_revival_a'].includes(label)){
      streetBake.dispose();
      const traced=evidence.entry||/^(mid_century|colonial|ranch|shingle_cottage)_/.test(label);
      bake=await bakeType(traced?{...p,neighbourhoodType:{id:label,own:true}}:p,input.kit,'high');
@@ -1282,6 +1463,11 @@ for(const template of input.templates){
       assert.ok(parts.some(t=>t.points.every(v=>v[0]>x+o.width/2-1e-4)),o.id+' right shutter');
      }
     }
+    if(label==='tudor_revival_a'){
+     tudorProfile(bake.source,c,[sx,sy]);
+     for(const overhang of [.24,.3,1])await tudorOverhangControl(street,overhang);
+    }
+    if(label==='bungalow_a')bungalowProfile(bake.source,c,[sx,sy]);
     if(label==='cape_cod_a')capeCodProfile(bake.source,c,[sx,sy]);
     if(label==='dutch_colonial_a')dutchColonialProfile(bake.source,c);
     if(label==='mid_century_b')hollinHillsFront(bake.source,c,[sx,sy]);
@@ -1488,9 +1674,10 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} template-set checks passed; {failed} failed')
-    assert passed + failed == 1281, 'template-set check count'
+    # The bungalow and the Tudor each add 36 checks and nine stretched plans.
+    assert passed + failed == 1353, 'template-set check count'
     plans = [plan for report in reports for plan in report['plans']]
-    assert len(plans) == 297, 'stretched plan count'
+    assert len(plans) == 315, 'stretched plan count'
     for p in plans:
         assert normalize(p) == (p, []), p['buildings'][0]['id']
     print(f'ok {len(templates)} authored and {len(plans)} stretched plans preserve all normalized records and ids')

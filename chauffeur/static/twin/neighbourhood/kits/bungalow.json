@@ -288,5 +288,8 @@
         }
       ]
     }
+  ],
+  "templates": [
+    "bungalow_a"
   ]
 }

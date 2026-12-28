@@ -190,6 +190,31 @@ regression('shingle cottage keeps its shake roof and falls back for a rectangle'
  assert.equal(fallback.types[0].spec.template,undefined);
  assert.deepEqual(fallback,houseTypes([rectangle],{...options,templates:new Map()}));
 });
+regression('street slabs without other accents receive stable per-lot variation',()=>{
+ for(const id of ['neo_traditional_a','neo_traditional_c']){
+  const kit='neo_traditional',template=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json'));
+  assert.ok(template.street_slab);assert.equal(template.accent_finishes,undefined);
+  const options={kits,mix:[{kit,weight:1}],templates:new Map([[kit,[template]]]),seed:39};
+  const selected=houseTypes([templateLot(id,T.templateFootprint(template))],options).types[0];
+  assert.equal(selected.spec.template,id);
+  assert.deepEqual(selected.accentJitter,kits.get(kit).palette.jitter);
+ }
+});
+regression('Tudor outline picks the installed trace',()=>{
+ const kit='tudor_revival',id='tudor_revival_a';
+ const template=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json'));
+ const options={kits,mix:[{kit,weight:1}],templates:new Map([[kit,[template]]]),seed:39};
+ assert.deepEqual(kits.get(kit).templates,[id]);
+ assert.equal(houseTypes([templateLot(id,T.templateFootprint(template))],options).types[0].spec.template,id);
+});
+regression('Bungalow outline picks the measured porch and dormer',()=>{
+ const kit='bungalow',id='bungalow_a',template=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json'));
+ const options={kits,mix:[{kit,weight:1}],templates:new Map([[kit,[template]]]),seed:39};
+ assert.deepEqual(kits.get(kit).templates,[id]);
+ const type=houseTypes([templateLot(id,T.templateFootprint(template))],options).types[0];
+ assert.equal(type.spec.template,id);
+ assert.equal(typePlan(type).buildings[0].porches[0].columns.length,2);
+});
 regression('Cape Cod outline picks the measured roof instead of the procedural kit',()=>{
  const kit='cape_cod',id='cape_cod_a';
  const template=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json'));
