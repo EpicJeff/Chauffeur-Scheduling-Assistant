@@ -81,7 +81,7 @@ export function yardLayout(record,fit,type,building=null){
    for(const o of b.openings||[])if(o.wall===w.id&&o.kind==='window'){
     const at=along(a)+(along(c)-along(a))*o.at/original,width=o.width*len/original;
     if(at+width/2<0||at-width/2>e.length)continue;
-    e.windows.push({at,width,sill:(b.base||0)+(levels.find(l=>l.id===w.level)?.elevation||0)+(o.sill||0)});
+    e.windows.push({shared:true,at,width,sill:(b.base||0)+(levels.find(l=>l.id===w.level)?.elevation||0)+(o.sill||0)});
    }
   }
   const porches=[...(b.porches||[]),...(b.decks||[])],idsSeen=new Set(),polygonsSeen=new Set();
@@ -120,17 +120,20 @@ export function* yardPlantSteps({record,fit,type,plan,layouts,height=()=>0,aspec
   return positionChecked||!(data.roads||[]).some(road=>road.points.slice(1).some((b,i)=>distance(p,road.points[i],b)<=road.width_ft/2+(tree?4:3+r)));
  };
  const frontLength=walls.reduce((s,e)=>s+e.length,0),density=yardDensity(record.shrubs?.length||0,frontLength);
+ // Every window caps the plants below it. One recorded on another wall piece
+ // calls for the low sizes only where it could limit a full 5.5 ft shrub.
+ const wantsLow=(e,u,w)=>!w.shared||w.sill+.25-height(...point(e,u,(e.thickness||0)+2.7))+ground<5.5;
  function shrubAt(e,u,look,id,minimum=false){
   const aspect=aspects[look]??1;
   // Include windows touched by the foliage, rather than just by its centre.
-  let window=false,sill=Infinity;for(const w of e.windows)if(Math.abs(w.at-u)<w.width/2+5.5*aspect/2){window=true;sill=Math.min(sill,w.sill);}
-  let h=minimum?(window?1.5:3.5):(window?1.5+1.5*random(id):3.5+2*random(id)),r,p;
+  let window=false,low=false,sill=Infinity;for(const w of e.windows)if(Math.abs(w.at-u)<w.width/2+5.5*aspect/2){window=true;low||=wantsLow(e,u,w);sill=Math.min(sill,w.sill);}
+  let h=minimum?(low?1.5:3.5):(low?1.5+1.5*random(id):3.5+2*random(id)),r,p;
   const position=()=>{r=h*aspect/2;p=point(e,u,r+(e.thickness||0)+.2+(minimum?0:.35*random(id+':depth')));};
   position();
   if(window)for(let n=0;n<12;n++){const cap=sill+.25-height(...p)+ground;if(h<=cap+1e-8)break;h=Math.min(h,cap);position();}
   if(h<1.5||window&&h+height(...p)>ground+sill+.250001)return null;
   const validHere=()=>allowed(p,r)&&!shrubs.some(q=>Math.hypot(p[0]-q.x,p[1]-q.y)<Math.max(r,q.h*(aspects[q.look]??1)/2));
-  let valid=validHere();if(!valid&&window&&h>1.5){h=1.5;position();valid=validHere()&&h+height(...p)<=ground+sill+.250001;}
+  let valid=validHere();if(!valid&&low&&h>1.5){h=1.5;position();valid=validHere()&&h+height(...p)<=ground+sill+.250001;}
   if(minimum)return valid;
   return valid?{x:p[0],y:p[1],h,look,id,seed:random(id+':seed'),edge:0,yard:true,shrub:true}:null;
  }
@@ -153,7 +156,7 @@ export function* yardPlantSteps({record,fit,type,plan,layouts,height=()=>0,aspec
  // A narrow free interval can fall between the group's trial centres. Find
  // its smallest legal plant before leaving an otherwise plantable house bare.
  if(record.shrubs?.length&&!shrubs.length)search:for(const e of walls)for(let u=.5;u<e.length-.5;u+=.25){
-  const windows=e.windows.filter(w=>Math.abs(w.at-u)<w.width/2+2),h=windows.length?1.5:3.5;
+  const windows=e.windows.filter(w=>Math.abs(w.at-u)<w.width/2+2),h=windows.some(w=>wantsLow(e,u,w))?1.5:3.5;
   if(windows.some(w=>h>w.sill+.25))continue;
   for(const look of [8,6,7]){const r=h*(aspects[look]??1)/2,p=point(e,u,r+(e.thickness||0)+.2);
    if(windows.every(w=>h+height(...p)<=ground+w.sill+.25)&&allowed(p,r)){const id=hash(record.id+':narrow-bed');shrubs.push({x:p[0],y:p[1],h,look,id,seed:random(id),edge:0,yard:true,shrub:true});break search;}

@@ -310,7 +310,7 @@ async function tudorOverhangControl(street,overhang) {
    if(!ray.intersectObjects(meshes).some(h=>h.object.geometry.userData.slot.slot==='roof'))misses.push({side,y,z});
   }
   console.log('TUDOR_OVERHANG_CONTROL '+JSON.stringify({overhang,misses}));
-  assert.ok(misses.length>0,'historical overhang must expose a real entry-side hole');
+  assert.ok(misses.length>0,'an overhanging main eave must remove the entry side slab');
  }finally{material.dispose();bake.dispose();}
 }
 
@@ -319,8 +319,8 @@ function tudorProfile(source,body,fit) {
  const entry=body.roof.sections.find(s=>s.id==='entry-cross');
  const cross=body.roof.sections.find(s=>s.id==='front-cross');
  const bounds=R.roofBounds({...entry,roof_frame:null});
- // Both historical front overhangs must be rejected, independently of fit.
- for(const overhang of [.3,1]){
+ // Every front overhang tried must be rejected; .24 ft still opened slivers.
+ for(const overhang of [.24,.3,1]){
   const altered=structuredClone(main);
   altered.edges[0]={...altered.edges[0],overhang_ft:overhang};
   const b=R.roofBounds({...altered,roof_frame:null});
@@ -1465,7 +1465,7 @@ for(const template of input.templates){
     }
     if(label==='tudor_revival_a'){
      tudorProfile(bake.source,c,[sx,sy]);
-     for(const overhang of [.3,1])await tudorOverhangControl(street,overhang);
+     for(const overhang of [.24,.3,1])await tudorOverhangControl(street,overhang);
     }
     if(label==='bungalow_a')bungalowProfile(bake.source,c,[sx,sy]);
     if(label==='cape_cod_a')capeCodProfile(bake.source,c,[sx,sy]);
@@ -1674,7 +1674,7 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} template-set checks passed; {failed} failed')
-    # The bungalow adds 36 checks and nine stretched plans.
+    # The bungalow and the Tudor each add 36 checks and nine stretched plans.
     assert passed + failed == 1353, 'template-set check count'
     plans = [plan for report in reports for plan in report['plans']]
     assert len(plans) == 315, 'stretched plan count'

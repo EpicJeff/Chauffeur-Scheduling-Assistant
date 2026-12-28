@@ -67,7 +67,7 @@ for(const template of templates)await test('traced '+template.id+' mirrored, rot
    for(const c of layout.clearances)diskClear(plant,c.polygon,r+c.pad);
   }
   const free=layout.walls.some(e=>{
-   for(let u=.5;u<e.length-.5;u+=.25){const under=e.windows.some(w=>Math.abs(w.at-u)<w.width/2+2),h=under?1.5:3.5,r=h*.9/2,p={x:e.a[0]+e.u[0]*u+e.n[0]*(r+(e.thickness||0)+.2),y:e.a[1]+e.u[1]*u+e.n[1]*(r+(e.thickness||0)+.2)};
+   for(let u=.5;u<e.length-.5;u+=.25){const under=e.windows.some(w=>(!w.shared||w.sill<5.25)&&Math.abs(w.at-u)<w.width/2+2),h=under?1.5:3.5,r=h*.9/2,p={x:e.a[0]+e.u[0]*u+e.n[0]*(r+(e.thickness||0)+.2),y:e.a[1]+e.u[1]*u+e.n[1]*(r+(e.thickness||0)+.2)};
     try{for(const poly of layout.solids)diskClear(p,poly,r+.05);for(const c of layout.clearances)diskClear(p,c.polygon,r+c.pad);return true;}catch{}
    }return false;
   });
@@ -100,10 +100,27 @@ await test('template window tops stay below sills on the demo ground and an eigh
    const record={id:template.id,outline:b.footprint.map(p=>y.yardTransform(p,fit,b)),shrubs:Array(12).fill([0,0,2])},layout=y.yardLayout(record,fit,type),base=houseGround(record,height);
    for(const p of y.yardPlants({record,fit,type,height,aspects,radiusFt:450}).shrubs)for(const e of layout.walls){const dx=p.x-e.a[0],dz=p.y-e.a[1],along=dx*e.u[0]+dz*e.u[1],out=dx*e.n[0]+dz*e.n[1];
     if(out<0||out>p.h*.9/2+(e.thickness||0)+.6)continue;
-    for(const w of e.windows)if(Math.abs(w.at-along)<w.width/2+p.h*.9/2){checked++;assert.ok(height(p.x,p.y)+p.h<=base+w.sill+.250001,'template sill');assert.ok(p.h<=3);}
+    for(const w of e.windows)if(Math.abs(w.at-along)<w.width/2+p.h*.9/2){checked++;assert.ok(height(p.x,p.y)+p.h<=base+w.sill+.250001,'template sill');if(!w.shared||base+w.sill-height(p.x,p.y)<4.75)assert.ok(p.h<=3);}
    }
   }assert.ok(checked>10,'window checks are not vacuous');console.log('SLOPE_WINDOW_PAIRS',checked);
  }
+});
+await test('a window high above a blank wall leaves its bed alone, a lower one calls for low plants',()=>{
+ const outline=[[-20,-10],[20,-10],[20,10],[-20,10]],fit={position:[180,-100],rotation:0,scale:[1,1]},type={id:'stacked'};
+ const record={id:'stacked',outline:outline.map(p=>y.yardTransform(p,fit,{})),shrubs:Array(12).fill([0,0,2])};
+ const plants=(sill,height=()=>0)=>{
+  const wall=level=>({id:level+'-w0',level,from:[-20,-10],to:[20,-10],thickness:.5,exterior:true});
+  const openings=sill===null?[]:[{id:'high',wall:'upper-w0',kind:'window',at:20,width:40,sill}];
+  const b={base:0,levels:[{id:'ground',elevation:0,outline},{id:'upper',elevation:5,outline}],walls:[wall('ground'),wall('upper')],openings};
+  return y.yardPlants({record,fit,type,plan:{buildings:[b]},aspects,height,radiusFt:450}).shrubs;
+ };
+ const bare=plants(null);
+ assert.ok(bare.length&&bare.every(p=>p.h>=3.5),'blank wall takes full plants');
+ assert.deepEqual(plants(7),bare,'a sill at 12 ft changes nothing');
+ const low=plants(0);assert.ok(low.length&&low.every(p=>p.h<=3),'a sill at 5 ft takes low plants');
+ // The same high window comes within reach where the ground climbs to it.
+ const height=(x,z)=>.3*(x-160),ground=houseGround(record,height),steep=plants(7,height);
+ assert.ok(steep.length);for(const p of steep)assert.ok(height(p.x,p.y)+p.h<=ground+12.250001,'high sill still caps');
 });
 await test('split-level stacked wall windows cap shrubs on eight percent slopes',async()=>{
  const {kits}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));

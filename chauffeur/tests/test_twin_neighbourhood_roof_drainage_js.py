@@ -1108,7 +1108,7 @@ def main():
     totals = {key: sum(report[key] for report in reports) for key in
               ('passed', 'failed', 'contacts', 'sharedContacts', 'halfStations', 'eaveStations', 'valleyStations')}
     print(f"{totals['passed']} drainage checks passed; {totals['failed']} failed")
-    # Bungalow contributes three fits and no shared-wall contacts.
+    # Bungalow and Tudor each contribute three fits and no shared-wall contacts.
     assert totals['passed'] + totals['failed'] == 109, 'drainage check count'
     assert totals['contacts'] > 0, 'the drainage gate must sample built lower roofs'
     # The full-width split-level rear gable removes 359 contacts. Extending

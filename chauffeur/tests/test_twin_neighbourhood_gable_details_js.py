@@ -521,6 +521,11 @@ if(input.firstShard)await test('a removed projecting porch ceiling exposes the g
   assert.deepEqual(frontGableGaps(body,{screen}),[],'projecting opaque ceiling screens the hole');
   const gaps=frontGableGaps(body,{});
   assert.ok(gaps.some(g=>g.section==='control'&&g.missed>0),'without ceiling the missing gable wall must fail');
+  screen.userData.slot.role='porch_floor';
+  assert.ok(frontGableGaps(body,{screen}).length,'another porch part is no screen');
+  screen.userData.slot.role='porch_ceiling';
+  screen.translate(0,0,-2.5*ft);
+  assert.ok(frontGableGaps(body,{screen}).length,'a ceiling half a foot ahead is no screen');
  }finally{screen.dispose();}
 });
 
@@ -655,7 +660,7 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} gable detail checks passed; {failed} failed')
-    # Bungalow: six checks per fit plus the authored aperture survey.
+    # Bungalow and Tudor: six checks per fit plus the authored aperture survey.
     assert passed + failed == 716, 'gable detail check count'
     return code
 

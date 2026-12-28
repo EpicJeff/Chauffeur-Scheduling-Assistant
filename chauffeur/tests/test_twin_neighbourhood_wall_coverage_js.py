@@ -721,7 +721,7 @@ for(const [kitId,kit] of kits) {
  }
 }
 
-// Bungalow contributes its three authored/min/max fits; procedural cases stay.
+// Bungalow and Tudor each contribute their three authored/min/max fits; procedural cases stay.
 assert.equal(cases.length,input.full?559:218,'wall probe case count');
 console.log('STREET_WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
 for(const [i,{type,kitId,label,caseId}] of cases.entries()) {
