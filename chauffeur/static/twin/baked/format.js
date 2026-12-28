@@ -107,8 +107,25 @@ function hasFields(value, fields) {
         && fields.every(field => Object.hasOwn(value, field));
 }
 
+const vector = value => Array.isArray(value) && value.length === 3
+    && Array.from(value).every(Number.isFinite);
+const position = value => vector(value) && Math.hypot(...value) <= 10000;
+
+function validGlow(glow) {
+    return hasFields(glow, ['patches', 'bulbs'])
+        && Array.isArray(glow.patches) && glow.patches.length <= 32
+        && Array.from(glow.patches).every(patch => hasFields(patch, ['position', 'normal', 'h', 'e'])
+            && position(patch.position) && vector(patch.normal)
+            && Math.hypot(...patch.normal) >= .999 && Math.hypot(...patch.normal) <= 1.001
+            && Number.isFinite(patch.h) && patch.h > 0 && vector(patch.e) && patch.e.every(value => value >= 0))
+        && Array.isArray(glow.bulbs) && glow.bulbs.length <= 64
+        && Array.from(glow.bulbs).every(bulb => hasFields(bulb, ['position', 'walls'])
+            && position(bulb.position) && Array.isArray(bulb.walls) && bulb.walls.length <= 2
+            && Array.from(bulb.walls).every(wall => vector(wall) && Math.hypot(...wall) <= 1));
+}
+
 export function validateBaked(manifest) {
-    if (!hasFields(manifest, MANIFEST_FIELDS) || manifest.version !== BAKED_VERSION) {
+    if (!(hasFields(manifest, MANIFEST_FIELDS) || (hasFields(manifest, [...MANIFEST_FIELDS, 'pointRule']) && manifest.pointRule === 1)) || manifest.version !== BAKED_VERSION) {
         throw new Error('Upload a version 1 baked light manifest with the required fields.');
     }
     const {key, inputs, layout, page, pages, vertexPages, models, layers} = manifest;
@@ -153,7 +170,9 @@ export function validateBaked(manifest) {
     const across = BigInt(page / TILE);
     for (const layer of layers) {
         const kind = layer?.kind;
-        const fields = kind === 'lamp' ? [...LAYER_FIELDS, 'lamp', ...(layer.power === 5 ? ['power'] : [])]
+        const hasGlow = kind === 'lamp' && Object.hasOwn(layer, 'glow');
+        const fields = kind === 'lamp' ? [...LAYER_FIELDS, 'lamp', ...(layer.power === 5 ? ['power'] : []),
+            ...(hasGlow ? ['glow'] : [])]
             : kind === 'sun' ? [...LAYER_FIELDS, 'direction'] : LAYER_FIELDS;
         if (!KINDS.includes(kind) || !hasFields(layer, fields)) {
             throw new Error('Each baked light layer needs a valid kind and the required fields.');
@@ -171,6 +190,7 @@ export function validateBaked(manifest) {
         if (kind === 'lamp' && (typeof lamp !== 'string' || !lamp.length)) {
             throw new Error('A lamp layer needs a device identifier.');
         }
+        if (hasGlow && !validGlow(layer.glow)) throw new Error('Invalid baked lamp glow.');
         if (kind === 'sun') {
             if (!Array.isArray(direction) || direction.length !== 3 || !direction.every(Number.isFinite)) {
                 throw new Error('A sun layer needs a unit direction with three finite numbers.');

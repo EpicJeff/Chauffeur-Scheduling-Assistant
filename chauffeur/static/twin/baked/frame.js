@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import {SOURCE_LAYER} from '../fixture_models.js';
-import {bakeAuthoredGlow} from '../bake/source.js';
+import {authoredBakeGeometry, bakeAuthoredGlow, lightingMaterialSource} from '../bake/source.js';
 import {programReady, waitForLinks} from '../program_links.js';
 import {taskYielder} from '../task_yielder.js';
 import {bakedMaterial, frameBindings, richKind} from './frame_material.js';
@@ -21,10 +21,10 @@ const isVisible = mesh => {
 };
 const isShown = mesh => !!(mesh.layers.mask & 1) && isVisible(mesh);
 
-function* spans(mesh, parts, pages, area) {
-    const geometry = mesh.geometry;
+function* spans(mesh, parts, pages, area, geometry = mesh.geometry) {
     const first = geometry.drawRange.start, last = Math.min(countOf(geometry), first + geometry.drawRange.count);
-    const owners = mesh.userData.snapRanges || geometry.userData.snapRanges || [];
+    const owners = geometry === mesh.geometry ? mesh.userData.snapRanges || geometry.userData.snapRanges || []
+        : geometry.userData.snapRanges || [];
     const classify = i => {
         if (!area) return 'low';
         const page = chartPage(geometry, i);
@@ -622,13 +622,13 @@ async function warmPrograms(renderer, scene, camera, batches, clock, cancelled, 
 
 export function createBakedFrame({renderer, scene, plan, manifest, sum, points, detail = null,
     pieceVisibility = null, camera = new THREE.PerspectiveCamera(), depthFirst: useDepth = true, depthArea = .05,
-    daylight = null, reflections = null, glow = null}) {
+    daylight = null, reflections = null, glow = null, presented = true, modelNodes = null, sourceMasks = new Map(), receivers = null}) {
     let state = null, pending = null, revision = 0, disposed = false;
     let pendingReflections = reflections || null;
     let captureActive = false;
     glow?.setSuspended?.(true); // no halo over a scene this frame has not published yet
     const linkStops = new Set();
-    const plants = createBakedPlants({renderer, scene});
+    const plants = createBakedPlants({renderer, scene, presented});
     // Kept for the life of the frame object so retained plant cards reuse their proxy & VAO across rebuilds.
     const plantProxies = new Map();
     const roomExpandScratch = new THREE.Box3();
@@ -659,7 +659,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             : fn => fn();
         // Restore departing source layer masks first so a later disposal error cannot leave them hidden.
         for (const record of targetState.records) {
-            if (!preserveNodes?.has(record.node)) {
+            if ((presented || !sourceMasks.has(record.node)) && !preserveNodes?.has(record.node)) {
                 guard(() => { record.node.layers.mask = record.mask; });
             }
         }
@@ -696,17 +696,22 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
     // Shared display & capture eligibility predicate: true when the Baked frame draws this
     // record's own batch geometry rather than letting the live source mesh draw on Low.
     function recordUsesBaked(record) {
-        const {node, source, optical} = record;
+        const {node, optical} = record;
         const material = node.material;
-        if (!optical && material === source && (record.compile !== source.onBeforeCompile || record.programKey !== source.customProgramCacheKey)) {
-            record.compile = source.onBeforeCompile;
-            record.programKey = source.customProgramCacheKey;
+        if (receivers) {
+            if (lightingMaterialSource(material) !== record.materialSource) return false;
+            const sourceGeometry = authoredBakeGeometry(node.geometry)?.geometry ?? node.geometry;
+            if (sourceGeometry !== record.sourceGeometry
+                && sourceGeometry?.attributes.position !== record.sourceGeometry.attributes.position) return false;
+        } else if (material !== record.source || node.geometry !== record.geometry) return false;
+        record.source = material;
+        if (!optical && (record.compile !== material.onBeforeCompile || record.programKey !== material.customProgramCacheKey)) {
+            record.compile = material.onBeforeCompile;
+            record.programKey = material.customProgramCacheKey;
             record.liveFallback = frameFallback(node, detail);
         }
-        const colorChanged = !source.color.equals(record.color);
-        return !record.liveFallback && material === source && node.geometry === record.geometry
-            && source.map === record.map && source.alphaMap === record.alphaMap
-            && (optical || !colorChanged);
+        return !record.liveFallback && node.parent === record.parent && material.map === record.map
+            && material.alphaMap === record.alphaMap && (optical || material.color.equals(record.color));
     }
 
     function rowDrawnByBaked(row, {checkAncestors = false} = {}) {
@@ -718,12 +723,12 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
 
     function beforeRender() {
         // Never mutate displayed batches while a reflection capture is drawing.
-        if (!state || captureActive) return;
+        if (!state || captureActive || !presented) return;
         plants.beforeRender();
         glow?.beforeRender?.();
         for (const record of state.records) {
-            const {node, source, cutout, optical} = record;
             const usesBaked = recordUsesBaked(record);
+            const {node, source, cutout, optical} = record;
             const colorChanged = !source.color.equals(record.color);
             const clipChanged = optical && source.clippingPlanes !== record.clippingPlanes;
             const original = !usesBaked;
@@ -818,7 +823,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         try {
             if (clock.due()) await clock.yield();
             const bound = await applyPoints(scene, plan, points, manifest.models || [], {
-                pause, positionReader,
+                pause, positionReader, receivers, modelNodes, pointRule: manifest.pointRule,
                 attributes: (node, material) => {
                     const nodeRich = targetReflections ? richKind(material, node.geometry) : null;
                     const names = attributes(node.geometry, 'model', material, nodeRich);
@@ -850,7 +855,8 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                     if (i % batchSize === 0 && clock.due()) await clock.yield();
                 }
                 if (!node.material || node.material.userData?.bakedFrame || node.material.userData?.bakedGlow || node.layers.isEnabled(pickLayer) || node.layers.isEnabled(SOURCE_LAYER)) continue;
-                const effectiveMask = oldRecordsByNode.get(node)?.mask ?? node.layers.mask;
+                if (modelNodes && (!modelNodes.has(node) || !byNode.has(node))) continue;
+                const effectiveMask = oldRecordsByNode.get(node)?.mask ?? sourceMasks.get(node) ?? node.layers.mask;
                 nodes.push(node);
                 if (Boolean(effectiveMask & 1) && isVisible(node)) add(before, drawCounts(node));
                 if (isBakedPlantCard(node)) { plantNodes.push(node); continue; }
@@ -858,8 +864,9 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                     || (bound.malformed.has(node) ? 'model range does not align with whole triangles' : null);
                 const parts = byNode.get(node) || [];
                 byNode.delete(node);
-                const geometry = node.geometry;
-                const chart = hasChartAttributes(geometry);
+                const receiver = receivers?.get(node);
+                const geometry = receiver ?? node.geometry;
+                const chart = (!receivers || receiver) && hasChartAttributes(geometry);
                 const nodeRich = targetReflections ? richKind(node.material, geometry) : null;
                 const isSkinnedOptical = Boolean(targetReflections && node.isSkinnedMesh
                     && (nodeRich === 'glass' || nodeRich === 'water')
@@ -883,7 +890,9 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 const eligible = !takeOptical && !cutout && !source.polygonOffset && source.depthTest;
                 const readPosition = positionReader?.(node, geometry.attributes.position);
                 const area = (!takeOptical && chart) ? triangleArea(geometry, node.matrixWorld, readPosition) : null;
-                const record = {node, source, geometry, readPosition, mask: effectiveMask, cutout, optical: takeOptical,
+                const record = {node, parent: node.parent, source, geometry, materialSource: lightingMaterialSource(source),
+                    sourceGeometry: authoredBakeGeometry(node.geometry)?.geometry ?? node.geometry,
+                    readPosition, mask: effectiveMask, cutout, optical: takeOptical,
                     castShadow: node.castShadow, receiveShadow: node.receiveShadow,
                     batches: new Set(), colorBatches: [], rayRows: [], map: source.map, alphaMap: source.alphaMap,
                     color: source.color.clone(), clippingPlanes: source.clippingPlanes, glow: bakeAuthoredGlow(source),
@@ -905,7 +914,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                         if (clock.due()) await clock.yield();
                     }
                 } else {
-                    for (const span of spans(node, parts, manifest.pages, area)) {
+                    for (const span of spans(node, parts, manifest.pages, area, geometry)) {
                         transformed ||= span.kind !== 'low';
                         hasLow ||= span.kind === 'low';
                         if (span.kind === 'omitted') omittedUnchartedTriangles += span.count / 3;
@@ -1149,9 +1158,11 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 }
                 for (const batch of color) batch.parent.add(batch.mesh);
                 for (const [parent, group] of depthParents) parent.add(group);
-                plants.apply();
-                plantsApplied = true;
-                daylight?.setPlants?.(plants);
+                if (!modelNodes) {
+                    plants.apply();
+                    plantsApplied = true;
+                    daylight?.setPlants?.(plants);
+                }
                 pieceVisibility?.apply(scene);
                 visChanged = true;
                 if (targetReflections && draftTable) {
@@ -1171,11 +1182,12 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             // Publication has succeeded: commit state first; retiring the old frame is best effort
             // and must never tear down the published frame.
             state = {before, color, depth, capture, depthParents, records, nodes, plantNodes,
-                low, missing, materials, programs, omittedUnchartedTriangles,
+                low, missing, changedNodes: bound.changedNodes, materials, programs, omittedUnchartedTriangles,
                 reflections: targetReflections, table: draftTable?.places ?? null,
                 placeUboHandle, lostStore: false};
             published = true;
-            glow?.setSuspended?.(false);
+            glow?.setSuspended?.(!presented);
+            if (!presented) for (const batch of [...color, ...depth]) batch.mesh.visible = false;
 
             syncPlantProxies(plantNodes, {retireMissing: true, bestEffort: true});
             if (liveOld) {
@@ -1425,7 +1437,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
                 || state.reflections !== pendingReflections
                 || Boolean(pendingReflections?.needsFrameRebuild?.(state.table));
             if (state && !needsRebuild) {
-                glow?.setSuspended?.(false);
+                glow?.setSuspended?.(!presented);
                 if (plants.apply()) {
                     state.plantNodes.length = 0;
                     scene.traverse(n => { if (isBakedPlantCard(n)) state.plantNodes.push(n); });
@@ -1458,6 +1470,27 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         },
         beforeRender, restore,
         hasState() { return Boolean(state); },
+        changedModelNodes() { return (state?.changedNodes ?? []).filter(node => {
+            for (let owner = node; owner; owner = owner.parent) if (owner === scene) return true;
+            return false;
+        }); },
+        hasChangedModels() { return this.changedModelNodes().length > 0; },
+        sourceNodes() { return state?.nodes ?? []; },
+        sourceMasks() { return (state?.records ?? []).map(({node, mask}) => [node, mask]); },
+        setPresented(value) {
+            if (value === presented) return;
+            presented = value;
+            if (!state) return;
+            plants.setPresented(value);
+            glow?.setSuspended?.(!value);
+            if (value) {
+                for (const batch of [...state.color, ...state.depth]) batch.dirty = true;
+                beforeRender();
+            } else {
+                for (const record of state.records) record.node.layers.mask = record.mask;
+                for (const batch of [...state.color, ...state.depth]) batch.mesh.visible = false;
+            }
+        },
         captureWarmupTargets,
         populateCaptureScene,
         setLight(look) {

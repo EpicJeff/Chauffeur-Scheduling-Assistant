@@ -42,6 +42,7 @@ _LOGGER = logging.getLogger(__name__)
 _WARNED = {}
 _MANIFEST_CACHE_SIZE = 8
 _MANIFEST_CACHE = OrderedDict()
+_CURRENT_KEY_CACHE = None
 
 
 class LayerConflict(Exception):
@@ -74,8 +75,39 @@ def _whole(value, minimum=0):
     return _finite(value) and minimum <= value <= _MAX_SAFE_INTEGER and int(value) == value
 
 
+def _vector(value):
+    return isinstance(value, list) and len(value) == 3 and all(map(_finite, value))
+
+
+def _glow_position(value):
+    return _vector(value) and math.hypot(*value) <= 10000
+
+
+def _valid_glow(glow):
+    if not isinstance(glow, dict) or glow.keys() != {'patches', 'bulbs'}:
+        return False
+    patches, bulbs = glow['patches'], glow['bulbs']
+    if not isinstance(patches, list) or len(patches) > 32 or not isinstance(bulbs, list) or len(bulbs) > 64:
+        return False
+    for patch in patches:
+        if (not isinstance(patch, dict) or patch.keys() != {'position', 'normal', 'h', 'e'}
+                or not _glow_position(patch['position']) or not _vector(patch['normal'])
+                or not .999 <= math.hypot(*patch['normal']) <= 1.001
+                or not _finite(patch['h']) or patch['h'] <= 0
+                or not _vector(patch['e']) or any(value < 0 for value in patch['e'])):
+            return False
+    for bulb in bulbs:
+        if (not isinstance(bulb, dict) or bulb.keys() != {'position', 'walls'}
+                or not _glow_position(bulb['position']) or not isinstance(bulb['walls'], list)
+                or len(bulb['walls']) > 2
+                or any(not _vector(wall) or math.hypot(*wall) > 1 for wall in bulb['walls'])):
+            return False
+    return True
+
+
 def validate_baked(body):
-    if (not isinstance(body, dict) or body.keys() != _FIELDS
+    if (not isinstance(body, dict) or body.keys() not in (_FIELDS, _FIELDS | {'pointRule'})
+            or ('pointRule' in body and (type(body['pointRule']) is not int or body['pointRule'] != 1))
             or not _whole(body['version'], 1) or body['version'] != VERSION):
         raise ValueError('Upload a version 1 baked light manifest with the required fields.')
     check_key(body['key'])
@@ -120,9 +152,12 @@ def validate_baked(body):
     across = int(page) // TILE
     for layer in body['layers']:
         kind = layer.get('kind') if isinstance(layer, dict) else None
-        encoding = {'power'} if kind == 'lamp' and layer.get('power') == 5 else set()
+        optional = {'power'} if kind == 'lamp' and layer.get('power') == 5 else set()
+        has_glow = kind == 'lamp' and 'glow' in layer
+        if has_glow:
+            optional.add('glow')
         if (not isinstance(kind, str) or kind not in _KIND_FIELDS
-                or layer.keys() != _LAYER_FIELDS | _KIND_FIELDS[kind] | encoding):
+                or layer.keys() != _LAYER_FIELDS | _KIND_FIELDS[kind] | optional):
             raise ValueError('Each baked light layer needs a valid kind and the required fields.')
         layer_id = layer['id']
         check_layer(layer_id)
@@ -137,6 +172,8 @@ def validate_baked(body):
             raise ValueError(f'The {kind} layer needs the identifier {kind}.')
         if kind == 'lamp' and (not isinstance(layer['lamp'], str) or not layer['lamp']):
             raise ValueError('A lamp layer needs a device identifier.')
+        if has_glow and not _valid_glow(layer['glow']):
+            raise ValueError('Invalid baked lamp glow.')
         if kind == 'sun':
             direction = layer['direction']
             if (not isinstance(direction, list) or len(direction) != 3
@@ -191,7 +228,7 @@ def _manifest(directory):
     identity = None
     try:
         stat = path.stat()
-        identity = (stat.st_mtime_ns, stat.st_size)
+        identity = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
         cached = _MANIFEST_CACHE.get(path)
         if cached is not None and cached[0] == identity:
             _MANIFEST_CACHE.move_to_end(path)
@@ -251,7 +288,12 @@ def _files_match(directory, body):
 
 def _complete(directory):
     body = _manifest(directory)
-    return body if body is not None and _points_match(directory, body) and _files_match(directory, body) else None
+    global _CURRENT_KEY_CACHE
+    if body is not None and _points_match(directory, body) and _files_match(directory, body):
+        return body
+    if _CURRENT_KEY_CACHE is not None and _CURRENT_KEY_CACHE[1] == directory.name:
+        _CURRENT_KEY_CACHE = None
+    return None
 
 
 def _directories():
@@ -284,6 +326,37 @@ def current():
         return deepcopy(_newest(_directories()))
 
 
+def current_key():
+    global _CURRENT_KEY_CACHE
+    with _LOCK:
+        directories = _directories()
+        identities = []
+        for directory in directories:
+            try:
+                stat = (directory / 'baked.json').stat()
+                identities.append((str(directory), stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino))
+            except FileNotFoundError:
+                identities.append((str(directory), None))
+        identity = tuple(sorted(identities))
+        # Layer-only deletions may keep this key until a full current()/manifest()
+        # check discovers the broken bake; manifest/folder changes invalidate now.
+        if _CURRENT_KEY_CACHE is not None and _CURRENT_KEY_CACHE[0] == identity:
+            return _CURRENT_KEY_CACHE[1]
+        body = _newest(directories)
+        key = body['key'] if body is not None else None
+        _CURRENT_KEY_CACHE = (identity, key)
+        return key
+
+
+def prune_layouts(candidates):
+    """Keep layouts referenced by manifests still in the baked light store."""
+    with _LOCK:
+        kept = {f"baked-{body['layout']}" for directory in _directories() if (body := _manifest(directory))}
+        for path in candidates:
+            if path.name not in kept:
+                path.unlink()
+
+
 def read_layer(key, layer_id):
     check_key(key)
     check_layer(layer_id)
@@ -303,6 +376,11 @@ def read_layer(key, layer_id):
 def save_layer(key, layer_id, data):
     check_key(key)
     check_layer(layer_id)
+    error = None
+    try:
+        _check_png(data)
+    except ValueError as exc:
+        error = exc
     with _LOCK:
         directory = _root() / key
         path = directory / f'{layer_id}.png'
@@ -310,7 +388,8 @@ def save_layer(key, layer_id, data):
             body = _manifest(directory)
             if path.exists() or (body and any(layer['id'] == layer_id for layer in body['layers'])):
                 raise LayerConflict('A published baked light layer cannot be replaced.')
-        _check_png(data)
+        if error is not None:
+            raise error
         _write(path, data)
 
 
@@ -350,15 +429,22 @@ def _point_raw_size(file):
 
 def save_points(key, data):
     check_key(key)
+    error = None
+    try:
+        _point_raw_size(BytesIO(data))
+    except ValueError as exc:
+        error = exc
     with _LOCK:
         directory = _root() / key
         if (directory / 'baked.json').exists():
             raise LayerConflict('A published baked light points file cannot be replaced.')
-        _point_raw_size(BytesIO(data))
+        if error is not None:
+            raise error
         _write(directory / _POINTS_FILE, data)
 
 
 def save_manifest(key, body):
+    global _CURRENT_KEY_CACHE
     check_key(key)
     validate_baked(body)
     if body['key'] != key:
@@ -379,6 +465,7 @@ def save_manifest(key, body):
         path = directory / 'baked.json'
         _write(path, json.dumps(body, allow_nan=False).encode())
         _MANIFEST_CACHE.pop(path, None)
+        _CURRENT_KEY_CACHE = None
         keep = {key, previous['key'] if previous else None}
         cutoff = time.time() - _UPLOAD_GRACE
         for other in directories:

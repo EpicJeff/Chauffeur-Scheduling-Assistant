@@ -345,7 +345,7 @@ export async function coincidentCutouts(earlier, candidates, pause) {
 
 // Build bakedAtlas first, then modelCopies and placePoints. The atlas marks
 // charted faces so modelCopies only assigns points to the remaining faces.
-export async function exportScene({root, atlas, copies, points, lamps, plan, site = plan.site,
+export async function exportScene({root, atlas, layout = atlas.key, copies, points, lamps, plan, site = plan.site,
     renderer, textureAverage: readAverage = textureAverage, readMask = textureMask, pause = async () => {}}) {
     root.updateWorldMatrix(true, true);
     atlas.sourceRoot?.updateWorldMatrix(true, true);
@@ -476,7 +476,7 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
     const roomCharts = atlas.room.charts;
     for (const chart of roomCharts) {
         const bound = boundMaterials(chart), selected = bound ? materialParts(chart) : null;
-        const neutral = () => [chart, ...(chart.proxies || []).map(part => ({...part, proxy: true}))];
+        const neutral = () => [chart, ...(chart.proxies || []).map(part => ({...part, proxy: !part.receiver}))];
         const parts = (selected ?? neutral()).filter(part => part.faces.length && eligibleReceiver(part.mesh));
         if (bound && !selected.length) {
             const omitted = neutral().filter(part => part.faces.length && eligibleReceiver(part.mesh));
@@ -484,12 +484,13 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
             const removed = omitted.filter(part => !part.mesh.userData.bakeOnlyReceiver);
             if (removed.length) {
                 unboundCharts++;
-                // Report the omitted chart's primary surface area. A cover can
-                // share the same footprint and should not be counted twice.
-                if (removed.includes(chart)) for (const face of chart.faces) {
-                    readFace(chart.mesh.geometry, face, chart.mesh.matrixWorld);
-                    unboundChartArea += triangle.getArea();
-                    if (chartClock.due()) await chartClock.yield();
+                for (const {mesh, faces, proxy} of removed) {
+                    if (proxy) continue;
+                    for (const face of faces) {
+                        readFace(mesh.geometry, face, mesh.matrixWorld);
+                        unboundChartArea += triangle.getArea();
+                        if (chartClock.due()) await chartClock.yield();
+                    }
                 }
             }
         }
@@ -729,7 +730,6 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
     if (mats.length > fillBlockers.first) groups.push(fillBlockers);
     groups.forEach((group, i) => { group.count = (groups[i + 1]?.first ?? mats.length) - group.first; });
 
-    const layout = atlas.key;
     const sortedLamps = lampRows(plan, lamps);
     const suns = sunDirections(site);
     const hash = fingerprint();
@@ -738,7 +738,7 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
     const lampKeys = sortedLamps.map(({samples, ...lamp}) => [lamp, JSON.stringify(samples,
         (_, value) => typeof value === 'number' && Number.isFinite(value) ? rounded(value) / 1e4 : value)]);
     const ownerKeys = owners.map(owner => ({...owner, box: owner.box?.map(rounded) ?? null}));
-    hash.add(JSON.stringify([layout, lampKeys, points.models, ownerKeys, suns,
+    hash.add(JSON.stringify([1, layout, lampKeys, points.models, ownerKeys, suns,
         [...copies].sort((a, b) => valueOrder(a.id, b.id)).map(copy => copy.hash)]));
     const colors = materials.map(({rgb, side, glow, envShare}) =>
         JSON.stringify([...rgb.map(quantizeColor), side, ...glow.map(quantizeColor), ...(envShare === undefined ? [] : [envShare])]));
@@ -761,7 +761,7 @@ export async function exportScene({root, atlas, copies, points, lamps, plan, sit
     const rawPoints = points.models.length ? packPoints(copies, points) : null;
     const pointFile = rawPoints ? await compressPoints(rawPoints) : null;
     const scene = {
-        page: BAKED_ROOM.page, pages: atlas.room.pages, vertexPages: points.vertexPages,
+        pointRule: 1, page: BAKED_ROOM.page, pages: atlas.room.pages, vertexPages: points.vertexPages,
         layout, models: points.models, points: pointFile ? {bytes: pointFile.byteLength, raw: rawPoints.byteLength} : null,
         inputs: hash.key(), triangles: mats.length,
         groups, owners, materials, lamps: sortedLamps, suns, skipped, problems, figures, receiverOnly, receiverCopies,

@@ -451,7 +451,8 @@ function householdTexture(path, tier, onLate, onFailure) {
 
 // Also used by the Library preview. Returns immediately; ready is bounded by
 // the same optional-asset budget as built-ins and late maps still attach.
-export function applyMaterialParams(material, entry, ref, role, tier, lookNormals) {
+export function applyMaterialParams(material, entry, ref, role, tier, lookNormals, richMaps = material.userData.bakedRichMaps === true) {
+  if (richMaps) material.userData.bakedRichMaps = true;
   // A preview may apply another revision to the same material while maps load.
   material.userData.releaseMaterialParams?.();
   material.userData.assetFailed = false;
@@ -525,6 +526,9 @@ export function applyMaterialParams(material, entry, ref, role, tier, lookNormal
       slots.push(['roughness', ['roughnessMap']], ['metalness', ['metalnessMap']]);
       if (lookNormals === undefined) slots.push(['ao', ['aoMap']]);
     }
+  } else if (richMaps) {
+    if (lookNormals !== false) slots.push(['normal', ['normalMap']]);
+    slots.push([maps.orm ? 'orm' : 'roughness', ['roughnessMap']]);
   }
   // Ingested base-colour JPEGs have their alpha stored in the separate opacity
   // texture. Retain older alpha-bearing base maps as well as explicit opacity.
@@ -549,14 +553,15 @@ export function applyMaterialParams(material, entry, ref, role, tier, lookNormal
 
 const lookKitRefs = new WeakMap();
 
-export function kitMaterial(role, kit, tier, lookNormals) {
+export function kitMaterial(role, kit, tier, lookNormals, bakedHouse = false) {
+  const richMaps = bakedHouse && ['floor', 'counter', 'granite'].includes(role);
   const ref = kit.materials?.[role] || {};
   const id = ref.id || ref.asset;
   const asset = manifest(kit)[id];
   if (asset?.household) {
     const material = new THREE.MeshStandardMaterial({ side: THREE.FrontSide });
     if (kit.bakeOnly) material.userData.bakeOnly = true;
-    return applyMaterialParams(material, asset, ref, role, tier, lookNormals);
+    return applyMaterialParams(material, asset, ref, role, tier, lookNormals, richMaps);
   }
   const material = new THREE.MeshStandardMaterial({
     name: role, color: ref.color || '#c3c6c2', roughness: ref.roughness ?? (role === 'stainless' ? 0.3 : role === 'roof' ? 0.45 : 0.85),
@@ -599,7 +604,7 @@ export function kitMaterial(role, kit, tier, lookNormals) {
     if (!disposed) material.dispatchEvent({ type: 'texturesattached' });
   };
   for (const [property, pattern] of [['map', /_diff_/], ['normalMap', /_nor_gl_/], ['roughnessMap', /_rough_/]]) {
-    if (tier === 'low' && property !== 'map' || lookNormals === false && property === 'normalMap') continue;
+    if (tier === 'low' && !richMaps && property !== 'map' || lookNormals === false && property === 'normalMap') continue;
     const name = Object.keys(asset.files || {}).find(n => pattern.test(n));
     if (!name) continue;
     if (lookNormals !== undefined) (material.userData.lookMaps ||= []).push(property);
@@ -608,6 +613,11 @@ export function kitMaterial(role, kit, tier, lookNormals) {
       const url = libUrl(id, name, asset.recipe_revision);
       loadTexture(url).then(source => {
         if (!source) {
+          if (tier === 'low' && richMaps && property !== 'map') {
+            completions.delete(resolve);
+            resolve();
+            return;
+          }
           if (!disposed) material.userData.assetFailed = true;
           clear();
         }
@@ -843,8 +853,8 @@ async function loadModelImpl(assetId, kit, onLate, { tier = 'high', kind, editor
   if (look && tier === 'low' && !editor && !source && !lodName && !kit?.bakeOnly) {
     const url = base() + `api/house/looks/${encodeURIComponent(look)}.glb`;
     const key = `${url}:${encodeURIComponent(assetId)}/`;
-    const read = () => readModelLook(url, assetId, isImport);
-    const entry = modelCache.get(key) || assetRequest(modelCache, key, read, true);
+    const read = () => readModelLook(url, assetId, isImport, kit?.bakeSignal);
+    const entry = modelCache.get(key) || assetRequest(modelCache, key, read, true, !!kit?.bakeSignal);
     const copyLook = stored => {
       if (signal?.aborted) return null;
       const copy = shared ? stored.clone(true) : copyModel(stored);
@@ -858,7 +868,7 @@ async function loadModelImpl(assetId, kit, onLate, { tier = 'high', kind, editor
       entry.warned = true;
       console.warn(`Model ${assetId}: could not load look ${look}; using the Low model.`);
     };
-    if (onLate) {
+    if (onLate && !kit?.bakeSignal) {
       if (entry.done && entry.value) return copyLook(entry.value);
       let overdue = false;
       const deliver = model => { if (model && !signal?.aborted) onLate(model); };
@@ -888,8 +898,8 @@ async function loadModelImpl(assetId, kit, onLate, { tier = 'high', kind, editor
       });
       return Promise.race([finished,ready]);
     }
-    const stored = await optionalAsset(modelCache,key,read,copyLook,undefined,undefined,signal);
-    if (stored || signal?.aborted) return stored;
+    const stored = await optionalAsset(modelCache,key,read,copyLook,undefined,undefined,signal,kit?.bakeSignal);
+    if (stored || signal?.aborted || kit?.bakeSignal?.aborted) return stored;
     warn();
   }
   const full = needsFullLevel(asset) ? asset?.lods?.find(l => l.name === 'lod0.glb') : undefined;
@@ -1002,16 +1012,17 @@ export function releaseLookSource(cache) {
   cache.clear();
 }
 
-async function readModelLook(url, assetId, isImport) {
+async function readModelLook(url, assetId, isImport, signal) {
   const address = window.chfAuthUrl ? window.chfAuthUrl(url) : url;
   const fetchBytes = async () => {
-    const response = await fetch(address);
+    const response = await fetch(address, signal ? {signal} : undefined);
     if (response.status >= 500) throw Object.assign(new Error('Could not read the model look.'), {status:response.status});
     return response.ok ? await response.arrayBuffer() : null;
   };
   let bytes;
   try { bytes = await fetchBytes(); }
   catch {
+    signal?.throwIfAborted();
     await new Promise(resolve => setTimeout(resolve,2000));
     bytes = await fetchBytes();
   }
@@ -1062,20 +1073,29 @@ function modelRead({ assetId, asset, name, lodName, revision, directory, manager
     const loader = modelLoader(name, manager, asset.files || {}, {bakeOnly});
     // Collada returns geometry while its textures are still loading. The
     // runner needs the texture requests to settle, even when decoding fails.
-    const texturesSettled = kit.bakeSignal && /\.dae$/i.test(name)
-      ? new Promise(resolve => { manager.onLoad = resolve; }) : null;
+    const bakeSignal = kit.bakeSignal;
+    const dae = bakeSignal && /\.dae$/i.test(name);
+    const texturesSettled = dae ? new Promise(resolve => { manager.onLoad = resolve; }) : null;
+    const releaseWait = () => manager.onLoad?.();
+    if (dae) bakeSignal.addEventListener('abort', releaseWait, {once: true});
     let result;
     try {
       result = await loader.setResourcePath(new URL(name.slice(0, name.lastIndexOf('/') + 1), directory).href).loadAsync(modelUrl);
       if (result && /\.(dae|kmz)$/i.test(name)) {
-        if (texturesSettled) await texturesSettled;
+        if (texturesSettled) {
+          bakeSignal.throwIfAborted();
+          await texturesSettled;
+        }
         else await colladaTexturesReady(result.scene, kit.bakeSignal
           ? {signal:kit.bakeSignal, tolerateMissing:true} : undefined);
       }
     } catch (error) {
       if (result?.scene) disposeObject(result.scene);
       throw error;
-    } finally { loader.release?.(); }
+    } finally {
+      if (dae) bakeSignal.removeEventListener('abort', releaseWait);
+      loader.release?.();
+    }
     if (!result) return null;
     if (kit.bakeSignal?.aborted) {
       disposeObject(result.scene);

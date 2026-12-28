@@ -13,7 +13,27 @@ from test_twin_baked_layout_js import PREFIX, ROOT, run
 
 
 NODE_SCRIPT = r"""
-const {createBakedGlow} = await baked('glow');
+const {createBakedGlow, glowItems, wallsFor} = await baked('glow');
+{
+    const patch = {position: [1, 2, 3], normal: [0, 1, 0], h: .2, e: [2, 3, 4]};
+    const walls = [[0, 0, .2]];
+    const layer = {id: 'lamp-000', kind: 'lamp', lamp: 'light.a', glow: {
+        patches: [patch, patch],
+        bulbs: [{position: [.04, 0, 0], walls: []}, {position: [.01, 0, 0], walls}],
+    }};
+    const manifest = {layers: [layer]};
+    const rows = glowItems(manifest);
+    assert.equal(rows.length, 2);
+    assert.notEqual(rows[0].id, rows[1].id);
+    const {id, ...fields} = rows[0];
+    assert.deepEqual(fields, {...patch, lamp: 'light.a', kind: 'patch'});
+    assert.deepEqual(wallsFor(manifest, 'light.a', [0, 0, 0]), walls);
+    assert.deepEqual(wallsFor(manifest, 'light.a', [1, 0, 0]), []);
+    assert.deepEqual(wallsFor(manifest, 'light.b', [0, 0, 0]), []);
+    delete layer.glow;
+    assert.deepEqual(glowItems(manifest), []);
+    assert.deepEqual(wallsFor(manifest, 'light.a', [0, 0, 0]), []);
+}
 const {createBakedFrame} = await baked('frame');
 const {createReflections} = await baked('reflections');
 

@@ -99,6 +99,11 @@
     #twin-preview-badge, #twin-tier, #twin-status, #twin-hud, #twin-bake-status { padding:8px 12px; border:1px solid var(--twinBorder); border-radius:8px; background:var(--twinGlass); backdrop-filter:blur(16px); color:var(--twinText); font:13px/1.4 system-ui; }
     #twin-hud { position:fixed; right:16px; bottom:calc(var(--panel-shelf-h, 0px) + 64px); z-index:46; pointer-events:none; }
     #twin-tier { position:fixed; right:16px; bottom:calc(var(--panel-shelf-h, 0px) + 16px); z-index:46; }
+    #twin-tier, #twin-quality-menu button { min-height:44px; cursor:pointer; }
+    #twin-quality-menu { position:fixed; right:16px; bottom:calc(var(--panel-shelf-h, 0px) + 140px); z-index:46; min-width:144px; padding:4px; border:1px solid var(--twinBorder); border-radius:8px; background:var(--twinGlassStrong); color:var(--twinText); font:13px/1.4 system-ui; }
+    #twin-quality-menu button { display:block; width:100%; padding:8px 12px; border:0; border-radius:8px; background:transparent; color:inherit; text-align:left; font:inherit; }
+    #twin-quality-menu button:hover, #twin-quality-menu button[aria-pressed="true"] { background:var(--twinHover); }
+    #twin-quality-menu button:focus-visible, #twin-tier:focus-visible { outline:2px solid var(--twinSelected); outline-offset:-2px; }
     #twin-status { position:fixed; left:16px; bottom:calc(var(--panel-shelf-h, 0px) + 16px); z-index:46; max-width:calc(100vw - 120px); }
     #twin-edit { pointer-events:auto; display:inline-flex; align-items:center; border:1px solid var(--twinBorder); border-radius:999px; padding:6px 11px; min-height:44px; background:var(--twinGlass); backdrop-filter:blur(16px); color:var(--twinText); text-decoration:none; }
     #twin-edit:hover, #twin-edit:focus-visible { background:var(--twinHover); outline:2px solid var(--twinSelected); outline-offset:2px; }
@@ -260,7 +265,7 @@
     /* The chat box stays: on a panel it rests as the Argyle orb (ha_theme.html), the only way
        into Argyle and tap-to-talk there. */
     html[data-twin-wall] #top-nav-bar,
-    html[data-twin-wall] #twin-tier, html[data-twin-wall] #twin-hud,
+    html[data-twin-wall] #twin-tier, html[data-twin-wall] #twin-quality-menu, html[data-twin-wall] #twin-hud,
     html[data-twin-wall] #twin-controls > fieldset:not(#twin-modes):not(#twin-preview-controls) { display:none !important; }
     html[data-twin-wall] #twin-controls { top:16px; }
     html[data-twin-wall] .twin-device-sheet, html[data-twin-wall] .twin-car-sheet { top:86px; max-height:calc(100dvh - 112px - var(--panel-shelf-h, 0px)); }
@@ -352,7 +357,7 @@
     #twin-idle #twin-glance { margin-top:24px; padding:22px 0 0; gap:20px 32px; border:0; border-top:1px solid var(--twinBorder); border-radius:0; background:transparent; backdrop-filter:none; }
     #twin-idle #twin-glance strong { font-size:clamp(24px, 3vw, 34px); font-weight:400; }
     #twin-idle #twin-glance svg { width:34px; height:34px; }
-    html[data-twin-idle] #twin-controls, html[data-twin-idle] #twin-tier, html[data-twin-idle] #twin-hud, html[data-twin-idle] #top-nav-bar, html[data-twin-idle] .twin-mode-labels, html[data-twin-idle] .twin-room-cards { visibility:hidden; }
+    html[data-twin-idle] #twin-controls, html[data-twin-idle] #twin-tier, html[data-twin-idle] #twin-quality-menu, html[data-twin-idle] #twin-hud, html[data-twin-idle] #top-nav-bar, html[data-twin-idle] .twin-mode-labels, html[data-twin-idle] .twin-room-cards { visibility:hidden; }
     html[data-twin-idle] #twin-bake-status[data-loading] { visibility:visible; }
     /* The photo screensaver covers Argyle with its opaque scene (panel_skin,
        z 300 over Argyle's 80); it never toggles the orb's hidden/open state.
@@ -550,7 +555,8 @@
     {% endcall %}
     {% endif %}
   {% endcall %}
-  <output id="twin-tier" aria-label="Render tier">Loading</output>
+  <button type="button" id="twin-tier" aria-label="Render quality" aria-expanded="false" aria-controls="twin-quality-menu" disabled>Loading</button>
+  <div id="twin-quality-menu" role="group" aria-label="Render quality" hidden></div>
   {% if request.query_params.get('hud') == '1' %}
   <output id="twin-hud" aria-label="Live render performance">Measuring fps and draw calls</output>
   {% endif %}

@@ -81,6 +81,48 @@ const plantSnapshot=g=>{g.updateMatrixWorld(true);return plantObjects(g).map(pla
 });};
 const buildPlants=(p,previous=null,tier='high',viewing=false)=>buildYard(p,{materials:{}},tier,
  {previous,viewing,materials:previous?new Map(previous.userData.materials):null});
+await test('baked_rebinds_receivers_adopted_by_a_plant_only_rebuild',async()=>{
+ const {createBakedViewer}=await import(file('static/twin/baked/viewer.js'));
+ const {drawnBakedReceivers}=await import(file('static/twin/baked/layout.js'));
+ const plan=planted(),root=new THREE.Group();
+ plan.site.lot=square(-10,-10,30);
+ const first=(await buildPlants(plan,null,'low')).group;
+ root.add(first);
+ const receiver=drawnBakedReceivers(root).find(mesh=>mesh.userData.yardPart==='terrain' && mesh.parent===first);
+ assert(receiver,'the real yard builder draws a terrain receiver');
+ const layout={};let binds=0,ready=true;
+ const baked=createBakedViewer({renderer:{domElement:new EventTarget()},scene:root,camera:()=>null,
+  api:async()=>Response.json({key:'same',layout:'same',layers:[]}),status(){},wake(){},
+  modules:{
+   validateBaked:manifest=>manifest,sourceKey:()=> 'same',lightSumSupported:()=>true,
+   loadBakedAtlas:async(_root,_key,{layoutData})=>{
+    if(binds++)assert.equal(layoutData,layout,'the rebind uses the decoded layout');
+    return {matchedVertices:1,missing:[],source:'same',layoutData:layout};
+   },releaseBakedAtlas(){},
+   createTileStore:()=>({dispose(){}}),createDaylight:()=>({ready:true,settled:true,dispose(){}}),
+   createLightSum:()=>({get settled(){return ready;},problems:[],step(){},dispose(){}}),
+   createBakedGlow:()=>({setLamps(){},dispose(){}}),createReflections:()=>({apply(){},step(){},dispose(){}}),
+   createBakedFrame:()=>({async apply(){},hasState:()=>true,sourceNodes:()=>drawnBakedReceivers(root),
+    setPresented(){},setLight(){},beforeRender(){},dispose(){}}),daylightLook:()=>({apply(){}}),
+  }});
+ try{
+  baked.light({look:{}});await baked.rebuild({root,plan});baked.step({still:true});
+  assert(baked.displayed && !baked.needsLowLight,'the original Baked frame is complete');
+  plan.site.planting[0].preset='birch';
+  const next=(await buildPlants(plan,first,'low')).group;
+  assert.deepEqual(YARD_PARTS.filter(part=>next.userData.yardPartKeys[part]!==first.userData.yardPartKeys[part]),['plants']);
+  next.userData.adoptParts();root.remove(first);root.add(next);
+  assert.equal(receiver.parent,next,'the same terrain mesh moved during the plant-only rebuild');
+  assert(drawnBakedReceivers(root).includes(receiver));
+  ready=false;baked.modelsChanged();baked.beforeRender();
+  assert(baked.displayed && baked.needsLowLight,'Low lights the moved receiver while Baked stays on screen');
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(binds,2,'rebound even though both source and manifest keys stayed the same');
+  ready=true;
+  for(let i=0;i<4 && baked.needsLowLight;i++){baked.step({still:true});baked.beforeRender();}
+  assert(baked.displayed && !baked.needsLowLight,'the rebound frame took over');
+ }finally{baked.dispose();}
+});
 await test('moving_one_plant_generates_no_trees',async()=>{
  const plan=planted(),first=(await buildPlants(plan)).group,before=plantObjects(first);
  assert.equal(before.length,3);const oldPosition=before[0].position.clone();

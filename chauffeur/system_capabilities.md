@@ -1,6 +1,21 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1240 (2026-12-27).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1241 (2026-12-27).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1241 (2026-12-27, node, Python and Blender tests, a full bake and pictures by day and night beside High on a copy of the owner's house on the dev PC, NOT device-verified): Baked, a new quality choice for the house viewer whose light is path traced on the PC.**
+
+Design `docs/design/2026-12-23-twin-baked-tier.md`, contracts in `docs/design/2026-12-25-twin-baked-proof-plan.md`. This is the proof of the tier: it is off by default, and what it costs on the wall panel is still to be measured.
+
+- **Choosing it.** The quality label at the bottom right of the 3D house is now a button: Automatic, Baked, High, Medium, Low. The choice is kept per browser. Automatic never picks Baked. The wall view (`panel=true&kiosk=true`) hides the button but follows the stored choice; `?tier=baked` in the address also works.
+- **Making the light.** **Bake finished light** in the house editor sends the house to the PC bake runner, which exports it and runs Blender (Cycles) in the background. It needs Blender 5.3 or newer, a GPU that Cycles can use through OptiX, and the current launcher (run `install.ps1` again). Nothing is installed by itself.
+- **What is baked** (`tools/bake_runner/baked/`). A layer for each lamp or group of lamps, one for the sky, 12 for the sun's bounce along its yearly path, and contact shadow. Lamps keep half of their bounce; sun and sky keep all of it. Placed models are lit through points on their surface.
+- **What stays live** (`static/twin/baked/`). The viewer adds the layers into one light texture when a lamp, the sun or the weather changes, so lamps still switch, dim and change colour and the day still moves. The sun's direct shadow is drawn into that texture. Metal, glass and water use captured reflections. A fire's light on surfaces is steady.
+- **Thin faces.** Indoors, every thin face (a cabinet door's edge) has its own place in the light layout, and only the part the room can see is measured (`narrow_charts.py`). A house baked earlier keeps its old light until it is baked again.
+- **When the bake does not fit.** With no bake, a failed load or an unsupported browser, Baked draws like Low and says why. After a change to the house the viewer says so and keeps the baked light that still fits; when most of it does not, it draws like Low.
+- **Storage** (`services/twin_baked.py`). The newest complete bake is served, the one before it is kept, and an interrupted upload never counts. Uploads need a parent or the runner.
+- **Measured** on the owner's house copy, dev PC: 92 MB of files; a full bake 84 minutes; overview 306 draws and 1.65 million triangles; rooms 96 to 125 draws and 0.46 to 0.78 million triangles.
+- **Known limits.** Any change to the house needs a full bake again. While it runs, the PC does nothing else for the house: lamp bakes and a queued Publish wait, and Cancel frees it. Model parts cut out by a picture (wine bottles) keep live light. Neighbourhood houses and woods are lit as on Low.
+- **Unchanged.** How High, Medium and Low look, and **Bake lighting** for their lamps.
 
 **v2.499.1240 (2026-12-27, node tests in the yards, yard budget, near-trees, woods, neighbourhood view, geometry, houses, batch, drawer, types and season gates; manager look in Chrome on the demo street in summer, autumn, winter and snow on High and summer on Low; NOT device-verified): neighbour houses have planted front yards.**
 

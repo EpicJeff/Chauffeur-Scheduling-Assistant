@@ -7,7 +7,7 @@ import {bakeAuthoredGlow, bakeAuthoredMaterial} from '../bake/source.js';
 import {MODEL_LIGHT_CACHE_SUFFIX} from '../bake/model_light_material.js';
 import {environmentBindings} from '../sky/stage_haze.js';
 import {FT} from '../twin_light_math.js';
-import {isViewingWallTop, transientBakeNode} from './scene_membership.js';
+import {inTransientBakeTree, isViewingWallTop, transientBakeNode} from './scene_membership.js';
 
 const countOf = geometry => geometry.index?.count ?? geometry.attributes.position.count;
 const vertexAt = (geometry, offset) => geometry.index?.getX(offset) ?? offset;
@@ -274,10 +274,14 @@ export function materialSkip(material, node) {
         || material.userData.grassUniforms) return 'plant';
     if (material.name === 'glass' || material.transmission > 0) return 'glass';
     if (material.alphaTest > 0 || material.userData.alphaMode === 'cutout') return 'cut-out';
+    // Runtime emission has an explicit binding (also when currently off).
+    // Untagged imported emission is authored radiance, added after the point
+    // light in the frame's vertex-glow path. Custom effects are also rejected
+    // by frameFallback, shared by the exporter and viewer point walks.
     if (material.name === 'fixture' || material.userData.fixtureModelGlow
         || material.userData.fixtureModelGlowIds?.length || material.userData.objectLight
         || node?.userData.objectLight || node?.userData.fixtureModelGlow || node?.userData.fixtureModelGlowIds?.length
-        || material.emissiveMap || bakeAuthoredGlow(material).some(value => value > 0)) return 'glow';
+        || material.userData.ownGlow || node?.userData.ownGlow || material.emissiveMap) return 'glow';
     if (material.transparent && !material.userData.viewingOpaque) return 'transparent';
     return opaque(material) ? null : 'non-shadowing material';
 }
@@ -358,6 +362,34 @@ export function pointOwner(node) {
     if (data.solarConduitMetal != null) return `solar_conduit:${data.solarConduitMetal}`;
     if (node.geometry?.userData.bakeHeightfield && data.terrain) return 'terrain:lawn';
     return pieceId(data);
+}
+
+// A late frame can fail before its point binding is available. Check for a
+// drawn model there without counting overlays, moving pieces or live effects.
+export function expectsModelPoints(root, node, {pointRule, models = []} = {}) {
+    if (inTransientBakeTree(node) || node.layers.isEnabled(31) || node.layers.isEnabled(SOURCE_LAYER) ||
+        node.userData.solarConduit || node.userData.solarConduitHalo || frameFallback(node, null, {pointWalk: true}) ||
+        materialSkip(bakeAuthoredMaterial(root, node) || node.material, node)) return false;
+    const expected = id => id && !id.startsWith('planting:');
+    let owner, attached = false;
+    for (let ancestor = node; ancestor; ancestor = ancestor.parent) {
+        if (ancestor.userData.ghost || ancestor.userData.pendingImport || ancestor.userData.bakeOnlyReceiver) return false;
+        owner ||= pointOwner(ancestor);
+        if (ancestor === root) { attached = true; break; }
+    }
+    if (!attached) return false;
+    // Unmarked bakes may leave steady glow live, but transitional bakes
+    // already included it for owners recorded in the manifest.
+    // A mixed model may be listed for its plain parts on a pre-glow bake, so
+    // treating its glow as expected errs on the safe side (Low fallback).
+    const ranges = node.userData.snapRanges || node.geometry.userData.snapRanges || [];
+    if (pointRule !== 1 && !models.some(model => model.id === owner || ranges.some(range =>
+        !range.ghost && model.id === (range.fixtureModel != null ? `fixture:${range.fixtureModel}` : pieceId(range))))
+        && bakeAuthoredGlow(bakeAuthoredMaterial(root, node) || node.material).some(value => value > 0)) return false;
+    for (const range of ranges) {
+        if (!range.ghost && (range.fixtureModel != null || expected(pieceId(range)))) return true;
+    }
+    return !!expected(owner);
 }
 
 function unownedLabel(node, material) {
@@ -530,7 +562,7 @@ function meshHash(geometryHash, matrix) {
     return hash.key();
 }
 
-export async function walkModelParts(root, plan, {pause, clock = budget(pause), positionReader} = {}) {
+export async function walkModelParts(root, plan, {pause, clock = budget(pause), positionReader, receivers} = {}) {
     const placed = new Set(placedCopies(plan).map(copy => copy.id));
     const robots = new Set();
     const proposed = new Set();
@@ -583,18 +615,21 @@ export async function walkModelParts(root, plan, {pause, clock = budget(pause), 
             }
             return;
         }
-        const geometry = node.geometry;
+        // In the viewer the drawn mesh carries Low's charts. Which triangles
+        // are model parts follows the baked layout's own charts.
+        const receiver = receivers?.get(node), geometry = receiver ?? node.geometry;
         if (node.isMesh && geometry?.attributes.position && !node.layers.isEnabled(31) && !node.layers.isEnabled(SOURCE_LAYER)
             && !d.solarConduit && !d.solarConduitHalo) {
             const total = countOf(geometry);
             const first = geometry.drawRange.start, last = Math.min(total, first + geometry.drawRange.count);
-            const entries = d.snapRanges || geometry.userData.snapRanges || [];
+            const entries = (receiver ? null : d.snapRanges) || geometry.userData.snapRanges || [];
             const material = bakeAuthoredMaterial(root, node) || node.material;
             const fallback = moving || frameFallback(node, null, {pointWalk: true});
             const reason = materialSkip(material, node) || fallback;
             const mirrored = node.matrixWorld.determinant() < 0;
             const readPosition = positionReader?.(node, geometry.attributes.position);
-            const area = hasChartAttributes(geometry) ? triangleArea(geometry, node.matrixWorld, readPosition) : null;
+            const area = (!receivers || receiver) && hasChartAttributes(geometry)
+                ? triangleArea(geometry, node.matrixWorld, readPosition) : null;
             let rangeIndex = 0;
             for (let start = first; start < last;) {
                 while (entries[rangeIndex]?.start + entries[rangeIndex]?.count <= start) rangeIndex++;
@@ -976,25 +1011,40 @@ async function litGeometry(part, saved, first, clock, attributeNames) {
 
 // Split and ranged parts own their positions. The caller drawing them applies
 // row visibility and can supply a reader for source buffers masked in place.
-export async function applyPoints(root, plan, file, models, {pause, attributes, positionReader} = {}) {
+export async function applyPoints(root, plan, file, models, {pause, attributes, positionReader, receivers, modelNodes, pointRule} = {}) {
     const clock = budget(pause);
-    const {copies, alternates, unowned, malformed, problems} = await walkModelParts(root, plan, {clock, positionReader});
+    const {copies, alternates, unowned, malformed, problems} = await walkModelParts(root, plan, {clock, positionReader, receivers});
     const lit = [], unlit = problems.map(({copy, reason}) => ({id: copy, reason}));
+    const changedNodes = new Set();
+    const changed = parts => {
+        for (const part of parts || []) if (!modelNodes || modelNodes.has(part.node)) changedNodes.add(part.node);
+    };
     const byId = new Map(models.map(model => [model.id, model]));
     const ids = new Set([...byId.keys(), ...copies.keys()]);
     for (const {copy} of problems) ids.delete(copy);
     for (const id of ids) {
-        const parts = copies.get(id), model = byId.get(id), saved = file?.get(id);
+        let parts = copies.get(id);
+        const model = byId.get(id), saved = file?.get(id);
+        // Before steady emission received points these parts were intentionally
+        // live. Preserve that subset on old bakes, including mixed-material
+        // copies. The source key, not this eligibility expansion, marks edits.
+        const legacy = parts?.filter(part => !bakeAuthoredGlow(part.material).some(value => value > 0));
+        if (pointRule !== 1 && parts && legacy.length !== parts.length) {
+            if (!model && !saved && !legacy.length) continue;
+            if (saved && legacy.length === saved.parts.length && parts.length !== saved.parts.length) parts = legacy;
+        }
         if (!parts || !model || !saved || model.count !== saved.count
             || model.first + model.count > 2 ** 31 || parts.length !== saved.parts.length) {
             unlit.push({id, reason: parts ? 'Baked points are missing or do not cover every drawn part'
                 : 'Model missing from the scene'});
+            changed(pointRule !== 1 && legacy?.length ? legacy : parts);
             continue;
         }
         const shapes = await indexRows(saved.parts, clock);
         const pairing = await pairRows(parts, saved.parts, shapes, clock);
         if (!pairing) {
             unlit.push({id, reason: 'A drawn part differs from the baked model'});
+            changed(pointRule !== 1 && legacy?.length ? legacy : parts);
             continue;
         }
         // A cutaway may show a second copy of an opening. Its exact matching
@@ -1014,5 +1064,5 @@ export async function applyPoints(root, plan, file, models, {pause, attributes, 
         lit.push({id, parts: bound});
         if (clock.due()) await clock.yield();
     }
-    return {lit, unlit, unowned, malformed};
+    return {lit, unlit, unowned, malformed, changedNodes: [...changedNodes], needsModelFallback: changedNodes.size > 0};
 }

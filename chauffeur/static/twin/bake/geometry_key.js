@@ -6,6 +6,7 @@ import { plantSpeciesRevisions } from '../plant_species.js';
 import { plantMixRevisions } from '../plant_mixes.js';
 
 const renderMetadata = new Set(['tier', 'lod', 'lods', 'src', 'name', 'label', 'notes', 'plane_edges', 'gutter_ack']);
+export const isRenderMetadata = key => renderMetadata.has(key);
 const finishes = new Set(['texture_density', 'keep_materials', 'normal_maps', 'materials', 'model_materials', 'material', 'plane_materials', 'floor_material', 'ceiling_material', 'wall_material', 'tint']);
 const isWall = value => value.from !== undefined && value.to !== undefined && value.level !== undefined;
 
@@ -73,7 +74,7 @@ export function authoredGeometry(plan) {
     // Window grilles are model-grid-lit adornments. Their geometry never
     // enters this atlas; changing the grid must not invalidate its receivers.
     const windowGrille = k => context === 'openings' && value.kind === 'window' && ['grille', 'grille_rows', 'grille_cols'].includes(k);
-    return Object.fromEntries(Object.keys(value).sort().filter(k => !windowGrille(k) && !(context === 'columns' && k === 'id') && !renderMetadata.has(k) &&
+    return Object.fromEntries(Object.keys(value).sort().filter(k => !windowGrille(k) && !(context === 'columns' && k === 'id') && !isRenderMetadata(k) &&
       !(k === 'choices' && Array.isArray(value.sections)))
       .map(k => [k, canonical(value[k], k)]));
   };

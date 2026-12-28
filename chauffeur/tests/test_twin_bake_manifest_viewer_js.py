@@ -1,5 +1,8 @@
 """Mount a viewer against saved pages and compare with the exact layout."""
+import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from subprocess import TimeoutExpired
 from pathlib import Path
 
 import test_twin_bake_runtime_js as runtime
@@ -7,9 +10,12 @@ from test_twin_bake_tier_key_js import fixture
 from twin_editor_dom import run_node
 
 
-DRIVER = runtime.RUNTIME_SETUP.replace(
+SETUP = runtime.RUNTIME_SETUP.replace(
     "const controller = mountBake(view", "const controller = (extra.mountBake || mountBake)(view"
-) + r"""
+).replace("const only = process.argv[3]?.split(',');", "const only = job.cases;")
+STARTUP_CHECKS = SETUP.index("await check('viewer_page_pipeline_preserves_serial_results'")
+FINISH = "console.log(`${passed}/${ran} passed`); process.exit(passed === ran ? 0 : 1);"
+VIEWER = r"""
 globalThis.shadowRanges=new Map();
 registerHooks({resolve(spec,ctx,next) {
   if(spec==='@dgreenheck/ez-tree') return {url:file('static/vendor/ez-tree/ez-tree.es.js'),shortCircuit:true};
@@ -106,6 +112,21 @@ await check('stored_layout_all_tiers_and_high_bytes',async()=>{
   for (const tier of ['low','medium','high','max'])
     await read({tier,run:c=>{if(tier==='high') assert.deepEqual(pixels(c),exact);}});
   assert.ok(server.calls.slice(before).every(c=>c.method==='GET'),'viewers never write bake receipts or pages');
+});
+await check('low_handoff_keeps_textures', async () => {
+  await read({tier:'low', run:c => {
+    const uniformsBefore = uniforms(c);
+    const reads = c.server.calls.length;
+    const bytes = c.controller.heldTextureBytes();
+    assert(bytes > 0);
+    c.controller.setLightingVisible(false);
+    assert.equal(uniformsBefore.lmEnabled.value, false);
+    assert.equal(c.controller.heldTextureBytes(), bytes);
+    c.controller.setLightingVisible(true);
+    assert.equal(uniformsBefore.lmEnabled.value, true);
+    assert.equal(c.server.calls.length, reads);
+    console.log('Resident Low textures for the two-lamp fixture:', bytes, 'bytes');
+  }});
 });
 await check('global_proof_falls_back_exactly',async()=>{
   await read({manifest:{...saved,key:'0000000000000000'},reach:true});
@@ -453,9 +474,19 @@ await check('viewer_uses_the_range_rendered_into_stored_pages',async()=>{
     ({server,key,saved}=previous);
   }
 });
-console.log(`${passed}/${ran} passed`);
-process.exit(passed===ran?0:1);
 """
+
+
+def run_group(driver, job, cases):
+    try:
+        return run_node(driver + '\n' + FINISH, {**job, 'cases': cases}, timeout=180)
+    except TimeoutExpired as error:
+        messages = []
+        for output in (error.stdout, error.stderr):
+            if isinstance(output, bytes):
+                output = output.decode('utf-8', errors='replace')
+            messages.append(output or '')
+        return 1, ''.join(messages) + 'Timed out running ' + ', '.join(cases) + '\n'
 
 
 def main():
@@ -477,9 +508,22 @@ def main():
         "hall": runtime.B.HALL, "changing": runtime.B.CHANGING,
         "detail": plan,
     }
-    code, output = run_node(DRIVER, job, timeout=180, below_normal=True)
-    print(output, end="")
-    return code
+    requested = sys.argv[1:]
+    batches = []
+    for driver, checks in ((SETUP, SETUP[STARTUP_CHECKS:]), (SETUP[:STARTUP_CHECKS] + VIEWER, VIEWER)):
+        names = re.findall(r"await check\('([^']+)'", checks)
+        names = [name for name in names if not requested or name in requested]
+        batches.extend((driver, job, names[i:i + 3]) for i in range(0, len(names), 3))
+    if requested and set(requested) != {name for _, _, names in batches for name in names}:
+        raise ValueError('Unknown manifest viewer check')
+    failed = False
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        jobs = [pool.submit(run_group, *batch) for batch in batches]
+        for result in jobs:
+            code, output = result.result()
+            print(output, end='', flush=True)
+            failed |= code != 0
+    return int(failed)
 
 
 if __name__ == "__main__":

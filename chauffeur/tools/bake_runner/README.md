@@ -32,10 +32,19 @@ to replace the saved config and restart the task.
 
 After updating Chauffeur, run install.ps1 again so the PC uses the new launcher.
 
+Baked lighting also needs Blender 5.3 or newer and a GPU available through
+Cycles OptiX. The installer checks Program Files and asks for the Blender path
+if it cannot find a supported version. Press Enter to skip and keep baking
+lightmaps. You can also set the optional `blender` path in `config.json`.
+The PC runs Blender in the background and sends the packed lighting to the app.
+A full house bake can take 45 to 90 minutes, and lightmap jobs wait while it runs.
+Temporary bake files live in `work`. After a failure the most recent
+`work\bake-details.json` can help diagnose the bake and stays on the PC.
+
 Logs rotate at 1 MB in the same directory (`runner.log`, two backups). They
 never record the token or Chrome command line. Chrome restarts after exits,
 with a delay growing from 10 seconds to five minutes.
 Each bake round also builds the neighbourhood, adding build time and memory.
 
 Run `uninstall.ps1` to remove the task and keep your config. Add `-Purge` to
-remove the runner's saved config, logs and dedicated profile too.
+remove the runner's saved config, logs, work files and dedicated profile too.

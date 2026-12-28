@@ -212,6 +212,31 @@ const _rgbColor = new THREE.Color(), _vpScratch = new THREE.Vector4();
 const _v3A = new THREE.Vector3(), _v3B = new THREE.Vector3(), _v3C = new THREE.Vector3();
 const _linScratch = [0, 0, 0], _exScratch = new Float64Array(8);
 
+export function glowItems(manifest) {
+    return (manifest?.layers ?? []).flatMap(layer => layer.kind === 'lamp'
+        ? (layer.glow?.patches ?? []).map((patch, index) => ({
+            ...patch, id: `patch:${layer.id}:${index}`, lamp: layer.lamp, kind: 'patch',
+        }))
+        : []);
+}
+
+export function wallsFor(manifest, lamp, position) {
+    let nearest = .05;
+    let walls = [];
+    for (const layer of manifest?.layers ?? []) {
+        if (layer.kind !== 'lamp' || layer.lamp !== lamp) continue;
+        for (const bulb of layer.glow?.bulbs ?? []) {
+            const distance = Math.hypot(bulb.position[0] - position[0], bulb.position[1] - position[1],
+                bulb.position[2] - position[2]);
+            if (distance <= nearest) {
+                nearest = distance;
+                walls = bulb.walls;
+            }
+        }
+    }
+    return walls;
+}
+
 function toLinearRgb(rgb, out) {
     if (!rgb) { _rgbColor.set('#fff1c9'); out[0] = _rgbColor.r; out[1] = _rgbColor.g; out[2] = _rgbColor.b; return; }
     if (rgb.isColor) { out[0] = Math.max(0, rgb.r); out[1] = Math.max(0, rgb.g); out[2] = Math.max(0, rgb.b); return; }

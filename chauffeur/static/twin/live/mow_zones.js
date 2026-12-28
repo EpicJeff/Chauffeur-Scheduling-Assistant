@@ -27,7 +27,7 @@ export const hasMowing = plan => !!plan.site?.mow_zones?.length;
 
 // Use the lawn's lattice and tier; merged overlays keep one draw each.
 function zoneSurface(view, points, lift) {
-  const terrain=terrainGeometry(view.plan,points,view.tier ?? 'high',{offset:lift/FT});
+  const terrain=terrainGeometry(view.plan,points,view.renderTier ?? view.tier ?? 'high',{offset:lift/FT});
   const geometry=terrain.index?terrain.toNonIndexed():terrain;
   if(geometry!==terrain)terrain.dispose();
   return geometry.scale(FT,FT,FT);
@@ -89,7 +89,7 @@ export function mountMowing({view, live, modeIds, overlays = view.scene}) {
     texture.internalFormat='RG8';texture.minFilter=texture.magFilter=THREE.LinearFilter;texture.generateMipmaps=false;texture.flipY=false;
     // Like the zone tint, this is unlit/toneMapped:false. Mode overlays expose
     // no shared daylight level; keep their existing day/night behaviour.
-    const blades=view.hasGrassBlades?.() ?? TIERS[view.tier]?.lawnBlades>0;
+    const blades=view.hasGrassBlades?.() ?? TIERS[view.renderTier ?? view.tier]?.lawnBlades>0;
     const material=new THREE.ShaderMaterial({glslVersion:THREE.GLSL3,uniforms:{mask:{value:texture}},
       vertexShader:`out vec2 vMaskUV; out vec3 vWorldPos;
         void main(){

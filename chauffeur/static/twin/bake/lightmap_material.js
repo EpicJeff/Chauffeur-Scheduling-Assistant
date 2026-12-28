@@ -303,6 +303,7 @@ if (${live}) {
 }`;
   }).join('\n');
   const declarations = `uniform sampler2D lmTints;
+uniform bool lmEnabled;
 uniform sampler2D lmRegions;
 varying vec2 vLmUV; varying float vLmRoom;
 uniform highp sampler2DArray lmBanks;
@@ -325,6 +326,7 @@ ${chartMode ? chartLookupGLSL(banks.length) : ''}`;
     material.onBeforeCompile = (shader, renderer) => {
       before.call(material, shader, renderer);
       Object.assign(shader.uniforms, uniforms);
+      shader.uniforms.lmEnabled = uniforms.lmEnabled ?? {value: true};
       if (fixtures) {
         const type = renderer?.extensions?.has('OES_texture_float_linear') ? 'FLOAT' : 'HALF';
         shader.uniforms.lmLtc1 = {value: THREE.UniformsLib['LTC_' + type + '_1']};
@@ -350,7 +352,7 @@ vLmUV = uv3; vLmRoom = lmRoom;`);
 #endif
 vec3 lmFill = vec3(0.0);
 int lmRow = int(vLmRoom + 0.5);
-if (vLmRoom > -0.5) {
+if (lmEnabled && vLmRoom > -0.5) {
 ${bankCode}
   RE_IndirectDiffuse(lmFill, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight);
 }`);
@@ -395,11 +397,12 @@ ${term(1)}`;
   material.onBeforeCompile = (shader, renderer) => {
     before?.call(material, shader, renderer);
     Object.assign(shader.uniforms, uniforms);
+    shader.uniforms.lmEnabled = uniforms.lmEnabled ?? {value: true};
     shader.uniforms.lmBanks = { value: pages.banks[0] };
     shader.vertexShader = 'attribute float glowRoom; attribute vec2 glowUV; varying float vGlowRoom; varying vec2 vGlowUV;\n' + shader.vertexShader;
     shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
 vGlowRoom = glowRoom; vGlowUV = glowUV;`);
-    shader.fragmentShader = `uniform sampler2D lmTints; uniform sampler2D lmRegions;
+    shader.fragmentShader = `uniform sampler2D lmTints; uniform sampler2D lmRegions; uniform bool lmEnabled;
 varying float vGlowRoom; varying vec2 vGlowUV;
 uniform highp sampler2DArray lmBanks;
 ${shadeGLSL(fixtures)}
@@ -407,7 +410,7 @@ ${chartMode ? chartLookupGLSL(banks.length) : ''}
 ` + shader.fragmentShader;
     // Irradiance / 16 x 8, as the pane glowed when the page held irradiance / 16.
     shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-if (vGlowRoom > -0.5) {
+if (lmEnabled && vGlowRoom > -0.5) {
   vec3 glow = vec3(0.0), glowPos = -vViewPosition, glowNormal = normalize(normal);
   int glowRow = int(vGlowRoom + 0.5);
   ${sum}

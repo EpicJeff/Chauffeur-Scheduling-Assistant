@@ -257,6 +257,35 @@ const cached = await readWest(3, 'fresh');
 assert.equal(cached.pixels[0], 77);
 assert.equal(cached.stats.fetches, 2);
 afterRetry.dispose();
+
+// Real worker residency policy with overlapping layers and house-sized decoded
+// buffers. Fetch and PNG data are fixtures so this runs without the add-on.
+const layerIds = Array.from({length:42}, (_, i) => `house-${i}`);
+const tileIds = Array.from({length:544}, (_, i) => i);
+const decodedLayerBytes = tileIds.length * rgbTile;
+const decodedWorkingSet = layerIds.length * decodedLayerBytes;
+async function toggleWorkingSet(cacheBytes) {
+    const house = createTileWorker({cacheBytes,
+        fetchLayer: async () => ({ok:true, arrayBuffer:async () => new ArrayBuffer(0)}),
+        decode: async () => new Uint8Array(decodedLayerBytes),
+    });
+    await house.handle({type:'init', layers:layerIds.map(id => ({id, tiles:tileIds}))});
+    async function exactPass(ids) {
+        await house.handle({type:'want', ids});
+        return new Promise(resolve => house.handle({type:'tiles', requests:ids.map(layer => ({layer, tiles:[0]}))}, resolve));
+    }
+    const initial = (await exactPass(layerIds)).stats;
+    const off = (await exactPass(layerIds.slice(1))).stats;
+    const on = (await exactPass(layerIds)).stats;
+    house.dispose();
+    return {decodedBytes:initial.decodedBytes, offReads:off.fetches-initial.fetches, onReads:on.fetches-off.fetches,
+        decodes:on.decodes-initial.decodes};
+}
+const ordinary = await toggleWorkingSet();
+const enough = await toggleWorkingSet(decodedWorkingSet);
+assert(ordinary.offReads + ordinary.onReads > 0);
+assert.deepEqual(enough, {decodedBytes:decodedWorkingSet, offReads:0, onReads:0, decodes:0});
+console.log('42-layer cache fixture', JSON.stringify({decodedWorkingSet, ordinary, enough}));
 """
 
 if __name__ == '__main__':

@@ -1435,7 +1435,7 @@ class _AccessLogTokens(logging.Filter):
     service token rides their query string (nav's chfAuthUrl), and so does a
     hosted camera element's camera token. uvicorn logs every request line with
     its query; this blanks each token's value and keeps the rest of the line."""
-    _TOKEN = re.compile(r'((?:(?:member_|device_|service_|runner_)?token|runner_code)=)[^&\s"]+')
+    _TOKEN = re.compile(r'((?:(?:member_|device_|service_|runner_)?token|runner_code|bridge|bridge_secret)=)[^&\s"]+')
 
     def filter(self, record):
         try:
@@ -1738,7 +1738,7 @@ def _bake_runner_version() -> str:
     global _BAKE_RUNNER_VERSION
     with _BAKE_RUNNER_VERSION_LOCK:
         if _BAKE_RUNNER_VERSION is None:
-            from services import twin_objects
+            from services import twin_bake_queue, twin_objects
 
             # The module list includes the solar conduit and LOD workers.
             paths = [f'static/twin/{name}.js' for name in _twin_modules()]
@@ -1746,7 +1746,8 @@ def _bake_runner_version() -> str:
             paths.append(f'templates/{_BAKE_RUNNER_TEMPLATE}')
             versioned_paths = '\n'.join(_versioned(path) for path in paths)
             schema = json.dumps(twin_objects.SCHEMA, sort_keys=True)
-            _BAKE_RUNNER_VERSION = sha256(f'{versioned_paths}\n{schema}'.encode('utf-8')).hexdigest()[:16]
+            scripts = twin_bake_queue.baker_scripts()
+            _BAKE_RUNNER_VERSION = sha256(f'{versioned_paths}\n{schema}\n{scripts}'.encode('utf-8')).hexdigest()[:16]
         return _BAKE_RUNNER_VERSION
 
 
@@ -2267,7 +2268,7 @@ def house_twin_page(request: Request):
 def house_twin_bake_runner_page(request: Request):
     """Scoped, standalone PC runner; authorization is enforced by the guard."""
     import hmac
-    from services import auth, runner_launch, twin_materials, twin_objects
+    from services import auth, runner_launch, twin_bake_queue, twin_materials, twin_objects
     launch_hash = None
     code = request.query_params.get('runner_code')
     if code is not None:
@@ -2279,6 +2280,7 @@ def house_twin_bake_runner_page(request: Request):
                                       context={'twin_manifest': twin_materials.page_manifest(),
                                                'twin_object_schema': twin_objects.SCHEMA,
                                                'runner_version': _bake_runner_version(),
+                                               'baker_scripts': twin_bake_queue.baker_scripts(),
                                                'runner_vendor': _BAKE_RUNNER_VENDOR})
     if code is None:
         who = auth.identify(request.headers, request.query_params, method='GET', path_template='/house/twin/bake-runner')
@@ -7859,12 +7861,13 @@ def _house_fixture_response(payload):
 def _house_twin_revision(settings, round_id, *, draft=False):
     import hashlib
     import json
-    from services import twin_store, twin_site, twin_stage, twin_neighbourhood, twin_looks, storage
+    from services import twin_store, twin_site, twin_stage, twin_neighbourhood, twin_looks, twin_baked, storage
     def fingerprint(value):
         return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()[:20]
     row = twin_store._state(settings)
     site = twin_site.site(lot=(row.get('place') or {}).get('lot', {}), settings=settings)
     return {'round': round_id, 'bake': None if draft else twin_store.published_bake_key(),
+            'baked': None if draft else twin_baked.current_key(),
             'kit_id': 'modern_farmhouse',
             'site': fingerprint([row['generation'], row.get('place'), site]),
             'neighbourhood': twin_neighbourhood.revision(),
@@ -7957,7 +7960,7 @@ def house_bake_queue_enqueue(request: Request, body: dict = Body(...)):
     who = _house_queue_actor(request, runner=False)
     return _house_queue_call(twin_bake_queue.enqueue, body.get('round'), body.get('key'),
                              body.get('publish', False), (who.get('member') or {}).get('id'),
-                             body.get('force', False))
+                             body.get('force', False), body.get('kind', 'lightmap'))
 
 
 @app.post('/api/house/bake-queue/launch-code')
@@ -7971,7 +7974,7 @@ def house_bake_queue_launch_code(request: Request):
     # Revalidate the explicit header even if a valid cookie accompanied it.
     if not auth.identify({'x-runner-token': token}, {}).get('runner'):
         raise HTTPException(status_code=401, detail='Runner token refused.')
-    return {'code': runner_launch.issue(hashlib.sha256(token.encode()).hexdigest())}
+    return {'code': runner_launch.issue(hashlib.sha256(token.encode()).hexdigest()), 'bridge': True}
 
 
 @app.post('/api/house/bake-queue/claim')
@@ -7981,7 +7984,8 @@ def house_bake_queue_claim(request: Request, body: dict = Body(...)):
     legacy = 'version' not in body
     reload = not legacy and body['version'] != _bake_runner_version()
     job = _house_queue_call(twin_bake_queue.claim, body.get('runner'),
-                            version_matches=not reload and not legacy, legacy=legacy)
+                            version_matches=not reload and not legacy, legacy=legacy,
+                            kinds=body.get('kinds'), baker=body.get('baker'), page_id=body.get('page_id'))
     return {'job': None, 'reload': True} if reload else {'job': job}
 
 
@@ -8027,7 +8031,7 @@ def house_bake_queue_finish(job_id: str, request: Request, body: dict = Body(...
     _house_queue_actor(request, runner=True)
     return _house_queue_call(twin_bake_queue.finish, job_id, body.get('runner'),
                              body.get('ok'), body.get('error'), body.get('mismatch'),
-                             body.get('baked'), body.get('baked_ids'), body.get('message'))
+                             body.get('baked'), body.get('baked_ids'), body.get('message'), body.get('bakedKey'))
 
 
 @app.post('/api/house/bake-queue/jobs/{job_id}/cancel')
@@ -9058,7 +9062,7 @@ def house_atlas_head(key: str):
 async def house_atlas_put(key: str, request: Request):
     from services import twin_bakes
     try:
-        twin_bakes.check_key(key)
+        twin_bakes.check_atlas_key(key)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     data = bytearray()
