@@ -406,8 +406,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (view.isGestureActive?.() || plan !== heldSeats && view.hasPendingPreview()) wakeHeldModels();
       return;
     }
-    for (const install of heldModels.splice(0)) install();
-    bakedViewer?.modelsChanged(); // One whose item was replaced, deleted or closed drops its model.
+    for (const install of heldModels.splice(0)) install(); // One whose item was replaced, deleted or closed drops its model.
+    bakedViewer?.modelsChanged();
     if (!disposed) { sun.shadow.needsUpdate = true; render(); }
   }
   function wakeHeldModels() { if (heldModels.length) heldTimer ??= setTimeout(installHeldModels, 50); }

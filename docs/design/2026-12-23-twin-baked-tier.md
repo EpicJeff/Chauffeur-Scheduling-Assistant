@@ -1,6 +1,6 @@
 # Baked tier: design
 
-Status: for the owner's approval. The short version is `2026-12-23-twin-baked-tier-approval.md`; the baker test is `2026-12-23-twin-baked-tier-bakeoff.md`.
+Status: approved; the proof piece ships in v2.499.1240 (2026-12-27), and the panel readings decide what follows. The short version is `2026-12-23-twin-baked-tier-approval.md`; the baker test is `2026-12-23-twin-baked-tier-bakeoff.md`.
 
 ## Goal
 
@@ -113,7 +113,7 @@ Today's baker has no sky and no real bounce. The bake-off tests our own baker, e
 
 If Cycles wins, only a PC with Blender can make a baked house.
 
-**Bake time goal: 5 minutes for the full house, 30 seconds after one lamp moves.** Today, measured on the owner's house with 29 lamps, it is 6 min 37 s and 4 min 23 s, without sky or bounce. The new light adds work whose cost the bake-off measures, so this goal may not be met.
+**Bake time goal: 5 minutes for the full house, 30 seconds after one lamp moves.** Today, measured on the owner's house with 29 lamps, it is 6 min 37 s and 4 min 23 s, without sky or bounce. The new light adds work whose cost the bake-off measures, so this goal may not be met. Measured with the proof on 2026-12-27: 84 minutes for the full house. A later task makes bakes faster.
 
 ## Pieces
 

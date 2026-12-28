@@ -107,7 +107,7 @@ The bake key covers the layout, every lamp's place and shape, every placed model
 
 The bake runner starts Blender in the background from a path set on the PC. Without one, the button says Blender is needed. Nothing is installed automatically.
 
-The projected time is 42 layers x 8 s, about 6 minutes, plus model points at 4 to 7 s a layer if they cannot share the same bake. That can pass the 5 minute goal; the first full run measures it.
+The projected time is 42 layers x 8 s, about 6 minutes, plus model points at 4 to 7 s a layer if they cannot share the same bake. That can pass the 5 minute goal; the first full run measures it. Measured on 2026-12-27: 84 minutes.
 
 ## Tasks
 

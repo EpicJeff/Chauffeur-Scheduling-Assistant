@@ -14,7 +14,7 @@ Design `docs/design/2026-12-23-twin-baked-tier.md`, contracts in `docs/design/20
 - **When the bake does not fit.** With no bake, a failed load or an unsupported browser, Baked draws like Low and says why. After a change to the house the viewer says so and keeps the baked light that still fits; when most of it does not, it draws like Low.
 - **Storage** (`services/twin_baked.py`). The newest complete bake is served, the one before it is kept, and an interrupted upload never counts. Uploads need a parent or the runner.
 - **Measured** on the owner's house copy, dev PC: 92 MB of files; a full bake 84 minutes; overview 306 draws and 1.65 million triangles; rooms 96 to 125 draws and 0.46 to 0.78 million triangles.
-- **Known limits.** Any change to the house needs a full bake again. Model parts cut out by a picture (wine bottles) keep live light. Neighbourhood houses and woods are lit as on Low.
+- **Known limits.** Any change to the house needs a full bake again. While it runs, the PC does nothing else for the house: lamp bakes and a queued Publish wait, and Cancel frees it. Model parts cut out by a picture (wine bottles) keep live light. Neighbourhood houses and woods are lit as on Low.
 - **Unchanged.** How High, Medium and Low look, and **Bake lighting** for their lamps.
 
 **v2.499.1239 (2026-12-27, node tests in the woods, near-trees, neighbourhood view, geometry, drawer, mode-key, season and weather-surface gates, python tests of the storage and API; manager look in Chrome on the demo street in summer, autumn, winter and snow on High, summer on Low, and at the settings at desktop and phone width; NOT device-verified): neighbourhood woods are real trees.**

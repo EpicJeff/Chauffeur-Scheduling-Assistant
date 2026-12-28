@@ -1548,7 +1548,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         for (const material of [].concat(mesh.material || [])) {
           const id = material.userData.materialId;
           if (ids.includes(id) && known[id] && !currentMaterial(material, known))
-            applyMaterialParams(material, known[id], material.userData.materialRef, material.userData.materialRole || material.name, view.tier);
+            applyMaterialParams(material, known[id], material.userData.materialRef, material.userData.materialRole || material.name, view.renderTier ?? view.tier);
         }
       });
       for (const { original, material } of clones) if (ids.includes(original.userData.materialId || original.userData.sourceMaterialId)) copyMaterialParams(original, material);
