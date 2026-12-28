@@ -108,7 +108,7 @@ test('low houses beyond 300 ft omit all openings including lit windows and garag
   const enabled=build([h],{tier:'low',centre:distanceCentre,lowOpeningsFt:320});
   if(enabled.parts.has('opening-lit'))selected++;
   assert.ok(triangles(enabled)>triangles(out));
-  assert.deepEqual(out.shrubs,enabled.shrubs);assert.deepEqual(out.trees,enabled.trees);
+  assert.equal(out.shrubs,undefined);assert.deepEqual(out.trees,enabled.trees);
  }
  assert.ok(selected>0,'exercise suppression of otherwise lit windows');
 });
@@ -233,7 +233,7 @@ test('outward wall normals for either winding, local roof frame rotates into pla
 test('repeat output is identical including planting; high reference is 300..700 triangles',()=>{
  const h=house(150,0,'gable',0,40,30);h.openings=Array.from({length:8},(_,i)=>({kind:'window',edge:i%4,at_ft:7+Math.floor(i/4)*10,width_ft:4,height_ft:5,sill_ft:2,storey:0}));
  h.shrubs=[[140,-18,2],[145,-18,1.5]];h.trees=[[160,-30,25]];
- const a=build([h]),b=build([h]);assert.deepEqual(a,b);assert.equal(a.shrubs.offsets[2],18);assert.equal(a.trees[0][2],25);
+ const a=build([h]),b=build([h]);assert.deepEqual(a,b);assert.equal(a.shrubs,undefined);assert.equal(a.trees[0][2],25);
  const n=o=>[...o.parts.values()].reduce((n,p)=>n+p.indices.length/3,0),hi=n(a),lo=n(build([h],{tier:'low'}));
  console.log('HOUSE_TRIANGLES',JSON.stringify({high:hi,low:lo}));assert.ok(hi>=300&&hi<=700);assert.ok(lo<hi*.65);
 });

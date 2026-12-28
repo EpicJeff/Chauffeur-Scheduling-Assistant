@@ -7,8 +7,10 @@ export const WOOD_LOOKS=Object.freeze([
   ['ash','Ash Medium',73,[38,58],'canopy'],['aspen','Aspen Medium',107,[24,38],'canopy'],
   ['pine-large','Pine Large',131,[46,68],'canopy'],['pine-medium','Pine Medium',163,[22,36],'edge'],
   ['brush-1','Bush 1',191,[5,11],'under'],['brush-2','Bush 2',223,[4,9],'under'],
-].map(([id,preset,seed,height_ft,role])=>Object.freeze({id,preset,seed,season:preset.startsWith('Pine')?'evergreen':'deciduous',height_ft:Object.freeze(height_ft),role,
+  ['yard-evergreen','Bush 1',257,[1.5,5.5],'yard'],
+].map(([id,preset,seed,height_ft,role])=>Object.freeze({id,preset,seed,season:(preset.startsWith('Pine')||id==='yard-evergreen')?'evergreen':'deciduous',height_ft:Object.freeze(height_ft),role,
   // The aspen leaf picture is already gold; the season shader does the autumn.
+  ...(id==='yard-evergreen'?{options:{leaves:{tint:0xa9c79a,size:2.4},branch:{length:{0:3,1:2,2:1}}}}:{}),
   ...(['aspen','brush-2'].includes(id)?{options:{leaves:{type:'ash',size:3.6,tint:0xf4ffd0}}}:{})})));
 const hash=s=>{let n=2166136261;for(const c of String(s))n=Math.imul(n^c.charCodeAt(0),16777619);return n>>>0;};
 const rand=n=>{n=Math.imul(n^(n>>>16),0x21f0aaad);n=Math.imul(n^(n>>>15),0x735a2d97);return ((n^(n>>>15))>>>0)/4294967296;};
@@ -78,6 +80,7 @@ function applyWoodMix(candidates,mix){
   }
 }
 
+const placementCandidates=new WeakMap();
 export function woodPlacements(data,height,{radiusFt=450,tier='high',rect=height.rect,centre,mix}={},extraTrees=[]){
   if(!rect)throw Error('Woods require rect');
   if(height.rect&&height.rect.some((v,i)=>v!==rect[i]))throw Error('rect option must match height.rect');
@@ -117,13 +120,25 @@ export function woodPlacements(data,height,{radiusFt=450,tier='high',rect=height
   for(let i=candidates.length-1;i>=0;i--)if(!allowed(candidates[i].x,candidates[i].y))candidates.splice(i,1);
   if(mix)applyWoodMix(candidates,mix);
   candidates.sort((a,b)=>a.id-b.id||a.x-b.x||a.y-b.y);
+  const result=selectPlants(candidates,height,{radius,centre,cap},extraTrees,allowed);
+  placementCandidates.set(result,candidates);return result;
+}
+// Keep the candidate stream so cap resampling matches a single original pass.
+export function appendYardPlants(first,height,{tier='high'}={},yards=[]){
+  return selectPlants(placementCandidates.get(first),height,{radius:first.radius,centre:first.centre,cap:tier==='low'?1500:6000},yards);
+}
+function selectPlants(candidates,height,{radius,centre,cap},extraTrees,allowed=()=>true){
   // Front trees reserve their places within the same cap and keep authored data.
-  const front=extraTrees.filter(([x,y,h])=>Math.hypot(x-centre[0],y-centre[1])+h*.375<=radius&&allowed(x,y)).map(([x,y,h,seed])=>({x,y,h,seed,id:hash(seed),look:h>42?0:1,edge:0}));
-  const count=Math.min(cap,candidates.length+front.length),selected=front.slice(0,count),room=count-selected.length;
+  const authored=extraTrees.filter(p=>Array.isArray(p)),yards=extraTrees.filter(p=>!Array.isArray(p));
+  const front=authored.filter(([x,y,h])=>Math.hypot(x-centre[0],y-centre[1])+h*.375<=radius&&allowed(x,y)).map(([x,y,h,seed])=>({x,y,h,seed,id:hash(seed),look:h>42?0:1,edge:0}));
+  front.push(...yards.filter(p=>!p.shrub));
+  const treeCount=Math.min(cap,candidates.length+front.length),selected=front.slice(0,treeCount),room=treeCount-selected.length;
   for(let i=0;i<room;i++)selected.push(candidates[Math.floor(i*candidates.length/room)]);
-  const offsets=new Float32Array(count*3),heights=new Float32Array(count),rotations=new Float32Array(count),seeds=new Float32Array(count),looks=new Uint8Array(count),tints=new Float32Array(count),edges=new Float32Array(count);
-  selected.forEach((p,i)=>{offsets.set([p.x,height(p.x,p.y),-p.y],3*i);heights[i]=p.h;rotations[i]=Math.PI*2*rand(p.id^0x71ea);seeds[i]=p.seed;looks[i]=p.look;edges[i]=p.edge;tints[i]=.94+.12*rand(p.id^0x51);});
-  return {count,offsets,heights,rotations,seeds,looks,tints,edges,radius,centre:[...centre]};
+  selected.push(...yards.filter(p=>p.shrub));
+  const count=selected.length;
+  const offsets=new Float32Array(count*3),heights=new Float32Array(count),rotations=new Float32Array(count),seeds=new Float32Array(count),looks=new Uint8Array(count),tints=new Float32Array(count),edges=new Float32Array(count),shrubs=new Uint8Array(count);
+  selected.forEach((p,i)=>{shrubs[i]=p.shrub?1:0;offsets.set([p.x,height(p.x,p.y),-p.y],3*i);heights[i]=p.h;rotations[i]=Math.PI*2*rand(p.id^0x71ea);seeds[i]=p.seed;looks[i]=p.look;edges[i]=p.edge;tints[i]=.94+.12*rand(p.id^0x51);});
+  return {count,offsets,heights,rotations,seeds,looks,tints,edges,shrubs,radius,centre:[...centre]};
 }
 
 const woodBounds=new WeakMap();
@@ -147,7 +162,7 @@ export function woodGroundColour(data,x,y,old,rect){
 }
 
 export function woodAtlasLayout(){
-  const padding=16,w=256,h=512,pair=2*(w+padding*2),row=h+padding*2,width=pair*4,height=row*2;
+  const padding=16,w=256,h=512,pair=2*(w+padding*2),row=h+padding*2,width=pair*4,height=row*3;
   return {width,height,padding,tiles:WOOD_LOOKS.map((look,i)=>{const x=i%4*pair+padding,y=Math.floor(i/4)*row+padding;return {look:look.id,summer:{x,y,width:w,height:h},bare:{x:x+w+padding*2,y,width:w,height:h}};})};
 }
 let shared=null;
@@ -209,7 +224,7 @@ export function woodMesh(plants,atlas){
     Math.hypot(plants.offsets[3*i]-plants.centre[0],-plants.offsets[3*i+2]-plants.centre[1])+
       plants.heights[i]*atlas.aspects[plants.looks[i]]/2<=plants.radius);
   plants={...plants,count:selected.length,...Object.fromEntries([
-    ['offsets',3],['heights',1],['rotations',1],['seeds',1],['looks',1],['tints',1],['edges',1],
+    ...(plants.shrubs?[['shrubs',1]]:[]),['offsets',3],['heights',1],['rotations',1],['seeds',1],['looks',1],['tints',1],['edges',1],
   ].map(([key,size])=>[key,new plants[key].constructor(selected.flatMap(i=>Array.from(plants[key].slice(i*size,(i+1)*size))))]))};
   const planes=[0,Math.PI/2].map((a,i)=>{const g=plantCardPlane(1,1,a);g.setAttribute('seasonLeaf',new THREE.Float32BufferAttribute(Array.from({length:4},()=>[i,0]).flat(),2));return g;});
   const geo=mergeGeometries(planes);planes.forEach(g=>g.dispose());

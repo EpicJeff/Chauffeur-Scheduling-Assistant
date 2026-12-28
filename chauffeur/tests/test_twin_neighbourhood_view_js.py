@@ -16,6 +16,10 @@ const libraryMix=libraryIds.map(kit=>({kit,weight:1})),kitLoads=libraryIds.lengt
 const THREE=await import('three');
 // Observe the real mount's house slices without adding production telemetry.
 registerHooks({resolve(spec,ctx,next){
+ if(spec==='./yards.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
+ export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/yards.js').href}';
+ import {yardPlantSteps as place} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/yards.js').href}';
+ export function* yardPlantSteps(options){if(globalThis.failYard===options.record.id)throw Error('invented yard failure');return yield* place(options);}`),shortCircuit:true};
  if(spec==='./kits.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
  export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/kits.js').href}';
  import {loadKits as load} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/kits.js').href}';
@@ -56,6 +60,10 @@ const {materialSlot,kitMaterial}=await import(pathToFileURL(input.root+'/static/
 function catalogueFor(){const cache=new Map(),role=r=>{const key='role:'+r;if(!cache.has(key))cache.set(key,kitMaterial(r,input.kit,'high'));return cache.get(key);};return (id,r)=>({material:materialSlot({id},r,input.kit,'high',cache,role),colour:input.kit.manifest[id]?.color||null});}
 const mount=(data=fixture(),options={})=>{const v=mountNeighbourhood(scene,{fetchKitJson:async url=>JSON.parse(readFileSync(url,'utf8')),plan,tier:'high',stage,edgeHeight:(x,y)=>groundAt(plan,x,y),acquireWoods,fetchData:async()=>data,...(options.kit?{materialFor:catalogueFor()}:{}),...options});const ready=v.ready;v.ready=ready.then(async result=>{await new Promise(r=>setTimeout(r,10));return result;});for(const name of ['reload','setStage']){const original=v[name].bind(v);v[name]=async(...args)=>{const result=await original(...args);await new Promise(r=>setTimeout(r,10));return result;};}return v;};
 async function check(name,fn){try{await fn();passed++;console.log('ok',name);}catch(e){failed++;console.log('FAIL',name,e.stack);}}
+await check('one failing yard preserves woods and other yards',async()=>{
+ const d=fixture();d.houses.forEach(r=>r.shrubs=Array(8).fill([0,0,2]));globalThis.failYard=d.houses[0].id;
+ const v=mount(d);try{await v.ready;for(let i=0;i<100&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.group.getObjectByName('neighbourhood-woods'));assert.ok(v.metrics.yardErrors.some(e=>e.id===globalThis.failYard&&e.message==='invented yard failure'));assert.ok(v.metrics.yardShrubs>0);}finally{delete globalThis.failYard;v.dispose();}
+});
 await check('template loader reaches real view selection and metrics; errors retain the kit',async()=>{
  const t=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/suburban_1990s_a.json'));
  const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,t.frontage_ft,t.depth_ft)];
@@ -133,7 +141,7 @@ await check('ready mount, merged indexed houses, lighting flags, tags and dispos
   assert.ok(Math.abs(scale.x/scale.y-.75)<1e-6&&Math.abs(scale.z-scale.x)<1e-6,'cards retain baked aspect');
   assert.ok(Math.hypot(position.x,position.z)+scale.x/2<=stage.radius+1e-4,'placements stay within radius');
  }
- for(const o of [v.group,...v.group.children]){assert.equal(o.castShadow,false);assert.equal(o.receiveShadow,o.name.startsWith('neighbourhood-house-')||o.name==='neighbourhood-shrubs'||o.name==='neighbourhood-woods');assert.equal(o.userData.distantGround,true);assert.equal(o.userData.noBake,true);assert.equal(o.userData.reflectionExclude,true);}
+ for(const o of [v.group,...v.group.children]){assert.equal(o.castShadow,false);assert.equal(o.receiveShadow,o.name.startsWith('neighbourhood-house-')||o.name==='neighbourhood-woods');assert.equal(o.userData.distantGround,true);assert.equal(o.userData.noBake,true);assert.equal(o.userData.reflectionExclude,true);}
  const houseMeshes=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
  assert.equal(houseMeshes.length,3);assert.equal(new Set(houseMeshes.map(o=>o.name)).size,3);
  for(const mesh of houseMeshes){assert.ok(mesh.geometry.index);assert.ok(mesh.geometry.boundingSphere);assert.equal(mesh.material.vertexColors,true);}
@@ -254,11 +262,12 @@ await check('three grade edits retire terrain and roads but retain house and car
 });
 await check('gesture pauses builders and reload retains the old group until adoption',async()=>{
  let active=false,builds=0,next=fixture();const v=mount(null,{fetchData:async()=>next,isGestureActive:()=>active,onChange:()=>builds++});await v.ready;
+ for(let i=0;i<500&&builds<2;i++)await new Promise(r=>setTimeout(r,5));
  const old=v.group.children.slice();active=true;next=fixture();next.stamp='shifted';
  let finished=false;const pending=v.reload().then(r=>{finished=true;return r;});
  await new Promise(r=>setTimeout(r,120));assert.equal(finished,false);assert.equal(builds,2);
  assert.deepEqual(v.group.children,old);assert.equal(v.group.parent,scene);
- active=false;assert.equal(await pending,true);assert.equal(builds,4);assert.notEqual(v.group.children[0],old[0]);v.dispose();
+ active=false;assert.equal(await pending,true);for(let i=0;i<500&&builds<4;i++)await new Promise(r=>setTimeout(r,5));assert.equal(builds,4);assert.notEqual(v.group.children[0],old[0]);v.dispose();
 });
 
 await check('an interior terrace edit keeps detailed house batches',async()=>{
@@ -493,25 +502,17 @@ await check('colour lookup from a cancelled build is retired on the next success
  assert.equal(await replacement,true);assert.equal(disposed,1);
  assert.ok(v.group.children.every(o=>o.material!==unused));v.dispose();assert.equal(disposed,1);
 });
-await check('shrubs are one coloured instanced dome; house trees join woods and environment bindings reach library materials',async()=>{
- const d=fixture(),h=d.houses[7];h.shrubs=[[0,280,2],[5,280,1]];h.trees=[[0,300,16]];
+await check('shrubs and front trees share one woods draw; environment bindings reach library materials',async()=>{
+ const d=fixture(),h=d.houses[7];h.shrubs=[[0,280,2],[5,280,1]];
+ const a=h.outline[0],b=h.outline[1],length=Math.hypot(b[0]-a[0],b[1]-a[1]);
+ h.trees=[[(a[0]+b[0])/2+(b[1]-a[1])/length*15,(a[1]+b[1])/2-(b[0]-a[0])/length*15,16]];
  const v=mount(d);await v.ready;
- const shrubs=v.group.getObjectByName('neighbourhood-shrubs');assert.ok(shrubs.isInstancedMesh);assert.equal(shrubs.count,2);assert.ok(shrubs.instanceColor);
- const gp=shrubs.geometry.attributes.position,gn=shrubs.geometry.attributes.normal,gc=shrubs.geometry.attributes.color;
- assert.ok((shrubs.geometry.index?.count??gp.count)/3<=24);assert.ok(gp.count>=13);
- const heights=new Set();for(let i=0;i<gp.count;i++){
-  heights.add(gp.getY(i).toFixed(3));assert.ok(gp.getY(i)>=0&&gp.getY(i)<=.75001);
-  const expected=new THREE.Vector3(gp.getX(i),gp.getY(i)/(.75*.75),gp.getZ(i)).normalize();
-  assert.ok(expected.dot(new THREE.Vector3().fromBufferAttribute(gn,i))>.999);
-  for(let k=0;k<3;k++)assert.ok(Math.abs(gc.array[3*i+k]-(gp.getY(i)<.001?.75:1))<1e-6);
- }assert.equal(heights.size,3,'two rings and a cap');
- const mat=new THREE.Matrix4(),pos=new THREE.Vector3(),rot=new THREE.Quaternion(),sc=new THREE.Vector3();
- for(let i=0;i<shrubs.count;i++){
-  shrubs.getMatrixAt(i,mat);mat.decompose(pos,rot,sc);const r=i===0?2:1;
-  assert.ok(sc.x>=r*.85&&sc.x<=r*1.15&&sc.z>=r*.85&&sc.z<=r*1.15&&sc.y>=r*.9&&sc.y<=r*1.1);
-  assert.ok(Math.abs(rot.y)>.001,'seeded yaw');
- }
- assert.equal(shrubs.receiveShadow,true);assert.equal(shrubs.castShadow,false);
+ for(let i=0;i<500&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,10));
+ const cards=v.group.getObjectByName('neighbourhood-woods');assert.ok(cards.isInstancedMesh);
+ const plants=cards.userData.woodPlants;assert.ok([...plants.shrubs].some(Boolean));
+ assert.equal(v.group.children.filter(o=>o.name==='neighbourhood-woods').length,1);
+ assert.ok(v.metrics.yardShrubs>0);assert.ok(v.metrics.yardTrees>0);
+ assert.equal(cards.geometry.index.count/3,4);
  const {installStageHaze}=await import(pathToFileURL(input.root+'/static/twin/sky/stage_haze.js').href);
  const {installCloudShadow}=await import(pathToFileURL(input.root+'/static/twin/sky/cloud_shadow.js').href);
  const {installWeatherSurface}=await import(pathToFileURL(input.root+'/static/twin/sky/weather_surface.js').href);
@@ -771,6 +772,8 @@ await check('a type-selection error recovers without leaving a kit retry pending
   assert.equal(await v.ready,true);assert.match(v.metrics.error,/transient type selection/);assert.equal(calls,kitLoads);
   assert.equal(await v.setStage({...stage,radius:451}),true);assert.equal(v.metrics.error,undefined);
   assert.ok(v.group.children.some(o=>o.isBatchedMesh));assert.equal(attempts,2);
+  for(let i=0;i<500&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,10));
+  assert.ok(v.group.getObjectByName('neighbourhood-woods'));
   const meshes=[...v.group.children];clock+=30001;
   assert.equal(await v.reload(),true);assert.equal(await v.setStage({...stage,radius:451}),true);
   assert.equal(calls,kitLoads);assert.equal(attempts,2,'successful type selection clears retry state');
@@ -1069,7 +1072,7 @@ await check('unattended atlas failure retries once with the clock, preserving gr
  const v=mount(fixture(),{isPaused:()=>paused,acquireWoods:()=>({ready:Promise.resolve(++asks===1?null:testAtlas),error:asks===1?'bad':null,release(){}})});
  try{await v.ready;await new Promise(r=>timeout(r,30));const ground=v.group.getObjectByName('neighbourhood-terrain');
  assert.equal(typeof retry,'function');paused=true;now+=30000;retry();await new Promise(r=>timeout(r,70));assert.equal(asks,1);
- paused=false;await new Promise(r=>timeout(r,180));assert.equal(asks,2);assert.ok(v.group.getObjectByName('neighbourhood-woods'));assert.equal(v.group.getObjectByName('neighbourhood-terrain'),ground);
+ paused=false;for(let i=0;i<500&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>timeout(r,10));assert.equal(asks,2);assert.ok(v.group.getObjectByName('neighbourhood-woods'));assert.equal(v.group.getObjectByName('neighbourhood-terrain'),ground);
  }finally{v.dispose();Date.now=clock;globalThis.setTimeout=timeout;}
 });
 
@@ -1126,6 +1129,36 @@ for(const mode of ['dispose','clear','success','fails again'])await check('autom
  }finally{v.dispose();Date.now=clock;globalThis.setTimeout=timeout;globalThis.clearTimeout=clear;}
 });
 
+
+// Non-empty yards exercise the same async ownership paths as woods, with the
+// actual fitted plan rather than the old shell's front-wall arrangement.
+for(const mode of ['typed','reuse woods edit','kits fail and retry','atlas held then superseded'])await check('yards follow displayed houses: '+mode,async()=>{
+ const p=structuredClone(plan);let d=fixture(),selected,failKit=mode==='kits fail and retry',resolveAtlas;
+ const h=house(0,-80,'gable',0,50,36);d.roads=[];h.shrubs=Array(8).fill([0,0,2]);h.trees=[[0,-165,20]];d.houses=[h];
+ globalThis.observeHouseTypes=(options,result)=>selected=result;
+ const v=mount(d,{plan:p,kit:input.kit,fetchData:async()=>d,fetchKitJson:async url=>{if(failKit)throw Error('yard kit offline');return JSON.parse(readFileSync(url,'utf8'));},...(mode==='atlas held then superseded'?{acquireWoods:()=>({ready:new Promise(r=>resolveAtlas=r),release(){}})}:{})});
+ const waitCards=async()=>{for(let i=0;i<1000&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,10));assert.ok(v.group.getObjectByName('neighbourhood-woods'));};
+ try{
+  assert.equal(await v.ready,true);
+  if(mode==='atlas held then superseded'){p.site.terraces=[{polygon:ring(0,0,4,4),height:2,blend:1}];await v.setStage(stage,{plan:p});resolveAtlas(testAtlas);}
+  await waitCards();
+  if(mode==='reuse woods edit'){const houses=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));d={...d,woods_mix:{pine:1,oak:0,ash:0,aspen:0,brush:0}};await v.reload();await waitCards();for(const o of houses)assert.ok(v.group.children.includes(o));}
+  if(mode==='kits fail and retry'){const clock=Date.now;Date.now=()=>clock()+31000;failKit=false;try{await v.reload();}finally{Date.now=clock;}await waitCards();}
+  const cards=v.group.getObjectByName('neighbourhood-woods'),plants=cards.userData.woodPlants;
+  const indices=Array.from({length:plants.count},(_,i)=>i).filter(i=>plants.shrubs[i]);assert.ok(indices.length);
+  const isTyped=v.group.children.some(o=>o.isBatchedMesh&&o.userData.instances.some(i=>i.house===h.id));assert.ok(isTyped);
+  const {yardPlants}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/yards.js').href);
+  const fit=selected.assign[h.id],type=selected.types.find(t=>t.id===fit.type),mix=v.woodsMix;
+  const height=g.neighbourhoodHeight(d,[-30,-10,30,10],(x,y)=>groundAt(p,x,y));
+  const expected=yardPlants({record:h,fit,type,height,aspects:testAtlas.aspects,mix,data:d,rect:[-30,-10,30,10],radiusFt:450,centre:[0,0]}).shrubs;
+  assert.equal(indices.length,expected.length);
+  for(const plant of expected)assert.ok(indices.some(i=>Math.hypot(plants.offsets[i*3]-plant.x,-plants.offsets[i*3+2]-plant.y)<1e-4),'cards use fitted yard coordinates');
+ }finally{v.dispose();delete globalThis.observeHouseTypes;}
+});
+await check('failed atlas clears its deadline when map disappears and returns within thirty seconds',async()=>{
+ let d=fixture(),asks=0;const v=mount(d,{fetchData:async()=>d,acquireWoods:()=>({ready:Promise.resolve(++asks===1?null:testAtlas),error:'offline',release(){}})});
+ try{await v.ready;await new Promise(r=>setTimeout(r,20));d={status:'none'};await v.reload();d=fixture();await v.reload();for(let i=0;i<500&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,10));assert.equal(asks,2);assert.ok(v.group.getObjectByName('neighbourhood-woods'));}finally{v.dispose();}
+});
 console.log(`${passed}/${passed+failed} passed`);if(failed)process.exit(1);
 """
 

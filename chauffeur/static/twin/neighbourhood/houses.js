@@ -102,7 +102,7 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,lo
   // Terrain padding is a blend surface, not part of the owner's lot. Keep
   // neighbours on that surface; only the actual lot excludes map houses.
   const exclusion=lotRect||rect;
-  const result={parts:new Map(),shrubs:{offsets:[],scales:[],rotations:[],colours:[]},trees:[],houses:0};
+  const result={parts:new Map(),trees:[],houses:0};
   // Internal replacement metadata is not part of the shell builder's value contract.
   Object.defineProperties(result,{ranges:{value:new Map()},records:{value:[]}});
   const part=key=>{if(!result.parts.has(key))result.parts.set(key,empty());return result.parts.get(key);};
@@ -211,14 +211,6 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,lo
         face(part('trim'),order.map(i=>vs[i]),[[0,0],[st.width_ft,0],[st.width_ft,z],[0,z]],colour('#a7a39b'));
       }
     }
-    h.shrubs.forEach(([x,y,r],i)=>{
-      if(Math.hypot(x-centre[0],y-centre[1])+r*1.15>radius)return;
-      const seed=h.id+':shrub:'+i;
-      result.shrubs.offsets.push(x,height(x,y),-y);
-      result.shrubs.scales.push(r*(.85+.3*random(seed+':x')),r*(.9+.2*random(seed+':y')),r*(.85+.3*random(seed+':z')));
-      result.shrubs.rotations.push(random(seed+':yaw')*Math.PI*2);
-      result.shrubs.colours.push(...colour(['#435c32','#526b3b','#38532f'][hash(h.id+':'+i)%3]));
-    });
     h.trees.forEach(([x,y,z],i)=>result.trees.push([x,y,z,hash(h.id+':tree:'+i)/4294967296]));
     for(const [key,p]of result.parts){
       const start=starts.get(key)||0,count=p.indices.length-start;
