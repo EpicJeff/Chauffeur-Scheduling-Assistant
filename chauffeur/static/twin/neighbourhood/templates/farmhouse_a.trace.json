@@ -361,12 +361,12 @@
       "level": "upper",
       "kind": "gable",
       "rect": [
-        5.1,
+        5.9,
         0,
-        23.1,
+        22.3,
         20
       ],
-      "plate": 15.6,
+      "plate": 16.4,
       "pitch": 12,
       "ridge": "y",
       "overhang": 0.75,
@@ -375,11 +375,15 @@
         {
           "overhang_ft": 1.3
         },
-        {},
+        {
+          "overhang_ft": 1.55
+        },
         {
           "overhang_ft": 0.3
         },
-        {}
+        {
+          "overhang_ft": 1.55
+        }
       ]
     },
     {
@@ -601,7 +605,7 @@
     "#b32220"
   ],
   "estimates": [
-    "Front gable rect x5.1..23.1, plate15.6, pitch12: ridge x14.1 z24.6, eaves x4.35/23.85 z14.85.",
+    "Front gable rect x5.9..22.3, plate16.4, pitch12: ridge x14.1 z24.6, eaves x4.35/23.85 z14.85. The left bearing is the left wall line; the right one is inset .75 from its wall (x23.05) to keep the photographed ridge and slopes.",
     "Rear full map depth50.9 retained; one-storey rear gable plate8.8 pitch5.",
     "Right upper side window sized by eye, mostly hidden by a tree in the photo; unseen left/rear openings derived by rule.",
     "Red-brick foundation retained at full 3.05 ft; below-floor siding and the white board omitted.",

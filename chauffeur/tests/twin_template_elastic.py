@@ -15,6 +15,7 @@ const cornerExceptions={
  "farmhouse_a|main-w9|left-cut-window|start": 1.277220500,
  "farmhouse_a|main-w9|left-cut-window|end": 1.277220511,
  "farmhouse_a|main-w7|front-entry|end": 0.650000000,
+ // Foursquare bay widths (1.3 ft) are estimates to fit the shallow bay facets.
  "foursquare_a|main-w2|main-bay-window|start": .552081528,
  "foursquare_a|main-w2|main-bay-window|end": .552081528,
  "foursquare_a|upper-w2|upper-bay-window|start": .552081528,

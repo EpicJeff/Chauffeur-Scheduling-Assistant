@@ -427,6 +427,7 @@ function bungalowProfile(source,body,fit) {
 
 function farmhouseProfile(source,body,fit) {
  const front=body.roof.sections.find(s=>s.id==='front-cross'),wing=body.roof.sections.find(s=>s.id==='wing-left'),right=body.roof.sections.find(s=>s.id==='wing-right');
+ for(const [id,section] of [['front-cross',front],['wing-left',wing],['wing-right',right]])assert.ok(section,'farmhouse requires roof section '+id);
  const peak=s=>R.sectionHeight(s,(s.rect[0]+s.rect[2])/2,(s.rect[1]+s.rect[3])/2);
  assert.ok(peak(front)>=peak(wing)+4,'front ridge at least 4 ft above wing');
  assert.ok(Math.abs(peak(right)-peak(wing))<.01,'both wing parts share one ridge');
@@ -441,6 +442,23 @@ function farmhouseProfile(source,body,fit) {
  const main=body.levels.find(l=>l.id==='main'),upper=body.levels.find(l=>l.id==='upper');
  const x0=body.footprint[0][0]-9.7,y0=upper.outline[0][1];
  try{
+  // Sample outside both upper wall faces, relative to the stretched block.
+  const xs=upper.outline.map(p=>p[0]),left=Math.min(...xs),rightWall=Math.max(...xs);
+  for(const y of [front.rect[1],front.rect[3]])for(const [edge,sign] of [[left,-1],[rightWall,1]]){
+   for(let offset=.3;offset<=1.4;offset+=.1)for(let z=11;z<=14.5;z+=.25){
+    const x=edge+sign*offset;
+    const hits=cast([x,y-2,z],[x,y+.04,z]);
+    assert.ok(!hits.some(h=>h.object.geometry.userData.slot.slot==='cladding'&&Math.abs(-h.point.z/ft-y)<.02),
+     'no loose siding outside upper wall '+[x,y,z,fit]);
+   }
+  }
+  // Close the triangular left porch end above its beam and below the rake.
+  const wb=R.roofBounds(wing),midY=(wing.rect[1]+wing.rect[3])/2;
+  for(const fraction of [.25,.4,.6,.75]){
+   const y=wb[1]+(midY-wb[1])*fraction,top=R.sectionHeight(wing,wing.rect[0],y);
+   for(let z=11;z<top-.3;z+=.3)assert.ok(cast([wing.rect[0]-3,y,z],[wing.rect[0]+.04,y,z]).length,
+    'left porch end triangle is closed '+[y,z,fit]);
+  }
   // The diagonal faces and their soffit must be real geometry, not a square footprint.
   for(const id of ['main-w1','main-w9']){
    const w=body.walls.find(w=>w.id===id);assert.ok(w&&w.from[0]!==w.to[0]&&w.from[1]!==w.to[1],id+' cut corner');
@@ -478,6 +496,9 @@ function farmhouseProfile(source,body,fit) {
 function foursquareProfile(source,body,fit) {
  const main=body.roof.sections.find(s=>s.id==='main-hip'),dormer=body.roof.sections.find(s=>s.id==='front-dormer'),porch=body.roof.sections.find(s=>s.id==='porch-hip');
  assert.ok(body.levels.filter(l=>l.id!=='front-dormer').every(l=>l.outline.length===8),'two-storey 45 degree side bay');
+ const eave=R.roofBounds(main)[2];
+ for(const level of body.levels.filter(l=>l.id!=='front-dormer'))for(const p of level.outline)
+  assert.ok(p[0]+.25<eave,'bay outer wall face stays inside main eave '+[level.id,p[0]+.25,eave,fit]);
  for(const s of [main,dormer,porch])assert.equal(s.kind,'hip');
  const peak=s=>R.sectionHeight(s,(s.rect[0]+s.rect[2])/2,(s.rect[1]+s.rect[3])/2);
  assert.ok(peak(dormer)<peak(main)-.3,'dormer peak below main peak');

@@ -141,6 +141,22 @@ await test('a shared window just past the wall end still caps grazing foliage',(
   }
  }
 });
+await test('a shared window just before the wall start still caps grazing foliage',()=>{
+ const outline=[[-20,-10],[20,-10],[20,10],[-20,10]],fit={position:[180,-100],rotation:0,scale:[1,1]};
+ const record={id:'end-window',outline:outline.map(p=>y.yardTransform(p,fit,{})),shrubs:Array(12).fill([0,0,2])};
+ const b={base:0,levels:[{id:'ground',elevation:0,outline},{id:'upper',elevation:5,outline}],walls:[
+  {id:'short',level:'ground',from:[-20,-10],to:[0,-10],thickness:.5,exterior:true},
+  {id:'next',level:'upper',from:[-40,-10],to:[-20,-10],thickness:.5,exterior:true}],
+  openings:[{id:'just-past',wall:'next',kind:'window',at:19.2,width:1.4,sill:0}]};
+ for(const mirror of [false,true]){
+  const fitting={...fit,mirror},layout=y.yardLayout(record,fitting,{},b),bed=layout.walls.find(e=>e.wallId==='short');
+  assert.ok(bed.windows.some(w=>w.shared&&w.at+w.width/2<0),'retain window before piece start');
+  for(const p of y.yardPlants({record,fit:fitting,type:{},plan:{buildings:[b]},aspects,radiusFt:450}).shrubs){
+   const along=(p.x-bed.a[0])*bed.u[0]+(p.y-bed.a[1])*bed.u[1];
+   for(const w of bed.windows)if(Math.abs(w.at-along)<w.width/2+p.h*.9/2)assert.ok(p.h<=3,'grazing foliage stays low');
+  }
+ }
+});
 await test('narrow-bed fallback keeps full-size plants under a high shared window',()=>{
  const hash=text=>{let n=2166136261;for(const c of text)n=Math.imul(n^c.charCodeAt(0),16777619);return n>>>0;};
  const record={id:'narrow-control',outline:ring(-10,0,20,20),shrubs:Array(12).fill([0,0,2])};
