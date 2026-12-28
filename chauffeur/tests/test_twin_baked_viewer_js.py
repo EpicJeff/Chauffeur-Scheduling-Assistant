@@ -1298,6 +1298,13 @@ assert.notDeepEqual(sumRGB, beforePanel, 'one locally overridden baked lamp chan
 undoPanelLamp();
 assert.deepEqual(sumRGB, beforePanel, 'the exact baked lamp tints are restored');
 assert.equal(JSON.stringify(states), beforePanelStates, 'no device state is changed');
+for (const place of [{building:house.id, room:'room-without-lamps'}, {building:'elsewhere', room:'none'}]) {
+    const undo = mode.panelTestLamp(place);
+    assert.equal(typeof undo, 'function', 'a room without a baked lamp borrows another one');
+    assert.notDeepEqual(sumRGB, beforePanel);
+    undo();
+    assert.deepEqual(sumRGB, beforePanel, 'the borrowed lamp is restored');
+}
 states['switch.fire'].state = 'off';
 mode.update();
 assert.deepEqual(sumRGB.get('switch.fire'), [0,0,0]);

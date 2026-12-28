@@ -704,8 +704,10 @@ export function mountModes(view, live) {
     panelTestLamp(room) {
       if (panelLamp) return null;
       const fresh = new Set(view.bakedViewer?.fresh() || view.bake?.fresh() || []);
-      const lamp = lamps.find(l => l.marker.building === room.building && l.marker.room === room.room
-        && !l.emitter?.fire_effect && !l.emitter?.fire_pit && fresh.has(lampBakeId(l)));
+      const baked = lamps.filter(l => !l.emitter?.fire_effect && !l.emitter?.fire_pit && fresh.has(lampBakeId(l)));
+      // The switch itself is measured: a room without a baked lamp borrows one from the rest of the house.
+      const lamp = baked.find(l => l.marker.building === room.building && l.marker.room === room.room)
+        || baked.find(l => l.marker.building === room.building) || baked[0];
       if (!lamp) return null;
       const bakedUndo = view.bakedViewer?.panelTestLamp(lampBakeId(lamp));
       if (view.bakedViewer && !bakedUndo) return null;
