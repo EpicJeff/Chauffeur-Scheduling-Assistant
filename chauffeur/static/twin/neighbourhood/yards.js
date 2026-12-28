@@ -14,12 +14,12 @@ function* prepareMap(data,layouts){
   yield;
  }neighbours.set(data,{bins,layouts});
 }
-function neighbourCollision(data,p,r,id,trunk,own){
+function neighbourCollision(data,p,r,id,trunk,own,heightOnly=false){
  const {bins,layouts}=neighbours.get(data),ownDistance=own?polygonDistance(p,own):0,range=Math.max(r+.05,trunk+1.5,ownDistance),seen=new Set();
  for(let x=Math.floor((p[0]-range)/64);x<=Math.floor((p[0]+range)/64);x++)for(let y=Math.floor((p[1]-range)/64);y<=Math.floor((p[1]+range)/64);y++)for(const h of bins.get(x+':'+y)||[])if(h.id!==id&&!seen.has(h.id)){
   seen.add(h.id);const layout=layouts?.get(h.id);
   const solids=own?layout?.treeSolids:layout?.solids;
-  if(touches(p,h.outline,r)||own&&polygonDistance(p,h.outline)<ownDistance-1e-7||solids?.some(poly=>touches(p,poly,r+.05))||layout?.clearances.some(c=>touches(p,c.polygon,trunk+c.pad)))return true;
+  if(touches(p,h.outline,r)||!heightOnly&&own&&polygonDistance(p,h.outline)<ownDistance-1e-7||solids?.some(poly=>touches(p,poly,r+.05))||!heightOnly&&layout?.clearances.some(c=>touches(p,c.polygon,trunk+c.pad)))return true;
  }
  return false;
 }
@@ -68,7 +68,21 @@ export function yardLayout(record,fit,type,building=null){
      clearances.push({polygon:box(e,at-width/2-1.5,at+width/2+1.5,1.5),pad:0});
      clearances.push({polygon:box(e,at-(o.kind==='garage'?width/2:2),at+(o.kind==='garage'?width/2:2),o.kind==='garage'?25:20),pad:0});
     }
-   }walls.push(e);
+   }e.wallId=w.id;walls.push(e);
+  }
+  // Stacked or split wall records can share a bed line. Their windows cap
+  // that bed too, including windows on upper levels without their own beds.
+  for(const e of walls)for(const w of b.walls||[]){
+   if(w.id===e.wallId||w.exterior===false)continue;
+   const a=tx(w.from),c=tx(w.to),along=p=>(p[0]-e.a[0])*e.u[0]+(p[1]-e.a[1])*e.u[1];
+   if([a,c].some(p=>Math.abs((p[0]-e.a[0])*e.n[0]+(p[1]-e.a[1])*e.n[1])>.001))continue;
+   const len=Math.hypot(c[0]-a[0],c[1]-a[1]),original=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
+   if(!original||!len)continue;
+   for(const o of b.openings||[])if(o.wall===w.id&&o.kind==='window'){
+    const at=along(a)+(along(c)-along(a))*o.at/original,width=o.width*len/original;
+    if(at+width/2<0||at-width/2>e.length)continue;
+    e.windows.push({at,width,sill:(b.base||0)+(levels.find(l=>l.id===w.level)?.elevation||0)+(o.sill||0)});
+   }
   }
   const porches=[...(b.porches||[]),...(b.decks||[])],idsSeen=new Set(),polygonsSeen=new Set();
   for(const porch of [...porches,...(b.rooms||[]).filter(r=>r.kind==='porch'||r.kind==='deck')]){
@@ -97,13 +111,13 @@ export function* yardPlantSteps({record,fit,type,plan,layouts,height=()=>0,aspec
  const layout=layouts?.get(record.id)||yardLayout(record,fit,type,plan?.buildings?.[0]),{walls,solids,clearances,front}=layout,shrubs=[],trees=[],ground=houseGround(record,height);
  yield;
  yield* prepareMap(data,layouts);
- const allowed=(p,r,crown=r,stageWidth=crown,tree=false)=>{
+ const allowed=(p,r,crown=r,stageWidth=crown,tree=false,positionChecked=false)=>{
   if(Math.hypot(p[0]-centre[0],p[1]-centre[1])+stageWidth>radiusFt)return false;
-  if(rect&&touches(p,rectangle(rect),r))return false;
-  if((tree?layout.treeSolids:solids).some(poly=>touches(p,poly,crown+.05))||clearances.some(c=>touches(p,c.polygon,r+c.pad)))return false;
-  if(neighbourCollision(data,p,crown,record.id,r,tree?record.outline:null))return false;
-  if((data.cover||[]).some(c=>c.kind==='water'&&(inside(p,c.rings[0])&&!c.rings.slice(1).some(r=>inside(p,r))||c.rings.some(ring=>ring.some((a,i)=>distance(p,a,ring[(i+1)%ring.length])<=r)))))return false;
-  return !(data.roads||[]).some(road=>road.points.slice(1).some((b,i)=>distance(p,road.points[i],b)<=road.width_ft/2+(tree?4:3+r)));
+  if(!positionChecked&&rect&&touches(p,rectangle(rect),r))return false;
+  if((tree?layout.treeSolids:solids).some(poly=>touches(p,poly,crown+.05))||!positionChecked&&clearances.some(c=>touches(p,c.polygon,r+c.pad)))return false;
+  if(neighbourCollision(data,p,crown,record.id,r,tree?record.outline:null,positionChecked))return false;
+  if(!positionChecked&&(data.cover||[]).some(c=>c.kind==='water'&&(inside(p,c.rings[0])&&!c.rings.slice(1).some(r=>inside(p,r))||c.rings.some(ring=>ring.some((a,i)=>distance(p,a,ring[(i+1)%ring.length])<=r)))))return false;
+  return positionChecked||!(data.roads||[]).some(road=>road.points.slice(1).some((b,i)=>distance(p,road.points[i],b)<=road.width_ft/2+(tree?4:3+r)));
  };
  const frontLength=walls.reduce((s,e)=>s+e.length,0),density=yardDensity(record.shrubs?.length||0,frontLength);
  function shrubAt(e,u,look,id,minimum=false){
@@ -150,10 +164,12 @@ export function* yardPlantSteps({record,fit,type,plan,layouts,height=()=>0,aspec
  for(const [i,[x,y,h]] of (record.trees||[]).entries()){
   const id=hash(record.id+':tree:'+i),seed=id/4294967296;let pick=seed*total,k=0;while(k<3&&pick>=shares[k])pick-=shares[k++];const look=k===0?(h>42?0:1):k===1?2:k===2?3:h>42?4:5;
   let p=null,treeHeight=h;const side=[-front[1],front[0]],heights=[h];for(let reduced=h-2;reduced>16;reduced-=2)heights.push(reduced);if(h>16)heights.push(16);
-  const fits=(q,ht)=>allowed(q,3.5,ht*.3,Math.max(ht*.3,ht*(aspects[look]??.75)/2),true)&&!(data.roads||[]).some(road=>road.points.slice(1).some((b,i)=>segmentDistance([x,y],q,road.points[i],b)<=road.width_ft/2));
-  for(const ht of heights){if(fits([x,y],ht)){p=[x,y];treeHeight=ht;break;}yield;}
+  const positionFits=q=>!trees.some(t=>Math.hypot(q[0]-t.x,q[1]-t.y)<8)&&allowed(q,3.5,0,0,true)&&!(data.roads||[]).some(road=>road.points.slice(1).some((b,i)=>segmentDistance([x,y],q,road.points[i],b)<=road.width_ft/2));
+  const fits=(q,ht)=>allowed(q,3.5,ht*.3,Math.max(ht*.3,ht*(aspects[look]??.75)/2),true,true);
+  if(positionFits([x,y]))for(const ht of heights){if(fits([x,y],ht)){p=[x,y];treeHeight=ht;break;}yield;}
   if(!p)search:for(let d=2;d<=24;d+=2)for(const [along,out] of [[d,0],[-d,0],[0,d],[d,d],[-d,d],[0,-d],[d,-d],[-d,-d]]){
    if(Math.hypot(along,out)>24)continue;const q=[x+side[0]*along+front[0]*out,y+side[1]*along+front[1]*out];
+   if(!positionFits(q)){yield;continue;}
    for(const ht of heights){if(fits(q,ht)){p=q;treeHeight=ht;break search;}yield;}
   }
   if(p)trees.push({x:p[0],y:p[1],h:treeHeight,look,id,seed,edge:0,yard:true});

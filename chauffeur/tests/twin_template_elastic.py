@@ -5,6 +5,8 @@ const {porchStairFootprint}=await import(file('static/twin/porch_stairs.js'));
 // Photo-evidenced dimensions already below the derive rule at HEAD. These
 // exact named exceptions stay fixed; a newly undersized authored gap fails.
 const cornerExceptions={
+ "bungalow_a|front-dormer-w0|dormer-left|start": 1.325,
+ "bungalow_a|front-dormer-w0|dormer-right|end": 1.175,
  // The shallow Cape Cod entry and dormer windows have narrow photographed jambs.
  "cape_cod_a|main-w3|front-entry|start": .75,
  "cape_cod_a|main-w3|front-entry|end": .25,
@@ -120,6 +122,7 @@ const cornerExceptions={
  "craftsman_c|upper-w2|upper-porch-right|end": 1.45
 };
 const gapExceptions={
+ "bungalow_a|front-dormer-w0|dormer-left|dormer-right": .6,
  // The centre entry has a shared casing and narrow sidelights.
  "dutch_colonial_a|main-w0|entry-sidelight-left|front-entry": .56,
  "dutch_colonial_a|main-w0|front-entry|entry-sidelight-right": .56,

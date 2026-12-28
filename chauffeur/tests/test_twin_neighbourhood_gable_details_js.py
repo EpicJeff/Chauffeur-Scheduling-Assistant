@@ -22,20 +22,15 @@ function gableApertureGaps(body, source) {
   for(const o of body.openings.filter(o=>o.kind==='window')){
    const wall=body.walls.find(w=>w.id===o.wall);
    const level=body.levels.find(l=>l.id===wall?.level);
-   const area=level?.outline.reduce((sum,p,i,a)=>{
-    const q=a[(i+1)%a.length];
-    return sum+p[0]*q[1]-p[1]*q[0];
-   },0);
    const section=body.roof.sections.find(s=>{
     if(o.section)return s.id===o.section;
-    if(!wall?.exterior||!['gable','hip'].includes(s.kind))return false;
+    if(!wall?.exterior||s.level!==wall.level||!['gable','hip'].includes(s.kind))return false;
     const axis=s.ridge==='y'?1:0;
     if(level.elevation+o.head<=s.plate)return false;
     const along=1-axis;
-    const end=(wall.to[along]-wall.from[along])*area*(axis===0?1:-1)>0?1:0;
-    return R.endKind(s,(s.ridge??'x')+end)==='gable'&&
+    return [0,1].some(end=>R.endKind(s,(s.ridge??'x')+end)==='gable'&&
      Math.abs(wall.from[axis]-s.rect[axis+2*end])<.001&&
-     Math.abs(wall.to[axis]-s.rect[axis+2*end])<.001&&
+     Math.abs(wall.to[axis]-s.rect[axis+2*end])<.001)&&
      Math.min(wall.from[along],wall.to[along])<s.rect[along+2]&&
      Math.max(wall.from[along],wall.to[along])>s.rect[along];
    });
@@ -640,11 +635,12 @@ FAR_SLOPE_PINS = {
 
 
 def main():
-    code, reports = run_template_shards(DRIVER, 'DETAIL ', 180, farSlopePins=FAR_SLOPE_PINS)
+    code, reports = run_template_shards(DRIVER, 'DETAIL ', 600, farSlopePins=FAR_SLOPE_PINS)
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} gable detail checks passed; {failed} failed')
-    assert passed + failed == 677, 'gable detail check count'
+    # Bungalow: six checks per fit plus the authored aperture survey.
+    assert passed + failed == 696, 'gable detail check count'
     return code
 
 

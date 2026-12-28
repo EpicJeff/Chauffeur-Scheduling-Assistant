@@ -19,6 +19,8 @@ const diskClear=(p,poly,r)=>{
 };
 const aspects=Array(9).fill(.9);
 const {typePlan}=await import(file('neighbourhood/types.js'));
+const {houseFromKit,kitColours}=await import(file('neighbourhood/kit.js'));
+const {loadKits}=await import(file('neighbourhood/kits.js'));
 const {houseGround}=await import(file('neighbourhood/houses.js'));
 // Derive door and garage exclusions independently from the source plan.
 function doorObstacles(type,fit){
@@ -103,6 +105,25 @@ await test('template window tops stay below sills on the demo ground and an eigh
   }assert.ok(checked>10,'window checks are not vacuous');console.log('SLOPE_WINDOW_PAIRS',checked);
  }
 });
+await test('split-level stacked wall windows cap shrubs on eight percent slopes',async()=>{
+ const {kits}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
+ let checked=0;
+ for(let seed=0;seed<40;seed++){
+  const kit=kits.get('split_level'),type={id:'split'+seed,record:{outline:ring(-26,-18,52,36)},spec:houseFromKit(kit,{width_ft:52,depth_ft:36},'h'+seed)};
+  const b=typePlan(type).buildings[0],fit={position:[180,-100],rotation:0,scale:[1,1]};
+  const record={id:'h'+seed,outline:(b.footprint||b.levels[0].outline).map(p=>y.yardTransform(p,fit,b)),shrubs:Array(12).fill([0,0,2])};
+  const height=(x,z)=>.08*(x+z),base=houseGround(record,height);
+  for(const plant of y.yardPlants({record,fit,type,height,aspects,radiusFt:450}).shrubs){
+   for(const o of b.openings.filter(o=>o.kind==='window')){
+    const w=b.walls.find(w=>w.id===o.wall),a=y.yardTransform(w.from,fit,b),c=y.yardTransform(w.to,fit,b),len=Math.hypot(c[0]-a[0],c[1]-a[1]);
+    const u=[(c[0]-a[0])/len,(c[1]-a[1])/len],dx=plant.x-a[0],dz=plant.y-a[1],along=dx*u[0]+dz*u[1],out=Math.abs(dx*u[1]-dz*u[0]);
+    if(out>plant.h*.9/2+.85||Math.abs(along-o.at)>o.width/2+plant.h*.9/2)continue;
+    const sill=(b.base||0)+b.levels.find(l=>l.id===w.level).elevation+o.sill;
+    checked++;assert.ok(height(plant.x,plant.y)+plant.h<=base+sill+.250001,'stacked sill '+seed);
+   }
+  }
+ }assert.ok(checked>10,'exercise windows over shrubs');
+});
 await test('front trees stay in their yard on three short-setback streets',()=>{
  for(const setback of [28,24,20]){
   const houses=[],assignments=new Map(),roads=[-220,0,220].map(z=>({width_ft:24,points:[[-430,z],[430,z]]}));
@@ -111,13 +132,16 @@ await test('front trees stay in their yard on three short-setback streets',()=>{
    const b=typePlan(type).buildings[0],xs=b.footprint.map(p=>p[0]),ys=b.footprint.map(p=>p[1]),front=Math.min(...ys),z=road.points[0][1];
    const fit={position:[-350+i*62,side===1?z+12+setback-front:z-12-setback+front],rotation:side===1?0:Math.PI,scale:[1,1]};
    const record={id:'street'+houses.length,outline:b.footprint.map(p=>y.yardTransform(p,fit,b)),shrubs:[],trees:[[fit.position[0]+(i%3-1)*7,z+side*(12+setback-12),18+(houses.length*7%23)]]};
+   record.trees.push([record.trees[0][0]+8,record.trees[0][1],record.trees[0][2]]);
    houses.push(record);assignments.set(record.id,{fit,type});
   }
   const data={houses,roads},layouts=new Map(houses.map(r=>[r.id,y.yardLayout(r,assignments.get(r.id).fit,assignments.get(r.id).type)]));
   const dist=(p,poly)=>{try{diskClear({x:p[0],y:p[1]},poly,0);}catch{return 0;}return Math.min(...poly.map((a,i)=>{const b=poly[(i+1)%poly.length],dx=b[0]-a[0],dy=b[1]-a[1],t=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy)));return Math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy);}));};
   let kept=0,moved=0,shortened=0;
   for(const record of houses){const result=y.yardPlants({record,...assignments.get(record.id),layouts,aspects,data,radiusFt:450});
-   for(const p of result.trees){kept++;const old=record.trees[0],travel=Math.hypot(p.x-old[0],p.y-old[1]);if(travel>1e-6)moved++;if(p.h<old[2])shortened++;
+   for(const [i,p] of result.trees.entries())for(const q of result.trees.slice(0,i))assert.ok(Math.hypot(p.x-q.x,p.y-q.y)>=8-1e-8,'same-house trees remain eight feet apart');
+   for(const p of result.trees){kept++;const key=i=>{let n=2166136261;for(const c of record.id+':tree:'+i)n=Math.imul(n^c.charCodeAt(0),16777619);return n>>>0;};
+    const old=record.trees.find((_,i)=>key(i)===p.id),travel=Math.hypot(p.x-old[0],p.y-old[1]);if(travel>1e-6)moved++;if(p.h<old[2])shortened++;
     assert.ok(travel<=24+1e-6);assert.ok(p.h>=16);
     for(const road of roads){const z=road.points[0][1];assert.ok((p.y-z)*(old[1]-z)>0,'crossed road');assert.ok(Math.abs(p.y-z)>=16-1e-6);}
     for(const other of houses)if(other!==record){assert.ok(dist([p.x,p.y],record.outline)<=dist([p.x,p.y],other.outline)+1e-6,'nearer neighbour');for(const poly of layouts.get(other.id).treeSolids)diskClear(p,poly,p.h*.3);for(const c of layouts.get(other.id).clearances)diskClear(p,c.polygon,3.5+c.pad);}

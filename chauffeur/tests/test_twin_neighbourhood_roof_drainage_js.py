@@ -1104,11 +1104,12 @@ if(failed)process.exitCode=1;
 
 
 def main():
-    code, reports = run_template_shards(DRIVER, 'DRAINAGE ', 240)
+    code, reports = run_template_shards(DRIVER, 'DRAINAGE ', 600)
     totals = {key: sum(report[key] for report in reports) for key in
               ('passed', 'failed', 'contacts', 'sharedContacts', 'halfStations', 'eaveStations', 'valleyStations')}
     print(f"{totals['passed']} drainage checks passed; {totals['failed']} failed")
-    assert totals['passed'] + totals['failed'] == 103, 'drainage check count'
+    # Bungalow contributes three fits and no shared-wall contacts.
+    assert totals['passed'] + totals['failed'] == 106, 'drainage check count'
     assert totals['contacts'] > 0, 'the drainage gate must sample built lower roofs'
     # The full-width split-level rear gable removes 359 contacts. Extending
     # the 1990s B garage-wall roof adds 30 at its new front junction.

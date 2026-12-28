@@ -21,6 +21,9 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
+    'bungalow_a': dict(garage=[], dormers=['front-dormer'], cross=['porch-cross'],
+                       columns=2, storeys=2, photo_author='Ian Poellet',
+                       roofs=['gable', 'gable', 'gable', 'shed']),
     'cape_cod_a': dict(garage=[], dormers=['left-dormer', 'right-dormer'], cross=[],
                        columns=0, storeys=2, photo_author='Ian Poellet', estimated_openings=9),
     'dutch_colonial_a': dict(garage=[], dormers=['front-dormer'], cross=[],
@@ -109,6 +112,7 @@ EVIDENCE = {
 # Evidenced limits of the authored elastic zones: garage runs and tight front
 # units stay fixed. The independent optimizer below recomputes the safe range.
 STRETCH_EXCEPTIONS = {
+    'bungalow_a': (.11194027985, 'The 6 ft rear-wing depth zone collapses beyond this range; measured front and roof joins stay rigid.'),
     'cape_cod_a': (.1328903322, 'Two 2 ft cuts flank the rigid entry and both dormer/window stacks.'),
     'dutch_colonial_a': (.0357142857, 'A short depth cut keeps the rear shoulder beyond the wing at least 3 ft deep.'),
     'colonial_c': (.0467075345, 'The equal front banks and fixed portico leave two short cuts between shuttered windows.'),
@@ -231,9 +235,52 @@ function foundationClearances(source, body) {
    const [x,y]=a.map((v,i)=>(v+b[i]+c[i])/3);
    porch++;
    assert.ok(clear(x,y,a[2]+.01),'slab above a porch or tread '+[x,y,a[2]]);
+   // Scan the face interior as well: two triangle centres alone miss a
+   // raised foundation intruding at the edge of a large rectangular deck.
+   const span=Math.max(...[a,b,c].flatMap(p=>[Math.hypot(p[0]-a[0],p[1]-a[1])])),steps=Math.max(2,Math.ceil(span/.5));
+   for(let i=1;i<steps;i++)for(let j=1;j<steps-i;j++){
+    const u=i/steps,v=j/steps,px=a[0]+u*(b[0]-a[0])+v*(c[0]-a[0]),py=a[1]+u*(b[1]-a[1])+v*(c[1]-a[1]),pz=a[2]+u*(b[2]-a[2])+v*(c[2]-a[2]);
+    // A deck may lap into its bearing wall. That solid wall footprint is
+    // not exposed walking surface (the portico on suburban_1990s_e does so).
+    if(body.walls.some(w=>w.level===level.id&&w.footprint&&contains(w.footprint,[px,py])))continue;
+    porch++;assert.ok(clear(px,py,pz+.01),'slab above porch face grid '+[px,py,pz]);
+   }
   }
  }finally{geometry.dispose();material.dispose();}
  return {garage,porch};
+}
+
+function bungalowProfile(source,body,fit) {
+ const main=body.roof.sections.find(s=>s.id==='main-gable');
+ const dormer=body.roof.sections.find(s=>s.id==='front-dormer');
+ const porch=body.roof.sections.find(s=>s.id==='porch-cross');
+ const peak=R.sectionHeight(main,0,(main.rect[1]+main.rect[3])/2);
+ assert.ok(R.sectionHeight(dormer,(dormer.rect[0]+dormer.rect[2])/2,dormer.rect[3])<peak-.05,'dormer stays below ridge');
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+ const meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
+ const cast=(a,b)=>{
+  const v=p=>new THREE.Vector3(p[0]*ft,(p[2]+body.base)*ft,-p[1]*ft);
+  const start=v(a),delta=v(b).sub(start);
+  return new THREE.Raycaster(start,delta.clone().normalize(),0,delta.length()).intersectObjects(meshes);
+ };
+ try{
+  for(const id of ['dormer-left','dormer-right','picture-window'])windowFromStreet(cast,body,id,-42);
+  const door=body.openings.find(o=>o.id==='front-entry'),wall=body.walls.find(w=>w.id===door.wall);
+  const x=wall.from[0]+door.at;
+  for(const z of [1,3,5,6]){
+   const [hit]=cast([x,-60,5.5-body.base],[x,wall.from[1]+.12,z]);
+   const range=hit?.object.geometry.userData.partRanges.find(r=>hit.faceIndex*3>=r.start&&hit.faceIndex*3<r.start+r.count);
+   assert.ok(['door','glass'].includes(hit?.object.geometry.userData.slot.slot)&&
+    Math.abs(-hit.point.z/ft-wall.from[1])<.35,'door or its upper glazing is visible at the entry plane');
+  }
+  const posts=body.porches[0].columns;
+  assert.equal(posts.length,2);
+  for(const post of posts)assert.ok(Math.abs(post.at[0]-(wall.from[0]+door.at))>door.width/2+post.size/2,'post clears door');
+  for(let x=porch.rect[0]+.3;x<porch.rect[2];x+=.3){
+   const top=R.sectionHeight(porch,x,porch.rect[1])-.3;
+   for(let z=8.7;z<top;z+=.2)assert.ok(cast([x,porch.rect[1]-2,z],[x,porch.rect[1]+.3,z]).length,'closed porch face '+[x,z]);
+  }
+ }finally{material.dispose();}
 }
 
 function capeCodProfile(source, body, fit) {
@@ -1186,7 +1233,7 @@ for(const template of input.templates){
       'painted foundation retains its authored asset and colour in the street bake: '+JSON.stringify(slabs));
     }
     // Retain the original inputs to the wall, porch and roof evidence below.
-    if(!['cape_cod_a','dutch_colonial_a'].includes(label)){
+    if(!['cape_cod_a','dutch_colonial_a','bungalow_a'].includes(label)){
      streetBake.dispose();
      const traced=evidence.entry||/^(mid_century|colonial|ranch|shingle_cottage)_/.test(label);
      bake=await bakeType(traced?{...p,neighbourhoodType:{id:label,own:true}}:p,input.kit,'high');
@@ -1282,6 +1329,7 @@ for(const template of input.templates){
       assert.ok(parts.some(t=>t.points.every(v=>v[0]>x+o.width/2-1e-4)),o.id+' right shutter');
      }
     }
+    if(label==='bungalow_a')bungalowProfile(bake.source,c,[sx,sy]);
     if(label==='cape_cod_a')capeCodProfile(bake.source,c,[sx,sy]);
     if(label==='dutch_colonial_a')dutchColonialProfile(bake.source,c);
     if(label==='mid_century_b')hollinHillsFront(bake.source,c,[sx,sy]);
@@ -1488,9 +1536,10 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} template-set checks passed; {failed} failed')
-    assert passed + failed == 1281, 'template-set check count'
+    # The bungalow adds 36 checks and nine stretched plans.
+    assert passed + failed == 1317, 'template-set check count'
     plans = [plan for report in reports for plan in report['plans']]
-    assert len(plans) == 297, 'stretched plan count'
+    assert len(plans) == 306, 'stretched plan count'
     for p in plans:
         assert normalize(p) == (p, []), p['buildings'][0]['id']
     print(f'ok {len(templates)} authored and {len(plans)} stretched plans preserve all normalized records and ids')
