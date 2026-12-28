@@ -114,8 +114,8 @@ await test('actual atlas pack copies summer and bare pixels and retains its CPU 
   return {texture,material,aspect:.7,bakeMs:1};
  }});
  try{
-  const atlas=await lease.ready;assert.ok(atlas);assert.equal(draws.length,16);assert.equal(releases,8);
-  for(let i=0;i<8;i++){assert.equal(draws[2*i][1],0);assert.equal(draws[2*i+1][1],256);}
+  const atlas=await lease.ready;assert.ok(atlas);assert.equal(draws.length,18);assert.equal(releases,9);
+  for(let i=0;i<9;i++){assert.equal(draws[2*i][1],0);assert.equal(draws[2*i+1][1],256);}
   assert.equal(atlas.texture.image.width,atlas.layout.width);assert.equal(atlas.texture.image.height,atlas.layout.height);
   const image=atlas.texture.image;assert.ok(image,'CPU canvas survives a main renderer context restore');lease.release();assert.equal(atlas.texture.image,image);
  }finally{lease.release();globalThis.document=prior;}

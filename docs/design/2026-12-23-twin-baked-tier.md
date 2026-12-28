@@ -1,6 +1,6 @@
 # Baked tier: design
 
-Status: approved; the proof piece ships in v2.499.1240 (2026-12-27), and the panel readings decide what follows. The short version is `2026-12-23-twin-baked-tier-approval.md`; the baker test is `2026-12-23-twin-baked-tier-bakeoff.md`.
+Status: approved; the proof piece ships in v2.499.1241 (2026-12-27), and the panel readings decide what follows. The short version is `2026-12-23-twin-baked-tier-approval.md`; the baker test is `2026-12-23-twin-baked-tier-bakeoff.md`.
 
 ## Goal
 

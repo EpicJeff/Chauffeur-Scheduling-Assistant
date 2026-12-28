@@ -62,7 +62,7 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   }
   const events=new AbortController();let stopped=false,allowed=true,busy=false,fetching=false,hasMap=false,version=0,poll=null;
   let stylePoll=null,styleRunning=false,styleCapturing=false,styleVersion=0,styleData=null;
-  let pendingNotice=false,noticeReads=0,domainReads=0;
+  let pendingNotice=false,noticeReads=0,domainReads=0,latestNoticeRequest=0;
   let kits=new Map(),kitsPromise=null,editing=null;
   const listen=(node,event,fn)=>node?.addEventListener(event,fn,{signal:events.signal});
   function controls() {
@@ -228,23 +228,25 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   listen(save,'click',()=>store('/shift',{shift_ft:[x?.value?.trim()?Number(x.value):null,y?.value?.trim()?Number(y.value):null]}));
   listen(reset,'click',()=>store('/shift',{shift_ft:[0,0]}));
   listen(window,'chf-settings-opened',event=>{if(event.detail?.tab==='twin'){reload();reloadStyle();}});
-  // Coalesce blocked notices; a discarded replay cannot feed another replay.
+  // Only domain changes need a fresh read. A newer notice already covers an
+  // older notice, including a burst while requests are in flight.
+  const noticeVisible=()=>!!section?.closest('[data-settings-for][data-open]')&&!section.closest('[hidden]')&&!!section.getClientRects().length;
   function flushNotice(){
-    if(!pendingNotice||stopped||busy||domainReads||noticeReads||!allowed)return;
+    if(!pendingNotice||stopped||busy||domainReads||noticeReads||!allowed||!noticeVisible())return;
     pendingNotice=false;readNotice(true);
   }
   function readNotice(replayed=false){
     if(busy||domainReads){pendingNotice=true;return;}
     const request=++noticeVersion,mapVersion=version,readStyleVersion=styleVersion;
     const current=()=>!stopped&&request===noticeVersion&&mapVersion===version&&readStyleVersion===styleVersion;
-    ++noticeReads;
+    latestNoticeRequest=request;++noticeReads;
     read('').then(data=>{
-      if(!current()){if(!replayed)pendingNotice=true;return;}
+      if(!current()){if(!stopped&&request===latestNoticeRequest&&(mapVersion!==version||readStyleVersion!==styleVersion))pendingNotice=true;return;}
       if(!data)return;
       const before=noticeWoodsKey,styleChanged=mixKey(data.mix)!==mixKey(styleData?.mix)||data.mix_source!==styleData?.mix_source;
       handWoods=data.woods_mix??null;noticeWoodsKey=JSON.stringify(handWoods);if(savedWoodsKey!==undefined)savedWoodsKey=noticeWoodsKey;renderWoods();
       if(styleChanged||before===noticeWoodsKey)reloadStyle();
-    }).catch(()=>{if(current())reloadStyle();else if(!replayed)pendingNotice=true;})
+    }).catch(()=>{if(current())reloadStyle();else if(!stopped&&request===latestNoticeRequest&&(mapVersion!==version||readStyleVersion!==styleVersion))pendingNotice=true;})
       .finally(()=>{--noticeReads;flushNotice();});
   }
   listen(document,'chf-twin-update',()=>{

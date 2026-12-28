@@ -131,7 +131,7 @@ diffuseColor.rgb=mix(diffuseColor.rgb,leafAutumn,seasonFoliage.y);
 diffuseColor.rgb*=mix(vec3(1.0),vec3(1.12,1.18,.85),seasonFoliage.z);`);
 };
 // Neighbourhood tree atlas: tile width and height, then the step to the bare tile, in UV.
-export const woodTileSize = new THREE.Vector3(256/2304, 512/1088, 288/2304);
+export const woodTileSize = new THREE.Vector3(256/2304, 512/1632, 288/2304);
 export const cardFoliagePatch = (shader, surface = false, tiled = false) => {
   foliagePatch(shader);
   shader.fragmentShader = 'uniform float seasonCardAtlas;\n' + shader.fragmentShader;

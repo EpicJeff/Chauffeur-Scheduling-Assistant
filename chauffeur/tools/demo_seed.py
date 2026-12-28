@@ -2267,6 +2267,14 @@ def neighbourhood_demo(style='plan'):
                 style=dict(name=profile['style'], source=profile['source'], stamp=profile['stamp']))
 
 
+def neighbourhood_yards_demo():
+    """Invented front planting for the named neighbourhood yard capture."""
+    data = neighbourhood_demo('brick')
+    data['stamp'] += '-front-yards'
+    data['woods_mix'] = neighbourhood_woods_demo()
+    return data
+
+
 def synthetic_plan(gutters_on=True):
     """A synthetic gable+porch house with a hip wing so corners, mitres and downspouts show clearly."""
     poly = [[0, 0], [36, 0], [36, 22], [0, 22]]
