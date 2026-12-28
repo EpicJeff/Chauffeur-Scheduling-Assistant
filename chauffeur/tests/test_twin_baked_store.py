@@ -132,10 +132,13 @@ def test_current_key_retries_missing_layer():
         directory.mkdir(parents=True)
         manifest = directory / 'baked.json'
         manifest.write_text(json.dumps(body(key, data)), encoding='utf-8')
-        identity = manifest.stat()
+        def identity():
+            stat = manifest.stat()
+            return stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino
+        before = identity()
         assert twin_baked.current_key() is None
         (directory / 'sky.png').write_bytes(data)
-        assert manifest.stat() == identity
+        assert identity() == before
         assert twin_baked.current_key() == key
 
 
