@@ -77,6 +77,8 @@ check('lighting_status_is_sampled_only_when_the_meter_writes', () => {
     [{state:'baked',lamps:10,total:29,stale:19,starts:3},'baked, 10 of 29 lamps, 19 out of date, started 3 times'],
     [{state:'failed',reason:'Could not read the bake manifest'},'failed: Could not read the bake manifest'],
     [{state:'offline'},'offline'],
+    [{state:'partial',reason:'receivers-changed',pieces:3,totalPieces:412,vertices:12,totalVertices:900,names:['yard: driveway'],tryingAgain:true},'partly baked, 3 of 412 pieces on Low (yard: driveway), trying again'],
+    [{state:'ready',updating:true},'ready, updating'],
     [{state:'off (Unlit)'},'off (Unlit)'],
   ];
   for(const [value,label] of cases){

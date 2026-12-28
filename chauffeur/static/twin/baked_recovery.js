@@ -8,7 +8,8 @@ export function clearBakedCrash(storage = () => globalThis.sessionStorage) {
 }
 export function createBakedRecovery({enabled, standalone = false, choice, location = globalThis.location,
   storage = () => globalThis.sessionStorage, status = () => {}, setTimer = setTimeout, clearTimer = clearTimeout}) {
-  const url = new URL(location.href);
+  // Editor hosts and embedders may have no full address; recovery must never stop the house from opening.
+  const url = new URL(location?.href || 'about:blank');
   let record = {};
   if (enabled) { try { record = JSON.parse(storage()?.getItem(KEY) || '{}') || {}; } catch {} }
   const freshTest = enabled && url.searchParams.get('paneltest') === '1' && choice === 'baked';

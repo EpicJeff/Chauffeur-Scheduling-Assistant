@@ -4145,7 +4145,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   // What the live meshes beside the baked ones are lit with.
   function applyLookLights() {
     if (!tierLook || state.unlit) return;
-    timeLook = shadowedLook && bakedViewer?.displayed && !bakedViewer.needsLowLight ? shadowedLook : tierLook;
+    timeLook = shadowedLook && bakedViewer?.displayed && !bakedViewer.needsLowLight ? (bakedViewer.shownLook || shadowedLook) : tierLook;
     scene.environmentIntensity = timeLook.environment;
     sun.intensity = timeLook.sunClear; moon.intensity = timeLook.moon;
     sun.color.setRGB(...timeLook.sunColor, THREE.SRGBColorSpace);
@@ -4153,6 +4153,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     ambient.intensity = timeLook.ambient;
     ambient.color.setRGB(...timeLook.skyFill); ambient.groundColor.setRGB(...timeLook.groundFill);
     renderer3.toneMappingExposure = timeLook.exposure;
+    for (const [light, dir] of [[sun,bakedViewer?.shownSky?.sunDirection], [moon,bakedViewer?.shownSky?.moonDirection]]) {
+      if (dir) light.position.copy(light.target.position).addScaledVector(new THREE.Vector3(...dir), Math.max(bounds.span * FT * 2, 40));
+    }
   }
   function applyTimeLook(moved = false, forceSky = false, cheap = false) {
     if (drawingHeld) return;
@@ -4196,17 +4199,18 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     shadowedLook = wantsBaked ? lookFor(true) : null;
     scene.background = sky.clearCube; scene.backgroundIntensity = 1;
     scene.environment = environment;
-    applyLookLights();
     if (wantsBaked) {
       bakedSky = {look: shadowedLook, sunDirection: sunDir, cloudTransmittance: cloudShadow.centre(),
         skyIrradiance: cloudIrradiance, overcast, fog, moonDirection: moonDir, moonFraction: illumination.fraction};
       bakedViewer?.light(bakedSky);
     }
+    applyLookLights();
     for (const [name, dir] of Object.entries(ORTHO_HORIZON_DIRS)) {
       toneMapOrthoSky(sky.horizon(dir), orthoBackgrounds[name]);
     }
     for (const [light, position] of [[sun, solar], [moon, lunar]]) {
-      const [x, y, z] = modelDirection(position.azimuth, position.altitude, located.front_bearing_deg);
+      const heldDirection = bakedViewer?.shownSky?.[light === sun ? 'sunDirection' : 'moonDirection'];
+      const [x, y, z] = heldDirection || modelDirection(position.azimuth, position.altitude, located.front_bearing_deg);
       const radius = Math.max(bounds.span * FT * 2, 40);
       light.target.position.set(bounds.x * FT, 0, -bounds.y * FT);
       light.position.set(bounds.x * FT + x * radius, y * radius, -bounds.y * FT + z * radius);
@@ -4283,6 +4287,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         restoreContext: () => updateTime(false, true),
         onPresentation: syncLowLighting,
         onLowFallback: syncLowLighting,
+        onLightPresentation: syncLowLighting,
         showBaked: () => !state.unlit,
         canRebind: () => !plantsPending && !view.yardSettling,
       });

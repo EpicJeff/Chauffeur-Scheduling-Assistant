@@ -13,13 +13,13 @@ registerHooks({resolve(spec,ctx,next){if(spec==='three')return {url:new URL('ven
 const {createPanelTest, STAGES, createViewerStages, createGpuTimer, contentRoom} = await import(pathToFileURL(process.argv[2]));
 assert.deepEqual(STAGES, ['rest','orbit','orbit-half','empty','no-models','no-plants','room','room-look','room-walk','lamp','home-update','rest-again']);
 const flush = async () => { for(let i=0;i<30;i++) await Promise.resolve(); };
-function harness({gap=1000, failStage=null, failures=0, settle=true, lampSettled=true, restoreFails=false}={}) {
+function harness({gap=1000, failStage=null, failures=0, settle=true, lampSettled=true, restoreFails=false, lighting='ready'}={}) {
   let liveCount=0, clock=0, entered=[], restored=[], saves=[], calls=0, draws=0, changed=false;
   const timers=new Map(); let seq=0;
   const canvas={width:1920,height:1080,listeners:{},addEventListener(n,f){this.listeners[n]=f;},removeEventListener(n){delete this.listeners[n];}};
   const text={textContent:''};
   const test=createPanelTest({id:'a'.repeat(32), tier:'baked',gpu:'Test GPU',canvas,text,
-    now:()=>clock, ready:()=>true, settled:()=>settle, lightingState:()=> 'ready',
+    now:()=>clock, ready:()=>true, settled:()=>settle, lightingState:()=> lighting,
     stats:()=>({drawCalls:12,triangles:100,baked:{reflections:{steps:draws,captures:draws},sum:{steps:draws,tilesRebuilt:draws},daylight:{redraws:draws}}}),
     memory:()=>null, timer:null, liveUpdates:()=>({count:liveCount,ms:liveCount*3}),
     setTimer:(f,ms)=>{const id=++seq;timers.set(id,{at:clock+ms,f});return id;},clearTimer:id=>timers.delete(id),
@@ -39,6 +39,12 @@ assert.equal(h.saves.at(-1).state,'finished');assert.match(h.text.textContent,/F
 for(const s of h.saves.at(-1).stages){assert.ok(s.frames>=5);assert.ok(s.measure_ms>=5000);assert.equal(s.mean_ms,1000);assert.equal(s.script_ms,7);assert.equal(s.gpu_ms,null);assert.equal(s.memory,null);assert.ok(s.live_updates>0);assert.equal(s.live_update_ms,3);assert.ok(s.work.reflections.steps>0);}
 assert.equal(h.saves.filter(s=>s.stages.at(-1)?.state==='started').length,12);
 console.log('PASS stage order, measurements, counters and success restore');
+h=harness({lighting:{state:'partial',reason:'receivers-missing',pieces:2,totalPieces:4,vertices:12,totalVertices:24,
+  names:['yard: driveway'],fullLow:true,tryingAgain:false}});await finish(h);
+for(const value of [h.saves.at(-1),...h.saves.at(-1).stages]) {
+  assert.equal(value.lighting_state,'partial');assert.equal(value.lighting_details.reason,'receivers-missing');
+  assert.equal(value.lighting_details.vertices,12);assert.deepEqual(value.lighting_details.names,['yard: driveway']);
+}
 h=harness({failStage:'empty'});await finish(h);assert.equal(h.saves.at(-1).state,'finished');assert.equal(h.changed,false);assert.deepEqual(h.entered,STAGES);assert.equal(h.saves.at(-1).stages.find(s=>s.stage==='empty').state,'failed');
 h=harness({restoreFails:true});await finish(h);assert.equal(h.saves.at(-1).state,'failed');assert.deepEqual(h.entered,['rest']);
 console.log('PASS restore after throw');

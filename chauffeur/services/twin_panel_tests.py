@@ -22,6 +22,29 @@ WORK = {'reflections': {'steps', 'captures', 'swaps'},
         'sum': {'steps', 'tilesRebuilt', 'batches', 'restarts'},
         'sun': {'redraws', 'directCalls', 'directDraws', 'shadowDraws', 'shadowTriangles', 'shadowPasses'}}
 _lock = threading.RLock()
+LIGHTING_REASONS = {'receivers-changed', 'receivers-missing', 'models-missing',
+                    'lamp-load-failed', 'lamps-missing', 'source-changed'}
+
+
+def _lighting_details(value):
+    _fields(value, {'reason', 'pieces', 'totalPieces', 'vertices', 'totalVertices',
+                    'names', 'updating', 'tryingAgain', 'fullLow'})
+    if value.get('reason') is not None and value['reason'] not in LIGHTING_REASONS:
+        raise ValueError('Invalid lighting reason.')
+    for key in ('pieces', 'totalPieces', 'vertices', 'totalVertices'):
+        if key in value and (type(value[key]) is not int or not 0 <= value[key] <= 2**53-1):
+            raise ValueError('Invalid lighting count.')
+    for part, total in (('pieces', 'totalPieces'), ('vertices', 'totalVertices')):
+        if part in value and (total not in value or value[part] > value[total]):
+            raise ValueError('Invalid lighting totals.')
+    for key in ('updating', 'tryingAgain', 'fullLow'):
+        if key in value and type(value[key]) is not bool:
+            raise ValueError('Invalid lighting flag.')
+    names = value.get('names', [])
+    if not isinstance(names, list) or len(names) > 8 or any(
+            not isinstance(name, str) or not 1 <= len(name) <= 160 or
+            any(ord(c) < 32 or ord(c) == 127 for c in name) for name in names):
+        raise ValueError('Invalid lighting piece names.')
 
 
 def _number(value):
@@ -36,7 +59,7 @@ def _fields(value, allowed):
 
 def validate(body):
     _fields(body, {'id', 'tier', 'gpu', 'state', 'stage', 'start_reason', 'load_ms',
-                   'lighting_state', 'stages', 'failure_code'})
+                   'lighting_state', 'lighting_details', 'stages', 'failure_code'})
     if not isinstance(body.get('id'), str) or not re.fullmatch(r'[a-f0-9]{32}', body['id']):
         raise ValueError('Invalid panel test id.')
     if body.get('tier') not in ('baked', 'low', 'medium', 'high', 'max') or body.get('state') not in STATES:
@@ -47,6 +70,8 @@ def validate(body):
         raise ValueError('Invalid start reason.')
     if body.get('lighting_state') is not None and body['lighting_state'] not in LIGHTING:
         raise ValueError('Invalid lighting state.')
+    if 'lighting_details' in body:
+        _lighting_details(body['lighting_details'])
     if body.get('failure_code') not in (None, 'stage-error', 'context-lost', 'stopped'):
         raise ValueError('Invalid failure code.')
     gpu = body.get('gpu')
@@ -58,7 +83,12 @@ def validate(body):
         raise ValueError('At most twelve panel test stages are allowed.')
     seen = set()
     for row in stages:
-        _fields(row, NUMBERS | {'stage', 'state', 'memory', 'work', 'settled', 'limited', 'skip_reason'})
+        _fields(row, NUMBERS | {'stage', 'state', 'memory', 'work', 'settled', 'limited', 'skip_reason',
+                               'lighting_state', 'lighting_details'})
+        if row.get('lighting_state') is not None and row['lighting_state'] not in LIGHTING:
+            raise ValueError('Invalid stage lighting state.')
+        if 'lighting_details' in row:
+            _lighting_details(row['lighting_details'])
         if row.get('stage') not in STAGES or row['stage'] in seen:
             raise ValueError('Unknown or duplicate stage.')
         seen.add(row['stage'])

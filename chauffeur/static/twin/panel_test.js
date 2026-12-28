@@ -69,7 +69,15 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
   const write = value => { text.textContent = value; };
   // Serial snapshots prevent an older response overwriting context loss. An
   // exhausted save leaves the test running and the final message honest.
+  function captureLighting(target = run) {
+    const lighting = lightingState();
+    target.lighting_state = typeof lighting === 'string' ? lighting : lighting.state;
+    if (typeof lighting === 'object') target.lighting_details = Object.fromEntries(
+      ['reason','pieces','totalPieces','vertices','totalVertices','names','updating','tryingAgain','fullLow']
+        .filter(key => lighting[key] !== undefined).map(key => [key, lighting[key]]));
+  }
   function persist() {
+    captureLighting();
     const data = JSON.parse(JSON.stringify(run));
     const attempt = async () => {
       for (let i = 0; i < 3; ++i) {
@@ -129,6 +137,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
         warmup_ms:c.measuring == null ? at-c.start : c.measuring-c.start,
         measure_ms:c.measuring == null ? 0 : at-c.measuring, elapsed_ms:at-c.start,
         settled:c.stage.settled?.() ?? settled(), limited});
+      captureLighting(c.row);
       try { restore(); } catch { c.row.state = 'failed'; busy = false; await fail(); return; }
       await persist();
       if (done) return;
@@ -148,6 +157,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     busy = true;
     run.state = 'running'; run.stage = STAGES[index];
     const row = {stage:run.stage, state:'started', live_updates:0, live_update_ms:null, mixed_hidden_triangles:0, mixed_kept_triangles:0};
+    captureLighting(row);
     run.stages.push(row);
     write(`Panel test: ${run.stage}\n${index+1} of ${STAGES.length}${saveWarning ? '\nSome saves have failed; retrying.' : ''}`);
     await persist();
@@ -173,7 +183,6 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     if (!isSettled && at-loadedAt < LOAD_LIMIT) return;
     clearTimer(waiting);
     run.start_reason = isSettled ? 'settled' : 'timeout'; run.load_ms = at-loadedAt;
-    run.lighting_state = lightingState();
     await next();
   }
   const lost = () => void fail('context-lost');
@@ -391,7 +400,7 @@ export function mountPanelTest(host, view, save) {
   const text = panelTestNotice(host);
   const id = [...crypto.getRandomValues(new Uint8Array(16))].map(v => v.toString(16).padStart(2,'0')).join('');
   const test = createPanelTest({id, tier:view.tier, gpu:view.renderer, canvas:view.renderer3.domElement, text,
-    ready:() => view.ready, settled:() => view.lightingSettled(), lightingState:() => view.lightingStatus().state,
+    ready:() => view.ready, settled:() => view.lightingSettled(), lightingState:() => view.lightingStatus(),
     stats:() => view.stats(), liveUpdates:() => view.live?.updateStats?.() || {count:0,ms:0}, enter:createViewerStages(view), save,
     gpuTimer:() => createGpuTimer(view.renderer3.getContext())});
   const stop = test.stop;

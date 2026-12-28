@@ -27,6 +27,15 @@ def test_validation_and_metadata():
         saved = r.json()
         assert saved['ua'] == 'PanelTest/1' and saved['gpu'] == 'Test GPU'
         assert saved['server_at'] and saved['created_at'] and saved['app_version']
+        details = {'reason': 'receivers-changed', 'pieces': 2, 'totalPieces': 4,
+                   'vertices': 12, 'totalVertices': 24, 'names': ['yard: driveway'],
+                   'updating': True, 'tryingAgain': True, 'fullLow': True}
+        assert post({**body(), 'lighting_details': details}).json()['lighting_details'] == details
+        for bad in ({**details, 'extra': 1}, {**details, 'pieces': True},
+                    {**details, 'pieces': 5}, {**details, 'vertices': 1.5},
+                    {**details, 'reason': 'unknown'}, {**details, 'names': ['x'] * 9},
+                    {**details, 'names': ['bad\nname']}, {**details, 'updating': 1}):
+            assert post({**body(), 'lighting_details': bad}).status_code == 400, bad
         for value in ({**body(), 'id': '../bad'}, {**body(), 'stage': 'unknown'},
                       {**body(), 'name': 'unwanted'}, {**body(), 'load_ms': True},
                       {**body(), 'stages': [{'stage': 'empty', 'state': 'completed', 'mean_ms': '5'}]},

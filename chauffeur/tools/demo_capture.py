@@ -5016,7 +5016,7 @@ def _capture_pages(served, data, token, out, shots):
         if 'twin-panel-test' in shots:
             goto_surface(desktop, 'twin-panel-test', 'house/twin?tier=low&paneltest=1&panel=true&kiosk=true&test=1')
             desktop.locator('.twin-panel-test').wait_for()
-            desktop.wait_for_function("document.querySelector('.twin-panel-test').textContent.includes('of 10')")
+            desktop.wait_for_function("document.querySelector('.twin-panel-test').textContent.includes('of 12')")
             save(desktop, 'twin-panel-test', True)
         if 'twin-render-quality' in shots:
             goto_surface(desktop, 'twin-render-quality', 'house/twin?tier=baked&test=1')

@@ -308,7 +308,8 @@ events.dispatchEvent(new Event('online'));
 await new Promise(resolve => setTimeout(resolve, 0));
 assert.equal(outstanding, 6);
 loader.step({still:true});
-assert(messages.at(-1).includes(bakedStatus.stale));
+assert.equal(loader.status().state, 'partial');
+assert.equal(messages.at(-1), 'Some pieces do not match the baked lighting, so this screen shows Low.');
 delete faults.missing;
 for (let n = 0; n < 2; n++) {
     events.dispatchEvent(new Event('webglcontextlost', {cancelable: true}));
@@ -345,6 +346,87 @@ globalThis.clearTimeout = actualClear;
 console.log('Baked viewer lifecycle passed');
 """
 
+
+HEALING = r"""
+const {createBakedViewer} = await baked('viewer');
+let clock=0, gate=true, loads=0, scans=0, reflectionSteps=0, hold, incomplete=false, sumReady=true;
+Object.defineProperty(globalThis,'performance',{value:{now:()=>clock},configurable:true});
+const root={}, mesh={name:'yard: driveway',parent:root,geometry:{attributes:{position:{count:12}}},material:{}};
+const detached={name:'removed piece',geometry:{attributes:{position:{count:777}}}};
+const frames=[], looks=[];
+const viewer=createBakedViewer({renderer:{domElement:new EventTarget()},scene:{},camera:()=>null,
+    events:null,visibility:null,status(){},wake(){},canRebind:()=>gate,
+    api:async()=>({ok:true,json:async()=>({key:'saved-85-minute-bake',layout:'layout',layers:[]})}),
+    modules:{drawnBakedReceivers(){scans++;return [mesh];},validateBaked:x=>x,sourceKey:()=> 'source',
+        releaseBakedAtlas(){},lightSumSupported:()=>true,
+        async loadBakedAtlas(){loads++;const missing=incomplete;if(hold)await hold;
+            return {source:'source',matchedVertices:incomplete==='majority'?6:100,missing:missing?[{name:mesh.name,vertices:12}]:[]};},
+        createTileStore:()=>({dispose(){}}),
+        createLightSum:()=>({get settled(){return sumReady;},problems:[],step(){return !sumReady;},dispose(){}}),
+        createDaylight:()=>({ready:true,settled:true,dispose(){}}),
+        createBakedGlow:()=>({setLamps(){},dispose(){}}),
+        createReflections:()=>({apply(){},step(){reflectionSteps++;return false;},dispose(){}}),
+        daylightLook:state=>({apply(){looks.push(state.look.exposure);}}),
+        createBakedFrame:()=>{const frame={shown:false,apply:async()=>{},hasState:()=>true,sourceNodes:()=>[mesh,detached],
+            setPresented(v){this.shown=v;},setLight(){},beforeRender(){},dispose(){this.shown=false;}};
+            frames.push(frame);return frame;}}});
+const tick=async(ms=16)=>{clock+=ms;viewer.step({still:true});viewer.beforeRender();for(let i=0;i<30;i++)await Promise.resolve();};
+viewer.light({look:{exposure:1},sunDirection:[0,1,0]});await viewer.rebuild({root,plan:{}});await tick();
+assert.equal(viewer.status().state,'ready');
+for(const kind of ['material','map','image','geometry','buffer']) {
+    gate=false;viewer.modelsChanged();
+    if(kind==='geometry')mesh.geometry={attributes:{position:{count:12}}};
+    else if(kind==='buffer')mesh.geometry.attributes.position.version=1;
+    else if(kind==='map')mesh.material.map={source:{data:{},version:1}};
+    else if(kind==='image') {mesh.material.map.source.data={};mesh.material.map.source.version++;}
+    else mesh.material={};
+    await tick();assert.equal(viewer.status().state,'partial');
+    assert.equal(viewer.status().reason,'receivers-changed');
+    assert.equal(viewer.status().pieces,1);assert.equal(viewer.status().vertices,12);
+    assert(frames.every(f=>!f.shown),'full-Low fallback restores every baked source, including models and ground');
+    const before=loads;gate=true;
+    for(let i=0;i<8;i++)await tick(5000);
+    assert.equal(loads,before+1);assert.equal(viewer.status().state,'ready');
+}
+// A change during preparation must survive until that replacement presents.
+let release;hold=new Promise(resolve=>release=resolve);mesh.material={};viewer.modelsChanged();await tick(5000);
+assert(viewer.status().updating);mesh.material.map={};viewer.modelsChanged();await tick();
+release();hold=null;
+for(let i=0;i<8;i++)await tick(5000);
+assert.equal(viewer.status().state,'ready');
+// A material arriving after presentation heals without any external notice.
+mesh.material.map={};for(let i=0;i<12;i++)await tick(30000);
+assert.equal(viewer.status().state,'ready');
+// An unmatched receiver never causes repeated rebuilds for the same snapshot.
+incomplete=true;mesh.material={};viewer.modelsChanged();for(let i=0;i<8;i++)await tick(5000);
+assert.equal(viewer.status().state,'partial');assert.equal(viewer.status().reason,'receivers-missing');
+const before=loads, beforeScans=scans, beforeReflections=reflectionSteps;
+for(let i=0;i<18000;i++)await tick(1000/30);
+assert.equal(loads,before);assert(scans-beforeScans<20,'backoff avoids walking the house every frame');
+assert.equal(reflectionSteps,beforeReflections,'full-Low does not capture invisible Baked reflections');
+assert.equal(viewer.status().tryingAgain,false);
+const changingLoads=loads;
+for(let i=0;i<600;i++) {mesh.material.map={};viewer.modelsChanged();await tick(1000);}
+assert(loads-changingLoads<12,'changed snapshots with no better coverage also back off');
+// A changed late material can clear the base-incomplete result on another load.
+incomplete=false;mesh.material.map={};for(let i=0;i<12;i++)await tick(30000);
+assert.equal(viewer.status().state,'ready');
+// Large sky changes prepare a separate sum and retain the shown look until swap.
+sumReady=false;viewer.light({look:{exposure:.1},sunDirection:[0,-1,0]});await tick();
+assert.equal(viewer.shownLook.exposure,1);assert(viewer.status().updating);
+for(let i=0;i<8;i++)await tick();assert.equal(viewer.shownLook.exposure,1);
+sumReady=true;for(let i=0;i<8;i++)await tick();
+assert.equal(viewer.shownLook.exposure,.1);
+// A bake rejected by the majority-vertex rule also heals without a notice.
+viewer.clear();incomplete='majority';await viewer.rebuild({root,plan:{}});
+assert.equal(viewer.status().state,'partial');assert(viewer.status().fullLow);
+const rejectedLoads=loads;for(let i=0;i<20;i++)await tick(30000);
+assert.equal(loads,rejectedLoads,'the rejected snapshot is not rebuilt forever');
+incomplete=false;mesh.material={};for(let i=0;i<12;i++)await tick(30000);
+assert.equal(viewer.status().state,'ready');
+viewer.dispose();
+console.log('Baked healing, bounded checks, full-Low presentation and atomic sky transition passed');
+"""
 
 MODELS = r"""
 const {createBakedViewer} = await baked('viewer');
@@ -430,7 +512,8 @@ for (const kind of ['new glow', 'new glow part', 'main removed', 'late mixed', '
             viewer.modelsChanged();
             viewer.step({still:true});
             await new Promise(resolve => setTimeout(resolve, 10));
-            if (!['late retry','late known glow'].includes(kind)) assert(!chair.children[0].layers.isEnabled(0), 'the healthy chair remains drawn by Baked alone');
+            if (!['late retry','late known glow'].includes(kind)) assert.equal(chair.children[0].layers.isEnabled(0), viewer.needsLowLight,
+                'the full-Low safety path restores the healthy chair together with every other source');
             assert(overlay.children[0].layers.isEnabled(0), 'the late mesh still uses its live material');
         }
         assert(viewer.displayed && viewer.needsLowLight === !(runtimeOnly || oldGlow), kind);
@@ -484,11 +567,15 @@ for (const kind of ['new glow', 'new glow part', 'main removed', 'late mixed', '
             await new Promise(resolve=>setTimeout(resolve,10));
             assert(viewer.needsLowLight,'N2: reattached failed model must regain fallback');
         }
-        assert(!steady.children[0].layers.isEnabled(0), 'Low never draws the unchanged model a second time');
+        assert.equal(steady.children[0].layers.isEnabled(0), viewer.needsLowLight,
+            'the unchanged model shares the full-Low or Baked presentation');
+        if (viewer.needsLowLight) scene.traverse(node => {
+            if (node.isMesh && node.material?.userData?.bakedFrame) assert(!node.visible, 'no Baked copy survives full-Low');
+        });
         if (kind === 'new' || kind === 'more parts')
-            assert(chair.children[0].layers.isEnabled(0) === (kind === 'more parts'), 'only the unmatched chair uses Low');
+            assert.equal(chair.children[0].layers.isEnabled(0), viewer.needsLowLight, 'all chair parts share the chosen exposure');
     } catch (error) {
-        failures.push(error.message);
+        failures.push(kind + ': ' + error.message);
     } finally {
         viewer.dispose();
         sum.texture.dispose();
@@ -785,7 +872,22 @@ assert(fetchPaths.includes('/test-ingress/api/house/baked'));
         const expected = (ambient.color.r * ambient.intensity + (sun.color.r * sun.intensity + moon.color.r * moon.intensity) * .6) / Math.PI;
         assert(Math.abs(atRain.light[0] - expected) < 1e-12);
         assert(Math.abs(atEaves.light[0] - expected) < 1e-12);
+        // The mounted renderer consumes the shown sum's look, even when a new
+        // menu time has already supplied its sky. HEALING controls sum readiness.
+        let heldSky = given.at(-1);
+        Object.defineProperty(baked, 'shownLook', {configurable:true, get:() => heldSky.look});
+        Object.defineProperty(baked, 'shownSky', {configurable:true, get:() => heldSky});
+        viewer.setTime('night');
+        assert.equal(viewer.renderer3.toneMappingExposure, look.exposure, 'new time retains the old sum exposure');
+        const direction = () => sun.position.clone().sub(sun.target.position).normalize().toArray();
+        direction().forEach((v,i) => assert(Math.abs(v-heldSky.sunDirection[i])<1e-10));
+        heldSky = given.at(-1);
+        globalThis.switchBakedLook(true);
+        assert.equal(viewer.renderer3.toneMappingExposure, heldSky.look.exposure, 'look swaps when its sum presents');
+        direction().forEach((v,i) => assert(Math.abs(v-heldSky.sunDirection[i])<1e-10));
     } finally {
+        delete baked.shownLook;
+        delete baked.shownSky;
         baked.beforeRender = before;
         delete baked.displayed;
         globalThis.switchBakedLook(false);
@@ -1125,7 +1227,7 @@ try {
 
 if __name__ == '__main__':
     failures = []
-    for name, script in [('lifecycle', SCRIPT), ('models', MODELS), ('arrival', ARRIVAL)]:
+    for name, script in [('healing', HEALING), ('lifecycle', SCRIPT), ('models', MODELS), ('arrival', ARRIVAL)]:
         try:
             run(script)
         except AssertionError:

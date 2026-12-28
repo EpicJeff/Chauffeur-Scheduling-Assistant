@@ -18,6 +18,45 @@ registerHooks({load(url,ctx,next){
   return next(url,ctx);
 }});
 const {WebGLPrograms}=await import(file('static/vendor/three-r187/three.module.js')+'?body-keys');
+await test('cloud coverage and daylight compositing never darken the sky; High night is unchanged',()=>{
+  const bodies=createBodies({cloudAttenuate:true}), moon=bodies.object.children[1];
+  // Execute the production compositing tail in scalar JS, with identity tone
+  // mapping (a monotonic tone curve preserves these inequalities).
+  let tail=moon.material.fragmentShader.split('  float transmission=').at(-1);
+  tail='let transmission='+tail;
+  tail=tail.replace(/float /g,'let ').replace(/vec3\(0\.0,2\.0,0\.0\)/g,'[0,2,0]')
+    .replace(/max\(/g,'Math.max(').replace(/vec4\(([^;]+)\);/g,'[$1];')
+    .replace(/#include <[^>]+>/g,'').replace('gl_FragColor.rgb*=coverage;','gl_FragColor=gl_FragColor.map((v,i)=>i<3?v*coverage:v);')
+    .replace(/}\s*$/,'');
+  const composite=new Function('cloudAttenuate','daylight','cloudTransmittance','result','sky',
+    'let edge=1,enabled=1,cloudRay=[0,1,0],gl_FragColor; const held=v=>Math.max(0,Math.min(v,4096));'+tail+
+    ';return gl_FragColor.map((v,i)=>i<3?v+sky[i]*(1-gl_FragColor[3]):v);');
+  for(const day of [false,true])for(const transmission of [0,.3,1])for(const brightness of [0,.001,.5,16]) {
+    const sky=day?[.6,.8,1]:[.009,.012,.022];
+    const pixel=composite(1,day?1:0,()=>transmission,{r:brightness,g:brightness,b:brightness},sky);
+    for(let i=0;i<3;i++)assert(pixel[i]>=sky[i],JSON.stringify({day,transmission,brightness,pixel}));
+    if(transmission===0)assert.deepEqual(pixel.slice(0,3),sky);
+    const dayHigh=composite(0,1,()=>transmission,{r:brightness,g:brightness,b:brightness},sky);
+    for(let i=0;i<3;i++)assert(dayHigh[i]>=sky[i]);
+  }
+  const nightHigh=composite(0,0,()=>1,{r:.5,g:.4,b:.3},[.01,.02,.03]);
+  assert.deepEqual(nightHigh,[.5,.4,.3,1],'opaque High night retains the old blend');
+  bodies.update({sunDir:[0,1,0]});assert.equal(moon.material.uniforms.daylight.value,1);
+  bodies.update({sunDir:[0,-1,0]});assert.equal(moon.material.uniforms.daylight.value,0);
+  assert.equal(moon.material.blendSrc,THREE.OneFactor);
+  assert.equal(moon.material.blendDst,THREE.OneMinusSrcAlphaFactor);
+  const stars=createStars(null,{cloudAttenuate:true});
+  stars.update({moonDir:[0,1,0],sunAltDeg:-30});
+  const u=stars.object.material.uniforms;
+  assert.equal(u.moonMask.value,1);
+  // Evaluate the same lunar projection used on the star's fragment ray.
+  const ray=u.moonDirection.value.clone(), forward=ray.dot(u.moonDirection.value);
+  const x=ray.dot(u.moonRight.value)/(forward*u.moonRadius.value);
+  const y=ray.dot(u.moonUp.value)/(forward*u.moonRadius.value*u.moonFlatten.value);
+  assert.equal(x*x+y*y,0,'the moon centre removes all starlight, independent of its phase and clouds');
+  assert(stars.object.material.fragmentShader.includes('edge*=smoothstep(1.0-width,1.0+width,limb)'));
+  stars.dispose();bodies.dispose();
+});
 await test('eye-sized discs, distance and horizon refraction',()=>{
   assert.equal(discDiameterDeg('moon',60),2.2);
   assert.ok(Math.abs(discDiameterDeg('moon',0)-2.2*1.6)<1e-12);
