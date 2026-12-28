@@ -66,6 +66,26 @@ def run(context, *photos, extra=None):
 
 
 class RoofPhotos(unittest.TestCase):
+    def test_uncertain_span_keeps_eave_veto_and_requires_two_claims(self):
+        ctx = roof.contexts(ATTIC, SPAN)
+        original = roof._combine
+        for eave, reason, count, accepted in ((9, roof.MEASUREMENT_TOO_UNCERTAIN, 2, True),
+                                             (10, roof.MEASUREMENT_TOO_UNCERTAIN, 2, True),
+                                             (18, roof.MEASUREMENT_TOO_UNCERTAIN, 2, False),
+                                             (9, 'the photos disagree', 2, False),
+                                             (9, roof.MEASUREMENT_TOO_UNCERTAIN, 1, False)):
+            with self.subTest(eave=eave, reason=reason, count=count):
+                def combine(values):
+                    if all(v > 20 for v, error in values):
+                        raise ValueError(reason)
+                    return original(values)
+                photos = [marks(ctx, pose(), index=i, ids=('A', 'B', 'C'),
+                                points=((0,12,23),(40,12,23)),
+                                eave=((0,0,eave),(40,0,eave))) for i in range(count)]
+                with patch.object(roof, '_combine', side_effect=combine):
+                    result = run(ctx, *photos)
+                self.assertEqual(bool(result['unmeasured_spans']), accepted, result)
+
     def test_overlay_clips_edges_and_keeps_labels_separate(self):
         size = (320, 200)
         raster = Image.new('RGB', size, '#708090')

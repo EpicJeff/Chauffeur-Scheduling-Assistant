@@ -22,6 +22,9 @@ _AXIS = {'x': 0, 'y': 1}
 _SIDE = {side: (_AXIS[end[0]], 2 * int(end[1])) for side, end in _SIDES.items()}
 
 
+MEASUREMENT_TOO_UNCERTAIN = 'the photo measurement is too uncertain'
+
+
 def contexts(draft, blocks):
     geometry = twin_porch_photos.contexts(draft)
     return {'blocks': blocks, 'openings': geometry['openings'], 'ground': geometry['ground'],
@@ -224,7 +227,7 @@ def _combine(marks):
         raise ValueError('the photos disagree')
     value, error = metrology.weighted_estimate(marks)
     if error > MAX_ERROR:
-        raise ValueError('the photo measurement is too uncertain')
+        raise ValueError(MEASUREMENT_TOO_UNCERTAIN)
     return value, error
 
 
@@ -276,7 +279,7 @@ def _eave_offset(height, plate, pitch):
     return max(0, height - plate) + min(0, height - plate + MAX_EAVE_OVERHANG * pitch / 12)
 
 
-def _measure(block, views, messages, notes, *, rake_ends=None, check_pitch=True):
+def _measure(block, views, messages, notes, *, rake_ends=None, check_pitch=True, remarks=None):
     direction, rect = _direction(block), block['rect']
     along = _AXIS[direction]
     heights, numbers = [], []
@@ -379,6 +382,8 @@ def _measure(block, views, messages, notes, *, rake_ends=None, check_pitch=True)
         if abs(offset) > error:
             direction_word = 'lower' if offset < 0 else 'higher'
             messages.append(f'the {side} eave looks {direction_word} than the wall top in the drawings')
+            if remarks is not None:
+                remarks.add(messages[-1])
     return measured
 
 
@@ -581,11 +586,15 @@ def recommendations(context, reply, *, photo_sizes, photo_numbers, extra_opening
                  if end.startswith(block['ridge'])
                  and abs(member['rect'][axis + 2 * int(end[1])] - block['rect'][axis + 2 * int(end[1])]) <= 1.5}}
         rake_ends = set()
-        observed = _measure(block, views[ids], issues, result['notes'], rake_ends=rake_ends)
+        measure_issues, remarks = [], set()
+        observed = _measure(block, views[ids], measure_issues, result['notes'], rake_ends=rake_ends, remarks=remarks)
+        issues.extend(measure_issues)
         heights = [{k: diag[k] for k in ('ridge', 'eaves') if k in diag} for _, _, _, diag in views[ids]]
         result['span_heights'].extend({'members': sorted(ids), 'axis': block['ridge'], **h}
                                       for h in heights if h)
-        if len(claims[ids]) >= 2 and not views[ids] and not _drawings_conflict(block, members):
+        # An eave remark is no reason to refuse: contradicts_span tests that height below.
+        if len(claims[ids]) >= 2 and (not views[ids] or not observed
+                and set(measure_issues) - remarks == {MEASUREMENT_TOO_UNCERTAIN}) and not _drawings_conflict(block, members):
             unmeasured.append(block)
             continue
         upper_plate = min(b['plate'] for b in members if b['plate'] > block['plate'])

@@ -79,6 +79,17 @@ class GeometryTests(unittest.TestCase):
         flag, = [f for f in house['flags'] if f['text'] == FLAG]
         self.assertEqual((flag['piece'], flag['at']), ('double', [30, 11.5]))
 
+    def test_photo_missing_flag_removed_after_relocation_and_replay(self):
+        house = layout()
+        missing = dict(level='L1', text='The photos show a garage door missing from the drawing. Check it.',
+                       source='facade photos', facade_missing=dict(kind='garage', center=[30,11.5], wall=[[30,0],[30,24]]))
+        house['flags'] = [deepcopy(missing)]
+        self.apply(house, front() + side())
+        self.assertNotIn(missing, house['flags'])
+        house['flags'].append(deepcopy(missing))
+        self.apply(house, front() + side())
+        self.assertNotIn(missing, house['flags'])
+
     def test_deep_bay_still_explains_the_old_span(self):
         for bay, expected in ((2.1, 'side'), (3.2, 'front')):
             house = layout()
