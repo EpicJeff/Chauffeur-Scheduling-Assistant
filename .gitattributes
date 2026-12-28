@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+/chauffeur/static/twin/neighbourhood/light/*.bin binary
