@@ -311,6 +311,12 @@ const rigidClearances=(before,after,id)=>{
 // clearance is checked, while derived side/rear units also clear its projection.
 const apertureClearances=(before,body,id)=>{
  const roofExceptions={
+  // Photographed windows: the photo puts the porch roof this close under the sills.
+  'transitional_a|upper-left-1|porch-hip': .8,
+  'transitional_a|upper-left-2|porch-hip': .8,
+  'transitional_a|upper-left-3|porch-hip': .8,
+  'transitional_a|upper-middle|porch-hip': .57,
+  'transitional_a|upper-right|porch-hip': .7,
   'mid_century_b|upper-left-tall|house-flat': .65,
   'mid_century_b|upper-right-tall|house-flat': .65,
   'mid_century_a|clerestory|left-flat': .615,

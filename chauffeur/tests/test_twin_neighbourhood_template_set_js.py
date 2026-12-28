@@ -584,8 +584,11 @@ function transitionalProfile(source,body,fit) {
    // Ground walls remain part of the mass beneath a neighbouring porch eave.
    if(!a&&z<11.8){const contact=R.heightAt(body.roof.sections,x,y);if(contact!==null)roofTop=Math.max(roofTop,Math.min(11.8,contact));}
    if(z>roofTop-.28)continue;
+   // The porch eave overhangs the skirt's end. Above the skirt's front edge there is
+   // no wall, only its rising roof, so look as far as that surface.
+   const skirt=a?null:R.sectionHeight(roof('garage-skirt'),x,y),reach=skirt!==null&&z>skirt?1:.35;
    for(const side of [-25,0,25]){
-    const target=[x,y+.35,z],origin=[x+side,front-30,z];rays++;
+    const target=[x,y+reach,z],origin=[x+side,front-30,z];rays++;
     if(!cast(origin,target).length)misses.push([px,z,side]);
    }
    if(!a){rays++;if(!cast([x,front-10,5.5-body.base],[x,y+.35,z]).length)misses.push([px,z,'up']);}
