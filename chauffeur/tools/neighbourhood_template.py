@@ -485,6 +485,17 @@ def accent_finishes(trace, plan, street_slab=None):
 
 
 def compile_trace(trace):
+    if ('street_slab' in trace and isinstance(trace.get('foundation'), dict)
+            and isinstance(trace['foundation'].get('materials'), dict)
+            and trace['foundation']['materials'].get('slab') is not None):
+        raise ValueError('street_slab conflicts with foundation.materials.slab; choose one slab finish.')
+    if 'street_slab' in trace:
+        slab = trace['street_slab']
+        if (not isinstance(slab, dict) or slab.get('id') != 'painted_trim'
+                or not isinstance(slab.get('color'), str)
+                or not re.fullmatch(r'#[0-9a-fA-F]{6}', slab['color'])
+                or slab['color'].lower() not in [c.lower() for c in trace.get('accents', []) if isinstance(c, str)]):
+            raise ValueError('The street slab must use painted_trim and a listed accent colour.')
     if trace.get('derived_openings_rule'):
         trace = derive_openings(trace)
     elif trace.get('omit_derived_windows'):

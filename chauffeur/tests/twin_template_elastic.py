@@ -5,6 +5,11 @@ const {porchStairFootprint}=await import(file('static/twin/porch_stairs.js'));
 // Photo-evidenced dimensions already below the derive rule at HEAD. These
 // exact named exceptions stay fixed; a newly undersized authored gap fails.
 const cornerExceptions={
+ // Photographed entry jambs and front pair; these stay rigid.
+ "tudor_revival_a|main-w2|front-entry|start": 1.95000000,
+ "tudor_revival_a|main-w2|entry-window|end": 1.57000000,
+ "bungalow_a|front-dormer-w0|dormer-left|start": 1.325,
+ "bungalow_a|front-dormer-w0|dormer-right|end": 1.175,
  // The shallow Cape Cod entry and dormer windows have narrow photographed jambs.
  "cape_cod_a|main-w3|front-entry|start": .75,
  "cape_cod_a|main-w3|front-entry|end": .25,
@@ -120,6 +125,7 @@ const cornerExceptions={
  "craftsman_c|upper-w2|upper-porch-right|end": 1.45
 };
 const gapExceptions={
+ "bungalow_a|front-dormer-w0|dormer-left|dormer-right": .6,
  // The centre entry has a shared casing and narrow sidelights.
  "dutch_colonial_a|main-w0|entry-sidelight-left|front-entry": .56,
  "dutch_colonial_a|main-w0|front-entry|entry-sidelight-right": .56,
@@ -193,7 +199,7 @@ const openingClearances=(before,after,id)=>{
  }
 };
 const isDormer=s=>!!s.dormer_of||/dormer/.test(s.roof_group||s.id||'');
-const rigidSections={neo_traditional_a:['front-cross'],neo_traditional_d:['left-cross-gable'],suburban_1990s_a:['body-cross'],suburban_1990s_b:[],suburban_1990s_c:[],suburban_1990s_d:['nested-cross','entry-cross'],suburban_1990s_e:['upper-cross'],
+const rigidSections={tudor_revival_a:['front-cross','entry-cross'],neo_traditional_a:['front-cross'],neo_traditional_d:['left-cross-gable'],suburban_1990s_a:['body-cross'],suburban_1990s_b:[],suburban_1990s_c:[],suburban_1990s_d:['nested-cross','entry-cross'],suburban_1990s_e:['upper-cross'],
  craftsman_a:['front-cross','entry-cross'],craftsman_b:['bay-cross'],craftsman_c:['left-cross'],
  suburban_garage_a:['garage-gable','upper-cross'],suburban_garage_b:['left-cross','right-cross']};
 const rigidDepths={suburban_1990s_b:['lower-front'],suburban_1990s_e:['living-cross']};

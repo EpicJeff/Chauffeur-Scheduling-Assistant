@@ -1,0 +1,675 @@
+{
+  "id": "tudor_revival_a",
+  "class": "L",
+  "source": {
+    "kind": "osm",
+    "url": "https://www.openstreetmap.org/way/367921341",
+    "licence": "ODbL 1.0",
+    "licence_url": "https://opendatacommons.org/licenses/odbl/1-0/",
+    "attribution": "© OpenStreetMap contributors",
+    "era": 1931,
+    "era_source": "PortlandMaps Regional Taxlots (STATE_ID 1S1E24DB 5700, YEARBUILT 1931)",
+    "era_url": "https://www.portlandmaps.com/arcgis/rest/services/Public/Taxlots/MapServer/0/query?where=UPPER%28SITEADDR%29+LIKE+%277937+SE+REED+COLLEGE+PL%25%27&outFields=STATE_ID%2CSITEADDR%2CSITECITY%2CYEARBUILT%2CBLDGSQFT&f=json",
+    "note": "Same house; build year from cited property records. Roof-edge outline simplified and squared to measured walls; rear wing depth from the outline, its height estimated.",
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/File:7937_SE_Reed_College_Pl_-_Portland_Oregon.jpg",
+      "licence": "CC BY-SA 4.0",
+      "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "author": "Ian Poellet"
+    }
+  },
+  "footprint": [
+    [
+      0,
+      0.25
+    ],
+    [
+      19,
+      0.25
+    ],
+    [
+      19,
+      -3
+    ],
+    [
+      28.85,
+      -3
+    ],
+    [
+      28.85,
+      0.25
+    ],
+    [
+      39.05,
+      0.25
+    ],
+    [
+      39.05,
+      57
+    ],
+    [
+      22,
+      57
+    ],
+    [
+      22,
+      31.6
+    ],
+    [
+      0,
+      31.6
+    ]
+  ],
+  "fit_outline": [
+    [
+      0,
+      -3
+    ],
+    [
+      39.05,
+      -3
+    ],
+    [
+      39.05,
+      57
+    ],
+    [
+      22,
+      57
+    ],
+    [
+      22,
+      31.6
+    ],
+    [
+      0,
+      31.6
+    ]
+  ],
+  "base": 1.75,
+  "wall_footprints": true,
+  "materials": {
+    "siding": {
+      "id": "lap_siding_smooth",
+      "color": "#a39d92"
+    },
+    "trim": {
+      "id": "painted_trim",
+      "color": "#ece9e1"
+    },
+    "fascia": {
+      "id": "painted_trim",
+      "color": "#ece9e1"
+    },
+    "soffit": {
+      "id": "painted_trim",
+      "color": "#ece9e1"
+    },
+    "door": {
+      "id": "painted_trim",
+      "color": "#3c434b"
+    },
+    "roof": {
+      "id": "architectural_shingle",
+      "color": "#46474b"
+    }
+  },
+  "fixed_axes": [
+    "x"
+  ],
+  "elastic": {
+    "y": [
+      [
+        42,
+        48
+      ]
+    ]
+  },
+  "max_stretch": 0.09999,
+  "levels": [
+    {
+      "id": "main",
+      "outline": [
+        [
+          0,
+          0.25
+        ],
+        [
+          19,
+          0.25
+        ],
+        [
+          19,
+          -3
+        ],
+        [
+          28.85,
+          -3
+        ],
+        [
+          28.85,
+          0.25
+        ],
+        [
+          39.05,
+          0.25
+        ],
+        [
+          39.05,
+          57
+        ],
+        [
+          22,
+          57
+        ],
+        [
+          22,
+          31.6
+        ],
+        [
+          0,
+          31.6
+        ]
+      ],
+      "elevation": 0,
+      "ceiling": 8
+    }
+  ],
+  "wall_heights": {
+    "main-w0": 9.9,
+    "main-w1": 7.6,
+    "main-w2": 7.8854167,
+    "main-w3": 7.6,
+    "main-w4": 9.9,
+    "main-w5": 9.9,
+    "main-w5-1": 8,
+    "main-w6": 8,
+    "main-w7": 8,
+    "main-w8": 9.9,
+    "main-w9": 9.9
+  },
+  "wall_segments": {
+    "main-w5": [
+      {
+        "from": [
+          39.05,
+          0.25
+        ],
+        "to": [
+          39.05,
+          31.6
+        ],
+        "exterior": true
+      },
+      {
+        "from": [
+          39.05,
+          31.6
+        ],
+        "to": [
+          39.05,
+          57
+        ],
+        "exterior": true
+      }
+    ]
+  },
+  "wall_faces": {
+    "main-w1": {
+      "right": {
+        "id": "brick_red",
+        "color": "#7d4a3c"
+      }
+    },
+    "main-w2": {
+      "right": {
+        "id": "brick_red",
+        "color": "#7d4a3c"
+      }
+    },
+    "main-w3": {
+      "right": {
+        "id": "brick_red",
+        "color": "#7d4a3c"
+      }
+    }
+  },
+  "openings": {
+    "main-w0": [
+      {
+        "id": "picture-window",
+        "kind": "window",
+        "at": 10.15,
+        "width": 5.46,
+        "sill": 0.52,
+        "head": 7.18,
+        "window_type": "fixed",
+        "grille": "colonial",
+        "grille_cols": 6,
+        "grille_rows": 4,
+        "split": "fixed"
+      }
+    ],
+    "main-w2": [
+      {
+        "id": "front-entry",
+        "kind": "door",
+        "at": 3.475,
+        "width": 3.05,
+        "sill": 0,
+        "head": 7,
+        "door_style": "six_panel"
+      },
+      {
+        "id": "entry-window",
+        "kind": "window",
+        "at": 7.7,
+        "width": 1.16,
+        "sill": 3.32,
+        "head": 6.93,
+        "window_type": "fixed",
+        "grille": "colonial",
+        "grille_cols": 2,
+        "grille_rows": 4,
+        "split": "fixed"
+      }
+    ],
+    "main-w4": [
+      {
+        "id": "front-pair",
+        "kind": "window",
+        "at": 4.75,
+        "width": 5.46,
+        "sill": 2.32,
+        "head": 6.93,
+        "window_type": "double_hung",
+        "panels": 2,
+        "grille": "colonial",
+        "grille_cols": 3,
+        "grille_rows": 2
+      }
+    ],
+    "main-w5": [
+      {
+        "id": "right-a",
+        "kind": "window",
+        "at": 6.75,
+        "width": 3,
+        "sill": 2.43,
+        "head": 6.93,
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear unit, not photo evidence."
+      },
+      {
+        "id": "right-b",
+        "kind": "window",
+        "at": 15.75,
+        "width": 3,
+        "sill": 2.43,
+        "head": 6.93,
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear unit, not photo evidence."
+      },
+      {
+        "id": "right-c",
+        "kind": "window",
+        "at": 24.75,
+        "width": 3,
+        "sill": 2.43,
+        "head": 6.93,
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear unit, not photo evidence."
+      }
+    ],
+    "main-w5-1": [
+      {
+        "id": "right-d",
+        "kind": "window",
+        "at": 6.4,
+        "width": 3,
+        "sill": 2.43,
+        "head": 6.93,
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear unit, not photo evidence."
+      }
+    ],
+    "main-w6": [
+      {
+        "id": "rear-slider",
+        "kind": "slider",
+        "at": 5,
+        "width": 6,
+        "sill": 0,
+        "head": 6.6667,
+        "panels": 2,
+        "why": "Estimated rear patio slider."
+      },
+      {
+        "id": "rear-single",
+        "kind": "window",
+        "at": 12.5,
+        "width": 3,
+        "sill": 2.43,
+        "head": 6.93,
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear unit, not photo evidence."
+      }
+    ],
+    "main-w7": [
+      {
+        "id": "wing-left",
+        "kind": "window",
+        "at": 18.5,
+        "width": 3,
+        "sill": 2.43,
+        "head": 6.93,
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear unit, not photo evidence."
+      }
+    ],
+    "main-w8": [
+      {
+        "id": "rear-main",
+        "kind": "window",
+        "at": 11,
+        "width": 3,
+        "sill": 2.43,
+        "head": 6.93,
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear unit, not photo evidence."
+      }
+    ],
+    "main-w9": [
+      {
+        "id": "left-a",
+        "kind": "window",
+        "at": 5,
+        "width": 3,
+        "sill": 2.43,
+        "head": 6.93,
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear unit, not photo evidence."
+      },
+      {
+        "id": "left-b",
+        "kind": "window",
+        "at": 15.5,
+        "width": 3,
+        "sill": 2.43,
+        "head": 6.93,
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear unit, not photo evidence."
+      },
+      {
+        "id": "left-c",
+        "kind": "window",
+        "at": 27.5,
+        "width": 3,
+        "sill": 2.43,
+        "head": 6.93,
+        "window_type": "double_hung",
+        "why": "Estimated unseen side/rear unit, not photo evidence."
+      }
+    ]
+  },
+  "gable_openings": [
+    {
+      "id": "attic-window",
+      "kind": "window",
+      "gable": "front",
+      "section": "front-cross",
+      "x": 9.5,
+      "width": 2.21,
+      "sill": 3.32,
+      "head": 7.18,
+      "window_type": "double_hung",
+      "grille": "colonial",
+      "grille_cols": 3,
+      "grille_rows": 2
+    },
+    {
+      "id": "upper-left",
+      "kind": "window",
+      "gable": "front",
+      "section": "main-gable",
+      "y": 15.8,
+      "width": 2.5,
+      "sill": 2.1,
+      "head": 6.1,
+      "window_type": "double_hung",
+      "why": "Estimated unseen side/rear unit, not photo evidence."
+    },
+    {
+      "id": "upper-right",
+      "kind": "window",
+      "gable": "rear",
+      "section": "main-gable",
+      "y": 15.8,
+      "width": 2.5,
+      "sill": 2.1,
+      "head": 6.1,
+      "window_type": "double_hung",
+      "why": "Estimated unseen side/rear unit, not photo evidence."
+    }
+  ],
+  "roof_sections": [
+    {
+      "id": "main-gable",
+      "level": "main",
+      "kind": "gable",
+      "rect": [
+        0,
+        0,
+        39.05,
+        31.6
+      ],
+      "plate": 9.9,
+      "pitch": 12,
+      "ridge": "x",
+      "overhang": 0,
+      "pitch_source": "photos",
+      "edges": [
+        {},
+        {
+          "overhang_ft": 0.6
+        },
+        {
+          "overhang_ft": 1
+        },
+        {
+          "overhang_ft": 0.6
+        }
+      ]
+    },
+    {
+      "id": "front-cross",
+      "level": "main",
+      "kind": "gable",
+      "rect": [
+        0,
+        0.25,
+        19,
+        15.8
+      ],
+      "plate": 9.15,
+      "pitch": 20.854737,
+      "ridge": "y",
+      "overhang": 0.5,
+      "pitch_source": "photos",
+      "edges": [
+        {
+          "overhang_ft": 1
+        },
+        {
+          "overhang_ft": 0
+        },
+        {
+          "overhang_ft": 0
+        },
+        {
+          "overhang_ft": 0.5
+        }
+      ]
+    },
+    {
+      "id": "entry-cross",
+      "level": "main",
+      "kind": "gable",
+      "rect": [
+        19,
+        -3,
+        28.85,
+        8
+      ],
+      "plate": 7.8854167,
+      "pitch": 20.5,
+      "ridge": "y",
+      "overhang": 0.7,
+      "pitch_source": "photos",
+      "edges": [
+        {
+          "overhang_ft": 1
+        },
+        {},
+        {
+          "overhang_ft": 0
+        },
+        {}
+      ]
+    },
+    {
+      "id": "rear-gable",
+      "level": "main",
+      "kind": "gable",
+      "rect": [
+        22,
+        30,
+        39.05,
+        57
+      ],
+      "plate": 8,
+      "pitch": 4.8,
+      "ridge": "y",
+      "overhang": 0.5,
+      "pitch_source": "photos",
+      "edges": [
+        {
+          "overhang_ft": 0
+        },
+        {},
+        {},
+        {}
+      ]
+    }
+  ],
+  "porches": [
+    {
+      "id": "entry-stoop",
+      "level": "main",
+      "floor": 0,
+      "polygon": [
+        [
+          20.6,
+          -4.2
+        ],
+        [
+          24.35,
+          -4.2
+        ],
+        [
+          24.35,
+          -3
+        ],
+        [
+          20.6,
+          -3
+        ]
+      ],
+      "columns": [],
+      "stairs": [
+        {
+          "at": [
+            22.475,
+            -4.2
+          ],
+          "width_ft": 3.75,
+          "riser_in": 8,
+          "tread_in": 12,
+          "materials": {
+            "tread": {
+              "id": "patio_concrete",
+              "color": "#a49e91"
+            },
+            "riser": {
+              "id": "patio_concrete",
+              "color": "#a49e91"
+            }
+          }
+        }
+      ],
+      "materials": {
+        "floor": {
+          "id": "patio_concrete",
+          "color": "#a49e91"
+        }
+      },
+      "foundation": {
+        "type": "solid",
+        "lip_in": 0,
+        "materials": {
+          "solid": {
+            "id": "patio_concrete",
+            "color": "#a49e91"
+          }
+        }
+      }
+    }
+  ],
+  "chimneys": [
+    {
+      "id": "left-chimney",
+      "at": [
+        -0.875,
+        9.35
+      ],
+      "size_ft": [
+        1.75,
+        3.5
+      ],
+      "top_ft": 2.8,
+      "height": 30.25,
+      "material": {
+        "id": "brick_red",
+        "color": "#7d4a3c"
+      }
+    }
+  ],
+  "foundation": {
+    "mode": "fixed",
+    "offset_ft": 0,
+    "thickness_ft": 1.75,
+    "materials": {
+      "slab": {
+        "id": "painted_trim",
+        "color": "#85817a"
+      }
+    }
+  },
+  "accents": [
+    "#3c434b",
+    "#a49e91",
+    "#85817a"
+  ],
+  "estimates": [
+    "Rear wing depth from the map outline; its height and roof are estimated.",
+    "All side, rear and side-gable openings are hand-authored estimates.",
+    "Entry stoop and straight steps simplified from the two photographed steps; entry projection good to 1.5 ft.",
+    "The foot of the attic window and the left edge of the picture window are behind a tree."
+  ],
+  "omissions": [
+    "Shallow brick arch over the door, its half-foot set-back, and the small peak vent.",
+    "Long shingle courses of about 1.5 ft are drawn as smooth lap siding.",
+    "The front eave of the main roof is flush; the photo shows about 1 ft. A main roof reaching over the entry removes the entry roof below it and opens the brick side walls.",
+    "The cross gable ends at the entry wall, x 19, not the measured 19.75; its left edge is squared to the corner, so its ridge and the attic window stand at 9.5, not 10.1."
+  ]
+}

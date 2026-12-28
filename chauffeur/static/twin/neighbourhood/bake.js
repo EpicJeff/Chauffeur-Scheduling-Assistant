@@ -91,20 +91,17 @@ function gableWindowIds(building) {
     const w=walls.get(o.wall);
     const l=levels.get(w?.level);
     if(!l?.outline?.length)return false;
-    const winding=Math.sign(l.outline.reduce((area,p,i)=>{
-      const q=l.outline[(i+1)%l.outline.length];
-      return area+p[0]*q[1]-p[1]*q[0];
-    },0));
     return building.roof?.sections?.some(s=>{
-      if(!['gable','hip'].includes(s.kind)||l.elevation+o.head<=s.plate)return false;
+      if(s.level!==w.level||!['gable','hip'].includes(s.kind)||l.elevation+o.head<=s.plate)return false;
       const ridge=s.ridge??'x',axis=ridge==='x'?0:1,along=1-axis;
       if(Math.min(w.from[along],w.to[along])>=s.rect[along+2]||
          Math.max(w.from[along],w.to[along])<=s.rect[along])return false;
-      // A wall can share the rake's station and face away from that roof.
-      const end=Number((w.to[along]-w.from[along])*winding*(axis===0?1:-1)>0);
-      const station=s.rect[axis+2*end];
-      return endKind(s,ridge+end)==='gable'&&Math.abs(w.from[axis]-station)<.001&&
-        Math.abs(w.to[axis]-station)<.001;
+      // Reversed wall carriers still belong to the end at their station.
+      return [0,1].some(end=>{
+        const station=s.rect[axis+2*end];
+        return endKind(s,ridge+end)==='gable'&&Math.abs(w.from[axis]-station)<.001&&
+          Math.abs(w.to[axis]-station)<.001;
+      });
     });
   }).map(o=>`${building.id}:${o.id}`);
 }

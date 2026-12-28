@@ -430,6 +430,15 @@ test('elastic validation and runtime reject inversion',()=>{
  assert.ok(t.templateProblems(e).includes('elastic.x'));
  for(const dx of [-8,-8.1])assert.throws(()=>t.stretchPlan(e.plan,e,[dx,0]),/invert|collapse/i);
 });
+test('street slab reader rejects malformed finishes',()=>{
+ for(const street_slab of [false,{},'painted_trim',{id:'brick_red',color:'#85817a'},
+  {id:'painted_trim'},{id:'painted_trim',color:'#bad'}]){
+  assert.ok(t.templateProblems({...T.rect,street_slab}).includes('street_slab'));
+ }
+ const valid=structuredClone(T.rect);valid.plan.buildings[0].foundation={mode:'fixed',offset_ft:0,thickness_ft:1};
+ valid.street_slab={id:'painted_trim',color:'#85817a'};
+ assert.ok(!t.templateProblems(valid).includes('street_slab'));
+});
 test('direct elastic axis map rejects collapsed and inverted zones',()=>{
  for(const delta of [-8,-8.1])assert.throws(()=>t.stretchValue(0,[[-4,4]],delta),/invert|collapse/i);
  assert.ok(Number.isFinite(t.stretchValue(0,[[-4,4]],-7.999)));
@@ -610,6 +619,24 @@ def trace_accents_regression():
     from tools.neighbourhood_template import compile_trace
 
     directory = ROOT / 'static/twin/neighbourhood/templates'
+    slab_trace = json.loads((directory / 'neo_traditional_a.trace.json').read_text(encoding='utf-8'))
+    for bad in (False, {}, 'painted_trim', {'id': 'brick_red', 'color': '#85817a'},
+                {'id': 'painted_trim'}, {'id': 'painted_trim', 'color': '#bad'},
+                {'id': 'painted_trim', 'color': '#123456'}):
+        try:
+            compile_trace(dict(slab_trace, street_slab=bad))
+        except ValueError as error:
+            assert 'street slab' in str(error).lower(), error
+        else:
+            raise AssertionError(f'invalid street_slab accepted: {bad!r}')
+    conflict = dict(slab_trace, foundation={**slab_trace['foundation'],
+                    'materials': {'slab': {'id': 'painted_trim', 'color': '#85817a'}}})
+    try:
+        compile_trace(conflict)
+    except ValueError as error:
+        assert 'street_slab conflicts' in str(error), error
+    else:
+        raise AssertionError('street_slab silently overrides authored slab')
     trace = json.loads((directory / 'suburban_garage_c.trace.json').read_text(encoding='utf-8'))
     trace.pop('accents', None)
     plain = compile_trace(trace)
