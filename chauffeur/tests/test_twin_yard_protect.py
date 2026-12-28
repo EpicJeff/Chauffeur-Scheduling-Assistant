@@ -298,7 +298,9 @@ def scenario_first_build_and_lot_then_buildings_match_main():
     for part in ('lot', 'house', 'shed'):
         chain._follow(tb.start({'part': part}, reader=chain.ThreadReader(), inline=True))
         counts.append(len(ts.current()['site']['planting']))
-    check(counts == [61, 49, 22], ('I7 successive builds table', counts))
+    # The accepted survey axes now keep the fitted house square (b8ddf05a2),
+    # so two more generated plants fall in its footprint and are left out.
+    check(counts == [61, 47, 22], ('I7 successive builds table', counts))
     final = [len(ts.current()['site'][n]) for n in ('planting', 'beds', 'edges')]
     # On this repository's standard fixture main has 13 generated edges plus
     # its retained read edge. Verified by replaying HEAD's build source.

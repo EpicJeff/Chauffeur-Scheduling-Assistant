@@ -137,11 +137,15 @@ def _roof(house):
 def _run(reader):
     """One inline build of the Main house; it must finish without a pause."""
     _main_house()
-    def derived(blocks, observations, evidence, choices):
+    def derived(blocks, observations, evidence, choices, measurements=None):
         sections = copy.deepcopy(reader.draft['building'].get('roof', {}).get('sections', []))
         changes = {c['id']: c for c in reader.roof_answer.get('changes', [])}
         return [{**section, **changes.get(section['id'], {})} for section in sections], []
-    with patch.object(tb.twin_roof_derive, 'derive_roof', side_effect=derived):
+    # These deliberately inconsistent sections are not block-derived carriers.
+    # The wing estimator also calls derive_roof, but needs its real block
+    # metadata. Keep that form decision out of this warning-only fixture.
+    with patch.object(tb.twin_roof_derive, 'derive_roof', side_effect=derived), \
+            patch.object(tb, '_estimated_roof_spans', return_value=[]):
         b = tb.start({'part': 'house'}, reader=reader, inline=True)
     reader.build = b
 

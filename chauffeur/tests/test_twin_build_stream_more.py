@@ -369,7 +369,9 @@ def _rejected_reply():
     for wall in shifted['building']['walls']:
         wall['from'] = [wall['from'][0] + 100, wall['from'][1]]
         wall['to'] = [wall['to'][0] + 100, wall['to'][1]]
-    return shifted, json.dumps(shifted) + ' Here is the house you asked for.'
+    # Prose around one object is accepted by the lenient draft decoder. A
+    # second, unfinished object is still invalid and must reset the stream.
+    return shifted, json.dumps(shifted) + ' {"building":'
 
 
 def test_final_M8_a_parse_retry_streams_its_own_pieces():

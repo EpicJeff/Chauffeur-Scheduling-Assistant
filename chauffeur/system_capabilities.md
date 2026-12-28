@@ -1,8 +1,8 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1245 (2026-12-28).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1246 (2026-12-28).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
-**v2.499.1245 (2026-12-28, node tests in the template-set, wall-coverage, roof-drainage, coplanar, gable-detail, template-geometry, bake, types and yards gates; manager look in Chrome on the demo street at both houses beside their photos, High only; NOT device-verified): a folk farmhouse and a brick foursquare traced from real houses.**
+**v2.499.1246 (2026-12-28, node tests in the template-set, wall-coverage, roof-drainage, coplanar, gable-detail, template-geometry, bake, types and yards gates; manager look in Chrome on the demo street at both houses beside their photos, High only; NOT device-verified): a folk farmhouse and a brick foursquare traced from real houses.**
 
 - **`farmhouse_a`** (about 10,000 triangles): a tall front-gabled block with its ground-floor corners cut away at an angle under the overhanging upper storey, a side wing whose roof sweeps down over the entry porch, a small gable on the right side and a one-storey rear wing. Width fixed at 23 ft; depth stretches up to 15.7 percent, in the rear wing only.
 - **`foursquare_a`** (about 18,500 triangles): two storeys of buff brick under an 8 in 12 hip roof, a hipped front dormer, a full-width porch with seven columns and a concrete base, a shallow side bay under the main eave and a brick chimney. Width fixed at 36.7 ft; depth stretches up to 13.6 percent, at the rear only. Lots too small for either keep the procedural house of that style.
@@ -11,6 +11,11 @@
 - **Left out, foursquare:** round columns on boxed pedestals (drawn square, down to the deck), the arched heads of the two tall upper windows, the stone trim between the windows and the brackets under the eaves. The curved side bow is an angled bay 1.7 ft deep, and the porch eaves stop at the side walls.
 - **Foundations in the street bake.** A traced house's foundation in a material the street has no slot for, such as red brick, is kept in the foundation slot. It was dropped before. The household's own bake is unchanged.
 - **Shrubs** also look 2.5 ft past each end of their wall for windows, so none grazes a window just round a wall break.
+
+**v2.499.1245 (2026-12-28, Python tests on invented houses, NOT device-verified): eight generator test scripts match the generator again.** The generator itself does not change.
+
+- **Tests.** The scripts had fallen behind releases v2.499.1192 to v2.499.1242 and failed. New cases cover doors across the seam of two drawn walls, a wall end that is short by under 1 ft, the same room read settled again, walls and doors a person moved, and resuming a complete saved build, which pays for no read, also when a photo read found nothing.
+- **Known limits of the room read, now written down.** A read that runs past the floor edge is refused as a whole. On a first build the drawn wall and its doors stay, but a part of the read that was longer than the drawing is lost, and new doors in that read are flagged to be placed again. On a later build or re-read, an inside wall without doors can be lost, with only the refused read left as a ghost and no flag. When the wall end that door positions are measured from is joined to another wall, the doors move with it by the same distance (0.05 ft in the test, up to 0.95 ft measured); joining the other end does not move them. A door right at an end that is pulled in can stop fitting and is then flagged; on a later read it can be removed with only a note in the build log.
 
 **v2.499.1244 (2026-12-28, Python, node and jsdom tests, checked on the demo app in Chrome on phone and wall sizes, light and dark; the cost on the Pi panel is unmeasured, NOT device-verified): everyone dresses their own Argyle, and the household's Argyle is live on the wall.**
 
