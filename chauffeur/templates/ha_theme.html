@@ -441,6 +441,7 @@
         /* Collapsed by default on a panel — see #panel-chat-orb below. */
         opacity: 0;
         visibility: hidden;
+        pointer-events: none;
         transform: translate(-50%, 0) scale(0.55);
         transform-origin: 50% 100%;
         transition: opacity .22s ease, transform .26s cubic-bezier(.2, .8, .3, 1), visibility .22s;
@@ -449,6 +450,7 @@
     html[data-panel] #chat-overlay-container.panel-chat-open {
         opacity: 1;
         visibility: visible;
+        pointer-events: auto;
         transform: translate(-50%, 0) scale(1);
     }
 
@@ -468,6 +470,29 @@
         bottom: calc(var(--panel-shelf-h) + 1rem);
         z-index: 80;
         transition: opacity .18s ease, transform .18s ease, visibility .18s;
+    }
+
+    /* Wall character (Drop): same centre line above the shelf, tap area at least
+       as large as the orb (3.6rem ~= 68px vs 3.25rem ~= 62px), feet cleanly above
+       the shelf icons while staying clear of board cards and tall hats unclipped. */
+    #panel-chat-orb.argyle-char-owned {
+        --argyle-orb-size: 3.6rem;
+        bottom: calc(var(--panel-shelf-h) + 0.55rem);
+    }
+
+    /* Smaller wall displays (e.g. 1280 x 800): keep tap area at least the old
+       orb's 62px while sizing the character stage tighter and resting closer to
+       the shelf on the centre line so board text (Chore points names, calendar
+       dates) stays clear even with a tall hat. */
+    @media (max-width: 1366px), (max-height: 860px) {
+        #panel-chat-orb.argyle-char-owned {
+            --argyle-orb-size: 62px;
+            bottom: calc(var(--panel-shelf-h) + 0.05rem);
+        }
+        #panel-chat-orb.argyle-char-owned .argyle-char-stage {
+            width: 148%;
+            height: 148%;
+        }
     }
 
     /* The collapse keeps the centring transform, or the orb would jump to the

@@ -1,3 +1,4 @@
+from services import argyle_look
 from services import access, app_cards, built_cards, rich_parts
 import json
 import logging
@@ -1495,17 +1496,62 @@ def music(action='', query='', room='', player='', media_type='', mode='', level
                             proven=proven, device_id=device_id)
 
 
+def look(action='show', scope='me', acting_member=None, source='',
+         focus_key=None, spoken=False, voice_context=None, **changes):
+    # The chat router adds these named context arguments; `changes` holds look fields only.
+    from services import access, argyle_look as looks, storage
+    if not acting_member or access.is_house(acting_member):
+        return {'status': 'error', 'message': 'Sign in or use a recognised voice to choose my look.'}
+    if scope not in ('me', 'household'):
+        return {'status': 'error', 'message': 'Choose your own Argyle or the household Argyle.'}
+    if scope == 'household' and acting_member.get('role') != 'parent':
+        return {'status': 'error', 'message': 'Only a parent can manage the household look.'}
+    if action not in ('set', 'show', 'reset'):
+        return {'status': 'error', 'message': 'Ask to see, change or reset the look.'}
+    member = storage.get_member(acting_member['id'])
+    current = looks.for_member(None if scope == 'household' else member)
+    before = current
+    try:
+        if action != 'show':
+            current = looks.merge(current, changes) if action == 'set' else None
+            if action != 'set' or current != before:
+                if scope == 'household':
+                    looks.set_household(current)
+                else:
+                    looks.set_own(acting_member['id'], current)
+        member = storage.get_member(acting_member['id'])
+        current = looks.for_member(None if scope == 'household' else member)
+        owner = 'Your own' if scope == 'me' and looks.own(member) is not None else 'The household'
+        message = owner + ' Argyle wears ' + looks.description(current) + '.'
+        if action == 'set':
+            message = looks.change_description(before, current, 'Your' if scope == 'me' else 'The household')
+        elif action == 'reset':
+            message = "Your Argyle is back to the household's look." if scope == 'me' else 'The household Argyle is back to its usual look.'
+        return {'status': 'success', 'message': message,
+                'look_key': looks.key(current)}
+    except ValueError as exc:
+        return {'status': 'error', 'message': str(exc)}
+
+
+def handle_look(args: dict, actor=None):
+    from services.argyle_look import schema
+    context_keys = {'acting_member', 'focus_key', 'actor', 'mission_id', 'proven', 'at_panel', 'device_id', 'source', 'voice_context', 'spoken', 'actor_provenance'}
+    if args.get('action') == 'set' and set(args) - set(schema()['parameters']['properties']) - context_keys:
+        return {'status': 'error', 'message': 'Choose a recognised look field.'}
+    return look(**{k: v for k, v in args.items() if k in schema()['parameters']['properties']}, acting_member=actor)
+
+
 def style(action='set', scope='me', style='', custom='', acting_member=None, source='') -> dict:
     """Change the caller's speaking style, or a parent's explicit household default."""
     from services import access, argyle_style, storage
     if not acting_member or access.is_house(acting_member):
         return {'status': 'error', 'message': 'Sign in or use a recognised voice to choose how I talk.'}
     if scope not in ('me', 'household'):
-        return {'status': 'error', 'message': 'Choose scope me or household.'}
+        return {'status': 'error', 'message': 'Choose your own Argyle or the household Argyle.'}
     if scope == 'household' and acting_member.get('role') != 'parent':
         return {'status': 'error', 'message': 'Only a parent can manage the household style.'}
     if action not in ('set', 'show', 'reset'):
-        return {'status': 'error', 'message': 'Choose action set, show or reset.'}
+        return {'status': 'error', 'message': 'Ask to see, change or reset the style.'}
     try:
         if action != 'show':
             if scope == 'household':
@@ -5911,6 +5957,9 @@ def get_available_tools() -> List[Dict]:
                 },
                 "required": ["kind", "what_was_missing"]
             }
+        },
+        {
+            **argyle_look.schema(),
         },
         {
             "name": "style",
@@ -11198,6 +11247,7 @@ TOOL_HANDLERS = {
     'house': handle_house,
     'memory': handle_memory,
     'style': handle_style,
+    'look': handle_look,
     'report_gap': handle_report_gap,
     'music': handle_music,
     "answer_occasion_question": handle_answer_occasion_question,

@@ -1112,6 +1112,11 @@
         const name = (me && me.name) || 'Your';
         const btn = q('.ah-avatar-btn');
         if (btn) btn.setAttribute('aria-label', me && me.name ? `${me.name}'s profile` : 'Your profile');
+        const dressBtn = q('.ah-dress-btn');
+        if (dressBtn) {
+            const allowed = window.ArgyleCharacter?.canEditLook?.() !== false && !!currentId();
+            dressBtn.hidden = !allowed;
+        }
         const av = q('.ah-avatar');
         if (av) {
             if (me && me.image) {
@@ -2556,7 +2561,10 @@
             repaintingReply = false;
             if (msg.argyle_pending_question) answerWaiting = {kind: 'question', id: msg.id};
             syncOrbs();
-            if (!sameReply) react(msg.argyle_outcome, msg.id);
+            if (!sameReply) {
+                react(msg.argyle_outcome, msg.id);
+                window.ArgyleCharacter?.onChatReply?.(msg);
+            }
             const refreshKey = msg.id + '|' + cardJson;
             if (!refreshedReplies.has(refreshKey)) {
                 refreshedReplies.add(refreshKey);
@@ -2819,6 +2827,12 @@
         root.innerHTML = '<div class="ah-listen-glow" hidden aria-hidden="true"></div>'
             + '<div class="ah-topbar">'
             + '<span class="ah-date" hidden></span>'
+            + '<button type="button" class="ah-dress-btn" aria-label="Dress your Argyle" title="Your Argyle" hidden>'
+            + '<span class="ah-dress-icon" aria-hidden="true">'
+            + '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+            + '<path d="M12 3c3.5 0 6.5 2.7 6.5 6.4 0 2.9-2.2 4.6-4.2 4.6h-1.1c-.9 0-1.5.7-1.5 1.5 0 .4.1.8.4 1.1.3.3.5.7.5 1.2 0 .9-.7 1.7-1.6 1.7C6.8 19.5 3.5 16 3.5 11.4 3.5 6.8 7.3 3 12 3Z"/>'
+            + '<circle cx="8" cy="10.2" r="1"/><circle cx="11" cy="7.4" r="1"/><circle cx="14.5" cy="7.8" r="1"/>'
+            + '</svg></span></button>'
             + '<button type="button" class="ah-avatar-btn" aria-label="Your profile"><span class="ah-avatar"></span></button>'
             + '</div>'
             + '<main class="ah-main ah-view-greeting">'
@@ -2936,6 +2950,10 @@
         q('.ah-avatar-btn').addEventListener('click', () => {
             if (typeof window.pwaOpenProfile === 'function') window.pwaOpenProfile();
         });
+        q('.ah-dress-btn').addEventListener('click', () => {
+            if (typeof window.pwaOpenArgyleEditor === 'function') window.pwaOpenArgyleEditor();
+        });
+        window.ArgyleCharacter?.onLookChange?.(() => syncHeader());
 
         q('.ah-composer').addEventListener('submit', event => {
             event.preventDefault();
@@ -3209,6 +3227,7 @@
         if (popBound) return;
         popBound = true;
         window.addEventListener('popstate', event => {
+            if (window.ArgyleEditor?.isHandlingPop?.()) return;
             if (pendingSheetBack > 0) {
                 pendingSheetBack--;
                 return;

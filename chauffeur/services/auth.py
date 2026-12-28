@@ -260,6 +260,7 @@ RULES = [
     # NOTE: the admin PAGES are public shells; their DATA is parent-gated
     # above and below. See the shell-vs-data note in the wall section.
     (ANY, '/config', ANYONE, None),
+    (ANY, '/people', ANYONE, None),
     (ANY, '/dashboard', ANYONE, None),
     (ANY, '/dashboard_v2', ANYONE, None),
     (ANY, '/settings', ANYONE, None),
@@ -423,6 +424,11 @@ RULES = [
     (ANY, '/api/argyle/memories', PARENTS, None),
     (ANY, '/api/argyle/memories/*', PARENTS, None),
     # First match wins: personal style must precede the parent wildcard.
+    (ANY, '/api/argyle/look/me', SIGNED_IN, None),
+    ('POST', '/api/argyle/look/pictures', SIGNED_IN, None),
+    ('GET', '/api/argyle/look/pictures/*', WALL, None),
+    ('GET', '/api/argyle/look', WALL, None),
+    ('POST', '/api/argyle/look', PARENTS, None),
     (ANY, '/api/argyle/style/me', SIGNED_IN, None),
     (ANY, '/api/argyle/style', PARENTS, None),
     (ANY, '/api/argyle/style/*', PARENTS, None),

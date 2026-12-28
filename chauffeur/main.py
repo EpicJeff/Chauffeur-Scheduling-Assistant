@@ -1479,7 +1479,7 @@ USAGE_PAGE_SLUGS = {
     '/home': 'home', '/board/{slug}': 'board', '/app': 'app',
     '/account/set-password': 'account', '/config': 'config', '/calendar': 'calendar',
     '/moments': 'moments', '/moment': 'moment', '/errands': 'errands',
-    '/occasions': 'occasions', '/settings': 'settings', '/mind': 'mind',
+    '/people': 'people', '/occasions': 'occasions', '/settings': 'settings', '/mind': 'mind',
     '/rhythms': 'rhythms', '/school': 'school', '/drive_setup': 'drive-setup',
     '/work': 'work', '/missions': 'missions', '/study': 'study', '/kitchen': 'kitchen',
     '/house/twin': 'house', '/house/editor': 'house-editor',
@@ -1561,6 +1561,10 @@ async def slow_request_logger(request, call_next):
 @app.middleware("http")
 async def add_no_cache_headers(request: Request, call_next):
     response = await call_next(request)
+    if (re.fullmatch(r'/api/argyle/look/pictures/(?:h-)?[0-9a-f]{16}/[a-z_]+\.webp', request.url.path)
+            and response.status_code == 200
+            and response.headers.get('Cache-Control') == 'private, max-age=31536000, immutable'):
+        return response
     if (re.fullmatch(r'/api/projects/[^/]+/boards/[^/]+/image/lk_[0-9a-f]{10}', request.url.path)
             and response.status_code == 200
             and response.headers.get('Cache-Control') == 'private, max-age=86400'):
@@ -2134,6 +2138,14 @@ def config(request: Request):
     gemini_models = list(dict.fromkeys(_mp.DEFAULT_POOLS['lite'] + _mp.DEFAULT_POOLS['flash']))
     return templates.TemplateResponse(request=request, name="config.html",
                                       context={'gemini_model_options': gemini_models})
+
+
+@app.get('/people')
+def people(request: Request):
+    from services import model_pools
+    models = list(dict.fromkeys(model_pools.DEFAULT_POOLS['lite'] + model_pools.DEFAULT_POOLS['flash']))
+    return templates.TemplateResponse(request=request, name='people.html',
+                                      context={'gemini_model_options': models})
 
 @app.get("/calendar", response_class=HTMLResponse)
 def calendar_view(request: Request):
@@ -4165,13 +4177,14 @@ def delete_driver(doc_id: int, background_tasks: BackgroundTasks):
 # --- SSE Stream API ---
 @app.get("/api/stream")
 async def stream_events():
-    from services import argyle_waiting
+    from services import argyle_waiting, argyle_look
 
     async def event_generator():
         last_seen = LAST_UPDATE_TIME
         last_twin_seen = LAST_TWIN_TIME
         last_profile_seen = LAST_PROFILE_TIME
         last_waiting_seen = argyle_waiting.LAST_WAITING_AT
+        last_look_seen = argyle_look.LOOK_REVISION
         last_ping = time.time()
         try:
             # Hello first: the boot id lets a panel notice a server restart on
@@ -4181,6 +4194,10 @@ async def stream_events():
             while True:
                 await asyncio.sleep(1)
                 now = time.time()
+                if argyle_look.LOOK_REVISION != last_look_seen:
+                    last_look_seen = argyle_look.LOOK_REVISION
+                    yield "data: look\n\n"
+                    last_ping = now
                 if LAST_TWIN_TIME > last_twin_seen:
                     last_twin_seen = LAST_TWIN_TIME
                     yield "data: twin\n\n"
@@ -13017,6 +13034,7 @@ def update_member_endpoint(member_id: str, updates: dict, background_tasks: Back
     # endpoints — never via blind PUT.
     for field in ('id', 'doc_id', 'driver', 'passenger', 'pin_hash', 'pin_salt', 'pin_length', 'has_pin', 'pin'):
         updates.pop(field, None)
+    updates.pop('argyle_look', None)
     updates.pop('school_grade_year', None)
     updates.pop('school_grade_current', None)
     previous = storage.get_member(member_id) or {}
@@ -23258,8 +23276,13 @@ def download_db():
     data_dir = "/data" if os.path.exists("/data") else "data"
     
     zip_buffer = io.BytesIO()
+    from services import argyle_look
+    look_files = argyle_look.backup_pictures()
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
+        for name, data in look_files:
+            zip_file.writestr(name, data)
         for root, dirs, files in os.walk(data_dir):
+            dirs[:] = [d for d in dirs if d != 'argyle_looks' and not d.startswith('.save-')]
             for file in files:
                 # WAL sidecars are meaningless without a matching main file
                 if file.endswith(('-wal', '-shm')) or file.endswith('.migrating'):
@@ -24155,6 +24178,97 @@ def _argyle_style_member(request: Request):
     return member
 
 
+# Personal looks use the same token identity as personal speaking styles.
+def _look_household():
+    from services import argyle_look as looks
+    look = looks.for_member(None)
+    k = looks.key(look)
+    return {'look': look, 'key': k, 'picture_key': 'h-' + k, 'pictures': looks.pictures(k, household=True), 'chosen': looks.household() is not None, 'description': looks.description(look)}
+
+
+@app.get('/api/argyle/look/me')
+def argyle_look_me_get(request: Request):
+    from services import argyle_look as looks
+    member = _argyle_style_member(request)
+    look = looks.for_member(member)
+    k = looks.key(look)
+    household_pictures = looks.own(member) is None and looks.pictures(k, household=True)
+    return {'status': 'success', 'own': looks.own(member), 'look': look, 'key': k,
+            'picture_key': ('h-' if household_pictures else '') + k,
+            'pictures': household_pictures or looks.pictures(k), 'chosen': looks.own(member) is not None or looks.household() is not None,
+            'household': _look_household(), 'can_set_household': member.get('role') == 'parent'}
+
+
+@app.post('/api/argyle/look/me')
+def argyle_look_me_set(request: Request, body: dict = Body(default={})):
+    from services import argyle_look as looks
+    member = _argyle_style_member(request)
+    if 'look' not in body:
+        raise HTTPException(400, 'Include look, or null to reset.')
+    if body['look'] is not None and not isinstance(body['look'], dict):
+        raise HTTPException(400, 'Send a look as an object, or null to reset.')
+    looks.set_own(member['id'], body['look'])
+    return argyle_look_me_get(request)
+
+
+@app.get('/api/argyle/look')
+def argyle_look_get(request: Request):
+    return _look_household()
+
+
+@app.post('/api/argyle/look')
+def argyle_look_set(request: Request, body: dict = Body(default={})):
+    from services import argyle_look as looks
+    if 'look' in body and body['look'] is None:
+        _argyle_style_parent(request)
+    else:
+        member = _argyle_style_member(request)
+        if member.get('role') != 'parent':
+            raise HTTPException(403, 'A parent manages the household look.')
+    if 'look' not in body:
+        raise HTTPException(400, 'Include look, or null to reset.')
+    if body['look'] is not None and not isinstance(body['look'], dict):
+        raise HTTPException(400, 'Send a look as an object, or null to reset.')
+    looks.set_household(body['look'])
+    try:
+        return argyle_look_me_get(request)
+    except HTTPException as exc:
+        if body['look'] is not None or exc.status_code != 401:
+            raise
+        return {'status': 'success', 'household': _look_household()}
+
+
+@app.post('/api/argyle/look/pictures')
+def argyle_look_pictures_set(request: Request, body: dict = Body(default={})):
+    from services import argyle_look as looks
+    member = _argyle_style_member(request)
+    household = body.get('scope', 'me') == 'household'
+    if household and member.get('role') != 'parent':
+        raise HTTPException(403, 'A parent publishes household pictures.')
+    if body.get('key') != looks.key(looks.for_member(None) if household else looks.for_member(member)):
+        raise HTTPException(403, 'Save pictures for the current look.')
+    try:
+        looks.save_pictures(body['key'], body.get('pictures'), household=household, member_id=member['id'])
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    return {'status': 'success', 'pictures': True}
+
+
+@app.get('/api/argyle/look/pictures/{key}/{name}.webp')
+def argyle_look_picture(key: str, name: str, request: Request):
+    from services import argyle_look as looks
+    from fastapi.responses import FileResponse
+    try:
+        path = looks.picture_path(key[2:] if key.startswith('h-') else key, name, household=key.startswith('h-'))
+        if not path.is_file() or path.stat().st_size == 0:
+            raise ValueError('Missing picture')
+    except ValueError:
+        raise HTTPException(404, 'Picture not found', headers={'Cache-Control': 'no-store'})
+    return FileResponse(path, media_type='image/webp', headers={'Cache-Control': 'private, max-age=31536000, immutable'})
+
+
 @app.get("/api/argyle/style/me")
 def argyle_style_me_get(request: Request):
     from services import argyle_style
@@ -24343,6 +24457,7 @@ def update_settings(settings: Settings, background_tasks: BackgroundTasks):
     # stored values a client never sent — a blind replace here silently wiped
     # intake mailbox credentials on every config-page save.
     incoming = settings.model_dump(exclude_unset=True)
+    incoming.pop('argyle_look', None)
     incoming.pop('sketchfab_api_token', None)  # The dedicated token route is the only writer.
     incoming.pop('bake_runner_token_hash', None)  # Only the runner token routes may write this.
     incoming.pop('bake_runner_token_set', None)  # Read-only status, never a setting.

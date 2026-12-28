@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "default": {"tint": "#8866c6", "iris": "#8454f0", "finish": "clear", "eyes": "round", "hat": null, "glasses": null, "scarf": null},
+  "tints": [
+    {"id": "#8866c6", "label": "Lavender"}, {"id": "#4f8fd6", "label": "Sky"}, {"id": "#2fa79a", "label": "Lagoon"},
+    {"id": "#58a85f", "label": "Moss"}, {"id": "#d9a62e", "label": "Honey"}, {"id": "#e07f4f", "label": "Apricot"},
+    {"id": "#d65f86", "label": "Raspberry"}, {"id": "#7a8494", "label": "Smoke"}
+  ],
+  "irises": [
+    {"id": "#8454f0", "label": "Violet"}, {"id": "#2f7fd8", "label": "Blue"}, {"id": "#2f9e6b", "label": "Green"},
+    {"id": "#b9772a", "label": "Amber"}, {"id": "#7b4a2f", "label": "Brown"}, {"id": "#5d6b7c", "label": "Grey"}
+  ],
+  "finishes": [
+    {"id": "clear", "label": "Clear glass"}, {"id": "milky", "label": "Milky glass"}, {"id": "pearl", "label": "Pearl"}
+  ],
+  "eyes": [{"id": "round", "label": "Round"}, {"id": "almond", "label": "Almond"}],
+  "hats": [
+    {"id": "beanie", "label": "Beanie", "color": "#d65f5f"}, {"id": "cap", "label": "Cap", "color": "#3f6fb5"},
+    {"id": "sunhat", "label": "Sun hat", "color": "#e3c078"}, {"id": "party", "label": "Party hat", "color": "#e56fa8"},
+    {"id": "crown", "label": "Crown", "color": "#e2b23c"}, {"id": "wizard", "label": "Wizard hat", "color": "#4a4aa8"},
+    {"id": "flower", "label": "Flower", "color": "#f0a3bd"}, {"id": "headphones", "label": "Headphones", "color": "#3b4350"}
+  ],
+  "glasses": [
+    {"id": "round", "label": "Round", "color": "#3b3340"}, {"id": "square", "label": "Square", "color": "#7b4a2f"},
+    {"id": "sunglasses", "label": "Sunglasses", "color": "#23232b"}, {"id": "star", "label": "Star", "color": "#e2b23c"},
+    {"id": "heart", "label": "Heart", "color": "#d64f72"}
+  ],
+  "scarves": [
+    {"id": "knitted", "label": "Knitted scarf", "color": "#d9604c"}, {"id": "bandana", "label": "Bandana", "color": "#3f8f8a"},
+    {"id": "bowtie", "label": "Bow tie", "color": "#b8384f"}
+  ]
+}

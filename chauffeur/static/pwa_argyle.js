@@ -138,6 +138,7 @@ function pwaArgyleNewestReply(messages, afterId, argyleId) {
             }
         });
         window.addEventListener('popstate', event => {
+            if (window.ArgyleEditor?.isHandlingPop?.()) return;
             if (opened && event.state?.pwaOverlay !== 'argyle') close('back');
         });
     }
@@ -384,6 +385,7 @@ function pwaArgyleNewestReply(messages, afterId, argyleId) {
             const refreshKey = message.id + '|' + card;
             if (!refreshedReplies.has(refreshKey)) {
                 refreshedReplies.add(refreshKey);
+                window.ArgyleCharacter?.onChatReply?.(message);
                 window.refreshTodaySurfaces?.(true);
             }
         } catch (_) {

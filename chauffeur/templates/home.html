@@ -1866,7 +1866,14 @@
                     window.addEventListener('resize', () => this.measureFills());
 
                     this.load();
-                    setInterval(() => { if (!document.hidden) this.load(); }, 60000);
+                    setInterval(() => {
+                        if (!document.hidden) {
+                            this.load();
+                            if (window.ArgyleCharacter && typeof window.ArgyleCharacter.onWallRefresh === 'function') {
+                                window.ArgyleCharacter.onWallRefresh();
+                            }
+                        }
+                    }, 60000);
                     // A panel that was asleep or in a background tab should be
                     // right the instant it is looked at again, not up to a
                     // minute later.

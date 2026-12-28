@@ -1,0 +1,35 @@
+                    <section id="argyle-look" class="mb-6 bg-gray-900/50 rounded-xl border border-gray-700"
+                        x-data="{ argyle_look: null, problem: '', busy: false,
+                            base() { return window.chfBase || ''; },
+                            async load() {
+                                try { const r = await fetch(this.base() + 'api/argyle/look');
+                                    if (!r.ok) throw new Error('Could not load the household look.');
+                                    this.argyle_look = await r.json(); this.problem = ''; }
+                                catch (e) { this.problem = e.message; }
+                            },
+                            async reset() {
+                                if (this.busy) return;
+                                this.busy = true;
+                                try { if (!(await promptConfirm('Reset Argyle look?', 'The household will use the usual Argyle.', 'Reset', 'Keep'))) return;
+                                    const r = await fetch(this.base() + 'api/argyle/look', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({look: null})});
+                                    if (!r.ok) throw new Error('Could not reset the household look.');
+                                    await this.load(); }
+                                catch (e) { this.problem = e.message; }
+                                finally { this.busy = false; }
+                            } }" x-init="load()">
+                        <h3 class="px-4 py-3 font-semibold text-blue-200">How Argyle looks</h3>
+                        <div class="px-4 pb-4 space-y-3 text-sm">
+                            <p class="text-red-300 text-xs" role="alert" x-show="problem" x-text="problem"></p>
+                            <button type="button" x-show="problem" @click="load()" class="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs">Try again</button>
+                            <template x-if="argyle_look">
+                                <div class="space-y-3">
+                                    <p class="text-gray-400" x-text="argyle_look.description.charAt(0).toUpperCase() + argyle_look.description.slice(1) + '.'"></p>
+                                    <template x-if="argyle_look.pictures || !argyle_look.chosen">
+                                        <img :src="argyle_look.pictures ? window.chfAuthUrl(base() + 'api/argyle/look/pictures/' + argyle_look.picture_key + '/idle_dark.webp') : base() + 'static/argyle_stills/idle_dark.webp'" alt="Household Argyle" width="128" height="128">
+                                    </template>
+                                    <button type="button" x-show="argyle_look.chosen" :disabled="!!busy" @click="reset()" class="px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-sm">Reset to the usual Argyle</button>
+                                </div>
+                            </template>
+                            <p class="text-gray-400">The full dressing screen is in the phone app under Profile &amp; appearance.</p>
+                        </div>
+                    </section>

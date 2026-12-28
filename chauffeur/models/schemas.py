@@ -1569,6 +1569,7 @@ class Settings(BaseModel):
     # endpoint that already backs trip artwork. Empty = the built-in gradient.
     panel_background: str = ''
     panel_talk_greeting: str = 'How can I help?'
+    argyle_look: Optional[dict] = None
     argyle_style: str = 'warm'
     argyle_style_custom: str = ''
     panel_talk_glow: bool = True
