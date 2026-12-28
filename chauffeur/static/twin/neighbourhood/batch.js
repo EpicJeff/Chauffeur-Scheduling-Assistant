@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { accentTint, finishTint, houseGround, litWindows, watchTintReference } from './houses.js';
 
 const FT=.3048;
+const NEUTRAL_CONCRETE='#9d9991';
 // Count near-ring usage, then fold the rarest finish into its slot's most
 // common finish. Aliases only affect materials; instance colours and geometry
 // remain intact. Stable ties make expanding the library deterministic.
@@ -114,7 +115,8 @@ export function createTypeBatches({assign,records,height,materialFor,aliases=new
               new THREE.Vector3(f.scale[0]/FT,1/FT,f.scale[1]/FT));
             const geometryId=geometryIds.get(f.mirror),id=mesh.addInstance(geometryId);
             mesh.setMatrixAt(id,matrix);
-            const paletteKey=descriptor.slot==='roof'?'roof':descriptor.slot==='door'&&f.palette.door?'door':['trim','door','garage'].includes(descriptor.slot)?'trim':'wall';
+            const porchTrim=descriptor.slot==='porch'&&descriptor.id==='painted_trim'&&!descriptor.accent&&!descriptor.naturalFloor;
+            const paletteKey=descriptor.slot==='roof'?'roof':descriptor.slot==='door'&&f.palette.door?'door':['trim','door','garage'].includes(descriptor.slot)||porchTrim?'trim':'wall';
             const lit=lighting.get(house);
             if(glass){
               const mask=lit.reduce((mask,window,i)=>mask+(window+1)*128**i,0);
@@ -125,9 +127,11 @@ export function createTypeBatches({assign,records,height,materialFor,aliases=new
               mesh.setColorAt(id,new THREE.Color(1,1,1));
             }else{
               const paint=()=>{
+                const finish=descriptor.slot==='foundation'&&descriptor.id==='painted_trim'&&!entry.mapped
+                  ?NEUTRAL_CONCRETE:f.palette[paletteKey];
                 const rgb=descriptor.accent
                   ?accentTint(descriptor.accent,entry.colour,baked.slots[key].id,house,type.accentJitter??0,entry.materialTint)
-                  :finishTint(f.palette[paletteKey],entry.colour,descriptor.id,house,entry.mapped,entry.materialTint);
+                  :finishTint(finish,entry.colour,descriptor.id,house,entry.mapped,entry.materialTint,true);
                 mesh.setColorAt(id,new THREE.Color().fromArray(rgb));
               };
               paint();

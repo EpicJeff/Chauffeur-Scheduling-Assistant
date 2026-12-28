@@ -708,7 +708,7 @@ await check('authored roof and siding reach the finish in batches and far shells
   try{
    assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);
    const target=new THREE.Color(finish).toArray(),draws=v.counts().draws;
-   for(const [attached,expected] of [[false,target.map(c=>Math.max(.6,c))],[true,target]]){
+   for(const attached of [false,true]){
     for(const material of [wall,roof]){material.map=attached?map:null;material.dispatchEvent({type:'texturesattached'});}
     for(const [name,slot] of [['wall:'+cladding,'cladding'],['roof:'+roof_material,'roof']]){
      const shell=v.group.getObjectByName('neighbourhood-house-'+name);
@@ -718,7 +718,7 @@ await check('authored roof and siding reach the finish in batches and far shells
      const batch=v.group.children.find(o=>o.isBatchedMesh&&o.userData.slot===slot);
      const instance=batch.userData.instances.find(i=>i.house===d.houses[0].id);
      const near=batch.getColorAt(instance.id,new THREE.Color()).toArray();
-     for(const values of [far,near])values.forEach((value,i)=>{
+     for(const [values,expected] of [[far,attached?target:target.map(c=>Math.max(.6,c))],[near,target]])values.forEach((value,i)=>{
       const effective=value*(attached?.8:1);
       assert.ok(Math.abs(effective-expected[i])<=expected[i]*.02,[name,slot,finish,attached,effective,expected[i]].join(' '));
      });
@@ -916,10 +916,10 @@ await check('dense typed budgets measured at every candidate distance on high an
   const t=templates[i%5],[x,y]=h.local.origin;
   return {...h,outline:(t.plan.buildings[0].footprint||t.plan.buildings[0].levels[0].outline).map(([u,v])=>[x+u,y+v]),front:0};
  })};
- for(const variant of ['default','all24','suburban'])for(const tier of ['high','low']){
-  const candidate=variant==='suburban'?suburban:variant==='all24'?{...mixed,mix:libraryMix}:{...mixed,mix:libraryMix.slice(0,4)};
+ for(const variant of ['default','all25','suburban'])for(const tier of ['high','low']){
+  const candidate=variant==='suburban'?suburban:variant==='all25'?{...mixed,mix:libraryMix}:{...mixed,mix:libraryMix.slice(0,4)};
   const data=tier==='low'?{...candidate,houses:[...candidate.houses].sort((a,b)=>Math.hypot(...a.local.origin)-Math.hypot(...b.local.origin)).slice(0,180)}:candidate;
-  if(variant==='all24'){assert.equal(data.mix.length,24);assert.ok(data.mix.every(e=>e.weight===1));}
+  if(variant==='all25'){assert.equal(data.mix.length,25);assert.ok(data.mix.every(e=>e.weight===1));}
   let selected;globalThis.observeHouseTypes=(options,result)=>selected=result;
   const v=mount(data,{plan:lotPlan,tier,kit:input.kit});assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);
   delete globalThis.observeHouseTypes;

@@ -314,6 +314,15 @@ Garage bays are dropped: no grown parts. Each lot takes the best-fitting plan (d
 ### Task 57: farmhouse and foursquare houses (Codex)
 - Templates `farmhouse_a` (1895: upright front gable over cut-away corners, side wing sweeping down over the entry porch) and `foursquare_a` (1900: brick cube, hip roof with a hipped dormer, full-width front porch). Same tests and landing as task 55.
 
+### Task 62: transitional houses (Codex)
+- New kit `transitional` (25th style). Templates `transitional_a` (2021: side gable crossed by a tall front gable, full-width hipped porch) and `transitional_d` (2025: three stepped low-hip bays, stone porch piers, front garage). Tests as task 55, plus the kit roster and a distinct massing. The manager makes the thumbnail, captures, capabilities and landing.
+
+### Task 63: modern prairie houses (Codex)
+- New kit `modern_prairie`. Template from `modern_prairie_1` (2022, Denver); the two Arizona sources read as hipped ranches and are judged again first. Same tests and landing.
+
+### Task 64: saltbox house (Codex)
+- Template for the existing `saltbox` kit, from the DOE Devens 2012 house. Needs an open-licence outline first.
+
 ## Revision 8 (owner, 2026-12-27): woods and plants first
 
 Design: revision 8 of `twin-neighbourhood.md`, approved by the owner in the chat. Order: 58, 59, 60, then 56, 57 and the other library houses, 61, 39, 31 to 33. Task 15 is replaced by 58 to 61.

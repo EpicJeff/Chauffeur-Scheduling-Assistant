@@ -1754,6 +1754,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       if (!keep.has(m) && !attached.has(m)) m.dispose();
   }});
   yield partial;
+  const directMaterialSlot = materialSlot;
   for (const b of plan.buildings || []) {
     const buildingStart = timing ? performance.now() : 0;
     const buildingMaterials = detail?.materials || 0, buildingBatch = detail?.batch || 0;
@@ -1761,6 +1762,15 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     const resolveFinish = options => resolveSurfaceMaterial(plan, { building: b, kit, preserveAccent: tracedStreet, ...options });
     const surfaceRef = (role, level = null, ref = null, extra = {}) =>
       resolveFinish({ role, level, ref, ...extra }).ref;
+    const materialSlot = (ref, role, ...args) => {
+      const finish = directMaterialSlot(ref, role, ...args);
+      // Direct feature slots share the traced street's accent path. Keep the
+      // legacy receiving role (kit aliases may resolve to trim), so extraction
+      // retains the same parts and slots. Household and unlisted refs stay on
+      // the ordinary path, with the exact same material/cache ownership.
+      return tracedStreet && ref?.accent === true && typeof ref.color === 'string'
+        ? mat(finish.userData.materialRole || finish.name || role, null, ref) : finish;
+    };
     const mat = (role, level = null, override = null, extra = {}) => material(() => {
       const ref = surfaceRef(role, level, override, extra);
       // UVs belong to the geometry; neither the cache nor a shared material

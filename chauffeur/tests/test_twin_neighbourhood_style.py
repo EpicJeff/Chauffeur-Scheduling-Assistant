@@ -114,7 +114,7 @@ class StyleTests(unittest.TestCase):
 
     def test_kit_catalogue_and_prompt(self):
         rows=style.kit_catalogue()
-        self.assertEqual(len(rows),24)
+        self.assertEqual(len(rows),25)
         self.assertEqual([r['id'] for r in rows],json.loads((Path(style.__file__).parents[1]/'static/twin/neighbourhood/kits/index.json').read_text())['kits'])
         self.assertTrue(all(set(r)=={'id','name','era','notes'} for r in rows))
         style.read_style('catalogue',[self.png],['front'])
@@ -144,7 +144,7 @@ class StyleTests(unittest.TestCase):
 
     def test_catalogue_accepts_kit_v2_and_rejects_unknown_versions(self):
         with patch.object(style,'_catalogue_cache',None):
-            self.assertEqual(len(style.kit_catalogue()),24,'shipped v2 library is listed')
+            self.assertEqual(len(style.kit_catalogue()),25,'shipped v2 library is listed')
         with tempfile.TemporaryDirectory(prefix='kit_versions_') as directory:
             root=Path(directory)
             (root/'index.json').write_text(json.dumps({'version':1,'kits':['a','b','c']}))

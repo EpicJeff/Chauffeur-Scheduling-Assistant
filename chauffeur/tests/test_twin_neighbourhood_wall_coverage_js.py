@@ -652,7 +652,7 @@ const expectedCoverage={
  tudor_revival:[1,15,0],minimal_traditional:[0,15,0],mid_century:[2,16,2],
  contemporary_farmhouse:[3,15,0],farmhouse:[1,16,0],neo_traditional:[4,14,1],
  suburban_1990s:[5,15,1],spanish_revival:[0,16,0],prairie:[0,15,0],
- shingle_cottage:[1,16,1],modern_box:[2,15,0],pueblo:[0,15,0],
+ shingle_cottage:[1,16,1],modern_box:[2,15,0],pueblo:[0,15,0],transitional:[2,15,1],
 };
 // Keep a representative of each kit in the default sweep. Pin the seven
 // porch regressions and the three procedural cases with repaired gables.
@@ -721,8 +721,8 @@ for(const [kitId,kit] of kits) {
  }
 }
 
-// Foursquare and farmhouse add three fits each and one demo lot: 218 + 7; procedural cases stay.
-assert.equal(cases.length,input.full?566:225,'wall probe case count');
+// Transitional adds six authored fits, one fitted demo, and five procedural probes:225+12 (full566+26).
+assert.equal(cases.length,input.full?592:237,'wall probe case count');
 console.log('STREET_WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
 for(const [i,{type,kitId,label,caseId}] of cases.entries()) {
  if(i%input.shards!==input.shard)continue;
@@ -740,6 +740,11 @@ def main():
     code, rows = run_wall_shards(DRIVER, dict(root=ROOT.as_posix(), kit=template_kit(),
                                  demo=neighbourhood_demo('plan'), demoPlan=demo_plan(), full=args.full),
                                  'STREET_WALL_CASES ', 'STREET_WALL_RAYS ', 1800 if args.full else 900, count=6)
+    transitional = [row for row in rows if row['kitId'] == 'transitional']
+    assert len(transitional) == (26 if args.full else 12), 'Transitional contribution in full/default run'
+    print('TRANSITIONAL_WALL_CONTRIBUTION', transitional)
+    assert all(row[key] == 0 for row in transitional for key in ('missedWall', 'missedGable', 'missedBand'))
+    rows = [row for row in rows if row['kitId'] != 'transitional']
     # Keep every landed-house pin independently: adding the Tudor must not
     # conceal a change in an older house. Its own measured contribution is
     # reported separately, including all ray categories and triangle counts.

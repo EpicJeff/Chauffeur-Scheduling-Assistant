@@ -8,6 +8,24 @@ DRIVER = LOADER + r"""
 const THREE=await import('three');
 const {createTypeBatches,textureUnits,materialAliases}=await import(file('static/twin/neighbourhood/batch.js'));
 const {tint}=await import(file('static/twin/neighbourhood/houses.js'));
+
+// Detailed, unmapped finishes use the requested linear colour, including
+// a pending map and the flat fallback after a failed texture load.
+for(const [id,slot,finish] of [['board_and_batten','cladding','#26384f'],['painted_trim','door','#303536']]){
+ const material=new THREE.MeshStandardMaterial({color:'#e8e9e4'}),g=new THREE.BoxGeometry();
+ const row={type:'flat',position:[0,0],rotation:0,scale:[1,1],mirror:false,palette:{wall:finish,door:finish}};
+ const b=createTypeBatches({assign:{flat:row},records:[{id:'flat',outline:[[0,0],[1,0],[1,1]]}],height:()=>0,
+  materialFor:()=>({material,colour:'#e8e9e4',meanColor:'#aaaaaa'})});
+ b.add({id:'flat'},{source:{flat:g},slots:{flat:{id,slot}},dispose(){g.dispose();}});
+ const [mesh]=b.meshes,draws=b.meshes.length;
+ for(const event of [null,'texturesattached']){
+  if(event)material.dispatchEvent({type:event});
+  const effective=mesh.getColorAt(0,new THREE.Color()).multiply(material.color).toArray(),target=new THREE.Color(finish).toArray();
+  assert.ok(effective.every((v,i)=>Math.abs(v-target[i])<1e-6),id+' exact flat finish');
+  assert.equal(b.meshes.length,draws);assert.equal(textureUnits(material),3);
+ }
+ b.dispose();material.dispose();
+}
 const source={},slots={};
 for(const id of ['brick','plaster']){
  const key='cladding:'+id;source[key]=new THREE.BoxGeometry(4,3,2).translate(.75,0,0);slots[key]={slot:'cladding',id,role:'siding'};
@@ -29,7 +47,7 @@ for(const attachedFirst of [true,false]){
  const check=(reference,mapped)=>{
   assert.equal(batches.meshes[0],mesh);assert.equal(mesh.instanceCount,count);
   const actual=new THREE.Color();mesh.getColorAt(0,actual);
-  const expected=tint(assign.a.palette.wall,reference,mapped,mapped?material.color.toArray():null);
+  const expected=tint(assign.a.palette.wall,reference,mapped,mapped?material.color.toArray():null,true);
   assert.ok(actual.toArray().every((v,i)=>Math.abs(v-expected[i])<1e-6));
  };
  check(attachedFirst?mean:flat,attachedFirst);
@@ -42,11 +60,11 @@ for(const attachedFirst of [true,false]){
  assert.equal(material._listeners?.materialparamschange?.length||0,0);
  texture.dispose();material.dispose();
 }
-{
+for(const id of ['painted_trim','concrete_floor_02','lap_siding_smooth']){
  const swatch='#817a70',mean='#aa8f77',tileTint='#ccbbaa';
  const material=new THREE.MeshStandardMaterial({color:swatch});
  const texture=new THREE.Texture(),geometry=new THREE.BoxGeometry();
- const slot={slot:'porch',id:'concrete_floor_02',role:'patio_concrete'};
+ const slot={slot:'porch',id,role:'patio_concrete'};
  const batches=createTypeBatches({assign,records,height:()=>0,
   materialFor:()=>({material,colour:swatch,meanColor:mean})});
  batches.add({id:'one'},{source:{floor:geometry,post:geometry},slots:{floor:{...slot,naturalFloor:true},post:slot},dispose(){}});
@@ -58,10 +76,10 @@ for(const attachedFirst of [true,false]){
   for(let i=0;i<count;i++){
    const floor=mesh.getColorAt(i,new THREE.Color());
    const post=mesh.getColorAt(i+count,new THREE.Color());
-   const lot=assign[mesh.userData.instances[i].house].palette.wall;
+   const lot=assign[mesh.userData.instances[i].house].palette[id==='painted_trim'?'trim':'wall'];
    close(floor.toArray(),[1,1,1]);
    close(floor.multiply(material.color).toArray(),tint(base));
-   close(post.toArray(),tint(lot,mapped?mean:swatch,mapped,mapped?material.color.toArray():null));
+   close(post.toArray(),tint(lot,mapped?mean:swatch,mapped,mapped?material.color.toArray():null,true));
   }
  };
  check(swatch,false);
@@ -69,6 +87,23 @@ for(const attachedFirst of [true,false]){
  check(tileTint,true);
  material.map=null;material.color.set(swatch);material.dispatchEvent({type:'texturesattached'});
  check(swatch,false);
+ batches.dispose();geometry.dispose();texture.dispose();material.dispose();
+}
+{
+ const swatch='#817a70',mean='#aa8f77',geometry=new THREE.BoxGeometry(),texture=new THREE.Texture();
+ const material=new THREE.MeshStandardMaterial({color:swatch});
+ const batches=createTypeBatches({assign,records,height:()=>0,materialFor:()=>({material,colour:swatch,meanColor:mean})});
+ batches.add({id:'one'},{source:{base:geometry},slots:{base:{slot:'foundation',id:'painted_trim'}},dispose(){}});
+ const [mesh]=batches.meshes;
+ const check=mapped=>{
+  for(const {house,id} of mesh.userData.instances){
+   const finish=mapped?assign[house].palette.wall:'#9d9991';
+   const expected=tint(finish,mapped?mean:swatch,mapped,mapped?material.color.toArray():null,true);
+   assert.ok(mesh.getColorAt(id,new THREE.Color()).toArray().every((v,i)=>Math.abs(v-expected[i])<1e-6),'only flat painted foundations use neutral concrete');
+  }
+ };
+ check(false);material.map=texture;material.color.set('#ccbbaa');material.dispatchEvent({type:'texturesattached'});check(true);
+ material.map=null;material.color.set(swatch);material.dispatchEvent({type:'texturesattached'});check(false);
  batches.dispose();geometry.dispose();texture.dispose();material.dispose();
 }
 const mats=new Map();let sourceDisposals=0;
@@ -84,7 +119,7 @@ for(const mesh of batches.meshes){
   const f=assign[house],m=new THREE.Matrix4();mesh.getMatrixAt(id,m);
   const expected=new THREE.Matrix4().compose(new THREE.Vector3(f.position[0],3,-f.position[1]),new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),f.rotation),new THREE.Vector3(f.scale[0]/.3048,1/.3048,f.scale[1]/.3048));
   assert.ok(m.elements.every((v,i)=>Math.abs(v-expected.elements[i])<1e-4));assert.ok(m.determinant()>0,'reflection is baked so all instance windings agree');
-  const colour=new THREE.Color();mesh.getColorAt(id,colour);const c=tint(f.palette.wall,'#aabbcc');assert.ok(colour.toArray().every((v,i)=>Math.abs(v-c[i])<1e-5));
+  const colour=new THREE.Color();mesh.getColorAt(id,colour);const c=tint(f.palette.wall,'#aabbcc',false,null,true);assert.ok(colour.toArray().every((v,i)=>Math.abs(v-c[i])<1e-5));
   // Ray from the outside toward the transformed +X face; FrontSide must hit,
   // including the reflected geometry (whose +X face came from source -X).
   const centre=new THREE.Vector3().applyMatrix4(m),direction=new THREE.Vector3(1,0,0).transformDirection(m);

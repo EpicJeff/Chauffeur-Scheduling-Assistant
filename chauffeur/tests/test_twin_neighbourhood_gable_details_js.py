@@ -662,8 +662,8 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} gable detail checks passed; {failed} failed')
-    # Foursquare and farmhouse add the same per-template checks as bungalow and Tudor: six checks per fit plus the authored aperture survey.
-    assert passed + failed == 754, 'gable detail check count'
+    # Transitional adds19 checks per house (six per fit plus an authored aperture survey):754+38.
+    assert passed + failed == 792, 'gable detail check count'
     return code
 
 
