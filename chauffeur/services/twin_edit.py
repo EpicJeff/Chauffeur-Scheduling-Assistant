@@ -994,6 +994,16 @@ def apply(plan, edit):
     return flat, summary
 
 
+def _beside_live_wall(piece, building):
+    from services import twin_build
+
+    length = math.dist(piece['from'], piece['to'])
+    spans = (twin_build._wall_span_on_trace(piece, w, twin_build._WALL_TOLERANCE, length)
+             for w in building['walls'] if w.get('state') != 'ghost' and w.get('kind') != 'separator'
+             and twin_build._same_wall_type(w, piece))
+    return any(span is not None and span[1] - span[0] >= twin_build._WALL_TOLERANCE for span in spans)
+
+
 def _tombstone(kind, piece, building):
     geometry = {k: deepcopy(piece[k]) for k in
                 ('from', 'to', 'polygon', 'rect', 'position', 'at', 'points', 'polyline') if k in piece}
@@ -1023,7 +1033,11 @@ def _tombstone(kind, piece, building):
         record['read_geometry'] = {'rect': deepcopy(piece['block'])}
     if kind == 'opening':
         record['opening_kind'] = piece.get('kind')
-    if kind == 'wall':
+    if (kind == 'wall' and piece.get('state') == 'ghost'
+            and record['src'].get('step', '').startswith('draft_rooms') and _beside_live_wall(piece, building)):
+        # A room read that was refused, not the wall that stands there.
+        record['refused_read'] = True
+    elif kind == 'wall':
         base, suffix, _ = piece['id'].partition('~')
         if suffix or any(w['level'] == level and w['id'].startswith(base + '~') for w in building['walls']):
             record.update(wall_run=base, read_geometry=twin_joints.read_wall_part(piece))
