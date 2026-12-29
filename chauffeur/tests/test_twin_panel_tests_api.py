@@ -118,6 +118,25 @@ def test_damaged_storage_and_filtered_rows():
             assert sync.call_count == 1
 
 
+def test_temporary_read_error_preserves_runs():
+    from services import twin_panel_tests as store
+    with tempfile.TemporaryDirectory() as tmp, patch.object(twin_store, 'DATA_DIR', tmp), Ctx() as c:
+        store.save(body())
+        path = Path(tmp) / 'house_panel_tests.json'
+        before = path.read_bytes()
+        read_text = Path.read_text
+        def read(target, *args, **kwargs):
+            if target == path:
+                raise OSError('invented read failure')
+            return read_text(target, *args, **kwargs)
+        with patch.object(Path, 'read_text', read):
+            assert store.runs() == []
+            response = c.client.post(URL, headers=c.panel, json=body(2))
+            assert response.status_code == 500, response.text
+        assert path.read_bytes() == before
+        assert not path.with_name('house_panel_tests.damaged.json').exists()
+
+
 def test_invalid_unicode_and_deep_json():
     from services import twin_panel_tests as store
     with tempfile.TemporaryDirectory() as tmp, patch.object(twin_store, 'DATA_DIR', tmp), Ctx() as c:

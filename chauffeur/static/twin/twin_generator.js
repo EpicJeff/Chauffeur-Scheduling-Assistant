@@ -982,7 +982,7 @@ export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSourc
   if (effects) root.add(effects.group);
   const next = { root, groups, buildings: new Map(), materials: new Map(), roomLights: [], levelElevations: {}, notes: [], effects, effectsKey: effectsKey(plan, { kit, modelFrames: fireplaceModelFrames }), fireplaceModelFrames, fireplaceErrors, fireplaceShedChecks };
   Object.defineProperty(root.userData, 'pendingOpeningModels', {get: () =>
-    [...next.buildings.values()].some(e => e.model.pendingOpenings?.size)});
+    [...next.buildings.values()].some(e => e.model.root.userData.pendingOpeningModels)});
   const refreshEffects = (currentPlan = plan) => {
     if (root.userData.disposed) return;
     const key = effectsKey(currentPlan, { kit, modelFrames: next.fireplaceModelFrames });
@@ -1732,7 +1732,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   const ghostRoofCover = new Map(), postGeometry = new Map(), openingRoofContexts = new Map(), fireplaceModelFrames = new Map(), pendingFireplaceModels = new Map(), pendingItems = new Map(), fireplaceErrors = new Map(), fireplaceShedChecks = new Map(), porchesWithSides = new Set();
   const pendingOpenings = new Map();
   // Values hold no model copies: the cache supplies the ordinary rebuild.
-  Object.defineProperty(root.userData, 'pendingOpeningModels', {get: () => pendingOpenings.size > 0});
+  Object.defineProperty(root.userData, 'pendingOpeningModels', {get: () => [...pendingOpenings.values()].some(p => !p.recordWatching)});
   const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), cleaners: new THREE.Group(), levels: {} };
   for (const [id, group] of Object.entries(groups)) if (group.isGroup) { group.name = id; root.add(group); }
   const materialKitFor = refs => materialKitWithRefs(kit, refs, manifest(kit));
@@ -2982,6 +2982,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             disposeObject(source);
             if (pending.root.userData.disposed || pending.map.get(pendingKey) !== pending) return;
             pending.arrived = true;
+            pending.recordWatching = false;
             pending.map.changed?.();
           };
           pendingModels.push(loadModel(h.model, modelKit, late, { tier: modelTier, editor: !viewing, signal: pending.controller.signal, look: lookSet?.keyFor(`${b.id}:${openingData.pieceId}`), onFailure: lighter => {
@@ -2989,7 +2990,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             if (!lighter && pending.map.get(pendingKey) === pending) { pending.map.delete(pendingKey); pending.map.changed?.(); }
           } }).then(source => {
             if (!source) return;
-            pendingOpenings.delete(pendingKey);
+            if (!source.userData.modelRecordFallback) pendingOpenings.delete(pendingKey);
+            else pending.recordWatching = true;
             if (root.userData.disposed) { disposeObject(source); return; }
             const livePlaceholder = pieces.get(`${b.id}:${openingData.pieceId}`)?.find(o => o === placeholder);
             if (livePlaceholder?.parent) {

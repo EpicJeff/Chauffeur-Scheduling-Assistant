@@ -251,6 +251,19 @@ loader.step({still:false});
 assert.equal(loader.status().key, manifestKey);
 assert.equal(calls.filter(path => path === 'api/house/baked/' + manifestKey).length, 1);
 
+// A failed CPU load during loss must allow immediate restoration.
+let rejectLostRead;
+faults.hold = new Promise((_resolve, reject) => { rejectLostRead = reject; });
+manifestKey = 'failed-during-loss';
+const lostRead = loader.rebuild({root, plan: {}, key: manifestKey});
+events.dispatchEvent(new Event('webglcontextlost', {cancelable:true}));
+rejectLostRead(Error('invented offline'));delete faults.hold;
+await lostRead;
+const beforeRestoreReads=calls.filter(path=>path==='api/house/baked/'+manifestKey).length;
+events.dispatchEvent(new Event('webglcontextrestored'));
+await new Promise(resolve=>setTimeout(resolve,20));
+assert.equal(calls.filter(path=>path==='api/house/baked/'+manifestKey).length,beforeRestoreReads+1);
+
 // Thirty frames a second through ten minutes of an idle orbit.
 const reflects = calls.filter(call => call === 'reflection').length;
 for (let i = 0; i < 18000; i++) {

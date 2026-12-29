@@ -130,12 +130,16 @@ def _path():
     return Path(twin_store.DATA_DIR) / 'house_panel_tests.json'
 
 
-def _read():
+def _read(*, saving=False):
     try:
         value = json.loads(_path().read_text(encoding='utf-8'))
     except FileNotFoundError:
         return []
-    except (OSError, ValueError, UnicodeError, RecursionError):
+    except OSError:
+        if saving:
+            raise
+        return []
+    except (ValueError, UnicodeError, RecursionError):
         try:
             _path().replace(_path().with_name('house_panel_tests.damaged.json'))
         except OSError:
@@ -176,7 +180,7 @@ def save(body, *, ua=''):
     value.update(server_at=stamp, app_version=_version(),
                  ua=''.join(c for c in ua if ord(c) >= 32 and ord(c) != 127 and _utf8(c))[:512])
     with _lock:
-        rows = _read()
+        rows = _read(saving=True)
         previous = next((r for r in rows if r['id'] == value['id']), None)
         value['created_at'] = previous['created_at'] if previous else stamp
         rows = [value] + [r for r in rows if r['id'] != value['id']]

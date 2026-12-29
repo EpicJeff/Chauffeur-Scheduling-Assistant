@@ -295,7 +295,13 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     }
 
     function fallback(job, reason) {
-        if (!job || lost || lifetime.signal.aborted || job !== active && job !== current) return;
+        if (!job || lifetime.signal.aborted || job !== active && job !== current) return;
+        if (lost) {
+            release(job);
+            if (job === current) current = null;
+            if (job === active) active = null;
+            return;
+        }
         const failedReplacement = !!active && job !== active;
         release(job);
         if (job === active) {

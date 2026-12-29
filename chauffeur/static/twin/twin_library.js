@@ -690,14 +690,50 @@ export function materialSlot(value, defaultRole, kit, tier, cache, roleMaterial)
 const imported = new Map();
 const modelRecords = new Map(), modelReads = new Map(), failedModelReads = new Map(), modelSizes = new Map();
 const recoveringRecords = new Map();
+const recordRefreshes = new Map();
 function recoverModelRecord(assetId, fallback, onLate, onFailure, signal) {
+  let refresh = recordRefreshes.get(assetId);
+  if (!refresh) {
+    refresh = {owners: new Set(), attempts: 0, timer: null};
+    recordRefreshes.set(assetId, refresh);
+  }
+  const owner = {onLate, signal};
+  if (!signal?.aborted) refresh.owners.add(owner);
+  signal?.addEventListener('abort', () => {
+    refresh.owners.delete(owner);
+    if (!refresh.owners.size) { clearTimeout(refresh.timer); refresh.timer = null; }
+  }, {once:true});
+  const schedule = () => {
+    if (refresh.timer || refresh.inFlight || refresh.attempts >= 3 || !refresh.owners.size) return;
+    refresh.timer = setTimeout(async () => {
+      refresh.timer = null;
+      if (!refresh.owners.size) return;
+      refresh.attempts++;
+      refresh.inFlight = true;
+      try {
+        const real = await modelRecord(assetId, {refresh:true});
+        if (!refresh.owners.size) return;
+        const entry = recoveringRecords.get(assetId);
+        if (entry) entry.value = real;
+        if (JSON.stringify(real) !== JSON.stringify(normaliseModelRecord(refresh.fallback))) {
+          for (const current of refresh.owners)
+            if (!current.signal?.aborted) current.onLate?.(real);
+        }
+        refresh.owners.clear();
+        refresh.fallback = null;
+      } catch { /* Keep the visible fallback until the next bounded attempt. */ }
+      finally { refresh.inFlight = false; if (refresh.fallback) schedule(); }
+    }, 30000 * 2 ** refresh.attempts);
+    refresh.timer?.unref?.();
+  };
+  if (refresh.fallback) schedule();
   return optionalAsset(recoveringRecords, assetId, async () => {
     for (let attempt = 0; attempt < 5; attempt++) {
       try { return await modelRecord(assetId, {refresh: attempt > 0}); }
       catch (error) {
         if (!['TimeoutError', 'AbortError'].includes(error.name) || attempt === 4) {
           const known = fallback();
-          if (known) return known;
+          if (known) { refresh.fallback = known; schedule(); return known; }
           throw error;
         }
         await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** attempt));
@@ -790,6 +826,8 @@ export function forgetImport(assetId) {
   for (const [key, cached] of modelCache) if (key.includes(encodeURIComponent(assetId) + '/')) {
     modelCache.delete(key); cached.complete.then(model => { if (model) disposeObject(model); });
   }
+  const refresh = recordRefreshes.get(assetId);
+  if (refresh) { clearTimeout(refresh.timer); refresh.owners.clear(); recordRefreshes.delete(assetId); }
   modelRecords.delete(assetId); modelReads.delete(assetId); failedModelReads.delete(assetId); recoveringRecords.delete(assetId); modelSizes.delete(assetId); imported.delete(assetId); importRead = null;
 }
 export async function importedModels(refresh = false) {
@@ -849,7 +887,8 @@ async function loadModelImpl(assetId, kit, onLate, { tier = 'high', kind, editor
       }
       model.userData.modelMaterialKey = model.levels.map(l => l.object.userData.modelMaterialKey);
     }
-    if (model) { model.userData.modelRecord = record; model.userData.modelTier = tier; }
+    if (model) { model.userData.modelRecord = record; model.userData.modelTier = tier;
+      model.userData.modelRecordFallback = !!recordRefreshes.get(assetId)?.fallback && !modelRecords.has(assetId); }
     model?.traverse(o => { if (o.geometry) o.geometry.userData.bakeExcluded = true; });
     return model;
   };
