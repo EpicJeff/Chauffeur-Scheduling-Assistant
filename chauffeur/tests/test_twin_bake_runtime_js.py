@@ -2487,7 +2487,8 @@ def run():
             result = subprocess.run([B.node(), str(driver), str(data), *sys.argv[1:]], capture_output=True,
                                     text=True, encoding='utf-8', timeout=840)
         except subprocess.TimeoutExpired as exc:
-            print((exc.stdout or b'').decode('utf-8', errors='replace'), end='')
+            partial = exc.stdout or ''
+            print(partial if isinstance(partial, str) else partial.decode('utf-8', errors='replace'), end='')
             raise
         print(result.stdout, end='')
         if result.returncode:

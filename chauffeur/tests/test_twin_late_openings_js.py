@@ -258,7 +258,7 @@ for(const mode of ['changed','same','failed','disposed'])await test('fallback_re
  const id='invented-background-'+mode,record={id,model:'original.glb',files:{'original.glb':true},parts:[]};
  let reads=0,late=0;const pauses=[];
  globalThis.setTimeout=(fn,ms,...args)=>{if([30000,60000,120000].includes(ms)){pauses.push(ms);return nativeSet(fn,50,...args);}return nativeSet(fn,ms===15000?5:ms,...args);};
- globalThis.fetch=async()=>{reads++;if(reads===1||mode==='failed')throw Error('invented offline');return {ok:true,json:async()=>({...record,...(mode==='changed'?{fix:{turn:90}}:{})})};};
+ globalThis.fetch=async url=>{if(!String(url?.url||url).includes(id))throw Error('another case');reads++;if(reads===1||mode==='failed')throw Error('invented offline');return {ok:true,json:async()=>({...record,...(mode==='changed'?{fix:{turn:90}}:{})})};};
  GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry(),new T.MeshStandardMaterial()))});
  try{
   const model=await loadModel(id,{manifest:{[id]:record}},m=>{late++;disposeObject(m);},{signal:controller.signal});
