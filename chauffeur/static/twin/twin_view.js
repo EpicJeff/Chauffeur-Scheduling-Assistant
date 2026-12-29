@@ -1748,7 +1748,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       while (rebuildWork) await rebuildWork;
       if (disposed || !twin) return;
       if (usesLooks) await updateDisplayedLooks();
-      if (disposed || yardGroup?.userData.yardKey === yardKey(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan), looks:twin.looks, bakedPlantCards: bakedHouse, livePlantCards, renderer:renderer3, bakedHouse })) return;
+      if (disposed || yardGroup?.userData.yardKey === yardKey(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan), looks:twin.looks, bakedPlantCards: bakedHouse, livePlantCards, bakedHouse })) return;
       if (usesLooks) void requestLooks(plan);
       deferYard(plan, revision);
       if (editor) bakeWaiting = bakes;
@@ -1851,8 +1851,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }
       }
       // A deferred yard still holds the previous plan and looks until adoption.
-      if (yardGroup && (!usesLooks || !view.yardSettling)) Object.assign(yardGroup.userData, { yardKey: yardKey(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan), looks:twin.looks, bakedPlantCards: bakedHouse, livePlantCards, renderer:renderer3, bakedHouse }),
-        yardMaterialKey: yardMaterialKey(plan, kit, tier), yardPartKeys: yardPartKeys(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan), looks:twin.looks, bakedPlantCards: bakedHouse, livePlantCards, renderer:renderer3, bakedHouse }) });
+      if (yardGroup && (!usesLooks || !view.yardSettling)) Object.assign(yardGroup.userData, { yardKey: yardKey(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan), looks:twin.looks, bakedPlantCards: bakedHouse, livePlantCards, bakedHouse }),
+        yardMaterialKey: yardMaterialKey(plan, kit, tier), yardPartKeys: yardPartKeys(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan), looks:twin.looks, bakedPlantCards: bakedHouse, livePlantCards, bakedHouse }) });
       view.bake?.materialsChanged([...new Set(materials.map(m => m.userData.materialId))]);
       await Promise.all(materials.map(m => m.userData.ready));
       materials.forEach(sync);
@@ -3840,7 +3840,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       try { next = buildTwin(nextPlan, kit, tier, { showAnchors: !!view.showAnchors, viewing: !editor, previous: force ? null : twin, timing, looks, bakedHouse }); }
       finally { pieceVisibility?.apply(scene); }
       next.looks = looks;
-      const reuseYard = !!yardGroup && (preserveYard || yardGroup.userData.yardKey === yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), looks, bakedPlantCards: bakedHouse, livePlantCards, renderer:renderer3, bakedHouse }));
+      const reuseYard = !!yardGroup && (preserveYard || yardGroup.userData.yardKey === yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), looks, bakedPlantCards: bakedHouse, livePlantCards, bakedHouse }));
       if (timing) timing.yard_reused = reuseYard;
       const yardMaterials = reuseYard ? yardGroup?.userData.materials : new Map(yardGroup?.userData.materials);
       const keepMaterials = expandKeepMaterials([...(yardMaterials?.values() || []), ...(twin?.materials.values() || [])]);
@@ -4102,7 +4102,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // yard/neutral-cover work out of that pointer lane too.
       if (view.isGestureActive?.()) { deferred = true; setTimeout(run, 50); return; }
       const looks = twin?.looks;
-      if (yardGroup?.userData.yardKey === yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), looks, bakedPlantCards: bakedHouse, livePlantCards, renderer:renderer3, bakedHouse })) {
+      if (yardGroup?.userData.yardKey === yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), looks, bakedPlantCards: bakedHouse, livePlantCards, bakedHouse })) {
         if (!await expose(yardGroup)) return;
         sun.shadow.needsUpdate = true; reflections.request(); render();
         return;
@@ -4712,7 +4712,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       syncStage(plan);
       // Baked keeps its bound ground; other tiers replace only terrain on a ready/gone transition.
       yardGroup?.userData.showNeighbourhood?.(neighbourhoodReady);
-      if(twin && yardGroup?.userData.yardKey!==yardKey(plan,kit,tier,{viewing:!editor,stage:stageForPlan(plan),looks:twin.looks,bakedPlantCards:bakedHouse,livePlantCards,renderer:renderer3,bakedHouse})){
+      if(twin && yardGroup?.userData.yardKey!==yardKey(plan,kit,tier,{viewing:!editor,stage:stageForPlan(plan),looks:twin.looks,bakedPlantCards:bakedHouse,livePlantCards,bakedHouse})){
         deferYard(plan,revision);
       }
       handle?.setWireframe(['wireframe','clay'].includes(state.viewMode));

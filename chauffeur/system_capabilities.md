@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1260 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1261 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1261 (2026-12-29, node tests in the yard card, woods, plant, season, weather and panel test gates; manager look in Chrome on the demo yard on Low in four seasons, snow, rain and night, old beside new; NOT device-verified): on Low, planted trees, shrubs and bed plants have leaf shading and hold snow on their leaf clusters.**
+
+- **Before:** a planted tree on Low is two crossed pictures. The whole picture was shaded as one surface facing up, so it looked flat, and any snow turned the tree fully white.
+- **Now:** Low's own yard cards use the leaf light and snow of the woods trees (v2.499.1259): a second picture with the direction and openness of each leaf cluster, light from the live sun, sky and lamps, and snow on the clusters that face up. A card seen edge-on fades out. The editor on Low gets the same.
+- **Cost:** no extra draw. One more texture read per card (6 in all) and one more picture per plant look, about 1.4 MB for a deciduous look and 0.7 MB for an evergreen. The first look takes about 0.15 to 0.2 s longer to prepare on the dev PC, the rest 1 to 2 ms each.
+- **The wall panel keeps the old cards for now.** Weak graphics chips stay on them until the panel has been measured. `plantlight=1` or `plantlight=0` in the address forces either one, and the panel test saves which one ran (`plant_cards`).
+- **Unchanged:** Medium, High, Max and Baked, including Medium's and High's far yard cards, which still turn white in snow.
+- **Invariants:** a yard card is one of three kinds, plain, live or baked, and the kind is in every cache key (`plantCardKind` in `static/twin/twin_yard.js`), so a quality change never shows one kind for another. If the second picture fails, the card stays plain and is not baked again.
 
 **v2.499.1260 (2026-12-29, node, Python, graphics and Blender tests, pictures in Chrome on the dev PC with a copy of the owner's house, NOT device-verified): on Baked, cloud, rain and snow light the house as they do on High.**
 

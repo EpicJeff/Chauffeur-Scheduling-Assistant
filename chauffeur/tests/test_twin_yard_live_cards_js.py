@@ -49,9 +49,12 @@ await test('plain and baked literal keys unchanged, live keys distinct and rende
  assert.equal(Y.plantCardKey(look,1,'baked'),'plant_card:["Oak Medium",1,"baked-surface"]');
  assert.equal(Y.plantCardKey(look,1,'live'),'plant_card:["Oak Medium",1,"live-surface"]');
  for(const tier of ['low','medium','high','max'])for(const bakedPlantCards of [false,true])for(const renderer of [null,{}])for(const livePlantCards of [false,true]){
-  assert.equal(Y.plantCardKind(tier,{bakedPlantCards,renderer,livePlantCards}),bakedPlantCards?'baked':tier==='low'&&renderer&&livePlantCards?'live':'plain');
+  assert.equal(Y.plantCardKind(tier,{bakedPlantCards,renderer,livePlantCards}),bakedPlantCards?'baked':tier==='low'&&livePlantCards?'live':'plain');
  }
  const p=fixture(),plain=Y.yardPartKeys(p,kit,'low'),live=Y.yardPartKeys(p,kit,'low',{renderer:{},livePlantCards:true});
+ // A real renderer cannot be stringified: the key holds the yes or no, never the object.
+ const loop={};loop.self=loop;assert.equal(Y.yardKey(p,kit,'low',{renderer:loop,livePlantCards:true}),JSON.stringify(live));
+ assert.doesNotMatch(process.getBuiltinModule('node:fs').readFileSync(new URL(file('static/twin/twin_view.js')),'utf8'),/yard(?:Part)?Keys?\([^\n]*?renderer:renderer3/,'the viewer keeps the renderer out of the key');
  assert.notEqual(plain.plants,live.plants);assert.equal(Y.yardKey(p,kit,'medium'),Y.yardKey(p,kit,'medium',{renderer:{},livePlantCards:true}));
 });
 await test('viewer, editor and bed cards retain live metadata across tint edits',async()=>{

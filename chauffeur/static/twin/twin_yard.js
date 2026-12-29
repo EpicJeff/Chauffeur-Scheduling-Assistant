@@ -1345,8 +1345,8 @@ const padStairLifts = (plan, pad) => (pad.edges || [])
 
 export const YARD_PARTS = ['terrain', 'plants', 'fences', 'hardscape', 'pool', 'fire_pits', 'fireplaces', 'retaining_walls', 'furniture', 'grass'];
 
-export function yardPartKeys(plan, kit, tier, { viewing = false, stage = defaultStage(plan), bakeSource = false, modelSource = false, hostFaces = null, modelTier = tier, looks = null, glowPartsByHost = hostedGlowPartsByHost(plan), bakedPlantCards = false, livePlantCards = false, renderer = null, bakedHouse = false } = {}) {
-  const cardKind = plantCardKind(tier, {bakedPlantCards, livePlantCards, renderer});
+export function yardPartKeys(plan, kit, tier, { viewing = false, stage = defaultStage(plan), bakeSource = false, modelSource = false, hostFaces = null, modelTier = tier, looks = null, glowPartsByHost = hostedGlowPartsByHost(plan), bakedPlantCards = false, livePlantCards = false, bakedHouse = false } = {}) {
+  const cardKind = plantCardKind(tier, {bakedPlantCards, livePlantCards});
   const site = plan.site || {};
   // groundAt and slab subdivision read ordered pads, not their wall finishes.
   const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, (p.edges || []).map(e => e.edge),
@@ -1456,8 +1456,8 @@ const neutralHandoffs = new WeakMap();
 const bedCardReads = new WeakMap();
 // The requested kind also identifies a failed live surface capture: a plain-looking
 // fallback stays in its live request slot, without rebaking or impersonating Baked.
-export const plantCardKind = (tier, {bakedPlantCards = false, livePlantCards = false, renderer = null} = {}) =>
-  bakedPlantCards ? 'baked' : tier === 'low' && renderer && livePlantCards ? 'live' : 'plain';
+export const plantCardKind = (tier, {bakedPlantCards = false, livePlantCards = false} = {}) =>
+  bakedPlantCards ? 'baked' : tier === 'low' && livePlantCards ? 'live' : 'plain';
 export const plantCardKey = (look, seed, kind = 'plain') => 'plant_card:' + JSON.stringify([look.key, seed,
   ...(look.seasonKind === plantSeason(look.preset, undefined, look.season) ? [] : [look.seasonKind]),
   ...(kind === 'baked' ? ['baked-surface'] : kind === 'live' ? ['live-surface'] : [])]);
@@ -1525,7 +1525,8 @@ function waitWith(group, waits, onDispose = () => {}) {
 }
 
 async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier, hostFaces = null, looks = null, seatingRefs = null, notify = () => {}, renderer = null, compileAsync = null, canPrebake = () => true, drawPlantCards = () => true, bakedPlantCards = false, livePlantCards = false, bakedHouse = false, onFireplaceModelLoaded = () => {} } = {}) {
-  const cardKind = plantCardKind(tier, {bakedPlantCards, livePlantCards, renderer});
+  livePlantCards = livePlantCards && !!renderer; // The surface picture needs the main renderer.
+  const cardKind = plantCardKind(tier, {bakedPlantCards, livePlantCards});
   const cardTag = cardKind === 'baked' ? ':baked' : cardKind === 'live' ? ':live' : '';
   const lookSet = modelTier === 'low' ? viewerLooks(looks, kit, tier, {viewing,bakeSource,modelSource,hostFaces}) : null;
   const glowPartsByHost = hostedGlowPartsByHost(plan);
@@ -1556,7 +1557,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
   Object.defineProperty(root.userData, 'overdueModels', { value: overdue });
   const bakedGround = bakedHouse && viewing && !bakeSource && !modelSource;
   const groundStage = bakedGround ? bakeStage(plan, stage) : stage;
-  const keyOptions = {viewing, stage, bakeSource, glowPartsByHost, looks:lookSet, bakedPlantCards, livePlantCards, renderer, bakedHouse};
+  const keyOptions = {viewing, stage, bakeSource, glowPartsByHost, looks:lookSet, bakedPlantCards, livePlantCards, bakedHouse};
   const keys = yardPartKeys(plan, kit, tier, keyOptions), reused = new Map();
   const plantPlacements = [];
   let grassCommit = null, pendingJointMesh = null, lampSeats = null;
