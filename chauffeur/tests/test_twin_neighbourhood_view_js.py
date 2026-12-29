@@ -163,6 +163,45 @@ await check('unchanged refresh during the first selection does not restart it',a
  v=mount(d,{tier:'low',kit:input.kit,fetchData:async()=>d});
  try{const ready=await v.ready;await reload;assert.equal(started,1);assert.equal(ready,true);assert.ok(v.metrics.light_lots>0);}finally{v.dispose();delete globalThis.selectionStarted;delete globalThis.duringSelection;}
 });
+for(const tier of ['low','high'])await check('an edit just before a bad style file on first load keeps real houses '+tier,async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=[-60,0,60].map(x=>house(x,-100,'gable',0,40,32));
+ let release,entered;const gate=new Promise(r=>release=r),loading=new Promise(r=>entered=r);
+ const v=mount(d,{tier,kit:input.kit,fetchKitJson:async url=>{if(url.pathname.endsWith('/saltbox.json')){entered();await gate;throw Error('bad style file');}return JSON.parse(readFileSync(url,'utf8'));}});
+ try{await loading;const edit=v.setStage({...stage,radius:440});release();await edit;assert.match(v.metrics.error,/bad style file/);assert.equal(v.metrics.plain_lots,0,'every lot has a real house');}
+ finally{release();v.dispose();}
+});
+for(const tier of ['low','high'])await check('a street paused past the style deadline settles '+tier,async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=[house(0,-100,'gable',0,40,32)];
+ const clock=Date.now;let now=clock(),fail=true,paused=false;const seen=[];Date.now=()=>now;globalThis.selectionStarted=o=>seen.push(o.kits.has('saltbox'));
+ const v=mount(d,{tier,kit:input.kit,isPaused:()=>paused,fetchKitJson:async url=>{if(fail&&url.pathname.endsWith('/saltbox.json'))throw Error('bad style file');return JSON.parse(readFileSync(url,'utf8'));}});
+ try{await v.ready;await waitWoods(v);assert.deepEqual(seen,[false]);
+  paused=true;const edit=v.setStage({...stage,radius:440});await new Promise(r=>setTimeout(r,120));fail=false;now+=31000;paused=false;await edit;
+  for(let i=0;i<1500&&(!seen.at(-1)||v.metrics.error||v.metrics.plain_lots);i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(seen.at(-1),true);assert.equal(v.metrics.error,undefined);const settled=seen.length;
+  for(let i=0;i<4;i++)assert.equal(await v.reload(),true);assert.equal(seen.length,settled,'unchanged refreshes rebuild nothing');
+ }finally{v.dispose();Date.now=clock;delete globalThis.selectionStarted;}
+});
+await check('planting follows houses that arrive during an edit',async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:17},(_,i)=>{const h=house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32);h.shrubs=Array(8).fill([0,0,2]);return h;});
+ const clock=Date.now,lawn=new THREE.MeshStandardMaterial({color:'#336633'});let missing,fail=true,edit=null,v,fresh;
+ const spots=x=>{const p=x.group.getObjectByName('neighbourhood-woods').userData.woodPlants;return Array.from(p.offsets.slice(0,p.count*3));};
+ v=mount(d,{tier:'low',kit:input.kit,getLawnMaterial:()=>lawn,fetchLightBytes:async url=>{missing??=String(url);if(fail&&String(url)===missing)throw Error('missing');return readFileSync(url);}});
+ try{await v.ready;await waitWoods(v);assert.ok(v.metrics.plain_lots>0);const old=v.group.getObjectByName('neighbourhood-woods');
+  globalThis.observeYard=()=>{if(edit||v.metrics.plain_lots)return;lawn.color.set('#224422');edit=v.setStage(stage);};
+  fail=false;Date.now=()=>clock()+31000;await v.reload();
+  for(let i=0;i<1500&&(!edit||v.group.getObjectByName('neighbourhood-woods')===old);i++)await new Promise(r=>setTimeout(r,5));
+  assert.ok(edit,'edited during the yard planting');await edit;delete globalThis.observeYard;assert.notEqual(v.group.getObjectByName('neighbourhood-woods').id,old.id,'planted again');
+  fresh=mount(d,{tier:'low',kit:input.kit,getLawnMaterial:()=>lawn});await fresh.ready;await waitWoods(fresh);
+  assert.ok(JSON.stringify(spots(v))===JSON.stringify(spots(fresh)),'same planting as a fresh load');
+ }finally{v.dispose();fresh?.dispose();lawn.dispose();Date.now=clock;delete globalThis.observeYard;}
+});
+await check('a woods mix saved while houses are being chosen is drawn',async()=>{
+ let d=fixture(),reload=null;d.mix=libraryMix;d.houses=[house(0,-100,'gable',0,40,32)];const wanted={oak:1,ash:0,aspen:0,pine:0,brush:.1};
+ let v;globalThis.duringSelection=()=>{if(reload)return;d={...d,woods_mix:wanted};reload=v.reload();};
+ v=mount(d,{tier:'low',kit:input.kit,fetchData:async()=>d});
+ try{await v.ready;await reload;await waitWoods(v);assert.equal(v.woodsMixHand.oak,1);assert.ok(v.woodsMix.oak>.9,'the new mix, scaled to one');assert.equal(v.woodsMix.pine,0);}
+ finally{v.dispose();delete globalThis.duringSelection;}
+});
 await check('automatic light retry covers files outside an in-flight retry',async()=>{
  const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:17},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
  const clock=Date.now,timeout=globalThis.setTimeout;let now=clock(),retry,gateRelease,holding=false,signal;const gate=new Promise(r=>gateRelease=r),started=new Promise(r=>signal=r);const seen=new Map(),firstDue=now+30000;let first;

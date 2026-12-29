@@ -94,7 +94,8 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   let kitsPromise=null,loadedKits=null,kitsFailed=false,kitsRetryAt=0;
   let kitsRetry=null,kitsArrival=false,kitsWaiters=0;
   function rebuildForKits(){
-    if(stopped||!kitsArrival||kitsWaiters||building||!payload)return;
+    // A pending stage edit builds with the new styles anyway.
+    if(stopped||!kitsArrival||kitsWaiters||building||timer||!payload)return;
     kitsArrival=false;
     if(builtStyle!==styleKey(payload))void build();
   }
@@ -117,7 +118,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     return kitsRetry;
   }
   const lightCache=new Map(),lightFailures=new Map();
-  let screenLightErrors=[];
+  let screenLightErrors=[],woodsStale=false;
   const lightsArrived=()=>(tier==='low'?screenLightErrors:metrics.lightErrors||[]).some(({id})=>lightCache.has(id));
   let lightRetryTimer=null,lightAutomaticUsed=false,lightRetry=null,lightRebuildPending=false,lightAutomaticPending=false,lightRetryIds=new Set();
   function armLightRetry(){
@@ -259,7 +260,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   }
   const styleKey=(data,kits=loadedKits)=>JSON.stringify([[...(kits?.kits.keys()||[])],[...(kits?.templates||[])].map(([id,rows])=>[id,rows.map(t=>t.id)]),data?.mix??null,data?.seed??0]);
   // A build that has not chosen its styles yet will take the newest ones.
-  const activeBuildCovers=data=>building?.version===epoch&&building.key===requestKey()&&(building.style===null||building.style===styleKey(data));
+  const activeBuildCovers=data=>building?.version===epoch&&building.key===requestKey(data)&&(building.style===null||building.style===styleKey(data));
   const garageHeight=(height,x,y)=>{
     const value=height(x,y);
     return Number.isFinite(value)?Math.round(value*20):null;
@@ -318,7 +319,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     }
     const wait=()=>later(()=>isGestureActive()||isPaused(),current);
     let pendingPlants=null;
-    let resolveYards;const yardReady=new Promise(r=>resolveYards=r),yardFits=reuseHouses?builtYardFits:new Map();
+    let resolveYards;const yardReady=new Promise(r=>resolveYards=r),yardFits=reuseHouses?builtYardFits:new Map(replacingLow?builtYardFits:[]);
     const yardRecords=reuseHouses?builtRecords:null;
     async function placeYards(atlas){
       const all=[],start=performance.now();let slice=start,cpu=0,longest=0;
@@ -433,9 +434,11 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       if(replacingLow){records=builtRecords;pendingPlants=step(()=>woodPlacements(data,h,opts));}
       // A terrain edit can arrive while the shared atlas is still baking.
       // Reusing houses must not orphan the superseded build's pending woods.
-      if(reuseHouses&&!reuse.some(o=>o.name==='neighbourhood-woods'))
+      // Woods kept through a replacement still fit the houses before it.
+      if(reuseHouses&&(woodsStale||!reuse.some(o=>o.name==='neighbourhood-woods')))
         pendingPlants=step(()=>woodPlacements(data,h,opts));
       const next=[...local.children,...reuse];clear(next);for(const o of next)group.add(o);
+      woodsStale=(woodsStale||replacingLow)&&reuse.some(o=>o.name==='neighbourhood-woods');
       sweep();
       group.visible=!hidden;if(!hiddenDepth)scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=payload?.stamp===data.stamp?payload:data;
       measured.shellsMs=performance.now()-started;metrics=measured;
@@ -479,7 +482,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
             const trees=tag(woodMesh(plants,atlas));trees.receiveShadow=true;
             const oldWoods=group.children.filter(o=>o.name==='neighbourhood-woods'||o.userData.woodNear);
             release(oldWoods);for(const old of oldWoods)old.removeFromParent();
-            group.add(trees);group.updateMatrixWorld(true);measured.woodsBakeMs=atlas.bakeMs;measured.woodsPlants=plants.count;
+            group.add(trees);woodsStale=false;group.updateMatrixWorld(true);measured.woodsBakeMs=atlas.bakeMs;measured.woodsPlants=plants.count;
             const nearTrees=mountNearTrees(trees,{tier,rect:opts.lotRect,tag,buildModel:buildNearTree,
               wait:()=>later(()=>isGestureActive()||isPaused(),()=>!stopped&&trees.parent===group),
               canBuild:()=>!isGestureActive()&&!isPaused(),
@@ -499,7 +502,11 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         const distance=f=>distanceFromLot(f.position,opts.lotRect,opts.centre);
         let selected,sampledGrades;
         try {
-          if(!kitsPromise&&(!kitsFailed||kitsRetryDue()))kitsPromise=loadKits(fetchKitJson).then(result=>{
+          // A street that has styles uses them. A retry that falls due meanwhile
+          // runs beside the build and brings its own rebuild.
+          if(loadedKits?.kits.size)void retryKits();
+          else if(!kitsPromise&&(!kitsFailed||kitsRetryDue()))kitsPromise=loadKits(fetchKitJson).then(result=>{
+            loadedKits=result; // Kept even if the build that asked is superseded.
             kitsFailed=!result.kits.size||!!result.problems.length;
             if(kitsFailed){kitsPromise=null;kitsRetryAt=Date.now()+30000;}
             else kitsRetryAt=0;
@@ -507,7 +514,6 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           },error=>{kitsPromise=null;kitsFailed=true;kitsRetryAt=Date.now()+30000;throw error;});
           const selectionKits=kitsPromise?await kitsPromise:loadedKits;
           if(!current())return false;
-          if(!loadedKits)loadedKits=selectionKits;
           building.style=styleKey(data,selectionKits);
           if(!selectionKits?.kits.size)throw Error(selectionKits?.problems.join('; ')||metrics.error||'No neighbourhood kits loaded.');
           if(selectionKits.problems.length)measured.error=selectionKits.problems.join('; ');
@@ -582,12 +588,13 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
             if(!current())return false;
             // Samples include every ground contact, not only garage probes.
             for(const record of records){step(()=>houseGround(record,(x,y)=>{sampledGrades.push([x,y,garageHeight(h,x,y)]);return h(x,y);}));if(performance.now()-slice>=3){await wait();if(!current())return false;slice=performance.now();}}
-            const yardPlans=new Map();
-            for(const id of replacement.ids){step(()=>{const fit=selected.assign[id],type=byType.get(fit.type);if(!yardPlans.has(type.id))yardPlans.set(type.id,typePlan(type));yardFits.set(id,{fit,type,plan:yardPlans.get(type.id)});});if(performance.now()-slice>=3){await wait();if(!current())return false;slice=performance.now();}}
+            const yardPlans=new Map(),nextFits=new Map();
+            for(const id of replacement.ids){step(()=>{const fit=selected.assign[id],type=byType.get(fit.type);if(!yardPlans.has(type.id))yardPlans.set(type.id,typePlan(type));nextFits.set(id,{fit,type,plan:yardPlans.get(type.id)});});if(performance.now()-slice>=3){await wait();if(!current())return false;slice=performance.now();}}
             step(()=>{
               lowHouses?.dispose();lowHouses=replacement;replacement=null;
               for(const mesh of lowHouses.meshes){tag(mesh);mesh.receiveShadow=true;group.add(mesh);}
               swapShells(lowHouses.ids,true);
+              yardFits.clear();for(const [id,fit] of nextFits)yardFits.set(id,fit);
             });
             measured.lightErrors=nextLightErrors;Object.assign(measured,lowHouses.stats);measured.houseTriangles=houseTriangles();
             measured.light_lots=lowHouses.ids.length;measured.plain_lots=records.length-lowHouses.ids.length;
