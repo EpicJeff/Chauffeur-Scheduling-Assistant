@@ -1116,8 +1116,9 @@ def main():
     # the 1990s B garage-wall roof adds 30 at its new front junction.
     # The cottage's entry rake shares the wall line at four samples per fit.
     assert totals['prairieSharedContacts'] == 382, 'Prairie shared-wall contribution (127+128+127; Prairie A0)'
-    # Preserve the old roster pin: a baseline replay reports6407 instead of6428.
-    assert totals['sharedContacts'] - totals['prairieSharedContacts'] == 6428, 'original-roster shared-wall contact count'
+    # Commit cbe2773b6 stopped building hidden wall panel ends, so 21 contacts on
+    # them are no longer counted (6428 at its parent, 6407 at it).
+    assert totals['sharedContacts'] - totals['prairieSharedContacts'] == 6407, 'original-roster shared-wall contact count'
     assert totals['halfStations'] > 0 and totals['eaveStations'] > 0, 'the joint gate must sample overhangs and eaves'
     assert totals['valleyStations'] > 0, 'the joint gate must sample intersecting roof planes'
     print('DRAINAGE_TOTALS', totals)

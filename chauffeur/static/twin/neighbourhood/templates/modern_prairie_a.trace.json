@@ -156,11 +156,12 @@
     }
   },
   "accents": [
-    "#97958f",
     "#b52b36",
     "#27343d",
     "#8c6545",
-    "#314656"
+    "#1f2c37",
+    "#302728",
+    "#8f8d87"
   ],
   "levels": [
     {
@@ -453,38 +454,51 @@
   },
   "wall_heights": {},
   "wall_faces": {
+    "main-w0": {
+      "right": {
+        "id": "painted_trim",
+        "color": "#1f2c37"
+      }
+    },
     "main-w1": {
       "right": {
-        "id": "brick_brown",
-        "color": "#ffffff"
+        "id": "brick_painted",
+        "color": "#302728"
       }
     },
     "upper-w0": {
       "right": {
         "id": "painted_trim",
-        "color": "#314656"
+        "color": "#1f2c37"
       }
     },
     "upper-w1": {
       "right": {
         "id": "painted_trim",
-        "color": "#314656"
+        "color": "#1f2c37"
       }
     },
     "upper-w2": {
       "right": {
         "id": "painted_trim",
-        "color": "#314656"
+        "color": "#1f2c37"
       }
     },
     "upper-w4": {
       "right": {
-        "id": "brick_brown",
-        "color": "#ffffff"
+        "id": "lap_siding_smooth",
+        "color": "#acb4b9"
       }
     }
   },
   "cladding_split": {
+    "main-w0": {
+      "height_ft": 1.8,
+      "material": {
+        "id": "lap_siding_smooth",
+        "color": "#acb4b9"
+      }
+    },
     "upper-w0": {
       "height_ft": 5,
       "material": {
@@ -502,8 +516,8 @@
     "upper-w2": {
       "height_ft": 9.2,
       "material": {
-        "id": "brick_brown",
-        "color": "#ffffff"
+        "id": "brick_painted",
+        "color": "#302728"
       }
     }
   },
@@ -701,23 +715,19 @@
           "materials": {
             "tread": {
               "id": "painted_trim",
-              "color": "#97958f"
+              "color": "#8f8d87"
             },
             "riser": {
               "id": "painted_trim",
-              "color": "#97958f"
+              "color": "#8f8d87"
             }
           }
         }
       ],
       "materials": {
         "column": {
-          "id": "brick_brown",
-          "color": "#ffffff"
-        },
-        "floor": {
-          "id": "painted_trim",
-          "color": "#97958f"
+          "id": "brick_painted",
+          "color": "#302728"
         }
       },
       "foundation": {
@@ -725,8 +735,8 @@
         "lip_in": 0,
         "materials": {
           "solid": {
-            "id": "brick_brown",
-            "color": "#ffffff"
+            "id": "brick_painted",
+            "color": "#302728"
           }
         }
       },
@@ -1164,9 +1174,12 @@
     "Depth-only elastic zone y40..51; max_stretch .15107 is limited by the fixed-size derived garage apertures at the compressed fit. Front and all roof joins stay rigid.",
     "The measured 1.5 ft entry recess removes the differently finished floor-rim/wing-front coincidence at x19.6; the lower rear right wall y26..34 is retained below the upper storey.",
     "Entry pediment ends at y-.5, with its .25 ft rear rake stopping before the tall side wall y0. Its unseen depth is shortened from8 to-.5 to keep the left roof plane from draining into that wall; the lower hip continues behind it over the recessed entry.",
-    "Dark panel and frieze use listed accent #314656 so their wall-slot finish stays dark after palette batching; fascia, casing and ordinary trim still follow the kit trim.",
+    "Dark panel and frieze use listed accent #1f2c37 so their wall-slot finish stays dark after palette batching; fascia, casing and ordinary trim still follow the kit trim.",
     "Both entry-pediment ends are explicitly open, as photographed at the front, so the continuing hip cannot drain into an accidental rear infill.",
     "Entry pediment is an ordinary post-supported open canopy, with support count0 because the five brick piers are authored in the shared porch. This prevents a walled-roof step curtain behind the open canopy.",
+    "Brick walls, five piers and porch plinth use listed painted brick accent #302728, darker than the photo pixels because sunlit paint renders brighter.",
+    "Lower-left dark panel starts at z1.8 as photographed but runs to the storey line z10 instead of 8.4, and to x9.6 behind the first pier, because one wall face carries two finishes.",
+    "Matching porch rooms provide painted_trim #8f8d87 on deck slab, edges and pedestal caps.",
     "Derived opening derived-service-garage-w1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-patio-wing-w4 on wing-w4: rule, not photo evidence.",
     "Derived opening derived-main-w4-1-1 on main-w4-1: rule, not photo evidence.",
@@ -1179,7 +1192,7 @@
   ],
   "omissions": [
     "Raked glass heads and shallow outer gable lites omitted.",
-    "Precise dark band top19.9, thin dark post x9.6, lower and wing surround panels omitted; dark casing substitutes.",
+    "Precise dark band top19.9, thin dark post x9.6 and wing surround panels omitted; dark casing substitutes.",
     "Door fifteen_lite approximates four stacked lites.",
     "Wood-lined ceiling and king post omitted; nearest standard beam only; exact wood tie beam is not emitted by the supported open-canopy path. Cable approximates horizontal bars; downpipes, planting and solar omitted."
   ],
@@ -1193,5 +1206,52 @@
     "upper-w4": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit.",
     "upper-w5": "Clearance: no front unit fits 2 ft corners, 1 ft elastic zones/roof/porch clearance at all nine fits (shortest run 26.00 ft).",
     "wing-w1": "Clearance: run under 6 ft; cannot keep 2 ft corners and a front unit."
-  }
+  },
+  "rooms": [
+    {
+      "id": "front-porch-floor",
+      "name": "front-porch floor",
+      "kind": "porch",
+      "level": "main",
+      "polygon": [
+        [
+          8.9,
+          -5.8
+        ],
+        [
+          46,
+          -5.8
+        ],
+        [
+          46,
+          -0.25
+        ],
+        [
+          25.5,
+          -0.25
+        ],
+        [
+          25.5,
+          1.25
+        ],
+        [
+          19.6,
+          1.25
+        ],
+        [
+          19.6,
+          -0.25
+        ],
+        [
+          8.9,
+          -0.25
+        ]
+      ],
+      "flat_ceiling": false,
+      "floor_material": {
+        "id": "painted_trim",
+        "color": "#8f8d87"
+      }
+    }
+  ]
 }

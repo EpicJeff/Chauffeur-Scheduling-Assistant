@@ -8,7 +8,7 @@
   "thumbnail": null,
   "summary": {
     "building_count": 1,
-    "room_count": 0
+    "room_count": 3
   },
   "model": {
     "schema": "chauffeur.twin.plan/2",
@@ -1157,20 +1157,20 @@
             "floor": 1.45,
             "polygon": [
               [
-                -7.4,
-                -19.1
+                -7.46,
+                -19.16
               ],
               [
-                -5.5,
-                -19.1
+                -5.44,
+                -19.16
               ],
               [
-                -5.5,
-                -17.2
+                -5.44,
+                -17.14
               ],
               [
-                -7.4,
-                -17.2
+                -7.46,
+                -17.14
               ]
             ],
             "columns": [],
@@ -1199,20 +1199,20 @@
             "floor": 1.45,
             "polygon": [
               [
-                2.9,
-                -19.1
+                2.84,
+                -19.16
               ],
               [
-                4.8,
-                -19.1
+                4.86,
+                -19.16
               ],
               [
-                4.8,
-                -17.2
+                4.86,
+                -17.14
               ],
               [
-                2.9,
-                -17.2
+                2.84,
+                -17.14
               ]
             ],
             "columns": [],
@@ -1346,7 +1346,98 @@
             }
           }
         },
-        "rooms": [],
+        "rooms": [
+          {
+            "id": "front-porch-floor",
+            "name": "front-porch floor",
+            "kind": "porch",
+            "level": "main",
+            "polygon": [
+              [
+                -7.4,
+                -19.1
+              ],
+              [
+                4.8,
+                -19.1
+              ],
+              [
+                4.8,
+                -13.25
+              ],
+              [
+                -7.4,
+                -13.25
+              ]
+            ],
+            "flat_ceiling": false,
+            "floor_material": {
+              "id": "painted_trim",
+              "color": "#7d7f7c"
+            },
+            "floor_offset_ft": 0
+          },
+          {
+            "id": "pedestal-1-floor",
+            "name": "pedestal-1 floor",
+            "kind": "porch",
+            "level": "main",
+            "polygon": [
+              [
+                -7.46,
+                -19.16
+              ],
+              [
+                -5.44,
+                -19.16
+              ],
+              [
+                -5.44,
+                -17.14
+              ],
+              [
+                -7.46,
+                -17.14
+              ]
+            ],
+            "flat_ceiling": false,
+            "floor_material": {
+              "id": "painted_trim",
+              "color": "#7d7f7c"
+            },
+            "floor_offset_ft": 0
+          },
+          {
+            "id": "pedestal-2-floor",
+            "name": "pedestal-2 floor",
+            "kind": "porch",
+            "level": "main",
+            "polygon": [
+              [
+                2.84,
+                -19.16
+              ],
+              [
+                4.86,
+                -19.16
+              ],
+              [
+                4.86,
+                -17.14
+              ],
+              [
+                2.84,
+                -17.14
+              ]
+            ],
+            "flat_ceiling": false,
+            "floor_material": {
+              "id": "painted_trim",
+              "color": "#7d7f7c"
+            },
+            "floor_offset_ft": 0
+          }
+        ],
         "stairs": [],
         "fixtures": [],
         "lights": []
@@ -1370,7 +1461,7 @@
       }
     }
   },
-  "size": 14377,
+  "size": 15215,
   "state": {
     "place": {
       "buildings": [

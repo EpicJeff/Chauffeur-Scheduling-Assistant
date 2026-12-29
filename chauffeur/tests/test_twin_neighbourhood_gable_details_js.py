@@ -79,9 +79,15 @@ function frontGableGaps(body, source) {
     for(let z=section.plate+.12;z<ceiling-.025;z+=.3) {
      const h=((body.base||0)+z)*ft;
      const street=Math.min(y,...body.footprint.map(p=>p[1]))-10;
-     const ray=new THREE.Raycaster(new THREE.Vector3(x*ft,h,-street*ft),
-      new THREE.Vector3(0,0,-1),0,(y+.3-street)*ft);
-     const [hit]=ray.intersectObjects(mesh.at(h),false);
+     const cast=(dx=0,dh=0)=>new THREE.Raycaster(new THREE.Vector3((x+dx)*ft,h+dh*ft,-street*ft),
+      new THREE.Vector3(0,0,-1),0,(y+.3-street)*ft).intersectObjects(mesh.at(h+dh*ft),false)[0];
+     let hit=cast();
+     // A ray exactly along a shared triangle edge can miss both triangles.
+     // It is closed only when every neighbour .003 ft away hits the wall.
+     if(!hit){
+      const near=[[-.003,-.003],[.003,-.003],[-.003,.003],[.003,.003]].map(v=>cast(...v));
+      if(near.every(Boolean))hit=near.find(n=>n.object.geometry.userData.slot.slot!=='cladding')??near[0];
+     }
      const slot=hit?.object.geometry.userData.slot.slot;
      // A projecting roof can screen the gable at this height.
      if(slot==='roof'&&-hit.point.z/ft<Math.min(y,eave[1])+.02)continue;
@@ -529,6 +535,23 @@ if(input.firstShard)await test('a removed projecting porch ceiling exposes the g
  }finally{screen.dispose();}
 });
 
+if(input.firstShard)await test('a thin open slit in a gable fails even on a triangle edge',()=>{
+ const body={base:0,footprint:[[0,0],[8,0],[8,8],[0,8]],roof:{sections:[
+  {id:'control',kind:'gable',ridge:'y',rect:[0,0,8,8],plate:1,pitch:12,overhang:0}]}};
+ // The probe stations fall on x=4.25, the shared edge of the two halves.
+ const wall=(from,to)=>{
+  const half=new THREE.BoxGeometry((to-from)*ft,8*ft,.1*ft);
+  half.translate((from+to)/2*ft,4*ft,0);
+  half.userData={slot:{slot:'cladding',role:'siding'}};
+  return half;
+ };
+ const parts=[wall(0,4.25),wall(4.25,8),wall(0,4.245),wall(4.255,8)];
+ try{
+  assert.deepEqual(frontGableGaps(body,{left:parts[0],right:parts[1]}),[],'touching halves are closed');
+  assert.ok(frontGableGaps(body,{left:parts[2],right:parts[3]}).length,'a .01 ft slit is open');
+ }finally{parts.forEach(part=>part.dispose());}
+});
+
 const {kits,templates:kitTemplates,problems}=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
 assert.deepEqual(problems,[]);
 for(const template of input.templates){
@@ -664,8 +687,8 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} gable detail checks passed; {failed} failed')
-    # Prairie adds 19 checks per house (six per fit plus an authored aperture survey):792+38.
-    assert passed + failed == 830, 'gable detail check count'
+    # Prairie adds 19 checks per house (six per fit plus an authored aperture survey):792+38, and one slit control.
+    assert passed + failed == 831, 'gable detail check count'
     return code
 
 

@@ -98,6 +98,23 @@ for(const mode of ['normal','slow light','failed light','slow kit','late woods',
  }finally{release();v.dispose();globalThis.setTimeout=nativeTimeout;}
 });
 
+await check('settled getter edit during running build',async()=>{
+ let held=false,release;const gate=new Promise(r=>release=r);
+ const d=fixture();d.mix=libraryMix;d.houses=[house(0,-100,'gable',0,40,32)];
+ const v=mount(d,{tier:'low',kit:input.kit,fetchKitJson:async url=>{held=true;await gate;return JSON.parse(readFileSync(url,'utf8'));}});
+ try{
+  for(let i=0;i<1000&&!held;i++)await new Promise(r=>setTimeout(r,5));assert.ok(held);
+  assert.equal(v.settled,false);const pending=v.setStage({...stage,radius:400});assert.equal(v.settled,false);
+  release();await Promise.all([v.ready,pending]);
+  for(let i=0;i<1000&&!v.settled;i++)await new Promise(r=>setTimeout(r,5));assert.equal(v.settled,true);
+ }finally{release();v.dispose();}
+});
+await check('settled getter failed build',async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=[house(0,-100,'gable',0,40,32)];
+ globalThis.failLowMerge=()=>{};const v=mount(d,{tier:'low',kit:input.kit});
+ try{await v.ready;for(let i=0;i<1000&&!v.settled;i++)await new Promise(r=>setTimeout(r,5));assert.match(v.metrics.error,/invented merge failure/);assert.equal(v.settled,true);}finally{globalThis.failLowMerge=null;v.dispose();}
+});
+
 await check('regression woods edit starts kit retry without waiting',async()=>{
  const d=fixture();d.mix=libraryMix;d.houses=[house(0,-100,'gable',0,40,32)];
  const clock=Date.now;let now=clock(),fail=true,release;const gate=new Promise(r=>release=r);Date.now=()=>now;
