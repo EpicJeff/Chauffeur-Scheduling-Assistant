@@ -1,6 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1259 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1260 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1260 (2026-12-29, node, Python, graphics and Blender tests, pictures in Chrome on the dev PC with a copy of the owner's house, NOT device-verified): on Baked, cloud, rain and snow light the house as they do on High.**
+
+- **Fault 1:** Baked worked out its sky light from sun and sky colours alone, without the clouds. In rain and snow the house was too dark and too blue.
+- **Now:** Baked measures the light of the real sky picture, the one High is lit by: up, down and to the side, three pixels read back without waiting (`static/twin/sky/environment_light.js`). The ratio to the calculated light corrects the sky light. A clear sky gives exactly 1, so clear weather looks as before. After a weather change the last light holds until the new sky is measured. Other qualities and the editor measure nothing.
+- **Fault 2, in the baker:** the sky fill called about 38% of open lawn covered, at random, because Cycles sometimes picked a glowing receiver instead of the sun for its one light sample. The lawn was mottled and too dark in rain and snow. Receivers no longer count as lamps in that pass; the same test now gives 0%.
+- **Measured**, average colour of the lower half of the picture, High / Baked before / Baked now: snow 188 189 184 / 150 154 154 / 192 193 187; rain 86 102 51 / 61 70 33 / 86 96 45.
+- **A new bake is needed for the even lawn.** Bakes made from this version carry `fillRule: 1`; older ones stay valid and drawn as they are. Until then the brighter light shows the mottling more in rain and snow. The editor says so beside **Bake finished light** when the stored light fits the house and is older. The bake runner on the PC must be installed again first (`install.ps1`), because the baker changed. Nothing bakes by itself.
+- **Invariant:** every finished light bake has its own random key and becomes visible only when its manifest is saved, so a failed or cancelled bake leaves the old light in use.
+- **Not done:** snow does not lie on Baked's yard trees and plants yet.
 
 **v2.499.1259 (2026-12-29, node tests in the woods, near-trees, weather-surface, season, plant-card and Baked plant gates; manager look in Chrome on the demo street on High and Low in summer and snow, and on High in autumn and winter; on Baked in clear summer only, on a copy of a real house; NOT device-verified): woods trees are lit like the yard's own trees.**
 - **Leaf light.** Each far tree is still two crossed pictures in one draw, but a second picture now holds the direction and openness of every leaf cluster, so clusters catch sun and shade by themselves. The light comes from the scene's own sun, sky and clouds, so it follows the quality, the hour and the weather. The method and numbers are those of the Baked yard trees, shared in `static/twin/plant_card_light.js`. Trees deeper in the wood get less sun low on the crown. A card seen nearly edge-on fades out.
