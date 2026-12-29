@@ -1425,7 +1425,7 @@ export function createReflections({
         if (keep) dirtyPlaces.delete(activeJob.place.index);
         rebuildFreeLayers();
         syncPlaceUniforms();
-        if (!dirtyPlaces.size && !settledRepairs.size) firstRequestAt = null;
+        if (!dirtyPlaces.size && !settledRepairs.size && !activeJob) firstRequestAt = null;
     }
 
     function pickNextPlace() {
@@ -2422,7 +2422,7 @@ export function createReflections({
             firstRequestAt = null;
             return;
         }
-        if (firstRequestAt === null && dirtyPlaces.size > 0) firstRequestAt = now;
+        if (firstRequestAt === null && (dirtyPlaces.size > 0 || activeJob)) firstRequestAt = now;
         debounceUntil = now + LIGHT_DEBOUNCE_MS;
         // Drop a capture in progress ONLY if continuing it would mix two different lights before the 5 s deadline.
         if (activeJob) {

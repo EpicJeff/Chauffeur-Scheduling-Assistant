@@ -469,19 +469,20 @@ function makeDataTexture(width, height, fill) {
                 } finally { f.r.dispose(); }
             });
         assert.deepEqual(reviewFailures,[],'all A2 follow-up reflection regressions');
-        for(const interval of [600,1000]) {
-            const burst=fixture();let lightVersion=1;
+        // One selected place too: its kept capture must not lose the deadline when the queue is empty.
+        for(const interval of [600,1000])for(const limit of [3,1])for(const settled of [true,false]) {
+            const burst=fixture(limit);let lightVersion=1;burst.light.settled=settled;
             burst.mock.readRenderTargetPixels=(_rt,_x,_y,_w,_h,out)=>out.set([lightVersion,lightVersion,lightVersion,1]);
             burst.r.request();let last=0,previous=0;
             for(let ms=100;ms<=60000;ms+=100) {
                 burst.tick(100);if(ms%interval===0){lightVersion++;burst.r.request();}
                 burst.r.step({still:true});
                 const n=burst.r.stats().captures;if(n>previous){last=ms;previous=n;}
-                assert(ms-last<=10000,`light every ${interval}: a capture in every ten seconds`);
-                assert(burst.r.stats().capturedThisRound<=3);
+                assert(ms-last<=10000,`light every ${interval}, limit ${limit}, settled ${settled}: a capture in every ten seconds`);
+                assert(burst.r.stats().capturedThisRound<=limit);
             }
-            assert(previous>0);burst.tick(500);burst.drain();
-            assert(burst.r.settled);assert.equal(burst.r.places.filter(p=>p.fresh).length,3);
+            assert(previous>0);burst.light.settled=true;burst.tick(500);burst.drain();
+            assert(burst.r.settled);assert.equal(burst.r.places.filter(p=>p.fresh).length,limit);
             for(const p of burst.r.places.filter(p=>p.fresh))assert.deepEqual(p.avg.toArray(),[lightVersion,lightVersion,lightVersion]);
             burst.r.dispose();
         }
