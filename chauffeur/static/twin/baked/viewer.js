@@ -391,7 +391,8 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     }
 
     function lightProgress(job) {
-        const sumDone = job.sumSettledOnce ||= job.sum.settled;
+        job.sumSettledOnce ||= job.sum.settled;
+        const sumDone = job.sumSettledOnce && !(job.day.ready && job.day.settled);
         return [sumDone ? 'done' : job.sum.progress ?? 0, job.day.progress ?? 0,
             sumDone ? true : job.sum.settled, job.day.ready, job.day.settled].join(':');
     }

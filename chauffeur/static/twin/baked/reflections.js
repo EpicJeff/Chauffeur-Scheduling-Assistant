@@ -750,8 +750,11 @@ export function createReflections({
                 // Negative validity keeps a deliberately flat room from borrowing the yard's picture.
                 const flatIndoor = limited && p.index > 0 && !(p.ready && p.layer >= 0);
                 const avg = flatIndoor && indoorCount ? indoorMean : p.avg;
-                const floor = flatIndoor && !indoorCount && !p.captures ? .02 : 0;
-                uniforms.bakedPlaceAvg.value[i].set(avg.x || floor, avg.y || floor, avg.z || floor, p.ready && p.layer >= 0 ? 1 : limited ? -1 : 0);
+                uniforms.bakedPlaceAvg.value[i].set(
+                    flatIndoor ? Math.max(avg.x, .02) : avg.x,
+                    flatIndoor ? Math.max(avg.y, .02) : avg.y,
+                    flatIndoor ? Math.max(avg.z, .02) : avg.z,
+                    p.ready && p.layer >= 0 ? 1 : limited ? -1 : 0);
             } else {
                 uniforms.bakedPlaceCentre.value[i].set(0, 0, 0, -1);
                 uniforms.bakedPlaceMin.value[i].set(0, 0, 0, 0);
@@ -905,6 +908,7 @@ export function createReflections({
             } else {
                 arrayTarget = alloc.target;
                 targetGen++;
+                updateJobForArraySwap();
                 uniforms.bakedRefl.value = arrayTarget.texture;
                 oldArray?.dispose();
                 rebuildFreeLayers();
@@ -1029,6 +1033,7 @@ export function createReflections({
             pendingGrowth = null;
             arrayTarget = g.newTarget;
             targetGen++;
+            updateJobForArraySwap();
             uniforms.bakedRefl.value = arrayTarget.texture;
             if (g.compact) {
                 g.toCopy.forEach((p, i) => { p.layer = i; });
@@ -1155,6 +1160,14 @@ export function createReflections({
 
     function jobStillLive(job) {
         return !disposed && !lost && activeJob === job && job.targetGen === targetGen;
+    }
+
+    function updateJobForArraySwap() {
+        if (!activeJob) return;
+        // Cube, staging mips and average readback are independent of the array.
+        // Only a reserved destination layer belongs to the replaced target.
+        if (activeJob.dstLayer < 0) activeJob.targetGen = targetGen;
+        else cancelActiveJob(true);
     }
 
     function cancelActiveJob(requeue = true) {
@@ -1409,6 +1422,7 @@ export function createReflections({
             }
         }
         dirtyPlaces = new Set(selected.filter(p => !p.fresh && !isExhausted(p) && !settledRepairs.has(p)).map(p => p.index));
+        if (keep) dirtyPlaces.delete(activeJob.place.index);
         rebuildFreeLayers();
         syncPlaceUniforms();
         if (!dirtyPlaces.size && !settledRepairs.size) firstRequestAt = null;
@@ -2036,7 +2050,8 @@ export function createReflections({
         if (status === TIMEOUT_EXPIRED) {
             job.avgPollCount = (job.avgPollCount || 0) + 1;
             const elapsed = clock() - (job.avgStartMs ?? clock());
-            if (job.avgPollCount < 120 && elapsed < 2000) return {done: false};
+            // One poll a frame: a slow device needs more than two seconds, a busy one more than a few polls.
+            if (job.avgPollCount < 30 || elapsed < 2000) return {done: false};
         }
         clearJobSync(job);
         if (!isSignaled(status) || !avgPbo || gl.isContextLost?.()) {

@@ -732,7 +732,7 @@ async function recoverModelRecord(assetId, fallback, onLate, onFailure, signal) 
   if (refresh.fallback) schedule();
   let registered = false;
   const watchFallback = () => {
-    if (!registered && refresh.fallback && refresh.attempts < 3 && !signal?.aborted) {
+    if (!registered && refresh.fallback && (refresh.attempts < 3 || refresh.inFlight) && !signal?.aborted) {
       registered = true;
       const owner = {onLate, signal};
       owner.abort = () => {

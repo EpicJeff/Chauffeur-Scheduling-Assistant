@@ -15,6 +15,14 @@ from test_twin_baked_layout_js import PREFIX, ROOT, run
 NODE_SCRIPT = r"""
 import crypto from 'node:crypto';
 
+// Inspect ownership without adding a production debug API.
+registerHooks({load(url, ctx, next) {
+    const loaded = next(url, ctx);
+    if (url.endsWith('/baked/reflections.js')) return {...loaded, source: loaded.source.toString().replace(
+        'const api = {', 'const api = { __reviewState: () => ({activeJob, targetGen, arrayTarget, freeLayers, pendingGrowth}),')};
+    return loaded;
+}});
+
 const {bakedMaterial, richKind} = await baked('frame_material');
 const {createReflections, tableCapacityFor} = await baked('reflections');
 const {createBakedFrame} = await baked('frame');
@@ -345,6 +353,122 @@ function makeDataTexture(width, height, fill) {
                 .map(e=>r.places.find(p=>p.centre.distanceTo(e.camPos)<1e-6).id);
             return {r,mock,light,eye,move,priority,drain,request,order,tick:ms=>time+=ms};
         }
+        const reviewFailures=[];
+        function review(name, check) {
+            try { check(); console.log('PASS A2 follow-up: '+name); }
+            catch(error) { reviewFailures.push(name); console.error('FAIL A2 follow-up: '+name, error); }
+        }
+        function checkLayers(f) {
+            const {activeJob:job,targetGen,arrayTarget,freeLayers}=f.r.__reviewState();
+            if (!arrayTarget) return;
+            const used=f.r.places.filter(p=>p.ready).map(p=>p.layer);
+            if(job) {
+                assert.equal(job.targetGen,targetGen,'active capture belongs to the current array');
+                if(job.dstLayer>=0)used.push(job.dstLayer);
+            }
+            assert.equal(new Set(used).size,used.length,'no shared picture or job layers');
+            assert.equal(new Set(freeLayers).size,freeLayers.length,'no duplicate free layers');
+            assert(used.every(layer=>layer>=0&&layer<arrayTarget.depth&&!freeLayers.includes(layer)));
+            assert.equal(used.length+freeLayers.length,arrayTarget.depth,'no lost layers');
+        }
+        function settle100(f, usedSteps=0) {
+            for(let i=usedSteps;i<100&&!f.r.settled;i++) {
+                f.r.step({still:true});checkLayers(f);assert(f.r.stats().capturedThisRound<=3);
+            }
+            assert(f.r.settled,'round settles within 100 steps');
+            assert.equal(f.r.stats().pending,0);assert.equal(f.r.step({still:true}),false);
+        }
+        function until(f, predicate) {
+            for(let i=0;i<100&&!predicate(f.r.__reviewState().activeJob);i++)f.r.step({still:true});
+            assert(predicate(f.r.__reviewState().activeJob),'reach the requested capture stage');
+        }
+        for(const action of ['grow','shrink-direct','shrink-copy'])for(const ownsLayer of [false,true])
+            review(`${action}, ${ownsLayer?'reserved layer':'staged cube'}`,()=>{
+                const f=fixture();let version=1,hold=false,deleted=0;
+                f.mock.readRenderTargetPixels=(_rt,_x,_y,_w,_h,out)=>out.set([version,version,version,1]);
+                try {
+                    f.request();settle100(f);
+                    if(ownsLayer)Object.assign(f.mock.gl,{
+                        PIXEL_PACK_BUFFER:20,STREAM_READ:21,RGBA:22,FLOAT:23,SYNC_GPU_COMMANDS_COMPLETE:24,
+                        createBuffer:()=>({}),bindBuffer(){},bufferData(){},readPixels(){},deleteBuffer(){},
+                        fenceSync:()=>({}),deleteSync(){deleted++;},flush(){},
+                        clientWaitSync:()=>hold?0x911B:0x911A,
+                        getBufferSubData(_t,_o,out){out.set([version,version,version,1]);},
+                    });
+                    if(action==='grow') { version=2;f.request(); }
+                    else { f.move(8);f.r.viewChanged(); }
+                    const completed=action==='shrink-direct'?3:4;
+                    until(f,()=>f.r.stats().captures===completed);
+                    hold=ownsLayer;
+                    until(f,j=>j&&j.stage===(ownsLayer?'readback':'fold'));
+                    const job=f.r.__reviewState().activeJob, depth=f.r.stats().allocatedLayers;
+                    assert.equal(job.dstLayer>=0,ownsLayer);
+                    if(action==='grow') { f.move(2);f.r.viewChanged(); }
+                    else { version=2;f.request(); }
+                    // Resize happens in step; post-cube work must survive or be requeued.
+                    let resizeSteps=0;
+                    while(resizeSteps<10&&f.r.stats().allocatedLayers===depth) { f.r.step({still:true});resizeSteps++; }
+                    assert(action==='grow'?f.r.stats().allocatedLayers>depth:f.r.stats().allocatedLayers<depth);
+                    if(ownsLayer) {
+                        assert.notEqual(f.r.__reviewState().activeJob,job,'old array layer cancels the job');
+                        assert(deleted>0,'cancelled readback fence released');
+                        assert.equal(job.avgSync,null);assert.equal(job.dstLayer,-1);
+                    } else assert.equal(f.r.__reviewState().activeJob,job,'staging targets survive the array swap');
+                    hold=false;settle100(f,resizeSteps);
+                    // A view change retains the first room already finished in this light.
+                    const fresh=f.r.places.filter(p=>p.fresh);assert.equal(fresh.length,action==='grow'?4:3);
+                    assert(f.priority().slice(0,3).every(p=>p.fresh),'all three selected places finish');
+                    for(const p of fresh)assert.deepEqual(p.avg.toArray(),[2,2,2]);
+                    version=3;f.request();settle100(f);
+                    for(const p of f.r.places.filter(p=>p.fresh))assert.deepEqual(p.avg.toArray(),[3,3,3]);
+                } finally { f.r.dispose(); }
+            });
+        review('one view change keeps a capture exactly once',()=>{
+            const f=fixture();
+            try {
+                f.move(1);f.request();until(f,j=>j?.stage==='fold');
+                // r2's view still includes the running r1 capture but adds r3.
+                f.move(2);f.r.viewChanged();settle100(f);
+                assert.equal(f.r.stats().captures,3,'one capture for each selected place');
+                assert.equal(new Set(f.order()).size,3);
+            } finally { f.r.dispose(); }
+        });
+        for(const mode of ['failed-average','dark-captures','dim-captures'])review('flat indoor floor: '+mode,()=>{
+            const f=fixture();
+            try {
+                f.mock.readRenderTargetPixels=(_rt,_x,_y,_w,_h,out)=>out.set(mode==='dark-captures'?[0,0,0,1]:[0,.005,.015,1]);
+                f.request();settle100(f);
+                if(mode==='failed-average') {
+                    f.mock.readRenderTargetPixels=(_rt,_x,_y,_w,_h,out)=>out.fill(NaN);
+                    f.request();f.drain();assert.equal(f.r.stats().exhaustedPlaces,3);
+                }
+                for(const p of f.r.places) {
+                    const avg=f.r.uniforms.bakedPlaceAvg.value[p.slot].toArray();
+                    if(p.index===0||p.ready)assert.deepEqual(avg.slice(0,3),p.avg.toArray(),'yard and captured colours unchanged');
+                    else assert.deepEqual(avg,[.02,.02,.02,-1],'each flat indoor channel has the floor');
+                }
+            } finally { f.r.dispose(); }
+        });
+        for(const [name,frameMs,lateMs] of [['three second frames',3000,9000],['fast frames, signal one second late',4,1000],['no signal at all',16,Infinity]])
+            review('late graphics signal: '+name,()=>{
+                const f=fixture();let now=0;const born=new WeakMap();
+                Object.assign(f.mock.gl,{
+                    PIXEL_PACK_BUFFER:20,STREAM_READ:21,RGBA:22,FLOAT:23,SYNC_GPU_COMMANDS_COMPLETE:24,
+                    createBuffer:()=>({}),bindBuffer(){},bufferData(){},readPixels(){},deleteBuffer(){},deleteSync(){},flush(){},
+                    fenceSync:()=>{const sync={};born.set(sync,now);return sync;},
+                    clientWaitSync:sync=>now-born.get(sync)<lateMs?0x911B:0x911A,
+                    getBufferSubData(_t,_o,out){out.set([1,1,1,1]);},
+                });
+                try {
+                    f.request();let steps=0;
+                    while(!f.r.settled&&steps++<5000){f.r.step({still:true});f.tick(frameMs);now+=frameMs;}
+                    assert(f.r.settled,'round ends');
+                    const {captures,readbackFailures}=f.r.stats();
+                    if(lateMs===Infinity){assert.equal(captures,0);assert.equal(readbackFailures,9,'three tries for each of three places');}
+                    else {assert.equal(readbackFailures,0,'a late signal is waited for');assert.equal(captures,3);}
+                } finally { f.r.dispose(); }
+            });
+        assert.deepEqual(reviewFailures,[],'all A2 follow-up reflection regressions');
         for(const interval of [600,1000]) {
             const burst=fixture();let lightVersion=1;
             burst.mock.readRenderTargetPixels=(_rt,_x,_y,_w,_h,out)=>out.set([lightVersion,lightVersion,lightVersion,1]);
@@ -2749,7 +2873,9 @@ function readRegion(renderer, target, x0, y0, w, h) {
 // Step a reflection store to settled while yielding to the browser event loop so
 // Chromium's WebGL2 GPU process can signal real non-blocking PBO fences cleanly.
 async function settleRefl(refl, limit = 400) {
-    for (let i = 0; i < limit && !refl.settled; i++) {
+    // A busy graphics card signals late: the step limit only counts once ten seconds have passed.
+    const end = performance.now() + 10000;
+    for (let i = 0; (i < limit || performance.now() < end) && !refl.settled; i++) {
         refl.step({still: true});
         if (!refl.settled && (i % 4 === 3 || refl.stats().activeCapture)) {
             await new Promise(r => setTimeout(r, 0));
