@@ -60,3 +60,25 @@ positions; `--json` for machines. Exit 0 always (it is a report).
 Tests on invented houses: identical houses score 1.0 everywhere; a moved wall, a missing opening,
 a gable vs hip roof, a resplit-but-same roof surface (must still pass), a shifted building
 (placement fails, shell passes), a rotated building.
+
+
+## Task 27: a refused re-read of the rooms never removes a wall (v2.499.1249)
+
+Fault: a rooms wall without doors that was accepted before is lost when a new read of it runs past the
+floor edge, also when that read is part of generating again.
+
+Design. Before the rooms merge, `_settle` keeps a copy of the level's live inside walls and the openings.
+When `_check_draft_rooms` refuses a read, `_keep_walls_of_refused_reads` puts back what it displaced:
+
+- Walls: only the stretch the refused read lies along, minus what accepted reads cover, with a flag for each part.
+- Openings that stood on that stretch come back as they were.
+- The refused read stays a ghost with an id of its own and keeps its own openings, flagged as before. No door
+  of a refused read is moved to another wall, so `_rooms_fixed_walls` needs no exception.
+- A refused ghost deleted beside a live wall leaves a tombstone marked `refused_read`. It cuts the same rooms
+  read down to the stretches where a wall stands, and says nothing about that wall.
+- Left out by the owner's choice (review 131): openings the refused read takes off a wall that still stands,
+  and walls the drawing check moved more than 1 ft from their read. Both are as in the released code.
+- `leftover_beside`: a person's edited wall end does not claim the read of the rooms wall beside it.
+
+Tests: `tests/test_twin_build_rooms_hosts.py`. Measured against v2.499.1248 on random invented houses,
+with crossing walls; no house may be worse.
