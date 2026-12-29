@@ -218,7 +218,12 @@ export function mergeStatic(group, { perPiece = false } = {}) {
       const ceiling = o.userData.part === 'ceiling';
       const key = `${o.layers.mask}:${ceiling ? 'ceiling:' : ''}${o.material.uuid}:${!!o.geometry.userData.bakeExcluded}:${perPiece && !ceiling ? owner || '' : ''}`;
       if (!buckets.has(key)) buckets.set(key, []);
-      buckets.get(key).push({ geometry: g, mesh: o });
+      let panelModel = false;
+      for (let parent = o; parent; parent = parent.parent) {
+        const d = parent.userData;
+        if (d.modelLod || d.modelRecord || d.modelMaterialKey || d.fixtureModel || d.fixtureModelBatch) { panelModel = true; break; }
+      }
+      buckets.get(key).push({ geometry: g, mesh: o, panelModel });
     } catch { g?.dispose(); } // An odd optional model stays independently drawn.
   });
   const old = new Set();
@@ -268,8 +273,8 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     let start = 0;
     mesh.userData.snapRanges = entries.flatMap(e => {
       const d = e.mesh.userData, count = e.geometry.attributes.position.count;
-      const ranges = d.snapRanges?.map(r => ({...r, start: r.start + start}))
-        || [{start, count, kind: d.kind, visibilityKind: d.visibilityKind, pieceId: d.pieceId, parentPieceId: d.parentPieceId, buildingId: d.buildingId, segment:d.segment, levelId:d.levelId, levelKey:d.levelKey, part: d.part, partKey: d.partKey, bakePart:d.bakePart, ghost: d.ghost, terrain: d.terrain, ...(d.surfaceKind ? { surfaceKind: d.surfaceKind } : {}), ...(d.surfaceRef ? { surfaceRef: d.surfaceRef } : {})}];
+      const ranges = d.snapRanges?.map(r => ({...r, ...(e.panelModel ? {panelModel:true} : {}), start: r.start + start}))
+        || [{start, count, ...(e.panelModel ? {panelModel:true} : {}), kind: d.kind, visibilityKind: d.visibilityKind, pieceId: d.pieceId, parentPieceId: d.parentPieceId, buildingId: d.buildingId, segment:d.segment, levelId:d.levelId, levelKey:d.levelKey, part: d.part, partKey: d.partKey, bakePart:d.bakePart, ghost: d.ghost, terrain: d.terrain, ...(d.surfaceKind ? { surfaceKind: d.surfaceKind } : {}), ...(d.surfaceRef ? { surfaceRef: d.surfaceRef } : {})}];
       start += count; return ranges;
     });
     geometry.userData.snapRanges = mesh.userData.snapRanges;
@@ -1066,6 +1071,8 @@ export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSourc
   const effects = buildEffects(plan, {tier, editor: !opts.viewing, kit, modelFrames: fireplaceModelFrames});
   if (effects) root.add(effects.group);
   const next = { root, groups, buildings: new Map(), materials: new Map(), roomLights: [], levelElevations: {}, notes: [], effects, effectsKey: effectsKey(plan, { kit, modelFrames: fireplaceModelFrames }), fireplaceModelFrames, fireplaceErrors, fireplaceShedChecks };
+  Object.defineProperty(root.userData, 'pendingOpeningModels', {get: () =>
+    [...next.buildings.values()].some(e => e.model.pendingOpenings?.size)});
   const refreshEffects = (currentPlan = plan) => {
     if (root.userData.disposed) return;
     const key = effectsKey(currentPlan, { kit, modelFrames: next.fireplaceModelFrames });
@@ -1807,8 +1814,15 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   const pieces = new BuildingRegistry(), pieceBounds = new BuildingRegistry(), pickObjects = new BuildingRegistry(), roofSurfaces = new BuildingRegistry(), mergeGroups = [], ghostBatches = [];
   // No lights are read from the bake's own copies, and releaseBakeSource disposes no groups: they keep no records.
   const lamps = bakeSource ? null : new LampRecords();
-  if (lamps) Object.defineProperty(root.userData, 'onDispose', {value: () => lamps.dispose()});
+  Object.defineProperty(root.userData, 'onDispose', {value: () => {
+    lamps?.dispose();
+    for (const pending of pendingOpenings.values()) pending.cancel();
+    pendingOpenings.clear(); pendingOpenings.changed = null;
+  }});
   const ghostRoofCover = new Map(), postGeometry = new Map(), openingRoofContexts = new Map(), fireplaceModelFrames = new Map(), pendingFireplaceModels = new Map(), pendingItems = new Map(), fireplaceErrors = new Map(), fireplaceShedChecks = new Map(), porchesWithSides = new Set();
+  const pendingOpenings = new Map();
+  // Values hold no model copies: the cache supplies the ordinary rebuild.
+  Object.defineProperty(root.userData, 'pendingOpeningModels', {get: () => pendingOpenings.size > 0});
   const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), cleaners: new THREE.Group(), levels: {} };
   for (const [id, group] of Object.entries(groups)) if (group.isGroup) { group.name = id; root.add(group); }
   const materialKitFor = refs => materialKitWithRefs(kit, refs, manifest(kit));
@@ -1827,7 +1841,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   const pickMaterial = material(() => materials.get('pick') || new THREE.MeshBasicMaterial({ fog: false, side: THREE.DoubleSide }));
   const roomLights = [], levelElevations = {}, notes = [], pendingModels = [];
   // First checkpoint exposes the owned resources before generation can yield.
-  const partial = {root, groups, pieces, pieceBounds, pickObjects, lamps, roofSurfaces, roomLights, levelElevations, materials, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, pendingItems, fireplaceErrors, fireplaceShedChecks};
+  const partial = {root, groups, pieces, pieceBounds, pickObjects, lamps, roofSurfaces, roomLights, levelElevations, materials, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, pendingItems, pendingOpenings, fireplaceErrors, fireplaceShedChecks};
   Object.defineProperty(partial, 'discard', {value() {
     if (root.userData.disposed) return;
     for (const entry of [...pendingFireplaceModels.values()]) entry.cancel?.();
@@ -3063,8 +3077,30 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           const placeholder = localBox(cu, cv, width, height, Math.min(thickness, .08), kindMat('window_frame', h), 0, kindRef('window_frame', h), 'window_frame');
           if (placeholder) placeholder.userData.pendingImport = true;
           const openingData = activePiece;
-          pendingModels.push(loadModel(h.model, modelKit, undefined, { tier: modelTier, editor: !viewing, look: lookSet?.keyFor(`${b.id}:${openingData.pieceId}`), onFailure: onAssetFailure }).then(source => {
+          const pendingKey = `${b.id}:${openingData.pieceId}`;
+          const pending = pendingOpenings.get(pendingKey) || {
+            id: h.id, asset: h.model, arrived: false, root, map: pendingOpenings, controller: new AbortController(),
+            cancel() { this.controller.abort(); if (this.map.get(pendingKey) === this) this.map.delete(pendingKey); },
+            adopt(model) {
+              if (this.map.get(pendingKey) === this) this.map.delete(pendingKey);
+              this.root = model.root; this.map = model.pendingOpenings;
+              this.map.set(pendingKey, this); this.map.changed?.();
+            },
+          };
+          pendingOpenings.set(pendingKey, pending);
+          const late = source => {
             if (!source) return;
+            disposeObject(source);
+            if (pending.root.userData.disposed || pending.map.get(pendingKey) !== pending) return;
+            pending.arrived = true;
+            pending.map.changed?.();
+          };
+          pendingModels.push(loadModel(h.model, modelKit, late, { tier: modelTier, editor: !viewing, signal: pending.controller.signal, look: lookSet?.keyFor(`${b.id}:${openingData.pieceId}`), onFailure: lighter => {
+            onAssetFailure();
+            if (!lighter && pending.map.get(pendingKey) === pending) { pending.map.delete(pendingKey); pending.map.changed?.(); }
+          } }).then(source => {
+            if (!source) return;
+            pendingOpenings.delete(pendingKey);
             if (root.userData.disposed) { disposeObject(source); return; }
             const livePlaceholder = pieces.get(`${b.id}:${openingData.pieceId}`)?.find(o => o === placeholder);
             if (livePlaceholder?.parent) {
@@ -4106,7 +4142,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       for(const kitchen of kitchenBatches)kitchen.merge();
       for (const g of mergeGroups) batch(g, { perPiece: !!editableLevel && g.userData.levelKey === editableLevel });
       materials.set('ghostEdges', ghostEdges); materials.set('pick', pickMaterial);
-      return { root, groups, pieces, pieceBounds, pickObjects, materials, openingRoofContexts, pendingFireplaceModels,
+      return { root, groups, pieces, pieceBounds, pickObjects, materials, openingRoofContexts, pendingFireplaceModels, pendingOpenings,
         ready: Promise.all(pendingModels).then(() => Promise.all([...materials.values()].map(m => m.userData.ready))) };
     }
     // Retain the actual envelope geometry for diagnostics after it is merged.
@@ -7722,6 +7758,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   // These two shared materials may have no objects in a settled-only plan.
   materials.set('ghostEdges', ghostEdges); materials.set('pick', pickMaterial);
   if (timing) detail.generate += Math.max(0, performance.now() - generationStart - (detail.materials - materialBefore) - (detail.batch - batchBefore));
-  return { root, groups, pieces, pieceBounds, pickObjects, lamps, roofSurfaces, roomLights, levelElevations, materials, ready, updateGhosts, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, pendingItems, fireplaceErrors, fireplaceShedChecks,
+  return { root, groups, pieces, pieceBounds, pickObjects, lamps, roofSurfaces, roomLights, levelElevations, materials, ready, updateGhosts, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, pendingItems, pendingOpenings, fireplaceErrors, fireplaceShedChecks,
     stale: false, get degraded() { return failedModel || [...materials.values()].some(m => m.userData.assetFailed); } };
 }

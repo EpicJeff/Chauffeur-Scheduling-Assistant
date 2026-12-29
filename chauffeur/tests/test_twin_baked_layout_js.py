@@ -588,6 +588,22 @@ const hall = {buildings: [{...plan.buildings[0], rooms: [room('hall', -8, 32)]}]
     }
 }
 
+{
+    // One building, with both sides of its exterior wall in the same atlas.
+    const f = fixture();
+    f.panel('indoor wall', 1, 7, 0, 8, -8);
+    const inside = f.panel('indoor batten', 3, 3 + .019/.3048, 1, 7, -7.95);
+    f.panel('outdoor wall', 1, 7, 0, 8, -8.2, f.root, true);
+    const outside = f.panel('outdoor batten', 3, 3 + .019/.3048, 1, 7, -8.25, f.root, true);
+    const {room: {charts}} = bakedAtlas(f.root, plan);
+    const own = charts.find(c => c.mesh === inside);
+    const host = charts.find(c => c.mesh.name === 'outdoor wall');
+    assert.ok(own && !own.outdoor, 'indoor batten owns an indoor chart');
+    assert.ok(host && host.outdoor, 'exterior wall has an outdoor chart');
+    assert.equal(charts.find(c => c.mesh === outside), undefined, 'outdoor batten borrows');
+    assert.ok(host.proxies.some(p => p.mesh === outside), 'outdoor batten borrows from exterior wall');
+}
+
 for (const outdoor of [false, true]) {
     const f = fixture();
     f.panel('buried cabinet side', 1, 7, 0, 8, -4.2);

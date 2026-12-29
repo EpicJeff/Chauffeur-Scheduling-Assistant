@@ -696,6 +696,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
     // Shared display & capture eligibility predicate: true when the Baked frame draws this
     // record's own batch geometry rather than letting the live source mesh draw on Low.
     function recordUsesBaked(record) {
+        if (record.retired) return false;
         const {node, optical} = record;
         const material = node.material;
         if (receivers) {
@@ -719,6 +720,40 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
         if (!row.pieceVisible || !record.source.visible) return false;
         if (checkAncestors ? !isVisible(record.node) : !record.node.visible) return false;
         return recordUsesBaked(record);
+    }
+
+    // Retire only a departing model's draw/capture rows. Other models can share
+    // a batch, so clear those index ranges and retain the neighbours' buffers.
+    function removeModels(nodes) {
+        if (!state) return;
+        const retiring = state.records.filter(record => nodes.has(record.node));
+        for (const record of retiring) {
+            record.node.layers.mask = record.mask;
+            record.retired = true;
+            record.draw = false;
+            for (const batch of record.batches) batch.dirty = true;
+        }
+        for (const key of ['color', 'depth']) state[key] = state[key].filter(batch => {
+            if (!batch.rows.some(({row}) => row.record.retired)) return true;
+            updateBatch(batch, useDepth, key === 'depth');
+            if (batch.rows.some(({row}) => !row.record.retired)) return true;
+            batch.mesh.removeFromParent();
+            batch.mesh.geometry.dispose();
+            for (const cap of state.capture.filter(cap => cap.batch === batch)) cap.geometry.dispose();
+            state.capture = state.capture.filter(cap => cap.batch !== batch);
+            return false;
+        });
+        state.records = state.records.filter(record => !nodes.has(record.node));
+        state.nodes = state.nodes.filter(node => !nodes.has(node));
+        state.changedNodes = state.changedNodes.filter(node => !nodes.has(node));
+        const used = new Set(state.capture.map(cap => cap.material));
+        for (const batch of [...state.color, ...state.depth]) {
+            for (const material of Object.values(batch.variants ?? {material:batch.mesh.material})) used.add(material);
+        }
+        for (const material of state.materials) if (!used.has(material)) {
+            material.dispose();
+            state.materials.delete(material);
+        }
     }
 
     function beforeRender() {
@@ -1468,7 +1503,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             daylight?.refreshPlants?.();
             return changed;
         },
-        beforeRender, restore,
+        beforeRender, restore, removeModels,
         hasState() { return Boolean(state); },
         changedModelNodes() { return (state?.changedNodes ?? []).filter(node => {
             for (let owner = node; owner; owner = owner.parent) if (owner === scene) return true;

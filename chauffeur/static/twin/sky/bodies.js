@@ -32,7 +32,7 @@ ${CLOUD_GLSL}
 uniform float cloudAttenuate;
 uniform sampler2D moonMap;
 uniform vec3 extinction, lightDirection;
-uniform float kind, strength, enabled;
+uniform float kind, strength, enabled, daylight;
 varying vec2 disc;
 varying float altitude;
 varying vec3 cloudRay;
@@ -66,10 +66,16 @@ void main() {
   }
   if(edge<=0.0 || altitude<0.0) discard;
   result*=extinction*strength;
-  if(cloudAttenuate>0.5) result*=cloudTransmittance(vec3(0.0,2.0,0.0),cloudRay,32.0);
-  gl_FragColor=vec4(held(result.r),held(result.g),held(result.b),edge*enabled);
+  float transmission=cloudAttenuate>0.5 ? cloudTransmittance(vec3(0.0,2.0,0.0),cloudRay,32.0) : 1.0;
+  float coverage=edge*enabled*transmission;
+  // Clouds in Low/the cube and the daytime lunar dark side must not replace
+  // bright sky with a dark colour. Night High retains its original occlusion;
+  // Low/cube stars mask the moon themselves before this additive light.
+  float additive=max(cloudAttenuate,daylight);
+  gl_FragColor=vec4(held(result.r),held(result.g),held(result.b),coverage*(1.0-additive));
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
+  gl_FragColor.rgb*=coverage;
 }`;
 
 export function createBodies({moonMap,cloudUniforms=createCloudUniforms(),cloudAttenuate=false} = {}) {
@@ -83,8 +89,9 @@ export function createBodies({moonMap,cloudUniforms=createCloudUniforms(),cloudA
     const uniforms = {...cloudUniforms,cloudAttenuate:{value:cloudAttenuate?1:0},direction:{value:new THREE.Vector3(0,1,0)},right:{value:new THREE.Vector3(1,0,0)},
       up:{value:new THREE.Vector3(0,0,1)},radius:{value:.02},flatten:{value:1},
       moonMap:{value:moonMap || fallback},extinction:{value:new THREE.Vector3(1,1,1)},
-      lightDirection:{value:new THREE.Vector3(0,0,1)},kind:{value:i},strength:{value:0},enabled:{value:1}};
+      lightDirection:{value:new THREE.Vector3(0,0,1)},kind:{value:i},strength:{value:0},enabled:{value:1},daylight:{value:1}};
     const material = new THREE.ShaderMaterial({uniforms,vertexShader,fragmentShader,
+      blending:THREE.CustomBlending,blendSrc:THREE.OneFactor,blendDst:THREE.OneMinusSrcAlphaFactor,
       transparent:true,depthTest:true,depthWrite:false,side:THREE.DoubleSide});
     const mesh = new THREE.Mesh(geometry,material); mesh.name = 'sky-'+kind;
     mesh.frustumCulled = false; mesh.castShadow = false; mesh.renderOrder = -90+i;
@@ -107,6 +114,7 @@ export function createBodies({moonMap,cloudUniforms=createCloudUniforms(),cloudA
       u.extinction.value.fromArray(transmittance([d.x,Math.max(0,d.y),d.z]));
       // By day the moon is a pale disc: fade it as the sun rises (sun altitude -6 to +10 degrees).
       const sunAlt = sunAltDeg ?? Math.asin(Math.max(-1, Math.min(1, sun.y))) / RAD;
+      u.daylight.value=sunAlt>=-6 ? 1 : 0;
       const day = i ? 1 - .85 * smooth((sunAlt + 6) / 16) : 1;
       u.strength.value=clamp(cloudTransmittance(d.toArray())) * day;
       const light=sun.clone().addScaledVector(d,-moonDistanceKm/149598000).normalize();

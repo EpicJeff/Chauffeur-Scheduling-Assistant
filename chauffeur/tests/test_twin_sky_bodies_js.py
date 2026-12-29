@@ -18,6 +18,45 @@ registerHooks({load(url,ctx,next){
   return next(url,ctx);
 }});
 const {WebGLPrograms}=await import(file('static/vendor/three-r187/three.module.js')+'?body-keys');
+await test('cloud coverage and daylight compositing never darken the sky; High night is unchanged',()=>{
+  const bodies=createBodies({cloudAttenuate:true}), moon=bodies.object.children[1];
+  // Execute the production compositing tail in scalar JS, with identity tone
+  // mapping (a monotonic tone curve preserves these inequalities).
+  let tail=moon.material.fragmentShader.split('  float transmission=').at(-1);
+  tail='let transmission='+tail;
+  tail=tail.replace(/float /g,'let ').replace(/vec3\(0\.0,2\.0,0\.0\)/g,'[0,2,0]')
+    .replace(/max\(/g,'Math.max(').replace(/vec4\(([^;]+)\);/g,'[$1];')
+    .replace(/#include <[^>]+>/g,'').replace('gl_FragColor.rgb*=coverage;','gl_FragColor=gl_FragColor.map((v,i)=>i<3?v*coverage:v);')
+    .replace(/}\s*$/,'');
+  const composite=new Function('cloudAttenuate','daylight','cloudTransmittance','result','sky',
+    'let edge=1,enabled=1,cloudRay=[0,1,0],gl_FragColor; const held=v=>Math.max(0,Math.min(v,4096));'+tail+
+    ';return gl_FragColor.map((v,i)=>i<3?v+sky[i]*(1-gl_FragColor[3]):v);');
+  for(const day of [false,true])for(const transmission of [0,.3,1])for(const brightness of [0,.001,.5,16]) {
+    const sky=day?[.6,.8,1]:[.009,.012,.022];
+    const pixel=composite(1,day?1:0,()=>transmission,{r:brightness,g:brightness,b:brightness},sky);
+    for(let i=0;i<3;i++)assert(pixel[i]>=sky[i],JSON.stringify({day,transmission,brightness,pixel}));
+    if(transmission===0)assert.deepEqual(pixel.slice(0,3),sky);
+    const dayHigh=composite(0,1,()=>transmission,{r:brightness,g:brightness,b:brightness},sky);
+    for(let i=0;i<3;i++)assert(dayHigh[i]>=sky[i]);
+  }
+  const nightHigh=composite(0,0,()=>1,{r:.5,g:.4,b:.3},[.01,.02,.03]);
+  assert.deepEqual(nightHigh,[.5,.4,.3,1],'opaque High night retains the old blend');
+  bodies.update({sunDir:[0,1,0]});assert.equal(moon.material.uniforms.daylight.value,1);
+  bodies.update({sunDir:[0,-1,0]});assert.equal(moon.material.uniforms.daylight.value,0);
+  assert.equal(moon.material.blendSrc,THREE.OneFactor);
+  assert.equal(moon.material.blendDst,THREE.OneMinusSrcAlphaFactor);
+  const stars=createStars(null,{cloudAttenuate:true});
+  stars.update({moonDir:[0,1,0],sunAltDeg:-30});
+  const u=stars.object.material.uniforms;
+  assert.equal(u.moonMask.value,1);
+  // Evaluate the same lunar projection used on the star's fragment ray.
+  const ray=u.moonDirection.value.clone(), forward=ray.dot(u.moonDirection.value);
+  const x=ray.dot(u.moonRight.value)/(forward*u.moonRadius.value);
+  const y=ray.dot(u.moonUp.value)/(forward*u.moonRadius.value*u.moonFlatten.value);
+  assert.equal(x*x+y*y,0,'the moon centre removes all starlight, independent of its phase and clouds');
+  assert(stars.object.material.fragmentShader.includes('edge*=smoothstep(1.0-width,1.0+width,limb)'));
+  stars.dispose();bodies.dispose();
+});
 await test('eye-sized discs, distance and horizon refraction',()=>{
   assert.equal(discDiameterDeg('moon',60),2.2);
   assert.ok(Math.abs(discDiameterDeg('moon',0)-2.2*1.6)<1e-12);
@@ -106,6 +145,35 @@ await test('vendored r187 program keys stay fixed across all clock/weather unifo
   const texture=new THREE.Texture();bodies.setMap(texture);stars.setCatalogue({stars:catalogue.stars.slice(0,3)});
   meshes.forEach((o,i)=>assert.equal(key(o),keys[i],'asset arrivals keep keys'));
   bodies.dispose();stars.dispose();texture.dispose();
+});
+await test('cloudy background excludes live bodies while reflection and High keep their paths',async()=>{
+  const {createCloudUniforms}=await import(file('static/twin/sky/clouds.js'));
+  for(const screen of [false,true]) {
+    const renderer=new Renderer(),draws=[];
+    const clouds={screen,active:false,uniforms:createCloudUniforms()};
+    renderer.render=function(scene){scene.updateMatrixWorld(true);if(scene.name==='twin-atmosphere')draws.push({
+      texture:this.getRenderTarget().texture,face:this.getActiveCubeFace(),
+      bodies:scene.children.slice(1).map(o=>o.visible),cloud:scene.children[0].material.uniforms.cloudViewEnabled.value,
+      sun:scene.children[0].material.uniforms.sunDir.value.toArray()});};
+    const sky=createSky(renderer,{tier:screen?'high':'low',clouds});
+    assert.notEqual(sky.clearCube,sky.cube);const background=sky.clearCube;
+    const check=()=>{
+      const bg=draws.filter(d=>d.texture===background),env=draws.filter(d=>d.texture===sky.cube);
+      assert.equal(bg.length,6);assert.equal(env.length,6);
+      assert(bg.every(d=>d.bodies.every(v=>!v)&&d.cloud===(screen?0:1)));
+      assert(env.every(d=>d.bodies.every(Boolean)&&d.cloud===1));
+      assert.deepEqual(bg.map(d=>d.sun),env.map(d=>d.sun));draws.length=0;
+    };
+    check();sky.update({sunDir:[1,1,0],force:true});check();
+    clouds.active=true;sky.update({sunDir:[0,1,1],force:true});
+    for(let face=0;face<6;face++)sky.frame(face/60);
+    check();
+    for(let face=0;face<6;face++)sky.frame(5+face/60);
+    if(!screen)check();else {assert.equal(draws.filter(d=>d.texture===background).length,0,'High clear capture remains unchanged');draws.length=0;}
+    sky.setEnabled(false);if(!screen)assert.equal(sky.clearCube,sky.cube,'plain view retains its original background');
+    sky.setEnabled(true);assert.equal(sky.clearCube,background);
+    sky.dispose();
+  }
 });
 await test('cube draws the same bodies/stars and refreshes on catalogue arrival',()=>{
   const renderer=new Renderer(),draws=[],render=renderer.render;

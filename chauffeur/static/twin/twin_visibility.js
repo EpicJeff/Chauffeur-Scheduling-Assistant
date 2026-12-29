@@ -15,6 +15,12 @@ export function createPieceVisibility({levelRoot = null} = {}) {
   let seen = new WeakMap();
   const ownerFields = ['pieceId', 'id', 'fixtureId', 'kind', 'visibilityKind', 'parentPieceId', 'buildingId', 'building', 'levelId', 'levelKey'];
   const positions = new Map(), instances = new Map(), objects = new Map(), geometries = new Map();
+  const maskWrites = new WeakMap();
+  function uploadMask(attribute) {
+    attribute.needsUpdate = true;
+    const buffer = attribute.data ?? attribute;
+    maskWrites.set(buffer, (maskWrites.get(buffer) ?? 0) + 1);
+  }
   const ownedRanges = new Map(), hiddenPadHooks = new Set();
   let pendingHiddenPads = null;
   const hidden = data => ids.has(data.pieceId ?? data.id) || ids.has(data.fixtureId) || ids.has(data.parentPieceId) || ids.has(data.buildingId ?? data.building)
@@ -42,7 +48,7 @@ export function createPieceVisibility({levelRoot = null} = {}) {
   function restore({ keepHiddenPads = false } = {}) {
     for (const [attribute, ranges] of positions) {
       for (const { start, values } of ranges) attribute.array.set(values, start);
-      attribute.needsUpdate = true;
+      uploadMask(attribute);
     }
     for (const [mesh, rows] of instances) {
       for (const [index, matrix] of rows) mesh.setMatrixAt(index, matrix);
@@ -188,7 +194,7 @@ export function createPieceVisibility({levelRoot = null} = {}) {
           const values = attribute.array.slice(start, end); rows.push({ start, values });
           for (let i = start; i < end; i++) attribute.array[i] = values[(i - start) % 3];
         }
-        if (rows.length) { positions.set(attribute, rows); attribute.needsUpdate = true; }
+        if (rows.length) { positions.set(attribute, rows); uploadMask(attribute); }
       } else if (hidden(data)) {
         let lights = false; object.traverse(child => { if (child.isLight) lights = true; });
         if (lights && !object.isLight) object.traverse(child => { if (child.isMesh || child.isSprite || child.isLight) suppress(child); });
@@ -200,5 +206,10 @@ export function createPieceVisibility({levelRoot = null} = {}) {
     setLightIntensity(object, intensity) {
       if (objects.has(object)) { objects.set(object, intensity); object.intensity = 0; }
       else object.intensity = intensity;
-    }, hidden, apply, restore, enforce, positionReader };
+    }, hidden, apply, restore, enforce, positionReader,
+    // Uploads for hide/show are presentation changes, not copied geometry edits.
+    positionVersion(attribute) {
+      const buffer = attribute?.data ?? attribute;
+      return buffer?.version === undefined ? undefined : buffer.version - (maskWrites.get(buffer) ?? 0);
+    } };
 }

@@ -185,24 +185,34 @@ export function parkingObjects(view) {
   return spots;
 }
 export const parkingSpots = (view,mapping,states = {}) => assignParking(mapping.cars || [],parkingObjects(view),states);
-export function energyAnchors(view,layout,mapping,states = {}) {
+export function energyAnchors(view,layout,mapping,states = {}, placement) {
   mapping=migrateEnergy(mapping);
-  const options=energyLocations(view,layout),locations=mapping.locations || {};
-  const resolve=(ref,entity,kind)=>{
-    const option=resolveEnergyLocation(options,ref,entity,kind);
-    return option?.at || null;
+  const physical = () => {
+    const options=energyLocations(view,layout),locations=mapping.locations || {};
+    const resolve=(ref,entity,kind)=>{
+      const option=resolveEnergyLocation(options,ref,entity,kind);
+      return option?.at || null;
+    };
+    const zones=(view.plan?.buildings || []).flatMap(b=>solarZones(b).map(z=>({...z,building:b})));
+    const roofs=[...new Set(zones.map(z=>JSON.stringify([z.building.id,z.zone.roof])))],only=roofs.length===1?JSON.parse(roofs[0]):null;
+    const source=view.plan?.solar_source_roof || only?.[1] || null,owner=view.plan?.solar_source_roof?view.plan.solar_source_building:only?.[0];
+    const matched=zones.filter(z=>z.zone.roof===source && (!owner || z.building.id===owner));
+    const sourceZones=!owner && new Set(matched.map(z=>z.building.id)).size>1?[]:matched;
+    let area=0,solar=[0,0,0];
+    for(const {zone:z,building:b} of sourceZones){const r=z.rect,weight=(r[2]-r[0])*(r[3]-r[1]),at=lotPoint(b,solarPoint(z.plane,[(r[0]+r[2])/2,(r[1]+r[3])/2],.15),view.plan);area+=weight;solar=solar.map((v,i)=>v+at[i]*weight);}
+    return {solar:area?solar.map(v=>v/area):null,source,zoneEntities:[...new Set(sourceZones.map(z=>z.zone.entity).filter(Boolean))],
+      battery:resolve(locations.battery,mapping.battery_power),grid:resolve(locations.grid,mapping.grid_power,'meter'),house:resolve(locations.house,mapping.house_power,'electric_panel'),
+      chargers:(mapping.chargers || []).map(c=>resolve(c.anchor,c.power,'charger')),
+      parking:parkingObjects(view)};
   };
-  const zones=(view.plan?.buildings || []).flatMap(b=>solarZones(b).map(z=>({...z,building:b})));
-  const roofs=[...new Set(zones.map(z=>JSON.stringify([z.building.id,z.zone.roof])))],only=roofs.length===1?JSON.parse(roofs[0]):null;
-  const source=view.plan?.solar_source_roof || only?.[1] || null,owner=view.plan?.solar_source_roof?view.plan.solar_source_building:only?.[0];
-  const matched=zones.filter(z=>z.zone.roof===source && (!owner || z.building.id===owner));
-  const sourceZones=!owner && new Set(matched.map(z=>z.building.id)).size>1?[]:matched;
-  let area=0,solar=[0,0,0];
-  for(const {zone:z,building:b} of sourceZones){const r=z.rect,weight=(r[2]-r[0])*(r[3]-r[1]),at=lotPoint(b,solarPoint(z.plane,[(r[0]+r[2])/2,(r[1]+r[3])/2],.15),view.plan);area+=weight;solar=solar.map((v,i)=>v+at[i]*weight);}
-  return {solar:area?solar.map(v=>v/area):null,source,zoneEntities:[...new Set(sourceZones.map(z=>z.zone.entity).filter(Boolean))],
-    battery:resolve(locations.battery,mapping.battery_power),grid:resolve(locations.grid,mapping.grid_power,'meter'),house:resolve(locations.house,mapping.house_power,'electric_panel'),
-    chargers:(mapping.chargers || []).map(c=>resolve(c.anchor,c.power,'charger')),
-    parking:parkingObjects(view),spots:parkingSpots(view,mapping,states),homeCars:(mapping.cars || []).filter(c=>carHome(c,states)).map(c=>c.id)};
+  // Energy's hand settings can edit bindings in place between rebuilds. Keep
+  // one physical frame per owner and preserve those edits as well as events.
+  const saved = placement?.get('energy', () => ({}));
+  const key = saved ? JSON.stringify([mapping,view.plan]) : null;
+  if (saved && saved.key !== key) { const geometry = physical(); saved.key = key; saved.geometry = geometry; }
+  const geometry = saved ? saved.geometry : physical();
+  return {...geometry,spots:assignParking(mapping.cars || [],geometry.parking,states),
+    homeCars:(mapping.cars || []).filter(c=>carHome(c,states)).map(c=>c.id)};
 }
 export function energyTopology(a,mapping) {
   mapping=migrateEnergy(mapping);

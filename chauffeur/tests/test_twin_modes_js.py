@@ -36,6 +36,26 @@ const devices=[
  {device_id:'solar',name:'Solar',kind:'power',entity_id:'sensor.solar_power',state:'2000',attributes:{device_class:'power',unit_of_measurement:'W'}},
  {device_id:'panel',name:'Panel',kind:'power',entity_id:'sensor.house_power',state:'2000',attributes:{device_class:'power',unit_of_measurement:'W'}}];
 function tagged(t,tag){const out=[];t.view.scene.traverse(o=>{if(o.userData[tag])out.push(o);});return out;}
+check('placement survives twenty state notifications and drops on every geometry event',async()=>{
+ const t=await rig({devices:[devices[0]],layoutExtra:{light_fixtures:{'light.a':[{id:'ground',shape:'point',ref:'ground',at:[5,5,0]}]}}});
+ try {
+  t.live.stop();
+  const {mountLive}=await import(file('static/twin/live/live.js'));
+  const square=[[0,0],[10,0],[10,10],[0,10]];let reads=0;
+  const slab={polygon:square};Object.defineProperty(slab,'polygon',{enumerable:true,get(){if(new Error().stack.includes('yard_surface.js'))reads++;return square;}});
+  t.view.plan.site={hardscape:[slab]};t.live=await mountLive(t.view,{api:t.api});
+  const initial=reads;assert.ok(initial>0,'fixture placement visits paving on mount');for(let i=0;i<20;i++){t.states['light.a'].attributes.brightness=i;await t.live.refresh();}
+  assert.equal(reads,initial,'updates never revisit paving');
+  assert.ok(Math.abs(t.live.lights().find(l=>l.fixture_id==='ground').intensity-19/255)<1e-10,'the twenty changed brightness readings really reached modes');
+  for(const event of ['twinrebuilt','twinyardrebuilt','twinlevelrebuilt','twinfixturemodelsrebuilt']) {
+   t.view.plan.site.hardscape=t.view.plan.site.hardscape.length?[]:[slab];
+   if(event==='twinfixturemodelsrebuilt')t.view.scene.dispatchEvent({type:event});
+   else t.host.dispatchEvent(new CustomEvent(event));
+   const at=t.live.lights().find(l=>l.fixture_id==='ground').at;
+   assert.ok(Math.abs(at[2]-(t.view.plan.site.hardscape.length ? .45 : 0))<1e-10,event+' refreshes position');
+  }
+ }finally{t.cleanup();}
+});
 check('Cycles export excludes the mounted bulb and line glow',async()=>{
  const rows={'light.a':[
   {id:'point',shape:'point',ref:'absolute',at:[0,0,5]},
@@ -80,6 +100,20 @@ check('model_glow_follows_entity_without_bulb_spheres',async()=>{
   }
   t.live.stop();assert.equal(material.emissiveIntensity,0,'stopping leaves the model dark');
  }finally{t.cleanup();}
+});
+check('panel lamp immediately restores a lit model material',async()=>{
+ const model={id:'fixture:panel-lamp',shape:'model',model:'invented-sconce',at:[0,0,5],ref:'absolute',
+  model_frame:{anchors:[{id:'bulb',kind:'light',at:[0,1,0],dir:[0,-1,0]}]}};
+ const t=await rig({devices:[devices[0]],layoutExtra:{light_fixtures:{'light.a':[model]}}});
+ try{
+  t.live.stop();const material=new THREE.MeshStandardMaterial({emissive:'#000000',emissiveIntensity:0});
+  material.userData.fixtureModelGlow=model.id;t.view.scene.add(new THREE.Mesh(new THREE.BoxGeometry(),material));
+  t.view.tier='low';t.view.emitterGain=3;t.live=await liveModule.mountLive(t.view,{api:t.api});t.live.setMode('lights');
+  t.view.bakedViewer={fresh:()=>['light.a'],panelTestLamp:()=>()=>{},presentationRevision:()=>0,lamps(){}};
+  const before=material.emissiveIntensity,tint=material.emissive.clone();assert(before>0);
+  const undo=t.live.panelTestLamp({building:'b',room:'room'});assert(undo);assert.notEqual(material.emissiveIntensity,before);
+  undo();assert.equal(material.emissiveIntensity,before,'restored before another live notification');assert(material.emissive.equals(tint));
+ }finally{delete t.view.bakedViewer;t.cleanup();}
 });
 check('fixture_rebind_keeps_linked_object_lamp_materials',async()=>{
  const model={id:'fixture:linked',shape:'model',model:'sconce',at:[0,0,5],model_frame:{anchors:[

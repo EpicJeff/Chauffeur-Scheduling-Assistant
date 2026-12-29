@@ -342,9 +342,16 @@ def current_key():
         # check discovers the broken bake; manifest/folder changes invalidate now.
         if _CURRENT_KEY_CACHE is not None and _CURRENT_KEY_CACHE[0] == identity:
             return _CURRENT_KEY_CACHE[1]
+        # An incomplete newer candidate can recover without a manifest change
+        # (for example after a temporary read failure or a delayed layer).
+        # Discard the previous answer before checking candidates.
+        _CURRENT_KEY_CACHE = None
+        newest = max(((item[1], item[0]) for item in identities if item[1] is not None),
+                     default=None)
         body = _newest(directories)
         key = body['key'] if body is not None else None
-        _CURRENT_KEY_CACHE = (identity, key)
+        if newest is None or key == Path(newest[1]).name:
+            _CURRENT_KEY_CACHE = (identity, key)
         return key
 
 
