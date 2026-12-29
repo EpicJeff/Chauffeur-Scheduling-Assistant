@@ -15,6 +15,14 @@ from test_twin_baked_layout_js import PREFIX, ROOT, run
 NODE_SCRIPT = r"""
 import crypto from 'node:crypto';
 
+// Inspect ownership without adding a production debug API.
+registerHooks({load(url, ctx, next) {
+    const loaded = next(url, ctx);
+    if (url.endsWith('/baked/reflections.js')) return {...loaded, source: loaded.source.toString().replace(
+        'const api = {', 'const api = { __reviewState: () => ({activeJob, targetGen, arrayTarget, freeLayers, pendingGrowth}),')};
+    return loaded;
+}});
+
 const {bakedMaterial, richKind} = await baked('frame_material');
 const {createReflections, tableCapacityFor} = await baked('reflections');
 const {createBakedFrame} = await baked('frame');
@@ -190,6 +198,29 @@ function makeDataTexture(width, height, fill) {
     richMat.onBeforeCompile(richShader);
     assert.ok(richShader.uniforms.bakedRefl, 'rich shader binds bakedRefl');
     assert.ok(richShader.uniforms.bakedSum, 'rich shader binds bakedSum');
+    for (const kind of ['surface', 'model']) for (const rich of ['rich', 'mirror']) {
+        const src = new THREE.MeshStandardMaterial({color:0xffffff,roughness:.2,metalness:1});
+        const mat = bakedMaterial(src,{sum,manifest,kind,vertexGlow:false,rich,reflections:reflStub});
+        const shader = {...THREE.ShaderLib.basic,uniforms:{}};
+        mat.onBeforeCompile(shader);
+        assert(shader.fragmentShader.includes('flatPlace ? max(bakedLight, vec3(0.0)) : richSampleOct('),
+            `${kind} ${rich}: a missing picture uses the actual day/night surface light, including pure metal`);
+        assert(shader.fragmentShader.includes('bakedPlaceAvg[idx].w >= 0.0'),
+            'deliberately flat indoor places cannot borrow an old/outdoor picture');
+        assert.equal(mat.userData.textureUnits,2,'flat light reuses existing samplers');
+        assert.equal(mat.customProgramCacheKey().includes('flat'),false,'no flat shader variant');
+        mat.dispose();src.dispose();
+    }
+    for (const rich of ['glass', 'water']) {
+        const src = new THREE.MeshStandardMaterial({color:0xffffff,transparent:true,opacity:.3});
+        const mat = bakedMaterial(src,{sum,manifest,kind:'surface',vertexGlow:false,rich,reflections:reflStub});
+        const shader = {...THREE.ShaderLib.basic,uniforms:{}};mat.onBeforeCompile(shader);
+        assert(shader.fragmentShader.includes('if (layer < -0.5) return bakedPlaceAvg[idx].w < 0.0 ? richFlatAmbient(dir, idx) : vec3(0.0);'));
+        assert(shader.fragmentShader.includes('return vec3(max(fill, 0.02));'),'optical fallback is nonblack at night too');
+        assert(shader.uniforms.bakedSkyFillLum,'optical fallback uses the existing live hemisphere uniform');
+        assert(!shader.uniforms.bakedSum,'optical fallback adds no light-chart sampler');
+        assert.equal(mat.userData.textureUnits,1);mat.dispose();src.dispose();
+    }
     richMat.dispose();
 }
 
@@ -295,6 +326,267 @@ function makeDataTexture(width, height, fill) {
     cam.updateProjectionMatrix();
 
     const renderer = new MockRenderer();
+    // Bounded rounds use real places, the fake renderer and a fake light clock.
+    {
+        const limitedPlan = {buildings:[{id:'bounded',levels:[{id:'L',elevation:0,ceiling:9}],
+            rooms:Array.from({length:9},(_,i)=>({id:'r'+i,level:'L',
+                polygon:[[i*30,0],[i*30+20,0],[i*30+20,10],[i*30,10]]}))}],
+            site:{lot:[[-20,-20],[300,-20],[300,40],[-20,40]]}};
+        function fixture(placeLimit=3, testPlan=limitedPlan) {
+            let time=1000;
+            const mock=new MockRenderer(), light={settled:true};
+            const eye=new THREE.OrthographicCamera(-200,200,200,-200,-500,500);
+            const move=i=>{eye.position.set((i*30+10)*.3048,1.5,-5*.3048);
+                eye.lookAt(eye.position.x+1,1.5,eye.position.z);eye.updateMatrixWorld(true);};
+            move(0);
+            const limitedScene=new THREE.Scene();limitedScene.name='baked-refl-capture';
+            const r=createReflections({renderer:mock,scene:limitedScene,plan:testPlan,
+                sum:light,camera:eye,clock:()=>time,...(placeLimit===null?{}:{placeLimit})});
+            r.apply();
+            const priority=()=>[...r.places].filter(p=>p.needed).sort((a,b)=>{
+                const inside=p=>p.kind==='room'&&p.box.containsPoint(eye.position)?0:1;
+                return inside(a)-inside(b)||a.centre.distanceToSquared(eye.position)-b.centre.distanceToSquared(eye.position);
+            });
+            const drain=()=>{let n=0;while(r.step({still:true})&&++n<2000){}assert(n<2000,'round terminates');};
+            const request=()=>{r.request();time+=500;};
+            const order=()=>mock.renderLog.filter(e=>e.sceneName==='baked-refl-capture'&&e.face===0)
+                .map(e=>r.places.find(p=>p.centre.distanceTo(e.camPos)<1e-6).id);
+            return {r,mock,light,eye,move,priority,drain,request,order,tick:ms=>time+=ms};
+        }
+        const reviewFailures=[];
+        function review(name, check) {
+            try { check(); console.log('PASS A2 follow-up: '+name); }
+            catch(error) { reviewFailures.push(name); console.error('FAIL A2 follow-up: '+name, error); }
+        }
+        function checkLayers(f) {
+            const {activeJob:job,targetGen,arrayTarget,freeLayers}=f.r.__reviewState();
+            if (!arrayTarget) return;
+            const used=f.r.places.filter(p=>p.ready).map(p=>p.layer);
+            if(job) {
+                assert.equal(job.targetGen,targetGen,'active capture belongs to the current array');
+                if(job.dstLayer>=0)used.push(job.dstLayer);
+            }
+            assert.equal(new Set(used).size,used.length,'no shared picture or job layers');
+            assert.equal(new Set(freeLayers).size,freeLayers.length,'no duplicate free layers');
+            assert(used.every(layer=>layer>=0&&layer<arrayTarget.depth&&!freeLayers.includes(layer)));
+            assert.equal(used.length+freeLayers.length,arrayTarget.depth,'no lost layers');
+        }
+        function settle100(f, usedSteps=0) {
+            for(let i=usedSteps;i<100&&!f.r.settled;i++) {
+                f.r.step({still:true});checkLayers(f);assert(f.r.stats().capturedThisRound<=3);
+            }
+            assert(f.r.settled,'round settles within 100 steps');
+            assert.equal(f.r.stats().pending,0);assert.equal(f.r.step({still:true}),false);
+        }
+        function until(f, predicate) {
+            for(let i=0;i<100&&!predicate(f.r.__reviewState().activeJob);i++)f.r.step({still:true});
+            assert(predicate(f.r.__reviewState().activeJob),'reach the requested capture stage');
+        }
+        for(const action of ['grow','shrink-direct','shrink-copy'])for(const ownsLayer of [false,true])
+            review(`${action}, ${ownsLayer?'reserved layer':'staged cube'}`,()=>{
+                const f=fixture();let version=1,hold=false,deleted=0;
+                f.mock.readRenderTargetPixels=(_rt,_x,_y,_w,_h,out)=>out.set([version,version,version,1]);
+                try {
+                    f.request();settle100(f);
+                    if(ownsLayer)Object.assign(f.mock.gl,{
+                        PIXEL_PACK_BUFFER:20,STREAM_READ:21,RGBA:22,FLOAT:23,SYNC_GPU_COMMANDS_COMPLETE:24,
+                        createBuffer:()=>({}),bindBuffer(){},bufferData(){},readPixels(){},deleteBuffer(){},
+                        fenceSync:()=>({}),deleteSync(){deleted++;},flush(){},
+                        clientWaitSync:()=>hold?0x911B:0x911A,
+                        getBufferSubData(_t,_o,out){out.set([version,version,version,1]);},
+                    });
+                    if(action==='grow') { version=2;f.request(); }
+                    else { f.move(8);f.r.viewChanged(); }
+                    const completed=action==='shrink-direct'?3:4;
+                    until(f,()=>f.r.stats().captures===completed);
+                    hold=ownsLayer;
+                    until(f,j=>j&&j.stage===(ownsLayer?'readback':'fold'));
+                    const job=f.r.__reviewState().activeJob, depth=f.r.stats().allocatedLayers;
+                    assert.equal(job.dstLayer>=0,ownsLayer);
+                    if(action==='grow') { f.move(2);f.r.viewChanged(); }
+                    else { version=2;f.request(); }
+                    // Resize happens in step; post-cube work must survive or be requeued.
+                    let resizeSteps=0;
+                    while(resizeSteps<10&&f.r.stats().allocatedLayers===depth) { f.r.step({still:true});resizeSteps++; }
+                    assert(action==='grow'?f.r.stats().allocatedLayers>depth:f.r.stats().allocatedLayers<depth);
+                    if(ownsLayer) {
+                        assert.notEqual(f.r.__reviewState().activeJob,job,'old array layer cancels the job');
+                        assert(deleted>0,'cancelled readback fence released');
+                        assert.equal(job.avgSync,null);assert.equal(job.dstLayer,-1);
+                    } else assert.equal(f.r.__reviewState().activeJob,job,'staging targets survive the array swap');
+                    hold=false;settle100(f,resizeSteps);
+                    // A view change retains the first room already finished in this light.
+                    const fresh=f.r.places.filter(p=>p.fresh);assert.equal(fresh.length,action==='grow'?4:3);
+                    assert(f.priority().slice(0,3).every(p=>p.fresh),'all three selected places finish');
+                    for(const p of fresh)assert.deepEqual(p.avg.toArray(),[2,2,2]);
+                    version=3;f.request();settle100(f);
+                    for(const p of f.r.places.filter(p=>p.fresh))assert.deepEqual(p.avg.toArray(),[3,3,3]);
+                } finally { f.r.dispose(); }
+            });
+        review('one view change keeps a capture exactly once',()=>{
+            const f=fixture();
+            try {
+                f.move(1);f.request();until(f,j=>j?.stage==='fold');
+                // r2's view still includes the running r1 capture but adds r3.
+                f.move(2);f.r.viewChanged();settle100(f);
+                assert.equal(f.r.stats().captures,3,'one capture for each selected place');
+                assert.equal(new Set(f.order()).size,3);
+            } finally { f.r.dispose(); }
+        });
+        for(const mode of ['failed-average','dark-captures','dim-captures'])review('flat indoor floor: '+mode,()=>{
+            const f=fixture();
+            try {
+                f.mock.readRenderTargetPixels=(_rt,_x,_y,_w,_h,out)=>out.set(mode==='dark-captures'?[0,0,0,1]:[0,.005,.015,1]);
+                f.request();settle100(f);
+                if(mode==='failed-average') {
+                    f.mock.readRenderTargetPixels=(_rt,_x,_y,_w,_h,out)=>out.fill(NaN);
+                    f.request();f.drain();assert.equal(f.r.stats().exhaustedPlaces,3);
+                }
+                for(const p of f.r.places) {
+                    const avg=f.r.uniforms.bakedPlaceAvg.value[p.slot].toArray();
+                    if(p.index===0||p.ready)assert.deepEqual(avg.slice(0,3),p.avg.toArray(),'yard and captured colours unchanged');
+                    else assert.deepEqual(avg,[.02,.02,.02,-1],'each flat indoor channel has the floor');
+                }
+            } finally { f.r.dispose(); }
+        });
+        for(const [name,frameMs,lateMs] of [['three second frames',3000,9000],['fast frames, signal one second late',4,1000],['no signal at all',16,Infinity]])
+            review('late graphics signal: '+name,()=>{
+                const f=fixture();let now=0;const born=new WeakMap();
+                Object.assign(f.mock.gl,{
+                    PIXEL_PACK_BUFFER:20,STREAM_READ:21,RGBA:22,FLOAT:23,SYNC_GPU_COMMANDS_COMPLETE:24,
+                    createBuffer:()=>({}),bindBuffer(){},bufferData(){},readPixels(){},deleteBuffer(){},deleteSync(){},flush(){},
+                    fenceSync:()=>{const sync={};born.set(sync,now);return sync;},
+                    clientWaitSync:sync=>now-born.get(sync)<lateMs?0x911B:0x911A,
+                    getBufferSubData(_t,_o,out){out.set([1,1,1,1]);},
+                });
+                try {
+                    f.request();let steps=0;
+                    while(!f.r.settled&&steps++<5000){f.r.step({still:true});f.tick(frameMs);now+=frameMs;}
+                    assert(f.r.settled,'round ends');
+                    const {captures,readbackFailures}=f.r.stats();
+                    if(lateMs===Infinity){assert.equal(captures,0);assert.equal(readbackFailures,9,'three tries for each of three places');}
+                    else {assert.equal(readbackFailures,0,'a late signal is waited for');assert.equal(captures,3);}
+                } finally { f.r.dispose(); }
+            });
+        assert.deepEqual(reviewFailures,[],'all A2 follow-up reflection regressions');
+        // One selected place too: its kept capture must not lose the deadline when the queue is empty.
+        for(const interval of [600,1000])for(const limit of [3,1])for(const settled of [true,false]) {
+            const burst=fixture(limit);let lightVersion=1;burst.light.settled=settled;
+            burst.mock.readRenderTargetPixels=(_rt,_x,_y,_w,_h,out)=>out.set([lightVersion,lightVersion,lightVersion,1]);
+            burst.r.request();let last=0,previous=0;
+            for(let ms=100;ms<=60000;ms+=100) {
+                burst.tick(100);if(ms%interval===0){lightVersion++;burst.r.request();}
+                burst.r.step({still:true});
+                const n=burst.r.stats().captures;if(n>previous){last=ms;previous=n;}
+                assert(ms-last<=10000,`light every ${interval}, limit ${limit}, settled ${settled}: a capture in every ten seconds`);
+                assert(burst.r.stats().capturedThisRound<=limit);
+            }
+            assert(previous>0);burst.light.settled=true;burst.tick(500);burst.drain();
+            assert(burst.r.settled);assert.equal(burst.r.places.filter(p=>p.fresh).length,limit);
+            for(const p of burst.r.places.filter(p=>p.fresh))assert.deepEqual(p.avg.toArray(),[lightVersion,lightVersion,lightVersion]);
+            burst.r.dispose();
+        }
+        // The sum becomes unsettled only after the faces of the one place in view; a view change started the capture.
+        for(const interval of [600,1000]) {
+            const single=fixture(1);let lightVersion=1;
+            single.mock.readRenderTargetPixels=(_rt,_x,_y,_w,_h,out)=>out.set([lightVersion,lightVersion,lightVersion,1]);
+            single.request();single.drain();single.move(8);single.r.viewChanged();
+            until(single,j=>j?.stage==='fold');single.light.settled=false;
+            let last=0,previous=single.r.stats().captures;
+            for(let ms=100;ms<=60000;ms+=100) {
+                single.tick(100);if(ms%interval===0){lightVersion++;single.r.request();}
+                single.r.step({still:true});
+                const n=single.r.stats().captures;if(n>previous){last=ms;previous=n;}
+                assert(ms-last<=10000,`unsettled after the faces, light every ${interval}: a capture in every ten seconds`);
+            }
+            single.light.settled=true;single.tick(500);single.drain();assert(single.r.settled);single.r.dispose();
+        }
+        const flat=fixture();flat.request();
+        const indoor=flat.r.places.find(p=>p.index>0);
+        assert.deepEqual(flat.r.uniforms.bakedPlaceAvg.value[indoor.slot].toArray(),[.02,.02,.02,-1]);
+        flat.drain();
+        const fresh=flat.r.places.filter(p=>p.index>0&&p.fresh);
+        const mean=new THREE.Vector3();for(const p of fresh)mean.add(p.avg);mean.divideScalar(fresh.length);
+        for(const p of flat.r.places.filter(p=>p.index>0&&!p.ready))
+            assert.deepEqual(flat.r.uniforms.bakedPlaceAvg.value[p.slot].toArray(),[...mean.toArray(),-1]);
+        flat.r.dispose();
+        const f=fixture(), expected=f.priority().slice(0,3).map(p=>p.id);
+        f.request();f.drain();
+        assert.deepEqual(f.order(),expected,'camera room then nearest visible places');
+        assert.equal(f.r.stats().captures,3);
+        assert.equal(f.r.stats().placeLimit,3);
+        assert.equal(f.r.stats().capturedThisRound,3);
+        assert.equal(f.r.stats().flatPlaces,7);
+        assert.equal(f.r.stats().allocatedLayers,4,'three residents plus atomic swap');
+        assert(f.r.settled);assert.equal(f.r.step({still:true}),false);
+        const old=f.r.places.filter(p=>p.ready).map(p=>[p,p.layer]);
+        f.request();
+        for(const [p,layer] of old)assert(p.ready&&p.layer===layer,'selected old image held until swap');
+        f.drain();assert.equal(f.r.stats().captures,6);assert.equal(f.r.stats().flatPlaces,7);
+        f.move(8);f.r.viewChanged();const away=f.priority().slice(0,3).map(p=>p.id);
+        f.drain();assert.deepEqual(f.order().slice(6),away);
+        assert.equal(f.r.stats().captures,9);assert.equal(f.r.stats().allocatedLayers,7,'grow only for actual retained pictures');
+        f.move(0);f.r.viewChanged();f.drain();assert.equal(f.r.stats().captures,9,'return to fresh view is free');
+        f.request();
+        for(const p of f.r.places.filter(p=>!expected.includes(p.id))) {
+            assert(!p.ready);assert.equal(p.layer,-1);
+            assert.equal(f.r.uniforms.bakedPlaceCentre.value[p.slot].w,-1);
+            assert.equal(f.r.uniforms.bakedPlaceAvg.value[p.slot].w,-1,'flat room cannot borrow the yard picture');
+        }
+        f.drain();assert.equal(f.r.stats().captures,12);assert.equal(f.r.stats().allocatedLayers,4,'shrink after old light is released');
+        f.r.dispose();
+        const bad=fixture();bad.mock.readRenderTargetPixels=(_rt,_x,_y,_w,_h,out)=>out.fill(NaN);
+        bad.request();bad.drain();assert(bad.r.settled);assert.equal(bad.r.stats().exhaustedPlaces,3);
+        assert.equal(new Set(bad.order()).size,3);assert.equal(bad.r.stats().capturedThisRound,0);bad.r.dispose();
+        for(const count of [2,7,9,12]) {
+            const mid=fixture();mid.request();for(let i=0;i<count;i++)mid.r.step({still:true});
+            mid.request();mid.drain();
+            assert.equal(mid.r.stats().captures,count>=7?4:3,'completed cube publishes then is repaired under the last light');
+            assert.equal(mid.r.places.filter(p=>p.fresh).length,3);
+            assert(mid.r.settled);mid.r.dispose();
+        }
+        const failedOld=fixture();failedOld.request();failedOld.drain();
+        failedOld.mock.readRenderTargetPixels=(_rt,_x,_y,_w,_h,out)=>out.fill(NaN);
+        failedOld.request();failedOld.drain();assert(failedOld.r.settled);assert.equal(failedOld.r.stats().flatPlaces,10,
+            'permanent failures also release selected pictures from the previous light');failedOld.r.dispose();
+        const overlap=fixture();overlap.request();overlap.drain();overlap.move(2);overlap.r.viewChanged();overlap.drain();
+        assert.equal(overlap.r.stats().captures,4,'two fresh nearest places count toward the next view limit');
+        assert.equal(overlap.r.stats().capturedThisRound,1);assert(overlap.r.settled);
+        overlap.r.dispose();
+        const compact=fixture();compact.request();compact.drain();compact.move(8);compact.r.viewChanged();compact.drain();
+        const blits=[], gl=compact.mock.gl;
+        Object.assign(gl,{READ_FRAMEBUFFER:7,DRAW_FRAMEBUFFER:8,COLOR_ATTACHMENT0:9,COLOR_BUFFER_BIT:10,NEAREST:11,
+            createFramebuffer:()=>({}),deleteFramebuffer(){},bindFramebuffer(){},
+            framebufferTextureLayer(target,_a,_t,mip,layer){blits.push({target,mip,layer});},blitFramebuffer(){}});
+        const high=compact.r.places.filter(p=>p.fresh&&p.roomId&&['r6','r7','r8'].includes(p.roomId));
+        assert(high.some(p=>p.layer>=4));const layers=high.map(p=>p.layer);
+        compact.request();assert.deepEqual(high.map(p=>p.layer),layers,'old selected images survive until compact copy is complete');
+        compact.r.step({still:true});assert.equal(compact.r.stats().allocatedLayers,4);
+        assert(blits.filter(b=>b.target===gl.READ_FRAMEBUFFER).some(b=>b.layer>=4),'read high old layers');
+        assert(blits.filter(b=>b.target===gl.DRAW_FRAMEBUFFER).every(b=>b.layer<3),'pack retained images below the spare');
+        assert(high.every(p=>p.layer<3&&compact.r.uniforms.bakedPlaceCentre.value[p.slot].w===p.layer));
+        compact.drain();assert.equal(compact.r.stats().captures,9);compact.r.dispose();
+        const repair=fixture();repair.light.settled=false;repair.request();repair.tick(5000);
+        for(let i=0;i<500&&repair.r.stats().captures<3;i++)repair.r.step({still:true});
+        assert.equal(repair.r.stats().captures,3);assert(!repair.r.settled);
+        repair.light.settled=true;repair.drain();assert.equal(repair.r.stats().captures,6);
+        assert.equal(new Set(repair.order()).size,3);assert.equal(repair.r.stats().capturedThisRound,3);assert(repair.r.settled);repair.r.dispose();
+        const full=fixture(Infinity), normal=fixture(null), all=full.priority().map(p=>p.id);
+        full.request();full.drain();normal.request();normal.drain();
+        assert.deepEqual(full.order(),all);assert.deepEqual(full.order(),normal.order(),'Infinity and omitted limit are identical');
+        assert.equal(full.r.stats().captures,10);assert(full.r.settled);full.r.dispose();normal.r.dispose();
+        const large=structuredClone(limitedPlan), sample=large.buildings[0].rooms[0];
+        large.buildings[0].rooms=Array.from({length:53},(_,i)=>({...structuredClone(sample),id:'room'+i,
+            polygon:[[i*30,0],[i*30+20,0],[i*30+20,10],[i*30,10]]}));
+        const before=fixture(Infinity,large), after=fixture(3,large);before.request();before.drain();after.request();after.drain();
+        assert.equal(before.r.stats().captures,54);assert.equal(after.r.stats().captures,3);
+        assert.equal(before.r.stats().steps,702);assert.equal(after.r.stats().steps,39);
+        assert.equal(after.r.stats().allocatedLayers,4);assert.equal(after.r.stats().flatPlaces,51);
+        console.log('54-place light change',JSON.stringify({before:before.r.stats().steps,after:after.r.stats().steps,
+            beforeLayers:before.r.stats().allocatedLayers,afterLayers:after.r.stats().allocatedLayers}));
+        before.r.dispose();after.r.dispose();
+    }
+
     let now = 1000;
     const sum = {settled: false};
     const refl = createReflections({
@@ -2597,7 +2889,9 @@ function readRegion(renderer, target, x0, y0, w, h) {
 // Step a reflection store to settled while yielding to the browser event loop so
 // Chromium's WebGL2 GPU process can signal real non-blocking PBO fences cleanly.
 async function settleRefl(refl, limit = 400) {
-    for (let i = 0; i < limit && !refl.settled; i++) {
+    // A busy graphics card signals late: the step limit only counts once ten seconds have passed.
+    const end = performance.now() + 10000;
+    for (let i = 0; (i < limit || performance.now() < end) && !refl.settled; i++) {
         refl.step({still: true});
         if (!refl.settled && (i % 4 === 3 || refl.stats().activeCapture)) {
             await new Promise(r => setTimeout(r, 0));

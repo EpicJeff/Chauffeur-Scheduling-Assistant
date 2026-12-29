@@ -224,6 +224,13 @@ await check('an undone edit and a refresh do not wait for a slow style file',asy
   t.release();await refresh;assert.ok(await settled(()=>t.seen.at(-1)&&!v.metrics.error&&v.metrics.light_lots===3),'the late style still arrives');
  }finally{t.end();}
 });
+await check('an undone edit with planting pending does not wait for a slow style file',async()=>{
+ let give;const atlas=new Promise(r=>give=r),t=slowStyle('low',{acquireWoods:()=>({ready:atlas,release(){}})}),{v}=t;
+ try{await v.ready;assert.equal(v.metrics.plain_lots,0);t.due();void v.setStage({...stage,radius:430});void v.setStage({...stage});const refresh=v.reload();give(testAtlas);
+  assert.ok(await settled(()=>!!v.group.getObjectByName('neighbourhood-woods')),'planted while the style file hangs');
+  t.release();await refresh;assert.ok(await settled(()=>t.seen.at(-1)&&!v.metrics.error&&v.metrics.plain_lots===0));
+ }finally{t.end();}
+});
 for(const tier of ['low','high'])await check('a hanging style retry due during a pause leaves real houses '+tier,async()=>{
  let paused=false;const t=slowStyle(tier,{isPaused:()=>paused}),{v}=t;
  try{await v.ready;paused=true;const edit=v.setStage({...stage,radius:440});await new Promise(r=>setTimeout(r,120));t.due();paused=false;

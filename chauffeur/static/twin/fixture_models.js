@@ -402,7 +402,7 @@ function buildAssetBatch(rows, owner) {
 }
 
 export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = false,
-  load = loadModel, onFailure, materials = new Map(), modelTier = tier, looks = null, bakeSource, modelSource, hostFaces} = {}) {
+  load = loadModel, onFailure, materials = new Map(), modelTier = tier, looks = null, bakeSource, modelSource, hostFaces, sourceModels = true} = {}) {
   const lookSet = modelTier === 'low' ? viewerLooks(looks, kit, tier, {viewing,bakeSource,modelSource,hostFaces}) : null;
   const group = new THREE.Group(); group.name = 'fixture-models'; group.scale.setScalar(1 / FT);
   const entries = new Map(), assets = new Map(), pendingModels = [];
@@ -437,7 +437,7 @@ export function buildFixtureModels(plan, kit, tier, {previous = null, viewing = 
     for (const [i, material] of [...entry.materials].entries())
       cache.set(`fixture-model:${entry.id}:${i}`, material);
   };
-  for (const fixture of fixturesOf(plan)) {
+  for (const fixture of sourceModels ? fixturesOf(plan) : []) {
     const look = lookSet?.keyFor(`fixture:${fixture.id}`);
     const key = entryKey(fixture);
     const old = previous?.entries.get(fixture.id);

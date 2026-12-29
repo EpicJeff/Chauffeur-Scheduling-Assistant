@@ -33,6 +33,13 @@ def test_validation_and_metadata():
         assert post({**body(), 'lighting_details': details}).json()['lighting_details'] == details
         cover = {'updating': True, 'lightCover': True, 'fullLow': False, 'pieces': 0, 'totalPieces': 4}
         assert post({**body(), 'lighting_details': cover}).json()['lighting_details'] == cover
+        changes = {'gone': 1, 'added': 2, 'parent': 1, 'position': 1,
+                   'material': 1, 'map': 1, 'alphaMap': 1, 'colour': 1}
+        assert post({**body(), 'lighting_details': {'changed': changes}}).json()['lighting_details']['changed'] == changes
+        assert post({**body(), 'state': 'failed', 'failure_code': 'baked-not-shown'}).status_code == 200
+        for changed in ({'other': 1}, {'map': True}, {'map': 1.5}, {'map': 0},
+                        {'map': -1}, {'map': 2**53}, [], None):
+            assert post({**body(), 'lighting_details': {'changed': changed}}).status_code == 400, changed
         for bad in ({**details, 'extra': 1}, {**details, 'pieces': True},
                     {**details, 'pieces': 5}, {**details, 'vertices': 1.5},
                     {**details, 'reason': 'unknown'}, {**details, 'names': ['x'] * 9},
@@ -116,6 +123,25 @@ def test_damaged_storage_and_filtered_rows():
         with patch.object(store.os, 'fsync', wraps=store.os.fsync) as sync:
             store.save(body(2))
             assert sync.call_count == 1
+
+
+def test_temporary_read_error_preserves_runs():
+    from services import twin_panel_tests as store
+    with tempfile.TemporaryDirectory() as tmp, patch.object(twin_store, 'DATA_DIR', tmp), Ctx() as c:
+        store.save(body())
+        path = Path(tmp) / 'house_panel_tests.json'
+        before = path.read_bytes()
+        read_text = Path.read_text
+        def read(target, *args, **kwargs):
+            if target == path:
+                raise OSError('invented read failure')
+            return read_text(target, *args, **kwargs)
+        with patch.object(Path, 'read_text', read):
+            assert store.runs() == []
+            response = c.client.post(URL, headers=c.panel, json=body(2))
+            assert response.status_code == 500, response.text
+        assert path.read_bytes() == before
+        assert not path.with_name('house_panel_tests.damaged.json').exists()
 
 
 def test_invalid_unicode_and_deep_json():

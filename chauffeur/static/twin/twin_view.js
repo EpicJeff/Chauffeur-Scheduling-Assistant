@@ -442,6 +442,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const holdModel = install => { heldModels.push(install); installHeldModels(); };
   const lateOpenings = new Map();
   let lateOpeningTimer = null, lateOpeningWork = null, settling = 0;
+  let lateOpeningAbort = null;
   const lateOpeningFailures = new WeakMap();
   const lateOpeningBusy = () => rebuildWork || settling || !view.ready || view.yardSettling || view.houseSettling
     || view.exposureSettling || openingJobs.size || exposureJobs.size || parityWork;
@@ -479,7 +480,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       model.stale = true;
       try {
         const shown = plan;
-        lateOpeningWork = view.rebuild(shown, {preserveYard: true, previewCurrent: () =>
+        lateOpeningAbort = new AbortController();
+        lateOpeningWork = view.rebuild(shown, {preserveYard: true, waitSignal: lateOpeningAbort.signal, previewCurrent: () =>
           !settling && !view.isGestureActive?.() && plan === shown && planText(plan) === planText(acceptedPlan)});
         const result = await lateOpeningWork;
         if (result?.adopted) bakedViewer?.modelsChanged();
@@ -499,7 +501,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           }
         }
       }
-      finally { lateOpeningWork = null; }
+      finally { lateOpeningWork = null; lateOpeningAbort = null; }
     }
     if (lateOpenings.size) lateOpeningTimer ??= setTimeout(installLateOpenings, 200);
   }
@@ -3275,6 +3277,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // a late rebuild is already building, reject its old-plan adoption and
       // let it release its resources before applying the user's edit.
       settling++;
+      lateOpeningAbort?.abort();
       try {
       if (lateOpeningWork) await lateOpeningWork.catch(() => {});
       if (openingJobs.size || exposureJobs.size) await Promise.all([...openingJobs, ...exposureJobs]);
@@ -3802,7 +3805,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (active && samePlacing(view.bakePlan, plan) && view.bake.adopt?.(plan)) bakeSignature = text;
       else startBake();
     },
-    rebuild(nextPlan, { preserveYard = false, timing = null, yardLater = false, force = false, previewCurrent = null } = {}) {
+    rebuild(nextPlan, { preserveYard = false, timing = null, yardLater = false, force = false, previewCurrent = null, waitSignal = null } = {}) {
       const looks = usesLooks ? resolveLooks(nextPlan, lookKit(), lookStore) : null;
       if (usesLooks && lookPlan !== nextPlan) void requestLooks(nextPlan);
       const work = (async () => {
@@ -3839,7 +3842,16 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           next.yardGroup = yard.group;
         }
         const stopAssets = editSpan(detail, 'assets');
-        await next.ready;
+        if (waitSignal) {
+          let stop;
+          try {
+            await Promise.race([next.ready, new Promise(resolve => {
+              stop = resolve;
+              if (waitSignal.aborted) resolve();
+              else waitSignal.addEventListener('abort', stop, {once:true});
+            })]);
+          } finally { waitSignal.removeEventListener('abort', stop); }
+        } else await next.ready;
         stopAssets();
       } catch (error) { release(next, keepMaterials); throw error; }
       if (disposed || version !== revision || previewCurrent && !previewCurrent()) { release(next, keepMaterials); return {adopted: false}; }
@@ -3987,6 +3999,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return work.finally(() => { if (rebuildWork === work) rebuildWork = null; });
     },
     dispose() {
+      lateOpeningAbort?.abort();
       clearTimeout(lateOpeningTimer); lateOpenings.clear();
       recovery.dispose();
       renderer3.domElement.removeEventListener('webglcontextlost', contextLost);
@@ -4426,7 +4439,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         return copy;
       };
       registerBakeSource(twin.root, () => buildTwin(withoutSurfaceMaterials(bakePlan), { ...kit, manifest: {} }, BAKE_SOURCE_TIER,
-        { viewing: true, bakeSource: true, weatherSampleSource: twin.root }).root, { extras: false,
+        { viewing: true, bakeSource: true, sourceModels: tier === 'high' || tier === 'max', weatherSampleSource: twin.root }).root, { extras: false,
           // Authored viewer-shaped materials classify alpha and supply physical
           // reach inputs. Drawn editor fades, focus and selection never enter.
           alphaRoots: () => {

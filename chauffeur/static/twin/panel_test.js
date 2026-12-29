@@ -66,15 +66,31 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     load_ms:null, lighting_state:null, stages:[]};
   let done = false, busy = false, current = null, index = 0, deadline = null, waiting = null, serial = Promise.resolve();
   let saveFailed = false, saveWarning = false;
-  const write = value => { text.textContent = value; };
+  let bakedDropped = false;
+  const bakedShown = lighting => {
+    const state = typeof lighting === 'string' ? lighting : lighting.state;
+    return (state === 'ready' || state === 'partial') && !lighting.fullLow && !lighting.lightCover;
+  };
+  const lowWarning = 'Baked is not showing; this run does not count.';
+  const write = value => { text.textContent = value + (bakedDropped ? '\n' + lowWarning : ''); };
   // Serial snapshots prevent an older response overwriting context loss. An
   // exhausted save leaves the test running and the final message honest.
   function captureLighting(target = run) {
     const lighting = lightingState();
     target.lighting_state = typeof lighting === 'string' ? lighting : lighting.state;
     if (typeof lighting === 'object') target.lighting_details = Object.fromEntries(
-      ['reason','pieces','totalPieces','vertices','totalVertices','names','updating','tryingAgain','fullLow','lightCover']
+      ['reason','pieces','totalPieces','vertices','totalVertices','names','updating','tryingAgain','fullLow','lightCover','changed']
         .filter(key => lighting[key] !== undefined).map(key => [key, lighting[key]]));
+    else delete target.lighting_details;
+  }
+  function checkBaked() {
+    if (tier !== 'baked' || run.state !== 'running' || bakedShown(lightingState())) return;
+    bakedDropped = true;
+    if (current) {
+      captureLighting(current.row);
+      current.lowLighting = {lighting_state:current.row.lighting_state, lighting_details:current.row.lighting_details};
+    }
+    write(`Panel test: ${run.stage}\n${index+1} of ${STAGES.length}`);
   }
   function persist() {
     captureLighting();
@@ -108,7 +124,9 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     run.failure_code = code;
     if (c) c.row.state = run.state === 'failed' ? 'failed' : run.state;
     await persist();
-    write(`${code === 'context-lost' ? 'Graphics context lost' : code === 'stopped' ? 'Panel test stopped' : 'Panel test failed'}${run.stage ? ` during ${run.stage}` : ' while loading'}.${saveFailed ? ' The numbers could not be saved.' : ' The last step is saved.'}`);
+    write(code === 'baked-not-shown'
+      ? `Panel test failed because Baked is not showing; ${saveFailed ? 'the details could not be saved' : 'the details are saved'}.`
+      : `${code === 'context-lost' ? 'Graphics context lost' : code === 'stopped' ? 'Panel test stopped' : 'Panel test failed'}${run.stage ? ` during ${run.stage}` : ' while loading'}.${saveFailed ? ' The numbers could not be saved.' : ' The last step is saved.'}`);
     canvas.removeEventListener('webglcontextlost', lost);
   }
   async function stageFailed() {
@@ -137,7 +155,9 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
         warmup_ms:c.measuring == null ? at-c.start : c.measuring-c.start,
         measure_ms:c.measuring == null ? 0 : at-c.measuring, elapsed_ms:at-c.start,
         settled:c.stage.settled?.() ?? settled(), limited});
-      captureLighting(c.row);
+      checkBaked();
+      if (c.lowLighting) Object.assign(c.row, c.lowLighting);
+      else captureLighting(c.row);
       try { restore(); } catch { c.row.state = 'failed'; busy = false; await fail(); return; }
       await persist();
       if (done) return;
@@ -180,14 +200,26 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
   async function checkLoad() {
     if (done || busy || run.state !== 'waiting') return;
     const at = now(), isSettled = ready() && settled();
-    if (!isSettled && at-loadedAt < LOAD_LIMIT) return;
+    if (tier === 'baked' && !bakedShown(lightingState())) {
+      write('Panel test: waiting for Baked. The house is still showing Low.');
+      if (at-loadedAt < LOAD_LIMIT) return;
+      run.load_ms = at-loadedAt;
+      await fail('baked-not-shown');
+      return;
+    }
+    if (!isSettled && at-loadedAt < LOAD_LIMIT) {
+      write('Panel test: waiting for the house and lighting');
+      return;
+    }
     clearTimer(waiting);
     run.start_reason = isSettled ? 'settled' : 'timeout'; run.load_ms = at-loadedAt;
     await next();
   }
   const lost = () => void fail('context-lost');
   canvas.addEventListener('webglcontextlost', lost);
-  write('Panel test: waiting for the house and lighting');
+  write(tier === 'baked' && !bakedShown(lightingState())
+    ? 'Panel test: waiting for Baked. The house is still showing Low.'
+    : 'Panel test: waiting for the house and lighting');
   waiting = setTimer(() => void checkLoad(), Math.max(0, LOAD_LIMIT-(now()-loadedAt)));
   void persist();
   return {
@@ -196,6 +228,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     beforeFrame(at) {
       if (done) return;
       if (run.state === 'waiting') { void checkLoad(); return; }
+      checkBaked();
       if (!current || busy) return;
       try { current.stage.frame?.(at-current.start); current.timer?.begin(); }
       catch { void stageFailed(); }
@@ -204,6 +237,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     afterDraw() { try { current?.stage.afterDraw?.(); } catch { void stageFailed(); } },
     afterFrame(at, scriptMs, drawn = true) {
       if (done || busy || !current) return;
+      checkBaked();
       try {
       const c = current;
       c.timer?.end();

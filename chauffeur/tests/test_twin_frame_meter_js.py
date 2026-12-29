@@ -78,6 +78,7 @@ check('lighting_status_is_sampled_only_when_the_meter_writes', () => {
     [{state:'failed',reason:'Could not read the bake manifest'},'failed: Could not read the bake manifest'],
     [{state:'offline'},'offline'],
     [{state:'partial',reason:'receivers-changed',pieces:3,totalPieces:412,vertices:12,totalVertices:900,names:['yard: driveway'],tryingAgain:true},'partly baked, 3 of 412 pieces on Low (yard: driveway), trying again'],
+    [{state:'partial',pieces:3,totalPieces:412,fullLow:true},'Low, 3 of 412 pieces changed or unmatched; whole house on Low'],
     [{state:'ready',updating:true},'ready, updating'],
     [{state:'ready',updating:true,lightCover:true,fullLow:false,pieces:0},'ready, Low light cover, updating'],
     [{state:'off (Unlit)'},'off (Unlit)'],

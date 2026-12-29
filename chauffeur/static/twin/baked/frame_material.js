@@ -468,7 +468,7 @@ int richResolvePlace(vec3 worldPos, vec3 worldN) {
             }
         }
     }
-    if (idx > 0 && bakedPlaceCentre[idx].w < -0.5) idx = 0;
+    if (idx > 0 && bakedPlaceCentre[idx].w < -0.5 && bakedPlaceAvg[idx].w >= 0.0) idx = 0;
     return idx;
 }
 
@@ -490,9 +490,19 @@ vec3 richBoxProject(vec3 dir, vec3 worldPos, int idx) {
     return len2 > 1e-10 ? proj * inversesqrt(len2) : normalize(dir);
 }
 
+// Optical surfaces have no light-chart sampler. Reuse the frame's current
+// hemisphere luminance, with the same small ambient floor as glass already uses.
+vec3 richFlatAmbient(vec3 dir, int idx) {
+    if (idx > 0) return bakedPlaceAvg[idx].rgb;
+    float fill = dir.y >= 0.0
+        ? mix(bakedSkyFillLum.y, bakedSkyFillLum.x, clamp(dir.y, 0.0, 1.0))
+        : mix(bakedSkyFillLum.y, bakedSkyFillLum.z, clamp(-dir.y, 0.0, 1.0));
+    return vec3(max(fill, 0.02));
+}
+
 vec3 richSampleOct(vec3 dir, float roughness, int idx) {
     float layer = bakedPlaceCentre[idx].w;
-    if (layer < -0.5) return vec3(0.0);
+    if (layer < -0.5) return bakedPlaceAvg[idx].w < 0.0 ? richFlatAmbient(dir, idx) : vec3(0.0);
     vec2 oct = richOctEncode(dir);
     float r = clamp(roughness, 0.0, 1.0);
     float lod = bakedReflMaxLod * r * (2.0 - r);
@@ -509,7 +519,7 @@ vec3 richSampleOct(vec3 dir, float roughness, int idx) {
 }
 
 vec3 richPlaceAvg(int idx) {
-    if (bakedPlaceCentre[idx].w < -0.5) return vec3(0.0);
+    if (bakedPlaceCentre[idx].w < -0.5) return bakedPlaceAvg[idx].w < 0.0 ? richFlatAmbient(vec3(0.0, 1.0, 0.0), idx) : vec3(0.0);
     return bakedPlaceAvg[idx].rgb;
 }
 
@@ -884,7 +894,10 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
                         ${isMirror ? '' : 'float r2 = richRough * richRough; richR = normalize(mix(richR, richN, r2 * r2));'}
                         int placeIdx = richResolvePlace(vRichWorldPos, geomN);
                         vec3 boxDir = richBoxProject(richR, vRichWorldPos, placeIdx);
-                        vec3 envRefl = richSampleOct(boxDir, ${isMirror ? 'min(richRough, 0.04)' : 'richRough'}, placeIdx);
+                        // A pure metal has no diffuse term. Its missing-picture fallback must
+                        // therefore use the live surface irradiance in the specular term too.
+                        bool flatPlace = bakedPlaceCentre[placeIdx].w < -0.5 && bakedPlaceAvg[placeIdx].w < 0.0;
+                        vec3 envRefl = flatPlace ? max(bakedLight, vec3(0.0)) : richSampleOct(boxDir, ${isMirror ? 'min(richRough, 0.04)' : 'richRough'}, placeIdx);
                         vec2 ab = richEnvBRDF(richRough, ndotv);
                         vec3 f0 = mix(vec3(0.04), diffuseColor.rgb, richMetal);
                         vec3 specBrdf = f0 * ab.x + ab.y;
@@ -892,7 +905,7 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
                         float specOcc = 1.0;
                         float hereLum = dot(bakedLight, vec3(0.2126, 0.7152, 0.0722));
                         ${isMirror ? '' : `
-                        vec3 placeAvg = richPlaceAvg(placeIdx);
+                        vec3 placeAvg = flatPlace ? max(bakedLight, vec3(0.0)) : richPlaceAvg(placeIdx);
                         float placeLum = dot(placeAvg, vec3(0.2126, 0.7152, 0.0722));
                         specOcc = placeIdx == 0
                             ? clamp(hereLum / max(placeLum * 0.55, 0.001), 0.25, 1.0)

@@ -1072,7 +1072,7 @@ export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSourc
   if (effects) root.add(effects.group);
   const next = { root, groups, buildings: new Map(), materials: new Map(), roomLights: [], levelElevations: {}, notes: [], effects, effectsKey: effectsKey(plan, { kit, modelFrames: fireplaceModelFrames }), fireplaceModelFrames, fireplaceErrors, fireplaceShedChecks };
   Object.defineProperty(root.userData, 'pendingOpeningModels', {get: () =>
-    [...next.buildings.values()].some(e => e.model.pendingOpenings?.size)});
+    [...next.buildings.values()].some(e => e.model.root.userData.pendingOpeningModels)});
   const refreshEffects = (currentPlan = plan) => {
     if (root.userData.disposed) return;
     const key = effectsKey(currentPlan, { kit, modelFrames: next.fireplaceModelFrames });
@@ -1230,7 +1230,7 @@ export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSourc
     // Keep the neutral source and clone eligibility independent of display
     // detail so one atlas serves the editor, runner and every viewer.
     const generateNeutral = () => buildTwin(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, BAKE_SOURCE_TIER,
-        {viewing: !!opts.viewing, bakeSource: true, gutters: placement, weatherSampleSource: root}).root;
+        {viewing: !!opts.viewing, bakeSource: true, sourceModels: tier === 'high' || tier === 'max', gutters: placement, weatherSampleSource: root}).root;
     if ((tier === 'high' || tier === 'max') && !opts.editableLevel) makeCanonical = generateNeutral;
     makeBakeSource = () => makeCanonical && defaultBuildingFinishes(plan,kit) ? cloneBakeGeometry(root,owned) : generateNeutral();
     registerBakeSource(root, makeBakeSource, {children:owned, makeCanonical});
@@ -1789,7 +1789,7 @@ function generateTwin(...args) {
   return step.value;
 }
 
-function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostMeshes = null, exteriorBake = false, bakeSource = false, hostFaces = null, modelSource = false, looks = null, bakedHouse = false } = {}) {
+function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostMeshes = null, exteriorBake = false, bakeSource = false, hostFaces = null, modelSource = false, looks = null, bakedHouse = false, sourceModels = true } = {}) {
   const openingTier = bakedHouse && tier === 'low' ? 'medium' : tier;
   const lookSet = modelTier === 'low' ? viewerLooks(looks, kit, tier, {viewing,bakeSource,modelSource,hostFaces}) : null;
   const tracedStreet = exteriorBake && plan.neighbourhoodType && !plan.neighbourhoodType.volume;
@@ -1822,7 +1822,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   const ghostRoofCover = new Map(), postGeometry = new Map(), openingRoofContexts = new Map(), fireplaceModelFrames = new Map(), pendingFireplaceModels = new Map(), pendingItems = new Map(), fireplaceErrors = new Map(), fireplaceShedChecks = new Map(), porchesWithSides = new Set();
   const pendingOpenings = new Map();
   // Values hold no model copies: the cache supplies the ordinary rebuild.
-  Object.defineProperty(root.userData, 'pendingOpeningModels', {get: () => pendingOpenings.size > 0});
+  Object.defineProperty(root.userData, 'pendingOpeningModels', {get: () => [...pendingOpenings.values()].some(p => !p.recordWatching)});
   const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), cleaners: new THREE.Group(), levels: {} };
   for (const [id, group] of Object.entries(groups)) if (group.isGroup) { group.name = id; root.add(group); }
   const materialKitFor = refs => materialKitWithRefs(kit, refs, manifest(kit));
@@ -3093,14 +3093,16 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             disposeObject(source);
             if (pending.root.userData.disposed || pending.map.get(pendingKey) !== pending) return;
             pending.arrived = true;
+            pending.recordWatching = false;
             pending.map.changed?.();
           };
-          pendingModels.push(loadModel(h.model, modelKit, late, { tier: modelTier, editor: !viewing, signal: pending.controller.signal, look: lookSet?.keyFor(`${b.id}:${openingData.pieceId}`), onFailure: lighter => {
+          if (sourceModels) pendingModels.push(loadModel(h.model, modelKit, late, { tier: modelTier, editor: !viewing, signal: pending.controller.signal, look: lookSet?.keyFor(`${b.id}:${openingData.pieceId}`), onFailure: lighter => {
             onAssetFailure();
             if (!lighter && pending.map.get(pendingKey) === pending) { pending.map.delete(pendingKey); pending.map.changed?.(); }
           } }).then(source => {
             if (!source) return;
-            pendingOpenings.delete(pendingKey);
+            if (!source.userData.modelRecordFallback) pendingOpenings.delete(pendingKey);
+            else pending.recordWatching = true;
             if (root.userData.disposed) { disposeObject(source); return; }
             const livePlaceholder = pieces.get(`${b.id}:${openingData.pieceId}`)?.find(o => o === placeholder);
             if (livePlaceholder?.parent) {
@@ -4384,7 +4386,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         onAssetFailure();
       };
       const look = lookSet?.keyFor(copyKey);
-      if (!hostFaces) pendingModels.push(loadModel(parsed.model, modelKit, source => install(source, true), {
+      if (!hostFaces && sourceModels) pendingModels.push(loadModel(parsed.model, modelKit, source => install(source, true), {
         tier: modelTier, editor: !viewing, look: partFinish ? null : look, onFailure: onModelFailure,
       }).then(source => install(source), () => { clearPending(); }));
     }
@@ -6966,7 +6968,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
                 batch(doorGroup, { perPiece: !!editableLevel && doorGroup.userData.levelKey === editableLevel });
                 if (late) writeWeatherOpen(doorGroup, createSkyCover(plan, roofSurfaces));
               };
-              if (!hostFaces) pendingModels.push(loadModel(door.model, modelKit, source => install(source, true), { tier: modelTier, editor: !viewing, look:lookSet?.keyFor(ownerKey(doorData)), onFailure: onAssetFailure }).then(source => install(source)));
+              if (!hostFaces && sourceModels) pendingModels.push(loadModel(door.model, modelKit, source => install(source, true), { tier: modelTier, editor: !viewing, look:lookSet?.keyFor(ownerKey(doorData)), onFailure: onAssetFailure }).then(source => install(source)));
             }
             activePiece = porchPiece;
           }
@@ -7633,6 +7635,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       };
       // Nowhere to stand: nothing is loaded, and only a fallback is drawn.
       if (!point) { if (!root.userData.disposed) drawItem(); return; }
+      if (!sourceModels) return;
       pendingItems.set(key, pending);
       const look = lookSet?.keyFor(key), requestKey = look ? JSON.stringify([asset, look]) : asset;
       if (!models.has(requestKey)) {
