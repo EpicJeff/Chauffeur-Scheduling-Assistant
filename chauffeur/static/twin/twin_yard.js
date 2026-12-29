@@ -1316,7 +1316,7 @@ const padStairLifts = (plan, pad) => (pad.edges || [])
 
 export const YARD_PARTS = ['terrain', 'plants', 'fences', 'hardscape', 'pool', 'fire_pits', 'fireplaces', 'retaining_walls', 'furniture', 'grass'];
 
-export function yardPartKeys(plan, kit, tier, { viewing = false, stage = defaultStage(plan), bakeSource = false, modelSource = false, hostFaces = null, modelTier = tier, looks = null, glowPartsByHost = hostedGlowPartsByHost(plan), bakedPlantCards = false } = {}) {
+export function yardPartKeys(plan, kit, tier, { viewing = false, stage = defaultStage(plan), bakeSource = false, modelSource = false, hostFaces = null, modelTier = tier, looks = null, glowPartsByHost = hostedGlowPartsByHost(plan), bakedPlantCards = false, bakedHouse = false } = {}) {
   const site = plan.site || {};
   // groundAt and slab subdivision read ordered pads, not their wall finishes.
   const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, (p.edges || []).map(e => e.edge),
@@ -1353,13 +1353,16 @@ export function yardPartKeys(plan, kit, tier, { viewing = false, stage = default
     ...(site.planting || []).filter(p => p.asset?.startsWith('import-')).map(p => `site:${p.id}`),
     ...(mixBeds.length ? bedPlantRecords(plan, plantMixMap()).flatMap(({bed, plants}) => plants.map(p => bedPlantRefId(bed.id,p.key))) : []),
   ]) : [];
+  const bakedGround = bakedHouse && viewing && !bakeSource && !modelSource;
+  const groundStage = bakedGround ? bakeStage(plan, stage) : stage;
   return {
     // Seat/check metadata invalidates whole-yard reuse without rebuilding models.
     ...(seatedDevices.length?{host_seats:key(seatedDevices.map(i=>fields(i,'id device host offset state')),yardHostInputs(plan,seatedDevices))}:{}),
     // terrain: tier, lot; ordered grade; sharp-edge wall/stair presence (suppresses
     // earth skirts); pool polygon and spa polygons only; resolved lawn finish.
     // No hardscape/building holes are cut by the current terrain builder.
-    terrain: key(tier, site.lot, stage.centre, stage.radius, !!stage.neighbourhood, grade, (site.terraces || []).map(p => (p.edges || []).map(e => !!(e.wall || e.stair))),
+    // On Baked the ground is the bake's, whatever scenery is shown (showNeighbourhood).
+    terrain: key(tier, site.lot, groundStage.centre, groundStage.radius, !!groundStage.neighbourhood, grade, (site.terraces || []).map(p => (p.edges || []).map(e => !!(e.wall || e.stair))),
       site.pool?.polygon, spaHoles, finishes(['lot'])),
     // plants: tier/viewing; ground grade; planting object fields (see
     // objectFields), including preset/height/seed and applyObject appearance.
@@ -1486,7 +1489,7 @@ function waitWith(group, waits, onDispose = () => {}) {
   return wait.signal;
 }
 
-async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier, hostFaces = null, looks = null, seatingRefs = null, notify = () => {}, renderer = null, compileAsync = null, canPrebake = () => true, drawPlantCards = () => true, bakedPlantCards = false, onFireplaceModelLoaded = () => {} } = {}) {
+async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier, hostFaces = null, looks = null, seatingRefs = null, notify = () => {}, renderer = null, compileAsync = null, canPrebake = () => true, drawPlantCards = () => true, bakedPlantCards = false, bakedHouse = false, onFireplaceModelLoaded = () => {} } = {}) {
   const lookSet = modelTier === 'low' ? viewerLooks(looks, kit, tier, {viewing,bakeSource,modelSource,hostFaces}) : null;
   const glowPartsByHost = hostedGlowPartsByHost(plan);
   const root = new THREE.Group(); root.name = 'yard';
@@ -1514,7 +1517,9 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
   Object.defineProperty(root.userData, 'waterSurfaces', { value: [], writable: true });
   const overdue = new Set(); // furniture models this yard still waits for
   Object.defineProperty(root.userData, 'overdueModels', { value: overdue });
-  const keyOptions = {viewing, stage, bakeSource, glowPartsByHost, looks:lookSet, bakedPlantCards};
+  const bakedGround = bakedHouse && viewing && !bakeSource && !modelSource;
+  const groundStage = bakedGround ? bakeStage(plan, stage) : stage;
+  const keyOptions = {viewing, stage, bakeSource, glowPartsByHost, looks:lookSet, bakedPlantCards, bakedHouse};
   const keys = yardPartKeys(plan, kit, tier, keyOptions), reused = new Map();
   const plantPlacements = [];
   let grassCommit = null, pendingJointMesh = null, lampSeats = null;
@@ -1768,6 +1773,10 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
   // A spa is a hole in paving only where it reaches into that paving. A spa inside the pool is
   // not: its hole would stand a ring of slab edge on the pool wall, in the same plane as the tile.
   const spasIn = poly => yardPavingHoles(site, poly);
+  const groundDisc = () => Array.from({length:128}, (_, i) => {
+    const angle = i * Math.PI / 64;
+    return [groundStage.centre[0] + groundStage.radius * 1.4 * Math.cos(angle), -groundStage.centre[1] + groundStage.radius * 1.4 * Math.sin(angle)];
+  });
   const builders = {
     terrain: async group => {
       const stopTerrain = part('terrain');
@@ -1779,17 +1788,14 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
         // are the sampled surface; don't put a flat sheet through descending pads.
         const [x0,y0,x1,y1] = yardRect(plan);
         const terrainOutline = [[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
-        const disc = Array.from({length:128}, (_, i) => {
-          const angle = i * Math.PI / 64;
-          return [stage.centre[0] + stage.radius * 1.4 * Math.cos(angle), -stage.centre[1] + stage.radius * 1.4 * Math.sin(angle)];
-        });
+        const disc = groundDisc();
         // Subtract the sampled rectangle as disjoint convex pieces. This also
         // handles a small user radius crossing it, without invalid shape holes
         // or a flat sheet covering descending pads and sunken pools.
         let rest = disc;
         for (let i = 0; i < 4 && rest.length; i++) {
           const a = terrainOutline[i], b = terrainOutline[(i+1)%4], outside = clipHalf(rest, a, b, -1);
-          if (outside.length && !stage.neighbourhood) {
+          if (outside.length && (!stage.neighbourhood || bakedGround)) {
             const skirt = surfaceMesh(group, polygon(outside, -.06, -.06), mat('lawn'), null, null, yardRef('lawn'), 'lawn');
             skirt.userData.terrain = true;
             skirt.userData.distantGround = true;
@@ -2775,6 +2781,35 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
   root.userData.padEdgeKeys = reused.has('retaining_walls') ? previous.userData.padEdgeKeys : padKeys;
   root.userData.yardReusedParts = [...reused.keys()].filter(name => YARD_PARTS.includes(name));
   root.userData.yardRebuiltParts = YARD_PARTS.filter(name => !reused.has(name));
+  if (bakedGround) {
+    const lawn = site.lot?.length >= 3 ? mat('terrain_lawn') : null;
+    let outskirts = null;
+    // The bake holds one ground, so the street must never rebuild it: the renderer
+    // parents its batches to this root, and a stored light layout identifies a
+    // receiver by its ancestors. Hide the flat distance and fill what is left of
+    // the neighbourhood's rectangular hole beside the bake's disc.
+    root.userData.showNeighbourhood = on => {
+      for (const child of root.children) if (child.userData.distantGround) child.visible = !on;
+      if (on && !outskirts && lawn) {
+        const [x0,y0,x1,y1] = yardRect(plan), outline = [[x0,y0],[x1,y0],[x1,y1],[x0,y1]], disc = groundDisc();
+        if (outline.every(p => inside(p, disc))) return;
+        let receiver = disc;
+        for (let i = 0; i < 4 && receiver.length; i++) receiver = clipHalf(receiver, outline[i], outline[(i+1)%4], 1);
+        // The receiver's lattice gives both sides of the join the same heights.
+        const geometry = terrainGeometry(plan, outline, tier, {holes:[disc, ...(pool ? [pool] : []), ...spas], offset:-.04, skirts:true,
+          gridOrigin:receiver.length ? [0,1].map(k => Math.min(...receiver.map(p => p[k]))) : null});
+        if (!geometry.index.count) { geometry.dispose(); return; }
+        outskirts = surfaceMesh(root, geometry, lawn, null, null, yardRef('lawn'), 'lawn');
+        offsetSurfaceUvParts(uvParts.splice(0));
+        Object.assign(outskirts.userData, {noBake:true, terrain:true, yardPart:'outskirts'});
+        geometry.userData.bakeExcluded = true;
+        tintGrade(geometry, false);
+        writeWeatherOpen(outskirts, skyCover, root.parent ? 1 : FT);
+      }
+      if (outskirts) outskirts.visible = !!on;
+    };
+    root.userData.showNeighbourhood(!!stage.neighbourhood);
+  }
   // Commit only after twin_view's revision check. Until then the live scene
   // owns reused groups and can survive a failed/superseded asynchronous rebuild.
   // A pending build owns its references too; cancelling it must release only
@@ -2920,7 +2955,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
     neutral = await buildYard(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, tier, {viewing, stage, skyCover, bakeSource: true, previous: prevNeutral});
     neutralGroup = neutral.group;
     Object.defineProperty(root.userData, 'bakeNeutral', { value: neutralGroup });
-    if (stage.neighbourhood) {
+    if (stage.neighbourhood && !bakedGround) {
       // Preserve the authored lawn finish for reach and rendering the bake.
       // These receivers stay detached while the scenery draws its own terrain.
       outsideReceivers = new THREE.Group(); outsideReceivers.name = root.name;

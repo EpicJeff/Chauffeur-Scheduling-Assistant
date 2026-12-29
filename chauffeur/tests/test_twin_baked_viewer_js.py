@@ -6,6 +6,48 @@ from test_twin_baked_layout_js import ROOT, run
 from test_twin_baked_sum_js import SCRIPT as SUM_SCRIPT
 from twin_editor_dom import PRELUDE, run_node
 
+NEIGHBOURHOOD = r"""
+const THREE=await import('three');
+const {buildYard}=await import(file('static/twin/twin_yard.js'));
+const {defaultStage}=await import(file('static/twin/stage_settings.js'));
+const {drawnBakedReceivers}=await import(file('static/twin/baked/layout.js'));
+const {createBakedViewer}=await import(file('static/twin/baked/viewer.js'));
+const {disposeObject}=await import(file('static/twin/twin_library.js'));
+const plan={buildings:[],materials:{},site:{lot:[[-10,-10],[10,-10],[10,10],[-10,10]],
+ hardscape:[{kind:'patio',polygon:[[0,0],[4,0],[4,4],[0,4]],material:'paving'}],
+ fence:[{id:'f',polyline:[[-5,0],[-5,5]],height:3}],
+ pool:{polygon:[[5,5],[8,5],[8,8],[5,8]],depth:4}}},scene=new THREE.Scene(),root=new THREE.Group();scene.add(root);
+const build=async on=>(await buildYard(plan,{materials:{}},'low',{viewing:true,bakedHouse:true,bakedPlantCards:true,
+ stage:{...defaultStage(plan,null,31.3),neighbourhood:on}})).group;
+const yard=await build(false);root.add(yard);let bindings=0;
+const viewer=createBakedViewer({renderer:{domElement:new EventTarget()},scene,camera:()=>null,status(){},wake(){},
+ api:async()=>Response.json({key:'same',layout:'same',layers:[]}),modules:{
+  validateBaked:m=>m,sourceKey:()=> 'same',lightSumSupported:()=>true,
+  loadBakedAtlas:async()=>{bindings++;return {matchedVertices:1,missing:[],source:'same',layoutData:{}};},releaseBakedAtlas(){},
+  createTileStore:()=>({dispose(){}}),createDaylight:()=>({ready:true,settled:true,dispose(){}}),
+  createLightSum:()=>({settled:true,problems:[],step(){},dispose(){}}),
+  createBakedGlow:()=>({setLamps(){},dispose(){}}),createReflections:()=>({apply(){},step(){},dispose(){}}),
+  createBakedFrame:()=>({async apply(){},hasState:()=>true,sourceNodes:()=>drawnBakedReceivers(root),setPresented(){},setLight(){},beforeRender(){},dispose(){}}),
+  daylightLook:()=>({apply(){}})
+ }});
+try{
+ viewer.light({look:{}});await viewer.rebuild({root,plan});
+ const settle=async()=>{for(let i=0;i<5;i++){viewer.step({still:true});await new Promise(r=>setTimeout(r,0));}};
+ await settle();assert(viewer.displayed&&!viewer.needsLowLight);const initialBindings=bindings;
+ const receivers=drawnBakedReceivers(root),parents=receivers.map(m=>m.parent);
+ for(const on of [true,false,true]){
+  yard.userData.showNeighbourhood(on);
+  viewer.modelsChanged();viewer.step({still:true});
+  assert.equal(viewer.status().reason,undefined,'neighbourhood arrival does not report receivers-changed');
+  assert.equal(viewer.status().fullLow,false,'Baked never drops to Low');
+  assert.equal(viewer.needsLowLight,false);assert.equal(viewer.displayed,true);
+  assert.deepEqual(drawnBakedReceivers(root),receivers);assert.deepEqual(receivers.map(m=>m.parent),parents);
+  await settle();assert.equal(bindings,initialBindings,'no atlas rebind for scenery');
+ }
+ console.log('PASS bound Baked survives neighbourhood arrival, removal and return without rebinding');
+}finally{viewer.dispose();disposeObject(root);}
+"""
+
 
 SCRIPT = r"""
 const {createBakedViewer, bakedStatus} = await baked('viewer');
@@ -1510,6 +1552,10 @@ try {
 
 
 if __name__ == '__main__':
+    from test_twin_yard_reuse_js import PREFIX as YARD_PREFIX
+    code, output = run_node(YARD_PREFIX + NEIGHBOURHOOD, {'root': ROOT.as_posix()})
+    print(output, end='')
+    assert code == 0
     failures = []
     for name, script in [('bounded reflections', BOUNDED_REFLECTIONS), ('pending opening', OPENING_PENDING), ('light changes', LIGHT_CHANGES), ('model inputs', MODEL_INPUTS), ('healing', HEALING), ('lifecycle', SCRIPT), ('models', MODELS), ('arrival', ARRIVAL)]:
         try:

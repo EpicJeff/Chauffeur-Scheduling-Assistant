@@ -1,6 +1,14 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1254 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1255 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1255 (2026-12-29, node and Python tests, checked in Chrome on the dev PC with a copy of the owner's house and an invented street, NOT device-verified): Baked stays Baked while the neighbourhood is shown.**
+
+- **Fault:** with the neighbourhood on, the larger drawn stage made the lot's ground differ slightly from the baked ground. That one piece had no match in the stored light, so the whole house was drawn as Low for good.
+- **Now:** on Baked the lot's ground is always the ground of the bake (`bakeStage`). Showing or hiding the neighbourhood no longer rebuilds the yard: `showNeighbourhood` on the live yard hides the flat distant ground and, only when a small authored radius cuts the lot's rectangle, fills the rest with one extra unbaked lawn mesh. Other qualities and the editor rebuild the terrain as before. Bake keys are unchanged.
+- **Invariant:** a stored light layout identifies a piece by its chain of ancestors, unnamed groups included. Never add a group around a drawn receiver.
+- **Checked:** same bake, neighbourhood on and off, every piece matched; switching the street off and on kept the same ground and never fell back to Low.
+- **Panel test:** each run records whether the neighbourhood is switched on (`neighbourhood_enabled`), and the run and every stage whether it is showing (`neighbourhood_showing`). Older saved runs stay valid.
 
 **v2.499.1254 (2026-12-29, node tests in the low-houses, types, view, batch, light, houses, yards, woods and drawer gates; manager look in Chrome on the demo street on Low, and on the Baked page of a house without a bake; NOT device-verified, speed on the wall panel not measured): neighbours are real houses on Low and Baked too.**
 

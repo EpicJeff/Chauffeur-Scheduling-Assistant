@@ -13,13 +13,13 @@ registerHooks({resolve(spec,ctx,next){if(spec==='three')return {url:new URL('ven
 const {createPanelTest, STAGES, createViewerStages, createGpuTimer, contentRoom} = await import(pathToFileURL(process.argv[2]));
 assert.deepEqual(STAGES, ['rest','orbit','orbit-half','empty','no-models','no-plants','room','room-look','room-walk','lamp','home-update','rest-again']);
 const flush = async () => { for(let i=0;i<30;i++) await Promise.resolve(); };
-function harness({gap=1000, failStage=null, failures=0, settle=true, lampSettled=true, restoreFails=false, lighting='ready',tier='baked'}={}) {
+function harness({gap=1000, failStage=null, failures=0, settle=true, lampSettled=true, restoreFails=false, lighting='ready',tier='baked',neighbourhood={enabled:false,showing:false}}={}) {
   let liveCount=0, clock=0, entered=[], restored=[], saves=[], calls=0, draws=0, changed=false;
   const timers=new Map(); let seq=0;
   const canvas={width:1920,height:1080,listeners:{},addEventListener(n,f){this.listeners[n]=f;},removeEventListener(n){delete this.listeners[n];}};
   const text={textContent:''};
   const test=createPanelTest({id:'a'.repeat(32), tier,gpu:'Test GPU',canvas,text,
-    now:()=>clock, ready:()=>true, settled:()=>settle, lightingState:()=> lighting,
+    now:()=>clock, ready:()=>true, settled:()=>settle, lightingState:()=> lighting,neighbourhood:()=>({...neighbourhood}),
     stats:()=>({drawCalls:12,triangles:100,baked:{reflections:{steps:draws,captures:draws},sum:{steps:draws,tilesRebuilt:draws},daylight:{redraws:draws}}}),
     memory:()=>null, timer:null, liveUpdates:()=>({count:liveCount,ms:liveCount*3}),
     setTimer:(f,ms)=>{const id=++seq;timers.set(id,{at:clock+ms,f});return id;},clearTimer:id=>timers.delete(id),
@@ -39,6 +39,14 @@ assert.equal(h.saves.at(-1).state,'finished');assert.match(h.text.textContent,/F
 for(const s of h.saves.at(-1).stages){assert.ok(s.frames>=5);assert.ok(s.measure_ms>=5000);assert.equal(s.mean_ms,1000);assert.equal(s.script_ms,7);assert.equal(s.gpu_ms,null);assert.equal(s.memory,null);assert.ok(s.live_updates>0);assert.equal(s.live_update_ms,3);assert.ok(s.work.reflections.steps>0);}
 assert.equal(h.saves.filter(s=>s.stages.at(-1)?.state==='started').length,12);
 console.log('PASS stage order, measurements, counters and success restore');
+for(const enabled of [false,true])for(const showing of [false,true]){
+ const neighbourhood={enabled,showing};h=harness({neighbourhood});await h.tick();
+ assert.equal(h.saves.at(-1).neighbourhood_enabled,enabled);assert.equal(h.saves.at(-1).neighbourhood_showing,showing);
+ assert.equal(h.saves.at(-1).stages[0].neighbourhood_showing,showing);
+ neighbourhood.showing=!showing;await finish(h);
+ assert(h.saves.at(-1).stages.slice(1).every(s=>s.neighbourhood_showing===!showing));
+}
+console.log('PASS neighbourhood enabled/showing header and per-stage showing');
 h=harness({lighting:{state:'partial',reason:'receivers-missing',pieces:2,totalPieces:4,vertices:12,totalVertices:24,
   names:['yard: driveway'],fullLow:false,tryingAgain:false}});await finish(h);
 for(const value of [h.saves.at(-1),...h.saves.at(-1).stages]) {
@@ -165,6 +173,9 @@ globalThis.fetch = async (path, init) => {
 };
 const tested = await mount({viewer:true, tier:'low', bake:false});
 assert(tested.panelTest);assert(panelLoaded());
+for(let j=0;j<30;j++)await Promise.resolve();
+assert.equal(saved.at(-1).neighbourhood_enabled,tested.neighbourhoodEnabled);
+assert.equal(saved.at(-1).neighbourhood_showing,!!tested.neighbourhood?.group.parent);
 assert.equal(document.querySelector('.twin-panel-test').style.cssText.includes('pointer-events:none'),true);
 const {createViewerStages} = await import(file('static/twin/panel_test.js'));
 const {GLTFLoader} = await import('three/addons/loaders/GLTFLoader.js');

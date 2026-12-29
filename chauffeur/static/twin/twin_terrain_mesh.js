@@ -60,12 +60,19 @@ function markCells(marks, x0, y0, x1, y1, step) {
   return { cells, cols };
 }
 export const TERRAIN_STEP_FT = 1;
-export function terrainGeometry(plan, outline, tier = 'high', { holes = [], offset = 0, skirts = false, retainWallSkirts = false } = {}) {
+export function terrainGeometry(plan, outline, tier = 'high', { holes = [], offset = 0, skirts = false, retainWallSkirts = false, gridOrigin = null } = {}) {
   const pads = plan.site?.terraces || [], step = tier === 'low' ? 2 : TERRAIN_STEP_FT;
   const all = [outline, ...holes, ...pads.map(p => p.polygon)];
   const edges = all.flatMap(poly => poly.map((a, i) => [a, poly[(i + 1) % poly.length]]));
   const xs = outline.map(p => p[0]), ys = outline.map(p => p[1]);
-  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  let x0 = Math.min(...xs), y0 = Math.min(...ys);
+  const x1 = Math.max(...xs), y1 = Math.max(...ys);
+  // A complementary patch must use the receiver's lattice at their shared
+  // edge, including sloped grade. The default path is unchanged for all bakes.
+  if (gridOrigin) {
+    x0 = gridOrigin[0] + Math.floor((x0-gridOrigin[0])/step)*step;
+    y0 = gridOrigin[1] + Math.floor((y0-gridOrigin[1])/step)*step;
+  }
   const refinement = plan.site?.grade_marks?.length ? markCells(plan.site.grade_marks, x0, y0, x1, y1, step) : null;
   const positions = [], uvs = [], indices = [], vertices = new Map();
   const vertex = (p, h) => {

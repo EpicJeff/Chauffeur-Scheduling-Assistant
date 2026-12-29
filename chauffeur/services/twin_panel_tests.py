@@ -76,7 +76,11 @@ def _fields(value, allowed):
 
 def validate(body):
     _fields(body, {'id', 'tier', 'gpu', 'state', 'stage', 'start_reason', 'load_ms',
-                   'lighting_state', 'lighting_details', 'stages', 'failure_code'})
+                   'lighting_state', 'lighting_details', 'stages', 'failure_code',
+                   'neighbourhood_enabled', 'neighbourhood_showing'})
+    for key in ('neighbourhood_enabled', 'neighbourhood_showing'):
+        if key in body and type(body[key]) is not bool:
+            raise ValueError('Invalid neighbourhood flag.')
     if not isinstance(body.get('id'), str) or not re.fullmatch(r'[a-f0-9]{32}', body['id']):
         raise ValueError('Invalid panel test id.')
     if body.get('tier') not in ('baked', 'low', 'medium', 'high', 'max') or body.get('state') not in STATES:
@@ -101,7 +105,7 @@ def validate(body):
     seen = set()
     for row in stages:
         _fields(row, NUMBERS | {'stage', 'state', 'memory', 'work', 'settled', 'limited', 'skip_reason',
-                               'lighting_state', 'lighting_details'})
+                               'lighting_state', 'lighting_details', 'neighbourhood_showing'})
         if row.get('lighting_state') is not None and row['lighting_state'] not in LIGHTING:
             raise ValueError('Invalid stage lighting state.')
         if 'lighting_details' in row:
@@ -113,7 +117,7 @@ def validate(body):
             raise ValueError('Invalid stage state.')
         for field in NUMBERS & row.keys():
             _number(row[field])
-        for field in ('settled', 'limited'):
+        for field in ('settled', 'limited', 'neighbourhood_showing'):
             if field in row and type(row[field]) is not bool:
                 raise ValueError('Invalid stage flag.')
         if row.get('skip_reason') not in (None, 'no-room', 'no-baked-lamp'):

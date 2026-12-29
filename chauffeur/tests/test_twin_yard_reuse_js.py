@@ -42,6 +42,132 @@ async function mount(plan,editor=true,tier='high',kit={materials:{}}) {
 const yard=v=>v.scene.getObjectByName('yard');
 const {groundAt} = await import(file('static/twin/twin_ground.js'));
 const {disposeObject} = await import(file('static/twin/twin_library.js'));
+const {defaultStage}=await import(file('static/twin/stage_settings.js'));
+const {yardRect}=await import(file('static/twin/yard_bounds.js'));
+const groundMesh=root=>{let mesh;root.traverse(o=>{if(o.geometry?.userData.bakeHeightfield)mesh=o;});return mesh;};
+const outskirts=root=>root.children.filter(o=>o.userData.yardPart==='outskirts');
+const geometryBytes=g=>Object.fromEntries([...Object.entries(g.attributes),['index',g.index]].filter(([,a])=>a).map(([k,a])=>[k,Buffer.from(a.array.buffer,a.array.byteOffset,a.array.byteLength)]));
+const bakedGroundPlan=()=>({buildings:[],materials:{},site:{lot:square(-10,-10,20),
+ pool:{polygon:square(2,2,4),features:[{kind:'spa',polygon:square(48,-40,3)}]},
+ grade_marks:[{kind:'point',points:[[59,-5]],heights:[2],blends:[5]}]}});
+// Exercise an enlarged drawn stage independently of the authored bake radius.
+const groundStage=(plan,on,radius=31.3)=>({...defaultStage(plan,on?{status:'ready',radius_ft:450}:null,radius),radius:on?450:radius,centre:[19,-11],neighbourhood:on});
+const buildBakedGround=(plan,on,previous=null,radius=31.3)=>buildYard(plan,{materials:{}},'low',
+ {viewing:true,bakedHouse:true,bakedPlantCards:true,stage:groundStage(plan,on,radius),previous,materials:previous?new Map(previous.userData.materials):null});
+await test('baked_receiver_ground_is_byte_identical_with_neighbourhood_on',async()=>{
+ const plan=bakedGroundPlan(),off=(await buildBakedGround(plan,false)).group,on=(await buildBakedGround(plan,true)).group;
+ try{assert.deepEqual(geometryBytes(groundMesh(on).geometry),geometryBytes(groundMesh(off).geometry));}
+ finally{disposeObject(off);disposeObject(on);}
+});
+await test('baked_ground_and_outskirts_cover_rectangle_minus_holes_without_overlap',async()=>{
+ const plan=bakedGroundPlan(),root=(await buildBakedGround(plan,true)).group;
+ try{
+  assert.equal(outskirts(root).length,1,'only one extra draw');
+  const extra=outskirts(root)[0],receiver=groundMesh(root);
+  assert.equal(extra.userData.noBake,true);assert.equal(extra.material,receiver.material,'reuse the lawn program and texture units');
+  const {drawnBakedReceivers}=await import(file('static/twin/baked/layout.js'));
+  assert(!drawnBakedReceivers(root).includes(extra));
+  const triangles=mesh=>{const p=mesh.geometry.attributes.position,ix=mesh.geometry.index;
+   return Array.from({length:(ix?.count||p.count)/3},(_,i)=>[0,1,2].map(j=>{const k=ix?ix.getX(i*3+j):i*3+j;return [p.getX(k),-p.getZ(k)];}));};
+  const cross=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+  const area=triangles=>triangles.reduce((s,t)=>s+Math.abs(cross(...t))/2,0);
+  const inside=(p,t)=>{const a=t.map((q,i)=>cross(q,t[(i+1)%3],p));return a.every(v=>v>1e-5)||a.every(v=>v< -1e-5);};
+  const rt=triangles(receiver),et=triangles(extra),[x0,y0,x1,y1]=yardRect(plan);
+  assert.ok(Math.abs(area(rt)+area(et)-((x1-x0)*(y1-y0)-16-9))<.02,'exact complementary area');
+  for(const t of et){const c=[0,1].map(k=>t.reduce((n,p)=>n+p[k]/3,0));assert(!rt.some(r=>inside(c,r)),'no overlapping receiver triangles');}
+  assert(root.children.filter(o=>o.userData.distantGround).length>0&&root.children.filter(o=>o.userData.distantGround).every(o=>!o.visible),'distant flat ground stays hidden');
+  // Every shared boundary vertex has the same sampled height on both sides,
+  // including the grade mark on the circle. A mismatched lattice leaves cracks.
+  const rp=receiver.geometry.attributes.position,ep=extra.geometry.attributes.position;
+  const positions=p=>new Map(Array.from({length:p.count},(_,i)=>[[p.getX(i).toFixed(5),p.getZ(i).toFixed(5)].join(':'),p.getY(i)]));
+  const heights=positions(rp);let shared=0,sloped=0;
+  for(let i=0;i<ep.count;i++){
+   const h=heights.get([ep.getX(i).toFixed(5),ep.getZ(i).toFixed(5)].join(':'));
+   if(h===undefined)continue;shared++;if(h>0)sloped++;
+   assert(Math.abs(h-ep.getY(i))<1e-5,'same height on shared seam');
+  }
+  assert(shared>20 && sloped>0,'the seam check includes sloped ground');
+ }finally{disposeObject(root);}
+});
+await test('baked_ground_inside_disc_has_no_outskirts',async()=>{
+ const root=(await buildBakedGround(bakedGroundPlan(),true,null,300)).group;
+ try{assert.equal(outskirts(root).length,0);}finally{disposeObject(root);}
+});
+await test('setStage_rebuilds_the_baked_receiver_for_an_authored_radius',async()=>{
+ location.search='?tier=baked';
+ const view=await mountTwin(new Element(),{plan:bakedGroundPlan(),kit:{materials:{}},tier:'low',bake:false,bakedSource:true,stage:{radius:31.3}});
+ try{
+  const before=groundMesh(yard(view)),bytes=geometryBytes(before.geometry);
+  await view.setStage({radius:42});
+  assert.equal(view.stage.radius,42);assert.equal(view.bakeStage.radius,42);
+  const after=groundMesh(yard(view));assert.notEqual(after,before);
+  assert.notDeepEqual(geometryBytes(after.geometry),bytes);
+  assert.equal(typeof yard(view).userData.showNeighbourhood,'function','the real viewer forwards bakedHouse');
+ }finally{view.dispose();}
+});
+await test('showing_the_neighbourhood_keeps_the_bound_yard_and_only_adds_outskirts',async()=>{
+ const plan=bakedGroundPlan();let root=(await buildBakedGround(plan,false)).group;
+ const receiver=groundMesh(root),geometry=receiver.geometry,rest=root.children.filter(o=>!o.userData.distantGround);
+ const distant=root.children.filter(o=>o.userData.distantGround);assert(distant.length>0);
+ try{
+  for(const on of [true,false,true]){
+   assert.equal(yardKey(plan,{materials:{}},'low',{viewing:true,bakedHouse:true,bakedPlantCards:true,stage:groundStage(plan,on)}),root.userData.yardKey,'the street never asks for a yard rebuild');
+   root.userData.showNeighbourhood(on);
+   assert.equal(groundMesh(root),receiver);assert.equal(receiver.geometry,geometry);assert.equal(receiver.visible,true);
+   assert(rest.every(o=>o.parent===root&&o.visible));assert(distant.every(o=>o.visible===!on));
+   assert.equal(outskirts(root).length,1,'made once');assert.equal(outskirts(root)[0].visible,on);
+  }
+  // A plan edit while the street shows reuses the hidden distance; the viewer shows the street again after adoption.
+  const previous=root,next=structuredClone(plan);next.site.fence=[{id:'f',polyline:[[-5,0],[-5,5]],height:3}];
+  root=(await buildBakedGround(next,true,previous)).group;root.userData.adoptParts();root.userData.showNeighbourhood(true);
+  assert.equal(groundMesh(root),receiver);assert(root.children.filter(o=>o.userData.distantGround).every(o=>!o.visible));
+  assert.equal(outskirts(root).length,1);
+  let disposed=0;outskirts(previous)[0].geometry.addEventListener('dispose',()=>disposed++);
+  disposeObject(previous,{keepMaterials:new Set(root.userData.materials.values())});assert.equal(disposed,1);
+  const changed=(await buildBakedGround(next,true,root,42)).group;changed.userData.adoptParts();
+  assert.notEqual(groundMesh(changed),receiver,'authored stage radius still rebuilds receivers');
+  disposeObject(root,{keepMaterials:new Set(changed.userData.materials.values())});root=changed;
+ }finally{disposeObject(root);}
+});
+await test('a_stored_light_layout_still_finds_every_yard_receiver',async()=>{
+ // Its identities include every ancestor, so an added group would lose the whole bake.
+ const {captureBakedReceivers}=await import(file('static/twin/baked/layout.js'));
+ const plan=bakedGroundPlan();plan.site.hardscape=[{kind:'patio',polygon:square(0,-6,4),material:'paving'}];
+ plan.site.fence=[{id:'f',polyline:[[-5,0],[-5,5]],height:3}];
+ const ids=async(on,bakedHouse)=>{
+  const root=(await buildYard(plan,{materials:{}},'low',{viewing:true,bakedHouse,bakedPlantCards:true,stage:groundStage(plan,on)})).group;
+  try{return [...(await captureBakedReceivers(root)).keys()].sort();}finally{disposeObject(root);}
+ };
+ const before=await ids(false,false);assert(before.length>3);
+ assert.deepEqual(await ids(false,true),before);assert.deepEqual(await ids(true,true),before);
+});
+await test('ordinary_tiers_and_editor_keep_baseline_bytes_keys_draws_and_reuse',async()=>{
+ const {createHash}=await import('node:crypto');
+ // Captured from HEAD's yard builder before the fix, in off/on order for
+ // editor then viewer. Include every attribute, index and part key.
+ const baseline={
+ low:['16ff7828eb0b2c1e7f478518a488894aa0aa33dc967a4be7f43cb459a321d29e','d74053c4bc5a242952d14e65fe180eafd7a08db339caac07e67801415eb3644c','38721cb28b5ae3342c42dc6783f91d53a21cbc307a255a9f5363ead6dd377be7','16277b556a0089008e0577e241e69d1bfd676a25fffb85af80e69893478f3bf2'],
+ medium:['bf4d9cd60e4ac487004414cf3b5f319ca888f31cf76a396d6eaa51effda0edf1','1f1dce747d6d29a7d18d47c880daaf05a2b8dd974ae191a51862b3f012fec8d5','1166b6139f0ea9090741bce9b62b0d5ed1eadf4fadb1cc5bf1dcc8315a0b72fb','2a7570f4abf354c4d8dfe9ceeb8260eca7d984efdb8095e39126e83252e851e0'],
+ high:['ef92583cebfdc5ff37126b647559ca514c417a421fe7b5d4111236f479a5a853','3a651bfbd1a90f3150b2ed8f37222fef91702916b6db9fa3d153ac061428279f','feba08d00d3891600e4cd96a18a71d4997692a921f09c1eaac7a849ac6a6c59e','636314dafc6b488fa7c0f6f95214a961adcdd4e4df0cc8e01e1b5d6a4d4d05a9'],
+ max:['71fcdf2ae124eb563726d84dc0d65c6f12ec5290c6539c1f9c9c689c50c41ce7','269675b86beca6cba16aeef2888ce29a676901688d30e22742bd530a5298c6f0','3b9e4c4512a62f94758921ae4bf17a5865e7fce6e30227aeb614f7163122e604','6fc12e7b2a165668f49fa3af7023277c2435bfe46ace945f2dfa321cd3123174']};
+ const plan={buildings:[],materials:{},site:{lot:square(-10,-10,20)}},kit={materials:{}};
+ for(const tier of ['low','medium','high','max'])for(const viewing of [false,true])for(const on of [false,true]){
+  const stage={centre:[19,-11],radius:on?450:31.3,radius_override:31.3,neighbourhood:on};
+  const options={viewing,stage,bakedHouse:!viewing};
+  const root=(await buildYard(plan,kit,tier,options)).group;
+  let next;
+  try{
+   const hash=createHash('sha256');hash.update(JSON.stringify(yardPartKeys(plan,kit,tier,options)));
+   let draws=0,vertices=0;root.traverse(o=>{if(!o.isMesh)return;draws++;vertices+=o.geometry.attributes.position.count;
+    for(const [name,bytes]of Object.entries(geometryBytes(o.geometry))){hash.update(name);hash.update(bytes);}});
+   assert.equal(hash.digest('hex'),baseline[tier][Number(viewing)*2+Number(on)],`${tier} ${viewing} ${on}`);
+   assert.equal(draws,(tier==='low'?2:6)-Number(on));
+   assert.equal(vertices,tier==='low'?(on?3721:1815):(on?14941:6755));
+   next=(await buildYard(plan,kit,tier,{...options,previous:root})).group;next.userData.adoptParts();
+   assert.deepEqual(next.userData.yardRebuiltParts,[],'unchanged part reuse');
+  }finally{disposeObject(root,{keepMaterials:new Set(next?.userData.materials.values())});if(next)disposeObject(next);}
+ }
+});
 await test('neighbourhood flag changes only terrain key and removes only distant skirt',async()=>{
  const p={buildings:[],site:{lot:square(-2,-2,8)},materials:{}},kit={materials:{}},stage={centre:[2,-2],radius:120};
  const a=yardPartKeys(p,kit,'low',{stage}),b=yardPartKeys(p,kit,'low',{stage:{...stage,neighbourhood:true}});
