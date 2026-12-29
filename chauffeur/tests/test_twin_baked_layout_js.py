@@ -49,7 +49,7 @@ def check_layout_version():
         digest.update(name.encode() + b'\0' + (twin / name).read_text(encoding='utf-8').encode() + b'\0')
     layout = (twin / 'baked/layout.js').read_text(encoding='utf-8')
     version = layout.split("export const BAKED_LAYOUT_VERSION = '", 1)[1].split("'", 1)[0]
-    pinned = {'indoor-own-rect-v2': '95b078b1bc10c46af717d9867aab5b72ed69b45305dacbd605f6896288176698'}
+    pinned = {'indoor-own-rect-v2': 'd01410235ec5814b0eec40fbf6777db6b7a4e23e0881777672d00bb51cd7072f'}
     assert pinned.get(version) == digest.hexdigest(), (
         'Layout inputs changed. If the result can change, raise BAKED_LAYOUT_VERSION in baked/layout.js '
         'and pin the new digest. For a behavior-preserving edit, refresh the digest for the current version.'
@@ -220,6 +220,24 @@ const finishRefresh = await loadBakedAtlas(newRoot, stored.key, {api,isolated:tr
 assert.deepEqual(finishRefresh.missing, []);
 assert.equal(reads,2);assert.equal(refinished.geometry,liveGeometry);
 assert.equal(finishRefresh.receivers.get(refinished),rebound.receivers.get(refinished));
+// Identity without the finish still covers transforms, indices, attributes and ranges.
+const reusable=(mesh,key)=>rebound.receiverIdentities.get(mesh)===key?rebound.receivers.get(mesh):null;
+const unchanged=await loadBakedAtlas(newRoot,stored.key,{api,isolated:true,layoutData:isolated.layoutData,reuseReceiver:reusable});
+assert(unchanged.receivers.get(refinished));
+for(const mutate of [
+ mesh=>{mesh.parent.position.x+=1;},
+ mesh=>{mesh.geometry.setIndex([0,2,1,0,3,2]);},
+ mesh=>{mesh.geometry.attributes.normal.array[0]+=.1;},
+ mesh=>{mesh.userData.snapRanges[0].pieceId+='changed';}
+]) {
+ const parentX=refinished.parent.position.x,geometry=refinished.geometry;
+ const backup=geometry.clone(),ranges=structuredClone(refinished.userData.snapRanges);
+ mutate(refinished);newRoot.updateMatrixWorld(true);
+ const changed=await loadBakedAtlas(newRoot,stored.key,{api,isolated:true,layoutData:isolated.layoutData,reuseReceiver:reusable});
+ assert(!changed.receivers.get(refinished),'changed identity must not reuse a chart');
+ refinished.parent.position.x=parentX;refinished.geometry=backup;refinished.userData.snapRanges=ranges;newRoot.updateMatrixWorld(true);
+}
+
 const ambiguousNames = storedFixture(), missingNode = ambiguousNames.children[1];
 missingNode.geometry.attributes.position.setX(0, .125);
 const isolatedMissing = await loadBakedAtlas(ambiguousNames, stored.key, {api,isolated:true,layoutData:isolated.layoutData});

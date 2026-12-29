@@ -207,7 +207,7 @@ function makeDataTexture(width, height, fill) {
         const src = new THREE.MeshStandardMaterial({color:0xffffff,transparent:true,opacity:.3});
         const mat = bakedMaterial(src,{sum,manifest,kind:'surface',vertexGlow:false,rich,reflections:reflStub});
         const shader = {...THREE.ShaderLib.basic,uniforms:{}};mat.onBeforeCompile(shader);
-        assert(shader.fragmentShader.includes('if (layer < -0.5) return bakedPlaceAvg[idx].w < 0.0 ? richFlatAmbient(dir) : vec3(0.0);'));
+        assert(shader.fragmentShader.includes('if (layer < -0.5) return bakedPlaceAvg[idx].w < 0.0 ? richFlatAmbient(dir, idx) : vec3(0.0);'));
         assert(shader.fragmentShader.includes('return vec3(max(fill, 0.02));'),'optical fallback is nonblack at night too');
         assert(shader.uniforms.bakedSkyFillLum,'optical fallback uses the existing live hemisphere uniform');
         assert(!shader.uniforms.bakedSum,'optical fallback adds no light-chart sampler');
@@ -345,6 +345,31 @@ function makeDataTexture(width, height, fill) {
                 .map(e=>r.places.find(p=>p.centre.distanceTo(e.camPos)<1e-6).id);
             return {r,mock,light,eye,move,priority,drain,request,order,tick:ms=>time+=ms};
         }
+        for(const interval of [600,1000]) {
+            const burst=fixture();let lightVersion=1;
+            burst.mock.readRenderTargetPixels=(_rt,_x,_y,_w,_h,out)=>out.set([lightVersion,lightVersion,lightVersion,1]);
+            burst.r.request();let last=0,previous=0;
+            for(let ms=100;ms<=60000;ms+=100) {
+                burst.tick(100);if(ms%interval===0){lightVersion++;burst.r.request();}
+                burst.r.step({still:true});
+                const n=burst.r.stats().captures;if(n>previous){last=ms;previous=n;}
+                assert(ms-last<=10000,`light every ${interval}: a capture in every ten seconds`);
+                assert(burst.r.stats().capturedThisRound<=3);
+            }
+            assert(previous>0);burst.tick(500);burst.drain();
+            assert(burst.r.settled);assert.equal(burst.r.places.filter(p=>p.fresh).length,3);
+            for(const p of burst.r.places.filter(p=>p.fresh))assert.deepEqual(p.avg.toArray(),[lightVersion,lightVersion,lightVersion]);
+            burst.r.dispose();
+        }
+        const flat=fixture();flat.request();
+        const indoor=flat.r.places.find(p=>p.index>0);
+        assert.deepEqual(flat.r.uniforms.bakedPlaceAvg.value[indoor.slot].toArray(),[.02,.02,.02,-1]);
+        flat.drain();
+        const fresh=flat.r.places.filter(p=>p.index>0&&p.fresh);
+        const mean=new THREE.Vector3();for(const p of fresh)mean.add(p.avg);mean.divideScalar(fresh.length);
+        for(const p of flat.r.places.filter(p=>p.index>0&&!p.ready))
+            assert.deepEqual(flat.r.uniforms.bakedPlaceAvg.value[p.slot].toArray(),[...mean.toArray(),-1]);
+        flat.r.dispose();
         const f=fixture(), expected=f.priority().slice(0,3).map(p=>p.id);
         f.request();f.drain();
         assert.deepEqual(f.order(),expected,'camera room then nearest visible places');
@@ -375,7 +400,10 @@ function makeDataTexture(width, height, fill) {
         assert.equal(new Set(bad.order()).size,3);assert.equal(bad.r.stats().capturedThisRound,0);bad.r.dispose();
         for(const count of [2,7,9,12]) {
             const mid=fixture();mid.request();for(let i=0;i<count;i++)mid.r.step({still:true});
-            mid.request();mid.drain();assert.equal(mid.r.stats().captures,3);assert(mid.r.settled);mid.r.dispose();
+            mid.request();mid.drain();
+            assert.equal(mid.r.stats().captures,count>=7?4:3,'completed cube publishes then is repaired under the last light');
+            assert.equal(mid.r.places.filter(p=>p.fresh).length,3);
+            assert(mid.r.settled);mid.r.dispose();
         }
         const failedOld=fixture();failedOld.request();failedOld.drain();
         failedOld.mock.readRenderTargetPixels=(_rt,_x,_y,_w,_h,out)=>out.fill(NaN);

@@ -18,3 +18,28 @@ export function loadingPause({signal, onProgress = () => {}, now = () => perform
     pause.progress = onProgress;
     return pause;
 }
+
+// Count bytes received, rather than elapsed download time, as load progress.
+export async function readLoadingBody(response, {signal, progress = () => {}} = {}) {
+    if (!response.body?.getReader) return response.arrayBuffer();
+    const reader = response.body.getReader(), chunks = [];
+    let length = 0;
+    const abort = () => { void reader.cancel(signal.reason).catch(() => {}); };
+    signal?.addEventListener('abort', abort, {once:true});
+    try {
+        signal?.throwIfAborted();
+        while (true) {
+            const {done, value} = await reader.read();
+            signal?.throwIfAborted();
+            if (done) break;
+            if (value.byteLength) { chunks.push(value); length += value.byteLength; progress(); }
+        }
+        const bytes = new Uint8Array(length);
+        let offset = 0;
+        for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+        return bytes.buffer;
+    } finally {
+        signal?.removeEventListener('abort', abort);
+        reader.releaseLock();
+    }
+}

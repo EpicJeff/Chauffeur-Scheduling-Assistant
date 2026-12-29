@@ -691,18 +691,17 @@ const imported = new Map();
 const modelRecords = new Map(), modelReads = new Map(), failedModelReads = new Map(), modelSizes = new Map();
 const recoveringRecords = new Map();
 const recordRefreshes = new Map();
-function recoverModelRecord(assetId, fallback, onLate, onFailure, signal) {
+function clearRecordOwners(refresh) {
+  for (const owner of refresh.owners) owner.signal?.removeEventListener('abort', owner.abort);
+  refresh.owners.clear();
+  clearTimeout(refresh.timer); refresh.timer = null;
+}
+async function recoverModelRecord(assetId, fallback, onLate, onFailure, signal) {
   let refresh = recordRefreshes.get(assetId);
   if (!refresh) {
     refresh = {owners: new Set(), attempts: 0, timer: null};
     recordRefreshes.set(assetId, refresh);
   }
-  const owner = {onLate, signal};
-  if (!signal?.aborted) refresh.owners.add(owner);
-  signal?.addEventListener('abort', () => {
-    refresh.owners.delete(owner);
-    if (!refresh.owners.size) { clearTimeout(refresh.timer); refresh.timer = null; }
-  }, {once:true});
   const schedule = () => {
     if (refresh.timer || refresh.inFlight || refresh.attempts >= 3 || !refresh.owners.size) return;
     refresh.timer = setTimeout(async () => {
@@ -719,17 +718,41 @@ function recoverModelRecord(assetId, fallback, onLate, onFailure, signal) {
           for (const current of refresh.owners)
             if (!current.signal?.aborted) current.onLate?.(real);
         }
-        refresh.owners.clear();
+        clearRecordOwners(refresh);
         refresh.fallback = null;
       } catch { /* Keep the visible fallback until the next bounded attempt. */ }
-      finally { refresh.inFlight = false; if (refresh.fallback) schedule(); }
+      finally {
+        refresh.inFlight = false;
+        if (refresh.attempts >= 3) clearRecordOwners(refresh);
+        else if (refresh.fallback) schedule();
+      }
     }, 30000 * 2 ** refresh.attempts);
     refresh.timer?.unref?.();
   };
   if (refresh.fallback) schedule();
-  return optionalAsset(recoveringRecords, assetId, async () => {
+  let registered = false;
+  const watchFallback = () => {
+    if (!registered && refresh.fallback && refresh.attempts < 3 && !signal?.aborted) {
+      registered = true;
+      const owner = {onLate, signal};
+      owner.abort = () => {
+        refresh.owners.delete(owner);
+        signal?.removeEventListener('abort', owner.abort);
+        if (!refresh.owners.size) { clearTimeout(refresh.timer); refresh.timer = null; }
+      };
+      refresh.owners.add(owner);
+      signal?.addEventListener('abort', owner.abort, {once:true});
+      schedule();
+    }
+  };
+  const value = await optionalAsset(recoveringRecords, assetId, async () => {
     for (let attempt = 0; attempt < 5; attempt++) {
-      try { return await modelRecord(assetId, {refresh: attempt > 0}); }
+      try {
+        const real = await modelRecord(assetId, {refresh: attempt > 0});
+        refresh.fallback = null;
+        clearRecordOwners(refresh);
+        return real;
+      }
       catch (error) {
         if (!['TimeoutError', 'AbortError'].includes(error.name) || attempt === 4) {
           const known = fallback();
@@ -739,7 +762,8 @@ function recoverModelRecord(assetId, fallback, onLate, onFailure, signal) {
         await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** attempt));
       }
     }
-  }, record => record, onLate, onFailure, signal);
+  }, record => { watchFallback(); return record; }, onLate, onFailure, signal);
+  return value;
 }
 export function cachedModelRecord(assetId, kit = null) {
   if (!assetId) return null;
@@ -827,7 +851,7 @@ export function forgetImport(assetId) {
     modelCache.delete(key); cached.complete.then(model => { if (model) disposeObject(model); });
   }
   const refresh = recordRefreshes.get(assetId);
-  if (refresh) { clearTimeout(refresh.timer); refresh.owners.clear(); recordRefreshes.delete(assetId); }
+  if (refresh) { clearRecordOwners(refresh); recordRefreshes.delete(assetId); }
   modelRecords.delete(assetId); modelReads.delete(assetId); failedModelReads.delete(assetId); recoveringRecords.delete(assetId); modelSizes.delete(assetId); imported.delete(assetId); importRead = null;
 }
 export async function importedModels(refresh = false) {

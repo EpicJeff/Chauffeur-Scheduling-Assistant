@@ -734,6 +734,12 @@ export function createReflections({
             bindPlaceUbo(freshUbo, neededCap);
             freshUbo.release();
         }
+        const indoorMean = new THREE.Vector3();
+        let indoorCount = 0;
+        if (limited) for (const p of places) if (p.index > 0 && p.fresh && p.ready) {
+            indoorMean.add(p.avg); indoorCount++;
+        }
+        if (indoorCount) indoorMean.divideScalar(indoorCount);
         uniforms.bakedPlaceCount.value = tablePlaces.length;
         for (let i = 0; i < tableCap; i++) {
             const p = tablePlaces[i];
@@ -742,7 +748,10 @@ export function createReflections({
                 uniforms.bakedPlaceMin.value[i].set(p.box.min.x, p.box.min.y, p.box.min.z, 0);
                 uniforms.bakedPlaceMax.value[i].set(p.box.max.x, p.box.max.y, p.box.max.z, 0);
                 // Negative validity keeps a deliberately flat room from borrowing the yard's picture.
-                uniforms.bakedPlaceAvg.value[i].set(p.avg.x, p.avg.y, p.avg.z, p.ready && p.layer >= 0 ? 1 : limited ? -1 : 0);
+                const flatIndoor = limited && p.index > 0 && !(p.ready && p.layer >= 0);
+                const avg = flatIndoor && indoorCount ? indoorMean : p.avg;
+                const floor = flatIndoor && !indoorCount && !p.captures ? .02 : 0;
+                uniforms.bakedPlaceAvg.value[i].set(avg.x || floor, avg.y || floor, avg.z || floor, p.ready && p.layer >= 0 ? 1 : limited ? -1 : 0);
             } else {
                 uniforms.bakedPlaceCentre.value[i].set(0, 0, 0, -1);
                 uniforms.bakedPlaceMin.value[i].set(0, 0, 0, 0);
@@ -1384,7 +1393,10 @@ export function createReflections({
         if (!limited) return;
         const selected = visiblePlaces(places.filter(p => p.needed).map(p => p.index)).slice(0, placeLimit);
         if (!force && roundPlaces && selected.length === roundPlaces.size && selected.every(p => roundPlaces.has(p.id))) return;
-        cancelActiveJob(false);
+        const keep = activeJob && selected.some(p => p === activeJob.place) &&
+            (activeJob.stage !== 'face' || activeJob.overdueCapture ||
+                firstRequestAt !== null && clock() - firstRequestAt >= MAX_LIGHT_WAIT_MS);
+        if (!keep) cancelActiveJob(false);
         cancelPendingGrowth();
         roundPlaces = new Set(selected.map(p => p.id));
         capturedThisRound.clear();
@@ -1393,7 +1405,6 @@ export function createReflections({
             if (!p.fresh && !roundPlaces.has(p.id)) {
                 p.ready = false;
                 p.layer = -1;
-                p.avg.set(0, 0, 0);
                 settledRepairs.delete(p);
             }
         }
@@ -2099,6 +2110,7 @@ export function createReflections({
         if (oldLayer >= 0 && oldLayer !== place.layer && !freeLayers.includes(oldLayer)) {
             freeLayers.push(oldLayer);
         }
+        if (limited) syncPlaceUniforms();
         metrics.captures++;
         metrics.swaps++;
         metrics.lastPlaceMs = Math.max(0, clock() - job.startMs);
@@ -2277,7 +2289,7 @@ export function createReflections({
             const richBoxes = p.index === 0 ? fin.yardBoxes : (richBoxesByIndex?.get(p.index) || null);
             const prev = prevById.get(p.id);
             const unchanged = Boolean(prev && prev.centre.equals(p.centre) && prev.box.equals(p.box));
-            return {p, needed, slot, richBoxes, prev, preserve: Boolean(unchanged && needed && prev.ready && prev.layer >= 0)};
+            return {p, needed, slot, richBoxes, prev, retainAverage: Boolean(limited && unchanged && prev.captures), preserve: Boolean(unchanged && needed && prev.ready && prev.layer >= 0)};
         });
         const neededCount = nextStates.filter(s => s.needed).length;
         const requiredDepth = neededCount > 0 ? (limited ? Math.min(neededCount, placeLimit) : neededCount) + 1 : 0;
@@ -2319,8 +2331,9 @@ export function createReflections({
                 p.layer = -1;
                 p.ready = false;
                 p.fresh = false;
-                p.avg.set(0, 0, 0);
-                p.captures = 0;
+                if (s.retainAverage) p.avg.copy(prev.avg);
+                else p.avg.set(0, 0, 0);
+                p.captures = s.retainAverage ? prev.captures : 0;
             }
         }
 

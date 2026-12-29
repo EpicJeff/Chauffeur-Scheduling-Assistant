@@ -492,7 +492,8 @@ vec3 richBoxProject(vec3 dir, vec3 worldPos, int idx) {
 
 // Optical surfaces have no light-chart sampler. Reuse the frame's current
 // hemisphere luminance, with the same small ambient floor as glass already uses.
-vec3 richFlatAmbient(vec3 dir) {
+vec3 richFlatAmbient(vec3 dir, int idx) {
+    if (idx > 0) return bakedPlaceAvg[idx].rgb;
     float fill = dir.y >= 0.0
         ? mix(bakedSkyFillLum.y, bakedSkyFillLum.x, clamp(dir.y, 0.0, 1.0))
         : mix(bakedSkyFillLum.y, bakedSkyFillLum.z, clamp(-dir.y, 0.0, 1.0));
@@ -501,7 +502,7 @@ vec3 richFlatAmbient(vec3 dir) {
 
 vec3 richSampleOct(vec3 dir, float roughness, int idx) {
     float layer = bakedPlaceCentre[idx].w;
-    if (layer < -0.5) return bakedPlaceAvg[idx].w < 0.0 ? richFlatAmbient(dir) : vec3(0.0);
+    if (layer < -0.5) return bakedPlaceAvg[idx].w < 0.0 ? richFlatAmbient(dir, idx) : vec3(0.0);
     vec2 oct = richOctEncode(dir);
     float r = clamp(roughness, 0.0, 1.0);
     float lod = bakedReflMaxLod * r * (2.0 - r);
@@ -518,7 +519,7 @@ vec3 richSampleOct(vec3 dir, float roughness, int idx) {
 }
 
 vec3 richPlaceAvg(int idx) {
-    if (bakedPlaceCentre[idx].w < -0.5) return bakedPlaceAvg[idx].w < 0.0 ? richFlatAmbient(vec3(0.0, 1.0, 0.0)) : vec3(0.0);
+    if (bakedPlaceCentre[idx].w < -0.5) return bakedPlaceAvg[idx].w < 0.0 ? richFlatAmbient(vec3(0.0, 1.0, 0.0), idx) : vec3(0.0);
     return bakedPlaceAvg[idx].rgb;
 }
 

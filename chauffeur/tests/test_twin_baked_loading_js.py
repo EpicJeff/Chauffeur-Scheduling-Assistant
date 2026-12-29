@@ -27,7 +27,7 @@ const flush=async()=>{for(let i=0;i<60;i++)await Promise.resolve();};
 async function advance(ms){at+=ms;for(const [id,t] of [...timers])if(t.at<=at){timers.delete(id);t.f();}await flush();}
 function harness(){
  const root={}, make=(name,count)=>({name,parent:root,geometry:{attributes:{position:{count,array:[],version:0}}},material:{color:{r:1,g:1,b:1}}});
- const a=make('invented porch',12),b=make('invented roof',24);let meshes=[a,b],hold,fail=false,missing=false,ready=true,advancing=false,reads=0,points=0,pulse,notify,tiles=0;
+ const a=make('invented porch',12),b=make('invented roof',24);let meshes=[a,b],hold,fail=false,missing=false,ready=true,dayReady=true,advancing=false,reads=0,points=0,pulse,notify,tiles=0;
  const frames=[],notices=[],visibility=new EventTarget();
  const viewer=createBakedViewer({renderer:{domElement:new EventTarget()},scene:{},camera:()=>null,events:null,visibility,
   status:t=>notices.push(t),wake(){},api:async(path,{signal})=>{if(path.endsWith('points.bin')){points++;return {ok:true,arrayBuffer:async()=>new ArrayBuffer(1)};}
@@ -37,14 +37,14 @@ function harness(){
     const missingNode=missing==='second'?b:a;
     return {layoutData:layoutData??{key},source:'source',matchedVertices:36,missingNodes:missing?[missingNode]:[],missing:missing?[{name:missingNode.name,vertices:missing==='majority'?72:missingNode.geometry.attributes.position.count}]:[]};},loadPoints:async()=>new Map(),
    createTileStore:()=>({dispose(){}}),createLightSum:({onChange})=>{notify=onChange;return {get progress(){return tiles;},get settled(){return ready;},problems:[],step(){if(advancing)tiles++;return !ready;},dispose(){}};},
-   createDaylight:()=>({ready:true,settled:true,dispose(){}}),createBakedGlow:()=>({setLamps(){},dispose(){}}),
+   createDaylight:()=>({step(){return !dayReady;},get ready(){return dayReady;},get settled(){return dayReady;},dispose(){}}),createBakedGlow:()=>({setLamps(){},dispose(){}}),
    createReflections:()=>({apply(){},step:()=>false,dispose(){}}),daylightLook:()=>({apply(){}}),
    createBakedFrame:()=>{const frame={shown:false,async apply(){if(fail)throw Error('invented failure');},hasState:()=>true,
     setPresented(v){this.shown=v;},setLight(){},beforeRender(){},dispose(){this.shown=false;}};frames.push(frame);return frame;}}});
  viewer.light({look:{}});
  const tick=async()=>{viewer.step({still:true});viewer.beforeRender();await flush();};
  return {viewer,a,b,root,frames,notices,visibility,tick,get reads(){return reads;},get points(){return points;},
-  pulse:()=>pulse(),tile(){tiles++;notify();},set hold(v){hold=v;},set fail(v){fail=v;},set missing(v){missing=v;},set ready(v){ready=v;},set advancing(v){advancing=v;},set meshes(v){meshes=v;}};
+  pulse:()=>pulse(),tile(){tiles++;notify();},set hold(v){hold=v;},set fail(v){fail=v;},set missing(v){missing=v;},set ready(v){ready=v;},set dayReady(v){dayReady=v;},set advancing(v){advancing=v;},set meshes(v){meshes=v;}};
 }
 // Finished slices keep a ten-minute CPU load alive; a hung read fails at 120 s.
 h=harness();h.hold=new Promise(r=>release=r);const loading=h.viewer.rebuild({root:h.root,plan:{}});await flush();
@@ -63,6 +63,10 @@ h.ready=true;await h.tick();assert.equal(h.viewer.status().state,'ready');h.view
 h=harness();h.ready=false;await h.viewer.rebuild({root:h.root,plan:{}});
 for(let i=0;i<10;i++){await advance(60000);h.tile();assert.equal(h.viewer.status().state,'loading');}
 h.ready=true;await h.tick();assert.equal(h.viewer.status().state,'ready');h.viewer.dispose();
+// Lamp progress after the first sum settles cannot hide stuck daylight.
+h=harness();h.dayReady=false;await h.viewer.rebuild({root:h.root,plan:{}});await h.tick();
+for(let i=0;i<3;i++){await advance(40000);h.tile();await h.tick();}
+assert.equal(h.viewer.status().step,'failed');h.viewer.dispose();
 // Finish-only differences at the very first presentation are accepted, then refreshed.
 h=harness();h.hold=new Promise(r=>release=r);const initial=h.viewer.rebuild({root:h.root,plan:{}});await flush();
 h.a.material.map={};release();h.hold=null;await initial;await h.tick();

@@ -20,7 +20,7 @@ import {inTransientBakeTree} from './scene_membership.js';
 import {createReflections, LIGHT_DEBOUNCE_MS, MAX_LIGHT_WAIT_MS} from './reflections.js';
 import {createBakedGlow, glowItems, wallsFor} from './glow.js';
 import {sourceKey} from './source_key.js';
-import {loadingPause} from '../loading_budget.js';
+import {loadingPause, readLoadingBody} from '../loading_budget.js';
 import {reflectionPlaceLimit} from '../twin_tiers.js';
 
 const defaults = {
@@ -368,6 +368,9 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         } else if (fallbackReason && reason !== 'start' && reason !== 'unsupported' && (reason === 'failed' || failedReplacement)) {
             retryTimer = setTimeout(() => { retryTimer = null; recover(); }, retryDelay(retryAttempts++));
         }
+        // A rejected binding is checked for repaired geometry on later frames.
+        const geometryRetry = rejectedBinding && checkAt !== Infinity;
+        if (!active && !current && !retryTimer && !geometryRetry) retainedInputs = null;
         wake();
     }
 
@@ -388,8 +391,9 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     }
 
     function lightProgress(job) {
-        return [job.sum.progress ?? 0, job.day.progress ?? 0,
-            job.sum.settled, job.day.ready, job.day.settled].join(':');
+        const sumDone = job.sumSettledOnce ||= job.sum.settled;
+        return [sumDone ? 'done' : job.sum.progress ?? 0, job.day.progress ?? 0,
+            sumDone ? true : job.sum.settled, job.day.ready, job.day.settled].join(':');
     }
 
     function noteLightProgress(job) {
@@ -530,7 +534,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         const response = await api(`api/house/baked/${encodeURIComponent(manifest.key)}/points.bin`, {signal});
         progress();
         if (!response.ok) throw new Error('The model points could not be loaded.');
-        const bytes = await response.arrayBuffer();
+        const bytes = await readLoadingBody(response, {signal, progress});
         progress();
         const points = await use.loadPoints(bytes, {raw: manifest.points.raw, signal});
         progress();
@@ -598,10 +602,8 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             }
             const inputs = retainedInputs;
             const binding = active?.manifest.key === manifest.key && active.manifest.layout === manifest.layout && active.root === root ? active : null;
-            const reuseReceiver = mesh => {
-                const before = binding?.meshes.get(mesh), after = meshSnapshot([mesh]).get(mesh);
-                return sameValues(before?.slice(0, 5), after.slice(0, 5)) ? binding.frameOptions.receivers?.get(mesh) : null;
-            };
+            const reuseReceiver = (mesh, identity) => identity && binding?.receiverIdentities?.get(mesh) === identity
+                ? binding.frameOptions.receivers?.get(mesh) : null;
             const [atlas, points] = await Promise.all([
                 use.loadBakedAtlas(root, manifest.layout, {signal, api, withPieces, strict: true, isolated: true,
                     reuseReceiver, pause:job.pause, onProgress:progress, layoutData:inputs.layoutData ?? active?.layoutData})
@@ -627,6 +629,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
                 return fallback(job, 'stale');
             }
             if (atlas.pages !== manifest.pages || atlas.page !== manifest.page) return fallback(job, 'failed');
+            job.receiverIdentities = atlas.receiverIdentities;
             job.layoutData = atlas.layoutData;
             job.missingReceivers = atlas.missing;
             job.receiverVertices = matched + missing;

@@ -4439,7 +4439,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         return copy;
       };
       registerBakeSource(twin.root, () => buildTwin(withoutSurfaceMaterials(bakePlan), { ...kit, manifest: {} }, BAKE_SOURCE_TIER,
-        { viewing: true, bakeSource: true, weatherSampleSource: twin.root }).root, { extras: false,
+        { viewing: true, bakeSource: true, sourceModels: tier === 'high' || tier === 'max', weatherSampleSource: twin.root }).root, { extras: false,
           // Authored viewer-shaped materials classify alpha and supply physical
           // reach inputs. Drawn editor fades, focus and selection never enter.
           alphaRoots: () => {

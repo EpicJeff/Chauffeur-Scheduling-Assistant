@@ -563,7 +563,7 @@ function basicProgram(mesh, material, scene, renderer) {
         mesh.isSkinnedMesh === true, Object.keys(attributes).sort()]);
 }
 
-async function warmPrograms(renderer, scene, camera, batches, clock, cancelled, linkStops) {
+async function warmPrograms(renderer, scene, camera, batches, clock, cancelled, linkStops, progress) {
     const meshes = [], variants = new Map(), keys = new Set();
     for (const batch of batches) {
         const {mesh} = batch;
@@ -583,7 +583,11 @@ async function warmPrograms(renderer, scene, camera, batches, clock, cancelled, 
             if (cancelled()) return 0;
         }
         const submitted = [...programs];
-        await waitForLinks(() => submitted.every(programReady), cancelled, linkStops);
+        const waiting = new Set(submitted);
+        await waitForLinks(() => {
+            for (const program of waiting) if (programReady(program)) { waiting.delete(program); progress?.(); }
+            return !waiting.size;
+        }, cancelled, linkStops);
         for (const program of programs) {
             if (cancelled()) return 0;
             if (!Object.hasOwn(program, 'program') || program.program !== undefined) program.getUniforms();
@@ -604,7 +608,7 @@ async function warmPrograms(renderer, scene, camera, batches, clock, cancelled, 
             warm.add(object);
             if (renderer.compileAsync) {
                 // Let preparation and link submissions continue while the driver works.
-                pending.push(Promise.resolve(renderer.compileAsync(warm, camera, scene)).then(() => null, error => ({error})));
+                pending.push(Promise.resolve(renderer.compileAsync(warm, camera, scene)).then(() => { if (!cancelled()) progress?.(); return null; }, error => ({error})));
             } else renderer.compile(warm, camera, scene);
             if (clock.due()) await clock.yield();
         }
@@ -1153,7 +1157,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             }
             glow?.warm?.(renderer, scene, camera);
             const programs = await warmPrograms(renderer, scene, camera, [...color, ...depth], clock,
-                () => stamp !== revision, linkStops);
+                () => stamp !== revision, linkStops, pause?.progress);
             if (stamp !== revision || disposed) { disposeBuilt(); return; }
             if (targetReflections && (targetReflections !== pendingReflections || targetReflections.isDisposed?.())) {
                 disposeBuilt();
