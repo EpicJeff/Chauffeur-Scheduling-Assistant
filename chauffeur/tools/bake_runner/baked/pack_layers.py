@@ -155,6 +155,8 @@ class BakeFolder:
                          ('inputs', 'layout', 'page', 'pages', 'vertexPages', 'models', 'points')}
         if 'pointRule' in scene:
             self.manifest['pointRule'] = scene['pointRule']
+        if 'fillRule' in scene:
+            self.manifest['fillRule'] = scene['fillRule']
         self.manifest.update(version=1, key=uuid4().hex, layers=[])
         if scene['points'] is not None:
             source_points = Path(source) / 'points.bin'

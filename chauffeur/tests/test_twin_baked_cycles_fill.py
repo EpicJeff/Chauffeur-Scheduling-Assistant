@@ -122,6 +122,20 @@ def calibrate(folder):
             np.testing.assert_allclose(env[0, y + dy, x + dx], contact * share * np.array(env_weights), atol=.03)
     np.testing.assert_allclose(env_points.reshape(-1, 3)[:6], [[1, 0, 0]] * 6, atol=.03)
 
+    # Open ground beside a wall is open in every texel. The facing pass has one
+    # sample and receivers glow in it: when they counted as lamps, that sample
+    # could pick the wall instead of the sun and call the texel covered.
+    wall = panel(0, 5, 0, 5)[..., [1, 2, 0]] + [-6, 0, 0]
+    yard = SceneExport(fixture(folder, 'yard', np.concatenate((panel(0, 0, 0, 4), wall)),
+                               [(0, 4, 4, 40), (2, 4, 50, 8)]))
+    bake = CyclesBake(yard)
+    bake.surface(1, 'color')
+    (rgb, _), _ = bake.fill()
+    ground = rgb[0, 6:42, 6:42]
+    covered = float((ground[..., 2] > .1).mean())
+    print('open ground called covered', covered, flush=True)
+    assert covered == 0
+
 
 if __name__ == '__main__':
     if '--' in sys.argv:

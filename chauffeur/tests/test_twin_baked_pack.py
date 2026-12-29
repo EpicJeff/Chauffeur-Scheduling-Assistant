@@ -34,6 +34,36 @@ def pixels(path):
     return np.frombuffer(zlib.decompress(b''.join(chunks)), np.uint8).reshape(height, width * 3 + 1)[:, 1:]
 
 
+def test_fill_rule():
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        info = dict(fillRule=1, pointRule=1, page=64, pages=1, vertexPages=0,
+                    layout='fixture', inputs='a' * 32, models=[], points=None)
+        bake = BakeFolder(root, root / 'out', info)
+        bake.add_empty('sky', 'sky')
+        result = bake.finish()
+        assert result['fillRule'] == 1
+        assert len(result['key']) == 32
+        assert result['key'] != BakeFolder(root, root / 'other', info).manifest['key']
+        assert result['inputs'] == 'a' * 32
+        assert twin_baked.validate_baked(result) == result
+        for point in ({}, {'pointRule': 1}):
+            for fill in ({}, {'fillRule': 1}):
+                scene = {k: v for k, v in info.items() if k not in ('pointRule', 'fillRule')}
+                scene.update(point, **fill)
+                folder = BakeFolder(root, root / f'matrix-{len(point)}{len(fill)}', scene)
+                folder.add_empty('sky', 'sky')
+                packed = folder.finish()
+                assert twin_baked.validate_baked(packed) == packed
+                for invalid in ({'fillRule': 0}, {'fillRule': 2}, {'fillRule': True}, {'fillRule': None}, {'fillRule': '1'}, {'unknown': 1}):
+                    try:
+                        twin_baked.validate_baked({**packed, **invalid})
+                    except ValueError:
+                        pass
+                    else:
+                        raise AssertionError(invalid)
+
+
 def test_folder():
     with TemporaryDirectory() as directory, patch.object(twin_store, 'DATA_DIR', directory):
         root = Path(directory)
@@ -1077,6 +1107,7 @@ def test_flat_point_inset():
 
 
 if __name__ == '__main__':
+    test_fill_rule()
     test_folder()
     test_dim_lamp_tiles()
     test_degenerate_receiver_copies()

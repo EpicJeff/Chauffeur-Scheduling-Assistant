@@ -761,7 +761,7 @@ export async function exportScene({root, atlas, layout = atlas.key, copies, poin
     const rawPoints = points.models.length ? packPoints(copies, points) : null;
     const pointFile = rawPoints ? await compressPoints(rawPoints) : null;
     const scene = {
-        pointRule: 1, page: BAKED_ROOM.page, pages: atlas.room.pages, vertexPages: points.vertexPages,
+        pointRule: 1, fillRule: 1, page: BAKED_ROOM.page, pages: atlas.room.pages, vertexPages: points.vertexPages,
         layout, models: points.models, points: pointFile ? {bytes: pointFile.byteLength, raw: rawPoints.byteLength} : null,
         inputs: hash.key(), triangles: mats.length,
         groups, owners, materials, lamps: sortedLamps, suns, skipped, problems, figures, receiverOnly, receiverCopies,

@@ -5,10 +5,19 @@ from twin_editor_dom import PRELUDE, run_node
 REGRESSIONS = r"""
 const {createBakeQueue,startEditorBake,startFinishedLightBake,jobMessage}=await import(file('static/twin/editor/bake_queue.js'));
 const {createStatusChip}=await import(file('static/twin/editor/status_chip.js'));
+const {finishedLightUpgradeNote}=await import(file('static/twin/editor/bake_queue.js'));
 const flush=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));};
 const poll=async()=>{document.dispatchEvent(new Event('visibilitychange'));await flush();};
 let failures=0;
 async function regression(name,fn){try{await fn();console.log('PASS '+name);}catch(e){failures++;console.error('FAIL '+name,e);}}
+await regression('old finished light note requires a matching stored bake and keeps runner messages',()=>{
+ const note='This light was made by an older version. Bake again for an even lawn in rain and snow.';
+ assert.equal(finishedLightUpgradeNote('', {key:'stored'}, true),note);
+ assert.equal(finishedLightUpgradeNote('Start the bake runner.', {key:'stored'}, true),'Start the bake runner. '+note);
+ assert.equal(finishedLightUpgradeNote('', {key:'stored',pointRule:1}, true),note);
+ for(const stored of [null,{key:'stored',fillRule:1}])assert.equal(finishedLightUpgradeNote('',stored,true),'');
+ assert.equal(finishedLightUpgradeNote('',{key:'stored'},false),'');
+});
 await regression('finished light availability, enqueue, cancel and reported result',async()=>{
  let value={runner:{connected:false},active:null,recent:[]},posts=[];
  const job={id:'finished',kind:'baked',round:1,state:'queued'};
@@ -446,6 +455,31 @@ await check('finished_light_works_from_any_quality', async () => {
   assert.equal(button('Bake finished light').disabled,false);
   assert.equal(button('Bake lighting').hidden,true);assert.equal(button('Re-bake all lighting').hidden,true);
   assert.match(desk.controller.state().blocked,/High or Max/);assert.equal(desk.controller.state().editing,'');
+ }finally{desk.controller.stop();}
+});
+await check('finished_light_note_reads_layout_once_per_adopted_round_and_clears_on_completion',async()=>{
+ const {encodeAtlas}=await import(file('static/twin/bake/atlas_transport.js'));
+ const {viewSourceKey}=await import(file('static/twin/baked/source_key.js'));
+ let desk,finish,reads=0,manifest=null,source='other',failRead=true;
+ const key='a'.repeat(32);
+ const background={connected:()=>true,active:()=>null,round:()=>1,result:()=>null,finishedLightReason:()=>'',bakeFinishedLight:async()=>{},subscribe:()=>()=>{},onFinished:fn=>{finish=fn;return()=>{};}};
+ desk=await context('low',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),runtime:{background},api:async(path,init,next)=>{
+   if(path==='api/house/baked')return Response.json(manifest);
+   if(path==='api/house/atlases/baked-'+key){reads++;if(failRead){failRead=false;throw Error('temporary layout failure');}return new Response(await encodeAtlas({version:1,key,page:1024,pages:0,records:{},source}));}
+   return next(path,init);
+ }});
+ try{
+  await until(()=>desk.host.querySelectorAll('button').some(b=>b.textContent==='Bake finished light'&&!b.hidden),'ready');
+  desk.view.kitMaterials={};desk.view.materialManifest={};
+  manifest={layout:key};source=viewSourceKey(desk.view);
+  await desk.controller.refresh();await sleep(30);
+  assert.equal(reads,1);await desk.controller.refresh();await sleep(30);
+  assert.match(desk.host.textContent,/older version/);assert.equal(reads,2);
+  await desk.controller.refresh();await sleep(30);assert.equal(reads,2);
+  manifest={layout:key,fillRule:1};finish({kind:'baked',state:'done'});await sleep(30);
+  assert.doesNotMatch(desk.host.textContent,/older version/);assert.equal(reads,2);
+  source='another house';manifest={layout:key};desk.controller.adopt(2);await sleep(30);
+  assert.equal(reads,3);assert.doesNotMatch(desk.host.textContent,/older version/);
  }finally{desk.controller.stop();}
 });
 console.log(`${passed}/${ran} passed`);process.exit(passed===ran?0:1);

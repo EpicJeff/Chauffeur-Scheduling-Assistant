@@ -318,7 +318,7 @@ export function createSky(renderer, {tier='low',clouds=null} = {}) {
     assetPromise=Promise.allSettled([moon,catalogue]);
     return assetPromise;
   }
-  return {cube:target.texture,get clearCube(){return clearTarget?.texture || (enabled ? backgroundTarget.texture : target.texture);},object,get environment(){return environmentTarget.texture;},update,setAssets,loadAssets,
+  return {cube:target.texture,get clearCube(){return clearTarget?.texture || (enabled ? backgroundTarget.texture : target.texture);},object,get environment(){return environmentTarget.texture;},get pending(){return pendingFace!==null;},update,setAssets,loadAssets,
     setEnabled(on) {
       // A plain view may have skipped background faces. Refresh both cubes on
       // the next ordinary sky update when the direct layers return.

@@ -1091,6 +1091,10 @@ class CyclesBake:
             tree = material.node_tree
             surface = next(node for node in tree.nodes if node.type == 'OUTPUT_MATERIAL').inputs['Surface']
             outputs.append((tree, surface, surface.links[0].from_socket, set(tree.nodes), material_shares[material]))
+        # The facing pass takes one sample. Receivers that emit their normal height
+        # must not count as lamps, or that sample picks one of them instead of the
+        # sun and leaves open ground looking covered at random.
+        sampling = {material: material.cycles.emission_sampling for material in materials}
 
         def surfaces(samples, mode):
             started = perf_counter()
@@ -1100,6 +1104,8 @@ class CyclesBake:
 
         cutouts = None
         try:
+            for material in materials:
+                material.cycles.emission_sampling = 'NONE'
             for tree, surface, _, _, share in outputs:
                 nodes, links = tree.nodes, tree.links
                 geometry = nodes.new('ShaderNodeNewGeometry')
@@ -1151,6 +1157,8 @@ class CyclesBake:
                 mesh = cutouts.data
                 bpy.data.objects.remove(cutouts, do_unlink=True)
                 bpy.data.meshes.remove(mesh)
+            for material, before in sampling.items():
+                material.cycles.emission_sampling = before
             for tree, surface, original, keep, _ in outputs:
                 tree.links.new(original, surface)
                 for node in set(tree.nodes) - keep:

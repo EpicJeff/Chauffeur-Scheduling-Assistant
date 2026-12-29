@@ -239,6 +239,12 @@ export function createBakeQueue({keyParts} = {}) {
   };
 }
 
+export function finishedLightUpgradeNote(reason, stored, matches) {
+  const upgrade = stored && matches && !Object.hasOwn(stored, 'fillRule')
+    ? 'This light was made by an older version. Bake again for an even lawn in rain and snow.' : '';
+  return [reason, upgrade].filter(Boolean).join(' ');
+}
+
 export async function startFinishedLightBake(queue, runtime, getRound) {
   const round = getRound(), report = beginBake(queue, round);
   try {
