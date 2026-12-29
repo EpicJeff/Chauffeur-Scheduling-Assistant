@@ -337,7 +337,42 @@ def test_spans_order_and_twenty_block_budget():
     assert g.spans([b, a], {1: cb, 0: ca}, blocks[::-1]) == found
 
 
-TESTS = (test_disagreeing_photos_keep_middle_with_one_plain_flag,
+def test_crop_priority_mirroring_and_usable():
+    from unittest.mock import patch
+    buf = BytesIO(); Image.new('RGB', (2000, 1300)).save(buf, 'PNG')
+    photo = {'b64': base64.b64encode(buf.getvalue()).decode()}
+    def mark(i, main=False, block=None, side='front'):
+        x = 100+i*110
+        return dict(block=block, side=side, main=main, peak=[x, 100],
+                    low=[[x-10 if main else x-90, 110 if main else 400],
+                         [x+10 if main else x+90, 110 if main else 400]])
+    rows = [mark(i, i<5, str(i)) for i in range(16)]
+    fragment = {'photos':[{'photo':0,'gables':rows}]}
+    crops = g.find_crops([photo], fragment)
+    assert len(crops)==12 and {str(i) for i in range(5)} <= {c.get('block') for c in crops}
+    rows[1].update(block='0',side='rear')
+    crops = g.find_crops([photo], fragment)
+    assert {(c['block'],c['side']) for c in crops if c['main']} >= {('0','front'),('0','rear')}
+    assert crops == g.find_crops([photo], {'photos':[{'photo':0,'gables':rows[::-1]}]})
+    single = dict(block='main',side='front',main=True,peak=[100,100],low=[[325,185],None])
+    groups = [{'photo':i,'gables':([single] if i==0 else [mark(j) for j in range(6 if i<3 else 4)])}
+              for i in range(4)]
+    chosen = g.find_crops([photo]*4, {'photos':groups}, usable={0,1,2})
+    assert len(chosen)==12 and not any(c['photo']==3 for c in chosen)
+    c = next(c for c in chosen if c.get('block')=='main')
+    assert c['box'][0]==0 and c['box'][2]>=325
+    assert chosen == g.find_crops([photo]*4, {'photos':[{**r,'gables':r['gables'][::-1]} for r in groups[::-1]]}, usable={0,1,2})
+    one = dict(side='front', main=True, peak=[900,300], low=[[870,350],None])
+    c = g.find_crops([photo], {'photos':[{'photo':0,'gables':[one]}]})[0]
+    assert c['box']==[710,140,1090,510], c['box']
+    both = dict(side='front', main=True,peak=[400,100],low=[[300,300],[500,300]])
+    c = g.find_crops([photo], {'photos':[{'photo':0,'gables':[both]}]})[0]
+    assert c['box']==[210,10,590,390] and c['size']==[1100,1100] and c['scale']==1100/380
+    with patch.object(g.Image,'open',side_effect=AssertionError('must not decode')):
+        assert g.find_crops([photo],fragment,usable=set())==[]
+
+
+TESTS = (test_crop_priority_mirroring_and_usable, test_disagreeing_photos_keep_middle_with_one_plain_flag,
          test_spans_cover_two_three_and_four_blocks_without_mutation,
          test_spans_refuse_single_partial_ambiguous_and_edge_on, test_spans_order_and_twenty_block_budget,
          test_wide_gable_from_a_slightly_turned_camera, test_photos_a_little_apart_share_the_pitch,

@@ -1,6 +1,14 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1256 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1257 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1257 (2026-12-29, Python tests with invented houses, one paid live run of the owner's house and free replays of its readings; the corrected choice of close-ups has NOT been read live, NOT device-verified): a roof's own gable is no longer passed over for a close-up because part of it is hidden.**
+
+- **Fault:** at most 12 gables get the enlarged close-up that gives a roof its pitch, chosen by size in the photo. A gable with one lower end hidden counted as tiny, so on the first live run a main roof was left out and kept its guessed shape and pitch. Close-ups also went to a photo whose camera could not be solved, where nothing can be measured.
+- **Now:** a photo whose camera could not be solved gets no close-ups, and with none left the close-up read is not bought. When a window or porch measurement failed, or the cameras could not be worked out at all, every photo still counts. Of more than 12 gables, first comes the largest main gable for each part of the house and side, then one for each photo without any, then the other main gables, then the rest, each by size. A gable with one hidden lower end counts by both its sides and gets a wider close-up, because the hidden side can run further than the visible one.
+- **Resume:** when the window calculation fails, a build that stopped before its drawing step finished tries it again on resume from the saved readings, without a new read. The saved close-ups are then measured with any camera that brings, also without a new read.
+- **Live tool:** `twin_live.py` reuses a saved close-up reading only for the same close-ups: `--resume` reads others again, `--replay` skips them with a note.
+- **Limit:** a house traced before this version keeps its saved close-ups until its photos are read again.
 
 **v2.499.1256 (2026-12-29, node tests in the template, roof, coverage, light, low-houses, view and panel test gates, template bakes; manager look in Chrome on demo data, High and Low; NOT device-verified): two prairie houses from real plans, one of them a new style.**
 
