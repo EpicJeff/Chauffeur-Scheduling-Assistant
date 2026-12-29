@@ -102,6 +102,14 @@
       "buildings",
       0,
       "walls",
+      2,
+      "faces",
+      "right"
+    ],
+    [
+      "buildings",
+      0,
+      "walls",
       7,
       "faces",
       "right"
@@ -127,6 +135,14 @@
       0,
       "walls",
       9,
+      "faces",
+      "right"
+    ],
+    [
+      "buildings",
+      0,
+      "walls",
+      15,
       "faces",
       "right"
     ],
@@ -593,6 +609,12 @@
             "height": 10,
             "thickness": 0.5,
             "exterior": true,
+            "faces": {
+              "right": {
+                "id": "brick_painted",
+                "color": "#302728"
+              }
+            },
             "footprint": [
               [
                 -3.65,
@@ -1067,6 +1089,12 @@
             "height": 11.11875,
             "thickness": 0.5,
             "exterior": true,
+            "faces": {
+              "right": {
+                "id": "brick_painted",
+                "color": "#302728"
+              }
+            },
             "footprint": [
               [
                 -3.15,
@@ -1984,7 +2012,7 @@
               "plate": 8.5,
               "pitch": 2,
               "overhang": 0.75,
-              "pitch_source": "photos",
+              "pitch_source": "default",
               "low_side": "y1",
               "edges": [
                 {

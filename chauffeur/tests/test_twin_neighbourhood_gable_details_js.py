@@ -61,7 +61,7 @@ function gableApertureGaps(body, source) {
  return {openings,rays,gaps};
 }
 
-function frontGableGaps(body, source) {
+function frontGableGaps(body, source, recheck=true) {
  const material=new THREE.MeshBasicMaterial();
  const mesh=horizontalRayMeshes(Object.values(source),material);
  const gaps=[];
@@ -84,7 +84,7 @@ function frontGableGaps(body, source) {
      let hit=cast();
      // A ray exactly along a shared triangle edge can miss both triangles.
      // It is closed only when every neighbour .003 ft away hits the wall.
-     if(!hit){
+     if(!hit&&recheck){
       const near=[[-.003,-.003],[.003,-.003],[-.003,.003],[.003,.003]].map(v=>cast(...v));
       if(near.every(Boolean))hit=near.find(n=>n.object.geometry.userData.slot.slot!=='cladding')??near[0];
      }
@@ -545,9 +545,12 @@ if(input.firstShard)await test('a thin open slit in a gable fails even on a tria
   half.userData={slot:{slot:'cladding',role:'siding'}};
   return half;
  };
- const parts=[wall(0,4.25),wall(4.25,8),wall(0,4.245),wall(4.255,8)];
+ const parts=[wall(0,4.25),wall(4.25,8),wall(0,4.245),wall(4.255,8),wall(0,4.249),wall(4.251,8)];
  try{
   assert.deepEqual(frontGableGaps(body,{left:parts[0],right:parts[1]}),[],'touching halves are closed');
+  // A hairline inside the recheck's reach: the plain ray misses, the recheck closes it.
+  assert.ok(frontGableGaps(body,{left:parts[4],right:parts[5]},false).length,'a plain ray misses the hairline');
+  assert.deepEqual(frontGableGaps(body,{left:parts[4],right:parts[5]}),[],'the recheck closes the hairline');
   assert.ok(frontGableGaps(body,{left:parts[2],right:parts[3]}).length,'a .01 ft slit is open');
  }finally{parts.forEach(part=>part.dispose());}
 });

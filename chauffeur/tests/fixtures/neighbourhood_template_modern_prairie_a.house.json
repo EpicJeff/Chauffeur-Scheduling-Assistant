@@ -284,6 +284,12 @@
             "height": 10,
             "thickness": 0.5,
             "exterior": true,
+            "faces": {
+              "right": {
+                "id": "brick_painted",
+                "color": "#302728"
+              }
+            },
             "footprint": [
               [
                 -3.65,
@@ -758,6 +764,12 @@
             "height": 11.11875,
             "thickness": 0.5,
             "exterior": true,
+            "faces": {
+              "right": {
+                "id": "brick_painted",
+                "color": "#302728"
+              }
+            },
             "footprint": [
               [
                 -3.15,
@@ -1675,7 +1687,7 @@
               "plate": 8.5,
               "pitch": 2,
               "overhang": 0.75,
-              "pitch_source": "photos",
+              "pitch_source": "default",
               "low_side": "y1",
               "edges": [
                 {
@@ -1771,7 +1783,7 @@
       }
     }
   },
-  "size": 16229,
+  "size": 16360,
   "state": {
     "place": {
       "buildings": [

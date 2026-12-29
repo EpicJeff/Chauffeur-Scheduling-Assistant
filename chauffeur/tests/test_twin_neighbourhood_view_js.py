@@ -77,13 +77,15 @@ async function check(name,fn){if(process.env.VIEW_FILTER&&!name.includes(process
 
 async function waitWoods(v){for(let i=0;i<1000&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.group.getObjectByName('neighbourhood-woods'));}
 // VIEW_CHECKS: consumers above this boundary share fixtures, not test runs.
-for(const mode of ['normal','slow light','failed light','slow kit','late woods','edit','no map'])await check('settled getter '+mode,async()=>{
+for(const mode of ['normal','slow light','failed light','slow kit','late woods','near trees','reload','edit','no map'])await check('settled getter '+mode,async()=>{
  let release;const gate=new Promise(r=>release=r);let held=false;
  const d=fixture();d.mix=libraryMix;d.houses=[house(0,-100,'gable',0,40,32)];
  const options={kit:input.kit,tier:'low'};
  if(mode==='slow light'||mode==='failed light')options.fetchLightBytes=async url=>{held=true;if(mode==='failed light')throw Error('offline');await gate;return readFileSync(url);};
  if(mode==='slow kit')options.fetchKitJson=async url=>{held=true;await gate;return JSON.parse(readFileSync(url,'utf8'));};
  if(mode==='late woods')options.acquireWoods=()=>({ready:gate.then(()=>testAtlas),release(){}});
+ if(mode==='near trees'){options.tier='high';options.buildNearTree=async look=>{held=true;await gate;return {triangles:12,parts:[{geometry:new THREE.BoxGeometry(),material:new THREE.MeshStandardMaterial({name:look.id})}]};};}
+ let refetch=false;if(mode==='reload')options.fetchData=async()=>{if(refetch)await gate;return structuredClone(d);};
  const nativeTimeout=globalThis.setTimeout;let retry;
  if(mode==='failed light')globalThis.setTimeout=(fn,ms,...args)=>ms===30000?(retry=fn,123456):nativeTimeout(fn,ms,...args);
  const v=mount(mode==='no map'?{status:'none'}:d,options);
@@ -91,6 +93,8 @@ for(const mode of ['normal','slow light','failed light','slow kit','late woods',
   if(mode==='slow light'||mode==='slow kit'){for(let i=0;i<1000&&!held;i++)await new Promise(r=>setTimeout(r,5));assert.ok(held);assert.equal(v.settled,false);release();}
   await v.ready;
   if(mode==='late woods'){assert.equal(v.settled,false);release();}
+  if(mode==='near trees'){for(let i=0;i<2000&&!held;i++)await new Promise(r=>setTimeout(r,5));assert.ok(held);await new Promise(r=>setTimeout(r,200));assert.equal(v.settled,false,'near models are still loading');release();}
+  if(mode==='reload'){for(let i=0;i<1000&&!v.settled;i++)await new Promise(r=>setTimeout(r,5));assert.equal(v.settled,true);refetch=true;const pending=v.reload();assert.equal(v.settled,false,'a refresh is still fetching');release();await pending;}
   if(mode==='edit'){const pending=v.setStage({...stage,radius:400});assert.equal(v.settled,false);await pending;}
   if(mode==='failed light'){assert.equal(v.settled,false,'automatic retry is still scheduled');assert.ok(retry);retry();}
   for(let i=0;i<1000&&!v.settled;i++)await new Promise(r=>setTimeout(r,5));assert.equal(v.settled,true);

@@ -466,6 +466,18 @@
         "color": "#302728"
       }
     },
+    "main-w2": {
+      "right": {
+        "id": "brick_painted",
+        "color": "#302728"
+      }
+    },
+    "wing-w0": {
+      "right": {
+        "id": "brick_painted",
+        "color": "#302728"
+      }
+    },
     "upper-w0": {
       "right": {
         "id": "painted_trim",
@@ -615,7 +627,7 @@
       "plate": 8.5,
       "pitch": 2,
       "overhang": 0.75,
-      "pitch_source": "photos",
+      "pitch_source": "default",
       "low_side": "y1",
       "edges": [
         {
@@ -1177,10 +1189,10 @@
     "Dark panel and frieze use listed accent #1f2c37 so their wall-slot finish stays dark after palette batching; fascia, casing and ordinary trim still follow the kit trim.",
     "Both entry-pediment ends are explicitly open, as photographed at the front, so the continuing hip cannot drain into an accidental rear infill.",
     "Entry pediment is an ordinary post-supported open canopy, with support count0 because the five brick piers are authored in the shared porch. This prevents a walled-roof step curtain behind the open canopy.",
-    "Brick walls, five piers and porch plinth use listed painted brick accent #302728, darker than the photo pixels because sunlit paint renders brighter.",
+    "Brick walls, the recessed entry wall and its left return, five piers and porch plinth use listed painted brick accent #302728, darker than the photo pixels because sunlit paint renders brighter.",
     "Lower-left dark panel starts at z1.8 as photographed but runs to the storey line z10 instead of 8.4, and to x9.6 behind the first pier, because one wall face carries two finishes.",
     "House foundation is painted the panel accent #1f2c37 all round, as photographed under the front left wall; the other sides are not visible.",
-    "Matching porch rooms provide painted_trim #8f8d87 on deck slab, edges and pedestal caps.",
+    "Matching porch rooms provide painted_trim #8f8d87 on deck slab and edges.",
     "Derived opening derived-service-garage-w1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-patio-wing-w4 on wing-w4: rule, not photo evidence.",
     "Derived opening derived-main-w4-1-1 on main-w4-1: rule, not photo evidence.",
@@ -1194,6 +1206,7 @@
   "omissions": [
     "Raked glass heads and shallow outer gable lites omitted.",
     "Precise dark band top19.9, thin dark post x9.6 and wing surround panels omitted; dark casing substitutes.",
+    "Measured 1.65 ft concrete band around the porch deck omitted; the brick plinth runs up to the thin deck slab.",
     "Door fifteen_lite approximates four stacked lites.",
     "Wood-lined ceiling and king post omitted; nearest standard beam only; exact wood tie beam is not emitted by the supported open-canopy path. Cable approximates horizontal bars; downpipes, planting and solar omitted."
   ],

@@ -1318,7 +1318,7 @@
               "plate": 8.5,
               "pitch": 4,
               "overhang": 1.5,
-              "pitch_source": "photos",
+              "pitch_source": "default",
               "ridge": "x",
               "edges": [
                 {},
@@ -1461,7 +1461,7 @@
       }
     }
   },
-  "size": 15215,
+  "size": 15216,
   "state": {
     "place": {
       "buildings": [

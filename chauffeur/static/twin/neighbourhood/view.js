@@ -90,7 +90,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   const woodsOwned=()=>waitingWoods===null||waitingWoods===epoch;
   const woodsRetryDue=()=>!atlasLease&&woodsRetryAt>0&&Date.now()>=woodsRetryAt;
   const materials=new Map();
-  let nightGlow=0,typeBatches=null,lowHouses=null,garageSamples=[],typesComplete=true,nearTreeController=null;
+  let nightGlow=0,typeBatches=null,lowHouses=null,garageSamples=[],typesComplete=true,nearTreeController=null,nearTreesLoading=null,fetching=0;
   let kitsPromise=null,loadedKits=null,kitsFailed=false,kitsRetryAt=0;
   let kitsRetry=null,kitsArrival=false,kitsWaiters=0;
   function rebuildForKits(){
@@ -488,7 +488,8 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
               canBuild:()=>!isGestureActive()&&!isPaused(),
               onChange(controller){if(stopped||trees.parent!==group)return;group.updateMatrixWorld(true);measured.nearTrees=controller.stats;onChange(handle);}});
             Object.defineProperty(trees.userData,'woodNearTrees',{value:nearTrees});
-            nearTreeController=nearTrees;
+            nearTreeController=nearTreesLoading=nearTrees;
+            nearTrees.ready.then(()=>{if(nearTreesLoading===nearTrees)nearTreesLoading=null;});
             measured.nearTrees=nearTrees.stats;
             // A subscriber may synchronously dispose the view on this event.
             // Install the card's owner first so that disposal also cancels it.
@@ -799,8 +800,11 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   }
   const handle={group,ready:null,
     get settled(){
-      if(stopped||!payload)return true;
+      if(stopped)return true;
+      if(fetching)return false;
+      if(!payload)return true;
       return timer===null&&!building&&typesComplete&&waitingWoods===null&&woodsRetryTimer===null
+        &&!(nearTreesLoading&&nearTreesLoading===nearTreeController)
         &&!kitsRetry&&!kitsArrival&&!kitsWaiters&&!lightRetry&&!lightRetryTimer
         &&!lightRebuildPending&&!lightAutomaticPending;
     },
@@ -822,7 +826,9 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       const version=++fetchEpoch;
       // A stage edit owns its timer/build until replacement data arrives.
       // A failed fetch must not strand that edit or a partially filled street.
-      let data;try {data=await fetchData();}catch {if(!stopped&&version===fetchEpoch&&!payload)onChange(handle);return false;}
+      let data;fetching++;
+      try {data=await fetchData();}catch {if(!stopped&&version===fetchEpoch&&!payload)onChange(handle);return false;}
+      finally {fetching--;}
       if(stopped||version!==fetchEpoch)return false;
       clearTimeout(timer);timer=null;settleStage?.(false);settleStage=null;
       let valid=false;

@@ -367,7 +367,7 @@
       "plate": 8.5,
       "pitch": 4,
       "overhang": 1.5,
-      "pitch_source": "photos",
+      "pitch_source": "default",
       "ridge": "x",
       "ends": {
         "x0": "gable"
@@ -980,7 +980,7 @@
     "Main walls36x26 versus43.2 ft fitted roof width; eaves3.6 leave43.2 overall. Main plate18.42 pitch5.4 gives eave16.8 ridge24.27 at y13. Main floor0, upper9, grade-3.3; no storey lift.",
     "Dormer13 ft wide x11.5..24.5, fronty3 (measured about4, moved forward1 to clear its ribbon window), reary13 estimated. Plate22.797917 pitch3.5 eaves2.05 gives edge22.2 and ridge24.2563 under main24.27.",
     "Porch hip bearing x12.9..24.5 y-5.8...9 plate9.025 pitch3.5 eaves3 gives edge8.15 and contact10.7167, measured10.7. Back end gabled and buried to avoid an inward fall.",
-    "Cream straight1.3 square columns at13.55 and23.85 y-5.15. Separate solid lap-sided porch plinths conceal their lower parts and end at1.45. Landing-.2, pedestal fronts-6.1, steps18.7 centred width8 clear of both pedestals.",
+    "Cream straight1.3 square columns at13.55 and23.85 y-5.15. Separate solid lap-sided porch plinths conceal their lower parts and end at1.45. Landing-.2, pedestal fronts-6.16, steps18.7 centred width8 clear of both pedestals.",
     "Right one-storey bay x36..40 y15..26 hip8.5 pitch4, open uphill end at main wall, estimated. Side and rear openings derived by rule.",
     "Width fixed. Rear elastic zone y19..23, max_stretch .12184 limited by the derived bay-side aperture at compression; dormer and facade stay rigid.",
     "Pedestal faces extend .06 ft beyond the former footprint to conceal the deck slab edge; caps follow the painted grey deck.",
