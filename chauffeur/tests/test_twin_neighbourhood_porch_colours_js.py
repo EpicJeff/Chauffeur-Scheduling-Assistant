@@ -39,6 +39,12 @@ for(const t of input.templates){
   });
   if(['modern_prairie_a','prairie_a'].includes(t.id))await check('grey porch floor retains listed accent','porch-floor','porch',t.id==='modern_prairie_a'?'#8f8d87':'#7d7f7c',true);
   if(t.id==='modern_prairie_a'){
+   for(const id of ['wing-w0','main-w2'])await test(t.id+' '+id+' dark brick face',()=>{
+    const wall=plan.buildings[0].walls.find(w=>w.id===id);assert.ok(wall);
+    assert.equal(wall.faces.right.id,'brick_painted');assert.equal(wall.faces.right.color,'#302728');assert.equal(wall.faces.right.accent,true);
+   });
+   await check('dark brick wall faces retain accent','wall_skin','cladding','#302728',true,g=>g.userData.slot.id==='brick_painted'&&g.userData.slot.accent==='#302728');
+
    await check('dark wall panels keep navy','wall_skin','cladding','#1f2c37',true,g=>g.userData.slot.accent==='#1f2c37');
    await check('red entry keeps its accent','door','door','#b52b36',true);
    await test(t.id+' brick piers retain brick',()=>assert.ok(Object.values(baked.source).some(g=>g.userData.slot.id==='brick_painted'&&g.userData.slot.accent==='#302728'&&g.userData.partRanges.some(r=>r.kind==='column'))));

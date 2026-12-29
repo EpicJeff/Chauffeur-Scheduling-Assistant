@@ -436,8 +436,16 @@ if(vWeatherOpen>0.0&&weatherSurface.x+weatherSurface.y+weatherSurface.z+floor(we
     #endif
     float weatherS=weatherExposure(weatherSnow(weatherUp,weatherSurface.y,weatherEdgeValue),vWeatherOpen);
     #ifdef WOOD_TREE_ATLAS
-      // One normal covers a whole tree card. Snow lies in clumps on the boughs, not as a sheet.
-      weatherS*=.12+.78*smoothstep(.42,.72,weatherNoise(vec2(vWeatherWorld.x+vWeatherWorld.z,vWeatherWorld.y*1.7)*1.6));
+      // One normal covers a whole tree card, so the card light lays the snow on
+      // each leaf cluster instead (plantCardSnow).
+      if(weatherSurface.y>0.0) {
+      woodSnowAmount=weatherExposure(weatherSnow(1.0,weatherSurface.y,weatherEdge(vWeatherWorld.xz)),vWeatherOpen);
+      woodSnowNoise=weatherNoise(vec2(vWeatherWorld.x+vWeatherWorld.z,vWeatherWorld.y*1.7)*7.0);
+      vec2 woodNoiseDx=vec2(weatherWorldDx.x+weatherWorldDx.z,weatherWorldDx.y*1.7)*7.0;
+      vec2 woodNoiseDy=vec2(weatherWorldDy.x+weatherWorldDy.z,weatherWorldDy.y*1.7)*7.0;
+      woodSnowFade=smoothstep(.5,1.5,max(length(woodNoiseDx),length(woodNoiseDy)));
+      }
+      weatherS=0.0;
     #endif
     float weatherLum=dot(diffuseColor.rgb,vec3(.2126,.7152,.0722));
     #ifdef WEATHER_SURFACE_LAWN

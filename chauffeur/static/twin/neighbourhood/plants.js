@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { plantCardPlane } from '../plant_card_geometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import {WOOD_STAND_SHADE} from '../plant_card_light.js';
+export {WOOD_STAND_SHADE} from '../plant_card_light.js';
 
 export const WOOD_LOOKS=Object.freeze([
   ['oak-large','Oak Large',31,[48,72],'canopy'],['oak-medium','Oak Medium',59,[28,42],'edge'],
@@ -167,26 +169,76 @@ export function woodAtlasLayout(){
 }
 let shared=null;
 async function defaultBake(look,owner){
-  const {bakePreset}=await import('../twin_yard.js');
+  const {bakePreset,releaseCardBakeMaterials}=await import('../twin_yard.js');
+  owner.releaseBakeMaterials=releaseCardBakeMaterials;
   owner.renderer??=new THREE.WebGLRenderer({alpha:true,antialias:true});
   if(owner.renderer.getContext().isContextLost())throw Error('Woods bake context lost');
   const draw=()=>!owner.cancelled&&[...owner.clients].some(c=>c.canBake());
   if(!draw())return null;
-  const card=await bakePreset(look.preset,look.seed,owner.renderer,look.options,look.season,{seasonKind:look.season,draw});
+  let surfacePixels=null,surfaceBakeMs=0,surfaceBakeError=null;
+  const card=await bakePreset(look.preset,look.seed,owner.renderer,look.options,look.season,{seasonKind:look.season,draw,
+    onSource:async sourceVariant=>{
+      const start=performance.now();let surface;
+      try {
+        surface=await bakePreset(look.preset,look.seed,owner.renderer,look.options,look.season,{
+          seasonKind:look.season,draw,sourceVariant,useRenderTarget:true,captureSurface:true,skipPlantCaster:true,
+          readSurface:target=>{
+            const data=new Uint8Array(target.width*target.height*4);
+            owner.renderer.readRenderTargetPixels(target,0,0,target.width,target.height,data);
+            surfacePixels={data,width:target.width,height:target.height};
+          },
+        });
+      } catch(error) { surfacePixels=null;surfaceBakeError=String(error?.message||error).slice(0,160); } finally {
+        surface?.texture.dispose();surface?.surfaceTexture?.dispose();surface?.plantCaster?.dispose();surface?.material.dispose();
+        surfaceBakeMs=performance.now()-start;
+      }
+    }});
   if(!card)return null;
   if(owner.renderer.getContext().isContextLost()||look.season==='deciduous'&&card?.material.userData.seasonCardAtlas!==2){card?.texture.dispose();card?.material.dispose();throw Error('Incomplete woods card');}
-  return card;
+  return {...card,surfacePixels,surfaceBakeMs,surfaceBakeError};
 }
-function packAtlas(cards){
+// Readback rows are bottom-up, as are DataTexture UVs. Canvas atlas rows are
+// top-down and flipped on upload: reverse the tile row, never the surface bytes.
+export function packWoodSurface(cards,scale=.5){
+  const steps=packWoodSurfaceSteps(cards,scale);let step;
+  do {step=steps.next();}while(!step.done);
+  return step.value;
+}
+function* packWoodSurfaceSteps(cards,scale){
+  if(scale!==1&&scale!==.5)throw Error('Invalid woods surface scale');
+  if(cards.some(c=>!c.surfacePixels))return null;
+  const layout=woodAtlasLayout(),width=layout.width*scale,height=layout.height*scale;
+  const data=new Uint8Array(width*height*4);
+  const texels=new Uint32Array(data.buffer);
+  for(let i=0;i<cards.length;i++){
+    const card=cards[i],source=card.surfacePixels,pair=card.material.userData.seasonCardAtlas>0;
+    const sourceTexels=new Uint32Array(source.data.buffer,source.data.byteOffset,source.data.byteLength/4);
+    for(const [j,t] of [layout.tiles[i].summer,layout.tiles[i].bare].entries()){
+      const x=t.x*scale,y=(layout.height-t.y-t.height)*scale,w=t.width*scale,h=t.height*scale;
+      for(let row=0;row<h;row++)for(let col=0;col<w;col++){
+        const sx=(j&&pair?256:0)+Math.floor(col/scale),sy=Math.floor(row/scale);
+        texels[(y+row)*width+x+col]=sourceTexels[sy*source.width+sx];
+      }
+    }
+    yield;
+  }
+  const texture=new THREE.DataTexture(data,width,height,THREE.RGBAFormat,THREE.UnsignedByteType);
+  texture.colorSpace=THREE.NoColorSpace;texture.flipY=false;texture.premultiplyAlpha=false;
+  texture.generateMipmaps=true;texture.minFilter=THREE.LinearMipmapLinearFilter;texture.magFilter=THREE.LinearFilter;texture.needsUpdate=true;
+  return texture;
+}
+async function packAtlas(cards,surfaceScale=.5,pause=async()=>{}){
   const layout=woodAtlasLayout(),canvas=document.createElement('canvas');canvas.width=layout.width;canvas.height=layout.height;
   const ctx=canvas.getContext('2d');if(!ctx)throw Error('No woods atlas canvas');
   cards.forEach((card,i)=>{const source=card.texture.image,pair=card.material.userData.seasonCardAtlas>0;for(const [j,t] of [layout.tiles[i].summer,layout.tiles[i].bare].entries())ctx.drawImage(source,j&&pair?256:0,0,256,512,t.x,t.y,t.width,t.height);});
   const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;
-  return {texture,aspects:cards.map(c=>c.aspect),dispose(){texture.dispose();}};
+  let surfaceTexture=null,surfacePackError=null;
+  try {const steps=packWoodSurfaceSteps(cards,surfaceScale);let step;do {await pause();step=steps.next();}while(!step.done);surfaceTexture=step.value;}catch(error) {surfacePackError=String(error?.message||error).slice(0,160); }
+  return {texture,surfaceTexture,surfacePackError,aspects:cards.map(c=>c.aspect),dispose(){texture.dispose();surfaceTexture?.dispose();}};
 }
 // One page-wide atlas. Subscribers contribute their own idle/paused gate; an
 // unmounted view cannot hold another mounted view's bake queue hostage.
-export function woodAtlas({bake=defaultBake,pack=packAtlas,wait=()=>new Promise(r=>setTimeout(r,50)),canBake=()=>true}={}){
+export function woodAtlas({bake=defaultBake,pack=packAtlas,surfaceScale=.5,wait=()=>new Promise(r=>setTimeout(r,50)),canBake=()=>true}={}){
   if(!shared){const owner={clients:new Set(),atlas:null,renderer:null,cancelled:false};shared=owner;
     owner.ready=Promise.resolve().then(async()=>{const cards=[];try{
       for(let index=0;index<WOOD_LOOKS.length;index++){
@@ -198,10 +250,22 @@ export function woodAtlas({bake=defaultBake,pack=packAtlas,wait=()=>new Promise(
         if(look.season==='deciduous'&&card.material.userData.seasonCardAtlas===1)throw Error('Missing bare woods image');
       }
       if(owner.cancelled)return null;
-      owner.atlas={...pack(cards),layout:woodAtlasLayout(),bakeMs:cards.map(c=>c.bakeMs)};
+      const pause=async()=>{
+        let client;
+        do {client=[...owner.clients].find(c=>c.canBake())||[...owner.clients][0];
+          if(!client||owner.cancelled)throw Error('Woods packing cancelled');
+          await client.wait();
+        }while(!client.canBake());
+        if(owner.cancelled)throw Error('Woods packing cancelled');
+        // Every pixel is in memory by now: a lost bake context does not matter here.
+      };
+      const packed=await pack(cards,surfaceScale,pause);
+      if(owner.cancelled){packed.dispose();return null;}
+      owner.atlas={...packed,layout:woodAtlasLayout(),bakeMs:cards.map(c=>c.bakeMs),surfaceBakeMs:cards.map(c=>c.surfaceBakeMs||0),surfaceBakeError:cards.map(c=>c.surfaceBakeError||null)};
       return owner.atlas;
     }catch(error){if(!owner.cancelled){owner.error=String(error?.message||error);if(shared===owner)shared=null;}return null;}finally{
       for(const c of cards){c.texture?.dispose();c.surfaceTexture?.dispose();c.plantCaster?.dispose();c.material?.dispose();}
+      if(owner.renderer)owner.releaseBakeMaterials?.(owner.renderer);
       owner.renderer?.dispose();owner.renderer?.forceContextLoss();owner.renderer=null;
     }});
   }
@@ -211,9 +275,9 @@ export function woodAtlas({bake=defaultBake,pack=packAtlas,wait=()=>new Promise(
 
 // map + environment + DFG + LTC pair + sun shadow + one lamp shadow.
 // Cloud shadow is procedural.
-// No alpha/surface,
+// One additional linear surface sampler; no alpha,
 // depth, lightmap or instance-data samplers; matrices/tiles/colours are buffers.
-export const WOOD_TEXTURE_UNITS=7;
+export const WOOD_TEXTURE_UNITS=8;
 // Autumn hue on the shared 0 gold, .5 orange, 1 deep red scale. A wood is mostly
 // gold and rust with the odd red crown; aspens stay gold.
 export const woodAutumnHue=(look,seed)=>WOOD_LOOKS[look].id==='aspen'?seed*.12:seed<.92?seed*.45:.6+(seed-.92)*3;
@@ -232,11 +296,18 @@ export function woodMesh(plants,atlas){
   const material=new THREE.MeshStandardMaterial({name:'neighbourhood-woods',map:atlas.texture,alphaTest:.45,side:THREE.DoubleSide,roughness:1});
   Object.assign(material.userData,{seasonFoliage:'card',seasonCardAtlas:2,woodAtlas:true,plantWind:'card'});
   material.defines={PLANT_CARD_INSTANCING:1,WOOD_TREE_ATLAS:1};
+  if(atlas.surfaceTexture)material.defines.USE_PLANT_SURFACE_MAP=1;
+  const programKey=`wood-plant-light-2:${!!atlas.surfaceTexture}`;
+  material.customProgramCacheKey=()=>programKey;
+  // Environment bindings wrap this callback without replacing it.
+  material.onBeforeCompile=shader=>{
+    if(atlas.surfaceTexture)shader.uniforms.plantSurfaceMap={value:atlas.surfaceTexture};
+  };
   const mesh=new THREE.InstancedMesh(geo,material,plants.count);mesh.name='neighbourhood-woods';mesh.castShadow=false;mesh.receiveShadow=true;
   for(let i=0;i<plants.count;i++){
     const k=plants.looks[i],look=WOOD_LOOKS[k],tile=layout.tiles[k].summer;
     // Canvas textures flip vertically on upload. Keep rects in UV coordinates.
-    tiles.set([tile.x/layout.width,1-(tile.y+tile.height)/layout.height,plants.tints[i],0],i*4);
+    tiles.set([tile.x/layout.width,1-(tile.y+tile.height)/layout.height,plants.tints[i],plants.shrubs?.[i]||look.role==='under'||look.role==='yard'?0:Math.max(0,Math.min(1,(plants.edges[i]||0)/WOOD_STAND_SHADE.depthFt))],i*4);
     const evergreen=look.season==='evergreen';season.set([woodAutumnHue(k,plants.seeds[i]),evergreen?-1:rand(hash(`${plants.seeds[i]}:0`)),evergreen?-1:rand(hash(`${plants.seeds[i]}:1`))],i*3);
     dummy.position.fromArray(plants.offsets,i*3);dummy.rotation.y=plants.rotations[i];dummy.scale.set(plants.heights[i]*atlas.aspects[k],plants.heights[i],plants.heights[i]*atlas.aspects[k]);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);
   }

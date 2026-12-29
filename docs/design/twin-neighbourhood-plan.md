@@ -355,3 +355,13 @@ No plan has optional record groups today, so the files carry none and the tool r
 One vertex-coloured batch and one glass batch from the same files. The owner saw the pictures on 2026-12-29 and said yes.
 
 Build: `low_houses.js` merges the planned light files into two ordinary meshes (flat colour, lit windows). `types.js` picks the same house for a lot at every tier. `view.js` adopts the merged houses once, in place of the plain shells, with the light file retry the higher tiers use. Colours come from the catalogue, so Low downloads no house textures. Budgets on Low: houses 40,000 triangles, whole neighbourhood 80,000 and 15 draws, plants counted. Tests: a new `tests/test_twin_neighbourhood_low_houses_js.py`, plus the types and view gates. The four nits from the landing review of task 66 and the kit retry go in the same change. Then the manager: captures on Low and, if a demo bake can be made, on a real Baked page; bump, capabilities, review, `land --piece "Real houses on Low and Baked"`.
+
+### Task 68: woods trees blend with the yard's own trees (Codex, then manager)
+Owner, 2026-12-29: woods trees look satiny and flat and stand out from trees placed in the editor; use the same technique as the Baked tier's plant cards.
+
+- One lighting source: the plant card light (parameters, leaf normal, crown self-shadow, fill, back light, sheen, edge-on fade) moves from `baked/plants.js` to a small shared file. The yard's Baked shader text and program key stay exactly as they are, pinned by a test.
+- A woods surface atlas (leaf normal and openness, linear) beside the colour atlas, same tiles, read back from the woods' own renderer so all views on the page still share it. The colour atlas does not change.
+- The woods keep their own material, so snow, wind, haze, clouds, seasons and the live sun shadow keep working. Sun and fill come from the live scene in the shader, on every quality.
+- Trees deep in a stand lose sun low on the crown, from the distance to the wood's edge.
+- Limits: 1 draw, 8 of 16 texture units, 16 vertex attributes, no work per frame.
+- Manager: before and after beside the same preset placed in the yard (default view, yard, street, wood edge, sun in front and behind, four seasons and snow; High, Low, Baked), near model brightness set again, frame time, then the owner sees the pictures before landing. Lands as piece "Woods trees match the yard".

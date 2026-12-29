@@ -102,6 +102,41 @@ for(const mode of ['normal','slow light','failed light','slow kit','late woods',
  }finally{release();v.dispose();globalThis.setTimeout=nativeTimeout;}
 });
 
+
+
+await check('woods use live scene lighting without a separate feed on high, low and baked',async()=>{
+ for(const tier of ['high','low','baked']){
+ const v=mount(fixture(),{tier});
+ try{
+  await v.ready;await waitWoods(v);
+  const cards=v.group.getObjectByName('neighbourhood-woods');
+  const {installSeasons}=await import(pathToFileURL(input.root+'/static/twin/sky/seasons.js').href);
+  const seasons=installSeasons(scene);seasons.prepare();
+  const shader={...THREE.ShaderLib.standard,uniforms:{}};cards.material.onBeforeCompile(shader);
+  assert.equal(v.setPlantLight,undefined);
+  assert.ok(!Object.keys(shader.uniforms).some(k=>/^bakedPlant(?:Fill|Sun)/.test(k)));
+  assert.doesNotMatch(shader.fragmentShader,/bakedPlant(?:Fill|Sun)|woodSunVisibility/);
+  assert.match(shader.fragmentShader,/woodFill\(normalize\(mat3\(viewMatrix\) \* bpNormal\)\)/);
+  assert.match(shader.fragmentShader,/woodSunRgb = directLight.color \/ PI/);
+  assert.match(shader.fragmentShader,/bpSheen \+ reflectedLight.directDiffuse \+ reflectedLight.directSpecular \+ totalEmissiveRadiance/);
+  assert.match(shader.fragmentShader,/#include <fog_fragment>/);
+  const camera=new THREE.PerspectiveCamera();for(let i=0;i<5;i++)v.update(camera);
+  assert.equal(v.group.children.filter(o=>o.name==='neighbourhood-woods').length,1);
+  assert.equal(cards.geometry.groups.length,0);assert.ok(cards.userData.textureUnits<=8);seasons.dispose();
+ }finally{v.dispose();}
+ }
+});
+await check('settled newest refresh ignores older hanging fetch',async()=>{
+ let count=0,release;const gate=new Promise(r=>release=r),d=fixture();
+ const v=mount(d,{tier:'low',fetchData:async()=>{if(++count===2)await gate;return structuredClone(d);}});
+ try{
+  await v.ready;for(let i=0;i<1000&&!v.settled;i++)await new Promise(r=>setTimeout(r,5));
+  const old=v.reload();assert.equal(v.settled,false);
+  await v.reload();for(let i=0;i<1000&&!v.settled;i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(v.settled,true,'newest request owns settled even while old fetch hangs');
+  release();await old;assert.equal(v.settled,true);
+ }finally{release();v.dispose();}
+});
 await check('settled getter edit during running build',async()=>{
  let held=false,release;const gate=new Promise(r=>release=r);
  const d=fixture();d.mix=libraryMix;d.houses=[house(0,-100,'gable',0,40,32)];
@@ -717,7 +752,7 @@ await check('winter woods use real bare tiles and shared seasons; evergreens kee
  seasons.update(seasonState(new Date('2026-01-15'),40));
  const shader={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};cards.material.onBeforeCompile(shader);
  assert.equal(shader.uniforms.seasonFoliage,seasons.uniforms.seasonFoliage);assert.equal(shader.uniforms.seasonFoliage.value.x,0);
- assert.match(shader.fragmentShader,/if \(seasonCardBare\) atlasUv.x/);assert.match(shader.fragmentShader,/diffuseColor.a < 0.20/);
+ assert.match(shader.fragmentShader,/if \(seasonCardBare\) atlasUv.x/);assert.match(shader.fragmentShader,/diffuseColor.a \* bpEdgeFade < 0.20/);
  assert.match(shader.fragmentShader,/step\(0.0,vSeasonLeaf.x\)/);assert.match(cards.material.customProgramCacheKey(),/plant-card-wood-atlas-1/);
  const key=cards.material.customProgramCacheKey();seasons.update(seasonState(new Date('2026-07-15'),40));assert.equal(cards.material.customProgramCacheKey(),key);
  seasons.dispose();v.dispose();
@@ -1580,6 +1615,12 @@ await check('near woods mount after cards, keep house counts separate, and dispo
  await next.userData.woodNearTrees.ready;v.dispose();assert.equal(next.userData.woodNearTrees.meshes.length,0);assert.equal(v.group.children.length,0);
 });
 
+await check('woods surface failure reason reaches the metrics',async()=>{
+ for(const [extra,want] of [[{},null],[{surfacePackError:'pack reason'},'pack reason'],[{surfaceBakeError:[null,'bake reason']},'bake reason']]){
+  const v=mount(fixture(),{buildNearTree:async()=>{throw Error('unused');},acquireWoods:()=>({ready:Promise.resolve({...testAtlas,...extra}),release(){}})});
+  try{await v.ready;for(let i=0;i<500&&v.metrics.woodsSurfaceError===undefined;i++)await new Promise(r=>setTimeout(r,10));assert.equal(v.metrics.woodsSurfaceError,want);}finally{v.dispose();}
+ }
+});
 await check('disposing synchronously as cards arrive cancels their near builder before it allocates',async()=>{
  let builds=0,geos=0,mats=0,releases=0;
  const v=mount(fixture(),{buildNearTree:async()=>{builds++;throw Error('disposed view built a tree');},
@@ -1587,7 +1628,10 @@ await check('disposing synchronously as cards arrive cancels their near builder 
   onChange(handle){const card=handle.group.getObjectByName('neighbourhood-woods');if(!card)return;
    card.geometry.addEventListener('dispose',()=>geos++);card.material.addEventListener('dispose',()=>mats++);handle.dispose();
   }});
- await v.ready;await new Promise(r=>setTimeout(r,20));
+ await v.ready;
+ // Wait for the cards themselves: a fixed delay failed on a busy PC. Then leave time for a wrong late build.
+ for(let i=0;i<500&&!geos;i++)await new Promise(r=>setTimeout(r,10));
+ await new Promise(r=>setTimeout(r,20));
  assert.equal(builds,0);assert.equal(geos,1);assert.equal(mats,1);assert.equal(releases,1);assert.equal(v.group.children.length,0);assert.equal(v.group.parent,null);
 });
 

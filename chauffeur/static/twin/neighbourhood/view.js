@@ -482,7 +482,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
             const trees=tag(woodMesh(plants,atlas));trees.receiveShadow=true;
             const oldWoods=group.children.filter(o=>o.name==='neighbourhood-woods'||o.userData.woodNear);
             release(oldWoods);for(const old of oldWoods)old.removeFromParent();
-            group.add(trees);woodsStale=false;group.updateMatrixWorld(true);measured.woodsBakeMs=atlas.bakeMs;measured.woodsPlants=plants.count;
+            group.add(trees);woodsStale=false;group.updateMatrixWorld(true);measured.woodsBakeMs=atlas.bakeMs;measured.woodsSurfaceError=atlas.surfacePackError||atlas.surfaceBakeError?.find(Boolean)||null;measured.woodsPlants=plants.count;
             const nearTrees=mountNearTrees(trees,{tier,rect:opts.lotRect,tag,buildModel:buildNearTree,
               wait:()=>later(()=>isGestureActive()||isPaused(),()=>!stopped&&trees.parent===group),
               canBuild:()=>!isGestureActive()&&!isPaused(),
@@ -826,9 +826,9 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       const version=++fetchEpoch;
       // A stage edit owns its timer/build until replacement data arrives.
       // A failed fetch must not strand that edit or a partially filled street.
-      let data;fetching++;
+      let data;fetching=version;
       try {data=await fetchData();}catch {if(!stopped&&version===fetchEpoch&&!payload)onChange(handle);return false;}
-      finally {fetching--;}
+      finally {if(fetching===version)fetching=0;}
       if(stopped||version!==fetchEpoch)return false;
       clearTimeout(timer);timer=null;settleStage?.(false);settleStage=null;
       let valid=false;
