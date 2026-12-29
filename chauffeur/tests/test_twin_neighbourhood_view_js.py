@@ -24,6 +24,10 @@ registerHooks({resolve(spec,ctx,next){
  export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/yards.js').href}';
  import {yardPlantSteps as place} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/yards.js').href}';
  export function* yardPlantSteps(options){if(globalThis.failYard===options.record.id)throw Error('invented yard failure');globalThis.observeYard?.(options);return yield* place(options);}`),shortCircuit:true};
+ if(spec==='./low_houses.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
+ export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/low_houses.js').href}';
+ import {lowHouseSteps as merge} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/low_houses.js').href}';
+ export function* lowHouseSteps(options){if(globalThis.failLowMerge){globalThis.failLowMerge();throw Error('invented merge failure');}return yield* merge(options);}`),shortCircuit:true};
  if(spec==='./light.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
  export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/light.js').href}';
  import {lightBake as bake} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/light.js').href}';
@@ -201,6 +205,47 @@ await check('a woods mix saved while houses are being chosen is drawn',async()=>
  v=mount(d,{tier:'low',kit:input.kit,fetchData:async()=>d});
  try{await v.ready;await reload;await waitWoods(v);assert.equal(v.woodsMixHand.oak,1);assert.ok(v.woodsMix.oak>.9,'the new mix, scaled to one');assert.equal(v.woodsMix.pine,0);}
  finally{v.dispose();delete globalThis.duringSelection;}
+});
+// One style file fails at first, then hangs until released.
+function slowStyle(tier,options={}){
+ const d=fixture();d.mix=libraryMix;d.houses=[-60,0,60].map(x=>house(x,-100,'gable',0,40,32));
+ const clock=Date.now;let fail=true,late=0,release;const gate=new Promise(r=>release=r),seen=[];Date.now=()=>clock()+late;
+ globalThis.selectionStarted=o=>seen.push(o.kits.has('saltbox'));
+ const v=mount(d,{tier,kit:input.kit,fetchData:async()=>d,fetchKitJson:async url=>{if(url.pathname.endsWith('/saltbox.json')){if(fail)throw Error('bad style file');await gate;}return JSON.parse(readFileSync(url,'utf8'));},...options});
+ return {v,seen,release,due(){fail=false;late=31000;},end(){release();v.dispose();Date.now=clock;delete globalThis.selectionStarted;delete globalThis.duringSelection;}};
+}
+const settled=async ok=>{for(let i=0;i<800&&!ok();i++)await new Promise(r=>setTimeout(r,5));return ok();};
+await check('an undone edit and a refresh do not wait for a slow style file',async()=>{
+ const t=slowStyle('low'),{v}=t;
+ try{await v.ready;t.due();let refresh=null;
+  globalThis.duringSelection=()=>{if(refresh)return;void v.setStage({...stage,radius:430});void v.setStage({...stage,radius:440});refresh=v.reload();};
+  void v.setStage({...stage,radius:440});assert.ok(await settled(()=>!!refresh));
+  assert.ok(await settled(()=>v.metrics.light_lots===3),'real houses while the style file still hangs');
+  t.release();await refresh;assert.ok(await settled(()=>t.seen.at(-1)&&!v.metrics.error&&v.metrics.light_lots===3),'the late style still arrives');
+ }finally{t.end();}
+});
+for(const tier of ['low','high'])await check('a hanging style retry due during a pause leaves real houses '+tier,async()=>{
+ let paused=false;const t=slowStyle(tier,{isPaused:()=>paused}),{v}=t;
+ try{await v.ready;paused=true;const edit=v.setStage({...stage,radius:440});await new Promise(r=>setTimeout(r,120));t.due();paused=false;
+  assert.ok(await settled(()=>t.seen.length===2&&v.metrics.plain_lots===0),'chosen from the styles it has');await edit;assert.deepEqual(t.seen,[false,false]);
+ }finally{t.end();}
+});
+await check('a style landing just before a pending edit builds once',async()=>{
+ let builds=0,started=0;const t=slowStyle('low',{getWoodContext:()=>{builds++;return {};}}),{v}=t;
+ try{await v.ready;await waitWoods(v);t.due();await v.setStage({...stage,radius:440});await settled(()=>v.metrics.plain_lots===0);
+  const landed=new Promise(r=>{globalThis.afterKitsLoaded=r;}),edit=v.setStage({...stage,radius:430});started=builds;t.release();await landed;await edit;
+  assert.ok(await settled(()=>t.seen.at(-1)&&!v.metrics.error&&v.metrics.plain_lots===0));assert.equal(builds,started+1,'one build for the edit and the style');
+ }finally{t.end();delete globalThis.afterKitsLoaded;}
+});
+await check('a failed merge of a replacement keeps houses and planting',async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:17},(_,i)=>{const h=house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32);h.shrubs=Array(8).fill([0,0,2]);return h;});
+ const clock=Date.now;let missing,fail=true,tried=0;const woods=()=>v.group.getObjectByName('neighbourhood-woods'),spots=()=>{const p=woods().userData.woodPlants;return JSON.stringify(Array.from(p.offsets.slice(0,p.count*3)));};
+ const v=mount(d,{tier:'low',kit:input.kit,fetchLightBytes:async url=>{missing??=String(url);if(fail&&String(url)===missing)throw Error('missing');return readFileSync(url);}});
+ try{await v.ready;await waitWoods(v);const old=woods(),before=spots(),houses=v.group.getObjectByName('neighbourhood-house-low-solid');
+  globalThis.failLowMerge=()=>tried++;fail=false;Date.now=()=>clock()+31000;await v.reload();
+  assert.ok(await settled(()=>tried&&woods()!==old),'planted again after the failed merge');
+  assert.ok(v.group.getObjectByName('neighbourhood-house-low-solid')===houses,'same houses');assert.ok(spots()===before,'same planting');
+ }finally{v.dispose();Date.now=clock;delete globalThis.failLowMerge;}
 });
 await check('automatic light retry covers files outside an in-flight retry',async()=>{
  const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:17},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));

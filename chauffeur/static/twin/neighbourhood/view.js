@@ -824,9 +824,10 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         ++epoch;clear();payload=null;onChange(handle);return false;
       }
       if(stageFor)stage=stageFor(data);
-      // Only a truly unchanged request can wait for a style retry.
+      // Only a truly unchanged request can wait for a style retry, and only while
+      // its street is finished or being built: an undone edit may have left neither.
       if(kitsRetry||kitsRetryDue()){
-        if(builtPayload?.stamp===data.stamp&&requestKey(data)===(building?.version===epoch?building.key:builtRequestKey)){
+        if((building?.version===epoch||typesComplete&&woodsOwned())&&builtPayload?.stamp===data.stamp&&requestKey(data)===(building?.version===epoch?building.key:builtRequestKey)){
           kitsWaiters++;
           try{await retryKits();}finally{kitsWaiters--;}
           if(stopped||version!==fetchEpoch){queueMicrotask(rebuildForKits);return false;}

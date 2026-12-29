@@ -137,7 +137,7 @@ registerHooks({resolve(spec,ctx,next){
     const {refresh,retry,readList}=options;globalThis.lookReadOptions.push({refresh,retry,readList});
     return read(plan,kit,options);
   }`),shortCircuit:true};
- if(spec==='./neighbourhood/view.js'&&ctx.parentURL.endsWith('/twin_view.js'))return {url:data(`import {mountNeighbourhood as mount} from '${file('static/twin/neighbourhood/view.js')}';export function mountNeighbourhood(scene,options){return mount(scene,{...options,onChange(handle){if(handle.group.parent)globalThis.mapBuilds.push(handle);options.onChange?.(handle);}});}`),shortCircuit:true};
+ if(spec==='./neighbourhood/view.js'&&ctx.parentURL.endsWith('/twin_view.js'))return {url:data(`import {mountNeighbourhood as mount} from '${file('static/twin/neighbourhood/view.js')}';export function mountNeighbourhood(scene,options){return mount(scene,{...options,onChange(handle){if(handle.group.parent)globalThis.mapBuilds.push(handle.group.getObjectByName('neighbourhood-terrain'));options.onChange?.(handle);}});}`),shortCircuit:true};
  if(spec==='./twin_yard.js')return {url:data(`import {Group} from '${three}';export const yardKey=(p,k,t,o)=>JSON.stringify([p.site,t,o]);export const yardMaterialKey=(p,k,t)=>JSON.stringify([p.materials,k.materials,t]);export const yardPartKeys=(p,k,t,o)=>({terrain:JSON.stringify(o.stage)});export async function buildYard(p,k,t,o){globalThis.yardStages.push(o.stage);const group=new Group();group.name='test-yard';return {group};}`),shortCircuit:true};
  if(spec==='./bake/runtime.js'&&ctx.parentURL.endsWith('/twin_view.js'))return {url:data(`export function mountBake(view){globalThis.bakeStarts.push({round:view.round,lighting:view.lighting});view.bake={stop(){},active:()=>true};}`),shortCircuit:true};
  return next(spec,ctx);
@@ -418,7 +418,9 @@ globalThis.mapBuilds.length=0;globalThis.yardStages.length=0;
 const mapped=await mountTwin(new Element(),{plan:structuredClone(input.plan),kit:{materials:{}},tier:'low',bake:false});
 assert.equal(await mapped.neighbourhood.ready,true);
 for(let i=0;i<30;i++){tick();await new Promise(r=>setTimeout(r,10));}
-assert.equal(mapReads,1);assert.equal(mapBuilds.length,1,'ready payload is built once');assert.equal(mapped.stage.radius,450);
+assert.equal(mapReads,1);
+// Houses may announce themselves after the plain blocks: one ground mesh means one build.
+assert.ok(mapBuilds[0]);assert.equal(new Set(mapBuilds).size,1,'ready payload is built once');assert.equal(mapped.stage.radius,450);
 assert.equal(yardStages.filter(s=>s.neighbourhood).length,1,'one ready yard terrain key change');
 assert.equal(yardStages.find(s=>s.neighbourhood).radius,450);
 const firstWall=mapped.neighbourhood.group.getObjectByName('neighbourhood-house-wall:lap-siding').material;
