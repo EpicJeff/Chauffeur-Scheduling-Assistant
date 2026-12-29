@@ -4680,7 +4680,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           if(!neighbourMaterials.has(key))neighbourMaterials.set(key,kitMaterial(r,kit,tier));
           return neighbourMaterials.get(key);
         };
+        const neighbourColour=(id,role,materialId=id)=>{
+          const ref=kit.materials?.[id]||Object.values(kit.materials||{}).find(r=>(r.id||r.asset)===id);
+          const catalogue=manifest(kit),entry=catalogue[materialId]||catalogue[id]||catalogue[ref?.id||ref?.asset];
+          return {colour:catalogue[id]?.color||catalogue[ref?.id||ref?.asset]?.color||ref?.color||null,
+            meanColor:entry?.household?null:entry?.mean_color,authoredMap:entry?.source==='authored'};
+        };
         neighbourhood = mountNeighbourhood(scene, {plan,kit,tier,stage:stageForPlan(plan),
+          colourFor:neighbourColour,
           getWoodContext:()=>({latitude:site?.source==='default'?undefined:site?.lat,plants:(plan.site?.planting||[]).map(p=>{
             const species=plantSpeciesMap()[p.species];
             return species?{...p,base:species.base,kind:species.kind}:p;
@@ -4692,11 +4699,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             m.addEventListener('dispose',()=>{
               for(const [key,value] of neighbourMaterials)if(value===m)neighbourMaterials.delete(key);
             });
-            const ref=kit.materials?.[id]||Object.values(kit.materials||{}).find(r=>(r.id||r.asset)===id);
-            const catalogue=manifest(kit),entry=catalogue[m.userData.bakeMaterialId];
-            return {material:m,colour:catalogue[id]?.color||catalogue[ref?.id||ref?.asset]?.color||ref?.color||null,
-              meanColor:entry?.household?null:entry?.mean_color,
-              authoredMap:entry?.source==='authored'};
+            return {material:m,...neighbourColour(id,role,m.userData.bakeMaterialId)};
           },
           edgeHeight:(x,y)=>groundAt(plan,x,y),
           getLawnMaterial:()=>[...(yardGroup?.userData.materials?.values()||[])].find(m=>m.name==='lawn'&&!m.userData.grassUniforms),

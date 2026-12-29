@@ -538,7 +538,7 @@ regression('template and volume mixing stays deterministic, capped and palette d
   (i%2?T.templateFootprint(templateA):[[-15,-12],[15,-12],[15,12],[-15,12]]).map(([x,y])=>[x+i*30,y])));
  for(const tier of ['high','low']){
   const opts={...templateOptions,tier},result=houseTypes(lots,opts);
-  assert.deepEqual(result,houseTypes([...lots].reverse(),opts));assert.ok(result.types.length<=(tier==='high'?16:8));
+  assert.deepEqual(result,houseTypes([...lots].reverse(),opts));assert.ok(result.types.length<=16);
   assert.ok(result.types.some(t=>t.spec.template));assert.ok(result.types.some(t=>!t.spec.template));
   assert.equal(result.template_lots,18);assert.equal(result.fallback_lots,18);
   assert.equal(result.template_lots+result.fallback_lots,Object.keys(result.assign).length);
@@ -630,7 +630,7 @@ regression('all templates and four kits stay homogeneous under High and Low caps
   try{result=houseTypes(lots,{...options,tier,near,distance:r=>order.get(r.id)});}
   finally{delete globalThis.observeTypeRows;}
   assert.equal(groups.length,result.types.length,'cluster hook observes every constructed type');
-  if(tier==='low')assert.equal(result.types.length,8);else assert.ok(result.types.filter(t=>!t.spec.template).length<=16,'volume-only cap');
+  assert.ok(result.types.filter(t=>!t.spec.template).length<=16,'volume-only cap at every tier');
   assert.equal(result.types.filter(t=>t.own).length,near);
   assert.equal(Object.keys(result.assign).length,lots.length,'evicted rows still get assignments');
   for(const {rows}of groups)for(const row of rows){
@@ -660,7 +660,7 @@ regression('all templates and four kits stay homogeneous under High and Low caps
   assert.deepEqual(result,houseTypes([...lots].reverse(),{...options,tier,near,distance:r=>order.get(r.id)}));
  }
 });
-regression('template-pair clustering merges different fit deltas',()=>{
+regression('template clustering preserves High deltas on Low',()=>{
   const range=.9*T.axisLimit(templateA,'x')*templateA.frontage_ft;
   const depthRange=.9*T.axisLimit(templateA,'y')*templateA.depth_ft;
  const lots=Array.from({length:12},(_,i)=>templateLot('delta-'+i,
@@ -668,9 +668,9 @@ regression('template-pair clustering merges different fit deltas',()=>{
  const groups=[];globalThis.observeTypeRows=(rows,own)=>groups.push({rows,own});let result;
  try{result=houseTypes(lots,{...templateOptions,tier:'low'});}
  finally{delete globalThis.observeTypeRows;}
- assert.equal(groups.length,result.types.length);assert.equal(result.types.length,8);
+ assert.equal(groups.length,result.types.length);assert.deepEqual(result,houseTypes(lots,{...templateOptions,tier:'high'}));
  assert.equal(result.template_lots,12);assert.equal(result.fallback_lots,0);
- assert.ok(groups.some(({rows})=>new Set(rows.map(r=>JSON.stringify(r.spec.delta))).size>1),'different deltas reach the template-pair merge');
+ assert.ok(result.types.length>8,'Low keeps the same traced types as High');
  for(const {rows}of groups)assert.ok(rows.every(r=>r.spec.template===templateA.id));
  assert.deepEqual(result,houseTypes([...lots].reverse(),{...templateOptions,tier:'low'}));
 });
@@ -1007,7 +1007,7 @@ const urls=[];const bad=await loadKits(async url=>{urls.push(url.href);if(url.pa
 assert.deepEqual([...bad.kits.keys()],['second','first']);assert.equal(bad.problems.length,1);assert.ok(urls.every(u=>u.startsWith(file('static/twin/neighbourhood/kits/'))));
 const records=input.fixtures.plan.records,opts={kits,mix,seed:39,near:8,distance:r=>r.id===records.at(-1).id?-100:Math.hypot(...r.local.origin)};
 for(const tier of ['high','low']){
- const a=houseTypes(records,{...opts,tier});assert.deepEqual(a,houseTypes([...records].reverse(),{...opts,tier}));assert.ok(a.types.length<=(tier==='high'?16:8));
+ const a=houseTypes(records,{...opts,tier});assert.deepEqual(a,houseTypes([...records].reverse(),{...opts,tier}));assert.ok(a.types.length<=16);
  if(tier==='high'){assert.equal(a.types.filter(t=>t.own).length,8);assert.ok(a.types.some(t=>t.own&&t.record.id===records.at(-1).id));}
  const taken=new Set();for(const f of Object.values(a.assign)){const key=JSON.stringify([f.type,f.palette]);assert.ok(!taken.has(key));taken.add(key);assert.ok(f.scale.every(s=>s>=.9&&s<=1.1));}
  for(const t of a.types)plans.push(typePlan(t));
@@ -1063,7 +1063,7 @@ for(const kind of ['stoop','shed','full_width','wrap','portico'])for(const place
 }
 const expanded=new Map(Array.from({length:20},(_,i)=>{const id='future_'+i;return [id,{...structuredClone(kits.get('ranch')),id}];}));
 const dense=Array.from({length:60},(_,i)=>({...structuredClone(records[i%records.length]),id:'future-lot-'+i}));
-for(const tier of ['high','low']){const types=houseTypes(dense,{kits:expanded,mix:defaultMix(expanded),tier,near:12}).types;assert.ok(types.length<=(tier==='high'?16:8));assert.equal(types.filter(t=>t.own).length,tier==='high'?12:0);}
+for(const tier of ['high','low']){const types=houseTypes(dense,{kits:expanded,mix:defaultMix(expanded),tier,near:12}).types;assert.ok(types.length<=16);assert.equal(types.filter(t=>t.own).length,12);}
 // Exact rotated and mirrored L fitting, retaining the street-facing side.
 const L=structuredClone(records[0]);L.id='L';L.front=0;L.outline=[[0,0],[40,0],[40,12],[16,12],[16,30],[0,30]];
 const lt=houseTypes([L],{kits,mix,near:1}).types;
