@@ -365,3 +365,26 @@ Replaces piece 7 and the **Plants** section of revision 3, and moves them ahead 
 **Checks.** Placement (nothing on roads, houses, water or the lot; same map gives the same woods), draw and triangle budgets, both seasons' pictures present, household yard output unchanged, and Chrome captures of the views above on demo data.
 
 **New order.** Woods, front yards, the remaining library houses (Tudor, bungalow, farmhouse, foursquare, then the rest), birds, editing neighbours in the editor, then houses from photos.
+
+## Revision 9 (owner, 2026-12-28): every house uses a traced plan
+
+Short version with the numbers: `twin-neighbourhood-light-houses-approval.md`. Replaces the plain shells for every lot that can take a plan, and the reducer levels of revision 3.
+
+**Two levels.** Full street bake within 100 ft of the lot edge, at most 12, as now. Light everywhere else inside the drawn radius. No middle level: the Library reducer's 1% version kept 7,400 to 11,200 triangles and opened windows and walls.
+
+**Light house, made offline** by a tool from two High bakes of the authored plan, with and without openings:
+1. Walls, storey bands and gable fills come from the bake without openings. Roofs, foundations, trim and porches come from the full bake. Battens and standing seam ribs are dropped.
+2. Coplanar triangles are joined into outlines and cut again. Walls take UVs in feet from station and height.
+3. Faces no outside direction can reach are dropped (rays from sample points on each triangle).
+4. Each opening becomes flat rectangles .045 m out from the nearest visible wall: glass, casing, sash bars, door, garage door with section lines, shutters. Glass keeps its window id, so lit windows still work.
+5. Boxes replace small solid parts. Every third picket stays, three times as wide.
+
+**Files.** One compact binary per template with its slots, window ids and optional record groups, plus a hash of the plan. A test fails when a plan changes and its light file does not. Loading applies `stretchPoints` to the vertices, prunes unrolled optional groups and feeds the existing batches, so materials, tints, mirroring and window glow are shared with the full houses.
+
+**Every lot gets a plan.** Style roll as now. If no plan in that style fits, roll again among the styles in the mix that fit, then among all styles. If still none, the closest plan scaled down by at most 20%. Below that the plain shell stays. Houses never grow past their map outline by more than today's rules allow.
+
+**Types.** The cap of 16 applies to full types only. Light types are shared by template and stretch.
+
+**Budgets.** High 450k triangles and 30 draws for the whole neighbourhood; finishes still fold together when draws run out. Adding a type to the batches must stay under the existing step limit.
+
+**Pieces.** 1: High and Medium. 2: Low and Baked, one vertex-coloured batch and one glass batch, after its own look check.

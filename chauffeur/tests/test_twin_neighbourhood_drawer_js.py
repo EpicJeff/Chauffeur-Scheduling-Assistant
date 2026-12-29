@@ -48,6 +48,8 @@ drawer.applyStyle(reply);drawer.applyStyle(reply);assert.equal(textWrites,0,'unc
 click(node('mix-edit'));await new Promise(r=>setTimeout(r,0));
 assert.equal(node('mix-summary').textContent,'Ranch 70% \u00b7 Colonial 30% (your mix)');
 assert.equal(node('mix-rows').children.length,2);assert.match(node('mix-rows').textContent,/1900-2000/);
+assert.equal(node('mix-rows').children[0].querySelector('span').textContent,'Colonial (1900-2000) \u00b7 No houses yet, borrows from other styles');
+assert.equal(node('mix-add').children[1].textContent,'Bungalow \u00b7 No houses yet, borrows from other styles');
 const image=node('mix-rows').querySelector('img');assert.match(image.src,/kits\/thumbs\/colonial.webp$/);fire(image,'error');assert.equal(image.hidden,true);
 const percent=node('mix-rows').querySelector('input');assert.equal(percent.type,'number');assert.equal(percent.min,'1');assert.equal(percent.max,'100');assert.equal(percent.step,'1');
 percent.value='25';fire(percent,'input');

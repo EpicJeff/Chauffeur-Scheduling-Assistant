@@ -47,6 +47,16 @@ const test = (name, fn) => { try { fn(); console.log('ok', name); } catch (e) { 
 const area = p => Math.abs(p.reduce((n,a,i)=>{const b=p[(i+1)%p.length];return n+a[0]*b[1]-a[1]*b[0];},0)/2);
 const S = input.shapes, T = input.templates;
 
+test('shrinking uses separate footprint axes and the existing tolerance',()=>{
+ const template=T.rect,size=[template.frontage_ft,template.depth_ft];
+ const minimum=size.map((v,i)=>v*(1-t.axisLimit(template,i?'y':'x'))*.9);
+ const rect=(x,y)=>[[-x/2,-y/2],[x/2,-y/2],[x/2,y/2],[-x/2,y/2]];
+ const pick=t.pickShrunkTemplate([template],rect(minimum[0]*.8,minimum[1]),'');
+ assert.ok(pick);assert.ok(Math.abs(pick.scale[0]-.8)<1e-9);assert.equal(pick.scale[1],1);
+ assert.equal(t.pickShrunkTemplate([template],rect(minimum[0]*.799,minimum[1]),''),null);
+ assert.deepEqual(t.pickShrunkTemplate([template],S.rect,'').scale,[1,1]);
+});
+
 test('outline classes', () => {
   assert.equal(t.outlineClass(S.rect), 'rectangle');
   assert.equal(t.outlineClass(S.ell), 'L');

@@ -164,6 +164,7 @@ export function extractExterior(twin, plan, tier) {
             (slot==='glass'||part==='window_frame'||part==='casing');
           if(!structural&&!foundationStair&&!closesGable&&Math.max(size.x,size.y,size.z)<.3-1e-7){geometry.dispose();continue;}
           geometry.userData.partKind=kind;
+          geometry.userData.pieceId=range.kind==='opening'?`${range.buildingId}:${openingId}`:undefined;
           geometry.userData.openingId=slot==='glass'&&windows.has(openingId)?openingId:undefined;
           const id=material?.userData.materialId||material?.userData.bakeMaterialId||role;
           if(tracedStreet&&['wall_skin','storey_rim'].includes(kind)&&/^lap_siding_/.test(id))alignLapCourses(geometry);
@@ -201,7 +202,7 @@ export function extractExterior(twin, plan, tier) {
           result[slot]=mergeVertices(merged,lap?1e-6:1e-4);
           result[slot].userData.slot=parts[0].userData.slot;
           let start=0;
-          result[slot].userData.partRanges=parts.map(g=>{const count=g.attributes.position.count;const range={kind:g.userData.partKind,openingId:g.userData.openingId,start,count};start+=count;return range;});
+          result[slot].userData.partRanges=parts.map(g=>{const count=g.attributes.position.count;const range={kind:g.userData.partKind,openingId:g.userData.openingId,pieceId:g.userData.pieceId,start,count};start+=count;return range;});
         }finally{merged.dispose();}
       }
       return result;

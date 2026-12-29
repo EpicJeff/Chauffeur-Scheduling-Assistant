@@ -338,3 +338,18 @@ Front trees from the same looks, foundation shrubs as models near and cards beyo
 
 ### Task 61: birds (Codex)
 As first designed, after the library houses.
+
+## Revision 9 (owner, 2026-12-28): every house uses a traced plan
+
+Design: revision 9 of `twin-neighbourhood.md`, approved by the owner in the chat. Task 65 is done as the tasks below. Contract, written first: `static/twin/neighbourhood/light.js` (file format, loader, `lightBake`) and `tests/test_twin_neighbourhood_light_js.py`.
+
+No plan has optional record groups today, so the files carry none and the tool refuses a plan that has them.
+
+### Task 65: the light house tool and its 39 files (Codex)
+`tools/neighbourhood_light.py` (with its builder in `tools/neighbourhood_light_builder.mjs`) writes `static/twin/neighbourhood/light/<id>.bin`. `tests/test_twin_neighbourhood_light_files_js.py` fails on a missing, stale or extra file, an unplaced opening, a hole in a wall or a budget overrun. Fixes the unplaced windows, the strip at `transitional_a`'s garage hip, the sliding door bar and the houses that keep too many wall triangles.
+
+### Task 66: every lot gets a plan, light beyond the nearest (Codex, then manager)
+`types.js`: borrow order (own style, the mix, any style), then the closest plan shrunk to 80% at most; the type cap applies to volume types only. `view.js`: full bakes for the nearest 12 within 100 ft, light files for every other traced lot, plain shells for the rest; front yards follow the new houses. `drawer.js`: styles without plans say so. Then the manager: the white specks, captures, frame time on a quiet PC, bump, capabilities, review, `land --piece "Every house on the street is a real house"`.
+
+### Task 67: Low and Baked (look check first)
+One vertex-coloured batch and one glass batch from the same files. The owner sees pictures before it is built.

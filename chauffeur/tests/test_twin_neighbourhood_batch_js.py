@@ -9,6 +9,31 @@ const THREE=await import('three');
 const {createTypeBatches,textureUnits,materialAliases}=await import(file('static/twin/neighbourhood/batch.js'));
 const {tint}=await import(file('static/twin/neighbourhood/houses.js'));
 
+// A hundred houses, with several pieces folded into one finish, exceed the
+// initial instance capacity. Exercise the yielding API as well as sync add.
+{
+ const rows=Object.fromEntries(Array.from({length:120},(_,i)=>['many-'+i,{type:'many',position:[i*60,0],rotation:.4,scale:[.8,.86],mirror:!!(i%2),palette:{wall:'#aabbcc'}}]));
+ const material=new THREE.MeshStandardMaterial(),sources={a:new THREE.BoxGeometry(),b:new THREE.BoxGeometry()},slots={a:{slot:'cladding',id:'brick'},b:{slot:'cladding',id:'brick'}};
+ const b=createTypeBatches({assign:rows,records:Object.keys(rows).map(id=>({id,outline:[[0,0],[1,0],[1,1]]})),height:()=>0,materialFor:()=>({material})});
+ let disposals=0,slices=0,next;const steps=b.addSteps({id:'many'},{source:sources,slots,dispose(){disposals++;Object.values(sources).forEach(g=>g.dispose());}},{hidden:true});
+ do{next=steps.next();slices++;for(const m of b.meshes)for(const i of m.userData.instances)assert.equal(m.getVisibleAt(i.id),false,'unfinished type hidden at every yield');}while(!next.done);
+ b.show('many');for(const m of b.meshes)for(const i of m.userData.instances)assert.equal(m.getVisibleAt(i.id),true);
+ assert.equal(next.value.length,120);assert.ok(slices>20);assert.equal(b.meshes.length,1);assert.equal(b.meshes[0].instanceCount,240);
+ assert.ok(b.meshes[0].maxInstanceCount>=240);b.dispose();assert.equal(disposals,1);material.dispose();
+}
+// Aborted and throwing additions roll back hidden instances in existing batches.
+for(const throws of [false,true]){
+ const row={type:'failed',position:[0,0],rotation:0,scale:[1,1],mirror:false,palette:{wall:'#aabbcc'}};
+ const material=new THREE.MeshStandardMaterial(),g=new THREE.BoxGeometry();let disposals=0;
+ const b=createTypeBatches({assign:{a:row},records:[{id:'a',outline:[[0,0],[1,0],[1,1]]}],height:()=>0,
+  materialFor:(_,d)=>{if(d.id==='bad')throw Error('invented add failure');return {material};}});
+ const steps=b.addSteps({id:'failed'},{source:{a:g,b:g},slots:{a:{slot:'cladding',id:'ok'},b:{slot:'roof',id:'bad'}},dispose(){disposals++;g.dispose();}},{hidden:true});
+ assert.equal(steps.next().done,false);
+ for(const m of b.meshes)for(const i of m.userData.instances)assert.equal(m.getVisibleAt(i.id),false);
+ if(throws)assert.throws(()=>{while(!steps.next().done){}},/invented add failure/);else steps.return();
+ for(const m of b.meshes){assert.equal(m.userData.instances.length,0);assert.equal(m.userData.triangles,0);}
+ b.dispose();b.dispose();assert.equal(disposals,1);material.dispose();
+}
 // Detailed, unmapped finishes use the requested linear colour, including
 // a pending map and the flat fallback after a failed texture load.
 for(const [id,slot,finish] of [['board_and_batten','cladding','#26384f'],['painted_trim','door','#303536']]){
@@ -25,6 +50,42 @@ for(const [id,slot,finish] of [['board_and_batten','cladding','#26384f'],['paint
   assert.equal(b.meshes.length,draws);assert.equal(textureUnits(material),3);
  }
  b.dispose();material.dispose();
+}
+
+// Folding changes the shared finish, while each original piece keeps its
+// palette role, accent and natural-floor rule (including late map updates).
+for(const direction of ['none','painted_trim','concrete_floor_02']){
+ const aliases=new Map();
+ if(direction!=='none')for(const slot of ['porch','foundation'])aliases.set(JSON.stringify([slot,direction]),direction==='painted_trim'?'concrete_floor_02':'painted_trim');
+ const row={type:'colours',position:[0,0],rotation:0,scale:[1,1],mirror:false,palette:{wall:'#aa2222',trim:'#f0f0f0'}};
+ const descriptors={posts:{slot:'porch',id:'painted_trim'},floor:{slot:'porch',id:'concrete_floor_02'},
+  natural:{slot:'porch',id:'concrete_floor_02',naturalFloor:true},accent:{slot:'porch',id:'painted_trim',accent:'#112244'},
+  concrete:{slot:'foundation',id:'painted_trim'},otherBase:{slot:'foundation',id:'concrete_floor_02'}};
+ for(const [key,d]of Object.entries(descriptors)){
+  const swatch='#8899aa',g=new THREE.BoxGeometry(),material=new THREE.MeshStandardMaterial({color:swatch}),map=new THREE.Texture();
+  let requested;
+  const b=createTypeBatches({assign:{colours:row},records:[{id:'colours',outline:[[0,0],[1,0],[1,1]]}],height:()=>0,aliases,
+   materialFor:(_,descriptor)=>{requested??=descriptor.id;return {material,colour:swatch,meanColor:'#aabbcc'};}});
+  b.add({id:'colours',accentJitter:0},{source:{[key]:g},slots:{[key]:d},dispose(){g.dispose();}});
+  assert.equal(requested,aliases.get(JSON.stringify([d.slot,d.id]))||d.id,direction+' material lookup');
+  for(const mapped of [false,true,false]){
+   material.map=mapped?map:null;material.color.set(mapped?'#ddeeff':swatch);material.dispatchEvent({type:'texturesattached'});
+   const rgb=b.meshes[0].getColorAt(0,new THREE.Color()).toArray();
+   const finish=(d.naturalFloor?'#aabbcc':null)||d.accent||(d.slot==='foundation'&&d.id==='painted_trim'?'#9d9991':key==='posts'?row.palette.trim:row.palette.wall);
+   const expected=d.naturalFloor&&!aliases.has(JSON.stringify([d.slot,d.id]))?[1,1,1]:d.accent?new THREE.Color(finish).toArray().map((v,i)=>v/(new THREE.Color(mapped?'#aabbcc':swatch).toArray()[i]*(mapped?material.color.toArray()[i]:1))):tint(finish,mapped?'#aabbcc':swatch,mapped,mapped?material.color.toArray():null,true);
+   assert.ok(rgb.every((v,i)=>Math.abs(v-expected[i])<1e-6),direction+' '+key+' mapped='+mapped);
+  }
+  b.dispose();map.dispose();material.dispose();
+ }
+}
+// Secondary slots collapse before either defining house finish is touched.
+{
+ const finishes=['cladding','roof','porch','foundation'].flatMap(slot=>['a','b','c'].map((id,i)=>({slot,id,count:i+1})));
+ for(let budget=12;budget>=4;budget--){
+  const aliases=materialAliases(finishes,budget);
+  if([...aliases.keys()].some(k=>['cladding','roof'].includes(JSON.parse(k)[0])))
+   for(const slot of ['porch','foundation'])assert.equal(new Set(['a','b','c'].map(id=>aliases.get(JSON.stringify([slot,id]))||id)).size,1);
+ }
 }
 const source={},slots={};
 for(const id of ['brick','plaster']){
@@ -97,7 +158,7 @@ for(const id of ['painted_trim','concrete_floor_02','lap_siding_smooth']){
  const [mesh]=batches.meshes;
  const check=mapped=>{
   for(const {house,id} of mesh.userData.instances){
-   const finish=mapped?assign[house].palette.wall:'#9d9991';
+   const finish='#9d9991';
    const expected=tint(finish,mapped?mean:swatch,mapped,mapped?material.color.toArray():null,true);
    assert.ok(mesh.getColorAt(id,new THREE.Color()).toArray().every((v,i)=>Math.abs(v-expected[i])<1e-6),'only flat painted foundations use neutral concrete');
   }

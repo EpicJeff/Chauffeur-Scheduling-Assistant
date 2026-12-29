@@ -1,5 +1,6 @@
+import { fitPoint } from './placement.js';
 import {houseFromKit, houseSpecProblems, outlineRects, kitForLot, kitColours, roll, WALL_FALLBACK, ROOF_FALLBACK} from './kit.js';
-import {pickTemplate, templateFootprint, stretchPoints, stretchPlan} from './templates.js';
+import {pickTemplate, pickShrunkTemplate, templateFootprint, stretchPoints, stretchPlan} from './templates.js';
 // Pure neighbour types. Feet throughout; fit.rotation is radians in the plan
 // XY frame (Three uses a positive Y rotation). Plans are centred on their
 // front-aligned bounding box, with the street in -Y. Mirror negates local X.
@@ -52,13 +53,14 @@ function fitTarget(outline) {
   return {outline, box:bounds(outline), triangles:triangles(outline), area:area(outline)};
 }
 
-function fitOrientation(target, type, rotation, mirror, best=null) {
+function fitOrientation(target, type, rotation, mirror, best=null, shrink=null) {
   const {outline:p,box}=target,q=type.record.outline,b=bounds(q);
+  const shrinkScale=shrink||[1,1];
   const initial=[clamp((box[2]-box[0])/(b[2]-b[0])),clamp((box[3]-box[1])/(b[3]-b[1]))];
   // Overlap of orthogonal outlines is piecewise bilinear between these
   // alignments. Own templates have already stretched their elastic zones.
   const flip=mirror?-1:1;
-  const candidates=axis=>type.own&&type.spec?.template?[1]:[...new Set([initial[axis],.9,1,1.1,
+  const candidates=axis=>shrink?[shrinkScale[axis]]:type.own&&type.spec?.template?[1]:[...new Set([initial[axis],.9,1,1.1,
     ...p.flatMap(v=>q.map(w=>v[axis]/(w[axis]*(axis===0?flip:1))))].filter(v=>Number.isFinite(v)&&v>=.9&&v<=1.1))];
   for(const sx of candidates(0))for(const sy of candidates(1)){
     const shape=q.map(([x,y])=>[x*sx*flip,y*sy]),ts=triangles(shape);
@@ -83,7 +85,7 @@ export function fitHouse(record, types) {
   return fitInFrame(fitTarget(f.outline),f.angle,types);
 }
 
-function garagePoint(type) {
+function localGaragePoint(type) {
   if(!type.spec.template){
     const garage=type.spec.garage;
     if(!garage)return null;
@@ -106,6 +108,8 @@ function garagePoint(type) {
   return [x/doors.length,y/doors.length];
 }
 
+export function garagePoint(type,fit=null){const point=localGaragePoint(type);return point&&fit?fitPoint(point,fit):point;}
+
 function overhang(target, footprint, {scale:[sx,sy],mirror}) {
   let furthest=0;
   for(const [x,y] of footprint){
@@ -123,16 +127,11 @@ function overhang(target, footprint, {scale:[sx,sy],mirror}) {
   return furthest;
 }
 
-function downhillFit(fit, type, target, origin, garage, height) {
+function downhillFit(fit, type, target, origin, garage, height, shrink=null) {
   if(!garage||Math.abs(garage[0])<=2)return fit;
-  const other=fitOrientation(target,type,fit.rotation,!fit.mirror);
+  const other=fitOrientation(target,type,fit.rotation,!fit.mirror,null,shrink);
   if(Math.abs(fit.error-other.error)>.05)return fit.error>other.error?other:fit;
-  const c=Math.cos(fit.rotation),s=Math.sin(fit.rotation),[ox,oy]=origin;
-  const sample=({scale,mirror})=>{
-    const x=garage[0]*scale[0]*(mirror?-1:1),y=garage[1]*scale[1];
-    // Batch rotates (x, height, -y) around Three's positive Y axis.
-    return height(ox+c*x-s*y,oy+s*x+c*y);
-  };
+  const sample=pose=>height(...fitPoint(garage,{...pose,rotation:fit.rotation,position:origin}));
   const current=sample(fit),alternate=sample(other);
   if(!Number.isFinite(current)||!Number.isFinite(alternate)||current-alternate<1)return fit;
   const footprint=type.record.outline;
@@ -208,7 +207,11 @@ function signature(r,s) {
 }
 const median=rows=>[...rows].sort((a,b)=>area(a.record.outline)-area(b.record.outline)||a.record.id.localeCompare(b.record.id))[Math.floor(rows.length/2)];
 
-export function houseTypes(records,{kits=new Map(),templates=new Map(),mix=[],tier='high',distance=null,seed=0,near=12,height=null}={}) {
+export function houseTypes(records,options){
+  const steps=houseTypeSteps(records,options);let next;do{next=steps.next();}while(!next.done);return next.value;
+}
+
+export function* houseTypeSteps(records,{kits=new Map(),templates=new Map(),mix=[],tier='high',distance=null,seed=0,near=12,height=null}={}) {
   const cap=tier==='low'?8:16;
   distance??=r=>Math.hypot(...frame(r).origin);
   let dropped_specs=0;
@@ -217,20 +220,37 @@ export function houseTypes(records,{kits=new Map(),templates=new Map(),mix=[],ti
   const samples=height?{sampledPoints}:{};
   if(!mix.length||!kits.size)return {types:[],assign:{},dropped_specs,template_lots,fallback_lots,...samples};
   const sampleHeight=(x,y)=>{sampledPoints.push([x,y]);return height(x,y);};
-  const rows=[...records].sort((a,b)=>a.id.localeCompare(b.id)).flatMap(original=>{
-    const f=frame(original),kit=kits.get(kitForLot(mix,`${seed}|${original.id}`));
+  function makeRow(original){
+    const f=frame(original);let kit=kits.get(kitForLot(mix,`${seed}|${original.id}`));
     if(!kit)return [];
-    const key=`${seed}|${original.id}`,list=templates.get(kit.id)||[],pick=list.length?pickTemplate(list,f.outline,key):null;
+    const key=`${seed}|${original.id}`,rolled=kit;
+    let list=templates.get(kit.id)||[],pick=list.length?pickTemplate(list,f.outline,key):null;
+    if(!pick&&tier!=='low'){
+      const choose=picker=>{
+        const can=id=>kits.has(id)&&picker(templates.get(id)||[],f.outline,key);
+        let candidates=mix.filter(e=>can(e.kit));
+        if(!candidates.length)candidates=[...kits.keys()].sort().filter(can).map(kit=>({kit,weight:1}));
+        if(!candidates.length)return false;
+        kit=kits.get(kitForLot(candidates,`${key}|fit`));list=templates.get(kit.id)||[];pick=picker(list,f.outline,key);return true;
+      };
+      if(!choose(pickTemplate)){
+        pick=pickShrunkTemplate(templates.get(rolled.id)||[],f.outline,key);
+        if(pick){kit=rolled;list=templates.get(kit.id);}
+        else choose(pickShrunkTemplate);
+      }
+    }
     if(pick){
       const template=list.find(t=>t.id===pick.id),outline=stretchPoints(templateFootprint(template),template,pick.delta);
       const spec={kit:kit.id,template:pick.id,delta:pick.delta,
         optional:template.optional.filter(o=>roll(`${key}|opt|${o.id}`)<o.chance).map(o=>o.id),colours:kitColours(kit,key)};
-      return [{original,record:{...copy(original),outline},spec,template,kind:outlineKind(outline)}];
+      return [{original,record:{...copy(original),outline},spec,template,shrink:pick.scale,borrowed:kit.id!==rolled.id,kind:outlineKind(outline)}];
     }
     const spec=houseFromKit(kit,f.outline,`${seed}|${original.id}`);
     if(spec&&houseSpecProblems(spec).length){dropped_specs++;return [];}
     return spec?[{original,record:{...copy(original),outline:f.outline},spec,kind:outlineKind(f.outline)}]:[];
-  });
+  }
+  const rows=[];
+  for(const original of [...records].sort((a,b)=>a.id.localeCompare(b.id))){rows.push(...makeRow(original));yield;}
   // Preserve individual near houses even as more kits join the library.
   // Shared clusters merge only within one kit and template (undefined = volume).
   const nearest=tier==='low'?[]:[...rows].sort((a,b)=>distance(a.original)-distance(b.original)||a.record.id.localeCompare(b.record.id))
@@ -238,7 +258,10 @@ export function houseTypes(records,{kits=new Map(),templates=new Map(),mix=[],ti
   const own=new Set(nearest.map(r=>r.record.id)),groups=new Map();
   for(const row of rows.filter(r=>!own.has(r.record.id))){const key=JSON.stringify(signature(row.record,row.spec));if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}
   const clusters=[...groups.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([,v])=>v);
-  while(clusters.length>cap-nearest.length){
+  const templateClusters=tier==='low'?[]:clusters.filter(g=>g[0].spec.template);
+  if(tier!=='low')for(let i=clusters.length-1;i>=0;i--)if(clusters[i][0].spec.template)clusters.splice(i,1);
+  const volumeOwn=nearest.filter(r=>!r.spec.template).length;
+  while(clusters.length>cap-(tier==='low'?nearest.length:volumeOwn)){
     let pair=null,best=Infinity;
     for(let i=0;i<clusters.length;i++)for(let j=0;j<i;j++){
       const a=median(clusters[i]),b=median(clusters[j]);
@@ -257,6 +280,7 @@ export function houseTypes(records,{kits=new Map(),templates=new Map(),mix=[],ti
       clusters.splice(victim,1);
     }
   }
+  clusters.push(...templateClusters);
   const make=(group,own)=>{const row=median(group),type={id:(own?'own:':'type:')+row.record.id,
     key:JSON.stringify([signature(row.record,row.spec),row.spec]),own,record:row.record,spec:row.spec};
     if(row.template){
@@ -267,12 +291,22 @@ export function houseTypes(records,{kits=new Map(),templates=new Map(),mix=[],ti
   const types=[...nearest.map(r=>make([r],true)),...clusters.map(rs=>make(rs,false))],assign={},used=new Map(),typeById=new Map(types.map(t=>[t.id,t]));
   const garages=new Map();
   for(const row of rows){
+    yield;
     const candidates=own.has(row.record.id)?types.filter(t=>t.own&&t.record.id===row.record.id)
       :types.filter(t=>!t.own&&t.spec.kit===row.spec.kit);
+    if(tier!=='low'&&row.spec.template&&!own.has(row.record.id)){
+      const signatureKey=JSON.stringify(signature(row.record,row.spec));
+      candidates.splice(0,candidates.length,...types.filter(t=>!t.own&&JSON.stringify(signature(t.record,t.spec))===signatureKey));
+    }
     const matching=candidates.filter(t=>t.spec.template===row.spec.template);
     const sameClass=candidates.filter(t=>!!t.spec.template===!!row.spec.template);
     const f=frame(row.original),target=fitTarget(f.outline);
     let fit=fitInFrame(target,f.angle,matching.length?matching:sameClass.length?sameClass:candidates.length?candidates:types.filter(t=>!t.own));if(!fit)continue;
+    if(row.shrink){
+      const type=typeById.get(fit.type);
+      fit=fitOrientation(target,type,f.angle,false,null,row.shrink);
+      fit=fitOrientation(target,type,f.angle,true,fit,row.shrink);
+    }
     if(height){
       const type=typeById.get(fit.type);
       if(!garages.has(type)){
@@ -281,13 +315,13 @@ export function houseTypes(records,{kits=new Map(),templates=new Map(),mix=[],ti
         catch { /* The outline fit still works without a garage point. */ }
         garages.set(type,point);
       }
-      fit=downhillFit(fit,type,target,f.origin,garages.get(type),sampleHeight);
+      fit=downhillFit(fit,type,target,f.origin,garages.get(type),sampleHeight,row.shrink);
     }
     const colors=palette(row.original,row.spec);
     const taken=used.get(fit.type)||new Set(),base=parseInt(colors.wall.slice(1),16);let nonce=0;
     while(taken.has(JSON.stringify(colors)))colors.wall='#'+((base+(++nonce))&0xffffff).toString(16).padStart(6,'0');
     taken.add(JSON.stringify(colors));used.set(fit.type,taken);
-    assign[row.record.id]={...fit,position:f.origin,palette:colors};
+    assign[row.record.id]={...fit,position:f.origin,palette:colors,...(row.borrowed?{borrowed:true}:{}),...(row.shrink?{shrunk:true}:{})};
     // Lot counters describe the assigned type, including fits after eviction.
     if(typeById.get(fit.type).spec.template)template_lots++;else fallback_lots++;
   }

@@ -1561,8 +1561,8 @@
             "kind": "window",
             "at": 6,
             "width": 2.5,
-            "sill": 5,
-            "head": 8,
+            "sill": 4.3,
+            "head": 7.3,
             "split": "double_hung",
             "wall": "upper-w0"
           },
@@ -1571,8 +1571,8 @@
             "kind": "window",
             "at": 9.5,
             "width": 2.5,
-            "sill": 5,
-            "head": 8,
+            "sill": 4.3,
+            "head": 7.3,
             "split": "double_hung",
             "wall": "upper-w0"
           },
@@ -1654,8 +1654,8 @@
           {
             "kind": "window",
             "width": 2.5,
-            "sill": 5,
-            "head": 8,
+            "sill": 4.3,
+            "head": 7.3,
             "split": "double_hung",
             "at": 9,
             "id": "derived-upper-w3-1",
@@ -1665,8 +1665,8 @@
           {
             "kind": "window",
             "width": 2.5,
-            "sill": 5,
-            "head": 8,
+            "sill": 4.3,
+            "head": 7.3,
             "split": "double_hung",
             "at": 7,
             "id": "derived-upper-w9-1",
@@ -2044,7 +2044,7 @@
       }
     }
   },
-  "size": 15603,
+  "size": 15619,
   "state": {
     "place": {
       "buildings": [

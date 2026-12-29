@@ -671,7 +671,7 @@ function batchGhost(root, objects, material, edgeMaterial) {
 
 // A panel keeps the wall's mitred cross-section, clipped at opening edges.
 // Its top is linear between roof samples, just like the legacy extrusion.
-function footprintPanel(footprint, a, c, lo, ta, tc, roofCaps = null) {
+function footprintPanelRings(footprint, a, c, lo, ta, tc, roofCaps) {
   const height = ([x]) => ta + (tc - ta) * (x - a) / (c - a);
   let poly = footprint;
   for (const distance of [p => p[0] - a, p => c - p[0], p => height(p) - lo]) {
@@ -686,7 +686,10 @@ function footprintPanel(footprint, a, c, lo, ta, tc, roofCaps = null) {
     }
     poly = clipped;
   }
-  if (poly.length < 3) return [];
+  return poly.length < 3 ? [] : roofCaps?.(poly, height) ?? [{ring:poly, ceiling:height}];
+}
+
+function footprintPanel(footprint, a, c, lo, ta, tc, roofCaps = null, ends = null, rings = null) {
   const parts = { body: [], left: [], right: [] };
   const emit = (part, ...points) => parts[part].push(...points.flat());
   const bottom = p => [p[0], lo, p[1]];
@@ -695,12 +698,20 @@ function footprintPanel(footprint, a, c, lo, ta, tc, roofCaps = null) {
     const q = footprint[edge], r = footprint[(edge + 1) % 4];
     return Math.abs((p[0] - q[0]) * (r[1] - q[1]) - (p[1] - q[1]) * (r[0] - q[0])) < 1e-6;
   };
-  for (const {ring, ceiling} of roofCaps?.(poly, height) ?? [{ring:poly, ceiling:height}]) {
+  for (const {ring, ceiling} of rings ?? footprintPanelRings(footprint, a, c, lo, ta, tc, roofCaps)) {
     const top = p => [p[0], Math.max(lo, ceiling(p)), p[1]];
     for (let i = 0; i < ring.length; i++) {
       const p = ring[i], q = ring[(i + 1) % ring.length];
       const side = onEdge(p, 0) && onEdge(q, 0) ? 'left' : onEdge(p, 2) && onEdge(q, 2) ? 'right' : 'body';
-      emit(side, bottom(q), bottom(p), top(p), bottom(q), top(p), top(q));
+      // Only a newly cut cross-section is shared with the next panel.
+      // The authored mitres (edges 1 and 3) remain closed.
+      const at = Math.abs(p[0] - q[0]) < 1e-8 &&
+        ![1, 3].some(edge => onEdge(p, edge) && onEdge(q, edge))
+        ? (Math.abs(p[0] - a) < 1e-8 ? 0 : Math.abs(p[0] - c) < 1e-8 ? 1 : null) : null;
+      if (ends && at !== null) {
+        for (const poly of exposedPanelEnd([bottom(q), bottom(p), top(p), top(q)], ends[at]))
+          for (let j = 1; j + 1 < poly.length; j++) emit(side, poly[0], poly[j], poly[j + 1]);
+      } else emit(side, bottom(q), bottom(p), top(p), bottom(q), top(p), top(q));
     }
     for (const indices of THREE.ShapeUtils.triangulateShape(ring.map(p => new THREE.Vector2(...p)), [])) {
       const [p, q, r] = indices.map(i => ring[i]);
@@ -718,6 +729,85 @@ function footprintPanel(footprint, a, c, lo, ta, tc, roofCaps = null) {
     geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     return [side, geometry];
   });
+}
+
+// Subtract a neighbour's fitted vertical intervals before making any end
+// triangles. All polygons are in the same local x/depth frame. Clipping at
+// ceiling crossings also preserves a partly exposed step or opening jamb.
+function exposedPanelEnd(quad, bands = []) {
+  let pieces = [quad];
+  const half = (poly, distance, sign) => {
+    const out = [];
+    for (let i = 0; i < poly.length; i++) {
+      const p = poly[i], q = poly[(i + 1) % poly.length], dp = sign * distance(p), dq = sign * distance(q);
+      if (dp >= -1e-9) out.push(p);
+      if ((dp < -1e-9) !== (dq < -1e-9)) {
+        const t = dp / (dp - dq); out.push(p.map((v, k) => v + t * (q[k] - v)));
+      }
+    }
+    return out;
+  };
+  for (const {lo, z0, z1, top} of bands) {
+    pieces = pieces.flatMap(poly => {
+      let rest = poly; const outside = [];
+      for (const distance of [p => p[2] - z0, p => z1 - p[2], p => p[1] - lo, p => top(p[2]) - p[1]]) {
+        // A coincident edge has no exposed area; do not duplicate it.
+        if (rest.every(p => distance(p) >= -1e-9)) continue;
+        if (rest.every(p => distance(p) <= 1e-9)) { outside.push(rest); rest = []; break; }
+        const part = half(rest, distance, -1);
+        if (part.length >= 3) outside.push(part);
+        rest = half(rest, distance, 1);
+        if (rest.length < 3) break;
+      }
+      return outside;
+    });
+    if (!pieces.length) break;
+  }
+  return pieces;
+}
+
+// Cross-section of the actual roof-fitted rings, evaluated from that panel's
+// side of the cut (not the height function's default side at a discontinuity).
+function panelEndBands(panel, u) {
+  return panel.intervals.flatMap(({lo, rings}) => rings.flatMap(({ring, ceiling}) => {
+    const depths = [];
+    for (let i = 0; i < ring.length; i++) {
+      const p = ring[i], q = ring[(i + 1) % ring.length];
+      if (Math.abs(p[0] - u) < 1e-7) depths.push(p[1]);
+      if ((p[0] < u) !== (q[0] < u)) depths.push(p[1] + (q[1] - p[1]) * (u - p[0]) / (q[0] - p[0]));
+    }
+    if (depths.length < 2) return [];
+    const z0 = Math.min(...depths), z1 = Math.max(...depths);
+    return z1 - z0 < 1e-8 ? [] : [{lo, z0, z1, top:z => Math.max(lo, ceiling([u, z]))}];
+  }));
+}
+
+// The un-bevelled legacy extrusion, with its original lid triangulation and
+// UV projection. Interior end quads are emitted only for their exposed area.
+function streetPanelExtrusion(a, c, lo, ta, tc, thickness, ends) {
+  const contour = [[a,lo],[c,lo],[c,Math.max(lo,tc)],[a,Math.max(lo,ta)]].map(p => new THREE.Vector2(...p));
+  if (!THREE.ShapeUtils.isClockWise(contour)) contour.reverse();
+  const positions = [], uv = [];
+  const emit = (points, getUV) => { for (const p of points) { positions.push(...p); uv.push(...getUV(p)); } };
+  const at = (i, z) => [contour[i].x, contour[i].y, z];
+  const faces = THREE.ShapeUtils.triangulateShape(contour, []);
+  for (const face of faces) emit([...face].reverse().map(i => at(i,0)), p => [p[0],p[1]]);
+  for (const face of faces) emit(face.map(i => at(i,thickness)), p => [p[0],p[1]]);
+  for (let i = contour.length - 1; i >= 0; i--) {
+    const j = (i + contour.length - 1) % contour.length;
+    const quad = [at(i,0),at(j,0),at(j,thickness),at(i,thickness)];
+    const end = Math.abs(contour[i].x - contour[j].x) < 1e-8 ? (Math.abs(contour[i].x-a)<1e-8?0:1) : null;
+    const getUV = Math.abs(contour[i].y - contour[j].y) < Math.abs(contour[i].x - contour[j].x)
+      ? p => [p[0],1-p[2]] : p => [p[1],1-p[2]];
+    if (end !== null && ends[end]?.length) {
+      for (const poly of exposedPanelEnd(quad,ends[end]))
+        for(let k=1;k+1<poly.length;k++) emit([poly[0],poly[k],poly[k+1]],getUV);
+    } else emit([quad[0],quad[1],quad[3],quad[1],quad[2],quad[3]],getUV);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+  geometry.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+  geometry.computeVertexNormals(); return geometry;
 }
 
 // Building inputs: the complete building record (including levels, walls/joints,
@@ -2851,6 +2941,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         for (const j of vertices) if (Math.abs(p.getY(j) - expected(j)) < 1e-5) p.setY(j, p.getY(j) + (atSlab ? 0.11 : -0.11));
         geo.computeVertexNormals();
       };
+      const omitPanelEnds = tracedStreet && !role && !profile.cutaway;
+      const panels = [];
       for (let i = 0; i < cuts.length - 1; i++) {
         const a = cuts[i], c = cuts[i + 1], mid = (a + c) / 2;
         if (c - a < 0.0001) continue;
@@ -2859,21 +2951,40 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         holes.filter(h => mid > h.u0 && mid < h.u1).forEach(h => {
           intervals = intervals.flatMap(([lo, hi]) => [[lo, Math.min(hi, h.v0)], [Math.max(lo, h.v1), hi]].filter(([p, q]) => q > p));
         });
+        const collected = [];
         for (const [lo, hi] of intervals) {
           // Evaluate from this interval's side of a roof/floor boundary. A
           // single shared height at a step would interpolate siding across it.
           const ta = Math.min(hi, top(a, mid)), tc = Math.min(hi, top(c, mid));
           if (ta <= lo && tc <= lo) continue;
           if (solid) solid.spans.push([a, c, lo, ta, tc]);
+          collected.push({lo, hi, ta, tc});
+        }
+        panels.push({a, c, mid, intervals:collected});
+      }
+      // Neighbours are the emitted panels, including across skipped <.0001 ft
+      // slivers. Cache their roof-fitted rings once for both construction and
+      // cross-section coverage; no searching generated meshes is necessary.
+      if (omitPanelEnds) for (const p of panels) for (const v of p.intervals) {
+        const footprint = profile.footprint || [[start,0],[end,0],[end,thickness],[start,thickness]];
+        v.rings = footprintPanelRings(footprint, p.a, p.c, v.lo, v.ta, v.tc,
+          profile.footprint && !Number.isFinite(v.hi) ? roofCaps : null);
+      }
+      for (let i = 0; i < panels.length; i++) {
+        const {a,c,mid,intervals} = panels[i];
+        const ends = omitPanelEnds ? [i ? panelEndBands(panels[i-1], panels[i-1].c) : [],
+          i+1 < panels.length ? panelEndBands(panels[i+1], panels[i+1].a) : []] : null;
+        for (const {lo,hi,ta,tc,rings} of intervals) {
           if (profile.footprint && !role) {
-            for (const [side, geo] of footprintPanel(profile.footprint, a, c, lo, ta, tc, Number.isFinite(hi) ? null : roofCaps)) {
+            for (const [side, geo] of footprintPanel(profile.footprint, a, c, lo, ta, tc, Number.isFinite(hi) ? null : roofCaps, ends, rings)) {
               separateRoofContact(geo, a, c, top(a, mid), top(c, mid), 0, true);
               panel(geo, profile.materials[side] || wallMat, profile.refs?.[side], side);
             }
             continue;
           }
           const shape = new THREE.Shape([[a, lo], [c, lo], [c, Math.max(lo, tc)], [a, Math.max(lo, ta)]].map(p => new THREE.Vector2(...p)));
-          const geo = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false, steps: 1 });
+          const geo = omitPanelEnds ? streetPanelExtrusion(a, c, lo, ta, tc, thickness, ends)
+            : new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false, steps: 1 });
           separateRoofContact(geo, a, c, top(a, mid), top(c, mid), offset - thickness / 2, true);
           geo.translate(0, 0, offset - thickness / 2);
           if (profile.materials && !role) {

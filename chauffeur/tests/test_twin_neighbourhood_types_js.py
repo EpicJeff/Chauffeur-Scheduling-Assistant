@@ -109,6 +109,49 @@ const suburban=kits.get('suburban_1990s'),templateMap=new Map([[suburban.id,[tem
 const templateOptions={kits,mix:[{kit:suburban.id,weight:1}],templates:templateMap,seed:39,near:0};
 const templateLot=(id,p=T.templateFootprint(templateA))=>({...structuredClone(input.fixtures.plan.records[0]),id,outline:structuredClone(p),front:0});
 
+const {createHash:parityHash}=await import('node:crypto');
+regression('own style is byte-identical to HEAD',()=>{
+ const r=templateLot('own-parity');
+ const result=houseTypes([r],{kits,templates:templateMap,mix:[{kit:suburban.id,weight:1}],seed:39});
+ assert.equal(parityHash('sha256').update(JSON.stringify(result)).digest('hex'),'42b83fe1c3b1fd251c1ce04df300e85d93ba8edc52fcc9e7e3cb9eafc02adeb3');
+});
+regression('borrow mix then any, deterministically, without template eviction',()=>{
+ const empty={...structuredClone(suburban),id:'empty',templates:[]},ks=new Map(kits);ks.set(empty.id,empty);
+ const lots=Array.from({length:120},(_,i)=>templateLot('borrow-'+i));
+ const options={...templateOptions,kits:ks,mix:[{kit:'empty',weight:1}],near:12};
+ const result=houseTypes(lots,options);
+ assert.equal(Object.keys(result.assign).length,120);assert.equal(result.template_lots,120);
+ assert.ok(result.types.every(t=>t.spec.kit===suburban.id&&t.spec.template===templateA.id));
+ assert.deepEqual(result,houseTypes([...lots].reverse(),options));
+ const mixed=houseTypes(lots,{...options,mix:[{kit:'empty',weight:.999999},{kit:suburban.id,weight:.000001}]});
+ assert.equal(mixed.template_lots,120);
+});
+regression('120 distinct template types are retained, 40 volume styles cap at 16',()=>{
+ const ks=new Map(),ts=new Map(),mix=[],lots=[];
+ for(let i=0;i<120;i++){const id='style-'+i,t={...structuredClone(templateA),id:'plan-'+i};ks.set(id,{...structuredClone(suburban),id});ts.set(id,[t]);mix.push({kit:id,weight:1});}
+ for(const [index,{kit}]of mix.entries()){
+  let id;for(let attempt=0;;attempt++){id=`many-${index}-${attempt}`;if(K.kitForLot(mix,`39|${id}`)===kit)break;}
+  lots.push(templateLot(id));
+ }
+ const options={kits:ks,templates:ts,mix,seed:39,near:0},result=houseTypes(lots,options);
+ assert.equal(result.types.length,120);assert.equal(result.template_lots,120);assert.equal(Object.keys(result.assign).length,120);
+ assert.deepEqual(result,houseTypes([...lots].reverse(),options));
+ const volumeMix=mix.slice(0,40),volumes=lots.slice(0,40).map(r=>({...r,outline:[[-26,-18],[26,-18],[26,18],[-26,18]]}));
+ const volume=houseTypes(volumes,{kits:ks,mix:volumeMix,seed:39,near:0});
+ assert.equal(Object.keys(volume.assign).length,40);assert.ok(volume.types.length<=16);assert.ok(volume.types.every(t=>!t.spec.template));
+});
+regression('shrink accepts .8 and rejects below; ordinary fit wins',()=>{
+ const size=[templateA.frontage_ft,templateA.depth_ft],minimum=size.map((v,i)=>v*(1-T.axisLimit(templateA,i?'y':'x'))*.9);
+ const rect=(sx,sy)=>[[-sx/2,-sy/2],[sx/2,-sy/2],[sx/2,sy/2],[-sx/2,sy/2]];
+ const pick=T.pickShrunkTemplate([templateA],rect(minimum[0]*.8,minimum[1]),'');
+ assert.ok(pick);assert.ok(Math.abs(pick.scale[0]-.8)<1e-9);assert.equal(pick.scale[1],1);
+ assert.equal(T.pickShrunkTemplate([templateA],rect(minimum[0]*.799,minimum[1]),''),null);
+ const lots=[templateLot('shrunk',rect(minimum[0]*.8,minimum[1]))];
+ const selected=houseTypes(lots,templateOptions),fit=selected.assign.shrunk;
+ assert.ok(Math.abs(fit.scale[0]-.8)<1e-9);assert.equal(fit.scale[1],1);
+ assert.equal(houseTypes([templateLot('normal')],templateOptions).assign.normal.scale[0],1);
+});
+
 const ranchTemplate=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/raised_ranch_b.json'));
 const ranchOptions={kits,mix:[{kit:'raised_ranch',weight:1}],templates:new Map([['raised_ranch',[ranchTemplate]]]),seed:39};
 const ranchFoot=T.templateFootprint(ranchTemplate);
@@ -587,7 +630,7 @@ regression('all templates and four kits stay homogeneous under High and Low caps
   try{result=houseTypes(lots,{...options,tier,near,distance:r=>order.get(r.id)});}
   finally{delete globalThis.observeTypeRows;}
   assert.equal(groups.length,result.types.length,'cluster hook observes every constructed type');
-  assert.equal(result.types.length,tier==='high'?16:8);
+  if(tier==='low')assert.equal(result.types.length,8);else assert.ok(result.types.filter(t=>!t.spec.template).length<=16,'volume-only cap');
   assert.equal(result.types.filter(t=>t.own).length,near);
   assert.equal(Object.keys(result.assign).length,lots.length,'evicted rows still get assignments');
   for(const {rows}of groups)for(const row of rows){

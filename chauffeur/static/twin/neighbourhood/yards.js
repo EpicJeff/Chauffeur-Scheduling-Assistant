@@ -1,3 +1,4 @@
+import {fitPoint} from './placement.js';
 // Map-foot yard placement. No renderer, DOM, storage or household planting state.
 import { typePlan } from './types.js';
 import { woodMix } from './plants.js';
@@ -43,8 +44,7 @@ function edge(a,b,outline){const length=Math.hypot(b[0]-a[0],b[1]-a[1]),u=[(b[0]
 // compose: (x,height,-y), scale/FT, rotate, translate. Building pose is baked first.
 export function yardTransform(p,fit={},building={}){
  const a=(building.rotation||0)*Math.PI/180,c=Math.cos(a),s=Math.sin(a),pos=building.position||[0,0];
- const x=(c*p[0]-s*p[1]+pos[0])*(fit.mirror?-1:1)*(fit.scale?.[0]??1),y=(s*p[0]+c*p[1]+pos[1])*(fit.scale?.[1]??1);
- const r=fit.rotation||0,cr=Math.cos(r),sr=Math.sin(r),o=fit.position||[0,0];return [o[0]+cr*x-sr*y,o[1]+sr*x+cr*y];
+ return fitPoint([c*p[0]-s*p[1]+pos[0],s*p[0]+c*p[1]+pos[1]],fit);
 }
 export function yardLayout(record,fit,type,building=null){
  const walls=[],solids=[],clearances=[],upperSolids=[];let front;

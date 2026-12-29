@@ -280,6 +280,28 @@ export function pickTemplate(templates, outline, key) {
   return pick;
 }
 
+// Shrink only the footprint, after exhausting ordinary fits in every style.
+// Keep the existing compression tolerance: scale just enough to reach it.
+export function pickShrunkTemplate(templates, outline, key) {
+  const [x0,y0,x1,y1]=bounds(outline),want=[x1-x0,y1-y0];
+  const fits=templates.flatMap(t=>{
+    const size=[t.frontage_ft,t.depth_ft],scale=size.map((s,i)=>Math.min(1,want[i]/(s*(1-axisLimit(t,i?'y':'x'))*.9)));
+    if(scale.some(s=>s<.8-EPS))return [];
+    const safe=scale.map(s=>Math.max(.8,s));
+    const pick=pickTemplate([t],outline.map(p=>p.map((v,i)=>v/safe[i])),key);
+    if(!pick)return [];
+    const need=size.map((v,i)=>(want[i]/safe[i]-v)/v),oversized=need.some((v,i)=>v < -axisLimit(t,i?'y':'x')-EPS);
+    return [{...pick,scale:safe,shrink:2-safe[0]-safe[1],rank:[pick.overflow*(oversized?2:1),pick.classMatch?0:1,Math.max(...need.map(Math.abs))+Math.abs(pick.areaError)]}];
+  });
+  fits.sort((a,b)=>{
+    if(Math.abs(a.shrink-b.shrink)>EPS)return a.shrink-b.shrink;
+    for(let i=0;i<3;i++)if(Math.abs(a.rank[i]-b.rank[i])>(i===1?0:EPS))return a.rank[i]-b.rank[i];
+    return a.id.localeCompare(b.id);
+  });
+  if(!fits.length)return null;
+  const {rank,...pick}=fits[0];return pick;
+}
+
 // stretchPlan(plan, stretch, [dx, dy]) -> a new plan with every coordinate of
 // the one building stretched (task 36). Walls, footprints, level outlines,
 // opening `at` re-measured from the moved wall start, roof section rects and
