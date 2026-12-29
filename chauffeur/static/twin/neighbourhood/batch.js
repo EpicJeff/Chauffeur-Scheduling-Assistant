@@ -1,6 +1,6 @@
 import {fitScale} from './placement.js';
 import * as THREE from 'three';
-import { accentTint, finishTint, houseGround, litWindows, watchTintReference } from './houses.js';
+import { accentTint, tint, finishTint, houseGround, litWindows, watchTintReference } from './houses.js';
 
 const FT=.3048;
 const NEUTRAL_CONCRETE='#9d9991';
@@ -134,18 +134,19 @@ export function createTypeBatches({assign,records,height,materialFor,aliases=new
             if(glass){
               const mask=lit.reduce((mask,window,i)=>mask+(window+1)*128**i,0);
               mesh.setColorAt(id,new THREE.Vector4(1,1,1,mask));
-            }else if(original.naturalFloor){
+            }else if(original.naturalFloor&&original.id===descriptor.id){
               // The shared material supplies its own swatch, including after
               // a load failure, and its own tint once the map is attached.
               mesh.setColorAt(id,new THREE.Color(1,1,1));
             }else{
               const paint=()=>{
                 if(!allocation.active)return;
-                const finish=original.slot==='foundation'&&original.id==='painted_trim'&&!entry.mapped
+                const own=original.naturalFloor?materialFor(JSON.stringify([original.slot,original.id]),original):null;
+                const finish=own?(own.meanColor||own.colour):original.slot==='foundation'&&original.id==='painted_trim'
                   ?NEUTRAL_CONCRETE:f.palette[paletteKey];
                 const rgb=original.accent
                   ?accentTint(original.accent,entry.colour,original.id,house,type.accentJitter??0,entry.materialTint)
-                  :finishTint(finish,entry.colour,descriptor.id,house,entry.mapped,entry.materialTint,true);
+                  :original.naturalFloor?tint(finish,entry.colour,entry.mapped,entry.materialTint,true):finishTint(finish,entry.colour,descriptor.id,house,entry.mapped,entry.materialTint,true);
                 mesh.setColorAt(id,new THREE.Color().fromArray(rgb));
               };
               paint();

@@ -93,7 +93,29 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   let kitsPromise=null,loadedKits=null,kitsFailed=false,kitsRetryAt=0;
   const kitsRetryDue=()=>kitsFailed&&Date.now()>=kitsRetryAt;
   const lightCache=new Map(),lightFailures=new Map();
-  const lightsRetryDue=()=>metrics.lightErrors?.some(({id})=>Date.now()>=(lightFailures.get(id)?.retryAt??Infinity));
+  const lightsArrived=()=>metrics.lightErrors?.some(({id})=>lightCache.has(id));
+  let lightRetryTimer=null,lightAutomaticUsed=false,lightRetry=null,lightRebuildPending=false;
+  function armLightRetry(){
+    if(stopped||lightAutomaticUsed||lightRetryTimer)return;
+    lightRetryTimer=setTimeout(()=>{lightRetryTimer=null;lightAutomaticUsed=true;retryLights(true);},30000);
+  }
+  function rebuildForLights(){
+    if(stopped||!lightRebuildPending||building||!payload)return;
+    lightRebuildPending=false;void build();
+  }
+  // The one automatic retry takes every failed file: a timer may fire just
+  // before the wall clock is due, and later failures have no timer of their own.
+  function retryLights(all=false){
+    if(stopped||lightRetry)return lightRetry;
+    const ids=[...lightFailures].filter(([,f])=>all||Date.now()>=f.retryAt).map(([id])=>id);
+    if(!ids.length)return;
+    lightRetry=Promise.all(ids.map(async id=>{
+      try{const house=await loadLight(id,fetchLightBytes);if(stopped)return;
+        lightCache.set(id,house);lightFailures.delete(id);lightRebuildPending=true;
+      }catch(error){if(!stopped)lightFailures.set(id,{error,retryAt:Date.now()+30000});}
+    })).finally(()=>{lightRetry=null;rebuildForLights();});
+    return lightRetry;
+  }
   let metrics={longestStepMs:0,firstViewMs:0,shellsMs:0};
   function houseMaterial(key) {
     if(!materials.has(key)) {
@@ -221,10 +243,10 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     if(stopped||!data)return false;
     if(!rect){const attached=!!group.parent;clear();if(attached)onChange(handle);return false;}
     const nextShellsKey=shellKey(),nextKey=buildKey(nextShellsKey),nextGroundKey=groundKey(nextShellsKey);
-    if(key===nextKey&&builtPayload===data&&group.parent&&waitingWoods===null&&typesComplete&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsRetryDue())return true;
+    if(key===nextKey&&builtPayload===data&&group.parent&&waitingWoods===null&&typesComplete&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived())return true;
     // Planting edits alone are deliberately absent from buildKey. Read the
     // latest household mix only when something else actually rebuilds the view.
-    building={version,key:requestKey()};
+    building={version,key:requestKey()};lightRebuildPending=false; // This build reads the cache itself.
     const woodContext=getWoodContext(),mix=woodMix({...woodContext,hand:data.woods_mix}),woodMixKey=JSON.stringify(mix);
     const local=tag(new THREE.Group());
     const measured={longestStepMs:0,firstViewMs:0,shellsMs:0,full_lots:0,light_lots:0,plain_lots:0,borrowed_lots:0,shrunk_lots:0,lightLoadMs:0,lightErrors:[],budget_lots:0,houseTriangles:0};
@@ -237,7 +259,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     // A new callable invalidates terrain's cache when authored grade changes.
     const h=neighbourhoodHeight(data,rect,edgeHeight);
     // Garage samples may fall between the quantised perimeter samples.
-    const reuseHouses=typesComplete&&!kitsRetryDue()&&!lightsRetryDue()&&builtPayload?.stamp===data.stamp&&shellsKey===nextShellsKey&&builtStyle===styleKey(data)
+    const reuseHouses=typesComplete&&!kitsRetryDue()&&!lightsArrived()&&builtPayload?.stamp===data.stamp&&shellsKey===nextShellsKey&&builtStyle===styleKey(data)
       &&garageSamples.every(([x,y,grade])=>garageHeight(h,x,y)===grade);
     if(reuseHouses)for(const name of ['full_lots','light_lots','plain_lots','borrowed_lots','shrunk_lots','budget_lots','houseTriangles'])measured[name]=metrics[name]||0;
     if(reuseHouses)measured.lightErrors=[...(metrics.lightErrors||[])];
@@ -349,7 +371,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         pendingPlants=step(()=>woodPlacements(data,h,opts));
       const next=[...local.children,...reuse];clear(next);for(const o of next)group.add(o);
       sweep();
-      group.visible=!hidden;if(!hiddenDepth)scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=data;
+      group.visible=!hidden;if(!hiddenDepth)scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=payload?.stamp===data.stamp?payload:data;
       measured.shellsMs=performance.now()-started;metrics=measured;
       builtGroundKey=nextGroundKey;builtStyle=styleKey(data);builtRecords=yardRecords||records;builtYardFits=yardFits;builtWoodMixKey=woodMixKey;
       typesComplete=!kit||tier==='low'||reuseHouses||!records.length;
@@ -465,9 +487,9 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           while(current()&&cursor<lightIds.length){const id=lightIds[cursor++];
             if(lightCache.has(id)){lightFiles.set(id,{house:lightCache.get(id)});continue;}
             const failure=lightFailures.get(id);
-            if(failure&&Date.now()<failure.retryAt){lightFiles.set(id,failure);continue;}
-            try{const house=await loadLight(id,fetchLightBytes);lightCache.set(id,house);lightFailures.delete(id);lightFiles.set(id,{house});}
-            catch(error){const failure={error,retryAt:Date.now()+30000};lightFailures.set(id,failure);lightFiles.set(id,failure);}
+            if(failure){lightFiles.set(id,failure);continue;}
+            try{const house=await loadLight(id,fetchLightBytes);if(stopped)return;lightCache.set(id,house);lightFailures.delete(id);lightFiles.set(id,{house});}
+            catch(error){if(stopped)return;const failure={error,retryAt:Date.now()+30000};lightFailures.set(id,failure);lightFiles.set(id,failure);armLightRetry();}
           }
         })).then(()=>{measured.lightLoadMs=performance.now()-lightStart;});
         let controller=null;
@@ -562,7 +584,9 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
                 for(const id of new Set([b.materials.siding,...b.levels.map(l=>l.materials?.cladding_split?.material),
                   ...b.walls.map(w=>w.cladding_split?.material),...(b.chimneys||[]).map(c=>c.material)].filter(Boolean).map(r=>r.id)))note({slot:'cladding',id},null,lots);
                 note({slot:'roof',id:b.materials.roof.id},null,lots);
-                for(const slot of ['trim','door','garage','glass'])note({slot,id:'painted_trim'},null,lots);
+                for(const slot of ['trim','door'])note({slot,id:'painted_trim'},null,lots);
+                note({slot:'glass',id:'pane'},null,lots);
+                if((b.openings||[]).some(o=>o.kind==='garage'))note({slot:'garage',id:'painted_trim'},null,lots);
               }
               if(full.has(type.id))note({slot:'trim',id:'door_hardware'},null,lots);
             });
@@ -570,7 +594,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           // Reserve only final scene draws: terrain/roads/plants plus shell
           // batches with lots outside the planned frontier. Near wood models
           // keep their separate budget. Transient replacement shells may peak.
-          const plannedIds=new Set(planned.flatMap(t=>lotsFor(t).map(([id])=>id)));
+          const plannedIds=new Set(planned.filter(t=>lightFiles.get(t.spec.template)?.house).flatMap(t=>lotsFor(t).map(([id])=>id)));
           const existing=step(()=>Number(hasPlanting&&!group.getObjectByName('neighbourhood-woods'))+group.children.filter(o=>{
             if(!o.isMesh||o.userData.woodNear)return false;
             if(o.userData.shellRanges)return o.userData.shellRanges.some(r=>!plannedIds.has(r.house));
@@ -580,11 +604,28 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           const aliases=step(()=>materialAliases(finishes,finishBudget));
           measured.unfoldedDraws=existing+fixed.size+new Set(finishes.map(slotKey)).size;
           const drawn=new Set([...fixed,...finishes.map(d=>slotKey({slot:d.slot,id:aliases.get(slotKey(d))||d.id}))]);
+          const committed=new Set();
           const settle=(baked,lots)=>{
             for(const [key,g]of Object.entries(baked.source)){
               const d=baked.slots[key],k=slotKey(d);if(!g.index.count||aliases.has(k)||drawn.has(k))continue;
-              const kin=foldable.has(d.slot)?finishes.filter(f=>f.slot===d.slot&&drawn.has(slotKey(f))).sort((a,b)=>b.count-a.count||a.id.localeCompare(b.id))[0]:null;
-              if(kin&&existing+drawn.size>=30)aliases.set(k,kin.id);else{drawn.add(k);finishes.push({...d,count:lots.length});}
+              drawn.add(k);finishes.push({...d,count:lots.length});
+              while(existing+drawn.size>30){
+                const groups=new Map();
+                for(const f of finishes){
+                  const id=aliases.get(slotKey(f))||f.id;
+                  if(!groups.has(f.slot))groups.set(f.slot,new Map());
+                  const rows=groups.get(f.slot);rows.set(id,(rows.get(id)||0)+f.count);
+                }
+                const candidates=[...groups].flatMap(([slot,rows])=>foldable.has(slot)&&rows.size>1?[...rows].filter(([id])=>!committed.has(slotKey({slot,id}))).map(([id,count])=>({slot,id,count})):[]);
+                const secondary=candidates.some(f=>['porch','foundation'].includes(f.slot));
+                const rare=candidates.filter(f=>!secondary||['porch','foundation'].includes(f.slot)).sort((a,b)=>a.count-b.count||a.slot.localeCompare(b.slot)||a.id.localeCompare(b.id))[0];
+                // Already drawn porch/foundation batches cannot be folded away.
+                // A completely new slot has no compatible target and is drawn even at 30.
+                if(!rare)break;
+                const target=[...groups.get(rare.slot)].filter(([id])=>id!==rare.id).sort(([a,x],[b,y])=>y-x||a.localeCompare(b))[0][0];
+                const from=slotKey(rare);aliases.set(from,target);drawn.delete(from);
+                for(const [key,id]of aliases)if(id===rare.id&&JSON.parse(key)[0]===rare.slot)aliases.set(key,target);
+              }
               if(d.slot==='glass'&&litGlass(g.userData.partRanges,lots))drawn.add(slotKey({slot:'glass-lit',id:d.id}));
             }
             measured.materialAliases=[...aliases];
@@ -614,6 +655,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
             try{do{next=step(()=>adding.next());if(!next.done&&performance.now()-slice>=3){await wait();if(!current())return false;slice=performance.now();}}while(!next.done);}
             finally{adding.return();}
             const ids=next.value;
+            for(const mesh of controller.meshes)committed.add(slotKey({slot:mesh.userData.slot,id:mesh.userData.materialId}));
             measured[isFull?'full_lots':'light_lots']+=ids.length;measured.plain_lots-=ids.length;
             measured.borrowed_lots+=ids.filter(id=>assign[id].borrowed).length;
             measured.shrunk_lots+=ids.filter(id=>assign[id].shrunk).length;
@@ -638,19 +680,21 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       resolveYards();
       measured.firstViewMs=performance.now()-started;metrics=measured;sweep();return current();
     } catch(error) {discard();if(current()){clear();payload=null;onChange(handle);}return false;}
-    finally {resolveYards();if(building?.version===version)building=null;}
+    finally {resolveYards();if(building?.version===version)building=null;rebuildForLights();}
   }
   const handle={group,ready:null,get metrics(){return metrics;},get data(){return payload;},get woodsMixHand(){return builtPayload?.woods_mix??null;},get woodsMix(){return group.parent&&builtWoodMixKey?JSON.parse(builtWoodMixKey):null;},get capturing(){return hiddenDepth>0&&!!builtPayload;},
     setStage(next,{plan:nextPlan=plan}={}) {
       plan=nextPlan;stage=next;
       if(stopped||!payload)return Promise.resolve(false);
       if(building?.version===epoch&&building.key===requestKey())return Promise.resolve(true);
-      if(woodsOwned()&&key===buildKey()&&builtPayload===payload&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsRetryDue())return Promise.resolve(true);
+      if(woodsOwned()&&key===buildKey()&&builtPayload===payload&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived())return Promise.resolve(true);
+      retryLights();
       ++epoch;clearTimeout(timer);settleStage?.(false);
       return new Promise(resolve=>{settleStage=resolve;timer=setTimeout(()=>{timer=null;settleStage=null;build().then(resolve);},40);});
     },
     async reload() {
       if(stopped)return false;
+      retryLights();
       const version=++fetchEpoch;
       // A stage edit owns its timer/build until replacement data arrives.
       // A failed fetch must not strand that edit or a partially filled street.
@@ -663,8 +707,8 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         ++epoch;clear();payload=null;onChange(handle);return false;
       }
       if(stageFor)stage=stageFor(data);
-      if(typesComplete&&woodsOwned()&&(group.parent||hiddenDepth)&&builtPayload?.stamp===data.stamp&&key===buildKey(shellKey(),data)&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsRetryDue()) {
-        payload=data;builtPayload=data;onChange(handle);return true;
+      if((typesComplete||(building?.version===epoch&&building.key===requestKey()))&&woodsOwned()&&(group.parent||hiddenDepth)&&builtPayload?.stamp===data.stamp&&key===buildKey(shellKey(),data)&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived()) {
+        const previous=payload;payload=data;if(builtPayload===previous)builtPayload=data;onChange(handle);return true;
       }
       payload=data;
       return build();
@@ -682,7 +726,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       const n=o.isBatchedMesh?o.userData.triangles*3:Math.min(o.geometry.drawRange.count,o.geometry.index?.count??o.geometry.attributes.position.count);
       if(count&&n){draws++;programs.add(o.material);triangles+=n/3*count;}
     });return {draws,triangles,programs:programs.size};},
-    dispose(){if(stopped)return;stopped=true;++epoch;++fetchEpoch;clearTimeout(timer);settleStage?.(false);settleStage=null;clear();payload=null;for(const m of new Set([...materials.values()].map(v=>v.material)))m.dispose();materials.clear();lightCache.clear();lightFailures.clear();atlasLease?.release();atlasLease=null;}
+    dispose(){if(stopped)return;stopped=true;++epoch;++fetchEpoch;clearTimeout(timer);clearTimeout(lightRetryTimer);settleStage?.(false);settleStage=null;clear();payload=null;for(const m of new Set([...materials.values()].map(v=>v.material)))m.dispose();materials.clear();lightCache.clear();lightFailures.clear();atlasLease?.release();atlasLease=null;}
   };
   handle.ready=handle.reload();return handle;
 }

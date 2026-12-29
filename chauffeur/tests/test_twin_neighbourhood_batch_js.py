@@ -65,14 +65,14 @@ for(const direction of ['none','painted_trim','concrete_floor_02']){
   const swatch='#8899aa',g=new THREE.BoxGeometry(),material=new THREE.MeshStandardMaterial({color:swatch}),map=new THREE.Texture();
   let requested;
   const b=createTypeBatches({assign:{colours:row},records:[{id:'colours',outline:[[0,0],[1,0],[1,1]]}],height:()=>0,aliases,
-   materialFor:(_,descriptor)=>{requested=descriptor.id;return {material,colour:swatch,meanColor:'#aabbcc'};}});
+   materialFor:(_,descriptor)=>{requested??=descriptor.id;return {material,colour:swatch,meanColor:'#aabbcc'};}});
   b.add({id:'colours',accentJitter:0},{source:{[key]:g},slots:{[key]:d},dispose(){g.dispose();}});
   assert.equal(requested,aliases.get(JSON.stringify([d.slot,d.id]))||d.id,direction+' material lookup');
   for(const mapped of [false,true,false]){
    material.map=mapped?map:null;material.color.set(mapped?'#ddeeff':swatch);material.dispatchEvent({type:'texturesattached'});
    const rgb=b.meshes[0].getColorAt(0,new THREE.Color()).toArray();
-   const finish=d.accent||(d.slot==='foundation'&&d.id==='painted_trim'&&!mapped?'#9d9991':key==='posts'?row.palette.trim:row.palette.wall);
-   const expected=d.naturalFloor?[1,1,1]:d.accent?new THREE.Color(finish).toArray().map((v,i)=>v/(new THREE.Color(mapped?'#aabbcc':swatch).toArray()[i]*(mapped?material.color.toArray()[i]:1))):tint(finish,mapped?'#aabbcc':swatch,mapped,mapped?material.color.toArray():null,true);
+   const finish=(d.naturalFloor?'#aabbcc':null)||d.accent||(d.slot==='foundation'&&d.id==='painted_trim'?'#9d9991':key==='posts'?row.palette.trim:row.palette.wall);
+   const expected=d.naturalFloor&&!aliases.has(JSON.stringify([d.slot,d.id]))?[1,1,1]:d.accent?new THREE.Color(finish).toArray().map((v,i)=>v/(new THREE.Color(mapped?'#aabbcc':swatch).toArray()[i]*(mapped?material.color.toArray()[i]:1))):tint(finish,mapped?'#aabbcc':swatch,mapped,mapped?material.color.toArray():null,true);
    assert.ok(rgb.every((v,i)=>Math.abs(v-expected[i])<1e-6),direction+' '+key+' mapped='+mapped);
   }
   b.dispose();map.dispose();material.dispose();
@@ -158,7 +158,7 @@ for(const id of ['painted_trim','concrete_floor_02','lap_siding_smooth']){
  const [mesh]=batches.meshes;
  const check=mapped=>{
   for(const {house,id} of mesh.userData.instances){
-   const finish=mapped?assign[house].palette.wall:'#9d9991';
+   const finish='#9d9991';
    const expected=tint(finish,mapped?mean:swatch,mapped,mapped?material.color.toArray():null,true);
    assert.ok(mesh.getColorAt(id,new THREE.Color()).toArray().every((v,i)=>Math.abs(v-expected[i])<1e-6),'only flat painted foundations use neutral concrete');
   }

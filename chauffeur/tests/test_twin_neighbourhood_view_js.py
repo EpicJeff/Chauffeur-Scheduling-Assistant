@@ -89,20 +89,23 @@ for(const count of [17,40])for(const [mixName,mix]of [['first4',libraryMix.slice
   console.log('STREET_FINISH_BUDGET '+JSON.stringify({count,mix:mixName,draws:v.counts().draws,peak,triangles:v.counts().triangles,unfolded:v.metrics.unfoldedDraws,aliases,full:v.metrics.full_lots,light:v.metrics.light_lots,plain:v.metrics.plain_lots,plainStarts:plain.length?Math.min(...d.houses.filter(h=>plain.includes(h.id)).map(h=>Math.hypot(Math.max(Math.abs(h.local.origin[0])-30,0),Math.max(Math.abs(h.local.origin[1])-10,0)))):null}));
  }finally{v.dispose();}
 });
-for(const partial of [false,true])await check('pending terrace edit survives failed reload partial='+partial,async()=>{
+for(const partial of [false,true])for(const refresh of ['failed','unchanged'])await check('pending terrace edit survives '+refresh+' reload partial='+partial,async()=>{
  const d=fixture(),p=structuredClone(plan);d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=Array.from({length:16},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
  let fail=false,signal,paused=false;
  const first=new Promise(r=>signal=r);
  let stoppedOnce=false;
- const v=mount(d,{plan:p,kit:input.kit,fetchData:async()=>{if(fail)throw Error('offline reload');return d;},isPaused:()=>paused,
+ const v=mount(d,{plan:p,kit:input.kit,fetchData:async()=>{if(fail&&refresh==='failed')throw Error('offline reload');return fail?{...d,attempted_at:'refresh'}:d;},isPaused:()=>paused,
   onChange(h){if(partial&&!stoppedOnce&&h.metrics.light_lots){stoppedOnce=true;paused=true;signal();}}});
  globalThis.testBake=async()=>{throw Error('light probe');};
  try{
   if(partial)await first;else await v.ready;
   const terrain=v.group.getObjectByName('neighbourhood-terrain');
   p.site.terraces=[{polygon:ring(0,0,5,5),height:1,blend:2}];
-  const edit=v.setStage(stage,{plan:p});fail=true;assert.equal(await v.reload(),false);paused=false;
-  assert.equal(await edit,true);await waitWoods(v);
+  const edit=v.setStage(stage,{plan:p});fail=true;const reloading=v.reload();
+  if(refresh==='failed')assert.equal(await reloading,false);
+  paused=false;assert.equal(await reloading,refresh==='unchanged');
+  // Replacement data takes over the pending edit; its build carries the edit.
+  assert.equal(await edit,refresh==='failed');await waitWoods(v);
   assert.notEqual(v.group.getObjectByName('neighbourhood-terrain'),terrain,'pending terrain edit completes');
   assert.equal(v.metrics.full_lots+v.metrics.light_lots,16);assert.equal(v.metrics.plain_lots,0);
  }finally{paused=false;v.dispose();delete globalThis.testBake;}
@@ -110,6 +113,85 @@ for(const partial of [false,true])await check('pending terrace edit survives fai
 await check('failed first load notifies exactly once',async()=>{
  let calls=0;const v=mount(null,{fetchData:async()=>{throw Error('offline');},onChange:()=>calls++});
  try{assert.equal(await v.ready,false);assert.equal(calls,1);assert.equal(v.data,null);}finally{v.dispose();}
+});
+for(const mode of ['fails','arrives','dispose'])await check('automatic light retry is arrival driven '+mode,async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];
+ const clock=Date.now,timeout=globalThis.setTimeout;let now=clock(),retry,fetches=0,builds=0,changes=0;
+ Date.now=()=>now;globalThis.setTimeout=(fn,ms,...args)=>ms===30000?(retry=fn,987653):timeout(fn,ms,...args);
+ globalThis.observeHouseTypes=()=>builds++;
+ globalThis.testBake=async()=>{throw Error('probe full failure');};
+ const v=mount(d,{kit:input.kit,onChange(h){changes++;now=clock()+31000;h.setStage(stage);},fetchLightBytes:async url=>{
+  fetches++;if(fetches===1||mode==='fails')throw Error('probe missing');return readFileSync(url);
+ }});
+ try{
+  await v.ready;await waitWoods(v);assert.equal(builds,1);assert.equal(fetches,1);assert.equal(typeof retry,'function');
+  const before=changes,meshes=[...v.group.children];
+  if(mode==='dispose'){v.dispose();await new Promise(r=>timeout(r,40));assert.equal(fetches,1);return;}
+  now+=31000;retry();
+  for(let i=0;i<1000&&(fetches<2||(mode==='arrives'&&(v.metrics.lightErrors.length||v.metrics.light_lots!==1)));i++)await new Promise(r=>timeout(r,10));
+  assert.equal(fetches,2);
+  if(mode==='fails'){assert.equal(builds,1);assert.equal(changes,before);assert.ok(meshes.every(m=>v.group.children.includes(m)));}
+  else{assert.equal(builds,2);assert.equal(v.metrics.light_lots,1);}
+ }finally{v.dispose();Date.now=clock;globalThis.setTimeout=timeout;delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+await check('a late failure is part of the one automatic retry',async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:16},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ const timeout=globalThis.setTimeout,seen=new Map();let retry,arms=0;
+ globalThis.setTimeout=(fn,ms,...args)=>ms===30000?(arms++,retry=fn,987654):timeout(fn,ms,...args);
+ globalThis.testBake=async()=>{throw Error('light only');};
+ // The real clock stays put: the timer is early for every file.
+ const v=mount(d,{kit:input.kit,fetchLightBytes:async url=>{const id=String(url),n=(seen.get(id)||0)+1;seen.set(id,n);if(n===1){await new Promise(r=>timeout(r,seen.size*5));throw Error('first try');}return readFileSync(url);}});
+ try{
+  await v.ready;await waitWoods(v);assert.ok(seen.size>1);assert.equal(arms,1);retry();
+  for(let i=0;i<1000&&(v.metrics.lightErrors.length||v.metrics.light_lots!==16);i++)await new Promise(r=>timeout(r,10));
+  assert.deepEqual(v.metrics.lightErrors,[]);assert.equal(v.metrics.light_lots,16);
+  assert.ok([...seen.values()].every(n=>n===2),'each failed file is fetched once more');
+ }finally{v.dispose();globalThis.setTimeout=timeout;delete globalThis.testBake;}
+});
+await check('a house without a light file reserves only draws it can use',async()=>{
+ const garages=new Set();
+ for(const kit of libraryIds){
+  if(garages.size===2)break;
+  const d=fixture();d.mix=[{kit,weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];let baked=null;
+  globalThis.testBake=async plan=>{baked=plan;throw Error('invented bake failure');};
+  const v=mount(d,{kit:input.kit,fetchLightBytes:async()=>{throw Error('missing');}});
+  try{
+   await v.ready;await waitWoods(v);if(!baked)continue;
+   const b=baked.buildings[0],garage=(b.openings||[]).some(o=>o.kind==='garage');garages.add(garage);
+   const cladding=new Set([b.materials.siding,...b.levels.map(l=>l.materials?.cladding_split?.material),...b.walls.map(w=>w.cladding_split?.material),...(b.chimneys||[]).map(c=>c.material)].filter(Boolean).map(r=>r.id));
+   // Its shell stays (the bake failed), so every scene draw was counted.
+   assert.equal(v.metrics.plain_lots,1);
+   assert.equal(v.metrics.unfoldedDraws,v.counts().draws+cladding.size+1+4+Number(garage),kit+' garage='+garage);
+   assert.deepEqual(v.metrics.materialAliases,[]);assert.ok(v.counts().draws<=30);
+  }finally{v.dispose();delete globalThis.testBake;}
+ }
+ assert.equal(garages.size,2,'with and without a garage');
+});
+await check('same-stamp refresh adopts envelope during a current type build',async()=>{
+ let d=fixture(),paused=false,signal;d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];
+ const started=new Promise(r=>signal=r);let builds=0,loads=0;
+ globalThis.observeHouseTypes=()=>{builds++;paused=true;signal();};
+ const v=mount(null,{kit:input.kit,fetchData:async()=>d,isPaused:()=>paused,fetchLightBytes:async url=>{loads++;return readFileSync(url);}});
+ try{
+  await started;const meshes=[...v.group.children];d={...d,attempted_at:'refresh'};
+  assert.equal(await v.reload(),true);assert.equal(v.data,d);assert.ok(meshes.every(m=>v.group.children.includes(m)));
+  paused=false;await v.ready;await waitWoods(v);const before=loads;
+  assert.equal(await v.setStage(stage),true);assert.equal(builds,1);assert.equal(loads,before);
+ }finally{paused=false;v.dispose();delete globalThis.observeHouseTypes;}
+});
+for(const extra of ['cladding','new-slot'])await check('late full bake settles overflow '+extra,async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];
+ globalThis.testBake=async()=>{
+  const source={},slots={};
+  for(let i=0;i<31;i++){const key='injected'+i;source[key]=new THREE.BoxGeometry();slots[key]={slot:i===30&&extra==='new-slot'?'invented-slot':'cladding',id:key};}
+  return {source,slots,stats:{build_ms:0,extract_ms:0},dispose(){Object.values(source).forEach(g=>g.dispose());}};
+ };
+ const v=mount(d,{kit:input.kit});
+ try{await v.ready;await waitWoods(v);assert.equal(v.metrics.full_lots,1);assert.ok(v.metrics.materialAliases.length,'late finishes fold');
+  assert.ok(v.metrics.materialAliases.some(([key])=>JSON.parse(key)[0]==='cladding'));
+  if(extra==='new-slot')assert.ok(v.group.children.some(m=>m.userData.slot==='invented-slot'),'a new slot remains drawable');
+  else assert.ok(v.counts().draws<=30);
+ }finally{v.dispose();delete globalThis.testBake;}
 });
 for(const all of [false,true])await check('light files retry missing only after thirty seconds all='+all,async()=>{
  const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=Array.from({length:16},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
@@ -125,7 +207,8 @@ for(const all of [false,true])await check('light files retry missing only after 
   await v.reload();await v.setStage(stage);now+=29999;await v.reload();assert.deepEqual(attempts,before);sameMeshes(meshes,'back-off keeps the settled street');
   // Even a real stage change cannot fetch a failed file during back-off.
   await v.setStage({...stage,radius:449});assert.deepEqual(attempts,before);
-  now++;await v.setStage({...stage,radius:449});
+  now++;await v.setStage({...stage,radius:449});assert.deepEqual(attempts,before,'unchanged stage never retries');await v.reload();
+  for(let i=0;i<1000&&(v.metrics.lightErrors.length||v.metrics.full_lots+v.metrics.light_lots!==16);i++)await new Promise(r=>setTimeout(r,10));
   assert.deepEqual(v.metrics.lightErrors,[]);assert.equal(v.metrics.full_lots+v.metrics.light_lots,16);assert.equal(v.metrics.plain_lots,0);
   for(const [id,n]of attempts)assert.equal(n,all||id===firstId?2:1,'only missing files are fetched again');
   await settledWoods();const recovered=new Map(attempts),good=[...v.group.children];now+=31000;await v.reload();await v.setStage({...stage,radius:449});assert.deepEqual(attempts,recovered);sameMeshes(good,'a healthy street stays intact');
