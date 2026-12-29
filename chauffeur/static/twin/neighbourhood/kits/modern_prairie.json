@@ -1,0 +1,289 @@
+{
+  "version": 2,
+  "source": {
+    "kind": "library",
+    "era": "2005-2025",
+    "notes": "A low front gable over two storeys sits beside a broad hipped wing with deep eaves, smooth lap and brown brick."
+  },
+  "cladding": {
+    "lower": [
+      [
+        "lap_siding_smooth",
+        1
+      ],
+      [
+        "brick_brown",
+        0.2
+      ]
+    ],
+    "upper": [
+      [
+        "lap_siding_smooth",
+        1
+      ]
+    ],
+    "split": [
+      [
+        "storey",
+        1
+      ]
+    ],
+    "front_only": 0.8
+  },
+  "roof_material": [
+    [
+      "asphalt_shingle",
+      1
+    ]
+  ],
+  "openings": {
+    "window": {
+      "width_ft": [
+        2.5,
+        3.25
+      ],
+      "height_ft": [
+        4,
+        5
+      ],
+      "spacing_ft": [
+        7,
+        10
+      ],
+      "grid": [
+        [
+          "none",
+          1
+        ]
+      ],
+      "shutters": 0,
+      "shutter_style": [
+        [
+          "louvred",
+          1
+        ],
+        [
+          "panel",
+          1
+        ]
+      ],
+      "paired": 0.65
+    },
+    "door": {
+      "place": [
+        [
+          "centre",
+          1
+        ]
+      ],
+      "style": [
+        [
+          "panel",
+          1
+        ]
+      ]
+    },
+    "garage": {
+      "chance": 0,
+      "doors": [
+        [
+          1,
+          1
+        ]
+      ],
+      "width_ft": [
+        16,
+        16
+      ],
+      "style": [
+        [
+          "flush",
+          1
+        ]
+      ]
+    }
+  },
+  "features": {
+    "chimney": {
+      "chance": 0,
+      "place": [
+        [
+          "end_wall",
+          1
+        ]
+      ],
+      "material": [
+        [
+          "brick",
+          1
+        ],
+        [
+          "brick_brown",
+          0.5
+        ]
+      ]
+    },
+    "porch": {
+      "chance": 0.9,
+      "kind": [
+        [
+          "portico",
+          1
+        ],
+        [
+          "full_width",
+          1
+        ]
+      ],
+      "depth_ft": [
+        4,
+        6
+      ]
+    },
+    "dormers": {
+      "chance": 0,
+      "count": [
+        2,
+        2
+      ],
+      "form": [
+        [
+          "gable",
+          1
+        ]
+      ]
+    }
+  },
+  "palette": {
+    "walls": [
+      "#b3b9bc",
+      "#b9b5ad",
+      "#aaa398",
+      "#978c7d"
+    ],
+    "trim": [
+      "#344756",
+      "#303338",
+      "#51483f"
+    ],
+    "door": [
+      "#a52d33",
+      "#8d5235",
+      "#303338"
+    ],
+    "roof": [
+      "#34373a"
+    ],
+    "jitter": 0.06
+  },
+  "id": "modern_prairie",
+  "name": "Modern prairie",
+  "compositions": [
+    {
+      "weight": 1,
+      "mirror": 0.5,
+      "front": [
+        {
+          "role": "main",
+          "chance": 1,
+          "width": [
+            0.48,
+            0.48
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            1,
+            1
+          ],
+          "storeys": [
+            [
+              2,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "gable",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "across",
+                1
+              ]
+            ],
+            "pitch": [
+              3.5,
+              4.5
+            ],
+            "eave_ft": [
+              2.5,
+              3
+            ]
+          }
+        },
+        {
+          "role": "wing",
+          "chance": 1,
+          "width": [
+            0.52,
+            0.52
+          ],
+          "setback_ft": [
+            0,
+            0
+          ],
+          "depth": [
+            0.8,
+            0.85
+          ],
+          "storeys": [
+            [
+              1,
+              1
+            ]
+          ],
+          "floor_ft": [
+            0,
+            0
+          ],
+          "roof": {
+            "form": [
+              [
+                "hip",
+                1
+              ]
+            ],
+            "ridge": [
+              [
+                "along",
+                1
+              ]
+            ],
+            "pitch": [
+              2.5,
+              3.5
+            ],
+            "eave_ft": [
+              2.5,
+              3
+            ]
+          }
+        }
+      ],
+      "back": []
+    }
+  ],
+  "templates": [
+    "modern_prairie_a"
+  ]
+}

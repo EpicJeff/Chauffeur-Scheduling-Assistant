@@ -681,8 +681,8 @@ const expectedCoverage={
  georgian_brick:[0,15,0],saltbox:[0,16,0],bungalow:[1,15,0],foursquare:[1,15,1],
  tudor_revival:[1,15,0],minimal_traditional:[0,15,0],mid_century:[2,16,2],
  contemporary_farmhouse:[3,15,0],farmhouse:[1,16,0],neo_traditional:[4,14,1],
- suburban_1990s:[5,15,1],spanish_revival:[0,16,0],prairie:[0,15,0],
- shingle_cottage:[1,16,1],modern_box:[2,15,0],pueblo:[0,15,0],transitional:[2,15,1],
+ suburban_1990s:[5,15,1],spanish_revival:[0,16,0],prairie:[1,15,0],
+ shingle_cottage:[1,16,1],modern_box:[2,15,0],pueblo:[0,15,0],transitional:[2,15,1],modern_prairie:[1,16,0],
 };
 // Keep a representative of each kit in the default sweep. Pin the seven
 // porch regressions and the three procedural cases with repaired gables.
@@ -759,8 +759,9 @@ for(const [kitId,kit] of kits) {
 }
 
 // The full roster restores seven procedural subjects previously displaced by
-// fitted plans. Default keeps all 237 cases; full grows from 592 to 599.
-assert.equal(cases.length,input.full?599:237,'wall probe case count');
+// fitted plans. Prairie adds 18 default subjects (8 new-kit and 10 traced)
+// and 33 full subjects (23 new-kit and 10 traced): 237->255, 599->632.
+assert.equal(cases.length,input.full?632:255,'wall probe case count');
 console.log('STREET_WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
 for(const [i,{type,kitId,label,caseId}] of cases.entries()) {
  if(i%input.shards!==input.shard)continue;
@@ -793,6 +794,11 @@ def main():
                    ('missedWall', 'missedGable', 'missedBand'))
         print('RESTORED_PROCEDURAL_WALL_CONTRIBUTION', added)
         rows = [row for row in rows if row['caseId'] not in added_ids]
+    prairie = [row for row in rows if row['kitId'] == 'modern_prairie' or row.get('template') == 'prairie_a']
+    assert {row['kitId'] for row in prairie} == {'modern_prairie', 'prairie'}
+    print('PRAIRIE_WALL_CONTRIBUTION', prairie)
+    assert all(row[key] == 0 for row in prairie for key in ('missedWall', 'missedGable', 'missedBand'))
+    rows = [row for row in rows if row['kitId'] != 'modern_prairie' and row.get('template') != 'prairie_a']
     transitional = [row for row in rows if row['kitId'] == 'transitional']
     assert len(transitional) == (27 if args.full else 12), 'Transitional contribution in full/default run'
     print('TRANSITIONAL_WALL_CONTRIBUTION', transitional)

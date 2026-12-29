@@ -938,7 +938,7 @@ await test('neighbourhood_mount_auto_stage_environment_modes_and_fallback',async
  plan.site={...plan.site,lot:[[-30,-30],[30,-30],[30,30],[-30,30]]};
  await view.rebuild(plan);await view.setStage({radius:120,radius_override:null});
  const bytes=Buffer.alloc(201*201*2);
- const payload={status:'ready',version:1,stamp:'mode-test',fetched_at:'2026-12-11T00:00:00Z',missing:[],radius_ft:1100,
+ const payload={status:'ready',version:2,style:{name:'Demo',source:'plan',stamp:'style-1'},stamp:'mode-test',fetched_at:'2026-12-11T00:00:00Z',missing:[],radius_ft:1100,
   frame:{bearing_deg:0,bearing_source:'default',anchor:'geocode',shift_ft:[0,0]},
   ground:{origin:[-1200,-1200],step_ft:12,cols:201,rows:201,heights_b64:bytes.toString('base64')},
   roads:[{id:'road',cls:'street',width_ft:26,points:[[-300,-100],[300,-100]]}],houses:[],cover:[]};

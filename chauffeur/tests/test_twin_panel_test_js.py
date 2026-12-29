@@ -13,13 +13,13 @@ registerHooks({resolve(spec,ctx,next){if(spec==='three')return {url:new URL('ven
 const {createPanelTest, STAGES, createViewerStages, createGpuTimer, contentRoom} = await import(pathToFileURL(process.argv[2]));
 assert.deepEqual(STAGES, ['rest','orbit','orbit-half','empty','no-models','no-plants','room','room-look','room-walk','lamp','home-update','rest-again']);
 const flush = async () => { for(let i=0;i<30;i++) await Promise.resolve(); };
-function harness({gap=1000, failStage=null, failures=0, settle=true, lampSettled=true, restoreFails=false, lighting='ready',tier='baked',neighbourhood={enabled:false,showing:false}}={}) {
+function harness({gap=1000, failStage=null, failures=0, settle=true, street=true, lampSettled=true, restoreFails=false, lighting='ready',tier='baked',neighbourhood={enabled:false,showing:false}}={}) {
   let liveCount=0, clock=0, entered=[], restored=[], saves=[], calls=0, draws=0, changed=false;
   const timers=new Map(); let seq=0;
   const canvas={width:1920,height:1080,listeners:{},addEventListener(n,f){this.listeners[n]=f;},removeEventListener(n){delete this.listeners[n];}};
   const text={textContent:''};
   const test=createPanelTest({id:'a'.repeat(32), tier,gpu:'Test GPU',canvas,text,
-    now:()=>clock, ready:()=>true, settled:()=>settle, lightingState:()=> lighting,neighbourhood:()=>({...neighbourhood}),
+    now:()=>clock, ready:()=>true, settled:()=>settle, streetSettled:()=>street, lightingState:()=> lighting,neighbourhood:()=>({...neighbourhood}),
     stats:()=>({drawCalls:12,triangles:100,baked:{reflections:{steps:draws,captures:draws},sum:{steps:draws,tilesRebuilt:draws},daylight:{redraws:draws}}}),
     memory:()=>null, timer:null, liveUpdates:()=>({count:liveCount,ms:liveCount*3}),
     setTimer:(f,ms)=>{const id=++seq;timers.set(id,{at:clock+ms,f});return id;},clearTimer:id=>timers.delete(id),
@@ -30,7 +30,7 @@ function harness({gap=1000, failStage=null, failures=0, settle=true, lampSettled
   });
   const tick=async()=>{clock+=gap;liveCount++;for(const [id,t]of [...timers])if(t.at<=clock){timers.delete(id);t.f();}
     test.beforeFrame(clock);test.beforeDraw();test.afterDraw();test.afterFrame(clock,7);await flush();};
-  return {test,canvas,text,tick,entered,restored,saves,set lighting(v){lighting=v;},get changed(){return changed;},get clock(){return clock;},get calls(){return calls;}};
+  return {test,canvas,text,tick,entered,restored,saves,set lighting(v){lighting=v;},set street(v){street=v;},get changed(){return changed;},get clock(){return clock;},get calls(){return calls;}};
 }
 async function finish(h){for(let i=0;i<1300&&!h.test.done;i++) await h.tick();assert.equal(h.test.done,true);}
 let h=harness();await finish(h);
@@ -74,6 +74,12 @@ assert.equal(h.test.done,true);assert.equal(h.saves.at(-1).state,'context-lost')
 console.log('PASS lost context is saved with active stage');
 h=harness({settle:false,gap:5000});while(!h.entered.length)await h.tick();assert.equal(h.saves.at(-1).start_reason,'timeout');assert.ok(h.saves.at(-1).load_ms>=600000);h.test.stop();await flush();
 console.log('PASS ten-minute load deadline');
+h=harness({street:false});await h.tick();assert.deepEqual(h.entered,[]);assert.match(h.text.textContent,/waiting for the street/);
+h.street=true;await h.tick();assert.deepEqual(h.entered,['rest']);assert.equal(h.saves.at(-1).street_settled,true);h.test.stop();await flush();
+h=harness({street:false,gap:5000});while(!h.entered.length)await h.tick();assert.equal(h.saves.at(-1).start_reason,'timeout');assert.equal(h.saves.at(-1).street_settled,false);h.test.stop();await flush();
+h=harness({street:true,neighbourhood:{enabled:false,showing:false}});await h.tick();assert.deepEqual(h.entered,['rest']);assert.equal(h.saves.at(-1).street_settled,true);h.test.stop();await flush();
+console.log('PASS street late, street deadline and neighbourhood off');
+
 for(const lighting of ['low','loading',{state:'partial',fullLow:true},{state:'ready',lightCover:true}]) {
  h=harness({lighting,gap:5000});await h.tick();assert.deepEqual(h.entered,[]);
  assert.match(h.text.textContent,/waiting for Baked.*still showing Low/);

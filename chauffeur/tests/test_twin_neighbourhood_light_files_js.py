@@ -75,7 +75,7 @@ function boardTops(h){
  }
  assert.ok(flush>0,'boards meet the roof');assert.equal(left,0,`${left} board tops left under the roof, ${flush} flush`);
 }
-let total=0;
+let total=0,newTotal=0;
 for(const t of input.templates) await test(t.id,async()=>{
  const bytes=fs.readFileSync(input.root+'/static/twin/neighbourhood/light/'+t.id+'.bin'),h=decodeLight(bytes);
  assert.equal(h.id,t.id);assert.equal(h.hash,lightHash(t),'stale file');
@@ -91,7 +91,7 @@ for(const t of input.templates) await test(t.id,async()=>{
    assert.ok(v[1].sub(v[0]).cross(v[2].sub(v[0])).length()>1e-9,'degenerate triangle');}
   count+=m.index.length/3;
  }
- assert.ok(count<=input.budgets[t.id],`triangle budget ${count} exceeds ${input.budgets[t.id]}`);total+=count;
+ assert.ok(count<=input.budgets[t.id],`triangle budget ${count} exceeds ${input.budgets[t.id]}`);total+=count;if(['modern_prairie_a','prairie_a'].includes(t.id))newTotal+=count;
  const plan=structuredClone(t.plan);for(const path of t.accent_finishes||[])path.reduce((v,k)=>v[k],plan).accent=true;
  plan.buildings[0].id=t.id;plan.neighbourhoodType={id:t.id,template:t.id};
  const full=await bakeType(plan,input.kit,'high');
@@ -99,7 +99,7 @@ for(const t of input.templates) await test(t.id,async()=>{
   const expected=new Set(Object.values(full.source).flatMap(g=>g.userData.partRanges.filter(r=>r.openingId).map(r=>r.openingId)));
   const actual=new Set(h.meshes.flatMap(m=>m.ranges.map(r=>r.openingId)));
   for(const id of expected)assert.ok(actual.has(id),'missing glass '+id);
-  if(input.allRays||['transitional_a','dutch_colonial_a','contemporary_farmhouse_c','split_level_c'].includes(t.id)){
+  if(input.allRays||['modern_prairie_a','prairie_a','transitional_a','dutch_colonial_a','contemporary_farmhouse_c','split_level_c'].includes(t.id)){
    const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide}),geometry=(m)=>{const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(m.position,3));g.setIndex([...m.index]);return g;};
    const fullGeometry=Object.values(full.source);
    const lightGeometry=h.meshes.map(geometry);
@@ -137,7 +137,7 @@ for(const t of input.templates) await test(t.id,async()=>{
  // and reducer. The fast freshness-only run above still builds nothing.
  const a=await buildLightHouse(t,input.kit);
  assert.deepEqual(new Uint8Array(bytes),encodeLight(a),t.id+' shipped bytes match current builder');
- if(t.id==='transitional_a'){
+ if(['modern_prairie_a','prairie_a','transitional_a'].includes(t.id)){
   const b=await buildLightHouse(t,input.kit);
   assert.deepEqual(encodeLight(a),encodeLight(b),'deterministic builds');
   await assert.rejects(buildLightHouse({...t,optional:[{id:'test'}]},input.kit),/non-empty optional/);
@@ -146,7 +146,7 @@ for(const t of input.templates) await test(t.id,async()=>{
  }
  if(roofError)throw roofError;
 });
-console.log('SHARD_RESULT '+JSON.stringify({failed,total}));process.exitCode=failed?1:0;
+console.log('SHARD_RESULT '+JSON.stringify({failed,total,newTotal}));process.exitCode=failed?1:0;
 """
 
 def test_files(fast=False, all_rays=False):
@@ -154,7 +154,7 @@ def test_files(fast=False, all_rays=False):
     expected={t['id']+'.bin' for t in templates}
     actual={p.name for p in (ROOT/'static/twin/neighbourhood/light').glob('*.bin')}
     assert actual==expected, f'missing {expected-actual}, extra {actual-expected}'
-    budgets={'bungalow_a': 578, 'cape_cod_a': 599, 'colonial_c': 1829, 'contemporary_farmhouse_a': 747, 'contemporary_farmhouse_b': 1062, 'contemporary_farmhouse_c': 1601, 'craftsman_a': 1028, 'craftsman_b': 1575, 'craftsman_c': 819, 'craftsman_d': 440, 'dutch_colonial_a': 2829, 'farmhouse_a': 1098, 'foursquare_a': 1679, 'mid_century_a': 537, 'mid_century_b': 2232, 'modern_box_a': 1323, 'modern_box_b': 622, 'neo_traditional_a': 801, 'neo_traditional_b': 825, 'neo_traditional_c': 913, 'neo_traditional_d': 800, 'raised_ranch_a': 1991, 'raised_ranch_b': 751, 'ranch_b': 538, 'shingle_cottage_b': 1566, 'split_level_a': 588, 'split_level_b': 603, 'split_level_c': 1005, 'suburban_1990s_a': 1590, 'suburban_1990s_b': 950, 'suburban_1990s_c': 1011, 'suburban_1990s_d': 895, 'suburban_1990s_e': 871, 'suburban_garage_a': 713, 'suburban_garage_b': 618, 'suburban_garage_c': 864, 'transitional_a': 855, 'transitional_d': 1026, 'tudor_revival_a': 614}
+    budgets={'modern_prairie_a': 2000, 'prairie_a': 2000, 'bungalow_a': 578, 'cape_cod_a': 599, 'colonial_c': 1829, 'contemporary_farmhouse_a': 747, 'contemporary_farmhouse_b': 1062, 'contemporary_farmhouse_c': 1601, 'craftsman_a': 1028, 'craftsman_b': 1575, 'craftsman_c': 819, 'craftsman_d': 440, 'dutch_colonial_a': 2829, 'farmhouse_a': 1098, 'foursquare_a': 1679, 'mid_century_a': 537, 'mid_century_b': 2232, 'modern_box_a': 1323, 'modern_box_b': 622, 'neo_traditional_a': 801, 'neo_traditional_b': 825, 'neo_traditional_c': 913, 'neo_traditional_d': 800, 'raised_ranch_a': 1991, 'raised_ranch_b': 751, 'ranch_b': 538, 'shingle_cottage_b': 1566, 'split_level_a': 588, 'split_level_b': 603, 'split_level_c': 1005, 'suburban_1990s_a': 1590, 'suburban_1990s_b': 950, 'suburban_1990s_c': 1011, 'suburban_1990s_d': 895, 'suburban_1990s_e': 871, 'suburban_garage_a': 713, 'suburban_garage_b': 618, 'suburban_garage_c': 864, 'transitional_a': 855, 'transitional_d': 1026, 'tudor_revival_a': 614}
     payloads=[dict(budgets=budgets,root=ROOT.as_posix(), kit=template_kit(),templates=templates[i::4],fast=fast,allRays=all_rays) for i in range(4)]
     results=run_shards(DRIVER,payloads,1200,max_workers=4)
     totals=[]
@@ -162,6 +162,7 @@ def test_files(fast=False, all_rays=False):
         assert code==0
         totals.extend(json.loads(s[13:])['total'] for s in lines if s.startswith('SHARD_RESULT '))
     assert sum(totals)<=40969
+    print('All 41 light houses:', sum(totals), 'triangles within unchanged shared budget 40969; new houses each <= 2000')
 
 if __name__=='__main__':
     test_files('--fast' in sys.argv, '--all-rays' in sys.argv)

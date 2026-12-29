@@ -1017,7 +1017,7 @@ if(input.firstShard)await test('a raised plate above a shared wall blocks the lo
   neighbourhoodType:{id:body.id,own:true}};
  await requireBakedFall(plan,'bedroom-gable','upper-left-w1-1',15.1);
 });
-let contacts=0,sharedContacts=0,halfStations=0,eaveStations=0,valleyStations=0;
+let contacts=0,sharedContacts=0,prairieSharedContacts=0,halfStations=0,eaveStations=0,valleyStations=0;
 for(const template of input.templates) {
  const [kitId]=[...kitTemplates].find(([,rows])=>rows.some(row=>row.id===template.id));
  const colours=kitColours(kits.get(kitId),template.id);
@@ -1039,6 +1039,7 @@ for(const template of input.templates) {
     const overlaps=roofOverlaps(body,meshes);
     contacts+=checked;
     sharedContacts+=shared;
+    if(['modern_prairie_a','prairie_a'].includes(template.id))prairieSharedContacts+=shared;
     const triangles=slots.reduce((n,g)=>n+(g.index?.count??g.attributes.position.count)/3,0);
     const fascia=fasciaMeshes(slots,material);
     let joints;
@@ -1098,7 +1099,7 @@ for(const template of input.templates) {
   });
  }
 }
-console.log('SHARD_RESULT '+JSON.stringify({passed,failed,contacts,sharedContacts,halfStations,eaveStations,valleyStations}));
+console.log('SHARD_RESULT '+JSON.stringify({passed,failed,contacts,sharedContacts,prairieSharedContacts,halfStations,eaveStations,valleyStations}));
 if(failed)process.exitCode=1;
 """
 
@@ -1106,15 +1107,18 @@ if(failed)process.exitCode=1;
 def main():
     code, reports = run_template_shards(DRIVER, 'DRAINAGE ', 600)
     totals = {key: sum(report[key] for report in reports) for key in
-              ('passed', 'failed', 'contacts', 'sharedContacts', 'halfStations', 'eaveStations', 'valleyStations')}
+              ('passed', 'failed', 'contacts', 'sharedContacts', 'prairieSharedContacts', 'halfStations', 'eaveStations', 'valleyStations')}
     print(f"{totals['passed']} drainage checks passed; {totals['failed']} failed")
-    # Transitional adds three fits per house:115+6; shared contacts A279 and D12:6137+291.
-    assert totals['passed'] + totals['failed'] == 121, 'drainage check count'
+    # Prairie adds three fits per house:121+6; Modern Prairie shared contacts127+128+127=382.
+    assert totals['passed'] + totals['failed'] == 127, 'drainage check count'
     assert totals['contacts'] > 0, 'the drainage gate must sample built lower roofs'
     # The full-width split-level rear gable removes 359 contacts. Extending
     # the 1990s B garage-wall roof adds 30 at its new front junction.
     # The cottage's entry rake shares the wall line at four samples per fit.
-    assert totals['sharedContacts'] == 6428, 'shared-wall contact count'
+    assert totals['prairieSharedContacts'] == 382, 'Prairie shared-wall contribution (127+128+127; Prairie A0)'
+    # Commit cbe2773b6 stopped building hidden wall panel ends, so 21 contacts on
+    # them are no longer counted (6428 at its parent, 6407 at it).
+    assert totals['sharedContacts'] - totals['prairieSharedContacts'] == 6407, 'original-roster shared-wall contact count'
     assert totals['halfStations'] > 0 and totals['eaveStations'] > 0, 'the joint gate must sample overhangs and eaves'
     assert totals['valleyStations'] > 0, 'the joint gate must sample intersecting roof planes'
     print('DRAINAGE_TOTALS', totals)
