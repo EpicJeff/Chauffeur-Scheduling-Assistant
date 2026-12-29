@@ -3,6 +3,7 @@ import {SOURCE_LAYER} from '../fixture_models.js';
 import {authoredBakeGeometry, bakeAuthoredGlow, lightingMaterialSource} from '../bake/source.js';
 import {programReady, waitForLinks} from '../program_links.js';
 import {taskYielder} from '../task_yielder.js';
+import {loadingPause} from '../loading_budget.js';
 import {bakedMaterial, frameBindings, richKind} from './frame_material.js';
 import {createBakedPlants, isBakedPlantCard} from './plants.js';
 import {
@@ -416,7 +417,11 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false, d
                     else vector.fromBufferAttribute(attribute, vertex);
                     if (name === 'position') bounds.expandByPoint(vector.applyMatrix4(local));
                     else vector.applyNormalMatrix(normalMatrix).normalize();
-                    vector.toArray(array, at);
+                    // Written here, not with toArray: that shared function sees every array type
+                    // and took about half of the whole batch step on a real house.
+                    array[at] = vector.x;
+                    array[at + 1] = vector.y;
+                    array[at + 2] = vector.z;
                 } else if (bakedColor) {
                     const rgb = row.record.color;
                     const useColors = row.record.source.vertexColors && attribute;
@@ -558,7 +563,7 @@ function basicProgram(mesh, material, scene, renderer) {
         mesh.isSkinnedMesh === true, Object.keys(attributes).sort()]);
 }
 
-async function warmPrograms(renderer, scene, camera, batches, clock, cancelled, linkStops) {
+async function warmPrograms(renderer, scene, camera, batches, clock, cancelled, linkStops, progress) {
     const meshes = [], variants = new Map(), keys = new Set();
     for (const batch of batches) {
         const {mesh} = batch;
@@ -578,7 +583,11 @@ async function warmPrograms(renderer, scene, camera, batches, clock, cancelled, 
             if (cancelled()) return 0;
         }
         const submitted = [...programs];
-        await waitForLinks(() => submitted.every(programReady), cancelled, linkStops);
+        const waiting = new Set(submitted);
+        await waitForLinks(() => {
+            for (const program of waiting) if (programReady(program)) { waiting.delete(program); progress?.(); }
+            return !waiting.size;
+        }, cancelled, linkStops);
         for (const program of programs) {
             if (cancelled()) return 0;
             if (!Object.hasOwn(program, 'program') || program.program !== undefined) program.getUniforms();
@@ -599,7 +608,7 @@ async function warmPrograms(renderer, scene, camera, batches, clock, cancelled, 
             warm.add(object);
             if (renderer.compileAsync) {
                 // Let preparation and link submissions continue while the driver works.
-                pending.push(Promise.resolve(renderer.compileAsync(warm, camera, scene)).then(() => null, error => ({error})));
+                pending.push(Promise.resolve(renderer.compileAsync(warm, camera, scene)).then(() => { if (!cancelled()) progress?.(); return null; }, error => ({error})));
             } else renderer.compile(warm, camera, scene);
             if (clock.due()) await clock.yield();
         }
@@ -805,12 +814,13 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
 
     async function prepare(stamp, {pause} = {}) {
         const yielder = pause == null ? taskYielder() : null;
-        const wait = pause ?? yielder.yield;
+        const wait = pause?.due ? pause : loadingPause({wait: pause ?? yielder.yield});
         const cancelled = {};
         pause = async () => {
             await wait();
             if (stamp !== revision) throw cancelled;
         };
+        pause.due = wait.due;
         const clock = budget(pause);
         const targetReflections = pendingReflections;
         const draftTable = targetReflections?.draftTable ? targetReflections.draftTable() : null;
@@ -1147,7 +1157,7 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             }
             glow?.warm?.(renderer, scene, camera);
             const programs = await warmPrograms(renderer, scene, camera, [...color, ...depth], clock,
-                () => stamp !== revision, linkStops);
+                () => stamp !== revision, linkStops, pause?.progress);
             if (stamp !== revision || disposed) { disposeBuilt(); return; }
             if (targetReflections && (targetReflections !== pendingReflections || targetReflections.isDisposed?.())) {
                 disposeBuilt();

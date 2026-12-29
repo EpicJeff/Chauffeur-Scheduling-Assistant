@@ -3,6 +3,7 @@ import {decodeAtlas, encodeAtlas, geometryData, geometryFrom} from '../bake/atla
 import {fingerprint} from '../bake/geometry_key.js';
 import {authoredBakeGeometry, bakeAuthoredMaterial, replaceBakeGeometry, withBakeGeometryReplacement} from '../bake/source.js';
 import {BAKED_ROOM, drawnBakedReceivers} from './layout.js';
+import {loadingPause, readLoadingBody} from '../loading_budget.js';
 
 const VERSION = 1;
 const fields = {uv3: 2, lmRoom: 1, lmLightPage: 1};
@@ -13,17 +14,6 @@ let cached;
 function address(key) {
     if (typeof key !== 'string' || !hexKey.test(key)) throw new TypeError('Invalid finished light layout key.');
     return 'api/house/atlases/baked-' + key;
-}
-
-function makePause(signal) {
-    let slice = performance.now();
-    return async () => {
-        if (performance.now() - slice >= 20) {
-            await new Promise(resolve => setTimeout(resolve, 0));
-            slice = performance.now();
-        }
-        signal?.throwIfAborted();
-    };
 }
 
 function receiverShape({geometry, ranges}) {
@@ -58,19 +48,19 @@ export function trackBakedGeometry(root, run) {
     }, run);
 }
 
-function identity(mesh, root, shape) {
+function identity(mesh, root, shape, finish = true) {
     const hash = fingerprint(), path = [], owner = mesh.userData;
     for (let node = mesh; node; node = node.parent) {
         path.push([node.name, node.userData.buildingId, node.userData.viewingWalls]);
         if (node === root) break;
     }
-    hash.add(JSON.stringify([path, mesh.matrixWorld.elements, (bakeAuthoredMaterial(root, mesh) ?? mesh.material).name,
+    hash.add(JSON.stringify([path, mesh.matrixWorld.elements, finish ? (bakeAuthoredMaterial(root, mesh) ?? mesh.material).name : null,
         owner.yardPart, owner.buildingId, owner.pieceId, owner.kind, owner.bakePart ?? owner.part, shape.key]));
     return hash.key();
 }
 
-export async function captureBakedReceivers(root, {signal, withPieces} = {}) {
-    const groups = new Map(), pause = makePause(signal);
+export async function captureBakedReceivers(root, {signal, withPieces, pause = loadingPause({signal})} = {}) {
+    const groups = new Map();
     const capture = mesh => {
         const {geometry} = mesh;
         const authored = authoredBakeGeometry(geometry);
@@ -82,7 +72,10 @@ export async function captureBakedReceivers(root, {signal, withPieces} = {}) {
         const unmaskedShape = withPieces && (remembered || authored)
             ? receiverShape({geometry, ranges: geometry.userData.snapRanges ?? mesh.userData.snapRanges})
             : null;
-        groups.get(id).push({mesh, geometry, authored, remembered, shape, unmaskedShape});
+        const reuseShape = unmaskedShape ?? (remembered ? receiverShape(authored ??
+            {geometry, ranges: geometry.userData.snapRanges ?? mesh.userData.snapRanges}) : shape);
+        const reuseKey = identity(mesh, root, reuseShape, false);
+        groups.get(id).push({mesh, geometry, authored, remembered, shape, unmaskedShape, reuseKey});
     };
     if (withPieces) {
         // The hide masks can replace the geometry as well as collapsing
@@ -127,7 +120,7 @@ export function storedLayoutKey(atlas, receivers, source) {
 }
 
 export async function saveBakedAtlas(atlas, receivers, api, {signal, source} = {}) {
-    const records = {}, key = storedLayoutKey(atlas, receivers, source), pause = makePause(signal);
+    const records = {}, key = storedLayoutKey(atlas, receivers, source), pause = loadingPause({signal});
     for (const [id, group] of receivers) {
         const rows = [];
         for (const {mesh, geometry: before, authored, remembered} of group) {
@@ -194,9 +187,12 @@ async function readLayout(key, path, api, signal, pause, strict) {
     cached = entry;
     try {
         const response = await api(path, {signal});
+        pause.progress?.();
         if (response.status === 404 && !strict) return null;
         if (!response.ok) throw new Error(`Could not read the finished light layout (HTTP ${response.status}).`);
-        const data = await decodeAtlas(await response.arrayBuffer(), {signal, pause});
+        const bytes = await readLoadingBody(response, {signal, progress:pause.progress});
+        pause.progress?.();
+        const data = await decodeAtlas(bytes, {signal, pause});
         if (data?.version !== VERSION || data.key !== key || data.page !== BAKED_ROOM.page ||
             !Number.isInteger(data.pages) || data.pages < 0 || !data.records ||
             typeof data.records !== 'object' || Array.isArray(data.records))
@@ -222,27 +218,31 @@ export function releaseBakedAtlas(layoutKey) {
     else warned.delete(address(layoutKey));
 }
 
-export async function loadBakedAtlas(root, layoutKey, {signal, withPieces, strict = false, isolated = false, layoutData, api = (path, init) =>
+export async function loadBakedAtlas(root, layoutKey, {signal, withPieces, strict = false, isolated = false, layoutData,
+    reuseReceiver, onProgress, pause = loadingPause({signal, onProgress}), api = (path, init) =>
     fetch((globalThis.window?.chfBase ?? '../') + path, init)} = {}) {
     signal?.throwIfAborted();
-    const path = address(layoutKey), pause = makePause(signal);
+    const path = address(layoutKey);
     const data = layoutData?.key === layoutKey ? layoutData : await readLayout(layoutKey, path, api, signal, pause, strict);
     signal?.throwIfAborted();
     if (!data) return null;
-    const groups = await captureBakedReceivers(root, {signal, withPieces}), missing = [], edits = [];
+    const groups = await captureBakedReceivers(root, {signal, withPieces, pause}), missing = [], missingNodes = [], edits = [];
     // The viewer keeps Low's own chart topology and uv3/lmRoom installed.
     // The Baked receivers are CPU inputs for its batches, never live meshes.
     const receivers = isolated ? new WeakMap() : null;
+    const receiverIdentities = isolated ? new WeakMap() : null;
     let matchedVertices = 0;
     for (const [id, group] of groups) {
         const rows = data.records[id];
         // Equal identities use their occurrence in the traversal. If the group
         // changed size, there is no way to pair the remaining occurrences safely.
-        for (const [index, {mesh, geometry, authored, remembered, shape, unmaskedShape}] of group.entries()) {
+        for (const [index, {mesh, geometry, authored, remembered, shape, unmaskedShape, reuseKey}] of group.entries()) {
             await pause();
+            receiverIdentities?.set(mesh, reuseKey);
             const row = Array.isArray(rows) ? rows.length === group.length ? rows[index] : null : rows?.shared;
             const markMissing = () => {
                 missing.push({name: mesh.name, vertices: mesh.geometry.attributes.position.count});
+                missingNodes.push(mesh);
                 if (isolated) return;
                 for (const name of Object.keys(fields)) mesh.geometry.deleteAttribute(name);
             };
@@ -260,7 +260,13 @@ export async function loadBakedAtlas(root, layoutKey, {signal, withPieces, stric
             };
             let apply;
             if (!row) {
-                apply = markMissing;
+                // A viewer may keep an accepted chart for the same mesh/shape
+                // of this bake when only its finish (including its name) changed.
+                const accepted = isolated && reuseReceiver?.(mesh, reuseKey);
+                if (accepted) {
+                    matchedVertices += shape.vertices;
+                    apply = () => receivers.set(mesh, accepted);
+                } else apply = markMissing;
             } else if (row.geometry) {
                 matchedVertices += shape.vertices;
                 // Dragging and hiding pieces write into a mesh's arrays, so
@@ -310,6 +316,6 @@ export async function loadBakedAtlas(root, layoutKey, {signal, withPieces, stric
     else commit();
     warned.delete(path);
     return {key: data.key, pages: data.pages, page: data.page, missing,
-        ...(receivers && {receivers, layoutData: data}),
+        ...(receivers && {receivers, receiverIdentities, layoutData: data, missingNodes}),
         ...(data.source ? {matchedVertices, source: data.source} : {})};
 }

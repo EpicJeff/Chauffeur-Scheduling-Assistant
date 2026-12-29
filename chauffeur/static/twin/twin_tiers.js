@@ -12,10 +12,19 @@ export function rendererName(gl) {
   return ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '') : '';
 }
 
+export function isWeakChip(gl, threads = globalThis.navigator?.hardwareConcurrency || 8) {
+  return /videocore|v3d/i.test(rendererName(gl)) || threads <= 4;
+}
+
+export function reflectionPlaceLimit(search, gl) {
+  const forced = search.get('reflections');
+  return forced === 'panel' ? 3 : forced === 'full' ? Infinity : isWeakChip(gl) ? 3 : Infinity;
+}
+
 export function pickTier(search, gl) {
   const forced = search.get('tier');
   if (Object.hasOwn(TIERS, forced)) return forced;
-  return /videocore|v3d/i.test(rendererName(gl)) || (globalThis.navigator?.hardwareConcurrency || 8) <= 4 ? 'low' : 'high';
+  return isWeakChip(gl) ? 'low' : 'high';
 }
 
 export const QUALITY_STORAGE = 'chauffeur_twin_quality';

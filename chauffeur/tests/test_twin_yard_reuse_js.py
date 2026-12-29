@@ -106,7 +106,9 @@ await test('baked_rebinds_receivers_adopted_by_a_plant_only_rebuild',async()=>{
     setPresented(){},setLight(){},beforeRender(){},dispose(){}}),daylightLook:()=>({apply(){}}),
   }});
  try{
-  baked.light({look:{}});await baked.rebuild({root,plan});baked.step({still:true});
+  baked.light({look:{}});await baked.rebuild({root,plan});
+  // The first picture waits for the yard's other meshes, which join as late models.
+  for(let i=0;i<4 && !baked.displayed;i++){baked.step({still:true});await new Promise(resolve=>setTimeout(resolve,0));}
   assert(baked.displayed && !baked.needsLowLight,'the original Baked frame is complete');
   plan.site.planting[0].preset='birch';
   const next=(await buildPlants(plan,first,'low')).group;
@@ -119,7 +121,7 @@ await test('baked_rebinds_receivers_adopted_by_a_plant_only_rebuild',async()=>{
   await new Promise(resolve=>setTimeout(resolve,10));
   assert.equal(binds,2,'rebound even though both source and manifest keys stayed the same');
   ready=true;
-  for(let i=0;i<4 && baked.needsLowLight;i++){baked.step({still:true});baked.beforeRender();}
+  for(let i=0;i<4 && baked.needsLowLight;i++){baked.step({still:true});baked.beforeRender();await new Promise(resolve=>setTimeout(resolve,0));}
   assert(baked.displayed && !baked.needsLowLight,'the rebound frame took over');
  }finally{baked.dispose();}
 });

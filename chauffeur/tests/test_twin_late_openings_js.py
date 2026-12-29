@@ -220,6 +220,55 @@ await test('slow_collada_texture_keeps_its_parsed_receiver_and_late_image_source
  let seen=false;late.traverse(o=>{if(o.isMesh){assert.equal(o.material.map.image,image);seen=true;}});assert(seen);
  }finally{Date.now=oldNow;ColladaLoader.prototype.loadAsync=oldLoad;if(late)disposeObject(late);}
 });
+await test('fallback_record_heals_mounted_openings_without_reload',async()=>{
+ const oldFetch=globalThis.fetch,oldLoad=GLTFLoader.prototype.loadAsync,asset='invented-mounted-refresh-',manifest={},reads=new Map();
+ for(let i=0;i<2;i++)manifest[asset+i]={id:asset+i,model:'original.glb',files:{'original.glb':true},parts:[]};
+ globalThis.setTimeout=(fn,ms,...args)=>nativeSet(fn,ms===15000?5:ms===30000?350:ms,...args);
+ globalThis.fetch=async url=>{const match=String(url).match(/api\/house\/models\/([^/?]+)/);if(!match)return {ok:false,status:404};const id=decodeURIComponent(match[1]);const count=(reads.get(id)||0)+1;reads.set(id,count);if(count===1)throw Error('invented offline');return {ok:true,json:async()=>({...manifest[id],fix:{turn:90,scale:1.2}})};};
+ GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry(1,2,.1),new T.MeshStandardMaterial()))});
+ let view;
+ try{
+  const p={buildings:[house('a',asset)],materials:{},site:{}};const mounted=await mount(p,true,'low',manifest);view=mounted.view;let rebuilds=0;mounted.host.addEventListener('twinrebuilt',()=>rebuilds++);
+  await wait(1100);assert.equal(rebuilds,1,'one ordinary late rebuild installs both real records');
+  assert(!view.groups.levels['a:L1'].parent.userData.pendingOpeningModels);
+  const normal=await mount(structuredClone(p),true,'low',manifest);try{assert.deepEqual(snapshot(view),snapshot(normal.view));}finally{normal.view.dispose();}
+ }finally{view?.dispose();globalThis.fetch=oldFetch;GLTFLoader.prototype.loadAsync=oldLoad;globalThis.setTimeout=(fn,ms,...args)=>nativeSet(fn,ms===15000?5:ms,...args);}
+});
+await test('settle_interrupts_late_rebuild_waiting_for_failed_model',async()=>{
+ const oldLoad=GLTFLoader.prototype.loadAsync;let first=true,releaseGood,started;
+ const entered=new Promise(resolve=>started=resolve),asset='import-invented-interrupt-';
+ for(let i=0;i<2;i++)rememberImport({id:asset+i,model:'original.glb',files:{'original.glb':true},parts:[]});
+ const mesh=()=>({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry(),new T.MeshStandardMaterial()))});
+ GLTFLoader.prototype.loadAsync=url=>String(url).includes(asset+'0')?new Promise(resolve=>releaseGood=()=>resolve(mesh())):first?Promise.reject(Error('invented failure')):(started(),new Promise(()=>{}));
+ const p={buildings:[house('a',asset)],materials:{},site:{}};let view;
+ try{
+  ({view}=await mount(p,true,'low'));first=false;
+  globalThis.setTimeout=(fn,ms,...args)=>nativeSet(fn,ms===15000?1500:ms,...args);
+  releaseGood();await entered;
+  const next=structuredClone(p);next.buildings[0].walls[1].height=9;
+  const began=Date.now();const edited=view.settle(next);
+  // The edit may itself need that unavailable model; remove it from its plan.
+  next.buildings[0].openings=next.buildings[0].openings.filter(o=>o.model!==asset+'1');
+  await edited;assert(Date.now()-began<1000,'edit does not wait for the late rebuild model deadline');
+ }finally{view?.dispose();GLTFLoader.prototype.loadAsync=oldLoad;globalThis.setTimeout=(fn,ms,...args)=>nativeSet(fn,ms===15000?5:ms,...args);}
+});
+for(const mode of ['changed','same','failed','disposed'])await test('fallback_record_background_'+mode,async()=>{
+ const {loadModel,disposeObject}=await import(file('static/twin/twin_library.js'));
+ const oldFetch=globalThis.fetch,oldLoad=GLTFLoader.prototype.loadAsync,controller=new AbortController();
+ const id='invented-background-'+mode,record={id,model:'original.glb',files:{'original.glb':true},parts:[]};
+ let reads=0,late=0;const pauses=[];
+ globalThis.setTimeout=(fn,ms,...args)=>{if([30000,60000,120000].includes(ms)){pauses.push(ms);return nativeSet(fn,50,...args);}return nativeSet(fn,ms===15000?5:ms,...args);};
+ globalThis.fetch=async url=>{if(!String(url?.url||url).includes(id))throw Error('another case');reads++;if(reads===1||mode==='failed')throw Error('invented offline');return {ok:true,json:async()=>({...record,...(mode==='changed'?{fix:{turn:90}}:{})})};};
+ GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry(),new T.MeshStandardMaterial()))});
+ try{
+  const model=await loadModel(id,{manifest:{[id]:record}},m=>{late++;disposeObject(m);},{signal:controller.signal});
+  assert(model);disposeObject(model);if(mode==='disposed')controller.abort();
+  await wait(250);
+  assert.equal(reads,mode==='disposed'?1:mode==='failed'?4:2);
+  assert.equal(late,mode==='changed'?1:0);
+  assert.deepEqual(pauses,mode==='failed'?[30000,60000,120000]:[30000]);
+ }finally{controller.abort();globalThis.fetch=oldFetch;GLTFLoader.prototype.loadAsync=oldLoad;globalThis.setTimeout=(fn,ms,...args)=>nativeSet(fn,ms===15000?5:ms,...args);}
+});
 finish();
 """
 if __name__ == '__main__':
