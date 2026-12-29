@@ -167,10 +167,10 @@ test('map front arms choose the nearest forward volume and mirror their roles',(
  v.compositions[0].mirror=1;const b=k.houseFromKit(v,shapes[3],'arms');
  assert.equal(b.parts.find(p=>p.rect[0]===-30&&p.rect[2]===-15).role,'garage');assert.equal(b.parts.find(p=>p.rect[0]===15).role,'wing');
 });
-test('all 25 library files validate and carry provenance', () => {
+test('all 26 library files validate and carry provenance', () => {
   const directory = pathToFileURL(input.root + '/static/twin/neighbourhood/kits/');
   const index = JSON.parse(readFileSync(new URL('index.json', directory), 'utf8'));
-  assert.equal(index.kits.length, 25); assert.equal(new Set(index.kits).size, 25);
+  assert.equal(index.kits.length, 26); assert.equal(new Set(index.kits).size, 26);
   assert.deepEqual(index.kits.slice(0, 4), ['ranch', 'dutch_colonial', 'craftsman', 'suburban_garage']);
   for (const id of index.kits) {
     const library = JSON.parse(readFileSync(new URL(id + '.json', directory), 'utf8'));
@@ -218,6 +218,7 @@ test('library massing is distinct across 60 resolved seeds and follows the style
  every('craftsman',(s,m)=>m.storeys===1.5&&m.roof.ridge==='across');
  every('bungalow',(s,m)=>[1,1.5].includes(m.storeys)&&m.roof.ridge==='across');some('bungalow',s=>s.parts.some(v=>v.role==='ell'&&v.place==='back'));
  every('foursquare',(s,m)=>m.storeys===2&&m.roof.form==='hip');
+ every('modern_prairie',(s,m)=>m.storeys===2&&m.roof.form==='gable'&&m.roof.ridge==='across'&&m.roof.pitch>=3.5&&m.roof.pitch<=4.5&&m.roof.eave_ft>=2.5&&s.parts.some(v=>v.role==='wing'&&v.storeys===1&&v.roof.form==='hip'&&v.roof.pitch<=3.5&&v.roof.eave_ft>=2.5)&&!s.chimney&&!s.dormers);
  every('prairie',(s,m)=>m.storeys===2&&s.parts.filter(v=>v.role==='wing').length===2&&s.parts.every(v=>v.roof.form==='hip'&&v.roof.pitch<=4));
  every('mid_century',(s,m)=>m.storeys===1&&s.parts.some(v=>v.role==='garage'&&v.rect[1]<=m.rect[1]));
  every('minimal_traditional',(s,m)=>m.storeys===1&&s.parts.some(v=>v.role==='projection'&&forward(v,m)&&v.roof.ridge==='across'));

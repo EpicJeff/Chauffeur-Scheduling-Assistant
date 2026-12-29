@@ -78,7 +78,7 @@ const colourNear=(a,b)=>a.forEach((v,i)=>assert.ok(Math.abs(v-b[i])<1e-8));
 {
  const manifest=JSON.parse(readFileSync(input.root+'/twin_library/manifest.json','utf8'));
  const average={brick_red:'#a97160',brick_brown:'#886e5c',brick_buff:'#bb9d70'};
- const files=(await import('node:fs')).readdirSync(input.root+'/static/twin/neighbourhood/light').filter(f=>f.endsWith('.bin'));assert.equal(files.length,39);
+ const files=(await import('node:fs')).readdirSync(input.root+'/static/twin/neighbourhood/light').filter(f=>f.endsWith('.bin'));assert.equal(files.length,41);
  for(const f of files)for(const {slot}of decodeLight(readFileSync(input.root+'/static/twin/neighbourhood/light/'+f)).meshes){
   const entry=manifest[slot.id];if(slot.slot!=='glass')assert.ok(entry,'catalogue '+slot.id);
   const actual=slotColour(slot,palette,'test',0,id=>{assert.ok(average[id]||manifest[id]?.mean_color||manifest[id]?.color,'no grey fallback '+id);return {meanColor:manifest[id]?.mean_color,colour:manifest[id]?.color};});
@@ -91,6 +91,7 @@ colourNear(slotColour({slot:'porch',id:'floor',naturalFloor:true},palette,'test'
 colourNear(slotColour({slot:'foundation',id:'paint'},palette,'test',0,colourFor),new THREE.Color('#9d9991').toArray());
 // A base keeps its own brick or recorded colour, as on High.
 colourNear(slotColour({slot:'foundation',id:'brick_red',role:'material'},palette,'test',0,colourFor),slotColour({slot:'cladding',id:'brick_red'},palette,'test',0,colourFor));
+colourNear(slotColour({slot:'foundation',id:'lap_siding_smooth'},palette,'test',0,colourFor),new THREE.Color(palette.wall).toArray());
 colourNear(slotColour({slot:'foundation',id:'painted_trim',accent:'#57534b'},palette,'test',0,colourFor),new THREE.Color('#57534b').toArray());
 colourNear(slotColour({slot:'glass',id:'glass'},palette,'test',0,colourFor),new THREE.Color('#3a4651').toArray());
 const bright=Array.from({length:100},(_,i)=>'bright-'+i).find(id=>litWindows(id,['w1']).size);
@@ -135,7 +136,11 @@ for(const kit of libraryIds){
  const records=Array.from({length:17},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',i%2?13:0,40,32));
  const opts={...library,mix:[{kit,weight:1}],seed:7,height:(x,y)=>x/100+y/300};
  const high=houseTypes(records,{...opts,tier:'high'});
- for(const tier of ['high','medium'])assert.equal(createHash('sha256').update(JSON.stringify(houseTypes(records,{...opts,tier}))).digest('hex'),input.baseline[kit][tier],kit+' '+tier+' unchanged from 5f979c812');
+ // Preserve the historical selection proof on the original 25-kit/39-plan roster.
+ // Prairie now supplies plans that otherwise empty styles can borrow.
+ const legacyKits=new Map([...library.kits].filter(([id])=>id!=='modern_prairie').map(([id,k])=>{const old=structuredClone(k);if(id==='prairie')delete old.templates;return [id,old];}));
+ const legacyTemplates=new Map([...library.templates].filter(([id])=>id!=='modern_prairie').map(([id,ts])=>[id,ts.filter(t=>t.id!=='prairie_a')]));
+ if(kit!=='modern_prairie')for(const tier of ['high','medium'])assert.equal(createHash('sha256').update(JSON.stringify(houseTypes(records,{...opts,kits:legacyKits,templates:legacyTemplates,tier}))).digest('hex'),input.baseline[kit][tier],kit+' '+tier+' original roster unchanged from 5f979c812');
  for(const tier of ['medium','low'])assert.equal(JSON.stringify(houseTypes(records,{...opts,tier})),JSON.stringify(high),kit+' '+tier+' same selection');
 }
 for(const count of [17,40]){

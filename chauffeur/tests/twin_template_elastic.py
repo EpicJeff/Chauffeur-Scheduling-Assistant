@@ -5,6 +5,20 @@ const {porchStairFootprint}=await import(file('static/twin/porch_stairs.js'));
 // Photo-evidenced dimensions already below the derive rule at HEAD. These
 // exact named exceptions stay fixed; a newly undersized authored gap fails.
 const cornerExceptions={
+ // Prairie photo-measured casing corners; fixed frontage.
+ "prairie_a|front-dormer-w0|dormer-ribbon|start": 1.780000000,
+ "prairie_a|front-dormer-w0|dormer-ribbon|end": 1.780000000,
+ // Supplied Modern Prairie casing measurements on rigid front wall segments.
+ "modern_prairie_a|main-w0|lower-left-1|start": 1.680000000,
+ "modern_prairie_a|main-w0|lower-left-2|end": 1.380000000,
+ "modern_prairie_a|main-w1|brick-window|end": 1.880000000,
+ "modern_prairie_a|upper-w0|upper-left|start": 1.680000000,
+ "modern_prairie_a|upper-w0|upper-left|end": 1.180000000,
+ "modern_prairie_a|upper-w1|gable-middle-left|start": 0.030000000,
+ "modern_prairie_a|upper-w1|gable-middle-left|end": 0.730000000,
+ "modern_prairie_a|upper-w2|gable-middle-right|start": 0.680000000,
+ "modern_prairie_a|wing-w0|front-entry|start": 1.150000000,
+ "modern_prairie_a|wing-w0|front-entry|end": 1.750000000,
  "transitional_d|garage-w0|front-garage|end": 0.800000000,
  "transitional_d|upper-w4|upper-right|start": 1.980000000,
  // Photo-measured transitional casing jambs; rigid frontage.
@@ -151,6 +165,11 @@ const cornerExceptions={
  "craftsman_c|upper-w2|upper-porch-right|end": 1.45
 };
 const gapExceptions={
+ // Prairie paired units and the measured entry sidelight.
+ "prairie_a|main-w0|front-entry|entry-sidelight": 0.780000000,
+ "prairie_a|upper-w0|upper-left-1|upper-left-2": 0.560000000,
+ "prairie_a|upper-w0|upper-right-1|upper-right-2": 0.560000000,
+
  // Shared casing of the photographed entry and dormer bank.
  "foursquare_a|main-w0|entry-sidelight-left|front-entry": 0.325000000,
  "foursquare_a|main-w0|front-entry|entry-sidelight-right": 0.325000000,

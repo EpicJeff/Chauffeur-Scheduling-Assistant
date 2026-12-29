@@ -68,7 +68,7 @@ for(const [key,id]of Object.entries(KIT_MATERIALS)){
  }
 }
 const loaded=await loadKits(async url=>JSON.parse(readFileSync(url,'utf8'))),kits=loaded.kits,mix=defaultMix(kits);
-assert.deepEqual(loaded.problems,[]);assert.equal(kits.size,25);
+assert.deepEqual(loaded.problems,[]);assert.equal(kits.size,26);
 function kitFixtures(){return [...kits.values()].map(k=>{
  const record=structuredClone(input.fixtures.brick.records[0]);record.outline=[[-26,-18],[26,-18],[26,18],[-26,18]];record.front=0;
  return {id:'kit:'+k.id,key:k.id,own:true,record,spec:houseFromKit(k,{width_ft:52,depth_ft:36},'fixture')};
@@ -275,6 +275,17 @@ regression('Cape Cod outline picks the measured roof instead of the procedural k
  assert.equal(typePlan(fitted).buildings[0].materials.door.color,'#38929f');
  const small=templateLot('small-cape',[[-9,-15],[9,-15],[9,15],[-9,15]]);
  assert.deepEqual(houseTypes([small],options),houseTypes([small],{...options,templates:new Map()}));
+});
+
+for(const [kit,id] of [['modern_prairie','modern_prairie_a'],['prairie','prairie_a']])regression(id+' fitting lot selects its photo trace',()=>{
+ const template=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json'));
+ assert.deepEqual(kits.get(kit).templates,[id]);
+ const options={kits,mix:[{kit,weight:1}],templates:new Map([[kit,[template]]]),seed:39};
+ for(const f of [-1,0,1]){
+  const delta=['x','y'].map((axis,i)=>f*T.axisLimit(template,axis)*[template.frontage_ft,template.depth_ft][i]);
+  const lot=templateLot(id,T.stretchPoints(T.templateFootprint(template),template,delta));
+  assert.equal(houseTypes([lot],options).types[0].spec.template,id,id+' fit '+f);
+ }
 });
 
 for(const id of ['transitional_a','transitional_d'])regression(id+' fitting lot selects its photo trace',()=>{

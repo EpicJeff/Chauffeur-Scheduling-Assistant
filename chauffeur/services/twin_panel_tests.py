@@ -77,8 +77,8 @@ def _fields(value, allowed):
 def validate(body):
     _fields(body, {'id', 'tier', 'gpu', 'state', 'stage', 'start_reason', 'load_ms',
                    'lighting_state', 'lighting_details', 'stages', 'failure_code',
-                   'neighbourhood_enabled', 'neighbourhood_showing'})
-    for key in ('neighbourhood_enabled', 'neighbourhood_showing'):
+                   'neighbourhood_enabled', 'neighbourhood_showing', 'street_settled'})
+    for key in ('neighbourhood_enabled', 'neighbourhood_showing', 'street_settled'):
         if key in body and type(body[key]) is not bool:
             raise ValueError('Invalid neighbourhood flag.')
     if not isinstance(body.get('id'), str) or not re.fullmatch(r'[a-f0-9]{32}', body['id']):

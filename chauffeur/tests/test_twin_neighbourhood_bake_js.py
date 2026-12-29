@@ -221,7 +221,7 @@ const cases=[];
 for(const starter of kits.values())for(const seed of ['wall-0','wall-1','wall-2'])for(const host of ['demo','board_and_batten'])for(const shape of ['rectangle','L']){
  cases.push({starter,seed,host,shape,caseId:[starter.id,seed,host,shape].join('/')});
 }
-assert.equal(cases.length,300,'wall matrix size');
+assert.equal(cases.length,312,'wall matrix size');
 console.log('WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
 for(const [i,{starter,seed,host,shape,caseId}] of cases.entries()){
  if(i%input.shards!==input.shard)continue;
@@ -585,7 +585,7 @@ console.log('MEASUREMENTS '+JSON.stringify(measurements));
 const kitTris=Object.fromEntries([...kits.keys()].map(id=>{
  const m=measurements.find(m=>m.kit===id&&m.tier==='high');return [id,{triangles:Object.values(m.triangles.source).reduce((a,b)=>a+b,0),build_ms:m.build_ms}];
 }));
-assert.equal(Object.keys(kitTris).length,25);console.log('KIT_TRIS '+JSON.stringify(kitTris));
+assert.equal(Object.keys(kitTris).length,26);console.log('KIT_TRIS '+JSON.stringify(kitTris));
 console.log('QUALITY_FAILURES '+JSON.stringify([...new Set(failures)]));
 assert.deepEqual([...new Set(failures)],[],'source quality gates');
 """
