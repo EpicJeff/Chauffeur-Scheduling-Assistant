@@ -16,7 +16,7 @@ const {mountGlanceSettings} = await import(file('static/twin/live/glance_setting
 await test('mounted neighbour glow responds to clock, owner brightness and unlit on both tiers',async()=>{
  const savedFetch=globalThis.fetch,savedSearch=location.search;
  location.search='?neighbourhood=1';
- const houses=Array.from({length:30},(_,i)=>({id:'night-house-'+i,outline:[[180,0],[210,0],[210,20],[180,20]],local:{origin:[180,0],angle_deg:0},
+ const houses=Array.from({length:30},(_,i)=>({id:'night-house-'+i,outline:[[130,0],[160,0],[160,20],[130,20]],local:{origin:[130,0],angle_deg:0},
   height_ft:15,height_source:'estimate',estimated:true,storeys:1,plate_ft:10,
   sections:[{kind:'hip',ridge:'x',rect:[0,0,30,20],pitch:6,plate:10,overhang:1}],front:0,
   openings:[{kind:'window',edge:0,at_ft:10,width_ft:3,height_ft:4,sill_ft:2,storey:0}],stoop:null,

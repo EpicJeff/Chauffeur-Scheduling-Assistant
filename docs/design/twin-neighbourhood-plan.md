@@ -317,8 +317,8 @@ Garage bays are dropped: no grown parts. Each lot takes the best-fitting plan (d
 ### Task 62: transitional houses (Codex)
 - New kit `transitional` (25th style). Templates `transitional_a` (2021: side gable crossed by a tall front gable, full-width hipped porch) and `transitional_d` (2025: three stepped low-hip bays, stone porch piers, front garage). Tests as task 55, plus the kit roster and a distinct massing. The manager makes the thumbnail, captures, capabilities and landing.
 
-### Task 63: modern prairie houses (Codex)
-- New kit `modern_prairie`. Template from `modern_prairie_1` (2022, Denver); the two Arizona sources read as hipped ranches and are judged again first. Same tests and landing.
+### Task 63: prairie houses, new and old (Codex)
+New kit `modern_prairie` with `modern_prairie_a` (2022, Denver, reference-only photo), and `prairie_a` (1913, Portland, CC BY-SA photo and OSM outline) as the first traced house of the existing `prairie` kit. The two Arizona sources are one-storey hipped ranches and are not used. Both houses also get light files. Same tests as task 62 plus `light_files` and `low_houses`. Lands as piece "Prairie houses".
 
 ### Task 64: saltbox house (Codex)
 - Template for the existing `saltbox` kit, from the DOE Devens 2012 house. Needs an open-licence outline first.
