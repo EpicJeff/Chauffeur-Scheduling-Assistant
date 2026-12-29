@@ -478,13 +478,43 @@ async function streetWallRays(type, kitId, label, caseId) {
      const start=h.object.userData.faceStarts[h.faceIndex];
      return h.object.geometry.userData.partRanges.find(r=>start>=r.start&&start<r.start+r.count)?.kind;
     };
-    const hit=kind==='band'?hits.find(h=>['wall_skin','storey_rim'].includes(part(h))):
+    let hit=kind==='band'?hits.find(h=>['wall_skin','storey_rim'].includes(part(h))):
      kind==='wall'?hits.find(h=>part(h)==='wall_skin'):hits.find(h=>
       (part(h)==='wall_skin'&&h.distance>=(start-half-.17)*ft)||h.object.geometry.userData.slot.slot==='roof');
     counts[kind]++;
     if(kind==='gable'&&!level.half)counts.fullStoreyGable++;
     if(hit)return;
-    counts['missed'+kind[0].toUpperCase()+kind.slice(1)]++;
+    // A short facade ray can start inside a perpendicular wall's mitred
+    // solid. Internal panel ends used to give that ray an accidental hit.
+    // Retry only a failed wall probe, from beyond the enclosing solid, with
+    // its original centreline endpoint and all other probes unchanged.
+    if(kind==='wall'){
+     const original=origin.clone();let distance=start;
+     for(let attempt=0;attempt<body.walls.length;attempt++){
+      const point=[origin.x/ft,-origin.z/ft];
+      const enclosing=body.walls.find(v=>{
+       if(v===w||!v.footprint||v.state==='ghost'||v.kind==='separator'||!contains(v.footprint,point))return false;
+       const l=body.levels.find(l=>l.id===v.level),len=wallLength(v);if(!l||!len)return false;
+       const along=((point[0]-v.from[0])*(v.to[0]-v.from[0])+(point[1]-v.from[1])*(v.to[1]-v.from[1]))/len;
+       const floor=wallFloorProfile(body,v),bottom=l.elevation+floor.bottom(Math.max(0,Math.min(len,along)));
+       const roof=R.heightAt(bearingRoofs,...point),top=Math.min(l.elevation+(v.height??l.ceiling),roof??Infinity);
+       if(z<=bottom+.01||z>=top-.01)return false;
+       return !body.openings.some(o=>{if(o.wall!==v.id||Math.abs(along-o.at)>=o.width/2)return false;
+        const f=openingFloor(body,v,o.at);return z>=l.elevation+o.sill+f.offset-f.step_down_ft&&z<=l.elevation+o.head+f.offset;});
+      });
+      if(!enclosing)break;
+      const extra=Math.max(...enclosing.footprint.map(p=>(p[0]-point[0])*normal[0]+(p[1]-point[1])*normal[1]))+.03;
+      origin.addScaledVector(outward,extra*ft);distance+=extra;
+     }
+     if(distance>start){
+      const retry=new THREE.Raycaster(origin,outward.clone().negate(),0,(distance+.02)*ft)
+       .intersectObjects(meshes.at(origin.y),false);
+      hit=retry.find(h=>part(h)==='wall_skin');
+      console.log('ENCLOSED_WALL_PROBE '+JSON.stringify({caseId,wall:w.id,z,from:original.toArray().map(v=>v/ft),to:origin.toArray().map(v=>v/ft),hit:!!hit}));
+      if(hit)return;
+     }
+    }
+    counts['missed' +kind[0].toUpperCase()+kind.slice(1)]++;
     misses.push({wall:w.id,kind,section,along:+along.toFixed(3),point:[x,y,z].map(v=>+v.toFixed(3)),
       first:hits[0]&&[part(hits[0]),+(start-hits[0].distance/ft).toFixed(3)]});
    };
@@ -761,7 +791,7 @@ def main():
     print('TUDOR_WALL_CONTRIBUTION', tudor_rows)
     assert tuple(sum(row[key] for row in tudor_rows) for key in
                  ('wall', 'gable', 'fullStoreyGable', 'band')) == (819, 849, 849, 0)
-    assert sum(row['lap']['wall_skin'] for row in tudor_rows) == 6348
+    assert sum(row['lap']['wall_skin'] for row in tudor_rows) == 2238
     assert all(row[key] == 0 for row in tudor_rows for key in
                ('missedWall', 'missedGable', 'missedBand', 'cornerRays', 'roofRays',
                 'sharedRakes', 'rims', 'rimDrops', 'exposedRays'))
@@ -880,7 +910,8 @@ def main():
     # Bungalow adds 5,826 lap-wall and 96 lap-rim triangles over its three fits.
     # Hand-authored bungalow side/upper units: +18 wall, +180 gable rays,
     # and -304 lap-wall triangles across the same three traced fits.
-    expected = (6057, 0, 197081, 5274)
+    # Interior panel ends are no longer generated; all ray counts are unchanged.
+    expected = (6057, 0, 78490, 5274)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

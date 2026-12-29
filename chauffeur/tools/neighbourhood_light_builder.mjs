@@ -3,7 +3,8 @@
 import * as THREE from 'three';
 import {createHash} from 'node:crypto';
 import {bakeType} from '../static/twin/neighbourhood/bake.js';
-export const BUILDER_VERSION = 1;
+// lightHash does not include source files; bump when extraction OR the generator changes.
+export const BUILDER_VERSION = 3;
 // Serialize sorted keys directly: JSON.stringify on a reconstructed object
 // would reorder integer-looking keys again, defeating lexical key sorting.
 const canonicalJSON = value => {
@@ -337,25 +338,6 @@ async function reduceHouse(full,solid) {
   for(const m of flat){const k=m,o=out.slot(k.slot),b=o.p.length/3;
     for(const v of m.p)o.p.push(v);for(const v of m.n)o.n.push(v);for(const v of m.u)o.u.push(v);for(const v of m.i)o.i.push(v+b);}
   const meshes=[];
-  // A millimetre-wide wall end can sit just beyond a differently painted
-  // facade. The visibility offset steps over it and produces a bright speck.
-  // Drop it only when a broad perpendicular wall backs every sample.
-  const facadeTriangles=[];
-  for(const mesh of flat)if(mesh.slot.slot==='cladding')for(let i=0;i<mesh.i.length;i+=3){
-    const points=[0,1,2].map(k=>new THREE.Vector3(...mesh.p.slice(mesh.i[i+k]*3,mesh.i[i+k]*3+3))),normal=triangleCross(...points),area=normal.length()/2;normal.normalize();
-    if(area>.02&&Math.abs(normal.y)<.1)facadeTriangles.push({points,normal,triangle:new THREE.Triangle(...points)});
-  }
-  log.removedSeams=[];
-  const backedSeam=(points,normal)=>{
-    const samples=[...points,points[0].clone().add(points[1]).multiplyScalar(.5),points[1].clone().add(points[2]).multiplyScalar(.5),points[0].clone().add(points[2]).multiplyScalar(.5),points[0].clone().add(points[1]).add(points[2]).multiplyScalar(1/3)];
-    return samples.every(point=>facadeTriangles.some(face=>{
-      if(Math.abs(face.normal.dot(normal))>.25)return false;
-      const distance=face.normal.dot(point.clone().sub(face.points[0]));
-      if(Math.abs(distance)>.009)return false;
-      const projected=point.clone().addScaledVector(face.normal,-distance),closest=face.triangle.closestPointToPoint(projected,new THREE.Vector3());
-      return closest.distanceTo(projected)<.0021;
-    }));
-  };
   log.smallWallTriangles=[];
   for(const o of out.slots.values()){
     const mesh={slot:o.slot,position:[],normal:[],uv:[],index:[],ranges:[]},vertices=new Map();
@@ -364,9 +346,6 @@ async function reduceHouse(full,solid) {
       const area=triangleCross(...p).length()/2;
       if(area<1e-10)continue;
       const width=2*area/Math.max(p[0].distanceTo(p[1]),p[1].distanceTo(p[2]),p[2].distanceTo(p[0]));
-      if(o.slot.slot==='cladding'&&width/METRES_PER_FOOT<.03&&backedSeam(p,triangleCross(...p).normalize())){
-        log.removedSeams.push({points:p.map(v=>v.toArray()),areaFt2:area/METRES_PER_FOOT**2,widthFt:width/METRES_PER_FOOT});continue;
-      }
       if(o.slot.slot==='cladding'&&(area/METRES_PER_FOOT**2<.02||width/METRES_PER_FOOT<.03))log.smallWallTriangles.push({areaFt2:area/METRES_PER_FOOT**2,widthFt:width/METRES_PER_FOOT,points:p.map(v=>v.toArray())});
       const range=o.ranges.find(r=>i>=r.start&&i<r.start+r.count);
       if(range){const last=mesh.ranges.at(-1);if(last?.openingId===range.openingId&&last.start+last.count===mesh.index.length)last.count+=3;else mesh.ranges.push({openingId:range.openingId,start:mesh.index.length,count:3});}
@@ -457,6 +436,33 @@ function retainCoverage(full, result) {
   }finally{before.dispose();after.dispose();light.forEach(g=>g.dispose());material.dispose();}
 }
 
+// Wall tops end 5 to 12 mm under the roof surface, about one depth step at
+// 100 m, so they flicker through as dots. Lift the whole roof instead of
+// cutting the walls: every roof face moves together, no triangle is added,
+// and the walls still end inside its 76 mm shell.
+// Fascia and rake boards finish flush with the roof: their top points rise
+// with it, or the dark roof edge shows above them as a black line.
+const ROOF_LIFT=.04,FLUSH=.006;
+function liftRoof(result) {
+  const up=(m,i)=>{m.position[i]=Math.round((m.position[i]+ROOF_LIFT)*500)/500;},faces=[];
+  for(const m of result.meshes)if(m.slot.slot==='roof')for(let i=0;i<m.index.length;i+=3){
+    const [a,b,c]=[0,1,2].map(k=>m.position.slice(m.index[i+k]*3,m.index[i+k]*3+3));
+    const det=(b[0]-a[0])*(c[2]-a[2])-(b[2]-a[2])*(c[0]-a[0]);if(det<-1e-9)faces.push({a,b,c,det});
+  }
+  const flush=p=>faces.some(({a,b,c,det})=>{
+    const x=p[0]-a[0],z=p[2]-a[2],u=(x*(c[2]-a[2])-z*(c[0]-a[0]))/det,v=((b[0]-a[0])*z-(b[2]-a[2])*x)/det;
+    if(Math.abs(a[1]+u*(b[1]-a[1])+v*(c[1]-a[1])-p[1])>FLUSH)return false;
+    // On the roof, or within 20 mm of its edge.
+    if(u>=0&&v>=0&&u+v<=1)return true;
+    return [[a,b],[b,c],[c,a]].some(([e,f])=>{const ex=f[0]-e[0],ez=f[2]-e[2],t=Math.max(0,Math.min(1,((p[0]-e[0])*ex+(p[2]-e[2])*ez)/(ex*ex+ez*ez)));
+      return Math.hypot(p[0]-e[0]-t*ex,p[2]-e[2]-t*ez)<=.02;});
+  });
+  result.log.liftedTrimPoints=0;
+  for(const m of result.meshes)if(m.slot.slot==='trim')for(let i=0;i<m.position.length;i+=3)
+    if(flush(m.position.slice(i,i+3))){up(m,i+1);result.log.liftedTrimPoints++;}
+  for(const m of result.meshes)if(m.slot.slot==='roof')for(let i=1;i<m.position.length;i+=3)up(m,i);
+}
+
 export async function buildLightHouse(template, kit) {
   if(template.optional?.length)throw Error(`${template.id}: non-empty optional list is not supported`);
   const plan=structuredClone(template.plan);
@@ -470,6 +476,7 @@ export async function buildLightHouse(template, kit) {
   try {
     solid=await bakeType(bare,kit,'high');
     const result=await reduceHouse(full,solid);
+    liftRoof(result);
     retainCoverage(full,result);
     result.log.fullTriangles=Object.values(full.source).reduce((sum,g)=>sum+g.index.count/3,0);
     return {id:template.id,hash:lightHash(template),...result};
