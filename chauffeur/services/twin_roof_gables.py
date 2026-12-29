@@ -16,6 +16,7 @@ from services.twin_photo_metrology import _axes, weighted_estimate
 from services.twin_model_supports import is_supported
 
 GABLE_CONTRACT = 1
+MARK_ERROR = 1.5  # Photo pixels per mark.
 MAX_CROPS = 12
 MAX_GAP = 2.  # Views further apart than this do not describe one pitch.
 _SIDES = {'x0': 'left', 'x1': 'right', 'y0': 'front', 'y1': 'rear'}
@@ -125,7 +126,7 @@ def trace_context(crops):
             for i, c in enumerate(crops)]
 
 
-def _straight_edge(edge):
+def _straight_edge(edge, scale=1.):
     if not isinstance(edge, (list, tuple)) or len(edge) not in (2, 3):
         return None
     points = _array(edge, (len(edge), 2))
@@ -134,7 +135,7 @@ def _straight_edge(edge):
     if len(points) == 3:
         line = points[2]-points[0]
         cross = line[0]*(points[1, 1]-points[0, 1])-line[1]*(points[1, 0]-points[0, 0])
-        if abs(cross)/np.linalg.norm(line) > 3:
+        if abs(cross)/np.linalg.norm(line) > max(3, 2*MARK_ERROR*math.sqrt(1.5)*scale):
             points = points[:2]
     return points[[0, -1]]
 
@@ -154,7 +155,7 @@ def trace_edges(crops, fragment):
         def back(point):
             return (np.array(point)/scale+crop['box'][:2]).tolist()
         peak = _array(row.get('peak'), (2,))
-        edges = [_straight_edge(row.get(side)) for side in ('left', 'right')]
+        edges = [_straight_edge(row.get(side), scale) for side in ('left', 'right')]
         item = {'photo': crop['photo'], 'side': crop['side'], 'main': crop['main'],
                 'sure': row.get('sure') is True, 'peak': back(peak) if peak is not None else None,
                 'edges': [[back(p) for p in e] if e is not None else None for e in edges]}
@@ -283,7 +284,7 @@ def _pitch_error(params, sd, edges, target):
         raise ValueError(_UNCERTAIN)
     pitches = len(edges)/np.sum(1/slopes, axis=-1)
     gradient = (pitches[1:len(values)+1]-pitches[len(values)+1:])/(2*steps)
-    uncertainty = np.r_[sd, .5, np.full(points.size, 1.5)]
+    uncertainty = np.r_[sd, .5, np.full(points.size, MARK_ERROR)]
     propagated = float(np.linalg.norm(gradient*uncertainty))
     spread = abs(slopes[0, 0]-slopes[0, 1])/4 if len(edges) == 2 else 0.
     return float(pitches[0]), math.hypot(propagated, spread), slopes[0]
@@ -333,7 +334,7 @@ def _candidate(trace, params, target):
     corner_errors, feet = [], []
     for edge in world:
         along = edge[:, across]
-        if along.min() < lo-3 or along.max() > hi+3:
+        if along.min() < lo-(3+.05*width) or along.max() > hi+(3+.05*width):
             return None
         run = edge[1, across]-edge[0, across]
         if abs(run) < 1e-7:
