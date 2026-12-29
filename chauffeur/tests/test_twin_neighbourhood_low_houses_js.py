@@ -91,6 +91,7 @@ colourNear(slotColour({slot:'porch',id:'floor',naturalFloor:true},palette,'test'
 colourNear(slotColour({slot:'foundation',id:'paint'},palette,'test',0,colourFor),new THREE.Color('#9d9991').toArray());
 // A base keeps its own brick or recorded colour, as on High.
 colourNear(slotColour({slot:'foundation',id:'brick_red',role:'material'},palette,'test',0,colourFor),slotColour({slot:'cladding',id:'brick_red'},palette,'test',0,colourFor));
+colourNear(slotColour({slot:'foundation',id:'lap_siding_smooth'},palette,'test',0,colourFor),new THREE.Color(palette.wall).toArray());
 colourNear(slotColour({slot:'foundation',id:'painted_trim',accent:'#57534b'},palette,'test',0,colourFor),new THREE.Color('#57534b').toArray());
 colourNear(slotColour({slot:'glass',id:'glass'},palette,'test',0,colourFor),new THREE.Color('#3a4651').toArray());
 const bright=Array.from({length:100},(_,i)=>'bright-'+i).find(id=>litWindows(id,['w1']).size);

@@ -98,8 +98,9 @@ export function slotColour(slot,palette,house,jitterAmount,colourFor) {
     return base.map((v,i)=>v*value[i]);
   }
   if(slot.accent)return accentTint(slot.accent,null,slot.id,house,jitterAmount??0);
-  // Brick bases and recorded base colours are handled above; any other base is concrete.
-  if(slot.slot==='foundation')return colour(NEUTRAL_CONCRETE);
+  // Brick bases and recorded base colours are handled above. A base clad in the
+  // house's siding (porch pedestals) takes the wall paint; any other is concrete.
+  if(slot.slot==='foundation'&&!/siding/.test(slot.id))return colour(NEUTRAL_CONCRETE);
   return tint(slotFinish(slot,palette,colourFor));
 }
 export const occupied = id => random(id+':occupied')<.35;

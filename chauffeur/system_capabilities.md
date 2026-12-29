@@ -1,6 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1255 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1256 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1256 (2026-12-29, node tests in the template, roof, coverage, light, low-houses, view and panel test gates, template bakes; manager look in Chrome on demo data, High and Low; NOT device-verified): two prairie houses from real plans, one of them a new style.**
+
+- **New style, Modern prairie** (`kits/modern_prairie.json`, the 26th): one traced house, `modern_prairie_a` (Denver 2022, reference photo only). Shallow gables over a two-storey front block, a hipped one-storey wing, a long porch on five dark brick piers, dark panels around the front windows, garage at the rear. Its rear is shorter than the real house's (an estimate, in the trace) so it fits more lots.
+- **Prairie** has its first traced house, `prairie_a` (Portland 1913): a square two-storey house with a low hipped roof, wide eaves, a front dormer and a small hipped porch on pedestals. Prairie lots no longer borrow plans from other styles when this one fits.
+- **Which house a lot gets:** without a saved mix every style counts equally, so a 26th style changes the house some lots show. A saved mix does not change until the style is added to it.
+- **Cost, full detail on High:** Modern prairie 11,727 triangles and 14 material groups, Prairie 8,403 and 13. The light versions have 1,248 and 680 triangles; the shared limit for light houses did not rise.
+- **Porch floors:** a flat porch takes its floor finish from a level room of kind `porch` with the same outline; a `floor` finish on the porch itself is dropped.
+- **Low and Baked:** a porch base clad in the house's siding takes the wall paint there too. It was always concrete grey.
+- **Panel test waits for the street:** with the neighbourhood on, a run starts only when the real houses, woods and their retries are finished (`streetSettled()` on the viewer), within the ten minute limit it already had. Each run records `street_settled`; older saved runs stay valid.
 
 **v2.499.1255 (2026-12-29, node and Python tests, checked in Chrome on the dev PC with a copy of the owner's house and an invented street, NOT device-verified): Baked stays Baked while the neighbourhood is shown.**
 
