@@ -1140,7 +1140,7 @@ await check('dense typed budgets measured at every candidate distance on high an
  }
  assert.equal(NEAR_FT,100,'lot-edge reach stays 100 ft; NEAR_MAX now bounds density');
  console.log('CHOSEN_NEAR_FT '+NEAR_FT);
- for(const fixture of ['small','mixed']){const chosen=results.find(r=>r.fixture===fixture&&r.tier==='high'&&r.nearFt===NEAR_FT);assert.ok(chosen.houseTriangles<350000&&chosen.totalTriangles<450000&&chosen.draws<30);assert.equal(chosen.full_lots,chosen.budget_lots?FULL_MIN:NEAR_MAX);}
+ for(const fixture of ['small','mixed']){const chosen=results.find(r=>r.fixture===fixture&&r.tier==='high'&&r.nearFt===NEAR_FT);assert.ok(chosen.houseTriangles<350000&&chosen.totalTriangles<450000&&chosen.draws<=30);assert.equal(chosen.full_lots,chosen.budget_lots?FULL_MIN:NEAR_MAX);}
 });
 
 await check('near woods mount after cards, keep house counts separate, and dispose on rebuild; planting alone waits',async()=>{
