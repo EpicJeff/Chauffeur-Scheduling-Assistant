@@ -102,6 +102,37 @@ for(const mode of ['normal','slow light','failed light','slow kit','late woods',
  }finally{release();v.dispose();globalThis.setTimeout=nativeTimeout;}
 });
 
+
+
+await check('woods light feed handle retains uniforms across frame updates',async()=>{
+ const v=mount(fixture(),{tier:'low'});
+ try{
+  await v.ready;await waitWoods(v);
+  const cards=v.group.getObjectByName('neighbourhood-woods');
+  const {installSeasons}=await import(pathToFileURL(input.root+'/static/twin/sky/seasons.js').href);
+  const seasons=installSeasons(scene);seasons.prepare();
+  const shader={...THREE.ShaderLib.standard,uniforms:{}};cards.material.onBeforeCompile(shader);
+  let writes=0;for(const key of ['SunDir','SunRgb','FillTop','FillSide','FillBottom']){
+   const value=shader.uniforms['bakedPlant'+key].value,set=value.set.bind(value);
+   value.set=(...args)=>{writes++;return set(...args);};
+  }
+  v.setPlantLight({sun:{direction:[0,1,0],rgb:[1,2,3]},fill:{top:[.1,.2,.3],side:[.4,.5,.6],bottom:[.7,.8,.9]}});
+  assert.equal(writes,5);assert.deepEqual(shader.uniforms.bakedPlantSunRgb.value.toArray(),[1,2,3]);
+  const camera=new THREE.PerspectiveCamera();for(let i=0;i<5;i++)v.update(camera);
+  assert.equal(writes,5,'frame updates never write plant lighting uniforms');seasons.dispose();
+ }finally{v.dispose();}
+});
+await check('settled newest refresh ignores older hanging fetch',async()=>{
+ let count=0,release;const gate=new Promise(r=>release=r),d=fixture();
+ const v=mount(d,{tier:'low',fetchData:async()=>{if(++count===2)await gate;return structuredClone(d);}});
+ try{
+  await v.ready;for(let i=0;i<1000&&!v.settled;i++)await new Promise(r=>setTimeout(r,5));
+  const old=v.reload();assert.equal(v.settled,false);
+  await v.reload();for(let i=0;i<1000&&!v.settled;i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(v.settled,true,'newest request owns settled even while old fetch hangs');
+  release();await old;assert.equal(v.settled,true);
+ }finally{release();v.dispose();}
+});
 await check('settled getter edit during running build',async()=>{
  let held=false,release;const gate=new Promise(r=>release=r);
  const d=fixture();d.mix=libraryMix;d.houses=[house(0,-100,'gable',0,40,32)];
@@ -717,7 +748,7 @@ await check('winter woods use real bare tiles and shared seasons; evergreens kee
  seasons.update(seasonState(new Date('2026-01-15'),40));
  const shader={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};cards.material.onBeforeCompile(shader);
  assert.equal(shader.uniforms.seasonFoliage,seasons.uniforms.seasonFoliage);assert.equal(shader.uniforms.seasonFoliage.value.x,0);
- assert.match(shader.fragmentShader,/if \(seasonCardBare\) atlasUv.x/);assert.match(shader.fragmentShader,/diffuseColor.a < 0.20/);
+ assert.match(shader.fragmentShader,/if \(seasonCardBare\) atlasUv.x/);assert.match(shader.fragmentShader,/diffuseColor.a \* bpEdgeFade < 0.20/);
  assert.match(shader.fragmentShader,/step\(0.0,vSeasonLeaf.x\)/);assert.match(cards.material.customProgramCacheKey(),/plant-card-wood-atlas-1/);
  const key=cards.material.customProgramCacheKey();seasons.update(seasonState(new Date('2026-07-15'),40));assert.equal(cards.material.customProgramCacheKey(),key);
  seasons.dispose();v.dispose();

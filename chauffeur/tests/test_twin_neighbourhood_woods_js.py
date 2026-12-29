@@ -10,7 +10,7 @@ import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {registerHooks} from 'node:module';
 const input=JSON.parse(readFileSync(process.argv[2],'utf8'));
-registerHooks({resolve(s,c,n){if(s==='three')return {url:pathToFileURL(input.root+'/static/vendor/three-r187/three.module.js').href,shortCircuit:true};if(s.startsWith('three/addons/'))return {url:pathToFileURL(input.root+'/static/vendor/three-r187/addons/'+s.slice(13)).href,shortCircuit:true};return n(s,c);},load(u,c,n){return u.startsWith('file:')&&u.endsWith('.js')?{...n(u,{...c,format:'module'}),format:'module'}:n(u,c);}});
+registerHooks({resolve(s,c,n){if(s==='@dgreenheck/ez-tree')return {url:pathToFileURL(input.root+'/static/vendor/ez-tree/ez-tree.es.js').href,shortCircuit:true};if(s==='three')return {url:pathToFileURL(input.root+'/static/vendor/three-r187/three.module.js').href,shortCircuit:true};if(s.startsWith('three/addons/'))return {url:pathToFileURL(input.root+'/static/vendor/three-r187/addons/'+s.slice(13)).href,shortCircuit:true};return n(s,c);},load(u,c,n){return u.startsWith('file:')&&u.endsWith('.js')?{...n(u,{...c,format:'module'}),format:'module'}:n(u,c);}});
 const file=p=>pathToFileURL(input.root+'/static/twin/'+p).href;
 const THREE=await import('three'),p=await import(file('neighbourhood/plants.js')),g=await import(file('neighbourhood/geometry.js'));
 let passed=0,failed=0;
@@ -18,6 +18,100 @@ async function test(name,fn){try{await fn();passed++;console.log('ok',name);}cat
 const ring=(x,y,w,h)=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
 const data={radius_ft:1100,roads:[{width_ft:20,points:[[-600,100],[600,100]]}],houses:[{outline:ring(200,200,60,60)}],cover:[{kind:'wood',rings:[ring(-900,-900,1800,1800)]},{kind:'water',rings:[ring(-300,-300,100,100)]}]};
 const height=Object.assign(()=>0,{rect:[-80,-60,80,60]});
+
+
+
+
+await test('real surface bake readback hook runs after rendering and targets retire on failure',async()=>{
+ // EZ-Tree's module loads its picture assets; this fixture uses untextured borrowed meshes.
+ const load=THREE.TextureLoader.prototype.load;
+ THREE.TextureLoader.prototype.load=function(){return new THREE.Texture({width:2,height:2});};
+ let yard;try{yard=await import(file('twin_yard.js'));}finally{THREE.TextureLoader.prototype.load=load;}
+ const {bakePreset,releaseCardBakeMaterials}=yard;
+ for(const fail of [false,true]){
+  const targets=new Set(),disposed=new Set();let active=null,renders=0,reads=0,sourceCalls=0;
+  const renderer={shadowMap:{enabled:true},capabilities:{isWebGL2:false,maxSamples:0},
+   getClearColor(c){return c.set(0);},getClearAlpha(){return 0;},getRenderTarget(){return active;},
+   setRenderTarget(t){active=t;if(t&&!targets.has(t)){targets.add(t);t.addEventListener('dispose',()=>disposed.add(t));}},
+   setClearColor(){},clear(){},render(){renders++;},dispose(){}};
+  const geometry=new THREE.PlaneGeometry(2,3),leaf=new THREE.MeshStandardMaterial({name:'leaves'}),wood=new THREE.MeshStandardMaterial({name:'bark'});
+  const sourceVariant={meshes:[leaf,wood].map(material=>({geometry,material,matrix:new THREE.Matrix4()})),bounds:new THREE.Box3(new THREE.Vector3(-1,-1.5,0),new THREE.Vector3(1,1.5,0)),size:new THREE.Vector3(2,3,0)};
+  let card;
+  try{
+   card=await bakePreset('Oak Medium',1,renderer,null,'deciduous',{seasonKind:'deciduous',sourceVariant,useRenderTarget:true,captureSurface:true,
+    onSource:s=>{sourceCalls++;assert.equal(s.meshes[0].geometry,geometry);},
+    readSurface:t=>{reads++;assert.ok(renders>=5);assert.equal(t.texture.colorSpace,THREE.LinearSRGBColorSpace);if(fail)throw Error('readback failed');},
+   });
+   assert.equal(fail,false);assert.ok(card.surfaceTexture);
+  }catch(e){assert.equal(fail,true);assert.match(e.message,/readback failed/);}
+  finally{card?.texture.dispose();card?.surfaceTexture?.dispose();card?.plantCaster?.dispose();card?.material.dispose();releaseCardBakeMaterials(renderer);}
+  assert.equal(sourceCalls,1);assert.equal(reads,1);for(const t of targets)assert.ok(disposed.has(t),'every rendered target disposed');
+  geometry.dispose();leaf.dispose();wood.dispose();
+ }
+});
+await test('surface ownership released after success, pack error and cancellation',async()=>{
+ for(const mode of ['success','pack failure','cancel']){
+  let textures=0,surfaces=0,casters=0,materials=0,release;
+  const gate=new Promise(r=>release=r);
+  const bake=async()=>{
+   if(mode==='cancel')await gate;
+   const texture=new THREE.Texture(),surfaceTexture=new THREE.Texture(),material=new THREE.MeshStandardMaterial();
+   texture.addEventListener('dispose',()=>textures++);surfaceTexture.addEventListener('dispose',()=>surfaces++);material.addEventListener('dispose',()=>materials++);
+   return {texture,surfaceTexture,material,plantCaster:{dispose(){casters++;}},aspect:.7,surfaceBakeMs:3};
+  };
+  const lease=p.woodAtlas({wait:async()=>{},bake,pack:cards=>{if(mode==='pack failure')throw Error('packing failed');return {texture:new THREE.Texture(),aspects:cards.map(()=>.7),dispose(){}};}});
+  if(mode==='cancel'){await new Promise(r=>setTimeout(r,0));lease.release();release();}
+  const atlas=await lease.ready;
+  if(mode==='success')assert.deepEqual(atlas.surfaceBakeMs,p.WOOD_LOOKS.map(()=>3));else assert.equal(atlas,null);
+  const expected=mode==='cancel'?1:p.WOOD_LOOKS.length;
+  assert.equal(textures,expected);assert.equal(surfaces,expected);assert.equal(casters,expected);assert.equal(materials,expected);
+  lease.release();
+ }
+});
+await test('light feed writes only on calls and preserves shared uniform objects',()=>{
+ const u=p.createWoodLight(),before=Object.values(u).map(x=>x.value);let writes=0;
+ for(const value of before){const set=value.set.bind(value);value.set=(...args)=>{writes++;return set(...args);};}
+ assert.equal(writes,0);
+ const look={sun:{direction:[.3,.4,.5],rgb:[2,3,4]},fill:{top:[.1,.2,.3],side:[.4,.5,.6],bottom:[.7,.8,.9]}};
+ p.setWoodLight(u,look);assert.equal(writes,5);
+ assert.deepEqual(u.bakedPlantSunRgb.value.toArray(),look.sun.rgb);
+ assert.deepEqual(u.bakedPlantFillBottom.value.toArray(),look.fill.bottom);
+ assert.deepEqual(Object.values(u).map(x=>x.value),before);assert.equal(writes,5);
+ p.setWoodLight(u,null);assert.equal(writes,10);assert.deepEqual(u.bakedPlantSunRgb.value.toArray(),[0,0,0]);
+});
+await test('linear surface packing matches flipped colour tiles at both scales',()=>{
+ for(const scale of [1,.5]){
+  const width=512,height=512,bytes=new Uint8Array(width*height*4);
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++)bytes.set([x<256?17:91,y<256?23:137,53,201],(y*width+x)*4);
+  const cards=p.WOOD_LOOKS.map(()=>({surfacePixels:{data:bytes,width,height},material:{userData:{seasonCardAtlas:2}}}));
+  const tex=p.packWoodSurface(cards,scale),layout=p.woodAtlasLayout();
+  assert.equal(tex.colorSpace,THREE.NoColorSpace);assert.equal(tex.flipY,false);assert.equal(tex.premultiplyAlpha,false);
+  for(const tile of layout.tiles)for(const [k,t] of [tile.summer,tile.bare].entries()){
+   const x=t.x*scale,y=(layout.height-t.y-t.height)*scale;
+   assert.deepEqual([...tex.image.data.slice((y*tex.image.width+x)*4,(y*tex.image.width+x)*4+4)],[k?91:17,23,53,201]);
+   const top=y+t.height*scale-1;
+   assert.deepEqual([...tex.image.data.slice((top*tex.image.width+x)*4,(top*tex.image.width+x)*4+4)],[k?91:17,137,53,201]);
+  }
+  tex.dispose();
+ }
+});
+await test('woods light uses live visibility, lamps and haze with no extra attributes',async()=>{
+ const plants=p.woodPlacements(data,height),atlas={texture:new THREE.Texture(),aspects:p.WOOD_LOOKS.map(()=>.7),layout:p.woodAtlasLayout()};
+ const mesh=p.woodMesh(plants,atlas),surface=p.woodMesh(plants,{...atlas,surfaceTexture:new THREE.DataTexture(new Uint8Array(4),1,1)});
+ assert.notEqual(mesh.material.customProgramCacheKey(),surface.material.customProgramCacheKey());
+ const scene=new THREE.Scene();scene.add(surface);const {installSeasons}=await import(file('sky/seasons.js'));installSeasons(scene).prepare();
+ const shader={...THREE.ShaderLib.standard,uniforms:{}};surface.material.onBeforeCompile(shader);
+ assert.match(shader.fragmentShader,/textureLod\(plantSurfaceMap/);assert.match(shader.fragmentShader,/bpSurf.rgb \/ bpSurf.a/);
+ assert.match(shader.fragmentShader,/woodSunVisibility/);assert.match(shader.fragmentShader,/directLight.color = vec3\(0.0\)/);
+ assert.match(shader.fragmentShader,/reflectedLight.directDiffuse/);assert.match(shader.fragmentShader,/#include <fog_fragment>/);
+ assert.doesNotMatch(shader.fragmentShader,/directLight.color \*= seasonCardBare/);
+ // 14 buffer locations plus the standard shader's default colour attribute.
+ const attrs=surface.geometry.attributes;assert.equal(Object.values(attrs).reduce((n,a)=>n+(a.itemSize===9?3:1),4),14);
+ assert.equal(p.WOOD_TEXTURE_UNITS,8);assert.deepEqual(p.WOOD_STAND_SHADE,{depthFt:60,strength:.75,low:.25,high:.85});
+ const tiles=attrs.woodTile;const chosen=surface.userData.woodPlants;
+ for(let i=0;i<surface.count;i++)assert.ok(Math.abs(tiles.getW(i)-(chosen.looks[i]>=6?0:Math.min(1,(chosen.edges[i]||0)/60)))<1e-6);
+ for(const m of [mesh,surface]){m.geometry.dispose();m.material.dispose();}
+});
 await test('deterministic clumps, exclusions, edge heights, variety and caps',()=>{
  const a=p.woodPlacements(data,height,{radiusFt:1100});assert.deepEqual(a,p.woodPlacements(data,height,{radiusFt:1100}));
  assert.equal(a.count,6000);assert.equal(p.woodPlacements(data,height,{radiusFt:1100,tier:'low'}).count,1500);
@@ -75,7 +169,7 @@ await test('one shared bake, idle gates, last release, failure and real shader i
  while(calls<p.WOOD_LOOKS.length){assert.ok(waits.length);waits.shift()();await new Promise(r=>setTimeout(r,0));}
  const atlas=await a.ready;assert.equal(calls,p.WOOD_LOOKS.length);
  const mesh=p.woodMesh(p.woodPlacements(data,height),atlas);assert.ok(mesh.isInstancedMesh);assert.equal(mesh.geometry.groups.length,0);assert.equal(mesh.castShadow,false);assert.equal(mesh.material.map,atlas.texture);
- assert.ok(p.WOOD_TEXTURE_UNITS<=16);assert.equal(p.WOOD_TEXTURE_UNITS,7);
+ assert.ok(p.WOOD_TEXTURE_UNITS<=16);assert.equal(p.WOOD_TEXTURE_UNITS,8);
  const {installSeasons,seasonState}=await import(file('sky/seasons.js'));const scene=new THREE.Scene();scene.add(mesh);const seasons=installSeasons(scene);seasons.update(seasonState(new Date('2026-01-15'),40));
  const shader={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};mesh.material.onBeforeCompile(shader);
  const {woodTileSize}=await import(file('sky/seasons.js')),{width,height:tall,tiles}=p.woodAtlasLayout(),t=tiles[0];
@@ -134,7 +228,7 @@ await test('real r187 heaviest woods programs count all sampler units on every t
   const scene=new THREE.Scene(),renderer=new Renderer();renderer.shadowMap.enabled=tier!=='low';renderer.shadowMap.type=THREE.PCFShadowMap;
   scene.environment=new THREE.Texture();
   const height=Object.assign(()=>0,{rect:[-10,-10,10,10]}),data={radius_ft:450,cover:[],roads:[],houses:[]};
-  const mesh=woods.woodMesh(woods.woodPlacements(data,height,{},[[200,0,32,.3]]),{texture:new THREE.Texture(),layout:woods.woodAtlasLayout(),aspects:woods.WOOD_LOOKS.map(()=>.7)});scene.add(mesh);
+  const mesh=woods.woodMesh(woods.woodPlacements(data,height,{},[[200,0,32,.3]]),{texture:new THREE.Texture(),surfaceTexture:new THREE.DataTexture(new Uint8Array(4),1,1),layout:woods.woodAtlasLayout(),aspects:woods.WOOD_LOOKS.map(()=>.7)});scene.add(mesh);
   installStageHaze(scene,{}).prepare();installCloudShadow(scene,{uniforms:createCloudUniforms()}).prepare();installWeatherSurface(scene).prepare();installPlantWind(scene,{tier}).prepare();installSeasons(scene).prepare();
   const lights=makeLights(),q=TIERS[tier].realLights;lights.directional=[{},{}];lights.directionalShadowMap=tier==='low'?[]:[{}];lights.hemi=[{}];lights.point=Array(q.point).fill({});lights.spot=Array(q.spot).fill({});lights.rectArea=Array(q.area).fill({});lights[caster+'ShadowMap']=Array(q.shadows).fill({});
   const source=programSource(renderer,programs(renderer),scene,mesh,lights),budget=uniformBudget(source[2]);
@@ -143,7 +237,7 @@ await test('real r187 heaviest woods programs count all sampler units on every t
   // The GPU refuses to link past 16 vertex attributes, and an unbalanced brace
   // never compiles; neither shows in a sampler count.
   let slots=0;for(const m of preprocess(source[1]).matchAll(/^\s*(?:attribute|in)\s+(?:highp\s+|mediump\s+)?(\w+)\s+([^;]+);/gm))slots+=m[2].split(',').length*({mat4:4,mat3:3}[m[1]]||1);
-  console.log('WOOD_ATTRIBUTES',tier,caster,slots);assert.ok(slots>=10&&slots<=16,'vertex attributes '+slots);
+  console.log('WOOD_ATTRIBUTES',tier,caster,slots);assert.equal(slots,15,'vertex attributes including default colour');
   for(const s of [1,2]){const text=preprocess(source[s]);assert.equal(text.split('{').length,text.split('}').length,'braces balance in stage '+s);}
   assert.match(preprocess(source[2]),/weatherS\*=\.12\+\.78\*smoothstep/,'wood define reaches snow clumps');
   const ordinary=new THREE.Mesh(new THREE.PlaneGeometry(),new THREE.MeshStandardMaterial({map:new THREE.Texture()}));

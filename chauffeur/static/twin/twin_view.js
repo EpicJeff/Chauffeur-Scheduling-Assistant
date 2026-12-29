@@ -1,3 +1,4 @@
+import {daylightLook} from './daylight_look.js';
 import {createBakedRecovery, clearBakedCrash, stoppedMessage} from './baked_recovery.js';
 import { createPieceOwnerKey } from './piece_owner.js';
 import { pieceRenderMeshIndex } from './piece_host_reseat.js';
@@ -645,7 +646,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   }
   let viewing = null;
   let shadowAutoUpdate;
-  let clock = null, previewIdle = null, timeTimer = null, timeLook = null, tierLook, shadowedLook, lastShadowUpdate = -Infinity;
+  let clock = null, previewIdle = null, timeTimer = null, timeLook = null, woodSky = null, tierLook, shadowedLook, lastShadowUpdate = -Infinity;
   const ORTHO_HORIZON_DIRS = { front: [0, 0, -1], back: [0, 0, 1], left: [1, 0, 0], right: [-1, 0, 0] };
   const orthoBackgrounds = {
     front: new THREE.Color(), back: new THREE.Color(), left: new THREE.Color(), right: new THREE.Color(),
@@ -4239,6 +4240,15 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     model.materials.forEach(m => { if (!keep.has(m) && !disposed.has(m)) { disposed.add(m); m.dispose(); } });
   }
   // What the live meshes beside the baked ones are lit with.
+  function applyWoodLight(){
+    if (!neighbourhood) return;
+    const held=bakedViewer?.displayed&&!bakedViewer.needsLowLight;
+    const skyInput=held?bakedViewer.shownSky:woodSky;
+    // The live directional loop supplies cloud visibility. Feed clear sun here
+    // so cloud shade is applied once, and use High's fill on every woods tier.
+    neighbourhood.setPlantLight(daylightLook(state.unlit?{}:{...skyInput,
+      look:held?timeLook:skyInput?.look,cloudTransmittance:1,share:1}));
+  }
   function applyLookLights() {
     if (!tierLook || state.unlit) return;
     timeLook = shadowedLook && bakedViewer?.displayed && !bakedViewer.needsLowLight ? (bakedViewer.shownLook || shadowedLook) : tierLook;
@@ -4249,6 +4259,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     ambient.intensity = timeLook.ambient;
     ambient.color.setRGB(...timeLook.skyFill); ambient.groundColor.setRGB(...timeLook.groundFill);
     renderer3.toneMappingExposure = timeLook.exposure;
+    applyWoodLight();
     for (const [light, dir] of [[sun,bakedViewer?.shownSky?.sunDirection], [moon,bakedViewer?.shownSky?.moonDirection]]) {
       if (dir) light.position.copy(light.target.position).addScaledVector(new THREE.Vector3(...dir), Math.max(bounds.span * FT * 2, 40));
     }
@@ -4268,6 +4279,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       scene.environment = null; scene.environmentIntensity = 0;
       sun.intensity = moon.intensity = ambient.intensity = 0;
       renderer3.toneMappingExposure = 1;
+      applyWoodLight();
       return;
     }
     const now = clockNow(), located = resolveSite(site, now), date = previewDate(now, state.time === 'scrub' ? state.previewHour : state.time, located);
@@ -4295,6 +4307,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     shadowedLook = wantsBaked ? lookFor(true) : null;
     scene.background = sky.clearCube; scene.backgroundIntensity = 1;
     scene.environment = environment;
+    woodSky={look:lookFor(true),sunDirection:sunDir,skyIrradiance:cloudIrradiance,overcast,fog,moonDirection:moonDir,moonFraction:illumination.fraction};
     if (wantsBaked) {
       bakedSky = {look: shadowedLook, sunDirection: sunDir, cloudTransmittance: cloudShadow.centre(),
         skyIrradiance: cloudIrradiance, overcast, fog, moonDirection: moonDir, moonFraction: illumination.fraction};
@@ -4525,6 +4538,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     bakedViewer.evening(evening);
   }
   function applyLights() {
+    applyWoodLight();
     neighbourhood?.setNightGlow(state.unlit?0:(timeLook?.windowGlow??0)*view.emitterGain);
     if (!twin) return;
     const night = !!timeLook?.lamps;
@@ -4663,6 +4677,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // adopt, merge, or dispose this distant scenery.
     function neighbourhoodChanged(handle) {
       if(disposed || handle!==neighbourhood)return;
+      applyWoodLight();
       handle?.setNightGlow(state.unlit?0:(timeLook?.windowGlow??0)*view.emitterGain);
       neighbourhoodReady=!!(handle?.group.parent||handle?.capturing);
       syncStage(plan);

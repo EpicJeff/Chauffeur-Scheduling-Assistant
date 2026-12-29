@@ -1,3 +1,5 @@
+import {PLANT_CARD_EXIT_GLSL, patchWoodCardLight} from '../plant_card_light.js';
+export {PLANT_CARD_EXIT_GLSL} from '../plant_card_light.js';
 import * as THREE from 'three';
 import { bindEnvironmentMaterial, environmentSnapshot, environmentMaterials } from './stage_haze.js';
 import { PLANT_ALPHA_GLSL } from './plant_alpha.js';
@@ -189,27 +191,6 @@ if (seasonCardAtlas > 0.0) {
     shader.fragmentShader = shader.fragmentShader.replace('float leafLuminance=', 'float woodLeaf=step(0.0,vSeasonLeaf.x)*smoothstep(.02,.12,(diffuseColor.g-diffuseColor.r)/max(diffuseColor.g,.001));\nfloat leafLuminance=')
       .replace('seasonFoliage.y);', 'seasonFoliage.y * woodLeaf);').replace('seasonFoliage.z);', 'seasonFoliage.z * woodLeaf);');
 };
-export const PLANT_CARD_EXIT_GLSL = `
-float plantCardExitDistance(vec2 p, float radiusSquared, float y, float halfHeight, vec2 d, float dy) {
-  // Choose the supporting plane with the shorter worst-case exit. The choice
-  // is constant over the card, so the plane distance interpolates exactly.
-  float radius = sqrt(radiusSquared);
-  float across = sqrt(dot(d, d));
-  float vertical = abs(dy);
-  float exitDistance = 0.0;
-  if (vertical > 0.0 && (across == 0.0 || halfHeight * across < radius * vertical)) {
-    exitDistance = (halfHeight - sign(dy) * y) / vertical;
-  } else if (across > 0.0) {
-    exitDistance = (radius - dot(p, d) / across) / across;
-  }
-  return exitDistance + 0.05; // Five centimetres in world space.
-}
-
-float plantCardRadiusSquared(vec2 up, vec2 edge) {
-  // Maximum squared radius of the two corners up + edge and up - edge.
-  return dot(up, up) + dot(edge, edge) + 2.0 * abs(dot(up, edge));
-}
-`;
 const CARD_SHADOW_GLSL = `
 #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
 attribute mat3 plantCardCrown;
@@ -295,6 +276,7 @@ if (seasonCardSurface.y > 0.0) diffuseColor.rgb /= max(plantCardCoverage, 0.0001
 #else
   #include <alphatest_fragment>
 #endif`);
+  if (tiled) patchWoodCardLight(shader);
 };
 const lawnPatch=blades=>shader=>{
   shader.vertexShader='varying vec2 vSeasonWorld;\n'+shader.vertexShader;

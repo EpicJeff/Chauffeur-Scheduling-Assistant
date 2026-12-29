@@ -1,7 +1,7 @@
 import {lowHouseSteps} from './low_houses.js';
 import {loadLight, lightBake} from './light.js';
 import { yardLayout, yardPlantSteps, YARD_SHRUB_LIMITS } from './yards.js';
-import { appendYardPlants, woodPlacements, woodAtlas, woodMesh, woodMix } from './plants.js';
+import { appendYardPlants, woodPlacements, woodAtlas, woodMesh, woodMix, createWoodLight, setWoodLight } from './plants.js';
 import { mountNearTrees, buildWoodModel } from './near_trees.js';
 import * as THREE from 'three';
 import { base, copyMaterialParams } from '../twin_library.js';
@@ -90,6 +90,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   const woodsOwned=()=>waitingWoods===null||waitingWoods===epoch;
   const woodsRetryDue=()=>!atlasLease&&woodsRetryAt>0&&Date.now()>=woodsRetryAt;
   const materials=new Map();
+  const woodLightUniforms=createWoodLight();
   let nightGlow=0,typeBatches=null,lowHouses=null,garageSamples=[],typesComplete=true,nearTreeController=null,nearTreesLoading=null,fetching=0;
   let kitsPromise=null,loadedKits=null,kitsFailed=false,kitsRetryAt=0;
   let kitsRetry=null,kitsArrival=false,kitsWaiters=0;
@@ -479,7 +480,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           await wait();if(!current())return;
           if(waitingWoods===version)waitingWoods=null;
           try {
-            const trees=tag(woodMesh(plants,atlas));trees.receiveShadow=true;
+            const trees=tag(woodMesh(plants,atlas,woodLightUniforms));trees.receiveShadow=true;
             const oldWoods=group.children.filter(o=>o.name==='neighbourhood-woods'||o.userData.woodNear);
             release(oldWoods);for(const old of oldWoods)old.removeFromParent();
             group.add(trees);woodsStale=false;group.updateMatrixWorld(true);measured.woodsBakeMs=atlas.bakeMs;measured.woodsPlants=plants.count;
@@ -799,6 +800,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     finally {resolveYards();if(building?.version===version)building=null;rebuildForLights();rebuildForKits();}
   }
   const handle={group,ready:null,
+    setPlantLight(look){setWoodLight(woodLightUniforms,look);},
     get settled(){
       if(stopped)return true;
       if(fetching)return false;
@@ -826,9 +828,9 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       const version=++fetchEpoch;
       // A stage edit owns its timer/build until replacement data arrives.
       // A failed fetch must not strand that edit or a partially filled street.
-      let data;fetching++;
+      let data;fetching=version;
       try {data=await fetchData();}catch {if(!stopped&&version===fetchEpoch&&!payload)onChange(handle);return false;}
-      finally {fetching--;}
+      finally {if(fetching===version)fetching=0;}
       if(stopped||version!==fetchEpoch)return false;
       clearTimeout(timer);timer=null;settleStage?.(false);settleStage=null;
       let valid=false;
