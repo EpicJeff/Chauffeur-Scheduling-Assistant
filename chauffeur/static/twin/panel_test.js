@@ -60,7 +60,7 @@ export function createGpuTimer(gl) {
 }
 
 export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, lightingState, stats, enter, save, liveUpdates = () => ({count:0, ms:0}),
-  neighbourhood = () => ({enabled:false, showing:false}),
+  neighbourhood = () => ({enabled:false, showing:false}), streetSettled = () => true,
   now = () => performance.now(), memory = heap, gpuTimer = () => null,
   setTimer = setTimeout, clearTimer = clearTimeout, loadedAt = 0}) {
   const run = {id, tier, gpu: gpu || null, state:'waiting', stage:null, start_reason:null,
@@ -183,7 +183,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     const row = {stage:run.stage, state:'started', live_updates:0, live_update_ms:null, mixed_hidden_triangles:0, mixed_kept_triangles:0};
     captureLighting(row);
     run.stages.push(row);
-    write(`Panel test: ${run.stage}\n${index+1} of ${STAGES.length}${saveWarning ? '\nSome saves have failed; retrying.' : ''}`);
+    write(`Panel test: ${run.stage}\n${index+1} of ${STAGES.length}${run.start_reason === 'timeout' ? '\nLoad wait limit reached; started before everything settled.' : ''}${saveWarning ? '\nSome saves have failed; retrying.' : ''}`);
     await persist();
     if (done) return;
     const c = current = {row, undo:[], baseline:{}, start:now(), warmFrames:0,
@@ -203,7 +203,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
   }
   async function checkLoad() {
     if (done || busy || run.state !== 'waiting') return;
-    const at = now(), isSettled = ready() && settled();
+    const at = now(), houseSettled = ready() && settled(), street = !!streetSettled(), isSettled = houseSettled && street;
     if (tier === 'baked' && !bakedShown(lightingState())) {
       write('Panel test: waiting for Baked. The house is still showing Low.');
       if (at-loadedAt < LOAD_LIMIT) return;
@@ -212,11 +212,13 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
       return;
     }
     if (!isSettled && at-loadedAt < LOAD_LIMIT) {
-      write('Panel test: waiting for the house and lighting');
+      write(houseSettled ? 'Panel test: waiting for the street' : 'Panel test: waiting for the house, lighting and street');
       return;
     }
     clearTimer(waiting);
     run.start_reason = isSettled ? 'settled' : 'timeout'; run.load_ms = at-loadedAt;
+    run.street_settled = street;
+    if (!isSettled) write('Panel test: load wait limit reached; starting with unfinished house, lighting or street.');
     await next();
   }
   const lost = () => void fail('context-lost');
@@ -438,7 +440,7 @@ export function mountPanelTest(host, view, save) {
   const text = panelTestNotice(host);
   const id = [...crypto.getRandomValues(new Uint8Array(16))].map(v => v.toString(16).padStart(2,'0')).join('');
   const test = createPanelTest({id, tier:view.tier, gpu:view.renderer, canvas:view.renderer3.domElement, text,
-    ready:() => view.ready, settled:() => view.lightingSettled(), lightingState:() => view.lightingStatus(),
+    ready:() => view.ready, settled:() => view.lightingSettled(), streetSettled:() => view.streetSettled(), lightingState:() => view.lightingStatus(),
     neighbourhood:() => ({enabled:view.neighbourhoodEnabled, showing:!!(view.neighbourhood?.group.parent || view.neighbourhood?.capturing)}),
     stats:() => view.stats(), liveUpdates:() => view.live?.updateStats?.() || {count:0,ms:0}, enter:createViewerStages(view), save,
     gpuTimer:() => createGpuTimer(view.renderer3.getContext())});

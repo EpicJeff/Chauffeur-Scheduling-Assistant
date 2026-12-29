@@ -73,10 +73,31 @@ const scene=new THREE.Scene(),stage={centre:[0,0],radius:450};
 const {materialSlot,kitMaterial}=await import(pathToFileURL(input.root+'/static/twin/twin_library.js').href);
 function catalogueFor(){const cache=new Map(),role=r=>{const key='role:'+r;if(!cache.has(key))cache.set(key,kitMaterial(r,input.kit,'high'));return cache.get(key);};return (id,r)=>({material:materialSlot({id},r,input.kit,'high',cache,role),colour:input.kit.manifest[id]?.color||null});}
 const mount=(data=fixture(),options={})=>{const v=mountNeighbourhood(scene,{fetchLightBytes:async url=>readFileSync(url),fetchKitJson:async url=>JSON.parse(readFileSync(url,'utf8')),plan,tier:'high',stage,edgeHeight:(x,y)=>groundAt(plan,x,y),acquireWoods,fetchData:async()=>data,...(options.kit?{materialFor:catalogueFor()}:{}),...options});const ready=v.ready;v.ready=ready.then(async result=>{await new Promise(r=>setTimeout(r,10));return result;});for(const name of ['reload','setStage']){const original=v[name].bind(v);v[name]=async(...args)=>{const result=await original(...args);await new Promise(r=>setTimeout(r,10));return result;};}return v;};
-async function check(name,fn){try{await fn();passed++;console.log('ok',name);}catch(e){failed++;console.log('FAIL',name,e.stack);}}
+async function check(name,fn){if(process.env.VIEW_FILTER&&!name.includes(process.env.VIEW_FILTER))return;try{await fn();passed++;console.log('ok',name);}catch(e){failed++;console.log('FAIL',name,e.stack);}}
 
 async function waitWoods(v){for(let i=0;i<1000&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.group.getObjectByName('neighbourhood-woods'));}
 // VIEW_CHECKS: consumers above this boundary share fixtures, not test runs.
+for(const mode of ['normal','slow light','failed light','slow kit','late woods','edit','no map'])await check('settled getter '+mode,async()=>{
+ let release;const gate=new Promise(r=>release=r);let held=false;
+ const d=fixture();d.mix=libraryMix;d.houses=[house(0,-100,'gable',0,40,32)];
+ const options={kit:input.kit,tier:'low'};
+ if(mode==='slow light'||mode==='failed light')options.fetchLightBytes=async url=>{held=true;if(mode==='failed light')throw Error('offline');await gate;return readFileSync(url);};
+ if(mode==='slow kit')options.fetchKitJson=async url=>{held=true;await gate;return JSON.parse(readFileSync(url,'utf8'));};
+ if(mode==='late woods')options.acquireWoods=()=>({ready:gate.then(()=>testAtlas),release(){}});
+ const nativeTimeout=globalThis.setTimeout;let retry;
+ if(mode==='failed light')globalThis.setTimeout=(fn,ms,...args)=>ms===30000?(retry=fn,123456):nativeTimeout(fn,ms,...args);
+ const v=mount(mode==='no map'?{status:'none'}:d,options);
+ try{
+  if(mode==='slow light'||mode==='slow kit'){for(let i=0;i<1000&&!held;i++)await new Promise(r=>setTimeout(r,5));assert.ok(held);assert.equal(v.settled,false);release();}
+  await v.ready;
+  if(mode==='late woods'){assert.equal(v.settled,false);release();}
+  if(mode==='edit'){const pending=v.setStage({...stage,radius:400});assert.equal(v.settled,false);await pending;}
+  if(mode==='failed light'){assert.equal(v.settled,false,'automatic retry is still scheduled');assert.ok(retry);retry();}
+  for(let i=0;i<1000&&!v.settled;i++)await new Promise(r=>setTimeout(r,5));assert.equal(v.settled,true);
+  assert.equal(Object.getOwnPropertyDescriptor(v,'settled').set,undefined);
+ }finally{release();v.dispose();globalThis.setTimeout=nativeTimeout;}
+});
+
 await check('regression woods edit starts kit retry without waiting',async()=>{
  const d=fixture();d.mix=libraryMix;d.houses=[house(0,-100,'gable',0,40,32)];
  const clock=Date.now;let now=clock(),fail=true,release;const gate=new Promise(r=>release=r);Date.now=()=>now;

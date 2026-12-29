@@ -797,7 +797,14 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     } catch(error) {discard();if(current()){clear();payload=null;onChange(handle);}return false;}
     finally {resolveYards();if(building?.version===version)building=null;rebuildForLights();rebuildForKits();}
   }
-  const handle={group,ready:null,get metrics(){return metrics;},get data(){return payload;},get woodsMixHand(){return builtPayload?.woods_mix??null;},get woodsMix(){return group.parent&&builtWoodMixKey?JSON.parse(builtWoodMixKey):null;},get capturing(){return hiddenDepth>0&&!!builtPayload;},
+  const handle={group,ready:null,
+    get settled(){
+      if(stopped||!payload)return true;
+      return timer===null&&!building&&typesComplete&&waitingWoods===null&&woodsRetryTimer===null
+        &&!kitsRetry&&!kitsArrival&&!kitsWaiters&&!lightRetry&&!lightRetryTimer
+        &&!lightRebuildPending&&!lightAutomaticPending;
+    },
+    get metrics(){return metrics;},get data(){return payload;},get woodsMixHand(){return builtPayload?.woods_mix??null;},get woodsMix(){return group.parent&&builtWoodMixKey?JSON.parse(builtWoodMixKey):null;},get capturing(){return hiddenDepth>0&&!!builtPayload;},
     setStage(next,{plan:nextPlan=plan}={}) {
       plan=nextPlan;stage=next;
       if(stopped||!payload)return Promise.resolve(false);

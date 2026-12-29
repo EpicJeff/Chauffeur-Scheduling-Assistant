@@ -1611,6 +1611,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     }),
     get bakedViewer() { return bakedViewer; },
     lightingStatus,
+    streetSettled() {
+      return !neighbourhoodSwitch?.enabled || (!neighbourhoodSwitch.busy && neighbourhood?.settled === true);
+    },
     lightingSettled() {
       if (!view.ready || !firstPictureReady || compiling || rebuildWork || plantsPending || view.yardSettling || view.houseSettling || view.exposureSettling) return false;
       if (wantsBaked) return ['ready', 'partial'].includes(lightingStatus().state) && bakedViewer?.settled();
