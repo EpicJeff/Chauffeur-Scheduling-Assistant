@@ -925,7 +925,8 @@ def _deleted(piece, kind, house, build, tombstones=None, *, matched_tombstones=N
                                                original=bool(o.get('src', {}).get('person')))
         for o in (house or {}).get('openings', [])))
     matches = (t for t in (twin_store.tombstones() if tombstones is None else tombstones)
-               if (t['kind'] == kind and t['level'] == level
+               # A deleted refused read is no wall: _merge_list applies it.
+               if t['kind'] == kind and not t.get('refused_read') and (t['kind'] == kind and t['level'] == level
                and (t.get('building') is None or t['building'] == (house or {}).get('id'))
                and ((t['src'].get('sheet') == src.get('sheet') and t['src'].get('page') == src.get('page'))
                     or (detail_deletions and (t['src'].get('step') or '').startswith(('draft_tiles-', 'draft_rooms-')))
@@ -1145,6 +1146,24 @@ def _cut_deleted_wall_parts(incoming, existing, stones, *, matched_tombstones=No
     return clipped, kept
 
 
+def _cut_deleted_refused_read(piece, stones, house):
+    """A deleted refused read stays away where no wall stands. Where one does,
+    the deletion says nothing about it, so that stretch can be read again."""
+    if not any(t['level'] == piece.get('level') and any(
+            geometry and _near_geometry(_geometry(piece, 'wall', house), geometry, 'wall')
+            for geometry in (t['geometry'], t.get('read_geometry'))) for t in stones):
+        return [piece]
+    size = math.dist(piece['from'], piece['to'])
+    # A read that would not replace the drawn wall would stand beside it as a
+    # second one, so there the deletion holds.
+    standing = [w for w in house['walls'] if w.get('state') != 'ghost' and w.get('kind') != 'separator'
+                and _same_wall_type(w, piece) and (not _draft_interior(w) or _wall_span_on_trace(
+                    _drawn_line(w), piece, _DRAWN_REACH, math.dist(w['from'], w['to'])) is not None)]
+    gaps = [{**piece, **_wall_slice(piece, gap, size)} for gap in _uncovered_spans(piece, standing, _WALL_TOLERANCE)
+            if gap[1] - gap[0] >= 1e-6]
+    return _rooms_wall_remainders([piece], gaps, tentative=True, tolerance=.01) if gaps else [piece]
+
+
 def _merge_list(existing, incoming, kind, house, build, step=None, *, tombstones=None, wall_anchors=(),
                 match_original_walls=False, retained_wall_parts=None, matched_tombstones=None):
     protected_walls = {o.get('wall') for o in (house or {}).get('openings', []) if o.get('src', {}).get('person')}
@@ -1164,6 +1183,10 @@ def _merge_list(existing, incoming, kind, house, build, step=None, *, tombstones
             kept.update(retained_wall_parts)
         elif stones := _wall_part_deletions(house, tombstones):
             incoming, kept = _cut_deleted_wall_parts(incoming, [*existing, *wall_anchors], stones)
+    if kind == 'wall' and step and step['kind'] == 'draft_rooms':
+        marked = [t for t in tombstones if t['kind'] == 'wall' and t.get('refused_read')
+                  and t.get('building') in (None, house.get('id'))]
+        incoming = [part for piece in incoming for part in _cut_deleted_refused_read(piece, marked, house)]
     active = [p for p in incoming if not _deleted(
         p, kind, house, build, tombstones, matched_tombstones=matched_tombstones)]
     merged = list(existing)
@@ -1195,8 +1218,24 @@ def _merge_list(existing, incoming, kind, house, build, step=None, *, tombstones
     def refused_read(wall):
         # A rooms wall that was refused says nothing about the drawn wall:
         # it must not take that wall's place when the drawings are read again.
-        return (kind == 'wall' and step and step['kind'] == 'draft' and wall.get('state') == 'ghost'
+        return (kind == 'wall' and step and step['kind'] in ('draft', 'draft_tiles') and wall.get('state') == 'ghost'
                 and wall.get('src', {}).get('step', '').startswith('draft_rooms') and not protected(wall))
+
+    def leftover_beside(piece, wall):
+        # The end a rooms wall leaves of a drawn wall keeps that wall's whole
+        # line. Once a person edits it, it still is not the wall read here while
+        # this step's own wall is live and the leftover covers under 1 ft of it.
+        # A read that runs further over the leftover still belongs to the person.
+        # A whole wall a person moved is as long as its line and keeps its read.
+        if (kind != 'wall' or not step or step['kind'] != 'draft_rooms'
+                or length(wall) - math.dist(wall['from'], wall['to']) < _WALL_TOLERANCE):
+            return False
+        span = _wall_span_on_trace(piece, wall, _WALL_TOLERANCE, math.dist(piece['from'], piece['to']))
+        if span is not None and span[1] - span[0] >= _WALL_TOLERANCE:
+            return False
+        return any(p.get('state') != 'ghost' and not protected(p) and p.get('src', {}).get('step') == step['id']
+                   and p['id'].split('~')[0] != wall['id'].split('~')[0] and _matches(piece, p, kind, house)
+                   for p in merged)
 
     facade_pairs = {}
     facade_pairing = kind == 'opening' and any(_facade_measured(p) for p in (*existing,*active))
@@ -1256,7 +1295,8 @@ def _merge_list(existing, incoming, kind, house, build, step=None, *, tombstones
                              and p not in tentative
                              and length(p) >= length(piece)
                              and _near_geometry(_geometry(piece, kind, house),
-                                                _match_geometry(p, kind, house), kind)), None)
+                                                _match_geometry(p, kind, house), kind)
+                             and not leftover_beside(piece, p)), None)
             if covering:
                 piece['id'] = covering['id']
                 kept.add(covering['id'])
@@ -1289,7 +1329,8 @@ def _merge_list(existing, incoming, kind, house, build, step=None, *, tombstones
                         or (kind == 'wall' and not protected(p) and p.get('level') == piece.get('level')
                             and p.get('src', {}).get('step') != piece.get('src', {}).get('step')
                             and _near_geometry(_geometry(p, kind, house), _geometry(piece, kind, house), kind))
-                        or (protected(p) and _matches(piece, p, kind, house, original=True)))), None)
+                        or (protected(p) and _matches(piece, p, kind, house, original=True)
+                            and not leftover_beside(piece, p)))), None)
         if facade_pairing:
             old = facade_pairs.get(piece_index)
         if old is None and kind == 'wall' and match_original_walls:
@@ -1981,6 +2022,18 @@ def _draft_interior(wall):
             and wall.get('role') != 'roof_bounded' and wall.get('kind') != 'separator')
 
 
+# How far beside the line a wall was drawn on a rooms read still replaces it.
+_DRAWN_REACH = .5 + 1e-9
+
+
+def _drawn_line(wall):
+    """The wall on the line it was drawn on, which a check may have moved it off."""
+    observed = wall.get('read_geometry') or wall
+    if math.dist(observed['from'], observed['to']) <= 1e-9:
+        return wall
+    return {key: twin_joints._project(wall[key], observed) for key in ('from', 'to')}
+
+
 def _reconcile_rooms_carriers(house, step, notes, merged=None):
     """Use the rooms datum for overlapping draft runs and their continuations."""
     walls = house['walls']
@@ -1994,13 +2047,9 @@ def _reconcile_rooms_carriers(house, step, notes, merged=None):
                 or draft.get('src', {}).get('person') or draft['id'] in protected):
             continue
         length = math.dist(draft['from'], draft['to'])
-        observed = draft.get('read_geometry') or draft
-        if math.dist(observed['from'], observed['to']) > 1e-9:
-            draft_line = {key: twin_joints._project(draft[key], observed) for key in ('from', 'to')}
-        else:
-            draft_line = draft
+        draft_line = _drawn_line(draft)
         matches = [(span[1] - span[0], read) for read in reads if _same_wall_type(draft, read)
-                   and (span := _wall_span_on_trace(draft_line, read, .5 + 1e-9, length)) is not None]
+                   and (span := _wall_span_on_trace(draft_line, read, _DRAWN_REACH, length)) is not None]
         if matches:
             overlap, read = max(matches, key=lambda match: match[0])
             offset = max(math.dist(draft_line[key], twin_joints._project(draft_line[key], read))
@@ -3563,7 +3612,80 @@ def _published_room_notes(house):
     return notes
 
 
-def _check_draft_rooms(house, step, notes=None, merged=None):
+def _keep_walls_of_refused_reads(house, previous, refused, fitted, step, notes):
+    """A refused read never replaces a live wall: put back what it displaced.
+
+    Only the stretch the refused read lies along comes back, with the openings
+    it had. What a valid read moved or opened elsewhere stays as that read has
+    it. The refused read stays a ghost of its own and keeps its own openings."""
+    back = []
+    carriers = [w for w in house['walls'] if w.get('state') != 'ghost' and w.get('kind') != 'separator']
+    now = {w['id']: w for w in house['walls']}
+    house['flags'] = [f for f in house.get('flags', []) if f.get('source_step') != step['id']
+                      or not f.get('text', '').startswith('Kept the earlier wall')]
+    for old in previous['walls']:
+        current = now.get(old['id'])
+        live = current is not None and current.get('state') != 'ghost'
+        # The merge cuts a tentative tile wall and leaves the rest under its id.
+        if live and not _tentative_tile_wall(old):
+            continue
+        placed = fitted(old)
+        if placed is None:
+            continue
+        length = math.dist(placed['from'], placed['to'])
+        along = [w for w in refused if _same_wall_type(w, old)]
+        elsewhere = [] if any(w['id'] == old['id'] for w in refused) else [
+            {**placed, **_wall_slice(placed, gap, length)} for gap in _uncovered_spans(placed, along, _WALL_TOLERANCE)]
+        # Drops anything under 1 ft, as every other cut of a read wall does.
+        parts = _rooms_wall_remainders([placed], carriers + elsewhere, tentative=True)
+        if not parts:
+            continue
+        if live:
+            parts[0]['id'] = f'wall:{uuid.uuid4().hex}'
+        elif current is not None:
+            # The merge gave the refused read this wall's id. They are two walls.
+            current['id'] = f'wall:{uuid.uuid4().hex}'
+            for opening in house.get('openings', []):
+                if opening.get('wall') == old['id']:
+                    opening['wall'] = current['id']
+        house['walls'] += parts
+        back.append((old, parts))
+        line = (f"Kept the earlier wall on {old['level']}: the new read of it "
+                "extends outside the floor's outline.")
+        house['flags'].extend({'level': old['level'], 'at': _centroid([part['from'], part['to']]),
+                               'text': line, 'piece': part['id'], 'source_step': step['id']} for part in parts)
+        if notes is not None:
+            notes.append(line)
+
+    ghosts = {w['id'] for w in refused}
+    for old, parts in back:
+        for opening in previous['openings']:
+            if opening.get('wall') != old['id']:
+                continue
+            index, current = next(((i, o) for i, o in enumerate(house['openings']) if o['id'] == opening['id']),
+                                  (None, None))
+            # A valid read may have taken this opening along to its own wall.
+            if current is not None and current.get('state') != 'ghost' and current.get('wall') not in ghosts and any(
+                    w['id'] == current.get('wall') and _parallel_opening_walls(old, w) for w in carriers):
+                continue
+            restored = deepcopy(opening)
+            if opening.get('state') == 'ghost':
+                if current is None or current.get('wall') not in ghosts:
+                    continue
+            else:
+                place = _geometry(opening, 'opening', {'walls': [old], 'roof': house['roof']})
+                centre = _centroid([place['from'], place['to']])
+                if not any(_nearest(centre, w['from'], w['to'])[0] <= .05 for w in parts):
+                    continue
+            _reattach({'walls': parts, 'openings': [restored]}, {'walls': [old], 'roof': house['roof']}, [],
+                      notes=notes, clip_openings=True)
+            if index is None:
+                house['openings'].append(restored)
+            else:
+                house['openings'][index] = restored
+
+
+def _check_draft_rooms(house, step, notes=None, merged=None, previous=None):
     """Contain complete edges, including crossings of a concave outline."""
     outlines = {l['id']: l.get('outline', []) for l in house['levels']}
     anchors = {lid: list(zip(poly, poly[1:] + poly[:1])) for lid, poly in outlines.items()}
@@ -3624,6 +3746,7 @@ def _check_draft_rooms(house, step, notes=None, merged=None):
                 return False
         return True
 
+    refused = []
     for key, noun in (('rooms', 'room'), ('walls', 'interior wall')):
         for piece in house[key]:
             if piece.get('src', {}).get('step') != step['id'] or piece.get('src', {}).get('person'):
@@ -3640,6 +3763,23 @@ def _check_draft_rooms(house, step, notes=None, merged=None):
                       else [piece['from'], piece['to']])
             if not contained(points, outlines.get(piece['level'], [])):
                 piece.update(state='ghost', why=f"This {noun} extends outside its floor's outline.")
+                if key == 'walls':
+                    refused.append(piece)
+
+    if previous and refused:
+        def fitted(wall):
+            outline = outlines.get(wall['level'], [])
+            if contained([wall['from'], wall['to']], outline):
+                return wall
+            # The same half foot at the floor edge that a new read gets.
+            ends = [snap(wall[end], wall['level']) for end in ('from', 'to')]
+            if twin_joints.keeps_direction(wall, ends) and contained(ends, outline):
+                return {**wall, 'from': ends[0], 'to': ends[1]}
+
+        _keep_walls_of_refused_reads(house, previous, refused, fitted, step, notes)
+    elif previous and house.get('flags'):
+        house['flags'] = [f for f in house['flags'] if f.get('source_step') != step['id']
+                          or not f.get('text', '').startswith('Kept the earlier wall')]
 
     _reconcile_rooms_carriers(house, step, notes, merged)
 
@@ -5950,7 +6090,7 @@ def _apply_drawn_walls(house, build, step, records, *, matched_wall_tombstones=(
         return None
 
     candidate = deepcopy(house)
-    stones = twin_store.tombstones()
+    stones = [t for t in twin_store.tombstones() if not t.get('refused_read')]
     garage_flags = [f for f in candidate.get('flags', []) if f.get('level') == level
                     and f.get('source') == twin_wall_check.FLAG_SOURCE and f.get('text') == twin_garage_wall.MOVED]
 
@@ -6250,6 +6390,12 @@ def _settle(build, step, result, decision=None):
         reg = twin_store.registration(step['source'], step['page'], step['level']) if crop else None
         if kind in ('draft', 'shell'):
             house['flags'] = [flag for flag in house.get('flags', []) if flag.get('source') not in ('porch photos', 'facade photos')]
+        before_rooms = None
+        if kind == 'draft_rooms':
+            before_rooms = deepcopy({'openings': house['openings'], 'walls': [
+                w for w in house['walls'] if w.get('state') not in ('ghost', 'proposal')
+                and not w.get('exterior') and w.get('role') != 'roof_bounded'
+                and w.get('kind') != 'separator' and step.get('level') in (None, w['level'])]})
         if kind in ('draft', 'draft_rooms'):
             incoming = fragment
             if kind == 'draft':
@@ -6557,7 +6703,7 @@ def _settle(build, step, result, decision=None):
             elif kind != 'stair_detail':
                 notes.extend(twin_joints.snap(target, preserve_directions=True))
             if kind == 'draft_rooms':
-                _check_draft_rooms(target, step, notes, merged_walls)
+                _check_draft_rooms(target, step, notes, merged_walls, before_rooms)
                 if result.get('drawn_walls'):
                     before_check = {wall['id'] for wall in target['walls']}
                     try:
