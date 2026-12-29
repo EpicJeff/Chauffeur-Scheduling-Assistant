@@ -1,0 +1,146 @@
+"""Low yard live cards: ownership, binding and real r187 shader budgets under Node."""
+from pathlib import Path
+from test_twin_seasons_js import CENSUS_PREFIX
+from twin_editor_dom import run_node
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = CENSUS_PREFIX + r"""
+const {createHash}=await import('node:crypto');
+const woods=await import(file('static/twin/neighbourhood/plants.js'));
+const {installSeasons}=await import(file('static/twin/sky/seasons.js'));
+const {installWeatherSurface}=await import(file('static/twin/sky/weather_surface.js'));
+const {TIERS,livePlantCardsFor}=await import(file('static/twin/twin_tiers.js'));
+const Y=await import(file('static/twin/twin_yard.js'));
+const {handCardGeometry}=await import(file('static/twin/hand_plant_scene.js'));
+const {cloneMaterial}=await import(file('static/twin/material_clone.js'));
+const hash=s=>createHash('sha256').update(s).digest('hex');
+const lightSet=tier=>{const l=makeLights(),q=TIERS[tier].realLights;l.directional=[{},{}];l.hemi=[{}];l.point=Array(q.point).fill({});l.spot=Array(q.spot).fill({});l.rectArea=Array(q.area).fill({});return l;};
+const setup=(scene)=>{scene.environment=new THREE.CubeTexture();scene.environment.isPMREMTexture=true;scene.environment.mipmaps=[{width:256,height:256}];installStageHaze(scene,{}).prepare();installCloudShadow(scene,{uniforms:createCloudUniforms()}).prepare();installWeatherSurface(scene).prepare();return installSeasons(scene);};
+await test('woods final vertex and fragment hashes pinned before refactor',()=>{
+ const hashes=[];
+ for(const tier of ['low','high'])for(const surface of [false,true]){
+  const height=Object.assign(()=>0,{rect:[-10,-10,10,10]}),scene=new THREE.Scene(),renderer=new Renderer();renderer.shadowMap.enabled=false;
+  const mesh=woods.woodMesh(woods.woodPlacements({radius_ft:450,cover:[],roads:[],houses:[]},height,{},[[200,0,32,.3]]),{texture:new THREE.Texture(),...(surface?{surfaceTexture:new THREE.Texture()}:{}),layout:woods.woodAtlasLayout(),aspects:woods.WOOD_LOOKS.map(()=>.7)});scene.add(mesh);setup(scene).prepare();
+  const s=programSource(renderer,programs(renderer),scene,mesh,lightSet(tier));hashes.push([hash(preprocess(s[1])),hash(preprocess(s[2]))]);
+ }
+ console.log('WOOD_HASHES',JSON.stringify(hashes));
+ assert.deepEqual(hashes,[["8d9b32abdc1d56653bf38ecf48188bfdcd9348ce37640eb5d5fc098ec3eb9173","4b9ca58397e025b58256927d146b1df6300753a3176e2cb6adf519531a9523a8"],["8d9b32abdc1d56653bf38ecf48188bfdcd9348ce37640eb5d5fc098ec3eb9173","7d12aa2f3832002db8664f0e29990b7698b3d0166af8319be386060e94bc44a0"],["8d9b32abdc1d56653bf38ecf48188bfdcd9348ce37640eb5d5fc098ec3eb9173","615e6b7dd1be69914cc9a0bc609c420d2c8a8dce06914efe251c47b328089894"],["8d9b32abdc1d56653bf38ecf48188bfdcd9348ce37640eb5d5fc098ec3eb9173","318b8b9054e3fa18e458830969370a4b4d6ccaa14f0a9323f683b8d70279a44d"]]);
+});
+if(input.pinOnly){finish();}else{
+await test('live switch overrides and weak chips',()=>{
+ const gl=name=>({getExtension:()=>({UNMASKED_RENDERER_WEBGL:1}),getParameter:()=>name});
+ for(const [search,name,want] of [['','Desktop',true],['','V3D 7.1',false],['plantlight=1','VideoCore',true],['plantlight=0','Desktop',false],['plantlight=no','V3D',false]])assert.equal(livePlantCardsFor(new URLSearchParams(search),gl(name)),want);
+ const before=Object.getOwnPropertyDescriptor(globalThis,'navigator');
+ try{Object.defineProperty(globalThis,'navigator',{value:{hardwareConcurrency:4},configurable:true});assert.equal(livePlantCardsFor(new URLSearchParams(),gl('Desktop')),false);}
+ finally{if(before)Object.defineProperty(globalThis,'navigator',before);else delete globalThis.navigator;}
+});
+await test('option off, no renderer, Medium and High retain plain; Baked has no live flag',async()=>{
+ for(const tier of ['low','medium','high']){const p={buildings:[],site:{}};assert.equal(Y.yardKey(p,{materials:{}},tier),Y.yardKey(p,{materials:{}},tier,{livePlantCards:false,renderer:{}}));if(tier!=='low')assert.equal(Y.yardKey(p,{materials:{}},tier),Y.yardKey(p,{materials:{}},tier,{livePlantCards:true,renderer:{}}));}
+});
+const {setPlantMixes}=await import(file('static/twin/plant_mixes.js'));
+const {disposeObject}=await import(file('static/twin/twin_library.js'));
+const kit={materials:{}},look={key:'Oak Medium',preset:'Oak Medium',seasonKind:'deciduous'};
+const fixture=()=>({buildings:[],site:{planting:[{id:'oak',preset:'Oak Medium',height:20,seed:1,at:[0,0],tint:'#aabbcc'}]}});
+const meshes=root=>{const a=[];root.traverse(o=>{if(o.isMesh&&o.material.name.startsWith('plant card:'))a.push(o);});return a;};
+const release=(root,keep=new Set())=>disposeObject(root,{keepMaterials:keep,skipMaterials:root.userData.releasePlants(keep)});
+const build=async(plan,options={})=>(await Y.buildYard(plan,kit,'low',{renderer:new Renderer(),canPrebake:()=>false,livePlantCards:true,...options})).group;
+await test('plain and baked literal keys unchanged, live keys distinct and renderer gated',()=>{
+ assert.equal(Y.plantCardKey(look,1),'plant_card:["Oak Medium",1]');
+ assert.equal(Y.plantCardKey(look,1,'baked'),'plant_card:["Oak Medium",1,"baked-surface"]');
+ assert.equal(Y.plantCardKey(look,1,'live'),'plant_card:["Oak Medium",1,"live-surface"]');
+ for(const tier of ['low','medium','high','max'])for(const bakedPlantCards of [false,true])for(const renderer of [null,{}])for(const livePlantCards of [false,true]){
+  assert.equal(Y.plantCardKind(tier,{bakedPlantCards,renderer,livePlantCards}),bakedPlantCards?'baked':tier==='low'&&renderer&&livePlantCards?'live':'plain');
+ }
+ const p=fixture(),plain=Y.yardPartKeys(p,kit,'low'),live=Y.yardPartKeys(p,kit,'low',{renderer:{},livePlantCards:true});
+ assert.notEqual(plain.plants,live.plants);assert.equal(Y.yardKey(p,kit,'medium'),Y.yardKey(p,kit,'medium',{renderer:{},livePlantCards:true}));
+});
+await test('viewer, editor and bed cards retain live metadata across tint edits',async()=>{
+ const mix={id:'test',revision:1,fill:.8,inset_ft:.5,rows:[{id:'bush',plant:{preset:'Bush 1'},weight:1,height_ft:[2,3],width_ft:[2,3],depth_ft:[2,3],clump:[1,1]}]};setPlantMixes([mix]);
+ for(const viewing of [false,true]){
+  const plan=fixture();plan.site.beds=[{id:'bed',polygon:[[25,0],[40,0],[40,15],[25,15]],plants:{mix:mix.id,seed:1}}];
+  let root=await build(plan,{viewing});assert.ok(meshes(root).length);
+  for(const tint of ['#aabbcc','#445566']){
+   for(const o of meshes(root)){assert.equal(o.material.userData.plantCardLive,true);assert.ok(o.material.userData.plantSurfaceMap);assert.equal(o.material.defines.PLANT_CARD_LIVE,1);assert.equal(o.material.defines.USE_PLANT_SURFACE_MAP,1);assert.equal(o.material.userData.plantCaster,undefined);assert.equal(o.userData.plantCasterPlacements,undefined);}
+   plan.site.planting[0].tint=tint;const next=await build(plan,{viewing,previous:root});next.userData.adoptParts();release(root,new Set(next.userData.materials.values()));root=next;
+  }
+  const bed=root.children.find(o=>o.userData.bedPlantsFor==='bed');assert.ok(bed);assert.ok(meshes(bed).length,'real bed cards were built');
+  release(root);
+ }
+});
+await test('switching kinds never borrows a different card and releases textures once',async()=>{
+ let root=null;const old=[],counts=new Map();
+ for(const kind of ['plain','live','baked','plain','live']){
+  const next=await build(fixture(),{viewing:true,previous:root,livePlantCards:kind==='live',bakedPlantCards:kind==='baked'});next.userData.adoptParts();
+  assert.equal(meshes(next).length,1,'same single hand card draw for all kinds');
+  const mat=meshes(next)[0].material,texture=mat.map;assert.ok(!old.includes(texture));old.push(texture);
+  assert.equal(!!mat.userData.plantCardLive,kind==='live');assert.equal(!!mat.userData.plantCaster,kind==='baked');
+  for(const t of [texture,mat.userData.plantSurfaceMap].filter(Boolean)){counts.set(t,0);t.addEventListener('dispose',()=>counts.set(t,counts.get(t)+1));}
+  if(root)release(root,new Set(next.userData.materials.values()));root=next;
+ }
+ const same=await build(fixture(),{previous:root,viewing:true,livePlantCards:true});same.userData.adoptParts();const kept=meshes(same)[0].material;assert.equal(kept.map,old.at(-1));release(root,new Set(same.userData.materials.values()));assert.equal(counts.get(kept.map),0);assert.equal(counts.get(kept.userData.plantSurfaceMap),0);release(same);
+ for(const n of counts.values())assert.equal(n,1);
+});
+await test('surface failure preserves ordinary colour and cached live request, without retry',async()=>{
+ const renderer=new Renderer(),render=renderer.render.bind(renderer);let surfaceRenders=0;
+ renderer.render=(scene,camera)=>{let surface=false;scene.traverse(o=>{if(o.material?.uniforms?.uUseDepthOcc)surface=true;});if(surface){surfaceRenders++;throw Error('surface unavailable');}return render(scene,camera);};
+ const plan=fixture(),root=await build(plan,{renderer}),mat=meshes(root)[0].material;
+ assert.equal(surfaceRenders,1);assert.equal(mat.userData.plantCardLive,undefined);assert.equal(mat.userData.plantSurfaceMap,undefined);assert.ok(mat.map);
+ assert.ok(root.userData.materials.has('plant_card:["Oak Medium",1,"live-surface"]'));
+ plan.site.planting[0].tint='#112233';
+ const next=await build(plan,{renderer,previous:root});next.userData.adoptParts();assert.equal(meshes(next)[0].material.map,mat.map);assert.equal(surfaceRenders,1);
+ release(root,new Set(next.userData.materials.values()));release(next);
+});
+await test('live surface capture uses ordinary colour on the main target and retires partial targets',async()=>{
+ for(const fail of ['none','depth','surface','readback']){
+  const renderer=new Renderer(),targets=new Map(),colours=[],seen=new Set();let calls=0;
+  const set=renderer.setRenderTarget.bind(renderer);renderer.setRenderTarget=t=>{set(t);if(t&&!targets.has(t)){targets.set(t,0);t.addEventListener('dispose',()=>targets.set(t,targets.get(t)+1));}};
+  renderer.render=scene=>{calls++;assert.ok(renderer.getRenderTarget(),'all passes use main render targets');scene.traverse(o=>{if(o.material)seen.add(o.material);});if(calls===1)scene.traverse(o=>{if(o.material)colours.push(o.material.name);});if(fail==='depth'&&calls===2||fail==='surface'&&calls===5)throw Error(fail);};
+  const geometry=new THREE.PlaneGeometry(2,3),material=new THREE.MeshStandardMaterial({name:'leaves'}),sourceVariant={meshes:[{geometry,material,matrix:new THREE.Matrix4()}],bounds:new THREE.Box3(new THREE.Vector3(-1,-1.5,0),new THREE.Vector3(1,1.5,0)),size:new THREE.Vector3(2,3,0)};
+  const card=await Y.bakePreset('Oak Medium',1,renderer,null,'deciduous',{seasonKind:'deciduous',sourceVariant,useRenderTarget:true,captureSurface:true,ordinaryLeafColour:true,skipPlantCaster:true,readSurface:()=>{if(fail==='readback')throw Error(fail);}});
+  assert.ok(colours.every(n=>n.startsWith('plant card bake:')),'colour uses the ordinary bake materials');assert.ok(card.texture);assert.equal(!!card.surfaceTexture,fail==='none');assert.equal(card.plantCaster,null);
+  card.texture.dispose();card.surfaceTexture?.dispose();card.material.dispose();Y.releaseCardBakeMaterials(renderer);
+  for(const n of targets.values())assert.equal(n,1,'each partial or transferred target retired once');
+  for(const m of seen)if(m.uniforms?.uMap)assert.equal(m.uniforms.uMap.value,null);
+  const before=calls;assert.equal(await Y.bakePreset('Oak Medium',1,renderer,null,'deciduous',{sourceVariant,useRenderTarget:true,captureSurface:true,ordinaryLeafColour:true,skipPlantCaster:true,draw:()=>false}),null);assert.equal(calls,before);
+  geometry.dispose();material.dispose();
+ }
+});
+await test('binding is stable per picture and two pictures share a program key; baked never patched',()=>{
+ const scene=new THREE.Scene(),mats=[0,1].map(()=>{const m=new THREE.MeshStandardMaterial({map:new THREE.Texture()});Object.assign(m.userData,{seasonCardAtlas:2,seasonFoliage:'card',plantCardLive:true});Object.defineProperty(m.userData,'plantSurfaceMap',{value:new THREE.Texture()});m.defines={PLANT_CARD_LIVE:1,USE_PLANT_SURFACE_MAP:1};return cloneMaterial(m);});
+ for(const m of mats)scene.add(new THREE.Mesh(handCardGeometry(.7),m));
+ const seasons=installSeasons(scene);seasons.prepare();const hooks=mats.map(m=>m.onBeforeCompile);seasons.prepare();mats.forEach((m,i)=>assert.equal(m.onBeforeCompile,hooks[i]));
+ const compiled=mats.map(m=>{const s={...THREE.ShaderLib.standard,uniforms:{}};m.onBeforeCompile(s);assert.equal(s.uniforms.plantSurfaceMap.value,m.userData.plantSurfaceMap);return s;});
+ assert.equal(mats[0].customProgramCacheKey(),mats[1].customProgramCacheKey());assert.notEqual(compiled[0].uniforms.plantSurfaceMap,compiled[1].uniforms.plantSurfaceMap);
+ const baked=cloneMaterial(mats[0]);baked.userData.bakedPlant=true;const before=baked.onBeforeCompile;scene.add(new THREE.Mesh(handCardGeometry(.7),baked));seasons.prepare();assert.equal(baked.onBeforeCompile,before);
+ const bakedSource=cloneMaterial(mats[0]);delete bakedSource.userData.plantCardLive;delete bakedSource.defines.PLANT_CARD_LIVE;scene.add(new THREE.Mesh(handCardGeometry(.7),bakedSource));seasons.prepare();assert.doesNotMatch(bakedSource.customProgramCacheKey(),/plant-card-live/);
+});
+await test('real final yard programs, snow, missing anchors and attribute/varying/texture budgets',async()=>{
+ const {patchLivePlantCardLight}=await import(file('static/twin/plant_card_light.js'));assert.throws(()=>patchLivePlantCardLight({vertexShader:'',fragmentShader:''}),/missing.*anchor/);
+ let maxAttrs=0,maxRows=0,maxUnits=0;
+ for(const instanced of [false,true])for(const live of [false,true]){
+  const scene=new THREE.Scene(),renderer=new Renderer();renderer.shadowMap.enabled=false;renderer.toneMapping=THREE.NoToneMapping;
+  const mat=new THREE.MeshStandardMaterial({map:new THREE.Texture(),alphaTest:.45});Object.assign(mat.userData,{seasonCardAtlas:2,seasonFoliage:'card'});
+  if(live){mat.userData.plantCardLive=true;Object.defineProperty(mat.userData,'plantSurfaceMap',{value:new THREE.Texture()});mat.defines={PLANT_CARD_LIVE:1,USE_PLANT_SURFACE_MAP:1};}
+  const geo=handCardGeometry(.7);if(instanced){mat.defines={...mat.defines,PLANT_CARD_INSTANCING:1};geo.setAttribute('plantSeason',new THREE.InstancedBufferAttribute(new Float32Array([.5,.3,.7]),3));}
+  const mesh=instanced?new THREE.InstancedMesh(geo,mat,1):new THREE.Mesh(geo,mat);scene.add(mesh);setup(scene).prepare();
+  const s=programSource(renderer,programs(renderer),scene,mesh,lightSet('low')),v=preprocess(s[1]),f=preprocess(s[2]);
+  let attrs=0;for(const m of v.matchAll(/^\s*(?:attribute|in)\s+(?:highp\s+|mediump\s+)?(\w+)\s+([^;]+);/gm))attrs+=m[2].split(',').length*({mat4:4,mat3:3}[m[1]]||1);
+  const lanes=[0,0,0,0,0],seen=new Set();for(const m of f.matchAll(/(?:^|;)\s*(?:varying|in)\s+(?:(?:highp|mediump|lowp)\s+)?(float|vec[234])\s+([^;(){}]+)(?=;)/gm))for(const part of m[2].split(',')){const [,name,n]=part.trim().match(/^(\w+)(?:\s*\[\s*(\d+)\s*\])?$/);if(name==='vClipPosition')continue;assert.ok(!seen.has(name));seen.add(name);lanes[m[1]==='float'?1:Number(m[1].slice(3))]+=Number(n||1);}
+  const rows=lanes[4]+lanes[3]+Math.ceil(lanes[2]/2)+Math.ceil(Math.max(0,lanes[1]-lanes[3]-(lanes[2]%2)*2)/4),units=uniformBudget(s[2]).samplers.reduce((n,s)=>n+Number(s.match(/\[\s*(\d+)\s*\]/)?.[1]||1),0);
+  console.log('YARD_CENSUS',JSON.stringify({instanced,live,attrs,rows,units}));assert.ok(attrs<=16);assert.ok(rows<=15);assert.ok(units<=16);
+  if(live){maxAttrs=Math.max(maxAttrs,attrs);maxRows=Math.max(maxRows,rows);maxUnits=Math.max(maxUnits,units);assert.match(f,/plantCardSnow/);assert.match(f,/woodSnowAmount=weatherExposure/);assert.match(f,/float bpExtSun = 1.0;/);assert.doesNotMatch(f,/vWoodTile|woodTileSize|bakedPlantSun/);assert.match(f,/textureLod\(plantSurfaceMap/);}
+  for(const text of [v,f])assert.equal(text.split('{').length,text.split('}').length);
+ }
+ console.log('YARD_MAX',JSON.stringify({maxAttrs,maxRows,maxUnits}));
+});
+finish();
+}
+"""
+
+
+if __name__ == '__main__':
+    import sys
+    payload = {'root': ROOT.as_posix(), 'pinOnly': '--pin-only' in sys.argv}
+    code, output = run_node(DRIVER, payload, timeout=180)
+    print(output)
+    raise SystemExit(code or 0)

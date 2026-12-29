@@ -60,10 +60,11 @@ export function createGpuTimer(gl) {
 }
 
 export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, lightingState, stats, enter, save, liveUpdates = () => ({count:0, ms:0}),
+  plantCards = tier === 'baked' ? 'baked' : 'plain',
   neighbourhood = () => ({enabled:false, showing:false}), streetSettled = () => true,
   now = () => performance.now(), memory = heap, gpuTimer = () => null,
   setTimer = setTimeout, clearTimer = clearTimeout, loadedAt = 0}) {
-  const run = {id, tier, gpu: gpu || null, state:'waiting', stage:null, start_reason:null,
+  const run = {id, tier, plant_cards:plantCards, gpu: gpu || null, state:'waiting', stage:null, start_reason:null,
     load_ms:null, lighting_state:null, stages:[]};
   let done = false, busy = false, current = null, index = 0, deadline = null, waiting = null, serial = Promise.resolve();
   let saveFailed = false, saveWarning = false;
@@ -439,7 +440,7 @@ export function panelTestNotice(host, message = '') {
 export function mountPanelTest(host, view, save) {
   const text = panelTestNotice(host);
   const id = [...crypto.getRandomValues(new Uint8Array(16))].map(v => v.toString(16).padStart(2,'0')).join('');
-  const test = createPanelTest({id, tier:view.tier, gpu:view.renderer, canvas:view.renderer3.domElement, text,
+  const test = createPanelTest({id, tier:view.tier, plantCards:view.plantCards, gpu:view.renderer, canvas:view.renderer3.domElement, text,
     ready:() => view.ready, settled:() => view.lightingSettled(), streetSettled:() => view.streetSettled(), lightingState:() => view.lightingStatus(),
     neighbourhood:() => ({enabled:view.neighbourhoodEnabled, showing:!!(view.neighbourhood?.group.parent || view.neighbourhood?.capturing)}),
     stats:() => view.stats(), liveUpdates:() => view.live?.updateStats?.() || {count:0,ms:0}, enter:createViewerStages(view), save,

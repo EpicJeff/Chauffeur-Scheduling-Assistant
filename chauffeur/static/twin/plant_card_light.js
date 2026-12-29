@@ -330,9 +330,28 @@ vec3 plantCardSnow(vec3 leaf, float amount, vec3 worldNormal, float openness, fl
 
 export const WOOD_STAND_SHADE = Object.freeze({depthFt:60, strength:.75, low:.25, high:.85});
 
+// Only the woods have tiled pictures and neighbouring crowns shading their base.
+function patchWoodCardSurface(shader, anchor) {
+    const surfaceStart = anchor(shader.fragmentShader, '    vec4 bpSurf;');
+    const surfaceEnd = anchor(shader.fragmentShader, '    vec3 bpData', surfaceStart);
+    shader.fragmentShader = shader.fragmentShader.slice(0, surfaceStart) + `    vec2 woodSurfaceSize = vec2(textureSize(plantSurfaceMap,0));
+    float woodSurfaceLod = min(plantCardLod, 4.0) + log2(woodSurfaceSize.x / float(textureSize(map,0).x));
+    woodSurfaceLod = max(0.0, woodSurfaceLod);
+    vec2 woodSurfaceInset = vec2(exp2(ceil(woodSurfaceLod)) * 0.5) / woodSurfaceSize;
+    vec2 woodSurfaceUv = vWoodTile.xy + clamp(vMapUv * woodTileSize.xy, woodSurfaceInset, woodTileSize.xy - woodSurfaceInset);
+    if (seasonCardBare) woodSurfaceUv.x += woodTileSize.z;
+    vec4 bpSurf = textureLod(plantSurfaceMap, woodSurfaceUv, woodSurfaceLod);
+` + shader.fragmentShader.slice(surfaceEnd);
+    const shadeStart = anchor(shader.fragmentShader, '  float bpExtSun = vPlantUvY');
+    const shadeEnd = anchor(shader.fragmentShader, '\n\n  float bpNdotL', shadeStart);
+    const S = WOOD_STAND_SHADE;
+    shader.fragmentShader = shader.fragmentShader.slice(0, shadeStart) + `
+  float bpExtSun = (1.0 - vWoodTile.w * ${S.strength.toFixed(4)} * (1.0 - smoothstep(${S.low.toFixed(4)}, ${S.high.toFixed(4)}, vPlantUvY)));` + shader.fragmentShader.slice(shadeEnd);
+}
+
 // Called after the seasonal surface patch. The standard light loop still owns
 // lamp shading, cloud attenuation and sun shadow lookup; only the sun is consumed.
-export function patchWoodCardLight(shader) {
+function patchLiveCardLight(shader, woods) {
     const anchor = (text, needle, start=0) => {
       const at=text.indexOf(needle,start);
       if(at<0)throw new Error('Woods missing anchor: '+needle);
@@ -407,21 +426,12 @@ IncidentLight directLight;`);
     directLight.color = vec3(0.0);
     }
     ` + shader.fragmentShader.slice(at);
-    const surfaceStart = anchor(shader.fragmentShader, '    vec4 bpSurf;');
-    const surfaceEnd = anchor(shader.fragmentShader, '    vec3 bpData', surfaceStart);
-    shader.fragmentShader = shader.fragmentShader.slice(0, surfaceStart) + `    vec2 woodSurfaceSize = vec2(textureSize(plantSurfaceMap,0));
-    float woodSurfaceLod = min(plantCardLod, 4.0) + log2(woodSurfaceSize.x / float(textureSize(map,0).x));
-    woodSurfaceLod = max(0.0, woodSurfaceLod);
-    vec2 woodSurfaceInset = vec2(exp2(ceil(woodSurfaceLod)) * 0.5) / woodSurfaceSize;
-    vec2 woodSurfaceUv = vWoodTile.xy + clamp(vMapUv * woodTileSize.xy, woodSurfaceInset, woodTileSize.xy - woodSurfaceInset);
-    if (seasonCardBare) woodSurfaceUv.x += woodTileSize.z;
-    vec4 bpSurf = textureLod(plantSurfaceMap, woodSurfaceUv, woodSurfaceLod);
-` + shader.fragmentShader.slice(surfaceEnd);
-    const shadeStart = anchor(shader.fragmentShader, '  float bpExtSun = vPlantUvY');
-    const shadeEnd = anchor(shader.fragmentShader, '\n\n  float bpNdotL', shadeStart);
-    const S = WOOD_STAND_SHADE;
-    shader.fragmentShader = shader.fragmentShader.slice(0, shadeStart) + `
-  float bpExtSun = (1.0 - vWoodTile.w * ${S.strength.toFixed(4)} * (1.0 - smoothstep(${S.low.toFixed(4)}, ${S.high.toFixed(4)}, vPlantUvY)));` + shader.fragmentShader.slice(shadeEnd);
+    if (woods) patchWoodCardSurface(shader, anchor);
+    else {
+      const shadeStart = anchor(shader.fragmentShader, '  float bpExtSun = vPlantUvY');
+      const shadeEnd = anchor(shader.fragmentShader, '\n\n  float bpNdotL', shadeStart);
+      shader.fragmentShader = shader.fragmentShader.slice(0, shadeStart) + '  float bpExtSun = 1.0;' + shader.fragmentShader.slice(shadeEnd);
+    }
     const fillStart = anchor(shader.fragmentShader, '  vec3 bpRawFill =');
     const fillEnd = anchor(shader.fragmentShader, '  float bpFillOpen =', fillStart);
     shader.fragmentShader = shader.fragmentShader.slice(0, fillStart) +
@@ -456,3 +466,7 @@ IncidentLight directLight;`);
         ' + bpSheen + reflectedLight.directDiffuse + reflectedLight.directSpecular + totalEmissiveRadiance;');
     shader.vertexShader=String(shader.vertexShader);shader.fragmentShader=String(shader.fragmentShader);
 }
+
+// Both variants use the same live sun, fill, lamps, sheen and cluster snow.
+export function patchWoodCardLight(shader) { patchLiveCardLight(shader, true); }
+export function patchLivePlantCardLight(shader) { patchLiveCardLight(shader, false); }

@@ -1045,7 +1045,10 @@ await check('first build completing inside nested capture mounts afterwards and 
  const v=mount(fixture(),{onChange:h=>readiness.push(!!(h.group.parent||h.capturing))});
  assert.equal(v.group.parent,null);
  await v.hiddenFor(async()=>{
-  await v.hiddenFor(async()=>{assert.equal(await v.ready,true);assert.equal(v.group.parent,null);assert.equal(v.capturing,true);});
+  await v.hiddenFor(async()=>{assert.equal(await v.ready,true);assert.equal(v.group.parent,null);assert.equal(v.capturing,true);
+   const until=Date.now()+5000;
+   while(readiness.length!==2 && Date.now()<until)await new Promise(r=>setTimeout(r,10));
+  });
   assert.equal(v.group.parent,null,'nested capture cannot remount early');
  });
  assert.deepEqual(readiness,[true,true]);assert.equal(v.group.parent,scene);assert.equal(v.capturing,false);

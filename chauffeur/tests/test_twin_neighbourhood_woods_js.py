@@ -259,8 +259,13 @@ await test('actual atlas pack copies summer and bare pixels and retains its CPU 
 
 
 await test('filtered snow preserves measured noise mean over world normals',async()=>{
- const {patchWoodCardLight}=await import(file('plant_card_light.js'));
- const quantiles=[...patchWoodCardLight.toString().matchAll(/bpOpen, (\.\d+)\);/g)].map(m=>Number(m[1]));assert.equal(quantiles.length,8);
+ // Inspect the assembled shader: the implementation is shared with yard cards.
+ const scene=new THREE.Scene(),height=Object.assign(()=>0,{rect:[-10,-10,10,10]});
+ const mesh=p.woodMesh(p.woodPlacements({radius_ft:450,cover:[],roads:[],houses:[]},height,{},[[200,0,32,.3]]),{texture:new THREE.Texture(),layout:p.woodAtlasLayout(),aspects:p.WOOD_LOOKS.map(()=>.7)});scene.add(mesh);
+ const {installSeasons}=await import(file('sky/seasons.js'));installSeasons(scene).prepare();
+ const shader={...THREE.ShaderLib.standard,uniforms:{}};mesh.material.onBeforeCompile(shader);
+ const quantiles=[...shader.fragmentShader.matchAll(/bpOpen, (\.\d+)\);/g)].map(m=>Number(m[1]));assert.equal(quantiles.length,8);
+ mesh.geometry.dispose();mesh.material.dispose();
  const fract=x=>x-Math.floor(x),hash=(x,y)=>fract(Math.sin(x*127.1+y*311.7)*43758.5453);
  const smooth=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
  const noise=(x,y)=>{const ix=Math.floor(x),iy=Math.floor(y),u=smooth(0,1,fract(x)),v=smooth(0,1,fract(y));return (hash(ix,iy)*(1-u)+hash(ix+1,iy)*u)*(1-v)+(hash(ix,iy+1)*(1-u)+hash(ix+1,iy+1)*u)*v;};
@@ -329,7 +334,7 @@ await test('real r187 woods census covers surface, environment, shadows and hemi
    assert.ok(!seen.has(name));seen.add(name);lanes[m[1]==='float'?1:Number(m[1].slice(3))]+=Number(count||1);
   }
   for(const name of ['vWoodTile','vPlantCardNormal','vSeasonLeaf','vMapUv'])assert.ok(seen.has(name),'census sees '+name);
-  assert.equal((fragment.match(/\b(?:varying|in)\s+(?:(?:highp|mediump|lowp)\s+)?(?:float|vec[234])\s+\w+(?:\s*\[\s*\d+\s*\])?\s*;/g)||[]).filter(d=>!/vClipPosition/.test(d)).length,seen.size,'no varying missed');
+  assert.equal([...fragment.matchAll(/\b(?:varying|in)\s+(?:(?:highp|mediump|lowp)\s+)?(?:float|vec[234])\s+([^;(){}]+);/g)].flatMap(m=>m[1].split(',')).filter(d=>!/vClipPosition/.test(d)).length,seen.size,'no varying missed');
   const rows=lanes[4]+lanes[3]+Math.ceil(lanes[2]/2)+Math.ceil(Math.max(0,lanes[1]-lanes[3]-(lanes[2]%2)*2)/4);
   maxVaryingRows=Math.max(maxVaryingRows,rows);assert.ok(rows<=15,'packed varying rows '+rows);
   assert.doesNotMatch(fragment,/bakedPlant(?:Fill|Sun)|woodSunVisibility/);

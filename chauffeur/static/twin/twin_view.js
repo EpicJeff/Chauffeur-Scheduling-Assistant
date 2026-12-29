@@ -44,7 +44,7 @@ import { watchPlantSpecies } from './plant_watch.js';
 import { watchPlantMixes } from './plant_mix_watch.js';
 import { watchTwinPlan } from './plan_watch.js';
 import { grassLawn } from './yard_grass.js';
-import { QUALITY_CHOICES, QUALITY_STORAGE, TIERS, pickTier, rendererName, viewerQuality } from './twin_tiers.js';
+import { QUALITY_CHOICES, QUALITY_STORAGE, TIERS, pickTier, livePlantCardsFor, rendererName, viewerQuality } from './twin_tiers.js';
 import { hostPoint } from './twin_hosts.js';
 import { siteRecord, siteShapeKinds, sitePoints, sourceMaterialOf, expandKeepMaterials } from './objects.js';
 import { selectionBoxes, selectionBoxFor, projectSelectionBoxes } from './editor/selection_bounds.js';
@@ -174,6 +174,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const bakedHouse = wantsBaked || bakedSource;
   tier = bakedHouse || (choice === 'baked' && recovery.blocked) ? 'low' : choice && choice !== 'baked' ? choice : tier;
   if (!Object.hasOwn(TIERS, tier)) tier = pickTier(search, probe);
+  const livePlantCards = livePlantCardsFor(search, probe);
   let reportedTier = wantsBaked ? 'baked' : tier;
   probe.getExtension('WEBGL_lose_context')?.loseContext();
   const settings = TIERS[tier];
@@ -1631,7 +1632,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     pauseRendering() { if (editor) renderingPaused = true; },
     resumeRendering() { renderingPaused = false; fpsFrames = 0; fpsSince = performance.now(); },
     onFrameTiming(fn) { frameTiming.add(fn); return () => frameTiming.delete(fn); },
-    ready: false, scene, post, clouds, cloudShadow, weatherSurface, roofWater, precipitation, eaves, seasonTouches, emitterGain: post ? EMITTER_GAIN : 1, renderer: rendererName(renderer3.getContext()), renderer3, camera, controls, state, tier: reportedTier,
+    ready: false, scene, post, clouds, cloudShadow, weatherSurface, roofWater, precipitation, eaves, seasonTouches, emitterGain: post ? EMITTER_GAIN : 1, renderer: rendererName(renderer3.getContext()), renderer3, camera, controls, state, tier: reportedTier, plantCards:bakedHouse ? 'baked' : tier === 'low' && livePlantCards ? 'live' : 'plain',
     groups: null, roomLights: [], plan, round, lighting, frameSteps: new Set(),
     get site() { return site; },
     weather:neutralWeather(), season:seasonState(clockNow(),resolveSite(site,clockNow()).lat,{}, {neutral:editor}), seasons,
@@ -1739,7 +1740,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       while (rebuildWork) await rebuildWork;
       if (disposed || !twin) return;
       if (usesLooks) await updateDisplayedLooks();
-      if (disposed || yardGroup?.userData.yardKey === yardKey(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan), looks:twin.looks, bakedPlantCards: bakedHouse, bakedHouse })) return;
+      if (disposed || yardGroup?.userData.yardKey === yardKey(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan), looks:twin.looks, bakedPlantCards: bakedHouse, livePlantCards, renderer:renderer3, bakedHouse })) return;
       if (usesLooks) void requestLooks(plan);
       deferYard(plan, revision);
       if (editor) bakeWaiting = bakes;
@@ -1842,8 +1843,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         }
       }
       // A deferred yard still holds the previous plan and looks until adoption.
-      if (yardGroup && (!usesLooks || !view.yardSettling)) Object.assign(yardGroup.userData, { yardKey: yardKey(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan), looks:twin.looks, bakedPlantCards: bakedHouse, bakedHouse }),
-        yardMaterialKey: yardMaterialKey(plan, kit, tier), yardPartKeys: yardPartKeys(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan), looks:twin.looks, bakedPlantCards: bakedHouse, bakedHouse }) });
+      if (yardGroup && (!usesLooks || !view.yardSettling)) Object.assign(yardGroup.userData, { yardKey: yardKey(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan), looks:twin.looks, bakedPlantCards: bakedHouse, livePlantCards, renderer:renderer3, bakedHouse }),
+        yardMaterialKey: yardMaterialKey(plan, kit, tier), yardPartKeys: yardPartKeys(plan, kit, tier, { viewing: !editor, stage:stageForPlan(plan), looks:twin.looks, bakedPlantCards: bakedHouse, livePlantCards, renderer:renderer3, bakedHouse }) });
       view.bake?.materialsChanged([...new Set(materials.map(m => m.userData.materialId))]);
       await Promise.all(materials.map(m => m.userData.ready));
       materials.forEach(sync);
@@ -3829,7 +3830,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       try { next = buildTwin(nextPlan, kit, tier, { showAnchors: !!view.showAnchors, viewing: !editor, previous: force ? null : twin, timing, looks, bakedHouse }); }
       finally { pieceVisibility?.apply(scene); }
       next.looks = looks;
-      const reuseYard = !!yardGroup && (preserveYard || yardGroup.userData.yardKey === yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), looks, bakedPlantCards: bakedHouse, bakedHouse }));
+      const reuseYard = !!yardGroup && (preserveYard || yardGroup.userData.yardKey === yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), looks, bakedPlantCards: bakedHouse, livePlantCards, renderer:renderer3, bakedHouse }));
       if (timing) timing.yard_reused = reuseYard;
       const yardMaterials = reuseYard ? yardGroup?.userData.materials : new Map(yardGroup?.userData.materials);
       const keepMaterials = expandKeepMaterials([...(yardMaterials?.values() || []), ...(twin?.materials.values() || [])]);
@@ -3840,7 +3841,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         stopBatch();
         if (!reuseYard && !yardLater) {
           const stopYard = editSpan(detail, 'yard');
-          const yard = await buildYard(nextPlan, kit, tier, { viewing: !editor, looks, stage:stageForPlan(nextPlan), bakedPlantCards: bakedHouse, bakedHouse, materials: yardMaterials, timing: detail, previous: yardGroup, skyCover: next.skyCover, renderer: renderer3, compileAsync: compileFor, drawPlantCards, canPrebake: () => !disposed && view.ready && !compiling, onFireplaceModelLoaded: (id,data) => {next.fireplaceModelFrames.set(id,data);next.refreshFireplaceEffects?.(nextPlan);}, notify: () => { if (!disposed) render(); } }); next.groups.site.add(yard.group);
+          const yard = await buildYard(nextPlan, kit, tier, { viewing: !editor, looks, stage:stageForPlan(nextPlan), bakedPlantCards: bakedHouse, livePlantCards, bakedHouse, materials: yardMaterials, timing: detail, previous: yardGroup, skyCover: next.skyCover, renderer: renderer3, compileAsync: compileFor, drawPlantCards, canPrebake: () => !disposed && view.ready && !compiling, onFireplaceModelLoaded: (id,data) => {next.fireplaceModelFrames.set(id,data);next.refreshFireplaceEffects?.(nextPlan);}, notify: () => { if (!disposed) render(); } }); next.groups.site.add(yard.group);
           stopYard();
           next.yardGroup = yard.group;
         }
@@ -4090,7 +4091,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // yard/neutral-cover work out of that pointer lane too.
       if (view.isGestureActive?.()) { deferred = true; setTimeout(run, 50); return; }
       const looks = twin?.looks;
-      if (yardGroup?.userData.yardKey === yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), looks, bakedPlantCards: bakedHouse, bakedHouse })) {
+      if (yardGroup?.userData.yardKey === yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), looks, bakedPlantCards: bakedHouse, livePlantCards, renderer:renderer3, bakedHouse })) {
         if (!await expose(yardGroup)) return;
         sun.shadow.needsUpdate = true; reflections.request(); render();
         return;
@@ -4100,7 +4101,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       let group;
       try {
         const stop = editSpan(timing?.detail, 'yard');
-        try { ({ group } = await buildYard(nextPlan, kit, tier, { viewing: !editor, looks, stage:stageForPlan(nextPlan), bakedPlantCards: bakedHouse, bakedHouse, materials, timing: timing?.detail, previous, skyCover: twin?.skyCover, renderer: renderer3, compileAsync: compileFor, drawPlantCards, canPrebake: () => !disposed && view.ready && !compiling, onFireplaceModelLoaded: (id,data) => {if(twin){twin.fireplaceModelFrames.set(id,data);twin.refreshFireplaceEffects?.(nextPlan);}}, notify: () => { if (!disposed) render(); } })); }
+        try { ({ group } = await buildYard(nextPlan, kit, tier, { viewing: !editor, looks, stage:stageForPlan(nextPlan), bakedPlantCards: bakedHouse, livePlantCards, bakedHouse, materials, timing: timing?.detail, previous, skyCover: twin?.skyCover, renderer: renderer3, compileAsync: compileFor, drawPlantCards, canPrebake: () => !disposed && view.ready && !compiling, onFireplaceModelLoaded: (id,data) => {if(twin){twin.fireplaceModelFrames.set(id,data);twin.refreshFireplaceEffects?.(nextPlan);}}, notify: () => { if (!disposed) render(); } })); }
         finally { stop(); }
         // Even a completely reused yard resolves in microtasks. Its live and
         // neutral exposure/adoption must have their own task after building.
@@ -4668,7 +4669,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       syncStage(plan);
       // Baked keeps its bound ground; other tiers replace only terrain on a ready/gone transition.
       yardGroup?.userData.showNeighbourhood?.(neighbourhoodReady);
-      if(twin && yardGroup?.userData.yardKey!==yardKey(plan,kit,tier,{viewing:!editor,stage:stageForPlan(plan),looks:twin.looks,bakedPlantCards:bakedHouse,bakedHouse})){
+      if(twin && yardGroup?.userData.yardKey!==yardKey(plan,kit,tier,{viewing:!editor,stage:stageForPlan(plan),looks:twin.looks,bakedPlantCards:bakedHouse,livePlantCards,renderer:renderer3,bakedHouse})){
         deferYard(plan,revision);
       }
       handle?.setWireframe(['wireframe','clay'].includes(state.viewMode));
