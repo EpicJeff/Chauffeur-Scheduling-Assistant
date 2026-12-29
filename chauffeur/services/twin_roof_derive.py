@@ -388,7 +388,129 @@ def ridge_direction(rect, kinds, plan, plan_ends):
     return (max(votes, key=votes.get) if votes['x'] != votes['y'] else fallback), cross
 
 
-def derive_roof(blocks, observations, evidence, choices, measurements=None):
+def apply_gable(section, reading, plan=None, *, protected=False, members=(), floors=None, house=None, height=None,
+                observed_sides=None, measured_ends=None):
+    """Apply one accepted edge measurement; return a plain review line if needed.
+
+    Kept draft carriers use the same precedence and form rules as block roofs.
+    The caller owns the section copy. No measurement is allowed to change a
+    support, a diagnostic ghost, or a person's roof.
+    """
+    from services.twin_model_supports import is_supported
+    from services.twin_roof_photos import clears_upper_floor
+    from services.twin_wing_roofs import opening_above
+
+    plan = section if plan is None else plan
+    if (not reading or protected or section.get('protected') or section.get('src', {}).get('person')
+            or section.get('pitch_source') == 'person' or section.get('state') == 'ghost'
+            or section.get('ghost') or is_supported(section) or section.get('support')
+            or section.get('supports') or section.get('gambrel') or section['kind'] not in ('gable', 'hip')):
+        return None, False
+    trial = deepcopy(section)
+    messages = []
+    pitch = reading['pitch']
+    printed = has_drawn_roof_form(section)
+    if printed and abs(pitch-section['pitch']) > reading['error']:
+        messages.append(f'The photos show a {pitch:g}:12 slope here; the drawings give '
+                        f'{section["pitch"]:g}:12. I kept the drawings.')
+    elif not printed:
+        trial.update(pitch=pitch, pitch_source='photos')
+        trial.pop('pitches', None)
+    drawn_form = has_drawn_roof_form(plan)
+    ridge = reading['ridge']
+    if ridge != trial.get('ridge'):
+        if drawn_form:
+            messages.append('The photos show a different ridge direction here. I kept the drawings.')
+        else:
+            trial['ridge'] = ridge
+            trial.pop('ends', None)
+            trial.pop('pitches', None)
+    if ridge == trial.get('ridge'):
+        ends = dict.fromkeys((ridge+'0', ridge+'1'), trial['kind']) | trial.get('ends', {})
+        # A photo may already show the near end as a gable, so compare what the
+        # plan guessed, not the form the observations have corrected.
+        guessed_ends = (dict.fromkeys(ends, plan.get('kind')) | plan.get('ends', {})
+                        if plan.get('ridge') == ridge else dict(ends))
+        for end in reading['ends']:
+            if drawn_form and ends.get(end, 'gable') != 'gable':
+                messages.append('The photos show a gable here. I kept the roof end from the drawings.')
+            else:
+                ends[end] = 'gable'
+                opposite = ridge + str(1-int(end[1]))
+                side = next(side for side, key in _SIDES.items() if key == opposite)
+                # Kept draft roofs have no observations; their far end stays.
+                if (not drawn_form and observed_sides is not None
+                        and guessed_ends.get(end) in ('hip', 'clip')
+                        and guessed_ends.get(opposite) == guessed_ends[end] == ends.get(opposite)
+                        and observed_sides.get(side, {}).get('kind', 'hidden') == 'hidden'
+                        and opposite not in (measured_ends or {})):
+                    ends[opposite] = 'gable'
+        trial['kind'], trial['ends'] = ridge_form('gable', ridge, ends)
+    allowance = trial['pitch']/12 if any(b.get('wing_profile') for b in members) else 0
+    if members and (not clears_upper_floor(trial, members, floors or {}, allowance=allowance)
+                    or any(opening_above(trial, b, house or {}, floors or {}, before=section)
+                           for b in members if b.get('storey') == 'upper')):
+        return 'The measured slope would cut into the upstairs rooms or windows. I kept the earlier roof.', False
+    if height and not printed:
+        across, _ = _across(trial)
+        height_error = reading['error'] * (trial['rect'][across+2]-trial['rect'][across])/24
+        if abs(_ridge(trial)[1]-height['height']) > hypot(height_error, height['error']):
+            messages.append('The gable slope and the ridge height in the photos disagree. Check this roof.')
+    section.clear()
+    section.update(trial)
+    # One short line per roof, with the most actionable conflict first.
+    return next(iter(messages), None), not printed
+
+
+def _follow_gable_neighbours(blocks, sections, baseline, anchors, fixed, gables):
+    """Keep an estimated, collinear neighbour joined to its measured anchor."""
+    from services.twin_roof_photos import clears_upper_floor
+    from services.twin_wing_roofs import opening_above
+
+    refused = {}
+    pending, known = set(range(len(blocks))) - fixed - anchors, set(anchors)
+    while pending:
+        changes = []
+        for i in sorted(pending):
+            s, old = sections[i], baseline[i]
+            if s['kind'] != 'gable' or s['pitch_source'] not in ('default', 'photos'):
+                continue
+            for j in sorted(known):
+                other = baseline[j]
+                if (old['kind'] != 'gable' or other['kind'] != 'gable'
+                        or s['ridge'] != sections[j].get('ridge') or old['ridge'] != other['ridge']
+                        or not _neighbours(old['rect'], other['rect'], 'xy'.index(old['ridge']))
+                        or max(abs(a-b) for a,b in zip(_ridge(old), _ridge(other))) > .01):
+                    continue
+                axis, _ = _across(s)
+                pitch = 24*(_ridge(sections[j])[1]-s['plate'])/(s['rect'][axis+2]-s['rect'][axis])
+                if 3 <= pitch <= 14:
+                    trial = {**s, 'pitch': pitch}
+                    trial.pop('pitches', None)
+                    members = [b for b in gables.get('blocks', blocks)
+                               if b['id'] in blocks[i].get('members', [])]
+                    allowance = pitch/12 if blocks[i].get('wing_profile') else 0
+                    if members and (not clears_upper_floor(trial, members, gables.get('floors', {}), allowance=allowance)
+                                    or any(opening_above(trial, b, gables.get('house', {}), gables.get('floors', {}),
+                                                         before=sections[i])
+                                           for b in members if b.get('storey') == 'upper')):
+                        refused[blocks[i]['id']] = ('Following the measured ridge would cut into the upstairs rooms or windows. '
+                                                   'I kept the earlier roof.')
+                        continue
+                    refused.pop(blocks[i]['id'], None)
+                    changes.append((i, pitch))
+                    break
+        if not changes:
+            break
+        for i, pitch in changes:
+            sections[i]['pitch'] = pitch
+            sections[i].pop('pitches', None)
+            pending.remove(i)
+            known.add(i)
+    return refused
+
+
+def derive_roof(blocks, observations, evidence, choices, measurements=None, gables=None):
     """Return (derived sections, plain review flags), without mutating inputs.
 
     Person choices match all four rect edges within one foot and are applied
@@ -397,6 +519,12 @@ def derive_roof(blocks, observations, evidence, choices, measurements=None):
     """
     sections, flags, fixed = [], [], set()
     measured_pitches = {}
+    gable_pitches = (gables or {}).get('pitches', {})
+    gable_locked, gable_lines = set(), {}
+    baseline = (gables or {}).get('baseline')
+    if gable_pitches and baseline is None:
+        baseline, _ = derive_roof(deepcopy(blocks), deepcopy(observations), deepcopy(evidence),
+                                  deepcopy(choices), deepcopy(measurements))
     measured_blocks = (measurements or {}).get('blocks', {})
     measured_spans = {tuple(sorted(span['members'])) for span in (measurements or {}).get('merges', [])}
     photo_flags = deepcopy((measurements or {}).get('flags', []))
@@ -618,8 +746,36 @@ def derive_roof(blocks, observations, evidence, choices, measurements=None):
         sections[i]['pitch'] = _pitch(observations[blocks[i]['id']]['pitch'])
         sections[i]['pitch_source'] = 'photos'
 
+    if gable_pitches:
+        for i, (block, section) in enumerate(zip(blocks, sections)):
+            reading = gable_pitches.get(section['id'])
+            if not reading or i in fixed:
+                continue
+            members = [b for b in (gables.get('blocks') or blocks)
+                       if b['id'] in block.get('members', [])]
+            if block.get('wing_profile'):
+                members = [{**b, 'wing_profile': True} for b in members]
+            line, applied = apply_gable(section, reading, evidence.get(block['id'], {}),
+                members=members, floors=gables.get('floors'), house=gables.get('house'),
+                height=measured_blocks.get(block['id']),
+                observed_sides=observations[block['id']].get('sides', {}) if block['id'] in observations else None,
+                measured_ends=measured_blocks.get(block['id'], {}).get('ends'))
+            if line:
+                gable_lines[block['id']] = line
+            if applied:
+                gable_locked.add(i)
+                measured_pitches.pop(i, None)
+                for side, end in _SIDES.items():
+                    if end in reading['ends'] and end.startswith(section['ridge']):
+                        observations.setdefault(block['id'], {}).setdefault('sides', {})[side] = {'kind': 'gable_end'}
+                        cross_gables[block['id']] = [s for s in cross_gables[block['id']] if s != side]
+            elif section.get('pitch_source') in ('drawn', 'elevation'):
+                printed_pitches.add(i)
+        gable_lines.update(_follow_gable_neighbours(blocks, sections, baseline, gable_locked,
+                           fixed | printed_pitches | set(measured_pitches)
+                           | {i for i, s in enumerate(sections) if s['id'] in gable_pitches}, gables))
     _share_measured_heights(blocks, sections, measured_pitches)
-    locked_slopes = set(measured_pitches) | {i for i, block in enumerate(blocks)
+    locked_slopes = set(measured_pitches) | gable_locked | {i for i, block in enumerate(blocks)
                                             if block.get('carried_pitch') or block.get('wing_profile')}
     _inherit_unseen(blocks, sections, observations, fixed | known_forms | locked_slopes)
     wholly_unseen = set()
@@ -667,9 +823,27 @@ def derive_roof(blocks, observations, evidence, choices, measurements=None):
     dormers = []
     for i, (block, section) in enumerate(zip(blocks, sections)):
         if section['kind'] in ('gable', 'hip'):
-            dormers.extend(_dormers(block, section, observations.get(block['id'], {}).get('sides', {}),
+            own_dormers = _dormers(block, section, observations.get(block['id'], {}).get('sides', {}),
                                     evidence.get(block['id'], {}), flags if i not in fixed else [],
-                                    _place(block, blocks), cross_gables[block['id']]))
+                                    _place(block, blocks), cross_gables[block['id']])
+            for dormer in own_dormers:
+                reading = gable_pitches.get(dormer['id'])
+                target = next((d for d in evidence.get(block['id'], {}).get('dormers', [])
+                               if d.get('drawn_gable') == dormer.get('drawn_gable')
+                               and _number(d.get('pitch'), None) is not None), {}) if gable_pitches and i not in fixed else {}
+                if target:
+                    dormer.update(pitch=target['pitch'], pitch_source=target.get('pitch_source', 'drawn'))
+                    if target.get('pitches'):
+                        dormer['pitches'] = deepcopy(target['pitches'])
+                if reading and i not in fixed:
+                    if not target:
+                        # A pitch copied from a printed parent is not printed
+                        # evidence for this cross gable's own slope.
+                        dormer['pitch_source'] = 'default'
+                    line, _ = apply_gable(dormer, reading, {}, protected=i in fixed)
+                    if line:
+                        gable_lines.setdefault(block['id'], line)
+            dormers.extend(own_dormers)
     # A completely unseen roof gets one review line, including any other checks.
     for key in wholly_unseen:
         mine = [f for f in flags if f['block'] == key]
@@ -695,6 +869,20 @@ def derive_roof(blocks, observations, evidence, choices, measurements=None):
         if mine:
             mine[0]['text'] = _dedupe_photo_flag(' '.join(f['text'] for f in mine), _place(block, blocks))
             flags = [f for f in flags if f['block'] != key or f is mine[0]]
+    if gable_pitches:
+        for i, block in enumerate(blocks):
+            if f'roof-{block["id"]}' not in gable_pitches and block['id'] not in gable_lines:
+                continue
+            key = block['id']
+            # A successful edge measurement supersedes failed height/pitch
+            # attempts. Other still-relevant observations share one line.
+            mine = [f for f in flags if f['block'] == key and not any(term in f['text'].lower()
+                    for term in ('could not measure', 'too uncertain', 'put the ridge at'))]
+            if key in gable_lines:
+                mine = [{'block': key, 'text': gable_lines[key]}]
+            flags = [f for f in flags if f['block'] != key]
+            if mine:
+                flags.append({**mine[0], 'text': ' '.join(dict.fromkeys(f['text'] for f in mine))})
     return sections + dormers, flags
 
 

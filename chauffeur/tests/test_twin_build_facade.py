@@ -3,10 +3,12 @@ import base64
 from copy import deepcopy
 from io import BytesIO
 import json
+import math
 import unittest
 from unittest.mock import patch
 
 from PIL import Image
+import numpy as np
 
 from test_twin_facade_apply import fragment
 from test_twin_facade_photos import render
@@ -91,6 +93,63 @@ def cached(bid):
 
 
 class BuildTests(unittest.TestCase):
+    def test_window_only_overlay_still_asks_for_openings_and_measures_the_hip(self):
+        from test_twin_facade_photos import SIZE, FOCAL, ANGLES
+        from services import twin_photo_metrology as met, twin_roof_photos as roof_photos
+        class HipReader(FacadeReader):
+            def __init__(self):
+                super().__init__()
+                b = self.answer['building']
+                b['openings'] = [dict(id=f'w{i}{j}', wall=f'main-{i}', at=at, width=3,
+                    sill=2.5, head=7, kind='window') for i, spots in
+                    ((0,(5,15,25)), (1,(5,14)), (3,(6,15))) for j, at in enumerate(spots)]
+                b['roof'] = {'sections':[dict(id='hip',rect=[0,0,30,20],level='upper',kind='hip',ridge='x',
+                    ends={'x0':'hip','x1':'hip'},plate=18,pitch=9,pitch_source='default',overhang=1)]}
+                self.overlays = None
+            def __call__(self, kind, images, context, *, run, step):
+                if kind=='roof_observe':
+                    return {'blocks':{b['id']:{'sides':{s:{'kind':'slope'} for s in
+                        ('front','rear','left','right')}} for b in context['blocks']}}
+                if kind=='roof_measure':
+                    self.overlays = context['overlay_photos']
+                    assert self.overlays==[0,1], self.overlays
+                    assert context['known_openings']==[], 'no porch marks: the openings must be marked here'
+                    rows=[]
+                    for i in range(2):
+                        side=context['photo_map'][i]['from_side']
+                        a=math.radians(ANGLES[side])
+                        xy=np.array([17,8])+47*np.array([math.sin(a),-math.cos(a)])
+                        f=np.array([17,8])-xy
+                        cam=np.array([FOCAL,*xy,5.,math.atan2(f[0],f[1]),.15,0.])
+                        z=context['blocks'][0]['plate']+10*5/12
+                        rows.append(dict(photo=i,openings=[dict(id=ref['id'],corners=met.project(
+                            cam,np.array(ref['corners']),SIZE).tolist()) for ref in geometry['openings']],breaks=[],gables=[],roofs=[dict(
+                            blocks=[context['blocks'][0]['id']],ridge=dict(points=met.project(
+                                cam,np.array([[10,10,z],[20,10,z]]),SIZE).tolist(),ends_seen=[True,True]))]))
+                    return {'photos':rows,'unsupported':[]}
+                if kind=='gable_trace':
+                    raise AssertionError('a hipped roof has no gable trace')
+                return super().__call__(kind,images,context,run=run,step=step)
+        # Reverse the selected photos to exercise all-photo -> roof-read indexing.
+        reader=HipReader(); setup(reader)
+        geometry, prompt = {}, roof_photos.prompt_context
+        with patch.object(tb,'_roof_photo_selection',return_value=[1,0]), \
+             patch.object(roof_photos,'prompt_context',side_effect=lambda c: geometry.update(c) or prompt(c)):
+            bid=tb.start({'part':'house'},reader=reader,inline=True)
+        self.assertEqual(tb.status(bid)['state'],'done')
+        progress=cached(bid)['roof_blocks']
+        self.assertIsNone(progress.get('derive_error'))
+        measured=list(progress['roof_measurements']['blocks'].values())
+        self.assertEqual(len(measured),1,progress)
+        self.assertAlmostEqual(measured[0]['height'],22.1,delta=.15)
+        self.assertAlmostEqual(measured[0]['pitch'],5,delta=.15)
+        roofs=_house(ts.current())['roof']['sections']
+        self.assertEqual(len(roofs),1)
+        self.assertEqual(roofs[0]['kind'],'hip')
+        self.assertEqual(roofs[0]['pitch_source'],'photos')
+        self.assertAlmostEqual(roofs[0]['pitch'],5,delta=.15)
+        self.assertFalse(any('enough opening marks' in f['text'] for f in progress['flags']))
+
     def build(self, mode='measure', count=2):
         reader = FacadeReader(mode)
         setup(reader,count)

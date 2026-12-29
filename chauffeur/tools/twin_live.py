@@ -615,6 +615,11 @@ class _BuildReader:
     def _call(self, kind, images, context, *, run, step, cancel, on_text, on_reset, height_read=None):
         roof_contract = None
         facade_contract = None
+        gable_contract = None
+        if kind == 'gable_trace':
+            from services.twin_roof_gables import GABLE_CONTRACT
+
+            gable_contract = GABLE_CONTRACT
         if kind == 'facade_measure':
             from services.twin_facade_photos import FACADE_CONTRACT
 
@@ -648,7 +653,8 @@ class _BuildReader:
                     return {'photos': [], 'legacy_heights_end': True} if legacy else {'photos': []}
                 if (kind in self.reads.PHOTO_MEASURES and path is not None and self.resume_dir is None
                         and not path.is_file()):
-                    feature = {'porch_measure': 'porch', 'roof_measure': 'roof', 'facade_measure': 'facade'}[kind]
+                    feature = {'porch_measure': 'porch', 'roof_measure': 'roof', 'facade_measure': 'facade',
+                               'gable_trace': 'gable'}[kind]
                     self.notes.append(f'Missing optional recording {key}; skipped {feature} photo measurements.')
                     return {'skipped': True}
                 if (kind in ('draft_tiles', 'stair_detail') and path is not None
@@ -663,6 +669,8 @@ class _BuildReader:
                         replay = replay and recorded.get('roof_contract') == roof_contract
                     if facade_contract is not None:
                         replay = replay and recorded.get('facade_contract') == facade_contract
+                    if gable_contract is not None:
+                        replay = replay and recorded.get('gable_contract') == gable_contract
                 if replay and self.resume_dir is not None and kind == 'heights':
                     recorded = self._load_recording(path, key, kind, step)
                     # Retry failed recordings. A valid empty answer still replays.
@@ -733,6 +741,8 @@ class _BuildReader:
                     recorded['roof_contract'] = roof_contract
                 if facade_contract is not None:
                     recorded['facade_contract'] = facade_contract
+                if gable_contract is not None:
+                    recorded['gable_contract'] = gable_contract
                 if kind in ('draft_tiles', 'stair_detail'):
                     recorded['detail_coordinates'] = context.get('detail_coordinates', 'feet')
                     views = [context.get('tile', {})] if kind == 'draft_tiles' else context.get('views', [])

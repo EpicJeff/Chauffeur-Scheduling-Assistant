@@ -55,14 +55,22 @@ def clears(section, members, floors):
     return photos.clears_upper_floor(section, members, floors, allowance=section['pitch'] / 12)
 
 
-def opening_above(section, wing, house, floors):
+def opening_above(section, wing, house, floors, *, before=None):
+    """True if the roof covers an upstairs opening that the roof before it left clear."""
+    covered = _covered_openings(section, wing, house, floors)
+    if covered and before and before.get('kind') in ('gable', 'hip') and before.get('ridge'):
+        covered -= _covered_openings(before, wing, house, floors)
+    return bool(covered)
+
+
+def _covered_openings(section, wing, house, floors):
     along = photos._AXIS[section['ridge']]
     across = 1 - along
     rect = wing['rect']
     walls = {w['id']: w for w in house.get('walls', []) if w.get('exterior')
              and w['level'] == wing['level'] and w.get('state') != 'ghost'}
-    planes = _planes(section)
-    for opening in house.get('openings', []):
+    planes, covered = _planes(section), set()
+    for number, opening in enumerate(house.get('openings', [])):
         wall = walls.get(opening.get('wall'))
         src = opening.get('src', {})
         if (not wall or opening.get('state') in ('ghost', 'proposal')
@@ -87,8 +95,8 @@ def opening_above(section, wing, house, floors):
             outside = -1 if point[normal] < (rect[normal] + rect[normal + 2]) / 2 else 1
             point[normal] += outside * wall.get('thickness', .5) / 2
             if head > min(a * point[0] + b * point[1] + c for a, b, c in planes) + 1e-6:
-                return True
-    return False
+                covered.add(number)
+    return covered
 
 
 def widen(span, members, section, blocks, roofs, house, floors, measurements, sides, owners):
