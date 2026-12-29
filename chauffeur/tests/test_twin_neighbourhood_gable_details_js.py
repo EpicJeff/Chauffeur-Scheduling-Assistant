@@ -631,6 +631,8 @@ if(failed)process.exitCode=1;
 # Existing traced roof junctions that require a separate retrace. Values are
 # the maximum ridge heights above the other same-storey roofs, in feet.
 FAR_SLOPE_PINS = {
+    # The photo shows the rear parallel rake; the entry pediment stops ahead of the tall wall to drain outward.
+    'modern_prairie_a': dict.fromkeys(('authored', 'min', 'max'), {'rear-gable/0': .3667}),
     # The two wing parts share one ridge and meet at x 7.2: this end is buried by its twin.
     'farmhouse_a': dict.fromkeys(('authored', 'min', 'max'), {'wing-right/0': 2.1665}),
     'craftsman_a': {fit: {'entry-cross/1': .7542, 'front-cross/1': height}
@@ -662,8 +664,8 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} gable detail checks passed; {failed} failed')
-    # Transitional adds19 checks per house (six per fit plus an authored aperture survey):754+38.
-    assert passed + failed == 792, 'gable detail check count'
+    # Prairie adds 19 checks per house (six per fit plus an authored aperture survey):792+38.
+    assert passed + failed == 830, 'gable detail check count'
     return code
 
 

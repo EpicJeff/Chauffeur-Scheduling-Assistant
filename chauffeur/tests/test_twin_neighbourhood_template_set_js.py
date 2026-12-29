@@ -21,6 +21,11 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
+    'modern_prairie_a': dict(garage=[16], dormers=[], cross=[], columns=5, storeys=2,
+                            roofs=['gable','gable','gable','hip','shed'], front_rail=['front-porch'],
+                            reference_author='Thrive Home Builders via U.S. DOE'),
+    'prairie_a': dict(garage=[], dormers=['front-dormer'], cross=[], columns=2, storeys=3,
+                     roofs=['hip','hip','hip','hip'], photo_author='Ian Poellet'),
     'transitional_a': dict(garage=[16], dormers=[], cross=['middle-cross'], columns=4, storeys=2,
                             roofs=['gable', 'gable', 'hip', 'shed'], reference_author='Thrive Home Builders via U.S. DOE'),
     'transitional_d': dict(garage=[16], dormers=[], cross=[], columns=3, storeys=2,
@@ -124,6 +129,8 @@ EVIDENCE = {
 # Evidenced limits of the authored elastic zones: garage runs and tight front
 # units stay fixed. The independent optimizer below recomputes the safe range.
 STRETCH_EXCEPTIONS = {
+    'prairie_a': (.121846215384, 'Rear bay-side derived aperture retains its corner clearance; deep eaves, dormer and front porch remain rigid.'),
+    'modern_prairie_a': (.151071464286, 'Fixed-width front, rear garage apertures keep their corner spacing while the rear depth zone compresses.'),
     'transitional_a': (.155979185442, 'The rear-only 9 ft depth zone collapses beyond this fit; the full porch and front gable stay rigid.'),
     'farmhouse_a': (.157170903733, 'Only the 8 ft rear depth zone stretches; the crossed front roofs and angled corners stay rigid.'),
     'foursquare_a': (.136363613636, 'The rear-only 6 ft depth zone collapses beyond this fit; dormer and porch stay rigid.'),
@@ -535,6 +542,72 @@ function foursquareProfile(source,body,fit) {
  }finally{material.dispose();}
 }
 
+
+
+function prairieProfile(source,body,fit,id) {
+ const modern=id==='modern_prairie_a',roof=name=>body.roof.sections.find(s=>s.id===name);
+ const material=new THREE.MeshBasicMaterial({side:THREE.DoubleSide}),meshes=Object.values(source).map(g=>new THREE.Mesh(g,material));
+ const bands=horizontalRayMeshes(Object.values(source),material);
+ const point=(x,y,z)=>new THREE.Vector3(x*ft,(z+body.base)*ft,-y*ft);
+ const cast=(a,b)=>{const origin=point(...a),delta=point(...b).sub(origin);return new THREE.Raycaster(origin,delta.clone().normalize(),0,delta.length()).intersectObjects(Math.abs(a[2]-b[2])<1e-8?bands.at(origin.y):meshes);};
+ assert.ok(Object.values(source).reduce((n,g)=>n+g.index.count/3,0)<25000,'full house under 25000 triangles');
+ const x0=Math.min(...body.footprint.map(p=>p[0])),front=Math.min(...body.footprint.map(p=>p[1]));
+ try {
+  const porch=body.porches.find(p=>p.id==='front-porch'),stair=porch.stairs[0];
+  assert.ok(porch.columns.every(c=>Math.abs(c.at[0]-stair.at[0])>(c.size+stair.width_ft)/2),'steps clear every pier or pedestal');
+  if(modern){
+   const main=roof('front-gable');
+   for(let x=main.rect[0]+.15;x<main.rect[2];x+=.22){
+    const top=R.sectionHeight(main,x,main.rect[1]);
+    for(const z of [19.55,20.6,top-.3])if(z<top-.25)assert.ok(cast([x,front-3,z],[x,front+.4,z]).length,'front gable closes at band, glass and rakes '+[x,z,fit]);
+   }
+   const rear=roof('rear-gable');
+   for(let x=main.rect[2]+.3;x<rear.rect[2]-.15;x+=.22){
+    const top=R.sectionHeight(rear,x,rear.rect[1]);
+    for(let z=15;z<top-.3;z+=.22)assert.ok(cast([x,front-3,z],[x,rear.rect[1]+.4,z]).length,'rear rake closes behind front eave '+[x,z,fit]);
+   }
+  }else{
+   for(const pedestal of body.porches.filter(p=>p.id.startsWith('pedestal-'))){
+    const lo=Math.min(...pedestal.polygon.map(p=>p[0])),hi=Math.max(...pedestal.polygon.map(p=>p[0]));
+    assert.ok(hi<stair.at[0]-stair.width_ft/2||lo>stair.at[0]+stair.width_ft/2,'steps clear pedestal faces');
+   }
+   const main=roof('main-hip'),dormer=roof('front-dormer');
+   assert.ok(main.overhang>=3,'main eave is at least three feet on all sides');
+   assert.ok(dormer.plate-dormer.overhang*dormer.pitch/12>main.plate-main.overhang*main.pitch/12,'dormer eave above main eave');
+   for(const side of [0,2])for(let y=dormer.rect[1]+.3;y<dormer.rect[3]-.3;y+=.3){
+    const x=dormer.rect[side],sign=side===0?-1:1,low=R.sectionHeight(main,x,y),top=R.sectionHeight(dormer,x,y);
+    for(let z=Math.max(low+.25,19.5);z<top-.3;z+=.22)assert.ok(cast([x+sign*3,y,z],[x-sign*.35,y,z]).length,'dormer cheeks close '+[side,y,z,fit]);
+   }
+  }
+  for(const o of body.openings.filter(o=>!o.id.startsWith('derived-')&&o.kind==='window'))windowFromStreet(cast,body,o.id,front-(modern?8:20));
+  const entry=body.openings.find(o=>o.id==='front-entry'),wall=body.walls.find(w=>w.id===entry.wall);
+  const eye=5.5-body.base;
+  assert.ok([.25,.45,.7].some(u=>{const x=wall.from[0]+entry.at+(u-.5)*entry.width,z=(entry.sill+entry.head)/2;
+   const [h]=cast([x,front-20,eye],[x,wall.from[1]+.35,z+(z-eye)*.35/(wall.from[1]-front+20)]);
+   return ['door','glass'].includes(h?.object.geometry.userData.slot.slot);
+  }),'door visible from street eye height');
+  for(const o of body.openings.filter(o=>!o.id.startsWith('derived-')&&o.wall?.startsWith('upper-'))){
+   const w=body.walls.find(w=>w.id===o.wall),x=w.from[0]+o.at,sill=body.levels.find(l=>l.id===w.level).elevation+o.sill;
+   for(const s of body.roof.sections.filter(s=>s.porch||s.id==='wing-hip')){const h=R.heightAt([s],x,w.from[1]);if(h!==null)assert.ok(h<sill,'porch/wing below every upper sill '+o.id);}
+  }
+  const misses=[];let rays=0;
+  for(let px=modern?15:8;px<=(modern?35:28);px+=.3)for(let z=modern?9:6;z<=(modern?22:24);z+=.3){
+   const x=x0+px;
+   // Find the front boundary of the solid roof envelope at this x and height.
+   let y=null;
+   for(let depth=modern&&px>19.6&&px<25.5?1.5:0;depth<=18;depth+=.1){
+    const py=front+depth;
+    const roofs=body.roof.sections.filter(s=>!s.porch&&x>=s.rect[0]&&x<=s.rect[2]&&py>=s.rect[1]&&py<=s.rect[3]);
+    if(roofs.some(s=>z<R.sectionHeight(s,x,py)-.28)){y=py;break;}
+   }
+   if(y===null)continue;
+   for(const side of [-25,0,25]){rays++;if(!cast([x+side,front-30,z],[x,y+.4,z]).length)misses.push([px,z,side]);}
+   rays++;if(!cast([x,front-10,eye],[x,y+.4,z]).length)misses.push([px,z,'up']);
+  }
+  assert.deepEqual(misses.slice(0,12),[],'dense street envelope has no holes');
+  console.log('PRAIRIE_PROFILE '+JSON.stringify({id,fit,rays,draws:streetBatchDraws(source,body)}));
+ }finally{bands.dispose();material.dispose();}
+}
 
 function transitionalProfile(source,body,fit) {
  const a=body.roof.sections.some(s=>s.id==='middle-cross'),id=a?'transitional_a':'transitional_d';
@@ -1559,7 +1632,7 @@ for(const template of input.templates){
       'painted foundation retains its authored asset and colour in the street bake: '+JSON.stringify(slabs));
     }
     // Retain the original inputs to the wall, porch and roof evidence below.
-    if(!['transitional_a','transitional_d','cape_cod_a','dutch_colonial_a','bungalow_a','tudor_revival_a','foursquare_a','farmhouse_a'].includes(label)){
+    if(!['modern_prairie_a','prairie_a','transitional_a','transitional_d','cape_cod_a','dutch_colonial_a','bungalow_a','tudor_revival_a','foursquare_a','farmhouse_a'].includes(label)){
      streetBake.dispose();
      const traced=evidence.entry||/^(mid_century|colonial|ranch|shingle_cottage)_/.test(label);
      bake=await bakeType(traced?{...p,neighbourhoodType:{id:label,own:true}}:p,input.kit,'high');
@@ -1662,6 +1735,7 @@ for(const template of input.templates){
     if(label==='farmhouse_a')farmhouseProfile(bake.source,c,[sx,sy]);
     if(label==='foursquare_a')foursquareProfile(bake.source,c,[sx,sy]);
     if(label==='bungalow_a')bungalowProfile(bake.source,c,[sx,sy]);
+    if(['modern_prairie_a','prairie_a'].includes(label))prairieProfile(bake.source,c,[sx,sy],label);
     if(label.startsWith('transitional_'))transitionalProfile(bake.source,c,[sx,sy]);
     if(label==='cape_cod_a')capeCodProfile(bake.source,c,[sx,sy]);
     if(label==='dutch_colonial_a')dutchColonialProfile(bake.source,c);
@@ -1869,10 +1943,10 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} template-set checks passed; {failed} failed')
-    # Transitional A adds36 checks and D39 (three rail checks):1425+75; nine plans each:333+18.
-    assert passed + failed == 1500, 'template-set check count'
+    # Prairie adds36 checks; Modern Prairie adds39 including three rail checks:1500+75; 18 new variants.
+    assert passed + failed == 1575, 'template-set check count'
     plans = [plan for report in reports for plan in report['plans']]
-    assert len(plans) == 351, 'stretched plan count'
+    assert len(plans) == 369, 'stretched plan count'
     for p in plans:
         assert normalize(p) == (p, []), p['buildings'][0]['id']
     print(f'ok {len(templates)} authored and {len(plans)} stretched plans preserve all normalized records and ids')

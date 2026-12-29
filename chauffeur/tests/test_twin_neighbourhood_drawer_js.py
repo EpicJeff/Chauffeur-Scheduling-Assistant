@@ -98,6 +98,7 @@ for(const partial of [true,false]){
  limited.stop();
 }
 const kitIds=JSON.parse(readFileSync(new URL(file('static/twin/neighbourhood/kits/index.json')),'utf8')).kits;
+assert.deepEqual(kitIds.filter(id=>!JSON.parse(readFileSync(new URL(file('static/twin/neighbourhood/kits/'+id+'.json')),'utf8')).templates?.length).sort(),['georgian_brick','minimal_traditional','pueblo','saltbox','spanish_revival']);
 const kitCount=kitIds.length,templateCount=kitIds.reduce((n,id)=>n+(JSON.parse(readFileSync(new URL(file('static/twin/neighbourhood/kits/'+id+'.json')),'utf8')).templates?.length||0),0);
 const previousFetch=globalThis.fetch;let kitGets=0;
 globalThis.fetch=async url=>{kitGets++;return {ok:true,json:async()=>JSON.parse(readFileSync(url,'utf8'))};};

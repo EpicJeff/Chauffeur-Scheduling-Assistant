@@ -456,8 +456,8 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} coplanar checks passed; {failed} failed')
-    # Transitional adds six checks per house:243+12.
-    assert passed + failed == 255, 'coplanar check count'
+    # Prairie adds six checks per house:255+12.
+    assert passed + failed == 267, 'coplanar check count'
     return code
 
 

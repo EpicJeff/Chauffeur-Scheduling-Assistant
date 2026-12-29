@@ -1421,7 +1421,7 @@ await check('dense typed budgets measured at every candidate distance on high an
  for(const variant of ['default','all25','suburban'])for(const tier of ['high','low']){
   const candidate=variant==='suburban'?suburban:variant==='all25'?{...mixed,mix:libraryMix}:{...mixed,mix:libraryMix.slice(0,4)};
   const data=tier==='low'?{...candidate,houses:[...candidate.houses].sort((a,b)=>Math.hypot(...a.local.origin)-Math.hypot(...b.local.origin)).slice(0,180)}:candidate;
-  if(variant==='all25'){assert.equal(data.mix.length,25);assert.ok(data.mix.every(e=>e.weight===1));}
+  if(variant==='all25'){assert.equal(data.mix.length,26);assert.ok(data.mix.every(e=>e.weight===1));}
   let selected;globalThis.observeHouseTypes=(options,result)=>selected=result;
   const actualFull=new Set(),seenTwins=new Set();let previousFull=0,peak=0;
   const v=mount(data,{plan:lotPlan,tier,kit:input.kit,onChange(h){

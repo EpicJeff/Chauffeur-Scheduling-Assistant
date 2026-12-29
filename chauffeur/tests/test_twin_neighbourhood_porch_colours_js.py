@@ -22,8 +22,8 @@ for(const t of input.templates){
   materialFor:()=>{const material=new THREE.MeshStandardMaterial({color:'#eeeeee'});materials.push(material);return {material,colour:'#eeeeee'};}});
  try{
   batches.add({id:t.id,accentJitter:amount},baked);
-  const check=async(name,kind,slot,colour,accent=false)=>test(t.id+' '+name,()=>{
-   const rows=Object.entries(baked.source).filter(([,g])=>g.userData.slot.slot===slot&&g.userData.partRanges.some(r=>r.kind===kind)
+  const check=async(name,kind,slot,colour,accent=false,select=null)=>test(t.id+' '+name,()=>{
+   const rows=Object.entries(baked.source).filter(([,g])=>g.userData.slot.slot===slot&&(!select||select(g))&&g.userData.partRanges.some(r=>r.kind===kind)
     &&!(t.id==='contemporary_farmhouse_a'&&slot==='foundation'&&g.userData.slot.accent));
    assert.ok(rows.length,'actual '+kind+' geometry exists');
    for(const [key,g] of rows){
@@ -37,7 +37,16 @@ for(const t of input.templates){
     assert.ok(actual.every((v,i)=>Math.abs(v-expected[i])<1e-6),'rendered '+kind+' '+JSON.stringify({actual,expected}));
    }
   });
-  if(t.id!=='transitional_d')await check('post follows pale trim','column','porch',palette.trim);
+  if(t.id==='modern_prairie_a'){
+   await check('dark wall panels keep navy','wall_skin','cladding','#314656',true,g=>g.userData.slot.accent==='#314656');
+   await check('red entry keeps its accent','door','door','#b52b36',true);
+   await test(t.id+' brick piers retain brick',()=>assert.ok(Object.values(baked.source).some(g=>g.userData.slot.id==='brick_brown'&&g.userData.partRanges.some(r=>r.kind==='column'))));
+  }
+  if(t.id==='prairie_a'){
+   await check('cream columns keep their accent','column','porch','#d7d0b8',true);
+   await check('brick-red door keeps its accent','door','door','#823d35',true);
+  }
+  if(!['modern_prairie_a','prairie_a','transitional_d'].includes(t.id))await check('post follows pale trim','column','porch',palette.trim);
   if(t.id==='transitional_a')await check('solid base keeps authored grey','foundation','foundation','#94918a',true);
   if(t.id==='transitional_d'){
    await check('solid base keeps authored grey','foundation','foundation','#94918a',true);
@@ -55,7 +64,7 @@ if(failed)process.exitCode=1;
 
 def main():
     directory = ROOT / 'static/twin/neighbourhood'
-    names = ('transitional_a', 'transitional_d', 'contemporary_farmhouse_a')
+    names = ('transitional_a', 'transitional_d', 'contemporary_farmhouse_a', 'modern_prairie_a', 'prairie_a')
     templates = [json.loads((directory / f'templates/{name}.json').read_text(encoding='utf-8')) for name in names]
     kit = json.loads((directory / 'kits/transitional.json').read_text(encoding='utf-8'))
     code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), kit=template_kit(), templates=templates,
