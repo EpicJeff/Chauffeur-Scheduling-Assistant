@@ -609,8 +609,9 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
             measured.longestStepMs=Math.max(measured.longestStepMs,baked.stats.build_ms,baked.stats.extract_ms+(baked.stats.dispose_ms||0));
             await wait();if(!current()){baked.dispose();return false;}
             if(isFull)step(()=>settle(baked,lots));
-            const adding=controller.addSteps(type,baked,{hidden:true});let next;
-            try{do{next=step(()=>adding.next());if(!next.done){await wait();if(!current())return false;}}while(!next.done);}
+            // Yield on time spent, not on every piece: an idle wait costs a frame.
+            const adding=controller.addSteps(type,baked,{hidden:true});let next,slice=performance.now();
+            try{do{next=step(()=>adding.next());if(!next.done&&performance.now()-slice>=3){await wait();if(!current())return false;slice=performance.now();}}while(!next.done);}
             finally{adding.return();}
             const ids=next.value;
             measured[isFull?'full_lots':'light_lots']+=ids.length;measured.plain_lots-=ids.length;
