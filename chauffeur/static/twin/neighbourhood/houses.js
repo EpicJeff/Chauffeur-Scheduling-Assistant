@@ -2,7 +2,7 @@
 import { housePoint } from './contract.js';
 import { planes, sectionHeight } from '../twin_roof.js';
 import { distanceFromLot } from '../yard_bounds.js';
-import { UNTINTED_MATERIALS } from './types.js';
+import { UNTINTED_MATERIALS, FLAT_MATERIAL_COLOURS } from './types.js';
 import { jitter } from './kit.js';
 
 const EPS=1e-7;
@@ -94,7 +94,7 @@ export function slotColour(slot,palette,house,jitterAmount,colourFor) {
   if(slot.slot==='glass')return colour(GLASS_COLOUR);
   if(slot.naturalFloor&&!slot.accent)return colour(catalogueColour(colourFor(slot.id,slot.role)));
   if(UNTINTED_MATERIALS.includes(slot.id)){
-    const base=colour(catalogueColour(colourFor(slot.id,slot.role))),value=finishTint('#ffffff',null,slot.id,house);
+    const base=colour(FLAT_MATERIAL_COLOURS[slot.id]||catalogueColour(colourFor(slot.id,slot.role))),value=finishTint('#ffffff',null,slot.id,house);
     return base.map((v,i)=>v*value[i]);
   }
   if(slot.accent)return accentTint(slot.accent,null,slot.id,house,jitterAmount??0);

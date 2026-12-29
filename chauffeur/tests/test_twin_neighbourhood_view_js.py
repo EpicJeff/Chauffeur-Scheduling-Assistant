@@ -16,6 +16,10 @@ const libraryMix=libraryIds.map(kit=>({kit,weight:1})),kitLoads=libraryIds.lengt
 const THREE=await import('three');
 // Observe the real mount's house slices without adding production telemetry.
 registerHooks({resolve(spec,ctx,next){
+ if(spec==='./plants.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
+ export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/plants.js').href}';
+ import {woodMesh as mesh} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/plants.js').href}';
+ export function woodMesh(...args){if(globalThis.failWoodMesh)throw Error('woods failed');return mesh(...args);}`),shortCircuit:true};
  if(spec==='./yards.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
  export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/yards.js').href}';
  import {yardPlantSteps as place} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/yards.js').href}';
@@ -33,7 +37,7 @@ registerHooks({resolve(spec,ctx,next){
   import {houseTypes as build,houseTypeSteps as steps,typePlan as plan} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
   export function typePlan(type){if(globalThis.throwTypePlan?.(type))throw Error('invented plan failure');return plan(type);}
   export function houseTypes(records,options){const result=build(records,options);if(globalThis.injectDroppedSpecs)result.dropped_specs=3;globalThis.observeHouseTypes?.(options,result);return result;}
-  export function* houseTypeSteps(records,options){const result=yield* steps(records,options);if(globalThis.injectDroppedSpecs)result.dropped_specs=3;globalThis.observeHouseTypes?.(options,result);return result;}`),shortCircuit:true};
+  export function* houseTypeSteps(records,options){globalThis.selectionStarted?.(options);const generator=steps(records,options);let n;try{do{n=generator.next();globalThis.duringSelection?.();if(!n.done)yield n.value;}while(!n.done);}finally{generator.return();}const result=n.value;if(globalThis.injectDroppedSpecs)result.dropped_specs=3;globalThis.observeHouseTypes?.(options,result);return result;}`),shortCircuit:true};
  if(spec==='./bake.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
   import {bakeType as bake} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/bake.js').href}';
   export function bakeType(plan,kit,tier,options){if(globalThis.testBake)return globalThis.testBake(plan);globalThis.observeBake?.();globalThis.assertNoGesture?.('build');const guard=options.beforeExtract;return bake(plan,kit,tier,{...options,beforeExtract:async()=>{await guard();globalThis.assertNoGesture?.('extract');}});}`),shortCircuit:true};
@@ -69,6 +73,96 @@ async function check(name,fn){try{await fn();passed++;console.log('ok',name);}ca
 
 async function waitWoods(v){for(let i=0;i<1000&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.group.getObjectByName('neighbourhood-woods'));}
 // VIEW_CHECKS: consumers above this boundary share fixtures, not test runs.
+await check('regression woods edit starts kit retry without waiting',async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=[house(0,-100,'gable',0,40,32)];
+ const clock=Date.now;let now=clock(),fail=true,release;const gate=new Promise(r=>release=r);Date.now=()=>now;
+ const v=mount(d,{tier:'low',kit:input.kit,fetchKitJson:async url=>{if(url.pathname.endsWith('/saltbox.json')){if(fail)throw Error('old style failure');await gate;}return JSON.parse(readFileSync(url,'utf8'));}});
+ try{await v.ready;await waitWoods(v);fail=false;now+=31000;d.woods_mix={oak:1,ash:0,aspen:0,pine:0,brush:.1};
+  await Promise.race([v.reload(),new Promise((_,reject)=>setTimeout(()=>reject(Error('woods edit waited for kit')),2000))]);assert.equal(v.woodsMixHand.oak,1);
+  release();for(let i=0;i<1500&&v.metrics.error;i++)await new Promise(r=>setTimeout(r,5));assert.equal(v.metrics.error,undefined);
+ }finally{release();v.dispose();Date.now=clock;}
+});
+await check('regression cancel plain merge 500',async()=>{
+ globalThis.houseTiming=null; // A preceding check must not trigger this build's cancellation.
+ const d=fixture();d.houses=Array.from({length:500},(_,i)=>{const h=house(-380+(i%25)*31,-320+Math.floor(i/25)*32,'gable',0,20,14);h.finish.cladding='wall_'+i;return h;});
+ const original=THREE.BufferGeometry.prototype.setIndex;let allocated=0,freed=0,cancelled=false,plainAllocated=false;
+ THREE.BufferGeometry.prototype.setIndex=function(a){allocated++;this.addEventListener('dispose',()=>freed++);if(this.attributes.uv&&this.attributes.position.count>10000)plainAllocated=true;return original.call(this,a);};
+ let v;globalThis.observeYield=()=>{if(v&&!cancelled&&globalThis.houseTiming?.active===false){cancelled=true;v.dispose();}};
+ v=mount(d,{tier:'low'});
+ try{assert.equal(await v.ready,false);assert.equal(cancelled,true);assert.equal(plainAllocated,false,'cancel inside merge before GPU geometry');assert.equal(v.group.children.length,0);assert.equal(freed,allocated,'all staged geometries freed once');}
+ finally{v.dispose();THREE.BufferGeometry.prototype.setIndex=original;delete globalThis.observeYield;}
+});
+await check('regression sliced plain merge 500',async()=>{
+ const d=fixture();d.houses=Array.from({length:500},(_,i)=>{const h=house(-380+(i%25)*31,-320+Math.floor(i/25)*32,'gable',0,20,14);h.finish.cladding='wall_'+i;return h;});
+ const v=mount(d,{tier:'low'});
+ try{await v.ready;const mesh=v.group.getObjectByName('neighbourhood-house-plain-low');assert.ok(mesh);assert.ok(v.metrics.plainMergeSteps>1,'large finishes are measured in slices');
+  const {houseParts}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js'));const {neighbourhoodHeight}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/geometry.js'));
+  const rect=yardRect(plan),height=neighbourhoodHeight(d,rect,(x,y)=>groundAt(plan,x,y));const gen=houseParts(d,height,{rect,lotRect:[-30,-10,30,10],centre:[0,0],radiusFt:450,tier:'low'});let n;do{n=gen.next();}while(!n.done);
+  const positions=[],indices=[];for(const [key,p]of n.value.parts){if(key==='opening-lit')continue;const offset=positions.length/3;positions.push(...p.positions);for(const index of p.indices)indices.push(index+offset);}
+  assert.deepEqual(mesh.geometry.attributes.position.array,new Float32Array(positions));assert.deepEqual(Array.from(mesh.userData.shellIndices),indices);
+  for(const [attr,key]of [['normal','normals'],['uv','uvs'],['color','colours']]){const values=[];for(const [finish,p]of n.value.parts)if(finish!=='opening-lit')for(const value of p[key])values.push(value);assert.deepEqual(mesh.geometry.attributes[attr].array,new Float32Array(values),attr+' unchanged');}
+  console.log('LOW_500 '+JSON.stringify({...v.counts(),longestStepMs:v.metrics.longestStepMs,plainMergeSteps:v.metrics.plainMergeSteps}));
+ }finally{v.dispose();}
+});
+for(const arrival of ['selection','selected','ended','two-refreshes','woods'])await check('regression kit arrival '+arrival,async()=>{
+ let d=fixture();d.mix=libraryMix;d.houses=Array.from({length:17},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ const clock=Date.now;let now=clock(),fail=true,release,entered,builds=0,paused=false,editStarted=false;const seen=[];
+ const gate=new Promise(r=>release=r),loading=new Promise(r=>entered=r);Date.now=()=>now;
+ globalThis.selectionStarted=options=>{builds++;seen.push(options.kits.has('saltbox'));};
+ globalThis.observeHouseTypes=()=>{if(editStarted&&builds===2&&arrival==='selected'){release();}};
+ const v=mount(d,{tier:'low',kit:input.kit,isPaused:()=>paused,fetchData:async()=>d,fetchKitJson:async url=>{if(url.pathname.endsWith('/saltbox.json')){if(fail)throw Error('old kit failure');entered();await gate;}return JSON.parse(readFileSync(url,'utf8'));}});
+ try{await v.ready;await waitWoods(v);fail=false;now+=31000;const refresh=v.reload();await loading;
+  if(arrival==='two-refreshes'){const second=v.reload();release();await Promise.all([refresh,second]);}
+  else{
+   editStarted=true;
+   if(arrival==='selection')globalThis.duringSelection=()=>{if(builds===2){release();}};
+   let edit;
+   if(arrival==='woods'){d={...d,woods_mix:{oak:1,ash:0,aspen:0,pine:0,brush:.1}};edit=v.reload();await Promise.race([edit,new Promise((_,reject)=>setTimeout(()=>reject(Error('woods edit waited for kit')),2000))]);assert.equal(v.woodsMixHand.oak,1);release();}
+   else{edit=v.setStage({...stage,radius:440});await edit;if(arrival==='ended'){const second=v.reload();release();await second;}}
+   await refresh;await edit;
+  }
+  for(let i=0;i<1500&&(builds<(['two-refreshes','woods'].includes(arrival)?2:3)||v.metrics.error||!v.metrics.light_lots);i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(builds,['two-refreshes','woods'].includes(arrival)?2:3,'one rebuild for arrival');assert.equal(seen.at(-1),true,'new kits selected');assert.equal(v.metrics.error,undefined);await v.reload();assert.equal(builds,['two-refreshes','woods'].includes(arrival)?2:3);
+ }finally{release();v.dispose();Date.now=clock;delete globalThis.observeHouseTypes;delete globalThis.observeYield;delete globalThis.duringSelection;delete globalThis.selectionStarted;}
+});
+for(const failWoods of [false,true])for(const during of ['selection','merge'])await check('regression replacement keeps houses and woods '+during+' failWoods='+failWoods,async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:17},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ const clock=Date.now,before=THREE.BufferGeometry.prototype.setIndex;let fail=true,missing,watch=false,edited=false,edit,oldWood,woodFreed=0,blank=false,allocated=0,freed=0;
+ const lawn=new THREE.MeshStandardMaterial({color:'#336633'});
+ const inspect=h=>{if(!watch)return;if(!h.group.getObjectByName('neighbourhood-house-low-solid')||!h.group.getObjectByName('neighbourhood-woods'))blank=true;assert.ok(h.counts().draws<=15);assert.ok(h.counts().triangles<=80000);};
+ let v;const trigger=()=>{if(!watch||edited)return;edited=true;lawn.color.set('#224422');edit=v.setStage(stage);};
+ globalThis.observeHouseTypes=()=>{if(during==='selection')trigger();};
+ THREE.BufferGeometry.prototype.setIndex=function(a){if(this.attributes.normal?.array instanceof Int8Array){allocated++;this.addEventListener('dispose',()=>freed++);if(during==='merge')trigger();}return before.call(this,a);};
+ v=mount(d,{tier:'low',kit:input.kit,getLawnMaterial:()=>lawn,onChange:inspect,fetchLightBytes:async url=>{missing??=String(url);if(fail&&String(url)===missing)throw Error('missing');return readFileSync(url);}});
+ let poll;try{await v.ready;await waitWoods(v);oldWood=v.group.getObjectByName('neighbourhood-woods');oldWood.geometry.addEventListener('dispose',()=>woodFreed++);watch=true;globalThis.failWoodMesh=failWoods;poll=setInterval(()=>inspect(v),1);fail=false;Date.now=()=>clock()+31000;await v.reload();await edit;
+  for(let i=0;i<1500&&(v.metrics.light_lots!==17||(!failWoods&&v.group.getObjectByName('neighbourhood-woods')===oldWood));i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(edited,true);assert.equal(blank,false,'no plain street or missing woods');assert.equal(v.metrics.light_lots,17);assert.equal(woodFreed,failWoods?0:1);if(failWoods)assert.equal(v.group.getObjectByName('neighbourhood-woods'),oldWood);
+ }finally{clearInterval(poll);v.dispose();lawn.dispose();Date.now=clock;THREE.BufferGeometry.prototype.setIndex=before;delete globalThis.observeHouseTypes;delete globalThis.failWoodMesh;}
+ assert.equal(freed,allocated,'merged replacement geometries freed once');
+});
+for(const mapped of [false,true])await check('regression merged plain brick '+mapped,async()=>{
+ const d=fixture();d.houses=Array.from({length:40},(_,i)=>{const h=house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32);h.finish.cladding=i===0?'brick_red':'invented_'+i;return h;});
+ const v=mount(d,{tier:'low',materialFor:id=>({material:new THREE.MeshStandardMaterial({color:mapped?'#ffffff':'#999999',map:mapped?new THREE.Texture():null})})});
+ try{await v.ready;const mesh=v.group.getObjectByName('neighbourhood-house-plain-low'),c=mesh.geometry.attributes.color;const r=mesh.userData.shellRanges.find(r=>r.house===d.houses[0].id),index=mesh.userData.shellIndices[r.start];const expected=new THREE.Color('#a97160').toArray();for(let k=0;k<3;k++)assert.ok(Math.abs(c.array[index*3+k]/expected[k]-1)<=.061,'brick average');}finally{v.dispose();}
+});
+await check('a style landing while an edit reuses the houses still reaches the street',async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:17},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ const clock=Date.now;let now=clock(),fail=true,release,paused=false;const seen=[],gate=new Promise(r=>release=r),lawn=new THREE.MeshStandardMaterial({color:'#336633'});Date.now=()=>now;
+ globalThis.selectionStarted=o=>seen.push(o.kits.has('saltbox'));
+ const v=mount(d,{tier:'low',kit:input.kit,getLawnMaterial:()=>lawn,isPaused:()=>paused,fetchData:async()=>d,fetchKitJson:async url=>{if(url.pathname.endsWith('/saltbox.json')){if(fail)throw Error('old kit failure');await gate;}return JSON.parse(readFileSync(url,'utf8'));}});
+ try{await v.ready;await waitWoods(v);assert.deepEqual(seen,[false]);fail=false;now+=31000;
+  lawn.color.set('#224422');paused=true;const edit=v.setStage(stage);await new Promise(r=>setTimeout(r,120));
+  const arrived=new Promise(r=>{globalThis.afterKitsLoaded=r;});release();await arrived;await new Promise(r=>setTimeout(r,20));paused=false;await edit;
+  for(let i=0;i<1500&&(seen.length<2||v.metrics.error||!v.metrics.light_lots);i++)await new Promise(r=>setTimeout(r,5));
+  assert.deepEqual(seen,[false,true],'one rebuild, with the new style');assert.equal(v.metrics.error,undefined);
+ }finally{release();v.dispose();lawn.dispose();Date.now=clock;delete globalThis.selectionStarted;delete globalThis.afterKitsLoaded;}
+});
+await check('unchanged refresh during the first selection does not restart it',async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:17},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ let v,reload,started=0;globalThis.selectionStarted=()=>started++;globalThis.duringSelection=()=>{reload??=v.reload();};
+ v=mount(d,{tier:'low',kit:input.kit,fetchData:async()=>d});
+ try{const ready=await v.ready;await reload;assert.equal(started,1);assert.equal(ready,true);assert.ok(v.metrics.light_lots>0);}finally{v.dispose();delete globalThis.selectionStarted;delete globalThis.duringSelection;}
+});
 await check('automatic light retry covers files outside an in-flight retry',async()=>{
  const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:17},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
  const clock=Date.now,timeout=globalThis.setTimeout;let now=clock(),retry,gateRelease,holding=false,signal;const gate=new Promise(r=>gateRelease=r),started=new Promise(r=>signal=r);const seen=new Map(),firstDue=now+30000;let first;
@@ -1130,10 +1224,11 @@ await check('empty, partial and invalid kit files retry with 30-second back-off'
   }});
   try{
    assert.equal(await v.ready,true);assert.ok(v.metrics.error,mode+' reports failure');
+   await waitWoods(v); // They land by themselves, which is not a rebuild.
    assert.equal(v.group.children.some(o=>o.isBatchedMesh),['partial','invalid'].includes(mode));
    const before=calls,meshes=[...v.group.children];
    assert.equal(await v.reload(),true);assert.equal(await v.setStage(stage),true);
-   assert.equal(calls,before);assert.deepEqual(v.group.children,meshes,'back-off avoids same-stamp rebuilds');
+   assert.equal(calls,before);assert.ok(v.group.children.length===meshes.length&&meshes.every((o,i)=>o===v.group.children[i]),'back-off avoids same-stamp rebuilds');
    clock+=29999;assert.equal(await v.reload(),true);assert.equal(calls,before);
    // A changed stage still builds without re-fetching during back-off.
    assert.equal(await v.setStage({...stage,radius:451}),true);assert.equal(calls,before);

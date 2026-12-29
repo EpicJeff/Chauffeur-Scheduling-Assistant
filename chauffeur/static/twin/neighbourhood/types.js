@@ -195,6 +195,8 @@ export const KIT_MATERIALS=Object.freeze({brick:'brick_red',brick_brown:'brick_b
 // These authored albedos carry their own colour. Keep this pure builder usable
 // without a fetched manifest (workers and the template compiler use it too).
 export const UNTINTED_MATERIALS=Object.freeze(['brick_red','brick_brown','brick_buff']);
+// Linear image averages encoded as sRGB, used only by flat scenery.
+export const FLAT_MATERIAL_COLOURS=Object.freeze({brick_red:'#a97160',brick_brown:'#886e5c',brick_buff:'#bb9d70'});
 export const materialRef=(key,color,roof=false)=>{
   const id=KIT_MATERIALS[key]||KIT_MATERIALS[roof?ROOF_FALLBACK:WALL_FALLBACK];
   return {id,color:UNTINTED_MATERIALS.includes(id)?'#ffffff':color};

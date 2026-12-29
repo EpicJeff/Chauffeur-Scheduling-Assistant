@@ -1,6 +1,5 @@
 """Indexed Low street meshes, real selections, colours and ownership under Node."""
 from pathlib import Path
-import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -8,6 +7,58 @@ from twin_editor_dom import run_node
 from test_twin_neighbourhood_view_js import DRIVER as VIEW
 
 ROOT = Path(__file__).resolve().parents[1]
+# SHA-256 of JSON selections from types.js at 5f979c812, per kit and tier.
+BASELINE = {'ranch': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+           'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'dutch_colonial': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+                    'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'craftsman': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+               'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'suburban_garage': {'high': 'f1c46881e0a17076deeaeea89f28f72261c7c45449c5db43868593b360859c3f',
+                     'medium': 'f1c46881e0a17076deeaeea89f28f72261c7c45449c5db43868593b360859c3f'},
+ 'raised_ranch': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+                  'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'split_level': {'high': 'c1a5f73013b8a8a00c05cb3c3b5ccf5b166f5d5f90a6f4c2ae48340545074f1b',
+                 'medium': 'c1a5f73013b8a8a00c05cb3c3b5ccf5b166f5d5f90a6f4c2ae48340545074f1b'},
+ 'cape_cod': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+              'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'colonial': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+              'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'georgian_brick': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+                    'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'saltbox': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+             'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'bungalow': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+              'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'foursquare': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+                'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'tudor_revival': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+                   'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'minimal_traditional': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+                         'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'mid_century': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+                 'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'contemporary_farmhouse': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+                            'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'farmhouse': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+               'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'neo_traditional': {'high': '7529579d63be598d45c256ef4cc372fd11ab94ff213b3f9189817524b1134006',
+                     'medium': '7529579d63be598d45c256ef4cc372fd11ab94ff213b3f9189817524b1134006'},
+ 'suburban_1990s': {'high': '34eadb9a2e1b6b9cb00f3c03da4d219d5590b5ce63e349f92a4d393a05829c4d',
+                    'medium': '34eadb9a2e1b6b9cb00f3c03da4d219d5590b5ce63e349f92a4d393a05829c4d'},
+ 'spanish_revival': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+                     'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'prairie': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+             'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'shingle_cottage': {'high': '4a6a5d81a873a72228c343e3b26c554a0cd2e03ee6443ce0f820bca91824af2b',
+                     'medium': '4a6a5d81a873a72228c343e3b26c554a0cd2e03ee6443ce0f820bca91824af2b'},
+ 'modern_box': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+                'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'pueblo': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+            'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'},
+ 'transitional': {'high': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b',
+                  'medium': 'ae7a601e4f2952ebcc09241f5c7dd01ff046620c1485ac2f0a3603e66432157b'}}
+
 DRIVER = VIEW.split('// VIEW_CHECKS:')[0] + r"""
 const {lowHouseSteps}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/low_houses.js'));
 const {houseTypes}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/types.js'));
@@ -24,6 +75,16 @@ const record=id=>({id,outline:[[-2,-2],[2,-2],[2,2],[-2,2]],front:0});
 const fit=mirror=>({type:'t',rotation:0,scale:[1,1],mirror,position:[0,0],palette});
 const colourFor=()=>({meanColor:'#887766',colour:'#ffffff'});
 const colourNear=(a,b)=>a.forEach((v,i)=>assert.ok(Math.abs(v-b[i])<1e-8));
+{
+ const manifest=JSON.parse(readFileSync(input.root+'/twin_library/manifest.json','utf8'));
+ const average={brick_red:'#a97160',brick_brown:'#886e5c',brick_buff:'#bb9d70'};
+ const files=(await import('node:fs')).readdirSync(input.root+'/static/twin/neighbourhood/light').filter(f=>f.endsWith('.bin'));assert.equal(files.length,39);
+ for(const f of files)for(const {slot}of decodeLight(readFileSync(input.root+'/static/twin/neighbourhood/light/'+f)).meshes){
+  const entry=manifest[slot.id];if(slot.slot!=='glass')assert.ok(entry,'catalogue '+slot.id);
+  const actual=slotColour(slot,palette,'test',0,id=>{assert.ok(average[id]||manifest[id]?.mean_color||manifest[id]?.color,'no grey fallback '+id);return {meanColor:manifest[id]?.mean_color,colour:manifest[id]?.color};});
+  if(average[slot.id])new THREE.Color(average[slot.id]).toArray().forEach((v,i)=>assert.ok(Math.abs(actual[i]/v-1)<=.061,f+' '+slot.id+' average'));
+ }
+}
 colourNear(slotColour({slot:'cladding',id:'paint'},palette,'test',0,colourFor),new THREE.Color(palette.wall).toArray());
 colourNear(slotColour({slot:'cladding',id:'paint',accent:'#123456'},palette,'test',0,colourFor),new THREE.Color('#123456').toArray());
 colourNear(slotColour({slot:'porch',id:'floor',naturalFloor:true},palette,'test',0,()=>({colour:'#abcdef'})),new THREE.Color('#abcdef').toArray());
@@ -69,12 +130,12 @@ const lit=new THREE.MeshStandardMaterial();options.litMaterial=lit;
  const big={...file,meshes:[quad({slot:'cladding',id:'paint'})]};big.meshes[0].position=new Float32Array(70000*3);big.meshes[0].normal=new Float32Array(70000*3);big.meshes[0].index=new Uint32Array(Array.from({length:69999},(_,i)=>i));
  const a=run({...options,selected:{types:[t],assign:{[bright]:fit(false)}},lightFiles:new Map([['demo',{house:big}]])});assert.equal(a.meshes[0].geometry.index.array.constructor,Uint32Array);a.dispose();
 }
-const old=await import('data:text/javascript,'+encodeURIComponent(input.originalTypes.replace(/from '\.\/([^']+)'/g,(_,p)=>"from '"+pathToFileURL(input.root+'/static/twin/neighbourhood/'+p).href+"'")));
+const {createHash}=await import('node:crypto');
 for(const kit of libraryIds){
  const records=Array.from({length:17},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',i%2?13:0,40,32));
  const opts={...library,mix:[{kit,weight:1}],seed:7,height:(x,y)=>x/100+y/300};
  const high=houseTypes(records,{...opts,tier:'high'});
- for(const tier of ['high','medium'])assert.equal(JSON.stringify(houseTypes(records,{...opts,tier})),JSON.stringify(old.houseTypes(records,{...opts,tier})),kit+' '+tier+' unchanged from HEAD');
+ for(const tier of ['high','medium'])assert.equal(createHash('sha256').update(JSON.stringify(houseTypes(records,{...opts,tier}))).digest('hex'),input.baseline[kit][tier],kit+' '+tier+' unchanged from 5f979c812');
  for(const tier of ['medium','low'])assert.equal(JSON.stringify(houseTypes(records,{...opts,tier})),JSON.stringify(high),kit+' '+tier+' same selection');
 }
 for(const count of [17,40]){
@@ -90,10 +151,7 @@ lit.dispose();console.log('Low indexed houses ok');
 
 
 def test_low_houses():
-    original = subprocess.check_output(
-        ['git', 'show', 'HEAD:chauffeur/static/twin/neighbourhood/types.js'], cwd=ROOT,
-        encoding='utf-8')
-    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'originalTypes': original})
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'baseline': BASELINE})
     print(output)
     assert code == 0
 
