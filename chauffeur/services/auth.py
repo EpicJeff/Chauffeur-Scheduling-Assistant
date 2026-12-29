@@ -515,6 +515,8 @@ RULES = [
     ('GET', '/api/house/atlases/{key}', WALL_OR_SERVICE, None),
     ('HEAD', '/api/house/atlases/{key}', WALL_OR_SERVICE, None),
     ('PUT', '/api/house/atlases/{key}', PARENTS, None),
+    ('POST', '/api/house/panel-tests', WALL_OR_SERVICE, None),
+    ('GET', '/api/house/panel-tests', PARENTS, None),
     ('GET', '/api/house/baked', WALL_OR_SERVICE, None),
     ('GET', '/api/house/baked/{key}', WALL_OR_SERVICE, None),
     ('PUT', '/api/house/baked/{key}', PARENTS, None),
@@ -776,6 +778,7 @@ RULES = [
 # A runner's parent tier is deliberately limited, even during auth audit mode.
 # New house reads join this scope only by review.
 RUNNER_ROUTES = frozenset({
+    ('GET', '/api/house/panel-tests'),
     ('GET', '/house/twin/bake-runner'),
     ('GET', '/api/house/bake-queue'),
     ('POST', '/api/house/bake-queue/launch-code'),

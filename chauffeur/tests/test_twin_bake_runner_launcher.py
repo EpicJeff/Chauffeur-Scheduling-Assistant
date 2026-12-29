@@ -1,6 +1,6 @@
 """Launcher checks use only temporary config and a loopback HTTP stub."""
 import importlib.util
-from contextlib import ExitStack, closing, contextmanager, nullcontext, redirect_stderr, suppress
+from contextlib import ExitStack, closing, contextmanager, nullcontext, redirect_stderr, redirect_stdout, suppress
 from http.client import HTTPConnection
 import io
 import json
@@ -24,6 +24,30 @@ spec.loader.exec_module(runner)
 
 
 class LauncherTests(unittest.TestCase):
+    def test_panel_tests_json_does_not_touch_chrome(self):
+        config = {'url': 'http://host/', 'token': 'synthetic-private-token'}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(runner, 'home', return_value=Path(tmp)), \
+                patch.object(runner, 'load_config', return_value=config), \
+                patch.object(runner, 'runner_request', return_value=(200, b'[{"id":"test"}]')) as request, \
+                patch.object(runner, 'stop_profile') as stop, patch.object(runner, 'find_chrome') as chrome, \
+                patch.object(runner, 'make_logger') as logger, patch.object(runner, 'prepare_work') as prepare, \
+                patch.object(runner, 'supervise') as supervise, redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(runner.main(['--panel-tests']), 0)
+            self.assertEqual(json.loads(output.getvalue()), [{'id': 'test'}])
+            request.assert_called_once_with(config, 'api/house/panel-tests')
+            for untouched in (stop, chrome, logger, prepare, supervise):
+                untouched.assert_not_called()
+
+    def test_panel_tests_failure_never_echoes_token(self):
+        config = {'url': 'http://host/', 'token': 'synthetic-private-token'}
+        for code, body in [(401, b''), (None, b''), (200, b'not JSON'),
+                           (200, b'["synthetic-private-token"]')]:
+            with self.subTest(code=code, body=body), patch.object(runner, 'runner_request', return_value=(code, body)), \
+                    redirect_stderr(io.StringIO()) as errors, redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(runner.panel_tests(config), 1)
+                self.assertNotIn(config['token'], errors.getvalue() + output.getvalue())
+                self.assertEqual(output.getvalue(), '')
+
     def test_config(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'config.json'
@@ -587,6 +611,33 @@ class BridgeTests(unittest.TestCase):
                     bridge.upload_file(job, file)
                 connect.assert_called_once()
                 connection.sock.settimeout.assert_called_once_with(60)
+
+
+    def test_exhausted_upload_retries_have_final_messages(self):
+        cases = [
+            (True, 'The PC could not reach the app to upload the baked lighting. Bake again.'),
+            (False, 'The app could not accept the baked lighting upload; bake again.'),
+        ]
+        for refused, message in cases:
+            with self.subTest(refused=refused), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                file = directory / 'test.png'
+                file.write_bytes(b'png')
+                bridge = runner.BakeBridge({'url': 'http://host/', 'token': 'test'}, directory, None,
+                                           retry_pauses=(.001, .001))
+                job = runner.BridgeJob('a' * 16, directory, {})
+                job.status['bakedKey'] = 'd' * 32
+                connection = Mock()
+                if refused:
+                    connection.connect.side_effect = ConnectionRefusedError
+                else:
+                    connection.getresponse.return_value = nullcontext(Mock(status=503))
+                with patch.object(runner, 'HTTPConnection', return_value=connection) as connect:
+                    with self.assertRaises(runner.BridgeError) as raised:
+                        bridge.upload_file(job, file)
+                    self.assertEqual(raised.exception.status, 409)
+                    self.assertEqual(str(raised.exception), message)
+                    self.assertEqual(connect.call_count, len(bridge.retry_pauses) + 1)
 
     def test_idle_limit_counts_authorised_requests(self):
         with self.fake_bridge(page_idle_timeout=10) as (bridge, _, files):

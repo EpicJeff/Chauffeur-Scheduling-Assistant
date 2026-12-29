@@ -187,6 +187,15 @@ export function mountSecurity({view, live, overlays = view.scene}) {
     }
   }
 
+  const sourceKey = () => {
+    if (!cones.length) return null;
+    const layout = live.layout();
+    return JSON.stringify([layout.camera_views, view.plan.camera_views, cones.map(({marker}) => {
+      const current = layout.markers?.find(m => m.device_id === marker.device_id) || marker;
+      return [current.at,current.camera_view,current.orientation,current.facing_deg,current.fov_deg,current.building,current.room];
+    })]);
+  };
+  let placementKey = sourceKey();
   rebuildCones({ forceGeometry: true });
   const cards = mountSecurityCards({view, live, cameras:cones});
 
@@ -195,13 +204,16 @@ export function mountSecurity({view, live, overlays = view.scene}) {
     const onSceneRebuild = () => rebuildCones({ forceGeometry: true });
     host.addEventListener('twinrebuilt', onSceneRebuild, { signal: events.signal });
     host.addEventListener('twinyardrebuilt', onSceneRebuild, { signal: events.signal });
+    host.addEventListener('twinlevelrebuilt', onSceneRebuild, { signal: events.signal });
   }
 
   return {warmObjects: () => [...emphasis, ...cones].map(r => r.mesh),
     draw: mode => cards.draw(mode),
     rebuild: () => rebuildCones({ forceGeometry: true }),
     update(mode) {
-      rebuildCones({ forceGeometry: false });
+      // Aim edits remain immediate; ordinary state pushes reuse geometry/specs.
+      const key = sourceKey();
+      if (key !== placementKey) { rebuildCones({forceGeometry:false}); placementKey = key; }
       const on = modeShows(mode, 'security');
       for (const {marker, mesh} of emphasis) mesh.visible = on && !live.stale() && securityAttention(marker, live.state(marker.entity_id));
       for (const {mesh} of cones) mesh.visible = on;

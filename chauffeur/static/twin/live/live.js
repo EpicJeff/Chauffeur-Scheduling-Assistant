@@ -152,6 +152,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
       paletteLines: () => modes?.paletteLines() || [],
       warm: compile => modes?.warm(compile),
       syncLighting: () => modes?.update(),
+      panelTestLamp: room => modes?.panelTestLamp(room),
       setMode(value) { const result = modes?.setMode(value); view.render(); return result; },
       setModes(values) { const result = modes?.setModes(values); view.render(); return result; },
       toggleMode(id) { const result = modes?.toggleMode(id); view.render(); return result; },
@@ -646,7 +647,9 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
       for (const row of rows) Object.assign(row, stateOf(row));
     } catch { if (!stopped) stale = true; } finally { pollChanges = null; limit.done(); }
     if (stopped) return;
+    const updateStarted = performance.now();
     try { notify(); } catch (error) { report(error); }
+    updateStats.count++; updateStats.ms += performance.now()-updateStarted;
     await drawn();
   }
   // Serialize polls: a pre-control response can never replace the fresh one. A poll that
@@ -657,7 +660,9 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   }
   // Pushes are drawn once per frame (review M3): a burst of pushes is one restate, one
   // notify and one render, never one of each per push.
-  function flushPushes() {
+  const updateStats = view.liveUpdateStats ||= {count:0, ms:0};
+  function flushPushes(real = true) {
+    const started = performance.now();
     pushed = false;
     if (stopped) return;
     for (const row of rows) Object.assign(row, stateOf(row));
@@ -667,6 +672,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
     // (owner trace 2026-11-20: ~150-200 ms frames on each light change). Render
     // only when no loop is running (before the loop starts or after it stops).
     try { draw(); if (!view.looping) view.render(); } catch (error) { report(error); }
+    if (real) { updateStats.count++; updateStats.ms += performance.now()-started; }
   }
   // Load and save take the same local appearance refresh; neither reads HA again.
   function changedLooks() {
@@ -725,7 +731,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
         else states[change.entity_id] = state;
         pollChanges?.set(change.entity_id, state);
         stale = false;
-        if (!pushed) { pushed = true; requestAnimationFrame(flushPushes); }
+        if (!pushed) { pushed = true; requestAnimationFrame(() => flushPushes()); }
       };
       // EventSource retries transient drops itself; the poll stays armed even
       // if the browser closes this stream permanently (for example after a 401),
@@ -777,6 +783,8 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   }
   const live = {
     refresh, draw, control, openRoom, stop, hitMarker,
+    panelTestUpdate: () => flushPushes(false),
+    updateStats: () => ({...updateStats}),
     roomCardPlacement(key) {
       const card = cards?.get(key);
       return card && !card.node.hidden ? card.placement : null;
@@ -813,6 +821,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
     ring: () => ring?.current() || null,
     warm: compile => modes?.warm(compile),
     syncLighting: () => modes?.update(),
+    panelTestLamp: room => modes?.panelTestLamp(room),
     lightingReady: () => lightingReady,
     setMode(name) { return changeModes('setMode', name || 'all'); },
     setModes(values) { return changeModes('setModes', values); },

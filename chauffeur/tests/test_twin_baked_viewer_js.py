@@ -43,7 +43,7 @@ const own = (name, fields) => {
 };
 const layers = [{id:'tv', kind: 'lamp', lamp: 'media_player.tv'}, {id:'removed', kind: 'lamp', lamp: 'light.removed'},
     {id:'sky', kind:'sky'}];
-const loader = createBakedViewer({
+const makeLoader = () => createBakedViewer({
     renderer: {domElement: events}, scene: {}, camera: () => null, events, visibility,
     status: text => messages.push(text), wake() {}, showBaked: () => allowBaked,
     onPresentation: shown => calls.push(shown ? 'suspend Low lightmaps' : 'restore Low lightmaps'),
@@ -97,14 +97,15 @@ const loader = createBakedViewer({
         createBakedGlow: () => own('glow', {setLamps() { calls.push('glow list'); }, update() {}}),
         createReflections: () => own('reflections', {apply() {}, step() { calls.push('reflection'); return false; }}),
         createBakedFrame: () => own('frame', {
-            async apply() { calls.push('frame'); }, hasState() { return true; },
+            async apply() { if(faults.build)throw Error('build'); calls.push('frame'); }, hasState() { return true; },
             setPresented(value) { calls.push(value ? 'Baked' : 'Low'); },
-            setLight(look) { calls.push(look.clock ?? 'sky'); }, beforeRender() {},
+            setLight(look) { calls.push(look.clock ?? 'sky'); }, beforeRender() { if(faults.draw)throw Error('draw'); },
         }),
         daylightLook: ({clock}) => ({clock, apply() { calls.push('light'); }}),
         sourceKey: () => 'current',
     },
 });
+const loader = makeLoader();
 loader.light({look: {}});
 const lamp = (key, rgb, intensity) => ({key, rgb, intensity, marker: {device_id: key}, position: [0, 1, 0]});
 loader.lamps([lamp('media_player.tv', [128, 64, 255], .5), lamp('light.new', [255, 255, 255], 1)], () => true);
@@ -308,7 +309,8 @@ events.dispatchEvent(new Event('online'));
 await new Promise(resolve => setTimeout(resolve, 0));
 assert.equal(outstanding, 6);
 loader.step({still:true});
-assert(messages.at(-1).includes(bakedStatus.stale));
+assert.equal(loader.status().state, 'partial');
+assert.equal(messages.at(-1), 'Some pieces do not match the baked lighting, so this screen shows Low.');
 delete faults.missing;
 for (let n = 0; n < 2; n++) {
     events.dispatchEvent(new Event('webglcontextlost', {cancelable: true}));
@@ -327,17 +329,290 @@ loader.step({still: true});
 assert.equal(outstanding, 0);
 assert.equal(messages.at(-1), bakedStatus.failed);
 delete faults.tile;
+for(const fault of ['build','draw']) {
+  faults[fault]=true;
+  await loader.rebuild({root,plan:{}});
+  if(fault==='draw'){loader.step({still:true});loader.beforeRender();}
+  assert.equal(messages.at(-1),bakedStatus.start);assert.equal(outstanding,0);
+  delete faults[fault];
+}
 faults.wait = true;
 const pending = loader.rebuild({root, plan: {}});
 loader.dispose();
 await pending;
 assert.equal(outstanding, 0);
 assert.equal(retryTimers.size, 0);
+delete faults.wait;
+const retryLoader=makeLoader();retryLoader.light({look:{}});
+retryLoader.clear();
+for(let attempt=0;attempt<3;attempt++) {
+ if(attempt===0)await retryLoader.rebuild({root,plan:{}});
+ retryLoader.step({still:true});retryLoader.fail(Error('invented drawing failure'));
+ assert.equal(messages.at(-1),bakedStatus.start);
+ assert.equal(!!retryLoader.status().tryingAgain,attempt<2);
+ const timers=[...retryTimers.values()];assert.equal(timers.length,attempt<2?1:0);
+ if(attempt<2){assert.equal(timers[0].delay,[10000,60000][attempt]);timers[0].run();await new Promise(r=>setTimeout(r,0));}
+}
+events.dispatchEvent(new Event('online'));await new Promise(r=>setTimeout(r,0));
+assert.equal(outstanding,0,'online cannot bypass the drawing retry cap');
+retryLoader.clear();assert.equal(retryTimers.size,0);assert(!retryLoader.status().tryingAgain);
+retryLoader.dispose();
+assert.equal(retryTimers.size,0);
+for(const end of ['unsupported','clear','dispose','lost']) {
+ const viewer=makeLoader();viewer.light({look:{}});
+ if(end==='unsupported')faults.gpu=true;
+ await viewer.rebuild({root,plan:{}});
+ if(end==='unsupported') {
+  assert.equal(retryTimers.size,0);assert(!viewer.status().tryingAgain);delete faults.gpu;
+ }else{
+  viewer.step({still:true});viewer.fail(Error('invented cleanup failure'));assert.equal(retryTimers.size,1);
+  if(end==='lost')events.dispatchEvent(new Event('webglcontextlost',{cancelable:true}));
+  else viewer[end]();
+  assert.equal(retryTimers.size,0,end+' cancels the scheduled retry');assert(!viewer.status().tryingAgain);
+ }
+ viewer.dispose();assert.equal(outstanding,0);
+}
 globalThis.setTimeout = actualSet;
 globalThis.clearTimeout = actualClear;
 console.log('Baked viewer lifecycle passed');
 """
 
+
+LIGHT_CHANGES = r"""
+const {createBakedViewer} = await baked('viewer');
+let clock=0, ready=true, starts=0, low=[], shown=[], notices=[];
+Object.defineProperty(globalThis,'performance',{value:{now:()=>clock},configurable:true});
+const root={}, mesh={parent:root,geometry:{attributes:{position:{}}},material:{}};
+const viewer=createBakedViewer({renderer:{domElement:new EventTarget()},scene:{},camera:()=>null,
+    events:null,visibility:null,status:text=>notices.push(text),wake(){},onLowFallback:v=>low.push(v),
+    api:async()=>{starts++;return {ok:true,json:async()=>({key:'same',layout:'layout',layers:[]})};},
+    modules:{drawnBakedReceivers:()=>[mesh],validateBaked:x=>x,sourceKey:()=> 'source',
+        releaseBakedAtlas(){},lightSumSupported:()=>true,
+        loadBakedAtlas:async()=>{starts++;return {source:'source',matchedVertices:1,missing:[]};},
+        createTileStore:()=>{starts++;return {dispose(){}};},
+        createLightSum:()=>{starts++;return {get settled(){return ready;},problems:[],step(){return !ready;},dispose(){}};},
+        createDaylight:()=>{starts++;return {ready:true,get settled(){return ready;},step(){return !ready;},dispose(){}};},
+        createBakedGlow:()=>({setLamps(){},dispose(){}}),
+        createReflections:()=>({apply(){},step(){return false;},dispose(){}}),
+        daylightLook:s=>({apply(){shown.push(s);}}),
+        createBakedFrame:()=>({apply:async()=>{},hasState:()=>true,setPresented(){},setLight(){},beforeRender(){},dispose(){}})}});
+const sky=(exposure,sun,direction,moon=0,moonDirection=[0,1,0])=>({look:{exposure,sun,sunClear:sun,moon},sunDirection:direction,moonDirection});
+const night=sky(1,0,[0,-1,0]), day=sky(.1,2,[0,1,0]), cloud=sky(.4,.2,[0,1,0]);
+viewer.light(night);await viewer.rebuild({root,plan:{}});viewer.step({still:true});
+const count=starts;
+const draw=()=>{clock+=16;viewer.step({still:true});viewer.beforeRender();
+    if(!viewer.needsLowLight) assert.equal(viewer.shownSky,shown.at(-1),'Baked uses the light applied to its sum');};
+for(const next of [day,night,day,cloud]) {
+    ready=false;viewer.light(next);
+    assert(viewer.needsLowLight,'cover starts synchronously with the new sky');
+    assert.equal(viewer.shownSky,null);assert.equal(viewer.shownLook,null);assert.equal(viewer.fresh(),null);
+    draw();assert.equal(viewer.status().state,'ready');assert(viewer.status().updating);
+    assert.equal(viewer.status().fullLow,false);assert.equal(viewer.status().pieces,0);assert(!viewer.settled());
+    for(let i=0;i<4;i++)draw();assert(viewer.needsLowLight);
+    ready=true;clock+=500;draw();assert(!viewer.needsLowLight);assert.equal(viewer.shownSky,next);
+    assert.deepEqual(low.splice(0),[true,false]);assert.equal(starts,count);
+}
+// Five scrubbing steps retain one cover and one original deadline.
+ready=false;
+for(let i=0;i<5;i++){viewer.light(i%2?day:night);draw();clock+=1000;}
+assert.deepEqual(low,[true]);clock+=5100;draw();assert(!viewer.needsLowLight);
+assert.deepEqual(low.splice(0),[true,false]);assert.equal(starts,count);
+ready=true;draw();
+// Even sums that finish in one frame do not flicker while scrubbing.
+for(let i=0;i<5;i++){viewer.light(i%2?night:day);draw();assert(viewer.needsLowLight);}
+assert.deepEqual(low.splice(0),[true]);clock+=500;draw();assert.deepEqual(low.splice(0),[false]);
+viewer.light(night);draw();clock+=500;draw();low=[];
+viewer.light(sky(1,0,[1,-1,0]));draw();assert.deepEqual(low,[],'invisible night sun does not cover');
+viewer.light(sky(1,0,[1,-1,0],0,[1,1,0]));draw();assert.deepEqual(low,[],'unlit moon does not cover');
+ready=false;viewer.light(sky(1,0,[1,-1,0],.1,[0,1,0]));draw();
+assert(viewer.needsLowLight,'a shining moon changing direction does cover');
+assert.equal(starts,count);assert(!notices.some(text=>text.includes('do not match')));
+viewer.dispose();console.log('In-place time/weather changes and bounded Low covers passed');
+"""
+
+HEALING = r"""
+const {createBakedViewer} = await baked('viewer');
+let clock=0, gate=true, loads=0, scans=0, reflectionSteps=0, hold, incomplete=false, sumReady=true;
+Object.defineProperty(globalThis,'performance',{value:{now:()=>clock},configurable:true});
+const root={}, mesh={name:'yard: driveway',parent:root,geometry:{attributes:{position:{count:12}}},material:{}};
+const detached={name:'removed piece',geometry:{attributes:{position:{count:777}}}};
+const frames=[], looks=[];
+const viewer=createBakedViewer({renderer:{domElement:new EventTarget()},scene:{},camera:()=>null,
+    events:null,visibility:null,status(){},wake(){},canRebind:()=>gate,
+    api:async()=>({ok:true,json:async()=>({key:'saved-85-minute-bake',layout:'layout',layers:[]})}),
+    modules:{drawnBakedReceivers(){scans++;return [mesh];},validateBaked:x=>x,sourceKey:()=> 'source',
+        releaseBakedAtlas(){},lightSumSupported:()=>true,
+        async loadBakedAtlas(){loads++;const missing=incomplete;if(hold)await hold;
+            return {source:'source',matchedVertices:incomplete==='majority'?6:100,missing:missing?[{name:mesh.name,vertices:12}]:[]};},
+        createTileStore:()=>({dispose(){}}),
+        createLightSum:()=>({get settled(){return sumReady;},problems:[],step(){return !sumReady;},dispose(){}}),
+        createDaylight:()=>({ready:true,settled:true,dispose(){}}),
+        createBakedGlow:()=>({setLamps(){},dispose(){}}),
+        createReflections:()=>({apply(){},step(){reflectionSteps++;return false;},dispose(){}}),
+        daylightLook:state=>({apply(){looks.push(state.look.exposure);}}),
+        createBakedFrame:()=>{const frame={shown:false,apply:async()=>{},hasState:()=>true,sourceNodes:()=>[mesh,detached],
+            setPresented(v){this.shown=v;},setLight(){},beforeRender(){},dispose(){this.shown=false;}};
+            frames.push(frame);return frame;}}});
+const tick=async(ms=16)=>{clock+=ms;viewer.step({still:true});viewer.beforeRender();for(let i=0;i<30;i++)await Promise.resolve();};
+viewer.light({look:{exposure:1},sunDirection:[0,1,0]});await viewer.rebuild({root,plan:{}});await tick();
+assert.equal(viewer.status().state,'ready');
+for(const kind of ['material','map','geometry','buffer']) {
+    gate=false;viewer.modelsChanged();
+    if(kind==='geometry')mesh.geometry={attributes:{position:{count:12}}};
+    else if(kind==='buffer')mesh.geometry.attributes.position.version=1;
+    else if(kind==='map')mesh.material.map={source:{data:{},version:1}};
+    else if(kind==='image') {mesh.material.map.source.data={};mesh.material.map.source.version++;}
+    else mesh.material={};
+    await tick();assert.equal(viewer.status().state,'partial');
+    assert.equal(viewer.status().reason,'receivers-changed');
+    assert.equal(viewer.status().pieces,1);assert.equal(viewer.status().vertices,12);
+    assert(frames.every(f=>!f.shown),'full-Low fallback restores every baked source, including models and ground');
+    const before=loads;gate=true;
+    for(let i=0;i<8;i++)await tick(5000);
+    assert.equal(loads,before+1);assert.equal(viewer.status().state,'ready');
+}
+gate=false;mesh.name='';root.userData={itemId:'cabinet '+ 'x'.repeat(200)};mesh.material={};viewer.modelsChanged();await tick();
+assert.equal(viewer.status().names[0],root.userData.itemId.slice(0,160),'unnamed mesh inherits a bounded item name');
+gate=true;for(let i=0;i<8;i++)await tick(5000);mesh.name='yard: driveway';
+// A change during preparation must survive until that replacement presents.
+let release;hold=new Promise(resolve=>release=resolve);mesh.material={};viewer.modelsChanged();await tick(5000);
+assert(viewer.status().updating);mesh.material.map={};viewer.modelsChanged();await tick();
+release();hold=null;
+for(let i=0;i<8;i++)await tick(5000);
+assert.equal(viewer.status().state,'ready');
+// A material arriving after presentation heals without any external notice.
+mesh.material.map={};for(let i=0;i<12;i++)await tick(30000);
+assert.equal(viewer.status().state,'ready');
+// An unmatched receiver never causes repeated rebuilds for the same snapshot.
+incomplete=true;mesh.material={};viewer.modelsChanged();for(let i=0;i<8;i++)await tick(5000);
+assert.equal(viewer.status().state,'partial');assert.equal(viewer.status().reason,'receivers-missing');
+const before=loads, beforeScans=scans, beforeReflections=reflectionSteps;
+for(let i=0;i<18000;i++)await tick(1000/30);
+assert.equal(loads,before);assert(scans-beforeScans<20,'backoff avoids walking the house every frame');
+assert.equal(reflectionSteps,beforeReflections,'full-Low does not capture invisible Baked reflections');
+assert.equal(viewer.status().tryingAgain,false);
+const changingLoads=loads;
+for(let i=0;i<600;i++) {mesh.material.map={};viewer.modelsChanged();await tick(1000);}
+assert(loads-changingLoads<12,'changed snapshots with no better coverage also back off');
+// A changed late material can clear the base-incomplete result on another load.
+incomplete=false;mesh.material.map={};for(let i=0;i<12;i++)await tick(30000);
+assert.equal(viewer.status().state,'ready');
+// Large sky changes cover the same sum under the new Low look until it settles.
+sumReady=false;viewer.light({look:{exposure:.1},sunDirection:[0,-1,0]});await tick();
+assert.equal(viewer.shownLook,null);assert(viewer.needsLowLight);assert(viewer.status().updating);
+for(let i=0;i<8;i++)await tick();assert.equal(viewer.shownLook,null);
+sumReady=true;for(let i=0;i<8;i++)await tick(100);
+assert.equal(viewer.shownLook.exposure,.1);
+// A bake rejected by the majority-vertex rule also heals without a notice.
+viewer.clear();incomplete='majority';await viewer.rebuild({root,plan:{}});
+assert.equal(viewer.status().state,'partial');assert(viewer.status().fullLow);
+const rejectedLoads=loads;for(let i=0;i<20;i++)await tick(30000);
+assert.equal(loads,rejectedLoads,'the rejected snapshot is not rebuilt forever');
+incomplete=false;mesh.material={};for(let i=0;i<12;i++)await tick(30000);
+assert.equal(viewer.status().state,'ready');
+viewer.dispose();
+console.log('Baked healing, bounded checks, full-Low presentation and atomic sky transition passed');
+"""
+
+OPENING_PENDING = r"""
+const {createBakedViewer}=await baked('viewer');
+let clock=0;Object.defineProperty(globalThis,'performance',{value:{now:()=>clock},configurable:true});
+for(const beforeFirst of [true,false]) {
+ const root={userData:{pendingOpeningModels:true}},scene=new EventTarget();let incomplete=true,loads=0;
+ const mesh={name:'invented opening wall',parent:root,geometry:{attributes:{position:{count:24}}},material:{}};
+ const viewer=createBakedViewer({renderer:{domElement:new EventTarget()},scene,camera:()=>null,
+  events:null,visibility:null,status(){},wake(){},api:async()=>({ok:true,json:async()=>({key:'unchanged',layout:'layout',layers:[]})}),
+  modules:{drawnBakedReceivers:()=>[mesh],validateBaked:x=>x,sourceKey:()=> 'source',releaseBakedAtlas(){},lightSumSupported:()=>true,
+   async loadBakedAtlas(){loads++;return {source:'source',matchedVertices:100,missing:incomplete?[{name:mesh.name,vertices:24}]:[]};},
+   createTileStore:()=>({dispose(){}}),createLightSum:()=>({settled:true,problems:[],step(){},dispose(){}}),
+   createDaylight:()=>({ready:true,settled:true,dispose(){}}),createBakedGlow:()=>({setLamps(){},dispose(){}}),
+   createReflections:()=>({apply(){},step(){return false;},dispose(){}}),daylightLook:()=>({apply(){}}),
+   createBakedFrame:()=>({apply:async()=>{},hasState:()=>true,sourceNodes:()=>[mesh],setPresented(){},setLight(){},beforeRender(){},dispose(){}})}});
+ const tick=async(ms=16)=>{clock+=ms;viewer.step({still:true});viewer.beforeRender();for(let i=0;i<30;i++)await Promise.resolve();};
+ viewer.light({look:{exposure:1}});await viewer.rebuild({root,plan:{}});await tick();
+ assert(!viewer.displayed,'known opening holds the first picture');assert(viewer.status().tryingAgain);
+ if(!beforeFirst){await tick(10001);assert(viewer.displayed,'the opening wait is bounded');assert(viewer.status().tryingAgain);}
+ root.userData.pendingOpeningModels=false;incomplete=false;mesh.geometry={attributes:{position:{count:36}}};viewer.modelsChanged();
+ for(let i=0;i<20;i++)await tick(1000);
+ assert.equal(viewer.status().state,'ready');assert.equal(viewer.status().pieces,0);assert.equal(loads,2,'one receiver rebuild heals the opening');
+ viewer.dispose();
+}
+console.log('Pending opening before/after first presentation waits, reports recovery and heals with one receiver rebuild');
+"""
+
+MODEL_INPUTS = r"""
+const {createBakedViewer} = await baked('viewer');
+const {createBakedFrame} = await baked('frame');
+const {createPieceVisibility} = await import(file('static/twin/twin_visibility.js'));
+const {modelCopies,placePoints} = await baked('model_points');
+const {packPoints,compressPoints} = await baked('point_map');
+const {readPoints} = await baked('point_reader');
+let clock=0;
+Object.defineProperty(globalThis,'performance',{value:{now:()=>clock},configurable:true});
+for(const beforeFirst of [true,false]) for(const kind of ['image','interleaved image','material','geometry','mesh']) {
+    const scene=new THREE.Scene(),root=new THREE.Group();scene.add(root);
+    const group=new THREE.Group();group.userData={kind:'furniture',pieceId:'chair'};root.add(group);
+    const steady=new THREE.Group();steady.userData={kind:'furniture',pieceId:'steady'};root.add(steady);
+    const texture=new THREE.Texture();
+    let chair=new THREE.Mesh(new THREE.PlaneGeometry(.25,.25),new THREE.MeshStandardMaterial({map:texture}));
+    const imageOnly=kind.endsWith('image');
+    if(kind==='interleaved image') {
+        const data=new THREE.InterleavedBuffer(chair.geometry.attributes.position.array.slice(),3);
+        chair.geometry.setAttribute('position',new THREE.InterleavedBufferAttribute(data,3,0));
+    }
+    group.add(chair);steady.add(new THREE.Mesh(chair.geometry,chair.material));
+    const wall=new THREE.Mesh(new THREE.PlaneGeometry(),new THREE.MeshStandardMaterial());
+    wall.userData={kind:'room',pieceId:'wall',buildingId:'b'};root.add(wall);
+    wall.geometry.setAttribute('uv3',wall.geometry.attributes.uv.clone());
+    wall.geometry.setAttribute('lmLightPage',new THREE.Float32BufferAttribute([0,0,0,0],1));
+    const plan={buildings:[],site:{furniture:[{id:'chair',kind:'chair',at:[0,0]},{id:'steady',kind:'chair',at:[0,0]}]}};
+    const copies=await modelCopies(root,plan),layout=placePoints(copies,{page:64,pages:1});
+    const raw=packPoints(copies,layout),points=await readPoints(await compressPoints(raw),raw.byteLength);
+    const manifest={key:'same',layout:'layout',layers:[],page:64,pages:1,points:{raw:raw.byteLength},...layout};
+    let starts=0,frames=0,low=[],ready=!beforeFirst,releaseLate;
+    const holdLate=beforeFirst&&kind==='geometry'?new Promise(resolve=>releaseLate=resolve):null;
+    const sum={texture:new THREE.DataArrayTexture(),get settled(){return ready;},problems:[],step(){return !ready;},dispose(){}};
+    const viewer=createBakedViewer({renderer:{domElement:new EventTarget(),compileAsync:async()=>{},getContext:()=>null},
+        scene,pieceVisibility:createPieceVisibility(),camera:()=>new THREE.PerspectiveCamera(),events:null,visibility:null,status(){},wake(){},onLowFallback:v=>low.push(v),
+        api:async()=>{starts++;return {ok:true,json:async()=>manifest,arrayBuffer:async()=>new ArrayBuffer()};},
+        modules:{drawnBakedReceivers:()=>[wall],validateBaked:x=>x,sourceKey:()=> 'source',releaseBakedAtlas(){},lightSumSupported:()=>true,
+            loadBakedAtlas:async()=>{starts++;return {source:'source',matchedVertices:1,missing:[],receivers:new Map([[wall,wall.geometry]]),page:64,pages:1};},
+            loadPoints:async()=>points,createTileStore:()=>{starts++;return {};},createLightSum:()=>{starts++;return sum;},
+            createDaylight:()=>{starts++;return {ready:true,settled:true,dispose(){}};},
+            createBakedGlow:()=>({setLamps(){},dispose(){}}),createReflections:()=>({apply(){},step(){},dispose(){}}),daylightLook:()=>({apply(){}}),
+            createBakedFrame:options=>{frames++;const frame=createBakedFrame({...options,daylight:null,reflections:null,glow:null});
+                if(options.modelNodes&&holdLate){const apply=frame.apply;frame.apply=async()=>{await holdLate;await apply();};}
+                return frame;}}});
+    viewer.light({look:{exposure:1}});await viewer.rebuild({root,plan});
+    if(!beforeFirst)viewer.step({still:true});
+    const count=starts;
+    if(imageOnly){texture.image={data:new Uint8Array(4),width:1,height:1};texture.needsUpdate=true;
+        const wrapper=wall.geometry.clone();wrapper.attributes=wall.geometry.attributes;wall.geometry=wrapper;}
+    if(kind==='material')chair.material=chair.material.clone();
+    if(kind==='geometry')chair.geometry=chair.geometry.clone();
+    if(kind==='mesh'){group.remove(chair);chair=new THREE.Mesh(chair.geometry,chair.material);group.add(chair);}
+    viewer.modelsChanged();ready=true;viewer.step({still:true});viewer.beforeRender();
+    if(beforeFirst&&!imageOnly)assert(!viewer.displayed,'first presentation waits for the known replacement');
+    if(holdLate){clock+=10001;viewer.step({still:true});assert(viewer.displayed,'the first-model hold is bounded at ten seconds');
+        assert(!viewer.status().fullLow);releaseLate();}
+    for(let i=0;i<12;i++){await new Promise(r=>setTimeout(r,10));viewer.step({still:true});viewer.beforeRender();}
+    assert.equal(starts,count,kind+' never allocates another job');
+    assert.equal(frames,imageOnly?1:2,kind+' rebuilds only the changed model');
+    assert(viewer.displayed);assert.equal(viewer.status().state,'ready');assert(!viewer.status().fullLow);
+    assert.deepEqual(low,[]);assert(!chair.layers.isEnabled(0));assert(!steady.children[0].layers.isEnabled(0));
+    if(!beforeFirst&&kind==='image') {
+        ready=false;viewer.light({look:{exposure:.1}});
+        assert(viewer.needsLowLight);assert.equal(chair.layers.mask,1);assert.equal(steady.children[0].layers.mask,1);
+        scene.traverse(n=>{if(n.material?.userData.bakedFrame)assert(!n.visible,'the cover leaves no baked copies under Low');});
+        viewer.step({still:true});ready=true;
+        clock+=510;viewer.step({still:true});
+        assert(!viewer.needsLowLight);assert.equal(chair.layers.mask,0);assert.equal(steady.children[0].layers.mask,0);
+        assert.deepEqual(low,[true,false]);assert.equal(starts,count);
+    }
+    viewer.dispose();sum.texture.dispose();
+}
+console.log('Shared late textures and model-only replacements before/after presentation passed');
+"""
 
 MODELS = r"""
 const {createBakedViewer} = await baked('viewer');
@@ -423,7 +698,8 @@ for (const kind of ['new glow', 'new glow part', 'main removed', 'late mixed', '
             viewer.modelsChanged();
             viewer.step({still:true});
             await new Promise(resolve => setTimeout(resolve, 10));
-            if (!['late retry','late known glow'].includes(kind)) assert(!chair.children[0].layers.isEnabled(0), 'the healthy chair remains drawn by Baked alone');
+            if (!['late retry','late known glow'].includes(kind)) assert.equal(chair.children[0].layers.isEnabled(0), viewer.needsLowLight,
+                'the full-Low safety path restores the healthy chair together with every other source');
             assert(overlay.children[0].layers.isEnabled(0), 'the late mesh still uses its live material');
         }
         assert(viewer.displayed && viewer.needsLowLight === !(runtimeOnly || oldGlow), kind);
@@ -477,11 +753,15 @@ for (const kind of ['new glow', 'new glow part', 'main removed', 'late mixed', '
             await new Promise(resolve=>setTimeout(resolve,10));
             assert(viewer.needsLowLight,'N2: reattached failed model must regain fallback');
         }
-        assert(!steady.children[0].layers.isEnabled(0), 'Low never draws the unchanged model a second time');
+        assert.equal(steady.children[0].layers.isEnabled(0), viewer.needsLowLight,
+            'the unchanged model shares the full-Low or Baked presentation');
+        if (viewer.needsLowLight) scene.traverse(node => {
+            if (node.isMesh && node.material?.userData?.bakedFrame) assert(!node.visible, 'no Baked copy survives full-Low');
+        });
         if (kind === 'new' || kind === 'more parts')
-            assert(chair.children[0].layers.isEnabled(0) === (kind === 'more parts'), 'only the unmatched chair uses Low');
+            assert.equal(chair.children[0].layers.isEnabled(0), viewer.needsLowLight, 'all chair parts share the chosen exposure');
     } catch (error) {
-        failures.push(error.message);
+        failures.push(kind + ': ' + error.message);
     } finally {
         viewer.dispose();
         sum.texture.dispose();
@@ -778,7 +1058,22 @@ assert(fetchPaths.includes('/test-ingress/api/house/baked'));
         const expected = (ambient.color.r * ambient.intensity + (sun.color.r * sun.intensity + moon.color.r * moon.intensity) * .6) / Math.PI;
         assert(Math.abs(atRain.light[0] - expected) < 1e-12);
         assert(Math.abs(atEaves.light[0] - expected) < 1e-12);
+        // The mounted renderer consumes the shown sum's look, even when a new
+        // menu time has already supplied its sky. HEALING controls sum readiness.
+        let heldSky = given.at(-1);
+        Object.defineProperty(baked, 'shownLook', {configurable:true, get:() => heldSky.look});
+        Object.defineProperty(baked, 'shownSky', {configurable:true, get:() => heldSky});
+        viewer.setTime('night');
+        assert.equal(viewer.renderer3.toneMappingExposure, look.exposure, 'new time retains the old sum exposure');
+        const direction = () => sun.position.clone().sub(sun.target.position).normalize().toArray();
+        direction().forEach((v,i) => assert(Math.abs(v-heldSky.sunDirection[i])<1e-10));
+        heldSky = given.at(-1);
+        globalThis.switchBakedLook(true);
+        assert.equal(viewer.renderer3.toneMappingExposure, heldSky.look.exposure, 'look swaps when its sum presents');
+        direction().forEach((v,i) => assert(Math.abs(v-heldSky.sunDirection[i])<1e-10));
     } finally {
+        delete baked.shownLook;
+        delete baked.shownSky;
         baked.beforeRender = before;
         delete baked.displayed;
         globalThis.switchBakedLook(false);
@@ -1026,6 +1321,21 @@ assert.deepEqual(visibleLow, [false]);
 const beforePush = [modeUpdates, glowLists];
 mode.update();
 assert.deepEqual([modeUpdates, glowLists], beforePush, 'an identical live update leaves the Baked lamp and glow lists cached');
+const beforePanel = new Map([...sumRGB].map(([id, rgb]) => [id, [...rgb]]));
+const beforePanelStates = JSON.stringify(states);
+const undoPanelLamp = mode.panelTestLamp({building:house.id, room:room.id});
+assert.equal(typeof undoPanelLamp, 'function');
+assert.notDeepEqual(sumRGB, beforePanel, 'one locally overridden baked lamp changes the sum');
+undoPanelLamp();
+assert.deepEqual(sumRGB, beforePanel, 'the exact baked lamp tints are restored');
+assert.equal(JSON.stringify(states), beforePanelStates, 'no device state is changed');
+for (const place of [{building:house.id, room:'room-without-lamps'}, {building:'elsewhere', room:'none'}]) {
+    const undo = mode.panelTestLamp(place);
+    assert.equal(typeof undo, 'function', 'a room without a baked lamp borrows another one');
+    assert.notDeepEqual(sumRGB, beforePanel);
+    undo();
+    assert.deepEqual(sumRGB, beforePanel, 'the borrowed lamp is restored');
+}
 states['switch.fire'].state = 'off';
 mode.update();
 assert.deepEqual(sumRGB.get('switch.fire'), [0,0,0]);
@@ -1110,7 +1420,7 @@ try {
 
 if __name__ == '__main__':
     failures = []
-    for name, script in [('lifecycle', SCRIPT), ('models', MODELS), ('arrival', ARRIVAL)]:
+    for name, script in [('pending opening', OPENING_PENDING), ('light changes', LIGHT_CHANGES), ('model inputs', MODEL_INPUTS), ('healing', HEALING), ('lifecycle', SCRIPT), ('models', MODELS), ('arrival', ARRIVAL)]:
         try:
             run(script)
         except AssertionError:

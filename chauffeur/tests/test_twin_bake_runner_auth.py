@@ -25,6 +25,19 @@ def mint(c):
     return response.json()['runner_token']
 
 
+def test_panel_tests_runner_read_only_with_cookie_and_header():
+    from services import twin_panel_tests
+    path = '/api/house/panel-tests'
+    with Ctx() as c, patch.object(twin_panel_tests, 'runs', return_value=[]):
+        c.extra['service_local_grace'] = False
+        headers = {'X-Runner-Token': mint(c)}
+        assert c.client.get(path, headers=headers).status_code == 200
+        assert c.client.post(path, headers=headers, json={}).status_code == 403
+        assert c.client.get('/house/twin/bake-runner', headers=headers).status_code == 200
+        assert c.client.get(path).status_code == 200, 'runner page cookie may collect measurements'
+        assert c.client.post(path, json={}).status_code == 401, 'out-of-scope cookie is not an identity'
+
+
 def current_runner(name):
     import main
     return {'runner': name, 'version': main._bake_runner_version()}
@@ -202,6 +215,7 @@ def test_runner_scope_including_audit_and_page_query():
             ('PUT', '/api/house/baked/{key}'),
             ('GET', '/api/house/baked/{key}/{layer}.png'),
             ('GET', '/api/house/baked/{key}/points.bin'),
+            ('GET', '/api/house/panel-tests'),
             ('PUT', '/api/house/baked/{key}/{layer}.png'),
             ('PUT', '/api/house/baked/{key}/points.bin'),
             ('GET', '/api/house/twin/light-looks'),

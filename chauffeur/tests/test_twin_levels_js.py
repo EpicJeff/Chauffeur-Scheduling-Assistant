@@ -28,6 +28,66 @@ async function mounted(list=[building('main'),building('annex',[50,0],false)],si
  return mountTwin(host,{plan:{buildings:list,site,materials:{}},kit:{materials:{}},tier:'low',bake:false});
 }
 const pose=v=>({position:v.camera.position.toArray(),target:v.controls.target.toArray(),state:v.levels.snapshot()});
+await test('boolean arrow rays reject bounds and stop at the first triangle hit',async()=>{
+ const {createArrowOcclusion}=await import(file('static/twin/arrow_occlusion.js'));
+ const any=createArrowOcclusion(), caster=new T.Raycaster(new T.Vector3(0,0,5),new T.Vector3(0,0,-1),0,10);
+ const box=new T.Mesh(new T.BoxGeometry(),new T.MeshBasicMaterial());box.updateMatrixWorld(true);
+ const expected=caster.intersectObjects([box],false).length>0;
+ const original=T.Ray.prototype.intersectTriangle;let triangles=0;
+ T.Ray.prototype.intersectTriangle=function(...args){triangles++;return original.apply(this,args);};
+ try {
+  assert.equal(any(caster,[box]),expected);assert.ok(triangles<12,'first hit exits triangle loop');
+  triangles=0;box.position.x=100;box.updateMatrixWorld(true);assert.equal(any(caster,[box]),false);assert.equal(triangles,0,'sphere rejects before triangles');
+  box.position.x=0;box.updateMatrixWorld(true);caster.far=1;assert.equal(any(caster,[box]),false);
+  caster.far=10;
+  const instances=new T.InstancedMesh(box.geometry,box.material,2), matrix=new T.Matrix4();
+  instances.setMatrixAt(0,matrix.makeTranslation(100,0,0));instances.setMatrixAt(1,matrix.identity());instances.updateMatrixWorld(true);
+  triangles=0;assert.equal(any(caster,[instances]),true);assert.ok(triangles<12,'instances also exit on the first hit');
+ }finally{T.Ray.prototype.intersectTriangle=original;box.geometry.dispose();box.material.dispose();}
+});
+await test('multiple arrows wait for rest and use a two ms frame budget',async()=>{
+ const b=building('main');b.rooms.find(r=>r.id==='hall').polygon=rect(0,0,15,10);
+ b.rooms.push({id:'hall2',level:'L1',polygon:rect(0,10,15,10)});b.openings=[{id:'d1',wall:'shared',kind:'door',at:5,width:3,sill:0,head:7},{id:'d2',wall:'shared',kind:'door',at:15,width:3,sill:0,head:7}];
+ const v=await mounted([b]), original=T.Raycaster.prototype.set, directions=[], beforeClock=clock;
+ try {
+  v.levels.go({building:'main',room:'kitchen'},{immediate:true,face:[-1,0]});
+  const arrows=v.scene.getObjectByName('level-targets').children.filter(o=>o.isSprite&&o.material.depthTest);
+  assert.ok(arrows.length>=2);
+  v.scene.updateMatrixWorld(true);
+  T.Raycaster.prototype.set=function(origin,direction){directions.push(direction.clone());return original.call(this,origin,direction);};
+  for(let i=0;i<20;i++){v.camera.position.z+=.001;tick();v.levels.draw();}
+  assert.equal(directions.length,0,'walking never casts');
+  const render=v.render;let extra=0;v.render=(...a)=>{extra++;return render?.apply(v,a);};
+  for(let i=0;i<20;i++){tick();v.camera.position.z+=.001;v.levels.draw();v.levels.draw();}
+  assert.equal(directions.length,0,'a second draw of a walking frame never casts');
+  assert.equal(extra,0,'arrow tests never ask for another draw');v.render=render;
+  const nearest=arrows.slice().sort((a,b)=>a.position.distanceToSquared(v.camera.position)-b.position.distanceToSquared(v.camera.position))[0];
+  tick();v.levels.draw();assert.equal(directions.length,arrows.length,'cheap tests fill the same frame budget');
+  assert.ok(directions[0].distanceTo(nearest.position.clone().sub(v.camera.position).normalize())<1e-10);
+  v.levels.draw();assert.equal(directions.length,arrows.length,'settled answers do not repeat');
+  T.Raycaster.prototype.set=function(origin,direction){clock+=2.1;directions.push(direction.clone());return original.call(this,origin,direction);};
+  v.camera.position.z+=.001;v.levels.draw();tick();v.levels.draw();assert.equal(directions.length,arrows.length+1,'at least one expensive test');
+  tick();v.levels.draw();assert.equal(directions.length,arrows.length+2,'the very next frame tests again');
+  directions.splice(0,arrows.length);
+  for(let i=0;i<20;i++){tick();v.levels.draw();}assert.equal(directions.length,arrows.length);
+ }finally{T.Raycaster.prototype.set=original;v.dispose();clock=beforeClock;}
+});
+await test('scene-only arrow refresh keeps old buttons until their new answer is ready',async()=>{
+ const b=building('main');b.rooms.find(r=>r.id==='hall').polygon=rect(0,0,15,10);
+ b.rooms.push({id:'hall2',level:'L1',polygon:rect(0,10,15,10)});
+ b.openings=[{id:'d1',wall:'shared',kind:'door',at:5,width:3,sill:0,head:7},{id:'d2',wall:'shared',kind:'door',at:15,width:3,sill:0,head:7}];
+ const v=await mounted([b]),set=T.Raycaster.prototype.set,triangle=T.Ray.prototype.intersectTriangle,beforeClock=clock;
+ try{
+  T.Ray.prototype.intersectTriangle=()=>null;
+  v.levels.go({building:'main',room:'kitchen'},{immediate:true,face:[-1,0]});v.scene.updateMatrixWorld(true);
+  for(let i=0;i<8;i++){tick();v.levels.draw();}
+  const buttons=[...document.querySelectorAll('[data-level-link]')].filter(b=>!b.hidden);assert(buttons.length>=2);
+  T.Raycaster.prototype.set=function(...args){clock+=3;return set.apply(this,args);};
+  v.renderer3.domElement.parentElement.dispatchEvent(new CustomEvent('twinlevelrebuilt'));
+  tick();v.levels.draw();assert(buttons.every(b=>!b.hidden),'unrefreshed answers remain tappable');
+  v.camera.position.z+=.001;v.levels.draw();assert(buttons.every(b=>b.hidden),'eye movement hides stale answers');
+ }finally{T.Raycaster.prototype.set=set;T.Ray.prototype.intersectTriangle=triangle;v.dispose();clock=beforeClock;}
+});
 await test('ground polar solves eye height, clamps acos and caps the ceiling',()=>{
  assert.equal(C.eyeFeet,5.33);assert.equal(C.tiltMaxDeg,70);assert.equal(C.orbitPolarCeiling,Math.PI*.95);
  assert.equal(C.orbitPolarMin,Math.PI*.22);assert.equal(C.orbitPolarDefault,Math.PI*.36);
@@ -277,7 +337,7 @@ await test('House navigation during a yard glide restores orbit projection with 
 });
 await test('stale arrow clicks cannot restart a glide or emit a second room event',async()=>{
  const v=await mounted();try{
-  const l=v.levels;l.go({building:'main',room:'kitchen'},{immediate:true,face:[-1,0]});l.draw();
+  const l=v.levels;l.go({building:'main',room:'kitchen'},{immediate:true,face:[-1,0]});l.draw();tick();l.draw();
   const button=document.querySelector('[data-level-link]');assert.equal(button.hidden,false);
   let changes=0;v.renderer3.domElement.parentElement.addEventListener('twinlevelchange',()=>changes++);
   await click(button);l.draw();assert.equal(button.hidden,true,'buttons hide as soon as motion starts');
@@ -416,27 +476,27 @@ await test('stair arrows use level heights, keep FOV on a room glide, and revers
  }finally{v.dispose();}
 });
 await test('arrow labels are depth occluded and settled frames never repeat occlusion rays',async()=>{
- const v=await mounted();const original=T.Raycaster.prototype.intersectObjects;let rays=0;
+ const v=await mounted();const original=T.Raycaster.prototype.set;let rays=0;
  try{
-  v.levels.go({building:'main',room:'kitchen'},{immediate:true,face:[-1,0]});v.scene.updateMatrixWorld(true);v.levels.draw();
+  v.levels.go({building:'main',room:'kitchen'},{immediate:true,face:[-1,0]});v.scene.updateMatrixWorld(true);v.levels.draw();tick();v.levels.draw();
   const button=document.querySelector('[data-level-link]');assert.equal(button.hidden,false);
-  T.Raycaster.prototype.intersectObjects=function(...args){rays++;return original.apply(this,args);};
+  T.Raycaster.prototype.set=function(...args){rays++;return original.apply(this,args);};
   for(let i=0;i<60;i++){v.controls.update();v.levels.draw();}assert.equal(rays,0);
   const arrow=v.scene.getObjectByName('level-targets').children.find(o=>o.material.depthTest);
   assert.equal(arrow.material.depthWrite,false);assert.equal(arrow.material.fog,false);assert.equal(arrow.renderOrder,21);
   const blocker=new T.Mesh(new T.BoxGeometry(.3,2,2),new T.MeshBasicMaterial());
   blocker.position.copy(v.camera.position).lerp(arrow.position,.5);v.groups.levels['main:L1'].worldToLocal(blocker.position);v.groups.levels['main:L1'].add(blocker);v.scene.updateMatrixWorld(true);
-  v.camera.position.z+=.001;v.levels.draw();assert.ok(rays>0);assert.equal(button.hidden,true,'blocker hides HTML button');assert.equal(arrow.visible,true,'sprite keeps depth testing');
+  v.camera.position.z+=.001;v.levels.draw();assert.equal(rays,0,'no rays on a moving frame');assert.equal(button.hidden,true,'untested button hidden');tick();v.levels.draw();assert.equal(rays,1);assert.equal(button.hidden,true,'blocker hides HTML button');assert.equal(arrow.visible,true,'sprite keeps depth testing');
   const n=rays;v.levels.draw();assert.equal(rays,n);
   blocker.removeFromParent();blocker.geometry.dispose();blocker.material.dispose();
- }finally{T.Raycaster.prototype.intersectObjects=original;v.dispose();}
+ }finally{T.Raycaster.prototype.set=original;v.dispose();}
 });
 await test('look drags and FOV changes issue no occlusion rays; translating the eye does',async()=>{
- const v=await mounted(),original=T.Raycaster.prototype.intersectObjects;let rays=0;
+ const v=await mounted(),original=T.Raycaster.prototype.set;let rays=0;
  try{
   v.controls.rotateSpeed=1;const l=v.levels,canvas=v.renderer3.domElement;
-  l.go({building:'main',room:'kitchen'},{immediate:true,face:[-1,0]});v.scene.updateMatrixWorld(true);l.draw();
-  T.Raycaster.prototype.intersectObjects=function(...args){rays++;return original.apply(this,args);};
+  l.go({building:'main',room:'kitchen'},{immediate:true,face:[-1,0]});v.scene.updateMatrixWorld(true);l.draw();tick();l.draw();
+  T.Raycaster.prototype.set=function(...args){rays++;return original.apply(this,args);};
   const position=v.camera.position.clone(),look=v.camera.quaternion.clone();
   await fire(canvas,'pointerdown',{button:0,pointerId:1,pointerType:'mouse',clientX:500,clientY:400});
   for(let i=1;i<=30;i++){
@@ -447,8 +507,11 @@ await test('look drags and FOV changes issue no occlusion rays; translating the 
   assert.equal(rays,0,'look drags issue no occlusion rays');
   for(let i=0;i<30;i++){v.camera.fov=40+i;v.camera.updateProjectionMatrix();l.draw();}
   assert.equal(rays,0,'FOV changes issue no occlusion rays');
-  v.camera.position.z+=.001;l.draw();assert.ok(rays>0,'translation refreshes occlusion');
- }finally{T.Raycaster.prototype.intersectObjects=original;v.dispose();}
+  v.camera.position.z+=.001;l.draw();assert.equal(rays,0,'translation defers rays');tick();l.draw();assert.equal(rays,1,'one settled ray');
+  for(let i=0;i<20;i++){tick();l.draw();}const n=rays;
+  v.renderer3.domElement.parentElement.dispatchEvent(new CustomEvent('twinlevelrebuilt'));
+  tick();l.draw();assert.equal(rays,n+1,'scene change retests');
+ }finally{T.Raycaster.prototype.set=original;v.dispose();}
 });
 await test('attention is visible at every level; ordinary devices only inside the selected room',()=>{
  const row={building:'main',room:'kitchen',look:'off'};

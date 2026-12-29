@@ -271,6 +271,8 @@ export function installOpeningPatch(model, patch, owners, {domains = null, gable
     if (gableOnly?.has(key)) continue;
     model.pendingItems?.delete(key);
     patch.pendingItems?.get(key)?.adopt(model, {domains, onLateItem, install: installOpeningPatch});
+    model.pendingOpenings?.get(key)?.cancel();
+    patch.pendingOpenings?.get(key)?.adopt(model);
   }
   if (model.fireplaceErrors || patch.fireplaceErrors?.size) {
     model.fireplaceErrors ||= new Map();

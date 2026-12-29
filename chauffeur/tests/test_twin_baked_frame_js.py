@@ -456,6 +456,35 @@ function fixtureFrame(scene, options = {}) {
 }
 const realTask = () => new Promise(resolve => setImmediate(resolve));
 
+await regression('model retirement preserves neighbouring rows and source masks', async () => {
+    const scene = new THREE.Scene(), a = indexedWall(0), b = indexedWall(2);
+    scene.add(a,b);
+    const frame = fixtureFrame(scene);
+    await frame.apply();frame.beforeRender();
+    assert.equal(a.layers.mask,0);assert.equal(b.layers.mask,0);
+    const batches=scene.children.filter(n=>n.material?.userData.bakedFrame==='surface');
+    frame.removeModels(new Set([a]));frame.beforeRender();
+    assert.equal(a.layers.mask,1);assert.equal(b.layers.mask,0);
+    assert(!frame.sourceNodes().includes(a));assert(frame.sourceNodes().includes(b));
+    assert(batches.some(n=>n.parent&&n.visible),'the neighbour retains its prepared frame');
+    frame.setPresented(false);frame.setPresented(true);frame.beforeRender();
+    assert.equal(a.layers.mask,1,'retired source is never hidden again');
+    frame.dispose();assert.equal(b.layers.mask,1);
+});
+
+await regression('visibility uploads do not change the copied position version', async () => {
+    const scene = new THREE.Scene(), mesh = new THREE.Mesh(new THREE.PlaneGeometry().toNonIndexed(),sourceMaterial);
+    mesh.userData.snapRanges=[{kind:'furniture',pieceId:'hidden',start:0,count:3}];scene.add(mesh);
+    const visibility=createPieceVisibility(), position=mesh.geometry.attributes.position;
+    const version=visibility.positionVersion(position);visibility.set(['hidden'],[]);
+    for(let i=0;i<4;i++){visibility.apply(scene);visibility.restore();assert.equal(visibility.positionVersion(position),version);}
+    position.needsUpdate=true;assert.equal(visibility.positionVersion(position),version+1,'real geometry edits still invalidate');
+    const data=new THREE.InterleavedBuffer(new Float32Array(9),3);
+    const interleaved=new THREE.InterleavedBufferAttribute(data,3,0);
+    assert.equal(visibility.positionVersion(interleaved),0,'interleaved attributes read the shared buffer version');
+    data.needsUpdate=true;assert.equal(visibility.positionVersion(interleaved),1);
+});
+
 await regression('full and cut walls draw from one chart when their footprints match', async () => {
     const scene = new THREE.Scene(), full = new THREE.Group(), cut = new THREE.Group();
     full.userData.viewingWalls = 'full';

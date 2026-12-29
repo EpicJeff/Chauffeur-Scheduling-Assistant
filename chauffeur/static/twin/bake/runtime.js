@@ -400,6 +400,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   }
   function showControls() {
     if (mode === 'readonly') {
+      if (view.bakedViewer?.displayed) { strip?.remove(); strip = null; return; }
       if (viewerLighting?.pending()) return;
       const message = layerOverflow ? failure : pageReason() ? `Could not read baked lighting (${pageReason()}).` : '';
       if (!host || !parent || !interactive || !manifestRead || !missingManifest && !stale.length && !message) { strip?.remove(); strip = null; return; }

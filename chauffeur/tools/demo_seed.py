@@ -460,6 +460,20 @@ def seed_render_quality():
     twin_store.publish(seeded)
 
 
+def seed_panel_test():
+    """Invented published cottage and an explicitly synthetic saved measurement."""
+    _require_demo_storage('demo panel test seed')
+    from services import twin_panel_tests
+    seed_render_quality()
+    twin_panel_tests.save({'id': 'd' * 32, 'tier': 'low', 'gpu': 'Invented demo GPU',
+        'state': 'finished', 'stage': 'rest-again', 'start_reason': 'settled',
+        'load_ms': 800, 'lighting_state': 'missing', 'stages': [
+            {'stage': 'rest', 'state': 'completed', 'frames': 300, 'mean_ms': 16.7,
+             'median_ms': 16.6, 'worst_ms': 24, 'script_ms': 8, 'draws': 70,
+             'triangles': 12000, 'width': 1920, 'height': 1080, 'memory': None, 'gpu_ms': None}]},
+        ua='Chauffeur invented demo')
+
+
 def seed_porch_corners():
     _require_demo_storage('demo porch corners seed')
     from services import twin_store

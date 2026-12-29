@@ -59,6 +59,7 @@ await check('viewer_missing_manifest_parent_only_ingress_link_and_log_once',asyn
     await until(()=>!d.controller.state().checking,'viewer manifest read');await d.controller.refresh();await sleep(100);
     const links=d.host.querySelectorAll('a');assert.equal(links.length,who==='parent'?1:0);
     if(links.length){assert.equal(links[0].textContent,'This house has no baked lighting yet. Bake and publish in the house editor.');assert.equal(links[0].href,'../house/editor');}
+    if(who==='parent'){d.view.bakedViewer={displayed:true};d.controller.showStatus();assert.equal(d.host.querySelectorAll('a').length,0);d.view.bakedViewer.displayed=false;d.controller.showStatus();assert.equal(d.host.querySelectorAll('a').length,1);}
     assert.deepEqual(d.controller.fresh(),[]);assert.equal(d.server.writes().length,0);
     assert.equal(lines.filter(line=>line===`House lighting: no bake at ${d.controller.state().key}`).length,1);
     lines.length=0;

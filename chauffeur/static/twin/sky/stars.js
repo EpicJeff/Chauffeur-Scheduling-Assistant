@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CLOUD_GLSL, createCloudUniforms } from './clouds.js';
+import { discDiameterDeg } from './bodies.js';
 
 const clamp=x=>Math.max(0,Math.min(1,x));
 const smooth=x=>{x=clamp(x);return x*x*(3-2*x);};
@@ -44,12 +45,12 @@ void main() {
   float h=siderealTime-equatorial.x, c=cos(equatorial.y), s=sin(equatorial.y);
   vec3 d=vec3(-c*sin(h),s*sin(latitudeRad)+c*cos(h)*cos(latitudeRad),c*cos(h)*sin(latitudeRad)-s*cos(latitudeRad));
   d=vec3(cos(bearing)*d.x-sin(bearing)*d.z,d.y,sin(bearing)*d.x+cos(bearing)*d.z);
-  cloudRay=d;
   vec3 normal=-d, reference=abs(d.y)>0.999 ? vec3(0.0,0.0,1.0) : vec3(0.0,1.0,0.0);
   vec3 right=cross(reference,normal);right/=max(length(right),1e-6);
   vec3 up=cross(normal,right);
   // Angular radius 0.025..0.085 degrees; brighter stars are also larger.
   float size=mix(0.00043633,0.00148353,clamp((6.0-magnitude)/7.5,0.0,1.0));
+  cloudRay=d+size*(right*corner.x+up*corner.y);
   vec3 world=cameraPosition+60.0*(d+size*(right*corner.x+up*corner.y));
   gl_Position=projectionMatrix*viewMatrix*vec4(world,1.0);gl_Position.z=gl_Position.w*0.9999995;
   disc=corner;colour=starColor;altitude=d.y;phase=equatorial.x*157.0+equatorial.y*113.0;
@@ -60,6 +61,8 @@ precision highp sampler3D;
 ${CLOUD_GLSL}
 uniform float cloudAttenuate;
 uniform float opacity, enabled, twinkleTime;
+uniform vec3 moonDirection, moonRight, moonUp;
+uniform float moonRadius, moonFlatten, moonMask;
 varying vec2 disc;
 varying vec3 colour;
 varying vec3 cloudRay;
@@ -72,6 +75,13 @@ void main() {
   if(cloudAttenuate>0.5) result*=cloudTransmittance(vec3(0.0,2.0,0.0),cloudRay,24.0);
   // Additive light with a soft circular footprint, never a square point sprite.
   float edge=pow(max(0.0,1.0-r2),2.0)*smoothstep(0.0,0.02,altitude);
+  if(cloudAttenuate>0.5 && moonMask>0.5) {
+    vec3 ray=normalize(cloudRay);
+    float forward=dot(ray,moonDirection);
+    vec2 lunar=vec2(dot(ray,moonRight),dot(ray,moonUp)/moonFlatten)/max(forward*moonRadius,1e-6);
+    float limb=dot(lunar,lunar), width=max(0.5*fwidth(limb),0.0001);
+    if(forward>0.0) edge*=smoothstep(1.0-width,1.0+width,limb);
+  }
   gl_FragColor=vec4(held(result.r),held(result.g),held(result.b),edge);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -79,15 +89,28 @@ void main() {
 
 export function createStars(catalogue,{cloudUniforms=createCloudUniforms(),cloudAttenuate=false}={}) {
   const uniforms={...cloudUniforms,cloudAttenuate:{value:cloudAttenuate?1:0},siderealTime:{value:0},latitudeRad:{value:0},bearing:{value:0},opacity:{value:0},enabled:{value:1},twinkleTime:{value:0}};
+  Object.assign(uniforms,{moonDirection:{value:new THREE.Vector3(0,-1,0)},moonRight:{value:new THREE.Vector3(1,0,0)},
+    moonUp:{value:new THREE.Vector3(0,0,1)},moonRadius:{value:.02},moonFlatten:{value:1},moonMask:{value:0}});
   const material=new THREE.ShaderMaterial({uniforms,vertexShader,fragmentShader,transparent:true,
     blending:THREE.AdditiveBlending,depthTest:true,depthWrite:false,side:THREE.DoubleSide});
   const object=new THREE.Mesh(geometryFor(catalogue),material);object.name='sky-stars';
   object.frustumCulled=false;object.castShadow=false;object.renderOrder=-100;
   return {object,
-    update({siderealTime=0,latitudeRad=0,sunAltDeg=0,moonFraction=0,overcast=0,frontBearingDeg=180}={}) {
+    update({siderealTime=0,latitudeRad=0,sunAltDeg=0,moonFraction=0,overcast=0,frontBearingDeg=180,
+      moonDir,moonDistanceKm=384400}={}) {
       uniforms.siderealTime.value=siderealTime;uniforms.latitudeRad.value=latitudeRad;
       uniforms.bearing.value=(180-frontBearingDeg)*Math.PI/180;
       uniforms.opacity.value=smooth((-sunAltDeg-4)/8)*(1-.7*clamp(moonFraction))*(1-clamp(overcast));
+      uniforms.moonMask.value=moonDir ? 1 : 0;
+      if(moonDir) {
+        const d=uniforms.moonDirection.value.fromArray(moonDir.isVector3 ? moonDir.toArray() : moonDir).normalize();
+        const normal=d.clone().negate();
+        const right=uniforms.moonRight.value.crossVectors(Math.abs(d.y)>.999 ? new THREE.Vector3(0,0,1) : new THREE.Vector3(0,1,0),normal).normalize();
+        uniforms.moonUp.value.crossVectors(normal,right).normalize();
+        const alt=Math.asin(Math.max(-1,Math.min(1,d.y)))*180/Math.PI;
+        uniforms.moonRadius.value=Math.tan(discDiameterDeg('moon',alt,moonDistanceKm)*Math.PI/360);
+        uniforms.moonFlatten.value=1-.15*(1-smooth(alt/30));
+      }
     },
     frame(seconds) { uniforms.twinkleTime.value=seconds%4096; },
     setCloudsEnabled(on) { uniforms.cloudAttenuate.value=on?1:0; },

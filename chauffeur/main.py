@@ -9142,6 +9142,30 @@ def _baked_manifest_response(body):
     return JSONResponse(body, headers={'Cache-Control': 'no-cache'})
 
 
+@app.get('/api/house/panel-tests')
+def house_panel_tests():
+    from services import twin_panel_tests
+    return twin_panel_tests.runs()
+
+
+@app.post('/api/house/panel-tests')
+async def house_save_panel_test(request: Request):
+    from services import twin_panel_tests
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > twin_panel_tests.MAX_BYTES:
+            raise HTTPException(413, 'Panel tests are limited to 64 KB.')
+    try:
+        # JSON's NaN/Infinity spellings are invalid even where null is allowed.
+        def invalid_constant(_):
+            raise ValueError('Measurements must be finite numbers or null.')
+        body = json.loads(data, parse_constant=invalid_constant)
+        return await asyncio.to_thread(twin_panel_tests.save, body, ua=request.headers.get('user-agent', ''))
+    except (ValueError, UnicodeError, TypeError, RecursionError) as exc:
+        raise HTTPException(400, 'Invalid panel test measurements.') from exc
+
+
 @app.get('/api/house/baked')
 def house_baked_current():
     from services import twin_baked

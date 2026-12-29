@@ -13,6 +13,7 @@ import os
 import ntpath
 from pathlib import Path
 import socket
+import sys
 import re
 import secrets
 import shutil
@@ -902,14 +903,38 @@ def check(config, logger=None):
     return 1
 
 
+def panel_tests(config):
+    code, body = runner_request(config, 'api/house/panel-tests')
+    if code == 200:
+        try:
+            runs = json.loads(body)
+            if not isinstance(runs, list):
+                raise ValueError()
+            output = json.dumps(runs, allow_nan=False)
+            # Even a misbehaving server must not echo the saved credential.
+            if config['token'] in output or quote(config['token'], safe='') in output:
+                raise ValueError()
+            print(output)
+            return 0
+        except (ValueError, TypeError):
+            print('Panel tests could not be read: invalid response.', file=sys.stderr)
+            return 1
+    print(f'Panel tests could not be read: HTTP {code}.' if code else
+          'Panel tests could not be read: app unreachable.', file=sys.stderr)
+    return 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--once', action='store_true', help='Run one foreground Chrome session without restarting.')
     parser.add_argument('--check', action='store_true', help='Check the app URL and credential without starting Chrome.')
+    parser.add_argument('--panel-tests', action='store_true', help='Print saved panel tests as JSON without touching Chrome.')
     parser.add_argument('--find-blender', nargs='?', const='', metavar='PATH',
                         help='Check an explicit path or Program Files for Blender 5.3 or newer.')
     parser.add_argument('--stop-profile', action='store_true', help='Stop only Chrome using the runner profile, without reading config.')
     args = parser.parse_args(argv)
+    if args.panel_tests and (args.stop_profile or args.find_blender is not None or args.once or args.check):
+        parser.error('--panel-tests must be used on its own.')
     try:
         if args.find_blender is not None:
             return 0 if find_blender({'blender': args.find_blender}) else 1
@@ -918,6 +943,8 @@ def main(argv=None):
             stop_profile(directory / 'profile')
             return 0
         config = load_config(directory / 'config.json')
+        if args.panel_tests:
+            return panel_tests(config)
         if args.check:
             return check(config)
         logger = make_logger(directory, config['token'])

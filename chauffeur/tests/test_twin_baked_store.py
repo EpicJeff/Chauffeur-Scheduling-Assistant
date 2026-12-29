@@ -98,6 +98,58 @@ def test_current_key_cheap_checks():
         assert twin_baked.current() is None
 
 
+
+def test_current_key_retries_failed_layer_read():
+    data = png()
+    first, second = KEYS[:2]
+    with tempfile.TemporaryDirectory() as folder, patch.object(twin_store, 'DATA_DIR', folder):
+        root = Path(folder) / 'baked'
+        twin_baked.save_layer(first, 'sky', data)
+        twin_baked.save_manifest(first, body(first, data))
+        assert twin_baked.current_key() == first
+        twin_baked.save_layer(second, 'sky', data)
+        twin_baked.save_manifest(second, body(second, data))
+        stamp = time.time() + 10
+        os.utime(root / second / 'baked.json', (stamp, stamp))
+        original = Path.open
+        failures = []
+        def flaky(path, *args, **kwargs):
+            if path == root / second / 'sky.png' and not failures:
+                failures.append(path)
+                raise PermissionError('temporary test failure')
+            return original(path, *args, **kwargs)
+        with patch.object(Path, 'open', flaky):
+            assert twin_baked.current_key() == first
+            assert twin_baked.current_key() == second
+        assert len(failures) == 1
+
+
+def test_current_key_retries_missing_layer():
+    data = png()
+    key = KEYS[0]
+    with tempfile.TemporaryDirectory() as folder, patch.object(twin_store, 'DATA_DIR', folder):
+        directory = Path(folder) / 'baked' / key
+        directory.mkdir(parents=True)
+        manifest = directory / 'baked.json'
+        manifest.write_text(json.dumps(body(key, data)), encoding='utf-8')
+        def identity():
+            stat = manifest.stat()
+            return stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino
+        before = identity()
+        assert twin_baked.current_key() is None
+        (directory / 'sky.png').write_bytes(data)
+        assert identity() == before
+        assert twin_baked.current_key() == key
+
+
+def test_current_key_caches_no_manifests():
+    with tempfile.TemporaryDirectory() as folder, patch.object(twin_store, 'DATA_DIR', folder):
+        (Path(folder) / 'baked' / KEYS[0]).mkdir(parents=True)
+        assert twin_baked.current_key() is None
+        with patch.object(Path, 'open', side_effect=AssertionError('cached lookup opened a file')):
+            assert twin_baked.current_key() is None
+
+
 def test_store():
     key, second, third, fresh, stale = KEYS
     data = png()
@@ -318,6 +370,9 @@ def test_routes():
 
 
 if __name__ == '__main__':
+    test_current_key_retries_missing_layer()
+    test_current_key_retries_failed_layer_read()
+    test_current_key_caches_no_manifests()
     test_current_key_cheap_checks()
     test_points()
     test_examples()
