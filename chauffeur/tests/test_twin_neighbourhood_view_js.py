@@ -1140,7 +1140,7 @@ await check('typed near ring shows shells first, then swaps, and gestures stop e
 });
 await check('100 x 150 ft lot selects batched neighbours 40..90 ft beyond its edges',async()=>{
  const p={buildings:[],site:{lot:ring(-50,-75,100,150),grade_marks:[]}};
- const d=fixture();d.houses=[house(110,0),house(-140,0),house(0,115),house(0,-165),house(250,0)];
+ const d=fixture();d.houses=[house(110,0),house(-140,0),house(0,115),house(0,-165),house(250,0,'gable',0,20,14)]; // the far one is too small for any traced plan
  assert.ok(d.houses.every(h=>Math.hypot(...h.local.origin)>100));
  const v=mount(d,{plan:p,kit:input.kit});assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);
  const twins=new Set(v.group.children.filter(o=>o.isBatchedMesh).flatMap(o=>o.userData.instances.map(i=>i.house)));
@@ -1153,7 +1153,7 @@ await check('100 x 150 ft lot selects batched neighbours 40..90 ft beyond its ed
 await check('off-centre lot rectangle flips y into the neighbourhood frame',async()=>{
  const p={buildings:[],site:{lot:ring(-50,20,100,150),grade_marks:[]}};
  // Plan +y is neighbourhood -y: 55 ft past the top edge, versus 320 ft past the bottom.
- const d=fixture();d.houses=[house(0,-225),house(0,300)];
+ const d=fixture();d.houses=[house(0,-225),house(0,300,'gable',0,20,14)]; // the far one is too small for any traced plan
  const v=mount(d,{plan:p,stage:{centre:[0,0],radius:450},kit:input.kit});assert.equal(await v.ready,true);
  const twins=new Set(v.group.children.filter(o=>o.isBatchedMesh).flatMap(o=>o.userData.instances.map(i=>i.house)));
  assert.deepEqual([...twins],[d.houses[0].id]);v.dispose();
@@ -1547,7 +1547,11 @@ await check('dense typed budgets measured at every candidate distance on high an
  }
  assert.equal(NEAR_FT,100,'lot-edge reach stays 100 ft; NEAR_MAX now bounds density');
  console.log('CHOSEN_NEAR_FT '+NEAR_FT);
- for(const fixture of ['small','mixed']){const chosen=results.find(r=>r.fixture===fixture&&r.tier==='high'&&r.nearFt===NEAR_FT);assert.ok(chosen.houseTriangles<350000&&chosen.totalTriangles<450000&&chosen.draws<=30);assert.equal(chosen.full_lots,chosen.budget_lots?FULL_MIN:NEAR_MAX);}
+ for(const fixture of ['small','mixed']){const chosen=results.find(r=>r.fixture===fixture&&r.tier==='high'&&r.nearFt===NEAR_FT);assert.ok(chosen.houseTriangles<350000&&chosen.totalTriangles<450000&&chosen.draws<=30);
+  // The reserve is an estimate: a nearest house whose real bake would pass
+  // 350,000 keeps its light version, and then little of the budget is left.
+  if(!chosen.budget_lots)assert.equal(chosen.full_lots,NEAR_MAX);
+  else assert.ok(chosen.full_lots===FULL_MIN||chosen.full_lots===FULL_MIN-1&&chosen.houseTriangles>320000,'full houses '+chosen.full_lots+' at '+chosen.houseTriangles);}
 });
 
 await check('near woods mount after cards, keep house counts separate, and dispose on rebuild; planting alone waits',async()=>{

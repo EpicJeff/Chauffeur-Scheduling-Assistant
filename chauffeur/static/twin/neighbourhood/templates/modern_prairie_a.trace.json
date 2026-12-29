@@ -151,7 +151,7 @@
     "materials": {
       "slab": {
         "id": "painted_trim",
-        "color": "#97958f"
+        "color": "#1f2c37"
       }
     }
   },
@@ -1179,6 +1179,7 @@
     "Entry pediment is an ordinary post-supported open canopy, with support count0 because the five brick piers are authored in the shared porch. This prevents a walled-roof step curtain behind the open canopy.",
     "Brick walls, five piers and porch plinth use listed painted brick accent #302728, darker than the photo pixels because sunlit paint renders brighter.",
     "Lower-left dark panel starts at z1.8 as photographed but runs to the storey line z10 instead of 8.4, and to x9.6 behind the first pier, because one wall face carries two finishes.",
+    "House foundation is painted the panel accent #1f2c37 all round, as photographed under the front left wall; the other sides are not visible.",
     "Matching porch rooms provide painted_trim #8f8d87 on deck slab, edges and pedestal caps.",
     "Derived opening derived-service-garage-w1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-patio-wing-w4 on wing-w4: rule, not photo evidence.",
