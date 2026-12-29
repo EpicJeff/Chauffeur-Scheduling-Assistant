@@ -69,6 +69,106 @@ async function check(name,fn){try{await fn();passed++;console.log('ok',name);}ca
 
 async function waitWoods(v){for(let i=0;i<1000&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.group.getObjectByName('neighbourhood-woods'));}
 // VIEW_CHECKS: consumers above this boundary share fixtures, not test runs.
+await check('automatic light retry covers files outside an in-flight retry',async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:17},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ const clock=Date.now,timeout=globalThis.setTimeout;let now=clock(),retry,gateRelease,holding=false,signal;const gate=new Promise(r=>gateRelease=r),started=new Promise(r=>signal=r);const seen=new Map(),firstDue=now+30000;let first;
+ Date.now=()=>now;globalThis.setTimeout=(fn,ms,...args)=>ms===30000?(retry=fn,987651):timeout(fn,ms,...args);
+ const v=mount(d,{tier:'low',kit:input.kit,fetchLightBytes:async url=>{const id=String(url),n=(seen.get(id)||0)+1;seen.set(id,n);first??=id;if(n===1){if(id!==first){await new Promise(r=>timeout(r,20));now+=100;}throw Error('first failure');}if(id===first&&holding){signal();await gate;}return readFileSync(url);}});
+ try{await v.ready;assert.ok(seen.size>1);now=firstDue+1;holding=true;const reload=v.reload();await started;assert.ok([...seen.values()].some(n=>n===1),'another file was not yet due');retry();gateRelease();await reload;for(let i=0;i<1000&&[...seen.values()].some(n=>n<2);i++)await new Promise(r=>timeout(r,5));assert.ok([...seen.values()].every(n=>n===2),'every file tried once more, including those outside the first retry');}
+ finally{gateRelease();v.dispose();Date.now=clock;globalThis.setTimeout=timeout;}
+});
+await check('persistent kit retry does not rebuild a settled street',async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];
+ const clock=Date.now;let now=clock(),builds=0,fail=true;Date.now=()=>now;globalThis.observeHouseTypes=()=>builds++;
+ const v=mount(d,{tier:'low',kit:input.kit,fetchKitJson:async url=>{if(fail&&url.pathname.endsWith('/saltbox.json'))throw Error('persistent');return JSON.parse(readFileSync(url,'utf8'));}});
+ try{await v.ready;await waitWoods(v);const meshes=[...v.group.children];for(let i=0;i<2;i++){now+=31000;await v.reload();await v.setStage(stage);assert.equal(builds,1);assert.deepEqual(v.group.children,meshes);}fail=false;now+=31000;await v.reload();assert.equal(builds,2);assert.equal(v.metrics.error,undefined);}
+ finally{v.dispose();Date.now=clock;delete globalThis.observeHouseTypes;}
+});
+for(const edit of ['stage','map'])await check('a hanging style file does not hold up an edit: '+edit,async()=>{
+ let d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];
+ const clock=Date.now;let now=clock(),builds=0,fail=true,release;const gate=new Promise(r=>release=r);Date.now=()=>now;globalThis.observeHouseTypes=()=>builds++;
+ const p=structuredClone(plan);let grade=0;
+ const v=mount(d,{plan:p,tier:'low',kit:input.kit,edgeHeight:()=>grade,fetchData:async()=>d,fetchKitJson:async url=>{if(url.pathname.endsWith('/saltbox.json')){if(fail)throw Error('offline');await gate;}return JSON.parse(readFileSync(url,'utf8'));}});
+ try{await v.ready;await waitWoods(v);const terrain=v.group.getObjectByName('neighbourhood-terrain');fail=false;now+=31000;
+  if(edit==='stage'){grade=8;await v.setStage({...stage,radius:440},{plan:p});}else{d={...structuredClone(d),stamp:d.stamp+'-new'};await v.reload();}
+  assert.notEqual(v.group.getObjectByName('neighbourhood-terrain'),terrain,'the edit is on screen while the style file hangs');assert.equal(builds,2);assert.ok(v.metrics.light_lots>0);
+  release();for(let i=0;i<1000&&builds<3;i++)await new Promise(r=>setTimeout(r,5));assert.equal(builds,3,'the arrival rebuilds once');
+  for(let i=0;i<1000&&!(v.metrics.light_lots>0);i++)await new Promise(r=>setTimeout(r,5));assert.equal(v.metrics.error,undefined);
+ }finally{release();v.dispose();Date.now=clock;delete globalThis.observeHouseTypes;}
+});
+await check('missing light full bake accounts for its warm glass draw',async()=>{
+ const {litWindows}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js'));
+ const id=Array.from({length:100},(_,i)=>'warm-'+i).find(id=>litWindows(id,['w']).size);const aliases=[];
+ for(const warm of [false,true]){
+  const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[{...house(0,-100,'gable',0,40,32),id}];
+  globalThis.testBake=async()=>{const source={},slots={};for(let i=0;i<30;i++){source['c'+i]=new THREE.BoxGeometry();slots['c'+i]={slot:'cladding',id:'extra_'+i};}const g=new THREE.PlaneGeometry();g.userData.partRanges=warm?[{openingId:'w',start:0,count:6}]:[];source.glass=g;slots.glass={slot:'glass',id:'pane'};return {source,slots,stats:{},dispose(){Object.values(source).forEach(g=>g.dispose());}};};
+  const v=mount(d,{kit:input.kit,fetchLightBytes:async()=>{throw Error('no light');}});try{await v.ready;aliases.push(v.metrics.materialAliases.length);assert.equal(v.group.children.some(o=>o.userData.slot==='glass-lit'),warm);}finally{v.dispose();delete globalThis.testBake;}
+ }assert.equal(aliases[1],aliases[0]+1,'the arriving warm pass consumes one finish draw');
+});
+for(const during of ['loading','merging'])for(const action of ['stage','dispose'])await check('Low superseded during '+during+' '+action,async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:17},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ let v,signal,release,paused=false,held=false;const reached=new Promise(r=>signal=r),gate=new Promise(r=>release=r);let created=0,freed=0;
+ const before=THREE.BufferGeometry.prototype.setIndex;
+ THREE.BufferGeometry.prototype.setIndex=function(index){if(during==='merging'&&this.attributes.normal?.array instanceof Int8Array){created++;this.addEventListener('dispose',()=>freed++);if(!held){held=true;paused=true;signal();}}return before.call(this,index);};
+ v=mount(d,{tier:'low',kit:input.kit,isPaused:()=>paused,fetchLightBytes:async url=>{if(during==='loading'&&!held){held=true;signal();await gate;}return readFileSync(url);}});
+ try{await reached;assert.ok(v.group.children.some(o=>o.userData.shellRanges));const shells=[...v.group.children];let replacement;
+  if(action==='dispose')v.dispose();else replacement=v.setStage({...stage,radius:440});
+  if(action==='stage')assert.ok(shells.every(o=>v.group.children.includes(o)),'present street survives superseding');
+  release();paused=false;await v.ready;if(replacement)assert.equal(await replacement,true);
+  if(action==='dispose')assert.equal(v.group.children.length,0);else assert.equal(v.group.children.filter(o=>o.name==='neighbourhood-house-low-solid').length,1);
+ }finally{release();paused=false;v.dispose();THREE.BufferGeometry.prototype.setIndex=before;}
+ assert.equal(freed,created,'every allocated merged geometry freed exactly once');
+});
+await check('Low triangle frontier and many plain finishes stay in budget',async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=Array.from({length:100},(_,i)=>{const h=house(-350+(i%10)*75,-350-Math.floor(i/10)*-75,'gable',0,40,32);h.finish.cladding='invented_'+i;h.finish.roof_material='roof_'+i;return h;});
+ let peak=0,selected;globalThis.observeHouseTypes=(_,s)=>selected=s;
+ const v=mount(d,{tier:'low',kit:input.kit,onChange(h){peak=Math.max(peak,h.counts().draws);}});
+ try{await v.ready;await waitWoods(v);assert.equal(v.metrics.error,undefined);assert.ok(v.metrics.budget_lots>0);assert.ok(v.metrics.lowHouseTriangles<=40000);assert.ok(v.counts().triangles<=80000);assert.ok(peak<=15);
+  const plain=new Set(v.group.children.flatMap(o=>o.userData.activeShells||[]));const dist=f=>Math.hypot(Math.max(0,Math.abs(f.position[0])-30),Math.max(0,Math.abs(f.position[1])-10));
+  const ordered=Object.entries(selected.assign).sort(([a,f],[b,g])=>dist(f)-dist(g)||a.localeCompare(b));let frontier=false;
+  for(const [id]of ordered){if(plain.has(id))frontier=true;else assert.equal(frontier,false,'one nearest-first frontier');}
+  assert.ok(v.group.getObjectByName('neighbourhood-house-plain-low'),'many shell finishes fold without dropping a house');
+ }finally{v.dispose();delete globalThis.observeHouseTypes;}
+});
+await check('Low yards use displayed traced fits and lawn reuses merged houses',async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=[house(0,-100,'gable',0,40,32),house(70,-100,'gable',0,40,32)];
+ const observed=[];let selected;globalThis.observeYard=o=>observed.push(o);globalThis.observeHouseTypes=(_,s)=>selected=s;
+ const lawn=new THREE.MeshStandardMaterial({color:'#336633'}),v=mount(d,{tier:'low',kit:input.kit,getLawnMaterial:()=>lawn});
+ try{await v.ready;await waitWoods(v);assert.ok(observed.length);for(const o of observed){assert.equal(o.fit,selected.assign[o.record.id]);assert.ok(o.type.spec.template);assert.ok(o.plan.buildings[0]);}
+  const mesh=v.group.getObjectByName('neighbourhood-house-low-solid');lawn.color.set('#224422');await v.setStage(stage);assert.equal(v.group.getObjectByName(mesh.name),mesh);
+  await v.hiddenFor(async()=>assert.equal(v.group.parent,null));assert.equal(v.group.parent,scene);v.setWireframe(true);assert.equal(v.group.visible,false);v.setWireframe(false);assert.equal(v.group.visible,true);
+ }finally{v.dispose();lawn.dispose();delete globalThis.observeYard;delete globalThis.observeHouseTypes;}
+});
+for(const count of [17,40])await check('Low merged street adoption and budgets '+count,async()=>{
+ const p=structuredClone(plan),d=fixture();d.mix=libraryMix;d.houses=Array.from({length:count},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ let adopted=0,last=null,bakes=0,grade=0,shellsShown=false,afterShellRequests=0;const materials=[];
+ globalThis.observeBake=()=>bakes++;
+ const v=mount(d,{plan:p,tier:'low',kit:input.kit,edgeHeight:()=>grade,colourFor:(id)=>({meanColor:input.kit.manifest[id]?.mean_color,colour:input.kit.manifest[id]?.color}),materialFor:(id)=>{if(shellsShown)afterShellRequests++;materials.push(id);return {colour:'#999999'};},onChange(h){shellsShown=true;const solid=h.group.getObjectByName('neighbourhood-house-low-solid');if(solid&&solid!==last){last=solid;adopted++;}}});
+ try{
+  assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);await waitWoods(v);assert.equal(adopted,1);assert.equal(bakes,0);assert.equal(afterShellRequests,0,'merged houses never request library materials after shells');
+  assert.ok(v.metrics.light_lots>0);assert.equal(v.metrics.light_lots+v.metrics.plain_lots,count);assert.equal(v.group.children.some(o=>o.isBatchedMesh),false);
+  assert.ok(materials.every(id=>d.houses.some(h=>[h.finish.cladding,h.finish.roof_material].includes(id))),'only plain block finishes may request library materials');
+  const low=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-low-'));assert.ok(low.length<=2);
+  const warm=low.find(o=>o.name.endsWith('-lit'));assert.ok(warm);v.setNightGlow(.7);assert.equal(warm.material.emissiveIntensity,.7);
+  assert.ok(low.every(o=>o.userData.noBake&&o.userData.reflectionExclude&&o.userData.neighbourhood&&!o.castShadow&&o.receiveShadow));
+  assert.ok(v.counts().draws<=15);assert.ok(v.counts().triangles<=80000);assert.ok(v.metrics.lowHouseTriangles<=40000);
+  console.log('LOW_STREET '+JSON.stringify({count,...v.counts(),bufferBytes:v.metrics.bufferBytes,longestStepMs:v.metrics.longestStepMs,lowLongestStepMs:v.metrics.lowLongestStepMs,light:v.metrics.light_lots,plain:v.metrics.plain_lots}));
+  await v.reload();assert.equal(adopted,1);d.woods_mix={oak:1,ash:0,aspen:0,pine:0,brush:.1};await v.reload();await waitWoods(v);assert.equal(adopted,1);assert.ok(low.every(m=>v.group.children.includes(m)));
+  grade=8;p.site.grade_marks=[{kind:'line',points:[[-30,-60],[30,-60]],heights:[8,8],blends:[40,40]}];await v.setStage(stage,{plan:p});assert.ok(adopted>1,'house grade edit rebuilds merged houses');
+  let freed=0;v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-low-')).forEach(o=>o.geometry.addEventListener('dispose',()=>freed++));v.dispose();assert.ok(freed>0);assert.equal(v.group.children.length,0);
+ }finally{v.dispose();delete globalThis.observeBake;}
+});
+await check('unchanged reload after kits arrive keeps active selection',async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:17},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ let v,reload,started=0;globalThis.afterKitsLoaded=()=>{reload=v.reload();};globalThis.observeHouseTypes=()=>started++;
+ v=mount(d,{tier:'low',kit:input.kit});try{assert.equal(await v.ready,true);await reload;assert.equal(started,1);assert.ok(v.metrics.light_lots>0);}finally{v.dispose();delete globalThis.afterKitsLoaded;delete globalThis.observeHouseTypes;}
+});
+await check('Low missing light arrives without blanking existing houses',async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:17},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ const clock=Date.now;let missing,fail=true,old=null,blanked=false;
+ const v=mount(d,{tier:'low',kit:input.kit,fetchLightBytes:async url=>{missing??=String(url);if(String(url)===missing&&fail)throw Error('missing probe');return readFileSync(url);},onChange(h){if(old&&!h.group.getObjectByName('neighbourhood-house-low-solid'))blanked=true;}});
+ try{await v.ready;assert.ok(v.metrics.lightErrors.length);old=v.group.getObjectByName('neighbourhood-house-low-solid');assert.ok(old);const before=v.metrics.light_lots;fail=false;Date.now=()=>clock()+31000;await v.reload();for(let i=0;i<1000&&v.group.getObjectByName(old.name)===old;i++)await new Promise(r=>setTimeout(r,5));assert.equal(blanked,false);assert.ok(v.metrics.light_lots>before);assert.notEqual(v.group.getObjectByName(old.name),old);}finally{v.dispose();Date.now=clock;}
+});
 for(const count of [17,40])for(const [mixName,mix]of [['first4',libraryMix.slice(0,4)],['suburban-craftsman',[{kit:'suburban_1990s',weight:1},{kit:'craftsman',weight:1}]],['all25',libraryMix]])await check('finish folding street '+count+' '+mixName,async()=>{
  const d=fixture();d.mix=mix;d.houses=Array.from({length:count},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
  let peak=0;
@@ -230,8 +330,8 @@ await check('forty traced lots: light first, twelve full, yards, reuse, failed f
  }finally{v.dispose();delete globalThis.observeBake;delete globalThis.observeLight;delete globalThis.observeYard;}
  const failed=mount(d,{...options,fetchLightBytes:async()=>{throw Error('missing light');}});
  try{await failed.ready;assert.equal(failed.metrics.full_lots,12);assert.equal(failed.metrics.light_lots,0);assert.equal(failed.metrics.plain_lots,28);assert.ok(failed.metrics.lightErrors.length);}finally{failed.dispose();}
- const low=mount(d,{...options,tier:'low',fetchLightBytes:async()=>{throw Error('Low must not fetch');}});
- try{await low.ready;assert.equal(low.group.children.filter(o=>o.isBatchedMesh).length,0);assert.deepEqual(low.metrics.lightErrors,[]);}finally{low.dispose();}
+ const low=mount(d,{...options,tier:'low'});
+ try{await low.ready;assert.equal(low.group.children.filter(o=>o.isBatchedMesh).length,0);assert.deepEqual(low.metrics.lightErrors,[]);assert.ok(low.metrics.light_lots>0);}finally{low.dispose();}
 });
 for(const mode of ['over budget','throws'])await check('full bake falls back to light: '+mode,async()=>{
  const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(60,-100,'gable',0,40,32)];
@@ -316,7 +416,7 @@ for(const change of ['terraces','grade_marks','lawn','lot','retry'])await check(
   if(change==='retry')now+=31000;
   data={...data,woods_mix:{oak:100,ash:0,aspen:0,pine:0,brush:0}};await v.reload();
   const terrain=v.group.getObjectByName('neighbourhood-terrain'),road=v.group.getObjectByName('neighbourhood-roads');
-  assert.ok(terrain&&road);assert.notEqual(terrain,oldTerrain);assert.notEqual(road,oldRoad);
+  assert.ok(terrain&&road);if(change==='retry'){assert.equal(terrain,oldTerrain);assert.equal(road,oldRoad);}else{assert.notEqual(terrain,oldTerrain);assert.notEqual(road,oldRoad);}
   if(change!=='retry')for(const o of houses)assert.ok(v.group.children.includes(o),'houses retained');
   await v.setStage(stage,{plan:p});
   assert.equal(v.group.getObjectByName('neighbourhood-terrain'),terrain);assert.equal(v.group.getObjectByName('neighbourhood-roads'),road);
@@ -1166,7 +1266,7 @@ await check('dense typed budgets measured at every candidate distance on high an
   // Volume streets keep their measured caps. Template foundation/porch materials
   // add High draws; template outlines in shells add Low triangles. The template
   // street uses the design budget: High 450k/30, Low 80k/15.
-  if(variant!=='suburban')assert.ok(row.draws<=(tier==='high'?30:8),'dense all-kit street retains its draw budget');
+  if(variant!=='suburban')assert.ok(row.draws<=(tier==='high'?30:15),'dense all-kit street retains its draw budget');
   if(tier==='high'){
    const candidates=[...new Set(houses.flatMap(o=>o.userData.shellRanges?.map(r=>r.house)||[]))]
     .map(id=>mixed.houses.find(h=>h.id===id)).filter(h=>lotDistance(h.local.origin)<=NEAR_FT)
@@ -1194,10 +1294,10 @@ await check('dense typed budgets measured at every candidate distance on high an
    }
    assert.ok(row.houseTriangles<=350000&&row.houseDraws<=30&&row.triangles<=450000&&row.draws<=30);
   }else{
-   assert.equal(twins.size,0);assert.ok(row.triangles<=(variant==='suburban'?80000:50000)&&row.draws<=15);
+   assert.equal(twins.size,0);assert.ok(row.triangles<=80000&&row.draws<=15);assert.ok(v.metrics.light_lots>0);assert.ok(v.metrics.lowHouseTriangles<=40000);
    const shells=mount(data,{plan:lotPlan,tier});assert.equal(await shells.ready,true);
    for(let i=0;i<1000&&!shells.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,5));
-   assert.deepEqual(v.counts(),shells.counts());shells.dispose();
+   assert.ok(shells.counts().triangles<=80000);assert.ok(v.metrics.light_lots>0);shells.dispose();
   }
   v.dispose();
  }
@@ -1216,7 +1316,7 @@ await check('dense typed budgets measured at every candidate distance on high an
   const row={fixture,tier,nearFt,twinHouses:twins.size,houseTriangles:triangles,totalTriangles:n.triangles,draws:n.draws,textureUnits:Math.max(0,...typed.map(o=>o.userData.textureUnits)),...v.metrics};
   assert.equal(v.metrics.error,undefined);results.push(row);console.log('BATCH_BUDGET '+JSON.stringify(row));
   assert.ok(row.textureUnits<16);
-  if(tier==='low'){assert.equal(twins.size,0);assert.ok(n.draws<=15&&n.triangles<=50000);}
+  if(tier==='low'){assert.equal(twins.size,0);assert.ok(n.draws<=15&&n.triangles<=80000);assert.ok(v.metrics.lowHouseTriangles<=40000);}
   if(tier==='high'&&nearFt>=100){const own=new Set(typed.flatMap(o=>o.userData.instances.filter(i=>i.type.startsWith('own:')).map(i=>i.house)));assert.equal(own.size,NEAR_MAX);}
   v.dispose();
  }

@@ -1,0 +1,102 @@
+"""Indexed Low street meshes, real selections, colours and ownership under Node."""
+from pathlib import Path
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from twin_editor_dom import run_node
+from test_twin_neighbourhood_view_js import DRIVER as VIEW
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = VIEW.split('// VIEW_CHECKS:')[0] + r"""
+const {lowHouseSteps}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/low_houses.js'));
+const {houseTypes}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/types.js'));
+const {loadKits}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/kits.js'));
+const {decodeLight}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/light.js'));
+const {houseGround,litWindows,slotColour}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js'));
+const library=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
+const run=options=>{const steps=lowHouseSteps(options);let next,n=0;do{next=steps.next();n++;}while(!next.done);assert.ok(n>1);return next.value;};
+const palette={wall:'#aabbcc',trim:'#eeeeee',roof:'#334455',door:'#553322'};
+const t={id:'t',spec:{template:'demo',delta:[0,0]},template:{elastic:{x:[[-10,10]],y:[[-10,10]]}},accentJitter:0};
+const quad=(slot,z=0,ranges=[])=>({slot,position:new Float32Array([-1,0,z,1,0,z,1,2,z,-1,2,z]),normal:new Float32Array([0,0,1,0,0,1,0,0,1,0,0,1]),index:new Uint16Array([0,1,2,0,2,3]),ranges});
+const file={id:'demo',meshes:[quad({slot:'cladding',id:'paint'}),quad({slot:'cladding',id:'paint',accent:'#123456'},1),quad({slot:'porch',id:'floor',naturalFloor:true},2),quad({slot:'foundation',id:'painted_trim'},3),quad({slot:'cladding',id:'brick_red'},4),quad({slot:'glass',id:'glass'},5,[{openingId:'w1',start:0,count:6}])]};
+const record=id=>({id,outline:[[-2,-2],[2,-2],[2,2],[-2,2]],front:0});
+const fit=mirror=>({type:'t',rotation:0,scale:[1,1],mirror,position:[0,0],palette});
+const colourFor=()=>({meanColor:'#887766',colour:'#ffffff'});
+const colourNear=(a,b)=>a.forEach((v,i)=>assert.ok(Math.abs(v-b[i])<1e-8));
+colourNear(slotColour({slot:'cladding',id:'paint'},palette,'test',0,colourFor),new THREE.Color(palette.wall).toArray());
+colourNear(slotColour({slot:'cladding',id:'paint',accent:'#123456'},palette,'test',0,colourFor),new THREE.Color('#123456').toArray());
+colourNear(slotColour({slot:'porch',id:'floor',naturalFloor:true},palette,'test',0,()=>({colour:'#abcdef'})),new THREE.Color('#abcdef').toArray());
+colourNear(slotColour({slot:'foundation',id:'paint'},palette,'test',0,colourFor),new THREE.Color('#9d9991').toArray());
+// A base keeps its own brick or recorded colour, as on High.
+colourNear(slotColour({slot:'foundation',id:'brick_red',role:'material'},palette,'test',0,colourFor),slotColour({slot:'cladding',id:'brick_red'},palette,'test',0,colourFor));
+colourNear(slotColour({slot:'foundation',id:'painted_trim',accent:'#57534b'},palette,'test',0,colourFor),new THREE.Color('#57534b').toArray());
+colourNear(slotColour({slot:'glass',id:'glass'},palette,'test',0,colourFor),new THREE.Color('#3a4651').toArray());
+const bright=Array.from({length:100},(_,i)=>'bright-'+i).find(id=>litWindows(id,['w1']).size);
+const options={selected:{types:[t],assign:{[bright]:fit(false),h2:fit(false)}},records:[record(bright),record('h2')],height:(x,y)=>x/10+y/20,lightFiles:new Map([['demo',{house:file}]]),colourFor};
+const lit=new THREE.MeshStandardMaterial();options.litMaterial=lit;
+{
+ const unlit=Array.from({length:100},(_,i)=>'dark-'+i).find(id=>!litWindows(id,['w1']).size);
+ const a=run({...options,selected:{types:[t],assign:{[unlit]:fit(false)}},records:[record(unlit)]});assert.equal(a.meshes.length,1,'no warm mesh without a lit pane');a.dispose();
+}
+{
+ const a=run(options);assert.deepEqual(a.ids,[bright,'h2']);
+ assert.deepEqual(a.meshes.map(m=>m.name),['neighbourhood-house-low-solid','neighbourhood-house-low-lit']);
+ assert.ok(a.meshes.every(m=>m.isMesh&&!m.isBatchedMesh&&!m.isInstancedMesh));
+ assert.equal(a.meshes[0].material.roughness,.9);assert.equal(a.meshes[0].material.metalness,0);assert.equal(a.meshes[1].material,lit);
+ let bytes=0;
+ for(const m of a.meshes){const g=m.geometry;assert.ok(g.boundingBox&&g.boundingSphere);assert.ok(!g.attributes.uv);assert.equal(g.index.array.constructor,Uint16Array);
+  assert.equal(g.attributes.position.array.constructor,Float32Array);assert.equal(g.attributes.normal.array.constructor,Int8Array);assert.ok(g.attributes.normal.normalized);assert.equal(g.attributes.color.array.constructor,Uint8Array);assert.ok(g.attributes.color.normalized);
+  for(const attr of Object.values(g.attributes)){assert.ok(attr.array.every(Number.isFinite));bytes+=attr.array.byteLength;}bytes+=g.index.array.byteLength;
+  assert.equal(g.attributes.position.count,g.index.count/6*4,'quads keep four shared vertices, including lit panes');
+ }
+ assert.equal(a.stats.bufferBytes,bytes);assert.equal(a.stats.houseTriangles,24);
+ const expectedLit=[bright,'h2'].reduce((n,id)=>n+litWindows(id,['w1']).size*2,0);assert.equal(a.meshes[1].geometry.index.count/3,expectedLit);
+ const colour=a.meshes[0].geometry.attributes.color;
+ file.meshes.slice(0,5).forEach((m,k)=>{const expected=slotColour(m.slot,palette,bright,0,colourFor).map(v=>Math.round(Math.max(0,Math.min(1,v))*255));assert.deepEqual(Array.from(colour.array.slice(k*12,k*12+3)),expected);});
+ const pos=a.meshes[0].geometry.attributes.position;assert.ok(Math.abs(pos.getY(0)-houseGround(record(bright),options.height))<1e-6);
+ let geo=0,mat=0,borrowed=0;a.meshes.forEach(m=>m.geometry.addEventListener('dispose',()=>geo++));a.meshes[0].material.addEventListener('dispose',()=>mat++);lit.addEventListener('dispose',()=>borrowed++);
+ a.dispose();a.dispose();assert.equal(geo,2);assert.equal(mat,1);assert.equal(borrowed,0);
+}
+{
+ const opts={...options,selected:{types:[t],assign:{[bright]:fit(false)}}};const a=run(opts);opts.selected.assign[bright]=fit(true);const b=run(opts);
+ for(let k=0;k<a.meshes.length;k++){const x=a.meshes[k].geometry,y=b.meshes[k].geometry;
+  for(const name of ['position','normal'])for(let i=0;i<x.attributes[name].count;i++){const p=x.attributes[name],q=y.attributes[name];assert.ok(Math.abs(p.getX(i)+q.getX(i))<1e-5);assert.equal(p.getY(i),q.getY(i));assert.equal(p.getZ(i),q.getZ(i));}
+  for(let i=0;i<x.index.count;i+=3)assert.deepEqual(Array.from(y.index.array.slice(i,i+3)),[x.index.getX(i),x.index.getX(i+2),x.index.getX(i+1)]);
+ }a.dispose();b.dispose();
+}
+{
+ const big={...file,meshes:[quad({slot:'cladding',id:'paint'})]};big.meshes[0].position=new Float32Array(70000*3);big.meshes[0].normal=new Float32Array(70000*3);big.meshes[0].index=new Uint32Array(Array.from({length:69999},(_,i)=>i));
+ const a=run({...options,selected:{types:[t],assign:{[bright]:fit(false)}},lightFiles:new Map([['demo',{house:big}]])});assert.equal(a.meshes[0].geometry.index.array.constructor,Uint32Array);a.dispose();
+}
+const old=await import('data:text/javascript,'+encodeURIComponent(input.originalTypes.replace(/from '\.\/([^']+)'/g,(_,p)=>"from '"+pathToFileURL(input.root+'/static/twin/neighbourhood/'+p).href+"'")));
+for(const kit of libraryIds){
+ const records=Array.from({length:17},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',i%2?13:0,40,32));
+ const opts={...library,mix:[{kit,weight:1}],seed:7,height:(x,y)=>x/100+y/300};
+ const high=houseTypes(records,{...opts,tier:'high'});
+ for(const tier of ['high','medium'])assert.equal(JSON.stringify(houseTypes(records,{...opts,tier})),JSON.stringify(old.houseTypes(records,{...opts,tier})),kit+' '+tier+' unchanged from HEAD');
+ for(const tier of ['medium','low'])assert.equal(JSON.stringify(houseTypes(records,{...opts,tier})),JSON.stringify(high),kit+' '+tier+' same selection');
+}
+for(const count of [17,40]){
+ const records=Array.from({length:count},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',i%2?13:0,40,32));
+ const opts={...library,mix:libraryMix,seed:7,height:(x,y)=>x/100+y/300};
+ const high=houseTypes(records,{...opts,tier:'high'});
+ for(const tier of ['medium','low']){const selected=houseTypes(records,{...opts,tier});assert.deepEqual(selected.assign,high.assign);assert.deepEqual(selected.types.map(t=>t.spec),high.types.map(t=>t.spec));}
+ const files=new Map(high.types.filter(t=>t.spec.template).map(t=>[t.spec.template,{house:decodeLight(readFileSync(input.root+'/static/twin/neighbourhood/light/'+t.spec.template+'.bin'))}]));
+ const a=run({selected:high,records,height:opts.height,lightFiles:files,colourFor,litMaterial:lit});assert.ok(a.stats.houseTriangles<=40000);assert.ok(a.meshes.length<=2);console.log('LOW_BUFFERS '+JSON.stringify({count,...a.stats}));a.dispose();
+}
+lit.dispose();console.log('Low indexed houses ok');
+"""
+
+
+def test_low_houses():
+    original = subprocess.check_output(
+        ['git', 'show', 'HEAD:chauffeur/static/twin/neighbourhood/types.js'], cwd=ROOT,
+        encoding='utf-8')
+    code, output = run_node(DRIVER, {'root': ROOT.as_posix(), 'originalTypes': original})
+    print(output)
+    assert code == 0
+
+
+if __name__ == '__main__':
+    test_low_houses()

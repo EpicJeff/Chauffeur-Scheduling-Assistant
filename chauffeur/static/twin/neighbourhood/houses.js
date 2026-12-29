@@ -78,6 +78,30 @@ export function accentTint(finish,reference,id,seed,amount,materialTint=null) {
   const base=colour(reference);
   return authored.map((v,i)=>v/Math.max(1e-9,base[i]*(materialTint?.[i]??1)));
 }
+// Shared finish roles for full batches and the packed Low meshes.
+export const NEUTRAL_CONCRETE='#9d9991';
+export const GLASS_COLOUR='#3a4651';
+export function slotPaletteKey(slot,palette) {
+  const porchTrim=slot.slot==='porch'&&slot.id==='painted_trim'&&!slot.accent&&!slot.naturalFloor;
+  return slot.slot==='roof'?'roof':slot.slot==='door'&&palette.door?'door':['trim','door','garage'].includes(slot.slot)||porchTrim?'trim':'wall';
+}
+export function catalogueColour(value) {return typeof value==='string'?value:value?.meanColor||value?.colour||'#999999';}
+export function slotFinish(slot,palette,colourFor=()=>null) {
+  return slot.naturalFloor?catalogueColour(colourFor(slot.id,slot.role))
+    :slot.slot==='foundation'&&slot.id==='painted_trim'?NEUTRAL_CONCRETE:palette[slotPaletteKey(slot,palette)];
+}
+export function slotColour(slot,palette,house,jitterAmount,colourFor) {
+  if(slot.slot==='glass')return colour(GLASS_COLOUR);
+  if(slot.naturalFloor&&!slot.accent)return colour(catalogueColour(colourFor(slot.id,slot.role)));
+  if(UNTINTED_MATERIALS.includes(slot.id)){
+    const base=colour(catalogueColour(colourFor(slot.id,slot.role))),value=finishTint('#ffffff',null,slot.id,house);
+    return base.map((v,i)=>v*value[i]);
+  }
+  if(slot.accent)return accentTint(slot.accent,null,slot.id,house,jitterAmount??0);
+  // Brick bases and recorded base colours are handled above; any other base is concrete.
+  if(slot.slot==='foundation')return colour(NEUTRAL_CONCRETE);
+  return tint(slotFinish(slot,palette,colourFor));
+}
 export const occupied = id => random(id+':occupied')<.35;
 export function litWindows(id,windows) {
   return new Set(occupied(id)?windows.map((op,i)=>({op,rank:random(id+':window:'+i)}))

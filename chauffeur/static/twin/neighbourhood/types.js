@@ -212,7 +212,7 @@ export function houseTypes(records,options){
 }
 
 export function* houseTypeSteps(records,{kits=new Map(),templates=new Map(),mix=[],tier='high',distance=null,seed=0,near=12,height=null}={}) {
-  const cap=tier==='low'?8:16;
+  const cap=16;
   distance??=r=>Math.hypot(...frame(r).origin);
   let dropped_specs=0;
   let template_lots=0,fallback_lots=0;
@@ -225,7 +225,7 @@ export function* houseTypeSteps(records,{kits=new Map(),templates=new Map(),mix=
     if(!kit)return [];
     const key=`${seed}|${original.id}`,rolled=kit;
     let list=templates.get(kit.id)||[],pick=list.length?pickTemplate(list,f.outline,key):null;
-    if(!pick&&tier!=='low'){
+    if(!pick){
       const choose=picker=>{
         const can=id=>kits.has(id)&&picker(templates.get(id)||[],f.outline,key);
         let candidates=mix.filter(e=>can(e.kit));
@@ -253,15 +253,15 @@ export function* houseTypeSteps(records,{kits=new Map(),templates=new Map(),mix=
   for(const original of [...records].sort((a,b)=>a.id.localeCompare(b.id))){rows.push(...makeRow(original));yield;}
   // Preserve individual near houses even as more kits join the library.
   // Shared clusters merge only within one kit and template (undefined = volume).
-  const nearest=tier==='low'?[]:[...rows].sort((a,b)=>distance(a.original)-distance(b.original)||a.record.id.localeCompare(b.record.id))
+  const nearest=[...rows].sort((a,b)=>distance(a.original)-distance(b.original)||a.record.id.localeCompare(b.record.id))
     .slice(0,Math.max(0,Math.min(near,rows.length,cap-(rows.length>near?1:0))));
   const own=new Set(nearest.map(r=>r.record.id)),groups=new Map();
   for(const row of rows.filter(r=>!own.has(r.record.id))){const key=JSON.stringify(signature(row.record,row.spec));if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}
   const clusters=[...groups.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([,v])=>v);
-  const templateClusters=tier==='low'?[]:clusters.filter(g=>g[0].spec.template);
-  if(tier!=='low')for(let i=clusters.length-1;i>=0;i--)if(clusters[i][0].spec.template)clusters.splice(i,1);
+  const templateClusters=clusters.filter(g=>g[0].spec.template);
+  for(let i=clusters.length-1;i>=0;i--)if(clusters[i][0].spec.template)clusters.splice(i,1);
   const volumeOwn=nearest.filter(r=>!r.spec.template).length;
-  while(clusters.length>cap-(tier==='low'?nearest.length:volumeOwn)){
+  while(clusters.length>cap-volumeOwn){
     let pair=null,best=Infinity;
     for(let i=0;i<clusters.length;i++)for(let j=0;j<i;j++){
       const a=median(clusters[i]),b=median(clusters[j]);
@@ -294,7 +294,7 @@ export function* houseTypeSteps(records,{kits=new Map(),templates=new Map(),mix=
     yield;
     const candidates=own.has(row.record.id)?types.filter(t=>t.own&&t.record.id===row.record.id)
       :types.filter(t=>!t.own&&t.spec.kit===row.spec.kit);
-    if(tier!=='low'&&row.spec.template&&!own.has(row.record.id)){
+    if(row.spec.template&&!own.has(row.record.id)){
       const signatureKey=JSON.stringify(signature(row.record,row.spec));
       candidates.splice(0,candidates.length,...types.filter(t=>!t.own&&JSON.stringify(signature(t.record,t.spec))===signatureKey));
     }

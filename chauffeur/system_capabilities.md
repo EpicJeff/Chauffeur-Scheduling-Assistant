@@ -1,6 +1,14 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1251 (2026-12-28).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1252 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1252 (2026-12-29, node tests in the low-houses, types, view, batch, light, houses, yards, woods and drawer gates; manager look in Chrome on the demo street on Low, and on Low under Baked's daylight; NOT device-verified, speed on the wall panel not measured): neighbours are real houses on Low and Baked too.**
+
+- **Same house at every quality.** A lot shows the same plan, size, mirroring and paint on Low and Baked as on High. Low and Baked draw the light house files in flat colour, without siding, shingle or brick pictures; a finish that is not painted (brick, natural floors) shows its average colour. No house picture is downloaded for this.
+- **Cost.** All real houses together take one draw, plus one for lit windows, as ordinary meshes (`static/twin/neighbourhood/low_houses.js`). Houses stay under 40,000 triangles and the whole neighbourhood under 80,000 and 15 draws, counting the plants still to come. Past that the farthest lots stay plain blocks. If the plain blocks have too many finishes for 15 draws, they are drawn as one mesh in flat colour.
+- **Loading.** Plain blocks show first; all real houses then replace theirs in one step. If a house file fails, only its lots stay plain, and the houses on screen stay until the new set is ready. Front yards follow the real houses.
+- **Plain blocks remain** for lots too small for any plan at 80%, and beyond the budget.
+- A style file that keeps failing no longer reloads the street on every edit, on any quality; the street loads again only when a missing style arrives, and an edit does not wait for it.
 
 **v2.499.1251 (2026-12-28, node tests in the types, templates, view, batch, yards, drawer, light, light-files, panel-ends and wall-coverage gates, template bakes; manager look in Chrome on the demo street, High only; NOT device-verified): on High and Medium every neighbour that can take one is a real house, not a plain block.**
 
@@ -10,7 +18,7 @@
 - **Budget.** Houses stay under 350,000 triangles and the whole neighbourhood under 450,000 and 30 draws. A street that would go over first gives up full houses, furthest first, down to 4, then leaves the furthest houses as plain blocks. Finishes only fold together when the street would need more than 30 draws, porches and foundations before walls and roofs, and a folded finish keeps its colour role on the shared material (paint folded into bare brick shows the brick). An ordinary street reaches neither: 17 houses on 100 ft lots with all 25 styles take 27 house draws, 30 with ground, roads and woods, plus 6 for the near wood trees (23 in all before), and 176,000 triangles. On that street the houses cost 1.7 to 3.7 ms a frame on the dev PC in use, against .4 to 1.7 ms before; the light houses were all in about 20 s after the plain blocks and the street was complete after 28 s (20 s before). The 456-house test street keeps real houses to 213 ft or more from the lot.
 - A house appears in one step with its plain block going away. A change made while the street loads keeps the old street until the new plain blocks are ready, and houses then fill in again. A refresh that fails, or brings nothing new, keeps the street and any edit still loading. A house file that fails is asked for again once after 30 seconds, and after that at a map refresh or an edit; the street only loads again if a missing file arrived.
 - Hidden wall panel ends are no longer built for traced street houses, which removes white dots on siding. Household houses are unchanged.
-- Low and Baked still draw plain blocks. Known fault: a thin dark strip at the rear garage hip of one Transitional house, seen from behind.
+- Known fault: a thin dark strip at the rear garage hip of one Transitional house, seen from behind.
 
 **v2.499.1250 (2026-12-28, node and Python tests, slow loads and measurements in Chrome on the dev PC with a copy of the owner's house, NOT device-verified): the house viewer measures itself on the wall panel, a graphics crash in Baked ends on Low, and Baked shows its real light also after a slow load.**
 

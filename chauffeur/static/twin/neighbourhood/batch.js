@@ -1,9 +1,8 @@
 import {fitScale} from './placement.js';
 import * as THREE from 'three';
-import { accentTint, tint, finishTint, houseGround, litWindows, watchTintReference } from './houses.js';
+import { accentTint, tint, finishTint, houseGround, litWindows, watchTintReference, slotFinish } from './houses.js';
 
 const FT=.3048;
-const NEUTRAL_CONCRETE='#9d9991';
 // Count street-wide usage, then fold the rarest finish into its slot's most
 // common finish. Aliases only affect materials; instance colours and geometry
 // remain intact. Stable ties make expanding the library deterministic.
@@ -67,7 +66,7 @@ function reflected(source) {
 
 // Owns batch buffers/textures AND the bake results. Materials remain owned by
 // view.js's existing material sweep. Geometry is copied by addGeometry.
-export function createTypeBatches({assign,records,height,materialFor,aliases=new Map(),tag=o=>o}) {
+export function createTypeBatches({assign,records,height,materialFor,colourFor=()=>null,aliases=new Map(),tag=o=>o}) {
   const batches=new Map(),bakes=new Set(),pending=new Map(),meshes=[];let disposed=false;
   const byId=new Map(records.map(r=>[r.id,r]));
   const all=Object.entries(assign);
@@ -128,8 +127,6 @@ export function createTypeBatches({assign,records,height,materialFor,aliases=new
             mesh.setVisibleAt(id,!hidden);
             const allocation={mesh,id,triangles:0,active:true};created.push(allocation);
             mesh.setMatrixAt(id,matrix);
-            const porchTrim=original.slot==='porch'&&original.id==='painted_trim'&&!original.accent&&!original.naturalFloor;
-            const paletteKey=original.slot==='roof'?'roof':original.slot==='door'&&f.palette.door?'door':['trim','door','garage'].includes(original.slot)||porchTrim?'trim':'wall';
             const lit=lighting.get(house);
             if(glass){
               const mask=lit.reduce((mask,window,i)=>mask+(window+1)*128**i,0);
@@ -141,9 +138,7 @@ export function createTypeBatches({assign,records,height,materialFor,aliases=new
             }else{
               const paint=()=>{
                 if(!allocation.active)return;
-                const own=original.naturalFloor?materialFor(JSON.stringify([original.slot,original.id]),original):null;
-                const finish=own?(own.meanColor||own.colour):original.slot==='foundation'&&original.id==='painted_trim'
-                  ?NEUTRAL_CONCRETE:f.palette[paletteKey];
+                const finish=slotFinish(original,f.palette,colourFor);
                 const rgb=original.accent
                   ?accentTint(original.accent,entry.colour,original.id,house,type.accentJitter??0,entry.materialTint)
                   :original.naturalFloor?tint(finish,entry.colour,entry.mapped,entry.materialTint,true):finishTint(finish,entry.colour,descriptor.id,house,entry.mapped,entry.materialTint,true);
