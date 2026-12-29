@@ -672,8 +672,11 @@ const model = id => {
 };
 const failures = [];
 // Late frames load in slices: wait for their result, not for a fixed time on a busy PC.
-const waitFor = async done => { const end = performance.now() + 5000;
-    do await new Promise(resolve => setTimeout(resolve, 10)); while (!done() && performance.now() < end); };
+// The waits share 40 s, so missing results are reported before the part's own 90 s limit.
+let waitLeft = 40000;
+const waitFor = async done => { const from = performance.now(), end = from + Math.min(5000, waitLeft);
+    do await new Promise(resolve => setTimeout(resolve, 10)); while (!done() && performance.now() < end);
+    waitLeft = Math.max(0, waitLeft - (performance.now() - from)); };
 for (const kind of ['new glow', 'new glow part', 'main removed', 'late mixed', 'late old glow', 'late known glow', 'new', 'old glow', 'more parts', 'late missing', 'late rejection', 'late retry', 'vehicle', 'robot', 'sensor', 'effect']) {
     const runtimeOnly = ['vehicle', 'robot', 'sensor', 'effect'].includes(kind);
     const oldGlow = kind === 'old glow' || kind === 'late old glow';
