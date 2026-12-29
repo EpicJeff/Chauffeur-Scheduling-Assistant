@@ -19,19 +19,24 @@ registerHooks({resolve(spec,ctx,next){
  if(spec==='./yards.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
  export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/yards.js').href}';
  import {yardPlantSteps as place} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/yards.js').href}';
- export function* yardPlantSteps(options){if(globalThis.failYard===options.record.id)throw Error('invented yard failure');return yield* place(options);}`),shortCircuit:true};
+ export function* yardPlantSteps(options){if(globalThis.failYard===options.record.id)throw Error('invented yard failure');globalThis.observeYard?.(options);return yield* place(options);}`),shortCircuit:true};
+ if(spec==='./light.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
+ export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/light.js').href}';
+ import {lightBake as bake} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/light.js').href}';
+ export function lightBake(type,house){globalThis.observeLight?.(type);return bake(type,house);}`),shortCircuit:true};
  if(spec==='./kits.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
  export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/kits.js').href}';
  import {loadKits as load} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/kits.js').href}';
  export async function loadKits(...args){const result=await load(...args);globalThis.afterKitsLoaded?.();return result;}`),shortCircuit:true};
  if(spec==='./types.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
   export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
-  import {houseTypes as build,typePlan as plan} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
+  import {houseTypes as build,houseTypeSteps as steps,typePlan as plan} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
   export function typePlan(type){if(globalThis.throwTypePlan?.(type))throw Error('invented plan failure');return plan(type);}
-  export function houseTypes(records,options){const result=build(records,options);if(globalThis.injectDroppedSpecs)result.dropped_specs=3;globalThis.observeHouseTypes?.(options,result);return result;}`),shortCircuit:true};
+  export function houseTypes(records,options){const result=build(records,options);if(globalThis.injectDroppedSpecs)result.dropped_specs=3;globalThis.observeHouseTypes?.(options,result);return result;}
+  export function* houseTypeSteps(records,options){const result=yield* steps(records,options);if(globalThis.injectDroppedSpecs)result.dropped_specs=3;globalThis.observeHouseTypes?.(options,result);return result;}`),shortCircuit:true};
  if(spec==='./bake.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
   import {bakeType as bake} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/bake.js').href}';
-  export function bakeType(plan,kit,tier,options){globalThis.assertNoGesture?.('build');const guard=options.beforeExtract;return bake(plan,kit,tier,{...options,beforeExtract:async()=>{await guard();globalThis.assertNoGesture?.('extract');}});}`),shortCircuit:true};
+  export function bakeType(plan,kit,tier,options){if(globalThis.testBake)return globalThis.testBake(plan);globalThis.observeBake?.();globalThis.assertNoGesture?.('build');const guard=options.beforeExtract;return bake(plan,kit,tier,{...options,beforeExtract:async()=>{await guard();globalThis.assertNoGesture?.('extract');}});}`),shortCircuit:true};
  if(spec==='./houses.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
   export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js').href}';
   import {houseParts as build} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js').href}';
@@ -43,6 +48,7 @@ registerHooks({resolve(spec,ctx,next){
  return next(spec,ctx);
 }});
 globalThis.requestIdleCallback=fn=>{
+ globalThis.observeYield?.();
  const t=globalThis.houseTiming;
  if(t?.active){t.slices.push(performance.now()-t.start);t.paused=true;}
  setTimeout(()=>{if(t?.active&&t.paused){t.start=performance.now();t.paused=false;}fn();},0);
@@ -58,8 +64,215 @@ const plan={buildings:[],site:{lot:ring(-30,-10,60,20),grade_marks:[]}};
 const scene=new THREE.Scene(),stage={centre:[0,0],radius:450};
 const {materialSlot,kitMaterial}=await import(pathToFileURL(input.root+'/static/twin/twin_library.js').href);
 function catalogueFor(){const cache=new Map(),role=r=>{const key='role:'+r;if(!cache.has(key))cache.set(key,kitMaterial(r,input.kit,'high'));return cache.get(key);};return (id,r)=>({material:materialSlot({id},r,input.kit,'high',cache,role),colour:input.kit.manifest[id]?.color||null});}
-const mount=(data=fixture(),options={})=>{const v=mountNeighbourhood(scene,{fetchKitJson:async url=>JSON.parse(readFileSync(url,'utf8')),plan,tier:'high',stage,edgeHeight:(x,y)=>groundAt(plan,x,y),acquireWoods,fetchData:async()=>data,...(options.kit?{materialFor:catalogueFor()}:{}),...options});const ready=v.ready;v.ready=ready.then(async result=>{await new Promise(r=>setTimeout(r,10));return result;});for(const name of ['reload','setStage']){const original=v[name].bind(v);v[name]=async(...args)=>{const result=await original(...args);await new Promise(r=>setTimeout(r,10));return result;};}return v;};
+const mount=(data=fixture(),options={})=>{const v=mountNeighbourhood(scene,{fetchLightBytes:async url=>readFileSync(url),fetchKitJson:async url=>JSON.parse(readFileSync(url,'utf8')),plan,tier:'high',stage,edgeHeight:(x,y)=>groundAt(plan,x,y),acquireWoods,fetchData:async()=>data,...(options.kit?{materialFor:catalogueFor()}:{}),...options});const ready=v.ready;v.ready=ready.then(async result=>{await new Promise(r=>setTimeout(r,10));return result;});for(const name of ['reload','setStage']){const original=v[name].bind(v);v[name]=async(...args)=>{const result=await original(...args);await new Promise(r=>setTimeout(r,10));return result;};}return v;};
 async function check(name,fn){try{await fn();passed++;console.log('ok',name);}catch(e){failed++;console.log('FAIL',name,e.stack);}}
+
+async function waitWoods(v){for(let i=0;i<1000&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.group.getObjectByName('neighbourhood-woods'));}
+// VIEW_CHECKS: consumers above this boundary share fixtures, not test runs.
+for(const count of [17,40])for(const [mixName,mix]of [['first4',libraryMix.slice(0,4)],['suburban-craftsman',[{kit:'suburban_1990s',weight:1},{kit:'craftsman',weight:1}]],['all25',libraryMix]])await check('finish folding street '+count+' '+mixName,async()=>{
+ const d=fixture();d.mix=mix;d.houses=Array.from({length:count},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ let peak=0;
+ const v=mount(d,{kit:input.kit,onChange:h=>{peak=Math.max(peak,h.counts().draws);}});
+ try{
+  assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);await waitWoods(v);
+  const aliases=v.metrics.materialAliases;
+  assert.ok(v.counts().draws<=30,'whole street design budget');
+  if(v.metrics.unfoldedDraws<=30)assert.deepEqual(aliases,[],'a street that fits must keep every finish');
+  if(aliases.some(([key])=>['cladding','roof'].includes(JSON.parse(key)[0]))){
+   for(const slot of ['porch','foundation']){
+    const originals=new Set(v.group.children.filter(o=>o.isBatchedMesh&&o.userData.slot===slot).map(o=>o.userData.materialId));
+    assert.equal(originals.size,1,slot+' folded before cladding/roof');
+   }
+  }
+  const houses=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
+  const plain=houses.flatMap(o=>o.userData.activeShells||[]);
+  console.log('STREET_FINISH_BUDGET '+JSON.stringify({count,mix:mixName,draws:v.counts().draws,peak,triangles:v.counts().triangles,unfolded:v.metrics.unfoldedDraws,aliases,full:v.metrics.full_lots,light:v.metrics.light_lots,plain:v.metrics.plain_lots,plainStarts:plain.length?Math.min(...d.houses.filter(h=>plain.includes(h.id)).map(h=>Math.hypot(Math.max(Math.abs(h.local.origin[0])-30,0),Math.max(Math.abs(h.local.origin[1])-10,0)))):null}));
+ }finally{v.dispose();}
+});
+for(const partial of [false,true])for(const refresh of ['failed','unchanged'])await check('pending terrace edit survives '+refresh+' reload partial='+partial,async()=>{
+ const d=fixture(),p=structuredClone(plan);d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=Array.from({length:16},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ let fail=false,signal,paused=false;
+ const first=new Promise(r=>signal=r);
+ let stoppedOnce=false;
+ const v=mount(d,{plan:p,kit:input.kit,fetchData:async()=>{if(fail&&refresh==='failed')throw Error('offline reload');return fail?{...d,attempted_at:'refresh'}:d;},isPaused:()=>paused,
+  onChange(h){if(partial&&!stoppedOnce&&h.metrics.light_lots){stoppedOnce=true;paused=true;signal();}}});
+ globalThis.testBake=async()=>{throw Error('light probe');};
+ try{
+  if(partial)await first;else await v.ready;
+  const terrain=v.group.getObjectByName('neighbourhood-terrain');
+  p.site.terraces=[{polygon:ring(0,0,5,5),height:1,blend:2}];
+  const edit=v.setStage(stage,{plan:p});fail=true;const reloading=v.reload();
+  if(refresh==='failed')assert.equal(await reloading,false);
+  paused=false;assert.equal(await reloading,refresh==='unchanged');
+  // Replacement data takes over the pending edit; its build carries the edit.
+  assert.equal(await edit,refresh==='failed');await waitWoods(v);
+  assert.notEqual(v.group.getObjectByName('neighbourhood-terrain'),terrain,'pending terrain edit completes');
+  assert.equal(v.metrics.full_lots+v.metrics.light_lots,16);assert.equal(v.metrics.plain_lots,0);
+ }finally{paused=false;v.dispose();delete globalThis.testBake;}
+});
+await check('failed first load notifies exactly once',async()=>{
+ let calls=0;const v=mount(null,{fetchData:async()=>{throw Error('offline');},onChange:()=>calls++});
+ try{assert.equal(await v.ready,false);assert.equal(calls,1);assert.equal(v.data,null);}finally{v.dispose();}
+});
+for(const mode of ['fails','arrives','dispose'])await check('automatic light retry is arrival driven '+mode,async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];
+ const clock=Date.now,timeout=globalThis.setTimeout;let now=clock(),retry,fetches=0,builds=0,changes=0;
+ Date.now=()=>now;globalThis.setTimeout=(fn,ms,...args)=>ms===30000?(retry=fn,987653):timeout(fn,ms,...args);
+ globalThis.observeHouseTypes=()=>builds++;
+ globalThis.testBake=async()=>{throw Error('probe full failure');};
+ const v=mount(d,{kit:input.kit,onChange(h){changes++;now=clock()+31000;h.setStage(stage);},fetchLightBytes:async url=>{
+  fetches++;if(fetches===1||mode==='fails')throw Error('probe missing');return readFileSync(url);
+ }});
+ try{
+  await v.ready;await waitWoods(v);assert.equal(builds,1);assert.equal(fetches,1);assert.equal(typeof retry,'function');
+  const before=changes,meshes=[...v.group.children];
+  if(mode==='dispose'){v.dispose();await new Promise(r=>timeout(r,40));assert.equal(fetches,1);return;}
+  now+=31000;retry();
+  for(let i=0;i<1000&&(fetches<2||(mode==='arrives'&&(v.metrics.lightErrors.length||v.metrics.light_lots!==1)));i++)await new Promise(r=>timeout(r,10));
+  assert.equal(fetches,2);
+  if(mode==='fails'){assert.equal(builds,1);assert.equal(changes,before);assert.ok(meshes.every(m=>v.group.children.includes(m)));}
+  else{assert.equal(builds,2);assert.equal(v.metrics.light_lots,1);}
+ }finally{v.dispose();Date.now=clock;globalThis.setTimeout=timeout;delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+await check('a late failure is part of the one automatic retry',async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:16},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ const timeout=globalThis.setTimeout,seen=new Map();let retry,arms=0;
+ globalThis.setTimeout=(fn,ms,...args)=>ms===30000?(arms++,retry=fn,987654):timeout(fn,ms,...args);
+ globalThis.testBake=async()=>{throw Error('light only');};
+ // The real clock stays put: the timer is early for every file.
+ const v=mount(d,{kit:input.kit,fetchLightBytes:async url=>{const id=String(url),n=(seen.get(id)||0)+1;seen.set(id,n);if(n===1){await new Promise(r=>timeout(r,seen.size*5));throw Error('first try');}return readFileSync(url);}});
+ try{
+  await v.ready;await waitWoods(v);assert.ok(seen.size>1);assert.equal(arms,1);retry();
+  for(let i=0;i<1000&&(v.metrics.lightErrors.length||v.metrics.light_lots!==16);i++)await new Promise(r=>timeout(r,10));
+  assert.deepEqual(v.metrics.lightErrors,[]);assert.equal(v.metrics.light_lots,16);
+  assert.ok([...seen.values()].every(n=>n===2),'each failed file is fetched once more');
+ }finally{v.dispose();globalThis.setTimeout=timeout;delete globalThis.testBake;}
+});
+await check('a house without a light file reserves only draws it can use',async()=>{
+ const garages=new Set();
+ for(const kit of libraryIds){
+  if(garages.size===2)break;
+  const d=fixture();d.mix=[{kit,weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];let baked=null;
+  globalThis.testBake=async plan=>{baked=plan;throw Error('invented bake failure');};
+  const v=mount(d,{kit:input.kit,fetchLightBytes:async()=>{throw Error('missing');}});
+  try{
+   await v.ready;await waitWoods(v);if(!baked)continue;
+   const b=baked.buildings[0],garage=(b.openings||[]).some(o=>o.kind==='garage');garages.add(garage);
+   const cladding=new Set([b.materials.siding,...b.levels.map(l=>l.materials?.cladding_split?.material),...b.walls.map(w=>w.cladding_split?.material),...(b.chimneys||[]).map(c=>c.material)].filter(Boolean).map(r=>r.id));
+   // Its shell stays (the bake failed), so every scene draw was counted.
+   assert.equal(v.metrics.plain_lots,1);
+   assert.equal(v.metrics.unfoldedDraws,v.counts().draws+cladding.size+1+4+Number(garage),kit+' garage='+garage);
+   assert.deepEqual(v.metrics.materialAliases,[]);assert.ok(v.counts().draws<=30);
+  }finally{v.dispose();delete globalThis.testBake;}
+ }
+ assert.equal(garages.size,2,'with and without a garage');
+});
+await check('same-stamp refresh adopts envelope during a current type build',async()=>{
+ let d=fixture(),paused=false,signal;d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];
+ const started=new Promise(r=>signal=r);let builds=0,loads=0;
+ globalThis.observeHouseTypes=()=>{builds++;paused=true;signal();};
+ const v=mount(null,{kit:input.kit,fetchData:async()=>d,isPaused:()=>paused,fetchLightBytes:async url=>{loads++;return readFileSync(url);}});
+ try{
+  await started;const meshes=[...v.group.children];d={...d,attempted_at:'refresh'};
+  assert.equal(await v.reload(),true);assert.equal(v.data,d);assert.ok(meshes.every(m=>v.group.children.includes(m)));
+  paused=false;await v.ready;await waitWoods(v);const before=loads;
+  assert.equal(await v.setStage(stage),true);assert.equal(builds,1);assert.equal(loads,before);
+ }finally{paused=false;v.dispose();delete globalThis.observeHouseTypes;}
+});
+for(const extra of ['cladding','new-slot'])await check('late full bake settles overflow '+extra,async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];
+ globalThis.testBake=async()=>{
+  const source={},slots={};
+  for(let i=0;i<31;i++){const key='injected'+i;source[key]=new THREE.BoxGeometry();slots[key]={slot:i===30&&extra==='new-slot'?'invented-slot':'cladding',id:key};}
+  return {source,slots,stats:{build_ms:0,extract_ms:0},dispose(){Object.values(source).forEach(g=>g.dispose());}};
+ };
+ const v=mount(d,{kit:input.kit});
+ try{await v.ready;await waitWoods(v);assert.equal(v.metrics.full_lots,1);assert.ok(v.metrics.materialAliases.length,'late finishes fold');
+  assert.ok(v.metrics.materialAliases.some(([key])=>JSON.parse(key)[0]==='cladding'));
+  if(extra==='new-slot')assert.ok(v.group.children.some(m=>m.userData.slot==='invented-slot'),'a new slot remains drawable');
+  else assert.ok(v.counts().draws<=30);
+ }finally{v.dispose();delete globalThis.testBake;}
+});
+for(const all of [false,true])await check('light files retry missing only after thirty seconds all='+all,async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=Array.from({length:16},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ const clock=Date.now;let now=clock();Date.now=()=>now;
+ const attempts=new Map();let firstId;
+ globalThis.testBake=async()=>{throw Error('light retry probe');};
+ const v=mount(d,{kit:input.kit,fetchLightBytes:async url=>{const id=url.pathname;firstId??=id;const n=(attempts.get(id)||0)+1;attempts.set(id,n);if(n===1&&(all||id===firstId))throw Error('temporary light outage');return readFileSync(url);}});
+ const settledWoods=async()=>{await waitWoods(v);await v.group.getObjectByName('neighbourhood-woods').userData.woodNearTrees?.ready;};
+ const sameMeshes=(before,message)=>{assert.equal(v.group.children.length,before.length,message);assert.ok(v.group.children.every((o,i)=>o===before[i]),message);};
+ try{
+  await v.ready;await settledWoods();assert.ok(v.metrics.lightErrors.length);
+  const before=new Map(attempts),meshes=[...v.group.children];
+  await v.reload();await v.setStage(stage);now+=29999;await v.reload();assert.deepEqual(attempts,before);sameMeshes(meshes,'back-off keeps the settled street');
+  // Even a real stage change cannot fetch a failed file during back-off.
+  await v.setStage({...stage,radius:449});assert.deepEqual(attempts,before);
+  now++;await v.setStage({...stage,radius:449});assert.deepEqual(attempts,before,'unchanged stage never retries');await v.reload();
+  for(let i=0;i<1000&&(v.metrics.lightErrors.length||v.metrics.full_lots+v.metrics.light_lots!==16);i++)await new Promise(r=>setTimeout(r,10));
+  assert.deepEqual(v.metrics.lightErrors,[]);assert.equal(v.metrics.full_lots+v.metrics.light_lots,16);assert.equal(v.metrics.plain_lots,0);
+  for(const [id,n]of attempts)assert.equal(n,all||id===firstId?2:1,'only missing files are fetched again');
+  await settledWoods();const recovered=new Map(attempts),good=[...v.group.children];now+=31000;await v.reload();await v.setStage({...stage,radius:449});assert.deepEqual(attempts,recovered);sameMeshes(good,'a healthy street stays intact');
+ }finally{v.dispose();Date.now=clock;delete globalThis.testBake;}
+});
+await check('forty traced lots: light first, twelve full, yards, reuse, failed files and Low',async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=Array.from({length:40},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ let bakes=0,loads=0,active=0,peak=0,shownFirst=null;const order=[],yards=new Set();
+ globalThis.observeBake=()=>{shownFirst??=v.metrics.light_lots;bakes++;order.push('full');};globalThis.observeLight=()=>order.push('light');globalThis.observeYard=o=>{if(o.fit)yards.add(o.record.id);};
+ const options={kit:input.kit,nearFt:500,fetchLightBytes:async url=>{loads++;peak=Math.max(peak,++active);await new Promise(r=>setTimeout(r,1));active--;return readFileSync(url);}};
+ const v=mount(d,options);
+ try{
+  assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);assert.deepEqual(v.metrics.lightErrors,[]);
+  assert.equal(v.metrics.full_lots,12);assert.equal(v.metrics.light_lots,28);assert.equal(v.metrics.plain_lots,0);assert.equal(v.metrics.budget_lots,0);assert.equal(bakes,12);assert.ok(peak<=6);
+  assert.equal(shownFirst,28,'every light house is on screen before the first full bake starts');
+  assert.ok(order.indexOf('full')>0);assert.ok(order.slice(order.indexOf('full')).every(x=>x==='full'));
+  for(let i=0;i<100&&yards.size<40;i++)await new Promise(r=>setTimeout(r,5));assert.equal(yards.size,40);
+  const oldLoads=loads;assert.equal(await v.reload(),true);assert.equal(loads,oldLoads);assert.equal(bakes,12);
+ }finally{v.dispose();delete globalThis.observeBake;delete globalThis.observeLight;delete globalThis.observeYard;}
+ const failed=mount(d,{...options,fetchLightBytes:async()=>{throw Error('missing light');}});
+ try{await failed.ready;assert.equal(failed.metrics.full_lots,12);assert.equal(failed.metrics.light_lots,0);assert.equal(failed.metrics.plain_lots,28);assert.ok(failed.metrics.lightErrors.length);}finally{failed.dispose();}
+ const low=mount(d,{...options,tier:'low',fetchLightBytes:async()=>{throw Error('Low must not fetch');}});
+ try{await low.ready;assert.equal(low.group.children.filter(o=>o.isBatchedMesh).length,0);assert.deepEqual(low.metrics.lightErrors,[]);}finally{low.dispose();}
+});
+for(const mode of ['over budget','throws'])await check('full bake falls back to light: '+mode,async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(60,-100,'gable',0,40,32)];
+ let calls=0,disposed=0;
+ globalThis.testBake=async()=>{calls++;if(mode==='throws')throw Error('invented bake failure');
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute([0,0,0,1,0,0,0,1,0],3));g.setIndex(Array(350001*3).fill(0));
+  return {source:{wall:g},slots:{wall:{slot:'cladding',id:'brick'}},stats:{},dispose(){disposed++;g.dispose();}};};
+ const v=mount(d,{kit:input.kit,nearFt:500});
+ try{assert.equal(await v.ready,true);assert.equal(v.metrics.full_lots,0);assert.equal(v.metrics.light_lots,2);assert.equal(v.metrics.plain_lots,0);
+  if(mode==='over budget'){assert.equal(calls,1);assert.equal(disposed,1);}else assert.match(v.metrics.error,/invented bake failure/);
+  assert.ok(v.metrics.houseTriangles<=350000);
+ }finally{v.dispose();delete globalThis.testBake;}
+});
+
+for(const fail of [false,true])await check('superseded partial street survives slow replacement fetch, fail='+fail,async()=>{
+ let d=fixture(),paused=false,signal,release,slow=false;
+ d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=Array.from({length:16},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ const swapped=new Promise(r=>signal=r),gate=new Promise(r=>release=r);
+ let v;v=mount(d,{kit:input.kit,nearFt:500,isPaused:()=>paused,
+  fetchData:async()=>{if(slow){await gate;if(fail)throw Error('replacement offline');}return d;},
+  onChange(h){if(h.metrics.light_lots&&!paused&&!slow){paused=true;signal();}}});
+ // At every yield a shell and a visible real instance are mutually exclusive.
+ globalThis.observeYield=()=>{if(!v?.group.parent)return;
+  const shells=new Set(v.group.children.flatMap(o=>o.userData.activeShells||[]));
+  const shown=new Set();for(const m of v.group.children.filter(o=>o.isBatchedMesh))for(const i of m.userData.instances)if(m.getVisibleAt(i.id))shown.add(i.house);
+  for(const id of new Set(v.group.children.flatMap(o=>o.userData.shellRanges?.map(r=>r.house)||[])))assert.notEqual(shells.has(id),shown.has(id),id+' has exactly one representation');
+ };
+ try{
+  await swapped;const old=v.group.children.filter(o=>o.isBatchedMesh);assert.ok(old.length);
+  const disposed=new Map(old.map(o=>[o,0]));for(const o of old)o.geometry.addEventListener('dispose',()=>disposed.set(o,disposed.get(o)+1));
+  const superseded=v.setStage({...stage,radius:stage.radius-1});
+  slow=true;const replacement=v.reload();await new Promise(r=>setTimeout(r,70));
+  assert.equal(await v.ready,false);for(const o of old){assert.ok(v.group.children.includes(o));assert.equal(disposed.get(o),0);}
+  globalThis.observeYield();paused=false;d={...d,stamp:'replacement'};release();
+  assert.equal(await replacement,!fail);await superseded;
+  for(const o of old)assert.equal(disposed.get(o),1,'the pending stage build retires the partial street even if reload fails');
+  if(fail){await waitWoods(v);assert.equal(v.metrics.full_lots+v.metrics.light_lots,16);assert.equal(v.metrics.plain_lots,0);}
+  v.dispose();for(const o of old)assert.equal(disposed.get(o),1);v.dispose();for(const o of old)assert.equal(disposed.get(o),1);
+ }finally{delete globalThis.observeYield;paused=false;release();v.dispose();}
+});
+
 await check('one failing yard preserves woods and other yards',async()=>{
  const d=fixture();d.houses.forEach(r=>r.shrubs=Array(8).fill([0,0,2]));globalThis.failYard=d.houses[0].id;
  const v=mount(d);try{await v.ready;for(let i=0;i<100&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.group.getObjectByName('neighbourhood-woods'));assert.ok(v.metrics.yardErrors.some(e=>e.id===globalThis.failYard&&e.message==='invented yard failure'));assert.ok(v.metrics.yardShrubs>0);}finally{delete globalThis.failYard;v.dispose();}
@@ -84,7 +297,7 @@ await check('woods arrival during kit adoption does not restart the active build
  const data=fixture();data.houses=[house(0,-100)];
  const v=mount(data,{kit:input.kit,acquireWoods:()=>({ready,release(){}}),onChange:handle=>{if(handle.group.getObjectByName('neighbourhood-woods'))arrivals++;handle.setStage(stage);}});
  globalThis.afterKitsLoaded=()=>resolveAtlas(testAtlas);
- try{assert.equal(await v.ready,true,'arrival must not cancel the original build');assert.ok(arrivals);assert.ok(v.group.children.some(o=>o.isBatchedMesh));}
+ try{assert.equal(await v.ready,true,'arrival must not cancel the original build');await waitWoods(v);assert.ok(arrivals);assert.ok(v.group.children.some(o=>o.isBatchedMesh));}
  finally{v.dispose();delete globalThis.afterKitsLoaded;}
 });
 // Combined revisions must adopt current ground, even when houses cannot be reused.
@@ -116,7 +329,7 @@ await check('failed atlas retries only after thirty seconds and releases once',a
  try{
   await v.ready;assert.equal(asks,1);assert.equal(releases,1);
   p.site.terraces=[{polygon:ring(0,0,5,5),height:1,blend:2}];await v.setStage(stage,{plan:p});assert.equal(asks,1);
-  now+=31000;await v.setStage(stage,{plan:p});assert.equal(asks,2);assert.ok(v.group.getObjectByName('neighbourhood-woods'));
+  now+=31000;await v.setStage(stage,{plan:p});assert.equal(asks,2);await waitWoods(v);
  }finally{v.dispose();Date.now=clock;}assert.equal(releases,2);
 });
 await check('hand woods preserve all non-woods meshes across reload',async()=>{
@@ -131,7 +344,7 @@ await check('hand woods preserve all non-woods meshes across reload',async()=>{
 });
 await check('ready mount, merged indexed houses, lighting flags, tags and disposal',async()=>{
  const v=mount();assert.equal(v.group.parent,null,'mount returns before fetch/build');
- assert.equal(await v.ready,true);assert.equal(v.group.parent,scene);assert.equal(v.group.children.length,6);
+ assert.equal(await v.ready,true);await waitWoods(v);assert.equal(v.group.parent,scene);assert.equal(v.group.children.length,6);
  const cards=v.group.getObjectByName('neighbourhood-woods');assert.ok(cards);assert.equal(cards.material.alphaTest,.45);assert.equal(cards.material.transparent,false);
  assert.equal(cards.material.userData.seasonFoliage,'card');assert.ok(cards.geometry.attributes.seasonLeaf);
  for(const value of cards.geometry.attributes.seasonLeaf.array)assert.ok(value>=0&&value<=1,'season leaf drop and hue both use 0..1');
@@ -173,7 +386,7 @@ await check('only an in-range real-time house lamp can light the neighbourhood t
 });
 await check('winter woods use real bare tiles and shared seasons; evergreens keep summer',async()=>{
  const {installSeasons,seasonState}=await import(pathToFileURL(input.root+'/static/twin/sky/seasons.js').href);
- const v=mount();await v.ready;const cards=v.group.getObjectByName('neighbourhood-woods'),seasons=installSeasons(scene);
+ const v=mount();await v.ready;await waitWoods(v);const cards=v.group.getObjectByName('neighbourhood-woods'),seasons=installSeasons(scene);
  seasons.update(seasonState(new Date('2026-01-15'),40));
  const shader={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};cards.material.onBeforeCompile(shader);
  assert.equal(shader.uniforms.seasonFoliage,seasons.uniforms.seasonFoliage);assert.equal(shader.uniforms.seasonFoliage.value.x,0);
@@ -227,7 +440,7 @@ await check('absent, rejected and invalid payloads leave the scene unchanged',as
  }
 });
 await check('low tier, debounced stage rebuild, cached terrain ownership and off-centre clipping',async()=>{
- const v=mount(fixture(),{tier:'low'});await v.ready;
+ const v=mount(fixture(),{tier:'low'});await v.ready;await waitWoods(v);
  const walls=v.group.getObjectByName('neighbourhood-house-wall:siding');assert.equal(walls.material.vertexColors,true);assert.equal(v.group.getObjectByName('neighbourhood-house-trim'),undefined);
  assert.ok(v.group.children.find(o=>o.isInstancedMesh).count<=1500);
  const old=v.group.children.slice(),terrain=old[0].geometry;let disposed=0,terrainDisposed=0;
@@ -242,7 +455,7 @@ await check('low tier, debounced stage rebuild, cached terrain ownership and off
  v.dispose();assert.equal(terrainDisposed,1);
 });
 await check('three grade edits retire terrain and roads but retain house and card objects',async()=>{
- const p=structuredClone(plan),v=mount(fixture(),{plan:p,edgeHeight:(x,y)=>groundAt(p,x,y)});await v.ready;
+ const p=structuredClone(plan),v=mount(fixture(),{plan:p,edgeHeight:(x,y)=>groundAt(p,x,y)});await v.ready;await waitWoods(v);
  const names=['house-wall:siding','house-roof:roof','house-trim','woods'],kept=names.map(n=>v.group.getObjectByName('neighbourhood-'+n));
  const surfaces=[],retired=new Set();let keptDisposals=0;
  for(const o of kept)o.geometry.addEventListener('dispose',()=>keptDisposals++);
@@ -385,7 +598,9 @@ await check('same stamp reload adopts refresh envelope without builders or dispo
  const v=mount(null,{fetchData:async()=>next,onChange:()=>changes++});
  try{
   await v.ready;
-  // Observe reload after the initial idle near-model work has settled too.
+  // Wait for card adoption before awaiting its near-model work.
+  for(let i=0;i<100&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,5));
+  assert.ok(v.group.getObjectByName('neighbourhood-woods'));
   await v.group.getObjectByName('neighbourhood-woods')?.userData.woodNearTrees?.ready;
   const old=v.group.children.slice(),tasks=idleTasks;let disposed=0;
   for(const o of old){o.geometry.addEventListener('dispose',()=>disposed++);o.material.addEventListener('dispose',()=>disposed++);}
@@ -398,14 +613,14 @@ await check('same stamp reload adopts refresh envelope without builders or dispo
 });
 await check('losing the lot clears an attached group and notifies readiness',async()=>{
  const p=structuredClone(plan);let attached=[];
- const v=mount(fixture(),{plan:p,onChange:h=>attached.push(!!h.group.parent)});await v.ready;
+ const v=mount(fixture(),{plan:p,onChange:h=>attached.push(!!h.group.parent)});await v.ready;await waitWoods(v);
  const old=v.group.children.slice();let retired=0;for(const o of old)o.geometry.addEventListener('dispose',()=>retired++);
  p.site.lot=[];assert.equal(await v.setStage(stage,{plan:p}),false);
  assert.ok(v.group.parent===null,'lot removal detaches the group');assert.equal(v.group.children.length,0);assert.equal(retired,old.length);assert.deepEqual(attached,[true,true,false]);v.dispose();
 });
 await check('stage callback resolves the final radius before the single ready build',async()=>{
  let builds=0;const v=mount(fixture(),{stage:{centre:[0,0],radius:150},stageFor:data=>({...stage,radius:Math.min(450,data.radius_ft)}),onChange:()=>builds++});
- await v.ready;assert.equal(builds,2);const p=v.group.children[0].geometry.attributes.position;
+ await v.ready;await waitWoods(v);assert.equal(builds,2);const p=v.group.children[0].geometry.attributes.position;
  assert.ok([...p.array].some((_,i)=>i%3===0&&Math.abs(p.array[i])>400),'first terrain has the final radius');v.dispose();
 });
 await check('roads in rectangle outside lot follow full yard grade and hardscape wins offset',async()=>{
@@ -426,7 +641,8 @@ await check('dense 500-house fixture stays inside both tier budgets',async()=>{
   const start=performance.now(),v=mount(d,{tier});assert.equal(await v.ready,true);const ms=performance.now()-start,n=v.counts();
   const meshes=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
   const houses={draws:meshes.length,triangles:meshes.reduce((n,o)=>n+o.geometry.index.count/3,0)};
-  const t=globalThis.houseTiming;
+  globalThis.observeYield?.();
+ const t=globalThis.houseTiming;
   console.log('VIEW_DENSE',tier,JSON.stringify({houses,whole:n,build_ms:ms,built_houses:t.houses,house_slices:t.slices.length,house_slice_max_ms:Math.max(...t.slices),house_max_atomic_ms:t.maxHouse,house_cpu_ms:t.slices.reduce((a,b)=>a+b,0),house_total_ms:t.total}));
   assert.ok(houses.draws<=12&&houses.triangles<=60000);
   assert.ok(n.draws<=(tier==='high'?25:15)&&n.triangles<=(tier==='high'?120000:50000));v.dispose();
@@ -702,7 +918,7 @@ await check('authored roof and siding reach the finish in batches and far shells
   globalThis.observeHouseTypes=(_,result)=>{
    for(const row of Object.values(result.assign))Object.assign(row.palette,{wall:finish,roof:finish});
   };
-  const v=mount(d,{kit:input.kit,nearFt:150,materialFor:(_,role)=>
+  const v=mount(d,{kit:input.kit,nearFt:150,fetchKitJson:async url=>{const data=JSON.parse(readFileSync(url,'utf8'));if(data.id&&libraryIds.includes(data.id))delete data.templates;return data;},materialFor:(_,role)=>
    ['siding','walls'].includes(role)?reference(wall,cladding):role==='roof'?reference(roof,roof_material):
     {material:new THREE.MeshStandardMaterial(),colour:null}});
   try{
@@ -715,7 +931,7 @@ await check('authored roof and siding reach the finish in batches and far shells
      const range=shell.userData.shellRanges.find(r=>r.house===d.houses[1].id);
      const vertex=shell.userData.shellIndices[range.start],colour=shell.geometry.attributes.color;
      const far=[colour.getX(vertex),colour.getY(vertex),colour.getZ(vertex)];
-     const batch=v.group.children.find(o=>o.isBatchedMesh&&o.userData.slot===slot);
+     const batch=v.group.children.find(o=>o.isBatchedMesh&&o.userData.slot===slot&&o.userData.instances.some(i=>i.house===d.houses[0].id));
      const instance=batch.userData.instances.find(i=>i.house===d.houses[0].id);
      const near=batch.getColorAt(instance.id,new THREE.Color()).toArray();
      for(const [values,expected] of [[far,attached?target:target.map(c=>Math.max(.6,c))],[near,target]])values.forEach((value,i)=>{
@@ -752,7 +968,7 @@ await check('batched library clones keep late maps, independent night glow, and 
  console.log('BATCH_TEXTURE_UNITS 9 (six library map samplers + matrices + indirect + colour)');
 });
 await check('kit failures retain shells; valid mix changes rebuild with one kit load',async()=>{
- const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];
+ const d=fixture();d.houses=[house(0,-100,'gable',0,62,72)];
  const failed=mount(d,{kit:input.kit,fetchKitJson:async()=>{throw Error('offline kits');}});assert.equal(await failed.ready,true);
  assert.match(failed.metrics.error,/offline kits/);assert.ok(!failed.group.children.some(o=>o.isBatchedMesh));assert.ok(failed.counts().triangles>0);failed.dispose();
  let calls=0,mapGets=0,payload={...d,mix:[{kit:'ranch',weight:1}]};
@@ -879,7 +1095,7 @@ await check('an unstretchable template leaves only its own house as a shell',asy
  }finally{v.dispose();}
 });
 await check('server mix preserves known weights and defaults only without valid entries',async()=>{
- const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];
+ const d=fixture();d.houses=[house(0,-100,'gable',0,62,52)];
  const known=[{kit:'ranch',weight:3},{kit:'dutch_colonial',weight:7}];
  let selected;globalThis.observeHouseTypes=(options,result)=>{selected={mix:options.mix,types:result.types};};
  try{for(const [supplied,expected]of [[[{kit:'future-kit',weight:100},...known],known],[[{kit:'future-kit',weight:1}],null],[[],null]]){
@@ -907,7 +1123,7 @@ await check('dense typed budgets measured at every candidate distance on high an
   return h;
  });
  const {houseTypes}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href);
- const {NEAR_FT,NEAR_MAX}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/view.js').href);
+ const {NEAR_FT,NEAR_MAX,FULL_MIN}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/view.js').href);
  const lotPlan={buildings:[],site:{lot:ring(-50,-75,100,150),grade_marks:[]}};
  const lotDistance=([x,y])=>Math.hypot(Math.max(-50-x,0,x-50),Math.max(-75-y,0,y-75));
  const templates='abcde'.split('').map(c=>JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/suburban_1990s_'+c+'.json')));
@@ -921,35 +1137,66 @@ await check('dense typed budgets measured at every candidate distance on high an
   const data=tier==='low'?{...candidate,houses:[...candidate.houses].sort((a,b)=>Math.hypot(...a.local.origin)-Math.hypot(...b.local.origin)).slice(0,180)}:candidate;
   if(variant==='all25'){assert.equal(data.mix.length,25);assert.ok(data.mix.every(e=>e.weight===1));}
   let selected;globalThis.observeHouseTypes=(options,result)=>selected=result;
-  const v=mount(data,{plan:lotPlan,tier,kit:input.kit});assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);
+  const actualFull=new Set(),seenTwins=new Set();let previousFull=0,peak=0;
+  const v=mount(data,{plan:lotPlan,tier,kit:input.kit,onChange(h){
+   peak=Math.max(peak,h.counts().draws);
+   const ids=new Set(h.group.children.filter(o=>o.isBatchedMesh).flatMap(o=>o.userData.instances.map(i=>i.house)));
+   if(h.metrics.full_lots>previousFull)for(const id of ids)if(!seenTwins.has(id))actualFull.add(id);
+   previousFull=h.metrics.full_lots||0;for(const id of ids)seenTwins.add(id);
+  }});assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);
   delete globalThis.observeHouseTypes;
+  await waitWoods(v);
   const typed=v.group.children.filter(o=>o.isBatchedMesh),twins=new Set(typed.flatMap(o=>o.userData.instances.map(i=>i.house)));
   const houses=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
-  const row={variant,tier,nearCount:twins.size,template_lots:v.metrics.template_lots,fallback_lots:v.metrics.fallback_lots,houseTriangles:houses.reduce((n,o)=>n+(o.isBatchedMesh?o.userData.triangles:Math.min(o.geometry.drawRange.count,o.geometry.index.count)/3),0),houseDraws:houses.filter(o=>o.isBatchedMesh||o.geometry.drawRange.count>0).length,...v.counts()};
+  const row={variant,tier,peak,aliases:v.metrics.materialAliases,unfolded:v.metrics.unfoldedDraws,longestStepMs:v.metrics.longestStepMs,budgetLongestStepMs:v.metrics.budgetLongestStepMs,nearCount:twins.size,template_lots:v.metrics.template_lots,fallback_lots:v.metrics.fallback_lots,houseTriangles:houses.reduce((n,o)=>n+(o.isBatchedMesh?o.userData.triangles:Math.min(o.geometry.drawRange.count,o.geometry.index.count)/3),0),houseDraws:houses.filter(o=>o.isBatchedMesh||o.geometry.drawRange.count>0).length,...v.counts()};
   row.nearTemplateCount=[...twins].filter(id=>selected.types.find(t=>t.id===selected.assign[id].type).spec.template).length;
   row.nearFallbackCount=twins.size-row.nearTemplateCount;
+  const plain=[...new Set(houses.flatMap(o=>o.userData.activeShells||[]))];
+  Object.assign(row,{full:v.metrics.full_lots,light:v.metrics.light_lots,plain:v.metrics.plain_lots,budget_lots:v.metrics.budget_lots,
+   plainStarts:tier==='high'&&plain.length?Math.min(...plain.map(id=>lotDistance(selected.assign[id].position))):null});
   console.log('LOT_DENSE_BUDGET '+JSON.stringify(row));
   if(variant==='suburban'&&tier==='high'){
-   // Ranch has no templates, so fallback lots still exist. Oversized suburban
-   // footprints now take clamped plans instead of the old volume fallback.
-   assert.ok(row.template_lots>0&&row.fallback_lots>0);
+   // Lots can now borrow a fitting trace instead of taking a volume.
+   assert.equal(row.template_lots,Object.keys(selected.assign).length);assert.equal(row.fallback_lots,0);
    assert.ok(row.template_lots>271,'clamped suburban lots increase template coverage');
    assert.equal(row.template_lots+row.fallback_lots,Object.keys(selected.assign).length);
   }
+  // Revision 9 budgets the entire High neighbourhood at 30 draws, including
+  // streets whose formerly plain lots now have light houses.
   // Volume streets keep their measured caps. Template foundation/porch materials
   // add High draws; template outlines in shells add Low triangles. The template
   // street uses the design budget: High 450k/30, Low 80k/15.
-  if(variant!=='suburban')assert.ok(row.draws<=(tier==='high'?22:8),'dense all-kit street retains its draw budget');
+  if(variant!=='suburban')assert.ok(row.draws<=(tier==='high'?30:8),'dense all-kit street retains its draw budget');
   if(tier==='high'){
    const candidates=[...new Set(houses.flatMap(o=>o.userData.shellRanges?.map(r=>r.house)||[]))]
     .map(id=>mixed.houses.find(h=>h.id===id)).filter(h=>lotDistance(h.local.origin)<=NEAR_FT)
     .sort((a,b)=>lotDistance(a.local.origin)-lotDistance(b.local.origin)||a.id.localeCompare(b.id));
-   assert.ok(candidates.length>NEAR_MAX,'fixture exercises the cap');assert.equal(twins.size,NEAR_MAX);
-   assert.deepEqual([...twins].sort(),candidates.slice(0,NEAR_MAX).map(h=>h.id).sort(),'closest lot-edge candidates win');
-   assert.ok(row.houseTriangles<=350000&&row.houseDraws<=22&&row.triangles<=450000&&row.draws<=30);
+   const fullTwins=new Set(typed.flatMap(o=>o.userData.instances.filter(i=>i.type.startsWith('own:')).map(i=>i.house)));
+   assert.ok(candidates.length>NEAR_MAX,'fixture exercises the full-bake cap');assert.equal(fullTwins.size,NEAR_MAX);
+   assert.equal(twins.size,v.metrics.full_lots+v.metrics.light_lots);
+   assert.ok(v.metrics.budget_lots>0);assert.equal(v.metrics.full_lots,FULL_MIN,'full bakes give way before traced houses');
+   assert.ok(row.plainStarts>150,'plain shells start far out');assert.equal(plain.length,v.metrics.plain_lots);
+   assert.equal(v.metrics.houseTriangles,row.houseTriangles);
+   const light=[...twins].filter(id=>!fullTwins.has(id));
+   assert.ok(Math.min(...plain.map(id=>lotDistance(selected.assign[id].position)))>=Math.max(...light.map(id=>lotDistance(selected.assign[id].position))));
+   assert.deepEqual([...fullTwins].sort(),candidates.slice(0,NEAR_MAX).map(h=>h.id).sort(),'closest lot-edge candidates win');
+   assert.equal(actualFull.size,v.metrics.full_lots);
+   assert.deepEqual([...actualFull].sort(),candidates.slice(0,actualFull.size).map(h=>h.id).sort(),'actual full houses remain nearest');
+   if(variant==='default'){
+    // The full reserve and light frontier must not depend on input order or
+    // actual full bake sizes; the frontier is selected before those bakes.
+    globalThis.testBake=async()=>{throw Error('determinism probe');};
+    const reversed=mount({...data,houses:[...data.houses].reverse()},{plan:lotPlan,tier,kit:input.kit});
+    try{await reversed.ready;
+     const reversedPlain=[...new Set(reversed.group.children.flatMap(o=>o.userData.activeShells||[]))];
+     assert.deepEqual(reversedPlain.sort(),[...plain].sort());assert.equal(reversed.metrics.budget_lots,v.metrics.budget_lots);
+    }finally{reversed.dispose();delete globalThis.testBake;}
+   }
+   assert.ok(row.houseTriangles<=350000&&row.houseDraws<=30&&row.triangles<=450000&&row.draws<=30);
   }else{
    assert.equal(twins.size,0);assert.ok(row.triangles<=(variant==='suburban'?80000:50000)&&row.draws<=15);
    const shells=mount(data,{plan:lotPlan,tier});assert.equal(await shells.ready,true);
+   for(let i=0;i<1000&&!shells.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,5));
    assert.deepEqual(v.counts(),shells.counts());shells.dispose();
   }
   v.dispose();
@@ -962,7 +1209,7 @@ await check('dense typed budgets measured at every candidate distance on high an
    assert.ok(near.some(h=>h.outline.length===6));assert.ok(near.some(h=>h.outline.length===4&&h.outline[1][0]-h.outline[0][0]>=30&&h.outline[2][1]-h.outline[1][1]>=26));
    assert.ok(near.some(h=>h.storeys===1.5)&&near.some(h=>h.storeys===2));
   }
-  const v=mount(data,{tier,kit:input.kit,nearFt});assert.equal(await v.ready,true);const n=v.counts();
+  const v=mount(data,{tier,kit:input.kit,nearFt});assert.equal(await v.ready,true);await waitWoods(v);const n=v.counts();
   const typed=v.group.children.filter(o=>o.isBatchedMesh),twins=new Set(typed.flatMap(o=>o.userData.instances.map(i=>i.house)));
   const houses=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-'));
   const triangles=houses.reduce((n,o)=>n+(o.isBatchedMesh?o.userData.triangles:Math.min(o.geometry.drawRange.count,o.geometry.index.count)/3),0);
@@ -976,7 +1223,7 @@ await check('dense typed budgets measured at every candidate distance on high an
  }
  assert.equal(NEAR_FT,100,'lot-edge reach stays 100 ft; NEAR_MAX now bounds density');
  console.log('CHOSEN_NEAR_FT '+NEAR_FT);
- for(const fixture of ['small','mixed']){const chosen=results.find(r=>r.fixture===fixture&&r.tier==='high'&&r.nearFt===NEAR_FT);assert.ok(chosen.houseTriangles<350000&&chosen.totalTriangles<450000&&chosen.draws<30);assert.equal(chosen.twinHouses,NEAR_MAX);}
+ for(const fixture of ['small','mixed']){const chosen=results.find(r=>r.fixture===fixture&&r.tier==='high'&&r.nearFt===NEAR_FT);assert.ok(chosen.houseTriangles<350000&&chosen.totalTriangles<450000&&chosen.draws<=30);assert.equal(chosen.full_lots,chosen.budget_lots?FULL_MIN:NEAR_MAX);}
 });
 
 await check('near woods mount after cards, keep house counts separate, and dispose on rebuild; planting alone waits',async()=>{
@@ -984,7 +1231,7 @@ await check('near woods mount after cards, keep house counts separate, and dispo
  const v=mount(fixture(),{getWoodContext:()=>({latitude:41,plants}),buildNearTree:async look=>{
   calls++;return {triangles:12,parts:[{geometry:new THREE.BoxGeometry(),material:new THREE.MeshStandardMaterial({name:look.id})}]};
  }});
- await v.ready;
+ await v.ready;await waitWoods(v);
  let card=v.group.getObjectByName('neighbourhood-woods');await card.userData.woodNearTrees.ready;
  const controller=card.userData.woodNearTrees;assert.ok(calls>0&&calls<=3);assert.ok(controller.candidates.length<=24);
  const houses=v.group.children.filter(o=>o.name.startsWith('neighbourhood-house-')),houseCount=houses.length;
@@ -996,7 +1243,7 @@ await check('near woods mount after cards, keep house counts separate, and dispo
  for(const mesh of controller.meshes){mesh.geometry.addEventListener('dispose',()=>geos++);mesh.material.addEventListener('dispose',()=>mats++);mesh.addEventListener('dispose',()=>instances++);}
  plants=Array.from({length:3},()=>({base:'Pine Large',kind:'tree'}));
  assert.equal(await v.setStage(stage,{plan:structuredClone(plan)}),true);assert.equal(v.group.getObjectByName('neighbourhood-woods'),card);assert.equal(geos,0);
- assert.equal(await v.setStage({...stage,radius:440}),true);const next=v.group.getObjectByName('neighbourhood-woods');assert.notEqual(next,card);
+ assert.equal(await v.setStage({...stage,radius:440}),true);await waitWoods(v);const next=v.group.getObjectByName('neighbourhood-woods');assert.notEqual(next,card);
  assert.equal(geos,count);assert.equal(mats,count);assert.equal(instances,count);assert.equal(card.parent,null);
  await next.userData.woodNearTrees.ready;v.dispose();assert.equal(next.userData.woodNearTrees.meshes.length,0);assert.equal(v.group.children.length,0);
 });
@@ -1072,7 +1319,7 @@ await check('unattended atlas failure retries once with the clock, preserving gr
  const v=mount(fixture(),{isPaused:()=>paused,acquireWoods:()=>({ready:Promise.resolve(++asks===1?null:testAtlas),error:asks===1?'bad':null,release(){}})});
  try{await v.ready;await new Promise(r=>timeout(r,30));const ground=v.group.getObjectByName('neighbourhood-terrain');
  assert.equal(typeof retry,'function');paused=true;now+=30000;retry();await new Promise(r=>timeout(r,70));assert.equal(asks,1);
- paused=false;for(let i=0;i<500&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>timeout(r,10));assert.equal(asks,2);assert.ok(v.group.getObjectByName('neighbourhood-woods'));assert.equal(v.group.getObjectByName('neighbourhood-terrain'),ground);
+ paused=false;for(let i=0;i<500&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>timeout(r,10));assert.equal(asks,2);await waitWoods(v);assert.equal(v.group.getObjectByName('neighbourhood-terrain'),ground);
  }finally{v.dispose();Date.now=clock;globalThis.setTimeout=timeout;}
 });
 
@@ -1157,7 +1404,7 @@ for(const mode of ['typed','reuse woods edit','kits fail and retry','atlas held 
 });
 await check('failed atlas clears its deadline when map disappears and returns within thirty seconds',async()=>{
  let d=fixture(),asks=0;const v=mount(d,{fetchData:async()=>d,acquireWoods:()=>({ready:Promise.resolve(++asks===1?null:testAtlas),error:'offline',release(){}})});
- try{await v.ready;await new Promise(r=>setTimeout(r,20));d={status:'none'};await v.reload();d=fixture();await v.reload();for(let i=0;i<500&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,10));assert.equal(asks,2);assert.ok(v.group.getObjectByName('neighbourhood-woods'));}finally{v.dispose();}
+ try{await v.ready;await new Promise(r=>setTimeout(r,20));d={status:'none'};await v.reload();d=fixture();await v.reload();for(let i=0;i<500&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,10));assert.equal(asks,2);await waitWoods(v);}finally{v.dispose();}
 });
 console.log(`${passed}/${passed+failed} passed`);if(failed)process.exit(1);
 """
@@ -1176,6 +1423,18 @@ if __name__ == '__main__':
             # The shared tint limit divides by every channel; a zero would black out the others.
             assert all(int(entry['mean_color'][i:i + 2], 16) for i in (1, 3, 5)), material_id
     kit['manifest'] = {key: {**value, 'files': {}} for key, value in manifest.items()}
-    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'kit': kit}, timeout=900)
+    # Stream this long lifecycle driver so a timeout retains its last check.
+    import subprocess
+    captured_run = subprocess.run
+    def stream_node(command, **options):
+        options['capture_output'] = False
+        result = captured_run(command, **options)
+        result.stdout = result.stderr = ''
+        return result
+    subprocess.run = stream_node
+    try:
+        code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'kit': kit}, timeout=1500)
+    finally:
+        subprocess.run = captured_run
     print(out)
     sys.exit(1 if code is None else code)

@@ -100,7 +100,7 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
     rows.replaceChildren();add.replaceChildren();
     const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Choose…';add.append(placeholder);
     for(const [id,kit] of kits)if(!editing.some(row=>row.kit===id)){
-      const option=document.createElement('option');option.value=id;option.textContent=kit.name;add.append(option);
+      const option=document.createElement('option');option.value=id;option.textContent=kit.name+(!kit.templates?.length?" \u00b7 No houses yet, borrows from other styles":"");add.append(option);
     }
     add.value='';
     for(const entry of editing){
@@ -108,7 +108,7 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
       image.src=kitThumbnail(entry.kit);image.alt='';image.width=64;image.height=48;
       image.addEventListener('error',()=>{image.hidden=true;},{once:true});
       const label=document.createElement('label'),name=document.createElement('span'),unit=document.createElement('span');
-      name.textContent=`${kit?.name||entry.kit} (${kit?.source?.era||''})`;unit.textContent='%';
+      name.textContent=`${kit?.name||entry.kit} (${kit?.source?.era||''})`+(!kit?.templates?.length?' \u00b7 No houses yet, borrows from other styles':'');unit.textContent='%';
       const percent=document.createElement('input');percent.type='number';percent.min='1';percent.max='100';percent.step='1';percent.value=String(entry.weight);
       percent.addEventListener('input',()=>{entry.weight=Number(percent.value);});label.append(name,percent,unit);
       const remove=document.createElement('button');remove.type='button';remove.textContent='Remove';

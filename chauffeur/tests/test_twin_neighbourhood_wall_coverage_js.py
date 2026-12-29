@@ -478,13 +478,43 @@ async function streetWallRays(type, kitId, label, caseId) {
      const start=h.object.userData.faceStarts[h.faceIndex];
      return h.object.geometry.userData.partRanges.find(r=>start>=r.start&&start<r.start+r.count)?.kind;
     };
-    const hit=kind==='band'?hits.find(h=>['wall_skin','storey_rim'].includes(part(h))):
+    let hit=kind==='band'?hits.find(h=>['wall_skin','storey_rim'].includes(part(h))):
      kind==='wall'?hits.find(h=>part(h)==='wall_skin'):hits.find(h=>
       (part(h)==='wall_skin'&&h.distance>=(start-half-.17)*ft)||h.object.geometry.userData.slot.slot==='roof');
     counts[kind]++;
     if(kind==='gable'&&!level.half)counts.fullStoreyGable++;
     if(hit)return;
-    counts['missed'+kind[0].toUpperCase()+kind.slice(1)]++;
+    // A short facade ray can start inside a perpendicular wall's mitred
+    // solid. Internal panel ends used to give that ray an accidental hit.
+    // Retry only a failed wall probe, from beyond the enclosing solid, with
+    // its original centreline endpoint and all other probes unchanged.
+    if(kind==='wall'){
+     const original=origin.clone();let distance=start;
+     for(let attempt=0;attempt<body.walls.length;attempt++){
+      const point=[origin.x/ft,-origin.z/ft];
+      const enclosing=body.walls.find(v=>{
+       if(v===w||!v.footprint||v.state==='ghost'||v.kind==='separator'||!contains(v.footprint,point))return false;
+       const l=body.levels.find(l=>l.id===v.level),len=wallLength(v);if(!l||!len)return false;
+       const along=((point[0]-v.from[0])*(v.to[0]-v.from[0])+(point[1]-v.from[1])*(v.to[1]-v.from[1]))/len;
+       const floor=wallFloorProfile(body,v),bottom=l.elevation+floor.bottom(Math.max(0,Math.min(len,along)));
+       const roof=R.heightAt(bearingRoofs,...point),top=Math.min(l.elevation+(v.height??l.ceiling),roof??Infinity);
+       if(z<=bottom+.01||z>=top-.01)return false;
+       return !body.openings.some(o=>{if(o.wall!==v.id||Math.abs(along-o.at)>=o.width/2)return false;
+        const f=openingFloor(body,v,o.at);return z>=l.elevation+o.sill+f.offset-f.step_down_ft&&z<=l.elevation+o.head+f.offset;});
+      });
+      if(!enclosing)break;
+      const extra=Math.max(...enclosing.footprint.map(p=>(p[0]-point[0])*normal[0]+(p[1]-point[1])*normal[1]))+.03;
+      origin.addScaledVector(outward,extra*ft);distance+=extra;
+     }
+     if(distance>start){
+      const retry=new THREE.Raycaster(origin,outward.clone().negate(),0,(distance+.02)*ft)
+       .intersectObjects(meshes.at(origin.y),false);
+      hit=retry.find(h=>part(h)==='wall_skin');
+      console.log('ENCLOSED_WALL_PROBE '+JSON.stringify({caseId,wall:w.id,z,from:original.toArray().map(v=>v/ft),to:origin.toArray().map(v=>v/ft),hit:!!hit}));
+      if(hit)return;
+     }
+    }
+    counts['missed' +kind[0].toUpperCase()+kind.slice(1)]++;
     misses.push({wall:w.id,kind,section,along:+along.toFixed(3),point:[x,y,z].map(v=>+v.toFixed(3)),
       first:hits[0]&&[part(hits[0]),+(start-hits[0].distance/ft).toFixed(3)]});
    };
@@ -668,12 +698,19 @@ const cases=[];
 const add=(type,kitId,label)=>cases.push({type,kitId,label,caseId:label});
 const outline=[[-26,-18],[26,-18],[26,0],[0,0],[0,18],[-26,18]];
 for(const [kitId,kit] of kits) {
- const templates=kitTemplates.get(kitId)||[],selected=demoTypes(kitId);
- // Keep procedural probes for these kits alongside their traced templates.
- const keepProcedural=['split_level','raised_ranch','mid_century','colonial','ranch','shingle_cottage','cape_cod','dutch_colonial','bungalow','tudor_revival','foursquare','farmhouse'].includes(kitId);
- const procedural=keepProcedural?demoTypes(kitId,new Map()).types:selected.types.filter(t=>!t.spec.template);
- const fitted=selected.types.filter(t=>t.spec.template);
- assert.deepEqual([templates.length,procedural.length,fitted.length],expectedCoverage[kitId],kitId+' wall gate coverage');
+ const templates=kitTemplates.get(kitId)||[],selected=demoTypes(kitId,new Map());
+ // Exercise this kit's procedural geometry and only its own fitted plans;
+ // cross-style borrowing and shrinking add no new wall geometry cases.
+ const procedural=selected.types.filter(t=>!t.spec.template);
+ const fittedSelection=demoTypes(kitId,new Map([[kitId,templates]]));
+ const fitted=fittedSelection.types.filter(t=>t.spec.template&&!fittedSelection.assign[t.record.id]?.shrunk);
+ // A previously fitted subject may now be represented by the same narrowed
+ // plan. Retain enough of those subjects to preserve the main roster too.
+ for(const type of fittedSelection.types.filter(t=>t.spec.template&&fittedSelection.assign[t.record.id]?.shrunk))
+  if(fitted.length<expectedCoverage[kitId][2])fitted.push(type);
+ const counts=[templates.length,procedural.length,fitted.length];
+ assert.ok(counts.every((n,i)=>n>=expectedCoverage[kitId][i]),kitId+' retains every procedural/fitted case');
+ console.log('WALL_COVERAGE '+JSON.stringify({kitId,counts}));
  const representative=regressionTypes[kitId]?procedural.find(t=>t.id===regressionTypes[kitId]):procedural[0];
  assert.ok(representative,kitId+' default procedural representative');
  const extraProcedural=[];
@@ -695,7 +732,7 @@ for(const [kitId,kit] of kits) {
    add(type,kitId,label);
   }
  }
- const fullTypes=keepProcedural?[...procedural,...fitted]:selected.types;
+ const fullTypes=[...procedural,...fitted];
  for(const type of input.full?fullTypes:[representative,...extraProcedural,...fitted]) {
   const label=type.spec.template?type.spec.template+' demo '+type.record.id+' delta '+JSON.stringify(type.spec.delta)
     :kitId+' '+type.id;
@@ -721,8 +758,9 @@ for(const [kitId,kit] of kits) {
  }
 }
 
-// Transitional adds six authored fits, one fitted demo, and five procedural probes:225+12 (full566+26).
-assert.equal(cases.length,input.full?592:237,'wall probe case count');
+// The full roster restores seven procedural subjects previously displaced by
+// fitted plans. Default keeps all 237 cases; full grows from 592 to 599.
+assert.equal(cases.length,input.full?599:237,'wall probe case count');
 console.log('STREET_WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
 for(const [i,{type,kitId,label,caseId}] of cases.entries()) {
  if(i%input.shards!==input.shard)continue;
@@ -740,8 +778,23 @@ def main():
     code, rows = run_wall_shards(DRIVER, dict(root=ROOT.as_posix(), kit=template_kit(),
                                  demo=neighbourhood_demo('plan'), demoPlan=demo_plan(), full=args.full),
                                  'STREET_WALL_CASES ', 'STREET_WALL_RAYS ', 1800 if args.full else 900, count=6)
+    # Keep the historical aggregate pins on their original subjects, and
+    # verify the newly restored full-only procedural cases separately.
+    if args.full:
+        added_ids = {'craftsman type:demo-neighbour-2',
+                     'suburban_garage own:demo-neighbour-16',
+                     'suburban_garage own:demo-neighbour-3',
+                     'suburban_garage type:demo-neighbour-2',
+                     'neo_traditional type:demo-neighbour-2',
+                     'suburban_1990s type:demo-neighbour-2'}
+        added = [row for row in rows if row['caseId'] in added_ids]
+        assert {row['caseId'] for row in added} == added_ids
+        assert all(row[key] == 0 for row in added for key in
+                   ('missedWall', 'missedGable', 'missedBand'))
+        print('RESTORED_PROCEDURAL_WALL_CONTRIBUTION', added)
+        rows = [row for row in rows if row['caseId'] not in added_ids]
     transitional = [row for row in rows if row['kitId'] == 'transitional']
-    assert len(transitional) == (26 if args.full else 12), 'Transitional contribution in full/default run'
+    assert len(transitional) == (27 if args.full else 12), 'Transitional contribution in full/default run'
     print('TRANSITIONAL_WALL_CONTRIBUTION', transitional)
     assert all(row[key] == 0 for row in transitional for key in ('missedWall', 'missedGable', 'missedBand'))
     rows = [row for row in rows if row['kitId'] != 'transitional']
@@ -761,7 +814,7 @@ def main():
     print('TUDOR_WALL_CONTRIBUTION', tudor_rows)
     assert tuple(sum(row[key] for row in tudor_rows) for key in
                  ('wall', 'gable', 'fullStoreyGable', 'band')) == (819, 849, 849, 0)
-    assert sum(row['lap']['wall_skin'] for row in tudor_rows) == 6348
+    assert sum(row['lap']['wall_skin'] for row in tudor_rows) == 2238
     assert all(row[key] == 0 for row in tudor_rows for key in
                ('missedWall', 'missedGable', 'missedBand', 'cornerRays', 'roofRays',
                 'sharedRakes', 'rims', 'rimDrops', 'exposedRays'))
@@ -880,7 +933,8 @@ def main():
     # Bungalow adds 5,826 lap-wall and 96 lap-rim triangles over its three fits.
     # Hand-authored bungalow side/upper units: +18 wall, +180 gable rays,
     # and -304 lap-wall triangles across the same three traced fits.
-    expected = (6057, 0, 197081, 5274)
+    # Interior panel ends are no longer generated; all ray counts are unchanged.
+    expected = (6057, 0, 78490, 5274)
     assert extra_totals == expected, f'corner, roof joint, lap wall, lap rim: {extra_totals} != {expected}'
     return code
 

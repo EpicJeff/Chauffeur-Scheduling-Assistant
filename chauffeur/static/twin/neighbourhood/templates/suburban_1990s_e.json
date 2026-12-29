@@ -1615,8 +1615,8 @@
             "kind": "window",
             "at": 6,
             "width": 2.5,
-            "sill": 5,
-            "head": 8,
+            "sill": 4.3,
+            "head": 7.3,
             "split": "double_hung",
             "wall": "upper-w0"
           },
@@ -1625,8 +1625,8 @@
             "kind": "window",
             "at": 9.5,
             "width": 2.5,
-            "sill": 5,
-            "head": 8,
+            "sill": 4.3,
+            "head": 7.3,
             "split": "double_hung",
             "wall": "upper-w0"
           },
@@ -1708,8 +1708,8 @@
           {
             "kind": "window",
             "width": 2.5,
-            "sill": 5,
-            "head": 8,
+            "sill": 4.3,
+            "head": 7.3,
             "split": "double_hung",
             "at": 9.0,
             "id": "derived-upper-w3-1",
@@ -1719,8 +1719,8 @@
           {
             "kind": "window",
             "width": 2.5,
-            "sill": 5,
-            "head": 8,
+            "sill": 4.3,
+            "head": 7.3,
             "split": "double_hung",
             "at": 7.0,
             "id": "derived-upper-w9-1",

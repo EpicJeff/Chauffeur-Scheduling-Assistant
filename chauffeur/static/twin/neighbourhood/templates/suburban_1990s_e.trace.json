@@ -702,8 +702,8 @@
         "kind": "window",
         "at": 6,
         "width": 2.5,
-        "sill": 5,
-        "head": 8,
+        "sill": 4.3,
+        "head": 7.3,
         "split": "double_hung"
       },
       {
@@ -711,8 +711,8 @@
         "kind": "window",
         "at": 9.5,
         "width": 2.5,
-        "sill": 5,
-        "head": 8,
+        "sill": 4.3,
+        "head": 7.3,
         "split": "double_hung"
       },
       {
@@ -801,8 +801,8 @@
       {
         "kind": "window",
         "width": 2.5,
-        "sill": 5,
-        "head": 8,
+        "sill": 4.3,
+        "head": 7.3,
         "split": "double_hung",
         "at": 9.0,
         "id": "derived-upper-w3-1",
@@ -813,8 +813,8 @@
       {
         "kind": "window",
         "width": 2.5,
-        "sill": 5,
-        "head": 8,
+        "sill": 4.3,
+        "head": 7.3,
         "split": "double_hung",
         "at": 7.0,
         "id": "derived-upper-w9-1",
@@ -1061,6 +1061,7 @@
   ],
   "fixtures": [],
   "estimates": [
+    "Upper small windows have sill 4.3 ft and head 7.3 ft so their casing stays below the 8 ft wall plate and roof.",
     "OSM skew up to0.8 ft regularized to orthogonal runs while retaining shallow left bump and stepped rear. Entry wall y6 is behind portico eave, garage facey4.5, living fronty0. Garage x32.6..44.6 leaves8 ft for entry/portico.",
     "Ground floor +1 ft follows the source estimate; garage floor offset -1 keeps garage at grade. Portico floor is at grade (floor=-1 relative to base). No approach stairs are visible, so none is invented.",
     "Upper front wall y7, with 14 ft gable x22.6..36.6 with its front roof edge at y4.5 through a 2.5 ft eave, wall y7; the upper garage-left overhang is photo-estimated. Main side gable uses adjacent rectangular runs following rear jogs; narrow side bump uses a short shed. Upper gable projection stops with its supporting walls at y22; the rightmost side-gable strip follows the right rear step to y40.",
