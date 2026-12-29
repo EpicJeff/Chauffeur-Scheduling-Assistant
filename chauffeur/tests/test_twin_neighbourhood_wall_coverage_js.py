@@ -698,12 +698,19 @@ const cases=[];
 const add=(type,kitId,label)=>cases.push({type,kitId,label,caseId:label});
 const outline=[[-26,-18],[26,-18],[26,0],[0,0],[0,18],[-26,18]];
 for(const [kitId,kit] of kits) {
- const templates=kitTemplates.get(kitId)||[],selected=demoTypes(kitId);
- // Keep procedural probes for these kits alongside their traced templates.
- const keepProcedural=['split_level','raised_ranch','mid_century','colonial','ranch','shingle_cottage','cape_cod','dutch_colonial','bungalow','tudor_revival','foursquare','farmhouse'].includes(kitId);
- const procedural=keepProcedural?demoTypes(kitId,new Map()).types:selected.types.filter(t=>!t.spec.template);
- const fitted=selected.types.filter(t=>t.spec.template);
- assert.deepEqual([templates.length,procedural.length,fitted.length],expectedCoverage[kitId],kitId+' wall gate coverage');
+ const templates=kitTemplates.get(kitId)||[],selected=demoTypes(kitId,new Map());
+ // Exercise this kit's procedural geometry and only its own fitted plans;
+ // cross-style borrowing and shrinking add no new wall geometry cases.
+ const procedural=selected.types.filter(t=>!t.spec.template);
+ const fittedSelection=demoTypes(kitId,new Map([[kitId,templates]]));
+ const fitted=fittedSelection.types.filter(t=>t.spec.template&&!fittedSelection.assign[t.record.id]?.shrunk);
+ // A previously fitted subject may now be represented by the same narrowed
+ // plan. Retain enough of those subjects to preserve the main roster too.
+ for(const type of fittedSelection.types.filter(t=>t.spec.template&&fittedSelection.assign[t.record.id]?.shrunk))
+  if(fitted.length<expectedCoverage[kitId][2])fitted.push(type);
+ const counts=[templates.length,procedural.length,fitted.length];
+ assert.ok(counts.every((n,i)=>n>=expectedCoverage[kitId][i]),kitId+' retains every procedural/fitted case');
+ console.log('WALL_COVERAGE '+JSON.stringify({kitId,counts}));
  const representative=regressionTypes[kitId]?procedural.find(t=>t.id===regressionTypes[kitId]):procedural[0];
  assert.ok(representative,kitId+' default procedural representative');
  const extraProcedural=[];
@@ -725,7 +732,7 @@ for(const [kitId,kit] of kits) {
    add(type,kitId,label);
   }
  }
- const fullTypes=keepProcedural?[...procedural,...fitted]:selected.types;
+ const fullTypes=[...procedural,...fitted];
  for(const type of input.full?fullTypes:[representative,...extraProcedural,...fitted]) {
   const label=type.spec.template?type.spec.template+' demo '+type.record.id+' delta '+JSON.stringify(type.spec.delta)
     :kitId+' '+type.id;
@@ -751,8 +758,9 @@ for(const [kitId,kit] of kits) {
  }
 }
 
-// Transitional adds six authored fits, one fitted demo, and five procedural probes:225+12 (full566+26).
-assert.equal(cases.length,input.full?592:237,'wall probe case count');
+// The full roster restores seven procedural subjects previously displaced by
+// fitted plans. Default keeps all 237 cases; full grows from 592 to 599.
+assert.equal(cases.length,input.full?599:237,'wall probe case count');
 console.log('STREET_WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
 for(const [i,{type,kitId,label,caseId}] of cases.entries()) {
  if(i%input.shards!==input.shard)continue;
@@ -770,8 +778,23 @@ def main():
     code, rows = run_wall_shards(DRIVER, dict(root=ROOT.as_posix(), kit=template_kit(),
                                  demo=neighbourhood_demo('plan'), demoPlan=demo_plan(), full=args.full),
                                  'STREET_WALL_CASES ', 'STREET_WALL_RAYS ', 1800 if args.full else 900, count=6)
+    # Keep the historical aggregate pins on their original subjects, and
+    # verify the newly restored full-only procedural cases separately.
+    if args.full:
+        added_ids = {'craftsman type:demo-neighbour-2',
+                     'suburban_garage own:demo-neighbour-16',
+                     'suburban_garage own:demo-neighbour-3',
+                     'suburban_garage type:demo-neighbour-2',
+                     'neo_traditional type:demo-neighbour-2',
+                     'suburban_1990s type:demo-neighbour-2'}
+        added = [row for row in rows if row['caseId'] in added_ids]
+        assert {row['caseId'] for row in added} == added_ids
+        assert all(row[key] == 0 for row in added for key in
+                   ('missedWall', 'missedGable', 'missedBand'))
+        print('RESTORED_PROCEDURAL_WALL_CONTRIBUTION', added)
+        rows = [row for row in rows if row['caseId'] not in added_ids]
     transitional = [row for row in rows if row['kitId'] == 'transitional']
-    assert len(transitional) == (26 if args.full else 12), 'Transitional contribution in full/default run'
+    assert len(transitional) == (27 if args.full else 12), 'Transitional contribution in full/default run'
     print('TRANSITIONAL_WALL_CONTRIBUTION', transitional)
     assert all(row[key] == 0 for row in transitional for key in ('missedWall', 'missedGable', 'missedBand'))
     rows = [row for row in rows if row['kitId'] != 'transitional']

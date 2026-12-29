@@ -5,7 +5,7 @@ import sys
 from twin_editor_dom import run_node
 from test_twin_neighbourhood_view_js import DRIVER as VIEW
 ROOT=Path(__file__).resolve().parents[1]
-DRIVER=VIEW.split("await check('template loader")[0]+r"""
+DRIVER=VIEW.split("// VIEW_CHECKS")[0]+r"""
 for(const variant of ['shell','typed'])for(const street of ['demo','dense'])for(const tier of ['low','medium','high','max']){
  let data=input.demo;
  if(street==='dense'){

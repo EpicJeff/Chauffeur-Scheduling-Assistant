@@ -133,10 +133,13 @@ for(const t of input.templates) await test(t.id,async()=>{
   }
   for(const slot of ['door','garage'])if(Object.values(full.source).some(g=>g.userData.slot.slot===slot))assert.ok(h.meshes.some(m=>m.slot.slot===slot&&m.index.length),'missing '+slot);
  }finally{full.dispose();}
+ // Every default-run shard checks its houses against the current generator
+ // and reducer. The fast freshness-only run above still builds nothing.
+ const a=await buildLightHouse(t,input.kit);
+ assert.deepEqual(new Uint8Array(bytes),encodeLight(a),t.id+' shipped bytes match current builder');
  if(t.id==='transitional_a'){
-  const a=await buildLightHouse(t,input.kit),b=await buildLightHouse(t,input.kit);
+  const b=await buildLightHouse(t,input.kit);
   assert.deepEqual(encodeLight(a),encodeLight(b),'deterministic builds');
-  assert.deepEqual(new Uint8Array(bytes),encodeLight(a),'shipped bytes match current builder');
   await assert.rejects(buildLightHouse({...t,optional:[{id:'test'}]},input.kit),/non-empty optional/);
   assert.deepEqual(a.log.missed,[],'all openings placed');
   for(const opening of t.plan.buildings.flatMap(b=>b.openings).filter(o=>o.kind==='slider'))assert.ok(a.log.sliderBars?.some(row=>row.id.endsWith(':'+opening.id)),'slider meeting bar '+opening.id);

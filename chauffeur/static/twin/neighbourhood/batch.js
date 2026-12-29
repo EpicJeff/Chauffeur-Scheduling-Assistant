@@ -4,7 +4,7 @@ import { accentTint, finishTint, houseGround, litWindows, watchTintReference } f
 
 const FT=.3048;
 const NEUTRAL_CONCRETE='#9d9991';
-// Count near-ring usage, then fold the rarest finish into its slot's most
+// Count street-wide usage, then fold the rarest finish into its slot's most
 // common finish. Aliases only affect materials; instance colours and geometry
 // remain intact. Stable ties make expanding the library deterministic.
 export function materialAliases(finishes,budget) {
@@ -13,7 +13,10 @@ export function materialAliases(finishes,budget) {
     if(!groups.has(slot))groups.set(slot,new Map());const rows=groups.get(slot);rows.set(id,(rows.get(id)||0)+count);}
   const size=()=>[...groups.values()].reduce((n,g)=>n+g.size,0);
   while(size()>Math.max(groups.size,budget)){
-    const candidates=[...groups].flatMap(([slot,rows])=>rows.size>1?[...rows].map(([id,count])=>({slot,id,count})):[])
+    // Preserve the house's cladding and roof until secondary finishes each
+    // have just one draw left. Within either tier, fold the rarest first.
+    const secondary=[...groups].some(([slot,rows])=>['porch','foundation'].includes(slot)&&rows.size>1);
+    const candidates=[...groups].flatMap(([slot,rows])=>rows.size>1&&(!secondary||['porch','foundation'].includes(slot))?[...rows].map(([id,count])=>({slot,id,count})):[])
       .sort((a,b)=>a.count-b.count||a.slot.localeCompare(b.slot)||a.id.localeCompare(b.id));
     if(!candidates.length)break;
     const rare=candidates[0],rows=groups.get(rare.slot),common=[...rows].filter(([id])=>id!==rare.id).sort(([a,x],[b,y])=>y-x||a.localeCompare(b))[0][0];
@@ -79,7 +82,7 @@ export function createTypeBatches({assign,records,height,materialFor,aliases=new
       const lighting=new Map(houses.map(([id])=>[id,[...litWindows(id,windowed?.windows||[])].map(w=>windowed.windows.indexOf(w))]));
       try {
         for(const glow of (glass?[false,true]:[false])){
-          const descriptor={...baked.slots[key]};if(glow)descriptor.slot='glass-lit';
+          const original=baked.slots[key],descriptor={...original};if(glow)descriptor.slot='glass-lit';
           descriptor.id=aliases.get(JSON.stringify([descriptor.slot,descriptor.id]))||descriptor.id;
           const chosen=houses.filter(([id])=>!glow||lighting.get(id).length);
           if(!chosen.length)continue;
@@ -125,23 +128,23 @@ export function createTypeBatches({assign,records,height,materialFor,aliases=new
             mesh.setVisibleAt(id,!hidden);
             const allocation={mesh,id,triangles:0,active:true};created.push(allocation);
             mesh.setMatrixAt(id,matrix);
-            const porchTrim=descriptor.slot==='porch'&&descriptor.id==='painted_trim'&&!descriptor.accent&&!descriptor.naturalFloor;
-            const paletteKey=descriptor.slot==='roof'?'roof':descriptor.slot==='door'&&f.palette.door?'door':['trim','door','garage'].includes(descriptor.slot)||porchTrim?'trim':'wall';
+            const porchTrim=original.slot==='porch'&&original.id==='painted_trim'&&!original.accent&&!original.naturalFloor;
+            const paletteKey=original.slot==='roof'?'roof':original.slot==='door'&&f.palette.door?'door':['trim','door','garage'].includes(original.slot)||porchTrim?'trim':'wall';
             const lit=lighting.get(house);
             if(glass){
               const mask=lit.reduce((mask,window,i)=>mask+(window+1)*128**i,0);
               mesh.setColorAt(id,new THREE.Vector4(1,1,1,mask));
-            }else if(descriptor.naturalFloor){
+            }else if(original.naturalFloor){
               // The shared material supplies its own swatch, including after
               // a load failure, and its own tint once the map is attached.
               mesh.setColorAt(id,new THREE.Color(1,1,1));
             }else{
               const paint=()=>{
                 if(!allocation.active)return;
-                const finish=descriptor.slot==='foundation'&&descriptor.id==='painted_trim'&&!entry.mapped
+                const finish=original.slot==='foundation'&&original.id==='painted_trim'&&!entry.mapped
                   ?NEUTRAL_CONCRETE:f.palette[paletteKey];
-                const rgb=descriptor.accent
-                  ?accentTint(descriptor.accent,entry.colour,baked.slots[key].id,house,type.accentJitter??0,entry.materialTint)
+                const rgb=original.accent
+                  ?accentTint(original.accent,entry.colour,original.id,house,type.accentJitter??0,entry.materialTint)
                   :finishTint(finish,entry.colour,descriptor.id,house,entry.mapped,entry.materialTint,true);
                 mesh.setColorAt(id,new THREE.Color().fromArray(rgb));
               };

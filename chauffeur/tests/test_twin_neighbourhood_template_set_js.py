@@ -585,7 +585,9 @@ function transitionalProfile(source,body,fit) {
    if(!a&&z<11.8){const contact=R.heightAt(body.roof.sections,x,y);if(contact!==null)roofTop=Math.max(roofTop,Math.min(11.8,contact));}
    if(z>roofTop-.28)continue;
    // The porch eave overhangs the skirt's end. Above the skirt's front edge there is
-   // no wall, only its rising roof, so look as far as that surface.
+   // no wall, only its rising roof, so look as far as that surface. The
+   // 11.8 ft ceiling is the underside of transitional_a's porch roof zone,
+   // where the garage skirt ends; above it this skirt exception does not apply.
    const skirt=a?null:R.sectionHeight(roof('garage-skirt'),x,y),reach=z<11.8&&skirt!==null&&z>skirt?1:.35;
    for(const side of [-25,0,25]){
     const target=[x,y+reach,z],origin=[x+side,front-30,z];rays++;
