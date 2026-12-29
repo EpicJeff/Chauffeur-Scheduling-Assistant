@@ -28,6 +28,47 @@ function harness() {
  return {r,gl,env};
 }
 const soon=p=>Promise.race([p,new Promise((_,reject)=>setTimeout(()=>reject(Error('promise did not finish')),500))]);
+await test('carry uses anchored colour, is reversible, and preserves identity',async()=>{
+ const {carryEnvironmentCorrection,applyEnvironmentCorrection}=await module();
+ const cpu={top:[1,2,3],bottom:[.2,.3,.4]}, correction={top:[3,2,1],bottom:[2,3,4]};
+ for(const w of [0,.5,1]) {
+  for(let step=0;step<=100;step++) {
+   const t=step<=50?step:100-step, next={top:[1+t*.1,2+t*.02,3+t*.01],bottom:[.2+t*.01,.3,.4]};
+   const c=carryEnvironmentCorrection(cpu,next,correction,w,0);
+   if(step===100)assert.deepEqual(c,correction);
+   assert.deepEqual(carryEnvironmentCorrection(cpu,next,{top:[1,1,1],bottom:[1,1,1]},w,0),{top:[1,1,1],bottom:[1,1,1]});
+  }
+ }
+ const next={top:[3,2,1],bottom:[.4,.3,.2]}, light=applyEnvironmentCorrection(next,carryEnvironmentCorrection(cpu,next,correction,1,0));
+ assert.ok(Math.abs(light.top[0]/light.top[2]-1)<1e-12);
+ assert(Object.values(carryEnvironmentCorrection({top:[0,0,0],bottom:[0,0,0]},next,correction,1,1)).flat().every(Number.isFinite));
+});
+await test('clear hours force identity; cloudy identity has hysteresis',async()=>{
+ const {environmentCorrection,correctionChanged}=await module();
+ const cpu={top:[1,1,1],bottom:[1,1,1]},id={top:[1,1,1],bottom:[1,1,1]};
+ for(const hour of [2,4,8,60])for(const scale of [.9,1.1])assert.deepEqual(environmentCorrection(cpu,{top:[scale,scale,scale],bottom:[scale,scale,scale]},id,true),id);
+ let prev=environmentCorrection(cpu,{top:[1.2,1.2,1.2],bottom:[1.2,1.2,1.2]},id),changes=0;
+ for(let i=0;i<20;i++) {const v=1+(i%2?.045:.039),next=environmentCorrection(cpu,{top:[v,v,v],bottom:[v,v,v]},prev);if(correctionChanged(cpu,prev,next)){changes++;prev=next;}}
+ assert(changes<=1);
+});
+for(const first of [true,false])await test('real sampler restores in either listener order '+first,async()=>{
+ const {createEnvironmentLight}=await module(),{r,gl,env}=harness();let pass,p;
+ const request=()=>{p=pass.measure(env);};
+ if(first)r.domElement.addEventListener('webglcontextrestored',request);
+ pass=createEnvironmentLight(r);
+ if(!first)r.domElement.addEventListener('webglcontextrestored',request);
+ gl.lost=true;r.domElement.dispatchEvent(new Event('webglcontextlost'));
+ gl.lost=false;gl.ready=true;r.domElement.dispatchEvent(new Event('webglcontextrestored'));
+ assert((await soon(p))?.top);pass.dispose();
+});
+await test('stale GL error is drained before sampling and target state restores last',async()=>{
+ const {createEnvironmentLight}=await module(),{r,gl,env}=harness();gl.ready=true;let errors=[1282,0];gl.getError=()=>errors.shift()||0;
+ const original=r.setRenderTarget.bind(r),target=new THREE.WebGLRenderTarget(4,4);
+ r.setRenderTarget=(t,...args)=>{original(t,...args);if(t===target){r.boundViewport='target';}};
+ const viewport=r.setViewport.bind(r);r.setViewport=(...args)=>{viewport(...args);r.boundViewport='canvas';};
+ r.setRenderTarget(target);const pass=createEnvironmentLight(r),p=pass.measure(env);
+ assert.equal(r.boundViewport,'target');assert((await soon(p))?.top);pass.dispose();
+});
 await test('RGBE black and .0005 to 100 round trip',async()=>{
  const {encodeRGBE,decodeRGBE}=await module();
  for(const value of [0,.0005,.001,.1,1,10,100]) {

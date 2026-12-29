@@ -7,25 +7,46 @@ const positive = value => Number.isFinite(value) ? Math.max(0, value) : 0;
 // Differences count against the hemisphere's brightest channel: a clear sky's red
 // is a third of its blue, so a step the eye cannot see is a large share of it.
 const peak = (...lights) => Math.max(1e-6, ...lights.flat().map(positive));
-const IDENTITY_SHARE = .04, CHANGE_SHARE = .03;
+const CHANGE_SHARE = .03;
+const isIdentity = c => hemispheres.every(h => c[h].every(v => v === 1));
 
-export function environmentCorrection(cpu, measured, previous = identity()) {
+export function environmentCorrection(cpu, measured, previous = identity(), clear = false) {
   if (!measured) return previous;
+  if (clear) return identity();
+  const identityShare = isIdentity(previous) ? .07 : .04;
   const correction = Object.fromEntries(hemispheres.map(h => [h, cpu[h].map((v, i) => {
     const ratio = positive(measured[h]?.[i]) / Math.max(1e-6, positive(v));
     return Number.isFinite(ratio) ? ratio : 1;
   })]));
   return hemispheres.every(h => cpu[h].every((v, i) =>
-    Math.abs(positive(measured[h]?.[i]) - positive(v)) <= IDENTITY_SHARE * peak(cpu[h], measured[h] || []))) ? identity() : correction;
+    Math.abs(positive(measured[h]?.[i]) - positive(v)) <= identityShare * peak(cpu[h], measured[h] || []))) ? identity() : correction;
 }
 
 export function correctionChanged(cpu, previous, next) {
+  if (isIdentity(next) && !isIdentity(previous)) return true;
   const before = applyEnvironmentCorrection(cpu, previous), after = applyEnvironmentCorrection(cpu, next);
   return hemispheres.some(h => after[h].some((v, i) => Math.abs(v - before[h][i]) > CHANGE_SHARE * peak(before[h], after[h])));
 }
 
 export function applyEnvironmentCorrection(cpu, correction) {
   return Object.fromEntries(hemispheres.map(h => [h, cpu[h].map((v, i) => positive(v) * correction[h][i])]));
+}
+
+// Anchor to the last accepted light, rather than repeatedly mixing each step.
+// This makes a scrub out and back reversible even with partial cloud cover.
+export function carryEnvironmentCorrection(cpu, next, correction, overcast, fog, weatherChanged = false) {
+  if (!weatherChanged && isIdentity(correction)) return identity();
+  const w = Math.max(0, Math.min(1, Math.max(positive(overcast), positive(fog))));
+  const luminance = rgb => rgb.reduce((sum,v,i) => sum + positive(v)*[.2126,.7152,.0722][i],0);
+  return Object.fromEntries(hemispheres.map(h => {
+    const oldY=luminance(cpu[h]), newY=luminance(next[h]);
+    const scale=oldY>1e-12 ? newY/oldY : 1;
+    return [h,next[h].map((v,i) => {
+      const held=positive(cpu[h][i])*correction[h][i]*(weatherChanged?1:scale);
+      const light=weatherChanged?held:positive(v)*correction[h][i]*(1-w)+held*w;
+      return positive(v)>1e-12 ? light/v : correction[h][i];
+    })];
+  }));
 }
 
 // CPU mirror of the shader's shared exponent, including RGBA8 quantization.
@@ -63,7 +84,7 @@ export function createEnvironmentLight(renderer) {
   let disposed = false, lost = false, active = null, waiting = null, serial = 0;
   let target, geometry, material, scene, camera;
   const gl = renderer.getContext();
-  const unavailable = () => disposed || lost || !!gl.isContextLost?.();
+  const unavailable = () => disposed || (gl.isContextLost ? gl.isContextLost() : lost);
   const readFailed = () => gl.getError && gl.getError() !== (gl.NO_ERROR ?? 0);
   function resources(texture) {
     if (!target) {
@@ -124,6 +145,8 @@ export function createEnvironmentLight(renderer) {
     }
     let saved, pack;
     try {
+      // Discard errors from earlier passes; bound the drain on broken contexts.
+      for (let i=0; i<16 && readFailed(); ++i) {}
       resources(job.texture);
       const side = job.side?.isVector3 ? job.side.toArray() : job.side || [0,0,1];
       material.uniforms.sideDirection.value.set(side[0],0,side[2]);
@@ -139,7 +162,7 @@ export function createEnvironmentLight(renderer) {
       job.buffer = gl.createBuffer();
       if (!job.buffer) throw Error('No pixel buffer');
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, job.buffer); gl.bufferData(gl.PIXEL_PACK_BUFFER, 12, gl.STREAM_READ);
-      // Offset into a PBO: this submits a GPU copy, never a synchronous CPU read.
+      // Offset into a PBO: this submits a GPU copy, pixels are read after the fence; GL error checks can still synchronize.
       gl.readPixels(0,0,3,1,gl.RGBA,gl.UNSIGNED_BYTE,0);
       if (readFailed()) throw Error('Pixel copy failed');
       job.sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush();
@@ -149,8 +172,9 @@ export function createEnvironmentLight(renderer) {
       try {
         if (pack !== undefined) gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
         if (saved) {
-          renderer.setRenderTarget(saved.target,saved.face,saved.mip); renderer.autoClear = saved.auto; renderer.xr.enabled = saved.xr;
+          renderer.autoClear = saved.auto; renderer.xr.enabled = saved.xr;
           renderer.setViewport(saved.viewport); renderer.setScissor(saved.scissor); renderer.setScissorTest(saved.scissorTest);
+          renderer.setRenderTarget(saved.target,saved.face,saved.mip);
           Object.assign(renderer.info.render,saved.info);
         }
       } catch { job.failed = true; }

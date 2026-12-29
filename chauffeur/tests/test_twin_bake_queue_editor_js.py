@@ -460,12 +460,12 @@ await check('finished_light_works_from_any_quality', async () => {
 await check('finished_light_note_reads_layout_once_per_adopted_round_and_clears_on_completion',async()=>{
  const {encodeAtlas}=await import(file('static/twin/bake/atlas_transport.js'));
  const {viewSourceKey}=await import(file('static/twin/baked/source_key.js'));
- let desk,finish,reads=0,manifest=null,source='other';
+ let desk,finish,reads=0,manifest=null,source='other',failRead=true;
  const key='a'.repeat(32);
  const background={connected:()=>true,active:()=>null,round:()=>1,result:()=>null,finishedLightReason:()=>'',bakeFinishedLight:async()=>{},subscribe:()=>()=>{},onFinished:fn=>{finish=fn;return()=>{};}};
  desk=await context('low',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),runtime:{background},api:async(path,init,next)=>{
    if(path==='api/house/baked')return Response.json(manifest);
-   if(path==='api/house/atlases/baked-'+key){reads++;return new Response(await encodeAtlas({version:1,key,page:1024,pages:0,records:{},source}));}
+   if(path==='api/house/atlases/baked-'+key){reads++;if(failRead){failRead=false;throw Error('temporary layout failure');}return new Response(await encodeAtlas({version:1,key,page:1024,pages:0,records:{},source}));}
    return next(path,init);
  }});
  try{
@@ -473,12 +473,13 @@ await check('finished_light_note_reads_layout_once_per_adopted_round_and_clears_
   desk.view.kitMaterials={};desk.view.materialManifest={};
   manifest={layout:key};source=viewSourceKey(desk.view);
   await desk.controller.refresh();await sleep(30);
-  assert.match(desk.host.textContent,/older version/);assert.equal(reads,1);
-  await desk.controller.refresh();await sleep(30);assert.equal(reads,1);
+  assert.equal(reads,1);await desk.controller.refresh();await sleep(30);
+  assert.match(desk.host.textContent,/older version/);assert.equal(reads,2);
+  await desk.controller.refresh();await sleep(30);assert.equal(reads,2);
   manifest={layout:key,fillRule:1};finish({kind:'baked',state:'done'});await sleep(30);
-  assert.doesNotMatch(desk.host.textContent,/older version/);assert.equal(reads,1);
+  assert.doesNotMatch(desk.host.textContent,/older version/);assert.equal(reads,2);
   source='another house';manifest={layout:key};desk.controller.adopt(2);await sleep(30);
-  assert.equal(reads,2);assert.doesNotMatch(desk.host.textContent,/older version/);
+  assert.equal(reads,3);assert.doesNotMatch(desk.host.textContent,/older version/);
  }finally{desk.controller.stop();}
 });
 console.log(`${passed}/${ran} passed`);process.exit(passed===ran?0:1);

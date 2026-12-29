@@ -403,7 +403,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         const source = viewSourceKey(view);
         const sources = finishedLightSources;
         if (!sources.has(stored.layout)) sources.set(stored.layout,
-          readBakedLayoutSource(stored.layout, api, {signal:halt.signal}).catch(() => undefined));
+          readBakedLayoutSource(stored.layout, api, {signal:halt.signal}).catch(() => { sources.delete(stored.layout); return undefined; }));
         matches = source === await sources.get(stored.layout);
       }
       if (check !== finishedLightCheck || !valid()) return;

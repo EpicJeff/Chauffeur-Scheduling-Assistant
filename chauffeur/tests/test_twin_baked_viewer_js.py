@@ -1608,13 +1608,20 @@ assert.equal(lights.length,2,'weather relights at most twice');
 assert.deepEqual(lights.at(-1).skyIrradiance,{top:measured.top,bottom:measured.bottom});
 const correction=view.stats().environmentLight.correction;
 for(const [h,value] of [['top',2],['bottom',3]])correction[h].forEach(v=>assert(Number.isFinite(v)&&v>value*.8,`${h} ${v}`));
+view.setClock('2026-06-21T16:00:00Z');await flush();
+const startLight=lights.at(-1).skyIrradiance;
+for(let step=1;step<=100;step++) {
+ const minute=step<=50?step:100-step;
+ view.setClock(new Date(Date.UTC(2026,5,21,16,minute)).toISOString());await flush();
+}
+for(const h of ['top','bottom'])lights.at(-1).skyIrradiance[h].forEach((v,i)=>assert(Math.abs(v-startLight[h][i])<=.01*Math.max(1e-9,startLight[h][i]),'scrub returns without drift'));
 for(let minute=0;minute<10;minute++){
  const calls=lights.length;view.setClock(new Date(Date.UTC(2026,5,21,16,minute)).toISOString());await flush();
- const sky=lights.at(-1),applied=sky.skyIrradiance;
+ const sky=lights.at(-1),applied=sky.skyIrradiance,stepCorrection=view.stats().environmentLight.correction;
  const pending=environmentRequests.at(-1);
  pending.resolve({top:applied.top.map(v=>v*1.01),bottom:applied.bottom,side:[1,2,3]});await flush();
  assert.equal(lights.length,calls+1,'minute has its existing light call only');
- assert.deepEqual(view.stats().environmentLight.correction,correction);
+ assert.deepEqual(view.stats().environmentLight.correction,stepCorrection);
 }
 // Fog's own sky is several times a clear one: the light holds until fog is measured.
 const heldTop=lights.at(-1).skyIrradiance.top,heldBottom=lights.at(-1).skyIrradiance.bottom;
@@ -1635,7 +1642,9 @@ view.renderer3.domElement.dispatchEvent(new Event('webglcontextrestored'));await
 environmentRequests.at(-1).resolve(null);await flush();
 const count=environmentRequests.length;
 view.setUnlit(true);control.refresh=true;frame();await flush();assert.equal(environmentRequests.length,count);
+assert(view.state.unlit);const beforeUnlit=lights.at(-1).skyIrradiance;view.setWeatherPreview('clear');await flush();assert.equal(view.weather.clouds.coverage,0);assert(view.state.unlit);
 view.setUnlit(false);await flush();
+for(const h of ['top','bottom'])lights.at(-1).skyIrradiance[h].forEach((v,i)=>assert(Math.abs(v-beforeUnlit[h][i])<1e-6,'unlit weather holds light'));
 const late=environmentRequests.at(-1),beforeLate=lights.length;
 view.holdDrawing();late.resolve(measured);await flush();assert.equal(lights.length,beforeLate,'held draw ignores late result');
 view.dispose();late.resolve(measured);await flush();

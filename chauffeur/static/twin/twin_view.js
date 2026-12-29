@@ -61,7 +61,7 @@ import { atlasMesh } from './bake/atlas.js';
 import { sunPosition, moonPosition, moonIllumination, localSiderealTime } from './sky/ephemeris.js';
 import { lookAt, modelDirection, previewDate, resolveSite, readNightBrightness, writeNightBrightness, clampNightBrightness } from './sky/look.js';
 import { createSky, sampleSkyIrradiance, transmittance, fogColour } from './sky/atmosphere.js';
-import { createEnvironmentLight, environmentCorrection, correctionChanged, applyEnvironmentCorrection } from './sky/environment_light.js';
+import { createEnvironmentLight, carryEnvironmentCorrection, environmentCorrection, correctionChanged, applyEnvironmentCorrection } from './sky/environment_light.js';
 import { createCloudPass } from './sky/cloud_pass.js';
 import { createWeatherClock, sourceEntity, neutralWeather, createWeatherPreview, mountWeatherState, weatherHaze, weatherExtinction, weatherLightingKey, sunAirVisibility, sunDiscVisibility } from './sky/weather.js';
 import { installPlantWind } from './sky/wind.js';
@@ -376,6 +376,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const sky = createSky(renderer3, {tier, clouds}), environment = sky.environment;
   const environmentLight = wantsBaked ? createEnvironmentLight(renderer3) : null;
   let environmentEpoch = 0, environmentMeasurements = 0, bakedCpu = null, environmentCpu = null;
+  let bakedWeather = null, lightAnchor = null;
   let skyCorrection = {top:[1,1,1], bottom:[1,1,1]};
   const stageHaze = installStageHaze(scene, sky);
   const cloudShadow = installCloudShadow(scene, clouds);
@@ -4274,16 +4275,17 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // The side is diagnostic only. Baked still derives its side from top/bottom.
     void environmentLight.measure(sky.environment, [-direction[0],0,-direction[2]]).then(measured => {
       if (!measured || epoch !== environmentEpoch || !canMeasureEnvironment()) return;
-      const next = environmentCorrection(cpu, measured, skyCorrection);
+      const next = environmentCorrection(cpu, measured, skyCorrection, bakedSky.overcast === 0 && bakedSky.fog === 0 && view.weather.rate === 0);
       if (!correctionChanged(cpu, skyCorrection, next)) return;
       skyCorrection = next;
+      lightAnchor = {cpu:bakedCpu, correction:next};
       bakedSky = {...bakedSky, skyIrradiance:applyEnvironmentCorrection(bakedCpu, skyCorrection)};
       bakedViewer?.light(bakedSky);
     }).catch(() => {}); // Optional fill readback must never reject into the frame loop.
   }
   function applyTimeLook(moved = false, forceSky = false, cheap = false) {
     if (drawingHeld) return;
-    view.weather=currentWeather();const weatherBefore=lastWeather;lastWeather=weatherLightingKey(view.weather);
+    view.weather=currentWeather();lastWeather=weatherLightingKey(view.weather);
     const seasonNow=clockNow(),seasonSite=resolveSite(site,seasonNow);
     view.season=seasonState(seasonNow,seasonSite.lat,groundWeather,{neutral:editor&&!state.liveWeather,preview:seasonPreview.get()});
     seasons.update(view.season);
@@ -4327,8 +4329,13 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     if (wantsBaked) {
       // A factor measured under one weather is wrong under the next (thick cloud's 11 on fog
       // would flash), so a weather change keeps the light itself until the sky is measured again.
-      if (bakedCpu && weatherBefore !== lastWeather)
-        skyCorrection = environmentCorrection(cloudIrradiance, applyEnvironmentCorrection(bakedCpu, skyCorrection));
+      if (bakedCpu && bakedWeather !== lastWeather) {
+        skyCorrection = carryEnvironmentCorrection(bakedCpu, cloudIrradiance, skyCorrection, overcast, fog, true);
+        lightAnchor = {cpu:cloudIrradiance, correction:skyCorrection};
+      } else if (lightAnchor) {
+        skyCorrection = carryEnvironmentCorrection(lightAnchor.cpu, cloudIrradiance, lightAnchor.correction, overcast, fog);
+      }
+      bakedWeather = lastWeather;
       bakedCpu = cloudIrradiance;
       if (skyChanged || !environmentCpu) environmentCpu = cloudIrradiance;
       bakedSky = {look: shadowedLook, sunDirection: sunDir, cloudTransmittance: cloudShadow.centre(),
