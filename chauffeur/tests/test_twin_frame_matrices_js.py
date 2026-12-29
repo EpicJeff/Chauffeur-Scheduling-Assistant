@@ -166,7 +166,14 @@ await test('2,000 meshes bind like 50 and material changes are visible on the ne
   assert.equal(shader.uniforms.replacement?.value,material===replaced?1:undefined);
  }
 });
-const {assertStaticMatrices}=await import(file('static/twin/static_matrices.js'));
+const {assertStaticMatrices,freezeViewerMatrices}=await import(file('static/twin/static_matrices.js'));
+await test('yard outskirts freeze and empty plant handles alone qualify',()=>{
+ const root=new THREE.Group(),site=new THREE.Group(),yard=new THREE.Group();root.add(site);site.add(yard);
+ const plants=new THREE.Group(),outskirts=new THREE.Group();plants.userData.yardPart='plants';outskirts.userData.yardPart='outskirts';yard.add(plants,outskirts);
+ const handle=new THREE.Object3D(),unknown=new THREE.Object3D(),mesh=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial());plants.add(handle);site.add(unknown);outskirts.add(mesh);
+ freezeViewerMatrices({root,yardGroup:yard,groups:{site,roof:new THREE.Group(),gableFull:new THREE.Group(),gableCut:new THREE.Group(),levels:{}},buildings:new Map()});
+ assert.equal(handle.matrixAutoUpdate,false);assert.equal(mesh.matrixAutoUpdate,false);assert.equal(outskirts.matrixAutoUpdate,false);assert.equal(unknown.matrixAutoUpdate,true);
+});
 await test('viewer freezes adopted house/yard; editor stays automatic; parent transforms propagate; stale locals are caught',async()=>{
  for(const editor of [false,true]){
   const host=new Element();if(editor){const shell=new Element();shell.className='editor-shell';shell.append(host);}

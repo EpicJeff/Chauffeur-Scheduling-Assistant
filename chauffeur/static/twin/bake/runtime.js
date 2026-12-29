@@ -1,5 +1,5 @@
 import { withDraft } from '../draft_mode.js';
-import { cancelStatus } from '../editor/bake_queue.js';
+import { cancelStatus, finishedLightUpgradeNote } from '../editor/bake_queue.js';
 import { loadingBakeStatus } from './progress.js';
 import * as THREE from 'three';
 import { base, copyMaterialParams, currentMaterial, applyMaterialParams } from '../twin_library.js';
@@ -386,6 +386,34 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
   let finishedLightButton = null, finishedLightNote = null;
   // The PC builds its own Low house, so a parent may ask for it from any quality.
   let finishedLightAllowed = false;
+  let storedFinishedLight = null, finishedLightMatches = false, finishedLightCheck = 0;
+  let finishedLightSources = new Map();
+  async function checkFinishedLight() {
+    if (!finishedLightAllowed || !valid()) return;
+    const check = ++finishedLightCheck;
+    // This is the same source comparison as the Baked viewer. It does not
+    // export a scene, change the house or start a job on an editor read.
+    try {
+      const response = await api('api/house/baked', {signal:halt.signal});
+      const stored = response.ok ? await response.json() : null;
+      let matches = false;
+      if (stored && !Object.hasOwn(stored, 'fillRule')) {
+        const [{readBakedLayoutSource}, {viewSourceKey}] = await Promise.all([
+          import('../baked/stored_layout.js'), import('../baked/source_key.js')]);
+        const source = viewSourceKey(view);
+        const sources = finishedLightSources;
+        if (!sources.has(stored.layout)) sources.set(stored.layout,
+          readBakedLayoutSource(stored.layout, api, {signal:halt.signal}).catch(() => undefined));
+        matches = source === await sources.get(stored.layout);
+      }
+      if (check !== finishedLightCheck || !valid()) return;
+      storedFinishedLight = stored; finishedLightMatches = matches;
+    } catch {
+      if (check !== finishedLightCheck || !valid()) return;
+      storedFinishedLight = null; finishedLightMatches = false;
+    }
+    showProgress();
+  }
   let stopQueue = null, stopFinished = null, drawnRound = null;
   async function manualBake(force = false, finishedLight = false) {
     if (queuePosting) return;
@@ -540,8 +568,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         finishedLightButton.hidden = !finishedLightAllowed;
         finishedLightButton.disabled = !!reason || running || queuePosting || !!blockReason ||
           (job?.kind === 'baked' && job.round === drawnRound);
-        finishedLightNote.textContent = reason;
-        finishedLightNote.hidden = !finishedLightAllowed || !reason;
+        finishedLightNote.textContent = finishedLightUpgradeNote(reason, storedFinishedLight, finishedLightMatches);
+        finishedLightNote.hidden = !finishedLightAllowed || !finishedLightNote.textContent;
       }
       startButton.disabled ||= queuePosting; button.disabled ||= queuePosting;
     }
@@ -1417,6 +1445,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (automatic && allowed) run(false, recordsConfirmed ? records : null);
   }
   async function refresh() {
+    if (finishedLightAllowed) checkFinishedLight();
     controller.syncBlocked();
     if (!valid() || plantAccessPending() || needsResume() && (authPaused || manualWait)) return;
     if (mode === 'manual' && blockReason) return;
@@ -1515,7 +1544,11 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     adopt(next) {
       if (running || !valid()) return false;
       if (round !== next) settledGeneration = null;
-      round = view.bakePlan = next; return true;
+      round = view.bakePlan = next;
+      ++finishedLightCheck; finishedLightSources = new Map();
+      storedFinishedLight = null; finishedLightMatches = false;
+      checkFinishedLight();
+      return true;
     },
     // Publish uses the same persisted completeness and freshness as the bake control.
     // Denied permission settles startup without needing a manifest read.
@@ -1666,6 +1699,7 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
         const parentHere = (canBake || onPC) && await mayBake(api, 'api/house/bakes/0000000000000000', owner);
         allowed = canBake && parentHere;
         finishedLightAllowed = onPC && parentHere;
+        checkFinishedLight();
         permissionChecked = true;
         if (!allowed) { initialized = true; showProgress(); return; }
         showProgress();

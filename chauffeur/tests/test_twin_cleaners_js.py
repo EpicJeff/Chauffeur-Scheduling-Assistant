@@ -453,7 +453,7 @@ try{
  assert.equal(moving.revision,revisionBefore,'position-only fix leaves revision intact');assert.equal(card.querySelector('[data-cleaner-room]'),chipBefore,'position-only fix preserves card DOM');
  const observed=robot.getWorldPosition(new THREE.Vector3()),origin={x:park.x/FT,y:-park.z/FT};
  const dx=observed.x/FT-origin.x,dy=-observed.z/FT-origin.y;
- let wrong=true;v.view.pick=(x,y,options)=>{if(options)assert.ok(options.skipIds.includes('v'));return {kind:'room',building:'b',id:'r',part:'floor',point:[(origin.x-dy)*FT,wrong?8:4,-(origin.y+dx)*FT]};};
+ let wrong=true;v.view.pick=(x,y,options)=>{if(!options?.skip)assert.ok(options?.skipIds?.includes('v'));return {kind:'room',building:'b',id:'r',part:'floor',point:[(origin.x-dy)*FT,wrong?8:4,-(origin.y+dx)*FT]};};
  await press(button('Fix position'));await v.tapAt([100,100]);assert.equal(edits.length,0,'upper floor tap refused');
  wrong=false;await v.tapAt([100,100]);await wait(0);assert.equal(edits.at(-1).op,'set_object');assert.ok(Math.abs(edits.at(-1).properties.map_rotation_deg+100)<1e-5,'170+90 wraps to -100');assert.equal(edits.at(-1).properties.map_mirror,false);
  const initialBuffer=line.geometry.attributes.position.array;
