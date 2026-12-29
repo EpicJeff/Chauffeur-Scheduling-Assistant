@@ -66,6 +66,41 @@ def run(context, *photos, extra=None):
 
 
 class RoofPhotos(unittest.TestCase):
+    def test_overlay_prefers_facade_camera_without_porch_marks(self):
+        ctx = roof.contexts(HOUSE, [A])
+        buf = BytesIO()
+        Image.new('RGB', SIZE).save(buf, 'JPEG')
+        photo = {'b64': base64.b64encode(buf.getvalue()).decode('ascii')}
+        params = pose()
+        window_camera = [params[0]*SIZE[0], *params[1:], SIZE[0]/2+17, SIZE[1]/2-12]
+        seen = []
+        def draw(raster, cam, blocks):
+            seen.append(cam)
+            return raster.convert('RGB')
+        with patch.object(roof, '_fit_camera', side_effect=AssertionError('must reuse window camera')):
+            with patch.object(roof, 'overlay', side_effect=draw):
+                images, indices = roof.photo_overlays(ctx, [photo], [SIZE], {},
+                    {0: {'used': True, 'camera': window_camera}})
+        self.assertEqual(indices, [0])
+        self.assertEqual(len(images), 1)
+        np.testing.assert_allclose(seen[0].params, params)
+        np.testing.assert_allclose(seen[0].principal, window_camera[7:])
+
+    def test_internal_wall_top_edges_are_omitted(self):
+        blocks = [A, {**A, 'id': 'B', 'rect': [40, 0, 60, 24]}]
+        edge = ((40, 0, 9), (40, 24, 9))
+        self.assertTrue(roof._internal_edge(A, blocks, *edge))
+        cam = roof._facade_camera({'used':True,'camera':[1400,80,-40,6,0,0,0,700,480]}, SIZE)
+        with patch.object(roof, '_visible_edge', return_value=((20,20),(60,20))) as project_edge:
+            annotated = roof.overlay(Image.new('RGB',SIZE), cam, blocks)
+        self.assertIsNotNone(annotated)
+        self.assertNotIn(edge, [call.args[1:] for call in project_edge.call_args_list])
+        blocks[1]['plate'] = 8
+        self.assertFalse(roof._internal_edge(A, blocks, *edge))
+        blocks[1]['plate'] = 12
+        blocks[1]['rect'] = [41, 0, 60, 24]
+        self.assertFalse(roof._internal_edge(A, blocks, *edge))
+
     def test_uncertain_span_keeps_eave_veto_and_requires_two_claims(self):
         ctx = roof.contexts(ATTIC, SPAN)
         original = roof._combine

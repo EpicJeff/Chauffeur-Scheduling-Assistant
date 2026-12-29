@@ -10156,15 +10156,17 @@ def _house_editor_sheets():
         porch_measure = twin_cost.estimate('porch_measure', batch) if batch else 0
         facade_measure = min(6, tagged_photos) * twin_cost.estimate('facade_measure', 2)
         roof_measure = twin_cost.estimate_roof_measure(tagged_photos)
+        gable_trace = twin_cost.estimate_gable_trace(tagged_photos)
         rooms = sum(twin_cost.estimate('draft_rooms', len(s['pages']))
                           for s in twin_build.rooms_reads([r for r in rows if r['role'] == 'floor']))
         details = twin_build.detail_estimates([r for r in rows if r['role'] == 'floor'])
         finishes = twin_cost.estimate('finishes', tagged_photos) if photos else 0
         build_estimates[building['id']] = {'draft': draft, 'draft_rooms': rooms,
                                            'photo_map': photo_map, 'roof_observe': roof_observe, 'heights': heights,
-                                           'porch_measure': porch_measure, 'facade_measure': facade_measure, 'roof_measure': roof_measure, **details,
+                                           'porch_measure': porch_measure, 'facade_measure': facade_measure,
+                                           'roof_measure': roof_measure, 'gable_trace': gable_trace, **details,
                                            'total': draft + photo_map + roof_observe + heights + porch_measure + rooms
-                                             + facade_measure + roof_measure + finishes + sum(details.values())}
+                                             + facade_measure + roof_measure + gable_trace + finishes + sum(details.values())}
     return {'sources': sources, 'pages': pages, 'page_roles': roles, 'registrations': registrations,
             'lot_build_estimate': lot_build,
             'piece_labels': labels, 'field_labels': twin_edit.FIELD_LABELS,

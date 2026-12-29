@@ -17,7 +17,7 @@ UNKNOWN_OUTPUT_TOKENS = 65536
 IMAGE_TOKENS = {'draft': 5000, 'draft_level': 5000, 'draft_rooms': 5000, 'roof_check': 5000,
                 'photo_map': 3500, 'roof_observe': 4625, 'heights': 3500,
                 'draft_tiles': 5000, 'stair_detail': 2500, 'porch_measure': 3500, 'roof_measure': 3500,
-                'facade_measure': 3500}
+                'facade_measure': 3500, 'gable_trace': 1600}
 
 # USD per million input/output tokens, checked 2026-11-06.
 PRICES: dict[str, tuple[float, float]] = {
@@ -82,6 +82,15 @@ def estimate_roof_measure(photos: int) -> float:
     from services.twin_reads import PHOTO_BATCH_LIMIT
 
     return estimate('roof_measure', 1 + 2 * min(PHOTO_BATCH_LIMIT, photos)) if photos else 0
+
+
+def estimate_gable_trace(photos: int) -> float:
+    """Budget three crops per photo, capped at the crop-only read limit."""
+    from services.twin_roof_gables import MAX_CROPS
+
+    if type(photos) is not int or photos < 0:
+        raise ValueError('Choose a nonnegative number of photos.')
+    return estimate('gable_trace', min(MAX_CROPS, 3 * photos)) if photos else 0
 
 
 def _state():
