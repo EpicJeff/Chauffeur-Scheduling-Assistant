@@ -452,7 +452,11 @@ function geometryRange(part) {
 function copyComponents(attribute, vertex, values, from, to, readPosition) {
     if (readPosition) {
         const position = new THREE.Vector3();
-        for (let i = from; i < to; i++) readPosition(vertex(i), position).toArray(values, i * 3);
+        // Direct writes: the shared toArray sees every array type and is slow here.
+        for (let i = from, at = from * 3; i < to; i++, at += 3) {
+            const {x, y, z} = readPosition(vertex(i), position);
+            values[at] = x; values[at + 1] = y; values[at + 2] = z;
+        }
         return;
     }
     const stride = attribute.itemSize;

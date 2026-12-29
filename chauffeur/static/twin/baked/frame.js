@@ -417,7 +417,11 @@ async function makeBatch(rows, layout, parent, material, clock, depth = false, d
                     else vector.fromBufferAttribute(attribute, vertex);
                     if (name === 'position') bounds.expandByPoint(vector.applyMatrix4(local));
                     else vector.applyNormalMatrix(normalMatrix).normalize();
-                    vector.toArray(array, at);
+                    // Written here, not with toArray: that shared function sees every array type
+                    // and took about half of the whole batch step on a real house.
+                    array[at] = vector.x;
+                    array[at + 1] = vector.y;
+                    array[at + 2] = vector.z;
                 } else if (bakedColor) {
                     const rgb = row.record.color;
                     const useColors = row.record.source.vertexColors && attribute;
