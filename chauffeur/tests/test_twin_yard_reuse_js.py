@@ -129,6 +129,46 @@ await test('showing_the_neighbourhood_keeps_the_bound_yard_and_only_adds_outskir
   disposeObject(root,{keepMaterials:new Set(changed.userData.materials.values())});root=changed;
  }finally{disposeObject(root);}
 });
+await test('extra_ground_does_not_cancel_the_running_weather_pass',async()=>{
+ const {createSkyCover,writeWeatherOpenSliced}=await import(file('static/twin/sky/sky_cover.js'));
+ const plan=bakedGroundPlan(),root=(await buildBakedGround(plan,false)).group;new THREE.Group().add(root);
+ let shown=false;
+ try{
+  const complete=await writeWeatherOpenSliced(root,createSkyCover(plan),1,null,{
+   isCurrent(){if(!shown){shown=true;root.userData.showNeighbourhood(true);}return true;}});
+  assert.equal(shown,true);assert.equal(outskirts(root).length,1);
+  assert(outskirts(root)[0].geometry.getAttribute('weatherOpen'));assert.equal(complete,true,'the yard keeps its own pass');
+ }finally{disposeObject(root);}
+});
+await test('the_mounted_viewer_shows_the_street_on_every_yard_it_adopts',async()=>{
+ const oldFetch=globalThis.fetch,oldSearch=location.search;
+ globalThis.fetch=async(url,init)=>String(url).split('?')[0].endsWith('/neighbourhood')?Response.json(input.map):oldFetch(url,init);
+ location.search='?tier=baked&neighbourhood=0';let view;
+ const until=async(ok,message)=>{const end=performance.now()+20000;while(!ok()&&performance.now()<end)await new Promise(r=>setTimeout(r,5));assert(ok(),message);};
+ const state=on=>{const y=yard(view),d=y.children.filter(o=>o.userData.distantGround);
+  assert(d.length>0&&d.every(o=>o.visible===!on),`distance ${on}`);assert.equal(outskirts(y).some(o=>o.visible),on,`outskirts ${on}`);};
+ try{
+  view=await mountTwin(new Element(),{plan:bakedGroundPlan(),kit:{materials:{}},tier:'low',bake:false,bakedSource:true,stage:{radius_override:31.3}});
+  await until(()=>view.ready&&!view.yardSettling,'mounted');state(false);const first=yard(view),ground=groundMesh(first);
+  await view.setNeighbourhoodEnabled(true);await until(()=>view.neighbourhood?.group.parent,'street shown');
+  assert.equal(yard(view),first,'the live yard stays');assert.equal(groundMesh(yard(view)),ground);state(true);
+  // An edit while the street shows: the adopted yard shows it too.
+  const fenced=structuredClone(view.plan);fenced.site.fence=[{id:'f',polyline:[[-5,0],[-5,5]],height:3}];
+  await view.rebuild(fenced);await until(()=>!view.yardSettling,'edited');assert.notEqual(yard(view),first);state(true);
+  await view.setNeighbourhoodEnabled(false);state(false);
+  // The street arrives while a deferred yard is still being built.
+  const moved=structuredClone(view.plan);moved.site.fence[0].height=4;const before=yard(view);
+  await view.rebuild(moved,{yardLater:true});assert.equal(view.yardSettling,true);
+  await view.setNeighbourhoodEnabled(true);await until(()=>!view.yardSettling&&view.neighbourhood?.group.parent,'both settled');
+  assert.notEqual(yard(view),before);assert.equal(view.yardError,null);state(true);
+  // It leaves after a yard build has read the stage, before that yard is adopted.
+  const last=structuredClone(view.plan);last.site.fence[0].height=5;const old=yard(view),gesture=view.isGestureActive;let left=null;
+  // The yard task asks this in the same turn as it reads the stage.
+  view.isGestureActive=()=>{if(left===null&&view.yardSettling&&/ (Timeout\.)?run /.test(new Error().stack))queueMicrotask(()=>{left=view.stage.neighbourhood;void view.setNeighbourhoodEnabled(false);});return false;};
+  await view.rebuild(last,{yardLater:true});await until(()=>!view.yardSettling,'left during the build');view.isGestureActive=gesture;
+  assert.equal(left,true);assert.notEqual(yard(view),old);state(false);
+ }finally{view?.dispose();globalThis.fetch=oldFetch;location.search=oldSearch;}
+});
 await test('a_stored_light_layout_still_finds_every_yard_receiver',async()=>{
  // Its identities include every ancestor, so an added group would lose the whole bake.
  const {captureBakedReceivers}=await import(file('static/twin/baked/layout.js'));
@@ -852,7 +892,8 @@ finish();
 """
 
 if __name__ == '__main__':
+    from test_twin_neighbourhood_contract_js import ready
     plan = json.loads((ROOT / 'tests/fixtures/twin_poolhouse.plan.json').read_text(encoding='utf-8'))
-    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'plan': plan})
+    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'plan': plan, 'map': ready()})
     print(out)
     sys.exit(code or 0)

@@ -2804,7 +2804,8 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
         Object.assign(outskirts.userData, {noBake:true, terrain:true, yardPart:'outskirts'});
         geometry.userData.bakeExcluded = true;
         tintGrade(geometry, false);
-        writeWeatherOpen(outskirts, skyCover, root.parent ? 1 : FT);
+        // Not writeWeatherOpen: that cancels the yard's own pass when it is still running.
+        for (const _ of weatherOpenSteps(outskirts, skyCover, root.parent ? 1 : FT)) {}
       }
       if (outskirts) outskirts.visible = !!on;
     };
