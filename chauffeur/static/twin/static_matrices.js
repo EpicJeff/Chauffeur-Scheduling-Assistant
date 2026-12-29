@@ -4,7 +4,7 @@ import * as THREE from 'three';
 // live cars/markers/labels, navigation, sky, probe cameras and live light pools
 // are siblings outside these domains. Wind, water, grass and foliage animate
 // shader uniforms/attributes, not their Object3D transforms.
-const yardParts = new Set(['terrain','plants','fences','hardscape','pool','fire_pits','retaining_walls','furniture','grass']);
+const yardParts = new Set(['terrain','plants','fences','hardscape','pool','fire_pits','retaining_walls','furniture','grass','outskirts']);
 const frozen = new WeakSet();
 function freeze(object) {
   object.updateMatrix();

@@ -60,6 +60,7 @@ export function createGpuTimer(gl) {
 }
 
 export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, lightingState, stats, enter, save, liveUpdates = () => ({count:0, ms:0}),
+  neighbourhood = () => ({enabled:false, showing:false}),
   now = () => performance.now(), memory = heap, gpuTimer = () => null,
   setTimer = setTimeout, clearTimer = clearTimeout, loadedAt = 0}) {
   const run = {id, tier, gpu: gpu || null, state:'waiting', stage:null, start_reason:null,
@@ -76,6 +77,9 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
   // Serial snapshots prevent an older response overwriting context loss. An
   // exhausted save leaves the test running and the final message honest.
   function captureLighting(target = run) {
+    const scenery = neighbourhood();
+    target.neighbourhood_showing = !!scenery.showing;
+    if (target === run) target.neighbourhood_enabled = !!scenery.enabled;
     const lighting = lightingState();
     target.lighting_state = typeof lighting === 'string' ? lighting : lighting.state;
     if (typeof lighting === 'object') target.lighting_details = Object.fromEntries(
@@ -435,6 +439,7 @@ export function mountPanelTest(host, view, save) {
   const id = [...crypto.getRandomValues(new Uint8Array(16))].map(v => v.toString(16).padStart(2,'0')).join('');
   const test = createPanelTest({id, tier:view.tier, gpu:view.renderer, canvas:view.renderer3.domElement, text,
     ready:() => view.ready, settled:() => view.lightingSettled(), lightingState:() => view.lightingStatus(),
+    neighbourhood:() => ({enabled:view.neighbourhoodEnabled, showing:!!(view.neighbourhood?.group.parent || view.neighbourhood?.capturing)}),
     stats:() => view.stats(), liveUpdates:() => view.live?.updateStats?.() || {count:0,ms:0}, enter:createViewerStages(view), save,
     gpuTimer:() => createGpuTimer(view.renderer3.getContext())});
   const stop = test.stop;

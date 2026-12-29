@@ -27,6 +27,21 @@ def test_validation_and_metadata():
         saved = r.json()
         assert saved['ua'] == 'PanelTest/1' and saved['gpu'] == 'Test GPU'
         assert saved['server_at'] and saved['created_at'] and saved['app_version']
+        for enabled in (False, True):
+            for showing in (False, True):
+                payload = {**body(), 'neighbourhood_enabled': enabled, 'neighbourhood_showing': showing,
+                           'stages': [{'stage': 'rest', 'state': 'started', 'neighbourhood_showing': showing}]}
+                response = post(payload)
+                assert response.status_code == 200, response.text
+                assert response.json()['neighbourhood_enabled'] is enabled
+                assert response.json()['neighbourhood_showing'] is showing
+                assert response.json()['stages'][0]['neighbourhood_showing'] is showing
+        for flag in ('neighbourhood_enabled', 'neighbourhood_showing'):
+            for invalid in (1, 'true', None, []):
+                assert post({**body(), flag: invalid}).status_code == 400
+        for invalid in (1, 'true', None, []):
+            assert post({**body(), 'stages': [{'stage': 'rest', 'state': 'started',
+                                             'neighbourhood_showing': invalid}]}).status_code == 400
         details = {'reason': 'receivers-changed', 'pieces': 2, 'totalPieces': 4,
                    'vertices': 12, 'totalVertices': 24, 'names': ['yard: driveway'],
                    'updating': True, 'tryingAgain': True, 'fullLow': True}
