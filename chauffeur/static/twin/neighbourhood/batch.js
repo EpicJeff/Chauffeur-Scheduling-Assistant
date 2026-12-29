@@ -9,7 +9,7 @@ const NEUTRAL_CONCRETE='#9d9991';
 // remain intact. Stable ties make expanding the library deterministic.
 export function materialAliases(finishes,budget) {
   const groups=new Map(),aliases=new Map();
-  for(const {slot,id,count=1} of finishes){if(!['cladding','roof'].includes(slot))continue;
+  for(const {slot,id,count=1} of finishes){if(!['cladding','roof','porch','foundation'].includes(slot))continue;
     if(!groups.has(slot))groups.set(slot,new Map());const rows=groups.get(slot);rows.set(id,(rows.get(id)||0)+count);}
   const size=()=>[...groups.values()].reduce((n,g)=>n+g.size,0);
   while(size()>Math.max(groups.size,budget)){
@@ -65,10 +65,12 @@ function reflected(source) {
 // Owns batch buffers/textures AND the bake results. Materials remain owned by
 // view.js's existing material sweep. Geometry is copied by addGeometry.
 export function createTypeBatches({assign,records,height,materialFor,aliases=new Map(),tag=o=>o}) {
-  const batches=new Map(),bakes=new Set(),meshes=[];let disposed=false;
+  const batches=new Map(),bakes=new Set(),pending=new Map(),meshes=[];let disposed=false;
   const byId=new Map(records.map(r=>[r.id,r]));
   const all=Object.entries(assign);
-  function* addSteps(type,baked) {
+  function* addSteps(type,baked,{hidden=false}={}) {
+    const created=[];let complete=false;
+    try {
     if(disposed){baked.dispose();return [];}
     bakes.add(baked);
     const houses=all.filter(([,f])=>f.type===type.id);
@@ -120,6 +122,8 @@ export function createTypeBatches({assign,records,height,materialFor,aliases=new
               new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),f.rotation),
               new THREE.Vector3(...fitScale(f).map(v=>v/FT)));
             const geometryId=geometryIds.get(f.mirror),id=mesh.addInstance(geometryId);
+            mesh.setVisibleAt(id,!hidden);
+            const allocation={mesh,id,triangles:0,active:true};created.push(allocation);
             mesh.setMatrixAt(id,matrix);
             const porchTrim=descriptor.slot==='porch'&&descriptor.id==='painted_trim'&&!descriptor.accent&&!descriptor.naturalFloor;
             const paletteKey=descriptor.slot==='roof'?'roof':descriptor.slot==='door'&&f.palette.door?'door':['trim','door','garage'].includes(descriptor.slot)||porchTrim?'trim':'wall';
@@ -133,6 +137,7 @@ export function createTypeBatches({assign,records,height,materialFor,aliases=new
               mesh.setColorAt(id,new THREE.Color(1,1,1));
             }else{
               const paint=()=>{
+                if(!allocation.active)return;
                 const finish=descriptor.slot==='foundation'&&descriptor.id==='painted_trim'&&!entry.mapped
                   ?NEUTRAL_CONCRETE:f.palette[paletteKey];
                 const rgb=descriptor.accent
@@ -143,7 +148,7 @@ export function createTypeBatches({assign,records,height,materialFor,aliases=new
               paint();
               if(entry.unwatch)entry.recolour.push(paint);
             }
-            mesh.userData.instances.push({house,type:type.id,id,geometryId,...(glass?{litWindows:lit}: {})});mesh.userData.triangles+=source.index.count/3;
+            mesh.userData.instances.push({house,type:type.id,id,geometryId,...(glass?{litWindows:lit}: {})});mesh.userData.triangles+=source.index.count/3;allocation.triangles=source.index.count/3;
             if(++added%8===0)yield;
           }
           yield;
@@ -151,11 +156,22 @@ export function createTypeBatches({assign,records,height,materialFor,aliases=new
         }
       }finally{windowed?.geometry.dispose();}
     }
-    return houses.map(([id])=>id);
+    if(hidden)pending.set(type.id,created);
+    complete=true;return houses.map(([id])=>id);
+    } finally {
+      if(!complete&&!disposed)for(const allocation of created){
+        const {mesh,id,triangles}=allocation;allocation.active=false;
+        mesh.deleteInstance(id);mesh.userData.triangles-=triangles;
+        mesh.userData.instances=mesh.userData.instances.filter(i=>i.id!==id);
+      }
+    }
   }
   function add(type,baked){const steps=addSteps(type,baked);let next;do{next=steps.next();}while(!next.done);return next.value;}
-  return {meshes,add,addSteps,dispose(){
-    if(disposed)return;disposed=true;
+  return {meshes,add,addSteps,show(type){
+    for(const {mesh,id} of pending.get(type)||[])mesh.setVisibleAt(id,true);
+    pending.delete(type);
+  },dispose(){
+    if(disposed)return;disposed=true;pending.clear();
     for(const {mesh,unwatch,recolour} of batches.values()){
       unwatch?.();recolour.length=0;mesh.removeFromParent();mesh.dispose();
     }

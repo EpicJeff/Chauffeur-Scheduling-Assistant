@@ -15,10 +15,24 @@ const {tint}=await import(file('static/twin/neighbourhood/houses.js'));
  const rows=Object.fromEntries(Array.from({length:120},(_,i)=>['many-'+i,{type:'many',position:[i*60,0],rotation:.4,scale:[.8,.86],mirror:!!(i%2),palette:{wall:'#aabbcc'}}]));
  const material=new THREE.MeshStandardMaterial(),sources={a:new THREE.BoxGeometry(),b:new THREE.BoxGeometry()},slots={a:{slot:'cladding',id:'brick'},b:{slot:'cladding',id:'brick'}};
  const b=createTypeBatches({assign:rows,records:Object.keys(rows).map(id=>({id,outline:[[0,0],[1,0],[1,1]]})),height:()=>0,materialFor:()=>({material})});
- let disposals=0,slices=0,next;const steps=b.addSteps({id:'many'},{source:sources,slots,dispose(){disposals++;Object.values(sources).forEach(g=>g.dispose());}});
- do{next=steps.next();slices++;}while(!next.done);
+ let disposals=0,slices=0,next;const steps=b.addSteps({id:'many'},{source:sources,slots,dispose(){disposals++;Object.values(sources).forEach(g=>g.dispose());}},{hidden:true});
+ do{next=steps.next();slices++;for(const m of b.meshes)for(const i of m.userData.instances)assert.equal(m.getVisibleAt(i.id),false,'unfinished type hidden at every yield');}while(!next.done);
+ b.show('many');for(const m of b.meshes)for(const i of m.userData.instances)assert.equal(m.getVisibleAt(i.id),true);
  assert.equal(next.value.length,120);assert.ok(slices>20);assert.equal(b.meshes.length,1);assert.equal(b.meshes[0].instanceCount,240);
  assert.ok(b.meshes[0].maxInstanceCount>=240);b.dispose();assert.equal(disposals,1);material.dispose();
+}
+// Aborted and throwing additions roll back hidden instances in existing batches.
+for(const throws of [false,true]){
+ const row={type:'failed',position:[0,0],rotation:0,scale:[1,1],mirror:false,palette:{wall:'#aabbcc'}};
+ const material=new THREE.MeshStandardMaterial(),g=new THREE.BoxGeometry();let disposals=0;
+ const b=createTypeBatches({assign:{a:row},records:[{id:'a',outline:[[0,0],[1,0],[1,1]]}],height:()=>0,
+  materialFor:(_,d)=>{if(d.id==='bad')throw Error('invented add failure');return {material};}});
+ const steps=b.addSteps({id:'failed'},{source:{a:g,b:g},slots:{a:{slot:'cladding',id:'ok'},b:{slot:'roof',id:'bad'}},dispose(){disposals++;g.dispose();}},{hidden:true});
+ assert.equal(steps.next().done,false);
+ for(const m of b.meshes)for(const i of m.userData.instances)assert.equal(m.getVisibleAt(i.id),false);
+ if(throws)assert.throws(()=>{while(!steps.next().done){}},/invented add failure/);else steps.return();
+ for(const m of b.meshes){assert.equal(m.userData.instances.length,0);assert.equal(m.userData.triangles,0);}
+ b.dispose();b.dispose();assert.equal(disposals,1);material.dispose();
 }
 // Detailed, unmapped finishes use the requested linear colour, including
 // a pending map and the flat fallback after a failed texture load.

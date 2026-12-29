@@ -1,6 +1,16 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1250 (2026-12-28).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1251 (2026-12-28).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1251 (2026-12-28, node tests in the types, templates, view, batch, yards, drawer, light, light-files, panel-ends and wall-coverage gates, template bakes; manager look in Chrome on the demo street, High only; NOT device-verified): on High and Medium every neighbour that can take one is a real house, not a plain block.**
+
+- **Two levels of detail.** The nearest 12 houses within 100 ft of the lot are full houses, built in the browser as before. Every other house in the drawn radius is a light version of the same plan (398 to 2,571 triangles, one small file per plan in `static/twin/neighbourhood/light/`, 1.2 MB for all 39): same shape, colours, materials and lit windows, with flat windows and doors and no standing seam ribs or battens. Light houses load first, nearest first; the full ones follow.
+- **Every lot gets a plan.** The style is rolled from the mix as before, and a lot that fits its own style keeps the house and colours it had. If no plan in that style fits, the lot borrows a house from another style in the mix, then from any style. If still nothing fits, the closest plan is narrowed or shortened to at least 80% of its footprint, never in height. A lot too small for that keeps the plain block. A borrowed house uses the borrowed style's colours and materials.
+- **Styles without houses** (Georgian brick, minimal traditional, prairie, pueblo, saltbox, Spanish revival) say "No houses yet, borrows from other styles" in the style mix.
+- **Budget.** Houses stay under 350,000 triangles and the whole neighbourhood under 450,000 and 30 draws. A street that would go over first drops from 12 full houses to 4, then leaves the furthest houses as plain blocks. An ordinary street reaches neither: 17 houses on 100 ft lots take 28 draws and 176,000 triangles in all. The 456-house test street keeps real houses to 213 ft or more from the lot.
+- A house appears in one step with its plain block going away, and a change made while the street loads keeps the old street until the new one is ready.
+- Hidden wall panel ends are no longer built for traced street houses, which removes white dots on siding. Household houses are unchanged.
+- Low and Baked still draw plain blocks. Known fault: a thin dark strip at the rear garage hip of one Transitional house, seen from behind.
 
 **v2.499.1250 (2026-12-28, node and Python tests, slow loads and measurements in Chrome on the dev PC with a copy of the owner's house, NOT device-verified): the house viewer measures itself on the wall panel, a graphics crash in Baked ends on Low, and Baked shows its real light also after a slow load.**
 
