@@ -671,6 +671,9 @@ const model = id => {
     return group;
 };
 const failures = [];
+// Late frames load in slices: wait for their result, not for a fixed time on a busy PC.
+const waitFor = async done => { const end = performance.now() + 5000;
+    do await new Promise(resolve => setTimeout(resolve, 10)); while (!done() && performance.now() < end); };
 for (const kind of ['new glow', 'new glow part', 'main removed', 'late mixed', 'late old glow', 'late known glow', 'new', 'old glow', 'more parts', 'late missing', 'late rejection', 'late retry', 'vehicle', 'robot', 'sensor', 'effect']) {
     const runtimeOnly = ['vehicle', 'robot', 'sensor', 'effect'].includes(kind);
     const oldGlow = kind === 'old glow' || kind === 'late old glow';
@@ -740,19 +743,19 @@ for (const kind of ['new glow', 'new glow part', 'main removed', 'late mixed', '
             root.add(overlay);
             viewer.modelsChanged();
             viewer.step({still:true});
-            await new Promise(resolve => setTimeout(resolve, 10));
+            await waitFor(() => viewer.needsLowLight === !(runtimeOnly || oldGlow));
             if (!['late retry','late known glow'].includes(kind)) assert.equal(chair.children[0].layers.isEnabled(0), viewer.needsLowLight,
                 'the full-Low safety path restores the healthy chair together with every other source');
             assert(overlay.children[0].layers.isEnabled(0), 'the late mesh still uses its live material');
         }
         assert(viewer.displayed && viewer.needsLowLight === !(runtimeOnly || oldGlow), kind);
         if (kind === 'late old glow') {
-            viewer.step({still:true}); await new Promise(resolve=>setTimeout(resolve,10));
+            viewer.step({still:true}); await waitFor(() => lateAttempts === 2 && !viewer.needsLowLight);
             assert.equal(lateAttempts,2);
             assert(!viewer.needsLowLight,'old glow stays live after two failed frames');
         }
         if (kind === 'late known glow') {
-            viewer.step({still:true});await new Promise(resolve=>setTimeout(resolve,10));
+            viewer.step({still:true});await waitFor(() => lateAttempts === 2);
             assert.equal(lateAttempts,2);
             assert(viewer.needsLowLight,'N1: known legacy glow keeps Low after two failed frames');
         }
@@ -760,17 +763,17 @@ for (const kind of ['new glow', 'new glow part', 'main removed', 'late mixed', '
             const removed = root.children.find(n=>n.userData.pieceId===(kind==='late mixed'?'late':'new'));
             root.remove(removed);
             viewer.modelsChanged(); viewer.step({still:true});
-            await new Promise(resolve=>setTimeout(resolve,10));
+            await waitFor(() => !viewer.needsLowLight);
             assert(!viewer.needsLowLight,'removed unknown clears fallback while chair remains');
             assert.equal(viewer.status().state,'ready');
             root.add(removed);
             viewer.modelsChanged(); viewer.step({still:true});
-            await new Promise(resolve=>setTimeout(resolve,10));
+            await waitFor(() => viewer.needsLowLight);
             assert(viewer.needsLowLight,'N2: reattached unknown model must regain fallback');
         }
         if (kind === 'late retry') {
             viewer.step({still:true});
-            await new Promise(resolve => setTimeout(resolve, 10));
+            await waitFor(() => lateAttempts === 2 && !viewer.needsLowLight);
             assert.equal(lateAttempts, 2, 'failed late model retries once');
             assert(!viewer.needsLowLight, 'Low fallback clears after successful retry');
             assert.equal(viewer.status().state, 'ready');
@@ -789,11 +792,11 @@ for (const kind of ['new glow', 'new glow part', 'main removed', 'late mixed', '
             const removed = root.children.find(n=>n.userData.pieceId==='late');
             root.remove(removed);
             viewer.modelsChanged(); viewer.step({still:true});
-            await new Promise(resolve=>setTimeout(resolve,10));
+            await waitFor(() => !viewer.needsLowLight);
             assert(!viewer.needsLowLight,'removed failed frame clears fallback');
             root.add(removed);
             viewer.modelsChanged(); viewer.step({still:true});
-            await new Promise(resolve=>setTimeout(resolve,10));
+            await waitFor(() => viewer.needsLowLight);
             assert(viewer.needsLowLight,'N2: reattached failed model must regain fallback');
         }
         assert.equal(steady.children[0].layers.isEnabled(0), viewer.needsLowLight,

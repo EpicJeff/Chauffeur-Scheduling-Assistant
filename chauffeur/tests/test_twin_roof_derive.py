@@ -776,7 +776,222 @@ def test_cross_gable_dormer_positions_and_opposite_gables():
         assert not any('was read as a dormer' in f['text'] for f in flags), flags
 
 
+def test_gable_evidence_order_and_empty_compatibility():
+    from copy import deepcopy
+    from services.twin_roof_derive import derive_roof
+    blocks = [_block('a', (0, 0, 30, 24))]
+    obs = {'a': {'sides': _sides(front='gable_end', rear='gable_end'), 'pitch': 5}}
+    gables = {'pitches': {'roof-a': {'pitch': 10, 'error': .3, 'ridge': 'y', 'ends': ['y0']}}}
+    before = deepcopy((blocks, obs, gables))
+    baseline = derive_roof(blocks, obs, {}, [])
+    assert baseline == derive_roof(blocks, obs, {}, [], gables={})
+    roofs, _ = derive_roof(blocks, obs, {}, [], gables=gables)
+    assert (roofs[0]['pitch'], roofs[0]['pitch_source']) == (10, 'photos'), roofs
+    for source in ('drawn', 'elevation'):
+        roofs, flags = derive_roof(blocks, obs, {'a': {'pitch': 6, 'pitch_source': source}}, [], gables=gables)
+        assert roofs[0]['pitch'] == 6, roofs
+        assert len(flags) == 1 and 'drawings' in flags[0]['text'], flags
+    roofs, _ = derive_roof(blocks, obs, {}, [{'rect': blocks[0]['rect'], 'pitch': 7}], gables=gables)
+    assert roofs[0]['pitch'] == 7, roofs
+    assert (blocks, obs, gables) == before
+
+
+def test_gable_neighbour_and_dormer_pitches():
+    from services.twin_roof_derive import derive_roof, _ridge
+    blocks = [_block('a', (0, 0, 30, 24)), _block('b', (0, 24, 30, 48))]
+    obs = {b['id']: {'sides': _sides(front='gable_end', rear='gable_end')} for b in blocks}
+    obs['a']['sides']['left'] = {'kind': 'dormer', 'centre': 12, 'width': 8}
+    gables = {'pitches': {'roof-a': {'pitch': 10, 'error': .3, 'ridge': 'y', 'ends': ['y0']}}}
+    roofs, _ = derive_roof(blocks, obs, {}, [], gables=gables)
+    assert roofs[0]['pitch'] == roofs[1]['pitch'] == 10, roofs
+    assert _ridge(roofs[0]) == _ridge(roofs[1]), roofs
+    assert roofs[2]['pitch'] == 10, roofs
+    gables['pitches']['roof-a-dormer-1'] = {'pitch': 6, 'error': .3, 'ridge': 'x', 'ends': ['x0']}
+    roofs, _ = derive_roof(blocks, obs, {}, [], gables=gables)
+    assert roofs[2]['pitch'] == 6, roofs
+
+
+def test_gable_form_clearance_and_ridge_check():
+    from services.twin_roof_derive import apply_gable, derive_roof
+    section = dict(id='roof-a', rect=[0, 0, 30, 24], level='down', kind='hip',
+                   ridge='y', plate=9, pitch=8, pitch_source='default')
+    reading = dict(pitch=6, error=.3, ridge='y', ends=['y0'])
+    guessed = dict(section)
+    line, applied = apply_gable(guessed, reading)
+    assert guessed['ends']['y0']=='gable' and guessed['kind']=='gable' and applied
+    drawn = dict(section, pitch_source='drawn')
+    line, applied = apply_gable(drawn, reading)
+    assert drawn['kind']=='hip' and drawn['pitch']==8 and line and not applied
+    turned = dict(section)
+    apply_gable(turned, dict(reading,ridge='x',ends=['x0']))
+    assert turned['ridge']=='x'
+    for protected in ({'src':{'person':True}}, {'protected':True}, {'state':'ghost'},
+                      {'support':{'kind':'bracket'}}, {'supports':['post']}):
+        roof = dict(section, **protected)
+        before = dict(roof)
+        apply_gable(roof,reading)
+        assert roof==before
+    roof = dict(section, kind='gable')
+    upper = dict(id='up', rect=[0, 5, 30, 19], level='upper')
+    before = dict(roof)
+    line, applied = apply_gable(roof, reading, members=[upper],floors={'upper':10})
+    assert roof==before and not applied and 'upstairs' in line
+    line, applied = apply_gable(roof, reading, height={'height':30,'error':.5})
+    assert applied and 'ridge height' in line
+    blocks = [_block('a', (0,0,30,24))]
+    obs = {'a': {'sides':_sides(front='gable_end',rear='gable_end',left='dormer')}}
+    gables = {'pitches': {'roof-a-dormer-1':dict(pitch=6,error=.3,ridge='x',ends=['x0'])}}
+    roofs, _ = derive_roof(blocks,obs,{'a':dict(pitch=10,pitch_source='drawn')},[],gables=gables)
+    assert roofs[0]['pitch']==10 and roofs[1]['pitch']==6, roofs
+
+
+def test_estimated_neighbour_keeps_upstairs_clearance():
+    from copy import deepcopy
+    from services.twin_roof_derive import _follow_gable_neighbours
+    blocks = [_block('a',(0,0,30,24)), _block('b',(0,24,30,48))]
+    blocks[1].update(members=['up'],ridge='y',wing_profile={'pitch':8})
+    baseline = [dict(id='roof-'+b['id'],rect=b['rect'],level='down',plate=9,
+                     kind='gable',ridge='y',pitch=8,pitch_source='default') for b in blocks]
+    final = deepcopy(baseline)
+    final[0].update(pitch=3,pitch_source='photos')
+    flags = _follow_gable_neighbours(blocks,final,baseline,{0},set(),{
+        'blocks':[dict(id='up',rect=[10,24,20,48],level='upper')],'floors':{'upper':10}})
+    assert final[1]['pitch']==8 and 'upstairs' in flags['b'],(final,flags)
+    # A refused measurement keeps today's pitch, even when another measured
+    # neighbour could offer a different slope that happens to clear the rooms.
+    from services.twin_roof_derive import derive_roof
+    for block in blocks:
+        block.update(level='down',plate=9)
+    obs = {b['id']:{'sides':_sides(front='gable_end',rear='gable_end')} for b in blocks}
+    readings = {'pitches':{'roof-a':dict(pitch=6,error=.3,ridge='y',ends=['y0']),
+                           'roof-b':dict(pitch=3,error=.3,ridge='y',ends=['y0'])},
+                'blocks':[dict(id='up',rect=[10,24,20,48],level='upper')],'floors':{'upper':10}}
+    roofs,flags = derive_roof(blocks,obs,{},[],gables=readings)
+    assert roofs[0]['pitch']==6 and roofs[1]['pitch']==8,(roofs,flags)
+
+
+def far_gable(*, style='hip', near='hidden', opposite=None, drawn=False, chosen=False, measured=None, mixed=False):
+    from services.twin_roof_derive import derive_roof
+    blocks = [_block('a', (0, 0, 30, 24))]
+    plan = dict(kind='hip' if style == 'hip' else 'gable', ridge='y', pitch=8,
+                pitch_source='drawn' if drawn else 'default',
+                ends={'y0': style, 'y1': 'clip' if mixed else style})
+    obs = {'a': {'sides': {'front': {'kind': near}, 'left': {'kind': 'slope'}}}}
+    if opposite is not None:
+        obs['a']['sides']['rear'] = {'kind': opposite}
+    choices = [dict(rect=blocks[0]['rect'], **plan)] if chosen else []
+    measurements = {'blocks': {'a': dict(pitch=8, pitch_error=.3, error=.3, height=20,
+                                         photos=[0], ridge='y', ends=measured)}} if measured else None
+    gables = {'pitches': {'roof-a': dict(pitch=8, error=.3, ridge='y', ends=['y0'])}}
+    return derive_roof(blocks, obs, {'a': plan}, choices, measurements, gables=gables)[0][0]
+
+
+def test_far_gable_unseen_symmetric_guess():
+    for style in ('hip', 'clip'):
+        for hidden in (None, 'hidden'):
+            roof = far_gable(style=style, opposite=hidden)
+            assert roof['ends'] == {'y0': 'gable', 'y1': 'gable'}, roof
+
+
+def test_far_gable_when_a_photo_also_saw_the_near_gable():
+    for style in ('hip', 'clip'):
+        roof = far_gable(style=style, near='gable_end')
+        assert roof['ends'] == {'y0': 'gable', 'y1': 'gable'}, roof
+        roof = far_gable(style=style, near='gable_end', opposite='slope')
+        assert roof['ends'] == {'y0': 'gable', 'y1': 'hip'}, roof
+
+
+def test_far_gable_drawn_form_stays():
+    roof = far_gable(drawn=True)
+    assert roof['ends']['y1'] == 'hip', roof
+
+
+def test_far_gable_choice_stays():
+    roof = far_gable(chosen=True)
+    assert roof['ends']['y1'] == 'hip', roof
+
+
+def test_far_gable_different_guessed_ends_stay():
+    roof = far_gable(mixed=True)
+    assert roof['ends'] == {'y0': 'gable', 'y1': 'clip'}, roof
+
+
+def test_far_gable_observed_slope_and_conflict_stay():
+    for opposite in ('slope', 'conflict', 'clipped_gable_end'):
+        roof = far_gable(opposite=opposite)
+        assert roof['ends']['y1'] == ('clip' if opposite == 'clipped_gable_end' else 'hip'), roof
+
+
+def test_far_gable_measured_opposite_stays():
+    roof = far_gable(measured={'y1': 'hip'})
+    assert roof['ends']['y1'] == 'hip', roof
+
+
+def test_far_gable_kept_draft_has_no_observations():
+    from copy import deepcopy
+    from services.twin_roof_derive import apply_gable
+    roof = dict(id='kept', rect=[0, 0, 30, 24], kind='hip', ridge='y',
+                plate=10, pitch=8, pitch_source='default')
+    apply_gable(roof, dict(pitch=8, error=.3, ridge='y', ends=['y0']))
+    assert roof['ends'] == {'y0': 'gable', 'y1': 'hip'}, roof
+    for protection in ({'src': {'person': True}}, {'pitch_source': 'person'}):
+        protected = {**roof, **protection}
+        before = deepcopy(protected)
+        apply_gable(protected, dict(pitch=8, error=.3, ridge='y', ends=['y0']))
+        assert protected == before
+
+
+def test_far_gable_requires_an_observation_entry():
+    from services.twin_roof_derive import derive_roof
+    block = _block('a', (0, 0, 30, 24))
+    plan = dict(kind='hip', ridge='y', pitch=8, pitch_source='default', ends={'y0':'hip', 'y1':'hip'})
+    gables = {'pitches': {'roof-a': dict(pitch=8, error=.3, ridge='y', ends=['y0'])}}
+    for observations, far in (({}, 'hip'), ({'other': {'sides': {}}}, 'hip'),
+                              ({'a': {'sides': {}}}, 'gable'),
+                              ({'a': {'sides': {'rear': {'kind': 'hidden'}}}}, 'gable')):
+        roofs, _ = derive_roof([block], observations, {'a': plan}, [], gables=gables)
+        assert roofs[0]['ends'] == {'y0': 'gable', 'y1': far}, roofs
+
+
+def test_measured_and_following_roofs_keep_upstairs_windows_clear():
+    from copy import deepcopy
+    from services.twin_roof_derive import apply_gable, _follow_gable_neighbours
+    blocks = [dict(id=key, rect=[0, y, 30, y+20], level='down', storey='lower', plate=9,
+                   members=['up-'+key], wing_profile={'pitch':12}) for key, y in (('a', 0), ('b', 20))]
+    members = [dict(id='up-'+b['id'], rect=[10, b['rect'][1], 20, b['rect'][3]],
+                    level='upper', storey='upper') for b in blocks]
+    house = {'walls': [dict(id='side', level='upper', exterior=True, **{'from':[10, 0], 'to':[10, 40]})],
+             'openings': [dict(id='window', wall='side', at=10, width=3, head=7),
+                          dict(id='other-window', wall='side', at=30, width=3, head=7)]}
+    baseline = [dict(id='roof-'+b['id'], rect=b['rect'], level='down', kind='gable', ridge='y', plate=9,
+                     pitch=12, pitch_source='photos') for b in blocks]
+    reading = dict(pitch=8, error=.3, ridge='y', ends=['y0'])
+    for head, refused in ((7, True), (4, False)):
+        for opening in house['openings']:
+            opening['head'] = head
+        section = deepcopy(baseline[0])
+        line, applied = apply_gable(section, reading, members=[members[0]], floors={'upper':10}, house=house)
+        assert section['pitch'] == (12 if refused else 8), (section, line)
+        assert applied != refused
+        assert bool(line and 'windows' in line) == refused, line
+        final = deepcopy(baseline)
+        final[0]['pitch'] = 8
+        flags = _follow_gable_neighbours(blocks, final, baseline, {0}, set(),
+            {'blocks':members, 'floors':{'upper':10}, 'house':house})
+        assert final[1]['pitch'] == (12 if refused else 8), (final, flags)
+        assert bool(flags.get('b') and 'windows' in flags['b']) == refused, flags
+
+
 TESTS = (
+    test_far_gable_requires_an_observation_entry, test_measured_and_following_roofs_keep_upstairs_windows_clear,
+    test_far_gable_unseen_symmetric_guess, test_far_gable_when_a_photo_also_saw_the_near_gable, test_far_gable_drawn_form_stays,
+    test_far_gable_choice_stays, test_far_gable_different_guessed_ends_stay,
+    test_far_gable_observed_slope_and_conflict_stay, test_far_gable_measured_opposite_stays,
+    test_far_gable_kept_draft_has_no_observations,
+    test_estimated_neighbour_keeps_upstairs_clearance,
+    test_gable_form_clearance_and_ridge_check,
+    test_gable_evidence_order_and_empty_compatibility,
+    test_gable_neighbour_and_dormer_pitches,
     test_real_read_front_gable_opposite_slope_is_a_dormer,
     test_cross_gable_dormer_positions_and_opposite_gables,
     test_household_flags_only_deciding_ends,

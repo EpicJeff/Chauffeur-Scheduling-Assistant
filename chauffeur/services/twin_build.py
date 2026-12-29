@@ -27,7 +27,7 @@ from PIL import Image
 from services import (llm, llm_stream, twin_blocks, twin_compose, twin_cost, twin_details, twin_draft, twin_library,
                       twin_garage_wall, twin_joints, twin_place, twin_plan, twin_porch_photos, twin_reads, twin_register,
                       twin_model, twin_model_bridge, twin_model_graph, twin_roof_derive, twin_roof_issues,
-                      twin_roof_photos, twin_facade_photos, twin_facade_apply, twin_stairs, twin_store, twin_wing_roofs,
+                      twin_roof_photos, twin_roof_gables, twin_facade_photos, twin_facade_apply, twin_stairs, twin_store, twin_wing_roofs,
                       twin_stream)
 from services.twin_site_shapes import pieces as site_pieces
 from services.twin_floors import opening_reference
@@ -339,6 +339,7 @@ def remaining_estimate(build_id):
                     estimate += twin_cost.estimate('porch_measure', min(PHOTO_BATCH_LIMIT, photos))
                     estimate += min(6, photos) * twin_cost.estimate('facade_measure', 2)
                     estimate += twin_cost.estimate_roof_measure(photos)
+                    estimate += twin_cost.estimate_gable_trace(photos)
                 if kind == 'draft_tiles':
                     estimate = sum(_page_tile_count(row) for row in step['pages'][:1]) * twin_cost.estimate(kind, 2)
                 elif kind == 'stair_detail':
@@ -3919,6 +3920,7 @@ def _start_draft_heartbeat(build, step, ticket, context, finished, mode, *, star
                             else 'Measuring storey heights and windows from photos, ' if mode == 'facade_measure'
                             else 'Measuring porches from photos, ' if mode == 'porch_measure'
                             else 'Measuring roofs from photos, ' if mode == 'roof_measure'
+                            else 'Tracing roof edges in photos, ' if mode == 'gable_trace'
                             else f'Reading the rooms of the {name} drawings, ' if step['kind'] == 'draft_rooms'
                             else f'Reading the {name} drawings {mode}, ')
                     _event(build, 'log', step=step['id'],
@@ -4377,6 +4379,15 @@ def _draft_roof_issues(draft, covered=()):
         return []
 
 
+def _rect_gap(a, b):
+    return sum(max(0, a[i] - b[i + 2], b[i] - a[i + 2]) for i in (0, 1))
+
+
+def _rect_contact(a, b):
+    """Shared length on both axes, so a long common edge beats a corner."""
+    return sum(max(0, min(a[i + 2], b[i + 2]) - max(a[i], b[i])) for i in (0, 1))
+
+
 def _roof_overlap(a, b):
     return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
 
@@ -4493,8 +4504,6 @@ def _roof_observations(raw, context):
         return parsed, problems
     for bid, side in conflicts:
         parsed.setdefault('blocks', {}).setdefault(bid, {}).setdefault('sides', {})[side] = {'kind': 'conflict'}
-    for block in context.get('blocks', []):
-        parsed.setdefault('blocks', {}).setdefault(block['id'], {'sides': {}})
     return parsed, problems
 
 
@@ -4568,6 +4577,8 @@ def _roof_evidence(block, sections, porch_roof, *, photos):
                                         width=section.get('span', r[along + 2] - r[along]),
                                         drawn_gable=section.get('drawn_gable', section['id']),
                                         level=section.get('level'), plate=section['plate'] if not same_plate else None,
+                                        **{k: deepcopy(section[k]) for k in ('pitch', 'pitch_source', 'pitches')
+                                           if k in section and section.get('pitch_source') in ('drawn', 'elevation')},
                                         edge=r[across if front else across + 2]))
     return plan
 
@@ -4662,9 +4673,20 @@ def _estimated_roof_spans(blocks, observations, evidence, choices, protected, me
             continue
         members = [by_id[key] for key in span['members']]
         upper = [b for b in members if b['storey'] == 'upper']
+        guarded = members if span.get('gable_span') else upper
+        # A printed roof can sit a little off the walls or cover only part of its block.
+        reach, share = (_SAME_ROOF_PLATE_TOLERANCE, .5) if span.get('gable_span') else (1, .8)
+        apart = [s for s in source_sections if not span.get('gable_span') or twin_roof_derive.has_drawn_roof_form(s)]
+        if span.get('gable_span'):
+            whole = [s for s in apart if (plate := twin_roof_derive._number(s.get('plate'), None)) is not None
+                     and all(abs(plate - b['plate']) <= reach and twin_wing_roofs.covers(s, b, .8) for b in members)]
+            if whole:
+                # The drawing shows one roof here too, perhaps a little short of the walls. Only another
+                # printed roof along the same ridge keeps the blocks apart; a cross gable does not.
+                apart = [s for s in apart if s not in whole and s.get('ridge') == span['ridge']]
         if any((plate := twin_roof_derive._number(s.get('plate'), None)) is not None
-               and abs(plate - b['plate']) <= 1 and twin_wing_roofs.covers(s, b, .8)
-               for b in upper for s in source_sections):
+               and abs(plate - b['plate']) <= reach and twin_wing_roofs.covers(s, b, share)
+               for b in guarded for s in apart):
             continue
         plans = _merged_roof_evidence(
             [span], blocks, evidence, source_sections, lambda _: False, True, {span['id']})
@@ -4674,13 +4696,15 @@ def _estimated_roof_spans(blocks, observations, evidence, choices, protected, me
         if not twin_roof_derive.has_drawn_roof_form(plan):
             plan.pop('kind', None)
         obs = {span['id']: _span_observation(span, members, observations)}
+        if span.get('gable_span'):
+            obs[span['id']]['pitch'] = span['pitch']
         roofs, _ = twin_roof_derive.derive_roof([span], obs, plans, [])
         section = roofs[0]
         if (section['kind'] in ('gable', 'hip') and twin_wing_roofs.clears(section, members, floors)
                 and not any(twin_wing_roofs.opening_above(section, b, house, floors) for b in upper)
                 and not twin_roof_photos.contradicts_span(span, members, measurements, floors, section=section)):
             yield {**span, 'wing_profile': twin_wing_roofs.profile(section),
-                   'wing_flag': twin_wing_roofs.PHOTO_FLAG}
+                   **({} if span.get('gable_span') else {'wing_flag': twin_wing_roofs.PHOTO_FLAG})}
 
     neighbours = None
     for span, members, source in twin_wing_roofs.draft_spans(blocks, source_sections):
@@ -4796,7 +4820,8 @@ def _merge_photo_roofs(blocks, observations, choices, protected, measurements, e
         members = [by_id[key] for key in span['members']]
         if observations is original_observations:
             observations = deepcopy(observations)
-        observations[span['id']] = _span_observation(span, members, original_observations)
+        if any(member['id'] in original_observations for member in members):
+            observations[span['id']] = _span_observation(span, members, original_observations)
         replaced.update(span['members'])
         merged[span['id']] = span
         if clears:
@@ -4849,6 +4874,30 @@ def _roof_measure_images(diagram, photos, overlays, indices):
         size -= len(images.pop()['b64'])
         count -= 1
     return images, indices[:count]
+
+
+def _gable_cameras(progress, geometry):
+    """Gable photos use selection positions; facade photos use all-photo indices."""
+    state = progress['roof_read']
+    facade = {p['photo']: p for p in progress.get('facade_solve', {}).get('photos', []) if p.get('used')}
+    rows = {p['photo']: p for p in state['reply']['fragment'].get('photos', [])}
+    refs = {o['id']: o for o in geometry['openings']}
+    cameras = {}
+    for position, index in enumerate(state['indices']):
+        camera = twin_roof_gables.camera(facade.get(index))
+        if camera is None:
+            try:
+                solved = twin_roof_photos._roof_camera(refs,
+                    progress.get('porch_opening_marks', {}).get(str(index), []),
+                    rows.get(position, {}).get('openings', []), state['sizes'][position], geometry['ground'])
+                camera = twin_roof_gables.camera(roof_camera=solved)
+            except (twin_cost.CheckpointReached, twin_reads.Cancelled):
+                raise
+            except Exception:
+                continue  # One unsolved photo cannot discard the other views.
+        if camera is not None:
+            cameras[position] = camera
+    return cameras
 
 
 def _facade_protected(house, tombstones):
@@ -5253,6 +5302,9 @@ def _read_roof_blocks(build, step, reader, ticket, result):
                     progress.pop('roof_read', None)
                     progress.pop('roof_measurements', None)
                     progress.pop('roof_diagnostics', None)
+                    progress.pop('gable_read', None)
+                    progress.pop('gable_contract', None)
+                    progress.pop('gable_measurements', None)
                 geometry = twin_roof_photos.contexts(draft, blocks)
                 if needs_read:
                     # Use mapped views first, retaining an opening-only fallback
@@ -5265,12 +5317,16 @@ def _read_roof_blocks(build, step, reader, ticket, result):
                             with Image.open(BytesIO(base64.b64decode(photo['b64']))) as raster:
                                 sizes.append(list(raster.size))
                         porch_openings = progress.get('porch_opening_marks', {})
+                        porch_marks = {i: porch_openings.get(str(j), []) for i, j in enumerate(indices)}
                         overlays, overlay_photos = twin_roof_photos.photo_overlays(
-                            geometry, selected_photos, sizes,
-                            {i: porch_openings.get(str(j), []) for i, j in enumerate(indices)})
+                            geometry, selected_photos, sizes, porch_marks,
+                            facade_photos={i: p for i, j in enumerate(indices)
+                                           for p in progress.get('facade_solve', {}).get('photos', [])
+                                           if p.get('photo') == j and p.get('used')})
                         images, overlay_photos = _roof_measure_images(diagram, selected_photos, overlays, overlay_photos)
                         reply = read('roof_measure', images, {
                             'overlay_photos': overlay_photos,
+                            'known_openings': twin_roof_photos.porch_solved(geometry, sizes, porch_marks),
                             **twin_roof_photos.prompt_context(geometry), 'building': read_context['building'],
                             'photo_sizes': sizes, 'photo_map': {
                                 i: progress['maps'][j]['fragment'] for i, j in enumerate(indices)
@@ -5317,8 +5373,57 @@ def _read_roof_blocks(build, step, reader, ticket, result):
             if _cache_result(build, step, ticket, result) is None:
                 return None
 
+        read_state = progress.get('roof_read')
+        if read_state and not read_state['reply'].get('skipped'):
+            try:
+                if progress.get('gable_contract') != twin_roof_gables.GABLE_CONTRACT:
+                    progress.pop('gable_read', None)
+                    progress.pop('gable_contract', None)
+                    progress.pop('gable_measurements', None)
+                    crops = twin_roof_gables.find_crops(
+                        [photos[j] for j in read_state['indices']], read_state['reply']['fragment'])
+                    if crops:
+                        reply = read('gable_trace', [c['image'] for c in crops], {
+                            'building': read_context['building'], 'crops': twin_roof_gables.trace_context(crops)})
+                        if reply is None:
+                            return None
+                        progress['gable_read'] = {'reply': reply, 'crops': [
+                            {k: v for k, v in c.items() if k != 'image'} for c in crops]}
+                    progress['gable_contract'] = twin_roof_gables.GABLE_CONTRACT
+                result.pop('gable_measure_pending', None)
+            except (twin_cost.CheckpointReached, twin_reads.Cancelled):
+                raise
+            except Exception as exc:
+                result['gable_measure_pending'] = True
+                log_photo_failure('Roof edges could not be traced. Kept the estimated roof.', exc)
+            if _cache_result(build, step, ticket, result) is None:
+                return None
+
         if not preliminary_evidence:
             preliminary_evidence = _block_roof_evidence(blocks, sections, porch_roof, photos=bool(photos))
+        gable_state = progress.get('gable_read')
+        gable_inputs = None
+        if gable_state and not gable_state['reply'].get('skipped'):
+            try:
+                gable_inputs = (
+                    twin_roof_gables.trace_edges(gable_state['crops'], gable_state['reply']['fragment']),
+                    _gable_cameras(progress, twin_roof_photos.contexts(draft, original_blocks)))
+                proven = twin_roof_gables.spans(*gable_inputs, original_blocks)
+                merged_ids = {key for span in (measurements or {}).get('merges', []) for key in span['members']}
+                contrary = [set(pair) for kind in ('contrary_spans', 'breaks')
+                            for pair in (measurements or {}).get(kind, [])]
+                proven = [{**span, 'gable_span': True} for span in proven
+                          if not merged_ids.intersection(span['members'])
+                          and not any(pair <= set(span['members']) for pair in contrary)]
+                if proven:
+                    measurements = {'blocks': {}, 'flags': [], 'merges': [], 'contrary_spans': [],
+                                    **(measurements or {}), 'unmeasured_spans': [
+                                        *proven, *(measurements or {}).get('unmeasured_spans', [])]}
+            except (twin_cost.CheckpointReached, twin_reads.Cancelled):
+                raise
+            except Exception as exc:
+                result['gable_measure_pending'] = True
+                log_photo_failure('Roof edges could not be measured. Kept the estimated roof.', exc)
         blocks, observations, covered = _merge_photo_roofs(
             blocks, observations, choices, protected, measurements, preliminary_evidence, floors=floors,
             dormer_parents=dormer_parents, house=house,
@@ -5326,7 +5431,9 @@ def _read_roof_blocks(build, step, reader, ticket, result):
                              and not porch_roof(s)
                              and not twin_joints.section_on_porch(house, s)])
         if measurements:
-            unresolved = twin_roof_photos.unresolved_spans(measurements, original_blocks, blocks)
+            unresolved = twin_roof_photos.unresolved_spans(
+                {**measurements, 'unmeasured_spans': [s for s in measurements.get('unmeasured_spans', [])
+                                                     if not s.get('gable_span')]}, original_blocks, blocks)
             if unresolved:
                 measurements = {**measurements, 'flags': [*measurements['flags'], *unresolved]}
         draft_levels = {new: old for old, new in reversed(list(remap.items()))}
@@ -5364,10 +5471,9 @@ def _read_roof_blocks(build, step, reader, ticket, result):
                               ('kind', 'ridge', 'ends', 'pitch', 'plate', 'overhang', 'low_side', *CHOICE_FIELDS) if k in section},
                             'rect': deepcopy(block['rect']), 'src': {'person': True}})
         if not measurements or not (measurements['blocks'] or measurements['flags']):
-            derived, flags = twin_roof_derive.derive_roof(blocks, observations, evidence, choices)
+            derived, flags = twin_roof_derive.derive_roof(deepcopy(blocks), deepcopy(observations), deepcopy(evidence), deepcopy(choices))
         else:
-            derived, flags = twin_roof_derive.derive_roof(blocks, observations, evidence, choices, measurements)
-        twin_wing_roofs.extend_valleys(blocks, derived, measurements or {}, protected, choices)
+            derived, flags = twin_roof_derive.derive_roof(deepcopy(blocks), deepcopy(observations), deepcopy(evidence), deepcopy(choices), deepcopy(measurements))
         if sections and not derived:
             raise ValueError('No roof sections could be derived from the wall blocks.')
 
@@ -5393,6 +5499,78 @@ def _read_roof_blocks(build, step, reader, ticket, result):
         kept = [deepcopy(next(p for p in protected if not valley_extended(p, p['rect']) and _near_geometry(
                     {'rect': s['rect']}, p.get('read_geometry') or {'rect': p['rect']}, 'roof')))
                 if s in protected_sources else s for s in kept]
+        gable_state = progress.get('gable_read')
+        if gable_state and not gable_state['reply'].get('skipped'):
+            try:
+                if gable_inputs is None:
+                    raise ValueError('The gable traces and cameras could not be prepared.')
+                candidates = derived + kept
+                target_blocks = _roof_photo_blocks(blocks, observations, evidence, choices, protected)
+                measured_gables = twin_roof_gables.measure(
+                    *gable_inputs,
+                    twin_roof_gables.targets(candidates, target_blocks))
+                progress['gable_measurements'] = measured_gables
+
+                def add_gable_line(section, text):
+                    # A porch or other roof from the drawings has no block; file its line with the nearest one.
+                    owner = next((b for b in blocks if section.get('block') == b['rect']
+                                  or section.get('parent_block_rect') == b['rect']), None)
+                    if owner is None and blocks:
+                        owner = min(blocks, key=lambda b: (_rect_gap(section['rect'], b['rect']),
+                                                           -_rect_contact(section['rect'], b['rect'])))
+                        if not _roof_overlap(section['rect'], owner['rect']) > 0:
+                            text = 'For the lower roof beside this one: ' + text[0].lower() + text[1:]
+                    if owner is None:
+                        return
+                    previous = next((f for f in flags if f['block'] == owner['id']), None)
+                    if previous is None:
+                        flags.append({'block': owner['id'], 'text': text})
+                    elif text not in previous['text']:
+                        previous['text'] += ' ' + text
+
+                if measured_gables['pitches']:
+                    final, final_flags = twin_roof_derive.derive_roof(
+                        deepcopy(blocks), deepcopy(observations), deepcopy(evidence), deepcopy(choices),
+                        deepcopy(measurements), gables={**measured_gables, 'baseline': derived,
+                                                       'blocks': original_blocks, 'floors': floors, 'house': house})
+                    final_kept, kept_lines = deepcopy(kept), []
+                    for section in final_kept:
+                        line, _ = twin_roof_derive.apply_gable(section, measured_gables['pitches'].get(section['id']),
+                            protected=section in protected_sources or section in failed_sources)
+                        if line:
+                            kept_lines.append((section, line))
+                    derived, flags, kept = final, final_flags, final_kept
+                    for section, line in kept_lines:
+                        add_gable_line(section, line)
+                for flag in measured_gables['flags']:
+                    section = next((s for s in candidates if s['id'] == flag['section']), None)
+                    if section is None or section in protected_sources or section.get('src', {}).get('person'):
+                        continue
+                    owner = next((b for b in blocks if section.get('block') == b['rect']
+                                  or section.get('parent_block_rect') == b['rect']), None)
+                    measured = measured_gables['pitches'].get(flag['section'])
+                    if measured:
+                        # The slope may have been refused; then the line about its middle value is untrue.
+                        now = next((s for s in derived + kept if s['id'] == flag['section']), {})
+                        if now.get('pitch_source') != 'photos' or now.get('pitch') != measured['pitch']:
+                            continue
+                    chosen_pitch = any('pitch' in c and max(abs(a-b) for a, b in zip(
+                        c['rect'], section.get('block') or section['rect'])) <= 1 for c in choices)
+                    height_pitch = (owner and not section.get('parent_block_rect') and owner['id'] in (measurements or {}).get('blocks', {})
+                                    and section.get('pitch_source') == 'photos'
+                                    and flag['section'] not in measured_gables['pitches'])
+                    # A cross gable found in the photos only borrows its parent's printed slope.
+                    printed = section.get('pitch_source') in ('drawn', 'elevation') and not section.get('parent_block_rect')
+                    if not measured and (section.get('pitch_source') == 'person' or printed or chosen_pitch or height_pitch):
+                        continue
+                    add_gable_line(section, flag['text'])
+                result.pop('gable_measure_pending', None)
+            except (twin_cost.CheckpointReached, twin_reads.Cancelled):
+                raise
+            except Exception as exc:
+                result['gable_measure_pending'] = True
+                log_photo_failure('Roof edges could not be measured. Kept the estimated roof.', exc)
+        twin_wing_roofs.extend_valleys(blocks, derived, measurements or {}, protected, choices)
         carriers = derived[:len(blocks)]
         legacy_ids = {s['id']: old['id'] for s in carriers for old in protected_sources
                       if _near_geometry({'rect': s['rect']}, {'rect': old['rect']}, 'roof')}
@@ -5601,8 +5779,11 @@ def _obtain(build, step, reader, ticket):
         facade_contract = result.get('roof_blocks', {}).get('facade_contract')
         stale_facade = (step['kind'] == 'draft' and build['inputs'].get('photos')
                         and facade_contract is not None and facade_contract != twin_facade_photos.FACADE_CONTRACT)
-        if stale_roof or stale_facade or any(result.get(key) for key in ('roof_blocks_pending', 'roof_check_pending',
-                                                        'porch_measure_pending', 'facade_measure_pending', 'roof_measure_pending')):
+        gable_contract = result.get('roof_blocks', {}).get('gable_contract')
+        stale_gable = (step['kind'] == 'draft' and build['inputs'].get('photos')
+                       and gable_contract is not None and gable_contract != twin_roof_gables.GABLE_CONTRACT)
+        if stale_roof or stale_facade or stale_gable or any(result.get(key) for key in ('roof_blocks_pending', 'roof_check_pending',
+                                                        'porch_measure_pending', 'facade_measure_pending', 'roof_measure_pending', 'gable_measure_pending')):
             return _read_roof_blocks(build, step, reader, ticket, result)
         if result.get('fallback_pending'):
             progress = result
@@ -5639,6 +5820,7 @@ def _obtain(build, step, reader, ticket):
                                         + twin_cost.estimate('porch_measure', min(PHOTO_BATCH_LIMIT, photos))
                                         + min(6, photos) * twin_cost.estimate('facade_measure', 2)
                                         + twin_cost.estimate_roof_measure(photos)
+                                        + twin_cost.estimate_gable_trace(photos)
                                         if photos else 0))
                 _save(build)
         if progress is not None:

@@ -4,6 +4,7 @@ from collections import defaultdict
 from io import BytesIO
 from itertools import combinations
 import math
+from types import SimpleNamespace
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -13,7 +14,7 @@ from services.twin_roof_derive import _SIDES, _pitch, _place, _ridge as section_
 from services.twin_roof_issues import _planes
 
 
-ROOF_CONTRACT = 2
+ROOF_CONTRACT = 3
 UNRESOLVED_SPAN = 'the photos do not resolve both the shared ridge and the lower eave'
 MAX_ERROR = 2.5
 MAX_RAKE = 1.5
@@ -50,6 +51,8 @@ def _visible_edge(camera, start, end):
             fraction = (near - depths[i]) / (depths[1 - i] - depths[i])
             points[i] += fraction * (points[1 - i] - points[i])
     pixels = metrology.project(camera.params, points, camera.size)
+    if hasattr(camera, 'principal'):
+        pixels += np.asarray(camera.principal)-np.asarray(camera.size)/2
     start, end = pixels
     delta = end - start
     low, high = 0., 1.
@@ -101,7 +104,7 @@ def overlay(raster, camera, blocks):
                  ((x0, y0, z), (x0, y1, z), x < x0), ((x1, y0, z), (x1, y1, z), x > x1)]
         visible = []
         for start, end, facing in edges:
-            if facing and (line := _visible_edge(camera, start, end)):
+            if facing and not _internal_edge(block, blocks, start, end) and (line := _visible_edge(camera, start, end)):
                 draw.line(line, fill='black', width=6)
                 draw.line(line, fill=colour, width=3)
                 visible.append(line)
@@ -125,6 +128,33 @@ def overlay(raster, camera, blocks):
     return image
 
 
+def _internal_edge(block, blocks, start, end):
+    """A wall top with a same-height or taller block outside is inside the house."""
+    normal = 0 if start[0] == end[0] else 1
+    across = 1-normal
+    at = start[normal]
+    positive = abs(at-block['rect'][normal+2]) < 1e-6
+    lo, hi = sorted((start[across], end[across]))
+    return any(other is not block and other['plate'] >= block['plate']-1e-6
+               and abs(other['rect'][normal+(0 if positive else 2)]-at) <= .01
+               and min(hi, other['rect'][across+2])-max(lo, other['rect'][across]) > .01
+               for other in blocks)
+
+
+def _facade_camera(photo, size):
+    """Adapt the window fit to the roof projector without solving again."""
+    if not isinstance(photo, dict) or photo.get('used') is not True:
+        return None
+    try:
+        params = np.asarray(photo.get('camera'), dtype=float)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if params.shape != (9,) or not np.isfinite(params).all() or params[0] <= 0:
+        return None
+    return SimpleNamespace(params=np.r_[params[0]/size[0], params[1:7]], size=size,
+                           principal=params[7:9])
+
+
 def _opening_pixels(refs, marks):
     return {mark['id']: mark['corners'] for mark in marks if mark['id'] in refs}
 
@@ -133,16 +163,18 @@ def _fit_camera(refs, openings, size, ground):
     return metrology.solve_camera([refs[key] for key in openings], list(openings.values()), size, ground=ground)
 
 
-def photo_overlays(context, photos, sizes, porch_openings):
+def photo_overlays(context, photos, sizes, porch_openings, facade_photos=None):
     """Return successful overlay images and their indices among the clean photos."""
     refs = {ref['id']: ref for ref in context['openings']}
     images, indices = [], []
     for i, (photo, size) in enumerate(zip(photos, sizes)):
-        if not porch_openings.get(i):
+        if not porch_openings.get(i) and not (facade_photos or {}).get(i):
             continue
         try:
-            marks = _opening_pixels(refs, porch_openings[i])
-            camera = _fit_camera(refs, marks, size, context['ground'])
+            camera = _facade_camera((facade_photos or {}).get(i), size)
+            if camera is None:
+                marks = _opening_pixels(refs, porch_openings.get(i, []))
+                camera = _fit_camera(refs, marks, size, context['ground'])
             with Image.open(BytesIO(base64.b64decode(photo['b64']))) as raster, BytesIO() as buffer:
                 annotated = overlay(raster, camera, context['blocks'])
                 if annotated is None:
@@ -155,6 +187,18 @@ def photo_overlays(context, photos, sizes, porch_openings):
         images.append({'mime': 'image/jpeg', 'b64': encoded})
         indices.append(i)
     return images, indices
+
+
+def porch_solved(context, sizes, porch_openings):
+    """Photos whose porch marks already solve the camera, so nobody has to mark openings again."""
+    refs, solved = {ref['id']: ref for ref in context['openings']}, []
+    for i, size in enumerate(sizes):
+        try:
+            _roof_camera(refs, porch_openings.get(i, []), [], size, context['ground'])
+        except (ValueError, np.linalg.LinAlgError):
+            continue
+        solved.append(i)
+    return solved
 
 
 def _roof_camera(refs, porch_marks, roof_marks, size, ground):

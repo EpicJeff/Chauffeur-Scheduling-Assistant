@@ -14,27 +14,28 @@ from services.twin_roof_derive import pitch_from_evidence, ridge_form
 KINDS = ('sheet_roles', 'outline', 'walls', 'openings', 'rooms', 'registration',
          'roof', 'pitch', 'plot', 'site', 'finishes', 'photo_parts',
          'draft', 'draft_level', 'draft_rooms', 'roof_check', 'photo_map', 'roof_observe', 'heights',
-         'draft_tiles', 'stair_detail', 'porch_measure', 'roof_measure', 'facade_measure')
+         'draft_tiles', 'stair_detail', 'porch_measure', 'roof_measure', 'facade_measure', 'gable_trace')
 MAX_OUTPUT = {'sheet_roles': 2048, 'outline': 4096, 'walls': 16384,
               'openings': 16384, 'rooms': 16384, 'registration': 4096,
               'roof': 8192, 'pitch': 2048, 'plot': 8192, 'site': 8192,
               'finishes': 8192, 'photo_parts': 2048,
               'draft': 64000, 'draft_level': 32000, 'draft_rooms': 32000, 'roof_check': 16000,
               'photo_map': 4000, 'roof_observe': 16000, 'heights': 3000,
-              'draft_tiles': 12000, 'stair_detail': 1500, 'porch_measure': 10000, 'roof_measure': 10000,
-              'facade_measure': 10000}
+              'draft_tiles': 12000, 'stair_detail': 1500, 'porch_measure': 10000, 'roof_measure': 14000,
+              'facade_measure': 10000, 'gable_trace': 8000}
 THINKING = {'draft': 'medium', 'draft_level': 'medium', 'draft_rooms': 'medium', 'roof_check': 'medium',
             'photo_map': 'low', 'roof_observe': 'medium', 'heights': 'low', 'porch_measure': 'medium',
-            'roof_measure': 'medium', 'facade_measure': 'medium'}
+            'roof_measure': 'medium', 'facade_measure': 'medium', 'gable_trace': 'medium'}
 TIMEOUT = {'draft': 600, 'draft_level': 300, 'draft_rooms': 300, 'roof_check': 240,
            'photo_map': 120, 'roof_observe': 240, 'heights': 120,
            'draft_tiles': 600, 'stair_detail': 120, 'porch_measure': 300, 'roof_measure': 300,
-           'facade_measure': 300}
+           'facade_measure': 300, 'gable_trace': 300}
 OUTPUT_CAP = {'anthropic': 64000, 'openai': 64000, 'gemini': 65536}
 DETAIL_KINDS = ('draft_tiles', 'stair_detail')
-PHOTO_MEASURES = ('porch_measure', 'roof_measure', 'facade_measure')
+PHOTO_MEASURES = ('porch_measure', 'roof_measure', 'facade_measure', 'gable_trace')
 PHOTO_BATCH_LIMIT = 8
 ROOF_MEASURE_IMAGE_LIMIT = 1 + 2 * PHOTO_BATCH_LIMIT  # Diagram, clean photos, then overlays.
+GABLE_TRACE_IMAGE_LIMIT = 12
 DIAGNOSTIC_KINDS = (*DETAIL_KINDS, *PHOTO_MEASURES)
 DRAFT_STREAM_KINDS = THINKING.keys() - set(PHOTO_MEASURES)
 
@@ -372,13 +373,14 @@ pixels on the clean photo.
 
 All points are [x,y] pixels from the top left at the supplied size. Return JSON:
 {photos:[{photo,openings:[{id,corners}],roofs:[{blocks:[id],ridge?:{points,ends_seen},
-peak?:{side,point},eaves?:[{side,points}]}],breaks:[[id,id]]}],
+peak?:{side,point},eaves?:[{side,points}]}],breaks:[[id,id]],
+gables:[{block,side,main,peak,low}]}],
 unsupported:[{photo,block,reason}]}.
 
 Go through each photo and list every main roof surface you can see: every
 ridge line, every gable apex and every eave line. Then give each the block or
 blocks it covers. Expect several per photo. Small porch, bay and dormer roofs
-are not block roofs; leave them out.
+are not block roofs; leave them out of roofs, but include their gables in gables.
 A block's roof often starts at a lower wall top than its own: when one unbroken slope runs
 from a low block's eave up past the wall-top line of a higher block to one
 ridge, list all the blocks under that whole roof, front and rear, in blocks.
@@ -389,12 +391,48 @@ hidden or cut off.
 peak: the apex of a gable that stands on a block's end wall, with that side.
 eaves: two points along a visible eave. Sides are front, rear, left or right
 as on the diagram.
-Openings: for photos in overlay_photos return an empty list. For other
-photos mark the drawn openings you recognise, bottom-left, bottom-right,
+gables: every triangular gable you can see in a photo, large or small, also on
+a cross gable, a dormer or a porch, and also a high one partly covered by a
+lower roof in front of it, where only the top and one sloped edge show. Go
+through every ridge line you see: look at each end of it and list the gable
+there. Leave out other houses. For each give {block,side,main,peak,low}.
+block is the block whose wall it stands on or stands out from; side is the side
+of the house the triangle faces. main is true when the triangle is the end of
+that block's own roof, false for a smaller gable. peak is the top point where
+the two sloped edges meet. low is [left,right] as seen in the photo: on each
+sloped edge a point as far down as the edge is clearly seen, but above its
+bottom corner. All three points lie on the outermost top line of the roof
+edge, where the roofing meets the sky or what is behind it; not on the trim
+board, its lower edge, the wall or a gutter. Give each as exactly as you can.
+The edge from peak to a low point must be one straight visible line; stop
+before a tree or another roof covers it. Give null for an edge you cannot
+see; one edge is enough. The clean photo must show it: never copy an overlay
+line. If the block is unclear, give null for block and still mark the gable.
+Openings: for photos in known_openings return an empty list. For all other
+photos, also those with an overlay, mark the drawn openings you recognise, bottom-left, bottom-right,
 top-right, top-left.
-Use only supplied ids. Leave out a feature only when you cannot tell which
+Use only supplied ids. For roofs, leave out a feature only when you cannot tell which
 block it belongs to; put that block in unsupported. A block that is not in
 the photo needs no entry. Output JSON only, no feet, pitches or roof forms.'''
+PROMPTS['gable_trace'] = '''Trace the sloped roof edges of one gable in each enlarged photo crop.
+Images are crops, in the order of context.crops, each with its size in pixels.
+Each crop is about one gable: the triangle where the end of a pitched roof
+meets a wall. context gives which way it faces and roughly where its peak is.
+A lower roof, a tree or the crop border may hide part of it.
+
+Points are [x,y] pixels from the top left of the crop. Reply with JSON
+{gables:[{crop,peak,left,right,sure}]}, one entry per crop.
+left and right are the two sloped edges as seen in the crop. For each give
+[upper,middle,lower]: three points on the same straight edge, on its outermost
+top line, where the roofing ends against the sky, trees or a wall behind it.
+Not on the white trim board, its lower edge, the soffit or a gutter.
+Put upper a little below the peak, middle about halfway, and lower as far
+down as the edge is clearly seen as one straight line, above its bottom corner.
+Check that all three points lie on one line; move lower up when they do not.
+Give null for an edge you cannot see.
+peak is the top point where the two edges meet, or null when hidden.
+sure is false when you are not certain which lines belong to this gable.
+Place every point as exactly as you can. Reply with the JSON object only.'''
 PROMPTS['roof_observe'] = '''Observe the visible roof features of each block,
 without choosing a roof form. The first image is the top-view block diagram
 with the street/front marked; all remaining images are photos in order.
@@ -1621,6 +1659,22 @@ def _parse_roof_measure(answer, v, context):
                 value = []
             lists[key] = value
         _photo_openings(lists['openings'], out['openings'], size, openings, v, path)
+        if 'gables' in row:
+            out.setdefault('gables', [])
+            if not isinstance(row['gables'], list):
+                v.bad(path + '.gables', 'expected a list')
+            else:
+                for j, gable in enumerate(row['gables']):
+                    low = gable.get('low') if isinstance(gable, dict) else None
+                    if (not isinstance(gable, dict) or gable.get('side') not in sides
+                            or type(gable.get('main')) is not bool or not _photo_point(gable.get('peak'), size)
+                            or not isinstance(low, list) or len(low) != 2 or not any(p is not None for p in low)
+                            or not all(p is None or _photo_point(p, size) for p in low)):
+                        v.bad(f'{path}.gables[{j}]', 'dropped an invalid gable mark')
+                        continue
+                    out['gables'].append({'block': gable['block'] if _known(gable.get('block'), blocks) else None,
+                                          'side': gable['side'], 'main': gable['main'],
+                                          'peak': gable['peak'], 'low': low})
         for j, pair in enumerate(lists['breaks']):
             if block_list(pair) and len(pair) == 2:
                 out['breaks'].append(pair)
@@ -1665,6 +1719,31 @@ def _parse_roof_measure(answer, v, context):
     if not photos and answer['photos'] and not unsupported:
         return {}
     return {'photos': list(photos.values()), 'unsupported': unsupported}
+
+
+def _parse_gable_trace(answer, v, context):
+    if not isinstance(answer.get('gables'), list):
+        v.bad('gable_trace.gables', 'expected a list')
+        return {}
+    crops = {c['crop']: c for c in context.get('crops', []) if isinstance(c, dict) and type(c.get('crop')) is int}
+    out, seen = [], set()
+    for i, row in enumerate(answer['gables']):
+        path = f'gable_trace.gables[{i}]'
+        index = row.get('crop') if isinstance(row, dict) else None
+        if type(index) is not int or index not in crops or index in seen:
+            v.bad(path, 'unknown or repeated crop index')
+            continue
+        seen.add(index)
+        size = crops[index]['size']
+        if (type(row.get('sure')) is not bool or any(key not in row for key in ('peak', 'left', 'right'))
+                or row.get('peak') is not None and not _photo_point(row['peak'], size)
+                or any(row.get(key) is not None and (not isinstance(row[key], list)
+                    or len(row[key]) not in (2, 3) or not _photo_points(row[key], size, len(row[key])))
+                       for key in ('left', 'right'))):
+            v.bad(path, 'expected in-crop points, two or three points per edge, and sure true or false')
+            continue
+        out.append({key: row[key] for key in ('crop', 'peak', 'left', 'right', 'sure')})
+    return {'gables': out}
 
 
 def _parse_porch_measure(answer, v, context):
@@ -1896,6 +1975,8 @@ def parse(kind, answer, context=None):
         return _parse_porch_measure(answer, v, context or {}) or {}, v.problems
     if kind == 'roof_measure':
         return _parse_roof_measure(answer, v, context or {}), v.problems
+    if kind == 'gable_trace':
+        return _parse_gable_trace(answer, v, context or {}), v.problems
     if kind == 'facade_measure':
         return _parse_facade_measure(answer, v, context or {}), v.problems
     if kind in ('draft_tiles', 'stair_detail'):
@@ -2157,6 +2238,8 @@ def parse(kind, answer, context=None):
 
 
 def _usable(kind, fragment, problems):
+    if kind == 'gable_trace':
+        return isinstance(fragment.get('gables'), list)
     if kind == 'facade_measure':
         return all(key in fragment for key in ('corners', 'floors', 'eaves', 'openings'))
     if kind in PHOTO_MEASURES:
@@ -2253,6 +2336,8 @@ def read(kind, images, context, *, run, step, checkpoint_checked=False):
         return {'error': 'Facade measurement requires one sketch and one photo.'}
     if kind == 'stair_detail' and not images:
         return {'error': 'Stair detail requires drawing crop images.'}
+    if kind == 'gable_trace' and not 1 <= len(images or []) <= GABLE_TRACE_IMAGE_LIMIT:
+        return {'error': f'Gable tracing requires 1 to {GABLE_TRACE_IMAGE_LIMIT} crop images.'}
     if kind == 'roof_measure' and len(images or []) > ROOF_MEASURE_IMAGE_LIMIT:
         return {'error': f'Roof measurement accepts at most {ROOF_MEASURE_IMAGE_LIMIT} images.'}
     try:
@@ -2355,6 +2440,8 @@ def read_stream(kind, context, images, *, cancel, on_text, run, step, on_reset=N
         return {'error': 'Facade measurement requires one sketch and one photo.'}
     if kind == 'stair_detail' and not images:
         return {'error': 'Stair detail requires drawing crop images.'}
+    if kind == 'gable_trace' and not 1 <= len(images or []) <= GABLE_TRACE_IMAGE_LIMIT:
+        return {'error': f'Gable tracing requires 1 to {GABLE_TRACE_IMAGE_LIMIT} crop images.'}
     if kind == 'roof_measure' and len(images or []) > ROOF_MEASURE_IMAGE_LIMIT:
         return {'error': f'Roof measurement accepts at most {ROOF_MEASURE_IMAGE_LIMIT} images.'}
     if cancel.cancelled:

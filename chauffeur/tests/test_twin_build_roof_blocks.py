@@ -585,8 +585,10 @@ def test_estimate_and_checkpoint():
     check(len(facade_calls) == min(6, len(HOUSE_PHOTOS)) and all(c['images'] == 2 for c in facade_calls),
           ('one sketch and photo per facade read', facade_calls))
     roof_measure = tc.estimate('roof_measure', 1 + 2 * len(HOUSE_PHOTOS))
+    gable_trace = tc.estimate_gable_trace(len(HOUSE_PHOTOS))
     wanted = (tc.estimate('draft', draft['images']) + tc.estimate('outline', 1) + photo_map
-              + roof_observe + heights + porch_measure + facade_measure + roof_measure)
+              + roof_observe + heights + porch_measure + facade_measure + roof_measure
+              + gable_trace)
     step = _draft_step(st)
     check(isinstance(step.get('estimate'), (int, float)) and abs(step['estimate'] - wanted) < 0.005,
           ('the draft step estimate includes each photo read, no roof_check',
@@ -601,12 +603,13 @@ def test_estimate_and_checkpoint():
           and abs(build_estimate.get('roof_observe', -1) - roof_observe) < 0.005
           and abs(build_estimate.get('porch_measure', -1) - porch_measure) < 0.005
           and abs(build_estimate.get('facade_measure', -1) - facade_measure) < 0.005
-          and abs(build_estimate.get('roof_measure', -1) - roof_measure) < 0.005,
+          and abs(build_estimate.get('roof_measure', -1) - roof_measure) < 0.005
+          and abs(build_estimate.get('gable_trace', -1) - gable_trace) < 0.005,
           ('the build estimate has photo_map per photo and roof_observe', build_estimate, photo_map, roof_observe))
     details = tb.detail_estimates([r for r in ts.page_roles() if r['role'] == 'floor'])
     check(all(build_estimate[kind] == estimate for kind, estimate in details.items()), build_estimate)
     total = (build_estimate['draft'] + build_estimate['draft_rooms'] + photo_map + roof_observe + heights
-             + porch_measure + facade_measure + roof_measure
+             + porch_measure + facade_measure + roof_measure + gable_trace
              + tc.estimate('finishes', len(HOUSE_PHOTOS)) + sum(details.values()))
     check(abs(build_estimate['total'] - total) < 0.005, ('the total adds the photo reads', build_estimate, total))
 
@@ -779,10 +782,12 @@ def test_multi_image_photo_estimates_match_build():
           and estimate['porch_measure'] == tc.estimate('porch_measure', 6)
           and estimate['facade_measure'] == 6 * tc.estimate('facade_measure', 2)
           and estimate['roof_measure'] == tc.estimate('roof_measure', 13)
+          and estimate['gable_trace'] == tc.estimate_gable_trace(6)
           and estimate['draft'] == tc.estimate('draft', _calls(reader, 'draft')[0]['images']), estimate)
     expected = tc.estimate('draft', _calls(reader, 'draft')[0]['images']) + tc.estimate('outline', 1)
     check(abs(_draft_step(st)['estimate'] - expected - estimate['photo_map'] - estimate['roof_observe']
-              - estimate['heights'] - estimate['porch_measure'] - estimate['facade_measure'] - estimate['roof_measure']) < .005,
+              - estimate['heights'] - estimate['porch_measure'] - estimate['facade_measure']
+              - estimate['roof_measure'] - estimate['gable_trace']) < .005,
           ('both estimates count images', _draft_step(st), estimate))
 
 
@@ -1287,7 +1292,7 @@ def test_photo_roof_resume_and_keep_merged_edit():
     with patch.object(tb, '_settle', side_effect=interrupt):
         tb.resume(build, reader=reader, inline=True)
         upgraded = json.loads(path.read_text(encoding='utf8'))
-        check(upgraded['roof_blocks']['roof_contract'] == 2 and reader.photo_calls == 3, upgraded.keys())
+        check(upgraded['roof_blocks']['roof_contract'] == 3 and reader.photo_calls == 3, upgraded.keys())
     tb.resume(build, reader=reader, inline=True)
     state = engine_tests._accept_all(build)
     check(state['state'] == 'done' and reader.photo_calls == 3, state)
@@ -1377,6 +1382,7 @@ def test_roof_read_appends_only_successful_overlays_in_photo_order():
     check(state['state'] == 'done' and len(calls) == 1, (state['state'], _trouble(state), len(calls)))
     images, context = calls[0]
     check(context['overlay_photos'] == [0, 3], context['overlay_photos'])
+    check(context['known_openings'] == [0, 2, 3], context['known_openings'])
     check(len(images) == 7 and images[1:5] == photo_images, 'All clean photos must precede the overlays.')
     for image, shade in zip(images[5:], (35, 155)):
         check(image['mime'] == 'image/jpeg', image['mime'])

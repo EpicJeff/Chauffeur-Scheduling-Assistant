@@ -80,7 +80,7 @@ DRAFT_KINDS = ('draft', 'draft_level', 'draft_rooms')
 def scenario_kinds_and_output_caps_are_pinned():
     # Whole-building draft task 5: the three draft kinds join the step kinds.
     check(twin_reads.KINDS == STEP_KINDS + DRAFT_KINDS + (
-        'roof_check', 'photo_map', 'roof_observe', 'heights', 'draft_tiles', 'stair_detail', 'porch_measure', 'roof_measure', 'facade_measure'),
+        'roof_check', 'photo_map', 'roof_observe', 'heights', 'draft_tiles', 'stair_detail', 'porch_measure', 'roof_measure', 'facade_measure', 'gable_trace'),
           twin_reads.KINDS)
     check(twin_reads.MAX_OUTPUT == {'sheet_roles': 2048, 'outline': 4096, 'walls': 16384, 'openings': 16384,
                                     'rooms': 16384, 'registration': 4096, 'roof': 8192, 'pitch': 2048,
@@ -88,7 +88,7 @@ def scenario_kinds_and_output_caps_are_pinned():
                                     'draft': 64000, 'draft_level': 32000, 'draft_rooms': 32000, 'roof_check': 16000,
                                     'photo_map': 4000, 'roof_observe': 16000, 'heights': 3000,
                                     'draft_tiles': 12000, 'stair_detail': 1500, 'porch_measure': 10000,
-                                    'roof_measure': 10000, 'facade_measure': 10000},
+                                    'roof_measure': 14000, 'facade_measure': 10000, 'gable_trace': 8000},
           twin_reads.MAX_OUTPUT)
 
 
@@ -456,12 +456,12 @@ def test_draft_call_settings():
               (kind, {k: c.get(k) for k in ('thinking_level', 'max_output_tokens', 'timeout_s', 'strict_json')}))
     check(twin_reads.THINKING == {'draft': 'medium', 'draft_level': 'medium', 'draft_rooms': 'medium', 'roof_check': 'medium',
                                 'photo_map': 'low', 'roof_observe': 'medium', 'heights': 'low',
-                                'porch_measure': 'medium', 'roof_measure': 'medium', 'facade_measure': 'medium'},
+                                'porch_measure': 'medium', 'roof_measure': 'medium', 'facade_measure': 'medium', 'gable_trace': 'medium'},
           twin_reads.THINKING)
     check(twin_reads.TIMEOUT == {'draft': 600, 'draft_level': 300, 'draft_rooms': 300, 'roof_check': 240,
                                'photo_map': 120, 'roof_observe': 240, 'heights': 120,
                                'draft_tiles': 600, 'stair_detail': 120, 'porch_measure': 300,
-                               'roof_measure': 300, 'facade_measure': 300}, twin_reads.TIMEOUT)
+                               'roof_measure': 300, 'facade_measure': 300, 'gable_trace': 300}, twin_reads.TIMEOUT)
     with Pool(answer=fixture('outline')) as pool:
         twin_reads.read('outline', [img()], {'level': 'Main floor'}, run='r1', step='outline:L1')
     c = pool.calls[0]
@@ -1449,9 +1449,76 @@ def test_height_prompt_and_storey_order():
               problems[0].startswith(f'heights.photos[0].levels.{dropped}:'), problems)
 
 
+def test_roof_gables_and_legacy_parser():
+    ctx = {'photo_sizes': [[600, 400]], 'blocks': [{'id': 'A'}]}
+    old = {'photos': [{'photo': 0, 'openings': [], 'roofs': [], 'breaks': []}], 'unsupported': []}
+    frag, problems = twin_reads.parse('roof_measure', old, ctx)
+    check(frag == old and not problems, (frag, problems))
+    good = {'block': 'A', 'side': 'front', 'main': True, 'peak': [220, 30], 'low': [[100, 150], None]}
+    rows = [good, {**good, 'block': 'unknown'}, {**good, 'block': ['bad']},
+            {**good, 'peak': None}, {**good, 'low': [None, None]}, {**good, 'low': [[600, 100], None]},
+            {**good, 'side': 'up'}, {**good, 'main': 1}, {**good, 'peak': [float('nan'), 20]}]
+    raw = copy.deepcopy(old); raw['photos'][0]['gables'] = rows
+    frag, problems = twin_reads.parse('roof_measure', raw, ctx)
+    check(len(frag['photos'][0]['gables']) == 3 and len(problems) == 6, (frag, problems))
+    check([g['block'] for g in frag['photos'][0]['gables']] == ['A', None, None], frag)
+    prompt = twin_reads.PROMPTS['roof_measure']
+    check(prompt.index('gables: every') < prompt.index('Openings:'), 'gable instructions before openings')
+    check('leave them out of roofs, but include their gables in gables' in prompt, 'small roofs included only as gables')
+
+
+def test_gable_trace_contract_parser_cost_and_entry():
+    from unittest.mock import patch
+    from services import llm_stream
+    check('gable_trace' in twin_reads.PHOTO_MEASURES and 'gable_trace' in twin_reads.DIAGNOSTIC_KINDS
+          and 'gable_trace' not in twin_reads.DRAFT_STREAM_KINDS, 'crop diagnostic read registration')
+    check(twin_reads.MAX_OUTPUT['gable_trace'] == 8000 and twin_reads.THINKING['gable_trace'] == 'medium'
+          and twin_reads.TIMEOUT['gable_trace'] == 300 and tc.IMAGE_TOKENS['gable_trace'] == 1600, 'trace caps')
+    ctx = {'building': {'id': 'invented'}, 'crops': [{'crop': 0, 'size': [1100, 700], 'faces': 'front', 'peak_near': [500, 50]},
+                                                {'crop': 1, 'size': [1100, 700], 'faces': 'left', 'peak_near': [500, 50]}]}
+    good = {'crop': 0, 'peak': [500, 50], 'left': [[480, 80], [380, 180], [280, 280]], 'right': None, 'sure': True}
+    for answer, usable in (({}, False), ({'gables': None}, False), ({'gables': []}, True)):
+        frag, problems = twin_reads.parse('gable_trace', answer, ctx)
+        check(twin_reads._usable('gable_trace', frag, problems) == usable, (frag, problems))
+    raw = {'gables': [good, {**good}, {**good, 'crop': 8}, {**good, 'crop': True},
+                      {**good, 'crop': 1, 'left': [[1100, 0], [10, 10]]}]}
+    frag, problems = twin_reads.parse('gable_trace', raw, ctx)
+    check(frag == {'gables': [good]} and len(problems) == 4, (frag, problems))
+    two = {**good, 'peak': None, 'left': [[480, 80], [280, 280]]}
+    frag, problems = twin_reads.parse('gable_trace', {'gables': [two]}, ctx)
+    check(frag == {'gables': [two]} and not problems, (frag, problems))
+    with patch.object(tc, 'estimate', side_effect=lambda kind, count: (kind, count)):
+        check(tc.estimate_gable_trace(0) == 0, 'no photos cost nothing')
+        check(tc.estimate_gable_trace(1) == ('gable_trace', 3), 'three crops per photo')
+        check(tc.estimate_gable_trace(20) == ('gable_trace', 12), 'crop budget capped')
+    _fresh()
+    with Pool({'gables': [good]}) as pool:
+        output = twin_reads.read('gable_trace', [img()], ctx, run='invented', step='gables')
+        check(output['gables'] == [good] and not output.get('error'), output)
+        call = pool.calls[0]
+        check(call['max_output_tokens'] == 8000 and call['thinking_level'] == 'medium'
+              and call['timeout_s'] == 300 and call['strict_json'] == 'lenient', call)
+        check('middle about halfway' in call['system'] and 'move lower up' in call['system'], 'three collinear marks')
+    for images in ([], [img()]*13):
+        with Pool({'gables': []}) as pool:
+            check(twin_reads.read('gable_trace', images, ctx, run='invented', step='gables').get('error'), 'bad image count')
+            output = twin_reads.read_stream('gable_trace', ctx, images, run='invented', step='gables',
+                                            cancel=llm_stream.Cancel(), on_text=lambda _: None)
+            check(output.get('error') and not pool.calls, output)
+    # Exercise the stream entry, including diagnostics and its own image guard.
+    def stream(*args, cancel, **kwargs):
+        cancel.usage.update(dispatched=True, complete=True, input_tokens=12, output_tokens=5)
+        yield json.dumps({'gables': [two]})
+    with patch.object(llm_stream, 'stream_json', side_effect=stream) as pool:
+        output = twin_reads.read_stream('gable_trace', ctx, [img()], run='invented', step='gables',
+                                        cancel=llm_stream.Cancel(), on_text=lambda _: None)
+        check(output.get('gables') == [two] and pool.call_args.kwargs['max_output_tokens'] == 8000, output)
+
+
 if __name__ == '__main__':
     failed = []
-    for fn in (test_heights_opening_marks_and_legacy_reply, test_height_prompt_and_storey_order,
+    for fn in (test_roof_gables_and_legacy_parser, test_gable_trace_contract_parser_cost_and_entry,
+               test_heights_opening_marks_and_legacy_reply, test_height_prompt_and_storey_order,
                test_site_retaining_wall_formats, test_site_retaining_wall_prompt,
                test_plain_stream_parse_retry, test_plain_parse_retry, scenario_kinds_and_output_caps_are_pinned,
                scenario_each_kind_parses_its_fixture,

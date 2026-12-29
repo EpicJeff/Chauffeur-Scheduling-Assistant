@@ -82,3 +82,24 @@ When `_check_draft_rooms` refuses a read, `_keep_walls_of_refused_reads` puts ba
 
 Tests: `tests/test_twin_build_rooms_hosts.py`. Measured against v2.499.1248 on random invented houses,
 with crossing walls; no house may be worse.
+
+## Piece 4: roof pitches from the gable edges (design `-piece4.md`)
+
+The test read showed that marks made on a whole photo are too rough for a gable that is small in it, and that the model
+often names the wrong block. So the roof read only finds the gables, a second small read traces each one in an enlarged crop, and
+the code decides which roof end a gable belongs to from the camera.
+
+### Task 28: the reads and the measurement
+`services/twin_roof_gables.py` (pure): `find_crops`, `trace_edges`, `targets`, `measure`. `twin_reads.py`: `gables` in the
+`roof_measure` answer, new kind `gable_trace`. `twin_cost.py` and `tools/twin_live.py` know the new kind. Tests:
+`tests/test_twin_roof_gables.py` on invented houses and cameras, additions to `test_twin_reads.py`.
+
+### Task 29: use the pitches in the build
+`twin_build.py` runs the trace after the roof read and passes the result to `derive_roof(..., gables=)`; porch and dormer roofs kept from
+the draft take theirs directly. Order: hand edits, printed pitch, gable edges, ridge height, estimate. Overlays use the window step's
+cameras. Tests: `test_twin_roof_derive.py`, new `test_twin_build_roof_gables.py`. Saved reads without gables give today's result.
+
+### Task 30: one roof over several blocks
+A gable whose edges span two blocks counts as evidence for the shared roof, under the existing span rules.
+
+### Task 31: paid check, scorecard, release, review, landing

@@ -486,6 +486,21 @@ function makeDataTexture(width, height, fill) {
             for(const p of burst.r.places.filter(p=>p.fresh))assert.deepEqual(p.avg.toArray(),[lightVersion,lightVersion,lightVersion]);
             burst.r.dispose();
         }
+        // The sum becomes unsettled only after the faces of the one place in view; a view change started the capture.
+        for(const interval of [600,1000]) {
+            const single=fixture(1);let lightVersion=1;
+            single.mock.readRenderTargetPixels=(_rt,_x,_y,_w,_h,out)=>out.set([lightVersion,lightVersion,lightVersion,1]);
+            single.request();single.drain();single.move(8);single.r.viewChanged();
+            until(single,j=>j?.stage==='fold');single.light.settled=false;
+            let last=0,previous=single.r.stats().captures;
+            for(let ms=100;ms<=60000;ms+=100) {
+                single.tick(100);if(ms%interval===0){lightVersion++;single.r.request();}
+                single.r.step({still:true});
+                const n=single.r.stats().captures;if(n>previous){last=ms;previous=n;}
+                assert(ms-last<=10000,`unsettled after the faces, light every ${interval}: a capture in every ten seconds`);
+            }
+            single.light.settled=true;single.tick(500);single.drain();assert(single.r.settled);single.r.dispose();
+        }
         const flat=fixture();flat.request();
         const indoor=flat.r.places.find(p=>p.index>0);
         assert.deepEqual(flat.r.uniforms.bakedPlaceAvg.value[indoor.slot].toArray(),[.02,.02,.02,-1]);
