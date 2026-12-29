@@ -372,7 +372,68 @@ def test_crop_priority_mirroring_and_usable():
         assert g.find_crops([photo],fragment,usable=set())==[]
 
 
-TESTS = (test_crop_priority_mirroring_and_usable, test_disagreeing_photos_keep_middle_with_one_plain_flag,
+
+def mapped_marks(trace, scale=2.6, rounding=0., noise=None):
+    row = dict(crop=0, sure=True, peak=(np.array(trace['peak'])*scale).tolist())
+    for side, edge in zip(('left', 'right'), trace['edges']):
+        points = np.array(edge)*scale
+        if noise is not None:
+            points += noise.normal(0, scale, points.shape)
+        line = points[-1]-points[0]
+        points[1] += rounding*np.array([-line[1], line[0]])/np.linalg.norm(line)
+        row[side] = points.tolist()
+    crops = [dict(photo=0, side='front', main=True, box=[0,0,2000,1300], scale=scale)]
+    return g.trace_edges(crops, {'gables':[row]})
+
+
+def test_mark_rounding_and_real_bends():
+    edge = [[0,0],[50,6],[100,0]]
+    assert np.array_equal(g._straight_edge(edge, 2.6)[-1], edge[-1])
+    for scale in (1.2, 3.6):
+        bent = [[0,0],[50,30],[100,0]]
+        assert np.array_equal(g._straight_edge(bent, scale)[-1], bent[1])
+    for offset, keep in ((3.6, True), (3.8, False)):
+        points = [[0,0],[50,offset],[100,0]]
+        assert np.array_equal(g._straight_edge(points)[-1], points[-1] if keep else points[1])
+    trace, camera, _ = fixture()
+    mapped = mapped_marks(trace, rounding=6.)
+    assert np.allclose(mapped[0]['edges'][0][-1], trace['edges'][0][-1])
+    found = g.spans(mapped, {0:camera}, span_blocks(3))
+    assert len(found)==1 and found[0]['members']==['a','b','c'], found
+
+
+def test_corner_room_and_neighbour_assignment():
+    section = {**SECTION, 'rect':[0,0,16.5,24]}
+    cam = pose(x=8.25, target=(8.25,-1,14))
+    for overshoot, accepted in ((3.3,True),(5.,False)):
+        trace, camera, target = fixture(section=section, cam=cam)
+        for edge, x in zip(trace['edges'], (-overshoot,16.5+overshoot)):
+            edge[-1] = project(cam, [[x,target['at'],10+min(x,16.5-x)*8/12]])[0].tolist()
+        output = result(trace,cameras={0:camera},sections=[section])
+        assert bool(output['pitches'])==accepted, output
+    neighbour = {**section, 'id':'neighbour', 'rect':[17,0,33.5,24], 'plate':10.4}
+    for own in (section, neighbour):
+        trace, camera, _ = fixture(section=own, cam=cam)
+        output = result(*mapped_marks(trace,rounding=6),cameras={0:camera},sections=[section,neighbour])
+        assert set(output['pitches']) <= {own['id']}, output
+
+
+def test_seeded_shared_roof_jitter():
+    from time import perf_counter
+    start = perf_counter()
+    rng = np.random.default_rng(152)
+    trace, camera, _ = fixture()
+    found_count = 0
+    for _ in range(40):
+        found = g.spans(mapped_marks(trace,noise=rng), {0:camera}, span_blocks(3))
+        if found:
+            found_count += 1
+            assert found[0]['members']==['a','b','c'] and abs(found[0]['pitch']-8)<=1.5, found
+    print(f'shared roof jitter: {found_count}/40')
+    assert found_count >= 30, found_count
+    assert perf_counter()-start < 20
+
+TESTS = (test_mark_rounding_and_real_bends, test_corner_room_and_neighbour_assignment, test_seeded_shared_roof_jitter, test_crop_priority_mirroring_and_usable, test_disagreeing_photos_keep_middle_with_one_plain_flag,
          test_spans_cover_two_three_and_four_blocks_without_mutation,
          test_spans_refuse_single_partial_ambiguous_and_edge_on, test_spans_order_and_twenty_block_budget,
          test_wide_gable_from_a_slightly_turned_camera, test_photos_a_little_apart_share_the_pitch,
