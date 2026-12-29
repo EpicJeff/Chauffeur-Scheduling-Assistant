@@ -9162,7 +9162,7 @@ async def house_save_panel_test(request: Request):
             raise ValueError('Measurements must be finite numbers or null.')
         body = json.loads(data, parse_constant=invalid_constant)
         return await asyncio.to_thread(twin_panel_tests.save, body, ua=request.headers.get('user-agent', ''))
-    except (ValueError, UnicodeError, TypeError) as exc:
+    except (ValueError, UnicodeError, TypeError, RecursionError) as exc:
         raise HTTPException(400, 'Invalid panel test measurements.') from exc
 
 

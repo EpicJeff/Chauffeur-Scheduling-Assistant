@@ -101,6 +101,20 @@ check('model_glow_follows_entity_without_bulb_spheres',async()=>{
   t.live.stop();assert.equal(material.emissiveIntensity,0,'stopping leaves the model dark');
  }finally{t.cleanup();}
 });
+check('panel lamp immediately restores a lit model material',async()=>{
+ const model={id:'fixture:panel-lamp',shape:'model',model:'invented-sconce',at:[0,0,5],ref:'absolute',
+  model_frame:{anchors:[{id:'bulb',kind:'light',at:[0,1,0],dir:[0,-1,0]}]}};
+ const t=await rig({devices:[devices[0]],layoutExtra:{light_fixtures:{'light.a':[model]}}});
+ try{
+  t.live.stop();const material=new THREE.MeshStandardMaterial({emissive:'#000000',emissiveIntensity:0});
+  material.userData.fixtureModelGlow=model.id;t.view.scene.add(new THREE.Mesh(new THREE.BoxGeometry(),material));
+  t.view.tier='low';t.view.emitterGain=3;t.live=await liveModule.mountLive(t.view,{api:t.api});t.live.setMode('lights');
+  t.view.bakedViewer={fresh:()=>['light.a'],panelTestLamp:()=>()=>{},presentationRevision:()=>0,lamps(){}};
+  const before=material.emissiveIntensity,tint=material.emissive.clone();assert(before>0);
+  const undo=t.live.panelTestLamp({building:'b',room:'room'});assert(undo);assert.notEqual(material.emissiveIntensity,before);
+  undo();assert.equal(material.emissiveIntensity,before,'restored before another live notification');assert(material.emissive.equals(tint));
+ }finally{delete t.view.bakedViewer;t.cleanup();}
+});
 check('fixture_rebind_keeps_linked_object_lamp_materials',async()=>{
  const model={id:'fixture:linked',shape:'model',model:'sconce',at:[0,0,5],model_frame:{anchors:[
   {id:'bulb',kind:'light',at:[0,0,0],dir:[0,-1,0]}]}};

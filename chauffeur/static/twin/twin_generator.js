@@ -2986,7 +2986,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
           };
           pendingModels.push(loadModel(h.model, modelKit, late, { tier: modelTier, editor: !viewing, signal: pending.controller.signal, look: lookSet?.keyFor(`${b.id}:${openingData.pieceId}`), onFailure: lighter => {
             onAssetFailure();
-            if (!lighter) { pending.map.delete(pendingKey); pending.map.changed?.(); }
+            if (!lighter && pending.map.get(pendingKey) === pending) { pending.map.delete(pendingKey); pending.map.changed?.(); }
           } }).then(source => {
             if (!source) return;
             pendingOpenings.delete(pendingKey);

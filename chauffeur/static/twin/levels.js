@@ -518,27 +518,37 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
   const occluders = [], collectOccluder = o => { if (o.isMesh) occluders.push(o); };
   function drawArrows(rect) {
     const camera = view.camera;
-    const moved = arrowPoseDirty || !lastArrowPosition.equals(camera.position);
+    const eyeMoved = !lastArrowPosition.equals(camera.position);
+    const moved = arrowPoseDirty || eyeMoved;
     const moving = fpMotion || view.cameraTransition || !lastArrowPosition.equals(camera.position);
     if (moved) {
-      for (const arrow of arrows) arrow.tested = false;
+      for (const arrow of arrows) {
+        arrow.needsTest = true;
+        if (eyeMoved) arrow.tested = false;
+      }
       arrowPoseDirty = false;
     }
     lastArrowPosition.copy(camera.position);
-    if (moving && !arrowWorkPending) {
-      arrowWorkPending = true; requestAnimationFrame(() => { arrowWorkPending = false; });
-    }
-    if (!moving && !arrowWorkPending && arrows.some(a => !a.tested)) {
-      arrowWorkPending = true; requestAnimationFrame(() => { arrowWorkPending = false; });
+    if (!moving && !arrowWorkPending && arrows.some(a => a.needsTest || !a.tested)) {
+      arrowWorkPending = true; requestAnimationFrame(() => {
+        arrowWorkPending = false;
+        // The main draw may run before this callback. Give outstanding tests
+        // their budget in this frame too, instead of skipping alternate frames.
+        if (!events.signal.aborted && arrows.some(a => a.needsTest || !a.tested)) view.render();
+      });
+      const started = performance.now();
       occluders.length = 0;
       for (const group of Object.values(view.groups?.levels || {})) group.traverseVisible(collectOccluder);
       view.groups?.roof?.traverseVisible(collectOccluder);
-      const arrow = arrows.filter(a => !a.tested).sort((a,b) =>
-        a.sprite.position.distanceToSquared(camera.position) - b.sprite.position.distanceToSquared(camera.position))[0];
-      rayDirection.copy(arrow.sprite.position).sub(camera.position);
-      const distance = rayDirection.length(); arrowRay.set(camera.position, rayDirection.normalize());
-      arrowRay.far = Math.max(0, distance - .5 * FT);
-      arrow.occluded = isOccluded(arrowRay, occluders); arrow.tested = true;
+      const pending = arrows.filter(a => a.needsTest || !a.tested).sort((a,b) =>
+        a.sprite.position.distanceToSquared(camera.position) - b.sprite.position.distanceToSquared(camera.position));
+      for (const arrow of pending) {
+        rayDirection.copy(arrow.sprite.position).sub(camera.position);
+        const distance = rayDirection.length(); arrowRay.set(camera.position, rayDirection.normalize());
+        arrowRay.far = Math.max(0, distance - .5 * FT);
+        arrow.occluded = isOccluded(arrowRay, occluders); arrow.tested = true; arrow.needsTest = false;
+        if (performance.now() - started >= 2) break;
+      }
     }
     for (const arrow of arrows) {
       const {sprite, button, link, ready} = arrow;

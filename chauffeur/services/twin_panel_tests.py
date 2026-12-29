@@ -3,6 +3,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import json
 import math
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -26,6 +27,16 @@ LIGHTING_REASONS = {'receivers-changed', 'receivers-missing', 'models-missing',
                     'lamp-load-failed', 'lamps-missing', 'source-changed'}
 
 
+def _utf8(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode('utf-8')
+        return True
+    except UnicodeError:
+        return False
+
+
 def _lighting_details(value):
     _fields(value, {'reason', 'pieces', 'totalPieces', 'vertices', 'totalVertices',
                     'names', 'updating', 'tryingAgain', 'fullLow', 'lightCover'})
@@ -42,7 +53,7 @@ def _lighting_details(value):
             raise ValueError('Invalid lighting flag.')
     names = value.get('names', [])
     if not isinstance(names, list) or len(names) > 8 or any(
-            not isinstance(name, str) or not 1 <= len(name) <= 160 or
+            not _utf8(name) or not 1 <= len(name) <= 160 or
             any(ord(c) < 32 or ord(c) == 127 for c in name) for name in names):
         raise ValueError('Invalid lighting piece names.')
 
@@ -75,7 +86,7 @@ def validate(body):
     if body.get('failure_code') not in (None, 'stage-error', 'context-lost', 'stopped'):
         raise ValueError('Invalid failure code.')
     gpu = body.get('gpu')
-    if gpu is not None and (not isinstance(gpu, str) or len(gpu) > 512 or any(ord(c) < 32 for c in gpu)):
+    if gpu is not None and (not _utf8(gpu) or len(gpu) > 512 or any(ord(c) < 32 or ord(c) == 127 for c in gpu)):
         raise ValueError('Invalid GPU description.')
     _number(body.get('load_ms'))
     stages = body.get('stages')
@@ -122,9 +133,28 @@ def _path():
 def _read():
     try:
         value = json.loads(_path().read_text(encoding='utf-8'))
-        return value if isinstance(value, list) else []
     except FileNotFoundError:
         return []
+    except (OSError, ValueError, UnicodeError, RecursionError):
+        try:
+            _path().replace(_path().with_name('house_panel_tests.damaged.json'))
+        except OSError:
+            pass  # A read-only disk must still allow the viewer to read no runs.
+        return []
+    rows = []
+    for row in value if isinstance(value, list) else []:
+        if not isinstance(row, dict) or not isinstance(row.get('id'), str) or not re.fullmatch(r'[a-f0-9]{32}', row['id']):
+            continue
+        try:
+            stamp = datetime.fromisoformat(row['created_at'])
+            if stamp.tzinfo is None:
+                continue
+            # Older files must not be able to poison every JSON response.
+            json.dumps(row, ensure_ascii=False, allow_nan=False).encode('utf-8')
+        except (KeyError, TypeError, ValueError, UnicodeError, RecursionError):
+            continue
+        rows.append(row)
+    return rows
 
 
 def runs():
@@ -143,7 +173,8 @@ def save(body, *, ua=''):
     value = validate(body)
     stamp = datetime.now(timezone.utc).isoformat()
     # Headers are metadata only; no request URL, identity or credential is copied.
-    value.update(server_at=stamp, app_version=_version(), ua=''.join(c for c in ua if ord(c) >= 32)[:512])
+    value.update(server_at=stamp, app_version=_version(),
+                 ua=''.join(c for c in ua if ord(c) >= 32 and ord(c) != 127 and _utf8(c))[:512])
     with _lock:
         rows = _read()
         previous = next((r for r in rows if r['id'] == value['id']), None)
@@ -157,6 +188,8 @@ def save(body, *, ua=''):
                                              prefix=path.stem + '-', suffix='.tmp', delete=False) as stream:
                 temp = Path(stream.name)
                 json.dump(rows[:20], stream, allow_nan=False, separators=(',', ':'))
+                stream.flush()
+                os.fsync(stream.fileno())
             temp.replace(path)
         finally:
             if temp is not None:

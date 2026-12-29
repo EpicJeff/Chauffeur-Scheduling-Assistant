@@ -27,7 +27,7 @@ const house=(id,asset)=>({id,position:[id==='a'?0:30,0],base:0,levels:[{id:'L1',
 const snapshot=view=>{const rows=[];view.groups.levels['a:L1'].traverse(o=>{if(o.isMesh&&!o.layers.isEnabled(1))rows.push({name:o.name,
  position:Array.from(o.geometry.attributes.position.array),index:o.geometry.index?Array.from(o.geometry.index.array):null,
  ranges:o.geometry.userData,owners:o.userData,material:[].concat(o.material).map(m=>[m.name,m.color?.getHex(),m.roughness,m.side])});});return JSON.parse(JSON.stringify(rows));};
-async function mount(p,editor,tier){const host=new Element();if(editor){const shell=new Element();shell.className='editor-shell';shell.append(host);}return {host,view:await mountTwin(host,{plan:p,kit:{materials:{},manifest:{}},tier,bake:false})};}
+async function mount(p,editor,tier,manifest={}){const host=new Element();if(editor){const shell=new Element();shell.className='editor-shell';shell.append(host);}return {host,view:await mountTwin(host,{plan:p,kit:{materials:{},manifest},tier,bake:false})};}
 for(const tier of ['low','medium','high'])for(const editor of [false,true])await test(`late_window_and_door_${tier}_${editor?'editor':'viewer'}`,async()=>{
  const asset='import-invented-late-'+serial+++'-';for(let i=0;i<2;i++)rememberImport({id:asset+i,model:'original.glb',files:{'original.glb':true},parts:[]});
  const p={buildings:[house('a',asset)],materials:{},site:{}};
@@ -93,6 +93,105 @@ await test('record_timeout_then_success_and_404_and_five_attempt_bound',async()=
   assert.equal(failures,mode==='success'?0:1);
   assert.deepEqual(pauses,mode==='404'?[]:mode==='bounded'?[1000,2000,4000,8000]:[1000]);
  }}finally{globalThis.fetch=originalFetch;GLTFLoader.prototype.loadAsync=oldLoad;globalThis.setTimeout=(fn,ms,...args)=>nativeSet(fn,ms===15000?5:ms,...args);}
+});
+await test('record_deadline_then_terminal_failure_uses_manifest_or_finishes_once',async()=>{
+ const {loadModel,disposeObject}=await import(file('static/twin/twin_library.js'));
+ const oldFetch=globalThis.fetch,oldLoad=GLTFLoader.prototype.loadAsync;
+ GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry(),new T.MeshStandardMaterial()))});
+ globalThis.setTimeout=(fn,ms,...args)=>nativeSet(fn,ms===15000?5:[1000,2000,4000,8000].includes(ms)?10:ms,...args);
+ try{for(const mode of ['network','404','timeouts','empty']){
+  const id='invented-fallback-'+mode;let reads=0,late=0,failures=0;
+  globalThis.fetch=async()=>{reads++;await wait(15);
+   if(reads===1||mode==='timeouts')throw new DOMException('invented timeout','TimeoutError');
+   if(mode==='404')return {ok:false,status:404};throw Error('invented network error');};
+  const record={id,model:'original.glb',files:{'original.glb':true},parts:[]};
+  const first=await loadModel(id,{manifest:mode==='empty'?{}:{[id]:record}},model=>{late++;disposeObject(model);},{onFailure:()=>failures++});
+  assert.equal(first,null);for(let i=0;i<100&&!late&&!failures;i++)await wait(10);
+  assert.equal(late,mode==='empty'?0:1,mode+' delivers the known asset after the record deadline');
+  assert.equal(failures,mode==='empty'?1:0);assert.equal(reads,mode==='timeouts'?5:2);
+  await wait(30);assert.equal(late+failures,1,'exactly one terminal notification');
+ }}finally{globalThis.fetch=oldFetch;GLTFLoader.prototype.loadAsync=oldLoad;globalThis.setTimeout=(fn,ms,...args)=>nativeSet(fn,ms===15000?5:ms,...args);}
+});
+for(const mode of ['network','404','timeouts','empty'])await test('record_failure_clears_mounted_opening_pending_'+mode,async()=>{
+ const oldFetch=globalThis.fetch,oldLoad=GLTFLoader.prototype.loadAsync;
+ const asset='invented-pending-record-'+serial+++'-',manifest={},reads=new Map();let view;
+ for(let i=0;i<2;i++){const id=asset+i;manifest[id]={id,model:'original.glb',files:{'original.glb':true},parts:[]};}
+ globalThis.setTimeout=(fn,ms,...args)=>nativeSet(fn,ms===15000?5:[1000,2000,4000,8000].includes(ms)?10:ms,...args);
+ globalThis.fetch=async url=>{
+  const id=decodeURIComponent(String(url).split('/').at(-1));if(!id.startsWith(asset))return new Response('',{status:404});
+  const count=(reads.get(id)||0)+1;reads.set(id,count);await wait(15);
+  if(count===1||mode==='timeouts')throw new DOMException('invented record timeout','TimeoutError');
+  if(mode==='404')return {ok:false,status:404};throw Error('invented record error');
+ };
+ GLTFLoader.prototype.loadAsync=async()=>({scene:new T.Group().add(new T.Mesh(new T.BoxGeometry(),new T.MeshStandardMaterial()))});
+ try{
+  ({view}=await mount({buildings:[house('a',asset)],materials:{},site:{}},false,'low',mode==='empty'?{}:manifest));
+  for(let i=0;i<150&&view.groups.levels['a:L1'].parent.userData.pendingOpeningModels;i++)await wait(20);
+  assert(!view.groups.levels['a:L1'].parent.userData.pendingOpeningModels,'no permanent Baked trying-again entry');
+  assert.equal(snapshot(view).some(o=>o.owners.pendingImport),mode==='empty','known models replace their placeholders');
+ }finally{view?.dispose();globalThis.fetch=oldFetch;GLTFLoader.prototype.loadAsync=oldLoad;globalThis.setTimeout=(fn,ms,...args)=>nativeSet(fn,ms===15000?5:ms,...args);}
+});
+for(const order of ['yard-first','model-first'])await test('late_model_preserves_queued_yard_'+order,async()=>{
+ const asset='import-invented-yard-'+serial+++'-';for(let i=0;i<2;i++)rememberImport({id:asset+i,model:'original.glb',files:{'original.glb':true},parts:[]});
+ const p={buildings:[house('a',asset)],materials:{},site:{}};const {view,host}=await mount(p,false,'low');
+ let yards=0;host.addEventListener('twinyardrebuilt',()=>yards++);
+ const next={...p,site:{inventedYardRevision:1}};
+ try{
+  globalThis.setTimeout=(fn,ms,...args)=>nativeSet(fn,ms===15000?5:ms===0?700:ms,...args);
+  if(order==='model-first')release();
+  await view.rebuild(next,{yardLater:true});assert(view.yardSettling);
+  if(order==='yard-first')release();
+  await wait(2200);assert.equal(yards,1,'the deferred yard is adopted');assert.equal(view.yardSettling,false);
+  assert.equal(view.plan,next);assert(!snapshot(view).some(o=>o.owners.pendingImport));
+ }finally{globalThis.setTimeout=(fn,ms,...args)=>nativeSet(fn,ms===15000?5:ms,...args);view.dispose();}
+});
+for(const order of ['edit-first','model-first','opening-wait','during-rebuild'])await test('late_model_and_inside_wall_'+order,async()=>{
+ const asset='import-invented-settle-'+serial+++'-';for(let i=0;i<2;i++)rememberImport({id:asset+i,model:'original.glb',files:{'original.glb':true},parts:[]});
+ const p={buildings:[house('a',asset)],materials:{},site:{}};const {view}=await mount(p,true,'low');
+ const next=structuredClone(p);next.buildings[0].walls.push({id:'inside',level:'L1',from:[6,0],to:[6,12],height:8,thickness:.5,exterior:false,state:'settled'});
+ const rebuild=view.rebuild;let edit,started,unblock;
+ try{
+  if(order==='during-rebuild'){
+   const ready=new Promise(r=>started=r),gate=new Promise(r=>unblock=r);
+   view.rebuild=async(...args)=>{started();await gate;return rebuild(...args);};release();await ready;
+   edit=view.settle(next);unblock();
+  }else{
+   // Structural and exposure work yield, while the quiet-period timer is due.
+   globalThis.setTimeout=(fn,ms,...args)=>nativeSet(fn,ms===15000?5:ms===0?400:ms,...args);
+   if(order==='opening-wait'){
+    const preview=structuredClone(p);preview.buildings[0].openings[0].width+=.25;
+    next.buildings[0].openings[0].width+=.25;
+    view.rebuildLevel('a','L1',preview);edit=view.settle(next);release();
+   }
+   else if(order==='model-first'){release();await wait(140);edit=view.settle(next);}
+   else{edit=view.settle(next);release();}
+  }
+  const result=await edit;assert.notEqual(result.path,'superseded','the accepted wall edit wins');
+  await wait(1800);assert.equal(view.plan,next);assert(view.plan.buildings[0].walls.some(w=>w.id==='inside'));
+  const normal=await mount(structuredClone(next),true,'low');try{assert.deepEqual(snapshot(view),snapshot(normal.view),'both inside wall and models match a cold build');}finally{normal.view.dispose();}
+ }finally{unblock?.();globalThis.setTimeout=(fn,ms,...args)=>nativeSet(fn,ms===15000?5:ms,...args);view.dispose();}
+});
+await test('late_rebuild_failures_retry_twice_then_clear_pending',async()=>{
+ const asset='import-invented-failed-rebuild-'+serial+++'-';for(let i=0;i<2;i++)rememberImport({id:asset+i,model:'original.glb',files:{'original.glb':true},parts:[]});
+ const {view}=await mount({buildings:[house('a',asset)],materials:{},site:{}},false,'low');let calls=0;
+ view.rebuild=async()=>{calls++;throw Error('invented rebuild failure');};
+ try{release();await wait(2400);assert.equal(calls,3);assert(!view.groups.levels['a:L1'].parent.userData.pendingOpeningModels);await wait(500);assert.equal(calls,3);}
+ finally{view.dispose();}
+});
+await test('failure_callback_cannot_delete_a_new_pending_owner',async()=>{
+ const {buildTwin}=await import(file('static/twin/twin_generator.js'));
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ const asset='import-invented-owner-'+serial+++'-';rememberImport({id:asset+'0',model:'original.glb',files:{'original.glb':true},parts:[]});
+ const p={buildings:[house('a',asset)],materials:{},site:{}};p.buildings[0].openings.length=1;
+ const oldLoad=GLTFLoader.prototype.loadAsync;let reject;
+ GLTFLoader.prototype.loadAsync=()=>new Promise((_,fail)=>reject=fail);
+ const twin=buildTwin(p,{materials:{},manifest:{}},'low',{viewing:true});
+ try{
+  await twin.ready;const model=twin.buildings.get('a').model,[key,pending]=[...model.pendingOpenings][0];
+  const replacement={...pending,controller:new AbortController()};model.pendingOpenings.set(key,replacement);
+  reject(Error('invented old-owner failure'));await wait(60);
+  assert.equal(model.pendingOpenings.get(key),replacement,'an old failure cannot clear its replacement');
+ }finally{GLTFLoader.prototype.loadAsync=oldLoad;disposeObject(twin.root);}
 });
 await test('late_original_still_aligns_a_level_without_an_embedded_anchor',async()=>{
  const {loadModel,disposeObject}=await import(file('static/twin/twin_library.js'));

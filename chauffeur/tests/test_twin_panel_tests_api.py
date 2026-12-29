@@ -97,6 +97,43 @@ def test_access():
         assert not c.ha.calls, 'the panel test never actuates a device'
 
 
+def test_damaged_storage_and_filtered_rows():
+    from services import twin_panel_tests as store
+    with tempfile.TemporaryDirectory() as tmp, patch.object(twin_store, 'DATA_DIR', tmp):
+        path = Path(tmp) / 'house_panel_tests.json'
+        damaged = Path(tmp) / 'house_panel_tests.damaged.json'
+        for raw in ('{', '', '[', '\udcff'):
+            path.write_bytes(raw.encode('utf-8', errors='surrogatepass'))
+            assert store.runs() == []
+            assert damaged.read_bytes() == raw.encode('utf-8', errors='surrogatepass')
+            saved = store.save(body())
+            assert store.runs() == [saved]
+        invalid = [None, [], {}, {'id': 'bad', 'created_at': 'bad'},
+                   {'id': body()['id'], 'created_at': 123},
+                   {'id': body()['id'], 'created_at': 'not a timestamp'}]
+        path.write_text(json.dumps(invalid + [saved]), encoding='utf-8')
+        assert store.runs() == [saved]
+        with patch.object(store.os, 'fsync', wraps=store.os.fsync) as sync:
+            store.save(body(2))
+            assert sync.call_count == 1
+
+
+def test_invalid_unicode_and_deep_json():
+    from services import twin_panel_tests as store
+    with tempfile.TemporaryDirectory() as tmp, patch.object(twin_store, 'DATA_DIR', tmp), Ctx() as c:
+        for bad in ({**body(), 'gpu': '\ud800'},
+                    {**body(), 'lighting_details': {'names': ['\udfff']}},
+                    {**body(), 'stages': [{'stage': 'rest', 'state': 'started',
+                                         'lighting_details': {'names': ['\ud800']}}]}):
+            response = c.client.post(URL, headers=c.panel, content=json.dumps(bad))
+            assert response.status_code == 400, response.text
+        response = c.client.post(URL, headers=c.panel, content='[' * 60000)
+        assert response.status_code == 400
+        value = store.save(body(), ua='Invented\ud800\nPanel\x7f')
+        assert value['ua'] == 'InventedPanel'
+        assert c.client.get(URL, headers=c.mum).status_code == 200
+
+
 if __name__ == '__main__':
     failed = 0
     for name, fn in list(globals().items()):

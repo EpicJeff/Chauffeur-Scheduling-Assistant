@@ -43,7 +43,7 @@ const own = (name, fields) => {
 };
 const layers = [{id:'tv', kind: 'lamp', lamp: 'media_player.tv'}, {id:'removed', kind: 'lamp', lamp: 'light.removed'},
     {id:'sky', kind:'sky'}];
-const loader = createBakedViewer({
+const makeLoader = () => createBakedViewer({
     renderer: {domElement: events}, scene: {}, camera: () => null, events, visibility,
     status: text => messages.push(text), wake() {}, showBaked: () => allowBaked,
     onPresentation: shown => calls.push(shown ? 'suspend Low lightmaps' : 'restore Low lightmaps'),
@@ -105,6 +105,7 @@ const loader = createBakedViewer({
         sourceKey: () => 'current',
     },
 });
+const loader = makeLoader();
 loader.light({look: {}});
 const lamp = (key, rgb, intensity) => ({key, rgb, intensity, marker: {device_id: key}, position: [0, 1, 0]});
 loader.lamps([lamp('media_player.tv', [128, 64, 255], .5), lamp('light.new', [255, 255, 255], 1)], () => true);
@@ -341,6 +342,36 @@ loader.dispose();
 await pending;
 assert.equal(outstanding, 0);
 assert.equal(retryTimers.size, 0);
+delete faults.wait;
+const retryLoader=makeLoader();retryLoader.light({look:{}});
+retryLoader.clear();
+for(let attempt=0;attempt<3;attempt++) {
+ if(attempt===0)await retryLoader.rebuild({root,plan:{}});
+ retryLoader.step({still:true});retryLoader.fail(Error('invented drawing failure'));
+ assert.equal(messages.at(-1),bakedStatus.start);
+ assert.equal(!!retryLoader.status().tryingAgain,attempt<2);
+ const timers=[...retryTimers.values()];assert.equal(timers.length,attempt<2?1:0);
+ if(attempt<2){assert.equal(timers[0].delay,[10000,60000][attempt]);timers[0].run();await new Promise(r=>setTimeout(r,0));}
+}
+events.dispatchEvent(new Event('online'));await new Promise(r=>setTimeout(r,0));
+assert.equal(outstanding,0,'online cannot bypass the drawing retry cap');
+retryLoader.clear();assert.equal(retryTimers.size,0);assert(!retryLoader.status().tryingAgain);
+retryLoader.dispose();
+assert.equal(retryTimers.size,0);
+for(const end of ['unsupported','clear','dispose','lost']) {
+ const viewer=makeLoader();viewer.light({look:{}});
+ if(end==='unsupported')faults.gpu=true;
+ await viewer.rebuild({root,plan:{}});
+ if(end==='unsupported') {
+  assert.equal(retryTimers.size,0);assert(!viewer.status().tryingAgain);delete faults.gpu;
+ }else{
+  viewer.step({still:true});viewer.fail(Error('invented cleanup failure'));assert.equal(retryTimers.size,1);
+  if(end==='lost')events.dispatchEvent(new Event('webglcontextlost',{cancelable:true}));
+  else viewer[end]();
+  assert.equal(retryTimers.size,0,end+' cancels the scheduled retry');assert(!viewer.status().tryingAgain);
+ }
+ viewer.dispose();assert.equal(outstanding,0);
+}
 globalThis.setTimeout = actualSet;
 globalThis.clearTimeout = actualClear;
 console.log('Baked viewer lifecycle passed');

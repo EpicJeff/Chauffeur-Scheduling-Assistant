@@ -690,12 +690,16 @@ export function materialSlot(value, defaultRole, kit, tier, cache, roleMaterial)
 const imported = new Map();
 const modelRecords = new Map(), modelReads = new Map(), failedModelReads = new Map(), modelSizes = new Map();
 const recoveringRecords = new Map();
-function recoverModelRecord(assetId, onLate, onFailure, signal) {
+function recoverModelRecord(assetId, fallback, onLate, onFailure, signal) {
   return optionalAsset(recoveringRecords, assetId, async () => {
     for (let attempt = 0; attempt < 5; attempt++) {
       try { return await modelRecord(assetId, {refresh: attempt > 0}); }
       catch (error) {
-        if (!['TimeoutError', 'AbortError'].includes(error.name) || attempt === 4) throw error;
+        if (!['TimeoutError', 'AbortError'].includes(error.name) || attempt === 4) {
+          const known = fallback();
+          if (known) return known;
+          throw error;
+        }
         await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** attempt));
       }
     }
@@ -817,7 +821,7 @@ export async function loadModel(assetId, kit, onLate, options) {
     model => { if (!options?.shared) disposeObject(model); });
 }
 
-async function loadModelImpl(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure, signal, sourceDecision = null, look = null, lookSource = null } = {}) {
+async function loadModelImpl(assetId, kit, onLate, { tier = 'high', kind, editor = false, shared = false, lodName = null, source = false, onFailure, signal, sourceDecision = null, look = null, lookSource = null, recordOverride = null } = {}) {
   if (lookSource) signal?.throwIfAborted();
   if (kit?.bakeSignal?.aborted) return null;
   if (cleanerKind(assetId)) {
@@ -856,14 +860,14 @@ async function loadModelImpl(assetId, kit, onLate, { tier = 'high', kind, editor
   }
   let record, recordFailed = false;
   try {
-    if (lookSource?.record) record = lookSource.record;
+    if (recordOverride || lookSource?.record) record = recordOverride || lookSource.record;
     else if (onLate && !kit?.bakeModels && !kit?.bakeOnly && !kit?.bakeSignal && !modelRecords.has(assetId)) {
-      record = await recoverModelRecord(assetId, async () => {
+      record = await recoverModelRecord(assetId, () => isImport ? imported.get(assetId) : manifest(kit)[assetId], async recovered => {
         if (signal?.aborted) return;
-        const model = await loadModelImpl(assetId, kit, onLate, {tier, kind, editor, shared, lodName, source, onFailure, signal, sourceDecision, look, lookSource});
+        const model = await loadModelImpl(assetId, kit, onLate, {tier, kind, editor, shared, lodName, source, onFailure, signal, sourceDecision, look, lookSource, recordOverride: recovered});
         if (model) { if (signal?.aborted) disposeObject(model); else onLate(model); }
       }, () => {
-        if (!(isImport ? imported.get(assetId) : manifest(kit)[assetId])) { recordFailed = true; onFailure?.(); }
+        recordFailed = true; onFailure?.();
       }, signal);
       if (recordFailed) return null;
       if (!record && recoveringRecords.has(assetId)) return null;

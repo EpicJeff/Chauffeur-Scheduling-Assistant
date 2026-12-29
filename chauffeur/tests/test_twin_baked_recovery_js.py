@@ -42,6 +42,14 @@ assert.equal(v.bakedViewer,null);assert.equal(v.tier,'low');
 fire(v.renderer3.domElement,'webglcontextlost',{preventDefault(){}});
 assert.match(messages.at(-1),/ran out of graphics resources/);v.dispose();
 const suppressed=await mount({viewer:true,bake:false,qualityStorage:'baked'});assert.equal(suppressed.tier,'low');suppressed.dispose();
+const {pickTier}=await import(file('static/twin/twin_tiers.js'));
+for(const quality of ['high','medium','low','automatic']) {
+ location.search='';location.href='http://test/house/twin';const text=[];
+ const chosen=await mount({viewer:true,bake:false,qualityStorage:quality,bakedStatus:m=>text.push(m)});
+ assert.equal(chosen.tier,quality==='automatic'?pickTier(new URLSearchParams()):quality,'crash suppression is confined to Baked');
+ assert(!text.some(m=>m.includes('ran out of graphics resources')));chosen.dispose();
+}
+location.search='?tier=baked';location.href='http://test/house/twin?tier=baked';
 marks.clear();const drawnView=await mount({viewer:true,bake:false});await drawnView.refreshBaked();globalThis.switchBakedLook(true);assert(drawnView.bakedViewer.displayed);fire(drawnView.renderer3.domElement,'webglcontextlost',{preventDefault(){}});assert.equal(drawnView.bakedViewer,null);fire(drawnView.renderer3.domElement,'webglcontextrestored');assert.equal(drawnView.tier,'low');drawnView.dispose();
 const ed=await mount({viewer:true,tier:'low',bake:false},'editor-shell');assert.equal(ed.tier,'low');ed.dispose();
 const oldContext=Element.prototype.getContext, oldTimer=globalThis.setTimeout, delays=[];

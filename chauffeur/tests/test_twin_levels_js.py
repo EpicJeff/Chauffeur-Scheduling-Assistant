@@ -45,10 +45,10 @@ await test('boolean arrow rays reject bounds and stop at the first triangle hit'
   triangles=0;assert.equal(any(caster,[instances]),true);assert.ok(triangles<12,'instances also exit on the first hit');
  }finally{T.Ray.prototype.intersectTriangle=original;box.geometry.dispose();box.material.dispose();}
 });
-await test('multiple arrows wait for rest and test nearest first, one per frame',async()=>{
+await test('multiple arrows wait for rest and use a two ms frame budget',async()=>{
  const b=building('main');b.rooms.find(r=>r.id==='hall').polygon=rect(0,0,15,10);
  b.rooms.push({id:'hall2',level:'L1',polygon:rect(0,10,15,10)});b.openings=[{id:'d1',wall:'shared',kind:'door',at:5,width:3,sill:0,head:7},{id:'d2',wall:'shared',kind:'door',at:15,width:3,sill:0,head:7}];
- const v=await mounted([b]), original=T.Raycaster.prototype.set, directions=[];
+ const v=await mounted([b]), original=T.Raycaster.prototype.set, directions=[], beforeClock=clock;
  try {
   v.levels.go({building:'main',room:'kitchen'},{immediate:true,face:[-1,0]});
   const arrows=v.scene.getObjectByName('level-targets').children.filter(o=>o.isSprite&&o.material.depthTest);
@@ -58,12 +58,31 @@ await test('multiple arrows wait for rest and test nearest first, one per frame'
   for(let i=0;i<20;i++){v.camera.position.z+=.001;tick();v.levels.draw();}
   assert.equal(directions.length,0,'walking never casts');
   const nearest=arrows.slice().sort((a,b)=>a.position.distanceToSquared(v.camera.position)-b.position.distanceToSquared(v.camera.position))[0];
-  tick();v.levels.draw();assert.equal(directions.length,1);
+  tick();v.levels.draw();assert.equal(directions.length,arrows.length,'cheap tests fill the same frame budget');
   assert.ok(directions[0].distanceTo(nearest.position.clone().sub(v.camera.position).normalize())<1e-10);
-  v.levels.draw();assert.equal(directions.length,1,'another draw in the frame cannot cast again');
-  tick();v.levels.draw();assert.equal(directions.length,2);
+  v.levels.draw();assert.equal(directions.length,arrows.length,'settled answers do not repeat');
+  T.Raycaster.prototype.set=function(origin,direction){clock+=2.1;directions.push(direction.clone());return original.call(this,origin,direction);};
+  v.camera.position.z+=.001;v.levels.draw();tick();v.levels.draw();assert.equal(directions.length,arrows.length+1,'at least one expensive test');
+  tick();v.levels.draw();assert.equal(directions.length,arrows.length+2,'the very next frame tests again');
+  directions.splice(0,arrows.length);
   for(let i=0;i<20;i++){tick();v.levels.draw();}assert.equal(directions.length,arrows.length);
- }finally{T.Raycaster.prototype.set=original;v.dispose();}
+ }finally{T.Raycaster.prototype.set=original;v.dispose();clock=beforeClock;}
+});
+await test('scene-only arrow refresh keeps old buttons until their new answer is ready',async()=>{
+ const b=building('main');b.rooms.find(r=>r.id==='hall').polygon=rect(0,0,15,10);
+ b.rooms.push({id:'hall2',level:'L1',polygon:rect(0,10,15,10)});
+ b.openings=[{id:'d1',wall:'shared',kind:'door',at:5,width:3,sill:0,head:7},{id:'d2',wall:'shared',kind:'door',at:15,width:3,sill:0,head:7}];
+ const v=await mounted([b]),set=T.Raycaster.prototype.set,triangle=T.Ray.prototype.intersectTriangle,beforeClock=clock;
+ try{
+  T.Ray.prototype.intersectTriangle=()=>null;
+  v.levels.go({building:'main',room:'kitchen'},{immediate:true,face:[-1,0]});v.scene.updateMatrixWorld(true);
+  for(let i=0;i<8;i++){tick();v.levels.draw();}
+  const buttons=[...document.querySelectorAll('[data-level-link]')].filter(b=>!b.hidden);assert(buttons.length>=2);
+  T.Raycaster.prototype.set=function(...args){clock+=3;return set.apply(this,args);};
+  v.renderer3.domElement.parentElement.dispatchEvent(new CustomEvent('twinlevelrebuilt'));
+  tick();v.levels.draw();assert(buttons.every(b=>!b.hidden),'unrefreshed answers remain tappable');
+  v.camera.position.z+=.001;v.levels.draw();assert(buttons.every(b=>b.hidden),'eye movement hides stale answers');
+ }finally{T.Raycaster.prototype.set=set;T.Ray.prototype.intersectTriangle=triangle;v.dispose();clock=beforeClock;}
 });
 await test('ground polar solves eye height, clamps acos and caps the ceiling',()=>{
  assert.equal(C.eyeFeet,5.33);assert.equal(C.tiltMaxDeg,70);assert.equal(C.orbitPolarCeiling,Math.PI*.95);

@@ -46,7 +46,7 @@ export function createBakedRecovery({enabled, standalone = false, choice, locati
       if (retries < 3) { retries++; persist(); timer = setTimer(reload, 130000); }
       return true;
     },
-    announce() { if (crashed) status(crashMessage); },
+    announce() { if (crashed && choice === 'baked') status(crashMessage); },
     dispose() { disposed = true; clearTimer(timer); clearTimer(deadline); },
   };
 }

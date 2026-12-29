@@ -172,7 +172,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   }
   let wantsBaked = viewer && !editor && choice === 'baked' && !recovery.blocked;
   const bakedHouse = wantsBaked || bakedSource;
-  tier = recovery.blocked || bakedHouse ? 'low' : choice && choice !== 'baked' ? choice : tier;
+  tier = bakedHouse || (choice === 'baked' && recovery.blocked) ? 'low' : choice && choice !== 'baked' ? choice : tier;
   if (!Object.hasOwn(TIERS, tier)) tier = pickTier(search, probe);
   let reportedTier = wantsBaked ? 'baked' : tier;
   probe.getExtension('WEBGL_lose_context')?.loseContext();
@@ -441,7 +441,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   }
   const holdModel = install => { heldModels.push(install); installHeldModels(); };
   const lateOpenings = new Map();
-  let lateOpeningTimer = null, lateOpeningWork = null;
+  let lateOpeningTimer = null, lateOpeningWork = null, settling = 0;
+  const lateOpeningFailures = new WeakMap();
+  const lateOpeningBusy = () => rebuildWork || settling || !view.ready || view.yardSettling || view.houseSettling
+    || view.exposureSettling || openingJobs.size || exposureJobs.size || parityWork;
   function queueLateOpenings(id, model) {
     if (disposed || model.root.userData.disposed) return;
     if (![...model.pendingOpenings.values()].some(p => p.arrived)) return;
@@ -452,7 +455,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   async function installLateOpenings() {
     lateOpeningTimer = null;
     if (disposed) { lateOpenings.clear(); return; }
-    if (lateOpeningWork || rebuildWork || !view.ready) {
+    if (lateOpeningWork || lateOpeningBusy()) {
       if (lateOpenings.size) lateOpeningTimer = setTimeout(installLateOpenings, 100);
       return;
     }
@@ -470,15 +473,32 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const wanted = twin?.buildings.get(id)?.model === model && !model.root.userData.disposed &&
       [...model.pendingOpenings.values()].some(p => p.arrived);
     if (wanted) {
+      // Recheck at the mutation boundary: no deferred yard, exposure, opening or
+      // editor acceptance may lose its revision to this optional model.
+      if (lateOpeningBusy()) { lateOpenings.set(id, model); wakeHeldModels(); return; }
       model.stale = true;
       try {
         const shown = plan;
         lateOpeningWork = view.rebuild(shown, {preserveYard: true, previewCurrent: () =>
-          !view.isGestureActive?.() && plan === shown && planText(plan) === planText(acceptedPlan)});
+          !settling && !view.isGestureActive?.() && plan === shown && planText(plan) === planText(acceptedPlan)});
         const result = await lateOpeningWork;
         if (result?.adopted) bakedViewer?.modelsChanged();
         else if (!disposed && twin?.buildings.get(id)?.model === model) lateOpenings.set(id, model);
-      } catch (error) { console.error('Late opening rebuild failed', error); }
+      } catch (error) {
+        console.error('Late opening rebuild failed', error);
+        const failures = (lateOpeningFailures.get(model) || 0) + 1;
+        lateOpeningFailures.set(model, failures);
+        if (!disposed && twin?.buildings.get(id)?.model === model) {
+          if (failures <= 2) {
+            lateOpenings.set(id, model);
+            clearTimeout(lateOpeningTimer);
+            lateOpeningTimer = setTimeout(installLateOpenings, failures * 500);
+          } else {
+            for (const pending of [...model.pendingOpenings.values()]) if (pending.arrived) pending.cancel();
+            model.pendingOpenings.changed?.();
+          }
+        }
+      }
       finally { lateOpeningWork = null; }
     }
     if (lateOpenings.size) lateOpeningTimer ??= setTimeout(installLateOpenings, 200);
@@ -3251,6 +3271,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       return view.rebuild(nextPlan, { yardLater: true, previewCurrent });
     },
     async settle(nextPlan, { buildingId = null, levelId = null, touched = null, selection = null, timing = null, op = null } = {}) {
+      // Register before the first await, including opening/exposure waits. If
+      // a late rebuild is already building, reject its old-plan adoption and
+      // let it release its resources before applying the user's edit.
+      settling++;
+      try {
+      if (lateOpeningWork) await lateOpeningWork.catch(() => {});
       if (openingJobs.size || exposureJobs.size) await Promise.all([...openingJobs, ...exposureJobs]);
       const beforePlan = pendingItemPlans.size || pendingStructurePlans.size
         ? {...plan, buildings: plan.buildings.map(b => pendingStructurePlans.get(b.id) || pendingItemPlans.get(b.id) || b)} : plan;
@@ -3688,6 +3714,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           if (bakeWaiting && !plantsPending && !view.yardSettling) startBake();
         }
       }
+      } finally { settling--; wakeHeldModels(); }
     },
     verifyParity() {
       if (openingJobs.size || exposureJobs.size) return Promise.all([...openingJobs, ...exposureJobs]).then(() => view.verifyParity());

@@ -44,8 +44,10 @@ them. On the wall open `/house/twin?tier=baked&paneltest=1` (or `tier=low`).
 The viewer saves before and after each stage, including the active stage if its
 graphics context is lost. A missing room or baked lamp is recorded as skipped.
 Heap memory and GPU timings are null when the browser does not expose them.
-An interrupted run remains at its last saved step; this task does not recover a
-crashed viewer. No real lamp is changed.
+An interrupted run remains at its last saved step. After a Baked graphics crash,
+the viewer switches to Low for the browser session; the standalone house page
+reloads on Low within 15 seconds. Choosing Baked in the quality menu tries it
+again. No real lamp is changed.
 
 Baked lighting also needs Blender 5.3 or newer and a GPU available through
 Cycles OptiX. The installer checks Program Files and asks for the Blender path

@@ -94,6 +94,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     let panelLamp = null;
     let topologyDirty = false, lowFallback = false, replacementTurn = true;
     let lost = false, resumeLoad, lastStatus, fallbackReason, presentation = 0, displayed = false, retryTimer, retryAttempts = 0;
+    let startRetryAttempts = 0;
     let checkAt = Infinity, checkAttempts = 0, lastAttempt, rejectedBinding, topologyObserved = false;
     let lightCoverAt, lightCoverChangedAt;
     let rebindAt = 0, rebindAttempts = 0, lastCoverage;
@@ -294,7 +295,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     }
 
     function fallback(job, reason) {
-        if (job !== active && job !== current) return;
+        if (!job || lost || lifetime.signal.aborted || job !== active && job !== current) return;
         const failedReplacement = !!active && job !== active;
         release(job);
         if (job === active) {
@@ -308,9 +309,14 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         fallbackReason = current && !active ? null : reason;
         if (active) publishStatus(active);
         else writeStatus(current ? bakedStatus.loading : bakedStatus[reason]);
-        if (fallbackReason && (reason === 'failed' || failedReplacement)) {
-            clearTimeout(retryTimer);
-            retryTimer = setTimeout(recover, retryDelay(retryAttempts++));
+        clearTimeout(retryTimer); retryTimer = null;
+        if (fallbackReason && reason === 'start' && startRetryAttempts < 2) {
+            retryTimer = setTimeout(() => {
+                retryTimer = null;
+                if (!lost && !lifetime.signal.aborted && target && fallbackReason === 'start') void rebuild(target, {retrying:true});
+            }, [10000, 60000][startRetryAttempts++]);
+        } else if (fallbackReason && reason !== 'start' && reason !== 'unsupported' && (reason === 'failed' || failedReplacement)) {
+            retryTimer = setTimeout(() => { retryTimer = null; recover(); }, retryDelay(retryAttempts++));
         }
         wake();
     }
@@ -737,7 +743,9 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     }
 
     function recover() {
-        if (fallbackReason === 'failed' || (active && fallbackReason)) void rebuild(target, {retrying: true});
+        if (lost || lifetime.signal.aborted || !target) return;
+        if (fallbackReason === 'failed' || (active && fallbackReason && !['start', 'unsupported'].includes(fallbackReason)))
+            void rebuild(target, {retrying: true});
         if (active?.lampTimer) retryLamps(active);
         if (current !== active && current?.lampTimer) retryLamps(current);
     }
@@ -857,7 +865,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     renderer.domElement.addEventListener('webglcontextlost', event => {
         event.preventDefault();
         lost = true;
-        clearTimeout(retryTimer);
+        clearTimeout(retryTimer); retryTimer = null;
         if (current && current !== active && !current.store) {
             clearTimeout(current.timer);
             release(active);
@@ -950,15 +958,15 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             }
             if (rejectedBinding) return {state:'partial', reason:'receivers-missing',
                 ...rejectedBinding.details, tryingAgain:!!(topologyDirty || current || retryTimer || rejectedBinding.root.userData?.pendingOpeningModels), ...(current && {updating:true})};
-            if (fallbackReason) return {state: 'low', step: fallbackReason};
+            if (fallbackReason) return {state: 'low', step: fallbackReason, tryingAgain:!!retryTimer};
             return {state: 'loading', step: current?.frameReady ? 'first light' : 'layout',
                 tryingAgain: !!current?.root.userData?.pendingOpeningModels};
         },
-        clear() { target = null; clearTimeout(retryTimer); releaseAll(); writeStatus(''); },
+        clear() { target = null; clearTimeout(retryTimer); retryTimer = null; fallbackReason = null; releaseAll(); writeStatus(''); },
         dispose() {
             lifetime.abort();
             scene.removeEventListener?.(modelNotice, modelsChanged);
-            clearTimeout(retryTimer);
+            target = null; clearTimeout(retryTimer); retryTimer = null;
             releaseAll();
         },
     };

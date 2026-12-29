@@ -712,9 +712,14 @@ export function mountModes(view, live) {
       const bakedUndo = view.bakedViewer?.panelTestLamp(lampBakeId(lamp));
       if (view.bakedViewer && !bakedUndo) return null;
       const intensity = lamp.intensity, rgb = lamp.rgb;
+      const glows = (lamp.objectMaterials || []).filter(material => material.emissive)
+        .map(material => ({material, colour:material.emissive.clone(), intensity:material.emissiveIntensity}));
       panelLamp = {lamp, intensity:intensity > .5 ? .25 : 1};
       const restore = () => {
         panelLamp = null; lamp.intensity = intensity; lamp.rgb = rgb;
+        for (const glow of glows) {
+          glow.material.emissive.copy(glow.colour); glow.material.emissiveIntensity = glow.intensity;
+        }
         try { bakedUndo?.(); } finally { revision++; bakedRevision++; lastKey = null; draw(); }
       };
       try { update(); }
