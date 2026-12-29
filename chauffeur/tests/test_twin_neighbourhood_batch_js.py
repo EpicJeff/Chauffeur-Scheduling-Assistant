@@ -9,6 +9,17 @@ const THREE=await import('three');
 const {createTypeBatches,textureUnits,materialAliases}=await import(file('static/twin/neighbourhood/batch.js'));
 const {tint}=await import(file('static/twin/neighbourhood/houses.js'));
 
+// A hundred houses, with several pieces folded into one finish, exceed the
+// initial instance capacity. Exercise the yielding API as well as sync add.
+{
+ const rows=Object.fromEntries(Array.from({length:120},(_,i)=>['many-'+i,{type:'many',position:[i*60,0],rotation:.4,scale:[.8,.86],mirror:!!(i%2),palette:{wall:'#aabbcc'}}]));
+ const material=new THREE.MeshStandardMaterial(),sources={a:new THREE.BoxGeometry(),b:new THREE.BoxGeometry()},slots={a:{slot:'cladding',id:'brick'},b:{slot:'cladding',id:'brick'}};
+ const b=createTypeBatches({assign:rows,records:Object.keys(rows).map(id=>({id,outline:[[0,0],[1,0],[1,1]]})),height:()=>0,materialFor:()=>({material})});
+ let disposals=0,slices=0,next;const steps=b.addSteps({id:'many'},{source:sources,slots,dispose(){disposals++;Object.values(sources).forEach(g=>g.dispose());}});
+ do{next=steps.next();slices++;}while(!next.done);
+ assert.equal(next.value.length,120);assert.ok(slices>20);assert.equal(b.meshes.length,1);assert.equal(b.meshes[0].instanceCount,240);
+ assert.ok(b.meshes[0].maxInstanceCount>=240);b.dispose();assert.equal(disposals,1);material.dispose();
+}
 // Detailed, unmapped finishes use the requested linear colour, including
 // a pending map and the flat fallback after a failed texture load.
 for(const [id,slot,finish] of [['board_and_batten','cladding','#26384f'],['painted_trim','door','#303536']]){

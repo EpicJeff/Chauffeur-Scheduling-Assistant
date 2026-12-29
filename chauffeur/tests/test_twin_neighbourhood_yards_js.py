@@ -38,8 +38,8 @@ function doorObstacles(type,fit){
  }return out;
 }
 await test('batch matrix and baked building pose agree for mirror and rotation',()=>{
- for(const mirror of [false,true]){
-  const fit={position:[180,-110],rotation:.73,scale:[1.08,.93],mirror};
+ for(const mirror of [false,true])for(const scale of [[1.08,.93],[.8,.84]]){
+  const fit={position:[180,-110],rotation:.73,scale,mirror};
   const b={position:[3,-2],rotation:17},p=[-4,6],a=b.rotation*Math.PI/180;
   const bx=Math.cos(a)*p[0]-Math.sin(a)*p[1]+3,by=Math.sin(a)*p[0]+Math.cos(a)*p[1]-2;
   const material=new THREE.MeshStandardMaterial(),geometry=new THREE.BoxGeometry();
@@ -49,6 +49,19 @@ await test('batch matrix and baked building pose agree for mirror and rotation',
   const v=new THREE.Vector3(bx*.3048*(mirror?-1:1),0,-by*.3048).applyMatrix4(matrix),actual=y.yardTransform(p,fit,b);
   assert.ok(Math.hypot(actual[0]-v.x,actual[1]+v.z)<1e-5);batches.dispose();material.dispose();
  }
+});
+await test('mirrored shrunk garage, yard door point and batch map the same point',async()=>{
+ const {garagePoint}=await import(file('neighbourhood/types.js'));
+ const template=templates.find(t=>t.plan.buildings[0].openings.some(o=>o.kind==='garage'));assert.ok(template);
+ const type={id:'garage-consistency',template,spec:{template:template.id,delta:[0,0],optional:[],colours}};
+ const fit={type:type.id,position:[180,-110],rotation:.73,scale:[.8,.84],mirror:true,palette:colours};
+ const local=garagePoint(type),expected=garagePoint(type,fit),yard=y.yardTransform(local,fit,typePlan(type).buildings[0]);
+ assert.ok(Math.hypot(...yard.map((v,i)=>v-expected[i]))<1e-8);
+ const material=new THREE.MeshStandardMaterial(),geometry=new THREE.BoxGeometry(),batches=createTypeBatches({assign:{a:fit},records:[{id:'a',outline:ring(160,-120,40,30)}],height:()=>0,materialFor:()=>({material})});
+ batches.add(type,{source:{box:geometry},slots:{box:{slot:'cladding',id:'test'}},dispose(){geometry.dispose();}});
+ const matrix=new THREE.Matrix4();batches.meshes[0].getMatrixAt(0,matrix);
+ const actual=new THREE.Vector3(-local[0]*.3048,0,-local[1]*.3048).applyMatrix4(matrix);
+ assert.ok(Math.hypot(actual.x-expected[0],-actual.z-expected[1])<1e-5);batches.dispose();material.dispose();
 });
 for(const template of templates)await test('traced '+template.id+' mirrored, rotated and uneven scale',()=>{
  for(const mirror of [false,true]){

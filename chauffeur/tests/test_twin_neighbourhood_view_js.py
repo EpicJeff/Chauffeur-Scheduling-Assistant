@@ -19,19 +19,24 @@ registerHooks({resolve(spec,ctx,next){
  if(spec==='./yards.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
  export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/yards.js').href}';
  import {yardPlantSteps as place} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/yards.js').href}';
- export function* yardPlantSteps(options){if(globalThis.failYard===options.record.id)throw Error('invented yard failure');return yield* place(options);}`),shortCircuit:true};
+ export function* yardPlantSteps(options){if(globalThis.failYard===options.record.id)throw Error('invented yard failure');globalThis.observeYard?.(options);return yield* place(options);}`),shortCircuit:true};
+ if(spec==='./light.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
+ export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/light.js').href}';
+ import {lightBake as bake} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/light.js').href}';
+ export function lightBake(type,house){globalThis.observeLight?.(type);return bake(type,house);}`),shortCircuit:true};
  if(spec==='./kits.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
  export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/kits.js').href}';
  import {loadKits as load} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/kits.js').href}';
  export async function loadKits(...args){const result=await load(...args);globalThis.afterKitsLoaded?.();return result;}`),shortCircuit:true};
  if(spec==='./types.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
   export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
-  import {houseTypes as build,typePlan as plan} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
+  import {houseTypes as build,houseTypeSteps as steps,typePlan as plan} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
   export function typePlan(type){if(globalThis.throwTypePlan?.(type))throw Error('invented plan failure');return plan(type);}
-  export function houseTypes(records,options){const result=build(records,options);if(globalThis.injectDroppedSpecs)result.dropped_specs=3;globalThis.observeHouseTypes?.(options,result);return result;}`),shortCircuit:true};
+  export function houseTypes(records,options){const result=build(records,options);if(globalThis.injectDroppedSpecs)result.dropped_specs=3;globalThis.observeHouseTypes?.(options,result);return result;}
+  export function* houseTypeSteps(records,options){const result=yield* steps(records,options);if(globalThis.injectDroppedSpecs)result.dropped_specs=3;globalThis.observeHouseTypes?.(options,result);return result;}`),shortCircuit:true};
  if(spec==='./bake.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
   import {bakeType as bake} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/bake.js').href}';
-  export function bakeType(plan,kit,tier,options){globalThis.assertNoGesture?.('build');const guard=options.beforeExtract;return bake(plan,kit,tier,{...options,beforeExtract:async()=>{await guard();globalThis.assertNoGesture?.('extract');}});}`),shortCircuit:true};
+  export function bakeType(plan,kit,tier,options){globalThis.observeBake?.();globalThis.assertNoGesture?.('build');const guard=options.beforeExtract;return bake(plan,kit,tier,{...options,beforeExtract:async()=>{await guard();globalThis.assertNoGesture?.('extract');}});}`),shortCircuit:true};
  if(spec==='./houses.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
   export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js').href}';
   import {houseParts as build} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js').href}';
@@ -58,8 +63,26 @@ const plan={buildings:[],site:{lot:ring(-30,-10,60,20),grade_marks:[]}};
 const scene=new THREE.Scene(),stage={centre:[0,0],radius:450};
 const {materialSlot,kitMaterial}=await import(pathToFileURL(input.root+'/static/twin/twin_library.js').href);
 function catalogueFor(){const cache=new Map(),role=r=>{const key='role:'+r;if(!cache.has(key))cache.set(key,kitMaterial(r,input.kit,'high'));return cache.get(key);};return (id,r)=>({material:materialSlot({id},r,input.kit,'high',cache,role),colour:input.kit.manifest[id]?.color||null});}
-const mount=(data=fixture(),options={})=>{const v=mountNeighbourhood(scene,{fetchKitJson:async url=>JSON.parse(readFileSync(url,'utf8')),plan,tier:'high',stage,edgeHeight:(x,y)=>groundAt(plan,x,y),acquireWoods,fetchData:async()=>data,...(options.kit?{materialFor:catalogueFor()}:{}),...options});const ready=v.ready;v.ready=ready.then(async result=>{await new Promise(r=>setTimeout(r,10));return result;});for(const name of ['reload','setStage']){const original=v[name].bind(v);v[name]=async(...args)=>{const result=await original(...args);await new Promise(r=>setTimeout(r,10));return result;};}return v;};
+const mount=(data=fixture(),options={})=>{const v=mountNeighbourhood(scene,{fetchLightBytes:async url=>readFileSync(url),fetchKitJson:async url=>JSON.parse(readFileSync(url,'utf8')),plan,tier:'high',stage,edgeHeight:(x,y)=>groundAt(plan,x,y),acquireWoods,fetchData:async()=>data,...(options.kit?{materialFor:catalogueFor()}:{}),...options});const ready=v.ready;v.ready=ready.then(async result=>{await new Promise(r=>setTimeout(r,10));return result;});for(const name of ['reload','setStage']){const original=v[name].bind(v);v[name]=async(...args)=>{const result=await original(...args);await new Promise(r=>setTimeout(r,10));return result;};}return v;};
 async function check(name,fn){try{await fn();passed++;console.log('ok',name);}catch(e){failed++;console.log('FAIL',name,e.stack);}}
+await check('forty traced lots: light first, twelve full, yards, reuse, failed files and Low',async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=Array.from({length:40},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ let bakes=0,loads=0,active=0,peak=0;const order=[],yards=new Set();
+ globalThis.observeBake=()=>{bakes++;order.push('full');};globalThis.observeLight=()=>order.push('light');globalThis.observeYard=o=>{if(o.fit)yards.add(o.record.id);};
+ const options={kit:input.kit,nearFt:500,fetchLightBytes:async url=>{loads++;peak=Math.max(peak,++active);await new Promise(r=>setTimeout(r,1));active--;return readFileSync(url);}};
+ const v=mount(d,options);
+ try{
+  assert.equal(await v.ready,true);assert.equal(v.metrics.error,undefined);assert.deepEqual(v.metrics.lightErrors,[]);
+  assert.equal(v.metrics.full_lots,12);assert.equal(v.metrics.light_lots,28);assert.equal(v.metrics.plain_lots,0);assert.equal(bakes,12);assert.ok(peak<=6);
+  assert.ok(order.indexOf('full')>0);assert.ok(order.slice(order.indexOf('full')).every(x=>x==='full'));
+  for(let i=0;i<100&&yards.size<40;i++)await new Promise(r=>setTimeout(r,5));assert.equal(yards.size,40);
+  const oldLoads=loads;assert.equal(await v.reload(),true);assert.equal(loads,oldLoads);assert.equal(bakes,12);
+ }finally{v.dispose();delete globalThis.observeBake;delete globalThis.observeLight;delete globalThis.observeYard;}
+ const failed=mount(d,{...options,fetchLightBytes:async()=>{throw Error('missing light');}});
+ try{await failed.ready;assert.equal(failed.metrics.full_lots,12);assert.equal(failed.metrics.light_lots,0);assert.equal(failed.metrics.plain_lots,28);assert.ok(failed.metrics.lightErrors.length);}finally{failed.dispose();}
+ const low=mount(d,{...options,tier:'low',fetchLightBytes:async()=>{throw Error('Low must not fetch');}});
+ try{await low.ready;assert.equal(low.group.children.filter(o=>o.isBatchedMesh).length,0);assert.deepEqual(low.metrics.lightErrors,[]);}finally{low.dispose();}
+});
 await check('one failing yard preserves woods and other yards',async()=>{
  const d=fixture();d.houses.forEach(r=>r.shrubs=Array(8).fill([0,0,2]));globalThis.failYard=d.houses[0].id;
  const v=mount(d);try{await v.ready;for(let i=0;i<100&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.group.getObjectByName('neighbourhood-woods'));assert.ok(v.metrics.yardErrors.some(e=>e.id===globalThis.failYard&&e.message==='invented yard failure'));assert.ok(v.metrics.yardShrubs>0);}finally{delete globalThis.failYard;v.dispose();}
@@ -385,7 +408,9 @@ await check('same stamp reload adopts refresh envelope without builders or dispo
  const v=mount(null,{fetchData:async()=>next,onChange:()=>changes++});
  try{
   await v.ready;
-  // Observe reload after the initial idle near-model work has settled too.
+  // Wait for card adoption before awaiting its near-model work.
+  for(let i=0;i<100&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,5));
+  assert.ok(v.group.getObjectByName('neighbourhood-woods'));
   await v.group.getObjectByName('neighbourhood-woods')?.userData.woodNearTrees?.ready;
   const old=v.group.children.slice(),tasks=idleTasks;let disposed=0;
   for(const o of old){o.geometry.addEventListener('dispose',()=>disposed++);o.material.addEventListener('dispose',()=>disposed++);}
@@ -702,7 +727,7 @@ await check('authored roof and siding reach the finish in batches and far shells
   globalThis.observeHouseTypes=(_,result)=>{
    for(const row of Object.values(result.assign))Object.assign(row.palette,{wall:finish,roof:finish});
   };
-  const v=mount(d,{kit:input.kit,nearFt:150,materialFor:(_,role)=>
+  const v=mount(d,{kit:input.kit,nearFt:150,fetchKitJson:async url=>{const data=JSON.parse(readFileSync(url,'utf8'));if(data.id&&libraryIds.includes(data.id))delete data.templates;return data;},materialFor:(_,role)=>
    ['siding','walls'].includes(role)?reference(wall,cladding):role==='roof'?reference(roof,roof_material):
     {material:new THREE.MeshStandardMaterial(),colour:null}});
   try{
@@ -715,7 +740,7 @@ await check('authored roof and siding reach the finish in batches and far shells
      const range=shell.userData.shellRanges.find(r=>r.house===d.houses[1].id);
      const vertex=shell.userData.shellIndices[range.start],colour=shell.geometry.attributes.color;
      const far=[colour.getX(vertex),colour.getY(vertex),colour.getZ(vertex)];
-     const batch=v.group.children.find(o=>o.isBatchedMesh&&o.userData.slot===slot);
+     const batch=v.group.children.find(o=>o.isBatchedMesh&&o.userData.slot===slot&&o.userData.instances.some(i=>i.house===d.houses[0].id));
      const instance=batch.userData.instances.find(i=>i.house===d.houses[0].id);
      const near=batch.getColorAt(instance.id,new THREE.Color()).toArray();
      for(const [values,expected] of [[far,attached?target:target.map(c=>Math.max(.6,c))],[near,target]])values.forEach((value,i)=>{
@@ -752,7 +777,7 @@ await check('batched library clones keep late maps, independent night glow, and 
  console.log('BATCH_TEXTURE_UNITS 9 (six library map samplers + matrices + indirect + colour)');
 });
 await check('kit failures retain shells; valid mix changes rebuild with one kit load',async()=>{
- const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];
+ const d=fixture();d.houses=[house(0,-100,'gable',0,62,72)];
  const failed=mount(d,{kit:input.kit,fetchKitJson:async()=>{throw Error('offline kits');}});assert.equal(await failed.ready,true);
  assert.match(failed.metrics.error,/offline kits/);assert.ok(!failed.group.children.some(o=>o.isBatchedMesh));assert.ok(failed.counts().triangles>0);failed.dispose();
  let calls=0,mapGets=0,payload={...d,mix:[{kit:'ranch',weight:1}]};
@@ -879,7 +904,7 @@ await check('an unstretchable template leaves only its own house as a shell',asy
  }finally{v.dispose();}
 });
 await check('server mix preserves known weights and defaults only without valid entries',async()=>{
- const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];
+ const d=fixture();d.houses=[house(0,-100,'gable',0,62,52)];
  const known=[{kit:'ranch',weight:3},{kit:'dutch_colonial',weight:7}];
  let selected;globalThis.observeHouseTypes=(options,result)=>{selected={mix:options.mix,types:result.types};};
  try{for(const [supplied,expected]of [[[{kit:'future-kit',weight:100},...known],known],[[{kit:'future-kit',weight:1}],null],[[],null]]){
@@ -930,9 +955,8 @@ await check('dense typed budgets measured at every candidate distance on high an
   row.nearFallbackCount=twins.size-row.nearTemplateCount;
   console.log('LOT_DENSE_BUDGET '+JSON.stringify(row));
   if(variant==='suburban'&&tier==='high'){
-   // Ranch has no templates, so fallback lots still exist. Oversized suburban
-   // footprints now take clamped plans instead of the old volume fallback.
-   assert.ok(row.template_lots>0&&row.fallback_lots>0);
+   // Lots can now borrow a fitting trace instead of taking a volume.
+   assert.equal(row.template_lots,Object.keys(selected.assign).length);assert.equal(row.fallback_lots,0);
    assert.ok(row.template_lots>271,'clamped suburban lots increase template coverage');
    assert.equal(row.template_lots+row.fallback_lots,Object.keys(selected.assign).length);
   }
@@ -944,8 +968,10 @@ await check('dense typed budgets measured at every candidate distance on high an
    const candidates=[...new Set(houses.flatMap(o=>o.userData.shellRanges?.map(r=>r.house)||[]))]
     .map(id=>mixed.houses.find(h=>h.id===id)).filter(h=>lotDistance(h.local.origin)<=NEAR_FT)
     .sort((a,b)=>lotDistance(a.local.origin)-lotDistance(b.local.origin)||a.id.localeCompare(b.id));
-   assert.ok(candidates.length>NEAR_MAX,'fixture exercises the cap');assert.equal(twins.size,NEAR_MAX);
-   assert.deepEqual([...twins].sort(),candidates.slice(0,NEAR_MAX).map(h=>h.id).sort(),'closest lot-edge candidates win');
+   const fullTwins=new Set(typed.flatMap(o=>o.userData.instances.filter(i=>i.type.startsWith('own:')).map(i=>i.house)));
+   assert.ok(candidates.length>NEAR_MAX,'fixture exercises the full-bake cap');assert.equal(fullTwins.size,NEAR_MAX);
+   assert.equal(twins.size,v.metrics.full_lots+v.metrics.light_lots);
+   assert.deepEqual([...fullTwins].sort(),candidates.slice(0,NEAR_MAX).map(h=>h.id).sort(),'closest lot-edge candidates win');
    assert.ok(row.houseTriangles<=350000&&row.houseDraws<=22&&row.triangles<=450000&&row.draws<=30);
   }else{
    assert.equal(twins.size,0);assert.ok(row.triangles<=(variant==='suburban'?80000:50000)&&row.draws<=15);
@@ -976,7 +1002,7 @@ await check('dense typed budgets measured at every candidate distance on high an
  }
  assert.equal(NEAR_FT,100,'lot-edge reach stays 100 ft; NEAR_MAX now bounds density');
  console.log('CHOSEN_NEAR_FT '+NEAR_FT);
- for(const fixture of ['small','mixed']){const chosen=results.find(r=>r.fixture===fixture&&r.tier==='high'&&r.nearFt===NEAR_FT);assert.ok(chosen.houseTriangles<350000&&chosen.totalTriangles<450000&&chosen.draws<30);assert.equal(chosen.twinHouses,NEAR_MAX);}
+ for(const fixture of ['small','mixed']){const chosen=results.find(r=>r.fixture===fixture&&r.tier==='high'&&r.nearFt===NEAR_FT);assert.ok(chosen.houseTriangles<350000&&chosen.totalTriangles<450000&&chosen.draws<30);assert.equal(chosen.full_lots,NEAR_MAX);}
 });
 
 await check('near woods mount after cards, keep house counts separate, and dispose on rebuild; planting alone waits',async()=>{
@@ -1176,6 +1202,18 @@ if __name__ == '__main__':
             # The shared tint limit divides by every channel; a zero would black out the others.
             assert all(int(entry['mean_color'][i:i + 2], 16) for i in (1, 3, 5)), material_id
     kit['manifest'] = {key: {**value, 'files': {}} for key, value in manifest.items()}
-    code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'kit': kit}, timeout=900)
+    # Stream this long lifecycle driver so a timeout retains its last check.
+    import subprocess
+    captured_run = subprocess.run
+    def stream_node(command, **options):
+        options['capture_output'] = False
+        result = captured_run(command, **options)
+        result.stdout = result.stderr = ''
+        return result
+    subprocess.run = stream_node
+    try:
+        code, out = run_node(DRIVER, {'root': ROOT.as_posix(), 'kit': kit}, timeout=900)
+    finally:
+        subprocess.run = captured_run
     print(out)
     sys.exit(1 if code is None else code)
