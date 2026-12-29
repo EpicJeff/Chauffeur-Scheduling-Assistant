@@ -499,7 +499,10 @@ function makeDataTexture(width, height, fill) {
                 const n=single.r.stats().captures;if(n>previous){last=ms;previous=n;}
                 assert(ms-last<=10000,`unsettled after the faces, light every ${interval}: a capture in every ten seconds`);
             }
-            single.light.settled=true;single.tick(500);single.drain();assert(single.r.settled);single.r.dispose();
+            single.light.settled=true;single.tick(500);single.drain();assert(single.r.settled);
+            const last1=single.r.places.filter(p=>p.fresh);assert.equal(last1.length,1);
+            assert.deepEqual(last1[0].avg.toArray(),[lightVersion,lightVersion,lightVersion],'the place ends with the last light');
+            single.r.dispose();
         }
         const flat=fixture();flat.request();
         const indoor=flat.r.places.find(p=>p.index>0);
