@@ -563,6 +563,7 @@ export function createReflections({
     sum = null,
     camera = null,
     size = DEFAULT_REFLECTION_SIZE,
+    placeLimit = Infinity,
     clock = () => performance.now(),
     sky = () => null,
     uncut = () => null,
@@ -570,6 +571,10 @@ export function createReflections({
     if (!Number.isInteger(size) || size < 16 || (size & (size - 1)) !== 0) {
         throw new Error(`Reflection size must be a power of two >= 16, got ${size}`);
     }
+    if (placeLimit !== Infinity && (!Number.isInteger(placeLimit) || placeLimit < 1)) {
+        throw new Error('Reflection placeLimit must be a positive integer or Infinity');
+    }
+    const limited = Number.isFinite(placeLimit);
     const maxLod = Math.max(1, Math.round(Math.log2(size)) - 2);
     let places = buildPlaces(plan, scene);
     let tablePlaces = [places[0]];
@@ -736,7 +741,8 @@ export function createReflections({
                 uniforms.bakedPlaceCentre.value[i].set(p.centre.x, p.centre.y, p.centre.z, p.ready && p.layer >= 0 ? p.layer : -1);
                 uniforms.bakedPlaceMin.value[i].set(p.box.min.x, p.box.min.y, p.box.min.z, 0);
                 uniforms.bakedPlaceMax.value[i].set(p.box.max.x, p.box.max.y, p.box.max.z, 0);
-                uniforms.bakedPlaceAvg.value[i].set(p.avg.x, p.avg.y, p.avg.z, p.ready && p.layer >= 0 ? 1 : 0);
+                // Negative validity keeps a deliberately flat room from borrowing the yard's picture.
+                uniforms.bakedPlaceAvg.value[i].set(p.avg.x, p.avg.y, p.avg.z, p.ready && p.layer >= 0 ? 1 : limited ? -1 : 0);
             } else {
                 uniforms.bakedPlaceCentre.value[i].set(0, 0, 0, -1);
                 uniforms.bakedPlaceMin.value[i].set(0, 0, 0, 0);
@@ -858,15 +864,18 @@ export function createReflections({
         const neededCount = places.filter(p => p.needed).length;
         // Allocate nothing when no rich surfaces need a reflection layer.
         if (neededCount === 0) return;
-        // Always allocate neededCount + 1 layers so there is >= 1 spare layer for atomic swaps.
-        // Never shrink: a kept picture in a high layer may keep the array large (stated in stats()).
-        const requiredDepth = neededCount + 1;
+        // Unlimited keeps its historical neededCount + 1 allocation. Limited
+        // retains fresh earlier views plus this round, with one atomic-swap spare.
+        const requiredDepth = limited
+            ? Math.max(1, places.filter(p => p.needed && (p.ready || roundPlaces?.has(p.id))).length) + 1
+            : neededCount + 1;
         const currentDepth = pendingGrowth ? pendingGrowth.newTarget.depth : (arrayTarget ? arrayTarget.depth : 0);
-        if (arrayTarget && currentDepth >= requiredDepth && cubeTarget && avgTarget && stageMips.length === maxLod + 1) {
+        const resize = limited ? currentDepth !== requiredDepth : currentDepth < requiredDepth;
+        if (arrayTarget && !resize && cubeTarget && avgTarget && stageMips.length === maxLod + 1) {
             if (!freeLayers.length) rebuildFreeLayers();
             return;
         }
-        if ((!arrayTarget || currentDepth < requiredDepth) && !growthDeferred) {
+        if ((!arrayTarget || resize) && !growthDeferred) {
             const alloc = allocateArrayTarget(requiredDepth);
             if (!alloc.ok) {
                 growthDeferred = true;
@@ -879,11 +888,11 @@ export function createReflections({
             formatInfo = alloc.format;
             fallbackUsed = alloc.fallback;
             const toCopy = oldArray
-                ? places.filter(p => p.ready && p.layer >= 0 && p.layer < oldArray.depth && p.layer < alloc.target.depth)
+                ? places.filter(p => p.ready && p.layer >= 0 && p.layer < oldArray.depth && (limited || p.layer < alloc.target.depth))
                 : [];
             if (oldArray && toCopy.length > 0) {
                 // Keep oldArray live while copying kept layers across steps; swap atomically when complete.
-                pendingGrowth = {oldTarget: oldArray, newTarget: alloc.target, toCopy, cursor: 0};
+                pendingGrowth = {oldTarget: oldArray, newTarget: alloc.target, toCopy, cursor: 0, compact: limited};
             } else {
                 arrayTarget = alloc.target;
                 targetGen++;
@@ -968,7 +977,7 @@ export function createReflections({
                             if (gl.isContextLost?.()) { lostMid = true; break; }
                             const dim = size >> level;
                             gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, srcTex, level, p.layer);
-                            gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, dstTex, level, p.layer);
+                            gl.framebufferTextureLayer(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, dstTex, level, g.compact ? i : p.layer);
                             if (!checkedFbo && gl.checkFramebufferStatus) {
                                 checkedFbo = true;
                                 if (gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE
@@ -1012,6 +1021,10 @@ export function createReflections({
             arrayTarget = g.newTarget;
             targetGen++;
             uniforms.bakedRefl.value = arrayTarget.texture;
+            if (g.compact) {
+                g.toCopy.forEach((p, i) => { p.layer = i; });
+                syncPlaceUniforms();
+            }
             g.oldTarget?.dispose();
             rebuildFreeLayers();
         }
@@ -1066,6 +1079,8 @@ export function createReflections({
     ];
     let dirtyPlaces = new Set();
     const settledRepairs = new Set(); // Places captured before the light sum settled.
+    let roundPlaces = null;
+    const capturedThisRound = new Set();
     let debounceUntil = 0;
     let firstRequestAt = null;
     let captureWarmed = false;
@@ -1155,8 +1170,16 @@ export function createReflections({
             place.avgRetries = (place.avgRetries || 0) + 1;
             if (place.avgRetries < MAX_AVG_RETRIES) {
                 dirtyPlaces.add(place.index);
-            } else if (dirtyPlaces.size === 0) {
-                firstRequestAt = null;
+            } else {
+                if (limited) {
+                    place.ready = false;
+                    place.layer = -1;
+                    place.avg.set(0, 0, 0);
+                    settledRepairs.delete(place);
+                    rebuildFreeLayers();
+                    syncPlaceUniforms();
+                }
+                if (dirtyPlaces.size === 0) firstRequestAt = null;
             }
         }
     }
@@ -1330,8 +1353,7 @@ export function createReflections({
         return frustum.intersectsBox(place.box);
     }
 
-    function pickNextPlace() {
-        if (!dirtyPlaces.size) return null;
+    function visiblePlaces(indices) {
         let hasCamera = false;
         if (camera?.matrixWorldInverse && camera?.projectionMatrix) {
             camera.updateMatrixWorld?.();
@@ -1342,13 +1364,12 @@ export function createReflections({
         }
 
         const visible = [];
-        for (const idx of [...dirtyPlaces]) {
+        for (const idx of indices) {
             const p = places[idx];
             if (!p || !p.needed) { dirtyPlaces.delete(idx); continue; }
             if (isPlaceInView(p, hasCamera)) visible.push(p);
         }
-        if (!visible.length) return null;
-        if (!hasCamera) return visible[0];
+        if (!hasCamera) return visible;
 
         visible.sort((a, b) => {
             const aIn = a.kind === 'room' && a.box.containsPoint(camPos) ? 0 : 1;
@@ -1356,7 +1377,35 @@ export function createReflections({
             if (aIn !== bIn) return aIn - bIn;
             return a.centre.distanceToSquared(camPos) - b.centre.distanceToSquared(camPos);
         });
-        return visible[0];
+        return visible;
+    }
+
+    function startRound(force = false) {
+        if (!limited) return;
+        const selected = visiblePlaces(places.filter(p => p.needed).map(p => p.index)).slice(0, placeLimit);
+        if (!force && roundPlaces && selected.length === roundPlaces.size && selected.every(p => roundPlaces.has(p.id))) return;
+        cancelActiveJob(false);
+        cancelPendingGrowth();
+        roundPlaces = new Set(selected.map(p => p.id));
+        capturedThisRound.clear();
+        // A view may keep earlier fresh captures, but never a stale picture outside its round.
+        for (const p of places) {
+            if (!p.fresh && !roundPlaces.has(p.id)) {
+                p.ready = false;
+                p.layer = -1;
+                p.avg.set(0, 0, 0);
+                settledRepairs.delete(p);
+            }
+        }
+        dirtyPlaces = new Set(selected.filter(p => !p.fresh && !isExhausted(p) && !settledRepairs.has(p)).map(p => p.index));
+        rebuildFreeLayers();
+        syncPlaceUniforms();
+        if (!dirtyPlaces.size && !settledRepairs.size) firstRequestAt = null;
+    }
+
+    function pickNextPlace() {
+        if (!dirtyPlaces.size) return null;
+        return visiblePlaces([...dirtyPlaces]).find(p => !limited || roundPlaces?.has(p.id)) || null;
     }
 
     function scratchDrawTarget(rec) {
@@ -2042,6 +2091,7 @@ export function createReflections({
             dirtyPlaces.delete(place.index);
         } else if (job.staleDuringPostCube && place.needed) dirtyPlaces.add(place.index);
         place.captures++;
+        capturedThisRound.add(place.id);
         if (place.slot >= 0 && place.slot < tableCap) {
             uniforms.bakedPlaceCentre.value[place.slot].w = place.layer;
             uniforms.bakedPlaceAvg.value[place.slot].set(place.avg.x, place.avg.y, place.avg.z, 1);
@@ -2053,7 +2103,7 @@ export function createReflections({
         metrics.swaps++;
         metrics.lastPlaceMs = Math.max(0, clock() - job.startMs);
         activeJob = null;
-        firstRequestAt = dirtyPlaces.size > 0 ? clock() : null;
+        firstRequestAt = dirtyPlaces.size > 0 ? (limited ? firstRequestAt ?? clock() : clock()) : null;
     }
 
     function renderSwapPass(job) {
@@ -2230,7 +2280,7 @@ export function createReflections({
             return {p, needed, slot, richBoxes, prev, preserve: Boolean(unchanged && needed && prev.ready && prev.layer >= 0)};
         });
         const neededCount = nextStates.filter(s => s.needed).length;
-        const requiredDepth = neededCount > 0 ? neededCount + 1 : 0;
+        const requiredDepth = neededCount > 0 ? (limited ? Math.min(neededCount, placeLimit) : neededCount) + 1 : 0;
         const liveDepth = arrayTarget ? arrayTarget.depth : 0;
 
         let preparedAlloc = null;
@@ -2314,6 +2364,10 @@ export function createReflections({
         syncPlaceUniforms();
         dirtyPlaces = new Set();
         for (const p of places) if (p.needed && !p.fresh) dirtyPlaces.add(p.index);
+        if (limited) {
+            settledRepairs.clear();
+            startRound(true);
+        }
         if (dirtyPlaces.size === 0) firstRequestAt = null;
         resetWarmup({dropAll: false});
         return true;
@@ -2323,11 +2377,16 @@ export function createReflections({
         if (disposed) return;
         const now = clock();
         growthDeferred = false;
+        capturedThisRound.clear();
         for (const p of places) {
             if (!p.needed) continue;
             p.fresh = false;
             p.avgRetries = 0;
             dirtyPlaces.add(p.index);
+        }
+        if (limited) {
+            settledRepairs.clear();
+            startRound(true);
         }
         if (reason === 'immediate' || reason === 'init') {
             cancelActiveJob(true);
@@ -2369,6 +2428,7 @@ export function createReflections({
         if (disposed || lost || !still || utilityTimedOut) return false;
         if (growthDeferred) return false;
         const now = clock();
+        if (limited && !roundPlaces) startRound();
         if (sum?.settled !== false && settledRepairs.size) {
             for (const place of settledRepairs) {
                 if (place.needed && places[place.index] === place) {
@@ -2517,6 +2577,7 @@ export function createReflections({
         contextGen++;
         growthDeferred = false;
         disposeTargets();
+        if (limited) startRound(true);
         ensureTargets();
         debounceUntil = 0;
         firstRequestAt = null;
@@ -2598,10 +2659,12 @@ export function createReflections({
             api.setSun(look?.sun?.direction ?? null, look?.sun?.rgb ?? null);
         },
         step,
+        viewChanged: startRound,
         get settled() {
             if (disposed || lost) return false;
             // Nothing more happens without a new request: no program for captures, or a failed array growth.
             if (utilityTimedOut || growthDeferred) return true;
+            if (limited) return !pendingGrowth && !activeJob && !settledRepairs.size && !pickNextPlace();
             return settledRepairs.size === 0 && !pendingGrowth && !activeJob && dirtyPlaces.size === 0
                 && places.every(p => !p.needed || p.fresh || isExhausted(p));
         },
@@ -2611,16 +2674,19 @@ export function createReflections({
             const neededPlaces = places.filter(p => p.needed).length;
             const exhaustedPlaces = places.filter(isExhausted).length;
             const arrayBytes = perPlaceBytes * allocatedLayers;
-            const logicalArrayBytes = perPlaceBytes * neededPlaces;
+            const logicalArrayBytes = perPlaceBytes * (limited ? places.filter(p => p.needed && (p.ready || roundPlaces?.has(p.id))).length : neededPlaces);
             const cubeBytes = cubeTarget ? size * size * 6 * formatInfo.bytesPerTexel + size * size * 4 : 0;
             const stagingBytes = stageMips.length ? perPlaceBytes : 0;
             return {
                 places: places.length,
                 neededPlaces,
+                placeLimit,
+                capturedThisRound: capturedThisRound.size,
+                flatPlaces: places.filter(p => p.needed && !p.ready).length,
                 exhaustedPlaces,
                 overflowPlaces,
                 allocatedLayers,
-                shrinkPolicy: 'never',
+                shrinkPolicy: limited ? 'release-stale' : 'never',
                 tableCapacity: tableCap,
                 size,
                 maxLod,

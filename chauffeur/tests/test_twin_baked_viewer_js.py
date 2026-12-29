@@ -12,6 +12,28 @@ const {createBakedViewer, bakedStatus} = await baked('viewer');
 const {Vector3} = await import(file('static/vendor/three-r187/three.module.js'));
 const {viewerQuality, pickTier} = await import(file('static/twin/twin_tiers.js'));
 const search = value => new URLSearchParams(value);
+const {isWeakChip, reflectionPlaceLimit} = await import(file('static/twin/twin_tiers.js'));
+const chip = name => ({getExtension:()=>({UNMASKED_RENDERER_WEBGL:1}),getParameter:()=>name});
+const strong=chip('Desktop GPU'), weak=chip('V3D 7.1');
+assert(isWeakChip(weak,8));assert(isWeakChip(chip('VideoCore VI'),16));
+assert(isWeakChip(strong,4));assert(!isWeakChip(strong,8));
+assert.equal(pickTier(search(''),weak),'low');
+assert.equal(reflectionPlaceLimit(search(''),weak),3);
+assert.equal(reflectionPlaceLimit(search('reflections=panel'),strong),3);
+assert.equal(reflectionPlaceLimit(search('reflections=full'),weak),Infinity);
+assert.equal(reflectionPlaceLimit(search(''),strong),Infinity);
+assert(!isWeakChip(strong,5));
+assert.equal(pickTier(search('tier=high'),weak),'high','explicit quality keeps precedence');
+assert.equal(pickTier(search('reflections=full'),weak),'low','reflection override does not change automatic quality');
+const navigatorBefore=Object.getOwnPropertyDescriptor(globalThis,'navigator');
+try {
+    Object.defineProperty(globalThis,'navigator',{value:{hardwareConcurrency:4},configurable:true});
+    assert.equal(pickTier(search(''),strong),'low');
+    assert.equal(reflectionPlaceLimit(search(''),strong),3);
+} finally {
+    if(navigatorBefore)Object.defineProperty(globalThis,'navigator',navigatorBefore);
+    else delete globalThis.navigator;
+}
 assert.equal(viewerQuality(search('tier=low'), 'baked'), 'low');
 assert.equal(viewerQuality(search('tier=baked'), 'low'), 'baked');
 assert.equal(viewerQuality(search(''), 'baked'), 'baked');
@@ -43,6 +65,7 @@ const own = (name, fields) => {
 };
 const layers = [{id:'tv', kind: 'lamp', lamp: 'media_player.tv'}, {id:'removed', kind: 'lamp', lamp: 'light.removed'},
     {id:'sky', kind:'sky'}];
+const reflectionLimits = [];
 const makeLoader = () => createBakedViewer({
     renderer: {domElement: events}, scene: {}, camera: () => null, events, visibility,
     status: text => messages.push(text), wake() {}, showBaked: () => allowBaked,
@@ -95,7 +118,10 @@ const makeLoader = () => createBakedViewer({
             return sum;
         },
         createBakedGlow: () => own('glow', {setLamps() { calls.push('glow list'); }, update() {}}),
-        createReflections: () => own('reflections', {apply() {}, step() { calls.push('reflection'); return false; }}),
+        createReflections: ({placeLimit}) => {
+            reflectionLimits.push(placeLimit);
+            return own('reflections', {apply() {}, step() { calls.push('reflection'); return false; }});
+        },
         createBakedFrame: () => own('frame', {
             async apply() { if(faults.build)throw Error('build'); calls.push('frame'); }, hasState() { return true; },
             setPresented(value) { calls.push(value ? 'Baked' : 'Low'); },
@@ -105,11 +131,14 @@ const makeLoader = () => createBakedViewer({
         sourceKey: () => 'current',
     },
 });
+window.location.search = '?reflections=panel';
 const loader = makeLoader();
+window.location.search = '?reflections=full';
 loader.light({look: {}});
 const lamp = (key, rgb, intensity) => ({key, rgb, intensity, marker: {device_id: key}, position: [0, 1, 0]});
 loader.lamps([lamp('media_player.tv', [128, 64, 255], .5), lamp('light.new', [255, 255, 255], 1)], () => true);
 await loader.rebuild({root, plan: {}});
+assert.equal(reflectionLimits[0],3,'address is read at viewer start, before async loading');
 assert(messages.some(text => text?.includes('Loading baked lighting')));
 assert(calls.indexOf('api/house/baked') < calls.indexOf('layout'));
 assert(calls.indexOf('api/house/baked') < calls.indexOf('points'));
@@ -917,6 +946,48 @@ viewer.dispose();
 """
 )
 
+BOUNDED_REFLECTIONS = (
+    REFLECTION_SCRIPT[REFLECTION_SCRIPT.index('    class MockRenderer'):REFLECTION_SCRIPT.index('    const plan =')]
+    + r"""
+const {createBakedViewer}=await baked('viewer');
+const {createReflections}=await baked('reflections');
+window.location.search='?reflections=panel';
+let now=1000, stores=[];
+Object.defineProperty(globalThis,'performance',{value:{now:()=>now},configurable:true});
+const scene=new THREE.Scene(),root=new THREE.Group();scene.add(root);
+const receiver=new THREE.Mesh(new THREE.PlaneGeometry(),new THREE.MeshStandardMaterial());root.add(receiver);
+const plan={buildings:[{id:'b',levels:[{id:'L',elevation:0,ceiling:9}],rooms:Array.from({length:9},(_,i)=>({
+    id:'r'+i,level:'L',polygon:[[i*30,0],[i*30+20,0],[i*30+20,10],[i*30,10]]}))}],
+    site:{lot:[[-20,-20],[300,-20],[300,40],[-20,40]]}};
+const camera=new THREE.OrthographicCamera(-200,200,200,-200,-500,500);
+const pose=i=>{camera.position.set((i*30+10)*.3048,1.5,-5*.3048);
+    camera.lookAt(camera.position.x+1,1.5,camera.position.z);camera.updateMatrixWorld(true);};
+pose(0);
+const sum={settled:true,problems:[],step(){return false;},setLamp(){},dispose(){}};
+const viewer=createBakedViewer({renderer:new MockRenderer(),scene,camera:()=>camera,events:null,visibility:null,status(){},wake(){},
+    api:async()=>({ok:true,json:async()=>({key:'bounded',layout:'layout',models:[],layers:[{id:'lamp',kind:'lamp',lamp:'light.test'}]})}),
+    modules:{validateBaked:x=>x,drawnBakedReceivers:()=>[receiver],lightSumSupported:()=>true,
+        loadBakedAtlas:async()=>({source:'source',matchedVertices:1,missing:[]}),releaseBakedAtlas(){},sourceKey:()=> 'source',
+        createTileStore:()=>({}),createLightSum:()=>sum,
+        createDaylight:()=>({ready:true,settled:true,dispose(){}}),
+        createBakedGlow:()=>({setLamps(){},update(){},dispose(){}}),daylightLook:()=>({apply(){}}),
+        createBakedFrame:()=>({apply:async()=>{},hasState:()=>true,sourceNodes:()=>[receiver],setPresented(){},setLight(){},beforeRender(){},dispose(){}}),
+        createReflections(options){const store=createReflections({...options,clock:()=>now});stores.push(store);return store;}}});
+viewer.light({look:{}});await viewer.rebuild({root,plan});
+const quiet=()=>{for(let i=0;i<300;i++){now+=16;viewer.step({still:true});}};
+quiet();const store=stores[0];
+assert.equal(store.stats().placeLimit,3);assert.equal(store.stats().captures,3);assert(viewer.settled());
+const undo=viewer.panelTestLamp('light.test');assert.equal(typeof undo,'function');
+assert(!viewer.settled());quiet();assert(viewer.settled(),'panel lamp settles with seven uncaptured places');
+assert.equal(store.stats().captures,6);assert.equal(store.stats().flatPlaces,7);
+for(let i=0;i<20;i++){now+=16;assert.equal(viewer.step({still:true}),false,'no frame/debounce work after bounded lamp round');}
+pose(8);viewer.viewChanged();quiet();assert.equal(store.stats().captures,9);assert(viewer.settled());
+pose(0);viewer.viewChanged();quiet();assert.equal(store.stats().captures,9,'return through real viewer costs no capture');
+undo();quiet();assert(viewer.settled());assert.equal(store.stats().captures,12);
+viewer.dispose();console.log('PASS bounded real viewer: lamp settlement, idle loop, view rounds and local lamp restore');
+"""
+)
+
 CPU_RENDERER = (
     "const THREE = await import('three'); const {Color, Vector4} = THREE;\n"
     + SUM_SCRIPT[SUM_SCRIPT.index('function packedStep'):SUM_SCRIPT.index('const shape')]
@@ -1434,7 +1505,7 @@ try {
 
 if __name__ == '__main__':
     failures = []
-    for name, script in [('pending opening', OPENING_PENDING), ('light changes', LIGHT_CHANGES), ('model inputs', MODEL_INPUTS), ('healing', HEALING), ('lifecycle', SCRIPT), ('models', MODELS), ('arrival', ARRIVAL)]:
+    for name, script in [('bounded reflections', BOUNDED_REFLECTIONS), ('pending opening', OPENING_PENDING), ('light changes', LIGHT_CHANGES), ('model inputs', MODEL_INPUTS), ('healing', HEALING), ('lifecycle', SCRIPT), ('models', MODELS), ('arrival', ARRIVAL)]:
         try:
             run(script)
         except AssertionError:

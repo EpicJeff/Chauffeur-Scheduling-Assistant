@@ -21,6 +21,7 @@ import {createReflections, LIGHT_DEBOUNCE_MS, MAX_LIGHT_WAIT_MS} from './reflect
 import {createBakedGlow, glowItems, wallsFor} from './glow.js';
 import {sourceKey} from './source_key.js';
 import {loadingPause} from '../loading_budget.js';
+import {reflectionPlaceLimit} from '../twin_tiers.js';
 
 const defaults = {
     validateBaked, loadBakedAtlas, releaseBakedAtlas, loadPoints, createTileStore, createLightSum,
@@ -90,6 +91,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     onPresentation = () => {}, onLowFallback = () => {}, onLightPresentation = () => {},
     events = globalThis.window, visibility = globalThis.document, modules = {}}) {
     const use = {...defaults, glowItems, ...modules};
+    const placeLimit = reflectionPlaceLimit(new URLSearchParams(globalThis.window?.location?.search || ''), renderer?.getContext?.());
     const lifetime = new AbortController();
     let current, active, target, skyState, liveLamps = [], eveningLamps = [], shown = () => false;
     let panelLamp = null;
@@ -652,7 +654,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
                 onChange() { job.sumWork = true; noteLightProgress(job); }});
             job.progress = lightProgress(job);
             job.glow = use.createBakedGlow({renderer, scene, camera: camera()});
-            job.reflections = use.createReflections({renderer, scene, plan, sum: job.sum, camera: camera(), sky, uncut});
+            job.reflections = use.createReflections({renderer, scene, plan, sum: job.sum, camera: camera(), sky, uncut, placeLimit});
             const sourceMasks = new Map([...(active?.frame.sourceMasks?.() ?? []),
                 ...(active?.added.flatMap(frame => frame.sourceMasks?.() ?? []) ?? [])]);
             job.frameOptions = {renderer, scene, plan, manifest, sum: job.sum, points, pieceVisibility, camera: camera(), sourceMasks,
@@ -898,6 +900,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             // or restarting the light debounce/deadline.
             if (still && job.drawBaked && job.reflectionViewDirty && job.sum.settled) {
                 job.reflectionViewDirty = false;
+                job.reflections.viewChanged?.();
                 job.reflectionWork = true;
             }
             const due = now >= job.reflectionAt && (job.sum.settled || now >= job.reflectionDeadline);
