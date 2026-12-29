@@ -63,9 +63,9 @@ for(const direction of ['none','painted_trim','concrete_floor_02']){
   concrete:{slot:'foundation',id:'painted_trim'},otherBase:{slot:'foundation',id:'concrete_floor_02'}};
  for(const [key,d]of Object.entries(descriptors)){
   const swatch='#8899aa',g=new THREE.BoxGeometry(),material=new THREE.MeshStandardMaterial({color:swatch}),map=new THREE.Texture();
-  let requested;
-  const b=createTypeBatches({assign:{colours:row},records:[{id:'colours',outline:[[0,0],[1,0],[1,1]]}],height:()=>0,aliases,
-   materialFor:(_,descriptor)=>{requested??=descriptor.id;return {material,colour:swatch,meanColor:'#aabbcc'};}});
+  let requested;const requestedIds=[];
+  const b=createTypeBatches({assign:{colours:row},records:[{id:'colours',outline:[[0,0],[1,0],[1,1]]}],height:()=>0,aliases,colourFor:()=>({meanColor:'#aabbcc'}),
+   materialFor:(_,descriptor)=>{requested??=descriptor.id;requestedIds.push(descriptor.id);return {material,colour:swatch,meanColor:'#aabbcc'};}});
   b.add({id:'colours',accentJitter:0},{source:{[key]:g},slots:{[key]:d},dispose(){g.dispose();}});
   assert.equal(requested,aliases.get(JSON.stringify([d.slot,d.id]))||d.id,direction+' material lookup');
   for(const mapped of [false,true,false]){
@@ -75,6 +75,7 @@ for(const direction of ['none','painted_trim','concrete_floor_02']){
    const expected=d.naturalFloor&&!aliases.has(JSON.stringify([d.slot,d.id]))?[1,1,1]:d.accent?new THREE.Color(finish).toArray().map((v,i)=>v/(new THREE.Color(mapped?'#aabbcc':swatch).toArray()[i]*(mapped?material.color.toArray()[i]:1))):tint(finish,mapped?'#aabbcc':swatch,mapped,mapped?material.color.toArray():null,true);
    assert.ok(rgb.every((v,i)=>Math.abs(v-expected[i])<1e-6),direction+' '+key+' mapped='+mapped);
   }
+  assert.deepEqual(requestedIds,[aliases.get(JSON.stringify([d.slot,d.id]))||d.id],'folded natural floor reads colour without creating its own material');
   b.dispose();map.dispose();material.dispose();
  }
 }
@@ -201,7 +202,7 @@ for(const name of ['map','normalMap','roughnessMap','aoMap'])mapped[name].dispos
 const finishes=[{slot:'cladding',id:'brick',count:10},{slot:'cladding',id:'plaster',count:1},{slot:'roof',id:'shingle',count:8},{slot:'roof',id:'tile',count:2}];
 assert.equal(materialAliases(finishes,4).size,0);const aliases=materialAliases(finishes,2);
 assert.equal(aliases.get(JSON.stringify(['cladding','plaster'])),'brick');assert.equal(aliases.get(JSON.stringify(['roof','tile'])),'shingle');
-const reduced=createTypeBatches({assign,records,height:()=>0,aliases,materialFor:()=>({material:new THREE.MeshStandardMaterial(),colour:'#aabbcc'})});
+const reduced=createTypeBatches({assign,records,height:()=>0,aliases,colourFor:()=>({meanColor:'#aabbcc'}),materialFor:()=>({material:new THREE.MeshStandardMaterial(),colour:'#aabbcc'})});
 reduced.add({id:'one'},{source,slots,dispose(){}});assert.equal(reduced.meshes.length,1);assert.equal(reduced.meshes[0].instanceCount,6);reduced.dispose();
 let gpu=0,textures=0;for(const mesh of batches.meshes){mesh.geometry.addEventListener('dispose',()=>gpu++);for(const t of [mesh._matricesTexture,mesh._indirectTexture,mesh._colorsTexture])t.addEventListener('dispose',()=>textures++);}
 batches.dispose();batches.dispose();assert.equal(sourceDisposals,2);assert.equal(extraDisposals,2);assert.equal(gpu,2);assert.equal(textures,6);
@@ -236,7 +237,7 @@ for(const aliased of [false,true]){
  for(const slot of accentSlots)add(slot,slot,aliased&&slot==='cladding'?'rare':'pale',accent);
  const material=new THREE.MeshStandardMaterial({color:reference});
  const aliases=materialAliases([{slot:'cladding',id:'pale',count:2},{slot:'cladding',id:'rare'}],1);
- const batches=createTypeBatches({assign:accentAssign,records,height:()=>0,aliases,
+ const batches=createTypeBatches({assign:accentAssign,records,height:()=>0,aliases,colourFor:()=>({meanColor:'#aabbcc'}),
   materialFor:()=>({material,colour:reference})});
  batches.add({id:'one',accentJitter:0},{source,slots,dispose(){Object.values(source).forEach(g=>g.dispose());}});
  assert.equal(batches.meshes.length,accentSlots.length);

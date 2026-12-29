@@ -272,12 +272,15 @@ def scenario_authored_neighbour_means_match_encoded_maps():
                       if field != 'mean_color' or entry.get('source') != 'authored'}
                 for key, entry in manifest.items()}
     catalogue = builtin_rows()
+    import re
+    source = (Path(ROOT) / 'static/twin/neighbourhood/types.js').read_text(encoding='utf-8')
+    brick_means = dict(re.findall(r"(brick_\w+):\s*'(#[0-9a-f]{6})'", source))
     with patch.object(tl, 'manifest', return_value=previous):
         check(builtin_rows() == catalogue, 'household editor catalogue rows')
     with TemporaryDirectory() as scratch:
         for material, (_, _, tintable, _) in recipes.RECIPES.items():
             entry = manifest[material]
-            if not tintable:
+            if not tintable and material not in ('brick_red', 'brick_brown', 'brick_buff'):
                 check('mean_color' not in entry, material)
                 continue
             recipes.generate(material, Path(scratch))
@@ -286,7 +289,11 @@ def scenario_authored_neighbour_means_match_encoded_maps():
             mean = recipes._linear(pixels).mean(axis=(0, 1))
             encoded = np.rint(recipes._srgb(mean) * 255).astype(int)
             expected = '#' + ''.join(f'{channel:02x}' for channel in encoded)
-            check(entry.get('mean_color') == expected, f'{material} mean should be {expected}')
+            if not tintable:
+                check('mean_color' not in entry, material)
+                check(brick_means.get(material) == expected, f'{material} flat mean should be {expected}')
+            else:
+                check(entry.get('mean_color') == expected, f'{material} mean should be {expected}')
 
 
 SCENARIOS = (
