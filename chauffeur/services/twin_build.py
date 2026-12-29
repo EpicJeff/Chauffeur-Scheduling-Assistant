@@ -5183,6 +5183,7 @@ def _read_roof_blocks(build, step, reader, ticket, result):
                     # Only failed photos are retried. Completed/skipped reads survive.
                     progress['facade_reads'] = {k:r for k,r in replies.items() if 'error' not in r}
                 else:
+                    facade_solve_failed = False
                     result.pop('facade_measure_pending', None)
                     if usable:
                         with twin_store.LIFECYCLE, _LOCK:
@@ -5222,8 +5223,12 @@ def _read_roof_blocks(build, step, reader, ticket, result):
                         except Exception as exc:
                             twin_facade_apply.restore(result['fragment'], progress['facade_source'])
                             progress['facade_flags'] = []
+                            facade_solve_failed = True
+                            result['facade_measure_pending'] = True
+                            progress.pop('facade_contract', None)
                             log_photo_failure('Facade measurements could not be applied; kept draft geometry.', exc)
-                    progress['facade_contract'] = twin_facade_photos.FACADE_CONTRACT
+                    if not facade_solve_failed:
+                        progress['facade_contract'] = twin_facade_photos.FACADE_CONTRACT
                 result['fragment'].pop('_facade_source', None)
                 if _cache_result(build, step, ticket, result) is None:
                     return None
@@ -5373,15 +5378,28 @@ def _read_roof_blocks(build, step, reader, ticket, result):
             if _cache_result(build, step, ticket, result) is None:
                 return None
 
+        gable_cameras = None
         read_state = progress.get('roof_read')
         if read_state and not read_state['reply'].get('skipped'):
             try:
+                try:
+                    gable_cameras = _gable_cameras(
+                        progress, twin_roof_photos.contexts(draft, original_blocks))
+                except (twin_cost.CheckpointReached, twin_reads.Cancelled):
+                    raise
+                except Exception as exc:
+                    log_photo_failure('Roof cameras could not be solved; keeping all gable crops.', exc)
                 if progress.get('gable_contract') != twin_roof_gables.GABLE_CONTRACT:
                     progress.pop('gable_read', None)
                     progress.pop('gable_contract', None)
                     progress.pop('gable_measurements', None)
+                    # A failed measurement is retried on resume and may bring a photo's camera:
+                    # trace every photo now rather than leave its roof out or buy this read twice.
+                    settled = gable_cameras is not None and not (
+                        result.get('facade_measure_pending') or result.get('porch_measure_pending'))
                     crops = twin_roof_gables.find_crops(
-                        [photos[j] for j in read_state['indices']], read_state['reply']['fragment'])
+                        [photos[j] for j in read_state['indices']], read_state['reply']['fragment'],
+                        usable=set(gable_cameras) if settled else None)
                     if crops:
                         reply = read('gable_trace', [c['image'] for c in crops], {
                             'building': read_context['building'], 'crops': twin_roof_gables.trace_context(crops)})
@@ -5407,6 +5425,7 @@ def _read_roof_blocks(build, step, reader, ticket, result):
             try:
                 gable_inputs = (
                     twin_roof_gables.trace_edges(gable_state['crops'], gable_state['reply']['fragment']),
+                    gable_cameras if gable_cameras is not None else
                     _gable_cameras(progress, twin_roof_photos.contexts(draft, original_blocks)))
                 proven = twin_roof_gables.spans(*gable_inputs, original_blocks)
                 merged_ids = {key for span in (measurements or {}).get('merges', []) for key in span['members']}

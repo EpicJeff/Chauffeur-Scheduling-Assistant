@@ -103,3 +103,8 @@ cameras. Tests: `test_twin_roof_derive.py`, new `test_twin_build_roof_gables.py`
 A gable whose edges span two blocks counts as evidence for the shared roof, under the existing span rules.
 
 ### Task 31: paid check, scorecard, release, review, landing
+
+### Task 32: every roof's own gable gets a close-up read
+The first live run marked more gables than one close-up read takes, and the main roof's gable was the one left out. `find_crops` skips photos
+without a solved camera, sizes a gable with one visible lower end by both its sides, and takes each roof's own gable first.
+Tests: `test_twin_roof_gables.py`, `test_twin_build_roof_gables.py`.

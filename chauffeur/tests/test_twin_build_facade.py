@@ -279,6 +279,23 @@ class BuildTests(unittest.TestCase):
         self.assertNotIn(deleted['id'],{o['id'] for o in house['openings']})
         self.assertEqual(len(house['openings']),len(second['openings']))
 
+    def test_failed_solve_is_retried_from_the_saved_reads(self):
+        from services import twin_facade_photos as facade
+        with patch.object(facade,'solve',side_effect=RuntimeError('invented solve failure')):
+            reader,bid = self.build()
+        self.assertEqual(tb.status(bid)['state'],'done')
+        result = cached(bid)
+        self.assertTrue(result['facade_measure_pending'])
+        self.assertNotIn('facade_contract',result['roof_blocks'])
+        calls = list(reader.facade_calls)
+        build = tb._BUILDS[bid]
+        step = next(s for s in build['steps'] if s['kind']=='draft')
+        with patch.object(tb,'_live',return_value=True):
+            result = tb._obtain(build,step,reader,tb._WORKERS[bid]['ticket'])
+        self.assertFalse(result.get('facade_measure_pending'))
+        self.assertIn('facade_contract',result['roof_blocks'])
+        self.assertEqual(reader.facade_calls,calls)
+
     def test_old_cache_without_contract_does_not_read_again(self):
         reader,bid = self.build('skip')
         build = tb._BUILDS[bid]

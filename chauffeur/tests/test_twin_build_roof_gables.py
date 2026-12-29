@@ -505,7 +505,64 @@ def test_observation_read_does_not_invent_missing_blocks():
     assert not problems and set(parsed['blocks'])=={'a'}, (parsed,problems)
 
 
-TESTS = (test_observation_read_does_not_invent_missing_blocks,
+def test_camera_filter_and_empty_build():
+    original = g.find_crops
+    def crops(photos, fragment, usable=None):
+        if usable is None:
+            return original(photos, fragment)
+        # A second invented view has no camera and must never reach the read.
+        photos = [*photos, photos[0]]
+        fragment = deepcopy(fragment)
+        fragment['photos'].append({**deepcopy(fragment['photos'][0]), 'photo':1})
+        found = original(photos, fragment, usable=usable)
+        assert all(c['photo']==0 for c in found)
+        return found
+    with patch.object(g, 'find_crops', side_effect=crops):
+        reader, bid = build()
+    assert reader.trace_calls==1 and pitch()==10
+    with patch.object(tb, '_gable_cameras', return_value={}):
+        reader, bid = build()
+    assert reader.trace_calls==0 and pitch()==8
+    assert cached(bid)['roof_blocks']['gable_contract']==g.GABLE_CONTRACT
+    with patch.object(tb, '_gable_cameras', side_effect=ValueError('invented camera error')):
+        reader, bid = build()
+    assert reader.trace_calls==1
+
+
+def test_failed_photo_read_keeps_every_gable_for_the_resume():
+    original = GableReader.__call__
+    cameras = tb._gable_cameras
+    for kind_failing, pending in (('facade_measure','facade_measure_pending'), ('porch_measure','porch_measure_pending')):
+        failing, asked = [True], []
+        def read(self, kind, images, context, **kwargs):
+            if kind == kind_failing and failing[0]:
+                raise OSError('invented photo read failure')
+            return original(self,kind,images,context,**kwargs)
+        def solve(progress, geometry):
+            return {} if failing[0] else cameras(progress, geometry)
+        def porches(geometry, prompt=tb.twin_porch_photos.prompt_context):
+            # This invented house has no porch to read, so the porch step itself fails.
+            # It asks first; the roof step uses the same helper afterwards.
+            asked.append(1)
+            if kind_failing == 'porch_measure' and len(asked) == 1:
+                raise OSError('invented porch failure')
+            return prompt(geometry)
+        with patch.object(GableReader,'__call__',read), patch.object(tb,'_gable_cameras',side_effect=solve), \
+             patch.object(tb.twin_porch_photos,'prompt_context',side_effect=porches):
+            reader,bid = build()
+            result = cached(bid)
+            assert result[pending] and reader.trace_calls==1, (pending, reader.trace_calls)
+            assert not result['roof_blocks'].get('gable_measurements',{}).get('pitches')
+            failing[0] = False
+            state = tb._BUILDS[bid]
+            step = next(s for s in state['steps'] if s['kind']=='draft')
+            with patch.object(tb,'_live',return_value=True):
+                result = tb._obtain(state,step,reader,tb._WORKERS[bid]['ticket'])
+            assert not result.get(pending) and reader.trace_calls==1, 'the resume measures the saved trace for free'
+            assert [v['pitch'] for v in result['roof_blocks']['gable_measurements']['pitches'].values()]==[10]
+
+
+TESTS = (test_camera_filter_and_empty_build, test_failed_photo_read_keeps_every_gable_for_the_resume, test_observation_read_does_not_invent_missing_blocks,
          test_ground_floor_proven_spans_respect_printed_roofs,
          test_printed_ground_roofs_off_the_walls_or_partly_covering_stay_apart,
          test_only_a_newly_covered_window_refuses_a_slope, test_gable_lines_on_cross_and_porch_roofs_and_refused_slopes,

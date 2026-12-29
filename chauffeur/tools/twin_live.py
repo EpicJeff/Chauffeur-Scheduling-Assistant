@@ -612,6 +612,10 @@ class _BuildReader:
                 return recovered
         return answer
 
+    @staticmethod
+    def _digest(context):
+        return hashlib.sha256(json.dumps(context, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
+
     def _call(self, kind, images, context, *, run, step, cancel, on_text, on_reset, height_read=None):
         roof_contract = None
         facade_contract = None
@@ -661,6 +665,15 @@ class _BuildReader:
                         and self.resume_dir is None and not path.is_file()):
                     raise ValueError(f'Incomplete detail recordings: missing {key}')
                 replay = path is not None and (self.resume_dir is None or path.is_file())
+                if replay and kind == 'gable_trace':
+                    # Edges are filed by crop number, so they only fit the crops they were read from.
+                    recorded = self._load_recording(path, key, kind, step)
+                    if recorded.get('context_digest') not in (None, self._digest(context)):
+                        if self.resume_dir is None:
+                            self.notes.append(f'{key} was read from other gable crops; skipped gable photo measurements.')
+                            return {'skipped': True}
+                        self.notes.append(f'{key} was read from other gable crops; reading them again.')
+                        replay = False
                 if replay and self.resume_dir is not None and kind in self.reads.PHOTO_MEASURES:
                     recorded = self._load_recording(path, key, kind, step)
                     fragment, problems = self.reads.parse(kind, recorded['answer'], context)
@@ -733,8 +746,7 @@ class _BuildReader:
                 recorded = {'answer': answer, 'usage': usage,
                             'model': usage[-1]['model'] if usage else self.model,
                             'kind': kind, 'step': step,
-                            'context_digest': hashlib.sha256(json.dumps(context, sort_keys=True,
-                                ensure_ascii=False).encode('utf-8')).hexdigest(), 'stream': combined}
+                            'context_digest': self._digest(context), 'stream': combined}
                 if kind == 'heights':
                     recorded['height_read'] = height_read
                 if roof_contract is not None:

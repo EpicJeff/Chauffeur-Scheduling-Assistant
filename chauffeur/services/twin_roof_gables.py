@@ -34,7 +34,7 @@ def _key(row):
     return json.dumps(row, sort_keys=True, default=str)
 
 
-def find_crops(photos, fragment):
+def find_crops(photos, fragment, usable=None):
     """Make at most twelve enlarged JPEG crops without reading or writing files."""
     candidates = []
     grouped = defaultdict(list)
@@ -42,7 +42,7 @@ def find_crops(photos, fragment):
         if isinstance(row, dict) and type(row.get('photo')) is int:
             grouped[row['photo']].extend(row.get('gables', []))
     for index in sorted(grouped):
-        if not 0 <= index < len(photos):
+        if (usable is not None and index not in usable) or not 0 <= index < len(photos):
             continue
         try:
             with Image.open(BytesIO(base64.b64decode(photos[index]['b64'], validate=True))) as source:
@@ -61,6 +61,9 @@ def find_crops(photos, fragment):
             if (np.any(pts < 0) or np.any(pts[:, 0] >= raw.width) or np.any(pts[:, 1] >= raw.height)
                     or mark.get('side') not in _SIDES.values()):
                 continue
+            if len(lows) == 1:
+                mirrored = [2*peak[0]-lows[0][0], lows[0][1]]
+                pts = np.array([peak, lows[0], mirrored])
             low, high = pts.min(0), pts.max(0)
             rank = float(np.prod(np.maximum(1, high-low)))
             marks.append((rank, mark, low, high))
@@ -71,6 +74,8 @@ def find_crops(photos, fragment):
                 continue
             kept.append(mark)
             margin = max(80., .45*float(max(high-low)))
+            if sum(p is not None for p in mark['low']) == 1:
+                margin *= 2  # The unmarked edge often runs further than the marked one.
             box = [max(0, math.floor(low[0]-margin)), max(0, math.floor(low[1]-margin)),
                    min(raw.width, math.ceil(high[0]+margin)), min(raw.height, math.ceil(high[1]+margin))]
             image = raw.crop(box)
@@ -88,16 +93,28 @@ def find_crops(photos, fragment):
             candidates.append((rank, item))
         raw.close()
     ranked = sorted(candidates, key=lambda r: (-r[0], r[1]['photo'], r[1]['side'], r[1]['peak']))
-    selected, seen = [], set()
-    for row in ranked:
-        if row[1]['photo'] not in seen and len(selected) < MAX_CROPS:
+    selected, groups, seen = [], set(), set()
+    def choose(row):
+        if len(selected) < MAX_CROPS and not any(row is c for c in selected):
             selected.append(row)
             seen.add(row[1]['photo'])
     for row in ranked:
-        if len(selected) == MAX_CROPS:
-            break
-        if not any(row is chosen for chosen in selected):
-            selected.append(row)
+        item = row[1]
+        # A hint only spreads the choice. Marks without one wait for the photo and main passes.
+        if item['main'] is not True or 'block' not in item:
+            continue
+        group = (_key(item['block']), item['side'])
+        if group not in groups:
+            choose(row)
+            groups.add(group)
+    for row in ranked:
+        if row[1]['photo'] not in seen:
+            choose(row)
+    for row in ranked:
+        if row[1]['main'] is True:
+            choose(row)
+    for row in ranked:
+        choose(row)
     return [row[1] for row in sorted(selected, key=lambda r: (r[1]['photo'], r[1]['side'], r[1]['peak']))]
 
 

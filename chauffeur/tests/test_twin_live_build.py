@@ -321,6 +321,18 @@ def scenario_gable_trace_record_resume_and_legacy_skip():
         check(replay(*invoke, run='test', step='draft') == answer and len(calls) == 1, 'old contract replays freely')
         resume = tool._BuildReader(**options, replay_dir=None, resume_dir=recordings)
         check(resume(*invoke, run='test', step='draft') == answer and len(calls) == 2, 'old trace refreshes once')
+        # Another choice of crops: the saved crop numbers no longer fit.
+        other = ('gable_trace', [], {**context, 'crops': [{'crop': 0, 'faces': 'left'}]})
+        replay = tool._BuildReader(**options, replay_dir=recordings)
+        check(replay(*other, run='test', step='draft') == {'skipped': True} and len(calls) == 2, 'other crops never replay')
+        check(any('other gable crops' in note for note in replay.notes), replay.notes)
+        resume = tool._BuildReader(**options, replay_dir=None, resume_dir=recordings)
+        check(resume(*other, run='test', step='draft') == answer and len(calls) == 3, 'other crops are read again')
+        saved = json.loads(path.read_text(encoding='utf-8'))
+        saved.pop('context_digest')
+        path.write_text(json.dumps(saved), encoding='utf-8')
+        replay = tool._BuildReader(**options, replay_dir=recordings)
+        check(replay(*invoke, run='test', step='draft') == answer and len(calls) == 3, 'a recording without a digest still replays')
 
 
 def scenario_budget_and_unsafe_storage():
