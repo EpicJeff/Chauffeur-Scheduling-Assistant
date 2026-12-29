@@ -13,12 +13,12 @@ registerHooks({resolve(spec,ctx,next){if(spec==='three')return {url:new URL('ven
 const {createPanelTest, STAGES, createViewerStages, createGpuTimer, contentRoom} = await import(pathToFileURL(process.argv[2]));
 assert.deepEqual(STAGES, ['rest','orbit','orbit-half','empty','no-models','no-plants','room','room-look','room-walk','lamp','home-update','rest-again']);
 const flush = async () => { for(let i=0;i<30;i++) await Promise.resolve(); };
-function harness({gap=1000, failStage=null, failures=0, settle=true, lampSettled=true, restoreFails=false, lighting='ready'}={}) {
+function harness({gap=1000, failStage=null, failures=0, settle=true, lampSettled=true, restoreFails=false, lighting='ready',tier='baked'}={}) {
   let liveCount=0, clock=0, entered=[], restored=[], saves=[], calls=0, draws=0, changed=false;
   const timers=new Map(); let seq=0;
   const canvas={width:1920,height:1080,listeners:{},addEventListener(n,f){this.listeners[n]=f;},removeEventListener(n){delete this.listeners[n];}};
   const text={textContent:''};
-  const test=createPanelTest({id:'a'.repeat(32), tier:'baked',gpu:'Test GPU',canvas,text,
+  const test=createPanelTest({id:'a'.repeat(32), tier,gpu:'Test GPU',canvas,text,
     now:()=>clock, ready:()=>true, settled:()=>settle, lightingState:()=> lighting,
     stats:()=>({drawCalls:12,triangles:100,baked:{reflections:{steps:draws,captures:draws},sum:{steps:draws,tilesRebuilt:draws},daylight:{redraws:draws}}}),
     memory:()=>null, timer:null, liveUpdates:()=>({count:liveCount,ms:liveCount*3}),
@@ -30,7 +30,7 @@ function harness({gap=1000, failStage=null, failures=0, settle=true, lampSettled
   });
   const tick=async()=>{clock+=gap;liveCount++;for(const [id,t]of [...timers])if(t.at<=clock){timers.delete(id);t.f();}
     test.beforeFrame(clock);test.beforeDraw();test.afterDraw();test.afterFrame(clock,7);await flush();};
-  return {test,canvas,text,tick,entered,restored,saves,get changed(){return changed;},get clock(){return clock;},get calls(){return calls;}};
+  return {test,canvas,text,tick,entered,restored,saves,set lighting(v){lighting=v;},get changed(){return changed;},get clock(){return clock;},get calls(){return calls;}};
 }
 async function finish(h){for(let i=0;i<1300&&!h.test.done;i++) await h.tick();assert.equal(h.test.done,true);}
 let h=harness();await finish(h);
@@ -40,14 +40,14 @@ for(const s of h.saves.at(-1).stages){assert.ok(s.frames>=5);assert.ok(s.measure
 assert.equal(h.saves.filter(s=>s.stages.at(-1)?.state==='started').length,12);
 console.log('PASS stage order, measurements, counters and success restore');
 h=harness({lighting:{state:'partial',reason:'receivers-missing',pieces:2,totalPieces:4,vertices:12,totalVertices:24,
-  names:['yard: driveway'],fullLow:true,tryingAgain:false}});await finish(h);
+  names:['yard: driveway'],fullLow:false,tryingAgain:false}});await finish(h);
 for(const value of [h.saves.at(-1),...h.saves.at(-1).stages]) {
   assert.equal(value.lighting_state,'partial');assert.equal(value.lighting_details.reason,'receivers-missing');
   assert.equal(value.lighting_details.vertices,12);assert.deepEqual(value.lighting_details.names,['yard: driveway']);
 }
-h=harness({lighting:{state:'ready',updating:true,lightCover:true,fullLow:false,pieces:0,totalPieces:4}});await finish(h);
+h=harness({lighting:{state:'ready',updating:true,lightCover:false,fullLow:false,pieces:0,totalPieces:4}});await finish(h);
 for(const value of [h.saves.at(-1),...h.saves.at(-1).stages]) {
-  assert.equal(value.lighting_state,'ready');assert.equal(value.lighting_details.lightCover,true);
+  assert.equal(value.lighting_state,'ready');assert.equal(value.lighting_details.lightCover,false);
   assert.equal(value.lighting_details.fullLow,false);assert.equal(value.lighting_details.pieces,0);
 }
 h=harness({failStage:'empty'});await finish(h);assert.equal(h.saves.at(-1).state,'finished');assert.equal(h.changed,false);assert.deepEqual(h.entered,STAGES);assert.equal(h.saves.at(-1).stages.find(s=>s.stage==='empty').state,'failed');
@@ -66,6 +66,19 @@ assert.equal(h.test.done,true);assert.equal(h.saves.at(-1).state,'context-lost')
 console.log('PASS lost context is saved with active stage');
 h=harness({settle:false,gap:5000});while(!h.entered.length)await h.tick();assert.equal(h.saves.at(-1).start_reason,'timeout');assert.ok(h.saves.at(-1).load_ms>=600000);h.test.stop();await flush();
 console.log('PASS ten-minute load deadline');
+for(const lighting of ['low','loading',{state:'partial',fullLow:true},{state:'ready',lightCover:true}]) {
+ h=harness({lighting,gap:5000});await h.tick();assert.deepEqual(h.entered,[]);
+ assert.match(h.text.textContent,/waiting for Baked.*still showing Low/);
+ await finish(h);assert.equal(h.saves.at(-1).state,'failed');assert.equal(h.saves.at(-1).failure_code,'baked-not-shown');
+ assert.deepEqual(h.entered,[]);assert.match(h.text.textContent,/Baked is not showing/);
+}
+h=harness({lighting:{state:'partial',fullLow:true,changed:{map:1}}});await h.tick();h.lighting={state:'partial',fullLow:false};await h.tick();
+assert.deepEqual(h.entered,['rest']);h.lighting={state:'partial',fullLow:true,changed:{position:1}};await h.tick();
+assert.match(h.text.textContent,/Baked is not showing; this run does not count/);
+h.lighting='ready';await finish(h);assert.match(h.text.textContent,/Baked is not showing; this run does not count/);
+assert.equal(h.saves.at(-1).stages[0].lighting_state,'partial');assert.deepEqual(h.saves.at(-1).stages[0].lighting_details.changed,{position:1});
+h=harness({tier:'low',lighting:'low'});await finish(h);assert.deepEqual(h.entered,STAGES);
+console.log('PASS Baked waiting, failure, recovery, persistent warning, recorded Low step and unchanged Low tier');
 const rooms={buildings:[{id:'b',items:[{room:'small'},{room:'small'}],lights:[{room:'large'}],rooms:[{id:'small',polygon:[[0,0],[1,0],[1,1]]},{id:'large',polygon:[[0,0],[5,0],[5,5]]}]}]};
 assert.equal(contentRoom(rooms).room,'small');rooms.buildings[0].items.pop();assert.equal(contentRoom(rooms).room,'large');rooms.buildings[0].rooms[0].polygon=rooms.buildings[0].rooms[1].polygon;assert.equal(contentRoom(rooms).room,'large');rooms.buildings[0].rooms.reverse();assert.equal(contentRoom(rooms).room,'large');
 // Exercise the real stage adapter, including ephemeral hiding and local lamp restoration.

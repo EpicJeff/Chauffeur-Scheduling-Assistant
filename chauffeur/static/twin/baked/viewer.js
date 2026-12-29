@@ -20,6 +20,7 @@ import {inTransientBakeTree} from './scene_membership.js';
 import {createReflections, LIGHT_DEBOUNCE_MS, MAX_LIGHT_WAIT_MS} from './reflections.js';
 import {createBakedGlow, glowItems, wallsFor} from './glow.js';
 import {sourceKey} from './source_key.js';
+import {loadingPause} from '../loading_budget.js';
 
 const defaults = {
     validateBaked, loadBakedAtlas, releaseBakedAtlas, loadPoints, createTileStore, createLightSum,
@@ -98,6 +99,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     let checkAt = Infinity, checkAttempts = 0, lastAttempt, rejectedBinding, topologyObserved = false;
     let lightCoverAt, lightCoverChangedAt;
     let rebindAt = 0, rebindAttempts = 0, lastCoverage;
+    let retainedInputs;
 
     function release(old) {
         if (!old) return;
@@ -164,8 +166,27 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     function sameReceivers(job, snapshot) {
         if (!job?.meshes) return false;
         if (job.meshes.size !== snapshot.size) return false;
-        for (const [mesh, attributes] of snapshot) if (!sameValues(job.meshes.get(mesh), attributes)) return false;
+        for (const [mesh, attributes] of snapshot) {
+            const before = job.meshes.get(mesh);
+            if (!sameValues(before, attributes)) return false;
+        }
         return true;
+    }
+
+    function inputChanges(before, after, changed, nodes) {
+        let shape = false, finish = false;
+        const add = (key, node) => { changed[key] = (changed[key] ?? 0) + 1; nodes.add(node); };
+        for (const [node, values] of before ?? []) {
+            const next = after.get(node);
+            if (!next) { add('gone', node); shape = true; continue; }
+            if (values[0] !== next[0]) { add('parent', node); shape = true; }
+            if (!sameValues(values.slice(1, 5), next.slice(1, 5))) { add('position', node); shape = true; }
+            for (const [key, start, end] of [['material',5,6], ['map',6,7], ['alphaMap',7,8], ['colour',8,11]]) {
+                if (!sameValues(values.slice(start, end), next.slice(start, end))) { add(key, node); finish = true; }
+            }
+        }
+        for (const node of after.keys()) if (!before?.has(node)) { add('added', node); shape = true; }
+        return {shape, finish};
     }
 
     function pieceName(node) {
@@ -185,21 +206,34 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             for (let owner = node; owner; owner = owner.parent) if (owner === scene || owner === job.root) return true;
             return false;
         };
-        const nodes = new Set([...snapshot.keys(), ...models.keys(), ...frameNodes.filter(attached)]);
-        const changed = [...snapshot].filter(([node, values]) => !sameValues(job.meshes.get(node), values)).map(([node]) => node);
+        const nodes = new Set([...snapshot.keys(), ...job.meshes.keys(), ...models.keys(), ...job.modelMeshes.keys(), ...frameNodes.filter(attached)]);
+        const changed = {}, affected = new Set();
+        const receivers = inputChanges(job.meshes, snapshot, changed, affected);
+        inputChanges(job.modelMeshes, models, changed, affected);
         const modelNodes = [...(job.frame?.changedModelNodes?.() ?? []), ...job.failedModels,
             ...job.added.flatMap(frame => frame.changedModelNodes?.() ?? [])];
-        const names = [...changed, ...modelNodes].map(pieceName);
-        names.push(...[...models].filter(([node, values]) => !sameValues(job.modelMeshes?.get(node), values))
-            .map(([node]) => pieceName(node)));
-        names.push(...(job.missingReceivers ?? []).map(row => row.name || 'unnamed piece'));
-        const totalPieces = Math.max(nodes.size, job.missingReceivers?.length ?? 0);
+        for (const node of modelNodes) if (attached(node)) affected.add(node);
+        // Missing rows refer to current receivers. Count them once even when
+        // the same mesh also has changed inputs.
+        const missing = job.missingReceivers ?? [];
+        const missingNames = new Set(), unnamedMissing = [];
+        for (const [index, row] of missing.entries()) {
+            const node = job.missingReceiverNodes?.[index] ?? [...nodes].find(node => node.name === row.name && !missingNames.has(node));
+            if (node) { affected.add(node); nodes.add(node); missingNames.add(node); }
+            else unnamedMissing.push(row);
+        }
+        const names = [...affected].map(pieceName);
+        names.push(...unnamedMissing.map(row => row.name || 'unnamed piece'));
+        const totalPieces = Math.max(nodes.size, affected.size) + unnamedMissing.length;
         const totalVertices = [...nodes].reduce((n, mesh) => n + (receiverGeometry(mesh)?.count || 0), 0)
             || job.receiverVertices || 0;
-        job.receiversChanged = !sameReceivers(job, snapshot);
+        job.receiversChanged = receivers.shape;
+        job.finishesChanged = receivers.finish;
         const fullLow = job.incomplete || job.receiversChanged;
-        job.details = {pieces:fullLow ? totalPieces : 0, totalPieces,
-            vertices:fullLow ? totalVertices : 0, totalVertices,
+        const vertices = [...affected].reduce((n, mesh) => n + (receiverGeometry(mesh)?.count || 0), 0)
+            + unnamedMissing.reduce((n, row) => n + row.vertices, 0);
+        job.details = {pieces:affected.size + unnamedMissing.length, totalPieces,
+            vertices, totalVertices:Math.max(totalVertices, vertices), ...(Object.keys(changed).length && {changed}),
             names:[...new Set(names.map(name => String(name).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 160)))].slice(0, 8), fullLow};
         if (job === active) setLowFallback(fullLow);
         return models;
@@ -225,7 +259,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         if (binding.modelInputsChanged) { binding.modelsDirty = true; wake(); }
         const changedSinceTry = !sameReceivers(lastAttempt, snapshot);
         checkAt = now + retryDelay(checkAttempts++);
-        if ((binding.baseIncomplete || binding.receiversChanged) && changedSinceTry) {
+        if ((binding.baseIncomplete || binding.receiversChanged || binding.finishesChanged) && changedSinceTry) {
             if (now >= rebindAt) void rebuild(target, {retrying:true});
             else {
                 topologyDirty = topologyObserved = true;
@@ -263,6 +297,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         if (current !== active) release(current);
         release(active);
         active = current = null;
+        retainedInputs = null;
         lastAttempt = null;
         rejectedBinding = null;
         checkAt = Infinity;
@@ -316,7 +351,14 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         if (active) publishStatus(active);
         else writeStatus(current ? bakedStatus.loading : bakedStatus[reason]);
         clearTimeout(retryTimer); retryTimer = null;
-        if (fallbackReason && reason === 'start' && startRetryAttempts < 2) {
+        if (failedReplacement && active.finishesChanged && !active.details.fullLow) {
+            const delay = retryDelay(retryAttempts++);
+            rebindAt = performance.now() + delay;
+            retryTimer = setTimeout(() => {
+                retryTimer = null;
+                if (!lost && !lifetime.signal.aborted && target) void rebuild(target, {retrying:true});
+            }, delay);
+        } else if (fallbackReason && reason === 'start' && startRetryAttempts < 2) {
             retryTimer = setTimeout(() => {
                 retryTimer = null;
                 if (!lost && !lifetime.signal.aborted && target && fallbackReason === 'start') void rebuild(target, {retrying:true});
@@ -329,8 +371,30 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
 
     function armLoadTimeout(job) {
         clearTimeout(job.timer);
-        if (lost || visibility?.hidden || job.frameReady) return;
-        job.timer = setTimeout(() => { if (current === job) fallback(job, 'failed'); }, loadTimeout);
+        if (lost || visibility?.hidden || job.presented) return;
+        job.lastProgress ??= performance.now();
+        const remaining = loadTimeout - (performance.now() - job.lastProgress);
+        job.timer = setTimeout(() => {
+            if (current !== job || job.controller.signal.aborted) return;
+            if (performance.now() - job.lastProgress >= loadTimeout) fallback(job, 'failed');
+            else armLoadTimeout(job);
+        }, Math.max(0, remaining));
+    }
+
+    function loadProgress(job) {
+        if (!job.controller.signal.aborted) job.lastProgress = performance.now();
+    }
+
+    function lightProgress(job) {
+        return [job.sum.progress ?? 0, job.day.progress ?? 0,
+            job.sum.settled, job.day.ready, job.day.settled].join(':');
+    }
+
+    function noteLightProgress(job) {
+        if (!job.sum || !job.day) return;
+        const progress = lightProgress(job);
+        if (progress !== job.progress) loadProgress(job);
+        job.progress = progress;
     }
 
     function waitForContext(signal) {
@@ -459,11 +523,16 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         if (job === active) publishStatus(job);
     }
 
-    async function readPoints(manifest, signal) {
+    async function readPoints(manifest, signal, progress) {
         if (!manifest.points) return new Map();
         const response = await api(`api/house/baked/${encodeURIComponent(manifest.key)}/points.bin`, {signal});
+        progress();
         if (!response.ok) throw new Error('The model points could not be loaded.');
-        return use.loadPoints(await response.arrayBuffer(), {raw: manifest.points.raw, signal});
+        const bytes = await response.arrayBuffer();
+        progress();
+        const points = await use.loadPoints(bytes, {raw: manifest.points.raw, signal});
+        progress();
+        return points;
     }
 
     async function rebuild(next = target, {retrying = false} = {}) {
@@ -485,18 +554,26 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             added: [], known: new WeakSet(), failedModels: new Set(), retriedModels: new WeakSet(),
             sumWork: true, reflectionWork: true, modelsDirty: true};
         const {signal} = job.controller;
+        const progress = () => loadProgress(job);
+        job.pause = loadingPause({signal, onProgress:progress});
         armLoadTimeout(job);
         let failure = 'failed';
         try {
             const snapshot = receiverSnapshot(root);
             if (active) receiverReport(active, snapshot);
             const response = await api(key ? `api/house/baked/${encodeURIComponent(key)}` : 'api/house/baked', {signal});
+            progress();
             signal.throwIfAborted();
             if (response.status === 404 && !key) return fallback(job, 'empty');
             if (!response.ok) throw new Error('The bake manifest could not be loaded.');
             const manifest = job.manifest = use.validateBaked(await response.json());
+            progress();
             signal.throwIfAborted();
             const receivers = receiverSnapshot(root);
+            if (active?.manifest.key === manifest.key && active.manifest.layout === manifest.layout && !active.details.fullLow) {
+                const changes = inputChanges(active.meshes, receivers, {}, new Set());
+                job.finishRefresh = changes.finish && !changes.shape;
+            }
             if (active?.manifest.key === manifest.key && active.manifest.layout === manifest.layout && active.root === root && sameReceivers(active, receivers) &&
                 sameReceivers({meshes:active.modelMeshes}, modelSnapshot(manifest, receivers)) &&
                 !active.incomplete && active.source === use.sourceKey(plan, site, kit)) {
@@ -509,20 +586,34 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             const supported = use.lightSumSupported(renderer, manifest);
             if (supported === false || supported?.ok === false) return fallback(job, 'unsupported');
             await next.settled?.(signal);
+            progress();
             signal.throwIfAborted();
             job.meshes = receiverSnapshot(root);
             job.modelMeshes = modelSnapshot(manifest, job.meshes);
             lastAttempt = {meshes: job.meshes};
+            if (retainedInputs?.key !== manifest.key || retainedInputs.layout !== manifest.layout) {
+                retainedInputs = {key:manifest.key, layout:manifest.layout};
+            }
+            const inputs = retainedInputs;
+            const binding = active?.manifest.key === manifest.key && active.manifest.layout === manifest.layout && active.root === root ? active : null;
+            const reuseReceiver = mesh => {
+                const before = binding?.meshes.get(mesh), after = meshSnapshot([mesh]).get(mesh);
+                return sameValues(before?.slice(0, 5), after.slice(0, 5)) ? binding.frameOptions.receivers?.get(mesh) : null;
+            };
             const [atlas, points] = await Promise.all([
                 use.loadBakedAtlas(root, manifest.layout, {signal, api, withPieces, strict: true, isolated: true,
-                    layoutData: active?.layoutData}),
-                active?.manifest.key === manifest.key ? active.frameOptions.points : readPoints(manifest, signal),
+                    reuseReceiver, pause:job.pause, onProgress:progress, layoutData:inputs.layoutData ?? active?.layoutData})
+                    .then(atlas => { signal.throwIfAborted(); inputs.layoutData = atlas?.layoutData; progress(); return atlas; }),
+                Promise.resolve(inputs.points ?? (active?.manifest.key === manifest.key ? active.frameOptions.points : readPoints(manifest, signal, progress)))
+                    .then(points => { signal.throwIfAborted(); inputs.points = points; progress(); return points; }),
             ]);
             signal.throwIfAborted();
+            job.missingReceiverNodes = atlas?.missingNodes;
             const matched = atlas?.matchedVertices || 0;
             const missing = atlas?.missing.reduce((sum, mesh) => sum + mesh.vertices, 0) || 0;
             job.coverage = {matched, missing};
             if (!atlas?.source) return fallback(job, 'stale');
+            if (job.finishRefresh && missing) return fallback(job, 'stale');
             if (!matched || missing > matched) {
                 job.incomplete = true;
                 job.missingReceivers = atlas.missing;
@@ -558,7 +649,8 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
                 if (event.type === 'retry') { job.dayWork = true; wake(); }
             }});
             job.sum = use.createLightSum({renderer, manifest, store: job.store, direct: job.day.direct, darkFailedLamps: true,
-                onChange() { job.sumWork = true; }});
+                onChange() { job.sumWork = true; noteLightProgress(job); }});
+            job.progress = lightProgress(job);
             job.glow = use.createBakedGlow({renderer, scene, camera: camera()});
             job.reflections = use.createReflections({renderer, scene, plan, sum: job.sum, camera: camera(), sky, uncut});
             const sourceMasks = new Map([...(active?.frame.sourceMasks?.() ?? []),
@@ -569,11 +661,12 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
                 reflections: job.reflections, glow: job.glow});
             job.reflections.apply(job.frame);
             job.modelMeshes = modelSnapshot(manifest, job.meshes);
-            await job.frame.apply();
+            await job.frame.apply({pause:job.pause});
+            progress();
             signal.throwIfAborted();
             if (!job.frame.hasState()) throw new Error('The baked frame was not prepared.');
             if (job.frame.hasChangedModels?.()) job.incomplete = job.stale = true;
-            clearTimeout(job.timer);
+            if (job.finishRefresh && job.incomplete) return fallback(job, 'stale');
             for (const node of job.frame.sourceNodes?.() || []) job.known.add(node);
             job.frameReady = true;
             job.modelWaitAt = performance.now();
@@ -659,7 +752,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         try {
             frame = use.createBakedFrame({...job.frameOptions, modelNodes: nodes, presented: !!job.drawBaked});
             job.added.push(frame);
-            await frame.apply();
+            await frame.apply({pause:job.pause});
             if (job.controller.signal.aborted) return;
             frame.setPresented(!!job.drawBaked);
             for (const node of nodes) job.failedModels.delete(node);
@@ -772,13 +865,8 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             if (job.sumWork) job.sumWork = job.sum.step({still: true, moving: !still});
             if (!checkLayers(job)) return true;
             if (!job.presented) {
-                const progress = (job.sum.progress ?? 0) + (job.day.progress ?? 0);
-                // Count awake time since the last completed compute or read step.
-                const elapsed = now - job.lastFrame;
-                job.firstLightMs = progress !== job.progress ? 0 : (job.firstLightMs ?? 0) + (elapsed <= 500 ? elapsed : 0);
-                job.lastFrame = now;
-                job.progress = progress;
-                if (job.firstLightMs > loadTimeout) { fallback(job, 'failed'); return true; }
+                noteLightProgress(job);
+                if (!lost && !visibility?.hidden && now - job.lastProgress >= loadTimeout) { fallback(job, 'failed'); return true; }
             }
             if (!job.presented && job.skyState && job.day.ready && job.day.settled && job.sum.settled &&
                 (!(job.loadingModels || job.modelsDirty || job.root.userData?.pendingOpeningModels) || now - job.modelWaitAt >= 10000)) {
@@ -863,7 +951,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     events?.addEventListener('online', recover, options);
     visibility?.addEventListener('visibilitychange', () => {
         if (current) {
-            current.lastFrame = undefined;
+            current.lastProgress = performance.now();
             armLoadTimeout(current);
         }
         if (!visibility.hidden) recover();
@@ -885,6 +973,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         lost = false;
         restoreContext?.();
         if (current) {
+            current.lastProgress = performance.now();
             armLoadTimeout(current);
             resumeLoad?.();
             resumeLoad = null;

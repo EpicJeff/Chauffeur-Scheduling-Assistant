@@ -1,4 +1,5 @@
 import * as THREE from '../../vendor/three-r187/three.module.js';
+import {loadingPause} from '../loading_budget.js';
 import { packBanks, fingerprint, atlasMesh, heightfieldExtent, prepareReceivers, roomData } from './atlas.js';
 import { authoredGeometry, plantRevisions } from './geometry_key.js';
 import { plantSpeciesMap } from '../plant_species.js';
@@ -130,6 +131,7 @@ async function streamBytes(stream, signal, limit = MAX_EXPANDED_BYTES, pause) {
     cancelled(signal);
     while (true) {
       const { value, done } = await reader.read();
+      pause?.progress?.();
       cancelled(signal);
       if (done) break;
       length += value.byteLength;
@@ -178,6 +180,7 @@ export async function encodeAtlas(data, { signal, compress = true } = {}) {
 }
 
 export async function decodeAtlas(input, { signal, pause } = {}) {
+  pause ??= loadingPause({signal});
   cancelled(signal);
   let bytes = new Uint8Array(input);
   if (bytes.length > MAX_ATLAS_BYTES) throw new Error('Atlas exceeds 64 MiB.');

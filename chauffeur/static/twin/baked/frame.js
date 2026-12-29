@@ -3,6 +3,7 @@ import {SOURCE_LAYER} from '../fixture_models.js';
 import {authoredBakeGeometry, bakeAuthoredGlow, lightingMaterialSource} from '../bake/source.js';
 import {programReady, waitForLinks} from '../program_links.js';
 import {taskYielder} from '../task_yielder.js';
+import {loadingPause} from '../loading_budget.js';
 import {bakedMaterial, frameBindings, richKind} from './frame_material.js';
 import {createBakedPlants, isBakedPlantCard} from './plants.js';
 import {
@@ -805,12 +806,13 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
 
     async function prepare(stamp, {pause} = {}) {
         const yielder = pause == null ? taskYielder() : null;
-        const wait = pause ?? yielder.yield;
+        const wait = pause?.due ? pause : loadingPause({wait: pause ?? yielder.yield});
         const cancelled = {};
         pause = async () => {
             await wait();
             if (stamp !== revision) throw cancelled;
         };
+        pause.due = wait.due;
         const clock = budget(pause);
         const targetReflections = pendingReflections;
         const draftTable = targetReflections?.draftTable ? targetReflections.draftTable() : null;

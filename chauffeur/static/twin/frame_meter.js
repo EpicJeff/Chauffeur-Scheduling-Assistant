@@ -10,7 +10,7 @@ function lightingLine({state, step, done, total, key, lamps, stale, reason, star
   if (state === 'missing') text = `no bake for this house (key ${key})`;
   if (state === 'baked') text = `baked, ${lamps} of ${total} lamps${stale ? `, ${stale} out of date` : ''}`;
   if (state === 'failed') text = `failed: ${reason}`;
-  if (state === 'partial') text = `${fullLow ? 'Low' : 'partly baked'}, ${pieces} of ${totalPieces} pieces on Low` +
+  if (state === 'partial') text = `${fullLow ? 'Low' : 'partly baked'}, ${pieces} of ${totalPieces} pieces ${fullLow ? 'changed or unmatched; whole house on Low' : 'on Low'}` +
     `${names.length ? ` (${names.join(', ')})` : reason ? ` (${reason})` : ''}${tryingAgain ? ', trying again' : ''}`;
   if (lightCover) text += ', Low light cover';
   if (updating) text += ', updating';

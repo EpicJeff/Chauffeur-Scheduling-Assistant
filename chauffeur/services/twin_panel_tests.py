@@ -39,7 +39,13 @@ def _utf8(value):
 
 def _lighting_details(value):
     _fields(value, {'reason', 'pieces', 'totalPieces', 'vertices', 'totalVertices',
-                    'names', 'updating', 'tryingAgain', 'fullLow', 'lightCover'})
+                    'names', 'updating', 'tryingAgain', 'fullLow', 'lightCover', 'changed'})
+    if 'changed' in value:
+        _fields(value['changed'], {'gone', 'added', 'parent', 'position',
+                                   'material', 'map', 'alphaMap', 'colour'})
+        if any(type(count) is not int or not 1 <= count <= 2**53-1
+               for count in value['changed'].values()):
+            raise ValueError('Invalid lighting change count.')
     if value.get('reason') is not None and value['reason'] not in LIGHTING_REASONS:
         raise ValueError('Invalid lighting reason.')
     for key in ('pieces', 'totalPieces', 'vertices', 'totalVertices'):
@@ -83,7 +89,7 @@ def validate(body):
         raise ValueError('Invalid lighting state.')
     if 'lighting_details' in body:
         _lighting_details(body['lighting_details'])
-    if body.get('failure_code') not in (None, 'stage-error', 'context-lost', 'stopped'):
+    if body.get('failure_code') not in (None, 'stage-error', 'context-lost', 'stopped', 'baked-not-shown'):
         raise ValueError('Invalid failure code.')
     gpu = body.get('gpu')
     if gpu is not None and (not _utf8(gpu) or len(gpu) > 512 or any(ord(c) < 32 or ord(c) == 127 for c in gpu)):

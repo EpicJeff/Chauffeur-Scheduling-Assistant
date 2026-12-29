@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {SOURCE_LAYER} from '../fixture_models.js';
+import {loadingPause} from '../loading_budget.js';
 import {fingerprint} from '../bake/geometry_key.js';
 import {copyId, opaque} from '../bake/model_occluder_meshes.js';
 import {placedCopies} from '../bake/model_occluders.js';
@@ -465,13 +466,10 @@ function copyComponents(attribute, vertex, values, from, to, readPosition) {
 }
 
 export function budget(pause) {
-    let start = performance.now();
+    const clock = pause && (pause.due ? pause : loadingPause({wait: pause}));
     return {
-        due: () => !!pause && performance.now() - start >= 6,
-        async yield() {
-            await pause();
-            start = performance.now();
-        },
+        due: () => !!clock && clock.due(),
+        async yield() { await clock(); },
     };
 }
 

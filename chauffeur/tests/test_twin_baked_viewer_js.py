@@ -157,7 +157,7 @@ for (const failure of ['noBake', 'absent', 'gpu', 'fetch', 'wait']) {
     manifestKey = 'broken-' + failure;
     faults[failure] = true;
     const updating = loader.rebuild({root, plan: {}, key: failure === 'noBake' ? undefined : manifestKey});
-    if (failure === 'wait') [...retryTimers.values()].find(timer => timer.delay === 120000).run();
+    if (failure === 'wait') { clock += 120000; [...retryTimers.values()].find(timer => timer.delay === 120000).run(); }
     await updating;
     assert.equal(loader.status().key, 'replacement', failure);
     assert.equal(loader.displayed, true, failure);
@@ -476,10 +476,11 @@ for(const kind of ['material','map','geometry','buffer']) {
     else if(kind==='map')mesh.material.map={source:{data:{},version:1}};
     else if(kind==='image') {mesh.material.map.source.data={};mesh.material.map.source.version++;}
     else mesh.material={};
-    await tick();assert.equal(viewer.status().state,'partial');
-    assert.equal(viewer.status().reason,'receivers-changed');
+    await tick();const shape=['geometry','buffer'].includes(kind);
+    assert.equal(viewer.status().state,shape?'partial':'ready');
+    assert.equal(viewer.status().reason,shape?'receivers-changed':undefined);
     assert.equal(viewer.status().pieces,1);assert.equal(viewer.status().vertices,12);
-    assert(frames.every(f=>!f.shown),'full-Low fallback restores every baked source, including models and ground');
+    assert.equal(frames.some(f=>f.shown),!shape,'only shape changes restore every baked source to full Low');
     const before=loads;gate=true;
     for(let i=0;i<8;i++)await tick(5000);
     assert.equal(loads,before+1);assert.equal(viewer.status().state,'ready');
@@ -497,7 +498,7 @@ assert.equal(viewer.status().state,'ready');
 mesh.material.map={};for(let i=0;i<12;i++)await tick(30000);
 assert.equal(viewer.status().state,'ready');
 // An unmatched receiver never causes repeated rebuilds for the same snapshot.
-incomplete=true;mesh.material={};viewer.modelsChanged();for(let i=0;i<8;i++)await tick(5000);
+incomplete=true;mesh.geometry.attributes.position.version++;viewer.modelsChanged();for(let i=0;i<8;i++)await tick(5000);
 assert.equal(viewer.status().state,'partial');assert.equal(viewer.status().reason,'receivers-missing');
 const before=loads, beforeScans=scans, beforeReflections=reflectionSteps;
 for(let i=0;i<18000;i++)await tick(1000/30);

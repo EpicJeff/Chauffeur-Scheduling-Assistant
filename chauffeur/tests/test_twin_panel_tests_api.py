@@ -33,6 +33,13 @@ def test_validation_and_metadata():
         assert post({**body(), 'lighting_details': details}).json()['lighting_details'] == details
         cover = {'updating': True, 'lightCover': True, 'fullLow': False, 'pieces': 0, 'totalPieces': 4}
         assert post({**body(), 'lighting_details': cover}).json()['lighting_details'] == cover
+        changes = {'gone': 1, 'added': 2, 'parent': 1, 'position': 1,
+                   'material': 1, 'map': 1, 'alphaMap': 1, 'colour': 1}
+        assert post({**body(), 'lighting_details': {'changed': changes}}).json()['lighting_details']['changed'] == changes
+        assert post({**body(), 'state': 'failed', 'failure_code': 'baked-not-shown'}).status_code == 200
+        for changed in ({'other': 1}, {'map': True}, {'map': 1.5}, {'map': 0},
+                        {'map': -1}, {'map': 2**53}, [], None):
+            assert post({**body(), 'lighting_details': {'changed': changed}}).status_code == 400, changed
         for bad in ({**details, 'extra': 1}, {**details, 'pieces': True},
                     {**details, 'pieces': 5}, {**details, 'vertices': 1.5},
                     {**details, 'reason': 'unknown'}, {**details, 'names': ['x'] * 9},
