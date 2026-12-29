@@ -1551,6 +1551,97 @@ try {
 """
 
 
+ENVIRONMENT_HOOKS = r"""
+const environmentRequests=[], skyControllers=[];
+let samplerCount=0, holdMeasurement=false;
+registerHooks({resolve(spec,ctx,next){
+ if(spec==='./sky/environment_light.js'&&ctx.parentURL?.endsWith('/twin_view.js')){
+  const url=next(spec,ctx).url;
+  return {url:data(`export * from '${url}'; export const createEnvironmentLight=(renderer)=>globalThis.environmentSampler(renderer);`),shortCircuit:true};
+ }
+ if(spec==='./sky/atmosphere.js'&&ctx.parentURL?.endsWith('/twin_view.js')){
+  const url=next(spec,ctx).url;
+  return {url:data(`export * from '${url}'; import {createSky as real} from '${url}'; export const createSky=(...args)=>globalThis.environmentSky(real(...args));`),shortCircuit:true};
+ }
+ return next(spec,ctx);
+}});
+globalThis.environmentSampler=renderer=>{
+ samplerCount++;
+ return {measure(texture,side){return new Promise(resolve=>{
+  environmentRequests.push({texture,side,resolve});if(!holdMeasurement)resolve(null);
+ });},dispose(){}};
+};
+globalThis.environmentSky=sky=>{
+ const control={sky,pending:false,refresh:false};skyControllers.push(control);
+ Object.defineProperty(sky,'pending',{get:()=>control.pending});
+ sky.frame=()=>{const result=control.refresh;control.refresh=false;control.pending=false;return result;};
+ return sky;
+};
+"""
+
+ENVIRONMENT = MOUNT[:MOUNT.index("for (const tier of")].replace(
+    "const {mountTwin}", ENVIRONMENT_HOOKS + "\nconst {mountTwin}") + r"""
+const flush=async()=>{for(let i=0;i<20;i++)await Promise.resolve();};
+for(const tier of ['high','low','medium','max']){
+ location.search='?test=1&tier='+tier;
+ const view=await mount({viewer:true,tier,bake:false});
+ skyControllers.at(-1).refresh=true;view.renderer3.animationLoop();
+ assert.equal(samplerCount,0,'no sampler or extra measurement draw outside Baked');view.dispose();
+}
+location.search='?test=1&tier=baked';
+const view=await mount({viewer:true,bake:{mount(view){view.bake={stop(){},fresh:()=>[],light(){}};}}}),control=skyControllers.at(-1);
+for(let i=0;i<200&&!view.bakedViewer;i++)await new Promise(resolve=>setTimeout(resolve,10));
+await flush();assert.equal(samplerCount,1);assert(view.bakedViewer,'real Baked viewer mounted');
+assert(view.stats().environmentLight,'correction and count available before a bake is stored');
+const lights=[];view.bakedViewer.light=sky=>lights.push(sky);
+holdMeasurement=true;
+const frame=()=>view.renderer3.animationLoop();
+const before=environmentRequests.length;
+control.refresh='drift';frame();await flush();assert.equal(environmentRequests.length,before,'drift never measures');
+control.pending=true;view.setWeatherPreview('snow');await flush();
+assert.equal(environmentRequests.length,before,'unfinished cube never measures');
+assert.equal(lights.length,1,'weather supplies old correction immediately');
+control.refresh=true;frame();await flush();assert.equal(environmentRequests.length,before+1,'weather measures once after completion');
+const cpu=lights.at(-1).skyIrradiance,measured={top:cpu.top.map(v=>v*2),bottom:cpu.bottom.map(v=>v*3),side:[1,2,3]};
+environmentRequests.at(-1).resolve(measured);await flush();
+assert.equal(lights.length,2,'weather relights at most twice');
+assert.deepEqual(lights.at(-1).skyIrradiance,{top:measured.top,bottom:measured.bottom});
+const correction=view.stats().environmentLight.correction;
+for(const [h,value] of [['top',2],['bottom',3]])correction[h].forEach(v=>assert(Number.isFinite(v)&&v>value*.8,`${h} ${v}`));
+for(let minute=0;minute<10;minute++){
+ const calls=lights.length;view.setClock(new Date(Date.UTC(2026,5,21,16,minute)).toISOString());await flush();
+ const sky=lights.at(-1),applied=sky.skyIrradiance;
+ const pending=environmentRequests.at(-1);
+ pending.resolve({top:applied.top.map(v=>v*1.01),bottom:applied.bottom,side:[1,2,3]});await flush();
+ assert.equal(lights.length,calls+1,'minute has its existing light call only');
+ assert.deepEqual(view.stats().environmentLight.correction,correction);
+}
+// Fog's own sky is several times a clear one: the light holds until fog is measured.
+const heldTop=lights.at(-1).skyIrradiance.top,heldBottom=lights.at(-1).skyIrradiance.bottom;
+view.setWeatherPreview('fog');await flush();
+for(const [h,held] of [['top',heldTop],['bottom',heldBottom]]){const peak=Math.max(...held);
+ lights.at(-1).skyIrradiance[h].forEach((v,i)=>assert(Math.abs(v-held[i])<=.05*peak,`weather change keeps the ${h} light: ${v} for ${held[i]}`));}
+view.setWeatherPreview('snow');await flush();
+view.setClock('2026-06-21T16:11:00Z');const replaced=environmentRequests.at(-1);
+view.setClock('2026-06-21T16:12:00Z');let calls=lights.length;
+replaced.resolve(measured);await flush();assert.equal(lights.length,calls,'new sky ignores late old sample');
+const kept=view.stats().environmentLight.correction;
+environmentRequests.at(-1).resolve(null);await flush();assert.deepEqual(view.stats().environmentLight.correction,kept);
+view.setClock('2026-06-21T16:13:00Z');const lost=environmentRequests.at(-1);calls=lights.length;
+view.renderer3.domElement.dispatchEvent(new Event('webglcontextlost',{cancelable:true}));
+lost.resolve(measured);await flush();assert.equal(lights.length,calls,'context loss ignores late sample');
+control.refresh=true;frame();await flush();assert.equal(environmentRequests.at(-1),lost,'no measurement during context loss');
+view.renderer3.domElement.dispatchEvent(new Event('webglcontextrestored'));await flush();
+environmentRequests.at(-1).resolve(null);await flush();
+const count=environmentRequests.length;
+view.setUnlit(true);control.refresh=true;frame();await flush();assert.equal(environmentRequests.length,count);
+view.setUnlit(false);await flush();
+const late=environmentRequests.at(-1),beforeLate=lights.length;
+view.holdDrawing();late.resolve(measured);await flush();assert.equal(lights.length,beforeLate,'held draw ignores late result');
+view.dispose();late.resolve(measured);await flush();
+console.log('PASS mounted Baked: drift, deferred weather, correction, ten minute steps, unlit, held, disposed; other tiers never sample');
+"""
+
 if __name__ == '__main__':
     from test_twin_yard_reuse_js import PREFIX as YARD_PREFIX
     code, output = run_node(YARD_PREFIX + NEIGHBOURHOOD, {'root': ROOT.as_posix()})
@@ -1572,6 +1663,10 @@ if __name__ == '__main__':
     for opening in plan['buildings'][0]['openings']:
         if opening['kind'] == 'window':
             opening.update(grille_rows=2, grille_cols=2)
+    code, output = run_node(PRELUDE + ENVIRONMENT, {'root': ROOT.as_posix(), 'plan': plan,
+                            'kit': kit('modern_farmhouse')}, timeout=300)
+    print(output, end='')
+    assert code == 0
     code, output = run_node(PRELUDE + MOUNT, {'root': ROOT.as_posix(), 'plan': plan,
                             'kit': kit('modern_farmhouse'), 'furniture': furniture}, timeout=300)
     print(output, end='')
