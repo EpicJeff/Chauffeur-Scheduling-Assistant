@@ -827,7 +827,7 @@ function checkoutCardSurfaceMaterial(pool, src, isLeaf, sharedUniforms, slot) {
 // Optional woods hooks borrow the generated source until onSource resolves,
 // and the surface target synchronously during readSurface. Neither transfers
 // ownership; existing yard callers keep the same bake path and results.
-export async function bakePreset(preset, seed, renderer, options, season, { seasonKind, useRenderTarget = false, samples = 4, compileAsync = null, sourceVariant = null, draw = () => true, captureSurface = false, onSource = null, readSurface = null } = {}) {
+export async function bakePreset(preset, seed, renderer, options, season, { seasonKind, useRenderTarget = false, samples = 4, compileAsync = null, sourceVariant = null, draw = () => true, captureSurface = false, skipPlantCaster = false, onSource = null, readSurface = null } = {}) {
   let tree, bounds, size, leaves, cleanup, cpuMs = 0;
   let cpuStart = performance.now();
   if (sourceVariant?.meshes?.length) {
@@ -890,7 +890,7 @@ export async function bakePreset(preset, seed, renderer, options, season, { seas
       await onSource({meshes, bounds, size, leaves});
       if (!draw()) return null;
     }
-    if (captureSurface) {
+    if (captureSurface && !skipPlantCaster) {
       const casterStart = performance.now();
       plantCaster = extractPlantCaster(tree, bounds, size, seasonKind, preset, seed);
       casterExtractMs = performance.now() - casterStart;

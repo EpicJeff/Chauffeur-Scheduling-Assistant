@@ -118,7 +118,7 @@ await check('woods use live scene lighting without a separate feed on high, low 
   assert.doesNotMatch(shader.fragmentShader,/bakedPlant(?:Fill|Sun)|woodSunVisibility/);
   assert.match(shader.fragmentShader,/woodFill\(normalize\(mat3\(viewMatrix\) \* bpNormal\)\)/);
   assert.match(shader.fragmentShader,/woodSunRgb = directLight.color \/ PI/);
-  assert.match(shader.fragmentShader,/reflectedLight.directDiffuse/);
+  assert.match(shader.fragmentShader,/bpSheen \+ reflectedLight.directDiffuse \+ reflectedLight.directSpecular \+ totalEmissiveRadiance/);
   assert.match(shader.fragmentShader,/#include <fog_fragment>/);
   const camera=new THREE.PerspectiveCamera();for(let i=0;i<5;i++)v.update(camera);
   assert.equal(v.group.children.filter(o=>o.name==='neighbourhood-woods').length,1);
@@ -1622,7 +1622,10 @@ await check('disposing synchronously as cards arrive cancels their near builder 
   onChange(handle){const card=handle.group.getObjectByName('neighbourhood-woods');if(!card)return;
    card.geometry.addEventListener('dispose',()=>geos++);card.material.addEventListener('dispose',()=>mats++);handle.dispose();
   }});
- await v.ready;await new Promise(r=>setTimeout(r,20));
+ await v.ready;
+ // Wait for the cards themselves: a fixed delay failed on a busy PC. Then leave time for a wrong late build.
+ for(let i=0;i<500&&!geos;i++)await new Promise(r=>setTimeout(r,10));
+ await new Promise(r=>setTimeout(r,20));
  assert.equal(builds,0);assert.equal(geos,1);assert.equal(mats,1);assert.equal(releases,1);assert.equal(v.group.children.length,0);assert.equal(v.group.parent,null);
 });
 

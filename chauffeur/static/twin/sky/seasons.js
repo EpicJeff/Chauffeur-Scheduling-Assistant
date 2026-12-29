@@ -158,7 +158,7 @@ if (seasonCardAtlas > 0.0) {
 }
 #endif`);
   if (tiled) {
-    // woodTile: tile corner, tint, spare. Every tile has one size, so the size is a
+    // woodTile: tile corner, tint, stand depth. Every tile has one size, so the size is a
     // uniform: WebGL 2 guarantees only 16 vertex attributes and this program is near it.
     shader.vertexShader = 'attribute vec4 woodTile; varying vec4 vWoodTile;\n' + shader.vertexShader;
     shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvWoodTile=woodTile;');

@@ -361,7 +361,7 @@ Owner, 2026-12-29: woods trees look satiny and flat and stand out from trees pla
 
 - One lighting source: the plant card light (parameters, leaf normal, crown self-shadow, fill, back light, sheen, edge-on fade) moves from `baked/plants.js` to a small shared file. The yard's Baked shader text and program key stay exactly as they are, pinned by a test.
 - A woods surface atlas (leaf normal and openness, linear) beside the colour atlas, same tiles, read back from the woods' own renderer so all views on the page still share it. The colour atlas does not change.
-- The woods keep their own material, so snow, wind, haze, clouds, seasons and the live sun shadow keep working. Sun and fill come from `daylightLook()` at share 1, set when the look changes, on every quality.
+- The woods keep their own material, so snow, wind, haze, clouds, seasons and the live sun shadow keep working. Sun and fill come from the live scene in the shader, on every quality.
 - Trees deep in a stand lose sun low on the crown, from the distance to the wood's edge.
 - Limits: 1 draw, 8 of 16 texture units, 16 vertex attributes, no work per frame.
 - Manager: before and after beside the same preset placed in the yard (default view, yard, street, wood edge, sun in front and behind, four seasons and snow; High, Low, Baked), near model brightness set again, frame time, then the owner sees the pictures before landing. Lands as piece "Woods trees match the yard".

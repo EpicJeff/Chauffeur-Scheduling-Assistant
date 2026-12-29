@@ -28,7 +28,7 @@ await test('real surface bake readback hook runs after rendering and targets ret
  THREE.TextureLoader.prototype.load=function(){return new THREE.Texture({width:2,height:2});};
  let yard;try{yard=await import(file('twin_yard.js'));}finally{THREE.TextureLoader.prototype.load=load;}
  const {bakePreset,releaseCardBakeMaterials}=yard;
- for(const fail of [false,true]){
+ for(const skipPlantCaster of [false,true])for(const fail of [false,true]){
   const targets=new Set(),disposed=new Set();let active=null,renders=0,reads=0,sourceCalls=0;
   const renderer={shadowMap:{enabled:true},capabilities:{isWebGL2:false,maxSamples:0},
    getClearColor(c){return c.set(0);},getClearAlpha(){return 0;},getRenderTarget(){return active;},
@@ -38,11 +38,11 @@ await test('real surface bake readback hook runs after rendering and targets ret
   const sourceVariant={meshes:[leaf,wood].map(material=>({geometry,material,matrix:new THREE.Matrix4()})),bounds:new THREE.Box3(new THREE.Vector3(-1,-1.5,0),new THREE.Vector3(1,1.5,0)),size:new THREE.Vector3(2,3,0)};
   let card;
   try{
-   card=await bakePreset('Oak Medium',1,renderer,null,'deciduous',{seasonKind:'deciduous',sourceVariant,useRenderTarget:true,captureSurface:true,
+   card=await bakePreset('Oak Medium',1,renderer,null,'deciduous',{seasonKind:'deciduous',sourceVariant,useRenderTarget:true,captureSurface:true,skipPlantCaster,
     onSource:s=>{sourceCalls++;assert.equal(s.meshes[0].geometry,geometry);},
     readSurface:t=>{reads++;assert.ok(renders>=5);assert.equal(t.texture.colorSpace,THREE.LinearSRGBColorSpace);if(fail)throw Error('readback failed');},
    });
-   assert.equal(fail,false);assert.ok(card.surfaceTexture);
+   assert.equal(fail,false);assert.ok(card.surfaceTexture);assert.equal(!!card.plantCaster,!skipPlantCaster);
   }catch(e){assert.equal(fail,true);assert.match(e.message,/readback failed/);}
   finally{card?.texture.dispose();card?.surfaceTexture?.dispose();card?.plantCaster?.dispose();card?.material.dispose();releaseCardBakeMaterials(renderer);}
   assert.equal(sourceCalls,1);assert.equal(reads,1);for(const t of targets)assert.ok(disposed.has(t),'every rendered target disposed');
@@ -68,6 +68,7 @@ await test('surface ownership released after success, pack error and cancellatio
   lease.release();
  }
 });
+await test('missing woods anchor throws clearly',async()=>{const {patchWoodCardLight}=await import(file('plant_card_light.js'));assert.throws(()=>patchWoodCardLight({vertexShader:'',fragmentShader:''}),/Woods missing.*anchor/);});
 await test('linear surface packing matches flipped colour tiles at both scales',()=>{
  for(const scale of [1,.5]){
   const width=512,height=512,bytes=new Uint8Array(width*height*4);
@@ -81,6 +82,15 @@ await test('linear surface packing matches flipped colour tiles at both scales',
    const top=y+t.height*scale-1;
    assert.deepEqual([...tex.image.data.slice((top*tex.image.width+x)*4,(top*tex.image.width+x)*4+4)],[k?91:17,137,53,201]);
   }
+  const reference=new Uint8Array(tex.image.data.length);
+  for(let i=0;i<cards.length;i++)for(const [j,t] of [layout.tiles[i].summer,layout.tiles[i].bare].entries()){
+   for(let row=0;row<t.height*scale;row++)for(let col=0;col<t.width*scale;col++){
+    const src=(Math.floor(row/scale)*width+(j?256:0)+Math.floor(col/scale))*4;
+    const dst=(((layout.height-t.y-t.height)*scale+row)*tex.image.width+t.x*scale+col)*4;
+    for(let k=0;k<4;k++)reference[dst+k]=bytes[src+k];
+   }
+  }
+  assert.deepEqual(tex.image.data,reference);
   tex.dispose();
  }
 });
@@ -135,7 +145,7 @@ await test('woods light uses live fill at the leaf normal, shaded sun, lamps and
  assert.ok(start<shadow&&shadow<capture&&capture<zero&&zero<direct,'capture after shadow, then suppress standard directional light');
  assert.match(shader.fragmentShader,/float bpExtSun = \(1.0 - vWoodTile.w/);
  assert.doesNotMatch(shader.fragmentShader,/normalize\(bpSunDir \+ bpToCam\)/,'zero half vector must be guarded');
- assert.match(shader.fragmentShader,/reflectedLight.directDiffuse/);assert.match(shader.fragmentShader,/#include <fog_fragment>/);
+ assert.match(shader.fragmentShader,/bpSheen \+ reflectedLight.directDiffuse \+ reflectedLight.directSpecular \+ totalEmissiveRadiance/);assert.match(shader.fragmentShader,/#include <fog_fragment>/);
  assert.doesNotMatch(shader.fragmentShader,/directLight.color \*= seasonCardBare/);
  // 14 buffer locations plus the standard shader's default colour attribute.
  const attrs=surface.geometry.attributes;assert.equal(Object.values(attrs).reduce((n,a)=>n+(a.itemSize===9?3:1),4),14);
@@ -246,6 +256,40 @@ await test('actual atlas pack copies summer and bare pixels and retains its CPU 
   const image=atlas.texture.image;assert.ok(image,'CPU canvas survives a main renderer context restore');lease.release();assert.equal(atlas.texture.image,image);
  }finally{lease.release();globalThis.document=prior;}
 });
+
+
+await test('filtered snow preserves measured noise mean over world normals',async()=>{
+ const {patchWoodCardLight}=await import(file('plant_card_light.js'));
+ const quantiles=[...patchWoodCardLight.toString().matchAll(/bpOpen, (\.\d+)\);/g)].map(m=>Number(m[1]));assert.equal(quantiles.length,8);
+ const fract=x=>x-Math.floor(x),hash=(x,y)=>fract(Math.sin(x*127.1+y*311.7)*43758.5453);
+ const smooth=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
+ const noise=(x,y)=>{const ix=Math.floor(x),iy=Math.floor(y),u=smooth(0,1,fract(x)),v=smooth(0,1,fract(y));return (hash(ix,iy)*(1-u)+hash(ix+1,iy)*u)*(1-v)+(hash(ix,iy+1)*(1-u)+hash(ix+1,iy+1)*u)*v;};
+ let max=0;
+ for(let k=0;k<=20;k++){let near=0;for(let i=0;i<20000;i++)near+=smooth(.52,.82,k/20*.45+noise(i*.731,i*.193)*.55);near/=20000;
+  const far=quantiles.reduce((sum,n)=>sum+smooth(.52,.82,k/20*.45+n*.55),0)/8;max=Math.max(max,Math.abs(near-far));assert.ok(Math.abs(near-far)<=.1);
+ }
+ console.log('MAX_SNOW_MEAN_ERROR',max);
+});
+await test('surface packing yields through owner gates, cancellation and failure keep ownership',async()=>{
+ const prior=globalThis.document;globalThis.document={createElement:()=>({getContext:()=>({drawImage(){}})})};
+ try{for(const mode of ['success','cancel','broken']){
+  let waits=0,lease;
+  lease=p.woodAtlas({wait:async()=>{waits++;if(mode==='cancel'&&waits===11)lease.release();},bake:async()=>{
+   const texture=new THREE.Texture({}),material=new THREE.MeshStandardMaterial();material.userData.seasonCardAtlas=2;
+   const source={width:512,height:512,data:new Uint8Array(512*512*4)};
+   if(mode==='broken')Object.defineProperty(source,'data',{get(){throw Error('test surface unavailable');}});
+   return {texture,material,aspect:.7,surfacePixels:source,surfaceBakeError:'example reason'};
+  }});
+  const atlas=await lease.ready;
+  if(mode==='cancel')assert.equal(atlas,null);
+  else {assert.ok(atlas);assert.ok(waits>=10);assert.equal(atlas.surfaceBakeError[0],'example reason');
+   if(mode==='broken'){assert.equal(atlas.surfaceTexture,null);assert.match(atlas.surfacePackError,/test surface unavailable/);}
+   else assert.ok(atlas.surfaceTexture);
+  }
+  lease.release();
+ }}finally{globalThis.document=prior;}
+});
+
 console.log(`${passed} passed, ${failed} failed`);if(failed)process.exitCode=1;
 """
 
@@ -257,7 +301,7 @@ const {installWeatherSurface}=await import(file('static/twin/sky/weather_surface
 const {TIERS}=await import(file('static/twin/twin_tiers.js'));
 const plantLight=await import(file('static/twin/plant_card_light.js'));
 await test('real r187 woods census covers surface, environment, shadows and hemisphere on every tier',()=>{
- let variants=0,maxUnits=0,maxSlots=0;
+ let variants=0,maxUnits=0,maxSlots=0,maxVaryingRows=0;
  for(const tier of ['low','medium','high','max'])for(const caster of ['point','spot'])
  for(const surface of [false,true])for(const environment of [false,true])for(const shadows of [false,true])for(const hemisphere of [false,true])for(const directional of [false,true]){
   const scene=new THREE.Scene(),renderer=new Renderer();renderer.shadowMap.enabled=shadows;renderer.shadowMap.type=THREE.PCFShadowMap;renderer.toneMapping=THREE.NoToneMapping;
@@ -275,6 +319,12 @@ await test('real r187 woods census covers surface, environment, shadows and hemi
   maxSlots=Math.max(maxSlots,slots);assert.equal(slots,15,'vertex attributes including default colour');assert.ok(slots<=16);
   for(const s of [1,2]){const text=preprocess(source[s]);assert.equal(text.split('{').length,text.split('}').length,'braces balance in stage '+s);}
   const fragment=preprocess(source[2]),body=fragment.slice(fragment.indexOf('void main()'));
+  const lanes=[0,0,0,0,0];
+  for(const m of fragment.matchAll(/^\s*(?:varying|in)\s+(?:(?:highp|mediump|lowp)\s+)?(float|vec[234])\s+(\w+)(?:\[\s*(\d+)\s*\])?\s*;/gm)){
+   lanes[m[1]==='float'?1:Number(m[1].slice(3))]+=Number(m[3]||1);
+  }
+  const rows=lanes[4]+lanes[3]+Math.ceil(lanes[2]/2)+Math.ceil(Math.max(0,lanes[1]-lanes[3]-(lanes[2]%2)*2)/4);
+  maxVaryingRows=Math.max(maxVaryingRows,rows);assert.ok(rows<=15,'packed varying rows '+rows);
   assert.doesNotMatch(fragment,/bakedPlant(?:Fill|Sun)|woodSunVisibility/);
   assert.equal((fragment.match(/getIBLIrradiance\( n \)/g)||[]).length,environment?1:0,'one live environment lookup');
   assert.equal((fragment.match(/getHemisphereLightIrradiance\( hemisphereLights\[/g)||[]).length,hemisphere?2:0,'all live hemispheres at the leaf normal');
@@ -289,10 +339,11 @@ await test('real r187 woods census covers surface, environment, shadows and hemi
   }
   assert.match(fragment,/woodSnowAmount=weatherExposure\(weatherSnow\(1\.0,/,'wood define reaches the snow amount');
   assert.match(fragment,/woodSnowNoise=[\s\S]*weatherS=0\.0;/,'no snow sheet on the flat card normal');
-  const snowCall=fragment.indexOf('diffuseColor.rgb = plantCardSnow(diffuseColor.rgb, woodSnowAmount, bpNormal, bpOpen, woodSnowNoise);');
+  const snowCall=fragment.indexOf('diffuseColor.rgb = plantCardSnow(woodSnowLeaf, woodSnowAmount, bpNormal, bpOpen, woodSnowNoise);');
   assert.ok(fragment.indexOf('float woodSnowAmount = 0.0;')<fragment.indexOf('woodSnowAmount=weather')&&snowCall>fragment.indexOf('woodSnowAmount=weather'),'declared, measured, then laid');
   assert.ok(snowCall<fragment.indexOf('vec3 outgoingLight = diffuseColor.rgb * (bpDirect'),'snow is lit like the leaf');
   assert.doesNotMatch(plantLight.PLANT_CARD_SNOW_GLSL,/uniform|sampler|texture/,'shared snow owns no inputs');
+  if(variants===256)console.log('varying rows maximum',maxVaryingRows);
   const ordinary=new THREE.Mesh(new THREE.PlaneGeometry(),new THREE.MeshStandardMaterial({map:new THREE.Texture()}));
   ordinary.material.userData.seasonFoliage='card';ordinary.material.userData.seasonCardAtlas=2;ordinary.material.defines={PLANT_CARD_INSTANCING:1};scene.add(ordinary);
   installWeatherSurface(scene).prepare();

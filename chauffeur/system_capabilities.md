@@ -1,6 +1,13 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1258 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1259 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1259 (2026-12-29, node tests in the woods, near-trees, weather-surface, season, plant-card and Baked plant gates; manager look in Chrome on the demo street on High and Low in summer and snow, and on High in autumn and winter; on Baked in clear summer only, on a copy of a real house; NOT device-verified): woods trees are lit like the yard's own trees.**
+- **Leaf light.** Each far tree is still two crossed pictures in one draw, but a second picture now holds the direction and openness of every leaf cluster, so clusters catch sun and shade by themselves. The light comes from the scene's own sun, sky and clouds, so it follows the quality, the hour and the weather. The method and numbers are those of the Baked yard trees, shared in `static/twin/plant_card_light.js`. Trees deeper in the wood get less sun low on the crown. A card seen nearly edge-on fades out.
+- **Snow** settles on leaf clusters that face up and lie open, in fine flecks, instead of large patches (`plantCardSnow`, written so other plant cards can use it). Flecks smaller than a screen pixel fade to their average, so far trees do not shimmer.
+- **Nearest trees**, which are models on High and Max, are brighter so they match the cards behind them.
+- **Cost.** Still one draw, 8 of 16 texture units; the second shared picture adds about 5 MB on the GPU.
+- **Known limit.** On Low the yard's planted trees keep their older flat light, so the woods show more depth than they do.
 
 **v2.499.1258 (2026-12-29, Python tests with invented houses, one paid live read of the owner's gables and free replays of saved readings, NOT device-verified): two equally good readings of the same gable now lead to the same roof more often.**
 
@@ -8,13 +15,6 @@
 - **Now:** the straightness limit is two standard deviations of a 1.5 pixel mark error in the photo, scaled to the close-up (never under 3 pixels). An edge may run 3 ft plus a twentieth of the gable's width past the corner, the same extra room its height already had. A real bend still loses its lower mark.
 - **Limit:** a reading can still miss. With a normal mark error of one photo pixel, a roof shared by three parts was found in about 75 to 100 of 100 tries on the owner's readings, against 4 to 52 before.
 - Saved readings stay valid; generating again measures them with the new limits, without a new read.
-
-**v2.499.1258 (2026-12-29, node tests in the woods, near-trees, weather-surface, season, plant-card and Baked plant gates; manager look in Chrome on the demo street on High and Low in summer and snow, and on High in autumn and winter; NOT device-verified, not captured on Baked): woods trees are lit like the yard's own trees.**
-- **Leaf light.** Each far tree is still two crossed pictures in one draw, but a second picture now holds the direction and openness of every leaf cluster, so clusters catch sun and shade by themselves. The light comes from the scene's own sun, sky and clouds, so it follows the quality, the hour and the weather. The method and numbers are those of the Baked yard trees, shared in `static/twin/plant_card_light.js`. Trees deeper in the wood get less sun low on the crown. A card seen nearly edge-on fades out.
-- **Snow** settles on leaf clusters that face up and lie open, in fine flecks, instead of large patches (`plantCardSnow`, written so other plant cards can use it).
-- **Nearest trees**, which are models on High and Max, are brighter so they match the cards behind them.
-- **Cost.** Still one draw, 8 of 16 texture units; the second shared picture adds about 5 MB on the GPU.
-- **Known limit.** On Low the yard's planted trees keep their older flat light, so the woods show more depth than they do.
 
 **v2.499.1257 (2026-12-29, Python tests with invented houses, one paid live run of the owner's house and free replays of its readings; the corrected choice of close-ups has NOT been read live, NOT device-verified): a roof's own gable is no longer passed over for a close-up because part of it is hidden.**
 
