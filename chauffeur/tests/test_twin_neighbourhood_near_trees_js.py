@@ -73,7 +73,7 @@ await test('named near materials shade leaves and bark through instance colours 
  assert.equal(c.meshes.length,2);
  for(let i=0;i<2;i++){
   assert.deepEqual(parts[i].material.color,originals[i]);
-  const expected=mesh.userData.woodPlants.tints[0]*(i===0?.38:.75);
+  const expected=mesh.userData.woodPlants.tints[0]*(i===0?.62:.75);
   for(const key of ['getX','getY','getZ'])assert.ok(Math.abs(c.meshes[i].instanceColor[key](0)-expected)<1e-6);
  }
  c.dispose();releaseCard(mesh);

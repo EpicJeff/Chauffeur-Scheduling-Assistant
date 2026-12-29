@@ -1181,7 +1181,7 @@
     "Front block x0..19.6 y0..34, rear two-storey x0..25.5 y8..34, right wing x25.5..46 y0..26. Entry wall at measured y1.5 x19.6..25.5 with a closed porch return to the threshold. Alley garage x0..25.5 y34..56 estimated instead of full outline depth78.",
     "Main plate21.4 pitch4 eaves3 gives edge20.4 ridge24.6667 (measured24.7), x9.8 versus10. Rear plate19.8 gives edge18.8 ridge24.05.",
     "Wing hip bearing x8.9..46 y-5.1..26 plate11.11875 pitch2.75 eaves2.7 gives edge10.5 ridge14.682. Entry gable x12.4..33 y-7.55..-.5 plate10.8 pitch4.6 gives ridge14.7483.",
-    "Five brick piers at measured faces, 1.9 square; heights follow roof underside rather than fixed9.8. Deck0 on concrete slab and brick to grade-2.5. Concrete steps x19.6..25.6.",
+    "Five brick piers at measured faces, 1.9 square; heights follow roof underside rather than fixed9.8. Thin grey deck slab on a brick plinth to grade -2.5. Concrete steps x19.6..25.6.",
     "Dark frieze19.2..21.4 instead of ending19.9; two rectangular clerestories cross bearing. Sides/rear derived by rule.",
     "Depth-only elastic zone y40..51; max_stretch .15107 is limited by the fixed-size derived garage apertures at the compressed fit. Front and all roof joins stay rigid.",
     "The measured 1.5 ft entry recess removes the differently finished floor-rim/wing-front coincidence at x19.6; the lower rear right wall y26..34 is retained below the upper storey.",

@@ -824,7 +824,10 @@ function checkoutCardSurfaceMaterial(pool, src, isLeaf, sharedUniforms, slot) {
   return m;
 }
 
-export async function bakePreset(preset, seed, renderer, options, season, { seasonKind, useRenderTarget = false, samples = 4, compileAsync = null, sourceVariant = null, draw = () => true, captureSurface = false } = {}) {
+// Optional woods hooks borrow the generated source until onSource resolves,
+// and the surface target synchronously during readSurface. Neither transfers
+// ownership; existing yard callers keep the same bake path and results.
+export async function bakePreset(preset, seed, renderer, options, season, { seasonKind, useRenderTarget = false, samples = 4, compileAsync = null, sourceVariant = null, draw = () => true, captureSurface = false, skipPlantCaster = false, onSource = null, readSurface = null } = {}) {
   let tree, bounds, size, leaves, cleanup, cpuMs = 0;
   let cpuStart = performance.now();
   if (sourceVariant?.meshes?.length) {
@@ -880,7 +883,14 @@ export async function bakePreset(preset, seed, renderer, options, season, { seas
   let casterOwned = false;
   try {
     if (!draw()) return null;
-    if (captureSurface) {
+    if (onSource) {
+      tree.updateMatrixWorld(true);
+      const meshes = [];
+      tree.traverse(m => { if (m.isMesh) meshes.push({geometry:m.geometry, material:m.material, matrix:m.matrixWorld.clone()}); });
+      await onSource({meshes, bounds, size, leaves});
+      if (!draw()) return null;
+    }
+    if (captureSurface && !skipPlantCaster) {
       const casterStart = performance.now();
       plantCaster = extractPlantCaster(tree, bounds, size, seasonKind, preset, seed);
       casterExtractMs = performance.now() - casterStart;
@@ -1052,6 +1062,7 @@ export async function bakePreset(preset, seed, renderer, options, season, { seas
             }
           }
           finally { restoreBakeState(renderer, saved); }
+          if (surfTarget && readSurface) readSurface(surfTarget);
           for (const m of usedRetained) pool.warmed.add(m);
           let targetDisposed = false;
           target.texture.addEventListener('dispose', () => {

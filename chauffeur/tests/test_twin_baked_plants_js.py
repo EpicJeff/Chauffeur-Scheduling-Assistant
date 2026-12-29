@@ -10,6 +10,26 @@ from test_twin_baked_layout_js import ROOT, run
 from test_twin_seasons_js import CENSUS_PREFIX
 from twin_editor_dom import run_node
 
+
+SHADER_PIN = r"""
+const {createHash}=await import('node:crypto');
+const {createBakedPlants}=await baked('plants');
+const {plantCardPlane}=await import(file('static/twin/plant_card_geometry.js'));
+const hashes=[];
+for(const surface of [false,true])for(const instanced of [false,true])for(const atlas of [0,1,2]){
+ const scene=new THREE.Scene(),geo=plantCardPlane(1,1),mat=new THREE.MeshStandardMaterial({map:new THREE.Texture()});
+ Object.assign(mat.userData,{seasonFoliage:'card',seasonCardAtlas:atlas});
+ if(surface)mat.userData.plantSurfaceMap=new THREE.Texture();
+ if(instanced)mat.defines={PLANT_CARD_INSTANCING:1};
+ const mesh=instanced?new THREE.InstancedMesh(geo,mat,1):new THREE.Mesh(geo,mat);scene.add(mesh);
+ const plants=createBakedPlants({renderer:{},scene});plants.apply();
+ const shader={...THREE.ShaderLib.basic,uniforms:{}};mesh.material.onBeforeCompile(shader);
+ hashes.push(createHash('sha256').update(shader.vertexShader+'\\0'+shader.fragmentShader+'\\0'+mesh.material.customProgramCacheKey()).digest('hex'));
+ plants.dispose();geo.dispose();mat.map.dispose();mat.userData.plantSurfaceMap?.dispose();mat.dispose();
+}
+assert.deepEqual(hashes,["a929c30fd8494587aab5946aae16b5cc3bc7fbe58e635162eb98428908fb06ac", "60650cfe83840b30bc3f0ec16e86eeb36bdda480eafe5a764d46299816c1dc83", "4a06f92aba5018866a2b659cf05dc73d5b1088fbdbcc66c89626c184a00e39a3", "e19dba092263dd70b519dd3880a06d23b86b372f6bae6d29f92a9deedb9ab4d5", "d6a3d9f857eb12a37519107694c8a4528e53d9fe959acec43e8b3e057bdc1ead", "7370c1102f7c8e214acd10c6a21d3cca02ab67c503e7c43de014f40ae2eb94e1", "3c8ed9664b4816666ed099980a3f3f667a43a9523a0b8096d0896b0ecbdfe8fe", "75a5a9078bb67360c2e084b4da5ac4c87e74e35edcab19c00906c5b587828fd7", "8b9423fdd1c0bae4bb989baeb5dcf04c950858128e454e7ff1d6c6cf90111cc1", "e2c7a0ec82758b358b1913107f7ff3a085b55a2b359a00607ee14d19844e503a", "d06349d51613bdc5087a758a793d4ebad8293cda64f055e60953e89f59d1d7be", "bd158d6d3b8b3c48e4cfc5bfbcc02836fa00e55e1a1dd105ed6c1d62a9aebfb5"]);
+"""
+
 NODE_SCRIPT = r"""
 const {
     createBakedPlants,
@@ -2399,6 +2419,7 @@ def run_browser():
 
 
 if __name__ == '__main__':
+    run(SHADER_PIN)
     run(NODE_SCRIPT)
     code, out = run_node(TIER_CAPTURE_SCRIPT, {'root': str(ROOT)}, timeout=120)
     print(out, end='')
