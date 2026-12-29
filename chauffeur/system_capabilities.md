@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1251 (2026-12-28).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1252 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1252 (2026-12-29, node, Python and graphics tests, measurements in Chrome on the dev PC with a copy of the owner's house, NOT device-verified): Baked finishes loading on a slow device and stays on, the house viewer uses less memory on Low, Medium and Baked, and a weak graphics chip does a small fixed amount of reflection work.**
+
+- **Memory:** on Low, Medium and Baked the hidden neutral house behind the light layout no longer loads the imported models a second time at full detail; High and Max still do, because the baker uses them as shadow casters. Measured page memory after garbage collection: Low 1.40-1.47 to 0.75 GB, Baked 1.94-1.96 to 1.27 GB. The bake key of that house is unchanged.
+- **Loading Baked:** work is cut into slices as long as the page's own last turn, 20 to 250 ms (`loading_budget.js`). A load fails after 120 s without progress, not after 120 s in all. Decoded layout and model points of the same bake are kept for the next try. With the processor slowed 4 times Baked used to fail; it now appears.
+- **Changes under Baked:** a new material, map or colour on the same shape keeps Baked shown while a new binding is made behind it. A changed shape still puts the whole house on Low until it is rebound. `lighting_details.changed` counts what changed (gone, added, parent, position, material, map, alphaMap, colour).
+- **Panel test on Baked:** starts only when Baked is really shown. After the ten minute load limit it ends as failed with the code `baked-not-shown`. If the house drops to Low during the run the screen says the run does not count.
+- **Reflections:** on a weak chip (VideoCore or V3D in the renderer name, or 4 or fewer processor threads) at most three places are captured after a light change or for a new resting view: the room that holds the camera, then the nearest in view. Every other place shows flat light from the surface itself. On the dev PC with this limit a lamp change settles in about 3.6 s. `?reflections=panel` forces the limit, `?reflections=full` removes it. Other devices capture as before.
+- **Model records:** a record replaced by its fallback after a slow read is read again in the background, an editor edit no longer waits for a hanging model, and a read error leaves the saved panel tests in place.
 
 **v2.499.1251 (2026-12-28, node tests in the types, templates, view, batch, yards, drawer, light, light-files, panel-ends and wall-coverage gates, template bakes; manager look in Chrome on the demo street, High only; NOT device-verified): on High and Medium every neighbour that can take one is a real house, not a plain block.**
 
