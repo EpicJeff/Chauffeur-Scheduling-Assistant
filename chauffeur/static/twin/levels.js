@@ -529,13 +529,14 @@ export function createLevels(view, {visibility, host = view.renderer3.domElement
       arrowPoseDirty = false;
     }
     lastArrowPosition.copy(camera.position);
-    if (!moving && !arrowWorkPending && arrows.some(a => a.needsTest || !a.tested)) {
-      arrowWorkPending = true; requestAnimationFrame(() => {
-        arrowWorkPending = false;
-        // The main draw may run before this callback. Give outstanding tests
-        // their budget in this frame too, instead of skipping alternate frames.
-        if (!events.signal.aborted && arrows.some(a => a.needsTest || !a.tested)) view.render();
-      });
+    // One pass a frame, never an extra draw: a second draw of the same frame sees
+    // a still eye while a person walks. The animation loop queues its next frame
+    // after this callback, so the flag is clear before that frame is drawn.
+    const open = !arrowWorkPending;
+    if (open && (moving || arrows.some(a => a.needsTest || !a.tested))) {
+      arrowWorkPending = true; requestAnimationFrame(() => { arrowWorkPending = false; });
+    }
+    if (open && !moving && arrows.some(a => a.needsTest || !a.tested)) {
       const started = performance.now();
       occluders.length = 0;
       for (const group of Object.values(view.groups?.levels || {})) group.traverseVisible(collectOccluder);

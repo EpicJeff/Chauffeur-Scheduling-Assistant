@@ -1,8 +1,8 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1249 (2026-12-28).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1250 (2026-12-28).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
-**v2.499.1249 (2026-12-28, node and Python tests, slow loads and measurements in Chrome on the dev PC with a copy of the owner's house, NOT device-verified): the house viewer measures itself on the wall panel, a graphics crash in Baked ends on Low, and Baked shows its real light also after a slow load.**
+**v2.499.1250 (2026-12-28, node and Python tests, slow loads and measurements in Chrome on the dev PC with a copy of the owner's house, NOT device-verified): the house viewer measures itself on the wall panel, a graphics crash in Baked ends on Low, and Baked shows its real light also after a slow load.**
 
 Design `docs/design/2026-12-28-twin-panel-fix.md`, piece A1. Less memory and fewer reflections on the panel are piece A2 and not in this version.
 
@@ -11,7 +11,7 @@ Design `docs/design/2026-12-28-twin-panel-fix.md`, piece A1. Less memory and few
 - **Never a mix.** When part of the house does not match the bake, the whole house draws like Low until it fits again, instead of Low walls beside baked ground and models. Baked keeps trying by itself with growing pauses, and the performance meter names what is on Low.
 - **Slow door and window models.** A model that takes over 15 seconds to load now replaces its placeholder when it arrives, on every quality level; before, a plain slab stayed until the page was reloaded and Baked stayed on Low. Models that arrive together give one rebuild of the building. A model record that timed out is asked for up to 5 times.
 - **Time changes.** Light and exposure change together. A big jump shows Low for at most 10 seconds while the baked light is made. A late model or a time change no longer builds a second copy of the house.
-- **Moon on Low and Baked.** One sharp moon that clouds dim and hide, instead of a black disc or a blocky second moon behind it. Costs one more 256-pixel sky cube (3 MiB).
+- **Moon on Low and Baked.** One sharp moon that clouds dim and hide, instead of a black disc or a blocky second moon behind it. Costs one more 256-pixel sky cube (3 MiB). In daylight and dawn the moon on High changes too: its dark side shows the sky instead of a brown shadow, and it is brighter. At night High looks as before.
 - **Less work per frame, on every level.** Walking through a room no longer tests the arrows against every triangle, and a Home Assistant light change no longer recalculates paving.
 - **Measured** on the owner's house copy, dev PC, Low: a walking frame in the kitchen 170 to 18 ms, a light change about 200 to 10 ms. Five slow loads in a row (12 MB/s, 120 ms) ended fully baked in 34 to 42 seconds.
 - **Known limits.** Speed on the Raspberry Pi panel is not measured yet; the panel test is there for that. On the PC the first daylight after a jump from night still gave one frame of 5.8 seconds.

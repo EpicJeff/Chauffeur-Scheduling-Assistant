@@ -57,6 +57,10 @@ await test('multiple arrows wait for rest and use a two ms frame budget',async()
   T.Raycaster.prototype.set=function(origin,direction){directions.push(direction.clone());return original.call(this,origin,direction);};
   for(let i=0;i<20;i++){v.camera.position.z+=.001;tick();v.levels.draw();}
   assert.equal(directions.length,0,'walking never casts');
+  const render=v.render;let extra=0;v.render=(...a)=>{extra++;return render?.apply(v,a);};
+  for(let i=0;i<20;i++){tick();v.camera.position.z+=.001;v.levels.draw();v.levels.draw();}
+  assert.equal(directions.length,0,'a second draw of a walking frame never casts');
+  assert.equal(extra,0,'arrow tests never ask for another draw');v.render=render;
   const nearest=arrows.slice().sort((a,b)=>a.position.distanceToSquared(v.camera.position)-b.position.distanceToSquared(v.camera.position))[0];
   tick();v.levels.draw();assert.equal(directions.length,arrows.length,'cheap tests fill the same frame budget');
   assert.ok(directions[0].distanceTo(nearest.position.clone().sub(v.camera.position).normalize())<1e-10);
