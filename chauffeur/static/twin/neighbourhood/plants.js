@@ -260,20 +260,10 @@ export function woodAtlas({bake=defaultBake,pack=packAtlas,surfaceScale=.5,wait=
 // One additional linear surface sampler; no alpha,
 // depth, lightmap or instance-data samplers; matrices/tiles/colours are buffers.
 export const WOOD_TEXTURE_UNITS=8;
-export function createWoodLight(){
-  return Object.fromEntries(['SunDir','SunRgb','FillTop','FillSide','FillBottom'].map(k=>[
-    'bakedPlant'+k,{value:new THREE.Vector3(...(k==='SunDir'?[0,1,0]:[0,0,0]))}]));
-}
-export function setWoodLight(uniforms,look){
-  for(const [key,rgb] of [['SunDir',look?.sun?.direction||[0,1,0]],['SunRgb',look?.sun?.rgb],
-    ['FillTop',look?.fill?.top],['FillSide',look?.fill?.side],['FillBottom',look?.fill?.bottom]]){
-    uniforms['bakedPlant'+key].value.set(rgb?.[0]||0,rgb?.[1]||0,rgb?.[2]||0);
-  }
-}
 // Autumn hue on the shared 0 gold, .5 orange, 1 deep red scale. A wood is mostly
 // gold and rust with the odd red crown; aspens stay gold.
 export const woodAutumnHue=(look,seed)=>WOOD_LOOKS[look].id==='aspen'?seed*.12:seed<.92?seed*.45:.6+(seed-.92)*3;
-export function woodMesh(plants,atlas,lightUniforms=createWoodLight()){
+export function woodMesh(plants,atlas){
   // Preserve the old whole-card stage cull, now using each baked silhouette's
   // actual aspect instead of a fixed 24-foot crown. Never squash a rim tree.
   const selected=Array.from({length:plants.count},(_,i)=>i).filter(i=>
@@ -289,11 +279,10 @@ export function woodMesh(plants,atlas,lightUniforms=createWoodLight()){
   Object.assign(material.userData,{seasonFoliage:'card',seasonCardAtlas:2,woodAtlas:true,plantWind:'card'});
   material.defines={PLANT_CARD_INSTANCING:1,WOOD_TREE_ATLAS:1,WOOD_PLANT_LIGHT:1};
   if(atlas.surfaceTexture)material.defines.USE_PLANT_SURFACE_MAP=1;
-  const programKey=`wood-plant-light-1:${!!atlas.surfaceTexture}`;
+  const programKey=`wood-plant-light-2:${!!atlas.surfaceTexture}`;
   material.customProgramCacheKey=()=>programKey;
   // Environment bindings wrap this callback without replacing it.
   material.onBeforeCompile=shader=>{
-    Object.assign(shader.uniforms,lightUniforms);
     if(atlas.surfaceTexture)shader.uniforms.plantSurfaceMap={value:atlas.surfaceTexture};
   };
   const mesh=new THREE.InstancedMesh(geo,material,plants.count);mesh.name='neighbourhood-woods';mesh.castShadow=false;mesh.receiveShadow=true;

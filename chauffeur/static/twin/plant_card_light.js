@@ -333,17 +333,54 @@ export function patchWoodCardLight(shader) {
     shader.fragmentShader = shader.fragmentShader.replace('varying vec3 vPlantSunShade;', '')
         .replace('const float PLANT_CARD_LEAF_SUN = 0.55;\nconst float PLANT_CARD_BARE_SUN = 0.8;', '')
         .replace('  directLight.color *= seasonCardBare ? PLANT_CARD_BARE_SUN : PLANT_CARD_LEAF_SUN;', '')
-        .replace('IncidentLight directLight;', 'float woodSunVisibility = 0.0;\nIncidentLight directLight;');
+        .replace(/uniform vec3 bakedPlant(?:SunDir|SunRgb|FillTop|FillSide|FillBottom);\n/g, '')
+        .replaceAll('bakedPlantSunDir', 'woodSunDirection')
+        .replaceAll('bakedPlantSunRgb', 'woodSunRgb')
+        // Keep standard direct lamp shading, but omit both unused indirect paths
+        // (including their environment lookups at the flat card normal).
+        .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
+#undef RE_IndirectDiffuse
+#undef RE_IndirectSpecular`)
+        .replace('void main() {', `
+// r187 expects a view-space normal. IBL already includes PI and intensity;
+// divide the combined irradiance once, just as the diffuse BRDF does.
+vec3 woodFill(vec3 n) {
+  vec3 woodIrradiance = ambientLightColor;
+  #if ( NUM_HEMI_LIGHTS > 0 )
+    #pragma unroll_loop_start
+    for ( int i = 0; i < NUM_HEMI_LIGHTS; i ++ ) {
+      woodIrradiance += getHemisphereLightIrradiance( hemisphereLights[ i ], n );
+    }
+    #pragma unroll_loop_end
+  #endif
+  #if defined( USE_ENVMAP ) && defined( ENVMAP_TYPE_PMREM )
+    woodIrradiance += getIBLIrradiance( n );
+  #endif
+  return woodIrradiance / PI;
+}
+void main() {`)
+        .replace('IncidentLight directLight;', `vec3 woodSunDirection = vec3(0.0, 1.0, 0.0);
+vec3 woodSunRgb = vec3(0.0);
+float woodSunBrightness = 0.0;
+IncidentLight directLight;`);
     const begin = shader.fragmentShader.indexOf('getDirectionalLightInfo( directionalLight, directLight );');
     const call = 'RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );';
     const at = shader.fragmentShader.indexOf(call, begin);
     if (begin < 0 || at < 0) throw new Error('Woods missing directional lighting anchor');
     shader.fragmentShader = shader.fragmentShader.slice(0, at) + `
-    if (dot(directLight.direction, mat3(viewMatrix) * bakedPlantSunDir) > 0.9999) {
-      float woodClearSun = max(max(directionalLight.color.r, directionalLight.color.g), directionalLight.color.b);
-      woodSunVisibility = woodClearSun > 0.00001
-        ? clamp(max(max(directLight.color.r, directLight.color.g), directLight.color.b) / woodClearSun, 0.0, 1.0) : 0.0;
-      directLight.color = vec3(0.0);
+    // Cloud attenuation and the standard shadow lookup have already run.
+    {
+    float woodBrightness = max(max(directLight.color.r, directLight.color.g), directLight.color.b);
+    float woodDirectionLengthSq = dot(directLight.direction, directLight.direction);
+    if (woodBrightness > woodSunBrightness && woodDirectionLengthSq > 0.000001) {
+      vec3 woodDirection = transformDirectionByInverseViewMatrix( directLight.direction, viewMatrix );
+      if (woodDirection.y > 0.0) {
+        woodSunBrightness = woodBrightness;
+        woodSunRgb = directLight.color / PI;
+        woodSunDirection = woodDirection;
+      }
+    }
+    directLight.color = vec3(0.0);
     }
     ` + shader.fragmentShader.slice(at);
     const surfaceStart = shader.fragmentShader.indexOf('    vec4 bpSurf;');
@@ -360,7 +397,17 @@ export function patchWoodCardLight(shader) {
     const shadeEnd = shader.fragmentShader.indexOf('\n\n  float bpNdotL', shadeStart);
     const S = WOOD_STAND_SHADE;
     shader.fragmentShader = shader.fragmentShader.slice(0, shadeStart) + `
-  float bpExtSun = woodSunVisibility * (1.0 - vWoodTile.w * ${S.strength.toFixed(4)} * (1.0 - smoothstep(${S.low.toFixed(4)}, ${S.high.toFixed(4)}, vPlantUvY)));` + shader.fragmentShader.slice(shadeEnd);
+  float bpExtSun = (1.0 - vWoodTile.w * ${S.strength.toFixed(4)} * (1.0 - smoothstep(${S.low.toFixed(4)}, ${S.high.toFixed(4)}, vPlantUvY)));` + shader.fragmentShader.slice(shadeEnd);
+    const fillStart = shader.fragmentShader.indexOf('  vec3 bpRawFill =');
+    const fillEnd = shader.fragmentShader.indexOf('  float bpFillOpen =', fillStart);
+    shader.fragmentShader = shader.fragmentShader.slice(0, fillStart) +
+        '  vec3 bpRawFill = woodFill(normalize(mat3(viewMatrix) * bpNormal));\n' + shader.fragmentShader.slice(fillEnd);
+    const sheenStart = shader.fragmentShader.indexOf('  vec3 bpRefl =');
+    const sheenEnd = shader.fragmentShader.indexOf('  vec3 bpSheenSky =', sheenStart);
+    shader.fragmentShader = shader.fragmentShader.slice(0, sheenStart) +
+        '  vec3 bpSkyRefl = bpRawFill;\n' + shader.fragmentShader.slice(sheenEnd);
+    shader.fragmentShader = shader.fragmentShader.replace('vec3 bpHalf = normalize(bpSunDir + bpToCam);',
+        'vec3 bpHalf = bpSunDir + bpToCam;\n  bpHalf *= inversesqrt(max(dot(bpHalf, bpHalf), 0.000001));');
     shader.fragmentShader = shader.fragmentShader.replace(' + bpSheen;',
         ' + bpSheen + reflectedLight.directDiffuse + reflectedLight.directSpecular + totalEmissiveRadiance;');
 }

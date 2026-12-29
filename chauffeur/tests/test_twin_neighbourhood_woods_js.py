@@ -68,17 +68,6 @@ await test('surface ownership released after success, pack error and cancellatio
   lease.release();
  }
 });
-await test('light feed writes only on calls and preserves shared uniform objects',()=>{
- const u=p.createWoodLight(),before=Object.values(u).map(x=>x.value);let writes=0;
- for(const value of before){const set=value.set.bind(value);value.set=(...args)=>{writes++;return set(...args);};}
- assert.equal(writes,0);
- const look={sun:{direction:[.3,.4,.5],rgb:[2,3,4]},fill:{top:[.1,.2,.3],side:[.4,.5,.6],bottom:[.7,.8,.9]}};
- p.setWoodLight(u,look);assert.equal(writes,5);
- assert.deepEqual(u.bakedPlantSunRgb.value.toArray(),look.sun.rgb);
- assert.deepEqual(u.bakedPlantFillBottom.value.toArray(),look.fill.bottom);
- assert.deepEqual(Object.values(u).map(x=>x.value),before);assert.equal(writes,5);
- p.setWoodLight(u,null);assert.equal(writes,10);assert.deepEqual(u.bakedPlantSunRgb.value.toArray(),[0,0,0]);
-});
 await test('linear surface packing matches flipped colour tiles at both scales',()=>{
  for(const scale of [1,.5]){
   const width=512,height=512,bytes=new Uint8Array(width*height*4);
@@ -95,14 +84,57 @@ await test('linear surface packing matches flipped colour tiles at both scales',
   tex.dispose();
  }
 });
-await test('woods light uses live visibility, lamps and haze with no extra attributes',async()=>{
+await test('woods light uses live fill at the leaf normal, shaded sun, lamps and haze',async()=>{
  const plants=p.woodPlacements(data,height),atlas={texture:new THREE.Texture(),aspects:p.WOOD_LOOKS.map(()=>.7),layout:p.woodAtlasLayout()};
  const mesh=p.woodMesh(plants,atlas),surface=p.woodMesh(plants,{...atlas,surfaceTexture:new THREE.DataTexture(new Uint8Array(4),1,1)});
  assert.notEqual(mesh.material.customProgramCacheKey(),surface.material.customProgramCacheKey());
  const scene=new THREE.Scene();scene.add(surface);const {installSeasons}=await import(file('sky/seasons.js'));installSeasons(scene).prepare();
  const shader={...THREE.ShaderLib.standard,uniforms:{}};surface.material.onBeforeCompile(shader);
  assert.match(shader.fragmentShader,/textureLod\(plantSurfaceMap/);assert.match(shader.fragmentShader,/bpSurf.rgb \/ bpSurf.a/);
- assert.match(shader.fragmentShader,/woodSunVisibility/);assert.match(shader.fragmentShader,/directLight.color = vec3\(0.0\)/);
+ assert.doesNotMatch(shader.fragmentShader,/bakedPlant(?:Fill|Sun)|woodSunVisibility/);
+ assert.ok(!Object.keys(shader.uniforms).some(k=>/^bakedPlant(?:Fill|Sun)/.test(k)));
+ assert.match(shader.fragmentShader,/vec3 woodFill\(vec3 n\)/);
+ assert.match(shader.fragmentShader,/woodIrradiance = ambientLightColor/);
+ assert.match(shader.fragmentShader,/getHemisphereLightIrradiance\( hemisphereLights\[ i \], n \)/);
+ assert.match(shader.fragmentShader,/getIBLIrradiance\( n \)/);
+ assert.match(shader.fragmentShader,/return woodIrradiance \/ PI;/);
+ assert.match(shader.fragmentShader,/bpRawFill = woodFill\(normalize\(mat3\(viewMatrix\) \* bpNormal\)\)/);
+ assert.match(shader.fragmentShader,/bpFill = bpRawFill \* bpFillOpen/);
+ assert.match(shader.fragmentShader,/bpSkyRefl = bpRawFill;/);
+ assert.match(shader.fragmentShader,/woodSunRgb = directLight.color \/ PI/);
+ assert.match(shader.fragmentShader,/transformDirectionByInverseViewMatrix\( directLight.direction, viewMatrix \)/);
+ assert.match(shader.fragmentShader,/woodDirectionLengthSq > 0.000001/);
+ assert.match(shader.fragmentShader,/woodDirection.y > 0.0/);
+ assert.match(shader.fragmentShader,/woodBrightness > woodSunBrightness/);
+ // Execute the captured GLSL selection block with THREE vectors/colours. Only
+ // GLSL declarations and vector division are adapted; the guards and order are
+ // the actual assembled shader, so zero/off/below-horizon lights are exercised.
+ const captureStart=shader.fragmentShader.indexOf('float woodBrightness ='),zeroLine='directLight.color = vec3(0.0);';
+ const captureEnd=shader.fragmentShader.indexOf(zeroLine,captureStart)+zeroLine.length;
+ const selection=shader.fragmentShader.slice(captureStart,captureEnd)
+  .replace(/\b(?:float|vec3) (\w+) =/g,'let $1 =')
+  .replace('directLight.color / PI','directLight.color.clone().multiplyScalar(1 / PI)');
+ const choose=Function('THREE','lights','viewMatrix',`
+  const PI=Math.PI,max=Math.max,dot=(a,b)=>a.dot(b),vec3=v=>new THREE.Color(v,v,v);
+  const transformDirectionByInverseViewMatrix=(v,m)=>v.clone().transformDirection(m.clone().invert());
+  let woodSunBrightness=0,woodSunDirection=new THREE.Vector3(0,1,0),woodSunRgb=vec3(0);
+  for(const directLight of lights){${selection}}
+  return {rgb:woodSunRgb.toArray(),direction:woodSunDirection.toArray()};`);
+ const light=(rgb,dir)=>({color:new THREE.Color(...rgb),direction:new THREE.Vector3(...dir)});
+ for(const lights of [[],[light([0,0,0],[0,1,0])],[light([7,6,5],[0,0,0])],[light([7,6,5],[0,-1,0])]]){
+  const chosen=choose(THREE,lights,new THREE.Matrix4());assert.deepEqual(chosen.rgb,[0,0,0]);assert.ok(chosen.direction.every(Number.isFinite));
+  for(const l of lights)assert.deepEqual(l.color.toArray(),[0,0,0]);
+ }
+ const viewMatrix=new THREE.Matrix4().makeRotationZ(.8),worldDir=new THREE.Vector3(.3,.9,.1).normalize();
+ const lights=[light([.2,.4,.3],[0,1,0]),light([1,2,3],worldDir.clone().transformDirection(viewMatrix).toArray()),light([.1,.1,.1],[0,1,0])];
+ const chosenSun=choose(THREE,lights,viewMatrix);assert.deepEqual(chosenSun.rgb,[1,2,3].map(v=>v/Math.PI));
+ assert.ok(chosenSun.direction.every((v,i)=>Math.abs(v-worldDir.toArray()[i])<1e-10));for(const l of lights)assert.deepEqual(l.color.toArray(),[0,0,0]);
+ const start=shader.fragmentShader.indexOf('getDirectionalLightInfo( directionalLight, directLight );');
+ const shadow=shader.fragmentShader.indexOf('getShadow(',start),capture=shader.fragmentShader.indexOf('woodSunRgb = directLight.color / PI',start);
+ const zero=shader.fragmentShader.indexOf('directLight.color = vec3(0.0)',capture),direct=shader.fragmentShader.indexOf('RE_Direct(',zero);
+ assert.ok(start<shadow&&shadow<capture&&capture<zero&&zero<direct,'capture after shadow, then suppress standard directional light');
+ assert.match(shader.fragmentShader,/float bpExtSun = \(1.0 - vWoodTile.w/);
+ assert.doesNotMatch(shader.fragmentShader,/normalize\(bpSunDir \+ bpToCam\)/,'zero half vector must be guarded');
  assert.match(shader.fragmentShader,/reflectedLight.directDiffuse/);assert.match(shader.fragmentShader,/#include <fog_fragment>/);
  assert.doesNotMatch(shader.fragmentShader,/directLight.color \*= seasonCardBare/);
  // 14 buffer locations plus the standard shader's default colour attribute.
@@ -223,23 +255,38 @@ const {installSeasons}=await import(file('static/twin/sky/seasons.js'));
 const {installPlantWind}=await import(file('static/twin/sky/wind.js'));
 const {installWeatherSurface}=await import(file('static/twin/sky/weather_surface.js'));
 const {TIERS}=await import(file('static/twin/twin_tiers.js'));
-await test('real r187 heaviest woods programs count all sampler units on every tier',()=>{
- for(const tier of ['low','medium','high','max'])for(const caster of ['point','spot']){
-  const scene=new THREE.Scene(),renderer=new Renderer();renderer.shadowMap.enabled=tier!=='low';renderer.shadowMap.type=THREE.PCFShadowMap;
-  scene.environment=new THREE.Texture();
+await test('real r187 woods census covers surface, environment, shadows and hemisphere on every tier',()=>{
+ let variants=0,maxUnits=0,maxSlots=0;
+ for(const tier of ['low','medium','high','max'])for(const caster of ['point','spot'])
+ for(const surface of [false,true])for(const environment of [false,true])for(const shadows of [false,true])for(const hemisphere of [false,true])for(const directional of [false,true]){
+  const scene=new THREE.Scene(),renderer=new Renderer();renderer.shadowMap.enabled=shadows;renderer.shadowMap.type=THREE.PCFShadowMap;renderer.toneMapping=THREE.NoToneMapping;
+  if(environment){scene.environment=new THREE.CubeTexture();scene.environment.isPMREMTexture=true;scene.environment.mipmaps=[{width:256,height:256}];}
   const height=Object.assign(()=>0,{rect:[-10,-10,10,10]}),data={radius_ft:450,cover:[],roads:[],houses:[]};
-  const mesh=woods.woodMesh(woods.woodPlacements(data,height,{},[[200,0,32,.3]]),{texture:new THREE.Texture(),surfaceTexture:new THREE.DataTexture(new Uint8Array(4),1,1),layout:woods.woodAtlasLayout(),aspects:woods.WOOD_LOOKS.map(()=>.7)});scene.add(mesh);
+  const mesh=woods.woodMesh(woods.woodPlacements(data,height,{},[[200,0,32,.3]]),{texture:new THREE.Texture(),...(surface?{surfaceTexture:new THREE.DataTexture(new Uint8Array(4),1,1)}:{}),layout:woods.woodAtlasLayout(),aspects:woods.WOOD_LOOKS.map(()=>.7)});scene.add(mesh);
   installStageHaze(scene,{}).prepare();installCloudShadow(scene,{uniforms:createCloudUniforms()}).prepare();installWeatherSurface(scene).prepare();installPlantWind(scene,{tier}).prepare();installSeasons(scene).prepare();
-  const lights=makeLights(),q=TIERS[tier].realLights;lights.directional=[{},{}];lights.directionalShadowMap=tier==='low'?[]:[{}];lights.hemi=[{}];lights.point=Array(q.point).fill({});lights.spot=Array(q.spot).fill({});lights.rectArea=Array(q.area).fill({});lights[caster+'ShadowMap']=Array(q.shadows).fill({});
+  const lights=makeLights(),q=TIERS[tier].realLights;lights.directional=directional?[{},{}]:[];lights.directionalShadowMap=shadows&&directional?[{}]:[];lights.hemi=hemisphere?[{},{}]:[];lights.point=Array(q.point).fill({});lights.spot=Array(q.spot).fill({});lights.rectArea=Array(q.area).fill({});lights[caster+'ShadowMap']=shadows?Array(q.shadows).fill({}):[];
   const source=programSource(renderer,programs(renderer),scene,mesh,lights),budget=uniformBudget(source[2]);
   const units=budget.samplers.reduce((n,s)=>n+Number(s.match(/\[\s*(\d+)\s*\]/)?.[1]||1),0);
-  console.log('WOOD_SAMPLERS',tier,caster,units,JSON.stringify(budget.samplers));assert.ok(units<=16);assert.ok(units<=woods.WOOD_TEXTURE_UNITS);
+  variants++;maxUnits=Math.max(maxUnits,units);assert.ok(units<=8);assert.ok(units<=woods.WOOD_TEXTURE_UNITS);
   // The GPU refuses to link past 16 vertex attributes, and an unbalanced brace
   // never compiles; neither shows in a sampler count.
   let slots=0;for(const m of preprocess(source[1]).matchAll(/^\s*(?:attribute|in)\s+(?:highp\s+|mediump\s+)?(\w+)\s+([^;]+);/gm))slots+=m[2].split(',').length*({mat4:4,mat3:3}[m[1]]||1);
-  console.log('WOOD_ATTRIBUTES',tier,caster,slots);assert.equal(slots,15,'vertex attributes including default colour');
+  maxSlots=Math.max(maxSlots,slots);assert.equal(slots,15,'vertex attributes including default colour');assert.ok(slots<=16);
   for(const s of [1,2]){const text=preprocess(source[s]);assert.equal(text.split('{').length,text.split('}').length,'braces balance in stage '+s);}
-  assert.match(preprocess(source[2]),/weatherS\*=\.12\+\.78\*smoothstep/,'wood define reaches snow clumps');
+  const fragment=preprocess(source[2]),body=fragment.slice(fragment.indexOf('void main()'));
+  assert.doesNotMatch(fragment,/bakedPlant(?:Fill|Sun)|woodSunVisibility/);
+  assert.equal((fragment.match(/getIBLIrradiance\( n \)/g)||[]).length,environment?1:0,'one live environment lookup');
+  assert.equal((fragment.match(/getHemisphereLightIrradiance\( hemisphereLights\[/g)||[]).length,hemisphere?2:0,'all live hemispheres at the leaf normal');
+  assert.doesNotMatch(body,/getIBLIrradiance\( geometryNormal \)|getIBLRadiance\(|RE_Indirect(?:Diffuse|Specular)\s*\(|RE_Indirect(?:Diffuse|Specular)_Physical\s*\(/,'standard indirect paths are skipped');
+  if(directional){
+   const start=body.indexOf('getDirectionalLightInfo('),cloud=body.indexOf('directLight.color *= cloudShadowForLight',start),shadow=body.indexOf('getShadow(',start),capture=body.indexOf('woodSunRgb = directLight.color /',start),zero=body.indexOf('directLight.color = vec3(0.0)',capture);
+   assert.ok(start<cloud&&cloud<capture&&capture<zero,'unshadowed sun consumes cloud once');
+   if(shadows)assert.ok(cloud<shadow&&shadow<capture,'sun consumes shadow before capture');
+  }else{
+   assert.doesNotMatch(body,/woodSunRgb = directLight.color/);
+   assert.match(body,/woodSunRgb = vec3\(0.0\)/,'no sun lights defaults to zero');
+  }
+  assert.match(fragment,/weatherS\*=\.12\+\.78\*smoothstep/,'wood define reaches snow clumps');
   const ordinary=new THREE.Mesh(new THREE.PlaneGeometry(),new THREE.MeshStandardMaterial({map:new THREE.Texture()}));
   ordinary.material.userData.seasonFoliage='card';ordinary.material.userData.seasonCardAtlas=2;ordinary.material.defines={PLANT_CARD_INSTANCING:1};scene.add(ordinary);
   installWeatherSurface(scene).prepare();
@@ -249,6 +296,7 @@ await test('real r187 heaviest woods programs count all sampler units on every t
   assert.match(source[1],/woodTile/);assert.match(source[2],/atlasUv/);assert.equal(mesh.geometry.groups.length,0);
   mesh.geometry.dispose();mesh.material.dispose();
  }
+ console.log('WOOD_CENSUS',variants,'MAX_TEXTURE_UNITS',maxUnits,'MAX_ATTRIBUTES',maxSlots,'ENV_LOOKUPS',1);
 });finish();
 """
 

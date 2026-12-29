@@ -104,23 +104,27 @@ for(const mode of ['normal','slow light','failed light','slow kit','late woods',
 
 
 
-await check('woods light feed handle retains uniforms across frame updates',async()=>{
- const v=mount(fixture(),{tier:'low'});
+await check('woods use live scene lighting without a separate feed on high, low and baked',async()=>{
+ for(const tier of ['high','low','baked']){
+ const v=mount(fixture(),{tier});
  try{
   await v.ready;await waitWoods(v);
   const cards=v.group.getObjectByName('neighbourhood-woods');
   const {installSeasons}=await import(pathToFileURL(input.root+'/static/twin/sky/seasons.js').href);
   const seasons=installSeasons(scene);seasons.prepare();
   const shader={...THREE.ShaderLib.standard,uniforms:{}};cards.material.onBeforeCompile(shader);
-  let writes=0;for(const key of ['SunDir','SunRgb','FillTop','FillSide','FillBottom']){
-   const value=shader.uniforms['bakedPlant'+key].value,set=value.set.bind(value);
-   value.set=(...args)=>{writes++;return set(...args);};
-  }
-  v.setPlantLight({sun:{direction:[0,1,0],rgb:[1,2,3]},fill:{top:[.1,.2,.3],side:[.4,.5,.6],bottom:[.7,.8,.9]}});
-  assert.equal(writes,5);assert.deepEqual(shader.uniforms.bakedPlantSunRgb.value.toArray(),[1,2,3]);
+  assert.equal(v.setPlantLight,undefined);
+  assert.ok(!Object.keys(shader.uniforms).some(k=>/^bakedPlant(?:Fill|Sun)/.test(k)));
+  assert.doesNotMatch(shader.fragmentShader,/bakedPlant(?:Fill|Sun)|woodSunVisibility/);
+  assert.match(shader.fragmentShader,/woodFill\(normalize\(mat3\(viewMatrix\) \* bpNormal\)\)/);
+  assert.match(shader.fragmentShader,/woodSunRgb = directLight.color \/ PI/);
+  assert.match(shader.fragmentShader,/reflectedLight.directDiffuse/);
+  assert.match(shader.fragmentShader,/#include <fog_fragment>/);
   const camera=new THREE.PerspectiveCamera();for(let i=0;i<5;i++)v.update(camera);
-  assert.equal(writes,5,'frame updates never write plant lighting uniforms');seasons.dispose();
+  assert.equal(v.group.children.filter(o=>o.name==='neighbourhood-woods').length,1);
+  assert.equal(cards.geometry.groups.length,0);assert.ok(cards.userData.textureUnits<=8);seasons.dispose();
  }finally{v.dispose();}
+ }
 });
 await check('settled newest refresh ignores older hanging fetch',async()=>{
  let count=0,release;const gate=new Promise(r=>release=r),d=fixture();
