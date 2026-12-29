@@ -482,7 +482,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
             const trees=tag(woodMesh(plants,atlas));trees.receiveShadow=true;
             const oldWoods=group.children.filter(o=>o.name==='neighbourhood-woods'||o.userData.woodNear);
             release(oldWoods);for(const old of oldWoods)old.removeFromParent();
-            group.add(trees);woodsStale=false;group.updateMatrixWorld(true);measured.woodsBakeMs=atlas.bakeMs;measured.woodsPlants=plants.count;
+            group.add(trees);woodsStale=false;group.updateMatrixWorld(true);measured.woodsBakeMs=atlas.bakeMs;measured.woodsSurfaceError=atlas.surfacePackError||atlas.surfaceBakeError?.find(Boolean)||null;measured.woodsPlants=plants.count;
             const nearTrees=mountNearTrees(trees,{tier,rect:opts.lotRect,tag,buildModel:buildNearTree,
               wait:()=>later(()=>isGestureActive()||isPaused(),()=>!stopped&&trees.parent===group),
               canBuild:()=>!isGestureActive()&&!isPaused(),

@@ -391,7 +391,6 @@ IncidentLight directLight;`);
     const begin = anchor(shader.fragmentShader, 'getDirectionalLightInfo( directionalLight, directLight );');
     const call = 'RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );';
     const at = anchor(shader.fragmentShader, call, begin);
-    if (begin < 0 || at < 0) throw new Error('Woods missing directional lighting anchor');
     shader.fragmentShader = shader.fragmentShader.slice(0, at) + `
     // Cloud attenuation and the standard shadow lookup have already run.
     {

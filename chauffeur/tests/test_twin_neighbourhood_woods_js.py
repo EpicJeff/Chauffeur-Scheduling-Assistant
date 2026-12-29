@@ -272,9 +272,10 @@ await test('filtered snow preserves measured noise mean over world normals',asyn
 });
 await test('surface packing yields through owner gates, cancellation and failure keep ownership',async()=>{
  const prior=globalThis.document;globalThis.document={createElement:()=>({getContext:()=>({drawImage(){}})})};
- try{for(const mode of ['success','cancel','broken']){
+ try{for(const mode of ['success','cancel','broken','lost']){
   let waits=0,lease;
-  lease=p.woodAtlas({wait:async()=>{waits++;if(mode==='cancel'&&waits===11)lease.release();},bake:async()=>{
+  lease=p.woodAtlas({wait:async()=>{waits++;if(mode==='cancel'&&waits===11)lease.release();},bake:async(look,owner)=>{
+   if(mode==='lost')owner.renderer={getContext:()=>({isContextLost:()=>true}),dispose(){},forceContextLoss(){}};
    const texture=new THREE.Texture({}),material=new THREE.MeshStandardMaterial();material.userData.seasonCardAtlas=2;
    const source={width:512,height:512,data:new Uint8Array(512*512*4)};
    if(mode==='broken')Object.defineProperty(source,'data',{get(){throw Error('test surface unavailable');}});
@@ -320,9 +321,15 @@ await test('real r187 woods census covers surface, environment, shadows and hemi
   for(const s of [1,2]){const text=preprocess(source[s]);assert.equal(text.split('{').length,text.split('}').length,'braces balance in stage '+s);}
   const fragment=preprocess(source[2]),body=fragment.slice(fragment.indexOf('void main()'));
   const lanes=[0,0,0,0,0];
-  for(const m of fragment.matchAll(/^\s*(?:varying|in)\s+(?:(?:highp|mediump|lowp)\s+)?(float|vec[234])\s+(\w+)(?:\[\s*(\d+)\s*\])?\s*;/gm)){
-   lanes[m[1]==='float'?1:Number(m[1].slice(3))]+=Number(m[3]||1);
+  const seen=new Set();
+  // A declaration may follow a uniform on the same line. The harness sets one
+  // clipping plane; the live woods have none, so its varying does not count.
+  for(const m of fragment.matchAll(/(?:^|;)\s*(?:varying|in)\s+(?:(?:highp|mediump|lowp)\s+)?(float|vec[234])\s+([^;(){}]+)(?=;)/gm))for(const part of m[2].split(',')){
+   const [,name,count]=part.trim().match(/^(\w+)(?:\s*\[\s*(\d+)\s*\])?$/);if(name==='vClipPosition')continue;
+   assert.ok(!seen.has(name));seen.add(name);lanes[m[1]==='float'?1:Number(m[1].slice(3))]+=Number(count||1);
   }
+  for(const name of ['vWoodTile','vPlantCardNormal','vSeasonLeaf','vMapUv'])assert.ok(seen.has(name),'census sees '+name);
+  assert.equal((fragment.match(/\b(?:varying|in)\s+(?:(?:highp|mediump|lowp)\s+)?(?:float|vec[234])\s+\w+(?:\s*\[\s*\d+\s*\])?\s*;/g)||[]).filter(d=>!/vClipPosition/.test(d)).length,seen.size,'no varying missed');
   const rows=lanes[4]+lanes[3]+Math.ceil(lanes[2]/2)+Math.ceil(Math.max(0,lanes[1]-lanes[3]-(lanes[2]%2)*2)/4);
   maxVaryingRows=Math.max(maxVaryingRows,rows);assert.ok(rows<=15,'packed varying rows '+rows);
   assert.doesNotMatch(fragment,/bakedPlant(?:Fill|Sun)|woodSunVisibility/);

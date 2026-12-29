@@ -1615,6 +1615,12 @@ await check('near woods mount after cards, keep house counts separate, and dispo
  await next.userData.woodNearTrees.ready;v.dispose();assert.equal(next.userData.woodNearTrees.meshes.length,0);assert.equal(v.group.children.length,0);
 });
 
+await check('woods surface failure reason reaches the metrics',async()=>{
+ for(const [extra,want] of [[{},null],[{surfacePackError:'pack reason'},'pack reason'],[{surfaceBakeError:[null,'bake reason']},'bake reason']]){
+  const v=mount(fixture(),{buildNearTree:async()=>{throw Error('unused');},acquireWoods:()=>({ready:Promise.resolve({...testAtlas,...extra}),release(){}})});
+  try{await v.ready;for(let i=0;i<500&&v.metrics.woodsSurfaceError===undefined;i++)await new Promise(r=>setTimeout(r,10));assert.equal(v.metrics.woodsSurfaceError,want);}finally{v.dispose();}
+ }
+});
 await check('disposing synchronously as cards arrive cancels their near builder before it allocates',async()=>{
  let builds=0,geos=0,mats=0,releases=0;
  const v=mount(fixture(),{buildNearTree:async()=>{builds++;throw Error('disposed view built a tree');},

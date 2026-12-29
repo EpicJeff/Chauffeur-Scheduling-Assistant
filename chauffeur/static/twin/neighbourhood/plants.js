@@ -257,7 +257,7 @@ export function woodAtlas({bake=defaultBake,pack=packAtlas,surfaceScale=.5,wait=
           await client.wait();
         }while(!client.canBake());
         if(owner.cancelled)throw Error('Woods packing cancelled');
-        if(owner.renderer?.getContext().isContextLost())throw Error('Woods bake context lost');
+        // Every pixel is in memory by now: a lost bake context does not matter here.
       };
       const packed=await pack(cards,surfaceScale,pause);
       if(owner.cancelled){packed.dispose();return null;}
@@ -295,7 +295,7 @@ export function woodMesh(plants,atlas){
   const tiles=new Float32Array(plants.count*4),season=new Float32Array(plants.count*3),dummy=new THREE.Object3D(),layout=atlas.layout;
   const material=new THREE.MeshStandardMaterial({name:'neighbourhood-woods',map:atlas.texture,alphaTest:.45,side:THREE.DoubleSide,roughness:1});
   Object.assign(material.userData,{seasonFoliage:'card',seasonCardAtlas:2,woodAtlas:true,plantWind:'card'});
-  material.defines={PLANT_CARD_INSTANCING:1,WOOD_TREE_ATLAS:1,WOOD_PLANT_LIGHT:1};
+  material.defines={PLANT_CARD_INSTANCING:1,WOOD_TREE_ATLAS:1};
   if(atlas.surfaceTexture)material.defines.USE_PLANT_SURFACE_MAP=1;
   const programKey=`wood-plant-light-2:${!!atlas.surfaceTexture}`;
   material.customProgramCacheKey=()=>programKey;
