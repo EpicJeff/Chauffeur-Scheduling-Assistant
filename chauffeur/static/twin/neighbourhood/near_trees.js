@@ -14,10 +14,11 @@ export const NEAR_SHRUB_TRIANGLES=3000;
 export const NEAR_SHRUB_SHADE=Object.freeze({leaves:1,branches:.75});
 export const NEAR_SHRUB_LOOKS=2;
 export const NEAR_TREE_TRIANGLES=150000;
-// These models cast no shadows, so a crown never shades itself and renders about
-// three times brighter than its card. Measured in Chrome from above, the yard and
-// the street in three seasons; the edge stays a little brighter than the depth.
-export const NEAR_TREE_SHADE=Object.freeze({leaves:.38,branches:.75});
+// These models cast no shadows, so a crown never shades itself and would render
+// brighter than its card. Set by eye in Chrome on High beside the same trees
+// planted in the yard and the cards behind, from above, the yard and the wood
+// edge, in summer, autumn, winter and snow.
+export const NEAR_TREE_SHADE=Object.freeze({leaves:.62,branches:.75});
 const HYSTERESIS=.1,DEFAULT_FOV=38,FT=.3048;
 const MIN_FRAME_HEIGHT=2*120*FT*Math.tan(DEFAULT_FOV*Math.PI/360);
 // Model-only cost reductions. The atlas always uses WOOD_LOOKS unchanged.

@@ -255,6 +255,7 @@ const {installSeasons}=await import(file('static/twin/sky/seasons.js'));
 const {installPlantWind}=await import(file('static/twin/sky/wind.js'));
 const {installWeatherSurface}=await import(file('static/twin/sky/weather_surface.js'));
 const {TIERS}=await import(file('static/twin/twin_tiers.js'));
+const plantLight=await import(file('static/twin/plant_card_light.js'));
 await test('real r187 woods census covers surface, environment, shadows and hemisphere on every tier',()=>{
  let variants=0,maxUnits=0,maxSlots=0;
  for(const tier of ['low','medium','high','max'])for(const caster of ['point','spot'])
@@ -286,12 +287,17 @@ await test('real r187 woods census covers surface, environment, shadows and hemi
    assert.doesNotMatch(body,/woodSunRgb = directLight.color/);
    assert.match(body,/woodSunRgb = vec3\(0.0\)/,'no sun lights defaults to zero');
   }
-  assert.match(fragment,/weatherS\*=\.12\+\.78\*smoothstep/,'wood define reaches snow clumps');
+  assert.match(fragment,/woodSnowAmount=weatherExposure\(weatherSnow\(1\.0,/,'wood define reaches the snow amount');
+  assert.match(fragment,/woodSnowNoise=[\s\S]*weatherS=0\.0;/,'no snow sheet on the flat card normal');
+  const snowCall=fragment.indexOf('diffuseColor.rgb = plantCardSnow(diffuseColor.rgb, woodSnowAmount, bpNormal, bpOpen, woodSnowNoise);');
+  assert.ok(fragment.indexOf('float woodSnowAmount = 0.0;')<fragment.indexOf('woodSnowAmount=weather')&&snowCall>fragment.indexOf('woodSnowAmount=weather'),'declared, measured, then laid');
+  assert.ok(snowCall<fragment.indexOf('vec3 outgoingLight = diffuseColor.rgb * (bpDirect'),'snow is lit like the leaf');
+  assert.doesNotMatch(plantLight.PLANT_CARD_SNOW_GLSL,/uniform|sampler|texture/,'shared snow owns no inputs');
   const ordinary=new THREE.Mesh(new THREE.PlaneGeometry(),new THREE.MeshStandardMaterial({map:new THREE.Texture()}));
   ordinary.material.userData.seasonFoliage='card';ordinary.material.userData.seasonCardAtlas=2;ordinary.material.defines={PLANT_CARD_INSTANCING:1};scene.add(ordinary);
   installWeatherSurface(scene).prepare();
   const ordinarySource=programSource(renderer,programs(renderer),scene,ordinary,lights);
-  assert.doesNotMatch(preprocess(ordinarySource[2]),/weatherS\*=\.12\+\.78\*smoothstep/,'ordinary card excludes wood snow');
+  assert.doesNotMatch(preprocess(ordinarySource[2]),/woodSnow|plantCardSnow/,'ordinary card excludes wood snow');
   ordinary.geometry.dispose();ordinary.material.dispose();
   assert.match(source[1],/woodTile/);assert.match(source[2],/atlasUv/);assert.equal(mesh.geometry.groups.length,0);
   mesh.geometry.dispose();mesh.material.dispose();

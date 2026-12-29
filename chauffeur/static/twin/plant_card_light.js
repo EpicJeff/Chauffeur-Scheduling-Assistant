@@ -317,6 +317,17 @@ ${PLANT_CARD_EXIT_GLSL}
         );
 }
 
+// Snow on a plant card: returns the leaf colour BEFORE lighting. Everything is
+// an argument, so any card shader can call it: amount 0 to 1, WORLD normal of the
+// leaf cluster, its openness and a 0 to 1 noise value.
+export const PLANT_CARD_SNOW_GLSL = `
+vec3 plantCardSnow(vec3 leaf, float amount, vec3 worldNormal, float openness, float noise) {
+  float facing = smoothstep(0.52, 0.82, worldNormal.y * 0.45 + noise * 0.55);
+  float cover = 0.85 * clamp(amount, 0.0, 1.0) * facing * smoothstep(0.25, 0.8, openness);
+  return mix(leaf, vec3(0.85, 0.87, 0.9), cover);
+}
+`;
+
 export const WOOD_STAND_SHADE = Object.freeze({depthFt:60, strength:.75, low:.25, high:.85});
 
 // Called after the seasonal surface patch. The standard light loop still owns
@@ -342,6 +353,9 @@ export function patchWoodCardLight(shader) {
 #undef RE_IndirectDiffuse
 #undef RE_IndirectSpecular`)
         .replace('void main() {', `
+float woodSnowAmount = 0.0;
+float woodSnowNoise = 0.5;
+${PLANT_CARD_SNOW_GLSL}
 // r187 expects a view-space normal. IBL already includes PI and intensity;
 // divide the combined irradiance once, just as the diffuse BRDF does.
 vec3 woodFill(vec3 n) {
@@ -408,6 +422,8 @@ IncidentLight directLight;`);
         '  vec3 bpSkyRefl = bpRawFill;\n' + shader.fragmentShader.slice(sheenEnd);
     shader.fragmentShader = shader.fragmentShader.replace('vec3 bpHalf = normalize(bpSunDir + bpToCam);',
         'vec3 bpHalf = bpSunDir + bpToCam;\n  bpHalf *= inversesqrt(max(dot(bpHalf, bpHalf), 0.000001));');
+    shader.fragmentShader = shader.fragmentShader.replace('  vec3 outgoingLight = diffuseColor.rgb *',
+        '  diffuseColor.rgb = plantCardSnow(diffuseColor.rgb, woodSnowAmount, bpNormal, bpOpen, woodSnowNoise);\n  vec3 outgoingLight = diffuseColor.rgb *');
     shader.fragmentShader = shader.fragmentShader.replace(' + bpSheen;',
         ' + bpSheen + reflectedLight.directDiffuse + reflectedLight.directSpecular + totalEmissiveRadiance;');
 }
