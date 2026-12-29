@@ -61,6 +61,7 @@ import { atlasMesh } from './bake/atlas.js';
 import { sunPosition, moonPosition, moonIllumination, localSiderealTime } from './sky/ephemeris.js';
 import { lookAt, modelDirection, previewDate, resolveSite, readNightBrightness, writeNightBrightness, clampNightBrightness } from './sky/look.js';
 import { createSky, sampleSkyIrradiance, transmittance, fogColour } from './sky/atmosphere.js';
+import { createEnvironmentLight, carryEnvironmentCorrection, environmentCorrection, correctionChanged, applyEnvironmentCorrection } from './sky/environment_light.js';
 import { createCloudPass } from './sky/cloud_pass.js';
 import { createWeatherClock, sourceEntity, neutralWeather, createWeatherPreview, mountWeatherState, weatherHaze, weatherExtinction, weatherLightingKey, sunAirVisibility, sunDiscVisibility } from './sky/weather.js';
 import { installPlantWind } from './sky/wind.js';
@@ -189,11 +190,13 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     if (!wantsBaked) return;
     event.preventDefault();
     awaitingCrashRestore = true;
+    ++environmentEpoch;
     recovery.lost({baked:true, panel:!!view.panelTest,
       save:() => view.panelTest?.saved,
       release() {
         wantsBaked = false; reportedTier = view.tier = 'low';
         bakedViewer?.dispose(); bakedViewer = null;
+        environmentLight?.dispose();
         el.dispatchEvent(new CustomEvent('twintierchange'));
       }});
   };
@@ -372,6 +375,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let neighbourhood = null, neighbourhoodReady = false;
   let neighbourhoodSwitch = null;
   const sky = createSky(renderer3, {tier, clouds}), environment = sky.environment;
+  const environmentLight = wantsBaked ? createEnvironmentLight(renderer3) : null;
+  let environmentEpoch = 0, environmentMeasurements = 0, bakedCpu = null, environmentCpu = null;
+  let bakedWeather = null, lightAnchor = null;
+  let skyCorrection = {top:[1,1,1], bottom:[1,1,1]};
   const stageHaze = installStageHaze(scene, sky);
   const cloudShadow = installCloudShadow(scene, clouds);
   const plantWind = installPlantWind(scene,{tier});
@@ -1625,6 +1632,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // The unattended bake owns the renderer until this view is disposed.
     holdDrawing() {
       drawingHeld = true;
+      ++environmentEpoch;
       renderer3.setAnimationLoop(null);
       view.looping = false;
     },
@@ -2592,7 +2600,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         camera.aspect = previous.aspect; camera.updateProjectionMatrix(); render();
       }
     },
-    stats() { return { ...lastStats, ...(bakedViewer && {
+    stats() { return { ...lastStats, ...(environmentLight && {environmentLight:{
+      correction:{top:[...skyCorrection.top], bottom:[...skyCorrection.bottom]}, measurements:environmentMeasurements,
+    }}), ...(bakedViewer && {
       baked: bakedViewer.stats(), heldLowTextureBytes: view.bake?.heldTextureBytes?.() ?? 0,
     }) }; },
     afterNextRender() { return new Promise(resolve => editFrames.add(resolve)); },
@@ -4011,6 +4021,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       renderer3.domElement.removeEventListener('webglcontextrestored', contextRestored);
       void view.panelTest?.stop();
       bakedViewer?.dispose();
+      environmentLight?.dispose(); ++environmentEpoch;
       runDrag?.live.dispose();runDrag=null;
       pieceVisibility?.restore();
       reflections.dispose();
@@ -4254,6 +4265,25 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (dir) light.position.copy(light.target.position).addScaledVector(new THREE.Vector3(...dir), Math.max(bounds.span * FT * 2, 40));
     }
   }
+  function canMeasureEnvironment() {
+    return wantsBaked && !disposed && !drawingHeld && !state.unlit && !awaitingCrashRestore && !renderer3.getContext().isContextLost?.();
+  }
+  function measureBakedEnvironment() {
+    if (!canMeasureEnvironment() || !environmentCpu || !bakedSky || sky.pending) return;
+    const epoch = ++environmentEpoch, cpu = environmentCpu;
+    const direction = bakedSky.sunDirection;
+    ++environmentMeasurements;
+    // The side is diagnostic only. Baked still derives its side from top/bottom.
+    void environmentLight.measure(sky.environment, [-direction[0],0,-direction[2]]).then(measured => {
+      if (!measured || epoch !== environmentEpoch || !canMeasureEnvironment()) return;
+      const next = environmentCorrection(cpu, measured, skyCorrection, bakedSky.overcast === 0 && bakedSky.fog === 0 && view.weather.rate === 0);
+      if (!correctionChanged(cpu, skyCorrection, next)) return;
+      skyCorrection = next;
+      lightAnchor = {cpu:bakedCpu, correction:next};
+      bakedSky = {...bakedSky, skyIrradiance:applyEnvironmentCorrection(bakedCpu, skyCorrection)};
+      bakedViewer?.light(bakedSky);
+    }).catch(() => {}); // Optional fill readback must never reject into the frame loop.
+  }
   function applyTimeLook(moved = false, forceSky = false, cheap = false) {
     if (drawingHeld) return;
     view.weather=currentWeather();lastWeather=weatherLightingKey(view.weather);
@@ -4288,7 +4318,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const skyChanged = sky.update({sunDir, moonDir, moonPhase:illumination.phase, moonFraction:illumination.fraction,
       moonDistanceKm:lunar.distance, siderealTime:localSiderealTime(date,located.lon),
       frontBearingDeg:located.front_bearing_deg, overcast, fog, extinction, latitude:located.lat, force:moved || forceSky});
-    if (skyChanged) stageHaze.refresh();
+    // A step that leaves the sky as it was keeps a running measurement of it.
+    if (skyChanged) { ++environmentEpoch; stageHaze.refresh(); }
     const lookFor = shadows => lookAt(solar.altitude * 180 / Math.PI, { altitude: lunar.altitude, fraction: illumination.fraction },
       { shadows, overcast, sunTransmittance:cloudShadow.centre(), zenith:cloudIrradiance.top, ground:sky.horizon([0,-1,0]).toArray(), nightBrightness });
     tierLook = lookFor(settings.shadows);
@@ -4297,9 +4328,21 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     scene.background = sky.clearCube; scene.backgroundIntensity = 1;
     scene.environment = environment;
     if (wantsBaked) {
+      // A factor measured under one weather is wrong under the next (thick cloud's 11 on fog
+      // would flash), so a weather change keeps the light itself until the sky is measured again.
+      if (bakedCpu && bakedWeather !== lastWeather) {
+        skyCorrection = carryEnvironmentCorrection(bakedCpu, cloudIrradiance, skyCorrection, overcast, fog, true);
+        lightAnchor = {cpu:cloudIrradiance, correction:skyCorrection};
+      } else if (lightAnchor) {
+        skyCorrection = carryEnvironmentCorrection(lightAnchor.cpu, cloudIrradiance, lightAnchor.correction, overcast, fog);
+      }
+      bakedWeather = lastWeather;
+      bakedCpu = cloudIrradiance;
+      if (skyChanged || !environmentCpu) environmentCpu = cloudIrradiance;
       bakedSky = {look: shadowedLook, sunDirection: sunDir, cloudTransmittance: cloudShadow.centre(),
-        skyIrradiance: cloudIrradiance, overcast, fog, moonDirection: moonDir, moonFraction: illumination.fraction};
+        skyIrradiance: applyEnvironmentCorrection(cloudIrradiance, skyCorrection), overcast, fog, moonDirection: moonDir, moonFraction: illumination.fraction};
       bakedViewer?.light(bakedSky);
+      if (skyChanged && !sky.pending) measureBakedEnvironment();
     }
     applyLookLights();
     for (const [name, dir] of Object.entries(ORTHO_HORIZON_DIRS)) {
@@ -4763,7 +4806,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         clouds.frame(now/1000);
         const skyRefresh=sky.frame(now/1000);
         if(skyRefresh==='drift')reflections.requestSky();
-        else if(skyRefresh)reflections.request();
+        else if(skyRefresh) {
+          reflections.request();
+          if (skyRefresh === true && wantsBaked) measureBakedEnvironment();
+        }
       }
       try {
       if (run) {

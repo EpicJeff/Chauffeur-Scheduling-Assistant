@@ -55,6 +55,15 @@ const padding = (64 * 32 * 64 + 2 * 64) * 3;
 assert.ok(wide.pixels.slice(padding, padding + 64 * 3).every(byte => byte === 0));
 
 const examples = JSON.parse(readFileSync('tests/twin_baked_examples.json', 'utf8'));
+for (const point of [{}, {pointRule:1}]) {
+    for (const fill of [{}, {fillRule:1}]) {
+        const value = {...structuredClone(examples.base), ...point, ...fill};
+        assert.equal(validateBaked(value), value);
+    }
+    for (const fillRule of [0, 2, true, '1', null, 1.5])
+        assert.throws(() => validateBaked({...structuredClone(examples.base), ...point, fillRule}));
+    assert.throws(()=>validateBaked({...structuredClone(examples.base),...point,unknown:1}));
+}
 function example(change) {
     const result = structuredClone(examples.base);
     if ('layer' in change) Object.assign(result.layers[change.layer], change.set);

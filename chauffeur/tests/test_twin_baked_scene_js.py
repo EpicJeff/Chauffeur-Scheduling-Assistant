@@ -663,6 +663,7 @@ for (const ownerRange of [false, true]) {
     const site = {lat: 38, lon: -117, front_bearing_deg: 90};
     const base = (await exportScene({...args, site})).scene;
     assert.equal(base.pointRule,1);
+    assert.equal(base.fillRule,1);
     const rotated = (await exportScene({...args, site: {...site, front_bearing_deg: 180}})).scene;
     assert.notEqual(base.inputs, rotated.inputs);
     assert.ok(rotated.suns.every(([x, y, z], i) => Math.abs(x - base.suns[i][2]) < 1e-12

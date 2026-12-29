@@ -125,7 +125,9 @@ function validGlow(glow) {
 }
 
 export function validateBaked(manifest) {
-    if (!(hasFields(manifest, MANIFEST_FIELDS) || (hasFields(manifest, [...MANIFEST_FIELDS, 'pointRule']) && manifest.pointRule === 1)) || manifest.version !== BAKED_VERSION) {
+    const rules = ['pointRule', 'fillRule'].filter(name => Object.hasOwn(manifest ?? {}, name));
+    if (!hasFields(manifest, [...MANIFEST_FIELDS, ...rules]) || rules.some(name => manifest[name] !== 1) ||
+        manifest.version !== BAKED_VERSION) {
         throw new Error('Upload a version 1 baked light manifest with the required fields.');
     }
     const {key, inputs, layout, page, pages, vertexPages, models, layers} = manifest;

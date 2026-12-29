@@ -23,6 +23,18 @@ CHECK = TestCase()
 
 def test_examples():
     examples = json.loads(Path('tests/twin_baked_examples.json').read_text(encoding='utf-8'))
+    for point in ({}, {'pointRule': 1}):
+        for fill in (None, 1, 0, 2, True, '1', 1.5):
+            candidate = {**deepcopy(examples['base']), **point, **({} if fill is None else {'fillRule': fill})}
+            if fill is None or type(fill) is int and fill == 1:
+                assert twin_baked.validate_baked(candidate) is candidate
+            else:
+                with CHECK.assertRaises(ValueError):
+                    twin_baked.validate_baked(candidate)
+        with CHECK.assertRaises(ValueError):
+            twin_baked.validate_baked({**deepcopy(examples['base']), **point, 'unknown': 1})
+        with CHECK.assertRaises(ValueError):
+            twin_baked.validate_baked({**deepcopy(examples['base']), **point, 'fillRule': None})
     for valid, changes in ((True, [{}, {'pointRule':1}, *examples['good']]), (False, [{'pointRule':0}, {'pointRule':True}, {'pointRule':2}, *examples['bad']])):
         for change in changes:
             body = deepcopy(examples['base'])
@@ -369,7 +381,40 @@ def test_routes():
         assert c.client.get(BASE).status_code == 401
 
 
+def test_fill_upgrade_atomic_routes_and_restart():
+    old, new = png(), png(extra=struct.pack('>I', 0) + b'tEXt' + struct.pack('>I', zlib.crc32(b'tEXt')))
+    points = zlib.compress(b'BPT1' + bytes(20))
+    def payload(key, data, upgraded=False):
+        value = body(key, data)
+        value.update(vertexPages=1, models=[{'id': 'plant', 'first': 0, 'count': 1}], points={'bytes': len(points), 'raw': 24})
+        value['layers'].append({**value['layers'][0], 'id': 'fill', 'kind': 'fill'})
+        if upgraded: value['fillRule'] = 1
+        return value
+    with tempfile.TemporaryDirectory() as folder, patch.object(twin_store, 'DATA_DIR', folder):
+        first, second = KEYS[:2]
+        for name in ('sky', 'fill'): twin_baked.save_layer(first, name, old)
+        twin_baked.save_points(first, points)
+        before = payload(first, old)
+        twin_baked.save_manifest(first, before)
+        def unchanged():
+            assert twin_baked.current() == before
+            for name in ('sky', 'fill'): assert twin_baked.read_layer(first, name) == old
+            assert twin_baked.read_points(first) == points
+        unchanged()
+        for name in ('sky', 'fill'):
+            twin_baked.save_layer(second, name, new)
+            unchanged()
+        twin_baked.save_points(second, points)
+        unchanged()
+        after = payload(second, new, True)
+        twin_baked.save_manifest(second, after)
+        assert twin_baked.current() == after
+        for name in ('sky', 'fill'): assert twin_baked.read_layer(first, name) == old
+        assert twin_baked.read_points(first) == points
+
+
 if __name__ == '__main__':
+    test_fill_upgrade_atomic_routes_and_restart()
     test_current_key_retries_missing_layer()
     test_current_key_retries_failed_layer_read()
     test_current_key_caches_no_manifests()

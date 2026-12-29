@@ -11,18 +11,19 @@ function freeze(object) {
   object.matrixAutoUpdate = false;
   frozen.add(object);
 }
-function freezeBranch(object, yard) {
+function freezeBranch(object, yard, plants = false) {
+  plants ||= object.userData.yardPart === 'plants';
   // The garage pivot moves with HA state. Imported skeletons and unfamiliar
   // object types remain automatic too; only rigid Groups/Meshes/Lines qualify.
   if (object.userData.twinRobot || object.userData.twinMower || object.userData.garageOpening || object.isSkinnedMesh ||
-      !(object.isGroup || object.isMesh || object.isLine)) return;
+      !(object.isGroup || object.isMesh || object.isLine || (plants && object.type === 'Object3D' && !object.children.length))) return;
   if (yard && object === yard) {
     freeze(object);
     for (const child of object.children) if (yardParts.has(child.userData.yardPart)) freezeBranch(child);
     return;
   }
   freeze(object);
-  for (const child of object.children) freezeBranch(child, yard);
+  for (const child of object.children) freezeBranch(child, yard, plants);
 }
 
 export function freezeViewerMatrices(model, {editor=false} = {}) {

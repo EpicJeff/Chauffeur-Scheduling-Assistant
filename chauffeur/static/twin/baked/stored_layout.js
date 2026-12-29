@@ -181,10 +181,10 @@ function warnLayout(path, error) {
     if (warned.size > 8) warned.delete(warned.values().next().value);
 }
 
-async function readLayout(key, path, api, signal, pause, strict) {
-    if (cached?.key === key && cached.data) return cached.data;
+async function readLayout(key, path, api, signal, pause, strict, retain = true) {
+    if (retain && cached?.key === key && cached.data) return cached.data;
     const entry = {key, data: null};
-    cached = entry;
+    if (retain) cached = entry;
     try {
         const response = await api(path, {signal});
         pause.progress?.();
@@ -216,6 +216,12 @@ export function releaseBakedAtlas(layoutKey) {
     if (layoutKey === undefined || cached?.key === layoutKey) cached = undefined;
     if (layoutKey === undefined) warned.clear();
     else warned.delete(address(layoutKey));
+}
+
+export async function readBakedLayoutSource(layoutKey, api, {signal} = {}) {
+    const pause = loadingPause({signal});
+    const data = await readLayout(layoutKey, address(layoutKey), api, signal, pause, true, false);
+    return data?.source;
 }
 
 export async function loadBakedAtlas(root, layoutKey, {signal, withPieces, strict = false, isolated = false, layoutData,
