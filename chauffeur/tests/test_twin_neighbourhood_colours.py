@@ -4,6 +4,21 @@ from test_twin_neighbourhood import (FetchTests, raw, PLAN, tn, storage, auth, m
 from services import twin_neighbourhood_colours as colours
 
 class MatchingTests(unittest.TestCase):
+    def test_five_polled_files_keep_the_stat_cache(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory, patch.object(tn, '_loaded', {}):
+            paths = [Path(directory) / (name + '.json') for name in ('raw','state','style','woods','colours')]
+            for path in paths:
+                path.write_text('{}', encoding='utf-8')
+                tn._load(path)
+            # Refreshing raw must not evict the four files revision() polls.
+            paths[0].write_text('{"new":true}', encoding='utf-8')
+            tn._load(paths[0])
+            with patch.object(Path, 'read_text', side_effect=AssertionError('unchanged JSON read again')):
+                for path in paths[1:]:
+                    self.assertEqual(tn._load(path), {})
+
     def record(self, identity='old', x=0, area=100, rid='r'):
         return dict(rid=rid,id=identity,at_m=[x,0],area_m2=area,colours={'wall':'#abcdef'},materials={})
 

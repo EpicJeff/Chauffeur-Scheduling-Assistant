@@ -26,19 +26,21 @@ export function mountHouseCard(view, {api, canEdit}) {
   const actions = element('div'); actions.className = 'twin-device-actions';
   const undo = button('Undo', () => {endColour(); if (!history.length) return; apply(history.pop());}, actions);
   const automatic = button('Back to automatic', () => step(null), actions);
-  const retry = button('Try again', () => {if (selected) {selected.error = ''; void save(selected); update();}}, actions); retry.hidden = true;
+  const retry = button('Try again', () => {if (selected) {selected.error = ''; selected.warned=false; void save(selected); update();}}, actions); retry.hidden = true;
   panel.append(header, body, status, actions); document.body.append(panel);
-  let stopped = false, selected = null, history = [], colourStep = null, frame = null, pending = null, outline = null, returnFocus = null, updateTimer = null;
+  let stopped = false, selected = null, history = [], colourStep = null, frame = null, pending = null, outline = null, returnFocus = null, updateTimer = null, warnedMapChange = null;
   const allowed = () => !stopped && (typeof canEdit === 'function' ? canEdit() : canEdit);
-  const valid = record => record.owner === view.neighbourhood && view.neighbourhoodEnabled !== false && !!record.owner.houseLook(record.id);
+  const mapStamp = owner => owner.data?.stamp ?? null;
+  const valid = record => record.owner === view.neighbourhood && record.stamp === mapStamp(record.owner)
+    && view.neighbourhoodEnabled !== false && !!record.owner.houseLook(record.id);
   function warn(record) {
     if (record.warned) return;
     record.warned = true; window.showGlobalAlert?.(record.error || 'Not saved.');
   }
   function recordFor(id, owner) {
     let record = records.get(id);
-    if (!record || record.owner !== owner || record.cancelled) {
-      record = {id, owner, picks:copy(owner.housePicks(id)), revision:0, dirty:false, running:null, timer:null, error:'', warned:false, cancelled:false, closed:false};
+    if (!record || record.owner !== owner || record.stamp !== mapStamp(owner) || record.cancelled) {
+      record = {id, owner, stamp:mapStamp(owner), picks:copy(owner.housePicks(id)), revision:0, dirty:false, running:null, timer:null, error:'', warned:false, cancelled:false, closed:false};
       records.set(id, record);
     }
     return record;
@@ -121,7 +123,7 @@ export function mountHouseCard(view, {api, canEdit}) {
       const untinted = ['wall','roof'].includes(part) && !tintable(material);
       row.input.hidden = untinted; row.note.hidden = !untinted;
       row.note.textContent = `${/brick/.test(material) ? 'Brick' : part === 'roof' ? (MATERIAL_NAMES[look.materials[part]] || 'This roof') : 'Stone'} keeps its own colour.`;
-      row.clear.hidden = !Object.hasOwn(picks?.colours || {},part);
+      row.clear.hidden = untinted || !Object.hasOwn(picks?.colours || {},part);
       if (row.select) row.select.value = picks?.materials[part] || '';
     }
     undo.disabled = !history.length; automatic.disabled = !picks;
@@ -180,12 +182,13 @@ export function mountHouseCard(view, {api, canEdit}) {
   }
   function close(savePending = true) {
     if (!selected) return;
+    const unsavedColour=!!pending;
     if (savePending) endColour();
     else {pending=null; if(frame!==null)(globalThis.cancelAnimationFrame||clearTimeout)(frame);frame=null;colourStep=null;}
     const record = selected; selected=null; record.closed=true;
     clearTimeout(updateTimer); updateTimer=null; clearTimeout(record.timer);record.timer=null;
-    if (savePending) {if(record.error)warn(record);void save(record);}
-    else {record.cancelled=true;record.owner.releaseHousePicks(record.id);records.delete(record.id);}
+    if (savePending && valid(record)) {if(record.error)warn(record);else void save(record);}
+    else discard(record,unsavedColour);
     history=[]; panel.hidden=true; removeOutline();
     const back=returnFocus;returnFocus=null;if(back?.isConnected)back.focus?.({preventScroll:true});
     view.render();
@@ -194,10 +197,11 @@ export function mountHouseCard(view, {api, canEdit}) {
     if (!allowed()) return false;
     const owner=view.neighbourhood, look=owner?.houseLook(id);
     if (!look || view.neighbourhoodEnabled===false) return false;
-    if (selected?.id===id && selected.owner===owner) return true;
+    if (selected?.id===id && valid(selected)) return true;
     view.live?.closeRoom?.();
     close();returnFocus=document.activeElement;
     selected=recordFor(id,owner);selected.closed=false;selected.picks=copy(owner.housePicks(id));history=[];
+    if(selected.error)selected.error='Not saved.';
     buildRows(look);panel.hidden=false;update();
     panel.querySelector('button')?.focus?.({preventScroll:true});view.render();return true;
   }
@@ -211,11 +215,20 @@ export function mountHouseCard(view, {api, canEdit}) {
       else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
     }
   },{signal:events.signal});
+  function discard(record,unsavedColour=false){
+    if(record.cancelled)return;
+    record.cancelled=true;clearTimeout(record.timer);record.timer=null;
+    if((record.dirty||unsavedColour||record===selected&&pending)&&record.stamp!==mapStamp(record.owner)){
+      const change=JSON.stringify([record.stamp,mapStamp(record.owner)]);
+      if(warnedMapChange!==change){warnedMapChange=change;window.showGlobalAlert?.('The map changed. Open the house again.');}
+    }
+    record.owner.releaseHousePicks(record.id);records.delete(record.id);
+  }
   view.renderer3.domElement.parentElement?.addEventListener('twinneighbourhoodchange',()=>{
-    for(const record of records.values())if(!valid(record)){record.cancelled=true;clearTimeout(record.timer);if(record!==selected)records.delete(record.id);}
+    for(const record of records.values())if(!valid(record))discard(record);
     update();if(selected)view.render();
   },{signal:events.signal});
-  window.addEventListener('pagehide',()=>{endColour();for(const record of records.values())void save(record);},{signal:events.signal});
+  window.addEventListener('pagehide',()=>{endColour();for(const record of records.values())if(!record.error)void save(record);},{signal:events.signal});
   return {open,close:()=>close(),current:()=>selected?.id||null,
-    stop(){if(stopped)return;close();for(const record of records.values()){clearTimeout(record.timer);void save(record);}stopped=true;events.abort();records.clear();panel.remove();}};
+    stop(){if(stopped)return;close();for(const record of records.values()){clearTimeout(record.timer);if(!record.error)void save(record);}stopped=true;events.abort();records.clear();panel.remove();}};
 }

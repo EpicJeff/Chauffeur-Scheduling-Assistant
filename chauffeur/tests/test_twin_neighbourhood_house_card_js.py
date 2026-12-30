@@ -35,7 +35,7 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
 function rigCard({parts=['wall','roof'],api:send}={}){
  let local=undefined,saved=null,alive=true,paints=0;const order=[],calls=[];
  const node=document.createElement('div');document.body.append(node);
- const owner={updating:false,houseUpdating(){return this.updating;},housePicks:()=>local===undefined?saved:local,houseLook:()=>alive?{parts,colours:Object.fromEntries(parts.map(p=>[p,local?.colours?.[p]||saved?.colours?.[p]||'#abcdef'])),materials:{wall:local?.materials?.wall||'lap_siding_smooth',roof:local?.materials?.roof||'asphalt_shingle'}}:null,
+ const owner={data:{stamp:'map-1'},updating:false,houseUpdating(){return this.updating;},housePicks:()=>local===undefined?saved:local,houseLook:()=>alive?{parts,colours:Object.fromEntries(parts.map(p=>[p,local?.colours?.[p]||saved?.colours?.[p]||'#abcdef'])),materials:{wall:local?.materials?.wall||'lap_siding_smooth',roof:local?.materials?.roof||'asphalt_shingle'}}:null,
   houseBox:()=>new THREE.Box3(new THREE.Vector3(),new THREE.Vector3(2,2,2)),setHousePicks:(id,p)=>{local=p;paints++;},
   acceptHouseColours:async data=>{saved=data.houses.a;order.push('answer');},releaseHousePicks:()=>{order.push('release');local=undefined;}};
  const view={scene:new THREE.Scene(),renderer3:{domElement:node},neighbourhood:owner,neighbourhoodEnabled:true,render(){}};
@@ -103,6 +103,71 @@ for(const [status,text] of [[500,'Not saved.'],[409,'The map changed. Open the h
  fire(document,'keydown',{key:'Tab'});assert.ok(document.activeElement===first,'Tab wraps back to Close');t.stop();
 }
 console.log('PASS street house card, persistence, failures, lifecycle and focus');
+// Review 5: a new map on the same handle invalidates positional ids too.
+let reviewFailed=0;
+async function review(name,fn){try{await fn();console.log('PASS review '+name);}catch(error){reviewFailed++;console.log('FAIL review '+name,error.stack);}}
+for(const dirty of [false,true])await review('5 map change dirty='+dirty,async()=>{
+ const alerts=[];window.showGlobalAlert=message=>alerts.push(message);
+ const t=rigCard();try{if(dirty)t.edit('#123456');
+ t.owner.data={stamp:'map-2'};fire(t.view.renderer3.domElement,'twinneighbourhoodchange');
+ assert.equal(t.card.current(),null,'map refresh closes the card');
+ await pause(650);assert.equal(t.calls.length,0,'old map change is dropped');
+ assert.deepEqual(alerts,dirty?['The map changed. Open the house again.']:[]);
+ fire(t.view.renderer3.domElement,'twinneighbourhoodchange');assert.equal(alerts.length,Number(dirty));}finally{t.stop();}
+});
+// Review 7: failures retry only on an explicit retry or a newer edit.
+for(const status of [500,403,409])for(const exit of ['close','pagehide','stop'])await review('7 failed '+status+' '+exit,async()=>{
+ const alerts=[];window.showGlobalAlert=message=>alerts.push(message);
+ const t=rigCard({api:async()=>({ok:false,status})});try{t.edit('#123456');await pause(630);
+ if(exit==='close')t.card.close();else if(exit==='stop')t.card.stop();else fire(window,'pagehide');
+ await pause(0);assert.equal(t.calls.length,1,exit+' does not retry '+status);
+ if(exit==='close'){
+  assert.equal(alerts.length,1);assert.equal(t.picks.colours.wall,'#123456');
+  t.card.open('a');assert.equal(t.panel.querySelector('[role="status"]').textContent,'Not saved.');assert.equal(t.button('Try again').hidden,false);
+  t.card.close();assert.equal(alerts.length,1,'one alert per failure');
+ }
+ }finally{t.stop();await pause(0);}
+});
+for(const exit of ['close','pagehide','stop'])await review('7 newer change '+exit,async()=>{
+ const t=rigCard({api:async()=>({ok:false,status:500})});try{t.edit('#123456');await pause(630);t.edit('#654321');
+ if(exit==='close')t.card.close();else if(exit==='stop')t.card.stop();else fire(window,'pagehide');
+ await pause(0);assert.equal(t.calls.length,2,exit+' sends a newer untried edit');}finally{t.stop();await pause(0);}
+});
+// Review 12: dormant brick picks and their clear button return together.
+await review('12 brick controls',async()=>{
+ const t=rigCard();try{t.edit('#123456');const row=t.panel.querySelector('[data-part="wall"]'),select=row.querySelector('select');
+ select.value='brick';fire(select,'change');assert.equal(row.querySelector('input').hidden,true);assert.equal(row.querySelector('button').hidden,true);
+ assert.equal(t.picks.colours.wall,'#123456');select.value='stucco';fire(select,'change');
+ assert.equal(row.querySelector('input').hidden,false);assert.equal(row.querySelector('button').hidden,false);assert.equal(t.picks.colours.wall,'#123456');}finally{t.stop();await pause(0);}
+});
+// Execute the production warm-up statement under each surface's real query.
+await review('5 pending colour and several failed houses alert once',async()=>{
+ const alerts=[];window.showGlobalAlert=message=>alerts.push(message);
+ const t=rigCard({api:async()=>({ok:false,status:500})});
+ try{
+  t.edit('#123456');await pause(630);t.card.open('b');t.edit('#654321');await pause(630);alerts.length=0;
+  t.owner.data={stamp:'map-2'};fire(t.view.renderer3.domElement,'twinneighbourhoodchange');
+  assert.deepEqual(alerts,['The map changed. Open the house again.']);assert.equal(t.card.current(),null);assert.equal(t.calls.length,2);
+ }finally{t.stop();await pause(0);}
+ const pending=rigCard();
+ try{
+  alerts.length=0;const input=pending.panel.querySelector('input');input.value='#123456';fire(input,'input');
+  pending.owner.data={stamp:'map-2'};fire(pending.view.renderer3.domElement,'twinneighbourhoodchange');tick();
+  assert.deepEqual(alerts,['The map changed. Open the house again.']);assert.equal(pending.calls.length,0);
+ }finally{pending.stop();await pause(0);}
+});
+await review('10 outline warm-up surfaces',async()=>{
+ const source=readFileSync(input.root+'/static/twin/twin_view.js','utf8');
+ const statement=source.split('\n').find(line=>line.includes('await view.compileModelMaterials(new THREE.Group().add(selectionWarm, selectionBoxWarm))'));
+ assert.ok(statement);
+ for(const editor of [false,true])for(const query of ['', '?panel=true','?kiosk=true','?tabs=house']){
+  let calls=0;const run=new Function('editor','viewer','search','compileFor','view','THREE','selectionWarm','selectionBoxWarm',`return (async()=>{${statement}})();`);
+  await run(editor,!editor,new URLSearchParams(query),true,{compileModelMaterials(){calls++;}},THREE,new THREE.Object3D(),new THREE.Object3D());
+  assert.equal(calls,Number(editor||!query),'outline warm-up '+editor+' '+query);
+ }
+});
+console.log('PASS review map identity, failed saves and brick controls');
+if(reviewFailed)process.exit(1);
 """
 
 if __name__ == '__main__':

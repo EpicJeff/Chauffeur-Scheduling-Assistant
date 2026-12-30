@@ -9,6 +9,22 @@ const THREE=await import('three');
 const {createTypeBatches,textureUnits,materialAliases}=await import(file('static/twin/neighbourhood/batch.js'));
 const {tint}=await import(file('static/twin/neighbourhood/houses.js'));
 
+// Review 9: abort after the first eight instances, with the other mirror
+// uploaded but unused. Keep a pre-existing user of the shared batch alive.
+{
+ const material=new THREE.MeshStandardMaterial(),g=new THREE.BoxGeometry();
+ const fit={type:'old',position:[0,0],rotation:0,scale:[1,1],mirror:false,palette:{wall:'#aabbcc'}};
+ const assign={old:fit,...Object.fromEntries(Array.from({length:9},(_,i)=>['new'+i,{...fit,type:'new',mirror:i===8}]))};
+ const b=createTypeBatches({assign,records:Object.keys(assign).map(id=>({id,outline:[[0,0],[1,0],[1,1]]})),height:()=>0,materialFor:()=>({material})});
+ const baked=()=>({source:{wall:g.clone()},slots:{wall:{slot:'cladding',id:'siding'}},dispose(){this.source.wall.dispose();}});
+ try{
+  b.add({id:'old'},baked());const mesh=b.meshes[0],bytes=mesh.geometry.attributes.position.array.byteLength,old=mesh.userData.instances[0];
+  const steps=b.addSteps({id:'new'},baked(),{hidden:true});assert.equal(steps.next().done,false);steps.return();b.cancel('new');
+  assert.equal(mesh.userData.geometryCount,1,'zero-user mirror geometry reclaimed');assert.equal(mesh.userData.instances.length,1);assert.equal(mesh.getVisibleAt(old.id),true);
+  assert.ok(mesh.geometry.attributes.position.array.byteLength<=bytes*2);
+ }finally{b.dispose();material.dispose();g.dispose();}
+}
+
 // Picked finishes can receive automatic folds but never become their source.
 {
  const f=[{slot:'cladding',id:'brick_red',count:1,picked:true},{slot:'cladding',id:'lap_siding_smooth',count:100},

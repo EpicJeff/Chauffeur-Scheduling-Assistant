@@ -4836,7 +4836,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     if(editor)view.neighbourhoodControl=mountNeighbourhoodControl(view,{editor:true});
     // Keep the outline program referenced for editor selection and the viewer
     // street-house card, so opening either never links a shader on the tap frame.
-    if (compileFor) await view.compileModelMaterials(new THREE.Group().add(selectionWarm, selectionBoxWarm));
+    if (compileFor && (editor || viewer && !['panel','kiosk','tabs'].some(key=>search.has(key)))) await view.compileModelMaterials(new THREE.Group().add(selectionWarm, selectionBoxWarm));
     // The viewer warms the whole scene through viewing.warm(). The neutral
     // editor has no viewing layer: warm its hidden weather objects explicitly,
     // against the same picture target, before Live weather can reveal them.

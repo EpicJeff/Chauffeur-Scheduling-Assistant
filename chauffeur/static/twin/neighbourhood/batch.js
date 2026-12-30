@@ -75,7 +75,7 @@ export function createTypeBatches({assign,records,height,materialFor,colourFor=(
   const paints=new Map(),live=[],drawn=new Map();
   const all=Object.entries(assign);
   function* addSteps(type,baked,{hidden=false,only=null,token=type.id,materialPicks=null,geometryKey=null}={}) {
-    const created=[];let complete=false;
+    const created=[],uploaded=[];let complete=false;
     try {
     if(disposed){baked.dispose();return [];}
     bakes.add(baked);if(hidden)pending.set(token,created);
@@ -133,7 +133,8 @@ export function createTypeBatches({assign,records,height,materialFor,colourFor=(
                 entry.indexCapacity=Math.max(entry.indices,entry.indexCapacity*2);
                 mesh.setGeometrySize(entry.vertexCapacity,entry.indexCapacity);
               }
-              const id=mesh.addGeometry(g);geometryIds.set(mirror,id);cached.set(mirror,{id,users:0,vertices:g.attributes.position.count,indices:g.index.count});mesh.userData.geometryCount++;
+              const id=mesh.addGeometry(g),resource={id,users:0,vertices:g.attributes.position.count,indices:g.index.count};
+              geometryIds.set(mirror,id);cached.set(mirror,resource);uploaded.push({entry,source:cacheKey,mirror,resource});mesh.userData.geometryCount++;
             }finally{if(mirror)g.dispose();}
           }
           let added=0;
@@ -187,24 +188,32 @@ export function createTypeBatches({assign,records,height,materialFor,colourFor=(
     if(hidden)pending.set(token,created);else {live.push(...created);for(const [id,stamp]of created.stamps)drawn.set(id,JSON.stringify(stamp));}
     complete=true;return houses.map(([id])=>id);
     } finally {
-      if(!complete&&!disposed)for(const allocation of created)remove(allocation);
+      if(!complete&&!disposed){
+        for(const allocation of created)remove(allocation);
+        // Both parities are uploaded before instances yield. One may still
+        // have no users when an addition to a shared batch is cancelled.
+        for(const upload of uploaded)if(!upload.resource.users&&meshes.includes(upload.entry.mesh))removeGeometry(upload);
+      }
     }
   }
   function add(type,baked){const steps=addSteps(type,baked);let next;do{next=steps.next();}while(!next.done);return next.value;}
+  function removeGeometry({entry,resource,source,mirror}){
+    if(entry.geometries.get(source)?.get(mirror)!==resource)return;
+    const {mesh}=entry;
+    mesh.deleteGeometry(resource.id);entry.vertices-=resource.vertices;entry.indices-=resource.indices;
+    entry.geometries.get(source).delete(mirror);if(!entry.geometries.get(source).size)entry.geometries.delete(source);
+    mesh.userData.geometryCount--;mesh.optimize();
+    if(entry.vertexCapacity>Math.max(1,entry.vertices)*2||entry.indexCapacity>Math.max(1,entry.indices)*2){
+      entry.vertexCapacity=entry.vertices;entry.indexCapacity=entry.indices;mesh.setGeometrySize(entry.vertices,entry.indices);
+    }
+  }
   function remove(a){
     if(!a.active)return;a.active=false;
     const {mesh,id,entry,resource,source,mirror}=a;
     mesh.deleteInstance(id);mesh.userData.triangles-=a.triangles;
     mesh.userData.instances=mesh.userData.instances.filter(i=>i.id!==id);
     if(mesh.userData.birdRidges)mesh.userData.birdRidges=mesh.userData.birdRidges.filter(i=>i.id!==id);
-    if(--resource.users===0){
-      mesh.deleteGeometry(resource.id);entry.vertices-=resource.vertices;entry.indices-=resource.indices;
-      entry.geometries.get(source).delete(mirror);if(!entry.geometries.get(source).size)entry.geometries.delete(source);
-      mesh.userData.geometryCount--;mesh.optimize();
-      if(entry.vertexCapacity>Math.max(1,entry.vertices)*2||entry.indexCapacity>Math.max(1,entry.indices)*2){
-        entry.vertexCapacity=entry.vertices;entry.indexCapacity=entry.indices;mesh.setGeometrySize(entry.vertices,entry.indices);
-      }
-    }
+    if(--resource.users===0)removeGeometry({entry,resource,source,mirror});
     // Paint closures for deleted instances must not keep bake geometries alive.
     entry.recolour=entry.recolour.filter(p=>p.allocation!==a);
     const rows=paints.get(a.house)||[];paints.set(a.house,rows.filter(p=>p.allocation!==a));

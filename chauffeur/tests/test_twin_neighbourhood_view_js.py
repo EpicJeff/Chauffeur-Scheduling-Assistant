@@ -73,10 +73,110 @@ const scene=new THREE.Scene(),stage={centre:[0,0],radius:450};
 const {materialSlot,kitMaterial}=await import(pathToFileURL(input.root+'/static/twin/twin_library.js').href);
 function catalogueFor(){const cache=new Map(),role=r=>{const key='role:'+r;if(!cache.has(key))cache.set(key,kitMaterial(r,input.kit,'high'));return cache.get(key);};return (id,r)=>({material:materialSlot({id},r,input.kit,'high',cache,role),colour:input.kit.manifest[id]?.color||null});}
 const mount=(data=fixture(),options={})=>{const v=mountNeighbourhood(scene,{fetchLightBytes:async url=>readFileSync(url),fetchKitJson:async url=>JSON.parse(readFileSync(url,'utf8')),plan,tier:'high',stage,edgeHeight:(x,y)=>groundAt(plan,x,y),acquireWoods,fetchData:async()=>data,...(options.kit?{materialFor:catalogueFor()}:{}),...options});const ready=v.ready;v.ready=ready.then(async result=>{await new Promise(r=>setTimeout(r,10));return result;});for(const name of ['reload','setStage']){const original=v[name].bind(v);v[name]=async(...args)=>{const result=await original(...args);await new Promise(r=>setTimeout(r,10));return result;};}return v;};
-async function check(name,fn){if(process.env.VIEW_FILTER&&!name.includes(process.env.VIEW_FILTER))return;try{await fn();passed++;console.log('ok',name);}catch(e){failed++;console.log('FAIL',name,e.stack);}}
+async function check(name,fn){if(process.env.VIEW_FILTER&&!process.env.VIEW_FILTER.split('|').some(filter=>name.includes(filter)))return;try{await fn();passed++;console.log('ok',name);}catch(e){failed++;console.log('FAIL',name,e.stack);}}
 
 async function waitWoods(v){for(let i=0;i<1000&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.group.getObjectByName('neighbourhood-woods'));}
 // VIEW_CHECKS: consumers above this boundary share fixtures, not test runs.
+const reviewPause=ms=>new Promise(r=>setTimeout(r,ms));
+async function reviewSettled(v){for(let i=0;i<2000&&!v.settled;i++)await reviewPause(5);assert.ok(v.settled,JSON.stringify(v.metrics));}
+function reviewBake(p,triangles=0){
+ const b=p.buildings[0],source={wall:new THREE.BoxGeometry(),roof:new THREE.BoxGeometry()},slots={};
+ for(const [key,role]of [['wall','siding'],['roof','roof']]){const r=b.materials[role];slots[key]={slot:key==='wall'?'cladding':'roof',id:r.id,...(r.part?{part:r.part}:{}),...(r.accent?{accent:r.color}:{})};}
+ if(triangles)source.wall.setIndex(new THREE.BufferAttribute(new Uint32Array(triangles*3),1));
+ return {source,slots,stats:{build_ms:0,extract_ms:0},dispose(){Object.values(source).forEach(g=>g.dispose());}};
+}
+for(const typed of [false,true])await check('review 1 reused houses retain colour-only repaint '+typed,async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];
+ const lawn=new THREE.MeshStandardMaterial({color:'#223344'});let bakes=0;
+ globalThis.testBake=p=>{bakes++;return reviewBake(p);};
+ const v=mount(d,{...(typed?{kit:{}}:{}),getLawnMaterial:()=>lawn,materialFor:()=>({material:null,colour:null})});
+ try{await v.ready;await reviewSettled(v);const meshes=v.group.children.filter(m=>m.name.startsWith('neighbourhood-house-'));lawn.color.set('#334455');await v.setStage(stage);await reviewSettled(v);
+  const before=bakes;v.setHousePicks(d.houses[0].id,{colours:{wall:'#ff0066'}});await reviewSettled(v);assert.equal(bakes,before,'colour edit never bakes');meshes.forEach(m=>assert.ok(v.group.children.includes(m),'house mesh retained'));
+ }finally{v.dispose();lawn.dispose();delete globalThis.testBake;}
+});
+await check('review 2 swaps exceed draws in place and use light above triangle tolerance',async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32)];let builds=0,huge=false;
+ globalThis.observeHouseTypes=()=>builds++;globalThis.testBake=p=>reviewBake(p,huge?390000:0);
+ const v=mount(d,{kit:{},viewer:true,materialFor:()=>({material:null,colour:null})});
+ try{await v.ready;await reviewSettled(v);const other=v.group.children.filter(m=>m.isBatchedMesh).flatMap(m=>m.userData.instances.filter(i=>i.house===d.houses[1].id).map(i=>[m,i.id]));
+  const terrain=v.group.getObjectByName('neighbourhood-terrain');
+  for(let i=0;i<30;i++){const m=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial());v.group.add(m);}
+  const zero=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial());zero.geometry.setDrawRange(0,0);v.group.add(zero);
+  const near=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial());near.userData.woodNear=true;near.userData.activeNearTrees=1;v.group.add(near);
+  v.setHousePicks(d.houses[0].id,{materials:{wall:'board_and_batten'}});await reviewSettled(v);
+  assert.equal(builds,1,'draw limit never rebuilds a finished street');assert.equal(v.group.getObjectByName(terrain.name),terrain);
+  const actual=v.counts().draws-Number(near.visible)-Number(v.group.children.some(m=>m.userData.birds&&m.visible)) + 1;
+  assert.equal(v.metrics.picked_draws_over,Math.max(0,actual-30),'same active draws, birds once and no near trees');
+  huge=true;v.setHousePicks(d.houses[0].id,{materials:{wall:'stucco'}});await reviewSettled(v);assert.equal(builds,1);assert.ok(v.metrics.houseTriangles<385000,'oversized replacement uses light');
+  other.forEach(([m,i])=>assert.ok(m.userData.instances.some(r=>r.id===i&&r.house===d.houses[1].id)&&m.getVisibleAt(i),'neighbour kept'));
+ }finally{v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+for(const arrival of ['same','other','map'])await check('review 3 swap poll race '+arrival,async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32)];
+ let release,hold=false,builds=0;globalThis.observeHouseTypes=()=>builds++;
+ globalThis.testBake=async p=>{if(hold){hold=false;await new Promise(r=>release=r);}return reviewBake(p);};
+ const v=mount(d,{kit:{},fetchData:async()=>structuredClone(d),materialFor:()=>({material:null,colour:null})}),id=d.houses[0].id,other=d.houses[1].id;
+ try{await v.ready;await reviewSettled(v);const terrain=v.group.getObjectByName('neighbourhood-terrain');hold=true;v.setHousePicks(id,{materials:{wall:'board_and_batten'}});
+  for(let i=0;i<1000&&!release;i++)await reviewPause(5);assert.ok(release);
+  d.house_colours={stamp:'saved',houses:{[id]:{colours:{},materials:{wall:'board_and_batten'}}}};await v.acceptHouseColours(d.house_colours,id);v.releaseHousePicks(id);
+  if(arrival==='other')d.house_colours.houses[other]={materials:{wall:'stucco'}};
+  if(arrival==='map')d.stamp='different-map';
+  const reload=v.reload();await reviewPause(40);release();await reload;await reviewSettled(v);
+  assert.equal(builds,arrival==='map'?2:1);assert.equal(v.group.getObjectByName(terrain.name)===terrain,arrival!=='map');
+  if(arrival==='other')assert.equal(v.houseLook(other).materials.wall,'stucco');
+ }finally{release?.();v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+for(const light of [true,false])for(const cost of [370000,390000])await check('review 2 triangle swap tolerance cost='+cost+' light='+light,async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.cover=[];d.houses=[house(0,-100,'gable',0,40,32)];let builds=0,swapping=false;
+ globalThis.observeHouseTypes=()=>builds++;globalThis.testBake=p=>reviewBake(p,swapping?cost:0);
+ const timeout=globalThis.setTimeout;globalThis.setTimeout=(fn,ms,...args)=>ms===30000?987652:timeout(fn,ms,...args);
+ const v=mount(d,{kit:{},fetchLightBytes:async url=>{if(!light)throw Error('no light');return readFileSync(url);},materialFor:()=>({material:null,colour:null})});
+ try{await v.ready;const terrain=v.group.getObjectByName('neighbourhood-terrain');swapping=true;v.setHousePicks(d.houses[0].id,{materials:{wall:'board_and_batten'}});
+  for(let i=0;i<2000&&v.houseUpdating(d.houses[0].id);i++)await reviewPause(5);
+  assert.equal(builds,1,'triangle overflow swaps one house');assert.equal(v.group.getObjectByName(terrain.name),terrain);
+  assert.equal(v.metrics.houseTriangles>350000,!light||cost===370000,'10% tolerance, light only when available');
+ }finally{v.dispose();globalThis.setTimeout=timeout;delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+await check('review 4 failed batches settle and retry only after picks or map change',async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];d.houses[0].finish.cladding='stucco_other';let builds=0,attempts=0;
+ globalThis.observeHouseTypes=()=>builds++;globalThis.testBake=p=>reviewBake(p);
+ const v=mount(d,{kit:{},materialFor:(_,role)=>{if(['walls','roof'].includes(role))return {material:null,colour:null};attempts++;throw Error('review batch failure');}});
+ try{await v.ready;assert.match(v.metrics.error,/review batch failure/);assert.ok(v.group.children.some(m=>m.userData.shellRanges),'usable plain shell survives batch failure');await reviewPause(400);const before=builds,count=attempts;await reviewPause(400);assert.equal(builds,before,'no rebuild loop');assert.equal(attempts,count);assert.ok(v.settled);
+  await v.reload();await reviewPause(40);assert.equal(attempts,count,'same data never retries');
+  v.setHousePicks(d.houses[0].id,{materials:{wall:'board_and_batten'},colours:{wall:'#123456'}});await reviewSettled(v);assert.ok(attempts>count,'new material picks allow one attempt');const after=attempts;
+  d.stamp='new-map';await v.reload();await reviewSettled(v);assert.ok(attempts>after,'new map allows another attempt');
+ }finally{v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+for(const merged of [false,true])await check('review 6 automatic brick ignores wall tint '+merged,async()=>{
+ const d=fixture();d.houses=Array.from({length:merged?16:1},(_,i)=>{const h=house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32);h.finish.cladding=i===0?'brick_red':'wall_'+i;return h;});
+ const v=mount(d,{tier:merged?'low':'high'}),id=d.houses[0].id;
+ try{await v.ready;await reviewSettled(v);const mesh=v.group.children.find(m=>m.userData.shellRanges?.some(r=>r.house===id)&&m.name.includes(merged?'plain-low':'wall:'));
+  assert.ok(mesh);const before=mesh.geometry.attributes.color.array.slice();v.setHousePicks(id,{colours:{wall:'#00ff00'}});await reviewSettled(v);
+  assert.ok(mesh.geometry.attributes.color.array.every((v,i)=>v===before[i]),'automatic brick keeps its colours');
+ }finally{v.dispose();}
+});
+for(const overlapping of [false,true])await check('review 8 ack survives yielding picks '+overlapping,async()=>{
+ const d=fixture();d.houses=d.houses.slice(0,3);const [a,b]=d.houses.map(h=>h.id),v=mount(d);const now=performance.now;
+ try{await v.ready;await reviewSettled(v);let ack,triggered=false;
+  performance.now=()=>now.call(performance)+100*(globalThis.reviewClock=(globalThis.reviewClock||0)+1);
+  globalThis.observeYield=()=>{if(!triggered){triggered=true;ack=v.acceptHouseColours({stamp:'ack-b',houses:{[b]:{colours:{wall:'#222222'}}}},b);}};
+  const houses={[a]:{colours:{wall:'#111111'}}};
+  if(overlapping)await v.acceptHouseColours({stamp:'ack-a',houses},a);else{d.house_colours={stamp:'fetch',houses};await v.reload();}
+  await ack;assert.ok(triggered);assert.equal(v.data.house_colours.houses[b].colours.wall,'#222222');assert.equal(v.housePicks(b).colours.wall,'#222222');
+ }finally{performance.now=now;delete globalThis.observeYield;delete globalThis.reviewClock;v.dispose();}
+});
+for(const nearFt of [100,450])await check('review budget 22 houses one picked material High near='+nearFt,async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:22},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ d.house_colours={stamp:'one',houses:{[d.houses[0].id]:{materials:{wall:'board_and_batten'}}}};
+ const v=mount(d,{kit:input.kit,viewer:true,nearFt,buildNearTree:async()=>({triangles:24,parts:Array.from({length:2},()=>({geometry:new THREE.BoxGeometry(),material:new THREE.MeshStandardMaterial()}))})});
+ try{await v.ready;await reviewSettled(v);
+  const camera=new THREE.PerspectiveCamera(38);camera.position.set(0,10,0);camera.updateMatrixWorld(true);v.group.updateMatrixWorld(true);v.update(camera);v.updateBirds(10,{precip:'none',rate:0},90,true,false);
+  const active=m=>m.isMesh&&m.visible!==false&&(m.isBatchedMesh?m.userData.triangles>0:(!m.isInstancedMesh||m.count>0)&&Math.min(m.geometry.drawRange.count,m.geometry.index?.count??m.geometry.attributes.position.count)>0);
+  const rows=v.group.children.filter(active),budget=rows.filter(m=>!m.userData.woodNear&&!m.userData.birds).length+1;
+  console.log('REVIEW_22_HOUSE_DRAWS '+JSON.stringify({nearFt,total:v.counts().draws,budget,nearTrees:rows.filter(m=>m.userData.woodNear).length,birds:rows.filter(m=>m.userData.birds).length,warmWindows:rows.filter(m=>m.userData.slot==='glass-lit'||m.name.includes('opening-lit')).length,aliases:v.metrics.materialAliases,full:v.metrics.full_lots,light:v.metrics.light_lots}));
+  assert.ok(budget<=30,'automatic finishes remain foldable: '+budget);assert.equal(v.metrics.picked_draws_over,0);
+ }finally{v.dispose();}
+});
 await check('plain material rebuild and merged Low repaint including undo',async()=>{
  for(const tier of ['low','high'])for(const merged of [false,true]){
   if(merged&&tier!=='low')continue;

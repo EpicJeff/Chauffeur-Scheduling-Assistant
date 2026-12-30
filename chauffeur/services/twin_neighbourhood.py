@@ -53,8 +53,8 @@ def _load(path):
             if cached and cached[0]==signature: return cached[1]
             value = json.loads(path.read_text(encoding='utf-8'))
             value = value if isinstance(value,dict) else {}
-            # Only the current database's two files need to stay in memory.
-            if len(_loaded)>4: _loaded.clear()
+            # Keep raw plus the state/style/woods/colours files revision polls.
+            if len(_loaded)>8: _loaded.clear()
             _loaded[str(path)] = signature,value
             return value
     except (OSError,ValueError):
