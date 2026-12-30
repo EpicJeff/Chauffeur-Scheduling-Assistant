@@ -439,7 +439,7 @@ if(vWeatherOpen>0.0&&weatherSurface.x+weatherSurface.y+weatherSurface.z+floor(we
       weatherP*=weatherLawnPuddle(weatherSurface.z);
     #endif
     float weatherS=weatherExposure(weatherSnow(weatherUp,weatherSurface.y,weatherEdgeValue),vWeatherOpen);
-    #ifdef WOOD_TREE_ATLAS
+    #if defined(WOOD_TREE_ATLAS) || defined(PLANT_CARD_LIVE)
       // One normal covers a whole tree card, so the card light lays the snow on
       // each leaf cluster instead (plantCardSnow).
       if(weatherSurface.y>0.0) {

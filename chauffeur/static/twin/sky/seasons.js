@@ -1,4 +1,4 @@
-import {PLANT_CARD_EXIT_GLSL, patchWoodCardLight} from '../plant_card_light.js';
+import {PLANT_CARD_EXIT_GLSL, patchWoodCardLight, patchLivePlantCardLight} from '../plant_card_light.js';
 export {PLANT_CARD_EXIT_GLSL} from '../plant_card_light.js';
 import * as THREE from 'three';
 import { bindEnvironmentMaterial, environmentSnapshot, environmentMaterials } from './stage_haze.js';
@@ -278,6 +278,16 @@ if (seasonCardSurface.y > 0.0) diffuseColor.rgb /= max(plantCardCoverage, 0.0001
 #endif`);
   if (tiled) patchWoodCardLight(shader);
 };
+// A constant patch and sampler object keep repeated prepare calls idempotent.
+const liveCardSurfacePatch = shader => {
+  cardSurfacePatch(shader);
+  patchLivePlantCardLight(shader);
+};
+const plantSurfaceUniforms = new WeakMap();
+function plantSurfaceUniform(texture) {
+  if (!plantSurfaceUniforms.has(texture)) plantSurfaceUniforms.set(texture, {value:texture});
+  return plantSurfaceUniforms.get(texture);
+}
 const lawnPatch=blades=>shader=>{
   shader.vertexShader='varying vec2 vSeasonWorld;\n'+shader.vertexShader;
   // Root coordinates for blades keep every clump on the same patch as its
@@ -300,6 +310,7 @@ export function installSeasons(scene) {
   const cardSurfaces = [0, 1, 2].map(value => [0, 1, 2, 3].map(options =>
     ['plant-card-surface-1', {...foliage, seasonCardAtlas:{value},
       seasonCardSurface:{value:new THREE.Vector2(options & 1, options >> 1)}}, cardSurfacePatch]));
+  const liveCards = new WeakMap();
   const woodCards = ['plant-card-wood-atlas-1', {...foliage, seasonCardAtlas:{value:2},
     seasonCardSurface:{value:new THREE.Vector2(1,0)},woodTileSize:{value:woodTileSize}}, shader=>cardSurfacePatch(shader,true)];
   const leaves = ['season-foliage-2', foliage, foliagePatch];
@@ -352,7 +363,16 @@ export function installSeasons(scene) {
       const cardAtlas = material.userData.seasonCardAtlas;
       if (cardAtlas !== undefined || material.userData.seasonFoliage === 'card') {
         const options = Number(material.userData.seasonFoliage === 'card') + 2 * Number(!!material.map?.isRenderTargetTexture);
-        bindEnvironmentMaterial(material, ...(material.userData.woodAtlas ? woodCards : (cardSurfaces[cardAtlas] || cardSurfaces[0])[options]));
+        const surface = material.userData.plantSurfaceMap;
+        if (material.userData.plantCardLive && surface) {
+          let bindings = liveCards.get(surface);
+          if (!bindings) liveCards.set(surface, bindings = new Map());
+          const atlas = cardSurfaces[cardAtlas] ? cardAtlas : 0, key = atlas * 4 + options;
+          if (!bindings.has(key)) bindings.set(key, ['plant-card-live-1', {
+            ...cardSurfaces[atlas][options][1], plantSurfaceMap:plantSurfaceUniform(surface),
+          }, liveCardSurfacePatch]);
+          bindEnvironmentMaterial(material, ...bindings.get(key));
+        } else bindEnvironmentMaterial(material, ...(material.userData.woodAtlas ? woodCards : (cardSurfaces[cardAtlas] || cardSurfaces[0])[options]));
       }
       if (material.userData.seasonFoliage) {
         const bindings = foliageBindings(material);

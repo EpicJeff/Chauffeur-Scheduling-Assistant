@@ -13,12 +13,12 @@ registerHooks({resolve(spec,ctx,next){if(spec==='three')return {url:new URL('ven
 const {createPanelTest, STAGES, createViewerStages, createGpuTimer, contentRoom} = await import(pathToFileURL(process.argv[2]));
 assert.deepEqual(STAGES, ['rest','orbit','orbit-half','empty','no-models','no-plants','room','room-look','room-walk','lamp','home-update','rest-again']);
 const flush = async () => { for(let i=0;i<30;i++) await Promise.resolve(); };
-function harness({gap=1000, failStage=null, failures=0, settle=true, street=true, lampSettled=true, restoreFails=false, lighting='ready',tier='baked',neighbourhood={enabled:false,showing:false}}={}) {
+function harness({gap=1000, failStage=null, failures=0, settle=true, street=true, lampSettled=true, restoreFails=false, lighting='ready',tier='baked',plantCards=tier==='baked'?'baked':'plain',neighbourhood={enabled:false,showing:false}}={}) {
   let liveCount=0, clock=0, entered=[], restored=[], saves=[], calls=0, draws=0, changed=false;
   const timers=new Map(); let seq=0;
   const canvas={width:1920,height:1080,listeners:{},addEventListener(n,f){this.listeners[n]=f;},removeEventListener(n){delete this.listeners[n];}};
   const text={textContent:''};
-  const test=createPanelTest({id:'a'.repeat(32), tier,gpu:'Test GPU',canvas,text,
+  const test=createPanelTest({id:'a'.repeat(32), tier,plantCards,gpu:'Test GPU',canvas,text,
     now:()=>clock, ready:()=>true, settled:()=>settle, streetSettled:()=>street, lightingState:()=> lighting,neighbourhood:()=>({...neighbourhood}),
     stats:()=>({drawCalls:12,triangles:100,baked:{reflections:{steps:draws,captures:draws},sum:{steps:draws,tilesRebuilt:draws},daylight:{redraws:draws}}}),
     memory:()=>null, timer:null, liveUpdates:()=>({count:liveCount,ms:liveCount*3}),
@@ -39,6 +39,17 @@ assert.equal(h.saves.at(-1).state,'finished');assert.match(h.text.textContent,/F
 for(const s of h.saves.at(-1).stages){assert.ok(s.frames>=5);assert.ok(s.measure_ms>=5000);assert.equal(s.mean_ms,1000);assert.equal(s.script_ms,7);assert.equal(s.gpu_ms,null);assert.equal(s.memory,null);assert.ok(s.live_updates>0);assert.equal(s.live_update_ms,3);assert.ok(s.work.reflections.steps>0);}
 assert.equal(h.saves.filter(s=>s.stages.at(-1)?.state==='started').length,12);
 console.log('PASS stage order, measurements, counters and success restore');
+for(const plantCards of ['plain','live','baked']){
+ const probe=harness({tier:'low',plantCards});await probe.tick();
+ assert.equal(probe.saves.at(-1).plant_cards,plantCards);await probe.test.stop();
+}
+let actualCards='live';const changing=harness({tier:'low',plantCards:()=>actualCards});
+await changing.tick();assert.equal(changing.saves.at(-1).plant_cards,'live');
+actualCards='plain';await changing.test.stop();assert.equal(changing.saves.at(-1).plant_cards,'plain');
+actualCards='live';
+let kind='live';const sticky=harness({tier:'low',plantCards:()=>kind});await sticky.tick();kind='plain';
+for(let i=0;i<20;i++)await sticky.tick();kind='live';await finish(sticky);assert.equal(sticky.saves.at(-1).plant_cards,'plain');
+console.log('PASS plant card kind saved on the run, late fallback and sticky plain');
 for(const enabled of [false,true])for(const showing of [false,true]){
  const neighbourhood={enabled,showing};h=harness({neighbourhood});await h.tick();
  assert.equal(h.saves.at(-1).neighbourhood_enabled,enabled);assert.equal(h.saves.at(-1).neighbourhood_showing,showing);
@@ -168,7 +179,7 @@ const panelLoaded = () => loaded.some(url => url.endsWith('/panel_test.js'));
 location.search = '?tier=low';
 const plain = await mount({viewer:true, tier:'low', bake:false});
 assert.equal(plain.panelTest,undefined);assert.equal(panelLoaded(),false);plain.dispose();
-location.search = '?tier=low&paneltest=1';
+location.search = '?tier=low&paneltest=1&plantlight=1';
 const editor = await mount({viewer:true, tier:'low', bake:false}, 'editor-shell');
 assert.equal(editor.panelTest,undefined);assert.equal(panelLoaded(),false);editor.dispose();
 const saved = [];
@@ -180,6 +191,9 @@ globalThis.fetch = async (path, init) => {
 const tested = await mount({viewer:true, tier:'low', bake:false});
 assert(tested.panelTest);assert(panelLoaded());
 for(let j=0;j<30;j++)await Promise.resolve();
+assert.equal(saved.at(-1).plant_cards,'live');
+// A card that falls back after the test was mounted must reach the saved run.
+Object.defineProperty(tested,'plantCards',{configurable:true,get:()=>'plain'});
 assert.equal(saved.at(-1).neighbourhood_enabled,tested.neighbourhoodEnabled);
 assert.equal(saved.at(-1).neighbourhood_showing,!!tested.neighbourhood?.group.parent);
 assert.equal(document.querySelector('.twin-panel-test').style.cssText.includes('pointer-events:none'),true);
@@ -209,6 +223,7 @@ try {
   assert.equal(tested.panelTest.done,true);
   for(let j=0;j<30;j++)await Promise.resolve();
   assert.equal(saved.at(-1).state,'finished');
+  assert.equal(saved.at(-1).plant_cards,'plain','the mounted test reads the kind late');
   assert.deepEqual(saved.at(-1).stages.map(s=>s.stage),['rest','orbit','orbit-half','empty','no-models','no-plants','room','room-look','room-walk','lamp','home-update','rest-again']);
   assert(!fetchPaths.some(path=>/control|turn_on|turn_off|toggle/.test(path)));
 } finally {Object.defineProperty(performance,'now',{configurable:true,value:realNow});tested.dispose();}

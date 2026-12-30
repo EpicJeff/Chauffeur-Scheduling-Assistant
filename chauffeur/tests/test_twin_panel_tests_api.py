@@ -36,6 +36,12 @@ def test_validation_and_metadata():
                 assert response.json()['neighbourhood_enabled'] is enabled
                 assert response.json()['neighbourhood_showing'] is showing
                 assert response.json()['stages'][0]['neighbourhood_showing'] is showing
+        for kind in ('plain', 'live', 'baked'):
+            response = post({**body(), 'plant_cards': kind})
+            assert response.status_code == 200, response.text
+            assert response.json()['plant_cards'] == kind
+        for invalid in ('', 'unknown', 'live' * 100, None, 1, True, [], {}):
+            assert post({**body(), 'plant_cards': invalid}).status_code == 400
         for value in (False, True):
             response = post({**body(), 'street_settled': value})
             assert response.status_code == 200, response.text

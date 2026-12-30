@@ -16,6 +16,11 @@ export function isWeakChip(gl, threads = globalThis.navigator?.hardwareConcurren
   return /videocore|v3d/i.test(rendererName(gl)) || threads <= 4;
 }
 
+export function livePlantCardsFor(search, gl) {
+  const forced = search.get('plantlight');
+  return forced === '1' ? true : forced === '0' ? false : !isWeakChip(gl);
+}
+
 export function reflectionPlaceLimit(search, gl) {
   const forced = search.get('reflections');
   return forced === 'panel' ? 3 : forced === 'full' ? Infinity : isWeakChip(gl) ? 3 : Infinity;
