@@ -884,7 +884,12 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       plan=nextPlan;stage=next;
       if(stopped||!payload)return Promise.resolve(false);
       if(building?.version===epoch&&building.key===requestKey())return Promise.resolve(true);
-      if(woodsOwned()&&key===buildKey()&&builtPayload===payload&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived())return Promise.resolve(true);
+      if(woodsOwned()&&key===buildKey()&&builtPayload===payload&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived()){
+        // Only a running build is out of date here; pending woods belong to this epoch.
+        if(building?.version===epoch)++epoch;
+        clearTimeout(timer);timer=null;settleStage?.(false);settleStage=null;
+        return Promise.resolve(true);
+      }
       // A slow style file must not hold up an edit: it rebuilds when it arrives.
       if(kitsRetryDue())void retryKits();
       retryLights();
@@ -918,6 +923,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         }else void retryKits();
       }
       if((typesComplete||activeBuildCovers(data))&&woodsOwned()&&(group.parent||hiddenDepth)&&builtPayload?.stamp===data.stamp&&(activeBuildCovers(data)||key===buildKey(shellKey(),data))&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived()) {
+        if(building?.version===epoch&&!activeBuildCovers(data))++epoch;
         const previous=payload;payload=data;if(builtPayload===previous)builtPayload=data;onChange(handle);return true;
       }
       payload=data;

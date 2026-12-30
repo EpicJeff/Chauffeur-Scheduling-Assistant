@@ -292,6 +292,25 @@ function slowStyle(tier,options={}){
  return {v,seen,release,due(){fail=false;late=31000;},end(){release();v.dispose();Date.now=clock;delete globalThis.selectionStarted;delete globalThis.duringSelection;}};
 }
 const settled=async ok=>{for(let i=0;i<800&&!ok();i++)await new Promise(r=>setTimeout(r,5));return ok();};
+for(const action of ['stage','reload'])await check('undo supersedes a running street build '+action,async()=>{
+ let paused=false;const v=mount(fixture(),{isPaused:()=>paused,stageFor:()=>stage});
+ try{
+  await v.ready;const old=[...v.group.children];paused=true;
+  const edit=v.setStage({...stage,radius:400});await new Promise(r=>setTimeout(r,100));
+  const undo=action==='reload'?v.reload():v.setStage({...stage});
+  paused=false;await Promise.race([Promise.all([edit,undo]),new Promise((_,reject)=>setTimeout(()=>reject(Error('superseded promise did not settle')),4000))]);
+  assert.ok(await settled(()=>v.settled));
+  assert.ok(old.every(o=>v.group.children.includes(o)),'undo retains the original drawn street');
+ }finally{paused=false;v.dispose();}
+});
+await check('an unchanged stage leaves woods that are still baking alone',async()=>{
+ let give;const atlas=new Promise(r=>give=r),v=mount(fixture(),{acquireWoods:()=>({ready:atlas,release(){}})});
+ try{
+  await v.ready;assert.equal(v.settled,false);assert.equal(await v.setStage({...stage}),true);
+  give(testAtlas);assert.ok(await settled(()=>v.settled),'woods never arrived');
+  assert.ok(v.group.getObjectByName('neighbourhood-woods'));
+ }finally{give(testAtlas);v.dispose();}
+});
 await check('an undone edit and a refresh do not wait for a slow style file',async()=>{
  const t=slowStyle('low'),{v}=t;
  try{await v.ready;t.due();let refresh=null;
