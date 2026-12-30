@@ -2,7 +2,7 @@
 import { housePoint } from './contract.js';
 import { planes, sectionHeight } from '../twin_roof.js';
 import { distanceFromLot } from '../yard_bounds.js';
-import { UNTINTED_MATERIALS, FLAT_MATERIAL_COLOURS } from './types.js';
+import { KIT_MATERIALS, UNTINTED_MATERIALS, FLAT_MATERIAL_COLOURS } from './types.js';
 import { jitter } from './kit.js';
 import {houseParts as colourParts, meshAreaFt2, pickedFinish} from './colours.js';
 
@@ -12,8 +12,8 @@ export function resolveHouseParts(meshes) {
   if(!partCache.has(meshes))partCache.set(meshes,colourParts(meshes.map(m=>({slot:m.slot,area:meshAreaFt2(m)}))));
   return partCache.get(meshes);
 }
-// Material picks are retained by the view, but only task 77 may apply them.
-export const pickedColour=(slot,parts,picks)=>pickedFinish(slot,parts,picks?{colours:picks.colours}:null).colour;
+export const pickedColour=(slot,parts,picks)=>pickedFinish(slot,parts,picks).colour;
+export const pickedSlot=(slot,parts,picks)=>({...slot,id:pickedFinish(slot,parts,picks).id});
 export function exactTint(hex,reference=null,materialTint=null) {
   const base=reference?colour(reference):[1,1,1];
   return colour(hex).map((v,i)=>v/Math.max(1e-9,base[i]*(materialTint?.[i]??1)));
@@ -147,7 +147,11 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,lo
   // Internal replacement metadata is not part of the shell builder's value contract.
   Object.defineProperties(result,{ranges:{value:new Map()},records:{value:[]}});
   const part=key=>{if(!result.parts.has(key))result.parts.set(key,empty());return result.parts.get(key);};
-  for(const h of data.houses||[]) {
+  for(const record of data.houses||[]) {
+    const pickedMaterials=picksFor(record.id)?.materials||{};
+    const h=Object.keys(pickedMaterials).length?{...record,finish:{...record.finish,
+      cladding:KIT_MATERIALS[pickedMaterials.wall]||record.finish.cladding,
+      roof_material:KIT_MATERIALS[pickedMaterials.roof]||record.finish.roof_material}}:record;
     const outline=h.outline,ar=area(outline);
     if(Math.abs(ar)<EPS){yield;continue;}
     const mid=centroid(outline),over=Math.max(...h.sections.map(s=>s.overhang));
@@ -160,7 +164,7 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,lo
         ||mid[0]>exclusion[0]&&mid[0]<exclusion[2]&&mid[1]>exclusion[1]&&mid[1]<exclusion[3]){yield;continue;}
     const starts=new Map([...result.parts].map(([key,p])=>[key,p.indices.length]));
     const vertexStarts=new Map([...result.parts].map(([key,p])=>[key,p.positions.length/3]));
-    result.records.push(h);
+    result.records.push(record);
     // Detail follows the lot edge, falling back to the stage centre without a lot.
     const distance=distanceFromLot(mid,lotRect,centre),detail=high&&distance<=nearFt;
     // Far high houses keep every opening (2 tris each) so backs never read blank;
@@ -168,7 +172,9 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,lo
     const openings=h.openings.filter(op=>high||distance<=lowOpeningsFt&&op.edge===h.front);
     const base=houseGround(h,height),plate=Math.min(...h.sections.map(s=>s.plate));
     const wall=part('wall:'+h.finish.cladding),roof=part('roof:'+h.finish.roof_material);
-    const picks=picksFor(h.id)?.colours||{};
+    const picks={...(picksFor(h.id)?.colours||{})};
+    if(UNTINTED_MATERIALS.includes(h.finish.cladding))delete picks.wall;
+    if(UNTINTED_MATERIALS.includes(h.finish.roof_material))delete picks.roof;
     const wc=picks.wall?exactTint(picks.wall,colourFor(h.finish.cladding,'walls')):finishTint(h.finish.wall,colourFor(h.finish.cladding,'walls'),h.finish.cladding,h.id),rc=picks.roof?exactTint(picks.roof,colourFor(h.finish.roof_material,'roof')):finishTint(h.finish.roof,colourFor(h.finish.roof_material,'roof'),h.finish.roof_material,h.id),tc=colour(picks.trim||h.finish.trim);
     const angle=h.local.angle_deg*Math.PI/180,c=Math.cos(angle),s=Math.sin(angle);
     const local=p=>{const x=p[0]-h.local.origin[0],y=p[1]-h.local.origin[1];return [x*c+y*s,-x*s+y*c];};

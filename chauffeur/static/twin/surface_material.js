@@ -22,6 +22,7 @@ export function resolveSurfaceMaterial(plan, surface) {
   const ref = {};
   for (const [kind, value] of chain) {
     if (!value) continue;
+    if (surface.preserveAccent && ref.part === undefined && value.part) ref.part = value.part;
     if (ref.color === undefined && value.color !== undefined) {
       ref.color = value.color;
       if (surface.preserveAccent && value.accent === true) ref.accent = true;

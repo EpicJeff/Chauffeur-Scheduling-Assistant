@@ -163,6 +163,19 @@ for(const count of [17,40]){
  pick=null;a.repaint(bright);assert.deepEqual(attr.array,saved);a.dispose();
  console.log('ok Low picked colour changes and uploads only the chosen house');
 }
+{
+ let picks=null;const slot={slot:'cladding',id:'lap_siding_smooth',accent:'#123456'};
+ const b=run({selected:{types:[t],assign:{a:fit(false),b:fit(true)}},records:[record('a'),record('b')],height:()=>0,
+ lightFiles:new Map([['demo',{house:{id:'demo',meshes:[quad(slot)]}}]]),litMaterial:lit,picksFor:id=>id==='a'?picks:null,colourFor});
+ try{
+  const mesh=b.meshes[0],a=mesh.geometry.attributes.color,before=a.array.slice(),g=mesh.geometry;
+  picks={materials:{wall:'brick_buff'},colours:{wall:'#ff0000'}};b.repaint('a');
+  const rgb=slotColour({...slot,id:'brick_buff'},palette,'a',0,colourFor).map(v=>Math.round(v*255));
+  assert.deepEqual(Array.from(a.array.slice(0,3)),rgb);
+  assert.deepEqual(Array.from(a.array.slice(12)),Array.from(before.slice(12)));
+  assert.equal(mesh.geometry,g);picks=null;b.repaint('a');assert.deepEqual(a.array,before);
+ }finally{b.dispose();}
+}
 lit.dispose();console.log('Low indexed houses ok');
 """
 

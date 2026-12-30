@@ -201,7 +201,7 @@ for(const tier of ['low','high'])await check('fetched picks and local holds duri
  for(let i=0;i<1000&&!held;i++)await new Promise(r=>setTimeout(r,5));assert.ok(held);
  const shells=v.group.children.filter(m=>m.name.startsWith('neighbourhood-house-'));
  v.setHousePicks(id,{colours:{wall:'#ff0066'}});
- d.house_colours={stamp:'during',houses:{[id]:{colours:{wall:'#ffffff'},materials:{wall:'brick'}}}};
+ d.house_colours={stamp:'during',houses:{[id]:{colours:{wall:'#ffffff'}}}};
  await v.reload();assert.equal(v.housePicks(id).colours.wall,'#ff0066');assert.equal(builds,1);
  shells.forEach(m=>assert.ok(v.group.children.includes(m)));
  release();await v.ready;assert.equal(builds,1);assert.ok(v.metrics.light_lots>0);assert.equal(v.houseLook(id).colours.wall,'#ff0066');

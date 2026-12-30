@@ -9,6 +9,15 @@ const THREE=await import('three');
 const {createTypeBatches,textureUnits,materialAliases}=await import(file('static/twin/neighbourhood/batch.js'));
 const {tint}=await import(file('static/twin/neighbourhood/houses.js'));
 
+// Picked finishes can receive automatic folds but never become their source.
+{
+ const f=[{slot:'cladding',id:'brick_red',count:1,picked:true},{slot:'cladding',id:'lap_siding_smooth',count:100},
+  {slot:'porch',id:'white_plaster_02',count:1,picked:true},{slot:'porch',id:'board_and_batten',count:1,picked:true}];
+ const a=materialAliases(f,3);
+ assert.equal(a.get(JSON.stringify(['cladding','lap_siding_smooth'])),'brick_red');
+ assert.ok(!a.has(JSON.stringify(['cladding','brick_red'])));
+ assert.ok(!a.has(JSON.stringify(['porch','board_and_batten'])));
+}
 // A hundred houses, with several pieces folded into one finish, exceed the
 // initial instance capacity. Exercise the yielding API as well as sync add.
 {
@@ -286,6 +295,18 @@ console.log('ok shared accent batches, aliasing, mirrors, disposal, and stable k
 
 DRIVER += r"""
 const check=async(name,fn)=>{await fn();console.log('ok '+name);};
+await check('a porch piece folded into another finish never reads as a changed wall',async()=>{
+ const slots={wall:{slot:'cladding',id:'lap_siding_smooth'},roof:{slot:'roof',id:'architectural_shingle'},porch:{slot:'porch',id:'lap_siding_smooth'}};
+ const source=Object.fromEntries(Object.keys(slots).map(k=>[k,new THREE.BoxGeometry(k==='porch'?5:20,20,20)])),material=new THREE.MeshStandardMaterial();
+ const row=()=>({type:'t',position:[0,0],rotation:0,scale:[1,1],mirror:false,palette:{wall:'#aabbcc',trim:'#ffffff',roof:'#444444'}}),outline=[[0,0],[1,0],[1,1]];
+ const b=createTypeBatches({assign:{a:row(),b:row()},records:['a','b'].map(id=>({id,outline})),height:()=>0,materialFor:()=>({material,colour:'#ffffff'}),
+  picksFor:id=>id==='b'?{colours:{},materials:{wall:'brick'}}:null,aliases:new Map([[JSON.stringify(['porch','lap_siding_smooth']),'painted_trim']])});
+ try{b.add({id:'t'},{source,slots,dispose(){Object.values(source).forEach(g=>g.dispose());}});
+  assert.ok(b.meshes.some(m=>m.userData.materialId==='painted_trim'),'the porch piece was folded');
+  assert.deepEqual(JSON.parse(b.materialStamp('a')),{wall:'lap_siding_smooth',roof:'architectural_shingle'});
+  assert.equal(JSON.parse(b.materialStamp('b')).roof,'architectural_shingle');assert.match(JSON.parse(b.materialStamp('b')).wall,/brick/);
+ }finally{b.dispose();material.dispose();}
+});
 for(const authoredMap of [false,true])await check('fixed parts and unlimited exact map picks '+authoredMap,async()=>{
  const slots={wall:{slot:'cladding',id:'lap_siding_smooth',accent:'#aa3344'},trim:{slot:'trim',id:'painted_trim',accent:'#eeeeee'},
  trim2:{slot:'cladding',id:'painted_trim',accent:'#223344'},door:{slot:'door',id:'painted_trim',accent:'#334455'},garage:{slot:'garage',id:'painted_trim',accent:'#445566'},roof:{slot:'roof',id:'architectural_shingle',accent:'#222222'}};

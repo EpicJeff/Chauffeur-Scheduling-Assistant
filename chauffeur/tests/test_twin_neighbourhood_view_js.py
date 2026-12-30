@@ -39,7 +39,7 @@ registerHooks({resolve(spec,ctx,next){
  if(spec==='./types.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
   export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
   import {houseTypes as build,houseTypeSteps as steps,typePlan as plan} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
-  export function typePlan(type){if(globalThis.throwTypePlan?.(type))throw Error('invented plan failure');return plan(type);}
+  export function typePlan(type,...args){if(globalThis.throwTypePlan?.(type))throw Error('invented plan failure');return plan(type,...args);}
   export function houseTypes(records,options){const result=build(records,options);if(globalThis.injectDroppedSpecs)result.dropped_specs=3;globalThis.observeHouseTypes?.(options,result);return result;}
   export function* houseTypeSteps(records,options){globalThis.selectionStarted?.(options);const generator=steps(records,options);let n;try{do{n=generator.next();globalThis.duringSelection?.();if(!n.done)yield n.value;}while(!n.done);}finally{generator.return();}const result=n.value;if(globalThis.injectDroppedSpecs)result.dropped_specs=3;globalThis.observeHouseTypes?.(options,result);return result;}`),shortCircuit:true};
  if(spec==='./bake.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
@@ -77,6 +77,103 @@ async function check(name,fn){if(process.env.VIEW_FILTER&&!name.includes(process
 
 async function waitWoods(v){for(let i=0;i<1000&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.group.getObjectByName('neighbourhood-woods'));}
 // VIEW_CHECKS: consumers above this boundary share fixtures, not test runs.
+await check('plain material rebuild and merged Low repaint including undo',async()=>{
+ for(const tier of ['low','high'])for(const merged of [false,true]){
+  if(merged&&tier!=='low')continue;
+  const d=fixture();d.houses=merged?Array.from({length:16},(_,i)=>{const h=house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32);h.finish.cladding='wall_'+i;return h;}):[house(0,-100,'gable',0,40,32)];
+  const id=d.houses[0].id,v=mount(d,{tier});
+  const settle=async()=>{for(let i=0;i<2000&&!v.settled;i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.settled);};
+  try{await v.ready;const original=[...v.group.children],mesh=merged?v.group.getObjectByName('neighbourhood-house-plain-low'):v.group.children.find(m=>m.userData.shellRanges),saved=mesh.geometry.attributes.color.array.slice();
+   for(const wall of ['brick','brick_brown','brick_buff','stucco','lap_siding_smooth']){v.setHousePicks(id,{materials:{wall,roof:'slate'},colours:{wall:'#ff0066'}});await settle();assert.equal(v.houseLook(id).materials.wall,wall);
+    if(merged)assert.equal(v.group.getObjectByName('neighbourhood-house-plain-low'),mesh);
+    else assert.ok(!v.group.children.includes(mesh));
+   }
+   v.releaseHousePicks(id);await settle();
+   if(merged){assert.equal(v.group.getObjectByName('neighbourhood-house-plain-low'),mesh);assert.deepEqual(mesh.geometry.attributes.color.array,saved);original.forEach(m=>assert.ok(v.group.children.includes(m)));}
+   else assert.equal(v.houseLook(id).materials.wall,d.houses[0].finish.cladding);
+  }finally{v.dispose();}
+ }
+});
+await check('picked draws exceed thirty without folding a picked finish',async()=>{
+ const {MATERIAL_CHOICES}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/colours.js'));
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=Array.from({length:12},(_,i)=>house(-250+(i%6)*90,-100-Math.floor(i/6)*70,'gable',0,40,32));
+ d.house_colours={stamp:'all-picked',houses:Object.fromEntries(d.houses.map((h,i)=>[h.id,{materials:{wall:MATERIAL_CHOICES.wall[i%11],roof:MATERIAL_CHOICES.roof[i%6]}}]))};
+ globalThis.testBake=p=>{
+  const b=p.buildings[0],slots={},source={};
+  for(const [key,slot,ref]of [['wall','cladding',b.materials.siding],['porch','porch',b.materials.siding],['roof','roof',b.materials.roof],['trim','trim',{id:'painted_trim'}],['door','door',{id:'painted_trim'}],['garage','garage',{id:'painted_trim'}],['glass','glass',{id:'pane'}]]){
+   slots[key]={slot,id:ref.id,...(ref.part?{part:ref.part}:{})};source[key]=new THREE.BoxGeometry();
+  }
+  return {slots,source,stats:{build_ms:0,extract_ms:0},dispose(){Object.values(source).forEach(g=>g.dispose());}};
+ };
+ const v=mount(d,{tier:'high',kit:{},nearFt:450,materialFor:()=>({material:null,colour:null})});
+ try{await v.ready;assert.equal(v.metrics.full_lots,12);
+  const picked=new Set(d.houses.flatMap(h=>Object.values(d.house_colours.houses[h.id].materials)));
+  const {KIT_MATERIALS}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/types.js'));const ids=new Set([...picked].map(k=>KIT_MATERIALS[k]));
+  for(const [from]of v.metrics.materialAliases)assert.ok(!['cladding','roof','porch'].includes(JSON.parse(from)[0])||!ids.has(JSON.parse(from)[1]),from);
+  assert.ok(v.metrics.picked_draws_over>0,JSON.stringify(v.metrics));
+ }finally{v.dispose();delete globalThis.testBake;}
+});
+
+await check('full material swaps cancel, fail safely, fetch and dispose',async()=>{
+ let d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];const id=d.houses[0].id;
+ let release=null,hold=false,fail=false,bakes=0;
+ globalThis.testBake=async p=>{
+  bakes++;if(hold)await new Promise(r=>release=r);if(fail)throw Error('invented material bake failure');
+  const b=p.buildings[0],slots={},source={};for(const [key,role]of [['wall','siding'],['roof','roof']]){
+   const r=b.materials[role];slots[key]={slot:key==='wall'?'cladding':'roof',id:r.id,...(r.part?{part:r.part}:{}),...(r.accent?{accent:r.color}:{})};source[key]=new THREE.BoxGeometry();
+  }
+  return {slots,source,stats:{build_ms:0,extract_ms:0},dispose(){Object.values(source).forEach(g=>g.dispose());}};
+ };
+ const v=mount(d,{tier:'high',kit:{},fetchData:async()=>structuredClone(d),materialFor:()=>({material:null,colour:null})});
+ const wait=async()=>{for(let i=0;i<4000&&!v.settled;i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.settled);};
+ const visible=()=>v.group.children.filter(m=>m.isBatchedMesh).flatMap(m=>m.userData.instances.filter(i=>i.house===id&&m.getVisibleAt(i.id)).map(i=>[m,i.id]));
+ try{
+  await v.ready;await wait();assert.equal(v.metrics.full_lots,1);
+  const original=visible();assert.ok(original.length);
+  globalThis.observeYield=()=>assert.equal(visible().length,original.length,'whole old or whole new house at every wait');
+  hold=true;v.setHousePicks(id,{materials:{wall:'board_and_batten'}});
+  for(let i=0;i<1000&&!release;i++)await new Promise(r=>setTimeout(r,5));assert.ok(release);assert.equal(v.settled,false);
+  original.forEach(([m,i])=>assert.ok(m.getVisibleAt(i)));
+  v.setHousePicks(id,{materials:{wall:'stucco'}});v.releaseHousePicks(id);hold=false;release();await wait();
+  assert.equal(visible().length,original.length);original.forEach(([m,i])=>assert.ok(m.getVisibleAt(i)));
+  fail=true;v.setHousePicks(id,{materials:{wall:'board_and_batten'}});await wait();assert.match(v.metrics.error,/invented material bake failure/);
+  const count=bakes;await new Promise(r=>setTimeout(r,30));assert.equal(bakes,count);original.forEach(([m,i])=>assert.ok(m.getVisibleAt(i)));
+  fail=false;v.releaseHousePicks(id);d.house_colours={stamp:'new',houses:{[id]:{materials:{wall:'stucco',roof:'slate'},colours:{wall:'#ff0066'}}}};
+  await v.reload();await wait();assert.equal(v.houseLook(id).materials.wall,'stucco');assert.ok(v.group.children.some(m=>m.userData.materialId==='white_plaster_02'));
+  hold=true;release=null;v.setHousePicks(id,{materials:{wall:'board_and_batten'}});
+  for(let i=0;i<1000&&!release;i++)await new Promise(r=>setTimeout(r,5));assert.ok(release);
+  v.releaseHousePicks(id);d.house_colours={stamp:'newer',houses:{[id]:{materials:{wall:'painted_brick',roof:'standing_seam'}}}};await v.reload();
+  hold=false;release();await wait();assert.equal(v.houseLook(id).materials.wall,'painted_brick');assert.ok(v.group.children.some(m=>m.userData.materialId==='brick_painted'));
+  delete globalThis.observeYield;hold=true;release=null;v.setHousePicks(id,{materials:{wall:'board_and_batten'}});
+  for(let i=0;i<1000&&!release;i++)await new Promise(r=>setTimeout(r,5));assert.ok(release);v.dispose();release();await new Promise(r=>setTimeout(r,30));assert.equal(v.group.children.length,0);
+ }finally{delete globalThis.observeYield;release?.();v.dispose();delete globalThis.testBake;}
+});
+
+for(const tier of ['low','medium','high'])await check('material swaps keep neighbours and buffers '+tier,async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32)];
+ globalThis.testBake=()=>{throw Error('use light fixture');};
+ const v=mount(d,{tier,kit:{},materialFor:()=>({material:null,colour:null})}),id=d.houses[0].id,other=d.houses[1].id;
+ const settled=async()=>{for(let i=0;i<4000&&!v.settled;i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.settled,JSON.stringify(v.metrics));};
+ const snapshot=()=>v.group.children.filter(m=>m.isBatchedMesh).flatMap(m=>m.userData.instances.filter(i=>i.house===other).map(i=>[m,i.id,m.getMatrixAt(i.id,new THREE.Matrix4()).elements.slice(),m.getColorAt(i.id,new THREE.Color()).toArray(),m.getVisibleAt(i.id)]));
+ const size=()=>v.group.children.filter(m=>m.isBatchedMesh).reduce((n,m)=>n+m.geometry.attributes.position.array.byteLength+m.geometry.index.array.byteLength,0);
+ try{await v.ready;await settled();const same=v.houseLook(id).materials,own=v.group.children.filter(m=>m.isBatchedMesh).flatMap(m=>m.userData.instances.filter(i=>i.house===id).map(i=>[m,i.id]));v.setHousePicks(id,{materials:same});await settled();own.forEach(([m,i])=>assert.ok(m.userData.instances.some(row=>row.id===i&&row.house===id)));v.releaseHousePicks(id);await settled();
+  const before=snapshot(),bytes=size(),low=v.group.children.filter(m=>m.userData.lowHouseOwned);
+  const untouched=v.group.children.filter(m=>!m.isBatchedMesh&&!m.userData.lowHouseOwned&&!m.userData.shellRanges);
+  for(let n=0;n<100;n++){
+   v.setHousePicks(id,{materials:{wall:n%2?'lap_siding_smooth':'brick_buff',roof:n%2?'slate':'standing_seam'},colours:{wall:'#ff0066'}});
+   await settled();assert.equal(v.houseLook(id).materials.wall,n%2?'lap_siding_smooth':'brick_buff');
+   if(!n)assert.equal(v.houseLook(id).colours.wall,'#bb9d70');
+  }
+  if(tier!=='low'){
+   const after=snapshot();assert.equal(after.length,before.length);
+   before.forEach(([mesh,i,m,c,visible],k)=>{assert.equal(after[k][0],mesh);assert.equal(after[k][1],i);assert.deepEqual(after[k][2],m);assert.deepEqual(after[k][3],c);assert.equal(after[k][4],visible);});
+   assert.ok(size()<=bytes*2,`${size()} > ${bytes} * 2`);
+  }else low.forEach(m=>assert.ok(v.group.children.includes(m)));
+  untouched.forEach(m=>assert.ok(v.group.children.includes(m)));
+  v.setHousePicks(id,{materials:{wall:'stucco'}});v.setHousePicks(id,{materials:{wall:'board_and_batten'}});v.setHousePicks(id,{materials:{wall:'lap_siding_smooth',roof:'slate'},colours:{wall:'#ff0066'}});await settled();
+ }finally{v.dispose();delete globalThis.testBake;}
+});
+
 for(const tier of ['low','high'])await check('fetched picks and local holds during traced build '+tier,async()=>{
  let d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];const id=d.houses[0].id;
  let release,held=false,builds=0;const gate=new Promise(r=>release=r);
@@ -86,7 +183,7 @@ for(const tier of ['low','high'])await check('fetched picks and local holds duri
  for(let i=0;i<1000&&!held;i++)await new Promise(r=>setTimeout(r,5));assert.ok(held);
  const shells=v.group.children.filter(m=>m.name.startsWith('neighbourhood-house-'));
  v.setHousePicks(id,{colours:{wall:'#ff0066'}});
- d.house_colours={stamp:'during',houses:{[id]:{colours:{wall:'#ffffff'},materials:{wall:'brick'}}}};
+ d.house_colours={stamp:'during',houses:{[id]:{colours:{wall:'#ffffff'}}}};
  await v.reload();assert.equal(v.housePicks(id).colours.wall,'#ff0066');assert.equal(builds,1);
  shells.forEach(m=>assert.ok(v.group.children.includes(m)));
  release();await v.ready;assert.equal(builds,1);assert.ok(v.metrics.light_lots>0);assert.equal(v.houseLook(id).colours.wall,'#ff0066');

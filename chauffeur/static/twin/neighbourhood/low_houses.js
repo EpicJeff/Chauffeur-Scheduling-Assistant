@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import {fitScale} from './placement.js';
 import {stretchValue} from './templates.js';
 import {houseGround, litWindows, slotColour} from './houses.js';
-import {exactTint, pickedColour, resolveHouseParts} from './houses.js';
+import {exactTint, pickedColour, pickedSlot, resolveHouseParts} from './houses.js';
 
 const FT=.3048;
 // All numeric storage is counted before allocation. Each yield plans or copies
@@ -18,7 +18,7 @@ export function* lowHouseSteps({selected,records,height,centre=[0,0],lightFiles,
   const paintRanges=new Map(),attributes=[];
   const rgbFor=(row,slot)=>{
     const pick=pickedColour(slot,row.resolver,picksFor(row.id));
-    return (pick?exactTint(pick):slotColour(slot,row.fit.palette,row.id,row.type.accentJitter,colourFor)).map(v=>Math.round(Math.max(0,Math.min(1,v))*255));
+    return (pick?exactTint(pick):slotColour(pickedSlot(slot,row.resolver,picksFor(row.id)),row.fit.palette,row.id,row.type.accentJitter,colourFor)).map(v=>Math.round(Math.max(0,Math.min(1,v))*255));
   };
   let triangles=0,replaced=0,frontier=false,budgetLots=0,complete=false,solidMaterial=null;
   const dispose=()=>{for(let i=0;i<meshCount;i++){meshes[i].removeFromParent();meshes[i].geometry.dispose();}solidMaterial?.dispose();};
