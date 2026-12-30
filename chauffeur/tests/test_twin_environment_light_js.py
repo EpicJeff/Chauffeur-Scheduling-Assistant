@@ -5,8 +5,6 @@ import socketserver
 import sys
 import threading
 
-from playwright.sync_api import sync_playwright
-
 from twin_editor_dom import PRELUDE, run_node
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +48,27 @@ await test('clear hours force identity; cloudy identity has hysteresis',async()=
  let prev=environmentCorrection(cpu,{top:[1.2,1.2,1.2],bottom:[1.2,1.2,1.2]},id),changes=0;
  for(let i=0;i<20;i++) {const v=1+(i%2?.045:.039),next=environmentCorrection(cpu,{top:[v,v,v],bottom:[v,v,v]},prev);if(correctionChanged(cpu,prev,next)){changes++;prev=next;}}
  assert(changes<=1);
+});
+await test('clear weather metadata changes preserve identity only between two clear skies',async()=>{
+ const {carryEnvironmentCorrection,applyEnvironmentCorrection}=await module();
+ const cpu={top:[1,2,3],bottom:[.2,.3,.4]},next={top:[1.1,2.3,3.5],bottom:[.3,.4,.5]},id={top:[1,1,1],bottom:[1,1,1]};
+ assert.deepEqual(carryEnvironmentCorrection(cpu,next,id,0,0,true,true),id);
+ for(const [cloud,fog,wasClear] of [[1,0,true],[0,1,true],[0,0,false]]){
+  const c=carryEnvironmentCorrection(cpu,next,id,cloud,fog,true,wasClear);
+  assert.notDeepEqual(c,id);assert.deepEqual(applyEnvironmentCorrection(next,c),cpu);
+ }
+});
+await test('errors from drawing between pass and poll are drained before the read',async()=>{
+ const {createEnvironmentLight}=await module(),{r,gl,env}=harness();let errors=[],calls=0;
+ gl.getError=()=>{calls++;return errors.shift()||0;};gl.ready=true;
+ const pass=createEnvironmentLight(r),p=pass.measure(env);errors=[1282,1280,0];
+ assert((await soon(p))?.top,'unrelated intervening errors must not discard good pixels');
+ assert(calls>=6);pass.dispose();
+});
+await test('poll error drain is bounded on a broken context',async()=>{
+ const {createEnvironmentLight}=await module(),{r,gl,env}=harness();gl.ready=true;
+ const pass=createEnvironmentLight(r),p=pass.measure(env);let calls=0;gl.getError=()=>{calls++;return 1282;};
+ assert.equal(await soon(p),null);assert(calls>=16&&calls<=17,'bounded drain plus the read error check');pass.dispose();
 });
 for(const first of [true,false])await test('real sampler restores in either listener order '+first,async()=>{
  const {createEnvironmentLight}=await module(),{r,gl,env}=harness();let pass,p;
@@ -197,6 +216,7 @@ window.runGpuTests = async () => {
 
 
 def run_gpu():
+    from playwright.sync_api import sync_playwright
     class Handler(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=str(ROOT / 'static'), **kwargs)

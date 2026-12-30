@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1260 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1261 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1261 (2026-12-29, node and graphics tests, pictures in Chrome on the dev PC with a copy of the owner's house, NOT device-verified): on Baked, snow lies on the yard's trees, shrubs and other plant cards.**
+
+- **Before:** the ground and roofs turned white while every plant stayed summer green, because Baked's own plant material did not read the weather.
+- **Now:** `static/twin/baked/plants.js` lays snow per leaf cluster with the function the neighbourhood's woods use (`plantCardSnow`), by the live snow depth. Clusters that face down or sit deep inside the crown stay clear. Leaf clusters are lifted by 0.25 toward the sky, so a yard tree carries about as much snow as High's modelled one. A plant under a roof stays clear, as on High. Changing the depth needs no new program. Rain does not change plants on Baked.
+- **Cost:** no new texture and no new draw; one extra varying and vertex attribute. All snow work is behind one test, so dry weather draws exactly the same pixels as before.
+- **Measured**, white share of the tree crowns, High / Baked before the lift / Baked now: overview 21 / 11 / 27 %, close 18 / 6 / 15 %. Frame time on the dev PC showed no cost above its noise. The wall panel is not measured.
+- **Different from High:** seen from far, High paints the low shrubs along the house fully white. Baked shows leaves with snow on them.
+- **Also:** a change between two clear skies keeps the light exactly as it was, and an unrelated graphics error no longer throws away a sky measurement.
 
 **v2.499.1260 (2026-12-29, node, Python, graphics and Blender tests, pictures in Chrome on the dev PC with a copy of the owner's house, NOT device-verified): on Baked, cloud, rain and snow light the house as they do on High.**
 

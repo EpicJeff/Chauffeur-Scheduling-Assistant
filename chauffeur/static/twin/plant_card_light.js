@@ -330,6 +330,8 @@ vec3 plantCardSnow(vec3 leaf, float amount, vec3 worldNormal, float openness, fl
 
 export const WOOD_STAND_SHADE = Object.freeze({depthFt:60, strength:.75, low:.25, high:.85});
 
+export const PLANT_CARD_SNOW_AVERAGE_GLSL = ['.17','.30','.39','.465','.535','.61','.70','.83'].map(n => `      woodSnowFar += plantCardSnow(woodSnowLeaf, woodSnowAmount, bpNormal, bpOpen, ${n});`).join('\n');
+
 // Called after the seasonal surface patch. The standard light loop still owns
 // lamp shading, cloud attenuation and sun shadow lookup; only the sun is consumed.
 export function patchWoodCardLight(shader) {
@@ -440,14 +442,7 @@ IncidentLight directLight;`);
     // over eight quantiles of the noise because the snow threshold is steep.
     if (woodSnowFade > 0.0) {
       vec3 woodSnowFar = vec3(0.0);
-      woodSnowFar += plantCardSnow(woodSnowLeaf, woodSnowAmount, bpNormal, bpOpen, .17);
-      woodSnowFar += plantCardSnow(woodSnowLeaf, woodSnowAmount, bpNormal, bpOpen, .30);
-      woodSnowFar += plantCardSnow(woodSnowLeaf, woodSnowAmount, bpNormal, bpOpen, .39);
-      woodSnowFar += plantCardSnow(woodSnowLeaf, woodSnowAmount, bpNormal, bpOpen, .465);
-      woodSnowFar += plantCardSnow(woodSnowLeaf, woodSnowAmount, bpNormal, bpOpen, .535);
-      woodSnowFar += plantCardSnow(woodSnowLeaf, woodSnowAmount, bpNormal, bpOpen, .61);
-      woodSnowFar += plantCardSnow(woodSnowLeaf, woodSnowAmount, bpNormal, bpOpen, .70);
-      woodSnowFar += plantCardSnow(woodSnowLeaf, woodSnowAmount, bpNormal, bpOpen, .83);
+${PLANT_CARD_SNOW_AVERAGE_GLSL}
       diffuseColor.rgb = mix(diffuseColor.rgb, woodSnowFar * .125, woodSnowFade);
     }
   }

@@ -4,12 +4,44 @@ import json
 import socketserver
 import threading
 from pathlib import Path
-from playwright.sync_api import sync_playwright
 
 from test_twin_baked_layout_js import ROOT, run
 from test_twin_seasons_js import CENSUS_PREFIX
 from twin_editor_dom import run_node
 
+
+SNOW_SCRIPT = r"""
+const {createBakedPlants}=await baked('plants');
+const {plantCardPlane}=await import(file('static/twin/plant_card_geometry.js'));
+const {installWeatherSurface}=await import(file('static/twin/sky/weather_surface.js'));
+const {PLANT_CARD_SNOW_GLSL,PLANT_CARD_SNOW_AVERAGE_GLSL}=await import(file('static/twin/plant_card_light.js'));
+for(const surface of [false,true])for(const instanced of [false,true])for(const atlas of [0,1,2]){
+ const scene=new THREE.Scene(),geo=plantCardPlane(1,1,0),source=new THREE.MeshStandardMaterial({map:new THREE.Texture()});
+ Object.assign(source.userData,{seasonFoliage:'card',seasonCardAtlas:atlas});
+ if(surface)source.userData.plantSurfaceMap=new THREE.Texture();
+ if(instanced)source.defines={PLANT_CARD_INSTANCING:1};
+ const mesh=instanced?new THREE.InstancedMesh(geo,source,1):new THREE.Mesh(geo,source);scene.add(mesh);
+ const weather=installWeatherSurface(scene);weather.prepare(scene);
+ const plants=createBakedPlants({scene});plants.apply();
+ const mat=mesh.material,shader={...THREE.ShaderLib.basic,uniforms:{}};mat.onBeforeCompile(shader);
+ assert.equal(shader.uniforms.weatherSurface,weather.uniforms.weatherSurface,'Baked cards hold the LIVE weather uniform');
+ assert.ok(mat.customProgramCacheKey().startsWith('baked-plant-2:'),'new snow program version');
+ assert.ok(shader.fragmentShader.includes(PLANT_CARD_SNOW_GLSL),'shared leaf snow function');
+ assert.ok(shader.fragmentShader.includes(PLANT_CARD_SNOW_AVERAGE_GLSL.replaceAll('woodSnow','bpSnow').replaceAll('bpNormal','bpSnowNormal')),'shared eight-quantile mean, not noise .5');
+ assert.ok(shader.fragmentShader.indexOf('if (weatherSurface.y > 0.0)')<shader.fragmentShader.indexOf('float bpSnowAmount ='),'no snow work while dry');
+ assert.ok(shader.fragmentShader.indexOf('if (bpSnowFade > 0.0)')<shader.fragmentShader.indexOf('vec3 bpSnowFar ='),'eight extra samples only while filtering');
+ assert.ok(shader.fragmentShader.indexOf('diffuseColor.rgb = plantCardSnow(')<shader.fragmentShader.indexOf('vec3 outgoingLight = diffuseColor.rgb *'),'snow before light');
+ assert.ok(shader.fragmentShader.includes('weatherSnow(1.0, weatherSurface.y, weatherEdge(vBakedPlantWorldPos.xz)) * vBakedPlantSky'));
+ assert.ok(shader.fragmentShader.includes('weatherNoise(vec2(vBakedPlantWorldPos.x + vBakedPlantWorldPos.z, vBakedPlantWorldPos.y * 1.7) * 7.0)'));
+ const key=mat.customProgramCacheKey(),version=mat.version;
+ for(const cm of [0,4,8,0]){weather.update({snow_cm:cm});assert.equal(shader.uniforms.weatherSurface.value.y,cm/8);}
+ assert.equal(mat.customProgramCacheKey(),key);assert.equal(mat.version,version);
+ assert.ok((shader.fragmentShader.match(/uniform sampler2D/g)||[]).length<=1,'only the optional surface sampler is declared by the patch');
+ assert.equal(plants.stats().textureUnits,1+Number(surface));
+ plants.dispose();weather.dispose();geo.dispose();source.map.dispose();source.userData.plantSurfaceMap?.dispose();source.dispose();
+}
+console.log('PASS all twelve Baked snow variants: live uniform, shared snow, placement, cache key, sampler budget');
+"""
 
 SHADER_PIN = r"""
 const {createHash}=await import('node:crypto');
@@ -27,7 +59,7 @@ for(const surface of [false,true])for(const instanced of [false,true])for(const 
  hashes.push(createHash('sha256').update(shader.vertexShader+'\\0'+shader.fragmentShader+'\\0'+mesh.material.customProgramCacheKey()).digest('hex'));
  plants.dispose();geo.dispose();mat.map.dispose();mat.userData.plantSurfaceMap?.dispose();mat.dispose();
 }
-assert.deepEqual(hashes,["a929c30fd8494587aab5946aae16b5cc3bc7fbe58e635162eb98428908fb06ac", "60650cfe83840b30bc3f0ec16e86eeb36bdda480eafe5a764d46299816c1dc83", "4a06f92aba5018866a2b659cf05dc73d5b1088fbdbcc66c89626c184a00e39a3", "e19dba092263dd70b519dd3880a06d23b86b372f6bae6d29f92a9deedb9ab4d5", "d6a3d9f857eb12a37519107694c8a4528e53d9fe959acec43e8b3e057bdc1ead", "7370c1102f7c8e214acd10c6a21d3cca02ab67c503e7c43de014f40ae2eb94e1", "3c8ed9664b4816666ed099980a3f3f667a43a9523a0b8096d0896b0ecbdfe8fe", "75a5a9078bb67360c2e084b4da5ac4c87e74e35edcab19c00906c5b587828fd7", "8b9423fdd1c0bae4bb989baeb5dcf04c950858128e454e7ff1d6c6cf90111cc1", "e2c7a0ec82758b358b1913107f7ff3a085b55a2b359a00607ee14d19844e503a", "d06349d51613bdc5087a758a793d4ebad8293cda64f055e60953e89f59d1d7be", "bd158d6d3b8b3c48e4cfc5bfbcc02836fa00e55e1a1dd105ed6c1d62a9aebfb5"]);
+assert.deepEqual(hashes,["cf16e2a8f4ece5cb66f09c9954b1858b5ae3603350ee8e9286c679530cb60436", "ff25b2e91d5b345eb84d8a1efd7c6be236173d1bb2a939f18b9bde5fde92b8e7", "895792b49a41f3db73ae7b23765d481e1b7e2f06d524b73525724deab8b49e54", "39166097ec7afc7c328000c0d4bb527d87c566745f1d53f45e4f5c86f0f13202", "5b5db6807431fbccec11d6eba07087ecfc7939c3417efcdd6254c1661a589129", "b153806262eb8ab3b559d015f85408490db19726420b83314175e2683da69293", "3e1e4f465eb5f5a5e9bb6615f783d8192d14fff20dc14d5c31d07243a5cc19d9", "c39714355e7c06f3f2135b59c913dececea1ab7c3f7a54eb0e8ec8ebbc2f0c13", "a5455a033ff02603e5156bcae82f1f8e66a2b3fdaa12534c6e86e0707b737924", "b51eb5de4ad1d93799f36a60a0541d89909ab892719fbc64a1a71da18fff2ec3", "27092ca8086f0eb8fea238cfab023ffc35da60b0e74d90216aad0e35461adef0", "a2fe0be3a3d19c72fb19cbb6ade46c06d2ddf82f9b3821d17940cc698df89ec3"]);
 """
 
 NODE_SCRIPT = r"""
@@ -1726,6 +1758,33 @@ console.log('Node tier isolation, caster sharing, High matrix parity, and dispos
 process.exit(0);
 """
 
+SNOW_CENSUS = CENSUS_PREFIX + r"""
+const {createBakedPlants}=await import(file('static/twin/baked/plants.js'));
+const {plantCardPlane}=await import(file('static/twin/plant_card_geometry.js'));
+const {installWeatherSurface}=await import(file('static/twin/sky/weather_surface.js'));
+await test('real r187 Baked snow source assembly: twelve variants, two samplers, existing world position',()=>{
+ for(const surface of [false,true])for(const instanced of [false,true])for(const atlas of [0,1,2]){
+  const scene=new THREE.Scene(),geo=plantCardPlane(2,2,0),mat=new THREE.MeshStandardMaterial({map:new THREE.Texture()});
+  Object.assign(mat.userData,{seasonFoliage:'card',seasonCardAtlas:atlas});
+  if(surface)mat.userData.plantSurfaceMap=new THREE.Texture();
+  if(instanced)mat.defines={PLANT_CARD_INSTANCING:1};
+  const mesh=instanced?new THREE.InstancedMesh(geo,mat,1):new THREE.Mesh(geo,mat);scene.add(mesh);
+  const weather=installWeatherSurface(scene);weather.prepare(scene);
+  const plants=createBakedPlants({scene});plants.apply();
+  const renderer=new Renderer();renderer.toneMapping=THREE.NoToneMapping;
+  const source=programSource(renderer,programs(renderer),scene,mesh,makeLights());
+  const fragment=preprocess(source[2]),vertex=preprocess(source[1]);
+  assert.equal(uniformBudget(source[2]).samplers.length,1+Number(surface));
+  assert.equal((fragment.match(/uniform vec4 weatherSurface;/g)||[]).length,1);
+  assert.equal((fragment.match(/vec3 plantCardSnow\(/g)||[]).length,1);
+  assert.match(vertex,/vBakedPlantWorldPos = \(modelMatrix \* bpLocal\).xyz/);
+  assert.equal((fragment.match(/bpSnowFar \+= plantCardSnow/g)||[]).length,8);
+  assert.doesNotMatch(fragment,/weatherWetScale|weatherDarkenWet|weatherRipple/,'Baked leaves keep their old rain behaviour');
+  plants.dispose();weather.dispose();geo.dispose();mat.map.dispose();mat.userData.plantSurfaceMap?.dispose();mat.dispose();
+ }
+});finish();
+"""
+
 BROWSER_HTML = r"""<!DOCTYPE html>
 <html><head><meta charset="utf-8">
 <script type="importmap">
@@ -1745,8 +1804,80 @@ import {createBakedPlants, evaluateBakedPlantLight, BAKED_PLANT_PARAMS} from '/t
 import {createDaylight, daylightLook} from '/twin/baked/daylight.js';
 import {installSeasons, seasonState} from '/twin/sky/seasons.js';
 import {lookAt} from '/twin/sky/look.js';
+import {installWeatherSurface} from '/twin/sky/weather_surface.js';
+import {cardSurfacePatch} from '/twin/sky/seasons.js';
+import {patchPlantCardLight} from '/twin/plant_card_light.js';
+import {plantCardPlane} from '/twin/plant_card_geometry.js';
+import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 
 const FT = 0.3048;
+
+// Real Baked material, not a stand-in shader. Two atlases include an evergreen
+// and the bare winter half; also draw a merged card, which uses world positions.
+window.runBrowserSnowTests = function() {
+    const renderer = new THREE.WebGLRenderer({antialias:false});
+    renderer.toneMapping = THREE.NoToneMapping;
+    const gl = renderer.getContext(), errors = [], results = [];
+    renderer.debug.onShaderError = (gl,p,v,f) => errors.push([gl.getProgramInfoLog(p),gl.getShaderInfoLog(v),gl.getShaderInfoLog(f)].join('|'));
+    const target = new THREE.WebGLRenderTarget(96,96,{type:THREE.FloatType});
+    const camera = new THREE.OrthographicCamera(-1,1,1,-1,.1,10);
+    camera.position.set(0,0,5);camera.lookAt(0,0,0);camera.updateMatrixWorld(true);
+    const texture = bytes => {const t=new THREE.DataTexture(new Uint8Array(bytes),1,1);t.needsUpdate=true;return t;};
+    for(const surface of [false,true])for(const instanced of [false,true])for(const atlas of [0,1,2]) {
+        const scene = new THREE.Scene(), weather = installWeatherSurface(scene);
+        const map=texture([40,90,25,255]), surf=texture([128,255,255,255]);
+        const source=new THREE.MeshStandardMaterial({map,alphaTest:.4,side:THREE.DoubleSide});
+        Object.assign(source.userData,{seasonFoliage:'card',seasonCardAtlas:atlas});
+        if(surface)source.userData.plantSurfaceMap=surf;
+        if(instanced)source.defines={PLANT_CARD_INSTANCING:1};
+        const geo=plantCardPlane(2,2,0).translate(0,-1,0);
+        geo.setAttribute('seasonLeaf',new THREE.Float32BufferAttribute([.2,.5,.2,.5,.2,.5,.2,.5],2));
+        if(instanced)geo.setAttribute('plantSeason',new THREE.InstancedBufferAttribute(new Float32Array([.2,.5,0]),3));
+        const mesh=instanced?new THREE.InstancedMesh(geo,source,1):new THREE.Mesh(geo,source);
+        if(instanced)mesh.setMatrixAt(0,new THREE.Matrix4());scene.add(mesh);
+        weather.prepare(scene);
+        const plants=createBakedPlants({scene});plants.apply();
+        plants.setLight({sun:{direction:[0,1,0],rgb:[.3,.3,.3]},fill:{top:[.4,.4,.4],side:[.4,.4,.4],bottom:[.4,.4,.4]}});
+        const material=mesh.material, shader={...THREE.ShaderLib.basic,uniforms:{}};material.onBeforeCompile(shader);
+        // atlas 2 explicitly uses winter's bare half, atlas 1 evergreen stays leafy.
+        shader.uniforms.seasonFoliage.value.set(atlas===2?0:1,0,atlas===2?1:0);
+        const key=material.customProgramCacheKey(),version=material.version;
+        const draw=(cm,wetness=0)=>{
+            weather.update({snow_cm:cm,wetness,precip:wetness?'rain':'none',rate:wetness});renderer.setRenderTarget(target);renderer.setClearColor(0,0);renderer.clear();renderer.render(scene,camera);
+            const data=new Float32Array(96*96*4);renderer.readRenderTargetPixels(target,0,0,96,96,data);return data;
+        };
+        // The pre-snow path assembled exactly as before this change.
+        const reference=new THREE.MeshBasicMaterial({map,alphaTest:.4,side:THREE.DoubleSide});reference.defines={...material.defines};
+        reference.onBeforeCompile=s=>{Object.assign(s.uniforms,shader.uniforms);cardSurfacePatch(s);patchPlantCardLight(s);};
+        mesh.material=reference;const before=draw(0);mesh.material=material;
+        // Edges on this card lie near .3, so a quarter cover (2 cm) is the partly covered step.
+        const zero=draw(0),programs=renderer.info.programs.length,half=draw(2),full=draw(8),again=draw(0),rain=draw(0,1);
+        const mean=data=>{let total=0,count=0;for(let i=0;i<data.length;i+=4)if(data[i+3]>.9){total+=data[i]+data[i+1]+data[i+2];count++;}if(!count)throw Error('snow card has no pixels');return total/count;};
+        const same=(a,b)=>a.every((v,i)=>v===b[i]);
+        let maxSamplers=0;
+        for(const entry of renderer.info.programs){const p=entry.program;if(!p)continue;let n=0;for(let i=0;i<gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);i++){
+            const u=gl.getActiveUniform(p,i);if(u.type===gl.SAMPLER_2D||u.type===gl.SAMPLER_CUBE)n+=u.size;
+        }maxSamplers=Math.max(maxSamplers,n);}
+        const row={surface,instanced,atlas,zeroSame:same(before,zero)&&same(zero,again)&&same(zero,rain),zero:mean(zero),half:mean(half),full:mean(full),
+            noRecompile:programs===renderer.info.programs.length&&material.version===version&&material.customProgramCacheKey()===key,
+            live:shader.uniforms.weatherSurface===weather.uniforms.weatherSurface,maxSamplers};
+        // A card under a roof (weatherOpen 0) keeps its leaf colour in deep snow; without the attribute it is open.
+        geo.setAttribute('weatherOpen',new THREE.Float32BufferAttribute([0,0,0,0],1));row.roofSame=same(zero,draw(8));geo.deleteAttribute('weatherOpen');row.openAgain=same(full,draw(8));
+        if(surface){
+            surf.image.data.set([128,0,255,255]);surf.needsUpdate=true;
+            row.undersideSame=same(draw(0),draw(8));
+            surf.image.data.set([128,255,0,255]);surf.needsUpdate=true;
+            row.closedSame=same(draw(0),draw(8));
+        }
+        if(!surface&&!instanced&&atlas===0){
+            const shifted=geo.clone().translate(2,0,0),merged=mergeGeometries([geo,shifted]);
+            const original=mesh.geometry;mesh.geometry=merged;row.mergedZero=mean(draw(0));row.mergedSnow=mean(draw(8));
+            mesh.geometry=original;merged.dispose();shifted.dispose();
+        }
+        results.push(row);plants.dispose();weather.dispose();geo.dispose();map.dispose();surf.dispose();source.dispose();reference.dispose();
+    }
+    renderer.setRenderTarget(null);target.dispose();const glError=gl.getError();renderer.dispose();return {results,errors,glError};
+};
 
 function sampleRegion(renderer, scene, camera, target, rect) {
     renderer.setRenderTarget(target);
@@ -2276,6 +2407,7 @@ window.runBrowserPlantTests = async function() {
 
 
 def run_browser():
+    from playwright.sync_api import sync_playwright
     static_dir = ROOT / 'static'
 
     class Handler(http.server.SimpleHTTPRequestHandler):
@@ -2307,6 +2439,7 @@ def run_browser():
                 page.on('pageerror', lambda e: errors.append(str(e)))
                 page.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
                 page.goto(f'http://127.0.0.1:{port}/test_baked_plants.html')
+                snow = page.evaluate('window.runBrowserSnowTests()')
                 res = page.evaluate('window.runBrowserPlantTests()')
                 browser.close()
                 if errors:
@@ -2314,6 +2447,18 @@ def run_browser():
         finally:
             httpd.shutdown()
 
+    assert snow['glError'] == 0 and not snow['errors'], snow
+    assert len(snow['results']) == 12, snow
+    for row in snow['results']:
+        assert row['roofSame'] and row['openAgain'], row
+        assert row['zeroSame'] and row['live'] and row['noRecompile'], row
+        assert row['zero'] < row['half'] < row['full'], row
+        assert row['maxSamplers'] <= 2, row
+        if row['surface']:
+            assert row['undersideSame'] and row['closedSame'], row
+        if 'mergedSnow' in row:
+            assert row['mergedSnow'] > row['mergedZero'], row
+    print('PASS real WebGL2 snow: twelve variants, dry parity, live depth, cluster facing/openness, merged cards, two samplers')
     assert res['glError'] == 0, f"WebGL error: {res['glError']}"
     assert res['soloStats']['textureUnits'] <= 2, f"Stats textureUnits > 2: {res['soloStats']}"
     assert res['bakedProgramsFound'] >= 1, f"Did not find compiled baked-plant program: {res}"
@@ -2419,9 +2564,13 @@ def run_browser():
 
 
 if __name__ == '__main__':
+    run(SNOW_SCRIPT)
     run(SHADER_PIN)
     run(NODE_SCRIPT)
     code, out = run_node(TIER_CAPTURE_SCRIPT, {'root': str(ROOT)}, timeout=120)
+    print(out, end='')
+    assert code == 0
+    code, out = run_node(SNOW_CENSUS, {'root': str(ROOT)}, timeout=120)
     print(out, end='')
     assert code == 0
     run_browser()

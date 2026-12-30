@@ -337,6 +337,10 @@ vec2 weatherRipple(vec2 world) {
 }
 `;
 
+// The Baked cards need only these existing snow/noise functions, without wet work.
+export const PLANT_SNOW_WEATHER_GLSL = ['weatherHash','weatherNoise','weatherEdge','weatherSnow']
+  .map(name => WEATHER_GLSL.match(new RegExp('float '+name+'\\([^]*?\\n}'))[0]).join('\n');
+
 const APPLY=`
 #ifdef WEATHER_SURFACE_ACTIVE
 #ifndef WEATHER_SURFACE_SUBMERGED

@@ -1,12 +1,42 @@
-import {patchPlantCardLight} from '../plant_card_light.js';
+import {patchPlantCardLight, PLANT_CARD_SNOW_GLSL, PLANT_CARD_SNOW_AVERAGE_GLSL} from '../plant_card_light.js';
 export {BAKED_PLANT_PARAMS, evaluateBakedPlantLight} from '../plant_card_light.js';
 import * as THREE from 'three';
 import {SOURCE_LAYER} from '../fixture_models.js';
 import {cardSurfacePatch} from '../sky/seasons.js';
 import {environmentBindings, ownEnvironmentBindings} from '../sky/stage_haze.js';
+import {PLANT_SNOW_WEATHER_GLSL} from '../sky/weather_surface.js';
 
 const PICK_LAYER = 31;
 const ZERO = [0, 0, 0];
+
+// Leaf clusters on a yard card face the camera more than the sky. Lifted by this much they carry
+// as much snow as High's modelled trees, seen from the overview and from close by.
+const SNOW_LIFT = '0.25';
+
+function patchPlantSnow(shader) {
+    // Under a roof no snow falls: the same openness the other surfaces read.
+    shader.vertexShader = 'attribute float weatherOpen;\nvarying float vBakedPlantSky;\n' + shader.vertexShader.replace(
+        'vBakedPlantWorldPos = (modelMatrix * bpLocal).xyz;', '$&\n  vBakedPlantSky = clamp(weatherOpen, 0.0, 1.0);');
+    shader.fragmentShader = 'uniform vec4 weatherSurface;\nvarying float vBakedPlantSky;\n' + PLANT_SNOW_WEATHER_GLSL + PLANT_CARD_SNOW_GLSL + shader.fragmentShader;
+    shader.fragmentShader = shader.fragmentShader.replace('  vec3 outgoingLight = diffuseColor.rgb *', `  if (weatherSurface.y > 0.0) {
+    // Capture slopes before the spatial amount branch (all lanes agree on cover).
+    vec2 bpSnowCoords = vec2(vBakedPlantWorldPos.x + vBakedPlantWorldPos.z, vBakedPlantWorldPos.y * 1.7) * 7.0;
+    float bpSnowFade = smoothstep(.5, 1.5, max(length(dFdx(bpSnowCoords)), length(dFdy(bpSnowCoords))));
+    float bpSnowAmount = weatherSnow(1.0, weatherSurface.y, weatherEdge(vBakedPlantWorldPos.xz)) * vBakedPlantSky;
+    if (bpSnowAmount > 0.0) {
+      float bpSnowNoise = weatherNoise(vec2(vBakedPlantWorldPos.x + vBakedPlantWorldPos.z, vBakedPlantWorldPos.y * 1.7) * 7.0);
+      vec3 bpSnowLeaf = diffuseColor.rgb;
+      vec3 bpSnowNormal = vec3(bpNormal.x, bpNormal.y + ${SNOW_LIFT}, bpNormal.z);
+      diffuseColor.rgb = plantCardSnow(bpSnowLeaf, bpSnowAmount, bpSnowNormal, bpOpen, bpSnowNoise);
+      if (bpSnowFade > 0.0) {
+        vec3 bpSnowFar = vec3(0.0);
+${PLANT_CARD_SNOW_AVERAGE_GLSL.replaceAll('woodSnow', 'bpSnow').replaceAll('bpNormal', 'bpSnowNormal')}
+        diffuseColor.rgb = mix(diffuseColor.rgb, bpSnowFar * .125, bpSnowFade);
+      }
+    }
+  }
+  vec3 outgoingLight = diffuseColor.rgb *`);
+}
 
 export function isBakedPlantCard(mesh) {
     if (!mesh || !mesh.isMesh || mesh.isSprite) return false;
@@ -41,6 +71,8 @@ function bakedPlantMaterial(source, lightUniforms) {
     if (textureUnits > 2) throw new Error('Baked plant material exceeds two texture units.');
 
     const env = environmentBindings(source);
+    const weatherBinding = [...env.bindings].find(([name]) => name.startsWith('weather-surface-'))?.[1];
+    const weatherSurface = weatherBinding?.uniforms.weatherSurface || {value: new THREE.Vector4()};
     const keepBindings = [...env.bindings].filter(([name]) => name === 'stage-haze-1');
     const cardBinding = env.bindings.get('plant-card-surface-1') || null;
     const cardAtlas = source.userData?.seasonCardAtlas ?? 0;
@@ -84,7 +116,7 @@ function bakedPlantMaterial(source, lightUniforms) {
     material.name = `Baked ${source.name || 'plant card'}`;
     material.defines = {...source.defines};
     if (surfaceMap) material.defines.USE_PLANT_SURFACE_MAP = 1;
-    material.defaultAttributeValues = {...source.defaultAttributeValues, plantSunShade: [1, 1, 1]};
+    material.defaultAttributeValues = {...source.defaultAttributeValues, plantSunShade: [1, 1, 1], weatherOpen: [1]};
     material.userData = {
         bakedPlant: true,
         bakedPlantUniforms: cardUniforms,
@@ -100,7 +132,7 @@ function bakedPlantMaterial(source, lightUniforms) {
     }
 
     const surfaceUniform = {value: surfaceMap};
-    const key = `baked-plant-1:${Boolean(surfaceMap)}:${Boolean(material.defines.PLANT_CARD_INSTANCING)}:${cardAtlas}:${keepBindings.map(([n]) => n).join(',')}`;
+    const key = `baked-plant-2:${Boolean(surfaceMap)}:${Boolean(material.defines.PLANT_CARD_INSTANCING)}:${cardAtlas}:${keepBindings.map(([n]) => n).join(',')}`;
     material.customProgramCacheKey = () => key;
 
     material.onBeforeCompile = shader => {
@@ -113,6 +145,8 @@ function bakedPlantMaterial(source, lightUniforms) {
         cardSurfacePatch(shader);
 
         patchPlantCardLight(shader);
+        shader.uniforms.weatherSurface = weatherSurface;
+        patchPlantSnow(shader);
     };
 
     const owned = [...keepBindings];
