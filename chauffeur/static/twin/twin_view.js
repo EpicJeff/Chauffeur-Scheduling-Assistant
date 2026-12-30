@@ -1642,7 +1642,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     onFrameTiming(fn) { frameTiming.add(fn); return () => frameTiming.delete(fn); },
     ready: false, scene, post, clouds, cloudShadow, weatherSurface, roofWater, precipitation, eaves, seasonTouches, emitterGain: post ? EMITTER_GAIN : 1, renderer: rendererName(renderer3.getContext()), renderer3, camera, controls, state, tier: reportedTier, get plantCards() {
       if (bakedHouse) return 'baked';
-      if (tier !== 'low' || !livePlantCards) return 'plain';
+      if (!livePlantCards) return 'plain';
       for (const material of yardGroup?.userData.materials?.values() || []) {
         if (material.userData.plantCardKind === 'live' && !material.userData.plantCardLive) return 'plain';
       }

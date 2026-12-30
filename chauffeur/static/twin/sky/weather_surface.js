@@ -444,10 +444,12 @@ if(vWeatherOpen>0.0&&weatherSurface.x+weatherSurface.y+weatherSurface.z+floor(we
       // each leaf cluster instead (plantCardSnow).
       if(weatherSurface.y>0.0) {
       woodSnowAmount=weatherExposure(weatherSnow(1.0,weatherSurface.y,weatherEdge(vWeatherWorld.xz)),vWeatherOpen);
+      #ifdef WOOD_TREE_ATLAS
       woodSnowNoise=weatherNoise(vec2(vWeatherWorld.x+vWeatherWorld.z,vWeatherWorld.y*1.7)*7.0);
       vec2 woodNoiseDx=vec2(weatherWorldDx.x+weatherWorldDx.z,weatherWorldDx.y*1.7)*7.0;
       vec2 woodNoiseDy=vec2(weatherWorldDy.x+weatherWorldDy.z,weatherWorldDy.y*1.7)*7.0;
       woodSnowFade=smoothstep(.5,1.5,max(length(woodNoiseDx),length(woodNoiseDy)));
+      #endif
       }
       weatherS=0.0;
     #endif
