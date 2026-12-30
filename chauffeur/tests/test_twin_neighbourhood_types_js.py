@@ -277,7 +277,7 @@ regression('Cape Cod outline picks the measured roof instead of the procedural k
  assert.deepEqual(houseTypes([small],options),houseTypes([small],{...options,templates:new Map()}));
 });
 
-for(const [kit,id] of [['modern_prairie','modern_prairie_a'],['prairie','prairie_a']])regression(id+' fitting lot selects its photo trace',()=>{
+for(const [kit,id] of [['modern_prairie','modern_prairie_a'],['prairie','prairie_a'],['saltbox','saltbox_a']])regression(id+' fitting lot selects its photo trace',()=>{
  const template=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json'));
  assert.deepEqual(kits.get(kit).templates,[id]);
  const options={kits,mix:[{kit,weight:1}],templates:new Map([[kit,[template]]]),seed:39};

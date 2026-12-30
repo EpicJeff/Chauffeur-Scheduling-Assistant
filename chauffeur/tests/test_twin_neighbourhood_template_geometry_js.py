@@ -303,7 +303,7 @@ def main():
             houses.append(dict(id=label, plan=flatten(model)))
         for style in ('neo_traditional', 'suburban_garage', 'craftsman', 'contemporary_farmhouse',
                       'modern_box', 'split_level', 'raised_ranch', 'mid_century', 'colonial',
-                      'ranch', 'shingle_cottage', 'cape_cod', 'dutch_colonial', 'bungalow', 'tudor_revival', 'foursquare', 'farmhouse', 'transitional', 'modern_prairie', 'prairie'):
+                      'ranch', 'shingle_cottage', 'cape_cod', 'dutch_colonial', 'bungalow', 'tudor_revival', 'foursquare', 'farmhouse', 'transitional', 'modern_prairie', 'prairie', 'saltbox'):
             kit_path = ROOT / f'static/twin/neighbourhood/kits/{style}.json'
             kit = json.loads(kit_path.read_text(encoding='utf-8'))
             for tid in kit['templates']:

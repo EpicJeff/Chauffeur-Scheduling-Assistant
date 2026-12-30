@@ -1377,7 +1377,7 @@ await check('rejected kit index retries on a later refresh with the same stamp',
  }finally{v.dispose();Date.now=now;}
 });
 await check('empty, partial and invalid kit files retry with 30-second back-off',async()=>{
- const failingKit='saltbox';
+ const failingKit='pueblo';
  const kit=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/kits/'+failingKit+'.json','utf8'));
  assert.deepEqual(kit.templates??[],[],'the failing kit must have no templates to skip');
  const now=Date.now;let clock=now();Date.now=()=>clock;

@@ -54,6 +54,12 @@ const advance = async ms => {
   }
   now = end; await flush();
 };
+// Model records come from the server before the file is asked for. Answer them
+// at once, so the timings below measure the model file alone.
+const answerRecords = async url => ({ok: true, status: 200,
+  json: async () => ({id: decodeURIComponent(String(url).split('/').at(-1)), kind: 'model', revision: 0,
+    files: {[decodeURIComponent(String(url).split('/').at(-1)) + '.gltf']: ''}})});
+globalThis.fetch = answerRecords;
 const requests = [];
 THREE.TextureLoader.prototype.load = function(url, success, progress, error) {
   const texture = new THREE.Texture();
@@ -456,6 +462,7 @@ globalThis.fetch = async () => ({ok:true,json:async()=>[{id:'import-unavailable'
 assert.ok((await lib.loadModel('import-unavailable',{},undefined,{onFailure:()=>metadataFailures++})).isGroup);
 assert.equal(metadataFailures,1,'metadata recovery retries rather than caching its failure');
 ok('import metadata failures notify owners and allow a later retry');
+globalThis.fetch = answerRecords;
 
 for (const tier of ['low','high']) {
  const id='import-failed-lod-'+tier;
@@ -482,10 +489,13 @@ for (const middle of ['available','missing','broken']) {
   assert.ok(paths.includes('lod2.glb'));
   paths.length=0;
   const baked=await lib.loadModel(id,{bakeOnly:true},undefined,{tier:'max'});
-  assert.equal(paths.includes('lod2.glb'),middle!=='available');
-  for(const i of [0,1]){
+  // Without a middle level the full model casts the shadow, so a bake skips the far one (lamps in bakeFullLods still load it, below).
+  assert.ok(!paths.includes('lod2.glb'));
+  const levels=baked.levels?.map(l=>l.object)||[baked];
+  assert.equal(levels.length,middle==='available'?2:1);
+  for(const i of middle==='available'?[0,1]:[0]){
     const meshes = object=>{const rows=[];object.traverse(o=>{if(o.isMesh)rows.push([...o.geometry.attributes.position.array]);});return rows;};
-    assert.deepEqual(meshes(baked.levels[i].object),meshes(full.levels[i].object));
+    assert.deepEqual(meshes(levels[i]),meshes(full.levels[i].object));
   }
   if (middle==='available') {
     paths.length=0;
@@ -496,11 +506,13 @@ for (const middle of ['available','missing','broken']) {
   }
   lib.disposeObject(full);lib.disposeObject(baked);lib.forgetImport(id);
 }
-ok('PC bake preserves full and shadow detail and skips the far LOD when mid detail loads');
+ok('PC bake preserves full and shadow detail and never asks for the far LOD');
 
 for (const metadataOnly of [false,true]) {
  const asset=metadataOnly?'metadata_red_chair':'swap_red_chair',nextAsset='swap_blue_chair';
  const swapKit={manifest:{...modelKit(asset).manifest,...modelKit(nextAsset).manifest}};
+ globalThis.fetch=async url=>{const id=decodeURIComponent(String(url).split('/').at(-1));
+  return {ok:true,status:200,json:async()=>({id,...swapKit.manifest[id]})};};
  GLTFLoader.prototype.loadAsync=async url=>{
   const model=cube();model.children[0].material.color.set(/blue|replacement/.test(url)?'#0000ff':'#ff0000');
   return {scene:model};
@@ -511,6 +523,7 @@ for (const metadataOnly of [false,true]) {
  const oldMaterial=old.pieces.get('house:chair')[0].material;assert.equal(oldMaterial.color.getHexString(),'ff0000');
  const changed=structuredClone(swapPlan);
  if(metadataOnly)swapKit.manifest[asset]={kind:'model',model:'replacement.gltf',files:{'replacement.gltf':''},revision:2};
+ if(metadataOnly)await lib.modelRecord(asset,{refresh:true});
  else changed.buildings[0].items[0].asset=nextAsset;
  const next=buildTwin(changed,swapKit,'high',{previous:old});await next.ready;
  assert.deepEqual(next.buildingsRebuilt,['house']);
