@@ -19,6 +19,15 @@ const {kitMaterial}=await import(file('static/twin/twin_library.js'));
 globalThis.__THREE_MESH=THREE.Mesh;globalThis.__THREE_BOX=THREE.BoxGeometry;globalThis.__THREE_STD=THREE.MeshStandardMaterial;
 const dummyShadow=installCloudShadow(new THREE.Scene(),{uniforms:createCloudUniforms()});
 const weatherBefore={...THREE.ShaderChunk};
+await test('neighbourhood terrain alone gets lawn weather, including inherited group tags',()=>{
+ const scene=new THREE.Scene(),group=new THREE.Group();group.userData.neighbourhood=true;scene.add(group);
+ const materials=[];
+ for(const name of ['terrain','house','road','wood']){const m=new THREE.MeshStandardMaterial();m.name=name;if(name==='terrain')m.userData.seasonLawn=true;materials.push(m);group.add(new THREE.Mesh(new THREE.BoxGeometry(),m));}
+ const weather=installWeatherSurface(scene);weather.prepare();
+ materials.forEach((m,i)=>assert.ok(m.customProgramCacheKey().includes('weather-surface-'+(i===0?'lawn':'solid')+'-1')));
+ weather.dispose();group.children.forEach(o=>{o.geometry.dispose();o.material.dispose();});
+});
+
 const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-7,`${a} != ${b}`);
 const mix=(a,b,t)=>a+(b-a)*t,clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const smoothstep=(a,b,v)=>{const t=clamp((v-a)/(b-a),0,1);return t*t*(3-2*t);};

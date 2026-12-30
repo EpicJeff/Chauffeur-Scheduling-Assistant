@@ -4595,6 +4595,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     if (!twin) return;
     const night = !!timeLook?.lamps;
     const useLow = !bakedViewer?.displayed || bakedViewer.needsLowLight;
+    neighbourhood?.setBakedLight(!useLow);
     twin.roomLights.forEach(l => {
       // Each lamp keeps its own intensity, so leaving Lights mode (even after a
       // rebuild in it) lights it again; visibility follows the shown levels.
@@ -4729,6 +4730,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     // adopt, merge, or dispose this distant scenery.
     function neighbourhoodChanged(handle) {
       if(disposed || handle!==neighbourhood)return;
+      handle?.setBakedLight(!!bakedViewer?.displayed && !bakedViewer.needsLowLight);
       handle?.setNightGlow(state.unlit?0:(timeLook?.windowGlow??0)*view.emitterGain);
       neighbourhoodReady=!!(handle?.group.parent||handle?.capturing);
       syncStage(plan);

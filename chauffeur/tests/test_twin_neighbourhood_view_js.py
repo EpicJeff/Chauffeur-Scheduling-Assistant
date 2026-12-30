@@ -771,6 +771,33 @@ await check('terrain adoption during atlas bake keeps pending woods and pauses t
   paused=false;await new Promise(r=>setTimeout(r,80));assert.equal(v.group.children.filter(o=>o.name==='neighbourhood-woods').length,1);
  }finally{v.dispose();}
 });
+await check('canvas lawn mean keeps native pixels up to 512 and caches by version and colour space',async()=>{
+ const saved=globalThis.document,calls=[];
+ globalThis.document={createElement:()=>{const canvas={};canvas.getContext=()=>({drawImage:(...args)=>calls.push(args.slice(3)),getImageData:(_x,_y,w,h)=>({data:new Uint8ClampedArray(Array.from({length:w*h*4},(_,i)=>i%8<4?(i%4===3?255:0):255))})});return canvas;}};
+ const lawn=new THREE.MeshStandardMaterial({color:'#ffffff'});lawn.map=new THREE.Texture({width:1024,height:16,complete:true});lawn.map.colorSpace=THREE.SRGBColorSpace;
+ let v;
+ try{v=mount({...fixture(),cover:[]},{getLawnMaterial:()=>lawn});await v.ready;assert.deepEqual(calls,[[512,16]]);
+  lawn.color.set('#eeeeee');await v.setStage(stage);assert.equal(calls.length,1);
+  lawn.map.needsUpdate=true;await v.setStage(stage);assert.equal(calls.length,2);
+  lawn.map.colorSpace=THREE.LinearSRGBColorSpace;await v.setStage(stage);assert.equal(calls.length,3);
+ }finally{v?.dispose();lawn.map.dispose();lawn.dispose();globalThis.document=saved;}
+});
+await check('lawn hook look invalidation and baked light survive ground rebuilds',async()=>{
+ const lawn=new THREE.MeshStandardMaterial({color:'#ffffff'});
+ lawn.map=new THREE.DataTexture(new Uint8Array([0,0,0,255,255,255,255,255]),2,1);lawn.map.colorSpace=THREE.SRGBColorSpace;
+ const v=mount({...fixture(),cover:[]},{getLawnMaterial:()=>lawn});v.setBakedLight(true);await v.ready;
+ const ground=()=>v.group.getObjectByName('neighbourhood-terrain');
+ const compile=()=>{const shader={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};ground().material.onBeforeCompile(shader);return shader;};
+ assert.equal(compile().uniforms.terrainSpecular.value,0);
+ const rect=yardRect(plan),p=ground().geometry.attributes.position,c=ground().geometry.attributes.color;
+ for(let i=0;i<p.count;i++)if(Math.abs(p.getX(i)-rect[0])<1e-5)assert.ok(Math.abs(c.getX(i)-.5)<1e-6);
+ let old=ground().geometry;
+ lawn.userData.lawnGroundUniforms={lawnGround:{value:new THREE.Vector4(.7,.8,.6,1)}};
+ assert.equal(await v.setStage(stage),true);assert.notEqual(ground().geometry,old);assert.equal(compile().uniforms.terrainSpecular.value,0);
+ for(const component of ['w','x']){old=ground().geometry;lawn.userData.lawnGroundUniforms.lawnGround.value[component]+=.1;await v.setStage(stage);assert.notEqual(ground().geometry,old);}
+ old=ground().geometry;lawn.userData.lawnGroundUniforms.lawnGround.value=lawn.userData.lawnGroundUniforms.lawnGround.value.clone();await v.setStage(stage);assert.equal(ground().geometry,old);
+ v.dispose();lawn.map.dispose();lawn.dispose();
+});
 await check('terrain takes linear yard lawn albedo and binds dormancy without a map',async()=>{
  const {installSeasons}=await import(pathToFileURL(input.root+'/static/twin/sky/seasons.js').href);
  const lawn=new THREE.MeshStandardMaterial({color:'#aabbcc'});
@@ -789,7 +816,12 @@ await check('terrain takes linear yard lawn albedo and binds dormancy without a 
  assert.match(shader.vertexShader,/vSeasonWorld=\(modelMatrix\*seasonWorld\).xz/);assert.match(shader.fragmentShader,/diffuseColor.rgb=seasonLawn\(diffuseColor.rgb\)/);
  const {installWeatherSurface}=await import(pathToFileURL(input.root+'/static/twin/sky/weather_surface.js').href);
  const weather=installWeatherSurface(scene);weather.prepare();
- assert.match(m.customProgramCacheKey(),/weather-surface-solid-1/);assert.doesNotMatch(m.customProgramCacheKey(),/weather-surface-lawn-1/);
+ assert.match(m.customProgramCacheKey(),/weather-surface-lawn-1/);
+ assert.equal(m.roughness,1);
+ const compiled={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};
+ m.onBeforeCompile(compiled);assert.equal(compiled.fragmentShader.split('totalSpecular *= terrainSpecular;').length,2);
+ const program=m.customProgramCacheKey();v.setBakedLight(true);assert.equal(compiled.uniforms.terrainSpecular.value,0);
+ v.setBakedLight(false);assert.equal(compiled.uniforms.terrainSpecular.value,1);assert.equal(m.customProgramCacheKey(),program);
  const old=terrain.geometry,woods=v.group.getObjectByName('neighbourhood-woods');let retired=0;old.addEventListener('dispose',()=>retired++);
  lawn.color.set('#667744');assert.equal(await v.setStage(stage),true);
  assert.equal(retired,1);assert.notEqual(v.group.getObjectByName('neighbourhood-terrain').geometry,old);
@@ -1106,6 +1138,11 @@ await check('shrubs and front trees share one woods draw; environment bindings r
   assert.ok(shader.uniforms.stageRing);assert.equal(shader.uniforms.cloudShadowBounds,cloud.uniforms.cloudShadowBounds);assert.equal(shader.uniforms.weatherSurface,weather.uniforms.weatherSurface);
   assert.match(mesh.material.customProgramCacheKey(),key.startsWith('roof')?/weather-surface-roof-1/:/weather-surface-solid-1/);
  }
+ const terrain=v.group.getObjectByName('neighbourhood-terrain').material;
+ const groundShader={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};
+ terrain.onBeforeCompile(groundShader);assert.equal(groundShader.fragmentShader.split('totalSpecular *= terrainSpecular;').length,2);
+ assert.ok(groundShader.uniforms.stageRadius);assert.ok(groundShader.uniforms.cloudShadowBounds);assert.ok(groundShader.uniforms.weatherSurface);assert.ok(groundShader.uniforms.seasonDormancy);
+ const groundProgram=terrain.customProgramCacheKey();v.setBakedLight(true);assert.equal(groundShader.uniforms.terrainSpecular.value,0);assert.equal(terrain.customProgramCacheKey(),groundProgram);
  assert.equal(v.group.getObjectByName('neighbourhood-woods').material.userData.seasonFoliage,'card');
  cloud.dispose();haze.dispose();weather.dispose();seasons.dispose();v.dispose();
 });

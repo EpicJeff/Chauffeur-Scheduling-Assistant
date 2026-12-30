@@ -1,6 +1,13 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1265 (2026-12-30).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1266 (2026-12-30).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1266 (2026-12-30, node tests in the neighbourhood view, geometry, weather, season and grass gates, the baked viewer test; manager look in Chrome on Baked and High in sun, rain and snow, and a street rebuild in snow; NOT device-verified): the street ground matches the yard's lawn where they meet.**
+
+- **Same green.** The street ground takes the true average colour of the lawn's picture. On Medium, High and Max, where the lawn has grass blades, it also takes the lawn's grass species colour and its soft patches, exact at the edge of the yard and fading to an even tone 150 ft out. A saved change of grass type or variation recolours it on the next street build.
+- **Same light.** The ground has no sheen while the lot shows its baked picture, because baked lawn has none. On the other qualities it keeps a faint one, like the lawn.
+- **Same weather.** The ground gets wet and takes snow by the lawn's rules. Roads and neighbour houses keep theirs.
+- **Limits.** The ground stays one plain surface with no grass texture or blades, so close to the edge the lawn still looks more detailed. No new draws, textures or work per frame.
 
 **v2.499.1265 (2026-12-30, node and Python tests in the saltbox, template, roof, coverage, light and proof gates; manager look in Chrome on demo data, High and Low; NOT device-verified): Saltbox has its first house from a real plan.**
 

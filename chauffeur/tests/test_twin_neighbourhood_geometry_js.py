@@ -28,6 +28,7 @@ registerHooks({
     return next(url, ctx);
   },
 });
+const {groundLawnFactor,lawnPatchWave}=await import(pathToFileURL(input.root+'/static/twin/yard_grass.js').href);
 const g = await import(pathToFileURL(input.root + '/static/twin/neighbourhood/geometry.js').href);
 const {woodPlacements,woodGroundColour}=await import(pathToFileURL(input.root + '/static/twin/neighbourhood/plants.js').href);
 const c = await import(pathToFileURL(input.root + '/static/twin/neighbourhood/contract.js').href);
@@ -465,6 +466,19 @@ test('tight corners and cul-de-sac inner edges never fold outside the ribbon',()
       assert.ok(Math.min(...points.slice(1).map((q,i)=>distanceToSegment(p,points[i],q)))<=13.01,`outside ribbon at ${p}`);
     }});
   }
+});
+test('lawn hook seam uses local feet and far ground uses mid wave; cache tracks look',()=>{
+ const look=[.7,.8,.6,1.2],d={...data,cover:[]},h=g.neighbourhoodHeight(d,rect,edge),opts={rect,centre:[0,0],height:h,lawnLook:look};
+ const plain=g.terrainGeometry(d,{...opts,lawnLook:null}),geo=g.terrainGeometry(d,opts);
+ assert.notEqual(geo,plain);assert.equal(g.terrainGeometry(d,{...opts,lawnLook:[...look]}),geo);
+ const p=geo.attributes.position,col=geo.attributes.color,base=plain.attributes.color;let seam=0,far=0;
+ for(let i=0;i<p.count;i++){
+  const x=p.getX(i),z=p.getZ(i),dist=Math.hypot(x-Math.max(rect[0],Math.min(rect[2],x)),-z-Math.max(rect[1],Math.min(rect[3],-z)));
+  const t=Math.min(1,dist/150),s=t*t*(3-2*t),near=groundLawnFactor(lawnPatchWave(x,z),look[3]),mid=groundLawnFactor(.5,look[3]);
+  for(let k=0;k<3;k++)assert.ok(Math.abs(col.array[3*i+k]-base.array[3*i+k]*look[k]*(near[k]*(1-s)+mid[k]*s))<2e-6);
+  if(dist<1e-5)seam++;if(dist>=150)far++;
+ }
+ assert.ok(seam>0&&far>0);assert.notEqual(g.terrainGeometry(d,{...opts,lawnLook:[.7,.8,.6,.2]}),geo);
 });
 console.log(`${passed}/${passed+failed} passed`);
 if(failed) process.exit(1);
