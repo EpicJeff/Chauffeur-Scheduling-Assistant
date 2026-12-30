@@ -1,0 +1,240 @@
+// A cooked house: what Baked draws, saved finished, so a screen can show it
+// without the house generator. No three.js in here: the PC writes with it, the
+// screen reads with it, and the tests run it in plain Node.
+//
+// cook.json  {version, key, baked, round, scene, files: [{id, bytes}]}
+//   id       SHA-256 of the file. scene is the id of the file holding the scene as JSON.
+//   key      see cookKey(). Two cooks with the same contents have the same key.
+//   baked    key of the finished light (lamp layers) this cook was made from; those stay in its store.
+// scene      see validateScene().
+export const COOK_VERSION = 1;
+export const MAX_FILE_BYTES = 64 * 1024 ** 2; // The upload limit of one file, as for baked light.
+export const CHUNK_BYTES = 32 * 1024 ** 2;    // Small arrays share files of about this size.
+export const PASSES = ['depth', 'color', 'plant', 'low'];
+export const MATERIAL_TYPES = ['depth', 'baked', 'plant', 'low'];
+
+const ARRAYS = {Float32Array, Uint32Array, Int32Array, Uint16Array, Int16Array, Uint8Array, Int8Array};
+const COOK_FIELDS = ['version', 'key', 'baked', 'round', 'scene', 'files'];
+const SCENE_FIELDS = ['version', 'views', 'geometries', 'textures', 'materials', 'draws', 'bindings', 'light', 'report'];
+const ACCESSOR_FIELDS = ['file', 'type', 'offset', 'length', 'itemSize', 'normalized'];
+
+const fail = message => { throw new Error(message); };
+const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const whole = (value, low = 0) => Number.isSafeInteger(value) && value >= low;
+const hex = (value, length) => typeof value === 'string' && value.length === length && !/[^0-9a-f]/.test(value);
+const fields = (value, names) => plain(value) && Object.keys(value).length === names.length
+    && names.every(name => Object.hasOwn(value, name));
+const numbers = (value, length) => Array.isArray(value) && value.length === length && value.every(Number.isFinite);
+
+// ---- SHA-256 ----------------------------------------------------------------
+// crypto.subtle is missing on plain http, which is how the app is opened at home.
+const K = new Uint32Array(64), START = new Uint32Array(8);
+{
+    let found = 0;
+    for (let n = 2; found < 64; n++) {
+        let prime = true;
+        for (let d = 2; d * d <= n; d++) if (n % d === 0) { prime = false; break; }
+        if (!prime) continue;
+        const part = x => Math.floor((x - Math.floor(x)) * 2 ** 32);
+        if (found < 8) START[found] = part(Math.sqrt(n));
+        K[found++] = part(Math.cbrt(n));
+    }
+}
+export function sha256(bytes) {
+    const h = START.slice(), w = new Uint32Array(64);
+    const tail = new Uint8Array(((bytes.length % 64) + 9 > 64 ? 128 : 64));
+    const full = bytes.length - bytes.length % 64;
+    tail.set(bytes.subarray(full)); tail[bytes.length - full] = 0x80;
+    const size = new DataView(tail.buffer);
+    size.setUint32(tail.length - 8, Math.floor(bytes.length / 2 ** 29)); size.setUint32(tail.length - 4, bytes.length * 8 >>> 0);
+    const run = (data, end) => {
+        for (let at = 0; at < end; at += 64) {
+            for (let i = 0, p = at; i < 16; i++, p += 4) w[i] = data[p] << 24 | data[p + 1] << 16 | data[p + 2] << 8 | data[p + 3];
+            for (let i = 16; i < 64; i++) {
+                const x = w[i - 15], y = w[i - 2];
+                w[i] = w[i - 16] + ((x >>> 7 | x << 25) ^ (x >>> 18 | x << 14) ^ x >>> 3) + w[i - 7]
+                    + ((y >>> 17 | y << 15) ^ (y >>> 19 | y << 13) ^ y >>> 10);
+            }
+            let [a, b, c, d, e, f, g, k] = h;
+            for (let i = 0; i < 64; i++) {
+                const t = k + ((e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7)) + (e & f ^ ~e & g) + K[i] + w[i] | 0;
+                const u = ((a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10)) + (a & b ^ a & c ^ b & c) | 0;
+                k = g; g = f; f = e; e = d + t | 0; d = c; c = b; b = a; a = t + u | 0;
+            }
+            h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
+        }
+    };
+    run(bytes, full); run(tail, tail.length);
+    return [...h].map(value => value.toString(16).padStart(8, '0')).join('');
+}
+
+// ---- cook.json --------------------------------------------------------------
+export function cookKey({baked, round, scene, files}) {
+    const rows = files.map(({id, bytes}) => `${id}:${bytes}`).sort();
+    return sha256(new TextEncoder().encode(['cook1', baked, round, scene, ...rows].join('\n'))).slice(0, 32);
+}
+
+export function validateCook(cook) {
+    if (!fields(cook, COOK_FIELDS) || cook.version !== COOK_VERSION) fail('Not a version 1 cooked house.');
+    if (!hex(cook.key, 32) || !hex(cook.baked, 32) || !hex(cook.scene, 64) || !whole(cook.round)) fail('The cooked house has an invalid key.');
+    if (!Array.isArray(cook.files) || !cook.files.length) fail('The cooked house lists no files.');
+    const ids = new Set();
+    for (const file of cook.files) {
+        if (!fields(file, ['id', 'bytes']) || !hex(file.id, 64) || ids.has(file.id) || !whole(file.bytes, 1) || file.bytes > MAX_FILE_BYTES) {
+            fail('The cooked house lists an invalid file.');
+        }
+        ids.add(file.id);
+    }
+    if (!ids.has(cook.scene)) fail('The cooked house does not list its scene.');
+    if (cookKey(cook) !== cook.key) fail('The cooked house does not match its key.');
+    return cook;
+}
+
+// ---- Arrays in files --------------------------------------------------------
+// Collects typed arrays and whole files. Equal contents are stored once. Contents
+// decide, not the object: Baked rewrites one index buffer for each view.
+export function createPacker({chunkBytes = CHUNK_BYTES, maxBytes = MAX_FILE_BYTES} = {}) {
+    const files = new Map(), known = new Map();
+    let open = [], openBytes = 0;
+    const seal = bytes => {
+        if (!bytes.length) fail('A cooked file cannot be empty.');
+        if (bytes.length > maxBytes) fail('A cooked file is larger than one upload may be.');
+        const id = sha256(bytes);
+        if (!files.has(id)) files.set(id, bytes);
+        return id;
+    };
+    const flush = () => {
+        if (!open.length) return;
+        const bytes = new Uint8Array(openBytes);
+        for (const {source, accessor} of open) bytes.set(source, accessor.offset);
+        const id = seal(bytes);
+        for (const {accessor} of open) accessor.file = id;
+        open = []; openBytes = 0;
+    };
+    return {
+        // The accessor's file is filled in by finish().
+        array(values, {itemSize = 1, normalized = false} = {}) {
+            const type = values?.constructor?.name;
+            if (!Object.hasOwn(ARRAYS, type)) fail(`A cooked house cannot store ${type}.`);
+            if (!whole(itemSize, 1) || !values.length || values.length % itemSize) fail('A cooked array needs whole items.');
+            const size = values.byteLength + (4 - values.byteLength % 4) % 4;
+            if (size > maxBytes) fail('A cooked array is larger than one upload may be.');
+            // Copied now: the live scene may rewrite its buffers before finish().
+            const source = new Uint8Array(values.buffer, values.byteOffset, values.byteLength).slice();
+            const key = `${type}:${itemSize}:${normalized}:${sha256(source)}`;
+            if (known.has(key)) return known.get(key);
+            if (openBytes && openBytes + size > chunkBytes) flush();
+            const accessor = {file: null, type, offset: openBytes, length: values.length, itemSize, normalized};
+            open.push({source, accessor});
+            openBytes += size;
+            known.set(key, accessor);
+            return accessor;
+        },
+        file: seal,
+        finish(scene, {baked, round}) {
+            flush();
+            const bytes = new TextEncoder().encode(JSON.stringify(scene));
+            const id = seal(bytes);
+            const list = [...files].map(([id, data]) => ({id, bytes: data.length}));
+            const cook = {version: COOK_VERSION, key: '', baked, round, scene: id, files: list};
+            cook.key = cookKey(cook);
+            validateCook(cook);
+            validateScene(JSON.parse(new TextDecoder().decode(bytes)), cook);
+            return {cook, files};
+        },
+    };
+}
+
+// A view into the file, never a copy: the bytes go straight to the graphics chip.
+export function readArray(accessor, files) {
+    const bytes = files.get(accessor.file);
+    if (!bytes) fail('A cooked file has not been loaded.');
+    const Type = ARRAYS[accessor.type], start = bytes.byteOffset + accessor.offset;
+    if (accessor.offset + accessor.length * Type.BYTES_PER_ELEMENT > bytes.byteLength) fail('A cooked array runs past its file.');
+    if (start % Type.BYTES_PER_ELEMENT) fail('A cooked file must be loaded into its own buffer.');
+    return new Type(bytes.buffer, start, accessor.length);
+}
+
+// ---- The scene --------------------------------------------------------------
+// views       [{name, camera: {position, target, up, fov, near, far}, limits}] The first is the default.
+// geometries  [{attributes: {name: accessor}}]
+// textures    [{source: accessor, or {file, mime}, width, height, depth, params}]
+// materials   [{type, params, maps: {slot: texture index}, options, bindings: [names in scene.bindings]}]
+//             The reader rebuilds the inputs of Baked's own material functions from these.
+// draws       [{name, pass, geometry, matrix, renderOrder, layers, instances, show}]
+//             show has one entry for each view: null, or {index: accessor or null, material}.
+//             Cut floors and hidden pieces are therefore already left out.
+// bindings    {name: {uniform: value}} Frozen season, weather and haze values.
+// light       Finished daylight, reflections, glow, sky and lamps; written by light_writer.js.
+// report      {draws, triangles, left: [{name, reason, triangles}]} for each view, in order.
+export function validateScene(scene, cook) {
+    if (!fields(scene, SCENE_FIELDS) || scene.version !== COOK_VERSION) fail('Not a version 1 cooked scene.');
+    const sizes = new Map(cook.files.map(file => [file.id, file.bytes]));
+    const accessor = (value, what) => {
+        if (!fields(value, ACCESSOR_FIELDS) || !Object.hasOwn(ARRAYS, value.type) || !whole(value.offset) || value.offset % 4
+            || !whole(value.length, 1) || !whole(value.itemSize, 1) || value.length % value.itemSize || typeof value.normalized !== 'boolean') {
+            fail(`${what} has an invalid array.`);
+        }
+        if (!sizes.has(value.file)) fail(`${what} uses a file the cook does not list.`);
+        if (value.offset + value.length * ARRAYS[value.type].BYTES_PER_ELEMENT > sizes.get(value.file)) fail(`${what} runs past its file.`);
+        return value.length / value.itemSize;
+    };
+    const at = (list, index, what) => whole(index) && index < list.length ? list[index] : fail(`${what} points to nothing.`);
+    for (const name of ['views', 'geometries', 'textures', 'materials', 'draws', 'report']) {
+        if (!Array.isArray(scene[name])) fail(`The cooked scene has no list of ${name}.`);
+    }
+    if (!plain(scene.bindings) || !plain(scene.light)) fail('The cooked scene has no light or bindings.');
+    if (!scene.views.length || new Set(scene.views.map(view => view?.name)).size !== scene.views.length) fail('The cooked scene needs views with their own names.');
+    for (const {name, camera} of scene.views) {
+        if (typeof name !== 'string' || !name || !plain(camera) || !['position', 'target', 'up'].every(key => numbers(camera[key], 3))
+            || ![camera.fov, camera.near, camera.far].every(value => Number.isFinite(value) && value > 0)) fail('A cooked view has no valid camera.');
+    }
+    const counts = scene.geometries.map(({attributes}, i) => {
+        if (!plain(attributes) || !attributes.position) fail(`Geometry ${i} has no positions.`);
+        const items = Object.entries(attributes).map(([name, value]) => accessor(value, `Geometry ${i} ${name}`));
+        if (new Set(items).size !== 1) fail(`Geometry ${i} has attributes of different lengths.`);
+        return items[0];
+    });
+    scene.textures.forEach((texture, i) => {
+        if (![texture.width, texture.height, texture.depth].every(value => whole(value, 1)) || !plain(texture.params)) fail(`Texture ${i} has no size.`);
+        if (Object.hasOwn(texture.source ?? {}, 'mime')) {
+            if (!fields(texture.source, ['file', 'mime']) || !sizes.has(texture.source.file)) fail(`Texture ${i} has no picture.`);
+        } else accessor(texture.source, `Texture ${i}`);
+    });
+    scene.materials.forEach((material, i) => {
+        if (!MATERIAL_TYPES.includes(material.type) || !plain(material.params) || !plain(material.maps) || !plain(material.options)
+            || !Array.isArray(material.bindings)) fail(`Material ${i} is incomplete.`);
+        for (const [slot, index] of Object.entries(material.maps)) at(scene.textures, index, `Material ${i} ${slot}`);
+        for (const name of material.bindings) if (!Object.hasOwn(scene.bindings, name)) fail(`Material ${i} needs the missing values ${name}.`);
+    });
+    const totals = scene.views.map(() => ({draws: 0, triangles: 0}));
+    scene.draws.forEach((draw, i) => {
+        if (!PASSES.includes(draw.pass) || !numbers(draw.matrix, 16) || !Number.isFinite(draw.renderOrder) || !whole(draw.layers)
+            || !Array.isArray(draw.show) || draw.show.length !== scene.views.length) fail(`Draw ${i} is incomplete.`);
+        at(scene.geometries, draw.geometry, `Draw ${i}`);
+        let instances = 1;
+        if (draw.instances !== null) {
+            if (!plain(draw.instances) || draw.instances.matrix?.itemSize !== 16) fail(`Draw ${i} has invalid copies.`);
+            instances = accessor(draw.instances.matrix, `Draw ${i} copies`);
+            for (const [name, value] of Object.entries(draw.instances)) {
+                if (accessor(value, `Draw ${i} ${name}`) !== instances) fail(`Draw ${i} has values for a different number of copies.`);
+            }
+        }
+        draw.show.forEach((shown, view) => {
+            if (shown === null) return;
+            if (!fields(shown, ['index', 'material'])) fail(`Draw ${i} is incomplete.`);
+            at(scene.materials, shown.material, `Draw ${i}`);
+            let corners = counts[draw.geometry];
+            if (shown.index !== null) {
+                corners = accessor(shown.index, `Draw ${i} index`);
+                if (!['Uint16Array', 'Uint32Array'].includes(shown.index.type) || shown.index.itemSize !== 1) fail(`Draw ${i} has an invalid index.`);
+            }
+            if (corners % 3) fail(`Draw ${i} has a broken triangle.`);
+            totals[view].draws++; totals[view].triangles += corners / 3 * instances;
+        });
+    });
+    if (scene.report.length !== scene.views.length || scene.report.some((row, i) => row?.draws !== totals[i].draws
+        || row.triangles !== totals[i].triangles || !Array.isArray(row.left) || row.left.some(left => typeof left?.name !== 'string'
+        || typeof left.reason !== 'string' || !left.reason || !whole(left.triangles)))) fail('The cook report does not match its scene.');
+    return scene;
+}
