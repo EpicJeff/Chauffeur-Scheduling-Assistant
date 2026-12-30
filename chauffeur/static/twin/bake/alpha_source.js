@@ -54,9 +54,13 @@ export function registerCanonicalRunAlpha(group, collect) {
   canonicalRuns.set(group, collect);
 }
 
-export function collectAlphaSource(root, domains, authoredClasses=null) {
+export function collectAlphaSource(...args) {
+  const steps=collectAlphaSourceSteps(...args);let step;
+  do {step=steps.next();}while(!step.done);return step.value;
+}
+function* collectAlphaSourceSteps(root, domains, authoredClasses=null) {
   const classes=new Map(),alpha=new Map();
-  const collect=(mesh,d)=>{
+  const collect=function* (mesh,d){
     if(!staticMesh(mesh))return;
     if(!domains.has(d))return;
     const excluded=authoredClasses?.get(mesh) ?? !!nonOpaque(mesh.material),g=mesh.geometry;
@@ -65,39 +69,50 @@ export function collectAlphaSource(root, domains, authoredClasses=null) {
     if(!excluded)return;
     if(!alpha.has(d))alpha.set(d,[]);
     const p=g.attributes.position,index=g.index,count=(index?.count||p.count)/3;
+    const tri=new THREE.Triangle();
     let ri=0;for(let f=0;f<count;f++) {
+      if(f && f%256===0)yield 'alpha-collect-faces';
       while(ri+1<ranges.length&&ranges[ri].start+ranges[ri].count<=f*3)ri++;
       const points=[0,1,2].map(k=>new THREE.Vector3().fromBufferAttribute(p,index?index.getX(f*3+k):f*3+k).applyMatrix4(mesh.matrixWorld));
-      const tri=new THREE.Triangle(...points),normal=tri.getNormal(new THREE.Vector3());
+      tri.set(...points);const normal=tri.getNormal(new THREE.Vector3());
       if(tri.getArea()>1e-12)alpha.get(d).push({points,normal,piece:piece(d,ranges[ri]),bounds:new THREE.Box3().setFromPoints(points).expandByScalar(.16)});
     }
   };
-  root.traverse(node=>{
+  const nodes=[];root.traverse(node=>nodes.push(node));
+  for(const node of nodes){
     const canonical=canonicalRuns.get(node);
     if(canonical){
       const d=domain(node);
-      if(domains.has(d))canonical(mesh=>collect(mesh,d));
-    }else if(staticMesh(node)&&!canonicalRuns.has(node.parent))collect(node,domain(node));
-  });
+      if(domains.has(d)){
+        const meshes=[];canonical(mesh=>meshes.push(mesh));
+        for(const mesh of meshes)yield* collect(mesh,d);
+      }
+    }else if(staticMesh(node)&&!canonicalRuns.has(node.parent))yield* collect(node,domain(node));
+    yield 'alpha-collect-mesh';
+  }
   return {classes,alpha};
 }
 
-export function filterAlphaSource(source,root,authoredClasses=null) {
+export function filterAlphaSource(...args) {for(const _ of filterAlphaSourceSteps(...args)) {}}
+export function* filterAlphaSourceSteps(source,root,authoredClasses=null) {
   const domains=new Set();source.traverse(m=>{if(staticMesh(m))domains.add(domain(m));});
-  const {classes,alpha}=collectAlphaSource(root,domains,authoredClasses);
-  source.traverse(mesh=>{
-    if(!staticMesh(mesh))return;
+  const {classes,alpha}=yield* collectAlphaSourceSteps(root,domains,authoredClasses);
+  const meshes=[];source.traverse(mesh=>meshes.push(mesh));
+  for(const mesh of meshes){
+    yield 'alpha-filter-mesh';
+    if(!staticMesh(mesh))continue;
     const d=domain(mesh),old=mesh.geometry,attrs=Object.entries(old.attributes),output=attrs.map(()=>[]);
     const ranges=old.userData.snapRanges||mesh.userData.snapRanges||[{start:0,count:old.index?.count||old.attributes.position.count}];
     const wasExcluded=nonOpaque(mesh.material);
-    if(wasExcluded ? !ranges.some(r=>classes.get(owner(d,r))?.has(false)) : !alpha.has(d))return;
+    if(wasExcluded ? !ranges.some(r=>classes.get(owner(d,r))?.has(false)) : !alpha.has(d))continue;
     if(!wasExcluded&&!ranges.some(r=>{
       const state=classes.get(owner(d,r));
       return state ? state.has(true) : alpha.get(d).some(cut=>cut.piece===piece(d,r));
-    }))return;
+    }))continue;
     const inverse=mesh.matrixWorld.clone().invert(),bary=new THREE.Vector3(),p=old.attributes.position;
     const count=(old.index?.count||p.count)/3;let ri=0;
     for(let f=0;f<count;f++) {
+      if(f && f%256===0)yield 'alpha-filter-faces';
       while(ri+1<ranges.length&&ranges[ri].start+ranges[ri].count<=f*3)ri++;
       const state=classes.get(owner(d,ranges[ri]));
       if(state?.size===1&&state.has(true))continue;
@@ -138,5 +153,5 @@ export function filterAlphaSource(source,root,authoredClasses=null) {
       mesh.material.depthWrite=true;mesh.material.userData.alphaMode='opaque';
       if(mesh.material.name==='glass')mesh.material.name='pane';
     }
-  });
+  }
 }

@@ -64,10 +64,11 @@ function landing(plan, point, normal) {
 }
 
 // The light entities with a lamp in this body of water, below or at its surface.
-function waterLamps(plan, body) {
+function waterLamps(plan, body, resolvedRows) {
   if (!body) return [];
   return Object.entries(plan.light_fixtures || {}).filter(([, rows]) => (Array.isArray(rows) ? rows : []).some(row => {
-    const r = resolveFixture(row, plan), at = r.at || r.path?.[0];
+    if (!resolvedRows.has(row)) resolvedRows.set(row, resolveFixture(row, plan));
+    const r = resolvedRows.get(row), at = r.at || r.path?.[0];
     return at && inPolygon(body.polygon, at[0], at[1]) && at[2] <= body.height + .5;
   })).map(([entity]) => entity);
 }
@@ -90,7 +91,7 @@ function lampGlow(entities, states, stale, target) {
 export function buildEffects(plan, {tier='high',editor=false,kit=null,modelFrames=null}={}) {
   const allFixtures = allEffectFixtures(plan, { kit, modelFrames });
   if(!allFixtures.length)return null;
-  const group=new THREE.Group(),fixtures=[];
+  const group=new THREE.Group(),fixtures=[],resolvedRows=new Map();
   group.name='effect-fixtures';group.userData.noOcclusion=true;group.userData.effectFixtures=true;
   for(const fixture of allFixtures) {
     if(fixture.orphaned)continue;
@@ -121,7 +122,7 @@ export function buildEffects(plan, {tier='high',editor=false,kit=null,modelFrame
     built.group.userData.kind='effect';built.group.userData.pieceId=fixture.id;
     built.group.position.copy(world(origin));group.add(built.group);
     const driver=createEffectDriver(fixture,{low:tier==='low'});
-    const lamps=!WET.includes(fixture.type)?[]:waterLamps(plan,fixture.type==='steam'?built.body:bodyAt(plan,wet));
+    const lamps=!WET.includes(fixture.type)?[]:waterLamps(plan,fixture.type==='steam'?built.body:bodyAt(plan,wet),resolvedRows);
     fixtures.push({fixture,group:built.group,position:[...position],...(resolved.path?{path:resolved.path.map(p=>[...p])}:{}),driver,built,lamps});
   }
   const update=(states={},stale=false,seconds=0,light=1)=>{

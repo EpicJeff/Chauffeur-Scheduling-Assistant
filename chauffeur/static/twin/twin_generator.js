@@ -1,5 +1,5 @@
 import { buildFireplaceBody, fireplaceEnds, fireplaceRoles } from './fireplace_body.js';
-import { buildKitchenRuns } from './kitchen_run_geometry.js';
+import { buildKitchenRuns, buildKitchenRunSteps } from './kitchen_run_geometry.js';
 import { TIERS } from './twin_tiers.js';
 import { floorPiece, runError, runFrame, islandFrame } from './kitchen_runs.js';
 import { twinDanger } from './palette.js';
@@ -11,7 +11,7 @@ import { chimneyGeometry, lowerCladding, splitCladdingFace, shutterParts } from 
 import { padHeightRange, padMaxBlend } from './pad_surface.js';
 import { gradeMarkBounds } from './grade_marks.js';
 import { span as editSpan } from './edit_timing.js';
-import { createSkyCover, writeWeatherOpen } from './sky/sky_cover.js';
+import { createSkyCover, writeWeatherOpen, weatherOpenSteps } from './sky/sky_cover.js';
 import { transformPlantCardCrown } from './plant_card_geometry.js';
 import { resolvePart } from './model_parts.js';
 import { reflectionMaterial } from './reflection_probes.js';
@@ -35,7 +35,7 @@ import { buildingMaterialRefs, materialKitWithRefs } from './material_slot.js';
 import { supportMaterialSurface } from './support_material.js';
 import { undersideMaterialSurface } from './underside_material.js';
 import { withoutSurfaceMaterials, fingerprint } from './bake/geometry_key.js';
-import { captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
+import { withAuthoredMaterials, captureBakeMaterials, registerBakeSource, defaultBuildingFinishes, cloneBakeGeometry, BAKE_SOURCE_TIER } from './bake/source.js';
 import { registerCanonicalRunAlpha } from './bake/alpha_source.js';
 import { KINDS, BUILTIN_LOOKS, builtinAlphaMode, builtinMaterial, kindRow, resolveSlot } from './surface_kinds.js';
 import { hostPoint, parkingPoint, freeObjectPoint } from './twin_hosts.js';
@@ -164,23 +164,29 @@ export function roofOutlinePositions(slab, parts) {
   }
   return new Float32Array(positions);
 }
-export function mergeStatic(group, { perPiece = false } = {}) {
+export function mergeStatic(...args) {for(const _ of mergeStaticSteps(...args)) {}}
+function* mergeStaticSteps(group, { perPiece = false } = {}) {
   group.updateMatrixWorld(true);
   const inverse = group.matrixWorld.clone().invert(), buckets = new Map(), empty = [];
-  group.traverse(o => {
+  const temporary=new Set(),old=new Set();
+  const drop=g=>{if(g){temporary.delete(g);g.dispose();}};
+  try {
+  const objects=[];group.traverse(o=>objects.push(o));
+  objectsLoop: for(const o of objects) {
+    yield 'batch-mesh';
     // Independently faded viewing domains must never merge into their parent.
     for (let p = o.parent; p && p !== group; p = p.parent)
-      if (p.userData.twinRobot || p.userData.twinMower || p.userData.viewingWalls || p.userData.viewingTree || p.userData.supportedRoof || p.userData.fixtureModel || p.userData.fixtureModelBatch || p.userData.kitchenBatch) return;
-    if (o.userData.twinRobot || o.userData.twinMower) return;
-    if (o.userData.part === 'ceiling' && o.userData.proposal) return;
+      if (p.userData.twinRobot || p.userData.twinMower || p.userData.viewingWalls || p.userData.viewingTree || p.userData.supportedRoof || p.userData.fixtureModel || p.userData.fixtureModelBatch || p.userData.kitchenBatch) continue objectsLoop;
+    if (o.userData.twinRobot || o.userData.twinMower) continue objectsLoop;
+    if (o.userData.part === 'ceiling' && o.userData.proposal) continue objectsLoop;
     if (!o.isMesh || o.userData.fixtureModel || o.userData.fixtureModelBatch || o.userData.effectFixture || o.userData.garageDoor || o.userData.fireFlame || o.userData.fireSmoke || o.userData.modelLod || o.userData.pendingImport || o.userData.ghost || o.layers.isEnabled(PICK_LAYER) || o.isInstancedMesh || o.isSkinnedMesh || Array.isArray(o.material) || o.material?.vertexColors ||
-        !o.geometry?.attributes.position || Object.keys(o.geometry.morphAttributes || {}).length) return;
+        !o.geometry?.attributes.position || Object.keys(o.geometry.morphAttributes || {}).length) continue objectsLoop;
     let g;
     try {
-      g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+      g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();temporary.add(g);
       const count = g.attributes.position.count;
-      if (!count) { empty.push(o); g.dispose(); return; }
-      if (g.attributes.position.itemSize !== 3 || count % 3) { g.dispose(); return; }
+      if (!count) { empty.push(o); drop(g); continue objectsLoop; }
+      if (g.attributes.position.itemSize !== 3 || count % 3) { drop(g); continue objectsLoop; }
       // Every mesh on fire logs / fire log ends / fire embers materials must carry emberData.
       for (const key of Object.keys(g.attributes)) if (!['position', 'normal', 'uv', 'reflectionBodyCentre', 'seasonLeaf', 'plantBranch', 'plantCardNormal', 'plantCardCrown', 'weatherOpen', 'emberData'].includes(key)) g.deleteAttribute(key);
       if (!g.attributes.weatherOpen) g.setAttribute('weatherOpen', new THREE.Float32BufferAttribute(new Float32Array(count).fill(1), 1));
@@ -224,9 +230,8 @@ export function mergeStatic(group, { perPiece = false } = {}) {
         if (d.modelLod || d.modelRecord || d.modelMaterialKey || d.fixtureModel || d.fixtureModelBatch) { panelModel = true; break; }
       }
       buckets.get(key).push({ geometry: g, mesh: o, panelModel });
-    } catch { g?.dispose(); } // An odd optional model stays independently drawn.
-  });
-  const old = new Set();
+    } catch { drop(g); } // An odd optional model stays independently drawn.
+  }
   // A solid clip can consume a complete trim/panel. Keep its recorded domain
   // bounds, but do not retain an empty scene mesh or material batch receiver.
   for (const object of empty) {
@@ -236,11 +241,12 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     }
   }
   for (const entries of buckets.values()) {
+    yield 'batch-material';
     // A lone ceiling already costs one draw. Keep its geometry (including
     // signed zero and bake metadata) so batching cannot churn its atlas key.
     const single = entries.length === 1 && entries[0].mesh;
     if (single && single.userData.part === 'ceiling' && !single.geometry.index) {
-      entries[0].geometry.dispose();
+      drop(entries[0].geometry);
       // Same static receiver contract as a ceiling batch, without replacing geometry.
       single.userData.snapRanges ||= [{ ...single.userData, start: 0, count: single.geometry.attributes.position.count }];
       single.userData.merged = true;
@@ -251,7 +257,7 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     let geometry;
     try { geometry = mergeGeometries(entries.map(e => e.geometry)); }
     catch { /* Keep the originals if a model cannot be merged. */ }
-    finally { entries.forEach(e => e.geometry.dispose()); }
+    finally { entries.forEach(e => drop(e.geometry)); }
     if (!geometry) continue;
     entries.forEach(e => { e.mesh.removeFromParent(); old.add(e.mesh.geometry); });
     const mesh = new THREE.Mesh(geometry, mat);
@@ -297,8 +303,11 @@ export function mergeStatic(group, { perPiece = false } = {}) {
     mesh.receiveShadow = true;
     group.add(mesh);
   }
-  const retained = new Set(); group.traverse(o => { if (o.geometry) retained.add(o.geometry); });
-  old.forEach(g => { if (!retained.has(g) && !g.userData.bedVariant) g.dispose(); });
+  } finally {
+    const retained = new Set(); group.traverse(o => { if (o.geometry) retained.add(o.geometry); });
+    old.forEach(g => { if (!retained.has(g) && !g.userData.bedVariant) drop(g); });
+    temporary.forEach(g=>g.dispose());
+  }
 }
 
 // BoxGeometry's face UVs span 0..1; the kit repeats every 4 (or 8) feet.
@@ -1061,13 +1070,22 @@ class BuildingRegistry extends Map {
 }
 const registries = ['pieces', 'pieceBounds', 'pickObjects', 'roofSurfaces'];
 
-export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSource = null, ...opts } = {}) {
+export function buildTwin(...args) {
+  const steps = buildTwinSteps(...args);
+  let step; do { step = steps.next(); } while (!step.done);
+  return step.value;
+}
+
+export function* buildTwinSteps(plan, kit, tier, { previous = null, weatherSampleSource = null, ...opts } = {}) {
   opts.glowPartsByHost = hostedGlowPartsByHost(plan);
   const root = new THREE.Group(); root.scale.setScalar(FT);
   const groups = { site: new THREE.Group(), roof: new THREE.Group(), gableFull: new THREE.Group(), gableCut: new THREE.Group(), lights: new THREE.Group(), cleaners: new THREE.Group(), levels: {} };
   for (const [name, group] of Object.entries(groups)) if (group.isGroup) { group.name = name; root.add(group); }
   groups.gableCut.visible = false;
   const fireplaceModelFrames = new Map(), fireplaceErrors = new Map(), fireplaceShedChecks = new Map();
+  let completed = false;
+  try {
+  yield 'twin-start';
   const effects = buildEffects(plan, {tier, editor: !opts.viewing, kit, modelFrames: fireplaceModelFrames});
   if (effects) root.add(effects.group);
   const next = { root, groups, buildings: new Map(), materials: new Map(), roomLights: [], levelElevations: {}, notes: [], effects, effectsKey: effectsKey(plan, { kit, modelFrames: fireplaceModelFrames }), fireplaceModelFrames, fireplaceErrors, fireplaceShedChecks };
@@ -1089,9 +1107,11 @@ export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSourc
     next.effects = fresh;
     next.effectsKey = key;
   };
+  yield 'effects';
   next.refreshFireplaceEffects = refreshEffects;
   next.fixtureModels = buildFixtureModels(plan, kit, tier, {...opts, previous: previous?.fixtureModels, materials: next.materials});
   groups.site.add(next.fixtureModels.group);
+  yield 'fixture-models';
   for (const name of registries) next[name] = new BuildingRegistry();
   if (!opts.bakeSource) { _gutterPlacementStats.lastPlacementMs = 0; _gutterPlacementStats.lastGeometryMs = 0; }
   const placement = opts.gutters ?? resolveGutterPlacement(plan, opts.timing);
@@ -1105,7 +1125,8 @@ export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSourc
       const r = cachedModelRecord(id, kit);
       return [id, r?.size ?? null, r?.fix ?? null, r?.anchors ?? null];
     })));
-  let bakeOwned, makeBakeSource, makeCanonical;
+  const bakeSignature = () => JSON.stringify([plan,kit,[...(plan.buildings || [])].map(fitRecords)]);
+  let bakeOwned, makeBakeSource, makeCanonical, makeSteps, makeCanonicalSteps;
   const copy = (entry, source = entry.model) => {
     for (const name of registries) for (const [key, value] of source[name])
       if (name === 'roofSurfaces' ? key === entry.id : key.startsWith(entry.id + ':')) next[name].set(key, value);
@@ -1137,7 +1158,7 @@ export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSourc
     const entry = { id: b.id, key, inputs: inputs.fixed, finishes: inputs.finishes,
       pieceHostBuilding: b,
       fitRecords: fitRecords(b),
-      model: reuse ? old.model : generateTwin({ ...plan, buildings: [b] }, kit, tier, { ...bOpts, reuseMaterials }) };
+      model: reuse ? old.model : yield* generateModelSteps({ ...plan, buildings: [b] }, kit, tier, { ...bOpts, reuseMaterials }) };
     entry.domains = reuse ? old.domains : Object.fromEntries(['roof', 'gableFull', 'gableCut', 'lights', 'cleaners'].map(name => [name, [...entry.model.groups[name].children]]));
     next.buildings.set(b.id, entry); (reuse ? reused : rebuilt).push(b.id);
     if(reuse)copyPieceHostChecks(old.pieceHostBuilding,b);
@@ -1156,7 +1177,8 @@ export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSourc
   }
   let adopted = false;
   next.skyCover = createSkyCover(plan, next.roofSurfaces);
-  writeWeatherOpen(root, next.skyCover, 1, previous?.root, {sampleSource: weatherSampleSource});
+  yield 'sky-cover';
+  yield* weatherOpenSteps(root, next.skyCover, 1, previous?.root, {sampleSource: weatherSampleSource});
   // Call after ready and the view's revision check, like yard.adoptParts.
   next.adoptBuildings = () => {
     if (adopted) return;
@@ -1212,13 +1234,13 @@ export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSourc
       const entry = next.buildings.get(b.id), resolved = buildingKeyParts(plan, b, kit, tier, { ...opts, gutters: sliceForBuilding(placement, b.id) });
       if (resolved.fixed === entry.inputs) entry.key = keyFromParts(resolved);
     }
-    writeWeatherOpen(root, next.skyCover);
+    if (!opts.bakeSource || rebuiltAfterLoad) writeWeatherOpen(root, next.skyCover);
     if (!opts.bakeSource) captureBakeMaterials(root);
     if (rebuiltAfterLoad && !opts.bakeSource) {
       bakeOwned.splice(0,bakeOwned.length,...root.children,...[...next.buildings.values()].map(e=>e.model.root),...Object.values(groups.levels));
       // Registration snapshots owned children; replace it after adopting fresh
       // groups so the bake does not clone those groups again as scene extras.
-      registerBakeSource(root, makeBakeSource, {children:bakeOwned, makeCanonical});
+      registerBakeSource(root, makeBakeSource, {children:bakeOwned, makeCanonical, makeSteps, makeCanonicalSteps, signature: bakeSignature});
     }
   });
   next.updateGhosts = () => { for (const entry of next.buildings.values()) entry.model.updateGhosts(); };
@@ -1229,13 +1251,18 @@ export function buildTwin(plan, kit, tier, { previous = null, weatherSampleSourc
     const owned=bakeOwned=[...root.children,...[...next.buildings.values()].map(entry=>entry.model.root),...Object.values(groups.levels)];
     // Keep the neutral source and clone eligibility independent of display
     // detail so one atlas serves the editor, runner and every viewer.
-    const generateNeutral = () => buildTwin(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, BAKE_SOURCE_TIER,
-        {viewing: !!opts.viewing, bakeSource: true, sourceModels: tier === 'high' || tier === 'max', gutters: placement, weatherSampleSource: root}).root;
+    const generateNeutralSteps = function* () { return (yield* buildTwinSteps(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, BAKE_SOURCE_TIER,
+        {viewing: !!opts.viewing, bakeSource: true, sourceModels: tier === 'high' || tier === 'max', gutters: placement, weatherSampleSource: root})).root; };
+    const generateNeutral = () => { const steps=generateNeutralSteps(); let s; do { s=steps.next(); } while(!s.done); return s.value; };
     if ((tier === 'high' || tier === 'max') && !opts.editableLevel) makeCanonical = generateNeutral;
     makeBakeSource = () => makeCanonical && defaultBuildingFinishes(plan,kit) ? cloneBakeGeometry(root,owned) : generateNeutral();
-    registerBakeSource(root, makeBakeSource, {children:owned, makeCanonical});
+    makeCanonicalSteps = makeCanonical ? generateNeutralSteps : null;
+    makeSteps = function* () { return makeCanonical && defaultBuildingFinishes(plan,kit) ? withAuthoredMaterials(root,()=>cloneBakeGeometry(root,owned)) : yield* generateNeutralSteps(); };
+    registerBakeSource(root, makeBakeSource, {children:owned, makeCanonical, makeSteps, makeCanonicalSteps, signature: bakeSignature});
   }
+  completed = true;
   return next;
+  } finally { if (!completed) disposeObject(root); }
 }
 
 const GUTTER_U0 = FASCIA.proudFt + 0.002;
@@ -1781,12 +1808,21 @@ function* hostFaceSteps(plan, b, refs, kit, tier, options) {
 const tieredHost = ref => ref.kind === 'run';
 
 function generateTwin(...args) {
-  const steps = generateTwinSteps(...args);
-  const partial = steps.next().value;
-  let step;
-  do { step = steps.next(); } while (!step.done);
-  Object.defineProperty(step.value, 'discard', {value: partial.discard});
+  const steps = generateModelSteps(...args);
+  let step; do { step = steps.next(); } while (!step.done);
   return step.value;
+}
+function* generateModelSteps(...args) {
+  const steps = generateTwinSteps(...args), partial = steps.next().value;
+  let completed = false;
+  try {
+    yield 'model-start';
+    let step;
+    while (!(step = steps.next()).done) yield step.value;
+    Object.defineProperty(step.value, 'discard', {value: partial.discard});
+    completed = true;
+    return step.value;
+  } finally { if (!completed) { steps.return(); partial.discard(); } }
 }
 
 function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostMeshes = null, exteriorBake = false, bakeSource = false, hostFaces = null, modelSource = false, looks = null, bakedHouse = false, sourceModels = true } = {}) {
@@ -1805,6 +1841,17 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     const stop = editSpan(detail, 'materials');
     ++materialDepth;
     try { return fn(); } finally { --materialDepth; stop(); }
+  };
+  const batchSteps = function* (...args) {
+    const steps=mergeStaticSteps(...args);
+    try {
+      while(true){
+        const stop=editSpan(detail,'batch');let step;
+        try {step=steps.next();} finally {stop();}
+        if(step.done)return step.value;
+        yield step.value;
+      }
+    } finally {steps.return();}
   };
   const batch = (...args) => {
     const stop = editSpan(detail, 'batch');
@@ -7086,8 +7133,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       });
       if(body)buildFireplaceModel({body,parsed,fp,frame,floor,fpSeed,fpGroup:local[level.id],bakePrefix:'room-fireplace',fireboxMat});
     }
-    buildKitchens();
-    function buildKitchens(){
+    yield* buildKitchenSteps();
+    function buildKitchens(){ for (const _ of buildKitchenSteps()) {} }
+    function* buildKitchenSteps(){
       for(const level of b.levels||[]){
         const runs=kitchenRuns.filter(r=>(floorPiece(r)?islandFrame(b,r)?.room?.level:runFrame(b,r)?.wall.level)===level.id);
         // Material ranges must include every run on a level, including when a
@@ -7113,7 +7161,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         };
         const spec={building:b,runs,level,group:runGroup,tier,detail:hostFaces?BAKE_SOURCE_TIER:TIERS[tier]?.runDetail,
           seed:`${b.id}:${level.id}:kitchen-run`,bakePrefix:'kitchen-run'};
-        const kitchen=buildKitchenRuns(context,spec);
+        const kitchen=yield* buildKitchenRunSteps(context,spec);
         kitchenBatches.push(kitchen);
         if(kitchen.group&&!hostFaces&&(tier==='low'||tier==='medium')){
           // The neutral house already has High geometry. Rebuild only the
@@ -7750,7 +7798,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   }
   for (const g of mergeGroups) {
     yield 'batch';
-    batch(g, { perPiece: !!editableLevel && g.userData.levelKey === editableLevel });
+    yield* batchSteps(g, { perPiece: !!editableLevel && g.userData.levelKey === editableLevel });
   }
   groups.gableCut.visible = false;
   const updateGhosts = () => ghostBatches.forEach(update => update());

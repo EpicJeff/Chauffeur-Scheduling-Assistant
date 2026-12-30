@@ -2,11 +2,12 @@
 // are lazy for the house and prepared with the yard's asynchronous build. They
 // never join the drawn scene or add a draw call/material program.
 import * as THREE from '../../vendor/three-r187/three.module.js';
-import { filterAlphaSource } from './alpha_source.js';
+import { filterAlphaSourceSteps } from './alpha_source.js';
 // The building's neutral material build uses the desk's existing defaults.
 // Yard terrain keeps its viewer tier; only pool receiving batches are canonical.
 export const BAKE_SOURCE_TIER = 'high';
 const providers = new WeakMap(), sources = new WeakMap(), canonicalSources = new WeakMap(), madeRoots = new WeakSet();
+const pendingSources = new WeakMap(), releases = new WeakMap();
 const clonedGeometry = new WeakSet(), beforeAtlas = new WeakMap();
 let geometryReplacement;
 // Meshes can move intact between provider roots during building reuse.
@@ -117,7 +118,7 @@ export function captureBakeMaterials(root) {
   });
 }
 export function bakeAuthoredMaterial(root, mesh) { return authoredByMesh.get(mesh); }
-export function registerBakeSource(root, make, {makeCanonical,extras=true,children=root.children,receiverRoots=null,extraReceivers=null,alphaRoots=null,modelRoot=null,modelReady=null,dispose=null,retainMaterials=null}={}) {
+export function registerBakeSource(root, make, {makeCanonical,makeSteps=null,makeCanonicalSteps=null,signature=null,extras=true,children=root.children,receiverRoots=null,extraReceivers=null,alphaRoots=null,modelRoot=null,modelReady=null,dispose=null,retainMaterials=null}={}) {
   // Classify only captured model materials. Re-registering a provider after a
   // deform must never adopt selection, focus, faint or Unlit presentation.
   const alphaClasses = new WeakMap();
@@ -127,7 +128,7 @@ export function registerBakeSource(root, make, {makeCanonical,extras=true,childr
     const mode = m.userData.alphaMode;
     alphaClasses.set(mesh, mode ? mode !== 'opaque' : !!(m.name === 'glass' || m.alphaTest > 0 || m.transparent && !m.userData.viewingOpaque));
   });
-  providers.set(root, {make,makeCanonical,extras,receiverRoots,extraReceivers,alphaRoots,modelRoot,modelReady,dispose,retainMaterials,alphaClasses,children:new Set(children)});
+  providers.set(root, {make,makeCanonical,makeSteps,makeCanonicalSteps,signature,extras,receiverRoots,extraReceivers,alphaRoots,modelRoot,modelReady,dispose,retainMaterials,alphaClasses,children:new Set(children)});
 }
 // Editor presentation may partition a batch into several material groups.
 // Baking always sees the captured authored material and original group layout.
@@ -150,48 +151,142 @@ export function withAuthoredMaterials(root, run) {
   }
 }
 
-export function bakeSource(root, canonical = false) {
-  return withAuthoredMaterials(root, () => makeBakeSource(root, canonical));
-}
-function makeBakeSource(root, canonical) {
-  const entries = [];
+function sourceInputs(root, canonical) {
+  const entries=[];
   root.updateMatrixWorld(true);
-  root.traverse(node => { if (providers.has(node)) entries.push(node); });
-  if (!entries.length) return root;
-  const signature=entries.flatMap(node=>[node,...node.children.filter(child=>providers.get(node).extras && !providers.get(node).children.has(child) && !providers.has(child))]);
-  const cache = canonical && entries.some(node => providers.get(node).makeCanonical) ? canonicalSources : sources;
-  const saved=cache.get(root);
-  if(saved && saved.signature.length===signature.length && signature.every((node,i)=>saved.signature[i]===node))return saved.source;
-  const source = new THREE.Group();
-  for (const node of entries) {
-    const provider=providers.get(node),geometry = (canonical && provider.makeCanonical || provider.make)();
-    geometry.matrixAutoUpdate = false; geometry.matrix.copy(node.matrixWorld);
-    madeRoots.add(geometry); source.add(geometry);
-    // Optional receiver meshes added by a caller after generation are part of
-    // the bake too (for example a separately generated structural extension).
-    for(const child of node.children) if(provider.extras && !provider.children.has(child) && !providers.has(child)) {
-      const copy=child.clone(true);copy.traverse(o=>{if(o.geometry)o.geometry=cloneAuthoredGeometry(o.geometry);});
+  root.traverse(node=>{if(providers.has(node))entries.push(node);});
+  const signature=[];
+  root.traverse(node=>{
+    // Moving effects and robots are presentation. Their per-frame transforms
+    // must not turn a stable physical house into two retries and a cold build.
+    for(let p=node;p && p!==root;p=p.parent)
+      if(p.userData.effectFixtures || p.userData.twinRobot || p.userData.twinMower)return;
+    const provider=providers.get(node);
+    signature.push(node,provider,provider?.signature?.());
+    if(node.geometry) {
+      const g=beforeAtlas.get(node.geometry)?.geometry || node.geometry;
+      signature.push(g,g.attributes.position,g.attributes.position?.version);
+    }
+    signature.push(...node.matrixWorld.elements);
+  });
+  return {entries,signature,cache:canonical && entries.some(n=>providers.get(n).makeCanonical) ? canonicalSources : sources};
+}
+const sameSignature=(a,b)=>a.length===b.length && a.every((v,i)=>Object.is(v,b[i]));
+function* makeBakeSourceSteps(root, canonical, inputs, owned) {
+  const {entries}=inputs;
+  if(!entries.length)return root;
+  const source=owned.source=new THREE.Group();
+  for(const node of entries) {
+    const provider=providers.get(node),steps=canonical && provider.makeCanonicalSteps || (!canonical || !provider.makeCanonical) && provider.makeSteps;
+    const geometry=steps ? yield* steps() : withAuthoredMaterials(root,()=> (canonical && provider.makeCanonical || provider.make)());
+    geometry.matrixAutoUpdate=false;geometry.matrix.copy(node.matrixWorld);
+    madeRoots.add(geometry);source.add(geometry);
+    yield 'source-provider';
+    for(const child of node.children)if(provider.extras && !provider.children.has(child) && !providers.has(child)){
+      const copy=withAuthoredMaterials(root,()=>child.clone(true));copy.traverse(o=>{if(o.geometry)o.geometry=cloneAuthoredGeometry(o.geometry);});
       copy.matrixAutoUpdate=false;copy.matrix.copy(child.matrixWorld);source.add(copy);
+      yield 'source-extra';
     }
   }
   source.updateMatrixWorld(true);
-  const authored = providers.get(root)?.alphaRoots;
-  for (const receivers of authored ? [...authored(), ...extraReceiverRoots(root)] : bakeReceiverRoots(root))
-    filterAlphaSource(source, receivers, authored ? providers.get(receivers)?.alphaClasses : null);
-  cache.set(root, {source,signature});
+  const authored=providers.get(root)?.alphaRoots;
+  for(const receivers of authored ? [...authored(),...extraReceiverRoots(root)] : bakeReceiverRoots(root)){
+    const steps=filterAlphaSourceSteps(source,receivers,authored ? providers.get(receivers)?.alphaClasses : null);
+    try {let step;while(!(step=withAuthoredMaterials(root,()=>steps.next())).done)yield step.value;}
+    finally {steps.return();}
+    yield 'source-alpha';
+  }
   return source;
+}
+function disposeSource(root, source, signature=[]) {
+  if(!source || source===root)return;
+  const retained=new Set(),shared=new Set();
+  root.traverse(o=>{if(o.geometry)shared.add(o.geometry);for(const m of [...[].concat(o.material||[]),...[].concat(authoredByMesh.get(o)||[])])retained.add(m);});
+  for(const node of signature)for(const m of providers.get(node)?.retainMaterials?.() || [])retained.add(m);
+  const materials=new Set(),geometries=new Set();
+  source.traverse(o=>{o.userData.disposed=true;if(o.geometry)geometries.add(o.geometry);for(const m of [].concat(o.material||[]))materials.add(m);});
+  geometries.forEach(g=>{if(!shared.has(g))g.dispose();});
+  materials.forEach(m=>{if(!retained.has(m))m.dispose();});
+}
+function cacheSource(root,cache,source,signature) {
+  const previous=cache.get(root);
+  cache.set(root,{source,signature});
+  if(previous && previous.source!==source)disposeSource(root,previous.source,previous.signature);
+}
+export function bakeSource(root, canonical=false) {
+  return withAuthoredMaterials(root,()=>{
+    const inputs=sourceInputs(root,canonical),saved=inputs.cache.get(root);
+    if(saved && sameSignature(saved.signature,inputs.signature))return saved.source;
+    const owned={},steps=makeBakeSourceSteps(root,canonical,inputs,owned);
+    try {
+      let step;do {step=steps.next();}while(!step.done);
+      if(step.value!==root)cacheSource(root,inputs.cache,step.value,inputs.signature);
+      return step.value;
+    } catch(error){steps.return();disposeSource(root,owned.source,inputs.signature);throw error;}
+  });
+}
+// A single pending build per root and topology. Synchronous readers may win:
+// the unfinished copy is discarded and the synchronous cache becomes authoritative.
+export function bakeSourceAsync(root,{canonical=false,pause=async()=>{},signal}={}) {
+  const pending=pendingSources.get(root);
+  if(pending?.canonical===canonical){if(signal)pending.signals.add(signal);return pending.promise;}
+  const token=releases.get(root)||0;
+  const signals=new Set(signal?[signal]:[]);
+  const check=()=>{if([...signals].some(s=>s.aborted) || root.userData.disposed || (releases.get(root)||0)!==token)throw new Error('Atlas cancelled.');};
+  const record={canonical,signals};
+  const promise=(async()=>{
+    for(let attempt=0;attempt<2;attempt++){
+      check();
+      const inputs=sourceInputs(root,canonical),saved=inputs.cache.get(root);
+      if(saved && sameSignature(saved.signature,inputs.signature))return saved.source;
+      const owned={},steps=makeBakeSourceSteps(root,canonical,inputs,owned);
+      let adopted=false;
+      try {
+        let step;
+        while(!(step=steps.next()).done){if(!pause.due || pause.due())await pause(step.value);check();}
+        check();
+        const after=sourceInputs(root,canonical);
+        if(!sameSignature(inputs.signature,after.signature))continue;
+        const winner=inputs.cache.get(root);
+        if(winner && sameSignature(winner.signature,after.signature))return winner.source;
+        if(step.value!==root)cacheSource(root,inputs.cache,step.value,inputs.signature);
+        adopted=true;return step.value;
+      } catch(error) {
+        check();throw error;
+      } finally {
+        steps.return();
+        if(!adopted)disposeSource(root,owned.source,inputs.signature);
+      }
+    }
+    check();return bakeSource(root,canonical);
+  })();
+  record.promise=promise;pendingSources.set(root,record);
+  promise.then(()=>{if(pendingSources.get(root)===record)pendingSources.delete(root);},()=>{if(pendingSources.get(root)===record)pendingSources.delete(root);});
+  return promise;
+}
+
+// Used by transport too: a receiver can change after source construction,
+// while its copied buffers are being hashed.
+export function bakeSourceGuard(root) {
+  const inputs=sourceInputs(root,false),token=releases.get(root)||0;
+  const check=()=>{if(root.userData.disposed || (releases.get(root)||0)!==token)throw new Error('Atlas cancelled.');};
+  const valid=()=>{check();return sameSignature(inputs.signature,sourceInputs(root,false).signature);};
+  valid.check=check;
+  return valid;
 }
 
 export function releaseBakeSource(root) {
+  releases.set(root,(releases.get(root)||0)+1);
   const saved = [sources.get(root), canonicalSources.get(root)].filter(Boolean);
   if (!saved.length) { providers.get(root)?.dispose?.(); return; }
   sources.delete(root);
   canonicalSources.delete(root);
-  const retained=new Set();root.traverse(o=>{for(const m of o.material?[].concat(o.material):[])retained.add(m);});
+  const retained=new Set();root.traverse(o=>{for(const m of [...[].concat(o.material||[]),...[].concat(authoredByMesh.get(o)||[])])retained.add(m);});
   const materials=new Set(),geometries=new Set();
   for (const {source, signature} of saved) {
     for (const node of signature) for (const m of providers.get(node)?.retainMaterials?.() || []) retained.add(m);
     source.traverse(o => {
+      o.userData.disposed = true;
       if (o.geometry) geometries.add(o.geometry);
       for (const m of o.material ? [].concat(o.material) : []) materials.add(m);
     });

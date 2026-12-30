@@ -35,7 +35,12 @@ function clip(poly,axis,value,sign){
 }
 
 // `detail` selects the shapes. `tier` selects their materials.
-export function buildKitchenRuns(ctx,{building,runs,level,group,tier,detail=TIERS[tier]?.runDetail,seed,bakePrefix='kitchen-run',corners=runCorners(building,{butts:true})}){
+export function buildKitchenRuns(...args) {
+  const steps=buildKitchenRunSteps(...args);let step;
+  do { step=steps.next(); } while(!step.done);
+  return step.value;
+}
+export function* buildKitchenRunSteps(ctx,{building,runs,level,group,tier,detail=TIERS[tier]?.runDetail,seed,bakePrefix='kitchen-run',corners=runCorners(building,{butts:true})}){
   const {THREE,boxGeometry,mergeParts,mesh,tagPart,material,materialSlot,materialKit,materials,
     mat,kindMat,kindRef,surfaceRef,use,batch,bakeMatrix,dark,glass,red,whiteAppliance,buildApplianceModel}=ctx;
   let container=null;
@@ -47,6 +52,7 @@ export function buildKitchenRuns(ctx,{building,runs,level,group,tier,detail=TIER
     return canOwnCorner(elements[c.owner_end==='start'?0:elements.length-1]);
   }),buttPairs=corners.filter(c=>c.butt),high=detail==='high',reveal=high?gap:0;
   for(const run of runs){
+    yield 'kitchen-run';
     if(lost(run)||runError(building,run))continue;
     if(!container){
       container=new THREE.Group();container.name=`${building.id}:${level.id}:kitchen`;

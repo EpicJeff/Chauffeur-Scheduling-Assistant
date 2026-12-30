@@ -4,7 +4,7 @@ import { packBanks, fingerprint, atlasMesh, heightfieldExtent, prepareReceivers,
 import { authoredGeometry, plantRevisions } from './geometry_key.js';
 import { plantSpeciesMap } from '../plant_species.js';
 import { plantMixMap } from '../plant_mixes.js';
-import { bakeSource, bakeReceiverRoots } from './source.js';
+import { bakeSource, bakeSourceAsync, bakeSourceGuard, bakeReceiverRoots } from './source.js';
 import { bindReceivers } from './bindings.js';
 import { ATLAS_VERSION, ATLAS_WORKER_VERSION, chimneyFeetStamp } from './atlas_versions.js';
 import { atlasParts, receiverPart } from './atlas_parts.js';
@@ -34,15 +34,49 @@ export function buffers(data) {
   };
   visit(data); return list;
 }
-export function atlasJob(root, plan, layout) {
-  const source=bakeSource(root),neutral=source!==root;root=source;
+export function atlasJob(root,plan,layout) {
+  const steps=atlasJobSteps(root,plan,layout,bakeSource(root));let step;
+  do {step=steps.next();}while(!step.done);return step.value;
+}
+export async function atlasJobAsync(root,plan,layout,{signal,pause=loadingPause({signal,maxSlice:1000})}={}) {
+  const check=()=>{if(signal?.aborted || root.userData.disposed)throw new Error('Atlas cancelled.');};
+  for(let attempt=0;attempt<2;attempt++) {
+    check();const valid=bakeSourceGuard(root);
+    const source=await bakeSourceAsync(root,{signal,pause});
+    const steps=atlasJobSteps(root,plan,layout,source);
+    try {
+      let step;
+      while(!(step=steps.next()).done){check();valid.check();if(!pause.due || pause.due())await pause(step.value);check();valid.check();}
+      check();if(valid())return step.value;
+    } catch(error) {check();valid.check();throw error;}
+    finally {steps.return();}
+  }
+  check();return atlasJob(root,plan,layout);
+}
+function* atlasJobSteps(root, plan, layout, source) {
+  const neutral=source!==root;root=source;
   root.updateMatrixWorld(true);
-  const meshes = covered(root).map(m => {
+  const meshes = [];
+  for (const m of covered(root)) {
     let buildingId;
     for (let p = m; p && !buildingId; p = p.parent) buildingId = p.userData.buildingId;
-    return { geometry: geometryData(m.geometry), matrix: m.matrixWorld.toArray(), name: m.material.name, buildingId, atlasPart: receiverPart(m) };
-  });
+    const geometry={attributes:{},index:null,userData:m.geometry.userData};
+    const copy=function* (array) {
+      const result=new array.constructor(array.length), size=Math.max(1,Math.floor(262144/array.BYTES_PER_ELEMENT));
+      for(let i=0;i<array.length;i+=size){result.set(array.subarray(i,i+size),i);yield 'copy-buffer';}
+      return result;
+    };
+    for(const [name,a] of Object.entries(m.geometry.attributes))geometry.attributes[name]={array:yield* copy(a.array),itemSize:a.itemSize,normalized:a.normalized};
+    if(m.geometry.index)geometry.index=yield* copy(m.geometry.index.array);
+    meshes.push({geometry,matrix:m.matrixWorld.toArray(),name:m.material.name,buildingId,atlasPart:receiverPart(m)});
+    yield 'copy-mesh';
+  }
   const hash = fingerprint(), uvs = fingerprint();
+  function* add(hash,value) {
+    if(typeof value==='string'){hash.add(value);return;}
+    const bytes=new Uint8Array(value.buffer,value.byteOffset,value.byteLength);
+    for(let i=0;i<bytes.length;i+=65536){hash.add(bytes.subarray(i,i+65536));yield 'hash-buffer';}
+  }
   // Geometry and room outlines drive the cache. Device movement does not.
   hash.add(ATLAS_WORKER_VERSION); hash.add(authoredGeometry(plan)); hash.add(JSON.stringify(layout));
   for (const m of meshes) {
@@ -50,9 +84,9 @@ export function atlasJob(root, plan, layout) {
     // Graded terrain's grid is tiered; its shape is authored (lot, terraces): one key per house.
     if (m.geometry.userData?.bakeHeightfield) { hash.add(JSON.stringify(['heightfield', heightfieldExtent(geometryFrom(m.geometry))])); continue; }
     // Base uv is hashed once, into uvKey, which the input key then folds in.
-    for (const [name, a] of Object.entries(m.geometry.attributes)) { hash.add(name); if (name !== 'uv') hash.add(a.array); }
-    if (m.geometry.index) hash.add(m.geometry.index);
-    uvs.add(m.geometry.attributes.uv?.array || new Float32Array(0)); uvs.add('|');
+    for (const [name, a] of Object.entries(m.geometry.attributes)) { hash.add(name); if (name !== 'uv') yield* add(hash,a.array); }
+    if (m.geometry.index) yield* add(hash,m.geometry.index);
+    yield* add(uvs,m.geometry.attributes.uv?.array || new Float32Array(0)); uvs.add('|');yield 'hash-mesh';
   }
   // Neutral buffers share topology across render tiers. Keep that shared key
   // while invalidating stored pre-feet chimney UVs once.
