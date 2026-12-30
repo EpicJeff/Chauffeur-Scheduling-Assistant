@@ -378,3 +378,12 @@ Owner, 2026-12-29: "yes, next". On Low a planted tree is two crossed pictures wi
 - **Weak chips:** the wall panel class keeps today's cards until the owner's panel has been measured. The address `plantlight=1` or `plantlight=0` forces either way; the panel test saves which one ran. So both sides are measured on one release, with the same scene. Turning it on for the panel is a one-line follow-up.
 - **First commit** also fixes the two tests named in the ledger (nested capture wait, varying census comma lists).
 - Manager: before and after on Low (default view, yard, street, one tree close up; four seasons, snow, rain, night), bake time and memory per look, flicker in a slow orbit in snow, frame time on the desktop, the switch between Low, High and Baked. Owner sees the pictures before it lands. Lands as piece "Yard trees on Low".
+
+### Task 70: snow down the whole crown, and live far trees on Medium and High (Codex, then manager)
+Owner, 2026-12-29: yes to the snow follow-up. Low's yard trees hold snow mostly at the top, where High is even from top to bottom; Medium's, High's and Max's distant yard cards still turn white in snow.
+
+- **Low:** live yard cards use the cluster snow Baked's plants got in v2.499.1261 (`PLANT_CLUSTER_SNOW_GLSL`): snow on the upper side of each leaf cluster, measured against a blurred copy of the same surface picture. One more texture read, only in snow. No new texture.
+- **Medium, High, Max:** the far cards of placed trees, shrubs and bed plants become live cards under the same rule as Low (not on weak chips, `plantlight=1|0` forces it). Near plants, the switch distance and Baked do not change.
+- **Limits:** 16 texture units, 16 vertex attributes, 15 varying rows with each tier's largest light set; no new draws; no work per frame. A tier that cannot fit keeps plain cards.
+- **Unchanged:** the woods' and Baked's shader text, and what goes into a bake.
+- Manager: white share in five bands against High's models, close and from above; the switch from model to card on High in clear, snow, dusk and night; flicker in a slow orbit; first bake time, memory and frame time. The owner sees the pictures. Lands as piece "Snow on yard trees at every quality".

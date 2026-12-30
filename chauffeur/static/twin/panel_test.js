@@ -136,7 +136,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
   }
   function persist() {
     const kind = typeof plantCards === 'function' ? plantCards() : plantCards;
-    if (run.plant_cards !== 'plain') run.plant_cards = kind;
+    run.plant_cards = kind;
     captureLighting();
     const data = JSON.parse(JSON.stringify(run));
     const attempt = async () => {
