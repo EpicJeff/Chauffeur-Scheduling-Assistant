@@ -459,14 +459,17 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let lateOpeningTimer = null, lateOpeningWork = null, settling = 0;
   let lateOpeningAbort = null;
   const lateOpeningFailures = new WeakMap();
+  const lateOpeningFirstArrival = new WeakMap();
   const lateOpeningBusy = () => rebuildWork || settling || !view.ready || view.yardSettling || view.houseSettling
     || view.exposureSettling || openingJobs.size || exposureJobs.size || parityWork;
   function queueLateOpenings(id, model) {
     if (disposed || model.root.userData.disposed) return;
     if (![...model.pendingOpenings.values()].some(p => p.arrived)) return;
     lateOpenings.set(id, model);
+    if (!lateOpeningFirstArrival.has(model)) lateOpeningFirstArrival.set(model, Date.now());
     clearTimeout(lateOpeningTimer);
-    lateOpeningTimer = setTimeout(installLateOpenings, 200);
+    const remaining = 20000 - (Date.now() - lateOpeningFirstArrival.get(model));
+    lateOpeningTimer = setTimeout(installLateOpenings, editor ? 200 : Math.max(0, Math.min(200, remaining)));
   }
   async function installLateOpenings() {
     lateOpeningTimer = null;
@@ -480,14 +483,22 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         lateOpeningTimer = setTimeout(installLateOpenings, 100);
       return;
     }
-    const [id, model] = lateOpenings.entries().next().value || [];
-    if (!model) return;
+    let selected, wait=200;
+    for(const [id,model] of lateOpenings){
+      const building=plan.buildings.find(b=>b.id===id);
+      for(const pending of model.pendingOpenings.values())
+        if(!building?.openings?.some(o=>o.id===pending.id && o.model===pending.asset))pending.cancel();
+      const wanted=twin?.buildings.get(id)?.model===model && !model.root.userData.disposed &&
+        [...model.pendingOpenings.values()].some(p=>p.arrived);
+      const loading=[...model.pendingOpenings.values()].some(p=>!p.arrived && !p.failed && !p.cancelled && !p.controller?.signal.aborted && !p.recordWatching);
+      const remaining=20000-(Date.now()-(lateOpeningFirstArrival.get(model)??Date.now()));
+      if(!wanted || editor || !loading || remaining<=0){selected={id,model,wanted};break;}
+      wait=Math.min(wait,remaining);
+    }
+    if(!selected){if(lateOpenings.size)lateOpeningTimer=setTimeout(installLateOpenings,wait);return;}
+    const {id,model,wanted}=selected;
     lateOpenings.delete(id);
-    const building = plan.buildings.find(b => b.id === id);
-    for (const pending of model.pendingOpenings.values())
-      if (!building?.openings?.some(o => o.id === pending.id && o.model === pending.asset)) pending.cancel();
-    const wanted = twin?.buildings.get(id)?.model === model && !model.root.userData.disposed &&
-      [...model.pendingOpenings.values()].some(p => p.arrived);
+    if (!wanted) lateOpeningFirstArrival.delete(model);
     if (wanted) {
       // Recheck at the mutation boundary: no deferred yard, exposure, opening or
       // editor acceptance may lose its revision to this optional model.
@@ -499,7 +510,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         lateOpeningWork = view.rebuild(shown, {preserveYard: true, waitSignal: lateOpeningAbort.signal, previewCurrent: () =>
           !settling && !view.isGestureActive?.() && plan === shown && planText(plan) === planText(acceptedPlan)});
         const result = await lateOpeningWork;
-        if (result?.adopted) bakedViewer?.modelsChanged();
+        if (result?.adopted) { lateOpeningFirstArrival.delete(model); bakedViewer?.modelsChanged(); }
         else if (!disposed && twin?.buildings.get(id)?.model === model) lateOpenings.set(id, model);
       } catch (error) {
         console.error('Late opening rebuild failed', error);
@@ -511,6 +522,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             clearTimeout(lateOpeningTimer);
             lateOpeningTimer = setTimeout(installLateOpenings, failures * 500);
           } else {
+            lateOpeningFirstArrival.delete(model);
             for (const pending of [...model.pendingOpenings.values()]) if (pending.arrived) pending.cancel();
             model.pendingOpenings.changed?.();
           }
