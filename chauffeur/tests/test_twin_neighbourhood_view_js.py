@@ -126,6 +126,32 @@ for(const arrival of ['same','other','map'])await check('review 3 swap poll race
   if(arrival==='other')assert.equal(v.houseLook(other).materials.wall,'stucco');
  }finally{release?.();v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
 });
+// The viewer sends the stage back on every repaint (syncStage). That must
+// never read a pick still being swapped in as a street that is out of date.
+await check('stage sync on every repaint never rebuilds a street for a material pick',async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32)];
+ let builds=0;globalThis.observeHouseTypes=()=>builds++;globalThis.testBake=async p=>{await reviewPause(80);return reviewBake(p);};
+ const v=mount(d,{kit:{},fetchData:async()=>structuredClone(d),onChange(h){void h.setStage({...stage});},materialFor:()=>({material:null,colour:null})}),id=d.houses[0].id;
+ try{await v.ready;await reviewSettled(v);const first=builds,terrain=v.group.getObjectByName('neighbourhood-terrain');
+  for(const wall of ['board_and_batten','stucco','brick']){v.setHousePicks(id,{colours:{wall:'#336699'},materials:{wall}});await reviewPause(60);await v.setStage({...stage});await reviewSettled(v);
+   assert.equal(v.houseLook(id).materials.wall,wall);}
+  d.house_colours={stamp:'2',houses:{[id]:{colours:{},materials:{wall:'stucco'}}}};v.releaseHousePicks(id);await v.reload();await reviewSettled(v);
+  assert.equal(v.houseLook(id).materials.wall,'stucco');
+  assert.equal(builds,first,'one house is swapped, the street stays');assert.equal(v.group.getObjectByName(terrain.name),terrain);
+ }finally{v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+await check('a swap cancelled by a stage edit that is undone starts again',async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32)];
+ let builds=0,release,hold=false;globalThis.observeHouseTypes=()=>builds++;
+ globalThis.testBake=async p=>{if(hold){hold=false;await new Promise(r=>release=r);}return reviewBake(p);};
+ const v=mount(d,{kit:{},materialFor:()=>({material:null,colour:null})}),id=d.houses[0].id;
+ const drawn=()=>v.group.children.some(m=>m.isBatchedMesh&&m.userData.materialId==='board_and_batten'&&m.userData.instances.some(i=>i.house===id));
+ try{await v.ready;await reviewSettled(v);const first=builds;hold=true;v.setHousePicks(id,{materials:{wall:'board_and_batten'}});
+  for(let i=0;i<1000&&!release;i++)await reviewPause(5);assert.ok(release);assert.equal(drawn(),false);
+  void v.setStage({...stage,radius:stage.radius+40});await v.setStage({...stage});release();await reviewSettled(v);
+  assert.equal(drawn(),true,'the pick is drawn');assert.equal(builds,first);
+ }finally{release?.();v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
 for(const light of [true,false])for(const cost of [370000,390000])await check('review 2 triangle swap tolerance cost='+cost+' light='+light,async()=>{
  const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.cover=[];d.houses=[house(0,-100,'gable',0,40,32)];let builds=0,swapping=false;
  globalThis.observeHouseTypes=()=>builds++;globalThis.testBake=p=>reviewBake(p,swapping?cost:0);
@@ -140,7 +166,7 @@ for(const light of [true,false])for(const cost of [370000,390000])await check('r
 await check('review 4 failed batches settle and retry only after picks or map change',async()=>{
  const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];d.houses[0].finish.cladding='stucco_other';let builds=0,attempts=0;
  globalThis.observeHouseTypes=()=>builds++;globalThis.testBake=p=>reviewBake(p);
- const v=mount(d,{kit:{},materialFor:(_,role)=>{if(['walls','roof'].includes(role))return {material:null,colour:null};attempts++;throw Error('review batch failure');}});
+ const v=mount(null,{fetchData:async()=>structuredClone(d),kit:{},materialFor:(_,role)=>{if(['walls','roof'].includes(role))return {material:null,colour:null};attempts++;throw Error('review batch failure');}});
  try{await v.ready;assert.match(v.metrics.error,/review batch failure/);assert.ok(v.group.children.some(m=>m.userData.shellRanges),'usable plain shell survives batch failure');await reviewPause(400);const before=builds,count=attempts;await reviewPause(400);assert.equal(builds,before,'no rebuild loop');assert.equal(attempts,count);assert.ok(v.settled);
   await v.reload();await reviewPause(40);assert.equal(attempts,count,'same data never retries');
   v.setHousePicks(d.houses[0].id,{materials:{wall:'board_and_batten'},colours:{wall:'#123456'}});await reviewSettled(v);assert.ok(attempts>count,'new material picks allow one attempt');const after=attempts;

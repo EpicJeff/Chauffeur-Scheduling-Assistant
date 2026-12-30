@@ -407,7 +407,7 @@ Short version: `twin-neighbourhood-house-colours-approval.md`. Comes before "Edi
 
 **The card.** Viewer only, parents only. A tap on a street house, not a drag, outlines it and opens the card. Changes show at once and save after a short pause. **Undo** steps back within the card, **Back to automatic** clears the house. Taps on the household's own house, yard and devices always win.
 
-**Limits.** The draw and triangle budgets of revision 9 stand. Nothing changes in lighting or in the household's bake.
+**Limits.** The budgets of revision 9 stand when a street is built. A material change on a finished street never rebuilds it: that house is swapped in place, and a material nobody else uses may take the street past 30 draws until the next load folds an automatic finish. More than 10% over the triangle limit, that house uses its light version. Nothing changes in lighting or in the household's bake.
 
 **Checks.** Records survive a refresh with changed ids, a shift, a bearing change and a new style mix. Every part of every shipped plan is either on the card or in the list of parts not offered. Full, light, plain and Low houses show the same pick. Chrome on demo data, High, Low and Baked: tap, pick, reload, second open view.
 

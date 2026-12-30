@@ -118,8 +118,9 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   // still carry the older picks for them, but its map is wanted.
   const savedPicks=new Map();
   const heldPicks=new Map(),looks=new Map(),drawnMaterials=new Map(),swaps=new Map();
-  // A failed house is stable until its inputs change. Unrelated ground/style
-  // refreshes must not turn a usable shell into an automatic retry loop.
+  // A pick never retries a house that failed with the same inputs, or the end of
+  // each build would start the next one. A rebuild for any other reason (stage,
+  // styles, map) has its own cause, so it tries every house again.
   const failedHouses=new Map();
   const houseInputs=id=>JSON.stringify([payload?.stamp,cleanPicks(picksFor(id))]);
   const houseFailed=id=>failedHouses.get(id)===houseInputs(id);
@@ -131,12 +132,10 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     return JSON.stringify({wall:KIT_MATERIALS[picks.wall]||look?.automatic?.wall||main?.wall?.id||record?.finish.cladding||null,
       roof:KIT_MATERIALS[picks.roof]||look?.automatic?.roof||main?.roof?.id||record?.finish.roof_material||null});
   };
-  // Only the materials move on. Anything else that arrived during the build or
-  // swap (a style, a lawn edit) must still read as not built yet.
-  function stampMaterials(){
-    builtMaterials=streetMaterials();
-    if(key!==null){const parts=JSON.parse(key);parts[3]=builtMaterials;key=JSON.stringify(parts);}
-  }
+  // Materials stay out of the street key: changeHouse already swaps the house or
+  // queues the rebuild, and the viewer sends its stage back on every repaint. A
+  // pick still being swapped in must not read there as a street out of date.
+  function stampMaterials(){builtMaterials=streetMaterials();}
   const streetMaterials=()=>tier==='low'?null:JSON.stringify((payload?.houses||[]).map(h=>[h.id,materialStamp(h.id)]));
   function changeHouse(id){
     repaintHouse(id);
@@ -147,6 +146,13 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     const plain=group.children.filter(m=>m.userData.shellRanges?.some(r=>r.house===id)&&!m.userData.typed?.has(id));
     if(tier==='low'&&plain.length&&plain.every(m=>m.name==='neighbourhood-house-plain-low'))return;
     if(typesComplete)queuePlainRebuild();
+  }
+  // A stage edit or refresh cancels a running swap. If it is then undone, no
+  // build follows to draw the pick, so the swap has to start again.
+  const lostSwaps=new Set();
+  function resumeSwaps(){
+    if(stopped||timer!==null||building||!typesComplete||!lostSwaps.size)return;
+    const ids=[...lostSwaps];lostSwaps.clear();ids.forEach(changeHouse);
   }
   const picksFor=id=>heldPicks.has(id)?heldPicks.get(id):fetchedPicks.get(id)||null;
   const samePicks=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -180,6 +186,12 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   // receivePicks yields while repainting. An acknowledgement can arrive in
   // that gap, so payload installation always reads the latest live map.
   const liveColours=house_colours=>({...house_colours,stamp:picksStamp,houses:Object.fromEntries(fetchedPicks)});
+  // The answer itself is kept when nothing newer arrived.
+  const withLiveColours=data=>{
+    const rows=Object.fromEntries(Object.entries(data.house_colours?.houses||{}).map(([id,value])=>[id,cleanPicks(value)]).filter(([,value])=>value));
+    const same=(data.house_colours?.stamp??null)===picksStamp&&Object.keys(rows).length===fetchedPicks.size&&Object.entries(rows).every(([id,value])=>samePicks(value,fetchedPicks.get(id)||null));
+    return same?data:{...data,house_colours:liveColours(data.house_colours)};
+  };
   const terrainSpecular={value:1};
   let nightGlow=0,typeBatches=null,lowHouses=null,garageSamples=[],typesComplete=true,nearTreeController=null,nearTreesLoading=null,fetching=0;
   let birds=null,birdsReady=false,birdsPending=null,birdToken=0,birdContext=null;
@@ -411,7 +423,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   // Payload stamp covers map elevation, roads, cover and footprints. Roads also
   // clip against the full authored lot, not just its bounding rectangle.
   function groundKey(shells=shellKey(),data=payload) {return JSON.stringify([data?.stamp,shells,plan.site?.lot,plan.site?.terraces,plan.site?.grade_marks,lawnColour(getLawnMaterial()),lawnLook(getLawnMaterial())]);}
-  function buildKey(shells=shellKey(),data=payload,kits=loadedKits) {return JSON.stringify([groundKey(shells,data),styleKey(data,kits),data?.woods_mix??null,streetMaterials()]);}
+  function buildKey(shells=shellKey(),data=payload,kits=loadedKits) {return JSON.stringify([groundKey(shells,data),styleKey(data,kits),data?.woods_mix??null]);}
   // Kit arrival changes the final cache key, but is part of the active build.
   const requestKey=(data=payload)=>JSON.stringify([groundKey(shellKey(),data),data?.mix??null,data?.seed??0,data?.woods_mix??null]);
   async function build() {
@@ -420,7 +432,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     if(stopped||!data)return false;
     if(!rect){const attached=!!group.parent;clear();if(attached)onChange(handle);return false;}
     const nextShellsKey=shellKey(),nextKey=buildKey(nextShellsKey),nextGroundKey=groundKey(nextShellsKey);
-    if(key===nextKey&&builtPayload===data&&group.parent&&waitingWoods===null&&typesComplete&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived()){ensureBirds();return true;}
+    if(key===nextKey&&builtMaterials===streetMaterials()&&builtPayload===data&&group.parent&&waitingWoods===null&&typesComplete&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived()){ensureBirds();return true;}
     // Planting edits alone are deliberately absent from buildKey. Read the
     // latest household mix only when something else actually rebuilds the view.
     const requested=requestKey(),startStyle=styleKey(data);
@@ -730,7 +742,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           measured.template_lots=selected.template_lots;
           measured.fallback_lots=selected.fallback_lots;
           key=buildKey(nextShellsKey,data,selectionKits);
-          builtStyle=styleKey(data,selectionKits);
+          builtStyle=styleKey(data,selectionKits);failedHouses.clear();
         } catch(error) {
           if(!current())return false;
           for(const record of records)failHouse(record.id);
@@ -740,7 +752,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         const nearIds=new Set(Object.entries(selected.assign).filter(([,f])=>distance(f)<=nearFt)
           .sort(([a,f],[b,g])=>distance(f)-distance(g)||a.localeCompare(b)).slice(0,NEAR_MAX).map(([id])=>id));
         const byType=new Map(selected.types.map(t=>[t.id,t]));
-        const assign=Object.fromEntries(Object.entries(selected.assign).filter(([id,f])=>!houseFailed(id)&&(nearIds.has(id)||byType.get(f.type).spec.template)));
+        const assign=Object.fromEntries(Object.entries(selected.assign).filter(([id,f])=>nearIds.has(id)||byType.get(f.type).spec.template));
         const full=new Set(Object.entries(tier==='low'?{}:assign).filter(([id,f])=>nearIds.has(id)&&byType.get(f.type).own).map(([,f])=>f.type));
         const distances=new Map(),nearestByType=new Map(),assignedTypes=new Set();
         for(const [id,f]of Object.entries(assign))step(()=>{const d=distance(f);distances.set(id,d);assignedTypes.add(f.type);nearestByType.set(f.type,Math.min(nearestByType.get(f.type)??Infinity,d));});
@@ -775,8 +787,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
             const plantReserve=(Math.min(1500,(pendingPlants?.count||0)+frontTrees)+YARD_SHRUB_LIMITS.low)*4;
             const onScreenPlants=group.children.filter(o=>o.name==='neighbourhood-woods'||o.userData.woodNear).reduce((n,o)=>n+(o.isInstancedMesh?o.count:1)*(o.geometry?.index?.count??o.geometry?.attributes.position.count??0)/3,0);
             const otherTriangles=Math.max(plantReserve,onScreenPlants)+group.children.filter(o=>!o.name.startsWith('neighbourhood-house-')&&o.name!=='neighbourhood-woods'&&!o.userData.woodNear).reduce((n,o)=>n+(o.geometry?.index?.count??o.geometry?.attributes.position.count??0)/3,0);
-            const eligible={...selected,assign:Object.fromEntries(Object.entries(selected.assign).filter(([id])=>!houseFailed(id)))};
-            const merging=lowHouseSteps({selected:eligible,records,height:h,centre:opts.centre,lightFiles,colourFor,picksFor,litMaterial:houseMaterial('opening-lit').material,distance,plainTriangles,shellCosts,otherTriangles});
+            const merging=lowHouseSteps({selected,records,height:h,centre:opts.centre,lightFiles,colourFor,picksFor,litMaterial:houseMaterial('opening-lit').material,distance,plainTriangles,shellCosts,otherTriangles});
             let next,slice=performance.now();
             try{do{const began=performance.now();next=step(()=>merging.next());measured.lowLongestStepMs=Math.max(measured.lowLongestStepMs||0,performance.now()-began);if(!next.done&&performance.now()-slice>=3){await wait();if(!current())return false;slice=performance.now();}}while(!next.done);replacement=next.value;}
             finally{merging.return();}
@@ -987,7 +998,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
                 failedHouses.delete(id);stampMaterials();metrics.houseTriangles=houseTriangles();metrics.picked_draws_over=Math.max(0,budgetDraws()-30);group.updateMatrixWorld(true);onChange(handle);
               }catch(error){if(valid()){failHouse(id);metrics.error=String(error?.message||error);stampMaterials();break;}}
               finally{adding?.return();baked?.dispose();owner.cancel(token);}
-            }}finally{if(swaps.get(id)===token)swaps.delete(id);changedPaint();}
+            }}finally{if(swaps.get(id)===token)swaps.delete(id);if(epoch!==version){lostSwaps.add(id);resumeSwaps();}changedPaint();}
           };
           for(const type of planned) {
             try {
@@ -1022,7 +1033,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
             measured.shrunk_lots+=ids.filter(id=>assign[id].shrunk).length;
             for(const mesh of controller.meshes)if(mesh.parent!==group)group.add(mesh);
             for(const id of ids)yardFits.set(id,{fit:assign[id],type,plan:plans.get(type.id)});
-            step(()=>{for(const id of ids)controller.repaint(id);controller.show(type.id);for(const id of ids){drawnMaterials.set(id,controller.materialStamp(id));failedHouses.delete(id);}swapShells(ids);updateHouseTriangles();});group.updateMatrixWorld(true);onChange(handle);
+            step(()=>{for(const id of ids)controller.repaint(id);controller.show(type.id);for(const id of ids)drawnMaterials.set(id,controller.materialStamp(id));swapShells(ids);updateHouseTriangles();});group.updateMatrixWorld(true);onChange(handle);
             } catch(error) {
               if(!current())return false;
               for(const [id]of lotsFor(type)){looks.delete(id);failHouse(id);}
@@ -1045,7 +1056,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       resolveYards();
       return await finishStreet();
     } catch(error) {discard();if(current()){clear();payload=null;onChange(handle);}return false;}
-    finally {resolveYards();if(building?.version===version)building=null;ensureBirds();rebuildForLights();rebuildForKits();}
+    finally {resolveYards();if(building?.version===version)building=null;ensureBirds();rebuildForLights();rebuildForKits();resumeSwaps();}
   }
   const handle={group,ready:null,
     houseAt:raycaster=>housePicker.houseAt(raycaster),
@@ -1120,7 +1131,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       if(woodsOwned()&&key===buildKey()&&builtPayload===payload&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived()){
         // Only a running build is out of date here; pending woods belong to this epoch.
         if(building?.version===epoch)++epoch;
-        clearTimeout(timer);timer=null;settleStage?.(false);settleStage=null;
+        clearTimeout(timer);timer=null;settleStage?.(false);settleStage=null;resumeSwaps();
         return Promise.resolve(true);
       }
       // A slow style file must not hold up an edit: it rebuilds when it arrives.
@@ -1151,12 +1162,14 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         data={...data,house_colours:{...data.house_colours,houses}};
       }
       const withoutPicks=value=>{const {house_colours,...rest}=value;return JSON.stringify(rest);};
-      const coloursOnly=payload&&withoutPicks(payload)===withoutPicks(data)
+      // A refresh can also undo a stage edit whose build is still running.
+      const sameStage=!stageFor||JSON.stringify(stageFor(data))===JSON.stringify(stage);
+      const coloursOnly=payload&&sameStage&&withoutPicks(payload)===withoutPicks(data)
         &&(typesComplete&&builtRequestKey===requestKey(data)||activeBuildCovers(data))
         &&woodsOwned()&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived();
       await receivePicks(data);
       if(stopped||version!==fetchEpoch)return false;
-      data={...data,house_colours:liveColours(data.house_colours)};
+      data=withLiveColours(data);
       if(coloursOnly){const previous=payload;payload=data;if(builtPayload===previous)builtPayload=data;return true;}
       clearTimeout(timer);timer=null;settleStage?.(false);settleStage=null;
       if(stageFor)stage=stageFor(data);
@@ -1169,10 +1182,10 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           if(stopped||version!==fetchEpoch){queueMicrotask(rebuildForKits);return false;}
         }else void retryKits();
       }
-      data={...data,house_colours:liveColours(data.house_colours)};
+      data=withLiveColours(data);
       if((typesComplete||activeBuildCovers(data))&&woodsOwned()&&(group.parent||hiddenDepth)&&builtPayload?.stamp===data.stamp&&(activeBuildCovers(data)||key===buildKey(shellKey(),data))&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived()) {
         if(building?.version===epoch&&!activeBuildCovers(data))++epoch;
-        const previous=payload;payload=data;if(builtPayload===previous)builtPayload=data;onChange(handle);return true;
+        const previous=payload;payload=data;if(builtPayload===previous)builtPayload=data;resumeSwaps();onChange(handle);return true;
       }
       payload=data;
       return build();

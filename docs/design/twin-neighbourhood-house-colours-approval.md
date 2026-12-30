@@ -20,7 +20,7 @@ Full design: `twin-neighbourhood.md`, revision 10.
 
 ## Cost
 - A colour change needs no rebuild and adds no draw calls, on any quality level.
-- A material change rebuilds that part of the street, and can add a draw call if no other house uses that material. The street keeps its limit of 30.
+- A material change rebuilds only that house, and can add a draw call if no other house uses that material. That may pass the limit of 30 until the next load.
 - Low and Baked show materials as flat colours, as they do now.
 - No lighting changes.
 
