@@ -13,7 +13,92 @@ registerHooks({resolve(spec,ctx,next){if(spec==='three')return {url:new URL('ven
 const {createPanelTest, STAGES, createViewerStages, createGpuTimer, contentRoom} = await import(pathToFileURL(process.argv[2]));
 assert.deepEqual(STAGES, ['rest','orbit','orbit-half','empty','no-models','no-plants','room','room-look','room-walk','lamp','home-update','rest-again']);
 const flush = async () => { for(let i=0;i<30;i++) await Promise.resolve(); };
-function harness({gap=1000, clockScale=1, failStage=null, failures=0, status=null, settle=true, street=true, lampSettled=true, restoreFails=false, lighting='ready',tier='baked',plantCards=tier==='baked'?'baked':'plain',neighbourhood={enabled:false,showing:false}}={}) {
+const {createBlockRecorder} = await import(new URL('twin/panel_blocks.js',rootUrl));
+function fakeRecorder() {
+ let time=0, delay=0, calls=[];
+ const gl={VERTEX_SHADER:35633,FRAGMENT_SHADER:35632};
+ for(const name of ['createShader','shaderSource','attachShader','detachShader','linkProgram','useProgram','getProgramParameter','drawElements','bufferData','getError','getExtension']) {
+  gl[name]=function(){calls.push({name,self:this,args:[...arguments]});time+=delay;if(name==='getError')throw new Error('driver error');return name==='createShader'?{}:name==='getExtension'?ext:17;};
+ }
+ const ext={multiDrawElementsWEBGL(){time+=delay;return 33;}};
+ const originals={...gl}, recorder=createBlockRecorder(gl,{now:()=>time});
+ function link(fragment='\n#define SHADER_NAME Test\nvoid main(){}') {
+  const p={},v=gl.createShader(gl.VERTEX_SHADER),f=gl.createShader(gl.FRAGMENT_SHADER);
+  gl.shaderSource(v,'vertex');gl.shaderSource(f,fragment);gl.attachShader(p,v);gl.attachShader(p,f);gl.linkProgram(p);return p;
+ }
+ return {gl,ext,recorder,originals,calls,link,set delay(v){delay=v;},get time(){return time;}};
+}
+for (const [source,name] of [['#version 300 es\n#define SHADER_TYPE MeshStandardMaterial\n#define SHADER_NAME \n#define DOUBLE_SIDED\n','MeshStandardMaterial'],
+  ['#define SHADER_TYPE MeshBasicMaterial\n#define SHADER_NAME floor \n#define USE_MAP\n','floor'], ['#define SHADER_NAME\n#define USE_MAP\n','']]) {
+ const named=fakeRecorder(), p=named.link(source);
+ named.delay=300;named.gl.getProgramParameter(p,1);
+ assert.equal(named.recorder.snapshot().gl[0].recent_programs[0].name,name);
+}
+let rec=fakeRecorder(),program=rec.link();
+assert.deepEqual(rec.calls.map(c=>c.name),['createShader','createShader','shaderSource','shaderSource','attachShader','attachShader','linkProgram']);
+rec.delay=12000;
+assert.equal(rec.gl.getProgramParameter(program,1),17);
+let blocks=rec.recorder.snapshot();assert.equal(blocks.gl.length,1);assert.equal(blocks.gl[0].call,'getProgramParameter');
+assert.equal(blocks.gl[0].ms,12000);assert.equal(blocks.gl[0].recent_programs[0].drawn,false);
+assert.equal(blocks.gl[0].program,blocks.gl[0].recent_programs[0].id);
+assert.equal(blocks.gl[0].recent_programs[0].name,'Test');
+rec=fakeRecorder();program=rec.link();rec.gl.useProgram(program);rec.delay=249;rec.gl.drawElements(1,2,3,4);
+assert.equal(rec.recorder.snapshot().gl.length,0);rec.delay=500;rec.gl.drawElements(1,2,3,4);
+blocks=rec.recorder.snapshot();assert.equal(blocks.gl[0].first_draws[0].id,blocks.gl[0].program);
+assert.equal(rec.calls.at(-1).self,rec.gl);assert.deepEqual(rec.calls.at(-1).args,[1,2,3,4]);
+const before=rec.calls.length;assert.throws(()=>rec.gl.getError(),/driver error/);assert.equal(rec.calls.length,before+1);
+const other={};rec.gl.drawElements.call(other,9);assert.equal(rec.calls.at(-1).self,other);
+const extension=rec.gl.getExtension('WEBGL_multi_draw');assert.equal(extension.multiDrawElementsWEBGL(),33);
+assert(rec.recorder.snapshot().gl.some(b=>b.call==='multiDrawElementsWEBGL'));
+rec.recorder.restore();for(const key of Object.keys(rec.originals))assert.equal(rec.gl[key],rec.originals[key]);
+assert.equal(extension.multiDrawElementsWEBGL.name,'multiDrawElementsWEBGL');
+rec=fakeRecorder();program=rec.link();rec.gl.useProgram(program);
+rec.gl.bufferData(1,new Uint16Array(100),2,10,20);rec.delay=250;rec.gl.drawElements();
+blocks=rec.recorder.snapshot();assert.equal(blocks.gl[0].uploads,1);assert.equal(blocks.gl[0].upload_mb,40/1048576);assert.equal(blocks.gl[0].links,1);
+rec.gl.drawElements();assert.equal(rec.recorder.snapshot().gl.at(-1).first_draws.length,0);
+rec.delay=0;rec.gl.linkProgram(program);rec.gl.drawElements();rec.delay=10001;rec.gl.bufferData(1,100,2);
+rec.delay=250;rec.gl.drawElements();assert.equal(rec.recorder.snapshot().gl.at(-1).first_draws.length,0);
+function programId(source) {const r=fakeRecorder(),p=r.link(source);r.delay=250;r.gl.getProgramParameter(p,1);return r.recorder.snapshot().gl[0].program;}
+assert.equal(programId('abc'),programId('abc'));assert.notEqual(programId('abc'),programId('abd'));
+rec=fakeRecorder();for(let i=1;i<=60;i++){rec.delay=i*250;rec.gl.drawElements();}
+blocks=rec.recorder.snapshot();assert.equal(blocks.gl.length,40);assert.equal(Math.min(...blocks.gl.map(b=>b.ms)),21*250);
+assert.deepEqual(blocks.totals,[{call:'drawElements',count:60,ms:1830*250}]);
+console.log('PASS recorder timing, attribution, forwarding, restoration, hashes and longest retention');
+let observer,observed,disconnected=false;
+globalThis.PerformanceObserver=class {
+ static supportedEntryTypes=['long-animation-frame','longtask'];
+ constructor(callback){observer=callback;}
+ observe(options){observed=options;}
+ disconnect(){disconnected=true;}
+};
+rec=fakeRecorder();assert.deepEqual(observed,{type:'long-animation-frame',buffered:true});
+for(let i=0;i<25;i++)observer({getEntries:()=>[{startTime:i*1000,duration:1000+i,blockingDuration:500,
+ scripts:[{duration:200,sourceFunctionName:'slow\nfunction',sourceURL:'https://host.test/path/view.js?secret=1',sourceCharPosition:10},
+ {duration:100,invoker:'https://host.test/private',sourceURL:'https://host.test/path/other.js#fragment'},
+ {duration:300},{duration:400}]}]});
+blocks=rec.recorder.snapshot();assert.equal(blocks.script.length,20);assert.equal(blocks.script[0].ms,1005);
+assert.equal(blocks.script.at(-1).scripts.length,3);assert.equal(blocks.script.at(-1).scripts[2].file,'view.js');
+assert(!JSON.stringify(blocks).includes('https:'));assert(!JSON.stringify(blocks).includes('secret'));
+rec.recorder.restore();assert(disconnected);
+globalThis.PerformanceObserver.supportedEntryTypes=['longtask'];rec=fakeRecorder();assert.equal(observed.type,'longtask');rec.recorder.restore();
+globalThis.PerformanceObserver=class {constructor(){throw Error('unsupported');}};rec=fakeRecorder();rec.recorder.restore();
+delete globalThis.PerformanceObserver;
+const {panelRunSnapshot}=await import(pathToFileURL(process.argv[2]));
+const fullProgram={id:'0123456789abcdef',name:'x'.repeat(60),fragment_chars:100000,linked_ms_ago:12000,drawn:true};
+const fullBlock={at_ms:1000,ms:12000,call:'getProgramParameter',program:fullProgram.id,
+ recent_programs:Array(6).fill(fullProgram),first_draws:Array(6).fill({id:fullProgram.id,name:fullProgram.name}),upload_mb:1,uploads:1,links:6};
+const fullScript={at_ms:2000,ms:2000,blocking_ms:1800,scripts:Array(3).fill({ms:1000,name:'x'.repeat(60),file:'x'.repeat(120),at:1000})};
+const fullRun={id:'a'.repeat(32),tier:'low',state:'finished',load_ms:100000,frozen_ms:5000,
+ loading:Array(24).fill({at_ms:1000,frames:5,waiting_for:['exposure','street']}),
+ stages:STAGES.map(stage=>({stage,state:'completed',blocked_ms:12000,lighting_details:{reason:'x'.repeat(160),names:Array(8).fill('x'.repeat(160))}}))};
+const fullSnapshot=panelRunSnapshot(fullRun,{snapshot:()=>({gl:Array.from({length:40},(_,i)=>({...fullBlock,ms:1000+i})),
+ totals:[{call:'getProgramParameter',count:40,ms:480000}],script:Array(20).fill(fullScript)})});
+assert(Buffer.byteLength(JSON.stringify(fullSnapshot))<=65536);assert(fullSnapshot.blocks.gl.length<40);
+assert.equal(fullSnapshot.blocks.gl.at(-1).ms,1039);assert.equal(fullSnapshot.loading.length,24);assert.equal(fullSnapshot.stages.length,12);
+console.log('VALIDATE_RUN:'+JSON.stringify(fullSnapshot));
+assert.equal(panelRunSnapshot(fullRun,{snapshot(){throw Error('diagnostic');}}).blocks,undefined);
+console.log('PASS script observer, URL removal, fallback and bounded full payload');
+function harness({gap=1000, clockScale=1, failStage=null, failures=0, status=null, settle=true, street=true, lampSettled=true, restoreFails=false, lighting='ready',tier='baked',plantCards=tier==='baked'?'baked':'plain',neighbourhood={enabled:false,showing:false},blockRecorder=null}={}) {
   let liveCount=0, clock=0, entered=[], restored=[], saves=[], calls=0, draws=0, changed=false;
   const timers=new Map(); let seq=0;
   const canvas={width:1920,height:1080,listeners:{},addEventListener(n,f){this.listeners[n]=f;},removeEventListener(n){delete this.listeners[n];}};
@@ -21,7 +106,7 @@ function harness({gap=1000, clockScale=1, failStage=null, failures=0, status=nul
   const test=createPanelTest({id:'a'.repeat(32), tier,plantCards,gpu:'Test GPU',canvas,text,
     now:()=>clock*clockScale, ready:()=>true, settled:()=>settle, lightingWaits:()=>settle?[]:['exposure'], streetSettled:()=>street, lightingState:()=> lighting,neighbourhood:()=>({...neighbourhood}),
     stats:()=>({drawCalls:12,triangles:100,baked:{reflections:{steps:draws,captures:draws},sum:{steps:draws,tilesRebuilt:draws},daylight:{redraws:draws}}}),
-    memory:()=>null, timer:null, liveUpdates:()=>({count:liveCount,ms:liveCount*3}),
+    memory:()=>null, timer:null, blockRecorder, liveUpdates:()=>({count:liveCount,ms:liveCount*3}),
     setTimer:(f,ms)=>{const id=++seq;timers.set(id,{at:clock+ms,f});return id;},clearTimer:id=>timers.delete(id),
     save:async data=>{calls++;if(calls<=failures)throw Object.assign(Error('offline'),{status});saves.push(structuredClone(data));},
     enter:(stage,scope)=>{entered.push(stage);changed=true;scope.defer(()=>{changed=false;restored.push(stage);if(restoreFails)throw Error('restore');});
@@ -30,9 +115,32 @@ function harness({gap=1000, clockScale=1, failStage=null, failures=0, status=nul
   });
   const tick=async()=>{clock+=gap;liveCount++;for(const [id,t]of [...timers])if(t.at<=clock){timers.delete(id);t.f();}
     test.beforeFrame(clock);test.beforeDraw();test.afterDraw();test.afterFrame(clock,7);await flush();};
-  return {test,canvas,text,tick,entered,restored,saves,set lighting(v){lighting=v;},set street(v){street=v;},get changed(){return changed;},get clock(){return clock;},get calls(){return calls;}};
+  return {test,canvas,text,tick,entered,restored,saves,async jump(ms,frame=true){clock+=ms;if(frame)test.beforeFrame(clock);else for(const [id,t]of [...timers])if(t.at<=clock){timers.delete(id);t.f();}await flush();},set lighting(v){lighting=v;},set street(v){street=v;},get changed(){return changed;},get clock(){return clock;},get calls(){return calls;}};
 }
 async function finish(h){for(let i=0;i<1300&&!h.test.done;i++) await h.tick();assert.equal(h.test.done,true);}
+let stageBlocked=0;
+const measured=harness({blockRecorder:{get blockedMs(){return stageBlocked;},snapshot:()=>({gl:[],totals:[],script:[]})}});
+await measured.tick();stageBlocked=500;
+for(let i=0;i<3;i++)await measured.tick();stageBlocked+=12000;
+for(let i=0;i<5;i++)await measured.tick();
+assert.equal(measured.saves.find(s=>s.stages[0]?.state==='completed').stages[0].blocked_ms,12000);
+assert(measured.saves.every(s=>s.blocks));await measured.test.stop();
+const broken=harness({blockRecorder:{get blockedMs(){throw Error('diagnostics');},snapshot(){throw Error('diagnostics');}}});
+await finish(broken);assert(broken.saves.every(s=>s.blocks===undefined));
+for(const timerOnly of [false,true])for(const shown of [false,true]) {
+ const p=harness({lighting:'loading'});for(let i=0;i<556;i++)await p.tick();
+ if(shown)p.lighting='ready';await p.jump(586000,!timerOnly);
+ assert.equal(p.test.done,false);assert.equal(p.entered.length,shown?1:0);
+ if(!shown){for(let i=0;i<38;i++)await p.tick();assert.equal(p.test.done,false);await finish(p);assert.equal(p.saves.at(-1).failure_code,'baked-not-shown');}
+ assert.equal(p.saves.at(-1).frozen_ms,581000);await p.test.stop();
+}
+for(const options of [{lighting:'loading'},{settle:false},{street:false}]) {
+ const p=harness(options);await p.jump(2699999,false);assert.equal(p.test.done,false);assert.equal(p.entered.length,0);
+ await p.jump(1,false);assert(options.lighting?p.test.done:p.entered.length===1);await p.test.stop();
+}
+const grace=harness({lighting:'loading'});for(let i=0;i<599;i++)await grace.tick();await grace.jump(10000,false);
+for(let i=0;i<29;i++)await grace.tick();assert.equal(grace.test.done,false);await grace.tick();assert.equal(grace.test.done,true);
+console.log('PASS frozen load time, timer rescheduling, post-freeze grace and absolute end');
 let probe=harness({tier:'low',lighting:{state:'failed',reason:'No usable baked lighting'}});
 await finish(probe);assert.equal(probe.saves.at(-1).lighting_details.reason,'No usable baked lighting');
 console.log('VALIDATE_RUN:'+JSON.stringify(probe.saves.at(-1)));
@@ -62,7 +170,7 @@ for (const failures of [1,10000]) {
  assert.equal(p.calls,failures===1?3:4);
  await p.test.stop();
  assert.match(p.text.textContent,failures===1?/last step is saved/:/could not be saved/);
- if(failures===1){assert.equal(p.saves[0].lighting_details,undefined);assert.equal(p.saves[0].loading,undefined);}
+ if(failures===1){assert.equal(p.saves[0].lighting_details,undefined);assert.equal(p.saves[0].loading,undefined);assert.equal(p.saves[0].blocks,undefined);}
 }
 probe=harness({settle:false,street:false});
 for(let i=0;i<95;i++)await probe.tick();
@@ -221,13 +329,25 @@ console.log('PASS optional graphics timer and disjoint rejection');
 """
 
 MOUNT_CHECK = r"""
+const rendererClass=(await import('three')).WebGLRenderer, getContext=rendererClass.prototype.getContext;
+const contexts=[];
+rendererClass.prototype.getContext=function(){
+ if(!this.panelFakeContext){
+  const gl={getExtension:()=>null,drawElements(){return 9;}};
+  this.panelFakeContext=gl;contexts.push({gl,draw:gl.drawElements,extension:gl.getExtension});
+ }
+ return this.panelFakeContext;
+};
 const panelLoaded = () => loaded.some(url => url.endsWith('/panel_test.js'));
+const blocksLoaded = () => loaded.some(url => url.endsWith('/panel_blocks.js'));
 location.search = '?tier=low';
 const plain = await mount({viewer:true, tier:'low', bake:false});
-assert.equal(plain.panelTest,undefined);assert.equal(panelLoaded(),false);plain.dispose();
+assert.equal(plain.panelTest,undefined);assert.equal(panelLoaded(),false);assert.equal(blocksLoaded(),false);
+const plainGl=plain.renderer3.getContext(), plainOriginal=contexts.find(c=>c.gl===plainGl);
+assert.equal(plainGl.drawElements,plainOriginal.draw);assert.equal(plainGl.getExtension,plainOriginal.extension);plain.dispose();
 location.search = '?tier=low&paneltest=1&plantlight=1';
 const editor = await mount({viewer:true, tier:'low', bake:false}, 'editor-shell');
-assert.equal(editor.panelTest,undefined);assert.equal(panelLoaded(),false);editor.dispose();
+assert.equal(editor.panelTest,undefined);assert.equal(panelLoaded(),false);assert.equal(blocksLoaded(),false);editor.dispose();
 const saved = [];
 const otherFetch = globalThis.fetch;
 globalThis.fetch = async (path, init) => {
@@ -235,7 +355,9 @@ globalThis.fetch = async (path, init) => {
   return otherFetch(path,init);
 };
 const tested = await mount({viewer:true, tier:'low', bake:false});
-assert(tested.panelTest);assert(panelLoaded());
+assert(tested.panelTest);assert(panelLoaded());assert(blocksLoaded());
+const testedGl=tested.renderer3.getContext(), testedOriginal=contexts.find(c=>c.gl===testedGl);
+assert.notEqual(testedGl.drawElements,testedOriginal.draw);assert.notEqual(testedGl.getExtension,testedOriginal.extension);
 for(let j=0;j<30;j++)await Promise.resolve();
 assert.equal(saved.at(-1).plant_cards,'live-pending','fixture has no planted trees');
 // A card that falls back after the test was mounted must reach the saved run.
@@ -272,7 +394,8 @@ try {
   assert.equal(saved.at(-1).plant_cards,'plain','the mounted test reads the kind late');
   assert.deepEqual(saved.at(-1).stages.map(s=>s.stage),['rest','orbit','orbit-half','empty','no-models','no-plants','room','room-look','room-walk','lamp','home-update','rest-again']);
   assert(!fetchPaths.some(path=>/control|turn_on|turn_off|toggle/.test(path)));
-} finally {Object.defineProperty(performance,'now',{configurable:true,value:realNow});tested.dispose();}
+} finally {Object.defineProperty(performance,'now',{configurable:true,value:realNow});tested.dispose();rendererClass.prototype.getContext=getContext;}
+assert.equal(testedGl.drawElements,testedOriginal.draw);assert.equal(testedGl.getExtension,testedOriginal.extension);
 console.log('PASS real viewer entry point, lazy import, editor isolation, imported models and local-only requests');
 """
 

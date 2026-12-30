@@ -182,6 +182,13 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let renderer3;
   try { renderer3 = new THREE.WebGLRenderer({ antialias: bakedHouse || settings.antialias }); }
   catch (error) { if (recovery.refused()) return {graphicsRefused:true}; throw error; }
+  let panelBlocks = null;
+  if (viewer && !editor && !recovery.panelStopped && search.get('paneltest') === '1') {
+    try {
+      const {createBlockRecorder} = await import('./panel_blocks.js');
+      panelBlocks = createBlockRecorder(renderer3.getContext());
+    } catch { /* Diagnostics must never prevent the viewer or test from loading. */ }
+  }
   let bakedViewer = null;
   if (wantsBaked) bakedStatus?.('Loading baked lighting…');
   recovery.announce();
@@ -4043,6 +4050,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       renderer3.domElement.removeEventListener('webglcontextlost', contextLost);
       renderer3.domElement.removeEventListener('webglcontextrestored', contextRestored);
       void view.panelTest?.stop();
+      panelBlocks?.restore();
       bakedViewer?.dispose();
       environmentLight?.dispose(); ++environmentEpoch;
       runDrag?.live.dispose();runDrag=null;
@@ -4701,7 +4709,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
             headers:{'Content-Type':'application/json'}, body:JSON.stringify(data), signal:halt.signal});
           if (!response.ok) throw Object.assign(new Error('Panel test save failed.'), {status:response.status});
         } finally { clearTimeout(timer); }
-      });
+      }, panelBlocks);
     }
     view.plantWatcher = watchPlantSpecies(view, { stream: liveUpdates, required: requiredPlants });
     view.plantMixWatcher = watchPlantMixes(view, { stream: liveUpdates, required: requiredPlants });
