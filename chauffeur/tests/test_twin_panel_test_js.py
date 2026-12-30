@@ -13,17 +13,17 @@ registerHooks({resolve(spec,ctx,next){if(spec==='three')return {url:new URL('ven
 const {createPanelTest, STAGES, createViewerStages, createGpuTimer, contentRoom} = await import(pathToFileURL(process.argv[2]));
 assert.deepEqual(STAGES, ['rest','orbit','orbit-half','empty','no-models','no-plants','room','room-look','room-walk','lamp','home-update','rest-again']);
 const flush = async () => { for(let i=0;i<30;i++) await Promise.resolve(); };
-function harness({gap=1000, failStage=null, failures=0, settle=true, street=true, lampSettled=true, restoreFails=false, lighting='ready',tier='baked',plantCards=tier==='baked'?'baked':'plain',neighbourhood={enabled:false,showing:false}}={}) {
+function harness({gap=1000, clockScale=1, failStage=null, failures=0, status=null, settle=true, street=true, lampSettled=true, restoreFails=false, lighting='ready',tier='baked',plantCards=tier==='baked'?'baked':'plain',neighbourhood={enabled:false,showing:false}}={}) {
   let liveCount=0, clock=0, entered=[], restored=[], saves=[], calls=0, draws=0, changed=false;
   const timers=new Map(); let seq=0;
   const canvas={width:1920,height:1080,listeners:{},addEventListener(n,f){this.listeners[n]=f;},removeEventListener(n){delete this.listeners[n];}};
   const text={textContent:''};
   const test=createPanelTest({id:'a'.repeat(32), tier,plantCards,gpu:'Test GPU',canvas,text,
-    now:()=>clock, ready:()=>true, settled:()=>settle, streetSettled:()=>street, lightingState:()=> lighting,neighbourhood:()=>({...neighbourhood}),
+    now:()=>clock*clockScale, ready:()=>true, settled:()=>settle, lightingWaits:()=>settle?[]:['exposure'], streetSettled:()=>street, lightingState:()=> lighting,neighbourhood:()=>({...neighbourhood}),
     stats:()=>({drawCalls:12,triangles:100,baked:{reflections:{steps:draws,captures:draws},sum:{steps:draws,tilesRebuilt:draws},daylight:{redraws:draws}}}),
     memory:()=>null, timer:null, liveUpdates:()=>({count:liveCount,ms:liveCount*3}),
     setTimer:(f,ms)=>{const id=++seq;timers.set(id,{at:clock+ms,f});return id;},clearTimer:id=>timers.delete(id),
-    save:async data=>{calls++;if(calls<=failures)throw Error('offline');saves.push(structuredClone(data));},
+    save:async data=>{calls++;if(calls<=failures)throw Object.assign(Error('offline'),{status});saves.push(structuredClone(data));},
     enter:(stage,scope)=>{entered.push(stage);changed=true;scope.defer(()=>{changed=false;restored.push(stage);if(restoreFails)throw Error('restore');});
       if(stage===failStage) throw Error('synthetic');
       return {frame(){draws++;},settled:()=>stage!=='lamp'||lampSettled};}
@@ -33,6 +33,52 @@ function harness({gap=1000, failStage=null, failures=0, settle=true, street=true
   return {test,canvas,text,tick,entered,restored,saves,set lighting(v){lighting=v;},set street(v){street=v;},get changed(){return changed;},get clock(){return clock;},get calls(){return calls;}};
 }
 async function finish(h){for(let i=0;i<1300&&!h.test.done;i++) await h.tick();assert.equal(h.test.done,true);}
+let probe=harness({tier:'low',lighting:{state:'failed',reason:'No usable baked lighting'}});
+await finish(probe);assert.equal(probe.saves.at(-1).lighting_details.reason,'No usable baked lighting');
+console.log('VALIDATE_RUN:'+JSON.stringify(probe.saves.at(-1)));
+probe=harness({tier:'low',lighting:{state:'failed',reason:'x'.repeat(161)}});
+await finish(probe);assert.equal(probe.saves.at(-1).lighting_details.reason.length,160);
+for(const reason of [null,42,'']) {
+ const p=harness({tier:'low',lighting:{state:'failed',reason}});await p.tick();
+ assert.equal(p.saves.at(-1).lighting_details.reason,undefined);await p.test.stop();
+}
+const {readFileSync}=await import('node:fs');
+const source=readFileSync(new URL('twin/twin_view.js',rootUrl),'utf8');
+const waitsSource=source.slice(source.indexOf('    lightingWaits() {'),source.indexOf('    get houseRoot()',source.indexOf('    lightingWaits() {')));
+const makeWaits=new Function('view','firstPictureReady','compiling','rebuildWork','plantsPending','wantsBaked','lightingStatus','bakedViewer','lightingHandover',
+ 'return ({'+waitsSource+'});');
+for(const baked of [false,true]) {
+ for(const blocker of [null,'house','first-picture','compiling','rebuild','plants','yard','house-settling','exposure',...(baked?['baked-light']:['handover','live-lighting','lighting'])]) {
+  const view={ready:blocker!=='house',yardSettling:blocker==='yard',houseSettling:blocker==='house-settling',exposureSettling:blocker==='exposure',live:{lightingReady:()=>blocker!=='live-lighting'}};
+  const obj=makeWaits(view,blocker!=='first-picture',blocker==='compiling',blocker==='rebuild',blocker==='plants',baked,
+   ()=>({state:blocker==='lighting'?'loading':'ready'}),{settled:()=>blocker!=='baked-light'},{pending:()=>blocker==='handover'});
+  view.lightingWaits=obj.lightingWaits;
+  assert.deepEqual(obj.lightingWaits(),blocker?[blocker]:[]);
+  assert.equal(obj.lightingSettled(),blocker===null);
+ }
+}
+for (const failures of [1,10000]) {
+ const p=harness({status:400,failures});await p.tick();
+ assert.equal(p.calls,failures===1?3:4);
+ await p.test.stop();
+ assert.match(p.text.textContent,failures===1?/last step is saved/:/could not be saved/);
+ if(failures===1){assert.equal(p.saves[0].lighting_details,undefined);assert.equal(p.saves[0].loading,undefined);}
+}
+probe=harness({settle:false,street:false});
+for(let i=0;i<95;i++)await probe.tick();
+assert.deepEqual(probe.saves.at(-1).loading.map(r=>r.at_ms),[30000,60000,90000]);
+assert.ok(probe.saves.at(-1).loading.every(r=>r.frames>0&&r.waiting_for.includes('exposure')&&r.waiting_for.includes('street')));
+probe.canvas.listeners.webglcontextlost({});await flush();
+assert.equal(probe.saves.at(-1).state,'context-lost');assert.equal(probe.saves.at(-1).loading.at(-1).at_ms,95000);
+// Exercise twenty minutes of scheduler ticks with a slower measurement clock
+// so the existing ten-minute load deadline does not terminate the retention test.
+probe=harness({settle:false,clockScale:.4});
+for(let i=0;i<1200;i++)await probe.tick();
+const retained=probe.saves.at(-1).loading;
+assert.equal(retained.length,24);
+assert.deepEqual(retained.slice(0,4).map(r=>r.at_ms),[12000,24000,36000,48000]);
+assert.equal(retained.at(-1).at_ms,480000);
+await probe.test.stop();
 let h=harness();await finish(h);
 assert.deepEqual(h.entered,STAGES);assert.deepEqual(h.restored,STAGES);assert.equal(h.changed,false);
 assert.equal(h.saves.at(-1).state,'finished');assert.match(h.text.textContent,/Finished. The numbers are saved/);
@@ -237,9 +283,15 @@ if __name__ == '__main__':
         script.write_text(SCRIPT, encoding='utf-8')
         result = subprocess.run(['node', str(script), str(root / 'static/twin/panel_test.js')],
                                 capture_output=True, text=True, encoding='utf-8')
-    print(result.stdout + result.stderr)
+    print('\n'.join(line for line in result.stdout.splitlines() if not line.startswith('VALIDATE_RUN:')) + result.stderr)
     if result.returncode:
         raise SystemExit(result.returncode)
+    import json
+    sys.path.insert(0, str(root))
+    from services.twin_panel_tests import validate
+    for line in result.stdout.splitlines():
+        if line.startswith('VALIDATE_RUN:'):
+            validate(json.loads(line.partition(':')[2]))
     from test_twin_baked_viewer_js import MOUNT
     from twin_editor_dom import PRELUDE, run_node
     sys.path.insert(0, str(root))

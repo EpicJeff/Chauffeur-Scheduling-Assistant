@@ -1622,12 +1622,24 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     streetSettled() {
       return !neighbourhoodSwitch?.enabled || (!neighbourhoodSwitch.busy && neighbourhood?.settled === true);
     },
-    lightingSettled() {
-      if (!view.ready || !firstPictureReady || compiling || rebuildWork || plantsPending || view.yardSettling || view.houseSettling || view.exposureSettling) return false;
-      if (wantsBaked) return ['ready', 'partial'].includes(lightingStatus().state) && bakedViewer?.settled();
-      return !lightingHandover?.pending() && view.live?.lightingReady?.() !== false
-        && !['loading', 'waiting for plants', 'waiting for sign-in', 'waiting for the yard'].includes(lightingStatus().state);
+    lightingWaits() {
+      const waits = [];
+      for (const [code, blocked] of [
+        ['house', !view.ready], ['first-picture', !firstPictureReady], ['compiling', !!compiling],
+        ['rebuild', !!rebuildWork], ['plants', !!plantsPending], ['yard', !!view.yardSettling],
+        ['house-settling', !!view.houseSettling], ['exposure', !!view.exposureSettling]]) {
+        if (blocked) waits.push(code);
+      }
+      if (wantsBaked) {
+        if (!['ready', 'partial'].includes(lightingStatus().state) || !bakedViewer?.settled()) waits.push('baked-light');
+      } else {
+        if (lightingHandover?.pending()) waits.push('handover');
+        if (view.live?.lightingReady?.() === false) waits.push('live-lighting');
+        if (['loading', 'waiting for plants', 'waiting for sign-in', 'waiting for the yard'].includes(lightingStatus().state)) waits.push('lighting');
+      }
+      return waits;
     },
+    lightingSettled() { return view.lightingWaits().length === 0; },
     get houseRoot() { return twin?.root; },
     // The unattended bake owns the renderer until this view is disposed.
     holdDrawing() {
@@ -4681,7 +4693,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         try {
           const response = await fetch(base() + 'api/house/panel-tests', {method:'POST',
             headers:{'Content-Type':'application/json'}, body:JSON.stringify(data), signal:halt.signal});
-          if (!response.ok) throw new Error('Panel test save failed.');
+          if (!response.ok) throw Object.assign(new Error('Panel test save failed.'), {status:response.status});
         } finally { clearTimeout(timer); }
       });
     }
