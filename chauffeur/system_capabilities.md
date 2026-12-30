@@ -1,6 +1,14 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1267 (2026-12-30).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1268 (2026-12-30).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1268 (2026-12-30, node, mounted viewer and API tests; manager run in Chrome on Baked and Low, both finish all 12 steps; the recorder itself NOT device-verified): the panel test names what blocks the page.**
+
+- **Graphics.** With `paneltest=1` in the address, the viewer notes every graphics call that takes 250 ms or longer: which call, which shader, the shaders linked shortly before, first draws and uploaded data. The 40 longest are saved with the run, plus totals per call. It makes no graphics calls of its own (`static/twin/panel_blocks.js`).
+- **Script.** Page freezes of one second or longer are saved with the function and file that ran, where the browser reports them.
+- **A freeze no longer fails the test.** The ten minute load limit counts only time in which the page was alive, and at least 30 seconds follow a freeze. The wait ends after 45 minutes in any case. The left out time is saved as `frozen_ms`.
+- **Limits.** The call that waits is often not the one that caused the wait, so read the shaders listed with it. Without `paneltest=1` nothing is loaded or measured.
+- **Seen on the wall panel (Raspberry Pi 5, before this version):** the browser ends its graphics process when one operation blocks too long, and the picture is lost. With that watchdog off, Low finished all 12 steps, far from a usable speed; Baked stayed frozen for almost ten minutes while loading and has never been measured there.
 
 **v2.499.1267 (2026-12-30, node tests of the bird paths, poses, weather and mounting, and the neighbourhood view gates; manager look in Chrome on the demo street on High and Low; NOT device-verified): birds over the neighbourhood.**
 
