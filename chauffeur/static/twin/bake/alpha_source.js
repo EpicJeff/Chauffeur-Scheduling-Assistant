@@ -44,7 +44,7 @@ function join(pieces) {
   return pieces.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
 }
 const nonOpaque=m=>m.name==='glass'||m.alphaTest>0||m.transparent&&!m.userData.viewingOpaque;
-function staticMesh(m) {
+export function staticMesh(m) {
   return m.isMesh&&!Array.isArray(m.material)&&!m.layers.isEnabled(31)&&
     (m.userData.merged||m.geometry?.userData.bakeHeightfield)&&!m.geometry.userData.bakeExcluded&&
     m.material.name!=='fixture';

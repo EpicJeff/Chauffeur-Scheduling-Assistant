@@ -1117,15 +1117,15 @@ export function* buildTwinSteps(plan, kit, tier, { previous = null, weatherSampl
   const placement = opts.gutters ?? resolveGutterPlacement(plan, opts.timing);
   next.gutters = placement;
   const reused = [], rebuilt = [];
-  const fitRecords = b => JSON.stringify((b.runs || []).flatMap(r => (r.elements || [])
+  const fitRecords = (b, modelKit = kit) => JSON.stringify((b.runs || []).flatMap(r => (r.elements || [])
     .flatMap(e => [
       ...(['rangetop', 'oven_tower', 'wine_column', 'fridge', 'dishwasher', 'beverage_fridge'].includes(e.type) && e.model ? [e.model] : []),
       ...(e.upper?.type === 'microwave' && e.upper.model ? [e.upper.model] : []),
     ]).map(id => {
-      const r = cachedModelRecord(id, kit);
+      const r = cachedModelRecord(id, modelKit);
       return [id, r?.size ?? null, r?.fix ?? null, r?.anchors ?? null];
     })));
-  const bakeSignature = () => JSON.stringify([plan,kit,[...(plan.buildings || [])].map(fitRecords)]);
+  const bakeSignature = () => JSON.stringify([plan,{...kit,manifest:{}},[...(plan.buildings || [])].map(b=>fitRecords(b,{...kit,manifest:{}}))]);
   let bakeOwned, makeBakeSource, makeCanonical, makeSteps, makeCanonicalSteps;
   const copy = (entry, source = entry.model) => {
     for (const name of registries) for (const [key, value] of source[name])
@@ -1262,7 +1262,19 @@ export function* buildTwinSteps(plan, kit, tier, { previous = null, weatherSampl
   }
   completed = true;
   return next;
-  } finally { if (!completed) disposeObject(root); }
+  } finally {
+    if (!completed) {
+      // A partial replacement borrows finishes and fixture resources from the
+      // shown twin. Cancelling it must leave that twin usable.
+      const keepMaterials=expandKeepMaterials([...(previous?.materials?.values() || []),...(opts.reuseMaterials?.values() || [])]);
+      const keepGeometries=new Set();
+      previous?.root.traverse(o=>{
+        if(o.geometry)keepGeometries.add(o.geometry);
+        for(const m of [].concat(o.material || []))keepMaterials.add(m);
+      });
+      disposeObject(root,{keepMaterials,keepGeometries});
+    }
+  }
 }
 
 const GUTTER_U0 = FASCIA.proudFt + 0.002;

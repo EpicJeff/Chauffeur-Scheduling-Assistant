@@ -28,6 +28,44 @@ const snapshot=view=>{const rows=[];view.groups.levels['a:L1'].traverse(o=>{if(o
  position:Array.from(o.geometry.attributes.position.array),index:o.geometry.index?Array.from(o.geometry.index.array):null,
  ranges:o.geometry.userData,owners:o.userData,material:[].concat(o.material).map(m=>[m.name,m.color?.getHex(),m.roughness,m.side])});});return JSON.parse(JSON.stringify(rows));};
 async function mount(p,editor,tier,manifest={}){const host=new Element();if(editor){const shell=new Element();shell.className='editor-shell';shell.append(host);}return {host,view:await mountTwin(host,{plan:p,kit:{materials:{},manifest},tier,bake:false})};}
+
+for(const mode of ['staggered','never','editor','dispose'])await test('opening_batch_wait_'+mode,async()=>{
+ const asset='import-invented-batch-'+serial+++'-';for(let i=0;i<3;i++)rememberImport({id:asset+i,model:'original.glb',files:{'original.glb':true},parts:[]});
+ const b=house('a',asset);b.openings.push({...b.openings[0],id:'o2',model:asset+'2',wall:'w1'});
+ const {view,host}=await mount({buildings:[b],materials:{},site:{}},mode==='editor','low');let calls=0;
+ host.addEventListener('twinrebuilt',()=>calls++);
+ const oldNow=Date.now,oldSet=globalThis.setTimeout,oldClear=globalThis.clearTimeout,timers=new Set();let offset=0;Date.now=()=>oldNow()+offset;
+ if(mode==='dispose'){
+  globalThis.setTimeout=(fn,ms,...args)=>{let timer;timer=oldSet(()=>{timers.delete(timer);fn(...args);},ms);if(fn.name==='installLateOpenings')timers.add(timer);return timer;};
+  globalThis.clearTimeout=timer=>{timers.delete(timer);return oldClear(timer);};
+ }
+ const callbacks=[0,1,2].map(i=>{const entry=[...held].find(([url])=>url.includes(asset+i));assert(entry);held.delete(entry[0]);return entry[1];});
+ try{
+  callbacks[0]();await wait(280);
+  if(mode==='editor'){assert.equal(calls,1,'editor keeps 200 ms timing');return;}
+  assert.equal(calls,0,'viewer holds arrivals for outstanding models');
+  if(mode==='dispose'){assert(timers.size);view.dispose();assert.equal(timers.size,0,'disposal clears the collection timer');offset=21000;callbacks[1]();callbacks[2]();await wait(300);assert.equal(calls,0);return;}
+  offset=3000;callbacks[1]();await wait(280);assert.equal(calls,0);
+  if(mode==='never')offset=20000;
+  else{offset=6000;callbacks[2]();}
+  await wait(350);assert.equal(calls,1,'one rebuild for all arrivals or the 20 second ceiling');
+ }finally{Date.now=oldNow;view.dispose();globalThis.setTimeout=oldSet;globalThis.clearTimeout=oldClear;for(const cb of callbacks)cb();}
+});
+
+
+await test('failed_opening_does_not_hold_arrived_model',async()=>{
+ const asset='import-invented-batch-failure-'+serial+++'-';for(let i=0;i<2;i++)rememberImport({id:asset+i,model:'original.glb',files:{'original.glb':true},parts:[]});
+ const load=GLTFLoader.prototype.loadAsync;let fail;
+ GLTFLoader.prototype.loadAsync=url=>String(url).includes(asset+'1')?new Promise((_,reject)=>fail=reject):load(url);
+ let view;try{
+  const mounted=await mount({buildings:[house('a',asset)],materials:{},site:{}},false,'low');view=mounted.view;let calls=0;mounted.host.addEventListener('twinrebuilt',()=>calls++);
+  release();await wait(300);assert.equal(calls,0);fail(Error('invented terminal failure'));
+  // The failed asset remains unavailable, but its pending entry no longer holds
+  // the arrived model behind the 20 second collection deadline.
+  GLTFLoader.prototype.loadAsync=url=>String(url).includes(asset+'1')?Promise.reject(Error('invented terminal failure')):load(url);
+  await wait(600);assert.equal(calls,1);
+ }finally{view?.dispose();GLTFLoader.prototype.loadAsync=load;}
+});
 for(const tier of ['low','medium','high'])for(const editor of [false,true])await test(`late_window_and_door_${tier}_${editor?'editor':'viewer'}`,async()=>{
  const asset='import-invented-late-'+serial+++'-';for(let i=0;i<2;i++)rememberImport({id:asset+i,model:'original.glb',files:{'original.glb':true},parts:[]});
  const p={buildings:[house('a',asset)],materials:{},site:{}};

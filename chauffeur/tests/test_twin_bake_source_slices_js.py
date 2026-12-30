@@ -14,7 +14,7 @@ const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('h
 const THREE=await import('three');
 const kit={materials:{},manifest:{}};
 const {buildTwin}=await import(file('static/twin/twin_generator.js'));
-const {atlasJob,atlasJobAsync}=await import(file('static/twin/bake/atlas_transport.js'));
+const {atlasJob,atlasJobAsync,packAtlas,applyAtlas}=await import(file('static/twin/bake/atlas_transport.js'));
 const {bakeSource,bakeSourceAsync,releaseBakeSource,registerBakeSource}=await import(file('static/twin/bake/source.js'));
 const {loadingPause}=await import(file('static/twin/loading_budget.js'));
 if(!input.baseline)assert.equal(typeof atlasJobAsync,'function');
@@ -68,6 +68,76 @@ for(const tier of ['low','medium','high']){
  await assert.rejects(atlasJobAsync(out.root,plan,{}, {pause:async name=>{if(!released && name==='hash-buffer'){released=true;releaseBakeSource(out.root);}}}),/Atlas cancelled\./);
 }
 if(!input.baseline){
+
+
+{
+ const {buildAtlas}=await import(file('static/twin/bake/atlas.js'));
+ const {covered}=await import(file('static/twin/bake/atlas_transport.js'));
+ const out=buildTwin(structuredClone(input.plan),kit,'low',{viewing:true});await out.ready;
+ const source=bakeSource(out.root),layout={room:{density:1,page:256,gutter:2}};
+ const atlas=buildAtlas(out.root,input.plan,layout),data=packAtlas(atlas,covered(source));
+ applyAtlas(data,out.root,layout);assert.equal(bakeSource(out.root),source,'atlas binding preserves cache');releaseBakeSource(out.root);
+}
+
+{
+ const root=new THREE.Group(),material=new THREE.MeshStandardMaterial(),shown=material.clone();
+ const mesh=new THREE.Mesh(new THREE.BoxGeometry(),material);mesh.userData.merged=true;root.add(mesh);for(let i=0;i<100;i++)root.add(mesh.clone());
+ const {captureBakeMaterials}=await import(file('static/twin/bake/source.js'));captureBakeMaterials(root);root.traverse(o=>{if(o.isMesh)o.material=shown;});
+ let swaps=0,pauses=0,ticks=0;mesh.addEventListener('bakepresentationstart',()=>swaps++);
+ registerBakeSource(root,()=>root.clone(true));
+ const pause=async()=>{pauses++;ticks=0;assert.equal(mesh.material,shown);};pause.due=()=>++ticks>=20;
+ await bakeSourceAsync(root,{pause});assert(swaps<=pauses+8,'authored traversal runs per slice, not per alpha step');releaseBakeSource(root);
+}
+
+{
+ const root=new THREE.Group();registerBakeSource(root,()=>new THREE.Group().add(new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial())));
+ const old=bakeSource(root);let disposed=0;old.traverse(o=>o.geometry?.addEventListener('dispose',()=>disposed++));
+ root.add(new THREE.Group());assert.notEqual(bakeSource(root),old);assert.equal(disposed,0,'replacing cache does not dispose an atlas-owned source');releaseBakeSource(root);
+}
+// Cache validity is provider/extras identity; pending validity is physical input.
+
+
+for(const change of ['door','late-model','manifest','atlas-geometry']){
+ const plan=structuredClone(input.plan),localKit={materials:{},manifest:{}};
+ const out=buildTwin(plan,localKit,'low',{viewing:true});await out.ready;
+ const source=bakeSource(out.root);
+ if(change==='manifest')localKit.manifest.changed={size:[9,8,7]};
+ else if(change==='late-model')out.groups.levels[Object.keys(out.groups.levels)[0]].add(new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial()));
+ else {let mesh;out.root.traverse(m=>{if(!mesh&&m.isMesh)mesh=m;});if(change==='door')mesh.position.x+=1;else mesh.geometry=mesh.geometry.clone();}
+ assert.equal(bakeSource(out.root),source,change+' preserves cached topology');releaseBakeSource(out.root);
+}
+
+{
+ const localKit={materials:{},manifest:{}},out=buildTwin(structuredClone(input.plan),localKit,'low',{viewing:true});await out.ready;
+ let starts=0,changed=false;
+ await bakeSourceAsync(out.root,{pause:async name=>{if(name==='twin-start')starts++;if(!changed){changed=true;localKit.manifest.changed={size:[3,4,5]};}}});
+ assert.equal(starts,1,'neutral work ignores kit manifest changes');releaseBakeSource(out.root);
+}
+for(const change of ['door','provider']){
+ const root=new THREE.Group(),door=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial());root.add(door);let makes=0,changed=false;
+ const make=()=>{makes++;return new THREE.Group();};registerBakeSource(root,make);
+ await bakeSourceAsync(root,{pause:async()=>{if(!changed){changed=true;if(change==='door')door.position.x++;else registerBakeSource(root,make);}}});
+ assert.equal(makes,change==='door'?1:2,change+' pending guard');releaseBakeSource(root);
+}
+{
+ const root=new THREE.Group();let advances=0,paused=false;
+ function* steps(){for(let i=0;i<100;i++){advances++;yield 'provider-step';}return new THREE.Group();}
+ registerBakeSource(root,()=>new THREE.Group(),{makeSteps:steps});let winner;
+ const actual=await bakeSourceAsync(root,{pause:async()=>{if(!paused){paused=true;winner=bakeSource(root);}}});
+ assert.equal(actual,winner);assert.equal(advances,101,'stop pending generator at the first pause after a synchronous winner');releaseBakeSource(root);
+}
+for(const stop of ['throw','return']){
+ const {buildTwinSteps}=await import(file('static/twin/twin_generator.js'));
+ const old=buildTwin(structuredClone(input.plan),kit,'low',{viewing:true});await old.ready;
+ const textured=[...old.materials.values()][0];textured.map=new THREE.Texture();
+ let disposals=0;const resources=new Set();old.root.traverse(o=>{if(o.geometry)resources.add(o.geometry);for(const m of [].concat(o.material||[])){resources.add(m);for(const v of Object.values(m))if(v?.isTexture)resources.add(v);}});
+ for(const resource of resources)resource.addEventListener('dispose',()=>disposals++);
+ const changed=structuredClone(input.plan);changed.buildings[0].walls[0].height+=1;
+ const steps=buildTwinSteps(changed,kit,'low',{viewing:true,previous:old,reuseMaterials:old.materials});
+ let step;while(!(step=steps.next()).done)if(step.value==='sky-cover')break;
+ if(stop==='throw')assert.throws(()=>steps.throw(Error('invented rebuild failure')),/invented rebuild failure/);else steps.return();
+ assert.equal(disposals,0,stop+' preserves every shown material, texture and geometry');
+}
 const {buildEffects}=await import(file('static/twin/effects/index.js'));
 let reads=0;
 const lamps=Array.from({length:60},(_,i)=>({get shape(){reads++;return 'point';},ref:'absolute',at:[i%2?15:70,19,0]}));
