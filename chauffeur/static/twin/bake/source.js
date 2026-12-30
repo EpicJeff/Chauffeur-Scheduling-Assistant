@@ -7,7 +7,7 @@ import { filterAlphaSourceSteps, staticMesh } from './alpha_source.js';
 // Yard terrain keeps its viewer tier; only pool receiving batches are canonical.
 export const BAKE_SOURCE_TIER = 'high';
 const providers = new WeakMap(), sources = new WeakMap(), canonicalSources = new WeakMap(), madeRoots = new WeakSet();
-const pendingSources = new WeakMap(), releases = new WeakMap();
+const pendingSources = new WeakMap(), pendingCanonicalSources = new WeakMap(), releases = new WeakMap(), retiredSources = new WeakMap();
 const clonedGeometry = new WeakSet(), beforeAtlas = new WeakMap();
 let geometryReplacement;
 // Meshes can move intact between provider roots during building reuse.
@@ -221,28 +221,43 @@ function* makeBakeSourceSteps(root, canonical, inputs, owned, due=()=>false) {
   }
   return source;
 }
-function disposeSource(root, source, signature=[]) {
+function disposeSource(root, source, signature=[], disposed={materials:new Set(),geometries:new Set()}) {
   if(!source || source===root)return;
   const retained=new Set(),shared=new Set();
   root.traverse(o=>{if(o.geometry)shared.add(o.geometry);for(const m of [...[].concat(o.material||[]),...[].concat(authoredByMesh.get(o)||[])])retained.add(m);});
   for(const node of signature)for(const m of providers.get(node)?.retainMaterials?.() || [])retained.add(m);
   const materials=new Set(),geometries=new Set();
-  source.traverse(o=>{o.userData.disposed=true;if(o.geometry)geometries.add(o.geometry);for(const m of [].concat(o.material||[]))materials.add(m);});
-  geometries.forEach(g=>{if(!shared.has(g))g.dispose();});
-  materials.forEach(m=>{if(!retained.has(m))m.dispose();});
+  const collect=o=>{
+    if(o.userData.disposeResources){o.userData.disposeResources({keepMaterials:retained});return;}
+    o.userData.disposed=true;o.userData.onDispose?.();
+    if(o.geometry)geometries.add(o.geometry);for(const m of [].concat(o.material||[]))materials.add(m);
+    for(const child of o.children)collect(child);
+  };collect(source);
+  geometries.forEach(g=>{if(!shared.has(g)&&!disposed.geometries.has(g)){disposed.geometries.add(g);g.dispose();}});
+  materials.forEach(m=>{if(!retained.has(m)&&!disposed.materials.has(m)){disposed.materials.add(m);m.dispose();}});
 }
-function cacheSource(root,cache,source,signature) {
+function retireSource(root,saved) {
+  if(!saved)return;
+  let retired=retiredSources.get(root);if(!retired)retiredSources.set(root,retired=[]);
+  retired.push(saved);
+}
+export function evictBakeSource(root,source) {
+  for(const cache of [sources,canonicalSources])if(cache.get(root)?.source===source){retireSource(root,cache.get(root));cache.delete(root);}
+}
+function cacheSource(root,cache,source,signature,physical) {
   // An applied atlas may still own the previous source. Preserve its lifetime.
-  cache.set(root,{source,signature});
+  if(cache.get(root)?.source!==source)retireSource(root,cache.get(root));
+  cache.set(root,{source,signature,physical});
 }
 export function bakeSource(root, canonical=false) {
   return withAuthoredMaterials(root,()=>{
     const inputs=sourceInputs(root,canonical),saved=inputs.cache.get(root);
     if(saved && sameSignature(saved.signature,inputs.signature))return saved.source;
+    const physical=pendingSignature(root,inputs);
     const owned={},steps=makeBakeSourceSteps(root,canonical,inputs,owned);
     try {
       let step;do {step=steps.next();}while(!step.done);
-      if(step.value!==root)cacheSource(root,inputs.cache,step.value,inputs.signature);
+      if(step.value!==root)cacheSource(root,inputs.cache,step.value,inputs.signature,physical);
       return step.value;
     } catch(error){steps.return();disposeSource(root,owned.source,inputs.signature);throw error;}
   });
@@ -250,25 +265,41 @@ export function bakeSource(root, canonical=false) {
 // A single pending build per root and topology. Synchronous readers may win:
 // the unfinished copy is discarded and the synchronous cache becomes authoritative.
 export function bakeSourceAsync(root,{canonical=false,pause=async()=>{},signal}={}) {
-  const pending=pendingSources.get(root);
-  if(pending?.canonical===canonical){if(signal)pending.signals.add(signal);return pending.promise;}
+  if(signal?.aborted)return Promise.reject(new Error('Atlas cancelled.'));
+  const pendingCache=canonical?pendingCanonicalSources:pendingSources;
+  const join=record=>{
+    const caller={signal};record.callers.add(caller);
+    return new Promise((resolve,reject)=>{
+      const abort=()=>{record.callers.delete(caller);reject(new Error('Atlas cancelled.'));};
+      signal?.addEventListener('abort',abort,{once:true});
+      record.promise.then(resolve,reject).finally(()=>{record.callers.delete(caller);signal?.removeEventListener('abort',abort);});
+    });
+  };
+  const pending=pendingCache.get(root);
+  if(pending)return join(pending);
   const token=releases.get(root)||0;
-  const signals=new Set(signal?[signal]:[]);
-  const check=()=>{if([...signals].some(s=>s.aborted) || root.userData.disposed || (releases.get(root)||0)!==token)throw new Error('Atlas cancelled.');};
-  const record={canonical,signals};
+  const record={callers:new Set([{signal}])};
+  const check=()=>{if(![...record.callers].some(c=>!c.signal?.aborted) || root.userData.disposed || (releases.get(root)||0)!==token)throw new Error('Atlas cancelled.');};
+  let buildPause=pause;
   const promise=(async()=>{
     for(let attempt=0;attempt<2;attempt++){
       check();
       const inputs=sourceInputs(root,canonical),saved=inputs.cache.get(root);
       if(saved && sameSignature(saved.signature,inputs.signature))return saved.source;
       const physical=pendingSignature(root,inputs);
-      const owned={},steps=makeBakeSourceSteps(root,canonical,inputs,owned,pause.due || (()=>true));
+      const owned={},steps=makeBakeSourceSteps(root,canonical,inputs,owned,()=>!buildPause.due || buildPause.due());
       let adopted=false;
       try {
         let step;
         while(!(step=steps.next()).done){
-          if(!pause.due || pause.due()){
-            await pause(step.value);check();
+          if(!buildPause.due || buildPause.due()){
+            try{await buildPause(step.value);}
+            catch(error){
+              check();
+              if(!signal?.aborted)throw error;
+              buildPause=async()=>{};
+            }
+            check();
             const winner=inputs.cache.get(root);
             if(winner && sameSignature(winner.signature,sourceInputs(root,canonical).signature))return winner.source;
           }
@@ -279,7 +310,7 @@ export function bakeSourceAsync(root,{canonical=false,pause=async()=>{},signal}=
         if(!sameSignature(physical,pendingSignature(root,after)))continue;
         const winner=inputs.cache.get(root);
         if(winner && sameSignature(winner.signature,after.signature))return winner.source;
-        if(step.value!==root)cacheSource(root,inputs.cache,step.value,inputs.signature);
+        if(step.value!==root)cacheSource(root,inputs.cache,step.value,inputs.signature,physical);
         adopted=true;return step.value;
       } catch(error) {
         check();throw error;
@@ -290,38 +321,27 @@ export function bakeSourceAsync(root,{canonical=false,pause=async()=>{},signal}=
     }
     check();return bakeSource(root,canonical);
   })();
-  record.promise=promise;pendingSources.set(root,record);
-  promise.then(()=>{if(pendingSources.get(root)===record)pendingSources.delete(root);},()=>{if(pendingSources.get(root)===record)pendingSources.delete(root);});
-  return promise;
+  record.callers.clear();record.promise=promise;pendingCache.set(root,record);
+  promise.then(()=>{if(pendingCache.get(root)===record)pendingCache.delete(root);},()=>{if(pendingCache.get(root)===record)pendingCache.delete(root);});
+  return join(record);
 }
 
 // Used by transport too: a receiver can change after source construction,
 // while its copied buffers are being hashed.
-export function bakeSourceGuard(root) {
+export function bakeSourceGuard(root,source) {
   const inputs=sourceInputs(root,false),signature=pendingSignature(root,inputs),token=releases.get(root)||0;
   const check=()=>{if(root.userData.disposed || (releases.get(root)||0)!==token)throw new Error('Atlas cancelled.');};
-  const valid=()=>{check();return sameSignature(signature,pendingSignature(root,sourceInputs(root,false)));};
+  const built=sources.get(root);
+  const valid=()=>{check();return (!built || built.source!==source || !built.physical || sameSignature(built.physical,signature)) && sameSignature(signature,pendingSignature(root,sourceInputs(root,false)));};
   valid.check=check;
   return valid;
 }
 
 export function releaseBakeSource(root) {
   releases.set(root,(releases.get(root)||0)+1);
-  const saved = [sources.get(root), canonicalSources.get(root)].filter(Boolean);
-  if (!saved.length) { providers.get(root)?.dispose?.(); return; }
-  sources.delete(root);
-  canonicalSources.delete(root);
-  const retained=new Set();root.traverse(o=>{for(const m of [...[].concat(o.material||[]),...[].concat(authoredByMesh.get(o)||[])])retained.add(m);});
-  const materials=new Set(),geometries=new Set();
-  for (const {source, signature} of saved) {
-    for (const node of signature) for (const m of providers.get(node)?.retainMaterials?.() || []) retained.add(m);
-    source.traverse(o => {
-      o.userData.disposed = true;
-      if (o.geometry) geometries.add(o.geometry);
-      for (const m of o.material ? [].concat(o.material) : []) materials.add(m);
-    });
-  }
-  geometries.forEach(g=>g.dispose());
-  materials.forEach(m=>{if(!retained.has(m))m.dispose();});
+  const saved = [sources.get(root), canonicalSources.get(root), ...(retiredSources.get(root)||[])].filter(Boolean);
+  sources.delete(root);canonicalSources.delete(root);retiredSources.delete(root);
+  const disposed={materials:new Set(),geometries:new Set()};
+  for(const entry of new Map(saved.map(entry=>[entry.source,entry])).values())disposeSource(root,entry.source,entry.signature,disposed);
   providers.get(root)?.dispose?.();
 }

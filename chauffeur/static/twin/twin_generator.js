@@ -1877,6 +1877,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
     lamps?.dispose();
     for (const pending of pendingOpenings.values()) pending.cancel();
     pendingOpenings.clear(); pendingOpenings.changed = null;
+    for(const pending of pendingFireplaceModels.values())pending.cancel?.();
   }});
   const ghostRoofCover = new Map(), postGeometry = new Map(), openingRoofContexts = new Map(), fireplaceModelFrames = new Map(), pendingFireplaceModels = new Map(), pendingItems = new Map(), fireplaceErrors = new Map(), fireplaceShedChecks = new Map(), porchesWithSides = new Set();
   const pendingOpenings = new Map();
@@ -1903,7 +1904,6 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
   const partial = {root, groups, pieces, pieceBounds, pickObjects, lamps, roofSurfaces, roomLights, levelElevations, materials, notes, postGeometry, openingRoofContexts, fireplaceModelFrames, pendingFireplaceModels, pendingItems, pendingOpenings, fireplaceErrors, fireplaceShedChecks};
   Object.defineProperty(partial, 'discard', {value() {
     if (root.userData.disposed) return;
-    for (const entry of [...pendingFireplaceModels.values()]) entry.cancel?.();
     const keep = expandKeepMaterials(reuseMaterials?.values() || []), attached = new Set();
     root.traverse(o => { for (const m of [].concat(o.material || [])) attached.add(m); });
     disposeObject(root, {keepMaterials: keep});
@@ -7186,6 +7186,13 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             temporary.add(parent);
             const savedMaterials=new Map(materials),keepMaterials=new Set(savedMaterials.values());
             let owner;
+            const cleanup=()=>{
+              const disposed=new Set();
+              disposeObject(temporary,{keepMaterials,skipMaterials:disposed});
+              for(const finish of generatedMaterials)
+                if(!keepMaterials.has(finish)&&!disposed.has(finish))finish.dispose();
+            };
+            let generatedMaterials=[];
             try{
               const coverage=buildKitchenRuns({...context,
                 use:(piece,kind,pieceId,parentPieceId)=>{owner={kind,pieceId,parentPieceId,buildingId:b.id,ghost:piece.state==='ghost'};},
@@ -7201,11 +7208,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               parent.matrixAutoUpdate=false;parent.matrix.copy(kitchen.group.matrixWorld);
               temporary.updateMatrixWorld(true);
               coverage.group?.traverse(collect);
-            }finally{
-              const disposed=new Set();
-              disposeObject(temporary,{keepMaterials,skipMaterials:disposed});
-              for(const finish of new Set(materials.values()))
-                if(!keepMaterials.has(finish)&&!disposed.has(finish))finish.dispose();
+              generatedMaterials=[...new Set(materials.values())];
+              return cleanup;
+            }catch(error){generatedMaterials=[...new Set(materials.values())];cleanup();throw error;}
+            finally{
               materials.clear();
               for(const [key,finish] of savedMaterials)materials.set(key,finish);
             }

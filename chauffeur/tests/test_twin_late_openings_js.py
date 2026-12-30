@@ -104,6 +104,18 @@ await test('editor_live_patch_transfers_pending_opening_ownership',async()=>{
  const normal=await mount(structuredClone(next),true,'low');try{assert.deepEqual(snapshot(view),snapshot(normal.view));}finally{normal.view.dispose();}
  }finally{view.dispose();}
 });
+
+await test('ready_building_passes_waiting_building',async()=>{
+ const base='import-invented-independent-'+serial+++'-';
+ for(const id of ['a','b'])for(let i=0;i<2;i++)rememberImport({id:base+id+i,model:'original.glb',files:{'original.glb':true},parts:[]});
+ const {view}=await mount({buildings:['a','b'].map(id=>house(id,base+id)),materials:{},site:{}},false,'low');
+ let calls=0;const rebuild=view.rebuild;view.rebuild=async(...args)=>{calls++;return rebuild(...args);};
+ try{
+  for(const [url,finish] of [...held])if(url.includes(base+'a0')||url.includes(base+'b')){held.delete(url);finish();}
+  await wait(1000);assert.equal(calls,1,'ready b rebuilds while a has an outstanding model');
+  let pending=false;view.groups.levels['b:L1'].traverse(o=>pending ||= !!o.userData.pendingImport);assert(!pending);
+ }finally{view.dispose();release();}
+});
 await test('two_buildings_rebuild_serially_and_retain_the_other_building',async()=>{
  const base='import-invented-pair-'+serial+++'-';
  for(const id of ['a','b'])for(let i=0;i<2;i++)rememberImport({id:base+id+i,model:'original.glb',files:{'original.glb':true},parts:[]});

@@ -46,7 +46,7 @@ for(const tier of ['low','medium','high']){
  releaseBakeSource(out.root);
  let unblock;const gate=new Promise(r=>unblock=r);let held=false;
  const first=bakeSourceAsync(out.root,{pause:async()=>{if(!held){held=true;await gate;}}});
- const second=bakeSourceAsync(out.root);assert.equal(first,second,'concurrent callers share work');
+ const second=bakeSourceAsync(out.root);// Callers share the build, with independent cancellation.
  const sync=bakeSource(out.root);unblock();assert.equal(await first,sync);
  releaseBakeSource(out.root);
  for(const action of ['abort','release','dispose']){
@@ -63,7 +63,7 @@ for(const tier of ['low','medium','high']){
  const changedJob=await atlasJobAsync(out.root,plan,{}, {pause:async name=>{
   if(!late && name==='copy-mesh'){late=true;plan.buildings[0].walls[0].height+=.25;}
  }});
- assert(late);assert.deepEqual(changedJob,atlasJob(out.root,plan,{}));
+ assert(late);releaseBakeSource(out.root);assert.deepEqual(changedJob,atlasJob(out.root,plan,{}));
  let released=false;
  await assert.rejects(atlasJobAsync(out.root,plan,{}, {pause:async name=>{if(!released && name==='hash-buffer'){released=true;releaseBakeSource(out.root);}}}),/Atlas cancelled\./);
 }
@@ -92,7 +92,66 @@ if(!input.baseline){
 {
  const root=new THREE.Group();registerBakeSource(root,()=>new THREE.Group().add(new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial())));
  const old=bakeSource(root);let disposed=0;old.traverse(o=>o.geometry?.addEventListener('dispose',()=>disposed++));
- root.add(new THREE.Group());assert.notEqual(bakeSource(root),old);assert.equal(disposed,0,'replacing cache does not dispose an atlas-owned source');releaseBakeSource(root);
+ root.add(new THREE.Group());assert.notEqual(bakeSource(root),old);assert.equal(disposed,0,'replacing cache does not dispose an atlas-owned source');releaseBakeSource(root);assert.equal(disposed,1,'retired source released once');
+}
+
+for(const canonical of [false,true]){
+ const root=new THREE.Group();let makes=0,unblock;
+ const gate=new Promise(r=>unblock=r),controller=new AbortController();
+ const make=()=>{makes++;return new THREE.Group();};registerBakeSource(root,make,{makeCanonical:make});
+ const a=bakeSourceAsync(root,{canonical,pause:()=>gate});
+ const b=bakeSourceAsync(root,{canonical,signal:controller.signal});controller.abort();
+ const rejected=assert.rejects(b,/Atlas cancelled/);unblock();await rejected;await a;
+ assert.equal(makes,1);releaseBakeSource(root);
+}
+{
+ const root=new THREE.Group();let calls=0,resources=0,unblock;
+ registerBakeSource(root,()=>{const g=new THREE.Group();g.userData.onDispose=()=>calls++;const child=new THREE.Group();child.userData.disposeResources=()=>resources++;g.add(child);return g;});
+ const controller=new AbortController();await assert.rejects(bakeSourceAsync(root,{signal:controller.signal,pause:async()=>controller.abort()}),/Atlas cancelled/);
+ assert.equal(calls,1);assert.equal(resources,1);releaseBakeSource(root);assert.equal(calls,1);
+}
+{
+ const root=new THREE.Group();let unblock,normal=0,canonical=0;
+ const gate=new Promise(r=>unblock=r);registerBakeSource(root,()=>{normal++;return new THREE.Group();},{makeCanonical:()=>{canonical++;return new THREE.Group();}});
+ const a=bakeSourceAsync(root,{pause:()=>gate}),b=bakeSourceAsync(root,{canonical:true,pause:()=>gate}),c=bakeSourceAsync(root);
+ unblock();assert.equal(await a,await c);await b;assert.equal(normal,1);assert.equal(canonical,1);releaseBakeSource(root);
+}
+
+for(const stop of ['complete','return','throw']){
+ const {registerCanonicalRunAlpha,filterAlphaSourceSteps}=await import(file('static/twin/bake/alpha_source.js'));
+ const root=new THREE.Group(),run=new THREE.Group();run.name='run';root.add(run);
+ const source=new THREE.Group(),receiving=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial());receiving.name='run';receiving.userData.merged=true;source.add(receiving);
+ let cleaned=0,reads=0;
+ registerCanonicalRunAlpha(run,collect=>{
+  const mesh=receiving.clone();mesh.material=mesh.material.clone();mesh.material.transparent=true;const geometry=mesh.geometry.clone();mesh.geometry=geometry;
+  const p=geometry.attributes.position,get=p.getX.bind(p);p.getX=i=>{assert.equal(cleaned,0,'canonical data read before disposal');reads++;return get(i);};
+  collect(mesh);return ()=>{cleaned++;geometry.dispose();};
+ });
+ const steps=filterAlphaSourceSteps(source,root);let step;
+ while(!(step=steps.next()).done){if(reads && stop!=='complete')break;}
+ if(stop==='return')steps.return();if(stop==='throw')assert.throws(()=>steps.throw(Error('injected')),/injected/);
+ assert(reads>0);assert.equal(cleaned,1,'canonical cleanup on '+stop);
+}
+{
+ const {disposeObject}=await import(file('static/twin/twin_library.js'));
+ const out=buildTwin(structuredClone(input.plan),kit,'low',{viewing:true});await out.ready;
+ let cancelled=0;out.buildings.values().next().value.model.pendingFireplaceModels.set('invented',{cancel:()=>cancelled++});
+ disposeObject(out.root);assert.equal(cancelled,1,'finished building cancels fireplace work');
+}
+{
+ const root=new THREE.Group();let revision=0,changes=0;
+ registerBakeSource(root,()=>{const mesh=new THREE.Mesh(new THREE.BoxGeometry(1+revision,1,1),new THREE.MeshStandardMaterial());mesh.userData.merged=true;return new THREE.Group().add(mesh);},{signature:()=>revision});
+ const job=await atlasJobAsync(root,input.plan,{}, {pause:async name=>{if(name==='copy-mesh'){revision++;changes++;}}});
+ assert.equal(changes,2);releaseBakeSource(root);assert.deepEqual(job,atlasJob(root,input.plan,{}));releaseBakeSource(root);
+}
+
+{
+ const root=new THREE.Group(),controller=new AbortController();let unblock;
+ const gate=new Promise((_,reject)=>unblock=()=>reject(Error('Atlas cancelled.')));
+ registerBakeSource(root,()=>new THREE.Group());
+ const a=bakeSourceAsync(root,{signal:controller.signal,pause:()=>gate});
+ const b=bakeSourceAsync(root);const rejected=assert.rejects(a,/Atlas cancelled/);
+ controller.abort();unblock();await rejected;await b;releaseBakeSource(root);
 }
 // Cache validity is provider/extras identity; pending validity is physical input.
 

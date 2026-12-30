@@ -483,20 +483,20 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         lateOpeningTimer = setTimeout(installLateOpenings, 100);
       return;
     }
-    const [id, model] = lateOpenings.entries().next().value || [];
-    if (!model) return;
-    const building = plan.buildings.find(b => b.id === id);
-    for (const pending of model.pendingOpenings.values())
-      if (!building?.openings?.some(o => o.id === pending.id && o.model === pending.asset)) pending.cancel();
-    const wanted = twin?.buildings.get(id)?.model === model && !model.root.userData.disposed &&
-      [...model.pendingOpenings.values()].some(p => p.arrived);
-    const stillLoading = [...model.pendingOpenings.values()].some(p =>
-      !p.arrived && !p.failed && !p.cancelled && !p.controller?.signal.aborted && !p.recordWatching);
-    const remaining = 20000 - (Date.now() - (lateOpeningFirstArrival.get(model) ?? Date.now()));
-    if (wanted && !editor && stillLoading && remaining > 0) {
-      lateOpeningTimer = setTimeout(installLateOpenings, Math.min(200, remaining));
-      return;
+    let selected, wait=200;
+    for(const [id,model] of lateOpenings){
+      const building=plan.buildings.find(b=>b.id===id);
+      for(const pending of model.pendingOpenings.values())
+        if(!building?.openings?.some(o=>o.id===pending.id && o.model===pending.asset))pending.cancel();
+      const wanted=twin?.buildings.get(id)?.model===model && !model.root.userData.disposed &&
+        [...model.pendingOpenings.values()].some(p=>p.arrived);
+      const loading=[...model.pendingOpenings.values()].some(p=>!p.arrived && !p.failed && !p.cancelled && !p.controller?.signal.aborted && !p.recordWatching);
+      const remaining=20000-(Date.now()-(lateOpeningFirstArrival.get(model)??Date.now()));
+      if(!wanted || editor || !loading || remaining<=0){selected={id,model,wanted};break;}
+      wait=Math.min(wait,remaining);
     }
+    if(!selected){if(lateOpenings.size)lateOpeningTimer=setTimeout(installLateOpenings,wait);return;}
+    const {id,model,wanted}=selected;
     lateOpenings.delete(id);
     if (!wanted) lateOpeningFirstArrival.delete(model);
     if (wanted) {

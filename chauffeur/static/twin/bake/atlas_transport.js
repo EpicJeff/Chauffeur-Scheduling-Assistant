@@ -4,7 +4,7 @@ import { packBanks, fingerprint, atlasMesh, heightfieldExtent, prepareReceivers,
 import { authoredGeometry, plantRevisions } from './geometry_key.js';
 import { plantSpeciesMap } from '../plant_species.js';
 import { plantMixMap } from '../plant_mixes.js';
-import { bakeSource, bakeSourceAsync, bakeSourceGuard, bakeReceiverRoots } from './source.js';
+import { bakeSource, bakeSourceAsync, bakeSourceGuard, evictBakeSource, bakeReceiverRoots } from './source.js';
 import { bindReceivers } from './bindings.js';
 import { ATLAS_VERSION, ATLAS_WORKER_VERSION, chimneyFeetStamp } from './atlas_versions.js';
 import { atlasParts, receiverPart } from './atlas_parts.js';
@@ -41,13 +41,15 @@ export function atlasJob(root,plan,layout) {
 export async function atlasJobAsync(root,plan,layout,{signal,pause=loadingPause({signal,maxSlice:1000})}={}) {
   const check=()=>{if(signal?.aborted || root.userData.disposed)throw new Error('Atlas cancelled.');};
   for(let attempt=0;attempt<2;attempt++) {
-    check();const valid=bakeSourceGuard(root);
+    check();
     const source=await bakeSourceAsync(root,{signal,pause});
+    const valid=bakeSourceGuard(root,source);
     const steps=atlasJobSteps(root,plan,layout,source);
     try {
       let step;
       while(!(step=steps.next()).done){check();valid.check();if(!pause.due || pause.due())await pause(step.value);check();valid.check();}
       check();if(valid())return step.value;
+      evictBakeSource(root,source);
     } catch(error) {check();valid.check();throw error;}
     finally {steps.return();}
   }

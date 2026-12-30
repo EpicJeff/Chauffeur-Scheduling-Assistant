@@ -84,8 +84,9 @@ function* collectAlphaSourceSteps(root, domains, authoredClasses=null) {
     if(canonical){
       const d=domain(node);
       if(domains.has(d)){
-        const meshes=[];canonical(mesh=>meshes.push(mesh));
-        for(const mesh of meshes)yield* collect(mesh,d);
+        const meshes=[],dispose=canonical(mesh=>meshes.push(mesh));
+        try{for(const mesh of meshes)yield* collect(mesh,d);}
+        finally{dispose?.();}
       }
     }else if(staticMesh(node)&&!canonicalRuns.has(node.parent))yield* collect(node,domain(node));
     yield 'alpha-collect-mesh';
