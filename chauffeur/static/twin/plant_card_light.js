@@ -414,8 +414,7 @@ function patchLiveCardLight(shader, woods) {
 #undef RE_IndirectSpecular`)
         .replace('void main() {', `
 float woodSnowAmount = 0.0;
-float woodSnowNoise = 0.5;
-float woodSnowFade = 0.0;
+${woods ? 'float woodSnowNoise = 0.5;\nfloat woodSnowFade = 0.0;' : ''}
 ${PLANT_CARD_SNOW_GLSL}
 // r187 expects a view-space normal. IBL already includes PI and intensity;
 // divide the combined irradiance once, just as the diffuse BRDF does.
@@ -474,7 +473,7 @@ IncidentLight directLight;`);
     shader.fragmentShader = replace(shader.fragmentShader, 'vec3 bpHalf = normalize(bpSunDir + bpToCam);',
         'vec3 bpHalf = bpSunDir + bpToCam;\n  bpHalf *= inversesqrt(max(dot(bpHalf, bpHalf), 0.000001));');
     shader.fragmentShader = replace(shader.fragmentShader, '  vec3 outgoingLight = diffuseColor.rgb *',
-        `  if (woodSnowAmount > 0.0) {
+        woods ? `  if (woodSnowAmount > 0.0) {
     vec3 woodSnowLeaf = diffuseColor.rgb;
     diffuseColor.rgb = plantCardSnow(woodSnowLeaf, woodSnowAmount, bpNormal, bpOpen, woodSnowNoise);
     // Flecks smaller than a pixel would shimmer: fade to their average cover, taken
@@ -485,12 +484,16 @@ ${PLANT_CARD_SNOW_AVERAGE_GLSL}
       diffuseColor.rgb = mix(diffuseColor.rgb, woodSnowFar * .125, woodSnowFade);
     }
   }
+  vec3 outgoingLight = diffuseColor.rgb *` : `  if (woodSnowAmount > 0.0) {
+    float snowAmount = woodSnowAmount;
+${PLANT_CLUSTER_SNOW_GLSL}
+  }
   vec3 outgoingLight = diffuseColor.rgb *`);
     shader.fragmentShader = replace(shader.fragmentShader, ' + bpSheen;',
         ' + bpSheen + reflectedLight.directDiffuse + reflectedLight.directSpecular + totalEmissiveRadiance;');
     shader.vertexShader=String(shader.vertexShader);shader.fragmentShader=String(shader.fragmentShader);
 }
 
-// Both variants use the same live sun, fill, lamps, sheen and cluster snow.
+// Both variants use the same live sun, fill, lamps and sheen. Only the woods use noise snow.
 export function patchWoodCardLight(shader) { patchLiveCardLight(shader, true); }
 export function patchLivePlantCardLight(shader) { patchLiveCardLight(shader, false); }

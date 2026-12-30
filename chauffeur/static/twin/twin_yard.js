@@ -299,6 +299,8 @@ export function releaseCardBakeMaterials(renderer) {
   if (!pool) return;
   cardBakePools.delete(renderer);
   pool.disposed = true;
+  pool.scratch?.dispose();
+  pool.scratch = null;
   for (const list of pool.materials.values()) {
     for (const m of list) {
       m.map = m.normalMap = m.alphaMap = null;
@@ -906,35 +908,72 @@ export async function bakePreset(preset, seed, renderer, options, season, { seas
         if (!draw()) return null;
         if (pool.disposed) throw new Error('Card bake renderer disposed');
         let workMs = 0, segStart = performance.now();
-        const originalMaterials = captureSurface ? new Map() : null;
-        if (captureSurface) {
-          tree.traverse(o => { if (o.isMesh && o.material) originalMaterials.set(o, o.material); });
-        }
+        const originalMaterials = new Map();
+        tree.traverse(o => { if (o.isMesh && o.material) originalMaterials.set(o, o.material); });
         const leafSetForBake = captureSurface ? new Set(allLeafMeshes) : null;
         const usedRetained = bindCardBakeMaterials(tree, pool, { bakedLeaves: captureSurface && !ordinaryLeafColour, leafSet: leafSetForBake });
         const maxSamples = Number.isFinite(renderer.capabilities?.maxSamples) ? renderer.capabilities.maxSamples : samples;
         const msaa = renderer.capabilities?.isWebGL2 ? Math.max(0, Math.min(samples, maxSamples)) : 0;
         let target = null, targetOwned = false;
         let surfTarget = null, surfOwned = false;
+        // The view keeps drawing during a compile wait and may resize or change its
+        // clipping, so what is put back is always the state it last had itself.
+        let callerState = saveBakeState(renderer), waitedMs = 0;
+        const cancelled = new Error('Card bake cancelled');
+        // Compilation starts with the exact pass bindings/target. Restore the caller's
+        // state and detach the source while its promise waits for the GPU driver.
+        const warm = (materials, passTarget, passCamera) => {
+          if (!compileAsync || materials.every(m => pool.warmed.has(m))) return;
+          const bindings = new Map();
+          let compiled;
+          try { applyBakeState(renderer, passTarget); compiled = compileAsync(scene, passCamera); }
+          finally {
+            restoreBakeState(renderer, callerState);
+            scene.remove(tree);
+            for (const [mesh, original] of originalMaterials) { bindings.set(mesh, mesh.material); mesh.material = original; }
+          }
+          workMs += performance.now() - segStart;
+          const waitStart = performance.now();
+          return (async () => {
+            try { await compiled; }
+            finally {
+              segStart = performance.now();
+              scene.add(tree);
+              for (const [mesh, material] of bindings) mesh.material = material;
+              // Every pass applies the bake state itself before it draws.
+              // Also when the pool was released: the renderer can outlive it.
+              callerState = saveBakeState(renderer);
+              waitedMs += segStart - waitStart;
+            }
+            if (pool.disposed) throw new Error('Card bake renderer disposed');
+            if (!draw()) throw cancelled;
+            for (const m of materials) pool.warmed.add(m);
+          })();
+        };
+        const picture = () => {
+          const result = new THREE.WebGLRenderTarget(textureWidth, CARD_HEIGHT, {
+            samples: 0, depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter,
+          });
+          result.texture.colorSpace = THREE.LinearSRGBColorSpace;
+          try {
+            // r187 resolves at the end of render(). Its public copy uses
+            // copyTexSubImage2D at level zero, then generates destination mipmaps:
+            // no shader, sampling, colour conversion, alpha operation or Y flip.
+            renderer.initRenderTarget(result);
+            renderer.copyTextureToTexture(pool.scratch.texture, result.texture);
+            renderer.setRenderTarget(null);
+            return result;
+          } catch (error) { result.dispose(); throw error; }
+        };
         scene.add(tree);
         try {
-          target = new THREE.WebGLRenderTarget(textureWidth, CARD_HEIGHT, { samples: msaa, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
-          target.texture.colorSpace = THREE.LinearSRGBColorSpace;
-          if (compileAsync && usedRetained.some(m => !pool.warmed.has(m))) {
-            const saved = saveBakeState(renderer);
-            let compiled;
-            try { applyBakeState(renderer, target); compiled = compileAsync(scene, camera); }
-            finally { restoreBakeState(renderer, saved); }
-            workMs += performance.now() - segStart;
-            await compiled;
-            segStart = performance.now();
-            if (pool.disposed) throw new Error('Card bake renderer disposed');
-            for (const m of usedRetained) pool.warmed.add(m);
-          }
+          const scratch = pool.scratch = new THREE.WebGLRenderTarget(textureWidth, CARD_HEIGHT, { samples: msaa, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+          scratch.texture.colorSpace = THREE.LinearSRGBColorSpace;
+          const colourWarm = warm(usedRetained, scratch, camera);
+          if (colourWarm) await colourWarm;
           if (!draw()) return null;
-          const saved = saveBakeState(renderer);
           try {
-            applyBakeState(renderer, target);
+            applyBakeState(renderer, scratch);
             renderer.clear();
             if (cardAtlas) {
               // Draw both views before Three resolves MSAA or generates mipmaps.
@@ -959,17 +998,18 @@ export async function bakePreset(preset, seed, renderer, options, season, { seas
               catch (error) {
                 if (!bareStarted) throw error;
                 cardAtlas = 1;
-                target.viewport.copy(camera.viewport);
-                renderer.setRenderTarget(target);
+                scratch.viewport.copy(camera.viewport);
+                renderer.setRenderTarget(scratch);
                 renderer.clear();
                 renderer.render(scene, camera);
               }
             } else renderer.render(scene, camera);
+            target = picture();
 
             if (captureSurface) {
               try {
                 // Directional depth maps (top, front-left-up, front-right-up) + surface atlas (normal XY + openness).
-                const surfStart = performance.now();
+                const surfStart = performance.now(), waitedBefore = waitedMs;
                 const depthTargets = ensureSurfaceDepthTargets(pool);
                 const treeSphere = bounds.getBoundingSphere(new THREE.Sphere());
                 const occRadius = Math.max(0.1, treeSphere.radius * 1.15);
@@ -999,6 +1039,8 @@ export async function bakePreset(preset, seed, renderer, options, season, { seas
                   occCam.layers.enable(1);
                   occCam.updateMatrixWorld(true);
                   occMats[k].multiplyMatrices(occCam.projectionMatrix, occCam.matrixWorldInverse);
+                  const depthWarm = warm(depthBound, depthTargets[k], occCam);
+                  if (depthWarm) await depthWarm;
                   applyBakeState(renderer, depthTargets[k]);
                   renderer.clear(true, true, false);
                   renderer.render(scene, occCam);
@@ -1028,11 +1070,10 @@ export async function bakePreset(preset, seed, renderer, options, season, { seas
                   };
                   mesh.material = Array.isArray(origMat) ? origMat.map(bindS) : bindS(origMat);
                 }
-                surfTarget = new THREE.WebGLRenderTarget(textureWidth, CARD_HEIGHT, {
-                  samples: msaa, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter,
-                });
-                surfTarget.texture.colorSpace = THREE.LinearSRGBColorSpace;
-                applyBakeState(renderer, surfTarget);
+                scratch.viewport.set(0, 0, textureWidth, CARD_HEIGHT);
+                const surfaceWarm = warm(surfaceBound, scratch, camera);
+                if (surfaceWarm) await surfaceWarm;
+                applyBakeState(renderer, scratch);
                 renderer.clear();
                 if (cardAtlas) {
                   const surfBare = camera.clone();
@@ -1055,14 +1096,16 @@ export async function bakePreset(preset, seed, renderer, options, season, { seas
                   sharedSurfaceUniforms.uUseDepthOcc.value = 1.0;
                   renderer.render(scene, camera);
                 }
+                surfTarget = picture();
                 for (const dm of depthBound) { dm.uniforms.uMap.value = null; dm.uniforms.uAlphaMap.value = null; }
                 for (const sm of surfaceBound) {
                   sm.uniforms.uMap.value = null; sm.uniforms.uAlphaMap.value = null;
                   sm.uniforms.uOccDepth0.value = sm.uniforms.uOccDepth1.value = sm.uniforms.uOccDepth2.value = null;
                 }
-                surfaceBakeMs = performance.now() - surfStart;
+                surfaceBakeMs = performance.now() - surfStart - (waitedMs - waitedBefore);
                 if (ordinaryLeafColour && readSurface) readSurface(surfTarget);
               } catch (error) {
+                if (error === cancelled || pool.disposed) throw error;
                 // Live cards can keep their already rendered ordinary colour.
                 // Baked and woods retain the existing all-or-fail contract.
                 if (!ordinaryLeafColour) throw error;
@@ -1084,7 +1127,7 @@ export async function bakePreset(preset, seed, renderer, options, season, { seas
               }
             }
           }
-          finally { restoreBakeState(renderer, saved); }
+          finally { restoreBakeState(renderer, callerState); }
           if (surfTarget && readSurface && !ordinaryLeafColour) readSurface(surfTarget);
           for (const m of usedRetained) pool.warmed.add(m);
           let targetDisposed = false;
@@ -1107,6 +1150,9 @@ export async function bakePreset(preset, seed, renderer, options, season, { seas
           }
           workMs += performance.now() - segStart;
           return workMs;
+        } catch (error) {
+          if (error === cancelled) return null;
+          throw error;
         } finally {
           scene.remove(tree);
           for (const mesh of leafMeshes) { mesh.layers.set(0); mesh.onBeforeRender = THREE.Object3D.prototype.onBeforeRender; }
@@ -1115,6 +1161,10 @@ export async function bakePreset(preset, seed, renderer, options, season, { seas
           for (const m of usedRetained) { m.map = m.normalMap = m.alphaMap = null; }
           if (target && !targetOwned) target.dispose();
           if (surfTarget && !surfOwned) surfTarget.dispose();
+          // One scratch serves both pictures. Release after every bake, including
+          // failures, so an idle queue never retains MSAA/depth renderbuffers.
+          pool.scratch?.dispose();
+          pool.scratch = null;
         }
       };
       cpuMs += performance.now() - cpuStart;
@@ -1351,7 +1401,7 @@ const padStairLifts = (plan, pad) => (pad.edges || [])
 export const YARD_PARTS = ['terrain', 'plants', 'fences', 'hardscape', 'pool', 'fire_pits', 'fireplaces', 'retaining_walls', 'furniture', 'grass'];
 
 export function yardPartKeys(plan, kit, tier, { viewing = false, stage = defaultStage(plan), bakeSource = false, modelSource = false, hostFaces = null, modelTier = tier, looks = null, glowPartsByHost = hostedGlowPartsByHost(plan), bakedPlantCards = false, livePlantCards = false, bakedHouse = false } = {}) {
-  const cardKind = plantCardKind(tier, {bakedPlantCards, livePlantCards});
+  const cardKind = plantCardKind(tier, {bakedPlantCards, livePlantCards, bakeSource, modelSource});
   const site = plan.site || {};
   // groundAt and slab subdivision read ordered pads, not their wall finishes.
   const grade = (site.terraces || []).map(p => [p.polygon, p.height, p.blend, (p.edges || []).map(e => e.edge),
@@ -1461,8 +1511,8 @@ const neutralHandoffs = new WeakMap();
 const bedCardReads = new WeakMap();
 // The requested kind also identifies a failed live surface capture: a plain-looking
 // fallback stays in its live request slot, without rebaking or impersonating Baked.
-export const plantCardKind = (tier, {bakedPlantCards = false, livePlantCards = false} = {}) =>
-  bakedPlantCards ? 'baked' : tier === 'low' && livePlantCards ? 'live' : 'plain';
+export const plantCardKind = (tier, {bakedPlantCards = false, livePlantCards = false, bakeSource = false, modelSource = false} = {}) =>
+  bakeSource || modelSource ? 'plain' : bakedPlantCards ? 'baked' : livePlantCards ? 'live' : 'plain';
 export const plantCardKey = (look, seed, kind = 'plain') => 'plant_card:' + JSON.stringify([look.key, seed,
   ...(look.seasonKind === plantSeason(look.preset, undefined, look.season) ? [] : [look.seasonKind]),
   ...(kind === 'baked' ? ['baked-surface'] : kind === 'live' ? ['live-surface'] : [])]);
@@ -1531,7 +1581,7 @@ function waitWith(group, waits, onDispose = () => {}) {
 
 async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, materials = null, timing = null, previous = null, stage = defaultStage(plan), skyCover = createSkyCover(plan), bakeSource = false, modelSource = false, modelTier = tier, hostFaces = null, looks = null, seatingRefs = null, notify = () => {}, renderer = null, compileAsync = null, canPrebake = () => true, drawPlantCards = () => true, bakedPlantCards = false, livePlantCards = false, bakedHouse = false, onFireplaceModelLoaded = () => {} } = {}) {
   livePlantCards = livePlantCards && !!renderer; // The surface picture needs the main renderer.
-  const cardKind = plantCardKind(tier, {bakedPlantCards, livePlantCards});
+  const cardKind = plantCardKind(tier, {bakedPlantCards, livePlantCards, bakeSource, modelSource});
   const cardTag = cardKind === 'baked' ? ':baked' : cardKind === 'live' ? ':live' : '';
   const lookSet = modelTier === 'low' ? viewerLooks(looks, kit, tier, {viewing,bakeSource,modelSource,hostFaces}) : null;
   const glowPartsByHost = hostedGlowPartsByHost(plan);
@@ -1562,7 +1612,7 @@ async function buildYardParts(plan, kit, tier, lamps, waits, { viewing = false, 
   Object.defineProperty(root.userData, 'overdueModels', { value: overdue });
   const bakedGround = bakedHouse && viewing && !bakeSource && !modelSource;
   const groundStage = bakedGround ? bakeStage(plan, stage) : stage;
-  const keyOptions = {viewing, stage, bakeSource, glowPartsByHost, looks:lookSet, bakedPlantCards, livePlantCards, bakedHouse};
+  const keyOptions = {viewing, stage, bakeSource, modelSource, glowPartsByHost, looks:lookSet, bakedPlantCards, livePlantCards, bakedHouse};
   const keys = yardPartKeys(plan, kit, tier, keyOptions), reused = new Map();
   const plantPlacements = [];
   let grassCommit = null, pendingJointMesh = null, lampSeats = null;

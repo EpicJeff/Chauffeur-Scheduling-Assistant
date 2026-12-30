@@ -85,7 +85,7 @@ assert.equal(h.saves.at(-1).state,'finished');assert.match(h.text.textContent,/F
 for(const s of h.saves.at(-1).stages){assert.ok(s.frames>=5);assert.ok(s.measure_ms>=5000);assert.equal(s.mean_ms,1000);assert.equal(s.script_ms,7);assert.equal(s.gpu_ms,null);assert.equal(s.memory,null);assert.ok(s.live_updates>0);assert.equal(s.live_update_ms,3);assert.ok(s.work.reflections.steps>0);}
 assert.equal(h.saves.filter(s=>s.stages.at(-1)?.state==='started').length,12);
 console.log('PASS stage order, measurements, counters and success restore');
-for(const plantCards of ['plain','live','baked']){
+for(const plantCards of ['plain','live-pending','live','baked']){
  const probe=harness({tier:'low',plantCards});await probe.tick();
  assert.equal(probe.saves.at(-1).plant_cards,plantCards);await probe.test.stop();
 }
@@ -94,8 +94,8 @@ await changing.tick();assert.equal(changing.saves.at(-1).plant_cards,'live');
 actualCards='plain';await changing.test.stop();assert.equal(changing.saves.at(-1).plant_cards,'plain');
 actualCards='live';
 let kind='live';const sticky=harness({tier:'low',plantCards:()=>kind});await sticky.tick();kind='plain';
-for(let i=0;i<20;i++)await sticky.tick();kind='live';await finish(sticky);assert.equal(sticky.saves.at(-1).plant_cards,'plain');
-console.log('PASS plant card kind saved on the run, late fallback and sticky plain');
+for(let i=0;i<20;i++)await sticky.tick();kind='live-pending';await finish(sticky);assert.equal(sticky.saves.at(-1).plant_cards,'live-pending');
+console.log('PASS plant card kind saved at save time, including pending and late fallback');
 for(const enabled of [false,true])for(const showing of [false,true]){
  const neighbourhood={enabled,showing};h=harness({neighbourhood});await h.tick();
  assert.equal(h.saves.at(-1).neighbourhood_enabled,enabled);assert.equal(h.saves.at(-1).neighbourhood_showing,showing);
@@ -237,7 +237,7 @@ globalThis.fetch = async (path, init) => {
 const tested = await mount({viewer:true, tier:'low', bake:false});
 assert(tested.panelTest);assert(panelLoaded());
 for(let j=0;j<30;j++)await Promise.resolve();
-assert.equal(saved.at(-1).plant_cards,'live');
+assert.equal(saved.at(-1).plant_cards,'live-pending','fixture has no planted trees');
 // A card that falls back after the test was mounted must reach the saved run.
 Object.defineProperty(tested,'plantCards',{configurable:true,get:()=>'plain'});
 assert.equal(saved.at(-1).neighbourhood_enabled,tested.neighbourhoodEnabled);
