@@ -77,7 +77,9 @@ def _fields(value, allowed):
 def validate(body):
     _fields(body, {'id', 'tier', 'gpu', 'state', 'stage', 'start_reason', 'load_ms',
                    'lighting_state', 'lighting_details', 'stages', 'failure_code',
-                   'neighbourhood_enabled', 'neighbourhood_showing', 'street_settled'})
+                   'neighbourhood_enabled', 'neighbourhood_showing', 'street_settled', 'plant_cards'})
+    if 'plant_cards' in body and body['plant_cards'] not in ('plain', 'live', 'baked'):
+        raise ValueError('Invalid plant card kind.')
     for key in ('neighbourhood_enabled', 'neighbourhood_showing', 'street_settled'):
         if key in body and type(body[key]) is not bool:
             raise ValueError('Invalid neighbourhood flag.')

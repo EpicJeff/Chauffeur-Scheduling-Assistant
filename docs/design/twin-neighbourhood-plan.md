@@ -365,3 +365,16 @@ Owner, 2026-12-29: woods trees look satiny and flat and stand out from trees pla
 - Trees deep in a stand lose sun low on the crown, from the distance to the wood's edge.
 - Limits: 1 draw, 8 of 16 texture units, 16 vertex attributes, no work per frame.
 - Manager: before and after beside the same preset placed in the yard (default view, yard, street, wood edge, sun in front and behind, four seasons and snow; High, Low, Baked), near model brightness set again, frame time, then the owner sees the pictures before landing. Lands as piece "Woods trees match the yard".
+
+### Task 69: yard trees on Low: leaf shading and right snow (Codex, then manager)
+Owner, 2026-12-29: "yes, next". On Low a planted tree is two crossed pictures with one up-facing normal, so it shades flat and snow turns the whole tree white. Give the yard's own cards the shading the woods got in task 68.
+
+- **Scope:** plain Low only: placed trees and shrubs, bed plants, the viewer and the editor. Medium, High and Max keep their far cards; Baked keeps its pictures, cache keys, shader text and program keys.
+- **Surface picture:** the bake that makes a Low card also captures the leaf normal and openness (`captureSurface`), 512 x 512 with mips for a deciduous look, 256 x 512 for an evergreen: about 1.4 and 0.7 MB. No shadow caster. The colour picture stays as it is today (the ordinary leaf bake, not Baked's), as in the woods.
+- **Keys:** a card is one of three kinds: plain, live (Low) or baked. Kind goes in every cache key and in the rule that drops cards of the wrong kind, so changing quality never shows one kind in place of another.
+- **Shader:** `patchWoodCardLight` splits into the shared live-light part and the woods-only part (tile lookup, stand shade). The woods program text must not change. Yard cards use the shared part with their own atlas lookup and no stand shade. The snow block in `weather_surface.js` serves both. Bound through `seasons.js` like every other card patch, one constant patch and one stable uniform per picture.
+- **Limits:** 16 vertex attributes, 15 varying rows, one more texture unit than today's Low card, same draws, no work per frame.
+- **Fallback:** no surface picture (no renderer, or its bake failed) means today's plain card, never a failed yard.
+- **Weak chips:** the wall panel class keeps today's cards until the owner's panel has been measured. The address `plantlight=1` or `plantlight=0` forces either way; the panel test saves which one ran. So both sides are measured on one release, with the same scene. Turning it on for the panel is a one-line follow-up.
+- **First commit** also fixes the two tests named in the ledger (nested capture wait, varying census comma lists).
+- Manager: before and after on Low (default view, yard, street, one tree close up; four seasons, snow, rain, night), bake time and memory per look, flicker in a slow orbit in snow, frame time on the desktop, the switch between Low, High and Baked. Owner sees the pictures before it lands. Lands as piece "Yard trees on Low".
