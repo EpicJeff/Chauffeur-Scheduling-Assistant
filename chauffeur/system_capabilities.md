@@ -1,6 +1,14 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1266 (2026-12-30).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1267 (2026-12-30).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1267 (2026-12-30, node tests of the bird paths, poses, weather and mounting, and the neighbourhood view gates; manager look in Chrome on the demo street on High and Low; NOT device-verified): birds over the neighbourhood.**
+
+- **A small flock.** With the neighbourhood on, crows circle above the woods and others sit on neighbour roofs and treetops, now and then flying a loop to another perch. 14 on High and Max, 10 on Medium, 6 on Low and Baked, half as many in winter. Real size, and never over your own lot. The same house always gets the same birds.
+- **They mind the weather.** They fly off when rain, snow, hail or thunder starts and are gone in about 14 seconds. They come back one at a time after it has been dry for a minute. They leave at dusk and are out again by day.
+- **Calm mode.** With reduced motion set on the device, only the perched birds show, and they stay still.
+- **Limits.** Shown in the viewer, not in the editor. No shadows, no sound and no setting of their own; turning the neighbourhood off hides them. One draw and 60 triangles a bird.
+- **Street ground.** A saved change of grass type now recolours the street ground straight away, also in a view that did not preview it.
 
 **v2.499.1266 (2026-12-30, node tests in the neighbourhood view, geometry, weather, season and grass gates, the baked viewer test; manager look in Chrome on Baked and High in sun, rain and snow, and a street rebuild in snow; NOT device-verified): the street ground matches the yard's lawn where they meet.**
 
