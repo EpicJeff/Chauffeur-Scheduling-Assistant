@@ -647,8 +647,8 @@ export function installWeatherSurface(scene) {
     if (data.waterSurface || data.litWater) return 'water';
     // Shallow roofs can pass the puddle face test. Their role excludes them.
     if (material.name === 'roof' || data.materialRole === 'roof') return 'roof';
-    // Neighbourhood terrain borrows lawn dormancy but keeps solid weather.
-    if (object.userData.neighbourhood) return 'solid';
+    // Only neighbourhood terrain borrows lawn weather as well as dormancy.
+    for(let node=object;node;node=node.parent)if(node.userData.neighbourhood)return data.seasonLawn?'lawn':'solid';
     return data.seasonLawn || data.materialRole === 'lawn' || material.name === 'lawn' ? 'lawn' : 'solid';
   }
   function exposureFor(material, object) {
