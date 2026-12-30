@@ -46,7 +46,8 @@ def _lighting_details(value):
         if any(type(count) is not int or not 1 <= count <= 2**53-1
                for count in value['changed'].values()):
             raise ValueError('Invalid lighting change count.')
-    if value.get('reason') is not None and value['reason'] not in LIGHTING_REASONS:
+    if 'reason' in value and (not _utf8(value['reason']) or not 1 <= len(value['reason']) <= 160
+                              or any(ord(c) < 32 or ord(c) == 127 for c in value['reason'])):
         raise ValueError('Invalid lighting reason.')
     for key in ('pieces', 'totalPieces', 'vertices', 'totalVertices'):
         if key in value and (type(value[key]) is not int or not 0 <= value[key] <= 2**53-1):
@@ -74,9 +75,22 @@ def _fields(value, allowed):
         raise ValueError('Unknown panel test fields.')
 
 
+def _resources(row):
+    if row.get('memory') is not None:
+        _fields(row['memory'], {'usedJSHeapSize', 'totalJSHeapSize', 'jsHeapSizeLimit'})
+        for value in row['memory'].values():
+            _number(value)
+    if row.get('work') is not None:
+        _fields(row['work'], WORK)
+        for group, values in row['work'].items():
+            if values is not None:
+                _fields(values, WORK[group])
+                for value in values.values():
+                    _number(value)
+
 def validate(body):
     _fields(body, {'id', 'tier', 'gpu', 'state', 'stage', 'start_reason', 'load_ms',
-                   'lighting_state', 'lighting_details', 'stages', 'failure_code',
+                   'lighting_state', 'lighting_details', 'stages', 'loading', 'failure_code',
                    'neighbourhood_enabled', 'neighbourhood_showing', 'street_settled', 'plant_cards'})
     if 'plant_cards' in body and body['plant_cards'] not in ('plain', 'live', 'baked'):
         raise ValueError('Invalid plant card kind.')
@@ -124,17 +138,28 @@ def validate(body):
                 raise ValueError('Invalid stage flag.')
         if row.get('skip_reason') not in (None, 'no-room', 'no-baked-lamp'):
             raise ValueError('Invalid skip reason.')
-        if row.get('memory') is not None:
-            _fields(row['memory'], {'usedJSHeapSize', 'totalJSHeapSize', 'jsHeapSizeLimit'})
-            for value in row['memory'].values():
-                _number(value)
-        if row.get('work') is not None:
-            _fields(row['work'], WORK)
-            for group, values in row['work'].items():
-                if values is not None:
-                    _fields(values, WORK[group])
-                    for value in values.values():
-                        _number(value)
+        _resources(row)
+    loading = body.get('loading', [])
+    if not isinstance(loading, list) or len(loading) > 24:
+        raise ValueError('At most 24 loading rows are allowed.')
+    for row in loading:
+        _fields(row, {'at_ms', 'frames', 'median_ms', 'worst_ms', 'script_ms',
+                      'draws', 'triangles', 'memory', 'lighting_state', 'work', 'waiting_for'})
+        if 'at_ms' not in row:
+            raise ValueError('Loading timestamp required.')
+        for key in ('at_ms', 'frames', 'median_ms', 'worst_ms', 'script_ms', 'draws', 'triangles'):
+            if key in row:
+                _number(row[key])
+        if row.get('lighting_state') is not None and row['lighting_state'] not in LIGHTING:
+            raise ValueError('Invalid loading lighting state.')
+        waits = row.get('waiting_for', [])
+        codes = {'house', 'first-picture', 'compiling', 'rebuild', 'plants', 'yard',
+                 'house-settling', 'exposure', 'baked-light', 'handover', 'live-lighting', 'lighting', 'street'}
+        if (not isinstance(waits, list) or len(waits) > 13
+                or any(not isinstance(code, str) or code not in codes for code in waits)
+                or len(set(waits)) != len(waits)):
+            raise ValueError('Invalid loading wait codes.')
+        _resources(row)
     return deepcopy(body)
 
 

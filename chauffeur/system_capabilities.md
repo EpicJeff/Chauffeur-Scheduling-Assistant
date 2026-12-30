@@ -1,6 +1,12 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1262 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1263 (2026-12-30).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1263 (2026-12-30, node, mounted viewer and API tests; NOT device-verified): the panel test no longer loses a run, and records the load.**
+
+- A lighting reason in plain words (Low, when its lamp light cannot be read) was refused by the server together with the whole run. It is now accepted up to 160 printable characters. If the server still refuses a save, the test sends it once more without the lighting details and the loading rows.
+- While the house loads, the test saves a row about every 30 seconds: page memory, frame times, script time, draws, triangles, lighting work and what it still waits for. At most 24 rows: the first 4 and the newest 20. A graphics crash while loading adds a last row. The rows use no graphics queries.
+- The notice on the screen names what it waits for. `lightingWaits()` on the view gives those codes; `lightingSettled()` is true when the list is empty, by the same rules as before.
 
 **v2.499.1262 (2026-12-29, node tests in the yard card, woods, plant, season, weather and panel test gates; manager look in Chrome on the demo yard on Low in four seasons, snow, rain and night, old beside new; NOT device-verified): on Low, planted trees, shrubs and bed plants have leaf shading and hold snow on their leaf clusters.**
 

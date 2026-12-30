@@ -61,14 +61,46 @@ export function createGpuTimer(gl) {
 
 export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, lightingState, stats, enter, save, liveUpdates = () => ({count:0, ms:0}),
   plantCards = tier === 'baked' ? 'baked' : 'plain',
-  neighbourhood = () => ({enabled:false, showing:false}), streetSettled = () => true,
+  lightingWaits = () => [], neighbourhood = () => ({enabled:false, showing:false}), streetSettled = () => true,
   now = () => performance.now(), memory = heap, gpuTimer = () => null,
   setTimer = setTimeout, clearTimer = clearTimeout, loadedAt = 0}) {
   const run = {id, tier, plant_cards:null, gpu: gpu || null, state:'waiting', stage:null, start_reason:null,
-    load_ms:null, lighting_state:null, stages:[]};
+    load_ms:null, lighting_state:null, loading:[], stages:[]};
   let done = false, busy = false, current = null, index = 0, deadline = null, waiting = null, serial = Promise.resolve();
   let saveFailed = false, saveWarning = false;
-  let bakedDropped = false;
+  let bakedDropped = false, loadingTimer = null, lastWaitText = -Infinity;
+  let loadLast = null, loadFrames = 0, loadIntervals = [], loadScript = [], loadStats = {}, loadBaseline = counters({});
+  const waitCodes = () => [...lightingWaits(), ...(!streetSettled() ? ['street'] : [])];
+  const waitWords = {'house':'house', 'first-picture':'first picture', 'compiling':'shaders',
+    'rebuild':'house rebuild', 'plants':'plants', 'yard':'yard', 'house-settling':'house settling',
+    'exposure':'exposure', 'baked-light':'baked light', 'handover':'lighting handover',
+    'live-lighting':'live lighting', 'lighting':'lighting', 'street':'street'};
+  function loadingRow() {
+    try {
+      const lighting = lightingState(), after = counters(loadStats);
+      const row = {at_ms:Math.max(0, now()-loadedAt), frames:loadFrames,
+        median_ms:median(loadIntervals), worst_ms:loadIntervals.length ? Math.max(...loadIntervals) : null,
+        script_ms:mean(loadScript), draws:loadStats.drawCalls ?? null, triangles:loadStats.triangles ?? null,
+        memory:memory(), lighting_state:typeof lighting === 'string' ? lighting : lighting.state,
+        work:difference(loadBaseline, after), waiting_for:waitCodes()};
+      run.loading.push(row);
+      if (run.loading.length > 24) run.loading.splice(4, run.loading.length-24);
+      loadFrames = 0; loadIntervals = []; loadScript = []; loadBaseline = after;
+    } catch { /* Diagnostics must never stop a run. */ }
+  }
+  function waitingText(value) {
+    if (now()-lastWaitText < 1000) return;
+    lastWaitText = now();
+    let codes = [];
+    try { codes = waitCodes(); } catch {}
+    write(value + '\nWaiting ' + Math.floor((now()-loadedAt)/60000) + ' min for: '
+      + (codes.map(code => waitWords[code] || code).join(', ') || 'house'));
+  }
+  function sampleLoading() {
+    if (done || run.state !== 'waiting') return;
+    loadingRow(); void persist();
+    loadingTimer = setTimer(sampleLoading, 30000);
+  }
   const bakedShown = lighting => {
     const state = typeof lighting === 'string' ? lighting : lighting.state;
     return (state === 'ready' || state === 'partial') && !lighting.fullLow && !lighting.lightCover;
@@ -87,6 +119,11 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
       ['reason','pieces','totalPieces','vertices','totalVertices','names','updating','tryingAgain','fullLow','lightCover','changed']
         .filter(key => lighting[key] !== undefined).map(key => [key, lighting[key]]));
     else delete target.lighting_details;
+    if (target.lighting_details) {
+      const reason = target.lighting_details.reason;
+      if (typeof reason === 'string' && reason.length) target.lighting_details.reason = [...reason].slice(0,160).join('');
+      else delete target.lighting_details.reason;
+    }
   }
   function checkBaked() {
     if (tier !== 'baked' || run.state !== 'running' || bakedShown(lightingState())) return;
@@ -104,7 +141,15 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     const data = JSON.parse(JSON.stringify(run));
     const attempt = async () => {
       for (let i = 0; i < 3; ++i) {
-        try { await save(data); saveFailed = false; return; } catch { /* Retry twice. */ }
+        try { await save(data); saveFailed = false; return; } catch (error) {
+          if ([400, 413, 422].includes(error?.status)) {
+            const reduced = Object.fromEntries(['id','tier','gpu','state','stage','start_reason','load_ms','failure_code','stages']
+              .filter(key => data[key] !== undefined).map(key => [key, data[key]]));
+            reduced.stages = data.stages.map(({lighting_details, ...row}) => row);
+            try { await save(reduced); saveFailed = false; return; } catch {}
+            break;
+          }
+        }
       }
       saveFailed = saveWarning = true;
     };
@@ -124,7 +169,8 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
   }
   async function fail(code = 'stage-error') {
     if (done) return;
-    done = true; busy = false; clearTimer(waiting);
+    if (run.state === 'waiting' && code === 'context-lost') loadingRow();
+    done = true; busy = false; clearTimer(waiting); clearTimer(loadingTimer);
     const c = current;
     try { restore(); } catch { /* Keep the original failure and try every undo. */ }
     run.state = code === 'context-lost' ? 'context-lost' : code === 'stopped' ? 'stopped' : 'failed';
@@ -208,17 +254,17 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     if (done || busy || run.state !== 'waiting') return;
     const at = now(), houseSettled = ready() && settled(), street = !!streetSettled(), isSettled = houseSettled && street;
     if (tier === 'baked' && !bakedShown(lightingState())) {
-      write('Panel test: waiting for Baked. The house is still showing Low.');
+      waitingText('Panel test: waiting for Baked. The house is still showing Low.');
       if (at-loadedAt < LOAD_LIMIT) return;
       run.load_ms = at-loadedAt;
       await fail('baked-not-shown');
       return;
     }
     if (!isSettled && at-loadedAt < LOAD_LIMIT) {
-      write(houseSettled ? 'Panel test: waiting for the street' : 'Panel test: waiting for the house, lighting and street');
+      waitingText(houseSettled ? 'Panel test: waiting for the street' : 'Panel test: waiting for the house, lighting and street');
       return;
     }
-    clearTimer(waiting);
+    clearTimer(waiting); clearTimer(loadingTimer); loadingRow();
     run.start_reason = isSettled ? 'settled' : 'timeout'; run.load_ms = at-loadedAt;
     run.street_settled = street;
     if (!isSettled) write('Panel test: load wait limit reached; starting with unfinished house, lighting or street.');
@@ -230,6 +276,8 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     ? 'Panel test: waiting for Baked. The house is still showing Low.'
     : 'Panel test: waiting for the house and lighting');
   waiting = setTimer(() => void checkLoad(), Math.max(0, LOAD_LIMIT-(now()-loadedAt)));
+  try { loadBaseline = counters(stats()); } catch {}
+  loadingTimer = setTimer(sampleLoading, 30000);
   void persist();
   return {
     get done() { return done; },
@@ -245,6 +293,14 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     beforeDraw() { try { if (!done && !busy) { current?.stage.beforeDraw?.(); Object.assign(current?.row || {}, current?.stage.metrics); } } catch { void stageFailed(); } },
     afterDraw() { try { current?.stage.afterDraw?.(); } catch { void stageFailed(); } },
     afterFrame(at, scriptMs, drawn = true) {
+      if (!done && run.state === 'waiting' && drawn) {
+        try {
+          loadStats = stats(); loadFrames++;
+          if (loadLast != null) { loadIntervals.push(Math.max(0, at-loadLast)); if (loadIntervals.length > 600) loadIntervals.shift(); }
+          loadLast = at; loadScript.push(scriptMs); if (loadScript.length > 600) loadScript.shift();
+        } catch {}
+        return;
+      }
       if (done || busy || !current) return;
       checkBaked();
       try {
@@ -443,7 +499,7 @@ export function mountPanelTest(host, view, save) {
   const text = panelTestNotice(host);
   const id = [...crypto.getRandomValues(new Uint8Array(16))].map(v => v.toString(16).padStart(2,'0')).join('');
   const test = createPanelTest({id, tier:view.tier, plantCards:()=>view.plantCards, gpu:view.renderer, canvas:view.renderer3.domElement, text,
-    ready:() => view.ready, settled:() => view.lightingSettled(), streetSettled:() => view.streetSettled(), lightingState:() => view.lightingStatus(),
+    ready:() => view.ready, settled:() => view.lightingSettled(), lightingWaits:() => view.lightingWaits(), streetSettled:() => view.streetSettled(), lightingState:() => view.lightingStatus(),
     neighbourhood:() => ({enabled:view.neighbourhoodEnabled, showing:!!(view.neighbourhood?.group.parent || view.neighbourhood?.capturing)}),
     stats:() => view.stats(), liveUpdates:() => view.live?.updateStats?.() || {count:0,ms:0}, enter:createViewerStages(view), save,
     gpuTimer:() => createGpuTimer(view.renderer3.getContext())});

@@ -67,7 +67,7 @@ def test_validation_and_metadata():
             assert post({**body(), 'lighting_details': {'changed': changed}}).status_code == 400, changed
         for bad in ({**details, 'extra': 1}, {**details, 'pieces': True},
                     {**details, 'pieces': 5}, {**details, 'vertices': 1.5},
-                    {**details, 'reason': 'unknown'}, {**details, 'names': ['x'] * 9},
+                    {**details, 'names': ['x'] * 9},
                     {**details, 'names': ['bad\nname']}, {**details, 'updating': 1}):
             assert post({**body(), 'lighting_details': bad}).status_code == 400, bad
         for value in ({**body(), 'id': '../bad'}, {**body(), 'stage': 'unknown'},
@@ -85,6 +85,34 @@ def test_validation_and_metadata():
         assert c.client.post(URL, headers=c.panel, content=b'x' * 65537).status_code == 413
         assert c.client.post(URL, headers=c.panel, content=b'{').status_code == 400
         assert len(c.client.get(URL, headers=c.mum).json()) == 1
+
+
+def test_loading_and_plain_reasons():
+    from services import twin_panel_tests as store
+    with tempfile.TemporaryDirectory() as tmp, patch.object(twin_store, 'DATA_DIR', tmp), Ctx() as c:
+        def post(value):
+            return c.client.post(URL, headers=c.panel, content=json.dumps(value))
+        value = {**body(), 'lighting_state': 'failed',
+                 'lighting_details': {'reason': 'No usable baked lighting'}}
+        assert post(value).status_code == 200
+        for reason in ('x' * 161, 'bad\nreason', '\ud800', '', None):
+            assert post({**value, 'lighting_details': {'reason': reason}}).status_code == 400
+        row = {'at_ms': 30000, 'frames': 30, 'median_ms': 1000, 'worst_ms': 1000,
+               'script_ms': 7, 'draws': 12, 'triangles': 100,
+               'memory': dict.fromkeys(('usedJSHeapSize', 'totalJSHeapSize', 'jsHeapSizeLimit'), 100),
+               'lighting_state': 'failed', 'waiting_for': ['exposure', 'street'],
+               'work': {k: dict.fromkeys(fields, 100) for k, fields in store.WORK.items()}}
+        full = {**value, 'loading': [row] * 24, 'stages': [
+            {**dict.fromkeys(store.NUMBERS, 100), 'stage': stage, 'state': 'completed',
+             'memory': row['memory'], 'work': row['work'],
+             'lighting_details': {'reason': 'x' * 160, 'names': ['x' * 160] * 8}}
+            for stage in store.STAGES]}
+        assert len(json.dumps(full).encode()) < store.MAX_BYTES
+        assert post(full).status_code == 200
+        for rows in ([{**row, 'extra': 1}], [{**row, 'waiting_for': ['unknown']}],
+                     [{**row, 'waiting_for': ['street', 'street']}],
+                     [{**row, 'at_ms': float('nan')}], [row] * 25, [{}]):
+            assert post({**body(), 'loading': rows}).status_code == 400
 
 
 def test_twenty_newest_update_and_atomic_write():
