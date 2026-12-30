@@ -337,7 +337,12 @@ Real trees near the lot on High and Max with the size-on-screen swap, wood floor
 Front trees from the same looks, foundation shrubs as models near and cards beyond, clear of doors, steps and garage doors. Lands as piece "Front yards".
 
 ### Task 61: birds (Codex)
-As first designed, after the library houses.
+As first designed, after the library houses. New `static/twin/neighbourhood/birds.js`, tests `tests/test_twin_neighbourhood_birds_js.py`.
+
+- One instanced draw of plain dark birds made in code, 14 on High and Max, 10 on Medium, 6 on Low and Baked, half in winter. Two thirds circle over the woods, the rest perch on neighbour roofs and treetops and change places now and then. Never over the lot.
+- They leave when rain or snowfall starts and at dusk, and come back after 60 dry seconds or in the morning. Reduced motion shows perched birds only. Viewer only.
+- Nothing in a bake changes. No shadows, textures or timers; no work when none is there.
+- Manager: look from the default view, the yard and the street, a perch close up, rain start and stop, dusk, and frame cost. Lands as piece "Birds".
 
 ## Revision 9 (owner, 2026-12-28): every house uses a traced plan
 

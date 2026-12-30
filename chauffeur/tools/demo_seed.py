@@ -2281,6 +2281,13 @@ def neighbourhood_demo(style='plan'):
                 style=dict(name=profile['style'], source=profile['source'], stamp=profile['stamp']))
 
 
+def neighbourhood_birds_demo():
+    """Invented street and a fixed flock seed for the bird capture."""
+    data = neighbourhood_demo()
+    data['seed'] = 61
+    return data
+
+
 def neighbourhood_yards_demo():
     """Invented front planting for the named neighbourhood yard capture."""
     data = neighbourhood_demo('brick')

@@ -675,6 +675,7 @@ export function installWeatherSurface(scene) {
   function prepare(root) {
     const contexts = environmentSnapshot(scene, root)?.weatherOwners;
     for (const [material, object] of environmentMaterials(scene, root)) {
+      if(material.userData.weatherImmune)continue;
       if (material.userData.bakedPlant) {
         if (material.userData.bakedPlantUniforms?.weatherSurface) {
           material.userData.bakedPlantUniforms.weatherSurface.value = uniforms.weatherSurface.value;

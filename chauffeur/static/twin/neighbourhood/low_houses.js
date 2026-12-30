@@ -13,6 +13,7 @@ export function* lowHouseSteps({selected,records,height,centre=[0,0],lightFiles,
   const entries=Object.entries(selected.assign).sort(([a,f],[b,g])=>distance(f)-distance(g)||a.localeCompare(b));
   const rows=new Array(entries.length),ids=new Array(entries.length),counts=[{vertices:0,indices:0},{vertices:0,indices:0}],meshes=new Array(2);
   let houseCount=0,meshCount=0;
+  const birdRidges=[];
   let triangles=0,replaced=0,frontier=false,budgetLots=0,complete=false,solidMaterial=null;
   const dispose=()=>{for(let i=0;i<meshCount;i++){meshes[i].removeFromParent();meshes[i].geometry.dispose();}solidMaterial?.dispose();};
   try {
@@ -57,10 +58,14 @@ export function* lowHouseSteps({selected,records,height,centre=[0,0],lightFiles,
           normal.fromArray(source.normal,j).applyMatrix3(normalMatrix).normalize();
           b.position.set([point.x,point.y,point.z],at);b.normal.set([normal.x,normal.y,normal.z].map(v=>Math.round(v*127)),at);b.color.set(rgb,at);b.box.expandByPoint(point);
         }
+        const indexFirst=b.i;
         for(let i=0;i<source.index.length;i+=3)if(passes[i/3]===pass){
           b.index[b.i++]=b.v+remap[source.index[i]];
           b.index[b.i++]=b.v+remap[source.index[i+(fit.mirror?2:1)]];
           b.index[b.i++]=b.v+remap[source.index[i+(fit.mirror?1:2)]];
+        }
+        if(source.slot.slot==='roof'){
+          birdRidges.push({first:b.v,count:part.vertices,indexFirst,indexCount:b.i-indexFirst,matrix:new THREE.Matrix4().makeTranslation(centre[0],0,-centre[1]),house:id});
         }
         b.v+=part.vertices;yield;
       }
@@ -72,7 +77,7 @@ export function* lowHouseSteps({selected,records,height,centre=[0,0],lightFiles,
       g.boundingBox=b.box;g.boundingSphere=b.box.getBoundingSphere(new THREE.Sphere());
       if(!pass)solidMaterial=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.9,metalness:0});
       const mesh=new THREE.Mesh(g,pass?litMaterial:solidMaterial);mesh.name='neighbourhood-house-low-'+(pass?'lit':'solid');mesh.position.set(centre[0],0,-centre[1]);
-      mesh.userData.lowHouseOwned=true;meshes[meshCount++]=mesh;yield;
+      mesh.userData.lowHouseOwned=true;if(!pass)mesh.userData.birdRidges=birdRidges;meshes[meshCount++]=mesh;yield;
     }
     meshes.length=meshCount;
     let disposed=false;complete=true;
