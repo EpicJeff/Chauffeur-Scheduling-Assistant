@@ -326,7 +326,8 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           const woods=(data.cover||[]).filter(c=>c.kind==='wood').map(c=>{
             const ring=c.rings[0];let area=0,x=0,z=0;for(let i=0;i<ring.length;i++){const p=ring[i],q=ring[(i+1)%ring.length];area+=p[0]*q[1]-q[0]*p[1];x+=p[0];z-=p[1];}return {area:Math.abs(area),x:x/ring.length,z:z/ring.length,rings:c.rings.map(r=>r.map(p=>[p[0],-p[1]]))};
           });
-          birds=step(()=>mountBirds(group,{seed:data.seed??0,tier,lotRect:opts.lotRect,centre:[opts.centre[0],-opts.centre[1]],radiusFt:Math.min(opts.radiusFt,data.radius_ft),height:h,perches:next.value,woods,tag}));
+          const treeTops=next.value.filter(p=>p.tree);
+          birds=step(()=>mountBirds(group,{seed:data.seed??0,tier,lotRect:opts.lotRect,centre:[opts.centre[0],-opts.centre[1]],radiusFt:Math.min(opts.radiusFt,data.radius_ft),height:h,perches:next.value,treeTops,woods,tag}));
           // Warm only after the street has supplied its first picture.
           birdsReady=false;const warming=birds;onChange(handle);void Promise.resolve(warmBirds(birds.mesh)).catch(()=>{}).then(()=>{if(birds===warming&&!stopped){birdsReady=true;onChange(handle);}});
         }

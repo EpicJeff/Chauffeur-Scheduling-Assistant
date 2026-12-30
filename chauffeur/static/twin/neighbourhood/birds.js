@@ -4,22 +4,122 @@ const TAU=Math.PI*2;
 const WET=new Set(['rain','sleet','mix','hail','snow']);
 const DRY=Object.freeze({});
 const smooth=t=>t*t*(3-2*t);
+const smax=(a,b,k)=>0.5*(a+b+Math.sqrt((a-b)*(a-b)+k*k));
 const turn=(a,b,u)=>a+Math.atan2(Math.sin(b-a),Math.cos(b-a))*u;
 function hash(s){let h=2166136261;for(const c of String(s))h=Math.imul(h^c.charCodeAt(0),16777619);return (h>>>0)/4294967296;}
+function segDist2(px,pz,ax,az,bx,bz){
+  const dx=bx-ax,dz=bz-az,d2=dx*dx+dz*dz;
+  const t=d2>0?Math.max(0,Math.min(1,((px-ax)*dx+(pz-az)*dz)/d2)):0;
+  const ex=px-ax-dx*t,ez=pz-az-dz*t;return ex*ex+ez*ez;
+}
+function rampProgress(elapsed,hold,ramp,dur){
+  if(elapsed<=hold)return 0;
+  const s=elapsed-hold,L=Math.max(1e-6,dur-hold),r=Math.min(ramp,L),A=Math.max(1e-6,L-0.5*r);
+  return s<r?(0.5*s*s/r)/A:Math.min(1,(s-0.5*r)/A);
+}
 
-// Feet, facing -Z. Feet are at Y=0; all four wing panels share the same shader.
+// Crow geometry: 60 triangles, wingspan 3 ft (-1.5..1.5), length 1.5 ft (-0.75..0.75),
+// facing -Z, feet at Y=0. One closed connected body (beak+head+neck+torso+tail),
+// broad inner wings + bent wrist + swept outer panel with fingered tips, two thin legs.
+// birdWing: x = side (-1 left, 0 body/head/legs, +1 right),
+//           y = segment (body: 0 torso/tail, 1 head/beak, 2 legs; wing: 1 inner, 2 outer).
 export function birdGeometry(){
   const p=[],col=[],wing=[];
-  function tri(a,b,c,side=0,segment=0){for(const v of [a,b,c]){p.push(...v);col.push(...(segment===2?[.027,.029,.033]:[.012,.014,.018]));wing.push(side,segment);}}
-  const nose=[0,.22,-.62],back=[0,.2,.48],top=[0,.45,-.05],bottom=[0,.1,0],left=[-.18,.25,0],right=[.18,.25,0];
-  for(const side of [left,right]){tri(nose,top,side);tri(top,back,side);tri(back,bottom,side);tri(bottom,nose,side);}
-  tri([0,.3,-.85],[-.08,.3,-.58],[.08,.3,-.58]);
-  tri([0,.2,.3],[-.3,.16,.65],[.3,.16,.65]);
-  for(const s of [-1,1]){
-    const a=[s*.13,.3,-.24],b=[s*.13,.3,.22],c=[s*.8,.3,-.12],d=[s*.8,.3,.3],e=[s*1.5,.3,.04],f=[s*1.35,.3,.42];
-    tri(a,b,c,s,1);tri(b,d,c,s,1);tri(c,d,e,s,2);tri(d,f,e,s,2);
+  const C={
+    beak:[.008,.009,.012],
+    head:[.028,.032,.042],
+    neck:[.011,.013,.018],
+    back:[.021,.024,.033],
+    chest:[.015,.017,.024],
+    belly:[.010,.012,.016],
+    tail:[.016,.018,.025],
+    wingIn:[.030,.034,.046],
+    wingOut:[.042,.047,.060],
+    wingTip:[.050,.055,.068],
+    leg:[.009,.010,.013],
+  };
+  function vtx(pt,c,side,seg){p.push(pt[0],pt[1],pt[2]);col.push(c[0],c[1],c[2]);wing.push(side,seg);}
+  function tri(a,b,c,ca,cb,cc,side,sa,sb,sc){vtx(a,ca,side,sa);vtx(b,cb,side,sb);vtx(c,cc,side,sc);}
+
+  // Body rings: [Top, Right, Bottom, Left], facing -Z.
+  const beakTip=[0,.445,-0.75];
+  const r1=[[0,.50,-.59],[.045,.455,-.59],[0,.415,-.59],[-.045,.455,-.59]];  // beak base
+  const r2=[[0,.565,-.46],[.088,.472,-.45],[0,.392,-.45],[-.088,.472,-.45]]; // head crown
+  const r3=[[0,.488,-.34],[.068,.425,-.34],[0,.355,-.34],[-.068,.425,-.34]]; // neck pinch
+  const r4=[[0,.545,-.06],[.125,.415,-.06],[0,.235,-.11],[-.125,.415,-.06]]; // chest & back
+  const r5=[[0,.485,.34],[.066,.44,.34],[0,.385,.34],[-.066,.44,.34]];       // rump
+  const tailL=[-.20,.465,.75],tailR=[.20,.465,.75];                          // fanned tail
+
+  const c1=[C.beak,C.beak,C.beak,C.beak];
+  const c2=[C.head,C.head,C.chest,C.head];
+  const c3=[C.neck,C.neck,C.neck,C.neck];
+  const c4=[C.back,C.chest,C.belly,C.chest];
+  const c5=[C.back,C.chest,C.belly,C.chest];
+
+  // Beak (4 tris): outward CCW
+  for(let k=0;k<4;k++){
+    const k2=(k+1)%4;
+    tri(beakTip,r1[k],r1[k2],C.beak,c1[k],c1[k2],0,1,1,1);
   }
-  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(p,3));g.setAttribute('color',new THREE.Float32BufferAttribute(col,3));g.setAttribute('birdWing',new THREE.Float32BufferAttribute(wing,2));g.computeVertexNormals();return g;
+  // Ring lofts (4 x 8 = 32 tris): outward CCW
+  function loft(a,b,ca,cb,sa,sb){
+    for(let k=0;k<4;k++){
+      const k2=(k+1)%4;
+      tri(a[k],b[k],b[k2],ca[k],cb[k],cb[k2],0,sa,sb,sb);
+      tri(a[k],b[k2],a[k2],ca[k],cb[k2],ca[k2],0,sa,sb,sa);
+    }
+  }
+  loft(r1,r2,c1,c2,1,1); // face / head (8)
+  loft(r2,r3,c2,c3,1,0); // neck line (8)
+  loft(r3,r4,c3,c4,0,0); // chest & shoulders (8)
+  loft(r4,r5,c4,c5,0,0); // belly & rump (8)
+
+  // Closed fanned tail attached directly to r5 (6 tris): outward CCW
+  const [t5,rr5,b5,l5]=r5;
+  tri(t5,l5,tailL,C.back,C.tail,C.tail,0,0,0,0);
+  tri(t5,tailL,tailR,C.back,C.tail,C.tail,0,0,0,0);
+  tri(t5,tailR,rr5,C.back,C.tail,C.tail,0,0,0,0);
+  tri(b5,tailL,l5,C.belly,C.tail,C.tail,0,0,0,0);
+  tri(b5,tailR,tailL,C.belly,C.tail,C.tail,0,0,0,0);
+  tri(b5,rr5,tailR,C.belly,C.tail,C.tail,0,0,0,0);
+
+  // Wings (2 x 7 = 14 tris): consistent +Y upward normal on both left and right.
+  for(const s of [-1,1]){
+    const wTri=(a,b,c,ca,cb,cc,seg)=>s>0
+      ?tri(a,b,c,ca,cb,cc,s,seg,seg,seg)
+      :tri(a,c,b,ca,cc,cb,s,seg,seg,seg);
+    const sLE=[s*.13,.45,-.22],sTE=[s*.13,.44,.22];
+    const wLE=[s*.74,.47,-.30],wTE=[s*.74,.45,.22];
+    const oLE=[s*1.20,.48,-.14],oTE=[s*1.20,.46,.20];
+    const n1=[s*1.20,.473,-.03],n2=[s*1.20,.467,.08];
+    const tip1=[s*1.44,.49,-.12],tip2=[s*1.5,.49,.04],tip3=[s*1.40,.48,.20];
+    // Broad inner panel (2)
+    wTri(sLE,sTE,wLE,C.wingIn,C.wingIn,C.wingIn,1);
+    wTri(sTE,wTE,wLE,C.wingIn,C.wingIn,C.wingIn,1);
+    // Swept outer panel from bent wrist (2)
+    wTri(wLE,wTE,oLE,C.wingIn,C.wingIn,C.wingOut,2);
+    wTri(wTE,oTE,oLE,C.wingIn,C.wingOut,C.wingOut,2);
+    // Three splayed primary finger tips (3)
+    wTri(oLE,n1,tip1,C.wingOut,C.wingOut,C.wingTip,2);
+    wTri(n1,n2,tip2,C.wingOut,C.wingOut,C.wingTip,2);
+    wTri(n2,oTE,tip3,C.wingOut,C.wingOut,C.wingTip,2);
+  }
+
+  // Two thin crossed legs (2 x 2 = 4 tris): feet at Y=0, visible from side, front & behind.
+  for(const s of [-1,1]){
+    const lx=s*.042,hip=[lx,.29,.02];
+    const fF=[lx,0,-.020],fB=[lx,0,.020];
+    if(s>0)tri(fF,fB,hip,C.leg,C.leg,C.leg,0,2,2,2);
+    else tri(fB,fF,hip,C.leg,C.leg,C.leg,0,2,2,2);
+    tri([lx-.011,0,0],[lx+.011,0,0],hip,C.leg,C.leg,C.leg,0,2,2,2);
+  }
+
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.Float32BufferAttribute(p,3));
+  g.setAttribute('color',new THREE.Float32BufferAttribute(col,3));
+  g.setAttribute('birdWing',new THREE.Float32BufferAttribute(wing,2));
+  g.computeVertexNormals();
+  return g;
 }
 
 // Extract horizontal ridge edges from actual triangles, after their placement.
@@ -71,7 +171,85 @@ export function* birdPerchSteps(root){
   return perches;
 }
 
-export function birdPlan({seed=0,tier='high',lotRect=[-50,-50,50,50],height=()=>0,woods=[],perches=[],radiusFt=450,centre=[0,0]}={}){
+// Build a compact O(1) obstacle ceiling grid + spatial hash for exact tree-top queries.
+function buildObstacleIndex(trees,roofs,centre,radiusFt,height){
+  const pad=64,cell=20,x0=centre[0]-radiusFt-pad,z0=centre[1]-radiusFt-pad;
+  const n=Math.ceil((radiusFt*2+pad*2)/cell)+1;
+  const grid=new Float32Array(n*n);grid.fill(-1e9);
+  const cellMax=new Float32Array(n*n);cellMax.fill(-1e9);
+  const head=new Int32Array(n*n);head.fill(-1);
+  const next=new Int32Array(trees.length);
+  const tx=new Float32Array(trees.length),ty=new Float32Array(trees.length),tz=new Float32Array(trees.length);
+  const clampCell=v=>Math.max(0,Math.min(n-1,v));
+  for(let i=0;i<trees.length;i++){
+    const t=trees[i],x=t.x,y=t.y,z=t.z;tx[i]=x;ty[i]=y;tz[i]=z;
+    const gx=Math.floor((x-x0)/cell),gz=Math.floor((z-z0)/cell);
+    if(gx>=0&&gx<n&&gz>=0&&gz<n){const idx=gz*n+gx;next[i]=head[idx];head[idx]=i;if(y>cellMax[idx])cellMax[idx]=y;}
+    const rx0=clampCell(Math.floor((x-15-x0)/cell)),rx1=clampCell(Math.floor((x+15-x0)/cell));
+    const rz0=clampCell(Math.floor((z-15-z0)/cell)),rz1=clampCell(Math.floor((z+15-z0)/cell));
+    for(let iz=rz0;iz<=rz1;iz++)for(let ix=rx0;ix<=rx1;ix++){const k=iz*n+ix;if(y>grid[k])grid[k]=y;}
+  }
+  for(let i=0;i<roofs.length;i++){
+    const r=roofs[i],rad=r.r??22,y=r.y;
+    const rx0=clampCell(Math.floor((r.x-rad-x0)/cell)),rx1=clampCell(Math.floor((r.x+rad-x0)/cell));
+    const rz0=clampCell(Math.floor((r.z-rad-z0)/cell)),rz1=clampCell(Math.floor((r.z+rad-z0)/cell));
+    for(let iz=rz0;iz<=rz1;iz++)for(let ix=rx0;ix<=rx1;ix++){const k=iz*n+ix;if(y>grid[k])grid[k]=y;}
+  }
+  function maxTreeOnSegment(ax,az,bx,bz,r,top=-Infinity){
+    const r2=r*r,mx=(ax+bx)*.5,mz=(az+bz)*.5;
+    const cx=Math.floor((mx-x0)/cell),cz=Math.floor((mz-z0)/cell);
+    for(let iz=Math.max(0,cz-1);iz<=Math.min(n-1,cz+1);iz++){
+      for(let ix=Math.max(0,cx-1);ix<=Math.min(n-1,cx+1);ix++){
+        const k=iz*n+ix;if(cellMax[k]<=top)continue;
+        for(let i=head[k];i!==-1;i=next[i]){
+          if(ty[i]>top&&segDist2(tx[i],tz[i],ax,az,bx,bz)<=r2)top=ty[i];
+        }
+      }
+    }
+    return top;
+  }
+  function maxObstacleNear(x,z,treeR,roofR,skipA,skipB){
+    let top=height(x,-z);
+    const tr2=treeR*treeR,cx=Math.floor((x-x0)/cell),cz=Math.floor((z-z0)/cell);
+    for(let iz=Math.max(0,cz-1);iz<=Math.min(n-1,cz+1);iz++){
+      for(let ix=Math.max(0,cx-1);ix<=Math.min(n-1,cx+1);ix++){
+        const k=iz*n+ix;if(cellMax[k]<=top)continue;
+        for(let i=head[k];i!==-1;i=next[i]){
+          const dx=tx[i]-x,dz=tz[i]-z;
+          if(ty[i]>top&&dx*dx+dz*dz<=tr2){
+            if(skipA&&Math.hypot(tx[i]-skipA.x,tz[i]-skipA.z)<4)continue;
+            if(skipB&&Math.hypot(tx[i]-skipB.x,tz[i]-skipB.z)<4)continue;
+            top=ty[i];
+          }
+        }
+      }
+    }
+    for(let i=0;i<roofs.length;i++){
+      const r=roofs[i],rad=r.r??roofR;
+      if(r.y<=top)continue;
+      if(Math.hypot(r.x-x,r.z-z)<=rad){
+        if(skipA&&!skipA.tree&&(r.ridge===skipA.ridge||Math.hypot(r.x-skipA.x,r.z-skipA.z)<4))continue;
+        if(skipB&&!skipB.tree&&(r.ridge===skipB.ridge||Math.hypot(r.x-skipB.x,r.z-skipB.z)<4))continue;
+        top=r.y;
+      }
+    }
+    return top;
+  }
+  function ceilingAt(x,z){
+    let top=height(x,-z);
+    const gx=Math.floor((x-x0)/cell),gz=Math.floor((z-z0)/cell);
+    if(gx>=0&&gx<n&&gz>=0&&gz<n){const v=grid[gz*n+gx];if(v>top)top=v;}
+    return top;
+  }
+  function rayCeiling(rx,rz,ux,uz,dist){
+    let top=-Infinity;const steps=40;
+    for(let k=0;k<=steps;k++){const d=dist*k/steps,v=ceilingAt(rx+ux*d,rz+uz*d);if(v>top)top=v;}
+    return top;
+  }
+  return {maxTreeOnSegment,maxObstacleNear,ceilingAt,rayCeiling};
+}
+
+export function birdPlan({seed=0,tier='high',lotRect=[-50,-50,50,50],height=()=>0,woods=[],perches=[],treeTops=null,roofs=[],radiusFt=450,centre=[0,0]}={}){
   const count=tier==='high'||tier==='max'?14:tier==='medium'?10:6;
   const roll=k=>hash(seed+':'+k),cx=centre[0],cz=centre[1];
   const safe=(x,z,r)=>Math.hypot(x-cx,z-cz)+r+2<=radiusFt &&
@@ -83,6 +261,12 @@ export function birdPlan({seed=0,tier='high',lotRect=[-50,-50,50,50],height=()=>
     const ringHas=ring=>{let yes=false;for(let i=0,j=ring.length-1;i<ring.length;j=i++){const a=ring[i],b=ring[j];if((a[1]>z)!==(b[1]>z)&&x<(b[0]-a[0])*(z-a[1])/(b[1]-a[1])+a[0])yes=!yes;}return yes;};
     return ringHas(rings[0])&&!rings.slice(1).some(ringHas);
   };
+
+  // Full list of woods/yard tree tops and all roof tops for clearance.
+  const allTrees=treeTops?treeTops:perches.filter(p=>p.tree);
+  const allRoofs=roofs.length?[...perches.filter(p=>!p.tree),...roofs]:perches.filter(p=>!p.tree);
+  const obs=buildObstacleIndex(allTrees,allRoofs,centre,radiusFt,height);
+
   let orbit=null;
   for(const w of [...woods].sort((a,b)=>(b.area||0)-(a.area||0))){
     if(centreSafe(w.x,w.z)&&inside(w.x,w.z,w.rings)){orbit=[w.x,w.z];break;}
@@ -98,16 +282,83 @@ export function birdPlan({seed=0,tier='high',lotRect=[-50,-50,50,50],height=()=>
     if(selected.length>=Math.floor(count/3)*2)break;
   }
   const circling=orbit?count-Math.min(Math.floor(count/3),selected.length):0,actual=Math.min(count,circling+selected.length),birds=[];
-  for(let i=0;i<actual;i++)birds.push({phase:roll(i+'phase')*TAU,rx:60+50*roll(i+'rx'),rz:60+50*roll(i+'rz'),speed:.035+.025*roll(i+'speed'),alt:48+29*roll(i+'alt'),wait:40+80*roll(i+'wait'),perch:i>=circling?selected[i-circling]:null});
-  const perched=actual-circling;
-  for(let i=0;i<perched;i++){
-    const b=birds[circling+i],p=b.perch,q=selected[perched+i];b.perch2=p;b.flight=12;
-    if(!q||Math.hypot(q.x-p.x,q.z-p.z)>100||
-      !(Math.min(p.x,q.x)>lotRect[2]+27||Math.max(p.x,q.x)<lotRect[0]-27||Math.min(p.z,q.z)>lotRect[3]+27||Math.max(p.z,q.z)<lotRect[1]-27))continue;
-    let clear=true;for(let j=0;j<=32;j++){const u=j/32,s=smooth(u),x=p.x+(q.x-p.x)*s+12*(1-Math.cos(u*TAU)),z=p.z+(q.z-p.z)*s+12*Math.sin(u*TAU),y=p.y+(q.y-p.y)*s+18*Math.sin(Math.PI*u)**2;if(height(x,-z)>y){clear=false;break;}}
-    if(clear){b.perch2=q;b.flight=12+Math.hypot(q.x-p.x,q.y-p.y,q.z-p.z)/12;}
+  for(let i=0;i<actual;i++){
+    const b={phase:roll(i+'phase')*TAU,rx:60+50*roll(i+'rx'),rz:60+50*roll(i+'rz'),speed:.035+.025*roll(i+'speed'),
+      alt:49+24*roll(i+'alt'),treeFloor:-Infinity,wait:40+80*roll(i+'wait'),perch:i>=circling?selected[i-circling]:null};
+    if(!b.perch&&orbit){
+      // Compute tallest tree top within 15 ft beside this bird's ellipse once.
+      const N=96;let topMax=-Infinity;
+      let px=orbit[0]+b.rx,pz=orbit[1];
+      for(let j=1;j<=N;j++){
+        const a=j/N*TAU,nx=orbit[0]+b.rx*Math.cos(a),nz=orbit[1]+b.rz*Math.sin(a);
+        topMax=obs.maxTreeOnSegment(px,pz,nx,nz,15,topMax);
+        px=nx;pz=nz;
+      }
+      if(topMax>-Infinity)b.treeFloor=topMax+16+22*roll(i+'clear');
+    }
+    birds.push(b);
   }
-  return {count:actual,circling,birds,orbit,height,lotRect,radiusFt,centre};
+  const perched=actual-circling;
+  const evalLoop=(p,q,ang,u)=>{
+    const s=smooth(u),a=u*TAU,lx=12*(1-Math.cos(a)),lz=12*Math.sin(a),ca=Math.cos(ang),sa=Math.sin(ang);
+    return [p.x+(q.x-p.x)*s+lx*ca-lz*sa,p.z+(q.z-p.z)*s+lx*sa+lz*ca];
+  };
+  for(let i=0;i<perched;i++){
+    const b=birds[circling+i],p=b.perch,q=selected[perched+i];
+    let target=p,bestAng=0,bestObs=-Infinity;
+    // Check if perch-to-perch flight to q is safe (outside lot, inside stage).
+    let canPair=false,pairAng=0,pairObs=-Infinity;
+    if(q&&Math.hypot(q.x-p.x,q.z-p.z)<=100){
+      // Align loop tangent at midpoint (a=PI) with q-p so velocity never cancels.
+      pairAng=Math.atan2(q.x-p.x,-(q.z-p.z));
+      canPair=true;
+      for(const [aP,bP,ang] of [[p,q,pairAng],[q,p,pairAng+Math.PI]]){
+        for(let j=0;j<=64;j++){
+          const u=j/64,[x,z]=evalLoop(aP,bP,ang,u);
+          if(!safe(x,z,2)){canPair=false;break;}
+          const o=obs.maxObstacleNear(x,z,12,20,p,q);if(o>pairObs)pairObs=o;
+        }
+        if(!canPair)break;
+      }
+    }
+    if(canPair){target=q;bestAng=pairAng;bestObs=pairObs;}
+    else{
+      bestObs=Infinity;
+      for(let k=0;k<8;k++){
+        const ang=k/8*TAU;let ok=true,oMax=-Infinity;
+        for(let j=0;j<=48;j++){
+          const [x,z]=evalLoop(p,p,ang,j/48);
+          if(!safe(x,z,2)){ok=false;break;}
+          const o=obs.maxObstacleNear(x,z,12,20,p,null);if(o>oMax)oMax=o;
+        }
+        if(ok&&oMax<bestObs){bestObs=oMax;bestAng=ang;}
+      }
+      if(!Number.isFinite(bestObs))bestObs=Math.max(p.y,height(p.x,-p.z));
+    }
+    b.perch2=target;b.loopAng=bestAng;
+    const minY=Math.min(p.y,target.y),maxY=Math.max(p.y,target.y);
+    const cruiseY=Math.max(maxY+18,bestObs+8);
+    // Check whether the gentle sin^2 arc already clears every obstacle along both legs.
+    let riseFirst=false;
+    const legs=target===p?[[p,p,bestAng]]:[[p,target,bestAng],[target,p,bestAng+Math.PI]];
+    for(const [aP,bP,ang] of legs){
+      for(let j=1;j<64;j++){
+        const u=j/64,[x,z]=evalLoop(aP,bP,ang,u);
+        const y=aP.y+(bP.y-aP.y)*smooth(u)+(cruiseY-minY)*Math.sin(Math.PI*u)**2;
+        if(obs.maxObstacleNear(x,z,12,20,p,target)+4>y){riseFirst=true;break;}
+      }
+      if(riseFirst)break;
+    }
+    b.cruiseY=cruiseY;b.riseFirst=riseFirst;
+    const horizDist=Math.hypot(target.x-p.x,target.z-p.z)+12*TAU;
+    const climbDist=Math.max(0,cruiseY-minY);
+    b.flight=riseFirst
+      ?Math.max(14,horizDist/10,climbDist*1.5/(0.22*26))
+      :Math.max(12,12+Math.hypot(target.x-p.x,target.y-p.y,target.z-p.z)/12,climbDist*Math.PI/28);
+    // Takeoff / landing tangent heading for smooth perched alignment.
+    b.takeoffYaw=Math.atan2(Math.sin(bestAng),-Math.cos(bestAng));
+  }
+  return {count:actual,circling,birds,orbit,height,lotRect,radiusFt,centre,ceilingAt:obs.ceilingAt,rayCeiling:obs.rayCeiling};
 }
 
 // out: x,y,z,heading,bank,beat,fold,strength. All frame storage belongs to the caller.
@@ -115,18 +366,73 @@ export function birdPose(plan,i,t,out){
   const b=plan.birds[i];
   if(b.perch){
     const cycle=b.wait+b.flight,reverse=Math.floor(t/cycle)%2===1,p=reverse?b.perch2:b.perch,q=reverse?b.perch:b.perch2,u=(t%cycle)-b.wait;
-    if(u<=0){out[0]=p.x;out[1]=p.y;out[2]=p.z;out[3]=b.phase;out[4]=out[5]=0;out[6]=1;out[7]=0;
-      const first=Math.PI,last=first;
+    const same=b.perch2===b.perch;
+    const ang=same||!reverse?b.loopAng:b.loopAng+Math.PI;
+    const prevAng=same||reverse?b.loopAng:b.loopAng+Math.PI;
+    const ca=Math.cos(ang),sa=Math.sin(ang);
+    const edgeYaw=Math.atan2(sa,-ca); // velocity at v=0 & v=1 is 12*TAU*(-sa, +ca)
+    const landYaw=Math.atan2(Math.sin(prevAng),-Math.cos(prevAng));
+    if(u<=0){
+      out[0]=p.x;out[1]=p.y;out[2]=p.z;out[4]=out[5]=0;out[6]=1;out[7]=0;
       const resting=u+b.wait;
-      out[3]=resting<1?turn(last,b.phase,smooth(resting)):resting>b.wait-1?turn(b.phase,first,smooth(resting-b.wait+1)):b.phase;
-      return out;}
-    const v=u/b.flight,a=v*TAU,lift=Math.sin(Math.PI*v)**2,s=smooth(v),ds=6*v*(1-v);
-    out[0]=p.x+(q.x-p.x)*s+12*(1-Math.cos(a));out[2]=p.z+(q.z-p.z)*s+12*Math.sin(a);out[1]=p.y+(q.y-p.y)*s+18*lift;
-    out[3]=Math.atan2(-(q.x-p.x)*ds-12*TAU*Math.sin(a),-(q.z-p.z)*ds-12*TAU*Math.cos(a));out[4]=-.2*lift;out[5]=t*18+b.phase;out[6]=1-lift;out[7]=1;return out;
+      out[3]=resting<1.5?turn(landYaw,b.phase,smooth(resting/1.5)):resting>b.wait-1.5?turn(b.phase,edgeYaw,smooth((resting-b.wait+1.5)/1.5)):b.phase;
+      return out;
+    }
+    const v=u/b.flight;
+    let h=v,dh=1,ddh=0,y,fold;
+    if(b.riseFirst){
+      const v0=0.18,v1=0.82,span=v1-v0;
+      if(v<=v0){h=0;dh=0;ddh=0;}
+      else if(v>=v1){h=1;dh=0;ddh=0;}
+      else{const w=(v-v0)/span;h=smooth(w);dh=6*w*(1-w)/span;ddh=6*(1-2*w)/(span*span);}
+      const vc=0.22;
+      if(v<vc)y=p.y+(b.cruiseY-p.y)*smooth(v/vc);
+      else if(v>1-vc)y=q.y+(b.cruiseY-q.y)*smooth((1-v)/vc);
+      else y=b.cruiseY;
+      fold=v<0.10?1-smooth(v/0.10):v>0.90?smooth((v-0.90)/0.10):0;
+    }else{
+      const lift=Math.sin(Math.PI*v)**2;
+      y=p.y+(q.y-p.y)*smooth(v)+(b.cruiseY-Math.min(p.y,q.y))*lift;
+      fold=1-lift;
+    }
+    const a=h*TAU,s=smooth(h),ds=6*h*(1-h),dds=6*(1-2*h);
+    const lx=12*(1-Math.cos(a)),lz=12*Math.sin(a);
+    out[0]=p.x+(q.x-p.x)*s+lx*ca-lz*sa;
+    out[2]=p.z+(q.z-p.z)*s+lx*sa+lz*ca;
+    out[1]=y;
+    const dx=q.x-p.x,dz=q.z-p.z;
+    const dlx=12*TAU*Math.sin(a),dlz=12*TAU*Math.cos(a);
+    const ddlx=12*TAU*TAU*Math.cos(a),ddlz=-12*TAU*TAU*Math.sin(a);
+    // Horizontal derivative w.r.t. h
+    const vxH=dx*ds+dlx*ca-dlz*sa,vzH=dz*ds+dlx*sa+dlz*ca;
+    const axH=dx*dds+ddlx*ca-ddlz*sa,azH=dz*dds+ddlx*sa+ddlz*ca;
+    const sp2=vxH*vxH+vzH*vzH;
+    out[3]=dh>1e-5&&sp2>1e-6?Math.atan2(-vxH,-vzH):edgeYaw;
+    // Signed yaw rate omega = (vz*ax - vx*az) / (vx^2 + vz^2) * (dh / flight);
+    // bank > 0 leans LEFT (into omega > 0), bank < 0 leans RIGHT (into omega < 0).
+    const omega=dh>1e-5&&sp2>1e-6?((vzH*axH-vxH*azH)/sp2)*(dh/b.flight):0;
+    const bankEnv=Math.sin(Math.PI*h)**2;
+    out[4]=Math.max(-0.35,Math.min(0.35,omega*0.45))*bankEnv;
+    out[5]=t*18+b.phase;
+    out[6]=fold;
+    out[7]=1;
+    return out;
   }
-  const a=b.phase+t*b.speed,x=plan.orbit[0]+b.rx*Math.cos(a),z=plan.orbit[1]+b.rz*Math.sin(a);
-  out[0]=x;out[1]=plan.height(x,-z)+b.alt+5*Math.sin(a*2+b.phase);out[2]=z;
-  out[3]=Math.atan2(b.rx*Math.sin(a),-b.rz*Math.cos(a));out[4]=-.15;out[5]=t*18+b.phase;out[6]=0;out[7]=smooth(Math.max(0,Math.min(1,(Math.sin(t*.4+b.phase)-.85)/.08)));return out;
+  const a=b.phase+t*b.speed,ca=Math.cos(a),sa=Math.sin(a);
+  const x=plan.orbit[0]+b.rx*ca,z=plan.orbit[1]+b.rz*sa;
+  const gGround=plan.height(x,-z);
+  const baseY=b.treeFloor>-Infinity?smax(gGround+49,b.treeFloor,3):gGround+b.alt;
+  out[0]=x;out[1]=baseY+4*Math.sin(a*2+b.phase);out[2]=z;
+  // Circling ellipse: vx = -rx*speed*sin(a), vz = +rz*speed*cos(a) -> turns RIGHT (omega < 0),
+  // so bank < 0 leans RIGHT into the turn.
+  const vx=-b.rx*b.speed*sa,vz=b.rz*b.speed*ca;
+  const ax=-b.rx*b.speed*b.speed*ca,az=-b.rz*b.speed*b.speed*sa;
+  const omega=(vz*ax-vx*az)/Math.max(1e-6,vx*vx+vz*vz);
+  out[3]=Math.atan2(-vx,-vz);
+  out[4]=Math.max(-0.30,Math.min(-0.08,omega*3.2));
+  out[5]=t*18+b.phase;out[6]=0;
+  out[7]=smooth(Math.max(0,Math.min(1,(Math.sin(t*.4+b.phase)-.85)/.08)));
+  return out;
 }
 
 export function mountBirds(root,options={}){
@@ -135,30 +441,91 @@ export function mountBirds(root,options={}){
   m.name='neighbourhood-birds';m.userData.weatherImmune=true;
   m.onBeforeCompile=shader=>{
     shader.vertexShader='attribute vec2 birdWing; attribute vec3 birdMotion;\n'+shader.vertexShader;
-    const angles=`float beatStrength=birdMotion.y;
-      float inner=.45*sin(birdMotion.x)*beatStrength;
-      float outer=.45*sin(birdMotion.x-.35)*beatStrength;`;
-    shader.vertexShader=shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
-      if(birdWing.x!=0.0){${angles}
-        float span=max(0.0,abs(position.x)-.13),a=min(span,.67),b=max(0.0,span-.67);
-        transformed.x=birdWing.x*(.13+a*cos(inner)+b*cos(outer));
-        transformed.y=.3+a*sin(inner)+b*sin(outer);
-        transformed=mix(transformed,vec3(birdWing.x*(.12+.025*birdWing.y),.22,position.z*.6+.12*birdWing.y),birdMotion.z);
+    const shared=`float bFold=clamp(birdMotion.z,0.0,1.0);
+      float bStr=birdMotion.y;
+      float bBeat=birdMotion.x;
+      float bPitch=0.61*bFold;
+      float bCosP=cos(bPitch);
+      float bSinP=sin(bPitch);`;
+    const wingAngles=`float bInner=mix(0.14,-0.06,bStr)+0.52*sin(bBeat)*bStr;
+      float bOuter=mix(0.08,-0.04,bStr)+0.68*sin(bBeat-0.72)*bStr;`;
+    shader.vertexShader=shader.vertexShader.replace('#include <beginnormal_vertex>',`#include <beginnormal_vertex>
+      {
+        ${shared}
+        if(birdWing.x!=0.0){
+          ${wingAngles}
+          float bAng=birdWing.y>1.5?bOuter:bInner;
+          float bCn=cos(bAng);
+          float bSn=sin(bAng)*birdWing.x;
+          vec3 bFlyN=objectNormal;
+          bFlyN.xy=mat2(bCn,bSn,-bSn,bCn)*bFlyN.xy;
+          vec3 bFoldN;
+          bFoldN=normalize(vec3(birdWing.x*0.92,0.35,0.10));
+          objectNormal=normalize(mix(bFlyN,bFoldN,bFold));
+          objectNormal.yz=vec2(objectNormal.y*bCosP-objectNormal.z*bSinP,objectNormal.y*bSinP+objectNormal.z*bCosP);
+        }else if(birdWing.y<0.5){
+          objectNormal.yz=vec2(objectNormal.y*bCosP-objectNormal.z*bSinP,objectNormal.y*bSinP+objectNormal.z*bCosP);
+        }
       }`)
-      .replace('#include <beginnormal_vertex>',`#include <beginnormal_vertex>
-        if(birdWing.x!=0.0){${angles}
-          float angle=mix(birdWing.y==2.0?outer:inner,0.0,birdMotion.z);
-          float c=cos(angle),s=sin(angle)*birdWing.x;objectNormal.xy=mat2(c,s,-s,c)*objectNormal.xy;
-        }`);
+      .replace('#include <begin_vertex>',`#include <begin_vertex>
+      {
+        ${shared}
+        if(birdWing.x!=0.0){
+          ${wingAngles}
+          float bSpan;bSpan=max(0.0,abs(position.x)-0.13);
+          float bArm;bArm=min(bSpan,0.61);
+          float bHand;bHand=max(0.0,bSpan-0.61);
+          vec3 bFlyPos;
+          bFlyPos=vec3(
+            birdWing.x*(0.13+bArm*cos(bInner)+bHand*cos(bOuter)),
+            position.y+bArm*sin(bInner)+bHand*sin(bOuter),
+            position.z+0.05*bHand*(1.0-bStr)
+          );
+          float bU;bU=clamp((abs(position.x)-0.13)/1.37,0.0,1.0);
+          float bV;bV=clamp((position.z+0.30)/0.52,0.0,1.0);
+          float bBulge=sin(bU*3.14159);
+          float bHalfH=0.095*sin(bU*2.5+0.55)*(1.0-0.68*bU)+0.015;
+          float bFoldX=mix(0.068,0.032,bU)+0.080*bBulge*(1.0-0.35*bU)-0.022*bV*(1.0-0.5*bU);
+          vec3 bFoldPos;
+          bFoldPos=vec3(
+            birdWing.x*bFoldX,
+            mix(0.425,0.462,bU)+(bV-0.5)*2.0*bHalfH,
+            -0.23+0.80*bU*(0.42+0.58*bU)+(bV-0.5)*0.04*(1.0-bU)
+          );
+          transformed=mix(bFlyPos,bFoldPos,bFold);
+          float bDy=transformed.y-0.28;
+          float bDz=transformed.z;
+          transformed.y=0.28+bDy*bCosP-bDz*bSinP;
+          transformed.z=bDy*bSinP+bDz*bCosP;
+        }else if(birdWing.y>1.5){
+          transformed=mix(vec3(position.x*0.3,0.34,0.14),position,bFold*bFold);
+        }else if(birdWing.y>0.5){
+          float bNewNy=0.28+0.15*bCosP+0.34*bSinP;
+          float bNewNz=0.15*bSinP-0.34*bCosP;
+          transformed.y+=bNewNy-0.43;
+          transformed.z+=bNewNz+0.34;
+        }else{
+          float bTailT;bTailT=clamp((transformed.z-0.34)/0.41,0.0,1.0);
+          transformed.x*=mix(1.0,0.48,bFold*bTailT);
+          float bDy=transformed.y-0.28;
+          float bDz=transformed.z;
+          transformed.y=0.28+bDy*bCosP-bDz*bSinP;
+          transformed.z=bDy*bSinP+bDz*bCosP;
+        }
+      }`);
   };
-  m.customProgramCacheKey=()=> 'neighbourhood-birds-2';
+  m.customProgramCacheKey=()=>'neighbourhood-birds-3';
   const mesh=new THREE.InstancedMesh(g,m,plan.count),motion=new THREE.InstancedBufferAttribute(new Float32Array(plan.count*3),3).setUsage(THREE.DynamicDrawUsage);
   g.setAttribute('birdMotion',motion);mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);mesh.name=m.name;mesh.visible=false;mesh.count=0;mesh.castShadow=mesh.receiveShadow=false;mesh.raycast=()=>{};
   Object.assign(mesh.userData,{neighbourhood:true,distantGround:true,noBake:true,reflectionExclude:true,birds:true});options.tag?.(mesh);
   mesh.boundingSphere=new THREE.Sphere(new THREE.Vector3(plan.centre[0],80,plan.centre[1]),plan.radiusFt+160);root.add(mesh);
-  const pose=new Float64Array(8),exit=new Float64Array(plan.count*8),matrix=new THREE.Matrix4(),position=new THREE.Vector3(),rotation=new THREE.Quaternion(),euler=new THREE.Euler(0,0,0,'YXZ'),scale=new THREE.Vector3(1,1,1);
+  const pose=new Float64Array(8),exit=new Float64Array(plan.count*8),exitMeta=new Float64Array(plan.count*4),retMeta=new Float64Array(plan.count*5);
+  retMeta.fill(-Infinity);
+  const matrix=new THREE.Matrix4(),position=new THREE.Vector3(),rotation=new THREE.Quaternion(),euler=new THREE.Euler(0,0,0,'YXZ'),scale=new THREE.Vector3(1,1,1);
   const media=globalThis.window?.matchMedia?.('(prefers-reduced-motion: reduce)');
   let last=null,bad=false,leaving=-Infinity,dryAt=-Infinity,returnAt=-Infinity,disposed=false,wasWet=false,birth=0;
+  const lotMidX=(plan.lotRect[0]+plan.lotRect[2])/2,lotMidZ=(plan.lotRect[1]+plan.lotRect[3])/2;
+  const RET_DUR=9.5;
   return {mesh,plan,reset(){last=null;},update(t,weather=DRY,sunAltDeg=90,enabled=true,winter=false){
     if(disposed||!plan.count)return;
     const reduced=options.reducedMotion??media?.matches??false;
@@ -166,31 +533,81 @@ export function mountBirds(root,options={}){
     const next=wet||sunAltDeg<3,jump=last===null||Math.abs(t-last)>120;last=t;
     if(jump){birth=t;bad=next;leaving=-Infinity;dryAt=wet?Infinity:-Infinity;returnAt=-Infinity;wasWet=wet;}
     if(wet)dryAt=Infinity;else if(wasWet)dryAt=t;wasWet=wet;
-    if(next&&!bad){for(let i=0;i<plan.count;i++){birdPose(plan,i,reduced?0:t-birth,pose);for(let k=0;k<8;k++)exit[i*8+k]=pose[k];}leaving=t;bad=true;}
-    else if(!next&&bad){bad=false;returnAt=Math.max(t,dryAt+60);}
+    if(next&&!bad){
+      for(let i=0;i<plan.count;i++){
+        birdPose(plan,i,reduced?0:t-birth,pose);
+        for(let k=0;k<8;k++)exit[i*8+k]=pose[k];
+        const dx=pose[0]-lotMidX,dz=pose[2]-lotMidZ,d=Math.max(.001,Math.hypot(dx,dz)),ux=dx/d,uz=dz/d;
+        const px=pose[0]-plan.centre[0],pz=pose[2]-plan.centre[1],dot=px*ux+pz*uz;
+        const target=-dot+Math.sqrt(Math.max(0,dot*dot+(plan.radiusFt+3)**2-px*px-pz*pz));
+        const obsMax=plan.rayCeiling(pose[0],pose[2],ux,uz,target);
+        exitMeta[i*4]=ux;exitMeta[i*4+1]=uz;exitMeta[i*4+2]=target;exitMeta[i*4+3]=Math.max(pose[1]+25,obsMax+10);
+      }
+      leaving=t;bad=true;
+    }else if(!next&&bad){bad=false;returnAt=Math.max(t,dryAt+60);}
     if(next&&(!Number.isFinite(leaving)||t-leaving>=14)||!next&&t<returnAt||!enabled||reduced&&next){mesh.visible=false;mesh.count=0;return;}
     const count=plan.count;
     let n=0;
     for(let i=0;i<count;i++){
       if(winter&&i%2===0)continue;
       if(reduced&&!plan.birds[i].perch)continue;
-      if(!next&&Number.isFinite(returnAt)&&t-returnAt<i*20/Math.max(1,count-1))continue;
+      const staggerRet=i*20/Math.max(1,count-1);
+      if(!next&&Number.isFinite(returnAt)&&t-returnAt<staggerRet)continue;
       birdPose(plan,i,reduced?0:t-birth,pose);
       if(!next&&!reduced&&Number.isFinite(returnAt)){
-        const age=t-returnAt-i*20/Math.max(1,count-1);
-        if(age<7.5){
-          birdPose(plan,i,t-birth+7.5-age,pose);
-          const dx=pose[0]-(plan.lotRect[0]+plan.lotRect[2])/2,dz=pose[2]-(plan.lotRect[1]+plan.lotRect[3])/2,d=Math.max(.001,Math.hypot(dx,dz)),ux=dx/d,uz=dz/d;
-          const px=pose[0]-plan.centre[0],pz=pose[2]-plan.centre[1],dot=px*ux+pz*uz;
-          const edge=-dot+Math.sqrt(Math.max(0,dot*dot+plan.radiusFt**2-px*px-pz*pz));
-          const travel=Math.min(220,edge),v=age/7.5,remaining=travel*(1-smooth(v));
-          pose[0]+=ux*remaining;pose[2]+=uz*remaining;pose[1]+=20*(1-smooth(v));
-          pose[3]=turn(Math.atan2(ux,uz),pose[3],smooth(Math.max(0,(v-.75)*4)));pose[4]*=smooth(v);pose[6]*=smooth(v);pose[7]=pose[7]+(1-pose[7])*(1-smooth(Math.max(0,(age-7.1)/.4)));
+        const age=t-returnAt-staggerRet;
+        if(age<RET_DUR){
+          birdPose(plan,i,t-birth+RET_DUR-age,pose);
+          const rm=i*5;
+          if(retMeta[rm]!==returnAt){
+            const dx=pose[0]-lotMidX,dz=pose[2]-lotMidZ,d=Math.max(.001,Math.hypot(dx,dz)),ux=dx/d,uz=dz/d;
+            const px=pose[0]-plan.centre[0],pz=pose[2]-plan.centre[1],dot=px*ux+pz*uz;
+            const edge=-dot+Math.sqrt(Math.max(0,dot*dot+plan.radiusFt**2-px*px-pz*pz));
+            const travel=Math.min(220,edge);
+            const obsMax=plan.rayCeiling(pose[0],pose[2],ux,uz,travel);
+            retMeta[rm]=returnAt;retMeta[rm+1]=ux;retMeta[rm+2]=uz;retMeta[rm+3]=travel;retMeta[rm+4]=Math.max(pose[1]+20,obsMax+10);
+          }
+          const ux=retMeta[rm+1],uz=retMeta[rm+2],travel=retMeta[rm+3],cruiseY=retMeta[rm+4];
+          const drop=Math.max(0,cruiseY-pose[1]);
+          if(drop>25){
+            const tDesc=Math.min(3.4,Math.max(1.8,drop/26)),tArr=RET_DUR-tDesc*0.85;
+            const remFrac=age<tArr?rampProgress(tArr-age,0,1.0,tArr):0;
+            pose[0]+=ux*travel*remFrac;pose[2]+=uz*travel*remFrac;
+            pose[1]=age<=RET_DUR-tDesc?cruiseY:pose[1]+drop*(1-smooth((age-(RET_DUR-tDesc))/tDesc));
+          }else{
+            const v=age/RET_DUR,rem=1-smooth(v);
+            pose[0]+=ux*travel*rem;pose[2]+=uz*travel*rem;pose[1]+=drop*rem;
+          }
+          pose[3]=turn(Math.atan2(ux,uz),pose[3],smooth(Math.max(0,(age-(RET_DUR-2.4))/2.4)));
+          pose[4]*=smooth(Math.max(0,(age-(RET_DUR-1.5))/1.5));
+          pose[5]=(t-birth)*18+plan.birds[i].phase;
+          pose[6]*=smooth(Math.max(0,(age-(RET_DUR-1.2))/1.2));
+          pose[7]=pose[7]+(1-pose[7])*(1-smooth(Math.max(0,(age-(RET_DUR-0.8))/0.8)));
         }
       }
       if(next){
-        const u=Math.max(0,Math.min(1,(t-leaving-i*3/Math.max(1,count-1))/11)),at=i*8,x=exit[at],z=exit[at+2],dx=x-(plan.lotRect[0]+plan.lotRect[2])/2,dz=z-(plan.lotRect[1]+plan.lotRect[3])/2,d=Math.max(.001,Math.hypot(dx,dz)),ux=dx/d,uz=dz/d,px=x-plan.centre[0],pz=z-plan.centre[1],dot=px*ux+pz*uz,target=-dot+Math.sqrt(Math.max(0,dot*dot+(plan.radiusFt+3)**2-px*px-pz*pz));
-        pose[0]=x+ux*target*u;pose[2]=z+uz*target*u;pose[1]=exit[at+1]+25*Math.sin(u*Math.PI/2);pose[3]=turn(exit[at+3],Math.atan2(-dx,-dz),smooth(Math.min(1,u*11/1.3)));pose[4]=exit[at+4]*(1-smooth(Math.min(1,u*11/1.3)));pose[5]=(t-birth)*18+plan.birds[i].phase;pose[6]=exit[at+6]*(1-smooth(Math.min(1,u*8)));pose[7]=exit[at+7]+(1-exit[at+7])*smooth(Math.min(1,u*11/1.3));
+        const staggerExit=i*1.0/Math.max(1,count-1),dur=13.0;
+        const elapsed=Math.max(0,Math.min(dur,t-leaving-staggerExit));
+        const at=i*8,em=i*4,x0=exit[at],y0=exit[at+1],z0=exit[at+2];
+        const ux=exitMeta[em],uz=exitMeta[em+1],target=exitMeta[em+2],cruiseY=exitMeta[em+3];
+        const needRise=Math.max(0,cruiseY-y0);
+        let hFrac,y;
+        if(needRise>30){
+          const tClimb=Math.min(3.5,Math.max(1.8,needRise/26));
+          const tHold=Math.min(tClimb*0.85,Math.max(0,dur-target/36-0.5));
+          hFrac=rampProgress(elapsed,tHold,1.0,dur);
+          y=y0+needRise*smooth(Math.min(1,elapsed/tClimb));
+        }else{
+          hFrac=rampProgress(elapsed,0,0.8,dur);
+          y=y0+needRise*Math.sin((elapsed/dur)*Math.PI/2);
+        }
+        pose[0]=x0+ux*target*hFrac;pose[2]=z0+uz*target*hFrac;pose[1]=y;
+        const turnT=smooth(Math.min(1,elapsed/1.8));
+        pose[3]=turn(exit[at+3],Math.atan2(-ux,-uz),turnT);
+        pose[4]=exit[at+4]*(1-turnT);
+        pose[5]=(t-birth)*18+plan.birds[i].phase;
+        pose[6]=exit[at+6]*(1-smooth(Math.min(1,elapsed/1.2)));
+        pose[7]=exit[at+7]+(1-exit[at+7])*smooth(Math.min(1,elapsed/1.2));
       }
       position.set(pose[0],pose[1],pose[2]);euler.set(0,pose[3],pose[4]);rotation.setFromEuler(euler);matrix.compose(position,rotation,scale);mesh.setMatrixAt(n,matrix);motion.setXYZ(n,reduced?0:pose[5],reduced?0:pose[7],reduced?1:pose[6]);n++;
     }

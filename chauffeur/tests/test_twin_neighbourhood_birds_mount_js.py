@@ -26,6 +26,30 @@ for(let i=0;i<2000&&!globalThis.birdCalls;i++)await new Promise(r=>setTimeout(r,
 assert.ok(globalThis.birdCalls);assert.ok(pending.metrics.firstViewMs>0);assert.equal(pending.settled,false);assert.ok(pending.group.children.length);
 const original=pending.ready;const replacement=pending.setStage({...stage,radius:400});globalThis.holdBirds=false;
 assert.equal(await original,false,'new build supersedes birds');assert.equal(await replacement,true);pending.dispose();
+
+// Full list of woods tree tops reaches birdPlan through view.js and lifts circling birds above tall trees.
+{
+ const d=fixture();d.houses=[];d.cover=[{kind:'wood',rings:[[[-380,-380],[380,-380],[380,380],[-380,380]]]}];
+ const v=mount(d,{viewer:true,tier:'low'});
+ assert.equal(await v.ready,true,'tall woods mount');
+ const woods=v.group.getObjectByName('neighbourhood-woods'),birdsMesh=v.group.getObjectByName('neighbourhood-birds');
+ assert.ok(woods&&birdsMesh,'woods and birds mounted');
+ const wp=woods.userData.woodPlants;
+ if(wp&&wp.count){
+  let maxTop=0;for(let i=0;i<wp.count;i++)if(!wp.shrubs?.[i])maxTop=Math.max(maxTop,wp.offsets[i*3+1]+wp.heights[i]);
+  v.updateBirds(10,{precip:'none',rate:0},90,true,false);
+  assert.ok(birdsMesh.visible&&birdsMesh.count>0,'birds visible over woods');
+  const m=new THREE.Matrix4(),p=new THREE.Vector3(),motion=birdsMesh.geometry.attributes.birdMotion;
+  for(let i=0;i<birdsMesh.count;i++){
+   if(motion.getZ(i)>0.5)continue;
+   birdsMesh.getMatrixAt(i,m);p.setFromMatrixPosition(m);
+   let localTop=-Infinity;
+   for(let j=0;j<wp.count;j++)if(!wp.shrubs?.[j]&&Math.hypot(wp.offsets[j*3]-p.x,wp.offsets[j*3+2]-p.z)<=15)localTop=Math.max(localTop,wp.offsets[j*3+1]+wp.heights[j]);
+   if(localTop>-Infinity)assert.ok(p.y>=localTop+11.9,'mounted circling bird clears woods tree top: y='+p.y+' top='+localTop);
+  }
+ }
+ v.dispose();
+}
 console.log('mounted birds passed');
 """
 if __name__=='__main__':

@@ -9,7 +9,61 @@ const THREE=await import('three');
 const {birdGeometry,birdPlan,birdPose,mountBirds,ridgePerches}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/birds.js').href);
 const options={seed:61,tier:'high',lotRect:[-50,-50,50,50],centre:[0,0],radiusFt:450,height:()=>0,
  perches:Array.from({length:10},(_,i)=>({x:160+i*8,y:20,z:150,ridge:'r'+Math.floor(i/3)}))};
-const g=birdGeometry();assert.ok(g.attributes.position.count/3<=60);g.computeBoundingBox();assert.equal(g.boundingBox.max.x-g.boundingBox.min.x,3);assert.equal(g.boundingBox.max.z-g.boundingBox.min.z,1.5);
+const g=birdGeometry();
+const triCount=g.attributes.position.count/3;
+assert.ok(triCount<=60,'triangle limit 60, got '+triCount);
+g.computeBoundingBox();
+assert.equal(g.boundingBox.max.x-g.boundingBox.min.x,3);
+assert.equal(g.boundingBox.max.z-g.boundingBox.min.z,1.5);
+assert.equal(g.boundingBox.min.y,0,'feet at Y=0');
+
+// Normals right on both sides, and body (beak through tail) is one connected closed shape.
+{
+ const pos=g.attributes.position,nor=g.attributes.normal,bw=g.attributes.birdWing;
+ const bodyAdj=new Map(),bodyVerts=new Set();
+ let signedVol=0,wingLeft=0,wingRight=0,bodyMinZ=Infinity,bodyMaxZ=-Infinity;
+ const keyOf=i=>pos.getX(i).toFixed(4)+','+pos.getY(i).toFixed(4)+','+pos.getZ(i).toFixed(4);
+ for(let t=0;t<triCount;t++){
+  const i0=t*3,i1=i0+1,i2=i0+2;
+  const side=bw.getX(i0),seg=bw.getY(i0);
+  if(side!==0){
+   for(const i of [i0,i1,i2])assert.ok(nor.getY(i)>0.5,'wing normal +Y side '+side);
+   if(side<0)wingLeft++;else wingRight++;
+  }else if(seg<1.5){
+   const ax=pos.getX(i0),ay=pos.getY(i0),az=pos.getZ(i0);
+   const bx=pos.getX(i1),by=pos.getY(i1),bz=pos.getZ(i1);
+   const cx=pos.getX(i2),cy=pos.getY(i2),cz=pos.getZ(i2);
+   signedVol+=(ax*(by*cz-bz*cy)+ay*(bz*cx-bx*cz)+az*(bx*cy-by*cx))/6;
+   const ks=[keyOf(i0),keyOf(i1),keyOf(i2)];
+   for(const i of [i0,i1,i2]){bodyMinZ=Math.min(bodyMinZ,pos.getZ(i));bodyMaxZ=Math.max(bodyMaxZ,pos.getZ(i));}
+   for(const k of ks){bodyVerts.add(k);if(!bodyAdj.has(k))bodyAdj.set(k,new Set());}
+   for(let e=0;e<3;e++){const u=ks[e],v=ks[(e+1)%3];bodyAdj.get(u).add(v);bodyAdj.get(v).add(u);}
+  }
+ }
+ assert.ok(wingLeft>0&&wingRight===wingLeft,'symmetric wings');
+ assert.ok(signedVol>0,'closed body has outward winding');
+ assert.equal(bodyMinZ,-0.75,'body includes beak tip');
+ assert.equal(bodyMaxZ,0.75,'body includes tail tip');
+ const seenB=new Set(),q=[bodyVerts.values().next().value];seenB.add(q[0]);
+ while(q.length){const u=q.pop();for(const v of bodyAdj.get(u))if(!seenB.has(v)){seenB.add(v);q.push(v);}}
+ assert.equal(seenB.size,bodyVerts.size,'body including beak and tail is one connected shape');
+ // Perched pose (fold=1, pitch=0.61 rad around y=0.28): nothing sinks more than 0.1 ft below ridge Y=0.
+ const cp=Math.cos(0.61),sp=Math.sin(0.61);
+ for(let i=0;i<pos.count;i++){
+  const side=bw.getX(i),seg=bw.getY(i),py=pos.getY(i),pz=pos.getZ(i);
+  let y=py;
+  if(side!==0){
+   const u=Math.max(0,Math.min(1,(Math.abs(pos.getX(i))-0.13)/1.37));
+   const v=Math.max(0,Math.min(1,(pz+0.30)/0.52));
+   const hh=0.095*Math.sin(u*2.5+0.55)*(1-0.68*u)+0.015;
+   const fy=0.425+(0.462-0.425)*u+(v-0.5)*2*hh,fz=-0.23+0.80*u*(0.42+0.58*u)+(v-0.5)*0.04*(1-u);
+   y=0.28+(fy-0.28)*cp-fz*sp;
+  }else if(seg>1.5){y=py;}
+  else if(seg>0.5){y=py+(0.28+0.15*cp+0.34*sp-0.43);}
+  else{y=0.28+(py-0.28)*cp-pz*sp;}
+  assert.ok(y>=-0.1,'perched vertex sinks <=0.1 ft, got '+y);
+ }
+}
 const a=birdPlan(options),b=birdPlan(options),out=new Float64Array(8),other=new Float64Array(8),previous=new Float64Array(a.count*8);
 assert.equal(a.count,14);assert.equal(birdPlan({...options,tier:'medium'}).count,10);
 for(let tick=0;tick<=24000;tick++){
@@ -98,6 +152,133 @@ for(let tick=0;tick<24000;tick++){
  for(let i=flight.mesh.count;i<14;i++)seen[i]=0;
 }
 flight.dispose();
+
+// Bank sign: bird leans INTO its turn (never out of it) for circling, perch loop and perch-to-perch.
+{
+ const bOpts={...options,perches:[{x:160,y:20,z:150,ridge:'solo'},{x:220,y:20,z:150,ridge:'pairA'},{x:260,y:22,z:190,ridge:'pairB'}]};
+ const bp=birdPlan(bOpts),p0=new Float64Array(8),p1=new Float64Array(8),p2=new Float64Array(8);
+ const dt=0.05,q=new THREE.Quaternion(),eu=new THREE.Euler(0,0,0,'YXZ'),up=new THREE.Vector3();
+ let circleChecks=0,perchChecks=0;
+ for(let i=0;i<bp.count;i++){
+  const isPerch=!!bp.birds[i].perch;
+  for(let k=1;k<4000;k++){
+   const t=k*dt;
+   birdPose(bp,i,t-dt,p0);birdPose(bp,i,t,p1);birdPose(bp,i,t+dt,p2);
+   if(p1[6]>0.5||Math.abs(p1[4])<0.01)continue;
+   const vx=(p2[0]-p0[0])/(2*dt),vz=(p2[2]-p0[2])/(2*dt),sp=Math.hypot(vx,vz);
+   if(sp<0.5)continue;
+   const ax=(p2[0]-2*p1[0]+p0[0])/(dt*dt),az=(p2[2]-2*p1[2]+p0[2])/(dt*dt);
+   const vhx=vx/sp,vhz=vz/sp,at=ax*vhx+az*vhz,apx=ax-at*vhx,apz=az-at*vhz;
+   if(Math.hypot(apx,apz)<0.05)continue;
+   eu.set(0,p1[3],p1[4]);q.setFromEuler(eu);up.set(0,1,0).applyQuaternion(q);
+   const leanInto=up.x*apx+up.z*apz;
+   assert.ok(leanInto>0,'bird '+i+' t='+t.toFixed(2)+' leans out of turn: bank='+p1[4]+' dot='+leanInto);
+   if(isPerch)perchChecks++;else circleChecks++;
+  }
+ }
+ assert.ok(circleChecks>1000,'verified circling bank sign: '+circleChecks);
+ assert.ok(perchChecks>100,'verified perch loop/flight bank sign: '+perchChecks);
+}
+
+// Tree-top clearance along circling paths over 20 simulated minutes with trees up to 95 ft.
+{
+ const forest=[];
+ for(let gx=-380;gx<=380;gx+=18)for(let gz=-380;gz<=380;gz+=18){
+  if(Math.hypot(gx,gz)>420||(gx>=-65&&gx<=65&&gz>=-65&&gz<=65))continue;
+  const h=40+55*(((Math.sin(gx*.037)*Math.cos(gz*.041))+1)*.5);
+  forest.push({x:gx,y:h,z:gz,tree:true,ridge:'t'+forest.length});
+ }
+ // Add explicit 95 ft trees scattered through the woods.
+ for(let k=0;k<40;k++){const a=k/40*Math.PI*2;forest.push({x:Math.cos(a)*220,y:95,z:Math.sin(a)*220,tree:true,ridge:'tall'+k});}
+ const tStart=performance.now();
+ const fp=birdPlan({...options,treeTops:forest});
+ const planMs=performance.now()-tStart;
+ console.log('birdPlan with',forest.length,'trees ms:',planMs.toFixed(2));
+ assert.ok(fp.circling>0,'has circling birds');
+ const pathMax=new Float64Array(fp.circling).fill(-Infinity);
+ const samples=2400; // 20 simulated minutes at 0.5 s step
+ const pOut=new Float64Array(8);
+ for(let step=0;step<=samples;step++){
+  const t=step*0.5;
+  for(let i=0;i<fp.circling;i++){
+   birdPose(fp,i,t,pOut);
+   const [x,y,z]=pOut;
+   let localTop=-Infinity;
+   for(let j=0;j<forest.length;j++){const tr=forest[j];if(Math.hypot(tr.x-x,tr.z-z)<=15&&tr.y>localTop)localTop=tr.y;}
+   if(localTop>pathMax[i])pathMax[i]=localTop;
+   assert.ok(y>=45-0.05,'circling >=45 ft above ground, got '+y);
+   if(localTop>-Infinity)assert.ok(y>=localTop+12-0.05,'circling bird '+i+' t='+t+' y='+y+' localTop='+localTop);
+   assert.ok(!(x>=-50&&x<=50&&z>=-50&&z<=50),'circling outside lot');
+   assert.ok(Math.hypot(x,z)<=450.001,'circling inside stage');
+  }
+ }
+ // Verify upper bound (<= 45 ft above tallest tree under each bird's own path).
+ for(let i=0;i<fp.circling;i++){
+  assert.ok(pathMax[i]>=85,'path actually passes over tall trees: '+pathMax[i]);
+  for(let step=0;step<=samples;step+=10){
+   birdPose(fp,i,step*0.5,pOut);
+   assert.ok(pOut[1]<=pathMax[i]+45+0.05,'circling bird '+i+' y='+pOut[1]+' too high above pathMax='+pathMax[i]);
+  }
+ }
+}
+
+// Storm exit, dry return and perch-to-perch flights clear roofs and tall trees (up to 95 ft).
+{
+ const perches=[
+  {x:160,y:20,z:150,ridge:'rA'},
+  {x:220,y:20,z:150,ridge:'rB'},
+  {x:190,y:34,z:150,ridge:'rMidRoof'}, // taller roof right between rA and rB
+ ];
+ // Put 95 ft trees right along perch-to-perch, storm exit and dry return corridors!
+ const tallTrees=[];
+ for(let d=190;d<=430;d+=20){
+  for(let off=-30;off<=30;off+=15){
+   const ang=Math.atan2(150,190),cx=Math.cos(ang)*d-Math.sin(ang)*off,cz=Math.sin(ang)*d+Math.cos(ang)*off;
+   if(Math.hypot(cx,cz)<=440&&Math.hypot(cx-160,cz-150)>10&&Math.hypot(cx-220,cz-150)>10)tallTrees.push({x:cx,y:95,z:cz});
+  }
+ }
+ // Also surround the circling orbit with 95 ft trees.
+ for(let k=0;k<48;k++){const a=k/48*Math.PI*2;tallTrees.push({x:Math.cos(a)*240,y:95,z:Math.sin(a)*240});}
+ const obsRoot=new THREE.Group();
+ const obsFlight=mountBirds(obsRoot,{...options,perches,treeTops:tallTrees});
+ const prev2=new Float64Array(14*8),seen2=new Uint8Array(14);
+ const m2=new THREE.Matrix4(),p2=new THREE.Vector3(),q2=new THREE.Quaternion(),s2=new THREE.Vector3(),e2=new THREE.Euler(0,0,0,'YXZ');
+ let exitChecks=0,retChecks=0,perchFlyChecks=0;
+ // Run through perched flight, rain exit (100..120), dry wait (120..180), dry return (180..220).
+ for(let tick=0;tick<4800;tick++){
+  const t=tick*0.05,wet=t>=100&&t<120;
+  obsFlight.update(t,wet?rain:dry,90);
+  const motion=obsFlight.mesh.geometry.attributes.birdMotion;
+  for(let i=0;i<obsFlight.mesh.count;i++){
+   obsFlight.mesh.getMatrixAt(i,m2);m2.decompose(p2,q2,s2);e2.setFromQuaternion(q2,'YXZ');
+   const fold=motion.getZ(i),k=i*8;
+   if(seen2[i]){
+    assert.ok(Math.hypot(p2.x-prev2[k],p2.y-prev2[k+1],p2.z-prev2[k+2])<=2.251,'obstacle speed at t='+t.toFixed(2)+' bird '+i);
+    assert.ok(Math.abs(Math.atan2(Math.sin(e2.y-prev2[k+3]),Math.cos(e2.y-prev2[k+3])))<=12*Math.PI/180+.001,'obstacle heading at t='+t.toFixed(2));
+    assert.ok(Math.abs(e2.z-prev2[k+4])<=10*Math.PI/180+.001,'obstacle bank at t='+t.toFixed(2));
+   }
+   assert.ok(!(p2.x>=-50&&p2.x<=50&&p2.z>=-50&&p2.z<=50),'obstacle lot');
+   assert.ok(p2.y>=0,'obstacle ground');
+   // Check obstacle clearance whenever flying away from a perch endpoint.
+   const nearPerch=perches.some(pr=>Math.hypot(p2.x-pr.x,p2.z-pr.z)<6);
+   if(fold<0.95&&!nearPerch){
+    for(const tr of tallTrees)if(Math.hypot(tr.x-p2.x,tr.z-p2.z)<=10){
+     assert.ok(p2.y>tr.y,'bird '+i+' t='+t.toFixed(2)+' hit tree y='+p2.y.toFixed(1)+' <= '+tr.y);
+    }
+    for(const rf of perches)if(Math.hypot(rf.x-p2.x,rf.z-p2.z)<=14){
+     assert.ok(p2.y>rf.y,'bird '+i+' t='+t.toFixed(2)+' hit roof y='+p2.y.toFixed(1)+' <= '+rf.y);
+    }
+    if(wet)exitChecks++;else if(t>=180&&t<=215)retChecks++;else perchFlyChecks++;
+   }
+   prev2[k]=p2.x;prev2[k+1]=p2.y;prev2[k+2]=p2.z;prev2[k+3]=e2.y;prev2[k+4]=e2.z;seen2[i]=1;
+  }
+  for(let i=obsFlight.mesh.count;i<14;i++)seen2[i]=0;
+ }
+ assert.ok(exitChecks>500,'checked storm exit obstacle clearance: '+exitChecks);
+ assert.ok(retChecks>500,'checked dry return obstacle clearance: '+retChecks);
+ assert.ok(perchFlyChecks>500,'checked perch/circling obstacle clearance: '+perchFlyChecks);
+ obsFlight.dispose();
+}
 console.log('birds passed');
 """
 
