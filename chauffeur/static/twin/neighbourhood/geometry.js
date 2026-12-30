@@ -1,3 +1,4 @@
+import { groundLawnFactor, lawnPatchWave } from '../yard_grass.js';
 import { woodGroundColour } from './plants.js';
 // Pure, batched geometry in feet: plan (x,y,h) becomes THREE (x,h,-y).
 import * as THREE from 'three';
@@ -167,13 +168,13 @@ function groundVariation(x,y) {
   const at=(a,b)=>random(hash(`${a}:${b}`))*2-1;
   return (at(ix,iy)*(1-u)+at(ix+1,iy)*u)*(1-v)+(at(ix,iy+1)*(1-u)+at(ix+1,iy+1)*u)*v;
 }
-function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height, lawnColour=COVER_COLOURS.ground }) {
+function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height, lawnColour=COVER_COLOURS.ground, lawnLook=null }) {
   const f=frame(data,height,radiusFt,rect,centre),{radius}=f,lim=limits(tier);
   ({rect,centre}=f);
   const cached=terrainSurfaces.get(data);
   if(cached && cached.height===height && cached.radius===radius && cached.lim===lim &&
       rect.every((v,i)=>v===cached.rect[i]) && centre.every((v,i)=>v===cached.centre[i]) &&
-      lawnColour.every((v,i)=>v===cached.lawnColour[i])) return cached.surface;
+      JSON.stringify(lawnLook)===JSON.stringify(cached.lawnLook) && lawnColour.every((v,i)=>v===cached.lawnColour[i])) return cached.surface;
   const geo=new THREE.BufferGeometry(),positions=[],plans=[],colours=[],indices=[],lookup=new Map();
   const sectors=[],grid=new Map(),gridStep=48;let sector;
   const coverAt=coverSampler(data,height);
@@ -187,10 +188,16 @@ function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height,
     const h=c?.kind==='water'?height(x,y)*(1-s)+c.waterHeight*s:height(x,y);
     const index=positions.length/3;positions.push(Math.fround(x),Math.fround(h),Math.fround(-y));
     plans.push(p);
-    const oldColour=!c||['ground','grass','wood'].includes(c.kind)?lawnColour:(COVER_COLOURS[c.kind]||lawnColour);
+    // Yard lawn vLawnPlan uses local transformed.xz, in feet before root scaling.
+    const fade=Math.min(1,d/150),smooth=fade*fade*(3-2*fade);
+    const patch=lawnLook?groundLawnFactor(lawnPatchWave(x,-y),lawnLook[3]):null;
+    const middle=lawnLook?groundLawnFactor(.5,lawnLook[3]):null;
+    const factor=patch?patch.map((v,i)=>v*(1-smooth)+middle[i]*smooth):null;
+    const lawn=factor?lawnColour.map((v,i)=>v*lawnLook[i]*factor[i]):lawnColour;
+    const oldColour=!c||['ground','grass','wood'].includes(c.kind)?lawn:(COVER_COLOURS[c.kind]||lawn);
     const coverColour=c?.kind==='water'?oldColour:woodGroundColour(data,x,y,oldColour,rect);
     // Fade variation too: the exact seam must match the yard's lawn mean.
-    const colour=mix(lawnColour,coverColour,s),gain=1+.06*groundVariation(x,y)*s;
+    const colour=mix(lawn,coverColour,s),gain=1+.06*groundVariation(x,y)*s;
     colours.push(...colour.map(v=>v*gain));lookup.set(key,index);return index;
   }
   function emit(a,b,c) {
@@ -294,7 +301,7 @@ function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height,
   }
   const surface={geo,candidates,sample};
   // Snapshot arrays: callers may reuse and mutate the options between builds.
-  terrainSurfaces.set(data,{rect:[...rect],centre:[...centre],radius,lim,height,lawnColour:[...lawnColour],surface});
+  terrainSurfaces.set(data,{rect:[...rect],centre:[...centre],radius,lim,height,lawnColour:[...lawnColour],lawnLook:lawnLook&&[...lawnLook],surface});
   return surface;
 }
 
@@ -307,9 +314,9 @@ export function forgetTerrain(data, geometry) {
   if(terrainSurfaces.get(data)?.surface.geo===geometry)terrainSurfaces.delete(data);
 }
 
-export function roadGeometry(data, height, { radiusFt=450, tier='high', rect, centre, lot, lawnColour }={}) {
+export function roadGeometry(data, height, { radiusFt=450, tier='high', rect, centre, lot, lawnColour, lawnLook }={}) {
   const f=frame(data,height,radiusFt,rect,centre),out=mesh();
-  const surface=terrainSurface(data,{...f,radiusFt:f.radius,tier,height,lawnColour:lawnColour??terrainSurfaces.get(data)?.lawnColour});
+  const surface=terrainSurface(data,{...f,radiusFt:f.radius,tier,height,lawnLook:lawnLook===undefined?terrainSurfaces.get(data)?.lawnLook:lawnLook,lawnColour:lawnColour??terrainSurfaces.get(data)?.lawnColour});
   const ring=lot?cleanRing(lot):null;
   const lotTriangles=ring?THREE.ShapeUtils.triangulateShape(ring.map(p=>new THREE.Vector2(...p)),[]).map(ids=>{
     const t=ids.map(i=>ring[i]);return area(t)<0?t.reverse():t;

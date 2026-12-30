@@ -387,3 +387,11 @@ Owner, 2026-12-29: yes to the snow follow-up. Low's yard trees hold snow mostly 
 - **Limits:** 16 texture units, 16 vertex attributes, 15 varying rows with each tier's largest light set; no new draws; no work per frame. A tier that cannot fit keeps plain cards.
 - **Unchanged:** the woods' and Baked's shader text, and what goes into a bake.
 - Manager: white share in five bands against High's models, close and from above; the switch from model to card on High in clear, snow, dusk and night; flicker in a slow orbit; first bake time, memory and frame time. The owner sees the pictures. Lands as piece "Snow on yard trees at every quality".
+
+### Task 71: the street ground matches the yard's lawn at the lot edge (Codex, then manager)
+Seen by the Baked build: a colour step where the lot's lawn meets the street ground. The baked light is not the cause.
+
+- **Cause:** the street ground has a grey sheen the baked lawn does not have, a lawn colour averaged slightly too dark, no species colour or patches on High, and weaker darkening in rain.
+- **Fix:** a true linear mean; on tiers with grass blades the ground carries the lawn's own species colour and patches in its vertex colours, fading to an even tone 150 ft out; no specular on the ground while the baked picture is shown; lawn weather on the ground.
+- **Limits:** no new draws, samplers or varyings; one uniform; no work per frame; nothing in a bake changes.
+- Manager: seam colours inside and outside on Baked, High and Low in clear, rain and snow, close and from above, and a street rebuild during snow. Lands as piece "Lawn and street ground match".

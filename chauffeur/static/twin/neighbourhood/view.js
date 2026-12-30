@@ -42,6 +42,21 @@ function material(name) {
   m.name=name;m.userData.materialRole='solid';return m;
 }
 const lawnMeans=new WeakMap();
+const lawnByteLinear=Array.from({length:256},(_,n)=>{const c=n/255;return c<=.04045?c/12.92:((c+.055)/1.055)**2.4;});
+function lawnLook(material) {
+  const v=material?.userData?.lawnGroundUniforms?.lawnGround?.value;
+  return v?[v.x,v.y,v.z,v.w]:null;
+}
+function terrainLight(m,uniform) {
+  m.roughness=1;
+  m.onBeforeCompile=shader=>{
+    const line='vec3 totalSpecular = reflectedLight.directSpecular + reflectedLight.indirectSpecular;';
+    if(!shader.fragmentShader.includes(line))throw new Error('Neighbourhood terrain: missing totalSpecular shader line');
+    shader.uniforms.terrainSpecular=uniform;
+    shader.fragmentShader='uniform float terrainSpecular;\n'+shader.fragmentShader.replace(line,line+'\ntotalSpecular *= terrainSpecular;');
+  };
+  m.customProgramCacheKey=()=> 'neighbourhood-terrain-specular-1';
+}
 function lawnColour(material) {
   if(!material)return COVER_COLOURS.ground;
   const map=material.map,image=map?.image;
@@ -56,17 +71,18 @@ function lawnColour(material) {
       if(!data) {
         const canvas=globalThis.document?.createElement('canvas');
         if(!canvas)return COVER_COLOURS.ground;
-        canvas.width=canvas.height=32;
+        canvas.width=Math.min(512,width);canvas.height=Math.min(512,height);
         const ctx=canvas.getContext('2d',{willReadFrequently:true});
-        ctx.drawImage(image,0,0,32,32);data=ctx.getImageData(0,0,32,32).data;width=height=32;
+        width=canvas.width;height=canvas.height;
+        ctx.drawImage(image,0,0,width,height);data=ctx.getImageData(0,0,width,height).data;
       }
       const mean=[0,0,0],colour=new THREE.Color();
       const byte=data instanceof Uint8Array||data instanceof Uint8ClampedArray;
       if(!(byte||data instanceof Float32Array||data instanceof Float64Array)||data.length<width*height*4)return COVER_COLOURS.ground;
-      const scale=byte?255:1,space=map.colorSpace===THREE.SRGBColorSpace?THREE.SRGBColorSpace:THREE.LinearSRGBColorSpace;
+      const space=map.colorSpace===THREE.SRGBColorSpace?THREE.SRGBColorSpace:THREE.LinearSRGBColorSpace;
       for(let i=0;i<width*height;i++) {
-        colour.setRGB(data[4*i]/scale,data[4*i+1]/scale,data[4*i+2]/scale,space);
-        mean[0]+=colour.r;mean[1]+=colour.g;mean[2]+=colour.b;
+        if(byte)for(let k=0;k<3;k++)mean[k]+=space===THREE.SRGBColorSpace?lawnByteLinear[data[4*i+k]]:data[4*i+k]/255;
+        else {colour.setRGB(data[4*i],data[4*i+1],data[4*i+2],space);mean[0]+=colour.r;mean[1]+=colour.g;mean[2]+=colour.b;}
       }
       cached={version:map.version,colorSpace:map.colorSpace,mean:mean.map(v=>v/(width*height))};lawnMeans.set(image,cached);
     } catch {return COVER_COLOURS.ground;} // Unreadable/tainted images keep the grass fallback.
@@ -90,6 +106,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   const woodsOwned=()=>waitingWoods===null||waitingWoods===epoch;
   const woodsRetryDue=()=>!atlasLease&&woodsRetryAt>0&&Date.now()>=woodsRetryAt;
   const materials=new Map();
+  const terrainSpecular={value:1};
   let nightGlow=0,typeBatches=null,lowHouses=null,garageSamples=[],typesComplete=true,nearTreeController=null,nearTreesLoading=null,fetching=0;
   let kitsPromise=null,loadedKits=null,kitsFailed=false,kitsRetryAt=0;
   let kitsRetry=null,kitsArrival=false,kitsWaiters=0;
@@ -267,7 +284,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   };
   // Payload stamp covers map elevation, roads, cover and footprints. Roads also
   // clip against the full authored lot, not just its bounding rectangle.
-  function groundKey(shells=shellKey(),data=payload) {return JSON.stringify([data?.stamp,shells,plan.site?.lot,plan.site?.terraces,plan.site?.grade_marks,lawnColour(getLawnMaterial())]);}
+  function groundKey(shells=shellKey(),data=payload) {return JSON.stringify([data?.stamp,shells,plan.site?.lot,plan.site?.terraces,plan.site?.grade_marks,lawnColour(getLawnMaterial()),lawnLook(getLawnMaterial())]);}
   function buildKey(shells=shellKey(),data=payload,kits=loadedKits) {return JSON.stringify([groundKey(shells,data),styleKey(data,kits),data?.woods_mix??null]);}
   // Kit arrival changes the final cache key, but is part of the active build.
   const requestKey=(data=payload)=>JSON.stringify([groundKey(shellKey(),data),data?.mix??null,data?.seed??0,data?.woods_mix??null]);
@@ -290,7 +307,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     const current=()=>!stopped&&version===epoch&&data.stamp===payload?.stamp;
     const lot=lotRect(buildPlan);
     // Match opts.centre / house positions: plan y becomes neighbourhood -y.
-    const opts={rect,lotRect:lot&&[lot[0],-lot[3],lot[2],-lot[1]],centre:[buildStage.centre[0],-buildStage.centre[1]],radiusFt:buildStage.radius,tier,lawnColour:lawnColour(getLawnMaterial()),mix};
+    const opts={rect,lotRect:lot&&[lot[0],-lot[3],lot[2],-lot[1]],centre:[buildStage.centre[0],-buildStage.centre[1]],radiusFt:buildStage.radius,tier,lawnColour:lawnColour(getLawnMaterial()),lawnLook:lawnLook(getLawnMaterial()),mix};
     // A new callable invalidates terrain's cache when authored grade changes.
     const h=neighbourhoodHeight(data,rect,edgeHeight);
     // Garage samples may fall between the quantised perimeter samples.
@@ -309,7 +326,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       ||(reuseWoods||replacingLow)&&(o.name==='neighbourhood-woods'||o.userData.woodNear)):[];
     if(replacingLow)measured.lightErrors=[...screenLightErrors];
     if(replacingLow)for(const name of ['full_lots','light_lots','plain_lots','borrowed_lots','shrunk_lots','budget_lots','houseTriangles','lowHouseTriangles','bufferBytes'])measured[name]=metrics[name]||0;
-    function add(geo,name) {const m=material(name==='roofs'?'roof':'neighbourhood-'+name),o=tag(new THREE.Mesh(geo,m));o.name='neighbourhood-'+name;local.add(o);return o;}
+    function add(geo,name) {const m=material(name==='roofs'?'roof':'neighbourhood-'+name),o=tag(new THREE.Mesh(geo,m));o.name='neighbourhood-'+name;if(name==='terrain')terrainLight(m,terrainSpecular);local.add(o);return o;}
     // Cache results are read-only. Protect a shared live geometry on cancellation,
     // and retire replaced terrain at adoption rather than retaining old surfaces.
     function discard() {
@@ -858,6 +875,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       finally {if(!--hiddenDepth){if(!stopped&&builtPayload&&!group.parent)(captureParent??scene).add(group);captureParent=null;}}
     },
     setWireframe(value){hidden=!!value;group.visible=!hidden;},
+    setBakedLight(on){terrainSpecular.value=on?0:1;},
     setNightGlow(value){nightGlow=Math.max(0,Number.isFinite(value)?value:0);const m=materials.get('opening-lit')?.material;if(m)m.emissiveIntensity=nightGlow;for(const value of materials.values())if(value.glow)value.material.emissiveIntensity=nightGlow;},
     update(camera){nearTreeController?.update(camera);},
     counts(){let draws=0,triangles=0;const programs=new Set();group.traverse(o=>{
