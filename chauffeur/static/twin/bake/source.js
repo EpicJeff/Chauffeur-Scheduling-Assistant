@@ -224,7 +224,7 @@ function* makeBakeSourceSteps(root, canonical, inputs, owned, due=()=>false) {
 function disposeSource(root, source, signature=[], disposed={materials:new Set(),geometries:new Set()}) {
   if(!source || source===root)return;
   const retained=new Set(),shared=new Set();
-  root.traverse(o=>{if(o.geometry)shared.add(o.geometry);for(const m of [...[].concat(o.material||[]),...[].concat(authoredByMesh.get(o)||[])])retained.add(m);});
+  root.traverse(o=>{if(o.geometry)shared.add(o.geometry);for(const m of [...[].concat(o.material||[]),...[].concat(authoredByMesh.get(o)||[])])retained.add(m);for(const m of providers.get(o)?.retainMaterials?.() || [])retained.add(m);});
   for(const node of signature)for(const m of providers.get(node)?.retainMaterials?.() || [])retained.add(m);
   const materials=new Set(),geometries=new Set();
   const collect=o=>{
@@ -264,11 +264,12 @@ export function bakeSource(root, canonical=false) {
 }
 // A single pending build per root and topology. Synchronous readers may win:
 // the unfinished copy is discarded and the synchronous cache becomes authoritative.
-export function bakeSourceAsync(root,{canonical=false,pause=async()=>{},signal}={}) {
+export function bakeSourceAsync(root,{canonical=false,pause,signal}={}) {
   if(signal?.aborted)return Promise.reject(new Error('Atlas cancelled.'));
   const pendingCache=canonical?pendingCanonicalSources:pendingSources;
   const join=record=>{
-    const caller={signal};record.callers.add(caller);
+    if(signal?.aborted)return Promise.reject(new Error('Atlas cancelled.'));
+    const caller={signal,pause};record.callers.add(caller);
     return new Promise((resolve,reject)=>{
       const abort=()=>{record.callers.delete(caller);reject(new Error('Atlas cancelled.'));};
       signal?.addEventListener('abort',abort,{once:true});
@@ -276,11 +277,12 @@ export function bakeSourceAsync(root,{canonical=false,pause=async()=>{},signal}=
     });
   };
   const pending=pendingCache.get(root);
-  if(pending)return join(pending);
   const token=releases.get(root)||0;
-  const record={callers:new Set([{signal}])};
+  if(pending && pending.token===token && [...pending.callers].some(c=>!c.signal?.aborted))return join(pending);
+  let pauseOwner={signal,pause};
+  const record={token,callers:new Set([pauseOwner])};
   const check=()=>{if(![...record.callers].some(c=>!c.signal?.aborted) || root.userData.disposed || (releases.get(root)||0)!==token)throw new Error('Atlas cancelled.');};
-  let buildPause=pause;
+  let buildPause=pause || (()=>new Promise(resolve=>setTimeout(resolve,0)));
   const promise=(async()=>{
     for(let attempt=0;attempt<2;attempt++){
       check();
@@ -293,12 +295,13 @@ export function bakeSourceAsync(root,{canonical=false,pause=async()=>{},signal}=
         let step;
         while(!(step=steps.next()).done){
           if(!buildPause.due || buildPause.due()){
-            try{await buildPause(step.value);}
+            for(;;){try{await buildPause(step.value);break;}
             catch(error){
               check();
-              if(!signal?.aborted)throw error;
-              buildPause=async()=>{};
-            }
+              if(!pauseOwner.signal?.aborted)throw error;
+              pauseOwner=[...record.callers].find(c=>!c.signal?.aborted && c.pause) || [...record.callers].find(c=>!c.signal?.aborted);
+              buildPause=pauseOwner.pause || (()=>new Promise(resolve=>setTimeout(resolve,0)));
+            }}
             check();
             const winner=inputs.cache.get(root);
             if(winner && sameSignature(winner.signature,sourceInputs(root,canonical).signature))return winner.source;
@@ -331,8 +334,7 @@ export function bakeSourceAsync(root,{canonical=false,pause=async()=>{},signal}=
 export function bakeSourceGuard(root,source) {
   const inputs=sourceInputs(root,false),signature=pendingSignature(root,inputs),token=releases.get(root)||0;
   const check=()=>{if(root.userData.disposed || (releases.get(root)||0)!==token)throw new Error('Atlas cancelled.');};
-  const built=sources.get(root);
-  const valid=()=>{check();return (!built || built.source!==source || !built.physical || sameSignature(built.physical,signature)) && sameSignature(signature,pendingSignature(root,sourceInputs(root,false)));};
+  const valid=()=>{check();const built=sources.get(root);return (source===root || built?.source===source && !!built.physical && sameSignature(built.physical,signature)) && sameSignature(signature,pendingSignature(root,sourceInputs(root,false)));};
   valid.check=check;
   return valid;
 }

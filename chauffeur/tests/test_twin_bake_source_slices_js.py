@@ -19,6 +19,66 @@ const {bakeSource,bakeSourceAsync,releaseBakeSource,registerBakeSource}=await im
 const {loadingPause}=await import(file('static/twin/loading_budget.js'));
 if(!input.baseline)assert.equal(typeof atlasJobAsync,'function');
 if(!input.baseline)assert.equal(typeof bakeSourceAsync,'function');
+
+if(input.regression){
+ const {bakeSourceGuard,evictBakeSource}=await import(file('static/twin/bake/source.js'));
+ const root=new THREE.Group();let revision=0;
+ const make=()=>{const mesh=new THREE.Mesh(new THREE.BoxGeometry(1+revision,1,1),new THREE.MeshStandardMaterial());mesh.userData.merged=true;return new THREE.Group().add(mesh);};
+ registerBakeSource(root,make,{signature:()=>revision});
+ if(input.regression==='yield'){
+  for(const custom of [false,true]){
+   const controller=new AbortController();let rejectPause,ticked=false;
+   function* steps(){for(let i=0;i<6;i++){if(i===3)assert(ticked,'timer runs between surviving slices');yield 'step';}return make();}
+   registerBakeSource(root,make,{makeSteps:steps});
+   const a=bakeSourceAsync(root,{signal:controller.signal,pause:()=>new Promise((_,r)=>rejectPause=r)});
+   const b=bakeSourceAsync(root,custom?{pause:()=>new Promise(r=>setTimeout(r,0))}:{});
+   const rejected=assert.rejects(a,/Atlas cancelled/);setTimeout(()=>ticked=true,0);controller.abort();rejectPause(Error('Atlas cancelled.'));
+   await rejected;await b;releaseBakeSource(root);
+  }
+ }else if(input.regression==='dying'){
+  for(const action of ['release','abort']){
+   let unblock;const controller=new AbortController();
+   const a=bakeSourceAsync(root,{signal:controller.signal,pause:()=>new Promise(r=>unblock=r)});
+   const rejected=assert.rejects(a,/Atlas cancelled/);
+   if(action==='release')releaseBakeSource(root);else controller.abort();
+   const b=bakeSourceAsync(root);unblock();await rejected;await b;releaseBakeSource(root);
+  }
+ }else if(input.regression==='aborted-join'){
+  const controller=new AbortController();
+  const a=bakeSourceAsync(root,{signal:controller.signal,pause:async()=>controller.abort()});
+  const rejected=assert.rejects(a,/Atlas cancelled/);const b=bakeSourceAsync(root);await rejected;await b;
+ }else if(input.regression==='guard'){
+  const source=bakeSource(root),valid=bakeSourceGuard(root,source);evictBakeSource(root,source);
+  assert.equal(valid(),false,'evicted source invalidates existing guard');assert.equal(bakeSourceGuard(root,source)(),false);
+  bakeSource(root);assert.equal(bakeSourceGuard(root,source)(),false,'replaced source is invalid');
+  releaseBakeSource(root);bakeSource(root);
+  let unblock,entered,held=false;
+  const gate=new Promise(r=>unblock=r),copying=new Promise(r=>entered=r);
+  const a=atlasJobAsync(root,input.plan,{}, {pause:async name=>{
+   if(name==='copy-mesh' && !held){held=true;entered();await gate;}
+  }});
+  // Both calls acquire the cached source before one changes and evicts it.
+  await copying;
+  const b=atlasJobAsync(root,input.plan,{}, {pause:async()=>{}});
+  revision++;
+  const second=await b;unblock();const first=await a;
+  releaseBakeSource(root);const fresh=atlasJob(root,input.plan,{});
+  assert.deepEqual(first,fresh);assert.deepEqual(second,fresh);
+
+ }else if(input.regression==='early-guard'){
+  bakeSource(root);revision++;let copies=0;
+  await atlasJobAsync(root,input.plan,{}, {pause:async name=>{if(name==='copy-mesh')copies++;}});
+  assert.equal(copies,1,'stale source skipped before copy');
+ }else if(input.regression==='retain'){
+  const material=new THREE.MeshStandardMaterial();let disposed=0;material.addEventListener('dispose',()=>disposed++);
+  const old=new THREE.Group();root.add(old);registerBakeSource(old,()=>new THREE.Group().add(new THREE.Mesh(new THREE.BoxGeometry(),material)));
+  bakeSource(root);root.remove(old);const current=new THREE.Group();root.add(current);
+  registerBakeSource(current,()=>new THREE.Group(),{retainMaterials:()=>[material]});
+  bakeSource(root);releaseBakeSource(root);assert.equal(disposed,0,'current provider retains retired material');
+ }
+ releaseBakeSource(root);console.log('PASS regression',input.regression);process.exit(0);
+}
+
 for(const tier of ['low','medium','high']){
  const plan=structuredClone(input.plan),out=buildTwin(plan,kit,tier,{viewing:true});await out.ready;
  const {buildYard}=await import(file('static/twin/twin_yard.js'));
@@ -254,6 +314,13 @@ def main():
     plan = fixture(tier_details=True, alpha_details=True)
     plan['buildings'][0]['chimneys'] = [{'id': 'chimney:0', 'at': [10, 8], 'size_ft': [2, 2], 'top_ft': 3}]
     plan['light_fixtures'] = {'light.pool': [{'at': [15, 19, 0], 'ref': 'absolute'}]}
+    failed = False
+    for case in ['yield', 'dying', 'aborted-join', 'guard', 'early-guard', 'retain']:
+        code, out = run_node(DRIVER, {'root': str(ROOT), 'plan': plan, 'regression': case}, timeout=300)
+        print(case, out)
+        failed = failed or bool(code)
+    if failed:
+        return 1
     paths = subprocess.check_output(['git', 'diff', '--name-only'], cwd=ROOT, text=True).splitlines()
     original = {}
     for name in paths:

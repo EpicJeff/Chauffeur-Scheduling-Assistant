@@ -44,6 +44,7 @@ export async function atlasJobAsync(root,plan,layout,{signal,pause=loadingPause(
     check();
     const source=await bakeSourceAsync(root,{signal,pause});
     const valid=bakeSourceGuard(root,source);
+    if(!valid()){evictBakeSource(root,source);continue;}
     const steps=atlasJobSteps(root,plan,layout,source);
     try {
       let step;
