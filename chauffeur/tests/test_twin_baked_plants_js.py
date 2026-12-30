@@ -27,8 +27,8 @@ for(const surface of [false,true])for(const instanced of [false,true])for(const 
  assert.equal(shader.uniforms.weatherSurface.value,weather.uniforms.weatherSurface.value,'Baked cards hold the LIVE weather uniform');
  assert.ok(mat.customProgramCacheKey().startsWith('baked-plant-2:'),'new snow program version');
  assert.ok(shader.fragmentShader.includes(PLANT_CARD_SNOW_GLSL),'shared leaf snow function');
- assert.ok(shader.fragmentShader.includes(PLANT_CARD_SNOW_AVERAGE_GLSL.replaceAll('woodSnow','bpSnow')),'shared eight-quantile mean, not noise .5');
- assert.ok(shader.fragmentShader.indexOf('if (weatherSurface.y > 0.0)')<shader.fragmentShader.indexOf('float bpSnowAmount ='),'no snow work while dry');
+ assert.ok(shader.fragmentShader.includes(PLANT_CARD_SNOW_AVERAGE_GLSL.replaceAll('woodSnowAmount','snowAmount').replaceAll('woodSnow','bpSnow')),'shared eight-quantile mean, not noise .5');
+ assert.ok(shader.fragmentShader.indexOf('if (weatherSurface.y > 0.0)')<shader.fragmentShader.indexOf('float snowAmount ='),'no snow work while dry');
  assert.ok(shader.fragmentShader.indexOf('if (bpSnowFade > 0.0)')<shader.fragmentShader.indexOf('vec3 bpSnowFar ='),'eight extra samples only while filtering');
  assert.ok(shader.fragmentShader.indexOf('diffuseColor.rgb = plantCardSnow(')<shader.fragmentShader.indexOf('vec3 outgoingLight = diffuseColor.rgb *'),'snow before light');
  assert.ok(shader.fragmentShader.includes('weatherSnow(1.0, weatherSurface.y, weatherEdge(vBakedPlantWorldPos.xz)) * vBakedPlantSky'));
@@ -85,7 +85,7 @@ for(const surface of [false,true])for(const instanced of [false,true])for(const 
  hashes.push(createHash('sha256').update(shader.vertexShader+'\\0'+shader.fragmentShader+'\\0'+mesh.material.customProgramCacheKey()).digest('hex'));
  plants.dispose();geo.dispose();mat.map.dispose();mat.userData.plantSurfaceMap?.dispose();mat.dispose();
 }
-assert.deepEqual(hashes,["1e46296bbd58326f581ba1454558b50056da53689f99c241bb037f2f3ec811f3", "cc6847a097e435ed253b800dfb5177906046d2f2c27bf4e8e675abd9f15945be", "6063b337ff9b2d24d71af711e8baaf8ffbabc353e05ac021d05272d3bc722112", "160f28daefc9bde180a526158f34ce0b1e33d916de9827ca56d9c2270be6f683", "3da49a58a1fac5341d468e7da920796ad188058c63bce308d13fefb09c6d9411", "8e1f0a16ed6a807683d3810e7ba08ca10fced73c2c66c925010a9d792664d439", "5abbc52379bcf2dbb957f663eeeae5087f2b1c85a4f4cf1a11ad06e1a959038f", "47bd4a760c2fb9e6c8dfdad5df03fa08cc299f872f4827042ca2a6f2f3e3e7aa", "166d27202ceffaac35c35ffa04d25d8f2eb3c5a1eb16f67a97ec487eb2066371", "b3f8d0a73cd4285a30757e3f3d8c563245cb5a90caa525a31d04b2a30bfb26b7", "d9740e994a445c9a1f79d443d4a90f4e19a6edf242aaf72823e811a1ebb26c63", "d8a6bb4998b6e3885144160659a5f1e7cbfe842f28a9ff71f293c38a62a66947"]);
+assert.deepEqual(hashes,["555d1759ca27e891a0e7ddc54683b4a74ce75ef3841ad6f11aeb65b5b4284f0e", "ef6db04ab0be9654d1145d01a5451172809e4a6edcc626a5b00f6085d1323812", "6c66a77760b43c6c22e217e2c7398d1a39b1e11ff4322f250814552f3f6b534f", "d24b51b0f5ff271e4ed9b678df24549c3cfdad0f81ea3e8d79b4c721653a54f6", "c69f1fe3cd81beb9c770637c0db3528ed227accf51fb2bc62d665a9ed54c9a26", "a64ed15dde1cf03453d0ad793a4e3c8b1425578c119e92193ca7558bbe846e95", "875b198cb7904d548b2cdbc477663db5e8a2dc34d59b177fce6345ed807ede04", "d11bdc430d1d42204f9aea1d8a5dde478532c23f6871014f343e2d97e11076a8", "d7ac7c0ec1a8427d41a2d605d125ed2e6710cc9d1afbadf20a3a5a75752f01ac", "c261fb48be54f2274942898a0273e29e0cd49bf8033f7704f55d6d13a9cbfef3", "4959b135c84c9faa5f8acc36a36c419921c91755e9f2997862947062c05b08ff", "48c32323e2895347d2d64d6fa2592baffeb58ccb27833330603dd57e7d934280"]);
 """
 
 NODE_SCRIPT = r"""
@@ -1946,7 +1946,25 @@ window.runBrowserSnowTests = function() {
             const gain=(...a)=>{surf.image.data.set(rows(...a));surf.needsUpdate=true;const bare=draw(0),snow=draw(8);return same(bare,snow)?0:mean(snow)-mean(bare);};
             row.underside=gain(60,0,255);row.trunk=gain(128,20,255);
             // Low in the crown every cluster leans further down; its upper sides still carry snow, also deep inside.
-            row.high=gain(230,60,255);row.low=gain(190,20,255);row.deep=gain(230,60,0);
+            row.high=gain(230,60,255);row.low=gain(175,20,255);row.deep=gain(230,60,0);
+            // One even slope has no upper sides of its own: nothing without the blurred crown taken off.
+            row.even=gain(230,230,255);
+            const swap=paint=>{const n=512,d=new Uint8Array(n*n*4);for(let y=0;y<n;y++)for(let x=0;x<n;x++)d.set(paint(x,y),(y*n+x)*4);
+                const t=new THREE.DataTexture(d,n,n);t.generateMipmaps=true;t.minFilter=THREE.LinearMipmapLinearFilter;t.magFilter=THREE.LinearFilter;t.needsUpdate=true;return t;};
+            const holder=shader.uniforms.plantSurfaceMap,shown=(t)=>{holder.value=t;const bare=draw(0),snow=draw(8);holder.value=surf;t.dispose();return mean(snow)-mean(bare);};
+            // Sparse twigs: no coverage left in the blurred picture reads as level, like a level crown around them.
+            // Four texels in 32 by 32, under the pixel centres of this 96 pixel card.
+            const twig=(x,y)=>[7,8].includes(x%32)&&[7,8].includes(y%32);
+            if(atlas===0&&!instanced){
+                row.sparse=shown(swap((x,y)=>twig(x,y)?[128,150,255,255]:[0,0,0,0]));
+                row.sparseLevel=shown(swap((x,y)=>twig(x,y)?[128,150,255,255]:[128,128,255,255]));
+            }
+            if(atlas===1&&!instanced){
+                // A few pixels wide: the leafy half is one even slope, the bare half leans down and must not bleed in.
+                const wide=swap(()=>[40,90,25,255]);const old=material.map;material.map=wide;mesh.scale.setScalar(.05);mesh.updateMatrixWorld(true);
+                row.farHalf=shown(swap(x=>x<256?[128,230,255,255]:[128,20,255,255]));
+                material.map=old;wide.dispose();mesh.scale.setScalar(1);mesh.updateMatrixWorld(true);
+            }
         }
         if(!surface&&!instanced&&atlas===0){
             const shifted=geo.clone().translate(2,0,0),merged=mergeGeometries([geo,shifted]);
@@ -2536,6 +2554,8 @@ def run_browser():
         if row['surface']:
             assert row['underside'] == 0 and row['trunk'] == 0, row
             assert row['low'] > row['high'] * .5 > 0 and 0 < row['deep'] <= row['high'], row
+            assert row['even'] == 0 and abs(row.get('farHalf', 0)) < 1e-6, row
+            if 'sparse' in row: assert 0 < row['sparse'] and abs(row['sparse'] - row['sparseLevel']) < .1 * row['sparseLevel'], row
         if 'mergedSnow' in row:
             assert row['mergedSnow'] > row['mergedZero'], row
     print('PASS real WebGL2 snow: twelve variants, dry parity, live depth, cluster facing/openness, merged cards, two samplers')

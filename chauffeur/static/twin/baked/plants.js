@@ -1,4 +1,4 @@
-import {BAKED_PLANT_PARAMS, patchPlantCardLight, PLANT_CARD_SNOW_GLSL, PLANT_CARD_SNOW_AVERAGE_GLSL} from '../plant_card_light.js';
+import {patchPlantCardLight, PLANT_CARD_SNOW_GLSL, PLANT_CLUSTER_SNOW_GLSL, PLANT_CARD_SNOW_AVERAGE_GLSL} from '../plant_card_light.js';
 export {BAKED_PLANT_PARAMS, evaluateBakedPlantLight} from '../plant_card_light.js';
 import * as THREE from 'three';
 import {SOURCE_LAYER} from '../fixture_models.js';
@@ -9,50 +9,29 @@ import {PLANT_SNOW_WEATHER_GLSL} from '../sky/weather_surface.js';
 const PICK_LAYER = 31;
 const ZERO = [0, 0, 0];
 
-// Set by eye and by white share against High's modelled trees, in bands from crown top to bottom.
-const SNOW = {base: '0.35', relief: '3.0', minOpen: '0.6', faceUp: '0.1, 0.35'};
-
 function patchPlantSnow(shader) {
     // Under a roof no snow falls: the same openness the other surfaces read.
     shader.vertexShader = 'attribute float weatherOpen;\nvarying float vBakedPlantSky;\n' + shader.vertexShader.replace(
         'vBakedPlantWorldPos = (modelMatrix * bpLocal).xyz;', '$&\n  vBakedPlantSky = clamp(weatherOpen, 0.0, 1.0);');
     shader.fragmentShader = 'uniform vec4 weatherSurface;\nvarying float vBakedPlantSky;\n' + PLANT_SNOW_WEATHER_GLSL + PLANT_CARD_SNOW_GLSL + shader.fragmentShader;
     shader.fragmentShader = shader.fragmentShader.replace('  vec3 outgoingLight = diffuseColor.rgb *', `  if (weatherSurface.y > 0.0) {
-    #ifndef USE_PLANT_SURFACE_MAP
+    float snowAmount = weatherSnow(1.0, weatherSurface.y, weatherEdge(vBakedPlantWorldPos.xz)) * vBakedPlantSky;
+    #ifdef USE_PLANT_SURFACE_MAP
+${PLANT_CLUSTER_SNOW_GLSL}
+    #else
     // Capture slopes before the spatial amount branch (all lanes agree on cover).
     vec2 bpSnowCoords = vec2(vBakedPlantWorldPos.x + vBakedPlantWorldPos.z, vBakedPlantWorldPos.y * 1.7) * 7.0;
     float bpSnowFade = smoothstep(.5, 1.5, max(length(dFdx(bpSnowCoords)), length(dFdy(bpSnowCoords))));
-    #endif
-    float bpSnowAmount = weatherSnow(1.0, weatherSurface.y, weatherEdge(vBakedPlantWorldPos.xz)) * vBakedPlantSky;
-    #ifdef USE_PLANT_SURFACE_MAP
-    // A trunk or an underside does not face up and carries no snow.
-    bpSnowAmount *= smoothstep(${SNOW.faceUp}, bpNxy.y);
-    #endif
-    if (bpSnowAmount > 0.0) {
+    if (snowAmount > 0.0) {
       vec3 bpSnowLeaf = diffuseColor.rgb;
-      #ifdef USE_PLANT_SURFACE_MAP
-        // The same picture, blurred to the crown's own shape. What is left over is the upper side of
-        // each leaf cluster, so the snow follows the branches and lies as thick low down as at the top.
-        float bpCrownLod = max(5.0, plantCardLod + 2.0);
-        vec2 bpCrownUv = vMapUv;
-        if (seasonCardAtlas > 0.0) {
-          float bpCrownInset = min(.24, exp2(ceil(bpCrownLod)) / 1024.0);
-          bpCrownUv.x = clamp(vMapUv.x * .5, bpCrownInset, .5 - bpCrownInset) + (seasonCardBare ? .5 : 0.0);
-        }
-        vec4 bpCrownSurf = textureLod(plantSurfaceMap, bpCrownUv, bpCrownLod);
-        vec2 bpCrownXy = clamp(bpCrownSurf.rg / max(bpCrownSurf.a, .0001) * 2.0 - 1.0, -1.0, 1.0);
-        vec3 bpCrownNormal = normalize(bpCamRight * (bpUSign * bpCrownXy.x * ${BAKED_PLANT_PARAMS.sideBoost.toFixed(4)}) + bpViewUp * (bpCrownXy.y * ${BAKED_PLANT_PARAMS.sideBoost.toFixed(4)}) + bpViewF * sqrt(max(0.0, 1.0 - dot(bpCrownXy, bpCrownXy))));
-        float bpSnowUp = ${SNOW.base} + ${SNOW.relief} * (bpNormal.y - bpCrownNormal.y);
-        diffuseColor.rgb = plantCardSnow(bpSnowLeaf, bpSnowAmount, vec3(0.0, bpSnowUp, 0.0), max(bpOpen, ${SNOW.minOpen}), .5);
-      #else
-        diffuseColor.rgb = plantCardSnow(bpSnowLeaf, bpSnowAmount, bpNormal, bpOpen, weatherNoise(bpSnowCoords));
-        if (bpSnowFade > 0.0) {
-          vec3 bpSnowFar = vec3(0.0);
-${PLANT_CARD_SNOW_AVERAGE_GLSL.replaceAll('woodSnow', 'bpSnow')}
-          diffuseColor.rgb = mix(diffuseColor.rgb, bpSnowFar * .125, bpSnowFade);
-        }
-      #endif
+      diffuseColor.rgb = plantCardSnow(bpSnowLeaf, snowAmount, bpNormal, bpOpen, weatherNoise(bpSnowCoords));
+      if (bpSnowFade > 0.0) {
+        vec3 bpSnowFar = vec3(0.0);
+${PLANT_CARD_SNOW_AVERAGE_GLSL.replaceAll('woodSnowAmount', 'snowAmount').replaceAll('woodSnow', 'bpSnow')}
+        diffuseColor.rgb = mix(diffuseColor.rgb, bpSnowFar * .125, bpSnowFade);
+      }
     }
+    #endif
   }
   vec3 outgoingLight = diffuseColor.rgb *`);
 }

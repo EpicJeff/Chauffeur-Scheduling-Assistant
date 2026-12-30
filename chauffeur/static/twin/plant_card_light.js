@@ -332,6 +332,35 @@ export const WOOD_STAND_SHADE = Object.freeze({depthFt:60, strength:.75, low:.25
 
 export const PLANT_CARD_SNOW_AVERAGE_GLSL = ['.17','.30','.39','.465','.535','.61','.70','.83'].map(n => `      woodSnowFar += plantCardSnow(woodSnowLeaf, woodSnowAmount, bpNormal, bpOpen, ${n});`).join('\n');
 
+// Set by eye and by white share against High's modelled trees, in bands from crown top to bottom.
+const CLUSTER_SNOW = {base: '0.35', relief: '3.0', minOpen: '0.6', faceUp: '0.1, 0.35'};
+
+// Snow on the upper side of each leaf cluster, for a card with a surface picture. Goes after
+// patchPlantCardLight's normal and before its light sum, beside PLANT_CARD_SNOW_GLSL. Reads the
+// float snowAmount (0 to 1) and changes diffuseColor.
+export const PLANT_CLUSTER_SNOW_GLSL = `
+    // A trunk or an underside does not face up and carries no snow.
+    snowAmount *= smoothstep(${CLUSTER_SNOW.faceUp}, bpNxy.y);
+    if (snowAmount > 0.0) {
+      // The same picture, blurred to the crown's own shape. What is left over is the upper side of
+      // each leaf cluster, so the snow follows the branches and lies as thick low down as at the top.
+      float bpCrownLod = max(5.0, plantCardLod + 2.0);
+      vec2 bpCrownUv = vMapUv;
+      if (seasonCardAtlas > 0.0) {
+        // Mip 8 is the last that keeps the leafy and the bare half apart; the inset grows without steps.
+        bpCrownLod = min(bpCrownLod, 8.0);
+        float bpCrownInset = min(0.25, exp2(bpCrownLod + 1.0) / 1024.0);
+        bpCrownUv.x = clamp(vMapUv.x * 0.5, bpCrownInset, 0.5 - bpCrownInset) + (seasonCardBare ? 0.5 : 0.0);
+      }
+      vec4 bpCrownSurf = textureLod(plantSurfaceMap, bpCrownUv, bpCrownLod);
+      // Thin twigs leave almost no coverage to divide by: go to a level normal there.
+      vec2 bpCrownXy = mix(vec2(0.5), clamp(bpCrownSurf.rg / max(bpCrownSurf.a, 0.0001), 0.0, 1.0), smoothstep(0.01, 0.08, bpCrownSurf.a)) * 2.0 - 1.0;
+      vec3 bpCrownNormal = normalize(bpCamRight * (bpUSign * bpCrownXy.x * ${BAKED_PLANT_PARAMS.sideBoost.toFixed(4)}) + bpViewUp * (bpCrownXy.y * ${BAKED_PLANT_PARAMS.sideBoost.toFixed(4)}) + bpViewF * sqrt(max(0.0, 1.0 - dot(bpCrownXy, bpCrownXy))));
+      float bpSnowUp = ${CLUSTER_SNOW.base} + ${CLUSTER_SNOW.relief} * (bpNormal.y - bpCrownNormal.y);
+      diffuseColor.rgb = plantCardSnow(diffuseColor.rgb, snowAmount, vec3(0.0, bpSnowUp, 0.0), max(bpOpen, ${CLUSTER_SNOW.minOpen}), 0.5);
+    }
+`;
+
 // Called after the seasonal surface patch. The standard light loop still owns
 // lamp shading, cloud attenuation and sun shadow lookup; only the sun is consumed.
 export function patchWoodCardLight(shader) {
