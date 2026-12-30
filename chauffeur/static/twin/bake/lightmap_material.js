@@ -1,5 +1,5 @@
 import * as THREE from '../../vendor/three-r187/three.module.js';
-import { atlasJob, buffers, applyAtlas, encodeAtlas, decodeAtlas, cachedAtlasParts } from './atlas_transport.js';
+import { atlasJob, atlasJobAsync, buffers, applyAtlas, encodeAtlas, decodeAtlas, cachedAtlasParts } from './atlas_transport.js';
 import { base } from '../twin_library.js';
 import { CANDELA, FT } from '../twin_light_math.js';
 import { fixturePoint, MAX_LINE_PIECES } from '../live/fixture_geometry.js';
@@ -489,7 +489,11 @@ export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker
   fetch = globalThis.fetch, signal, apply = true, checkLocal = true, download, downloadRetry = {} } = {}) {
   const check = () => { if (signal?.aborted) throw new Error('Atlas cancelled.'); };
   check();
-  const job = atlasJob(root, plan, layout);
+  const opening = openCache(indexedDB).catch(() => null);
+  opening.then(db => { if (signal?.aborted) db?.close(); });
+  let job;
+  try { job = await atlasJobAsync(root, plan, layout, {signal}); }
+  catch(error) { opening.then(db=>db?.close()); throw error; }
   // The worker cannot import the Library-backed inputs. Keep this diagnostic
   // stamp outside layout, whose bytes already participate in the cache key.
   job.generator = keyInputs({plan}).generator;
@@ -499,8 +503,6 @@ export async function loadAtlas(root, plan, layout, { Worker = globalThis.Worker
   const coarseTerrain = job.terrainStep !== 1;
   const suffix = coarseTerrain ? ':terrain-step-' + job.terrainStep : '';
   const localKey = key => key + suffix, localInput = localKey(job.cacheKey);
-  const opening = openCache(indexedDB).catch(() => null);
-  opening.then(db => { if (signal?.aborted) db?.close(); });
   const db = await atlasWait(opening, signal);
   const wait = promise => atlasWait(promise, signal);
   const url = () => base() + 'api/house/atlases/' + job.cacheKey;
