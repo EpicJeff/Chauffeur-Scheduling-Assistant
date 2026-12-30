@@ -6,6 +6,8 @@ import {tableCapacityFor} from './reflections.js';
 
 const weather = /^weather-surface-(solid|lawn|roof)-1$/;
 const plainBindings = new Set(['stage-haze-1', 'season-lawn-1']);
+const cookInputs = new WeakMap();
+export const bakedMaterialInputs = material => cookInputs.get(material) ?? null;
 
 export function frameBindings(source) {
     const {bindings} = environmentBindings(source);
@@ -941,6 +943,7 @@ function buildRichMaterial(source, {sum, manifest, kind, vertexGlow, rich, refle
         }
     };
     ownEnvironmentBindings(material, bindings);
+    cookInputs.set(material, {source, kind, rich, vertexGlow, detail: false, tableCapacity: tableCap, ormMap});
     return material;
 }
 
@@ -997,5 +1000,6 @@ export function bakedMaterial(source, {sum, detail = null, manifest, kind, verte
                     : `vec3 outgoingLight = diffuseColor.rgb * vBakedLight${glow};`);
     };
     ownEnvironmentBindings(material, bindings);
+    cookInputs.set(material, {source, kind, rich, vertexGlow, detail: hasDetail, tableCapacity, ormMap: null});
     return material;
 }

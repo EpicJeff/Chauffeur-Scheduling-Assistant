@@ -989,6 +989,25 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
 
     return {
         rebuild, step, modelsChanged, viewChanged,
+        cookSource() {
+            const job = active;
+            if (!job?.drawBaked || lightCoverAt !== undefined || job.sumWork || job.dayWork || job.modelsDirty || job.loadingModels
+                || !job.day.ready || !job.day.settled || !job.sum.settled || job.reflectionWork || !job.reflections.settled) return null;
+            const frames = [job.frame, ...job.added], snapshots = frames.map(frame => frame.cookSource());
+            if (snapshots.some(frame => !frame)) return null;
+            const round = job.manifest.round ?? target?.round ?? 0;
+            const lightState = job.skyState, presentationAtCook = presentation;
+            const frame = snapshots[0];
+            return {frame, frames: snapshots, baked: job.manifest.key, round,
+                manifest: job.manifest, sum: job.sum, day: job.day, reflections: job.reflections,
+                glow: job.glow, sky: sky?.() ?? scene.background, lightState, scene, renderer,
+                beforeRender() { for (const frame of frames) frame.beforeRender(); },
+                current: () => active === job && job.drawBaked && lightCoverAt === undefined
+                    && job.skyState === lightState && presentation === presentationAtCook
+                    && frames.length === 1 + job.added.length
+                    && frames.every((frame, i) => frame === [job.frame, ...job.added][i]
+                        && frame.cookSource()?.identity === snapshots[i].identity && (snapshots[i].current?.() ?? true))};
+        },
         fail(error) { console.warn('Baked frame:', error); fallback(active ?? current, 'start'); },
         light(next) {
             skyState = next;

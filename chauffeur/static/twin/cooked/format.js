@@ -157,11 +157,13 @@ export function readArray(accessor, files) {
 
 // ---- The scene --------------------------------------------------------------
 // views       [{name, camera: {position, target, up, fov, near, far}, limits}] The first is the default.
-// geometries  [{attributes: {name: accessor}}]
+// geometries  [{attributes: {name: accessor}, gpuTypes?: {name: three GPU type}}]
+//             gpuTypes preserves integer shader inputs (notably bakedPoint).
 // textures    [{source: accessor, or {file, mime}, width, height, depth, params}]
 // materials   [{type, params, maps: {slot: texture index}, options, bindings: [names in scene.bindings]}]
 //             The reader rebuilds the inputs of Baked's own material functions from these.
 // draws       [{name, pass, geometry, matrix, renderOrder, layers, instances, show}]
+//             Optional instanceGpuTypes has the same meaning for named instances.
 //             show has one entry for each view: null, or {index: accessor or null, material}.
 //             Cut floors and hidden pieces are therefore already left out.
 // bindings    {name: {uniform: value}} Frozen season, weather and haze values.
@@ -189,8 +191,10 @@ export function validateScene(scene, cook) {
         if (typeof name !== 'string' || !name || !plain(camera) || !['position', 'target', 'up'].every(key => numbers(camera[key], 3))
             || ![camera.fov, camera.near, camera.far].every(value => Number.isFinite(value) && value > 0)) fail('A cooked view has no valid camera.');
     }
-    const counts = scene.geometries.map(({attributes}, i) => {
+    const counts = scene.geometries.map(({attributes, gpuTypes}, i) => {
         if (!plain(attributes) || !attributes.position) fail(`Geometry ${i} has no positions.`);
+        if (gpuTypes !== undefined && (!plain(gpuTypes) || Object.entries(gpuTypes).some(([name, type]) =>
+            !Object.hasOwn(attributes, name) || ![1013, 1015].includes(type)))) fail(`Geometry ${i} has invalid GPU types.`);
         const items = Object.entries(attributes).map(([name, value]) => accessor(value, `Geometry ${i} ${name}`));
         if (new Set(items).size !== 1) fail(`Geometry ${i} has attributes of different lengths.`);
         return items[0];
@@ -220,6 +224,9 @@ export function validateScene(scene, cook) {
                 if (accessor(value, `Draw ${i} ${name}`) !== instances) fail(`Draw ${i} has values for a different number of copies.`);
             }
         }
+        if (draw.instanceGpuTypes !== undefined && (!plain(draw.instanceGpuTypes)
+            || Object.entries(draw.instanceGpuTypes).some(([name, type]) => !Object.hasOwn(draw.instances ?? {}, name)
+                || ![1013, 1015].includes(type)))) fail(`Draw ${i} has invalid instance GPU types.`);
         draw.show.forEach((shown, view) => {
             if (shown === null) return;
             if (!fields(shown, ['index', 'material'])) fail(`Draw ${i} is incomplete.`);
