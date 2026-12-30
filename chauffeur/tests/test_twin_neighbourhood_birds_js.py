@@ -6,7 +6,7 @@ from test_twin_neighbourhood_geometry_js import DRIVER as GEOMETRY_DRIVER
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = GEOMETRY_DRIVER.split("const {groundLawnFactor")[0] + r"""
 const THREE=await import('three');
-const {birdGeometry,birdPlan,birdPose,mountBirds,ridgePerches}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/birds.js').href);
+const {birdGeometry,birdPlan,birdPlanSteps,birdPose,mountBirds,ridgePerches}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/birds.js').href);
 const options={seed:61,tier:'high',lotRect:[-50,-50,50,50],centre:[0,0],radiusFt:450,height:()=>0,
  perches:Array.from({length:10},(_,i)=>({x:160+i*8,y:20,z:150,ridge:'r'+Math.floor(i/3)}))};
 const g=birdGeometry();
@@ -278,6 +278,48 @@ flight.dispose();
  assert.ok(retChecks>500,'checked dry return obstacle clearance: '+retChecks);
  assert.ok(perchFlyChecks>500,'checked perch/circling obstacle clearance: '+perchFlyChecks);
  obsFlight.dispose();
+}
+
+// Repeated weather, dusk and winter changes preserve identity and drawn continuity.
+for(const scenario of ['control','early','return5','return12','return25','dusk','clear5','clearRestart','toggle','winter']){
+ const f=mountBirds(root,options),previous=new Map();let maxStep=0;
+ for(let tick=0;tick<=8400;tick++){
+  const t=tick*.05;let wet=t>=100&&t<140,alt=90,winter=false;
+  if(scenario==='early')wet=wet||t>=170;
+  if(scenario.startsWith('return'))wet=wet||t>=200+Number(scenario.slice(6));
+  if(scenario==='dusk'&&t>=205)alt=0;
+  if(scenario==='clear5')wet=t>=100&&t<105;
+  if(scenario==='clearRestart')wet=t>=100&&t<105||t>=108;
+  if(scenario==='toggle')wet=t>=100&&t<400&&Math.floor((t-100)/7)%2===0;
+  if(scenario==='winter'){wet=false;winter=t>=100&&t<140;}
+  f.update(t,wet?rain:dry,alt,true,winter);
+  const current=new Map(),ids=f.mesh.userData.birdIds;
+  for(let j=0;j<f.mesh.count;j++){
+   f.mesh.getMatrixAt(j,mat);mat.decompose(pos,quat,scale);angles.setFromQuaternion(quat,'YXZ');
+   const id=ids?ids[j]:j,old=previous.get(id),v=[pos.x,pos.y,pos.z,angles.y,angles.z];
+   const motion=f.mesh.geometry.attributes.birdMotion,beat=motion.getX(j),strength=motion.getY(j),fold=motion.getZ(j);
+   for(const lag of [0,.35])v.push(.45*Math.sin(beat-lag)*strength*(1-fold));
+   current.set(id,v);
+   if(old){const d=Math.hypot(v[0]-old[0],v[1]-old[1],v[2]-old[2]);maxStep=Math.max(maxStep,d);assert.ok(d<=2.251,scenario+' jump '+t+' bird '+id+' '+d);assert.ok(Math.abs(Math.atan2(Math.sin(v[3]-old[3]),Math.cos(v[3]-old[3])))<=12*Math.PI/180+.001,scenario+' heading');assert.ok(Math.abs(v[4]-old[4])<=10*Math.PI/180+.001,scenario+' bank');for(let k=5;k<7;k++)assert.ok(Math.abs(v[k]-old[k])<=.45*18*.05+25*Math.PI/180,scenario+' wings');}
+   else if(t>0)assert.ok(Math.hypot(Math.max(Math.abs(pos.x)-50,0),Math.max(Math.abs(pos.z)-50,0))>=199.9,scenario+' appears near lot');
+  }
+  for(const [id,v] of previous)if(!current.has(id)){assert.ok(Math.hypot(v[0],v[2])>=447,scenario+' vanishes inside stage '+t);assert.ok(Math.hypot(Math.max(Math.abs(v[0])-50,0),Math.max(Math.abs(v[2])-50,0))>=200,scenario+' vanishes near lot');}
+  previous.clear();for(const [id,v] of current)previous.set(id,v);
+ }
+ f.dispose();
+}
+
+
+// Planning is resumable and agrees exactly with the synchronous test wrapper.
+{
+ const trees=Array.from({length:6000},(_,i)=>({x:-420+(i%80)*10.5,z:-390+Math.floor(i/80)*10.5,y:45+i%51,tree:true,ridge:'t'+i}));
+ const roofs=Array.from({length:450},(_,i)=>({x:-390+i%30*26,z:-360+Math.floor(i/30)*48,y:20+i%12,ridge:'r'+i}));
+ const opts={...options,treeTops:trees,perches:[...roofs,...trees]};
+ const iterator=birdPlanSteps(opts),start=performance.now();let next,longest=0,cpu=0,slices=0;
+ do{const began=performance.now();do{next=iterator.next();}while(!next.done&&performance.now()-began<3);const elapsed=performance.now()-began;longest=Math.max(longest,elapsed);cpu+=elapsed;slices++;if(!next.done)await new Promise(r=>setTimeout(r,0));}while(!next.done);
+ const total=performance.now()-start;
+ assert.deepEqual(JSON.parse(JSON.stringify(next.value)),JSON.parse(JSON.stringify(birdPlan(opts))));assert.ok(slices>1);
+ console.log('BIRD_PLAN_6000_450 longest slice ms',longest.toFixed(3),'CPU ms',cpu.toFixed(3),'total ms',total.toFixed(3));
 }
 console.log('birds passed');
 """

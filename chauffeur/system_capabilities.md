@@ -4,8 +4,8 @@
 
 **v2.499.1267 (2026-12-30, node tests of the bird paths, poses, weather and mounting, and the neighbourhood view gates; manager look in Chrome on the demo street on High and Low; NOT device-verified): birds over the neighbourhood.**
 
-- **A small flock.** With the neighbourhood on, crows circle above the woods and others sit on neighbour roofs and treetops, now and then flying a loop to another perch. 14 on High and Max, 10 on Medium, 6 on Low and Baked, half as many in winter. Real size, and never over your own lot. The same house always gets the same birds.
-- **They mind the weather.** They fly off when rain, snow, hail or thunder starts and are gone in about 14 seconds. They come back one at a time after it has been dry for a minute. They leave at dusk and are out again by day.
+- **A small flock.** With the neighbourhood on, crows circle above the woods and others sit on neighbour roofs and treetops, now and then flying a loop to another perch. Up to 14 on High and Max, 10 on Medium, 6 on Low and Baked, half as many in winter. Real size, and never over your own lot. The same house always gets the same birds.
+- **They mind the weather.** They fly off when rain, snow, hail or thunder starts and are gone in about 14 seconds. They come back one at a time after it has been dry for a minute; if it starts again while they return, they turn round. They leave at dusk and are out again by day.
 - **Calm mode.** With reduced motion set on the device, only the perched birds show, and they stay still.
 - **Limits.** Shown in the viewer, not in the editor. No shadows, no sound and no setting of their own; turning the neighbourhood off hides them. One draw and 60 triangles a bird.
 - **Street ground.** A saved change of grass type now recolours the street ground straight away, also in a view that did not preview it.

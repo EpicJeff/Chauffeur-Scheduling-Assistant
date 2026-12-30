@@ -128,10 +128,10 @@ export function ridgePerches(geometry,matrix,id){const steps=ridgeSteps(geometry
 function* ridgeSteps(geometry,matrix,id,range=null){
   const a=geometry.attributes.position,index=geometry.index,result=[],v=new THREE.Vector3(),points=[];
   const first=range?.first??0,vertexCount=range?.count??a.count;
-  for(let i=first;i<first+vertexCount;i++){v.fromBufferAttribute(a,i).applyMatrix4(matrix);points.push([v.x,v.y,v.z]);if(i%256===0)yield;}
-  let highest=-Infinity;for(const p of points)highest=Math.max(highest,p[1]);
+  let highest=-Infinity;
+  for(let i=first;i<first+vertexCount;i++){v.fromBufferAttribute(a,i).applyMatrix4(matrix);points.push([v.x,v.y,v.z]);highest=Math.max(highest,v.y);if(i%64===0)yield;}
   const edges=new Map(),start=range?.indexFirst??0,n=range?.indexCount??index?.count??a.count;
-  for(let i=start;i<start+n;i+=3){if(i%768===0)yield;for(let k=0;k<3;k++){
+  for(let i=start;i<start+n;i+=3){if(i%192===0)yield;for(let k=0;k<3;k++){
     const p=points[(index?index.getX(i+k):i+k)-first],q=points[(index?index.getX(i+(k+1)%3):i+(k+1)%3)-first];
     if(Math.abs(p[1]-highest)>.025||Math.abs(q[1]-highest)>.025||Math.hypot(p[0]-q[0],p[2]-q[2])<6)continue;
     const key=[p,q].map(v=>v.map(n=>n.toFixed(3)).join(':')).sort().join('|');edges.set(key,[p,q]);
@@ -140,7 +140,9 @@ function* ridgeSteps(geometry,matrix,id,range=null){
   const rows=[...edges.values()];if(!rows.length)return result;
   const [a0,b0]=rows[0],dx=b0[0]-a0[0],dz=b0[2]-a0[2],length=Math.hypot(dx,dz);
   if(rows.some(([a,b])=>Math.abs((b[0]-a[0])*dz-(b[2]-a[2])*dx)>.05*length))return result;
-  const [a1,b1]=rows.sort((a,b)=>Math.hypot(b[0][0]-b[1][0],b[0][2]-b[1][2])-Math.hypot(a[0][0]-a[1][0],a[0][2]-a[1][2]))[0];
+  let longest=rows[0],maxLength=0;
+  for(let i=0;i<rows.length;i++){const row=rows[i],d=Math.hypot(row[0][0]-row[1][0],row[0][2]-row[1][2]);if(d>maxLength){maxLength=d;longest=row;}if(i%64===0)yield;}
+  const [a1,b1]=longest;
   const count=Math.min(3,Math.floor(Math.hypot(b1[0]-a1[0],b1[2]-a1[2])/6));
   for(let i=0;i<count;i++){const t=(i+.5)/count;result.push({x:a1[0]+(b1[0]-a1[0])*t,y:highest,z:a1[2]+(b1[2]-a1[2])*t,ridge:id});}
   return result;
@@ -157,7 +159,7 @@ export function* birdPerchSteps(root){
       mesh.updateMatrix();matrix.copy(mesh.matrix);const a=mesh.geometry.attributes.position,idx=mesh.userData.shellIndices;
       for(const house of new Set(mesh.userData.activeShells||[])){
         const positions=[];
-        for(const r of ranges)if(r.house===house)for(let j=r.start;j<r.start+r.count;j++){point.fromBufferAttribute(a,idx[j]);positions.push(point.x,point.y,point.z);if(j%768===0)yield;}
+        for(const r of ranges)if(r.house===house)for(let j=r.start;j<r.start+r.count;j++){point.fromBufferAttribute(a,idx[j]);positions.push(point.x,point.y,point.z);if(j%192===0)yield;}
         const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));perches.push(...(yield* ridgeSteps(g,matrix,house)));g.dispose();yield;
       }
     }
@@ -172,7 +174,7 @@ export function* birdPerchSteps(root){
 }
 
 // Build a compact O(1) obstacle ceiling grid + spatial hash for exact tree-top queries.
-function buildObstacleIndex(trees,roofs,centre,radiusFt,height){
+function* buildObstacleIndex(trees,roofs,centre,radiusFt,height){
   const pad=64,cell=20,x0=centre[0]-radiusFt-pad,z0=centre[1]-radiusFt-pad;
   const n=Math.ceil((radiusFt*2+pad*2)/cell)+1;
   const grid=new Float32Array(n*n);grid.fill(-1e9);
@@ -182,6 +184,7 @@ function buildObstacleIndex(trees,roofs,centre,radiusFt,height){
   const tx=new Float32Array(trees.length),ty=new Float32Array(trees.length),tz=new Float32Array(trees.length);
   const clampCell=v=>Math.max(0,Math.min(n-1,v));
   for(let i=0;i<trees.length;i++){
+    if(i%64===0)yield;
     const t=trees[i],x=t.x,y=t.y,z=t.z;tx[i]=x;ty[i]=y;tz[i]=z;
     const gx=Math.floor((x-x0)/cell),gz=Math.floor((z-z0)/cell);
     if(gx>=0&&gx<n&&gz>=0&&gz<n){const idx=gz*n+gx;next[i]=head[idx];head[idx]=i;if(y>cellMax[idx])cellMax[idx]=y;}
@@ -189,8 +192,12 @@ function buildObstacleIndex(trees,roofs,centre,radiusFt,height){
     const rz0=clampCell(Math.floor((z-15-z0)/cell)),rz1=clampCell(Math.floor((z+15-z0)/cell));
     for(let iz=rz0;iz<=rz1;iz++)for(let ix=rx0;ix<=rx1;ix++){const k=iz*n+ix;if(y>grid[k])grid[k]=y;}
   }
+  const roofCells=new Map();let maxRoofRadius=22;
   for(let i=0;i<roofs.length;i++){
-    const r=roofs[i],rad=r.r??22,y=r.y;
+    if(i%32===0)yield;
+    const r=roofs[i],rad=r.r??22,y=r.y;maxRoofRadius=Math.max(maxRoofRadius,rad);
+    const key=Math.floor((r.z-z0)/cell)*n+Math.floor((r.x-x0)/cell);
+    if(!roofCells.has(key))roofCells.set(key,[]);roofCells.get(key).push(r);
     const rx0=clampCell(Math.floor((r.x-rad-x0)/cell)),rx1=clampCell(Math.floor((r.x+rad-x0)/cell));
     const rz0=clampCell(Math.floor((r.z-rad-z0)/cell)),rz1=clampCell(Math.floor((r.z+rad-z0)/cell));
     for(let iz=rz0;iz<=rz1;iz++)for(let ix=rx0;ix<=rx1;ix++){const k=iz*n+ix;if(y>grid[k])grid[k]=y;}
@@ -224,10 +231,10 @@ function buildObstacleIndex(trees,roofs,centre,radiusFt,height){
         }
       }
     }
-    for(let i=0;i<roofs.length;i++){
-      const r=roofs[i],rad=r.r??roofR;
-      if(r.y<=top)continue;
-      if(Math.hypot(r.x-x,r.z-z)<=rad){
+    const range=Math.ceil(Math.max(roofR,maxRoofRadius)/cell);
+    for(let iz=cz-range;iz<=cz+range;iz++)for(let ix=cx-range;ix<=cx+range;ix++){
+      for(const r of roofCells.get(iz*n+ix)||[]){
+        const rad=r.r??roofR;if(r.y<=top||Math.hypot(r.x-x,r.z-z)>rad)continue;
         if(skipA&&!skipA.tree&&(r.ridge===skipA.ridge||Math.hypot(r.x-skipA.x,r.z-skipA.z)<4))continue;
         if(skipB&&!skipB.tree&&(r.ridge===skipB.ridge||Math.hypot(r.x-skipB.x,r.z-skipB.z)<4))continue;
         top=r.y;
@@ -249,7 +256,24 @@ function buildObstacleIndex(trees,roofs,centre,radiusFt,height){
   return {maxTreeOnSegment,maxObstacleNear,ceilingAt,rayCeiling};
 }
 
-export function birdPlan({seed=0,tier='high',lotRect=[-50,-50,50,50],height=()=>0,woods=[],perches=[],treeTops=null,roofs=[],radiusFt=450,centre=[0,0]}={}){
+function* sortedPerches(perches,compare){
+  let rows=perches.slice(),work=new Array(rows.length);
+  for(let width=1;width<rows.length;width*=2){
+    let count=0;
+    for(let start=0;start<rows.length;start+=2*width){
+      const mid=Math.min(start+width,rows.length),end=Math.min(start+2*width,rows.length);let a=start,b=mid;
+      for(let k=start;k<end;k++){
+        work[k]=a<mid&&(b>=end||compare(rows[a],rows[b])<=0)?rows[a++]:rows[b++];
+        if(++count%64===0)yield;
+      }
+    }
+    const swap=rows;rows=work;work=swap;
+  }
+  return rows;
+}
+
+export function birdPlan(options={}){const steps=birdPlanSteps(options);let next;do{next=steps.next();}while(!next.done);return next.value;}
+export function* birdPlanSteps({seed=0,tier='high',lotRect=[-50,-50,50,50],height=()=>0,woods=[],perches=[],treeTops=null,roofs=[],radiusFt=450,centre=[0,0]}={}){
   const count=tier==='high'||tier==='max'?14:tier==='medium'?10:6;
   const roll=k=>hash(seed+':'+k),cx=centre[0],cz=centre[1];
   const safe=(x,z,r)=>Math.hypot(x-cx,z-cz)+r+2<=radiusFt &&
@@ -265,7 +289,7 @@ export function birdPlan({seed=0,tier='high',lotRect=[-50,-50,50,50],height=()=>
   // Full list of woods/yard tree tops and all roof tops for clearance.
   const allTrees=treeTops?treeTops:perches.filter(p=>p.tree);
   const allRoofs=roofs.length?[...perches.filter(p=>!p.tree),...roofs]:perches.filter(p=>!p.tree);
-  const obs=buildObstacleIndex(allTrees,allRoofs,centre,radiusFt,height);
+  const obs=yield* buildObstacleIndex(allTrees,allRoofs,centre,radiusFt,height);
 
   let orbit=null;
   for(const w of [...woods].sort((a,b)=>(b.area||0)-(a.area||0))){
@@ -275,7 +299,8 @@ export function birdPlan({seed=0,tier='high',lotRect=[-50,-50,50,50],height=()=>
   }
   for(let j=0;!orbit&&j<128;j++){const angle=TAU*(roll('centre')+j/128),d=150+180*roll('distance'+j),x=cx+Math.cos(angle)*d,z=cz+Math.sin(angle)*d;if(centreSafe(x,z))orbit=[x,z];}
   const selected=[],ridges=new Map(),midX=(lotRect[0]+lotRect[2])/2,midZ=(lotRect[1]+lotRect[3])/2;
-  for(const p of [...perches].sort((a,b)=>(!!a.tree)-(!!b.tree)||Math.hypot(a.x-midX,a.z-midZ)-Math.hypot(b.x-midX,b.z-midZ))){
+  for(const p of yield* sortedPerches(perches,(a,b)=>(!!a.tree)-(!!b.tree)||Math.hypot(a.x-midX,a.z-midZ)-Math.hypot(b.x-midX,b.z-midZ))){
+    yield;
     if(!safe(p.x,p.z,27)||selected.some(q=>Math.hypot(p.x-q.x,p.z-q.z)<6)||(ridges.get(p.ridge)||0)>=3)continue;
     let clear=true;for(let j=0;j<32;j++){const angle=j/32*TAU;if(height(p.x+12*(1-Math.cos(angle)),-p.z-12*Math.sin(angle))>p.y){clear=false;break;}}if(!clear)continue;
     selected.push(p);ridges.set(p.ridge,(ridges.get(p.ridge)||0)+1);
@@ -290,6 +315,7 @@ export function birdPlan({seed=0,tier='high',lotRect=[-50,-50,50,50],height=()=>
       const N=96;let topMax=-Infinity;
       let px=orbit[0]+b.rx,pz=orbit[1];
       for(let j=1;j<=N;j++){
+        if(j%16===0)yield;
         const a=j/N*TAU,nx=orbit[0]+b.rx*Math.cos(a),nz=orbit[1]+b.rz*Math.sin(a);
         topMax=obs.maxTreeOnSegment(px,pz,nx,nz,15,topMax);
         px=nx;pz=nz;
@@ -314,6 +340,7 @@ export function birdPlan({seed=0,tier='high',lotRect=[-50,-50,50,50],height=()=>
       canPair=true;
       for(const [aP,bP,ang] of [[p,q,pairAng],[q,p,pairAng+Math.PI]]){
         for(let j=0;j<=64;j++){
+          if(j%16===0)yield;
           const u=j/64,[x,z]=evalLoop(aP,bP,ang,u);
           if(!safe(x,z,2)){canPair=false;break;}
           const o=obs.maxObstacleNear(x,z,12,20,p,q);if(o>pairObs)pairObs=o;
@@ -327,6 +354,7 @@ export function birdPlan({seed=0,tier='high',lotRect=[-50,-50,50,50],height=()=>
       for(let k=0;k<8;k++){
         const ang=k/8*TAU;let ok=true,oMax=-Infinity;
         for(let j=0;j<=48;j++){
+          if(j%16===0)yield;
           const [x,z]=evalLoop(p,p,ang,j/48);
           if(!safe(x,z,2)){ok=false;break;}
           const o=obs.maxObstacleNear(x,z,12,20,p,null);if(o>oMax)oMax=o;
@@ -343,6 +371,7 @@ export function birdPlan({seed=0,tier='high',lotRect=[-50,-50,50,50],height=()=>
     const legs=target===p?[[p,p,bestAng]]:[[p,target,bestAng],[target,p,bestAng+Math.PI]];
     for(const [aP,bP,ang] of legs){
       for(let j=1;j<64;j++){
+        if(j%16===0)yield;
         const u=j/64,[x,z]=evalLoop(aP,bP,ang,u);
         const y=aP.y+(bP.y-aP.y)*smooth(u)+(cruiseY-minY)*Math.sin(Math.PI*u)**2;
         if(obs.maxObstacleNear(x,z,12,20,p,target)+4>y){riseFirst=true;break;}
@@ -437,7 +466,7 @@ export function birdPose(plan,i,t,out){
 
 export function mountBirds(root,options={}){
   if(options.editor)return null;
-  const plan=birdPlan(options),g=birdGeometry(),m=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.9,side:THREE.DoubleSide});
+  const plan=options.plan??birdPlan(options),g=birdGeometry(),m=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.9,side:THREE.DoubleSide});
   m.name='neighbourhood-birds';m.userData.weatherImmune=true;
   m.onBeforeCompile=shader=>{
     shader.vertexShader='attribute vec2 birdWing; attribute vec3 birdMotion;\n'+shader.vertexShader;
@@ -521,9 +550,13 @@ export function mountBirds(root,options={}){
   mesh.boundingSphere=new THREE.Sphere(new THREE.Vector3(plan.centre[0],80,plan.centre[1]),plan.radiusFt+160);root.add(mesh);
   const pose=new Float64Array(8),exit=new Float64Array(plan.count*8),exitMeta=new Float64Array(plan.count*4),retMeta=new Float64Array(plan.count*5);
   retMeta.fill(-Infinity);
+  // State: 0 absent, 1 on the planned path, 2 departing, 3 returning.
+  // All transition storage is allocated once; packed mesh slots retain bird identity.
+  const drawn=new Float64Array(plan.count*8),present=new Uint8Array(plan.count),eligible=new Uint8Array(plan.count),state=new Uint8Array(plan.count),exitAt=new Float64Array(plan.count).fill(-Infinity),arriveAt=new Float64Array(plan.count),ids=new Uint8Array(plan.count);
+  mesh.userData.birdIds=ids;
   const matrix=new THREE.Matrix4(),position=new THREE.Vector3(),rotation=new THREE.Quaternion(),euler=new THREE.Euler(0,0,0,'YXZ'),scale=new THREE.Vector3(1,1,1);
   const media=globalThis.window?.matchMedia?.('(prefers-reduced-motion: reduce)');
-  let last=null,bad=false,leaving=-Infinity,dryAt=-Infinity,returnAt=-Infinity,disposed=false,wasWet=false,birth=0;
+  let last=null,bad=false,dryAt=-Infinity,returnAt=-Infinity,disposed=false,wasWet=false,birth=0,wasEnabled=true;
   const lotMidX=(plan.lotRect[0]+plan.lotRect[2])/2,lotMidZ=(plan.lotRect[1]+plan.lotRect[3])/2;
   const RET_DUR=9.5;
   return {mesh,plan,reset(){last=null;},update(t,weather=DRY,sunAltDeg=90,enabled=true,winter=false){
@@ -531,41 +564,55 @@ export function mountBirds(root,options={}){
     const reduced=options.reducedMotion??media?.matches??false;
     const wet=weather.rate>0&&WET.has(weather.precip)||weather.thunder>0||weather.clouds?.lightning===true;
     const next=wet||sunAltDeg<3,jump=last===null||Math.abs(t-last)>120;last=t;
-    if(jump){birth=t;bad=next;leaving=-Infinity;dryAt=wet?Infinity:-Infinity;returnAt=-Infinity;wasWet=wet;}
+    if(jump||!wasEnabled&&enabled){birth=t;bad=next;dryAt=wet?Infinity:-Infinity;returnAt=-Infinity;wasWet=wet;retMeta.fill(-Infinity);
+      for(let i=0;i<plan.count;i++){present[i]=0;state[i]=!next&&!(winter&&i%2===0)?1:0;eligible[i]=state[i]===1?1:0;arriveAt[i]=t;exitAt[i]=-Infinity;}
+    }
+    wasEnabled=enabled;
     if(wet)dryAt=Infinity;else if(wasWet)dryAt=t;wasWet=wet;
-    if(next&&!bad){
-      for(let i=0;i<plan.count;i++){
-        birdPose(plan,i,reduced?0:t-birth,pose);
-        for(let k=0;k<8;k++)exit[i*8+k]=pose[k];
-        const dx=pose[0]-lotMidX,dz=pose[2]-lotMidZ,d=Math.max(.001,Math.hypot(dx,dz)),ux=dx/d,uz=dz/d;
-        const px=pose[0]-plan.centre[0],pz=pose[2]-plan.centre[1],dot=px*ux+pz*uz;
-        const target=-dot+Math.sqrt(Math.max(0,dot*dot+(plan.radiusFt+3)**2-px*px-pz*pz));
-        const obsMax=plan.rayCeiling(pose[0],pose[2],ux,uz,target);
-        exitMeta[i*4]=ux;exitMeta[i*4+1]=uz;exitMeta[i*4+2]=target;exitMeta[i*4+3]=Math.max(pose[1]+25,obsMax+10);
-      }
-      leaving=t;bad=true;
-    }else if(!next&&bad){bad=false;returnAt=Math.max(t,dryAt+60);}
-    if(next&&(!Number.isFinite(leaving)||t-leaving>=14)||!next&&t<returnAt||!enabled||reduced&&next){mesh.visible=false;mesh.count=0;return;}
+    if(next&&!bad){bad=true;}
+    else if(!next&&bad){bad=false;returnAt=Math.max(t,dryAt+60);}
+    if(!enabled||reduced&&next){mesh.visible=false;mesh.count=0;present.fill(0);return;}
     const count=plan.count;
     let n=0;
     for(let i=0;i<count;i++){
-      if(winter&&i%2===0)continue;
-      if(reduced&&!plan.birds[i].perch)continue;
-      const staggerRet=i*20/Math.max(1,count-1);
-      if(!next&&Number.isFinite(returnAt)&&t-returnAt<staggerRet)continue;
-      birdPose(plan,i,reduced?0:t-birth,pose);
-      if(!next&&!reduced&&Number.isFinite(returnAt)){
-        const age=t-returnAt-staggerRet;
+      if(reduced&&!plan.birds[i].perch){state[i]=0;present[i]=0;continue;}
+      const wanted=!next&&!(winter&&i%2===0)&&(!reduced||plan.birds[i].perch);
+      if(wanted&&!eligible[i]&&state[i]===0)arriveAt[i]=t;
+      eligible[i]=wanted?1:0;
+      if(!wanted&&present[i]&&state[i]!==2){
+        const at=i*8;for(let k=0;k<8;k++)exit[at+k]=drawn[at+k];
+        const x=exit[at],y=exit[at+1],z=exit[at+2];
+        const dx=x-lotMidX,dz=z-lotMidZ,d=Math.max(.001,Math.hypot(dx,dz)),ux=dx/d,uz=dz/d;
+        const px=x-plan.centre[0],pz=z-plan.centre[1],dot=px*ux+pz*uz;
+        const target=-dot+Math.sqrt(Math.max(0,dot*dot+(plan.radiusFt+3)**2-px*px-pz*pz));
+        const em=i*4;exitMeta[em]=ux;exitMeta[em+1]=uz;exitMeta[em+2]=target;exitMeta[em+3]=Math.max(y+25,plan.rayCeiling(x,z,ux,uz,target)+10);
+        exitAt[i]=t;state[i]=2;
+      }
+      if(state[i]===2&&t-exitAt[i]>=14){state[i]=0;present[i]=0;arriveAt[i]=t;}
+      if(state[i]===0){
+        if(!wanted)continue;
+        const start=Math.max(arriveAt[i],Number.isFinite(returnAt)?returnAt:-Infinity,Number.isFinite(exitAt[i])&&exitAt[i]>0?exitAt[i]+14:-Infinity);
+        // Wait for every departure, including a shower that cleared mid-exit.
+        let flockEnd=-Infinity;for(let j=0;j<count;j++)if(state[j]===2)flockEnd=Math.max(flockEnd,exitAt[j]+14);
+        const due=Math.max(start,flockEnd)+i*20/Math.max(1,count-1);
+        if(t<due)continue;
+        state[i]=3;arriveAt[i]=t;retMeta[i*5]=-Infinity;
+      }
+      if(state[i]===3&&t-arriveAt[i]>=RET_DUR)state[i]=1;
+      if(state[i]===1||state[i]===3&&reduced)birdPose(plan,i,reduced?0:t-birth,pose);
+      const returning=state[i]===3;
+      if(returning&&!reduced){
+        const age=t-arriveAt[i];
         if(age<RET_DUR){
           birdPose(plan,i,t-birth+RET_DUR-age,pose);
           const rm=i*5;
-          if(retMeta[rm]!==returnAt){
+          if(retMeta[rm]!==arriveAt[i]){
             const dx=pose[0]-lotMidX,dz=pose[2]-lotMidZ,d=Math.max(.001,Math.hypot(dx,dz)),ux=dx/d,uz=dz/d;
             const px=pose[0]-plan.centre[0],pz=pose[2]-plan.centre[1],dot=px*ux+pz*uz;
             const edge=-dot+Math.sqrt(Math.max(0,dot*dot+plan.radiusFt**2-px*px-pz*pz));
             const travel=Math.min(220,edge);
             const obsMax=plan.rayCeiling(pose[0],pose[2],ux,uz,travel);
-            retMeta[rm]=returnAt;retMeta[rm+1]=ux;retMeta[rm+2]=uz;retMeta[rm+3]=travel;retMeta[rm+4]=Math.max(pose[1]+20,obsMax+10);
+            retMeta[rm]=arriveAt[i];retMeta[rm+1]=ux;retMeta[rm+2]=uz;retMeta[rm+3]=travel;retMeta[rm+4]=Math.max(pose[1]+20,obsMax+10);
           }
           const ux=retMeta[rm+1],uz=retMeta[rm+2],travel=retMeta[rm+3],cruiseY=retMeta[rm+4];
           const drop=Math.max(0,cruiseY-pose[1]);
@@ -585,9 +632,9 @@ export function mountBirds(root,options={}){
           pose[7]=pose[7]+(1-pose[7])*(1-smooth(Math.max(0,(age-(RET_DUR-0.8))/0.8)));
         }
       }
-      if(next){
-        const staggerExit=i*1.0/Math.max(1,count-1),dur=13.0;
-        const elapsed=Math.max(0,Math.min(dur,t-leaving-staggerExit));
+      if(state[i]===2){
+        const dur=14.0;
+        const elapsed=Math.max(0,Math.min(dur,t-exitAt[i]));
         const at=i*8,em=i*4,x0=exit[at],y0=exit[at+1],z0=exit[at+2];
         const ux=exitMeta[em],uz=exitMeta[em+1],target=exitMeta[em+2],cruiseY=exitMeta[em+3];
         const needRise=Math.max(0,cruiseY-y0);
@@ -609,6 +656,7 @@ export function mountBirds(root,options={}){
         pose[6]=exit[at+6]*(1-smooth(Math.min(1,elapsed/1.2)));
         pose[7]=exit[at+7]+(1-exit[at+7])*smooth(Math.min(1,elapsed/1.2));
       }
+      present[i]=1;ids[n]=i;for(let k=0;k<8;k++)drawn[i*8+k]=pose[k];
       position.set(pose[0],pose[1],pose[2]);euler.set(0,pose[3],pose[4]);rotation.setFromEuler(euler);matrix.compose(position,rotation,scale);mesh.setMatrixAt(n,matrix);motion.setXYZ(n,reduced?0:pose[5],reduced?0:pose[7],reduced?1:pose[6]);n++;
     }
     mesh.count=n;mesh.visible=n>0;if(n){mesh.instanceMatrix.needsUpdate=true;motion.needsUpdate=true;}

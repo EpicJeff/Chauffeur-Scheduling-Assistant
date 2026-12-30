@@ -785,7 +785,7 @@ await check('canvas lawn mean keeps native pixels up to 512 and caches by versio
 await check('birds mounted after street, owned, warmed and excluded in editor',async()=>{
  const v=mount(fixture(),{viewer:true,warmBirds:async mesh=>{assert.equal(mesh.visible,false);}});
  try{
-  assert.equal(await v.ready,true);const mesh=v.group.getObjectByName('neighbourhood-birds');assert.ok(mesh,'real mount built birds');
+  assert.equal(await v.ready,true);for(let i=0;i<2000&&!v.settled;i++)await new Promise(r=>setTimeout(r,5));assert.equal(v.settled,true);const mesh=v.group.getObjectByName('neighbourhood-birds');assert.ok(mesh,'real mount built birds');
   v.updateBirds(0,{precip:'none',rate:0},90,true,false);assert.equal(mesh.visible,true);assert.equal(mesh.count,14);
   assert.equal(mesh.userData.noBake,true);assert.equal(mesh.userData.reflectionExclude,true);
   const before=v.counts().draws;v.updateBirds(0,{precip:'none',rate:0},90,false,false);assert.equal(mesh.visible,false);assert.equal(v.counts().draws,before-1);
@@ -793,6 +793,13 @@ await check('birds mounted after street, owned, warmed and excluded in editor',a
   let freed=0;mesh.addEventListener('dispose',()=>freed++);v.dispose();assert.equal(freed,1);
  }finally{v.dispose();}
  const editor=mount(fixture());try{await editor.ready;assert.equal(editor.group.getObjectByName('neighbourhood-birds'),undefined);}finally{editor.dispose();}
+});
+await check('viewer reserves a bird draw inside the dense street budget',async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:60},(_,i)=>house(-310+(i%10)*68,-280+Math.floor(i/10)*100,'gable',0,40,32));
+ const v=mount(d,{viewer:true,tier:'high',kit:input.kit});
+ try{await v.ready;for(let i=0;i<4000&&!v.settled;i++)await new Promise(r=>setTimeout(r,5));assert.equal(v.settled,true);v.updateBirds(0,{precip:'none',rate:0},90,true,false);
+  const birds=v.group.getObjectByName('neighbourhood-birds');assert.ok(birds.visible);assert.ok(v.counts().draws<=30,'birds fit the final street budget');
+ }finally{v.dispose();}
 });
 await check('birds perches include drawn light and merged Low roofs',async()=>{
  const {birdPerchSteps}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/birds.js').href);

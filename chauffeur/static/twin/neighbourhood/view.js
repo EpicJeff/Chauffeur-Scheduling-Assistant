@@ -3,7 +3,7 @@ import {loadLight, lightBake} from './light.js';
 import { yardLayout, yardPlantSteps, YARD_SHRUB_LIMITS } from './yards.js';
 import { appendYardPlants, woodPlacements, woodAtlas, woodMesh, woodMix } from './plants.js';
 import { mountNearTrees, buildWoodModel } from './near_trees.js';
-import { mountBirds, birdPerchSteps } from './birds.js';
+import { mountBirds, birdPerchSteps, birdPlanSteps } from './birds.js';
 import * as THREE from 'three';
 import { base, copyMaterialParams } from '../twin_library.js';
 import { yardRect, lotRect, distanceFromLot } from '../yard_bounds.js';
@@ -109,7 +109,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   const materials=new Map();
   const terrainSpecular={value:1};
   let nightGlow=0,typeBatches=null,lowHouses=null,garageSamples=[],typesComplete=true,nearTreeController=null,nearTreesLoading=null,fetching=0;
-  let birds=null,birdsReady=false,birdsPending=null;
+  let birds=null,birdsReady=false,birdsPending=null,birdToken=0,birdContext=null;
   let kitsPromise=null,loadedKits=null,kitsFailed=false,kitsRetryAt=0;
   let kitsRetry=null,kitsArrival=false,kitsWaiters=0;
   function rebuildForKits(){
@@ -252,8 +252,47 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       if(!keep.includes(o))o.dispose?.(); // Instanced matrix/colour GPU buffers.
     }
   }
-  function clear(keep=[]) {
-    if(birds&&!keep.includes(birds.mesh)){birds.dispose();birds=null;}
+  function dropBirds(){++birdToken;birdsPending=null;birds?.dispose();birds=null;birdsReady=false;}
+  function ensureBirds(){
+    if(!viewer||stopped||building||birds||birdsPending!==null||!birdContext)return;
+    const token=birdToken,context=birdContext;birdsPending=token;
+    const current=()=>!stopped&&birdToken===token;
+    const wait=()=>later(()=>isGestureActive()||isPaused(),current);
+    const {data,opts,h,measured}=context;
+    async function sliced(iterator){
+      let result,slice=performance.now();
+      try {
+        await wait();if(!current())return null;slice=performance.now();
+        do {
+          const start=performance.now();result=iterator.next();
+          const elapsed=performance.now()-start;
+          measured.birdsLongestStepMs=Math.max(measured.birdsLongestStepMs||0,elapsed);measured.birdsCpuMs=(measured.birdsCpuMs||0)+elapsed;
+          measured.birdsLongestSliceMs=Math.max(measured.birdsLongestSliceMs||0,performance.now()-slice);
+          if(!result.done&&performance.now()-slice>=3){await wait();if(!current())return null;slice=performance.now();}
+        }while(!result.done);
+        return result.value;
+      }finally{iterator.return();}
+    }
+    void (async()=>{
+      try {
+        while(waitingWoods!==null||nearTreesLoading&&nearTreesLoading===nearTreeController){await wait();if(!current())return;}
+        const perches=await sliced(birdPerchSteps(group));if(!current()||!perches)return;
+        const woods=(data.cover||[]).filter(c=>c.kind==='wood').map(c=>{
+          const ring=c.rings[0];let area=0,x=0,z=0;for(let i=0;i<ring.length;i++){const p=ring[i],q=ring[(i+1)%ring.length];area+=p[0]*q[1]-q[0]*p[1];x+=p[0];z-=p[1];}return {area:Math.abs(area),x:x/ring.length,z:z/ring.length,rings:c.rings.map(r=>r.map(p=>[p[0],-p[1]]))};
+        });
+        const options={seed:data.seed??0,tier,lotRect:opts.lotRect,centre:[opts.centre[0],-opts.centre[1]],radiusFt:Math.min(opts.radiusFt,data.radius_ft),height:h,perches,treeTops:perches.filter(p=>p.tree),woods,tag};
+        const plan=await sliced(birdPlanSteps(options));if(!current()||!plan)return;
+        await wait();if(!current())return;
+        birds=mountBirds(group,{...options,plan});birdsReady=false;
+        const warming=birds;onChange(handle);
+        await Promise.resolve().then(()=>warmBirds(warming.mesh)).catch(()=>{});
+        if(current()&&birds===warming){birdsReady=true;onChange(handle);}
+      }catch(error){if(current()){birds?.dispose();birds=null;birdsReady=false;measured.birdsError=String(error?.message||error);}}
+      finally{if(birdsPending===token)birdsPending=null;}
+    })().catch(()=>{});
+  }
+  function clear(keep=[],keepBirdStep=false) {
+    if(!keepBirdStep){dropBirds();birdContext=null;}
     waitingWoods=null;
     // A rebuild swaps meshes through here too; it must not cancel the one retry.
     if(!keep.length){clearTimeout(woodsRetryTimer);woodsRetryTimer=null;woodsRetryAt=0;retryRequested=false;}
@@ -298,7 +337,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     if(stopped||!data)return false;
     if(!rect){const attached=!!group.parent;clear();if(attached)onChange(handle);return false;}
     const nextShellsKey=shellKey(),nextKey=buildKey(nextShellsKey),nextGroundKey=groundKey(nextShellsKey);
-    if(key===nextKey&&builtPayload===data&&group.parent&&waitingWoods===null&&typesComplete&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived())return true;
+    if(key===nextKey&&builtPayload===data&&group.parent&&waitingWoods===null&&typesComplete&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived()){ensureBirds();return true;}
     // Planting edits alone are deliberately absent from buildKey. Read the
     // latest household mix only when something else actually rebuilds the view.
     const requested=requestKey(),startStyle=styleKey(data);
@@ -313,26 +352,8 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       resolveYards();
       measured.firstViewMs=performance.now()-started;metrics=measured;sweep();
       if(building?.version===version)building=null;
+      birdContext={data,opts,h,measured};ensureBirds();
       rebuildForLights();rebuildForKits();
-      if(!current())return false;
-      birdsPending=version;
-      try {
-        if(viewer&&!birds){
-          while(waitingWoods===version||nearTreesLoading&&nearTreesLoading===nearTreeController){await wait();if(!current())return false;}
-          const extracting=birdPerchSteps(group);let next;
-          try {do{await wait();if(!current())return false;next=step(()=>extracting.next());}while(!next.done);}
-          finally {extracting.return();}
-          await wait();if(!current())return false;
-          const woods=(data.cover||[]).filter(c=>c.kind==='wood').map(c=>{
-            const ring=c.rings[0];let area=0,x=0,z=0;for(let i=0;i<ring.length;i++){const p=ring[i],q=ring[(i+1)%ring.length];area+=p[0]*q[1]-q[0]*p[1];x+=p[0];z-=p[1];}return {area:Math.abs(area),x:x/ring.length,z:z/ring.length,rings:c.rings.map(r=>r.map(p=>[p[0],-p[1]]))};
-          });
-          const treeTops=next.value.filter(p=>p.tree);
-          birds=step(()=>mountBirds(group,{seed:data.seed??0,tier,lotRect:opts.lotRect,centre:[opts.centre[0],-opts.centre[1]],radiusFt:Math.min(opts.radiusFt,data.radius_ft),height:h,perches:next.value,treeTops,woods,tag}));
-          // Warm only after the street has supplied its first picture.
-          birdsReady=false;const warming=birds;onChange(handle);void Promise.resolve(warmBirds(birds.mesh)).catch(()=>{}).then(()=>{if(birds===warming&&!stopped){birdsReady=true;onChange(handle);}});
-        }
-      } catch(error) {if(current()){birds?.dispose();birds=null;birdsReady=false;measured.birdsError=String(error?.message||error);}}
-      finally {if(birdsPending===version)birdsPending=null;}
       return current();
     }
     const lot=lotRect(buildPlan);
@@ -485,7 +506,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       // Woods kept through a replacement still fit the houses before it.
       if(reuseHouses&&(woodsStale||!reuse.some(o=>o.name==='neighbourhood-woods')))
         pendingPlants=step(()=>woodPlacements(data,h,opts));
-      const next=[...local.children,...reuse];clear(next);for(const o of next)group.add(o);
+      const next=[...local.children,...reuse];clear(next,reuseGround&&reuseHouses&&reuseWoods);for(const o of next)group.add(o);
       woodsStale=(woodsStale||replacingLow)&&reuse.some(o=>o.name==='neighbourhood-woods');
       sweep();
       group.visible=!hidden;if(!hiddenDepth)scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=payload?.stamp===data.stamp?payload:data;
@@ -530,6 +551,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
             const trees=tag(woodMesh(plants,atlas));trees.receiveShadow=true;
             const oldWoods=group.children.filter(o=>o.name==='neighbourhood-woods'||o.userData.woodNear);
             release(oldWoods);for(const old of oldWoods)old.removeFromParent();
+            dropBirds();
             group.add(trees);woodsStale=false;group.updateMatrixWorld(true);measured.woodsBakeMs=atlas.bakeMs;measured.woodsSurfaceError=atlas.surfacePackError||atlas.surfaceBakeError?.find(Boolean)||null;measured.woodsPlants=plants.count;
             const nearTrees=mountNearTrees(trees,{tier,rect:opts.lotRect,tag,buildModel:buildNearTree,
               wait:()=>later(()=>isGestureActive()||isPaused(),()=>!stopped&&trees.parent===group),
@@ -537,7 +559,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
               onChange(controller){if(stopped||trees.parent!==group)return;group.updateMatrixWorld(true);measured.nearTrees=controller.stats;onChange(handle);}});
             Object.defineProperty(trees.userData,'woodNearTrees',{value:nearTrees});
             nearTreeController=nearTreesLoading=nearTrees;
-            nearTrees.ready.then(()=>{if(nearTreesLoading===nearTrees)nearTreesLoading=null;});
+            nearTrees.ready.then(()=>{if(nearTreesLoading===nearTrees){nearTreesLoading=null;ensureBirds();}});
             measured.nearTrees=nearTrees.stats;
             // A subscriber may synchronously dispose the view on this event.
             // Install the card's owner first so that disposal also cancels it.
@@ -758,11 +780,11 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           // keep their separate budget. Transient replacement shells may peak.
           const plannedIds=new Set(planned.filter(t=>lightFiles.get(t.spec.template)?.house).flatMap(t=>lotsFor(t).map(([id])=>id)));
           const existing=step(()=>Number(hasPlanting&&!group.getObjectByName('neighbourhood-woods'))+group.children.filter(o=>{
-            if(!o.isMesh||o.userData.woodNear)return false;
+            if(!o.isMesh||o.userData.woodNear||o.userData.birds)return false;
             if(o.userData.shellRanges)return o.userData.shellRanges.some(r=>!plannedIds.has(r.house));
             return (!o.isInstancedMesh||o.count>0)&&Math.min(o.geometry.drawRange.count,o.geometry.index?.count??o.geometry.attributes.position.count)>0;
           }).length);
-          const finishBudget=30-existing-fixed.size;
+          const finishBudget=30-(viewer?1:0)-existing-fixed.size;
           const aliases=step(()=>materialAliases(finishes,finishBudget));
           measured.unfoldedDraws=existing+fixed.size+new Set(finishes.map(slotKey)).size;
           const drawn=new Set([...fixed,...finishes.map(d=>slotKey({slot:d.slot,id:aliases.get(slotKey(d))||d.id}))]);
@@ -774,7 +796,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
               if(warm)drawn.add(slotKey({slot:'glass-lit',id:d.id}));
               const known=aliases.has(k)||drawn.has(k);if(known&&!warm)continue;
               if(!known){drawn.add(k);finishes.push({...d,count:lots.length});}
-              while(existing+drawn.size>30){
+              while(existing+drawn.size>30-(viewer?1:0)){
                 const groups=new Map();
                 for(const f of finishes){
                   const id=aliases.get(slotKey(f))||f.id;
