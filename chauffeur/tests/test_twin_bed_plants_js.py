@@ -812,6 +812,8 @@ function makeLiveRenderer({isWebGL2=true,maxSamples=8,pixelRatio=1,onCompile=nul
   getClearAlpha:()=>clearAlpha,
   setClearColor(c,a=1){clearColor.set(c);clearAlpha=a;},
   clear(){},
+  initRenderTarget(rt){trackTarget(rt);},
+  copyTextureToTexture(){},
   async compileAsync(scene,camera){
    stats.compileCalls++;
    if(onCompile)await onCompile(scene,camera,target);
@@ -987,12 +989,15 @@ await test('live_renderer_retains_warmed_materials_restores_state_and_disposes_o
   assert.equal(r.autoClear,false,'caller autoClear restored');
   assert.equal(r.stats.bakeTargets.length,2,'two card targets baked');
   assert.ok(r.stats.bakeTargets.every(rt=>rt.samples===4),'High card targets request 4x MSAA');
-  assert.ok(r.stats.bakeTargets.every(rt=>r.stats.seenTargets.get(rt).disposals===0),'live card targets not disposed yet');
+  assert.ok(r.stats.bakeTargets.every(rt=>r.stats.seenTargets.get(rt).disposals===1),'MSAA scratch targets released after each bake');
+  const pictures=[...r.stats.seenTargets.keys()].filter(rt=>rt.width>=256&&rt.height===512&&!r.stats.bakeTargets.includes(rt));
+  assert.equal(pictures.length,2,'two single sample card pictures retained');
+  assert.ok(pictures.every(rt=>rt.samples===0&&!rt.depthBuffer&&r.stats.seenTargets.get(rt).disposals===0),'only pictures stay alive');
   const retainedCount=r.seenMaterials.size;
   root.userData.releasePlants();disposeObject(root);
   assert.equal(r.stats.materialsDisposed,retainedCount,'retained plain bake materials disposed on yard release');
   assert.equal(r.activePrograms.size,0,'no retained bake programs remain after release');
-  assert.ok(r.stats.bakeTargets.every(rt=>r.stats.seenTargets.get(rt).disposals===1),'card targets disposed once when card textures release');
+  assert.ok(pictures.every(rt=>r.stats.seenTargets.get(rt).disposals===1),'picture targets disposed once when card textures release');
   // Null-target with DPR=2: viewport and scissor stay in logical pixel units (no double-scaling).
   const rDpr=makeLiveRenderer({isWebGL2:true,maxSamples:8,pixelRatio:2});
   rDpr.setRenderTarget(null);rDpr.setViewport(3,5,29,31);rDpr.setScissor(1,2,13,17);rDpr.setScissorTest(true);

@@ -1643,10 +1643,12 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     ready: false, scene, post, clouds, cloudShadow, weatherSurface, roofWater, precipitation, eaves, seasonTouches, emitterGain: post ? EMITTER_GAIN : 1, renderer: rendererName(renderer3.getContext()), renderer3, camera, controls, state, tier: reportedTier, get plantCards() {
       if (bakedHouse) return 'baked';
       if (!livePlantCards) return 'plain';
+      let built = false;
       for (const material of yardGroup?.userData.materials?.values() || []) {
         if (material.userData.plantCardKind === 'live' && !material.userData.plantCardLive) return 'plain';
+        if (material.userData.plantCardLive) built = true;
       }
-      return 'live';
+      return built ? 'live' : 'live-pending';
     },
     groups: null, roomLights: [], plan, round, lighting, frameSteps: new Set(),
     get site() { return site; },

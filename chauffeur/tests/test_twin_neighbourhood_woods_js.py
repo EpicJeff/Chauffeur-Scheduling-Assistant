@@ -33,6 +33,7 @@ await test('real surface bake readback hook runs after rendering and targets ret
   const renderer={shadowMap:{enabled:true},capabilities:{isWebGL2:false,maxSamples:0},
    getClearColor(c){return c.set(0);},getClearAlpha(){return 0;},getRenderTarget(){return active;},
    setRenderTarget(t){active=t;if(t&&!targets.has(t)){targets.add(t);t.addEventListener('dispose',()=>disposed.add(t));}},
+   initRenderTarget(t){if(!targets.has(t)){targets.add(t);t.addEventListener('dispose',()=>disposed.add(t));}},copyTextureToTexture(){},
    setClearColor(){},clear(){},render(){renders++;},dispose(){}};
   const geometry=new THREE.PlaneGeometry(2,3),leaf=new THREE.MeshStandardMaterial({name:'leaves'}),wood=new THREE.MeshStandardMaterial({name:'bark'});
   const sourceVariant={meshes:[leaf,wood].map(material=>({geometry,material,matrix:new THREE.Matrix4()})),bounds:new THREE.Box3(new THREE.Vector3(-1,-1.5,0),new THREE.Vector3(1,1.5,0)),size:new THREE.Vector3(2,3,0)};

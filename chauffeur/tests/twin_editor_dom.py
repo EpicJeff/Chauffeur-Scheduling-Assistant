@@ -329,6 +329,8 @@ globalThis.Renderer = class {
   setScissorTest(on) { this.scissorTest = on; }
   setRenderTarget(t,face=0,mip=0) { this.target=t; this.face=face; this.mip=mip; }
   getRenderTarget() { return this.target; }
+  initRenderTarget() {}
+  copyTextureToTexture() {}
   getActiveCubeFace() { return this.face || 0; } getActiveMipmapLevel() { return this.mip || 0; }
   getClearColor(c) { return c.copy(this.color); } getClearAlpha() { return this.alpha; }
   setClearColor(c,a) { this.color.set(c); if(a!==undefined)this.alpha=a; }

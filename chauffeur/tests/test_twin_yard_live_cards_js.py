@@ -75,11 +75,11 @@ await test('view getter reports finished cards and reads replacement yards',()=>
  const body=source.match(/get plantCards\(\) \{([\s\S]*?)\n    \},/);assert.ok(body,'view has a getter');
  const read=new Function('bakedHouse','tier','livePlantCards','yardGroup',body[1]);
  let yard=new THREE.Group();const mat=new THREE.MeshBasicMaterial();yard.add(new THREE.Mesh(new THREE.PlaneGeometry(),mat));yard.userData.materials=new Map([['test',mat]]);
- assert.equal(read(false,'low',true,yard),'live','placeholder still preparing');
+ assert.equal(read(false,'low',true,yard),'live-pending','placeholder still preparing');
  Object.assign(mat.userData,{plantCardKind:'live',plantCardLive:true});assert.equal(read(false,'low',true,yard),'live');
  delete mat.userData.plantCardLive;assert.equal(read(false,'low',true,yard),'plain');
- yard=new THREE.Group();assert.equal(read(false,'low',true,yard),'live','replacement yard');
- assert.equal(read(false,'low',false,yard),'plain');assert.equal(read(false,'medium',true,yard),'live');assert.equal(read(true,'low',false,yard),'baked');
+ yard=new THREE.Group();assert.equal(read(false,'low',true,yard),'live-pending','replacement yard');
+ assert.equal(read(false,'low',false,yard),'plain');assert.equal(read(false,'medium',true,yard),'live-pending');assert.equal(read(true,'low',false,yard),'baked');
 });
 await test('viewer, editor and bed cards retain live metadata across tint edits',async()=>{
  const mix={id:'test',revision:1,fill:.8,inset_ft:.5,rows:[{id:'bush',plant:{preset:'Bush 1'},weight:1,height_ft:[2,3],width_ft:[2,3],depth_ft:[2,3],clump:[1,1]}]};setPlantMixes([mix]);
@@ -140,6 +140,76 @@ await test('higher tiers defer far cards, keep near models, and fall back withou
    for(const [o,g,m] of near){assert.equal(o.geometry,g);assert.equal(o.material,m);}
    assert.equal(warnings.length,0,'single page warning already emitted by Low failure');assert.ok(surfaceRenders>0);const count=surfaceRenders;for(const cell of cells)await cell.userData.ensureBedPlantCards();assert.equal(surfaceRenders,count);
   }finally{console.warn=warn;if(root)release(root);}
+ }
+});
+await test('single sample pictures, scratch lifetime and asynchronous pass warming',async()=>{
+ for(const failure of ['none','colour','depth','surface','cancel','dispose','copy','read'])for(const msaa of [0,4])for(const ordinaryLeafColour of [true,false]){
+  const r=new Renderer();r.capabilities={isWebGL2:true,maxSamples:msaa};
+  const targets=new Map(),copies=[],compiled=new Map();let cancelled=false,waits=0,draws=0;
+  const watch=t=>{if(t&&!targets.has(t)){targets.set(t,0);t.addEventListener('dispose',()=>targets.set(t,targets.get(t)+1));}};
+  const set=r.setRenderTarget.bind(r);r.setRenderTarget=t=>{watch(t);set(t);};r.initRenderTarget=watch;
+  r.copyTextureToTexture=(src,dst)=>{copies.push([src,dst]);assert.equal(src.image.width,dst.image.width);assert.equal(src.colorSpace,dst.colorSpace);if(failure==='copy')throw Error('copy');};
+  const category=m=>m.uniforms?.uUseDepthOcc?'surface':m.uniforms?.uMap?'depth':'colour';
+  r.render=scene=>{draws++;scene.traverse(o=>{if(o.isMesh)for(const m of [o.material].flat()){
+   assert.ok(compiled.has(m),'draw must use warmed material');
+   const target=compiled.get(m).target,actual=r.getRenderTarget();
+   assert.deepEqual([actual.samples,actual.depthBuffer,actual.texture.colorSpace],[target.samples,target.depthBuffer,target.texture.colorSpace],'draw uses the compiled target program state');
+  }});};
+  const compileAsync=(scene,cam)=>{
+   const target=r.getRenderTarget(),bound=[];scene.traverse(o=>{if(o.isMesh)bound.push(...[o.material].flat());});
+   for(const m of bound){assert.ok(!compiled.has(m),'one compile per retained material');compiled.set(m,{target,category:category(m)});}
+   const kind=category(bound[0]);
+   return Promise.resolve().then(()=>{
+    waits++;assert.equal(r.getRenderTarget(),null,'no renderer state during wait');assert.ok(!scene.children.some(o=>o.isGroup),'tree detached during wait');
+    if(failure==='cancel'&&kind==='depth')cancelled=true;
+    if(failure==='dispose'&&kind==='depth')Y.releaseCardBakeMaterials(r);
+    if(failure===kind)throw Error(kind);
+   });
+  };
+  const geometry=new THREE.PlaneGeometry(2,3),material=new THREE.MeshStandardMaterial();
+  const sourceVariant={meshes:[{geometry,material,matrix:new THREE.Matrix4()}],bounds:new THREE.Box3(new THREE.Vector3(-1,-1.5,0),new THREE.Vector3(1,1.5,0)),size:new THREE.Vector3(2,3,0)};
+  const options={seasonKind:'deciduous',sourceVariant,useRenderTarget:true,captureSurface:true,ordinaryLeafColour,skipPlantCaster:true,compileAsync,draw:()=>!cancelled,readSurface:t=>{assert.equal(t.samples,0);assert.equal(t.depthBuffer,false);if(failure==='read')throw Error('read');}};
+  let card,error;try{card=await Y.bakePreset('Oak Medium',1,r,null,'deciduous',options);}catch(e){error=e;}
+  assert.equal(r.getRenderTarget(),null);
+  if(['colour','dispose','copy'].includes(failure)||!ordinaryLeafColour&&['depth','surface','read'].includes(failure))assert.ok(error);else assert.equal(error,undefined);
+  if(failure==='cancel')assert.equal(card,null);
+  if(card){
+   assert.equal(!!card.surfaceTexture,failure==='none');
+   for(const tex of [card.texture,card.surfaceTexture].filter(Boolean)){
+    const t=[...targets.keys()].find(t=>t.texture===tex);assert.ok(t);assert.equal(t.samples,0);assert.equal(t.depthBuffer,false);assert.equal(tex.generateMipmaps,true);
+    assert.equal(targets.get(t),0);tex.dispose();tex.dispose();assert.equal(targets.get(t),1);
+   }
+   card.material.dispose();
+  }
+  for(const [t,n] of targets)if(t.samples>0)assert.equal(n,1,'scratch released at queue idle');
+  if(failure==='none'){
+   const before=waits;
+   const again=await Y.bakePreset('Oak Medium',2,r,null,'deciduous',options);
+   assert.equal(waits,before,'second look reuses all warmed depth, surface and colour materials');
+   assert.deepEqual(new Set([...compiled.values()].map(v=>v.category)),new Set(['colour','depth','surface']));
+   again.texture.dispose();again.surfaceTexture.dispose();again.material.dispose();
+  }
+  Y.releaseCardBakeMaterials(r);for(const n of targets.values())assert.equal(n,1,'all targets retired exactly once');
+  geometry.dispose();material.dispose();
+ }
+});
+await test('a resize or floor cut made during a compile wait is kept after the bake',async()=>{
+ for(const phase of [1,2,3])for(const fail of [false,true]){
+  const r=new Renderer();r.capabilities={isWebGL2:true,maxSamples:4};r.clippingPlanes=[];r.toneMapping=THREE.ACESFilmicToneMapping;
+  let view=new THREE.Vector4(0,0,800,600);r.setViewport=v=>{view=v.clone();};r.getViewport=v=>v.copy(view);
+  const cut=[new THREE.Plane(new THREE.Vector3(0,-1,0),3)];let waits=0;
+  const compileAsync=()=>Promise.resolve().then(()=>{
+   if(++waits!==phase)return;
+   assert.equal(r.toneMapping,THREE.ACESFilmicToneMapping,'the view has its own state during the wait');
+   r.setViewport(new THREE.Vector4(0,0,1024,300));r.clippingPlanes=cut;r.toneMapping=THREE.AgXToneMapping;
+   if(fail)throw Error('compile');
+  });
+  const geometry=new THREE.PlaneGeometry(2,3),material=new THREE.MeshStandardMaterial();
+  const sourceVariant={meshes:[{geometry,material,matrix:new THREE.Matrix4()}],bounds:new THREE.Box3(new THREE.Vector3(-1,-1.5,0),new THREE.Vector3(1,1.5,0)),size:new THREE.Vector3(2,3,0)};
+  const card=await Y.bakePreset('Oak Medium',1,r,null,'deciduous',{seasonKind:'deciduous',sourceVariant,useRenderTarget:true,captureSurface:true,ordinaryLeafColour:true,skipPlantCaster:true,compileAsync}).catch(()=>null);
+  assert.ok(waits>=phase,'the wait happened');
+  assert.deepEqual(view.toArray(),[0,0,1024,300]);assert.equal(r.clippingPlanes,cut);assert.equal(r.toneMapping,THREE.AgXToneMapping);
+  card?.texture.dispose();card?.surfaceTexture?.dispose();card?.material.dispose();Y.releaseCardBakeMaterials(r);geometry.dispose();material.dispose();
  }
 });
 await test('live surface capture uses ordinary colour on the main target and retires partial targets',async()=>{
