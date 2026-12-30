@@ -91,7 +91,7 @@ for(const t of input.templates) await test(t.id,async()=>{
    assert.ok(v[1].sub(v[0]).cross(v[2].sub(v[0])).length()>1e-9,'degenerate triangle');}
   count+=m.index.length/3;
  }
- assert.ok(count<=input.budgets[t.id],`triangle budget ${count} exceeds ${input.budgets[t.id]}`);total+=count;if(['modern_prairie_a','prairie_a'].includes(t.id))newTotal+=count;
+ assert.ok(count<=input.budgets[t.id],`triangle budget ${count} exceeds ${input.budgets[t.id]}`);total+=count;if(['saltbox_a','modern_prairie_a','prairie_a'].includes(t.id))newTotal+=count;
  const plan=structuredClone(t.plan);for(const path of t.accent_finishes||[])path.reduce((v,k)=>v[k],plan).accent=true;
  plan.buildings[0].id=t.id;plan.neighbourhoodType={id:t.id,template:t.id};
  const full=await bakeType(plan,input.kit,'high');
@@ -154,7 +154,7 @@ def test_files(fast=False, all_rays=False):
     expected={t['id']+'.bin' for t in templates}
     actual={p.name for p in (ROOT/'static/twin/neighbourhood/light').glob('*.bin')}
     assert actual==expected, f'missing {expected-actual}, extra {actual-expected}'
-    budgets={'modern_prairie_a': 2000, 'prairie_a': 2000, 'bungalow_a': 578, 'cape_cod_a': 599, 'colonial_c': 1829, 'contemporary_farmhouse_a': 747, 'contemporary_farmhouse_b': 1062, 'contemporary_farmhouse_c': 1601, 'craftsman_a': 1028, 'craftsman_b': 1575, 'craftsman_c': 819, 'craftsman_d': 440, 'dutch_colonial_a': 2829, 'farmhouse_a': 1098, 'foursquare_a': 1679, 'mid_century_a': 537, 'mid_century_b': 2232, 'modern_box_a': 1323, 'modern_box_b': 622, 'neo_traditional_a': 801, 'neo_traditional_b': 825, 'neo_traditional_c': 913, 'neo_traditional_d': 800, 'raised_ranch_a': 1991, 'raised_ranch_b': 751, 'ranch_b': 538, 'shingle_cottage_b': 1566, 'split_level_a': 588, 'split_level_b': 603, 'split_level_c': 1005, 'suburban_1990s_a': 1590, 'suburban_1990s_b': 950, 'suburban_1990s_c': 1011, 'suburban_1990s_d': 895, 'suburban_1990s_e': 871, 'suburban_garage_a': 713, 'suburban_garage_b': 618, 'suburban_garage_c': 864, 'transitional_a': 855, 'transitional_d': 1026, 'tudor_revival_a': 614}
+    budgets={'saltbox_a': 2000, 'modern_prairie_a': 2000, 'prairie_a': 2000, 'bungalow_a': 578, 'cape_cod_a': 599, 'colonial_c': 1829, 'contemporary_farmhouse_a': 747, 'contemporary_farmhouse_b': 1062, 'contemporary_farmhouse_c': 1601, 'craftsman_a': 1028, 'craftsman_b': 1575, 'craftsman_c': 819, 'craftsman_d': 440, 'dutch_colonial_a': 2829, 'farmhouse_a': 1098, 'foursquare_a': 1679, 'mid_century_a': 537, 'mid_century_b': 2232, 'modern_box_a': 1323, 'modern_box_b': 622, 'neo_traditional_a': 801, 'neo_traditional_b': 825, 'neo_traditional_c': 913, 'neo_traditional_d': 800, 'raised_ranch_a': 1991, 'raised_ranch_b': 751, 'ranch_b': 538, 'shingle_cottage_b': 1566, 'split_level_a': 588, 'split_level_b': 603, 'split_level_c': 1005, 'suburban_1990s_a': 1590, 'suburban_1990s_b': 950, 'suburban_1990s_c': 1011, 'suburban_1990s_d': 895, 'suburban_1990s_e': 871, 'suburban_garage_a': 713, 'suburban_garage_b': 618, 'suburban_garage_c': 864, 'transitional_a': 855, 'transitional_d': 1026, 'tudor_revival_a': 614}
     payloads=[dict(budgets=budgets,root=ROOT.as_posix(), kit=template_kit(),templates=templates[i::4],fast=fast,allRays=all_rays) for i in range(4)]
     results=run_shards(DRIVER,payloads,1200,max_workers=4)
     totals=[]
@@ -162,7 +162,7 @@ def test_files(fast=False, all_rays=False):
         assert code==0
         totals.extend(json.loads(s[13:])['total'] for s in lines if s.startswith('SHARD_RESULT '))
     assert sum(totals)<=40969
-    print('All 41 light houses:', sum(totals), 'triangles within unchanged shared budget 40969; new houses each <= 2000')
+    print('All 42 light houses:', sum(totals), 'triangles within unchanged shared budget 40969; new houses each <= 2000')
 
 if __name__=='__main__':
     test_files('--fast' in sys.argv, '--all-rays' in sys.argv)

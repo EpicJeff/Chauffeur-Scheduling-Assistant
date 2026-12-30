@@ -691,7 +691,7 @@ def main():
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} gable detail checks passed; {failed} failed')
     # Prairie adds 19 checks per house (six per fit plus an authored aperture survey):792+38, and one slit control.
-    assert passed + failed == 831, 'gable detail check count'
+    assert passed + failed == 850, 'gable detail check count'
     return code
 
 

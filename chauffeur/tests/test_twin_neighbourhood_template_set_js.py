@@ -21,6 +21,7 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
+    'saltbox_a': dict(garage=[9,9], dormers=[], cross=[], columns=4, storeys=3, roofs=['shed','shed','shed','shed','gable','shed'], reference_author='Transformations, Inc. via U.S. DOE'),
     'modern_prairie_a': dict(garage=[16], dormers=[], cross=[], columns=5, storeys=2,
                             roofs=['gable','gable','gable','hip','shed'], front_rail=['front-porch'],
                             reference_author='Thrive Home Builders via U.S. DOE'),
@@ -129,6 +130,7 @@ EVIDENCE = {
 # Evidenced limits of the authored elastic zones: garage runs and tight front
 # units stay fixed. The independent optimizer below recomputes the safe range.
 STRETCH_EXCEPTIONS = {
+    'saltbox_a': (.087227398754, 'Both porches and the entry pediment remain rigid; three between-bay zones approach their compression limit while the shared roof depth stays fixed.'),
     'prairie_a': (.121846215384, 'Rear bay-side derived aperture retains its corner clearance; deep eaves, dormer and front porch remain rigid.'),
     'modern_prairie_a': (.151071464286, 'Fixed-width front, rear garage apertures keep their corner spacing while the rear depth zone compresses.'),
     'transitional_a': (.155979185442, 'The rear-only 9 ft depth zone collapses beyond this fit; the full porch and front gable stay rigid.'),
@@ -1872,6 +1874,8 @@ def check_authored_sliders(template_id, openings):
 
 
 def main():
+    from test_twin_neighbourhood_saltbox_js import main as saltbox_checks
+    assert saltbox_checks() == 0
     batch_clearance_regression()
     window_unit_regressions()
     donor_rows = donor_fixture_regressions()
@@ -1944,9 +1948,9 @@ def main():
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} template-set checks passed; {failed} failed')
     # Prairie adds36 checks; Modern Prairie adds39 including three rail checks:1500+75; 18 new variants.
-    assert passed + failed == 1575, 'template-set check count'
+    assert passed + failed == 1611, 'template-set check count'
     plans = [plan for report in reports for plan in report['plans']]
-    assert len(plans) == 369, 'stretched plan count'
+    assert len(plans) == 378, 'stretched plan count'
     for p in plans:
         assert normalize(p) == (p, []), p['buildings'][0]['id']
     print(f'ok {len(templates)} authored and {len(plans)} stretched plans preserve all normalized records and ids')
