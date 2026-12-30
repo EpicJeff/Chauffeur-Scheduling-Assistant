@@ -1,8 +1,8 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1263 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1264 (2026-12-30).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
 
-**v2.499.1263 (2026-12-29, node tests in the yard card, woods, plant, season, weather, bake source and panel test gates, the Baked plants browser test; manager look in Chrome on the demo yard on Low, Medium and High, old beside new and card beside model; NOT device-verified): yard trees hold snow down the whole crown on Low, and distant yard trees no longer turn white on Medium, High and Max.**
+**v2.499.1264 (2026-12-30, node tests in the yard card, woods, plant, season, weather, bake source and panel test gates, the Baked plants browser test; manager look in Chrome on the demo yard on Low, Medium and High, old beside new and card beside model; NOT device-verified): yard trees hold snow down the whole crown on Low, and distant yard trees no longer turn white on Medium, High and Max.**
 
 - **Low:** the yard's live cards lay snow on the upper side of each leaf cluster (`PLANT_CLUSTER_SNOW_GLSL`, the function Baked's plants got in v2.499.1261), so the lower branches carry it too. In v2.499.1262 most of it lay on the tops. The lowest branches still hold a little less than on High.
 - **Medium, High and Max:** placed trees and shrubs and bed plants change from a model to a card at a distance. Those far cards are now live cards as on Low: leaf shading, live sun, sky, lamps and sun shadow, and snow on the leaf clusters. Before, they were shaded as one flat surface and any snow turned them solid white. The near models and the distances do not change.
@@ -12,6 +12,12 @@
 - **Invariant:** the view keeps drawing while a picture's shaders compile, so the bake puts back the renderer state as it was after the wait, never as it was before (a resize or floor cut made meanwhile must survive).
 - **Known limit:** a far evergreen is still darker than its near model, as it was with the old card, so the change can be seen when zooming slowly.
 - **Unchanged:** the neighbourhood's woods (their snow still uses noise) and Baked, shader text included. Bake sources build no live cards, whatever the address says.
+
+**v2.499.1263 (2026-12-30, node, mounted viewer and API tests; NOT device-verified): the panel test no longer loses a run, and records the load.**
+
+- A lighting reason in plain words (Low, when its lamp light cannot be read) was refused by the server together with the whole run. It is now accepted up to 160 printable characters. If the server still refuses a save, the test sends it once more without the lighting details and the loading rows.
+- While the house loads, the test saves a row about every 30 seconds: page memory, frame times, script time, draws, triangles, lighting work and what it still waits for. At most 24 rows: the first 4 and the newest 20. A graphics crash while loading adds a last row. The rows use no graphics queries.
+- The notice on the screen names what it waits for. `lightingWaits()` on the view gives those codes; `lightingSettled()` is true when the list is empty, by the same rules as before.
 
 **v2.499.1262 (2026-12-29, node tests in the yard card, woods, plant, season, weather and panel test gates; manager look in Chrome on the demo yard on Low in four seasons, snow, rain and night, old beside new; NOT device-verified): on Low, planted trees, shrubs and bed plants have leaf shading and hold snow on their leaf clusters.**
 
