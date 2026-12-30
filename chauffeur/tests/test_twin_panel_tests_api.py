@@ -139,6 +139,48 @@ def test_twenty_newest_update_and_atomic_write():
         assert not list(Path(tmp).glob('*.tmp'))
 
 
+def test_block_measurements():
+    from copy import deepcopy
+    from services import twin_panel_tests as store
+    block = {'at_ms': 1000, 'ms': 12000, 'call': 'getProgramParameter', 'program': '0123456789abcdef',
+             'recent_programs': [{'id': '0123456789abcdef', 'name': 'Test', 'fragment_chars': 100,
+                                  'linked_ms_ago': 5, 'drawn': False}],
+             'first_draws': [{'id': '0123456789abcdef', 'name': 'Test'}],
+             'upload_mb': 1.5, 'uploads': 2, 'links': 1}
+    script = {'at_ms': 500, 'ms': 2000, 'blocking_ms': 1500,
+              'scripts': [{'ms': 1900, 'name': 'render', 'file': 'twin_view.js', 'at': 42}]}
+    payload = {**body(), 'frozen_ms': 581000, 'blocks': {'gl': [block] * 40,
+               'totals': [{'call': 'getProgramParameter', 'count': 40, 'ms': 480000}],
+               'script': [script] * 20}, 'loading': [{'at_ms': 30000}] * 24,
+               'stages': [{'stage': stage, 'state': 'completed', 'blocked_ms': 12000} for stage in store.STAGES]}
+    with tempfile.TemporaryDirectory() as tmp, patch.object(twin_store, 'DATA_DIR', tmp), Ctx() as c:
+        def post(value):
+            return c.client.post(URL, headers=c.panel, content=json.dumps(value))
+        assert len(json.dumps(payload).encode()) < store.MAX_BYTES
+        r = post(payload)
+        assert r.status_code == 200, r.text
+        for change in (lambda b: b.update(extra=1), lambda b: b.update(gl=[block] * 41),
+                       lambda b: b.update(script=[script] * 21),
+                       lambda b: b['gl'][0].update(extra=1),
+                       lambda b: b['gl'][0].update(ms=None),
+                       lambda b: b['gl'][0].update(ms=-1),
+                       lambda b: b['gl'][0].update(uploads=True),
+                       lambda b: b['gl'][0].update(call='unknown'),
+                       lambda b: b['gl'][0].update(recent_programs=[block['recent_programs'][0]] * 7),
+                       lambda b: b['gl'][0]['recent_programs'][0].update(name='x' * 61),
+                       lambda b: b['gl'][0]['recent_programs'][0].update(drawn=1),
+                       lambda b: b['gl'][0]['first_draws'][0].update(name='bad\nname'),
+                       lambda b: b['script'][0]['scripts'][0].update(file='https://example.test/view.js'),
+                       lambda b: b['script'][0]['scripts'][0].update(file='bad\x7fname'),
+                       lambda b: b['script'][0]['scripts'][0].update(name='https://example.test/'),
+                       lambda b: b['script'][0].update(scripts=[script['scripts'][0]] * 4)):
+            value = deepcopy(payload)
+            change(value['blocks'])
+            assert post(value).status_code == 400, value['blocks']
+        for value in (None, True, -1, float('inf')):
+            assert post({**payload, 'frozen_ms': value}).status_code == 400
+
+
 def test_access():
     from test_twin_bake_runner_auth import mint
     from services import auth

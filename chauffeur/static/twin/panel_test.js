@@ -5,7 +5,7 @@ import {runFrame, floorPiece, floorPieceFrame} from './kitchen_runs.js';
 // every stage: the wall may manage only one frame in five seconds.
 export const STAGES = ['rest', 'orbit', 'orbit-half', 'empty', 'no-models', 'no-plants',
   'room', 'room-look', 'room-walk', 'lamp', 'home-update', 'rest-again'];
-const LIMIT = 60000, LOAD_LIMIT = 600000;
+const LIMIT = 60000, LOAD_LIMIT = 600000, ABSOLUTE_LOAD_LIMIT = 45*60000;
 const WORK = {reflections:['steps','captures','swaps'], sum:['steps','tilesRebuilt','batches','restarts'],
   sun:['redraws','directCalls','directDraws','shadowDraws','shadowTriangles','shadowPasses']};
 const mean = a => a.length ? a.reduce((s, v) => s + v, 0) / a.length : null;
@@ -25,6 +25,29 @@ function difference(before, after) {
 function heap() {
   const m = performance.memory;
   return m ? Object.fromEntries(['usedJSHeapSize','totalJSHeapSize','jsHeapSizeLimit'].map(k => [k, Number.isFinite(m[k]) ? m[k] : null])) : null;
+}
+
+export function panelRunSnapshot(run, recorder) {
+  const data=JSON.parse(JSON.stringify(run));
+  delete data.blocks;
+  if (!recorder) return data;
+  try {
+    data.blocks=JSON.parse(JSON.stringify(recorder.snapshot()));
+    const encoder=new TextEncoder(), size=value=>encoder.encode(JSON.stringify(value)).byteLength;
+    let bytes=size(data);
+    // Retain totals even when individual stalls have to make room for the run.
+    // Both lists are already small and in time order; bounded work only at save.
+    while (bytes > 65536) {
+      let list=null, index=-1, shortest=Infinity;
+      for (const rows of [data.blocks.gl,data.blocks.script]) for (let i=0;i<rows.length;i++) {
+        if (rows[i].ms < shortest) { list=rows; index=i; shortest=rows[i].ms; }
+      }
+      if (!list) { delete data.blocks; break; }
+      bytes-=size(list[index])+(list.length > 1 ? 1 : 0);
+      list.splice(index,1);
+    }
+  } catch { delete data.blocks; }
+  return data;
 }
 
 // Queries are asynchronous. Never wait for the graphics chip, and never turn a
@@ -62,14 +85,16 @@ export function createGpuTimer(gl) {
 export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, lightingState, stats, enter, save, liveUpdates = () => ({count:0, ms:0}),
   plantCards = tier === 'baked' ? 'baked' : 'plain',
   lightingWaits = () => [], neighbourhood = () => ({enabled:false, showing:false}), streetSettled = () => true,
-  now = () => performance.now(), memory = heap, gpuTimer = () => null,
+  now = () => performance.now(), memory = heap, gpuTimer = () => null, blockRecorder = null,
   setTimer = setTimeout, clearTimer = clearTimeout, loadedAt = 0}) {
   const run = {id, tier, plant_cards:null, gpu: gpu || null, state:'waiting', stage:null, start_reason:null,
-    load_ms:null, lighting_state:null, loading:[], stages:[]};
+    load_ms:null, frozen_ms:0, lighting_state:null, loading:[], stages:[]};
   let done = false, busy = false, current = null, index = 0, deadline = null, waiting = null, serial = Promise.resolve();
   let saveFailed = false, saveWarning = false;
   let bakedDropped = false, loadingTimer = null, lastWaitText = -Infinity;
   let loadLast = null, loadFrames = 0, loadIntervals = [], loadScript = [], loadStats = {}, loadBaseline = counters({});
+  let lastLoadCheck=loadedAt, alive=0, freezeGrace=0;
+  const blocked = () => { try { return blockRecorder?.blockedMs || 0; } catch { return 0; } };
   const waitCodes = () => [...lightingWaits(), ...(!streetSettled() ? ['street'] : [])];
   const waitWords = {'house':'house', 'first-picture':'first picture', 'compiling':'shaders',
     'rebuild':'house rebuild', 'plants':'plants', 'yard':'yard', 'house-settling':'house settling',
@@ -138,12 +163,12 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     const kind = typeof plantCards === 'function' ? plantCards() : plantCards;
     run.plant_cards = kind;
     captureLighting();
-    const data = JSON.parse(JSON.stringify(run));
+    const data = panelRunSnapshot(run,blockRecorder);
     const attempt = async () => {
       for (let i = 0; i < 3; ++i) {
         try { await save(data); saveFailed = false; return; } catch (error) {
           if ([400, 413, 422].includes(error?.status)) {
-            const reduced = Object.fromEntries(['id','tier','gpu','state','stage','start_reason','load_ms','failure_code','stages']
+            const reduced = Object.fromEntries(['id','tier','gpu','state','stage','start_reason','load_ms','frozen_ms','failure_code','stages']
               .filter(key => data[key] !== undefined).map(key => [key, data[key]]));
             reduced.stages = data.stages.map(({lighting_details, ...row}) => row);
             try { await save(reduced); saveFailed = false; return; } catch {}
@@ -160,6 +185,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     clearTimer(deadline); deadline = null;
     if (!current) return;
     const c = current; current = null;
+    c.row.blocked_ms=c.measuring == null ? 0 : Math.max(0,(c.measureEndBlocked ?? blocked())-c.blockBaseline);
     const live = liveUpdates(), count = live.count-c.live.count;
     Object.assign(c.row, {live_updates:count, live_update_ms:count ? (live.ms-c.live.ms)/count : null});
     let failure;
@@ -195,6 +221,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     if (!current || busy || done) return;
     busy = true;
     const c = current, at = now();
+    c.measureEndBlocked=blocked();
     try {
       c.gpu.push(...(c.timer?.read() || []));
       const live = liveUpdates(), liveCount = live.count-c.live.count;
@@ -207,6 +234,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
         memory:memory(), work:difference(c.baseline, counters(stats())),
         warmup_ms:c.measuring == null ? at-c.start : c.measuring-c.start,
         measure_ms:c.measuring == null ? 0 : at-c.measuring, elapsed_ms:at-c.start,
+        blocked_ms:c.measuring == null ? 0 : Math.max(0,c.measureEndBlocked-c.blockBaseline),
         settled:c.stage.settled?.() ?? settled(), limited});
       checkBaked();
       if (c.lowLighting) Object.assign(c.row, c.lowLighting);
@@ -229,7 +257,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     }
     busy = true;
     run.state = 'running'; run.stage = STAGES[index];
-    const row = {stage:run.stage, state:'started', live_updates:0, live_update_ms:null, mixed_hidden_triangles:0, mixed_kept_triangles:0};
+    const row = {stage:run.stage, state:'started', blocked_ms:0, live_updates:0, live_update_ms:null, mixed_hidden_triangles:0, mixed_kept_triangles:0};
     captureLighting(row);
     run.stages.push(row);
     write(`Panel test: ${run.stage}\n${index+1} of ${STAGES.length}${run.start_reason === 'timeout' ? '\nLoad wait limit reached; started before everything settled.' : ''}${saveWarning ? '\nSome saves have failed; retrying.' : ''}`);
@@ -253,15 +281,22 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
   async function checkLoad() {
     if (done || busy || run.state !== 'waiting') return;
     const at = now(), houseSettled = ready() && settled(), street = !!streetSettled(), isSettled = houseSettled && street;
+    const gap=Math.max(0,at-lastLoadCheck); lastLoadCheck=at;
+    alive+=Math.min(gap,5000);
+    if (gap > 5000) { run.frozen_ms+=gap-5000; freezeGrace=alive+30000; }
+    const expired=at-loadedAt >= ABSOLUTE_LOAD_LIMIT || (alive >= LOAD_LIMIT && alive >= freezeGrace);
+    const reschedule = () => { clearTimer(waiting); waiting=setTimer(()=>void checkLoad(),
+      Math.max(1,Math.min(1000,ABSOLUTE_LOAD_LIMIT-(at-loadedAt)))); };
     if (tier === 'baked' && !bakedShown(lightingState())) {
       waitingText('Panel test: waiting for Baked. The house is still showing Low.');
-      if (at-loadedAt < LOAD_LIMIT) return;
+      if (!expired) { reschedule(); return; }
       run.load_ms = at-loadedAt;
       await fail('baked-not-shown');
       return;
     }
-    if (!isSettled && at-loadedAt < LOAD_LIMIT) {
+    if (!isSettled && !expired) {
       waitingText(houseSettled ? 'Panel test: waiting for the street' : 'Panel test: waiting for the house, lighting and street');
+      reschedule();
       return;
     }
     clearTimer(waiting); clearTimer(loadingTimer); loadingRow();
@@ -275,7 +310,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
   write(tier === 'baked' && !bakedShown(lightingState())
     ? 'Panel test: waiting for Baked. The house is still showing Low.'
     : 'Panel test: waiting for the house and lighting');
-  waiting = setTimer(() => void checkLoad(), Math.max(0, LOAD_LIMIT-(now()-loadedAt)));
+  waiting = setTimer(() => void checkLoad(), Math.max(1,Math.min(1000,ABSOLUTE_LOAD_LIMIT-(now()-loadedAt))));
   try { loadBaseline = counters(stats()); } catch {}
   loadingTimer = setTimer(sampleLoading, 30000);
   void persist();
@@ -310,7 +345,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
       if (!drawn) return;
       if (c.measuring == null) {
         ++c.warmFrames;
-        if (c.warmFrames >= 3 && at-c.start >= 2000) { c.measuring = at; c.last = at; }
+        if (c.warmFrames >= 3 && at-c.start >= 2000) { c.measuring = at; c.last = at; c.blockBaseline=blocked(); }
       } else {
         const s = stats();
         c.intervals.push(Math.max(0, at-c.last)); c.last = at;
@@ -495,10 +530,10 @@ export function panelTestNotice(host, message = '') {
   return text;
 }
 
-export function mountPanelTest(host, view, save) {
+export function mountPanelTest(host, view, save, blockRecorder = null) {
   const text = panelTestNotice(host);
   const id = [...crypto.getRandomValues(new Uint8Array(16))].map(v => v.toString(16).padStart(2,'0')).join('');
-  const test = createPanelTest({id, tier:view.tier, plantCards:()=>view.plantCards, gpu:view.renderer, canvas:view.renderer3.domElement, text,
+  const test = createPanelTest({id, tier:view.tier, blockRecorder, plantCards:()=>view.plantCards, gpu:view.renderer, canvas:view.renderer3.domElement, text,
     ready:() => view.ready, settled:() => view.lightingSettled(), lightingWaits:() => view.lightingWaits(), streetSettled:() => view.streetSettled(), lightingState:() => view.lightingStatus(),
     neighbourhood:() => ({enabled:view.neighbourhoodEnabled, showing:!!(view.neighbourhood?.group.parent || view.neighbourhood?.capturing)}),
     stats:() => view.stats(), liveUpdates:() => view.live?.updateStats?.() || {count:0,ms:0}, enter:createViewerStages(view), save,

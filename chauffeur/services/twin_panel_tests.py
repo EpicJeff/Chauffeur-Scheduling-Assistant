@@ -18,13 +18,97 @@ STATES = ('waiting', 'running', 'finished', 'failed', 'context-lost', 'stopped')
 LIGHTING = ('ready', 'partial', 'baked', 'missing', 'failed', 'offline', 'low', 'off',
             'off (Unlit)', 'loading', 'waiting for plants', 'waiting for sign-in', 'waiting for the yard')
 NUMBERS = {'frames', 'median_ms', 'mean_ms', 'worst_ms', 'script_ms', 'draws', 'triangles',
-           'width', 'height', 'gpu_ms', 'gpu_samples', 'warmup_ms', 'measure_ms', 'elapsed_ms', 'mixed_hidden_triangles', 'mixed_kept_triangles', 'room_content', 'updates', 'update_ms', 'update_worst_ms', 'live_updates', 'live_update_ms'}
+           'width', 'height', 'gpu_ms', 'gpu_samples', 'warmup_ms', 'measure_ms', 'elapsed_ms', 'blocked_ms', 'mixed_hidden_triangles', 'mixed_kept_triangles', 'room_content', 'updates', 'update_ms', 'update_worst_ms', 'live_updates', 'live_update_ms'}
 WORK = {'reflections': {'steps', 'captures', 'swaps'},
         'sum': {'steps', 'tilesRebuilt', 'batches', 'restarts'},
         'sun': {'redraws', 'directCalls', 'directDraws', 'shadowDraws', 'shadowTriangles', 'shadowPasses'}}
 _lock = threading.RLock()
 LIGHTING_REASONS = {'receivers-changed', 'receivers-missing', 'models-missing',
                     'lamp-load-failed', 'lamps-missing', 'source-changed'}
+BLOCK_CALLS = set(('compileShader linkProgram getProgramParameter getShaderParameter getProgramInfoLog '
+                  'getShaderInfoLog getActiveUniform getActiveAttrib getUniformLocation getAttribLocation useProgram '
+                  'texImage2D texSubImage2D texImage3D texSubImage3D compressedTexImage2D compressedTexSubImage2D '
+                  'compressedTexImage3D compressedTexSubImage3D texStorage2D texStorage3D generateMipmap bufferData '
+                  'bufferSubData drawArrays drawElements drawArraysInstanced drawElementsInstanced drawRangeElements '
+                  'clear readPixels getBufferSubData clientWaitSync getSyncParameter getQueryParameter getParameter '
+                  'getError finish flush checkFramebufferStatus multiDrawArraysWEBGL multiDrawElementsWEBGL '
+                  'multiDrawArraysInstancedWEBGL multiDrawElementsInstancedWEBGL').split())
+
+
+def _block_number(value):
+    if value is None:
+        raise ValueError('Block measurements must be numbers.')
+    _number(value)
+
+
+def _block_text(value, limit, *, filename=False):
+    if (not isinstance(value, str) or len(value) > limit or
+            any(not 32 <= ord(c) <= 126 for c in value) or '://' in value or value.startswith('//') or
+            (filename and any(c in value for c in '/\\?#:'))):
+        raise ValueError('Invalid block text.')
+
+
+def _block_fields(value, fields):
+    _fields(value, fields)
+    if set(value) != set(fields):
+        raise ValueError('Missing block fields.')
+
+
+def _block_list(value, limit):
+    if not isinstance(value, list) or len(value) > limit:
+        raise ValueError('Too many block rows.')
+    return value
+
+
+def _block_program(value, *, recent=False):
+    fields = {'id', 'name'} | ({'fragment_chars', 'linked_ms_ago', 'drawn'} if recent else set())
+    _block_fields(value, fields)
+    _program_id(value['id'])
+    _block_text(value['name'], 60)
+    if recent:
+        _block_number(value['fragment_chars'])
+        _block_number(value['linked_ms_ago'])
+        if type(value['drawn']) is not bool:
+            raise ValueError('Invalid drawn flag.')
+
+
+def _program_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r'(?:[a-f0-9]{16})?', value):
+        raise ValueError('Invalid program id.')
+
+
+def _blocks(value):
+    _block_fields(value, {'gl', 'totals', 'script'})
+    for row in _block_list(value['gl'], 40):
+        _block_fields(row, {'at_ms', 'ms', 'call', 'program', 'recent_programs', 'first_draws',
+                            'upload_mb', 'uploads', 'links'})
+        if row['call'] not in BLOCK_CALLS:
+            raise ValueError('Unknown graphics call.')
+        _program_id(row['program'])
+        for key in ('at_ms', 'ms', 'upload_mb', 'uploads', 'links'):
+            _block_number(row[key])
+        for program in _block_list(row['recent_programs'], 6):
+            _block_program(program, recent=True)
+        for program in _block_list(row['first_draws'], 6):
+            _block_program(program)
+    seen = set()
+    for row in _block_list(value['totals'], len(BLOCK_CALLS)):
+        _block_fields(row, {'call', 'count', 'ms'})
+        if row['call'] not in BLOCK_CALLS or row['call'] in seen:
+            raise ValueError('Unknown or duplicate graphics total.')
+        seen.add(row['call'])
+        _block_number(row['count'])
+        _block_number(row['ms'])
+    for row in _block_list(value['script'], 20):
+        _block_fields(row, {'at_ms', 'ms', 'blocking_ms', 'scripts'})
+        for key in ('at_ms', 'ms', 'blocking_ms'):
+            _block_number(row[key])
+        for script in _block_list(row['scripts'], 3):
+            _block_fields(script, {'ms', 'name', 'file', 'at'})
+            _block_number(script['ms'])
+            _block_number(script['at'])
+            _block_text(script['name'], 60)
+            _block_text(script['file'], 120, filename=True)
 
 
 def _utf8(value):
@@ -91,7 +175,11 @@ def _resources(row):
 def validate(body):
     _fields(body, {'id', 'tier', 'gpu', 'state', 'stage', 'start_reason', 'load_ms',
                    'lighting_state', 'lighting_details', 'stages', 'loading', 'failure_code',
-                   'neighbourhood_enabled', 'neighbourhood_showing', 'street_settled', 'plant_cards'})
+                   'neighbourhood_enabled', 'neighbourhood_showing', 'street_settled', 'plant_cards', 'blocks', 'frozen_ms'})
+    if 'blocks' in body:
+        _blocks(body['blocks'])
+    if 'frozen_ms' in body:
+        _block_number(body['frozen_ms'])
     if 'plant_cards' in body and body['plant_cards'] not in ('plain', 'live-pending', 'live', 'baked'):
         raise ValueError('Invalid plant card kind.')
     for key in ('neighbourhood_enabled', 'neighbourhood_showing', 'street_settled'):
