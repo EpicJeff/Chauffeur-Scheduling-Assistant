@@ -69,11 +69,16 @@
     "roof": {
       "id": "three_tab_shingle",
       "color": "#424449"
+    },
+    "garage_door": {
+      "id": "painted_trim",
+      "color": "#eeeae1"
     }
   },
   "accents": [
     "#191c1b",
-    "#999b98"
+    "#999b98",
+    "#eeeae1"
   ],
   "wall_footprints": true,
   "fixed_axes": [
@@ -118,7 +123,8 @@
         ]
       ],
       "elevation": 0,
-      "ceiling": 27.48
+      "ceiling": 27.48,
+      "name": "Main"
     },
     {
       "id": "upper",
@@ -141,12 +147,21 @@
         ]
       ],
       "elevation": 9.5,
-      "ceiling": 8.66
+      "ceiling": 8.66,
+      "name": "Upper"
     },
     {
       "id": "garage",
       "outline": [
         [
+          0,
+          0
+        ],
+        [
+          38.4,
+          0
+        ],
+        [
           38.4,
           7.9
         ],
@@ -159,12 +174,13 @@
           33.5
         ],
         [
-          38.4,
+          0,
           33.5
         ]
       ],
       "elevation": -2.1,
-      "ceiling": 21.98
+      "ceiling": 21.98,
+      "name": "Foundation and garage"
     }
   ],
   "wall_loops": [
@@ -196,7 +212,7 @@
       "level": "garage",
       "outline": [
         [
-          38.4,
+          38.9,
           7.9
         ],
         [
@@ -208,7 +224,7 @@
           33.5
         ],
         [
-          38.4,
+          38.9,
           33.5
         ]
       ],
@@ -402,7 +418,7 @@
       {
         "id": "garage-door-1",
         "kind": "garage",
-        "at": 8.200000000000003,
+        "at": 7.700000000000003,
         "width": 9,
         "sill": 0,
         "head": 8
@@ -410,7 +426,7 @@
       {
         "id": "garage-door-2",
         "kind": "garage",
-        "at": 18.950000000000003,
+        "at": 18.450000000000003,
         "width": 9,
         "sill": 0,
         "head": 8
@@ -630,8 +646,7 @@
       "overhang": 0,
       "pitch_source": "photos",
       "ends": {
-        "0": "closed",
-        "2": "closed"
+        "0": "closed"
       },
       "underside": {
         "kind": "flat",
@@ -747,7 +762,7 @@
             -1.7
           ],
           "width_ft": 6.2,
-          "riser_in": 9.6,
+          "riser_in": 7.2,
           "tread_in": 11,
           "materials": {
             "tread": {
@@ -847,6 +862,47 @@
           }
         }
       }
+    },
+    {
+      "id": "entry-surround",
+      "level": "main",
+      "polygon": [
+        [
+          17.05,
+          -0.6
+        ],
+        [
+          21.65,
+          -0.6
+        ],
+        [
+          21.65,
+          0
+        ],
+        [
+          17.05,
+          0
+        ]
+      ],
+      "floor": 0,
+      "roof": "entry-pediment",
+      "columns": [
+        {
+          "at": [
+            17.35,
+            -0.3
+          ],
+          "size": 0.6
+        },
+        {
+          "at": [
+            21.35,
+            -0.3
+          ],
+          "size": 0.6
+        }
+      ],
+      "stairs": []
     }
   ],
   "rooms": [
@@ -856,7 +912,7 @@
       "kind": "garage",
       "polygon": [
         [
-          38.4,
+          38.9,
           7.9
         ],
         [
@@ -868,32 +924,64 @@
           33.5
         ],
         [
-          38.4,
+          38.9,
           33.5
         ]
       ],
       "floor_offset_ft": 0
+    },
+    {
+      "id": "main-foundation-floor",
+      "level": "garage",
+      "polygon": [
+        [
+          0,
+          0
+        ],
+        [
+          38.4,
+          0
+        ],
+        [
+          38.4,
+          7.9
+        ],
+        [
+          38.9,
+          7.9
+        ],
+        [
+          38.9,
+          33.5
+        ],
+        [
+          0,
+          33.5
+        ]
+      ],
+      "floor_offset_ft": 2.1
     }
   ],
   "estimates": [
-    "Measured wall dimensions used unchanged: main 38.4 x 33.5; garage 25.8 x 25.6 at y 7.9.",
+    "Main walls retain measured 38.4 x 33.5. Garage front/rear walls start at x38.9 rather than measured x38.4, a .5 ft join adjustment to meet their roof start and eliminate the uncut strip; the right end remains x64.2 and depths stay y7.9..33.5. Foundation retains the measured combined footprint.",
     "Rear plane chosen 9.6/12, bearing 9.48, ridge 27.48 at y 11, garage ridge 19.88 at y 20.5; measured 9.5/12, eave 9, peaks 27.3/19.8. Front bearing 18.16 yields edge 17.48 at y -.8 (measured 17.4). Garage bearing 9.46 yields edge 8.80.",
     "Openings subtract the generator casing .345 ft at each edge; garage units 9 x 8 on floor -2.1, heads 5.9.",
     "Rear porch pitch chosen as 3.705/12 to meet rear plane at y 27.5, z 14.28, eave 9 at y 44.6.",
-    "Entry uses a 1.7 ft landing at floor height and three .8 ft risers over the 2.4 ft grade-to-floor rise (two steps plus the landing); the surround pilasters and head panel are omitted.",
-    "Elastic x zones 22.4..23.7, 28.2..30.7, 36..37.8 preserve both porches, the pediment, windows and garage doors. Depth fixed. Max stretch .08722 is just below the independent clearance optimum .087227398754.",
-    "The entry pediment uses two small existing corbels. Rear porch cheeks use the existing closed shed-end siding feature.",
+    "Entry uses a 1.7 ft landing at floor height and four .6 ft risers over the 2.4 ft grade-to-floor rise (three steps plus the landing), within the portable house format 4..8 in stair range. Two .6 ft square white posts at x17.35/21.35 and y-.3 approximate flat pilasters; the existing porch beam supplies the head beneath the pediment.",
+    "Elastic x zones 22.4..23.7, 28.2..30.7, 36..37.8 preserve the porches, the pediment, windows and garage doors. Depth fixed. Max stretch .08722 is just below the independent clearance optimum .087227398754.",
+    "The entry pediment uses two small existing corbels; only its exposed front end is closed, because the rear edge is hosted on the main wall. Rear porch cheeks use existing closed shed-end siding.",
     "One flat full-height exterior wall carrier per gable, clipped to both rakes. Upper floor at z9.5 ends at y24 and is inset1ft inside the exterior to avoid clipping the gable carriers; this internal slab perimeter is estimated.",
     "Derived opening derived-service-garage-w1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-patio-main-w1 on main-w1: rule, not photo evidence.",
     "Derived opening derived-main-w1-1 on main-w1: rule, not photo evidence.",
-    "Derived opening derived-garage-w1-1 on garage-w1: rule, not photo evidence."
+    "Derived opening derived-garage-w1-1 on garage-w1: rule, not photo evidence.",
+    "Two ground carriers retain original wall datums: main at 0 and garage at -2.1. The lowest garage level has the union foundation outline, and a main-foundation-floor room offset +2.1 raises its concrete top to z0 under the main house and join through x38.9; the garage floor begins x38.9 at -2.1. The main level keeps its rectangular outline because its right gable is exposed above the garage: a union outline reverses its outward face and breaks rake closure. Garage door at values decrease .5 ft to retain their absolute x positions after moving the wall start; all sills/heads stay unchanged. Front/rear wall heights are 11.56/11.58 above the -2.1 datum (z9.46/9.48). Right-end carrier and roof planes remain unchanged."
   ],
   "omissions": [
     "Screens, solar panels, tank, lamps, basement windows and house number. No chimney.",
-    "Fluted entry pilasters and flat head panel omitted; plain door casing and wall-hung triangular pediment used.",
     "Siding extends to floor rather than -1.5 ft; foundation exposed to grade.",
-    "Screen mesh omitted; closed sided porch cheeks and existing picket rail used."
+    "Screen mesh omitted; closed sided porch cheeks and existing picket rail used.",
+    "Entry pilasters are square rather than fluted; the existing .75 ft deep head beam approximates the measured 1.3 ft head panel."
   ],
   "foundation": {
     "mode": "fixed",
@@ -912,6 +1000,9 @@
   "wall_segments": {
     "garage-w3": []
   },
-  "wall_heights": {},
+  "wall_heights": {
+    "garage-w0": 11.56,
+    "garage-w2": 11.58
+  },
   "omit_derived_windows": {}
 }

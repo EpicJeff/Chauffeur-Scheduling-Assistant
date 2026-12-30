@@ -10,6 +10,9 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, template_kit
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = DRIVER_SETUP + r"""
 const t=input.template,ft=.3048;
+const fs=await import('node:fs');
+const {decodeLight}=await import(file('static/twin/neighbourhood/light.js'));
+const light=decodeLight(fs.readFileSync(input.root+'/static/twin/neighbourhood/light/saltbox_a.bin'));
 const {createTypeBatches}=await import(file('static/twin/neighbourhood/batch.js'));
 function drawsFor(source,body){
  const material=new THREE.MeshStandardMaterial(),palette={wall:'#6b7a65',trim:'#eeeae1',roof:'#424449',door:'#191c1b'};
@@ -30,6 +33,73 @@ for(const fit of [-1,0,1]){
  const front=roof('main-front'),rear=roof('main-rear'),garage=roof('garage-rear'),gf=roof('garage-front');
  const [left,street,join,ridge]=front.rect,back=rear.rect[3],right=garage.rect[2];
  try{
+ const mapx=x=>T.stretchPoints([[x-t.frontage_ft/2,0]],t,delta)[0][0];
+ const lightGeometry=light.meshes.map(m=>{
+  const g=new THREE.BufferGeometry(),p=Float32Array.from(m.position);
+  for(let i=0;i<p.length;i+=3)p[i]=T.stretchPoints([[p[i]/ft,0]],t,delta)[0][0]*ft;
+  g.setAttribute('position',new THREE.BufferAttribute(p,3));g.setIndex(Array.from(m.index));g.userData.slot=m.slot;return g;
+ });
+ const lightMeshes=lightGeometry.map(g=>new THREE.Mesh(g,material));
+ const castOn=(set,a,c)=>{const o=point(...a),d=point(...c).sub(o);return new THREE.Raycaster(o,d.clone().normalize(),0,d.length()).intersectObjects(set);};
+ await test('saltbox foundation follows every outside wall full and STREET light '+fit,()=>{
+  let probes=0;
+  for(const [label,set] of [['street',meshes],['light',lightMeshes]])for(let i=0;i<b.footprint.length;i++){
+   const a=b.footprint[i],c=b.footprint[(i+1)%b.footprint.length],dx=c[0]-a[0],dy=c[1]-a[1],len=Math.hypot(dx,dy),n=[dy/len,-dx/len];
+   for(let s=.31;s<len-.2;s+=.4){const x=a[0]+dx*s/len,y=a[1]+dy*s/len;
+    if(Math.abs(y-street)<.01&&x>mapx(15.1)&&x<mapx(21.7))continue;
+    if(Math.abs(y-back)<.01&&x>mapx(3.3)&&x<mapx(18.2))continue;
+    const garageSide=x>join+.01;
+    for(const z of [-.4,-1.2,-2.2]){
+     const hits=castOn(set,[x+n[0]*2,y+n[1]*2,z],[x-n[0]*.5,y-n[1]*.5,z]);
+     assert.ok(hits.length,label+' base hole '+[x,y,z]);
+     // Above the lowered garage floor the wall/door, rather than concrete, is exposed.
+     if(!garageSide||z< -2.1)assert.ok(hits.some(h=>h.object.geometry.userData.slot.slot==='foundation'),label+' concrete at '+[x,y,z]);
+     assert.ok(Math.abs(hits[0].distance/ft-2)<.55,label+' base at wall line');probes++;
+    }
+   }
+  }console.log('SALTBOX_FOUNDATION '+JSON.stringify({fit,probes}));
+ });
+ await test('saltbox garage has no wall or trim above its roof '+fit,()=>{
+  let probes=0;
+  for(const [label,set] of [['street',meshes],['light',lightMeshes]])for(const y of [gf.rect[1]-.2,gf.rect[1],gf.rect[1]+.2,back-.2,back,back+.2]){
+   const section=y<garage.rect[1]?gf:garage;
+   const cy=Math.max(section.rect[1],Math.min(section.rect[3],y));
+   const plane=R.sectionHeight(section,(section.rect[0]+section.rect[2])/2,cy)+(y-cy)*section.pitch/12*(section===gf?1:-1);
+   for(let z=plane+.4;z<R.sectionHeight(y<ridge?front:rear,join,y)-1;z+=.3){
+    const hits=castOn(set,[right+3,y,z],[join-.5,y,z]);
+    // The main gable's siding is .5 ft outside its centreline.
+    for(const h of hits)assert.ok(h.point.x/ft<=join+.55,label+' garage protrusion '+[y,z,h.point.x/ft]);
+    probes++;
+   }
+  }
+  // Probe the unroofed half-foot strip normal to the front/rear wall. A
+  // right-side ray alone cannot distinguish it from the main gable skin.
+  for(const [label,set] of [['street',meshes],['light',lightMeshes]])for(const rearSide of [false,true]){
+   const y=rearSide?back:gf.rect[1],sign=rearSide?1:-1,base=rearSide?garage.plate:gf.plate;
+   for(const dx of [.28,.36,.44])for(let z=base+.5;z<19.8;z+=.3){
+    const hits=castOn(set,[join+dx,y+sign,z],[join+dx,y-sign*.4,z]);
+    assert.equal(hits.length,0,label+' unroofed wall strip '+JSON.stringify({rearSide,dx,z,hits:hits.map(h=>({point:h.point.toArray().map(v=>v/ft),slot:h.object.geometry.userData.slot,part:h.object.geometry.userData.partRanges?.filter(r=>h.faceIndex*3>=r.start&&h.faceIndex*3<r.start+r.count)}))}));probes++;
+   }
+  }console.log('SALTBOX_GARAGE_CLEAR '+JSON.stringify({fit,probes}));
+ });
+ await test('saltbox pediment and garage doors retain white on a recoloured lot '+fit,()=>{
+  const white=g=>g.userData.slot.accent?.toLowerCase()==='#eeeae1';
+  for(const id of ['garage-door-1','garage-door-2']){
+   const pieces=Object.values(baked.source).filter(g=>g.userData.slot.slot==='garage'&&g.userData.partRanges?.some(r=>r.pieceId?.endsWith(':'+id)));
+   assert.ok(pieces.length,id+' rendered');
+   assert.ok(pieces.every(white),id+' white accent');
+  }
+  for(const z of [8.5,9,9.5]){const [h]=cast([mapx(19.3),street-10,z],[mapx(19.3),street+.1,z]);assert.ok(h&&white(h.object.geometry),'pediment face white '+z);}
+ });
+ await test('saltbox entry surround is visible and clears the door '+fit,()=>{
+  for(const x of [17.35,21.35])for(const z of [1,4,6.5]){
+   const [h]=cast([mapx(x),street-10,z],[mapx(x),street+.1,z]);
+   assert.ok(h&&h.object.geometry.userData.partRanges?.some(r=>r.kind==='column'&&h.faceIndex*3>=r.start&&h.faceIndex*3<r.start+r.count),'pilaster '+[x,z]);
+  }
+  const [h]=cast([mapx(19.35),street-10,7.6],[mapx(19.35),street+.1,7.6]);
+  assert.ok(h&&h.object.geometry.userData.partRanges?.some(r=>r.kind==='porch-beam'&&h.faceIndex*3>=r.start&&h.faceIndex*3<r.start+r.count),'head panel');
+ });
+ lightGeometry.forEach(g=>g.dispose());
  await test('saltbox unequal eaves and forward ridge '+fit,()=>{
   assert.ok(front.plate-rear.plate>=7);assert.ok(ridge<(street+back)/2);
   assert.ok(Math.abs(R.sectionHeight(front,left,ridge)-R.sectionHeight(rear,left,ridge))<.00001);

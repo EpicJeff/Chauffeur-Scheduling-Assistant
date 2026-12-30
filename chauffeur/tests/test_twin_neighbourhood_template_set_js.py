@@ -21,7 +21,7 @@ from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, run_
 # Photo evidence, deliberately independent of the trace compiler. Cross gables
 # are named because a main street-facing gable is not itself a cross gable.
 EVIDENCE = {
-    'saltbox_a': dict(garage=[9,9], dormers=[], cross=[], columns=4, storeys=3, roofs=['shed','shed','shed','shed','gable','shed'], reference_author='Transformations, Inc. via U.S. DOE'),
+    'saltbox_a': dict(garage=[9,9], dormers=[], cross=[], columns=6, storeys=3, roofs=['shed','shed','shed','shed','gable','shed'], reference_author='Transformations, Inc. via U.S. DOE'),
     'modern_prairie_a': dict(garage=[16], dormers=[], cross=[], columns=5, storeys=2,
                             roofs=['gable','gable','gable','hip','shed'], front_rail=['front-porch'],
                             reference_author='Thrive Home Builders via U.S. DOE'),

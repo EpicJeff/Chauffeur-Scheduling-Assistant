@@ -8,7 +8,7 @@
   "thumbnail": null,
   "summary": {
     "building_count": 1,
-    "room_count": 1
+    "room_count": 2
   },
   "model": {
     "schema": "chauffeur.twin.plan/2",
@@ -74,6 +74,10 @@
           "roof": {
             "id": "three_tab_shingle",
             "color": "#424449"
+          },
+          "garage_door": {
+            "id": "painted_trim",
+            "color": "#eeeae1"
           }
         },
         "levels": [
@@ -81,7 +85,16 @@
             "id": "garage",
             "elevation": -2.1,
             "ceiling": 21.98,
+            "name": "Foundation and garage",
             "outline": [
+              [
+                -32.1,
+                -16.75
+              ],
+              [
+                6.3,
+                -16.75
+              ],
               [
                 6.3,
                 -8.85
@@ -95,7 +108,7 @@
                 16.75
               ],
               [
-                6.3,
+                -32.1,
                 16.75
               ]
             ]
@@ -104,6 +117,7 @@
             "id": "main",
             "elevation": 0,
             "ceiling": 27.48,
+            "name": "Main",
             "outline": [
               [
                 -32.1,
@@ -127,6 +141,7 @@
             "id": "upper",
             "elevation": 9.5,
             "ceiling": 8.66,
+            "name": "Upper",
             "outline": [
               [
                 -31.1,
@@ -284,19 +299,19 @@
             "id": "garage-w0",
             "level": "garage",
             "from": [
-              6.3,
+              6.8,
               -8.85
             ],
             "to": [
               32.1,
               -8.85
             ],
-            "height": 21.98,
+            "height": 11.56,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
               [
-                6.3,
+                6.8,
                 -8.6
               ],
               [
@@ -308,7 +323,7 @@
                 -9.1
               ],
               [
-                6.3,
+                6.8,
                 -9.1
               ]
             ]
@@ -354,10 +369,10 @@
               16.75
             ],
             "to": [
-              6.3,
+              6.8,
               16.75
             ],
-            "height": 21.98,
+            "height": 11.58,
             "thickness": 0.5,
             "exterior": true,
             "footprint": [
@@ -366,11 +381,11 @@
                 16.5
               ],
               [
-                6.3,
+                6.8,
                 16.5
               ],
               [
-                6.3,
+                6.8,
                 17
               ],
               [
@@ -574,7 +589,7 @@
           {
             "id": "garage-door-1",
             "kind": "garage",
-            "at": 8.200000000000003,
+            "at": 7.700000000000003,
             "width": 9,
             "sill": 0,
             "head": 8,
@@ -583,7 +598,7 @@
           {
             "id": "garage-door-2",
             "kind": "garage",
-            "at": 18.950000000000003,
+            "at": 18.450000000000003,
             "width": 9,
             "sill": 0,
             "head": 8,
@@ -687,7 +702,7 @@
                   -18.45
                 ],
                 "width_ft": 6.2,
-                "riser_in": 9.6,
+                "riser_in": 7.2,
                 "tread_in": 11,
                 "materials": {
                   "tread": {
@@ -794,6 +809,47 @@
                 }
               }
             }
+          },
+          {
+            "id": "entry-surround",
+            "level": "main",
+            "polygon": [
+              [
+                -15.05,
+                -17.35
+              ],
+              [
+                -10.45,
+                -17.35
+              ],
+              [
+                -10.45,
+                -16.75
+              ],
+              [
+                -15.05,
+                -16.75
+              ]
+            ],
+            "floor": 0,
+            "roof": "entry-pediment",
+            "columns": [
+              {
+                "at": [
+                  -14.75,
+                  -17.05
+                ],
+                "size": 0.6
+              },
+              {
+                "at": [
+                  -10.75,
+                  -17.05
+                ],
+                "size": 0.6
+              }
+            ],
+            "stairs": []
           }
         ],
         "roof": {
@@ -986,8 +1042,7 @@
                 "size_ft": 0.2
               },
               "ends": {
-                "0": "closed",
-                "2": "closed"
+                "0": "closed"
               }
             },
             {
@@ -1048,7 +1103,7 @@
             "kind": "garage",
             "polygon": [
               [
-                6.3,
+                6.8,
                 -8.85
               ],
               [
@@ -1060,11 +1115,42 @@
                 16.75
               ],
               [
-                6.3,
+                6.8,
                 16.75
               ]
             ],
             "floor_offset_ft": 0
+          },
+          {
+            "id": "main-foundation-floor",
+            "level": "garage",
+            "polygon": [
+              [
+                -32.1,
+                -16.75
+              ],
+              [
+                6.3,
+                -16.75
+              ],
+              [
+                6.3,
+                -8.85
+              ],
+              [
+                6.8,
+                -8.85
+              ],
+              [
+                6.8,
+                16.75
+              ],
+              [
+                -32.1,
+                16.75
+              ]
+            ],
+            "floor_offset_ft": 2.1
           }
         ],
         "stairs": [],
@@ -1090,7 +1176,7 @@
       }
     }
   },
-  "size": 11914,
+  "size": 12508,
   "state": {
     "place": {
       "buildings": [
