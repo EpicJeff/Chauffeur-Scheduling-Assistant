@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1268 (2026-12-30).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1269 (2026-12-30).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1269 (2026-12-30, node tests; manager run in Chrome on a copy of a real house; NOT device-verified): preparing the stored light no longer freezes the page in one go.**
+
+- **The second house build runs in slices.** To find its stored light, the viewer builds a neutral copy of the house after the first picture. That copy and its cut-out pass now pause between slices, so the page keeps drawing and answering. The light keys, layouts and buffers are the same, so existing bakes stay valid (`bakeSourceAsync` in `static/twin/bake/source.js`, `buildTwinSteps` in `twin_generator.js`).
+- **The copy is kept.** Moving doors, late models and swapped geometry do not throw it away. A change to the house while it is being made starts it again.
+- **Late door and window models rebuild a building once.** The viewer waits until the building's other opening models have arrived, at most 20 seconds after the first. The editor still shows a picked door at once.
+- **A house build that fails or is stopped** leaves the materials, textures and geometry of the shown house alone.
+- **Each lamp is resolved once per effects build,** not once per water effect.
+- **Limits.** The first house build still runs in one go, and the total time to ready is not shorter.
 
 **v2.499.1268 (2026-12-30, node, mounted viewer and API tests; manager run in Chrome on Baked and Low, both finish all 12 steps; the recorder itself NOT device-verified): the panel test names what blocks the page.**
 
