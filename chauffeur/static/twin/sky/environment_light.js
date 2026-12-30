@@ -131,9 +131,9 @@ export function createEnvironmentLight(renderer) {
       if (status === gl.TIMEOUT_EXPIRED) { job.timer = setTimeout(() => poll(job), 8); return; }
       const previous = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING), bytes = new Uint8Array(12);
       try {
-        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, job.buffer);
         // Other passes may have drawn since the fence was submitted.
         for (let i=0; i<16 && readFailed(); ++i) {}
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, job.buffer);
         gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, bytes);
       } finally { gl.bindBuffer(gl.PIXEL_PACK_BUFFER, previous); }
       if (readFailed()) { finish(job, null); return; }

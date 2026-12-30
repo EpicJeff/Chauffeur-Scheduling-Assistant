@@ -1,4 +1,4 @@
-import {patchPlantCardLight, PLANT_CARD_SNOW_GLSL, PLANT_CARD_SNOW_AVERAGE_GLSL} from '../plant_card_light.js';
+import {BAKED_PLANT_PARAMS, patchPlantCardLight, PLANT_CARD_SNOW_GLSL, PLANT_CARD_SNOW_AVERAGE_GLSL} from '../plant_card_light.js';
 export {BAKED_PLANT_PARAMS, evaluateBakedPlantLight} from '../plant_card_light.js';
 import * as THREE from 'three';
 import {SOURCE_LAYER} from '../fixture_models.js';
@@ -9,9 +9,8 @@ import {PLANT_SNOW_WEATHER_GLSL} from '../sky/weather_surface.js';
 const PICK_LAYER = 31;
 const ZERO = [0, 0, 0];
 
-// Leaf clusters on a yard card face the camera more than the sky. Lifted by this much they carry
-// as much snow as High's modelled trees, seen from the overview and from close by.
-const SNOW_LIFT = '0.25';
+// Set by eye and by white share against High's modelled trees, in bands from crown top to bottom.
+const SNOW = {base: '0.35', relief: '3.0', minOpen: '0.6', faceUp: '0.1, 0.35'};
 
 function patchPlantSnow(shader) {
     // Under a roof no snow falls: the same openness the other surfaces read.
@@ -19,20 +18,40 @@ function patchPlantSnow(shader) {
         'vBakedPlantWorldPos = (modelMatrix * bpLocal).xyz;', '$&\n  vBakedPlantSky = clamp(weatherOpen, 0.0, 1.0);');
     shader.fragmentShader = 'uniform vec4 weatherSurface;\nvarying float vBakedPlantSky;\n' + PLANT_SNOW_WEATHER_GLSL + PLANT_CARD_SNOW_GLSL + shader.fragmentShader;
     shader.fragmentShader = shader.fragmentShader.replace('  vec3 outgoingLight = diffuseColor.rgb *', `  if (weatherSurface.y > 0.0) {
+    #ifndef USE_PLANT_SURFACE_MAP
     // Capture slopes before the spatial amount branch (all lanes agree on cover).
     vec2 bpSnowCoords = vec2(vBakedPlantWorldPos.x + vBakedPlantWorldPos.z, vBakedPlantWorldPos.y * 1.7) * 7.0;
     float bpSnowFade = smoothstep(.5, 1.5, max(length(dFdx(bpSnowCoords)), length(dFdy(bpSnowCoords))));
+    #endif
     float bpSnowAmount = weatherSnow(1.0, weatherSurface.y, weatherEdge(vBakedPlantWorldPos.xz)) * vBakedPlantSky;
+    #ifdef USE_PLANT_SURFACE_MAP
+    // A trunk or an underside does not face up and carries no snow.
+    bpSnowAmount *= smoothstep(${SNOW.faceUp}, bpNxy.y);
+    #endif
     if (bpSnowAmount > 0.0) {
-      float bpSnowNoise = weatherNoise(vec2(vBakedPlantWorldPos.x + vBakedPlantWorldPos.z, vBakedPlantWorldPos.y * 1.7) * 7.0);
       vec3 bpSnowLeaf = diffuseColor.rgb;
-      vec3 bpSnowNormal = vec3(bpNormal.x, bpNormal.y + ${SNOW_LIFT}, bpNormal.z);
-      diffuseColor.rgb = plantCardSnow(bpSnowLeaf, bpSnowAmount, bpSnowNormal, bpOpen, bpSnowNoise);
-      if (bpSnowFade > 0.0) {
-        vec3 bpSnowFar = vec3(0.0);
-${PLANT_CARD_SNOW_AVERAGE_GLSL.replaceAll('woodSnow', 'bpSnow').replaceAll('bpNormal', 'bpSnowNormal')}
-        diffuseColor.rgb = mix(diffuseColor.rgb, bpSnowFar * .125, bpSnowFade);
-      }
+      #ifdef USE_PLANT_SURFACE_MAP
+        // The same picture, blurred to the crown's own shape. What is left over is the upper side of
+        // each leaf cluster, so the snow follows the branches and lies as thick low down as at the top.
+        float bpCrownLod = max(5.0, plantCardLod + 2.0);
+        vec2 bpCrownUv = vMapUv;
+        if (seasonCardAtlas > 0.0) {
+          float bpCrownInset = min(.24, exp2(ceil(bpCrownLod)) / 1024.0);
+          bpCrownUv.x = clamp(vMapUv.x * .5, bpCrownInset, .5 - bpCrownInset) + (seasonCardBare ? .5 : 0.0);
+        }
+        vec4 bpCrownSurf = textureLod(plantSurfaceMap, bpCrownUv, bpCrownLod);
+        vec2 bpCrownXy = clamp(bpCrownSurf.rg / max(bpCrownSurf.a, .0001) * 2.0 - 1.0, -1.0, 1.0);
+        vec3 bpCrownNormal = normalize(bpCamRight * (bpUSign * bpCrownXy.x * ${BAKED_PLANT_PARAMS.sideBoost.toFixed(4)}) + bpViewUp * (bpCrownXy.y * ${BAKED_PLANT_PARAMS.sideBoost.toFixed(4)}) + bpViewF * sqrt(max(0.0, 1.0 - dot(bpCrownXy, bpCrownXy))));
+        float bpSnowUp = ${SNOW.base} + ${SNOW.relief} * (bpNormal.y - bpCrownNormal.y);
+        diffuseColor.rgb = plantCardSnow(bpSnowLeaf, bpSnowAmount, vec3(0.0, bpSnowUp, 0.0), max(bpOpen, ${SNOW.minOpen}), .5);
+      #else
+        diffuseColor.rgb = plantCardSnow(bpSnowLeaf, bpSnowAmount, bpNormal, bpOpen, weatherNoise(bpSnowCoords));
+        if (bpSnowFade > 0.0) {
+          vec3 bpSnowFar = vec3(0.0);
+${PLANT_CARD_SNOW_AVERAGE_GLSL.replaceAll('woodSnow', 'bpSnow')}
+          diffuseColor.rgb = mix(diffuseColor.rgb, bpSnowFar * .125, bpSnowFade);
+        }
+      #endif
     }
   }
   vec3 outgoingLight = diffuseColor.rgb *`);
@@ -72,7 +91,7 @@ function bakedPlantMaterial(source, lightUniforms) {
 
     const env = environmentBindings(source);
     const weatherBinding = [...env.bindings].find(([name]) => name.startsWith('weather-surface-'))?.[1];
-    const weatherSurface = weatherBinding?.uniforms.weatherSurface || {value: new THREE.Vector4()};
+    const weatherSurface = {value: weatherBinding?.uniforms.weatherSurface.value || new THREE.Vector4()};
     const keepBindings = [...env.bindings].filter(([name]) => name === 'stage-haze-1');
     const cardBinding = env.bindings.get('plant-card-surface-1') || null;
     const cardAtlas = source.userData?.seasonCardAtlas ?? 0;
@@ -119,7 +138,7 @@ function bakedPlantMaterial(source, lightUniforms) {
     material.defaultAttributeValues = {...source.defaultAttributeValues, plantSunShade: [1, 1, 1], weatherOpen: [1]};
     material.userData = {
         bakedPlant: true,
-        bakedPlantUniforms: cardUniforms,
+        bakedPlantUniforms: {...cardUniforms, weatherSurface},
         textureUnits,
         viewingOpaque: source.userData?.viewingOpaque,
         seasonCardAtlas: cardAtlas,
@@ -291,26 +310,34 @@ export function createBakedPlants({renderer = null, scene, presented = true} = {
     let crownList = [];
     let lastLook = null;
 
+    const wrapperSourceOpen = new WeakMap();
+
     function sameShallowAttributes(wrapperAttrs, sourceAttrs, shadeAttr) {
         if (wrapperAttrs.plantSunShade !== shadeAttr) return false;
         let sourceCount = 0;
         for (const key in sourceAttrs) {
-            if (key === 'plantSunShade') continue;
+            if (key === 'plantSunShade' || key === 'weatherOpen') continue;
             sourceCount++;
             if (wrapperAttrs[key] !== sourceAttrs[key]) return false;
         }
         let wrapperCount = 0;
         for (const key in wrapperAttrs) {
-            if (key === 'plantSunShade') continue;
+            if (key === 'plantSunShade' || key === 'weatherOpen') continue;
             wrapperCount++;
         }
         return wrapperCount === sourceCount;
     }
 
     function syncThinGeometry(wrapper, source, shadeAttr) {
+        const previousOpen = wrapperSourceOpen.get(wrapper);
+        const localOpen = wrapper.attributes.weatherOpen && wrapper.attributes.weatherOpen !== previousOpen
+            ? wrapper.attributes.weatherOpen : null;
+        const weatherOpen = localOpen || source.attributes.weatherOpen;
+        wrapperSourceOpen.set(wrapper, source.attributes.weatherOpen);
         wrapper.index = source.index;
-        if (!sameShallowAttributes(wrapper.attributes, source.attributes, shadeAttr)) {
+        if (!sameShallowAttributes(wrapper.attributes, source.attributes, shadeAttr) || wrapper.attributes.weatherOpen !== weatherOpen) {
             wrapper.attributes = {...source.attributes, plantSunShade: shadeAttr};
+            if (weatherOpen) wrapper.attributes.weatherOpen = weatherOpen;
         }
         wrapper.morphAttributes = source.morphAttributes;
         wrapper.morphTargetsRelative = source.morphTargetsRelative;
@@ -344,6 +371,10 @@ export function createBakedPlants({renderer = null, scene, presented = true} = {
             const morphAttributes = this.morphAttributes;
             this.index = null;
             this.attributes = shadeAttr ? {plantSunShade: shadeAttr} : {};
+            if (attributes.weatherOpen && attributes.weatherOpen !== wrapperSourceOpen.get(this)
+                && attributes.weatherOpen !== source.attributes.weatherOpen) {
+                this.attributes.weatherOpen = attributes.weatherOpen;
+            }
             this.morphAttributes = {};
             try {
                 THREE.BufferGeometry.prototype.dispose.call(this);

@@ -673,6 +673,12 @@ export function installWeatherSurface(scene) {
   function prepare(root) {
     const contexts = environmentSnapshot(scene, root)?.weatherOwners;
     for (const [material, object] of environmentMaterials(scene, root)) {
+      if (material.userData.bakedPlant) {
+        if (material.userData.bakedPlantUniforms?.weatherSurface) {
+          material.userData.bakedPlantUniforms.weatherSurface.value = uniforms.weatherSurface.value;
+        }
+        continue;
+      }
       const lit = material.isMeshStandardMaterial || material.isMeshLambertMaterial ||
         material.isMeshPhongMaterial || material.isMeshToonMaterial;
       const effect = material.isShaderMaterial && material.uniforms?.light;
