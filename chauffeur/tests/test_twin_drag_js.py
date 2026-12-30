@@ -50,7 +50,7 @@ class Element extends EventTarget {
   getContext(){return {getExtension:()=>null};}
 }
 globalThis.window = new Element();
-globalThis.document = Object.assign(new EventTarget(),{createElement:()=>new Element(),createElementNS:Element.prototype.createElementNS,getElementById:()=>null});
+globalThis.document = Object.assign(new EventTarget(),{createElement:()=>new Element(),createElementNS:Element.prototype.createElementNS,getElementById:()=>null,querySelector:()=>null});
 globalThis.location = {search:'?test=1&tier=low'};
 globalThis.getComputedStyle = ()=>({getPropertyValue:()=>''});
 globalThis.CustomEvent = class extends Event {constructor(name,opts={}){super(name);this.detail=opts.detail;}};
@@ -373,7 +373,7 @@ const deps = piecesOnMovedJoints({
   anchors:[{id:'switch',host:{wall:'stem'}},{id:'roof',host:{roof:'roof'}},{id:'ground',host:{ground:true,at:[0,0]}}],
   items:[{id:'chair',host:{floor:'left'}},{id:'light',host:{ceiling:'crossing'}},{id:'far-chair',host:{floor:'far'}}],
 }, ['b','derived']);
-assert.deepEqual(deps,{walls:['wall','stem'],rooms:['left','crossing'],openings:['door'],anchors:['switch'],items:['chair','light']});
+assert.deepEqual(deps,{walls:['wall','stem'],rooms:['left','crossing'],openings:['door'],anchors:['switch'],items:['chair','light'],fireplaces:[],runs:[]});
 ok('joint dependencies include attached walls, derived room crossings and hosts, excluding remote pieces');
 
 // Exact plan ids survive both batching modes, including persisted T splits.

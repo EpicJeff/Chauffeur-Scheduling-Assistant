@@ -194,7 +194,7 @@ await test('single sample pictures, scratch lifetime and asynchronous pass warmi
  }
 });
 await test('a resize or floor cut made during a compile wait is kept after the bake',async()=>{
- for(const phase of [1,2,3])for(const fail of [false,true]){
+ for(const phase of [1,2,3])for(const fail of ['none','compile','release']){
   const r=new Renderer();r.capabilities={isWebGL2:true,maxSamples:4};r.clippingPlanes=[];r.toneMapping=THREE.ACESFilmicToneMapping;
   let view=new THREE.Vector4(0,0,800,600);r.setViewport=v=>{view=v.clone();};r.getViewport=v=>v.copy(view);
   const cut=[new THREE.Plane(new THREE.Vector3(0,-1,0),3)];let waits=0;
@@ -202,7 +202,8 @@ await test('a resize or floor cut made during a compile wait is kept after the b
    if(++waits!==phase)return;
    assert.equal(r.toneMapping,THREE.ACESFilmicToneMapping,'the view has its own state during the wait');
    r.setViewport(new THREE.Vector4(0,0,1024,300));r.clippingPlanes=cut;r.toneMapping=THREE.AgXToneMapping;
-   if(fail)throw Error('compile');
+   if(fail==='release')Y.releaseCardBakeMaterials(r);
+   if(fail==='compile')throw Error('compile');
   });
   const geometry=new THREE.PlaneGeometry(2,3),material=new THREE.MeshStandardMaterial();
   const sourceVariant={meshes:[{geometry,material,matrix:new THREE.Matrix4()}],bounds:new THREE.Box3(new THREE.Vector3(-1,-1.5,0),new THREE.Vector3(1,1.5,0)),size:new THREE.Vector3(2,3,0)};

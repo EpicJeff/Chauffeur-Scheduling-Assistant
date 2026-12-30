@@ -918,7 +918,7 @@ export async function bakePreset(preset, seed, renderer, options, season, { seas
         let surfTarget = null, surfOwned = false;
         // The view keeps drawing during a compile wait and may resize or change its
         // clipping, so what is put back is always the state it last had itself.
-        let callerState = saveBakeState(renderer);
+        let callerState = saveBakeState(renderer), waitedMs = 0;
         const cancelled = new Error('Card bake cancelled');
         // Compilation starts with the exact pass bindings/target. Restore the caller's
         // state and detach the source while its promise waits for the GPU driver.
@@ -933,6 +933,7 @@ export async function bakePreset(preset, seed, renderer, options, season, { seas
             for (const [mesh, original] of originalMaterials) { bindings.set(mesh, mesh.material); mesh.material = original; }
           }
           workMs += performance.now() - segStart;
+          const waitStart = performance.now();
           return (async () => {
             try { await compiled; }
             finally {
@@ -940,7 +941,9 @@ export async function bakePreset(preset, seed, renderer, options, season, { seas
               scene.add(tree);
               for (const [mesh, material] of bindings) mesh.material = material;
               // Every pass applies the bake state itself before it draws.
-              if (!pool.disposed) callerState = saveBakeState(renderer);
+              // Also when the pool was released: the renderer can outlive it.
+              callerState = saveBakeState(renderer);
+              waitedMs += segStart - waitStart;
             }
             if (pool.disposed) throw new Error('Card bake renderer disposed');
             if (!draw()) throw cancelled;
@@ -1006,7 +1009,7 @@ export async function bakePreset(preset, seed, renderer, options, season, { seas
             if (captureSurface) {
               try {
                 // Directional depth maps (top, front-left-up, front-right-up) + surface atlas (normal XY + openness).
-                const surfStart = performance.now();
+                const surfStart = performance.now(), waitedBefore = waitedMs;
                 const depthTargets = ensureSurfaceDepthTargets(pool);
                 const treeSphere = bounds.getBoundingSphere(new THREE.Sphere());
                 const occRadius = Math.max(0.1, treeSphere.radius * 1.15);
@@ -1099,7 +1102,7 @@ export async function bakePreset(preset, seed, renderer, options, season, { seas
                   sm.uniforms.uMap.value = null; sm.uniforms.uAlphaMap.value = null;
                   sm.uniforms.uOccDepth0.value = sm.uniforms.uOccDepth1.value = sm.uniforms.uOccDepth2.value = null;
                 }
-                surfaceBakeMs = performance.now() - surfStart;
+                surfaceBakeMs = performance.now() - surfStart - (waitedMs - waitedBefore);
                 if (ordinaryLeafColour && readSurface) readSurface(surfTarget);
               } catch (error) {
                 if (error === cancelled || pool.disposed) throw error;
