@@ -4338,7 +4338,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       // A factor measured under one weather is wrong under the next (thick cloud's 11 on fog
       // would flash), so a weather change keeps the light itself until the sky is measured again.
       if (bakedCpu && bakedWeather !== lastWeather) {
-        skyCorrection = carryEnvironmentCorrection(bakedCpu, cloudIrradiance, skyCorrection, overcast, fog, true);
+        skyCorrection = carryEnvironmentCorrection(bakedCpu, cloudIrradiance, skyCorrection, overcast, fog, true,
+          bakedSky?.overcast === 0 && bakedSky?.fog === 0);
         lightAnchor = {cpu:cloudIrradiance, correction:skyCorrection};
       } else if (lightAnchor) {
         skyCorrection = carryEnvironmentCorrection(lightAnchor.cpu, cloudIrradiance, lightAnchor.correction, overcast, fog);

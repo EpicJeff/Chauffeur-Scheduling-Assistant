@@ -179,7 +179,7 @@ const panelLoaded = () => loaded.some(url => url.endsWith('/panel_test.js'));
 location.search = '?tier=low';
 const plain = await mount({viewer:true, tier:'low', bake:false});
 assert.equal(plain.panelTest,undefined);assert.equal(panelLoaded(),false);plain.dispose();
-location.search = '?tier=low&paneltest=1';
+location.search = '?tier=low&paneltest=1&plantlight=1';
 const editor = await mount({viewer:true, tier:'low', bake:false}, 'editor-shell');
 assert.equal(editor.panelTest,undefined);assert.equal(panelLoaded(),false);editor.dispose();
 const saved = [];
@@ -191,6 +191,9 @@ globalThis.fetch = async (path, init) => {
 const tested = await mount({viewer:true, tier:'low', bake:false});
 assert(tested.panelTest);assert(panelLoaded());
 for(let j=0;j<30;j++)await Promise.resolve();
+assert.equal(saved.at(-1).plant_cards,'live');
+// A card that falls back after the test was mounted must reach the saved run.
+Object.defineProperty(tested,'plantCards',{configurable:true,get:()=>'plain'});
 assert.equal(saved.at(-1).neighbourhood_enabled,tested.neighbourhoodEnabled);
 assert.equal(saved.at(-1).neighbourhood_showing,!!tested.neighbourhood?.group.parent);
 assert.equal(document.querySelector('.twin-panel-test').style.cssText.includes('pointer-events:none'),true);
@@ -220,6 +223,7 @@ try {
   assert.equal(tested.panelTest.done,true);
   for(let j=0;j<30;j++)await Promise.resolve();
   assert.equal(saved.at(-1).state,'finished');
+  assert.equal(saved.at(-1).plant_cards,'plain','the mounted test reads the kind late');
   assert.deepEqual(saved.at(-1).stages.map(s=>s.stage),['rest','orbit','orbit-half','empty','no-models','no-plants','room','room-look','room-walk','lamp','home-update','rest-again']);
   assert(!fetchPaths.some(path=>/control|turn_on|turn_off|toggle/.test(path)));
 } finally {Object.defineProperty(performance,'now',{configurable:true,value:realNow});tested.dispose();}
