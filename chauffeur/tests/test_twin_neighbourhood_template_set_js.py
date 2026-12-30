@@ -1947,7 +1947,7 @@ def main():
     passed = sum(report['passed'] for report in reports)
     failed = sum(report['failed'] for report in reports)
     print(f'{passed} template-set checks passed; {failed} failed')
-    # Prairie adds36 checks; Modern Prairie adds39 including three rail checks:1500+75; 18 new variants.
+    # Prairie adds36 checks; Modern Prairie adds39 including three rail checks:1500+75; 18 new variants; Saltbox adds 36:1575+36.
     assert passed + failed == 1611, 'template-set check count'
     plans = [plan for report in reports for plan in report['plans']]
     assert len(plans) == 378, 'stretched plan count'

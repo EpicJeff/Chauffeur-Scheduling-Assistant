@@ -71,14 +71,14 @@ for(const fit of [-1,0,1]){
   for(const [label,set] of [['street',meshes],['light',lightMeshes]])for(let i=0;i<b.footprint.length;i++){
    const a=b.footprint[i],c=b.footprint[(i+1)%b.footprint.length],dx=c[0]-a[0],dy=c[1]-a[1],len=Math.hypot(dx,dy),n=[dy/len,-dx/len];
    for(let s=.31;s<len-.2;s+=.4){const x=a[0]+dx*s/len,y=a[1]+dy*s/len;
-    if(Math.abs(y-street)<.01&&x>mapx(15.1)&&x<mapx(21.7))continue;
+    if(Math.abs(y-street)<.01&&x>mapx(15.1)&&x<mapx(22.1))continue;
     if(Math.abs(y-back)<.01&&x>mapx(3.3)&&x<mapx(18.2))continue;
     const garageSide=x>join+.01;
     for(const z of [-.4,-1.2,-2.2]){
      const hits=castOn(set,[x+n[0]*2,y+n[1]*2,z],[x-n[0]*.5,y-n[1]*.5,z]);
      assert.ok(hits.length,label+' base hole '+[x,y,z]);
      // Above the lowered garage floor the wall/door, rather than concrete, is exposed.
-     if(!garageSide||z< -2.1)assert.ok(hits.some(h=>h.object.geometry.userData.slot.slot==='foundation'),label+' concrete at '+[x,y,z]);
+     if(!garageSide||z< -2.1)assert.ok(hits.some(h=>h.object.geometry.userData.slot.slot==='foundation'&&h.object.geometry.userData.slot.accent?.toLowerCase()==='#b9b9ad'),label+' grey concrete at '+[x,y,z]);
      assert.ok(Math.abs(hits[0].distance/ft-2)<.55,label+' base at wall line');probes++;
     }
    }
@@ -115,6 +115,20 @@ for(const fit of [-1,0,1]){
    assert.ok(pieces.every(white),id+' white accent');
   }
   for(const z of [8.5,9,9.5]){const [h]=cast([mapx(19.3),street-10,z],[mapx(19.3),street+.1,z]);assert.ok(h&&white(h.object.geometry),'pediment face white '+z);}
+ });
+ await test('saltbox white finishes survive in the light house '+fit,()=>{
+  // The same viewpoints on both levels of detail: garage doors, pediment, pilasters.
+  const spots=[[48.1,8,2],[58.85,8,2],[19.3,street+t.depth_ft/2,8.5],[17.15,street+t.depth_ft/2,4],[21.45,street+t.depth_ft/2,4]];
+  for(const [label,set] of [['street',meshes],['light',lightMeshes]])for(const [sx,sy,z] of spots){
+   const y=sy-t.depth_ft/2,[h]=castOn(set,[mapx(sx),y-10,z],[mapx(sx),y+1,z]);
+   assert.equal(h?.object.geometry.userData.slot.accent?.toLowerCase(),'#eeeae1',label+' white at '+[sx,sy,z]+' '+JSON.stringify(h?.object.geometry.userData.slot));
+  }
+ });
+ await test('saltbox stoop carries both pilasters '+fit,()=>{
+  for(const [label,set] of [['street',meshes],['light',lightMeshes]])for(const x of [16.9,17.4,21.2,21.65,21.72]){
+   const [h]=castOn(set,[mapx(x),street-10,-.3],[mapx(x),street+.1,-.3]);
+   assert.equal(h?.object.geometry.userData.slot.accent?.toLowerCase(),'#999b98',label+' concrete below the pilaster at '+x);
+  }
  });
  await test('saltbox entry surround is visible and clears the door '+fit,()=>{
   for(const x of [17.35,21.35])for(const z of [1,4,6.5]){

@@ -728,11 +728,11 @@
           -1.7
         ],
         [
-          21.5,
+          21.9,
           -1.7
         ],
         [
-          21.5,
+          21.9,
           0
         ],
         [
@@ -745,10 +745,10 @@
       "stairs": [
         {
           "at": [
-            18.4,
+            18.6,
             -1.7
           ],
-          "width_ft": 6.2,
+          "width_ft": 6.6,
           "riser_in": 7.2,
           "tread_in": 11,
           "materials": {
@@ -960,6 +960,7 @@
     "One flat full-height exterior wall carrier per gable, clipped to both rakes. Upper floor at z9.5 ends at y24 and is inset1ft inside the exterior to avoid clipping the gable carriers; this internal slab perimeter is estimated.",
     "Two ground carriers retain original wall datums: main at 0 and garage at -2.1. The lowest garage level has the union foundation outline, and a main-foundation-floor room offset +2.1 raises its concrete top to z0 under the main house and join through x38.6; the garage floor begins x38.6 at -2.1. The main level keeps its rectangular outline because its right gable is exposed above the garage: a union outline reverses its outward face and breaks rake closure. Garage door at values are .2 ft below the original measured-wall offsets (.3 ft above the previous x38.9-wall offsets), retaining their absolute x positions; all sills/heads stay unchanged. Front/rear wall heights are 11.56/11.58 above the -2.1 datum (z9.46/9.48). The hidden foundation-room seam follows the x38.6 wall start, buried inside the main siding rather than exposed at x38.9. Right-end carrier and roof planes remain unchanged.",
     "Rear porch side overhang is .04 ft rather than the earlier .25 ft estimate, so the roof-step siding (x 17.94) laps the closed cheek siding (x 17.90) at the main rear eave without an oblique sightline into the house. The rear overhang stays .25 ft.",
+    "The entry stoop and steps run to x 21.9 so the right pilaster stands on them.",
     "Derived opening derived-service-garage-w1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-patio-main-w1 on main-w1: rule, not photo evidence.",
     "Derived opening derived-garage-w1-1 on garage-w1: rule, not photo evidence."

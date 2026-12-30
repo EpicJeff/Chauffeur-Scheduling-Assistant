@@ -761,6 +761,7 @@ for(const [kitId,kit] of kits) {
 // The full roster restores seven procedural subjects previously displaced by
 // fitted plans. Prairie adds 18 default subjects (8 new-kit and 10 traced)
 // and 33 full subjects (23 new-kit and 10 traced): 237->255, 599->632.
+// Saltbox adds its three fits to both: 258 and 635.
 assert.equal(cases.length,input.full?635:258,'wall probe case count');
 console.log('STREET_WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
 for(const [i,{type,kitId,label,caseId}] of cases.entries()) {

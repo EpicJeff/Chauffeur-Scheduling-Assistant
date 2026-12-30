@@ -489,7 +489,7 @@ for (const middle of ['available','missing','broken']) {
   assert.ok(paths.includes('lod2.glb'));
   paths.length=0;
   const baked=await lib.loadModel(id,{bakeOnly:true},undefined,{tier:'max'});
-  // Without a middle level the full model casts the shadow, so a bake never needs the far one.
+  // Without a middle level the full model casts the shadow, so a bake skips the far one (lamps in bakeFullLods still load it, below).
   assert.ok(!paths.includes('lod2.glb'));
   const levels=baked.levels?.map(l=>l.object)||[baked];
   assert.equal(levels.length,middle==='available'?2:1);
