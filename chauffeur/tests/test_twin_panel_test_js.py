@@ -28,6 +28,12 @@ function fakeRecorder() {
  }
  return {gl,ext,recorder,originals,calls,link,set delay(v){delay=v;},get time(){return time;}};
 }
+for (const [source,name] of [['#version 300 es\n#define SHADER_TYPE MeshStandardMaterial\n#define SHADER_NAME \n#define DOUBLE_SIDED\n','MeshStandardMaterial'],
+  ['#define SHADER_TYPE MeshBasicMaterial\n#define SHADER_NAME floor \n#define USE_MAP\n','floor'], ['#define SHADER_NAME\n#define USE_MAP\n','']]) {
+ const named=fakeRecorder(), p=named.link(source);
+ named.delay=300;named.gl.getProgramParameter(p,1);
+ assert.equal(named.recorder.snapshot().gl[0].recent_programs[0].name,name);
+}
 let rec=fakeRecorder(),program=rec.link();
 assert.deepEqual(rec.calls.map(c=>c.name),['createShader','createShader','shaderSource','shaderSource','attachShader','attachShader','linkProgram']);
 rec.delay=12000;

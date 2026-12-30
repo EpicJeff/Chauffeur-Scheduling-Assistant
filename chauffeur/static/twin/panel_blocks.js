@@ -71,7 +71,10 @@ export function createBlockRecorder(gl, {now = () => performance.now(), limitMs 
       const s=shaders.get(a[0]);
       if (s && typeof a[1] === 'string') {
         s.hash=hash(a[1]); s.chars=a[1].length;
-        s.name=s.type === 35632 ? clean(a[1].match(/^\s*#define\s+SHADER_NAME\s+([^\r\n]*)/m)?.[1]?.trim(),60) : '';
+        // An unnamed material leaves the name blank. Stay on that line, then
+        // fall back to the kind of material.
+        s.name=s.type === 35632 ? clean((a[1].match(/^[ \t]*#define[ \t]+SHADER_NAME[ \t]+([^\s][^\r\n]*)/m)
+          || a[1].match(/^[ \t]*#define[ \t]+SHADER_TYPE[ \t]+([^\s][^\r\n]*)/m))?.[1]?.trim(),60) : '';
       }
     } else if (call === 'attachShader' || call === 'detachShader') {
       const p=program(a[0]), s=shaders.get(a[1]);
