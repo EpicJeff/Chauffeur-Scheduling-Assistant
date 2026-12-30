@@ -552,7 +552,7 @@ export function mountBirds(root,options={}){
   retMeta.fill(-Infinity);
   // State: 0 absent, 1 on the planned path, 2 departing, 3 returning.
   // All transition storage is allocated once; packed mesh slots retain bird identity.
-  const drawn=new Float64Array(plan.count*8),present=new Uint8Array(plan.count),eligible=new Uint8Array(plan.count),state=new Uint8Array(plan.count),exitAt=new Float64Array(plan.count).fill(-Infinity),arriveAt=new Float64Array(plan.count),ids=new Uint8Array(plan.count);
+  const drawn=new Float64Array(plan.count*8),present=new Uint8Array(plan.count),eligible=new Uint8Array(plan.count),state=new Uint8Array(plan.count),exitDuration=new Float64Array(plan.count),exitAt=new Float64Array(plan.count).fill(-Infinity),arriveAt=new Float64Array(plan.count),ids=new Uint8Array(plan.count);
   mesh.userData.birdIds=ids;
   const matrix=new THREE.Matrix4(),position=new THREE.Vector3(),rotation=new THREE.Quaternion(),euler=new THREE.Euler(0,0,0,'YXZ'),scale=new THREE.Vector3(1,1,1);
   const media=globalThis.window?.matchMedia?.('(prefers-reduced-motion: reduce)');
@@ -571,6 +571,7 @@ export function mountBirds(root,options={}){
     if(wet)dryAt=Infinity;else if(wasWet)dryAt=t;wasWet=wet;
     if(next&&!bad){bad=true;}
     else if(!next&&bad){bad=false;returnAt=Math.max(t,dryAt+60);}
+    if(reduced&&next){state.fill(0);eligible.fill(0);}
     if(!enabled||reduced&&next){mesh.visible=false;mesh.count=0;present.fill(0);return;}
     const count=plan.count;
     let n=0;
@@ -579,6 +580,7 @@ export function mountBirds(root,options={}){
       const wanted=!next&&!(winter&&i%2===0)&&(!reduced||plan.birds[i].perch);
       if(wanted&&!eligible[i]&&state[i]===0)arriveAt[i]=t;
       eligible[i]=wanted?1:0;
+      if(reduced&&!wanted){state[i]=0;present[i]=0;continue;}
       if(!wanted&&present[i]&&state[i]!==2){
         const at=i*8;for(let k=0;k<8;k++)exit[at+k]=drawn[at+k];
         const x=exit[at],y=exit[at+1],z=exit[at+2];
@@ -586,14 +588,18 @@ export function mountBirds(root,options={}){
         const px=x-plan.centre[0],pz=z-plan.centre[1],dot=px*ux+pz*uz;
         const target=-dot+Math.sqrt(Math.max(0,dot*dot+(plan.radiusFt+3)**2-px*px-pz*pz));
         const em=i*4;exitMeta[em]=ux;exitMeta[em+1]=uz;exitMeta[em+2]=target;exitMeta[em+3]=Math.max(y+25,plan.rayCeiling(x,z,ux,uz,target)+10);
+        const rise=exitMeta[em+3]-y;
+        // Allow the climb and its horizontal hold to finish before crossing the edge.
+        const climb=rise>30?Math.min(3.5,Math.max(1.8,rise/26)):0;
+        exitDuration[i]=Math.min(14,Math.max(2.5,target/30,climb+target/36+0.5));
         exitAt[i]=t;state[i]=2;
       }
-      if(state[i]===2&&t-exitAt[i]>=14){state[i]=0;present[i]=0;arriveAt[i]=t;}
+      if(state[i]===2&&t-exitAt[i]>=exitDuration[i]){state[i]=0;present[i]=0;arriveAt[i]=t;continue;}
       if(state[i]===0){
         if(!wanted)continue;
-        const start=Math.max(arriveAt[i],Number.isFinite(returnAt)?returnAt:-Infinity,Number.isFinite(exitAt[i])&&exitAt[i]>0?exitAt[i]+14:-Infinity);
+        const start=Math.max(arriveAt[i],Number.isFinite(returnAt)?returnAt:-Infinity,Number.isFinite(exitAt[i])&&exitAt[i]>0?exitAt[i]+exitDuration[i]:-Infinity);
         // Wait for every departure, including a shower that cleared mid-exit.
-        let flockEnd=-Infinity;for(let j=0;j<count;j++)if(state[j]===2)flockEnd=Math.max(flockEnd,exitAt[j]+14);
+        let flockEnd=-Infinity;for(let j=0;j<count;j++)if(state[j]===2)flockEnd=Math.max(flockEnd,exitAt[j]+exitDuration[j]);
         const due=Math.max(start,flockEnd)+i*20/Math.max(1,count-1);
         if(t<due)continue;
         state[i]=3;arriveAt[i]=t;retMeta[i*5]=-Infinity;
@@ -633,7 +639,7 @@ export function mountBirds(root,options={}){
         }
       }
       if(state[i]===2){
-        const dur=14.0;
+        const dur=exitDuration[i];
         const elapsed=Math.max(0,Math.min(dur,t-exitAt[i]));
         const at=i*8,em=i*4,x0=exit[at],y0=exit[at+1],z0=exit[at+2];
         const ux=exitMeta[em],uz=exitMeta[em+1],target=exitMeta[em+2],cruiseY=exitMeta[em+3];

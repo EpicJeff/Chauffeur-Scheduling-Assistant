@@ -89,6 +89,47 @@ assert.equal(undo.group.children.filter(o=>o.userData.birds).length,1);undo.disp
  finally{globalThis.holdBirds=false;v.dispose();Date.now=clock;}
 }
 
+
+
+// Sweep idle boundaries while a woods retry reuses the street during bird work.
+for(let offset=0;offset<24;offset++){
+ const clock=Date.now,idle=globalThis.requestIdleCallback;let now=clock(),remaining=-1,rebuild=null,v;
+ Date.now=()=>now;globalThis.holdBirds=true;globalThis.birdCalls=0;
+ globalThis.requestIdleCallback=fn=>idle(()=>{fn();if(remaining>=0&&remaining--===0){now+=31000;rebuild=v.reload();}});
+ try{
+  v=mount(fixture(),{viewer:true,tier:'low',acquireWoods:()=>({ready:Promise.resolve(null),error:'offline',release(){}})});
+  await v.ready;for(let i=0;i<2000&&!globalThis.birdCalls;i++)await new Promise(r=>setTimeout(r,5));
+  assert.ok(globalThis.birdCalls);remaining=offset;globalThis.holdBirds=false;
+  let pumps=0;const pump=()=>{if(pumps++<30)globalThis.requestIdleCallback(pump);};globalThis.requestIdleCallback(pump);
+  // Let all swept callbacks and any retry finish before checking the final parent.
+  for(let i=0;i<2000&&remaining>=0;i++)await new Promise(r=>setTimeout(r,5));
+  if(!rebuild){now+=31000;rebuild=v.reload();}
+  await rebuild;await waitBirds(v);
+  assert.equal(v.group.children.filter(o=>o.userData.birds).length,1,'retry idle boundary '+offset);
+ }finally{globalThis.holdBirds=false;v?.dispose();Date.now=clock;globalThis.requestIdleCallback=idle;}
+}
+// Near trees finish while a changed street is superseded by its original stage.
+{
+ let release,held=false;const gate=new Promise(r=>release=r);
+ const v=mount(fixture(),{viewer:true,tier:'high',buildNearTree:async look=>{held=true;await gate;return {triangles:12,parts:[{geometry:new THREE.BoxGeometry(),material:new THREE.MeshStandardMaterial({name:look.id})}]};}});
+ try{
+  await v.ready;for(let i=0;i<2000&&!held;i++)await new Promise(r=>setTimeout(r,5));assert.ok(held);
+  const changed=v.setStage({...stage,radius:400});release();
+  const undone=v.setStage(stage);await Promise.all([changed,undone]);await waitBirds(v);
+  assert.equal(v.group.children.filter(o=>o.userData.birds).length,1,'near tree undo');
+ }finally{release();v.dispose();}
+}
+
+// A shader warm-up may never resolve; mounting still settles the street.
+{
+ let warm=false;
+ const v=mount(fixture(),{viewer:true,tier:'low',warmBirds:()=>{warm=true;return new Promise(()=>{});}});
+ await v.ready;
+ for(let i=0;i<2000&&!warm;i++)await new Promise(r=>setTimeout(r,5));
+ assert.ok(warm);assert.equal(v.settled,true,'warm-up does not hold settled');
+ const mesh=v.group.getObjectByName('neighbourhood-birds');assert.ok(mesh);
+ v.updateBirds(1,{precip:'none',rate:0},90,true,false);assert.equal(mesh.visible,false,'hidden until warm');v.dispose();
+}
 // Dense Low street: report optional extraction + plan work without timing assertions.
 {
  const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:60},(_,i)=>house(-310+(i%10)*68,-280+Math.floor(i/10)*100,'gable',0,40,32));

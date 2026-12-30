@@ -284,6 +284,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         const plan=await sliced(birdPlanSteps(options));if(!current()||!plan)return;
         await wait();if(!current())return;
         birds=mountBirds(group,{...options,plan});birdsReady=false;
+        birdsPending=null;
         const warming=birds;onChange(handle);
         await Promise.resolve().then(()=>warmBirds(warming.mesh)).catch(()=>{});
         if(current()&&birds===warming){birdsReady=true;onChange(handle);}
@@ -375,7 +376,6 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     const reuse=(reuseHouses||replacingLow)?group.children.filter(o=>o.name.startsWith('neighbourhood-house-')||o.isBatchedMesh
       ||reuseGround&&(o.name==='neighbourhood-terrain'||o.name==='neighbourhood-roads')
       ||(reuseWoods||replacingLow)&&(o.name==='neighbourhood-woods'||o.userData.woodNear)):[];
-    if(birds&&reuseGround&&reuseHouses&&reuseWoods)reuse.push(birds.mesh);
     if(replacingLow)measured.lightErrors=[...screenLightErrors];
     if(replacingLow)for(const name of ['full_lots','light_lots','plain_lots','borrowed_lots','shrunk_lots','budget_lots','houseTriangles','lowHouseTriangles','bufferBytes'])measured[name]=metrics[name]||0;
     function add(geo,name) {const m=material(name==='roofs'?'roof':'neighbourhood-'+name),o=tag(new THREE.Mesh(geo,m));o.name='neighbourhood-'+name;if(name==='terrain')terrainLight(m,terrainSpecular);local.add(o);return o;}
@@ -506,6 +506,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       // Woods kept through a replacement still fit the houses before it.
       if(reuseHouses&&(woodsStale||!reuse.some(o=>o.name==='neighbourhood-woods')))
         pendingPlants=step(()=>woodPlacements(data,h,opts));
+      if(birds&&reuseGround&&reuseHouses&&reuseWoods)reuse.push(birds.mesh);
       const next=[...local.children,...reuse];clear(next,reuseGround&&reuseHouses&&reuseWoods);for(const o of next)group.add(o);
       woodsStale=(woodsStale||replacingLow)&&reuse.some(o=>o.name==='neighbourhood-woods');
       sweep();
@@ -866,7 +867,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       resolveYards();
       return await finishStreet();
     } catch(error) {discard();if(current()){clear();payload=null;onChange(handle);}return false;}
-    finally {resolveYards();if(building?.version===version)building=null;rebuildForLights();rebuildForKits();}
+    finally {resolveYards();if(building?.version===version)building=null;ensureBirds();rebuildForLights();rebuildForKits();}
   }
   const handle={group,ready:null,
     get settled(){

@@ -142,14 +142,14 @@ const flight=mountBirds(root,options),prev=new Float64Array(14*8),seen=new Uint8
 for(let tick=0;tick<24000;tick++){
  const t=tick*.05,wet=t>=100&&t<140||t>=700&&t<750;flight.update(t,wet?rain:dry,90);
  for(let i=0;i<flight.mesh.count;i++){
-  flight.mesh.getMatrixAt(i,mat);mat.decompose(pos,quat,scale);angles.setFromQuaternion(quat,'YXZ');const k=i*8;
-  if(seen[i]){assert.ok(Math.hypot(pos.x-prev[k],pos.y-prev[k+1],pos.z-prev[k+2])<=2.251,'weather speed');assert.ok(Math.abs(Math.atan2(Math.sin(angles.y-prev[k+3]),Math.cos(angles.y-prev[k+3])))<=12*Math.PI/180+.001,'weather heading '+t+' bird '+i+' now '+angles.y+' prev '+prev[k+3]);assert.ok(Math.abs(angles.z-prev[k+4])<=10*Math.PI/180+.001,'weather bank');}
+  flight.mesh.getMatrixAt(i,mat);mat.decompose(pos,quat,scale);angles.setFromQuaternion(quat,'YXZ');const id=flight.mesh.userData.birdIds[i],k=id*8;
+  if(seen[id]){assert.ok(Math.hypot(pos.x-prev[k],pos.y-prev[k+1],pos.z-prev[k+2])<=2.251,'weather speed');assert.ok(Math.abs(Math.atan2(Math.sin(angles.y-prev[k+3]),Math.cos(angles.y-prev[k+3])))<=12*Math.PI/180+.001,'weather heading '+t+' bird '+i+' now '+angles.y+' prev '+prev[k+3]);assert.ok(Math.abs(angles.z-prev[k+4])<=10*Math.PI/180+.001,'weather bank');}
   const motion=flight.mesh.geometry.attributes.birdMotion,beat=motion.getX(i),strength=motion.getY(i),fold=motion.getZ(i);
-  for(const lag of [0,.35]){const angle=.45*Math.sin(beat-lag)*strength*(1-fold);const slot=k+6+(lag?1:0);if(seen[i])assert.ok(Math.abs(angle-prev[slot])<=.45*18*.05+25*Math.PI/180,'weather wing jump beyond normal beat');prev[slot]=angle;}
+  for(const lag of [0,.35]){const angle=.45*Math.sin(beat-lag)*strength*(1-fold);const slot=k+6+(lag?1:0);if(seen[id])assert.ok(Math.abs(angle-prev[slot])<=.45*18*.05+25*Math.PI/180,'weather wing jump beyond normal beat');prev[slot]=angle;}
   assert.ok(!(pos.x>=-50&&pos.x<=50&&pos.z>=-50&&pos.z<=50),'weather lot');assert.ok(pos.y>=0,'weather ground');
-  prev[k]=pos.x;prev[k+1]=pos.y;prev[k+2]=pos.z;prev[k+3]=angles.y;prev[k+4]=angles.z;seen[i]=1;
+  prev[k]=pos.x;prev[k+1]=pos.y;prev[k+2]=pos.z;prev[k+3]=angles.y;prev[k+4]=angles.z;seen[id]=1;
  }
- for(let i=flight.mesh.count;i<14;i++)seen[i]=0;
+ for(let id=0;id<14;id++)if(!flight.mesh.userData.birdIds.slice(0,flight.mesh.count).includes(id))seen[id]=0;
 }
 flight.dispose();
 
@@ -251,8 +251,8 @@ flight.dispose();
   const motion=obsFlight.mesh.geometry.attributes.birdMotion;
   for(let i=0;i<obsFlight.mesh.count;i++){
    obsFlight.mesh.getMatrixAt(i,m2);m2.decompose(p2,q2,s2);e2.setFromQuaternion(q2,'YXZ');
-   const fold=motion.getZ(i),k=i*8;
-   if(seen2[i]){
+   const fold=motion.getZ(i),id=obsFlight.mesh.userData.birdIds[i],k=id*8;
+   if(seen2[id]){
     assert.ok(Math.hypot(p2.x-prev2[k],p2.y-prev2[k+1],p2.z-prev2[k+2])<=2.251,'obstacle speed at t='+t.toFixed(2)+' bird '+i);
     assert.ok(Math.abs(Math.atan2(Math.sin(e2.y-prev2[k+3]),Math.cos(e2.y-prev2[k+3])))<=12*Math.PI/180+.001,'obstacle heading at t='+t.toFixed(2));
     assert.ok(Math.abs(e2.z-prev2[k+4])<=10*Math.PI/180+.001,'obstacle bank at t='+t.toFixed(2));
@@ -270,9 +270,9 @@ flight.dispose();
     }
     if(wet)exitChecks++;else if(t>=180&&t<=215)retChecks++;else perchFlyChecks++;
    }
-   prev2[k]=p2.x;prev2[k+1]=p2.y;prev2[k+2]=p2.z;prev2[k+3]=e2.y;prev2[k+4]=e2.z;seen2[i]=1;
+   prev2[k]=p2.x;prev2[k+1]=p2.y;prev2[k+2]=p2.z;prev2[k+3]=e2.y;prev2[k+4]=e2.z;seen2[id]=1;
   }
-  for(let i=obsFlight.mesh.count;i<14;i++)seen2[i]=0;
+  for(let id=0;id<14;id++)if(!obsFlight.mesh.userData.birdIds.slice(0,obsFlight.mesh.count).includes(id))seen2[id]=0;
  }
  assert.ok(exitChecks>500,'checked storm exit obstacle clearance: '+exitChecks);
  assert.ok(retChecks>500,'checked dry return obstacle clearance: '+retChecks);
@@ -281,7 +281,7 @@ flight.dispose();
 }
 
 // Repeated weather, dusk and winter changes preserve identity and drawn continuity.
-for(const scenario of ['control','early','return5','return12','return25','dusk','clear5','clearRestart','toggle','winter']){
+for(const scenario of ['control','early','return5','return12','return25','dusk','clear5','clearRestart','toggle','winter','winterUndo','duskUndo']){
  const f=mountBirds(root,options),previous=new Map();let maxStep=0;
  for(let tick=0;tick<=8400;tick++){
   const t=tick*.05;let wet=t>=100&&t<140,alt=90,winter=false;
@@ -292,6 +292,8 @@ for(const scenario of ['control','early','return5','return12','return25','dusk',
   if(scenario==='clearRestart')wet=t>=100&&t<105||t>=108;
   if(scenario==='toggle')wet=t>=100&&t<400&&Math.floor((t-100)/7)%2===0;
   if(scenario==='winter'){wet=false;winter=t>=100&&t<140;}
+  if(scenario==='winterUndo'){wet=false;winter=t>=100&&t<105;}
+  if(scenario==='duskUndo'){wet=false;alt=t>=100&&t<105?0:90;}
   f.update(t,wet?rain:dry,alt,true,winter);
   const current=new Map(),ids=f.mesh.userData.birdIds;
   for(let j=0;j<f.mesh.count;j++){
@@ -309,6 +311,41 @@ for(const scenario of ['control','early','return5','return12','return25','dusk',
  f.dispose();
 }
 
+
+
+// Calm mode must restart the dry minute and must remove winter birds immediately.
+{
+ const opts={...options,reducedMotion:true},f=mountBirds(root,opts);
+ for(let tick=0;tick<=5600;tick++){
+  const t=tick*.05,wet=t>=100&&t<200&&(t-100)%30<10;
+  f.update(t,wet?rain:dry,90);
+  if(t>=100&&t<250)assert.equal(f.mesh.count,0,'calm shower dry minute '+t);
+ }
+ f.dispose();
+ const calm=mountBirds(root,opts);calm.update(0,dry,90);calm.update(.05,dry,90,true,true);
+ assert.ok(Array.from(calm.mesh.userData.birdIds.slice(0,calm.mesh.count)).every(i=>i%2===1),'calm winter immediate');
+ calm.update(.1,rain,90);opts.reducedMotion=false;calm.update(.15,rain,90);assert.equal(calm.mesh.count,0,'live calm switch in rain');calm.dispose();
+}
+// Turning a returning bird around must not leave it hovering near the edge.
+for(const delay of Array.from({length:24},(_,i)=>(i+1)*.5)){
+ const f=mountBirds(root,options),previous=new Map(),slow=new Map();
+ for(let tick=0;tick<4600;tick++){
+  const t=tick*.05,restart=200+delay,wet=t>=100&&t<140||t>=restart;
+  f.update(t,wet?rain:dry,90);
+  const current=new Map();
+  for(let j=0;j<f.mesh.count;j++){
+   const id=f.mesh.userData.birdIds[j];f.mesh.getMatrixAt(j,mat);pos.setFromMatrixPosition(mat);
+   const v=[pos.x,pos.y,pos.z],old=previous.get(id);current.set(id,v);
+   if(old&&t>restart&&t<restart+14&&!options.perches.some(p=>Math.hypot(p.x-pos.x,p.z-pos.z)<6)){
+    const speed=Math.hypot(...v.map((x,k)=>x-old[k]))/.05;
+    slow.set(id,speed<5?(slow.get(id)||0)+.05:0);
+    assert.ok(slow.get(id)<=1.001,'return hover delay '+delay+' bird '+id+' at '+t);
+   }
+  }
+  previous.clear();for(const [id,v] of current)previous.set(id,v);
+ }
+ f.dispose();
+}
 
 // Planning is resumable and agrees exactly with the synchronous test wrapper.
 {
