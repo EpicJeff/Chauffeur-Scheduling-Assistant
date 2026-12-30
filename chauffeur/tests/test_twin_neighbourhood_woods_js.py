@@ -259,8 +259,8 @@ await test('actual atlas pack copies summer and bare pixels and retains its CPU 
 
 
 await test('filtered snow preserves measured noise mean over world normals',async()=>{
- const {patchWoodCardLight}=await import(file('plant_card_light.js'));
- const quantiles=[...patchWoodCardLight.toString().matchAll(/bpOpen, (\.\d+)\);/g)].map(m=>Number(m[1]));assert.equal(quantiles.length,8);
+ const {PLANT_CARD_SNOW_AVERAGE_GLSL}=await import(file('plant_card_light.js'));
+ const quantiles=[...PLANT_CARD_SNOW_AVERAGE_GLSL.matchAll(/bpOpen, (\.\d+)\);/g)].map(m=>Number(m[1]));assert.equal(quantiles.length,8);
  const fract=x=>x-Math.floor(x),hash=(x,y)=>fract(Math.sin(x*127.1+y*311.7)*43758.5453);
  const smooth=(a,b,x)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
  const noise=(x,y)=>{const ix=Math.floor(x),iy=Math.floor(y),u=smooth(0,1,fract(x)),v=smooth(0,1,fract(y));return (hash(ix,iy)*(1-u)+hash(ix+1,iy)*u)*(1-v)+(hash(ix,iy+1)*(1-u)+hash(ix+1,iy+1)*u)*v;};

@@ -337,6 +337,10 @@ vec2 weatherRipple(vec2 world) {
 }
 `;
 
+// The Baked cards need only these existing snow/noise functions, without wet work.
+export const PLANT_SNOW_WEATHER_GLSL = ['weatherHash','weatherNoise','weatherEdge','weatherSnow']
+  .map(name => WEATHER_GLSL.match(new RegExp('float '+name+'\\([^]*?\\n}'))[0]).join('\n');
+
 const APPLY=`
 #ifdef WEATHER_SURFACE_ACTIVE
 #ifndef WEATHER_SURFACE_SUBMERGED
@@ -669,6 +673,12 @@ export function installWeatherSurface(scene) {
   function prepare(root) {
     const contexts = environmentSnapshot(scene, root)?.weatherOwners;
     for (const [material, object] of environmentMaterials(scene, root)) {
+      if (material.userData.bakedPlant) {
+        if (material.userData.bakedPlantUniforms?.weatherSurface) {
+          material.userData.bakedPlantUniforms.weatherSurface.value = uniforms.weatherSurface.value;
+        }
+        continue;
+      }
       const lit = material.isMeshStandardMaterial || material.isMeshLambertMaterial ||
         material.isMeshPhongMaterial || material.isMeshToonMaterial;
       const effect = material.isShaderMaterial && material.uniforms?.light;

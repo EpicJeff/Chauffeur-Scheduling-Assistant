@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1260 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1261 (2026-12-29).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1261 (2026-12-29, node and graphics tests, pictures in Chrome on the dev PC with a copy of the owner's house, NOT device-verified): on Baked, snow lies on the yard's trees, shrubs and other plant cards.**
+
+- **Before:** the ground and roofs turned white while every plant stayed summer green, because Baked's own plant material did not read the weather.
+- **Now:** `static/twin/baked/plants.js` lays snow with the function the neighbourhood's woods use (`plantCardSnow`), by the live snow depth; the shared text is `PLANT_CLUSTER_SNOW_GLSL` in `static/twin/plant_card_light.js`. Where it lies comes from the plant's own surface picture: each leaf cluster's upper side, measured against a blurred copy of the same picture (the crown's shape). So the snow follows the branches and lies low in the crown as well as at the top. Trunks, undersides and plants under a roof stay clear. A card without a surface picture uses the woods' noise. Changing the depth needs no new program, and plants from a yard rebuilt in the open viewer follow the weather too. Rain does not change plants on Baked.
+- **Cost:** no new texture and no new draw; one extra varying and vertex attribute, and in snow one more read of the surface picture. All snow work is behind one test, so dry weather draws exactly the same pixels as before.
+- **Measured**, white share of the tree crowns in five bands from top to bottom, seen close, High 28 14 20 17 24 %, Baked 31 32 23 15 7 %: the lowest skirt still carries less. Frame time on the dev PC showed no cost above its noise. The wall panel is not measured.
+- **Different from High:** seen from far, High paints the low shrubs along the house fully white. Baked shows leaves with snow on them.
+- **Also:** after a change between two clear skies the light follows the clear sky directly, instead of holding the earlier light, and an unrelated graphics error no longer throws away a sky measurement.
 
 **v2.499.1260 (2026-12-29, node, Python, graphics and Blender tests, pictures in Chrome on the dev PC with a copy of the owner's house, NOT device-verified): on Baked, cloud, rain and snow light the house as they do on High.**
 

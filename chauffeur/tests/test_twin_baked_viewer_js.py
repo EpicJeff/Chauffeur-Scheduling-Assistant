@@ -1577,6 +1577,18 @@ globalThis.environmentSky=sky=>{
  sky.frame=()=>{const result=control.refresh;control.refresh=false;control.pending=false;return result;};
  return sky;
 };
+// Change clear weather metadata independently of the sky, as live wind or
+// temperature updates do. The real preview controller still triggers the step.
+globalThis.clearTemperature=10;
+registerHooks({resolve(spec,ctx,next){
+ if(spec==='./sky/weather.js'&&ctx.parentURL?.endsWith('/twin_view.js')){
+  const url=next(spec,ctx).url;
+  return {url:data(`export * from '${url}'; import {createWeatherPreview as real} from '${url}';
+   export const createWeatherPreview=(...args)=>{const p=real(...args),get=p.get;
+    p.get=()=>{const w=get();return w?.preview==='clear'?{...w,temperatureC:globalThis.clearTemperature}:w;};return p;};`),shortCircuit:true};
+ }
+ return next(spec,ctx);
+}});
 """
 
 ENVIRONMENT = MOUNT[:MOUNT.index("for (const tier of")].replace(
@@ -1596,6 +1608,10 @@ assert(view.stats().environmentLight,'correction and count available before a ba
 const lights=[];view.bakedViewer.light=sky=>lights.push(sky);
 holdMeasurement=true;
 const frame=()=>view.renderer3.animationLoop();
+view.setWeatherPreview('clear');view.setClock('2026-06-21T16:00:00Z');await flush();
+globalThis.clearTemperature=11;view.setClock('2026-06-21T16:05:00Z');await flush();
+assert.deepEqual(view.stats().environmentLight.correction,{top:[1,1,1],bottom:[1,1,1]},'clear-to-clear metadata change keeps identity after time moves');
+lights.length=0;
 const before=environmentRequests.length;
 control.refresh='drift';frame();await flush();assert.equal(environmentRequests.length,before,'drift never measures');
 control.pending=true;view.setWeatherPreview('snow');await flush();
@@ -1634,17 +1650,22 @@ view.setClock('2026-06-21T16:12:00Z');let calls=lights.length;
 replaced.resolve(measured);await flush();assert.equal(lights.length,calls,'new sky ignores late old sample');
 const kept=view.stats().environmentLight.correction;
 environmentRequests.at(-1).resolve(null);await flush();assert.deepEqual(view.stats().environmentLight.correction,kept);
+view.setWeatherPreview('fog');await flush();
+// Accept a fog measurement, so the held CPU light and correction are both fog's.
+const fogCpu=lights.at(-1).skyIrradiance;
+environmentRequests.at(-1).resolve({top:fogCpu.top.map(v=>v*1.4),bottom:fogCpu.bottom.map(v=>v*1.4),side:[1,2,3]});await flush();
+assert(lights.at(-1).fog>0,'unlit regression starts from fog, whose CPU sky differs from clear');
+const count=environmentRequests.length;
+view.setUnlit(true);control.refresh=true;frame();await flush();assert.equal(environmentRequests.length,count);
+assert(view.state.unlit);const beforeUnlit=lights.at(-1).skyIrradiance;view.setWeatherPreview('clear');await flush();assert.equal(view.weather.clouds.coverage,0);assert(view.state.unlit);
+view.setUnlit(false);await flush();
+for(const h of ['top','bottom'])lights.at(-1).skyIrradiance[h].forEach((v,i)=>assert(Math.abs(v-beforeUnlit[h][i])<1e-6,'unlit weather holds light'));
 view.setClock('2026-06-21T16:13:00Z');const lost=environmentRequests.at(-1);calls=lights.length;
 view.renderer3.domElement.dispatchEvent(new Event('webglcontextlost',{cancelable:true}));
 lost.resolve(measured);await flush();assert.equal(lights.length,calls,'context loss ignores late sample');
 control.refresh=true;frame();await flush();assert.equal(environmentRequests.at(-1),lost,'no measurement during context loss');
 view.renderer3.domElement.dispatchEvent(new Event('webglcontextrestored'));await flush();
 environmentRequests.at(-1).resolve(null);await flush();
-const count=environmentRequests.length;
-view.setUnlit(true);control.refresh=true;frame();await flush();assert.equal(environmentRequests.length,count);
-assert(view.state.unlit);const beforeUnlit=lights.at(-1).skyIrradiance;view.setWeatherPreview('clear');await flush();assert.equal(view.weather.clouds.coverage,0);assert(view.state.unlit);
-view.setUnlit(false);await flush();
-for(const h of ['top','bottom'])lights.at(-1).skyIrradiance[h].forEach((v,i)=>assert(Math.abs(v-beforeUnlit[h][i])<1e-6,'unlit weather holds light'));
 const late=environmentRequests.at(-1),beforeLate=lights.length;
 view.holdDrawing();late.resolve(measured);await flush();assert.equal(lights.length,beforeLate,'held draw ignores late result');
 view.dispose();late.resolve(measured);await flush();

@@ -34,8 +34,8 @@ export function applyEnvironmentCorrection(cpu, correction) {
 
 // Anchor to the last accepted light, rather than repeatedly mixing each step.
 // This makes a scrub out and back reversible even with partial cloud cover.
-export function carryEnvironmentCorrection(cpu, next, correction, overcast, fog, weatherChanged = false) {
-  if (!weatherChanged && isIdentity(correction)) return identity();
+export function carryEnvironmentCorrection(cpu, next, correction, overcast, fog, weatherChanged = false, wasClear = false) {
+  if (isIdentity(correction) && (!weatherChanged || (wasClear && overcast === 0 && fog === 0))) return identity();
   const w = Math.max(0, Math.min(1, Math.max(positive(overcast), positive(fog))));
   const luminance = rgb => rgb.reduce((sum,v,i) => sum + positive(v)*[.2126,.7152,.0722][i],0);
   return Object.fromEntries(hemispheres.map(h => {
@@ -131,6 +131,8 @@ export function createEnvironmentLight(renderer) {
       if (status === gl.TIMEOUT_EXPIRED) { job.timer = setTimeout(() => poll(job), 8); return; }
       const previous = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING), bytes = new Uint8Array(12);
       try {
+        // Other passes may have drawn since the fence was submitted.
+        for (let i=0; i<16 && readFailed(); ++i) {}
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, job.buffer);
         gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, bytes);
       } finally { gl.bindBuffer(gl.PIXEL_PACK_BUFFER, previous); }
