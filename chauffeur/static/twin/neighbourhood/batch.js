@@ -1,6 +1,7 @@
 import {fitScale} from './placement.js';
 import * as THREE from 'three';
 import { accentTint, tint, finishTint, houseGround, litWindows, watchTintReference, slotFinish } from './houses.js';
+import {exactTint, pickedColour, resolveHouseParts} from './houses.js';
 
 const FT=.3048;
 // Count street-wide usage, then fold the rarest finish into its slot's most
@@ -66,15 +67,17 @@ function reflected(source) {
 
 // Owns batch buffers/textures AND the bake results. Materials remain owned by
 // view.js's existing material sweep. Geometry is copied by addGeometry.
-export function createTypeBatches({assign,records,height,materialFor,colourFor=()=>null,aliases=new Map(),tag=o=>o}) {
+export function createTypeBatches({assign,records,height,materialFor,colourFor=()=>null,picksFor=()=>null,partsFor=null,onPaint=()=>{},aliases=new Map(),tag=o=>o}) {
   const batches=new Map(),bakes=new Set(),pending=new Map(),meshes=[];let disposed=false;
   const byId=new Map(records.map(r=>[r.id,r]));
+  const paints=new Map();
   const all=Object.entries(assign);
   function* addSteps(type,baked,{hidden=false}={}) {
     const created=[];let complete=false;
     try {
     if(disposed){baked.dispose();return [];}
     bakes.add(baked);
+    const parts=partsFor?.(type,baked)||resolveHouseParts(Object.entries(baked.source).map(([key,g])=>({slot:baked.slots[key],position:g.attributes.position.array,index:g.index.array})));
     const houses=all.filter(([,f])=>f.type===type.id);
     for(const [key,source]of Object.entries(baked.source)) {
       const glass=baked.slots[key].slot==='glass',windowed=glass?windowGeometry(source):null;
@@ -97,6 +100,7 @@ export function createTypeBatches({assign,records,height,materialFor,colourFor=(
             if(!glass)entry.unwatch=watchTintReference(supplied,(colour,mapped,materialTint)=>{
               Object.assign(entry,{colour,mapped,materialTint});
               for(const paint of entry.recolour)paint();
+              if(entry.recolour.length)onPaint();
             });
           }
           const {mesh}=entry,geometryIds=new Map();
@@ -143,12 +147,14 @@ export function createTypeBatches({assign,records,height,materialFor,colourFor=(
               const paint=()=>{
                 if(!allocation.active)return;
                 const finish=slotFinish(original,f.palette,colourFor);
-                const rgb=original.accent
+                const picked=pickedColour(original,parts,picksFor(house));
+                const rgb=picked?exactTint(picked,entry.colour,entry.materialTint):original.accent
                   ?accentTint(original.accent,entry.colour,original.id,house,type.accentJitter??0,entry.materialTint)
                   :original.naturalFloor?tint(finish,entry.colour,entry.mapped,entry.materialTint,true):finishTint(finish,entry.colour,descriptor.id,house,entry.mapped,entry.materialTint,true);
                 mesh.setColorAt(id,new THREE.Color().fromArray(rgb));
               };
               paint();
+              if(!paints.has(house))paints.set(house,[]);paints.get(house).push(paint);
               if(entry.unwatch)entry.recolour.push(paint);
             }
             mesh.userData.instances.push({house,type:type.id,id,geometryId,...(glass?{litWindows:lit}: {})});mesh.userData.triangles+=source.index.count/3;allocation.triangles=source.index.count/3;
@@ -170,11 +176,11 @@ export function createTypeBatches({assign,records,height,materialFor,colourFor=(
     }
   }
   function add(type,baked){const steps=addSteps(type,baked);let next;do{next=steps.next();}while(!next.done);return next.value;}
-  return {meshes,add,addSteps,show(type){
+  return {meshes,add,addSteps,repaint(house){if(disposed)return;for(const paint of paints.get(house)||[])paint();},show(type){
     for(const {mesh,id} of pending.get(type)||[])mesh.setVisibleAt(id,true);
     pending.delete(type);
   },dispose(){
-    if(disposed)return;disposed=true;pending.clear();
+    if(disposed)return;disposed=true;pending.clear();paints.clear();
     for(const {mesh,unwatch,recolour} of batches.values()){
       unwatch?.();recolour.length=0;mesh.removeFromParent();mesh.dispose();
     }

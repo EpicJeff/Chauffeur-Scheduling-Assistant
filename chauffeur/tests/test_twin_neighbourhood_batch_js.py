@@ -283,6 +283,26 @@ for(const rgb of lotColours)rgb.forEach((v,i)=>{
 colourful.dispose();sourceAccent.dispose();materialAccent.dispose();
 console.log('ok shared accent batches, aliasing, mirrors, disposal, and stable kit jitter');
 """
+
+DRIVER += r"""
+const check=async(name,fn)=>{await fn();console.log('ok '+name);};
+for(const authoredMap of [false,true])await check('fixed parts and unlimited exact map picks '+authoredMap,async()=>{
+ const slots={wall:{slot:'cladding',id:'lap_siding_smooth',accent:'#aa3344'},trim:{slot:'trim',id:'painted_trim',accent:'#eeeeee'},
+ trim2:{slot:'cladding',id:'painted_trim',accent:'#223344'},door:{slot:'door',id:'painted_trim',accent:'#334455'},garage:{slot:'garage',id:'painted_trim',accent:'#445566'},roof:{slot:'roof',id:'architectural_shingle',accent:'#222222'}};
+ const source=Object.fromEntries(Object.keys(slots).map(k=>[k,new THREE.BoxGeometry()])),fit={type:'fixed',position:[0,0],rotation:0,scale:[1,1],mirror:false,palette:{wall:'#aabbcc',trim:'#ffffff',roof:'#444444'}};
+ const materials=[];let picks=null;
+ const b=createTypeBatches({assign:{a:fit},records:[{id:'a',outline:[[0,0],[1,0],[1,1]]}],height:()=>0,picksFor:()=>picks,
+ materialFor:()=>{const material=new THREE.MeshStandardMaterial({color:'#345678',map:new THREE.Texture()});materials.push(material);return {material,colour:'#345678',meanColor:'#050709',authoredMap};}});
+ try{b.add({id:'fixed',accentJitter:.1},{source,slots,dispose(){Object.values(source).forEach(g=>g.dispose());}});
+ const original=b.meshes.map(m=>m.getColorAt(0,new THREE.Color()).toArray());
+ for(const hex of ['#ffffff','#000000','#ff0066']){picks={colours:Object.fromEntries(['wall','trim','trim2','door','garage','roof'].map(p=>[p,hex]))};b.repaint('a');
+ for(const m of b.meshes){const result=m.getColorAt(0,new THREE.Color()).multiply(new THREE.Color('#050709')).multiply(m.material.color).toArray(),target=new THREE.Color(hex).toArray();assert.ok(result.every((v,i)=>Math.abs(v-target[i])<1e-5));}}
+ picks=null;b.repaint('a');b.meshes.forEach((m,i)=>assert.deepEqual(m.getColorAt(0,new THREE.Color()).toArray(),original[i]));
+ }finally{b.dispose();materials.forEach(m=>{m.map.dispose();m.dispose();});}
+});
+
+"""
+
 if __name__ == '__main__':
     code, out = run_node(DRIVER, {'root': ROOT.as_posix()})
     print(out)

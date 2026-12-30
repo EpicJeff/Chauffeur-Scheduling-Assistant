@@ -77,6 +77,25 @@ async function check(name,fn){if(process.env.VIEW_FILTER&&!name.includes(process
 
 async function waitWoods(v){for(let i=0;i<1000&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.group.getObjectByName('neighbourhood-woods'));}
 // VIEW_CHECKS: consumers above this boundary share fixtures, not test runs.
+for(const tier of ['low','high'])await check('fetched picks and local holds during traced build '+tier,async()=>{
+ let d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];const id=d.houses[0].id;
+ let release,held=false,builds=0;const gate=new Promise(r=>release=r);
+ globalThis.observeHouseTypes=()=>builds++;globalThis.testBake=()=>{throw Error('use light fixture');};
+ const v=mount(d,{tier,kit:{},materialFor:()=>({material:null,colour:null}),fetchData:async()=>structuredClone(d),fetchLightBytes:async url=>{held=true;await gate;return readFileSync(url);}});
+ try{
+ for(let i=0;i<1000&&!held;i++)await new Promise(r=>setTimeout(r,5));assert.ok(held);
+ const shells=v.group.children.filter(m=>m.name.startsWith('neighbourhood-house-'));
+ v.setHousePicks(id,{colours:{wall:'#ff0066'}});
+ d.house_colours={stamp:'during',houses:{[id]:{colours:{wall:'#ffffff'},materials:{wall:'brick'}}}};
+ await v.reload();assert.equal(v.housePicks(id).colours.wall,'#ff0066');assert.equal(builds,1);
+ shells.forEach(m=>assert.ok(v.group.children.includes(m)));
+ release();await v.ready;assert.equal(builds,1);assert.ok(v.metrics.light_lots>0);assert.equal(v.houseLook(id).colours.wall,'#ff0066');
+ const objects=[...v.group.children];v.releaseHousePicks();assert.equal(v.houseLook(id).colours.wall,'#ffffff');
+ d.house_colours={stamp:'after',houses:{[id]:{colours:{wall:'#000000'}}}};await v.reload();assert.equal(builds,1);objects.forEach((m,i)=>assert.equal(v.group.children[i],m));
+ assert.equal(v.houseLook(id).colours.wall,'#000000');
+ }finally{release();v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+
 for(const mode of ['normal','slow light','failed light','slow kit','late woods','near trees','reload','edit','no map'])await check('settled getter '+mode,async()=>{
  let release;const gate=new Promise(r=>release=r);let held=false;
  const d=fixture();d.mix=libraryMix;d.houses=[house(0,-100,'gable',0,40,32)];

@@ -4,6 +4,20 @@ import { planes, sectionHeight } from '../twin_roof.js';
 import { distanceFromLot } from '../yard_bounds.js';
 import { UNTINTED_MATERIALS, FLAT_MATERIAL_COLOURS } from './types.js';
 import { jitter } from './kit.js';
+import {houseParts as colourParts, meshAreaFt2, pickedFinish} from './colours.js';
+
+// Cache on the authored light meshes, shared by every quality and every lot.
+const partCache=new WeakMap();
+export function resolveHouseParts(meshes) {
+  if(!partCache.has(meshes))partCache.set(meshes,colourParts(meshes.map(m=>({slot:m.slot,area:meshAreaFt2(m)}))));
+  return partCache.get(meshes);
+}
+// Material picks are retained by the view, but only task 77 may apply them.
+export const pickedColour=(slot,parts,picks)=>pickedFinish(slot,parts,picks?{colours:picks.colours}:null).colour;
+export function exactTint(hex,reference=null,materialTint=null) {
+  const base=reference?colour(reference):[1,1,1];
+  return colour(hex).map((v,i)=>v/Math.max(1e-9,base[i]*(materialTint?.[i]??1)));
+}
 
 const EPS=1e-7;
 const linear=n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4;
@@ -121,7 +135,7 @@ function face(part,points,uvs,c) {
 
 // Lot-edge Low openings need a shorter reach now that yard-padding neighbours
 // are retained. Without a lot, preserve the legacy 300 ft centre cutoff.
-export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,lotRect=null,tier='high',nearFt=200,lowOpeningsFt=lotRect?100:300,colourFor=()=>null}={}) {
+export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,lotRect=null,tier='high',nearFt=200,lowOpeningsFt=lotRect?100:300,colourFor=()=>null,picksFor=()=>null}={}) {
   if(!rect)throw Error('Neighbourhood houses require rect');
   if(height.rect&&rect.some((v,i)=>v!==height.rect[i]))throw Error('rect option must match height.rect');
   centre??=[(rect[0]+rect[2])/2,(rect[1]+rect[3])/2];
@@ -145,6 +159,7 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,lo
     if(outline.some(p=>Math.hypot(p[0]-centre[0],p[1]-centre[1])+over>radius)||roofCorners.some(p=>Math.hypot(p[0]-centre[0],p[1]-centre[1])>radius)
         ||mid[0]>exclusion[0]&&mid[0]<exclusion[2]&&mid[1]>exclusion[1]&&mid[1]<exclusion[3]){yield;continue;}
     const starts=new Map([...result.parts].map(([key,p])=>[key,p.indices.length]));
+    const vertexStarts=new Map([...result.parts].map(([key,p])=>[key,p.positions.length/3]));
     result.records.push(h);
     // Detail follows the lot edge, falling back to the stage centre without a lot.
     const distance=distanceFromLot(mid,lotRect,centre),detail=high&&distance<=nearFt;
@@ -153,7 +168,8 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,lo
     const openings=h.openings.filter(op=>high||distance<=lowOpeningsFt&&op.edge===h.front);
     const base=houseGround(h,height),plate=Math.min(...h.sections.map(s=>s.plate));
     const wall=part('wall:'+h.finish.cladding),roof=part('roof:'+h.finish.roof_material);
-    const wc=finishTint(h.finish.wall,colourFor(h.finish.cladding,'walls'),h.finish.cladding,h.id),rc=finishTint(h.finish.roof,colourFor(h.finish.roof_material,'roof'),h.finish.roof_material,h.id),tc=colour(h.finish.trim);
+    const picks=picksFor(h.id)?.colours||{};
+    const wc=picks.wall?exactTint(picks.wall,colourFor(h.finish.cladding,'walls')):finishTint(h.finish.wall,colourFor(h.finish.cladding,'walls'),h.finish.cladding,h.id),rc=picks.roof?exactTint(picks.roof,colourFor(h.finish.roof_material,'roof')):finishTint(h.finish.roof,colourFor(h.finish.roof_material,'roof'),h.finish.roof_material,h.id),tc=colour(picks.trim||h.finish.trim);
     const angle=h.local.angle_deg*Math.PI/180,c=Math.cos(angle),s=Math.sin(angle);
     const local=p=>{const x=p[0]-h.local.origin[0],y=p[1]-h.local.origin[1];return [x*c+y*s,-x*s+y*c];};
     const world=(p,z)=>[p[0],base+z,-p[1]],roofWorld=(p,z)=>world(housePoint(h,p),z);
@@ -226,7 +242,7 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,lo
     for(const op of openings){
       const e=edgeFrame(op.edge),lo=Math.max(0,op.at_ft-op.width_ft/2),hi=Math.min(e.length,op.at_ft+op.width_ft/2),floor=op.storey*h.plate_ft,z0=floor+op.sill_ft,z1=Math.min(floor+h.plate_ft,z0+op.height_ft);
       if(hi<=lo||z1<=z0)continue;
-      const col=op.kind==='window'?colour('#3a4651'):op.kind==='garage'?tc:tc.map(v=>v*.6);
+      const col=op.kind==='window'?colour('#3a4651'):picks[op.kind==='garage'?'garage':'door']?colour(picks[op.kind==='garage'?'garage':'door']):op.kind==='garage'?tc:tc.map(v=>v*.6);
       e.quad(part(op.kind==='garage'?'trim':lit.has(op)?'opening-lit':'opening'),lo,hi,z0,z1,col,.02);
       if(detail){const t=.35,tr=part('trim');e.quad(tr,lo-t,lo,z0-t,z1+t,tc,.025);e.quad(tr,hi,hi+t,z0-t,z1+t,tc,.025);e.quad(tr,lo,hi,z0-t,z0,tc,.025);e.quad(tr,lo,hi,z1,z1+t,tc,.025);}
     }
@@ -243,7 +259,8 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,lo
       const start=starts.get(key)||0,count=p.indices.length-start;
       if(!count)continue;
       if(!result.ranges.has(key))result.ranges.set(key,[]);
-      result.ranges.get(key).push({house:h.id,start,count});
+      const first=vertexStarts.get(key)||0;
+      result.ranges.get(key).push({house:h.id,start,count,first,vertices:p.positions.length/3-first,sourceKey:key});
     }
     result.houses++;yield;
   }

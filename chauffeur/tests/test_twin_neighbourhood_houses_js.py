@@ -15,6 +15,18 @@ const triangles=out=>[...out.parts.values()].reduce((n,p)=>n+p.indices.length/3,
 const shell=out=>({...out,parts:new Map([...out.parts].filter(([k])=>!k.startsWith('opening')))});
 const openingTriangles=out=>['opening','opening-lit'].reduce((n,key)=>n+(out.parts.get(key)?.indices.length||0)/3,0);
 
+test('plain picks preserve geometry and give doors and garages their own exact colours',()=>{
+ const h=house(150,0,'gable',0,40,30);h.openings=[{kind:'garage',edge:0,at_ft:23,width_ft:5,height_ft:7,sill_ft:0,storey:0},{kind:'door',edge:0,at_ft:16,width_ft:3,height_ft:7,sill_ft:0,storey:0}];
+ for(const tier of ['low','medium','high','max']){
+  const original=build([h],{tier}),picks={colours:{wall:'#000000',roof:'#ffffff',trim:'#ff0066',door:'#00ff00',garage:'#0000ff'}};
+  const painted=build([h],{tier,picksFor:()=>picks});
+  for(const [key,p]of original.parts){const q=painted.parts.get(key);assert.deepEqual(q.positions,p.positions);assert.deepEqual(q.indices,p.indices);assert.deepEqual(q.normals,p.normals);}
+  assert.ok(painted.parts.get('wall:siding').colours.every(v=>v===0));assert.ok(painted.parts.get('roof:roof').colours.every(v=>v===1));
+  assert.deepEqual(painted.parts.get('opening').colours.slice(0,3),[0,1,0]);
+  const trim=painted.parts.get('trim').colours;assert.ok(trim.some((v,i)=>i%3===2&&v===1&&trim[i-1]===0&&trim[i-2]===0));
+ }
+});
+
 test('plaster mean reaches white and charcoal in sRGB',()=>{
  const mean='#8e887b',white='#f4f1ea',charcoal='#303235';
  const srgb=v=>v<=.0031308?12.92*v:1.055*v**(1/2.4)-.055;

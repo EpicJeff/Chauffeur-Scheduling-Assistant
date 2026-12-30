@@ -2,18 +2,24 @@ import * as THREE from 'three';
 import {fitScale} from './placement.js';
 import {stretchValue} from './templates.js';
 import {houseGround, litWindows, slotColour} from './houses.js';
+import {exactTint, pickedColour, resolveHouseParts} from './houses.js';
 
 const FT=.3048;
 // All numeric storage is counted before allocation. Each yield plans or copies
 // at most one slot of one house. No expanded triangle soup or source GPU buffers.
 export function* lowHouseSteps({selected,records,height,centre=[0,0],lightFiles,
-  colourFor=()=>null,litMaterial,distance=f=>Math.hypot(...f.position),
+  colourFor=()=>null,picksFor=()=>null,litMaterial,distance=f=>Math.hypot(...f.position),
   plainTriangles=0,shellCosts=new Map(),otherTriangles=0,maxTriangles=40000}) {
   const byType=new Map(selected.types.map(t=>[t.id,t])),byId=new Map(records.map(r=>[r.id,r]));
   const entries=Object.entries(selected.assign).sort(([a,f],[b,g])=>distance(f)-distance(g)||a.localeCompare(b));
   const rows=new Array(entries.length),ids=new Array(entries.length),counts=[{vertices:0,indices:0},{vertices:0,indices:0}],meshes=new Array(2);
   let houseCount=0,meshCount=0;
   const birdRidges=[];
+  const paintRanges=new Map(),attributes=[];
+  const rgbFor=(row,slot)=>{
+    const pick=pickedColour(slot,row.resolver,picksFor(row.id));
+    return (pick?exactTint(pick):slotColour(slot,row.fit.palette,row.id,row.type.accentJitter,colourFor)).map(v=>Math.round(Math.max(0,Math.min(1,v))*255));
+  };
   let triangles=0,replaced=0,frontier=false,budgetLots=0,complete=false,solidMaterial=null;
   const dispose=()=>{for(let i=0;i<meshCount;i++){meshes[i].removeFromParent();meshes[i].geometry.dispose();}solidMaterial?.dispose();};
   try {
@@ -22,7 +28,7 @@ export function* lowHouseSteps({selected,records,height,centre=[0,0],lightFiles,
       if(!house){yield;continue;}
       const cost=house.meshes.reduce((n,m)=>n+m.index.length/3,0),shell=shellCosts.get(id)||0;
       if(frontier||triangles+cost>maxTriangles||otherTriangles+plainTriangles-replaced-shell+triangles+cost>80000){frontier=true;budgetLots++;yield;continue;}
-      const row={id,fit,type,parts:new Array(house.meshes.length*2),ground:houseGround(byId.get(id),height)};
+      const row={id,fit,type,resolver:resolveHouseParts(house.meshes),parts:new Array(house.meshes.length*2),ground:houseGround(byId.get(id),height)};
       triangles+=cost;replaced+=shell;ids[houseCount]=id;rows[houseCount++]=row;let partCount=0;
       for(const source of house.meshes) {
         const glass=source.slot.slot==='glass',windows=glass?[...new Set(source.ranges.map(r=>r.openingId).filter(Boolean))].slice(0,127):[];
@@ -51,7 +57,9 @@ export function* lowHouseSteps({selected,records,height,centre=[0,0],lightFiles,
         new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),fit.rotation),new THREE.Vector3(...fitScale(fit).map((v,k)=>v/FT*(k===0&&fit.mirror?-1:1))));
       const normalMatrix=new THREE.Matrix3().getNormalMatrix(matrix);
       for(const part of row.parts){
-        const {source,pass,passes,remap}=part,b=buffers[pass],rgb=slotColour(source.slot,fit.palette,id,type.accentJitter,colourFor).map(v=>Math.round(Math.max(0,Math.min(1,v))*255));
+        const {source,pass,passes,remap}=part,b=buffers[pass],rgb=rgbFor(row,source.slot);
+        if(!paintRanges.has(id))paintRanges.set(id,[]);
+        paintRanges.get(id).push({house:id,slot:source.slot,first:b.v,count:part.vertices,pass,row});
         for(let i=0;i<remap.length;i++)if(remap[i]>=0){
           const at=(b.v+remap[i])*3,j=i*3;
           point.set(stretchValue(source.position[j]/FT,stretch?.x,delta[0])*FT,source.position[j+1],-stretchValue(-source.position[j+2]/FT,stretch?.y,delta[1])*FT).applyMatrix4(matrix);
@@ -74,6 +82,7 @@ export function* lowHouseSteps({selected,records,height,centre=[0,0],lightFiles,
       if(!b.i)continue;
       const g=new THREE.BufferGeometry();
       g.setAttribute('position',new THREE.BufferAttribute(b.position,3));g.setAttribute('normal',new THREE.BufferAttribute(b.normal,3,true));g.setAttribute('color',new THREE.BufferAttribute(b.color,3,true));g.setIndex(new THREE.BufferAttribute(b.index,1));
+      attributes[pass]=g.attributes.color;
       g.boundingBox=b.box;g.boundingSphere=b.box.getBoundingSphere(new THREE.Sphere());
       if(!pass)solidMaterial=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.9,metalness:0});
       const mesh=new THREE.Mesh(g,pass?litMaterial:solidMaterial);mesh.name='neighbourhood-house-low-'+(pass?'lit':'solid');mesh.position.set(centre[0],0,-centre[1]);
@@ -82,6 +91,7 @@ export function* lowHouseSteps({selected,records,height,centre=[0,0],lightFiles,
     meshes.length=meshCount;
     let disposed=false;complete=true;
     return {meshes,ids,stats:{houseTriangles:triangles,lowHouseTriangles:triangles,budget_lots:budgetLots,bufferBytes:buffers.reduce((n,b)=>n+b.position.byteLength+b.normal.byteLength+b.color.byteLength+b.index.byteLength,0)},
-      dispose(){if(disposed)return;disposed=true;dispose();}};
+      repaint(id){if(disposed)return;for(const {slot,first,count,pass,row} of paintRanges.get(id)||[]){const a=attributes[pass],rgb=rgbFor(row,slot);for(let v=first;v<first+count;v++)a.array.set(rgb,v*3);a.addUpdateRange(first*3,count*3);a.needsUpdate=true;}},
+      dispose(){if(disposed)return;disposed=true;paintRanges.clear();attributes.length=0;dispose();}};
   } finally {if(!complete)dispose();}
 }
