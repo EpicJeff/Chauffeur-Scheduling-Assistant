@@ -1,3 +1,4 @@
+import { mountHouseCard } from '../neighbourhood/house_card.js';
 import { markLiveOverlay } from '../baked/scene_membership.js';
 import { withDraft } from '../draft_mode.js';
 import { waterDrives } from '../effects/water_drive.js';
@@ -21,6 +22,21 @@ import { mountMowers } from './mowers.js';
 import { hasCleaners } from './cleaners.js';
 import { hasMowing } from './mow_zones.js';
 import { animateCamera as easeCamera, deviceAtLevel, LEVEL_TUNING } from '../levels.js';
+
+// Shared with the tap tests; permission never depends on the light-look fetch.
+export const canEditStreetHouse = (view, layout) => !!layout?.can_edit_house
+  && !view.editor && !view.renderer3?.domElement?.closest?.('.editor-shell')
+  && !['panel', 'kiosk', 'tabs'].some(key => new URLSearchParams(window.location?.search || '').has(key));
+export function streetHouseAt(view, event, raycaster, canEdit) {
+  if (!canEdit || view.levels?.snapshot().level !== 'house' || !view.neighbourhoodEnabled
+    || view.neighbourhoodBusy || !view.neighbourhood?.housesReady) return null;
+  // Planting skipped by the room pick still owns taps on the household's yard.
+  if (view.pick(event.clientX,event.clientY)) return null;
+  const hit = view.neighbourhood.houseAt(raycaster);
+  if (!hit) return null;
+  const lot = view.lotGroundAt?.(raycaster);
+  return lot && lot.distance < hit.distance ? null : hit;
+}
 
 const FT = .3048, unreachable = 'Home Assistant is not reachable.';
 // Screen sizes in CSS px: a marker is a 44 px tap target (the page's own controls' hit height),
@@ -183,6 +199,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   let states = {}, stopped = false, stale = true, timer = null, polling = Promise.resolve(), lightingReady = false;
   let stream = null, subscribed = false, pollChanges = null, pushed = false, warned = false, energyStreamKey = '';
   let selected = null, sheetKey = null, sheetStatus = null;
+  let houseCard = null;
   let roomPanel = null, modes = null, ring = null, rows = [], levelKeys = [], resizeObserver = null;
   let cards = null, previousClusters = new Map(), fan = null, flight = null;
   let cameraSignature = '';
@@ -236,6 +253,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   // A poll only refreshes the open sheet's status line; its buttons are rebuilt only when the
   // device or what it offers changes, so a press that spans a poll still lands (review M2).
   function showSheet(row) {
+    houseCard?.close();
     roomPanel?.close();
     const key = JSON.stringify([row.device_id, row.kind, row.offered, looksRevision]);
     selected = row; sheet.hidden = false;
@@ -260,6 +278,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
     sheet.append(heading, status, actions);
   }
   function openRoom(building, room, fallback) {
+    houseCard?.close();
     revision++; overlays = null;
     ring?.close(); closeSheet();
     const row = layout.rooms.find(r => r.building === building && r.room === room);
@@ -416,6 +435,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
     }
   }
   function tap(row) {
+    houseCard?.close();
     if (navigateAttention(row)) return;
     if (stale) { window.showGlobalAlert(unreachable); return; }
     if (!row.offered) { showSheet(row); return; }
@@ -749,7 +769,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
     view.controls?.removeEventListener?.('start', cancelFlight);
     stream?.close(); stream = null;
     resizeObserver?.disconnect();
-    for (const part of [ring, roomPanel, modes]) { try { part?.stop(); } catch (error) { report(error); } }
+    for (const part of [houseCard, ring, roomPanel, modes]) { try { part?.stop(); } catch (error) { report(error); } }
     root.traverse(object => object.material?.dispose()); root.removeFromParent();
     textures.dispose(); labels.remove(); sheet.remove();
   }
@@ -761,7 +781,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
       .sort((a, b) => Math.hypot(a.screen.x - x, a.screen.y - y) - Math.hypot(b.screen.x - x, b.screen.y - y))[0];
   }
   function tapScene(event) {
-    if (view.levels?.tap(event)) return;
+    if (view.levels?.tap(event)) { houseCard?.close(); return; }
     draw();
     const rect = canvas.getBoundingClientRect();
     raycaster.setFromCamera(new THREE.Vector2((event.clientX - rect.left) / rect.width * 2 - 1,
@@ -769,16 +789,23 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
     const sprites = [...badges.values()].filter(sprite => sprite.visible);
     const hit = raycaster.intersectObjects(sprites, false)[0]?.object;
     if (hit?.userData.cluster) {
+      houseCard?.close();
       if (stale) window.showGlobalAlert(unreachable);
       else tapCluster(hit.userData.cluster);
     } else if (hit?.userData.room) {
+      houseCard?.close();
       if (stale) window.showGlobalAlert(unreachable);
       else tapRoom(hit.userData.room.building, hit.userData.room.room);
     } else {
       closeFan();
       const room = view.pick(event.clientX, event.clientY, {skip: ['planting']});
       if (room?.kind === 'room' && (!view.levels || view.levels.snapshot().level === 'room')) openRoom(room.building, room.id);
-      else { closeSheet(); roomPanel?.close(); }
+      else {
+        const street = !room && houseCard && streetHouseAt(view,event,raycaster,canEditStreetHouse(view,layout));
+        closeSheet(); roomPanel?.close();
+        if (street) { ring?.close(); houseCard.open(street.id); }
+        else houseCard?.close();
+      }
     }
   }
   const live = {
@@ -817,7 +844,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
       live.glanceStreamKey = key; stream?.close(); stream = null; subscribeStates();
     },
     // From the room panel: the ring takes the keyboard focus, and gives it back (review L7).
-    openRing: row => { const from = document.activeElement; roomPanel?.close(); ring?.open(row, {focus: from}); },
+    openRing: row => { houseCard?.close(); const from = document.activeElement; roomPanel?.close(); ring?.open(row, {focus: from}); },
     ring: () => ring?.current() || null,
     warm: compile => modes?.warm(compile),
     syncLighting: () => modes?.update(),
@@ -828,7 +855,8 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
     toggleMode(id) { return changeModes('toggleMode', id); },
     modes: () => modes?.modes() || [],
     get mode() { return modes?.mode || 'all'; },
-    closeRoom() { ring?.close(); roomPanel?.close(); closeSheet(); },
+    houseCard: () => houseCard,
+    closeRoom() { houseCard?.close(); ring?.close(); roomPanel?.close(); closeSheet(); },
     openedRoom: () => { const row = roomPanel?.current?.(); return row ? { building: row.building, room: row.room } : null; },
     markers: () => rows.map(plain),
     marker: id => { const row = rows.find(row => row.device_id === id); return row ? plain(row) : null; },
@@ -887,7 +915,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
     }
     levelKeys = [...new Set(rows.map(row => `${row.building}:${row.level}`))];
     document.addEventListener('keydown', event => {
-      if (event.key === 'Escape') { closeFan(); cancelFlight(); closeSheet(); roomPanel?.close(); draw(); view.render(); }
+      if (event.key === 'Escape') { houseCard?.close(); closeFan(); cancelFlight(); closeSheet(); roomPanel?.close(); draw(); view.render(); }
     }, { signal: events.signal });
     view.controls?.addEventListener?.('start', cancelFlight);
     document.addEventListener('pointerdown', event => {
@@ -901,6 +929,8 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
       resizeObserver = new ResizeObserver(reflow);
       for (const id of ['twin-controls', 'panel-shelf']) { const node = document.getElementById(id); if (node) resizeObserver.observe(node); }
     }
+    if (canEditStreetHouse(view,layout)) houseCard=mountHouseCard(view,{api,canEdit:()=>canEditStreetHouse(view,layout)});
+    host.addEventListener('twinlevelchange',()=>houseCard?.close(),{signal:events.signal});
     roomPanel = mountRoomPanel(live);
     modes = mountModes(view, live);
     ring = mountRing(view, live, {hit: event => {
@@ -908,7 +938,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
       if (fan && !fan.ids.includes(row?.device_id)) { closeFan(); draw(); }
       return row;
     }, tap, scene: tapScene, navigate: navigateAttention,
-      dismiss() { closeSheet(); roomPanel?.close(); },
+      dismiss() { houseCard?.close(); closeSheet(); roomPanel?.close(); },
       // The open ring is one of the page's overlays: the next frame places labels around it.
       moved() { overlays = null; lastKey = ''; },
       position(id) {

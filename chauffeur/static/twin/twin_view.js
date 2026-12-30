@@ -1711,6 +1711,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     hasGrassBlades() { const grass = yardGroup?.userData.grass; return grass ? grass.draws > 0 : undefined; },
     get stage() { return stageForPlan(plan); },
     get bakeStage() { return stageForPlan(view.bakePlan || plan, null, false); },
+    get editor() { return editor; },
+    lotGroundAt(caster) {
+      if (!yardGroup || !plan.site?.lot?.length) return null;
+      yardGroup.updateWorldMatrix(true,true);
+      const ground=[];
+      yardGroup.traverse(o=>{if(o.isMesh && o.userData.terrain && !o.userData.distantGround && visible(o))ground.push(o);});
+      return caster.intersectObjects(ground,false).find(hit=>contains(plan.site.lot,[hit.point.x/FT,-hit.point.z/FT])) || null;
+    },
     get neighbourhood() { return neighbourhood; },
     get neighbourhoodEnabled() { return neighbourhoodSwitch?.enabled || false; },
     get neighbourhoodBusy() { return neighbourhoodSwitch?.busy || false; },
@@ -4814,9 +4822,9 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     });
     void neighbourhoodSwitch?.ready.catch(error=>console.error('Neighbourhood could not mount',error));
     if(editor)view.neighbourhoodControl=mountNeighbourhoodControl(view,{editor:true});
-    // Keep the outline program referenced, so the first room selection and
-    // reselecting after Clear never request a shader on the interaction frame.
-    if (editor && compileFor) await view.compileModelMaterials(new THREE.Group().add(selectionWarm, selectionBoxWarm));
+    // Keep the outline program referenced for editor selection and the viewer
+    // street-house card, so opening either never links a shader on the tap frame.
+    if (compileFor) await view.compileModelMaterials(new THREE.Group().add(selectionWarm, selectionBoxWarm));
     // The viewer warms the whole scene through viewing.warm(). The neutral
     // editor has no viewing layer: warm its hidden weather objects explicitly,
     // against the same picture target, before Live weather can reveal them.

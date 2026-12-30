@@ -135,6 +135,17 @@
     #twin-room-panel { width:min(364px, calc(100vw - 32px)); display:flex; flex-direction:column; overflow:hidden; }
     #twin-room-panel > header { flex-shrink:0; align-items:center; margin-top:0; margin-bottom:12px; }
     #twin-room-panel h2 { flex:1; margin:0; }
+    /* Street-house card reuses the room panel's dock, rows and action targets. */
+    #twin-house-card { width:min(364px, calc(100vw - 32px)); display:flex; flex-direction:column; overflow:hidden; }
+    #twin-house-card[hidden] { display:none; }
+    #twin-house-card > header { flex-shrink:0; align-items:center; margin-top:0; margin-bottom:12px; }
+    #twin-house-card h2 { flex:1; margin:0; }
+    #twin-house-card > .twin-device-actions, #twin-house-card > [role="status"] { flex-shrink:0; }
+    #twin-house-card .twin-room-device label { width:auto; }
+    #twin-house-card input, #twin-house-card select { min-height:44px; min-width:44px; font:inherit; color:inherit; border:1px solid var(--twinBorder); border-radius:8px; background:var(--twinGlassStrong); }
+    #twin-house-card input:focus-visible, #twin-house-card select:focus-visible { outline:2px solid var(--twinSelected); outline-offset:2px; }
+    #twin-house-card select { width:100%; }
+    @media (max-width:599px) { #twin-house-card { top:auto; bottom:0; right:0; width:100%; max-height:45dvh; border-radius:16px 16px 0 0; padding-bottom:max(16px, env(safe-area-inset-bottom)); } }
     .twin-room-devices { min-height:0; overflow-y:auto; scrollbar-color:var(--twinMarkerRing) transparent; }
     .twin-room-device { margin-bottom:8px; padding:10px; border-radius:8px; background:var(--twinHover); border-left:4px solid var(--twinBorder); }
     .twin-room-device h3 { margin:0; font-size:14px; font-weight:700; }

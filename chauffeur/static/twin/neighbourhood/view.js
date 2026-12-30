@@ -1,3 +1,4 @@
+import {createHousePicker} from './house_pick.js';
 import {lowHouseSteps} from './low_houses.js';
 import {loadLight, lightBake} from './light.js';
 import { yardLayout, yardPlantSteps, YARD_SHRUB_LIMITS } from './yards.js';
@@ -99,10 +100,12 @@ function tag(object) {
 }
 
 export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,nearFt=NEAR_FT,
-  fetchLightBytes,fetchData=()=>fetch(base()+withDraft('api/house/twin/neighbourhood')).then(r=>r.json()),fetchKitJson,onChange=()=>{},
+  fetchLightBytes,fetchData=()=>fetch(base()+withDraft('api/house/twin/neighbourhood')).then(r=>r.json()),fetchKitJson,onChange:onStreetChange=()=>{},
   stageFor=null,isGestureActive=()=>false,isPaused=()=>false,acquireWoods=woodAtlas,getLawnMaterial=()=>null,colourFor=()=>null,materialFor=()=>({material:null,colour:null}),
   getWoodContext=()=>({plants:plan.site?.planting||[]}),buildNearTree=buildWoodModel,viewer=false,warmBirds=()=>Promise.resolve()}) {
   const group=tag(new THREE.Group());group.name='neighbourhood';group.scale.setScalar(FT);
+  const housePicker=createHousePicker(group);
+  const onChange=handle=>{housePicker.changed();onStreetChange(handle);};
   let stopped=false,epoch=0,fetchEpoch=0,timer=null,key=null,hidden=false,payload=null,atlasLease=null;
   let settleStage=null,hiddenDepth=0,captureParent=null,woodsRetryAt=0,building=null;
   let waitingWoods=null,woodsRetryTimer=null,automaticRetryUsed=false,retryRequested=false;
@@ -111,6 +114,9 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   const woodsRetryDue=()=>!atlasLease&&woodsRetryAt>0&&Date.now()>=woodsRetryAt;
   const materials=new Map();
   let fetchedPicks=new Map(),picksStamp=null,paintFrame=null,picksRevision=0,plainRebuildQueued=false;
+  // Saves answered while a fetch was already under way, by house: that fetch may
+  // still carry the older picks for them, but its map is wanted.
+  const savedPicks=new Map();
   const heldPicks=new Map(),looks=new Map(),drawnMaterials=new Map(),swaps=new Map();
   let replaceHouse=null,builtMaterials=null;
   const materialStamp=id=>{
@@ -1016,6 +1022,21 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     finally {resolveYards();if(building?.version===version)building=null;ensureBirds();rebuildForLights();rebuildForKits();}
   }
   const handle={group,ready:null,
+    houseAt:raycaster=>housePicker.houseAt(raycaster),
+    houseBox:id=>housePicker.houseBox(id),
+    async acceptHouseColours(house_colours,house){
+      if(stopped)return;
+      if(house!==undefined){
+        if(fetching)savedPicks.set(house,{picks:cleanPicks(house_colours?.houses?.[house]),fetch:fetchEpoch});
+        // Other houses may have acknowledged newer writes while this answer
+        // travelled. Only this write's house is authoritative in its snapshot.
+        const houses=Object.fromEntries(fetchedPicks),saved=cleanPicks(house_colours?.houses?.[house]);
+        if(saved)houses[house]=saved;else delete houses[house];
+        house_colours={...house_colours,houses};
+      }
+      await receivePicks({house_colours});
+      if(payload){const previous=payload;payload={...payload,house_colours};if(builtPayload===previous)builtPayload=payload;}
+    },
     housePicks(id){return cleanPicks(picksFor(id));},
     setHousePicks(id,value){
       if(stopped)return;
@@ -1053,6 +1074,9 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       for(const part of ['wall','roof']){const id=KIT_MATERIALS[materials[part]];if(FLAT_MATERIAL_COLOURS[id])colours[part]=FLAT_MATERIAL_COLOURS[id];}
       return {parts,colours,materials,picked};
     },
+    // Whole houses are on the street. Trees, birds and fetches do not matter here.
+    get housesReady(){return !stopped&&!!payload&&!!group.parent&&typesComplete&&!building;},
+    houseUpdating(id){return !stopped&&(swaps.has(id)||plainRebuildQueued||!!building);},
     get settled(){
       if(stopped)return true;
       if(fetching||swaps.size||plainRebuildQueued)return false;
@@ -1094,6 +1118,12 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       if(!valid) {
         ++epoch;clearTimeout(timer);timer=null;settleStage?.(false);settleStage=null;clear();payload=null;onChange(handle);return false;
       }
+      for(const [id,saved]of savedPicks){
+        if(version>saved.fetch){savedPicks.delete(id);continue;}
+        const houses={...data.house_colours?.houses};
+        if(saved.picks)houses[id]=saved.picks;else delete houses[id];
+        data={...data,house_colours:{...data.house_colours,houses}};
+      }
       const withoutPicks=value=>{const {house_colours,...rest}=value;return JSON.stringify(rest);};
       const coloursOnly=payload&&!samePicks(payload.house_colours,data.house_colours)&&withoutPicks(payload)===withoutPicks(data);
       await receivePicks(data);
@@ -1133,7 +1163,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       const n=o.isBatchedMesh?o.userData.triangles*3:Math.min(o.geometry.drawRange.count,o.geometry.index?.count??o.geometry.attributes.position.count);
       if(count&&n){draws++;programs.add(o.material);triangles+=n/3*count;}
     });return {draws,triangles,programs:programs.size};},
-    dispose(){if(stopped)return;stopped=true;++epoch;++fetchEpoch;if(paintFrame!==null){(globalThis.cancelAnimationFrame||clearTimeout)(paintFrame);paintFrame=null;}heldPicks.clear();fetchedPicks.clear();looks.clear();clearTimeout(timer);clearTimeout(lightRetryTimer);settleStage?.(false);settleStage=null;clear();payload=null;for(const m of new Set([...materials.values()].map(v=>v.material)))m.dispose();materials.clear();lightCache.clear();lightFailures.clear();atlasLease?.release();atlasLease=null;}
+    dispose(){if(stopped)return;housePicker.clear();stopped=true;++epoch;++fetchEpoch;if(paintFrame!==null){(globalThis.cancelAnimationFrame||clearTimeout)(paintFrame);paintFrame=null;}heldPicks.clear();savedPicks.clear();fetchedPicks.clear();looks.clear();clearTimeout(timer);clearTimeout(lightRetryTimer);settleStage?.(false);settleStage=null;clear();payload=null;for(const m of new Set([...materials.values()].map(v=>v.material)))m.dispose();materials.clear();lightCache.clear();lightFailures.clear();atlasLease?.release();atlasLease=null;}
   };
   handle.ready=handle.reload();return handle;
 }

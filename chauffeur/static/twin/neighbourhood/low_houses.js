@@ -59,7 +59,7 @@ export function* lowHouseSteps({selected,records,height,centre=[0,0],lightFiles,
       for(const part of row.parts){
         const {source,pass,passes,remap}=part,b=buffers[pass],rgb=rgbFor(row,source.slot);
         if(!paintRanges.has(id))paintRanges.set(id,[]);
-        paintRanges.get(id).push({house:id,slot:source.slot,first:b.v,count:part.vertices,pass,row});
+        paintRanges.get(id).push({house:id,slot:source.slot,first:b.v,count:part.vertices,start:b.i,indexCount:part.indices,pass,row});
         for(let i=0;i<remap.length;i++)if(remap[i]>=0){
           const at=(b.v+remap[i])*3,j=i*3;
           point.set(stretchValue(source.position[j]/FT,stretch?.x,delta[0])*FT,source.position[j+1],-stretchValue(-source.position[j+2]/FT,stretch?.y,delta[1])*FT).applyMatrix4(matrix);
@@ -86,7 +86,9 @@ export function* lowHouseSteps({selected,records,height,centre=[0,0],lightFiles,
       g.boundingBox=b.box;g.boundingSphere=b.box.getBoundingSphere(new THREE.Sphere());
       if(!pass)solidMaterial=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.9,metalness:0});
       const mesh=new THREE.Mesh(g,pass?litMaterial:solidMaterial);mesh.name='neighbourhood-house-low-'+(pass?'lit':'solid');mesh.position.set(centre[0],0,-centre[1]);
-      mesh.userData.lowHouseOwned=true;if(!pass)mesh.userData.birdRidges=birdRidges;meshes[meshCount++]=mesh;yield;
+      mesh.userData.lowHouseOwned=true;
+      mesh.userData.houseRanges=[...paintRanges.values()].flat().filter(r=>r.pass===pass).map(r=>({house:r.house,first:r.first,vertices:r.count,start:r.start,count:r.indexCount}));
+      if(!pass)mesh.userData.birdRidges=birdRidges;meshes[meshCount++]=mesh;yield;
     }
     meshes.length=meshCount;
     let disposed=false;complete=true;
