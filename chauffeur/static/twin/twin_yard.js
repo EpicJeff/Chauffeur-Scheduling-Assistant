@@ -1,3 +1,4 @@
+let warnedPlantCardSurface = false;
 import { plantGeneration, plantGenerationKey, branchInstance } from './plant_generations.js';
 import { instanceHandPlants } from './hand_plant_scene.js';
 import { plantCardPlane } from './plant_card_geometry.js';
@@ -1065,6 +1066,10 @@ export async function bakePreset(preset, seed, renderer, options, season, { seas
                 // Live cards can keep their already rendered ordinary colour.
                 // Baked and woods retain the existing all-or-fail contract.
                 if (!ordinaryLeafColour) throw error;
+                if (!warnedPlantCardSurface) {
+                  warnedPlantCardSurface = true;
+                  console.warn('Plant card surface picture failed; keeping plain cards until reload.', error);
+                }
                 surfTarget?.dispose(); surfTarget = null;
                 for (const t of pool.surfaceDepthTargets || []) { t.depthTexture?.dispose(); t.dispose(); }
                 pool.surfaceDepthTargets = null;

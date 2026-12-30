@@ -34,8 +34,8 @@ await test('live switch overrides and weak chips',()=>{
  try{Object.defineProperty(globalThis,'navigator',{value:{hardwareConcurrency:4},configurable:true});assert.equal(livePlantCardsFor(new URLSearchParams(),gl('Desktop')),false);}
  finally{if(before)Object.defineProperty(globalThis,'navigator',before);else delete globalThis.navigator;}
 });
-await test('option off, no renderer, Medium and High retain plain; Baked has no live flag',async()=>{
- for(const tier of ['low','medium','high']){const p={buildings:[],site:{}};assert.equal(Y.yardKey(p,{materials:{}},tier),Y.yardKey(p,{materials:{}},tier,{livePlantCards:false,renderer:{}}));if(tier!=='low')assert.equal(Y.yardKey(p,{materials:{}},tier),Y.yardKey(p,{materials:{}},tier,{livePlantCards:true,renderer:{}}));}
+await test('option off, Medium and High retain plain; Baked has no live flag',async()=>{
+ for(const tier of ['low','medium','high']){const p={buildings:[],site:{}};assert.equal(Y.yardKey(p,{materials:{}},tier),Y.yardKey(p,{materials:{}},tier,{livePlantCards:false}));if(tier!=='low')assert.equal(Y.yardKey(p,{materials:{}},tier),Y.yardKey(p,{materials:{}},tier,{livePlantCards:true}));}
 });
 const {setPlantMixes}=await import(file('static/twin/plant_mixes.js'));
 const {disposeObject}=await import(file('static/twin/twin_library.js'));
@@ -44,18 +44,35 @@ const fixture=()=>({buildings:[],site:{planting:[{id:'oak',preset:'Oak Medium',h
 const meshes=root=>{const a=[];root.traverse(o=>{if(o.isMesh&&o.material.name.startsWith('plant card:'))a.push(o);});return a;};
 const release=(root,keep=new Set())=>disposeObject(root,{keepMaterials:keep,skipMaterials:root.userData.releasePlants(keep)});
 const build=async(plan,options={})=>(await Y.buildYard(plan,kit,'low',{renderer:new Renderer(),canPrebake:()=>false,livePlantCards:true,...options})).group;
-await test('plain and baked literal keys unchanged, live keys distinct and renderer gated',()=>{
+await test('plain and baked literal keys unchanged, live keys distinct',()=>{
  assert.equal(Y.plantCardKey(look,1),'plant_card:["Oak Medium",1]');
  assert.equal(Y.plantCardKey(look,1,'baked'),'plant_card:["Oak Medium",1,"baked-surface"]');
  assert.equal(Y.plantCardKey(look,1,'live'),'plant_card:["Oak Medium",1,"live-surface"]');
- for(const tier of ['low','medium','high','max'])for(const bakedPlantCards of [false,true])for(const renderer of [null,{}])for(const livePlantCards of [false,true]){
-  assert.equal(Y.plantCardKind(tier,{bakedPlantCards,renderer,livePlantCards}),bakedPlantCards?'baked':tier==='low'&&livePlantCards?'live':'plain');
+ for(const tier of ['low','medium','high','max'])for(const bakedPlantCards of [false,true])for(const livePlantCards of [false,true]){
+  assert.equal(Y.plantCardKind(tier,{bakedPlantCards,livePlantCards}),bakedPlantCards?'baked':tier==='low'&&livePlantCards?'live':'plain');
  }
- const p=fixture(),plain=Y.yardPartKeys(p,kit,'low'),live=Y.yardPartKeys(p,kit,'low',{renderer:{},livePlantCards:true});
+ const p=fixture(),plain=Y.yardPartKeys(p,kit,'low'),live=Y.yardPartKeys(p,kit,'low',{livePlantCards:true});
  // A real renderer cannot be stringified: the key holds the yes or no, never the object.
  const loop={};loop.self=loop;assert.equal(Y.yardKey(p,kit,'low',{renderer:loop,livePlantCards:true}),JSON.stringify(live));
  assert.doesNotMatch(process.getBuiltinModule('node:fs').readFileSync(new URL(file('static/twin/twin_view.js')),'utf8'),/yard(?:Part)?Keys?\([^\n]*?renderer:renderer3/,'the viewer keeps the renderer out of the key');
- assert.notEqual(plain.plants,live.plants);assert.equal(Y.yardKey(p,kit,'medium'),Y.yardKey(p,kit,'medium',{renderer:{},livePlantCards:true}));
+ assert.notEqual(plain.plants,live.plants);assert.equal(Y.yardKey(p,kit,'medium'),Y.yardKey(p,kit,'medium',{livePlantCards:true}));
+});
+await test('Low build without renderer gates live cards to plain',async()=>{
+ const root=await build(fixture(),{renderer:null});
+ assert.ok(meshes(root).length);
+ for(const o of meshes(root)){assert.equal(o.material.userData.plantCardKind,'plain');assert.equal(o.material.userData.plantCardLive,undefined);}
+ release(root);
+});
+await test('view getter reports finished cards and reads replacement yards',()=>{
+ const source=process.getBuiltinModule('node:fs').readFileSync(new URL(file('static/twin/twin_view.js')),'utf8');
+ const body=source.match(/get plantCards\(\) \{([\s\S]*?)\n    \},/);assert.ok(body,'view has a getter');
+ const read=new Function('bakedHouse','tier','livePlantCards','yardGroup',body[1]);
+ let yard=new THREE.Group();const mat=new THREE.MeshBasicMaterial();yard.add(new THREE.Mesh(new THREE.PlaneGeometry(),mat));yard.userData.materials=new Map([['test',mat]]);
+ assert.equal(read(false,'low',true,yard),'live','placeholder still preparing');
+ Object.assign(mat.userData,{plantCardKind:'live',plantCardLive:true});assert.equal(read(false,'low',true,yard),'live');
+ delete mat.userData.plantCardLive;assert.equal(read(false,'low',true,yard),'plain');
+ yard=new THREE.Group();assert.equal(read(false,'low',true,yard),'live','replacement yard');
+ assert.equal(read(false,'low',false,yard),'plain');assert.equal(read(false,'medium',true,yard),'plain');assert.equal(read(true,'low',false,yard),'baked');
 });
 await test('viewer, editor and bed cards retain live metadata across tint edits',async()=>{
  const mix={id:'test',revision:1,fill:.8,inset_ft:.5,rows:[{id:'bush',plant:{preset:'Bush 1'},weight:1,height_ft:[2,3],width_ft:[2,3],depth_ft:[2,3],clump:[1,1]}]};setPlantMixes([mix]);
@@ -86,11 +103,17 @@ await test('switching kinds never borrows a different card and releases textures
 await test('surface failure preserves ordinary colour and cached live request, without retry',async()=>{
  const renderer=new Renderer(),render=renderer.render.bind(renderer);let surfaceRenders=0;
  renderer.render=(scene,camera)=>{let surface=false;scene.traverse(o=>{if(o.material?.uniforms?.uUseDepthOcc)surface=true;});if(surface){surfaceRenders++;throw Error('surface unavailable');}return render(scene,camera);};
- const plan=fixture(),root=await build(plan,{renderer}),mat=meshes(root)[0].material;
- assert.equal(surfaceRenders,1);assert.equal(mat.userData.plantCardLive,undefined);assert.equal(mat.userData.plantSurfaceMap,undefined);assert.ok(mat.map);
+ const warnings=[],warn=console.warn;console.warn=(...args)=>warnings.push(args);
+ const plan=fixture();plan.site.planting.push({...plan.site.planting[0],id:'second',preset:'Bush 1',seed:2,at:[30,0]});
+ let root;try{root=await build(plan,{renderer});}finally{console.warn=warn;}
+ const mat=meshes(root)[0].material;
+ assert.equal(warnings.length,1);assert.match(warnings[0][0],/plant card surface picture/i);assert.match(String(warnings[0][1]),/surface unavailable/);
+ for(const o of meshes(root))assert.equal(o.material.userData.plantCardLive,undefined);
+
+ assert.equal(surfaceRenders,2);assert.equal(mat.userData.plantCardLive,undefined);assert.equal(mat.userData.plantSurfaceMap,undefined);assert.ok(mat.map);
  assert.ok(root.userData.materials.has('plant_card:["Oak Medium",1,"live-surface"]'));
  plan.site.planting[0].tint='#112233';
- const next=await build(plan,{renderer,previous:root});next.userData.adoptParts();assert.equal(meshes(next)[0].material.map,mat.map);assert.equal(surfaceRenders,1);
+ const next=await build(plan,{renderer,previous:root});next.userData.adoptParts();assert.equal(meshes(next)[0].material.map,mat.map);assert.equal(surfaceRenders,2);
  release(root,new Set(next.userData.materials.values()));release(next);
 });
 await test('live surface capture uses ordinary colour on the main target and retires partial targets',async()=>{
@@ -118,7 +141,7 @@ await test('binding is stable per picture and two pictures share a program key; 
  const bakedSource=cloneMaterial(mats[0]);delete bakedSource.userData.plantCardLive;delete bakedSource.defines.PLANT_CARD_LIVE;scene.add(new THREE.Mesh(handCardGeometry(.7),bakedSource));seasons.prepare();assert.doesNotMatch(bakedSource.customProgramCacheKey(),/plant-card-live/);
 });
 await test('real final yard programs, snow, missing anchors and attribute/varying/texture budgets',async()=>{
- const {patchLivePlantCardLight}=await import(file('static/twin/plant_card_light.js'));assert.throws(()=>patchLivePlantCardLight({vertexShader:'',fragmentShader:''}),/missing.*anchor/);
+ const {patchLivePlantCardLight}=await import(file('static/twin/plant_card_light.js'));assert.throws(()=>patchLivePlantCardLight({vertexShader:'',fragmentShader:''}),/Yard card missing anchor/);
  let maxAttrs=0,maxRows=0,maxUnits=0;
  for(const instanced of [false,true])for(const live of [false,true]){
   const scene=new THREE.Scene(),renderer=new Renderer();renderer.shadowMap.enabled=false;renderer.toneMapping=THREE.NoToneMapping;

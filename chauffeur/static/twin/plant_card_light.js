@@ -354,11 +354,11 @@ function patchWoodCardSurface(shader, anchor) {
 function patchLiveCardLight(shader, woods) {
     const anchor = (text, needle, start=0) => {
       const at=text.indexOf(needle,start);
-      if(at<0)throw new Error('Woods missing anchor: '+needle);
+      if(at<0)throw new Error((woods ? 'Woods missing anchor: ' : 'Yard card missing anchor: ')+needle);
       return at;
     };
     class CheckedText extends String {
-      replace(needle,value){if(needle instanceof RegExp){if(!new RegExp(needle.source,needle.flags).test(this))throw new Error('Woods missing anchor: '+needle);}else anchor(String(this),needle);return new CheckedText(super.replace(needle,value));}
+      replace(needle,value){if(needle instanceof RegExp){if(!new RegExp(needle.source,needle.flags).test(this))throw new Error((woods ? 'Woods missing anchor: ' : 'Yard card missing anchor: ')+needle);}else anchor(String(this),needle);return new CheckedText(super.replace(needle,value));}
       replaceAll(needle,value){anchor(String(this),needle);return new CheckedText(super.replaceAll(needle,value));}
     }
     const replace = (text, needle, value) => {anchor(text,needle);return new CheckedText(text).replace(needle,value);};

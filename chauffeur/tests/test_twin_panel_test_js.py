@@ -43,7 +43,13 @@ for(const plantCards of ['plain','live','baked']){
  const probe=harness({tier:'low',plantCards});await probe.tick();
  assert.equal(probe.saves.at(-1).plant_cards,plantCards);await probe.test.stop();
 }
-console.log('PASS plant card kind saved on the run');
+let actualCards='live';const changing=harness({tier:'low',plantCards:()=>actualCards});
+await changing.tick();assert.equal(changing.saves.at(-1).plant_cards,'live');
+actualCards='plain';await changing.test.stop();assert.equal(changing.saves.at(-1).plant_cards,'plain');
+actualCards='live';
+let kind='live';const sticky=harness({tier:'low',plantCards:()=>kind});await sticky.tick();kind='plain';
+for(let i=0;i<20;i++)await sticky.tick();kind='live';await finish(sticky);assert.equal(sticky.saves.at(-1).plant_cards,'plain');
+console.log('PASS plant card kind saved on the run, late fallback and sticky plain');
 for(const enabled of [false,true])for(const showing of [false,true]){
  const neighbourhood={enabled,showing};h=harness({neighbourhood});await h.tick();
  assert.equal(h.saves.at(-1).neighbourhood_enabled,enabled);assert.equal(h.saves.at(-1).neighbourhood_showing,showing);

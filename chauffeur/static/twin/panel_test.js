@@ -64,7 +64,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
   neighbourhood = () => ({enabled:false, showing:false}), streetSettled = () => true,
   now = () => performance.now(), memory = heap, gpuTimer = () => null,
   setTimer = setTimeout, clearTimer = clearTimeout, loadedAt = 0}) {
-  const run = {id, tier, plant_cards:plantCards, gpu: gpu || null, state:'waiting', stage:null, start_reason:null,
+  const run = {id, tier, plant_cards:null, gpu: gpu || null, state:'waiting', stage:null, start_reason:null,
     load_ms:null, lighting_state:null, stages:[]};
   let done = false, busy = false, current = null, index = 0, deadline = null, waiting = null, serial = Promise.resolve();
   let saveFailed = false, saveWarning = false;
@@ -98,6 +98,8 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     write(`Panel test: ${run.stage}\n${index+1} of ${STAGES.length}`);
   }
   function persist() {
+    const kind = typeof plantCards === 'function' ? plantCards() : plantCards;
+    if (run.plant_cards !== 'plain') run.plant_cards = kind;
     captureLighting();
     const data = JSON.parse(JSON.stringify(run));
     const attempt = async () => {
@@ -440,7 +442,7 @@ export function panelTestNotice(host, message = '') {
 export function mountPanelTest(host, view, save) {
   const text = panelTestNotice(host);
   const id = [...crypto.getRandomValues(new Uint8Array(16))].map(v => v.toString(16).padStart(2,'0')).join('');
-  const test = createPanelTest({id, tier:view.tier, plantCards:view.plantCards, gpu:view.renderer, canvas:view.renderer3.domElement, text,
+  const test = createPanelTest({id, tier:view.tier, plantCards:()=>view.plantCards, gpu:view.renderer, canvas:view.renderer3.domElement, text,
     ready:() => view.ready, settled:() => view.lightingSettled(), streetSettled:() => view.streetSettled(), lightingState:() => view.lightingStatus(),
     neighbourhood:() => ({enabled:view.neighbourhoodEnabled, showing:!!(view.neighbourhood?.group.parent || view.neighbourhood?.capturing)}),
     stats:() => view.stats(), liveUpdates:() => view.live?.updateStats?.() || {count:0,ms:0}, enter:createViewerStages(view), save,

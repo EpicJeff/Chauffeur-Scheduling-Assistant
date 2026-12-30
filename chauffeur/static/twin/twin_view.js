@@ -1640,7 +1640,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     pauseRendering() { if (editor) renderingPaused = true; },
     resumeRendering() { renderingPaused = false; fpsFrames = 0; fpsSince = performance.now(); },
     onFrameTiming(fn) { frameTiming.add(fn); return () => frameTiming.delete(fn); },
-    ready: false, scene, post, clouds, cloudShadow, weatherSurface, roofWater, precipitation, eaves, seasonTouches, emitterGain: post ? EMITTER_GAIN : 1, renderer: rendererName(renderer3.getContext()), renderer3, camera, controls, state, tier: reportedTier, plantCards:bakedHouse ? 'baked' : tier === 'low' && livePlantCards ? 'live' : 'plain',
+    ready: false, scene, post, clouds, cloudShadow, weatherSurface, roofWater, precipitation, eaves, seasonTouches, emitterGain: post ? EMITTER_GAIN : 1, renderer: rendererName(renderer3.getContext()), renderer3, camera, controls, state, tier: reportedTier, get plantCards() {
+      if (bakedHouse) return 'baked';
+      if (tier !== 'low' || !livePlantCards) return 'plain';
+      for (const material of yardGroup?.userData.materials?.values() || []) {
+        if (material.userData.plantCardKind === 'live' && !material.userData.plantCardLive) return 'plain';
+      }
+      return 'live';
+    },
     groups: null, roomLights: [], plan, round, lighting, frameSteps: new Set(),
     get site() { return site; },
     weather:neutralWeather(), season:seasonState(clockNow(),resolveSite(site,clockNow()).lat,{}, {neutral:editor}), seasons,
