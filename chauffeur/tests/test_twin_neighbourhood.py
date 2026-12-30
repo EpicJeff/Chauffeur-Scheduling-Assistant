@@ -527,7 +527,7 @@ class FetchTests(unittest.TestCase):
         tn.refresh(); self.wait()
         with patch.object(tn,'_load',wraps=tn._load) as load:
             before=tn.revision()
-            self.assertEqual([call.args[0] for call in load.call_args_list],[tn._path('state'),tn._path('woods'),tn._path('style')])
+            self.assertEqual([call.args[0] for call in load.call_args_list],[tn._path('colours'),tn._path('state'),tn._path('woods'),tn._path('style')])
         state=tn._load(tn._path('state')); state['raw_stamp']='new-stamp'
         tn._write(tn._path('state'),state)
         self.assertNotEqual(tn.revision(),before)
