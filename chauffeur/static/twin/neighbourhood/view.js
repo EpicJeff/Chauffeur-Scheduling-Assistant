@@ -3,6 +3,7 @@ import {loadLight, lightBake} from './light.js';
 import { yardLayout, yardPlantSteps, YARD_SHRUB_LIMITS } from './yards.js';
 import { appendYardPlants, woodPlacements, woodAtlas, woodMesh, woodMix } from './plants.js';
 import { mountNearTrees, buildWoodModel } from './near_trees.js';
+import { mountBirds, birdPerchSteps } from './birds.js';
 import * as THREE from 'three';
 import { base, copyMaterialParams } from '../twin_library.js';
 import { yardRect, lotRect, distanceFromLot } from '../yard_bounds.js';
@@ -97,7 +98,7 @@ function tag(object) {
 export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,nearFt=NEAR_FT,
   fetchLightBytes,fetchData=()=>fetch(base()+withDraft('api/house/twin/neighbourhood')).then(r=>r.json()),fetchKitJson,onChange=()=>{},
   stageFor=null,isGestureActive=()=>false,isPaused=()=>false,acquireWoods=woodAtlas,getLawnMaterial=()=>null,colourFor=()=>null,materialFor=()=>({material:null,colour:null}),
-  getWoodContext=()=>({plants:plan.site?.planting||[]}),buildNearTree=buildWoodModel}) {
+  getWoodContext=()=>({plants:plan.site?.planting||[]}),buildNearTree=buildWoodModel,viewer=false,warmBirds=()=>Promise.resolve()}) {
   const group=tag(new THREE.Group());group.name='neighbourhood';group.scale.setScalar(FT);
   let stopped=false,epoch=0,fetchEpoch=0,timer=null,key=null,hidden=false,payload=null,atlasLease=null;
   let settleStage=null,hiddenDepth=0,captureParent=null,woodsRetryAt=0,building=null;
@@ -108,6 +109,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   const materials=new Map();
   const terrainSpecular={value:1};
   let nightGlow=0,typeBatches=null,lowHouses=null,garageSamples=[],typesComplete=true,nearTreeController=null,nearTreesLoading=null,fetching=0;
+  let birds=null,birdsReady=false;
   let kitsPromise=null,loadedKits=null,kitsFailed=false,kitsRetryAt=0;
   let kitsRetry=null,kitsArrival=false,kitsWaiters=0;
   function rebuildForKits(){
@@ -240,6 +242,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   function release(objects,keep=[]) {
     const geometries=new Set(keep.map(o=>o.geometry)),keptMaterials=new Set([...keep.map(o=>o.material),...[...materials.values()].map(v=>v.material)]);
     for(const o of objects) {
+      if(o.userData.birds)continue; // The bird controller owns its GPU resources.
       if(o.userData.woodNear||o.userData.lowHouseOwned)continue; // Its card controller owns these resources.
       if(!keep.includes(o))o.userData.woodNearTrees?.dispose();
       if(o.isBatchedMesh){if(!keep.includes(o))continue;}
@@ -250,6 +253,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     }
   }
   function clear(keep=[]) {
+    if(birds&&!keep.includes(birds.mesh)){birds.dispose();birds=null;}
     waitingWoods=null;
     // A rebuild swaps meshes through here too; it must not cancel the one retry.
     if(!keep.length){clearTimeout(woodsRetryTimer);woodsRetryTimer=null;woodsRetryAt=0;retryRequested=false;}
@@ -324,6 +328,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     const reuse=(reuseHouses||replacingLow)?group.children.filter(o=>o.name.startsWith('neighbourhood-house-')||o.isBatchedMesh
       ||reuseGround&&(o.name==='neighbourhood-terrain'||o.name==='neighbourhood-roads')
       ||(reuseWoods||replacingLow)&&(o.name==='neighbourhood-woods'||o.userData.woodNear)):[];
+    if(birds&&reuseGround&&reuseHouses&&reuseWoods)reuse.push(birds.mesh);
     if(replacingLow)measured.lightErrors=[...screenLightErrors];
     if(replacingLow)for(const name of ['full_lots','light_lots','plain_lots','borrowed_lots','shrunk_lots','budget_lots','houseTriangles','lowHouseTriangles','bufferBytes'])measured[name]=metrics[name]||0;
     function add(geo,name) {const m=material(name==='roofs'?'roof':'neighbourhood-'+name),o=tag(new THREE.Mesh(geo,m));o.name='neighbourhood-'+name;if(name==='terrain')terrainLight(m,terrainSpecular);local.add(o);return o;}
@@ -811,6 +816,18 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         } finally {if(controller!==typeBatches)controller?.dispose();}
       }
       resolveYards();
+      if(viewer&&!birds){
+        while(waitingWoods===version||nearTreesLoading&&nearTreesLoading===nearTreeController){await wait();if(!current())return false;}
+        const extracting=birdPerchSteps(group);let next;
+        do{await wait();if(!current()){extracting.return();return false;}next=step(()=>extracting.next());}while(!next.done);
+        await wait();if(!current())return false;
+        const woods=(data.cover||[]).filter(c=>c.kind==='wood').map(c=>{
+          const ring=c.rings[0];let area=0,x=0,z=0;for(let i=0;i<ring.length;i++){const p=ring[i],q=ring[(i+1)%ring.length];area+=p[0]*q[1]-q[0]*p[1];x+=p[0];z-=p[1];}return {area:Math.abs(area),x:x/ring.length,z:z/ring.length,rings:c.rings.map(r=>r.map(p=>[p[0],-p[1]]))};
+        });
+        birds=step(()=>mountBirds(group,{seed:data.seed??0,tier,lotRect:opts.lotRect,centre:[opts.centre[0],-opts.centre[1]],radiusFt:Math.min(opts.radiusFt,data.radius_ft),height:h,perches:next.value,woods,tag}));
+        // Warm only after the street has supplied its first picture.
+        birdsReady=false;const warming=birds;onChange(handle);void Promise.resolve(warmBirds(birds.mesh)).catch(()=>{}).then(()=>{if(birds===warming&&!stopped){birdsReady=true;onChange(handle);}});
+      }
       measured.firstViewMs=performance.now()-started;metrics=measured;sweep();return current();
     } catch(error) {discard();if(current()){clear();payload=null;onChange(handle);}return false;}
     finally {resolveYards();if(building?.version===version)building=null;rebuildForLights();rebuildForKits();}
@@ -878,8 +895,10 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     setBakedLight(on){terrainSpecular.value=on?0:1;},
     setNightGlow(value){nightGlow=Math.max(0,Number.isFinite(value)?value:0);const m=materials.get('opening-lit')?.material;if(m)m.emissiveIntensity=nightGlow;for(const value of materials.values())if(value.glow)value.material.emissiveIntensity=nightGlow;},
     update(camera){nearTreeController?.update(camera);},
+    resetBirds(){birds?.reset();},
+    updateBirds(t,weather,sunAltDeg,enabled,winter){if(birdsReady)birds?.update(t,weather,sunAltDeg,enabled&&!hidden&&hiddenDepth===0&&group.visible,winter);},
     counts(){let draws=0,triangles=0;const programs=new Set();group.traverse(o=>{
-      if(!o.isMesh||o.userData.woodNear&&!o.visible)return;if(o.isBatchedMesh)o.userData.textureUnits=textureUnits(o.material);const count=o.userData.woodNear?o.userData.activeNearTrees:o.isInstancedMesh?o.count:1;
+      if(!o.isMesh||(o.userData.woodNear||o.userData.birds)&&!o.visible)return;if(o.isBatchedMesh)o.userData.textureUnits=textureUnits(o.material);const count=o.userData.woodNear?o.userData.activeNearTrees:o.isInstancedMesh?o.count:1;
       const n=o.isBatchedMesh?o.userData.triangles*3:Math.min(o.geometry.drawRange.count,o.geometry.index?.count??o.geometry.attributes.position.count);
       if(count&&n){draws++;programs.add(o.material);triangles+=n/3*count;}
     });return {draws,triangles,programs:programs.size};},

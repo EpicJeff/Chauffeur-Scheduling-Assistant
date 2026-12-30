@@ -782,6 +782,46 @@ await check('canvas lawn mean keeps native pixels up to 512 and caches by versio
   lawn.map.colorSpace=THREE.LinearSRGBColorSpace;await v.setStage(stage);assert.equal(calls.length,3);
  }finally{v?.dispose();lawn.map.dispose();lawn.dispose();globalThis.document=saved;}
 });
+await check('birds mounted after street, owned, warmed and excluded in editor',async()=>{
+ const v=mount(fixture(),{viewer:true,warmBirds:async mesh=>{assert.equal(mesh.visible,false);}});
+ try{
+  assert.equal(await v.ready,true);const mesh=v.group.getObjectByName('neighbourhood-birds');assert.ok(mesh,'real mount built birds');
+  v.updateBirds(0,{precip:'none',rate:0},90,true,false);assert.equal(mesh.visible,true);assert.equal(mesh.count,14);
+  assert.equal(mesh.userData.noBake,true);assert.equal(mesh.userData.reflectionExclude,true);
+  const before=v.counts().draws;v.updateBirds(0,{precip:'none',rate:0},90,false,false);assert.equal(mesh.visible,false);assert.equal(v.counts().draws,before-1);
+  await v.hiddenFor(async()=>{assert.equal(v.group.parent,null);v.updateBirds(1,{precip:'none',rate:0},90,true,false);assert.equal(mesh.visible,false);});
+  let freed=0;mesh.addEventListener('dispose',()=>freed++);v.dispose();assert.equal(freed,1);
+ }finally{v.dispose();}
+ const editor=mount(fixture());try{await editor.ready;assert.equal(editor.group.getObjectByName('neighbourhood-birds'),undefined);}finally{editor.dispose();}
+});
+await check('birds perches include drawn light and merged Low roofs',async()=>{
+ const {birdPerchSteps}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/birds.js').href);
+ for(const tier of ['high','low']){
+  const data=fixture();data.houses=[house(160,155,'gable',0,40,32)];data.cover=[];
+  const v=mount(data,{tier,kit:input.kit});try{
+   await v.ready;const steps=birdPerchSteps(v.group);let next,longest=0;do{const start=performance.now();next=steps.next();longest=Math.max(longest,performance.now()-start);}while(!next.done);
+   console.log('BIRD_RIDGE',tier,next.value.length,'longest extraction step ms',longest);
+   assert.ok(v.group.children.some(m=>m.userData.birdRidges?.length),'drawn type metadata');
+   assert.ok(next.value.some(p=>!p.tree),'drawn roof supplied ridges');
+  }finally{v.dispose();}
+ }
+});
+await check('saved grass species without preview rebuilds ground once; same look keeps it',async()=>{
+ const {installGroundLawnMaterial}=await import(pathToFileURL(input.root+'/static/twin/yard_grass.js').href);
+ const {applyYardLook}=await import(pathToFileURL(input.root+'/static/twin/yard_look.js').href);
+ const lawn=new THREE.MeshStandardMaterial({color:'#ffffff'});installGroundLawnMaterial(lawn);
+ const yard=new THREE.Group();yard.add(new THREE.Mesh(new THREE.BoxGeometry(),lawn));applyYardLook(yard,plan);
+ const v=mount({...fixture(),cover:[]},{getLawnMaterial:()=>lawn});await v.ready;
+ try{
+  const src=readFileSync(input.root+'/static/twin/twin_view.js','utf8'),start=src.indexOf('plan = acceptedPlan = nextPlan; view.plan = nextPlan; syncStage(plan); wakeHeldModels();');
+  const body=src.slice(start,src.indexOf('const nextEffectsKey',start));
+  const commit=new Function('plan','nextPlan','view','syncStage','wakeHeldModels','restoreMode','applyYardLook','yardGroup','applyWaterLook','render','let acceptedPlan;'+body);
+  const next={...plan,site:{...plan.site,look:{lawn:{type:'fine_fescue'}}}},pending=[];
+  const save=()=>commit(plan,next,{},()=>pending.push(v.setStage(stage)),()=>{},()=>{},applyYardLook,yard,()=>{},()=>{});
+  const old=v.group.getObjectByName('neighbourhood-terrain').geometry;save();await Promise.all(pending);const changed=v.group.getObjectByName('neighbourhood-terrain').geometry;assert.notEqual(changed,old);
+  pending.length=0;save();await Promise.all(pending);assert.equal(v.group.getObjectByName('neighbourhood-terrain').geometry,changed);
+ }finally{v.dispose();yard.children[0].geometry.dispose();lawn.dispose();}
+});
 await check('lawn hook look invalidation and baked light survive ground rebuilds',async()=>{
  const lawn=new THREE.MeshStandardMaterial({color:'#ffffff'});
  lawn.map=new THREE.DataTexture(new Uint8Array([0,0,0,255,255,255,255,255]),2,1);lawn.map.colorSpace=THREE.SRGBColorSpace;
@@ -820,6 +860,7 @@ await check('terrain takes linear yard lawn albedo and binds dormancy without a 
  assert.equal(m.roughness,1);
  const compiled={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};
  m.onBeforeCompile(compiled);assert.equal(compiled.fragmentShader.split('totalSpecular *= terrainSpecular;').length,2);
+ assert.throws(()=>m.onBeforeCompile({vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:'void main() {}',uniforms:{}}),/missing totalSpecular/);
  const program=m.customProgramCacheKey();v.setBakedLight(true);assert.equal(compiled.uniforms.terrainSpecular.value,0);
  v.setBakedLight(false);assert.equal(compiled.uniforms.terrainSpecular.value,1);assert.equal(m.customProgramCacheKey(),program);
  const old=terrain.geometry,woods=v.group.getObjectByName('neighbourhood-woods');let retired=0;old.addEventListener('dispose',()=>retired++);

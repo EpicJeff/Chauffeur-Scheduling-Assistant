@@ -127,6 +127,10 @@ export function createTypeBatches({assign,records,height,materialFor,colourFor=(
             mesh.setVisibleAt(id,!hidden);
             const allocation={mesh,id,triangles:0,active:true};created.push(allocation);
             mesh.setMatrixAt(id,matrix);
+            if(descriptor.slot==='roof'){
+              const placement=matrix.clone();if(f.mirror)placement.scale(new THREE.Vector3(-1,1,1));
+              (mesh.userData.birdRidges??=[]).push({id,geometry:source,matrix:placement,house});
+            }
             const lit=lighting.get(house);
             if(glass){
               const mask=lit.reduce((mask,window,i)=>mask+(window+1)*128**i,0);
