@@ -106,6 +106,7 @@ OPT_IN_SHOTS += ('library-plants', 'twin-plant-species')
 OPT_IN_SHOTS += ('twin-bed-mix', 'library-mixes', 'twin-bed-card', 'twin-plant-costs')
 OPT_IN_SHOTS += ('twin-sound',)
 OPT_IN_SHOTS += ('twin-neighbourhood-yards', 'twin-neighbourhood', 'twin-neighbourhood-mix', 'twin-neighbourhood-woods')
+OPT_IN_SHOTS += ('twin-neighbourhood-birds',)
 FIREPLACE_MODEL_SHOTS = ('twin-fireplace-model-turn0', 'twin-fireplace-model-turn90', 'twin-fireplace-model-mount')
 OPT_IN_SHOTS += FIREPLACE_MODEL_SHOTS
 ALPHA_STONE_STILLS = ('twin-alpha-stone', 'twin-alpha-stone-focus', 'twin-alpha-stone-close')
@@ -346,6 +347,7 @@ SURFACE_LABELS.update({name: 'Sound control on, yard water and fire pit playing'
                        for name in ('twin-sound', 'twin-sound-wall')})
 SURFACE_LABELS['twin-neighbourhood-yards'] = 'Invented street foundation shrubs and front trees on shared cards'
 SURFACE_LABELS['twin-neighbourhood'] = 'Invented neighbourhood with sloped ground, street, house shells and woods'
+SURFACE_LABELS['twin-neighbourhood-birds'] = 'Real-size birds circling and perched over an invented neighbourhood'
 SURFACE_LABELS['twin-neighbourhood-woods'] = 'Neighbourhood woods editor, invented shares'
 SURFACE_LABELS['twin-neighbourhood-mix'] = 'Neighbourhood hand mix editor and style-read suggestion, invented data'
 SURFACE_LABELS.update(dict(zip(FIREPLACE_MODEL_SHOTS, (
@@ -604,6 +606,8 @@ SURFACE_STATE = r"""({shot, final = false}) => {
       && seen('#twin-modes') && seen('#twin-mode-key') && seen('[data-mode-key="sound"]')
       && seen('#twin-sound-volume');
   }
+  if (shot === 'twin-neighbourhood-birds') ready = path.endsWith('/house/twin') && twin
+    && (!final || !!view.neighbourhood?.group.getObjectByName('neighbourhood-birds')?.visible);
   if (shot === 'twin-neighbourhood' || shot === 'twin-neighbourhood-yards') ready = path.endsWith('/house/twin') && twin
     && (!final || !!view.neighbourhood?.group?.parent && view.neighbourhood.counts().draws > 0);
   if (shot === 'twin-neighbourhood-woods') ready = path.endsWith('/house/twin') && twin
@@ -5024,6 +5028,16 @@ def _capture_pages(served, data, token, out, shots):
             desktop.locator('#twin-tier').click()
             desktop.locator('#twin-quality-menu').wait_for()
             save(desktop, 'twin-render-quality', True)
+        if 'twin-neighbourhood-birds' in shots:
+            from tools.demo_seed import neighbourhood_birds_demo
+            pattern = '**/api/house/twin/neighbourhood'
+            desktop.route(pattern, lambda route: route.fulfill(json=neighbourhood_birds_demo()))
+            try:
+                goto_surface(desktop, 'twin-neighbourhood-birds', 'house/twin?tier=high&test=1&panel=true&kiosk=true&neighbourhood=1')
+                desktop.wait_for_function("() => window.__twin?.neighbourhood?.group.getObjectByName('neighbourhood-birds')?.visible", timeout=240000)
+                save(desktop, 'twin-neighbourhood-birds', True)
+            finally:
+                desktop.unroute(pattern)
         if 'twin-neighbourhood' in shots:
             from tools.demo_seed import neighbourhood_demo
             pattern = '**/api/house/twin/neighbourhood'

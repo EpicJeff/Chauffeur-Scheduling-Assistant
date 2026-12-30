@@ -178,6 +178,7 @@ function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height,
   const geo=new THREE.BufferGeometry(),positions=[],plans=[],colours=[],indices=[],lookup=new Map();
   const sectors=[],grid=new Map(),gridStep=48;let sector;
   const coverAt=coverSampler(data,height);
+  const middle=lawnLook?groundLawnFactor(.5,lawnLook[3]):null;
   function vertex(p) {
     const key=p.map(v=>v.toFixed(7)).join(',');
     if(lookup.has(key)) return lookup.get(key);
@@ -191,7 +192,6 @@ function terrainSurface(data, { rect, centre, radiusFt=450, tier='high', height,
     // Yard lawn vLawnPlan uses local transformed.xz, in feet before root scaling.
     const fade=Math.min(1,d/150),smooth=fade*fade*(3-2*fade);
     const patch=lawnLook?groundLawnFactor(lawnPatchWave(x,-y),lawnLook[3]):null;
-    const middle=lawnLook?groundLawnFactor(.5,lawnLook[3]):null;
     const factor=patch?patch.map((v,i)=>v*(1-smooth)+middle[i]*smooth):null;
     const lawn=factor?lawnColour.map((v,i)=>v*lawnLook[i]*factor[i]):lawnColour;
     const oldColour=!c||['ground','grass','wood'].includes(c.kind)?lawn:(COVER_COLOURS[c.kind]||lawn);

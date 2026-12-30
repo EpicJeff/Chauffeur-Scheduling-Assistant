@@ -652,6 +652,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     });
   }
   let viewing = null;
+  let birdSeconds=0;
   let shadowAutoUpdate;
   let clock = null, previewIdle = null, timeTimer = null, timeLook = null, tierLook, shadowedLook, lastShadowUpdate = -Infinity;
   const ORTHO_HORIZON_DIRS = { front: [0, 0, -1], back: [0, 0, 1], left: [1, 0, 0], right: [-1, 0, 0] };
@@ -1381,6 +1382,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     const touchEnabled=(!editor||state.liveWeather)&&!hideWeatherFx&&state.view==='ext'&&(!view.levels||weatherLevel==='house');
     const sunDir=sun.position.clone().sub(sun.target.position).normalize().toArray();
     const sunAltDeg=Math.asin(Math.max(-1,Math.min(1,sunDir[1])))*180/Math.PI;
+    neighbourhood?.updateBirds(birdSeconds,view.weather,sunAltDeg,!editor&&!hideWeatherFx,view.season?.presence===0&&!view.season?.neutral);
     seasonTouches.update(performance.now()/1000,view.season,view.weather,camera,{target:controls.target,plants:yardGroup,
       date:clockNow(),sunAltDeg,enabled:touchEnabled,lawn:yardGroup?.userData.grass?.growsGrass ?? false,bearing:site.front_bearing_deg ?? 180,
       light:leafLight()});
@@ -3679,7 +3681,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if (openingJobs.size || exposureJobs.size) await Promise.all([...openingJobs, ...exposureJobs]);
       plan = acceptedPlan = nextPlan; view.plan = nextPlan; syncStage(plan); wakeHeldModels();
       restoreMode();
-      applyYardLook(yardGroup, plan); applyWaterLook(yardGroup, plan); render();
+      applyYardLook(yardGroup, plan); syncStage(plan); applyWaterLook(yardGroup, plan); render();
       const nextEffectsKey = effectsKey(nextPlan, { kit, modelFrames: twin?.fireplaceModelFrames });
       const effectsChanged = !!twin && nextEffectsKey !== twin.effectsKey;
       if (effectsChanged) {
@@ -4306,6 +4308,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     }).catch(() => {}); // Optional fill readback must never reject into the frame loop.
   }
   function applyTimeLook(moved = false, forceSky = false, cheap = false) {
+    if(moved)neighbourhood?.resetBirds();
     if (drawingHeld) return;
     view.weather=currentWeather();lastWeather=weatherLightingKey(view.weather);
     const seasonNow=clockNow(),seasonSite=resolveSite(site,seasonNow);
@@ -4760,7 +4763,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           return {colour:catalogue[id]?.color||catalogue[ref?.id||ref?.asset]?.color||ref?.color||null,
             meanColor:entry?.household?null:entry?.mean_color,authoredMap:entry?.source==='authored'};
         };
-        neighbourhood = mountNeighbourhood(scene, {plan,kit,tier,stage:stageForPlan(plan),
+        neighbourhood = mountNeighbourhood(scene, {plan,kit,tier,stage:stageForPlan(plan),viewer:!editor,
+          warmBirds:mesh=>view.compileModelMaterials(mesh),
           colourFor:neighbourColour,
           getWoodContext:()=>({latitude:site?.source==='default'?undefined:site?.lat,plants:(plan.site?.planting||[]).map(p=>{
             const species=plantSpeciesMap()[p.species];
@@ -4852,6 +4856,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         view.editorCamera?.frame(now);
         controls.update();
       }
+      const birdDt=(now-lastFrame)/1000;
+      if(!drawingHeld&&!document.hidden&&birdDt<1)birdSeconds+=Math.min(.1,Math.max(0,birdDt));
       if (view.frameSteps.size) {
         const dt = Math.min(.1, Math.max(0, (now - lastFrame) / 1000));
         for (const step of [...view.frameSteps]) step(dt);
