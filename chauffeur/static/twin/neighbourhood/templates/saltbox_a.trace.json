@@ -212,7 +212,7 @@
       "level": "garage",
       "outline": [
         [
-          38.9,
+          38.6,
           7.9
         ],
         [
@@ -224,7 +224,7 @@
           33.5
         ],
         [
-          38.9,
+          38.6,
           33.5
         ]
       ],
@@ -418,7 +418,7 @@
       {
         "id": "garage-door-1",
         "kind": "garage",
-        "at": 7.700000000000003,
+        "at": 8.0,
         "width": 9,
         "sill": 0,
         "head": 8
@@ -426,7 +426,7 @@
       {
         "id": "garage-door-2",
         "kind": "garage",
-        "at": 18.450000000000003,
+        "at": 18.75,
         "width": 9,
         "sill": 0,
         "head": 8
@@ -482,20 +482,6 @@
         "head": 6.666666666666667,
         "panels": 2,
         "id": "derived-patio-main-w1",
-        "derived": "rule"
-      },
-      {
-        "kind": "window",
-        "width": 2.16,
-        "sill": 11.695,
-        "head": 15.455,
-        "window_type": "double_hung",
-        "split": "double_hung",
-        "grille": "colonial",
-        "grille_cols": 2,
-        "grille_rows": 3,
-        "at": 16.75,
-        "id": "derived-main-w1-1",
         "derived": "rule"
       }
     ],
@@ -571,7 +557,7 @@
       "level": "garage",
       "kind": "shed",
       "rect": [
-        38.9,
+        38.6,
         7.9,
         64.2,
         20.5
@@ -715,13 +701,13 @@
           "overhang_ft": 0
         },
         {
-          "overhang_ft": 0.25
+          "overhang_ft": 0.04
         },
         {
           "overhang_ft": 0.25
         },
         {
-          "overhang_ft": 0.25
+          "overhang_ft": 0.04
         }
       ],
       "porch": true,
@@ -912,7 +898,7 @@
       "kind": "garage",
       "polygon": [
         [
-          38.9,
+          38.6,
           7.9
         ],
         [
@@ -924,7 +910,7 @@
           33.5
         ],
         [
-          38.9,
+          38.6,
           33.5
         ]
       ],
@@ -947,11 +933,11 @@
           7.9
         ],
         [
-          38.9,
+          38.6,
           7.9
         ],
         [
-          38.9,
+          38.6,
           33.5
         ],
         [
@@ -963,7 +949,7 @@
     }
   ],
   "estimates": [
-    "Main walls retain measured 38.4 x 33.5. Garage front/rear walls start at x38.9 rather than measured x38.4, a .5 ft join adjustment to meet their roof start and eliminate the uncut strip; the right end remains x64.2 and depths stay y7.9..33.5. Foundation retains the measured combined footprint.",
+    "Main walls retain measured 38.4 x 33.5. Garage front/rear walls start at x38.6, inside the main gable siding, to close the vertical join. Garage-front roof starts at x38.6; garage-rear stays x38.9, butt-joining the main rear roof overhang without coplanar overlap. Right end x64.2 and depths y7.9..33.5 remain measured; foundation retains the combined footprint.",
     "Rear plane chosen 9.6/12, bearing 9.48, ridge 27.48 at y 11, garage ridge 19.88 at y 20.5; measured 9.5/12, eave 9, peaks 27.3/19.8. Front bearing 18.16 yields edge 17.48 at y -.8 (measured 17.4). Garage bearing 9.46 yields edge 8.80.",
     "Openings subtract the generator casing .345 ft at each edge; garage units 9 x 8 on floor -2.1, heads 5.9.",
     "Rear porch pitch chosen as 3.705/12 to meet rear plane at y 27.5, z 14.28, eave 9 at y 44.6.",
@@ -971,17 +957,18 @@
     "Elastic x zones 22.4..23.7, 28.2..30.7, 36..37.8 preserve the porches, the pediment, windows and garage doors. Depth fixed. Max stretch .08722 is just below the independent clearance optimum .087227398754.",
     "The entry pediment uses two small existing corbels; only its exposed front end is closed, because the rear edge is hosted on the main wall. Rear porch cheeks use existing closed shed-end siding.",
     "One flat full-height exterior wall carrier per gable, clipped to both rakes. Upper floor at z9.5 ends at y24 and is inset1ft inside the exterior to avoid clipping the gable carriers; this internal slab perimeter is estimated.",
+    "Two ground carriers retain original wall datums: main at 0 and garage at -2.1. The lowest garage level has the union foundation outline, and a main-foundation-floor room offset +2.1 raises its concrete top to z0 under the main house and join through x38.6; the garage floor begins x38.6 at -2.1. The main level keeps its rectangular outline because its right gable is exposed above the garage: a union outline reverses its outward face and breaks rake closure. Garage door at values are .2 ft below the original measured-wall offsets (.3 ft above the previous x38.9-wall offsets), retaining their absolute x positions; all sills/heads stay unchanged. Front/rear wall heights are 11.56/11.58 above the -2.1 datum (z9.46/9.48). The hidden foundation-room seam follows the x38.6 wall start, buried inside the main siding rather than exposed at x38.9. Right-end carrier and roof planes remain unchanged.",
+    "Rear porch side overhang is .04 ft rather than the earlier .25 ft estimate, so the roof-step siding (x 17.94) laps the closed cheek siding (x 17.90) at the main rear eave without an oblique sightline into the house. The rear overhang stays .25 ft.",
     "Derived opening derived-service-garage-w1 on garage-w1: rule, not photo evidence.",
     "Derived opening derived-patio-main-w1 on main-w1: rule, not photo evidence.",
-    "Derived opening derived-main-w1-1 on main-w1: rule, not photo evidence.",
-    "Derived opening derived-garage-w1-1 on garage-w1: rule, not photo evidence.",
-    "Two ground carriers retain original wall datums: main at 0 and garage at -2.1. The lowest garage level has the union foundation outline, and a main-foundation-floor room offset +2.1 raises its concrete top to z0 under the main house and join through x38.9; the garage floor begins x38.9 at -2.1. The main level keeps its rectangular outline because its right gable is exposed above the garage: a union outline reverses its outward face and breaks rake closure. Garage door at values decrease .5 ft to retain their absolute x positions after moving the wall start; all sills/heads stay unchanged. Front/rear wall heights are 11.56/11.58 above the -2.1 datum (z9.46/9.48). Right-end carrier and roof planes remain unchanged."
+    "Derived opening derived-garage-w1-1 on garage-w1: rule, not photo evidence."
   ],
   "omissions": [
     "Screens, solar panels, tank, lamps, basement windows and house number. No chimney.",
     "Siding extends to floor rather than -1.5 ft; foundation exposed to grade.",
     "Screen mesh omitted; closed sided porch cheeks and existing picket rail used.",
-    "Entry pilasters are square rather than fluted; the existing .75 ft deep head beam approximates the measured 1.3 ft head panel."
+    "Entry pilasters are square rather than fluted; the existing .75 ft deep head beam approximates the measured 1.3 ft head panel.",
+    "Photo-absent derived-main-w1-1 omitted through omit_derived_windows; no white casing corner above the garage roof. The hidden derived-patio-main-w1 slider remains: the existing omission hook supports derived windows only, not the required patio slider."
   ],
   "foundation": {
     "mode": "fixed",
@@ -996,7 +983,9 @@
   },
   "derived_openings_rule": "Derived by rule, not photographic evidence: use the most common front window unit (width, sill, head, split) on the same storey, excluding sidelights, transoms, garage/non-front windows and widths under 2 ft; otherwise use the house's most common eligible front unit, or a 3 ft by 4.5 ft unit if none exists. Ties use the narrower single. Units wider than 4 ft or with multiple panels count as pairs, eligible only on runs at least 14 ft at every fit. Reuse its width, sill, head, grille and trim, with singles by default (pairs only on runs at least 14 ft); centre the front rhythm on eligible exterior runs, round its spacing up to respect one opening per 10 ft, and stack matching storeys. Keep 2 ft from corners and 1 ft from roof contacts, porch roofs/posts, other openings at the re-spaced fixed-size apertures under the elastic map at all nine minimum/authored/maximum fits allowed by the template; record clearance exceptions. Add one 6 by 6 ft 8 in rear living-area slider, one storey window per exposed garage side/rear and one 3 ft non-street service door; shared walls stay blank. Mirror an evidenced gable vent only onto a matching gable end. Shutters stay on the evidenced front only. Every addition is flagged derived=rule here and explained in the ordinary plan why field.",
   "gable_openings": [],
-  "derived_openings_skipped": {},
+  "derived_openings_skipped": {
+    "derived-main-w1-1": "Photo evidence: no window on the main right gable behind the garage; its casing corner protruded above the garage roof."
+  },
   "wall_segments": {
     "garage-w3": []
   },
@@ -1004,5 +993,7 @@
     "garage-w0": 11.56,
     "garage-w2": 11.58
   },
-  "omit_derived_windows": {}
+  "omit_derived_windows": {
+    "derived-main-w1-1": "Photo evidence: no window on the main right gable behind the garage; its casing corner protruded above the garage roof."
+  }
 }

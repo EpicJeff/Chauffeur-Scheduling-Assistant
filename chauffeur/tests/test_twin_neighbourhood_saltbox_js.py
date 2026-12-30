@@ -12,6 +12,7 @@ DRIVER = DRIVER_SETUP + r"""
 const t=input.template,ft=.3048;
 const fs=await import('node:fs');
 const {decodeLight}=await import(file('static/twin/neighbourhood/light.js'));
+const {FASCIA}=await import(file('static/twin/trim_dims.js'));
 const light=decodeLight(fs.readFileSync(input.root+'/static/twin/neighbourhood/light/saltbox_a.bin'));
 const {createTypeBatches}=await import(file('static/twin/neighbourhood/batch.js'));
 function drawsFor(source,body){
@@ -19,6 +20,30 @@ function drawsFor(source,body){
  const batch=createTypeBatches({assign:{probe:{type:'probe',position:[0,0],rotation:0,scale:[1,1],mirror:false,palette}},records:[{id:'probe',outline:body.footprint}],height:()=>0,materialFor:()=>({material,colour:'#ffffff'})});
  try{batch.add({id:'probe'},{source,slots:Object.fromEntries(Object.entries(source).map(([k,g])=>[k,g.userData.slot])),dispose(){}});return batch.meshes.length;}
  finally{batch.dispose();material.dispose();}
+}
+// Partition every triangle for broad-phase ray rejection only. No faces are
+// removed; preserve original face indices so opening attribution stays exact.
+function probeMeshes(geometries,material){
+ const slices=[];
+ for(const original of geometries){
+  const p=original.attributes.position,index=original.index,buckets=new Map();
+  for(let i=0;i<(index?.count||p.count);i+=3){
+   const ids=[0,1,2].map(k=>index?index.getX(i+k):i+k);
+   const key=[0,1,2].map(axis=>Math.floor(ids.reduce((n,j)=>n+p.getComponent(j,axis),0)/(3*8*ft))).join(',');
+   if(!buckets.has(key))buckets.set(key,{ids:[],faces:[]});
+   const row=buckets.get(key);row.ids.push(...ids);row.faces.push(i/3);
+  }
+  for(const row of buckets.values()){
+   const g=new THREE.BufferGeometry();g.setAttribute('position',p);g.setIndex(row.ids);g.userData=original.userData;
+   // Shared position attributes need bounds calculated from this slice's indices.
+   g.boundingBox=new THREE.Box3();for(const j of row.ids)g.boundingBox.expandByPoint(new THREE.Vector3().fromBufferAttribute(p,j));
+   g.boundingSphere=g.boundingBox.getBoundingSphere(new THREE.Sphere());
+   const mesh=new THREE.Mesh(g,material);
+   mesh.raycast=function(ray,hits){const start=hits.length;THREE.Mesh.prototype.raycast.call(this,ray,hits);for(let i=start;i<hits.length;i++)hits[i].faceIndex=row.faces[hits[i].faceIndex];};
+   slices.push(mesh);
+  }
+ }
+ return slices;
 }
 for(const fit of [-1,0,1]){
  const delta=[fit*T.axisLimit(t,'x')*t.frontage_ft,0];
@@ -37,7 +62,7 @@ for(const fit of [-1,0,1]){
  const lightGeometry=light.meshes.map(m=>{
   const g=new THREE.BufferGeometry(),p=Float32Array.from(m.position);
   for(let i=0;i<p.length;i+=3)p[i]=T.stretchPoints([[p[i]/ft,0]],t,delta)[0][0]*ft;
-  g.setAttribute('position',new THREE.BufferAttribute(p,3));g.setIndex(Array.from(m.index));g.userData.slot=m.slot;return g;
+  g.setAttribute('position',new THREE.BufferAttribute(p,3));g.setIndex(Array.from(m.index));g.userData.slot=m.slot;g.userData.partRanges=m.ranges;return g;
  });
  const lightMeshes=lightGeometry.map(g=>new THREE.Mesh(g,material));
  const castOn=(set,a,c)=>{const o=point(...a),d=point(...c).sub(o);return new THREE.Raycaster(o,d.clone().normalize(),0,d.length()).intersectObjects(set);};
@@ -99,6 +124,71 @@ for(const fit of [-1,0,1]){
   const [h]=cast([mapx(19.35),street-10,7.6],[mapx(19.35),street+.1,7.6]);
   assert.ok(h&&h.object.geometry.userData.partRanges?.some(r=>r.kind==='porch-beam'&&h.faceIndex*3>=r.start&&h.faceIndex*3<r.start+r.count),'head panel');
  });
+ const probeFull=probeMeshes(Object.values(baked.source),material),probeLight=probeMeshes(lightGeometry,material);
+ await test('saltbox garage junction has no vertical slit full and light '+fit,()=>{
+  let probes=0;const misses=[];
+  for(const [label,set] of [['street',probeFull],['light',probeLight]])for(const behind of [false,true]){
+   const y=behind?back:gf.rect[1],sign=behind?1:-1,section=behind?garage:gf;
+   // Probe the wall below the OUTER eave trim, not the higher bearing plate.
+   const edgeY=R.roofBounds(section)[behind?3:1],cx=(section.rect[0]+section.rect[2])/2;
+   const top=Math.min(...R.planes(section).map(p=>p[0]*cx+p[1]*edgeY+p[2]))-FASCIA.depthFt-.1;
+   for(let i=0;i<=32;i++){
+    const sx=38+i*.05;if(!behind&&sx<=38.66)continue;
+    for(let z=-2;z<top-.1;z+=.25){
+     const [h]=castOn(set,[mapx(sx),y+sign*3,z],[mapx(sx),y-sign*20,z]);
+     if(!h||Math.abs(-h.point.z/ft-y)>.55)misses.push({label,behind,sx,z,hit:h?.point.toArray().map(v=>v/ft)});
+     probes++;
+    }
+   }
+  }
+  console.log('SALTBOX_SLIT '+JSON.stringify({fit,probes,misses:misses.length,examples:misses.slice(0,4)}));
+  assert.equal(misses.length,0,'wall line coverage');
+ });
+ await test('saltbox porch cheeks stop oblique exterior rays full and light '+fit,()=>{
+  let probes=0;const leaks=[];const porch=roof('rear-porch');
+  for(const [label,set] of [['street',probeFull],['light',probeLight]])for(const side of [-1,1]){
+   const edge=side===1?17.9:3.6,skin=edge+side*.25;
+   for(const [dx,dy,eyeZ] of [[2.2,56.75,10.6],[5,60,8],[9,52,16],[2,49,20]]){
+    const eye=[mapx(edge+side*dx),dy-t.depth_ft/2,eyeZ];
+    for(let sy=27.5;sy<44.6;sy+=.2){
+     const y=sy-t.depth_ft/2;
+     const bottom=y<back?R.sectionHeight(rear,mapx(edge),y):porch.plate;
+     const top=R.sectionHeight(porch,mapx(edge),y)-.15;
+     for(let z=bottom+.12;z<top;z+=.2){
+      const target=[mapx(skin),y,z],o=point(...eye),d=point(...target).sub(o).normalize();
+      const [h]=new THREE.Raycaster(o,d,0,120*ft).intersectObjects(set);
+      if(h){const hx=h.point.x/ft,hy=-h.point.z/ft,hz=h.point.y/ft-b.base;
+       if(hy<back-.5&&hy>street-.6&&hx>left&&hx<join&&hz<R.sectionHeight(hy<ridge?front:rear,hx,hy)-.1)
+        leaks.push({label,side,eye,target,hit:[hx,hy,hz],slot:h.object.geometry.userData.slot});
+      }
+      probes++;
+     }
+    }
+   }
+  }
+  console.log('SALTBOX_CHEEKS '+JSON.stringify({fit,probes,leaks:leaks.length,counts:Object.fromEntries(['street','light'].flatMap(label=>[-1,1].map(side=>[label+side,leaks.filter(v=>v.label===label&&v.side===side).length]))),examples:leaks.slice(0,4)}));
+  assert.equal(leaks.length,0,'oblique rays must not reach inside main house');
+ });
+ await test('saltbox right gable has no exposed opening parts above garage '+fit,()=>{
+  let probes=0;const exposed=[];
+  for(const [label,set] of [['street',probeFull],['light',probeLight]])for(let sy=7.9;sy<33.5;sy+=.05){
+   const y=sy-t.depth_ft/2;
+   const s=y<garage.rect[1]?gf:garage,top=R.sectionHeight(s,(s.rect[0]+s.rect[2])/2,y);
+   for(let z=top+.002;z<R.sectionHeight(y<ridge?front:rear,join,y);z+=.05){
+    for(const h of castOn(set,[right+4,y,z],[join-.5,y,z])){
+     const ranges=h.object.geometry.userData.partRanges||[];
+     const part=ranges.find(r=>h.faceIndex*3>=r.start&&h.faceIndex*3<r.start+r.count);
+     if(part&&(part.openingId?.includes('main-w1')||part.pieceId?.includes('main-w1')))
+      exposed.push({label,y,z,part});
+    }probes++;
+   }
+  }
+  console.log('SALTBOX_GABLE_OPENINGS '+JSON.stringify({fit,probes,exposed:exposed.length,examples:exposed.slice(0,3)}));
+  assert.equal(exposed.length,0,'no main right gable aperture above garage roof');
+  assert.ok(!b.openings.some(o=>o.id==='derived-main-w1-1'),'photo-absent right gable window omitted');
+ });
+ console.log('SALTBOX_LIGHT_METRICS '+JSON.stringify({fit,triangles:light.meshes.reduce((n,m)=>n+m.index.length/3,0),draws:drawsFor(Object.fromEntries(lightGeometry.map((g,i)=>[i,g])),b),materialGroups:light.meshes.length}));
+ [...probeFull,...probeLight].forEach(m=>m.geometry.dispose());
  lightGeometry.forEach(g=>g.dispose());
  await test('saltbox unequal eaves and forward ridge '+fit,()=>{
   assert.ok(front.plate-rear.plate>=7);assert.ok(ridge<(street+back)/2);

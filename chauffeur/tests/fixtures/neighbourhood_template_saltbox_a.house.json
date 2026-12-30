@@ -299,7 +299,7 @@
             "id": "garage-w0",
             "level": "garage",
             "from": [
-              6.8,
+              6.5,
               -8.85
             ],
             "to": [
@@ -311,7 +311,7 @@
             "exterior": true,
             "footprint": [
               [
-                6.8,
+                6.5,
                 -8.6
               ],
               [
@@ -323,7 +323,7 @@
                 -9.1
               ],
               [
-                6.8,
+                6.5,
                 -9.1
               ]
             ]
@@ -369,7 +369,7 @@
               16.75
             ],
             "to": [
-              6.8,
+              6.5,
               16.75
             ],
             "height": 11.58,
@@ -381,11 +381,11 @@
                 16.5
               ],
               [
-                6.8,
+                6.5,
                 16.5
               ],
               [
-                6.8,
+                6.5,
                 17
               ],
               [
@@ -589,7 +589,7 @@
           {
             "id": "garage-door-1",
             "kind": "garage",
-            "at": 7.700000000000003,
+            "at": 8,
             "width": 9,
             "sill": 0,
             "head": 8,
@@ -598,7 +598,7 @@
           {
             "id": "garage-door-2",
             "kind": "garage",
-            "at": 18.450000000000003,
+            "at": 18.75,
             "width": 9,
             "sill": 0,
             "head": 8,
@@ -652,21 +652,6 @@
             "head": 6.666666666666667,
             "panels": 2,
             "id": "derived-patio-main-w1",
-            "wall": "main-w1",
-            "why": "Derived by rule from front units; not photographic evidence."
-          },
-          {
-            "kind": "window",
-            "width": 2.16,
-            "sill": 11.695,
-            "head": 15.455,
-            "window_type": "double_hung",
-            "split": "double_hung",
-            "grille": "colonial",
-            "grille_cols": 2,
-            "grille_rows": 3,
-            "at": 16.75,
-            "id": "derived-main-w1-1",
             "wall": "main-w1",
             "why": "Derived by rule from front units; not photographic evidence."
           }
@@ -923,7 +908,7 @@
               "level": "garage",
               "kind": "shed",
               "rect": [
-                6.8,
+                6.5,
                 -8.85,
                 32.1,
                 3.75
@@ -1067,13 +1052,13 @@
                   "overhang_ft": 0
                 },
                 {
-                  "overhang_ft": 0.25
+                  "overhang_ft": 0.04
                 },
                 {
                   "overhang_ft": 0.25
                 },
                 {
-                  "overhang_ft": 0.25
+                  "overhang_ft": 0.04
                 }
               ],
               "porch": true,
@@ -1103,7 +1088,7 @@
             "kind": "garage",
             "polygon": [
               [
-                6.8,
+                6.5,
                 -8.85
               ],
               [
@@ -1115,7 +1100,7 @@
                 16.75
               ],
               [
-                6.8,
+                6.5,
                 16.75
               ]
             ],
@@ -1138,11 +1123,11 @@
                 -8.85
               ],
               [
-                6.8,
+                6.5,
                 -8.85
               ],
               [
-                6.8,
+                6.5,
                 16.75
               ],
               [
@@ -1176,7 +1161,7 @@
       }
     }
   },
-  "size": 12508,
+  "size": 12170,
   "state": {
     "place": {
       "buildings": [
