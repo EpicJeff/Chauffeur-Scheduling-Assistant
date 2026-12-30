@@ -1109,8 +1109,8 @@ def main():
     totals = {key: sum(report[key] for report in reports) for key in
               ('passed', 'failed', 'contacts', 'sharedContacts', 'prairieSharedContacts', 'halfStations', 'eaveStations', 'valleyStations')}
     print(f"{totals['passed']} drainage checks passed; {totals['failed']} failed")
-    # Prairie adds three fits per house:121+6; Modern Prairie shared contacts127+128+127=382.
-    assert totals['passed'] + totals['failed'] == 127, 'drainage check count'
+    # Prairie adds three fits per house:121+6; Modern Prairie shared contacts127+128+127=382; Saltbox adds three fits:127+3.
+    assert totals['passed'] + totals['failed'] == 130, 'drainage check count'
     assert totals['contacts'] > 0, 'the drainage gate must sample built lower roofs'
     # The full-width split-level rear gable removes 359 contacts. Extending
     # the 1990s B garage-wall roof adds 30 at its new front junction.

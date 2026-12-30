@@ -440,7 +440,7 @@ async function streetWallRays(type, kitId, label, caseId) {
    const normal=[sign*dy,-sign*dx],outward=new THREE.Vector3(normal[0],0,-normal[1]);
    const gables=wallGables(body,w,normal);
    const floor=wallFloorProfile(body,w);
-   const profiled=['cape_cod_a','dutch_colonial_a'].includes(type.spec.template);
+   const profiled=['cape_cod_a','dutch_colonial_a','saltbox_a'].includes(type.spec.template);
    // These traces have full-height wall carriers cut by their bearing roof.
    // A walled dormer also has its own roof, distinct from its lower host.
    const wallRoofs=profiled
@@ -761,7 +761,8 @@ for(const [kitId,kit] of kits) {
 // The full roster restores seven procedural subjects previously displaced by
 // fitted plans. Prairie adds 18 default subjects (8 new-kit and 10 traced)
 // and 33 full subjects (23 new-kit and 10 traced): 237->255, 599->632.
-assert.equal(cases.length,input.full?632:255,'wall probe case count');
+// Saltbox adds its three fits to both: 258 and 635.
+assert.equal(cases.length,input.full?635:258,'wall probe case count');
 console.log('STREET_WALL_CASES '+JSON.stringify(cases.map(c=>c.caseId)));
 for(const [i,{type,kitId,label,caseId}] of cases.entries()) {
  if(i%input.shards!==input.shard)continue;
@@ -794,6 +795,11 @@ def main():
                    ('missedWall', 'missedGable', 'missedBand'))
         print('RESTORED_PROCEDURAL_WALL_CONTRIBUTION', added)
         rows = [row for row in rows if row['caseId'] not in added_ids]
+    saltbox = [row for row in rows if row.get('template') == 'saltbox_a']
+    assert len(saltbox) == 3, 'Saltbox authored/min/max contribution'
+    assert all(row[key] == 0 for row in saltbox for key in ('missedWall', 'missedGable', 'missedBand'))
+    print('SALTBOX_WALL_CONTRIBUTION', saltbox)
+    rows = [row for row in rows if row.get('template') != 'saltbox_a']
     prairie = [row for row in rows if row['kitId'] == 'modern_prairie' or row.get('template') == 'prairie_a']
     assert {row['kitId'] for row in prairie} == {'modern_prairie', 'prairie'}
     print('PRAIRIE_WALL_CONTRIBUTION', prairie)

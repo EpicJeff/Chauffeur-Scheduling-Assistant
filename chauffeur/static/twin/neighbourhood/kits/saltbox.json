@@ -288,5 +288,6 @@
         }
       ]
     }
-  ]
+  ],
+  "templates": ["saltbox_a"]
 }

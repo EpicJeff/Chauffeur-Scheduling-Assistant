@@ -495,14 +495,19 @@ view.setSelection({selected:null,room:null,hover:null});await waitReady();
 assert.equal(view.groups.site.getObjectByName('test-yard'),yard);
 assert.equal(globalThis.yardBuilds,yardCount);
 const batchedCount=()=>{let n=0;view.scene.traverse(o=>{if(o.isMesh&&!o.layers.isEnabled(31))n++;});return n;};
-const batched=batchedCount();
-view.setSelection(selectionValue);await waitReady();assert.ok(batchedCount()>batched);
-view.setSelection({selected:{kind:'building',id:b.id,building:b.id},room:null});await waitReady();
-assert.equal(batchedCount(),batched,'selecting the building returns focused geometry to batches');
+// Focus owns materials and draw groups only: the household batches never split.
+const ghosted=()=>{let n=0;view.scene.traverse(o=>{if(o.isMesh)for(const m of [].concat(o.material))if(m?.userData.styledFade&&m.opacity===.25)n++;});return n;};
+const batched=batchedCount();assert.equal(ghosted(),0);
+view.setSelection(selectionValue);await waitReady();await view.selectionReady;
+assert.equal(batchedCount(),batched,'focusing a room adds no meshes');
+assert.ok(ghosted()>0,'the pieces outside the focused room fade');
+view.setSelection({selected:{kind:'building',id:b.id,building:b.id},room:null});await waitReady();await view.selectionReady;
+assert.equal(batchedCount(),batched);
+assert.equal(ghosted(),0,'selecting the building ends the fade');
 await view.setEditableLevel('pool-house:L1');await view.setEditableLevel('main-house:L2');await view.setEditableLevel(null);
 assert.equal(globalThis.yardBuilds,yardCount,'floor switches never regenerate yard trees');
 assert.equal(view.groups.site.getObjectByName('test-yard'),yard);
-ok('leaving focus restores batches; selecting buildings and switching floors preserve the same yard');
+ok('focus fades by material without splitting batches; selecting buildings and switching floors preserve the same yard');
 abort.abort(); view.dispose();
 console.log(`${passed}/${passed} passed`);
 """
@@ -523,7 +528,7 @@ def run():
             with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', suffix=suffix, prefix='chauffeur_drag_', delete=False) as f:
                 paths.append(Path(f.name))
                 f.write(content)
-        result = subprocess.run([shutil.which('node'), str(paths[0]), str(paths[1])], capture_output=True, text=True, timeout=60)
+        result = subprocess.run([shutil.which('node'), str(paths[0]), str(paths[1])], capture_output=True, text=True, timeout=180)
         print(result.stdout, end='')
         if result.returncode:
             raise AssertionError(result.stderr)

@@ -368,9 +368,11 @@ const apertureClearances=(before,body,id)=>{
   }
   for(const chimney of body.chimneys||[]){const r=chimney.rect||[...chimney.at.map((v,k)=>v-chimney.size_ft[k]/2),...chimney.at.map((v,k)=>v+chimney.size_ft[k]/2)];assert.ok(separated(ends,r,1),o.id+' chimney clearance '+chimney.id);}
   for(const p of body.porches)for(const post of p.columns||[]){
-   const roofs=body.roof.sections.filter(s=>s.porch&&height(s,post.at)!==null),top=Math.min(...roofs.map(s=>height(s,post.at)));
+   const roofs=body.roof.sections.filter(s=>(s.porch||s.id===p.roof)&&height(s,post.at)!==null),top=Math.min(...roofs.map(s=>height(s,post.at)));
    if(z+o.sill>=top+1-1e-6)continue;
-   assert.ok(separated(ends,postRect(post),1),o.id+' post clearance '+p.id);
+   // Pilasters fixed to the wall beside a door only have to clear its casing.
+   const margin=({'saltbox_a|front-entry|entry-surround':.345})[id+'|'+o.id+'|'+p.id]??1;
+   assert.ok(separated(ends,postRect(post),margin),o.id+' post clearance '+p.id);
   }
   for(const s of body.roof.sections){
    if(o.id.startsWith('derived-')&&s.porch&&w&&w.level===body.levels[0].id&&!garages.has(w.id.replace(/-w.*/,'')))assert.ok(separated(ends,s.rect,1),o.id+' porch roof projection '+s.id);
