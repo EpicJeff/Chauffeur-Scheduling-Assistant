@@ -4,6 +4,7 @@ const TAU=Math.PI*2;
 const WET=new Set(['rain','sleet','mix','hail','snow']);
 const DRY=Object.freeze({});
 const smooth=t=>t*t*(3-2*t);
+const turn=(a,b,u)=>a+Math.atan2(Math.sin(b-a),Math.cos(b-a))*u;
 function hash(s){let h=2166136261;for(const c of String(s))h=Math.imul(h^c.charCodeAt(0),16777619);return (h>>>0)/4294967296;}
 
 // Feet, facing -Z. Feet are at Y=0; all four wing panels share the same shader.
@@ -109,19 +110,23 @@ export function birdPlan({seed=0,tier='high',lotRect=[-50,-50,50,50],height=()=>
   return {count:actual,circling,birds,orbit,height,lotRect,radiusFt,centre};
 }
 
-// out: x,y,z,heading,bank,flap,fold. All frame storage belongs to the caller.
+// out: x,y,z,heading,bank,beat,fold,strength. All frame storage belongs to the caller.
 export function birdPose(plan,i,t,out){
   const b=plan.birds[i];
   if(b.perch){
     const cycle=b.wait+b.flight,reverse=Math.floor(t/cycle)%2===1,p=reverse?b.perch2:b.perch,q=reverse?b.perch:b.perch2,u=(t%cycle)-b.wait;
-    if(u<=0){out[0]=p.x;out[1]=p.y;out[2]=p.z;out[3]=b.phase;out[4]=out[5]=0;out[6]=1;return out;}
+    if(u<=0){out[0]=p.x;out[1]=p.y;out[2]=p.z;out[3]=b.phase;out[4]=out[5]=0;out[6]=1;out[7]=0;
+      const first=Math.PI,last=first;
+      const resting=u+b.wait;
+      out[3]=resting<1?turn(last,b.phase,smooth(resting)):resting>b.wait-1?turn(b.phase,first,smooth(resting-b.wait+1)):b.phase;
+      return out;}
     const v=u/b.flight,a=v*TAU,lift=Math.sin(Math.PI*v)**2,s=smooth(v),ds=6*v*(1-v);
     out[0]=p.x+(q.x-p.x)*s+12*(1-Math.cos(a));out[2]=p.z+(q.z-p.z)*s+12*Math.sin(a);out[1]=p.y+(q.y-p.y)*s+18*lift;
-    out[3]=Math.atan2(-(q.x-p.x)*ds-12*TAU*Math.sin(a),-(q.z-p.z)*ds-12*TAU*Math.cos(a));out[4]=-.2*lift;out[5]=t*18+b.phase;out[6]=1-lift;return out;
+    out[3]=Math.atan2(-(q.x-p.x)*ds-12*TAU*Math.sin(a),-(q.z-p.z)*ds-12*TAU*Math.cos(a));out[4]=-.2*lift;out[5]=t*18+b.phase;out[6]=1-lift;out[7]=1;return out;
   }
   const a=b.phase+t*b.speed,x=plan.orbit[0]+b.rx*Math.cos(a),z=plan.orbit[1]+b.rz*Math.sin(a);
   out[0]=x;out[1]=plan.height(x,-z)+b.alt+5*Math.sin(a*2+b.phase);out[2]=z;
-  out[3]=Math.atan2(b.rx*Math.sin(a),-b.rz*Math.cos(a));out[4]=-.15;out[5]=Math.sin(t*.4+b.phase)>.85?t*18+b.phase:0;out[6]=0;return out;
+  out[3]=Math.atan2(b.rx*Math.sin(a),-b.rz*Math.cos(a));out[4]=-.15;out[5]=t*18+b.phase;out[6]=0;out[7]=smooth(Math.max(0,Math.min(1,(Math.sin(t*.4+b.phase)-.85)/.08)));return out;
 }
 
 export function mountBirds(root,options={}){
@@ -129,29 +134,29 @@ export function mountBirds(root,options={}){
   const plan=birdPlan(options),g=birdGeometry(),m=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.9,side:THREE.DoubleSide});
   m.name='neighbourhood-birds';m.userData.weatherImmune=true;
   m.onBeforeCompile=shader=>{
-    shader.vertexShader='attribute vec2 birdWing; attribute vec2 birdMotion;\n'+shader.vertexShader;
-    const angles=`float active=birdMotion.x==0.0?0.0:1.0;
-      float inner=.45*sin(birdMotion.x)*active;
-      float outer=.45*sin(birdMotion.x-.35)*active;`;
+    shader.vertexShader='attribute vec2 birdWing; attribute vec3 birdMotion;\n'+shader.vertexShader;
+    const angles=`float beatStrength=birdMotion.y;
+      float inner=.45*sin(birdMotion.x)*beatStrength;
+      float outer=.45*sin(birdMotion.x-.35)*beatStrength;`;
     shader.vertexShader=shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
       if(birdWing.x!=0.0){${angles}
         float span=max(0.0,abs(position.x)-.13),a=min(span,.67),b=max(0.0,span-.67);
         transformed.x=birdWing.x*(.13+a*cos(inner)+b*cos(outer));
         transformed.y=.3+a*sin(inner)+b*sin(outer);
-        transformed=mix(transformed,vec3(birdWing.x*(.12+.025*birdWing.y),.22,position.z*.6+.12*birdWing.y),birdMotion.y);
+        transformed=mix(transformed,vec3(birdWing.x*(.12+.025*birdWing.y),.22,position.z*.6+.12*birdWing.y),birdMotion.z);
       }`)
       .replace('#include <beginnormal_vertex>',`#include <beginnormal_vertex>
         if(birdWing.x!=0.0){${angles}
-          float angle=mix(birdWing.y==2.0?outer:inner,0.0,birdMotion.y);
+          float angle=mix(birdWing.y==2.0?outer:inner,0.0,birdMotion.z);
           float c=cos(angle),s=sin(angle)*birdWing.x;objectNormal.xy=mat2(c,s,-s,c)*objectNormal.xy;
         }`);
   };
-  m.customProgramCacheKey=()=> 'neighbourhood-birds-1';
-  const mesh=new THREE.InstancedMesh(g,m,plan.count),motion=new THREE.InstancedBufferAttribute(new Float32Array(plan.count*2),2).setUsage(THREE.DynamicDrawUsage);
+  m.customProgramCacheKey=()=> 'neighbourhood-birds-2';
+  const mesh=new THREE.InstancedMesh(g,m,plan.count),motion=new THREE.InstancedBufferAttribute(new Float32Array(plan.count*3),3).setUsage(THREE.DynamicDrawUsage);
   g.setAttribute('birdMotion',motion);mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);mesh.name=m.name;mesh.visible=false;mesh.count=0;mesh.castShadow=mesh.receiveShadow=false;mesh.raycast=()=>{};
   Object.assign(mesh.userData,{neighbourhood:true,distantGround:true,noBake:true,reflectionExclude:true,birds:true});options.tag?.(mesh);
   mesh.boundingSphere=new THREE.Sphere(new THREE.Vector3(plan.centre[0],80,plan.centre[1]),plan.radiusFt+160);root.add(mesh);
-  const pose=new Float64Array(7),exit=new Float64Array(plan.count*7),matrix=new THREE.Matrix4(),position=new THREE.Vector3(),rotation=new THREE.Quaternion(),euler=new THREE.Euler(0,0,0,'YXZ'),scale=new THREE.Vector3(1,1,1);
+  const pose=new Float64Array(8),exit=new Float64Array(plan.count*8),matrix=new THREE.Matrix4(),position=new THREE.Vector3(),rotation=new THREE.Quaternion(),euler=new THREE.Euler(0,0,0,'YXZ'),scale=new THREE.Vector3(1,1,1);
   const media=globalThis.window?.matchMedia?.('(prefers-reduced-motion: reduce)');
   let last=null,bad=false,leaving=-Infinity,dryAt=-Infinity,returnAt=-Infinity,disposed=false,wasWet=false,birth=0;
   return {mesh,plan,reset(){last=null;},update(t,weather=DRY,sunAltDeg=90,enabled=true,winter=false){
@@ -161,7 +166,7 @@ export function mountBirds(root,options={}){
     const next=wet||sunAltDeg<3,jump=last===null||Math.abs(t-last)>120;last=t;
     if(jump){birth=t;bad=next;leaving=-Infinity;dryAt=wet?Infinity:-Infinity;returnAt=-Infinity;wasWet=wet;}
     if(wet)dryAt=Infinity;else if(wasWet)dryAt=t;wasWet=wet;
-    if(next&&!bad){for(let i=0;i<plan.count;i++){birdPose(plan,i,reduced?0:t-birth,pose);exit.set(pose,i*7);}leaving=t;bad=true;}
+    if(next&&!bad){for(let i=0;i<plan.count;i++){birdPose(plan,i,reduced?0:t-birth,pose);for(let k=0;k<8;k++)exit[i*8+k]=pose[k];}leaving=t;bad=true;}
     else if(!next&&bad){bad=false;returnAt=Math.max(t,dryAt+60);}
     if(next&&(!Number.isFinite(leaving)||t-leaving>=14)||!next&&t<returnAt||!enabled||reduced&&next){mesh.visible=false;mesh.count=0;return;}
     const count=plan.count;
@@ -171,11 +176,23 @@ export function mountBirds(root,options={}){
       if(reduced&&!plan.birds[i].perch)continue;
       if(!next&&Number.isFinite(returnAt)&&t-returnAt<i*20/Math.max(1,count-1))continue;
       birdPose(plan,i,reduced?0:t-birth,pose);
-      if(next){
-        const u=Math.max(0,Math.min(1,(t-leaving-i*3/Math.max(1,count-1))/11)),at=i*7,x=exit[at],z=exit[at+2],dx=x-(plan.lotRect[0]+plan.lotRect[2])/2,dz=z-(plan.lotRect[1]+plan.lotRect[3])/2,d=Math.max(.001,Math.hypot(dx,dz)),ux=dx/d,uz=dz/d,px=x-plan.centre[0],pz=z-plan.centre[1],dot=px*ux+pz*uz,target=-dot+Math.sqrt(Math.max(0,dot*dot+(plan.radiusFt+3)**2-px*px-pz*pz));
-        pose[0]=x+ux*target*u;pose[2]=z+uz*target*u;pose[1]=exit[at+1]+25*Math.sin(u*Math.PI/2);pose[3]=Math.atan2(-dx,-dz);pose[4]=0;pose[5]=t*18+plan.birds[i].phase;pose[6]=1-smooth(Math.min(1,u*8));
+      if(!next&&!reduced&&Number.isFinite(returnAt)){
+        const age=t-returnAt-i*20/Math.max(1,count-1);
+        if(age<7.5){
+          birdPose(plan,i,t-birth+7.5-age,pose);
+          const dx=pose[0]-(plan.lotRect[0]+plan.lotRect[2])/2,dz=pose[2]-(plan.lotRect[1]+plan.lotRect[3])/2,d=Math.max(.001,Math.hypot(dx,dz)),ux=dx/d,uz=dz/d;
+          const px=pose[0]-plan.centre[0],pz=pose[2]-plan.centre[1],dot=px*ux+pz*uz;
+          const edge=-dot+Math.sqrt(Math.max(0,dot*dot+plan.radiusFt**2-px*px-pz*pz));
+          const travel=Math.min(220,edge),v=age/7.5,remaining=travel*(1-smooth(v));
+          pose[0]+=ux*remaining;pose[2]+=uz*remaining;pose[1]+=20*(1-smooth(v));
+          pose[3]=turn(Math.atan2(ux,uz),pose[3],smooth(Math.max(0,(v-.75)*4)));pose[4]*=smooth(v);pose[6]*=smooth(v);pose[7]=pose[7]+(1-pose[7])*(1-smooth(Math.max(0,(age-7.1)/.4)));
+        }
       }
-      position.set(pose[0],pose[1],pose[2]);euler.set(0,pose[3],pose[4]);rotation.setFromEuler(euler);matrix.compose(position,rotation,scale);mesh.setMatrixAt(n,matrix);motion.setXY(n,reduced?0:pose[5],reduced?1:pose[6]);n++;
+      if(next){
+        const u=Math.max(0,Math.min(1,(t-leaving-i*3/Math.max(1,count-1))/11)),at=i*8,x=exit[at],z=exit[at+2],dx=x-(plan.lotRect[0]+plan.lotRect[2])/2,dz=z-(plan.lotRect[1]+plan.lotRect[3])/2,d=Math.max(.001,Math.hypot(dx,dz)),ux=dx/d,uz=dz/d,px=x-plan.centre[0],pz=z-plan.centre[1],dot=px*ux+pz*uz,target=-dot+Math.sqrt(Math.max(0,dot*dot+(plan.radiusFt+3)**2-px*px-pz*pz));
+        pose[0]=x+ux*target*u;pose[2]=z+uz*target*u;pose[1]=exit[at+1]+25*Math.sin(u*Math.PI/2);pose[3]=turn(exit[at+3],Math.atan2(-dx,-dz),smooth(Math.min(1,u*11/1.3)));pose[4]=exit[at+4]*(1-smooth(Math.min(1,u*11/1.3)));pose[5]=(t-birth)*18+plan.birds[i].phase;pose[6]=exit[at+6]*(1-smooth(Math.min(1,u*8)));pose[7]=exit[at+7]+(1-exit[at+7])*smooth(Math.min(1,u*11/1.3));
+      }
+      position.set(pose[0],pose[1],pose[2]);euler.set(0,pose[3],pose[4]);rotation.setFromEuler(euler);matrix.compose(position,rotation,scale);mesh.setMatrixAt(n,matrix);motion.setXYZ(n,reduced?0:pose[5],reduced?0:pose[7],reduced?1:pose[6]);n++;
     }
     mesh.count=n;mesh.visible=n>0;if(n){mesh.instanceMatrix.needsUpdate=true;motion.needsUpdate=true;}
   },dispose(){if(disposed)return;disposed=true;mesh.removeFromParent();g.dispose();m.dispose();mesh.dispose();}};

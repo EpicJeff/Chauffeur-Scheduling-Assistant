@@ -10,15 +10,16 @@ const {birdGeometry,birdPlan,birdPose,mountBirds,ridgePerches}=await import(path
 const options={seed:61,tier:'high',lotRect:[-50,-50,50,50],centre:[0,0],radiusFt:450,height:()=>0,
  perches:Array.from({length:10},(_,i)=>({x:160+i*8,y:20,z:150,ridge:'r'+Math.floor(i/3)}))};
 const g=birdGeometry();assert.ok(g.attributes.position.count/3<=60);g.computeBoundingBox();assert.equal(g.boundingBox.max.x-g.boundingBox.min.x,3);assert.equal(g.boundingBox.max.z-g.boundingBox.min.z,1.5);
-const a=birdPlan(options),b=birdPlan(options),out=new Float64Array(7),other=new Float64Array(7),previous=new Float64Array(a.count*3);
+const a=birdPlan(options),b=birdPlan(options),out=new Float64Array(8),other=new Float64Array(8),previous=new Float64Array(a.count*8);
 assert.equal(a.count,14);assert.equal(birdPlan({...options,tier:'medium'}).count,10);
-for(let tick=0;tick<=12000;tick++){
+for(let tick=0;tick<=24000;tick++){
  const occupied=new Set();
  for(let i=0;i<a.count;i++){
-  birdPose(a,i,tick*.1,out);birdPose(b,i,tick*.1,other);assert.deepEqual(out,other);
+  birdPose(a,i,tick*.05,out);birdPose(b,i,tick*.05,other);assert.deepEqual(out,other);
   const [x,y,z]=out;assert.ok(!(x>=-50&&x<=50&&z>=-50&&z<=50));assert.ok(y>=0);assert.ok(Math.hypot(x,z)<=450.001);
-  if(tick)assert.ok(Math.hypot(x-previous[i*3],y-previous[i*3+1],z-previous[i*3+2])<=4.5,'continuous speed <=45 ft/s');
-  previous.set(out.subarray(0,3),i*3);
+  if(tick)assert.ok(Math.hypot(x-previous[i*8],y-previous[i*8+1],z-previous[i*8+2])<=2.25,'continuous speed <=45 ft/s');
+  if(tick){assert.ok(Math.abs(Math.atan2(Math.sin(out[3]-previous[i*8+3]),Math.cos(out[3]-previous[i*8+3])))<=12*Math.PI/180,'heading');assert.ok(Math.abs(out[4]-previous[i*8+4])<=10*Math.PI/180,'bank');assert.ok(Math.abs(out[7]*(1-out[6])-previous[i*8+7]*(1-previous[i*8+6]))*.45<=25*Math.PI/180,'wing strength');}
+  previous.set(out,i*8);
   if(out[6]===1){const k=x+':'+z;assert.ok(!occupied.has(k));occupied.add(k);assert.equal(y,20);}
  }
 }
@@ -46,6 +47,11 @@ const {installWeatherSurface}=await import(pathToFileURL(input.root+'/static/twi
 const shade=mountBirds(root,options),haze=installStageHaze(litScene,{}),cloud=installCloudShadow(litScene,{uniforms:createCloudUniforms()}),weatherHook=installWeatherSurface(litScene);
 haze.prepare();cloud.prepare();weatherHook.prepare();const shader={vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader,uniforms:{}};shade.mesh.material.onBeforeCompile(shader);
 const expand=s=>s.replace(/#include <([^>]+)>/g,(_,key)=>expand(THREE.ShaderChunk[key]||''));
+const reserved=new Set(('attribute const uniform varying layout centroid noperspective break continue do for while switch case default if else in out inout float double int void bool true false invariant discard return mat2 mat3 mat4 dmat2 dmat3 dmat4 mat2x2 mat2x3 mat2x4 mat3x2 mat3x3 mat3x4 mat4x2 mat4x3 mat4x4 vec2 vec3 vec4 ivec2 ivec3 ivec4 bvec2 bvec3 bvec4 uint uvec2 uvec3 uvec4 lowp mediump highp precision sampler2D sampler3D samplerCube sampler2DShadow samplerCubeShadow sampler2DArray sampler2DArrayShadow isampler2D isampler3D isamplerCube isampler2DArray usampler2D usampler3D usamplerCube usampler2DArray struct common partition active asm class union enum typedef template this packed goto inline noinline volatile public static extern external interface long short half fixed unsigned superp input output hvec2 hvec3 hvec4 fvec2 fvec3 fvec4 sampler3DRect filter sizeof cast namespace using row_major sample patch subroutine smooth flat').split(' '));
+const scopes=[new Set()];
+for(const token of shader.vertexShader.matchAll(/([{}])|\b(?:float|vec[234]|mat[234])\s+([^;]+)/g)){
+ if(token[1]==='{')scopes.push(new Set());else if(token[1]==='}')scopes.pop();else{for(const declaration of token[2].split(/,(?![^()]*\))/)){const name=declaration.trim().match(/^([A-Za-z_]\w*)/)?.[1];if(!name)continue;assert.ok(!reserved.has(name),'reserved '+name);assert.ok(!scopes.at(-1).has(name),'duplicate '+name);scopes.at(-1).add(name);}}
+}
 assert.match(shader.vertexShader,/birdMotion/);assert.match(expand(shader.fragmentShader),/stageRing/);assert.match(expand(shader.fragmentShader),/cloud/);assert.doesNotMatch(shader.fragmentShader,/weatherSurface/);assert.equal(shade.mesh.material.roughness,.9);
 shade.dispose();haze.dispose();cloud.dispose();weatherHook.dispose();
 const source=readFileSync(input.root+'/static/twin/twin_view.js','utf8');
@@ -77,6 +83,21 @@ assert.equal(preview.mesh.instanceMatrix.array,heapMatrix);assert.equal(preview.
 preview.reset();preview.update(0,{precip:'none',rate:0,snowDepth:1},90,true,true);assert.equal(preview.mesh.count,7);preview.dispose();
 for(const weather of [{precip:'mix',rate:1},{precip:'hail',rate:1},{precip:'snow',rate:.5},{precip:'none',rate:0,clouds:{lightning:true}}]){const fx=mountBirds(root,options);fx.update(0,weather,90);assert.equal(fx.mesh.visible,false);fx.dispose();}
 const pause=mountBirds(root,options);pause.update(0,dry,90);pause.update(1,dry,90);const held=pause.mesh.instanceMatrix.array.slice();pause.update(1,dry,90);assert.deepEqual(pause.mesh.instanceMatrix.array,held);pause.update(2,dry,0);pause.update(16,dry,0);assert.equal(pause.mesh.visible,false);pause.update(17,dry,90);assert.equal(pause.mesh.count,1);pause.update(37,dry,90);assert.equal(pause.mesh.count,14);pause.dispose();
+// Exercise actual matrices through rain start/stop and all staggered arrivals.
+const flight=mountBirds(root,options),prev=new Float64Array(14*8),seen=new Uint8Array(14),mat=new THREE.Matrix4(),pos=new THREE.Vector3(),quat=new THREE.Quaternion(),scale=new THREE.Vector3(),angles=new THREE.Euler(0,0,0,'YXZ');
+for(let tick=0;tick<24000;tick++){
+ const t=tick*.05,wet=t>=100&&t<140||t>=700&&t<750;flight.update(t,wet?rain:dry,90);
+ for(let i=0;i<flight.mesh.count;i++){
+  flight.mesh.getMatrixAt(i,mat);mat.decompose(pos,quat,scale);angles.setFromQuaternion(quat,'YXZ');const k=i*8;
+  if(seen[i]){assert.ok(Math.hypot(pos.x-prev[k],pos.y-prev[k+1],pos.z-prev[k+2])<=2.251,'weather speed');assert.ok(Math.abs(Math.atan2(Math.sin(angles.y-prev[k+3]),Math.cos(angles.y-prev[k+3])))<=12*Math.PI/180+.001,'weather heading '+t+' bird '+i+' now '+angles.y+' prev '+prev[k+3]);assert.ok(Math.abs(angles.z-prev[k+4])<=10*Math.PI/180+.001,'weather bank');}
+  const motion=flight.mesh.geometry.attributes.birdMotion,beat=motion.getX(i),strength=motion.getY(i),fold=motion.getZ(i);
+  for(const lag of [0,.35]){const angle=.45*Math.sin(beat-lag)*strength*(1-fold);const slot=k+6+(lag?1:0);if(seen[i])assert.ok(Math.abs(angle-prev[slot])<=.45*18*.05+25*Math.PI/180,'weather wing jump beyond normal beat');prev[slot]=angle;}
+  assert.ok(!(pos.x>=-50&&pos.x<=50&&pos.z>=-50&&pos.z<=50),'weather lot');assert.ok(pos.y>=0,'weather ground');
+  prev[k]=pos.x;prev[k+1]=pos.y;prev[k+2]=pos.z;prev[k+3]=angles.y;prev[k+4]=angles.z;seen[i]=1;
+ }
+ for(let i=flight.mesh.count;i<14;i++)seen[i]=0;
+}
+flight.dispose();
 console.log('birds passed');
 """
 

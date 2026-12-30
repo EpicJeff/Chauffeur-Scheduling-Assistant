@@ -109,7 +109,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   const materials=new Map();
   const terrainSpecular={value:1};
   let nightGlow=0,typeBatches=null,lowHouses=null,garageSamples=[],typesComplete=true,nearTreeController=null,nearTreesLoading=null,fetching=0;
-  let birds=null,birdsReady=false;
+  let birds=null,birdsReady=false,birdsPending=null;
   let kitsPromise=null,loadedKits=null,kitsFailed=false,kitsRetryAt=0;
   let kitsRetry=null,kitsArrival=false,kitsWaiters=0;
   function rebuildForKits(){
@@ -309,6 +309,31 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     const step=fn=>{const start=performance.now();try{return fn();}finally{measured.longestStepMs=Math.max(measured.longestStepMs,performance.now()-start);}};
     let records=[];
     const current=()=>!stopped&&version===epoch&&data.stamp===payload?.stamp;
+    async function finishStreet(){
+      resolveYards();
+      measured.firstViewMs=performance.now()-started;metrics=measured;sweep();
+      if(building?.version===version)building=null;
+      rebuildForLights();rebuildForKits();
+      if(!current())return false;
+      birdsPending=version;
+      try {
+        if(viewer&&!birds){
+          while(waitingWoods===version||nearTreesLoading&&nearTreesLoading===nearTreeController){await wait();if(!current())return false;}
+          const extracting=birdPerchSteps(group);let next;
+          try {do{await wait();if(!current())return false;next=step(()=>extracting.next());}while(!next.done);}
+          finally {extracting.return();}
+          await wait();if(!current())return false;
+          const woods=(data.cover||[]).filter(c=>c.kind==='wood').map(c=>{
+            const ring=c.rings[0];let area=0,x=0,z=0;for(let i=0;i<ring.length;i++){const p=ring[i],q=ring[(i+1)%ring.length];area+=p[0]*q[1]-q[0]*p[1];x+=p[0];z-=p[1];}return {area:Math.abs(area),x:x/ring.length,z:z/ring.length,rings:c.rings.map(r=>r.map(p=>[p[0],-p[1]]))};
+          });
+          birds=step(()=>mountBirds(group,{seed:data.seed??0,tier,lotRect:opts.lotRect,centre:[opts.centre[0],-opts.centre[1]],radiusFt:Math.min(opts.radiusFt,data.radius_ft),height:h,perches:next.value,woods,tag}));
+          // Warm only after the street has supplied its first picture.
+          birdsReady=false;const warming=birds;onChange(handle);void Promise.resolve(warmBirds(birds.mesh)).catch(()=>{}).then(()=>{if(birds===warming&&!stopped){birdsReady=true;onChange(handle);}});
+        }
+      } catch(error) {if(current()){birds?.dispose();birds=null;birdsReady=false;measured.birdsError=String(error?.message||error);}}
+      finally {if(birdsPending===version)birdsPending=null;}
+      return current();
+    }
     const lot=lotRect(buildPlan);
     // Match opts.centre / house positions: plan y becomes neighbourhood -y.
     const opts={rect,lotRect:lot&&[lot[0],-lot[3],lot[2],-lot[1]],centre:[buildStage.centre[0],-buildStage.centre[1]],radiusFt:buildStage.radius,tier,lawnColour:lawnColour(getLawnMaterial()),lawnLook:lawnLook(getLawnMaterial()),mix};
@@ -564,7 +589,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         } catch(error) {
           if(!current())return false;
           measured.error=String(error?.message||error);
-          typesComplete=true;resolveYards();metrics=measured;onChange(handle);return true;
+          typesComplete=true;resolveYards();metrics=measured;onChange(handle);return await finishStreet();
         }
         const nearIds=new Set(Object.entries(selected.assign).filter(([,f])=>distance(f)<=nearFt)
           .sort(([a,f],[b,g])=>distance(f)-distance(g)||a.localeCompare(b)).slice(0,NEAR_MAX).map(([id])=>id));
@@ -624,8 +649,8 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
             measured.borrowed_lots=lowHouses.ids.filter(id=>selected.assign[id].borrowed).length;
             measured.shrunk_lots=lowHouses.ids.filter(id=>selected.assign[id].shrunk).length;
             garageSamples=sampledGrades;screenLightErrors=[...measured.lightErrors];typesComplete=true;resolveYards();group.updateMatrixWorld(true);
-            measured.firstViewMs=performance.now()-started;onChange(handle);sweep();return true;
-          }catch(error){if(!current())return false;measured.error=String(error?.message||error);typesComplete=true;resolveYards();onChange(handle);return true;}
+            onChange(handle);return await finishStreet();
+          }catch(error){if(!current())return false;measured.error=String(error?.message||error);typesComplete=true;resolveYards();onChange(handle);return await finishStreet();}
           finally{replacement?.dispose();}
         }
         let controller=null;
@@ -816,19 +841,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         } finally {if(controller!==typeBatches)controller?.dispose();}
       }
       resolveYards();
-      if(viewer&&!birds){
-        while(waitingWoods===version||nearTreesLoading&&nearTreesLoading===nearTreeController){await wait();if(!current())return false;}
-        const extracting=birdPerchSteps(group);let next;
-        do{await wait();if(!current()){extracting.return();return false;}next=step(()=>extracting.next());}while(!next.done);
-        await wait();if(!current())return false;
-        const woods=(data.cover||[]).filter(c=>c.kind==='wood').map(c=>{
-          const ring=c.rings[0];let area=0,x=0,z=0;for(let i=0;i<ring.length;i++){const p=ring[i],q=ring[(i+1)%ring.length];area+=p[0]*q[1]-q[0]*p[1];x+=p[0];z-=p[1];}return {area:Math.abs(area),x:x/ring.length,z:z/ring.length,rings:c.rings.map(r=>r.map(p=>[p[0],-p[1]]))};
-        });
-        birds=step(()=>mountBirds(group,{seed:data.seed??0,tier,lotRect:opts.lotRect,centre:[opts.centre[0],-opts.centre[1]],radiusFt:Math.min(opts.radiusFt,data.radius_ft),height:h,perches:next.value,woods,tag}));
-        // Warm only after the street has supplied its first picture.
-        birdsReady=false;const warming=birds;onChange(handle);void Promise.resolve(warmBirds(birds.mesh)).catch(()=>{}).then(()=>{if(birds===warming&&!stopped){birdsReady=true;onChange(handle);}});
-      }
-      measured.firstViewMs=performance.now()-started;metrics=measured;sweep();return current();
+      return await finishStreet();
     } catch(error) {discard();if(current()){clear();payload=null;onChange(handle);}return false;}
     finally {resolveYards();if(building?.version===version)building=null;rebuildForLights();rebuildForKits();}
   }
@@ -837,7 +850,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       if(stopped)return true;
       if(fetching)return false;
       if(!payload)return true;
-      return timer===null&&!building&&typesComplete&&waitingWoods===null&&woodsRetryTimer===null
+      return timer===null&&!building&&birdsPending===null&&typesComplete&&waitingWoods===null&&woodsRetryTimer===null
         &&!(nearTreesLoading&&nearTreesLoading===nearTreeController)
         &&!kitsRetry&&!kitsArrival&&!kitsWaiters&&!lightRetry&&!lightRetryTimer
         &&!lightRebuildPending&&!lightAutomaticPending;
