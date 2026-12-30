@@ -671,10 +671,11 @@ console.log(JSON.stringify(fits.map(f=>stretchPlan(t.plan,t,[Math.sign(f)*Math.m
         roof = max(body['roof']['sections'],
                    key=lambda s: (s['rect'][2]-s['rect'][0])*(s['rect'][3]-s['rect'][1]))
         document['size'] = 0
+        # A ground level that carries a full gable can pass the summary's 20 ft limit.
         document.setdefault('state', dict(
             place=dict(buildings=[dict(id=body['id'], name=body['name'], kind='main_house',
                 shell=dict(storeys=len({l['elevation'] for l in body['levels']}),
-                           wall_height=body['levels'][0]['ceiling'], roof=roof['kind'],
+                           wall_height=min(20, body['levels'][0]['ceiling']), roof=roof['kind'],
                            pitch=roof['pitch'], door_side='front'))],
                 lot=dict(front_bearing_deg=180), photo_tags={}),
             sources=[], page_roles=[], registrations=[]))

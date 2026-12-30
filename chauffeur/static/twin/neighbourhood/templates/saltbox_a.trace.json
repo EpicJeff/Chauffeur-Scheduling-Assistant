@@ -78,7 +78,8 @@
   "accents": [
     "#191c1b",
     "#999b98",
-    "#eeeae1"
+    "#eeeae1",
+    "#b9b9ad"
   ],
   "wall_footprints": true,
   "fixed_axes": [
@@ -854,19 +855,19 @@
       "level": "main",
       "polygon": [
         [
-          17.05,
+          16.85,
           -0.6
         ],
         [
-          21.65,
+          21.75,
           -0.6
         ],
         [
-          21.65,
+          21.75,
           0
         ],
         [
-          17.05,
+          16.85,
           0
         ]
       ],
@@ -875,14 +876,14 @@
       "columns": [
         {
           "at": [
-            17.35,
+            17.15,
             -0.3
           ],
           "size": 0.6
         },
         {
           "at": [
-            21.35,
+            21.45,
             -0.3
           ],
           "size": 0.6
@@ -953,7 +954,7 @@
     "Rear plane chosen 9.6/12, bearing 9.48, ridge 27.48 at y 11, garage ridge 19.88 at y 20.5; measured 9.5/12, eave 9, peaks 27.3/19.8. Front bearing 18.16 yields edge 17.48 at y -.8 (measured 17.4). Garage bearing 9.46 yields edge 8.80.",
     "Openings subtract the generator casing .345 ft at each edge; garage units 9 x 8 on floor -2.1, heads 5.9.",
     "Rear porch pitch chosen as 3.705/12 to meet rear plane at y 27.5, z 14.28, eave 9 at y 44.6.",
-    "Entry uses a 1.7 ft landing at floor height and four .6 ft risers over the 2.4 ft grade-to-floor rise (three steps plus the landing), within the portable house format 4..8 in stair range. Two .6 ft square white posts at x17.35/21.35 and y-.3 approximate flat pilasters; the existing porch beam supplies the head beneath the pediment.",
+    "Entry uses a 1.7 ft landing at floor height and four .6 ft risers over the 2.4 ft grade-to-floor rise (three steps plus the landing), within the portable house format 4..8 in stair range. Two .6 ft square white posts at x17.15/21.45, just outside the door casing, and y-.3 approximate flat pilasters; the existing porch beam supplies the head beneath the pediment.",
     "Elastic x zones 22.4..23.7, 28.2..30.7, 36..37.8 preserve the porches, the pediment, windows and garage doors. Depth fixed. Max stretch .08722 is just below the independent clearance optimum .087227398754.",
     "The entry pediment uses two small existing corbels; only its exposed front end is closed, because the rear edge is hosted on the main wall. Rear porch cheeks use existing closed shed-end siding.",
     "One flat full-height exterior wall carrier per gable, clipped to both rakes. Upper floor at z9.5 ends at y24 and is inset1ft inside the exterior to avoid clipping the gable carriers; this internal slab perimeter is estimated.",
