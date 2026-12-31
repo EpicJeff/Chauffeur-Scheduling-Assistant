@@ -1,6 +1,6 @@
 """Streaming ASGI prefix scope; authorization uses the routed template later."""
 import re
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 from starlette.responses import JSONResponse
 from services.twin_street_houses import workspace, builtins
 
@@ -75,6 +75,23 @@ def allowed(method, template):
     return (method, template) in WRITES
 
 
+def _scope_location(location, root, ident, host):
+    parts = urlsplit(location)
+    prefix = f'/house/street/{ident}'
+    if parts.netloc and host and parts.netloc.lower() != host.lower():
+        return f'{root}{prefix}/house/editor'
+    path = parts.path or '/'
+    if root and (path == root or path.startswith(root + '/')):
+        rel = path[len(root):] or '/'
+    else:
+        rel = path
+    if rel != prefix and not rel.startswith(prefix + '/'):
+        if not rel.startswith('/'):
+            rel = '/' + rel
+        return urlunsplit((parts.scheme, parts.netloc, root + prefix + rel, parts.query, parts.fragment))
+    return location
+
+
 class StreetScopeMiddleware:
     def __init__(self, app):
         self.app = app
@@ -99,14 +116,28 @@ class StreetScopeMiddleware:
             rest = '/house/editor'
         if ident not in builtins():
             return await JSONResponse({'detail': 'No such street house.'}, status_code=404)(scope, receive, send)
+        if rest.endswith('/'):
+            return await JSONResponse({'detail': 'Not found.'}, status_code=404)(scope, receive, send)
         raw = scope.get('raw_path', path.encode('utf-8'))
         marker = b'/house/street/' + ident.encode('ascii')
         raw = raw.split(marker, 1)[-1] if marker in raw else quote(rest, safe='/').encode('ascii')
         if rest == '/house/editor' and raw == b'/house/editor/':
             raw = b'/house/editor'
         child = dict(scope, path=rest, raw_path=raw)
+        host = next((v.decode('latin-1') for k, v in scope.get('headers', ()) if k.lower() == b'host'), '')
+
+        async def scoped_send(message):
+            if message['type'] == 'http.response.start' and 300 <= message.get('status', 0) < 400:
+                headers = []
+                for k, v in message.get('headers', ()):
+                    if k.lower() == b'location':
+                        v = _scope_location(v.decode('latin-1'), root, ident, host).encode('latin-1')
+                    headers.append((k, v))
+                message = {**message, 'headers': headers}
+            await send(message)
+
         token = workspace.set(ident)
         try:
-            await self.app(child, receive, send)
+            await self.app(child, receive, scoped_send)
         finally:
             workspace.reset(token)

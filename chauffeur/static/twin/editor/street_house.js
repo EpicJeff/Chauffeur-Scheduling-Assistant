@@ -31,7 +31,7 @@ export async function openStreetHouse() {
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from }) });
     const data = JSON.parse(await response.text());
     if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not open the street house.');
-    Object.assign(street, { opened: data.opened, template: data.template, round: data.round, from: data.from });
+    Object.assign(street, { opened: data.opened, template: data.template, round: data.round, generation: data.generation, from: data.from });
     return data;
   };
   street.hasCopy = async signal => {
@@ -49,7 +49,11 @@ export async function openStreetHouse() {
       throw new Error('Could not read the materials. Check the connection and save again.');
     return {...kit,manifest:manifest.entries};
   };
-  street.readRound = async signal => (await json(new URL('api/house/editor/state',workspace).href,{signal})).current_round;
+  street.readVersion = async signal => {
+    const data = await json(new URL('api/house/editor/state', workspace).href, { signal });
+    return { round: data.current_round, generation: data.generation };
+  };
+  street.readRound = async signal => (await street.readVersion(signal)).round;
   street.saveCopy = (body,signal) => json(street.url,{method:'PUT',signal,
     headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   street.panel = quietPanel;
@@ -63,6 +67,7 @@ export function mountStreetActions({ street, signal, blocked, busy, state, reloa
   street.signal=signal;
   street.progress=text=>{if (!signal.aborted) el('street-status').textContent=text;};
   street.currentRound=()=>state().round;
+  street.currentGeneration=()=>state().generation??street.generation;
   window.addEventListener('beforeunload',event=>{
     if (!working) return;
     event.preventDefault();event.returnValue='';

@@ -100,16 +100,18 @@ export async function request(path, method = 'GET', body, area = 'editor', timin
   }
 }
 
-export async function op(operation, timing = null) {
-  try { return await request('op', 'POST', { op: operation }, 'editor', timing); }
+export async function op(operation, timing = null, generation = null) {
+  const body = { op: operation, ...(generation != null ? { generation } : {}) };
+  try { return await request('op', 'POST', body, 'editor', timing); }
   catch (error) {
     report(error); error.shown = true; throw error;
   }
 }
 
 // The queue owns refusals, retries and sign-out notices.
-export function sendOp(operation, timing = null) {
-  return request('op', 'POST', { op: operation }, 'editor', timing);
+export function sendOp(operation, timing = null, generation = null) {
+  const body = { op: operation, ...(generation != null ? { generation } : {}) };
+  return request('op', 'POST', body, 'editor', timing);
 }
 
 export const active = build => ['running', 'paused', 'checkpoint'].includes(build?.state);

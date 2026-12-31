@@ -48,6 +48,36 @@ await check('copies overlay every kit and share one load, refresh reads only cop
  const reset=await loadKits(lib.fetchJson,{refreshCopies:true});
  assert.deepEqual(reset.templates.get('suburban_1990s')[0],original);assert.equal(reset.templates.get('cape_cod')[0].rev,undefined);
 });
+await check('mid-flight copy refresh reads once more after the in-flight read finishes',async()=>{
+ const lib=library();
+ let copyReads=0,releaseFirst=null,holdFirst=false;
+ const wrapped=async url=>{
+  if(isCopies(url)){
+   copyReads++;
+   const data=await lib.fetchJson(url);
+   if(holdFirst){holdFirst=false;await new Promise(r=>{releaseFirst=r;});}
+   return data;
+  }
+  return lib.fetchJson(url);
+ };
+ lib.copies=[{id:original.id,rev:revision(1),template:original}];
+ await loadKits(wrapped);
+ assert.equal(copyReads,1);
+ holdFirst=true;
+ lib.copies=[{id:original.id,rev:revision(2),template:original}];
+ const first=loadKits(wrapped,{refreshCopies:true});
+ while(!releaseFirst)await new Promise(r=>setTimeout(r,5));
+ // A newer copy lands while the first refresh is still in flight; two callers ask for a refresh.
+ lib.copies=[{id:original.id,rev:revision(3),template:original}];
+ const second=loadKits(wrapped,{refreshCopies:true});
+ const third=loadKits(wrapped,{refreshCopies:true});
+ releaseFirst();
+ const [r1,r2,r3]=await Promise.all([first,second,third]);
+ assert.equal(r1.templates.get('cape_cod')[0].rev,revision(2));
+ assert.equal(r2.templates.get('cape_cod')[0].rev,revision(3),'second caller sees the copy that landed mid-flight');
+ assert.equal(r3,r2,'burst mid-flight shares one follow-up read');
+ assert.equal(copyReads,3,'initial + first refresh + one follow-up refresh');
+});
 await check('bad copies and missing list keep builtins without kit retry',async()=>{
  const lib=library();lib.copies=[{id:original.id,rev:revision(1),template:{...original,version:999}}];
  let result=await loadKits(lib.fetchJson);

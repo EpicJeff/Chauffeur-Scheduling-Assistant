@@ -114,10 +114,10 @@ class StaleGeneration(ValueError):
 
 
 def _state(settings=None):
-    from services.twin_street_houses import workspace, root
+    from services.twin_street_houses import workspace, workspace_dir
     if workspace.get():
         try:
-            row = json.loads((root(workspace.get()) / 'work/state.json').read_text(encoding='utf-8'))
+            row = json.loads((workspace_dir() / 'state.json').read_text(encoding='utf-8'))
         except FileNotFoundError:
             row = {}
         row['published'] = row['published_key'] = None
@@ -137,10 +137,10 @@ def _state(settings=None):
 
 
 def _save(row):
-    from services.twin_street_houses import workspace, root
+    from services.twin_street_houses import workspace, workspace_dir
     if workspace.get():
         row['published'] = row['published_key'] = None
-        atomic_json(root(workspace.get()) / 'work/state.json', row)
+        atomic_json(workspace_dir() / 'state.json', row)
         _invalidate_reads()
         return
     before = storage.get_settings().get('house_twin') or {}
@@ -209,11 +209,13 @@ def _place(row):
 
 
 def _place_state():
+    from services.twin_street_houses import workspace
     row = _state()
     migrated = 'place' not in row
     _place(row)
     followed = _follow_drawing_rows(row)
-    if _clear_plot_read(row) or migrated or followed:
+    cleared = _clear_plot_read(row)
+    if not workspace.get() and (cleared or migrated or followed):
         _save(row)
     return row
 
@@ -634,13 +636,14 @@ def current_model(*, settings=None) -> dict | None:
 
 def _current_model_ref(*, settings=None):
     """Internal cached model; caller holds _LOCK and must not mutate it."""
-    global _READ_KEY, _READ_MODEL, _READ_PLAN
+    global _READ_KEY, _READ_MODEL, _READ_PLAN, _READ_NORMALIZED
     row = _state(settings)
     key = _read_key(row)
     if key != _READ_KEY:
         _READ_MODEL = _read_round(row, row['current']) if row['current'] is not None else None
         _READ_PLAN = None
         _READ_KEY = key
+        _READ_NORMALIZED = False
     return _READ_MODEL
 
 
@@ -834,8 +837,8 @@ def atomic_json(target, value):
 
 
 def state_root():
-    from services.twin_street_houses import workspace, root
-    return root(workspace.get()) / 'work' if workspace.get() else Path(DATA_DIR)
+    from services.twin_street_houses import workspace, workspace_dir
+    return workspace_dir() if workspace.get() else Path(DATA_DIR)
 
 
 def rounds_root():
@@ -917,7 +920,7 @@ def director_round_count(run):
 def _append_round(row, plan, kind, note='', cost=None, run=None, base=None, changes=(), step=None, partial=False,
                   *, restored_from=None, normalized=False, raw_building_edit=()):
     """Called with _LOCK held; file, pointer and fixes form one mutation."""
-    round_id = max((r['id'] for r in row['rounds']), default=0) + 1
+    round_id = max(max((r['id'] for r in row['rounds']), default=0), row.get('last_round', 0)) + 1
     at = datetime.now(timezone.utc).isoformat()
     stale = base is not None and base != row['current']
     record = {'id': round_id, 'kind': kind, 'created': at, 'note': note,
@@ -1124,13 +1127,17 @@ def _restore_load_state(row, target):
 
 def revert(round_id: int, generation=None) -> int:
     """Copy a historical plan into a new current round and return its int id."""
+    from services.twin_street_houses import workspace, workspace_ready, RESET_MESSAGE
     with _LOCK:
         expected = _state()['generation'] if generation is None else generation
     with LIFECYCLE, _LOCK:
+        if workspace.get() and not workspace_ready(workspace.get()):
+            raise StaleGeneration(RESET_MESSAGE)
         row = _state()
         if expected != row['generation']:
-            raise StaleGeneration('The house was started over. Discard this result.')
-        if build_running():
+            raise StaleGeneration(RESET_MESSAGE if workspace.get()
+                                  else 'The house was started over. Discard this result.')
+        if not workspace.get() and build_running():
             raise ValueError('Stop the build before returning to an earlier house.')
         plan = _read_round(row, round_id)
         restored, origin = _restore_load_state(row, round_id)

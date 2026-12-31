@@ -7913,9 +7913,11 @@ def _house_twin_revision(settings, round_id, *, draft=False):
 
 @app.get('/api/house/twin/revision')
 def house_twin_revision_api(request: Request, draft: bool = False):
-    from services import twin_store, storage
+    from services import twin_store, storage, twin_street_houses as street
     _house_twin_check_preview(request, draft)
     with twin_store._LOCK:
+        if street.workspace.get() and not street.workspace_ready(street.workspace.get()):
+            raise HTTPException(status_code=409, detail=street.RESET_MESSAGE)
         round_id = twin_store.current_id() if draft else twin_store.published_id()
         return _house_twin_revision(storage.get_settings(), round_id, draft=draft)
 
@@ -7928,10 +7930,12 @@ def _house_twin_check_preview(request, draft):
 
 @app.get("/api/house/twin")
 def house_twin_api(request: Request, draft: bool = False):
-    from services import twin_store, twin_site, twin_stage, storage
+    from services import twin_store, twin_site, twin_stage, storage, twin_street_houses as street
     _house_twin_check_preview(request, draft)
     twin_site.start_bearing_job()
     with twin_store.LIFECYCLE, twin_store._LOCK:
+        if street.workspace.get() and not street.workspace_ready(street.workspace.get()):
+            raise HTTPException(status_code=409, detail=street.RESET_MESSAGE)
         plan = twin_store.current() if draft else twin_store.published()
         round_id = twin_store.current_id() if draft else twin_store.published_id()
         return _house_fixture_response({'plan': plan, 'rounds': twin_store.rounds(),
@@ -8227,7 +8231,9 @@ def house_twin_glance(request: Request, panel_id: str | None = None):
 
 @app.get('/api/house/twin/stage')
 def house_twin_stage():
-    from services import twin_stage
+    from services import twin_stage, twin_street_houses as street
+    if street.workspace.get() and not street.workspace_ready(street.workspace.get()):
+        raise HTTPException(status_code=409, detail=street.RESET_MESSAGE)
     return twin_stage.read()
 
 
@@ -8236,7 +8242,7 @@ def _street_call(operation, *args):
     from services import twin_store
     try:
         return operation(*args)
-    except twin_store.StaleRound as exc:
+    except (twin_store.StaleRound, twin_store.StaleGeneration) as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except (ValueError, TypeError, KeyError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -10024,8 +10030,13 @@ def house_twin_revert(body: dict = Body(default={})):
     round_id = body.get('round')
     if type(round_id) is not int:
         raise HTTPException(status_code=400, detail='A round id is required.')
+    gen = body.get('generation')
+    if gen is not None and type(gen) is not int:
+        raise HTTPException(status_code=400, detail='A generation must be a whole number.')
     try:
-        return {'round': twin_store.revert(round_id)}
+        return {'round': twin_store.revert(round_id, generation=gen)}
+    except twin_store.StaleGeneration as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail='No such twin round.') from exc
     except ValueError as exc:
@@ -10034,7 +10045,9 @@ def house_twin_revert(body: dict = Body(default={})):
 
 @app.get("/api/house/twin/fixes")
 def house_twin_fixes_api():
-    from services import twin_store
+    from services import twin_store, twin_street_houses as street
+    if street.workspace.get() and not street.workspace_ready(street.workspace.get()):
+        raise HTTPException(status_code=409, detail=street.RESET_MESSAGE)
     return {'fixes': twin_store.fixes()}
 
 
@@ -10097,7 +10110,8 @@ def _house_editor_call(operation, *args, lookup=False, **kwargs):
         raise HTTPException(status_code=409, detail={
             'checkpoint': exc.checkpoint, 'total': exc.total}) from exc
     except twin_store.StaleGeneration as exc:
-        raise HTTPException(status_code=409, detail='The house was started over.') from exc
+        from services.twin_street_houses import workspace
+        raise HTTPException(status_code=409, detail=str(exc) if workspace.get() else 'The house was started over.') from exc
     except KeyError as exc:
         if lookup:
             raise HTTPException(status_code=404, detail='No such build or round.') from exc
@@ -10609,7 +10623,10 @@ def house_editor_op(request: Request, body: dict = Body(default={})):
             locks.enter_context(twin_store.LIFECYCLE)
             locks.enter_context(twin_store._LOCK)
         try:
-            result = twin_edit.save(body.get('op'), parent['id'], reason=body.get('reason', ''))
+            result = twin_edit.save(body.get('op'), parent['id'], reason=body.get('reason', ''),
+                                    generation=body.get('generation'))
+        except twin_store.StaleGeneration as exc:
+            return twin_timing.response({'error': str(exc)}, timing, status_code=409)
         except ValueError as exc:
             error = {'error': str(exc)}
             from services.twin_model_ops import BatchRefused
@@ -10636,7 +10653,7 @@ def house_editor_edit(request: Request, body: dict = Body(default={})):
                                   request.query_params.get('member_token'))
     with twin_store.LIFECYCLE:
         result = _house_editor_call(twin_edit.save, body.get('edit'), parent['id'],
-                                   reason=body.get('reason', ''))
+                                   reason=body.get('reason', ''), generation=body.get('generation'))
         return _house_fixture_response({**result, 'plan': twin_store.current()})
 
 
@@ -10748,13 +10765,16 @@ def house_editor_state(have_round: int | None = None):
     from services import twin_bakes, twin_build, twin_cost, twin_store, twin_site, twin_stage
     twin_site.start_bearing_job()
     with twin_store.LIFECYCLE:
-        from services.twin_street_houses import workspace
-        if workspace.get():
+        from services import twin_street_houses as street
+        if street.workspace.get():
+            if not street.workspace_ready(street.workspace.get()):
+                raise HTTPException(status_code=409, detail=street.RESET_MESSAGE)
             current_round = twin_store.current_id()
             return {'plan': twin_store.current(), 'model': twin_store.current_model(),
                     'rounds': twin_store.rounds(), 'site': twin_site.site(),
                     'stage': twin_stage.read(), 'cost': {'total': 0, 'blocking': None, 'estimate': None},
                     'build': None, 'bake': None, 'current_round': current_round,
+                    'generation': twin_store.generation(),
                     'published': {'round': None, 'key': None, 'matches': False, 'lighting': None},
                     'lighting': twin_store.round_lighting(current_round)}
         latest = twin_build.latest()
@@ -10776,8 +10796,10 @@ def house_editor_state(have_round: int | None = None):
 
 @app.get('/api/house/twin/rounds/{round_id}')
 def house_twin_round(round_id: int):
-    from services import twin_model_bridge, twin_store
+    from services import twin_model_bridge, twin_store, twin_street_houses as street
     with twin_store.LIFECYCLE, twin_store._LOCK:
+        if street.workspace.get() and not street.workspace_ready(street.workspace.get()):
+            raise HTTPException(status_code=409, detail=street.RESET_MESSAGE)
         model = _house_editor_call(twin_store._read_round, twin_store._state(), round_id, lookup=True)
         return _house_fixture_response({'plan': twin_model_bridge.flatten(model)})
 

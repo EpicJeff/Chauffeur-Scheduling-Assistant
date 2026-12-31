@@ -98,10 +98,12 @@ def boot_driver(ordinary=False):
       if(path==='street-houses/cape_cod_a/open'){
         if(JSON.parse(init.body).from==='work') assert.equal(stateReads,0,'workspace opens before its first state read');
         else { piece('door').width=3;seq=0;rounds=[{id:0}];saved.clear();saved.set(0,structuredClone(plan)); }
-        return response(200,{round:0,opened:plan});
+        return response(200,{round:0,generation:7,opened:plan});
       }
       assert.ok(config.allowed.some(([method,pattern])=>(init.method||'GET')===method&&new RegExp(pattern).test('/api/house/'+path.split('?')[0])),'workspace allowlist: '+path);""")
-    driver = driver.replace('const writes=[],reverts=[];', 'const requests=[],writes=[],reverts=[];')
+    driver = driver.replace("const {round}=JSON.parse(init.body);reverts.push(round);", "const {round,generation:revGen}=JSON.parse(init.body);reverts.push(round);revertGens.push(revGen);")
+    driver = driver.replace("const body=JSON.parse(init.body),op=body.op||body.edit;writes.push({path,op:structuredClone(op)});", "const body=JSON.parse(init.body),op=body.op||body.edit;writes.push({path,op:structuredClone(op),generation:body.generation});")
+    driver = driver.replace('const writes=[],reverts=[];', 'const requests=[],writes=[],reverts=[],revertGens=[];')
     driver = driver.replace('globalThis.sceneRenders=0;', '''globalThis.sceneRenders=0;
     globalThis.startCounts={bake:0,status:0,look:0};
     const storageReads=[],storageWrites=[];
@@ -144,6 +146,8 @@ def boot_driver(ordinary=False):
  editGate.resolve();await editing;
  await until(()=>!document.getElementById('rail-undo').disabled);
  await press(document.getElementById('rail-undo'));await until(()=>reverts.length===1&&!document.getElementById('rail-redo').disabled);
+ assert.equal(writes.at(-1).generation,7,'street op sends workspace generation');
+ assert.equal(revertGens.at(-1),7,'street undo sends workspace generation');
  assert.equal(piece('door').width,3);
  await press(document.getElementById('rail-redo'));await until(()=>reverts.length===2);
  assert.equal(piece('door').width,4);
@@ -222,25 +226,25 @@ try {
  (new Function('location','window',config.baseScript))(new URL(location.href),window);
  window.twinManifest=structuredClone(config.kit.manifest);
  const prefix='http://example.test/api/hassio_ingress/TEST/',workspace=prefix+'house/street/cape_cod_a/';
- let round=3,copy=false,putStatus=200,failPath='',putCount=0,putBody,from='original',onRead=()=>{},onPut=()=>{};
+ let round=3,generation=5,stateGen=5,stateStatus=200,copy=false,putStatus=200,putDetail='stale or refused',failPath='',putCount=0,putBody,from='original',onRead=()=>{},onPut=()=>{};
  const response=(status,data)=>({ok:status===200,status,text:async()=>JSON.stringify(data)});
  const calls=[];
  window.fetch=globalThis.fetch=async(url,init={})=>{
   url=String(url);calls.push([url,init]);if(init.signal?.aborted)throw Object.assign(Error('aborted'),{name:'AbortError'});
   if(url.endsWith(failPath)&&failPath)throw Error('offline');
-  if(url===prefix+'api/house/street-houses/cape_cod_a/open')return response(200,{opened,template,round,from});
+  if(url===prefix+'api/house/street-houses/cape_cod_a/open')return response(200,{opened,template,round,generation,from});
   if(url===prefix+'api/house/street-houses')return response(200,[{id:template.id,edited:copy}]);
   if(url.endsWith('/neighbourhood/templates/cape_cod_a.json'))return response(200,config.template);
   if(url===workspace+'api/house/twin/kit/modern_farmhouse')return response(200,config.kit);
   if(url===workspace+'api/house/twin/materials/manifest')return response(200,{entries:{'household-test':{kind:'material',household:true,params:{},maps:{}}}});
-  if(url===workspace+'api/house/editor/state'){onRead();return response(200,{current_round:round});}
+  if(url===workspace+'api/house/editor/state'){onRead();return response(stateStatus,stateStatus===200?{current_round:round,generation:stateGen}:{detail:'This street house was reset. Open it again.'});}
   if(url===prefix+'api/house/street-houses/cape_cod_a'&&init.method==='PUT'){
-   putCount++;putBody=JSON.parse(init.body);onPut();return response(putStatus,putStatus===200?{id:template.id,rev:'new'}:{detail:'stale or refused'});
+   putCount++;putBody=JSON.parse(init.body);onPut();return response(putStatus,putStatus===200?{id:template.id,rev:'new'}:{detail:putDetail});
   }
   throw Error('unexpected request '+url);
  };
  const street=await openStreetHouse(),startTemplate=street.template,startOpened=street.opened;
- assert.deepEqual(street.template,template);assert.equal(street.from,'original');
+ assert.deepEqual(street.template,template);assert.equal(street.from,'original');assert.equal(street.generation,5);
  const stages=[];street.progress=text=>stages.push(text);street.currentRound=()=>round;
  // The DOM rig records drawing but has no PNG encoder; give only canvases
  // the browser's standard encoder boundary, leaving the save code real.
@@ -264,6 +268,7 @@ try {
  assert.ok(result.message.startsWith('Saved to the street'));assert.equal(putCount,1);
  assert.ok(cuts.length);for(const [,x,y,w,h,...to] of cuts){assert.ok(Math.abs(w/h-4/3)<1e-9&&Math.abs(w-390)<1e-9&&x===0&&y>0,'a tall view is cut, not squashed');assert.deepEqual(to,[0,0,240,180]);}
  assert.deepEqual(putBody.template.optional,[]);assert.ok(Object.keys(putBody.template).every(k=>config.headers.includes(k)));
+ assert.equal(putBody.generation,5,'PUT sends workspace generation');
  assert.ok(putBody.thumbnail.startsWith('data:image/png;base64,'));assert.equal(pictures,1);
  assert.equal(decodeLight(Uint8Array.from(atob(putBody.light),c=>c.charCodeAt(0))).id,template.id);
  assert.equal(JSON.stringify(plan),pristine,'saving does not mutate working edits');
@@ -311,6 +316,13 @@ try {
  await assert.rejects(invoke(),/The house changed while it was being saved\. Save again\./);assert.equal(putCount,before);
  round=3;duringBuild=()=>{};putStatus=409;
  await assert.rejects(invoke(),/The house changed while it was being saved\. Save again\./);
+ putStatus=200;stateStatus=409;before=putCount;
+ await assert.rejects(invoke(),/This street house was reset\. Open it again\./);assert.equal(putCount,before);
+ stateStatus=200;stateGen=6;before=putCount;
+ await assert.rejects(invoke(),/This street house was reset\. Open it again\./);assert.equal(putCount,before);
+ stateGen=5;putStatus=409;putDetail='This street house was reset. Open it again.';
+ await assert.rejects(invoke(),/This street house was reset\. Open it again\./);
+ putDetail='stale or refused';
  putStatus=500;await assert.rejects(invoke(),/again|edits/i);putStatus=200;
  for(const [status,words]of [[401,/Home Assistant sidebar/],[403,/as a parent/],[413,/Simplify/],[400,/Fix the house/]]){
   putStatus=status;await assert.rejects(invoke(),words);

@@ -532,6 +532,13 @@ def rename(asset_id, name, kind=None, thumbnail=None, size=None, triangles=None,
         return entry
 
 
+def _archive(asset_id):
+    entry = get(asset_id)
+    entry['archived'] = True
+    entry['revision'] = entry.get('revision', 0) + 1
+    (root() / asset_id / META).write_text(json.dumps(entry), encoding='utf-8')
+
+
 def delete(asset_id):
     with twin_store.LIFECYCLE, twin_store._LOCK:
         if not get(asset_id):
@@ -541,23 +548,34 @@ def delete(asset_id):
         places = twin_objects.placements(twin_store.current_model(), asset_id)
         if places:
             raise ValueError('Remove its placements first: ' + '; '.join(places))
-        from services.twin_street_houses import workspace
-        if workspace.get():
+        from services import twin_street_houses, twin_plant_mixes
+        if twin_street_houses.workspace.get():
             # A workspace cannot inspect the household's references. Keep
             # shared asset bytes available to that house and its undo history.
-            entry = get(asset_id)
-            entry['archived'] = True
-            entry['revision'] = entry.get('revision', 0) + 1
-            (root() / asset_id / META).write_text(json.dumps(entry), encoding='utf-8')
+            _archive(asset_id)
             return
         # Undo/old rounds retain referenced assets too, so a timeline revert works.
         state = twin_store._state()
         for row in state.get('rounds', []):
             old = twin_store._read_round(state, row['id'])
             if twin_objects.placements(old, asset_id):
-                entry = get(asset_id)
-                entry['archived'] = True
-                entry['revision'] = entry.get('revision', 0) + 1
-                (root() / asset_id / META).write_text(json.dumps(entry), encoding='utf-8')
+                _archive(asset_id)
+                return
+        # Saved houses, street copies, street workspaces and planting mixes retain referenced assets.
+        for path in (Path(twin_store.DATA_DIR) / 'houses').glob('*.json'):
+            try:
+                saved = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            if twin_objects.placements(saved.get('model'), asset_id):
+                _archive(asset_id)
+                return
+        for doc in twin_street_houses.documents():
+            if twin_objects.placements(doc, asset_id):
+                _archive(asset_id)
+                return
+        for mix in twin_plant_mixes.catalogue(include_archived=True)['mixes']:
+            if any(row.get('plant', {}).get('asset') == asset_id for row in mix.get('rows', [])):
+                _archive(asset_id)
                 return
         shutil.rmtree(root() / asset_id)

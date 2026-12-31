@@ -80,7 +80,7 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
       const card=document.createElement('section');
       const image=document.createElement('img');image.src=p.thumbnail||planThumbnail(p.id);image.alt='';image.loading='lazy';image.width=128;image.height=96;
       image.addEventListener('error',()=>image.hidden=true,{once:true});card.append(image);
-      for(const text of [planName(p),`${Math.round(p.frontage_ft)} by ${Math.round(p.depth_ft)} ft`,p.working?'Unsaved changes':p.edited?'Edited by you':'']){const line=document.createElement('p');line.textContent=text;card.append(line);}
+      for(const text of [planName(p),`${Math.round(p.frontage_ft)} by ${Math.round(p.depth_ft)} ft`,p.edited&&p.working?'Edited by you, with unsaved changes':p.working?'Unsaved changes':p.edited?'Edited by you':'']){const line=document.createElement('p');line.textContent=text;card.append(line);}
       const link=document.createElement('a');link.textContent='Edit in the editor';link.href=base()+'house/street/'+encodeURIComponent(p.id)+'/house/editor';card.append(link);
       if(p.edited){const b=document.createElement('button');b.type='button';b.textContent='Use the original';b.disabled=deleting;
         b.addEventListener('click',async()=>{

@@ -211,10 +211,20 @@ for(const outcome of ['save succeeds','save fails']){
 }
 {
  window.chfBase='/ingress/test/';
- const calls=[];const plans=[{id:'cape_cod_a',style:['cape'],frontage_ft:30,depth_ft:41.800000000000004,edited:true,working:true}];
- const d=mountNeighbourhoodDrawer({}, {kitsLoader:async()=>({kits:new Map([['cape',{name:'Cape Cod',templates:['cape_cod_a']}]]),problems:[]}),api:async(path,init)=>{calls.push([path,init]);return {ok:true,status:200,json:async()=>plans};}});
+ const calls=[];const plans=[
+  {id:'cape_cod_a',style:['cape'],frontage_ft:30,depth_ft:41.800000000000004,edited:true,working:true},
+  {id:'cape_cod_b',style:['cape'],frontage_ft:32,depth_ft:40,edited:false,working:true},
+  {id:'cape_cod_c',style:['cape'],frontage_ft:34,depth_ft:38,edited:true,working:false},
+ ];
+ const d=mountNeighbourhoodDrawer({}, {kitsLoader:async()=>({kits:new Map([['cape',{name:'Cape Cod',templates:['cape_cod_a','cape_cod_b','cape_cod_c']}]]),problems:[]}),api:async(path,init)=>{calls.push([path,init]);return {ok:true,status:200,json:async()=>plans};}});
  assert.equal(calls.length,0);click(node('plans-open'));await turn();await turn();
- assert.equal(calls[0][0],'api/house/street-houses');assert.match(node('plans-list').textContent,/Unsaved changes/);
+ assert.equal(calls[0][0],'api/house/street-houses');
+ const cards=[...node('plans-list').children];
+ assert.match(cards[0].textContent,/Edited by you, with unsaved changes/);
+ assert.match(cards[1].textContent,/Unsaved changes/);
+ assert.doesNotMatch(cards[1].textContent,/Edited by you/);
+ assert.match(cards[2].textContent,/Edited by you/);
+ assert.doesNotMatch(cards[2].textContent,/unsaved/i);
  assert.match(node('plans-list').textContent,/30 by 42 ft/);
  assert.equal(node('plans-list').querySelector('a').href,'/ingress/test/house/street/cape_cod_a/house/editor');
  window.promptConfirm=async()=>false;click(node('plans-list').querySelector('button'));await turn();assert.equal(calls.length,1);

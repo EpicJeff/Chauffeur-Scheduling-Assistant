@@ -6,7 +6,7 @@ export const CHANGED_SINCE = 'Something else changed the house since; use the ti
 // A round step remembers the round its change left the house at (`at`). Undo and
 // redo act only while the house is still at that round: a build, Argyle or
 // another parent's later round is never reverted over (I5).
-export function createHistory({ getRound, getBuild, canEdit, refresh, latest, signal, onError }) {
+export function createHistory({ getRound, getGeneration, getBuild, canEdit, refresh, latest, signal, onError }) {
   const undo = [], redo = [];
   const el = id => document.getElementById(id);
   let pending = 0, queue = Promise.resolve();
@@ -80,7 +80,9 @@ export function createHistory({ getRound, getBuild, canEdit, refresh, latest, si
         return;
       }
     } else {
-      const result = await request('revert', 'POST', { round: back ? step.before : step.after }, 'twin');
+      const generation = getGeneration?.();
+      const body = { round: back ? step.before : step.after, ...(generation != null ? { generation } : {}) };
+      const result = await request('revert', 'POST', body, 'twin');
       step.at = result?.round ?? null;
     }
     source.pop(); destination.push(step);

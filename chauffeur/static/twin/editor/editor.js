@@ -369,7 +369,7 @@ export async function boot() {
       info.before = currentRound();
       let result;
       ++answersPending;
-      try { result = await api.sendOp(operation, info.timing); }
+      try { result = await api.sendOp(operation, info.timing, street?.generation ?? null); }
       catch (error) {
         error.shown = true;
         if ([400, 409, 422].includes(error.status)) {
@@ -522,7 +522,7 @@ export async function boot() {
     if (!canEdit()) throw new Error('Use Back to now before changing your house.');
     let result;
     for (const op of Array.isArray(change) ? change : [change]) {
-      result = await request('edit', 'POST', { edit: op });
+      result = await request('edit', 'POST', { edit: op, ...(street?.generation != null ? { generation: street.generation } : {}) });
       const line = document.createElement('li'); line.textContent = plain(result.summary); el('editor-log').append(line);
     }
     await polling.refreshState(); if (!street) sheets = await request('sheets');
@@ -826,6 +826,9 @@ export async function boot() {
   }
   const polling = createPolling({ manual: !!street,
     async onState(state) {
+      if (street && state.generation != null && street.generation != null && state.generation !== street.generation) {
+        throw Object.assign(new Error('This street house was reset. Open it again.'), { status: 409 });
+      }
       const round = roundOf(state);
       pushing = true;
       const accepted = queue.base({ round, plan: 'plan' in state ? state.plan : snapshot.plan, model: 'model' in state ? state.model : snapshot.model });
@@ -1183,7 +1186,8 @@ export async function boot() {
     if (new URLSearchParams(location.search).get('test') === '1') hooks.buildGhosts = buildGhosts;
     view.showAnchors = true;
     const onInteract = () => { checks?.dismiss(); pauses?.dismiss(); syncBuildButton(); };
-    history = createHistory({ getRound: currentRound, getBuild: () => currentBuild,
+    history = createHistory({ getRound: currentRound, getGeneration: street ? () => street.generation : null,
+      getBuild: () => currentBuild,
       canEdit, signal: lifecycle.signal, latest: () => polling.refreshState(),
       onError: error => {
         if ((error.refused || error.dropped) && !queue.pending()) return;
@@ -1319,7 +1323,7 @@ export async function boot() {
     if (street) await api.mountStreetActions({ street, signal: lifecycle.signal,
       blocked: () => !hooks.ready || !canEdit() || queue.pending() || history?.pending?.() || answersPending || optimistic || gestureActive() || checkPointers.size || !!draw?.active?.() || !!roofTools?.active?.(),
       busy: value => { menuBusy = value; syncBuildButton(); },
-      state: () => ({ plan: shownPlan(), round: currentRound(), view }),
+      state: () => ({ plan: shownPlan(), round: currentRound(), generation: street.generation, view }),
       clear: () => {
         cancelEditCheck(); history.clear(); queue = createEditQueue(queueOptions);
         visibilityLoaded = false; tools?.clipboard?.clear(); tools?.select(null); draw?.cancel();

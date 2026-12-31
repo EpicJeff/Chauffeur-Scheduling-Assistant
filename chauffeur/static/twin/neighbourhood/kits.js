@@ -16,23 +16,54 @@ export function loadKits(fetchJson=fetchKitJson, {refreshCopies=false,from=null}
   let shared=sharedLoads.get(fetchJson);
   if(shared?.retry&&!refreshCopies&&!shared.refresh)shared=null;
   if(!shared){
-    shared={builtins:readKits(fetchJson),result:null,refresh:null,loadingBuiltins:true};
+    shared={builtins:readKits(fetchJson),result:null,refresh:null,nextRefresh:null,copyRefresh:null,nextCopyRefresh:null,loadingBuiltins:true};
     shared.builtins=shared.builtins.then(result=>{shared.loadingBuiltins=false;return result;});
     sharedLoads.set(fetchJson,shared);
   }
   if(refreshCopies&&shared.loadingBuiltins&&originals.has(from)){
     // A slow kit retry must not hold up a map/woods edit. Its caller can
     // overlay the copies on the shipped plans it already has, independently.
-    shared.copyRefresh??=readCopies(originals.get(from),fetchJson).finally(()=>{shared.copyRefresh=null;});
-    return shared.copyRefresh;
+    const base=originals.get(from);
+    const startCopyRefresh=()=>{
+      const reading=readCopies(base,fetchJson).finally(()=>{if(shared.copyRefresh===reading)shared.copyRefresh=null;});
+      shared.copyRefresh=reading;
+      return reading;
+    };
+    if(shared.copyRefresh){
+      if(!shared.nextCopyRefresh){
+        const prev=shared.copyRefresh;
+        const queued=prev.catch(()=>{}).then(()=>{
+          if(shared.nextCopyRefresh===queued)shared.nextCopyRefresh=null;
+          return startCopyRefresh();
+        });
+        shared.nextCopyRefresh=queued;
+      }
+      return shared.nextCopyRefresh;
+    }
+    return startCopyRefresh();
   }
-  if(!shared.result||refreshCopies&&!shared.refresh){
+  const startRefresh=()=>{
     const reading=shared.builtins.then(result=>readCopies(result,fetchJson));
     shared.refresh=reading;
     shared.result=reading.then(result=>{
       shared.retry=!result.kits.size||!!result.kitProblems.length;
       return result;
-    },error=>{sharedLoads.delete(fetchJson);throw error;}).finally(()=>{if(shared.refresh===reading)shared.refresh=null;});
+    },error=>{if(shared.refresh===reading)sharedLoads.delete(fetchJson);throw error;}).finally(()=>{if(shared.refresh===reading)shared.refresh=null;});
+    return shared.result;
+  };
+  if(refreshCopies&&shared.refresh){
+    if(!shared.nextRefresh){
+      const prev=shared.refresh;
+      const queued=prev.catch(()=>{}).then(()=>{
+        if(shared.nextRefresh===queued)shared.nextRefresh=null;
+        return startRefresh();
+      });
+      shared.nextRefresh=queued;
+    }
+    return shared.nextRefresh;
+  }
+  if(!shared.result||refreshCopies){
+    return startRefresh();
   }
   return shared.result;
 }

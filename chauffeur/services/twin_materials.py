@@ -687,10 +687,15 @@ def uses(material_id) -> dict:
         from services import twin_house_saves
     except ImportError:
         twin_house_saves = None
-    from services.twin_street_houses import workspace
-    if twin_house_saves and not history and not workspace.get():
+    from services import twin_street_houses
+    if twin_house_saves and not history and not twin_street_houses.workspace.get():
         for path in (Path(twin_store.DATA_DIR) / 'houses').glob('*.json'):
             if _labels(_read(path).get('model'), material_id):
+                history = True
+                break
+    if not history and not twin_street_houses.workspace.get():
+        for doc in twin_street_houses.documents():
+            if _labels(doc, material_id):
                 history = True
                 break
     return {'current': current, 'history': history}

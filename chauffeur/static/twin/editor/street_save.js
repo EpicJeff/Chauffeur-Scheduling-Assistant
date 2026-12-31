@@ -15,6 +15,7 @@ const same = (a,b) => {
   return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b,key) && same(a[key],b[key]));
 };
 const stale = 'The house changed while it was being saved. Save again.';
+const reset = 'This street house was reset. Open it again.';
 const pause = () => new Promise(resolve => setTimeout(resolve,0));
 function base64(bytes) {
   const chunks=[];
@@ -22,13 +23,19 @@ function base64(bytes) {
   return btoa(chunks.join(''));
 }
 
-export async function saveStreetHouse({street,plan,round,view}) {
+export async function saveStreetHouse({street,plan,round,generation,view}) {
   const signal=street.signal;
+  const expectedGeneration=generation??street.generation;
   const check=() => {
     if (signal?.aborted) throw Object.assign(new Error('Saving was cancelled. Your edits are still here.'),{name:'AbortError'});
   };
   const progress=async text => {check();street.progress?.(text);await pause();check();};
-  const checkRound=() => {check();if (street.currentRound && street.currentRound() !== round) throw new Error(stale);};
+  const checkRound=() => {
+    check();
+    if (expectedGeneration != null && street.currentGeneration && street.currentGeneration() !== expectedGeneration)
+      throw new Error(reset);
+    if (street.currentRound && street.currentRound() !== round) throw new Error(stale);
+  };
   let stage='prepare';
   try {
     await progress('Preparing the house…');
@@ -69,8 +76,11 @@ export async function saveStreetHouse({street,plan,round,view}) {
       throw new Error('Could not take a small enough picture.');
     stage='round';await progress('Checking for changes…');
     checkRound();
-    if (await street.readRound(signal) !== round) throw new Error(stale);
-    const body={round,template,light:base64(bytes),thumbnail};
+    const remote=street.readVersion ? await street.readVersion(signal) : {round:await street.readRound(signal)};
+    if (expectedGeneration != null && remote.generation != null && remote.generation !== expectedGeneration)
+      throw new Error(reset);
+    if (remote.round !== round) throw new Error(stale);
+    const body={round,...(expectedGeneration != null ? {generation:expectedGeneration} : {}),template,light:base64(bytes),thumbnail};
     stage='store';await progress('Saving to the street…');
     checkRound();
     const saved=await street.saveCopy(body,signal);
@@ -78,6 +88,8 @@ export async function saveStreetHouse({street,plan,round,view}) {
     return {saved:true,rev:saved.rev,notes,message:'Saved to the street'+(notes.length?'. '+notes.join(' '):'')};
   } catch (error) {
     if (signal?.aborted || error.name==='AbortError') throw Object.assign(new Error('Saving was cancelled. Your edits are still here.'),{name:'AbortError'});
+    if (error.message===reset || ((stage==='round' || stage==='store') && error.status===409 && /reset/i.test(error.message)))
+      throw new Error(error.message);
     if (error.message===stale || (stage==='store' && error.status===409)) throw new Error(stale);
     if (error.status===401 || error.status===403)
       throw new Error('Open Chauffeur from the Home Assistant sidebar as a parent, then come back and save again. Your edits are still here.');
