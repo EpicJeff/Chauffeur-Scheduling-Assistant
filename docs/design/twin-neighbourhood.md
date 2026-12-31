@@ -388,3 +388,27 @@ Short version with the numbers: `twin-neighbourhood-light-houses-approval.md`. R
 **Budgets.** High 450k triangles and 30 draws for the whole neighbourhood; finishes still fold together when draws run out. Adding a type to the batches must stay under the existing step limit.
 
 **Pieces.** 1: High and Medium. 2: Low and Baked, one vertex-coloured batch and one glass batch, after its own look check.
+
+## Revision 10 (owner, 2026-12-30): the colours of each house on the street
+
+Short version: `twin-neighbourhood-house-colours-approval.md`. Comes before "Edit in the editor" (revision 6, Hand path), which waits.
+
+**Why.** The owner: a neighbour's house in its real colour does more to make the street feel like yours than an exact plan.
+
+**What is stored.** One record per changed house, for the household: optional colours for `wall`, `wall2`, `trim`, `trim2`, `door`, `garage`, `roof`, and optional materials for `wall` and `roof`. Anything left out stays automatic. Records live in their own file beside the map files, under the same home key, so another address never gets them. Each keeps the map id and the footprint's centre and area in the map's own metres, which do not move with the bearing or the shift.
+
+**Matching after a map refresh.** By id first. If the id is gone, the nearest unclaimed footprint within 10 ft and 30% of the area. Houses estimated from an address have no lasting id and always match by position. A record without a match is kept, not deleted.
+
+**Which part is which.** Traced plans keep some photo colours fixed, on doors, trim, gables and whole walls, so the automatic colour roles do not cover everything a person sees. For each house and slot the surfaces are grouped by finish and measured: the largest wall group is **Walls**, the rest **Second wall colour**; the same for **Trim** and **Shutters and details**. A pick replaces the fixed colour of its group. The card lists only the parts the house has. Concrete, steps, glass and natural wood floors are not offered.
+
+**The colour shown is the colour picked.** Picks skip the per-lot jitter and the tint limit used for automatic colours. Red, brown and buff brick keep their own colour, so choosing one hides the colour row; painted brick takes any colour.
+
+**Drawing.** A colour change writes instance colours on Medium, High and Max, and that house's vertex colours on Low and Baked. No rebuild, no new draw, no new sampler. A material change is part of the plan for a fully baked house and moves the instance to another material batch for a light one. A picked material is never folded into a commoner one when draws run out; an automatic one is folded instead. Colours have their own stamp, apart from the map's, so an open wall panel recolours without rebuilding the street.
+
+**The card.** Viewer only, parents only. A tap on a street house, not a drag, outlines it and opens the card. Changes show at once and save after a short pause. **Undo** steps back within the card, **Back to automatic** clears the house. Taps on the household's own house, yard and devices always win.
+
+**Limits.** The budgets of revision 9 stand when a street is built. A material change on a finished street never rebuilds it: that house is swapped in place, and a material nobody else uses may take the street past 30 draws until the next load folds an automatic finish. More than 10% over the triangle limit, that house uses its light version. Nothing changes in lighting or in the household's bake.
+
+**Checks.** Records survive a refresh with changed ids, a shift, a bearing change and a new style mix. Every part of every shipped plan is either on the card or in the list of parts not offered. Full, light, plain and Low houses show the same pick. Chrome on demo data, High, Low and Baked: tap, pick, reload, second open view.
+
+**Later, not in this piece.** "Try another plan" for one house, on the same card.

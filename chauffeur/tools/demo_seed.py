@@ -2281,6 +2281,15 @@ def neighbourhood_demo(style='plan'):
                 style=dict(name=profile['style'], source=profile['source'], stamp=profile['stamp']))
 
 
+def neighbourhood_house_card_demo():
+    """Invented household-wide finish picks for the street-house card shot."""
+    data = neighbourhood_demo()
+    data['house_colours'] = {'stamp': 'demo-house-card', 'houses': {
+        'demo-neighbour-5': {'colours': {'wall': '#b9c7ad', 'trim': '#f5f1e7', 'roof': '#4a4845'},
+                             'materials': {'wall': 'lap_siding_smooth', 'roof': 'asphalt_shingle'}}}}
+    return data
+
+
 def neighbourhood_birds_demo():
     """Invented street and a fixed flock seed for the bird capture."""
     data = neighbourhood_demo()

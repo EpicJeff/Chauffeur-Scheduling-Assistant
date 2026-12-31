@@ -1083,6 +1083,13 @@ for(const mirror of [false,true])for(const angle of [0,.51,Math.PI/2]){
  const fit=fitHouse(r,lt);assert.ok(fit.error<1e-7);assert.equal(fit.mirror,mirror);
 }
 console.log('ok loader, ordering, distance, caps, palettes, null specs');
+for(const type of lt){
+ const before=typePlan(type),changed=typePlan(type,{wall:'stucco',roof:'slate'});
+ assert.equal(changed.buildings[0].materials.siding.id,'white_plaster_02');
+ assert.equal(changed.buildings[0].materials.roof.id,'slate_roof');
+ assert.deepEqual(typePlan(type),before);
+ assert.deepEqual(changed.buildings[0].chimneys,before.buildings[0].chimneys);
+}
 console.log('PLANS '+JSON.stringify(plans));
 """
 

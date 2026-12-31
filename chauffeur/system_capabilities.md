@@ -1,6 +1,20 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1269 (2026-12-30).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1270 (2026-12-30).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1270 (2026-12-30, node and Python tests; manager look in Chrome on an invented street; NOT device-verified): the colours and materials of each house on the street.**
+
+Design `docs/design/twin-neighbourhood.md` revision 10, plan tasks 75 to 79.
+
+- **Tap a house on the street.** In the 3D view a parent taps a neighbour's house and gets a card: Walls, Second wall colour, Trim, Shutters and details, Front door, Garage door and Roof, only the parts that house has. Dragging never opens it, and taps on your own house, yard and devices always win. Not on the wall panel, in the editor or for children; everyone sees the result.
+- **The colour shown is the colour picked,** without the variation automatic houses get. Walls and roof also take a material. Red, brown and buff brick keep their own colour; painted brick takes any colour.
+- **Saves by itself** after a short pause (`PUT /api/house/twin/neighbourhood/colours`, parents only). Undo steps back, Back to automatic clears the house. After a failed save the picks stay on screen and the card offers Try again.
+- **Survives a map refresh.** Records live in `house_neighbourhood_colours.json` under the home's own key (`services/twin_neighbourhood_colours.py`). A house is found by its id, else by the nearest outline within 10 ft and 30% of the area. If the map changes while a card is open, the card closes and an unsaved change is dropped with a message.
+- **Cost.** A colour change rebuilds nothing and adds no draw. A material change builds that one house again and swaps it in place; the rest of the street stays drawn, and a repaint or refresh meanwhile does not restart it. A material no other house uses adds a draw. That can pass the street's 30 until the next load, which gives up automatic finishes first and never a picked one. More than 10% over the triangle limit, that house uses its light version.
+- **Limits.** Low and Baked show materials as flat colours. Houses the map only knows by address are always matched by position. A material change on a plain block house on Medium and up still rebuilds the street.
+- **Also fixed.** Undoing an edit while the street is still building now brings the original street back.
+- **Demo:** opt-in shot `twin-neighbourhood-house-card`, invented data.
+- **Tests:** `test_twin_neighbourhood_colours.py`, `test_twin_neighbourhood_colours_js.py`, `test_twin_neighbourhood_house_colours_js.py`, `test_twin_neighbourhood_house_materials_js.py`, `test_twin_neighbourhood_house_pick_js.py`, `test_twin_neighbourhood_house_card_js.py`, `test_twin_neighbourhood_view_js.py`.
 
 **v2.499.1269 (2026-12-30, node tests; manager run in Chrome on a copy of a real house; NOT device-verified): preparing the stored light no longer freezes the page in one go.**
 

@@ -1,5 +1,6 @@
+import {resolveSurfaceMaterial} from '../surface_material.js';
 import { fitPoint } from './placement.js';
-import {houseFromKit, houseSpecProblems, outlineRects, kitForLot, kitColours, roll, WALL_FALLBACK, ROOF_FALLBACK} from './kit.js';
+import {houseFromKit, houseSpecProblems, outlineRects, kitForLot, kitColours, roll, WALL_MATERIALS, WALL_FALLBACK, ROOF_FALLBACK} from './kit.js';
 import {pickTemplate, pickShrunkTemplate, templateFootprint, stretchPoints, stretchPlan} from './templates.js';
 // Pure neighbour types. Feet throughout; fit.rotation is radians in the plan
 // XY frame (Three uses a positive Y rotation). Plans are centred on their
@@ -655,7 +656,7 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
       trim:{id:'painted_trim',color:colours.trim},door:{id:'painted_trim',color:colours.door}},furniture:[],lights:[]}]};
 }
 
-export function typePlan(type) {
+export function typePlan(type, picks=null, main=null) {
   let plan;
   if(type.spec.template){
     const template=type.template,kept=new Set(type.spec.optional);
@@ -687,5 +688,77 @@ export function typePlan(type) {
       const ref=materials[role];if(ref&&!ref.accent)ref.color=UNTINTED_MATERIALS.includes(ref.id)?'#ffffff':type.spec.colours[colour];
     }
   }else plan=specPlan(type.spec,{outline:type.record.outline});
+  if(picks && Object.keys(picks).length){
+    // Parts belong to the authored house, before stretch and optional pruning.
+    // The viewer passes the light-file measurement; standalone callers use the
+    // same authored dimensions and retain every optional piece to measure it.
+    if(!main&&type.spec.template)main=planMainFinishes(typePlan({...type,spec:{...type.spec,delta:[0,0],optional:type.template.optional.map(o=>o.id)}}));
+    replacePlanMaterials(plan,picks,main);
+  }
   plan.neighbourhoodType={id:type.id,own:!!type.own,...(type.spec.template?{}:{volume:true})};plan.buildings[0].id=type.id;return plan;
+}
+
+// Work on the fresh stretched plan only. Fixed colours are part of finish
+// identity; masonry below the house and chimney records are never traversed.
+export function replacePlanMaterials(plan,picks,main=null) {
+  for(const b of plan.buildings){
+    const original=main||planMainFinishes(plan,b);
+    const change=(value,context='')=>{
+      if(!value||typeof value!=='object')return;
+      if(Array.isArray(value)){value.forEach(v=>change(v,context));return;}
+      if(context==='foundation'&&/brick|stone/.test(value.id||''))return;
+      for(const part of ['wall','roof']){
+        const target=KIT_MATERIALS[picks[part]],old=original[part];
+        if(target&&old&&value.id===old.id&&(value.accent?value.color?.toLowerCase():null)===old.accent){
+          value.id=target;value.part=part;
+        }
+      }
+      for(const [key,v]of Object.entries(value)){
+        if(['chimneys','furniture','lights','openings','rooms'].includes(key))continue;
+        if(key==='foundation'&&/brick|stone/.test(v?.material?.id||v?.materials?.slab?.id||''))continue;
+        change(v,context==='foundation'?context:key);
+      }
+    };
+    change(b);
+  }
+}
+
+// Used by standalone plan callers; the viewer supplies its authored light-file
+// measurements, which also include the cut openings and tiny porch surfaces.
+export function planMainFinishes(plan,b=plan.buildings[0]) {
+  const rows=[];
+  const add=(role,level,ref,area)=>{
+    if(!(area>0))return;
+    const r=resolveSurfaceMaterial(plan,{building:b,level,role,ref,preserveAccent:true}).ref;
+    rows.push({slot:{slot:role==='roof'?'roof':'cladding',id:r.id,...(r.accent?{accent:r.color}:{})},area});
+  };
+  for(const w of b.walls||[]){
+    if(!w.exterior)continue;
+    const l=b.levels.find(l=>l.id===w.level),length=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
+    const split=w.cladding_split||l?.materials?.cladding_split,height=w.height??l?.ceiling??9;
+    const lower=Math.min(height,split?.height_ft||0);
+    add('siding',l,split?.material,length*lower);
+    add('siding',l,w.faces?.right||w.faces?.left||w.materials?.siding,length*(height-lower));
+  }
+  for(const r of b.roof?.sections||[]){
+    const l=b.levels.find(l=>l.id===r.level),rect=r.rect;
+    if(rect)add('roof',l,r.materials?.roof,(rect[2]-rect[0])*(rect[3]-rect[1]));
+  }
+  const wallIds=new Set(WALL_MATERIALS.map(key=>KIT_MATERIALS[key]));
+  const largest=slot=>{
+    const groups=new Map();
+    for(const row of rows){
+      if(row.slot.slot!==slot||slot==='cladding'&&!wallIds.has(row.slot.id))continue;
+      const key=JSON.stringify([row.slot.id,row.slot.accent||null]);
+      const g=groups.get(key)||{key,id:row.slot.id,accent:row.slot.accent||null,area:0};g.area+=row.area;groups.set(key,g);
+    }
+    const g=[...groups.values()].sort((a,b)=>b.area-a.area||a.key.localeCompare(b.key))[0];
+    return g&&{id:g.id,accent:g.accent};
+  };
+  const measured={wall:largest('cladding'),roof:largest('roof')};
+  for(const [part,role]of [['wall','siding'],['roof','roof']])if(!measured[part]){
+    const ref=b.materials?.[role]||plan.materials?.[role];
+    measured[part]=ref&&{id:ref.id,accent:ref.accent?ref.color?.toLowerCase():null};
+  }
+  return measured;
 }

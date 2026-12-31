@@ -1926,7 +1926,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       // legacy receiving role (kit aliases may resolve to trim), so extraction
       // retains the same parts and slots. Household and unlisted refs stay on
       // the ordinary path, with the exact same material/cache ownership.
-      return tracedStreet && ref?.accent === true && typeof ref.color === 'string'
+      return tracedStreet && (ref?.part || ref?.accent === true && typeof ref.color === 'string')
         ? mat(finish.userData.materialRole || finish.name || role, null, ref) : finish;
     };
     const mat = (role, level = null, override = null, extra = {}) => material(() => {
@@ -1935,21 +1935,23 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       // records the slot that happened to request it.
       const look = { id: ref.id, ...(ref.color !== undefined ? { color: ref.color } : {}) };
       const builtin = Object.hasOwn(BUILTIN_LOOKS, look.id);
-      if (builtin && !ref.accent)
+      if (builtin && !ref.accent && !(tracedStreet && ref.part))
         return materialSlot(look, role, materialKit, tier, materials, mat);
       const resolvedKit = materialKitFor({ [role]: look });
       const baseKey = materialKey(resolvedKit.materials[role] || {}, role, tier, manifest(kit));
       // A palette colour can coincide with an authored finish. Keep their
       // material metadata separate during street extraction.
-      const key = ref.accent ? JSON.stringify(['neighbour-accent', baseKey, look.id, look.color]) : baseKey;
+      const colourKey = ref.accent ? JSON.stringify(['neighbour-accent', baseKey, look.id, look.color]) : baseKey;
+      const key = tracedStreet && ref.part ? JSON.stringify(['neighbour-part', colourKey, ref.part]) : colourKey;
       // Retain the public role aliases used by view/reuseMaterials callers.
       // They point into the resolved cache; a slot's authorship is never an
       // instance key and cannot create another batch.
-      const defaultRequest = !ref.accent && !override && !level?.materials?.[role] && !extra.parents;
+      const defaultRequest = !ref.accent && !(tracedStreet && ref.part) && !override && !level?.materials?.[role] && !extra.parents;
       const alias = Object.hasOwn(b.materials || {}, role) ? JSON.stringify([b.id, role]) : role;
       if (!materials.has(key) && defaultRequest && materials.has(alias)) materials.set(key, materials.get(alias));
       if (!materials.has(key)) {
         const finish = builtin ? builtinMaterial(look.id, role) : kitMaterial(role, resolvedKit, tier, undefined, bakedHouse);
+        if (tracedStreet && ref.part) finish.userData.neighbourPart = ref.part;
         if (ref.accent) {
           if (builtin) finish.color.set(look.color);
           finish.userData.neighbourAccent = look.color;
@@ -4124,7 +4126,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
         const gableSiding = () => mat('siding', null, gableFinish);
         const accentSiding = tracedStreet && surfaceRef('siding', roofLevel(section), section.materials?.siding || gableFinish);
-        if (accentSiding?.accent) gableFinish = accentSiding;
+        if (accentSiding?.accent || accentSiding?.part) gableFinish = accentSiding;
         const holes = (b.openings || []).filter(o => o.section === section.id && o.gable === (front ? 'front' : 'rear'));
         if (holes.length) {
           const from = alongX ? [end, front ? y1 : y0] : [front ? x0 : x1, end];
@@ -4142,7 +4144,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               .map(o => ({ ...o, u0: Math.max(o.u0, start) - start, u1: Math.min(o.u1, finish) - start }));
             wall(local.gableFull, point(start), point(finish), section.plate, .5, u => top(u + start), holes, true,
               null, true, {...(sharedRake ? {bakePart:'gable-skin',gableRake:section} : {}),
-                ...(accentSiding?.accent ? {wallMaterial:gableSiding()} : {})});
+                ...(accentSiding?.accent || accentSiding?.part ? {wallMaterial:gableSiding()} : {})});
             wall(local.gableCut, point(start), point(finish), section.plate, .5, u => Math.min(8, top(u + start)), holes.filter(o => o.v1 <= 8), true);
           }
           const base = [];
@@ -4151,7 +4153,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             if ([2, 5, 8].every(j => triangle[j] <= section.plate + 1e-5)) base.push(...triangle);
           }
           if (base.length) for (const group of [local.gableFull, local.gableCut]) {
-            const skin = mesh(group, roofGeometry(base), accentSiding?.accent ? gableSiding() : mat('siding'));
+            const skin = mesh(group, roofGeometry(base), accentSiding?.accent || accentSiding?.part ? gableSiding() : mat('siding'));
             if (sharedRake) skin.userData.bakePart = 'gable-skin';
           }
         } else {

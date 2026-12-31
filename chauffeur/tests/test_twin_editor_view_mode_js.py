@@ -952,7 +952,7 @@ await test('neighbourhood_mount_auto_stage_environment_modes_and_fallback',async
   // callback just as WebGLRenderer does (no manual material binding).
   view.scene.onBeforeRender(view.renderer3,view.scene,view.camera);
   const mesh=view.neighbourhood.group.children[0],key=mesh.material.customProgramCacheKey();
-  assert.match(key,/stage-haze-1/);assert.match(key,/cloud-shadow-1/);assert.match(key,/weather-surface-solid-1/);
+  assert.match(key,/stage-haze-1/);assert.match(key,/cloud-shadow-1/);assert.match(key,/weather-surface-lawn-1/);
   view.scene.onBeforeRender(view.renderer3,view.scene,view.camera);assert.equal(mesh.material.customProgramCacheKey(),key,'per-pass walk does not bind twice');
   const {atlasMesh}=await import(file('static/twin/bake/atlas.js'));mesh.userData.merged=true;assert.equal(atlasMesh(mesh),false,'noBake wins even if scenery is accidentally batched');
   for(const mode of ['wireframe','clay','lit','unlit']){view.setViewMode(mode);view.render();assert.equal(view.neighbourhood.group.visible,!['wireframe','clay'].includes(mode));}

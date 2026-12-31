@@ -39,7 +39,7 @@ registerHooks({resolve(spec,ctx,next){
  if(spec==='./types.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
   export * from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
   import {houseTypes as build,houseTypeSteps as steps,typePlan as plan} from '${pathToFileURL(input.root+'/static/twin/neighbourhood/types.js').href}';
-  export function typePlan(type){if(globalThis.throwTypePlan?.(type))throw Error('invented plan failure');return plan(type);}
+  export function typePlan(type,...args){if(globalThis.throwTypePlan?.(type))throw Error('invented plan failure');return plan(type,...args);}
   export function houseTypes(records,options){const result=build(records,options);if(globalThis.injectDroppedSpecs)result.dropped_specs=3;globalThis.observeHouseTypes?.(options,result);return result;}
   export function* houseTypeSteps(records,options){globalThis.selectionStarted?.(options);const generator=steps(records,options);let n;try{do{n=generator.next();globalThis.duringSelection?.();if(!n.done)yield n.value;}while(!n.done);}finally{generator.return();}const result=n.value;if(globalThis.injectDroppedSpecs)result.dropped_specs=3;globalThis.observeHouseTypes?.(options,result);return result;}`),shortCircuit:true};
  if(spec==='./bake.js'&&ctx.parentURL.endsWith('/neighbourhood/view.js'))return {url:'data:text/javascript,'+encodeURIComponent(`
@@ -73,10 +73,326 @@ const scene=new THREE.Scene(),stage={centre:[0,0],radius:450};
 const {materialSlot,kitMaterial}=await import(pathToFileURL(input.root+'/static/twin/twin_library.js').href);
 function catalogueFor(){const cache=new Map(),role=r=>{const key='role:'+r;if(!cache.has(key))cache.set(key,kitMaterial(r,input.kit,'high'));return cache.get(key);};return (id,r)=>({material:materialSlot({id},r,input.kit,'high',cache,role),colour:input.kit.manifest[id]?.color||null});}
 const mount=(data=fixture(),options={})=>{const v=mountNeighbourhood(scene,{fetchLightBytes:async url=>readFileSync(url),fetchKitJson:async url=>JSON.parse(readFileSync(url,'utf8')),plan,tier:'high',stage,edgeHeight:(x,y)=>groundAt(plan,x,y),acquireWoods,fetchData:async()=>data,...(options.kit?{materialFor:catalogueFor()}:{}),...options});const ready=v.ready;v.ready=ready.then(async result=>{await new Promise(r=>setTimeout(r,10));return result;});for(const name of ['reload','setStage']){const original=v[name].bind(v);v[name]=async(...args)=>{const result=await original(...args);await new Promise(r=>setTimeout(r,10));return result;};}return v;};
-async function check(name,fn){if(process.env.VIEW_FILTER&&!name.includes(process.env.VIEW_FILTER))return;try{await fn();passed++;console.log('ok',name);}catch(e){failed++;console.log('FAIL',name,e.stack);}}
+async function check(name,fn){if(process.env.VIEW_FILTER&&!process.env.VIEW_FILTER.split('|').some(filter=>name.includes(filter)))return;try{await fn();passed++;console.log('ok',name);}catch(e){failed++;console.log('FAIL',name,e.stack);}}
 
 async function waitWoods(v){for(let i=0;i<1000&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.group.getObjectByName('neighbourhood-woods'));}
 // VIEW_CHECKS: consumers above this boundary share fixtures, not test runs.
+const reviewPause=ms=>new Promise(r=>setTimeout(r,ms));
+async function reviewSettled(v){for(let i=0;i<2000&&!v.settled;i++)await reviewPause(5);assert.ok(v.settled,JSON.stringify(v.metrics));}
+function reviewBake(p,triangles=0){
+ const b=p.buildings[0],source={wall:new THREE.BoxGeometry(),roof:new THREE.BoxGeometry()},slots={};
+ for(const [key,role]of [['wall','siding'],['roof','roof']]){const r=b.materials[role];slots[key]={slot:key==='wall'?'cladding':'roof',id:r.id,...(r.part?{part:r.part}:{}),...(r.accent?{accent:r.color}:{})};}
+ if(triangles)source.wall.setIndex(new THREE.BufferAttribute(new Uint32Array(triangles*3),1));
+ return {source,slots,stats:{build_ms:0,extract_ms:0},dispose(){Object.values(source).forEach(g=>g.dispose());}};
+}
+for(const typed of [false,true])await check('review 1 reused houses retain colour-only repaint '+typed,async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];
+ const lawn=new THREE.MeshStandardMaterial({color:'#223344'});let bakes=0;
+ globalThis.testBake=p=>{bakes++;return reviewBake(p);};
+ const v=mount(d,{...(typed?{kit:{}}:{}),getLawnMaterial:()=>lawn,materialFor:()=>({material:null,colour:null})});
+ try{await v.ready;await reviewSettled(v);const meshes=v.group.children.filter(m=>m.name.startsWith('neighbourhood-house-'));lawn.color.set('#334455');await v.setStage(stage);await reviewSettled(v);
+  const before=bakes;v.setHousePicks(d.houses[0].id,{colours:{wall:'#ff0066'}});await reviewSettled(v);assert.equal(bakes,before,'colour edit never bakes');meshes.forEach(m=>assert.ok(v.group.children.includes(m),'house mesh retained'));
+ }finally{v.dispose();lawn.dispose();delete globalThis.testBake;}
+});
+await check('review 2 swaps exceed draws in place and use light above triangle tolerance',async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32)];let builds=0,huge=false;
+ globalThis.observeHouseTypes=()=>builds++;globalThis.testBake=p=>reviewBake(p,huge?390000:0);
+ const v=mount(d,{kit:{},viewer:true,materialFor:()=>({material:null,colour:null})});
+ try{await v.ready;await reviewSettled(v);const other=v.group.children.filter(m=>m.isBatchedMesh).flatMap(m=>m.userData.instances.filter(i=>i.house===d.houses[1].id).map(i=>[m,i.id]));
+  const terrain=v.group.getObjectByName('neighbourhood-terrain');
+  for(let i=0;i<30;i++){const m=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial());v.group.add(m);}
+  const zero=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial());zero.geometry.setDrawRange(0,0);v.group.add(zero);
+  const near=new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshBasicMaterial());near.userData.woodNear=true;near.userData.activeNearTrees=1;v.group.add(near);
+  v.setHousePicks(d.houses[0].id,{materials:{wall:'board_and_batten'}});await reviewSettled(v);
+  assert.equal(builds,1,'draw limit never rebuilds a finished street');assert.equal(v.group.getObjectByName(terrain.name),terrain);
+  const actual=v.counts().draws-Number(near.visible)-Number(v.group.children.some(m=>m.userData.birds&&m.visible)) + 1;
+  assert.equal(v.metrics.picked_draws_over,Math.max(0,actual-30),'same active draws, birds once and no near trees');
+  huge=true;v.setHousePicks(d.houses[0].id,{materials:{wall:'stucco'}});await reviewSettled(v);assert.equal(builds,1);assert.ok(v.metrics.houseTriangles<385000,'oversized replacement uses light');
+  other.forEach(([m,i])=>assert.ok(m.userData.instances.some(r=>r.id===i&&r.house===d.houses[1].id)&&m.getVisibleAt(i),'neighbour kept'));
+ }finally{v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+for(const arrival of ['same','other','map'])await check('review 3 swap poll race '+arrival,async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32)];
+ let release,hold=false,builds=0;globalThis.observeHouseTypes=()=>builds++;
+ globalThis.testBake=async p=>{if(hold){hold=false;await new Promise(r=>release=r);}return reviewBake(p);};
+ const v=mount(d,{kit:{},fetchData:async()=>structuredClone(d),materialFor:()=>({material:null,colour:null})}),id=d.houses[0].id,other=d.houses[1].id;
+ try{await v.ready;await reviewSettled(v);const terrain=v.group.getObjectByName('neighbourhood-terrain');hold=true;v.setHousePicks(id,{materials:{wall:'board_and_batten'}});
+  for(let i=0;i<1000&&!release;i++)await reviewPause(5);assert.ok(release);
+  d.house_colours={stamp:'saved',houses:{[id]:{colours:{},materials:{wall:'board_and_batten'}}}};await v.acceptHouseColours(d.house_colours,id);v.releaseHousePicks(id);
+  if(arrival==='other')d.house_colours.houses[other]={materials:{wall:'stucco'}};
+  if(arrival==='map')d.stamp='different-map';
+  const reload=v.reload();await reviewPause(40);release();await reload;await reviewSettled(v);
+  assert.equal(builds,arrival==='map'?2:1);assert.equal(v.group.getObjectByName(terrain.name)===terrain,arrival!=='map');
+  if(arrival==='other')assert.equal(v.houseLook(other).materials.wall,'stucco');
+ }finally{release?.();v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+// The viewer sends the stage back on every repaint (syncStage). That must
+// never read a pick still being swapped in as a street that is out of date.
+await check('stage sync on every repaint never rebuilds a street for a material pick',async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32)];
+ let builds=0;globalThis.observeHouseTypes=()=>builds++;globalThis.testBake=async p=>{await reviewPause(80);return reviewBake(p);};
+ const v=mount(d,{kit:{},fetchData:async()=>structuredClone(d),onChange(h){void h.setStage({...stage});},materialFor:()=>({material:null,colour:null})}),id=d.houses[0].id;
+ try{await v.ready;await reviewSettled(v);const first=builds,terrain=v.group.getObjectByName('neighbourhood-terrain');
+  for(const wall of ['board_and_batten','stucco','brick']){v.setHousePicks(id,{colours:{wall:'#336699'},materials:{wall}});await reviewPause(60);await v.setStage({...stage});await reviewSettled(v);
+   assert.equal(v.houseLook(id).materials.wall,wall);}
+  d.house_colours={stamp:'2',houses:{[id]:{colours:{},materials:{wall:'stucco'}}}};v.releaseHousePicks(id);await v.reload();await reviewSettled(v);
+  assert.equal(v.houseLook(id).materials.wall,'stucco');
+  assert.equal(builds,first,'one house is swapped, the street stays');assert.equal(v.group.getObjectByName(terrain.name),terrain);
+ }finally{v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+await check('a swap cancelled by a stage edit that is undone starts again',async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32)];
+ let builds=0,release,hold=false;globalThis.observeHouseTypes=()=>builds++;
+ globalThis.testBake=async p=>{if(hold){hold=false;await new Promise(r=>release=r);}return reviewBake(p);};
+ const v=mount(d,{kit:{},materialFor:()=>({material:null,colour:null})}),id=d.houses[0].id;
+ const drawn=()=>v.group.children.some(m=>m.isBatchedMesh&&m.userData.materialId==='board_and_batten'&&m.userData.instances.some(i=>i.house===id));
+ try{await v.ready;await reviewSettled(v);const first=builds;hold=true;v.setHousePicks(id,{materials:{wall:'board_and_batten'}});
+  for(let i=0;i<1000&&!release;i++)await reviewPause(5);assert.ok(release);assert.equal(drawn(),false);
+  void v.setStage({...stage,radius:stage.radius+40});await v.setStage({...stage});release();await reviewSettled(v);
+  assert.equal(drawn(),true,'the pick is drawn');assert.equal(builds,first);
+ }finally{release?.();v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+for(const tier of ['low','high'])await check('picks of a house that is not drawn never rebuild the street '+tier,async()=>{
+ const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];const v=mount(d,{tier,fetchData:async()=>structuredClone(d)});
+ try{await v.ready;await reviewSettled(v);const terrain=v.group.getObjectByName('neighbourhood-terrain'),old=v.group.children.filter(m=>m.name.startsWith('neighbourhood-house-'));
+  d.house_colours={stamp:'2',houses:{'not-drawn':{colours:{wall:'#123456'},materials:{wall:'stucco'}}}};await v.reload();await reviewPause(80);await reviewSettled(v);
+  assert.ok(v.group.getObjectByName(terrain.name)===terrain,'street kept');old.forEach(m=>assert.ok(v.group.children.includes(m),'houses kept'));
+ }finally{v.dispose();}
+});
+await check('a cancelled swap of a house the new map lost leaves the street alone',async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32)];const gone=d.houses[0].id;
+ let builds=0,release,hold=false;globalThis.observeHouseTypes=()=>builds++;
+ globalThis.testBake=async p=>{if(hold){hold=false;await new Promise(r=>release=r);}return reviewBake(p);};
+ const v=mount(null,{fetchData:async()=>structuredClone(d),kit:{},materialFor:()=>({material:null,colour:null})});
+ try{await v.ready;await reviewSettled(v);hold=true;v.setHousePicks(gone,{materials:{wall:'board_and_batten'}});for(let i=0;i<1000&&!release;i++)await reviewPause(5);assert.ok(release);
+  d.stamp='map-2';d.houses=[d.houses[1]];await v.reload();const before=builds,terrain=v.group.getObjectByName('neighbourhood-terrain');
+  release();await reviewPause(80);await reviewSettled(v);assert.equal(builds,before);assert.ok(v.group.getObjectByName(terrain.name)===terrain,'street kept');
+ }finally{release?.();v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+for(const [tier,fail] of [['high',false],['high',true],['low',false],['low',true]])await check('a material picked while types build reaches a plain house '+tier+' types fail='+fail,async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32)];const id=d.houses[1].id;
+ let builds=0,v=null;globalThis.testBake=p=>reviewBake(p);
+ globalThis.observeHouseTypes=()=>{if(++builds===1)v.setHousePicks(id,{materials:{wall:'brick'}});if(fail)throw Error('no types today');};
+ v=mount(d,{tier,kit:{},fetchLightBytes:async()=>{throw Error('no light');},materialFor:(_,role)=>{if(['walls','roof'].includes(role))return {material:null,colour:null};throw Error('no batch');}});
+ const drawn=()=>v.group.children.some(m=>m.name==='neighbourhood-house-wall:brick_red'&&m.userData.shellRanges?.some(r=>r.house===id));
+ try{await v.ready;for(let i=0;i<400&&!drawn();i++)await reviewPause(5);assert.ok(drawn(),v.group.children.map(m=>m.name).join());
+  await reviewPause(200);const n=builds;await reviewPause(300);assert.equal(builds,n,'no rebuild loop');
+ }finally{v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+// Shell meshes that show this house now, by name.
+const shellsOf=(v,id)=>v.group.children.filter(m=>m.userData.activeShells?.includes(id)||!m.userData.activeShells&&m.userData.shellRanges?.some(r=>r.house===id)).map(m=>m.name);
+await check('a material picked and released while plain houses are made is not kept',async()=>{
+ const d=fixture();d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32)];const id=d.houses[0].id;let v=null,phase=0;
+ globalThis.observeYield=()=>{if(v&&!phase){phase=1;v.setHousePicks(id,{materials:{wall:'brick'}});}};
+ v=mount(d,{materialFor:key=>{if(key==='brick_red'&&phase===1){phase=2;v.setHousePicks(id,null);}return {material:null,colour:null};}});
+ try{await v.ready;for(let i=0;i<300&&shellsOf(v,id).includes('neighbourhood-house-wall:brick_red');i++)await reviewPause(5);await reviewSettled(v);assert.equal(phase,2,'the pick was drawn, then released');
+  assert.ok(shellsOf(v,id).includes('neighbourhood-house-wall:siding'),shellsOf(v,id).join());assert.ok(!shellsOf(v,id).includes('neighbourhood-house-wall:brick_red'));
+ }finally{v.dispose();delete globalThis.observeYield;}
+});
+await check('a new map with another cladding builds plain houses once',async()=>{
+ const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];const id=d.houses[0].id,streets=new Set();
+ const v=mount(null,{fetchData:async()=>structuredClone(d),onChange:h=>{const t=h.group.getObjectByName('neighbourhood-terrain');if(t)streets.add(t.uuid);}});
+ try{await v.ready;await reviewSettled(v);assert.equal(streets.size,1);d.stamp='map-2';d.houses[0].finish.cladding='stucco';await v.reload();await reviewPause(80);await reviewSettled(v);
+  assert.ok(shellsOf(v,id).includes('neighbourhood-house-wall:stucco'));assert.equal(streets.size,2,'one build for the new map');
+ }finally{v.dispose();}
+});
+await check('batches that fail after a house was shown never loop',async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32),house(-80,-100,'gable',0,40,32)];for(const h of d.houses)h.finish.cladding='stucco_other';
+ let builds=0,thrown=0,v=null;globalThis.observeHouseTypes=()=>builds++;globalThis.testBake=p=>reviewBake(p);
+ v=mount(d,{kit:{},materialFor:()=>({material:null,colour:null}),onChange:h=>{if(h.group.children.some(m=>m.isBatchedMesh)&&!h.housesReady){thrown++;throw Error('no paint');}}});
+ try{await v.ready;await reviewPause(600);assert.ok(thrown,'the failure happened');assert.equal(builds,1,'no rebuild loop');assert.ok(v.settled);
+  for(const h of d.houses)assert.ok(shellsOf(v,h.id).includes('neighbourhood-house-wall:stucco_other'),'plain house shown');
+ }finally{v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+await check('a pick on a plain house reaches a Low street whose houses are replaced twice',async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:17},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ const clock=Date.now,lawn=new THREE.MeshStandardMaterial({color:'#336633'}),missing=[];let fail=true,id=null,edit=null,armed=false;
+ const file=u=>String(u).split('/').pop();let v=null;
+ globalThis.observeHouseTypes=(_,result)=>{
+  if(!armed){globalThis.lastTypes=result;return;}
+  if(edit)return;v.setHousePicks(id,{materials:{wall:'brick'}});lawn.color.set('#224422');edit=v.setStage(stage);
+ };
+ v=mount(d,{tier:'low',kit:input.kit,getLawnMaterial:()=>lawn,fetchLightBytes:async url=>{const f=file(url);if(missing.length<2&&!missing.includes(f)&&fail)missing.push(f);if(f===missing[1]||fail&&f===missing[0])throw Error('missing');return readFileSync(url);}});
+ try{await v.ready;await waitWoods(v);assert.equal(missing.length,2);
+  const byType=new Map(globalThis.lastTypes.types.map(t=>[t.id,t.spec.template]));id=Object.entries(globalThis.lastTypes.assign).find(([,f])=>missing[1].startsWith(byType.get(f.type)+'.'))[0];
+  assert.ok(shellsOf(v,id).includes('neighbourhood-house-wall:siding'),'plain before the pick');const before=v.metrics.light_lots;
+  armed=true;fail=false;Date.now=()=>clock()+31000;await v.reload();for(let i=0;i<1500&&!edit;i++)await reviewPause(5);assert.ok(edit);await edit;
+  for(let i=0;i<1000&&!(v.housesReady&&shellsOf(v,id).includes('neighbourhood-house-wall:brick_red'));i++)await reviewPause(5);
+  assert.ok(v.metrics.light_lots>before,'the late file arrived');assert.equal(v.houseLook(id).materials.wall,'brick');assert.ok(shellsOf(v,id).includes('neighbourhood-house-wall:brick_red'),shellsOf(v,id).join());
+ }finally{v.dispose();lawn.dispose();Date.now=clock;delete globalThis.observeHouseTypes;delete globalThis.lastTypes;}
+});
+await check('a refresh that undoes an edit reports a settled street',async()=>{
+ const d=fixture(),seen=[];const v=mount(d,{stageFor:()=>stage,onChange:h=>seen.push(h.settled)});
+ try{await v.ready;await reviewSettled(v);seen.length=0;void v.setStage({...stage,radius:stage.radius-30});await v.reload();assert.ok(seen.length);assert.equal(seen.at(-1),true);
+ }finally{v.dispose();}
+});
+for(const light of [true,false])for(const cost of [370000,390000])await check('review 2 triangle swap tolerance cost='+cost+' light='+light,async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.cover=[];d.houses=[house(0,-100,'gable',0,40,32)];let builds=0,swapping=false;
+ globalThis.observeHouseTypes=()=>builds++;globalThis.testBake=p=>reviewBake(p,swapping?cost:0);
+ const timeout=globalThis.setTimeout;globalThis.setTimeout=(fn,ms,...args)=>ms===30000?987652:timeout(fn,ms,...args);
+ const v=mount(d,{kit:{},fetchLightBytes:async url=>{if(!light)throw Error('no light');return readFileSync(url);},materialFor:()=>({material:null,colour:null})});
+ try{await v.ready;const terrain=v.group.getObjectByName('neighbourhood-terrain');swapping=true;v.setHousePicks(d.houses[0].id,{materials:{wall:'board_and_batten'}});
+  for(let i=0;i<2000&&v.houseUpdating(d.houses[0].id);i++)await reviewPause(5);
+  assert.equal(builds,1,'triangle overflow swaps one house');assert.equal(v.group.getObjectByName(terrain.name),terrain);
+  assert.equal(v.metrics.houseTriangles>350000,!light||cost===370000,'10% tolerance, light only when available');
+ }finally{v.dispose();globalThis.setTimeout=timeout;delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+await check('review 4 failed batches settle and retry only after picks or map change',async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];d.houses[0].finish.cladding='stucco_other';let builds=0,attempts=0;
+ globalThis.observeHouseTypes=()=>builds++;globalThis.testBake=p=>reviewBake(p);
+ const v=mount(null,{fetchData:async()=>structuredClone(d),kit:{},materialFor:(_,role)=>{if(['walls','roof'].includes(role))return {material:null,colour:null};attempts++;throw Error('review batch failure');}});
+ try{await v.ready;assert.match(v.metrics.error,/review batch failure/);assert.ok(v.group.children.some(m=>m.userData.shellRanges),'usable plain shell survives batch failure');await reviewPause(400);const before=builds,count=attempts;await reviewPause(400);assert.equal(builds,before,'no rebuild loop');assert.equal(attempts,count);assert.ok(v.settled);
+  await v.reload();await reviewPause(40);assert.equal(attempts,count,'same data never retries');
+  v.setHousePicks(d.houses[0].id,{materials:{wall:'board_and_batten'},colours:{wall:'#123456'}});await reviewSettled(v);assert.ok(attempts>count,'new material picks allow one attempt');const after=attempts;
+  d.stamp='new-map';await v.reload();await reviewSettled(v);assert.ok(attempts>after,'new map allows another attempt');
+ }finally{v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+for(const merged of [false,true])await check('review 6 automatic brick ignores wall tint '+merged,async()=>{
+ const d=fixture();d.houses=Array.from({length:merged?16:1},(_,i)=>{const h=house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32);h.finish.cladding=i===0?'brick_red':'wall_'+i;return h;});
+ const v=mount(d,{tier:merged?'low':'high'}),id=d.houses[0].id;
+ try{await v.ready;await reviewSettled(v);const mesh=v.group.children.find(m=>m.userData.shellRanges?.some(r=>r.house===id)&&m.name.includes(merged?'plain-low':'wall:'));
+  assert.ok(mesh);const before=mesh.geometry.attributes.color.array.slice();v.setHousePicks(id,{colours:{wall:'#00ff00'}});await reviewSettled(v);
+  assert.ok(mesh.geometry.attributes.color.array.every((v,i)=>v===before[i]),'automatic brick keeps its colours');
+ }finally{v.dispose();}
+});
+for(const overlapping of [false,true])await check('review 8 ack survives yielding picks '+overlapping,async()=>{
+ const d=fixture();d.houses=d.houses.slice(0,3);const [a,b]=d.houses.map(h=>h.id),v=mount(d);const now=performance.now;
+ try{await v.ready;await reviewSettled(v);let ack,triggered=false;
+  performance.now=()=>now.call(performance)+100*(globalThis.reviewClock=(globalThis.reviewClock||0)+1);
+  globalThis.observeYield=()=>{if(!triggered){triggered=true;ack=v.acceptHouseColours({stamp:'ack-b',houses:{[b]:{colours:{wall:'#222222'}}}},b);}};
+  const houses={[a]:{colours:{wall:'#111111'}}};
+  if(overlapping)await v.acceptHouseColours({stamp:'ack-a',houses},a);else{d.house_colours={stamp:'fetch',houses};await v.reload();}
+  await ack;assert.ok(triggered);assert.equal(v.data.house_colours.houses[b].colours.wall,'#222222');assert.equal(v.housePicks(b).colours.wall,'#222222');
+ }finally{performance.now=now;delete globalThis.observeYield;delete globalThis.reviewClock;v.dispose();}
+});
+for(const nearFt of [100,450])await check('review budget 22 houses one picked material High near='+nearFt,async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:22},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ d.house_colours={stamp:'one',houses:{[d.houses[0].id]:{materials:{wall:'board_and_batten'}}}};
+ const v=mount(d,{kit:input.kit,viewer:true,nearFt,buildNearTree:async()=>({triangles:24,parts:Array.from({length:2},()=>({geometry:new THREE.BoxGeometry(),material:new THREE.MeshStandardMaterial()}))})});
+ try{await v.ready;await reviewSettled(v);
+  const camera=new THREE.PerspectiveCamera(38);camera.position.set(0,10,0);camera.updateMatrixWorld(true);v.group.updateMatrixWorld(true);v.update(camera);v.updateBirds(10,{precip:'none',rate:0},90,true,false);
+  const active=m=>m.isMesh&&m.visible!==false&&(m.isBatchedMesh?m.userData.triangles>0:(!m.isInstancedMesh||m.count>0)&&Math.min(m.geometry.drawRange.count,m.geometry.index?.count??m.geometry.attributes.position.count)>0);
+  const rows=v.group.children.filter(active),budget=rows.filter(m=>!m.userData.woodNear&&!m.userData.birds).length+1;
+  console.log('REVIEW_22_HOUSE_DRAWS '+JSON.stringify({nearFt,total:v.counts().draws,budget,nearTrees:rows.filter(m=>m.userData.woodNear).length,birds:rows.filter(m=>m.userData.birds).length,warmWindows:rows.filter(m=>m.userData.slot==='glass-lit'||m.name.includes('opening-lit')).length,aliases:v.metrics.materialAliases,full:v.metrics.full_lots,light:v.metrics.light_lots}));
+  assert.ok(budget<=30,'automatic finishes remain foldable: '+budget);assert.equal(v.metrics.picked_draws_over,0);
+ }finally{v.dispose();}
+});
+await check('plain material rebuild and merged Low repaint including undo',async()=>{
+ for(const tier of ['low','high'])for(const merged of [false,true]){
+  if(merged&&tier!=='low')continue;
+  const d=fixture();d.houses=merged?Array.from({length:16},(_,i)=>{const h=house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32);h.finish.cladding='wall_'+i;return h;}):[house(0,-100,'gable',0,40,32)];
+  const id=d.houses[0].id,v=mount(d,{tier});
+  const settle=async()=>{for(let i=0;i<2000&&!v.settled;i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.settled);};
+  try{await v.ready;const original=[...v.group.children],mesh=merged?v.group.getObjectByName('neighbourhood-house-plain-low'):v.group.children.find(m=>m.userData.shellRanges),saved=mesh.geometry.attributes.color.array.slice();
+   for(const wall of ['brick','brick_brown','brick_buff','stucco','lap_siding_smooth']){v.setHousePicks(id,{materials:{wall,roof:'slate'},colours:{wall:'#ff0066'}});await settle();assert.equal(v.houseLook(id).materials.wall,wall);
+    if(merged)assert.equal(v.group.getObjectByName('neighbourhood-house-plain-low'),mesh);
+    else assert.ok(!v.group.children.includes(mesh));
+   }
+   v.releaseHousePicks(id);await settle();
+   if(merged){assert.equal(v.group.getObjectByName('neighbourhood-house-plain-low'),mesh);assert.deepEqual(mesh.geometry.attributes.color.array,saved);original.forEach(m=>assert.ok(v.group.children.includes(m)));}
+   else assert.equal(v.houseLook(id).materials.wall,d.houses[0].finish.cladding);
+  }finally{v.dispose();}
+ }
+});
+await check('picked draws exceed thirty without folding a picked finish',async()=>{
+ const {MATERIAL_CHOICES}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/colours.js'));
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=Array.from({length:12},(_,i)=>house(-250+(i%6)*90,-100-Math.floor(i/6)*70,'gable',0,40,32));
+ d.house_colours={stamp:'all-picked',houses:Object.fromEntries(d.houses.map((h,i)=>[h.id,{materials:{wall:MATERIAL_CHOICES.wall[i%11],roof:MATERIAL_CHOICES.roof[i%6]}}]))};
+ globalThis.testBake=p=>{
+  const b=p.buildings[0],slots={},source={};
+  for(const [key,slot,ref]of [['wall','cladding',b.materials.siding],['porch','porch',b.materials.siding],['roof','roof',b.materials.roof],['trim','trim',{id:'painted_trim'}],['door','door',{id:'painted_trim'}],['garage','garage',{id:'painted_trim'}],['glass','glass',{id:'pane'}]]){
+   slots[key]={slot,id:ref.id,...(ref.part?{part:ref.part}:{})};source[key]=new THREE.BoxGeometry();
+  }
+  return {slots,source,stats:{build_ms:0,extract_ms:0},dispose(){Object.values(source).forEach(g=>g.dispose());}};
+ };
+ const v=mount(d,{tier:'high',kit:{},nearFt:450,materialFor:()=>({material:null,colour:null})});
+ try{await v.ready;assert.equal(v.metrics.full_lots,12);
+  const picked=new Set(d.houses.flatMap(h=>Object.values(d.house_colours.houses[h.id].materials)));
+  const {KIT_MATERIALS}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/types.js'));const ids=new Set([...picked].map(k=>KIT_MATERIALS[k]));
+  for(const [from]of v.metrics.materialAliases)assert.ok(!['cladding','roof','porch'].includes(JSON.parse(from)[0])||!ids.has(JSON.parse(from)[1]),from);
+  assert.ok(v.metrics.picked_draws_over>0,JSON.stringify(v.metrics));
+ }finally{v.dispose();delete globalThis.testBake;}
+});
+
+await check('full material swaps cancel, fail safely, fetch and dispose',async()=>{
+ let d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];const id=d.houses[0].id;
+ let release=null,hold=false,fail=false,bakes=0;
+ globalThis.testBake=async p=>{
+  bakes++;if(hold)await new Promise(r=>release=r);if(fail)throw Error('invented material bake failure');
+  const b=p.buildings[0],slots={},source={};for(const [key,role]of [['wall','siding'],['roof','roof']]){
+   const r=b.materials[role];slots[key]={slot:key==='wall'?'cladding':'roof',id:r.id,...(r.part?{part:r.part}:{}),...(r.accent?{accent:r.color}:{})};source[key]=new THREE.BoxGeometry();
+  }
+  return {slots,source,stats:{build_ms:0,extract_ms:0},dispose(){Object.values(source).forEach(g=>g.dispose());}};
+ };
+ const v=mount(d,{tier:'high',kit:{},fetchData:async()=>structuredClone(d),materialFor:()=>({material:null,colour:null})});
+ const wait=async()=>{for(let i=0;i<4000&&!v.settled;i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.settled);};
+ const visible=()=>v.group.children.filter(m=>m.isBatchedMesh).flatMap(m=>m.userData.instances.filter(i=>i.house===id&&m.getVisibleAt(i.id)).map(i=>[m,i.id]));
+ try{
+  await v.ready;await wait();assert.equal(v.metrics.full_lots,1);
+  const original=visible();assert.ok(original.length);
+  globalThis.observeYield=()=>assert.equal(visible().length,original.length,'whole old or whole new house at every wait');
+  hold=true;v.setHousePicks(id,{materials:{wall:'board_and_batten'}});
+  for(let i=0;i<1000&&!release;i++)await new Promise(r=>setTimeout(r,5));assert.ok(release);assert.equal(v.settled,false);
+  original.forEach(([m,i])=>assert.ok(m.getVisibleAt(i)));
+  v.setHousePicks(id,{materials:{wall:'stucco'}});v.releaseHousePicks(id);hold=false;release();await wait();
+  assert.equal(visible().length,original.length);original.forEach(([m,i])=>assert.ok(m.getVisibleAt(i)));
+  fail=true;v.setHousePicks(id,{materials:{wall:'board_and_batten'}});await wait();assert.match(v.metrics.error,/invented material bake failure/);
+  const count=bakes;await new Promise(r=>setTimeout(r,30));assert.equal(bakes,count);original.forEach(([m,i])=>assert.ok(m.getVisibleAt(i)));
+  fail=false;v.releaseHousePicks(id);d.house_colours={stamp:'new',houses:{[id]:{materials:{wall:'stucco',roof:'slate'},colours:{wall:'#ff0066'}}}};
+  await v.reload();await wait();assert.equal(v.houseLook(id).materials.wall,'stucco');assert.ok(v.group.children.some(m=>m.userData.materialId==='white_plaster_02'));
+  hold=true;release=null;v.setHousePicks(id,{materials:{wall:'board_and_batten'}});
+  for(let i=0;i<1000&&!release;i++)await new Promise(r=>setTimeout(r,5));assert.ok(release);
+  v.releaseHousePicks(id);d.house_colours={stamp:'newer',houses:{[id]:{materials:{wall:'painted_brick',roof:'standing_seam'}}}};await v.reload();
+  hold=false;release();await wait();assert.equal(v.houseLook(id).materials.wall,'painted_brick');assert.ok(v.group.children.some(m=>m.userData.materialId==='brick_painted'));
+  delete globalThis.observeYield;hold=true;release=null;v.setHousePicks(id,{materials:{wall:'board_and_batten'}});
+  for(let i=0;i<1000&&!release;i++)await new Promise(r=>setTimeout(r,5));assert.ok(release);v.dispose();release();await new Promise(r=>setTimeout(r,30));assert.equal(v.group.children.length,0);
+ }finally{delete globalThis.observeYield;release?.();v.dispose();delete globalThis.testBake;}
+});
+
+for(const tier of ['low','medium','high'])await check('material swaps keep neighbours and buffers '+tier,async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32)];
+ globalThis.testBake=()=>{throw Error('use light fixture');};
+ const v=mount(d,{tier,kit:{},materialFor:()=>({material:null,colour:null})}),id=d.houses[0].id,other=d.houses[1].id;
+ const settled=async()=>{for(let i=0;i<4000&&!v.settled;i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.settled,JSON.stringify(v.metrics));};
+ const snapshot=()=>v.group.children.filter(m=>m.isBatchedMesh).flatMap(m=>m.userData.instances.filter(i=>i.house===other).map(i=>[m,i.id,m.getMatrixAt(i.id,new THREE.Matrix4()).elements.slice(),m.getColorAt(i.id,new THREE.Color()).toArray(),m.getVisibleAt(i.id)]));
+ const size=()=>v.group.children.filter(m=>m.isBatchedMesh).reduce((n,m)=>n+m.geometry.attributes.position.array.byteLength+m.geometry.index.array.byteLength,0);
+ try{await v.ready;await settled();const same=v.houseLook(id).materials,own=v.group.children.filter(m=>m.isBatchedMesh).flatMap(m=>m.userData.instances.filter(i=>i.house===id).map(i=>[m,i.id]));v.setHousePicks(id,{materials:same});await settled();own.forEach(([m,i])=>assert.ok(m.userData.instances.some(row=>row.id===i&&row.house===id)));v.releaseHousePicks(id);await settled();
+  const before=snapshot(),bytes=size(),low=v.group.children.filter(m=>m.userData.lowHouseOwned);
+  const untouched=v.group.children.filter(m=>!m.isBatchedMesh&&!m.userData.lowHouseOwned&&!m.userData.shellRanges);
+  for(let n=0;n<100;n++){
+   v.setHousePicks(id,{materials:{wall:n%2?'lap_siding_smooth':'brick_buff',roof:n%2?'slate':'standing_seam'},colours:{wall:'#ff0066'}});
+   await settled();assert.equal(v.houseLook(id).materials.wall,n%2?'lap_siding_smooth':'brick_buff');
+   if(!n)assert.equal(v.houseLook(id).colours.wall,'#bb9d70');
+  }
+  if(tier!=='low'){
+   const after=snapshot();assert.equal(after.length,before.length);
+   before.forEach(([mesh,i,m,c,visible],k)=>{assert.equal(after[k][0],mesh);assert.equal(after[k][1],i);assert.deepEqual(after[k][2],m);assert.deepEqual(after[k][3],c);assert.equal(after[k][4],visible);});
+   assert.ok(size()<=bytes*2,`${size()} > ${bytes} * 2`);
+  }else low.forEach(m=>assert.ok(v.group.children.includes(m)));
+  untouched.forEach(m=>assert.ok(v.group.children.includes(m)));
+  v.setHousePicks(id,{materials:{wall:'stucco'}});v.setHousePicks(id,{materials:{wall:'board_and_batten'}});v.setHousePicks(id,{materials:{wall:'lap_siding_smooth',roof:'slate'},colours:{wall:'#ff0066'}});await settled();
+ }finally{v.dispose();delete globalThis.testBake;}
+});
+
+for(const tier of ['low','high'])await check('fetched picks and local holds during traced build '+tier,async()=>{
+ let d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];const id=d.houses[0].id;
+ let release,held=false,builds=0;const gate=new Promise(r=>release=r);
+ globalThis.observeHouseTypes=()=>builds++;globalThis.testBake=()=>{throw Error('use light fixture');};
+ const v=mount(d,{tier,kit:{},materialFor:()=>({material:null,colour:null}),fetchData:async()=>structuredClone(d),fetchLightBytes:async url=>{held=true;await gate;return readFileSync(url);}});
+ try{
+ for(let i=0;i<1000&&!held;i++)await new Promise(r=>setTimeout(r,5));assert.ok(held);
+ const shells=v.group.children.filter(m=>m.name.startsWith('neighbourhood-house-'));
+ v.setHousePicks(id,{colours:{wall:'#ff0066'}});
+ d.house_colours={stamp:'during',houses:{[id]:{colours:{wall:'#ffffff'}}}};
+ await v.reload();assert.equal(v.housePicks(id).colours.wall,'#ff0066');assert.equal(builds,1);
+ shells.forEach(m=>assert.ok(v.group.children.includes(m)));
+ release();await v.ready;assert.equal(builds,1);assert.ok(v.metrics.light_lots>0);assert.equal(v.houseLook(id).colours.wall,'#ff0066');
+ const objects=[...v.group.children];v.releaseHousePicks();assert.equal(v.houseLook(id).colours.wall,'#ffffff');
+ d.house_colours={stamp:'after',houses:{[id]:{colours:{wall:'#000000'}}}};await v.reload();assert.equal(builds,1);objects.forEach((m,i)=>assert.equal(v.group.children[i],m));
+ assert.equal(v.houseLook(id).colours.wall,'#000000');
+ }finally{release();v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+
 for(const mode of ['normal','slow light','failed light','slow kit','late woods','near trees','reload','edit','no map'])await check('settled getter '+mode,async()=>{
  let release;const gate=new Promise(r=>release=r);let held=false;
  const d=fixture();d.mix=libraryMix;d.houses=[house(0,-100,'gable',0,40,32)];
@@ -292,6 +608,25 @@ function slowStyle(tier,options={}){
  return {v,seen,release,due(){fail=false;late=31000;},end(){release();v.dispose();Date.now=clock;delete globalThis.selectionStarted;delete globalThis.duringSelection;}};
 }
 const settled=async ok=>{for(let i=0;i<800&&!ok();i++)await new Promise(r=>setTimeout(r,5));return ok();};
+for(const action of ['stage','reload'])await check('undo supersedes a running street build '+action,async()=>{
+ let paused=false;const v=mount(fixture(),{isPaused:()=>paused,stageFor:()=>stage});
+ try{
+  await v.ready;const old=[...v.group.children];paused=true;
+  const edit=v.setStage({...stage,radius:400});await new Promise(r=>setTimeout(r,100));
+  const undo=action==='reload'?v.reload():v.setStage({...stage});
+  paused=false;await Promise.race([Promise.all([edit,undo]),new Promise((_,reject)=>setTimeout(()=>reject(Error('superseded promise did not settle')),4000))]);
+  assert.ok(await settled(()=>v.settled));
+  assert.ok(old.every(o=>v.group.children.includes(o)),'undo retains the original drawn street');
+ }finally{paused=false;v.dispose();}
+});
+await check('an unchanged stage leaves woods that are still baking alone',async()=>{
+ let give;const atlas=new Promise(r=>give=r),v=mount(fixture(),{acquireWoods:()=>({ready:atlas,release(){}})});
+ try{
+  await v.ready;assert.equal(v.settled,false);assert.equal(await v.setStage({...stage}),true);
+  give(testAtlas);assert.ok(await settled(()=>v.settled),'woods never arrived');
+  assert.ok(v.group.getObjectByName('neighbourhood-woods'));
+ }finally{give(testAtlas);v.dispose();}
+});
 await check('an undone edit and a refresh do not wait for a slow style file',async()=>{
  const t=slowStyle('low'),{v}=t;
  try{await v.ready;t.due();let refresh=null;
