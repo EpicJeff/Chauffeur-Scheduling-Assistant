@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import {COOK_VERSION, createPacker} from './format.js';
 import {createMaterialWriter} from './materials.js';
 import {loadingPause} from '../loading_budget.js';
+import {cookLowPiece, lowPieceReason} from './low_pieces.js';
+import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {environmentBindings} from '../sky/stage_haze.js';
 
 const countOf = geometry => geometry?.index?.count ?? geometry?.attributes?.position?.count ?? 0;
@@ -87,6 +89,8 @@ export async function writeCookedScene({source, views, readTexture, pause = load
                 renderOrder: Number.isFinite(mesh.renderOrder) ? mesh.renderOrder : 0,
                 layers: mesh.layers.mask >>> 0, instances: null, show: views.map(() => null)};
             groups.set(key, draw); geometry.draws.push(draw); scene.draws.push(draw);
+            if (mesh.userData.cookedDiffusers?.length) draw.diffusers = mesh.userData.cookedDiffusers.map(row => ({...row,
+                base: packer.array(new Float32Array(row.base), {itemSize:3})}));
         }
         const rewritten = new Uint32Array(indices.length);
         let maxIndex = 0;
@@ -138,7 +142,17 @@ export async function writeCookedScene({source, views, readTexture, pause = load
         scene.views.push({name: entry.name, camera: {position: vector(camera.position), target: vector(camera.target),
             up: vector(camera.up), fov: camera.fov, near: camera.near, far: camera.far}, limits: jsonCopy(entry.limits ?? {})});
         scene.report.push({draws: 0, triangles: 0, left: []});
-        const handled = new Set();
+        const handled = new Set(), pendingLow = new Map();
+        async function addLow(node, group) {
+            const cooked = await cookLowPiece(node, group, source, camera, wait);
+            const id = await materials.save(cooked.material, {pass:'low'});
+            // Transparent objects retain their own sortable draw. Opaque pieces
+            // with matching state can safely share one world-space draw.
+            const sorting = cooked.material.transparent ? `:${node.uuid}:${group.key}` : '';
+            const key = `${id}:${node.renderOrder}:${node.layers.mask}${sorting}`;
+            if (!pendingLow.has(key)) pendingLow.set(key, []);
+            pendingLow.get(key).push(cooked);
+        }
         for (const frame of frames) for (const pass of ['color', 'depth']) for (const batch of frame[pass]) {
             const mesh = batch.mesh; handled.add(mesh);
             if (!visible(mesh)) continue;
@@ -170,18 +184,22 @@ export async function writeCookedScene({source, views, readTexture, pause = load
             const groups = groupsOf(node);
             if (!node.geometry?.attributes?.position) {
                 scene.report[view].left.push({name: node.name || node.uuid, triangles: node.isSprite ? 2 : 0,
-                    reason: light ? 'light writer' : 'lit by Low: non-mesh'});
+                    reason: light ? 'light writer' : node.isSprite ? 'not in this test: sprite' : 'lit by Low: non-mesh'});
                 continue;
             }
             for (const group of groups) {
                 const copies = copiesOf(node);
                 const triangles = node.isMesh ? Math.floor((group.end - group.start) / 3) * copies : 0;
-                const unsupported = light ? 'light writer' : !node.isMesh ? 'lit by Low: non-mesh' : node.isSkinnedMesh ? 'lit by Low: skinned mesh'
+                const standard = group.material.isMeshStandardMaterial && source.look;
+                const excluded = node.userData.fireFlame || node.userData.fireSmoke;
+                const unsupported = excluded ? 'not in this test: flame or smoke' : light ? 'light writer' : node.isSprite ? 'not in this test: sprite' : !node.isMesh ? 'lit by Low: non-mesh' : node.isSkinnedMesh && (!standard || !node.skeleton) ? 'lit by Low: skinned mesh'
                     : node.geometry.isInstancedBufferGeometry && !node.isInstancedMesh ? 'lit by Low: procedural instances'
                     : node.isBatchedMesh ? 'lit by Low: batched mesh' : node.morphTargetInfluences?.some(v => v !== 0) ? 'lit by Low: morph targets'
-                    : !plants.has(node) && !plainBasic(group.material) ? 'lit by Low: material shader' : null;
+                    : !plants.has(node) && !plainBasic(group.material) ? (standard ? lowPieceReason(node, group.material) : 'lit by Low: material shader') : null;
                 if (unsupported) {
                     scene.report[view].left.push({name: node.name || node.uuid, triangles, reason: unsupported});
+                } else if (standard && !plants.has(node)) {
+                    await addLow(node, group);
                 } else {
                     const indices = [];
                     for (let i = group.start; i < group.end; i++) {
@@ -192,6 +210,19 @@ export async function writeCookedScene({source, views, readTexture, pause = load
                 }
             }
             await wait();
+        }
+        for (const pieces of pendingLow.values()) {
+            const mesh = pieces[0], ranges = []; let start = 0;
+            for (const piece of pieces) {
+                for (const row of piece.userData.cookedDiffusers) ranges.push({...row, start:row.start + start});
+                start += piece.geometry.attributes.position.count;
+            }
+            const merged = new THREE.Mesh(mergeGeometries(pieces.map(p => p.geometry)), mesh.material);
+            merged.name = 'Cooked Low pieces'; merged.renderOrder = mesh.renderOrder; merged.layers.mask = mesh.layers.mask;
+            merged.userData.cookedDiffusers = ranges;
+            await capture(merged, 'low', {key:0,material:mesh.material}, Array.from({length:start},(_,i)=>i), view);
+            // Arrays are copied by capture's final packing pass; these detached
+            // resources were never attached to or disposed from the live scene.
         }
         if (source.sky || source.scene?.background) scene.report[view].left.push({name: 'sky background', triangles: 0, reason: 'light writer'});
         if (source.reflections) scene.report[view].left.push({name: 'reflection capture', triangles: 0, reason: 'light writer'});

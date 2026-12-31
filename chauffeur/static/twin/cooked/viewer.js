@@ -30,7 +30,7 @@ export async function rebuildDraws(saved, {readArray, files, materials, scene, p
       await pause();
     }
     const depth = new THREE.Group(); depth.name = 'Baked depth pass'; depth.renderOrder = -Infinity; scene.add(depth);
-    const rows = [], geometries = new Set();
+    const rows = [], geometries = new Set(), diffusers = [];
     for (const draw of saved.draws) {
         const variants = draw.show.map(shown => {
             if (!shown) return null;
@@ -40,6 +40,7 @@ export async function rebuildDraws(saved, {readArray, files, materials, scene, p
             geometry.computeBoundingSphere();
             return {geometry, material:materials[shown.material]};
         });
+        for (const row of draw.diffusers ?? []) diffusers.push({...row, base:readArray(row.base,files), attribute:attributes[draw.geometry].color});
         const first = variants.find(Boolean);
         let mesh;
         if (draw.instances) {
@@ -61,7 +62,7 @@ export async function rebuildDraws(saved, {readArray, files, materials, scene, p
         (draw.pass === 'depth' ? depth : scene).add(mesh);
         rows.push({mesh, variants, pass:draw.pass}); await pause();
     }
-    return {rows, geometries, show(view) {
+    return {rows, geometries, diffusers, show(view) {
         for (const {mesh, variants} of rows) {
             const next = variants[view]; mesh.visible = !!next;
             if (next) {mesh.geometry = next.geometry; mesh.material = next.material;}
@@ -223,12 +224,13 @@ export function mountCooked(el, {api:request = api, base:root = base, signal, lo
             // The haze patch reads its own saved values. Three compiles it only
             // while the scene has a fog, as the live house always has.
             if (saved.materials.some(m => m.bindings.some(name => name.startsWith('stage-haze-1#')))) scene.fog = new THREE.Fog(0, 0, 1);
-            glow = rebuildGlow(light, {renderer, scene, camera}); lamps = rebuildLamps(light, {sum, glow}); handle.lamps = lamps.lamps;
+            glow = rebuildGlow(light, {renderer, scene, camera});
             textures = await rebuildTextures(saved, loaded.files, {readArray:loaded.readArray, pause});
             loaded.releaseImages?.();
             for (const row of saved.materials) {materials.push(rebuildMaterial(row, {textures, bindings:saved.bindings,
                 sum, manifest, reflections, placeGroup:reflections?.placeGroup})); await pause();}
             draws = await rebuildDraws(saved, {...input, materials, scene, pause});
+            lamps = rebuildLamps(light, {sum, glow, diffusers:draws.diffusers}); handle.lamps = lamps.lamps;
             sky = await rebuildSky(light, {...input, renderer, pause}); scene.background = sky.background; scene.add(sky.object);
             await sky.ready; check(); loaded.release?.(); resize(); go(handle.views[0]);
             status('Adding up the cooked lamp light…');

@@ -68,6 +68,12 @@ function bindingPatch(name, flags) {
     throw new Error(`Unknown cooked binding ${name}`);
 }
 
+// A cut plane parked far above the house cuts nothing, but would still make the
+// graphics card compile a second shader for the same surface.
+const parked = planes => planes?.length > 0 && planes.every(p => p.normal.x === 0 && p.normal.z === 0 && p.normal.y === -1 && p.constant > 1e5);
+const drawState = material => { const out = Object.fromEntries(materialFields.filter(key => material[key] !== undefined).map(key => [key, material[key]]));
+    if (parked(out.clippingPlanes)) out.clippingPlanes = null; return out; };
+
 export function createMaterialWriter({scene, packer, readTexture, pause = async () => {}}) {
     const textures = [], images = new WeakMap(), sourceIds = new WeakMap(), materialKeys = new Map(), textureKeys = new Map(), bindingKeys = new Map();
     let nextSourceId = 0;
@@ -127,7 +133,7 @@ export function createMaterialWriter({scene, packer, readTexture, pause = async 
         // Save the inputs this builder actually reads. A source's unused High
         // environment/occlusion maps are not samplers in the Baked program.
         const slots = plant ? ['map'] : !baked ? mapSlots : !baked.rich ? ['map', 'alphaMap']
-            : baked.rich === 'water' ? [] : baked.rich === 'glass' ? ['map', 'normalMap']
+            : baked.rich === 'water' ? [] : baked.rich === 'glass' ? (material.userData.cookedGlass ? ['map', 'normalMap', 'alphaMap'] : ['map', 'normalMap'])
             : baked.rich === 'mirror' ? ['map', 'alphaMap', 'normalMap'] : mapSlots.slice(0, 5);
         for (const key of slots) {
             const texture = baked?.ormMap && ['roughnessMap', 'metalnessMap'].includes(key) ? baked.ormMap : source[key];
@@ -143,10 +149,10 @@ export function createMaterialWriter({scene, packer, readTexture, pause = async 
         // Only the presence matters to the owner's patch factory.
         if (source.userData?.grassUniforms) flags.grassUniforms = true;
         if (source.userData?.grassField) flags.grassField = true;
-        const options = {source: await record(picked(source, materialFields), 'source'),
+        const options = {source: await record(drawState(source), 'source'),
             data: await record(flags, 'source.userData'), defines: source.defines === undefined ? null : {...source.defines},
             defaults: source.defaultAttributeValues === undefined ? null : await record(source.defaultAttributeValues, 'defaultAttributeValues')};
-        if (baked) Object.assign(options, {kind: baked.kind, rich: baked.rich, vertexGlow: baked.vertexGlow,
+        if (baked) Object.assign(options, {kind: material.userData.cookedGlass ? 'glass' : baked.kind, rich: baked.rich, vertexGlow: baked.vertexGlow,
             detail: baked.detail, tableCapacity: baked.tableCapacity});
         if (source.userData?.waterSurface) options.water = await record(Object.fromEntries(
             Object.entries(waterLookUniforms(source.userData.waterSurface)).map(([key, u]) => [key, u.value])), 'waterSurface', true);
@@ -168,7 +174,7 @@ export function createMaterialWriter({scene, packer, readTexture, pause = async 
             options.plantLight = await record(Object.fromEntries(Object.entries(shader.uniforms)
                 .filter(([k]) => k.startsWith('bakedPlant')).map(([k, u]) => [k, u.value])), 'plantLight', true);
         }
-        const saved = {type, params: await record(picked(material, materialFields), 'material'), maps, options, bindings};
+        const saved = {type, params: await record(drawState(material), 'material'), maps, options, bindings};
         const key = canonical(saved);
         if (materialKeys.has(key)) return materialKeys.get(key);
         const index = scene.materials.length;
@@ -200,9 +206,10 @@ export function rebuildMaterial(saved, {textures = [], bindings = {}, sum, detai
     let material;
     if (options.detail && !textures[saved.maps.bakedDetail] && !detail) throw new Error('Cooked material needs its baked detail texture.');
     if (saved.type === 'baked') material = bakedMaterial(source, {sum, detail: options.detail ? (textures[saved.maps.bakedDetail] ?? detail) : null, manifest,
-        kind: options.kind, rich: options.rich, vertexGlow: options.vertexGlow, tableCapacity: options.tableCapacity, reflections, placeGroup});
+        kind: options.kind === 'glass' ? 'model' : options.kind, rich: options.rich, vertexGlow: options.vertexGlow, tableCapacity: options.tableCapacity, reflections, placeGroup});
     else if (saved.type === 'plant') material = bakedPlantMaterial(source, uniformRecord(decodeRecord(options.plantLight, textures)));
     else material = source;
+    if (saved.type === 'baked' && options.kind === 'glass') material.alphaMap = source.alphaMap;
     Object.assign(material, decodeRecord(saved.params, textures));
     return material;
 }

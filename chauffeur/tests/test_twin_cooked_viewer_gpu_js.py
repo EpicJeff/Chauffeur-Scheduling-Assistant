@@ -30,7 +30,7 @@ try {
  const live=new THREE.WebGLRenderer({antialias:true});configureHouseRenderer(live);live.setSize(128,128);
  const store=createTileStore({key,layers:manifest.layers,base:location.origin+'/'});
  const sum=createLightSum({renderer:live,manifest,store});
- const f=await fixture(live,sum);applySum(f.scene.light,sum);const lamps=rebuildLamps(f.scene.light,{sum});
+ const f=await fixture(live,sum,true);applySum(f.scene.light,sum);const lamps=rebuildLamps(f.scene.light,{sum,diffusers:f.referenceDiffusers});
  const settle=async s=>{const end=performance.now()+30000;while(!s.settled){s.step({still:true});if(performance.now()>end)throw Error('sum timeout');await new Promise(r=>setTimeout(r,16));}};
  await settle(sum);
  const el=document.createElement('div');el.style.cssText='width:128px;height:128px';document.body.append(el);
@@ -46,7 +46,17 @@ try {
    if(got.some((value,j)=>value!==expected[j]))throw Error('Pixels differ in '+v.name);
   }
  };
- const warmed=cooked.stats();await compare();
+ // Measure linked GPU programs, as well as the CPU builder-key gate.
+ const added=f.host.children.filter(m=>['clear pane','frozen stone','lamp diffuser'].includes(m.name));
+ const programCamera=new THREE.PerspectiveCamera(38,1,.1,100);programCamera.position.set(0,0,4);
+ added.forEach(m=>m.visible=false);live.render(f.host,programCamera);const basePrograms=live.info.programs.length;
+ added.forEach(m=>m.visible=true);live.render(f.host,programCamera);
+ if(live.info.programs.length-basePrograms>3)throw Error('Low pieces added more than three GPU programs');
+ const warmed=cooked.stats();
+ if(!f.scene.draws.some(d=>d.diffusers?.length))throw Error('Missing saved diffuser');
+ if(!f.scene.materials.some(m=>m.options.rich==='glass'))throw Error('Missing saved pane');
+ if(!f.scene.materials.some(m=>m.type==='low'&&m.params.vertexColors))throw Error('Missing vertex-lit piece');
+ await compare();
  const swapped=cooked.stats();
  for(const name of ['programs','geometries','textures','bufferBytes'])if(warmed[name]!==swapped[name])throw Error('View allocated '+name);
  for(const change of [{id:'lamp',on:false},{id:'lamp',on:true,rgb:[.2,.7,1]}]){

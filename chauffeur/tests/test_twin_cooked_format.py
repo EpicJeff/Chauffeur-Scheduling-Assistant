@@ -44,7 +44,24 @@ def main():
         except ValueError:
             continue
         raise AssertionError(f'accepted {bad!r}')
-    print('PASS cooked house file list')
+    row = dict(lamps=['lamp'], start=0, count=3, gain=1, base=dict(type='Float32Array', itemSize=3, normalized=False))
+    from copy import deepcopy
+    check = lambda rows: cooked.validate_diffusers(rows, vertices=6, lamp_ids={'lamp'}, accessor_count=lambda a: 3)
+    check([row])
+    for key, value in [('lamps', []), ('lamps', ['unknown']), ('start', -1), ('count', 7), ('gain', float('nan')), ('gain', True), ('extra', 1)]:
+        bad = deepcopy(row); bad[key] = value
+        try:
+            check([bad])
+        except ValueError:
+            continue
+        raise AssertionError(f'accepted invalid diffuser {key}')
+    try:
+        check([row, row])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('accepted overlapping diffuser ranges')
+    print('PASS cooked house file list and strict diffuser ranges')
 
 
 if __name__ == '__main__':

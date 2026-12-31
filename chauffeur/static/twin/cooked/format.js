@@ -219,6 +219,22 @@ export function validateScene(scene, cook) {
         if (!PASSES.includes(draw.pass) || !numbers(draw.matrix, 16) || !Number.isFinite(draw.renderOrder) || !whole(draw.layers)
             || !Array.isArray(draw.show) || draw.show.length !== scene.views.length) fail(`Draw ${i} is incomplete.`);
         at(scene.geometries, draw.geometry, `Draw ${i}`);
+        if (draw.diffusers !== undefined) {
+            const color = scene.geometries[draw.geometry].attributes.color;
+            if (!Array.isArray(draw.diffusers) || color?.type !== 'Float32Array' || color.itemSize !== 3
+                || color.normalized || draw.instances !== null) fail(`Draw ${i} has invalid diffusers.`);
+            const spans = [];
+            for (const row of draw.diffusers) {
+                if (!fields(row, ['lamps','start','count','base','gain']) || !Array.isArray(row.lamps) || !row.lamps.length
+                    || new Set(row.lamps).size !== row.lamps.length || row.lamps.some(id => typeof id !== 'string' || !id
+                        || scene.light.lamps && !scene.light.lamps.some(l => l.id === id))
+                    || !whole(row.start) || !whole(row.count,1) || row.start + row.count > counts[draw.geometry]
+                    || !Number.isFinite(row.gain) || row.gain < 0 || row.base?.type !== 'Float32Array'
+                    || row.base.itemSize !== 3 || row.base.normalized || accessor(row.base, 'Diffuser base') !== row.count
+                    || spans.some(([a,b]) => row.start < b && row.start + row.count > a)) fail(`Draw ${i} has invalid diffusers.`);
+                spans.push([row.start,row.start+row.count]);
+            }
+        }
         let instances = 1;
         if (draw.instances !== null) {
             if (!plain(draw.instances) || draw.instances.matrix?.itemSize !== 16) fail(`Draw ${i} has invalid copies.`);

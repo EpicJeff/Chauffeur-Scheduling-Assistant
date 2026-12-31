@@ -103,14 +103,23 @@ export function uploadReflections(renderer, rebuilt) {
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, previous); gl.activeTexture(active);
     }
 }
-export function rebuildLamps(light, {sum, glow = null}) {
+export function rebuildLamps(light, {sum, glow = null, diffusers = []}) {
     // rgb overrides use the saved representation: linear summed light, as
     // supplied to setLamp, rather than the device's 0..255 sRGB colour.
     const lamps = structuredClone(light.lamps);
     const bulbs = structuredClone(light.glow?.bulbs ?? []);
+    function updateDiffusers() {
+        for (const row of diffusers) {
+            const active = row.lamps.map(id=>lamps.find(l=>l.id===id)).filter(l=>l?.on);
+            const rgb = active.length ? active.reduce((v,l)=>v.map((x,c)=>x+l.glow.rgb[c]),[0,0,0]).map(x=>x/active.length) : [0,0,0];
+            for(let i=0;i<row.count;i++) for(let c=0;c<3;c++) row.attribute.array[(row.start+i)*3+c]=row.base[i*3+c]+rgb[c]*row.gain;
+            row.attribute.needsUpdate=true;
+        }
+    }
+    updateDiffusers();
     function setLamps(list) {
         for (const change of list) {
-            const lamp = lamps.find(lamp => lamp.id === change.id);
+            const lamp = lamps.find(lamp => lamp.id === change.id || lamp.members.includes(change.id));
             if (!lamp) continue;
             lamp.on = change.on;
             if (change.rgb) lamp.onRgb = [...change.rgb];
@@ -131,6 +140,7 @@ export function rebuildLamps(light, {sum, glow = null}) {
             }
             sum.setLamp(lamp.id, lamp.rgb); glow?.update(lamp.id, lamp.glow.rgb, lamp.glow.level);
         }
+        updateDiffusers();
     }
     for (const lamp of lamps) {sum.setLamp(lamp.id, lamp.rgb); glow?.update(lamp.id, lamp.glow.rgb, lamp.glow.level);}
     return {setLamps, lamps, bulbs};

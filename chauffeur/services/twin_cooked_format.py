@@ -59,3 +59,24 @@ def validate_cook(cook):
     if cook_key(cook) != cook['key']:
         raise ValueError('The cooked house does not match its key.')
     return cook
+
+
+def validate_diffusers(rows, *, vertices, lamp_ids, accessor_count):
+    """Validate optional draw colour ranges; accessor_count also verifies file bounds."""
+    import math
+    if not isinstance(rows, list):
+        raise ValueError('Invalid cooked diffusers.')
+    spans = []
+    for row in rows:
+        if not isinstance(row, dict) or row.keys() != {'lamps', 'start', 'count', 'base', 'gain'}:
+            raise ValueError('Invalid cooked diffuser fields.')
+        lamps, start, count, base, gain = (row[k] for k in ('lamps', 'start', 'count', 'base', 'gain'))
+        if (not isinstance(lamps, list) or not lamps or any(not isinstance(k, str) or k not in lamp_ids for k in lamps)
+                or len(set(lamps)) != len(lamps) or not _whole(start) or not _whole(count, 1) or start + count > vertices
+                or type(gain) not in (int, float) or not math.isfinite(gain) or gain < 0
+                or not isinstance(base, dict) or base.get('type') != 'Float32Array' or base.get('itemSize') != 3
+                or base.get('normalized') is not False or accessor_count(base) != count
+                or any(start < b and start + count > a for a, b in spans)):
+            raise ValueError('Invalid cooked diffuser range.')
+        spans.append((start, start + count))
+    return rows
