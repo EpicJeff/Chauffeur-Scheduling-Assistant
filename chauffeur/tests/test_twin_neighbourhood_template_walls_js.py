@@ -245,6 +245,73 @@ await test('open walls',async()=>{
  assert.deepEqual(outlineFromWalls(old,was,was.slice(1)),old,'a wall taken away leaves the size');
  const deeper=structuredClone(was);deeper[0].from=[0,-2];deeper[0].to=[20,-2];deeper[1].from=[20,-2];deeper[3].to=[0,-2];
  assert.deepEqual(outlineFromWalls(old,was,deeper),[[0,-2],[20,-2],[20,10],[0,10]]);
+ assert.equal(outlineFromWalls(old,was,[]),null,'a house without a wall is refused');
+ // A room that stands apart is refused on every side, never saved with the old size.
+ const room=(x,y,n=10)=>[[x,y],[x+n,y],[x+n,y+n],[x,y+n]].map((v,i,p)=>wall('n'+i,v,p[(i+1)%4]));
+ for(const [side,x,y]of [['left',-14,0],['right',24,0],['front',5,-14],['back',5,14]]){
+  assert.equal(outlineFromWalls(old,was,[...was,...room(x,y)]),null,'a room apart, '+side);
+  assert.equal(outlineFromWalls(old,was,[...was,...room(x,y)],'main'),null,'a room apart on its floor, '+side);
+ }
+ assert.deepEqual(outlineFromWalls(old,was,[...was,...room(4,2,5)]),old,'a room inside changes nothing');
+ assert.deepEqual(outlineFromWalls(old,was,[...was,wall('n',[20,5],[30,5])]),old,'a wall that leads nowhere is no wing');
+ // One half of the back wall moved in beside the other, which nobody touched.
+ const split=[was[0],was[1],wall('c',[20,10],[10,10]),wall('d',[10,10],[0,10]),was[3],wall('m',[10,0],[10,10])],half=structuredClone(split);
+ half[3].from=[10,8];half[3].to=[0,8];half[4].from=[0,8];half[5].to=[10,8];
+ assert.deepEqual(outlineFromWalls(old,split,half),[[0,0],[20,0],[20,10],[10,10],[10,8],[0,8]]);
+ // An upper floor that hangs two feet past the shipped outline.
+ const upper=[[0,-2],[20,-2],[20,10],[0,10]].map((v,i,p)=>({...wall('u'+i,v,p[(i+1)%4]),level:'up'})),two=[...was,...upper];
+ const front=(rows,at,y)=>{const out=structuredClone(rows);out[at].from[1]=out[at].to[1]=y;out[at+1].from[1]=y;out[at+3].to[1]=y;return out;};
+ assert.deepEqual(outlineFromWalls(old,two,front(two,0,2)),old,'the wall below moved in, the floor above still stands there');
+ assert.deepEqual(outlineFromWalls(old,two,front(two,4,-4)),[[0,-4],[20,-4],[20,10],[0,10]],'the floor above moved out');
+ assert.deepEqual(outlineFromWalls(old,two,front(two,4,-1)),old,'the floor above moved in, still past the outline');
+});
+// Ids with a ~ in them. The garage side is held in pieces, or cut again when the
+// saved copy is opened; only a number behind the whole wall's id makes a piece.
+for(const {base:shipped,opened:first}of input.wings)await test('names of pieces',async()=>{
+ const id='garage-w1',cut=(b,from,parts)=>{const i=b.walls.findIndex(w=>w.id===from),w=b.walls[i];b.walls.splice(i,1,...parts.map(([name,lo,hi])=>({...structuredClone(w),id:name,from:[w.from[0],lo],to:[w.to[0],hi]})));for(const o of b.openings.filter(o=>o.wall===from)){const y=w.from[1]+o.at,p=parts.find(p=>y>=p[1]&&y<=p[2]);o.wall=p[0];o.at=y-p[1];}};
+ const halves=[[id,-18.7,2],[id+'~2',2,18.7]],again=[[id+'~2',2,10],[id+'~2~2',10,18.7]];
+ const saved=structuredClone(shipped),open=structuredClone(first);cut(saved.plan.buildings[0],id,halves);cut(open.buildings[0],id,halves);cut(open.buildings[0],id+'~2',again);
+ const roofEdit=o=>{const e=structuredClone(o);for(const p of [o,e])p.buildings[0].roofs=[{id:'r',level:'main',area:[[0,0],[9,0],[9,9],[0,9]],edges:[{wall:id+'~2~2',setting:'sloped'}]}];e.buildings[0].roofs[0].edges[0].setting='open';return e;};
+ const {plan}=templateFromEdit(saved,open,roofEdit(open)).template;
+ assert.equal(plan.buildings[0].roofs[0].edges[0].wall,id+'~2','the piece it was cut from, not the first one');
+ assert.deepEqual(plan.buildings[0].walls,saved.plan.buildings[0].walls);
+ const [less,gone]=[structuredClone(saved),structuredClone(open)];for(const b of [less.plan.buildings[0],gone.buildings[0]])b.walls=b.walls.filter(w=>w.id!==id);
+ for(const b of [less.plan.buildings[0],gone.buildings[0]])b.openings=b.openings.filter(o=>o.wall!==id);
+ assert.equal(templateFromEdit(less,gone,roofEdit(gone)).template.plan.buildings[0].roofs[0].edges[0].wall,id+'~2','still there when the first piece is not');
+ // Fixed colours: only for pieces of the wall that had them.
+ const paint={id:'brick_red',color:'#884433'},index=saved.plan.buildings[0].walls.findIndex(w=>w.id===id);
+ saved.accent_finishes=[...saved.accent_finishes||[],['buildings',0,'walls',index,'faces','right']];
+ for(const b of [saved.plan.buildings[0],open.buildings[0]])for(const w of b.walls.filter(w=>w.id.startsWith(id)))w.faces={right:structuredClone(paint)};
+ const fixed=t=>(t.accent_finishes||[]).filter(p=>p[2]==='walls').map(p=>t.plan.buildings[0].walls[p[3]].id).filter(v=>v.startsWith(id)).sort();
+ const e=structuredClone(open);e.buildings[0].walls.find(w=>w.id===id+'~2~2').faces.left={id:'brick_red',color:'#ffffff'};
+ const pieces=templateFromEdit(saved,open,e).template;
+ assert.ok(pieces.plan.buildings[0].walls.some(w=>w.id===id+'~2~2'));assert.deepEqual(fixed({...pieces,accent_finishes:pieces.accent_finishes.filter(p=>p.at(-1)==='right')}),[id],'a piece of the plain half stays plain');
+ // A wall somebody named that way is no piece.
+ const named=structuredClone(first),siding=first.buildings[0].materials.siding,whole=structuredClone(shipped);
+ named.buildings[0].walls.push({...structuredClone(first.buildings[0].walls.find(w=>w.id===id)),id:'main-w0~custom',exterior:false,from:[20,0],to:[26,0],footprint:[[20,.25],[26,.25],[26,-.25],[20,-.25]],faces:{right:structuredClone(siding)}});
+ const at=whole.plan.buildings[0].walls.findIndex(w=>w.id==='main-w0');whole.plan.buildings[0].walls[at].faces={right:structuredClone(paint)};
+ whole.accent_finishes=[...whole.accent_finishes||[],['buildings',0,'walls',at,'faces','right']];
+ for(const b of [first.buildings[0],named.buildings[0]])for(const w of b.walls.filter(w=>/^main-w0(~\d+)?$/.test(w.id)))w.faces={right:structuredClone(paint)};
+ const kept=templateFromEdit(whole,first,named).template;
+ assert.ok(first.buildings[0].walls.some(w=>w.id==='main-w0~2'),'the editor holds this wall in pieces');
+ assert.deepEqual(kept.plan.buildings[0].walls.filter(w=>w.id.startsWith('main-w0')).map(w=>w.id).sort(),['main-w0','main-w0~custom'],'the untouched wall stays whole');
+ assert.ok(!(kept.accent_finishes||[]).some(p=>p[2]==='walls'&&kept.plan.buildings[0].walls[p[3]].id==='main-w0~custom'));
+ counts['piece names']=1;
+});
+// One direction stays stuck: a slanted wall with a window at its very end.
+await test('a stuck direction',async()=>{
+ const box=[[-10,-10],[10,-10],[10,10],[-10,10]],wall=(id,from,to)=>({id,level:'main',from,to,height:9,thickness:.5,exterior:true});
+ const plan={schema:'chauffeur.twin.plan/2',units:'ft',buildings:[{id:'house',name:'House',position:[0,0],rotation:0,levels:[{id:'main',elevation:0,ceiling:9,outline:box}],
+  walls:box.map((p,i)=>wall('w'+i,p,box[(i+1)%4])),openings:[],roof:{sections:[{id:'roof',level:'main',kind:'flat',rect:[-10,-10,10,10],plate:9}],extensions:[]},materials:{siding:{id:'lap_siding_white',color:'#ffffff'}}}]};
+ const base={version:1,id:'stuck',class:'rectangle',frontage_ft:20,depth_ft:20,max_stretch:.25,elastic:{x:[[-9,9]],y:[[-9,9]]},optional:[],source:{kind:'owner',licence:'own',era:2000},plan};
+ assert.deepEqual(templateProblems(base),[]);
+ const edit=blocked=>{const e=structuredClone(plan),b=e.buildings[0],n=Math.hypot(14,4);b.walls.push({...wall('slant',[-9,4],[5,8]),exterior:false});
+  b.openings.push({id:'end',wall:'slant',kind:'window',at:n-2.002,width:4,sill:2,head:6});if(blocked)b.openings.push({id:'side',wall:'w1',kind:'window',at:16,width:4,sill:2,head:6});return e;};
+ const one=templateFromEdit(base,plan,edit(true)).template;
+ assert.deepEqual([one.fixed_axes,one.max_stretch,one.elastic.x],[['x'],.25,[]],'only the stuck direction is fixed');
+ assert.ok(one.elastic.y.length);sound(one,'stuck one way',base);
+ const both=templateFromEdit(base,plan,edit(false)).template;
+ assert.deepEqual([both.fixed_axes,both.max_stretch],[['x','y'],undefined]);sound(both,'stuck both ways',base);counts['stuck directions']=2;
 });
 // Saving a second time, from the saved copy as the editor opens it.
 for(const {label,template,opened}of input.again)await test(label+' again',async()=>{
@@ -342,6 +409,7 @@ def main():
         print(name, 'on', len(edited[name]), 'plans')
         assert counts[name] == len(edited[name]) >= 15, (name, counts[name])
     assert counts['moved outlines'] == len(MOVES) and counts['wing'] == 1 and counts['window holes'] > 0
+    assert counts['piece names'] == 1 and counts['stuck directions'] == 2 * 2 * PARTS
     print('ok walls in pieces and moved outlines become street plans')
 
 

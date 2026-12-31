@@ -409,11 +409,12 @@ const file=p=>pathToFileURL(input.root+'/static/twin/neighbourhood/'+p).href;
 const {templateFromEdit}=await import(file('template_edit.js'));
 const {templateProblems,stretchPlan,axisLimit}=await import(file('templates.js'));
 const out=[];let failed=0;
-// Where each opening stands, whatever piece of wall it is measured along.
-const places=b=>new Map(b.openings.flatMap(o=>{
- const w=b.walls.find(w=>w.id===o.wall);if(!w)return [];
+// Where each opening and outside fireplace stands, whatever piece of wall it is measured along.
+const places=b=>new Map([...b.openings.map(o=>[o.id,o.wall,o.at]),
+ ...(b.fireplaces||[]).filter(f=>f.placement==='flush'&&!['ghost','proposal'].includes(f.state)).map(f=>['fireplace '+f.id,f.host?.wall,f.at])].flatMap(([id,wall,at])=>{
+ const w=b.walls.find(w=>w.id===wall);if(!w)return [];
  const n=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
- return [[o.id,w.from.map((v,k)=>v+(w.to[k]-v)*o.at/n)]];
+ return [[id,w.from.map((v,k)=>v+(w.to[k]-v)*at/n)]];
 }));
 // What the edit changed on the records the street shows, field by field, and
 // whether the saved plan has it. Points may have moved with the whole house.
@@ -433,6 +434,7 @@ const live=b=>JSON.parse(text(b),(k,v)=>Array.isArray(v)?v.filter(r=>!['ghost','
 const street=house=>{const b=live(house);return {walls:b.walls.filter(w=>w.kind!=='separator'),openings:b.openings,porches:b.porches||[],chimneys:b.chimneys||[],dormers:b.dormers||[],
  'roof sections':b.roof?.sections||[],'roof extensions':b.roof?.extensions||[],levels:b.levels,rooms:b.rooms||[],
  fireplaces:(b.fireplaces||[]).filter(f=>f.placement==='flush'),house:[{id:'house',materials:b.materials,foundation:b.foundation,base:b.base}]};};
+const within=(ring,p)=>{let found=false;ring.forEach((a,i)=>{const b=ring[(i+1)%ring.length];if((a[1]>p[1])!==(b[1]>p[1])&&p[0]<a[0]+(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1]))found=!found;});return found;};
 function carried(was,now,saved,shift){
  const seen=[],lost=[];was=street(was);now=street(now);saved=street(saved);
  // Rooms are floors and inside finishes: what they are called and their
@@ -448,6 +450,9 @@ function carried(was,now,saved,shift){
     // Every save fits the porches to the walls again, a hair at a time.
     if(kind==='porches'&&key==='polygon'&&o&&a[key].length===b[key].length&&b[key].every((p,i)=>Math.hypot(...p.map((n,k)=>n-a[key][i][k]))<.35))continue;
     const what=kind+' '+v.id+' '+key;seen.push(what);
+    // The editor calls every drawn wall an inside wall. On the street one that
+    // stands in the open is an outside wall, and only such a one.
+    if(kind==='walls'&&key==='exterior'&&!o&&c[key]===true&&!was.levels.some(l=>within(l.outline,v.from.map((n,k)=>(n+v.to[k])/2))))continue;
     if(b[key]===undefined?c[key]!==undefined:!alike(c[key],b[key],shift,key))lost.push(what+': '+text(c[key])+' for '+text(b[key]));
    }
   }
@@ -469,7 +474,7 @@ for(const {base,opened,edited,label,note,nothing,maybe}of input.rows)try{
  // move, to keep a changed footprint in the middle, and opening a plan
  // joins loose wall ends up to 0.07 ft apart.
  const saved=places(t.plan.buildings[0]),shown=places(edited.buildings[0]);let shift;
- assert.deepEqual([...saved.keys()].sort(),[...shown.keys()].sort(),'doors and windows');
+ assert.deepEqual([...saved.keys()].sort(),[...shown.keys()].sort(),'doors, windows and outside fireplaces');
  for(const [id,p]of saved){
   const d=p.map((v,k)=>v-shown.get(id)[k]);shift??=d;
   assert.ok(Math.hypot(d[0]-shift[0],d[1]-shift[1])<.15,'moved opening '+id+' by '+d);

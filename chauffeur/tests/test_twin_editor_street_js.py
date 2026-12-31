@@ -351,7 +351,8 @@ try {
   if(globalThis.saveMode==='range')m.position[0]=70;
   return {id:t.id,hash:o.hash,meshes:[m]};
  }`;
- const editStub=`export function templateFromEdit(base,opened,plan){if(globalThis.saveMode==='template')throw Error('Repair the wall and save again.');return {template:{...base,plan},notes:['Other buildings were left out.']};}`;
+ const editStub=`export function templateFromEdit(base,opened,plan){if(globalThis.saveMode==='template')throw Error('Repair the wall and save again.');const [w,d]={wider:[1.2,0],deeper:[0,-1.2],nearly:[.9,-.9]}[globalThis.saveMode]||[0,0];
+  return {template:{...base,frontage_ft:base.frontage_ft+w,depth_ft:base.depth_ft+d,plan},notes:['Other buildings were left out.']};}`;
  const stubs=new Map([['../neighbourhood/light_builder.js',builderStub],['../neighbourhood/template_edit.js',editStub]]);
  for(const [path,source]of stubs){
   const actual=await import(new URL(path,file('static/twin/editor/street_save.js')));
@@ -368,6 +369,12 @@ try {
  saveMode='ok';
  assert.ok(Object.values(builderKit.manifest).every(row=>Object.keys(row.files).length===0));
  assert.ok(builderKit.manifest['household-test'],'fresh household materials are present');
+ // A new size changes which lots take the house, so the save says so.
+ const said=async mode=>{saveMode=mode;const {message,notes}=await invoke();saveMode='ok';assert.deepEqual(notes,['Other buildings were left out.']);return message;};
+ const size=(w,d)=>` This house is now ${Math.round(startTemplate.frontage_ft+w)} by ${Math.round(startTemplate.depth_ft+d)} ft, so smaller lots may show a different house.`;
+ assert.equal(await said('wider'),'Saved to the street. Other buildings were left out.'+size(1.2,0));
+ assert.equal(await said('deeper'),'Saved to the street. Other buildings were left out.'+size(0,-1.2));
+ for(const mode of ['nearly','ok'])assert.equal(await said(mode),'Saved to the street. Other buildings were left out.','under a foot is the same size');
  for(const path of ['/kit/modern_farmhouse','/materials/manifest','/editor/state']){
   failPath=path;const before=putCount;await assert.rejects(invoke(),/again|edits|connect/i);assert.equal(putCount,before);
  }

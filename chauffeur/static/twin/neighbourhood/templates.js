@@ -352,7 +352,7 @@ export function stretchPlan(plan, stretch, delta, translation = null) {
     'foundation','shutters','style','styles','gambrel','pitches','ends','gutters','downspouts',
     'gutter_ack','plane_edges','flags','choices','confidence','why','name','id','state',
     'kind','level','wall','section','roof','roof_group','device','entity','room','gable',
-    'exterior','thickness','height','width','depth','length','size','size_ft','base_size','base_height',
+    'exterior','outside_faces','thickness','height','width','depth','length','size','size_ft','base_size','base_height',
     'top_ft','cap','floor','floor_offset_ft','elevation','ceiling','half','base','rotation',
     'pitch','plate','overhang','overhang_ft','pitch_source','ridge','low_side','sill','head','screened',
     'flat_ceiling','porch_beam','gutter','porch','rail','railing','rail_height','risers','rise_to',

@@ -8242,6 +8242,11 @@ def house_twin_stage():
 
 
 
+def _street_unreadable():
+    logger.exception('Street house files could not be read or written')
+    return HTTPException(status_code=503, detail='The street house files could not be used just now. Try again.')
+
+
 def _street_call(operation, *args):
     from services import twin_store
     try:
@@ -8249,9 +8254,7 @@ def _street_call(operation, *args):
     except (twin_store.StaleRound, twin_store.StaleGeneration) as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     except OSError as exc:
-        logger.exception('Street house files could not be read or written')
-        raise HTTPException(status_code=503,
-                            detail='The street house files could not be used just now. Try again.') from exc
+        raise _street_unreadable() from exc
     except (ValueError, TypeError, KeyError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -10143,9 +10146,14 @@ def house_twin_revert(body: dict = Body(default={})):
     gen = body.get('generation')
     if gen is not None and type(gen) is not int:
         raise HTTPException(status_code=400, detail='A generation must be a whole number.')
-    _street_ready(refuse=False)
+    from services import twin_street_houses as street
     try:
+        # The store checks a street house's files inside its own lock.
         return {'round': twin_store.revert(round_id, generation=gen)}
+    except OSError as exc:
+        if not street.workspace.get():
+            raise
+        raise _street_unreadable() from exc
     except twin_store.StaleGeneration as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except KeyError as exc:

@@ -2773,7 +2773,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const length = Math.hypot(w.to[0] - w.from[0], w.to[1] - w.from[1]);
       const dx = (w.to[0] - w.from[0]) / length, dy = (w.to[1] - w.from[1]) / length;
       const polys = outlines.get(w.level) || [], mid = [(w.from[0] + w.to[0]) / 2, (w.from[1] + w.to[1]) / 2];
-      const sign = polys.length ? (polys.some(poly => contains(poly, [mid[0] + dy * 0.1, mid[1] - dx * 0.1])) ? -1 : 1)
+      // Only a saved street house names its outside faces: a wall between two
+      // rooms can still show one, or both, and the outline cannot tell.
+      const shown = w.outside_faces?.[0];
+      const sign = shown ? (shown === 'right' ? 1 : -1) : polys.length ? (polys.some(poly => contains(poly, [mid[0] + dy * 0.1, mid[1] - dx * 0.1])) ? -1 : 1)
         : Math.sign(dy * (mid[0] - center[0]) - dx * (mid[1] - center[1])) || 1;
       return { sign, outward: [sign * dy, -sign * dx] };
     };
@@ -3927,7 +3930,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const direction = side === 'left' ? 1 : -1;
         const mid = [(w.from[0] + w.to[0]) / 2 - direction * dy * (w.thickness / 2 + 0.05),
           (w.from[1] + w.to[1]) / 2 + direction * dx * (w.thickness / 2 + 0.05)];
-        const outside = w.exterior && (side === 'right' ? sign > 0 : sign < 0);
+        const outside = w.exterior && (w.outside_faces?.length === 2 || (side === 'right' ? sign > 0 : sign < 0));
         const room = outside ? null : (b.rooms || []).find(r => r.level === w.level && r.state !== 'ghost' && contains(r.polygon, mid));
         const role = outside ? 'siding' : 'interior_wall';
         return {role, ref:surfaceRef(role, l, w.faces?.[side], {room, roomRole:'wall'})};

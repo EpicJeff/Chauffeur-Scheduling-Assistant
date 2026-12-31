@@ -845,6 +845,19 @@ def test_failed_read_answers_over_http():
                 assert answer.status_code == 503, (path, answer.status_code, answer.text)
                 assert answer.json()['detail'] == 'The street house files could not be used just now. Try again.', path
         assert in_workspace(ident, store.current_id) == edited
+        # Another program can take the file at the very moment the edit is undone,
+        # after every earlier look at it went well.
+        real, looks = street.workspace_ready, []
+        def inside_the_lock(name):
+            looks.append(store.LIFECYCLE._is_owned())
+            if looks[-1]:
+                raise PermissionError(13, 'The file is in use by another program')
+            return real(name)
+        with patch.object(street, 'workspace_ready', inside_the_lock):
+            answer = c.client.post('/house/street/' + ident + '/api/house/twin/revert', headers=c.mum,
+                                   json={'round': edited, 'generation': generation})
+        assert (answer.status_code, answer.json()['detail']) == (503, 'The street house files could not be used just now. Try again.'), answer.text
+        assert looks[-1] and in_workspace(ident, store.current_id) == edited
         answer = c.client.post(url + '/open', headers=c.mum, json={'from': 'work'}).json()
         assert (answer['from'], answer['round']) == ('work', edited)
         assert c.client.delete(url, headers=c.mum).status_code == 200

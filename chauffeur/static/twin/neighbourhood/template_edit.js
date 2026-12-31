@@ -1,6 +1,6 @@
 import {templateProblems, templateFootprint, outlineClass, outlineContains, translatePlan, stretchPlan, axisLimit, STRETCH_LIMIT} from './templates.js';
 import {planMainFinishes} from './types.js';
-import {outlineFromWalls} from './template_outline.js';
+import {outlineFromWalls,inside} from './template_outline.js';
 import {porchStairFootprint} from '../porch_stairs.js';
 import {PORCH_FIREPLACE} from '../porch_fireplaces.js';
 import {roomFireplaceFrame, roomFireplaceError} from '../room_fireplaces.js';
@@ -93,8 +93,8 @@ function finishes(template,base,opened,edited){
     const q=follow(p,base.plan,template.plan);if(q)add(q);
     // Every piece of a wall keeps the fixed colours of the whole wall.
     if(p[2]==='walls'){
-      const mine=family(base.plan.buildings[0].walls[p[3]]?.id);
-      for(const [i,w]of walls.entries())if(mine(w)&&!shipped.has(w.id))add([...p.slice(0,3),i,...p.slice(4)]);
+      const rows=base.plan.buildings[0].walls;
+      for(const [i,w]of walls.entries())if(!shipped.has(w.id)&&parentOf(w,rows)===rows[p[3]])add([...p.slice(0,3),i,...p.slice(4)]);
     }
   }
   const main=planMainFinishes(base.plan),b=base.plan.buildings[0];
@@ -339,36 +339,54 @@ function streetParts(e,o,notes){
   unlink(b);unlink(was);
 }
 
-// A wall the editor holds in pieces keeps the id of the whole wall in front.
-const family=id=>v=>v.id===id||v.id.startsWith(id+'~');
-const root=id=>id.split('~')[0];
+// Each piece the editor cuts from a wall has the whole wall's id with a number
+// behind it, on the same floor. The wall itself when it is still there, or else
+// the nearest one it was cut from. Any other id with a ~ in it is just a name.
+function parentOf(piece,walls){
+  const from=(walls||[]).filter(w=>w.level===piece.level&&piece.id.startsWith(w.id)&&/^(~\d+)*$/.test(piece.id.slice(w.id.length)));
+  return from.sort((a,b)=>b.id.length-a.id.length)[0];
+}
 // Opening a plan can cut one of its walls into pieces. While nobody touches
 // them the street plan keeps the whole wall. Any difference in the pieces puts
 // the pieces themselves in its place, with what stands on them.
 function usePieces(b,base,opened,edited){
-  const mine=(rows,id)=>(rows||[]).filter(w=>root(w.id)===id),ids=rows=>rows.map(w=>w.id).sort();
-  const byId=rows=>[...rows].sort((a,b)=>a.id.localeCompare(b.id));
+  const shippedWalls=base.walls||[],byId=rows=>[...rows].sort((a,b)=>a.id.localeCompare(b.id)),ids=rows=>rows.map(w=>w.id).sort();
+  // A shipped piece can also have been joined to the wall it came from.
+  const cut=new Set(opened.walls.map(w=>parentOf(w,shippedWalls)));
+  const holder=new Map(shippedWalls.map(w=>{
+    const joined=!cut.has(w)&&parentOf(w,opened.walls);
+    return [w,(joined&&parentOf(joined,shippedWalls)||w).id];
+  }));
+  const group=w=>w&&holder.get(parentOf(w,shippedWalls));
+  const mine=(rows,id)=>(rows||[]).filter(w=>group(w)===id);
+  // What stood on a piece that was deleted still names it, and goes with it.
+  const named=id=>edited.walls.find(w=>w.id===id)||opened.walls.find(w=>w.id===id);
   const hosts=new Set([...b.roof?.sections||[],...b.roofs||[]].map(r=>r.host?.wall));
-  for(const id of new Set((base.walls||[]).map(w=>root(w.id)))){
-    const shipped=mine(base.walls,id),before=mine(opened.walls,id),after=mine(edited.walls,id);
+  for(const id of new Set(shippedWalls.map(group))){
+    const shipped=mine(shippedWalls,id),before=mine(opened.walls,id),after=mine(edited.walls,id);
     if(equal(ids(shipped),ids(before)))continue;
     // A roof held by a piece is measured along that piece.
-    if(equal(byId(before),byId(after))&&!after.some(w=>hosts.has(w.id)))continue;
-    const pieces=copy(after);
+    const untouched=equal(byId(before),byId(after))&&!after.some(w=>hosts.has(w.id));
+    if(untouched&&shipped.every(w=>b.walls.some(v=>v.id===w.id)))continue;
+    const pieces=copy(untouched?shipped:after);
     if(shipped.every(w=>w.kind===undefined))for(const w of pieces)if(w.kind==='solid')delete w.kind;
-    const at=b.walls.findIndex(w=>root(w.id)===id);
-    b.walls=b.walls.filter(w=>root(w.id)!==id);
+    const at=b.walls.findIndex(w=>group(w)===id);
+    b.walls=b.walls.filter(w=>group(w)!==id);
     b.walls.splice(at<0?b.walls.length:at,0,...pieces);
+    if(untouched)continue;
     for(const [kind,host]of [['openings',o=>o],['fireplaces',f=>f.host]])for(const piece of b[kind]||[]){
-      const now=edited[kind]?.find(v=>v.id===piece.id);
-      if(now&&host(now)?.wall&&root(host(now).wall)===id){host(piece).wall=host(now).wall;piece.at=now.at;}
+      const now=edited[kind]?.find(v=>v.id===piece.id),wall=now&&host(now)?.wall;
+      if(wall&&group(named(wall))===id){host(piece).wall=wall;piece.at=now.at;}
     }
   }
   // What names a piece of a wall that stayed whole names the whole wall.
   const has=new Set(b.walls.map(w=>w.id));
   (function rename(v){
     if(!v||typeof v!=='object')return;
-    if(typeof v.wall==='string'&&!has.has(v.wall)&&has.has(root(v.wall))&&edited.walls.some(w=>w.id===v.wall))v.wall=root(v.wall);
+    if(typeof v.wall==='string'&&!has.has(v.wall)){
+      const piece=edited.walls.find(w=>w.id===v.wall),whole=piece&&parentOf(piece,b.walls);
+      if(whole)v.wall=whole.id;
+    }
     for(const [k,w]of Object.entries(v))if(!['walls','openings','fireplaces'].includes(k))rename(w);
   })(b);
 }
@@ -379,10 +397,52 @@ function onWholeWalls(b,opened,edited){
   for(const [kind,host]of [['openings',o=>o],['fireplaces',f=>f.host]])for(const piece of b[kind]||[]){
     const find=body=>body[kind]?.find(v=>v.id===piece.id),was=find(opened),now=find(edited),id=now&&host(now)?.wall;
     if(!id||was&&was.at===now.at&&host(was)?.wall===id)continue;
-    const part=edited.walls.find(w=>w.id===id),whole=b.walls.find(w=>w.id===id)||b.walls.find(w=>family(w.id)({id}));
+    const part=edited.walls.find(w=>w.id===id),whole=part&&parentOf(part,b.walls);
     if(!part||!whole||equal([part.from,part.to],[whole.from,whole.to]))continue;
     const p=line(part),w=line(whole),at=part.from.map((v,k)=>v+p[k]*now.at/length(p)-whole.from[k]);
     host(piece).wall=whole.id;piece.at=(at[0]*w[0]+at[1]*w[1])/length(w);
+  }
+}
+
+// The editor marks every wall a person draws as an inside wall, and the street
+// shows outside walls only. So the finished house itself says which walls can
+// be seen from outside: those with open air beside them, at their own floor's
+// outline or in a room without a roof. A wall that shipped as an outside wall
+// stays one when a new room leans on it, and keeps facing the way it did.
+function outsideWalls(b,opened){
+  const within=(rect,p)=>rect&&p.every((v,k)=>v>=rect[k]-EPS&&v<=rect[k+2]+EPS);
+  const right=w=>{const d=w.to.map((v,k)=>v-w.from[k]),n=Math.hypot(...d);return [d[1]/n,-d[0]/n];};
+  // The face the twin takes for the outside one when nothing else is said.
+  const usual=(body,w)=>{
+    const n=right(w),p=w.from.map((v,k)=>(v+w.to[k])/2+n[k]*.1),outline=body.levels.find(l=>l.id===w.level)?.outline;
+    return outline?.length&&inside(outline,p)?'left':'right';
+  };
+  const seen=(body,w)=>{
+    const level=body.levels.find(l=>l.id===w.level),n=right(w),length=Math.hypot(...w.to.map((v,k)=>v-w.from[k]));
+    if(!level)return [];
+    const z=level.elevation+Math.min(w.height??Infinity,level.ceiling??9)/2,steps=Math.max(4,Math.ceil(length));
+    const floors=body.levels.filter(l=>l.outline?.length&&l.elevation<=z&&z<=l.elevation+(l.ceiling??9)+1);
+    const above=body.levels.filter(l=>l.outline?.length&&l.elevation>z);
+    const roofs=[...body.roof?.sections||[],...body.roof?.extensions||[]].filter(s=>s.level===w.level||!(s.plate<=level.elevation+1));
+    const open=p=>!floors.some(l=>inside(l.outline,p))||!above.some(l=>inside(l.outline,p))&&!roofs.some(s=>within(s.rect,p));
+    return ['left','right'].filter((side,k)=>{
+      const out=k?.45:-.45,at=i=>w.from.map((v,k)=>v+(w.to[k]-v)*(i+.5)/steps+n[k]*out);
+      const count=Array.from({length:steps},(_,i)=>open(at(i))).filter(Boolean).length;
+      return count*length/steps>=Math.min(.5,length/2);
+    });
+  };
+  for(const w of b.walls||[]){
+    if(w.kind==='separator'||!drawn(w))continue;
+    const before=parentOf(w,opened.walls),now=seen(b,w),was=before?seen(opened,before):[],fresh=now.filter(side=>!was.includes(side));
+    let faces;
+    if(before&&w.exterior)faces=[...new Set([...before.outside_faces||[usual(opened,before)],...fresh])];
+    else if(fresh.length){w.exterior=true;faces=now;}
+    else continue;
+    // The first one named is the main one: gables and trim go on that side.
+    const main=before&&w.exterior&&faces.length?faces[0]:usual(b,w);
+    delete w.outside_faces;
+    if(faces.length===2)w.outside_faces=main==='left'?['left','right']:['right','left'];
+    else if(faces[0]!==usual(b,w))w.outside_faces=faces;
   }
 }
 
@@ -430,6 +490,7 @@ export function templateFromEdit(base,opened,edited){
     const before=o.buildings[0].levels.find(v=>v.id===l.id),after=e.buildings[0].levels.find(v=>v.id===l.id);
     if(l.outline?.length&&before&&after&&equal(before.outline,after.outline))l.outline=reshape(l.outline,l.id);
   }
+  outsideWalls(b,o.buildings[0]);
   const geometry=body=>({walls:(body.walls||[]).map(w=>({id:w.id,level:w.level,from:w.from,to:w.to,footprint:w.footprint})).sort((a,b)=>a.id.localeCompare(b.id)),
     footprint:body.footprint,levels:(body.levels||[]).map(l=>({id:l.id,outline:l.outline})).sort((a,b)=>a.id.localeCompare(b.id))});
   const wallsChanged=!equal(geometry(o.buildings[0]),geometry(e.buildings[0]));

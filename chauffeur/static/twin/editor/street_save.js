@@ -16,6 +16,10 @@ const same = (a,b) => {
 };
 const stale = 'The house changed while it was being saved. Save again.';
 const reset = 'This street house was reset. Open it again.';
+// A lot takes the house that fits it, so a changed size changes where it stands.
+const feet = value => Math.round(value);
+const resized = (was,now) => ['frontage_ft','depth_ft'].some(key => Math.abs(now[key]-was[key]) > 1)
+  ? [`This house is now ${feet(now.frontage_ft)} by ${feet(now.depth_ft)} ft, so smaller lots may show a different house.`] : [];
 const pause = () => new Promise(resolve => setTimeout(resolve,0));
 function base64(bytes) {
   const chunks=[];
@@ -85,7 +89,8 @@ export async function saveStreetHouse({street,plan,round,generation,view}) {
     checkRound();
     const saved=await street.saveCopy(body,signal);
     check();
-    return {saved:true,rev:saved.rev,notes,message:'Saved to the street'+(notes.length?'. '+notes.join(' '):'')};
+    const words=[...notes,...resized(street.template,template)];
+    return {saved:true,rev:saved.rev,notes,message:'Saved to the street'+(words.length?'. '+words.join(' '):'')};
   } catch (error) {
     if (signal?.aborted || error.name==='AbortError') throw Object.assign(new Error('Saving was cancelled. Your edits are still here.'),{name:'AbortError'});
     if (error.message===reset || ((stage==='round' || stage==='store') && error.status===409 && /reset/i.test(error.message)))
