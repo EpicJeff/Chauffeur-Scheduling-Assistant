@@ -155,7 +155,7 @@ function openingPatchHasGhost(before, after, walls, gableSections = null, gableI
     || (b.anchors || []).some(a => walls.has(a.host?.wall) && a.state === 'ghost'));
 }
 
-export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, lighting = null, bake = true, bakedLightExpected = false, site = {}, stage = null, liveUpdates = true, requiredPlants, viewer = false, bakedSource = false, qualityStorage, bakedStatus, viewerTier = null, standalone = false, bakedRecovery = true, houseOnly = false } = {}) {
+export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, lighting = null, bake = true, bakedLightExpected = false, site = {}, stage = null, liveUpdates = true, requiredPlants, viewer = false, bakedSource = false, qualityStorage, bakedStatus, viewerTier = null, standalone = false, bakedRecovery = true, houseOnly = false, streetHouse = false } = {}) {
   kit = kit || {};
   kit.manifest ||= manifest(kit);
   // Owner decision 2026-11-21 supersedes B15: the editor bakes on request;
@@ -2841,7 +2841,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         restoreSelection(); focusStyle.restore(); restoreMode();
         const entry = twin.buildings.get(buildingId), model = entry.model, owner = twin;
         const patch = buildOpeningPatch(flat, after, openingWalls, kit, tier, {
-          showAnchors: !!view.showAnchors, editableLevel: twin.editableLevel, viewing: !editor, reuseMaterials: model.materials,
+          showAnchors: !!view.showAnchors, editableLevel: twin.editableLevel, viewing: !editor, streetHouse, reuseMaterials: model.materials,
           openingChildren, gableSections, openingRoofContext: model.openingRoofContexts?.get(buildingId) || null,
         });
         if (patch.openingRoofContexts?.has(buildingId)) {
@@ -3590,7 +3590,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
           };
           copyPieceHostChecks(previous.get(id),after);
           const patch = buildStructurePatch(nextPlan, after, scope, kit, tier, {
-            showAnchors: !!view.showAnchors, editableLevel: twin.editableLevel, viewing: !editor,
+            showAnchors: !!view.showAnchors, editableLevel: twin.editableLevel, viewing: !editor, streetHouse,
             reuseMaterials: entry.model.materials,
             pieceHostMeshes: scope.childrenOnly ? (pieceHostMeshes ||= pieceRenderMeshIndex(view.scene,{includeHidden:true})) : null,
             gutters: nextGutters,
@@ -3805,7 +3805,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         let cold;
         try {
           const looks = usesLooks ? resolveLooks(sourcePlan, lookKit(), lookStore) : null;
-          cold = buildTwin(sourcePlan, kit, tier, { showAnchors: !!view.showAnchors, viewing: !editor, previous: null, looks, bakedHouse });
+          cold = buildTwin(sourcePlan, kit, tier, { showAnchors: !!view.showAnchors, viewing: !editor, previous: null, looks, bakedHouse, streetHouse });
           addIncompletePieces(cold, sourcePlan);
           const yard = await buildYard(sourcePlan, kit, tier, { viewing: !editor, looks,
             stage: stageForPlan(sourcePlan), previous: null, materials: new Map(), skyCover: cold.skyCover });
@@ -3897,7 +3897,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       stopBake();
       pieceVisibility?.restore({ keepHiddenPads: true });
       let next;
-      try { next = buildTwin(nextPlan, kit, tier, { showAnchors: !!view.showAnchors, viewing: !editor, previous: force ? null : twin, timing, looks, bakedHouse }); }
+      try { next = buildTwin(nextPlan, kit, tier, { showAnchors: !!view.showAnchors, viewing: !editor, previous: force ? null : twin, timing, looks, bakedHouse, streetHouse }); }
       finally { pieceVisibility?.apply(scene); }
       next.looks = looks;
       const reuseYard = !!yardGroup && (preserveYard || yardGroup.userData.yardKey === yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), looks, bakedPlantCards: bakedHouse, livePlantCards, bakedHouse }));
@@ -4527,7 +4527,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         if (!physical) {
           // Medium model loading yields exactly full + lod1 (or full alone),
           // independent of receiver quality; never lod2 or a heavy stand-in.
-          physical = buildTwin(bakePlan, kit, tier, { viewing: true, bakeSource: true, modelTier: 'medium' });
+          physical = buildTwin(bakePlan, kit, tier, { viewing: true, bakeSource: true, modelTier: 'medium', streetHouse });
           const build = physical;
           build.ready = build.ready.then(() => { if (physical === build) physicalReady = true; });
         }
@@ -4552,7 +4552,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         return copy;
       };
       registerBakeSource(twin.root, () => buildTwin(withoutSurfaceMaterials(bakePlan), { ...kit, manifest: {} }, BAKE_SOURCE_TIER,
-        { viewing: true, bakeSource: true, sourceModels: tier === 'high' || tier === 'max', weatherSampleSource: twin.root }).root, { extras: false,
+        { viewing: true, bakeSource: true, sourceModels: tier === 'high' || tier === 'max', weatherSampleSource: twin.root, streetHouse }).root, { extras: false,
           // Authored viewer-shaped materials classify alpha and supply physical
           // reach inputs. Drawn editor fades, focus and selection never enter.
           alphaRoots: () => {

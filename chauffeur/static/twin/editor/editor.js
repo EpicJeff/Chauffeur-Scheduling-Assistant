@@ -1167,7 +1167,7 @@ export async function boot() {
     const kit = await request('kit/modern_farmhouse', 'GET', undefined, 'twin');
     houseKit = kit;
     view = await mountTwin(el('editor-scene'), { plan: emptyPlan(), kit, preserveCamera: true,
-      houseOnly: !!street, liveUpdates: !street,
+      houseOnly: !!street, streetHouse: !!street, liveUpdates: !street,
       bake: street ? false : { host: statusChip.bakeHost, background: backgroundBake, blocked: () => previewing ? 'Back to now to bake'
         : queue.pending() ? 'Saving edits; bake when they land'
         : JSON.stringify(previewPlan()) !== planText(shownPlan() || emptyPlan())

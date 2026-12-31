@@ -63,7 +63,7 @@ for(const r of x.rows){
  const b=t.plan.buildings[0].roof.sections.find(s=>s.id==='front-dormer');
  assert.equal(!!a,!!b,r.label);
  if(a){for(const k of ['kind','level','plate'])assert.deepEqual(b[k],a[k],r.label+' '+k);}
- if(r.label.includes('repaint')||r.label.includes('delete window')){
+if(!r.label.includes('again')&&(r.label.includes('repaint')||r.label.includes('delete window'))){
  const original=r.base.plan.buildings[0].roof.sections.find(s=>s.id==='front-dormer');
  const clean=s=>{s=structuredClone(s);delete s.dormer_of;return s;};
  assert.deepEqual(clean(b),clean(original),r.label+' exact roof');
@@ -90,16 +90,68 @@ writeFileSync(x.output,JSON.stringify(outputs));
                 row=street.open_work(ident,'copy')
                 token=street.workspace.set(ident)
                 try:
+                    from services import twin_edit
                     model=store.current_model()['buildings'][0]
                     assert not any(d['id']=='front-dormer' for d in model.get('dormers',[]))
                     for roof in model['roofs']:
                         if roof['id']=='front-dormer': assert 'dormer_of' not in roof
+                    # Exercise the converter on an actual second edit. First
+                    # undo a move in this reopened copy, then keep a new move.
+                    before=deepcopy(store.current());start=store.current_id()
+                    roof=next((x for x in model['roofs'] if x['id']=='front-dormer'),model['roofs'][0])
+                    op=dict(op='move_roof',building=model['id'],id=roof['id'],by=[1,0])
+                    twin_edit.save(op,'test',generation=store.generation())
+                    assert store.current()!=before, (r['label'],'second edit')
+                    store.revert(start,generation=store.generation())
+                    assert store.current()==before, (r['label'],'second edit undo')
+                    twin_edit.save(dict(op,by=[0,.5]),'test',generation=store.generation())
+                    edited=deepcopy(store.current())
+                    assert edited!=row['opened'], (r['label'],'conversion must run')
                 finally: street.workspace.reset(token)
-                again.append(dict(label=r['label']+' again',base=t,opened=row['opened'],edited=row['opened']))
+                again.append(dict(label=r['label']+' again',base=t,opened=row['opened'],edited=edited))
             results=convert(again)
+
+
+def test_added_dormer_stays_hosted():
+    import base64
+    import json
+    from services import twin_store as store
+    from twin_editor_dom import run_node
+    ed=E.Editor(street,store,'colonial_c')
+    try:
+        edited=ed.first(*E.CORE['add dormer'])
+        assert edited, ed.refused
+        added=ed.model()['dormers'][-1]
+        ident=ed.row['id']
+        driver=r"""
+import {readFileSync,writeFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+const x=JSON.parse(readFileSync(process.argv[2],'utf8'));
+const {templateFromEdit}=await import(pathToFileURL(x.root+'/static/twin/neighbourhood/template_edit.js'));
+writeFileSync(x.output,JSON.stringify(templateFromEdit(x.base,x.opened,x.edited).template));
+"""
+        with tempfile.TemporaryDirectory(prefix='hosted-dormer-copy-') as scratch:
+            output=Path(scratch)/'template.json'
+            code,text=run_node(driver,dict(root=Path(__file__).resolve().parents[1].as_posix(),base=E.built(ident),
+                                         opened=ed.row['opened'],edited=edited,output=str(output)))
+            assert code==0,text
+            template=json.loads(output.read_text(encoding='utf-8'))
+        light=(street.ASSETS/'light'/(ident+'.bin')).read_bytes()
+        street.save_copy(ident,dict(round=store.current_id(),generation=store.generation(),template=template,
+                                   light=base64.b64encode(light).decode(),thumbnail=None))
+        street.open_work(ident,'copy')
+        model=store.current_model()['buildings'][0]
+        reopened=next(d for d in model['dormers'] if d['id']==added['id'])
+        assert reopened['roof']==added['roof']
+        assert not any(r['id']==added['id'] for r in model['roofs'])
+        section=next(s for s in store.current()['buildings'][0]['roof']['sections'] if s['id']==added['id'])
+        assert section.get('dormer_of'), 'flattened hosted dormer keeps its parent bounds'
+        print('OK add_dormer -> save_copy -> reopen stays hosted')
+    finally: ed.close()
 
 
 
 if __name__ == '__main__':
     test_all_roofs()
     test_dormer_edits()
+    test_added_dormer_stays_hosted()
