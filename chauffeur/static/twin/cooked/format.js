@@ -186,6 +186,7 @@ export function validateScene(scene, cook) {
         if (!Array.isArray(scene[name])) fail(`The cooked scene has no list of ${name}.`);
     }
     if (!plain(scene.bindings) || !plain(scene.light)) fail('The cooked scene has no light or bindings.');
+    validateLight(scene.light, accessor);
     if (!scene.views.length || new Set(scene.views.map(view => view?.name)).size !== scene.views.length) fail('The cooked scene needs views with their own names.');
     for (const {name, camera} of scene.views) {
         if (typeof name !== 'string' || !name || !plain(camera) || !['position', 'target', 'up'].every(key => numbers(camera[key], 3))
@@ -244,4 +245,60 @@ export function validateScene(scene, cook) {
         || row.triangles !== totals[i].triangles || !Array.isArray(row.left) || row.left.some(left => typeof left?.name !== 'string'
         || typeof left.reason !== 'string' || !left.reason || !whole(left.triangles)))) fail('The cook report does not match its scene.');
     return scene;
+}
+
+// Geometry-only intermediate scenes have no light yet.
+function validateLight(light, accessor) {
+    if (!Object.keys(light).length) return;
+    const bad = () => fail('The cooked light is invalid.');
+    const vec = v => numbers(v, 3);
+    const palette = p => fields(p, ['up','side','down']) && Object.values(p).every(vec);
+    if (!fields(light, ['sum','sun','reflections','lamps','renderer','time'])) bad();
+    const sum = light.sum;
+    if (!fields(sum, ['baked','sky','fill','sun']) || !hex(sum.baked, 32) || !vec(sum.sky)
+        || !fields(sum.sun, ['direction','rgb']) || !(sum.sun.direction === null || vec(sum.sun.direction)) || !vec(sum.sun.rgb)
+        || !fields(sum.fill, ['hemi','env']) || !Object.values(sum.fill).every(palette)) bad();
+    const data = (list, type, length) => {
+        if (!Array.isArray(list) || !list.length) bad();
+        let total = 0;
+        for (const a of list) { accessor(a, 'Light'); if (a.type !== type || a.itemSize !== 1 || a.normalized) bad(); total += a.length; }
+        if (total !== length) bad();
+    };
+    const direct = light.sun;
+    if (direct !== null) {
+        if (!fields(direct, ['direction','rgb','page','layers','format','data']) || !vec(direct.direction) || !vec(direct.rgb)
+            || !whole(direct.page, 1) || !whole(direct.layers, 1) || direct.format !== 'R8') bad();
+        data(direct.data, 'Uint8Array', direct.page ** 2 * direct.layers);
+    }
+    const r = light.reflections;
+    if (r !== null) {
+        if (!fields(r, ['size','maxLod','layers','format','levels','tableCapacity','placeCount','centre','min','max','avg','sunDir','sunRgb','skyFillLum'])
+            || !whole(r.size, 1) || (r.size & (r.size - 1)) || !whole(r.maxLod) || r.maxLod > Math.log2(r.size)
+            || !whole(r.layers, 1) || !['R11F_G11F_B10F','RGBA16F'].includes(r.format)
+            || !whole(r.tableCapacity, 1) || !whole(r.placeCount) || r.placeCount > r.tableCapacity
+            || ![r.sunDir,r.sunRgb,r.skyFillLum].every(vec)
+            || !Array.isArray(r.levels) || r.levels.length !== r.maxLod + 1) bad();
+        for (const name of ['centre','min','max','avg']) {
+            accessor(r[name], 'Reflection places');
+            if (r[name].type !== 'Float32Array' || r[name].itemSize !== 4 || r[name].normalized || r[name].length !== r.tableCapacity * 4) bad();
+        }
+        r.levels.forEach((level, i) => {
+            if (!fields(level, ['size','data']) || level.size !== r.size >> i) bad();
+            data(level.data, r.format === 'RGBA16F' ? 'Uint16Array' : 'Uint32Array', level.size ** 2 * r.layers * (r.format === 'RGBA16F' ? 4 : 1));
+        });
+    }
+    if (!Array.isArray(light.lamps)) bad();
+    const ids = new Set();
+    for (const lamp of light.lamps) {
+        if (!fields(lamp, ['id','members','name','on','rgb','onRgb','glow']) || typeof lamp.id !== 'string' || !lamp.id || ids.has(lamp.id)
+            || !Array.isArray(lamp.members) || !lamp.members.length || !lamp.members.every(m => typeof m === 'string' && m)
+            || typeof lamp.name !== 'string' || typeof lamp.on !== 'boolean' || !vec(lamp.rgb) || !vec(lamp.onRgb)
+            || !fields(lamp.glow, ['rgb','level']) || !vec(lamp.glow.rgb) || !Number.isFinite(lamp.glow.level) || lamp.glow.level < 0) bad();
+        ids.add(lamp.id);
+    }
+    const renderer = light.renderer;
+    if (!fields(renderer, ['toneMapping','exposure','outputColorSpace','backgroundIntensity','environmentIntensity'])
+        || !whole(renderer.toneMapping) || typeof renderer.outputColorSpace !== 'string'
+        || !['exposure','backgroundIntensity','environmentIntensity'].every(k => Number.isFinite(renderer[k]) && renderer[k] >= 0)) bad();
+    if (light.time !== null && (typeof light.time !== 'string' || !/^\d{4}-\d\d-\d\dT/.test(light.time) || !Number.isFinite(Date.parse(light.time)))) bad();
 }

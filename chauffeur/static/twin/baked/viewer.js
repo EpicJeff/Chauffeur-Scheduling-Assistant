@@ -7,7 +7,7 @@ import {authoredBakeGeometry, lightingMaterialSource} from '../bake/source.js';
 import {drawnBakedReceivers} from './layout.js';
 import {fixtureRotation, linePieces} from '../live/fixture_geometry.js';
 import {bakeEmitterCounts, lampBakeId, pickBakeTint, sharedLightMembers} from '../bake/lamp_tints.js';
-import {tintSum} from '../bake/lightmap_material.js';
+import {lampValues} from './lamp_values.js';
 import {validateBaked} from './format.js';
 import {loadBakedAtlas, releaseBakedAtlas} from './stored_layout.js';
 import {loadPoints} from './point_worker.js';
@@ -463,6 +463,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         if (!job.frameReady || !skyState || job.skyState === skyState) return;
         job.skyState = skyState;
         const look = use.daylightLook(skyState);
+        job.cookLook = look;
         job.frame.setLight(look);
         for (const frame of job.added) frame.setLight(look);
         look.apply(job.sum, job.day);
@@ -558,9 +559,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         let changed = false;
         for (const [id, members] of job.layers) {
             const tints = members.map(member => levels.get(member)).filter(tint => tint?.intensity > 0);
-            const rgb = tintSum(tints).toArray();
-            const glowLevel = job.failedLamps.has(job.lampFiles.get(id)) ? 0 : Math.max(0, ...rgb);
-            const glowRGB = glowLevel ? rgb.map(value => value / glowLevel) : zero;
+            const {rgb, glow: {rgb: glowRGB, level: glowLevel}} = lampValues(tints, job.failedLamps.has(job.lampFiles.get(id)));
             job.glow.update(id, glowRGB, glowLevel);
             if (!sameValues(job.lampColors.get(id), rgb)) {
                 job.lampColors.set(id, rgb);
@@ -1044,6 +1043,15 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             const frame = snapshots[0];
             return {frame, frames: snapshots, baked: job.manifest.key, round,
                 manifest: job.manifest, sum: job.sum, day: job.day, reflections: job.reflections,
+                look: job.cookLook,
+                lamps: [...job.layers].map(([id, members]) => {
+                    const rgb = [...(job.lampColors.get(id) ?? zero)];
+                    const on = rgb.some(value => value > 0);
+                    const value = lampValues([], job.failedLamps.has(job.lampFiles.get(id)), rgb);
+                    return {id, members: [...members], name: members.map(member => job.lampNames.get(member) ?? member).join(', '),
+                        on, rgb, onRgb: on ? [...rgb] : lampValues(members.map(() => ({rgb:[255,241,201], intensity:1}))).rgb, glow:value.glow};
+                }),
+                time: null,
                 glow: job.glow, sky: sky?.() ?? scene.background, lightState, scene, renderer,
                 beforeRender() { for (const frame of frames) frame.beforeRender(); },
                 current: () => active === job && job.drawBaked && lightCoverAt === undefined

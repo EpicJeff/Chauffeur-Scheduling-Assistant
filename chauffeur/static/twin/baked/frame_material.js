@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import {environmentBindings, ownEnvironmentBindings} from '../sky/stage_haze.js';
 import {patchBakedWeather} from '../sky/weather_surface.js';
 import {WAVE_GLSL, FIELD_GLSL, WATER_MIRROR_POWER, waterLookUniforms} from '../effects/water_surface.js';
-import {tableCapacityFor} from './reflections.js';
+import {tableCapacityFor} from './place_table.js';
 
 const weather = /^weather-surface-(solid|lawn|roof)-1$/;
 const plainBindings = new Set(['stage-haze-1', 'season-lawn-1']);
