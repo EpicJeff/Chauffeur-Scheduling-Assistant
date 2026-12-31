@@ -171,13 +171,13 @@ const nativeTimeout=globalThis.setTimeout;
 let timerDelays=[], settleSteps=0, turns=0, released=0;
 globalThis.setTimeout=(fn,ms)=>{timerDelays.push(ms);return nativeTimeout(fn,0);};
 try {
- const settleViewer={holdLight:()=>()=>{released++;},settled:async()=>++turns>=4,
+ const settleViewer={holdLight:()=>()=>{released++;},settled:async()=>++turns>=9,
   cookSource:()=>{if(turns===0){turns=1;return null;}return {frame:{color:[],depth:[],plantNodes:[],nodes:[]},baked:'a'.repeat(32),round:1,beforeRender(){},look:{sun:{direction:[0,1,0],rgb:[0,0,0]},sky:[0,0,0]},renderer:{toneMapping:0,exposure:1,outputColorSpace:'srgb',backgroundIntensity:1,environmentIntensity:1}};}};
  await assert.rejects(()=>cookHouse({viewer:settleViewer,views:[],round:1,
   pause:loadingPause(),
-  onStep(step){if(step==='source'){settleSteps++;if(settleSteps>=4)throw Error('cancelled');}}
+  onStep(step){if(step==='source'){settleSteps++;if(settleSteps>=8)throw Error('cancelled');}}
  }),/cancelled/);
- assert(timerDelays.filter(d=>d===16).length>=1,'settle wait yields with a 16 ms timer on every turn');
+ assert.equal(timerDelays.filter(d=>d===16).length,3,'settle wait yields with a 16 ms timer on every turn');
  assert.equal(released,1,'holdLight released on cancel');
 } finally {globalThis.setTimeout=nativeTimeout;}
 console.log('PASS cookHouse settle wait yields with 16 ms timer and checks cancel every turn');

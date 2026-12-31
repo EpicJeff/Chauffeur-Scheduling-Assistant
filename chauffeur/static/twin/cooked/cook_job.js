@@ -43,8 +43,10 @@ export async function runCookedJob({prepare, report, signal, beginCommit, api, r
         const deadline = now() + 180000;
         for (;;) {
             signal.throwIfAborted();
-            if (!view.bakedViewer) throw new Error('Finished light is not available in this viewer.');
-            const status = view.bakedViewer.status();
+            // The finished-light viewer loads a moment after the house. A page that has
+            // dropped to Low (lost graphics) or cannot start it never gets one.
+            const status = view.bakedViewer?.status() || (view.tier === 'low' ? {step:'unsupported'} : view.lightingStatus());
+            if (!view.bakedViewer && status.step === 'unsupported') throw new Error('Finished light is not available in this viewer.');
             const houseBusy = !view.ready || view.houseSettling || view.yardSettling ||
                 (view.lightingWaits?.() || []).some(x => x !== 'baked-light');
             check?.(!houseBusy);

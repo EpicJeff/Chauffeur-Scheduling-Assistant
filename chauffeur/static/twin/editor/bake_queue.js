@@ -127,7 +127,7 @@ export function createBakeQueue({keyParts} = {}) {
     for (const job of jobs) { finished.add(job.id); observed.delete(job.id); }
     // The queue history is newest first. A poll may see several finishes together.
     const job = completed.find(job => (job.kind === 'cooked' || matchesRound(job.round))
-      && (!active || active.round !== job.round || job.created > active.created));
+      && (!active || active.for_cook || active.round !== job.round || job.created > active.created));
     if (job) {
       const error = job.state === 'failed' ? jobMessage(job, keyParts?.()) : undefined;
       lastResult = {state: job.state, ...(job.kind === 'cooked' && {kind:job.kind}), text: resultText({...job, error}), round: job.round};

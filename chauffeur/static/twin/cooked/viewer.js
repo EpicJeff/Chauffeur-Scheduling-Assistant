@@ -49,42 +49,42 @@ export async function rebuildDraws(saved, {readArray, files, materials, scene, p
     const depth = new THREE.Group(); depth.name = 'Baked depth pass'; depth.renderOrder = -Infinity; scene.add(depth);
     const rows = [], geometries = new Set(), diffusers = [];
     try {
-    for (const draw of saved.draws) {
-        const variantCache = new Map();
-        const variants = draw.show.map(shown => {
-            if (!shown) return null;
-            const key=JSON.stringify(shown.index);
-            let geometry=variantCache.get(key);
-            if (!geometry) {geometry = new THREE.BufferGeometry(); geometries.add(geometry); variantCache.set(key,geometry);
-            for (const [name, attr] of Object.entries(attributes[draw.geometry])) geometry.setAttribute(name, attr);
-            if (shown.index) geometry.setIndex(new THREE.BufferAttribute(readArray(shown.index, files), 1));
-            // Bounds are shared by all index variants. Slice the scan below.
-            geometry.boundingSphere = attributes[draw.geometry].position._cookedSphere;
-            }
-            return {geometry, material:materials[shown.material]};
-        });
-        for (const row of draw.diffusers ?? []) diffusers.push({...row, base:readArray(row.base,files), attribute:attributes[draw.geometry].color});
-        const first = variants.find(Boolean);
-        let mesh;
-        if (draw.instances) {
-            const a = draw.instances.matrix;
-            mesh = new THREE.InstancedMesh(first.geometry, first.material, a.length / 16);
-            mesh.instanceMatrix = new THREE.InstancedBufferAttribute(readArray(a, files), 16, a.normalized);
-            for (const [name, a] of Object.entries(draw.instances)) {
-                if (name === 'matrix') continue;
-                const attr = new THREE.InstancedBufferAttribute(readArray(a, files), a.itemSize, a.normalized);
-                if (draw.instanceGpuTypes?.[name]) attr.gpuType = draw.instanceGpuTypes[name];
-                if (name === 'instanceColor') mesh.instanceColor = attr;
-                else variants.filter(Boolean).forEach(v => v.geometry.setAttribute(name, attr));
-            }
-            // Baked plant batches deliberately disable frustum culling.
-            mesh.frustumCulled = false;
-        } else mesh = new THREE.Mesh(first.geometry, first.material);
-        mesh.name = draw.name; mesh.layers.mask = draw.layers; mesh.renderOrder = draw.renderOrder;
-        mesh.matrixAutoUpdate = false; mesh.matrix.fromArray(draw.matrix);
-        (draw.pass === 'depth' ? depth : scene).add(mesh);
-        rows.push({mesh, variants, pass:draw.pass, bulb:draw.bulb, kinds:draw.kinds}); await pause();
-    }
+        for (const draw of saved.draws) {
+            const variantCache = new Map();
+            const variants = draw.show.map(shown => {
+                if (!shown) return null;
+                const key=JSON.stringify(shown.index);
+                let geometry=variantCache.get(key);
+                if (!geometry) {geometry = new THREE.BufferGeometry(); geometries.add(geometry); variantCache.set(key,geometry);
+                for (const [name, attr] of Object.entries(attributes[draw.geometry])) geometry.setAttribute(name, attr);
+                if (shown.index) geometry.setIndex(new THREE.BufferAttribute(readArray(shown.index, files), 1));
+                // Bounds are shared by all index variants. Slice the scan below.
+                geometry.boundingSphere = attributes[draw.geometry].position._cookedSphere;
+                }
+                return {geometry, material:materials[shown.material]};
+            });
+            for (const row of draw.diffusers ?? []) diffusers.push({...row, base:readArray(row.base,files), attribute:attributes[draw.geometry].color});
+            const first = variants.find(Boolean);
+            let mesh;
+            if (draw.instances) {
+                const a = draw.instances.matrix;
+                mesh = new THREE.InstancedMesh(first.geometry, first.material, a.length / 16);
+                mesh.instanceMatrix = new THREE.InstancedBufferAttribute(readArray(a, files), 16, a.normalized);
+                for (const [name, a] of Object.entries(draw.instances)) {
+                    if (name === 'matrix') continue;
+                    const attr = new THREE.InstancedBufferAttribute(readArray(a, files), a.itemSize, a.normalized);
+                    if (draw.instanceGpuTypes?.[name]) attr.gpuType = draw.instanceGpuTypes[name];
+                    if (name === 'instanceColor') mesh.instanceColor = attr;
+                    else variants.filter(Boolean).forEach(v => v.geometry.setAttribute(name, attr));
+                }
+                // Baked plant batches deliberately disable frustum culling.
+                mesh.frustumCulled = false;
+            } else mesh = new THREE.Mesh(first.geometry, first.material);
+            mesh.name = draw.name; mesh.layers.mask = draw.layers; mesh.renderOrder = draw.renderOrder;
+            mesh.matrixAutoUpdate = false; mesh.matrix.fromArray(draw.matrix);
+            (draw.pass === 'depth' ? depth : scene).add(mesh);
+            rows.push({mesh, variants, pass:draw.pass, bulb:draw.bulb, kinds:draw.kinds}); await pause();
+        }
     } catch (error) {
         for (const {mesh} of rows) {mesh.dispose?.(); mesh.removeFromParent();}
         for (const geometry of geometries) geometry.dispose();

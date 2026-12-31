@@ -54,7 +54,9 @@ def main():
             assert not unlisted.exists() and not abandoned.exists()
             cooks.append(body)
             assert store.current() == body and store.status()['current']
-            assert isinstance(store.read_file(body['key'], id), Path)
+            handle, size = store.open_file(body['key'], id)
+            with handle:
+                assert len(handle.read()) == size
             if i:
                 assert baked.manifest(cooks[-2]['baked']) is not None
         assert store.manifest(cooks[0]['key']) is None

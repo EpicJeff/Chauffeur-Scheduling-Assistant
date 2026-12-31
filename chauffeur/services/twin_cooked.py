@@ -99,16 +99,6 @@ def save_file(key, id, data):
         twin_baked._write(directory / id, data)
 
 
-def read_file(key, id):
-    check_key(key)
-    check_file(id)
-    with twin_store._LOCK:
-        body = _complete(_root() / key)
-        if body and any(row['id'] == id for row in body['files']):
-            return _root() / key / id
-        raise FileNotFoundError(id)
-
-
 def open_file(key, id):
     check_key(key)
     check_file(id)

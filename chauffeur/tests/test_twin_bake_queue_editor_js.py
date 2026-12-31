@@ -349,6 +349,14 @@ await regression('cancelling cook_job updates cookJob immediately and failed can
   assert.equal(q.result().text,'Cooked house cancelled.');
  }finally{q.dispose();}
 });
+await regression('a cancelled cook says so while its own light job is still running',async()=>{
+ const cook={id:'cook-r',kind:'cooked',round:1,state:'queued',created:1,waiting_for:'light-r'};
+ const light={id:'light-r',kind:'baked',round:1,state:'running',created:2,for_cook:'cook-r'};
+ globalThis.fetch=async(url,init={})=>init.method==='POST' ? Response.json({...cook,state:'cancelled'})
+  : Response.json({runner:{connected:true,baker:'ready'},active:light,cook_job:cook,lighting_job:null,recent:[]});
+ const q=createBakeQueue();
+ try{await q.ready();await q.cancel('cook-r');assert.equal(q.result().text,'Cooked house cancelled.');}finally{q.dispose();}
+});
 await regression('waiting cook, unclaimed light job, and person lamp bake show in both strips and both can cancel',async()=>{
  const cook={id:'cook-w',kind:'cooked',round:1,state:'queued',waiting_for:'light-w',progress:{phase:'cooked:light',done:0,total:0}};
  const light={id:'light-w',kind:'baked',round:1,state:'queued',for_cook:'cook-w',progress:{phase:'queued',done:0,total:0}};

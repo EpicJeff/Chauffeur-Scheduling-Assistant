@@ -45,11 +45,22 @@ assert.equal(released,1);
 // Finding 4: missing view.bakedViewer fails with a plain sentence and never falls through to Low lightingStatus.
 let lowStatusCalls=0, missingReleased=0;
 await assert.rejects(()=>runCookedJob({
- prepare:async()=>({view:{ready:true,setClock(){},live:{setMode(){}},bakedViewer:null,lightingStatus(){lowStatusCalls++;return {state:'ready'};}},house:{site:{timezone:'UTC'}}}),
+ prepare:async()=>({view:{ready:true,setClock(){},live:{setMode(){}},tier:'low',bakedViewer:null,lightingStatus(){lowStatusCalls++;return {state:'ready'};}},house:{site:{timezone:'UTC'}}}),
  signal:new AbortController().signal,report:async()=>{},release:()=>missingReleased++}),
  e=>!(e instanceof TypeError) && /finished light/i.test(e.message));
 assert.equal(lowStatusCalls,0,'must not fall through to Low lightingStatus');
 assert.equal(missingReleased,1);
+// The real viewer arrives after the house: wait for it instead of failing the cook.
+let lateTurns=0;
+const late={ready:true,tier:'baked',bakedViewer:null,setClock(){},live:{setMode(){}},lightingStatus:()=>({state:'loading',step:'layout'})};
+const lateResult=await runCookedJob({prepare:async()=>({view:late,house:{site:{timezone:'UTC'}}}),
+ signal:new AbortController().signal,report:async()=>{},release(){},
+ sleep:async()=>{if(++lateTurns===3) late.bakedViewer={status:()=>({state:'low',step:'absent'})};}});
+assert.deepEqual(lateResult,{needsLight:true}); assert.equal(lateTurns,3);
+// A viewer that cannot start says so at once.
+await assert.rejects(()=>runCookedJob({prepare:async()=>({view:{ready:true,tier:'baked',bakedViewer:null,setClock(){},live:{setMode(){}},
+  lightingStatus:()=>({state:'low',step:'unsupported'})},house:{site:{timezone:'UTC'}}}),
+ signal:new AbortController().signal,report:async()=>{},release(){}}),/not available in this viewer/);
 // Finding 10: abort during PUT stops immediately without sleeping 10 s.
 let abortSlept=0;
 const putAbort=new AbortController();
