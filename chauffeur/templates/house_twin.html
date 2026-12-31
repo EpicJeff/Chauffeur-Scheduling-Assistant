@@ -444,6 +444,16 @@
     #twin-mode-key legend { position:static; width:auto; height:auto; overflow:visible; clip-path:none; font-weight:700; padding:0 4px; }
     #twin-mode-key a { display:inline-flex; align-items:center; box-sizing:border-box; min-height:44px; color:inherit; text-decoration:underline; }
     #twin-mode-key .twin-energy-check { overflow-wrap:anywhere; }
+
+    html[data-twin-cooked] #twin-controls fieldset,
+    html[data-twin-cooked] [data-settings-for=twin] { display:none; }
+    #twin-cooked-controls { position:fixed; left:16px; bottom:calc(var(--panel-shelf-h, 0px) + 90px); z-index:45; max-width:min(420px, calc(100vw - 190px)); max-height:40vh; overflow:auto; padding:12px; border:1px solid var(--twinBorder); border-radius:8px; background:var(--twinGlassStrong); color:var(--twinText); font:13px/1.4 system-ui; }
+    #twin-cooked-controls p { margin:0 4px 8px; }
+    #twin-cooked-controls summary { display:flex; align-items:center; min-height:44px; padding:0 4px; font-weight:600; cursor:pointer; }
+    #twin-cooked-controls summary:focus-visible { outline:2px solid var(--twinSelected); outline-offset:2px; }
+    #twin-cooked-controls button { min-height:44px; margin:4px; padding:8px 12px; border:1px solid var(--twinBorder); border-radius:8px; background:var(--twinHover); color:inherit; cursor:pointer; }
+    #twin-cooked-controls button:focus-visible { outline:2px solid var(--twinSelected); outline-offset:2px; }
+    #twin-cooked-controls button[aria-pressed=true] { border-color:var(--twinSelected); }
   </style>
 </head>
 <body>
@@ -574,7 +584,7 @@
   {% endif %}
   <p id="twin-status" role="status">Loading the house preview…</p>
   <script type="module">
-    import(window.chfBase + {{ 'static/twin/twin_view.js' | ver | tojson }}).catch(() => {
+    import(window.chfBase + {{ 'static/twin/viewer_start.js' | ver | tojson }}).catch(() => {
       document.getElementById('twin-status').textContent = 'The house preview could not load.';
     });
   </script>

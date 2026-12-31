@@ -1,3 +1,4 @@
+import { runCookedJob } from './cooked/cook_job.js';
 import { loadingBakeStatus } from './bake/progress.js';
 import { exportBakedHouse, localBakeBridge, runBakedJob } from './baked/bake_job.js';
 
@@ -408,7 +409,7 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
   }
   async function step() {
     let mounted = null, timer = null, fault = null, job = null, lostJob = false;
-    let resumed, isBaked = false, uploaded = false;
+    let resumed, isBaked = false, isCooked = false, uploaded = false;
     const release = () => { const scene = mounted; mounted = null; scene?.dispose(); };
     refused = false;
     try {
@@ -441,7 +442,7 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
         if (gpu) hardwareRenderer = gpu;
       }
       const claim = job ? {job} : await json(api, 'api/house/bake-queue/claim', { runner, version, page_id: pageId,
-        ...(bridge && {kinds: baker === 'ready' ? ['lightmap', 'baked'] : ['lightmap']}), ...(baker && {baker}) });
+        kinds: baker === 'ready' ? ['lightmap', 'baked', 'cooked'] : ['lightmap', 'cooked'], ...(baker && {baker}) });
       if (claim.reload === true) {
         const attempts = Number(updateStorage?.getItem(UPDATE_RELOADS)) || 0;
         status('Updating to the new version');
@@ -454,12 +455,13 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
       ({ job } = claim);
       if (!job) { status('idle' + (gpu ? `; ${gpu}` : '') + (lastError ? `; last error: ${lastError}` : '') + (lastMessage ? `; ${lastMessage}` : '')); await sleep(10000); return; }
       isBaked = job.kind === 'baked';
+      isCooked = job.kind === 'cooked';
       uploaded = resumed?.state === 'done';
       lastMessage = ''; rememberMessage(lastMessage);
       active = new AbortController();
       const controller = active, { signal } = controller;
       const path = `api/house/bake-queue/jobs/${encodeURIComponent(job.id)}`;
-      let current = { done: 0, total: 0, phase: isBaked ? 'baked:house' : 'loading' };
+      let current = { done: 0, total: 0, phase: isCooked ? 'cooked:house' : isBaked ? 'baked:house' : 'loading' };
       if (resumed) {
         current = {done: resumed.done, total: resumed.total,
           phase: ['uploading', 'done'].includes(resumed.state) ? 'baked:upload' : 'baked:light'};
@@ -475,7 +477,7 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
           const answer = await json(api, path + '/progress', { runner, ...state });
           lastHeartbeat = now();
           confirmedPhase = state.phase;
-          if (answer.cancel && !(isBaked && committed)) active.abort();
+          if (answer.cancel && !((isBaked || isCooked) && committed)) active.abort();
         } catch (error) {
           if (error.status === 401) { refuse(); throw error; }
           if (error.status === 409) {
@@ -488,13 +490,14 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
         }
       }, now);
       const report = (state, finished = false) => { current = state; return progress(state, finished); };
-      const beginCommit = async () => {
+      const beginCommit = async (extra = {}) => {
         const delays = [1000, 3000];
         const started = now();
         let waited = 0;
+        const payload = { runner, ...(extra?.cookedKey !== undefined ? { cookedKey: extra.cookedKey } : {}) };
         for (let attempt = 0; !signal.aborted; attempt++) {
           try {
-            const answer = await json(api, path + '/begin-commit', { runner });
+            const answer = await json(api, path + '/begin-commit', payload);
             if (answer.commit === false) controller.abort();
             if (typeof answer.commit !== 'boolean') throw new Error('The app did not confirm the lighting save.');
             if (answer.commit) { committed = true; lastHeartbeat = now(); }
@@ -512,7 +515,7 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
         }
         return false;
       };
-      let error = null, ok = false, mismatch = null, bakedIds, bakedKey, bakedMessage;
+      let error = null, ok = false, mismatch = null, bakedIds, bakedKey, bakedMessage, cookedResult;
       try { if (resumed) bakedMessage = updateStorage?.getItem(BAKED_MESSAGE + job.id); }
       catch { /* The result can be saved without the warning after a reload. */ }
       const readHouse = () => json(api, path + '/house').catch(error => {
@@ -523,7 +526,7 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
         signal.throwIfAborted();
         const snapshot = snapshotAPI(api, house);
         mounted = await mount(house, snapshot, count => {
-          if (signal.aborted || isBaked) return;
+          if (signal.aborted || isBaked || isCooked) return;
           current = {done: 0, total: 0, phase: `loading:${count}`};
           progress(current).catch(() => {});
         }, signal, job.kind);
@@ -531,14 +534,30 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
         return snapshot;
       };
       try {
-        const lamp = isBaked ? null : await readHouse();
+        const lamp = isBaked || isCooked ? null : await readHouse();
         await report(current);
         // Heartbeats cover kit/model/atlas loading too, not just the GPU loop.
         timer = setInterval(() => {
           // A stalled main thread is not a failed heartbeat: try sending first.
           progress(current).catch(() => {}); // Terminal replies already abort in progress().
         }, 2000);
-        if (isBaked && !signal.aborted) {
+        if (isCooked && !signal.aborted) {
+          cookedResult = await runCookedJob({api, report, signal, beginCommit, release, sleep, now,
+            prepare: async () => {
+              const house = await readHouse();
+              const snapshot = await mountHouse(house);
+              return {view: mounted.view, house, prepareLive: async () => {
+                const {mountLive} = await import('./live/live.js');
+                const live = await mountLive(mounted.view, {api:snapshot, layout:house.live, liveUpdates:false});
+                if (!live) throw new Error('Could not prepare the published house lamps.');
+              }, check: settled => {
+                mounted.check?.();
+                if (settled && mounted.message?.()) throw new Error('Could not load every model for the cooked house. ' + mounted.message());
+              }};
+            }});
+          uploaded = !!cookedResult.cookedKey;
+          ok = !signal.aborted;
+        } else if (isBaked && !signal.aborted) {
           if (!bridge) throw new Error('Run install.ps1 again on the bake PC.');
           bakedKey = await runBakedJob({bridge, job, resumed, report, signal, beginCommit, release, sleep, now,
             saveMessage: message => {
@@ -602,7 +621,7 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
       for (;;) {
         try {
           const result = await json(api, path + '/finish', { runner, ok, baked: bakedIds?.length, baked_ids: bakedIds,
-            ...(bakedKey ? {bakedKey} : {}),
+            ...(bakedKey ? {bakedKey} : {}), ...cookedResult,
             ...(error ? {error} : {}), ...(mismatch ? {mismatch} : {}), ...(message ? {message} : {}) });
           if (result.state === 'done' && result.baked !== 0 && result.message) {
             lastMessage = result.message;
@@ -728,11 +747,14 @@ export async function bootRunner() {
           ...(site.furniture || []), ...(site.planting || [])];
         const bakeFullLods = new Set(pieces.filter(piece => piece.object_kind === 'lamp')
           .map(piece => (piece.asset || kit.furniture?.[piece.kind] || '').replace(/^polyhaven:/, '')));
-        const baked = kind === 'baked';
-        const view = await mountTwin(host, { plan, kit: {...kit, ...(!baked && {bakeOnly: true, bakeFullLods}),
+        const baked = kind === 'baked', cooked = kind === 'cooked';
+        host.style.width = cooked ? '1280px' : '640px';
+        host.style.height = cooked ? '720px' : '480px';
+        const view = await mountTwin(host, { plan, kit: {...kit, ...(!baked && !cooked && {bakeOnly: true, bakeFullLods}),
           bakeSignal: downloads.signal, bakeModels: downloads}, round: house.round, site: house.site, stage: house.stage,
-          tier: baked ? 'low' : 'max', bakedSource: baked,
-          liveUpdates: false, requiredPlants: signal, bake: { mount: (v, r) => { root = r; rootVersion++; } } });
+          tier: cooked ? 'baked' : baked ? 'low' : 'max', bakedSource: baked,
+          ...(cooked && {lighting:house.lighting, viewer:true, viewerTier:'baked', bakedRecovery:false}),
+          liveUpdates: false, requiredPlants: signal, bake: cooked ? true : { mount: (v, r) => { root = r; rootVersion++; } } });
         view.lighting = house.lighting;
         return {view, root: () => root, check: downloads.check, message: downloads.message, dispose() {
           downloads.dispose(); models = null; view.dispose(); root = null;

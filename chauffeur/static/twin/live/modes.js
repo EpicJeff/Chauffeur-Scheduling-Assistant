@@ -454,7 +454,7 @@ export function mountModes(view, live) {
     const updateLamps = lampInputs === null || lampInputs !== lastLampInputs || placement !== lastLampPlacement;
     const resolved = new Map((updateLamps ? resolveEmitters(layout, stale ? {} : states, view.plan, {looks: live.looks?.() || {}, placement}) : []).map(e => [e.fixture_id, e]));
     for (const flame of flames) flame.visible = !stale && states[flame.material.userData.objectLight.entity]?.state === 'on';
-    for (const mesh of smoke) mesh.visible = renderTier !== 'low' && !stale && states[mesh.userData.entity]?.state === 'on';
+    for (const mesh of smoke) mesh.visible = (view.renderTier ?? view.tier) !== 'low' && !stale && states[mesh.userData.entity]?.state === 'on';
     for (const material of emberMaterials) {
       const data = material.userData.fireEmbers;
       data.entities.forEach((entity,i) => { data.levels.value[i] = !stale && states[entity]?.state === 'on' ? 1 : 0; });
@@ -521,8 +521,8 @@ export function mountModes(view, live) {
   const fireLights = [], fireTints = new Map();
   const fireId = lamp => lamp.emitter?.fire_effect || lamp.objectSource?.id
     || lamp.emitter?.device_id?.replace(/^object:/,'');
-  const lampShown = lamp => (enabled.has('lights') || panelLamp?.lamp === lamp) && lamp.intensity > 0 &&
-    view.groups.levels[`${lamp.marker.building}:${lamp.marker.level}`]?.visible !== false;
+  const lampPlaced = lamp => view.groups.levels[`${lamp.marker.building}:${lamp.marker.level}`]?.visible !== false;
+  const lampShown = lamp => (enabled.has('lights') || panelLamp?.lamp === lamp) && lamp.intensity > 0 && lampPlaced(lamp);
   const fireFactor = (lamp, seconds) => {
     const time = lamp.fireEffect?.group?.children?.[0]?.material?.uniforms?.time?.value ?? seconds;
     return fireFlicker(time, lamp.firePhase);
@@ -541,7 +541,7 @@ export function mountModes(view, live) {
     }
     lastBakedRevision = bakedRevision;
     lastBakedVisibility = visibility;
-    baked.lamps(bakedLamps, lampShown);
+    baked.lamps(bakedLamps, lampShown, {placed: lampPlaced, gain});
   }
   function flickerFires(seconds) {
     // Low retains the resolved steady light and baked tint from selection.

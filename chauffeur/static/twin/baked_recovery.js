@@ -12,7 +12,7 @@ export function createBakedRecovery({enabled, standalone = false, choice, locati
   const url = new URL(location?.href || 'about:blank');
   let record = {};
   if (enabled) { try { record = JSON.parse(storage()?.getItem(KEY) || '{}') || {}; } catch {} }
-  const freshTest = enabled && url.searchParams.get('paneltest') === '1' && choice === 'baked';
+  const freshTest = enabled && url.searchParams.get('paneltest') === '1' && (choice === 'baked' || choice === 'cooked');
   if (freshTest) { clearBakedCrash(storage); record = {}; url.searchParams.delete('twincrash'); url.searchParams.delete('panelcrash'); }
   let crashed = enabled && !freshTest && (!!record.crashed || url.searchParams.has('twincrash'));
   let retries = Math.max(Number(record.retries) || 0, Number(url.searchParams.get('twincrash')) || 0);

@@ -288,7 +288,7 @@ function plantSurfaceUniform(texture) {
   if (!plantSurfaceUniforms.has(texture)) plantSurfaceUniforms.set(texture, {value:texture});
   return plantSurfaceUniforms.get(texture);
 }
-const lawnPatch=blades=>shader=>{
+export const lawnPatch=blades=>shader=>{
   shader.vertexShader='varying vec2 vSeasonWorld;\n'+shader.vertexShader;
   // Root coordinates for blades keep every clump on the same patch as its
   // supporting lawn and the grass in paver joints, in metres on every tier.

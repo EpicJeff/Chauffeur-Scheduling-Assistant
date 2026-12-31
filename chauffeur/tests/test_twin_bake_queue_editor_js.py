@@ -313,6 +313,81 @@ await regression('witnessed outcomes last until a press or a different round',as
    assert.equal(q.result(),null);assert.ok(notifications>before);
  } finally {off();q.dispose();}
 });
+await regression('cooked results follow the published house while the draft advances',async()=>{
+ for(const state of ['done','cancelled','failed']){
+  const job={id:'cook-'+state,kind:'cooked',round:1,created:1,state:'queued'};
+  let value={runner:{connected:true},active:null,cook_job:job,recent:[]};
+  globalThis.fetch=async()=>Response.json(value);
+  const q=createBakeQueue();try{
+   q.setRound(99);await q.ready();
+   assert.equal(q.cookJob().id,job.id);
+   value={...value,cook_job:null,recent:[{...job,state,error:state==='failed'?'test error':null}]};
+   await poll();
+   assert.equal(q.result().text,state==='done'?'Cooked house ready.':state==='cancelled'?'Cooked house cancelled.':'Cooked house failed: test error');
+  }finally{q.dispose();}
+ }
+});
+await regression('cancelling cook_job updates cookJob immediately and failed cancel formats as cooked',async()=>{
+ const cook={id:'cook-1',kind:'cooked',round:1,state:'queued',waiting_for:'light-1'};
+ const light={id:'light-1',kind:'baked',round:1,state:'queued',for_cook:'cook-1'};
+ let failCancel=true;
+ globalThis.fetch=async(url,init={})=>{
+  if(init.method!=='POST')return Response.json({runner:{connected:true,baker:'ready'},active:light,cook_job:cook,lighting_job:null,recent:[]});
+  if(failCancel)return Response.json({detail:'Server busy'},{status:503});
+  return Response.json({...cook,state:'cancelled'});
+ };
+ const q=createBakeQueue();
+ try{
+  await q.ready();
+  assert.equal(q.cookJob().id,'cook-1');
+  await assert.rejects(q.cancel('cook-1'),/Server busy/);
+  assert.equal(q.result().text,'Cooked house failed: Server busy');
+  assert.equal(q.result().kind,'cooked');
+  failCancel=false;
+  await q.cancel('cook-1');
+  assert.equal(q.cookJob(),null,'cookJob cleared immediately without waiting for next poll');
+  assert.equal(q.result().text,'Cooked house cancelled.');
+ }finally{q.dispose();}
+});
+await regression('a cancelled cook says so while its own light job is still running',async()=>{
+ const cook={id:'cook-r',kind:'cooked',round:1,state:'queued',created:1,waiting_for:'light-r'};
+ const light={id:'light-r',kind:'baked',round:1,state:'running',created:2,for_cook:'cook-r'};
+ globalThis.fetch=async(url,init={})=>init.method==='POST' ? Response.json({...cook,state:'cancelled'})
+  : Response.json({runner:{connected:true,baker:'ready'},active:light,cook_job:cook,lighting_job:null,recent:[]});
+ const q=createBakeQueue();
+ try{await q.ready();await q.cancel('cook-r');assert.equal(q.result().text,'Cooked house cancelled.');}finally{q.dispose();}
+});
+await regression('waiting cook, unclaimed light job, and person lamp bake show in both strips and both can cancel',async()=>{
+ const cook={id:'cook-w',kind:'cooked',round:1,state:'queued',waiting_for:'light-w',progress:{phase:'cooked:light',done:0,total:0}};
+ const light={id:'light-w',kind:'baked',round:1,state:'queued',for_cook:'cook-w',progress:{phase:'queued',done:0,total:0}};
+ const lamp={id:'lamp-p',kind:'lightmap',round:2,state:'queued',publish:false,progress:{phase:'queued',done:0,total:0}};
+ const cancelled=[];
+ globalThis.fetch=async(url,init={})=>{
+  if(init.method==='POST'){
+   const id=String(url).split('/').at(-2);cancelled.push(id);
+   if(id==='cook-w')return Response.json({...cook,state:'cancelled'});
+   if(id==='lamp-p')return Response.json({...lamp,state:'cancelled'});
+  }
+  return Response.json({runner:{connected:true,baker:'ready'},active:light,cook_job:cook,lighting_job:lamp,cooked:{cooked:null,current:false},recent:[]});
+ };
+ const q=createBakeQueue(), host=document.createElement('div');
+ const chip=createStatusChip(host,{queue:q,getSnapshot:()=>({current_round:2,published:{round:1,matches:false}}),getRuntime:()=>({state:()=>({})}),refresh:async()=>{}});
+ try{
+  await q.ready();
+  assert.equal(q.cookJob().id,'cook-w');
+  assert.equal(q.cookLight().id,'light-w');
+  assert.equal(q.lightingJob().id,'lamp-p');
+  const pubCancel=host.querySelectorAll('button').find(b=>b.textContent==='Cancel');
+  assert.equal(pubCancel.hidden,false);assert.equal(pubCancel.disabled,false);
+  pubCancel.click();await flush();
+  assert.deepEqual(cancelled,['cook-w']);
+  assert.equal(q.cookJob(),null);
+  assert.equal(q.lightingJob().id,'lamp-p','cancelling cook keeps person lamp bake visible');
+  await q.cancel('lamp-p');
+  assert.deepEqual(cancelled,['cook-w','lamp-p']);
+  assert.equal(q.lightingJob(),null);
+ }finally{chip.dispose();q.dispose();}
+});
 process.exit(failures?1:0);
 """
 
@@ -442,7 +517,31 @@ await check('offline_queue_strip_and_tab_progress', async () => {
    assert.match(output.textContent,/Baking lights 0 of 4/);
    result={state:'cancelled',text:'Bake cancelled',round:1};listener({});
    assert.match(desk.host.textContent,/Bake cancelled/);
+   // Cooked finish result does not duplicate into the lighting strip remoteNote.
+   result={state:'done',kind:'cooked',text:'Cooked house ready.',round:1};listener({});
+   assert.doesNotMatch(desk.host.textContent,/Cooked house ready\./);
   desk.controller.cancel();release();await baking;
+ }finally{desk.controller.stop();}
+});
+await check('lighting_strip_shows_and_cancels_person_lamp_bake_while_cook_light_is_active', async () => {
+ const light={id:'light-w',kind:'baked',round:1,state:'queued',for_cook:'cook-w',progress:{phase:'queued',done:0,total:0}};
+ const lamp={id:'lamp-p',kind:'lightmap',round:1,state:'queued',publish:false,progress:{phase:'queued',done:0,total:0}};
+ let lightingJob=lamp, listener, cancelled=[];
+ const background={connected:()=>true,active:()=>light,lightingJob:()=>lightingJob,round:()=>1,
+   result:()=>null,finishedLightReason:()=>'',bakeFinishedLight:async()=>{},
+   subscribe:fn=>{listener=fn;return()=>{};},onFinished:()=>()=>{},
+   cancel:async id=>{cancelled.push(id);lightingJob=null;listener({});},bake:async()=>{}};
+ const desk=await context('high',null,null,{mode:'manual',display:false,poll:0,host:new Node('div'),runtime:{background}});
+ try{
+  await until(()=>desk.controller.state().stale.length===4,'editor ready');
+  const output=desk.host.querySelectorAll('output')[0];
+  const cancel=desk.host.querySelectorAll('button').find(b=>b.textContent==='Cancel');
+  assert.equal(output.textContent,'Queued on the PC');
+  assert.equal(cancel.hidden,false);assert.equal(cancel.disabled,false);
+  cancel.dispatchEvent(new Event('click'));
+  await until(()=>cancelled.length===1,'cancel dispatched');
+  assert.deepEqual(cancelled,['lamp-p']);
+  assert.equal(cancel.hidden,true);
  }finally{desk.controller.stop();}
 });
 await check('finished_light_works_from_any_quality', async () => {

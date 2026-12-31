@@ -150,11 +150,12 @@ export function keepLive(view, { api = (path, options) => fetch(base() + path, o
   };
 }
 
-export async function mountLive(view, { api = (path, options) => fetch(base() + path, options), layout = null } = {}) {
+export async function mountLive(view, { api = (path, options) => fetch(base() + path, options), layout = null, liveUpdates = true } = {}) {
   const events = new AbortController(), requests = new AbortController();
   layout ||= await readLayout(api, requests.signal);
   if (!view.ready) return null;
-  if (!layout?.available) {
+  if (!liveUpdates) layout = {markers:[], rooms:[], devices:[], ...layout, can_edit_house:false};
+  if (!layout?.available && liveUpdates) {
     const hasFire = allEffectFixtures(view.plan).some(f => f.type === 'fire' && !f.orphaned)
       || !!view.effects?.fixtures?.some(r => r.fixture?.type === 'fire' && !r.fixture?.orphaned);
     if (!hasFire && !hasMowing(view.plan) && !hasCleaners(view.plan)) return null;
@@ -675,6 +676,9 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
   // Serialize polls: a pre-control response can never replace the fresh one. A poll that
   // failed never blocks the next.
   function refresh(fresh = false) {
+    // A frozen viewer uses the provided layout, with the usual offline lamp
+    // defaults. It must not poll Home Assistant or open a state stream.
+    if (!liveUpdates) { modes?.update(); return Promise.resolve(); }
     polling = polling.catch(report).then(() => poll(fresh));
     return polling;
   }
@@ -726,7 +730,7 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
     waterStreamKey = key; stream?.close(); stream = null; subscribeStates();
   };
   function subscribeStates() {
-    if (!subscribed || stopped || stream || typeof EventSource !== 'function') return;
+    if (!liveUpdates || !subscribed || stopped || stream || typeof EventSource !== 'function') return;
     const entities = new Set([...Object.keys(states), ...(live.glanceEntities || []), ...energyEntities(), ...robotEntities(), ...waterEntities(), ...rows.map(row => row.entity_id), ...devices.flatMap(row => row.entities || [row.entity_id]),
       ...Object.keys(layout.light_fixtures || {}), ...(layout.rooms || []).flatMap(room => room.lights || [])].filter(Boolean));
     if (!entities.size) return;
@@ -950,7 +954,8 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
     if (view.live === live) view.live = null;
     return null;
   }
-  void readLooks();
+  if (liveUpdates) void readLooks();
+  else await readLooks();
   await refresh();
   if (!stopped && view.bakedLighting) {
     lightingReady = true;
@@ -967,6 +972,6 @@ export async function mountLive(view, { api = (path, options) => fetch(base() + 
       try { await refresh(); } catch (error) { report(error); } finally { if (!stopped) schedule(); }
     }, 10000);
   };
-  if (!stopped) schedule();
+  if (!stopped && liveUpdates) schedule();
   return live;
 }

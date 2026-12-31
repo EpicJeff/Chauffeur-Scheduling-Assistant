@@ -14,11 +14,13 @@ from services import twin_store
 MAX_BYTES = 64 * 1024
 STAGES = ('rest', 'orbit', 'orbit-half', 'empty', 'no-models', 'no-plants',
           'room', 'room-look', 'room-walk', 'lamp', 'home-update', 'rest-again')
+COOKED_STAGES = ('rest', 'orbit', 'orbit-half', 'no-plants', 'no-models', 'no-reflections',
+                 'no-textures', 'empty', 'room', 'room-look', 'lamp', 'rest-again')
 STATES = ('waiting', 'running', 'finished', 'failed', 'context-lost', 'stopped')
 LIGHTING = ('ready', 'partial', 'baked', 'missing', 'failed', 'offline', 'low', 'off',
             'off (Unlit)', 'loading', 'waiting for plants', 'waiting for sign-in', 'waiting for the yard')
 NUMBERS = {'frames', 'median_ms', 'mean_ms', 'worst_ms', 'script_ms', 'draws', 'triangles',
-           'width', 'height', 'gpu_ms', 'gpu_samples', 'warmup_ms', 'measure_ms', 'elapsed_ms', 'blocked_ms', 'mixed_hidden_triangles', 'mixed_kept_triangles', 'room_content', 'updates', 'update_ms', 'update_worst_ms', 'live_updates', 'live_update_ms'}
+           'width', 'height', 'gpu_ms', 'gpu_samples', 'warmup_ms', 'measure_ms', 'elapsed_ms', 'blocked_ms', 'mixed_hidden_triangles', 'mixed_kept_triangles', 'room_content', 'updates', 'update_ms', 'update_worst_ms', 'live_updates', 'live_update_ms', 'first_change_ms', 'settled_light_ms'}
 WORK = {'reflections': {'steps', 'captures', 'swaps'},
         'sum': {'steps', 'tilesRebuilt', 'batches', 'restarts'},
         'sun': {'redraws', 'directCalls', 'directDraws', 'shadowDraws', 'shadowTriangles', 'shadowPasses'}}
@@ -172,10 +174,24 @@ def _resources(row):
                 for value in values.values():
                     _number(value)
 
+def _cooked(value):
+    fields = {'key', 'files', 'bytes', 'fetch_ms', 'sum_ms', 'upload_ms', 'compile_ms',
+              'longest_stall_ms', 'longest_stall_in', 'programs', 'geometries', 'textures',
+              'texture_bytes', 'buffer_bytes'}
+    _block_fields(value, fields)
+    if not isinstance(value['key'], str) or not re.fullmatch(r'[a-f0-9]{12}', value['key']):
+        raise ValueError('Invalid cook key prefix.')
+    if value['longest_stall_in'] not in ('', 'fetch', 'rebuild', 'reflection upload', 'sum',
+                                       'compile', 'upload', 'draw', 'texture upload', 'buffer upload', 'first draw'):
+        raise ValueError('Invalid cook stall phase.')
+    for key in fields - {'key', 'longest_stall_in'}:
+        _block_number(value[key])
+
+
 def validate(body):
     _fields(body, {'id', 'tier', 'gpu', 'state', 'stage', 'start_reason', 'load_ms',
                    'lighting_state', 'lighting_details', 'stages', 'loading', 'failure_code',
-                   'neighbourhood_enabled', 'neighbourhood_showing', 'street_settled', 'plant_cards', 'blocks', 'frozen_ms'})
+                   'neighbourhood_enabled', 'neighbourhood_showing', 'street_settled', 'plant_cards', 'blocks', 'frozen_ms', 'cooked'})
     if 'blocks' in body:
         _blocks(body['blocks'])
     if 'frozen_ms' in body:
@@ -187,9 +203,14 @@ def validate(body):
             raise ValueError('Invalid neighbourhood flag.')
     if not isinstance(body.get('id'), str) or not re.fullmatch(r'[a-f0-9]{32}', body['id']):
         raise ValueError('Invalid panel test id.')
-    if body.get('tier') not in ('baked', 'low', 'medium', 'high', 'max') or body.get('state') not in STATES:
+    if body.get('tier') not in ('baked', 'cooked', 'low', 'medium', 'high', 'max') or body.get('state') not in STATES:
         raise ValueError('Invalid panel test state or tier.')
-    if body.get('stage') is not None and body['stage'] not in STAGES:
+    stages_allowed = COOKED_STAGES if body['tier'] == 'cooked' else STAGES
+    if 'cooked' in body:
+        if body['tier'] != 'cooked':
+            raise ValueError('Cooked measurements require the cooked tier.')
+        _cooked(body['cooked'])
+    if body.get('stage') is not None and body['stage'] not in stages_allowed:
         raise ValueError('Unknown panel test stage.')
     if body.get('start_reason') not in (None, 'settled', 'timeout'):
         raise ValueError('Invalid start reason.')
@@ -197,7 +218,7 @@ def validate(body):
         raise ValueError('Invalid lighting state.')
     if 'lighting_details' in body:
         _lighting_details(body['lighting_details'])
-    if body.get('failure_code') not in (None, 'stage-error', 'context-lost', 'stopped', 'baked-not-shown'):
+    if body.get('failure_code') not in (None, 'stage-error', 'context-lost', 'stopped', 'baked-not-shown', 'cooked-not-shown'):
         raise ValueError('Invalid failure code.')
     gpu = body.get('gpu')
     if gpu is not None and (not _utf8(gpu) or len(gpu) > 512 or any(ord(c) < 32 or ord(c) == 127 for c in gpu)):
@@ -214,7 +235,7 @@ def validate(body):
             raise ValueError('Invalid stage lighting state.')
         if 'lighting_details' in row:
             _lighting_details(row['lighting_details'])
-        if row.get('stage') not in STAGES or row['stage'] in seen:
+        if row.get('stage') not in stages_allowed or row['stage'] in seen:
             raise ValueError('Unknown or duplicate stage.')
         seen.add(row['stage'])
         if row.get('state') not in ('started', 'completed', 'skipped', 'failed', 'context-lost', 'stopped'):

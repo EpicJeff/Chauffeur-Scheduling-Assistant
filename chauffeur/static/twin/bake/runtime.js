@@ -471,7 +471,9 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
           }
           remoteCancel = document.createElement('button'); remoteCancel.type = 'button'; remoteCancel.textContent = 'Cancel';
           remoteCancel.addEventListener('click', async () => {
-            const job = background.active(); if (!job) return;
+            const activeJob = background.active();
+            const job = background.lightingJob ? background.lightingJob() : (activeJob?.kind === 'cooked' || activeJob?.for_cook ? null : activeJob);
+            if (!job) return;
             try { await background.cancel(job.id); } catch { /* The queue has reported the failed cancel. */ }
           });
           remoteNote = document.createElement('span'); fallbackNote = document.createElement('span');
@@ -544,7 +546,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
     if (button) button.disabled = !allowed || !(atlas || inspectOnly && manifestRead) || running || authPaused || !!blockReason;
     if (resumeButton) { resumeButton.hidden = !(failure && (failureSource === 'bake' || authPaused)) && !resumePending || layerOverflow; resumeButton.disabled = running || !!blockReason; }
     if (mode === 'manual' && background && remoteCancel) {
-      const job = background.active();
+      const activeJob = background.active();
+      const job = background.lightingJob ? background.lightingJob() : (activeJob?.kind === 'cooked' || activeJob?.for_cook ? null : activeJob);
       drawnRound = background.round();
       if (job && !running) {
         status.textContent = job.cancel_requested ? cancelStatus(job)
@@ -558,7 +561,8 @@ export function mountBake(view, root, { host, mode = 'manual', parent = false, d
       remoteCancel.hidden = !job; remoteCancel.disabled = !!job?.cancel_requested;
       const result = background.result?.();
       remoteNote.textContent = job && job.round !== drawnRound
-        ? 'Edit made: the PC bake will be replaced on the next Bake' : result?.round === drawnRound ? result?.text || '' : '';
+        ? 'Edit made: the PC bake will be replaced on the next Bake'
+        : result?.kind !== 'cooked' && result?.round === drawnRound ? result?.text || '' : '';
       remoteNote.hidden = !remoteNote.textContent;
       fallbackNote.hidden = background.known?.() === false || background.connected() || !!job || !allowed || !!blockReason
         || !(stale.length || staleGrids.length || inspectOnly && lights.length && editorManifest?.complete !== true);

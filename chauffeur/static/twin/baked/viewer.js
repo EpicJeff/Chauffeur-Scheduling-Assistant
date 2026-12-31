@@ -1,4 +1,4 @@
-import {Vector3} from '../../vendor/three-r187/three.module.js';
+import {Color, SRGBColorSpace, Vector3} from '../../vendor/three-r187/three.module.js';
 import {CANDELA, FT} from '../twin_light_math.js';
 import {roomAt} from '../twin_floors.js';
 import {buildingGround} from '../twin_ground.js';
@@ -7,7 +7,7 @@ import {authoredBakeGeometry, lightingMaterialSource} from '../bake/source.js';
 import {drawnBakedReceivers} from './layout.js';
 import {fixtureRotation, linePieces} from '../live/fixture_geometry.js';
 import {bakeEmitterCounts, lampBakeId, pickBakeTint, sharedLightMembers} from '../bake/lamp_tints.js';
-import {tintSum} from '../bake/lightmap_material.js';
+import {lampValues} from './lamp_values.js';
 import {validateBaked} from './format.js';
 import {loadBakedAtlas, releaseBakedAtlas} from './stored_layout.js';
 import {loadPoints} from './point_worker.js';
@@ -86,14 +86,14 @@ function bulbs(lamp, manifest, lampId) {
     return [{id, position, kind: 'point', normal, radius: .1, walls: wallsFor(manifest, lampId, position)}];
 }
 
-export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVisibility, withPieces,
+export function createBakedViewer({renderer, scene, camera, sky, cookSky, uncut, pieceVisibility, withPieces,
     api, base, status, wake, restoreContext, showBaked = () => true, canRebind = () => true,
     onPresentation = () => {}, onLowFallback = () => {}, onLightPresentation = () => {},
     events = globalThis.window, visibility = globalThis.document, modules = {}}) {
     const use = {...defaults, glowItems, ...modules};
     const placeLimit = reflectionPlaceLimit(new URLSearchParams(globalThis.window?.location?.search || ''), renderer?.getContext?.());
     const lifetime = new AbortController();
-    let current, active, target, skyState, liveLamps = [], eveningLamps = [], shown = () => false;
+    let current, active, target, skyState, liveLamps = [], eveningLamps = [], shown = () => false, bulbLook = {};
     let panelLamp = null;
     let topologyDirty = false, lowFallback = false, replacementTurn = true;
     let lost = false, resumeLoad, lastStatus, fallbackReason, presentation = 0, displayed = false, retryTimer, retryAttempts = 0;
@@ -102,6 +102,49 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     let lightCoverAt, lightCoverChangedAt;
     let rebindAt = 0, rebindAttempts = 0, lastCoverage;
     let retainedInputs;
+    let lightHold = null;
+
+    function endLightHold(apply = false) {
+        const held = lightHold;
+        lightHold = null;
+        if (apply && held) for (const call of held.values()) call();
+    }
+
+    function holdLight() {
+        if (lifetime.signal.aborted || lost) throw new Error('Baked viewer is unavailable.');
+        if (lightHold) throw new Error('Baked light is already held.');
+        const held = lightHold = new Map();
+        return () => { if (lightHold === held) endLightHold(true); };
+    }
+
+    function deferLight(key, call) {
+        if (!lightHold) return false;
+        // Keep the last call of each kind, in the order those calls arrived.
+        lightHold.delete(key);
+        lightHold.set(key, call);
+        return true;
+    }
+
+    function light(next) {
+        if (deferLight('light', () => light(next))) return;
+        skyState = next;
+        if (active?.presented && skyJump(active.skyState, next)) coverLight(true);
+        if (lightCoverAt !== undefined) lightCoverChangedAt = performance.now();
+    }
+
+    function evening(lamps) {
+        if (deferLight('evening', () => evening(lamps))) return;
+        eveningLamps = lamps;
+        applyLamps(active);
+        if (current !== active) applyLamps(current);
+    }
+
+    function lamps(list, visible, look = {}) {
+        if (deferLight('lamps', () => lamps(list, visible, look))) return;
+        liveLamps = list; shown = visible; bulbLook = look;
+        applyLamps(active);
+        if (current !== active) applyLamps(current);
+    }
 
     function release(old) {
         if (!old) return;
@@ -420,6 +463,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         if (!job.frameReady || !skyState || job.skyState === skyState) return;
         job.skyState = skyState;
         const look = use.daylightLook(skyState);
+        job.cookLook = look;
         job.frame.setLight(look);
         for (const frame of job.added) frame.setLight(look);
         look.apply(job.sum, job.day);
@@ -473,17 +517,29 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         if (job.lampSetDirty || job.lampList !== liveLamps) {
             job.lampSetDirty = false;
             job.lampList = liveLamps;
-            job.glow.setLamps([...liveLamps.flatMap(lamp => bulbs(lamp, job.manifest, job.memberLayers.get(lampBakeId(lamp)))),
-                ...use.glowItems(job.manifest)]);
+            const items = [...liveLamps.flatMap(lamp => bulbs(lamp, job.manifest, job.memberLayers.get(lampBakeId(lamp)))),
+                ...use.glowItems(job.manifest)];
+            job.glow.setLamps(items);
+            // Read-only cook ledger: leave the exact live call and its inputs alone.
+            const plain = value => value?.toArray ? value.toArray() : Array.isArray(value) ? value.map(plain)
+                : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k,v]) => [k,plain(v)])) : value;
+            job.cookGlowItems = plain(items);
             job.counts = bakeEmitterCounts(liveLamps);
         }
         const levels = new Map();
+        job.cookBulbs = [];
+        job.cookFixtures = {};
         job.missingLamps.clear();
         for (const lamp of liveLamps) {
             const id = lampBakeId(lamp);
             if (!id) continue;
             const visible = shown(lamp);
             job.glow.update(lamp.key, lamp.rgb, visible ? lamp.intensity : 0);
+            const rgb = lamp.rgb?.isColor ? lamp.rgb.toArray() : [...(lamp.rgb ?? [255,241,201])];
+            const level = visible ? lamp.intensity : 0, on = level > 0;
+            job.cookBulbs.push({key:lamp.key, layer:job.memberLayers.get(id) ?? null, on, rgb, level,
+                onRgb:on ? [...rgb] : [255,241,201], onLevel:on ? level : 1});
+            job.cookFixtures[lamp.key] = [lamp.emitter?.fixture_id, lamp.emitter?.model_fixture_id].filter(Boolean);
             pickBakeTint(levels, id, lamp, visible, job.counts);
             const name = lamp.marker.name || lamp.marker.label || lamp.marker.entity_id || id;
             job.lampNames.set(id, name);
@@ -515,9 +571,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         let changed = false;
         for (const [id, members] of job.layers) {
             const tints = members.map(member => levels.get(member)).filter(tint => tint?.intensity > 0);
-            const rgb = tintSum(tints).toArray();
-            const glowLevel = job.failedLamps.has(job.lampFiles.get(id)) ? 0 : Math.max(0, ...rgb);
-            const glowRGB = glowLevel ? rgb.map(value => value / glowLevel) : zero;
+            const {rgb, glow: {rgb: glowRGB, level: glowLevel}} = lampValues(tints, job.failedLamps.has(job.lampFiles.get(id)));
             job.glow.update(id, glowRGB, glowLevel);
             if (!sameValues(job.lampColors.get(id), rgb)) {
                 job.lampColors.set(id, rgb);
@@ -975,6 +1029,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             setLowFallback(false);
             writeStatus(bakedStatus.loading);
         } else releaseAll();
+        endLightHold(true); // The newest lamps and sky are what comes back.
     }, options);
     renderer.domElement.addEventListener('webglcontextrestored', () => {
         lost = false;
@@ -989,22 +1044,47 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
 
     return {
         rebuild, step, modelsChanged, viewChanged,
+        cookSource() {
+            const job = active;
+            if (!job?.drawBaked || lightCoverAt !== undefined || job.sumWork || job.dayWork || job.modelsDirty || job.loadingModels
+                || !job.day.ready || !job.day.settled || !job.sum.settled || job.reflectionWork || !job.reflections.settled) return null;
+            const frames = [job.frame, ...job.added], snapshots = frames.map(frame => frame.cookSource());
+            if (snapshots.some(frame => !frame)) return null;
+            const round = job.manifest.round ?? target?.round ?? 0;
+            const lightState = job.skyState, presentationAtCook = presentation;
+            const frame = snapshots[0];
+            return {frame, frames: snapshots, baked: job.manifest.key, round,
+                manifest: job.manifest, sum: job.sum, day: job.day, reflections: job.reflections,
+                look: job.cookLook,
+                lamps: [...job.layers].map(([id, members]) => {
+                    const rgb = [...(job.lampColors.get(id) ?? zero)];
+                    const on = rgb.some(value => value > 0);
+                    const value = lampValues([], job.failedLamps.has(job.lampFiles.get(id)), rgb);
+                    return {id, members: [...members], name: members.map(member => job.lampNames.get(member) ?? member).join(', '),
+                        on, rgb, onRgb: on ? [...rgb] : lampValues(members.map(() => ({rgb:[255,241,201], intensity:1}))).rgb, glow:value.glow};
+                }),
+                time: null,
+                glow: job.glow, glowState: structuredClone({items:job.cookGlowItems ?? [], bulbs:job.cookBulbs ?? []}),
+                // Which fixtures a bulb lights: a lamp model can have its own id.
+                fixtures: structuredClone(job.cookFixtures ?? {}),
+                // The small glowing shapes of lamps, on or off. Asked again for each
+                // view: a lamp on a hidden floor has none. rgb is what an unlit one shows once on.
+                bulbShapes: () => liveLamps.filter(lamp => lamp.bulb && !lamp.objectSource?.fire && !lamp.emitter?.fire_pit).map(lamp => {
+                    const saved = job.cookBulbs?.find(bulb => bulb.key === lamp.key);
+                    const colour = new Color().setRGB(...(lamp.intensity > 0 ? lamp.rgb : [255,241,201]).map(v => v / 255), SRGBColorSpace)
+                        .multiplyScalar((bulbLook.gain ?? 1) * (lamp.glow && lamp.intensity > 0 ? lamp.intensity : 1));
+                    return {node:lamp.bulb, key:lamp.key, layer:saved?.layer ?? null, placed:bulbLook.placed?.(lamp) ?? true, rgb:colour.toArray()};
+                }),
+                sky: cookSky?.() ?? sky?.() ?? scene.background, lightState, scene, renderer,
+                beforeRender() { for (const frame of frames) frame.beforeRender(); },
+                current: () => active === job && job.drawBaked && lightCoverAt === undefined
+                    && job.skyState === lightState && presentation === presentationAtCook
+                    && frames.length === 1 + job.added.length
+                    && frames.every((frame, i) => frame === [job.frame, ...job.added][i]
+                        && frame.cookSource()?.identity === snapshots[i].identity && (snapshots[i].current?.() ?? true))};
+        },
         fail(error) { console.warn('Baked frame:', error); fallback(active ?? current, 'start'); },
-        light(next) {
-            skyState = next;
-            if (active?.presented && skyJump(active.skyState, next)) coverLight(true);
-            if (lightCoverAt !== undefined) lightCoverChangedAt = performance.now();
-        },
-        evening(lamps) {
-            eveningLamps = lamps;
-            applyLamps(active);
-            if (current !== active) applyLamps(current);
-        },
-        lamps(list, visible) {
-            liveLamps = list; shown = visible;
-            applyLamps(active);
-            if (current !== active) applyLamps(current);
-        },
+        holdLight, light, evening, lamps,
         beforeRender() {
             try {
             checkReceivers();
@@ -1064,8 +1144,9 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             return {state: 'loading', step: current?.frameReady ? 'first light' : 'layout',
                 tryingAgain: !!current?.root.userData?.pendingOpeningModels};
         },
-        clear() { target = null; clearTimeout(retryTimer); retryTimer = null; fallbackReason = null; releaseAll(); writeStatus(''); },
+        clear() { target = null; clearTimeout(retryTimer); retryTimer = null; fallbackReason = null; releaseAll(); endLightHold(true); writeStatus(''); },
         dispose() {
+            endLightHold();
             lifetime.abort();
             scene.removeEventListener?.(modelNotice, modelsChanged);
             target = null; clearTimeout(retryTimer); retryTimer = null;

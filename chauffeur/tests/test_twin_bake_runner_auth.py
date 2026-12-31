@@ -58,6 +58,13 @@ def test_runner_page_version_is_lazy_and_tracks_module_stats():
                 assert main._bake_runner_version() == first
             with patch.object(main, '_BAKE_RUNNER_VERSION', None):
                 assert main._bake_runner_version() != first
+            with patch.object(main, '_BAKE_RUNNER_VERSION', None):
+                before_cook = main._bake_runner_version()
+            cooked = static / 'twin' / 'cooked' / 'cook_job.js'
+            cooked.parent.mkdir()
+            cooked.write_text('new cooked module', encoding='utf-8')
+            with patch.object(main, '_BAKE_RUNNER_VERSION', None):
+                assert main._bake_runner_version() != before_cook
 
 
 def test_runner_page_version_tracks_sorted_object_schema():
@@ -210,6 +217,11 @@ def test_runner_scope_including_audit_and_page_query():
             ('GET', '/api/house/twin/kit/{kit_id}'),
             ('GET', '/api/house/twin/stage'),
             ('GET', '/api/house/twin/neighbourhood'),
+            ('GET', '/api/house/cooked'),
+            ('GET', '/api/house/cooked-status'),
+            ('GET', '/api/house/cooked/{key}/files/{id}'),
+            ('PUT', '/api/house/cooked/{key}'),
+            ('PUT', '/api/house/cooked/{key}/files/{id}'),
             ('GET', '/api/house/baked'),
             ('GET', '/api/house/baked/{key}'),
             ('PUT', '/api/house/baked/{key}'),
@@ -416,6 +428,8 @@ def test_launch_code_cookie_scope_and_identity_precedence():
         page = c.client.get('/house/twin/bake-runner', params={'runner_code': code})
         assert page.status_code == 200, page.text
         assert 'runner-status' in page.text and 'runner-scene' in page.text
+        # A cook mounts the lamp layer, which needs somewhere to put its buttons.
+        assert '<div id="twin-controls" hidden></div>' in page.text
         assert token not in page.text
         assert 'HttpOnly' in page.headers['set-cookie']
         assert 'Path=/' in page.headers['set-cookie']
@@ -774,6 +788,20 @@ def test_baked_queue_contract_through_runner_routes():
             result = c.client.post(f'{QUEUE}/jobs/{job["id"]}/finish', headers=headers,
                                    json={'runner': 'pc', 'ok': True, 'bakedKey': baked_key}).json()
         assert result['state'] == 'done' and result['bakedKey'] == baked_key
+        # Cooked begin-commit validates and stores cookedKey.
+        ts.publish(ts.current_id(), KEY)
+        cook = twin_bake_queue.request_cook()
+        assert c.client.post(f'{QUEUE}/claim', headers=headers,
+                             json={**current_runner('pc'), 'kinds': ['cooked']}).json()['job']['id'] == cook['id']
+        assert c.client.post(f'{QUEUE}/jobs/{cook["id"]}/begin-commit', headers=headers,
+                             json={'runner': 'pc'}).status_code == 400
+        assert c.client.post(f'{QUEUE}/jobs/{cook["id"]}/begin-commit', headers=headers,
+                             json={'runner': 'pc', 'cookedKey': 'bad'}).status_code == 400
+        cooked_key = 'c' * 32
+        ok = c.client.post(f'{QUEUE}/jobs/{cook["id"]}/begin-commit', headers=headers,
+                           json={'runner': 'pc', 'cookedKey': cooked_key})
+        assert ok.status_code == 200 and ok.json() == {'commit': True}
+        assert twin_bake_queue.get(cook['id'])['cooked_key'] == cooked_key
 
 
 def run():

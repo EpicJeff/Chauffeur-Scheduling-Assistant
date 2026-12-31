@@ -1,6 +1,19 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1270 (2026-12-30).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1271 (2026-12-31).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1271 (2026-12-31, node, Python and graphics tests; manager runs in Chrome on a copy of a real house: publish, cook, viewer and the full panel test; NOT device-verified): Publish cooks the house, and a screen can show only the cooked house.**
+
+A first test for the wall panel. Design `docs/design/2026-12-30-twin-cooked-house-test.md`, plan beside it.
+
+- **Publish cooks.** Publishing goes live as before and never waits for the cook or fails because of it. The bake PC then makes the finished light if it is missing or out of date, writes the published house to files, uploads them, and the server swaps to the new cook in one step. The previous cook stays up until then, and two are kept with their light. A newer publish replaces a running cook.
+- **In the editor:** progress and Cancel beside Publish, with the older or missing cooked house named. Publish is offered for that even with no edits waiting. With the PC off, publishing works and the cook waits.
+- **Cooked under quality** in the viewer loads only the cooked house: no house builder, plan, imported models or live data. It has three saved views (overview, main floor, kitchen), orbiting, and a list of lamps that change only the picture. It says when the published house is newer. It is only ever picked by hand; Automatic never picks it.
+- **What is saved** (`static/twin/cooked/`, `services/twin_cooked.py`, `services/twin_cooked_format.py`): Baked's finished batches, textures, sky, sun, reflections and lamp positions, drawn with Baked's own shaders. Files are named by their SHA-256 and checked on upload and on load.
+- **Panel test on Cooked:** `house/twin?tier=cooked&paneltest=1`, twelve steps, including without plants, furniture, reflections or textures, and the time from a lamp switch to finished light. No cooked house, a damaged one or an unsupported screen is saved as a failed run.
+- **Measured on the dev PC:** about 76 MB in 13 files, 272 draws, 1.66M triangles, 76 programs, loaded in about 14 s on a quiet PC, longest freeze about 0.2 s in the panel test run. A cook takes about four minutes from Publish when the light is current. The wall panel is not measured.
+- **Limits.** One fixed time (16:00 on the day of the cook), one weather, lamps off as cooked. No moving sun, weather, doors, robots, flames, taps or modes. Glass shades, shower glass, windows and reflections keep the light they were cooked with when a lamp is switched. Solar panels are a little bluer than on Baked.
+- **Tests:** `test_twin_cooked_*.py`, `test_twin_publish.py`, `test_twin_bake_queue.py`, `test_twin_bake_runner_auth.py`, `test_twin_bake_runner_page_js.py`, `test_twin_panel_test_js.py`, `test_twin_panel_tests_api.py`, `test_twin_bake_queue_editor_js.py`, `test_twin_publish_chip_js.py`, `test_twin_baked_recovery_js.py`.
 
 **v2.499.1270 (2026-12-30, node and Python tests; manager look in Chrome on an invented street; NOT device-verified): the colours and materials of each house on the street.**
 

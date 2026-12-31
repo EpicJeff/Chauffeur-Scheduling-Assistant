@@ -55,6 +55,21 @@ const ed=await mount({viewer:true,tier:'low',bake:false},'editor-shell');assert.
 const oldContext=Element.prototype.getContext, oldTimer=globalThis.setTimeout, delays=[];
 Element.prototype.getContext=()=>null;globalThis.setTimeout=(fn,ms)=>{delays.push(ms);return 0;};
 try{const refused=await mount({viewer:true,standalone:true,bake:false,bakedStatus:m=>messages.push(m)});assert(refused.graphicsRefused);assert.equal(delays.at(-1),130000);assert.equal(messages.at(-1),'The graphics chip is restarting. This page will try again in 2 minutes.');}finally{Element.prototype.getContext=oldContext;globalThis.setTimeout=oldTimer;}
+// Runner mounts pass bakedRecovery:false: prior crash marks are ignored, context loss
+// releases bakedViewer without writing sessionStorage, and later cooks still get Baked.
+marks.set('chauffeur.twin.baked-crash',JSON.stringify({crashed:true,retries:0,panel:false}));
+const runner1=await mount({viewer:true,viewerTier:'baked',bake:false,bakedRecovery:false});
+await runner1.refreshBaked();
+assert.equal(runner1.tier,'baked');assert(runner1.bakedViewer,'bakedRecovery:false ignores prior crash mark');
+marks.clear();
+fire(runner1.renderer3.domElement,'webglcontextlost',{preventDefault(){}});
+assert.equal(marks.size,0,'bakedRecovery:false must not persist crash mark');
+assert.equal(runner1.bakedViewer,null,'context loss during cook still releases bakedViewer');
+runner1.dispose();
+const runner2=await mount({viewer:true,viewerTier:'baked',bake:false,bakedRecovery:false});
+await runner2.refreshBaked();
+assert.equal(runner2.tier,'baked');assert(runner2.bakedViewer,'subsequent cook still gets bakedViewer');
+runner2.dispose();
 console.log('PASS real mount loss during Baked loading, embedded restore, second Low loss, stored/URL suppression and editor isolation');
 """
 if __name__ == '__main__':

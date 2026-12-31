@@ -473,7 +473,8 @@ def save_manifest(key, body):
         _write(path, json.dumps(body, allow_nan=False).encode())
         _MANIFEST_CACHE.pop(path, None)
         _CURRENT_KEY_CACHE = None
-        keep = {key, previous['key'] if previous else None}
+        from services import twin_cooked
+        keep = {key, previous['key'] if previous else None} | twin_cooked.retained_baked_keys()
         cutoff = time.time() - _UPLOAD_GRACE
         for other in directories:
             if other.name in keep:

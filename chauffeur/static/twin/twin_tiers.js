@@ -33,10 +33,10 @@ export function pickTier(search, gl) {
 }
 
 export const QUALITY_STORAGE = 'chauffeur_twin_quality';
-export const QUALITY_CHOICES = ['automatic', 'baked', 'high', 'medium', 'low'];
+export const QUALITY_CHOICES = ['automatic', 'baked', 'cooked', 'high', 'medium', 'low'];
 
 export function viewerQuality(search, stored) {
   const address = search.get('tier');
-  if (address === 'baked' || Object.hasOwn(TIERS, address)) return address;
+  if (address === 'cooked' || address === 'baked' || Object.hasOwn(TIERS, address)) return address;
   return QUALITY_CHOICES.includes(stored) && stored !== 'automatic' ? stored : null;
 }
