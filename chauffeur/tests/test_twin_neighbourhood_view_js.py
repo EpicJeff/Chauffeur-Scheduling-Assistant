@@ -152,6 +152,38 @@ await check('a swap cancelled by a stage edit that is undone starts again',async
   assert.equal(drawn(),true,'the pick is drawn');assert.equal(builds,first);
  }finally{release?.();v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
 });
+for(const tier of ['low','high'])await check('picks of a house that is not drawn never rebuild the street '+tier,async()=>{
+ const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];let shells=0;const v=mount(d,{tier,fetchData:async()=>structuredClone(d)});
+ try{await v.ready;await reviewSettled(v);const terrain=v.group.getObjectByName('neighbourhood-terrain'),old=v.group.children.filter(m=>m.name.startsWith('neighbourhood-house-'));
+  d.house_colours={stamp:'2',houses:{'not-drawn':{colours:{wall:'#123456'},materials:{wall:'stucco'}}}};await v.reload();await reviewPause(80);await reviewSettled(v);
+  assert.ok(v.group.getObjectByName(terrain.name)===terrain,'street kept');old.forEach(m=>assert.ok(v.group.children.includes(m),'houses kept'));
+ }finally{v.dispose();}
+});
+await check('a cancelled swap of a house the new map lost leaves the street alone',async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32)];const gone=d.houses[0].id;
+ let builds=0,release,hold=false;globalThis.observeHouseTypes=()=>builds++;
+ globalThis.testBake=async p=>{if(hold){hold=false;await new Promise(r=>release=r);}return reviewBake(p);};
+ const v=mount(null,{fetchData:async()=>structuredClone(d),kit:{},materialFor:()=>({material:null,colour:null})});
+ try{await v.ready;await reviewSettled(v);hold=true;v.setHousePicks(gone,{materials:{wall:'board_and_batten'}});for(let i=0;i<1000&&!release;i++)await reviewPause(5);assert.ok(release);
+  d.stamp='map-2';d.houses=[d.houses[1]];await v.reload();const before=builds,terrain=v.group.getObjectByName('neighbourhood-terrain');
+  release();await reviewPause(80);await reviewSettled(v);assert.equal(builds,before);assert.ok(v.group.getObjectByName(terrain.name)===terrain,'street kept');
+ }finally{release?.();v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+for(const [tier,fail] of [['high',false],['high',true],['low',false],['low',true]])await check('a material picked while types build reaches a plain house '+tier+' types fail='+fail,async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32)];const id=d.houses[0].id;
+ let builds=0,v=null;globalThis.testBake=p=>reviewBake(p);
+ globalThis.observeHouseTypes=()=>{if(++builds===1)v.setHousePicks(id,{materials:{wall:'brick'}});if(fail)throw Error('no types today');};
+ v=mount(d,{tier,kit:{},fetchLightBytes:async()=>{throw Error('no light');},materialFor:(_,role)=>{if(['walls','roof'].includes(role))return {material:null,colour:null};throw Error('no batch');}});
+ const drawn=()=>v.group.children.some(m=>m.name==='neighbourhood-house-wall:brick_red'&&m.userData.shellRanges?.some(r=>r.house===id));
+ try{await v.ready;for(let i=0;i<400&&!drawn();i++)await reviewPause(5);assert.ok(drawn(),v.group.children.map(m=>m.name).join());
+  await reviewPause(200);const n=builds;await reviewPause(300);assert.equal(builds,n,'no rebuild loop');
+ }finally{v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+await check('a refresh that undoes an edit reports a settled street',async()=>{
+ const d=fixture(),seen=[];const v=mount(d,{stageFor:()=>stage,onChange:h=>seen.push(h.settled)});
+ try{await v.ready;await reviewSettled(v);seen.length=0;void v.setStage({...stage,radius:stage.radius-30});await v.reload();assert.ok(seen.length);assert.equal(seen.at(-1),true);
+ }finally{v.dispose();}
+});
 for(const light of [true,false])for(const cost of [370000,390000])await check('review 2 triangle swap tolerance cost='+cost+' light='+light,async()=>{
  const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.cover=[];d.houses=[house(0,-100,'gable',0,40,32)];let builds=0,swapping=false;
  globalThis.observeHouseTypes=()=>builds++;globalThis.testBake=p=>reviewBake(p,swapping?cost:0);

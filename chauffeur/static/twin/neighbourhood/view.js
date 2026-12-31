@@ -125,6 +125,8 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   const houseInputs=id=>JSON.stringify([payload?.stamp,cleanPicks(picksFor(id))]);
   const houseFailed=id=>failedHouses.get(id)===houseInputs(id);
   const failHouse=id=>failedHouses.set(id,houseInputs(id));
+  // A material picked after the shells were drawn still needs its own rebuild.
+  const failBuild=id=>{if(materialStamp(id)===drawnMaterials.get(id))failHouse(id);};
   let replaceHouse=null,builtMaterials=null;
   const materialStamp=id=>{
     const picks=picksFor(id)?.materials||{},look=looks.get(id),main=look?.resolver.main;
@@ -141,7 +143,8 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     repaintHouse(id);
     if(houseFailed(id))return;
     if(tier==='low'&&lowHouses?.ids.includes(id))return;
-    if(materialStamp(id)===drawnMaterials.get(id))return;
+    // Saved picks can name a house outside the stage or gone from the map.
+    if(!drawnMaterials.has(id)||materialStamp(id)===drawnMaterials.get(id))return;
     if(typeBatches?.meshes.some(m=>m.userData.instances.some(i=>i.house===id))&&replaceHouse&&typesComplete){void replaceHouse(id);return;}
     const plain=group.children.filter(m=>m.userData.shellRanges?.some(r=>r.house===id)&&!m.userData.typed?.has(id));
     if(tier==='low'&&plain.length&&plain.every(m=>m.name==='neighbourhood-house-plain-low'))return;
@@ -442,9 +445,12 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     const measured={longestStepMs:0,firstViewMs:0,shellsMs:0,full_lots:0,light_lots:0,plain_lots:0,borrowed_lots:0,shrunk_lots:0,lightLoadMs:0,lightErrors:[],budget_lots:0,houseTriangles:0};
     const step=fn=>{const start=performance.now();try{return fn();}finally{measured.longestStepMs=Math.max(measured.longestStepMs,performance.now()-start);}};
     let records=[];
+    const materialsPicked=id=>JSON.stringify(picksFor(id)?.materials||null),pickedAtStart=new Map((data.houses||[]).map(r=>[r.id,materialsPicked(r.id)]));
     const current=()=>!stopped&&version===epoch&&data.stamp===payload?.stamp;
     async function finishStreet(){
       resolveYards();
+      // Materials picked while this street was being built, on houses that stay plain.
+      for(const {id}of builtRecords)if(materialStamp(id)!==drawnMaterials.get(id))changeHouse(id);
       stampMaterials();
       measured.firstViewMs=performance.now()-started;metrics=measured;sweep();
       if(building?.version===version)building=null;
@@ -644,7 +650,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       sweep();
       group.visible=!hidden;if(!hiddenDepth)scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=payload?.stamp===data.stamp?payload:data;
       measured.shellsMs=performance.now()-started;metrics=measured;
-      if(!reuseHouses){builtMaterials=streetMaterials();drawnMaterials.clear();for(const r of records)drawnMaterials.set(r.id,materialStamp(r.id));}
+      if(!reuseHouses){builtMaterials=streetMaterials();drawnMaterials.clear();for(const r of records)drawnMaterials.set(r.id,pickedAtStart.get(r.id)===materialsPicked(r.id)?materialStamp(r.id):null);}
       builtRequestKey=requested;builtGroundKey=nextGroundKey;builtStyle=startStyle;builtRecords=yardRecords||records;builtYardFits=yardFits;builtWoodMixKey=woodMixKey;
       typesComplete=!kit||reuseHouses||!records.length;
       if(!reuseHouses&&!replacingLow){measured.plain_lots=records.length;screenLightErrors=[];}
@@ -745,7 +751,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           builtStyle=styleKey(data,selectionKits);failedHouses.clear();
         } catch(error) {
           if(!current())return false;
-          for(const record of records)failHouse(record.id);
+          for(const record of records)failBuild(record.id);
           measured.error=String(error?.message||error);
           typesComplete=true;resolveYards();metrics=measured;onChange(handle);return await finishStreet();
         }
@@ -809,7 +815,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
             measured.shrunk_lots=lowHouses.ids.filter(id=>selected.assign[id].shrunk).length;
             garageSamples=sampledGrades;screenLightErrors=[...measured.lightErrors];typesComplete=true;resolveYards();group.updateMatrixWorld(true);
             onChange(handle);return await finishStreet();
-          }catch(error){if(!current())return false;for(const id of Object.keys(assign))failHouse(id);measured.error=String(error?.message||error);typesComplete=true;resolveYards();onChange(handle);return await finishStreet();}
+          }catch(error){if(!current())return false;for(const id of Object.keys(assign))failBuild(id);measured.error=String(error?.message||error);typesComplete=true;resolveYards();onChange(handle);return await finishStreet();}
           finally{replacement?.dispose();}
         }
         let controller=null;
@@ -818,7 +824,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           await fetching;if(!current())return false;
           for(const type of types){
             try {plans.set(type.id,typePlan(type));}
-            catch(error) {for(const [id,fit]of Object.entries(assign))if(fit.type===type.id)failHouse(id);measured.error=String(error?.message||error);}
+            catch(error) {for(const [id,fit]of Object.entries(assign))if(fit.type===type.id)failBuild(id);measured.error=String(error?.message||error);}
             await wait();if(!current())return false;
           }
           await fetching;if(!current())return false;
@@ -1036,7 +1042,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
             step(()=>{for(const id of ids)controller.repaint(id);controller.show(type.id);for(const id of ids)drawnMaterials.set(id,controller.materialStamp(id));swapShells(ids);updateHouseTriangles();});group.updateMatrixWorld(true);onChange(handle);
             } catch(error) {
               if(!current())return false;
-              for(const [id]of lotsFor(type)){looks.delete(id);failHouse(id);}
+              for(const [id]of lotsFor(type)){looks.delete(id);failBuild(id);}
               controller.cancel(type.id);
               updateHouseTriangles();measured.error=String(error?.message||error);onChange(handle);
             }
@@ -1048,8 +1054,8 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         } catch(error) {
           // Batch setup failure leaves complete, usable shells for every house.
           if(!current())return false;
-          for(const id of Object.keys(assign))failHouse(id);
           controller?.dispose();yardFits.clear();typeBatches=null;replaceHouse=null;looks.clear();garageSamples=[];swapShells([],true);
+          for(const id of Object.keys(assign))failBuild(id);
           measured.error=String(error?.message||error);typesComplete=true;onChange(handle);
         } finally {if(controller!==typeBatches)controller?.dispose();}
       }
@@ -1185,7 +1191,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       data=withLiveColours(data);
       if((typesComplete||activeBuildCovers(data))&&woodsOwned()&&(group.parent||hiddenDepth)&&builtPayload?.stamp===data.stamp&&(activeBuildCovers(data)||key===buildKey(shellKey(),data))&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived()) {
         if(building?.version===epoch&&!activeBuildCovers(data))++epoch;
-        const previous=payload;payload=data;if(builtPayload===previous)builtPayload=data;resumeSwaps();onChange(handle);return true;
+        const previous=payload;payload=data;if(builtPayload===previous)builtPayload=data;if(fetching===version)fetching=0;resumeSwaps();onChange(handle);return true;
       }
       payload=data;
       return build();
