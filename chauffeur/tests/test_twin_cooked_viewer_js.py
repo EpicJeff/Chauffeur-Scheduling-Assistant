@@ -34,7 +34,7 @@ const request=async path=>{
 const loaded=await loadCooked({api:request,status:x=>progress.push(x),pause:async()=>{}});
 assert(peak<=3);assert(progress.some(s=>s.startsWith('Loading the cooked house:')));
 const mats=loaded.scene.materials.map(row=>rebuildMaterial(row,{bindings:loaded.scene.bindings,manifest,sum:{texture:null}}));
-assert.equal(new Set(mats.map(m=>m.customProgramCacheKey())).size,new Set([f.rich,f.room.material].map(m=>m.customProgramCacheKey())).size);
+assert.equal(new Set(mats.map(m=>m.customProgramCacheKey())).size,new Set(f.live.map(m=>m.customProgramCacheKey())).size);
 const scene=new THREE.Scene();const draws=await rebuildDraws(loaded.scene,{files:loaded.files,readArray:loaded.readArray,materials:mats,scene,pause:async()=>{}});
 assert(draws.rows.some(r=>r.pass==='depth'&&r.mesh.parent.renderOrder===-Infinity));
 assert(draws.rows.some(r=>r.mesh.isInstancedMesh&&r.mesh.count===2));

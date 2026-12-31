@@ -74,7 +74,7 @@ export async function rebuildDraws(saved, {readArray, files, materials, scene, p
 
 export function mountCooked(el, {api:request = api, base:root = base, signal, load = loadCooked} = {}) {
     const started = performance.now(), lifetime = new AbortController();
-    const status = text => {const node = document.getElementById('twin-status'); if (node) node.textContent = text;};
+    const status = text => {const node = document.getElementById('twin-status'); if (node) {node.textContent = text; node.hidden = !text;}};
     let disposed = false, failed = false, dirty = true, pending = 0, starTimer, draws, textures = [], materials = [],
         sum, store, sun, reflections, glow, sky, lamps, loaded, compileMs = 0, loadMs = 0, longestStallMs = 0;
     const renderer = new THREE.WebGLRenderer({antialias:true});
@@ -220,6 +220,9 @@ export function mountCooked(el, {api:request = api, base:root = base, signal, lo
             renderer.toneMapping = look.toneMapping; renderer.toneMappingExposure = look.exposure;
             renderer.outputColorSpace = look.outputColorSpace;
             scene.backgroundIntensity = look.backgroundIntensity; scene.environmentIntensity = look.environmentIntensity;
+            // The haze patch reads its own saved values. Three compiles it only
+            // while the scene has a fog, as the live house always has.
+            if (saved.materials.some(m => m.bindings.some(name => name.startsWith('stage-haze-1#')))) scene.fog = new THREE.Fog(0, 0, 1);
             glow = rebuildGlow(light, {renderer, scene, camera}); lamps = rebuildLamps(light, {sum, glow}); handle.lamps = lamps.lamps;
             textures = await rebuildTextures(saved, loaded.files, {readArray:loaded.readArray, pause});
             loaded.releaseImages?.();
@@ -270,13 +273,20 @@ export async function bootCooked() {
         handle = mountCooked(document.getElementById('twin-canvas'));
         window.__cooked = handle; await handle.ready;
         const host = document.createElement('section'); host.id = 'twin-cooked-controls';
-        const heading = document.createElement('p'); heading.textContent = 'Lamps change only this picture'; host.append(heading);
-        const button = (name, action) => {const b = document.createElement('button'); b.type = 'button'; b.textContent = name; b.addEventListener('click', action); host.append(b); return b;};
-        for (const name of handle.views) button(name.replaceAll('_', ' ').replaceAll('-', ' '), () => handle.go(name, {immediate:true}));
+        const button = (into, name, action) => {const b = document.createElement('button'); b.type = 'button'; b.textContent = name; b.addEventListener('click', action); into.append(b); return b;};
+        const views = document.createElement('div'); views.setAttribute('role', 'group'); views.setAttribute('aria-label', 'Views'); host.append(views);
+        for (const name of handle.views) {
+            const plain = name.replaceAll('_', ' ').replaceAll('-', ' ');
+            button(views, plain[0].toUpperCase() + plain.slice(1), () => handle.go(name, {immediate:true}));
+        }
+        // Closed until asked for, so the lamps never cover the house.
+        const lampBox = document.createElement('details'), summary = document.createElement('summary'), note = document.createElement('p');
+        summary.textContent = 'Lamps'; note.textContent = 'These change only this picture, never your real lamps.';
+        lampBox.append(summary, note); host.append(lampBox);
         const refresh = [];
-        for (const on of [true, false]) button(on ? 'All on' : 'All off', () => {handle.setLamps(handle.lamps.map(l => ({id:l.id, on}))); refresh.forEach(f => f());});
+        for (const on of [true, false]) button(lampBox, on ? 'All on' : 'All off', () => {handle.setLamps(handle.lamps.map(l => ({id:l.id, on}))); refresh.forEach(f => f());});
         for (const lamp of handle.lamps) {
-            const b = button(lamp.name, () => {handle.setLamps([{id:lamp.id, on:!lamp.on}]); update();});
+            const b = button(lampBox, lamp.name, () => {handle.setLamps([{id:lamp.id, on:!lamp.on}]); update();});
             const update = () => {b.textContent = `${lamp.name}: ${lamp.on ? 'On' : 'Off'}`; b.setAttribute('aria-pressed', String(lamp.on));};
             refresh.push(update); update();
         }
@@ -284,6 +294,7 @@ export async function bootCooked() {
         window.addEventListener('pagehide', () => {handle.dispose(); host.remove(); unmenu();}, {once:true});
     } catch (error) {
         handle?.dispose();
-        document.getElementById('twin-status').textContent = error.code ? error.message : messages.damaged;
+        const node = document.getElementById('twin-status');
+        node.textContent = error.code ? error.message : messages.damaged; node.hidden = false;
     }
 }

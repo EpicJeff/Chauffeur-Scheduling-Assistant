@@ -5238,6 +5238,7 @@ const {writeCookedScene}=await import(file('static/twin/cooked/writer.js'));
 const {writeCookedLight}=await import(file('static/twin/cooked/light_writer.js'));
 const {daylightLook}=await baked('daylight');
 const {bakedMaterial}=await baked('frame_material');
+const {installStageHaze}=await import(file('static/twin/sky/stage_haze.js'));
 const F=await import(file('static/twin/cooked/format.js'));
 const key='a'.repeat(32);
 const manifest={version:1,key,inputs:key,layout:'fixture',page:64,pages:1,vertexPages:0,models:[],points:null,
@@ -5260,6 +5261,9 @@ async function fixture(renderer={toneMapping:THREE.ACESFilmicToneMapping,toneMap
  const depth={mesh:depthMesh,saved:geometry.index.array,rows};
  const plant=new THREE.InstancedMesh(new THREE.PlaneGeometry(.2,.2),new THREE.MeshBasicMaterial({color:0x448844}),2);
  plant.name='two plants';plant.setMatrixAt(0,new THREE.Matrix4().makeTranslation(-1.3,-.8,0));plant.setMatrixAt(1,new THREE.Matrix4().makeTranslation(1.3,-.8,0));host.add(plant);
+ // The live house always has haze: its far edge fades into the sky.
+ const haze=installStageHaze(host,{horizon:()=>new THREE.Color(.5,.3,.6)});haze.set({centre:[0,0],radius:1});haze.prepare(host);
+ host.onBeforeRender({getRenderTarget:()=>null,toneMappingExposure:renderer.toneMappingExposure});
  const look=daylightLook({look:{sun:0,ambient:0}});
  const source={frame:{color:[batch],depth:[depth],plantNodes:[plant],nodes:[room]},baked:key,round:1,scene:host,renderer,look,
  lamps:[{id:'lamp',members:['invented'],name:'Room lamp',on:true,rgb:[1,.8,.6],onRgb:[1,.8,.6],glow:{rgb:[1,.8,.6],level:1}}],
@@ -5268,6 +5272,6 @@ async function fixture(renderer={toneMapping:THREE.ACESFilmicToneMapping,toneMap
  const {scene,packer}=await writeCookedScene({source,views,pause:async()=>{}});
  await writeCookedLight({scene,packer,source,pause:async()=>{}});
  const packed=packer.finish(scene,{baked:key,round:1});
- return {scene,packed,host,mesh,room,rich,views};
+ return {scene,packed,host,mesh,room,rich,views,live:[rich,room.material,plant.material,depthMaterial]};
 }
 """
