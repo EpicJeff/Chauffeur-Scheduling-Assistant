@@ -359,7 +359,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
       if (current && at-c.start >= LIMIT) void finishStage(true);
       } catch { void stageFailed(); }
     },
-    failLoad: () => fail('cooked-not-shown'), fail: () => stageFailed(), stop: () => fail('stopped'),
+    failLoad: () => fail('cooked-not-shown'), failRun: (code = 'stage-error') => fail(code), fail: () => stageFailed(), stop: () => fail('stopped'),
   };
 }
 

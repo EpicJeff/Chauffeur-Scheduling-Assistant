@@ -22,7 +22,7 @@ export function mountTierMenu(tier, stored) {
     button.setAttribute('aria-pressed', String(active === value));
     button.addEventListener('click', () => {
       if (value === 'max') { open(false); toggle.focus(); return; }
-      if (value === 'baked') clearBakedCrash();
+      if (value === 'baked' || value === 'cooked') clearBakedCrash();
       try { localStorage.setItem(QUALITY_STORAGE, value); }
       catch {
         const url = new URL(location.href);

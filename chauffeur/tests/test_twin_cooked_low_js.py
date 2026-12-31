@@ -82,6 +82,15 @@ const modelShade=await cookLowPiece(new THREE.Mesh(new THREE.PlaneGeometry(),sha
 assert.deepEqual(modelShade.userData.cookedDiffusers.map(r=>r.lamps),[['group']],'a lamp model is found by its own id');
 const trim=pane.clone(),trimMesh=new THREE.Mesh(new THREE.PlaneGeometry(),trim);trimMesh.userData.snapRanges=[{fixtureId:'lamp-1',start:0,count:4}];
 assert.deepEqual((await cookLowPiece(trimMesh,{material:trim,start:0,end:6},realSource,camera,async()=>{})).userData.cookedDiffusers,[],'glass beside the shade does not glow');
+// Finding 11: snapRanges fixtureId applies only to its triangles and does not leak to later triangles.
+const leakMat=m();leakMat.userData={fixtureModelGlowIds:['lamp-1','lamp-12']};leakMat.emissive.setRGB(1,1,1);
+const leakMesh=new THREE.Mesh(cross,leakMat);leakMesh.userData.snapRanges=[{fixtureId:'lamp-1',start:0,count:1}];
+const leakCook=await cookLowPiece(leakMesh,{material:leakMat,start:0,end:6},realSource,camera,async()=>{});
+assert.deepEqual(leakCook.userData.cookedDiffusers.map(r=>r.lamps),[['group'],['group','b']],'later triangles without fixtureId keep default lamps');
+const leakNoneMat=m();leakNoneMat.userData={fixtureModelGlowIds:['unmatched']};leakNoneMat.emissive.setRGB(1,1,1);
+const leakNoneMesh=new THREE.Mesh(cross,leakNoneMat);leakNoneMesh.userData.snapRanges=[{fixtureId:'lamp-1',start:0,count:1}];
+const leakNoneCook=await cookLowPiece(leakNoneMesh,{material:leakNoneMat,start:0,end:6},realSource,camera,async()=>{});
+assert.deepEqual(leakNoneCook.userData.cookedDiffusers.map(r=>[r.lamps,r.count]),[[['group'],3]],'triangles after fixtureId range with no default lamp do not inherit lamps');
 const attic=new THREE.Group();attic.name='main-house:roof';const onRoof=new THREE.Mesh(new THREE.PlaneGeometry(),m());attic.add(onRoof);
 const roofCook=await cookLowPiece(onRoof,{material:onRoof.material,start:0,end:6},{...source,reflections:{...source.reflections,placeForPoint:()=>1}},camera,async()=>{});
 const outside=frozenLight(source,0,new THREE.Vector3(0,0,1));assert([...roofCook.geometry.attributes.color.array.slice(0,3)].every((v,i)=>Math.abs(v-outside[i])<1e-6),'roof pieces take the light outside');

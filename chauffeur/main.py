@@ -8048,7 +8048,7 @@ def house_bake_queue_progress(job_id: str, request: Request, body: dict = Body(.
 def house_bake_queue_begin_commit(job_id: str, request: Request, body: dict = Body(...)):
     from services import twin_bake_queue
     _house_queue_actor(request, runner=True)
-    return _house_queue_call(twin_bake_queue.begin_commit, job_id, body.get('runner'))
+    return _house_queue_call(twin_bake_queue.begin_commit, job_id, body.get('runner'), body.get('cookedKey'))
 
 
 @app.post('/api/house/bake-queue/jobs/{job_id}/finish')
@@ -9198,17 +9198,52 @@ def house_cooked_status():
     return JSONResponse(twin_cooked.status(), headers={'Cache-Control': 'no-cache'})
 
 
+class _OpenFileResponse(StreamingResponse):
+    def __init__(self, handle, size: int, media_type: str, headers: dict):
+        self._handle = handle
+
+        async def chunks():
+            try:
+                while True:
+                    chunk = await asyncio.to_thread(handle.read, 65536)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                handle.close()
+
+        super().__init__(
+            chunks(),
+            media_type=media_type,
+            headers={**headers, 'Content-Length': str(size)},
+        )
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            try:
+                await self.body_iterator.aclose()
+            except Exception:
+                pass
+            self._handle.close()
+
+
 @app.get('/api/house/cooked/{key}/files/{id}')
 def house_cooked_file(key: str, id: str):
     from services import twin_cooked
-    from fastapi.responses import FileResponse
     try:
-        return FileResponse(twin_cooked.read_file(key, id), media_type='application/octet-stream',
-                            headers={'Cache-Control': 'private, max-age=31536000, immutable'})
+        handle, size = twin_cooked.open_file(key, id)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(404, 'That cooked file does not exist.') from exc
+    try:
+        return _OpenFileResponse(handle, size, 'application/octet-stream',
+                                 {'Cache-Control': 'private, max-age=31536000, immutable'})
+    except Exception:
+        handle.close()
+        raise
 
 
 @app.put('/api/house/cooked/{key}/files/{id}')
@@ -9239,7 +9274,7 @@ async def house_put_cooked_manifest(key: str, request: Request):
     try:
         body = json.loads(data)
         return _baked_manifest_response(await asyncio.to_thread(twin_cooked.save_manifest, key, body))
-    except ValueError as exc:
+    except (ValueError, UnicodeError, TypeError, RecursionError) as exc:
         raise HTTPException(400, str(exc)) from exc
 
 

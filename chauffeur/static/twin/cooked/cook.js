@@ -15,6 +15,9 @@ export async function cookHouse({viewer, views, round, pause = loadingPause(), r
         while (!source || viewer.settled && !await viewer.settled()) {
             if (!viewer.settled) throw new Error('Baked is not finished and settled; wait for finished light before cooking.');
             if (performance.now() >= deadline) throw new Error('Baked light did not settle within 120 s.');
+            onStep('source');
+            await new Promise(resolve => setTimeout(resolve, 16));
+            onStep('source');
             await pause();
             source = viewer.cookSource();
         }

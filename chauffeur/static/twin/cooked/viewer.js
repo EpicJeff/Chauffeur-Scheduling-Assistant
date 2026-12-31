@@ -48,6 +48,7 @@ export async function rebuildDraws(saved, {readArray, files, materials, scene, p
     }
     const depth = new THREE.Group(); depth.name = 'Baked depth pass'; depth.renderOrder = -Infinity; scene.add(depth);
     const rows = [], geometries = new Set(), diffusers = [];
+    try {
     for (const draw of saved.draws) {
         const variantCache = new Map();
         const variants = draw.show.map(shown => {
@@ -83,6 +84,12 @@ export async function rebuildDraws(saved, {readArray, files, materials, scene, p
         mesh.matrixAutoUpdate = false; mesh.matrix.fromArray(draw.matrix);
         (draw.pass === 'depth' ? depth : scene).add(mesh);
         rows.push({mesh, variants, pass:draw.pass, bulb:draw.bulb, kinds:draw.kinds}); await pause();
+    }
+    } catch (error) {
+        for (const {mesh} of rows) {mesh.dispose?.(); mesh.removeFromParent();}
+        for (const geometry of geometries) geometry.dispose();
+        depth.removeFromParent();
+        throw error;
     }
     let shownView = 0, unlit = new Set();
     const isShown = row => !!row.variants[shownView] && !unlit.has(row.bulb);
@@ -135,7 +142,7 @@ export function mountCooked(el, {api:request = api, base:root = base, signal, lo
     function check() {lifetime.signal.throwIfAborted(); if (failed) throw cookedError('lost');}
     function fail(error) {
         if (disposed) return;
-        if (error.code !== 'lost') void panelTest?.failLoad(); failed = true; cancelAnimationFrame(pending); pending = 0; clearTimeout(starTimer);
+        if (error.code !== 'lost') void (handle.readyState ? panelTest?.failRun() : panelTest?.failLoad()); failed = true; cancelAnimationFrame(pending); pending = 0; clearTimeout(starTimer);
         status(error.code ? error.message : messages.damaged);
         document.querySelectorAll('#twin-cooked-controls button').forEach(b => {b.disabled = true;});
         dispose();
@@ -379,12 +386,13 @@ export async function bootCooked() {
             }};
     }
     try {
+        let host;
         handle = mountCooked(document.getElementById('twin-canvas'),{panel});
         window.__cooked = handle;
-        window.addEventListener('pagehide',()=>{handle.dispose();unmenu();recovery.dispose();},{once:true});
+        window.addEventListener('pagehide',()=>{handle.dispose();host?.remove();unmenu();recovery.dispose();},{once:true});
         handle.renderer.domElement.addEventListener('webglcontextlost',()=>recovery.lost({baked:true,panel:!!handle.panelTest,save:()=>handle.panelTest?.saved}));
         await handle.ready;
-        const host = document.createElement('section'); host.id = 'twin-cooked-controls';
+        host = document.createElement('section'); host.id = 'twin-cooked-controls';
         const button = (into, name, action) => {const b = document.createElement('button'); b.type = 'button'; b.textContent = name; b.addEventListener('click', action); into.append(b); return b;};
         const views = document.createElement('div'); views.setAttribute('role', 'group'); views.setAttribute('aria-label', 'Views'); host.append(views);
         for (const name of handle.views) {
@@ -409,7 +417,6 @@ export async function bootCooked() {
                 note.textContent = 'The published house is newer than this cooked house.'; host.append(note);
             }
         }).catch(() => {});
-        window.addEventListener('pagehide', () => {handle.dispose(); host.remove(); unmenu(); recovery.dispose();}, {once:true});
     } catch (error) {
         if (panel && !handle) {
             const failed=createPanelTest({id:panel.id,tier:'cooked',stages:COOKED_STAGES,canvas:document.createElement('canvas'),text:panel.text,

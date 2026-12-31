@@ -5051,12 +5051,19 @@ def _capture_pages(served, data, token, out, shots):
             bake_pattern = '**/api/house/baked/' + cooked['manifest']['key']
             desktop.route(files_pattern, lambda route: route.fulfill(body=bytes(cooked['files'][route.request.url.rsplit('/', 1)[-1]]), content_type='application/octet-stream'))
             desktop.route(bake_pattern, lambda route: route.fulfill(json=cooked['manifest']))
-            desktop.add_init_script("""window.Worker=class {
-                postMessage(m) {if(m.type!=='tiles')return;
-                    const pixels=new Uint8Array(Math.ceil(m.requests.length/32)*64*2048*4).fill(255);
-                    queueMicrotask(()=>this.onmessage?.({data:{id:m.id,pixels,failed:[]}}));}
-                terminate(){}
-            };""")
+            desktop.add_init_script("""(() => {
+                const NativeWorker = window.Worker;
+                class FakeTileWorker {
+                    postMessage(m) {if(m.type!=='tiles')return;
+                        const pixels=new Uint8Array(Math.ceil(m.requests.length/32)*64*2048*4).fill(255);
+                        queueMicrotask(()=>this.onmessage?.({data:{id:m.id,pixels,failed:[]}}));}
+                    terminate(){}
+                }
+                window.Worker = function(url, options) {
+                    if (options?.name === 'baked-tiles' || String(url).includes('tile_worker')) return new FakeTileWorker();
+                    return new NativeWorker(url, options);
+                };
+            })();""")
             goto_surface(desktop, 'twin-cooked-viewer', 'house/twin?tier=cooked&test=1')
             save(desktop, 'twin-cooked-viewer', True)
             desktop.unroute(pattern); desktop.unroute(files_pattern); desktop.unroute(bake_pattern)

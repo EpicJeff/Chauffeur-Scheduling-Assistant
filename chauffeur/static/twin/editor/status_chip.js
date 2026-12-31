@@ -93,7 +93,7 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
     if (!cookJob && cookResult?.kind === 'cooked') cookNote.textContent = cookResult.text;
     cookNote.hidden = !cookNote.textContent;
     cancel.hidden = !pending && !job && !cookJob;
-    cancel.disabled = !!(job || cookJob)?.cancel_requested;
+    cancel.disabled = !pending && !!(job || cookJob)?.cancel_requested;
     publish.disabled = back.disabled = posting;
     note.hidden = !note.textContent;
   }

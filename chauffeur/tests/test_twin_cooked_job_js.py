@@ -23,7 +23,7 @@ async function job({reason,abortPhase,fail=false}={}){
  const view={ready:true,setClock:x=>clock=x,live:{setMode:x=>mode=x},bakedViewer:{status:()=>reason?{state:'low',step:reason}:{state:'ready'},settled:()=>true,cookSource:()=>({})}};
  const promise=runCookedJob({prepare:async()=>({view,house:{site:{timezone:'UTC'},plan,round:7}}),
  report:async x=>{steps.push(x.phase);if(x.phase===abortPhase)abort.abort();},signal:abort.signal,
- beginCommit:async()=>{begin++;return true;},release:()=>releases++,now:()=>t,sleep:async()=>{t+=1000;slept++;},
+ beginCommit:async extra=>{begin++;assert.deepEqual(extra,{cookedKey:'key'});return true;},release:()=>releases++,now:()=>t,sleep:async()=>{t+=1000;slept++;},
  views:()=>['overview','main-floor','kitchen'].map(name=>({name,show:async()=>{},camera:{},limits:{}})),
  cook:async({views,round,pause})=>{cooked++;assert.equal(round,7);
   // Yields by time spent. A timer for every small step made a cook many times slower.
@@ -42,8 +42,27 @@ let released=0;
 await assert.rejects(()=>runCookedJob({prepare:async()=>({view:{ready:true,setClock(){},live:{setMode(){}},bakedViewer:{status:()=>({state:'low',step:'failed'})}},house:{}}),
  signal:new AbortController().signal,report:async()=>{},release:()=>released++}),/download finished light/);
 assert.equal(released,1);
+// Finding 4: missing view.bakedViewer fails with a plain sentence and never falls through to Low lightingStatus.
+let lowStatusCalls=0, missingReleased=0;
+await assert.rejects(()=>runCookedJob({
+ prepare:async()=>({view:{ready:true,setClock(){},live:{setMode(){}},bakedViewer:null,lightingStatus(){lowStatusCalls++;return {state:'ready'};}},house:{site:{timezone:'UTC'}}}),
+ signal:new AbortController().signal,report:async()=>{},release:()=>missingReleased++}),
+ e=>!(e instanceof TypeError) && /finished light/i.test(e.message));
+assert.equal(lowStatusCalls,0,'must not fall through to Low lightingStatus');
+assert.equal(missingReleased,1);
+// Finding 10: abort during PUT stops immediately without sleeping 10 s.
+let abortSlept=0;
+const putAbort=new AbortController();
+await assert.rejects(()=>runCookedJob({
+ prepare:async()=>({view:{ready:true,setClock(){},live:{setMode(){}},bakedViewer:{status:()=>({state:'ready'}),settled:()=>true,cookSource:()=>({})}},house:{site:{timezone:'UTC'},plan,round:7}}),
+ report:async()=>{},signal:putAbort.signal,beginCommit:async()=>true,release(){},
+ views:()=>[],cook:async()=>({files:{cook:{key:'key'},files:new Map([['a',new Uint8Array([1])]])}}),
+ sleep:async()=>{abortSlept++;},
+ api:async()=>{putAbort.abort(new DOMException('aborted','AbortError'));throw new DOMException('aborted','AbortError');}
+}));
+assert.equal(abortSlept,0,'abort during PUT must not sleep before rethrowing');
 const {bootRunner}=await import(file('static/twin/bake_runner.js'));
-const mounts=[],shows=[],puts=[];let disposed=0,finished,mode,clock;
+const mounts=[],shows=[],puts=[];let disposed=0,finished,beginCommitBody,mode,clock;
 const host={style:{}},status={};
 const view={ready:true,levels:{go(target){shows.push(target);return true;}},viewingState:()=>({channels:[]}),render(){},
  camera:{position:new THREE.Vector3(),up:new THREE.Vector3(0,1,0),fov:50,near:.1,far:100},controls:{target:new THREE.Vector3(),minDistance:1,maxDistance:10},
@@ -71,15 +90,16 @@ globalThis.fetch=async(url,opts={})=>{
  if(path.endsWith('/house'))return Response.json({plan,round:7,kit_id:'kit',site:{timezone:'UTC'},lighting:'stored',live:{markers:[]},revision:{}});
  if(path.endsWith('/kit/kit'))return Response.json({});
  if(path.endsWith('/progress'))return Response.json({cancel:false});
- if(path.endsWith('/begin-commit'))return Response.json({commit:true});
+ if(path.endsWith('/begin-commit')){beginCommitBody=JSON.parse(opts.body);return Response.json({commit:true});}
  if(opts.method==='PUT')puts.push(path);
  if(path.endsWith('/finish'))finished=JSON.parse(opts.body);
  return Response.json({});
 };
 await bootRunner();
+assert.equal(beginCommitBody.cookedKey,'c'.repeat(32));
 assert.equal(mounts.length,1);const opts=mounts[0].opts;
 assert.equal(host.style.width,'1280px');assert.equal(host.style.height,'720px');
-assert.equal(opts.tier,'baked');assert.equal(opts.viewer,true);assert.equal(opts.viewerTier,'baked');assert.equal(opts.bakedSource,false);
+assert.equal(opts.tier,'baked');assert.equal(opts.viewer,true);assert.equal(opts.viewerTier,'baked');assert.equal(opts.bakedSource,false);assert.equal(opts.bakedRecovery,false);
 assert.equal(opts.kit.bakeOnly,undefined);assert.equal(opts.bake,true);assert.equal(opts.liveUpdates,false);assert.equal(opts.lighting,'stored');
 assert.equal(mode,'lights');assert.match(clock,/T16:00:00/);assert.equal(disposed,1);
 assert.deepEqual(shows.map(s=>s.level),['house','floor','room']);assert.equal(puts.length,2);assert.equal(puts.at(-1),'/api/house/cooked/'+'c'.repeat(32));

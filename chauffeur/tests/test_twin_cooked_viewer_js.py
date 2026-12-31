@@ -48,6 +48,17 @@ for(let view=0;view<2;view++){
 }
 assert.deepEqual([...draws.geometries].map(g=>[g.index,...Object.values(g.attributes)]),initial);
 let freed=0;draws.geometries.forEach(g=>g.addEventListener('dispose',()=>freed++));draws.dispose();assert.equal(freed,draws.geometries.size);
+// Finding 17b: aborting rebuildDraws mid-loop disposes partial geometries and removes depth group.
+const partialScene=new THREE.Scene();let partialDisposed=0, drawPauses=0;
+const origDispose=THREE.BufferGeometry.prototype.dispose;
+THREE.BufferGeometry.prototype.dispose=function(){partialDisposed++;return origDispose.call(this);};
+try {
+ await assert.rejects(()=>rebuildDraws(loaded.scene,{files:loaded.files,readArray:loaded.readArray,materials:mats,scene:partialScene,pause:async()=>{
+  if(partialScene.children.length && ++drawPauses===2)throw Error('aborted mid-draws');
+ }}),/aborted mid-draws/);
+ assert(partialDisposed>0,'partial geometries disposed on abort');
+ assert.equal(partialScene.children.length,0,'depth group and partial meshes removed on abort');
+} finally {THREE.BufferGeometry.prototype.dispose=origDispose;}
 await assert.rejects(()=>loadCooked({api:async()=>new Response('',{status:404})}),e=>e.message===messages.absent);
 await assert.rejects(()=>loadCooked({api:async p=>p==='api/house/cooked'?Response.json(f.packed.cook):new Response(new Uint8Array(12))}),e=>e.message===messages.damaged);
 await assert.rejects(()=>loadCooked({api:async p=>{if(p==='api/house/cooked')return Response.json(f.packed.cook);const bytes=f.packed.files.get(p.split('/').at(-1)).slice();bytes[0]^=1;return new Response(bytes);}}),e=>e.message===messages.damaged);
@@ -123,6 +134,65 @@ assert.equal(measured.renderer.drawnFrames-frameStart,6,'still panel stage draws
 assert(measured.panelTest && !measured.panelTest.done);await measured.panelTest.stop();await measured.panelTest.saved;
 console.log('VALIDATE_RUN:'+JSON.stringify(lastBody));
 assert.equal(lastBody.tier,'cooked');assert(lastBody.cooked.key.length===12);measured.dispose();
+// Finding 9: post-load runtime failure saves failure_code 'stage-error' with the active stage, not 'cooked-not-shown'.
+let postLoadBody;const postPanel={id:'d'.repeat(32),text:{},save:async data=>{postLoadBody=data;}};
+const postView=mountCooked(el,{api:response,base:'http://test/',load:plainLoad,panel:postPanel});await postView.ready;
+for(let i=0;i<10;i++){tick();await Promise.resolve();}
+assert.equal(postLoadBody.stage,'rest');
+const prevRender=postView.renderer.render;
+postView.renderer.render=()=>{throw Object.assign(new Error('light failure'),{code:'light'});};
+tick();await Promise.resolve();await postView.panelTest.saved;
+assert.equal(postLoadBody.state,'failed');
+assert.equal(postLoadBody.failure_code,'stage-error');
+assert.equal(postLoadBody.stage,'rest');
+assert.equal(postLoadBody.stages.at(-1).state,'failed');
+console.log('VALIDATE_RUN:'+JSON.stringify(postLoadBody));
+postView.renderer.render=prevRender;postView.dispose();
+// Finding 15: selecting Cooked in the quality menu clears chauffeur.twin.baked-crash.
+const crashKey='chauffeur.twin.baked-crash';
+const ss=new Map([[crashKey,JSON.stringify({crashed:true,panel:true})]]);
+globalThis.sessionStorage={getItem:k=>ss.get(k) ?? null,setItem:(k,v)=>ss.set(k,v),removeItem:k=>ss.delete(k)};
+document.getElementById('twin-quality-menu').replaceChildren();
+const origReload=location.reload, origAssign=location.assign;
+location.reload=()=>{};location.assign=()=>{};
+const unmenuCrash=mountTierMenu('low','low');
+const cookedBtn=[...document.getElementById('twin-quality-menu').querySelectorAll('button')].find(b=>b.textContent==='Cooked');
+assert(cookedBtn);click(cookedBtn);
+assert.equal(ss.has(crashKey),false,'selecting Cooked clears baked-crash');
+unmenuCrash();location.reload=origReload;location.assign=origAssign;
+// Finding 17a: bootCooked registers only one pagehide listener.
+let pagehideAdds=0;
+const origWinAdd=window.addEventListener.bind(window);
+window.addEventListener=(type,...rest)=>{if(type==='pagehide')pagehideAdds++;return origWinAdd(type,...rest);};
+const origFetch=globalThis.fetch;
+globalThis.fetch=async url=>{
+ const p=new URL(url,'http://test/').pathname.replace(/^\//,'');
+ if(p==='api/house/cooked-status')return Response.json({current:true});
+ return response(p);
+};
+globalThis.Worker=class{
+ constructor(){this.closed=false;}
+ postMessage(m){if(m.type==='init')return;
+  const load=async()=>{const res=await response('api/house/cooked/'+f.packed.cook.key+'/files/'+m.args.file.id);
+   const bytes=new Uint8Array(await res.arrayBuffer());
+   const {unpackFile,arrayKey}=await import(file('static/twin/cooked/load_core.js'));
+   const raw=await unpackFile(m.args.file,bytes);
+   if(m.args.cook){return {scene:JSON.parse(new TextDecoder().decode(raw))};}
+   const types={Float32Array,Uint32Array,Int32Array,Uint16Array,Int16Array,Uint8Array,Int8Array};
+   const arrays=(m.args.ranges||[]).map(a=>[arrayKey(a),new types[a.type](raw.buffer,raw.byteOffset+a.offset,a.length)]);
+   return {arrays};
+  };
+  load().then(result=>this.onmessage?.({data:{id:m.id,result}}),e=>this.onmessage?.({data:{id:m.id,error:e.message}}));
+ }
+ terminate(){this.closed=true;}
+};
+const canvasHost=document.createElement('div');canvasHost.id='twin-canvas';canvasHost.clientWidth=128;canvasHost.clientHeight=128;document.body.append(canvasHost);
+const twinStatus=document.getElementById('twin-status');twinStatus.textContent='';
+window.chfBase='http://test/';
+await bootCooked();
+assert.equal(pagehideAdds,1,'bootCooked must register a single pagehide listener');
+window.__cooked?.dispose();document.getElementById('twin-cooked-controls')?.remove();canvasHost.remove();
+window.addEventListener=origWinAdd;globalThis.fetch=origFetch;
 console.log('PASS mount, lamp changes, settled idle, saved limits, lost context and all failure messages with usable menu');
 """
 

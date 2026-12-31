@@ -95,7 +95,7 @@ export function finishedLightAvailability(runner, known) {
 
 // One queue per editor, shared by lighting controls and Publish.
 export function createBakeQueue({keyParts} = {}) {
-  let value = {runner: {connected: false}, active: null, queued_publish: null, recent: []};
+  let value = {runner: {connected: false}, active: null, queued_publish: null, lighting_job: null, recent: []};
   const unknownRound = Symbol();
   let lastResult = null, currentRound = unknownRound, currentPress;
   let timer = null, disposed = false, reading = null, revision = 0;
@@ -114,7 +114,7 @@ export function createBakeQueue({keyParts} = {}) {
   const emit = () => {
     if (disposed) return;
     const active = ['queued', 'running'].includes(value.active?.state) ? value.active : null;
-    for (const job of [active, value.queued_publish, value.cook_job]) {
+    for (const job of [active, value.queued_publish, value.cook_job, value.lighting_job]) {
       if (!job || observed.has(job.id)) continue;
       if (job.kind === 'cooked' || matchesRound(job.round)) lastResult = null;
       observed.add(job.id);
@@ -182,11 +182,23 @@ export function createBakeQueue({keyParts} = {}) {
     if (!disposed) {
       ++revision; // Discard a GET begun while this write was in flight, too.
       const active = ['queued', 'running'].includes(job.state);
+      const isCook = job.kind === 'cooked';
+      const isLighting = !isCook && !job.for_cook;
       const queuedPublish = (job.kind == null || job.kind === 'lightmap') && job.state === 'queued' ? (job.publish ? job : null)
         : value.queued_publish?.id === job.id ? null : value.queued_publish;
+      const cookJob = isCook ? (active ? job : null)
+        : value.cook_job?.id === job.id ? null : value.cook_job;
+      const keepLightingRunning = value.lighting_job?.state === 'running' && value.lighting_job.id !== job.id && job.state === 'queued';
+      const lightingJob = isLighting ? (active && !keepLightingRunning ? job : value.lighting_job?.id === job.id ? null : value.lighting_job)
+        : value.lighting_job?.id === job.id ? null : value.lighting_job;
       const keepRunning = value.active?.state === 'running' && value.active.id !== job.id && job.state === 'queued';
-      value = {...value, active: active && !keepRunning ? job : value.active?.id === job.id ? null : value.active,
+      const clearCookLight = isCook && !active && value.active?.for_cook === job.id && value.active.state === 'queued';
+      value = {...value,
+        active: active && !keepRunning && !(isCook && value.active && value.active.id !== job.id) ? job
+          : (value.active?.id === job.id || clearCookLight) ? null : value.active,
         queued_publish: queuedPublish,
+        cook_job: cookJob,
+        lighting_job: lightingJob,
         recent: active ? value.recent : [job, ...value.recent.filter(j => j.id !== job.id)]};
       emit(); schedule();
     }
@@ -221,6 +233,7 @@ export function createBakeQueue({keyParts} = {}) {
     connected: () => value.runner?.connected === true,
     finishedLightReason: () => finishedLightAvailability(value.runner, known),
     active: () => value.active,
+    lightingJob: () => value.lighting_job ?? (value.active?.kind === 'cooked' || value.active?.for_cook ? null : value.active),
     cooked: () => value.cooked,
     cookJob: () => value.cook_job,
     cookLight: () => value.active?.for_cook ? value.active : null,
@@ -229,13 +242,14 @@ export function createBakeQueue({keyParts} = {}) {
     enqueue: (round, key, publish, force = false, kind = 'lightmap') =>
       mutate('', {round, key, publish, force, ...(kind !== 'lightmap' && {kind})}),
     async cancel(id, {fallback = false} = {}) {
-      const job = [value.active, value.queued_publish].find(job => job?.id === id);
+      const job = [value.active, value.queued_publish, value.cook_job, value.lighting_job].find(job => job?.id === id);
       const round = job?.round, press = currentPress;
       if (fallback) fallbackCancellations.add(id); // Before mutate emits completion.
       try { return await mutate(`/jobs/${encodeURIComponent(id)}/cancel`, {}); }
       catch (error) {
         if (fallback) fallbackCancellations.delete(id);
-        else report({state: 'failed', text: resultText({state: 'failed', kind: job?.kind, error: error.message}),
+        else report({state: 'failed', ...(job?.kind === 'cooked' && {kind: 'cooked'}),
+          text: resultText({state: 'failed', kind: job?.kind, error: error.message}),
           round: currentRound === unknownRound ? round : currentRound}, press);
         throw error;
       }
@@ -280,7 +294,7 @@ export async function startEditorBake(queue, runtime, getRound, force = false, p
     if (queue.disposed?.()) return;
     if (edited()) throw editError();
     if (!queue.connected()) {
-      const active = queue.active?.();
+      const active = queue.lightingJob?.() ?? queue.active?.();
       const candidate = active?.kind === 'baked' ? queue.publishJob?.() : active;
       const job = candidate?.kind == null || candidate.kind === 'lightmap' ? candidate : null;
       if (job?.state === 'queued') {

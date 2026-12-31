@@ -155,7 +155,7 @@ function openingPatchHasGhost(before, after, walls, gableSections = null, gableI
     || (b.anchors || []).some(a => walls.has(a.host?.wall) && a.state === 'ghost'));
 }
 
-export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, lighting = null, bake = true, bakedLightExpected = false, site = {}, stage = null, liveUpdates = true, requiredPlants, viewer = false, bakedSource = false, qualityStorage, bakedStatus, viewerTier = null, standalone = false } = {}) {
+export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, lighting = null, bake = true, bakedLightExpected = false, site = {}, stage = null, liveUpdates = true, requiredPlants, viewer = false, bakedSource = false, qualityStorage, bakedStatus, viewerTier = null, standalone = false, bakedRecovery = true } = {}) {
   kit = kit || {};
   kit.manifest ||= manifest(kit);
   // Owner decision 2026-11-21 supersedes B15: the editor bakes on request;
@@ -167,7 +167,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   const search = new URLSearchParams(location.search);
   const requested = viewerTier ?? (viewer && !editor ? viewerQuality(search, qualityStorage) : search.get('tier'));
   const choice = requested === 'cooked' ? null : requested;
-  const recovery = createBakedRecovery({enabled:viewer && !editor, choice,
+  const recovery = createBakedRecovery({enabled:viewer && !editor && bakedRecovery, choice,
     standalone, status:bakedStatus});
   const probe = document.createElement('canvas').getContext('webgl2');
   if (!probe) {
@@ -201,14 +201,14 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     event.preventDefault();
     awaitingCrashRestore = true;
     ++environmentEpoch;
-    recovery.lost({baked:true, panel:!!view.panelTest,
-      save:() => view.panelTest?.saved,
-      release() {
-        wantsBaked = false; reportedTier = view.tier = 'low';
-        bakedViewer?.dispose(); bakedViewer = null;
-        environmentLight?.dispose();
-        el.dispatchEvent(new CustomEvent('twintierchange'));
-      }});
+    const release = () => {
+      wantsBaked = false; reportedTier = view.tier = 'low';
+      bakedViewer?.dispose(); bakedViewer = null;
+      environmentLight?.dispose();
+      el.dispatchEvent(new CustomEvent('twintierchange'));
+    };
+    if (!recovery.lost({baked:true, panel:!!view.panelTest, save:() => view.panelTest?.saved, release}) && !bakedRecovery)
+      release();
   };
   const contextRestored = () => { if (awaitingCrashRestore) { awaitingCrashRestore = false; updateTime(false, true); syncLowLighting(); render(); } };
   renderer3.domElement.addEventListener('webglcontextlost', contextLost);

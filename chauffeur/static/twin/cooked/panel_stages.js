@@ -53,8 +53,8 @@ export function createCookedStages(view, now=()=>performance.now()) {
             const index=view.views.indexOf(view.view), kinds=row.kinds?.[index];
             const material=view.saved.materials[view.saved.draws[draws.rows.indexOf(row)].show[index]?.material];
             const total=(row.mesh.geometry.index?.count ?? row.mesh.geometry.attributes.position.count)/3;
-            const target=name==='no-plants' ? (kinds?.plant ?? (row.pass==='plant' || material?.options.data.seasonLawn || material?.options.data.grassField ? total:0))
-                : name==='no-models' ? (kinds?.model ?? (material?.options.kind==='model'?total:0)) : 0;
+            const target=name==='no-plants' ? (kinds ? (kinds.plant ?? 0) : (row.pass==='plant' || material?.options.data.seasonLawn || material?.options.data.grassField ? total:0))
+                : name==='no-models' ? (kinds ? (kinds.model ?? 0) : (material?.options.kind==='model'?total:0)) : 0;
             const other=total-target, copies=row.mesh.isInstancedMesh?row.mesh.count:1;
             const hide=name==='empty' || target>0 && target>=other;
             if (target && other) metrics[hide?'mixed_hidden_triangles':'mixed_kept_triangles']+= (hide?other:target)*copies;
@@ -67,7 +67,16 @@ export function createCookedStages(view, now=()=>performance.now()) {
         });
         scope.defer(()=>{for (const mesh of hidden) mesh.visible=true;});
         if (['no-reflections','no-textures'].includes(name)) {
-            const replacements=new Map(), allocated=[], pixels=[];
+            const replacements=new Map(), allocated=[], pixels=[], pixelByIndex=new Map(), textures=[...view.textures];
+            const pixelFor=(i, bytes)=>{
+                let idx=pixelByIndex.get(i);
+                if (idx===undefined) {
+                    const pixel=new THREE.DataTexture(new Uint8Array(bytes),1,1);
+                    pixel.colorSpace=view.textures[i].colorSpace; pixel.channel=view.textures[i].channel; pixel.needsUpdate=true;
+                    pixels.push(pixel); idx=textures.push(pixel)-1; pixelByIndex.set(i,idx);
+                }
+                return idx;
+            };
             const originals=draws.rows.map(r=>[r.mesh,r.mesh.material]);
             scope.defer(()=>{for(const [mesh,material] of originals) mesh.material=material;
                 allocated.forEach(m=>m.dispose()); pixels.forEach(t=>t.dispose());});
@@ -76,21 +85,16 @@ export function createCookedStages(view, now=()=>performance.now()) {
                 if (!replacements.has(old)) {
                     const id=view.saved.draws[draws.rows.indexOf(row)].show[view.views.indexOf(view.view)]?.material;
                     if (id===undefined) continue;
-                    const data=structuredClone(view.saved.materials[id]), textures=[...view.textures];
+                    const data=structuredClone(view.saved.materials[id]);
                     if (name==='no-textures') for (const slot of ['map','normalMap','roughnessMap','metalnessMap']) {
                         const i=data.maps[slot]; if (i===undefined) continue;
                         // alpha, stored light, detail irradiance and the reflection
                         // store retain their original textures and dimensions.
-                        const pixel=new THREE.DataTexture(new Uint8Array(slot==='normalMap'?[128,128,255,255]:[255,255,255,255]),1,1);
-                        pixel.colorSpace=textures[i].colorSpace; pixel.channel=textures[i].channel; pixel.needsUpdate=true;
-                        pixels.push(pixel); data.maps[slot]=textures.push(pixel)-1;
+                        data.maps[slot]=pixelFor(i, slot==='normalMap'?[128,128,255,255]:[255,255,255,255]);
                     }
                     const surface=data.options.data.plantSurfaceMap;
                     if (name==='no-textures' && surface?.type==='Texture') {
-                        const pixel=new THREE.DataTexture(new Uint8Array([128,128,255,255]),1,1);
-                        pixel.colorSpace=textures[surface.value].colorSpace;
-                        pixel.channel=textures[surface.value].channel; pixel.needsUpdate=true;
-                        pixels.push(pixel); surface.value=textures.push(pixel)-1;
+                        surface.value=pixelFor(surface.value, [128,128,255,255]);
                     }
                     const material=view.buildMaterial(data,textures); allocated.push(material);
                     if (name==='no-reflections') withoutReflectionLookups(material);
@@ -113,6 +117,7 @@ export function createCookedStages(view, now=()=>performance.now()) {
             view.setLamps([{id:lamp.id,on}]); await view.waitForLight?.();
             metrics.first_change_ms=null; metrics.settled_light_ms=null;
         }
+        if (!view.settled()) await view.waitForLight?.();
         return {metrics, resetBaseline:true, ready:()=>view.settled(), settled:()=>view.settled(), measure(){measuring=true;}, frame(ms){elapsed=ms;},
             beforeDraw() {
                 if (lamp && measuring && switched===null) {

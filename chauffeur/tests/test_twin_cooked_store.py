@@ -92,6 +92,86 @@ def main():
         assert c.client.get(url, headers=runner).status_code == 200
         assert c.client.put(file_url, headers=c.mum, content=bytes([4])).status_code == 200
         assert c.client.put(url + '/' + old['key'], headers=c.mum, json=old).status_code == 200
+        assert response.headers['content-type'] == 'application/octet-stream'
+        assert response.headers['content-length'] == '1'
+        assert c.client.get(url + '/' + old['key'] + '/files/' + ('0' * 64), headers=c.panel).status_code == 404
+        # Deeply nested JSON returns 400 instead of 500 (RecursionError).
+        deep = ('[' * 1500) + (']' * 1500)
+        assert c.client.put(url + '/' + old['key'], headers=c.mum, content=deep.encode()).status_code == 400
+
+        # Open handle on oldest cook must not fail the 3rd save; partial cook is hidden and cleaned on next save.
+        def save_fresh(idx, payload):
+            light = f'{idx:032x}'
+            data = png()
+            baked.save_layer(light, 'sky', data)
+            baked.save_manifest(light, baked_body(light, data))
+            body = packed(round_id, light, payload)
+            store.save_file(body['key'], body['scene'], payload)
+            store.save_manifest(body['key'], body)
+            return body
+
+        c1 = save_fresh(10, b'cook-one-data')
+        c2 = save_fresh(11, b'cook-two-data')
+        c1_dir = store._root() / c1['key']
+        c1_file = c1_dir / c1['scene']
+        with c1_file.open('rb') as locked:
+            c3 = save_fresh(12, b'cook-three-data')
+            assert store.current() == c3
+            assert not (c1_dir / 'cook.json').exists()
+            assert store.manifest(c1['key']) is None
+            assert c.client.get(url + '/' + c1['key'] + '/files/' + c1['scene'], headers=c.panel).status_code == 404
+            assert locked.read() == b'cook-one-data'
+        c4 = save_fresh(13, b'cook-four-data')
+        assert store.current() == c4
+        assert not c1_dir.exists(), 'next save must remove leftover folder'
+
+        # If cook.json itself cannot be removed, leave the entire older folder untouched.
+        c3_dir = store._root() / c3['key']
+        c3_manifest = c3_dir / 'cook.json'
+        real_unlink = Path.unlink
+        def block_c3_manifest(self, *args, **kwargs):
+            if self == c3_manifest:
+                raise PermissionError('locked manifest')
+            return real_unlink(self, *args, **kwargs)
+        with patch.object(Path, 'unlink', block_c3_manifest):
+            c5 = save_fresh(14, b'cook-five-data')
+        assert store.current() == c5
+        assert c3_manifest.exists() and (c3_dir / c3['scene']).exists()
+
+        # open_file streams from an open handle and closes it on success, error, and client disconnect.
+        import asyncio
+        import main
+        handle, size = store.open_file(c5['key'], c5['scene'])
+        assert size == len(b'cook-five-data') and not handle.closed
+        resp = main._OpenFileResponse(handle, size, 'application/octet-stream', {'Cache-Control': 'private, max-age=31536000, immutable'})
+        sent = []
+        async def ok_receive():
+            await asyncio.sleep(10)
+            return {'type': 'http.disconnect'}
+        async def ok_send(msg):
+            sent.append(msg)
+        asyncio.run(resp({'type': 'http', 'method': 'GET'}, ok_receive, ok_send))
+        assert handle.closed
+        assert b''.join(m.get('body', b'') for m in sent if m['type'] == 'http.response.body') == b'cook-five-data'
+
+        handle2, size2 = store.open_file(c5['key'], c5['scene'])
+        resp2 = main._OpenFileResponse(handle2, size2, 'application/octet-stream', {})
+        async def fail_send(msg):
+            raise RuntimeError('connection broken')
+        try:
+            asyncio.run(resp2({'type': 'http', 'method': 'GET'}, ok_receive, fail_send))
+        except RuntimeError:
+            pass
+        assert handle2.closed, 'handle must close on send error'
+
+        handle3, size3 = store.open_file(c5['key'], c5['scene'])
+        resp3 = main._OpenFileResponse(handle3, size3, 'application/octet-stream', {})
+        async def disc_receive():
+            return {'type': 'http.disconnect'}
+        async def slow_send(msg):
+            await asyncio.sleep(0.05)
+        asyncio.run(resp3({'type': 'http', 'method': 'GET'}, disc_receive, slow_send))
+        assert handle3.closed, 'handle must close on client disconnect'
     print('PASS cooked atomic files, retention, light protection, and stale round fence')
 
 

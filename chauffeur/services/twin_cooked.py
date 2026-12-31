@@ -7,12 +7,17 @@ Hashes are verified at upload; manifest reads check sizes of immutable hash name
 """
 from copy import deepcopy
 import json
+import logging
+import os
 from pathlib import Path
 import shutil
 import time
 
 from services import twin_store, twin_baked
 from services.twin_cooked_format import MAX_FILE_BYTES, check_key, check_file, file_id, validate_cook
+
+_LOGGER = logging.getLogger(__name__)
+_PRUNE_MARKER = '.pruning'
 
 
 def _root():
@@ -84,7 +89,14 @@ def save_file(key, id, data):
     if len(data) > MAX_FILE_BYTES or file_id(data) != id:
         raise ValueError('The cooked file must match its SHA-256 and fit within 64 MB.')
     with twin_store._LOCK:
-        twin_baked._write(_root() / key / id, data)
+        directory = _root() / key
+        try:
+            (directory / _PRUNE_MARKER).unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
+        twin_baked._write(directory / id, data)
 
 
 def read_file(key, id):
@@ -95,6 +107,22 @@ def read_file(key, id):
         if body and any(row['id'] == id for row in body['files']):
             return _root() / key / id
         raise FileNotFoundError(id)
+
+
+def open_file(key, id):
+    check_key(key)
+    check_file(id)
+    with twin_store._LOCK:
+        body = _complete(_root() / key)
+        if not body or not any(row['id'] == id for row in body['files']):
+            raise FileNotFoundError(id)
+        handle = (_root() / key / id).open('rb')
+        try:
+            size = os.fstat(handle.fileno()).st_size
+        except Exception:
+            handle.close()
+            raise
+        return handle, size
 
 
 def save_manifest(key, body):
@@ -113,13 +141,70 @@ def save_manifest(key, body):
         if not matches or twin_baked.manifest(body['baked']) is None:
             raise ValueError('The cooked house files or finished light are incomplete.')
         twin_store.atomic_json(directory / 'cook.json', body)
-        keep = [d for _, d in _ordered() if _complete(d)][:2]
-        for other in _root().glob('*'):
-            if other in keep:
-                listed = {r['id'] for r in _complete(other)['files']} | {'cook.json'}
-                for file in other.iterdir():
+        _prune_after_save()
+        return body
+
+
+def _prune_after_save():
+    keep = [d for _, d in _ordered() if _complete(d)][:2]
+    cutoff = time.time() - 86400
+    try:
+        others = list(_root().iterdir())
+    except FileNotFoundError:
+        return
+    except OSError:
+        _LOGGER.warning('Unable to list cooked house folders during prune.', exc_info=True)
+        return
+    for other in others:
+        if other in keep:
+            complete = _complete(other)
+            if complete is None:
+                continue
+            listed = {r['id'] for r in complete['files']} | {'cook.json'}
+            try:
+                files = list(other.iterdir())
+            except FileNotFoundError:
+                continue
+            except OSError:
+                _LOGGER.warning('Unable to list cooked house files for %s.', other.name, exc_info=True)
+                continue
+            for file in files:
+                try:
                     if file.is_file() and file.name not in listed:
                         file.unlink()
-            elif other.is_dir() and (_complete(other) or other.stat().st_mtime < time.time() - 86400):
-                shutil.rmtree(other)
-        return body
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    _LOGGER.warning('Unable to remove extra cooked file %s for %s.', file.name, other.name, exc_info=True)
+            continue
+        try:
+            if not other.is_dir():
+                continue
+            marker = other / _PRUNE_MARKER
+            is_complete = _complete(other) is not None
+            if not is_complete and not marker.exists() and other.stat().st_mtime >= cutoff:
+                continue
+        except FileNotFoundError:
+            continue
+        except OSError:
+            _LOGGER.warning('Unable to inspect old cooked house folder %s.', other.name, exc_info=True)
+            continue
+        manifest_path = other / 'cook.json'
+        try:
+            if manifest_path.exists():
+                manifest_path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            _LOGGER.warning('Unable to remove cooked manifest for %s; leaving folder intact.', other.name, exc_info=True)
+            continue
+        try:
+            shutil.rmtree(other)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            _LOGGER.warning('Unable to remove old cooked house files for %s.', other.name, exc_info=True)
+            try:
+                marker.write_bytes(b'')
+            except OSError:
+                pass

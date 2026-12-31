@@ -43,7 +43,8 @@ export async function runCookedJob({prepare, report, signal, beginCommit, api, r
         const deadline = now() + 180000;
         for (;;) {
             signal.throwIfAborted();
-            const status = view.bakedViewer?.status() || view.lightingStatus();
+            if (!view.bakedViewer) throw new Error('Finished light is not available in this viewer.');
+            const status = view.bakedViewer.status();
             const houseBusy = !view.ready || view.houseSettling || view.yardSettling ||
                 (view.lightingWaits?.() || []).some(x => x !== 'baked-light');
             check?.(!houseBusy);
@@ -69,8 +70,8 @@ export async function runCookedJob({prepare, report, signal, beginCommit, api, r
             pause: async () => {signal.throwIfAborted(); await breathe();},
             onStep: () => signal.throwIfAborted()});
         signal.throwIfAborted();
-        if (!await beginCommit()) return {};
         const {cook:manifest, files} = result.files;
+        if (!await beginCommit({cookedKey: manifest.key})) return {};
         const retryPauses = [10000, 30000, 60000, 60000, 60000, 60000];
         const put = async (path, body, json = false) => {
             for (let attempt = 0; ; attempt++) {
@@ -83,7 +84,7 @@ export async function runCookedJob({prepare, report, signal, beginCommit, api, r
                     const error = Object.assign(new Error('Could not save cooked house (HTTP ' + response.status + ').'), {status:response.status});
                     throw error;
                 } catch (error) {
-                    if (attempt >= retryPauses.length || error.status && error.status < 500) throw error;
+                    if (signal.aborted || attempt >= retryPauses.length || error.status && error.status < 500) throw error;
                     await sleep(retryPauses[attempt]);
                 }
             }

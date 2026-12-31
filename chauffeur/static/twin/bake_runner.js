@@ -490,13 +490,14 @@ export function createRunner({ api, runner, version, updateStorage, mount, bake,
         }
       }, now);
       const report = (state, finished = false) => { current = state; return progress(state, finished); };
-      const beginCommit = async () => {
+      const beginCommit = async (extra = {}) => {
         const delays = [1000, 3000];
         const started = now();
         let waited = 0;
+        const payload = { runner, ...(extra?.cookedKey !== undefined ? { cookedKey: extra.cookedKey } : {}) };
         for (let attempt = 0; !signal.aborted; attempt++) {
           try {
-            const answer = await json(api, path + '/begin-commit', { runner });
+            const answer = await json(api, path + '/begin-commit', payload);
             if (answer.commit === false) controller.abort();
             if (typeof answer.commit !== 'boolean') throw new Error('The app did not confirm the lighting save.');
             if (answer.commit) { committed = true; lastHeartbeat = now(); }
@@ -752,7 +753,7 @@ export async function bootRunner() {
         const view = await mountTwin(host, { plan, kit: {...kit, ...(!baked && !cooked && {bakeOnly: true, bakeFullLods}),
           bakeSignal: downloads.signal, bakeModels: downloads}, round: house.round, site: house.site, stage: house.stage,
           tier: cooked ? 'baked' : baked ? 'low' : 'max', bakedSource: baked,
-          ...(cooked && {lighting:house.lighting, viewer:true, viewerTier:'baked'}),
+          ...(cooked && {lighting:house.lighting, viewer:true, viewerTier:'baked', bakedRecovery:false}),
           liveUpdates: false, requiredPlants: signal, bake: cooked ? true : { mount: (v, r) => { root = r; rootVersion++; } } });
         view.lighting = house.lighting;
         return {view, root: () => root, check: downloads.check, message: downloads.message, dispose() {

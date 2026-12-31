@@ -77,6 +77,25 @@ cookChip.update({});assert.equal(cookButton('Publish').hidden,true);assert.equal
 assert.match(cookHost.textContent,/Cooking the house on the PC \(1 of 3\)/);
 cookSnapshot.published.matches=false;cookChip.update({});assert.equal(cookButton('Publish').hidden,false);
 cookButton('Cancel').click();await flush();assert.deepEqual(cookCancels,['cook']);
+// In-tab publish Cancel stays enabled even if an older cookJob has cancel_requested.
+let tabRelease, tabBake={key:'key',complete:false,baking:false,stale:['lamp'],done:0,total:2};
+let tabCancels=0;
+const tabHost=document.createElement('div');document.body.append(tabHost);
+const tabChip=createStatusChip(tabHost,{
+ getSnapshot:()=>({current_round:2,published:{round:1,matches:false}}),
+ getRuntime:()=>({state:()=>tabBake,start:()=>{tabBake.baking=true;return new Promise(r=>tabRelease=r);},cancel:()=>{tabCancels++;tabBake.baking=false;}}),
+ post:async()=>{},refresh:async()=>{},
+ queue:{cooked:()=>({cooked:{key:'old'},current:false}),cookJob:()=>({id:'cook',state:'running',kind:'cooked',cancel_requested:true}),
+  connected:()=>false,active:()=>null,cancel:async()=>{},subscribe:()=>()=>{},onFinished:()=>()=>{}}
+});
+const tabBtn=label=>[...tabHost.querySelectorAll('button')].find(b=>b.textContent===label);
+tabBtn('Publish').click();await flush();
+assert.equal(tabBtn('Cancel').hidden,false);
+assert.equal(tabBtn('Cancel').disabled,false,'in-tab publish Cancel must not be disabled by a cancelling cookJob');
+tabBtn('Cancel').click();await flush();
+assert.equal(tabCancels,1);
+tabRelease();await flush();
+tabChip.dispose();
 cookChip.dispose();
 chip.dispose();console.log('PASS publish chip');process.exit(0);
 """

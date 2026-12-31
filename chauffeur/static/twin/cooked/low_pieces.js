@@ -103,7 +103,7 @@ export async function cookLowPiece(mesh, group, source, camera, pause) {
         || source.fixtures?.[bulb.key]?.includes(id);
     const matches = (lamp,id) => id && (lamp.id===id || lamp.members.includes(id)
         || source.glowState?.bulbs?.some(b=>bulbOf(b,id) && b.layer===lamp.id));
-    let lamps=(source.lamps??[]).filter(l => ids.some(id=>matches(l,id)));
+    const defaultLamps=(source.lamps??[]).filter(l => ids.some(id=>matches(l,id)));
     // An attic's box reaches past its sloping roof: what lies on a roof is outside.
     let onRoof=false;
     for(let node=mesh;node;node=node.parent) if(node.name==='roof' || node.name?.endsWith(':roof')) onRoof=true;
@@ -125,10 +125,10 @@ export async function cookLowPiece(mesh, group, source, camera, pause) {
         return {extraUV:Object.fromEntries(['uv1','uv2','uv3'].map(name=>[name,attrs[name] ? new THREE.Vector2().fromBufferAttribute(attrs[name],i) : new THREE.Vector2()])),p:p.applyMatrix4(matrix),n:n.applyMatrix3(normals).normalize(),uv:attrs.uv ? new THREE.Vector2().fromBufferAttribute(attrs.uv,i) : new THREE.Vector2(),colour:material.vertexColors&&attrs.color ? new THREE.Vector3().fromBufferAttribute(attrs.color,i).multiply(instanceColour) : instanceColour.clone()};
     };
     const midpoint=(a,b)=>({extraUV:Object.fromEntries(['uv1','uv2','uv3'].map(name=>[name,a.extraUV[name].clone().lerp(b.extraUV[name],.5)])),p:a.p.clone().lerp(b.p,.5),n:a.n.clone().lerp(b.n,.5).normalize(),uv:a.uv.clone().lerp(b.uv,.5),colour:a.colour.clone().lerp(b.colour,.5)});
-    function triangle(vertices, level=0) {
+    function triangle(vertices, lamps, level=0) {
         if(underwater && level<6 && Math.max(...vertices.map(v=>v.p.y))-Math.min(...vertices.map(v=>v.p.y))>.15) {
             const [a,b,c]=vertices,ab=midpoint(a,b),bc=midpoint(b,c),ca=midpoint(c,a);
-            for(const tri of [[a,ab,ca],[ab,b,bc],[ca,bc,c],[ab,bc,ca]]) triangle(tri,level+1);
+            for(const tri of [[a,ab,ca],[ab,b,bc],[ca,bc,c],[ab,bc,ca]]) triangle(tri,lamps,level+1);
             return;
         }
         const centre=vertices.reduce((p,v)=>p.add(v.p),new THREE.Vector3()).multiplyScalar(1/3);
@@ -162,9 +162,10 @@ export async function cookLowPiece(mesh, group, source, camera, pause) {
         const vertex=mesh.geometry.index?.getX(i)??i;
         const range=mesh.userData.snapRanges?.find(r=>vertex>=r.start && vertex<r.start+r.count);
         // Other parts of a lamp model carry the fixture's id too; only its shade glows.
-        if(range?.fixtureId && ids.some(Boolean)) lamps=(source.lamps??[]).filter(l=>matches(l,range.fixtureId));
+        const lamps=range?.fixtureId && ids.some(Boolean)
+            ? (source.lamps??[]).filter(l=>matches(l,range.fixtureId)) : defaultLamps;
         const start=values.position.length/3;
-        triangle((matrix.determinant()<0?[0,2,1]:[0,1,2]).map(k=>read(mesh.geometry.index?.getX(i+k)??i+k)));
+        triangle((matrix.determinant()<0?[0,2,1]:[0,1,2]).map(k=>read(mesh.geometry.index?.getX(i+k)??i+k)), lamps);
         if(lamps.length) {
             const lampGain=rangeGain(range?.fixtureId ?? ids[0]);
             const lampIds=lamps.map(l=>l.id), count=values.position.length/3-start, previous=ranges.at(-1);

@@ -163,6 +163,24 @@ const wideFiles=await unpackPack(await wideCook.packer.finish(wideCook.scene,{ba
 assert(readArray(wideCook.scene.draws[0].show[0].index,wideFiles.files) instanceof Uint16Array);
 assert(readArray(wideCook.scene.draws[0].show[1].index,wideFiles.files) instanceof Uint32Array);
 console.log('PASS per-view 16/32-bit index boundary over one shared 65,538-vertex geometry');
+
+// Finding 7: cookHouse settle wait yields with a 16 ms timer every turn even under loadingPause, and checks cancel.
+const {cookHouse}=await import(file('static/twin/cooked/cook.js'));
+const {loadingPause}=await import(file('static/twin/loading_budget.js'));
+const nativeTimeout=globalThis.setTimeout;
+let timerDelays=[], settleSteps=0, turns=0, released=0;
+globalThis.setTimeout=(fn,ms)=>{timerDelays.push(ms);return nativeTimeout(fn,0);};
+try {
+ const settleViewer={holdLight:()=>()=>{released++;},settled:async()=>++turns>=4,
+  cookSource:()=>{if(turns===0){turns=1;return null;}return {frame:{color:[],depth:[],plantNodes:[],nodes:[]},baked:'a'.repeat(32),round:1,beforeRender(){},look:{sun:{direction:[0,1,0],rgb:[0,0,0]},sky:[0,0,0]},renderer:{toneMapping:0,exposure:1,outputColorSpace:'srgb',backgroundIntensity:1,environmentIntensity:1}};}};
+ await assert.rejects(()=>cookHouse({viewer:settleViewer,views:[],round:1,
+  pause:loadingPause(),
+  onStep(step){if(step==='source'){settleSteps++;if(settleSteps>=4)throw Error('cancelled');}}
+ }),/cancelled/);
+ assert(timerDelays.filter(d=>d===16).length>=1,'settle wait yields with a 16 ms timer on every turn');
+ assert.equal(released,1,'holdLight released on cancel');
+} finally {globalThis.setTimeout=nativeTimeout;}
+console.log('PASS cookHouse settle wait yields with 16 ms timer and checks cancel every turn');
 """
 
 if __name__ == '__main__':

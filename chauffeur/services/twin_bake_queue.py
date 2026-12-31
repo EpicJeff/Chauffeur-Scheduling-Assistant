@@ -144,6 +144,7 @@ def _stale(state, now, reclaiming=None, page_id=None, cook_reclaiming=None):
                 if job.get('committing') or job.get('manifest_saved'):
                     job['interrupted_save'] = True
             job.pop('committing', None)
+            job.pop('cooked_key', None)
             job.pop('claimed_page', None)
             job['last_runner_activity'] = heartbeat
             job.update(claimed_by=None, heartbeat=None, updated=now)
@@ -222,10 +223,12 @@ def _finish_cooked(state, job, ok, error, key, needs_light):
             light = _new_job(job['round'], '0' * 32, False, 'cook', False, 'baked', _now())
             light['for_cook'] = job['id']
             state['jobs'].insert(0, light)
+        job.pop('cooked_key', None)
         job.update(state='queued', waiting_for=light['id'], claimed_by=None, heartbeat=None,
                    progress={'phase': 'cooked:light', 'done': 0, 'total': 0})
         return
     committed = job.pop('committing', False)
+    job.pop('cooked_key', None)
     try:
         body = twin_cooked.manifest(key) if ok and key else None
     except (ValueError, OSError):
@@ -319,6 +322,7 @@ def claim(runner, *, version_matches=True, legacy=False, kinds=None, baker=None,
             elif queued:
                 job = min(reversed(queued), key=_claim_order)
                 job.pop('committing', None)
+                job.pop('cooked_key', None)
                 job.pop('manifest_saved', None)
                 job.update(state='running', claimed_by=runner, heartbeat=now, updated=now)
                 if page_id is not None:
@@ -361,16 +365,20 @@ def progress(job_id, runner, done, total, phase, baked=None, baked_ids=None):
         return {'cancel': job['cancel_requested'] and not job.get('committing', False)}
 
 
-def begin_commit(job_id, runner):
+def begin_commit(job_id, runner, cooked_key=None):
     """Order the first page or Baked layer upload with Cancel and replacement."""
     _check_runner_update(job_id)
     with _LOCK:
         state, now = _load(), _now()
         job = _claimed(state, job_id, runner)
+        if job['kind'] == 'cooked':
+            twin_cooked.check_key(cooked_key)
         if job['cancel_requested'] and not job.get('committing'):
             return {'commit': False}
         _seen(runner, now)
         job.update(committing=True, heartbeat=now, updated=now)
+        if job['kind'] == 'cooked':
+            job['cooked_key'] = cooked_key
         _save(state)
         return {'commit': True}
 
@@ -442,7 +450,9 @@ def _ready_manifest(job):
 
 def _saved_job_result(job, manifest):
     if job['kind'] == 'cooked':
-        return bool(job.get('committing') and manifest and manifest['round'] == job['round'])
+        key = job.get('cooked_key')
+        return bool(job.get('committing') and key and manifest
+                    and manifest['key'] == key and manifest['round'] == job['round'])
     if not manifest or manifest['round'] != job['round'] or manifest.get('bakeJob') != job['id']:
         return False
     lights = manifest.get('lights')
@@ -481,7 +491,10 @@ def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=
         job = _claimed(state, job_id, runner)
         if job['kind'] == 'cooked':
             _finish_cooked(state, job, ok, error, cooked_key, needs_light)
-            job.update(updated=now, heartbeat=now)
+            _seen(runner, now)
+            job['updated'] = now
+            if job['state'] != 'queued':
+                job['heartbeat'] = now
             _save(state)
             return deepcopy(job)
         if job['kind'] == 'baked':
@@ -580,12 +593,17 @@ def status():
         queued = [j for j in state['jobs'] if j['state'] == 'queued']
         active = running
         if active is None:
-            active = min(reversed(queued), key=_claim_order, default=None)
+            ready = [j for j in queued if _dependency_ready(state, j)]
+            active = min(reversed(ready or queued), key=_claim_order, default=None)
         queued_publish = next((j for j in queued if j['publish']), None)
+        lighting = (running if running and running['kind'] != 'cooked' and not running.get('for_cook')
+                    else min(reversed([j for j in queued if j['kind'] != 'cooked' and not j.get('for_cook')]),
+                             key=_claim_order, default=None))
         recent = sorted((j for j in state['jobs'] if j['state'] not in _UNFINISHED),
                         key=lambda j: j['updated'], reverse=True)[:10]
         return {'runner': runner, 'active': _public(active) if active else None,
                 'queued_publish': _public(queued_publish) if queued_publish else None,
+                'lighting_job': _public(lighting) if lighting else None,
                 'recent': [_public(job) for job in recent], 'draft_round': twin_store.current_id(),
                 'cooked': twin_cooked.status(),
                 'cook_job': next((_public(j) for j in state['jobs'] if j['kind'] == 'cooked' and j['state'] in _UNFINISHED), None)}

@@ -13,7 +13,7 @@ A first test for the wall panel. Design `docs/design/2026-12-30-twin-cooked-hous
 - **Panel test on Cooked:** `house/twin?tier=cooked&paneltest=1`, twelve steps, including without plants, furniture, reflections or textures, and the time from a lamp switch to finished light. No cooked house, a damaged one or an unsupported screen is saved as a failed run.
 - **Measured on the dev PC:** about 76 MB in 13 files, 272 draws, 1.66M triangles, 76 programs, loaded in about 14 s on a quiet PC, longest freeze about 0.2 s in the panel test run. A cook takes about four minutes from Publish when the light is current. The wall panel is not measured.
 - **Limits.** One fixed time (16:00 on the day of the cook), one weather, lamps off as cooked. No moving sun, weather, doors, robots, flames, taps or modes. Glass shades, shower glass, windows and reflections keep the light they were cooked with when a lamp is switched. Solar panels are a little bluer than on Baked.
-- **Tests:** `test_twin_cooked_*.py`, `test_twin_publish.py`, `test_twin_bake_queue.py`, `test_twin_bake_runner_auth.py`, `test_twin_bake_runner_page_js.py`, `test_twin_panel_test_js.py`, `test_twin_panel_tests_api.py`.
+- **Tests:** `test_twin_cooked_*.py`, `test_twin_publish.py`, `test_twin_bake_queue.py`, `test_twin_bake_runner_auth.py`, `test_twin_bake_runner_page_js.py`, `test_twin_panel_test_js.py`, `test_twin_panel_tests_api.py`, `test_twin_bake_queue_editor_js.py`, `test_twin_publish_chip_js.py`, `test_twin_baked_recovery_js.py`.
 
 **v2.499.1270 (2026-12-30, node and Python tests; manager look in Chrome on an invented street; NOT device-verified): the colours and materials of each house on the street.**
 
