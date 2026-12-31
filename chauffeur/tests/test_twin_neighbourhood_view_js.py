@@ -153,7 +153,7 @@ await check('a swap cancelled by a stage edit that is undone starts again',async
  }finally{release?.();v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
 });
 for(const tier of ['low','high'])await check('picks of a house that is not drawn never rebuild the street '+tier,async()=>{
- const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];let shells=0;const v=mount(d,{tier,fetchData:async()=>structuredClone(d)});
+ const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];const v=mount(d,{tier,fetchData:async()=>structuredClone(d)});
  try{await v.ready;await reviewSettled(v);const terrain=v.group.getObjectByName('neighbourhood-terrain'),old=v.group.children.filter(m=>m.name.startsWith('neighbourhood-house-'));
   d.house_colours={stamp:'2',houses:{'not-drawn':{colours:{wall:'#123456'},materials:{wall:'stucco'}}}};await v.reload();await reviewPause(80);await reviewSettled(v);
   assert.ok(v.group.getObjectByName(terrain.name)===terrain,'street kept');old.forEach(m=>assert.ok(v.group.children.includes(m),'houses kept'));
@@ -170,7 +170,7 @@ await check('a cancelled swap of a house the new map lost leaves the street alon
  }finally{release?.();v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
 });
 for(const [tier,fail] of [['high',false],['high',true],['low',false],['low',true]])await check('a material picked while types build reaches a plain house '+tier+' types fail='+fail,async()=>{
- const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32)];const id=d.houses[0].id;
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32)];const id=d.houses[1].id;
  let builds=0,v=null;globalThis.testBake=p=>reviewBake(p);
  globalThis.observeHouseTypes=()=>{if(++builds===1)v.setHousePicks(id,{materials:{wall:'brick'}});if(fail)throw Error('no types today');};
  v=mount(d,{tier,kit:{},fetchLightBytes:async()=>{throw Error('no light');},materialFor:(_,role)=>{if(['walls','roof'].includes(role))return {material:null,colour:null};throw Error('no batch');}});
@@ -178,6 +178,48 @@ for(const [tier,fail] of [['high',false],['high',true],['low',false],['low',true
  try{await v.ready;for(let i=0;i<400&&!drawn();i++)await reviewPause(5);assert.ok(drawn(),v.group.children.map(m=>m.name).join());
   await reviewPause(200);const n=builds;await reviewPause(300);assert.equal(builds,n,'no rebuild loop');
  }finally{v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+// Shell meshes that show this house now, by name.
+const shellsOf=(v,id)=>v.group.children.filter(m=>m.userData.activeShells?.includes(id)||!m.userData.activeShells&&m.userData.shellRanges?.some(r=>r.house===id)).map(m=>m.name);
+await check('a material picked and released while plain houses are made is not kept',async()=>{
+ const d=fixture();d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32)];const id=d.houses[0].id;let v=null,phase=0;
+ globalThis.observeYield=()=>{if(v&&!phase){phase=1;v.setHousePicks(id,{materials:{wall:'brick'}});}};
+ v=mount(d,{materialFor:key=>{if(key==='brick_red'&&phase===1){phase=2;v.setHousePicks(id,null);}return {material:null,colour:null};}});
+ try{await v.ready;for(let i=0;i<300&&shellsOf(v,id).includes('neighbourhood-house-wall:brick_red');i++)await reviewPause(5);await reviewSettled(v);assert.equal(phase,2,'the pick was drawn, then released');
+  assert.ok(shellsOf(v,id).includes('neighbourhood-house-wall:siding'),shellsOf(v,id).join());assert.ok(!shellsOf(v,id).includes('neighbourhood-house-wall:brick_red'));
+ }finally{v.dispose();delete globalThis.observeYield;}
+});
+await check('a new map with another cladding builds plain houses once',async()=>{
+ const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];const id=d.houses[0].id,streets=new Set();
+ const v=mount(null,{fetchData:async()=>structuredClone(d),onChange:h=>{const t=h.group.getObjectByName('neighbourhood-terrain');if(t)streets.add(t.uuid);}});
+ try{await v.ready;await reviewSettled(v);assert.equal(streets.size,1);d.stamp='map-2';d.houses[0].finish.cladding='stucco';await v.reload();await reviewPause(80);await reviewSettled(v);
+  assert.ok(shellsOf(v,id).includes('neighbourhood-house-wall:stucco'));assert.equal(streets.size,2,'one build for the new map');
+ }finally{v.dispose();}
+});
+await check('batches that fail after a house was shown never loop',async()=>{
+ const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32),house(80,-100,'gable',0,40,32),house(-80,-100,'gable',0,40,32)];for(const h of d.houses)h.finish.cladding='stucco_other';
+ let builds=0,thrown=0,v=null;globalThis.observeHouseTypes=()=>builds++;globalThis.testBake=p=>reviewBake(p);
+ v=mount(d,{kit:{},materialFor:()=>({material:null,colour:null}),onChange:h=>{if(h.group.children.some(m=>m.isBatchedMesh)&&!h.housesReady){thrown++;throw Error('no paint');}}});
+ try{await v.ready;await reviewPause(600);assert.ok(thrown,'the failure happened');assert.equal(builds,1,'no rebuild loop');assert.ok(v.settled);
+  for(const h of d.houses)assert.ok(shellsOf(v,h.id).includes('neighbourhood-house-wall:stucco_other'),'plain house shown');
+ }finally{v.dispose();delete globalThis.observeHouseTypes;delete globalThis.testBake;}
+});
+await check('a pick on a plain house reaches a Low street whose houses are replaced twice',async()=>{
+ const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:17},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
+ const clock=Date.now,lawn=new THREE.MeshStandardMaterial({color:'#336633'}),missing=[];let fail=true,id=null,edit=null,armed=false;
+ const file=u=>String(u).split('/').pop();let v=null;
+ globalThis.observeHouseTypes=(_,result)=>{
+  if(!armed){globalThis.lastTypes=result;return;}
+  if(edit)return;v.setHousePicks(id,{materials:{wall:'brick'}});lawn.color.set('#224422');edit=v.setStage(stage);
+ };
+ v=mount(d,{tier:'low',kit:input.kit,getLawnMaterial:()=>lawn,fetchLightBytes:async url=>{const f=file(url);if(missing.length<2&&!missing.includes(f)&&fail)missing.push(f);if(f===missing[1]||fail&&f===missing[0])throw Error('missing');return readFileSync(url);}});
+ try{await v.ready;await waitWoods(v);assert.equal(missing.length,2);
+  const byType=new Map(globalThis.lastTypes.types.map(t=>[t.id,t.spec.template]));id=Object.entries(globalThis.lastTypes.assign).find(([,f])=>missing[1].startsWith(byType.get(f.type)+'.'))[0];
+  assert.ok(shellsOf(v,id).includes('neighbourhood-house-wall:siding'),'plain before the pick');const before=v.metrics.light_lots;
+  armed=true;fail=false;Date.now=()=>clock()+31000;await v.reload();for(let i=0;i<1500&&!edit;i++)await reviewPause(5);assert.ok(edit);await edit;
+  for(let i=0;i<1000&&!(v.housesReady&&shellsOf(v,id).includes('neighbourhood-house-wall:brick_red'));i++)await reviewPause(5);
+  assert.ok(v.metrics.light_lots>before,'the late file arrived');assert.equal(v.houseLook(id).materials.wall,'brick');assert.ok(shellsOf(v,id).includes('neighbourhood-house-wall:brick_red'),shellsOf(v,id).join());
+ }finally{v.dispose();lawn.dispose();Date.now=clock;delete globalThis.observeHouseTypes;delete globalThis.lastTypes;}
 });
 await check('a refresh that undoes an edit reports a settled street',async()=>{
  const d=fixture(),seen=[];const v=mount(d,{stageFor:()=>stage,onChange:h=>seen.push(h.settled)});

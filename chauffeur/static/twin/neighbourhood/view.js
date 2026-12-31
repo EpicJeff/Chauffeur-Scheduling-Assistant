@@ -118,6 +118,8 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   // still carry the older picks for them, but its map is wanted.
   const savedPicks=new Map();
   const heldPicks=new Map(),looks=new Map(),drawnMaterials=new Map(),swaps=new Map();
+  // What the plain shells are drawn in, for when they are shown again.
+  let plainMaterials=new Map();
   // A pick never retries a house that failed with the same inputs, or the end of
   // each build would start the next one. A rebuild for any other reason (stage,
   // styles, map) has its own cause, so it tries every house again.
@@ -128,11 +130,12 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   // A material picked after the shells were drawn still needs its own rebuild.
   const failBuild=id=>{if(materialStamp(id)===drawnMaterials.get(id))failHouse(id);};
   let replaceHouse=null,builtMaterials=null;
+  const stampOf=(wall,roof)=>JSON.stringify({wall:wall||null,roof:roof||null});
   const materialStamp=id=>{
     const picks=picksFor(id)?.materials||{},look=looks.get(id),main=look?.resolver.main;
     const record=builtRecords.find(r=>r.id===id)||payload?.houses?.find(r=>r.id===id);
-    return JSON.stringify({wall:KIT_MATERIALS[picks.wall]||look?.automatic?.wall||main?.wall?.id||record?.finish.cladding||null,
-      roof:KIT_MATERIALS[picks.roof]||look?.automatic?.roof||main?.roof?.id||record?.finish.roof_material||null});
+    return stampOf(KIT_MATERIALS[picks.wall]||look?.automatic?.wall||main?.wall?.id||record?.finish.cladding,
+      KIT_MATERIALS[picks.roof]||look?.automatic?.roof||main?.roof?.id||record?.finish.roof_material);
   };
   // Materials stay out of the street key: changeHouse already swaps the house or
   // queues the rebuild, and the viewer sends its stage back on every repaint. A
@@ -444,8 +447,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     const local=tag(new THREE.Group());
     const measured={longestStepMs:0,firstViewMs:0,shellsMs:0,full_lots:0,light_lots:0,plain_lots:0,borrowed_lots:0,shrunk_lots:0,lightLoadMs:0,lightErrors:[],budget_lots:0,houseTriangles:0};
     const step=fn=>{const start=performance.now();try{return fn();}finally{measured.longestStepMs=Math.max(measured.longestStepMs,performance.now()-start);}};
-    let records=[];
-    const materialsPicked=id=>JSON.stringify(picksFor(id)?.materials||null),pickedAtStart=new Map((data.houses||[]).map(r=>[r.id,materialsPicked(r.id)]));
+    let records=[],shellMaterials=null;
     const current=()=>!stopped&&version===epoch&&data.stamp===payload?.stamp;
     async function finishStreet(){
       resolveYards();
@@ -553,6 +555,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           }
         } while(!houseStep.done);
         const houses=houseStep.value;records=houses.records;
+        shellMaterials=new Map([...houses.drawn].map(([id,m])=>[id,stampOf(m.wall,m.roof)]));
         if(tier==='low'&&houses.parts.size+5>15){
           const sizes={positions:0,normals:0,uvs:0,colours:0,indices:0},ranges=[];
           step(()=>{for(const [key,part]of houses.parts)if(key!=='opening-lit')for(const name of Object.keys(sizes))sizes[name]+=part[name].length;});
@@ -650,8 +653,11 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       sweep();
       group.visible=!hidden;if(!hiddenDepth)scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=payload?.stamp===data.stamp?payload:data;
       measured.shellsMs=performance.now()-started;metrics=measured;
-      if(!reuseHouses){builtMaterials=streetMaterials();drawnMaterials.clear();for(const r of records)drawnMaterials.set(r.id,pickedAtStart.get(r.id)===materialsPicked(r.id)?materialStamp(r.id):null);}
-      builtRequestKey=requested;builtGroundKey=nextGroundKey;builtStyle=startStyle;builtRecords=yardRecords||records;builtYardFits=yardFits;builtWoodMixKey=woodMixKey;
+      builtRequestKey=requested;builtGroundKey=nextGroundKey;builtStyle=startStyle;builtRecords=yardRecords||records;
+      // Kept shells keep their record: they may be drawn in an older pick.
+      if(shellMaterials){plainMaterials=shellMaterials;drawnMaterials.clear();for(const [id,stamp]of plainMaterials)drawnMaterials.set(id,stamp);}
+      if(!reuseHouses)builtMaterials=streetMaterials();
+      builtYardFits=yardFits;builtWoodMixKey=woodMixKey;
       typesComplete=!kit||reuseHouses||!records.length;
       if(!reuseHouses&&!replacingLow){measured.plain_lots=records.length;screenLightErrors=[];}
       const hasPlanting=!!pendingPlants&&!!(pendingPlants.count||(yardRecords||records).some(r=>r.shrubs?.length||r.trees?.length));
@@ -1055,6 +1061,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           // Batch setup failure leaves complete, usable shells for every house.
           if(!current())return false;
           controller?.dispose();yardFits.clear();typeBatches=null;replaceHouse=null;looks.clear();garageSamples=[];swapShells([],true);
+          for(const [id,stamp]of plainMaterials)drawnMaterials.set(id,stamp);
           for(const id of Object.keys(assign))failBuild(id);
           measured.error=String(error?.message||error);typesComplete=true;onChange(handle);
         } finally {if(controller!==typeBatches)controller?.dispose();}

@@ -145,7 +145,7 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,lo
   const exclusion=lotRect||rect;
   const result={parts:new Map(),trees:[],houses:0};
   // Internal replacement metadata is not part of the shell builder's value contract.
-  Object.defineProperties(result,{ranges:{value:new Map()},records:{value:[]}});
+  Object.defineProperties(result,{ranges:{value:new Map()},records:{value:[]},drawn:{value:new Map()}});
   const part=key=>{if(!result.parts.has(key))result.parts.set(key,empty());return result.parts.get(key);};
   for(const record of data.houses||[]) {
     const pickedMaterials=picksFor(record.id)?.materials||{};
@@ -165,6 +165,7 @@ export function* houseParts(data,height,{radiusFt=450,rect=height.rect,centre,lo
     const starts=new Map([...result.parts].map(([key,p])=>[key,p.indices.length]));
     const vertexStarts=new Map([...result.parts].map(([key,p])=>[key,p.positions.length/3]));
     result.records.push(record);
+    result.drawn.set(record.id,{wall:h.finish.cladding,roof:h.finish.roof_material});
     // Detail follows the lot edge, falling back to the stage centre without a lot.
     const distance=distanceFromLot(mid,lotRect,centre),detail=high&&distance<=nearFt;
     // Far high houses keep every opening (2 tris each) so backs never read blank;
