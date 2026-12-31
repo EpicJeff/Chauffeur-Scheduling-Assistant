@@ -14,7 +14,7 @@ import secrets
 import threading
 import time
 
-from services import twin_baked, twin_bakes, twin_publish, twin_store
+from services import twin_baked, twin_bakes, twin_publish, twin_store, twin_cooked
 
 _LOCK = threading.RLock()
 _UNFINISHED = {'queued', 'running'}
@@ -26,7 +26,7 @@ _BAKED_PHASES = {'baked:export', 'baked:light', 'baked:upload'}
 _PAGE_RECENT = 30
 _BAKER_RECENT = 300
 _RUNNER = {'name': None, 'last_seen': None, 'baker': None}
-_KINDS = ('lightmap', 'baked')
+_KINDS = ('lightmap', 'baked', 'cooked')
 _BAKER_STATES = ('ready', 'no-blender', 'old-launcher')
 _LOG = logging.getLogger(__name__)
 _RUNNER_UPDATE_ID = 'runner-update'
@@ -74,6 +74,8 @@ def _save(state):
     unfinished = [j for j in state['jobs'] if j['state'] in _UNFINISHED]
     finished = sorted((j for j in state['jobs'] if j['state'] not in _UNFINISHED),
                       key=lambda j: j['updated'], reverse=True)[:10]
+    dependencies = {j.get('waiting_for') for j in unfinished}
+    finished += [j for j in state['jobs'] if j['id'] in dependencies and j not in finished and j not in unfinished]
     state['jobs'] = unfinished + finished
     twin_store.atomic_json(_path(), state)
 
@@ -104,29 +106,33 @@ def _seen(runner, now):
 
 def _silent_limit(job):
     phase = (job.get('progress') or {}).get('phase')
-    if job['kind'] == 'baked' and (job.get('committing') or phase in _BAKED_PHASES):
+    if job['kind'] in ('baked', 'cooked') and (job.get('committing') or phase in _BAKED_PHASES or str(phase).startswith('cooked:')):
         return _SILENT_BAKED
     return _SILENT
 
 
-def _stale(state, now, reclaiming=None, page_id=None):
+def _stale(state, now, reclaiming=None, page_id=None, cook_reclaiming=None):
     # Callers hold the store and queue locks so a cancelled job's receipt can be checked.
     changed = False
     for job in state['jobs']:
         heartbeat = job['heartbeat']
         other_recent_page = (job.get('claimed_page') != page_id
                              and heartbeat is not None and now - heartbeat < _PAGE_RECENT)
-        abandoned = (job['kind'] == 'baked' and reclaiming is not None
-                     and job['claimed_by'] == reclaiming and not other_recent_page)
+        owner = cook_reclaiming if job['kind'] == 'cooked' else reclaiming
+        abandoned = (job['kind'] in ('baked', 'cooked') and owner is not None
+                     and job['claimed_by'] == owner and not other_recent_page)
         if job['state'] == 'running' and (abandoned or heartbeat is None or now - heartbeat >= _silent_limit(job)):
             if job['cancel_requested']:
                 if job.get('manifest_saved') or _saved_job_result(job, _ready_manifest(job)):
                     job.update(state='done', error=None)
                 elif job.get('committing'):
-                    job.update(state='failed', error='The PC stopped while saving the lighting. Bake again.')
+                    job.update(state='failed', error=('The PC stopped while saving the cooked house. Publish again.'
+                                                     if job['kind'] == 'cooked' else 'The PC stopped while saving the lighting. Bake again.'))
                 else:
                     job['state'] = 'cancelled'
-            elif job['kind'] == 'baked':
+            elif job['kind'] == 'cooked' and _saved_job_result(job, _ready_manifest(job)):
+                job.update(state='done', error=None)
+            elif job['kind'] in ('baked', 'cooked'):
                 job['stale_runs'] = job.get('stale_runs', 0) + 1
                 if job['stale_runs'] >= 2:
                     job.update(state='failed', error=(
@@ -163,6 +169,75 @@ def _claim_order(job):
     return bool(job.get('stale_runs')), job['created']
 
 
+def _new_job(round_id, key, publish, asked_by, force, kind, now):
+    return {'id': secrets.token_hex(8), 'round': round_id, 'key': key, 'kind': kind,
+            'publish': publish, 'force': force, 'state': 'queued',
+            'progress': {'done': 0, 'total': 0, 'phase': 'queued'},
+            'asked_by': asked_by, 'created': now, 'updated': now,
+            'claimed_by': None, 'heartbeat': None, 'cancel_requested': False,
+            'error': None, 'publish_result': None}
+
+
+def request_cook():
+    with twin_store.LIFECYCLE, twin_store._LOCK, _LOCK:
+        round_id = twin_store.published_id()
+        if round_id is None or twin_cooked.status()['current']:
+            return None
+        return enqueue(round_id, twin_store.published_bake_key(), False, 'publish', kind='cooked')
+
+
+def _cancel_cook_light(state, cook):
+    for job in state['jobs']:
+        if job.get('for_cook') != cook['id']:
+            continue
+        if job['state'] == 'queued':
+            job.update(state='cancelled', error=cook.get('error'), updated=_now())
+        elif job['state'] == 'running':
+            job.update(cancel_requested=True, updated=_now())
+
+
+def _dependency_ready(state, cook):
+    if not cook.get('waiting_for'):
+        return True
+    light = next((j for j in state['jobs'] if j['id'] == cook['waiting_for']), None)
+    if not light or light['state'] in ('failed', 'cancelled'):
+        cook.update(state=light['state'] if light else 'failed', updated=_now(),
+                    error=light.get('error') or 'Finished light did not complete.' if light else 'Finished light job was lost.')
+        return False
+    return light['state'] == 'done'
+
+
+def _finish_cooked(state, job, ok, error, key, needs_light):
+    if type(needs_light) is not bool:
+        raise ValueError('needsLight must be a boolean.')
+    if needs_light and not job['cancel_requested']:
+        if job.get('waiting_for'):
+            job.update(state='failed', error='Finished light still does not fit the house after baking. Bake again.')
+            return
+        light = next((j for j in state['jobs'] if j['kind'] == 'baked' and j['round'] == job['round']
+                      and j['state'] in _UNFINISHED and not j['cancel_requested']), None)
+        if light is None:
+            # A cook must never replace a person's finished-light job, even
+            # one for another round. Add its owned dependency in this transaction.
+            light = _new_job(job['round'], '0' * 32, False, 'cook', False, 'baked', _now())
+            light['for_cook'] = job['id']
+            state['jobs'].insert(0, light)
+        job.update(state='queued', waiting_for=light['id'], claimed_by=None, heartbeat=None,
+                   progress={'phase': 'cooked:light', 'done': 0, 'total': 0})
+        return
+    committed = job.pop('committing', False)
+    try:
+        body = twin_cooked.manifest(key) if ok and key else None
+    except (ValueError, OSError):
+        body = None
+    if body and body['round'] == job['round']:
+        job.update(state='done', error=None, cookedKey=key)
+    elif job['cancel_requested'] and not (committed and error):
+        job.update(state='cancelled')
+    else:
+        job.update(state='failed', error=(error or 'The cooked house is missing or incomplete.')[:300])
+
+
 def enqueue(round_id, key, publish, asked_by, force=False, kind='lightmap'):
     twin_bakes.check_key(key)
     if type(round_id) is not int:
@@ -173,11 +248,13 @@ def enqueue(round_id, key, publish, asked_by, force=False, kind='lightmap'):
         raise ValueError('Force must be a boolean.')
     if kind not in _KINDS:
         raise ValueError('Choose a valid bake kind.')
-    if kind == 'baked' and (publish or force):
+    if kind in ('baked', 'cooked') and (publish or force):
         raise ValueError('Baked lighting does not support publish or force.')
     with twin_store.LIFECYCLE, twin_store._LOCK, _LOCK:
         if not any(r['id'] == round_id for r in twin_store.rounds()):
             raise LookupError('House round not found.')
+        if kind == 'cooked' and (round_id != twin_store.published_id() or key != twin_store.published_bake_key()):
+            raise ValueError('Cook the published house with its published bake key.')
         state, now = _load(), _now()
         for job in state['jobs']:
             if (job['state'] in _UNFINISHED and not job['cancel_requested']
@@ -187,23 +264,26 @@ def enqueue(round_id, key, publish, asked_by, force=False, kind='lightmap'):
                 if force and not job['force'] and job['state'] == 'running':
                     publish = publish or job['publish']
                     continue
+                if kind == 'baked' and job.get('for_cook'):
+                    # A person's explicit Bake makes this shared job theirs.
+                    # Cancelling or replacing the cook must now leave it alone.
+                    job.pop('for_cook')
+                    job.update(asked_by=asked_by, updated=now)
+                    _save(state)
                 if publish and not job['publish'] or force and not job['force']:
                     job.update(publish=job['publish'] or publish, force=job['force'] or force, updated=now)
                     _save(state)
                 return _public(job)
         for job in state['jobs']:
+            if kind == 'cooked' and job['kind'] == kind and job['state'] in _UNFINISHED:
+                _cancel_cook_light(state, job)
             if job['kind'] != kind:
                 continue
             if job['state'] == 'queued':
                 job.update(state='cancelled', error='replaced', updated=now)
             elif job['state'] == 'running':
                 job.update(cancel_requested=True, error='replaced', updated=now)
-        job = {'id': secrets.token_hex(8), 'round': round_id, 'key': key, 'kind': kind,
-               'publish': publish, 'force': force, 'state': 'queued',
-               'progress': {'done': 0, 'total': 0, 'phase': 'queued'},
-               'asked_by': asked_by, 'created': now, 'updated': now,
-               'claimed_by': None, 'heartbeat': None, 'cancel_requested': False,
-               'error': None, 'publish_result': None}
+        job = _new_job(round_id, key, publish, asked_by, force, kind, now)
         state['jobs'].insert(0, job)
         _save(state)
         return _public(job)
@@ -223,10 +303,16 @@ def claim(runner, *, version_matches=True, legacy=False, kinds=None, baker=None,
         state, now = _load(), _now()
         _seen(runner, now)
         _RUNNER['baker'] = baker
-        changed = _stale(state, now, reclaiming=runner if baker is not None else None, page_id=page_id)
+        changed = _stale(state, now, reclaiming=runner if baker is not None else None, page_id=page_id,
+                         cook_reclaiming=runner if baker is not None or page_id is not None else None)
+        for dependent in state['jobs']:
+            if dependent['state'] == 'queued' and dependent['kind'] == 'cooked':
+                before = dependent['state']
+                _dependency_ready(state, dependent)
+                changed |= before != dependent['state']
         job = None
         if (version_matches or legacy) and not any(j['state'] == 'running' for j in state['jobs']):
-            queued = [j for j in state['jobs'] if j['state'] == 'queued' and j['kind'] in kinds]
+            queued = [j for j in state['jobs'] if j['state'] == 'queued' and j['kind'] in kinds and _dependency_ready(state, j)]
             if queued and legacy:
                 # An older page reloads when the offered job answers 409.
                 job = {'id': _RUNNER_UPDATE_ID, 'round': 0, 'key': '', 'force': False, 'kind': 'lightmap'}
@@ -337,6 +423,9 @@ def save_manifest(key, body, owner):
 
 
 def _ready_manifest(job):
+    if job['kind'] == 'cooked':
+        body = twin_cooked.current()
+        return body if body and body['round'] == job['round'] else None
     if job['kind'] == 'baked':
         return None
     try:
@@ -352,6 +441,8 @@ def _ready_manifest(job):
 
 
 def _saved_job_result(job, manifest):
+    if job['kind'] == 'cooked':
+        return bool(job.get('committing') and manifest and manifest['round'] == job['round'])
     if not manifest or manifest['round'] != job['round'] or manifest.get('bakeJob') != job['id']:
         return False
     lights = manifest.get('lights')
@@ -380,7 +471,7 @@ def _finish_baked(job, ok, error, baked_key, message):
 
 
 def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=None, message=None,
-           baked_key=None):
+           baked_key=None, cooked_key=None, needs_light=False):
     _check_runner_update(job_id)
     if (type(ok) is not bool or (error is not None and not isinstance(error, str))
             or (message is not None and not isinstance(message, str))):
@@ -388,6 +479,11 @@ def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=
     with twin_store.LIFECYCLE, twin_store._LOCK, _LOCK:
         state, now = _load(), _now()
         job = _claimed(state, job_id, runner)
+        if job['kind'] == 'cooked':
+            _finish_cooked(state, job, ok, error, cooked_key, needs_light)
+            job.update(updated=now, heartbeat=now)
+            _save(state)
+            return deepcopy(job)
         if job['kind'] == 'baked':
             _finish_baked(job, ok, error, baked_key, message)
             _seen(runner, now)
@@ -432,6 +528,11 @@ def finish(job_id, runner, ok, error=None, mismatch=None, baked=None, baked_ids=
                 job['message'] = message[:300]
             twin_bakes.discard_raw_if_complete(job['key'])
         _save(state)
+        if job.get('publish_result') == 'published':
+            try:
+                request_cook()
+            except Exception:
+                _LOG.exception('Could not request cook after queued publish')
         return deepcopy(job)
 
 
@@ -439,6 +540,8 @@ def cancel(job_id):
     with _LOCK:
         state = _load()
         job = _job(state, job_id)
+        if job['kind'] == 'cooked':
+            _cancel_cook_light(state, job)
         if job['state'] == 'queued':
             job.update(state='cancelled', updated=_now())
         elif job['state'] == 'running':
@@ -456,7 +559,13 @@ def get(job_id):
 def status():
     with twin_store._LOCK, _LOCK:
         state, now = _load(), _now()
-        if _stale(state, now):
+        changed = _stale(state, now)
+        for job in state['jobs']:
+            if job['kind'] == 'cooked' and job['state'] == 'queued':
+                before = job['state']
+                _dependency_ready(state, job)
+                changed |= before != job['state']
+        if changed:
             _save(state)
         running = next((j for j in state['jobs'] if j['state'] == 'running'), None)
         runner = _RUNNER
@@ -477,4 +586,6 @@ def status():
                         key=lambda j: j['updated'], reverse=True)[:10]
         return {'runner': runner, 'active': _public(active) if active else None,
                 'queued_publish': _public(queued_publish) if queued_publish else None,
-                'recent': [_public(job) for job in recent], 'draft_round': twin_store.current_id()}
+                'recent': [_public(job) for job in recent], 'draft_round': twin_store.current_id(),
+                'cooked': twin_cooked.status(),
+                'cook_job': next((_public(j) for j in state['jobs'] if j['kind'] == 'cooked' and j['state'] in _UNFINISHED), None)}

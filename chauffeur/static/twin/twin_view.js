@@ -155,7 +155,7 @@ function openingPatchHasGhost(before, after, walls, gableSections = null, gableI
     || (b.anchors || []).some(a => walls.has(a.host?.wall) && a.state === 'ghost'));
 }
 
-export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, lighting = null, bake = true, bakedLightExpected = false, site = {}, stage = null, liveUpdates = true, requiredPlants, viewer = false, bakedSource = false, qualityStorage, bakedStatus, standalone = false } = {}) {
+export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, lighting = null, bake = true, bakedLightExpected = false, site = {}, stage = null, liveUpdates = true, requiredPlants, viewer = false, bakedSource = false, qualityStorage, bakedStatus, viewerTier = null, standalone = false } = {}) {
   kit = kit || {};
   kit.manifest ||= manifest(kit);
   // Owner decision 2026-11-21 supersedes B15: the editor bakes on request;
@@ -165,7 +165,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let runDrag=null;
   const bakes = bake !== false;
   const search = new URLSearchParams(location.search);
-  const requested = viewer && !editor ? viewerQuality(search, qualityStorage) : search.get('tier');
+  const requested = viewerTier ?? (viewer && !editor ? viewerQuality(search, qualityStorage) : search.get('tier'));
   const choice = requested === 'cooked' ? null : requested;
   const recovery = createBakedRecovery({enabled:viewer && !editor, choice,
     standalone, status:bakedStatus});
@@ -1658,6 +1658,15 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
         if (['loading', 'waiting for plants', 'waiting for sign-in', 'waiting for the yard'].includes(lightingStatus().state)) waits.push('lighting');
       }
       return waits;
+    },
+    // A plain call stands in for the wall clock, so the sun shadow keeps its
+    // once-a-minute redraw. A capture pinning the sun passes shadows:true: the
+    // map otherwise stays drawn for the page's real time (after dark, the roofs).
+    setClock(isoString, { shadows = false } = {}) {
+      if (isoString !== null && !Number.isFinite(Date.parse(isoString))) throw new Error('Give an ISO clock time or null.');
+      clock = isoString;
+      if (shadows) lastShadowUpdate = -Infinity;
+      updateTime(false, true);
     },
     lightingSettled() { return view.lightingWaits().length === 0; },
     get houseRoot() { return twin?.root; },
@@ -4651,15 +4660,6 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
     weatherPreviewDeadline: () => weatherPreview.deadline,
     seasonPreviewDeadline: () => seasonPreview.deadline,
     expireTimePreview,
-    // A plain call stands in for the wall clock, so the sun shadow keeps its
-    // once-a-minute redraw. A capture pinning the sun passes shadows:true: the
-    // map otherwise stays drawn for the page's real time (after dark, the roofs).
-    setClock(isoString, { shadows = false } = {}) {
-      if (isoString !== null && !Number.isFinite(Date.parse(isoString))) throw new Error('Give an ISO clock time or null.');
-      clock = isoString;
-      if (shadows) lastShadowUpdate = -Infinity;
-      updateTime(false, true);
-    },
     cameraState() { return { position: camera.position.toArray(), target: controls.target.toArray() }; },
     // Retain the late-sky/test hook; the atmosphere now owns the fixed environment.
     applySky(texture) { texture?.dispose(); updateTime(false, true); },

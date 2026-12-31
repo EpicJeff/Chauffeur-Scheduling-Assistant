@@ -1579,7 +1579,7 @@ async def add_no_cache_headers(request: Request, call_next):
             and response.status_code == 200
             and response.headers.get('Cache-Control') == 'private, max-age=31536000, immutable'):
         return response
-    if ((request.url.path == '/api/house/baked' or request.url.path.startswith('/api/house/baked/'))
+    if ((request.url.path in ('/api/house/baked', '/api/house/cooked', '/api/house/cooked-status') or request.url.path.startswith(('/api/house/baked/', '/api/house/cooked/')))
             and response.status_code == 200
             and response.headers.get('Cache-Control') in ('no-cache', 'private, max-age=31536000, immutable')):
         return response
@@ -1587,7 +1587,7 @@ async def add_no_cache_headers(request: Request, call_next):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
-    elif ((request.url.path.startswith(("/static/twin/bake/", "/static/twin/baked/")) and request.url.path.endswith(".js"))
+    elif ((request.url.path.startswith(("/static/twin/bake/", "/static/twin/baked/", "/static/twin/cooked/")) and request.url.path.endswith(".js"))
           or request.url.path in ("/static/twin/twin_light_math.js", "/static/twin/versioned.js")):
         # The lightmap and baked light workers import their modules by relative URL, where no import
         # map applies: revalidate those (a cheap 304) so a panel never runs last
@@ -7931,7 +7931,13 @@ def house_twin_api(request: Request, draft: bool = False):
 def house_twin_publish(body: dict = Body(default={})):
     from services import twin_publish
     try:
-        return twin_publish.publish(body.get('round'), body.get('key'))
+        result = twin_publish.publish(body.get('round'), body.get('key'))
+        try:
+            from services import twin_bake_queue
+            twin_bake_queue.request_cook()
+        except Exception:
+            logging.getLogger(__name__).exception('Could not request a cooked house after publish')
+        return result
     except twin_publish.PublishError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
 
@@ -8051,7 +8057,8 @@ def house_bake_queue_finish(job_id: str, request: Request, body: dict = Body(...
     _house_queue_actor(request, runner=True)
     return _house_queue_call(twin_bake_queue.finish, job_id, body.get('runner'),
                              body.get('ok'), body.get('error'), body.get('mismatch'),
-                             body.get('baked'), body.get('baked_ids'), body.get('message'), body.get('bakedKey'))
+                             body.get('baked'), body.get('baked_ids'), body.get('message'), body.get('bakedKey'),
+                             body.get('cookedKey'), body.get('needsLight', False))
 
 
 @app.post('/api/house/bake-queue/jobs/{job_id}/cancel')
@@ -9177,6 +9184,63 @@ async def house_save_panel_test(request: Request):
         raise HTTPException(500, 'Could not save panel test measurements.') from exc
     except (ValueError, UnicodeError, TypeError, RecursionError) as exc:
         raise HTTPException(400, 'Invalid panel test measurements.') from exc
+
+
+@app.get('/api/house/cooked')
+def house_cooked_current():
+    from services import twin_cooked
+    return _baked_manifest_response(twin_cooked.current())
+
+
+@app.get('/api/house/cooked-status')
+def house_cooked_status():
+    from services import twin_cooked
+    return JSONResponse(twin_cooked.status(), headers={'Cache-Control': 'no-cache'})
+
+
+@app.get('/api/house/cooked/{key}/files/{id}')
+def house_cooked_file(key: str, id: str):
+    from services import twin_cooked
+    from fastapi.responses import FileResponse
+    try:
+        return FileResponse(twin_cooked.read_file(key, id), media_type='application/octet-stream',
+                            headers={'Cache-Control': 'private, max-age=31536000, immutable'})
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(404, 'That cooked file does not exist.') from exc
+
+
+@app.put('/api/house/cooked/{key}/files/{id}')
+async def house_put_cooked_file(key: str, id: str, request: Request):
+    from services import twin_cooked
+    try:
+        twin_cooked.check_key(key)
+        twin_cooked.check_file(id)
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > twin_cooked.MAX_FILE_BYTES:
+                raise HTTPException(413, 'A cooked file can be at most 64 MB.')
+            data.extend(chunk)
+        await asyncio.to_thread(twin_cooked.save_file, key, id, data)
+        return {'ok': True}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.put('/api/house/cooked/{key}')
+async def house_put_cooked_manifest(key: str, request: Request):
+    from services import twin_cooked
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > 2 * 1024 * 1024:
+            raise HTTPException(413, 'The cooked manifest is too large.')
+        data.extend(chunk)
+    try:
+        body = json.loads(data)
+        return _baked_manifest_response(await asyncio.to_thread(twin_cooked.save_manifest, key, body))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.get('/api/house/baked')

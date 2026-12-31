@@ -313,6 +313,20 @@ await regression('witnessed outcomes last until a press or a different round',as
    assert.equal(q.result(),null);assert.ok(notifications>before);
  } finally {off();q.dispose();}
 });
+await regression('cooked results follow the published house while the draft advances',async()=>{
+ for(const state of ['done','cancelled','failed']){
+  const job={id:'cook-'+state,kind:'cooked',round:1,created:1,state:'queued'};
+  let value={runner:{connected:true},active:null,cook_job:job,recent:[]};
+  globalThis.fetch=async()=>Response.json(value);
+  const q=createBakeQueue();try{
+   q.setRound(99);await q.ready();
+   assert.equal(q.cookJob().id,job.id);
+   value={...value,cook_job:null,recent:[{...job,state,error:state==='failed'?'test error':null}]};
+   await poll();
+   assert.equal(q.result().text,state==='done'?'Cooked house ready.':state==='cancelled'?'Cooked house cancelled.':'Cooked house failed: test error');
+  }finally{q.dispose();}
+ }
+});
 process.exit(failures?1:0);
 """
 

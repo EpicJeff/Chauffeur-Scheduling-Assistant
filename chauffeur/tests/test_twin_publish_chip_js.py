@@ -61,6 +61,23 @@ globalThis.setTimeout=(fn,ms)=>{if(ms===5000){clearNotice=fn;return 0;}return na
 init();bake.blocked='Switch off Unlit to bake';await press('Publish');
 const note=host.querySelector('.editor-publish').children.at(-1);assert.equal(note.hidden,false);
 clearNotice();assert.equal(note.textContent,'');assert.equal(note.hidden,true);globalThis.setTimeout=nativeTimeout;
+// Cook status keeps Live and permits a publish without new edits.
+let cooked={cooked:null,current:false},cookJob=null,online=false,cookPosts=[],cookCancels=[];
+const cookHost=document.createElement('div');document.body.append(cookHost);
+const cookSnapshot={current_round:2,published:{round:1,key:'existing',matches:true}};
+const cookChip=createStatusChip(cookHost,{getSnapshot:()=>cookSnapshot,getRuntime:()=>({state:()=>({})}),
+ post:async(path,body)=>cookPosts.push([path,body]),refresh:async()=>{},
+ queue:{cooked:()=>cooked,cookJob:()=>cookJob,connected:()=>online,active:()=>null,
+ cancel:async id=>cookCancels.push(id),subscribe:()=>()=>{},onFinished:()=>()=>{}}});
+const cookButton=label=>[...cookHost.querySelectorAll('button')].find(b=>b.textContent===label);
+assert.equal(cookButton('Publish').hidden,false);assert.match(cookHost.textContent,/No cooked house yet. Start the bake PC to make one./);
+cookButton('Publish').click();await flush();assert.deepEqual(cookPosts,[['publish',{round:1,key:'existing'}]]);
+cooked={cooked:{key:'old'},current:false};online=true;cookJob={id:'cook',state:'running',kind:'cooked',progress:{phase:'cooked:write',done:1,total:3}};
+cookChip.update({});assert.equal(cookButton('Publish').hidden,true);assert.equal(cookButton('Cancel').hidden,false);
+assert.match(cookHost.textContent,/Cooking the house on the PC \(1 of 3\)/);
+cookSnapshot.published.matches=false;cookChip.update({});assert.equal(cookButton('Publish').hidden,false);
+cookButton('Cancel').click();await flush();assert.deepEqual(cookCancels,['cook']);
+cookChip.dispose();
 chip.dispose();console.log('PASS publish chip');process.exit(0);
 """
 if __name__ == '__main__':

@@ -362,6 +362,12 @@ export async function bootCooked() {
             refresh.push(update); update();
         }
         document.body.append(host);
+        api('api/house/cooked-status').then(r => r.ok ? r.json() : null).then(value => {
+            if (value?.current === false && host.isConnected) {
+                const note = document.createElement('p');
+                note.textContent = 'The published house is newer than this cooked house.'; host.append(note);
+            }
+        }).catch(() => {});
         window.addEventListener('pagehide', () => {handle.dispose(); host.remove(); unmenu();}, {once:true});
     } catch (error) {
         handle?.dispose();

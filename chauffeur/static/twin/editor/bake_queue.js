@@ -49,6 +49,11 @@ export function cancelStatus(job) {
 }
 
 function resultText({state, kind, baked, error, message, force, cancel_requested, manifest_saved, partial_manifest_saved, interrupted_save}) {
+  if (kind === 'cooked') {
+    if (state === 'cancelled') return 'Cooked house cancelled.';
+    if (state === 'failed') return 'Cooked house failed: ' + error;
+    return 'Cooked house ready.';
+  }
   if (kind === 'baked') {
     if (state === 'cancelled') return 'Finished light bake cancelled.';
     if (state === 'failed') return 'Finished light bake failed: ' + error;
@@ -109,23 +114,23 @@ export function createBakeQueue({keyParts} = {}) {
   const emit = () => {
     if (disposed) return;
     const active = ['queued', 'running'].includes(value.active?.state) ? value.active : null;
-    for (const job of [active, value.queued_publish]) {
+    for (const job of [active, value.queued_publish, value.cook_job]) {
       if (!job || observed.has(job.id)) continue;
-      if (matchesRound(job.round)) lastResult = null;
+      if (job.kind === 'cooked' || matchesRound(job.round)) lastResult = null;
       observed.add(job.id);
     }
     // History is a baseline. Only work witnessed by this editor can finish here.
     const jobs = (value.recent || []).filter(job => observed.has(job.id) && !finished.has(job.id)
       && ['done', 'failed', 'cancelled'].includes(job.state));
-    const completed = jobs.filter(job => job.error !== 'replaced'
+    const completed = jobs.filter(job => !job.for_cook && job.error !== 'replaced'
       && !(job.state === 'cancelled' && fallbackCancellations.has(job.id)));
     for (const job of jobs) { finished.add(job.id); observed.delete(job.id); }
     // The queue history is newest first. A poll may see several finishes together.
-    const job = completed.find(job => matchesRound(job.round)
+    const job = completed.find(job => (job.kind === 'cooked' || matchesRound(job.round))
       && (!active || active.round !== job.round || job.created > active.created));
     if (job) {
       const error = job.state === 'failed' ? jobMessage(job, keyParts?.()) : undefined;
-      lastResult = {state: job.state, text: resultText({...job, error}), round: job.round};
+      lastResult = {state: job.state, ...(job.kind === 'cooked' && {kind:job.kind}), text: resultText({...job, error}), round: job.round};
     }
     notify();
     for (const job of jobs) for (const fn of completions) fn(job);
@@ -177,7 +182,7 @@ export function createBakeQueue({keyParts} = {}) {
     if (!disposed) {
       ++revision; // Discard a GET begun while this write was in flight, too.
       const active = ['queued', 'running'].includes(job.state);
-      const queuedPublish = job.kind !== 'baked' && job.state === 'queued' ? (job.publish ? job : null)
+      const queuedPublish = (job.kind == null || job.kind === 'lightmap') && job.state === 'queued' ? (job.publish ? job : null)
         : value.queued_publish?.id === job.id ? null : value.queued_publish;
       const keepRunning = value.active?.state === 'running' && value.active.id !== job.id && job.state === 'queued';
       value = {...value, active: active && !keepRunning ? job : value.active?.id === job.id ? null : value.active,
@@ -216,6 +221,9 @@ export function createBakeQueue({keyParts} = {}) {
     connected: () => value.runner?.connected === true,
     finishedLightReason: () => finishedLightAvailability(value.runner, known),
     active: () => value.active,
+    cooked: () => value.cooked,
+    cookJob: () => value.cook_job,
+    cookLight: () => value.active?.for_cook ? value.active : null,
     publishJob: () => value.active?.publish && !value.active.cancel_requested ? value.active
       : value.queued_publish ?? (value.active?.publish ? value.active : null),
     enqueue: (round, key, publish, force = false, kind = 'lightmap') =>

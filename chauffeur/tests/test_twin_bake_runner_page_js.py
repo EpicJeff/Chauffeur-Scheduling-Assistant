@@ -87,7 +87,7 @@ await test('claim sends the page version and an update skips every job step',asy
  const [[path, {page_id, ...claim}]] = h.events;
  assert.match(page_id, /^[0-9a-f]{32}$/);
  assert.equal(path, 'api/house/bake-queue/claim');
- assert.deepEqual(claim, {runner:'pc-test',version:'page-fingerprint'});
+ assert.deepEqual(claim, {runner:'pc-test',version:'page-fingerprint',kinds:['lightmap','cooked']});
  assert.deepEqual(h.messages,['Updating to the new version']);
  assert.deepEqual(h.delays,[1000]);
  assert.deepEqual(h.counts,{reloads:1,disposed:0,cancelled:0,bakes:0});
@@ -502,7 +502,7 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel','prepar
  globalThis.forceRuns=0;globalThis.bootRetries=0;globalThis.bootCancels=0;globalThis.bootHouseReady=null;
  globalThis.bootDrawingHeld=false;
  globalThis.bootCancelJob=scenario==='cancel';globalThis.bootSettled=false;globalThis.bootIncomplete=scenario==='incomplete';
- globalThis.window={chfBase:'../../',chfRunnerVersion:'rendered-version'};globalThis.document={getElementById:id=>id==='runner-status'?status:{},createElement:()=>({getContext:()=>({RENDERER:1,getExtension:()=>null,getParameter:()=> 'ANGLE NVIDIA'})})};
+ globalThis.window={chfBase:'../../',chfRunnerVersion:'rendered-version'};globalThis.document={getElementById:id=>id==='runner-status'?status:{style:{}},createElement:()=>({getContext:()=>({RENDERER:1,getExtension:()=>null,getParameter:()=> 'ANGLE NVIDIA'})})};
  globalThis.location={href:base+'house/twin/bake-runner?runner_code=once&runner=pc-test',reload(){reloads++;}};
  globalThis.history={replaceState(a,b,u){location.href=u;}};const items=new Map();globalThis.sessionStorage={getItem:k=>items.get(k),setItem:(k,v)=>items.set(k,v),removeItem:k=>items.delete(k)};
  if(scenario==='normal')items.set('chf.bake-runner.error','HTTP 409: api/house/bake-queue/jobs/runner-update/house');
@@ -571,7 +571,7 @@ for(const scenario of ['normal','force','mismatch','incomplete','cancel','prepar
  assert.equal(reloads,1);assert.equal(globalThis.bootDisposals,1);assert.equal(mounts[0].tier,'max');
  const {page_id, ...claim} = claimBody;
  assert.match(page_id, /^[0-9a-f]{32}$/);
- assert.deepEqual(claim, {runner:'pc-test',version:'rendered-version'});
+ assert.deepEqual(claim, {runner:'pc-test',version:'rendered-version',kinds:['lightmap','cooked']});
  if(scenario==='normal')assert.equal(items.has('chf.bake-runner.error'),false);
  assert.equal(globalThis.bootHeldAtBake,true);assert.equal(globalThis.bootHeldAtDispose,true);
  assert.equal(globalThis.bootDrawingHeld,false);assert.equal(globalThis.bootOptions.unattended,true);
@@ -817,7 +817,7 @@ await test('three unreachable bridge checks allow a lamp claim and the next heal
  assert.equal(h.events.some(([event]) => event === 'claim'), false);
  await h.runner.step(); await h.runner.step();
  assert.deepEqual(h.events.filter(([event]) => event === 'claim').map(([, {page_id, ...body}]) => body), [
-   {runner:'pc', kinds:['lightmap']}, {runner:'pc', kinds:['lightmap','baked'], baker:'ready'},
+   {runner:'pc', kinds:['lightmap','cooked']}, {runner:'pc', kinds:['lightmap','baked','cooked'], baker:'ready'},
  ]);
 });
 await test('finished light retries commit through an app outage, and honours Cancel and a lost claim', async () => {
@@ -879,11 +879,11 @@ await test('finished light recovers a lost declaration and repeated losses on th
  assert.ok(offline.now() >= 60000 && offline.now() < 65000);
  assert.ok(!offline.events.some(([event]) => event.endsWith('/bake')));
 });
-await test('no Blender and mismatched launcher scripts claim only lamp jobs', async () => {
+await test('no Blender and mismatched launcher scripts claim lamp and cooked jobs', async () => {
  for (const [options, baker] of [[{baker:'no-blender'},'no-blender'], [{digest:'old'},'old-launcher']]) {
    const h = bakedHarness(options); await h.runner.step();
    const [, {page_id, ...claim}] = h.events.find(([e]) => e === 'claim');
-   assert.deepEqual(claim, {runner:'pc', baker, kinds:['lightmap']});
+   assert.deepEqual(claim, {runner:'pc', baker, kinds:['lightmap','cooked']});
  }
 });
 await test('bridge gone and Blender failure finish with a plain error', async () => {

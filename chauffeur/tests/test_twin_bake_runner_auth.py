@@ -58,6 +58,13 @@ def test_runner_page_version_is_lazy_and_tracks_module_stats():
                 assert main._bake_runner_version() == first
             with patch.object(main, '_BAKE_RUNNER_VERSION', None):
                 assert main._bake_runner_version() != first
+            with patch.object(main, '_BAKE_RUNNER_VERSION', None):
+                before_cook = main._bake_runner_version()
+            cooked = static / 'twin' / 'cooked' / 'cook_job.js'
+            cooked.parent.mkdir()
+            cooked.write_text('new cooked module', encoding='utf-8')
+            with patch.object(main, '_BAKE_RUNNER_VERSION', None):
+                assert main._bake_runner_version() != before_cook
 
 
 def test_runner_page_version_tracks_sorted_object_schema():
@@ -210,6 +217,11 @@ def test_runner_scope_including_audit_and_page_query():
             ('GET', '/api/house/twin/kit/{kit_id}'),
             ('GET', '/api/house/twin/stage'),
             ('GET', '/api/house/twin/neighbourhood'),
+            ('GET', '/api/house/cooked'),
+            ('GET', '/api/house/cooked-status'),
+            ('GET', '/api/house/cooked/{key}/files/{id}'),
+            ('PUT', '/api/house/cooked/{key}'),
+            ('PUT', '/api/house/cooked/{key}/files/{id}'),
             ('GET', '/api/house/baked'),
             ('GET', '/api/house/baked/{key}'),
             ('PUT', '/api/house/baked/{key}'),
