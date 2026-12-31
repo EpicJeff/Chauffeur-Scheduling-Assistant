@@ -2,6 +2,15 @@ import * as THREE from 'three';
 import {makeDirectPass} from '../baked/direct_pass.js';
 import {makePlaceUniformsGroup} from '../baked/place_table.js';
 import {lampValues} from '../baked/lamp_values.js';
+import {createBakedGlow} from '../baked/glow.js';
+
+export function rebuildGlow(light, {renderer, scene, camera}) {
+    const glow = createBakedGlow({renderer, scene, camera});
+    glow.setLamps(light.glow?.items ?? []);
+    for (const bulb of light.glow?.bulbs ?? []) glow.update(bulb.key, bulb.rgb, bulb.level);
+    for (const lamp of light.lamps ?? []) glow.update(lamp.id, lamp.glow.rgb, lamp.glow.level);
+    return glow;
+}
 
 export function applySum(light, sum) {
     sum.setSky(light.sum.sky); sum.setFill(light.sum.fill);
@@ -98,6 +107,7 @@ export function rebuildLamps(light, {sum, glow = null}) {
     // rgb overrides use the saved representation: linear summed light, as
     // supplied to setLamp, rather than the device's 0..255 sRGB colour.
     const lamps = structuredClone(light.lamps);
+    const bulbs = structuredClone(light.glow?.bulbs ?? []);
     function setLamps(list) {
         for (const change of list) {
             const lamp = lamps.find(lamp => lamp.id === change.id);
@@ -106,9 +116,22 @@ export function rebuildLamps(light, {sum, glow = null}) {
             if (change.rgb) lamp.onRgb = [...change.rgb];
             const values = lampValues([], false, lamp.on ? lamp.onRgb : [0,0,0]);
             lamp.rgb = values.rgb; lamp.glow = values.glow;
+            for (const bulb of bulbs) if (bulb.layer === lamp.id) {
+                // Layer overrides are linear; live bulb updates accept linear
+                // RGB too. Keep each bulb's own intensity, never the layer sum.
+                bulb.on = change.on;
+                if (change.rgb) {
+                    // The glow reads values above 1 as 0..255 device colours.
+                    const peak = Math.max(1, ...change.rgb);
+                    bulb.onRgb = change.rgb.map(value => value / peak);
+                }
+                bulb.rgb = bulb.on ? [...bulb.onRgb] : bulb.rgb;
+                bulb.level = bulb.on ? bulb.onLevel : 0;
+                glow?.update(bulb.key, bulb.rgb, bulb.level);
+            }
             sum.setLamp(lamp.id, lamp.rgb); glow?.update(lamp.id, lamp.glow.rgb, lamp.glow.level);
         }
     }
     for (const lamp of lamps) {sum.setLamp(lamp.id, lamp.rgb); glow?.update(lamp.id, lamp.glow.rgb, lamp.glow.level);}
-    return {setLamps, lamps};
+    return {setLamps, lamps, bulbs};
 }

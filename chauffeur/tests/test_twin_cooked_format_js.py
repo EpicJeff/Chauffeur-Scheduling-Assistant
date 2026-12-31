@@ -106,7 +106,7 @@ for (const change of [c => { c.key = 'c'.repeat(32); }, c => { c.files.pop(); },
 // Completed light checks are strict; {} above remains valid during geometry writing.
 const palette={up:[1,2,3],side:[.1,.2,.3],down:[0,0,0]};
 const lit=structuredClone(scene);
-lit.light={sum:{baked:BAKED,sky:[0,0,0],fill:{hemi:palette,env:palette},sun:{direction:null,rgb:[0,0,0]}},sun:null,reflections:null,lamps:[],renderer:{toneMapping:4,exposure:1,outputColorSpace:'srgb',backgroundIntensity:1,environmentIntensity:1},time:null};
+lit.light={sum:{baked:BAKED,sky:[0,0,0],fill:{hemi:palette,env:palette},sun:{direction:null,rgb:[0,0,0]}},sun:null,reflections:null,lamps:[],sky:null,background:null,glow:{items:[],bulbs:[]},renderer:{toneMapping:4,exposure:1,outputColorSpace:'srgb',backgroundIntensity:1,environmentIntensity:1},time:null};
 F.validateScene(lit,cook);
 for(const change of [l=>delete l.sum,l=>l.sum.fill.hemi.up=[1,2],l=>l.sum.sun.rgb=[NaN,0,0],l=>l.renderer.exposure=-1,l=>l.renderer.extra=1,l=>l.time='bad',l=>l.lamps=[{id:'bad'}],l=>l.sun={},l=>l.reflections={}]){
  const bad=structuredClone(lit);change(bad.light);assert.throws(()=>F.validateScene(bad,cook),/light/);

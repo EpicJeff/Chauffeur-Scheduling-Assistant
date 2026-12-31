@@ -7,6 +7,8 @@
 //   key      see cookKey(). Two cooks with the same contents have the same key.
 //   baked    key of the finished light (lamp layers) this cook was made from; those stay in its store.
 // scene      see validateScene().
+import {BODY_UNIFORMS, STAR_UNIFORMS} from './sky_fields.js';
+
 export const COOK_VERSION = 1;
 export const MAX_FILE_BYTES = 64 * 1024 ** 2; // The upload limit of one file, as for baked light.
 export const CHUNK_BYTES = 32 * 1024 ** 2;    // Small arrays share files of about this size.
@@ -253,7 +255,7 @@ function validateLight(light, accessor) {
     const bad = () => fail('The cooked light is invalid.');
     const vec = v => numbers(v, 3);
     const palette = p => fields(p, ['up','side','down']) && Object.values(p).every(vec);
-    if (!fields(light, ['sum','sun','reflections','lamps','renderer','time'])) bad();
+    if (!fields(light, ['sum','sun','reflections','lamps','renderer','time','sky','background','glow'])) bad();
     const sum = light.sum;
     if (!fields(sum, ['baked','sky','fill','sun']) || !hex(sum.baked, 32) || !vec(sum.sky)
         || !fields(sum.sun, ['direction','rgb']) || !(sum.sun.direction === null || vec(sum.sun.direction)) || !vec(sum.sun.rgb)
@@ -295,6 +297,48 @@ function validateLight(light, accessor) {
             || typeof lamp.name !== 'string' || typeof lamp.on !== 'boolean' || !vec(lamp.rgb) || !vec(lamp.onRgb)
             || !fields(lamp.glow, ['rgb','level']) || !vec(lamp.glow.rgb) || !Number.isFinite(lamp.glow.level) || lamp.glow.level < 0) bad();
         ids.add(lamp.id);
+    }
+    if (light.background !== null && (!fields(light.background, ['color']) || !vec(light.background.color))) bad();
+    if (light.sky !== null) {
+        const sky = light.sky;
+        if (light.background !== null || !fields(sky, ['cube','bodies','stars'])
+            || !fields(sky.cube, ['size','format','faces']) || !whole(sky.cube.size, 1)
+            || sky.cube.format !== 'RGBA16F' || !Array.isArray(sky.cube.faces) || sky.cube.faces.length !== 6
+            || !fields(sky.bodies, ['sun','moon','moonLoaded']) || typeof sky.bodies.moonLoaded !== 'boolean') bad();
+        for (const face of sky.cube.faces) data([face], 'Uint16Array', sky.cube.size ** 2 * 4);
+        const mesh = (row, spec, star = false) => {
+            if (row === null) return;
+            if (!fields(row, star ? ['uniforms','visible','renderOrder','loaded'] : ['uniforms','visible','renderOrder'])
+                || typeof row.visible !== 'boolean' || !Number.isFinite(row.renderOrder)
+                || star && typeof row.loaded !== 'boolean' || !fields(row.uniforms, Object.keys(spec))) bad();
+            for (const [key, lanes] of Object.entries(spec)) {
+                const value = row.uniforms[key];
+                if (lanes ? !fields(value, ['type','value']) || value.type !== 'Vector' + lanes || !numbers(value.value, lanes)
+                    : !Number.isFinite(value)) bad();
+            }
+        };
+        mesh(sky.bodies.sun, BODY_UNIFORMS); mesh(sky.bodies.moon, BODY_UNIFORMS); mesh(sky.stars, STAR_UNIFORMS, true);
+    }
+    const glow = light.glow;
+    if (!fields(glow, ['items','bulbs']) || !Array.isArray(glow.items) || !Array.isArray(glow.bulbs)) bad();
+    const keys = new Set(), itemIds = new Set();
+    for (const bulb of glow.bulbs) {
+        if (!fields(bulb, ['key','layer','on','rgb','level','onRgb','onLevel']) || typeof bulb.key !== 'string' || !bulb.key
+            || keys.has(bulb.key) || bulb.layer !== null && !ids.has(bulb.layer) || typeof bulb.on !== 'boolean'
+            || !vec(bulb.rgb) || !vec(bulb.onRgb) || ![bulb.level,bulb.onLevel].every(v => Number.isFinite(v) && v >= 0)) bad();
+        keys.add(bulb.key);
+    }
+    const allowed = ['id','lamp','kind','position','normal','radius','axis','u','v','walls','h','e','bg'];
+    for (const item of glow.items) {
+        if (!plain(item) || Object.keys(item).some(key => !allowed.includes(key))
+            || typeof item.id !== 'string' || !item.id || itemIds.has(item.id)
+            || !['point','line','area','screen','patch'].includes(item.kind) || !vec(item.position)
+            || Object.hasOwn(item, 'lamp') && (typeof item.lamp !== 'string' || !item.lamp)) bad();
+        for (const key of ['normal','axis','u','v','e']) if (Object.hasOwn(item, key) && !vec(item[key])) bad();
+        for (const key of ['radius','h']) if (Object.hasOwn(item, key) && (!Number.isFinite(item[key]) || item[key] < 0)) bad();
+        if (Object.hasOwn(item, 'walls') && (!Array.isArray(item.walls) || !item.walls.every(vec))) bad();
+        if (Object.hasOwn(item, 'bg') && !(Number.isFinite(item.bg) && item.bg >= 0 || vec(item.bg))) bad();
+        itemIds.add(item.id);
     }
     const renderer = light.renderer;
     if (!fields(renderer, ['toneMapping','exposure','outputColorSpace','backgroundIntensity','environmentIntensity'])

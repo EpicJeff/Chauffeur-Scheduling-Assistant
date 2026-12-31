@@ -91,6 +91,8 @@ def run_gpu():
         with sync_playwright() as p:
             browser = p.chromium.launch(args=['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'])
             page = browser.new_page()
+            # A module that cannot load never sets window.result: report it instead of waiting.
+            page.add_init_script("addEventListener('error', e => { window.result ??= {ok: false, error: e.message || 'script did not load'}; }, true)")
             page.goto(f'http://127.0.0.1:{server.server_port}/cooked-light-test')
             page.wait_for_function('window.result !== undefined', timeout=90000)
             result = page.evaluate('window.result')

@@ -86,7 +86,7 @@ function bulbs(lamp, manifest, lampId) {
     return [{id, position, kind: 'point', normal, radius: .1, walls: wallsFor(manifest, lampId, position)}];
 }
 
-export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVisibility, withPieces,
+export function createBakedViewer({renderer, scene, camera, sky, cookSky, uncut, pieceVisibility, withPieces,
     api, base, status, wake, restoreContext, showBaked = () => true, canRebind = () => true,
     onPresentation = () => {}, onLowFallback = () => {}, onLightPresentation = () => {},
     events = globalThis.window, visibility = globalThis.document, modules = {}}) {
@@ -517,17 +517,27 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
         if (job.lampSetDirty || job.lampList !== liveLamps) {
             job.lampSetDirty = false;
             job.lampList = liveLamps;
-            job.glow.setLamps([...liveLamps.flatMap(lamp => bulbs(lamp, job.manifest, job.memberLayers.get(lampBakeId(lamp)))),
-                ...use.glowItems(job.manifest)]);
+            const items = [...liveLamps.flatMap(lamp => bulbs(lamp, job.manifest, job.memberLayers.get(lampBakeId(lamp)))),
+                ...use.glowItems(job.manifest)];
+            job.glow.setLamps(items);
+            // Read-only cook ledger: leave the exact live call and its inputs alone.
+            const plain = value => value?.toArray ? value.toArray() : Array.isArray(value) ? value.map(plain)
+                : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k,v]) => [k,plain(v)])) : value;
+            job.cookGlowItems = plain(items);
             job.counts = bakeEmitterCounts(liveLamps);
         }
         const levels = new Map();
+        job.cookBulbs = [];
         job.missingLamps.clear();
         for (const lamp of liveLamps) {
             const id = lampBakeId(lamp);
             if (!id) continue;
             const visible = shown(lamp);
             job.glow.update(lamp.key, lamp.rgb, visible ? lamp.intensity : 0);
+            const rgb = lamp.rgb?.isColor ? lamp.rgb.toArray() : [...(lamp.rgb ?? [255,241,201])];
+            const level = visible ? lamp.intensity : 0, on = level > 0;
+            job.cookBulbs.push({key:lamp.key, layer:job.memberLayers.get(id) ?? null, on, rgb, level,
+                onRgb:on ? [...rgb] : [255,241,201], onLevel:on ? level : 1});
             pickBakeTint(levels, id, lamp, visible, job.counts);
             const name = lamp.marker.name || lamp.marker.label || lamp.marker.entity_id || id;
             job.lampNames.set(id, name);
@@ -1052,7 +1062,8 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
                         on, rgb, onRgb: on ? [...rgb] : lampValues(members.map(() => ({rgb:[255,241,201], intensity:1}))).rgb, glow:value.glow};
                 }),
                 time: null,
-                glow: job.glow, sky: sky?.() ?? scene.background, lightState, scene, renderer,
+                glow: job.glow, glowState: structuredClone({items:job.cookGlowItems ?? [], bulbs:job.cookBulbs ?? []}),
+                sky: cookSky?.() ?? sky?.() ?? scene.background, lightState, scene, renderer,
                 beforeRender() { for (const frame of frames) frame.beforeRender(); },
                 current: () => active === job && job.drawBaked && lightCoverAt === undefined
                     && job.skyState === lightState && presentation === presentationAtCook

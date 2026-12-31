@@ -4457,7 +4457,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const {createBakedViewer} = await bakedImport;
       if (disposed || root !== twin?.root || !wantsBaked || recovery.blocked) return;
       bakedViewer ??= createBakedViewer({
-        renderer: renderer3, scene, camera: () => camera, sky: () => sky.cube ?? scene.background,
+        renderer: renderer3, scene, camera: () => camera, sky: () => sky.cube ?? scene.background, cookSky: () => sky,
         uncut: options => viewing?.uncut(options), pieceVisibility,
         withPieces(run) {
           pieceVisibility.restore({keepHiddenPads: true});

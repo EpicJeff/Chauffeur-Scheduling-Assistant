@@ -2,10 +2,12 @@ import * as THREE from 'three';
 import {preserveRenderer} from '../baked/sum_gpu.js';
 import {loadingPause} from '../loading_budget.js';
 import {pack111110} from './light_bits.js';
+import {encodeUniform} from './materials.js';
+import {BODY_UNIFORMS, STAR_UNIFORMS} from './sky_fields.js';
 
 // A private READ framebuffer leaves the live target and its attachments untouched.
 // Restore pixel-pack state too: readPixels is otherwise affected by an in-flight PBO.
-export function readLightLayer(renderer, texture, size, layer, level, format) {
+export function readLightLayer(renderer, texture, size, layer, level, format, cube = false) {
     return preserveRenderer(renderer)(() => {
         const gl = renderer.getContext();
         const read = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
@@ -17,7 +19,8 @@ export function readLightLayer(renderer, texture, size, layer, level, format) {
             const handle = renderer.properties.get(texture).__webglTexture;
             if (!handle) throw new Error('Finished light texture is not resident.');
             gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fb);
-            gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, handle, level, layer);
+            if (cube) gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_CUBE_MAP_POSITIVE_X + layer, handle, level);
+            else gl.framebufferTextureLayer(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, handle, level, layer);
             gl.readBuffer(gl.COLOR_ATTACHMENT0);
             if (gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
                 throw new Error('Finished light read framebuffer is incomplete.');
@@ -62,6 +65,54 @@ export function readLightLayer(renderer, texture, size, layer, level, format) {
     });
 }
 
+export const readSkyFace = (renderer, texture, size, face) => readLightLayer(renderer, texture, size, face, 0, 'RGBA16F', true);
+
+async function writeSky(source, packer, renderer, wait) {
+    const background = source.scene.background;
+    if (!background?.isCubeTexture) return null;
+    const sky = source.sky, deadline = performance.now() + 30000;
+    const pending = async () => {
+        while (sky?.pending) {
+            if (performance.now() >= deadline) throw new Error('Sky cube did not finish refreshing within 30 s.');
+            await wait();
+        }
+    };
+    const nodes = new Map();
+    (sky?.object ?? source.scene).traverse(node => { if (node.material) nodes.set(node.name, node); });
+    const saveMesh = async (name, spec) => {
+        const mesh = nodes.get(name);
+        if (!mesh) return null;
+        const uniforms = {};
+        for (const key of Object.keys(spec)) uniforms[key] = await encodeUniform(mesh.material.uniforms[key]?.value,
+            () => {throw new Error('Sky asset must not be embedded.');}, `${name}.${key}`);
+        let visible = mesh.material.visible;
+        for (let node = mesh; node; node = node.parent) visible &&= node.visible;
+        return {uniforms, visible, renderOrder:mesh.renderOrder};
+    };
+    // A refresh starting while we yield invalidates the six-face snapshot. Retry
+    // only once that refresh has finished; never mix two cloud snapshots.
+    for (;;) {
+        await pending();
+        const size = background.image?.[0]?.width ?? background.source?.data?.[0]?.width;
+        if (!Number.isSafeInteger(size) || size < 1 || background.type !== THREE.HalfFloatType)
+            throw new Error('Sky background is not a resident RGBA16F cube.');
+        const row = {cube:{size, format:'RGBA16F', faces:[]}, bodies:{sun:await saveMesh('sky-sun', BODY_UNIFORMS),
+            moon:await saveMesh('sky-moon', BODY_UNIFORMS), moonLoaded:false}, stars:await saveMesh('sky-stars', STAR_UNIFORMS)};
+        const moon = nodes.get('sky-moon')?.material.uniforms.moonMap.value;
+        row.bodies.moonLoaded = !!moon && (moon.image?.width > 1 || !!moon.image?.src);
+        if (row.stars) row.stars.loaded = (nodes.get('sky-stars').geometry.attributes.position?.count ?? 0) > 0;
+        let retry = false;
+        for (let face = 0; face < 6; face++) {
+            row.cube.faces.push(packer.array(readSkyFace(renderer, background, size, face)));
+            await wait();
+            if (sky?.pending) {retry = true; break;}
+            if (source.scene.background !== background) throw new Error('Sky background changed during cook.');
+        }
+        if (!retry) return row;
+        if (performance.now() >= deadline) throw new Error('Sky cube did not finish refreshing within 30 s.');
+    }
+}
+
 export async function writeCookedLight({scene, packer, source, renderer = source.renderer, pause = loadingPause()}) {
     const check = () => { if (source.current && !source.current()) throw new Error('Finished light changed during cook.'); };
     const wait = async () => { await pause(); check(); };
@@ -70,11 +121,13 @@ export async function writeCookedLight({scene, packer, source, renderer = source
     if (!look?.palettes) throw new Error('Baked source has no finished sum inputs.');
     const light = {sum: {baked:source.baked, sky:look.sky, fill:look.palettes,
         sun:{direction:look.bounce.direction, rgb:look.bounce.rgb}}, sun:null, reflections:null,
-        lamps:source.lamps, renderer:{toneMapping:renderer.toneMapping, exposure:renderer.toneMappingExposure,
+        lamps:source.lamps, sky:null, background:source.scene.background?.isColor ? {color:source.scene.background.toArray()} : null,
+        glow:source.glowState ?? {items:[], bulbs:[]}, renderer:{toneMapping:renderer.toneMapping, exposure:renderer.toneMappingExposure,
             outputColorSpace:renderer.outputColorSpace, backgroundIntensity:source.scene.backgroundIntensity,
             environmentIntensity:source.scene.environmentIntensity}, time:source.time ?? null};
     // Freeze CPU values before the first yield. Accessors are appended below.
     const saved = JSON.parse(JSON.stringify(light));
+    saved.sky = await writeSky(source, packer, renderer, wait);
     const day = source.day.cookSource();
     if (day.cache && day.current.sun.rgb.some(value => value > 0)) {
         const {width:page, depth:layers} = day.cache;
@@ -105,5 +158,18 @@ export async function writeCookedLight({scene, packer, source, renderer = source
         saved.reflections = row;
     }
     check(); scene.light = saved;
+    const handled = new Map([
+        ['sky background', saved.sky || saved.background ? null : 'No cube or plain colour background to save.'],
+        ['sky-sun', saved.sky?.bodies.sun ? null : 'Sun mesh was unavailable.'],
+        ['sky-moon', saved.sky?.bodies.moon ? null : 'Moon mesh was unavailable.'],
+        ['sky-stars', saved.sky?.stars ? null : 'Star mesh was unavailable.'],
+        ['Baked lamp glow', source.glowState ? null : 'Lamp glow inputs were unavailable.'],
+        ['reflection capture', saved.reflections ? null : 'Reflection texture was unavailable.'],
+    ]);
+    for (const report of scene.report ?? []) report.left = report.left.flatMap(row => {
+        if (row.reason !== 'light writer' || !handled.has(row.name)) return [row];
+        const reason = handled.get(row.name);
+        return reason ? [{...row, reason}] : [];
+    });
     return saved;
 }
