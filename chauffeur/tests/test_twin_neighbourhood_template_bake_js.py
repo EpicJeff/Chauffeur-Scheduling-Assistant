@@ -6,7 +6,7 @@ import json
 import sys
 from test_twin_neighbourhood_types_js import ROOT, LOADER
 from test_twin_neighbourhood_template_proof_js import GATES
-from twin_editor_dom import run_node
+from twin_neighbourhood_template_gate import run_shards
 
 DRIVER = LOADER.split('const {houseTypes', 1)[0] + r"""
 const THREE=await import('three');
@@ -47,6 +47,15 @@ if __name__ == '__main__':
     templates = [json.loads(p.read_text(encoding='utf-8'))
                  for p in sorted((ROOT / 'static/twin/neighbourhood/templates').glob('*.json'))
                  if not p.name.endswith('.trace.json')]
-    code, output = run_node(DRIVER, dict(root=ROOT.as_posix(), kit=kit, templates=templates), timeout=600)
-    print(output)
-    sys.exit(1 if code is None else code)
+    # Four processes share the 210 bakes; each may take 15 minutes on a busy PC.
+    count = 4
+    payloads = [dict(root=ROOT.as_posix(), kit=kit, templates=templates[i::count]) for i in range(count)]
+    cases, failed = [], False
+    for _, code, lines in run_shards(DRIVER, payloads, 900, max_workers=count):
+        failed |= code != 0
+        rows = [json.loads(line[len('TEMPLATE_BAKE '):]) for line in lines if line.startswith('TEMPLATE_BAKE ')]
+        cases += [(row['id'], *row['stretch']) for row in rows]
+    expected = [(t['id'], *s) for t in templates for s in ((0, 0), (-1, -1), (-1, 1), (1, -1), (1, 1))]
+    complete = sorted(cases) == sorted(expected)
+    print(f'{len(cases)}/{len(expected)} template bakes passed in all')
+    sys.exit(1 if failed or not complete else 0)

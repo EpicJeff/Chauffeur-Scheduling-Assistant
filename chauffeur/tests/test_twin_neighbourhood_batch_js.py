@@ -9,6 +9,31 @@ const THREE=await import('three');
 const {createTypeBatches,textureUnits,materialAliases}=await import(file('static/twin/neighbourhood/batch.js'));
 const {tint}=await import(file('static/twin/neighbourhood/houses.js'));
 
+// Review 9: abort after the first eight instances, with the other mirror
+// uploaded but unused. Keep a pre-existing user of the shared batch alive.
+{
+ const material=new THREE.MeshStandardMaterial(),g=new THREE.BoxGeometry();
+ const fit={type:'old',position:[0,0],rotation:0,scale:[1,1],mirror:false,palette:{wall:'#aabbcc'}};
+ const assign={old:fit,...Object.fromEntries(Array.from({length:9},(_,i)=>['new'+i,{...fit,type:'new',mirror:i===8}]))};
+ const b=createTypeBatches({assign,records:Object.keys(assign).map(id=>({id,outline:[[0,0],[1,0],[1,1]]})),height:()=>0,materialFor:()=>({material})});
+ const baked=()=>({source:{wall:g.clone()},slots:{wall:{slot:'cladding',id:'siding'}},dispose(){this.source.wall.dispose();}});
+ try{
+  b.add({id:'old'},baked());const mesh=b.meshes[0],bytes=mesh.geometry.attributes.position.array.byteLength,old=mesh.userData.instances[0];
+  const steps=b.addSteps({id:'new'},baked(),{hidden:true});assert.equal(steps.next().done,false);steps.return();b.cancel('new');
+  assert.equal(mesh.userData.geometryCount,1,'zero-user mirror geometry reclaimed');assert.equal(mesh.userData.instances.length,1);assert.equal(mesh.getVisibleAt(old.id),true);
+  assert.ok(mesh.geometry.attributes.position.array.byteLength<=bytes*2);
+ }finally{b.dispose();material.dispose();g.dispose();}
+}
+
+// Picked finishes can receive automatic folds but never become their source.
+{
+ const f=[{slot:'cladding',id:'brick_red',count:1,picked:true},{slot:'cladding',id:'lap_siding_smooth',count:100},
+  {slot:'porch',id:'white_plaster_02',count:1,picked:true},{slot:'porch',id:'board_and_batten',count:1,picked:true}];
+ const a=materialAliases(f,3);
+ assert.equal(a.get(JSON.stringify(['cladding','lap_siding_smooth'])),'brick_red');
+ assert.ok(!a.has(JSON.stringify(['cladding','brick_red'])));
+ assert.ok(!a.has(JSON.stringify(['porch','board_and_batten'])));
+}
 // A hundred houses, with several pieces folded into one finish, exceed the
 // initial instance capacity. Exercise the yielding API as well as sync add.
 {
@@ -283,6 +308,38 @@ for(const rgb of lotColours)rgb.forEach((v,i)=>{
 colourful.dispose();sourceAccent.dispose();materialAccent.dispose();
 console.log('ok shared accent batches, aliasing, mirrors, disposal, and stable kit jitter');
 """
+
+DRIVER += r"""
+const check=async(name,fn)=>{await fn();console.log('ok '+name);};
+await check('a porch piece folded into another finish never reads as a changed wall',async()=>{
+ const slots={wall:{slot:'cladding',id:'lap_siding_smooth'},roof:{slot:'roof',id:'architectural_shingle'},porch:{slot:'porch',id:'lap_siding_smooth'}};
+ const source=Object.fromEntries(Object.keys(slots).map(k=>[k,new THREE.BoxGeometry(k==='porch'?5:20,20,20)])),material=new THREE.MeshStandardMaterial();
+ const row=()=>({type:'t',position:[0,0],rotation:0,scale:[1,1],mirror:false,palette:{wall:'#aabbcc',trim:'#ffffff',roof:'#444444'}}),outline=[[0,0],[1,0],[1,1]];
+ const b=createTypeBatches({assign:{a:row(),b:row()},records:['a','b'].map(id=>({id,outline})),height:()=>0,materialFor:()=>({material,colour:'#ffffff'}),
+  picksFor:id=>id==='b'?{colours:{},materials:{wall:'brick'}}:null,aliases:new Map([[JSON.stringify(['porch','lap_siding_smooth']),'painted_trim']])});
+ try{b.add({id:'t'},{source,slots,dispose(){Object.values(source).forEach(g=>g.dispose());}});
+  assert.ok(b.meshes.some(m=>m.userData.materialId==='painted_trim'),'the porch piece was folded');
+  assert.deepEqual(JSON.parse(b.materialStamp('a')),{wall:'lap_siding_smooth',roof:'architectural_shingle'});
+  assert.equal(JSON.parse(b.materialStamp('b')).roof,'architectural_shingle');assert.match(JSON.parse(b.materialStamp('b')).wall,/brick/);
+ }finally{b.dispose();material.dispose();}
+});
+for(const authoredMap of [false,true])await check('fixed parts and unlimited exact map picks '+authoredMap,async()=>{
+ const slots={wall:{slot:'cladding',id:'lap_siding_smooth',accent:'#aa3344'},trim:{slot:'trim',id:'painted_trim',accent:'#eeeeee'},
+ trim2:{slot:'cladding',id:'painted_trim',accent:'#223344'},door:{slot:'door',id:'painted_trim',accent:'#334455'},garage:{slot:'garage',id:'painted_trim',accent:'#445566'},roof:{slot:'roof',id:'architectural_shingle',accent:'#222222'}};
+ const source=Object.fromEntries(Object.keys(slots).map(k=>[k,new THREE.BoxGeometry()])),fit={type:'fixed',position:[0,0],rotation:0,scale:[1,1],mirror:false,palette:{wall:'#aabbcc',trim:'#ffffff',roof:'#444444'}};
+ const materials=[];let picks=null;
+ const b=createTypeBatches({assign:{a:fit},records:[{id:'a',outline:[[0,0],[1,0],[1,1]]}],height:()=>0,picksFor:()=>picks,
+ materialFor:()=>{const material=new THREE.MeshStandardMaterial({color:'#345678',map:new THREE.Texture()});materials.push(material);return {material,colour:'#345678',meanColor:'#050709',authoredMap};}});
+ try{b.add({id:'fixed',accentJitter:.1},{source,slots,dispose(){Object.values(source).forEach(g=>g.dispose());}});
+ const original=b.meshes.map(m=>m.getColorAt(0,new THREE.Color()).toArray());
+ for(const hex of ['#ffffff','#000000','#ff0066']){picks={colours:Object.fromEntries(['wall','trim','trim2','door','garage','roof'].map(p=>[p,hex]))};b.repaint('a');
+ for(const m of b.meshes){const result=m.getColorAt(0,new THREE.Color()).multiply(new THREE.Color('#050709')).multiply(m.material.color).toArray(),target=new THREE.Color(hex).toArray();assert.ok(result.every((v,i)=>Math.abs(v-target[i])<1e-5));}}
+ picks=null;b.repaint('a');b.meshes.forEach((m,i)=>assert.deepEqual(m.getColorAt(0,new THREE.Color()).toArray(),original[i]));
+ }finally{b.dispose();materials.forEach(m=>{m.map.dispose();m.dispose();});}
+});
+
+"""
+
 if __name__ == '__main__':
     code, out = run_node(DRIVER, {'root': ROOT.as_posix()})
     print(out)

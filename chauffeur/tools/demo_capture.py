@@ -106,7 +106,7 @@ OPT_IN_SHOTS += ('library-plants', 'twin-plant-species')
 OPT_IN_SHOTS += ('twin-bed-mix', 'library-mixes', 'twin-bed-card', 'twin-plant-costs')
 OPT_IN_SHOTS += ('twin-sound',)
 OPT_IN_SHOTS += ('twin-neighbourhood-yards', 'twin-neighbourhood', 'twin-neighbourhood-mix', 'twin-neighbourhood-woods')
-OPT_IN_SHOTS += ('twin-neighbourhood-birds',)
+OPT_IN_SHOTS += ('twin-neighbourhood-birds', 'twin-neighbourhood-house-card')
 FIREPLACE_MODEL_SHOTS = ('twin-fireplace-model-turn0', 'twin-fireplace-model-turn90', 'twin-fireplace-model-mount')
 OPT_IN_SHOTS += FIREPLACE_MODEL_SHOTS
 ALPHA_STONE_STILLS = ('twin-alpha-stone', 'twin-alpha-stone-focus', 'twin-alpha-stone-close')
@@ -347,6 +347,7 @@ SURFACE_LABELS.update({name: 'Sound control on, yard water and fire pit playing'
                        for name in ('twin-sound', 'twin-sound-wall')})
 SURFACE_LABELS['twin-neighbourhood-yards'] = 'Invented street foundation shrubs and front trees on shared cards'
 SURFACE_LABELS['twin-neighbourhood'] = 'Invented neighbourhood with sloped ground, street, house shells and woods'
+SURFACE_LABELS['twin-neighbourhood-house-card'] = 'Street house colour and material card on an invented neighbourhood'
 SURFACE_LABELS['twin-neighbourhood-birds'] = 'Real-size birds circling and perched over an invented neighbourhood'
 SURFACE_LABELS['twin-neighbourhood-woods'] = 'Neighbourhood woods editor, invented shares'
 SURFACE_LABELS['twin-neighbourhood-mix'] = 'Neighbourhood hand mix editor and style-read suggestion, invented data'
@@ -610,6 +611,8 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     && (!final || !!view.neighbourhood?.group.getObjectByName('neighbourhood-birds')?.visible);
   if (shot === 'twin-neighbourhood' || shot === 'twin-neighbourhood-yards') ready = path.endsWith('/house/twin') && twin
     && (!final || !!view.neighbourhood?.group?.parent && view.neighbourhood.counts().draws > 0);
+  if (shot === 'twin-neighbourhood-house-card') ready = path.endsWith('/house/twin') && twin
+    && (!final || seen('#twin-house-card') && view.live?.houseCard()?.current() === 'demo-neighbour-5');
   if (shot === 'twin-neighbourhood-woods') ready = path.endsWith('/house/twin') && twin
     && (!final || seen('#twin-neighbourhood-woods-editor'));
   if (shot === 'twin-neighbourhood-mix') ready = path.endsWith('/house/twin') && twin
@@ -5062,6 +5065,25 @@ def _capture_pages(served, data, token, out, shots):
                 save(desktop, 'twin-neighbourhood-yards', True)
             finally:
                 desktop.unroute(pattern, yards_route)
+        if 'twin-neighbourhood-house-card' in shots:
+            from tools.demo_seed import neighbourhood_house_card_demo
+            with desktop.context.browser.new_context(viewport=dict(width=1600, height=900),
+                    device_scale_factor=1, reduced_motion='reduce', timezone_id=DEMO_TIMEZONE,
+                    service_workers='block') as card_context:
+                card_page = card_context.new_page()
+                card_page.route('**/api/house/twin/neighbourhood',
+                                lambda route: route.fulfill(json=neighbourhood_house_card_demo()))
+                setup_page(card_page, 'family')
+                goto_surface(card_page, 'twin-neighbourhood-house-card', 'house/twin?tier=high&test=1&neighbourhood=1')
+                card_page.wait_for_function('() => window.__twin?.neighbourhood?.settled && window.__twin.live?.houseCard()', timeout=240000)
+                card_page.evaluate("""() => {
+                    const view = window.__twin;
+                    const box = view.neighbourhood.houseBox('demo-neighbour-5');
+                    const center = box.getCenter(box.min.clone());
+                    view.setCameraState({position:[center.x+18,center.y+18,center.z+28],target:center.toArray()});
+                    view.live.houseCard().open('demo-neighbour-5');
+                }""")
+                save(card_page, 'twin-neighbourhood-house-card', True)
         if 'twin-neighbourhood-mix' in shots:
             from tools.demo_seed import neighbourhood_demo, neighbourhood_mix_demo
             pattern = '**/api/house/twin/neighbourhood'

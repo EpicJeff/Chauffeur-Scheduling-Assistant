@@ -53,8 +53,8 @@ def _load(path):
             if cached and cached[0]==signature: return cached[1]
             value = json.loads(path.read_text(encoding='utf-8'))
             value = value if isinstance(value,dict) else {}
-            # Only the current database's two files need to stay in memory.
-            if len(_loaded)>4: _loaded.clear()
+            # Keep raw plus the state/style/woods/colours files revision polls.
+            if len(_loaded)>8: _loaded.clear()
             _loaded[str(path)] = signature,value
             return value
     except (OSError,ValueError):
@@ -211,14 +211,25 @@ def compile_neighbourhood(raw, plan, bearing, source, shift, profile=None):
                   if item.get('type','building') in house_map._HOUSE_TYPES and 30<=p.area<=1200]
     tree = STRtree([p for _,p in candidates])
     kept, houses, donors, occupied = set(),[],[],[]
+    places = {}
+    ax,ay = project_point([anchor.x,anchor.y],bearing)
+    c,s = math.cos(math.radians(bearing)),math.sin(math.radians(bearing))
+    def map_place(poly):
+        x = (poly.centroid.x-target.x-shift[0]+ax)/FT
+        y = (poly.centroid.y-target.y-shift[1]+ay)/FT
+        return (-c*x-s*y,-s*x+c*y,poly.area/(FT*FT))
     def emit(item,polygon,estimated=False,front_road=None):
         if polygon.is_empty or main.covers(polygon.centroid) or lot.covers(polygon.centroid) or (not lot.is_empty and polygon.intersection(lot).area>=.3*polygon.area): return
         height = item.get('height')
         mapped = type(height) in (int,float) and math.isfinite(height) and height>0
+        original = _polygons(polygon)
         polygon = polygon.intersection(region).simplify(.49,preserve_topology=True)
         for part,poly in enumerate(_polygons(polygon)):
             if poly.area<1: continue
-            houses.append(house_records.record(str(item['id'])+':'+str(part),poly,height*FT if mapped else None,
+            identity = str(item['id'])+':'+str(part)
+            source_poly = original[0] if len(original)==1 else max(original,key=lambda p:p.intersection(poly).area)
+            places[identity] = map_place(source_poly)
+            houses.append(house_records.record(identity,poly,height*FT if mapped else None,
                                                 estimated,profile,road_lines,timing,front_road))
     road_lines = [(LineString(road['points']),road['width_ft']) for road in roads]
     # Every source building reserves space for address estimates, including shops.
@@ -310,6 +321,7 @@ def compile_neighbourhood(raw, plan, bearing, source, shift, profile=None):
             'missing':sorted(missing),'radius_ft':RADIUS,
             'frame':{'bearing_deg':bearing,'bearing_source':source,
                      'anchor':'footprint' if covering else 'geocode','shift_ft':list(shift)},
+            '_places':{h['id']:places[h['id']] for h in valid},
             'ground':ground,'roads':roads,'houses':valid,'cover':cover,
             'style':{'name':profile['style'],'source':profile['source'],'stamp':profile['stamp']}}
 
@@ -489,7 +501,7 @@ def read(*, draft=False):
     return {**_read(draft=draft), 'woods_mix': twin_neighbourhood_style.woods_mix()}
 
 
-def _read(*, draft=False):
+def _read(*, draft=False, _private=False):
     home,token,key,reason = _context()
     if reason: return {'status':'none','reason':reason}
     if not _exact(home): return {'status':'none','reason':'The home address needs an exact map match.'}
@@ -520,8 +532,12 @@ def _read(*, draft=False):
     # shared and untouched across reads, including while the worker is running.
     from services import twin_neighbourhood_style
     compiled = _compiled(raw,plan,bearing,source,shift)
+    if _private: return compiled
     style = twin_neighbourhood_style.read(draft=draft)
-    return {**compiled,'refresh':refresh,'mix':style['mix'],'mix_source':style['mix_source']}
+    from services import twin_neighbourhood_colours
+    public = {k:v for k,v in compiled.items() if not k.startswith('_')}
+    return {**public,'house_colours':twin_neighbourhood_colours.read(compiled,_home_key(home)),
+            'refresh':refresh,'mix':style['mix'],'mix_source':style['mix_source']}
 
 
 def save_shift(body):
@@ -543,6 +559,8 @@ def save_shift(body):
 
 def revision():
     """No network, plan reads or fetches from the existing revision poll."""
+    from services import twin_neighbourhood_colours
+    colour_stamp = twin_neighbourhood_colours.revision()
     home,_,key,_ = _context()
     with _lock:
         state = _state(key,home)
@@ -550,5 +568,5 @@ def revision():
         if raw_stamp is None:
             raw = _load(_path('raw'))
             raw_stamp = raw.get('stamp') if raw.get('key')==key else None
-        return _hash([_load(_path('woods')),key,raw_stamp,_load(_path('style')).get('stamp'),
+        return _hash([colour_stamp,_load(_path('woods')),key,raw_stamp,_load(_path('style')).get('stamp'),
                       state.get('shift_ft',[0,0]),state.get('attempted_at'),state.get('status'),_active])[:20]

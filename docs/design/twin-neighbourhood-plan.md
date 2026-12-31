@@ -400,3 +400,95 @@ Seen by the Baked build: a colour step where the lot's lawn meets the street gro
 - **Fix:** a true linear mean; on tiers with grass blades the ground carries the lawn's own species colour and patches in its vertex colours, fading to an even tone 150 ft out; no specular on the ground while the baked picture is shown; lawn weather on the ground.
 - **Limits:** no new draws, samplers or varyings; one uniform; no work per frame; nothing in a bake changes.
 - Manager: seam colours inside and outside on Baked, High and Low in clear, rain and snow, close and from above, and a street rebuild during snow. Lands as piece "Lawn and street ground match".
+
+## Edit in the editor (task 39 in detail, 2026-12-30)
+
+Approved in the design, revision 6 "Hand path". Tasks 39, 72, 73 and 74 build it and land together as piece "Edit in the editor". The volume path is removed afterwards (task 40), so the clean-up cannot hold up the feature.
+
+### Decisions
+- **A separate workspace.** A street house opens in the ordinary editor page on its own stored house, with its own undo history. The household's draft, published house, bakes, sources, place and saved houses are never read into it or written by it. Loading it through **Houses** was rejected: it would replace the household draft.
+- **One copy per plan.** Saving keeps a household copy of that one plan (for example `cape_cod_a`), under the same id. It replaces the built-in plan wherever the street would have used it. The built-in file is never changed, and **Use the original** removes the copy.
+- **Lots keep varying.** Wall, trim, door and roof colours still differ from lot to lot, unless a person changed that finish in the editor. A changed finish is used as it is on every house with that plan.
+- **Only the house.** Garden, furniture, lights, devices and extra buildings are left out of the copy, and the save says so when there were any.
+- **Far and Low houses need a light file.** The browser makes it during the save with the same builder the shipped files use (11 to 32 s in Node on the dev PC). The copy is stored only when the plan and its light file are both ready.
+
+### Workspace address
+The page is `<base>/house/street/<plan id>/house/editor`. An outermost ASGI middleware takes `/house/street/<id>` off the path, keeps it in a context variable for that request and passes the rest on. Every relative address in the page then stays in the workspace with no change at any fetch site, behind Home Assistant ingress too. The auth table keeps matching the ordinary route templates.
+
+### Task 39: the workspace on the server (Codex)
+- New `services/twin_street_houses.py`: the context variable, opening, resuming and resetting a workspace, and the store for copies. New pure ASGI middleware in `services/twin_street_scope.py`, added last in `main.py` so it runs first. HTTP only; a WebSocket under the prefix is refused.
+- `twin_store.py`: `_state`, `_save` and the round files use the workspace's own state and folder (`<DATA_DIR>/street_houses/<id>/work/`) while the variable is set. The read cache keys include the workspace. Materials, imports, plants and the Library stay shared. A workspace write never calls the household's change listeners.
+- `twin_history.py`: a workspace session writes no automatic house save.
+- **Writes are an allowlist** in a workspace: `editor/op`, `editor/edit`, `editor/session`, `twin/revert`, and the Library's own material, model, plant and import routes. Every other non-GET request, and the household-only reads (sources, sheets, builds, saved houses), returns 409 "This is not available while editing a street house."
+- Routes, parents only: `GET /api/house/street-houses` (plans with `id`, `edited`, `rev`, `working`), `POST /api/house/street-houses/{id}/open` with `{"from": "work" | "copy" | "original"}`, `PUT /api/house/street-houses/{id}`, `DELETE /api/house/street-houses/{id}`.
+- Reads, with the same audience as the neighbourhood map, wall panels included: `GET /api/house/twin/street-houses` returns `{copies: [{id, rev, template}]}`; `GET /api/house/twin/street-houses/{id}/{rev}.bin` returns the light file, immutable.
+- `PUT` takes `{round, template, light, thumbnail}`. It checks the id, that `round` is still the workspace's current one, size limits (2 MB plan, 1 MB light file), that `twin_plan.normalize` accepts the plan with exactly one building, and the light file's header. The source record is always taken from the built-in plan, never from the request. Files are written first and the pointer last; the previous copy is kept until the pointer has moved.
+- The neighbourhood revision includes the copies, so open views refresh by themselves.
+- **Undo bug on the street**, found in review 5b0288: undoing an edit while the street still builds leaves the street at the edit's size (`view.js` `setStage`, which returns early without stopping the running build; 800 ft instead of 900 ft, reported settled). Fix with a test that fails first.
+- Tests: `tests/test_twin_street_houses.py` (household rows, rounds, pointers and listeners byte-identical after a full workspace session with edits, undo and a refused write; two workspaces apart; two requests at once in different workspaces; every non-GET house route is either on the allowlist or refused, read from the app's route list so a new route is refused by default; ingress prefix; a viewer refused; a stale round refused; a failed write keeps the old copy), and the view test for the undo bug.
+
+### Task 72: the editor page for a street house (Codex)
+- `house_editor.html` and `editor.js` get the workspace from the page (`data-street-house`). The title names the plan. **Save to the street** and **Back to the street** replace the publish chip. Hidden: Houses, Your place, Upload more, Art director, Advanced, Start over, the build steps, Argyle, House preview. The bake queue, look queue, published check and neighbourhood view do not start.
+- Every drawing, roof, opening, porch, material, Library and undo tool stays.
+- No session, visibility or other browser storage key is shared with the household's editor.
+- Opening an unsaved workspace again resumes it. **Start again from the original** asks first, through the app's own dialog.
+- Tests: `tests/test_twin_editor_street_js.py`, plus the editor tests that cover the start-up.
+
+### Task 73: saving, and the street using the copy (Codex)
+- New `static/twin/neighbourhood/template_edit.js`, pure: `templateFromEdit(builtIn, opened, edited)` returns `{template, notes}`. It keeps the one building, moves its footprint centre to 0,0, and works out footprint, frontage, depth and class again.
+  - **Stretch zones:** the authored zones stay where they are still clear of openings, dormers, chimneys, porch posts and steps; otherwise the widest clear gaps are used. The limit is lowered to what the zones can take. An axis that can take less than 5% is fixed. Both axes may be fixed: the template contract changes from one fixed axis to one or two, in JS and Python.
+  - **Finishes that keep their colour:** the built-in's list is followed by record id, not by list position, and finishes a person changed are added.
+  - A plan identical to the opened one gives the built-in template back unchanged. This is tested on every shipped plan.
+- The light house builder moves to `static/twin/neighbourhood/light_builder.js`; the tool imports it and the shipped files stay byte-identical. It gives the page a turn between steps and can be cancelled.
+- `kits.js` puts the copies over the built-in plans. A copy that does not validate is skipped with a problem listed, and the built-in is used. `light.js`, the view's light cache, `styleKey` and the type key all include the copy's revision, so an old file or bake is never used for a new copy.
+- Tests: `tests/test_twin_neighbourhood_template_edit_js.py`; additions to templates, light, light files, types, low houses and view.
+
+### Task 74: choosing a house, looks and landing (Codex, then manager)
+- Neighbourhood settings get **House plans**: choose a style, see its plans with a picture, size and "Edited by you", then **Edit in the editor**, or **Use the original** on an edited one. The wall panel shows none of it.
+- Manager: 42 plan pictures from the shipped plans (128x96, as the style pictures), and a picture of the copy taken at save.
+- Manager checks in Chrome on demo data, High and Low: open a plan, move a wall, add a window and a dormer, change a colour, undo, save; the street shows it near and far, stretched and mirrored; use the original; the household draft unchanged throughout. Save time and longest page stall measured.
+- Version, capabilities, review, `land --piece "Edit in the editor"`.
+
+### Task 40 now also removes the volume path
+`specPlan`, the compositions and the `neighbourhoodType.volume` gates go once task 74 has landed. Lots too small for any plan at 80% show the plain shell, as revision 9 says. Hand-made houses stay byte-identical. It lands with the next piece the owner can use.
+
+## House colours (revision 10, approved 2026-12-30): tasks 75 to 79
+
+Lands as one piece, "House colours", before "Edit in the editor". Order: 75, 76, 77, 78, 79.
+
+### Shared contract (manager, done first)
+`static/twin/neighbourhood/colours.js` and `tests/test_twin_neighbourhood_colours_js.py`. Pure: `PARTS`, `MATERIAL_PARTS`, `MATERIAL_CHOICES`, `tintable`, `cleanPicks`, `meshAreaFt2`, `houseParts(rows) -> {parts, main, partOf}`, `pickedFinish(slot, house, picks) -> {id, colour}`.
+
+- Parts are measured on the plan's **light file in its authored size**, on every quality level, so High and Low offer the same card.
+- **Second wall colour** is the largest other wall finish that takes a colour. A brick chimney is never one. Further finishes keep their own colour.
+- Paint on walls, porches and gables counts as trim. Finishes under 10 square feet join the main one.
+- A surface that shares a part's automatic colour follows its pick: porch ceilings follow the walls, a plain garage door follows the trim until it has its own pick.
+- Not offered: glass, floors, slabs, steps, foundations, door hardware, a third fixed wall finish.
+- **Payload.** The neighbourhood answer gains `house_colours: {stamp, houses: {<house id>: {colours, materials}}}`. It is never part of the map's `stamp`.
+
+### Task 75: records on the server (Codex)
+- New `services/twin_neighbourhood_colours.py`; file `house_neighbourhood_colours.json` beside the others, with the same home key. A record: `{rid, id, at_m: [x, y], area_m2, colours, materials}`.
+- `compile_neighbourhood` also works out each house's centre and area in the map's own metres, from the footprint before clipping and before bearing and shift. Kept with the compiled result, never sent.
+- Matching, one record to one house: exact id first (never for `estimate-` or `unknown-` ids); then position, nearest pair first, within 10 ft and 30% of the area. Unmatched records are kept.
+- `PUT /api/house/twin/neighbourhood/colours`, parents only, `{house, colours, materials}`: replaces that house's picks, and moves the record to the house's present id and place. Both empty removes it. Unknown house 409, bad value 422. Returns `{house_colours}`.
+- `revision()` includes the file's stamp. A house's picks do not enter the compile key.
+
+### Task 76: colours drawn on every quality, without a rebuild (Codex)
+- One resolver for the four renderers. Medium and up: `batch.js` paints instance colours from `pickedFinish`; the exact colour divided by the material's reference, no jitter, no limit. Low and Baked: `low_houses.js` keeps each house part's vertex range and writes that range only. Plain shells: walls, roof and trim from the picks; one house's colours are recomputed and copied into its own range.
+- `view.js`: the picks have their own stamp. A fetch that changes only colours repaints the changed houses and keeps every mesh, tree, bird and material. The handle gains `setHousePicks(id, picks)` for instant changes from the card, and `housePicks(id)`.
+- An untouched street stays byte-identical in colours, draws and programs.
+
+### Task 77: materials (Codex)
+- Light houses: the picked id chooses the batch; the authored colour rules do not move with it. Near, fully baked houses: the plan's main wall or roof finish is replaced before the bake and tagged `part`, so a lap wall that becomes board and batten gets real battens, and no old battens stay behind.
+- Low and Baked: a material only changes the flat colour, so it is a repaint.
+- A material change on a finished street swaps that one house: its old instances stay visible until the new ones are ready. If it needs a new draw and the street is at its limit, an automatic finish is folded by a normal rebuild instead. `materialAliases` and `settle` never fold a finish that a person picked.
+- Limits: 30 draws, 350k house triangles, 3 ms steps, as today.
+
+### Task 78: tapping a house and the card (Codex)
+- `twin_view.js`: a tap that hits none of the household's own things looks for a street house. Nearest of house and ground wins. Batches, Low meshes and plain shells all answer with the house id. Never on a drag, in the editor, in walk mode, on the wall panel or kiosk, or for anyone but a parent.
+- `static/twin/neighbourhood/house_card.js`: outline and card as the design says; follows `docs/ui_design_guide.md`. Shows at once, saves after 600 ms and when it closes. Undo steps back within the card. Back to automatic clears the house. A failed save says so and keeps the change on screen with **Try again**.
+- A second open view changes by itself. While the card has unsaved changes, a fetch does not overwrite them.
+
+### Task 79: looks, review, landing (manager)
+- Chrome, demo data, High, Low and Baked: every part on at least ten plans, dark and light picks, brick to siding and back, reload, a second view, phone width. Colour on screen against the pick in flat light. Repaint time, material swap time, longest step, draws before and after.
+- Version, capabilities, review, `land --piece "House colours"`.

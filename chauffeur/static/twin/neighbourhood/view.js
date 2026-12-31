@@ -1,3 +1,4 @@
+import {createHousePicker} from './house_pick.js';
 import {lowHouseSteps} from './low_houses.js';
 import {loadLight, lightBake} from './light.js';
 import { yardLayout, yardPlantSteps, YARD_SHRUB_LIMITS } from './yards.js';
@@ -17,6 +18,9 @@ import { mixProblems } from './kit.js';
 import { withDraft } from '../draft_mode.js';
 import { bakeType } from './bake.js';
 import { createTypeBatches, textureUnits, installGlassWindows, materialAliases } from './batch.js';
+import {cleanPicks, meshAreaFt2, pickedFinish} from './colours.js';
+import {exactTint, pickedColour, pickedSlot, resolveHouseParts, slotColour} from './houses.js';
+import {KIT_MATERIALS, UNTINTED_MATERIALS} from './types.js';
 
 export const NEAR_FT=100;
 // Twelve individual near types leave four shared types within the High cap.
@@ -96,10 +100,12 @@ function tag(object) {
 }
 
 export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,nearFt=NEAR_FT,
-  fetchLightBytes,fetchData=()=>fetch(base()+withDraft('api/house/twin/neighbourhood')).then(r=>r.json()),fetchKitJson,onChange=()=>{},
+  fetchLightBytes,fetchData=()=>fetch(base()+withDraft('api/house/twin/neighbourhood')).then(r=>r.json()),fetchKitJson,onChange:onStreetChange=()=>{},
   stageFor=null,isGestureActive=()=>false,isPaused=()=>false,acquireWoods=woodAtlas,getLawnMaterial=()=>null,colourFor=()=>null,materialFor=()=>({material:null,colour:null}),
   getWoodContext=()=>({plants:plan.site?.planting||[]}),buildNearTree=buildWoodModel,viewer=false,warmBirds=()=>Promise.resolve()}) {
   const group=tag(new THREE.Group());group.name='neighbourhood';group.scale.setScalar(FT);
+  const housePicker=createHousePicker(group);
+  const onChange=handle=>{housePicker.changed();onStreetChange(handle);};
   let stopped=false,epoch=0,fetchEpoch=0,timer=null,key=null,hidden=false,payload=null,atlasLease=null;
   let settleStage=null,hiddenDepth=0,captureParent=null,woodsRetryAt=0,building=null;
   let waitingWoods=null,woodsRetryTimer=null,automaticRetryUsed=false,retryRequested=false;
@@ -107,6 +113,91 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
   const woodsOwned=()=>waitingWoods===null||waitingWoods===epoch;
   const woodsRetryDue=()=>!atlasLease&&woodsRetryAt>0&&Date.now()>=woodsRetryAt;
   const materials=new Map();
+  let fetchedPicks=new Map(),picksStamp=null,paintFrame=null,picksRevision=0,plainRebuildQueued=false;
+  // Saves answered while a fetch was already under way, by house: that fetch may
+  // still carry the older picks for them, but its map is wanted.
+  const savedPicks=new Map();
+  const heldPicks=new Map(),looks=new Map(),drawnMaterials=new Map(),swaps=new Map();
+  // What the plain shells are drawn in, for when they are shown again.
+  let plainMaterials=new Map();
+  // A pick never retries a house that failed with the same inputs, or the end of
+  // each build would start the next one. A rebuild for any other reason (stage,
+  // styles, map) has its own cause, so it tries every house again.
+  const failedHouses=new Map();
+  const houseInputs=id=>JSON.stringify([payload?.stamp,cleanPicks(picksFor(id))]);
+  const houseFailed=id=>failedHouses.get(id)===houseInputs(id);
+  const failHouse=id=>failedHouses.set(id,houseInputs(id));
+  // A material picked after the shells were drawn still needs its own rebuild.
+  const failBuild=id=>{if(materialStamp(id)===drawnMaterials.get(id))failHouse(id);};
+  let replaceHouse=null,builtMaterials=null;
+  const stampOf=(wall,roof)=>JSON.stringify({wall:wall||null,roof:roof||null});
+  const materialStamp=id=>{
+    const picks=picksFor(id)?.materials||{},look=looks.get(id),main=look?.resolver.main;
+    const record=builtRecords.find(r=>r.id===id)||payload?.houses?.find(r=>r.id===id);
+    return stampOf(KIT_MATERIALS[picks.wall]||look?.automatic?.wall||main?.wall?.id||record?.finish.cladding,
+      KIT_MATERIALS[picks.roof]||look?.automatic?.roof||main?.roof?.id||record?.finish.roof_material);
+  };
+  // Materials stay out of the street key: changeHouse already swaps the house or
+  // queues the rebuild, and the viewer sends its stage back on every repaint. A
+  // pick still being swapped in must not read there as a street out of date.
+  function stampMaterials(){builtMaterials=streetMaterials();}
+  const streetMaterials=()=>tier==='low'?null:JSON.stringify((payload?.houses||[]).map(h=>[h.id,materialStamp(h.id)]));
+  function changeHouse(id){
+    repaintHouse(id);
+    if(houseFailed(id))return;
+    if(tier==='low'&&lowHouses?.ids.includes(id))return;
+    // Saved picks can name a house outside the stage or gone from the map.
+    if(!drawnMaterials.has(id)||materialStamp(id)===drawnMaterials.get(id))return;
+    if(typeBatches?.meshes.some(m=>m.userData.instances.some(i=>i.house===id))&&replaceHouse&&typesComplete){void replaceHouse(id);return;}
+    const plain=group.children.filter(m=>m.userData.shellRanges?.some(r=>r.house===id)&&!m.userData.typed?.has(id));
+    if(tier==='low'&&plain.length&&plain.every(m=>m.name==='neighbourhood-house-plain-low'))return;
+    if(typesComplete)queuePlainRebuild();
+  }
+  // A stage edit or refresh cancels a running swap. If it is then undone, no
+  // build follows to draw the pick, so the swap has to start again.
+  const lostSwaps=new Set();
+  function resumeSwaps(){
+    if(stopped||timer!==null||building||!typesComplete||!lostSwaps.size)return;
+    const ids=[...lostSwaps];lostSwaps.clear();ids.forEach(changeHouse);
+  }
+  const picksFor=id=>heldPicks.has(id)?heldPicks.get(id):fetchedPicks.get(id)||null;
+  const samePicks=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  function changedPaint(){
+    if(stopped||paintFrame!==null)return;
+    const schedule=globalThis.requestAnimationFrame||((fn)=>setTimeout(fn,16));
+    paintFrame=schedule(()=>{paintFrame=null;if(!stopped)onChange(handle);});
+  }
+  function repaintHouse(id){
+    typeBatches?.repaint(id);lowHouses?.repaint(id);
+    const generated=new Map();
+    for(const mesh of group.children)if(!mesh.userData.typed?.has(id))mesh.userData.repaintHouse?.(id,generated);
+  }
+  function queuePlainRebuild(id){
+    if(id!==undefined&&houseFailed(id))return;
+    if(plainRebuildQueued)return;
+    plainRebuildQueued=true;
+    queueMicrotask(()=>{plainRebuildQueued=false;if(!stopped){key=null;shellsKey=null;void build();}});
+  }
+  async function receivePicks(data){
+    const rows=data?.house_colours?.houses;
+    const next=new Map();
+    if(rows&&typeof rows==='object'&&!Array.isArray(rows))for(const [id,value] of Object.entries(rows)){const p=cleanPicks(value);if(p)next.set(id,p);}
+    const changed=[...new Set([...fetchedPicks.keys(),...next.keys()])].filter(id=>!heldPicks.has(id)&&!samePicks(fetchedPicks.get(id)||null,next.get(id)||null));
+    fetchedPicks=next;picksStamp=data?.house_colours?.stamp??null;
+    if(changed.length)picksRevision++;
+    let start=performance.now();
+    for(const id of changed){if(stopped)return;changeHouse(id);if(performance.now()-start>=3){changedPaint();await later(()=>isGestureActive()||isPaused(),()=>!stopped);start=performance.now();}}
+    if(changed.length)changedPaint();
+  }
+  // receivePicks yields while repainting. An acknowledgement can arrive in
+  // that gap, so payload installation always reads the latest live map.
+  const liveColours=house_colours=>({...house_colours,stamp:picksStamp,houses:Object.fromEntries(fetchedPicks)});
+  // The answer itself is kept when nothing newer arrived.
+  const withLiveColours=data=>{
+    const rows=Object.fromEntries(Object.entries(data.house_colours?.houses||{}).map(([id,value])=>[id,cleanPicks(value)]).filter(([,value])=>value));
+    const same=(data.house_colours?.stamp??null)===picksStamp&&Object.keys(rows).length===fetchedPicks.size&&Object.entries(rows).every(([id,value])=>samePicks(value,fetchedPicks.get(id)||null));
+    return same?data:{...data,house_colours:liveColours(data.house_colours)};
+  };
   const terrainSpecular={value:1};
   let nightGlow=0,typeBatches=null,lowHouses=null,garageSamples=[],typesComplete=true,nearTreeController=null,nearTreesLoading=null,fetching=0;
   let birds=null,birdsReady=false,birdsPending=null,birdToken=0,birdContext=null;
@@ -229,10 +320,18 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     }
   }
   const houseTriangles=()=>group.children.filter(o=>o.name.startsWith('neighbourhood-house-')).reduce((n,o)=>n+(o.isBatchedMesh?o.userData.triangles:Math.min(o.geometry.drawRange.count,o.geometry.index.count)/3),0);
+  function drawnTriangles(o){
+    if(!o.isMesh||o.visible===false)return 0;
+    const count=o.userData.woodNear?o.userData.activeNearTrees:o.isInstancedMesh?o.count:1;
+    const n=o.isBatchedMesh?o.userData.triangles*3:Math.min(o.geometry.drawRange.count,o.geometry.index?.count??o.geometry.attributes.position.count);
+    return count&&n?n/3*count:0;
+  }
+  const budgetDraws=()=>group.children.filter(o=>!o.userData.woodNear&&!o.userData.birds&&drawnTriangles(o)>0).length+(viewer?1:0);
   function swapShells(ids,reset=false) {
     for(const mesh of group.children.filter(o=>o.userData.shellRanges)) {
-      const d=mesh.userData;if(reset)d.typed.clear();ids.forEach(id=>d.typed.add(id));
+      const d=mesh.userData,previous=reset?new Set(d.typed):null;if(reset)d.typed.clear();ids.forEach(id=>d.typed.add(id));
       const visible=d.shellRanges.filter(r=>!d.typed.has(r.house));
+      if(previous)for(const id of new Set(visible.map(r=>r.house)))if(previous.has(id))d.repaintHouse?.(id);
       let count=0;for(const r of visible){mesh.geometry.index.array.set(d.shellIndices.subarray(r.start,r.start+r.count),count);count+=r.count;}
       mesh.geometry.index.needsUpdate=true;mesh.geometry.setDrawRange(0,count);
       d.activeShells=visible.map(r=>r.house);
@@ -247,6 +346,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       if(!keep.includes(o))o.userData.woodNearTrees?.dispose();
       if(o.isBatchedMesh){if(!keep.includes(o))continue;}
       if(!keep.includes(o))o.userData.unwatchTint?.();
+      if(!keep.includes(o)){delete o.userData.repaintHouse;delete o.userData.unwatchTint;}
       if(!geometries.has(o.geometry)){o.geometry.dispose();geometries.add(o.geometry);}
       if(!keptMaterials.has(o.material)){o.material.dispose();keptMaterials.add(o.material);}
       if(!keep.includes(o))o.dispose?.(); // Instanced matrix/colour GPU buffers.
@@ -298,7 +398,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     // A rebuild swaps meshes through here too; it must not cancel the one retry.
     if(!keep.length){clearTimeout(woodsRetryTimer);woodsRetryTimer=null;woodsRetryAt=0;retryRequested=false;}
     if(!keep.some(o=>o.userData.woodNearTrees===nearTreeController))nearTreeController=null;
-    if(typeBatches&&!typeBatches.meshes.some(o=>keep.includes(o))){typeBatches.dispose();typeBatches=null;garageSamples=[];}
+    if(typeBatches&&!typeBatches.meshes.some(o=>keep.includes(o))){replaceHouse=null;typeBatches.dispose();typeBatches=null;looks.clear();garageSamples=[];}
     if(lowHouses&&!lowHouses.meshes.some(o=>keep.includes(o))){lowHouses.dispose();lowHouses=null;}
     const terrain=group.getObjectByName('neighbourhood-terrain')?.geometry;
     if(terrain&&!keep.some(o=>o.geometry===terrain))forgetTerrain(builtPayload,terrain);
@@ -338,7 +438,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     if(stopped||!data)return false;
     if(!rect){const attached=!!group.parent;clear();if(attached)onChange(handle);return false;}
     const nextShellsKey=shellKey(),nextKey=buildKey(nextShellsKey),nextGroundKey=groundKey(nextShellsKey);
-    if(key===nextKey&&builtPayload===data&&group.parent&&waitingWoods===null&&typesComplete&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived()){ensureBirds();return true;}
+    if(key===nextKey&&builtMaterials===streetMaterials()&&builtPayload===data&&group.parent&&waitingWoods===null&&typesComplete&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived()){ensureBirds();return true;}
     // Planting edits alone are deliberately absent from buildKey. Read the
     // latest household mix only when something else actually rebuilds the view.
     const requested=requestKey(),startStyle=styleKey(data);
@@ -347,10 +447,13 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     const local=tag(new THREE.Group());
     const measured={longestStepMs:0,firstViewMs:0,shellsMs:0,full_lots:0,light_lots:0,plain_lots:0,borrowed_lots:0,shrunk_lots:0,lightLoadMs:0,lightErrors:[],budget_lots:0,houseTriangles:0};
     const step=fn=>{const start=performance.now();try{return fn();}finally{measured.longestStepMs=Math.max(measured.longestStepMs,performance.now()-start);}};
-    let records=[];
+    let records=[],shellMaterials=null;
     const current=()=>!stopped&&version===epoch&&data.stamp===payload?.stamp;
     async function finishStreet(){
       resolveYards();
+      // Materials picked while this street was being built, on houses that stay plain.
+      for(const {id}of builtRecords)if(materialStamp(id)!==drawnMaterials.get(id))changeHouse(id);
+      stampMaterials();
       measured.firstViewMs=performance.now()-started;metrics=measured;sweep();
       if(building?.version===version)building=null;
       birdContext={data,opts,h,measured};ensureBirds();
@@ -363,9 +466,12 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     // A new callable invalidates terrain's cache when authored grade changes.
     const h=neighbourhoodHeight(data,rect,edgeHeight);
     // Garage samples may fall between the quantised perimeter samples.
-    const reuseHouses=typesComplete&&!kitsRetryDue()&&!lightsArrived()&&builtPayload?.stamp===data.stamp&&shellsKey===nextShellsKey&&builtStyle===styleKey(data)
+    const reuseHouses=typesComplete&&!kitsRetryDue()&&!lightsArrived()&&builtPayload?.stamp===data.stamp&&shellsKey===nextShellsKey&&builtStyle===styleKey(data)&&builtMaterials===streetMaterials()
       &&garageSamples.every(([x,y,grade])=>garageHeight(h,x,y)===grade);
-    if(reuseHouses)for(const name of ['full_lots','light_lots','plain_lots','borrowed_lots','shrunk_lots','budget_lots','houseTriangles','lowHouseTriangles','bufferBytes'])measured[name]=metrics[name]||0;
+    if(reuseHouses){
+      for(const name of ['full_lots','light_lots','plain_lots','borrowed_lots','shrunk_lots','budget_lots','houseTriangles','lowHouseTriangles','bufferBytes'])measured[name]=metrics[name]||0;
+      for(const name of ['picked_draws_over','materialAliases','unfoldedDraws'])if(Object.hasOwn(metrics,name))measured[name]=metrics[name];
+    }
     // Reused houses keep the styles they were chosen from, even if one lands now.
     if(reuseHouses){building.style=startStyle;measured.lightErrors=[...(metrics.lightErrors||[])];}
     const replacingLow=tier==='low'&&!!lowHouses&&!reuseHouses&&builtPayload?.stamp===data.stamp&&shellsKey===nextShellsKey&&builtStyle===styleKey(data)
@@ -428,7 +534,11 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       }
       if(!reuseHouses&&!replacingLow) {
         await wait();if(!current()){discard();return false;}
-        const generator=houseParts(data,h,{...opts,colourFor:(id,role)=>houseMaterial((role==='walls'?'wall:':'roof:')+id).colour});
+        const plainOptions={...opts,picksFor,colourFor:(id,role)=>houseMaterial((role==='walls'?'wall:':'roof:')+id).colour};
+        const plainRevision=picksRevision;
+        const flatReference=key=>{const supplied=houseMaterial(key),id=key.slice(key.indexOf(':')+1);
+          return new THREE.Color(FLAT_MATERIAL_COLOURS[id]||(supplied.material.map?(supplied.meanColor||supplied.colour||'#ffffff'):'#'+supplied.material.color.getHexString())).toArray();};
+        const generator=houseParts(data,h,plainOptions);
         let houseStep,slice=performance.now(),longestHouse=2.5;
         do {
           const start=performance.now();
@@ -445,6 +555,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           }
         } while(!houseStep.done);
         const houses=houseStep.value;records=houses.records;
+        shellMaterials=new Map([...houses.drawn].map(([id,m])=>[id,stampOf(m.wall,m.roof)]));
         if(tier==='low'&&houses.parts.size+5>15){
           const sizes={positions:0,normals:0,uvs:0,colours:0,indices:0},ranges=[];
           step(()=>{for(const [key,part]of houses.parts)if(key!=='opening-lit')for(const name of Object.keys(sizes))sizes[name]+=part[name].length;});
@@ -453,8 +564,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           measured.plainMergeSteps=0;
           for(const [key,part] of [...houses.parts]){
             if(key==='opening-lit')continue;
-            const reference=step(()=>{const supplied=houseMaterial(key),id=key.slice(key.indexOf(':')+1);
-              return new THREE.Color(FLAT_MATERIAL_COLOURS[id]||(supplied.material.map?(supplied.meanColor||supplied.colour||'#ffffff'):'#'+supplied.material.color.getHexString())).toArray();});
+            const reference=step(()=>flatReference(key));
             const vertex=offsets.positions/3,start=offsets.indices;
             for(const name of Object.keys(sizes)){
               for(let first=0;first<part[name].length;first+=2048){
@@ -465,7 +575,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
               }
               offsets[name]+=part[name].length;
             }
-            step(()=>{for(const r of houses.ranges.get(key)||[])ranges.push({...r,start:r.start+start});});
+            step(()=>{for(const r of houses.ranges.get(key)||[])ranges.push({...r,start:r.start+start,first:r.first+vertex,reference});});
             houses.parts.delete(key);houses.ranges.delete(key);
             if(performance.now()-slice>=3){await wait();if(!current()){discard();return false;}slice=performance.now();}
           }
@@ -480,20 +590,50 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           const supplied=houseMaterial(key),mesh=tag(new THREE.Mesh(geo,supplied.material));
           mesh.name='neighbourhood-house-'+key;mesh.receiveShadow=true;
           Object.assign(mesh.userData,{shellRanges:houses.ranges.get(key)||[],shellIndices:geo.index.array.slice(),typed:new Set(),activeShells:(houses.ranges.get(key)||[]).map(r=>r.house)});
-          if(supplied.meanColor){
-            const {shellRanges:ranges,shellIndices:indices}=mesh.userData,attribute=geo.attributes.color;
-            const roof=key.startsWith('roof:'),id=key.slice(5);
-            mesh.userData.unwatchTint=watchTintReference(supplied,(reference,mapped,materialTint)=>{
-              // House faces append their own vertices. Use the original indices
-              // so even hidden shells are ready if they replace a type again.
-              ranges.forEach(({house,start},i)=>{
-                const h=byId.get(house),rgb=finishTint(roof?h.finish.roof:h.finish.wall,reference,id,house,mapped,materialTint);
-                const first=indices[start],end=i+1<ranges.length?indices[ranges[i+1].start]:attribute.count;
-                for(let j=first;j<end;j++)attribute.setXYZ(j,...rgb);
-              });
-              attribute.needsUpdate=true;
-            },{skipInitialUnmapped:true});
-          }
+          const ranges=mesh.userData.shellRanges,attribute=geo.attributes.color;
+          let liveReference=null;
+          mesh.userData.repaintHouse=(id,generated=new Map())=>{
+            const own=ranges.filter(r=>r.house===id);if(!own.length)return;
+            const record=byId.get(id),finish=/^(wall|roof):(.*)$/.exec(key);
+            if(finish){
+              // One colour per house here. A texture arrival repaints the whole
+              // street, so it must never regenerate house geometry.
+              const roof=finish[1]==='roof',pick=picksFor(id)?.colours?.[finish[1]],reference=liveReference?.reference??supplied.colour;
+              const rgb=pick&&!UNTINTED_MATERIALS.includes(finish[2])?exactTint(pick,reference,liveReference?.materialTint)
+                :finishTint(roof?record.finish.roof:record.finish.wall,reference,finish[2],id,liveReference?.mapped,liveReference?.materialTint);
+              for(const r of own){for(let v=r.first;v<r.first+r.vertices;v++)attribute.setXYZ(v,...rgb);attribute.addUpdateRange(r.first*3,r.vertices*3);}
+              attribute.needsUpdate=true;return;
+            }
+            let result=generated.get(plainOptions);
+            if(!result){const steps=houseParts({...data,houses:[record]},h,plainOptions);let n;do{n=steps.next();}while(!n.done);result=n.value;generated.set(plainOptions,result);}
+            // Check every count before writing. A future colour-dependent shape
+            // must rebuild rather than overwrite a neighbouring house.
+            const sourceKey=r=>{
+              const match=/^(wall|roof):/.exec(r.sourceKey),part=match?.[1],key=picksFor(id)?.materials?.[part];
+              return part?part+':'+(KIT_MATERIALS[key]||record.finish[part==='roof'?'roof_material':'cladding']):r.sourceKey;
+            };
+            if(own.some(r=>result.parts.get(sourceKey(r))?.colours.length!==r.vertices*3)){
+              queuePlainRebuild(id);
+              return;
+            }
+            for(const r of own){
+              const values=result.parts.get(sourceKey(r)).colours,part=/^(wall|roof):/.exec(r.sourceKey)?.[1],pick=part&&picksFor(id)?.colours?.[part];
+              const pickedId=KIT_MATERIALS[picksFor(id)?.materials?.[part]];
+              const effectiveId=pickedId||record.finish[part==='roof'?'roof_material':'cladding'];
+              const rgb=pick&&!UNTINTED_MATERIALS.includes(effectiveId)?exactTint(pick):pickedId?slotColour({slot:part==='roof'?'roof':'cladding',id:pickedId},record.finish,id,0,colourFor):null;
+              const reference=sourceKey(r)===r.sourceKey?r.reference:flatReference(sourceKey(r));
+              for(let j=0;j<r.vertices;j++)for(let c=0;c<3;c++)attribute.array[(r.first+j)*3+c]=rgb?rgb[c]:values[j*3+c]*(reference?.[c]??1);
+              attribute.addUpdateRange(r.first*3,r.vertices*3);
+            }
+            attribute.needsUpdate=true;
+          };
+          if(supplied.meanColor)mesh.userData.unwatchTint=watchTintReference(supplied,(reference,mapped,materialTint)=>{
+            liveReference={reference,mapped,materialTint};
+            for(const id of new Set(ranges.map(r=>r.house)))mesh.userData.repaintHouse(id);
+            changedPaint();
+          },{skipInitialUnmapped:true});
+          mesh.userData.picksRevision=plainRevision;
+          for(const id of new Set(ranges.map(r=>r.house)))if(picksFor(id)||plainRevision!==picksRevision)mesh.userData.repaintHouse(id);
           local.add(mesh);
         }
         await wait();if(!current()){discard();return false;}
@@ -508,11 +648,16 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         pendingPlants=step(()=>woodPlacements(data,h,opts));
       if(birds&&reuseGround&&reuseHouses&&reuseWoods)reuse.push(birds.mesh);
       const next=[...local.children,...reuse];clear(next,reuseGround&&reuseHouses&&reuseWoods);for(const o of next)group.add(o);
+      for(const mesh of group.children)if(mesh.userData.repaintHouse&&mesh.userData.picksRevision!==picksRevision){for(const id of new Set(mesh.userData.shellRanges.map(r=>r.house)))mesh.userData.repaintHouse(id);mesh.userData.picksRevision=picksRevision;}
       woodsStale=(woodsStale||replacingLow)&&reuse.some(o=>o.name==='neighbourhood-woods');
       sweep();
       group.visible=!hidden;if(!hiddenDepth)scene.add(group);group.updateMatrixWorld(true);key=nextKey;shellsKey=nextShellsKey;builtPayload=payload?.stamp===data.stamp?payload:data;
       measured.shellsMs=performance.now()-started;metrics=measured;
-      builtRequestKey=requested;builtGroundKey=nextGroundKey;builtStyle=startStyle;builtRecords=yardRecords||records;builtYardFits=yardFits;builtWoodMixKey=woodMixKey;
+      builtRequestKey=requested;builtGroundKey=nextGroundKey;builtStyle=startStyle;builtRecords=yardRecords||records;
+      // Kept shells keep their record: they may be drawn in an older pick.
+      if(shellMaterials){plainMaterials=shellMaterials;drawnMaterials.clear();for(const [id,stamp]of plainMaterials)drawnMaterials.set(id,stamp);}
+      if(!reuseHouses)builtMaterials=streetMaterials();
+      builtYardFits=yardFits;builtWoodMixKey=woodMixKey;
       typesComplete=!kit||reuseHouses||!records.length;
       if(!reuseHouses&&!replacingLow){measured.plain_lots=records.length;screenLightErrors=[];}
       const hasPlanting=!!pendingPlants&&!!(pendingPlants.count||(yardRecords||records).some(r=>r.shrubs?.length||r.trees?.length));
@@ -609,9 +754,10 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           measured.template_lots=selected.template_lots;
           measured.fallback_lots=selected.fallback_lots;
           key=buildKey(nextShellsKey,data,selectionKits);
-          builtStyle=styleKey(data,selectionKits);
+          builtStyle=styleKey(data,selectionKits);failedHouses.clear();
         } catch(error) {
           if(!current())return false;
+          for(const record of records)failBuild(record.id);
           measured.error=String(error?.message||error);
           typesComplete=true;resolveYards();metrics=measured;onChange(handle);return await finishStreet();
         }
@@ -653,7 +799,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
             const plantReserve=(Math.min(1500,(pendingPlants?.count||0)+frontTrees)+YARD_SHRUB_LIMITS.low)*4;
             const onScreenPlants=group.children.filter(o=>o.name==='neighbourhood-woods'||o.userData.woodNear).reduce((n,o)=>n+(o.isInstancedMesh?o.count:1)*(o.geometry?.index?.count??o.geometry?.attributes.position.count??0)/3,0);
             const otherTriangles=Math.max(plantReserve,onScreenPlants)+group.children.filter(o=>!o.name.startsWith('neighbourhood-house-')&&o.name!=='neighbourhood-woods'&&!o.userData.woodNear).reduce((n,o)=>n+(o.geometry?.index?.count??o.geometry?.attributes.position.count??0)/3,0);
-            const merging=lowHouseSteps({selected,records,height:h,centre:opts.centre,lightFiles,colourFor,litMaterial:houseMaterial('opening-lit').material,distance,plainTriangles,shellCosts,otherTriangles});
+            const merging=lowHouseSteps({selected,records,height:h,centre:opts.centre,lightFiles,colourFor,picksFor,litMaterial:houseMaterial('opening-lit').material,distance,plainTriangles,shellCosts,otherTriangles});
             let next,slice=performance.now();
             try{do{const began=performance.now();next=step(()=>merging.next());measured.lowLongestStepMs=Math.max(measured.lowLongestStepMs||0,performance.now()-began);if(!next.done&&performance.now()-slice>=3){await wait();if(!current())return false;slice=performance.now();}}while(!next.done);replacement=next.value;}
             finally{merging.return();}
@@ -664,6 +810,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
             for(const id of replacement.ids){step(()=>{const fit=selected.assign[id],type=byType.get(fit.type);if(!yardPlans.has(type.id))yardPlans.set(type.id,typePlan(type));nextFits.set(id,{fit,type,plan:yardPlans.get(type.id)});});if(performance.now()-slice>=3){await wait();if(!current())return false;slice=performance.now();}}
             step(()=>{
               lowHouses?.dispose();lowHouses=replacement;replacement=null;
+              for(const id of lowHouses.ids)lowHouses.repaint(id);
               for(const mesh of lowHouses.meshes){tag(mesh);mesh.receiveShadow=true;group.add(mesh);}
               swapShells(lowHouses.ids,true);
               yardFits.clear();for(const [id,fit] of nextFits)yardFits.set(id,fit);
@@ -674,15 +821,16 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
             measured.shrunk_lots=lowHouses.ids.filter(id=>selected.assign[id].shrunk).length;
             garageSamples=sampledGrades;screenLightErrors=[...measured.lightErrors];typesComplete=true;resolveYards();group.updateMatrixWorld(true);
             onChange(handle);return await finishStreet();
-          }catch(error){if(!current())return false;measured.error=String(error?.message||error);typesComplete=true;resolveYards();onChange(handle);return await finishStreet();}
+          }catch(error){if(!current())return false;for(const id of Object.keys(assign))failBuild(id);measured.error=String(error?.message||error);typesComplete=true;resolveYards();onChange(handle);return await finishStreet();}
           finally{replacement?.dispose();}
         }
         let controller=null;
         try {
           const plans=new Map(),finishes=[];
+          await fetching;if(!current())return false;
           for(const type of types){
             try {plans.set(type.id,typePlan(type));}
-            catch(error) {measured.error=String(error?.message||error);}
+            catch(error) {for(const [id,fit]of Object.entries(assign))if(fit.type===type.id)failBuild(id);measured.error=String(error?.message||error);}
             await wait();if(!current())return false;
           }
           await fetching;if(!current())return false;
@@ -763,7 +911,11 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           for(const type of planned){
             const lots=lotsFor(type),file=lightFiles.get(type.spec.template);
             step(()=>{
-              if(file?.house)for(const m of file.house.meshes)note(m.slot,m.ranges,lots);
+              if(file?.house){const resolver=resolveHouseParts(file.house.meshes);
+                for(const m of file.house.meshes)for(const lot of lots){
+                  const finish=pickedFinish(m.slot,resolver,picksFor(lot[0]));
+                  note({...m.slot,id:finish.id,picked:!!picksFor(lot[0])?.materials?.[resolver.partOf(m.slot)]},m.ranges,[lot]);
+                }}
               else{
                 const b=plans.get(type.id).buildings[0];
                 for(const id of new Set([b.materials.siding,...b.levels.map(l=>l.materials?.cladding_split?.material),
@@ -789,10 +941,11 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           const aliases=step(()=>materialAliases(finishes,finishBudget));
           measured.unfoldedDraws=existing+fixed.size+new Set(finishes.map(slotKey)).size;
           const drawn=new Set([...fixed,...finishes.map(d=>slotKey({slot:d.slot,id:aliases.get(slotKey(d))||d.id}))]);
-          const committed=new Set();
+          const committed=new Set(),pickedKeys=new Set(finishes.filter(f=>f.picked).map(slotKey));
           const settle=(baked,lots)=>{
             for(const [key,g]of Object.entries(baked.source)){
               const d=baked.slots[key],k=slotKey(d);if(!g.index.count)continue;
+              if(d.part&&lots.some(([id])=>picksFor(id)?.materials?.[d.part]))pickedKeys.add(k);
               const warm=d.slot==='glass'&&litGlass(g.userData.partRanges,lots);
               if(warm)drawn.add(slotKey({slot:'glass-lit',id:d.id}));
               const known=aliases.has(k)||drawn.has(k);if(known&&!warm)continue;
@@ -804,7 +957,7 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
                   if(!groups.has(f.slot))groups.set(f.slot,new Map());
                   const rows=groups.get(f.slot);rows.set(id,(rows.get(id)||0)+f.count);
                 }
-                const candidates=[...groups].flatMap(([slot,rows])=>foldable.has(slot)&&rows.size>1?[...rows].filter(([id])=>!committed.has(slotKey({slot,id}))).map(([id,count])=>({slot,id,count})):[]);
+                const candidates=[...groups].flatMap(([slot,rows])=>foldable.has(slot)&&rows.size>1?[...rows].filter(([id])=>!committed.has(slotKey({slot,id}))&&!pickedKeys.has(slotKey({slot,id}))).map(([id,count])=>({slot,id,count})):[]);
                 const secondary=candidates.some(f=>['porch','foundation'].includes(f.slot));
                 const rare=candidates.filter(f=>!secondary||['porch','foundation'].includes(f.slot)).sort((a,b)=>a.count-b.count||a.slot.localeCompare(b.slot)||a.id.localeCompare(b.id))[0];
                 // Already drawn porch/foundation batches cannot be folded away.
@@ -815,64 +968,168 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
                 for(const [key,id]of aliases)if(id===rare.id&&JSON.parse(key)[0]===rare.slot)aliases.set(key,target);
               }
             }
+            measured.picked_draws_over=Math.max(0,existing+drawn.size+(viewer?1:0)-30);
             measured.materialAliases=[...aliases];
           };
+          measured.picked_draws_over=Math.max(0,existing+drawn.size+(viewer?1:0)-30);
           measured.materialAliases=[...aliases];
-          controller=createTypeBatches({assign,records,height:h,materialFor:typeMaterial,colourFor,aliases,tag});typeBatches=controller;garageSamples=[];
+          const partsFor=(type,baked)=>{
+            const meshes=lightFiles.get(type.spec.template)?.house?.meshes||Object.entries(baked.source).map(([key,g])=>({slot:baked.slots[key],position:g.attributes.position.array,index:g.index.array}));
+            const resolver=resolveHouseParts(meshes);
+            for(const [id,fit] of lotsFor(type))if(looks.get(id)?.type!==type)looks.set(id,{resolver,meshes,fit,type,full:full.has(type.id),automatic:Object.fromEntries(['wall','roof'].map(part=>{const original=resolver.main[part]?.id;return [part,aliases.get(slotKey({slot:part==='wall'?'cladding':'roof',id:original}))||original];}))});
+            return resolver;
+          };
+          controller=createTypeBatches({assign,records,height:h,materialFor:typeMaterial,colourFor,picksFor,partsFor,onPaint:changedPaint,aliases,tag});typeBatches=controller;garageSamples=[];
+          replaceHouse=async id=>{
+            // One worker per house. Its desired material is read again after every
+            // wait; changing back to the visible material cancels pending work.
+            if(swaps.has(id)||houseFailed(id))return;
+            const owner=controller,version=epoch,look=looks.get(id);if(!look)return;
+            const alive=()=>!stopped&&epoch===version&&typeBatches===owner;
+            const token={id};swaps.set(id,token);
+            try{while(alive()&&materialStamp(id)!==drawnMaterials.get(id)){
+              const stamp=materialStamp(id),materials=picksFor(id)?.materials||{},valid=()=>alive()&&materialStamp(id)===stamp;
+              let baked=null,adding=null;
+              try{
+                await later(()=>isGestureActive()||isPaused(),alive);if(!valid())continue;
+                let isFull=look.full;
+                baked=isFull?await bakeType(typePlan(look.type,materials,look.resolver.main),kit,tier,{beforeExtract:async()=>{await later(()=>isGestureActive()||isPaused(),alive);if(!valid())throw Object.assign(Error('Superseded'),{name:'AbortError'});}}):lightBake(look.type,lightFiles.get(look.type.spec.template).house);
+                if(!valid()){baked.dispose();baked=null;continue;}
+                // A finished street never disappears for a pick. Shared batches
+                // bound extra draws; the next load folds automatic finishes.
+                const newCost=bakeCost(baked,[[id,look.fit]]),oldCost=owner.meshes.reduce((n,m)=>n+m.userData.instances.filter(i=>i.house===id).reduce((v,i)=>v+m.getGeometryRangeAt(i.geometryId,{}).count/3,0),0);
+                const light=lightFiles.get(look.type.spec.template)?.house;
+                if(isFull&&light&&houseTriangles()-oldCost+newCost>HOUSE_TRIANGLES*1.1){baked.dispose();baked=lightBake(look.type,light);isFull=false;}
+                adding=owner.addSteps(look.type,baked,{hidden:true,only:[id],token,geometryKey:isFull?null:look.type.id});baked=null;let n,slice=performance.now();
+                do{n=adding.next();if(!n.done&&performance.now()-slice>=3){await later(()=>isGestureActive()||isPaused(),alive);if(!valid())break;slice=performance.now();}}while(!n.done);
+                adding.return();adding=null;
+                if(!valid()){owner.cancel(token);continue;}
+                for(const mesh of owner.meshes)if(mesh.parent!==group)group.add(mesh);
+                // No yield between showing the new house and retiring the old one.
+                owner.replace(token,id);drawnMaterials.set(id,stamp);owner.repaint(id);
+                failedHouses.delete(id);stampMaterials();metrics.houseTriangles=houseTriangles();metrics.picked_draws_over=Math.max(0,budgetDraws()-30);group.updateMatrixWorld(true);onChange(handle);
+              }catch(error){if(valid()){failHouse(id);metrics.error=String(error?.message||error);stampMaterials();break;}}
+              finally{adding?.return();baked?.dispose();owner.cancel(token);}
+            }}finally{if(swaps.get(id)===token)swaps.delete(id);if(epoch!==version){lostSwaps.add(id);resumeSwaps();}changedPaint();}
+          };
           for(const type of planned) {
             try {
             await wait();if(!current())return false;
-            const lots=lotsFor(type),file=lightFiles.get(type.spec.template);let baked,isFull=full.has(type.id);
+            const lots=lotsFor(type),file=lightFiles.get(type.spec.template);let baked,isFull=full.has(type.id),bakedMaterials=null;
             if(isFull&&!fullBudgetReached){
               try{
-                baked=await bakeType(plans.get(type.id),kit,tier,{beforeExtract:async()=>{await wait();if(!current())throw Object.assign(new Error('Superseded'),{name:'AbortError'});}});
+                const meshes=file?.house?.meshes,picked=picksFor(lots[0]?.[0])?.materials;
+                bakedMaterials=structuredClone(picked||{});
+                const bakedPlan=picked&&Object.keys(picked).length?typePlan(type,picked,meshes?resolveHouseParts(meshes).main:null):plans.get(type.id);
+                baked=await bakeType(bakedPlan,kit,tier,{beforeExtract:async()=>{await wait();if(!current())throw Object.assign(new Error('Superseded'),{name:'AbortError'});}});
                 if(!current()){baked.dispose();return false;}
                 if(houseTriangles()-lots.reduce((n,[id])=>n+(shells.get(id)||0),0)+bakeCost(baked,lots)>HOUSE_TRIANGLES){baked.dispose();baked=null;fullBudgetReached=true;}
               }catch(error){if(!current())return false;measured.error=String(error?.message||error);}
             }
             if(!baked){
-              isFull=false;if(!file?.house)continue; // Its error is already recorded.
+              isFull=false;if(!file?.house)continue; // Missing files keep their existing bounded retry policy.
               baked=step(()=>lightBake(type,file.house));
             }
             measured.longestStepMs=Math.max(measured.longestStepMs,baked.stats.build_ms,baked.stats.extract_ms+(baked.stats.dispose_ms||0));
             await wait();if(!current()){baked.dispose();return false;}
             if(isFull)step(()=>settle(baked,lots));
             // Yield on time spent, not on every piece: an idle wait costs a frame.
-            const adding=controller.addSteps(type,baked,{hidden:true});let next,slice=performance.now();
+            const adding=controller.addSteps(type,baked,{hidden:true,materialPicks:isFull?bakedMaterials:null,geometryKey:isFull?null:type.id});let next,slice=performance.now();
             try{do{next=step(()=>adding.next());if(!next.done&&performance.now()-slice>=3){await wait();if(!current())return false;slice=performance.now();}}while(!next.done);}
             finally{adding.return();}
             const ids=next.value;
             for(const mesh of controller.meshes)committed.add(slotKey({slot:mesh.userData.slot,id:mesh.userData.materialId}));
+            for(const id of ids)if(looks.has(id))looks.get(id).full=isFull;
             measured[isFull?'full_lots':'light_lots']+=ids.length;measured.plain_lots-=ids.length;
             measured.borrowed_lots+=ids.filter(id=>assign[id].borrowed).length;
             measured.shrunk_lots+=ids.filter(id=>assign[id].shrunk).length;
             for(const mesh of controller.meshes)if(mesh.parent!==group)group.add(mesh);
             for(const id of ids)yardFits.set(id,{fit:assign[id],type,plan:plans.get(type.id)});
-            step(()=>{controller.show(type.id);swapShells(ids);updateHouseTriangles();});group.updateMatrixWorld(true);onChange(handle);
+            step(()=>{for(const id of ids)controller.repaint(id);controller.show(type.id);for(const id of ids)drawnMaterials.set(id,controller.materialStamp(id));swapShells(ids);updateHouseTriangles();});group.updateMatrixWorld(true);onChange(handle);
             } catch(error) {
               if(!current())return false;
+              for(const [id]of lotsFor(type)){looks.delete(id);failBuild(id);}
+              controller.cancel(type.id);
               updateHouseTriangles();measured.error=String(error?.message||error);onChange(handle);
             }
           }
           if(!current())return false;
           if(controller.meshes.length)garageSamples=sampledGrades;
           typesComplete=true;
+          for(const id of Object.keys(assign))changeHouse(id);
         } catch(error) {
           // Batch setup failure leaves complete, usable shells for every house.
           if(!current())return false;
-          controller?.dispose();yardFits.clear();typeBatches=null;garageSamples=[];swapShells([],true);
+          controller?.dispose();yardFits.clear();typeBatches=null;replaceHouse=null;looks.clear();garageSamples=[];swapShells([],true);
+          for(const [id,stamp]of plainMaterials)drawnMaterials.set(id,stamp);
+          for(const id of Object.keys(assign))failBuild(id);
           measured.error=String(error?.message||error);typesComplete=true;onChange(handle);
         } finally {if(controller!==typeBatches)controller?.dispose();}
       }
       resolveYards();
       return await finishStreet();
     } catch(error) {discard();if(current()){clear();payload=null;onChange(handle);}return false;}
-    finally {resolveYards();if(building?.version===version)building=null;ensureBirds();rebuildForLights();rebuildForKits();}
+    finally {resolveYards();if(building?.version===version)building=null;ensureBirds();rebuildForLights();rebuildForKits();resumeSwaps();}
   }
   const handle={group,ready:null,
+    houseAt:raycaster=>housePicker.houseAt(raycaster),
+    houseBox:id=>housePicker.houseBox(id),
+    async acceptHouseColours(house_colours,house){
+      if(stopped)return;
+      if(house!==undefined){
+        if(fetching)savedPicks.set(house,{picks:cleanPicks(house_colours?.houses?.[house]),fetch:fetchEpoch});
+        // Other houses may have acknowledged newer writes while this answer
+        // travelled. Only this write's house is authoritative in its snapshot.
+        const houses=Object.fromEntries(fetchedPicks),saved=cleanPicks(house_colours?.houses?.[house]);
+        if(saved)houses[house]=saved;else delete houses[house];
+        house_colours={...house_colours,houses};
+      }
+      await receivePicks({house_colours});
+      if(payload){const previous=payload;payload={...payload,house_colours:liveColours(house_colours)};if(builtPayload===previous)builtPayload=payload;}
+    },
+    housePicks(id){return cleanPicks(picksFor(id));},
+    setHousePicks(id,value){
+      if(stopped)return;
+      const before=picksFor(id),next=cleanPicks(value);heldPicks.set(id,next);
+      if(!samePicks(before,next)){picksRevision++;changeHouse(id);changedPaint();}
+    },
+    releaseHousePicks(id){
+      if(stopped)return;
+      const ids=id===undefined?[...heldPicks.keys()]:[id];let changed=false;
+      for(const key of ids){const before=picksFor(key);heldPicks.delete(key);if(!samePicks(before,picksFor(key))){changeHouse(key);changed=true;}}
+      if(changed){picksRevision++;changedPaint();}
+    },
+    houseLook(id){
+      if(stopped)return null;
+      const record=builtRecords.find(h=>h.id===id)||payload?.houses?.find(h=>h.id===id);if(!record)return null;
+      const picked=cleanPicks(picksFor(id)),colours={},materials={};
+      const kitName=material=>Object.keys(KIT_MATERIALS).find(key=>KIT_MATERIALS[key]===material)||material;
+      const typed=lowHouses?.ids.includes(id)||typeBatches?.meshes.some(m=>m.userData.instances.some(i=>i.house===id));
+      let look=typed?looks.get(id):null;
+      if(typed&&!look){const row=builtYardFits.get(id),meshes=lightCache.get(row?.type.spec.template)?.meshes;if(meshes)look={...row,meshes,resolver:resolveHouseParts(meshes)};}
+      if(look){
+        const {resolver,meshes,fit}=look;
+        // A part shows its largest surface, not whichever the file lists first.
+        const areas=new Map(meshes.map(m=>[m,meshAreaFt2(m)]));
+        for(const {slot} of [...meshes].sort((a,b)=>areas.get(b)-areas.get(a))){const part=resolver.partOf(slot);if(!part||colours[part])continue;
+          const finish=pickedSlot(slot,resolver,picked),pick=pickedColour(slot,resolver,picked);
+          colours[part]=pick||(UNTINTED_MATERIALS.includes(finish.id)&&FLAT_MATERIAL_COLOURS[finish.id])||'#'+new THREE.Color().fromArray(slotColour(finish,fit.palette,'',0,colourFor)).getHexString();
+        }
+        for(const part of ['wall','roof'])materials[part]=picked?.materials[part]||kitName(resolver.main[part]?.id);
+        return {parts:[...resolver.parts],colours,materials,picked};
+      }
+      const parts=['wall','trim','roof',...['door','garage'].filter(kind=>record.openings.some(op=>op.kind===kind))];
+      for(const part of parts)colours[part]=picked?.colours[part]||(part==='garage'?picked?.colours.trim||record.finish.trim:part==='door'?'#'+new THREE.Color().fromArray(exactTint(picked?.colours.trim||record.finish.trim).map(v=>v*.6)).getHexString():record.finish[part]);
+      materials.wall=picked?.materials.wall||kitName(record.finish.cladding);materials.roof=picked?.materials.roof||kitName(record.finish.roof_material);
+      for(const part of ['wall','roof']){const id=KIT_MATERIALS[materials[part]];if(FLAT_MATERIAL_COLOURS[id])colours[part]=FLAT_MATERIAL_COLOURS[id];}
+      return {parts,colours,materials,picked};
+    },
+    // Whole houses are on the street. Trees, birds and fetches do not matter here.
+    get housesReady(){return !stopped&&!!payload&&!!group.parent&&typesComplete&&!building;},
+    houseUpdating(id){return !stopped&&(swaps.has(id)||plainRebuildQueued||!!building);},
     get settled(){
       if(stopped)return true;
-      if(fetching)return false;
+      if(fetching||swaps.size||plainRebuildQueued)return false;
       if(!payload)return true;
       return timer===null&&!building&&birdsPending===null&&typesComplete&&waitingWoods===null&&woodsRetryTimer===null
         &&!(nearTreesLoading&&nearTreesLoading===nearTreeController)
@@ -884,7 +1141,12 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       plan=nextPlan;stage=next;
       if(stopped||!payload)return Promise.resolve(false);
       if(building?.version===epoch&&building.key===requestKey())return Promise.resolve(true);
-      if(woodsOwned()&&key===buildKey()&&builtPayload===payload&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived())return Promise.resolve(true);
+      if(woodsOwned()&&key===buildKey()&&builtPayload===payload&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived()){
+        // Only a running build is out of date here; pending woods belong to this epoch.
+        if(building?.version===epoch)++epoch;
+        clearTimeout(timer);timer=null;settleStage?.(false);settleStage=null;resumeSwaps();
+        return Promise.resolve(true);
+      }
       // A slow style file must not hold up an edit: it rebuilds when it arrives.
       if(kitsRetryDue())void retryKits();
       retryLights();
@@ -898,15 +1160,31 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
       // A stage edit owns its timer/build until replacement data arrives.
       // A failed fetch must not strand that edit or a partially filled street.
       let data;fetching=version;
+      try {
       try {data=await fetchData();}catch {if(!stopped&&version===fetchEpoch&&!payload)onChange(handle);return false;}
-      finally {if(fetching===version)fetching=0;}
       if(stopped||version!==fetchEpoch)return false;
-      clearTimeout(timer);timer=null;settleStage?.(false);settleStage=null;
       let valid=false;
       try {valid=data?.status==='ready'&&!validateNeighbourhood(data).length;}catch {valid=false;}
       if(!valid) {
-        ++epoch;clear();payload=null;onChange(handle);return false;
+        ++epoch;clearTimeout(timer);timer=null;settleStage?.(false);settleStage=null;clear();payload=null;onChange(handle);return false;
       }
+      for(const [id,saved]of savedPicks){
+        if(version>saved.fetch){savedPicks.delete(id);continue;}
+        const houses={...data.house_colours?.houses};
+        if(saved.picks)houses[id]=saved.picks;else delete houses[id];
+        data={...data,house_colours:{...data.house_colours,houses}};
+      }
+      const withoutPicks=value=>{const {house_colours,...rest}=value;return JSON.stringify(rest);};
+      // A refresh can also undo a stage edit whose build is still running.
+      const sameStage=!stageFor||JSON.stringify(stageFor(data))===JSON.stringify(stage);
+      const coloursOnly=payload&&sameStage&&withoutPicks(payload)===withoutPicks(data)
+        &&(typesComplete&&builtRequestKey===requestKey(data)||activeBuildCovers(data))
+        &&woodsOwned()&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived();
+      await receivePicks(data);
+      if(stopped||version!==fetchEpoch)return false;
+      data=withLiveColours(data);
+      if(coloursOnly){const previous=payload;payload=data;if(builtPayload===previous)builtPayload=data;return true;}
+      clearTimeout(timer);timer=null;settleStage?.(false);settleStage=null;
       if(stageFor)stage=stageFor(data);
       // Only a truly unchanged request can wait for a style retry, and only while
       // its street is finished or being built: an undone edit may have left neither.
@@ -917,11 +1195,14 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           if(stopped||version!==fetchEpoch){queueMicrotask(rebuildForKits);return false;}
         }else void retryKits();
       }
+      data=withLiveColours(data);
       if((typesComplete||activeBuildCovers(data))&&woodsOwned()&&(group.parent||hiddenDepth)&&builtPayload?.stamp===data.stamp&&(activeBuildCovers(data)||key===buildKey(shellKey(),data))&&!kitsRetryDue()&&!woodsRetryDue()&&!lightsArrived()) {
-        const previous=payload;payload=data;if(builtPayload===previous)builtPayload=data;onChange(handle);return true;
+        if(building?.version===epoch&&!activeBuildCovers(data))++epoch;
+        const previous=payload;payload=data;if(builtPayload===previous)builtPayload=data;if(fetching===version)fetching=0;resumeSwaps();onChange(handle);return true;
       }
       payload=data;
       return build();
+      } finally {if(fetching===version)fetching=0;}
     },
     async hiddenFor(fn) {
       if(!hiddenDepth++){captureParent=group.parent;group.removeFromParent();}
@@ -935,11 +1216,10 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
     resetBirds(){birds?.reset();},
     updateBirds(t,weather,sunAltDeg,enabled,winter){if(birdsReady)birds?.update(t,weather,sunAltDeg,enabled&&!hidden&&hiddenDepth===0&&group.visible,winter);},
     counts(){let draws=0,triangles=0;const programs=new Set();group.traverse(o=>{
-      if(!o.isMesh||(o.userData.woodNear||o.userData.birds)&&!o.visible)return;if(o.isBatchedMesh)o.userData.textureUnits=textureUnits(o.material);const count=o.userData.woodNear?o.userData.activeNearTrees:o.isInstancedMesh?o.count:1;
-      const n=o.isBatchedMesh?o.userData.triangles*3:Math.min(o.geometry.drawRange.count,o.geometry.index?.count??o.geometry.attributes.position.count);
-      if(count&&n){draws++;programs.add(o.material);triangles+=n/3*count;}
+      if(o.isBatchedMesh)o.userData.textureUnits=textureUnits(o.material);
+      const n=drawnTriangles(o);if(n){draws++;programs.add(o.material);triangles+=n;}
     });return {draws,triangles,programs:programs.size};},
-    dispose(){if(stopped)return;stopped=true;++epoch;++fetchEpoch;clearTimeout(timer);clearTimeout(lightRetryTimer);settleStage?.(false);settleStage=null;clear();payload=null;for(const m of new Set([...materials.values()].map(v=>v.material)))m.dispose();materials.clear();lightCache.clear();lightFailures.clear();atlasLease?.release();atlasLease=null;}
+    dispose(){if(stopped)return;housePicker.clear();stopped=true;++epoch;++fetchEpoch;if(paintFrame!==null){(globalThis.cancelAnimationFrame||clearTimeout)(paintFrame);paintFrame=null;}heldPicks.clear();savedPicks.clear();fetchedPicks.clear();looks.clear();clearTimeout(timer);clearTimeout(lightRetryTimer);settleStage?.(false);settleStage=null;clear();payload=null;for(const m of new Set([...materials.values()].map(v=>v.material)))m.dispose();materials.clear();lightCache.clear();lightFailures.clear();atlasLease?.release();atlasLease=null;}
   };
   handle.ready=handle.reload();return handle;
 }

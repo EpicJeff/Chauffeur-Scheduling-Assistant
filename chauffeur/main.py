@@ -8282,6 +8282,17 @@ def shift_house_twin_neighbourhood(body: dict = Body(...)):
         raise HTTPException(status_code=409, detail=str(error))
 
 
+@app.put('/api/house/twin/neighbourhood/colours')
+def colour_house_twin_neighbourhood(body: dict = Body(...)):
+    from services import twin_neighbourhood_colours
+    try:
+        return twin_neighbourhood_colours.save(body)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    except RuntimeError as error:
+        raise HTTPException(status_code=409, detail=str(error))
+
+
 @app.get('/api/house/twin/weather-state')
 def house_twin_weather_state():
     """Ground, lawn dormancy and temperature history share one bounded record."""

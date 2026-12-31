@@ -169,14 +169,16 @@ export function extractExterior(twin, plan, tier) {
           const id=material?.userData.materialId||material?.userData.bakeMaterialId||role;
           if(tracedStreet&&['wall_skin','storey_rim'].includes(kind)&&/^lap_siding_/.test(id))alignLapCourses(geometry);
           const accent=tracedStreet?material?.userData.neighbourAccent:undefined;
+          const pickedPart=tracedStreet?material?.userData.neighbourPart:undefined;
           // Stair bodies that share the solid foundation resolve to the
           // foundation slot. The porch slot also contains posts and beams.
           const naturalFloor=!accent&&slot==='porch'&&
             (semantic==='porch-floor'||role==='porch_floor'||role==='stair_tread'||
               range.kind==='porch_stair'&&['stair:tread','stair:riser'].includes(semantic));
           geometry.userData.slot={slot,id,role:material?.userData.materialRole||material?.name||role,
+            ...(pickedPart?{part:pickedPart}:{}),
             ...(accent?{accent}:naturalFloor?{naturalFloor}: {})};
-          const key=JSON.stringify(accent?[slot,id,accent]:naturalFloor?[slot,id,'natural-floor']:[slot,id]);
+          const key=JSON.stringify([...(accent?[slot,id,accent]:naturalFloor?[slot,id,'natural-floor']:[slot,id]),...(pickedPart?[pickedPart]:[])]);
           if(!pieces.has(key))pieces.set(key,[]);pieces.get(key).push(geometry);
         }
       }
