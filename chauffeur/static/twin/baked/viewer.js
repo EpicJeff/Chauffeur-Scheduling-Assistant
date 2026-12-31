@@ -102,6 +102,49 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
     let lightCoverAt, lightCoverChangedAt;
     let rebindAt = 0, rebindAttempts = 0, lastCoverage;
     let retainedInputs;
+    let lightHold = null;
+
+    function endLightHold(apply = false) {
+        const held = lightHold;
+        lightHold = null;
+        if (apply && held) for (const call of held.values()) call();
+    }
+
+    function holdLight() {
+        if (lifetime.signal.aborted || lost) throw new Error('Baked viewer is unavailable.');
+        if (lightHold) throw new Error('Baked light is already held.');
+        const held = lightHold = new Map();
+        return () => { if (lightHold === held) endLightHold(true); };
+    }
+
+    function deferLight(key, call) {
+        if (!lightHold) return false;
+        // Keep the last call of each kind, in the order those calls arrived.
+        lightHold.delete(key);
+        lightHold.set(key, call);
+        return true;
+    }
+
+    function light(next) {
+        if (deferLight('light', () => light(next))) return;
+        skyState = next;
+        if (active?.presented && skyJump(active.skyState, next)) coverLight(true);
+        if (lightCoverAt !== undefined) lightCoverChangedAt = performance.now();
+    }
+
+    function evening(lamps) {
+        if (deferLight('evening', () => evening(lamps))) return;
+        eveningLamps = lamps;
+        applyLamps(active);
+        if (current !== active) applyLamps(current);
+    }
+
+    function lamps(list, visible) {
+        if (deferLight('lamps', () => lamps(list, visible))) return;
+        liveLamps = list; shown = visible;
+        applyLamps(active);
+        if (current !== active) applyLamps(current);
+    }
 
     function release(old) {
         if (!old) return;
@@ -975,6 +1018,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             setLowFallback(false);
             writeStatus(bakedStatus.loading);
         } else releaseAll();
+        endLightHold(true); // The newest lamps and sky are what comes back.
     }, options);
     renderer.domElement.addEventListener('webglcontextrestored', () => {
         lost = false;
@@ -1009,21 +1053,7 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
                         && frame.cookSource()?.identity === snapshots[i].identity && (snapshots[i].current?.() ?? true))};
         },
         fail(error) { console.warn('Baked frame:', error); fallback(active ?? current, 'start'); },
-        light(next) {
-            skyState = next;
-            if (active?.presented && skyJump(active.skyState, next)) coverLight(true);
-            if (lightCoverAt !== undefined) lightCoverChangedAt = performance.now();
-        },
-        evening(lamps) {
-            eveningLamps = lamps;
-            applyLamps(active);
-            if (current !== active) applyLamps(current);
-        },
-        lamps(list, visible) {
-            liveLamps = list; shown = visible;
-            applyLamps(active);
-            if (current !== active) applyLamps(current);
-        },
+        holdLight, light, evening, lamps,
         beforeRender() {
             try {
             checkReceivers();
@@ -1083,8 +1113,9 @@ export function createBakedViewer({renderer, scene, camera, sky, uncut, pieceVis
             return {state: 'loading', step: current?.frameReady ? 'first light' : 'layout',
                 tryingAgain: !!current?.root.userData?.pendingOpeningModels};
         },
-        clear() { target = null; clearTimeout(retryTimer); retryTimer = null; fallbackReason = null; releaseAll(); writeStatus(''); },
+        clear() { target = null; clearTimeout(retryTimer); retryTimer = null; fallbackReason = null; releaseAll(); endLightHold(true); writeStatus(''); },
         dispose() {
+            endLightHold();
             lifetime.abort();
             scene.removeEventListener?.(modelNotice, modelsChanged);
             target = null; clearTimeout(retryTimer); retryTimer = null;
