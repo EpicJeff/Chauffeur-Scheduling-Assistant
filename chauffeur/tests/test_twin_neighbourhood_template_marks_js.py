@@ -3,7 +3,8 @@
 Run from chauffeur/: python tests/test_twin_neighbourhood_template_marks_js.py
 A wall nobody touched keeps its marks, whatever else was edited, on every plan.
 Everything else is worked out from the finished house, so a house saved, opened
-again and edited further equals the same house drawn in one go. Parts run side
+again and edited further equals the same house drawn in one go. And every outside
+wall of every floor, moved two feet in and out, leaves no hole. Parts run side
 by side. --part K runs one of them. --root DIR takes the page code from elsewhere.
 """
 import json
@@ -93,6 +94,15 @@ ROOMS = {
     'an open wing': ('colonial_c', [room(WING)], 'main', WING, False, None),
 }
 GROUPS = [('again', list(AGAIN)), ('rooms', list(ROOMS)[:2]), ('rooms', list(ROOMS)[2:4]), ('rooms', list(ROOMS)[4:])]
+
+MOVERS = 8  # parts for the moved walls of the 42 plans
+# plan, wall that moves, by, wall to look at: an outside wall before and after.
+# The roof of the bungalow's dormer comes forward with the wall below, and its new
+# front hides the old one, which the far house then leaves out.
+BAKED = [('transitional_a', 'upper-w6', 2, 'upper-w6'), ('transitional_d', 'upper-w5', 2, 'upper-w5'), ('craftsman_b', 'upper-w0', 2, 'upper-w0'),
+         ('shingle_cottage_b', 'upper-w2', 2, 'upper-w2'), ('shingle_cottage_b', 'upper-w2', -2, 'upper-w2'),
+         ('foursquare_a', 'upper-w1', 2, 'front-dormer-w0'), ('bungalow_a', 'main-w0', -2, 'front-dormer-w0'),
+         ('contemporary_farmhouse_b', 'main-w1', -2, 'upper-w1'), ('split_level_b', 'garage-w1', -2, 'garage-w1-1')]
 
 HEAD, TAIL = W.DRIVER.split('for(const {base,opened,edited,name,faces,painted}of input.rows)try{')[0], W.DRIVER[W.DRIVER.index('function onLine('):].split('process.exitCode')[0]
 DRIVER = HEAD + r"""
@@ -217,6 +227,66 @@ for(const {name,base,opened,edited,polygon,level,roofed,divider,all}of input.roo
  }
  assert.deepEqual(wrong.slice(0,8),[]);assert.ok(looked>(level==='main'?30:20)&&(!divider||far>2),'looked at '+looked+', '+far);console.log(name+': '+looked+' spots'+(far?', '+far+' far':''));
 });
+// Every outside wall of every floor, moved in and out. What is outside is worked
+// out here in its own way: look straight out from a face, at one height. A place
+// with no roof and no floor over it is open air. A wall that stands that high, or
+// an attic under a roof, ends the look, and so do eight feet under cover.
+const roofAt=(s,p)=>{
+ const [x0,y0,x1,y1]=s.rect,[x,y]=p,side={x0:x-x0,x1:x1-x,y0:y-y0,y1:y1-y};if(Object.values(side).some(v=>v<0))return null;
+ if(s.kind==='flat')return s.plate;
+ const ends=s.ridge==='y'?['y0','y1']:['x0','x1'],slopes=s.kind==='shed'?[s.low_side]:Object.keys(side).filter(k=>!ends.includes(k)||(s.ends?.[k]??s.kind)!=='gable');
+ return s.plate+Math.min(...slopes.map(k=>{
+  const pitch=(s.pitches?.[k]??s.pitch)/12,up=side[k]*pitch+(s.ends?.[k]==='clip'?3:0),low=s.gambrel&&!ends.includes(k)&&s.gambrel.lower_pitch/12;
+  return low?Math.min(side[k]*low,up+s.gambrel.break_ft*(1-pitch/low)):up;
+ }));
+};
+function airOf(b){
+ const levels=new Map(b.levels.map(l=>[l.id,l])),foot=w=>levels.get(w.level).elevation,head=w=>foot(w)+(w.height??levels.get(w.level).ceiling);
+ const walls=b.walls.filter(w=>solid(w)&&levels.has(w.level)),roofs=b.roof.sections.filter(s=>s.rect&&Number.isFinite(s.plate)&&!['ghost','proposal'].includes(s.state));
+ const covered=(p,z)=>roofs.some(s=>roofAt(s,p)>=z)||b.levels.some(l=>l.elevation>z&&l.outline&&inside(l.outline,p));
+ const cross=(a,b)=>a[0]*b[1]-a[1]*b[0],sub=(a,b)=>a.map((v,k)=>v-b[k]);
+ const crosses=(p,q,w)=>{const d=sub(q,p),e=sub(w.to,w.from),n=cross(d,e),f=sub(w.from,p);if(Math.abs(n)<1e-9)return false;const s=cross(f,e)/n,t=cross(f,d)/n;return s>=0&&s<=1&&t>=0&&t<=1;};
+ const open=(p,way,z,self)=>{
+  const at=d=>p.map((v,k)=>v+way[k]*d),standing=walls.filter(w=>w!==self&&foot(w)<=z&&head(w)>=z);
+  for(let d=.4,last=.05;d<=8;last=d,d+=.4){
+   const q=at(d);if(standing.some(w=>crosses(at(last),q,w))||roofs.some(s=>s.plate<=z&&roofAt(s,q)>=z))return false;
+   if(!covered(q,z))return true;
+  }
+  return false;
+ };
+ // A roof of its own storey cuts a wall that stands higher.
+ const cut=(w,p)=>{const own=roofs.filter(s=>levels.get(s.level)?.elevation===foot(w)).map(s=>roofAt(s,p)).filter(v=>v!==null);return own.length?Math.max(...own):Infinity;};
+ // The feet of a face that some air touches, at any height up to its top.
+ return w=>{
+  const n=right(w),heights=[];for(let z=foot(w)+1;z<head(w)-.3;z++)heights.push(z);heights.push(head(w)-.3);
+  return Math.max(...[-1,1].map(d=>{let feet=0;for(let u=.75;u<length(w)-.5;u+=.5){const p=point(w,u),top=cut(w,p)-.3;if(heights.some(z=>z<=top&&open(p,n.map(v=>v*d),z,w)))feet+=.5;}return feet;}));
+ };
+}
+const outsideSurface=(b,w,parts)=>{const z=(b.base||0)+b.levels.find(l=>l.id===w.level).elevation;return Math.max(...['left','right'].map(s=>surface(parts,w,s,[0,length(w),z,z+w.height])));};
+let known=0,agreed=0;
+for(const {base,opened,moves}of input.moves||[])await test('moved walls of '+base.id,async()=>{
+ const wrong=[];let saved=0,shut=0;const first=base.plan.buildings[0],air=airOf(first);
+ for(const w of first.walls)if(w.exterior&&solid(w)&&length(w)>3){known++;if(air(w)>=1)agreed++;}
+ for(const {wall,by,edited}of moves){
+  let b;try{b=templateFromEdit(base,opened,edited).template.plan.buildings[0];}catch(e){assert.match(e.message,/^(The outside walls of this house do not close|This outline has too many steps|This house cannot be used on the street yet)/);continue;}
+  saved++;let around;
+  for(const w of b.walls.filter(solid)){
+   const whole=w.id.replace(/(~\d+)+$/,''),was=[first.walls,opened.buildings[0].walls].flatMap(rows=>[w.id,whole].map(id=>rows.find(v=>v.id===id))).find(Boolean);if(!was?.exterior||w.exterior||length(w)<1.5)continue;
+   const feet=(around??=airOf(b))(w);if(feet>=1)wrong.push(`${wall} by ${by}: ${w.id} is an inside wall with ${feet} ft in the open air`);else shut++;
+  }
+ }
+ console.log(`MOVED ${base.id} ${saved} of ${moves.length} saved, ${shut} walls now inside a room`);
+ assert.deepEqual([wrong.length,wrong.slice(0,6)],[0,[]]);assert.ok(saved);
+});
+// The look itself knows an outside wall when it sees one.
+if(input.moves)await test('outside walls the look knows',()=>assert.ok(agreed>=known*.9,agreed+' of '+known));
+for(const {base,opened,moves,baked}of input.moves||[])for(const [wall,by,look]of baked)await test(`baked ${base.id} ${wall} ${by}`,async()=>{
+ const t=templateFromEdit(base,opened,moves.find(m=>m.wall===wall&&m.by===by).edited).template,house=await build(t),shipped=await build(base),rows=[];
+ for(const kind of ['near','far']){const [was,now]=[[base,shipped],[t,house]].map(([t,h])=>{const b=t.plan.buildings[0];return outsideSurface(b,b.walls.find(w=>w.id===look),h[kind]);});rows.push([kind,was,now]);}
+ console.log(`BAKED ${base.id} ${wall} ${by} ${look}: `+rows.map(([k,a,c])=>k+' '+a.toFixed(2)+' to '+c.toFixed(2)).join(', '));
+ for(const [kind,was,now]of rows)if(kind==='near'||base.id!=='bungalow_a')assert.ok(was>.05&&now>was*.7,`${kind} ${look}: ${now.toFixed(2)}, was ${was.toFixed(2)}`);
+ assert.equal(t.plan.buildings[0].walls.find(w=>w.id===look).exterior,true);
+});
 """ + TAIL + "\nprocess.exitCode=failed?1:0;\n"
 
 
@@ -248,6 +318,19 @@ def part(index, root):
                     editor.close()
                     rows.append(dict(base=E.built(ident), edits=edits))
                 payload.update(sweep=rows, bake=True)
+            elif index >= SWEEPS + len(GROUPS):
+                rows = []
+                for ident in sorted(street.builtins())[index - SWEEPS - len(GROUPS)::MOVERS]:
+                    editor, moves = E.Editor(street, store, ident), []
+                    opened = editor.row['opened']
+                    for wall in E.outside_walls(opened['buildings'][0]):
+                        for by in (2, -2):
+                            plan = editor.first(lambda b, m: iter([dict(op='move_wall', wall=wall['id'], by=by)]))
+                            if plan:
+                                moves.append(dict(wall=wall['id'], by=by, edited=plan))
+                    editor.close()
+                    rows.append(dict(base=E.built(ident), opened=opened, moves=moves, baked=[row[1:] for row in BAKED if row[0] == ident]))
+                payload.update(moves=rows)
             else:
                 kind, names = GROUPS[index - SWEEPS]
                 if kind == 'rooms':
@@ -307,12 +390,12 @@ class Reopened(E.Editor):
 
 def main(root):
     jobs = [subprocess.Popen([sys.executable, __file__, '--part', str(i), '--root', str(root)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             text=True, encoding='utf-8', env=dict(os.environ, PYTHONIOENCODING='utf-8')) for i in range(SWEEPS + len(GROUPS))]
+                             text=True, encoding='utf-8', env=dict(os.environ, PYTHONIOENCODING='utf-8')) for i in range(SWEEPS + len(GROUPS) + MOVERS)]
     texts = [job.communicate()[0] for job in jobs]
     print('\n'.join(text.strip() for text in texts))
     good = sum(line.startswith('OK ') for text in texts for line in text.splitlines())
-    assert all(job.returncode == 0 for job in jobs) and good == 43 + len(AGAIN) + len(ROOMS), 'a wall is marked wrong'
-    print(f'ok outside walls on 42 plans, {len(AGAIN)} houses opened again and {len(ROOMS)} kinds of room')
+    assert all(job.returncode == 0 for job in jobs) and good == 43 + len(AGAIN) + len(ROOMS) + 42 + MOVERS + len(BAKED), 'a wall is marked wrong'
+    print(f'ok outside walls on 42 plans, moved walls on every floor, {len(AGAIN)} houses opened again and {len(ROOMS)} kinds of room')
 
 
 if __name__ == '__main__':

@@ -107,7 +107,9 @@ def scenario_outside_faces_are_one_or_two_sides_of_an_outside_wall():
         outside['outside_faces'] = faces
         plan, notes = tp.normalize(raw)
         kept = next(w for w in plan['buildings'][0]['walls'] if w['id'] == outside['id'])
-        check(kept['outside_faces'] == faces and not notes, f'{faces} is kept')
+        # The fixture's own roofs give notes too; only those about faces count.
+        check(kept['outside_faces'] == faces, f'{faces} is kept')
+        check(not any('outside faces' in n for n in notes), f'{faces} gives no note: {notes}')
     for faces in ('right', [], ['bogus'], ['left', 'left'], ['left', 'right', 'left'], None, [['left']]):
         outside['outside_faces'] = faces
         plan, notes = tp.normalize(raw)

@@ -2,7 +2,7 @@ import {templateProblems, templateFootprint, outlineClass, outlineContains, tran
 import {planMainFinishes} from './types.js';
 import {outlineFromWalls,inside} from './template_outline.js';
 import {porchStairFootprint} from '../porch_stairs.js';
-import {sectionHeight,heightAt} from '../twin_roof.js';
+import {createRoofHeightQuery} from '../twin_roof.js';
 import {roofPoint} from '../roof_supports.js';
 import {PORCH_FIREPLACE} from '../porch_fireplaces.js';
 import {roomFireplaceFrame, roomFireplaceError} from '../room_fireplaces.js';
@@ -47,14 +47,12 @@ const openError='The outside walls of this house do not close. Join them up and 
 // footprint coordinate. Try that finite grid in each street-facing frame.
 function fittingOutline(template){
   const foot=templateFootprint(template),minimum=area(foot);
-  let best=null,bestArea=minimum*1.15+EPS;
-  const rotate=([x,y],r)=>r===0?[x,y]:r===1?[-y,x]:r===2?[-x,-y]:[y,-x];
-  const consider=p=>{
-    const size=area(p);if(size<minimum-EPS||size>bestArea+EPS)return;
-    const cls=outlineClass(p);if(!cls)return;
-    const errors=templateProblems({...template,class:cls,fit_outline:p});
-    if(errors.some(e=>e.startsWith('fit_outline')||e.startsWith('class')))return;
-    if(!best||size<bestArea-EPS){best=p;bestArea=size;}
+  const found=[],rotate=([x,y],r)=>r===0?[x,y]:r===1?[-y,x]:r===2?[-x,-y]:[y,-x];
+  const consider=p=>{const size=area(p);if(size>=minimum-EPS&&size<=minimum*1.15+2*EPS)found.push({p,size});};
+  const fits=({p})=>{
+    if(!outlineContains(p,foot))return false; // The quickest of the questions below.
+    const cls=outlineClass(p);
+    return !!cls&&!templateProblems({...template,class:cls,fit_outline:p}).some(e=>e.startsWith('fit_outline')||e.startsWith('class'));
   };
   for(let r=0;r<4;r++){
     const f=foot.map(p=>rotate(p,r)),[a,b,c,d]=box(f);
@@ -70,7 +68,9 @@ function fittingOutline(template){
       }
     }
   }
-  return best;
+  // Smallest first, so most are never looked at. Of equal ones, the first found.
+  const smallest=[...found].sort((a,b)=>a.size-b.size).find(fits);
+  return smallest?found.find(c=>c.size<=smallest.size+EPS&&fits(c)).p:null;
 }
 
 // Follow every list position by record identity, including nested porch parts.
@@ -411,6 +411,7 @@ function onWholeWalls(b,opened,edited){
 // be seen from outside: those with open air beside them, at any height. Nothing
 // is remembered from an earlier save, so nothing can go stale.
 const STEP=1,BESIDE=.45; // feet between two looks at a wall, and from its line to the air beside it
+const UNDER=.25; // the highest look, this far under the top of the wall
 // Is there open air at a point of this house, at a height?
 function openAir(body){
   const levels=body.levels||[],floors=levels.filter(l=>l.outline?.length),top=l=>l.elevation+(l.ceiling??9);
@@ -420,25 +421,46 @@ function openAir(body){
     // A roof that names no height stands on the walls of its floor.
     return {section:{...section,plate:top(floor||levels.reduce((a,b)=>top(b)>top(a)?b:a))},floor};
   });
-  // The roof of a lower floor is no roof for the rooms upstairs, however high
-  // its ridge comes up beside them. Only one that stands on their own walls is.
-  const roofsOf=l=>roofs.filter(({section,floor})=>section.plate>=top(l)-2||floor&&floor.elevation>=l.elevation-EPS).map(r=>r.section);
+  // The roof of a room is one of its own storey. One further down is no roof for
+  // the rooms upstairs, however high its ridge comes up beside them, unless it
+  // stands on their walls. One further up hangs over the air above the room.
+  const ownRoof=(l,{section,floor})=>!floor?Math.abs(section.plate-top(l))<=2:
+    Math.abs(floor.elevation-l.elevation)<=EPS||floor.elevation<l.elevation&&section.plate>=top(l)-2;
+  const higherRoof=(l,{section,floor})=>floor?floor.elevation>l.elevation+EPS:section.plate>top(l)+2;
+  const pick=test=>new Map(levels.map(l=>[l,roofs.filter(r=>test(l,r)).map(r=>r.section)]));
+  const own=pick(ownRoof),higher=pick(higherRoof),heightOf=createRoofHeightQuery();
   // An eave is no cover for the ground beside the house.
   const over=(s,p)=>{const q=s.roof_frame?roofPoint(s,p,true):p;return q.every((v,k)=>v>=s.rect[k]-EPS&&v<=s.rect[k+2]+EPS);};
-  const cover=(l,p)=>Math.max(-Infinity,...roofsOf(l).filter(s=>over(s,p)).map(s=>sectionHeight(s,...p)??-Infinity));
-  const open=(p,z)=>{
-    const here=floors.filter(l=>inside(l.outline,p)),rooms=here.filter(l=>l.elevation<=z);
-    if(!rooms.length)return true;
-    const room=rooms.reduce((a,b)=>b.elevation>a.elevation?b:a);
-    return cover(room,p)<z&&!(z<=top(room)+1&&here.some(l=>l.elevation>z));
+  const cover=(sections,p)=>heightOf(sections.filter(s=>over(s,p)),...p);
+  const levelOf=w=>levels.find(l=>l.id===w.level),height=(w,l)=>l.elevation+(w.height??l.ceiling??9);
+  // Is there open air here beside this wall, at each height? A room without a
+  // roof of its own is still indoors under a roof further up, but only up to the
+  // floor above it, or as high as this wall of its own goes.
+  const openAt=(w,p)=>{
+    const here=floors.filter(l=>inside(l.outline,p)),lids=new Map();
+    const lid=room=>{
+      if(!lids.has(room))lids.set(room,cover(own.get(room),p)??Math.min(Math.max(top(room)+1,room.id===w.level?height(w,room):0),cover(higher.get(room),p)??-Infinity));
+      return lids.get(room);
+    };
+    const roomAt=z=>{let room=null;for(const l of here)if(l.elevation<=z&&(!room||l.elevation>room.elevation))room=l;return room;};
+    const open=z=>{const room=roomAt(z);return !room||lid(room)<z&&!(z<=top(room)+1&&here.some(l=>l.elevation>z));};
+    // A roof that reaches out over the lower roof beside it leaves a strip of air
+    // between the two, up to where its own slope starts.
+    const between=z=>{
+      const roofs=own.get(roomAt(z))?.filter(s=>over(s,p))||[],up=roofs.filter(s=>heightOf([s],...p)>=z);
+      return up.length>0&&up.length<roofs.length&&up.every(s=>s.plate>z);
+    };
+    return {open,strip:z=>open(z)||between(z)};
   };
-  // The heights where a wall stands at this point: its own roof can cut it lower.
+  // The heights where a wall stands at this point: a roof can cut it lower. The
+  // last one is just under its top, for a strip that a lower roof leaves open.
+  const cutting=new Map(levels.map(l=>[l,[...own.get(l),...higher.get(l)]]));
   const heights=(w,p)=>{
-    const level=levels.find(l=>l.id===w.level),end=Math.min(level.elevation+(w.height??level.ceiling??9),heightAt(roofsOf(level),...p)??Infinity)-1;
-    const out=[];for(let z=level.elevation+1;z<=end;z+=STEP)out.push(z);
-    return out.length?out:[(level.elevation+Math.max(level.elevation,end+1))/2];
+    const level=levelOf(w),foot=level.elevation,head=Math.min(height(w,level),heightOf(cutting.get(level),...p)??Infinity),low=[];
+    for(let z=foot+1;z<=head-1;z+=STEP)low.push(z);
+    return {low:low.length?low:[(foot+Math.max(foot,head))/2],last:Math.max(foot,head-UNDER)};
   };
-  return {open,heights,outline:id=>levels.find(l=>l.id===id)?.outline,has:id=>levels.some(l=>l.id===id)};
+  return {openAt,heights,outline:id=>levels.find(l=>l.id===id)?.outline,has:id=>levels.some(l=>l.id===id)};
 }
 const span=w=>Math.hypot(...w.to.map((v,k)=>v-w.from[k]));
 const toRight=w=>{const n=span(w);return [(w.to[1]-w.from[1])/n,(w.from[0]-w.to[0])/n];};
@@ -457,8 +479,11 @@ function usualFace(air,w){
 }
 // The faces with open air beside them, the main one first: gables and trim go there.
 function openFaces(air,w){
-  const rows=spots(w),faces=['left','right'].filter(side=>
-    rows.filter(r=>air.heights(w,r.p).some(z=>air.open(r[side],z))).length*span(w)/rows.length>=Math.min(.5,span(w)/2));
+  const rows=spots(w).map(r=>({...r,...air.heights(w,r.p)}));
+  const seen=look=>['left','right'].filter(side=>
+    rows.filter(r=>look(r,air.openAt(w,r[side]))).length*span(w)/rows.length>=Math.min(.5,span(w)/2));
+  // The strip under the top only matters on a wall with nothing else to show.
+  let faces=seen((r,air)=>r.low.some(air.open));if(!faces.length)faces=seen((r,air)=>air.strip(r.last));
   return usualFace(air,w)==='right'?faces.reverse():faces;
 }
 const facesOf=(air,w)=>!w.exterior?[]:w.outside_faces||[usualFace(air,w)];
@@ -470,8 +495,10 @@ function markFaces(air,w,faces){
 function outsideWalls(b,base){
   const now=openAir(b),was=openAir(base),shape=w=>[w.level,w.kind||'solid',w.height,w.from,w.to];
   // Nothing changed beside this stretch: the same air at the same places.
-  const still=w=>spots(w).every(r=>[...was.heights(w,r.p),...now.heights(w,r.p)].every(z=>
-    ['left','right'].every(side=>was.open(r[side],z)===now.open(r[side],z))));
+  const still=w=>spots(w).every(r=>{
+    const heights=[was,now].flatMap(air=>{const {low,last}=air.heights(w,r.p);return [...low,last];});
+    return ['left','right'].every(side=>{const a=was.openAt(w,r[side]),b=now.openAt(w,r[side]);return heights.every(z=>a.open(z)===b.open(z)&&a.strip(z)===b.strip(z));});
+  });
   // The stretch of a shipped wall that a piece of it covers, on the shipped
   // line: the editor moves a line by up to .3 ft when it opens a plan.
   const stretch=(w,v)=>{

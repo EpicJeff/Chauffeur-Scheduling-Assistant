@@ -17,9 +17,14 @@ const edges=p=>p.map((v,i)=>[v,p[(i+1)%p.length]]);
 const solid=w=>w.kind!=='separator'&&!['ghost','proposal'].includes(w.state)&&distance(w.from,w.to)>VERTEX;
 const family=id=>id.replace(/(~\d+)+$/,'');
 export function inside(ring,p){
-  if(edges(ring).some(([a,b])=>away(p,a,b)<=SAME))return true;
-  let found=false;
-  for(const [a,b]of edges(ring))if((a[1]>p[1])!==(b[1]>p[1])&&p[0]<a[0]+(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1]))found=!found;
+  // Every spot on every wall asks this, so it makes no lists.
+  const [x,y]=p;let found=false;
+  for(let i=0,j=ring.length-1;i<ring.length;j=i++){
+    const [ax,ay]=ring[j],[bx,by]=ring[i],dx=bx-ax,dy=by-ay,n=dx*dx+dy*dy;
+    const t=n?Math.max(0,Math.min(1,((x-ax)*dx+(y-ay)*dy)/n)):0,ex=x-ax-dx*t,ey=y-ay-dy*t;
+    if(ex*ex+ey*ey<=SAME*SAME)return true;
+    if((ay>y)!==(by>y)&&x<ax+dx*(y-ay)/dy)found=!found;
+  }
   return found;
 }
 // Where two segments meet or overlap, as points on the first one.

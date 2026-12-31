@@ -22,6 +22,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
 import twin_street_edits as E
 
 PARTS = 6
+PAIRS = 80  # of 84: houses with one wall in and the one across gone that must save, at least
 # Moves that leave the house open or give it too many steps, however it is
 # drawn. Every other move the editor allows must save.
 OVERLAP = 'This house cannot be used on the street yet: two doors or windows overlap.'  # They do, in the editor too.
@@ -157,7 +158,10 @@ def main():
     assert len(plans) == 42, len(plans)
     both = {line.split(' ')[2] for line in lines if line.startswith('PAIR ')}
     print(f'{kinds["PAIR"]} houses with one wall moved in and the one across taken away, on {len(both)} plans')
-    print([line for line in lines if line.startswith('PAIR saved craftsman_d')], sorted(plans - both))
+    saved = [line for line in lines if line.startswith('PAIR saved ')]
+    print(f'{len(saved)} of them saved')
+    assert len(saved) >= PAIRS, 'fewer of these houses save than before'
+    assert any(line.startswith('PAIR saved craftsman_d ') and line.endswith('now 36.0 by 47.7') for line in saved), 'craftsman_d saves at its new size'
     refused = dict(json.loads(line[8:]) for line in lines if line.startswith('REFUSED '))
     assert refused == REFUSED, 'the refusals changed'
     print('ok every moved outside wall gives the right outline, or a refusal in words')
