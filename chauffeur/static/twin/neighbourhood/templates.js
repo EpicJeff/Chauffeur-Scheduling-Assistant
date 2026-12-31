@@ -320,6 +320,7 @@ export function pickShrunkTemplate(templates, outline, key) {
 // the one building stretched (task 36). Walls, footprints, level outlines,
 // opening `at` re-measured from the moved wall start, roof section rects and
 // dormer_of, porches and their columns and stairs, chimneys, fixtures, lights.
+// Dormer records and outside fireplaces are measured again along their edge.
 // Unknown coordinate fields throw, so a new editor record is never left behind.
 export function stretchPlan(plan, stretch, delta, translation = null) {
   if (stretch?.fixed_axes?.some((k)=>delta?.[k==='x'?0:1]!==0)) throw new Error('stretchPlan: nonzero fixed axis delta');
@@ -361,13 +362,19 @@ export function stretchPlan(plan, stretch, delta, translation = null) {
     'lower','rail_in','floor','wall_offset','inset_ft','spacing_ft','count','roll','scale_axes',
     'mirror_x','mirror_y','tint','casts_shadow','visible_in','model_materials','texture_density','keep_materials','normal_maps','object_kind',
     'hinge','swing','lites','split','panels','window_type','door_style','grille','grille_rows','grille_cols','thickness_ft','fascia','gable_beam','gable_ends',
-    'underside','wall_attachments','setting','open','eave','brackets','part','text','piece']);
+    'underside','wall_attachments','setting','open','eave','brackets','part','text','piece',
+    // Sizes, looks and heights the house editor writes on the same records.
+    'shape','treads','height_in','surround_ft','band_in','firebox','mantel','hearth','placement','model','fire',
+    'plate_offset','floor_reference_ft','step_down_ft','wall_along_offset','wall_material','ceiling_material',
+    'unit_widths','unit_types','transom','glass','depth_ft','clip']);
   const pts = new Set(['from','to','at','position','point','centre','center','origin']);
   const polys = new Set(['footprint','outline','polygon','points','polyline','skip','area']);
   const rects = new Set(['rect','block_rect','dormer_of']);
   const collections = new Set(['levels','walls','openings','rooms','stairs','porches','columns',
     'chimneys','fixtures','lights','items','anchors','sections','extensions','roofs','dormers',
-    'joints','edges','sides','porches_detail','host','support','solar_zones']);
+    'joints','edges','sides','porches_detail','host','support','solar_zones','doors','fireplaces']);
+  // Distances along a wall or a roof edge, measured again below.
+  const alongs = new Set(['openings','dormers','fireplaces']);
   function walk(value, path, context) {
     if (!value || typeof value !== 'object') return value;
     if (Array.isArray(value)) return value.map((v,i)=>walk(v,`${path}[${i}]`,context));
@@ -396,7 +403,7 @@ export function stretchPlan(plan, stretch, delta, translation = null) {
       }
       else if (['x','x0','x1','to_x'].includes(key) && num(v)) out[key] = axis(v,'x');
       else if (['y','y0','y1','to_y'].includes(key) && num(v)) out[key] = axis(v,'y');
-      else if (key === 'at' && num(v) && context === 'openings') out[key] = v; // remeasure below
+      else if (key === 'at' && num(v) && alongs.has(context)) out[key] = v; // remeasure below
       else if (key === 'roof_frame') {
         // A rotated local roof rect cannot be stretched on world X/Y and
         // remain a rect in that frame. Refuse it rather than silently drift.
@@ -429,6 +436,25 @@ export function stretchPlan(plan, stretch, delta, translation = null) {
     const dx = moved.to[0]-moved.from[0], dy = moved.to[1]-moved.from[1], nextLength = Math.hypot(dx,dy);
     if (!nextLength) throw new Error('stretchPlan: collapsed wall');
     opening.at = ((p[0]-moved.from[0])*dx+(p[1]-moved.from[1])*dy)/nextLength;
+  }
+  // A distance from one moved end of a line to a moved point beside it.
+  const along = (at, [a,z], [from,to], point) => {
+    const length = Math.hypot(z[0]-a[0],z[1]-a[1]), next = Math.hypot(to[0]-from[0],to[1]-from[1]);
+    if (!length || !next) throw new Error('stretchPlan: collapsed edge');
+    const p = point || move(a.map((v,k)=>v+(z[k]-v)*at/length));
+    return p.reduce((n,v,k)=>n+(v-from[k])*(to[k]-from[k]),0)/next;
+  };
+  for (const fire of b.fireplaces || []) {
+    const w = old.walls.find(w=>w.id === fire.host?.wall), moved = b.walls.find(w=>w.id === fire.host?.wall);
+    if (!w || !num(fire.at)) throw new Error(`stretchPlan: unknown fireplace wall ${fire.host?.wall}`);
+    fire.at = along(fire.at, [w.from,w.to], [moved.from,moved.to]);
+  }
+  for (const dormer of b.dormers || []) {
+    const edge = body => {const p=body.roofs?.find(r=>r.id === dormer.roof)?.area;return p?.[dormer.edge] && [p[dormer.edge],p[(dormer.edge+1)%p.length]];};
+    const section = b.roof?.sections?.find(s=>s.id === dormer.id);
+    // A dormer that lost its roof is not drawn; it keeps its number.
+    if (!num(dormer.at) || !edge(old)) continue;
+    dormer.at = along(dormer.at, edge(old), edge(b), section && [0,1].map(k=>(section.rect[k]+section.rect[k+2])/2));
   }
   return result;
 }

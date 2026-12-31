@@ -1,6 +1,8 @@
-import {templateProblems, templateFootprint, outlineClass, translatePlan, STRETCH_LIMIT} from './templates.js';
+import {templateProblems, templateFootprint, outlineClass, outlineContains, translatePlan, stretchPlan, axisLimit, STRETCH_LIMIT} from './templates.js';
 import {planMainFinishes} from './types.js';
 import {porchStairFootprint} from '../porch_stairs.js';
+import {PORCH_FIREPLACE} from '../porch_fireplaces.js';
+import {roomFireplaceFrame, roomFireplaceError} from '../room_fireplaces.js';
 
 const copy=v=>v===undefined?undefined:structuredClone(v), EPS=1e-5;
 const object=v=>v&&typeof v==='object'&&!Array.isArray(v);
@@ -113,6 +115,15 @@ function barriers(b){
     const len=Math.hypot(...w.to.map((v,k)=>v-w.from[k]));if(!len)continue;
     for(const k of [0,1])span(...[-1,1].map(sign=>w.from[k]+(w.to[k]-w.from[k])*(o.at+sign*o.width/2)/len),k);
   }
+  for(const o of b.openings||[])if(o.gable)for(const [k,key]of ['x','y'].entries())
+    if(Number.isFinite(o[key]))span(o[key]-o.width/2,o[key]+o.width/2,k);
+  // The chimney behind an outside fireplace stands clear of the wall.
+  for(const f of b.fireplaces||[]){
+    const w=b.walls?.find(w=>w.id===f.host?.wall),len=w&&Math.hypot(...w.to.map((v,k)=>v-w.from[k]));
+    if(!len)continue;
+    const reach=Math.max((f.width_ft??PORCH_FIREPLACE.width_ft.fallback)/2,(w.thickness||0)+2);
+    rect([-1,1].flatMap(sign=>[0,1].map(k=>w.from[k]+(w.to[k]-w.from[k])*f.at/len+sign*reach)));
+  }
   for(const s of b.roof?.sections||[]){
     if(s.dormer_of||/dormer/.test(s.roof_group||s.id||''))rect(s.rect);
     else if(s.rect)for(const k of [0,1])for(const v of [s.rect[k],s.rect[k+2]])span(v,v,k);
@@ -130,6 +141,10 @@ function barriers(b){
     poly(p.polygon);
     for(const c of p.columns||[])if(c.at)rect([...c.at.map(v=>v-(c.size||0)/2),...c.at.map(v=>v+(c.size||0)/2)]);
     for(const s of p.stairs||[])poly(porchStairFootprint(b,p,s));
+    for(const f of p.fireplaces||[]){
+      const reach=Math.max(f.width_ft??PORCH_FIREPLACE.width_ft.fallback,f.depth_ft??PORCH_FIREPLACE.depth_ft.fallback)/2;
+      if(f.at)rect([...f.at.map(v=>v-reach),...f.at.map(v=>v+reach)]);
+    }
   }
   for(const p of [b.footprint,...(b.levels||[]).map(l=>l.outline)].filter(Boolean)){
     const signed=p.reduce((n,v,i)=>{const q=p[(i+1)%p.length];return n+v[0]*q[1]-v[1]*q[0];},0);
@@ -148,6 +163,21 @@ function clearGaps(zones,blocked){
 // The authored zones were checked against the parts the plan shipped with, so
 // only a new or moved part can close one. Both follow the house's re-centring.
 function zones(template,base,offset){
+  setZones(template,base,offset,false);
+  // An old window can stand inside an authored zone and meet a new part there.
+  if(!stretches(template))setZones(template,base,offset,true);
+}
+function stretches(template){
+  for(const [k,axis]of ['x','y'].entries())for(const sign of [-1,1]){
+    const delta=[0,0];delta[k]=sign*axisLimit(template,axis)*(k?template.depth_ft:template.frontage_ft);
+    if(delta[k])try{
+      const b=stretchPlan(template.plan,template,delta).buildings[0];
+      checkOpenings(b);if(b.fireplaces?.some(f=>roomFireplaceError(b,f)))return false;
+    }catch{return false;}
+  }
+  return true;
+}
+function setZones(template,base,offset,every){
   const foot=box(templateFootprint(template)),now=barriers(template.plan.buildings[0]);
   const old=barriers(base.plan.buildings[0]).map((v,k)=>v.map(r=>r.map(n=>n+offset[k])));
   const limits=[],fixed=[],elastic={};
@@ -156,7 +186,7 @@ function zones(template,base,offset){
     // A direction the plan holds fixed was fixed for a reason; keep it so.
     if(base.fixed_axes?.includes(axis)){fixed.push(axis);elastic[axis]=[];continue;}
     const authored=(base.elastic?.[axis]||[]).map(r=>r.map(n=>n+offset[k]));
-    const fresh=now[k].filter(r=>r[1]-r[0]>EPS&&!old[k].some(v=>v[0]-r[0]<1e-4&&r[1]-v[1]<1e-4));
+    const fresh=now[k].filter(r=>r[1]-r[0]>EPS&&(every||!old[k].some(v=>v[0]-r[0]<1e-4&&r[1]-v[1]<1e-4)));
     let gaps=clearGaps(authored.map(([a,b])=>[Math.max(a,lo),Math.min(b,hi)]).filter(([a,b])=>b>a+EPS),fresh);
     if(!gaps.length)gaps=clearGaps([[lo,hi]],now[k]).sort((a,b)=>(b[1]-b[0])-(a[1]-a[0])).slice(0,4).sort((a,b)=>a[0]-b[0]);
     const length=gaps.reduce((n,[a,b])=>n+b-a,0);
@@ -212,21 +242,109 @@ function prune(b,known){
   }
 }
 
+// The editor's own bookkeeping: worked out again whenever the plan is opened.
+const BOOKKEEPING=['joints','flags','checked_flags','proposals','porches_detail','extensions','fixtures','ha_display',
+  'position_from','foundation_src'];
+// What the street does not show. The words go into the note after a save.
+const LEFT_OUT={
+  site:'The site was left out.',garden:'The garden was left out.',items:'The items were left out.',
+  furniture:'The furniture was left out.',lights:'The lights were left out.',light_fixtures:'The lights were left out.',
+  devices:'The devices were left out.',anchors:'The switches, meters and other equipment were left out.',
+  effect_fixtures:'The water and fire effects were left out.',camera_views:'The camera views were left out.',
+  climate_zones:'The heating and cooling zones were left out.',runs:'The indoor cabinets were left out.',
+  stairs:'The indoor stairs were left out.',solar_zones:'The solar panels were left out.',
+};
+// Links to the household's own devices and rooms never go into a street plan.
+const HOUSEHOLD=['ha_area','fire','entity','device'];
+// Where a piece stood before it was edited.
+const HISTORY=['read_geometry'];
+const empty=v=>v==null||typeof v==='object'&&!Object.keys(v).length;
+const drawn=v=>!['ghost','proposal'].includes(v.state);
+function unlink(v){
+  if(Array.isArray(v))v.forEach(unlink);
+  else if(object(v)){for(const k of [...HOUSEHOLD,...HISTORY])delete v[k];Object.values(v).forEach(unlink);}
+  return v;
+}
+// Who made a record is the editor's own note, and can appear on one nobody touched.
+function keepSource(now,was){
+  if(Array.isArray(now)&&Array.isArray(was))for(const v of now){if(v?.id)keepSource(v,was.find(o=>o?.id===v.id));}
+  else if(object(now)&&object(was)){
+    if(was.src===undefined)delete now.src;else now.src=copy(was.src);
+    for(const [k,v]of Object.entries(now))if(k!=='src')keepSource(v,was[k]);
+  }
+}
+// The editor snaps every porch and room outline to its walls again on each
+// save. Unless a wall around it really changed, that is not the person's edit.
+function keepOutlines(b,was){
+  const near=(p,a,z)=>{const d=z.map((v,k)=>v-a[k]),n=d[0]*d[0]+d[1]*d[1],t=n&&Math.max(0,Math.min(1,((p[0]-a[0])*d[0]+(p[1]-a[1])*d[1])/n));
+    return Math.hypot(...p.map((v,k)=>v-a[k]-t*d[k]))<.05;};
+  const probes=w=>[w.from,w.from.map((v,k)=>(v+w.to[k])/2),w.to];
+  // A wall cut in two still covers the same line.
+  const changed=(from,to)=>(from||[]).filter(w=>probes(w).some(p=>!to?.some(v=>v.level===w.level&&near(p,v.from,v.to))));
+  const added=changed(b.walls,was.walls),removed=changed(was.walls,b.walls);
+  for(const kind of ['rooms','porches'])for(const r of b[kind]||[]){
+    const old=was[kind]?.find(v=>v.id===r.id),p=r.polygon;
+    if(!p?.length||!old?.polygon||r.level!==old.level||equal(p,old.polygon))continue;
+    const edge=v=>p.some((a,i)=>near(v,a,p[(i+1)%p.length]));
+    if(!added.some(w=>w.level===r.level&&probes(w).some(edge))
+      &&!removed.some(w=>w.level===r.level&&probes(w).some(v=>edge(v)||outlineContains(p,[v]))))r.polygon=copy(old.polygon);
+  }
+}
+// Give the edited house back everything the street leaves out, as it was opened.
+function streetParts(e,o,notes){
+  const note=text=>{if(!notes.includes(text))notes.push(text);};
+  const put=(to,from,key)=>{if(from[key]===undefined)delete to[key];else to[key]=copy(from[key]);};
+  const b=e.buildings[0],was=o.buildings[0];
+  for(const [to,from]of [[e,o],[b,was]]){
+    // Lights are anchors too; do not name them twice.
+    for(const [key,text]of Object.entries(LEFT_OUT)){
+      const mine=v=>key==='anchors'?(v||[]).filter(a=>a.kind!=='light'):v;
+      if(!equal(mine(to[key]),mine(from[key]))&&!empty(to[key]))note(text);
+      put(to,from,key);
+    }
+    for(const key of BOOKKEEPING)put(to,from,key);
+  }
+  for(const key of new Set([...Object.keys(e),...Object.keys(o)]))if(!['buildings','schema','units'].includes(key))put(e,o,key);
+  for(const key of ['flags','choices'])if(b.roof)put(b.roof,was.roof||{},key);
+  // Only a fireplace set into an outside wall has a chimney to see outside.
+  const outside=f=>drawn(f)&&f.placement==='flush',fires=b.fireplaces||[],indoor=fires.filter(f=>drawn(f)&&!outside(f));
+  if(indoor.length&&!equal(fires,was.fireplaces||[]))note(indoor.length===1?'The indoor fireplace was left out.':'The indoor fireplaces were left out.');
+  for(const body of [b,was])if(body.fireplaces){
+    body.fireplaces=body.fireplaces.filter(outside);if(!body.fireplaces.length)delete body.fireplaces;
+  }
+  for(const w of [...b.walls||[],...was.walls||[]]){delete w.joints;delete w.flagged;}
+  keepOutlines(b,was);keepSource(b,was);
+  unlink(b);unlink(was);
+}
+
+// A wall the editor holds in pieces keeps the id of the whole wall in front.
+const family=id=>v=>v.id===id||v.id.startsWith(id+'~');
+// Something put or moved on one piece of a wall belongs, in the street plan, to
+// the whole wall that piece was split from, at its distance along the whole.
+function onWholeWalls(b,opened,edited){
+  const line=w=>w.to.map((v,k)=>v-w.from[k]),length=v=>Math.hypot(...v);
+  for(const [kind,host]of [['openings',o=>o],['fireplaces',f=>f.host]])for(const piece of b[kind]||[]){
+    const find=body=>body[kind]?.find(v=>v.id===piece.id),was=find(opened),now=find(edited),id=now&&host(now)?.wall;
+    if(!id||was&&was.at===now.at&&host(was)?.wall===id)continue;
+    const part=edited.walls.find(w=>w.id===id),whole=b.walls.find(w=>w.id===id)||b.walls.find(w=>family(w.id)({id}));
+    if(!part||!whole||equal([part.from,part.to],[whole.from,whole.to]))continue;
+    const p=line(part),w=line(whole),at=part.from.map((v,k)=>v+p[k]*now.at/length(p)-whole.from[k]);
+    host(piece).wall=whole.id;piece.at=(at[0]*w[0]+at[1]*w[1])/length(w);
+  }
+}
+
 export function templateFromEdit(base,opened,edited){
   const id=opened?.buildings?.[0]?.id;
   const building=edited?.buildings?.find(b=>b.id===id);
   if(!id||!building)throw new Error('The house that was opened is missing. Add it back before saving.');
   if(Math.abs((building.rotation||0)%360)>EPS)throw new Error('This house has been turned. Turn it back so the street is at the front before saving.');
+  // A roof held by a wall turns with it; the street can only stretch straight ones.
+  if(building.roof?.sections?.some(s=>Math.abs(s.roof_frame?.angle||0)>EPS))
+    throw new Error('A roof on this house is turned at an angle, because the wall that holds it is slanted. Straighten that wall and save again.');
   const notes=[];
   if(edited.buildings.length>1)notes.push('Other buildings were left out.');
-  const kinds=['site','garden','items','furniture','lights','devices'];
-  const e=copy(opened),o=copy(opened);e.buildings=[copy(building)];
-  for(const kind of kinds){
-    if(!equal(edited[kind],opened[kind])&&edited[kind]!=null)notes.push(`The ${kind} ${['items','lights','devices'].includes(kind)?'were':'was'} left out.`);
-    if(!equal(building[kind],opened.buildings[0][kind])&&building[kind]!=null&&!notes.some(n=>n.startsWith(`The ${kind} `)))notes.push(`The ${kind} ${['items','lights','devices'].includes(kind)?'were':'was'} left out.`);
-    e.buildings[0][kind]=copy(o.buildings[0][kind]);
-    if(e.buildings[0][kind]===undefined)delete e.buildings[0][kind];
-  }
+  const e={...copy(edited),buildings:[copy(building)]},o=copy(opened);
+  streetParts(e,o,notes);
   e.buildings[0].name=o.buildings[0].name;
   if(equal(o,e))return {template:copy(base),notes};
   const template=copy(base);template.plan=merge(base.plan,o,e);template.optional=[];
@@ -236,14 +354,25 @@ export function templateFromEdit(base,opened,edited){
   // together; a base opening's distance belongs to the unsplit carrier.
   for(const w of base.plan.buildings[0].walls||[]){
     const before=o.buildings[0].walls.find(v=>v.id===w.id),after=e.buildings[0].walls.find(v=>v.id===w.id);
-    if(!before||!after||equal([before.from,before.to],[after.from,after.to])||equal([w.from,w.to],[before.from,before.to]))continue;
-    const family=id=>id===w.id||id.startsWith(w.id+'~');
-    const carriers=e.buildings[0].walls.filter(v=>family(v.id));
-    b.walls=b.walls.filter(v=>!family(v.id)).concat(copy(carriers));
+    if(!before||!after||equal([w.from,w.to],[before.from,before.to]))continue;
+    const mine=family(w.id),carriers=e.buildings[0].walls.filter(mine);
+    const lines=rows=>rows.map(v=>({id:v.id,from:v.from,to:v.to})).sort((a,b)=>a.id.localeCompare(b.id));
+    if(equal(lines(o.buildings[0].walls.filter(mine)),lines(carriers)))continue;
+    b.walls=b.walls.filter(v=>!mine(v)).concat(copy(carriers));
     const openingIds=new Set(base.plan.buildings[0].openings.filter(v=>v.wall===w.id).map(v=>v.id));
-    b.openings=b.openings.filter(v=>!openingIds.has(v.id)&&!family(v.wall||''))
-      .concat(copy(e.buildings[0].openings.filter(v=>family(v.wall||''))));
+    b.openings=b.openings.filter(v=>!openingIds.has(v.id)&&!mine({id:v.wall||''}))
+      .concat(copy(e.buildings[0].openings.filter(v=>mine({id:v.wall||''}))));
   }
+  // A fireplace is only drawn in a room, and most street plans name none.
+  for(const f of e.buildings[0].fireplaces||[]){
+    const room=roomFireplaceFrame(e.buildings[0],f)?.room;
+    if(!room||!b.fireplaces?.some(v=>v.id===f.id)||b.rooms?.some(r=>r.id===room.id))continue;
+    const {joints,...kept}=copy(room);(b.rooms??=[]).push(kept);
+  }
+  onWholeWalls(b,o.buildings[0],e.buildings[0]);
+  // A dormer is measured along the edge of its roof, so the two go together.
+  if(b.dormers?.length&&!b.roofs)b.roofs=copy(e.buildings[0].roofs);
+  for(const s of b.roof?.sections||[])s.pitch_source??='default';
   const known=[recordIds(base.plan.buildings[0]),recordIds(o.buildings[0])];
   // A porch outlives its roof.
   const sections=new Set((b.roof?.sections||[]).map(s=>s.id));
@@ -251,10 +380,12 @@ export function templateFromEdit(base,opened,edited){
   prune(b,known);
   // Some editor wall operations leave the cached outline alone. Move its
   // matching vertices with the wall endpoints before measuring the house.
-  const endpoints=[];
+  const endpoints=[],corners=e.buildings[0].walls.flatMap(w=>[w.from,w.to].map(p=>[w.level,p]));
   for(const w of o.buildings[0].walls||[]){
     const after=e.buildings[0].walls.find(v=>v.id===w.id);if(!after)continue;
-    for(const key of ['from','to'])if(!equal(w[key],after[key]))endpoints.push({level:w.level,from:w[key],to:after[key]});
+    for(const key of ['from','to'])if(!equal(w[key],after[key])
+      // A wall cut in two still has a wall end at its old corner.
+      &&!corners.some(([level,p])=>level===w.level&&equal(p,w[key])))endpoints.push({level:w.level,from:w[key],to:after[key]});
   }
   const reshape=(points,level)=>points?.map(p=>copy(endpoints.find(v=>(level===undefined||v.level===level)&&equal(v.from,p))?.to||p));
   if(equal(o.buildings[0].footprint,e.buildings[0].footprint)&&b.footprint)b.footprint=reshape(b.footprint);
@@ -271,12 +402,13 @@ export function templateFromEdit(base,opened,edited){
   // Last digits are left alone, so repeated saves never drift.
   const offset=[-(x0+x1)/2,-(y0+y1)/2].map(v=>Math.abs(v)<EPS?0:v),near=(v,was)=>Math.abs(v-was)<EPS?was:v;
   try {template.plan=translatePlan(template.plan,offset);}
-  catch(error){throw new Error('This house cannot be used on the street yet: one part uses a position that the street does not understand.');}
+  catch(error){throw new Error('This house cannot be used on the street yet: one part uses a position that the street does not understand.',{cause:error});}
   if(template.fit_outline)template.fit_outline=template.fit_outline.map(p=>p.map((v,k)=>v+offset[k]));
   // Building position is an editor placement, not part of a street plan.
   template.plan.buildings[0].position=[0,0];
   template.frontage_ft=near(x1-x0,base.frontage_ft);template.depth_ft=near(y1-y0,base.depth_ft);
-  if(wallsChanged){delete template.fit_outline;delete template.derived_openings_skipped;}
+  if(wallsChanged)delete template.derived_openings_skipped;
+  if(!equal(foot,templateFootprint(base)))delete template.fit_outline;
   template.class=outlineClass(template.fit_outline||templateFootprint(template));
   if(!template.class){
     const candidate=fittingOutline(template);
