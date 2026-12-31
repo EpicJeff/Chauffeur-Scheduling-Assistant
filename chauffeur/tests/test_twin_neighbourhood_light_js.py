@@ -69,6 +69,13 @@ await test('a light house goes through the shared batches, mirrored and lit',()=
   const wall=batches.meshes.find(m=>m.userData.slot==='cladding');assert.equal(wall.userData.triangles,8,'both sidings share one batch');
   assert.equal(batches.meshes.find(m=>m.userData.slot==='glass').userData.triangles,4);batches.dispose();
 });
+await test('both fixed axes keep light geometry and reject nonzero stretch',()=>{
+ const data=L.decodeLight(L.encodeLight(house())),t=type([0,0]);
+ t.template={fixed_axes:['x','y'],elastic:{x:[],y:[]}};
+ const baked=L.lightBake(t,data);
+ near([...Object.values(baked.source)[0].attributes.position.array],house().meshes[0].position,.0011);
+ baked.dispose();t.spec.delta=[1,0];assert.throws(()=>L.lightBake(t,data),/fixed/);
+});
 await test('loading checks the id and retries nothing it was handed',async()=>{
   const bytes=L.encodeLight(house());let asked='';
   assert.equal((await L.loadLight('demo_a',async url=>{asked=String(url);return bytes.buffer;})).id,'demo_a');

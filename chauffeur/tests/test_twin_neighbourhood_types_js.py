@@ -110,6 +110,17 @@ const templateOptions={kits,mix:[{kit:suburban.id,weight:1}],templates:templateM
 const templateLot=(id,p=T.templateFootprint(templateA))=>({...structuredClone(input.fixtures.plan.records[0]),id,outline:structuredClone(p),front:0});
 
 const {createHash:parityHash}=await import('node:crypto');
+regression('a plan fixed both ways can be selected, built and shrunk',()=>{
+ const template=structuredClone(templateA);template.fixed_axes=['x','y'];template.elastic={x:[],y:[]};delete template.stretch;delete template.max_stretch;
+ const options={kits,templates:new Map([[suburban.id,[template]]]),mix:[{kit:suburban.id,weight:1}],seed:39};
+ for(const scale of [1,.85]){
+  const lot=templateLot('fixed-both',T.templateFootprint(template).map(p=>p.map(v=>v*scale)));
+  const selected=houseTypes([lot],options),type=selected.types[0];
+  assert.equal(type.spec.template,template.id);assert.deepEqual(type.spec.delta,[0,0]);
+  assert.equal(typePlan(type).buildings[0].walls.length,template.plan.buildings[0].walls.length);
+  if(scale<1)assert.ok(selected.assign[lot.id].scale.some(v=>v<1));
+ }
+});
 regression('own style is byte-identical to HEAD',()=>{
  const r=templateLot('own-parity');
  const result=houseTypes([r],{kits,templates:templateMap,mix:[{kit:suburban.id,weight:1}],seed:39});

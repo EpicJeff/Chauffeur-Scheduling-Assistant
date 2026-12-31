@@ -123,7 +123,7 @@ test('one fixed axis validates, fits with overflow, and only accepts zero delta'
     (q.elastic??q.stretch)[fixed]=elastic?[[-6,6]]:[0];
     assert.ok(t.templateProblems(q).includes((elastic?'elastic.':'stretch.')+fixed));
   }
-  for(const axes of [['x','y'],['z'],['x','x'],'x',null,42,{}]) {
+  for(const axes of [[],['z'],['x','x'],'x',null,42,{}]) {
     const q={...structuredClone(T.rect),fixed_axes:axes};
     assert.ok(t.templateProblems(q).includes('fixed_axes'));
   }

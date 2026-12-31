@@ -485,6 +485,18 @@ def accent_finishes(trace, plan, street_slab=None):
 
 
 def compile_trace(trace):
+    fixed = trace.get('fixed_axes')
+    if 'fixed_axes' in trace:
+        if (not isinstance(fixed, list) or not 1 <= len(fixed) <= 2
+                or any(axis not in ('x', 'y') for axis in fixed)
+                or len(set(fixed)) != len(fixed)):
+            raise ValueError('Choose one or two different fixed axes, x or y.')
+        if len(fixed) == 2 and 'max_stretch' in trace:
+            raise ValueError('A house fixed both ways has no stretch limit.')
+        for axis in fixed:
+            for name in ('elastic', 'stretch'):
+                if trace.get(name, {}).get(axis):
+                    raise ValueError('A fixed axis must have no stretch zones.')
     if ('street_slab' in trace and isinstance(trace.get('foundation'), dict)
             and isinstance(trace['foundation'].get('materials'), dict)
             and trace['foundation']['materials'].get('slab') is not None):

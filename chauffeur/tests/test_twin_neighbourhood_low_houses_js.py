@@ -98,6 +98,11 @@ const bright=Array.from({length:100},(_,i)=>'bright-'+i).find(id=>litWindows(id,
 const options={selected:{types:[t],assign:{[bright]:fit(false),h2:fit(false)}},records:[record(bright),record('h2')],height:(x,y)=>x/10+y/20,lightFiles:new Map([['demo',{house:file}]]),colourFor};
 const lit=new THREE.MeshStandardMaterial();options.litMaterial=lit;
 {
+ const fixed={...t,template:{fixed_axes:['x','y'],elastic:{x:[],y:[]}}};
+ const a=run({...options,selected:{...options.selected,types:[fixed]}});assert.equal(a.ids.length,2);a.dispose();
+ assert.throws(()=>run({...options,selected:{...options.selected,types:[{...fixed,spec:{...fixed.spec,delta:[0,1]}}]}}),/fixed/);
+}
+{
  const unlit=Array.from({length:100},(_,i)=>'dark-'+i).find(id=>!litWindows(id,['w1']).size);
  const a=run({...options,selected:{types:[t],assign:{[unlit]:fit(false)}},records:[record(unlit)]});assert.equal(a.meshes.length,1,'no warm mesh without a lit pane');a.dispose();
 }

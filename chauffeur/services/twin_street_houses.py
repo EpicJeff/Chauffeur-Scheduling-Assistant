@@ -107,6 +107,18 @@ def opened_plan(ident):
     return _json(root(ident) / 'work/opened.json')
 
 
+def plan_name(ident):
+    return ident.replace('_', ' ').replace('-', ' ').title()
+
+
+def base_template(ident):
+    try:
+        return _json(root(ident) / 'work/base.json')
+    except FileNotFoundError:
+        # Older workspaces did not record their source; fall back to the built-in.
+        return _json(builtins()[ident])
+
+
 def list_plans():
     styles = {}
     for path in sorted((ASSETS / 'kits').glob('*.json')):
@@ -139,11 +151,14 @@ def open_work(ident, source='work'):
         token = workspace.set(ident)
         try:
             if source == 'work' and (folder / 'state.json').exists():
-                return {'id': ident, 'round': store.current_id(), 'opened': opened_plan(ident), 'from': 'work'}
+                return {'id': ident, 'round': store.current_id(), 'opened': opened_plan(ident),
+                        'template': base_template(ident), 'from': 'work'}
             saved = _copy(ident) if source != 'original' else None
             template = saved['template'] if saved else _json(builtins()[ident])
             plan, _ = twin_plan.normalize(template['plan'])
             model, _ = twin_model_bridge.assemble(plan)
+            if not saved:
+                model['buildings'][0]['name'] = plan_name(ident)
             # Traced dormers wholly inside a shed plane have no hosted eave.
             # The legacy bridge collapses their depth to zero. Preserve those
             # authored planes as independently editable roofs in this workspace.
@@ -153,7 +168,7 @@ def open_work(ident, source='work'):
                 sections = {s['id']: s for s in authored.get('roof', {}).get('sections', [])}
                 roofs = {r['id']: r for r in building['roofs']}
                 for dormer in list(building.get('dormers', [])):
-                    flat = twin_model_bridge._dormer_sections(dormer, roofs.get(dormer['roof']))
+                    flat = twin_model_bridge._dormer_sections(dormer, roofs.get(dormer.get('roof')))
                     if flat and all(s['rect'][0] < s['rect'][2] and s['rect'][1] < s['rect'][3] for s in flat):
                         continue
                     section = sections.get(dormer['id'])
@@ -166,8 +181,9 @@ def open_work(ident, source='work'):
             row = store._state()
             store._append_round(row, model, 'load')
             store.atomic_json(folder / 'opened.json', opened)
+            store.atomic_json(folder / 'base.json', template)
             store.atomic_json(folder / 'baseline.json', opened)
-            return {'id': ident, 'round': row['current'], 'opened': opened,
+            return {'id': ident, 'round': row['current'], 'opened': opened, 'template': template,
                     'from': 'copy' if saved else 'original'}
         finally:
             workspace.reset(token)

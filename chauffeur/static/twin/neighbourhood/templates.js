@@ -32,6 +32,19 @@ const contains = (poly, p) => {
   return inside;
 };
 
+// Vertices alone miss an edge crossing a notch in a concave fitting proxy.
+// Split at every proxy coordinate so each tested span has constant coverage.
+export function outlineContains(outer, inner) {
+  return inner.every((a,i)=>{
+    const b=inner[(i+1)%inner.length],cuts=[0,1];
+    for(const p of outer)for(const k of [0,1])if(Math.abs(b[k]-a[k])>EPS){
+      const t=(p[k]-a[k])/(b[k]-a[k]);if(t>0&&t<1)cuts.push(t);
+    }
+    cuts.sort((a,b)=>a-b);
+    return contains(outer,a)&&cuts.slice(1).every((t,j)=>contains(outer,a.map((v,k)=>v+(b[k]-v)*(t+cuts[j])/2)));
+  });
+}
+
 // A split-level house can carry its complete wall footprint explicitly;
 // otherwise use the ground level's outline as before. Never use the roof or
 // porch perimeter for frontage, area or fitting.
@@ -156,8 +169,9 @@ export function templateProblems(t) {
   if (typeof t.id !== 'string' || !/^[a-z0-9_-]{1,48}$/.test(t.id)) bad('id');
   if (!TEMPLATE_CLASSES.includes(t.class)) bad('class');
   if ('max_stretch' in t && (!num(t.max_stretch) || t.max_stretch <= 0 || t.max_stretch > STRETCH_LIMIT)) bad('max_stretch');
-  if ('fixed_axes' in t && (!Array.isArray(t.fixed_axes) || t.fixed_axes.length !== 1
-    || !['x','y'].includes(t.fixed_axes[0]))) bad('fixed_axes');
+  if ('fixed_axes' in t && (!Array.isArray(t.fixed_axes) || t.fixed_axes.length < 1 || t.fixed_axes.length > 2
+    || new Set(t.fixed_axes).size !== t.fixed_axes.length || t.fixed_axes.some(k=>!['x','y'].includes(k)))) bad('fixed_axes');
+  if (t.fixed_axes?.length === 2 && 'max_stretch' in t) bad('max_stretch');
   const s = t.source;
   if (!s || !SOURCE_KINDS.includes(s.kind) || typeof s.licence !== 'string' || !s.licence
     || (s.kind !== 'owner' && (typeof s.url !== 'string' || !/^https:\/\//.test(s.url)))
@@ -192,7 +206,7 @@ export function templateProblems(t) {
       || proxy.some((p,i)=>{const q=proxy[(i+1)%proxy.length];return Math.abs(p[0]-q[0])>EPS && Math.abs(p[1]-q[1])>EPS;})) bad('fit_outline');
     else {
       fitting=proxy;
-      if (foot.some(p=>!contains(proxy,p))) bad('fit_outline containment');
+      if (!outlineContains(proxy,foot)) bad('fit_outline containment');
       if (bounds(proxy).some((v,i)=>Math.abs(v-[x0,y0,x1,y1][i])>.5)) bad('fit_outline bounds');
       if (area(proxy)>1.15*area(foot)+EPS) bad('fit_outline area');
     }
@@ -307,7 +321,7 @@ export function pickShrunkTemplate(templates, outline, key) {
 // opening `at` re-measured from the moved wall start, roof section rects and
 // dormer_of, porches and their columns and stairs, chimneys, fixtures, lights.
 // Unknown coordinate fields throw, so a new editor record is never left behind.
-export function stretchPlan(plan, stretch, delta) {
+export function stretchPlan(plan, stretch, delta, translation = null) {
   if (stretch?.fixed_axes?.some((k)=>delta?.[k==='x'?0:1]!==0)) throw new Error('stretchPlan: nonzero fixed axis delta');
   stretch = mapping(stretch);
   const elastic = ['x','y'].some(k=>Array.isArray(stretch?.[k]?.[0]));
@@ -319,8 +333,8 @@ export function stretchPlan(plan, stretch, delta) {
   if (elastic && ['x','y'].some((k,i)=>stretch[k]?.length && delta[i] <= -stretch[k].reduce((n,[a,b])=>n+b-a,0)+EPS)) {
     throw new Error('stretchPlan: elastic compression would collapse or invert a zone');
   }
-  const move = p => stretchPoints([p], stretch, delta)[0];
-  const axis = (v, k) => stretchValue(v, stretch?.[k], delta[k === 'x' ? 0 : 1]);
+  const move = p => translation ? p.map((v,k)=>v+translation[k]) : stretchPoints([p], stretch, delta)[0];
+  const axis = (v, k) => translation ? v+translation[k==='x'?0:1] : stretchValue(v, stretch?.[k], delta[k === 'x' ? 0 : 1]);
   const rect = r => [...move(r.slice(0, 2)), ...move(r.slice(2, 4))];
   const fixedRect = (r, centre=[(r[0]+r[2])/2,(r[1]+r[3])/2]) => {
     const p=move(centre);return r.map((v,k)=>v+p[k%2]-centre[k%2]);
@@ -353,7 +367,7 @@ export function stretchPlan(plan, stretch, delta) {
   const rects = new Set(['rect','block_rect','dormer_of']);
   const collections = new Set(['levels','walls','openings','rooms','stairs','porches','columns',
     'chimneys','fixtures','lights','items','anchors','sections','extensions','roofs','dormers',
-    'joints','edges','sides','porches_detail','host','support']);
+    'joints','edges','sides','porches_detail','host','support','solar_zones']);
   function walk(value, path, context) {
     if (!value || typeof value !== 'object') return value;
     if (Array.isArray(value)) return value.map((v,i)=>walk(v,`${path}[${i}]`,context));
@@ -402,6 +416,8 @@ export function stretchPlan(plan, stretch, delta) {
   }
   const result = structuredClone(plan), old = plan.buildings[0];
   const b = result.buildings[0] = walk(old,'building','building');
+  // Translation preserves each opening's distance along its wall exactly.
+  if (translation) return result;
   if (delta.every(v=>v === 0)) return structuredClone(plan);
   for (const opening of b.openings || []) {
     if (!opening.wall) continue;
@@ -415,4 +431,10 @@ export function stretchPlan(plan, stretch, delta) {
     opening.at = ((p[0]-moved.from[0])*dx+(p[1]-moved.from[1])*dy)/nextLength;
   }
   return result;
+}
+
+// Translation uses the same strict coordinate vocabulary as stretching.
+export function translatePlan(plan, offset) {
+  if (!point(offset)) throw new Error('The house position must use two finite numbers.');
+  return stretchPlan(plan, {x:[],y:[]}, [0,0], offset);
 }

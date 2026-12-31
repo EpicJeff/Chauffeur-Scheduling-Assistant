@@ -2322,7 +2322,7 @@ def house_twin_bake_runner_page(request: Request):
 @app.get("/house/editor")
 def house_editor_page(request: Request):
     from services import twin_materials, twin_objects, twin_site
-    from services.twin_street_houses import workspace
+    from services.twin_street_houses import workspace, plan_name
     street_id = workspace.get()
     if not street_id:
         twin_site.start_bearing_job()
@@ -2330,7 +2330,7 @@ def house_editor_page(request: Request):
     if street_id:
         # The built-in id is public; no household document is needed to name it.
         context.update(street_house_id=street_id,
-                       street_house_name=street_id.replace('_', ' ').replace('-', ' ').title())
+                       street_house_name=plan_name(street_id))
     return templates.TemplateResponse(request=request, name="house_editor.html", context=context)
 
 

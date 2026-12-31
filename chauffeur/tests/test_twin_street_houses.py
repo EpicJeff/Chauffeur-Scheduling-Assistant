@@ -176,6 +176,14 @@ def test_http():
                 assert response.status_code == expected, (audience, response.status_code, response.text)
             # Saving and publication occur outside the workspace, with one ordinary notice.
             opened = street.open_work(ident, 'original')
+            builtin = json.loads(street.builtins()[ident].read_text(encoding='utf-8'))
+            assert opened['template'] == builtin
+            assert opened['opened']['buildings'][0]['name'] == street.plan_name(ident)
+            assert json.loads((street.root(ident) / 'work/base.json').read_text(encoding='utf-8')) == builtin
+            assert street.open_work(ident)['template'] == builtin
+            # Old workspaces did not record a base; resuming one uses the built-in.
+            (street.root(ident) / 'work/base.json').unlink()
+            assert street.open_work(ident)['template'] == builtin
             template = json.loads(street.builtins()[ident].read_text(encoding='utf-8'))
             light = (street.ASSETS / 'light' / (ident + '.bin')).read_bytes()
             body = {'round': opened['round'], 'template': template,
