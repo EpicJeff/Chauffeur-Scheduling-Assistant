@@ -132,7 +132,7 @@ export function mountHouseCard(view, {api, canEdit}) {
     for (const [part, row] of rows) {
       row.input.value = look.colours[part] || '#ffffff';
       const material = KIT_MATERIALS[look.materials[part]] || look.materials[part];
-      const untinted = ['wall','roof'].includes(part) && !tintable(material);
+      const untinted = ['wall','roof'].includes(part) && !tintable(material) && !look.painted?.includes(part);
       row.input.hidden = untinted; row.note.hidden = !untinted;
       row.note.textContent = `${/brick/.test(material) ? 'Brick' : part === 'roof' ? (MATERIAL_NAMES[look.materials[part]] || 'This roof') : 'Stone'} keeps its own colour.`;
       row.clear.hidden = untinted || !Object.hasOwn(picks?.colours || {},part);

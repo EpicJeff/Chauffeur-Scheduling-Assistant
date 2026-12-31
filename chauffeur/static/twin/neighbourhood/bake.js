@@ -3,6 +3,7 @@ import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometr
 import { buildTwin, buildTwinSteps, PICK_LAYER } from '../twin_generator.js';
 import { disposeObject } from '../twin_library.js';
 import { endKind } from '../twin_roof.js';
+import { paintedBrick } from './types.js';
 
 // Closed role allowlist, shared with task 13.
 const high = {
@@ -177,7 +178,7 @@ export function extractExterior(twin, plan, tier) {
               range.kind==='porch_stair'&&['stair:tread','stair:riser'].includes(semantic));
           geometry.userData.slot={slot,id,role:material?.userData.materialRole||material?.name||role,
             ...(pickedPart?{part:pickedPart}:{}),
-            ...(accent?{accent}:naturalFloor?{naturalFloor}: {})};
+            ...(accent?{accent,...(paintedBrick(plan.neighbourhoodType.naturalBricks,id,accent)?{painted:true}:{})}:naturalFloor?{naturalFloor}: {})};
           const key=JSON.stringify([...(accent?[slot,id,accent]:naturalFloor?[slot,id,'natural-floor']:[slot,id]),...(pickedPart?[pickedPart]:[])]);
           if(!pieces.has(key))pieces.set(key,[]);pieces.get(key).push(geometry);
         }

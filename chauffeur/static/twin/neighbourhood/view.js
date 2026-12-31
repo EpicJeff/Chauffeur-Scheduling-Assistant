@@ -294,10 +294,10 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
           m.emissiveIntensity=descriptor.slot==='glass-lit'?nightGlow:.15;
         }
       };
-      const meanColor=glass?null:supplied?.meanColor;
+      const meanColor=glass?null:supplied?.meanColor,brick=!!FLAT_MATERIAL_COLOURS[descriptor.id];
       const update=()=>{
         configure();
-        if(meanColor)m.dispatchEvent({type:'texturesattached'});
+        if(meanColor||brick)m.dispatchEvent({type:'texturesattached'});
       };
       if(source){
         // Keep the provider alive while clones borrow its maps; late catalogue
@@ -1123,10 +1123,12 @@ export function mountNeighbourhood(scene, {plan,kit=null,tier,stage,edgeHeight,n
         const areas=new Map(meshes.map(m=>[m,meshAreaFt2(m)]));
         for(const {slot} of [...meshes].sort((a,b)=>areas.get(b)-areas.get(a))){const part=resolver.partOf(slot);if(!part||colours[part])continue;
           const finish=pickedSlot(slot,resolver,picked),pick=pickedColour(slot,resolver,picked);
-          colours[part]=pick||(UNTINTED_MATERIALS.includes(finish.id)&&FLAT_MATERIAL_COLOURS[finish.id])||'#'+new THREE.Color().fromArray(slotColour(finish,fit.palette,'',0,colourFor)).getHexString();
+          colours[part]=pick||(UNTINTED_MATERIALS.includes(finish.id)&&!finish.painted&&FLAT_MATERIAL_COLOURS[finish.id])||'#'+new THREE.Color().fromArray(slotColour(finish,fit.palette,'',0,colourFor)).getHexString();
         }
         for(const part of ['wall','roof'])materials[part]=picked?.materials[part]||kitName(resolver.main[part]?.id);
-        return {parts:[...resolver.parts],colours,materials,picked,planId:look.type?.spec.template || null};
+        // A brick the plan's owner painted takes a colour here too.
+        const painted=['wall','roof'].filter(part=>resolver.main[part]?.painted&&KIT_MATERIALS[materials[part]]===resolver.main[part].id);
+        return {parts:[...resolver.parts],colours,materials,picked,planId:look.type?.spec.template || null,...(painted.length?{painted}:{})};
       }
       const parts=['wall','trim','roof',...['door','garage'].filter(kind=>record.openings.some(op=>op.kind===kind))];
       for(const part of parts)colours[part]=picked?.colours[part]||(part==='garage'?picked?.colours.trim||record.finish.trim:part==='door'?'#'+new THREE.Color().fromArray(exactTint(picked?.colours.trim||record.finish.trim).map(v=>v*.6)).getHexString():record.finish[part]);

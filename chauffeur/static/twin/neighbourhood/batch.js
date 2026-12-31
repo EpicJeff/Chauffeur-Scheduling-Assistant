@@ -1,8 +1,8 @@
 import {fitScale} from './placement.js';
 import * as THREE from 'three';
-import { accentTint, tint, finishTint, houseGround, litWindows, watchTintReference, slotFinish } from './houses.js';
+import { accentTint, brickPaint, tint, finishTint, houseGround, litWindows, watchTintReference, slotFinish } from './houses.js';
 import {pickedFinish} from './colours.js';
-import {KIT_MATERIALS} from './types.js';
+import {KIT_MATERIALS, FLAT_MATERIAL_COLOURS} from './types.js';
 import {exactTint, pickedColour, resolveHouseParts} from './houses.js';
 
 const FT=.3048;
@@ -116,6 +116,13 @@ export function createTypeBatches({assign,records,height,materialFor,colourFor=(
               for(const paint of entry.recolour)paint();
               if(entry.recolour.length)onPaint();
             });
+            // Natural brick needs no reference; paint on brick does.
+            if(!glass&&!entry.unwatch&&FLAT_MATERIAL_COLOURS[descriptor.id])entry.unwatch=watchTintReference({...supplied,meanColor:FLAT_MATERIAL_COLOURS[descriptor.id]},(colour,_,materialTint)=>{
+              entry.brick={colour,materialTint};
+              const painted=entry.recolour.filter(paint=>paint.brick);
+              for(const paint of painted)paint();
+              if(painted.length)onPaint();
+            });
           }
           const {mesh}=entry,geometryIds=new Map(),cacheKey=geometryKey?JSON.stringify([geometryKey,key]):source;
           let cached=entry.geometries.get(cacheKey);if(!cached){cached=new Map();entry.geometries.set(cacheKey,cached);}
@@ -167,12 +174,14 @@ export function createTypeBatches({assign,records,height,materialFor,colourFor=(
                 const finish=slotFinish(original,f.palette,colourFor);
                 const latest=picksFor(house),same=JSON.stringify(latest?.materials||{})===JSON.stringify(captured.get(house)?.materials||{});
                 const picked=pickedColour(original,parts,same?latest:{...latest,materials:captured.get(house)?.materials});
-                const rgb=picked?exactTint(picked,entry.colour,entry.materialTint):original.accent
+                const base=entry.brick||entry;
+                const rgb=picked?exactTint(picked,base.colour,base.materialTint)
+                  :original.painted&&materialId===original.id?brickPaint(original.accent,original.id,house,type.accentJitter??0,base.colour,base.materialTint):original.accent
                   ?accentTint(original.accent,entry.colour,descriptor.id,house,type.accentJitter??0,entry.materialTint)
                   :original.naturalFloor?tint(finish,entry.colour,entry.mapped,entry.materialTint,true):finishTint(finish,entry.colour,descriptor.id,house,entry.mapped,entry.materialTint,true);
                 mesh.setColorAt(id,new THREE.Color().fromArray(rgb));
               };
-              paint.allocation=allocation;paint();
+              paint.allocation=allocation;paint.brick=!!(entry.brick&&original.painted);paint();
               if(!paints.has(house))paints.set(house,[]);paints.get(house).push(paint);
               if(entry.unwatch)entry.recolour.push(paint);
             }

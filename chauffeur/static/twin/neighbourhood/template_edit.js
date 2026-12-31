@@ -1,5 +1,5 @@
 import {templateProblems, templateFootprint, outlineClass, outlineContains, translatePlan, stretchPlan, axisLimit, STRETCH_LIMIT} from './templates.js';
-import {planMainFinishes} from './types.js';
+import {planMainFinishes,paintedBrick,UNTINTED_MATERIALS} from './types.js';
 import {outlineFromWalls,inside} from './template_outline.js';
 import {porchStairFootprint} from '../porch_stairs.js';
 import {createRoofHeightQuery} from '../twin_roof.js';
@@ -88,6 +88,20 @@ function follow(path,from,to){
   return out;
 }
 const get=(v,path)=>path.reduce((v,k)=>v?.[k],v);
+// The brick colours a plan came with. They are the bricks' own look, not paint.
+function naturalBricks(plan){
+  const found={};
+  (function walk(v){
+    if(!v||typeof v!=='object')return;
+    if(UNTINTED_MATERIALS.includes(v.id)&&typeof v.color==='string'){
+      const color=v.color.toLowerCase(),list=found[v.id]??=[];
+      if(color!=='#ffffff'&&!list.includes(color))list.push(color);
+    }
+    Object.values(v).forEach(walk);
+  })(plan);
+  for(const id of Object.keys(found))if(!found[id].length)delete found[id];
+  return found;
+}
 function finishes(template,base,opened,edited){
   const paths=new Map(),add=p=>{if(typeof get(template.plan,p)?.color==='string')paths.set(JSON.stringify(p),p);};
   const walls=template.plan.buildings[0].walls||[],shipped=new Set(base.plan.buildings[0].walls?.map(w=>w.id));
@@ -102,18 +116,22 @@ function finishes(template,base,opened,edited){
   const main=planMainFinishes(base.plan),b=base.plan.buildings[0];
   const defaults={...b.materials,siding:main.wall&&{id:main.wall.id,color:main.wall.accent||b.materials?.siding?.color},roof:main.roof&&{id:main.roof.id,color:main.roof.accent||b.materials?.roof?.color}};
   const identity=v=>v&&[v.id,v.color?.toLowerCase()];
+  const natural=base.natural_bricks||naturalBricks(base.plan);
   function walk(v,path,role){
     if(!v||typeof v!=='object')return;
     if(typeof v.color==='string'){
       const oldPath=follow(path,edited,opened),old=oldPath&&get(opened,oldPath);
       const q=follow(path,edited,template.plan);
-      if(q&&!(old?equal(identity(old),identity(v)):equal(identity(defaults[role]||defaults.siding),identity(v))))add(q);
+      if(q&&(paintedBrick(natural,v.id,v.color)||!(old?equal(identity(old),identity(v)):equal(identity(defaults[role]||defaults.siding),identity(v)))))add(q);
       return;
     }
     for(const [k,item]of Object.entries(v))walk(item,[...path,Array.isArray(v)?Number(k):k],['materials','faces','plane_materials'].includes(path.at(-1))?k:role);
   }
   walk(edited,[],'siding');
   if(paths.size)template.accent_finishes=[...paths.values()];else delete template.accent_finishes;
+  // Kept from the first painted save on, when the plan no longer shows them.
+  if(base.natural_bricks||[...paths.values()].some(p=>{const v=get(template.plan,p);return paintedBrick(natural,v.id,v.color);}))
+    template.natural_bricks=copy(natural);
 }
 
 // Intervals occupied by rigid features. Roof ends and inside wall corners

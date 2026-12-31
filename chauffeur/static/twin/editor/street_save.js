@@ -5,7 +5,7 @@ import {encodeLight} from '../neighbourhood/light.js';
 // Keep in step with twin_street_houses.HEADERS. Display metadata is never part
 // of a saved template, including the unedited return from the bridge.
 const HEADERS = new Set(['version','id','class','elastic','max_stretch','frontage_ft',
-  'depth_ft','fixed_axes','optional','source','accent_finishes','plan','stretch',
+  'depth_ft','fixed_axes','optional','source','accent_finishes','natural_bricks','plan','stretch',
   'street_slab','fit_outline','derived_openings_skipped']);
 const header = template => ({...Object.fromEntries(Object.entries(template).filter(([key]) => HEADERS.has(key))), optional:[]});
 const same = (a,b) => {

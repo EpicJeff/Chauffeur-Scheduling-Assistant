@@ -193,6 +193,8 @@ export function templateProblems(t) {
       if (typeof finish?.color !== 'string') bad('accent_finishes ' + path.join('.') + ' must point to a finish with a string color');
     }
   }
+  if ('natural_bricks' in t && (!t.natural_bricks || typeof t.natural_bricks !== 'object' || Array.isArray(t.natural_bricks)
+    || !Object.values(t.natural_bricks).every(list => Array.isArray(list) && list.every(c => typeof c === 'string' && /^#[\da-f]{6}$/.test(c))))) bad('natural_bricks');
   const foot = templateFootprint(t);
   if (!Array.isArray(foot) || foot.length < 4 || !foot.every(point)) { bad('footprint'); return errors; }
   const [x0, y0, x1, y1] = bounds(foot);

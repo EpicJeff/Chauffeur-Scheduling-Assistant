@@ -278,6 +278,27 @@ await test('supplementary_ghosts_and_rebuildLevel_keep_correct_registries',async
   const timing=beginEdit({op:'set'});await view.rebuild(flat,{timing});assert.deepEqual(timing.buildings_rebuilt,['b']);assert.deepEqual(timing.buildings_reused,['a']);
  }finally{view.dispose();}
 });
+await test('gable_ends_wear_the_siding_of_their_own_floor',async()=>{
+ const ends=twin=>{const out={};for(const name of ['gableFull','gableCut'])twin.groups[name].traverse(o=>{if(!o.isMesh)return;
+  for(const m of [].concat(o.material))if(m.name==='siding')(out[name]??=new Set()).add('#'+m.color.getHexString());});return Object.fromEntries(Object.entries(out).map(([k,v])=>[k,[...v]]));};
+ const walls=twin=>{const out=new Set();for(const g of Object.values(twin.groups.levels))g.traverse(o=>{if(o.isMesh)for(const m of [].concat(o.material))if(m.name==='siding')out.add('#'+m.color.getHexString());});return [...out];};
+ for(const windowed of [false,true])for(const where of ['level','roof','none']){
+  const p=fixture();p.buildings=[p.buildings[0]];const b=p.buildings[0];b.roof.sections[0].rect=[-3,0,15,12];const own={id:'siding',color:'#ded8bf'};
+  b.materials.siding={id:'siding',color:'#aa8866'};
+  // A gable window makes the end a wall of its own, with a hole.
+  if(windowed)b.openings.push({id:'attic',kind:'window',section:'roof',gable:'front',x:0,y:6,at:6,width:2,sill:1,head:2,state:'settled'});
+  if(where==='level')b.levels[0].materials={siding:own};
+  if(where==='roof')b.roof.sections[0].materials={siding:own};
+  const first=await build(p),next=structuredClone(p);next.buildings[0].materials.siding={id:'siding',color:'#336699'};
+  const second=await build(next,{previous:first}),label=where+(windowed?' windowed':'');
+  try{
+   assert.deepEqual([ends(first),ends(second)],where==='none'?[{gableFull:['#aa8866'],gableCut:['#aa8866']},{gableFull:['#336699'],gableCut:['#336699']}]
+    :[{gableFull:['#ded8bf'],gableCut:['#ded8bf']},{gableFull:['#ded8bf'],gableCut:['#ded8bf']}],label);
+   // Every floor without its own finish follows the house at once.
+   assert.equal(walls(second).includes('#336699'),where!=='level',label+' walls '+walls(second));assert.ok(!walls(second).includes('#aa8866'),label);
+  }finally{disposeObject(second.root);}
+ }
+});
 await test('rebuildLevel_staleness_survives_an_in_flight_twin_entry',async()=>{
  const shell=new Element();shell.className='editor-shell';const host=new Element();shell.append(host);
  const view=await mountTwin(host,{plan:fixture(),kit,tier:'low',bake:false});try{

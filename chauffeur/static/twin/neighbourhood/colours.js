@@ -54,7 +54,7 @@ export function houseParts(rows) {
   const measure = list => {
     const groups = new Map();
     for (const {slot, area} of list) {
-      const key = finishKey(slot), row = groups.get(key) || {key, id: slot.id, accent: accentOf(slot), area: 0, slots: new Set()};
+      const key = finishKey(slot), row = groups.get(key) || {key, id: slot.id, accent: accentOf(slot), area: 0, slots: new Set(), painted: !!slot.painted};
       row.area += area; row.slots.add(slot.slot); groups.set(key, row);
     }
     return [...groups.values()].sort((a, b) => b.area - a.area || a.key.localeCompare(b.key));
@@ -62,7 +62,7 @@ export function houseParts(rows) {
   const solid = rows.filter(({slot}) => slot.slot !== 'glass' && !slot.naturalFloor);
   const walls = measure(solid.filter(({slot}) => slot.slot === 'cladding' && WALL_IDS.has(slot.id)));
   const wall = walls[0] || null;
-  const wall2 = walls.slice(1).find(g => tintable(g.id) && g.area >= SMALL_FT2) || null;
+  const wall2 = walls.slice(1).find(g => (tintable(g.id) || g.painted) && g.area >= SMALL_FT2) || null;
   const smallWalls = new Set(walls.slice(1).filter(g => g.area < SMALL_FT2 && g.id === wall.id).map(g => g.key));
   const roofs = measure(solid.filter(({slot}) => slot.slot === 'roof' && ROOF_IDS.has(slot.id))), roof = roofs[0] || null;
   // Paint is trim wherever it is, apart from foundations (concrete) and
@@ -100,7 +100,7 @@ export function houseParts(rows) {
   }
   const parts = [wall && 'wall', wall2 && 'wall2', trim && 'trim', details.length && 'trim2', doors.length && 'door',
     solid.some(({slot}) => slot.slot === 'garage') && 'garage', roof && 'roof'].filter(Boolean);
-  const main = g => g && {id: g.id, accent: g.accent};
+  const main = g => g && {id: g.id, accent: g.accent, ...(g.painted ? {painted: true} : {})};
   return {parts, main: {wall: main(wall), roof: main(roof)}, partOf};
 }
 
@@ -115,8 +115,10 @@ export function pickedFinish(slot, house, picks) {
   const mainId = key ? KIT_MATERIALS[key] : main?.id;
   const isMain = !!main && (slot.part === part || slot.id === main.id && accentOf(slot) === main.accent);
   const id = key && isMain ? mainId : slot.id;
-  // Brick keeps its own colour, and so does everything that would follow it.
-  if (MATERIAL_PARTS.includes(part) && mainId && !tintable(mainId) || !tintable(id)) return {id, colour: null};
+  // Brick keeps its own colour, and so does everything that would follow it,
+  // unless the plan's owner painted that brick.
+  const mainTints = !mainId || tintable(mainId) || main?.painted && mainId === main.id;
+  if (MATERIAL_PARTS.includes(part) && !mainTints || !tintable(id) && !(slot.painted && id === slot.id)) return {id, colour: null};
   // An unpicked garage door without a fixed colour is painted like the trim.
   const colour = colours[part] ?? (part === 'garage' && !accentOf(slot) ? colours.trim : null) ?? null;
   return {id, colour};

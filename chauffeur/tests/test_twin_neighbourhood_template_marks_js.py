@@ -130,6 +130,25 @@ function near(p,w){const d=w.to.map((v,k)=>v-w.from[k]),n=d[0]*d[0]+d[1]*d[1],s=
 let shown=0;
 for(const {base,edits}of input.sweep||[])await test(base.id,async()=>{
  const first=base.plan.buildings[0],shipped=input.bake&&await build(base);
+ // The editor opens each outside wall with its siding where the street has it.
+ // Half is enough: it cuts a wall under some dormer roofs a little lower. The
+ // dormer of prairie_a is left out: it opens under another roof altogether.
+ if(shipped){
+  const o=structuredClone(edits[0].opened),b=o.buildings[0],bare=[];b.id=base.id;o.neighbourhoodType={id:base.id,template:base.id};
+  const bake=await bakeType(o,kit,'high');let looked=0;
+  try{
+   const parts=nearParts(bake);
+   for(const w of b.walls){
+    const v=first.walls.find(v=>v.id===w.id);if(!v?.exterior||!solid(v)||Math.abs(length(v)-length(w))>.5||base.id==='prairie_a'&&v.level==='front-dormer')continue;
+    const out=faces(first,v),n=right(v);
+    for(const side of ['left','right'].filter(s=>out.includes(n.map(k=>Math.round(s==='right'?k:-k)).join())))for(const spot of columns(b,w)){
+     const was=surface(shipped.near,v,side,spot),now=surface(parts,w,side,spot);if(was<.5)continue;
+     looked++;if(now<Math.min(was,1)*.5)bare.push(`${w.id} ${side} at ${spot[0].toFixed(1)}: ${now.toFixed(2)}, was ${was.toFixed(2)}`);
+    }
+   }
+  }finally{bake.dispose();}
+  assert.ok(looked>10,'opened spots: '+looked);assert.deepEqual(bare.slice(0,6),[],'opened');
+ }
  for(const {name,opened,edited}of edits){
   const {template:t}=templateFromEdit(base,opened,edited),b=t.plan.buildings[0];
   assert.deepEqual(b.walls.map(w=>[w.id,w.from,w.to,...marks(w)]),first.walls.map(w=>[w.id,w.from,w.to,...marks(w)]),name);

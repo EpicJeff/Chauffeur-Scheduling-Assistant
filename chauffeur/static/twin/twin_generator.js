@@ -4128,6 +4128,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             : boxRect(u - .3, end - .3, u + .3, end + .3, first.elevation, section.plate - .65), mat('trim'));
         }
         const gableSiding = () => mat('siding', null, gableFinish);
+        // A floor or roof with its own siding wears it on its gable ends too.
+        const ownSiding = !tracedStreet && (section.materials?.siding || roofLevel(section)?.materials?.siding);
+        if (ownSiding) gableFinish = surfaceRef('siding', roofLevel(section), section.materials?.siding);
         const accentSiding = tracedStreet && surfaceRef('siding', roofLevel(section), section.materials?.siding || gableFinish);
         if (accentSiding?.accent || accentSiding?.part) gableFinish = accentSiding;
         const holes = (b.openings || []).filter(o => o.section === section.id && o.gable === (front ? 'front' : 'rear'));
@@ -4147,8 +4150,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               .map(o => ({ ...o, u0: Math.max(o.u0, start) - start, u1: Math.min(o.u1, finish) - start }));
             wall(local.gableFull, point(start), point(finish), section.plate, .5, u => top(u + start), holes, true,
               null, true, {...(sharedRake ? {bakePart:'gable-skin',gableRake:section} : {}),
-                ...(accentSiding?.accent || accentSiding?.part ? {wallMaterial:gableSiding()} : {})});
-            wall(local.gableCut, point(start), point(finish), section.plate, .5, u => Math.min(8, top(u + start)), holes.filter(o => o.v1 <= 8), true);
+                ...(ownSiding || accentSiding?.accent || accentSiding?.part ? {wallMaterial:gableSiding()} : {})});
+            wall(local.gableCut, point(start), point(finish), section.plate, .5, u => Math.min(8, top(u + start)), holes.filter(o => o.v1 <= 8), true,
+              ...(ownSiding ? [null, true, {wallMaterial:gableSiding()}] : []));
           }
           const base = [];
           for (let i = 0; i < endPositions.length; i += 9) {
@@ -4156,7 +4160,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             if ([2, 5, 8].every(j => triangle[j] <= section.plate + 1e-5)) base.push(...triangle);
           }
           if (base.length) for (const group of [local.gableFull, local.gableCut]) {
-            const skin = mesh(group, roofGeometry(base), accentSiding?.accent || accentSiding?.part ? gableSiding() : mat('siding'));
+            const skin = mesh(group, roofGeometry(base), ownSiding || accentSiding?.accent || accentSiding?.part ? gableSiding() : mat('siding'));
             if (sharedRake) skin.userData.bakePart = 'gable-skin';
           }
         } else {
@@ -4834,7 +4838,8 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         storey: tracedStreet ? i => roofLevel(sections[i])?.id : null });
       const steps = dormerParents ? clipTrianglesAboveSections(rawSteps, dormerParents) : rawSteps;
       if (steps.length) {
-        const step = mesh(roofGroup, roofGeometry(steps, !!tracedStreet), mat('siding'));
+        const step = mesh(roofGroup, roofGeometry(steps, !!tracedStreet),
+          tracedStreet ? mat('siding') : mat('siding', roofLevel(section), section.materials?.siding));
         if (tracedStreet) step.userData.bakePart = 'roof-step';
       }
       // Clip standing seams to each face triangle, running down its gradient.

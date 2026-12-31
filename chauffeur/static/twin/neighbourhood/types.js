@@ -198,6 +198,11 @@ export const KIT_MATERIALS=Object.freeze({brick:'brick_red',brick_brown:'brick_b
 export const UNTINTED_MATERIALS=Object.freeze(['brick_red','brick_brown','brick_buff']);
 // Linear image averages encoded as sRGB, used only by flat scenery.
 export const FLAT_MATERIAL_COLOURS=Object.freeze({brick_red:'#a97160',brick_brown:'#886e5c',brick_buff:'#bb9d70'});
+// A saved street house lists the brick colours its plan came with, by brick
+// (`natural_bricks`). Any other colour on a brick was picked by a person, and
+// tints it. A shipped plan has no list, so its bricks keep their own hue.
+export const paintedBrick=(natural,id,color)=>!!natural&&UNTINTED_MATERIALS.includes(id)&&typeof color==='string'
+  &&color.toLowerCase()!=='#ffffff'&&!natural[id]?.includes(color.toLowerCase());
 export const materialRef=(key,color,roof=false)=>{
   const id=KIT_MATERIALS[key]||KIT_MATERIALS[roof?ROOF_FALLBACK:WALL_FALLBACK];
   return {id,color:UNTINTED_MATERIALS.includes(id)?'#ffffff':color};
@@ -657,7 +662,7 @@ export function specPlan(spec,{outline=rectangle(spec.parts[0].rect)}={}) {
 }
 
 export function typePlan(type, picks=null, main=null) {
-  let plan;
+  let plan,natural=type.spec.template?type.template.natural_bricks:undefined;
   if(type.spec.template){
     const template=type.template,kept=new Set(type.spec.optional);
     const removed=new Set(template.optional.filter(o=>!kept.has(o.id)).flatMap(o=>o.records));
@@ -694,8 +699,13 @@ export function typePlan(type, picks=null, main=null) {
     // same authored dimensions and retain every optional piece to measure it.
     if(!main&&type.spec.template)main=planMainFinishes(typePlan({...type,template:type.template,spec:{...type.spec,delta:[0,0],optional:type.template.optional.map(o=>o.id)}}));
     replacePlanMaterials(plan,picks,main);
+    // Another brick chosen for one house does not take the plan's paint.
+    if(natural)for(const part of ['wall','roof']){
+      const id=KIT_MATERIALS[picks[part]],old=main?.[part];
+      if(old?.accent&&id!==old.id&&UNTINTED_MATERIALS.includes(id))natural={...natural,[id]:[...natural[id]||[],old.accent]};
+    }
   }
-  plan.neighbourhoodType={id:type.id,own:!!type.own,...(type.spec.template?{}:{volume:true})};plan.buildings[0].id=type.id;return plan;
+  plan.neighbourhoodType={id:type.id,own:!!type.own,...(type.spec.template?{}:{volume:true}),...(natural?{naturalBricks:natural}:{})};plan.buildings[0].id=type.id;return plan;
 }
 
 // Work on the fresh stretched plan only. Fixed colours are part of finish

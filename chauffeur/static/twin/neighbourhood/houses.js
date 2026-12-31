@@ -13,7 +13,10 @@ export function resolveHouseParts(meshes) {
   return partCache.get(meshes);
 }
 export const pickedColour=(slot,parts,picks)=>pickedFinish(slot,parts,picks).colour;
-export const pickedSlot=(slot,parts,picks)=>({...slot,id:pickedFinish(slot,parts,picks).id});
+export const pickedSlot=(slot,parts,picks)=>{
+  const {id}=pickedFinish(slot,parts,picks);
+  return {...slot,id,...(slot.painted&&id!==slot.id?{painted:false}:{})};
+};
 export function exactTint(hex,reference=null,materialTint=null) {
   const base=reference?colour(reference):[1,1,1];
   return colour(hex).map((v,i)=>v/Math.max(1e-9,base[i]*(materialTint?.[i]??1)));
@@ -92,6 +95,12 @@ export function accentTint(finish,reference,id,seed,amount,materialTint=null) {
   const base=colour(reference);
   return authored.map((v,i)=>v/Math.max(1e-9,base[i]*(materialTint?.[i]??1)));
 }
+// Paint a person picked on brick multiplies the brick's own colours, as it does
+// in the editor. `id` is the brick it was picked on, whatever it is drawn with.
+export function brickPaint(finish,id,seed,amount,reference=null,materialTint=null) {
+  const brick=colour(FLAT_MATERIAL_COLOURS[id]),base=reference?colour(reference):[1,1,1];
+  return colour(jitter(finish,amount,seed+':accent')).map((v,i)=>v*brick[i]/Math.max(1e-9,base[i]*(materialTint?.[i]??1)));
+}
 // Shared finish roles for full batches and the packed Low meshes.
 export const NEUTRAL_CONCRETE='#9d9991';
 export const GLASS_COLOUR='#3a4651';
@@ -107,6 +116,7 @@ export function slotFinish(slot,palette,colourFor=()=>null) {
 export function slotColour(slot,palette,house,jitterAmount,colourFor) {
   if(slot.slot==='glass')return colour(GLASS_COLOUR);
   if(slot.naturalFloor&&!slot.accent)return colour(catalogueColour(colourFor(slot.id,slot.role)));
+  if(slot.painted)return brickPaint(slot.accent,slot.id,house,jitterAmount??0);
   if(UNTINTED_MATERIALS.includes(slot.id)){
     const base=colour(FLAT_MATERIAL_COLOURS[slot.id]||catalogueColour(colourFor(slot.id,slot.role))),value=finishTint('#ffffff',null,slot.id,house);
     return base.map((v,i)=>v*value[i]);

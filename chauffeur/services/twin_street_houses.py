@@ -5,6 +5,7 @@ from copy import deepcopy
 import hashlib
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,7 @@ import uuid
 from functools import lru_cache
 
 from services import twin_store as store, twin_plan, twin_model_bridge
+from services.twin_porch_clip import inside
 
 workspace = ContextVar('street_house_workspace', default=None)
 _work_root = ContextVar('street_house_work_root', default=None)
@@ -26,7 +28,7 @@ log = logging.getLogger(__name__)
 # could not be read just now: it must surface, because a retry may well succeed.
 DAMAGED = (FileNotFoundError, ValueError, LookupError, TypeError, AttributeError)
 HEADERS = {'version', 'id', 'class', 'elastic', 'max_stretch', 'frontage_ft',
-           'depth_ft', 'fixed_axes', 'optional', 'source', 'accent_finishes', 'plan',
+           'depth_ft', 'fixed_axes', 'optional', 'source', 'accent_finishes', 'natural_bricks', 'plan',
            'stretch', 'street_slab', 'fit_outline', 'derived_openings_skipped'}
 
 
@@ -340,6 +342,43 @@ def _saved_size(ident):
     return {key: saved['template'].get(key) for key in ('frontage_ft', 'depth_ft')} if saved else None
 
 
+def _outside_face(building, wall):
+    """The face the twin takes for the outside one; twin_generator.wallNormal."""
+    outline = next((l.get('outline') for l in building['levels'] if l['id'] == wall['level']), None) or []
+    (x0, y0), (x1, y1) = wall['from'], wall['to']
+    length = math.hypot(x1 - x0, y1 - y0)
+    if len(outline) < 3 or not length:
+        return None
+    return 'left' if inside(outline, [(x0 + x1) / 2 + (y1 - y0) / length * .1,
+                                      (y0 + y1) / 2 - (x1 - x0) / length * .1]) else 'right'
+
+
+def _keep_outside_faces(plan, opened, model):
+    """Opening joins corners, which can shift a wall over its floor's outline.
+
+    The outline then names the wrong face as the outside one. Such a wall says
+    which one the street shows. The next save works the faces out again.
+    """
+    was, now = plan['buildings'][0], opened['buildings'][0]
+    held = {w['id']: w for w in model['buildings'][0]['walls']}
+    for wall in now['walls']:
+        if not wall.get('exterior') or wall.get('kind') == 'separator':
+            continue
+        whole = max((w for w in was['walls'] if w['level'] == wall['level'] and w.get('exterior')
+                     and re.fullmatch(re.escape(w['id']) + r'(~\d+)*', wall['id'])),
+                    key=lambda w: len(w['id']), default=None)
+        if whole is None:
+            continue
+        shown = (whole.get('outside_faces') or [_outside_face(was, whole)])[0]
+        ahead = sum((wall['to'][i] - wall['from'][i]) * (whole['to'][i] - whole['from'][i]) for i in (0, 1))
+        if shown and ahead < 0:
+            shown = 'left' if shown == 'right' else 'right'
+        usual = _outside_face(now, wall)
+        if shown and usual and shown != (wall.get('outside_faces') or [usual])[0]:
+            for row in (wall, held[wall['id']]):
+                row['outside_faces'] = [shown]
+
+
 def open_work(ident, source='work'):
     folder = root(ident) / 'work'
     aside = root(ident) / 'work-damaged'
@@ -403,6 +442,7 @@ def open_work(ident, source='work'):
                         building['roofs'].append(twin_model_roofs.from_section(section))
                         building['dormers'].remove(dormer)
             opened = twin_model_bridge.flatten(model)
+            _keep_outside_faces(template['plan'], opened, model)
             next_gen, last_round = _next_counters(ident)
             folder.parent.mkdir(parents=True, exist_ok=True)
             stage = Path(tempfile.mkdtemp(prefix='.work-', dir=folder.parent))

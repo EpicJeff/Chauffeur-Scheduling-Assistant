@@ -2,6 +2,7 @@
 import builtins
 import contextlib
 import os
+import re
 import sys
 import tempfile
 import json
@@ -1055,6 +1056,43 @@ def test_a_copy_opens_without_faces_the_editor_cannot_keep():
     print('ok a saved copy opens without faces the editor cannot keep')
 
 
+def test_opening_keeps_the_outside_of_every_wall():
+    """On all plans each outside wall opens with its siding where the street shows it."""
+    from services.twin_porch_clip import inside
+    import math
+
+    def usual(b, w):
+        outline = next(l['outline'] for l in b['levels'] if l['id'] == w['level'])
+        (x0, y0), (x1, y1) = w['from'], w['to']
+        n = math.hypot(x1 - x0, y1 - y0)
+        return 'left' if inside(outline, [(x0 + x1) / 2 + (y1 - y0) / n * .1, (y0 + y1) / 2 - (x1 - x0) / n * .1]) else 'right'
+
+    shows = lambda b, w: (w.get('outside_faces') or [usual(b, w)])[0]
+    seen, marked = 0, []
+    for ident in sorted(street.builtins()):
+        shipped = json.loads(street.builtins()[ident].read_text(encoding='utf-8'))['plan']['buildings'][0]
+        street.delete(ident)
+        row = street.open_work(ident, 'original')
+        token = street.workspace.set(ident)
+        try:
+            assert store.current() == row['opened'], 'the editor starts from the same house'
+        finally:
+            street.workspace.reset(token)
+        body, whole = row['opened']['buildings'][0], {w['id']: w for w in shipped['walls']}
+        for wall in body['walls']:
+            if not wall.get('exterior') or wall.get('kind') == 'separator':
+                assert 'outside_faces' not in wall
+                continue
+            parent = whole[wall['id'] if wall['id'] in whole else re.sub(r'(~\d+)+$', '', wall['id'])]
+            assert shows(body, wall) == shows(shipped, parent), (ident, wall['id'])
+            seen += 1
+            if 'outside_faces' in wall and 'outside_faces' not in parent:
+                marked.append((ident, wall['id']))
+        street.delete(ident)
+    assert seen > 500 and ('foursquare_a', 'main-w1') in marked, (seen, marked)
+    print(f'ok {seen} outside walls open the right way round, {len(marked)} of them marked: {marked}')
+
+
 def test_leftovers_are_swept():
     ident = plan_id()
     folder = street.root(ident)
@@ -1129,5 +1167,6 @@ if __name__ == '__main__':
     test_valid_json_that_is_not_an_object()
     test_library_delete_is_quick_with_many_rounds()
     test_a_copy_opens_without_faces_the_editor_cannot_keep()
+    test_opening_keeps_the_outside_of_every_wall()
     test_leftovers_are_swept()
     test_redirect_dot_segments()

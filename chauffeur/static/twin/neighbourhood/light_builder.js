@@ -493,7 +493,7 @@ export async function buildLightHouse(template, kit, options={}) {
   const plan=structuredClone(template.plan);
   for(const path of template.accent_finishes||[])path.reduce((value,key)=>value[key],plan).accent=true;
   plan.buildings[0].id=template.id;
-  plan.neighbourhoodType={id:template.id,template:template.id};
+  plan.neighbourhoodType={id:template.id,template:template.id,...(template.natural_bricks?{naturalBricks:template.natural_bricks}:{})};
   const bare=structuredClone(plan);
   for(const building of bare.buildings)building.openings=[];
   let full,solid;
